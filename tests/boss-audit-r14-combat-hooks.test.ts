@@ -545,8 +545,8 @@ function buildGenuineCappedF3Fume(
 }
 
 describe('Audit 0b5d854b #2 [P1] Combat Boss Hook Regressions (Commit 4 v2)', () => {
-  describe('Bug 1: Stale bossInterruptVulnProtected must reset on same-turn cleanseDebuffs phase transition', () => {
-    it('decays post-cleanse non-interrupt vulnerable at EOT instead of leaking pre-cleanse interrupt protection', () => {
+  describe('Bug 1: Same-turn cleanseDebuffs phase transition preserves same-turn interrupt vulnerable while decaying post-cleanse non-interrupt vulnerable (R18 #1)', () => {
+    it('preserves same-turn interrupt vulnerable (2) across mid-turn cleanseDebuffs while still decaying post-cleanse non-interrupt +1 (3 -> 2)', () => {
       const customContent = withExtraSkills([
         {
           id: 'test_lock_only',
@@ -670,9 +670,123 @@ describe('Audit 0b5d854b #2 [P1] Combat Boss Hook Regressions (Commit 4 v2)', ()
       expect(interruptIdx).toBeGreaterThanOrEqual(0);
       expect(phaseIdx).toBeGreaterThan(interruptIdx);
       expect(postCleanseVulnIdx).toBeGreaterThan(phaseIdx);
+      const postCleanseVulnEv = next.lastEvents[postCleanseVulnIdx];
+      expect(postCleanseVulnEv?.type === 'status_applied' ? postCleanseVulnEv.stacks : -1).toBe(1);
 
       const bossAfter = next.battle!.enemies.find((e) => e.uid === boss.uid)!;
       expect(next.battle!.bossState?.phase).toBe(2);
+      // Same-turn interrupt backlash vulnerable (2) survives mid-turn cleanseDebuffs;
+      // post-cleanse non-interrupt +1 raises total to 3 and still decays 3 -> 2 at EOT.
+      expect(getStatusStacks(bossAfter, STATUS_VULNERABLE)).toBe(2);
+      expect(getStatusStacks(bossAfter, STATUS_CHARGE_LOCK)).toBe(0);
+    });
+
+    it('cleanses non-interrupt / prior-turn vulnerable to 0 on cleanseDebuffs phase transition and decays post-cleanse +1 (1 -> 0)', () => {
+      const customContent = withExtraSkills([
+        {
+          id: 'test_phase_push_hit',
+          name: '破阶重击',
+          description: '无视护盾压过阶段线。',
+          element: 'metal',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 80,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 80, pierceShield: true }],
+        },
+        {
+          id: 'test_eot_apply_vuln',
+          name: '末息挂易',
+          description: '回合末对敌全体施加 1 层易伤。',
+          element: 'metal',
+          trigger: 'on_turn_end',
+          target: 'enemy_all',
+          effect: 'apply_status',
+          power: 0,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'apply_status', statusId: STATUS_VULNERABLE, stacks: 1, target: 'enemy_all' }],
+        },
+        {
+          id: 'test_add_tap',
+          name: '轻叩',
+          description: '造成少量无视护盾伤害。',
+          element: 'metal',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 12,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 12, pierceShield: true }],
+        },
+      ]);
+
+      // Pre-existing non-interrupt / prior-turn vulnerable (2), no active charge -> no same-turn interrupt
+      const boss = makeUnit({
+        uid: 'boss_kiln_prior_vuln',
+        speciesId: 'ember_kiln',
+        element: 'earth',
+        clan: 'ember',
+        row: 'front',
+        hp: 115,
+        maxHp: 200,
+        shield: 0,
+        atk: 12,
+        def: 2,
+        spd: 10,
+        skillIds: ['test_add_tap'],
+        statuses: [{ id: STATUS_VULNERABLE, stacks: 2, duration: 0 }],
+      });
+      const player = makeUnit({
+        uid: 'player_prior_vuln',
+        element: 'metal',
+        row: 'front',
+        hp: 250,
+        maxHp: 250,
+        atk: 30,
+        def: 4,
+        spd: 25,
+        skillIds: ['test_phase_push_hit', 'test_eot_apply_vuln'],
+      });
+      const bossState: BossBattleState = {
+        archetypeId: 'f3_kiln',
+        bossUid: boss.uid,
+        phase: 1,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        turnsSinceCharge: 1,
+        summonCount: 0,
+        charge: null,
+      };
+
+      const start = makeBossRunState({
+        partyMembers: [player],
+        enemies: [boss],
+        bossState,
+        content: customContent,
+      });
+
+      const next = step(start, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, customContent);
+      expect(next.battle).not.toBeNull();
+
+      const phaseIdx = next.lastEvents.findIndex((ev) => ev.type === 'boss_phase_changed');
+      const postCleanseVulnIdx = next.lastEvents.findIndex(
+        (ev, idx) =>
+          idx > phaseIdx &&
+          ev.type === 'status_applied' &&
+          ev.targetUid === boss.uid &&
+          ev.statusId === STATUS_VULNERABLE,
+      );
+
+      expect(phaseIdx).toBeGreaterThanOrEqual(0);
+      expect(postCleanseVulnIdx).toBeGreaterThan(phaseIdx);
+      const postCleanseVulnEv = next.lastEvents[postCleanseVulnIdx];
+      // Prior/non-interrupt vulnerable (2) was cleansed to 0 before EOT applied +1 (then decayed 1 -> 0).
+      expect(postCleanseVulnEv?.type === 'status_applied' ? postCleanseVulnEv.stacks : -1).toBe(1);
+
+      const bossAfter = next.battle!.enemies.find((e) => e.uid === boss.uid)!;
+      expect(next.battle!.bossState?.phase).toBe(2);
+      // Post-cleanse non-interrupt +1 decays cleanly 1 -> 0 at EOT.
       expect(getStatusStacks(bossAfter, STATUS_VULNERABLE)).toBe(0);
     });
 

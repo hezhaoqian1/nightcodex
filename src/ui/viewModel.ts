@@ -74,6 +74,8 @@ export interface SkillSlotView {
   readonly description?: string | null;
   readonly rowTarget?: RowPosition;
   readonly impactPreview?: SkillImpactPreviewView;
+  readonly interruptsBossCharge?: boolean;
+  readonly interruptReason?: string;
 }
 
 export type StatusTone = 'corrode' | 'seal' | 'echo' | 'ember' | 'debuff';
@@ -118,6 +120,8 @@ export interface UnitSwitchForecastView {
   readonly badgeLabel: string | null;
   readonly badgeTone: SwitchBadgeTone | null;
   readonly tooltip: string;
+  readonly interruptsBossCharge?: boolean;
+  readonly interruptReason?: string;
 }
 
 export interface UnitEotWarningView {
@@ -275,6 +279,7 @@ export interface DungeonView {
   readonly chasingCount?: number;
   readonly exploredPct?: number;
   readonly floorHostility?: number;
+  readonly isBossFloor?: boolean;
   readonly stairsUnlocked?: boolean;
   readonly floorTelemetry?: FloorTelemetryView;
   readonly floorTheme?: FloorThemeView;
@@ -364,6 +369,8 @@ export interface VaultPromptView {
   readonly plunderHostilityAfter: number;
   readonly alertRadius: number;
   readonly nearbyAlertableCount: number;
+  readonly nearbyChasingCount?: number;
+  readonly nearbyChasingHasBoss?: boolean;
   readonly hasUnownedHighTierRelic: boolean;
   readonly hasUnownedUncommonRelic?: boolean;
   readonly hasUnownedCommonRelic: boolean;
@@ -496,9 +503,11 @@ export interface BattleEventView {
   readonly value: number | null;
   readonly effectiveness: WuXingRelation | null;
   readonly label: string;
+  /** Optional 1-based battle turn on which this event occurred (projected by liveAdapter). */
+  readonly turn?: number;
 }
 
-export type EnemyIntentKind = 'attack' | 'snipe' | 'sweep' | 'shield' | 'heal' | 'debuff';
+export type EnemyIntentKind = 'attack' | 'snipe' | 'sweep' | 'shield' | 'heal' | 'debuff' | 'charge';
 
 export interface EnemyIntentView {
   readonly actorUid: string;
@@ -508,6 +517,8 @@ export interface EnemyIntentView {
   readonly kind?: EnemyIntentKind;
   readonly skillName?: string;
   readonly shortLabel?: string;
+  readonly actsFirst?: boolean;
+  readonly remainingTurns?: number;
 }
 
 export interface TurnOrderSlotView {
@@ -529,6 +540,12 @@ export interface BattleView {
   readonly foes: readonly UnitView[];
   readonly binding: BindingTelemetryView | null;
   readonly recentEvents: readonly BattleEventView[];
+  /**
+   * Optional read-only battle log channel extending `recentEvents` with Boss milestone entries
+   * (charge start, interrupt, phase shift, summon, element shift, ultimate unleash) in true event order.
+   * Consumed strictly by the HUD combat log drawer so `recentEvents` VFX/SFX consumers remain untouched.
+   */
+  readonly combatLogEvents?: readonly BattleEventView[];
   readonly canFlee?: boolean;
   readonly fleeHostilityDelta?: number;
   readonly isBoss?: boolean;
@@ -650,6 +667,7 @@ export interface UiActionHandlers {
   readonly onCycleTarget?: () => void;
   readonly onAttemptPact?: () => void;
   readonly onFlee?: () => void;
+  readonly onSkipBattleEntrance?: () => void;
   readonly onManualSave?: () => void;
   readonly onDismissOnboarding?: () => void;
   readonly onDismissRelicToast?: () => void;

@@ -753,7 +753,10 @@ describe('R45-B: ExploreScene missing rare-bond-condition feedback & duo target 
       expect(whisper).toContain(`0/${rareWeakSpecies!.bondCondition!.value ?? 1}`);
       expect(findForbiddenTerm(whisper)).toBeNull();
 
-      // Pressing [Tab] to inspect the unlocked common add preserves the cached blocked whisper for the rejected rare foe
+      // Pressing [Tab] (1st locks front 0 for echo_eave [R105-Play-1], 2nd inspects unlocked back add 1) preserves the cached blocked whisper for the rejected rare foe
+      activeEnv.dispatchWindowKeyDown({ code: 'Tab', key: 'Tab' });
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
       activeEnv.dispatchWindowKeyDown({ code: 'Tab', key: 'Tab' });
       expect(scene.selectedTargetIndex).toBe(1);
       expect(scene.currentVm.latestEventLine).toContain(rareWeakSpecies!.name);

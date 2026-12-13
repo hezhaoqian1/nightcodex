@@ -629,7 +629,7 @@ describe('R69-B6A: Boss HUD HP/Shield Bar Geometry, Colorblind Distinction & Sin
   it('3. Unlocks intUltraCompactT (再施弱) for single-route interrupt pills on narrow viewports or left-headline collision while preserving full copy on wide desktop', () => {
     const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
     try {
-      for (const rawLabel of ['打断：再施弱触发（已2/2）', '打断：再施弱触发(已2/2)'] as const) {
+      for (const rawLabel of ['打断：蓄力期再施弱即破（已有2层）', '打断：蓄力期再施弱即破(已有2层)'] as const) {
         const singleRouteView = makeHudView({
           archetypeId: 'f3_fume',
           bossName: '瘴蚀兽',
@@ -652,7 +652,7 @@ describe('R69-B6A: Boss HUD HP/Shield Bar Geometry, Colorblind Distinction & Sin
           },
         });
 
-        // 3a. Desktop 1280px with ample width: preserves full 再施弱触发(已2/2) / （已2/2）
+        // 3a. Desktop 1280px with ample width: preserves full 蓄力期再施弱即破(已有2层) / （已有2层）
         const recWide = createRecordingCanvas();
         drawBossHudBar(recWide.ctx, singleRouteView, 0.5, false, 1280);
         const widePill = recWide.texts.find((t) => t.text.startsWith('打断：'));
@@ -728,7 +728,7 @@ describe('R69-B6A: Boss HUD HP/Shield Bar Geometry, Colorblind Distinction & Sin
           ultimateName: '冥渊覆潮',
           element: 'fire',
           remainingTurns: 2,
-          interruptLabel: '任一打断：水行命中 或 再施弱触发(已2/2) 或 施加封能',
+          interruptLabel: '任一打断：水行命中 或 蓄力期再施弱即破(已有2层) 或 施加封能',
           targetSummary: '后排',
           targetRow: 'back',
           estimatedPower: 92,
@@ -745,7 +745,7 @@ describe('R69-B6A: Boss HUD HP/Shield Bar Geometry, Colorblind Distinction & Sin
       );
       assertArtCompliance(recMulti1024);
 
-      // 3e. Spacious 1280px multi-route without left-tag overcrowding retains Stage-1 compact (已2/2) without over-compressing to 再施弱
+      // 3e. Spacious 1280px multi-route without left-tag overcrowding retains Stage-1 compact 再施弱即破(已有2层) without over-compressing to 再施弱
       const spaciousMultiView = makeHudView({
         archetypeId: 'f5_abyss_fume',
         bossName: '瘴蚀兽',
@@ -762,7 +762,7 @@ describe('R69-B6A: Boss HUD HP/Shield Bar Geometry, Colorblind Distinction & Sin
           ultimateName: '冥渊覆潮',
           element: 'fire',
           remainingTurns: 2,
-          interruptLabel: '任一打断：水行命中 或 再施弱触发(已2/2) 或 施加封能',
+          interruptLabel: '任一打断：水行命中 或 蓄力期再施弱即破(已有2层) 或 施加封能',
           targetSummary: '全阵',
           targetRow: 'all',
           estimatedPower: 52,
@@ -773,7 +773,7 @@ describe('R69-B6A: Boss HUD HP/Shield Bar Geometry, Colorblind Distinction & Sin
       drawBossHudBar(recMulti1280.ctx, spaciousMultiView, 0.5, false, 1280);
       const multiPill1280 = recMulti1280.texts.find((t) => t.text.startsWith('任一断：'));
       expect(multiPill1280).toBeDefined();
-      expect(multiPill1280!.text).toBe('任一断：水克/再施弱触发(已2/2)/封能');
+      expect(multiPill1280!.text).toBe('任一断：水克/再施弱即破(已有2层)/封能');
       expect(recMulti1280.measureWidth(multiPill1280!.text)).toBeLessThanOrEqual(
         multiPill1280!.maxWidth!,
       );

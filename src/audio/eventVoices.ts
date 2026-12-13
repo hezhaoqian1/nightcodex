@@ -25,6 +25,18 @@ export interface EventVoiceResult {
   readonly endTimeSec: number;
 }
 
+export interface StandaloneEventVoiceResult extends EventVoiceResult {
+  readonly sources: readonly AudioScheduledSourceNode[];
+  readonly nodes: readonly AudioNode[];
+}
+
+export type StaticFilterGetter = (
+  type: BiquadFilterType,
+  frequencyHz: number,
+  q: number,
+  t: number,
+) => BiquadFilterNode;
+
 export interface VictoryFanfareVoiceOptions {
   readonly isFinalBoss?: boolean;
   readonly reducedStimulus?: boolean;
@@ -122,6 +134,55 @@ export interface LandmarkRitualVoiceOptions {
   readonly kind?: LandmarkRitualKind;
   readonly reducedStimulus?: boolean;
   readonly gainScale?: number;
+}
+
+export interface LoreVaultChimeVoiceOptions {
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
+export interface BossSummonVoiceOptions {
+  readonly element?: ElementId;
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
+export interface SteleBrazierIgniteVoiceOptions {
+  readonly alertedEnemies?: boolean;
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
+export interface FloorDescendVoiceOptions {
+  readonly floor?: number;
+  readonly isBossFloor?: boolean;
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
+export type EliteTrialVoiceKind = 'enter' | 'accept' | 'decline';
+
+export interface EliteTrialVoiceOptions {
+  readonly kind?: EliteTrialVoiceKind;
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
+export type RelicSynergyTierKind = 'resonance' | 'peak';
+
+export interface RelicSynergyVoiceOptions {
+  readonly tier?: 2 | 3 | number;
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+  readonly getStaticFilter?: StaticFilterGetter;
+  readonly acquireDynamicFilter?: () => BiquadFilterNode;
+}
+
+export interface RunRelightVoiceOptions {
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+  readonly getStaticFilter?: StaticFilterGetter;
+  readonly acquireDynamicFilter?: () => BiquadFilterNode;
 }
 
 // =============================================================================
@@ -297,6 +358,205 @@ function resolveLandmarkRitualKind(kind: LandmarkRitualKind | undefined): Landma
   return 'sanctuary_enter';
 }
 
+function resolveFloorDescendLevel(floor: number | undefined): number {
+  if (floor === undefined || !Number.isFinite(floor)) {
+    return 2;
+  }
+  return Math.max(2, Math.min(5, Math.round(floor)));
+}
+
+function resolveEliteTrialKind(kind: EliteTrialVoiceKind | undefined): EliteTrialVoiceKind {
+  if (kind === 'accept' || kind === 'decline') {
+    return kind;
+  }
+  return 'enter';
+}
+
+function isPlainOptionRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readOwnOption<T>(opts: unknown, key: string): T | undefined {
+  if (!isPlainOptionRecord(opts)) {
+    return undefined;
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(opts, key)) {
+      return undefined;
+    }
+    return opts[key] as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveRelicSynergyTier(rawTier: unknown): RelicSynergyTierKind {
+  if (typeof rawTier === 'number' && Number.isFinite(rawTier) && rawTier >= 3) {
+    return 'peak';
+  }
+  return 'resonance';
+}
+
+function readStaticFilterGetter(opts: unknown): StaticFilterGetter | undefined {
+  const candidate = readOwnOption<unknown>(opts, 'getStaticFilter');
+  return typeof candidate === 'function' ? (candidate as StaticFilterGetter) : undefined;
+}
+
+function readAcquireDynamicFilter(
+  source: unknown,
+): (() => BiquadFilterNode) | undefined {
+  const candidate = readOwnOption<unknown>(source, 'acquireDynamicFilter');
+  return typeof candidate === 'function' ? (candidate as () => BiquadFilterNode) : undefined;
+}
+
+function createStaticOutputFilter(
+  ctx: AudioContext,
+  dest: AudioNode,
+  nodes: AudioNode[],
+  getStaticFilter: StaticFilterGetter | undefined,
+  type: BiquadFilterType,
+  frequencyHz: number,
+  q: number,
+  t: number,
+  acquireDynamicFilter?: () => BiquadFilterNode,
+): BiquadFilterNode {
+  const safeHz = sanitizeFrequency(frequencyHz, ctx.sampleRate);
+  const safeQ = sanitizeQ(q);
+  if (getStaticFilter !== undefined) {
+    return getStaticFilter(type, safeHz, safeQ, t);
+  }
+  const filter = createTrackedFilter(ctx, nodes, type, safeHz, safeQ, t, acquireDynamicFilter);
+  filter.connect(dest);
+  return filter;
+}
+
+function createResourceStaticOutputFilter(
+  resources: ProceduralVoiceResources,
+  type: BiquadFilterType,
+  frequencyHz: number,
+  q: number,
+  t: number,
+): BiquadFilterNode {
+  return createStaticOutputFilter(
+    resources.ctx,
+    resources.dest,
+    resources.nodes,
+    resources.getStaticFilter,
+    type,
+    frequencyHz,
+    q,
+    t,
+    readAcquireDynamicFilter(resources),
+  );
+}
+
+function rollbackStandaloneVoice(
+  sources: readonly AudioScheduledSourceNode[],
+  nodes: readonly AudioNode[],
+): void {
+  for (const source of sources) {
+    try {
+      source.onended = null;
+    } catch {
+      // Ignore readonly/mock teardown errors.
+    }
+    try {
+      source.stop();
+    } catch {
+      // Source may not have started or already stopped.
+    }
+    try {
+      source.disconnect();
+    } catch {
+      // Ignore already-disconnected teardown errors.
+    }
+  }
+  for (const node of nodes) {
+    try {
+      node.disconnect();
+    } catch {
+      // Ignore already-disconnected teardown errors.
+    }
+  }
+}
+
+interface StandaloneNoiseLayerConfig {
+  readonly ctx: AudioContext;
+  readonly dest: AudioNode;
+  readonly sources: AudioScheduledSourceNode[];
+  readonly nodes: AudioNode[];
+  readonly getStaticFilter: StaticFilterGetter | undefined;
+  readonly acquireDynamicFilter?: () => BiquadFilterNode;
+  readonly buffer: AudioBuffer | null;
+  readonly startSec: number;
+  readonly filterType: 'bandpass' | 'highpass' | 'lowpass';
+  readonly freqHz: number;
+  readonly q: number;
+  readonly attackSec: number;
+  readonly decaySec: number;
+  readonly peakGain: number;
+}
+
+const MIN_STANDALONE_NOISE_SEC = 0.001;
+
+/**
+ * Schedules a post-envelope filtered noise layer (`BufferSource -> GainNode -> StaticOutputFilter`),
+ * ensuring zero direct source-to-cached-static-filter connections and deterministic offset (`0`, zero RNG).
+ */
+function scheduleStandaloneNoiseLayer(config: StandaloneNoiseLayerConfig): number {
+  if (!hasUsableBuffer(config.buffer)) {
+    return sanitizeTime(config.startSec);
+  }
+  const { ctx, dest, sources, nodes, getStaticFilter, acquireDynamicFilter } = config;
+  const tStart = sanitizeTime(config.startSec);
+  const rawAtk = Math.max(0.001, Number.isFinite(config.attackSec) ? config.attackSec : 0.003);
+  const rawDec = Math.max(0.006, Number.isFinite(config.decaySec) ? config.decaySec : 0.03);
+  const desiredDur = rawAtk + rawDec + 0.006;
+
+  const bufDur = config.buffer.duration;
+  const duration = Math.min(desiredDur, bufDur);
+  if (duration < MIN_STANDALONE_NOISE_SEC) {
+    return tStart;
+  }
+
+  const outputFilter = createStaticOutputFilter(
+    ctx,
+    dest,
+    nodes,
+    getStaticFilter,
+    config.filterType,
+    config.freqHz,
+    config.q,
+    tStart,
+    acquireDynamicFilter,
+  );
+
+  const source = ctx.createBufferSource();
+  sources.push(source);
+  source.buffer = config.buffer;
+
+  const safeAtk = Math.min(rawAtk, Math.max(0.0005, duration * 0.35));
+  const safeDec = Math.max(0.0005, Math.min(rawDec, duration - safeAtk));
+  const envEnd = tStart + safeAtk + safeDec;
+
+  const gainNode = ctx.createGain();
+  nodes.push(gainNode);
+  const safePeak = Math.max(
+    MIN_EXP_GAIN * 2,
+    Number.isFinite(config.peakGain) ? config.peakGain : MIN_EXP_GAIN * 2,
+  );
+  gainNode.gain.value = MIN_EXP_GAIN;
+  setParamValue(gainNode.gain, MIN_EXP_GAIN, tStart);
+  linearRampParam(gainNode.gain, safePeak, tStart + safeAtk);
+  expRampParam(gainNode.gain, MIN_EXP_GAIN, envEnd);
+
+  source.connect(gainNode);
+  gainNode.connect(outputFilter);
+  source.start(tStart, 0, duration);
+
+  return tStart + duration;
+}
+
 // =============================================================================
 // Internal Safe WebAudio Scheduling & Tracking Helpers
 // =============================================================================
@@ -400,8 +660,12 @@ function createTrackedFilter(
   frequencyHz: number,
   q: number,
   t: number,
+  acquireDynamicFilter?: () => BiquadFilterNode,
 ): BiquadFilterNode {
-  const filter = ctx.createBiquadFilter();
+  const filter =
+    typeof acquireDynamicFilter === 'function'
+      ? acquireDynamicFilter()
+      : ctx.createBiquadFilter();
   nodes.push(filter);
   filter.type = type;
   const safeHz = sanitizeFrequency(frequencyHz, ctx.sampleRate);
@@ -409,6 +673,24 @@ function createTrackedFilter(
   setParamValue(filter.frequency, safeHz, t);
   filter.Q.value = sanitizeQ(q);
   return filter;
+}
+
+function createResourceTrackedFilter(
+  resources: ProceduralVoiceResources,
+  type: BiquadFilterType,
+  frequencyHz: number,
+  q: number,
+  t: number,
+): BiquadFilterNode {
+  return createTrackedFilter(
+    resources.ctx,
+    resources.nodes,
+    type,
+    frequencyHz,
+    q,
+    t,
+    readAcquireDynamicFilter(resources),
+  );
 }
 
 function createTrackedEnvelopeGain(
@@ -499,7 +781,7 @@ function scheduleToneLayer(
 interface NoiseLayerConfig {
   readonly buffer: AudioBuffer | null;
   readonly startSec: number;
-  readonly filterType?: 'bandpass' | 'highpass';
+  readonly filterType?: 'bandpass' | 'highpass' | 'lowpass';
   readonly bpStartHz: number;
   readonly bpMidHz?: number;
   readonly bpMidTimeOffsetSec?: number;
@@ -512,7 +794,7 @@ interface NoiseLayerConfig {
 }
 
 /**
- * Schedules a bounded bandpass/highpass-filtered noise layer, safely clamping playback duration
+ * Schedules a bounded bandpass/highpass/lowpass-filtered noise layer, safely clamping playback duration
  * and envelope timing to the buffer length. No-ops gracefully when `buffer` is null.
  * Returns the scheduled end time (`startSec + duration`) or `startSec` if skipped.
  */
@@ -531,7 +813,7 @@ function scheduleFilteredNoiseLayer(
 
   const bufDur = config.buffer.duration;
   const duration = Math.min(desiredDur, bufDur);
-  if (duration <= 0) {
+  if (duration < MIN_STANDALONE_NOISE_SEC) {
     return tStart;
   }
 
@@ -543,40 +825,48 @@ function scheduleFilteredNoiseLayer(
   sources.push(source);
   source.buffer = config.buffer;
 
-  const filter = createTrackedFilter(
-    ctx,
-    nodes,
+  const safeAtk = Math.min(rawAtk, Math.max(0.0005, duration * 0.35));
+  const safeDec = Math.max(0.0005, Math.min(rawDec, duration - safeAtk));
+  const envEnd = Math.min(tStart + duration, tStart + safeAtk + safeDec);
+  const safePeak = Math.max(
+    MIN_EXP_GAIN * 2,
+    Number.isFinite(config.peakGain) ? config.peakGain : MIN_EXP_GAIN * 2,
+  );
+
+  const filter = createResourceTrackedFilter(
+    resources,
     config.filterType ?? 'bandpass',
     config.bpStartHz,
     config.q,
     tStart,
   );
-  const safeAtk = Math.min(rawAtk, Math.max(0.001, duration * 0.35));
-  const safeDec = Math.max(0.002, Math.min(rawDec, duration - safeAtk));
-  const envEnd = tStart + safeAtk + safeDec;
 
   if (
     config.bpMidHz !== undefined &&
     config.bpMidTimeOffsetSec !== undefined &&
     Number.isFinite(config.bpMidTimeOffsetSec) &&
-    config.bpMidTimeOffsetSec > 0.002
+    config.bpMidTimeOffsetSec > 0.002 &&
+    duration > 0.001
   ) {
-    const midTime = tStart + Math.min(config.bpMidTimeOffsetSec, Math.max(0.003, duration * 0.5));
-    expRampParam(filter.frequency, sanitizeFrequency(config.bpMidHz, ctx.sampleRate), midTime);
-    if (config.bpEndHz !== undefined && envEnd > midTime + 0.002) {
-      expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), envEnd);
+    const midTime = Math.min(
+      tStart + duration,
+      tStart + Math.min(config.bpMidTimeOffsetSec, Math.max(0.0005, duration * 0.5)),
+    );
+    if (midTime > tStart + 0.0004) {
+      expRampParam(filter.frequency, sanitizeFrequency(config.bpMidHz, ctx.sampleRate), midTime);
+      if (config.bpEndHz !== undefined && envEnd > midTime + 0.0004) {
+        expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), envEnd);
+      }
     }
   } else if (config.bpEndHz !== undefined) {
-    const sweepEnd = Math.max(tStart + 0.003, envEnd);
-    expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), sweepEnd);
+    const sweepEnd = Math.min(tStart + duration, Math.max(tStart + 0.0005, envEnd));
+    if (sweepEnd > tStart + 0.0004) {
+      expRampParam(filter.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), sweepEnd);
+    }
   }
 
   const gainNode = ctx.createGain();
   nodes.push(gainNode);
-  const safePeak = Math.max(
-    MIN_EXP_GAIN * 2,
-    Number.isFinite(config.peakGain) ? config.peakGain : MIN_EXP_GAIN * 2,
-  );
   gainNode.gain.value = MIN_EXP_GAIN;
   setParamValue(gainNode.gain, MIN_EXP_GAIN, tStart);
   linearRampParam(gainNode.gain, safePeak, tStart + safeAtk);
@@ -641,9 +931,8 @@ export function buildVictoryFanfareVoice(
   const strikeBuf = pickUsableBuffer(whiteNoiseBuffer, pinkNoiseBuffer);
   const shimmerBuf = pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer);
 
-  const masterLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const masterLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     (isFinalBoss ? 3600 : 3300) * filterMul,
     isCalm ? 0.78 : 0.88,
@@ -849,9 +1138,8 @@ export function buildDefeatStingerVoice(
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
-  const veilLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const veilLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     1250 * filterMul,
     isCalm ? 0.78 : 0.9,
@@ -990,7 +1278,7 @@ export function buildShieldGainVoice(
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
   const lpStartHz = Math.min(4200, 3000 * profile.filterBias) * filterMul;
-  const wardLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.08, t);
+  const wardLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.08, t);
   expRampParam(wardLp.frequency, sanitizeFrequency(lpStartHz * 0.76, ctx.sampleRate), t + 0.26);
   wardLp.connect(dest);
 
@@ -1084,9 +1372,8 @@ export function buildBuffGainVoice(
       : profile.buffTriadHz;
 
   const baseLpHz = Math.min(3400, (isEmberBuff ? 2550 : 2350) * profile.filterBias) * filterMul;
-  const hearthLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const hearthLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     baseLpHz * 0.8,
     isCalm ? 0.8 : 0.95,
@@ -1179,7 +1466,7 @@ export function buildBossChargeVoice(
 
   const lpStartHz = 440 * profile.filterBias * filterMul;
   const lpPeakHz = Math.min(3200, 1960 * profile.filterBias) * filterMul;
-  const tensionLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, isCalm ? 0.95 : 1.28, t);
+  const tensionLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.95 : 1.28, t);
   expRampParam(tensionLp.frequency, sanitizeFrequency(lpPeakHz, ctx.sampleRate), t + 0.44);
   tensionLp.connect(dest);
 
@@ -1258,7 +1545,7 @@ export function buildBossElementShiftVoice(
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
   const lpStartHz = Math.min(4400, 2900 * profile.filterBias) * filterMul;
-  const shiftLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.05, t);
+  const shiftLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.05, t);
   expRampParam(shiftLp.frequency, sanitizeFrequency(lpStartHz * 0.68, ctx.sampleRate), t + 0.39);
   shiftLp.connect(dest);
 
@@ -1334,7 +1621,7 @@ export function buildBossInterruptPayoffVoice(
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
   const lpStartHz = Math.min(4800, 3600 * profile.filterBias) * filterMul;
-  const payoffLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, isCalm ? 0.8 : 0.95, t);
+  const payoffLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.8 : 0.95, t);
   expRampParam(payoffLp.frequency, sanitizeFrequency(lpStartHz * 0.62, ctx.sampleRate), t + 0.42);
   payoffLp.connect(dest);
 
@@ -1432,7 +1719,7 @@ export function buildBlockedThudVoice(
   resources: ProceduralVoiceResources,
   opts?: BlockedThudVoiceOptions,
 ): EventVoiceResult {
-  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const { pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
   const isRejected = opts?.kind === 'rejected';
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, atkPad } = resolveCalmEnvelope(
@@ -1442,8 +1729,13 @@ export function buildBlockedThudVoice(
 
   const thudBuf = pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer);
   const lpHz = (isRejected ? 460 : 380) * filterMul;
-  const thudLp = createTrackedFilter(ctx, nodes, 'lowpass', lpHz, isCalm ? 0.75 : 0.88, t);
-  thudLp.connect(dest);
+  const thudLp = createResourceStaticOutputFilter(
+    resources,
+    'lowpass',
+    lpHz,
+    isCalm ? 0.75 : 0.88,
+    t,
+  );
 
   let maxEnd = t;
 
@@ -1572,9 +1864,8 @@ export function buildEncounterStartVoice(
     (tier === 'boss' ? 740 : tier === 'elite' ? 920 : 1280) * filterMul;
   const lpDur = tier === 'boss' ? 0.39 : tier === 'elite' ? 0.34 : isAmbush ? 0.3 : 0.24;
 
-  const stingerLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const stingerLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     baseLpHz,
     isCalm ? 0.85 : 1.05,
@@ -1789,7 +2080,7 @@ export function buildVaultAlarmVoice(
   const clapperBuf = pickUsableBuffer(whiteNoiseBuffer, pinkNoiseBuffer);
   const lpStartHz = (isChase ? 3100 : 2600) * filterMul;
   const lpEndHz = (isChase ? 1550 : 1200) * filterMul;
-  const bellLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.12, t);
+  const bellLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.12, t);
   expRampParam(bellLp.frequency, sanitizeFrequency(lpEndHz, ctx.sampleRate), t + (isChase ? 0.22 : 0.4));
   bellLp.connect(dest);
 
@@ -1922,9 +2213,8 @@ export function buildCorrodeTideSurgeVoice(
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
     resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
 
-  const tideLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const tideLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     1380 * filterMul,
     isCalm ? 0.9 : 1.25,
@@ -2035,15 +2325,20 @@ export function buildWaitSettleVoice(
   resources: ProceduralVoiceResources,
   opts?: WaitSettleVoiceOptions,
 ): EventVoiceResult {
-  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const { pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
   const { effGain, filterMul, noiseGainMul, noiseDurMul, atkPad } = resolveCalmEnvelope(
     opts?.reducedStimulus,
     opts?.gainScale,
   );
 
-  const settleLp = createTrackedFilter(ctx, nodes, 'lowpass', 720 * filterMul, 0.75, t);
-  settleLp.connect(dest);
+  const settleLp = createResourceStaticOutputFilter(
+    resources,
+    'lowpass',
+    720 * filterMul,
+    0.75,
+    t,
+  );
 
   let maxEnd = t;
 
@@ -2108,9 +2403,8 @@ export function buildTrapTriggerVoice(
   let maxEnd = t;
 
   if (kind === 'spike_plate') {
-    const trapLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const trapLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       4200 * filterMul,
       isCalm ? 0.85 : 1.05,
@@ -2183,9 +2477,8 @@ export function buildTrapTriggerVoice(
       }),
     );
   } else if (kind === 'ember_vent') {
-    const ventLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const ventLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2400 * filterMul,
       isCalm ? 0.85 : 1.05,
@@ -2243,9 +2536,8 @@ export function buildTrapTriggerVoice(
     );
   } else {
     // `corrode_snare`: wet corrosive snare clamp
-    const snareLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const snareLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       1950 * filterMul,
       isCalm ? 0.88 : 1.15,
@@ -2329,9 +2621,8 @@ export function buildEvadeWhooshVoice(
 
   const lpStartHz = isCalm ? Math.min(645, 570 * elementBias) : 1600 * elementBias;
   const lpEndHz = isCalm ? Math.min(360, 320 * elementBias) : 720 * elementBias;
-  const whooshLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const whooshLp = createResourceTrackedFilter(
+    resources,
     'lowpass',
     lpStartHz,
     isCalm ? 0.78 : 0.92,
@@ -2446,9 +2737,8 @@ export function buildLandmarkRitualVoice(
   let maxEnd = t;
 
   if (kind === 'sanctuary_enter') {
-    const lanternLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const lanternLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2750 * filterMul,
       isCalm ? 0.78 : 0.9,
@@ -2515,9 +2805,8 @@ export function buildLandmarkRitualVoice(
       }),
     );
   } else if (kind === 'sanctuary_kindle') {
-    const hearthLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const hearthLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2950 * filterMul,
       isCalm ? 0.8 : 0.94,
@@ -2583,9 +2872,8 @@ export function buildLandmarkRitualVoice(
       }),
     );
   } else if (kind === 'sanctuary_meditate') {
-    const bowlLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const bowlLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2100 * filterMul,
       isCalm ? 0.76 : 0.88,
@@ -2668,9 +2956,8 @@ export function buildLandmarkRitualVoice(
       }),
     );
   } else if (kind === 'vault_enter') {
-    const vaultLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const vaultLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       2350 * filterMul,
       isCalm ? 0.82 : 1.04,
@@ -2753,9 +3040,8 @@ export function buildLandmarkRitualVoice(
       }),
     );
   } else if (kind === 'altar_enter') {
-    const altarLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const altarLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       1320 * filterMul,
       isCalm ? 0.82 : 1.02,
@@ -2827,9 +3113,8 @@ export function buildLandmarkRitualVoice(
     );
   } else {
     // `altar_blood_pact`: dark weighty blood-ritual pulse (distinct from bright unlock-chime)
-    const pactLp = createTrackedFilter(
-      ctx,
-      nodes,
+    const pactLp = createResourceTrackedFilter(
+      resources,
       'lowpass',
       1620 * filterMul,
       isCalm ? 0.85 : 1.15,
@@ -2918,4 +3203,1249 @@ export function buildLandmarkRitualVoice(
   }
 
   return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 16. Lore Vault Chime (`buildLoreVaultChimeVoice`)
+// =============================================================================
+
+/**
+ * 秘卷玉音 (Lore Vault Chime):
+ * Mystical jade-whisper + ancient scroll chime for hidden `secret_room_claimed` (`lore_vault`)
+ * moments (~455ms, distinctly warmer and more veiled than bright loot `unlock-chime` and plain `ui-click`):
+ * - Soft parchment/silk rustle (`pinkNoiseBuffer`, subtle bandpass `1150 -> 580Hz`, low gain).
+ * - Serene D-pentatonic jade harmonic interval (`D5` `587.33Hz` -> `A5` `880Hz`) over a warm
+ *   `A4` (`440Hz`) triangle undertone with gentle resonant tail.
+ * - `reducedStimulus: true`: softens gain (`0.55x-0.70x`), lowers LP cutoff (`< 0.8x`), and
+ *   trims the upper `A5` overtone (`< 0.5x`) and parchment noise burst cleanly.
+ */
+export function buildLoreVaultChimeVoice(
+  resources: ProceduralVoiceResources,
+  opts?: LoreVaultChimeVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+
+  const jadeLp = createResourceTrackedFilter(
+    resources,
+    'lowpass',
+    2450 * filterMul,
+    isCalm ? 0.78 : 0.92,
+    t,
+  );
+  expRampParam(jadeLp.frequency, sanitizeFrequency(1320 * filterMul, ctx.sampleRate), t + 0.42);
+  jadeLp.connect(dest);
+
+  let maxEnd = t;
+
+  // Soft parchment / ancient scroll silk rustle (pinkNoise preferred, BP 1150 -> 580Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleFilteredNoiseLayer(resources, {
+      buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+      startSec: t,
+      filterType: 'bandpass',
+      bpStartHz: 1150 * filterMul,
+      bpEndHz: 580 * filterMul,
+      q: isCalm ? 1.45 : 1.85,
+      attackSec: 0.016 + atkPad,
+      decaySec: 0.14 * noiseDurMul,
+      peakGain: 0.032 * effGain * noiseGainMul * (isCalm ? 0.8 : 1.0),
+      output: jadeLp,
+    }),
+  );
+
+  // Warm A4 (440Hz) jade undertone anchoring the scroll reveal
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.018,
+      freqHz: PENTA_D.A4,
+      attackSec: 0.018 + atkPad,
+      decaySec: 0.36,
+      peakGain: 0.068 * effGain,
+      output: jadeLp,
+    }),
+  );
+
+  // Serene D5 (587.33Hz) jade chime body
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.024,
+      freqHz: PENTA_D.D5,
+      attackSec: 0.012 + atkPad,
+      decaySec: 0.38,
+      peakGain: 0.082 * effGain,
+      output: jadeLp,
+    }),
+  );
+
+  // Gentle staggered A5 (880Hz) jade fifth harmonic bloom (deeply trimmed in reducedStimulus)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.095,
+      freqHz: PENTA_D.A5,
+      attackSec: 0.016 + atkPad,
+      decaySec: 0.33,
+      peakGain: 0.044 * effGain * highHarmMul * (isCalm ? 0.68 : 1.0),
+      output: jadeLp,
+    }),
+  );
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 17. Boss Summon (`buildBossSummonVoice`)
+// =============================================================================
+
+/**
+ * 妖将召临 (Boss Summon):
+ * Ominous nocturnal bronze arrival weight for `boss_summoned` reinforcements (~462ms),
+ * designed with restrained headroom (`<= 0.24`) and low-mid spectral placement to layer
+ * cleanly alongside locked `unit-swap` without clipping or overlapping mud:
+ * - Deep bronze summoning rumble (`110 -> 82.4Hz`, A2 -> E2 sine drop).
+ * - Short shadowy air surge (`pinkNoiseBuffer`, lowpass `680 -> 240Hz`, subtly WuXing-tinted).
+ * - Ominous minor-sixth / fifth dark metallic chime (`A3` `220Hz` + `F4` `349.23Hz`) plus
+ *   WuXing-tinted upper metallic overtone (`resolveWuXingProfile(opts?.element)`).
+ * - `reducedStimulus: true`: softens gain, lowers LP cutoff, and attenuates the upper metallic
+ *   overtone (`< 0.5x`) while preserving the ominous rumble and dark interval identity.
+ */
+export function buildBossSummonVoice(
+  resources: ProceduralVoiceResources,
+  opts?: BossSummonVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const profile = resolveWuXingProfile(opts?.element);
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+
+  const lpStartHz = Math.min(2400, 1520 * profile.filterBias) * filterMul;
+  const lpEndHz = Math.min(1000, 620 * profile.filterBias) * filterMul;
+  const summonLp = createResourceTrackedFilter(
+    resources,
+    'lowpass',
+    lpStartHz,
+    isCalm ? 0.84 : 1.06,
+    t,
+  );
+  expRampParam(summonLp.frequency, sanitizeFrequency(lpEndHz, ctx.sampleRate), t + 0.44);
+  summonLp.connect(dest);
+
+  let maxEnd = t;
+
+  // Deep nocturnal bronze summoning rumble (A2 110Hz -> E2 82.4Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t,
+      freqHz: PENTA_A.A2,
+      endFreqHz: 82.4,
+      freqRampSec: 0.36,
+      attackSec: 0.018 + atkPad,
+      decaySec: 0.43,
+      peakGain: 0.092 * effGain,
+      output: summonLp,
+    }),
+  );
+
+  // Short shadowy air surge (pinkNoise preferred, LP 680 -> 240Hz with subtle WuXing filter bias)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleFilteredNoiseLayer(resources, {
+      buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+      startSec: t + 0.006,
+      filterType: 'lowpass',
+      bpStartHz: 680 * profile.filterBias * filterMul,
+      bpEndHz: 240 * profile.filterBias * filterMul,
+      q: isCalm ? 0.85 : 1.15,
+      attackSec: 0.022 + atkPad,
+      decaySec: 0.21 * noiseDurMul,
+      peakGain: 0.038 * effGain * noiseGainMul,
+      output: summonLp,
+    }),
+  );
+
+  // Ominous dark metallic chime lower body (A3 220Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.032,
+      freqHz: PENTA_A.A3,
+      endFreqHz: 216.0,
+      freqRampSec: 0.34,
+      attackSec: 0.016 + atkPad,
+      decaySec: 0.38,
+      peakGain: 0.056 * effGain,
+      output: summonLp,
+    }),
+  );
+
+  // Ominous minor-sixth dark chime (F4 349.23Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.056,
+      freqHz: PENTA_D.F4,
+      endFreqHz: 344.0,
+      freqRampSec: 0.32,
+      attackSec: 0.018 + atkPad,
+      decaySec: 0.37,
+      peakGain: 0.05 * effGain,
+      output: summonLp,
+    }),
+  );
+
+  // WuXing-tinted upper dark metallic overtone (cleanly attenuated in reducedStimulus)
+  const overtoneHz = PENTA_D.F4 * profile.overtoneRatio;
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.062,
+      freqHz: overtoneHz,
+      endFreqHz: overtoneHz * 0.985,
+      freqRampSec: 0.28,
+      attackSec: 0.014 + atkPad,
+      decaySec: 0.29,
+      peakGain: 0.028 * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+      output: summonLp,
+    }),
+  );
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 18. Stele Brazier Ignite (`buildSteleBrazierIgniteVoice`)
+// =============================================================================
+
+/**
+ * 残碑引雾灯 (2F Stele Mist-Brazier Ignition):
+ * Nocturnal Eastern stone-hearth ignition & mist-clearing jade-lantern chime for
+ * `stele_brazier_ignited` (~455ms quiet / ~473ms alerted, restrained headroom `<= 0.25`):
+ * - Quiet (`alertedEnemies: false`): soft cinder-flare bandpass noise burst
+ *   (`pinkNoiseBuffer` preferred, sweeping `1320 -> 520Hz`, ~160ms), warm stone-hearth
+ *   rising low-mid triangle bloom (`D3 146.83Hz -> A3 220Hz`), and mist-clearing
+ *   D-pentatonic jade-lantern chime (`D4 293.66Hz` + `A4 440Hz` + subtle `D5 587.33Hz` air).
+ * - Alerted (`alertedEnemies: true`): adds a brighter flame flare (`1520 -> 580Hz` BP & brighter
+ *   master LP), a low `A2` (`110Hz`) resonant patrol-tension pulse, and a minor-second-free dark
+ *   bronze warning shimmer (`E4 329.63Hz` + `E5 659.26Hz`) for immediate tactical contrast.
+ * - `reducedStimulus: true`: softens peak gain (`0.55x–0.70x`), lowers master LP (`< 0.8x`),
+ *   deeply trims upper `D5` and bronze warning overtones (`< 0.5x`), and attenuates cinder-flare
+ *   noise while preserving clear quiet-vs-alerted distinction.
+ */
+export function buildSteleBrazierIgniteVoice(
+  resources: ProceduralVoiceResources,
+  opts?: SteleBrazierIgniteVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const alertedEnemies = opts?.alertedEnemies === true;
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+
+  const brazierLp = createResourceTrackedFilter(
+    resources,
+    'lowpass',
+    (alertedEnemies ? 2920 : 2550) * filterMul,
+    isCalm ? (alertedEnemies ? 0.82 : 0.78) : alertedEnemies ? 1.04 : 0.94,
+    t,
+  );
+  expRampParam(
+    brazierLp.frequency,
+    sanitizeFrequency((alertedEnemies ? 1420 : 1280) * filterMul, ctx.sampleRate),
+    t + (alertedEnemies ? 0.45 : 0.43),
+  );
+  brazierLp.connect(dest);
+
+  let maxEnd = t;
+
+  // Soft cinder-flare bandpass noise burst (pinkNoise preferred, 1320 -> 520Hz quiet / 1520 -> 580Hz alerted, ~160ms)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleFilteredNoiseLayer(resources, {
+      buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+      startSec: t,
+      filterType: 'bandpass',
+      bpStartHz: (alertedEnemies ? 1520 : 1320) * filterMul,
+      bpEndHz: (alertedEnemies ? 580 : 520) * filterMul,
+      q: isCalm ? (alertedEnemies ? 1.55 : 1.45) : alertedEnemies ? 2.05 : 1.85,
+      attackSec: (alertedEnemies ? 0.01 : 0.012) + atkPad,
+      decaySec: (alertedEnemies ? 0.148 : 0.142) * noiseDurMul,
+      peakGain: (alertedEnemies ? 0.058 : 0.052) * effGain * noiseGainMul * (isCalm ? 0.82 : 1.0),
+      output: brazierLp,
+    }),
+  );
+
+  // Warm stone-hearth rising low-mid triangle bloom (D3 146.83Hz -> A3 220Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.008,
+      freqHz: PENTA_D.D3,
+      endFreqHz: PENTA_D.A3,
+      freqRampSec: 0.24,
+      attackSec: 0.024 + atkPad,
+      decaySec: 0.34,
+      peakGain: (alertedEnemies ? 0.072 : 0.084) * effGain,
+      output: brazierLp,
+    }),
+  );
+
+  if (alertedEnemies) {
+    // Low A2 (110Hz) resonant bronze patrol-tension pulse
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.026,
+        freqHz: PENTA_A.A2,
+        endFreqHz: 106.5,
+        freqRampSec: 0.36,
+        attackSec: 0.024 + atkPad,
+        decaySec: 0.385,
+        peakGain: 0.068 * effGain,
+        output: brazierLp,
+      }),
+    );
+  }
+
+  // Mist-clearing D-pentatonic jade-lantern chime: D4 (293.66Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.048,
+      freqHz: PENTA_D.D4,
+      attackSec: 0.014 + atkPad,
+      decaySec: 0.35,
+      peakGain: (alertedEnemies ? 0.072 : 0.084) * effGain,
+      output: brazierLp,
+    }),
+  );
+
+  // Mist-clearing jade-lantern fifth: A4 (440Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.092,
+      freqHz: PENTA_D.A4,
+      attackSec: 0.014 + atkPad,
+      decaySec: 0.335,
+      peakGain: (alertedEnemies ? 0.078 : 0.092) * effGain,
+      output: brazierLp,
+    }),
+  );
+
+  // Subtle D5 (587.33Hz) mist-clearing air overtone (deeply trimmed in reducedStimulus)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.132,
+      freqHz: PENTA_D.D5,
+      attackSec: 0.018 + atkPad,
+      decaySec: 0.285,
+      peakGain: (alertedEnemies ? 0.034 : 0.044) * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+      output: brazierLp,
+    }),
+  );
+
+  if (alertedEnemies) {
+    // Dark bronze warning shimmer lower partial (E4 329.63Hz, minor-second-free)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.118,
+        freqHz: PENTA_A.E4,
+        endFreqHz: 326.0,
+        freqRampSec: 0.31,
+        attackSec: 0.018 + atkPad,
+        decaySec: 0.32,
+        peakGain: 0.044 * effGain * (isCalm ? 0.72 : 1.0),
+        output: brazierLp,
+      }),
+    );
+
+    // Eerie A-minor bronze warning upper partial (E5 659.26Hz, deeply trimmed in reducedStimulus)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.148,
+        freqHz: PENTA_A.E5,
+        endFreqHz: 651.0,
+        freqRampSec: 0.28,
+        attackSec: 0.016 + atkPad,
+        decaySec: 0.295,
+        peakGain: 0.034 * effGain * highHarmMul * (isCalm ? 0.62 : 1.0),
+        output: brazierLp,
+      }),
+    );
+  }
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 19. Floor Descend (`buildFloorDescendVoice`)
+// =============================================================================
+
+const FLOOR_DESCEND_NORMAL_CHORDS: readonly (readonly [number, number, number])[] = Object.freeze([
+  Object.freeze([PENTA_D.D4, PENTA_D.A4, PENTA_D.D5] as const),
+  Object.freeze([PENTA_D.C4, PENTA_D.G4, PENTA_D.C5] as const),
+  Object.freeze([PENTA_D.A3, PENTA_D.F4, PENTA_D.A4] as const),
+  Object.freeze([PENTA_D.G3, PENTA_D.D4, PENTA_D.G4] as const),
+]);
+
+const FLOOR_DESCEND_BOSS_CHORDS: readonly (readonly [number, number, number])[] = Object.freeze([
+  Object.freeze([PENTA_A.A3, PENTA_A.E4, PENTA_A.A3 * 2.14] as const),
+  Object.freeze([PENTA_A.G3, PENTA_A.D4, PENTA_A.G3 * 2.14] as const),
+  Object.freeze([PENTA_A.E3, PENTA_A.C4, PENTA_A.E3 * 2.14] as const),
+  Object.freeze([PENTA_A.D3, PENTA_A.A3, PENTA_A.D3 * 2.14] as const),
+]);
+
+const FLOOR_DESCEND_STEPS: readonly {
+  readonly offset: number;
+  readonly startHz: number;
+  readonly endHz: number;
+  readonly decay: number;
+  readonly peak: number;
+}[] = Object.freeze([
+  Object.freeze({ offset: 0.0, startHz: 960, endHz: 440, decay: 0.044, peak: 0.048 }),
+  Object.freeze({ offset: 0.072, startHz: 740, endHz: 340, decay: 0.05, peak: 0.044 }),
+  Object.freeze({ offset: 0.144, startHz: 560, endHz: 250, decay: 0.056, peak: 0.052 }),
+]);
+
+/**
+ * 石阶下行 (Floor Descent & Theme Arrival):
+ * Nocturnal flagstone staircase descent into deeper pagoda chambers (~456ms normal / ~470ms boss,
+ * summed peak strictly bounded `<= 0.25`):
+ * - 3 quick descending nocturnal flagstone steps (`0ms`, `+72ms`, `+144ms`): short muted bandpass
+ *   stone taps (`pinkNoiseBuffer` preferred, sweeping progressively darker/deeper per step and floor).
+ * - Warm low resonant stone chamber pulse (`165Hz -> 124Hz` on F2, deepening progressively across
+ *   floors 2..5, and settling strictly deeper onto `A2 110Hz` on `isBossFloor: true`).
+ * - Subtle floor-tuned arrival harmonic shimmer (`+160ms`): D-pentatonic (`PENTA_D`) on normal
+ *   floors vs darker A-minor bronze resonance (`PENTA_A` + `2.14x` inharmonic partial) on boss floors,
+ *   stepping deeper in pitch center as `floor` advances `2 -> 5`.
+ * - `reducedStimulus: true`: softens peak (`0.55x–0.70x`), lowers LP cutoff (`< 0.8x`), trims
+ *   upper shimmer (`< 0.5x`), and softens noise taps cleanly.
+ */
+export function buildFloorDescendVoice(
+  resources: ProceduralVoiceResources,
+  opts?: FloorDescendVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const rawFloor = readOwnOption<unknown>(opts, 'floor');
+  const floorLevel = resolveFloorDescendLevel(typeof rawFloor === 'number' ? rawFloor : undefined);
+  const depthStep = floorLevel - 2;
+  const isBossFloor = readOwnOption<unknown>(opts, 'isBossFloor') === true;
+  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
+  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
+  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(rawReduced, gainScale);
+
+  const lpStartHz = (isBossFloor ? 1920 - depthStep * 110 : 2480 - depthStep * 140) * filterMul;
+  const lpEndHz = (isBossFloor ? 820 - depthStep * 50 : 1160 - depthStep * 70) * filterMul;
+  const descendLp = createResourceTrackedFilter(
+    resources,
+    'lowpass',
+    lpStartHz,
+    isCalm ? 0.8 : isBossFloor ? 1.04 : 0.92,
+    t,
+  );
+  expRampParam(
+    descendLp.frequency,
+    sanitizeFrequency(lpEndHz, ctx.sampleRate),
+    t + (isBossFloor ? 0.455 : 0.44),
+  );
+  descendLp.connect(dest);
+
+  let maxEnd = t;
+
+  // 3 quick descending nocturnal flagstone steps (0ms, +72ms, +144ms), progressively darker
+  const stepBuf = pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer);
+  const stepFilterScale = (1 - depthStep * 0.055) * (isBossFloor ? 0.88 : 1.0);
+  for (const step of FLOOR_DESCEND_STEPS) {
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleFilteredNoiseLayer(resources, {
+        buffer: stepBuf,
+        startSec: t + step.offset,
+        filterType: 'bandpass',
+        bpStartHz: step.startHz * stepFilterScale * filterMul,
+        bpEndHz: step.endHz * stepFilterScale * filterMul,
+        q: isCalm ? 1.55 : 2.1,
+        attackSec: 0.003 + atkPad * 0.5,
+        decaySec: step.decay * noiseDurMul,
+        peakGain: step.peak * effGain * noiseGainMul * (isCalm ? 0.82 : 1.0),
+        output: descendLp,
+      }),
+    );
+  }
+
+  // Warm low resonant stone chamber pulse (165 -> 124Hz normal F2, deepening F2..F5; deeper boss A2 110Hz)
+  const pulseDepthMul = 1 - depthStep * 0.03;
+  const pulseStartHz = isBossFloor ? 138 * (1 - depthStep * 0.025) : 165 * pulseDepthMul;
+  const pulseEndHz = isBossFloor ? PENTA_A.A2 : 124 * pulseDepthMul;
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.012,
+      freqHz: pulseStartHz,
+      endFreqHz: pulseEndHz,
+      freqRampSec: 0.34,
+      attackSec: 0.026 + atkPad,
+      decaySec: isBossFloor ? 0.416 : 0.402,
+      peakGain: (isBossFloor ? 0.098 : 0.092) * effGain,
+      output: descendLp,
+    }),
+  );
+
+  // Subtle floor-tuned arrival harmonic shimmer (+160ms, D-pentatonic normal vs A-minor bronze boss)
+  const chord = isBossFloor
+    ? FLOOR_DESCEND_BOSS_CHORDS[depthStep]!
+    : FLOOR_DESCEND_NORMAL_CHORDS[depthStep]!;
+  const [arrivalRoot, arrivalMid, arrivalUpper] = chord;
+
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.16,
+      freqHz: arrivalRoot,
+      ...(isBossFloor ? { endFreqHz: arrivalRoot * 0.99, freqRampSec: 0.24 } : {}),
+      attackSec: 0.018 + atkPad,
+      decaySec: isBossFloor ? 0.278 : 0.264,
+      peakGain: (isBossFloor ? 0.082 : 0.078) * effGain,
+      output: descendLp,
+    }),
+  );
+
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.178,
+      freqHz: arrivalMid,
+      ...(isBossFloor ? { endFreqHz: arrivalMid * 0.99, freqRampSec: 0.22 } : {}),
+      attackSec: 0.016 + atkPad,
+      decaySec: isBossFloor ? 0.258 : 0.246,
+      peakGain: (isBossFloor ? 0.064 : 0.066) * effGain,
+      output: descendLp,
+    }),
+  );
+
+  // Upper floor arrival shimmer / bronze inharmonic partial (deeply trimmed < 0.5x in reducedStimulus)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.194,
+      freqHz: arrivalUpper,
+      ...(isBossFloor ? { endFreqHz: arrivalUpper * 0.985, freqRampSec: 0.2 } : {}),
+      attackSec: 0.018 + atkPad,
+      decaySec: isBossFloor ? 0.24 : 0.228,
+      peakGain: (isBossFloor ? 0.036 : 0.038) * effGain * highHarmMul * (isCalm ? 0.68 : 1.0),
+      output: descendLp,
+    }),
+  );
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 20. Elite Trial Ritual Bell (`buildEliteTrialVoice`)
+// =============================================================================
+
+/**
+ * 精锐试炼 (Elite Gauntlet Ritual Bell):
+ * Three distinct nocturnal Eastern bronze/stone cues for the Elite Trial chamber (~442–460ms,
+ * summed peak strictly bounded `<= 0.25`):
+ * - `enter` (default): solemn bronze gauntlet bell (`A3 220Hz` + inharmonic bronze partial `2.14x`
+ *   + `A2 110Hz` anchor + subtle warm chamber brush) signaling high-stakes chamber entry.
+ * - `accept`: resolute ascending bronze fifth strike (`D4 -> A4` + upper `2.14x` bronze crown +
+ *   crisp metallic air strike) signaling gauntlet commitment.
+ * - `decline`: restrained low muted stone-bow settle (`E3 -> D3` soft triangle/sine + veiled
+ *   `D4` harmonic whisper + soft stone-air hush) signaling cautious bypass.
+ * - `reducedStimulus: true`: softens peak (`0.55x–0.70x`), lowers LP cutoff (`< 0.8x`), and trims
+ *   upper harmonics (`< 0.5x`) cleanly across all 3 variants.
+ */
+export function buildEliteTrialVoice(
+  resources: ProceduralVoiceResources,
+  opts?: EliteTrialVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const rawKind = readOwnOption<unknown>(opts, 'kind');
+  const kind = resolveEliteTrialKind(
+    typeof rawKind === 'string' ? (rawKind as EliteTrialVoiceKind) : undefined,
+  );
+  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
+  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
+  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(rawReduced, gainScale);
+
+  let maxEnd = t;
+
+  if (kind === 'accept') {
+    const trialLp = createResourceTrackedFilter(
+      resources,
+      'lowpass',
+      2850 * filterMul,
+      isCalm ? 0.84 : 1.08,
+      t,
+    );
+    expRampParam(trialLp.frequency, sanitizeFrequency(1480 * filterMul, ctx.sampleRate), t + 0.445);
+    trialLp.connect(dest);
+
+    // Crisp metallic air strike (whiteNoise preferred)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleFilteredNoiseLayer(resources, {
+        buffer: pickUsableBuffer(whiteNoiseBuffer, pinkNoiseBuffer),
+        startSec: t,
+        filterType: 'bandpass',
+        bpStartHz: 2650 * filterMul,
+        bpEndHz: 1380 * filterMul,
+        q: isCalm ? 2.1 : 3.2,
+        attackSec: 0.002 + atkPad * 0.5,
+        decaySec: 0.042 * noiseDurMul,
+        peakGain: 0.036 * effGain * noiseGainMul * (isCalm ? 0.8 : 1.0),
+        output: trialLp,
+      }),
+    );
+
+    // Low resolute bronze root anchor (D3 146.83Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t,
+        freqHz: PENTA_D.D3,
+        attackSec: 0.012 + atkPad,
+        decaySec: 0.39,
+        peakGain: 0.056 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    // Resolute ascending bronze fifth: D4 (293.66Hz) -> A4 (440Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'triangle',
+        startSec: t + 0.004,
+        freqHz: PENTA_D.D4,
+        attackSec: 0.006 + atkPad,
+        decaySec: 0.36,
+        peakGain: 0.088 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.084,
+        freqHz: PENTA_D.A4,
+        attackSec: 0.008 + atkPad,
+        decaySec: 0.354,
+        peakGain: 0.098 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    // Upper metallic bronze crown partial (A4 * 2.14, deeply trimmed in reducedStimulus)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.086,
+        freqHz: PENTA_D.A4 * 2.14,
+        attackSec: 0.006 + atkPad,
+        decaySec: 0.24,
+        peakGain: 0.03 * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+        output: trialLp,
+      }),
+    );
+  } else if (kind === 'decline') {
+    const trialLp = createResourceTrackedFilter(
+      resources,
+      'lowpass',
+      1280 * filterMul,
+      isCalm ? 0.74 : 0.84,
+      t,
+    );
+    expRampParam(trialLp.frequency, sanitizeFrequency(580 * filterMul, ctx.sampleRate), t + 0.425);
+    trialLp.connect(dest);
+
+    // Soft muted stone-air hush (pinkNoise preferred)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleFilteredNoiseLayer(resources, {
+        buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+        startSec: t + 0.008,
+        filterType: 'lowpass',
+        bpStartHz: 520 * filterMul,
+        bpEndHz: 260 * filterMul,
+        q: isCalm ? 0.75 : 0.95,
+        attackSec: 0.026 + atkPad,
+        decaySec: 0.16 * noiseDurMul,
+        peakGain: 0.02 * effGain * noiseGainMul * (isCalm ? 0.8 : 1.0),
+        output: trialLp,
+      }),
+    );
+
+    // Restrained low muted stone-bow settle: E3 (164.81Hz) -> D3 (146.83Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'triangle',
+        startSec: t,
+        freqHz: PENTA_A.E3,
+        endFreqHz: 162.0,
+        freqRampSec: 0.22,
+        attackSec: 0.022 + atkPad,
+        decaySec: 0.25,
+        peakGain: 0.076 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.092,
+        freqHz: PENTA_D.D3,
+        endFreqHz: 145.0,
+        freqRampSec: 0.3,
+        attackSec: 0.024 + atkPad,
+        decaySec: 0.312,
+        peakGain: 0.088 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    // Veiled muted octave whisper (D4, deeply trimmed in reducedStimulus)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.098,
+        freqHz: PENTA_D.D4,
+        attackSec: 0.026 + atkPad,
+        decaySec: 0.22,
+        peakGain: 0.02 * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+        output: trialLp,
+      }),
+    );
+  } else {
+    // `enter`: solemn bronze gauntlet bell (A3 220Hz + 2.14x inharmonic partial + warm chamber brush)
+    const trialLp = createResourceTrackedFilter(
+      resources,
+      'lowpass',
+      2150 * filterMul,
+      isCalm ? 0.84 : 1.06,
+      t,
+    );
+    expRampParam(trialLp.frequency, sanitizeFrequency(960 * filterMul, ctx.sampleRate), t + 0.445);
+    trialLp.connect(dest);
+
+    // Subtle warm chamber brush (pinkNoise preferred)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleFilteredNoiseLayer(resources, {
+        buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+        startSec: t + 0.024,
+        filterType: 'bandpass',
+        bpStartHz: 780 * filterMul,
+        bpEndHz: 340 * filterMul,
+        q: isCalm ? 1.45 : 1.85,
+        attackSec: 0.032 + atkPad,
+        decaySec: 0.175 * noiseDurMul,
+        peakGain: 0.026 * effGain * noiseGainMul * (isCalm ? 0.82 : 1.0),
+        output: trialLp,
+      }),
+    );
+
+    // Deep bronze resonance foundation (A2 110Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.008,
+        freqHz: PENTA_A.A2,
+        endFreqHz: 108.0,
+        freqRampSec: 0.36,
+        attackSec: 0.018 + atkPad,
+        decaySec: 0.414,
+        peakGain: 0.064 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    // Solemn bronze gauntlet bell fundamental (A3 220Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'triangle',
+        startSec: t + 0.004,
+        freqHz: PENTA_A.A3,
+        endFreqHz: 218.2,
+        freqRampSec: 0.38,
+        attackSec: 0.008 + atkPad,
+        decaySec: 0.422,
+        peakGain: 0.094 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    // Inharmonic bronze bell partial (A3 * 2.14 = 470.8Hz, deeply trimmed in reducedStimulus)
+    const partialHz = PENTA_A.A3 * 2.14;
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.006,
+        freqHz: partialHz,
+        endFreqHz: partialHz * 0.99,
+        freqRampSec: 0.32,
+        attackSec: 0.006 + atkPad,
+        decaySec: 0.34,
+        peakGain: 0.032 * effGain * highHarmMul * (isCalm ? 0.68 : 1.0),
+        output: trialLp,
+      }),
+    );
+
+    // Subtle high bronze rim shimmer (A3 * 3.18 = 699.6Hz, deeply trimmed in reducedStimulus)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.008,
+        freqHz: PENTA_A.A3 * 3.18,
+        attackSec: 0.005 + atkPad,
+        decaySec: 0.21,
+        peakGain: 0.016 * effGain * highHarmMul * (isCalm ? 0.62 : 1.0),
+        output: trialLp,
+      }),
+    );
+  }
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 21. Relic Synergy Resonance / Peak (`buildRelicSynergyVoice`)
+// =============================================================================
+
+/** E6 (A4 = 440Hz, perfect fifth above A5 880Hz) for 3-piece Relic Peak bell shimmer. */
+const NOTE_E6_HZ = 1318.51;
+
+/**
+ * 圣物共鸣 / 极鸣 (Relic Synergy Resonance & Peak):
+ * Nocturnal jade/bronze harmonic chime for 2-piece (`resonance`) and 3-piece (`peak`) relic
+ * synergy activations, with strictly post-envelope optional `getStaticFilter` routing and atomic
+ * zero-leak rollback on any mid-voice throw:
+ * - `tier: 2` (共鸣, `~0.42s`): crisp ascending fifth bronze-jade chime (`D5 -> A5`) + subtle
+ *   bronze upper sheen + post-envelope filtered lantern shimmer.
+ * - `tier: 3` (极鸣, `~0.62s`): fuller 3-voice harmonic bloom (`D5 -> A5 -> E6` bell shimmer +
+ *   warm `D4` resonance undertone + bronze overtone + brighter lantern shimmer), strictly bounded
+ *   peak `< 0.28 * gainScale`.
+ * - `reducedStimulus: true`: softens brightness (`< 0.8x` LP/BP, `< 0.5x` upper shimmer), lowers
+ *   peak (`0.55x–0.70x`), and tightens duration cleanly.
+ */
+export function buildRelicSynergyVoice(
+  ctx: AudioContext,
+  dest: GainNode,
+  noiseBuf: AudioBuffer | null,
+  startSec: number,
+  opts?: RelicSynergyVoiceOptions,
+): StandaloneEventVoiceResult {
+  const t = sanitizeTime(typeof startSec === 'number' ? startSec : 0);
+  const tierKind = resolveRelicSynergyTier(readOwnOption<unknown>(opts, 'tier'));
+  const isPeakTier = tierKind === 'peak';
+  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
+  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
+  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
+  const getStaticFilter = readStaticFilterGetter(opts);
+  const acquireDynamicFilter = readAcquireDynamicFilter(opts);
+
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(rawReduced, gainScale);
+  const durMul = isCalm ? 0.8 : 1.0;
+  const staggerMul = isCalm ? 0.88 : 1.0;
+  const safeNoiseBuf = pickUsableBuffer(noiseBuf);
+
+  const sources: AudioScheduledSourceNode[] = [];
+  const nodes: AudioNode[] = [];
+  const resources: ProceduralVoiceResources = {
+    ctx,
+    dest,
+    startTimeSec: t,
+    whiteNoiseBuffer: safeNoiseBuf,
+    pinkNoiseBuffer: safeNoiseBuf,
+    rng: () => 0,
+    sources,
+    nodes,
+  };
+
+  try {
+    const outputLp = createStaticOutputFilter(
+      ctx,
+      dest,
+      nodes,
+      getStaticFilter,
+      'lowpass',
+      (isPeakTier ? 4400 : 3200) * filterMul,
+      isCalm ? (isPeakTier ? 0.8 : 0.78) : isPeakTier ? 0.92 : 0.85,
+      t,
+      acquireDynamicFilter,
+    );
+
+    let maxEnd = t;
+
+    if (isPeakTier) {
+      // Warm D4 (293.66Hz) resonance undertone anchoring the 3-piece peak bloom
+      maxEnd = Math.max(
+        maxEnd,
+        scheduleToneLayer(resources, {
+          type: 'triangle',
+          startSec: t,
+          freqHz: PENTA_D.D4,
+          attackSec: 0.022 + atkPad,
+          decaySec: 0.56 * durMul,
+          peakGain: 0.068 * effGain,
+          output: outputLp,
+        }),
+      );
+
+      // Bloom voice 1: D5 (587.33Hz)
+      maxEnd = Math.max(
+        maxEnd,
+        scheduleToneLayer(resources, {
+          type: 'triangle',
+          startSec: t + 0.004,
+          freqHz: PENTA_D.D5,
+          attackSec: 0.008 + atkPad,
+          decaySec: 0.42 * durMul,
+          peakGain: 0.082 * effGain,
+          output: outputLp,
+        }),
+      );
+
+      // Subtle bronze bell overtone on D5 (D5 * 2.14 = 1256.89Hz)
+      maxEnd = Math.max(
+        maxEnd,
+        scheduleToneLayer(resources, {
+          type: 'sine',
+          startSec: t + 0.008,
+          freqHz: PENTA_D.D5 * 2.14,
+          attackSec: 0.006 + atkPad,
+          decaySec: 0.24 * durMul,
+          peakGain: 0.024 * effGain * highHarmMul * (isCalm ? 0.62 : 1.0),
+          output: outputLp,
+        }),
+      );
+
+      // Bloom voice 2: A5 (880Hz) ascending fifth
+      maxEnd = Math.max(
+        maxEnd,
+        scheduleToneLayer(resources, {
+          type: 'sine',
+          startSec: t + 0.088 * staggerMul,
+          freqHz: PENTA_D.A5,
+          attackSec: 0.008 + atkPad,
+          decaySec: 0.44 * durMul,
+          peakGain: 0.088 * effGain,
+          output: outputLp,
+        }),
+      );
+
+      // Bloom voice 3: E6 (1318.51Hz) crystalline bell shimmer (softened < 0.5x in reducedStimulus)
+      maxEnd = Math.max(
+        maxEnd,
+        scheduleToneLayer(resources, {
+          type: 'sine',
+          startSec: t + 0.176 * staggerMul,
+          freqHz: NOTE_E6_HZ,
+          attackSec: 0.01 + atkPad,
+          decaySec: 0.42 * durMul,
+          peakGain: 0.074 * effGain * highHarmMul * (isCalm ? 0.78 : 1.0),
+          output: outputLp,
+        }),
+      );
+
+      // Filtered lantern shimmer routed strictly post-envelope into static bandpass
+      maxEnd = Math.max(
+        maxEnd,
+        scheduleStandaloneNoiseLayer({
+          ctx,
+          dest,
+          sources,
+          nodes,
+          getStaticFilter,
+          ...(acquireDynamicFilter !== undefined ? { acquireDynamicFilter } : {}),
+          buffer: safeNoiseBuf,
+          startSec: t + 0.02,
+          filterType: 'bandpass',
+          freqHz: 3400 * filterMul,
+          q: isCalm ? 1.8 : 2.6,
+          attackSec: 0.022 + atkPad,
+          decaySec: 0.24 * durMul * noiseDurMul,
+          peakGain: 0.032 * effGain * noiseGainMul * (isCalm ? 0.78 : 1.0),
+        }),
+      );
+    } else {
+      // Tier 2 (共鸣): crisp ascending fifth bronze-jade chime (D5 -> A5, ~0.42s)
+      maxEnd = Math.max(
+        maxEnd,
+        scheduleToneLayer(resources, {
+          type: 'triangle',
+          startSec: t,
+          freqHz: PENTA_D.D5,
+          attackSec: 0.008 + atkPad,
+          decaySec: 0.3 * durMul,
+          peakGain: 0.092 * effGain,
+          output: outputLp,
+        }),
+      );
+
+      // Subtle bronze upper chime sheen (D5 * 2.14, trimmed < 0.5x in reducedStimulus)
+      maxEnd = Math.max(
+        maxEnd,
+        scheduleToneLayer(resources, {
+          type: 'sine',
+          startSec: t + 0.004,
+          freqHz: PENTA_D.D5 * 2.14,
+          attackSec: 0.006 + atkPad,
+          decaySec: 0.18 * durMul,
+          peakGain: 0.024 * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+          output: outputLp,
+        }),
+      );
+
+      // Ascending fifth crown: A5 (880Hz)
+      maxEnd = Math.max(
+        maxEnd,
+        scheduleToneLayer(resources, {
+          type: 'sine',
+          startSec: t + 0.088 * staggerMul,
+          freqHz: PENTA_D.A5,
+          attackSec: 0.008 + atkPad,
+          decaySec: 0.31 * durMul,
+          peakGain: 0.098 * effGain,
+          output: outputLp,
+        }),
+      );
+
+      // Subtle post-envelope filtered lantern shimmer
+      maxEnd = Math.max(
+        maxEnd,
+        scheduleStandaloneNoiseLayer({
+          ctx,
+          dest,
+          sources,
+          nodes,
+          getStaticFilter,
+          ...(acquireDynamicFilter !== undefined ? { acquireDynamicFilter } : {}),
+          buffer: safeNoiseBuf,
+          startSec: t + 0.016,
+          filterType: 'bandpass',
+          freqHz: 2600 * filterMul,
+          q: isCalm ? 1.7 : 2.4,
+          attackSec: 0.018 + atkPad,
+          decaySec: 0.16 * durMul * noiseDurMul,
+          peakGain: 0.028 * effGain * noiseGainMul * (isCalm ? 0.8 : 1.0),
+        }),
+      );
+    }
+
+    return {
+      endTimeSec: maxEnd + VOICE_END_MARGIN_SEC,
+      sources,
+      nodes,
+    };
+  } catch (error) {
+    rollbackStandaloneVoice(sources, nodes);
+    throw error;
+  }
+}
+
+// =============================================================================
+// 22. Run Relight Ignition (`buildRunRelightVoice`)
+// =============================================================================
+
+/**
+ * 重燃残灯 (Run Relight Ignition & Amber Lantern Bloom):
+ * Tactile nocturnal flint-ignition spark + warm amber lantern bloom (~0.38s), with strictly
+ * post-envelope optional `getStaticFilter` routing, graceful `noiseBuf === null` fallback, and
+ * atomic zero-leak rollback on any mid-voice throw:
+ * - Short filtered flint-ignition noise spark (skipped cleanly when `noiseBuf === null`) +
+ *   crisp striker micro-body click (`640 -> 294Hz`).
+ * - Warm amber lantern low-mid rise (`D3 146.83Hz -> A3 220Hz`) + soft `D4` (`293.66Hz`) lantern
+ *   tone + delicate `D5` lantern glow.
+ * - `reducedStimulus: true`: softens transient & peak (`0.55x–0.70x`), lowers LP/BP cutoff, and
+ *   shortens tail cleanly.
+ */
+export function buildRunRelightVoice(
+  ctx: AudioContext,
+  dest: GainNode,
+  noiseBuf: AudioBuffer | null,
+  startSec: number,
+  opts?: RunRelightVoiceOptions,
+): StandaloneEventVoiceResult {
+  const t = sanitizeTime(typeof startSec === 'number' ? startSec : 0);
+  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
+  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
+  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
+  const getStaticFilter = readStaticFilterGetter(opts);
+  const acquireDynamicFilter = readAcquireDynamicFilter(opts);
+
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(rawReduced, gainScale);
+  const durMul = isCalm ? 0.78 : 1.0;
+  const staggerMul = isCalm ? 0.88 : 1.0;
+  const safeNoiseBuf = pickUsableBuffer(noiseBuf);
+
+  const sources: AudioScheduledSourceNode[] = [];
+  const nodes: AudioNode[] = [];
+  const resources: ProceduralVoiceResources = {
+    ctx,
+    dest,
+    startTimeSec: t,
+    whiteNoiseBuffer: safeNoiseBuf,
+    pinkNoiseBuffer: safeNoiseBuf,
+    rng: () => 0,
+    sources,
+    nodes,
+  };
+
+  try {
+    const outputLp = createStaticOutputFilter(
+      ctx,
+      dest,
+      nodes,
+      getStaticFilter,
+      'lowpass',
+      2400 * filterMul,
+      isCalm ? 0.78 : 0.86,
+      t,
+      acquireDynamicFilter,
+    );
+
+    let maxEnd = t;
+
+    // Tactile flint-ignition noise spark (post-envelope -> static BP; no-ops cleanly when noiseBuf is null)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleStandaloneNoiseLayer({
+        ctx,
+        dest,
+        sources,
+        nodes,
+        getStaticFilter,
+        ...(acquireDynamicFilter !== undefined ? { acquireDynamicFilter } : {}),
+        buffer: safeNoiseBuf,
+        startSec: t,
+        filterType: 'bandpass',
+        freqHz: 2450 * filterMul,
+        q: isCalm ? 1.7 : 2.5,
+        attackSec: 0.002 + atkPad * 0.5,
+        decaySec: 0.044 * durMul * noiseDurMul,
+        peakGain: 0.068 * effGain * noiseGainMul * (isCalm ? 0.78 : 1.0),
+      }),
+    );
+
+    // Tactile flint striker micro-body click (preserves ignition attack even when noiseBuf === null)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'triangle',
+        startSec: t,
+        freqHz: 640,
+        endFreqHz: PENTA_D.D4,
+        freqRampSec: 0.026,
+        attackSec: 0.002 + atkPad * 0.5,
+        decaySec: 0.036 * durMul,
+        peakGain: 0.044 * effGain * (isCalm ? 0.82 : 1.0),
+        output: outputLp,
+      }),
+    );
+
+    // Warm amber lantern low-mid rise (D3 146.83Hz -> A3 220Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'triangle',
+        startSec: t + 0.016,
+        freqHz: PENTA_D.D3,
+        endFreqHz: PENTA_D.A3,
+        freqRampSec: 0.22 * durMul,
+        attackSec: 0.028 + atkPad,
+        decaySec: 0.305 * durMul,
+        peakGain: 0.088 * effGain,
+        output: outputLp,
+      }),
+    );
+
+    // Soft D4 (293.66Hz) amber lantern bloom tone
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.036 * staggerMul,
+        freqHz: PENTA_D.D4,
+        attackSec: 0.024 + atkPad,
+        decaySec: 0.306 * durMul,
+        peakGain: 0.094 * effGain,
+        output: outputLp,
+      }),
+    );
+
+    // Delicate warm lantern octave glow (D5 587.33Hz, deeply trimmed in reducedStimulus)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.048 * staggerMul,
+        freqHz: PENTA_D.D5,
+        attackSec: 0.026 + atkPad,
+        decaySec: 0.24 * durMul,
+        peakGain: 0.026 * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+        output: outputLp,
+      }),
+    );
+
+    return {
+      endTimeSec: maxEnd + VOICE_END_MARGIN_SEC,
+      sources,
+      nodes,
+    };
+  } catch (error) {
+    rollbackStandaloneVoice(sources, nodes);
+    throw error;
+  }
 }

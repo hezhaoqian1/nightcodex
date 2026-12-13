@@ -10,13 +10,14 @@ import {
   resolvePlaytestEnvironment,
   sleep,
   startViteServer,
+  type BrowserErrorEvent,
   type CdpPage,
   type ManagedChromeHandle,
   type ViteServerHandle,
 } from './cdp';
 import { resolveBattleEntranceTimings, waitForAppReady, waitForDomSync } from './playthrough';
-import { beginBattleEntry, collectProbeTelemetry, endBattleEntry, getBattleEntryStatus, installPassiveProbe, markGameplayReadyAndAnchor, pausePerfRecording, readDomSnapshot, resumePerfRecording, verifyCanvasNonBlank } from './probe';
-import { BattleUiMirror, DIR_TO_KEY, bfsPath, decideExploreAction, getActiveSkillSlots, getWuXingMatchup, resolveSkillDispatchTargetIndex, type BotActionPlan } from './strategy';
+import { beginBattleEntry, collectProbeTelemetry, endBattleEntry, getBattleEntryStatus, installPassiveProbe, markGameplayReadyAndAnchor, pausePerfRecording, readDomSnapshot, resumePerfRecording, verifyCanvasNonBlank, type FramePacingSummary, type LongTaskSummary } from './probe';
+import { BattleUiMirror, DIR_TO_KEY, bfsPath, computeBattleTabPresses, decideExploreAction, getActiveSkillSlots, getWuXingMatchup, resolveSkillDispatchTargetIndex, type BotActionPlan } from './strategy';
 
 type CaptureBossId = 'f3_abyss' | 'f3_kiln' | 'f3_fume' | 'f5_warden_brazier' | 'f5_abyss_fume';
 interface CaptureBossProfile {
@@ -217,9 +218,9 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
     battle.enemies.some((e, i) => i > 0 && e.hp > 0);
   const livingIndices: number[] = [];
   for (let i = 0; i < battle.enemies.length; i += 1) {
-    if ((battle.enemies[i]?.hp ?? 0) > 0) livingIndices.push(i);
+    const foe = battle.enemies[i];
+    if (foe != null && Number.isFinite(foe.hp) && foe.hp > 0) livingIndices.push(i);
   }
-  const curLivingPos = Math.max(0, livingIndices.indexOf(selectedIdx));
 
   let bestPlan: BotActionPlan | null = null;
   let bestNextSelectedIdx = selectedIdx;
@@ -233,43 +234,115 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
       slot.def?.target === 'self' ||
       slot.def?.target === 'ally_all' ||
       slot.def?.target === 'ally_active';
-    const candidateTargets = isTargetIndependent || livingIndices.length <= 1
-      ? [selectedIdx]
-      : livingIndices;
+    const candidateTargets =
+      isTargetIndependent || livingIndices.length <= 1 ? [selectedIdx] : livingIndices;
 
     for (const desiredTargetIdx of candidateTargets) {
-      const desiredPos = livingIndices.indexOf(desiredTargetIdx);
-      const tabCount =
-        desiredTargetIdx === selectedIdx || desiredPos < 0 || livingIndices.length < 2
-          ? 0
-          : (desiredPos - curLivingPos + livingIndices.length) % livingIndices.length;
-      const nextManualTarget = tabCount > 0 ? true : mirror.hasManualTargetSelection;
-      const targetIndex = resolveSkillDispatchTargetIndex({
-        ...(slot.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
-        selectedTargetIndex: desiredTargetIdx,
-        hasManualTargetSelection: nextManualTarget,
-      });
-      const simInput: SimInput = {
-        type: 'use_skill',
-        skillIndex: slot.skillIndex,
-        ...(targetIndex !== undefined ? { targetIndex } : {}),
-      };
-      const preview = step(state, simInput, CONTENT_PACK);
-      if (preview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+      const targetAttempts: Array<{
+        readonly tabCount: number;
+        readonly nextManualTarget: boolean;
+      }> = [];
 
-      const { score: rawScore, interruptedNow } = scoreBossBattlePreview(state, preview, wantsClearAddsNow);
-      const score = rawScore - tabCount * 2;
-      if (score > bestScore) {
-        bestScore = score;
-        bestNextSelectedIdx = desiredTargetIdx;
-        bestNextManualTarget = nextManualTarget;
-        bestActiveInterruptsNow = interruptedNow;
-        const keys = tabCount > 0 ? [...Array<string>(tabCount).fill('Tab'), slot.keyCode] : [slot.keyCode];
-        bestPlan = {
-          keys,
-          simInput,
-          reason: tabCount > 0 ? `tab${tabCount}_cast_${slot.skillId}_${slot.keyCode}` : `cast_${slot.skillId}_${slot.keyCode}`,
+      if (isTargetIndependent || livingIndices.length < 2) {
+        targetAttempts.push({
+          tabCount: 0,
+          nextManualTarget: mirror.hasManualTargetSelection,
+        });
+      } else if (desiredTargetIdx === selectedIdx) {
+        targetAttempts.push({
+          tabCount: 0,
+          nextManualTarget: mirror.hasManualTargetSelection,
+        });
+        // Mirror `[R105-Play-1]`: when unlocked with `rowTarget === 'back'` and >=2 living foes,
+        // evaluate BOTH 0-Tab auto-back-snipe (`nextManualTarget = false`) AND manual-lock via
+        // `computeBattleTabPresses` (`1` Tab under front-vs-back divergence, else `livingIndices.length`).
+        if (slot.rowTarget === 'back' && !mirror.hasManualTargetSelection) {
+          const lockTabCount = computeBattleTabPresses(
+            state,
+            battle.enemies,
+            selectedIdx,
+            selectedIdx,
+            false,
+          );
+          if (lockTabCount > 0) {
+            targetAttempts.push({
+              tabCount: lockTabCount,
+              nextManualTarget: true,
+            });
+          }
+        }
+      } else {
+        const cycleTabCount = computeBattleTabPresses(
+          state,
+          battle.enemies,
+          selectedIdx,
+          desiredTargetIdx,
+          mirror.hasManualTargetSelection,
+        );
+        if (cycleTabCount > 0) {
+          targetAttempts.push({
+            tabCount: cycleTabCount,
+            nextManualTarget: true,
+          });
+        }
+      }
+
+      for (const { tabCount, nextManualTarget } of targetAttempts) {
+        const isSameTargetBackLock =
+          desiredTargetIdx === selectedIdx &&
+          slot.rowTarget === 'back' &&
+          nextManualTarget &&
+          !mirror.hasManualTargetSelection;
+        const targetIndex = resolveSkillDispatchTargetIndex({
+          ...(slot.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
+          selectedTargetIndex: desiredTargetIdx,
+          hasManualTargetSelection: nextManualTarget,
+        });
+        const simInput: SimInput = {
+          type: 'use_skill',
+          skillIndex: slot.skillIndex,
+          ...(targetIndex !== undefined ? { targetIndex } : {}),
         };
+        const preview = step(state, simInput, CONTENT_PACK);
+        if (preview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+
+        const { score: rawScore, interruptedNow } = scoreBossBattlePreview(
+          state,
+          preview,
+          wantsClearAddsNow,
+        );
+        // Only spend a manual front-lock on a `rowTarget === 'back'` skill when it is tactically
+        // decisive (charging boss, interrupts charge, or KOs the locked target) so normal turns do not
+        // permanently forfeit auto-back-snipe over minor front-shield chip damage.
+        if (
+          isSameTargetBackLock &&
+          charging === null &&
+          !interruptedNow &&
+          (preview.battle?.enemies[selectedIdx]?.hp ?? 0) > 0
+        ) {
+          continue;
+        }
+        // Pressing [Tab] costs 0 turns/HP; keep a small tiebreaker favoring 0-Tab (and fewer Tabs on equal score)
+        // without artificially penalizing `[R105-Play-1]` 2-Tab divergence cycles relative to 1-Tab cycles.
+        const score = rawScore - (tabCount > 0 ? 2 : 0) - tabCount * 0.01;
+        if (score > bestScore) {
+          bestScore = score;
+          bestNextSelectedIdx = desiredTargetIdx;
+          bestNextManualTarget = nextManualTarget;
+          bestActiveInterruptsNow = interruptedNow;
+          const keys =
+            tabCount > 0
+              ? [...Array<string>(tabCount).fill('Tab'), slot.keyCode]
+              : [slot.keyCode];
+          bestPlan = {
+            keys,
+            simInput,
+            reason:
+              tabCount > 0
+                ? `tab${tabCount}_cast_${slot.skillId}_${slot.keyCode}`
+                : `cast_${slot.skillId}_${slot.keyCode}`,
+          };
+        }
       }
     }
   }
@@ -380,8 +453,21 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
     if (benchIdx >= 0) return makeSwitch(benchIdx, 'switch_fallback');
     const fallbackSlot = getActiveSkillSlots(active)[0];
     if (fallbackSlot !== undefined) {
+      const fallbackTargetIndex = resolveSkillDispatchTargetIndex({
+        ...(fallbackSlot.rowTarget !== undefined ? { skillRowTarget: fallbackSlot.rowTarget } : {}),
+        selectedTargetIndex: selectedIdx,
+        hasManualTargetSelection: mirror.hasManualTargetSelection,
+      });
       mirror.lastActionWasSwitch = false;
-      return { keys: [fallbackSlot.keyCode], simInput: { type: 'use_skill', skillIndex: fallbackSlot.skillIndex }, reason: `cast_fallback_${fallbackSlot.skillId}` };
+      return {
+        keys: [fallbackSlot.keyCode],
+        simInput: {
+          type: 'use_skill',
+          skillIndex: fallbackSlot.skillIndex,
+          ...(fallbackTargetIndex !== undefined ? { targetIndex: fallbackTargetIndex } : {}),
+        },
+        reason: `cast_fallback_${fallbackSlot.skillId}`,
+      };
     }
     throw new Error('decideBossBattleAction: no legal skill or living bench member available');
   }
@@ -592,6 +678,248 @@ export function resolveBossCaptureSettleMs(params: {
   };
 }
 
+export interface BossCaptureTelemetryError {
+  readonly source: string;
+  readonly message: string;
+  readonly detail?: string;
+  readonly timestampMs: number;
+}
+
+export interface BossCaptureTelemetryInput {
+  readonly errors?: readonly BossCaptureTelemetryError[] | null;
+  readonly framePacing?: Partial<FramePacingSummary> | null;
+  readonly longTasks?: Partial<LongTaskSummary> | null;
+  readonly resumeTimeoutCount?: number | null;
+}
+
+export interface BossCaptureTelemetryGateOptions {
+  readonly gpu: boolean;
+}
+
+export interface BossCaptureTelemetryGateResult {
+  readonly ok: boolean;
+  readonly p99Pass: boolean;
+  readonly longTaskPass: boolean;
+  readonly longTasksSupported: boolean;
+  readonly gameplayLongTasks: number | null;
+  readonly gameplayLongTaskMaxMs: number | null;
+  readonly resumeTimeoutCount: number | null;
+  readonly consoleErrors: readonly BrowserErrorEvent[];
+  readonly pageErrors: readonly BrowserErrorEvent[];
+  readonly probeErrors: readonly BrowserErrorEvent[];
+  readonly otherErrors: readonly BossCaptureTelemetryError[];
+  readonly telemetryErrors: readonly string[];
+}
+
+function isFiniteNonNeg(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+function isFiniteNonNegInt(v: unknown): v is number {
+  return isFiniteNonNeg(v) && Number.isInteger(v);
+}
+
+/**
+ * Fail-closed telemetry verdict for `boss-capture.ts`:
+ * - Surfaces `'probe-error'` and any unclassified error sources (never silently dropped).
+ * - Requires `longTasks.supported === true` plus finite `gameplayCount === 0` and
+ *   `gameplayMaxMs === 0` so an unsupported/broken/malformed LongTask observer can NEVER pass.
+ * - Enforces frame pacing (`gpu`: `maxFrameMs <= 100`; canonical software: `p99Ms <= 17`,
+ *   `over50ms === 0`, `effectiveHz >= 50`) and `resumeTimeoutCount === 0`.
+ */
+export function evaluateBossCaptureTelemetryGate(
+  telemetry: BossCaptureTelemetryInput | null | undefined,
+  options: BossCaptureTelemetryGateOptions,
+): BossCaptureTelemetryGateResult {
+  const consoleErrors: BrowserErrorEvent[] = [];
+  const pageErrors: BrowserErrorEvent[] = [];
+  const probeErrors: BrowserErrorEvent[] = [];
+  const otherErrors: BossCaptureTelemetryError[] = [];
+  const telemetryErrors: string[] = [];
+
+  let errorsArrayValid = true;
+  if (telemetry == null || !Array.isArray(telemetry.errors)) {
+    errorsArrayValid = false;
+    telemetryErrors.push(
+      'boss-capture telemetry missing or malformed errors array — cannot verify 0 browser/probe errors',
+    );
+  } else {
+    for (const err of telemetry.errors) {
+      if (err == null || typeof err !== 'object') {
+        errorsArrayValid = false;
+        telemetryErrors.push('boss-capture telemetry contains malformed error entry');
+        continue;
+      }
+      if (err.source === 'console-error' || err.source === 'log-error') {
+        consoleErrors.push({
+          source: err.source,
+          message: err.message,
+          ...(err.detail !== undefined ? { detail: err.detail } : {}),
+          timestampMs: err.timestampMs,
+        });
+      } else if (
+        err.source === 'runtime-exception' ||
+        err.source === 'window-error' ||
+        err.source === 'unhandledrejection'
+      ) {
+        pageErrors.push({
+          source: err.source,
+          message: err.message,
+          ...(err.detail !== undefined ? { detail: err.detail } : {}),
+          timestampMs: err.timestampMs,
+        });
+      } else if (err.source === 'probe-error') {
+        const probeErr: BrowserErrorEvent = {
+          source: 'probe-error',
+          message: err.message,
+          ...(err.detail !== undefined ? { detail: err.detail } : {}),
+          timestampMs: err.timestampMs,
+        };
+        probeErrors.push(probeErr);
+        telemetryErrors.push(
+          `probe-error: ${probeErr.message}${probeErr.detail ? ` (${probeErr.detail})` : ''}`,
+        );
+      } else {
+        otherErrors.push(err);
+        telemetryErrors.push(
+          `unclassified telemetry error (${String(err.source)}): ${String(err.message)}${err.detail ? ` (${err.detail})` : ''}`,
+        );
+      }
+    }
+  }
+
+  let longTasksSupported = false;
+  let gameplayLongTasks: number | null = null;
+  let gameplayLongTaskMaxMs: number | null = null;
+  const lt = telemetry?.longTasks;
+  if (lt == null || typeof lt !== 'object') {
+    telemetryErrors.push(
+      'LongTask telemetry missing or malformed — cannot verify 0 gameplay LongTasks',
+    );
+  } else {
+    longTasksSupported = lt.supported === true;
+    if (!longTasksSupported) {
+      telemetryErrors.push(
+        `LongTask observer unsupported or failed (supported=${String(lt.supported)}) — cannot verify 0 gameplay LongTasks`,
+      );
+    }
+    if (isFiniteNonNegInt(lt.gameplayCount)) {
+      gameplayLongTasks = lt.gameplayCount;
+    } else {
+      telemetryErrors.push(
+        `LongTask gameplayCount missing or invalid (${String(lt.gameplayCount)}) — cannot verify 0 gameplay LongTasks`,
+      );
+    }
+    if (isFiniteNonNeg(lt.gameplayMaxMs)) {
+      gameplayLongTaskMaxMs = lt.gameplayMaxMs;
+    } else {
+      telemetryErrors.push(
+        `LongTask gameplayMaxMs missing or invalid (${String(lt.gameplayMaxMs)}) — cannot verify 0 gameplay LongTasks`,
+      );
+    }
+    if (gameplayLongTasks !== null && gameplayLongTasks > 0) {
+      telemetryErrors.push(
+        `Detected ${gameplayLongTasks} gameplay LongTask(s) (max=${gameplayLongTaskMaxMs !== null ? `${gameplayLongTaskMaxMs}ms` : String(lt.gameplayMaxMs)})`,
+      );
+    } else if (
+      gameplayLongTasks === 0 &&
+      gameplayLongTaskMaxMs !== null &&
+      gameplayLongTaskMaxMs > 0
+    ) {
+      telemetryErrors.push(
+        `Inconsistent LongTask telemetry: gameplayCount=0 but gameplayMaxMs=${gameplayLongTaskMaxMs}ms > 0`,
+      );
+    }
+  }
+
+  const longTaskPass =
+    longTasksSupported &&
+    gameplayLongTasks === 0 &&
+    gameplayLongTaskMaxMs === 0 &&
+    probeErrors.length === 0 &&
+    errorsArrayValid;
+
+  let resumeTimeoutCount: number | null = 0;
+  const rawResumeTimeoutCount = telemetry?.resumeTimeoutCount;
+  if (rawResumeTimeoutCount !== undefined) {
+    if (isFiniteNonNegInt(rawResumeTimeoutCount)) {
+      resumeTimeoutCount = rawResumeTimeoutCount;
+      if (rawResumeTimeoutCount > 0) {
+        telemetryErrors.push(
+          `Probe pause-resume rAF drain timed out ${rawResumeTimeoutCount} time(s)`,
+        );
+      }
+    } else {
+      resumeTimeoutCount = null;
+      telemetryErrors.push(`Invalid resumeTimeoutCount (${String(rawResumeTimeoutCount)})`);
+    }
+  }
+  const resumeTimeoutPass = resumeTimeoutCount === 0;
+
+  let framePacingPass = false;
+  const fp = telemetry?.framePacing;
+  if (fp == null || typeof fp !== 'object') {
+    telemetryErrors.push('Frame pacing telemetry missing or malformed');
+  } else if (options.gpu) {
+    const framesOk = isFiniteNonNegInt(fp.totalFrames) && fp.totalFrames > 0;
+    const maxFrameOk = isFiniteNonNeg(fp.maxFrameMs) && fp.maxFrameMs <= 100;
+    framePacingPass = framesOk && maxFrameOk;
+    if (!framesOk) {
+      telemetryErrors.push(`Unmeasured GPU frame pacing (totalFrames=${String(fp.totalFrames)})`);
+    }
+    if (!maxFrameOk) {
+      telemetryErrors.push(`GPU frame pacing failed (maxFrameMs=${String(fp.maxFrameMs)} > 100ms)`);
+    }
+  } else {
+    const framesOk = isFiniteNonNegInt(fp.totalFrames) && fp.totalFrames > 0;
+    const p99Ok = isFiniteNonNeg(fp.p99Ms) && fp.p99Ms <= 17;
+    const over50Ok = isFiniteNonNegInt(fp.over50ms) && fp.over50ms === 0;
+    const hzOk = isFiniteNonNeg(fp.effectiveHz) && fp.effectiveHz >= 50;
+    framePacingPass = framesOk && p99Ok && over50Ok && hzOk;
+    if (!framesOk) {
+      telemetryErrors.push(
+        `Unmeasured canonical frame pacing (totalFrames=${String(fp.totalFrames)})`,
+      );
+    }
+    if (!p99Ok) {
+      telemetryErrors.push(`Canonical frame pacing failed (p99Ms=${String(fp.p99Ms)} > 17ms)`);
+    }
+    if (!over50Ok) {
+      telemetryErrors.push(`Canonical frame pacing had >50ms frames (over50ms=${String(fp.over50ms)})`);
+    }
+    if (!hzOk) {
+      telemetryErrors.push(
+        `Canonical 60Hz requirement violated (effectiveHz=${String(fp.effectiveHz)}Hz < 50Hz)`,
+      );
+    }
+  }
+
+  const p99Pass = framePacingPass && longTaskPass && resumeTimeoutPass;
+  const ok =
+    p99Pass &&
+    longTaskPass &&
+    errorsArrayValid &&
+    consoleErrors.length === 0 &&
+    pageErrors.length === 0 &&
+    probeErrors.length === 0 &&
+    otherErrors.length === 0;
+
+  return {
+    ok,
+    p99Pass,
+    longTaskPass,
+    longTasksSupported,
+    gameplayLongTasks,
+    gameplayLongTaskMaxMs,
+    resumeTimeoutCount,
+    consoleErrors,
+    pageErrors,
+    probeErrors,
+    otherErrors,
+    telemetryErrors,
+  };
+}
+
 async function main(): Promise<void> {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const opts = parseArgs(process.argv.slice(2), repoRoot);
@@ -729,22 +1057,23 @@ async function main(): Promise<void> {
     }
 
     const telemetry = await collectProbeTelemetry(livePage);
-    const consoleErrors = telemetry.errors.filter((e) => e.source === 'console-error' || e.source === 'log-error');
-    const pageErrors = telemetry.errors.filter((e) => e.source === 'runtime-exception' || e.source === 'window-error' || e.source === 'unhandledrejection');
+    const telemetryGate = evaluateBossCaptureTelemetryGate(telemetry, { gpu: opts.gpu });
+    const {
+      consoleErrors,
+      pageErrors,
+      probeErrors,
+      otherErrors,
+      telemetryErrors,
+      p99Pass,
+      longTaskPass,
+      longTasksSupported,
+      gameplayLongTasks,
+      resumeTimeoutCount,
+    } = telemetryGate;
     const fp = telemetry.framePacing;
-    const gameplayLongTasks = telemetry.longTasks?.gameplayCount ?? 0;
-    const resumeTimeoutCount = telemetry.resumeTimeoutCount ?? 0;
-    const p99Pass = opts.gpu
-      ? fp.totalFrames > 0 && fp.maxFrameMs <= 100 && gameplayLongTasks === 0 && resumeTimeoutCount === 0
-      : fp.totalFrames > 0 &&
-        fp.p99Ms <= 17 &&
-        fp.over50ms === 0 &&
-        gameplayLongTasks === 0 &&
-        resumeTimeoutCount === 0 &&
-        (fp.effectiveHz === undefined || fp.effectiveHz >= 50);
     const environment = attachMeasuredHzToEnvironment(
       baseEnvironment,
-      fp.effectiveHz > 0 ? fp.effectiveHz : null,
+      Number.isFinite(fp.effectiveHz) && fp.effectiveHz > 0 ? fp.effectiveHz : null,
     );
     const requiredShotKeys: readonly ('entrance' | 'charge' | 'phase' | 'phase3' | 'defeat')[] = prof.requirePhase3
       ? ['entrance', 'charge', 'phase', 'phase3', 'defeat']
@@ -753,7 +1082,7 @@ async function main(): Promise<void> {
       const p = shots[k];
       return p !== null && fs.existsSync(p) && fs.statSync(p).size > 2048;
     });
-    const ok = p99Pass && consoleErrors.length === 0 && pageErrors.length === 0 && desyncErrors.length === 0 &&
+    const ok = telemetryGate.ok && desyncErrors.length === 0 &&
       canvasNonBlank && !entranceTimedOut && shotsValid &&
       milestones.sawCharge && milestones.sawInterrupt && milestones.sawPhase2 &&
       (!prof.requirePhase3 || milestones.sawPhase3) &&
@@ -767,15 +1096,18 @@ async function main(): Promise<void> {
       party: shadow.party.members.map((m) => `${m.speciesId}(${m.hp}/${m.maxHp})`),
       relics: shadow.relics.map((r) => r.id), finalPhase: shadow.phase, finalStateHash: stateHash(shadow),
       canvasNonBlank, entranceTimedOut, shotsValid, milestones, screenshots: shots,
-      framePacing: fp, longTasks: telemetry.longTasks, resumeTimeoutCount, p99Pass, consoleErrors, pageErrors, desyncErrors, turns,
+      framePacing: fp, longTasks: telemetry.longTasks, longTasksSupported, longTaskPass, resumeTimeoutCount, p99Pass,
+      consoleErrors, pageErrors, probeErrors, otherErrors, telemetryErrors, desyncErrors, turns,
     };
 
     if (!opts.json) {
       const gateTag = opts.gpu ? `gpu<=100ms:${String(p99Pass)}` : `<=17ms:${String(p99Pass)}`;
+      const longTaskSuffix = longTasksSupported ? '' : ' [UNSUPPORTED]';
       console.log(`=== Nightcodex Floor ${prof.targetFloor} Boss (${prof.id}) Live Capture [${ok ? 'PASS' : 'FAIL'}] ===`);
       console.log(`seed=${report.seed} port=${report.port} party=[${report.party.join(', ')}] relics=[${report.relics.join(', ')}]`);
-      console.log(`rAF: frames=${fp.totalFrames} hz=${fp.effectiveHz}Hz median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (${gateTag}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms} longTasks=${gameplayLongTasks} resumeTimeouts=${resumeTimeoutCount}`);
-      console.log(`errors: console=${consoleErrors.length} page=${pageErrors.length} desync=${desyncErrors.length}`);
+      console.log(`rAF: frames=${fp.totalFrames} hz=${fp.effectiveHz}Hz median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (${gateTag}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms} longTasks=${String(gameplayLongTasks)}${longTaskSuffix} (pass=${String(longTaskPass)}) resumeTimeouts=${resumeTimeoutCount}`);
+      console.log(`errors: console=${consoleErrors.length} page=${pageErrors.length} probe=${probeErrors.length} other=${otherErrors.length} desync=${desyncErrors.length}`);
+      for (const errMsg of telemetryErrors) console.log(`  ! [telemetry] ${errMsg}`);
       for (const t of turns) console.log(`  T${t.turn} [${t.keys.join('+')} ${t.action}] P${t.bossPhase} boss=${t.bossHp}/${t.bossMaxHp} sh=${t.bossShield}${t.chargeActive ? ' [CHARGING]' : ''} :: ${t.events.join(' | ')}`);
       console.log(`shots: entrance=${String(shots.entrance)} charge=${String(shots.charge)} phase=${String(shots.phase)}${prof.requirePhase3 ? ` phase3=${String(shots.phase3)}` : ''} defeat=${String(shots.defeat)}`);
     }

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -33,6 +34,7 @@ import {
 import {
   configureMotionPreset,
   playRunOnPage,
+  settlePreGameplayReady,
   validateBattleEntries as validateBattleEntriesCore,
   validateCrossRunHzComparability,
   validateCrossRunPerfComparability,
@@ -472,7 +474,7 @@ async function openFreshGamePage(
     await page.navigate(url);
     await waitForAppReady(page);
     const motionVerification = await configureMotionPreset(page, preset);
-    await sleep(60);
+    await settlePreGameplayReady(page);
     const anchored = await markGameplayReadyAndAnchor(page);
     if (!anchored) {
       throw new Error(`markGameplayReadyAndAnchor timed out on boot for seed=${seed} preset=${preset}`);
@@ -564,6 +566,16 @@ async function runWalkBurst(
       singleStep: null,
       continuousHold: null,
       framePacing: EMPTY_FRAME_PACING_SUMMARY,
+      longTasks: {
+        supported: false,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      },
       errors: [],
       warnings: [],
       desyncErrors: [`No safe >=3-tile straight corridor found on Floor 1 for seed=${seed}`],
@@ -893,22 +905,82 @@ export function validateCampaignCrossMotionBattleEntries(
     .map((c) => c.run2)
     .filter((r): r is BattleEntryValidationTarget => r !== null);
 
+  const rewriteCampaignError = (err: string, runTag: 'run1' | 'run2'): string | null => {
+    const match = /^motion=both(?:\s*\(([^)]*)\))?:(.*)$/.exec(err);
+    if (match === null) {
+      return null;
+    }
+    const subtag = match[1]?.trim();
+    const detail = match[2] ?? '';
+    return subtag && subtag.length > 0
+      ? `motion=both (${runTag}, ${subtag}):${detail}`
+      : `motion=both (${runTag}):${detail}`;
+  };
+
   const errors: string[] = [];
   if (run1Group.length > 0) {
-    errors.push(
-      ...validateBattleEntries(run1Group, 'both', options)
-        .filter((e) => e.startsWith('motion=both:'))
-        .map((e) => e.replace(/^motion=both:/, 'motion=both (run1):')),
-    );
+    for (const err of validateBattleEntries(run1Group, 'both', options)) {
+      const rewritten = rewriteCampaignError(err, 'run1');
+      if (rewritten !== null) {
+        errors.push(rewritten);
+      }
+    }
   }
   if (run2Group.length > 0) {
-    errors.push(
-      ...validateBattleEntries(run2Group, 'both', options)
-        .filter((e) => e.startsWith('motion=both:'))
-        .map((e) => e.replace(/^motion=both:/, 'motion=both (run2):')),
-    );
+    for (const err of validateBattleEntries(run2Group, 'both', options)) {
+      const rewritten = rewriteCampaignError(err, 'run2');
+      if (rewritten !== null) {
+        errors.push(rewritten);
+      }
+    }
   }
   return errors;
+}
+
+export function evaluatePlaythroughOutcomeFailures(
+  run: Pick<
+    PlaythroughSummary,
+    | 'runLabel'
+    | 'errors'
+    | 'desyncErrors'
+    | 'battleChasePillLeaks'
+    | 'motionVerification'
+    | 'outcome'
+    | 'framePacing'
+    | 'longTasks'
+    | 'resumeTimeoutCount'
+    | 'segmentHzDriftWarning'
+    | 'reloadSegments'
+  >,
+  options: {
+    readonly maxSteps: number;
+    readonly requireCanonical60Hz: boolean;
+  },
+): readonly string[] {
+  const failures: string[] = [];
+  if (run.errors.length > 0) {
+    failures.push(`${run.runLabel}: ${run.errors.length} browser error(s)`);
+  }
+  if (run.desyncErrors.length > 0) {
+    failures.push(`${run.runLabel}: ${run.desyncErrors.length} DOM desync error(s)`);
+  }
+  if (run.battleChasePillLeaks > 0) {
+    failures.push(`${run.runLabel}: ${run.battleChasePillLeaks} battle chase-pill leak(s)`);
+  }
+  if (!run.motionVerification.passed) {
+    failures.push(`${run.runLabel}: motion verification failed`);
+  }
+  failures.push(
+    ...validateRunPerfBudget(run, run.reloadSegments, {
+      requireCanonical60Hz: options.requireCanonical60Hz,
+    }),
+  );
+  if (run.outcome === 'max_steps') {
+    failures.push(
+      `${run.runLabel}: hit max_steps (${options.maxSteps}) without reaching victory, gameover, or target floor`,
+    );
+  }
+  return failures;
 }
 
 export function hasConstituentLowHz(
@@ -1089,7 +1161,9 @@ export function formatWalkBurstHeaderLine(
     ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
     : '';
   const ltPart =
-    burst.longTasks !== undefined ? ` | lt=${burst.longTasks.gameplayCount}` : '';
+    burst.longTasks !== undefined
+      ? ` | lt=${burst.longTasks.gameplayCount}${burst.longTasks.supported !== true ? ' (UNSUPPORTED)' : ''}`
+      : '';
   return `[seed=${burst.seed} | motion=${burst.motion}] ${burst.passed ? 'PASS' : 'FAIL'} | dir=${String(burst.corridorDir)} (maxSafe=${burst.corridorMaxTiles}) | rAF=${burst.framePacing.effectiveHz}Hz (median=${burst.framePacing.medianMs}ms, max=${burst.framePacing.maxFrameMs}ms)${lowHzTag}${ltPart} | errors=${burst.errors.length} | desync=${burst.desyncErrors.length}`;
 }
 
@@ -1226,9 +1300,14 @@ function tokenizeShellArgs(rawArgs: string): {
   return { tokens, effectiveRaw };
 }
 
+export interface AuditPlaytestDocOptions {
+  readonly repoRoot?: string;
+}
+
 export function auditPlaytestDocSyntax(
   docText: string,
   diskPngNames: readonly string[],
+  options?: AuditPlaytestDocOptions,
 ): readonly string[] {
   const errors: string[] = [];
   const normalizedDoc = docText.replace(/\\[ \t]*\r?\n[ \t]*/g, ' ');
@@ -1331,6 +1410,163 @@ export function auditPlaytestDocSyntax(
     }
   }
 
+  if (options?.repoRoot !== undefined) {
+    const resolvedRoot = path.resolve(options.repoRoot);
+    const fileLinesCache = new Map<string, readonly string[] | null>();
+    const loadRepoLines = (relPath: string): readonly string[] | null => {
+      if (fileLinesCache.has(relPath)) {
+        return fileLinesCache.get(relPath) ?? null;
+      }
+      const absPath = path.resolve(resolvedRoot, relPath);
+      const relCheck = path.relative(resolvedRoot, absPath);
+      if (
+        relCheck.startsWith('..') ||
+        path.isAbsolute(relCheck) ||
+        !fs.existsSync(absPath) ||
+        !fs.statSync(absPath).isFile()
+      ) {
+        fileLinesCache.set(relPath, null);
+        return null;
+      }
+      const lines = fs.readFileSync(absPath, 'utf8').split(/\r?\n/);
+      fileLinesCache.set(relPath, lines);
+      return lines;
+    };
+
+    const extractAdjacentSymbols = (sameLineAfter: string): readonly string[] => {
+      // Match an immediately adjacent backticked CSS selector (`.nc-...`) or identifier
+      // (`fnName()` / `identifier`) plus any slash-chained siblings (`symA` / `symB`).
+      const firstMatch =
+        /^`?[ \t]*(?:[（(][ \t]*)?`(\.[a-z][a-z0-9_-]*|[A-Za-z_][A-Za-z0-9_]{2,}(?:\(\))?)`/.exec(
+          sameLineAfter,
+        );
+      if (firstMatch === null) {
+        return [];
+      }
+      const out: string[] = [firstMatch[1]!];
+      let rest = sameLineAfter.slice(firstMatch[0].length);
+      for (;;) {
+        const nextMatch =
+          /^[ \t]*\/[ \t]*`(\.[a-z][a-z0-9_-]*|[A-Za-z_][A-Za-z0-9_]{2,}(?:\(\))?)`/.exec(rest);
+        if (nextMatch === null) {
+          break;
+        }
+        out.push(nextMatch[1]!);
+        rest = rest.slice(nextMatch[0].length);
+      }
+      return out;
+    };
+
+    // (1) Validate every `*.(ts|css):L1[-L2]` source citation: require repo-relative
+    // `src/`/`tools/`/`tests/` paths, verify file existence and line bounds, and verify all
+    // immediately adjacent backticked symbol/CSS-selector anchors appear inside the cited slice.
+    const anyCodeCiteRe =
+      /(?<![A-Za-z0-9_./-])([A-Za-z0-9_./-]+\.(?:ts|css)):(\d+)(?:-(\d+))?(?![\d])/g;
+    for (const m of docText.matchAll(anyCodeCiteRe)) {
+      const relPath = m[1]!;
+      const startLine = Number.parseInt(m[2]!, 10);
+      const endLine = m[3] !== undefined ? Number.parseInt(m[3], 10) : startLine;
+      const citeLabel = m[0];
+      if (!/^(?:src|tools|tests)\//.test(relPath)) {
+        errors.push(
+          `source citation must use repo-relative path (src/..., tools/..., or tests/...): "${citeLabel}"`,
+        );
+        continue;
+      }
+      const lines = loadRepoLines(relPath);
+      if (lines === null) {
+        errors.push(`source citation file missing on disk: "${citeLabel}"`);
+        continue;
+      }
+      if (!Number.isInteger(startLine) || !Number.isInteger(endLine) || startLine < 1 || endLine < startLine) {
+        errors.push(`source citation has invalid line range: "${citeLabel}"`);
+        continue;
+      }
+      if (endLine > lines.length) {
+        errors.push(
+          `source citation out of bounds: "${citeLabel}" (file has ${lines.length} lines)`,
+        );
+        continue;
+      }
+      const matchEnd = (m.index ?? 0) + citeLabel.length;
+      const afterText = docText.slice(matchEnd, Math.min(docText.length, matchEnd + 160));
+      const sameLineAfter = afterText.split(/\r?\n/, 1)[0] ?? '';
+      const sliceText = lines.slice(startLine - 1, endLine).join('\n');
+      for (const rawSym of extractAdjacentSymbols(sameLineAfter)) {
+        const needle = rawSym.endsWith('()') ? rawSym.slice(0, -2) : rawSym;
+        if (!sliceText.includes(needle)) {
+          errors.push(
+            `source citation symbol mismatch: "${citeLabel}" does not contain "${rawSym}"`,
+          );
+        }
+      }
+    }
+
+    // (2) Validate every `*.(ts|css):symbol` citation (e.g. `src/sim/battle/combat.ts:isBossTargetEnemy`).
+    const anySymbolCiteRe =
+      /(?<![A-Za-z0-9_./-])([A-Za-z0-9_./-]+\.(?:ts|css)):(\.[a-z][a-z0-9_-]*|[A-Za-z_][A-Za-z0-9_]{2,}(?:\(\))?)(?![\w./-])/g;
+    for (const m of docText.matchAll(anySymbolCiteRe)) {
+      const relPath = m[1]!;
+      const rawSym = m[2]!;
+      const citeLabel = m[0];
+      if (!/^(?:src|tools|tests)\//.test(relPath)) {
+        errors.push(
+          `source citation must use repo-relative path (src/..., tools/..., or tests/...): "${citeLabel}"`,
+        );
+        continue;
+      }
+      const lines = loadRepoLines(relPath);
+      if (lines === null) {
+        errors.push(`source citation file missing on disk: "${citeLabel}"`);
+        continue;
+      }
+      const needle = rawSym.endsWith('()') ? rawSym.slice(0, -2) : rawSym;
+      if (!lines.join('\n').includes(needle)) {
+        errors.push(
+          `source citation symbol mismatch: "${citeLabel}" does not contain "${rawSym}"`,
+        );
+      }
+    }
+
+    // (3) Validate every repo-relative `(src|tools|tests)/<path>.(ts|css)` citation (without `:line`/`:symbol`)
+    // so symbol-anchored docs remain verified for file existence and all chained adjacent symbols.
+    const fileOnlyCiteRe =
+      /(?<![A-Za-z0-9_./-])((?:src|tools|tests)\/[A-Za-z0-9_./-]+\.(?:ts|css))(?![:\w./-])/g;
+    for (const m of docText.matchAll(fileOnlyCiteRe)) {
+      const relPath = m[1]!;
+      const lines = loadRepoLines(relPath);
+      if (lines === null) {
+        errors.push(`source file citation missing on disk: "${relPath}"`);
+        continue;
+      }
+      const matchEnd = (m.index ?? 0) + relPath.length;
+      const afterText = docText.slice(matchEnd, Math.min(docText.length, matchEnd + 160));
+      const sameLineAfter = afterText.split(/\r?\n/, 1)[0] ?? '';
+      const adjacentSyms = extractAdjacentSymbols(sameLineAfter);
+      if (adjacentSyms.length > 0) {
+        const fullText = lines.join('\n');
+        for (const rawSym of adjacentSyms) {
+          const needle = rawSym.endsWith('()') ? rawSym.slice(0, -2) : rawSym;
+          if (!fullText.includes(needle)) {
+            errors.push(
+              `source file symbol mismatch: "${relPath}" does not contain "${rawSym}"`,
+            );
+          }
+        }
+      }
+    }
+
+    // (4) Flag bare backticked `*.(ts|css)` filenames lacking a repo-relative prefix
+    //     (e.g. `` `hud.ts` `` instead of `` `src/ui/hud.ts` `` — R28 StrictAudit #2/#6).
+    const bareFileCiteRe = /`([A-Za-z0-9_.-]+\.(?:ts|css))`/g;
+    for (const m of docText.matchAll(bareFileCiteRe)) {
+      const bareFile = m[1]!;
+      errors.push(
+        `source citation must use repo-relative path (src/..., tools/..., or tests/...): "${bareFile}"`,
+      );
+    }
+  }
+
   return errors;
 }
 
@@ -1345,7 +1581,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
   console.log(formatFramePacingLine(r.framePacing, constituentLowHz, r.screenshotsEnabled));
   console.log(formatBattleEntryLine(r));
   console.log(
-    `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
+    `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)${r.longTasks.supported !== true ? ' [UNSUPPORTED]' : ''}`,
   );
   for (const attrLine of formatPerfAttributionLines(r.framePacing, r.longTasks)) {
     console.log(attrLine);
@@ -1394,6 +1630,19 @@ export function formatEnvironmentLine(env: PlaytestEnvironmentInfo): string {
   const measuredPart = env.measuredHz !== undefined ? ` measuredHz=${env.measuredHz}Hz` : '';
   const warningPart = env.lowHzWarning !== undefined ? ` | WARNING: ${env.lowHzWarning}` : '';
   return `Environment: git=${env.gitSha} | chrome=${env.chromeVersion} | renderer=${env.rendererMode}${lowHzTag} (gpuDisabled=${String(env.gpuDisabled)}${measuredPart}) | viewport=${env.viewport}@${env.devicePixelRatio}x${warningPart}`;
+}
+
+export function formatCampaignSuiteHeaderLines(
+  env: PlaytestEnvironmentInfo,
+  perfComparabilityNotes?: readonly string[],
+): readonly string[] {
+  const lines: string[] = [formatEnvironmentLine(env)];
+  if (perfComparabilityNotes && perfComparabilityNotes.length > 0) {
+    for (const note of perfComparabilityNotes) {
+      lines.push(`PerfNote: ${note}`);
+    }
+  }
+  return lines;
 }
 
 function printCampaignHumanReport(report: CampaignReport): void {
@@ -1810,11 +2059,11 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(jsonPayload, null, 2));
       } else {
         if (campaigns.length > 1) {
-          console.log(formatEnvironmentLine(campaignEnv));
-          if (campaignPerfComparabilityNotes.length > 0) {
-            for (const note of campaignPerfComparabilityNotes) {
-              console.log(`PerfNote: ${note}`);
-            }
+          for (const line of formatCampaignSuiteHeaderLines(
+            campaignEnv,
+            campaignPerfComparabilityNotes,
+          )) {
+            console.log(line);
           }
         }
         for (const campReport of campaigns) {
@@ -1841,23 +2090,12 @@ async function main(): Promise<void> {
 
     const requireCanonical60Hz = environment.gpuDisabled === true;
     const checkRunOutcome = (run: PlaythroughSummary): void => {
-      if (run.errors.length > 0) {
-        failureReasons.push(`${run.runLabel}: ${run.errors.length} browser error(s)`);
-      }
-      if (run.desyncErrors.length > 0) {
-        failureReasons.push(`${run.runLabel}: ${run.desyncErrors.length} DOM desync error(s)`);
-      }
-      if (!run.motionVerification.passed) {
-        failureReasons.push(`${run.runLabel}: motion verification failed`);
-      }
       failureReasons.push(
-        ...validateRunPerfBudget(run, run.reloadSegments, { requireCanonical60Hz }),
+        ...evaluatePlaythroughOutcomeFailures(run, {
+          maxSteps: opts.maxSteps,
+          requireCanonical60Hz,
+        }),
       );
-      if (run.outcome === 'max_steps') {
-        failureReasons.push(
-          `${run.runLabel}: hit max_steps (${opts.maxSteps}) without reaching victory, gameover, or target floor`,
-        );
-      }
     };
 
     for (const seed of opts.seeds) {

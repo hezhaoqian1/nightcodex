@@ -70,6 +70,15 @@ export interface MutableUnitVfxTransform {
   isFainting?: boolean;
 }
 
+export type VfxTacticalHighlight = 'detonate' | 'exploit';
+
+export interface BossChargeInterruptOptions {
+  readonly element?: ElementId;
+  readonly selfDamage?: number;
+  readonly seed?: number;
+  readonly label?: string;
+}
+
 export interface VfxTriggerContext {
   readonly sourcePos?: Point2D;
   readonly targetPos?: Point2D;
@@ -99,6 +108,8 @@ export interface VfxTriggerContext {
   readonly aoeTargetCount?: number;
   /** Optional farthest target anchor for cross-row AoE sweep geometry. */
   readonly aoeSpanPos?: Point2D;
+  /** Optional deterministic tactical highlight routing hit visuals to crit-grade impact with 引爆▲ / 破绽▲ label. */
+  readonly tacticalHighlight?: VfxTacticalHighlight;
 }
 
 export interface VfxDirectorOptions {
@@ -107,6 +118,8 @@ export interface VfxDirectorOptions {
   readonly maxParticles?: number; // default 80
   readonly calloutClarity?: boolean;
   readonly maxVisibleCallouts?: number;
+  /** Optional: keep cyan echo_discharge callouts separate from direct hit/crit consolidation (default false). */
+  readonly preserveEchoCallout?: boolean;
 }
 
 export type BattleVfxDirectorOptions = VfxDirectorOptions;
@@ -132,6 +145,7 @@ const OS_REDUCED_STIMULUS_SHAKE_FACTOR = 0.1;
 const IMPACT_FLASH_MIN_INTERVAL_MS = 334;
 const UNIT_HIT_FLASH_SAME_BEAT_MS = 30;
 const MAX_FLASH_TRACK_UNITS = 64;
+const MAX_MERGED_FLASH_SOURCES = 8;
 const MAX_CAMERA_OFFSET_PX = 6;
 const DEFAULT_CODEX_BUTTON_POS: Point2D = Object.freeze({ x: 1060, y: 24 });
 const ZERO_POINT: Point2D = Object.freeze({ x: 0, y: 0 });
@@ -150,6 +164,19 @@ const FONT_MONO = '"JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, 
 const FONT_CALLOUT_NUM = `${FONT_MONO}, ${FONT_SANS}`;
 const BOSS_BADGE_FONT = `700 14px ${FONT_SERIF}`;
 const BOSS_TITLE_FONT = `700 32px ${FONT_SERIF}`;
+const CALLOUT_BANNER_BG_FILL = withAlpha(PALETTE.bgAbyss, 0.84);
+const CALLOUT_PILL_BG_LEVELUP_FILL = withAlpha(PALETTE.bgAbyss, 0.95);
+const CALLOUT_PILL_BG_ECHO_FILL = withAlpha(PALETTE.bgAbyss, 0.94);
+const CALLOUT_PILL_BG_MINOR_FILL = withAlpha(PALETTE.bgAbyss, 0.92);
+const CALLOUT_PILL_BG_MAJOR_FILL = withAlpha(PALETTE.bgAbyss, 0.78);
+const CALLOUT_LEVELUP_RIM_STROKE = withAlpha(PALETTE.amberPrimary, 0.72);
+const CALLOUT_ECHO_RIM_STROKE = withAlpha(PALETTE.clanEcho, 0.64);
+const CALLOUT_MINOR_RIM_STROKE = withAlpha(PALETTE.borderSubtle, 0.45);
+const CALLOUT_DISADV_CLIMAX_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.48);
+const CALLOUT_DISADV_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.42);
+const CALLOUT_LEVELUP_ACCENT_STROKE = withAlpha(PALETTE.jadeBright, 0.78);
+const CALLOUT_ECHO_ACCENT_STROKE = withAlpha(PALETTE.clanEcho, 0.76);
+const CALLOUT_EMBLEM_BACKING_FILL = withAlpha(PALETTE.inkDeep, 0.88);
 
 const BIND_CONVERGE_MS = 420;
 const REDUCED_BIND_DELAY_CAP_MS = 160;
@@ -190,7 +217,9 @@ const STATUS_CALLOUT_COALESCE_WINDOW_MS = 120;
 const MINOR_CALLOUT_DURATION_MS = 560;
 const DEFAULT_CLARITY_MAX_VISIBLE_CALLOUTS = 4;
 const CLARITY_SAME_BEAT_WINDOW_MS = 90;
+const CLARITY_STAGGER_SEPARATION_MS = 35;
 const CLARITY_SHIELD_BREAK_DEDUP_WINDOW_MS = 80;
+const INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS = 180;
 const CLARITY_MINOR_DURATION_MS = 400;
 const CLARITY_MINOR_ALPHA_MUL = 0.56;
 const STACK_DELTA_CALLOUT_RE = /^(印|鸣|蚀|弱|烬)(\s*)\+(\d+)$/;
@@ -205,7 +234,7 @@ interface ImpactFlashGradientCache {
   size: number;
 }
 
-const impactFlashGradientCacheByCtx = new WeakMap<
+let impactFlashGradientCacheByCtx = new WeakMap<
   CanvasRenderingContext2D,
   ImpactFlashGradientCache
 >();
@@ -296,6 +325,7 @@ interface ParticleSlot {
   accentColor: string;
   alpha: number;
   freezeDuringHitstop: boolean;
+  syncDelayWithHitstop: boolean;
   suppressCoreFlare: boolean;
   isLevelUpMote: boolean;
 }
@@ -308,6 +338,7 @@ type StageEffectKind =
   | 'impact_flash'
   | 'element_residue'
   | 'defeat_ring'
+  | 'boss_interrupt_ring'
   | 'miss_ghost'
   | 'frost_ring'
   | 'shield_absorb'
@@ -326,11 +357,266 @@ type StageEffectKind =
   | 'level_up'
   | 'boss_intro';
 
+interface MergedFlashSource {
+  readonly id: string | null;
+  readonly x: number;
+  readonly y: number;
+}
+
+interface MergeableFlashSourceHolder {
+  sourceId?: string | null;
+  hasConflictingSources?: boolean;
+  mergedSources?: MergedFlashSource[];
+  sourceX?: number;
+  sourceY?: number;
+}
+
+function recordMergedFlashSource(
+  holder: MergeableFlashSourceHolder,
+  incomingId: string | null,
+  incomingX: number,
+  incomingY: number,
+): void {
+  const prevId = holder.sourceId ?? null;
+  const prevX = holder.sourceX;
+  const prevY = holder.sourceY;
+  const incomingHasPos = Number.isFinite(incomingX) && Number.isFinite(incomingY);
+  const prevHasPos =
+    prevX !== undefined && prevY !== undefined && Number.isFinite(prevX) && Number.isFinite(prevY);
+
+  // Single-caster fast path: zero heap allocation when the same caster merges again
+  if (holder.mergedSources === undefined && holder.hasConflictingSources !== true) {
+    const samePos =
+      prevHasPos &&
+      incomingHasPos &&
+      Math.abs(prevX - incomingX) < 2 &&
+      Math.abs(prevY - incomingY) < 2;
+    if (samePos) {
+      if (prevId === incomingId) {
+        return;
+      }
+      if (prevId === null && incomingId !== null) {
+        holder.sourceId = incomingId;
+        return;
+      }
+      if (prevId !== null && incomingId === null) {
+        return;
+      }
+    } else if (!prevHasPos && !incomingHasPos) {
+      if (prevId === incomingId) {
+        return;
+      }
+      if (prevId === null && incomingId !== null) {
+        holder.sourceId = incomingId;
+        return;
+      }
+      if (prevId !== null && incomingId === null) {
+        return;
+      }
+    } else if (!prevHasPos && incomingHasPos && (prevId === null || prevId === incomingId)) {
+      if (prevId === null && incomingId !== null) {
+        holder.sourceId = incomingId;
+      }
+      holder.sourceX = incomingX;
+      holder.sourceY = incomingY;
+      return;
+    } else if (prevHasPos && !incomingHasPos && (incomingId === null || prevId === incomingId)) {
+      return;
+    }
+  }
+
+  let list = holder.mergedSources;
+  if (list === undefined) {
+    list = [];
+    if (prevHasPos || prevId !== null) {
+      list.push({
+        id: prevId,
+        x: prevHasPos ? prevX : Number.NaN,
+        y: prevHasPos ? prevY : Number.NaN,
+      });
+    }
+    holder.mergedSources = list;
+  }
+
+  if (incomingHasPos || incomingId !== null) {
+    let alreadyPresent = false;
+    let nanIdIdx = -1;
+    let nullPosIdx = -1;
+    for (let k = 0; k < list.length; k++) {
+      const m = list[k]!;
+      const mHasPos = Number.isFinite(m.x) && Number.isFinite(m.y);
+      const posMatch =
+        incomingHasPos &&
+        mHasPos &&
+        Math.abs(m.x - incomingX) < 2 &&
+        Math.abs(m.y - incomingY) < 2;
+      if (m.id === incomingId && (posMatch || (incomingId !== null && !incomingHasPos))) {
+        alreadyPresent = true;
+        break;
+      }
+      if (m.id !== null && incomingId === null && posMatch) {
+        alreadyPresent = true;
+        break;
+      }
+      if (
+        nanIdIdx === -1 &&
+        incomingId !== null &&
+        m.id === incomingId &&
+        incomingHasPos &&
+        !mHasPos
+      ) {
+        nanIdIdx = k;
+      }
+      if (nullPosIdx === -1 && m.id === null && incomingId !== null && posMatch) {
+        nullPosIdx = k;
+      }
+    }
+    if (!alreadyPresent) {
+      if (nanIdIdx !== -1 && nullPosIdx !== -1) {
+        list[nullPosIdx] = { id: incomingId, x: incomingX, y: incomingY };
+        list.splice(nanIdIdx, 1);
+      } else if (nanIdIdx !== -1) {
+        list[nanIdIdx] = { id: incomingId, x: incomingX, y: incomingY };
+      } else if (nullPosIdx !== -1) {
+        list[nullPosIdx] = { id: incomingId, x: incomingX, y: incomingY };
+      } else if (list.length < MAX_MERGED_FLASH_SOURCES) {
+        list.push({
+          id: incomingId,
+          x: incomingHasPos ? incomingX : Number.NaN,
+          y: incomingHasPos ? incomingY : Number.NaN,
+        });
+      }
+    }
+  }
+
+  let distinctId: string | null = null;
+  let hasNullId = false;
+  let conflicting = holder.hasConflictingSources === true;
+  for (let k = 0; k < list.length; k++) {
+    const mid = list[k]!.id;
+    if (mid === null) {
+      hasNullId = true;
+    } else if (distinctId === null) {
+      distinctId = mid;
+    } else if (distinctId !== mid) {
+      conflicting = true;
+    }
+  }
+  if (incomingId !== null && ((distinctId !== null && incomingId !== distinctId) || hasNullId)) {
+    conflicting = true;
+  }
+  if (distinctId !== null && hasNullId) {
+    conflicting = true;
+  }
+
+  if (conflicting) {
+    holder.sourceId = null;
+    holder.hasConflictingSources = true;
+  } else if (distinctId !== null) {
+    holder.sourceId = distinctId;
+  }
+  if (incomingHasPos) {
+    holder.sourceX = incomingX;
+    holder.sourceY = incomingY;
+  }
+}
+
+function hasAnyNonNullMergedSourceId(
+  mergedSources: readonly MergedFlashSource[] | undefined,
+): boolean {
+  if (mergedSources === undefined) {
+    return false;
+  }
+  for (let i = 0; i < mergedSources.length; i++) {
+    if (mergedSources[i]!.id !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesMergedSourceId(
+  sourceId: string,
+  mergedSources: readonly MergedFlashSource[] | undefined,
+): boolean {
+  if (mergedSources === undefined) {
+    return false;
+  }
+  for (let i = 0; i < mergedSources.length; i++) {
+    const mid = mergedSources[i]!.id;
+    if (mid !== null && mid === sourceId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesMergedSourceExactPos(
+  x: number,
+  y: number,
+  mergedSources: readonly MergedFlashSource[] | undefined,
+  candidateSourceId: string | null,
+): boolean {
+  if (mergedSources === undefined) {
+    return false;
+  }
+  for (let i = 0; i < mergedSources.length; i++) {
+    const ms = mergedSources[i]!;
+    if (candidateSourceId !== null && ms.id !== null && ms.id !== candidateSourceId) {
+      continue;
+    }
+    if (
+      Number.isFinite(ms.x) &&
+      Number.isFinite(ms.y) &&
+      Math.abs(x - ms.x) < 2 &&
+      Math.abs(y - ms.y) < 2
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesMergedSourceRadius(
+  x: number,
+  y: number,
+  mergedSources: readonly MergedFlashSource[] | undefined,
+  radiusPx: number,
+  useEuclidean: boolean,
+  candidateSourceId: string | null,
+): boolean {
+  if (mergedSources === undefined) {
+    return false;
+  }
+  const r2 = radiusPx * radiusPx;
+  for (let i = 0; i < mergedSources.length; i++) {
+    const ms = mergedSources[i]!;
+    if (candidateSourceId !== null && ms.id !== null && ms.id !== candidateSourceId) {
+      continue;
+    }
+    if (!Number.isFinite(ms.x) || !Number.isFinite(ms.y)) {
+      continue;
+    }
+    const dx = x - ms.x;
+    const dy = y - ms.y;
+    if (useEuclidean ? dx * dx + dy * dy <= r2 : Math.abs(dx) <= radiusPx && Math.abs(dy) <= radiusPx) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface StageEffect {
   kind: StageEffectKind;
   ageMs: number;
   durationMs: number;
   freezeDuringHitstop: boolean;
+  syncDelayWithHitstop?: boolean;
+  rawDelayMs?: number;
+  oldestSyncedRawDelayMs?: number;
+  newestSyncedRawDelayMs?: number;
+  oldestUnsyncedAgeMs?: number;
+  newestUnsyncedAgeMs?: number;
   x: number;
   y: number;
   sourceX: number;
@@ -345,6 +631,8 @@ interface StageEffect {
   bindChancePct: number;
   targetId: string | null;
   sourceId?: string | null;
+  hasConflictingSources?: boolean;
+  mergedSources?: MergedFlashSource[];
   label: string;
   isHeavy: boolean;
   element?: ElementId | null;
@@ -380,6 +668,8 @@ interface CalloutSpawnMeta {
   readonly effectiveness: CalloutEffectiveness;
   readonly compactTokens?: string[];
   readonly isLevelUp?: boolean;
+  readonly multiHitIndex?: number;
+  readonly tacticalHighlight?: VfxTacticalHighlight | null;
 }
 
 interface FloatingCallout {
@@ -406,11 +696,32 @@ interface FloatingCallout {
   effectiveness: CalloutEffectiveness;
   compactTokens?: string[];
   readonly isLevelUp?: boolean;
+  multiHitIndex?: number;
+  tacticalHighlight?: VfxTacticalHighlight | null;
   insertionOrder: number;
+  hasRendered?: boolean;
   cachedTextWidth?: number;
   cachedText?: string;
   cachedFont?: string;
   cachedCtx?: CanvasRenderingContext2D;
+  cachedRimStroke?: string;
+  cachedRimColor?: string;
+  cachedRimAlpha?: number;
+  cachedMinorAccentStroke?: string;
+  cachedMinorAccentColor?: string;
+}
+
+interface CalloutDrawBatch {
+  useTransformReset: boolean;
+  baseA: number; baseB: number; baseC: number;
+  baseD: number; baseE: number; baseF: number;
+  baseAlpha: number;
+  baseLineCap: CanvasLineCap;
+  baseMiterLimit: number;
+  drawnCount: number;
+  activeFont: string | null;
+  activeFontApplied: boolean;
+  activeGlobalAlpha: number;
 }
 
 interface CameraShake {
@@ -454,11 +765,21 @@ interface UnitHitFlash {
   unitId: string;
   ageMs: number;
   durationMs: number;
+  rawDelayMs?: number;
+  syncDelayWithHitstop?: boolean;
+  x?: number;
+  y?: number;
+  sourceId?: string | null;
+  hasConflictingSources?: boolean;
+  mergedSources?: MergedFlashSource[];
+  sourceX?: number;
+  sourceY?: number;
 }
 
 interface PendingHitstop {
   delayRemainingMs: number;
   readonly durationMs: number;
+  readonly syncWithHitstop: boolean;
 }
 
 interface PendingBindClear {
@@ -554,6 +875,7 @@ function createEmptyParticleSlot(): ParticleSlot {
     accentColor: PALETTE.inkDeep,
     alpha: 1,
     freezeDuringHitstop: false,
+    syncDelayWithHitstop: false,
     suppressCoreFlare: false,
     isLevelUpMote: false,
   };
@@ -583,6 +905,10 @@ function extractPositiveInt(value: number | null): number | null {
   }
   const rounded = Math.round(value);
   return rounded > 0 ? rounded : null;
+}
+
+function normalizeEventLabel(label: string | undefined): string {
+  return typeof label === 'string' ? label.trim() : '';
 }
 
 function extractLabelNumberSum(label: string | undefined): number | null {
@@ -799,6 +1125,7 @@ function getStageEffectPriority(kind: StageEffectKind): number {
     case 'swap_pedestal':
       return 3;
     case 'defeat_ring':
+    case 'boss_interrupt_ring':
     case 'frost_ring':
     case 'bind_attempt':
     case 'bind_success':
@@ -855,6 +1182,9 @@ const STATUS_COLOR_MAP: readonly (readonly [string, string])[] = [
   ['烬', PALETTE.clanEmber],
   ['易', PALETTE.dangerCoral],
   ['封', PALETTE.dangerCoral],
+  ['盾', PALETTE.jadeBright],
+  ['充能', PALETTE.amberBright],
+  ['剥盾', PALETTE.amberPrimary],
 ];
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
@@ -978,13 +1308,64 @@ function strokeRectSafe(
 }
 
 function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
-  return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-    ? clamp(ctx.globalAlpha, 0, 1)
-    : 1;
+  try {
+    const raw = ctx.globalAlpha;
+    return typeof raw === 'number' && Number.isFinite(raw) ? clamp(raw, 0, 1) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function writeBaseAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): void {
+  try {
+    ctx.globalAlpha = Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
+  } catch {
+    // Degrade cleanly on read-only/restricted Canvas2D mock contexts without leaking ctx.save().
+  }
 }
 
 const MAX_TEXT_WIDTH_CACHE = 256;
-const TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+let TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
+/**
+ * Evicts per-context Canvas2D VFX caches (`impactFlashGradientCacheByCtx` and `TEXT_WIDTH_CACHE`)
+ * on `contextrestored`, warmup canvas release, or scene teardown.
+ *
+ * Passing `null` or `undefined` performs a global reset across all contexts; passing a specific
+ * `CanvasRenderingContext2D` evicts only that context while preserving sibling contexts.
+ */
+export function releaseVfxContextCaches(ctx?: CanvasRenderingContext2D | null): void {
+  if (ctx === undefined || ctx === null) {
+    impactFlashGradientCacheByCtx = new WeakMap<
+      CanvasRenderingContext2D,
+      ImpactFlashGradientCache
+    >();
+    TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+    return;
+  }
+  if (typeof ctx !== 'object' && typeof ctx !== 'function') {
+    return;
+  }
+  try {
+    const gradCache = impactFlashGradientCacheByCtx.get(ctx);
+    if (gradCache !== undefined) {
+      gradCache.bySecondary.clear();
+      gradCache.size = 0;
+    }
+    impactFlashGradientCacheByCtx.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
+  try {
+    const widthCache = TEXT_WIDTH_CACHE.get(ctx);
+    if (widthCache !== undefined) {
+      widthCache.clear();
+    }
+    TEXT_WIDTH_CACHE.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
+}
 
 function measureTextWidthExact(
   ctx: CanvasRenderingContext2D,
@@ -1730,6 +2111,7 @@ export class BattleVfxDirector {
   private reducedStimulusExplicit: boolean;
   private bossHudActive = false;
   private readonly calloutClarity: boolean;
+  private readonly preserveEchoCallout: boolean;
   private readonly maxVisibleCallouts: number;
   private nextCalloutSeq = 0;
   private calloutBudgetDirty = false;
@@ -1752,6 +2134,11 @@ export class BattleVfxDirector {
     alpha: 1,
   };
   private readonly calloutPosScratch: { x: number; y: number } = { x: 0, y: 0 };
+  private readonly calloutDrawBatch: CalloutDrawBatch = {
+    useTransformReset: false, baseA: 1, baseB: 0, baseC: 0, baseD: 1, baseE: 0, baseF: 0,
+    baseAlpha: 1, baseLineCap: 'butt', baseMiterLimit: 10, drawnCount: 0,
+    activeFont: null, activeFontApplied: false, activeGlobalAlpha: Number.NaN,
+  };
   private readonly pendingBindClearTimers: PendingBindClear[] = [];
 
   private readonly stageEffects: StageEffect[] = [];
@@ -1785,6 +2172,9 @@ export class BattleVfxDirector {
   private static readonly MAX_HIT_FLASHES = 16;
   private static readonly MAX_PENDING_DROPPED_FLASH_CLOCKS = 16;
   private static readonly MAX_UNIT_MOTIONS = 32;
+
+  private readonly reprojectStageNextAges = new Float64Array(BattleVfxDirector.MAX_STAGE_EFFECTS);
+  private readonly reprojectHitFlashNextAges = new Float64Array(BattleVfxDirector.MAX_HIT_FLASHES);
 
   private readonly calloutCacheX = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
   private readonly calloutCacheHalfWPop = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
@@ -1964,13 +2354,18 @@ export class BattleVfxDirector {
     y: number,
     targetId: string | null,
     startAge: number,
+    rawStartAge?: number,
   ): boolean {
     if (this.reducedMotion) {
       return false;
     }
     for (let i = this.stageEffects.length - 1; i >= 0; i--) {
       const existing = this.stageEffects[i];
-      if (existing === undefined || existing.kind !== 'impact_flash') {
+      if (
+        existing === undefined ||
+        existing.kind !== 'impact_flash' ||
+        existing.suppressCoreFlare === true
+      ) {
         continue;
       }
       const sameUnit =
@@ -1978,7 +2373,15 @@ export class BattleVfxDirector {
       const dx = existing.x - x;
       const dy = existing.y - y;
       const withinRadius = dx * dx + dy * dy <= 24 * 24;
-      if ((sameUnit || withinRadius) && Math.abs(existing.ageMs - startAge) <= 80) {
+      const matchesRawCoalesceWindow =
+        existing.syncDelayWithHitstop === true &&
+        existing.rawDelayMs !== undefined &&
+        rawStartAge !== undefined &&
+        Math.abs(-existing.rawDelayMs - rawStartAge) <= 80;
+      if (
+        (sameUnit || withinRadius) &&
+        (Math.abs(existing.ageMs - startAge) <= 80 || matchesRawCoalesceWindow)
+      ) {
         if (existing.ageMs > 0) {
           return false;
         }
@@ -2037,7 +2440,7 @@ export class BattleVfxDirector {
       if (other === undefined) {
         continue;
       }
-      if (other.kind === 'impact_flash') {
+      if (other.kind === 'impact_flash' && other.suppressCoreFlare !== true) {
         const otherClockMs = this.elapsedClockMs - other.ageMs;
         if (Math.abs(effectiveClockMs - otherClockMs) < IMPACT_FLASH_MIN_INTERVAL_MS) {
           return false;
@@ -2068,8 +2471,16 @@ export class BattleVfxDirector {
       if (
         ignorePairedHitFlashAgeMs !== undefined &&
         other.ageMs < 0 &&
-        (targetId === null || other.unitId === targetId) &&
-        Math.abs(other.ageMs - ignorePairedHitFlashAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+        targetId !== null &&
+        other.unitId === targetId &&
+        Math.abs(other.ageMs - ignorePairedHitFlashAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
+        this.canScheduleUnitHitFlashAt(
+          other.unitId,
+          effectiveClockMs,
+          j,
+          skipIdx,
+          ignorePairedHitFlashAgeMs,
+        )
       ) {
         continue;
       }
@@ -2106,6 +2517,8 @@ export class BattleVfxDirector {
     unitId: string,
     effectiveClockMs: number,
     skipIdx: number,
+    skipStageIdx = -1,
+    ignorePairedStageAgeMs?: number,
   ): boolean {
     const prevUnitFlashMs = this.lastShownUnitHitFlashMs.get(unitId);
     if (
@@ -2141,15 +2554,27 @@ export class BattleVfxDirector {
       }
     }
     for (let j = 0; j < this.stageEffects.length; j++) {
+      if (j === skipStageIdx) {
+        continue;
+      }
       const other = this.stageEffects[j];
+      if (other === undefined) {
+        continue;
+      }
+      const isQueuedSupersedableCelebration =
+        (other.kind === 'level_up' || other.kind === 'bind_success') &&
+        other.ageMs < 0 &&
+        other.suppressCoreFlare !== true;
       if (
-        other === undefined ||
-        (other.kind !== 'impact_flash' &&
-          !(
-            (other.kind === 'level_up' || other.kind === 'bind_success') &&
-            other.ageMs < 0 &&
-            other.suppressCoreFlare !== true
-          ))
+        !(other.kind === 'impact_flash' && other.suppressCoreFlare !== true) &&
+        !isQueuedSupersedableCelebration
+      ) {
+        continue;
+      }
+      if (
+        isQueuedSupersedableCelebration &&
+        ignorePairedStageAgeMs !== undefined &&
+        Math.abs(other.ageMs - ignorePairedStageAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
       ) {
         continue;
       }
@@ -2183,6 +2608,12 @@ export class BattleVfxDirector {
     return true;
   }
 
+  private resolveEffectiveStageEffectAgeMs(fx: StageEffect): number {
+    return fx.ageMs < 0 && fx.syncDelayWithHitstop === true
+      ? -this.projectRealDelayForUnfrozenMs(-fx.ageMs)
+      : fx.ageMs;
+  }
+
   private resolveCoalescedSuppressCoreFlare(
     existingSuppress: boolean | undefined,
     effectSuppress: boolean | undefined,
@@ -2195,6 +2626,15 @@ export class BattleVfxDirector {
   }
 
   private pushStageEffect(effect: StageEffect): void {
+    if (
+      effect.syncDelayWithHitstop === undefined &&
+      effect.freezeDuringHitstop &&
+      effect.ageMs < 0 &&
+      -effect.ageMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS
+    ) {
+      effect.syncDelayWithHitstop = true;
+    }
+    const incomingEffAgeMs = this.resolveEffectiveStageEffectAgeMs(effect);
     // 1. Coalesce noisy per-beat elemental sigils, flashes, projectiles, strikes & residues in place before cap checks
     if (effect.kind === 'cast_sigil' && effect.element) {
       for (let i = this.stageEffects.length - 1; i >= 0; i--) {
@@ -2207,6 +2647,19 @@ export class BattleVfxDirector {
           Math.abs(existing.y - effect.y) <= 2 &&
           Math.abs(existing.ageMs - effect.ageMs) <= 30
         ) {
+          const sameRealBeat =
+            Math.abs(this.resolveEffectiveStageEffectAgeMs(existing) - incomingEffAgeMs) <=
+            UNIT_HIT_FLASH_SAME_BEAT_MS;
+          if (
+            !sameRealBeat &&
+            existing.suppressCoreFlare !== true &&
+            effect.suppressCoreFlare === true &&
+            (existing.ageMs < effect.ageMs ||
+              effect.durationMs > existing.durationMs ||
+              (effect.isCrit === true && existing.isCrit !== true))
+          ) {
+            continue;
+          }
           if (
             getSkillTierRank(effect.skillTier, effect.isDetonate === true) >
               getSkillTierRank(existing.skillTier, existing.isDetonate === true) ||
@@ -2219,11 +2672,16 @@ export class BattleVfxDirector {
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
-          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
-            existing.suppressCoreFlare,
-            effect.suppressCoreFlare,
-            mergedAgeMs,
-          );
+          existing.suppressCoreFlare =
+            !sameRealBeat &&
+            existing.suppressCoreFlare === true &&
+            effect.suppressCoreFlare !== true
+              ? true
+              : this.resolveCoalescedSuppressCoreFlare(
+                  existing.suppressCoreFlare,
+                  effect.suppressCoreFlare,
+                  mergedAgeMs,
+                );
           existing.ageMs = mergedAgeMs;
           return;
         }
@@ -2237,7 +2695,11 @@ export class BattleVfxDirector {
       //     follow-up cross-beat event hijack an earlier beat's impact_flash before its own beat lands.
       for (let i = this.stageEffects.length - 1; i >= 0; i--) {
         const existing = this.stageEffects[i];
-        if (existing === undefined || existing.kind !== 'impact_flash') {
+        if (
+          existing === undefined ||
+          existing.kind !== 'impact_flash' ||
+          existing.suppressCoreFlare === true
+        ) {
           continue;
         }
         const sameUnit =
@@ -2248,16 +2710,28 @@ export class BattleVfxDirector {
         const dy = existing.y - effect.y;
         const withinRadius = dx * dx + dy * dy <= 24 * 24;
         const ageDiffMs = Math.abs(existing.ageMs - effect.ageMs);
+        const rawUpgradeDiffMs =
+          existing.ageMs === 0 && effect.rawDelayMs !== undefined ? effect.rawDelayMs : ageDiffMs;
+        const rawPullDiffMs =
+          existing.syncDelayWithHitstop === true &&
+          existing.rawDelayMs !== undefined &&
+          effect.rawDelayMs !== undefined
+            ? Math.abs(existing.rawDelayMs - effect.rawDelayMs)
+            : ageDiffMs;
         const isSameBeat = ageDiffMs <= UNIT_HIT_FLASH_SAME_BEAT_MS;
         const isEarlierPullForward =
-          existing.ageMs < 0 && effect.ageMs > existing.ageMs && ageDiffMs <= 80;
+          existing.ageMs < 0 &&
+          effect.ageMs > existing.ageMs &&
+          Math.min(ageDiffMs, rawPullDiffMs) <= 80;
         const isDelayedCrossBeatHijack =
           !isSameBeat &&
           effect.ageMs < existing.ageMs &&
           (effect.isShieldBreak === true || existing.multiHitIndex !== undefined);
         if (
           (sameUnit || withinRadius) &&
-          (isSameBeat || isEarlierPullForward || (ageDiffMs <= 80 && !isDelayedCrossBeatHijack))
+          (isSameBeat ||
+            isEarlierPullForward ||
+            (Math.min(ageDiffMs, rawUpgradeDiffMs) <= 80 && !isDelayedCrossBeatHijack))
         ) {
           // If already visible & decaying (ageMs > 0), NEVER rewind ageMs or extend duration (prevents ~14Hz self-strobing).
           if (existing.ageMs > 0) {
@@ -2269,17 +2743,16 @@ export class BattleVfxDirector {
               ? Math.max(existing.ageMs, effect.ageMs)
               : 0;
           const trackedId = existing.targetId ?? effect.targetId;
-          const trackedSourceId = existing.sourceId ?? effect.sourceId ?? null;
-          let canPullForward = false;
           if (candidateAgeMs > prevAgeMs) {
             const candidateClockMs = this.elapsedClockMs + Math.max(0, -candidateAgeMs);
-            canPullForward = this.canScheduleImpactFlashAt(
-              candidateClockMs,
-              trackedId,
-              i,
-              prevAgeMs,
-            );
-            if (!canPullForward && !isSameBeat) {
+            if (
+              !this.canScheduleImpactFlashAt(
+                candidateClockMs,
+                trackedId,
+                i,
+                prevAgeMs,
+              )
+            ) {
               return;
             }
           }
@@ -2304,19 +2777,84 @@ export class BattleVfxDirector {
           if (existing.targetId === null && trackedId !== null) {
             existing.targetId = trackedId;
           }
-          if (
-            (existing.sourceId === undefined || existing.sourceId === null) &&
-            trackedSourceId !== null
-          ) {
-            existing.sourceId = trackedSourceId;
-          }
           if (candidateAgeMs > prevAgeMs) {
-            if (canPullForward) {
-              existing.ageMs = candidateAgeMs;
-              // Whenever pulling a delayed impact_flash forward (including <=30ms boundary or chained
-              // pull-forwards), suppress core flares on any already-queued choreography/frost/level_up/
-              // bind_success effects & paired particles left strictly >30ms behind the new beat,
-              // and keep any unshown paired UnitHitFlash synchronized without pushing earlier flashes back.
+            const prevRawAgeMs =
+              existing.rawDelayMs !== undefined ? -existing.rawDelayMs : prevAgeMs;
+            const prevRawDelayMs =
+              existing.rawDelayMs !== undefined ? existing.rawDelayMs : Math.max(0, -prevAgeMs);
+            const prevSync = existing.syncDelayWithHitstop === true;
+            const prevRealAgeMs = prevSync
+              ? this.projectSyncedRawDelayAgeMs(prevRawDelayMs)
+              : prevRawAgeMs;
+            let sOldestRaw = existing.oldestSyncedRawDelayMs;
+            let sNewestRaw = existing.newestSyncedRawDelayMs ?? sOldestRaw;
+            if (prevSync) {
+              sOldestRaw =
+                sOldestRaw === undefined ? prevRawDelayMs : Math.max(sOldestRaw, prevRawDelayMs);
+              sNewestRaw =
+                sNewestRaw === undefined ? prevRawDelayMs : Math.min(sNewestRaw, prevRawDelayMs);
+            }
+            let uOldestAge = existing.oldestUnsyncedAgeMs;
+            let uNewestAge = existing.newestUnsyncedAgeMs ?? uOldestAge;
+            if (!prevSync) {
+              uOldestAge = uOldestAge === undefined ? prevAgeMs : Math.min(uOldestAge, prevAgeMs);
+              uNewestAge = uNewestAge === undefined ? prevAgeMs : Math.max(uNewestAge, prevAgeMs);
+            }
+            const hasSynced = sOldestRaw !== undefined && sNewestRaw !== undefined;
+            const hasUnsynced = uOldestAge !== undefined && uNewestAge !== undefined;
+            const sOldestRawVal = sOldestRaw ?? 0;
+            const sNewestRawVal = sNewestRaw ?? 0;
+            const uOldestAgeVal = uOldestAge ?? 0;
+            const uNewestAgeVal = uNewestAge ?? 0;
+            const sOldestAge = hasSynced ? this.projectSyncedRawDelayAgeMs(sOldestRawVal) : 0;
+            const sNewestAge = hasSynced ? this.projectSyncedRawDelayAgeMs(sNewestRawVal) : 0;
+            let minRawAgeMs = prevRawAgeMs;
+            let maxRawAgeMs = prevRawAgeMs;
+            let minRealAgeMs = Math.min(prevAgeMs, prevRealAgeMs);
+            let maxRealAgeMs = Math.max(prevAgeMs, prevRealAgeMs);
+            if (hasSynced) {
+              if (-sOldestRawVal < minRawAgeMs) minRawAgeMs = -sOldestRawVal;
+              if (-sNewestRawVal > maxRawAgeMs) maxRawAgeMs = -sNewestRawVal;
+              if (sOldestAge < minRealAgeMs) minRealAgeMs = sOldestAge;
+              if (sNewestAge > maxRealAgeMs) maxRealAgeMs = sNewestAge;
+            }
+            if (hasUnsynced) {
+              if (uOldestAgeVal < minRawAgeMs) minRawAgeMs = uOldestAgeVal;
+              if (uNewestAgeVal > maxRawAgeMs) maxRawAgeMs = uNewestAgeVal;
+              if (uOldestAgeVal < minRealAgeMs) minRealAgeMs = uOldestAgeVal;
+              if (uNewestAgeVal > maxRealAgeMs) maxRealAgeMs = uNewestAgeVal;
+            }
+            existing.ageMs = candidateAgeMs;
+            existing.rawDelayMs = effect.rawDelayMs;
+            existing.syncDelayWithHitstop = effect.syncDelayWithHitstop;
+            // If pulling a delayed impact_flash forward by >30ms (single-step or cumulative across
+            // multiple <=30ms steps, in synced or unsynced wall-clock time), suppress core flares
+            // on any already-queued choreography/frost/level_up/bind_success effects & delayed particles
+            // left >30ms behind the new beat, and keep any unshown paired UnitHitFlash synchronized on the pulled-forward beat.
+            const prevStepExceeded =
+              existing.ageMs - prevAgeMs > UNIT_HIT_FLASH_SAME_BEAT_MS ||
+              existing.ageMs - prevRealAgeMs > UNIT_HIT_FLASH_SAME_BEAT_MS;
+            const syncedExceeded =
+              hasSynced &&
+              (Math.abs(existing.ageMs - sOldestAge) > UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                Math.abs(existing.ageMs - sNewestAge) > UNIT_HIT_FLASH_SAME_BEAT_MS);
+            const unsyncedExceeded =
+              hasUnsynced &&
+              (Math.abs(existing.ageMs - uOldestAgeVal) > UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                Math.abs(existing.ageMs - uNewestAgeVal) > UNIT_HIT_FLASH_SAME_BEAT_MS);
+            if (prevStepExceeded || syncedExceeded || unsyncedExceeded) {
+              const syncedSurvives =
+                hasSynced &&
+                sNewestAge >= existing.ageMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                sOldestAge <= existing.ageMs + UNIT_HIT_FLASH_SAME_BEAT_MS;
+              const unsyncedSurvives =
+                hasUnsynced &&
+                uNewestAgeVal >= existing.ageMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                uOldestAgeVal <= existing.ageMs + UNIT_HIT_FLASH_SAME_BEAT_MS;
+              const allPrevSuperseded = !syncedSurvives && !unsyncedSurvives;
+              const mergedSources = existing.mergedSources;
+              const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
+              const exHasAnySrcId = exHasSrcId || hasAnyNonNullMergedSourceId(mergedSources);
               let suppressedLevelUpAtPrevBeat = false;
               let hasSuppressedBindAtPrevBeat = false;
               for (let j = 0; j < this.stageEffects.length; j++) {
@@ -2325,6 +2863,7 @@ export class BattleVfxDirector {
                   s === undefined ||
                   (s.kind !== 'strike_arc' &&
                     s.kind !== 'frost_ring' &&
+                    s.kind !== 'boss_interrupt_ring' &&
                     s.kind !== 'cast_sigil' &&
                     s.kind !== 'element_projectile' &&
                     s.kind !== 'aoe_sweep' &&
@@ -2340,30 +2879,66 @@ export class BattleVfxDirector {
                 if (s.kind === 'level_up' || s.kind === 'bind_success') {
                   sNear = true;
                 } else if (s.kind === 'aoe_sweep') {
-                  const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
-                  const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
-                  const efHasSrcId = effect.sourceId !== undefined && effect.sourceId !== null;
+                  const sSourceId = s.sourceId ?? null;
+                  const sHasSrcId = sSourceId !== null;
                   const sameSourceId =
                     sHasSrcId &&
-                    ((exHasSrcId && s.sourceId === existing.sourceId) ||
-                      (efHasSrcId && s.sourceId === effect.sourceId));
-                  const sourceIdConflict = sHasSrcId && (exHasSrcId || efHasSrcId) && !sameSourceId;
+                    ((exHasSrcId && sSourceId === existing.sourceId) ||
+                      matchesMergedSourceId(sSourceId, mergedSources));
+                  const sourceIdConflict = sHasSrcId && exHasAnySrcId && !sameSourceId;
                   const nearSourcePos =
+                    mergedSources !== undefined
+                      ? matchesMergedSourceExactPos(s.sourceX, s.sourceY, mergedSources, sSourceId)
+                      : !sourceIdConflict &&
+                        Math.abs(s.sourceX - existing.sourceX) < 2 &&
+                        Math.abs(s.sourceY - existing.sourceY) < 2;
+                  const nearTargetPos =
                     !sourceIdConflict &&
-                    ((Math.abs(s.sourceX - existing.sourceX) < 2 &&
-                      Math.abs(s.sourceY - existing.sourceY) < 2) ||
-                      (Math.abs(s.sourceX - effect.sourceX) < 2 &&
-                        Math.abs(s.sourceY - effect.sourceY) < 2));
+                    ((Math.abs(s.x - existing.x) <= 36 && Math.abs(s.y - existing.y) <= 36) ||
+                      (s.spanX !== undefined &&
+                        s.spanY !== undefined &&
+                        Math.abs(s.spanX - existing.x) <= 36 &&
+                        Math.abs(s.spanY - existing.y) <= 36));
+                  sNear = sameSourceId || nearSourcePos || nearTargetPos;
+                } else if (s.kind === 'cast_sigil') {
+                  const sSourceId = s.sourceId ?? null;
+                  const sHasSrcId = sSourceId !== null;
+                  const sameSourceId =
+                    sHasSrcId &&
+                    ((exHasSrcId && sSourceId === existing.sourceId) ||
+                      matchesMergedSourceId(sSourceId, mergedSources));
+                  const sourceIdConflict = sHasSrcId && exHasAnySrcId && !sameSourceId;
+                  const sdx = s.sourceX - existing.sourceX;
+                  const sdy = s.sourceY - existing.sourceY;
+                  const nearSourcePos =
+                    mergedSources !== undefined
+                      ? matchesMergedSourceRadius(
+                          s.sourceX,
+                          s.sourceY,
+                          mergedSources,
+                          24,
+                          true,
+                          sSourceId,
+                        )
+                      : !sourceIdConflict && sdx * sdx + sdy * sdy <= 24 * 24;
                   sNear = sameSourceId || nearSourcePos;
                 } else {
-                  const sdx = s.kind === 'cast_sigil' ? s.sourceX - existing.sourceX : s.x - existing.x;
-                  const sdy = s.kind === 'cast_sigil' ? s.sourceY - existing.sourceY : s.y - existing.y;
+                  const sdx = s.x - existing.x;
+                  const sdy = s.y - existing.y;
                   sNear = sdx * sdx + sdy * sdy <= 24 * 24;
                 }
+                const sRealAgeMs = this.resolveEffectiveStageEffectAgeMs(s);
+                const matchesSupersededBeat =
+                  (s.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                    s.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                  (s.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                    s.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                  (sRealAgeMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                    sRealAgeMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS);
                 if (
                   (sSameUnit || sNear) &&
-                  Math.abs(s.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
-                  Math.abs(s.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+                  matchesSupersededBeat &&
+                  Math.abs(sRealAgeMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
                 ) {
                   s.suppressCoreFlare = true;
                   if (s.kind === 'level_up') {
@@ -2373,19 +2948,107 @@ export class BattleVfxDirector {
                   }
                 }
               }
-              for (let j = 0; j < this.hitFlashes.length; j++) {
-                const h = this.hitFlashes[j];
-                if (
-                  h !== undefined &&
-                  h.ageMs < 0 &&
-                  h.ageMs < existing.ageMs &&
-                  (trackedId === null || h.unitId === trackedId) &&
-                  Math.abs(h.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
-                ) {
-                  h.ageMs = existing.ageMs;
-                  if (h.ageMs >= 0) {
-                    this.recordUnitHitFlashClock(h.unitId, this.elapsedClockMs);
+              if (trackedId !== null) {
+                const candidateClockMs = this.elapsedClockMs + Math.max(0, -existing.ageMs);
+                for (let j = 0; j < this.hitFlashes.length; j++) {
+                  const h = this.hitFlashes[j];
+                  if (h === undefined || h.ageMs >= 0 || h.unitId !== trackedId) {
+                    continue;
                   }
+                  const hRealAgeMs =
+                    h.syncDelayWithHitstop === true
+                      ? this.projectSyncedRawDelayAgeMs(h.rawDelayMs ?? Math.max(0, -h.ageMs))
+                      : h.ageMs;
+                  const hMatchesPrevBeat =
+                    (h.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      h.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (h.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      h.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (hRealAgeMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      hRealAgeMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS);
+                  if (
+                    hMatchesPrevBeat &&
+                    this.canScheduleUnitHitFlashAt(h.unitId, candidateClockMs, j, i)
+                  ) {
+                    const hitFlashMoved = h.ageMs < existing.ageMs;
+                    if (allPrevSuperseded || hitFlashMoved) {
+                      h.ageMs = existing.ageMs;
+                      h.rawDelayMs = existing.rawDelayMs;
+                      h.syncDelayWithHitstop = existing.syncDelayWithHitstop;
+                      h.x = effect.x;
+                      h.y = effect.y;
+                      if (allPrevSuperseded) {
+                        h.sourceId = effect.sourceId;
+                        h.hasConflictingSources = false;
+                        h.mergedSources = undefined;
+                        h.sourceX = effect.sourceX;
+                        h.sourceY = effect.sourceY;
+                      } else {
+                        recordMergedFlashSource(
+                          h,
+                          effect.sourceId ?? null,
+                          effect.sourceX,
+                          effect.sourceY,
+                        );
+                      }
+                      if (h.ageMs >= 0) {
+                        this.recordUnitHitFlashClock(h.unitId, this.elapsedClockMs);
+                      }
+                    }
+                  }
+                }
+              }
+              if (allPrevSuperseded) {
+                existing.sourceId = effect.sourceId;
+                existing.hasConflictingSources = false;
+                existing.mergedSources = undefined;
+                existing.sourceX = effect.sourceX;
+                existing.sourceY = effect.sourceY;
+                existing.oldestSyncedRawDelayMs = undefined;
+                existing.newestSyncedRawDelayMs = undefined;
+                existing.oldestUnsyncedAgeMs = undefined;
+                existing.newestUnsyncedAgeMs = undefined;
+              } else {
+                recordMergedFlashSource(
+                  existing,
+                  effect.sourceId ?? null,
+                  effect.sourceX,
+                  effect.sourceY,
+                );
+                if (syncedSurvives && sOldestRaw !== undefined && sNewestRaw !== undefined) {
+                  const minReal = Math.max(0, -existing.ageMs - UNIT_HIT_FLASH_SAME_BEAT_MS);
+                  const maxReal = Math.max(0, -existing.ageMs + UNIT_HIT_FLASH_SAME_BEAT_MS);
+                  const nextOldest =
+                    sOldestAge < existing.ageMs - UNIT_HIT_FLASH_SAME_BEAT_MS
+                      ? this.findMaxSyncedRawWithinRealDelay(sNewestRaw, sOldestRaw, maxReal)
+                      : sOldestRaw;
+                  const nextNewest =
+                    sNewestAge > existing.ageMs + UNIT_HIT_FLASH_SAME_BEAT_MS
+                      ? this.findMinSyncedRawWithinRealDelay(sNewestRaw, nextOldest, minReal)
+                      : sNewestRaw;
+                  if (nextNewest <= nextOldest + TIME_EPSILON_MS) {
+                    existing.oldestSyncedRawDelayMs = nextOldest;
+                    existing.newestSyncedRawDelayMs = nextNewest;
+                  } else {
+                    existing.oldestSyncedRawDelayMs = undefined;
+                    existing.newestSyncedRawDelayMs = undefined;
+                  }
+                } else {
+                  existing.oldestSyncedRawDelayMs = undefined;
+                  existing.newestSyncedRawDelayMs = undefined;
+                }
+                if (unsyncedSurvives && uOldestAge !== undefined && uNewestAge !== undefined) {
+                  existing.oldestUnsyncedAgeMs = Math.max(
+                    uOldestAge,
+                    existing.ageMs - UNIT_HIT_FLASH_SAME_BEAT_MS,
+                  );
+                  existing.newestUnsyncedAgeMs = Math.min(
+                    uNewestAge,
+                    existing.ageMs + UNIT_HIT_FLASH_SAME_BEAT_MS,
+                  );
+                } else {
+                  existing.oldestUnsyncedAgeMs = undefined;
+                  existing.newestUnsyncedAgeMs = undefined;
                 }
               }
               if (this.activeParticleCount > 0) {
@@ -2394,9 +3057,19 @@ export class BattleVfxDirector {
                   if (p === undefined || !p.active || p.ageMs >= 0) {
                     continue;
                   }
+                  const pRealAgeMs = p.syncDelayWithHitstop
+                    ? -this.projectRealDelayForUnfrozenMs(-p.ageMs)
+                    : p.ageMs;
+                  const pMatchesSupersededBeat =
+                    (p.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      p.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (p.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      p.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (pRealAgeMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      pRealAgeMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS);
                   if (
-                    Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
-                    Math.abs(p.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+                    pMatchesSupersededBeat &&
+                    Math.abs(pRealAgeMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
                   ) {
                     const pdx = p.x - existing.x;
                     const pdy = p.y - existing.y;
@@ -2410,7 +3083,10 @@ export class BattleVfxDirector {
                           bs !== undefined &&
                           bs.kind === 'bind_success' &&
                           bs.suppressCoreFlare === true &&
-                          Math.abs(bs.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                          ((bs.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                            bs.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                            (bs.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                              bs.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS))
                         ) {
                           const bdx = p.x - bs.x;
                           const bdy = p.y - bs.y;
@@ -2439,9 +3115,277 @@ export class BattleVfxDirector {
                   }
                 }
               }
+            } else {
+              // Even on a <=30ms pull-forward, suppress any trailing choreography, level_up/bind_success,
+              // and paired #FFF6DF particles left strictly >30ms behind the new beat (AUD-F1 / RedTeam 24b4ea97 P1 #1).
+              const existingEffAgeMs =
+                existing.syncDelayWithHitstop === true && existing.rawDelayMs !== undefined
+                  ? this.projectSyncedRawDelayAgeMs(existing.rawDelayMs)
+                  : existing.ageMs;
+              const mergedSources = existing.mergedSources;
+              const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
+              const exHasAnySrcId = exHasSrcId || hasAnyNonNullMergedSourceId(mergedSources);
+              let suppressedLevelUpAtPrevBeat = false;
+              let hasSuppressedBindAtPrevBeat = false;
+              for (let j = 0; j < this.stageEffects.length; j++) {
+                const s = this.stageEffects[j];
+                if (
+                  s === undefined ||
+                  (s.kind !== 'strike_arc' &&
+                    s.kind !== 'frost_ring' &&
+                    s.kind !== 'boss_interrupt_ring' &&
+                    s.kind !== 'cast_sigil' &&
+                    s.kind !== 'element_projectile' &&
+                    s.kind !== 'aoe_sweep' &&
+                    s.kind !== 'element_residue' &&
+                    s.kind !== 'level_up' &&
+                    s.kind !== 'bind_success')
+                ) {
+                  continue;
+                }
+                const isGlobalCelebration = s.kind === 'level_up' || s.kind === 'bind_success';
+                const sSameUnit =
+                  trackedId !== null && s.targetId !== null && s.targetId === trackedId;
+                let sNear: boolean;
+                if (isGlobalCelebration) {
+                  sNear = true;
+                } else if (s.kind === 'aoe_sweep') {
+                  const sSourceId = s.sourceId ?? null;
+                  const sHasSrcId = sSourceId !== null;
+                  const sameSourceId =
+                    sHasSrcId &&
+                    ((exHasSrcId && sSourceId === existing.sourceId) ||
+                      matchesMergedSourceId(sSourceId, mergedSources));
+                  const sourceIdConflict = sHasSrcId && exHasAnySrcId && !sameSourceId;
+                  const nearSourcePos =
+                    mergedSources !== undefined
+                      ? matchesMergedSourceExactPos(s.sourceX, s.sourceY, mergedSources, sSourceId)
+                      : !sourceIdConflict &&
+                        Math.abs(s.sourceX - existing.sourceX) < 2 &&
+                        Math.abs(s.sourceY - existing.sourceY) < 2;
+                  const nearTargetPos =
+                    !sourceIdConflict &&
+                    ((Math.abs(s.x - existing.x) <= 36 && Math.abs(s.y - existing.y) <= 36) ||
+                      (s.spanX !== undefined &&
+                        s.spanY !== undefined &&
+                        Math.abs(s.spanX - existing.x) <= 36 &&
+                        Math.abs(s.spanY - existing.y) <= 36));
+                  sNear = sameSourceId || nearSourcePos || nearTargetPos;
+                } else if (s.kind === 'cast_sigil') {
+                  const sSourceId = s.sourceId ?? null;
+                  const sHasSrcId = sSourceId !== null;
+                  const sameSourceId =
+                    sHasSrcId &&
+                    ((exHasSrcId && sSourceId === existing.sourceId) ||
+                      matchesMergedSourceId(sSourceId, mergedSources));
+                  const sourceIdConflict = sHasSrcId && exHasAnySrcId && !sameSourceId;
+                  const sdx = s.sourceX - existing.sourceX;
+                  const sdy = s.sourceY - existing.sourceY;
+                  const nearSourcePos =
+                    mergedSources !== undefined
+                      ? matchesMergedSourceRadius(
+                          s.sourceX,
+                          s.sourceY,
+                          mergedSources,
+                          24,
+                          true,
+                          sSourceId,
+                        )
+                      : !sourceIdConflict && sdx * sdx + sdy * sdy <= 24 * 24;
+                  sNear = sameSourceId || nearSourcePos;
+                } else {
+                  const sdx = s.x - existing.x;
+                  const sdy = s.y - existing.y;
+                  sNear = sdx * sdx + sdy * sdy <= 24 * 24;
+                }
+                const sRealAgeMs = this.resolveEffectiveStageEffectAgeMs(s);
+                const matchesPrevBeat =
+                  (s.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                    s.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                  (s.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                    s.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                  (sRealAgeMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                    sRealAgeMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS);
+                const sLeftBehind = isGlobalCelebration
+                  ? Math.abs(sRealAgeMs - existingEffAgeMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+                  : sRealAgeMs < existingEffAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS;
+                if ((sSameUnit || sNear) && matchesPrevBeat && sLeftBehind) {
+                  s.suppressCoreFlare = true;
+                  if (s.kind === 'level_up') {
+                    suppressedLevelUpAtPrevBeat = true;
+                  } else if (s.kind === 'bind_success') {
+                    hasSuppressedBindAtPrevBeat = true;
+                  }
+                }
+              }
+              if (this.activeParticleCount > 0) {
+                for (let j = 0; j < this.particleCapacity; j++) {
+                  const p = this.particles[j];
+                  if (p === undefined || !p.active || p.ageMs >= 0) {
+                    continue;
+                  }
+                  const pRealAgeMs = p.syncDelayWithHitstop
+                    ? -this.projectRealDelayForUnfrozenMs(-p.ageMs)
+                    : p.ageMs;
+                  const pMatchesPrevBeat =
+                    (p.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      p.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (p.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      p.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (pRealAgeMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      pRealAgeMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS);
+                  const pLeftBehind =
+                    pRealAgeMs < existingEffAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS;
+                  const pMoteSplit =
+                    Math.abs(pRealAgeMs - existingEffAgeMs) > UNIT_HIT_FLASH_SAME_BEAT_MS;
+                  if (pMatchesPrevBeat && (pLeftBehind || pMoteSplit)) {
+                    const pdx = p.x - existing.x;
+                    const pdy = p.y - existing.y;
+                    let shouldSuppressParticle =
+                      (pLeftBehind && pdx * pdx + pdy * pdy <= 72 * 72) ||
+                      (pMoteSplit && suppressedLevelUpAtPrevBeat && p.isLevelUpMote);
+                    if (!shouldSuppressParticle && pMoteSplit && hasSuppressedBindAtPrevBeat) {
+                      for (let k = 0; k < this.stageEffects.length; k++) {
+                        const bs = this.stageEffects[k];
+                        if (
+                          bs !== undefined &&
+                          bs.kind === 'bind_success' &&
+                          bs.suppressCoreFlare === true &&
+                          ((bs.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                            bs.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                            (bs.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                              bs.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS))
+                        ) {
+                          const bdx = p.x - bs.x;
+                          const bdy = p.y - bs.y;
+                          if (bdx * bdx + bdy * bdy <= 72 * 72) {
+                            shouldSuppressParticle = true;
+                            break;
+                          }
+                        }
+                      }
+                    }
+                    if (shouldSuppressParticle) {
+                      p.suppressCoreFlare = true;
+                      if (p.color === WARM_IVORY_GLOW) {
+                        p.color =
+                          p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
+                            ? p.accentColor
+                            : PALETTE.amberPrimary;
+                      }
+                      if (p.accentColor === WARM_IVORY_GLOW) {
+                        p.accentColor = PALETTE.amberPrimary;
+                      }
+                      if (p.alpha > 0.65) {
+                        p.alpha = 0.65;
+                      }
+                    }
+                  }
+                }
+              }
+              if (trackedId !== null) {
+                const candidateClockMs = this.elapsedClockMs + Math.max(0, -existing.ageMs);
+                for (let j = 0; j < this.hitFlashes.length; j++) {
+                  const h = this.hitFlashes[j];
+                  if (h === undefined || h.ageMs >= 0 || h.unitId !== trackedId) {
+                    continue;
+                  }
+                  const hRealAgeMs =
+                    h.syncDelayWithHitstop === true
+                      ? this.projectSyncedRawDelayAgeMs(h.rawDelayMs ?? Math.max(0, -h.ageMs))
+                      : h.ageMs;
+                  const hMatchesPrevBeat =
+                    (h.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      h.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (h.ageMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      h.ageMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS) ||
+                    (hRealAgeMs >= minRealAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      hRealAgeMs <= maxRealAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS);
+                  const hLeftBehind =
+                    h.ageMs < existing.ageMs - UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                    hRealAgeMs < existingEffAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS;
+                  if (
+                    hMatchesPrevBeat &&
+                    hLeftBehind &&
+                    this.canScheduleUnitHitFlashAt(h.unitId, candidateClockMs, j, i)
+                  ) {
+                    h.ageMs = existing.ageMs;
+                    h.rawDelayMs = existing.rawDelayMs;
+                    h.syncDelayWithHitstop = existing.syncDelayWithHitstop;
+                    h.x = effect.x;
+                    h.y = effect.y;
+                    recordMergedFlashSource(
+                      h,
+                      effect.sourceId ?? null,
+                      effect.sourceX,
+                      effect.sourceY,
+                    );
+                    if (h.ageMs >= 0) {
+                      this.recordUnitHitFlashClock(h.unitId, this.elapsedClockMs);
+                    }
+                  }
+                }
+              }
+              if (hasSynced) {
+                existing.oldestSyncedRawDelayMs = sOldestRaw;
+                existing.newestSyncedRawDelayMs = sNewestRaw;
+              }
+              if (hasUnsynced) {
+                existing.oldestUnsyncedAgeMs = uOldestAge;
+                existing.newestUnsyncedAgeMs = uNewestAge;
+              }
+              recordMergedFlashSource(
+                existing,
+                effect.sourceId ?? null,
+                effect.sourceX,
+                effect.sourceY,
+              );
             }
           } else {
             existing.ageMs = candidateAgeMs;
+            const incomingSync = effect.syncDelayWithHitstop === true;
+            const existingSync = existing.syncDelayWithHitstop === true;
+            const incomingRaw = incomingSync
+              ? effect.rawDelayMs !== undefined
+                ? effect.rawDelayMs
+                : Math.max(0, -effect.ageMs)
+              : 0;
+            const syncedRawDiffers =
+              incomingSync &&
+              existingSync &&
+              (existing.rawDelayMs === undefined ||
+                Math.abs(incomingRaw - existing.rawDelayMs) > TIME_EPSILON_MS);
+            if (
+              effect.ageMs < 0 &&
+              Math.abs(existing.ageMs - effect.ageMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
+              (effect.ageMs < existing.ageMs || incomingSync !== existingSync || syncedRawDiffers)
+            ) {
+              if (incomingSync) {
+                existing.oldestSyncedRawDelayMs =
+                  existing.oldestSyncedRawDelayMs === undefined
+                    ? incomingRaw
+                    : Math.max(existing.oldestSyncedRawDelayMs, incomingRaw);
+                existing.newestSyncedRawDelayMs =
+                  existing.newestSyncedRawDelayMs === undefined
+                    ? incomingRaw
+                    : Math.min(existing.newestSyncedRawDelayMs, incomingRaw);
+              } else {
+                existing.oldestUnsyncedAgeMs =
+                  existing.oldestUnsyncedAgeMs === undefined
+                    ? effect.ageMs
+                    : Math.min(existing.oldestUnsyncedAgeMs, effect.ageMs);
+                existing.newestUnsyncedAgeMs =
+                  existing.newestUnsyncedAgeMs === undefined
+                    ? effect.ageMs
+                    : Math.max(existing.newestUnsyncedAgeMs, effect.ageMs);
+              }
+            }
+            recordMergedFlashSource(
+              existing,
+              effect.sourceId ?? null,
+              effect.sourceX,
+              effect.sourceY,
+            );
           }
           if (prevAgeMs < 0 && existing.ageMs >= 0) {
             this.recordImpactFlashClock(trackedId, this.elapsedClockMs);
@@ -2484,7 +3428,24 @@ export class BattleVfxDirector {
           effect.targetId !== null && existing.targetId !== null
             ? existing.targetId === effect.targetId
             : Math.abs(existing.x - effect.x) <= 24 && Math.abs(existing.y - effect.y) <= 24;
-        if (sameSource && sameTarget && Math.abs(existing.ageMs - effect.ageMs) <= 30) {
+        if (
+          sameSource &&
+          sameTarget &&
+          Math.abs(existing.ageMs - effect.ageMs) <= 30
+        ) {
+          const sameRealBeat =
+            Math.abs(this.resolveEffectiveStageEffectAgeMs(existing) - incomingEffAgeMs) <=
+            UNIT_HIT_FLASH_SAME_BEAT_MS;
+          if (
+            !sameRealBeat &&
+            existing.suppressCoreFlare !== true &&
+            effect.suppressCoreFlare === true &&
+            (existing.ageMs < effect.ageMs ||
+              effect.durationMs > existing.durationMs ||
+              (effect.isCrit === true && existing.isCrit !== true))
+          ) {
+            continue;
+          }
           const incomingTier = getSkillTierRank(effect.skillTier, effect.isDetonate === true);
           const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
           if (incomingTier > existingTier) {
@@ -2503,11 +3464,16 @@ export class BattleVfxDirector {
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
-          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
-            existing.suppressCoreFlare,
-            effect.suppressCoreFlare,
-            mergedAgeMs,
-          );
+          existing.suppressCoreFlare =
+            !sameRealBeat &&
+            existing.suppressCoreFlare === true &&
+            effect.suppressCoreFlare !== true
+              ? true
+              : this.resolveCoalescedSuppressCoreFlare(
+                  existing.suppressCoreFlare,
+                  effect.suppressCoreFlare,
+                  mergedAgeMs,
+                );
           existing.ageMs = mergedAgeMs;
           return;
         }
@@ -2530,7 +3496,23 @@ export class BattleVfxDirector {
             ? existing.sourceId === effect.sourceId
             : Math.abs(existing.sourceX - effect.sourceX) <= 2 &&
               Math.abs(existing.sourceY - effect.sourceY) <= 2;
-        if (sameSource && Math.abs(existing.ageMs - effect.ageMs) <= 30) {
+        if (
+          sameSource &&
+          Math.abs(existing.ageMs - effect.ageMs) <= 30
+        ) {
+          const sameRealBeat =
+            Math.abs(this.resolveEffectiveStageEffectAgeMs(existing) - incomingEffAgeMs) <=
+            UNIT_HIT_FLASH_SAME_BEAT_MS;
+          if (
+            !sameRealBeat &&
+            existing.suppressCoreFlare !== true &&
+            effect.suppressCoreFlare === true &&
+            (existing.ageMs < effect.ageMs ||
+              effect.durationMs > existing.durationMs ||
+              (effect.isCrit === true && existing.isCrit !== true))
+          ) {
+            continue;
+          }
           const srcX = existing.sourceX;
           const srcY = existing.sourceY;
           let nearX = existing.x;
@@ -2636,11 +3618,16 @@ export class BattleVfxDirector {
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
-          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
-            existing.suppressCoreFlare,
-            effect.suppressCoreFlare,
-            mergedAgeMs,
-          );
+          existing.suppressCoreFlare =
+            !sameRealBeat &&
+            existing.suppressCoreFlare === true &&
+            effect.suppressCoreFlare !== true
+              ? true
+              : this.resolveCoalescedSuppressCoreFlare(
+                  existing.suppressCoreFlare,
+                  effect.suppressCoreFlare,
+                  mergedAgeMs,
+                );
           existing.ageMs = mergedAgeMs;
           return;
         }
@@ -2674,7 +3661,24 @@ export class BattleVfxDirector {
           effect.targetId !== null && existing.targetId !== null
             ? existing.targetId === effect.targetId
             : Math.abs(existing.x - effect.x) <= 24 && Math.abs(existing.y - effect.y) <= 24;
-        if (sameSource && sameTarget && Math.abs(existing.ageMs - effect.ageMs) <= 30) {
+        if (
+          sameSource &&
+          sameTarget &&
+          Math.abs(existing.ageMs - effect.ageMs) <= 30
+        ) {
+          const sameRealBeat =
+            Math.abs(this.resolveEffectiveStageEffectAgeMs(existing) - incomingEffAgeMs) <=
+            UNIT_HIT_FLASH_SAME_BEAT_MS;
+          if (
+            !sameRealBeat &&
+            existing.suppressCoreFlare !== true &&
+            effect.suppressCoreFlare === true &&
+            (existing.ageMs < effect.ageMs ||
+              effect.durationMs > existing.durationMs ||
+              (effect.isCrit === true && existing.isCrit !== true))
+          ) {
+            continue;
+          }
           const existingCrit = existing.isCrit === true;
           const incomingCrit = effect.isCrit === true;
           const incomingTier = getSkillTierRank(effect.skillTier, effect.isDetonate === true);
@@ -2710,11 +3714,16 @@ export class BattleVfxDirector {
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
-          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
-            existing.suppressCoreFlare,
-            effect.suppressCoreFlare,
-            mergedAgeMs,
-          );
+          existing.suppressCoreFlare =
+            !sameRealBeat &&
+            existing.suppressCoreFlare === true &&
+            effect.suppressCoreFlare !== true
+              ? true
+              : this.resolveCoalescedSuppressCoreFlare(
+                  existing.suppressCoreFlare,
+                  effect.suppressCoreFlare,
+                  mergedAgeMs,
+                );
           existing.ageMs = mergedAgeMs;
           const existingHasResistedAccent =
             existing.element !== null &&
@@ -2754,7 +3763,14 @@ export class BattleVfxDirector {
         if (!sameTarget) {
           continue;
         }
-        if (Math.abs(existing.ageMs - effect.ageMs) <= 30) {
+        const sameSimBeat = Math.abs(existing.ageMs - effect.ageMs) <= 30;
+        const sameRealBeat =
+          Math.abs(this.resolveEffectiveStageEffectAgeMs(existing) - incomingEffAgeMs) <= 30;
+        const crossesHitstopBeatBoundary =
+          !sameRealBeat &&
+          ((existing.suppressCoreFlare !== true && effect.suppressCoreFlare === true) ||
+            existing.ageMs < effect.ageMs);
+        if (sameSimBeat && !crossesHitstopBeatBoundary) {
           // Same-beat follow-up: preserve max duration/scale so a light hit never downgrades an ultimate residue
           const incomingStronger =
             effect.durationMs > existing.durationMs ||
@@ -2775,11 +3791,16 @@ export class BattleVfxDirector {
             (existing.isDisadvantage === true && effect.isDisadvantage === true) || undefined;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
-          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
-            existing.suppressCoreFlare,
-            effect.suppressCoreFlare,
-            mergedAgeMs,
-          );
+          existing.suppressCoreFlare =
+            !sameRealBeat &&
+            existing.suppressCoreFlare === true &&
+            effect.suppressCoreFlare !== true
+              ? true
+              : this.resolveCoalescedSuppressCoreFlare(
+                  existing.suppressCoreFlare,
+                  effect.suppressCoreFlare,
+                  mergedAgeMs,
+                );
           existing.ageMs = mergedAgeMs;
           return;
         }
@@ -2804,7 +3825,10 @@ export class BattleVfxDirector {
             effect.targetId !== null && other.targetId !== null
               ? other.targetId === effect.targetId
               : Math.abs(other.x - effect.x) <= 24 && Math.abs(other.y - effect.y) <= 24;
-          if (sameTarget && Math.abs(other.ageMs - effect.ageMs) <= 30) {
+          if (
+            sameTarget &&
+            Math.abs(other.ageMs - effect.ageMs) <= 30
+          ) {
             this.stageEffects.splice(i, 1);
           }
         }
@@ -2831,7 +3855,10 @@ export class BattleVfxDirector {
             effect.targetId !== null && other.targetId !== null
               ? other.targetId === effect.targetId
               : Math.abs(other.x - effect.x) <= 24 && Math.abs(other.y - effect.y) <= 24;
-          if (sameTarget && Math.abs(other.ageMs - effect.ageMs) <= 30) {
+          if (
+            sameTarget &&
+            Math.abs(other.ageMs - effect.ageMs) <= 30
+          ) {
             return;
           }
         }
@@ -2845,7 +3872,10 @@ export class BattleVfxDirector {
           effect.targetId !== null && existing.targetId !== null
             ? existing.targetId === effect.targetId
             : Math.abs(existing.x - effect.x) <= 24 && Math.abs(existing.y - effect.y) <= 24;
-        if (sameTarget && Math.abs(existing.ageMs - effect.ageMs) <= 30) {
+        if (
+          sameTarget &&
+          Math.abs(existing.ageMs - effect.ageMs) <= 30
+        ) {
           if (
             effect.scale > existing.scale ||
             (effect.scale === existing.scale && effect.durationMs > existing.durationMs)
@@ -2900,11 +3930,14 @@ export class BattleVfxDirector {
           }
         } else if (
           (effect.kind === 'level_up' || effect.kind === 'bind_success') &&
-          effect.ageMs < 0 &&
           effect.suppressCoreFlare !== true &&
           !this.isReducedStimulus()
         ) {
-          this.recordPendingDroppedGlobalFlashClock(this.elapsedClockMs - effect.ageMs);
+          if (effect.ageMs >= 0) {
+            this.recordGlobalFlashClock(this.elapsedClockMs);
+          } else {
+            this.recordPendingDroppedGlobalFlashClock(this.elapsedClockMs - effect.ageMs);
+          }
         }
         return;
       }
@@ -2923,7 +3956,7 @@ export class BattleVfxDirector {
     }
 
     this.stageEffects.push(effect);
-    if (effect.kind === 'impact_flash' && effect.ageMs >= 0) {
+    if (effect.kind === 'impact_flash' && effect.suppressCoreFlare !== true && effect.ageMs >= 0) {
       this.recordImpactFlashClock(effect.targetId, this.elapsedClockMs);
     } else if (
       (effect.kind === 'level_up' || effect.kind === 'bind_success') &&
@@ -2939,6 +3972,7 @@ export class BattleVfxDirector {
     this.reducedMotion = options?.reducedMotion === true;
     this.reducedStimulusExplicit = options?.reducedStimulus === true;
     this.calloutClarity = options?.calloutClarity === true;
+    this.preserveEchoCallout = options?.preserveEchoCallout === true;
     this.maxVisibleCallouts = resolveMaxVisibleCallouts(
       this.calloutClarity,
       options?.maxVisibleCallouts,
@@ -3165,13 +4199,128 @@ export class BattleVfxDirector {
       rect.width > 0 &&
       rect.height > 0
     ) {
+      const nextMinX = rect.x;
+      const nextMaxX = rect.x + rect.width;
+      const nextMinY = rect.y;
+      const nextMaxY = rect.y + rect.height;
+      const boundsChanged =
+        !this.hasRelicSynergyHudBounds ||
+        this.relicSynergyHudMinX !== nextMinX ||
+        this.relicSynergyHudMaxX !== nextMaxX ||
+        this.relicSynergyHudMinY !== nextMinY ||
+        this.relicSynergyHudMaxY !== nextMaxY;
       this.hasRelicSynergyHudBounds = true;
-      this.relicSynergyHudMinX = rect.x;
-      this.relicSynergyHudMaxX = rect.x + rect.width;
-      this.relicSynergyHudMinY = rect.y;
-      this.relicSynergyHudMaxY = rect.y + rect.height;
+      this.relicSynergyHudMinX = nextMinX;
+      this.relicSynergyHudMaxX = nextMaxX;
+      this.relicSynergyHudMinY = nextMinY;
+      this.relicSynergyHudMaxY = nextMaxY;
+      if (boundsChanged && this.callouts.length > 0) {
+        this.repositionFreshCalloutsForRelicSynergyHud();
+      }
     } else {
       this.hasRelicSynergyHudBounds = false;
+    }
+  }
+
+  private repositionFreshCalloutsForRelicSynergyHud(): void {
+    if (!this.hasRelicSynergyHudBounds || this.callouts.length === 0) {
+      return;
+    }
+    const reducedStimulusNow = this.isReducedStimulus();
+    for (let i = 0; i < this.callouts.length; i += 1) {
+      const callout = this.callouts[i];
+      if (
+        callout === undefined ||
+        !Number.isFinite(callout.x) ||
+        !Number.isFinite(callout.y) ||
+        !Number.isFinite(callout.durationMs) ||
+        !Number.isFinite(callout.ageMs) ||
+        callout.durationMs <= 0 ||
+        callout.ageMs + TIME_EPSILON_MS >= callout.durationMs
+      ) {
+        continue;
+      }
+      if (callout.hasRendered === true && callout.ageMs > 50) {
+        continue;
+      }
+      const isLevelUp = callout.isLevelUp === true;
+      if (isLevelUp && this.relicSynergyHudMinY < 400) {
+        continue;
+      }
+      const isMinor = callout.tier === 'minor';
+      const hasEl = callout.element !== null;
+      const popScale = resolveCalloutPopScale(
+        reducedStimulusNow,
+        callout.tier,
+        callout.category,
+        callout.damageKind,
+        callout.effectiveness,
+        callout.fontSize,
+      );
+      const halfW = estimateCalloutHalfW(
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        popScale,
+        isMinor,
+      );
+      const halfH = estimateCalloutHalfH(
+        callout.fontSize,
+        callout.banner,
+        popScale,
+        isMinor,
+        hasEl,
+      );
+      const baseHalfW = estimateCalloutHalfW(
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        1,
+        isMinor,
+      );
+      const baseHalfH = estimateCalloutHalfH(
+        callout.fontSize,
+        callout.banner,
+        1,
+        isMinor,
+        hasEl,
+      );
+      this.refreshHudSampleCache(callout.durationMs, popScale);
+      if (
+        !this.intersectsRelicSynergyHud(
+          callout.x,
+          callout.y,
+          halfW,
+          halfH,
+          baseHalfW,
+          baseHalfH,
+          isLevelUp,
+        )
+      ) {
+        continue;
+      }
+      const resolved = this.findClearPosition(
+        callout.x,
+        callout.y,
+        halfW,
+        halfH,
+        i,
+        callout.ageMs,
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        callout.anchorX,
+        popScale,
+        callout.durationMs,
+        isLevelUp,
+        reducedStimulusNow,
+        isMinor,
+      );
+      callout.x = resolved.x;
+      callout.y = resolved.y;
     }
   }
 
@@ -3196,7 +4345,7 @@ export class BattleVfxDirector {
       const other = this.stageEffects[j];
       if (
         other === undefined ||
-        (other.kind !== 'impact_flash' &&
+        (!(other.kind === 'impact_flash' && other.suppressCoreFlare !== true) &&
           !(
             (other.kind === 'level_up' || other.kind === 'bind_success') &&
             other.ageMs < 0 &&
@@ -3282,6 +4431,7 @@ export class BattleVfxDirector {
         fx.ageMs < 0 &&
         (fx.kind === 'strike_arc' ||
           fx.kind === 'frost_ring' ||
+          fx.kind === 'boss_interrupt_ring' ||
           fx.kind === 'cast_sigil' ||
           fx.kind === 'element_projectile' ||
           fx.kind === 'aoe_sweep' ||
@@ -3289,7 +4439,11 @@ export class BattleVfxDirector {
           fx.kind === 'level_up' ||
           fx.kind === 'bind_success')
       ) {
-        const fxClockMs = this.elapsedClockMs - fx.ageMs;
+        const fxRealDelayMs =
+          fx.syncDelayWithHitstop === true
+            ? this.projectRealDelayForUnfrozenMs(-fx.ageMs)
+            : -fx.ageMs;
+        const fxClockMs = this.elapsedClockMs + fxRealDelayMs;
         const diffMs = Math.abs(fxClockMs - flashClockMs);
         if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
           fx.suppressCoreFlare = true;
@@ -3349,7 +4503,10 @@ export class BattleVfxDirector {
         if (p === undefined || !p.active || p.ageMs >= 0) {
           continue;
         }
-        const pClockMs = this.elapsedClockMs - p.ageMs;
+        const pRealDelayMs = p.syncDelayWithHitstop
+          ? this.projectRealDelayForUnfrozenMs(-p.ageMs)
+          : -p.ageMs;
+        const pClockMs = this.elapsedClockMs + pRealDelayMs;
         const diffMs = Math.abs(pClockMs - flashClockMs);
         if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
           p.suppressCoreFlare = true;
@@ -3424,6 +4581,19 @@ export class BattleVfxDirector {
       Number.isFinite(ctx.multiHitIndex)
         ? Math.max(0, Math.floor(ctx.multiHitIndex))
         : 0;
+    const calloutMultiHitIndex: number | undefined =
+      safeMultiHitTotal > 1
+        ? safeMultiHitIndex
+        : ctx?.multiHitTotal === undefined &&
+            ctx?.multiHitIndex !== undefined &&
+            Number.isFinite(ctx.multiHitIndex) &&
+            ctx.multiHitIndex >= 0
+          ? Math.floor(ctx.multiHitIndex)
+          : undefined;
+    const tacticalHighlight: VfxTacticalHighlight | undefined =
+      ctx?.tacticalHighlight === 'detonate' || ctx?.tacticalHighlight === 'exploit'
+        ? ctx.tacticalHighlight
+        : undefined;
     const safeAoeTargetCount =
       ctx?.aoeTargetCount !== undefined && Number.isFinite(ctx.aoeTargetCount)
         ? Math.max(0, Math.floor(ctx.aoeTargetCount))
@@ -3435,23 +4605,45 @@ export class BattleVfxDirector {
 
     switch (kind) {
       case 'hit':
-        this.triggerHit(
-          event,
-          sourcePos,
-          targetPos,
-          dir,
-          element,
-          rng,
-          safeDelay,
-          skillTier,
-          isAoe,
-          isDetonate,
-          safeMultiHitIndex,
-          safeMultiHitTotal,
-          safeAoeTargetCount,
-          safeAoeSpanPos,
-          safeShieldAbsorbed > 0 || piercesShield,
-        );
+        if (tacticalHighlight !== undefined) {
+          this.triggerCrit(
+            event,
+            sourcePos,
+            targetPos,
+            dir,
+            element,
+            rng,
+            safeDelay,
+            skillTier,
+            isAoe,
+            isDetonate,
+            safeMultiHitIndex,
+            safeMultiHitTotal,
+            safeAoeTargetCount,
+            safeAoeSpanPos,
+            calloutMultiHitIndex,
+            tacticalHighlight,
+          );
+        } else {
+          this.triggerHit(
+            event,
+            sourcePos,
+            targetPos,
+            dir,
+            element,
+            rng,
+            safeDelay,
+            skillTier,
+            isAoe,
+            isDetonate,
+            safeMultiHitIndex,
+            safeMultiHitTotal,
+            safeAoeTargetCount,
+            safeAoeSpanPos,
+            safeShieldAbsorbed > 0 || piercesShield,
+            calloutMultiHitIndex,
+          );
+        }
         this.triggerShieldImpactOverlay(
           event,
           sourcePos,
@@ -3481,6 +4673,8 @@ export class BattleVfxDirector {
           safeMultiHitTotal,
           safeAoeTargetCount,
           safeAoeSpanPos,
+          calloutMultiHitIndex,
+          undefined,
         );
         this.triggerShieldImpactOverlay(
           event,
@@ -3641,10 +4835,16 @@ export class BattleVfxDirector {
 
       // 2. Advance pending delayed hitstops BEFORE computing simDtMs so any delayed beat
       //    landing on or before realDtMs freezes its own beat immediately on the crossing frame.
+      //    2a. Cross-beat (non-synced) delayed hitstops count down in wall-clock realDtMs.
       if (this.pendingHitstops.length > 0) {
+        let hasSyncedPending = false;
         for (let i = 0; i < this.pendingHitstops.length; i++) {
           const pending = this.pendingHitstops[i];
           if (pending === undefined) {
+            continue;
+          }
+          if (pending.syncWithHitstop) {
+            hasSyncedPending = true;
             continue;
           }
           const triggerTau = pending.delayRemainingMs;
@@ -3663,6 +4863,60 @@ export class BattleVfxDirector {
             }
           }
         }
+
+        // 2b. Intra-beat (synced) delayed hitstops count down strictly in unfrozen sim time
+        //     so follow-up multi-hit crits never prematurely trigger during Hit #0's hitstop.
+        if (hasSyncedPending) {
+          this.normalizeFrameFreezeIntervals();
+          for (;;) {
+            const availUnfrozenMs = this.computeUnfrozenDurationMs(0, realDtMs);
+            let earliestIdx = -1;
+            let earliestDelay = Number.POSITIVE_INFINITY;
+            for (let i = 0; i < this.pendingHitstops.length; i++) {
+              const pending = this.pendingHitstops[i];
+              if (
+                pending !== undefined &&
+                pending.syncWithHitstop &&
+                pending.delayRemainingMs > TIME_EPSILON_MS &&
+                pending.delayRemainingMs <= availUnfrozenMs + TIME_EPSILON_MS &&
+                pending.delayRemainingMs < earliestDelay
+              ) {
+                earliestDelay = pending.delayRemainingMs;
+                earliestIdx = i;
+              }
+            }
+            if (earliestIdx < 0) {
+              break;
+            }
+            const fired = this.pendingHitstops[earliestIdx]!;
+            const startTau = this.findRealOffsetForUnfrozenMs(fired.delayRemainingMs, realDtMs);
+            fired.delayRemainingMs = 0;
+            const endTau = startTau + fired.durationMs;
+            const remainingAfterFrame = endTau - realDtMs;
+            if (remainingAfterFrame > nextHitstopRemainingMs) {
+              nextHitstopRemainingMs = remainingAfterFrame;
+            }
+            const freezeEnd = Math.min(endTau, realDtMs);
+            if (freezeEnd > startTau + TIME_EPSILON_MS) {
+              this.frameFreezeStarts.push(startTau);
+              this.frameFreezeEnds.push(freezeEnd);
+              this.normalizeFrameFreezeIntervals();
+            }
+          }
+
+          const finalSyncedUnfrozenMs = this.computeUnfrozenDurationMs(0, realDtMs);
+          for (let i = 0; i < this.pendingHitstops.length; i++) {
+            const pending = this.pendingHitstops[i];
+            if (
+              pending !== undefined &&
+              pending.syncWithHitstop &&
+              pending.delayRemainingMs > TIME_EPSILON_MS
+            ) {
+              pending.delayRemainingMs -= finalSyncedUnfrozenMs;
+            }
+          }
+        }
+
         compactInPlace(this.pendingHitstops, isPendingHitstopActive);
       }
     }
@@ -3672,7 +4926,7 @@ export class BattleVfxDirector {
     this.normalizeFrameFreezeIntervals();
     const simDtMs = this.computeUnfrozenDurationMs(0, realDtMs);
 
-    this.advanceHitFlashes(realDtMs, frameStartClockMs);
+    this.advanceHitFlashes(realDtMs, simDtMs, frameStartClockMs);
     if (this.reducedMotion) {
       this.shakes.length = 0;
     } else {
@@ -3852,6 +5106,7 @@ export class BattleVfxDirector {
         slot.active = false;
         slot.ageMs = 0;
         slot.suppressCoreFlare = false;
+        slot.syncDelayWithHitstop = false;
         slot.isLevelUpMote = false;
       }
     }
@@ -4254,7 +5509,213 @@ export class BattleVfxDirector {
         slot.accentColor = PALETTE.inkDeep;
         slot.alpha = 0.92;
         slot.freezeDuringHitstop = true;
+        slot.syncDelayWithHitstop = safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
       }
+    }
+  }
+
+  /**
+   * Triggers boss charge-interrupt feedback: heavy stagger recoil motion on the boss slot,
+   * amber/warm-ivory interrupt shockwave ring, break-grade hitstop, damped camera shake,
+   * and shatter shards — strictly governed by `<3Hz` flash-rate & reducedMotion/reducedStimulus rules.
+   */
+  public triggerBossChargeInterrupt(
+    bossUid: string,
+    pos: Point2D = BATTLE_STAGE_SLOTS.foeFront,
+    delayMs = 0,
+    options?: BossChargeInterruptOptions,
+  ): void {
+    if (!bossUid) {
+      return;
+    }
+    const safePos: Point2D = isFinitePoint(pos) ? pos : BATTLE_STAGE_SLOTS.foeFront;
+    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const startAge = safeDelay > 0 ? -safeDelay : 0;
+    const safeElement: ElementId | null = isValidElementId(options?.element)
+      ? options.element
+      : null;
+    const safeSelfDamage =
+      options?.selfDamage !== undefined && Number.isFinite(options.selfDamage) && options.selfDamage > 0
+        ? options.selfDamage
+        : 0;
+    const seedTag =
+      options?.seed !== undefined && Number.isFinite(options.seed)
+        ? String(Math.floor(options.seed))
+        : '0';
+    const rng = createVisualRng(
+      hashVisualSeed(
+        `boss_interrupt:${bossUid}:${Math.round(safePos.x)}:${Math.round(safePos.y)}:${seedTag}`,
+      ),
+    );
+    const dir = normalizeDirection(
+      BATTLE_STAGE_SLOTS.allyFront.x,
+      BATTLE_STAGE_SLOTS.allyFront.y,
+      safePos.x,
+      safePos.y,
+    );
+    const rm = this.reducedMotion;
+    const calm = rm || this.isReducedStimulus();
+    const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
+    const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
+    const deferReproject = !calm || !this.hasSyncedPendingImpactFlash(bossUid);
+
+    if (!rm) {
+      this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay, deferReproject);
+      this.addCameraShake(7.2, 220, rng, safeDelay);
+      this.setUnitHitFlash(
+        bossUid,
+        VFX_TIMING_MS.hitFlash,
+        effectiveFlashDelay,
+        safeDelay,
+        safePos.x,
+        safePos.y,
+        null,
+        safePos.x,
+        safePos.y,
+      );
+    }
+
+    this.pushUnitMotion({
+      unitId: bossUid,
+      kind: 'recoil',
+      ageMs: 0,
+      durationMs: rm ? RECOIL_TOTAL_MS : 220,
+      delayMs: safeDelay,
+      dirX: dir.x,
+      dirY: dir.y,
+      distance: rm ? 12 : safeSelfDamage > 0 ? 24 : 22,
+      arcHeight: 0,
+      seedPhase: 0,
+      freezeDuringHitstop: true,
+    });
+
+    const rowScale = targetRowScale(safePos);
+    const backRow = isBackRowX(safePos.x);
+    const secondaryColor =
+      safeElement !== null ? ELEMENT_COLORS[safeElement] : PALETTE.amberPrimary;
+    const flashAllowed =
+      !calm &&
+      this.isImpactFlashAllowedAt(safePos.x, safePos.y, bossUid, effectiveFlashStartAge, startAge);
+    const suppressCoreFlare = calm || !flashAllowed;
+
+    this.pushStageEffect({
+      kind: 'boss_interrupt_ring',
+      ageMs: startAge,
+      durationMs: 420,
+      freezeDuringHitstop: true,
+      x: safePos.x,
+      y: safePos.y,
+      sourceX: safePos.x,
+      sourceY: safePos.y,
+      auxX: dir.x,
+      auxY: dir.y,
+      color: PALETTE.amberBright,
+      secondaryColor,
+      angle: rng() * Math.PI * 2,
+      scale: 1.15 * rowScale,
+      seedPhase: rng() * Math.PI * 2,
+      bindChancePct: 0,
+      targetId: bossUid,
+      label: '',
+      isHeavy: true,
+      element: safeElement,
+      isBackRow: backRow,
+      isBoss: true,
+      suppressCoreFlare,
+    });
+
+    if (flashAllowed) {
+      this.pushStageEffect({
+        kind: 'impact_flash',
+        ageMs: effectiveFlashStartAge,
+        rawDelayMs: safeDelay,
+        syncDelayWithHitstop: safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
+        durationMs: 145,
+        freezeDuringHitstop: false,
+        x: safePos.x,
+        y: safePos.y,
+        sourceX: safePos.x,
+        sourceY: safePos.y,
+        auxX: dir.x,
+        auxY: dir.y,
+        color: PALETTE.amberBright,
+        secondaryColor,
+        angle: rng() * Math.PI * 2,
+        scale: 1.45 * rowScale,
+        seedPhase: rng() * Math.PI * 2,
+        bindChancePct: 0,
+        targetId: bossUid,
+        label: '',
+        isHeavy: true,
+        element: safeElement,
+        isBackRow: backRow,
+        isBoss: true,
+      });
+    }
+
+    const shardCount = this.resolveParticleBurstCount(14);
+    const syncParticleDelay =
+      safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
+    for (let i = 0; i < shardCount; i++) {
+      const slot = this.acquireParticleSlot();
+      if (!slot) break;
+      const angle = (i / Math.max(1, shardCount)) * Math.PI * 2 + (rng() - 0.5) * 0.24;
+      const speed = (130 + rng() * 210) * rowScale;
+      slot.kind = i % 3 === 0 ? 'diamond' : 'shard';
+      slot.ageMs = startAge;
+      slot.durationMs = 400;
+      slot.x = safePos.x + Math.cos(angle) * (18 + rng() * 18) * rowScale;
+      slot.y = safePos.y + Math.sin(angle) * (18 + rng() * 18) * rowScale;
+      slot.vx = Math.cos(angle) * speed;
+      slot.vy = Math.sin(angle) * speed - 32;
+      slot.ay = 210;
+      slot.drag = 2.4;
+      slot.size = (5.0 + rng() * 4.0) * rowScale;
+      slot.angle = angle;
+      slot.spin = (rng() - 0.5) * 10;
+      slot.color =
+        i % 4 === 0
+          ? suppressCoreFlare
+            ? PALETTE.amberPrimary
+            : WARM_IVORY_GLOW
+          : i % 2 === 0
+            ? PALETTE.amberBright
+            : secondaryColor;
+      slot.accentColor = PALETTE.inkDeep;
+      slot.alpha = suppressCoreFlare ? 0.65 : 1;
+      slot.freezeDuringHitstop = true;
+      slot.suppressCoreFlare = suppressCoreFlare;
+      slot.syncDelayWithHitstop = syncParticleDelay;
+    }
+
+    if (!rm && deferReproject) {
+      this.reprojectSyncedPendingFlashes();
+    }
+
+    const customLabel =
+      typeof options?.label === 'string' ? normalizeEventLabel(options.label) : '';
+    if (customLabel.length > 0) {
+      this.spawnCallout(
+        safePos.x,
+        safePos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
+        customLabel,
+        26,
+        PALETTE.amberBright,
+        safeElement,
+        false,
+        rng,
+        bossUid,
+        'major',
+        undefined,
+        safeDelay,
+        {
+          category: 'break',
+          priority: 5,
+          numericTotal: null,
+          damageKind: null,
+          effectiveness: null,
+        },
+      );
     }
   }
 
@@ -4276,6 +5737,21 @@ export class BattleVfxDirector {
       hashVisualSeed(`level_up:${safeLevel}:${Math.round(safeAnchor.x)}:${Math.round(safeAnchor.y)}`),
     );
 
+    // Preserve <3Hz flash reservation for any replaced unshown delayed level_up
+    if (!this.isReducedStimulus()) {
+      for (let i = 0; i < this.stageEffects.length; i++) {
+        const fx = this.stageEffects[i];
+        if (
+          fx !== undefined &&
+          fx.kind === 'level_up' &&
+          fx.ageMs < 0 &&
+          fx.suppressCoreFlare !== true
+        ) {
+          this.recordPendingDroppedGlobalFlashClock(this.elapsedClockMs - fx.ageMs);
+        }
+      }
+    }
+
     // Replace any prior active/queued level_up effect, motes, & callouts so repeated calls never double-stack beams, 28 motes, or stale banners
     if (this.activeParticleCount > 0) {
       for (let i = 0; i < this.particleCapacity; i++) {
@@ -4284,6 +5760,7 @@ export class BattleVfxDirector {
           p.active = false;
           p.ageMs = 0;
           p.suppressCoreFlare = false;
+          p.syncDelayWithHitstop = false;
           p.isLevelUpMote = false;
           this.activeParticleCount--;
         }
@@ -4575,6 +6052,52 @@ export class BattleVfxDirector {
     return false;
   }
 
+  private hasActiveDrawableParticles(): boolean {
+    if (this.activeParticleCount === 0 || this.reducedMotion) {
+      return false;
+    }
+    for (let i = 0; i < this.particleCapacity; i += 1) {
+      const p = this.particles[i];
+      if (
+        p !== undefined &&
+        p.active &&
+        p.ageMs >= 0 &&
+        p.durationMs > 0 &&
+        p.ageMs + TIME_EPSILON_MS < p.durationMs
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasActiveOverlayWork(): boolean {
+    for (let i = 0; i < this.callouts.length; i += 1) {
+      const callout = this.callouts[i];
+      if (
+        callout !== undefined &&
+        callout.ageMs >= 0 &&
+        callout.durationMs > 0 &&
+        callout.ageMs + TIME_EPSILON_MS < callout.durationMs
+      ) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.stageEffects.length; i += 1) {
+      const effect = this.stageEffects[i];
+      if (
+        effect !== undefined &&
+        effect.ageMs >= 0 &&
+        effect.durationMs > 0 &&
+        effect.ageMs + TIME_EPSILON_MS < effect.durationMs &&
+        effect.kind === 'boss_intro'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public draw(
     ctx: CanvasRenderingContext2D,
     width: number,
@@ -4585,32 +6108,58 @@ export class BattleVfxDirector {
       return;
     }
     const hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
-    // Preserve explicit polygonal water-ripple fallback in drawDefeatRing (plus arc-free
-    // pooled particles and overlay pass on 'all') when ctx.arc is omitted on a 'world' or
-    // 'all' context that still provides ctx.ellipse + path ops (and fillRect for 'all').
-    const canDrawArcFreeDefeatRing =
-      !hasFullLayerContext &&
-      (layer === 'world' || (layer === 'all' && typeof ctx.fillRect === 'function')) &&
-      hasVfxPathOps(ctx) &&
-      typeof ctx.ellipse === 'function' &&
-      this.hasActiveDefeatRing();
-    if (!hasFullLayerContext && !canDrawArcFreeDefeatRing) {
-      return;
+    const hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
+    const hasOverlay = typeof ctx.fillRect === 'function';
+    const hasArcFreeOverlay =
+      hasOverlay &&
+      (typeof ctx.fillText === 'function' || typeof ctx.strokeText === 'function');
+
+    // Decouple arc-free world capability (ellipse + path ops) from overlay capability
+    // (fillRect + text ops) so layer='all' on omitArc contexts keeps rendering active
+    // callouts, boss_intro, and remaining arc-free particles after defeat_ring expires
+    // or when no defeat_ring was triggered, while preserving strict 0-save() early
+    // returns for missing-fillRect, idle, and minimal geometry-only stubs.
+    let canDrawArcFreeWorldPass = false;
+    let canDrawArcFreeOverlayPass = false;
+    if (!hasFullLayerContext) {
+      if (layer === 'world') {
+        if (hasArcFreeWorld && this.hasActiveDefeatRing()) {
+          canDrawArcFreeWorldPass = true;
+        }
+      } else if (layer === 'all' && hasOverlay) {
+        const hasDefeatRing = hasArcFreeWorld && this.hasActiveDefeatRing();
+        const hasOverlayWork = hasArcFreeOverlay && this.hasActiveOverlayWork();
+        const hasParticleWork =
+          hasArcFreeWorld && hasArcFreeOverlay && this.hasActiveDrawableParticles();
+        if (hasDefeatRing || hasOverlayWork || hasParticleWork) {
+          canDrawArcFreeWorldPass = hasArcFreeWorld && (hasDefeatRing || hasParticleWork);
+          canDrawArcFreeOverlayPass = hasOverlay;
+        }
+      }
+      if (!canDrawArcFreeWorldPass && !canDrawArcFreeOverlayPass) {
+        return;
+      }
     }
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
 
+    const drawWorldPass =
+      (layer === 'all' || layer === 'world') && (hasFullLayerContext || canDrawArcFreeWorldPass);
+    const drawOverlayPass =
+      (layer === 'all' || layer === 'overlay') &&
+      (hasFullLayerContext || canDrawArcFreeOverlayPass);
+
     ctx.save();
     try {
-      if (layer === 'all' || layer === 'world') {
+      if (drawWorldPass) {
         // 1. Ground & mid-stage geometric effects (excluding full-screen boss intro)
         for (let i = 0; i < this.stageEffects.length; i++) {
           const effect = this.stageEffects[i];
           if (effect === undefined || effect.ageMs < 0) {
             continue;
           }
-          if (canDrawArcFreeDefeatRing && effect.kind !== 'defeat_ring') {
+          if (!hasFullLayerContext && effect.kind !== 'defeat_ring') {
             continue;
           }
           if (effect.kind !== 'boss_intro') {
@@ -4622,7 +6171,7 @@ export class BattleVfxDirector {
         this.drawParticles(ctx);
       }
 
-      if (layer === 'all' || layer === 'overlay') {
+      if (drawOverlayPass) {
         // 3. Floating numeric / status callouts (clamped inside viewport safe padding)
         if (
           this.calloutBudgetDirty &&
@@ -4630,10 +6179,77 @@ export class BattleVfxDirector {
         ) {
           this.enforceVisibleCalloutBudget();
         }
-        for (let i = 0; i < this.callouts.length; i++) {
-          const callout = this.callouts[i];
-          if (callout !== undefined && callout.ageMs >= 0) {
-            this.drawCallout(ctx, callout, width, height);
+        const calloutCount = this.callouts.length;
+        if (calloutCount > 0) {
+          let hasBossIntro = false;
+          for (let i = 0; i < this.stageEffects.length; i++) {
+            const effect = this.stageEffects[i];
+            if (effect !== undefined && effect.ageMs >= 0 && effect.kind === 'boss_intro') {
+              hasBossIntro = true;
+              break;
+            }
+          }
+          const batch = this.calloutDrawBatch;
+          let useTransformReset = false;
+          if (typeof ctx.getTransform === 'function' && typeof ctx.setTransform === 'function') {
+            try {
+              const m = ctx.getTransform();
+              if (
+                m != null &&
+                Number.isFinite(m.a) && Number.isFinite(m.b) && Number.isFinite(m.c) &&
+                Number.isFinite(m.d) && Number.isFinite(m.e) && Number.isFinite(m.f)
+              ) {
+                batch.baseA = m.a; batch.baseB = m.b; batch.baseC = m.c;
+                batch.baseD = m.d; batch.baseE = m.e; batch.baseF = m.f;
+                useTransformReset = true;
+              }
+            } catch {
+              useTransformReset = false;
+            }
+          }
+          batch.useTransformReset = useTransformReset;
+          batch.baseAlpha = readBaseAlpha(ctx);
+          batch.drawnCount = 0;
+          batch.activeFont = null;
+          batch.activeFontApplied = false;
+          batch.activeGlobalAlpha = Number.NaN;
+          if (useTransformReset) {
+            const lc = ctx.lineCap;
+            batch.baseLineCap = lc === 'butt' || lc === 'round' || lc === 'square' ? lc : 'butt';
+            const ml = ctx.miterLimit;
+            batch.baseMiterLimit = typeof ml === 'number' && Number.isFinite(ml) && ml > 0 ? ml : 10;
+          }
+          const isolateBatchForBoss = useTransformReset && hasBossIntro;
+          if (isolateBatchForBoss) ctx.save();
+          try {
+            for (let i = 0; i < calloutCount; i++) {
+              const callout = this.callouts[i];
+              if (callout === undefined || !(callout.ageMs >= 0)) continue;
+              if (!useTransformReset && (hasBossIntro || i < calloutCount - 1)) {
+                if (batch.drawnCount === 0) {
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                }
+                if (batch.activeFont !== callout.font) {
+                  batch.activeFontApplied = applyFontSafe(ctx, callout.font);
+                  batch.activeFont = callout.font;
+                }
+                ctx.save();
+                try {
+                  this.drawCallout(ctx, callout, width, height, batch);
+                } finally {
+                  writeBaseAlphaSafe(ctx, batch.baseAlpha);
+                  ctx.restore();
+                }
+              } else {
+                this.drawCallout(ctx, callout, width, height, batch);
+              }
+            }
+          } finally {
+            batch.activeFont = null;
+            batch.activeFontApplied = false;
+            writeBaseAlphaSafe(ctx, batch.baseAlpha);
+            if (isolateBatchForBoss) ctx.restore();
           }
         }
 
@@ -4676,6 +6292,7 @@ export class BattleVfxDirector {
     isMultiHitFollowUp = false,
     arcCurvature?: number,
     multiHitIndex?: number,
+    sourceId: string | null = null,
   ): void {
     const angle = Math.atan2(dir.y, dir.x);
     const effectiveTier: SkillVisualTier | undefined = isDetonate ? 'ultimate' : skillTier;
@@ -4790,6 +6407,7 @@ export class BattleVfxDirector {
         seedPhase: baseSeedPhase + 2.31,
         bindChancePct: 0,
         targetId,
+        sourceId,
         label: '',
         isHeavy: isUltimate || isCrit,
         element,
@@ -5061,6 +6679,8 @@ export class BattleVfxDirector {
           slot.alpha = 0.9;
           slot.freezeDuringHitstop = true;
           slot.suppressCoreFlare = true;
+          slot.syncDelayWithHitstop =
+            startAge < 0 && -startAge < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
         }
       }
       return;
@@ -5135,6 +6755,8 @@ export class BattleVfxDirector {
         slot.alpha = 0.92;
         slot.freezeDuringHitstop = true;
         slot.suppressCoreFlare = true;
+        slot.syncDelayWithHitstop =
+          startAge < 0 && -startAge < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
       }
     }
   }
@@ -5155,6 +6777,7 @@ export class BattleVfxDirector {
     aoeTargetCount = 0,
     aoeSpanPos?: Point2D,
     hasShieldOverlay = false,
+    calloutMultiHitIndex?: number,
   ): void {
     const isAdvantage = event.effectiveness === 'advantage';
     const isDisadvantage = event.effectiveness === 'disadvantage';
@@ -5174,8 +6797,20 @@ export class BattleVfxDirector {
       ? computeMultiHitStrikeTilt(multiHitIndex, multiHitTotal, calm)
       : undefined;
 
-    if (!isMultiHitFollowUp && !isCalmMultiHit) {
-      this.scheduleHitstop(hitstopMs, safeDelay);
+    const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
+    const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
+    // Target-localized warm ivory/elemental impact core burst across hitstop + initial recoil
+    // Skip on resisted (disadvantage) hits, explicit light neutral hits, and multi-hit follow-ups to prevent visual strobing
+    const emitImpactFlash =
+      !isMultiHitFollowUp &&
+      !isCalmMultiHit &&
+      !isDisadvantage &&
+      (isAdvantage || effectiveTier !== 'light');
+    const shouldScheduleHitstop = !isMultiHitFollowUp && !isCalmMultiHit;
+    const deferReproject = emitImpactFlash || !this.hasSyncedPendingImpactFlash(event.targetId);
+
+    if (shouldScheduleHitstop) {
+      this.scheduleHitstop(hitstopMs, safeDelay, deferReproject);
     }
 
     if (event.sourceId && !isMultiHitFollowUp && !isCalmMultiHit) {
@@ -5196,7 +6831,17 @@ export class BattleVfxDirector {
 
     if (event.targetId) {
       if (!isMultiHitFollowUp && !isCalmMultiHit) {
-        this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+        this.setUnitHitFlash(
+          event.targetId,
+          VFX_TIMING_MS.hitFlash,
+          effectiveFlashDelay,
+          safeDelay,
+          targetPos.x,
+          targetPos.y,
+          event.sourceId,
+          sourcePos.x,
+          sourcePos.y,
+        );
       }
       this.pushUnitMotion({
         unitId: event.targetId,
@@ -5263,16 +6908,15 @@ export class BattleVfxDirector {
           : PALETTE.textPrimary;
     const secondaryColor = safeElement !== null ? ELEMENT_COLORS[safeElement] : PALETTE.jadeBright;
 
-    // Target-localized warm ivory/elemental impact core burst across hitstop + initial recoil
-    // Skip on resisted (disadvantage) hits, explicit light neutral hits, and multi-hit follow-ups to prevent visual strobing
-    const emitImpactFlash =
-      !isMultiHitFollowUp &&
-      !isCalmMultiHit &&
-      !isDisadvantage &&
-      (isAdvantage || effectiveTier !== 'light');
     const flashAllowed =
       emitImpactFlash &&
-      this.isImpactFlashAllowedAt(targetPos.x, targetPos.y, event.targetId, startAge);
+      this.isImpactFlashAllowedAt(
+        targetPos.x,
+        targetPos.y,
+        event.targetId,
+        effectiveFlashStartAge,
+        startAge,
+      );
     const suppressCoreFlare = isMultiHitFollowUp || isCalmMultiHit || !flashAllowed;
 
     const strikeSeedPhase = rng() * Math.PI * 2;
@@ -5296,6 +6940,7 @@ export class BattleVfxDirector {
         isMultiHitFollowUp,
         arcCurvature,
         isMultiHit ? multiHitIndex : undefined,
+        event.sourceId,
       );
     }
 
@@ -5411,7 +7056,9 @@ export class BattleVfxDirector {
         effectiveTier === 'ultimate' ? 1.12 : effectiveTier === 'heavy' ? 1.04 : 1.0;
       this.pushStageEffect({
         kind: 'impact_flash',
-        ageMs: startAge,
+        ageMs: effectiveFlashStartAge,
+        rawDelayMs: safeDelay,
+        syncDelayWithHitstop: safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
         durationMs: isAdvantage ? 115 : 95,
         freezeDuringHitstop: false,
         x: targetPos.x,
@@ -5471,6 +7118,10 @@ export class BattleVfxDirector {
       );
     }
 
+    if (shouldScheduleHitstop && deferReproject) {
+      this.reprojectSyncedPendingFlashes();
+    }
+
     const positiveHitVal = extractPositiveInt(event.value);
     const valStr = this.calloutClarity
       ? positiveHitVal !== null
@@ -5498,6 +7149,7 @@ export class BattleVfxDirector {
           numericTotal: positiveHitVal,
           damageKind: 'hit',
           effectiveness: 'advantage',
+          multiHitIndex: calloutMultiHitIndex,
         },
       );
     } else if (isDisadvantage) {
@@ -5520,15 +7172,16 @@ export class BattleVfxDirector {
           numericTotal: positiveHitVal,
           damageKind: 'hit',
           effectiveness: 'disadvantage',
+          multiHitIndex: calloutMultiHitIndex,
         },
       );
     } else {
-      const rawLabel = typeof event.label === 'string' ? event.label.trim() : '';
+      const safeLabel = normalizeEventLabel(event.label);
       const neutralText =
         valStr ||
         (this.calloutClarity && event.value !== null && positiveHitVal === null
           ? '命中'
-          : rawLabel || '命中');
+          : safeLabel || '命中');
       this.spawnCallout(
         targetPos.x,
         calloutBaseY,
@@ -5548,6 +7201,7 @@ export class BattleVfxDirector {
           numericTotal: positiveHitVal,
           damageKind: 'hit',
           effectiveness: 'neutral',
+          multiHitIndex: calloutMultiHitIndex,
         },
       );
     }
@@ -5568,6 +7222,8 @@ export class BattleVfxDirector {
     multiHitTotal = 0,
     aoeTargetCount = 0,
     aoeSpanPos?: Point2D,
+    calloutMultiHitIndex?: number,
+    tacticalHighlight?: VfxTacticalHighlight,
   ): void {
     const isDisadvantage = event.effectiveness === 'disadvantage';
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
@@ -5585,8 +7241,14 @@ export class BattleVfxDirector {
       ? computeMultiHitStrikeTilt(multiHitIndex, multiHitTotal, calm)
       : undefined;
 
-    if (!isCalmMultiHit) {
-      this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay);
+    const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
+    const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
+    const emitImpactFlash = !isMultiHitFollowUp && !isCalmMultiHit;
+    const shouldScheduleHitstop = !isCalmMultiHit;
+    const deferReproject = emitImpactFlash || !this.hasSyncedPendingImpactFlash(event.targetId);
+
+    if (shouldScheduleHitstop) {
+      this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay, deferReproject);
     }
 
     if (event.sourceId && !isMultiHitFollowUp && !isCalmMultiHit) {
@@ -5607,7 +7269,17 @@ export class BattleVfxDirector {
 
     if (event.targetId) {
       if (!isMultiHitFollowUp && !isCalmMultiHit) {
-        this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+        this.setUnitHitFlash(
+          event.targetId,
+          VFX_TIMING_MS.hitFlash,
+          effectiveFlashDelay,
+          safeDelay,
+          targetPos.x,
+          targetPos.y,
+          event.sourceId,
+          sourcePos.x,
+          sourcePos.y,
+        );
       }
       this.pushUnitMotion({
         unitId: event.targetId,
@@ -5650,10 +7322,15 @@ export class BattleVfxDirector {
 
     const safeElement: ElementId | null = isValidElementId(element) ? element : null;
     const accentColor = safeElement !== null ? ELEMENT_COLORS[safeElement] : PALETTE.elFire;
-    const emitImpactFlash = !isMultiHitFollowUp && !isCalmMultiHit;
     const flashAllowed =
       emitImpactFlash &&
-      this.isImpactFlashAllowedAt(targetPos.x, targetPos.y, event.targetId, startAge);
+      this.isImpactFlashAllowedAt(
+        targetPos.x,
+        targetPos.y,
+        event.targetId,
+        effectiveFlashStartAge,
+        startAge,
+      );
     const suppressCoreFlare = isMultiHitFollowUp || isCalmMultiHit || !flashAllowed;
 
     const critSeedPhase = rng() * Math.PI * 2;
@@ -5677,6 +7354,7 @@ export class BattleVfxDirector {
         isMultiHitFollowUp,
         arcCurvature,
         isMultiHit ? multiHitIndex : undefined,
+        event.sourceId,
       );
     }
 
@@ -5747,7 +7425,9 @@ export class BattleVfxDirector {
     if (emitImpactFlash && !this.reducedMotion) {
       this.pushStageEffect({
         kind: 'impact_flash',
-        ageMs: startAge,
+        ageMs: effectiveFlashStartAge,
+        rawDelayMs: safeDelay,
+        syncDelayWithHitstop: safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
         durationMs: 145,
         freezeDuringHitstop: false,
         x: targetPos.x,
@@ -5803,19 +7483,36 @@ export class BattleVfxDirector {
       );
     }
 
+    if (shouldScheduleHitstop && deferReproject) {
+      this.reprojectSyncedPendingFlashes();
+    }
+
     const positiveCritVal = extractPositiveInt(event.value);
     const valStr = this.calloutClarity
       ? positiveCritVal !== null
         ? String(positiveCritVal)
         : ''
       : formatCalloutNumber(event.value);
+    const highlightTag =
+      tacticalHighlight === 'detonate'
+        ? '引爆▲'
+        : tacticalHighlight === 'exploit'
+          ? '破绽▲'
+          : null;
     const relSuffix =
       event.effectiveness === 'advantage'
         ? ' 克▲'
         : event.effectiveness === 'disadvantage'
           ? ' 阻▼'
           : '';
-    const text = valStr ? `${valStr} 暴击${relSuffix}` : `暴击${relSuffix}`;
+    const text =
+      highlightTag !== null
+        ? valStr
+          ? `${valStr} ${highlightTag}`
+          : highlightTag
+        : valStr
+          ? `${valStr} 暴击${relSuffix}`
+          : `暴击${relSuffix}`;
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
@@ -5833,8 +7530,10 @@ export class BattleVfxDirector {
         category: 'damage',
         priority: 5,
         numericTotal: positiveCritVal,
-        damageKind: 'crit',
+        damageKind: highlightTag !== null ? 'hit' : 'crit',
         effectiveness: event.effectiveness ?? 'neutral',
+        multiHitIndex: calloutMultiHitIndex,
+        tacticalHighlight: tacticalHighlight ?? null,
       },
     );
   }
@@ -5882,6 +7581,8 @@ export class BattleVfxDirector {
       slot.alpha = suppressCoreFlare ? 0.65 : 1;
       slot.freezeDuringHitstop = true;
       slot.suppressCoreFlare = suppressCoreFlare;
+      slot.syncDelayWithHitstop =
+        startAge < 0 && -startAge < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
 
       if (element === 'fire') {
         const horiz = (rng() - 0.5) * (isCrit ? 190 : 120) + Math.cos(baseAngle) * (isCrit ? 75 : 42);
@@ -6086,11 +7787,24 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
-    this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay);
+    const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
+    const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
+    const deferReproject = !this.reducedMotion || !this.hasSyncedPendingImpactFlash(event.targetId);
+    this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay, deferReproject);
     this.addCameraShake(8, 240, rng, safeDelay);
 
     if (event.targetId) {
-      this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+      this.setUnitHitFlash(
+        event.targetId,
+        VFX_TIMING_MS.hitFlash,
+        effectiveFlashDelay,
+        safeDelay,
+        targetPos.x,
+        targetPos.y,
+        event.sourceId,
+        targetPos.x,
+        targetPos.y,
+      );
       this.pushUnitMotion({
         unitId: event.targetId,
         kind: 'recoil',
@@ -6112,6 +7826,7 @@ export class BattleVfxDirector {
       targetPos.x,
       targetPos.y,
       event.targetId,
+      effectiveFlashStartAge,
       startAge,
     );
     const suppressCoreFlare = !flashAllowed;
@@ -6144,7 +7859,9 @@ export class BattleVfxDirector {
     if (!this.reducedMotion) {
       this.pushStageEffect({
         kind: 'impact_flash',
-        ageMs: startAge,
+        ageMs: effectiveFlashStartAge,
+        rawDelayMs: safeDelay,
+        syncDelayWithHitstop: safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
         durationMs: 160,
         freezeDuringHitstop: false,
         x: targetPos.x,
@@ -6202,6 +7919,12 @@ export class BattleVfxDirector {
       slot.alpha = suppressCoreFlare ? 0.65 : 1;
       slot.freezeDuringHitstop = true;
       slot.suppressCoreFlare = suppressCoreFlare;
+      slot.syncDelayWithHitstop =
+        startAge < 0 && -startAge < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
+    }
+
+    if (deferReproject) {
+      this.reprojectSyncedPendingFlashes();
     }
 
     this.spawnCallout(
@@ -6239,8 +7962,7 @@ export class BattleVfxDirector {
       event.value !== null && Number.isFinite(event.value)
         ? Math.max(1, Math.round(event.value))
         : 1;
-    const rawLabel = typeof event.label === 'string' ? event.label : '';
-    const customLabel = rawLabel.trim();
+    const customLabel = normalizeEventLabel(event.label);
     let matchedStatusColor: string | undefined;
     for (let i = 0; i < STATUS_COLOR_MAP.length; i += 1) {
       const entry = STATUS_COLOR_MAP[i]!;
@@ -6442,7 +8164,17 @@ export class BattleVfxDirector {
     const startAge = safeDelay > 0 ? -safeDelay : 0;
 
     if (event.targetId) {
-      this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+      this.setUnitHitFlash(
+        event.targetId,
+        VFX_TIMING_MS.hitFlash,
+        safeDelay,
+        safeDelay,
+        targetPos.x,
+        targetPos.y,
+        event.sourceId,
+        targetPos.x,
+        targetPos.y,
+      );
       this.pushUnitMotion({
         unitId: event.targetId,
         kind: 'recoil',
@@ -6512,17 +8244,17 @@ export class BattleVfxDirector {
       slot.freezeDuringHitstop = false;
     }
 
-    const rawLabel = typeof event.label === 'string' ? event.label : '';
+    const safeLabel = normalizeEventLabel(event.label);
     const corrodeNum =
       event.value === null
-        ? extractLabelNumberSum(rawLabel)
+        ? extractLabelNumberSum(safeLabel)
         : extractPositiveInt(event.value);
     const valStr = formatCalloutNumber(event.value);
     const text = this.calloutClarity
       ? corrodeNum !== null
         ? `蚀 -${corrodeNum}`
         : '蚀'
-      : rawLabel.trim() || (valStr ? `蚀 -${valStr}` : '蚀');
+      : safeLabel || (valStr ? `蚀 -${valStr}` : '蚀');
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
@@ -6556,17 +8288,30 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
-    const rawLabel = typeof event.label === 'string' ? event.label : '';
+    const safeLabel = normalizeEventLabel(event.label);
     const echoNum =
       event.value === null
-        ? extractLabelNumberSum(rawLabel)
+        ? extractLabelNumberSum(safeLabel)
         : extractPositiveInt(event.value);
     const isHeavyEcho = echoNum === null || echoNum >= 10;
-    this.scheduleHitstop(VFX_TIMING_MS.hitstopLight, safeDelay);
+    const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
+    const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
+    const deferReproject = !this.hasSyncedPendingImpactFlash(event.targetId);
+    this.scheduleHitstop(VFX_TIMING_MS.hitstopLight, safeDelay, deferReproject);
     this.addCameraShake(isHeavyEcho ? 2.8 : 1.8, isHeavyEcho ? 130 : 100, rng, safeDelay);
 
     if (event.targetId) {
-      this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+      this.setUnitHitFlash(
+        event.targetId,
+        VFX_TIMING_MS.hitFlash,
+        effectiveFlashDelay,
+        safeDelay,
+        targetPos.x,
+        targetPos.y,
+        event.sourceId,
+        sourcePos.x,
+        sourcePos.y,
+      );
       this.pushUnitMotion({
         unitId: event.targetId,
         kind: 'recoil',
@@ -6631,6 +8376,12 @@ export class BattleVfxDirector {
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 0.96;
       slot.freezeDuringHitstop = true;
+      slot.syncDelayWithHitstop =
+        startAge < 0 && -startAge < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
+    }
+
+    if (deferReproject) {
+      this.reprojectSyncedPendingFlashes();
     }
 
     const valStr = formatCalloutNumber(event.value);
@@ -6638,7 +8389,7 @@ export class BattleVfxDirector {
       ? echoNum !== null
         ? `回声 ${echoNum}`
         : '回声'
-      : rawLabel.trim() || (valStr ? `余响 ${valStr}` : '余响');
+      : safeLabel || (valStr ? `余响 ${valStr}` : '余响');
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 6,
@@ -6672,7 +8423,17 @@ export class BattleVfxDirector {
     const startAge = safeDelay > 0 ? -safeDelay : 0;
 
     if (event.targetId) {
-      this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+      this.setUnitHitFlash(
+        event.targetId,
+        VFX_TIMING_MS.hitFlash,
+        safeDelay,
+        safeDelay,
+        targetPos.x,
+        targetPos.y,
+        event.sourceId,
+        targetPos.x,
+        targetPos.y,
+      );
       this.pushUnitMotion({
         unitId: event.targetId,
         kind: 'rage_surge',
@@ -6741,10 +8502,9 @@ export class BattleVfxDirector {
       slot.freezeDuringHitstop = false;
     }
 
-    const rawLabel = typeof event.label === 'string' ? event.label : '';
     const emberNum = extractPositiveInt(event.value);
     const valStr = formatCalloutNumber(event.value);
-    const text = rawLabel.trim() || (valStr ? `燃血 -${valStr}` : '燃血');
+    const text = normalizeEventLabel(event.label) || (valStr ? `燃血 -${valStr}` : '燃血');
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 2,
@@ -7403,7 +9163,7 @@ export class BattleVfxDirector {
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
-      label: typeof event.label === 'string' ? event.label.trim() || '镇庭首领' : '镇庭首领',
+      label: normalizeEventLabel(event.label) || '镇庭首领',
       isHeavy: true,
     });
   }
@@ -7437,7 +9197,622 @@ export class BattleVfxDirector {
     }
   }
 
-  private scheduleHitstop(durationMs: number, delayMs = 0): void {
+  private projectSyncedRawDelayAgeMs(rawDelayMs: number): number {
+    return rawDelayMs > TIME_EPSILON_MS && rawDelayMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS
+      ? -this.projectRealDelayForUnfrozenMs(rawDelayMs)
+      : -rawDelayMs;
+  }
+
+  private findMaxSyncedRawWithinRealDelay(
+    minRaw: number,
+    maxRaw: number,
+    maxRealDelay: number,
+  ): number {
+    if (-this.projectSyncedRawDelayAgeMs(minRaw) > maxRealDelay + TIME_EPSILON_MS) {
+      return minRaw - 1;
+    }
+    if (-this.projectSyncedRawDelayAgeMs(maxRaw) <= maxRealDelay + TIME_EPSILON_MS) {
+      return maxRaw;
+    }
+    let lo = minRaw;
+    let hi = maxRaw;
+    for (let iter = 0; iter < 12; iter += 1) {
+      const mid = (lo + hi) * 0.5;
+      if (-this.projectSyncedRawDelayAgeMs(mid) <= maxRealDelay + TIME_EPSILON_MS) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  private findMinSyncedRawWithinRealDelay(
+    minRaw: number,
+    maxRaw: number,
+    minRealDelay: number,
+  ): number {
+    if (minRaw > maxRaw + TIME_EPSILON_MS) {
+      return maxRaw + 1;
+    }
+    if (-this.projectSyncedRawDelayAgeMs(maxRaw) < minRealDelay - TIME_EPSILON_MS) {
+      return maxRaw + 1;
+    }
+    if (-this.projectSyncedRawDelayAgeMs(minRaw) >= minRealDelay - TIME_EPSILON_MS) {
+      return minRaw;
+    }
+    let lo = minRaw;
+    let hi = maxRaw;
+    for (let iter = 0; iter < 12; iter += 1) {
+      const mid = (lo + hi) * 0.5;
+      if (-this.projectSyncedRawDelayAgeMs(mid) >= minRealDelay - TIME_EPSILON_MS) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return hi;
+  }
+
+  private suppressSplitBeatChoreographyAndParticles(
+    targetId: string | null,
+    x: number,
+    y: number,
+    rawStartAgeMs: number,
+    flashAgeMs: number,
+    sourceId?: string | null,
+    sourceX?: number,
+    sourceY?: number,
+    mergedSources?: readonly MergedFlashSource[],
+    rawEndAgeMs?: number,
+  ): void {
+    const minRawAgeMs = Math.min(rawStartAgeMs, rawEndAgeMs ?? rawStartAgeMs);
+    const maxRawAgeMs = Math.max(rawStartAgeMs, rawEndAgeMs ?? rawStartAgeMs);
+    const hasSrcId = sourceId !== undefined && sourceId !== null;
+    const hasAnySrcId = hasSrcId || hasAnyNonNullMergedSourceId(mergedSources);
+    for (let j = 0; j < this.stageEffects.length; j++) {
+      const s = this.stageEffects[j];
+      if (
+        s === undefined ||
+        (s.kind !== 'strike_arc' &&
+          s.kind !== 'frost_ring' &&
+          s.kind !== 'boss_interrupt_ring' &&
+          s.kind !== 'cast_sigil' &&
+          s.kind !== 'element_projectile' &&
+          s.kind !== 'aoe_sweep' &&
+          s.kind !== 'element_residue' &&
+          s.kind !== 'level_up' &&
+          s.kind !== 'bind_success')
+      ) {
+        continue;
+      }
+      const sSameUnit = targetId !== null && s.targetId !== null && s.targetId === targetId;
+      let sNear: boolean;
+      if (s.kind === 'level_up' || s.kind === 'bind_success') {
+        sNear = true;
+      } else if (s.kind === 'aoe_sweep') {
+        const sSourceId = s.sourceId ?? null;
+        const sHasSrcId = sSourceId !== null;
+        const sameSourceId =
+          sHasSrcId &&
+          ((hasSrcId && sSourceId === sourceId) ||
+            matchesMergedSourceId(sSourceId, mergedSources));
+        const sourceIdConflict = sHasSrcId && hasAnySrcId && !sameSourceId;
+        const nearSourcePos =
+          mergedSources !== undefined
+            ? matchesMergedSourceExactPos(s.sourceX, s.sourceY, mergedSources, sSourceId)
+            : !sourceIdConflict &&
+              sourceX !== undefined &&
+              sourceY !== undefined &&
+              Math.abs(s.sourceX - sourceX) < 2 &&
+              Math.abs(s.sourceY - sourceY) < 2;
+        const nearTargetPos =
+          !sourceIdConflict &&
+          ((Math.abs(s.x - x) <= 36 && Math.abs(s.y - y) <= 36) ||
+            (s.spanX !== undefined &&
+              s.spanY !== undefined &&
+              Math.abs(s.spanX - x) <= 36 &&
+              Math.abs(s.spanY - y) <= 36));
+        sNear = sameSourceId || nearSourcePos || nearTargetPos;
+      } else if (s.kind === 'cast_sigil') {
+        const sSourceId = s.sourceId ?? null;
+        const sHasSrcId = sSourceId !== null;
+        const sameSourceId =
+          sHasSrcId &&
+          ((hasSrcId && sSourceId === sourceId) ||
+            matchesMergedSourceId(sSourceId, mergedSources));
+        const sourceIdConflict = sHasSrcId && hasAnySrcId && !sameSourceId;
+        const nearSourcePos =
+          mergedSources !== undefined
+            ? matchesMergedSourceRadius(s.sourceX, s.sourceY, mergedSources, 24, false, sSourceId)
+            : !sourceIdConflict &&
+              sourceX !== undefined &&
+              sourceY !== undefined &&
+              Math.abs(s.sourceX - sourceX) <= 24 &&
+              Math.abs(s.sourceY - sourceY) <= 24;
+        sNear = sameSourceId || nearSourcePos;
+      } else {
+        sNear = targetId === null && Math.abs(s.x - x) <= 36 && Math.abs(s.y - y) <= 36;
+      }
+      if (!sSameUnit && !sNear) {
+        continue;
+      }
+      const sRealAgeMs = this.resolveEffectiveStageEffectAgeMs(s);
+      if (
+        s.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+        s.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS &&
+        Math.abs(sRealAgeMs - flashAgeMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+      ) {
+        s.suppressCoreFlare = true;
+      }
+    }
+    if (this.activeParticleCount > 0) {
+      for (let j = 0; j < this.particleCapacity; j++) {
+        const p = this.particles[j];
+        if (p === undefined || !p.active || p.ageMs >= 0 || p.suppressCoreFlare) {
+          continue;
+        }
+        const pRealAgeMs = p.syncDelayWithHitstop
+          ? -this.projectRealDelayForUnfrozenMs(-p.ageMs)
+          : p.ageMs;
+        if (
+          p.ageMs >= minRawAgeMs - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+          p.ageMs <= maxRawAgeMs + UNIT_HIT_FLASH_SAME_BEAT_MS &&
+          Math.abs(pRealAgeMs - flashAgeMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+        ) {
+          p.suppressCoreFlare = true;
+          if (p.color === WARM_IVORY_GLOW) {
+            p.color =
+              p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
+                ? p.accentColor
+                : PALETTE.amberPrimary;
+          }
+          if (p.accentColor === WARM_IVORY_GLOW) {
+            p.accentColor = PALETTE.amberPrimary;
+          }
+          if (p.alpha > 0.65) {
+            p.alpha = 0.65;
+          }
+        }
+      }
+    }
+  }
+
+  private canShiftSyncedFlashTo(
+    nextClockMs: number,
+    unitId: string | null,
+    prevAgeMs: number,
+    skipStageIdx: number,
+    skipHitFlashIdx: number,
+    stageShiftMask: number,
+    hitShiftMask: number,
+  ): boolean {
+    if (!this.isAllowedByGlobalFlashClock(nextClockMs)) {
+      return false;
+    }
+    if (
+      skipStageIdx >= 0 &&
+      nextClockMs - this.lastShownImpactFlashClockMs < IMPACT_FLASH_MIN_INTERVAL_MS
+    ) {
+      return false;
+    }
+    if (unitId !== null) {
+      const prevUnitMs = this.lastShownUnitHitFlashMs.get(unitId);
+      if (prevUnitMs !== undefined && nextClockMs - prevUnitMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+      const prevTargetMs = this.lastShownImpactFlashByTargetMs.get(unitId);
+      if (
+        skipStageIdx >= 0 &&
+        prevTargetMs !== undefined &&
+        nextClockMs - prevTargetMs < IMPACT_FLASH_MIN_INTERVAL_MS
+      ) {
+        return false;
+      }
+    }
+    for (let j = 0; j < this.stageEffects.length; j++) {
+      if (j === skipStageIdx) {
+        continue;
+      }
+      const other = this.stageEffects[j];
+      if (other === undefined) {
+        continue;
+      }
+      if (other.kind === 'impact_flash' && other.suppressCoreFlare !== true) {
+        const otherShifting =
+          j < this.reprojectStageNextAges.length && (stageShiftMask & (1 << j)) !== 0;
+        const otherFinalAge = otherShifting ? this.reprojectStageNextAges[j]! : other.ageMs;
+        const otherClockMs = this.elapsedClockMs - otherFinalAge;
+        const diffMs = Math.abs(nextClockMs - otherClockMs);
+        if (skipStageIdx >= 0) {
+          if (diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+            return false;
+          }
+        } else {
+          const sameOrigBeat =
+            other.ageMs < 0 && Math.abs(other.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS;
+          if (sameOrigBeat) {
+            if (!otherShifting || diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS) {
+              return false;
+            }
+          } else if (
+            diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS &&
+            diffMs < IMPACT_FLASH_MIN_INTERVAL_MS
+          ) {
+            return false;
+          }
+        }
+      } else if (
+        (other.kind === 'level_up' || other.kind === 'bind_success') &&
+        other.ageMs < 0 &&
+        other.suppressCoreFlare !== true
+      ) {
+        const otherClockMs = this.elapsedClockMs - other.ageMs;
+        const diffMs = Math.abs(nextClockMs - otherClockMs);
+        if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+          return false;
+        }
+      }
+    }
+    for (let j = 0; j < this.hitFlashes.length; j++) {
+      if (j === skipHitFlashIdx) {
+        continue;
+      }
+      const other = this.hitFlashes[j];
+      if (other === undefined) {
+        continue;
+      }
+      const otherShifting =
+        j < this.reprojectHitFlashNextAges.length && (hitShiftMask & (1 << j)) !== 0;
+      const otherFinalAge = otherShifting ? this.reprojectHitFlashNextAges[j]! : other.ageMs;
+      const otherClockMs = this.elapsedClockMs - otherFinalAge;
+      const diffMs = Math.abs(nextClockMs - otherClockMs);
+      const sameOrigBeat =
+        other.ageMs < 0 && Math.abs(other.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS;
+      if (sameOrigBeat) {
+        if (!otherShifting || diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS) {
+          return false;
+        }
+      } else if (unitId !== null && other.unitId === unitId && skipHitFlashIdx >= 0) {
+        if (diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+          return false;
+        }
+      } else if (
+        diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS &&
+        diffMs < IMPACT_FLASH_MIN_INTERVAL_MS
+      ) {
+        return false;
+      }
+    }
+    for (let j = 0; j < this.pendingExternalFlashClocksMs.length; j++) {
+      const extClock = this.pendingExternalFlashClocksMs[j]!;
+      const diffMs = Math.abs(nextClockMs - extClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
+    for (let j = 0; j < this.pendingDroppedFlashClocksMs.length; j++) {
+      const dropClock = this.pendingDroppedFlashClocksMs[j]!;
+      if (Math.abs(nextClockMs - dropClock) < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
+    for (let j = 0; j < this.pendingDroppedGlobalFlashClocksMs.length; j++) {
+      const dropClock = this.pendingDroppedGlobalFlashClocksMs[j]!;
+      const diffMs = Math.abs(nextClockMs - dropClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private reprojectSyncedPendingFlashes(): void {
+    const stageCount = Math.min(this.stageEffects.length, this.reprojectStageNextAges.length);
+    const hitCount = Math.min(this.hitFlashes.length, this.reprojectHitFlashNextAges.length);
+
+    let stageCandidateMask = 0;
+    let stageShiftMask = 0;
+    for (let i = 0; i < stageCount; i++) {
+      const effect = this.stageEffects[i];
+      if (
+        effect === undefined ||
+        effect.kind !== 'impact_flash' ||
+        effect.suppressCoreFlare === true ||
+        effect.ageMs >= 0 ||
+        effect.syncDelayWithHitstop !== true ||
+        effect.rawDelayMs === undefined ||
+        effect.rawDelayMs <= TIME_EPSILON_MS
+      ) {
+        continue;
+      }
+      const nextDelay = this.projectRealDelayForUnfrozenMs(effect.rawDelayMs);
+      const nextAge = -nextDelay;
+      if (nextAge < effect.ageMs) {
+        this.reprojectStageNextAges[i] = nextAge;
+        const bit = 1 << i;
+        stageCandidateMask |= bit;
+        stageShiftMask |= bit;
+      }
+    }
+
+    let hitCandidateMask = 0;
+    let hitShiftMask = 0;
+    for (let i = 0; i < hitCount; i++) {
+      const flash = this.hitFlashes[i];
+      if (
+        flash === undefined ||
+        flash.ageMs >= 0 ||
+        flash.syncDelayWithHitstop !== true ||
+        flash.rawDelayMs === undefined ||
+        flash.rawDelayMs <= TIME_EPSILON_MS
+      ) {
+        continue;
+      }
+      const nextDelay = this.projectRealDelayForUnfrozenMs(flash.rawDelayMs);
+      const nextAge = -nextDelay;
+      if (nextAge < flash.ageMs) {
+        this.reprojectHitFlashNextAges[i] = nextAge;
+        const bit = 1 << i;
+        hitCandidateMask |= bit;
+        hitShiftMask |= bit;
+      }
+    }
+
+    if ((stageCandidateMask | hitCandidateMask) !== 0) {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (let i = 0; i < stageCount; i++) {
+          const bit = 1 << i;
+          if ((stageShiftMask & bit) === 0) {
+            continue;
+          }
+          const effect = this.stageEffects[i]!;
+          const nextClockMs = this.elapsedClockMs - this.reprojectStageNextAges[i]!;
+          if (
+            !this.canShiftSyncedFlashTo(
+              nextClockMs,
+              effect.targetId,
+              effect.ageMs,
+              i,
+              -1,
+              stageShiftMask,
+              hitShiftMask,
+            )
+          ) {
+            stageShiftMask &= ~bit;
+            changed = true;
+          }
+        }
+        for (let i = 0; i < hitCount; i++) {
+          const bit = 1 << i;
+          if ((hitShiftMask & bit) === 0) {
+            continue;
+          }
+          const flash = this.hitFlashes[i]!;
+          const nextClockMs = this.elapsedClockMs - this.reprojectHitFlashNextAges[i]!;
+          if (
+            !this.canShiftSyncedFlashTo(
+              nextClockMs,
+              flash.unitId,
+              flash.ageMs,
+              -1,
+              i,
+              stageShiftMask,
+              hitShiftMask,
+            )
+          ) {
+            hitShiftMask &= ~bit;
+            changed = true;
+          }
+        }
+      }
+
+      for (let i = 0; i < stageCount; i++) {
+        const bit = 1 << i;
+        if ((stageCandidateMask & bit) === 0) {
+          continue;
+        }
+        const effect = this.stageEffects[i]!;
+        const nextAge = this.reprojectStageNextAges[i]!;
+        if ((stageShiftMask & bit) !== 0) {
+          effect.ageMs = nextAge;
+        } else if (effect.ageMs - nextAge > UNIT_HIT_FLASH_SAME_BEAT_MS) {
+          this.suppressSplitBeatChoreographyAndParticles(
+            effect.targetId,
+            effect.x,
+            effect.y,
+            -effect.rawDelayMs!,
+            effect.ageMs,
+            effect.sourceId,
+            effect.sourceX,
+            effect.sourceY,
+            effect.mergedSources,
+          );
+        }
+      }
+
+      for (let i = 0; i < hitCount; i++) {
+        const bit = 1 << i;
+        if ((hitCandidateMask & bit) === 0) {
+          continue;
+        }
+        const flash = this.hitFlashes[i]!;
+        const nextAge = this.reprojectHitFlashNextAges[i]!;
+        if ((hitShiftMask & bit) !== 0) {
+          flash.ageMs = nextAge;
+        } else if (flash.ageMs - nextAge > UNIT_HIT_FLASH_SAME_BEAT_MS) {
+          const rawStartAge = -flash.rawDelayMs!;
+          let fx = flash.x;
+          let fy = flash.y;
+          let fSourceId = flash.sourceId;
+          let fSourceX = flash.sourceX;
+          let fSourceY = flash.sourceY;
+          if (
+            fx === undefined ||
+            fy === undefined ||
+            fSourceX === undefined ||
+            fSourceY === undefined
+          ) {
+            for (let j = this.stageEffects.length - 1; j >= 0; j--) {
+              const s = this.stageEffects[j];
+              if (
+                s !== undefined &&
+                (s.kind === 'strike_arc' ||
+                  s.kind === 'frost_ring' ||
+                  s.kind === 'boss_interrupt_ring') &&
+                s.targetId === flash.unitId &&
+                Math.abs(s.ageMs - rawStartAge) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+              ) {
+                if (fx === undefined) fx = s.x;
+                if (fy === undefined) fy = s.y;
+                if (fSourceX === undefined) fSourceX = s.sourceX;
+                if (fSourceY === undefined) fSourceY = s.sourceY;
+                if (fSourceId === undefined) fSourceId = s.sourceId;
+                break;
+              }
+            }
+          }
+          this.suppressSplitBeatChoreographyAndParticles(
+            flash.unitId,
+            fx ?? Number.NaN,
+            fy ?? Number.NaN,
+            rawStartAge,
+            flash.ageMs,
+            fSourceId,
+            fSourceX,
+            fSourceY,
+            flash.mergedSources,
+          );
+        }
+      }
+    }
+
+    // Revalidate merged synced/unsynced beat bounds across ALL pending impact_flashes
+    // (including unsynced primaries holding synced merged beats or unshifted flashes affected by mid-gap hitstops).
+    for (let i = 0; i < this.stageEffects.length; i++) {
+      const effect = this.stageEffects[i];
+      if (
+        effect === undefined ||
+        effect.kind !== 'impact_flash' ||
+        effect.ageMs >= 0 ||
+        (effect.oldestSyncedRawDelayMs === undefined && effect.oldestUnsyncedAgeMs === undefined)
+      ) {
+        continue;
+      }
+      const finalAge = effect.ageMs;
+      if (effect.oldestSyncedRawDelayMs !== undefined) {
+        const sOldestRaw = effect.oldestSyncedRawDelayMs;
+        const sNewestRaw = effect.newestSyncedRawDelayMs ?? sOldestRaw;
+        const sOldestAge = this.projectSyncedRawDelayAgeMs(sOldestRaw);
+        const sNewestAge = this.projectSyncedRawDelayAgeMs(sNewestRaw);
+        if (
+          Math.abs(sOldestAge - finalAge) > UNIT_HIT_FLASH_SAME_BEAT_MS ||
+          Math.abs(sNewestAge - finalAge) > UNIT_HIT_FLASH_SAME_BEAT_MS
+        ) {
+          this.suppressSplitBeatChoreographyAndParticles(
+            effect.targetId,
+            effect.x,
+            effect.y,
+            -sOldestRaw,
+            finalAge,
+            effect.sourceId,
+            effect.sourceX,
+            effect.sourceY,
+            effect.mergedSources,
+            -sNewestRaw,
+          );
+          const syncedSurvives =
+            sNewestAge >= finalAge - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+            sOldestAge <= finalAge + UNIT_HIT_FLASH_SAME_BEAT_MS;
+          if (!syncedSurvives) {
+            effect.oldestSyncedRawDelayMs = undefined;
+            effect.newestSyncedRawDelayMs = undefined;
+          } else {
+            const minReal = Math.max(0, -finalAge - UNIT_HIT_FLASH_SAME_BEAT_MS);
+            const maxReal = Math.max(0, -finalAge + UNIT_HIT_FLASH_SAME_BEAT_MS);
+            const nextOldest =
+              sOldestAge < finalAge - UNIT_HIT_FLASH_SAME_BEAT_MS
+                ? this.findMaxSyncedRawWithinRealDelay(sNewestRaw, sOldestRaw, maxReal)
+                : sOldestRaw;
+            const nextNewest =
+              sNewestAge > finalAge + UNIT_HIT_FLASH_SAME_BEAT_MS
+                ? this.findMinSyncedRawWithinRealDelay(sNewestRaw, nextOldest, minReal)
+                : sNewestRaw;
+            if (nextNewest <= nextOldest + TIME_EPSILON_MS) {
+              effect.oldestSyncedRawDelayMs = nextOldest;
+              effect.newestSyncedRawDelayMs = nextNewest;
+            } else {
+              effect.oldestSyncedRawDelayMs = undefined;
+              effect.newestSyncedRawDelayMs = undefined;
+            }
+          }
+        }
+      }
+      if (effect.oldestUnsyncedAgeMs !== undefined) {
+        const uOldestAge = effect.oldestUnsyncedAgeMs;
+        const uNewestAge = effect.newestUnsyncedAgeMs ?? uOldestAge;
+        if (
+          Math.abs(uOldestAge - finalAge) > UNIT_HIT_FLASH_SAME_BEAT_MS ||
+          Math.abs(uNewestAge - finalAge) > UNIT_HIT_FLASH_SAME_BEAT_MS
+        ) {
+          this.suppressSplitBeatChoreographyAndParticles(
+            effect.targetId,
+            effect.x,
+            effect.y,
+            uOldestAge,
+            finalAge,
+            effect.sourceId,
+            effect.sourceX,
+            effect.sourceY,
+            effect.mergedSources,
+            uNewestAge,
+          );
+          const unsyncedSurvives =
+            uNewestAge >= finalAge - UNIT_HIT_FLASH_SAME_BEAT_MS &&
+            uOldestAge <= finalAge + UNIT_HIT_FLASH_SAME_BEAT_MS;
+          if (!unsyncedSurvives) {
+            effect.oldestUnsyncedAgeMs = undefined;
+            effect.newestUnsyncedAgeMs = undefined;
+          } else {
+            effect.oldestUnsyncedAgeMs = Math.max(
+              uOldestAge,
+              finalAge - UNIT_HIT_FLASH_SAME_BEAT_MS,
+            );
+            effect.newestUnsyncedAgeMs = Math.min(
+              uNewestAge,
+              finalAge + UNIT_HIT_FLASH_SAME_BEAT_MS,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  private hasSyncedPendingImpactFlash(targetId?: string | null): boolean {
+    for (let i = 0; i < this.stageEffects.length; i++) {
+      const effect = this.stageEffects[i];
+      if (
+        effect !== undefined &&
+        effect.kind === 'impact_flash' &&
+        effect.suppressCoreFlare !== true &&
+        effect.ageMs < 0 &&
+        ((effect.syncDelayWithHitstop === true &&
+          effect.rawDelayMs !== undefined &&
+          effect.rawDelayMs > TIME_EPSILON_MS) ||
+          (effect.oldestSyncedRawDelayMs !== undefined &&
+            effect.oldestSyncedRawDelayMs > TIME_EPSILON_MS)) &&
+        (targetId === undefined ||
+          (targetId !== null && effect.targetId !== null && effect.targetId === targetId))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private scheduleHitstop(durationMs: number, delayMs = 0, deferReproject = false): void {
     if (this.reducedMotion) {
       return;
     }
@@ -7448,29 +9823,65 @@ export class BattleVfxDirector {
       this.pendingHitstops.push({
         delayRemainingMs: delayMs,
         durationMs,
+        syncWithHitstop: delayMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
       });
+      if (!deferReproject) {
+        this.reprojectSyncedPendingFlashes();
+      }
       return;
     }
     this.applyHitstop(durationMs);
+    if (!deferReproject) {
+      this.reprojectSyncedPendingFlashes();
+    }
   }
 
-  private setUnitHitFlash(unitId: string, durationMs: number, delayMs = 0): void {
+  private setUnitHitFlash(
+    unitId: string,
+    durationMs: number,
+    delayMs = 0,
+    rawDelayMs?: number,
+    x?: number,
+    y?: number,
+    sourceId?: string | null,
+    sourceX?: number,
+    sourceY?: number,
+  ): void {
     if (this.reducedMotion) {
       return;
     }
     const startAge = delayMs > 0 ? -delayMs : 0;
+    const effectiveRawDelay = rawDelayMs !== undefined ? Math.max(0, rawDelayMs) : Math.max(0, delayMs);
+    const rawStartAge = effectiveRawDelay > 0 ? -effectiveRawDelay : 0;
+    const syncWithHitstop =
+      effectiveRawDelay > 0 && effectiveRawDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
     for (let i = 0; i < this.hitFlashes.length; i++) {
       const existing = this.hitFlashes[i];
+      const matchesActiveSameUnitContinuation =
+        existing !== undefined &&
+        existing.unitId === unitId &&
+        existing.ageMs >= 0 &&
+        Math.abs(existing.ageMs - rawStartAge) < 30 &&
+        (existing.ageMs === 0 || -startAge <= UNIT_HIT_FLASH_SAME_BEAT_MS);
       if (
         existing !== undefined &&
         existing.unitId === unitId &&
-        Math.abs(existing.ageMs - startAge) < 30
+        (Math.abs(existing.ageMs - startAge) < 30 || matchesActiveSameUnitContinuation)
       ) {
         if (existing.ageMs >= 0 && startAge === 0) {
           // Continuous already-lit refresh within 30ms (no dark->bright strobe transition),
           // advancing both per-unit and global flash clocks so the next dark->bright peak obeys >=334ms.
           existing.ageMs = 0;
           existing.durationMs = durationMs;
+          existing.rawDelayMs = 0;
+          existing.syncDelayWithHitstop = false;
+          if (x !== undefined) existing.x = x;
+          if (y !== undefined) existing.y = y;
+          if (sourceId !== undefined) existing.sourceId = sourceId;
+          existing.hasConflictingSources = false;
+          existing.mergedSources = undefined;
+          if (sourceX !== undefined) existing.sourceX = sourceX;
+          if (sourceY !== undefined) existing.sourceY = sourceY;
           this.recordUnitHitFlashClock(unitId, this.elapsedClockMs);
         } else {
           const prevAge = existing.ageMs;
@@ -7479,9 +9890,35 @@ export class BattleVfxDirector {
             const candidateClockMs = this.elapsedClockMs + Math.max(0, -candidateAge);
             if (this.canScheduleUnitHitFlashAt(unitId, candidateClockMs, i)) {
               existing.ageMs = candidateAge;
+              existing.rawDelayMs = effectiveRawDelay;
+              existing.syncDelayWithHitstop = syncWithHitstop;
+              if (x !== undefined) existing.x = x;
+              if (y !== undefined) existing.y = y;
+              if (sourceId !== undefined || (sourceX !== undefined && sourceY !== undefined)) {
+                recordMergedFlashSource(
+                  existing,
+                  sourceId ?? null,
+                  sourceX ?? Number.NaN,
+                  sourceY ?? Number.NaN,
+                );
+              }
             }
           } else {
             existing.ageMs = candidateAge;
+            if (candidateAge >= 0) {
+              existing.rawDelayMs = 0;
+              existing.syncDelayWithHitstop = false;
+            }
+            if (existing.x === undefined && x !== undefined) existing.x = x;
+            if (existing.y === undefined && y !== undefined) existing.y = y;
+            if (sourceId !== undefined || (sourceX !== undefined && sourceY !== undefined)) {
+              recordMergedFlashSource(
+                existing,
+                sourceId ?? null,
+                sourceX ?? Number.NaN,
+                sourceY ?? Number.NaN,
+              );
+            }
           }
           existing.durationMs = Math.max(existing.durationMs, durationMs);
           if ((prevAge < 0 || existing.ageMs < prevAge) && existing.ageMs >= 0) {
@@ -7508,6 +9945,13 @@ export class BattleVfxDirector {
       unitId,
       ageMs: startAge,
       durationMs,
+      rawDelayMs: effectiveRawDelay,
+      syncDelayWithHitstop: syncWithHitstop,
+      x,
+      y,
+      sourceId,
+      sourceX,
+      sourceY,
     });
     if (startAge >= 0) {
       this.recordUnitHitFlashClock(unitId, this.elapsedClockMs);
@@ -7725,14 +10169,59 @@ export class BattleVfxDirector {
   }
 
   private refreshHudSampleCache(totalMs: number, popScale: number): void {
+    const safeTotalMs = Number.isFinite(totalMs) && totalMs > 0 ? totalMs : 0;
+    const hudSampleOffsetY = this.hudSampleOffsetY;
+    const hudSampleUsePop = this.hudSampleUsePop;
+    const lastIdx = CALLOUT_SAMPLE_COUNT - 1;
+    for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
+      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
+      const clampedDt = sIdx === lastIdx ? safeTotalMs : dt < safeTotalMs ? dt : safeTotalMs;
+      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, safeTotalMs);
+      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.01 ? 1 : 0;
+    }
+  }
+
+  private intersectsRelicSynergyHud(
+    candX: number,
+    candY: number,
+    halfW: number,
+    halfH: number,
+    baseHalfW: number,
+    baseHalfH: number,
+    isLevelUp: boolean,
+  ): boolean {
+    if (!this.hasRelicSynergyHudBounds || (isLevelUp && this.relicSynergyHudMinY < 400)) {
+      return false;
+    }
+    const minX = this.relicSynergyHudMinX - 4;
+    const maxX = this.relicSynergyHudMaxX + 4;
+    const minY = this.relicSynergyHudMinY - 4;
+    const maxY = this.relicSynergyHudMaxY + 4;
+    if (candX + halfW <= minX || candX - halfW >= maxX) {
+      return false;
+    }
     const hudSampleOffsetY = this.hudSampleOffsetY;
     const hudSampleUsePop = this.hudSampleUsePop;
     for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
-      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
-      const clampedDt = dt < totalMs ? dt : totalMs;
-      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, totalMs);
-      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.01 ? 1 : 0;
+      const drawY = candY + hudSampleOffsetY[sIdx]!;
+      const usePop = hudSampleUsePop[sIdx] === 1;
+      const effHalfW = usePop ? halfW : baseHalfW;
+      const effHalfH = usePop ? halfH : baseHalfH;
+      const topY = drawY - effHalfH;
+      const botY = drawY + effHalfH;
+      if (
+        candX + effHalfW > minX &&
+        candX - effHalfW < maxX &&
+        botY > minY &&
+        topY < maxY
+      ) {
+        return true;
+      }
     }
+    const endOffsetY = hudSampleOffsetY[CALLOUT_SAMPLE_COUNT - 1]!;
+    const endTopY = candY + endOffsetY - baseHalfH;
+    const endBotY = candY + baseHalfH;
+    return endBotY > minY && endTopY < maxY;
   }
 
   private intersectsHudExclusion(
@@ -7744,6 +10233,21 @@ export class BattleVfxDirector {
     baseHalfH: number,
     isLevelUp: boolean,
   ): boolean {
+    // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
+    // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
+    if (
+      this.intersectsRelicSynergyHud(
+        candX,
+        candY,
+        halfW,
+        halfH,
+        baseHalfW,
+        baseHalfH,
+        isLevelUp,
+      )
+    ) {
+      return true;
+    }
     const hudSampleOffsetY = this.hudSampleOffsetY;
     const hudSampleUsePop = this.hudSampleUsePop;
     for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
@@ -7758,18 +10262,6 @@ export class BattleVfxDirector {
       }
       // Never overlap top-left .nc-whisper-bar (x: 16..426, y: 58..84 + safety margin)
       if (candX - effHalfW < 436 && topY < 90) {
-        return true;
-      }
-      // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
-      // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
-      if (
-        this.hasRelicSynergyHudBounds &&
-        (!isLevelUp || this.relicSynergyHudMinY >= 400) &&
-        candX + effHalfW > this.relicSynergyHudMinX - 4 &&
-        candX - effHalfW < this.relicSynergyHudMaxX + 4 &&
-        botY > this.relicSynergyHudMinY - 4 &&
-        topY < this.relicSynergyHudMaxY + 4
-      ) {
         return true;
       }
       if (isLevelUp) {
@@ -8376,6 +10868,14 @@ export class BattleVfxDirector {
     const numericTotal: number | null = meta?.numericTotal ?? null;
     const damageKind: CalloutDamageKind = meta?.damageKind ?? null;
     const effectiveness: CalloutEffectiveness = meta?.effectiveness ?? null;
+    const incomingMultiHitIndex: number | undefined =
+      meta?.multiHitIndex !== undefined && Number.isFinite(meta.multiHitIndex)
+        ? Math.max(0, Math.floor(meta.multiHitIndex))
+        : undefined;
+    const incomingTacticalHighlight: VfxTacticalHighlight | null =
+      meta?.tacticalHighlight === 'detonate' || meta?.tacticalHighlight === 'exploit'
+        ? meta.tacticalHighlight
+        : null;
     const compactTokens: string[] | undefined =
       meta?.compactTokens !== undefined ? [...meta.compactTokens] : undefined;
 
@@ -8503,7 +11003,7 @@ export class BattleVfxDirector {
         }
       }
 
-      // B. Same-target, same-beat damage consolidation (sum numbers, promote crit > advantage > neutral > disadvantage, keep echo distinct from neutral/disadvantage direct hits while merging echo+echo, elevated crit/advantage climax+echo, and corrode+corrode)
+      // B. Same-target, same-beat damage consolidation (sum numbers, promote crit > tacticalHighlight > advantage > neutral > disadvantage, keep echo distinct from neutral/disadvantage direct hits while merging echo+echo, elevated crit/advantage climax+echo when preserveEchoCallout is off, and corrode+corrode)
       if (category === 'damage' && damageKind !== null) {
         for (let i = this.callouts.length - 1; i >= 0; i--) {
           const existing = this.callouts[i];
@@ -8511,12 +11011,34 @@ export class BattleVfxDirector {
             existing === undefined ||
             existing.category !== 'damage' ||
             existing.damageKind === null ||
-            !isSameClarityTarget(existing, targetId, x, y) ||
-            Math.abs(existing.ageMs - startAge) > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS
+            !isSameClarityTarget(existing, targetId, x, y)
           ) {
             continue;
           }
+          const ageDeltaMs = Math.abs(existing.ageMs - startAge);
+          if (ageDeltaMs > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS) {
+            continue;
+          }
+          const isMultiHitDistinct =
+            (incomingMultiHitIndex !== undefined &&
+              existing.multiHitIndex !== undefined &&
+              incomingMultiHitIndex !== existing.multiHitIndex) ||
+            ((incomingMultiHitIndex !== undefined || existing.multiHitIndex !== undefined) &&
+              ageDeltaMs >= CLARITY_STAGGER_SEPARATION_MS - TIME_EPSILON_MS);
+          if (isMultiHitDistinct) {
+            continue;
+          }
           const exKind = existing.damageKind;
+          const isCrossEchoMix = (exKind === 'echo') !== (damageKind === 'echo');
+          if (
+            isCrossEchoMix &&
+            (this.preserveEchoCallout ||
+              ageDeltaMs >= CLARITY_STAGGER_SEPARATION_MS - TIME_EPSILON_MS ||
+              incomingMultiHitIndex !== undefined ||
+              existing.multiHitIndex !== undefined)
+          ) {
+            continue;
+          }
           const bothCorrode = exKind === 'corrode' && damageKind === 'corrode';
           const bothEcho = exKind === 'echo' && damageKind === 'echo';
           const bothDirect =
@@ -8541,6 +11063,7 @@ export class BattleVfxDirector {
           let nextPriority: number;
           let nextElement: ElementId | null;
           let nextText: string;
+          let nextHighlight: VfxTacticalHighlight | null = null;
 
           if (bothCorrode) {
             nextDamageKind = 'corrode';
@@ -8560,6 +11083,12 @@ export class BattleVfxDirector {
             nextText = mergedTotal !== null ? `回声 ${mergedTotal}` : '回声';
           } else {
             let mergedIsCrit = exKind === 'crit' || damageKind === 'crit';
+            const exHighlight = existing.tacticalHighlight ?? null;
+            let mergedHighlight: VfxTacticalHighlight | null = mergedIsCrit
+              ? null
+              : incomingTacticalHighlight === 'detonate' || exHighlight === 'detonate'
+                ? 'detonate'
+                : (incomingTacticalHighlight ?? exHighlight);
             const exEff = exKind === 'echo' ? null : existing.effectiveness;
             const inEff = damageKind === 'echo' ? null : effectiveness;
             let mergedEff: CalloutEffectiveness =
@@ -8568,15 +11097,17 @@ export class BattleVfxDirector {
                 : (exEff ?? 'neutral');
             const incomingPromotes =
               (damageKind === 'crit' && exKind !== 'crit') ||
+              (incomingTacticalHighlight !== null && exHighlight === null) ||
+              (incomingTacticalHighlight === 'detonate' && exHighlight === 'exploit') ||
               getEffectivenessRank(inEff) > getEffectivenessRank(exEff);
             let mergedElement: ElementId | null =
-              mergedIsCrit || mergedEff === 'advantage'
+              mergedIsCrit || mergedHighlight !== null || mergedEff === 'advantage'
                 ? incomingPromotes
                   ? (safeElement ?? existing.element)
                   : (existing.element ?? safeElement)
                 : null;
 
-            if (mergedIsCrit || mergedEff === 'advantage') {
+            if (mergedIsCrit || mergedHighlight !== null || mergedEff === 'advantage') {
               for (let j = this.callouts.length - 1; j >= 0; j--) {
                 if (j === targetIdx) {
                   continue;
@@ -8587,8 +11118,29 @@ export class BattleVfxDirector {
                   sibling.category !== 'damage' ||
                   sibling.damageKind === null ||
                   sibling.damageKind === 'corrode' ||
-                  !isSameClarityTarget(sibling, targetId, x, y) ||
-                  Math.abs(sibling.ageMs - startAge) > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS
+                  !isSameClarityTarget(sibling, targetId, x, y)
+                ) {
+                  continue;
+                }
+                const sibAgeDeltaMs = Math.abs(sibling.ageMs - startAge);
+                if (sibAgeDeltaMs > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS) {
+                  continue;
+                }
+                const sibMultiHitDistinct =
+                  (incomingMultiHitIndex !== undefined &&
+                    sibling.multiHitIndex !== undefined &&
+                    incomingMultiHitIndex !== sibling.multiHitIndex) ||
+                  ((incomingMultiHitIndex !== undefined || sibling.multiHitIndex !== undefined) &&
+                    sibAgeDeltaMs >= CLARITY_STAGGER_SEPARATION_MS - TIME_EPSILON_MS);
+                if (sibMultiHitDistinct) {
+                  continue;
+                }
+                if (
+                  sibling.damageKind === 'echo' &&
+                  (this.preserveEchoCallout ||
+                    sibAgeDeltaMs >= CLARITY_STAGGER_SEPARATION_MS - TIME_EPSILON_MS ||
+                    incomingMultiHitIndex !== undefined ||
+                    existing.multiHitIndex !== undefined)
                 ) {
                   continue;
                 }
@@ -8596,11 +11148,19 @@ export class BattleVfxDirector {
                 mergedAge = mergeCoalescedAgeMs(mergedAge, sibling.ageMs);
                 mergedDurationMs = Math.max(mergedDurationMs, sibling.durationMs);
                 const sibIsCrit = sibling.damageKind === 'crit';
+                const sibHighlight = sibling.tacticalHighlight ?? null;
                 const sibEff = sibling.damageKind === 'echo' ? null : sibling.effectiveness;
                 const sibPromotes =
                   (sibIsCrit && !mergedIsCrit) ||
+                  (sibHighlight !== null && mergedHighlight === null) ||
+                  (sibHighlight === 'detonate' && mergedHighlight === 'exploit') ||
                   getEffectivenessRank(sibEff) > getEffectivenessRank(mergedEff);
                 mergedIsCrit = mergedIsCrit || sibIsCrit;
+                mergedHighlight = mergedIsCrit
+                  ? null
+                  : sibHighlight === 'detonate' || mergedHighlight === 'detonate'
+                    ? 'detonate'
+                    : (mergedHighlight ?? sibHighlight);
                 if (getEffectivenessRank(sibEff) > getEffectivenessRank(mergedEff)) {
                   mergedEff = sibEff ?? mergedEff;
                 }
@@ -8616,26 +11176,35 @@ export class BattleVfxDirector {
 
             nextDamageKind = mergedIsCrit ? 'crit' : 'hit';
             nextEff = mergedEff;
-            nextFs = mergedIsCrit
-              ? 30
-              : mergedEff === 'advantage'
-                ? 26
-                : mergedEff === 'disadvantage'
-                  ? 17
-                  : 20;
+            nextHighlight = mergedIsCrit ? null : mergedHighlight;
+            nextFs =
+              mergedIsCrit || nextHighlight !== null
+                ? 30
+                : mergedEff === 'advantage'
+                  ? 26
+                  : mergedEff === 'disadvantage'
+                    ? 17
+                    : 20;
             nextColor =
-              mergedIsCrit || mergedEff === 'advantage'
+              mergedIsCrit || nextHighlight !== null || mergedEff === 'advantage'
                 ? PALETTE.amberBright
                 : mergedEff === 'disadvantage'
                   ? PALETTE.textSecondary
                   : PALETTE.textPrimary;
-            nextPriority = mergedIsCrit ? 5 : mergedEff === 'advantage' ? 4 : 3;
-            nextElement = mergedIsCrit || mergedEff === 'advantage' ? mergedElement : null;
+            nextPriority =
+              mergedIsCrit || nextHighlight !== null ? 5 : mergedEff === 'advantage' ? 4 : 3;
+            nextElement =
+              mergedIsCrit || nextHighlight !== null || mergedEff === 'advantage'
+                ? mergedElement
+                : null;
             if (mergedIsCrit) {
               const relSuffix =
                 mergedEff === 'advantage' ? ' 克▲' : mergedEff === 'disadvantage' ? ' 阻▼' : '';
               nextText =
                 mergedTotal !== null ? `${mergedTotal} 暴击${relSuffix}` : `暴击${relSuffix}`;
+            } else if (nextHighlight !== null) {
+              const highlightTag = nextHighlight === 'detonate' ? '引爆▲' : '破绽▲';
+              nextText = mergedTotal !== null ? `${mergedTotal} ${highlightTag}` : highlightTag;
             } else if (mergedEff === 'advantage') {
               nextText = mergedTotal !== null ? `${mergedTotal} 克▲` : '克▲';
             } else if (mergedEff === 'disadvantage') {
@@ -8648,6 +11217,7 @@ export class BattleVfxDirector {
           existing.numericTotal = mergedTotal;
           existing.damageKind = nextDamageKind;
           existing.effectiveness = nextEff;
+          existing.tacticalHighlight = nextHighlight;
           if (existing.fontSize !== nextFs) {
             existing.fontSize = nextFs;
             existing.font = buildCalloutFont(
@@ -9071,9 +11641,12 @@ export class BattleVfxDirector {
       numericTotal,
       damageKind,
       effectiveness,
+      ...(incomingMultiHitIndex !== undefined ? { multiHitIndex: incomingMultiHitIndex } : {}),
+      ...(incomingTacticalHighlight !== null ? { tacticalHighlight: incomingTacticalHighlight } : {}),
       ...(compactTokens !== undefined ? { compactTokens } : {}),
       isLevelUp: meta?.isLevelUp === true,
       insertionOrder,
+      hasRendered: false,
     };
 
     if (this.calloutClarity) {
@@ -9179,8 +11752,14 @@ export class BattleVfxDirector {
     const maxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - candHalfW - VIEWPORT.safePadding);
     const jitterX = isLevelUp ? 0 : (rng() * 2 - 1) * 10;
     const baseX = clamp(x + jitterX, minX, maxX);
-    // Keep back-row foe burst callouts elevated clear of `[J] 越排目标` pill (y=262..282) & crown (y <= 236)
-    const baseY = !isLevelUp && baseX > 880 ? Math.min(y, 236) : y;
+    // Keep back-row foe burst callouts elevated clear of `[J] 越排目标` pill (y=262..282) & crown (y <= 236),
+    // and vertically stagger multi-hit combo segments so rapid 2-3 hit popups climb cleanly without stacking.
+    const multiHitStaggerY =
+      incomingMultiHitIndex !== undefined && incomingMultiHitIndex > 0
+        ? -Math.min(incomingMultiHitIndex, 3) * 26
+        : 0;
+    const rawBaseY = y + multiHitStaggerY;
+    const baseY = !isLevelUp && baseX > 880 ? Math.min(rawBaseY, 236) : rawBaseY;
     const resolved = this.findClearPosition(
       baseX,
       baseY,
@@ -9247,6 +11826,7 @@ export class BattleVfxDirector {
         slot.active = true;
         slot.ageMs = 0;
         slot.suppressCoreFlare = false;
+        slot.syncDelayWithHitstop = false;
         slot.isLevelUpMote = false;
         this.activeParticleCount++;
         this.particleCursor = (idx + 1) % this.particleCapacity;
@@ -9276,6 +11856,7 @@ export class BattleVfxDirector {
     recycled.active = true;
     recycled.ageMs = 0;
     recycled.suppressCoreFlare = false;
+    recycled.syncDelayWithHitstop = false;
     recycled.isLevelUpMote = false;
     this.particleCursor = (oldestIdx + 1) % this.particleCapacity;
     return recycled;
@@ -9285,7 +11866,7 @@ export class BattleVfxDirector {
   // In-Place Update Passes (Zero Per-Frame Array Allocations)
   // ---------------------------------------------------------------------------
 
-  private advanceHitFlashes(dtMs: number, frameStartClockMs: number): void {
+  private advanceHitFlashes(dtMs: number, simDtMs: number, frameStartClockMs: number): void {
     if (this.hitFlashes.length === 0) {
       return;
     }
@@ -9296,6 +11877,17 @@ export class BattleVfxDirector {
       }
       const prevAgeMs = flash.ageMs;
       flash.ageMs += dtMs;
+      if (
+        prevAgeMs < 0 &&
+        flash.ageMs < 0 &&
+        flash.rawDelayMs !== undefined &&
+        flash.rawDelayMs > 0
+      ) {
+        flash.rawDelayMs = Math.max(
+          0,
+          flash.rawDelayMs - (flash.syncDelayWithHitstop === true ? simDtMs : dtMs),
+        );
+      }
       if (
         !this.reducedMotion &&
         prevAgeMs < 0 &&
@@ -9415,6 +12007,120 @@ export class BattleVfxDirector {
     return unfrozen > TIME_EPSILON_MS ? unfrozen : 0;
   }
 
+  private findRealOffsetForUnfrozenMs(targetUnfrozenMs: number, maxRealMs: number): number {
+    let rem = targetUnfrozenMs;
+    let cursor = 0;
+    const count = this.frameFreezeStarts.length;
+    for (let i = 0; i < count; i++) {
+      const fStart = this.frameFreezeStarts[i]!;
+      const fEnd = this.frameFreezeEnds[i]!;
+      if (fStart > cursor) {
+        const gap = fStart - cursor;
+        if (rem <= gap + TIME_EPSILON_MS) {
+          return clamp(cursor + rem, 0, maxRealMs);
+        }
+        rem -= gap;
+      }
+      if (fEnd > cursor) {
+        cursor = fEnd;
+      }
+    }
+    return clamp(cursor + rem, 0, maxRealMs);
+  }
+
+  /**
+   * Read-only, zero-allocation inverse projection of `findRealOffsetForUnfrozenMs`:
+   * maps an intra-beat unfrozen delay (`syncDelayWithHitstop === true`) to its true
+   * wall-clock landing offset from `this.elapsedClockMs`, accounting for active
+   * `hitstopRemainingMs` and all earlier queued `pendingHitstops`.
+   */
+  private projectRealDelayForUnfrozenMs(unfrozenDelayMs: number): number {
+    if (!Number.isFinite(unfrozenDelayMs) || unfrozenDelayMs <= TIME_EPSILON_MS) {
+      return 0;
+    }
+    let realTime = this.hitstopRemainingMs > TIME_EPSILON_MS ? this.hitstopRemainingMs : 0;
+    const pendingCount = Math.min(this.pendingHitstops.length, 30);
+    if (pendingCount === 0) {
+      return realTime + unfrozenDelayMs;
+    }
+    let unfrozen = 0;
+    let appliedMask = 0;
+    for (let iter = 0; iter <= pendingCount; iter++) {
+      const remTarget = unfrozenDelayMs - unfrozen;
+      if (remTarget <= TIME_EPSILON_MS) {
+        return realTime;
+      }
+      let minGap = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < pendingCount; i++) {
+        if ((appliedMask & (1 << i)) !== 0) {
+          continue;
+        }
+        const p = this.pendingHitstops[i];
+        if (p === undefined || p.delayRemainingMs <= TIME_EPSILON_MS) {
+          appliedMask |= 1 << i;
+          continue;
+        }
+        if (p.syncWithHitstop) {
+          if (p.delayRemainingMs + TIME_EPSILON_MS < unfrozenDelayMs) {
+            const gap = p.delayRemainingMs > unfrozen ? p.delayRemainingMs - unfrozen : 0;
+            if (gap < minGap) {
+              minGap = gap;
+            }
+          }
+        } else if (p.delayRemainingMs <= realTime + TIME_EPSILON_MS) {
+          minGap = 0;
+        } else {
+          const gap = p.delayRemainingMs - realTime;
+          if (gap + TIME_EPSILON_MS < remTarget && gap < minGap) {
+            minGap = gap;
+          }
+        }
+      }
+      if (!Number.isFinite(minGap)) {
+        return realTime + remTarget;
+      }
+      unfrozen += minGap;
+      realTime += minGap;
+      let maxEndReal = realTime;
+      for (let i = 0; i < pendingCount; i++) {
+        if ((appliedMask & (1 << i)) !== 0) {
+          continue;
+        }
+        const p = this.pendingHitstops[i];
+        if (p === undefined) {
+          appliedMask |= 1 << i;
+          continue;
+        }
+        if (p.syncWithHitstop) {
+          if (
+            p.delayRemainingMs + TIME_EPSILON_MS < unfrozenDelayMs &&
+            p.delayRemainingMs <= unfrozen + TIME_EPSILON_MS
+          ) {
+            appliedMask |= 1 << i;
+            const endReal = realTime + p.durationMs;
+            if (endReal > maxEndReal) {
+              maxEndReal = endReal;
+            }
+          }
+        } else if (p.delayRemainingMs <= realTime + TIME_EPSILON_MS) {
+          appliedMask |= 1 << i;
+          const endReal = p.delayRemainingMs + p.durationMs;
+          if (endReal > maxEndReal) {
+            maxEndReal = endReal;
+          }
+        }
+      }
+      realTime = maxEndReal;
+    }
+    return realTime + Math.max(0, unfrozenDelayMs - unfrozen);
+  }
+
+  private resolveSyncedFlashDelayMs(safeDelay: number): number {
+    return safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS
+      ? this.projectRealDelayForUnfrozenMs(safeDelay)
+      : safeDelay;
+  }
+
   private updateUnitMotions(realDtMs: number, simDtMs: number): void {
     if (this.unitMotions.length === 0) {
       return;
@@ -9426,7 +12132,15 @@ export class BattleVfxDirector {
       }
       if (motion.ageMs < motion.delayMs) {
         const waitRem = motion.delayMs - motion.ageMs;
-        if (realDtMs + TIME_EPSILON_MS < waitRem) {
+        const syncWait =
+          motion.freezeDuringHitstop && motion.delayMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
+        if (syncWait) {
+          if (simDtMs + TIME_EPSILON_MS < waitRem) {
+            motion.ageMs += simDtMs;
+          } else {
+            motion.ageMs = motion.delayMs + Math.max(0, simDtMs - waitRem);
+          }
+        } else if (realDtMs + TIME_EPSILON_MS < waitRem) {
           motion.ageMs += realDtMs;
         } else {
           const crossOffset = clamp(waitRem, 0, realDtMs);
@@ -9453,16 +12167,61 @@ export class BattleVfxDirector {
       }
       if (effect.ageMs < 0) {
         const waitRem = -effect.ageMs;
-        if (realDtMs + TIME_EPSILON_MS < waitRem) {
+        const syncWait = effect.freezeDuringHitstop && effect.syncDelayWithHitstop === true;
+        if (syncWait) {
+          if (simDtMs + TIME_EPSILON_MS < waitRem) {
+            effect.ageMs += simDtMs;
+          } else {
+            effect.ageMs = Math.max(0, simDtMs - waitRem);
+          }
+        } else if (realDtMs + TIME_EPSILON_MS < waitRem) {
           effect.ageMs += realDtMs;
+          if (effect.kind === 'impact_flash') {
+            if (effect.rawDelayMs !== undefined && effect.rawDelayMs > 0) {
+              effect.rawDelayMs = Math.max(
+                0,
+                effect.rawDelayMs - (effect.syncDelayWithHitstop === true ? simDtMs : realDtMs),
+              );
+            }
+            if (effect.oldestSyncedRawDelayMs !== undefined) {
+              const nextOldest = effect.oldestSyncedRawDelayMs - simDtMs;
+              const nextNewest =
+                (effect.newestSyncedRawDelayMs ?? effect.oldestSyncedRawDelayMs) - simDtMs;
+              if (nextOldest > TIME_EPSILON_MS) {
+                effect.oldestSyncedRawDelayMs = nextOldest;
+                effect.newestSyncedRawDelayMs = Math.max(0, nextNewest);
+              } else {
+                effect.oldestSyncedRawDelayMs = undefined;
+                effect.newestSyncedRawDelayMs = undefined;
+              }
+            }
+            if (effect.oldestUnsyncedAgeMs !== undefined) {
+              const nextOldest = effect.oldestUnsyncedAgeMs + realDtMs;
+              const nextNewest =
+                (effect.newestUnsyncedAgeMs ?? effect.oldestUnsyncedAgeMs) + realDtMs;
+              if (nextOldest < -TIME_EPSILON_MS) {
+                effect.oldestUnsyncedAgeMs = nextOldest;
+                effect.newestUnsyncedAgeMs = Math.min(0, nextNewest);
+              } else {
+                effect.oldestUnsyncedAgeMs = undefined;
+                effect.newestUnsyncedAgeMs = undefined;
+              }
+            }
+          }
         } else {
           const crossOffset = clamp(waitRem, 0, realDtMs);
           const activeAdvance = effect.freezeDuringHitstop
             ? this.computeUnfrozenDurationMs(crossOffset, realDtMs)
             : Math.max(0, realDtMs - crossOffset);
           effect.ageMs = activeAdvance;
+          if (effect.kind === 'impact_flash') {
+            effect.oldestSyncedRawDelayMs = undefined;
+            effect.newestSyncedRawDelayMs = undefined;
+            effect.oldestUnsyncedAgeMs = undefined;
+            effect.newestUnsyncedAgeMs = undefined;
+          }
           if (!this.reducedMotion && effect.ageMs + TIME_EPSILON_MS < effect.durationMs) {
-            if (effect.kind === 'impact_flash') {
+            if (effect.kind === 'impact_flash' && effect.suppressCoreFlare !== true) {
               const crossClockMs = frameStartClockMs + crossOffset;
               this.recordImpactFlashClock(effect.targetId, crossClockMs);
             } else if (
@@ -9497,15 +12256,25 @@ export class BattleVfxDirector {
       let activeStepMs: number;
       if (p.ageMs < 0) {
         const waitRem = -p.ageMs;
-        if (realDtMs + TIME_EPSILON_MS < waitRem) {
-          p.ageMs += realDtMs;
-          continue;
+        const syncWait = p.freezeDuringHitstop && p.syncDelayWithHitstop;
+        if (syncWait) {
+          if (simDtMs + TIME_EPSILON_MS < waitRem) {
+            p.ageMs += simDtMs;
+            continue;
+          }
+          activeStepMs = Math.max(0, simDtMs - waitRem);
+          p.ageMs = activeStepMs;
+        } else {
+          if (realDtMs + TIME_EPSILON_MS < waitRem) {
+            p.ageMs += realDtMs;
+            continue;
+          }
+          const crossOffset = clamp(waitRem, 0, realDtMs);
+          activeStepMs = p.freezeDuringHitstop
+            ? this.computeUnfrozenDurationMs(crossOffset, realDtMs)
+            : Math.max(0, realDtMs - crossOffset);
+          p.ageMs = activeStepMs;
         }
-        const crossOffset = clamp(waitRem, 0, realDtMs);
-        activeStepMs = p.freezeDuringHitstop
-          ? this.computeUnfrozenDurationMs(crossOffset, realDtMs)
-          : Math.max(0, realDtMs - crossOffset);
-        p.ageMs = activeStepMs;
       } else {
         activeStepMs = p.freezeDuringHitstop ? simDtMs : realDtMs;
         if (activeStepMs <= 0) {
@@ -9593,7 +12362,7 @@ export class BattleVfxDirector {
 
       ctx.save();
       try {
-        ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+        writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
         switch (p.kind) {
         case 'diamond':
@@ -9843,7 +12612,7 @@ export class BattleVfxDirector {
             assertNever(p.kind);
         }
       } finally {
-        ctx.globalAlpha = baseAlpha;
+        writeBaseAlphaSafe(ctx, baseAlpha);
         ctx.restore();
       }
     }
@@ -9889,6 +12658,9 @@ export class BattleVfxDirector {
         break;
       case 'frost_ring':
         this.drawFrostRing(ctx, effect);
+        break;
+      case 'boss_interrupt_ring':
+        this.drawBossInterruptRing(ctx, effect);
         break;
       case 'shield_absorb':
         this.drawShieldAbsorb(ctx, effect);
@@ -10759,13 +13531,13 @@ export class BattleVfxDirector {
           ctx.save();
           try {
             ctx.scale(safeCoreR, safeCoreR);
-            ctx.globalAlpha = clamp(prevAlpha * alpha, 0, 1);
+            writeBaseAlphaSafe(ctx, prevAlpha * alpha);
             ctx.beginPath();
             ctx.arc(0, 0, 1, 0, Math.PI * 2);
             ctx.fillStyle = grad;
             ctx.fill();
           } finally {
-            ctx.globalAlpha = prevAlpha;
+            writeBaseAlphaSafe(ctx, prevAlpha);
             ctx.restore();
           }
         } else {
@@ -11726,7 +14498,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
       // 1. Concentric hexagonal jade shield ripple (flat-top hex matching statusAura shield)
       ctx.beginPath();
@@ -11832,7 +14604,7 @@ export class BattleVfxDirector {
         }
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -12044,6 +14816,133 @@ export class BattleVfxDirector {
     }
   }
 
+  private drawBossInterruptRing(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0
+    ) {
+      return;
+    }
+    const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const rm = this.reducedMotion;
+    const rs = this.isReducedStimulus();
+    const calm = rm || rs;
+    const elemOpts = getElementalDrawOptions(rm, rs);
+    const alphaScale = rm ? 0.56 : rs ? 0.72 : 1;
+    const rawAlpha = t < 0.16 ? 1 : 1 - easeInOutQuad((t - 0.16) / 0.84);
+    const alpha = rawAlpha * alphaScale;
+    if (alpha <= 0.01) {
+      return;
+    }
+
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxOuterR = backRow ? 42 : 66;
+    const maxInnerR = backRow ? 32 : 50;
+    const s = effect.scale;
+    const e = calm ? 0.45 : easeOutCubic(t);
+    const outerR = Math.min(maxOuterR, (36 + 38 * e) * s);
+    const innerR = Math.min(maxInnerR, (22 + 28 * e) * s);
+    const suppressFlare = effect.suppressCoreFlare === true || calm;
+    const coreFlareMul = suppressFlare ? 0 : 1;
+
+    ctx.save();
+    ctx.translate(effect.x, effect.y);
+    ctx.rotate(calm ? effect.angle : effect.angle + t * 0.28);
+
+    // 1. Expanding amber charge-rupture shockwave ring (stroke-only in reducedMotion)
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+    if (!rm) {
+      ctx.fillStyle = withAlpha(effect.color, alpha * 0.12);
+      ctx.fill();
+    }
+    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.96);
+    ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 4.0) * (1 - t * 0.55));
+    ctx.stroke();
+
+    // 2. Inner broken-seal resonance ring
+    ctx.beginPath();
+    ctx.arc(0, 0, innerR, 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.86);
+    ctx.lineWidth = Math.max(1.1, (rm ? 1.5 : 2.5) * (1 - t * 0.5));
+    ctx.stroke();
+
+    // 3. Eight crisp amber / warm-ivory rupture spokes (omitted in reducedMotion; zero #FFF6DF in calm or <3Hz-throttled mode)
+    if (!rm) {
+      ctx.lineCap = 'round';
+      const ivoryAlpha = resolveIvoryAlpha(rawAlpha * 0.9 * coreFlareMul, elemOpts);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const cosA = Math.cos(a);
+        const sinA = Math.sin(a);
+        const spokeStart = Math.max(6, innerR * 0.48);
+        const spokeEnd = Math.min(maxOuterR, outerR * (i % 2 === 0 ? 1 : 0.84));
+        ctx.beginPath();
+        ctx.moveTo(cosA * spokeStart, sinA * spokeStart);
+        ctx.lineTo(cosA * spokeEnd, sinA * spokeEnd);
+        ctx.strokeStyle = withAlpha(
+          i % 2 === 0 ? effect.color : effect.secondaryColor,
+          alpha * 0.9,
+        );
+        ctx.lineWidth = Math.max(1.1, (i % 2 === 0 ? 2.8 : 2.0) * (1 - t * 0.48));
+        ctx.stroke();
+
+        if (i % 2 === 0 && ivoryAlpha > 0.005) {
+          ctx.beginPath();
+          ctx.moveTo(cosA * spokeStart, sinA * spokeStart);
+          ctx.lineTo(cosA * (spokeStart + (spokeEnd - spokeStart) * 0.72), sinA * (spokeStart + (spokeEnd - spokeStart) * 0.72));
+          ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, ivoryAlpha);
+          ctx.lineWidth = Math.max(0.9, 1.4 * (1 - t * 0.48));
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 4. Four shattered charge-sigil arcs pushed outward cleanly within maxOuterR
+    const tipPeakOffset = 5 * s;
+    const splitOffset = Math.min(
+      Math.max(0, maxOuterR - innerR - tipPeakOffset),
+      (calm ? 3 : 11 * e) * s,
+    );
+    const tipR = Math.min(maxOuterR - splitOffset, innerR + tipPeakOffset);
+    for (let q = 0; q < 4; q++) {
+      const midA = (q / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const a0 = midA - 0.36;
+      const a1 = midA + 0.36;
+      const ox = Math.cos(midA) * splitOffset;
+      const oy = Math.sin(midA) * splitOffset;
+
+      if (!rm) {
+        ctx.beginPath();
+        ctx.moveTo(ox + Math.cos(a0) * innerR, oy + Math.sin(a0) * innerR);
+        ctx.lineTo(ox + Math.cos(midA) * tipR, oy + Math.sin(midA) * tipR);
+        ctx.lineTo(ox + Math.cos(a1) * innerR, oy + Math.sin(a1) * innerR);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.82);
+        ctx.lineWidth = Math.max(1.5, 4.0 * (1 - t * 0.45));
+        ctx.stroke();
+      }
+
+      const arcIvory = resolveIvoryAlpha(rawAlpha * 0.92 * coreFlareMul, elemOpts);
+      ctx.beginPath();
+      ctx.moveTo(ox + Math.cos(a0) * innerR, oy + Math.sin(a0) * innerR);
+      ctx.lineTo(ox + Math.cos(midA) * tipR, oy + Math.sin(midA) * tipR);
+      ctx.lineTo(ox + Math.cos(a1) * innerR, oy + Math.sin(a1) * innerR);
+      ctx.strokeStyle =
+        arcIvory > 0.005
+          ? withAlpha(WARM_IVORY_GLOW, arcIvory)
+          : withAlpha(effect.color, alpha * 0.92);
+      ctx.lineWidth = Math.max(1.1, (rm ? 1.5 : 2.3) * (1 - t * 0.45));
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   private drawWeaknessGlyph(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
     if (
       !Number.isFinite(effect.x) ||
@@ -12082,7 +14981,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, curY);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
       ctx.lineJoin = 'miter';
       ctx.lineCap = 'square';
 
@@ -12131,7 +15030,7 @@ export class BattleVfxDirector {
         );
         const accentY = Math.min(r * 0.72, 9.5 * s);
         const wingAlpha = suppressFlare ? Math.min(0.45, alpha * 0.5) : alpha * 0.88;
-        ctx.globalAlpha = clamp(baseAlpha * wingAlpha, 0, 1);
+        writeBaseAlphaSafe(ctx, baseAlpha * wingAlpha);
         ctx.lineWidth = Math.max(1.1, 1.55 * (1 - dropT * 0.15));
         ctx.lineCap = 'butt';
         ctx.lineJoin = 'miter';
@@ -12147,7 +15046,7 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -12196,7 +15095,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
       ctx.lineCap = 'round';
 
       // Fractured twin C-crescent acid arcs echoing corrode clan silhouette
@@ -12262,7 +15161,7 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -12307,7 +15206,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, curY);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
       // Chamfered square stone seal stamp frame (hoisted module helper, stroke-only in reducedMotion)
       traceChamferedSquare(ctx, half, cham);
@@ -12359,7 +15258,7 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -13233,7 +16132,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
       // Three concentric jade-and-amber resonance shockwaves (static calm rings in reducedMotion/reducedStimulus,
       // drawn in unscaled world space with strict back-row & front-row HUD clearance caps)
@@ -13400,7 +16299,7 @@ export class BattleVfxDirector {
         ctx.restore();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
 
@@ -13429,7 +16328,7 @@ export class BattleVfxDirector {
         ctx.save();
         try {
           ctx.translate(effect.auxX, effect.auxY);
-          ctx.globalAlpha = clamp(baseAlpha * arrivalAlpha, 0, 1);
+          writeBaseAlphaSafe(ctx, baseAlpha * arrivalAlpha);
 
           ctx.beginPath();
           ctx.arc(0, 0, r1, 0, Math.PI * 2);
@@ -13449,7 +16348,7 @@ export class BattleVfxDirector {
           ctx.lineWidth = 1.4;
           ctx.stroke();
         } finally {
-          ctx.globalAlpha = baseAlpha;
+          writeBaseAlphaSafe(ctx, baseAlpha);
           ctx.restore();
         }
       }
@@ -13565,10 +16464,7 @@ export class BattleVfxDirector {
     }
 
     if (vignetteAlpha > 0.005) {
-      const vignetteBaseAlpha =
-        typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-          ? clamp(ctx.globalAlpha, 0, 1)
-          : 1;
+      const vignetteBaseAlpha = readBaseAlpha(ctx);
       ctx.save();
       try {
         let drewCached = false;
@@ -13586,7 +16482,7 @@ export class BattleVfxDirector {
             typeof ctx.drawImage === 'function'
           ) {
             const cachedVignette = this.bossVignetteCache;
-            ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
+            writeBaseAlphaSafe(ctx, vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1));
             try {
               ctx.drawImage(cachedVignette.canvas, 0, 0);
               this.vignetteOffscreenFailures = 0;
@@ -13597,7 +16493,7 @@ export class BattleVfxDirector {
               }
               this.recordVignetteOffscreenFailure(false);
               zeroCanvasSafe(cachedVignette.canvas);
-              ctx.globalAlpha = vignetteBaseAlpha;
+              writeBaseAlphaSafe(ctx, vignetteBaseAlpha);
               drewCached = false;
             }
           }
@@ -13627,7 +16523,7 @@ export class BattleVfxDirector {
           ctx.fillRect(0, 0, width, height);
         }
       } finally {
-        ctx.globalAlpha = vignetteBaseAlpha;
+        writeBaseAlphaSafe(ctx, vignetteBaseAlpha);
         ctx.restore();
       }
     }
@@ -13660,13 +16556,10 @@ export class BattleVfxDirector {
     const bandWidth = width * unfold;
     const bandLeft = (width - bandWidth) * 0.5;
 
-    const bandBaseAlpha =
-      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-        ? clamp(ctx.globalAlpha, 0, 1)
-        : 1;
+    const bandBaseAlpha = readBaseAlpha(ctx);
     ctx.save();
     try {
-      ctx.globalAlpha = clamp(bandBaseAlpha * bandAlpha, 0, 1);
+      writeBaseAlphaSafe(ctx, bandBaseAlpha * bandAlpha);
 
       // 86% bgAbyss ink band
       ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.86);
@@ -13761,7 +16654,7 @@ export class BattleVfxDirector {
       const maxTitleW = Math.max(40, width - VIEWPORT.safePadding * 2);
       drawOutlinedText(ctx, effect.label, cx, titleY, PALETTE.textPrimary, 4.5, maxTitleW);
     } finally {
-      ctx.globalAlpha = bandBaseAlpha;
+      writeBaseAlphaSafe(ctx, bandBaseAlpha);
       ctx.restore();
     }
   }
@@ -13771,6 +16664,7 @@ export class BattleVfxDirector {
     callout: FloatingCallout,
     width: number,
     height: number,
+    batch: CalloutDrawBatch,
   ): void {
     const age = callout.ageMs;
     const total = callout.durationMs;
@@ -13789,6 +16683,7 @@ export class BattleVfxDirector {
     ) {
       return;
     }
+    callout.hasRendered = true;
 
     const isMinor = callout.tier === 'minor';
     const isLevelUpMinor = isMinor && callout.isLevelUp === true;
@@ -13797,6 +16692,7 @@ export class BattleVfxDirector {
     const isClimaxPop =
       callout.category === 'break' ||
       callout.damageKind === 'crit' ||
+      callout.tacticalHighlight != null ||
       callout.fontSize >= 28;
     const isAdvantagePop =
       !isClimaxPop &&
@@ -13906,186 +16802,221 @@ export class BattleVfxDirector {
           : Math.max(4.4, fontSize * 0.24);
     const font = callout.font;
 
-    const baseAlpha =
-      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-        ? clamp(ctx.globalAlpha, 0, 1)
-        : 1;
+    const baseAlpha = batch.baseAlpha;
     const composedAlpha = clamp(baseAlpha * alpha, 0, 1);
 
-    ctx.save();
-    try {
-      ctx.globalAlpha = composedAlpha;
-      const fontApplied = applyFontSafe(ctx, font);
+    if (batch.drawnCount === 0) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+    }
+    let fontApplied = batch.activeFont === font && batch.activeFontApplied;
+    if (batch.activeFont !== font) {
+      fontApplied = applyFontSafe(ctx, font);
+      batch.activeFont = font;
+      batch.activeFontApplied = fontApplied;
+    }
+    if (batch.useTransformReset) {
+      if (batch.drawnCount > 0) {
+        ctx.setTransform(batch.baseA, batch.baseB, batch.baseC, batch.baseD, batch.baseE, batch.baseF);
+      }
+      if (batch.activeGlobalAlpha !== composedAlpha) {
+        writeBaseAlphaSafe(ctx, composedAlpha);
+        batch.activeGlobalAlpha = composedAlpha;
+      }
+    } else {
+      writeBaseAlphaSafe(ctx, composedAlpha);
+    }
+    batch.drawnCount += 1;
 
-      let textW = callout.cachedTextWidth;
-      if (
-        textW === undefined ||
-        callout.cachedText !== callout.text ||
-        callout.cachedFont !== font ||
-        callout.cachedCtx !== ctx
-      ) {
-        const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text, font) : null;
-        if (measuredTextW !== null) {
-          textW = measuredTextW;
-          callout.cachedTextWidth = measuredTextW;
-          callout.cachedText = callout.text;
-          callout.cachedFont = font;
-          callout.cachedCtx = ctx;
-        } else {
-          textW = estimateTextWidthFallback(callout.text, fontSize);
-          callout.cachedTextWidth = undefined;
-          callout.cachedText = undefined;
-          callout.cachedFont = undefined;
-          callout.cachedCtx = undefined;
+    let textW = callout.cachedTextWidth;
+    if (
+      textW === undefined ||
+      callout.cachedText !== callout.text ||
+      callout.cachedFont !== font ||
+      callout.cachedCtx !== ctx
+    ) {
+      const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text, font) : null;
+      if (measuredTextW !== null) {
+        textW = measuredTextW;
+        callout.cachedTextWidth = measuredTextW;
+        callout.cachedText = callout.text;
+        callout.cachedFont = font;
+        callout.cachedCtx = ctx;
+      } else {
+        textW = estimateTextWidthFallback(callout.text, fontSize);
+        callout.cachedTextWidth = undefined;
+        callout.cachedText = undefined;
+        callout.cachedFont = undefined;
+        callout.cachedCtx = undefined;
+      }
+    }
+    const padX = 18;
+    const calloutElement: ElementId | null = isValidElementId(callout.element)
+      ? callout.element
+      : null;
+    const emblemSize = calloutElement !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
+    const gap = calloutElement !== null ? 6 : 0;
+    const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
+    const pillPadX = isMinor ? 5 : 8;
+    const pillPadY = isMinor ? 3 : 4.5;
+    const pillRimW = isMinor ? 1.0 : isEchoDamage ? 1.4 : 1.1;
+    const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
+    const contentW = callout.banner
+      ? textW + padX * 2
+      : pillInnerW + Math.max(strokeWidth, pillPadX * 2 + pillRimW);
+    const contentH = callout.banner
+      ? fontSize + 14
+      : Math.max(fontSize, emblemSize) + Math.max(strokeWidth, pillPadY * 2 + pillRimW);
+    const halfW = contentW * 0.5 * scale;
+    const halfH = contentH * 0.5 * scale;
+
+    const safePad = VIEWPORT.safePadding;
+    const minX = safePad + halfW;
+    const maxX = width - safePad - halfW;
+    const drawX = minX <= maxX ? clamp(callout.x, minX, maxX) : width * 0.5;
+    const minY = safePad + halfH;
+    const maxY = height - safePad - halfH;
+    const drawY = minY <= maxY ? clamp(callout.y + yOffset, minY, maxY) : height * 0.5;
+
+    ctx.translate(drawX, drawY);
+    ctx.scale(scale, scale);
+
+    if (callout.banner) {
+      const boxW = textW + padX * 2;
+      const boxH = fontSize + 14;
+      ctx.fillStyle = CALLOUT_BANNER_BG_FILL;
+      ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
+      ctx.fillStyle = PALETTE.amberPrimary;
+      ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
+      ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
+    } else {
+      const pillHalfW = pillInnerW * 0.5 + pillPadX;
+      const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
+      const pillChamfer = isMinor ? 3 : 4;
+      const hasPathOps =
+        typeof ctx.beginPath === 'function' &&
+        typeof ctx.moveTo === 'function' &&
+        typeof ctx.lineTo === 'function' &&
+        typeof ctx.closePath === 'function';
+
+      if (isSubtleMinor) {
+        // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
+        const subtleBedAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
+        writeBaseAlphaSafe(ctx, subtleBedAlpha);
+        if (batch.useTransformReset) {
+          batch.activeGlobalAlpha = subtleBedAlpha;
         }
       }
-      const padX = 18;
-      const calloutElement: ElementId | null = isValidElementId(callout.element)
-        ? callout.element
-        : null;
-      const emblemSize = calloutElement !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
-      const gap = calloutElement !== null ? 6 : 0;
-      const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
-      const pillPadX = isMinor ? 5 : 8;
-      const pillPadY = isMinor ? 3 : 4.5;
-      const pillRimW = isMinor ? 1.0 : isEchoDamage ? 1.4 : 1.1;
-      const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
-      const contentW = callout.banner
-        ? textW + padX * 2
-        : pillInnerW + Math.max(strokeWidth, pillPadX * 2 + pillRimW);
-      const contentH = callout.banner
-        ? fontSize + 14
-        : Math.max(fontSize, emblemSize) + Math.max(strokeWidth, pillPadY * 2 + pillRimW);
-      const halfW = contentW * 0.5 * scale;
-      const halfH = contentH * 0.5 * scale;
-
-      const safePad = VIEWPORT.safePadding;
-      const minX = safePad + halfW;
-      const maxX = width - safePad - halfW;
-      const drawX = minX <= maxX ? clamp(callout.x, minX, maxX) : width * 0.5;
-      const minY = safePad + halfH;
-      const maxY = height - safePad - halfH;
-      const drawY = minY <= maxY ? clamp(callout.y + yOffset, minY, maxY) : height * 0.5;
-
-      ctx.translate(drawX, drawY);
-      ctx.scale(scale, scale);
-
-      if (callout.banner) {
-        const boxW = textW + padX * 2;
-        const boxH = fontSize + 14;
-        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.84);
-        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
-        ctx.fillStyle = PALETTE.amberPrimary;
-        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
-        ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
-      } else {
-        const pillHalfW = pillInnerW * 0.5 + pillPadX;
-        const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
-        const pillChamfer = isMinor ? 3 : 4;
-        const hasPathOps =
-          typeof ctx.beginPath === 'function' &&
-          typeof ctx.moveTo === 'function' &&
-          typeof ctx.lineTo === 'function' &&
-          typeof ctx.closePath === 'function';
-
-        if (isSubtleMinor) {
-          // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
-          ctx.globalAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
-        }
-        ctx.fillStyle = withAlpha(
-          PALETTE.bgAbyss,
-          isLevelUpMinor ? 0.95 : isEchoDamage ? 0.94 : isMinor ? 0.92 : 0.78,
-        );
-        if (hasPathOps && typeof ctx.fill === 'function') {
-          traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
-          ctx.fill();
-          if (typeof ctx.stroke === 'function') {
-            const rimColor = isLevelUpMinor
-              ? PALETTE.amberPrimary
-              : isEchoDamage
-                ? PALETTE.clanEcho
-                : isMinor
-                  ? PALETTE.borderSubtle
-                  : callout.effectiveness === 'disadvantage'
-                    ? PALETTE.elMetal
-                    : callout.color;
-            const rimAlpha = isLevelUpMinor
-              ? 0.72
-              : isEchoDamage
-                ? 0.64
-                : isMinor
-                  ? 0.45
-                  : isClimaxPop || isAdvantagePop
-                    ? 0.48
-                    : callout.effectiveness === 'disadvantage'
-                      ? 0.42
-                      : 0.34;
-            ctx.lineJoin = 'miter';
-            ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
-            ctx.lineWidth = pillRimW;
-            ctx.stroke();
-            if (isMinor || isEchoDamage) {
-              const insetX = Math.max(0, pillHalfW - pillChamfer);
-              const insetY = Math.max(0, pillHalfH - 0.5);
-              ctx.lineCap = 'butt';
-              ctx.beginPath();
-              ctx.moveTo(-insetX, -insetY);
-              ctx.lineTo(insetX, -insetY);
-              ctx.moveTo(-insetX, insetY);
-              ctx.lineTo(insetX, insetY);
-              ctx.strokeStyle = withAlpha(
-                isLevelUpMinor
-                  ? PALETTE.jadeBright
-                  : isEchoDamage
-                    ? PALETTE.clanEcho
-                    : callout.color,
-                isLevelUpMinor ? 0.78 : isEchoDamage ? 0.76 : 0.64,
-              );
-              ctx.lineWidth = pillRimW;
-              ctx.stroke();
+      ctx.fillStyle = isLevelUpMinor
+        ? CALLOUT_PILL_BG_LEVELUP_FILL
+        : isEchoDamage
+          ? CALLOUT_PILL_BG_ECHO_FILL
+          : isMinor
+            ? CALLOUT_PILL_BG_MINOR_FILL
+            : CALLOUT_PILL_BG_MAJOR_FILL;
+      if (hasPathOps && typeof ctx.fill === 'function') {
+        traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
+        ctx.fill();
+        if (typeof ctx.stroke === 'function') {
+          let rimStroke: string;
+          if (isLevelUpMinor) {
+            rimStroke = CALLOUT_LEVELUP_RIM_STROKE;
+          } else if (isEchoDamage) {
+            rimStroke = CALLOUT_ECHO_RIM_STROKE;
+          } else if (isMinor) {
+            rimStroke = CALLOUT_MINOR_RIM_STROKE;
+          } else if (callout.effectiveness === 'disadvantage') {
+            rimStroke = isClimaxPop || isAdvantagePop ? CALLOUT_DISADV_CLIMAX_RIM_STROKE : CALLOUT_DISADV_RIM_STROKE;
+          } else {
+            const rimColor = callout.color;
+            const rimAlpha = isClimaxPop || isAdvantagePop ? 0.48 : 0.34;
+            if (callout.cachedRimStroke !== undefined && callout.cachedRimColor === rimColor && callout.cachedRimAlpha === rimAlpha) {
+              rimStroke = callout.cachedRimStroke;
+            } else {
+              rimStroke = withAlpha(rimColor, rimAlpha);
+              callout.cachedRimStroke = rimStroke;
+              callout.cachedRimColor = rimColor;
+              callout.cachedRimAlpha = rimAlpha;
             }
           }
-        } else if (typeof ctx.fillRect === 'function') {
-          ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
+          if (batch.useTransformReset && batch.drawnCount > 1) {
+            ctx.lineCap = batch.baseLineCap;
+            ctx.miterLimit = batch.baseMiterLimit;
+          }
+          ctx.lineJoin = 'miter';
+          ctx.strokeStyle = rimStroke;
+          ctx.lineWidth = pillRimW;
+          ctx.stroke();
+          if (isMinor || isEchoDamage) {
+            const insetX = Math.max(0, pillHalfW - pillChamfer);
+            const insetY = Math.max(0, pillHalfH - 0.5);
+            let accentStroke: string;
+            if (isLevelUpMinor) {
+              accentStroke = CALLOUT_LEVELUP_ACCENT_STROKE;
+            } else if (isEchoDamage) {
+              accentStroke = CALLOUT_ECHO_ACCENT_STROKE;
+            } else {
+              let minorAccentStroke = callout.cachedMinorAccentStroke;
+              if (minorAccentStroke === undefined || callout.cachedMinorAccentColor !== callout.color) {
+                minorAccentStroke = withAlpha(callout.color, 0.64);
+                callout.cachedMinorAccentStroke = minorAccentStroke;
+                callout.cachedMinorAccentColor = callout.color;
+              }
+              accentStroke = minorAccentStroke;
+            }
+            ctx.lineCap = 'butt';
+            ctx.beginPath();
+            ctx.moveTo(-insetX, -insetY);
+            ctx.lineTo(insetX, -insetY);
+            ctx.moveTo(-insetX, insetY);
+            ctx.lineTo(insetX, insetY);
+            ctx.strokeStyle = accentStroke;
+            ctx.lineWidth = pillRimW;
+            ctx.stroke();
+          }
         }
-        if (isSubtleMinor) {
-          ctx.globalAlpha = composedAlpha;
+      } else if (typeof ctx.fillRect === 'function') {
+        ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
+      }
+      if (isSubtleMinor) {
+        writeBaseAlphaSafe(ctx, composedAlpha);
+        if (batch.useTransformReset) {
+          batch.activeGlobalAlpha = composedAlpha;
         }
       }
+    }
 
-      const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
+    const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
+    // Under calloutClarity (locked 0.56 alpha), subtle-minor status tags use moonlit textPrimary
+    // for WCAG 2.1 AA (>= 4.5:1) over the dark abyss pill while twin inset rails retain semantic hues.
+    const textFillColor =
+      this.calloutClarity && isSubtleMinor ? PALETTE.textPrimary : callout.color;
 
-      if (calloutElement !== null) {
-        const totalW = emblemSize + gap + textW;
-        const emblemX = -totalW * 0.5 + emblemSize * 0.5;
-        const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
+    if (calloutElement !== null) {
+      const totalW = emblemSize + gap + textW;
+      const emblemX = -totalW * 0.5 + emblemSize * 0.5;
+      const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
 
-        // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
-        if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
-          ctx.beginPath();
-          ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
-          ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
-          ctx.fill();
-        }
-
-        drawElementEmblem(
-          ctx,
-          calloutElement,
-          emblemX,
-          0,
-          emblemSize,
-          CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
-        );
-
-        drawOutlinedText(ctx, callout.text, textCenterX, 0, callout.color, strokeWidth, maxTextW);
-      } else {
-        drawOutlinedText(ctx, callout.text, 0, 0, callout.color, strokeWidth, maxTextW);
+      // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
+      if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+        ctx.beginPath();
+        ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
+        ctx.fillStyle = CALLOUT_EMBLEM_BACKING_FILL;
+        ctx.fill();
       }
-    } finally {
-      ctx.globalAlpha = baseAlpha;
-      ctx.restore();
+
+      drawElementEmblem(
+        ctx,
+        calloutElement,
+        emblemX,
+        0,
+        emblemSize,
+        CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
+      );
+
+      drawOutlinedText(ctx, callout.text, textCenterX, 0, textFillColor, strokeWidth, maxTextW);
+    } else {
+      drawOutlinedText(ctx, callout.text, 0, 0, textFillColor, strokeWidth, maxTextW);
     }
   }
 }

@@ -423,7 +423,8 @@ describe('Deep Audit e72b8f8a + FX-AUD-F6 — bossStage.ts measurePx & trimShard
       for (const sh of rec.drawnShards) {
         expect(Math.abs(sh.x - freshOrigin.x), `shard x=${sh.x} must originate near fresh burst`).toBeLessThanOrEqual(8);
         expect(Math.abs(sh.y - freshOrigin.y), `shard y=${sh.y} must originate near fresh burst`).toBeLessThanOrEqual(8);
-        expect(sh.alpha, 'fresh shards must have full initial alpha (ageMs === 0)').toBeCloseTo(1, 5);
+        // [FX-R37-5]: reducedStimulus attenuates shard alpha to 0.65x (ageMs === 0 -> 0.65).
+        expect(sh.alpha, 'fresh reduced-stimulus shards must have 0.65 initial alpha (ageMs === 0)').toBeCloseTo(0.65, 5);
       }
     });
 
@@ -474,7 +475,8 @@ describe('Deep Audit e72b8f8a + FX-AUD-F6 — bossStage.ts measurePx & trimShard
       for (const sh of rec.drawnShards) {
         expect(Math.abs(sh.x - freshOrigin.x)).toBeLessThanOrEqual(8);
         expect(Math.abs(sh.y - freshOrigin.y)).toBeLessThanOrEqual(8);
-        expect(sh.alpha).toBeCloseTo(1, 5);
+        // [FX-R37-5]: reducedStimulus attenuates shard alpha to 0.65x.
+        expect(sh.alpha).toBeCloseTo(0.65, 5);
       }
     });
   });

@@ -1216,14 +1216,17 @@ describe('R2-B CodexModal & EliteTrialAndSynergyOverlay preventScroll focus gove
     expect(activeEnv.stats.focusCalls).toHaveLength(0);
     expect(activeEnv.doc.activeElement).toBe(outsideBtn);
 
-    // 10. [Audit Finding 7] '/' shortcut in minimal/SSR environment where document is undefined must not throw
+    // 10. [Audit Finding 7 + SSR HTMLElement P1] '/' shortcut in real SSR environment where BOTH
+    // document and HTMLElement are undefined must not throw, and non-searchInput editable stubs must be respected
     const modalCtrl4 = mountCodexModal(host, vi.fn(), { persistSkipState: false });
     modalCtrl4.open(codexView);
     const searchInput4 = activeEnv.host.findByClass('nc-codex-search-input')!;
     const savedDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const savedHtmlElDesc = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
     activeEnv.resetCounters();
     try {
       Reflect.deleteProperty(globalThis, 'document');
+      Reflect.deleteProperty(globalThis, 'HTMLElement');
       const res = activeEnv.dispatchWindowKeyDown({
         key: '/',
         code: 'Slash',
@@ -1242,9 +1245,31 @@ describe('R2-B CodexModal & EliteTrialAndSynergyOverlay preventScroll focus gove
       });
       expect(resEditable.defaultPrevented).toBe(false);
       expect(activeEnv.stats.focusCalls).toHaveLength(0);
+
+      // Non-searchInput duck-typed editable stubs (e.g. cross-realm / headless textarea or contentEditable)
+      activeEnv.resetCounters();
+      const resTextarea = activeEnv.dispatchWindowKeyDown({
+        key: '/',
+        code: 'Slash',
+        target: { tagName: 'TEXTAREA' },
+      });
+      expect(resTextarea.defaultPrevented).toBe(false);
+      expect(activeEnv.stats.focusCalls).toHaveLength(0);
+
+      activeEnv.resetCounters();
+      const resContentEditable = activeEnv.dispatchWindowKeyDown({
+        key: '/',
+        code: 'Slash',
+        target: { tagName: 'DIV', isContentEditable: true },
+      });
+      expect(resContentEditable.defaultPrevented).toBe(false);
+      expect(activeEnv.stats.focusCalls).toHaveLength(0);
     } finally {
       if (savedDocDesc !== undefined) {
         Object.defineProperty(globalThis, 'document', savedDocDesc);
+      }
+      if (savedHtmlElDesc !== undefined) {
+        Object.defineProperty(globalThis, 'HTMLElement', savedHtmlElDesc);
       }
       modalCtrl4.destroy();
     }

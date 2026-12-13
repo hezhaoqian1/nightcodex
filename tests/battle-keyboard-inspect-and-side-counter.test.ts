@@ -814,7 +814,12 @@ describe('Track I Part 2 — ExploreScene [I] keyboard skill preview & lifecycle
       expect(impactTarget.textContent).toBe('命中 钟鸣兽·前排');
       expect(impactMatchup.textContent).toBe('▼ 被克 0.75×');
 
-      // 3. Press [Tab] while [I] preview is open -> popover stays open and live-updates to back Wood 简印兽!
+      // 3. Press [Tab] while [I] preview is open: for echo_eave (`rowTarget='back'`), 1st [Tab] locks front 0 ([R105-Play-1]),
+      //    2nd [Tab] shifts to back Wood 简印兽 while popover stays open and live-updates!
+      scene.onKeyDown(makeKeyEvent('Tab', { key: 'Tab' }));
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
+      expect(popover.hidden).toBe(false);
       scene.onKeyDown(makeKeyEvent('Tab', { key: 'Tab' }));
       expect(scene.selectedTargetIndex).toBe(1);
       expect(popover.hidden).toBe(false);
@@ -917,7 +922,8 @@ describe('Track I Part 2 — ExploreScene [I] keyboard skill preview & lifecycle
       scene.onKeyDown(makeKeyEvent('KeyI', { target: inputEl }));
       expect(popover.hidden).toBe(true);
 
-      // Active battle entrance: pressing [I] skips entrance first WITHOUT opening popover; next [I] opens slot 0!
+      // Active battle entrance ([R102-Play-1]): pressing unrelated [I] neither skips locked entrance nor opens popover;
+      // explicit [Space] skips entrance cleanly, and the subsequent [I] opens slot 0 popover!
       scene.battleEntrance.start({
         reducedMotion: false,
         isBoss: false,
@@ -926,6 +932,9 @@ describe('Track I Part 2 — ExploreScene [I] keyboard skill preview & lifecycle
       });
       expect(scene.battleEntrance.isActive()).toBe(true);
       scene.onKeyDown(makeKeyEvent('KeyI'));
+      expect(scene.battleEntrance.isActive()).toBe(true);
+      expect(popover.hidden).toBe(true);
+      scene.onKeyDown(makeKeyEvent('Space', { key: ' ' }));
       expect(scene.battleEntrance.isActive()).toBe(false);
       expect(popover.hidden).toBe(true);
       scene.onKeyDown(makeKeyEvent('KeyI'));
@@ -957,6 +966,39 @@ describe('Track I Part 2 — ExploreScene [I] keyboard skill preview & lifecycle
       expect(popover.hidden).toBe(true);
       expect(stateHash(scene.runState)).toBe(exploreHashBefore);
     } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[RedTeam 24b4ea97 P2 #5] ExploreScene.onKeyDown survives undefined globalThis.HTMLElement without ReferenceError and still guards editable targets', () => {
+    const { scene, host } = createMountedBattleScene();
+    const origHtmlElDesc = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+    try {
+      const popover = host.findByClass('nc-skill-popover')!;
+      Object.defineProperty(globalThis, 'HTMLElement', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+
+      // Editable target without global HTMLElement MUST NOT throw and MUST block [I]
+      const fakeInput = { tagName: 'INPUT', isContentEditable: false };
+      expect(() =>
+        scene.onKeyDown(makeKeyEvent('KeyI', { target: fakeInput })),
+      ).not.toThrow();
+      expect(popover.hidden).toBe(true);
+
+      // Non-editable target without global HTMLElement MUST NOT throw and MUST open [I]
+      expect(() =>
+        scene.onKeyDown(makeKeyEvent('KeyI', { target: { tagName: 'DIV', isContentEditable: false } })),
+      ).not.toThrow();
+      expect(popover.hidden).toBe(false);
+    } finally {
+      if (origHtmlElDesc !== undefined) {
+        Object.defineProperty(globalThis, 'HTMLElement', origHtmlElDesc);
+      } else {
+        delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
+      }
       scene.dispose();
     }
   });

@@ -16,6 +16,7 @@ import {
 } from '../src/render/creatures';
 import {
   disposeEmblemCaches,
+  getEmblemCacheStats,
 } from '../src/render/emblems';
 import {
   CLAN_COLORS,
@@ -103,6 +104,7 @@ interface MockOffscreenCanvasSurface {
   readonly maxHeightSet: () => number;
   readonly ctxRecord: MockCanvas2DRecord;
   setThrowOnZeroDimensions(opts: { width?: boolean; height?: boolean }): void;
+  setOnZeroWidth(cb?: () => void): void;
   getContext(type: string): OffscreenCanvasRenderingContext2D | null;
 }
 
@@ -570,7 +572,9 @@ interface StubbedOffscreenCanvasHandle {
   setThrowOnConstruct(flag: boolean): void;
   setThrowOnGetContext(flag: boolean): void;
   setThrowOnZeroDimensionsForNew(opts?: { width?: boolean; height?: boolean }): void;
+  setOnConstruct(cb?: (canvas: MockOffscreenCanvasSurface) => void): void;
   setOnGetContext(cb?: (canvas: MockOffscreenCanvasSurface) => void): void;
+  setOnZeroDimensionsForNew(cb?: (canvas: MockOffscreenCanvasSurface) => void): void;
   setOffscreenCtxOptions(opts?: MockCanvas2DOptions): void;
   restore(): void;
 }
@@ -582,7 +586,9 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
   let throwOnConstruct = false;
   let throwOnGetContext = false;
   let throwOnZeroForNew: { width?: boolean; height?: boolean } | undefined;
+  let onConstruct: ((canvas: MockOffscreenCanvasSurface) => void) | undefined;
   let onGetContext: ((canvas: MockOffscreenCanvasSurface) => void) | undefined;
+  let onZeroForNew: ((canvas: MockOffscreenCanvasSurface) => void) | undefined;
   let offscreenCtxOptions: MockCanvas2DOptions | undefined;
 
   class MockOffscreenCanvas implements MockOffscreenCanvasSurface {
@@ -592,6 +598,8 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
     private _maxH: number;
     private throwOnZeroWidth: boolean;
     private throwOnZeroHeight: boolean;
+    private onZeroDimension: ((canvas: MockOffscreenCanvasSurface) => void) | undefined;
+    private onZeroWidth: (() => void) | undefined;
     public readonly ctxRecord: MockCanvas2DRecord;
 
     constructor(initialWidth: number, initialHeight: number) {
@@ -604,8 +612,12 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
       this._maxH = initialHeight;
       this.throwOnZeroWidth = throwOnZeroForNew?.width === true;
       this.throwOnZeroHeight = throwOnZeroForNew?.height === true;
+      this.onZeroDimension = onZeroForNew;
       this.ctxRecord = createMockCanvas2D(offscreenCtxOptions);
       canvases.push(this);
+      if (onConstruct !== undefined) {
+        onConstruct(this);
+      }
     }
 
     get width(): number {
@@ -613,11 +625,19 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
     }
 
     set width(v: number) {
+      if (v === 0 && this.onZeroDimension !== undefined) {
+        const cb = this.onZeroDimension;
+        this.onZeroDimension = undefined;
+        cb(this);
+      }
       if (v === 0 && this.throwOnZeroWidth) {
         throw new Error('width=0 blocked on hostile OffscreenCanvas stub');
       }
       this._width = v;
       if (v > this._maxW) this._maxW = v;
+      if (v === 0 && this.onZeroWidth !== undefined) {
+        this.onZeroWidth();
+      }
     }
 
     get height(): number {
@@ -638,6 +658,10 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
     setThrowOnZeroDimensions(opts: { width?: boolean; height?: boolean }): void {
       this.throwOnZeroWidth = opts.width === true;
       this.throwOnZeroHeight = opts.height === true;
+    }
+
+    setOnZeroWidth(cb?: () => void): void {
+      this.onZeroWidth = cb;
     }
 
     getContext(type: string): OffscreenCanvasRenderingContext2D | null {
@@ -674,8 +698,14 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
     setThrowOnZeroDimensionsForNew(opts?: { width?: boolean; height?: boolean }) {
       throwOnZeroForNew = opts;
     },
+    setOnConstruct(cb?: (canvas: MockOffscreenCanvasSurface) => void) {
+      onConstruct = cb;
+    },
     setOnGetContext(cb?: (canvas: MockOffscreenCanvasSurface) => void) {
       onGetContext = cb;
+    },
+    setOnZeroDimensionsForNew(cb?: (canvas: MockOffscreenCanvasSurface) => void) {
+      onZeroForNew = cb;
     },
     setOffscreenCtxOptions(opts?: MockCanvas2DOptions) {
       offscreenCtxOptions = opts;
@@ -2967,6 +2997,608 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
       } else {
         Object.defineProperty(globalThis, 'document', prevDocDesc);
       }
+    }
+  });
+
+  it('15. [c721-P1-7] isolates single bad ctx drawImage failures (miss & hit) from healthy contexts', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    disposeCreatureCaches();
+
+    // Part A: Single bad ctxA fails drawImage 6 times on misses -> latches ctxA after 5, healthy ctxB keeps caching & hitting
+    let badMissDrawImageAttempts = 0;
+    const badCtxA = createMockCanvas2D({
+      throwOnDrawImage: true,
+      onDrawImage: () => {
+        badMissDrawImageAttempts += 1;
+      },
+    });
+    const healthyCtxB = createMockCanvas2D();
+
+    const startCanvasesA = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 6; i += 1) {
+      const spec: CreatureRenderSpec = {
+        speciesId: `p1_7_single_bad_miss_${i}`,
+        clan: 'seal',
+        element: 'metal',
+      };
+      expect(() => drawCreature(badCtxA.ctx, spec, 64, 64, 48, 0)).not.toThrow();
+      expect(badCtxA.paintOps.length).toBeGreaterThan(0);
+      expect(badCtxA.drawImages.length).toBe(0);
+      expect(badCtxA.getSaveDepth()).toBe(0);
+    }
+    // ctxA tried drawImage 5 times and latched on the 6th call (0 extra attempts or offscreen allocations)
+    expect(badMissDrawImageAttempts).toBe(5);
+    expect(activeOffscreenStub.canvases.length - startCanvasesA).toBe(5);
+    for (let i = startCanvasesA; i < activeOffscreenStub.canvases.length; i += 1) {
+      expect(activeOffscreenStub.canvases[i]!.width).toBe(0);
+      expect(activeOffscreenStub.canvases[i]!.height).toBe(0);
+    }
+
+    // Healthy ctxB must STILL use offscreen bitmap cache (miss -> hit) cleanly!
+    const sharedSpec: CreatureRenderSpec = {
+      speciesId: 'p1_7_healthy_ctxb',
+      clan: 'echo',
+      element: 'water',
+    };
+    drawCreature(healthyCtxB.ctx, sharedSpec, 64, 64, 48, 0);
+    expect(healthyCtxB.drawImages.length).toBe(1);
+    expect(healthyCtxB.paintOps.length).toBe(0);
+    expect(getCreatureCacheStats().size).toBe(1);
+    expect(getCreatureCacheStats().misses).toBe(1);
+
+    healthyCtxB.reset();
+    drawCreature(healthyCtxB.ctx, sharedSpec, 96, 96, 48, 0);
+    expect(healthyCtxB.drawImages.length).toBe(1);
+    expect(healthyCtxB.paintOps.length).toBe(0);
+    expect(getCreatureCacheStats().hits).toBe(1);
+
+    // Part B: Single bad ctxC fails drawImage 6 times on cache HITS -> latches ctxC after 5, healthy ctxB keeps hitting
+    let badHitDrawImageAttempts = 0;
+    const badCtxC = createMockCanvas2D({
+      throwOnDrawImage: true,
+      onDrawImage: () => {
+        badHitDrawImageAttempts += 1;
+      },
+    });
+    for (let i = 0; i < 6; i += 1) {
+      badCtxC.reset();
+      expect(() => drawCreature(badCtxC.ctx, sharedSpec, 64, 64, 48, 0)).not.toThrow();
+      expect(badCtxC.paintOps.length).toBeGreaterThan(0);
+      expect(badCtxC.drawImages.length).toBe(0);
+      expect(badCtxC.getSaveDepth()).toBe(0);
+    }
+    expect(badHitDrawImageAttempts).toBe(5);
+
+    // Healthy ctxB continues to hit cached bitmap
+    healthyCtxB.reset();
+    drawCreature(healthyCtxB.ctx, sharedSpec, 120, 120, 48, 0);
+    expect(healthyCtxB.drawImages.length).toBe(1);
+    expect(healthyCtxB.paintOps.length).toBe(0);
+    expect(getCreatureCacheStats().hits).toBe(2);
+  });
+
+  it('16. [c721-P1-7] guards creature bitmap cache against re-entrant disposeCreatureCaches via creatureCacheEpoch across construct, offscreen render, miss/hit drawImage (ok & throw), and LRU eviction', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const spec: CreatureRenderSpec = {
+      speciesId: 'p1_7_epoch_species',
+      clan: 'ember',
+      element: 'fire',
+    };
+
+    const expectEmptyStats = (label: string): void => {
+      const stats = getCreatureCacheStats();
+      expect(
+        { size: stats.size, bytes: stats.bytes, hits: stats.hits, misses: stats.misses },
+        label,
+      ).toEqual({ size: 0, bytes: 0, hits: 0, misses: 0 });
+    };
+
+    // 1) Re-entrant disposeCreatureCaches() inside new OffscreenCanvas constructor
+    disposeCreatureCaches();
+    let disposedInCtor = false;
+    activeOffscreenStub.setOnConstruct(() => {
+      if (!disposedInCtor) {
+        disposedInCtor = true;
+        disposeCreatureCaches();
+      }
+    });
+    const ctorStart = activeOffscreenStub.canvases.length;
+    const recCtor = createMockCanvas2D();
+    expect(() => drawCreature(recCtor.ctx, spec, 64, 64, 48, 0)).not.toThrow();
+    activeOffscreenStub.setOnConstruct(undefined);
+    expect(disposedInCtor).toBe(true);
+    expectEmptyStats('after re-entrant dispose in new OffscreenCanvas');
+    expect(activeOffscreenStub.canvases.length).toBe(ctorStart + 1);
+    expect(activeOffscreenStub.canvases[ctorStart]!.width).toBe(0);
+    expect(activeOffscreenStub.canvases[ctorStart]!.height).toBe(0);
+    expect(recCtor.paintOps.length).toBeGreaterThan(0);
+    expect(recCtor.getSaveDepth()).toBe(0);
+
+    // 2) Re-entrant disposeCreatureCaches() during offscreen rendering (via getContext -> offCtx stroke)
+    disposeCreatureCaches();
+    let disposedInRender = false;
+    activeOffscreenStub.setOnGetContext((canvas) => {
+      const raw = canvas.ctxRecord.ctx as unknown as Record<string, unknown>;
+      const origStroke = raw.stroke as () => void;
+      raw.stroke = () => {
+        if (!disposedInRender) {
+          disposedInRender = true;
+          disposeCreatureCaches();
+        }
+        origStroke();
+      };
+    });
+    const renderStart = activeOffscreenStub.canvases.length;
+    const recRender = createMockCanvas2D();
+    expect(() => drawCreature(recRender.ctx, spec, 64, 64, 48, 0)).not.toThrow();
+    activeOffscreenStub.setOnGetContext(undefined);
+    expect(disposedInRender).toBe(true);
+    expectEmptyStats('after re-entrant dispose during offscreen render');
+    expect(activeOffscreenStub.canvases[renderStart]!.width).toBe(0);
+    expect(activeOffscreenStub.canvases[renderStart]!.height).toBe(0);
+    expect(recRender.paintOps.length).toBeGreaterThan(0);
+    expect(recRender.getSaveDepth()).toBe(0);
+
+    // 3) Re-entrant disposeCreatureCaches() inside miss ctx.drawImage (succeeds)
+    disposeCreatureCaches();
+    const missOkStart = activeOffscreenStub.canvases.length;
+    const recMissOk = createMockCanvas2D({
+      onDrawImage: () => {
+        disposeCreatureCaches();
+      },
+    });
+    expect(() => drawCreature(recMissOk.ctx, spec, 64, 64, 48, 0)).not.toThrow();
+    expectEmptyStats('after re-entrant dispose in miss drawImage (ok)');
+    expect(recMissOk.drawImages.length).toBe(1);
+    expect(activeOffscreenStub.canvases[missOkStart]!.width).toBe(0);
+    expect(activeOffscreenStub.canvases[missOkStart]!.height).toBe(0);
+
+    // 4) Re-entrant disposeCreatureCaches() inside miss ctx.drawImage (throws) -> must NOT pollute new epoch breaker
+    disposeCreatureCaches();
+    for (let i = 0; i < 6; i += 1) {
+      const throwStart = activeOffscreenStub.canvases.length;
+      const recMissThrow = createMockCanvas2D({
+        throwOnDrawImage: true,
+        onDrawImage: () => {
+          disposeCreatureCaches();
+        },
+      });
+      expect(() =>
+        drawCreature(recMissThrow.ctx, { ...spec, speciesId: `miss_throw_epoch_${i}` }, 64, 64, 48, 0),
+      ).not.toThrow();
+      expectEmptyStats(`after re-entrant dispose in miss drawImage throw #${i}`);
+      expect(activeOffscreenStub.canvases[throwStart]!.width).toBe(0);
+      expect(activeOffscreenStub.canvases[throwStart]!.height).toBe(0);
+      expect(recMissThrow.paintOps.length).toBeGreaterThan(0);
+    }
+    // New epoch breaker must be completely clean (0 failures carried over)
+    const freshAfterMissThrow = createMockCanvas2D();
+    drawCreature(freshAfterMissThrow.ctx, spec, 64, 64, 48, 0);
+    expect(freshAfterMissThrow.drawImages.length).toBe(1);
+    expect(getCreatureCacheStats().size).toBe(1);
+
+    // 5) Re-entrant disposeCreatureCaches() inside hit ctx.drawImage (succeeds)
+    const recHitOk = createMockCanvas2D({
+      onDrawImage: () => {
+        disposeCreatureCaches();
+      },
+    });
+    expect(() => drawCreature(recHitOk.ctx, spec, 64, 64, 48, 0)).not.toThrow();
+    expect(recHitOk.drawImages.length).toBe(1);
+    expectEmptyStats('after re-entrant dispose in hit drawImage (ok)');
+
+    // 6) Re-entrant disposeCreatureCaches() inside hit ctx.drawImage (throws) -> must NOT poison ctx in new epoch
+    const recHitThrowSameCtx = createMockCanvas2D({
+      throwOnDrawImage: true,
+      onDrawImage: () => {
+        disposeCreatureCaches();
+      },
+    });
+    for (let i = 0; i < 6; i += 1) {
+      const seeder = createMockCanvas2D();
+      drawCreature(seeder.ctx, spec, 64, 64, 48, 0);
+      expect(getCreatureCacheStats().size).toBe(1);
+      expect(() => drawCreature(recHitThrowSameCtx.ctx, spec, 64, 64, 48, 0)).not.toThrow();
+      expectEmptyStats(`after re-entrant dispose in hit drawImage throw #${i}`);
+    }
+    // Because every throw happened in a disposed epoch, recHitThrowSameCtx was NOT latched in the new epoch;
+    // verify by replacing drawImage with a working implementation on the same ctx object:
+    const seeder2 = createMockCanvas2D();
+    drawCreature(seeder2.ctx, spec, 64, 64, 48, 0);
+    let recoveredBlits = 0;
+    (recHitThrowSameCtx.ctx as unknown as Record<string, unknown>).drawImage = () => {
+      recoveredBlits += 1;
+    };
+    drawCreature(recHitThrowSameCtx.ctx, spec, 64, 64, 48, 0);
+    expect(recoveredBlits).toBe(1);
+    expect(getCreatureCacheStats().hits).toBe(1);
+
+    // 7) Re-entrant disposeCreatureCaches() inside LRU eviction releaseOffscreenCanvas
+    disposeCreatureCaches();
+    let evictedDisposed = false;
+    activeOffscreenStub.setOnZeroDimensionsForNew(() => {
+      if (!evictedDisposed) {
+        evictedDisposed = true;
+        disposeCreatureCaches();
+      }
+    });
+    const lruCtx = createMockCanvas2D();
+    // Seed 1st entry with the re-entrant onZeroDimension trap
+    drawCreature(lruCtx.ctx, { ...spec, speciesId: 'lru_trap_0' }, 64, 64, 48, 0);
+    activeOffscreenStub.setOnZeroDimensionsForNew(undefined);
+    // Fill remaining MAX_CREATURE_CACHE_ENTRIES - 1 slots (size=32 keeps bytes well below MAX_CREATURE_CACHE_BYTES)
+    for (let i = 1; i < MAX_CREATURE_CACHE_ENTRIES; i += 1) {
+      drawCreature(lruCtx.ctx, { ...spec, speciesId: `lru_fill_${i}` }, 64, 64, 32, 0);
+    }
+    expect(getCreatureCacheStats().size).toBe(MAX_CREATURE_CACHE_ENTRIES);
+    const evictTriggerIdx = activeOffscreenStub.canvases.length;
+    // This draw evicts lru_trap_0 -> width=0 triggers disposeCreatureCaches() mid-eviction!
+    drawCreature(lruCtx.ctx, { ...spec, speciesId: 'lru_overflow_trigger' }, 64, 64, 32, 0);
+    expect(evictedDisposed).toBe(true);
+    expectEmptyStats('after re-entrant dispose during LRU eviction');
+    expect(activeOffscreenStub.canvases[evictTriggerIdx]!.width).toBe(0);
+    expect(activeOffscreenStub.canvases[evictTriggerIdx]!.height).toBe(0);
+  });
+
+  it('17. [83ed20fe P1-1] prevents same-epoch reentrant same-key draws inside releaseOffscreenCanvas width=0 setter (LRU eviction & same-key overwrite) from double-counting bytes, leaking canvases, or evicting innocent entries', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    disposeCreatureCaches();
+
+    // 1) Full-capacity (192) LRU eviction path: width=0 setter reentrantly draws the SAME key
+    //    in the SAME epoch (NO disposeCreatureCaches()).
+    const fillRec = createMockCanvas2D();
+    for (let i = 0; i < MAX_CREATURE_CACHE_ENTRIES; i += 1) {
+      drawCreature(
+        fillRec.ctx,
+        { speciesId: `p1_1_fill_${i}`, clan: 'corrode', element: 'water' },
+        64,
+        64,
+        32,
+        0,
+      );
+    }
+    expect(getCreatureCacheStats().size).toBe(MAX_CREATURE_CACHE_ENTRIES);
+    const oldestCanvas = activeOffscreenStub.canvases[0]!;
+    const secondOldestCanvas = activeOffscreenStub.canvases[1]!;
+    const entryBytes = oldestCanvas.width * oldestCanvas.height * 4;
+    expect(entryBytes).toBeGreaterThan(0);
+
+    const targetSpec: CreatureRenderSpec = {
+      speciesId: 'p1_1_reentrant_target',
+      clan: 'seal',
+      element: 'metal',
+    };
+    let lruReentered = false;
+    const innerLruRec = createMockCanvas2D();
+    oldestCanvas.setOnZeroWidth(() => {
+      if (!lruReentered) {
+        lruReentered = true;
+        drawCreature(innerLruRec.ctx, targetSpec, 64, 64, 32, 0);
+      }
+    });
+
+    const outerCanvasIdx = activeOffscreenStub.canvases.length;
+    const outerLruRec = createMockCanvas2D();
+    drawCreature(outerLruRec.ctx, targetSpec, 64, 64, 32, 0);
+
+    expect(lruReentered).toBe(true);
+    const outerCanvas = activeOffscreenStub.canvases[outerCanvasIdx]!;
+    const innerCanvas = activeOffscreenStub.canvases[outerCanvasIdx + 1]!;
+    expect(outerCanvas).toBeDefined();
+    expect(innerCanvas).toBeDefined();
+
+    // Evicted oldest canvas and superseded inner reentrant canvas MUST both be zeroed 0x0
+    expect(oldestCanvas.width).toBe(0);
+    expect(oldestCanvas.height).toBe(0);
+    expect(innerCanvas.maxWidthSet()).toBeGreaterThan(0);
+    expect(innerCanvas.width).toBe(0);
+    expect(innerCanvas.height).toBe(0);
+    // Winning outer canvas and innocent second-oldest entry MUST remain live
+    expect(outerCanvas.width).toBeGreaterThan(0);
+    expect(outerCanvas.height).toBeGreaterThan(0);
+    expect(secondOldestCanvas.width).toBeGreaterThan(0);
+    expect(secondOldestCanvas.height).toBeGreaterThan(0);
+
+    const liveCanvasesAfterLru = activeOffscreenStub.canvases.filter(
+      (c) => c.width > 0 || c.height > 0,
+    );
+    const expectedLiveBytesAfterLru = liveCanvasesAfterLru.reduce(
+      (sum, c) => sum + c.width * c.height * 4,
+      0,
+    );
+    const statsAfterLru = getCreatureCacheStats();
+    expect(statsAfterLru.size).toBeLessThanOrEqual(MAX_CREATURE_CACHE_ENTRIES);
+    expect(statsAfterLru.size).toBe(liveCanvasesAfterLru.length);
+    expect(statsAfterLru.bytes).toBe(expectedLiveBytesAfterLru);
+    expect(statsAfterLru.bytes).toBe(statsAfterLru.size * entryBytes);
+    expect(outerLruRec.drawImages.length).toBe(1);
+    expect(innerLruRec.drawImages.length).toBe(1);
+    expect(outerLruRec.getSaveDepth()).toBe(0);
+    expect(innerLruRec.getSaveDepth()).toBe(0);
+
+    // Cache hit serves winning outerCanvas
+    const hitCheckRec = createMockCanvas2D();
+    drawCreature(hitCheckRec.ctx, targetSpec, 64, 64, 32, 0);
+    expect(hitCheckRec.drawImages.length).toBe(1);
+    expect(hitCheckRec.drawImages[0]!.image).toBe(outerCanvas);
+
+    // 2) Same-key overwrite path: outer drawImage reentrantly inserts inner1 for same key,
+    //    then inner1.width=0 setter reentrantly inserts inner2 for same key (still same epoch).
+    disposeCreatureCaches();
+    const overwriteSpec: CreatureRenderSpec = {
+      speciesId: 'p1_1_same_key_overwrite',
+      clan: 'echo',
+      element: 'wood',
+    };
+    const overwriteStartIdx = activeOffscreenStub.canvases.length;
+    let firstReentered = false;
+    let secondReentered = false;
+    const innerRec1 = createMockCanvas2D();
+    const innerRec2 = createMockCanvas2D();
+    const outerOverwriteRec = createMockCanvas2D({
+      onDrawImage: () => {
+        if (!firstReentered) {
+          firstReentered = true;
+          const inner1Idx = activeOffscreenStub!.canvases.length;
+          drawCreature(innerRec1.ctx, overwriteSpec, 64, 64, 32, 0);
+          const inner1Canvas = activeOffscreenStub!.canvases[inner1Idx]!;
+          inner1Canvas.setOnZeroWidth(() => {
+            if (!secondReentered) {
+              secondReentered = true;
+              drawCreature(innerRec2.ctx, overwriteSpec, 64, 64, 32, 0);
+            }
+          });
+        }
+      },
+    });
+    drawCreature(outerOverwriteRec.ctx, overwriteSpec, 64, 64, 32, 0);
+
+    expect(firstReentered).toBe(true);
+    expect(secondReentered).toBe(true);
+    const outerOverwriteCanvas = activeOffscreenStub.canvases[overwriteStartIdx]!;
+    const inner1Canvas = activeOffscreenStub.canvases[overwriteStartIdx + 1]!;
+    const inner2Canvas = activeOffscreenStub.canvases[overwriteStartIdx + 2]!;
+    expect(inner1Canvas.maxWidthSet()).toBeGreaterThan(0);
+    expect(inner1Canvas.width).toBe(0);
+    expect(inner1Canvas.height).toBe(0);
+    expect(inner2Canvas.maxWidthSet()).toBeGreaterThan(0);
+    expect(inner2Canvas.width).toBe(0);
+    expect(inner2Canvas.height).toBe(0);
+    expect(outerOverwriteCanvas.width).toBeGreaterThan(0);
+    expect(outerOverwriteCanvas.height).toBeGreaterThan(0);
+
+    const liveCanvasesAfterOverwrite = activeOffscreenStub.canvases.filter(
+      (c) => c.width > 0 || c.height > 0,
+    );
+    const expectedOverwriteBytes = liveCanvasesAfterOverwrite.reduce(
+      (sum, c) => sum + c.width * c.height * 4,
+      0,
+    );
+    const statsAfterOverwrite = getCreatureCacheStats();
+    expect(liveCanvasesAfterOverwrite.length).toBe(1);
+    expect(statsAfterOverwrite.size).toBe(1);
+    expect(statsAfterOverwrite.bytes).toBe(expectedOverwriteBytes);
+    expect(outerOverwriteRec.getSaveDepth()).toBe(0);
+
+    // Final dispose zeroes every allocated canvas with zero leaks
+    disposeCreatureCaches();
+    for (const c of activeOffscreenStub.canvases) {
+      expect(c.width).toBe(0);
+      expect(c.height).toBe(0);
+    }
+  });
+
+  it('18. [83ed20fe P2-1] preserves animation cache bucket precision at timeSec=1e16/1e20 (mod 3 === 1) and avoids drawEmberSpark large-time phase collapse', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    disposeCreatureCaches();
+
+    const spec: CreatureRenderSpec = {
+      speciesId: 'p2_1_anim_mod_precision',
+      clan: 'ember',
+      element: 'fire',
+    };
+
+    // Seed bucket for timeSec = 0 (mod 3 === 0 -> bucket 0) and timeSec = 1 (mod 3 === 1 -> bucket 4)
+    const rec0 = createMockCanvas2D();
+    drawCreature(rec0.ctx, spec, 64, 64, 32, 0);
+    const canvasT0 = rec0.drawImages[0]!.image;
+
+    const rec1 = createMockCanvas2D();
+    drawCreature(rec1.ctx, spec, 64, 64, 32, 1);
+    const canvasT1 = rec1.drawImages[0]!.image;
+    expect(canvasT1).not.toBe(canvasT0);
+    expect(getCreatureCacheStats().size).toBe(2);
+    const hitsBefore = getCreatureCacheStats().hits;
+    const missesBefore = getCreatureCacheStats().misses;
+
+    // Mathematically 1e16 % 3 === 1 and 1e20 % 3 === 1 -> MUST hit canvasT1 (NOT canvasT0 or a bogus bucket)
+    for (const hugeTime of [1e16, 1e20] as const) {
+      const recHuge = createMockCanvas2D();
+      drawCreature(recHuge.ctx, spec, 64, 64, 32, hugeTime);
+      expect(recHuge.drawImages.length, `timeSec=${hugeTime} cached blit`).toBe(1);
+      expect(recHuge.drawImages[0]!.image, `timeSec=${hugeTime} must not collide with t=0`).not.toBe(
+        canvasT0,
+      );
+      expect(recHuge.drawImages[0]!.image, `timeSec=${hugeTime} must hit t=1 bucket`).toBe(canvasT1);
+    }
+    expect(getCreatureCacheStats().size).toBe(2);
+    expect(getCreatureCacheStats().misses).toBe(missesBefore);
+    expect(getCreatureCacheStats().hits).toBe(hitsBefore + 2);
+
+    // drawEmberSpark large-time phase preservation: at timeSec=1e16, (1e16 * 0.38) % 1 === 0,
+    // so phaseOffsets 0.38 & 0.62 must yield alpha = 0.32 + 0.68 * sin(0.38 * PI) ≈ 0.9522 instead of collapsing to 1.0
+    const emberRec = createMockCanvas2D();
+    drawCreature(
+      emberRec.ctx,
+      { speciesId: 'ember_candle', clan: 'ember', element: 'fire' },
+      64,
+      64,
+      128,
+      1e16,
+    );
+    const expectedSparkAlpha = 0.32 + 0.68 * Math.sin(0.38 * Math.PI);
+    const hasUncollapsedSparkAlpha = emberRec.paintEvents.some(
+      (ev) => Math.abs(ev.globalAlpha - expectedSparkAlpha) < 1e-4,
+    );
+    expect(
+      hasUncollapsedSparkAlpha,
+      'ember sparks at timeSec=1e16 must preserve distinct phaseOffset alpha (~0.9522) instead of collapsing to 1.0',
+    ).toBe(true);
+  });
+
+  it('19. [83ed20fe P2-3] preserves SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache across nested prewarmCreatureRenderer calls', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    disposeCreatureCaches();
+    disposeEmblemCaches();
+
+    const spec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+    };
+
+    // 1) Nested targetCtx prewarm inside outer targetCtx.fill callback
+    const outerRec = createMockCanvas2D();
+    const innerRec = createMockCanvas2D();
+    let nestedCalled = false;
+    const origOuterFill = outerRec.ctx.fill;
+    (outerRec.ctx as unknown as Record<string, unknown>).fill = () => {
+      if (!nestedCalled) {
+        nestedCalled = true;
+        prewarmCreatureRenderer([spec], [96], innerRec.ctx);
+      }
+      Reflect.apply(origOuterFill, outerRec.ctx, []);
+    };
+
+    const warmed = prewarmCreatureRenderer([spec], [96, 128], outerRec.ctx);
+    expect(nestedCalled).toBe(true);
+    expect(warmed).toBe(2);
+    expect(outerRec.getSaveDepth()).toBe(0);
+    expect(innerRec.getSaveDepth()).toBe(0);
+    expect(
+      getEmblemCacheStats().size,
+      'outer 128px prewarm after nested prewarm must keep bypassCache=true (0 emblem cache entries)',
+    ).toBe(0);
+
+    // 2) Nested fallback prewarm (no targetCtx) inside outer targetCtx.fill callback
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    try {
+      const fallbackRec = createMockCanvas2D();
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: {
+          createElement: () => ({
+            width: 0,
+            height: 0,
+            getContext: (k: string) => (k === '2d' ? fallbackRec.ctx : null),
+          }),
+        },
+      });
+      disposeEmblemCaches();
+      const outerRec2 = createMockCanvas2D();
+      let nestedFallbackCalled = false;
+      const origFill2 = outerRec2.ctx.fill;
+      (outerRec2.ctx as unknown as Record<string, unknown>).fill = () => {
+        if (!nestedFallbackCalled) {
+          nestedFallbackCalled = true;
+          prewarmCreatureRenderer([spec], [96]);
+        }
+        Reflect.apply(origFill2, outerRec2.ctx, []);
+      };
+
+      prewarmCreatureRenderer([spec], [96, 128], outerRec2.ctx);
+      expect(nestedFallbackCalled).toBe(true);
+      expect(outerRec2.getSaveDepth()).toBe(0);
+      expect(
+        getEmblemCacheStats().size,
+        'outer 128px prewarm after nested fallback prewarm must keep bypassCache=true',
+      ).toBe(0);
+    } finally {
+      if (prevDocDesc === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      }
+    }
+
+    // 3) After outer prewarm exits, bypassCache is cleanly restored to false so normal large draw caches emblems
+    const normalRec = createMockCanvas2D();
+    drawCreature(normalRec.ctx, spec, 64, 64, 128, 0);
+    expect(getEmblemCacheStats().size).toBeGreaterThan(0);
+  });
+
+  it('20. [ce2d837b C-6] compacts buildCreatureAffixKey to visual (role, hash%17) metadata, deduplicating >128-char visually identical affixes', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    disposeCreatureCaches();
+
+    const rec = createMockCanvas2D();
+    const prefix = 'x'.repeat(20_000);
+    const baseSpec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+    };
+
+    drawCreature(rec.ctx, { ...baseSpec, affixes: [`${prefix}a`] }, 32, 32, 64, 0);
+    drawCreature(rec.ctx, { ...baseSpec, affixes: [`${prefix}b`] }, 32, 32, 64, 0);
+
+    const stats = getCreatureCacheStats();
+    expect(stats.size).toBe(1);
+    expect(stats.hits).toBe(1);
+    expect(stats.misses).toBe(1);
+    expect(rec.drawImages.length).toBe(2);
+    expect(rec.drawImages[1]!.image).toBe(rec.drawImages[0]!.image);
+  });
+
+  it('21. [107fdd92 P2] keys bitmap cache by clamped renderSize so clamped boundary pairs (0.1/0.4, 40.1/40.4, 63.6/63.9) share one OffscreenCanvas without duplicate allocation', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const spec: CreatureRenderSpec = {
+      speciesId: 'p2_clamped_render_size_key',
+      clan: 'corrode',
+      element: 'water',
+    };
+
+    const clampedPairs: ReadonlyArray<{
+      readonly label: string;
+      readonly sizeA: number;
+      readonly sizeB: number;
+    }> = [
+      { label: '0.1 vs 0.4 -> renderSize=0.5', sizeA: 0.1, sizeB: 0.4 },
+      { label: '40.1 vs 40.4 -> renderSize=40.5', sizeA: 40.1, sizeB: 40.4 },
+      { label: '63.6 vs 63.9 -> renderSize=63.5', sizeA: 63.6, sizeB: 63.9 },
+    ];
+
+    for (const { label, sizeA, sizeB } of clampedPairs) {
+      disposeCreatureCaches();
+      const rec = createMockCanvas2D();
+      drawCreature(rec.ctx, spec, 64, 64, sizeA, 0);
+      drawCreature(rec.ctx, spec, 64, 64, sizeB, 0);
+
+      const stats = getCreatureCacheStats();
+      expect(stats.misses, `${label}: misses must be 1`).toBe(1);
+      expect(stats.hits, `${label}: hits must be 1`).toBe(1);
+      expect(stats.size, `${label}: cache size must be 1`).toBe(1);
+      expect(rec.drawImages.length, `${label}: both draws must blit cached bitmap`).toBe(2);
+      expect(rec.drawImages[1]!.image, `${label}: both draws must share identical OffscreenCanvas`).toBe(
+        rec.drawImages[0]!.image,
+      );
+    }
+
+    // Distinct LOD boundary pairs (40.0 vs 40.1, 63.9 vs 64.0) MUST remain strictly distinct cache entries
+    for (const [sLo, sHi] of [
+      [40.0, 40.1],
+      [63.9, 64.0],
+    ] as const) {
+      disposeCreatureCaches();
+      const rec = createMockCanvas2D();
+      drawCreature(rec.ctx, spec, 64, 64, sLo, 0);
+      drawCreature(rec.ctx, spec, 64, 64, sHi, 0);
+      const stats = getCreatureCacheStats();
+      expect(stats.misses, `${sLo} vs ${sHi}: distinct LOD tiers must miss twice`).toBe(2);
+      expect(stats.hits, `${sLo} vs ${sHi}: distinct LOD tiers must have 0 hits`).toBe(0);
+      expect(stats.size, `${sLo} vs ${sHi}: cache size must be 2`).toBe(2);
+      expect(rec.drawImages[1]!.image).not.toBe(rec.drawImages[0]!.image);
     }
   });
 });

@@ -71,6 +71,7 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import { prewarmCreatureRenderer, type CreatureRenderSpec } from '../src/render/creatures';
 import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
 import { PALETTE } from '../src/render/palette';
+import { BattleVfxDirector } from '../src/render/vfx';
 import { ExploreScene } from '../src/scenes/ExploreScene';
 import { createRun, step, type Direction, type Input, type RunState } from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
@@ -648,6 +649,9 @@ interface ExploreSceneR2Access {
   prewarmedFloorTag: string;
   battleSynergyHudBoundsDirty: boolean;
   hasCachedBattleSynergyHudRect: boolean;
+  pendingExploreSynergyHudMeasure: boolean;
+  cachedRelicPanelEl: FakeElement | null;
+  synergyOverflowWatchFrames: number;
   battleSpotlightCanvas: HTMLCanvasElement | null;
   battleBackdropCanvas: HTMLCanvasElement | null;
   battleBackdropKey: string;
@@ -669,6 +673,17 @@ interface ExploreSceneR2Access {
   battleEntrance: { skip: () => boolean };
   vfx: {
     setRelicSynergyHudBounds(rect: { x: number; y: number; width: number; height: number } | null): void;
+    callouts: Array<{
+      text: string;
+      x: number;
+      y: number;
+      fontSize: number;
+      durationMs: number;
+      banner: boolean;
+      ageMs: number;
+      isLevelUp?: boolean;
+    }>;
+    computeCalloutOffsetY(ageMs: number, durationMs: number): number;
   };
   usingDirectGameCanvas: boolean;
   shrineOfferModal: { update: (v: unknown) => void; isOpen?: () => boolean } | null;
@@ -1727,6 +1742,657 @@ describe('R2-Audit-1 (P1): zero FSL on live dispatch, rAF overflow sync recovery
         access.buildSynergyHudLayoutSignature(vm1, 1),
         'window resize must invalidate layout signature',
       ).not.toBe(sigBase);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Red-Team Finding 1] repositions freshly spawned live-rAF battle & explore floor_descended callouts once deferred HUD bounds arrive, and re-measures Explore HUD on overflow & resize', () => {
+    const env = installFakeDom();
+    const pendingRafQueue: FrameRequestCallback[] = [];
+    let rafSeq = 0;
+    const winObj = globalThis.window as unknown as {
+      requestAnimationFrame: (cb: FrameRequestCallback) => number;
+      cancelAnimationFrame: (id: number) => void;
+    };
+    winObj.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafSeq += 1;
+      pendingRafQueue.push(cb);
+      return rafSeq;
+    };
+    winObj.cancelAnimationFrame = () => {};
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    scene.create();
+    const access = scene as unknown as ExploreSceneR2Access;
+
+    const calloutOverlapsRect = (
+      c: { text: string; x: number; y: number; fontSize: number; durationMs: number; banner: boolean },
+      computeOffsetY: (ageMs: number, durationMs: number) => number,
+      rect: { x: number; y: number; width: number; height: number },
+    ): boolean => {
+      let units = 0;
+      for (let idx = 0; idx < c.text.length; idx += 1) {
+        units += c.text.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
+      }
+      const halfW = Math.max(20, Math.ceil(units * c.fontSize * 0.5) + 4) + (c.banner ? 18 : 0);
+      const halfH = Math.ceil(c.fontSize * 0.6) + (c.banner ? 4 : 0);
+      const topY = c.y + computeOffsetY(c.durationMs, c.durationMs) - halfH;
+      const botY = c.y + halfH;
+      return (
+        c.x + halfW > rect.x &&
+        c.x - halfW < rect.x + rect.width &&
+        botY > rect.y &&
+        topY < rect.y + rect.height
+      );
+    };
+
+    try {
+      const stageRec = createBlinkLikeCtx();
+      access.stageCtx = stageRec.ctx;
+      access.usingDirectGameCanvas = true;
+
+      let hudRectCalls = 0;
+      let panelRectCalls = 0;
+      const panelEl = uiContainer.querySelector('.nc-relic-panel');
+      const stripEl = uiContainer.querySelector('.nc-synergy-strip');
+      const hudEl = uiContainer.querySelector('.nc-relic-synergy-hud');
+      expect(panelEl).not.toBeNull();
+      expect(stripEl).not.toBeNull();
+      expect(hudEl).not.toBeNull();
+
+      const battleSynergyRect = { x: 924, y: 62, width: 340, height: 170 };
+      hudEl!.rect = makeDomRect(
+        battleSynergyRect.x,
+        battleSynergyRect.y,
+        battleSynergyRect.width,
+        battleSynergyRect.height,
+      );
+      hudEl!.setAttribute('data-relic-synergy-hud', 'active');
+      hudEl!.onGetBoundingClientRect = () => {
+        hudRectCalls += 1;
+      };
+      panelEl!.rect = makeDomRect(740, 530, 520, 178);
+      panelEl!.onGetBoundingClientRect = () => {
+        panelRectCalls += 1;
+      };
+      access.game.canvas = {
+        width: VIEWPORT.width,
+        height: VIEWPORT.height,
+        getBoundingClientRect: () => makeDomRect(0, 0, 1280, 720),
+      };
+
+      // (a) Live-rAF battle triggerFeedbackForStep spawns back-row foe callouts BEFORE HUD bounds are measured;
+      //     next rAF frame measures battleSynergyRect & pushes to vfx -> callouts MUST reposition clear of HUD!
+      const battleRun = enterFirstBattle(2025);
+      const previewBattle = createPreviewViewModelSource('battle').getSnapshot().battle!;
+      const backFoe0 = previewBattle.foes[1] ?? {
+        ...previewBattle.foes[0]!,
+        instanceId: 'foe_back_0',
+        isFront: false,
+      };
+      const backFoe1 = previewBattle.foes[2] ?? {
+        ...previewBattle.foes[0]!,
+        instanceId: 'foe_back_1',
+        isFront: false,
+      };
+      const backRowBattle: BattleView = {
+        ...previewBattle,
+        foes: [
+          { ...previewBattle.foes[0]!, hp: 80, maxHp: 80 },
+          { ...backFoe0, instanceId: 'foe_back_0', hp: 70, maxHp: 70 },
+          { ...backFoe1, instanceId: 'foe_back_1', hp: 70, maxHp: 70 },
+        ],
+        recentEvents: [
+          {
+            id: 'rt1_hit_back0',
+            kind: 'hit',
+            sourceId: previewBattle.allies[0]!.instanceId,
+            targetId: 'foe_back_0',
+            value: 31,
+            effectiveness: 'neutral',
+            label: '31',
+          },
+          {
+            id: 'rt1_crit_back1',
+            kind: 'crit',
+            sourceId: previewBattle.allies[0]!.instanceId,
+            targetId: 'foe_back_1',
+            value: 48,
+            effectiveness: 'advantage',
+            label: '48',
+          },
+        ],
+      };
+      const baseBattleVm = projectRunStateToViewModel(battleRun, { content: CONTENT_PACK });
+      const activeSynergies: readonly RelicSynergyBadgeView[] = [
+        {
+          tag: 'corrode',
+          label: '蚀印',
+          count: 2,
+          tier: 1,
+          nextThreshold: 3,
+          pillLabel: '✦ 蚀印 2件',
+          activeBonusSummary: '腐蚀+1',
+          nextBonusSummary: '腐蚀+2',
+          tooltip: '蚀印 2件',
+        },
+      ];
+      const relicA: RelicView = {
+        id: 'relic_rt1_a',
+        name: '青铜残灯',
+        category: 'combat',
+        upside: '伤害+10%',
+        downside: '无',
+        charges: null,
+        active: true,
+        synergyTags: [{ tag: 'corrode', label: '蚀印' }],
+      };
+      const battleVmWithBackHits: UiViewModel = {
+        ...baseBattleVm,
+        phase: 'battle',
+        battle: backRowBattle,
+        relics: [relicA],
+        relicSynergies: activeSynergies,
+      };
+      access.runState = battleRun;
+      access.currentVm = battleVmWithBackHits;
+      const snapSpy = vi
+        .spyOn(access as unknown as { readSnapshot: () => UiViewModel }, 'readSnapshot')
+        .mockReturnValue(battleVmWithBackHits);
+
+      phaserLoopState.running = true;
+      access.reducedMotion = true;
+      access.invalidateSynergyHudBoundsCache(true);
+      hudRectCalls = 0;
+
+      access.triggerFeedbackForStep(
+        { ...battleRun, lastEvents: [] },
+        battleVmWithBackHits,
+        backRowBattle,
+      );
+      expect(hudRectCalls, 'live-rAF triggerFeedbackForStep must defer layout read').toBe(0);
+      expect(access.vfx.callouts.length).toBeGreaterThanOrEqual(2);
+
+      // Next rAF frame measures battleSynergyRect and updates vfx before drawing callouts
+      access.update(1000, 16.67);
+      expect(hudRectCalls).toBe(1);
+      for (const c of access.vfx.callouts) {
+        expect(
+          calloutOverlapsRect(c, (a, d) => access.vfx.computeCalloutOffsetY(a, d), battleSynergyRect),
+          `Battle callout "${c.text}" at (${c.x.toFixed(1)}, ${c.y.toFixed(1)}) must clear deferred synergy HUD rect`,
+        ).toBe(false);
+      }
+
+      // (b) Live-rAF explore floor_descended callout must ALSO reposition clear of expanded bottom-right panel!
+      hudEl!.rect = makeDomRect(0, 0, 0, 0);
+      hudEl!.setAttribute('data-relic-synergy-hud', 'empty');
+      panelEl!.classList.remove('nc-relic-panel--empty');
+      panelEl!.classList.add('nc-relic-panel--has-synergies');
+      const explorePanelRect = { x: 740, y: 530, width: 520, height: 178 };
+      panelEl!.rect = makeDomRect(
+        explorePanelRect.x,
+        explorePanelRect.y,
+        explorePanelRect.width,
+        explorePanelRect.height,
+      );
+      const lvDir = new BattleVfxDirector({ calloutClarity: true, reducedStimulus: false });
+      lvDir.triggerLevelUp(4, { x: 960, y: 635 }, '气血+3 · 攻+1 · 防+1');
+      const lvInternal = lvDir as unknown as {
+        callouts: Array<{
+          text: string;
+          x: number;
+          y: number;
+          fontSize: number;
+          durationMs: number;
+          banner: boolean;
+        }>;
+        computeCalloutOffsetY: (ageMs: number, durationMs: number) => number;
+      };
+      expect(lvInternal.callouts.length).toBe(2);
+      // Confirm non-vacuous: BEFORE deferred bounds arrive, at least one callout overlaps explorePanelRect
+      expect(
+        lvInternal.callouts.some((c) =>
+          calloutOverlapsRect(c, (a, d) => lvInternal.computeCalloutOffsetY(a, d), explorePanelRect),
+        ),
+      ).toBe(true);
+      // Simulate 1 rAF tick before first draw, then deferred setRelicSynergyHudBounds arrives
+      lvDir.update(0.01667);
+      lvDir.setRelicSynergyHudBounds(explorePanelRect);
+      for (const c of lvInternal.callouts) {
+        expect(
+          calloutOverlapsRect(c, (a, d) => lvInternal.computeCalloutOffsetY(a, d), explorePanelRect),
+          `Deferred explore isLevelUp callout "${c.text}" at (${c.x.toFixed(1)}, ${c.y.toFixed(1)}) must clear panel`,
+        ).toBe(false);
+      }
+
+      // (c) Explore-mode synergyOverflowWatchFrames AND handleWindowResize MUST re-measure & push updated rect to vfx!
+      const setBoundsSpy = vi.spyOn(access.vfx, 'setRelicSynergyHudBounds');
+      const exploreVm: UiViewModel = {
+        ...battleVmWithBackHits,
+        phase: 'explore',
+        battle: null,
+      };
+      snapSpy.mockReturnValue(exploreVm);
+      access.currentVm = exploreVm;
+      access.refreshViewModel();
+      access.invalidateSynergyHudBoundsCache(true);
+      pendingRafQueue.length = 0;
+
+      // Trigger Explore floor_descended to measure initial pre-overflow panel rect on Frame #1
+      access.triggerFeedbackForStep(
+        {
+          ...battleRun,
+          phase: 'explore',
+          battle: null,
+          lastEvents: [{ type: 'floor_descended', floor: 2, isBossFloor: false }],
+        },
+        exploreVm,
+        null,
+      );
+      panelRectCalls = 0;
+      setBoundsSpy.mockClear();
+      access.update(1100, 16.67);
+      expect(panelRectCalls).toBe(1);
+      expect(access.pendingExploreSynergyHudMeasure).toBe(false);
+      expect(setBoundsSpy).toHaveBeenLastCalledWith(explorePanelRect);
+
+      // Now simulate hud.ts rAF toggling .nc-synergy-strip--overflow in Explore mode -> panel expands!
+      const expandedExploreRect = { x: 716, y: 514, width: 544, height: 194 };
+      stripEl!.classList.add('nc-synergy-strip--overflow');
+      panelEl!.rect = makeDomRect(
+        expandedExploreRect.x,
+        expandedExploreRect.y,
+        expandedExploreRect.width,
+        expandedExploreRect.height,
+      );
+      panelRectCalls = 0;
+      setBoundsSpy.mockClear();
+      access.update(1120, 16.67);
+      expect(
+        panelRectCalls,
+        'Explore-mode synergyOverflowWatchFrames drift must re-measure expanded panel rect',
+      ).toBe(1);
+      expect(setBoundsSpy).toHaveBeenLastCalledWith(expandedExploreRect);
+
+      // Now simulate window resize in Explore mode -> panel moves/resizes!
+      const resizedExploreRect = { x: 680, y: 492, width: 580, height: 212 };
+      panelEl!.rect = makeDomRect(
+        resizedExploreRect.x,
+        resizedExploreRect.y,
+        resizedExploreRect.width,
+        resizedExploreRect.height,
+      );
+      panelRectCalls = 0;
+      setBoundsSpy.mockClear();
+      env.dispatchWindowResize();
+      expect(access.pendingExploreSynergyHudMeasure).toBe(true);
+      access.update(1140, 16.67);
+      expect(
+        panelRectCalls,
+        'Explore-mode handleWindowResize must re-measure resized panel rect',
+      ).toBe(1);
+      expect(setBoundsSpy).toHaveBeenLastCalledWith(resizedExploreRect);
+
+      snapSpy.mockRestore();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Red-Team Audit2 Finding 2] aligns Check 2 & >720ms terminal trajectory in intersectsHudExclusion so deferred HUD repositioning never silently keeps colliding callouts, and skips NaN ageMs callouts', () => {
+    // (a) durationMs > 720ms: callout rises farther between 720ms (-40.55px) and 1500ms (-48px) into HUD band.
+    //     Check 1 (0..720ms) does not touch the HUD rect, while Check 2 (terminal 1500ms) DOES overlap!
+    const dirLong = new BattleVfxDirector({ calloutClarity: true, reducedStimulus: false });
+    dirLong.triggerLevelUp(5, { x: 640, y: 500 }, '气血+4 · 攻+2');
+    type CalloutInspect = {
+      text: string;
+      x: number;
+      y: number;
+      anchorX: number;
+      fontSize: number;
+      durationMs: number;
+      ageMs: number;
+      banner: boolean;
+      hasRendered?: boolean;
+      isLevelUp?: boolean;
+      tier: 'major' | 'minor';
+      element: string | null;
+    };
+    const longInternal = dirLong as unknown as {
+      callouts: CalloutInspect[];
+      computeCalloutOffsetY(ageMs: number, durationMs: number): number;
+    };
+    expect(longInternal.callouts.length).toBeGreaterThanOrEqual(1);
+    const lvBanner = longInternal.callouts[0]!;
+    expect(lvBanner.durationMs).toBeGreaterThan(1000);
+    // Pin lvBanner at a clean Explore position (640, 500), then place a >=400 bottom-right-band HUD rect
+    // strictly above the t=720ms top edge and below the t=durationMs top edge!
+    lvBanner.x = 640;
+    lvBanner.y = 500;
+    lvBanner.anchorX = 640;
+    lvBanner.ageMs = 0;
+    lvBanner.hasRendered = false;
+    // Remove secondary subtitle callout so only lvBanner is tested here
+    longInternal.callouts.length = 1;
+    const offsetAt720 = longInternal.computeCalloutOffsetY(720, lvBanner.durationMs);
+    const offsetAtEnd = longInternal.computeCalloutOffsetY(lvBanner.durationMs, lvBanner.durationMs);
+    expect(offsetAtEnd).toBeLessThan(offsetAt720 - 4);
+    // Estimate lvBanner baseHalfH (banner: fontSize + 14 -> halfH = ceil((fontSize + 14) * 0.5), >= 16)
+    const lvBaseHalfH = Math.ceil((lvBanner.fontSize + 14) * 0.5);
+    const topAt720 = lvBanner.y + offsetAt720 - lvBaseHalfH;
+    const topAtEnd = lvBanner.y + offsetAtEnd - lvBaseHalfH;
+    // Place HUD rect maxY + 4 strictly between topAtEnd and topAt720 (and minY >= 400 for isLevelUp)
+    const hudMaxY = Math.floor((topAt720 + topAtEnd) * 0.5) - 4;
+    expect(hudMaxY).toBeGreaterThan(404);
+    const longHudRect = { x: 560, y: 400, width: 160, height: hudMaxY - 400 };
+    expect(topAt720).toBeGreaterThan(longHudRect.y + longHudRect.height + 4);
+    expect(topAtEnd).toBeLessThan(longHudRect.y + longHudRect.height + 4);
+
+    const origLongX = lvBanner.x;
+    const origLongY = lvBanner.y;
+    dirLong.setRelicSynergyHudBounds(longHudRect);
+    expect(
+      lvBanner.x !== origLongX || lvBanner.y !== origLongY,
+      'deferred HUD bounds overlapping >720ms terminal trajectory must reposition callout instead of silently keeping colliding (x, y)',
+    ).toBe(true);
+    const movedTopAtEnd = lvBanner.y + offsetAtEnd - lvBaseHalfH;
+    const movedBotAt0 = lvBanner.y + lvBaseHalfH;
+    const movedOverlapsLongHud =
+      lvBanner.x + 80 > longHudRect.x - 4 &&
+      lvBanner.x - 80 < longHudRect.x + longHudRect.width + 4 &&
+      movedBotAt0 > longHudRect.y - 4 &&
+      movedTopAtEnd < longHudRect.y + longHudRect.height + 4;
+    expect(movedOverlapsLongHud).toBe(false);
+
+    // (b) Pop-scaled horizontal overlap at settled rise height:
+    //     Crit callout (popScale=1.48) has halfW > baseHalfW. HUD sits horizontally between
+    //     callout.x + baseHalfW + 8 and callout.x + popHalfW - 2, and vertically strictly above
+    //     every pop sample (t<=80ms) yet below the terminal settled rise top (endOffsetY=-48).
+    //     Check 1 = false (pop samples are too low; settled samples are too narrow), Check 2 = true!
+    const dirPop = new BattleVfxDirector({ calloutClarity: true, reducedStimulus: false });
+    dirPop.trigger(
+      {
+        id: 'audit2_f2_crit',
+        kind: 'crit',
+        sourceId: 'a0',
+        targetId: 'f0',
+        value: 88,
+        effectiveness: 'advantage',
+        label: '暴击 88',
+      },
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: { x: 900, y: 200 },
+        element: 'fire',
+      },
+    );
+    const popInternal = dirPop as unknown as {
+      callouts: CalloutInspect[];
+      computeCalloutOffsetY(ageMs: number, durationMs: number): number;
+    };
+    const critCallout = popInternal.callouts[0]!;
+    critCallout.x = 760;
+    critCallout.y = 220;
+    critCallout.anchorX = 760;
+    critCallout.ageMs = 0;
+    critCallout.hasRendered = false;
+    critCallout.banner = false;
+    popInternal.callouts.length = 1;
+    // Compute exact settled baseHalfW/baseHalfH vs pop halfW/halfH for critCallout
+    const critHasEl = critCallout.element !== null;
+    let units = 0;
+    for (let idx = 0; idx < critCallout.text.length; idx += 1) {
+      units += critCallout.text.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
+    }
+    const textW = units * critCallout.fontSize;
+    const emblemSize = critHasEl ? Math.max(16, Math.round(critCallout.fontSize * 0.78)) : 0;
+    const strokeW = Math.max(4.4, critCallout.fontSize * 0.24);
+    const pillInnerW = critHasEl ? emblemSize + 6 + textW : textW;
+    const contentW = pillInnerW + Math.max(strokeW, 17.1);
+    const legacyHalfW =
+      Math.max(28, Math.ceil(critCallout.text.length * critCallout.fontSize * 0.48) + 6) +
+      (critHasEl ? Math.ceil(critCallout.fontSize * 0.95) + 6 : 0);
+    const baseHalfW = Math.max(legacyHalfW, Math.ceil(contentW * 0.5));
+    const popHalfW = Math.max(legacyHalfW, Math.ceil(contentW * 0.5 * 1.48));
+    const contentH = Math.max(critCallout.fontSize, emblemSize) + Math.max(strokeW, 10.1);
+    const legacyHalfH = Math.ceil(critCallout.fontSize * 0.6) + 4;
+    const baseHalfH = Math.max(legacyHalfH, Math.ceil(contentH * 0.5));
+    const popHalfH = Math.max(legacyHalfH, Math.ceil(contentH * 0.5 * 1.48));
+    expect(popHalfW).toBeGreaterThan(baseHalfW + 10);
+    // Horizontally clear of baseHalfW (even with +4 HUD pad), but overlapped by popHalfW!
+    const popHudMinX = critCallout.x + baseHalfW + 6;
+    expect(critCallout.x + baseHalfW).toBeLessThan(popHudMinX - 4);
+    expect(critCallout.x + popHalfW).toBeGreaterThan(popHudMinX - 4);
+    // Vertically: strictly above t=80ms (last usePop===1 sample for popScale=1.48), yet overlapped by endTopY!
+    const popTopAt80 =
+      critCallout.y + popInternal.computeCalloutOffsetY(80, critCallout.durationMs) - popHalfH;
+    const critEndTop =
+      critCallout.y +
+      popInternal.computeCalloutOffsetY(critCallout.durationMs, critCallout.durationMs) -
+      baseHalfH;
+    expect(popTopAt80).toBeGreaterThan(critEndTop + 1);
+    const popHudMaxY = (popTopAt80 + critEndTop) * 0.5 - 4;
+    const popHudRect = { x: popHudMinX, y: 100, width: 120, height: popHudMaxY - 100 };
+    expect(popTopAt80).toBeGreaterThan(popHudRect.y + popHudRect.height + 4);
+    expect(critEndTop).toBeLessThan(popHudRect.y + popHudRect.height + 4);
+    const origPopX = critCallout.x;
+    const origPopY = critCallout.y;
+    dirPop.setRelicSynergyHudBounds(popHudRect);
+    expect(
+      critCallout.x !== origPopX || critCallout.y !== origPopY,
+      'deferred HUD bounds overlapping swept pop-width envelope must reposition callout instead of returning unchanged',
+    ).toBe(true);
+
+    // (c) Narrow HUD band strictly between t=0 (offset 0) and t=25ms (offset -24.8px) on a minor callout:
+    //     Check 1 (discrete sample points) misses the band, Check 2 (swept envelope) catches it!
+    const dirNarrow = new BattleVfxDirector({ calloutClarity: true, reducedStimulus: false });
+    dirNarrow.trigger(
+      {
+        id: 'audit2_f2_minor',
+        kind: 'hit',
+        sourceId: 'a0',
+        targetId: 'f0',
+        value: 12,
+        effectiveness: 'neutral',
+        label: '12',
+      },
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: { x: 900, y: 200 },
+      },
+    );
+    const narrowInternal = dirNarrow as unknown as { callouts: CalloutInspect[] };
+    const minorCallout = narrowInternal.callouts[0]!;
+    minorCallout.x = 760;
+    minorCallout.y = 210;
+    minorCallout.anchorX = 760;
+    minorCallout.ageMs = 0;
+    minorCallout.hasRendered = false;
+    minorCallout.tier = 'minor';
+    minorCallout.element = null;
+    minorCallout.banner = false;
+    minorCallout.fontSize = 8;
+    narrowInternal.callouts.length = 1;
+    const minorHalfH = Math.ceil((8 + Math.max(2.6, 8 * 0.19, 7.1)) * 0.5);
+    const t0Top = minorCallout.y - minorHalfH;
+    const t25Bot =
+      minorCallout.y + longInternal.computeCalloutOffsetY(25, minorCallout.durationMs) + minorHalfH;
+    expect(t0Top - t25Bot).toBeGreaterThan(8.2);
+    const gapMidY = (t0Top + t25Bot) * 0.5;
+    const narrowHudRect = { x: 720, y: gapMidY - 0.1, width: 80, height: 0.2 };
+    expect(t0Top).toBeGreaterThan(narrowHudRect.y + narrowHudRect.height + 4);
+    expect(t25Bot).toBeLessThan(narrowHudRect.y - 4);
+    const origNarrowX = minorCallout.x;
+    const origNarrowY = minorCallout.y;
+    dirNarrow.setRelicSynergyHudBounds(narrowHudRect);
+    expect(
+      minorCallout.x !== origNarrowX || minorCallout.y !== origNarrowY,
+      'deferred narrow HUD band between sample timestamps must reposition callout cleanly',
+    ).toBe(true);
+
+    // (d) NaN ageMs boundary guard: callout with NaN ageMs must be skipped (never repositioned or passed to findClearPosition)
+    const dirNan = new BattleVfxDirector({ calloutClarity: true, reducedStimulus: false });
+    dirNan.trigger(
+      {
+        id: 'audit2_f2_nan',
+        kind: 'hit',
+        sourceId: 'a0',
+        targetId: 'f0',
+        value: 25,
+        effectiveness: 'neutral',
+        label: '25',
+      },
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: { x: 900, y: 200 },
+        element: 'fire',
+      },
+    );
+    const nanInternal = dirNan as unknown as { callouts: CalloutInspect[] };
+    const nanCallout = nanInternal.callouts[0]!;
+    nanCallout.x = 760;
+    nanCallout.y = 200;
+    nanCallout.anchorX = 760;
+    nanCallout.ageMs = Number.NaN;
+    nanCallout.hasRendered = false;
+    dirNan.setRelicSynergyHudBounds({ x: 700, y: 140, width: 140, height: 100 });
+    expect(
+      nanCallout.x,
+      'callout with NaN ageMs must be skipped by repositionFreshCalloutsForRelicSynergyHud',
+    ).toBe(760);
+    expect(nanCallout.y).toBe(200);
+  });
+
+  it('[Red-Team Audit2 Finding 4] measures and pushes Explore relic panel HUD bounds after Floor 1 relic pickup without floor_descended, with zero reflow when relics are empty', () => {
+    const env = installFakeDom();
+    const pendingRafQueue: FrameRequestCallback[] = [];
+    let rafSeq = 0;
+    const winObj = globalThis.window as unknown as {
+      requestAnimationFrame: (cb: FrameRequestCallback) => number;
+      cancelAnimationFrame: (id: number) => void;
+    };
+    winObj.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafSeq += 1;
+      pendingRafQueue.push(cb);
+      return rafSeq;
+    };
+    winObj.cancelAnimationFrame = () => {};
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    phaserLoopState.running = true;
+    scene.create();
+    const access = scene as unknown as ExploreSceneR2Access;
+
+    try {
+      const stageRec = createBlinkLikeCtx();
+      access.stageCtx = stageRec.ctx;
+      access.usingDirectGameCanvas = true;
+
+      let panelRectCalls = 0;
+      const panelEl = uiContainer.querySelector('.nc-relic-panel');
+      const stripEl = uiContainer.querySelector('.nc-synergy-strip');
+      expect(panelEl).not.toBeNull();
+      expect(stripEl).not.toBeNull();
+      panelEl!.onGetBoundingClientRect = () => {
+        panelRectCalls += 1;
+      };
+      access.game.canvas = {
+        width: VIEWPORT.width,
+        height: VIEWPORT.height,
+        getBoundingClientRect: () => makeDomRect(0, 0, 1280, 720),
+      };
+
+      const setBoundsSpy = vi.spyOn(access.vfx, 'setRelicSynergyHudBounds');
+
+      // (a) Floor 1 Explore with 0 relics (no battle, no resize, no floor_descended):
+      //     cachedRelicPanelEl is null and normal Explore ticks do ZERO redundant panel reflow!
+      expect(access.currentVm.phase).toBe('explore');
+      expect(access.currentVm.relics).toHaveLength(0);
+      expect(access.cachedRelicPanelEl).toBeNull();
+      expect(access.pendingExploreSynergyHudMeasure).toBe(false);
+      access.reducedMotion = true;
+      access.stageDirty = true;
+      access.update(100, 16.67);
+      expect(panelRectCalls, 'empty Floor 1 Explore must perform 0 panel getBoundingClientRect calls').toBe(0);
+      expect(access.cachedRelicPanelEl).toBeNull();
+
+      // (b) Claiming a relic on Floor 1 Explore WITHOUT floor_descended / battle / resize:
+      //     refreshViewModel() + triggerFeedbackForStep() defer measurement (0 FSL synchronously),
+      //     then the next Explore rAF frame measures & pushes the bottom-right panel rect to vfx!
+      const explorePanelRect = { x: 740, y: 530, width: 520, height: 178 };
+      panelEl!.rect = makeDomRect(
+        explorePanelRect.x,
+        explorePanelRect.y,
+        explorePanelRect.width,
+        explorePanelRect.height,
+      );
+      const pickedRelic: RelicView = {
+        id: 'relic_f1_pickup',
+        name: '青铜残灯',
+        category: 'combat',
+        upside: '伤害+10%',
+        downside: '无',
+        charges: null,
+        active: true,
+        synergyTags: [{ tag: 'corrode', label: '蚀印' }],
+      };
+      const exploreWithRelicVm: UiViewModel = {
+        ...access.currentVm,
+        phase: 'explore',
+        battle: null,
+        relics: [pickedRelic],
+      };
+      const snapSpy = vi
+        .spyOn(access as unknown as { readSnapshot: () => UiViewModel }, 'readSnapshot')
+        .mockReturnValue(exploreWithRelicVm);
+
+      panelRectCalls = 0;
+      setBoundsSpy.mockClear();
+      access.refreshViewModel();
+      access.triggerFeedbackForStep(
+        {
+          ...access.runState!,
+          phase: 'explore',
+          battle: null,
+          lastEvents: [],
+        },
+        exploreWithRelicVm,
+        null,
+      );
+      expect(panelRectCalls, 'live-rAF Floor 1 relic pickup must defer panel read (0 FSL)').toBe(0);
+      expect(
+        access.pendingExploreSynergyHudMeasure,
+        'Floor 1 Explore relic pickup must arm pendingExploreSynergyHudMeasure even without floor_descended',
+      ).toBe(true);
+
+      // Next Explore rAF frame measures once, populates cachedRelicPanelEl, and pushes rect to vfx
+      access.update(200, 16.67);
+      expect(panelRectCalls, 'next Explore rAF frame must measure newly populated relic panel once').toBe(1);
+      expect(access.pendingExploreSynergyHudMeasure).toBe(false);
+      expect(access.hasCachedBattleSynergyHudRect).toBe(true);
+      expect(access.cachedRelicPanelEl).toBe(panelEl);
+      expect(setBoundsSpy).toHaveBeenLastCalledWith(explorePanelRect);
+
+      // Steady-state Explore frame does 0 additional panel reflows
+      access.stageDirty = true;
+      access.update(220, 16.67);
+      expect(panelRectCalls).toBe(1);
+
+      // (c) Subsequent hud.ts rAF overflow class flip in Floor 1 Explore is now detected because cachedRelicPanelEl is populated!
+      const expandedRect = { x: 710, y: 512, width: 550, height: 196 };
+      stripEl!.classList.add('nc-synergy-strip--overflow');
+      panelEl!.rect = makeDomRect(expandedRect.x, expandedRect.y, expandedRect.width, expandedRect.height);
+      panelRectCalls = 0;
+      setBoundsSpy.mockClear();
+      access.update(240, 16.67);
+      expect(panelRectCalls, 'overflow class drift after Floor 1 relic pickup must re-measure expanded panel').toBe(1);
+      expect(setBoundsSpy).toHaveBeenLastCalledWith(expandedRect);
+
+      snapSpy.mockRestore();
+      void env;
     } finally {
       scene.dispose();
     }

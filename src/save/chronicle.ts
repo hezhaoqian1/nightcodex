@@ -273,7 +273,7 @@ export function summarizeMetaChronicle(
   meta: MetaProgress | null | undefined,
   content?: ContentPack,
 ): MetaChronicleSummary {
-  const pack = content ?? CONTENT_PACK;
+  const pack = isSafePackContent(content) ? content : CONTENT_PACK;
   const safeMeta = isPlainRecord(meta) ? (meta as unknown as MetaProgress) : null;
   const evaluated = evaluateMetaProgress(safeMeta, pack);
   const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
@@ -372,6 +372,45 @@ export function summarizeMetaChronicle(
 // ---------------------------------------------------------------------------
 // Single-Source Strict Meta & Codex Validators (Shared by Backup + Storage)
 // ---------------------------------------------------------------------------
+
+function isSafePackContent(content: unknown): content is ContentPack {
+  return (
+    content !== null &&
+    content !== undefined &&
+    typeof content === 'object' &&
+    !Array.isArray(content)
+  );
+}
+
+function collectSafePackIds(items: unknown, filterUnsafeTrimmed = false): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (!Array.isArray(items)) {
+    return ids;
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    if (!(i in items)) {
+      continue;
+    }
+    const item: unknown = items[i];
+    if (item !== null && item !== undefined && typeof item === 'object' && !Array.isArray(item)) {
+      const id = (item as { readonly id?: unknown }).id;
+      if (typeof id === 'string') {
+        const trimmed = id.trim();
+        if (trimmed.length > 0 && (!filterUnsafeTrimmed || !isUnsafeKey(trimmed))) {
+          ids.add(filterUnsafeTrimmed ? trimmed : id);
+        }
+      }
+    }
+  }
+  return ids;
+}
+
+function countSafePackSpecies(pack: ContentPack): number {
+  if (pack === CONTENT_PACK) {
+    return pack.species.length;
+  }
+  return collectSafePackIds(pack.species).size;
+}
 
 const VALID_CLAN_SET_FOR_META: ReadonlySet<string> = new Set(['corrode', 'seal', 'echo', 'ember']);
 const VALID_ELEMENT_SET_FOR_META: ReadonlySet<string> = new Set([
@@ -668,34 +707,25 @@ export function resolveEffectiveKnownSets(options?: ValidateMetaProgressOptions)
   readonly knownAffixIds: ReadonlySet<string>;
   readonly knownRelicIds: ReadonlySet<string>;
 } {
-  const pack = options?.content ?? CONTENT_PACK;
-  const hasCustomContent = options?.content !== undefined && options.content !== CONTENT_PACK;
+  const pack = isSafePackContent(options?.content) ? options.content : CONTENT_PACK;
+  const hasCustomContent = pack !== CONTENT_PACK;
   const knownSpeciesIds: ReadonlySet<string> | undefined =
     options?.knownSpeciesIds !== undefined
       ? options.knownSpeciesIds
       : hasCustomContent
-        ? new Set(pack.species.map((s) => s.id))
+        ? collectSafePackIds(pack.species)
         : undefined;
   const knownAffixIds: ReadonlySet<string> =
     options?.knownAffixIds !== undefined
       ? options.knownAffixIds
       : hasCustomContent
-        ? new Set(pack.affixes.map((a) => a.id))
+        ? collectSafePackIds(pack.affixes)
         : KNOWN_AFFIX_IDS;
   const knownRelicIds: ReadonlySet<string> =
     options?.knownRelicIds !== undefined
       ? options.knownRelicIds
       : hasCustomContent
-        ? (() => {
-            const set = new Set<string>();
-            for (const r of pack.relics) {
-              const trimmed = r.id.trim();
-              if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
-                set.add(trimmed);
-              }
-            }
-            return set;
-          })()
+        ? collectSafePackIds(pack.relics, true)
         : KNOWN_RELIC_IDS;
   return { pack, knownSpeciesIds, knownAffixIds, knownRelicIds };
 }
@@ -1305,8 +1335,8 @@ export function normalizeValidatedMetaProgress(
   meta: MetaProgress,
   content?: ContentPack,
 ): MetaProgress {
-  const pack = content ?? CONTENT_PACK;
-  const codex = cloneCodexSnapshotCanonical(meta.codex, pack.species.length);
+  const pack = isSafePackContent(content) ? content : CONTENT_PACK;
+  const codex = cloneCodexSnapshotCanonical(meta.codex, countSafePackSpecies(pack));
   const unlockedRelicIds = [...meta.unlockedRelicIds].sort(compareCodeUnits);
   const bestFloor = meta.bestFloor;
   const runsCompleted = meta.runsCompleted;
@@ -1373,15 +1403,17 @@ export function mergeMetaProgressMonotonic(
   incoming: MetaProgress,
   content?: ContentPack,
 ): MetaProgress {
-  const pack = content ?? CONTENT_PACK;
-  const { knownSpeciesIds, knownAffixIds, knownRelicIds } = resolveEffectiveKnownSets({ content });
+  const pack = isSafePackContent(content) ? content : CONTENT_PACK;
+  const { knownSpeciesIds, knownAffixIds, knownRelicIds } = resolveEffectiveKnownSets({
+    content: pack,
+  });
   const effectiveKnownSpecies = knownSpeciesIds ?? KNOWN_SPECIES_IDS;
   const allowForwardCompatUnknown = knownSpeciesIds === undefined;
 
   const authoritativeTotal = Math.min(
     MAX_BOUNDED_RUN_INT,
     Math.max(
-      pack.species.length,
+      countSafePackSpecies(pack),
       safeNonNegInt(existing.codex?.totalSpeciesCount),
       safeNonNegInt(incoming.codex?.totalSpeciesCount),
     ),

@@ -2580,12 +2580,18 @@ export function computeCorrodeTidePhase(
   return 'calm';
 }
 
+const TIDE_TILE_WALL = 0;
+const TIDE_TILE_CORRIDOR = 1;
+const TIDE_TILE_FLOOR = 2;
+const TIDE_TILE_OTHER_WALKABLE = 3;
+
 function canRemoveWithoutDisconnectingDry(
   width: number,
   height: number,
   dry: Uint8Array,
   visitedStamp: Int32Array,
   stamp: number,
+  bfsQueue: Int32Array,
   x: number,
   y: number,
 ): boolean {
@@ -2629,32 +2635,53 @@ function canRemoveWithoutDisconnectingDry(
     }
   }
 
-  // Exact early-exit BFS in `dry \ {idx}` checking mutual reachability of all dry 4-neighbors.
-  const neighbors: number[] = [];
-  if (n) neighbors.push(idx - width);
-  if (e) neighbors.push(idx + 1);
-  if (s) neighbors.push(idx + width);
-  if (w) neighbors.push(idx - 1);
+  // Exact early-exit BFS in `dry \ {idx}` checking mutual reachability of all dry 4-neighbors
+  // using pre-allocated integer scratch buffers (zero per-call heap allocations).
+  let start = -1;
+  let t1 = -1;
+  let t2 = -1;
+  let t3 = -1;
+  let neighborCount = 0;
 
-  const start = neighbors[0];
-  if (start === undefined) {
+  if (n) {
+    start = idx - width;
+    neighborCount = 1;
+  }
+  if (e) {
+    const nIdx = idx + 1;
+    if (neighborCount === 0) start = nIdx;
+    else t1 = nIdx;
+    neighborCount++;
+  }
+  if (s) {
+    const nIdx = idx + width;
+    if (neighborCount === 0) start = nIdx;
+    else if (neighborCount === 1) t1 = nIdx;
+    else t2 = nIdx;
+    neighborCount++;
+  }
+  if (w) {
+    const nIdx = idx - 1;
+    if (neighborCount === 0) start = nIdx;
+    else if (neighborCount === 1) t1 = nIdx;
+    else if (neighborCount === 2) t2 = nIdx;
+    else t3 = nIdx;
+    neighborCount++;
+  }
+
+  if (start === -1) {
     return false;
   }
-  const t1 = neighbors[1] ?? -1;
-  const t2 = neighbors[2] ?? -1;
-  const t3 = neighbors[3] ?? -1;
-  let remainingTargets = neighbors.length - 1;
+  let remainingTargets = neighborCount - 1;
 
   visitedStamp[idx] = stamp;
   visitedStamp[start] = stamp;
-  const queue: number[] = [start];
   let head = 0;
+  let tail = 0;
+  bfsQueue[tail++] = start;
 
-  while (head < queue.length && remainingTargets > 0) {
-    const cur = queue[head++];
-    if (cur === undefined) {
-      break;
-    }
+  while (head < tail && remainingTargets > 0) {
+    const cur = bfsQueue[head++] ?? 0;
     const cx = cur % width;
     const cy = (cur - cx) / width;
 
@@ -2663,7 +2690,7 @@ function canRemoveWithoutDisconnectingDry(
       if (dry[nxt] === 1 && visitedStamp[nxt] !== stamp) {
         visitedStamp[nxt] = stamp;
         if (nxt === t1 || nxt === t2 || nxt === t3) remainingTargets--;
-        queue.push(nxt);
+        bfsQueue[tail++] = nxt;
       }
     }
     if (cx + 1 < width) {
@@ -2671,7 +2698,7 @@ function canRemoveWithoutDisconnectingDry(
       if (dry[nxt] === 1 && visitedStamp[nxt] !== stamp) {
         visitedStamp[nxt] = stamp;
         if (nxt === t1 || nxt === t2 || nxt === t3) remainingTargets--;
-        queue.push(nxt);
+        bfsQueue[tail++] = nxt;
       }
     }
     if (cy + 1 < height) {
@@ -2679,7 +2706,7 @@ function canRemoveWithoutDisconnectingDry(
       if (dry[nxt] === 1 && visitedStamp[nxt] !== stamp) {
         visitedStamp[nxt] = stamp;
         if (nxt === t1 || nxt === t2 || nxt === t3) remainingTargets--;
-        queue.push(nxt);
+        bfsQueue[tail++] = nxt;
       }
     }
     if (cx > 0) {
@@ -2687,7 +2714,7 @@ function canRemoveWithoutDisconnectingDry(
       if (dry[nxt] === 1 && visitedStamp[nxt] !== stamp) {
         visitedStamp[nxt] = stamp;
         if (nxt === t1 || nxt === t2 || nxt === t3) remainingTargets--;
-        queue.push(nxt);
+        bfsQueue[tail++] = nxt;
       }
     }
   }
@@ -2808,116 +2835,159 @@ function partitionIndicesByMaskComponent(
 const MAX_CORRIDOR_FLOOD_RUN = 2;
 
 function wouldExceedCorridorFloodRunLimit(
-  floor: DungeonFloor,
+  width: number,
+  height: number,
+  tileKind: Uint8Array,
   mask: readonly boolean[],
   startIdx: number,
   maxRunSize: number,
+  visitedStamp: Int32Array,
+  stamp: number,
+  bfsQueue: Int32Array,
 ): boolean {
-  if (floor.tiles[startIdx] !== 'corridor') {
+  if (tileKind[startIdx] !== TIDE_TILE_CORRIDOR) {
     return false;
   }
-  const width = floor.width;
-  const height = floor.height;
-  const seen = new Set<number>([startIdx]);
-  const queue: number[] = [startIdx];
+  visitedStamp[startIdx] = stamp;
+  let seenCount = 1;
+  if (seenCount > maxRunSize) {
+    return true;
+  }
   let head = 0;
+  let tail = 0;
+  bfsQueue[tail++] = startIdx;
 
-  while (head < queue.length) {
-    const cur = queue[head++];
-    if (cur === undefined) {
-      break;
-    }
+  while (head < tail) {
+    const cur = bfsQueue[head++] ?? 0;
     const cx = cur % width;
     const cy = (cur - cx) / width;
-    for (const [dx, dy] of CARDINAL_DIRS) {
-      const nx = cx + dx;
-      const ny = cy + dy;
-      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-        continue;
+
+    if (cy > 0) {
+      const nxt = cur - width;
+      if (
+        visitedStamp[nxt] !== stamp &&
+        tileKind[nxt] === TIDE_TILE_CORRIDOR &&
+        mask[nxt] === true
+      ) {
+        visitedStamp[nxt] = stamp;
+        seenCount++;
+        if (seenCount > maxRunSize) return true;
+        bfsQueue[tail++] = nxt;
       }
-      const nxt = ny * width + nx;
-      if (seen.has(nxt)) {
-        continue;
+    }
+    if (cx + 1 < width) {
+      const nxt = cur + 1;
+      if (
+        visitedStamp[nxt] !== stamp &&
+        tileKind[nxt] === TIDE_TILE_CORRIDOR &&
+        mask[nxt] === true
+      ) {
+        visitedStamp[nxt] = stamp;
+        seenCount++;
+        if (seenCount > maxRunSize) return true;
+        bfsQueue[tail++] = nxt;
       }
-      if (floor.tiles[nxt] === 'corridor' && mask[nxt] === true) {
-        seen.add(nxt);
-        if (seen.size > maxRunSize) {
-          return true;
-        }
-        queue.push(nxt);
+    }
+    if (cy + 1 < height) {
+      const nxt = cur + width;
+      if (
+        visitedStamp[nxt] !== stamp &&
+        tileKind[nxt] === TIDE_TILE_CORRIDOR &&
+        mask[nxt] === true
+      ) {
+        visitedStamp[nxt] = stamp;
+        seenCount++;
+        if (seenCount > maxRunSize) return true;
+        bfsQueue[tail++] = nxt;
+      }
+    }
+    if (cx > 0) {
+      const nxt = cur - 1;
+      if (
+        visitedStamp[nxt] !== stamp &&
+        tileKind[nxt] === TIDE_TILE_CORRIDOR &&
+        mask[nxt] === true
+      ) {
+        visitedStamp[nxt] = stamp;
+        seenCount++;
+        if (seenCount > maxRunSize) return true;
+        bfsQueue[tail++] = nxt;
       }
     }
   }
 
-  return seen.size > maxRunSize;
+  return seenCount > maxRunSize;
 }
 
 function hasFloodedCorridorNeighbor(
-  floor: DungeonFloor,
+  width: number,
+  height: number,
+  tileKind: Uint8Array,
   mask: readonly boolean[],
   x: number,
   y: number,
+  idx: number,
 ): boolean {
-  const width = floor.width;
-  const height = floor.height;
-  for (const [dx, dy] of CARDINAL_DIRS) {
-    const nx = x + dx;
-    const ny = y + dy;
-    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-      continue;
-    }
-    const nxt = ny * width + nx;
-    if (floor.tiles[nxt] === 'corridor' && mask[nxt] === true) {
-      return true;
-    }
+  if (y > 0) {
+    const nxt = idx - width;
+    if (tileKind[nxt] === TIDE_TILE_CORRIDOR && mask[nxt] === true) return true;
+  }
+  if (x + 1 < width) {
+    const nxt = idx + 1;
+    if (tileKind[nxt] === TIDE_TILE_CORRIDOR && mask[nxt] === true) return true;
+  }
+  if (y + 1 < height) {
+    const nxt = idx + width;
+    if (tileKind[nxt] === TIDE_TILE_CORRIDOR && mask[nxt] === true) return true;
+  }
+  if (x > 0) {
+    const nxt = idx - 1;
+    if (tileKind[nxt] === TIDE_TILE_CORRIDOR && mask[nxt] === true) return true;
   }
   return false;
 }
 
 function hasFloodedNonCorridorNeighbor(
-  floor: DungeonFloor,
+  width: number,
+  height: number,
+  tileKind: Uint8Array,
   mask: readonly boolean[],
   x: number,
   y: number,
+  idx: number,
 ): boolean {
-  const width = floor.width;
-  const height = floor.height;
-  for (const [dx, dy] of CARDINAL_DIRS) {
-    const nx = x + dx;
-    const ny = y + dy;
-    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-      continue;
-    }
-    const nxt = ny * width + nx;
-    const tile = floor.tiles[nxt];
-    if (!isWallOrMissingTile(tile) && tile !== 'corridor' && mask[nxt] === true) {
-      return true;
-    }
+  if (y > 0) {
+    const nxt = idx - width;
+    if ((tileKind[nxt] ?? 0) >= TIDE_TILE_FLOOR && mask[nxt] === true) return true;
+  }
+  if (x + 1 < width) {
+    const nxt = idx + 1;
+    if ((tileKind[nxt] ?? 0) >= TIDE_TILE_FLOOR && mask[nxt] === true) return true;
+  }
+  if (y + 1 < height) {
+    const nxt = idx + width;
+    if ((tileKind[nxt] ?? 0) >= TIDE_TILE_FLOOR && mask[nxt] === true) return true;
+  }
+  if (x > 0) {
+    const nxt = idx - 1;
+    if ((tileKind[nxt] ?? 0) >= TIDE_TILE_FLOOR && mask[nxt] === true) return true;
   }
   return false;
 }
 
-const OCTILE_DIRS: readonly (readonly [number, number])[] = Object.freeze([
-  Object.freeze([0, -1] as const),
-  Object.freeze([1, -1] as const),
-  Object.freeze([1, 0] as const),
-  Object.freeze([1, 1] as const),
-  Object.freeze([0, 1] as const),
-  Object.freeze([-1, 1] as const),
-  Object.freeze([-1, 0] as const),
-  Object.freeze([-1, -1] as const),
-]);
+const OCTILE_DX: readonly number[] = Object.freeze([0, 1, 1, 1, 0, -1, -1, -1]);
+const OCTILE_DY: readonly number[] = Object.freeze([-1, -1, 0, 1, 1, 1, 0, -1]);
 
 function mayTileRemovalReduceTacticalLoops(
-  floor: DungeonFloor,
+  width: number,
+  height: number,
+  tileKind: Uint8Array,
   dry: Uint8Array,
   x: number,
   y: number,
+  idx: number,
 ): boolean {
-  const width = floor.width;
-  const height = floor.height;
-  const idx = y * width + x;
-  if (floor.tiles[idx] === 'corridor') {
+  if (tileKind[idx] === TIDE_TILE_CORRIDOR) {
     return true;
   }
 
@@ -2927,17 +2997,13 @@ function mayTileRemovalReduceTacticalLoops(
   let firstNonDry = false;
 
   for (let d = 0; d < 8; d++) {
-    const dir = OCTILE_DIRS[d];
-    if (dir === undefined) {
-      return true;
-    }
-    const nx = x + dir[0];
-    const ny = y + dir[1];
+    const nx = x + (OCTILE_DX[d] ?? 0);
+    const ny = y + (OCTILE_DY[d] ?? 0);
     let isNonDry = true;
     if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
       const nIdx = ny * width + nx;
       if (dry[nIdx] === 1) {
-        if (floor.tiles[nIdx] === 'corridor') {
+        if (tileKind[nIdx] === TIDE_TILE_CORRIDOR) {
           return true;
         }
         isNonDry = false;
@@ -2964,9 +3030,121 @@ function mayTileRemovalReduceTacticalLoops(
 
 interface TacticalLoopScratch {
   readonly roomComp: Int32Array;
-  readonly outside: Uint8Array;
-  readonly holeVisited: Uint8Array;
-  readonly queue: Int32Array;
+  readonly compId: Int32Array;
+  readonly queueIdx: Int32Array;
+  readonly queueX: Int32Array;
+  readonly queueY: Int32Array;
+  readonly octOffsets: Int32Array;
+}
+
+interface TacticalLoopTracker {
+  readonly mask: Uint8Array;
+  readonly minLoops: number;
+  readonly roomComp: Int32Array;
+  readonly compId: Int32Array;
+  readonly holeIsTactical: Uint8Array;
+  currentLoops: number;
+  dirty: boolean;
+  roomCompDirty: boolean;
+}
+
+function computeDryRoomComponents(
+  width: number,
+  height: number,
+  tileKind: Uint8Array,
+  dry: Uint8Array,
+  roomComp: Int32Array,
+  qi: Int32Array,
+  qx: Int32Array,
+  qy: Int32Array,
+): void {
+  roomComp.fill(-1);
+  let roomCount = 0;
+  let idx = 0;
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, idx++) {
+      if (
+        roomComp[idx] !== -1 ||
+        dry[idx] !== 1 ||
+        (tileKind[idx] ?? 0) < TIDE_TILE_FLOOR
+      ) {
+        continue;
+      }
+      const id = roomCount++;
+      roomComp[idx] = id;
+      let qHead = 0;
+      let qTail = 0;
+      qi[qTail] = idx;
+      qx[qTail] = x;
+      qy[qTail] = y;
+      qTail++;
+
+      while (qHead < qTail) {
+        const cur = qi[qHead] ?? 0;
+        const cx = qx[qHead] ?? 0;
+        const cy = qy[qHead] ?? 0;
+        qHead++;
+
+        if (cy > 0) {
+          const nxt = cur - width;
+          if (
+            roomComp[nxt] === -1 &&
+            dry[nxt] === 1 &&
+            (tileKind[nxt] ?? 0) >= TIDE_TILE_FLOOR
+          ) {
+            roomComp[nxt] = id;
+            qi[qTail] = nxt;
+            qx[qTail] = cx;
+            qy[qTail] = cy - 1;
+            qTail++;
+          }
+        }
+        if (cx + 1 < width) {
+          const nxt = cur + 1;
+          if (
+            roomComp[nxt] === -1 &&
+            dry[nxt] === 1 &&
+            (tileKind[nxt] ?? 0) >= TIDE_TILE_FLOOR
+          ) {
+            roomComp[nxt] = id;
+            qi[qTail] = nxt;
+            qx[qTail] = cx + 1;
+            qy[qTail] = cy;
+            qTail++;
+          }
+        }
+        if (cy + 1 < height) {
+          const nxt = cur + width;
+          if (
+            roomComp[nxt] === -1 &&
+            dry[nxt] === 1 &&
+            (tileKind[nxt] ?? 0) >= TIDE_TILE_FLOOR
+          ) {
+            roomComp[nxt] = id;
+            qi[qTail] = nxt;
+            qx[qTail] = cx;
+            qy[qTail] = cy + 1;
+            qTail++;
+          }
+        }
+        if (cx > 0) {
+          const nxt = cur - 1;
+          if (
+            roomComp[nxt] === -1 &&
+            dry[nxt] === 1 &&
+            (tileKind[nxt] ?? 0) >= TIDE_TILE_FLOOR
+          ) {
+            roomComp[nxt] = id;
+            qi[qTail] = nxt;
+            qx[qTail] = cx - 1;
+            qy[qTail] = cy;
+            qTail++;
+          }
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -2980,156 +3158,205 @@ interface TacticalLoopScratch {
  * 2. Border at least one dry `'corridor'` tile or span >= 2 distinct 4-connected
  *    dry non-corridor room regions (excluding isolated single-room interior pillars).
  *
- * Unlike a corridor-component bipartite approximation, this remains 100% exact on
- * merged T/`+`/H-junction corridor mega-components, multi-branch aqueduct grids,
- * and room-less pure-corridor loops, and is completely invariant to `floor.rooms` order.
+ * Also writes `compId` (`0` = outside, `1..N` = finite interior hole ID, `-1` = dry)
+ * and optional `holeIsTactical[holeId]` (`0 | 1`) so subsequent single-tile loop queries
+ * can apply exact O(1) topological neighborhood bounds before running a full scan.
  */
-function countDryTacticalLoops(
-  floor: DungeonFloor,
+function computeTacticalLoopSnapshot(
+  width: number,
+  height: number,
+  tileKind: Uint8Array,
   dry: Uint8Array,
-  scratch: TacticalLoopScratch,
+  roomComp: Int32Array,
+  compId: Int32Array,
+  holeIsTactical: Uint8Array | null,
+  qi: Int32Array,
+  qx: Int32Array,
+  qy: Int32Array,
+  octOffsets: Int32Array,
+  reuseRoomComp: boolean,
 ): number {
-  const width = floor.width;
-  const height = floor.height;
   if (width < 3 || height < 3) {
     return 0;
   }
-  const total = width * height;
-  const { roomComp, outside, holeVisited, queue } = scratch;
 
-  roomComp.fill(-1);
-  let roomCount = 0;
-
-  const tiles = floor.tiles;
-  for (let i = 0; i < total; i++) {
-    if (roomComp[i] !== -1 || dry[i] !== 1) {
-      continue;
-    }
-    const tile = tiles[i];
-    if (tile === 'corridor' || tile === 'wall' || tile == null) {
-      continue;
-    }
-    const id = roomCount++;
-    roomComp[i] = id;
-    let qHead = 0;
-    let qTail = 0;
-    queue[qTail++] = i;
-    while (qHead < qTail) {
-      const cur = queue[qHead++];
-      if (cur === undefined) {
-        break;
-      }
-      const cx = cur % width;
-      const cy = (cur - cx) / width;
-      for (const [dx, dy] of CARDINAL_DIRS) {
-        const nx = cx + dx;
-        const ny = cy + dy;
-        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-          continue;
-        }
-        const nxt = ny * width + nx;
-        if (roomComp[nxt] !== -1 || dry[nxt] !== 1) {
-          continue;
-        }
-        const nxtTile = tiles[nxt];
-        if (nxtTile === 'corridor' || nxtTile === 'wall' || nxtTile == null) {
-          continue;
-        }
-        roomComp[nxt] = id;
-        queue[qTail++] = nxt;
-      }
-    }
+  if (!reuseRoomComp) {
+    computeDryRoomComponents(width, height, tileKind, dry, roomComp, qi, qx, qy);
   }
 
-  outside.fill(0);
+  compId.fill(-1);
   let outHead = 0;
   let outTail = 0;
-  const seedOutside = (x: number, y: number): void => {
-    const idx = y * width + x;
-    if (dry[idx] === 0 && outside[idx] === 0) {
-      outside[idx] = 1;
-      queue[outTail++] = idx;
-    }
-  };
+  const lastRowOffset = (height - 1) * width;
+
   for (let x = 0; x < width; x++) {
-    seedOutside(x, 0);
-    seedOutside(x, height - 1);
+    if (dry[x] === 0 && compId[x] === -1) {
+      compId[x] = 0;
+      qi[outTail] = x;
+      qx[outTail] = x;
+      qy[outTail] = 0;
+      outTail++;
+    }
+    const bottomIdx = lastRowOffset + x;
+    if (dry[bottomIdx] === 0 && compId[bottomIdx] === -1) {
+      compId[bottomIdx] = 0;
+      qi[outTail] = bottomIdx;
+      qx[outTail] = x;
+      qy[outTail] = height - 1;
+      outTail++;
+    }
   }
   for (let y = 1; y < height - 1; y++) {
-    seedOutside(0, y);
-    seedOutside(width - 1, y);
+    const leftIdx = y * width;
+    if (dry[leftIdx] === 0 && compId[leftIdx] === -1) {
+      compId[leftIdx] = 0;
+      qi[outTail] = leftIdx;
+      qx[outTail] = 0;
+      qy[outTail] = y;
+      outTail++;
+    }
+    const rightIdx = leftIdx + width - 1;
+    if (dry[rightIdx] === 0 && compId[rightIdx] === -1) {
+      compId[rightIdx] = 0;
+      qi[outTail] = rightIdx;
+      qx[outTail] = width - 1;
+      qy[outTail] = y;
+      outTail++;
+    }
   }
 
   while (outHead < outTail) {
-    const cur = queue[outHead++];
-    if (cur === undefined) {
-      break;
-    }
-    const cx = cur % width;
-    const cy = (cur - cx) / width;
-    for (const [dx, dy] of OCTILE_DIRS) {
-      const nx = cx + dx;
-      const ny = cy + dy;
-      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-        continue;
+    const cur = qi[outHead] ?? 0;
+    const cx = qx[outHead] ?? 0;
+    const cy = qy[outHead] ?? 0;
+    outHead++;
+
+    const hasN = cy > 0;
+    const hasS = cy + 1 < height;
+    const hasW = cx > 0;
+    const hasE = cx + 1 < width;
+
+    if (hasN) {
+      const row = cur - width;
+      const ny = cy - 1;
+      if (dry[row] === 0 && compId[row] === -1) {
+        compId[row] = 0;
+        qi[outTail] = row;
+        qx[outTail] = cx;
+        qy[outTail] = ny;
+        outTail++;
       }
-      const nxt = ny * width + nx;
-      if (dry[nxt] === 0 && outside[nxt] === 0) {
-        outside[nxt] = 1;
-        queue[outTail++] = nxt;
+      if (hasW) {
+        const nxt = row - 1;
+        if (dry[nxt] === 0 && compId[nxt] === -1) {
+          compId[nxt] = 0;
+          qi[outTail] = nxt;
+          qx[outTail] = cx - 1;
+          qy[outTail] = ny;
+          outTail++;
+        }
+      }
+      if (hasE) {
+        const nxt = row + 1;
+        if (dry[nxt] === 0 && compId[nxt] === -1) {
+          compId[nxt] = 0;
+          qi[outTail] = nxt;
+          qx[outTail] = cx + 1;
+          qy[outTail] = ny;
+          outTail++;
+        }
+      }
+    }
+    if (hasW) {
+      const nxt = cur - 1;
+      if (dry[nxt] === 0 && compId[nxt] === -1) {
+        compId[nxt] = 0;
+        qi[outTail] = nxt;
+        qx[outTail] = cx - 1;
+        qy[outTail] = cy;
+        outTail++;
+      }
+    }
+    if (hasE) {
+      const nxt = cur + 1;
+      if (dry[nxt] === 0 && compId[nxt] === -1) {
+        compId[nxt] = 0;
+        qi[outTail] = nxt;
+        qx[outTail] = cx + 1;
+        qy[outTail] = cy;
+        outTail++;
+      }
+    }
+    if (hasS) {
+      const row = cur + width;
+      const ny = cy + 1;
+      if (dry[row] === 0 && compId[row] === -1) {
+        compId[row] = 0;
+        qi[outTail] = row;
+        qx[outTail] = cx;
+        qy[outTail] = ny;
+        outTail++;
+      }
+      if (hasW) {
+        const nxt = row - 1;
+        if (dry[nxt] === 0 && compId[nxt] === -1) {
+          compId[nxt] = 0;
+          qi[outTail] = nxt;
+          qx[outTail] = cx - 1;
+          qy[outTail] = ny;
+          outTail++;
+        }
+      }
+      if (hasE) {
+        const nxt = row + 1;
+        if (dry[nxt] === 0 && compId[nxt] === -1) {
+          compId[nxt] = 0;
+          qi[outTail] = nxt;
+          qx[outTail] = cx + 1;
+          qy[outTail] = ny;
+          outTail++;
+        }
       }
     }
   }
 
-  holeVisited.fill(0);
+  let nextHoleId = 1;
   let tacticalLoops = 0;
 
   for (let y = 1; y < height - 1; y++) {
     const rowOffset = y * width;
     for (let x = 1; x < width - 1; x++) {
       const startIdx = rowOffset + x;
-      if (
-        dry[startIdx] === 1 ||
-        outside[startIdx] === 1 ||
-        holeVisited[startIdx] === 1
-      ) {
+      if (dry[startIdx] === 1 || compId[startIdx] !== -1) {
         continue;
       }
+      const holeId = nextHoleId++;
       let hHead = 0;
       let hTail = 0;
-      holeVisited[startIdx] = 1;
-      queue[hTail++] = startIdx;
+      compId[startIdx] = holeId;
+      qi[hTail++] = startIdx;
 
-      const startTile = tiles[startIdx];
-      let containsWall = startTile === 'wall' || startTile == null;
+      let containsWall = tileKind[startIdx] === TIDE_TILE_WALL;
       let touchesCorridor = false;
       let firstRoomComp = -1;
       let spansMultipleRooms = false;
 
+      // Every tile inside a finite interior hole has 1 <= x <= width - 2 and
+      // 1 <= y <= height - 2 (perimeter non-dry tiles were already labeled `0`),
+      // so all 8 octile offsets are strictly in-bounds.
       while (hHead < hTail) {
-        const cur = queue[hHead++];
-        if (cur === undefined) {
-          break;
-        }
-        const curTile = tiles[cur];
-        if (curTile === 'wall' || curTile == null) {
+        const cur = qi[hHead++] ?? 0;
+        if (!containsWall && tileKind[cur] === TIDE_TILE_WALL) {
           containsWall = true;
         }
-        const cx = cur % width;
-        const cy = (cur - cx) / width;
-        for (const [dx, dy] of OCTILE_DIRS) {
-          const nx = cx + dx;
-          const ny = cy + dy;
-          if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-            continue;
-          }
-          const nxt = ny * width + nx;
+        for (let d = 0; d < 8; d++) {
+          const nxt = cur + (octOffsets[d] ?? 0);
           if (dry[nxt] === 0) {
-            if (outside[nxt] === 0 && holeVisited[nxt] === 0) {
-              holeVisited[nxt] = 1;
-              queue[hTail++] = nxt;
+            if (compId[nxt] === -1) {
+              compId[nxt] = holeId;
+              qi[hTail++] = nxt;
             }
-          } else if (tiles[nxt] === 'corridor') {
+          } else if (tileKind[nxt] === TIDE_TILE_CORRIDOR) {
             touchesCorridor = true;
           } else {
             const rc = roomComp[nxt] ?? -1;
@@ -3144,13 +3371,208 @@ function countDryTacticalLoops(
         }
       }
 
-      if (containsWall && (touchesCorridor || spansMultipleRooms)) {
+      const isTactical = containsWall && (touchesCorridor || spansMultipleRooms);
+      if (holeIsTactical !== null) {
+        holeIsTactical[holeId] = isTactical ? 1 : 0;
+      }
+      if (isTactical) {
         tacticalLoops++;
       }
     }
   }
 
   return tacticalLoops;
+}
+
+/**
+ * Inspects the 8-neighborhood of `(x, y)` in `compId` (`0` = outside, `>0` = hole ID).
+ * Packs `(tacticalCount & 7) | (touchesOutside ? 8 : 0) | (hasAnyHole ? 16 : 0)`.
+ * At most 4 distinct 8-connected components can touch any single cell in Z^2.
+ */
+function inspectTacticalNeighborhood(
+  width: number,
+  height: number,
+  compId: Int32Array,
+  holeIsTactical: Uint8Array,
+  x: number,
+  y: number,
+  idx: number,
+): number {
+  let touchesOutside = x === 0 || x + 1 === width || y === 0 || y + 1 === height;
+  let hasAnyHole = false;
+  let th0 = 0;
+  let th1 = 0;
+  let th2 = 0;
+  let th3 = 0;
+  let tacticalCount = 0;
+
+  const visitComp = (cid: number): void => {
+    if (cid === 0) {
+      touchesOutside = true;
+    } else if (cid > 0) {
+      hasAnyHole = true;
+      if (
+        holeIsTactical[cid] === 1 &&
+        cid !== th0 &&
+        cid !== th1 &&
+        cid !== th2 &&
+        cid !== th3
+      ) {
+        if (tacticalCount === 0) th0 = cid;
+        else if (tacticalCount === 1) th1 = cid;
+        else if (tacticalCount === 2) th2 = cid;
+        else th3 = cid;
+        tacticalCount++;
+      }
+    }
+  };
+
+  const hasN = y > 0;
+  const hasS = y + 1 < height;
+  const hasW = x > 0;
+  const hasE = x + 1 < width;
+
+  if (hasN) {
+    const row = idx - width;
+    visitComp(compId[row] ?? -1);
+    if (hasW) visitComp(compId[row - 1] ?? -1);
+    if (hasE) visitComp(compId[row + 1] ?? -1);
+  }
+  if (hasW) visitComp(compId[idx - 1] ?? -1);
+  if (hasE) visitComp(compId[idx + 1] ?? -1);
+  if (hasS) {
+    const row = idx + width;
+    visitComp(compId[row] ?? -1);
+    if (hasW) visitComp(compId[row - 1] ?? -1);
+    if (hasE) visitComp(compId[row + 1] ?? -1);
+  }
+
+  return tacticalCount | (touchesOutside ? 8 : 0) | (hasAnyHole ? 16 : 0);
+}
+
+function createTacticalLoopTracker(
+  width: number,
+  height: number,
+  total: number,
+  tileKind: Uint8Array,
+  mask: Uint8Array,
+  scratch: TacticalLoopScratch,
+): TacticalLoopTracker | null {
+  if (width < 3 || height < 3) {
+    return null;
+  }
+  const roomComp = new Int32Array(total);
+  const compId = new Int32Array(total);
+  const holeIsTactical = new Uint8Array(total + 1);
+  const baseLoops = computeTacticalLoopSnapshot(
+    width,
+    height,
+    tileKind,
+    mask,
+    roomComp,
+    compId,
+    holeIsTactical,
+    scratch.queueIdx,
+    scratch.queueX,
+    scratch.queueY,
+    scratch.octOffsets,
+    false,
+  );
+  if (baseLoops < 2) {
+    return null;
+  }
+  return {
+    mask,
+    minLoops: Math.max(1, Math.floor(baseLoops / 2)),
+    roomComp,
+    compId,
+    holeIsTactical,
+    currentLoops: baseLoops,
+    dirty: false,
+    roomCompDirty: false,
+  };
+}
+
+function checkTrackerAllowsRemoval(
+  width: number,
+  height: number,
+  tileKind: Uint8Array,
+  tracker: TacticalLoopTracker,
+  scratch: TacticalLoopScratch,
+  x: number,
+  y: number,
+  idx: number,
+  isCorridorTile: boolean,
+): boolean {
+  if (tracker.dirty) {
+    tracker.currentLoops = computeTacticalLoopSnapshot(
+      width,
+      height,
+      tileKind,
+      tracker.mask,
+      tracker.roomComp,
+      tracker.compId,
+      tracker.holeIsTactical,
+      scratch.queueIdx,
+      scratch.queueX,
+      scratch.queueY,
+      scratch.octOffsets,
+      !tracker.roomCompDirty,
+    );
+    tracker.dirty = false;
+    tracker.roomCompDirty = false;
+  }
+
+  const info = inspectTacticalNeighborhood(
+    width,
+    height,
+    tracker.compId,
+    tracker.holeIsTactical,
+    x,
+    y,
+    idx,
+  );
+  const tacticalCount = info & 7;
+  const touchesOutside = (info & 8) !== 0;
+  const hasAnyHole = (info & 16) !== 0;
+
+  // Exact O(1) lower bound: holes outside N8(idx) cannot lose tactical status.
+  if (tracker.currentLoops - tacticalCount >= tracker.minLoops) {
+    return true;
+  }
+
+  // Exact O(1) corridor reject: removing a corridor tile leaves `roomComp` invariant,
+  // so touching OUTSIDE swallows exactly `tacticalCount` tactical holes, while an
+  // interior merge of adjacent holes yields at most 1 tactical hole.
+  if (isCorridorTile) {
+    if (touchesOutside) {
+      return false;
+    }
+    if (
+      tracker.currentLoops - tacticalCount + (hasAnyHole ? 1 : 0) <
+      tracker.minLoops
+    ) {
+      return false;
+    }
+  }
+
+  tracker.mask[idx] = 0;
+  const nextLoops = computeTacticalLoopSnapshot(
+    width,
+    height,
+    tileKind,
+    tracker.mask,
+    isCorridorTile ? tracker.roomComp : scratch.roomComp,
+    scratch.compId,
+    null,
+    scratch.queueIdx,
+    scratch.queueX,
+    scratch.queueY,
+    scratch.octOffsets,
+    isCorridorTile,
+  );
+  tracker.mask[idx] = 1;
+  return nextLoops >= tracker.minLoops;
 }
 
 function findSpawnRoomProtectedTile(
@@ -3235,9 +3657,10 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     return mask;
   }
 
-  // 1. Mark all walkable tiles as initially dry and record strictly protected tiles.
+  // 1. Mark all walkable tiles as initially dry, classify tile kinds, and record protected tiles.
   const dry = new Uint8Array(total);
   const protectedMask = new Uint8Array(total);
+  const tileKind = new Uint8Array(total);
   let totalWalkable = 0;
 
   for (let i = 0; i < total; i++) {
@@ -3245,8 +3668,15 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     if (!isWallOrMissingTile(tile)) {
       dry[i] = 1;
       totalWalkable++;
-      if (tile === 'stairs_down') {
-        protectedMask[i] = 1;
+      if (tile === 'corridor') {
+        tileKind[i] = TIDE_TILE_CORRIDOR;
+      } else if (tile === 'floor') {
+        tileKind[i] = TIDE_TILE_FLOOR;
+      } else {
+        tileKind[i] = TIDE_TILE_OTHER_WALKABLE;
+        if (tile === 'stairs_down') {
+          protectedMask[i] = 1;
+        }
       }
     } else {
       protectedMask[i] = 1;
@@ -3418,33 +3848,64 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     nonEliteDry = dry.slice();
     nonEliteWalkableDry = walkableDry !== null ? walkableDry.slice() : null;
     const trackSingleElite = validEliteRooms.length >= 2;
+    let nonEliteDryZeroed = 0;
+    let nonEliteWalkableDryZeroed = 0;
+    const pendingSingleDry: { mask: Uint8Array; zeroed: number }[] = [];
+    const pendingSingleWalkableDry: { mask: Uint8Array; zeroed: number }[] = [];
     for (const room of validEliteRooms) {
       const singleDry = trackSingleElite ? dry.slice() : null;
       const singleWalkableDry =
         trackSingleElite && walkableDry !== null ? walkableDry.slice() : null;
+      let singleDryZeroed = 0;
+      let singleWalkableDryZeroed = 0;
       const endY = room.y + room.height;
       const endX = room.x + room.width;
       for (let y = room.y; y < endY; y++) {
         const rowOffset = y * width;
         for (let x = room.x; x < endX; x++) {
           const idx = rowOffset + x;
-          nonEliteDry[idx] = 0;
-          if (nonEliteWalkableDry !== null) {
+          if (nonEliteDry[idx] === 1) {
+            nonEliteDry[idx] = 0;
+            nonEliteDryZeroed++;
+          }
+          if (nonEliteWalkableDry !== null && nonEliteWalkableDry[idx] === 1) {
             nonEliteWalkableDry[idx] = 0;
+            nonEliteWalkableDryZeroed++;
           }
-          if (singleDry !== null) {
+          if (singleDry !== null && singleDry[idx] === 1) {
             singleDry[idx] = 0;
+            singleDryZeroed++;
           }
-          if (singleWalkableDry !== null) {
+          if (singleWalkableDry !== null && singleWalkableDry[idx] === 1) {
             singleWalkableDry[idx] = 0;
+            singleWalkableDryZeroed++;
           }
         }
       }
-      if (singleDry !== null) {
-        singleEliteDryMasks.push(singleDry);
+      if (singleDry !== null && singleDryZeroed > 0) {
+        pendingSingleDry.push({ mask: singleDry, zeroed: singleDryZeroed });
       }
-      if (singleWalkableDry !== null) {
-        singleEliteWalkableDryMasks.push(singleWalkableDry);
+      if (singleWalkableDry !== null && singleWalkableDryZeroed > 0) {
+        pendingSingleWalkableDry.push({
+          mask: singleWalkableDry,
+          zeroed: singleWalkableDryZeroed,
+        });
+      }
+    }
+    if (nonEliteDryZeroed === 0) {
+      nonEliteDry = null;
+    }
+    if (nonEliteWalkableDryZeroed === 0) {
+      nonEliteWalkableDry = null;
+    }
+    for (const entry of pendingSingleDry) {
+      if (entry.zeroed < nonEliteDryZeroed) {
+        singleEliteDryMasks.push(entry.mask);
+      }
+    }
+    for (const entry of pendingSingleWalkableDry) {
+      if (entry.zeroed < nonEliteWalkableDryZeroed) {
+        singleEliteWalkableDryMasks.push(entry.mask);
       }
     }
   }
@@ -3618,43 +4079,77 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
 
   const loopScratch: TacticalLoopScratch = {
     roomComp: new Int32Array(total),
-    outside: new Uint8Array(total),
-    holeVisited: new Uint8Array(total),
-    queue: new Int32Array(total),
+    compId: new Int32Array(total),
+    queueIdx: new Int32Array(total),
+    queueX: new Int32Array(total),
+    queueY: new Int32Array(total),
+    octOffsets: new Int32Array([
+      -width - 1,
+      -width,
+      -width + 1,
+      -1,
+      1,
+      width - 1,
+      width,
+      width + 1,
+    ]),
   };
-  const baseCorridorLoops = countDryTacticalLoops(floor, dry, loopScratch);
-  const minDryLoops =
-    baseCorridorLoops >= 2
-      ? Math.max(1, Math.floor(baseCorridorLoops / 2))
-      : 0;
-  const baseWalkableDryLoops =
+  const dryLoopTracker = createTacticalLoopTracker(
+    width,
+    height,
+    total,
+    tileKind,
+    dry,
+    loopScratch,
+  );
+  const walkableDryLoopTracker =
     walkableDry !== null
-      ? countDryTacticalLoops(floor, walkableDry, loopScratch)
-      : 0;
-  const minWalkableDryLoops =
-    baseWalkableDryLoops >= 2
-      ? Math.max(1, Math.floor(baseWalkableDryLoops / 2))
-      : 0;
-  const baseNonEliteDryLoops =
+      ? createTacticalLoopTracker(
+          width,
+          height,
+          total,
+          tileKind,
+          walkableDry,
+          loopScratch,
+        )
+      : null;
+  const nonEliteDryLoopTracker =
     nonEliteDry !== null
-      ? countDryTacticalLoops(floor, nonEliteDry, loopScratch)
-      : 0;
-  const minNonEliteDryLoops =
-    baseNonEliteDryLoops >= 2
-      ? Math.max(1, Math.floor(baseNonEliteDryLoops / 2))
-      : 0;
-  const baseNonEliteWalkableDryLoops =
+      ? createTacticalLoopTracker(
+          width,
+          height,
+          total,
+          tileKind,
+          nonEliteDry,
+          loopScratch,
+        )
+      : null;
+  const nonEliteWalkableDryLoopTracker =
     nonEliteWalkableDry !== null
-      ? countDryTacticalLoops(floor, nonEliteWalkableDry, loopScratch)
-      : 0;
-  const minNonEliteWalkableDryLoops =
-    baseNonEliteWalkableDryLoops >= 2
-      ? Math.max(1, Math.floor(baseNonEliteWalkableDryLoops / 2))
-      : 0;
+      ? createTacticalLoopTracker(
+          width,
+          height,
+          total,
+          tileKind,
+          nonEliteWalkableDry,
+          loopScratch,
+        )
+      : null;
 
   const visitedStamp = new Int32Array(total);
+  const bfsQueue = loopScratch.queueIdx;
   let stamp = 0;
   let floodedCount = 0;
+
+  const nextStamp = (): number => {
+    if (stamp === 0x7fffffff) {
+      visitedStamp.fill(0);
+      stamp = 1;
+      return stamp;
+    }
+    stamp++;
+    return stamp;
+  };
 
   const tryFloodTile = (x: number, y: number): boolean => {
     const idx = y * width + x;
@@ -3679,37 +4174,50 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
         }
       }
     }
-    const isCorridorTile = floor.tiles[idx] === 'corridor';
+    const isCorridorTile = tileKind[idx] === TIDE_TILE_CORRIDOR;
     if (isCorridorTile) {
       if (
         wouldExceedCorridorFloodRunLimit(
-          floor,
+          width,
+          height,
+          tileKind,
           mask,
           idx,
           MAX_CORRIDOR_FLOOD_RUN,
+          visitedStamp,
+          nextStamp(),
+          bfsQueue,
         ) ||
-        hasFloodedNonCorridorNeighbor(floor, mask, x, y)
+        hasFloodedNonCorridorNeighbor(width, height, tileKind, mask, x, y, idx)
       ) {
         return false;
       }
-    } else if (hasFloodedCorridorNeighbor(floor, mask, x, y)) {
+    } else if (hasFloodedCorridorNeighbor(width, height, tileKind, mask, x, y, idx)) {
       return false;
     }
-    stamp++;
     if (
-      !canRemoveWithoutDisconnectingDry(width, height, dry, visitedStamp, stamp, x, y)
+      !canRemoveWithoutDisconnectingDry(
+        width,
+        height,
+        dry,
+        visitedStamp,
+        nextStamp(),
+        bfsQueue,
+        x,
+        y,
+      )
     ) {
       return false;
     }
     if (walkableDry !== null) {
-      stamp++;
       if (
         !canRemoveWithoutDisconnectingDry(
           width,
           height,
           walkableDry,
           visitedStamp,
-          stamp,
+          nextStamp(),
+          bfsQueue,
           x,
           y,
         )
@@ -3719,14 +4227,14 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     }
     const isNonEliteDryTile = nonEliteDry !== null && nonEliteDry[idx] === 1;
     if (nonEliteDry !== null && isNonEliteDryTile) {
-      stamp++;
       if (
         !canRemoveWithoutDisconnectingDry(
           width,
           height,
           nonEliteDry,
           visitedStamp,
-          stamp,
+          nextStamp(),
+          bfsQueue,
           x,
           y,
         )
@@ -3737,14 +4245,14 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     const isNonEliteWalkableDryTile =
       nonEliteWalkableDry !== null && nonEliteWalkableDry[idx] === 1;
     if (nonEliteWalkableDry !== null && isNonEliteWalkableDryTile) {
-      stamp++;
       if (
         !canRemoveWithoutDisconnectingDry(
           width,
           height,
           nonEliteWalkableDry,
           visitedStamp,
-          stamp,
+          nextStamp(),
+          bfsQueue,
           x,
           y,
         )
@@ -3755,14 +4263,14 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     for (let i = 0; i < singleEliteDryMasks.length; i++) {
       const singleMask = singleEliteDryMasks[i];
       if (singleMask !== undefined && singleMask[idx] === 1) {
-        stamp++;
         if (
           !canRemoveWithoutDisconnectingDry(
             width,
             height,
             singleMask,
             visitedStamp,
-            stamp,
+            nextStamp(),
+            bfsQueue,
             x,
             y,
           )
@@ -3774,14 +4282,14 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     for (let i = 0; i < singleEliteWalkableDryMasks.length; i++) {
       const singleMask = singleEliteWalkableDryMasks[i];
       if (singleMask !== undefined && singleMask[idx] === 1) {
-        stamp++;
         if (
           !canRemoveWithoutDisconnectingDry(
             width,
             height,
             singleMask,
             visitedStamp,
-            stamp,
+            nextStamp(),
+            bfsQueue,
             x,
             y,
           )
@@ -3790,73 +4298,143 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
         }
       }
     }
-    const mayAffectLoops =
-      minDryLoops > 0 && mayTileRemovalReduceTacticalLoops(floor, dry, x, y);
-    const mayAffectWalkableLoops =
-      walkableDry !== null &&
-      minWalkableDryLoops > 0 &&
-      mayTileRemovalReduceTacticalLoops(floor, walkableDry, x, y);
-    const mayAffectNonEliteLoops =
-      nonEliteDry !== null &&
-      isNonEliteDryTile &&
-      minNonEliteDryLoops > 0 &&
-      mayTileRemovalReduceTacticalLoops(floor, nonEliteDry, x, y);
-    const mayAffectNonEliteWalkableLoops =
-      nonEliteWalkableDry !== null &&
-      isNonEliteWalkableDryTile &&
-      minNonEliteWalkableDryLoops > 0 &&
-      mayTileRemovalReduceTacticalLoops(floor, nonEliteWalkableDry, x, y);
 
-    dry[idx] = 0;
     if (
-      mayAffectLoops &&
-      countDryTacticalLoops(floor, dry, loopScratch) < minDryLoops
+      dryLoopTracker !== null &&
+      mayTileRemovalReduceTacticalLoops(width, height, tileKind, dry, x, y, idx) &&
+      !checkTrackerAllowsRemoval(
+        width,
+        height,
+        tileKind,
+        dryLoopTracker,
+        loopScratch,
+        x,
+        y,
+        idx,
+        isCorridorTile,
+      )
     ) {
-      dry[idx] = 1;
       return false;
     }
+    if (
+      walkableDryLoopTracker !== null &&
+      walkableDry !== null &&
+      mayTileRemovalReduceTacticalLoops(
+        width,
+        height,
+        tileKind,
+        walkableDry,
+        x,
+        y,
+        idx,
+      ) &&
+      !checkTrackerAllowsRemoval(
+        width,
+        height,
+        tileKind,
+        walkableDryLoopTracker,
+        loopScratch,
+        x,
+        y,
+        idx,
+        isCorridorTile,
+      )
+    ) {
+      return false;
+    }
+    if (
+      nonEliteDryLoopTracker !== null &&
+      nonEliteDry !== null &&
+      isNonEliteDryTile &&
+      mayTileRemovalReduceTacticalLoops(
+        width,
+        height,
+        tileKind,
+        nonEliteDry,
+        x,
+        y,
+        idx,
+      ) &&
+      !checkTrackerAllowsRemoval(
+        width,
+        height,
+        tileKind,
+        nonEliteDryLoopTracker,
+        loopScratch,
+        x,
+        y,
+        idx,
+        isCorridorTile,
+      )
+    ) {
+      return false;
+    }
+    if (
+      nonEliteWalkableDryLoopTracker !== null &&
+      nonEliteWalkableDry !== null &&
+      isNonEliteWalkableDryTile &&
+      mayTileRemovalReduceTacticalLoops(
+        width,
+        height,
+        tileKind,
+        nonEliteWalkableDry,
+        x,
+        y,
+        idx,
+      ) &&
+      !checkTrackerAllowsRemoval(
+        width,
+        height,
+        tileKind,
+        nonEliteWalkableDryLoopTracker,
+        loopScratch,
+        x,
+        y,
+        idx,
+        isCorridorTile,
+      )
+    ) {
+      return false;
+    }
+
+    const updateTrackerOnAccept = (tracker: TacticalLoopTracker | null): void => {
+      if (tracker === null) return;
+      if (!tracker.dirty && isCorridorTile) {
+        const info = inspectTacticalNeighborhood(
+          width,
+          height,
+          tracker.compId,
+          tracker.holeIsTactical,
+          x,
+          y,
+          idx,
+        );
+        const touchesOutside = (info & 8) !== 0;
+        const hasAnyHole = (info & 16) !== 0;
+        if (touchesOutside && !hasAnyHole) {
+          tracker.compId[idx] = 0;
+          return;
+        }
+      }
+      tracker.dirty = true;
+      if (!isCorridorTile) {
+        tracker.roomCompDirty = true;
+      }
+    };
+
+    dry[idx] = 0;
+    updateTrackerOnAccept(dryLoopTracker);
     if (walkableDry !== null) {
       walkableDry[idx] = 0;
-      if (
-        mayAffectWalkableLoops &&
-        countDryTacticalLoops(floor, walkableDry, loopScratch) < minWalkableDryLoops
-      ) {
-        walkableDry[idx] = 1;
-        dry[idx] = 1;
-        return false;
-      }
+      updateTrackerOnAccept(walkableDryLoopTracker);
     }
     if (nonEliteDry !== null && isNonEliteDryTile) {
       nonEliteDry[idx] = 0;
-      if (
-        mayAffectNonEliteLoops &&
-        countDryTacticalLoops(floor, nonEliteDry, loopScratch) < minNonEliteDryLoops
-      ) {
-        nonEliteDry[idx] = 1;
-        if (walkableDry !== null) {
-          walkableDry[idx] = 1;
-        }
-        dry[idx] = 1;
-        return false;
-      }
+      updateTrackerOnAccept(nonEliteDryLoopTracker);
     }
     if (nonEliteWalkableDry !== null && isNonEliteWalkableDryTile) {
       nonEliteWalkableDry[idx] = 0;
-      if (
-        mayAffectNonEliteWalkableLoops &&
-        countDryTacticalLoops(floor, nonEliteWalkableDry, loopScratch) <
-          minNonEliteWalkableDryLoops
-      ) {
-        nonEliteWalkableDry[idx] = 1;
-        if (nonEliteDry !== null && isNonEliteDryTile) {
-          nonEliteDry[idx] = 1;
-        }
-        if (walkableDry !== null) {
-          walkableDry[idx] = 1;
-        }
-        dry[idx] = 1;
-        return false;
-      }
+      updateTrackerOnAccept(nonEliteWalkableDryLoopTracker);
     }
     for (let i = 0; i < singleEliteDryMasks.length; i++) {
       const singleMask = singleEliteDryMasks[i];
@@ -3885,7 +4463,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
   const corridorSegments: number[][] = [];
 
   for (let i = 0; i < total; i++) {
-    if (floor.tiles[i] !== 'corridor' || corridorVisited[i] === 1) {
+    if (tileKind[i] !== TIDE_TILE_CORRIDOR || corridorVisited[i] === 1) {
       continue;
     }
     const seg: number[] = [i];
@@ -3898,14 +4476,31 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
       }
       const cx = cur % width;
       const cy = (cur - cx) / width;
-      for (const [dx, dy] of CARDINAL_DIRS) {
-        const nx = cx + dx;
-        const ny = cy + dy;
-        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-          continue;
+      // Preserve exact CARDINAL_DIRS (N, E, S, W) BFS traversal order for deterministic segment indexing.
+      if (cy > 0) {
+        const nxt = cur - width;
+        if (tileKind[nxt] === TIDE_TILE_CORRIDOR && corridorVisited[nxt] === 0) {
+          corridorVisited[nxt] = 1;
+          seg.push(nxt);
         }
-        const nxt = ny * width + nx;
-        if (floor.tiles[nxt] === 'corridor' && corridorVisited[nxt] === 0) {
+      }
+      if (cx + 1 < width) {
+        const nxt = cur + 1;
+        if (tileKind[nxt] === TIDE_TILE_CORRIDOR && corridorVisited[nxt] === 0) {
+          corridorVisited[nxt] = 1;
+          seg.push(nxt);
+        }
+      }
+      if (cy + 1 < height) {
+        const nxt = cur + width;
+        if (tileKind[nxt] === TIDE_TILE_CORRIDOR && corridorVisited[nxt] === 0) {
+          corridorVisited[nxt] = 1;
+          seg.push(nxt);
+        }
+      }
+      if (cx > 0) {
+        const nxt = cur - 1;
+        if (tileKind[nxt] === TIDE_TILE_CORRIDOR && corridorVisited[nxt] === 0) {
           corridorVisited[nxt] = 1;
           seg.push(nxt);
         }
@@ -5583,7 +6178,10 @@ function alertEncountersForSteleBrazier(
       typeof enc.id !== 'string' ||
       enc.resolved !== false ||
       enc.aiState !== 'idle' ||
-      enc.tier === 'boss'
+      enc.tier === 'boss' ||
+      (typeof enc.disengageGraceSteps === 'number' &&
+        Number.isInteger(enc.disengageGraceSteps) &&
+        enc.disengageGraceSteps > 0)
     ) {
       continue;
     }

@@ -3163,8 +3163,14 @@ describe('Guard #4 (91bebfe + 48d19af): FX R4 audio governor, 5-element hit chor
       delayMs: 0,
     });
     expect(hfDir.getUnitTransform('foe_1').hitFlash).toBe(0);
-    hfDir.update(0.03); // t = 336ms >= 334ms
+    hfDir.update(0.03); // t = 336ms (inside hf_2's 45ms hitstop [306..351ms] -> stays dark, no ghost-flash!)
+    expect(hfDir.getUnitTransform('foe_1').hitFlash).toBe(0);
+    hfDir.update(0.045); // t = 381ms (>= 379ms = 306ms + 45ms hitstop + 28ms delay >= 334ms)
     expect(hfDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+    const hfStrikes = (
+      hfDir as unknown as { stageEffects: Array<{ kind: string; ageMs: number; suppressCoreFlare?: boolean }> }
+    ).stageEffects.filter((e) => e.kind === 'strike_arc');
+    expect(hfStrikes.some((s) => s.suppressCoreFlare === false && s.ageMs >= 0)).toBe(true);
 
     // 4. Row-bounded frost/break ring (<= 58px back vs <= 88px front even at scale=3.0) + reducedStimulus ivory dampening
     const sbFront = new BattleVfxDirector();

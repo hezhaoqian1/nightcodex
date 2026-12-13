@@ -94,24 +94,25 @@ const CORRODE_MIASMA_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.58);
 const CORRODE_MIASMA_MAIN_STYLE = withAlpha(PALETTE.clanCorrode, 0.78);
 const CORRODE_DROP_STROKE_95_STYLE = withAlpha(PALETTE.inkDeep, 0.95);
 const CORRODE_DROP_SPEC_95_STYLE = withAlpha(PALETTE.jadeBright, 0.95);
-const CORRODE_DROP_CALM_FILL_STYLE = withAlpha(PALETTE.clanCorrode, 0.48);
-const CORRODE_DROP_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.48 * 0.95);
-const CORRODE_DROP_CALM_SPEC_STYLE = withAlpha(PALETTE.jadeBright, 0.48 * 0.95);
+const CORRODE_DROP_CALM_FILL_STYLE = withAlpha(PALETTE.clanCorrode, 0.55);
+const CORRODE_DROP_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.92);
+const CORRODE_DROP_CALM_SPEC_STYLE = withAlpha(PALETTE.jadeBright, 0.55 * 0.95);
 const CORRODE_BUBBLE_GLINT_85_STYLE = withAlpha(PALETTE.jadeBright, 0.85);
-const CORRODE_BUBBLE_CALM_STROKE_STYLE = withAlpha(PALETTE.clanCorrode, 0.45);
-const CORRODE_BUBBLE_CALM_GLINT_STYLE = withAlpha(PALETTE.jadeBright, 0.45 * 0.85);
+const CORRODE_BUBBLE_CALM_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.9);
+const CORRODE_BUBBLE_CALM_STROKE_STYLE = withAlpha(PALETTE.clanCorrode, 0.55);
+const CORRODE_BUBBLE_CALM_GLINT_STYLE = withAlpha(PALETTE.jadeBright, 0.55 * 0.85);
 
 const FLAME_OUTER_FILL_STYLE = withAlpha(PALETTE.elFire, 0.92);
-const FLAME_OUTER_FILL_CALM_STYLE = withAlpha(PALETTE.elFire, 0.52);
+const FLAME_OUTER_FILL_CALM_STYLE = withAlpha(PALETTE.elFire, 0.58);
 const FLAME_OUTER_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.92);
-const FLAME_OUTER_STROKE_CALM_STYLE = withAlpha(PALETTE.inkDeep, 0.62);
+const FLAME_OUTER_STROKE_CALM_STYLE = withAlpha(PALETTE.inkDeep, 0.9);
 const FLAME_INNER_FILL_STYLE = withAlpha(PALETTE.amberBright, 0.95);
-const FLAME_INNER_FILL_CALM_STYLE = withAlpha(PALETTE.amberBright, 0.55);
+const FLAME_INNER_FILL_CALM_STYLE = withAlpha(PALETTE.amberBright, 0.58);
 
 const EMBER_CINDER_STROKE_78_STYLE = withAlpha(PALETTE.inkDeep, 0.78);
-const EMBER_CINDER_CALM_AMBER_STYLE = withAlpha(PALETTE.amberBright, 0.48);
-const EMBER_CINDER_CALM_CLAN_STYLE = withAlpha(PALETTE.clanEmber, 0.48);
-const EMBER_CINDER_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.48 * 0.78);
+const EMBER_CINDER_CALM_AMBER_STYLE = withAlpha(PALETTE.amberBright, 0.55);
+const EMBER_CINDER_CALM_CLAN_STYLE = withAlpha(PALETTE.amberPrimary, 0.55);
+const EMBER_CINDER_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.9);
 
 const SEAL_TABLET_AMBER_CALM_DENSE_STYLE = withAlpha(PALETTE.amberBright, 0.8);
 const SEAL_TABLET_CLAN_CALM_DENSE_STYLE = withAlpha(PALETTE.clanSeal, 0.8);
@@ -495,10 +496,10 @@ function drawEmberPlinthHalo(
       ctx.fill();
     }
 
-    // Warm front ember rim accent
+    // Warm front ember rim accent (raised trough >= 0.66 for WCAG 1.4.11 >= 3.0:1 across full pulse)
     ctx.strokeStyle = PALETTE.amberPrimary;
     if (baseAlpha !== null) {
-      writeSafeGlobalAlpha(ctx, baseAlpha * (0.44 + 0.18 * pulse));
+      writeSafeGlobalAlpha(ctx, baseAlpha * (0.66 + 0.14 * pulse));
     }
     ctx.lineWidth = Math.max(0.6, (isFront ? 1.4 : 1.0) * sizeFactor);
     traceEllipseArc(ctx, plinthX, plinthY, size * 0.46, size * 0.15 * ryScale, 0.18, Math.PI - 0.18);
@@ -518,13 +519,16 @@ function drawCorrodePlinthArc(
   sizeFactor: number,
   isFront: boolean,
 ): void {
-  const ryScale = isFront ? 1 : 0.72;
+  // Both rows tuck radially inside emberRim (front 0.46/0.15, back 0.46/0.108) so all 4
+  // simultaneous plinth rings (corrode, emberRim, lowHpCrisis, sealSlowShackle) keep positive ink clearance.
+  const rx = size * (isFront ? 0.38 : 0.34);
+  const ry = size * (isFront ? 0.105 : 0.052);
   ctx.lineCap = 'round';
   ctx.strokeStyle = CORRODE_PLINTH_ARC_STYLE;
   ctx.lineWidth = Math.max(0.7, (isFront ? 2.2 : 1.5) * sizeFactor);
   safeSetLineDash(ctx, DASH_CORRODE_RING);
   try {
-    traceEllipseArc(ctx, plinthX, plinthY, size * 0.52, size * 0.18 * ryScale, 0.22, Math.PI * 1.18);
+    traceEllipseArc(ctx, plinthX, plinthY, rx, ry, 0.22, Math.PI * 1.18);
     ctx.stroke();
   } finally {
     safeSetLineDash(ctx, DASH_EMPTY);
@@ -542,13 +546,14 @@ function drawSealSlowShackle(
   calmMotion: boolean,
 ): void {
   const pulse = calmMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 3.8);
-  const rx = size * 0.58;
-  // Back-row tightens vertical radius so shackle clears drawBackFoeMiniPlate (pillY=384) by >= 4.5px
-  const ry = size * (isFront ? 0.21 : 0.15);
+  // Outer shackle ring clears lowHpCrisis (front 0.54/0.18, back 0.52/0.125) with positive ink clearance
+  // while keeping back-row bottomEdge <= 379.5 (clears drawBackFoeMiniPlate pillY=384 by >= 4.5px).
+  const rx = size * (isFront ? 0.60 : 0.62);
+  const ry = size * (isFront ? 0.215 : 0.146);
 
   // Dark ink backing for crisp contrast over any stage floor
   ctx.strokeStyle = SEAL_SHACKLE_INK_STYLE;
-  ctx.lineWidth = Math.max(1.2, (isFront ? 3.4 : 2.4) * sizeFactor);
+  ctx.lineWidth = Math.max(1.2, (isFront ? 3.4 : 1.9) * sizeFactor);
   traceEllipseArc(ctx, plinthX, plinthY, rx, ry, 0, TWO_PI);
   ctx.stroke();
 
@@ -559,7 +564,7 @@ function drawSealSlowShackle(
     if (baseAlpha !== null) {
       writeSafeGlobalAlpha(ctx, baseAlpha * (0.68 + 0.28 * pulse));
     }
-    ctx.lineWidth = Math.max(0.8, (isFront ? 2.0 : 1.4) * sizeFactor);
+    ctx.lineWidth = Math.max(0.8, (isFront ? 2.0 : 1.25) * sizeFactor);
     safeSetLineDash(ctx, DASH_SEAL_SLOW);
     traceEllipseArc(ctx, plinthX, plinthY, rx, ry, 0, TWO_PI);
     ctx.stroke();
@@ -582,11 +587,12 @@ function drawLowHpCrisisUnderlay(
   calmMotion: boolean,
   dense: boolean,
 ): void {
-  // Tight vertical footprint around plinthY so back-row rings stay strictly clear of mini-nameplates
-  const rx = size * (isFront ? 0.54 : 0.53);
-  const ry = size * (isFront ? 0.18 : 0.135);
-  const inkW = Math.max(1.2, (isFront ? 3.8 : 2.6) * sizeFactor);
-  const coralW = Math.max(0.8, (isFront ? 2.1 : 1.5) * sizeFactor);
+  // Tight vertical footprint around plinthY so back-row rings stay strictly clear of mini-nameplates (<= 379.5)
+  // and maintain positive ink clearance from emberRim (inner), corrode (>= 6.0px), and sealSlowShackle (outer).
+  const rx = size * (isFront ? 0.54 : 0.52);
+  const ry = size * (isFront ? 0.18 : 0.125);
+  const inkW = Math.max(1.2, (isFront ? 3.8 : 1.9) * sizeFactor);
+  const coralW = Math.max(0.8, (isFront ? 2.1 : 1.25) * sizeFactor);
 
   // Two opposing broken plinth flank arcs with front/rear fracture gaps
   const rightStart = -Math.PI * 0.34;
@@ -831,7 +837,9 @@ function drawShieldBarrierUnderlay(
   const outerAlpha = calmDense
     ? 0.68 + strength * 0.12
     : 0.64 + strength * 0.26 + shimmer * 0.06;
-  const innerAlpha = 0.34 + strength * 0.22 + shimmer * 0.1;
+  const innerAlpha = calmMotion
+    ? 0.58 + strength * 0.14
+    : 0.34 + strength * 0.22 + shimmer * 0.1;
 
   try {
     // 2. Crisp outer hexagonal backing frame (constant PALETTE.elWater + globalAlpha)
@@ -1165,6 +1173,15 @@ function drawCorrodeMiasmaAndDrops(
       const br = safeRadius((isFront ? 2.6 + (i % 2) * 0.85 : 1.9 + (i % 2) * 0.55) * sizeFactor, 0.9);
 
       if (calmMotion) {
+        // Hollow dark-ink backing ring (2 semicircular arcs in 1 stroke) keeps calm 0.55 verdigris
+        // bubble >= 3.0:1 across all stage surfaces while preserving hollow bubble silhouette and
+        // keeping reducedStimulus fill-op alpha strictly <= 0.58.
+        ctx.strokeStyle = CORRODE_BUBBLE_CALM_INK_STYLE;
+        ctx.lineWidth = bubbleStrokeW + Math.max(0.8, 1.4 * sizeFactor);
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI);
+        ctx.arc(bx, by, br, Math.PI, TWO_PI);
+        ctx.stroke();
         ctx.strokeStyle = CORRODE_BUBBLE_CALM_STROKE_STYLE;
       } else {
         const bAlpha = 0.08 + 0.78 * Math.sin(phase * Math.PI);

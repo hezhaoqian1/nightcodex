@@ -125,6 +125,11 @@ export interface SpeciesDef {
   readonly element: Element;
   readonly rarity: Rarity;
   readonly role: SpeciesRole;
+  /**
+   * Authoring, encounter-composition, and Codex reference metadata only — NOT a runtime battle row override.
+   * In live `src/sim`, player rows are strictly assigned by activeIndex (`front` for active, `back` for bench)
+   * and enemy rows come from encounter slot/formation definitions; in `tools/balance/sim.ts`, player row multiplier is always 1.00×.
+   */
   readonly preferredRow: BattleRow;
   readonly stats: BaseStats;
   readonly startingShield?: number;
@@ -166,6 +171,7 @@ export interface RelicDef {
   readonly name: string;
   readonly category: RelicCategory;
   readonly rarity: Exclude<Rarity, 'boss'>;
+  /** 遗物标签：仅 `RELIC_SYNERGY_TAGS` 8 项规范共鸣标签（`corrode`/`ember`/`echo`/`seal`/`bond`/`breaker`/`sustain`/`burst`）参与 `src/sim/battle/relicSynergy.ts` 2/3 件共鸣触发；其余标签均为策划分类元数据（非战斗数值字段）。 */
   readonly synergyTags: readonly string[];
   readonly benefit: RelicModifier;
   readonly drawback: RelicModifier;
@@ -181,6 +187,7 @@ export interface AffixDef {
   readonly statMods: Partial<BaseStats>;
   readonly statPctMods?: Partial<BaseStats>;
   readonly bonusStatus?: StatusId;
+  /** 词条标签：仅 'guard'（开场 +6 护盾）与 'bond'（在场结契 +5%）具备实机与模拟器机制效力；其余 24 类标签及 `CONTENT_PACK.affixes[].clanAffinity` 均为图谱分类元数据（非战斗数值字段）。 */
   readonly bonusTag?: string;
   readonly description: string;
 }

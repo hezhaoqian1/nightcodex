@@ -749,8 +749,9 @@ describe('R52-B Item 2: AltarOfferView exact sim-matching cost math & blessing c
     const { state, altar } = findSeedWithAltarKind('vitality_pact', { startSeed: 3100 });
     const entered = stepOntoTile(state, altar.pos, CONTENT_PACK);
 
-    // Prepare mixed party: member 0 healthy, member 1 low HP (clamped to 1 HP), member 2 fainted (0 HP)
-    const prepared: RunState = deepFreeze({
+    // 1. Clamped low-HP mixed party: member 0 healthy, member 1 low HP (clamped to 1 HP), member 2 fainted
+    // Under [WORLD-AUD-CORE-1], partial sacrifice is blocked cleanly while still exposing exact clamp preview.
+    const clampedPrepared: RunState = deepFreeze({
       ...entered,
       party: {
         ...entered.party,
@@ -759,10 +760,44 @@ describe('R52-B Item 2: AltarOfferView exact sim-matching cost math & blessing c
         ),
       },
     });
+    const clampedVm = projectRunStateToViewModel(clampedPrepared, { content: CONTENT_PACK });
+    expect(clampedVm.altarOffer).toBeDefined();
+    const clampedOffer = clampedVm.altarOffer!;
+    expect(clampedOffer.livingCount).toBe(2);
+    expect(clampedOffer.memberPreviews).toHaveLength(2);
+    expect(clampedOffer.anyClampedToOneHp).toBe(true);
+    expect(clampedOffer.offerBlockedReason).toContain('无法献血立契');
+    expect(clampedOffer.memberPreviews[1]?.currentHp).toBe(3);
+    expect(clampedOffer.memberPreviews[1]?.hpLoss).toBe(2);
+    expect(clampedOffer.memberPreviews[1]?.hpAfter).toBe(1);
+    const rejectedClamped = step(
+      clampedPrepared,
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    expect(rejectedClamped.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'choose_altar', reason: 'insufficient_hp' },
+    ]);
+
+    // 2. Payable mixed party: member 0 healthy, member 1 at exact minimum boundary (desiredLoss + 1), member 2 fainted
+    const m0 = entered.party.members[0]!;
+    const m1 = entered.party.members[1]!;
+    const expectedLoss0 = Math.max(1, Math.floor((m0.maxHp * altar.hpCostPct) / 100));
+    const expectedLoss1 = Math.max(1, Math.floor((m1.maxHp * altar.hpCostPct) / 100));
+    const prepared: RunState = deepFreeze({
+      ...entered,
+      party: {
+        ...entered.party,
+        members: entered.party.members.map((m, idx) =>
+          idx === 1 ? { ...m, hp: expectedLoss1 + 1 } : idx === 2 ? { ...m, hp: 0 } : m,
+        ),
+      },
+    });
 
     const vm = projectRunStateToViewModel(prepared, { content: CONTENT_PACK });
     expect(vm.altarOffer).toBeDefined();
     const offer = vm.altarOffer!;
+    expect(offer.offerBlockedReason).toBeUndefined();
 
     const offered = step(prepared, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK);
     const ev = offered.lastEvents[0];
@@ -778,24 +813,22 @@ describe('R52-B Item 2: AltarOfferView exact sim-matching cost math & blessing c
     expect(offer.livingCount).toBe(2);
     expect(offer.memberPreviews).toHaveLength(2);
     expect(offer.totalHpSacrificed).toBe(ev.hpSacrificed);
-    expect(offer.anyClampedToOneHp).toBe(true);
+    expect(offer.anyClampedToOneHp).toBe(false);
 
     // Check individual member preview math
-    const m0 = prepared.party.members[0]!;
-    const expectedLoss0 = Math.min(m0.hp - 1, Math.max(1, Math.floor((m0.maxHp * altar.hpCostPct) / 100)));
     expect(offer.memberPreviews[0]?.currentHp).toBe(m0.hp);
     expect(offer.memberPreviews[0]?.maxHp).toBe(m0.maxHp);
     expect(offer.memberPreviews[0]?.hpLoss).toBe(expectedLoss0);
     expect(offer.memberPreviews[0]?.hpAfter).toBe(m0.hp - expectedLoss0);
 
-    // Member 1 at 3 HP -> clamped to 1 HP (loss = 2)
-    expect(offer.memberPreviews[1]?.currentHp).toBe(3);
-    expect(offer.memberPreviews[1]?.hpLoss).toBe(2);
+    // Member 1 at desiredLoss + 1 -> pays exact desiredLoss, lands at 1 HP cleanly
+    expect(offer.memberPreviews[1]?.currentHp).toBe(expectedLoss1 + 1);
+    expect(offer.memberPreviews[1]?.hpLoss).toBe(expectedLoss1);
     expect(offer.memberPreviews[1]?.hpAfter).toBe(1);
 
     // Vitality headline & exact total maxHp + immediate heal detail
     const bonus0 = Math.max(4, Math.floor((m0.maxHp * 15) / 100));
-    const bonus1 = Math.max(4, Math.floor((prepared.party.members[1]!.maxHp * 15) / 100));
+    const bonus1 = Math.max(4, Math.floor((m1.maxHp * 15) / 100));
     const totalMaxHpGain = bonus0 + bonus1;
     const totalHealGain = Math.floor(bonus0 / 2) + Math.floor(bonus1 / 2);
     expect(totalMaxHpGain).toBe(ev.maxHpBonus);
