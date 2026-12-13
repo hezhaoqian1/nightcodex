@@ -3737,4 +3737,213 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17e Deep Spot-Check (F3, F4): resolveSubpathStaticFile blocks symlink ancestors top-down; commitCanonicalScreenshots, createPreviewReadyLineDetector, and comparePreviewPlaythroughParity guard path escape and hostile inputs', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nightcodex-smoke-c17e-'));
+    try {
+      const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+
+      // F3: resolveSubpathStaticFile returns 404 for live symlink/junction ancestor and never lstatSyncs descendants behind dangling ancestor
+      const realParent = path.join(tmp, 'real-parent');
+      const realDist = path.join(realParent, 'dist');
+      fs.mkdirSync(realDist, { recursive: true });
+      fs.writeFileSync(path.join(realDist, 'index.html'), '<!doctype html><html></html>\n', 'utf8');
+      const linkParent = path.join(tmp, 'link-parent');
+      fs.symlinkSync(realParent, linkParent, dirLinkType);
+
+      expect(resolveSubpathStaticFile(realDist, '/app/', '/app/').status).toBe(200);
+      expect(resolveSubpathStaticFile(path.join(linkParent, 'dist'), '/app/', '/app/')).toEqual({
+        status: 404,
+      });
+
+      const victimDir = path.join(tmp, 'dangling-victim');
+      fs.mkdirSync(victimDir, { recursive: true });
+      const danglingLink = path.join(tmp, 'dangling-link');
+      fs.symlinkSync(victimDir, danglingLink, dirLinkType);
+      fs.rmSync(victimDir, { recursive: true, force: true });
+
+      const danglingSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        expect(
+          resolveSubpathStaticFile(path.join(danglingLink, 'nested-sub', 'dist'), '/app/', '/app/'),
+        ).toEqual({ status: 404 });
+        expect(danglingSpy.mock.calls.some((args) => String(args[0]).includes('nested-sub'))).toBe(false);
+      } finally {
+        danglingSpy.mockRestore();
+      }
+
+      // F4a: commitCanonicalScreenshots rejects non-plain options, Windows UNC outputDir, and path-escaping filenames BEFORE fs I/O
+      for (const badOpts of [null, undefined, 'bad', []]) {
+        expect(() => {
+          try {
+            commitCanonicalScreenshots(
+              badOpts as unknown as Parameters<typeof commitCanonicalScreenshots>[0],
+            );
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid screenshot commit options/i);
+      }
+
+      const validPngBuf = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.alloc(12_000, 0x42),
+      ]);
+      const src1 = path.join(tmp, 'src1.png');
+      const src2 = path.join(tmp, 'src2.png');
+      const src3 = path.join(tmp, 'src3.png');
+      fs.writeFileSync(src1, validPngBuf);
+      fs.writeFileSync(src2, validPngBuf);
+      fs.writeFileSync(src3, validPngBuf);
+
+      const shotOutDir = path.join(tmp, 'shots', 'nested');
+      expect(() =>
+        commitCanonicalScreenshots({
+          outputDir: shotOutDir,
+          priorFailureCount: 0,
+          selections: [
+            { kind: 'explore', filename: '../escape.png', tag: 'a', sourcePath: src1 },
+            { kind: 'battle', filename: 'b.png', tag: 'b', sourcePath: src2 },
+            { kind: 'final', filename: 'c.png', tag: 'c', sourcePath: src3 },
+          ],
+        }),
+      ).toThrow(/Invalid screenshot filename/i);
+      expect(fs.existsSync(path.join(tmp, 'shots', 'escape.png'))).toBe(false);
+
+      // R1 P1 #2: commitCanonicalScreenshots rejects empty-stem '.png', duplicate/case-colliding filenames, sparse selections,
+      // and symlink/junction ancestors on outputDir or sourcePath
+      expect(() =>
+        commitCanonicalScreenshots({
+          outputDir: shotOutDir,
+          priorFailureCount: 0,
+          selections: [
+            { kind: 'explore', filename: '.png', tag: 'a', sourcePath: src1 },
+            { kind: 'battle', filename: 'b.png', tag: 'b', sourcePath: src2 },
+            { kind: 'final', filename: 'c.png', tag: 'c', sourcePath: src3 },
+          ],
+        }),
+      ).toThrow(/Invalid screenshot filename/i);
+
+      expect(() =>
+        commitCanonicalScreenshots({
+          outputDir: shotOutDir,
+          priorFailureCount: 0,
+          selections: [
+            { kind: 'explore', filename: 'dup.png', tag: 'a', sourcePath: src1 },
+            { kind: 'battle', filename: 'DUP.png', tag: 'b', sourcePath: src2 },
+            { kind: 'final', filename: 'c.png', tag: 'c', sourcePath: src3 },
+          ],
+        }),
+      ).toThrow(/Duplicate|case-colliding/i);
+
+      expect(() =>
+        commitCanonicalScreenshots({
+          outputDir: shotOutDir,
+          priorFailureCount: 0,
+          selections: new Array(3) as unknown as Parameters<
+            typeof commitCanonicalScreenshots
+          >[0]['selections'],
+        }),
+      ).toThrow(/Invalid screenshot selection/i);
+
+      const linkedOutRes = commitCanonicalScreenshots({
+        outputDir: path.join(linkParent, 'screens-via-link'),
+        priorFailureCount: 0,
+        selections: [
+          { kind: 'explore', filename: 'a.png', tag: 'a', sourcePath: src1 },
+          { kind: 'battle', filename: 'b.png', tag: 'b', sourcePath: src2 },
+          { kind: 'final', filename: 'c.png', tag: 'c', sourcePath: src3 },
+        ],
+      });
+      expect(linkedOutRes.files).toHaveLength(0);
+      expect(
+        linkedOutRes.failureReasons.some((r) => /forbidden symlink ancestor/i.test(r)),
+        linkedOutRes.failureReasons.join('\n'),
+      ).toBe(true);
+      expect(fs.existsSync(path.join(realParent, 'screens-via-link'))).toBe(false);
+
+      const linkedSrcPath = path.join(linkParent, 'linked-src.png');
+      fs.writeFileSync(path.join(realParent, 'linked-src.png'), validPngBuf);
+      const linkedSrcRes = commitCanonicalScreenshots({
+        outputDir: path.join(tmp, 'shots-from-linked-src'),
+        priorFailureCount: 0,
+        selections: [
+          { kind: 'explore', filename: 'a.png', tag: 'a', sourcePath: linkedSrcPath },
+          { kind: 'battle', filename: 'b.png', tag: 'b', sourcePath: src2 },
+          { kind: 'final', filename: 'c.png', tag: 'c', sourcePath: src3 },
+        ],
+      });
+      expect(linkedSrcRes.files).toHaveLength(0);
+      expect(
+        linkedSrcRes.failureReasons.some((r) => /forbidden symlink ancestor/i.test(r)),
+        linkedSrcRes.failureReasons.join('\n'),
+      ).toBe(true);
+
+      if (process.platform === 'win32') {
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          expect(() =>
+            commitCanonicalScreenshots({
+              outputDir: '\\\\attacker\\share\\shots',
+              priorFailureCount: 0,
+              selections: [],
+            }),
+          ).toThrow(/Invalid outputDir.*Refusing|UNC/i);
+          expect(lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0])))).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
+
+      // F4b: createPreviewReadyLineDetector rejects hostile/invalid port without TypeError/SyntaxError
+      for (const badPort of [Object.create(null), { toString: null }, 0, 70000, '16780(.*']) {
+        expect(() => {
+          try {
+            createPreviewReadyLineDetector(badPort as unknown as number);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            expect(err).not.toBeInstanceOf(SyntaxError);
+            throw err;
+          }
+        }).toThrow(/Invalid port/i);
+      }
+
+      // F4c: comparePreviewPlaythroughParity rejects non-plain inputs and safely formats hostile fields without TypeError
+      expect(() => {
+        try {
+          comparePreviewPlaythroughParity(
+            null as unknown as ParityFields,
+            null as unknown as ParityFields,
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid parity/i);
+
+      const baseParity: ParityFields = {
+        finalStateHash: 'abc',
+        browserDomDigest: 'def',
+        outcome: 'victory',
+        floorReached: 1,
+        finalFloor: 1,
+        stepsTaken: 10,
+        battlesWon: 1,
+        pactsSucceeded: 0,
+        relicsCollected: 0,
+      };
+      const hostileParity = comparePreviewPlaythroughParity(baseParity, {
+        ...baseParity,
+        finalStateHash: Object.create(null) as unknown as string,
+      });
+      expect(hostileParity.passed).toBe(false);
+      expect(hostileParity.diffs.some((d) => /finalStateHash: abc !== \[Object\]/.test(d))).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

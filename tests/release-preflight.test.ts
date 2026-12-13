@@ -908,7 +908,12 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
         '<!doctype html><html><head><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20xmlns:xlink=%22http://www.w3.org/1999/xlink%22%3E%3Cimage%20href=%22https://cdn.evil/pwn.png%22/%3E%3C/svg%3E"></head><body></body></html>\n',
         'utf8',
       );
-      expect(auditDistExternalUrls(tmpDist).ok).toBe(false);
+      const smuggledRes = auditDistExternalUrls(tmpDist);
+      expect(smuggledRes.ok).toBe(false);
+      expect(
+        smuggledRes.violations.some((v) => /disallowed external URL/i.test(v)),
+        smuggledRes.violations.join('\n'),
+      ).toBe(true);
 
       // 3. P1 #2 negatives: WHATWG URL §4.3 backslash-normalized & schemeless-slash external URLs must all FAIL
       for (const badBackslashHtml of [
@@ -923,6 +928,10 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
         fs.writeFileSync(path.join(tmpDist, 'index.html'), badBackslashHtml, 'utf8');
         const res = auditDistExternalUrls(tmpDist);
         expect(res.ok, `Backslash/scheme bypass must fail: ${badBackslashHtml}`).toBe(false);
+        expect(
+          res.violations.some((v) => /external URL|protocol-relative/i.test(v)),
+          `Expected URL diagnostic for ${badBackslashHtml}, got:\n${res.violations.join('\n')}`,
+        ).toBe(true);
       }
     } finally {
       fs.rmSync(tmpDist, { recursive: true, force: true });
@@ -945,6 +954,10 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
         fs.writeFileSync(path.join(tmpDist, 'assets', 'a.css'), badCss, 'utf8');
         const res = auditDistExternalUrls(tmpDist);
         expect(res.ok, `CSS bypass must fail: ${badCss}`).toBe(false);
+        expect(
+          res.violations.some((v) => /external URL|protocol-relative/i.test(v)),
+          `Expected URL diagnostic for ${badCss}, got:\n${res.violations.join('\n')}`,
+        ).toBe(true);
       }
       fs.rmSync(path.join(tmpDist, 'assets', 'a.css'), { force: true });
 
@@ -959,6 +972,10 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
         fs.writeFileSync(path.join(tmpDist, 'index.html'), badHtml, 'utf8');
         const res = auditDistExternalUrls(tmpDist);
         expect(res.ok, `HTML style/meta bypass must fail: ${badHtml}`).toBe(false);
+        expect(
+          res.violations.some((v) => /external URL|protocol-relative/i.test(v)),
+          `Expected URL diagnostic for ${badHtml}, got:\n${res.violations.join('\n')}`,
+        ).toBe(true);
       }
     } finally {
       fs.rmSync(tmpDist, { recursive: true, force: true });
@@ -988,6 +1005,10 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
         fs.writeFileSync(path.join(tmpDist, 'assets', 'a.css'), badCss, 'utf8');
         const res = auditDistExternalUrls(tmpDist);
         expect(res.ok, `R2 CSS bypass must fail: ${badCss}`).toBe(false);
+        expect(
+          res.violations.some((v) => /external URL|protocol-relative/i.test(v)),
+          `Expected URL diagnostic for ${badCss}, got:\n${res.violations.join('\n')}`,
+        ).toBe(true);
       }
       fs.rmSync(path.join(tmpDist, 'assets', 'a.css'), { force: true });
 
@@ -1002,6 +1023,10 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
         fs.writeFileSync(path.join(tmpDist, 'index.html'), badHtml, 'utf8');
         const res = auditDistExternalUrls(tmpDist);
         expect(res.ok, `R2 HTML bypass must fail: ${badHtml}`).toBe(false);
+        expect(
+          res.violations.some((v) => /external URL|protocol-relative/i.test(v)),
+          `Expected URL diagnostic for ${badHtml}, got:\n${res.violations.join('\n')}`,
+        ).toBe(true);
       }
     } finally {
       fs.rmSync(tmpDist, { recursive: true, force: true });
@@ -1641,6 +1666,195 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
           }
         })(),
       ).rejects.toThrow(/Invalid step id|Invalid timeoutMs/i);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 17e Deep Spot-Check (F2, F3): hardens sibling audits against hostile/UNC/invalid-UTF-8 inputs, guards extractStepFailureDiagnosticLines and runNodeCommandStep args/extraEnv, and blocks symlink ancestors in auditDistExternalUrls', async () => {
+    const tmp = makeTempDir('nightcodex-preflight-c17e-');
+    try {
+      const hostileA = Object.create(null) as unknown as string;
+      const hostileB = { toString: null } as unknown as string;
+
+      // F2a: sibling exported audits return { ok: false } without TypeError on null/hostile/control-char paths
+      for (const badPath of [null as unknown as string, hostileA, hostileB, '', 'repo\nbad']) {
+        const origRes = auditOriginalityRedline(badPath);
+        expect(origRes.ok).toBe(false);
+        expect(origRes.violations.some((v) => /Invalid repoRoot/i.test(v)), origRes.violations.join('\n')).toBe(
+          true,
+        );
+
+        const origDistRes = auditOriginalityRedline(REPO_ROOT, badPath);
+        expect(origDistRes.ok).toBe(false);
+        expect(
+          origDistRes.violations.some((v) => /Invalid distDir/i.test(v)),
+          origDistRes.violations.join('\n'),
+        ).toBe(true);
+
+        const simRes = auditSimImportPurity(badPath);
+        expect(simRes.ok).toBe(false);
+        expect(simRes.violations.some((v) => /Invalid repoRoot/i.test(v)), simRes.violations.join('\n')).toBe(
+          true,
+        );
+
+        const relToolsRes = auditReleaseToolsCodeQuality(badPath);
+        expect(relToolsRes.ok).toBe(false);
+        expect(
+          relToolsRes.violations.some((v) => /Invalid repoRoot/i.test(v)),
+          relToolsRes.violations.join('\n'),
+        ).toBe(true);
+      }
+
+      if (process.platform === 'win32') {
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          for (const [label, res] of [
+            ['orig-root', auditOriginalityRedline('\\\\attacker\\share\\repo')],
+            ['orig-dist', auditOriginalityRedline(REPO_ROOT, '\\\\attacker\\share\\dist')],
+            ['sim-root', auditSimImportPurity('\\\\attacker\\share\\repo')],
+            ['tools-root', auditReleaseToolsCodeQuality('\\\\attacker\\share\\repo')],
+          ] as const) {
+            expect(res.ok, label).toBe(false);
+            expect(res.violations.some((v) => /Refusing|UNC|device/i.test(v)), `${label}: ${res.violations.join('\n')}`).toBe(
+              true,
+            );
+          }
+          expect(
+            lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0]))),
+            'Sibling audits must never lstatSync Windows UNC paths',
+          ).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+      }
+
+      // F2b: strict UTF-8 decoding in auditOriginalityRedline, auditSimImportPurity, auditReleaseToolsCodeQuality
+      const badUtf8Repo = path.join(tmp, 'bad-utf8-repo');
+      fs.mkdirSync(path.join(badUtf8Repo, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(badUtf8Repo, 'tools', 'release'), { recursive: true });
+      const badUtf8Dist = path.join(tmp, 'bad-utf8-dist');
+      fs.mkdirSync(badUtf8Dist, { recursive: true });
+      const badJsBuf = Buffer.concat([Buffer.from('export const x = 1;\n', 'utf8'), Buffer.from([0xff, 0xfe])]);
+      fs.writeFileSync(path.join(badUtf8Repo, 'src', 'app.ts'), badJsBuf);
+      fs.writeFileSync(path.join(badUtf8Repo, 'tools', 'release', 'sample.ts'), badJsBuf);
+      fs.writeFileSync(path.join(badUtf8Dist, 'index.html'), Buffer.concat([Buffer.from('<html></html>\n'), Buffer.from([0xff, 0xfe])]));
+
+      const origUtf8 = auditOriginalityRedline(badUtf8Repo, badUtf8Dist);
+      expect(origUtf8.ok).toBe(false);
+      expect(origUtf8.violations.some((v) => /src\/app\.ts.*not valid UTF-8/i.test(v))).toBe(true);
+      expect(origUtf8.violations.some((v) => /dist\/index\.html.*not valid UTF-8/i.test(v))).toBe(true);
+
+      const simUtf8 = auditSimImportPurity(badUtf8Repo);
+      expect(simUtf8.ok).toBe(false);
+      expect(simUtf8.violations.some((v) => /src\/app\.ts.*not valid UTF-8/i.test(v))).toBe(true);
+
+      const toolsUtf8 = auditReleaseToolsCodeQuality(badUtf8Repo);
+      expect(toolsUtf8.ok).toBe(false);
+      expect(toolsUtf8.violations.some((v) => /tools\/release\/sample\.ts.*not valid UTF-8/i.test(v))).toBe(
+        true,
+      );
+
+      // F2c: extractStepFailureDiagnosticLines handles non-string stderr/stdout cleanly (no TypeError)
+      expect(
+        extractStepFailureDiagnosticLines(
+          null as unknown as string,
+          undefined as unknown as string,
+        ),
+      ).toEqual([]);
+
+      // F2d: runNodeCommandStep rejects NUL in args, sparse args arrays, and invalid/non-plain/NUL extraEnv without TypeError
+      for (const badArgs of [['-e', '1\0'], new Array(1) as unknown as string[]]) {
+        await expect(
+          (async () => {
+            try {
+              await runNodeCommandStep({
+                id: 'bad-arg',
+                label: 'Bad arg',
+                cwd: REPO_ROOT,
+                args: badArgs,
+              });
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid step args/i);
+      }
+
+      for (const badEnv of ['bad', null, [], { FOO: 123 }, { FOO: 'a\0b' }, { 'A=B': '1' }]) {
+        await expect(
+          (async () => {
+            try {
+              await runNodeCommandStep({
+                id: 'bad-env',
+                label: 'Bad env',
+                cwd: REPO_ROOT,
+                args: ['-v'],
+                extraEnv: badEnv as unknown as Record<string, string>,
+              });
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          })(),
+        ).rejects.toThrow(/Invalid step extraEnv/i);
+      }
+
+      // F3 + R1 P1 #3: auditDistExternalUrls AND auditOriginalityRedline(distDir) reject live symlink/junction ancestors and never lstatSync descendants behind dangling ancestors
+      const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+      const realParent = path.join(tmp, 'real-parent');
+      const realDist = path.join(realParent, 'dist');
+      fs.mkdirSync(realDist, { recursive: true });
+      fs.writeFileSync(path.join(realDist, 'index.html'), '<!doctype html><html></html>\n', 'utf8');
+      const cleanRepo = path.join(tmp, 'clean-repo');
+      fs.mkdirSync(path.join(cleanRepo, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(cleanRepo, 'src', 'ok.ts'), 'export const ok = 1;\n', 'utf8');
+      const linkParent = path.join(tmp, 'link-parent');
+      fs.symlinkSync(realParent, linkParent, dirLinkType);
+
+      const linkedUrlRes = auditDistExternalUrls(path.join(linkParent, 'dist'));
+      expect(linkedUrlRes.ok).toBe(false);
+      expect(
+        linkedUrlRes.violations.some((v) => /forbidden symlink ancestor/i.test(v)),
+        linkedUrlRes.violations.join('\n'),
+      ).toBe(true);
+
+      const linkedOrigRes = auditOriginalityRedline(cleanRepo, path.join(linkParent, 'dist'));
+      expect(linkedOrigRes.ok, 'auditOriginalityRedline must reject dist behind symlink/junction ancestor').toBe(
+        false,
+      );
+      expect(
+        linkedOrigRes.violations.some((v) => /forbidden symlink ancestor/i.test(v)),
+        linkedOrigRes.violations.join('\n'),
+      ).toBe(true);
+
+      const victimDir = path.join(tmp, 'dangling-victim');
+      fs.mkdirSync(victimDir, { recursive: true });
+      const danglingLink = path.join(tmp, 'dangling-link');
+      fs.symlinkSync(victimDir, danglingLink, dirLinkType);
+      fs.rmSync(victimDir, { recursive: true, force: true });
+
+      const danglingSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        const danglingUrlRes = auditDistExternalUrls(path.join(danglingLink, 'nested-sub', 'dist'));
+        expect(danglingUrlRes.ok).toBe(false);
+        expect(danglingUrlRes.violations.some((v) => /forbidden symlink ancestor/i.test(v))).toBe(true);
+        expect(danglingSpy.mock.calls.some((args) => String(args[0]).includes('nested-sub'))).toBe(false);
+
+        danglingSpy.mockClear();
+        const danglingOrigRes = auditOriginalityRedline(
+          cleanRepo,
+          path.join(danglingLink, 'nested-sub', 'dist'),
+        );
+        expect(danglingOrigRes.ok).toBe(false);
+        expect(danglingOrigRes.violations.some((v) => /forbidden symlink ancestor/i.test(v))).toBe(true);
+        expect(danglingSpy.mock.calls.some((args) => String(args[0]).includes('nested-sub'))).toBe(false);
+      } finally {
+        danglingSpy.mockRestore();
+      }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

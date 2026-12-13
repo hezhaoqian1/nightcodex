@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +10,7 @@ import {
   classifyArtifactKind,
   compareAscii,
   evaluateBuildBudgets,
+  findForbiddenSymlinkAncestor,
   scanArtifactExternalUrls,
   scanHtmlStartTags,
   validateWindowsPathPrefix,
@@ -187,85 +187,6 @@ function resolveStrictRealpath(targetPath: string): string {
   } catch {
     return fs.realpathSync(targetPath);
   }
-}
-
-let cachedTrustedAncestorRoots: readonly string[] | null = null;
-
-function getTrustedAncestorRoots(): readonly string[] {
-  if (cachedTrustedAncestorRoots !== null) {
-    return cachedTrustedAncestorRoots;
-  }
-  const rawRoots: readonly string[] =
-    process.platform === 'darwin'
-      ? [os.tmpdir(), REPO_ROOT, '/tmp', '/var/tmp']
-      : [os.tmpdir(), REPO_ROOT];
-  const out: string[] = [];
-  for (const r of rawRoots) {
-    const resolved = path.resolve(r);
-    if (!out.some((existing) => pathsEqual(existing, resolved))) {
-      out.push(resolved);
-    }
-    const real = safeRealpath(resolved);
-    if (!out.some((existing) => pathsEqual(existing, real))) {
-      out.push(real);
-    }
-  }
-  cachedTrustedAncestorRoots = out;
-  return out;
-}
-
-function findForbiddenSymlinkAncestor(
-  targetPath: string,
-):
-  | { readonly kind: 'ok' }
-  | { readonly kind: 'symlink'; readonly ancestor: string }
-  | { readonly kind: 'error'; readonly ancestor: string; readonly message: string } {
-  const resolvedTarget = path.resolve(targetPath);
-  const trustedRoots = getTrustedAncestorRoots();
-  const containingTrustedRoots = trustedRoots.filter((root) =>
-    isSameOrSubpath(root, resolvedTarget),
-  );
-
-  // Collect strictly ancestor directories bottom-up as pure strings (zero fs I/O),
-  // stopping at any containing trusted root or filesystem root, then walk strictly top-down
-  // so no descendant behind a forbidden symlink/junction ancestor is ever lstatSync'd.
-  const ancestorsToCheck: string[] = [];
-  let cursor = path.dirname(resolvedTarget);
-  while (!pathsEqual(cursor, resolvedTarget)) {
-    if (containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))) {
-      break;
-    }
-    const parent = path.dirname(cursor);
-    if (pathsEqual(parent, cursor)) {
-      break;
-    }
-    ancestorsToCheck.push(cursor);
-    cursor = parent;
-  }
-  ancestorsToCheck.reverse();
-
-  for (const ancestor of ancestorsToCheck) {
-    let stat: fs.Stats;
-    try {
-      stat = fs.lstatSync(ancestor);
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        return { kind: 'ok' };
-      }
-      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
-      return { kind: 'error', ancestor, message: msg };
-    }
-
-    if (stat.isSymbolicLink()) {
-      return { kind: 'symlink', ancestor };
-    }
-    if (!stat.isDirectory()) {
-      return { kind: 'ok' };
-    }
-  }
-
-  return { kind: 'ok' };
 }
 
 function resolveCanonicalThroughExistingAncestor(inputPath: string): string {
@@ -612,6 +533,12 @@ function deriveExpectedSortedDirs(filePaths: readonly string[]): readonly string
 }
 
 export function buildDeterministicTarGz(entries: readonly TarInputEntry[]): Buffer {
+  const rawEntries: unknown = entries;
+  if (!Array.isArray(rawEntries)) {
+    throw new Error(
+      `Invalid archive entries "${formatUntrustedValue(rawEntries)}" (expected array of { path, content } entries).`,
+    );
+  }
   if (entries.length === 0) {
     throw new Error('Cannot build deterministic archive with 0 file entries.');
   }
@@ -620,21 +547,29 @@ export function buildDeterministicTarGz(entries: readonly TarInputEntry[]): Buff
   const seenLowerPaths = new Set<string>();
   const normalizedEntries: TarInputEntry[] = [];
 
-  for (const entry of entries) {
-    validateSafeArchiveRelPath(entry.path, false);
-    if (seenPaths.has(entry.path)) {
-      throw new Error(`Duplicate archive entry path "${entry.path}".`);
+  for (const rawEntry of entries) {
+    const entry: unknown = rawEntry;
+    if (!isPlainObject(entry) || typeof entry['path'] !== 'string' || !Buffer.isBuffer(entry['content'])) {
+      throw new Error(
+        `Invalid archive entry "${formatUntrustedValue(entry)}" (expected { path: string, content: Buffer }).`,
+      );
     }
-    const lowerPath = entry.path.toLowerCase();
+    const entryPath = entry['path'];
+    const entryContent = entry['content'];
+    validateSafeArchiveRelPath(entryPath, false);
+    if (seenPaths.has(entryPath)) {
+      throw new Error(`Duplicate archive entry path "${entryPath}".`);
+    }
+    const lowerPath = entryPath.toLowerCase();
     if (seenLowerPaths.has(lowerPath)) {
-      throw new Error(`Case-insensitive archive path collision: "${entry.path}".`);
+      throw new Error(`Case-insensitive archive path collision: "${entryPath}".`);
     }
-    if (entry.content.byteLength === 0) {
-      throw new Error(`Zero-byte archive entry is forbidden: "${entry.path}".`);
+    if (entryContent.byteLength === 0) {
+      throw new Error(`Zero-byte archive entry is forbidden: "${entryPath}".`);
     }
-    seenPaths.add(entry.path);
+    seenPaths.add(entryPath);
     seenLowerPaths.add(lowerPath);
-    normalizedEntries.push(entry);
+    normalizedEntries.push({ path: entryPath, content: entryContent });
   }
 
   const sortedFiles = [...normalizedEntries].sort((a, b) => compareAscii(a.path, b.path));
@@ -797,6 +732,11 @@ export function parseAndValidateDeterministicTarGz(
 ): ParsedDeterministicArchive {
   if (!Number.isSafeInteger(maxUncompressedBytes) || maxUncompressedBytes <= 0) {
     throw new Error(`Invalid maxUncompressedBytes "${formatUntrustedValue(maxUncompressedBytes)}" (expected positive safe integer).`);
+  }
+  if (!Buffer.isBuffer(gzBuffer)) {
+    throw new Error(
+      `Invalid gzip archive buffer "${formatUntrustedValue(gzBuffer)}" (expected Buffer).`,
+    );
   }
   if (
     gzBuffer.byteLength < 18 ||
@@ -1013,7 +953,7 @@ export function parseAndValidateDeterministicTarGz(
       throw new Error(`File entries are not strictly ASCII-sorted at "${fullPath}".`);
     }
 
-    const content = Buffer.from(tarBuf.subarray(offset, offset + size));
+    const content = tarBuf.subarray(offset, offset + size);
     files.push({
       path: fullPath,
       content,
@@ -1809,9 +1749,13 @@ function verifyArchivedReleaseIntegrity(
   };
 }
 
-function collectRegularDistEntries(distDir: string): TarInputEntry[] {
+function collectRegularDistEntries(
+  distDir: string,
+  maxTotalBytes: number = DEFAULT_MAX_UNCOMPRESSED_BYTES,
+): TarInputEntry[] {
   const resolvedDist = path.resolve(distDir);
   const out: TarInputEntry[] = [];
+  let cumulativeBytes = 0;
 
   const walk = (currentDir: string): void => {
     const entries = fs.readdirSync(currentDir, { withFileTypes: true });
@@ -1830,9 +1774,24 @@ function collectRegularDistEntries(distDir: string): TarInputEntry[] {
         throw new Error(`Non-regular entry is forbidden inside dist directory: "${toPosixRelative(resolvedDist, absPath)}".`);
       }
       const relPosix = toPosixRelative(resolvedDist, absPath);
+      cumulativeBytes += stat.size;
+      if (cumulativeBytes > maxTotalBytes) {
+        throw new Error(
+          `Build output directory "${resolvedDist}" total payload (${cumulativeBytes} B) exceeds safety cap (${maxTotalBytes} B).`,
+        );
+      }
+      const content = fs.readFileSync(absPath);
+      if (content.byteLength !== stat.size) {
+        cumulativeBytes += content.byteLength - stat.size;
+        if (cumulativeBytes > maxTotalBytes) {
+          throw new Error(
+            `Build output directory "${resolvedDist}" total payload (${cumulativeBytes} B) exceeds safety cap (${maxTotalBytes} B).`,
+          );
+        }
+      }
       out.push({
         path: relPosix,
-        content: fs.readFileSync(absPath),
+        content,
       });
     }
   };
@@ -1954,6 +1913,18 @@ export function packReleaseArchive(options: {
     const resolvedOutDir = path.resolve(resolvedRepoRoot, rawOutDir);
     assertSafeWindowsPathSegments(resolvedOutDir, rawOutDir, 'outDir');
     preResolvedOutDir = resolvedOutDir;
+  }
+
+  const distAncestorCheck = findForbiddenSymlinkAncestor(resolvedDistDir);
+  if (distAncestorCheck.kind === 'symlink') {
+    throw new Error(
+      `Build output directory "${resolvedDistDir}" traverses forbidden symlink ancestor "${distAncestorCheck.ancestor}".`,
+    );
+  }
+  if (distAncestorCheck.kind === 'error') {
+    throw new Error(
+      `Failed to inspect build output ancestor "${distAncestorCheck.ancestor}": ${distAncestorCheck.message}`,
+    );
   }
 
   let distLstat: fs.Stats;
@@ -2368,8 +2339,9 @@ export function verifyAndReadReleaseArchive(options: {
 
   let archiveBuf: Buffer | null = null;
   let canonicalArchiveBasename: string | null = null;
+  let archiveAncestorCheck: ReturnType<typeof findForbiddenSymlinkAncestor> | null = null;
   if (upfrontConfigValid) {
-    const archiveAncestorCheck = findForbiddenSymlinkAncestor(archivePath);
+    archiveAncestorCheck = findForbiddenSymlinkAncestor(archivePath);
     if (archiveAncestorCheck.kind === 'symlink') {
       errors.push(
         `Archive path "${archivePath}" traverses forbidden symlink ancestor "${archiveAncestorCheck.ancestor}".`,
@@ -2410,7 +2382,11 @@ export function verifyAndReadReleaseArchive(options: {
   }
 
   if (upfrontConfigValid) {
-    const shaAncestorCheck = findForbiddenSymlinkAncestor(sha256FilePath);
+    const shaAncestorCheck =
+      archiveAncestorCheck !== null &&
+      pathsEqual(path.dirname(sha256FilePath), path.dirname(archivePath))
+        ? archiveAncestorCheck
+        : findForbiddenSymlinkAncestor(sha256FilePath);
     if (shaAncestorCheck.kind === 'symlink') {
       errors.push(
         `Checksum file "${sha256FilePath}" traverses forbidden symlink ancestor "${shaAncestorCheck.ancestor}".`,
@@ -2490,7 +2466,6 @@ export function verifyAndReadReleaseArchive(options: {
       for (const f of parsed.files) {
         byPath.set(f.path, f);
       }
-      const actualFileMap = buildActualFileMap(parsed.files);
 
       for (const reqFile of [
         'index.html',
@@ -2509,7 +2484,7 @@ export function verifyAndReadReleaseArchive(options: {
         try {
           licenseText = decodeStrictUtf8(licenseEntry.content, 'Archived .vite/license.md');
         } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
           errors.push(msg);
         }
         if (licenseText !== null && !/phaser/i.test(licenseText)) {
@@ -2532,6 +2507,7 @@ export function verifyAndReadReleaseArchive(options: {
         packageVersion = manifest.packageVersion;
         aggregateSha256 = manifest.aggregateSha256;
 
+        const actualFileMap = buildActualFileMap(parsed.files);
         const beforeManifestErrs = errors.length;
         verifyFilesAgainstBuildManifest(manifest, actualFileMap, errors);
         verifyManifestEntryParity(

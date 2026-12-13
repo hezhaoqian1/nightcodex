@@ -3660,4 +3660,141 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17e Deep Spot-Check (F1, F3): buildArtifactManifest validates verification.scripts/stylesheets/base upfront, evaluateBuildBudgets safely formats hostile values, and verifyBuildOutput/buildArtifactManifest block symlink ancestors top-down', () => {
+    const tmp = makeTempDir('nightcodex-build-c17e-');
+    try {
+      const realParent = path.join(tmp, 'real-parent');
+      const validDist = path.join(realParent, 'dist');
+      writeValidFixture(validDist);
+      const validVer = verifyBuildOutput(validDist);
+      expect(validVer.ok).toBe(true);
+
+      // F1a: buildArtifactManifest rejects missing/non-array scripts/stylesheets and invalid base BEFORE touching disk
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        for (const badVer of [
+          {},
+          Object.create(null),
+          { ok: true, errors: [], scripts: null, stylesheets: [] },
+          { ok: true, errors: [], scripts: [123], stylesheets: [] },
+          { ok: true, errors: [], scripts: new Array(1), stylesheets: [] },
+          { ok: true, errors: [], scripts: [], stylesheets: 'not-array' },
+          { ok: true, errors: [], scripts: [], stylesheets: [Object.create(null)] },
+          { ok: true, errors: [], scripts: [], stylesheets: new Array(1) },
+        ]) {
+          lstatSpy.mockClear();
+          expect(() => {
+            try {
+              buildArtifactManifest(
+                tmp,
+                validDist,
+                badVer as unknown as Parameters<typeof buildArtifactManifest>[2],
+              );
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          }).toThrow(/Invalid verification/i);
+          expect(lstatSpy).not.toHaveBeenCalled();
+        }
+
+        for (const badBase of [null, Object.create(null), './bad\nbase']) {
+          lstatSpy.mockClear();
+          expect(() => {
+            try {
+              buildArtifactManifest(tmp, validDist, validVer, badBase as unknown as string);
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          }).toThrow(/Invalid base/i);
+          expect(lstatSpy).not.toHaveBeenCalled();
+        }
+      } finally {
+        lstatSpy.mockRestore();
+      }
+
+      // F1b: evaluateBuildBudgets never throws TypeError on hostile Object.create(null) / { toString: null } rawBytes, gzipBytes, or totals
+      const baseManifest = buildArtifactManifest(REPO_ROOT, validDist, validVer);
+      const hostileA = Object.create(null) as unknown as number;
+      const hostileB = { toString: null } as unknown as number;
+      for (const hostile of [hostileA, hostileB]) {
+        const badTotalRes = evaluateBuildBudgets({
+          ...baseManifest,
+          totals: { ...baseManifest.totals, jsRawBytes: hostile },
+        });
+        expect(badTotalRes.ok).toBe(false);
+        expect(badTotalRes.violations.some((v) => /invalid manifest total \(\[Object\]\)/i.test(v.message))).toBe(
+          true,
+        );
+
+        const badCssRes = evaluateBuildBudgets({
+          ...baseManifest,
+          files: baseManifest.files.map((f) =>
+            f.kind === 'css' ? { ...f, rawBytes: hostile, gzipBytes: hostile } : f,
+          ),
+        });
+        expect(badCssRes.ok).toBe(false);
+        expect(badCssRes.violations.some((v) => /invalid rawBytes value \(\[Object\]\)/i.test(v.message))).toBe(
+          true,
+        );
+
+        const badJsRes = evaluateBuildBudgets({
+          ...baseManifest,
+          files: baseManifest.files.map((f) =>
+            f.kind === 'js' ? { ...f, rawBytes: hostile, gzipBytes: hostile } : f,
+          ),
+        });
+        expect(badJsRes.ok).toBe(false);
+        expect(badJsRes.violations.some((v) => /invalid rawBytes value \(\[Object\]\)/i.test(v.message))).toBe(
+          true,
+        );
+      }
+
+      // F3: verifyBuildOutput & buildArtifactManifest reject live symlink/junction ancestors and never lstatSync descendants behind dangling ancestors
+      const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+      const linkParent = path.join(tmp, 'link-parent');
+      fs.symlinkSync(realParent, linkParent, dirLinkType);
+      const viaLinkDist = path.join(linkParent, 'dist');
+
+      const linkedVer = verifyBuildOutput(viaLinkDist);
+      expect(linkedVer.ok, 'verifyBuildOutput must reject dist behind symlink/junction ancestor').toBe(false);
+      expect(
+        linkedVer.errors.some((e) => /forbidden symlink ancestor/i.test(e)),
+        linkedVer.errors.join('\n'),
+      ).toBe(true);
+
+      expect(() => buildArtifactManifest(REPO_ROOT, viaLinkDist, validVer)).toThrow(
+        /forbidden symlink ancestor/i,
+      );
+
+      const victimDir = path.join(tmp, 'dangling-victim');
+      fs.mkdirSync(victimDir, { recursive: true });
+      const danglingLink = path.join(tmp, 'dangling-link');
+      fs.symlinkSync(victimDir, danglingLink, dirLinkType);
+      fs.rmSync(victimDir, { recursive: true, force: true });
+
+      const deepDanglingDist = path.join(danglingLink, 'nested-sub', 'dist');
+      const danglingSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        const danglingVer = verifyBuildOutput(deepDanglingDist);
+        expect(danglingVer.ok).toBe(false);
+        expect(danglingVer.errors.some((e) => /forbidden symlink ancestor/i.test(e))).toBe(true);
+        expect(danglingSpy.mock.calls.some((args) => String(args[0]).includes('nested-sub'))).toBe(false);
+
+        danglingSpy.mockClear();
+        expect(() => buildArtifactManifest(REPO_ROOT, deepDanglingDist, validVer)).toThrow(
+          /forbidden symlink ancestor/i,
+        );
+        expect(danglingSpy.mock.calls.some((args) => String(args[0]).includes('nested-sub'))).toBe(false);
+      } finally {
+        danglingSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

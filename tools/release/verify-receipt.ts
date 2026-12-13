@@ -717,6 +717,12 @@ export function parseVerifyReceiptCliArgs(
 export function inspectPngHeaderBuffer(
   buf: Buffer,
 ): { readonly ok: true; readonly info: PngHeaderInfo } | { readonly ok: false; readonly error: string } {
+  if (!Buffer.isBuffer(buf)) {
+    return {
+      ok: false,
+      error: `Invalid PNG buffer "${formatUntrustedValue(buf)}" (expected Buffer).`,
+    };
+  }
   if (buf.byteLength < PNG_HEADER_BYTES) {
     return {
       ok: false,

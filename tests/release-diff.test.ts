@@ -1747,21 +1747,29 @@ describe('OXC AST & release hygiene audits', () => {
 
   it('Commit 16b Audit (D1-D4): enforces diff.ts control/Windows/dash path guards, programmatic repoRoot/hostile-input safety, symlink/junction ancestor blocking, and finite/-0 budget math', () => {
     // D1: parseDiffCliArgs rejects leading '-' (including after spaces & '=' form) and ASCII control chars
-    for (const badArgs of [
-      ['--base=--json'],
-      ['--base= --json'],
-      ['--base', ' --json'],
-      ['--base', 'ok.json', '--head=--json'],
-      ['--base', 'ok.json', '--head= --json'],
-      ['--base', 'ok.json', '--head', ' --json'],
-      ['--base', 'base\n.json'],
-      ['--base=base\t.json'],
-      ['--base', 'ok.json', '--head', 'head\x07.json'],
-      ['--base', 'ok.json', '--head=head\x7f.json'],
-      ['base\r.json'],
-      ['ok.json', 'head\n.json'],
-    ]) {
-      expect(() => parseDiffCliArgs(badArgs, REPO_ROOT), badArgs.join(' ')).toThrow();
+    for (const [badArgs, expectedRe] of [
+      [['--base=--json'], /Option --base requires a non-empty valid path/i],
+      [['--base= --json'], /Option --base requires a non-empty valid path/i],
+      [['--base', ' --json'], /Option --base requires a non-empty path/i],
+      [['--base', 'ok.json', '--head=--json'], /Option --head requires a non-empty valid path/i],
+      [['--base', 'ok.json', '--head= --json'], /Option --head requires a non-empty valid path/i],
+      [['--base', 'ok.json', '--head', ' --json'], /Option --head requires a non-empty path/i],
+      [['--base', 'base\n.json'], /Option --base requires a non-empty path/i],
+      [['--base=base\t.json'], /Option --base requires a non-empty valid path/i],
+      [['--base', 'ok.json', '--head', 'head\x07.json'], /Option --head requires a non-empty path/i],
+      [['--base', 'ok.json', '--head=head\x7f.json'], /Option --head requires a non-empty valid path/i],
+      [['base\r.json'], /Positional path argument must be a non-empty valid path/i],
+      [['ok.json', 'head\n.json'], /Positional path argument must be a non-empty valid path/i],
+    ] as const) {
+      expect(() => {
+        try {
+          parseDiffCliArgs(badArgs, REPO_ROOT);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }, badArgs.join(' ')).toThrow(expectedRe);
     }
 
     // D1: loadManifestFromReleaseInput rejects ASCII control chars before fs.lstatSync
@@ -1823,20 +1831,20 @@ describe('OXC AST & release hygiene audits', () => {
       // D2: runReleaseDiff rejects non-object options & hostile values cleanly (no raw TypeError), and resolves relative programmatic paths against repoRoot
       const hostileNullProto = Object.create(null) as unknown as string;
       const hostileNullToString = { toString: null } as unknown as string;
-      for (const badOpts of [
-        undefined,
-        null,
-        'not-an-object',
-        [],
-        { basePath: hostileNullProto },
-        { basePath: hostileNullToString },
-        { basePath: 123 },
-        { basePath: 'base.json', headPath: hostileNullProto },
-        { basePath: 'base.json', headPath: hostileNullToString },
-        { basePath: 'base.json', headPath: 456 },
-        { basePath: 'base\n.json' },
-        { basePath: 'base.json', headPath: 'head\t.json' },
-      ]) {
+      for (const [badOpts, expectedRe] of [
+        [undefined, /Release diff options must be a plain object/i],
+        [null, /Release diff options must be a plain object/i],
+        ['not-an-object', /Release diff options must be a plain object/i],
+        [[], /Release diff options must be a plain object/i],
+        [{ basePath: hostileNullProto }, /Invalid basePath/i],
+        [{ basePath: hostileNullToString }, /Invalid basePath/i],
+        [{ basePath: 123 }, /Invalid basePath/i],
+        [{ basePath: 'base.json', headPath: hostileNullProto }, /Invalid headPath/i],
+        [{ basePath: 'base.json', headPath: hostileNullToString }, /Invalid headPath/i],
+        [{ basePath: 'base.json', headPath: 456 }, /Invalid headPath/i],
+        [{ basePath: 'base\n.json' }, /Invalid basePath/i],
+        [{ basePath: 'base.json', headPath: 'head\t.json' }, /Invalid headPath/i],
+      ] as const) {
         expect(() => {
           try {
             runReleaseDiff(badOpts as unknown as Parameters<typeof runReleaseDiff>[0], tmpRoot);
@@ -1845,7 +1853,7 @@ describe('OXC AST & release hygiene audits', () => {
             expect(err).not.toBeInstanceOf(TypeError);
             throw err;
           }
-        }).toThrow();
+        }).toThrow(expectedRe);
       }
       for (const badRoot of [hostileNullProto, hostileNullToString, '', '   ', 'repo\nbad']) {
         expect(() => {
@@ -1856,7 +1864,7 @@ describe('OXC AST & release hygiene audits', () => {
             expect(err).not.toBeInstanceOf(TypeError);
             throw err;
           }
-        }).toThrow();
+        }).toThrow(/Invalid repoRoot/i);
       }
 
       // D2: Relative basePath & headPath in programmatic runReleaseDiff resolve against repoRoot (outside process.cwd())
@@ -2039,6 +2047,113 @@ describe('OXC AST & release hygiene audits', () => {
         buildDeterministicTarGz([{ path: 'build-manifest.json', content: bomManifestBuf }]),
       );
       expect(() => loadManifestFromReleaseInput(bomTar)).toThrow(/not valid JSON/i);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 17e Deep Spot-Check (F7): loadManifestFromReleaseInput, diffReleaseManifests, and runReleaseDiff fail closed on non-plain options and explicit null/non-plain budgets', () => {
+    const tmpRoot = makeTempDir('nightcodex-diff-c17e-');
+    try {
+      const validManifest = makeManifest();
+      const validFile = path.join(tmpRoot, 'build-manifest.json');
+      fs.writeFileSync(validFile, `${JSON.stringify(validManifest, null, 2)}\n`, 'utf8');
+
+      for (const badOpts of [null, 'bad', 123, []]) {
+        expect(() =>
+          loadManifestFromReleaseInput(
+            validFile,
+            badOpts as unknown as Parameters<typeof loadManifestFromReleaseInput>[1],
+          ),
+        ).toThrow(/Invalid load options/i);
+
+        expect(() =>
+          diffReleaseManifests(
+            validManifest,
+            validManifest,
+            badOpts as unknown as Parameters<typeof diffReleaseManifests>[2],
+          ),
+        ).toThrow(/Invalid diff options/i);
+      }
+
+      for (const badBudgets of [null, 'bad', 42, []]) {
+        expect(() =>
+          diffReleaseManifests(validManifest, validManifest, {
+            budgets: badBudgets as unknown as Parameters<typeof diffReleaseManifests>[2] extends infer O
+              ? O extends { readonly budgets?: infer B }
+                ? B
+                : never
+              : never,
+          }),
+        ).toThrow(/Invalid budgets option/i);
+
+        expect(() =>
+          runReleaseDiff(
+            {
+              basePath: validFile,
+              headPath: validFile,
+              budgets: badBudgets as unknown as NonNullable<
+                Parameters<typeof diffReleaseManifests>[2]
+              >['budgets'],
+            },
+            tmpRoot,
+          ),
+        ).toThrow(/Invalid budgets option/i);
+      }
+
+      for (const badSub of [null, 'bad', 123, []]) {
+        expect(() =>
+          diffReleaseManifests(validManifest, validManifest, {
+            thresholds: badSub as unknown as NonNullable<
+              Parameters<typeof diffReleaseManifests>[2]
+            >['thresholds'],
+          }),
+        ).toThrow(/Invalid thresholds option/i);
+      }
+
+      // R1 P2 #5: non-boolean failOnBudget and invalid/hostile baseMeta/headMeta fields must fail closed
+      for (const badFailOnBudget of ['true', 'yes', 1, null]) {
+        expect(() =>
+          diffReleaseManifests(validManifest, validManifest, {
+            thresholds: { failOnBudget: badFailOnBudget as unknown as boolean },
+          }),
+        ).toThrow(/Invalid failOnBudget/i);
+
+        expect(() =>
+          runReleaseDiff(
+            {
+              basePath: validFile,
+              headPath: validFile,
+              failOnBudget: badFailOnBudget as unknown as boolean,
+            },
+            tmpRoot,
+          ),
+        ).toThrow(/Invalid failOnBudget/i);
+      }
+
+      for (const badMeta of [
+        { inputPath: Object.create(null), inputKind: 'dist-dir' },
+        { inputPath: '', inputKind: 'dist-dir' },
+        { inputPath: 'dist\nbad', inputKind: 'dist-dir' },
+        { inputPath: 'dist', inputKind: 'invalid-kind' },
+        { inputPath: 'dist', inputKind: Object.create(null) },
+      ]) {
+        expect(() =>
+          diffReleaseManifests(validManifest, validManifest, {
+            baseMeta: badMeta as unknown as NonNullable<
+              Parameters<typeof diffReleaseManifests>[2]
+            >['baseMeta'],
+          }),
+        ).toThrow(/Invalid baseMeta/i);
+
+        expect(() =>
+          diffReleaseManifests(validManifest, validManifest, {
+            headMeta: badMeta as unknown as NonNullable<
+              Parameters<typeof diffReleaseManifests>[2]
+            >['headMeta'],
+          }),
+        ).toThrow(/Invalid headMeta/i);
+      }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

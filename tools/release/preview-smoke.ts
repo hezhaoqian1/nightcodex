@@ -57,7 +57,7 @@ import {
   serializeBrowserRunModeQuery,
   stepShadow,
 } from '../playtest/strategy';
-import { validateWindowsPathSegments } from './build';
+import { findForbiddenSymlinkAncestor, validateWindowsPathSegments } from './build';
 import { verifyAndReadReleaseArchive } from './pack';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -1164,6 +1164,9 @@ export function resolveSubpathStaticFile(
   if (validateWindowsPathSegments(resolvedDistDir, distDir, 'distDir') !== null) {
     return { status: 404 };
   }
+  if (findForbiddenSymlinkAncestor(resolvedDistDir).kind !== 'ok') {
+    return { status: 404 };
+  }
   let distLstat: fs.Stats;
   try {
     distLstat = fs.lstatSync(resolvedDistDir);
@@ -1257,10 +1260,15 @@ export function comparePreviewPlaythroughParity(
     | 'relicsCollected'
   >,
 ): ParityComparisonReport {
+  if (!isPlainObject(baseline) || !isPlainObject(candidate)) {
+    throw new Error(
+      `Invalid parity comparison inputs (baseline="${formatUntrustedValue(baseline)}", candidate="${formatUntrustedValue(candidate)}"; expected plain objects).`,
+    );
+  }
   const diffs: string[] = [];
   const check = <T>(label: string, a: T, b: T): void => {
     if (a !== b) {
-      diffs.push(`${label}: ${String(a)} !== ${String(b)}`);
+      diffs.push(`${label}: ${formatUntrustedValue(a)} !== ${formatUntrustedValue(b)}`);
     }
   };
   check('finalStateHash', baseline.finalStateHash, candidate.finalStateHash);
@@ -1418,6 +1426,11 @@ export function createPreviewReadyLineDetector(port: number): {
   readonly pushChunk: (chunk: Buffer) => boolean;
   readonly isReady: () => boolean;
 } {
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new Error(
+      `Invalid port "${formatUntrustedValue(port)}" (expected integer in [1, 65535]).`,
+    );
+  }
   const decoder = new StringDecoder('utf8');
   const localPortPattern = new RegExp(`Local:\\s+http://[^\\s]*:${port}(?:/|\\s)`);
   const loopbackPortPattern = new RegExp(`127\\.0\\.0\\.1:${port}(?:/|\\s)`);
@@ -2728,6 +2741,23 @@ export function commitCanonicalScreenshots(options: {
   readonly files: readonly ScreenshotArtifactEntry[];
   readonly failureReasons: readonly string[];
 } {
+  const rawOptions: unknown = options;
+  if (!isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid screenshot commit options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
+  const resolvedOutputDir = assertSafePreviewPath(options.outputDir, 'outputDir', 'directory path');
+  if (!Array.isArray(options.selections)) {
+    throw new Error(
+      `Invalid screenshot selections "${formatUntrustedValue(options.selections)}" (expected array).`,
+    );
+  }
+  if (typeof options.priorFailureCount !== 'number' || !Number.isFinite(options.priorFailureCount)) {
+    throw new Error(
+      `Invalid priorFailureCount "${formatUntrustedValue(options.priorFailureCount)}" (expected finite number).`,
+    );
+  }
   if (options.signal?.aborted) {
     throw new Error('Preview smoke aborted by signal before writing screenshots.');
   }
@@ -2743,6 +2773,68 @@ export function commitCanonicalScreenshots(options: {
     return { files: [], failureReasons };
   }
 
+  // Validate selection filenames & source paths upfront BEFORE any filesystem I/O.
+  const normalizedSelections: {
+    readonly picked: CanonicalScreenshotSelection;
+    readonly resolvedSourcePath: string;
+    readonly destPath: string;
+  }[] = [];
+  const seenLowerFilenames = new Set<string>();
+  for (let i = 0; i < options.selections.length; i += 1) {
+    if (!(i in options.selections)) {
+      throw new Error(`Invalid screenshot selection[${i}] (sparse array hole is forbidden).`);
+    }
+    const rawPicked = options.selections[i];
+    const pickedUnknown: unknown = rawPicked;
+    if (!isPlainObject(pickedUnknown) || rawPicked === undefined) {
+      throw new Error(
+        `Invalid screenshot selection "${formatUntrustedValue(pickedUnknown)}" (expected plain object).`,
+      );
+    }
+    const fname: unknown = rawPicked.filename;
+    if (
+      typeof fname !== 'string' ||
+      fname.trim().length === 0 ||
+      fname !== fname.trim() ||
+      fname === '.' ||
+      fname === '..' ||
+      fname.startsWith('.') ||
+      fname.length <= '.png'.length ||
+      fname.includes('/') ||
+      fname.includes('\\') ||
+      fname.includes(':') ||
+      fname.endsWith('.') ||
+      fname.endsWith(' ') ||
+      CONTROL_CHARS_RE.test(fname) ||
+      /[<>:"/\\|?*]/.test(fname) ||
+      WINDOWS_RESERVED_EXTRACT_SEGMENT_RE.test(fname) ||
+      !fname.toLowerCase().endsWith('.png')
+    ) {
+      throw new Error(
+        `Invalid screenshot filename "${formatUntrustedValue(fname)}" (expected clean ".png" basename).`,
+      );
+    }
+    const lowerFname = fname.toLowerCase();
+    if (seenLowerFilenames.has(lowerFname)) {
+      throw new Error(
+        `Duplicate or case-colliding screenshot filename "${fname}" in commitCanonicalScreenshots.`,
+      );
+    }
+    seenLowerFilenames.add(lowerFname);
+    const resolvedSourcePath = assertSafePreviewPath(rawPicked.sourcePath, 'sourcePath', 'file path');
+    const destPath = path.join(resolvedOutputDir, fname);
+    if (!isStrictSubpath(resolvedOutputDir, destPath) || !pathsEqual(path.dirname(destPath), resolvedOutputDir)) {
+      throw new Error(
+        `Invalid screenshot filename "${fname}": destination escapes output directory "${resolvedOutputDir}".`,
+      );
+    }
+    normalizedSelections.push({
+      picked: rawPicked,
+      resolvedSourcePath,
+      destPath,
+    });
+  }
+
   // Validate all 3 source PNGs in memory before creating or mutating outputDir.
   const validatedPayloads: {
     readonly picked: CanonicalScreenshotSelection;
@@ -2750,22 +2842,35 @@ export function commitCanonicalScreenshots(options: {
     readonly destPath: string;
   }[] = [];
 
-  for (const picked of options.selections) {
+  for (const { picked, resolvedSourcePath, destPath } of normalizedSelections) {
     if (options.signal?.aborted) {
       throw new Error('Preview smoke aborted by signal while validating screenshots.');
     }
+    const srcAncestorCheck = findForbiddenSymlinkAncestor(resolvedSourcePath);
+    if (srcAncestorCheck.kind === 'symlink') {
+      failureReasons.push(
+        `Screenshot source "${resolvedSourcePath}" traverses forbidden symlink ancestor "${srcAncestorCheck.ancestor}".`,
+      );
+      continue;
+    }
+    if (srcAncestorCheck.kind === 'error') {
+      failureReasons.push(
+        `Cannot inspect screenshot source ancestor "${srcAncestorCheck.ancestor}": ${srcAncestorCheck.message}`,
+      );
+      continue;
+    }
     let srcStat: fs.Stats;
     try {
-      srcStat = fs.lstatSync(picked.sourcePath);
+      srcStat = fs.lstatSync(resolvedSourcePath);
     } catch {
-      failureReasons.push(`Screenshot source file missing: "${picked.sourcePath}".`);
+      failureReasons.push(`Screenshot source file missing: "${resolvedSourcePath}".`);
       continue;
     }
     if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
-      failureReasons.push(`Screenshot source "${picked.sourcePath}" is not a regular file.`);
+      failureReasons.push(`Screenshot source "${resolvedSourcePath}" is not a regular file.`);
       continue;
     }
-    const buf = fs.readFileSync(picked.sourcePath);
+    const buf = fs.readFileSync(resolvedSourcePath);
     const hasPngHeader = buf.byteLength >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE);
     if (!hasPngHeader) {
       failureReasons.push(`Screenshot output "${picked.filename}" does not have a valid PNG signature.`);
@@ -2780,7 +2885,7 @@ export function commitCanonicalScreenshots(options: {
     validatedPayloads.push({
       picked,
       buf,
-      destPath: path.join(options.outputDir, picked.filename),
+      destPath,
     });
   }
 
@@ -2788,21 +2893,34 @@ export function commitCanonicalScreenshots(options: {
     return { files: [], failureReasons };
   }
 
-  // Verify outputDir & existing destination targets are non-symlink before writing anything.
+  // Verify outputDir ancestors, outputDir itself, and existing destination targets are non-symlink before writing anything.
+  const outAncestorCheck = findForbiddenSymlinkAncestor(resolvedOutputDir);
+  if (outAncestorCheck.kind === 'symlink') {
+    failureReasons.push(
+      `Refusing to write screenshots: outputDir "${resolvedOutputDir}" traverses forbidden symlink ancestor "${outAncestorCheck.ancestor}".`,
+    );
+    return { files: [], failureReasons };
+  }
+  if (outAncestorCheck.kind === 'error') {
+    failureReasons.push(
+      `Cannot inspect screenshotsDir ancestor "${outAncestorCheck.ancestor}": ${outAncestorCheck.message}`,
+    );
+    return { files: [], failureReasons };
+  }
   let outDirStat: fs.Stats | null = null;
   try {
-    outDirStat = fs.lstatSync(options.outputDir);
+    outDirStat = fs.lstatSync(resolvedOutputDir);
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT') {
-      const msg = err instanceof Error ? err.message : String(err);
-      failureReasons.push(`Cannot inspect screenshotsDir "${options.outputDir}": ${msg}`);
+      const msg = formatUnknownError(err);
+      failureReasons.push(`Cannot inspect screenshotsDir "${resolvedOutputDir}": ${msg}`);
       return { files: [], failureReasons };
     }
   }
   if (outDirStat !== null && (outDirStat.isSymbolicLink() || !outDirStat.isDirectory())) {
     failureReasons.push(
-      `Refusing to write screenshots to non-regular directory "${options.outputDir}".`,
+      `Refusing to write screenshots to non-regular directory "${resolvedOutputDir}".`,
     );
     return { files: [], failureReasons };
   }
@@ -2815,7 +2933,7 @@ export function commitCanonicalScreenshots(options: {
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatUnknownError(err);
         failureReasons.push(`Cannot inspect screenshot destination "${item.destPath}": ${msg}`);
         return { files: [], failureReasons };
       }
@@ -2832,7 +2950,7 @@ export function commitCanonicalScreenshots(options: {
   if (options.signal?.aborted) {
     throw new Error('Preview smoke aborted by signal before committing screenshots.');
   }
-  fs.mkdirSync(options.outputDir, { recursive: true });
+  fs.mkdirSync(resolvedOutputDir, { recursive: true });
 
   const nonce = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   const stagedTemps: string[] = [];
@@ -2842,7 +2960,7 @@ export function commitCanonicalScreenshots(options: {
   try {
     for (let i = 0; i < validatedPayloads.length; i += 1) {
       const item = validatedPayloads[i]!;
-      const tmpPath = path.join(options.outputDir, `.tmp-shot-${nonce}-${i}.png`);
+      const tmpPath = path.join(resolvedOutputDir, `.tmp-shot-${nonce}-${i}.png`);
       fs.writeFileSync(tmpPath, item.buf, { flag: 'wx' });
       stagedTemps.push(tmpPath);
     }
@@ -2853,7 +2971,7 @@ export function commitCanonicalScreenshots(options: {
       const item = validatedPayloads[i]!;
       const tmpPath = stagedTemps[i]!;
       if (existingDestFlags[i]) {
-        const bakPath = path.join(options.outputDir, `.tmp-shot-${nonce}-${i}.bak.png`);
+        const bakPath = path.join(resolvedOutputDir, `.tmp-shot-${nonce}-${i}.bak.png`);
         fs.renameSync(item.destPath, bakPath);
         backups.push({ destPath: item.destPath, bakPath });
       }

@@ -291,6 +291,16 @@ function isStrictSubpath(parent: string, child: string): boolean {
   return normChild.startsWith(prefix);
 }
 
+function isSameOrSubpath(parent: string, candidate: string): boolean {
+  const normParent = normalizePathForCompare(parent);
+  const normCandidate = normalizePathForCompare(candidate);
+  if (normParent === normCandidate) {
+    return true;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
 function safeRealpath(inputPath: string): string {
   const resolved = path.resolve(inputPath);
   try {
@@ -302,6 +312,85 @@ function safeRealpath(inputPath: string): string {
       return resolved;
     }
   }
+}
+
+let cachedTrustedAncestorRoots: readonly string[] | null = null;
+
+function getTrustedAncestorRoots(): readonly string[] {
+  if (cachedTrustedAncestorRoots !== null) {
+    return cachedTrustedAncestorRoots;
+  }
+  const rawRoots: readonly string[] =
+    process.platform === 'darwin'
+      ? [os.tmpdir(), REPO_ROOT, '/tmp', '/var/tmp']
+      : [os.tmpdir(), REPO_ROOT];
+  const out: string[] = [];
+  for (const r of rawRoots) {
+    const resolved = path.resolve(r);
+    if (!out.some((existing) => pathsEqual(existing, resolved))) {
+      out.push(resolved);
+    }
+    const real = safeRealpath(resolved);
+    if (!out.some((existing) => pathsEqual(existing, real))) {
+      out.push(real);
+    }
+  }
+  cachedTrustedAncestorRoots = out;
+  return out;
+}
+
+export type SymlinkAncestorCheckResult =
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'symlink'; readonly ancestor: string }
+  | { readonly kind: 'error'; readonly ancestor: string; readonly message: string };
+
+export function findForbiddenSymlinkAncestor(targetPath: string): SymlinkAncestorCheckResult {
+  const resolvedTarget = path.resolve(targetPath);
+  const trustedRoots = getTrustedAncestorRoots();
+  const containingTrustedRoots = trustedRoots.filter((root) =>
+    isSameOrSubpath(root, resolvedTarget),
+  );
+
+  // Collect strictly ancestor directories bottom-up as pure strings (zero fs I/O),
+  // stopping at any containing trusted root or filesystem root, then walk strictly top-down
+  // so no descendant behind a forbidden symlink/junction ancestor is ever lstatSync'd.
+  const ancestorsToCheck: string[] = [];
+  let cursor = path.dirname(resolvedTarget);
+  while (!pathsEqual(cursor, resolvedTarget)) {
+    if (containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))) {
+      break;
+    }
+    const parent = path.dirname(cursor);
+    if (pathsEqual(parent, cursor)) {
+      break;
+    }
+    ancestorsToCheck.push(cursor);
+    cursor = parent;
+  }
+  ancestorsToCheck.reverse();
+
+  for (const ancestor of ancestorsToCheck) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(ancestor);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return { kind: 'ok' };
+      }
+      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      return { kind: 'error', ancestor, message: msg };
+    }
+
+    if (stat.isSymbolicLink()) {
+      return { kind: 'symlink', ancestor };
+    }
+    if (!stat.isDirectory()) {
+      return { kind: 'ok' };
+    }
+  }
+
+  return { kind: 'ok' };
 }
 
 function resolveStrictRealpath(targetPath: string): string {
@@ -2394,6 +2483,27 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
       stylesheets,
     };
   }
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolvedOutDir);
+  if (ancestorCheck.kind === 'symlink') {
+    return {
+      ok: false,
+      errors: [
+        `Build output directory "${resolvedOutDir}" traverses forbidden symlink ancestor "${ancestorCheck.ancestor}".`,
+      ],
+      scripts,
+      stylesheets,
+    };
+  }
+  if (ancestorCheck.kind === 'error') {
+    return {
+      ok: false,
+      errors: [
+        `Failed to inspect build output ancestor "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
+      ],
+      scripts,
+      stylesheets,
+    };
+  }
   let rootStat: fs.Stats;
   try {
     rootStat = fs.lstatSync(resolvedOutDir);
@@ -3035,9 +3145,43 @@ export function buildArtifactManifest(
   assertSafeWindowsPathSegments(outDir, outDir, 'outDir');
   const resolvedOutDir = path.resolve(outDir);
   assertSafeWindowsPathSegments(resolvedOutDir, outDir, 'outDir');
-  if (!isPlainObject(verification)) {
+  if (!isPlainObject(verification) || !Array.isArray(verification.scripts) || !Array.isArray(verification.stylesheets)) {
     throw new Error(
-      `Invalid verification "${formatUntrustedValue(verification)}" (expected BuildVerificationResult object).`,
+      `Invalid verification "${formatUntrustedValue(verification)}" (expected BuildVerificationResult with string[] scripts and stylesheets).`,
+    );
+  }
+  const validatedScripts: string[] = [];
+  for (let i = 0; i < verification.scripts.length; i += 1) {
+    if (!(i in verification.scripts) || typeof verification.scripts[i] !== 'string') {
+      throw new Error(
+        `Invalid verification.scripts[${i}] (expected dense string[] without sparse holes).`,
+      );
+    }
+    validatedScripts.push(verification.scripts[i] as string);
+  }
+  const validatedStylesheets: string[] = [];
+  for (let i = 0; i < verification.stylesheets.length; i += 1) {
+    if (!(i in verification.stylesheets) || typeof verification.stylesheets[i] !== 'string') {
+      throw new Error(
+        `Invalid verification.stylesheets[${i}] (expected dense string[] without sparse holes).`,
+      );
+    }
+    validatedStylesheets.push(verification.stylesheets[i] as string);
+  }
+  if (typeof base !== 'string' || base.trim().length === 0 || CONTROL_CHARS_RE.test(base)) {
+    throw new Error(
+      `Invalid base "${formatUntrustedValue(base)}" (expected non-empty string without NUL or ASCII control characters).`,
+    );
+  }
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolvedOutDir);
+  if (ancestorCheck.kind === 'symlink') {
+    throw new Error(
+      `Build output directory "${resolvedOutDir}" traverses forbidden symlink ancestor "${ancestorCheck.ancestor}".`,
+    );
+  }
+  if (ancestorCheck.kind === 'error') {
+    throw new Error(
+      `Failed to inspect build output ancestor "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
     );
   }
   let outDirStat: fs.Stats;
@@ -3115,8 +3259,8 @@ export function buildArtifactManifest(
     viteVersion: meta.viteVersion,
     entry: {
       html: 'index.html',
-      scripts: [...verification.scripts],
-      stylesheets: [...verification.stylesheets],
+      scripts: validatedScripts,
+      stylesheets: validatedStylesheets,
     },
     totals: {
       fileCount: files.length,
@@ -3464,7 +3608,7 @@ export function evaluateBuildBudgets(
           metric: 'rawBytes',
           actual: file.rawBytes,
           limit: budgets.maxTotalCssRawBytes,
-          message: `CSS artifact "${file.path}" has invalid rawBytes value (${String(file.rawBytes)}).`,
+          message: `CSS artifact "${file.path}" has invalid rawBytes value (${formatUntrustedValue(file.rawBytes)}).`,
         });
       }
       if (gzipValid) {
@@ -3476,7 +3620,7 @@ export function evaluateBuildBudgets(
           metric: 'gzipBytes',
           actual: file.gzipBytes,
           limit: budgets.maxTotalCssGzipBytes,
-          message: `CSS artifact "${file.path}" has invalid gzipBytes value (${String(file.gzipBytes)}).`,
+          message: `CSS artifact "${file.path}" has invalid gzipBytes value (${formatUntrustedValue(file.gzipBytes)}).`,
         });
       }
       continue;
@@ -3504,7 +3648,7 @@ export function evaluateBuildBudgets(
           metric: 'rawBytes',
           actual: file.rawBytes,
           limit: unknownJsBudget.maxRawBytes,
-          message: `JS artifact "${file.path}" has invalid rawBytes value (${String(file.rawBytes)}).`,
+          message: `JS artifact "${file.path}" has invalid rawBytes value (${formatUntrustedValue(file.rawBytes)}).`,
         });
       } else if (file.rawBytes > unknownJsBudget.maxRawBytes) {
         violations.push({
@@ -3523,7 +3667,7 @@ export function evaluateBuildBudgets(
           metric: 'gzipBytes',
           actual: file.gzipBytes,
           limit: unknownJsBudget.maxGzipBytes,
-          message: `JS artifact "${file.path}" has invalid gzipBytes value (${String(file.gzipBytes)}).`,
+          message: `JS artifact "${file.path}" has invalid gzipBytes value (${formatUntrustedValue(file.gzipBytes)}).`,
         });
       } else if (file.gzipBytes > unknownJsBudget.maxGzipBytes) {
         violations.push({
@@ -3551,7 +3695,7 @@ export function evaluateBuildBudgets(
         metric: 'rawBytes',
         actual: file.rawBytes,
         limit: chunkBudget.maxRawBytes,
-        message: `JS chunk "${chunkName}" (${file.path}) has invalid rawBytes value (${String(file.rawBytes)}).`,
+        message: `JS chunk "${chunkName}" (${file.path}) has invalid rawBytes value (${formatUntrustedValue(file.rawBytes)}).`,
       });
     }
     if (!gzipValid) {
@@ -3561,7 +3705,7 @@ export function evaluateBuildBudgets(
         metric: 'gzipBytes',
         actual: file.gzipBytes,
         limit: chunkBudget.maxGzipBytes,
-        message: `JS chunk "${chunkName}" (${file.path}) has invalid gzipBytes value (${String(file.gzipBytes)}).`,
+        message: `JS chunk "${chunkName}" (${file.path}) has invalid gzipBytes value (${formatUntrustedValue(file.gzipBytes)}).`,
       });
     }
 
@@ -3648,7 +3792,7 @@ export function evaluateBuildBudgets(
         metric,
         actual: manifestTotal,
         limit,
-        message: `${label} has invalid manifest total (${String(manifestTotal)}).`,
+        message: `${label} has invalid manifest total (${formatUntrustedValue(manifestTotal)}).`,
       });
       return;
     }

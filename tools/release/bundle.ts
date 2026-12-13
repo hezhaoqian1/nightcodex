@@ -1286,15 +1286,223 @@ export function parseBundleCliArgs(
 }
 
 export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
-  const pkgName = sanitizeMarkdownInline(input.packageName);
-  const pkgVer = sanitizeMarkdownInline(input.packageVersion);
-  const archiveFile = sanitizeMarkdownInline(input.archiveFilename);
-  const sha256File = sanitizeMarkdownInline(input.sha256Filename);
-  const aggSha = sanitizeMarkdownInline(input.aggregateSha256);
-  const archSha = sanitizeMarkdownInline(input.archiveSha256);
+  const rawInput: unknown = input;
+  if (!isPlainObject(rawInput)) {
+    throw new Error(
+      `Invalid release notes input "${formatUntrustedValue(rawInput)}" (expected plain object).`,
+    );
+  }
+  const assertNonEmptyStrField = (value: unknown, field: string): string => {
+    if (typeof value !== 'string' || value.trim().length === 0) {
+      throw new Error(`Invalid ${field} "${formatUntrustedValue(value)}" (expected non-empty string).`);
+    }
+    return value;
+  };
+  const pkgName = sanitizeMarkdownInline(assertNonEmptyStrField(input.packageName, 'packageName'));
+  const pkgVer = sanitizeMarkdownInline(assertNonEmptyStrField(input.packageVersion, 'packageVersion'));
+  if (input.mode !== 'fast' && input.mode !== 'full') {
+    throw new Error(`Invalid mode "${formatUntrustedValue(input.mode)}" (expected "fast" or "full").`);
+  }
+  const archiveFile = sanitizeMarkdownInline(
+    assertNonEmptyStrField(input.archiveFilename, 'archiveFilename'),
+  );
+  const sha256File = sanitizeMarkdownInline(
+    assertNonEmptyStrField(input.sha256Filename, 'sha256Filename'),
+  );
+  const aggSha = sanitizeMarkdownInline(
+    assertNonEmptyStrField(input.aggregateSha256, 'aggregateSha256'),
+  );
+  const archSha = sanitizeMarkdownInline(
+    assertNonEmptyStrField(input.archiveSha256, 'archiveSha256'),
+  );
+  if (
+    typeof input.archiveBytes !== 'number' ||
+    !Number.isSafeInteger(input.archiveBytes) ||
+    input.archiveBytes < 0
+  ) {
+    throw new Error(
+      `Invalid archiveBytes "${formatUntrustedValue(input.archiveBytes)}" (expected non-negative safe integer).`,
+    );
+  }
+  if (
+    typeof input.archiveFileCount !== 'number' ||
+    !Number.isSafeInteger(input.archiveFileCount) ||
+    input.archiveFileCount < 0
+  ) {
+    throw new Error(
+      `Invalid archiveFileCount "${formatUntrustedValue(input.archiveFileCount)}" (expected non-negative safe integer).`,
+    );
+  }
+  if (typeof input.budgetsOk !== 'boolean') {
+    throw new Error(
+      `Invalid budgetsOk "${formatUntrustedValue(input.budgetsOk)}" (expected boolean).`,
+    );
+  }
   const archiveKb = roundKb(bytesToDecimalKb(input.archiveBytes)).toFixed(2);
-  const smoke = input.smoke ?? null;
-  const diff = input.diff ?? null;
+  let smoke: ReleaseNotesSmokeSummary | null = null;
+  if (input.smoke !== undefined && input.smoke !== null) {
+    const rawSmoke: unknown = input.smoke;
+    if (!isPlainObject(rawSmoke)) {
+      throw new Error(
+        `Invalid smoke summary "${formatUntrustedValue(rawSmoke)}" (expected plain object or null).`,
+      );
+    }
+    if (typeof rawSmoke['ok'] !== 'boolean') {
+      throw new Error(
+        `Invalid smoke.ok "${formatUntrustedValue(rawSmoke['ok'])}" (expected boolean).`,
+      );
+    }
+    if (rawSmoke['rootPreviewOk'] !== null && typeof rawSmoke['rootPreviewOk'] !== 'boolean') {
+      throw new Error(
+        `Invalid smoke.rootPreviewOk "${formatUntrustedValue(rawSmoke['rootPreviewOk'])}" (expected boolean or null).`,
+      );
+    }
+    if (rawSmoke['subpathOk'] !== null && typeof rawSmoke['subpathOk'] !== 'boolean') {
+      throw new Error(
+        `Invalid smoke.subpathOk "${formatUntrustedValue(rawSmoke['subpathOk'])}" (expected boolean or null).`,
+      );
+    }
+    const rawDevParity = rawSmoke['devParityStatus'];
+    if (
+      rawDevParity !== null &&
+      rawDevParity !== 'PASS' &&
+      rawDevParity !== 'FAIL' &&
+      rawDevParity !== 'SKIPPED'
+    ) {
+      throw new Error(
+        `Invalid smoke.devParityStatus "${formatUntrustedValue(rawDevParity)}" (expected "PASS", "FAIL", "SKIPPED", or null).`,
+      );
+    }
+    const rawShots = rawSmoke['screenshots'];
+    if (!Array.isArray(rawShots)) {
+      throw new Error(
+        `Invalid smoke.screenshots "${formatUntrustedValue(rawShots)}" (expected array).`,
+      );
+    }
+    const validatedShots: ReleaseNotesScreenshotEntry[] = [];
+    for (let i = 0; i < rawShots.length; i += 1) {
+      if (!(i in rawShots)) {
+        throw new Error(`Invalid smoke.screenshots[${i}] (sparse array hole is forbidden).`);
+      }
+      const rawShot: unknown = rawShots[i];
+      if (!isPlainObject(rawShot)) {
+        throw new Error(
+          `Invalid smoke.screenshots[${i}] "${formatUntrustedValue(rawShot)}" (expected plain object).`,
+        );
+      }
+      const sKind = rawShot['kind'];
+      if (sKind !== 'explore' && sKind !== 'battle' && sKind !== 'final') {
+        throw new Error(
+          `Invalid smoke.screenshots[${i}].kind "${formatUntrustedValue(sKind)}" (expected "explore", "battle", or "final").`,
+        );
+      }
+      const sRel = assertNonEmptyStrField(rawShot['relativePath'], `smoke.screenshots[${i}].relativePath`);
+      const sSha = assertNonEmptyStrField(rawShot['sha256'], `smoke.screenshots[${i}].sha256`);
+      const sWidth = rawShot['width'];
+      const sHeight = rawShot['height'];
+      const sBytes = rawShot['bytes'];
+      if (typeof sWidth !== 'number' || !Number.isSafeInteger(sWidth) || sWidth <= 0) {
+        throw new Error(
+          `Invalid smoke.screenshots[${i}].width "${formatUntrustedValue(sWidth)}" (expected positive safe integer).`,
+        );
+      }
+      if (typeof sHeight !== 'number' || !Number.isSafeInteger(sHeight) || sHeight <= 0) {
+        throw new Error(
+          `Invalid smoke.screenshots[${i}].height "${formatUntrustedValue(sHeight)}" (expected positive safe integer).`,
+        );
+      }
+      if (typeof sBytes !== 'number' || !Number.isSafeInteger(sBytes) || sBytes < 0) {
+        throw new Error(
+          `Invalid smoke.screenshots[${i}].bytes "${formatUntrustedValue(sBytes)}" (expected non-negative safe integer).`,
+        );
+      }
+      validatedShots.push({
+        kind: sKind,
+        relativePath: sRel,
+        bytes: sBytes,
+        width: sWidth,
+        height: sHeight,
+        sha256: sSha,
+      });
+    }
+    smoke = {
+      ok: rawSmoke['ok'],
+      rootPreviewOk: rawSmoke['rootPreviewOk'],
+      subpathOk: rawSmoke['subpathOk'],
+      devParityStatus: rawDevParity,
+      screenshots: validatedShots,
+    };
+  }
+
+  let diff: ReleaseNotesDiffSummary | null = null;
+  if (input.diff !== undefined && input.diff !== null) {
+    const rawDiff: unknown = input.diff;
+    if (!isPlainObject(rawDiff)) {
+      throw new Error(
+        `Invalid diff summary "${formatUntrustedValue(rawDiff)}" (expected plain object or null).`,
+      );
+    }
+    const assertNullableNonEmptyStr = (value: unknown, field: string): string | null => {
+      if (value === null) {
+        return null;
+      }
+      if (typeof value !== 'string' || value.trim().length === 0) {
+        throw new Error(
+          `Invalid diff.${field} "${formatUntrustedValue(value)}" (expected non-empty string or null).`,
+        );
+      }
+      return value;
+    };
+    const assertNullableFiniteNum = (value: unknown, field: string): number | null => {
+      if (value === null) {
+        return null;
+      }
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new Error(
+          `Invalid diff.${field} "${formatUntrustedValue(value)}" (expected finite number or null).`,
+        );
+      }
+      return value;
+    };
+    const assertNullableNonNegInt = (value: unknown, field: string): number | null => {
+      if (value === null) {
+        return null;
+      }
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+        throw new Error(
+          `Invalid diff.${field} "${formatUntrustedValue(value)}" (expected non-negative safe integer or null).`,
+        );
+      }
+      return value;
+    };
+    const headAggregateSha256 = assertNonEmptyStrField(
+      rawDiff['headAggregateSha256'],
+      'diff.headAggregateSha256',
+    );
+    diff = {
+      basePackageName: assertNullableNonEmptyStr(rawDiff['basePackageName'], 'basePackageName'),
+      basePackageVersion: assertNullableNonEmptyStr(
+        rawDiff['basePackageVersion'],
+        'basePackageVersion',
+      ),
+      baseAggregateSha256: assertNullableNonEmptyStr(
+        rawDiff['baseAggregateSha256'],
+        'baseAggregateSha256',
+      ),
+      headAggregateSha256,
+      jsRawBaseKb: assertNullableFiniteNum(rawDiff['jsRawBaseKb'], 'jsRawBaseKb'),
+      jsRawHeadKb: assertNullableFiniteNum(rawDiff['jsRawHeadKb'], 'jsRawHeadKb'),
+      jsRawDeltaKb: assertNullableFiniteNum(rawDiff['jsRawDeltaKb'], 'jsRawDeltaKb'),
+      jsGzipBaseKb: assertNullableFiniteNum(rawDiff['jsGzipBaseKb'], 'jsGzipBaseKb'),
+      jsGzipHeadKb: assertNullableFiniteNum(rawDiff['jsGzipHeadKb'], 'jsGzipHeadKb'),
+      jsGzipDeltaKb: assertNullableFiniteNum(rawDiff['jsGzipDeltaKb'], 'jsGzipDeltaKb'),
+      addedChunks: assertNullableNonNegInt(rawDiff['addedChunks'], 'addedChunks'),
+      removedChunks: assertNullableNonNegInt(rawDiff['removedChunks'], 'removedChunks'),
+      regressedChunks: assertNullableNonNegInt(rawDiff['regressedChunks'], 'regressedChunks'),
+      improvedChunks: assertNullableNonNegInt(rawDiff['improvedChunks'], 'improvedChunks'),
+      unchangedChunks: assertNullableNonNegInt(rawDiff['unchangedChunks'], 'unchangedChunks'),
+    };
+  }
 
   const lines: string[] = [];
   lines.push(`# Release Handoff — \`${pkgName}@${pkgVer}\``);

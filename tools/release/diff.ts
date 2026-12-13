@@ -909,6 +909,12 @@ export function loadManifestFromReleaseInput(
   ) {
     throw new Error('Release input path must be a non-empty valid path.');
   }
+  const rawOptions: unknown = options;
+  if (rawOptions !== undefined && !isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid load options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
   assertSafeDiffWindowsPath(inputPath, inputPath, 'release input');
 
   const maxManifestBytes =
@@ -1247,6 +1253,15 @@ function validateThresholds(thresholds: ReleaseDiffThresholds | undefined): {
   readonly maxJsRawDeltaKb: number | null;
   readonly maxJsGzipDeltaKb: number | null;
 } {
+  if (
+    thresholds !== undefined &&
+    thresholds.failOnBudget !== undefined &&
+    typeof thresholds.failOnBudget !== 'boolean'
+  ) {
+    throw new Error(
+      `Invalid failOnBudget "${formatUntrustedValue(thresholds.failOnBudget)}" (expected boolean).`,
+    );
+  }
   const failOnBudget = thresholds?.failOnBudget === true;
   const rawMax = thresholds?.maxJsRawDeltaKb ?? null;
   const gzipMax = thresholds?.maxJsGzipDeltaKb ?? null;
@@ -1290,9 +1305,63 @@ export function diffReleaseManifests(
   headManifestInput: BuildManifest,
   options?: DiffManifestOptions,
 ): ReleaseDiffReport {
+  const rawOptions: unknown = options;
+  if (rawOptions !== undefined && !isPlainObject(rawOptions)) {
+    throw new Error(
+      `Invalid diff options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
+    );
+  }
+  if (options !== undefined && 'budgets' in options && options.budgets !== undefined) {
+    if (!isPlainObject(options.budgets)) {
+      throw new Error(
+        `Invalid budgets option "${formatUntrustedValue(options.budgets)}" (expected ReleaseBudgetConfig object).`,
+      );
+    }
+  }
+  if (options !== undefined && 'thresholds' in options && options.thresholds !== undefined) {
+    if (!isPlainObject(options.thresholds)) {
+      throw new Error(
+        `Invalid thresholds option "${formatUntrustedValue(options.thresholds)}" (expected plain object).`,
+      );
+    }
+  }
+  const validateMetaOption = (
+    rawMeta: unknown,
+    label: 'baseMeta' | 'headMeta',
+  ): { readonly inputPath: string; readonly inputKind: ReleaseInputKind } | undefined => {
+    if (rawMeta === undefined) {
+      return undefined;
+    }
+    if (!isPlainObject(rawMeta)) {
+      throw new Error(
+        `Invalid ${label} option "${formatUntrustedValue(rawMeta)}" (expected plain object).`,
+      );
+    }
+    const metaPath = rawMeta['inputPath'];
+    const metaKind = rawMeta['inputKind'];
+    if (typeof metaPath !== 'string' || metaPath.trim().length === 0 || CONTROL_CHARS_RE.test(metaPath)) {
+      throw new Error(
+        `Invalid ${label}.inputPath "${formatUntrustedValue(metaPath)}" (expected non-empty string without control characters).`,
+      );
+    }
+    if (metaKind !== 'manifest-file' && metaKind !== 'dist-dir' && metaKind !== 'tar-gz') {
+      throw new Error(
+        `Invalid ${label}.inputKind "${formatUntrustedValue(metaKind)}" (expected "manifest-file", "dist-dir", or "tar-gz").`,
+      );
+    }
+    return { inputPath: metaPath, inputKind: metaKind };
+  };
+  const validatedBaseMeta =
+    options !== undefined && 'baseMeta' in options
+      ? validateMetaOption(options.baseMeta, 'baseMeta')
+      : undefined;
+  const validatedHeadMeta =
+    options !== undefined && 'headMeta' in options
+      ? validateMetaOption(options.headMeta, 'headMeta')
+      : undefined;
   const baseManifest = validateBuildManifest(baseManifestInput, 'base manifest');
   const headManifest = validateBuildManifest(headManifestInput, 'head manifest');
-  const budgets = options?.budgets ?? DEFAULT_RELEASE_BUDGETS;
+  const budgets = options?.budgets !== undefined ? options.budgets : DEFAULT_RELEASE_BUDGETS;
   const normalizedThresholds = validateThresholds(options?.thresholds);
 
   const headBudgets = evaluateBuildBudgets(headManifest, budgets);
@@ -1545,8 +1614,8 @@ export function diffReleaseManifests(
 
   return {
     ok: gates.ok,
-    base: buildMetadataSummary(baseManifest, options?.baseMeta),
-    head: buildMetadataSummary(headManifest, options?.headMeta),
+    base: buildMetadataSummary(baseManifest, validatedBaseMeta),
+    head: buildMetadataSummary(headManifest, validatedHeadMeta),
     summary: {
       addedChunks,
       removedChunks,
@@ -1817,17 +1886,27 @@ export function runReleaseDiff(
     'maxManifestBytes' in options ? options.maxManifestBytes : undefined;
   const maxArchiveBytes =
     'maxArchiveBytes' in options ? options.maxArchiveBytes : undefined;
+  let budgets: ReleaseBudgetConfig = DEFAULT_RELEASE_BUDGETS;
+  if ('budgets' in options && options.budgets !== undefined) {
+    if (!isPlainObject(options.budgets)) {
+      throw new Error(
+        `Invalid budgets option "${formatUntrustedValue(options.budgets)}" (expected ReleaseBudgetConfig object).`,
+      );
+    }
+    budgets = options.budgets;
+  }
   const loadOpts: LoadManifestOptions = {
     ...(maxManifestBytes !== undefined ? { maxManifestBytes } : {}),
     ...(maxArchiveBytes !== undefined ? { maxArchiveBytes } : {}),
   };
 
+  if (options.failOnBudget !== undefined && typeof options.failOnBudget !== 'boolean') {
+    throw new Error(
+      `Invalid failOnBudget "${formatUntrustedValue(options.failOnBudget)}" (expected boolean).`,
+    );
+  }
   const baseLoaded = loadManifestFromReleaseInput(resolvedBasePath, loadOpts);
   const headLoaded = loadManifestFromReleaseInput(resolvedHeadPath, loadOpts);
-  const budgets =
-    'budgets' in options && options.budgets !== undefined
-      ? options.budgets
-      : DEFAULT_RELEASE_BUDGETS;
 
   return diffReleaseManifests(baseLoaded.manifest, headLoaded.manifest, {
     budgets,

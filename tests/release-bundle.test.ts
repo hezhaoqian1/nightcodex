@@ -2201,26 +2201,57 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
         openSpy.mockRestore();
       }
 
-      // 11. Hostile / invalid API inputs return { ok: false } without throwing
+      // 11. Hostile / invalid API inputs return { ok: false } with explicit diagnostics without throwing or UNC lstatSync
       const hostile = verifyReleaseBundle({
         bundleDir: Object.assign(Object.create(null), { toString: null }) as unknown as string,
       });
       expect(hostile.ok).toBe(false);
-      expect(verifyReleaseBundle({ bundleDir: '' }).ok).toBe(false);
-      expect(verifyReleaseBundle({ bundleDir: path.join(tmp, 'does-not-exist') }).ok).toBe(false);
-      expect(verifyReleaseBundle({ bundleDir: fastReceipt }).ok).toBe(false);
-      expect(verifyReleaseBundle({ bundleDir: realBundle, maxManifestBytes: 0 }).ok).toBe(false);
-      expect(verifyReleaseBundle({ bundleDir: realBundle, maxFileBytes: -1 }).ok).toBe(false);
-      expect(verifyReleaseBundle({ bundleDir: realBundle, maxReceiptBytes: Number.NaN }).ok).toBe(
-        false,
+      expect(hostile.errors.some((e) => /Bundle directory.*non-empty/i.test(e)), hostile.errors.join('\n')).toBe(
+        true,
       );
-      expect(
-        verifyReleaseBundle({ bundleDir: realBundle, maxArchiveUncompressedBytes: 0 }).ok,
-      ).toBe(false);
+
+      for (const [label, opts, expectedRe] of [
+        ['empty', { bundleDir: '' }, /Bundle directory.*non-empty/i],
+        ['missing', { bundleDir: path.join(tmp, 'does-not-exist') }, /does not exist|cannot be inspected/i],
+        ['file-not-dir', { bundleDir: fastReceipt }, /regular directory|must be a regular/i],
+        ['maxManifestBytes=0', { bundleDir: realBundle, maxManifestBytes: 0 }, /Invalid maxManifestBytes/i],
+        ['maxFileBytes=-1', { bundleDir: realBundle, maxFileBytes: -1 }, /Invalid maxFileBytes/i],
+        ['maxReceiptBytes=NaN', { bundleDir: realBundle, maxReceiptBytes: Number.NaN }, /Invalid maxReceiptBytes/i],
+        [
+          'maxArchiveUncompressedBytes=0',
+          { bundleDir: realBundle, maxArchiveUncompressedBytes: 0 },
+          /Invalid maxArchiveUncompressedBytes/i,
+        ],
+      ] as const) {
+        const res = verifyReleaseBundle(opts);
+        expect(res.ok, label).toBe(false);
+        expect(
+          res.errors.some((e) => expectedRe.test(e)),
+          `${label}: expected ${String(expectedRe)}, got:\n${res.errors.join('\n')}`,
+        ).toBe(true);
+      }
       if (process.platform === 'win32') {
-        expect(verifyReleaseBundle({ bundleDir: '\\\\attacker\\share\\b' }).ok).toBe(false);
-        expect(verifyReleaseBundle({ bundleDir: 'C:rel' }).ok).toBe(false);
-        expect(verifyReleaseBundle({ bundleDir: 'CON' }).ok).toBe(false);
+        const lstatSpy = vi.spyOn(fs, 'lstatSync');
+        try {
+          for (const [badWin, expectedRe] of [
+            ['\\\\attacker\\share\\b', /UNC|device|forbidden/i],
+            ['C:rel', /drive-relative/i],
+            ['CON', /reserved device name/i],
+          ] as const) {
+            const res = verifyReleaseBundle({ bundleDir: badWin });
+            expect(res.ok, badWin).toBe(false);
+            expect(
+              res.errors.some((e) => expectedRe.test(e)),
+              `${badWin}: got ${res.errors.join('\n')}`,
+            ).toBe(true);
+          }
+          expect(
+            lstatSpy.mock.calls.some((args) => /attacker/i.test(String(args[0]))),
+            'verifyReleaseBundle must never lstatSync Windows UNC bundleDir',
+          ).toBe(false);
+        } finally {
+          lstatSpy.mockRestore();
+        }
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -2926,6 +2957,98 @@ describe('Commit 16: bundle:release --verify <bundle-dir> & Post-C15 P2 hardenin
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 17e Deep Spot-Check (F7): renderReleaseNotesMarkdown validates input shape, string fields, and numeric bounds without TypeError or NaN', () => {
+    const validInput = {
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      mode: 'fast' as const,
+      aggregateSha256: 'a'.repeat(64),
+      archiveSha256: 'b'.repeat(64),
+      archiveFilename: 'nightcodex-0.1.0.tar.gz',
+      archiveBytes: 1024,
+      archiveFileCount: 5,
+      sha256Filename: 'nightcodex-0.1.0.tar.gz.sha256',
+      budgetsOk: true,
+    };
+    expect(renderReleaseNotesMarkdown(validInput)).toContain('nightcodex@0.1.0');
+
+    for (const [label, badInput, expectedRe] of [
+      ['null', null, /Invalid release notes input/i],
+      ['array', [], /Invalid release notes input/i],
+      ['hostile-pkg', { ...validInput, packageName: Object.create(null) }, /Invalid packageName/i],
+      ['nan-bytes', { ...validInput, archiveBytes: Number.NaN }, /Invalid archiveBytes/i],
+      ['neg-count', { ...validInput, archiveFileCount: -1 }, /Invalid archiveFileCount/i],
+      ['bad-mode', { ...validInput, mode: 'invalid' }, /Invalid mode/i],
+      ['bad-budgetsOk', { ...validInput, budgetsOk: 'yes' }, /Invalid budgetsOk/i],
+      ['smoke-empty-obj', { ...validInput, smoke: {} }, /Invalid smoke/i],
+      [
+        'smoke-hostile-devParity',
+        {
+          ...validInput,
+          smoke: {
+            ok: true,
+            rootPreviewOk: null,
+            subpathOk: null,
+            devParityStatus: Object.create(null),
+            screenshots: [],
+          },
+        },
+        /Invalid smoke\.devParityStatus/i,
+      ],
+      [
+        'smoke-sparse-screenshots',
+        {
+          ...validInput,
+          smoke: {
+            ok: true,
+            rootPreviewOk: true,
+            subpathOk: true,
+            devParityStatus: 'PASS',
+            screenshots: new Array(1),
+          },
+        },
+        /Invalid smoke\.screenshots/i,
+      ],
+      ['diff-empty-obj', { ...validInput, diff: {} }, /Invalid diff/i],
+      [
+        'diff-nan-kb',
+        {
+          ...validInput,
+          diff: {
+            basePackageName: null,
+            basePackageVersion: null,
+            baseAggregateSha256: null,
+            headAggregateSha256: 'a'.repeat(64),
+            jsRawBaseKb: Number.NaN,
+            jsRawHeadKb: 100,
+            jsRawDeltaKb: Number.NaN,
+            jsGzipBaseKb: null,
+            jsGzipHeadKb: null,
+            jsGzipDeltaKb: null,
+            addedChunks: null,
+            removedChunks: null,
+            regressedChunks: null,
+            improvedChunks: null,
+            unchangedChunks: null,
+          },
+        },
+        /Invalid diff\.jsRawBaseKb/i,
+      ],
+    ] as const) {
+      expect(() => {
+        try {
+          renderReleaseNotesMarkdown(
+            badInput as unknown as Parameters<typeof renderReleaseNotesMarkdown>[0],
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }, label).toThrow(expectedRe);
     }
   });
 });

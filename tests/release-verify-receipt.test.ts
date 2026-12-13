@@ -2189,4 +2189,14 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 17e Deep Spot-Check (F4): inspectPngHeaderBuffer fails closed on non-Buffer inputs without TypeError', () => {
+    for (const badBuf of [null, undefined, 'not-a-buffer', 123, new Uint8Array(33), Object.create(null)]) {
+      const res = inspectPngHeaderBuffer(badBuf as unknown as Buffer);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error).toMatch(/Invalid PNG buffer/i);
+      }
+    }
+  });
 });

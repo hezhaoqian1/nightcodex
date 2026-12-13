@@ -396,10 +396,25 @@ describe('1. Deterministic tar.gz encoding, RFC 1952 gzip header & USTAR fields'
     expect(() => buildDeterministicTarGz([{ path: 'empty.txt', content: Buffer.alloc(0) }])).toThrow(
       /Zero-byte/i,
     );
-    for (const badPath of ['', '/abs.js', 'C:\\win.js', 'a\\b.js', '../escape.js', 'a/../b.js', 'dir/', 'a\0b.js']) {
-      expect(() =>
-        buildDeterministicTarGz([{ path: badPath, content: Buffer.from('ok') }]),
-      ).toThrow();
+    for (const [badPath, expectedRe] of [
+      ['', /Archive entry path must be non-empty/i],
+      ['/abs.js', /absolute paths are forbidden/i],
+      ['C:\\win.js', /contains control characters or backslashes/i],
+      ['a\\b.js', /contains control characters or backslashes/i],
+      ['../escape.js', /empty or traversal segment is forbidden/i],
+      ['a/../b.js', /empty or traversal segment is forbidden/i],
+      ['dir/', /must not end with "\/"/i],
+      ['a\0b.js', /contains control characters or backslashes/i],
+    ] as const) {
+      expect(() => {
+        try {
+          buildDeterministicTarGz([{ path: badPath, content: Buffer.from('ok') }]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }, badPath).toThrow(expectedRe);
     }
   });
 });
@@ -1835,6 +1850,10 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
           ),
         );
         expect(res.ok, `pack bypass case ${id} must fail`).toBe(false);
+        expect(
+          res.errors.some((e) => /external URL|protocol-relative/i.test(e)),
+          `pack bypass ${id} errors: ${res.errors.join('\n')}`,
+        ).toBe(true);
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -1861,6 +1880,10 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
           ),
         );
         expect(res.ok, `pack CSS bypass ${id} must fail`).toBe(false);
+        expect(
+          res.errors.some((e) => /external URL|protocol-relative/i.test(e)),
+          `pack CSS bypass ${id} errors: ${res.errors.join('\n')}`,
+        ).toBe(true);
       }
 
       for (const [id, extraTag] of [
@@ -1884,6 +1907,10 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
           ),
         );
         expect(res.ok, `pack HTML bypass ${id} must fail`).toBe(false);
+        expect(
+          res.errors.some((e) => /external URL|protocol-relative/i.test(e)),
+          `pack HTML bypass ${id} errors: ${res.errors.join('\n')}`,
+        ).toBe(true);
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -1910,6 +1937,10 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
         ),
       );
       expect(cssBypassRes.ok).toBe(false);
+      expect(
+        cssBypassRes.errors.some((e) => /external URL|protocol-relative/i.test(e)),
+        cssBypassRes.errors.join('\n'),
+      ).toBe(true);
 
       for (const [id, extraHead] of [
         ['apostrophe-style', '<title>Hero\'s Night</title><style>body{background:url(/*c*/"//cdn.evil/bg.png");}</style>'],
@@ -1931,6 +1962,10 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
           ),
         );
         expect(res.ok, `pack R2 HTML bypass ${id} must fail`).toBe(false);
+        expect(
+          res.errors.some((e) => /external URL|protocol-relative/i.test(e)),
+          `pack R2 HTML bypass ${id} errors: ${res.errors.join('\n')}`,
+        ).toBe(true);
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -2482,19 +2517,26 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       const lstatSpyHostile = vi.spyOn(fs, 'lstatSync');
       const readSpyHostile = vi.spyOn(fs, 'readFileSync');
       try {
-        for (const badOpt of [
-          { archivePath: hostileObj },
-          { archivePath: hostileNullToString },
-          { archivePath: relPackedDir.archivePath, sha256FilePath: hostileNullToString },
-          { archivePath: relPackedDir.archivePath, maxUncompressedBytes: 0 },
-          { archivePath: relPackedDir.archivePath, maxUncompressedBytes: -5 },
-          { archivePath: relPackedDir.archivePath, maxUncompressedBytes: Number.NaN },
-          { archivePath: relPackedDir.archivePath, maxUncompressedBytes: hostileNullToString as unknown as number },
-        ]) {
+        for (const [badOpt, expectedRe] of [
+          [{ archivePath: hostileObj }, /Invalid archivePath/i],
+          [{ archivePath: hostileNullToString }, /Invalid archivePath/i],
+          [{ archivePath: relPackedDir.archivePath, sha256FilePath: hostileNullToString }, /Invalid sha256FilePath/i],
+          [{ archivePath: relPackedDir.archivePath, maxUncompressedBytes: 0 }, /Invalid maxUncompressedBytes/i],
+          [{ archivePath: relPackedDir.archivePath, maxUncompressedBytes: -5 }, /Invalid maxUncompressedBytes/i],
+          [{ archivePath: relPackedDir.archivePath, maxUncompressedBytes: Number.NaN }, /Invalid maxUncompressedBytes/i],
+          [
+            { archivePath: relPackedDir.archivePath, maxUncompressedBytes: hostileNullToString as unknown as number },
+            /Invalid maxUncompressedBytes/i,
+          ],
+        ] as const) {
           lstatSpyHostile.mockClear();
           readSpyHostile.mockClear();
           const res = verifyReleaseArchive(badOpt);
           expect(res.ok).toBe(false);
+          expect(
+            res.errors.some((e) => expectedRe.test(e)),
+            `Expected ${String(expectedRe)}, got:\n${res.errors.join('\n')}`,
+          ).toBe(true);
           expect(lstatSpyHostile).not.toHaveBeenCalled();
           expect(readSpyHostile).not.toHaveBeenCalled();
           expect(() => formatPackHumanReport(res)).not.toThrow();
@@ -2629,12 +2671,19 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       for (const badOpts of [null, undefined, 'bad', 123, []] as unknown[]) {
         const vRes = verifyReleaseArchive(badOpts as Parameters<typeof verifyReleaseArchive>[0]);
         expect(vRes.ok).toBe(false);
-        expect(vRes.errors.length).toBeGreaterThan(0);
+        expect(
+          vRes.errors.some((e) => /Invalid verify options/i.test(e)),
+          vRes.errors.join('\n'),
+        ).toBe(true);
 
         const vrRes = verifyAndReadReleaseArchive(
           badOpts as Parameters<typeof verifyAndReadReleaseArchive>[0],
         );
         expect(vrRes.report.ok).toBe(false);
+        expect(
+          vrRes.report.errors.some((e) => /Invalid verify options/i.test(e)),
+          vrRes.report.errors.join('\n'),
+        ).toBe(true);
         expect(vrRes.parsedArchive).toBeNull();
 
         expect(() => {
@@ -2836,6 +2885,130 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
         ).toBe(false);
       } finally {
         mutExLstatSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 17e Deep Spot-Check (F3, F4, F5): packReleaseArchive rejects symlink ancestors top-down, build/parse tar.gz guard non-array/non-Buffer inputs, and verifyReleaseArchive skips dead gzipSync & duplicate ancestor lstatSync', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-c17e-');
+    try {
+      const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+
+      // F3: packReleaseArchive rejects distDir behind live or dangling symlink/junction ancestor top-down
+      const realParent = path.join(tmpRoot, 'real-parent');
+      const realDist = path.join(realParent, 'dist');
+      writeEntriesToDir(realDist, createSyntheticReleaseFiles());
+      const linkParent = path.join(tmpRoot, 'link-parent');
+      fs.symlinkSync(realParent, linkParent, dirLinkType);
+
+      expect(() =>
+        packReleaseArchive({
+          distDir: path.join(linkParent, 'dist'),
+          outDir: path.join(tmpRoot, 'out'),
+          repoRoot: tmpRoot,
+        }),
+      ).toThrow(/forbidden symlink ancestor/i);
+
+      const victimDir = path.join(tmpRoot, 'dangling-victim');
+      fs.mkdirSync(victimDir, { recursive: true });
+      const danglingLink = path.join(tmpRoot, 'dangling-link');
+      fs.symlinkSync(victimDir, danglingLink, dirLinkType);
+      fs.rmSync(victimDir, { recursive: true, force: true });
+
+      const danglingSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        expect(() =>
+          packReleaseArchive({
+            distDir: path.join(danglingLink, 'nested-sub', 'dist'),
+            outDir: path.join(tmpRoot, 'out-dangling'),
+            repoRoot: tmpRoot,
+          }),
+        ).toThrow(/forbidden symlink ancestor/i);
+        expect(danglingSpy.mock.calls.some((args) => String(args[0]).includes('nested-sub'))).toBe(false);
+      } finally {
+        danglingSpy.mockRestore();
+      }
+
+      // F4: buildDeterministicTarGz & parseAndValidateDeterministicTarGz guard invalid inputs without TypeError
+      for (const badEntries of [
+        null,
+        undefined,
+        'bad',
+        [null],
+        [{ path: 123, content: Buffer.from('a') }],
+        [{ path: 'ok.txt', content: 'not-a-buffer' }],
+      ]) {
+        expect(() => {
+          try {
+            buildDeterministicTarGz(badEntries as unknown as TarInputEntry[]);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid archive entr/i);
+      }
+
+      for (const badGz of [null, undefined, 'bad', 123, new Uint8Array(32)]) {
+        expect(() => {
+          try {
+            parseAndValidateDeterministicTarGz(badGz as unknown as Buffer);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid gzip archive buffer/i);
+      }
+
+      // F5a: verifyReleaseArchive skips dead level-9 zlib.gzipSync when build-manifest.json is missing or invalid JSON
+      const missingManifestEntries = createSyntheticReleaseFiles().filter(
+        (e) => e.path !== 'build-manifest.json',
+      );
+      const missingManifestArch = writeArchiveWithSha256(
+        tmpRoot,
+        'no-manifest.tar.gz',
+        buildDeterministicTarGz(missingManifestEntries),
+      );
+      const gzipSpy = vi.spyOn(zlib, 'gzipSync');
+      try {
+        const noManifestRes = verifyReleaseArchive(missingManifestArch);
+        expect(noManifestRes.ok).toBe(false);
+        expect(noManifestRes.errors.some((e) => /missing required release file "build-manifest\.json"/i.test(e))).toBe(
+          true,
+        );
+        expect(
+          gzipSpy.mock.calls.length,
+          'Missing build-manifest.json must trigger 0 dead zlib.gzipSync calls',
+        ).toBe(0);
+      } finally {
+        gzipSpy.mockRestore();
+      }
+
+      // F5b: paired archive + .sha256 in the same directory walks ancestor chain ONCE (not twice!)
+      const nestedDir = path.join(tmpRoot, 'lvl1', 'lvl2');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      const pairedArch = writeArchiveWithSha256(
+        nestedDir,
+        'paired.tar.gz',
+        buildDeterministicTarGz(createSyntheticReleaseFiles()),
+      );
+      const lvl1Path = path.join(tmpRoot, 'lvl1');
+      const pairLstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        const pairRes = verifyReleaseArchive(pairedArch);
+        expect(pairRes.ok, pairRes.errors.join('\n')).toBe(true);
+        const lvl1Checks = pairLstatSpy.mock.calls.filter(
+          (args) => String(args[0]).toLowerCase() === lvl1Path.toLowerCase(),
+        );
+        expect(
+          lvl1Checks.length,
+          `Shared parent ancestor "${lvl1Path}" must be lstatSync'd once, not twice (got ${lvl1Checks.length})`,
+        ).toBe(1);
+      } finally {
+        pairLstatSpy.mockRestore();
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });

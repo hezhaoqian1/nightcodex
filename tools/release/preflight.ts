@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   assertSafeOutDir,
   compareAscii,
+  findForbiddenSymlinkAncestor,
   runReleaseBuild,
   scanArtifactExternalUrls,
   validateWindowsPathSegments,
@@ -536,11 +537,73 @@ function walkAstIterative(
   }
 }
 
+function validateAuditDirPath(
+  raw: unknown,
+  label: string,
+): { readonly ok: true; readonly resolved: string } | { readonly ok: false; readonly error: string } {
+  if (typeof raw !== 'string' || raw.trim().length === 0 || /[\x00-\x1f\x7f]/.test(raw)) {
+    return {
+      ok: false,
+      error: `Invalid ${label} "${formatUntrustedValue(raw)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+    };
+  }
+  const rawWinErr = validateWindowsPathSegments(raw, raw, label);
+  if (rawWinErr !== null) {
+    return { ok: false, error: rawWinErr };
+  }
+  const resolved = path.resolve(raw);
+  const resolvedWinErr = validateWindowsPathSegments(resolved, raw, label);
+  if (resolvedWinErr !== null) {
+    return { ok: false, error: resolvedWinErr };
+  }
+  return { ok: true, resolved };
+}
+
+function readStrictUtf8File(
+  filePath: string,
+  displayRel: string,
+  violations: string[],
+): string | null {
+  let rawBuf: Buffer;
+  try {
+    rawBuf = fs.readFileSync(filePath);
+  } catch (err: unknown) {
+    violations.push(`${displayRel}: failed to read file (${formatUnknownError(err)}).`);
+    return null;
+  }
+  try {
+    return STRICT_UTF8_DECODER.decode(rawBuf);
+  } catch (decodeErr: unknown) {
+    violations.push(`${displayRel}: file is not valid UTF-8 (${formatUnknownError(decodeErr)}).`);
+    return null;
+  }
+}
+
 export function auditOriginalityRedline(
   repoRoot: string = REPO_ROOT,
   distDir?: string,
 ): StaticAuditResult {
-  const resolvedRoot = path.resolve(repoRoot);
+  const rootCheck = validateAuditDirPath(repoRoot, 'repoRoot');
+  if (!rootCheck.ok) {
+    return {
+      ok: false,
+      scannedFiles: 0,
+      violations: [rootCheck.error],
+    };
+  }
+  let resolvedDist: string | null = null;
+  if (distDir !== undefined) {
+    const distCheck = validateAuditDirPath(distDir, 'distDir');
+    if (!distCheck.ok) {
+      return {
+        ok: false,
+        scannedFiles: 0,
+        violations: [distCheck.error],
+      };
+    }
+    resolvedDist = distCheck.resolved;
+  }
+  const resolvedRoot = rootCheck.resolved;
   const violations: string[] = [];
   const skipDirs = new Set(['node_modules', '.git']);
 
@@ -587,36 +650,42 @@ export function auditOriginalityRedline(
   }
 
   const distFiles: string[] = [];
-  if (distDir !== undefined) {
-    const resolvedDist = path.resolve(distDir);
-    let distStat: fs.Stats | null = null;
-    try {
-      distStat = fs.lstatSync(resolvedDist);
-    } catch {
-      distStat = null;
-    }
-    if (distStat === null || distStat.isSymbolicLink() || !distStat.isDirectory()) {
-      violations.push(`dist directory is missing or invalid for originality scan: "${resolvedDist}".`);
-    } else {
-      collectFilesDeterministic(
-        resolvedDist,
-        { allowedExtensions: DIST_TEXT_EXTENSIONS, rejectSymlinks: true },
-        distFiles,
-        violations,
+  if (resolvedDist !== null) {
+    const distAncestorCheck = findForbiddenSymlinkAncestor(resolvedDist);
+    if (distAncestorCheck.kind === 'symlink') {
+      violations.push(
+        `dist directory "${resolvedDist}" traverses forbidden symlink ancestor "${distAncestorCheck.ancestor}".`,
       );
-      if (distFiles.length === 0) {
-        violations.push(`dist directory "${resolvedDist}" contains 0 scannable text artifacts.`);
+    } else if (distAncestorCheck.kind === 'error') {
+      violations.push(
+        `Failed to inspect dist ancestor "${distAncestorCheck.ancestor}": ${distAncestorCheck.message}`,
+      );
+    } else {
+      let distStat: fs.Stats | null = null;
+      try {
+        distStat = fs.lstatSync(resolvedDist);
+      } catch {
+        distStat = null;
+      }
+      if (distStat === null || distStat.isSymbolicLink() || !distStat.isDirectory()) {
+        violations.push(`dist directory is missing or invalid for originality scan: "${resolvedDist}".`);
+      } else {
+        collectFilesDeterministic(
+          resolvedDist,
+          { allowedExtensions: DIST_TEXT_EXTENSIONS, rejectSymlinks: true },
+          distFiles,
+          violations,
+        );
+        if (distFiles.length === 0) {
+          violations.push(`dist directory "${resolvedDist}" contains 0 scannable text artifacts.`);
+        }
       }
     }
   }
 
   const scanFile = (absPath: string, displayRel: string): void => {
-    let content: string;
-    try {
-      content = fs.readFileSync(absPath, 'utf8');
-    } catch (err: unknown) {
-      const msg = formatUnknownError(err);
-      violations.push(`${displayRel}: failed to read file (${msg}).`);
+    const content = readStrictUtf8File(absPath, displayRel, violations);
+    if (content === null) {
       return;
     }
     for (const pattern of FORBIDDEN_ORIGINALITY_PATTERNS) {
@@ -629,8 +698,7 @@ export function auditOriginalityRedline(
   for (const f of repoFiles) {
     scanFile(f, toPosixRelative(resolvedRoot, f));
   }
-  if (distDir !== undefined) {
-    const resolvedDist = path.resolve(distDir);
+  if (resolvedDist !== null) {
     for (const f of distFiles) {
       scanFile(f, `dist/${toPosixRelative(resolvedDist, f)}`);
     }
@@ -650,7 +718,15 @@ export function auditOriginalityRedline(
 }
 
 export function auditSimImportPurity(repoRoot: string = REPO_ROOT): StaticAuditResult {
-  const resolvedRoot = path.resolve(repoRoot);
+  const rootCheck = validateAuditDirPath(repoRoot, 'repoRoot');
+  if (!rootCheck.ok) {
+    return {
+      ok: false,
+      scannedFiles: 0,
+      violations: [rootCheck.error],
+    };
+  }
+  const resolvedRoot = rootCheck.resolved;
   const srcDir = path.join(resolvedRoot, 'src');
   const simDir = path.join(srcDir, 'sim');
   const toolsDir = path.join(resolvedRoot, 'tools');
@@ -685,12 +761,8 @@ export function auditSimImportPurity(repoRoot: string = REPO_ROOT): StaticAuditR
 
   for (const filePath of files) {
     const rel = toPosixRelative(resolvedRoot, filePath);
-    let content: string;
-    try {
-      content = fs.readFileSync(filePath, 'utf8');
-    } catch (err: unknown) {
-      const msg = formatUnknownError(err);
-      violations.push(`${rel}: failed to read file (${msg}).`);
+    const content = readStrictUtf8File(filePath, rel, violations);
+    if (content === null) {
       continue;
     }
 
@@ -764,7 +836,15 @@ export function auditSimImportPurity(repoRoot: string = REPO_ROOT): StaticAuditR
 }
 
 export function auditReleaseToolsCodeQuality(repoRoot: string = REPO_ROOT): StaticAuditResult {
-  const resolvedRoot = path.resolve(repoRoot);
+  const rootCheck = validateAuditDirPath(repoRoot, 'repoRoot');
+  if (!rootCheck.ok) {
+    return {
+      ok: false,
+      scannedFiles: 0,
+      violations: [rootCheck.error],
+    };
+  }
+  const resolvedRoot = rootCheck.resolved;
   const releaseToolsDir = path.join(resolvedRoot, 'tools', 'release');
   const violations: string[] = [];
   const files: string[] = [];
@@ -788,12 +868,8 @@ export function auditReleaseToolsCodeQuality(repoRoot: string = REPO_ROOT): Stat
 
   for (const filePath of files) {
     const rel = toPosixRelative(resolvedRoot, filePath);
-    let raw: string;
-    try {
-      raw = fs.readFileSync(filePath, 'utf8');
-    } catch (err: unknown) {
-      const msg = formatUnknownError(err);
-      violations.push(`${rel}: failed to read file (${msg}).`);
+    const raw = readStrictUtf8File(filePath, rel, violations);
+    if (raw === null) {
       continue;
     }
 
@@ -853,37 +929,35 @@ export function auditReleaseToolsCodeQuality(repoRoot: string = REPO_ROOT): Stat
 }
 
 export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
-  if (
-    typeof distDir !== 'string' ||
-    distDir.trim().length === 0 ||
-    /[\x00-\x1f\x7f]/.test(distDir)
-  ) {
+  const distCheck = validateAuditDirPath(distDir, 'distDir');
+  if (!distCheck.ok) {
+    return {
+      ok: false,
+      scannedFiles: 0,
+      allowlistedCount: 0,
+      violations: [distCheck.error],
+    };
+  }
+  const resolvedDist = distCheck.resolved;
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolvedDist);
+  if (ancestorCheck.kind === 'symlink') {
     return {
       ok: false,
       scannedFiles: 0,
       allowlistedCount: 0,
       violations: [
-        `Invalid distDir "${formatUntrustedValue(distDir)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+        `Build output directory "${resolvedDist}" traverses forbidden symlink ancestor "${ancestorCheck.ancestor}".`,
       ],
     };
   }
-  const rawWinErr = validateWindowsPathSegments(distDir, distDir, 'distDir');
-  if (rawWinErr !== null) {
+  if (ancestorCheck.kind === 'error') {
     return {
       ok: false,
       scannedFiles: 0,
       allowlistedCount: 0,
-      violations: [rawWinErr],
-    };
-  }
-  const resolvedDist = path.resolve(distDir);
-  const resolvedWinErr = validateWindowsPathSegments(resolvedDist, distDir, 'distDir');
-  if (resolvedWinErr !== null) {
-    return {
-      ok: false,
-      scannedFiles: 0,
-      allowlistedCount: 0,
-      violations: [resolvedWinErr],
+      violations: [
+        `Failed to inspect build output ancestor "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
+      ],
     };
   }
   const violations: string[] = [];
@@ -1016,8 +1090,8 @@ export function extractStepFailureDiagnosticLines(
   maxLines: number = MAX_HUMAN_STEP_ERROR_LINES,
 ): string[] {
   const limit = Number.isSafeInteger(maxLines) && maxLines > 0 ? maxLines : MAX_HUMAN_STEP_ERROR_LINES;
-  const stderrLines = cleanDiagnosticLines(stderr);
-  const stdoutLines = cleanDiagnosticLines(stdout);
+  const stderrLines = typeof stderr === 'string' ? cleanDiagnosticLines(stderr) : [];
+  const stdoutLines = typeof stdout === 'string' ? cleanDiagnosticLines(stdout) : [];
   if (stderrLines.length === 0 && stdoutLines.length === 0) {
     return [];
   }
@@ -1238,10 +1312,48 @@ export async function runNodeCommandStep(options: {
   if (rawCwdWinErr !== null) {
     throw new Error(rawCwdWinErr);
   }
-  if (!Array.isArray(options.args) || options.args.some((arg) => typeof arg !== 'string')) {
+  const resolvedCwd = path.resolve(options.cwd);
+  const resolvedCwdWinErr = validateWindowsPathSegments(resolvedCwd, options.cwd, 'cwd');
+  if (resolvedCwdWinErr !== null) {
+    throw new Error(resolvedCwdWinErr);
+  }
+  if (!Array.isArray(options.args)) {
     throw new Error(
-      `Invalid step args "${formatUntrustedValue(options.args)}" (expected array of strings).`,
+      `Invalid step args "${formatUntrustedValue(options.args)}" (expected array of NUL-free strings).`,
     );
+  }
+  const validatedArgs: string[] = [];
+  for (let i = 0; i < options.args.length; i += 1) {
+    if (!(i in options.args)) {
+      throw new Error(
+        `Invalid step args[${i}] (sparse array hole is forbidden; expected array of NUL-free strings).`,
+      );
+    }
+    const arg: unknown = options.args[i];
+    if (typeof arg !== 'string' || arg.includes('\0')) {
+      throw new Error(
+        `Invalid step args "${formatUntrustedValue(options.args)}" (expected array of NUL-free strings).`,
+      );
+    }
+    validatedArgs.push(arg);
+  }
+  let validatedExtraEnv: Record<string, string> | null = null;
+  if (options.extraEnv !== undefined) {
+    const rawExtraEnv: unknown = options.extraEnv;
+    if (!isPlainObject(rawExtraEnv)) {
+      throw new Error(
+        `Invalid step extraEnv "${formatUntrustedValue(rawExtraEnv)}" (expected plain object of NUL-free strings).`,
+      );
+    }
+    validatedExtraEnv = {};
+    for (const [k, v] of Object.entries(rawExtraEnv)) {
+      if (k.length === 0 || k.includes('=') || k.includes('\0') || typeof v !== 'string' || v.includes('\0')) {
+        throw new Error(
+          `Invalid step extraEnv entry "${formatUntrustedValue(k)}" (expected non-empty NUL/equals-free key and NUL-free string value).`,
+        );
+      }
+      validatedExtraEnv[k] = v;
+    }
   }
   if (
     options.timeoutMs !== undefined &&
@@ -1274,9 +1386,9 @@ export async function runNodeCommandStep(options: {
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
     let forceCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const child = spawn(process.execPath, [...options.args], {
-      cwd: options.cwd,
-      env: options.extraEnv !== undefined ? { ...process.env, ...options.extraEnv } : process.env,
+    const child = spawn(process.execPath, validatedArgs, {
+      cwd: resolvedCwd,
+      env: validatedExtraEnv !== null ? { ...process.env, ...validatedExtraEnv } : process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',
