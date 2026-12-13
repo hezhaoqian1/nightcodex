@@ -1667,7 +1667,7 @@ export function formatBaseCampSubModalPerfLine(
   }
   const parts = metrics.map(
     (m) =>
-      `${m.checkpoint}: open=${m.openWallMs}ms firstRaf=${m.firstRafMs}ms LT=${m.longTasksCount}${m.longTasksCount > 0 ? `(max=${m.longTasksMaxMs}ms)` : ''}${m.longTasksSupported ? '' : ' [LT-unsupported]'}`,
+      `${m.checkpoint}: open=${m.openWallMs}ms firstRaf=${m.firstRafMs}ms LT=${m.longTasksCount}${m.longTasksCount > 0 ? `(max=${m.longTasksMaxMs}ms)` : ''}${m.keyAnchored ? '' : ' [unanchored]'}${m.rafMeasured ? '' : ' [raf-unmeasured]'}${m.longTasksSupported ? '' : ' [LT-unsupported]'}`,
   );
   const lowHzSuffix = options?.lowHz === true ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
   return `  subModalPerf ${SHOTS_ON_NON_COMPARABLE_TAG}${lowHzSuffix}: ${parts.join(' | ')}`;
