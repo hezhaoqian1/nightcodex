@@ -2405,7 +2405,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 10,
     enemies: [
-      { speciesId: 'corrode_fungus', row: 'front', levelScale: 0.58, extraShield: 12 },
+      { speciesId: 'corrode_fungus', row: 'front', levelScale: 0.58, extraShield: 16 },
       { speciesId: 'echo_cresset', row: 'back', levelScale: 0.52 },
     ],
     allowEvade: true,

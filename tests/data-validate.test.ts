@@ -5675,13 +5675,13 @@ describe('CodexDataset static validation', () => {
     const amberChime = relicById.get('relic_amber_chime')!;
     expect(
       thresholdBuckler.benefit.value,
-      '[R65 F4 + R74] Common relic_threshold_buckler echo bonus (0.36) must sit strictly below Common relic_amber_chime (0.45)',
+      '[R65 F4 + R74 + Ship7] Common relic_threshold_buckler echo bonus (0.28) must sit strictly below Common relic_amber_chime (0.45)',
     ).toBeLessThan(amberChime.benefit.value);
     expect(thresholdBuckler.drawback, '[R65 F4] relic_threshold_buckler max_hp_mult tradeoff calibrated').toEqual({
       type: 'max_hp_mult',
       value: 0.97,
     });
-    expect(cellsOf('relic_threshold_buckler')[5] ?? '', '[R65 F4 + R74] CODEX relic_threshold_buckler synced to +36%').toContain('+36%');
+    expect(cellsOf('relic_threshold_buckler')[5] ?? '', '[R65 F4 + R74 + Ship7] CODEX relic_threshold_buckler synced to +28%').toContain('+28%');
     expect(cellsOf('relic_threshold_buckler')[6] ?? '', '[R65 F4] CODEX relic_threshold_buckler synced to -3%').toContain('-3%');
     expect(cellsOf('relic_amber_chime')[5] ?? '', '[R65 F4] CODEX relic_amber_chime synced to 45%').toContain('45%');
 
@@ -7933,10 +7933,10 @@ describe('CodexDataset static validation', () => {
     expect(byId.get('relic_bronze_tally')!.drawbackText).toContain('6%');
     expect(byId.get('relic_bone_harpoon')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.93 });
     expect(byId.get('relic_bone_harpoon')!.drawbackText).toContain('7%');
-    expect(byId.get('relic_shatter_net')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.12 });
-    expect(byId.get('relic_shatter_net')!.drawbackText).toContain('12%');
-    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.26 });
-    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('26%');
+    expect(byId.get('relic_shatter_net')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.13 });
+    expect(byId.get('relic_shatter_net')!.drawbackText).toContain('13%');
+    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.28 });
+    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('28%');
     expect(byId.get('relic_bastion_mail')!.benefit).toEqual({ type: 'max_hp_mult', value: 1.18 });
     expect(byId.get('relic_bastion_mail')!.benefitText).toContain('18%');
     expect(byId.get('relic_bastion_mail')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
@@ -7958,8 +7958,8 @@ describe('CodexDataset static validation', () => {
     const codexLines = codexDoc.split('\n');
     expect(codexLines.find((l) => l.startsWith('| `relic_bronze_tally` |')) ?? '').toContain('-6%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bone_harpoon` |')) ?? '').toContain('7%');
-    expect(codexLines.find((l) => l.startsWith('| `relic_shatter_net` |')) ?? '').toContain('12%');
-    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('26%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_shatter_net` |')) ?? '').toContain('13%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('28%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('+18%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('-24%');
     expect(codexLines.find((l) => l.startsWith('| `relic_basalt_cuirass` |')) ?? '').toContain('+13%');
