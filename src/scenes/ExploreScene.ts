@@ -23655,11 +23655,18 @@ export class ExploreScene extends Phaser.Scene {
     traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
     ctx.fillStyle = 'rgba(14, 20, 34, 0.94)';
     ctx.fill();
-    ctx.strokeStyle = isSelectedTarget
-      ? PALETTE.amberBright
-      : withAlpha(PALETTE.foeOchre, 0.82);
-    ctx.lineWidth = isSelectedTarget ? 1.75 : 1.1;
-    ctx.stroke();
+    // Pixel-align border (+0.5px inset) with opaque foeOchre (#DF8466, >=5.77:1 CVD on #090C17)
+    // so 1.1px integer-edge anti-aliasing does not smear the unselected frame into #633F3A (2.19:1).
+    const sx0 = Math.round(pillX);
+    const sy0 = Math.round(pillY);
+    const sw = Math.max(0, Math.round(pillX + pillW) - sx0 - 1);
+    const sh = Math.max(0, Math.round(pillY + pillH) - sy0 - 1);
+    if (sw > 0 && sh > 0) {
+      traceRoundedRect(ctx, sx0 + 0.5, sy0 + 0.5, sw, sh, 3);
+      ctx.strokeStyle = isSelectedTarget ? PALETTE.amberBright : PALETTE.foeOchre;
+      ctx.lineWidth = isSelectedTarget ? 1.75 : 1.25;
+      ctx.stroke();
+    }
 
     // Left accent stripe matching primary foe plate
     ctx.fillStyle = isSelectedTarget ? PALETTE.amberPrimary : PALETTE.foeOchre;
