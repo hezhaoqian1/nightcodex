@@ -29,6 +29,7 @@ export interface SettlementOverlayHandlers {
 export interface SettlementOverlayUpdateOptions {
   readonly reducedMotion?: boolean;
   readonly unlockNoticeTitles?: readonly string[];
+  readonly deferInitialFocus?: boolean;
 }
 
 export interface SettlementOverlayController {
@@ -1090,8 +1091,119 @@ export function mountSettlementOverlay(
     safeSetAttr(unlockBanner, 'data-ding', 'false');
   }
 
+  interface PendingSpriteBake {
+    readonly canvas: HTMLCanvasElement;
+    readonly speciesId: string;
+    readonly clan: Parameters<typeof drawMiniSprite>[2];
+    readonly element: Parameters<typeof drawMiniSprite>[3];
+  }
+  const SETTLEMENT_SPRITE_BATCH_SIZE = 2;
+  const pendingSpriteBakes: PendingSpriteBake[] = [];
+  let pendingSpriteBakeRafId: number | null = null;
+  let spriteBakeSessionId = 0;
+  let pendingFocusRafId: number | null = null;
+
+  function cancelPendingSpriteBakes(): void {
+    spriteBakeSessionId += 1;
+    pendingSpriteBakes.length = 0;
+    const rafId = pendingSpriteBakeRafId;
+    pendingSpriteBakeRafId = null;
+    if (rafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+      } catch {
+        // Best-effort sprite bake rAF teardown.
+      }
+    }
+  }
+
+  function cancelPendingFocusRaf(): void {
+    const rafId = pendingFocusRafId;
+    pendingFocusRafId = null;
+    if (rafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+      } catch {
+        // Best-effort focus rAF teardown.
+      }
+    }
+  }
+
+  function schedulePendingSpriteBakeDrain(sessionId: number): void {
+    if (pendingSpriteBakes.length === 0 || pendingSpriteBakeRafId !== null) {
+      return;
+    }
+    const raf =
+      typeof window !== 'undefined' &&
+      window !== null &&
+      typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame.bind(window)
+        : null;
+    if (raf === null) {
+      while (pendingSpriteBakes.length > 0) {
+        const next = pendingSpriteBakes.shift()!;
+        drawMiniSprite(next.canvas, next.speciesId, next.clan, next.element);
+      }
+      return;
+    }
+    let ranSync = false;
+    try {
+      const id = raf(() => {
+        ranSync = true;
+        pendingSpriteBakeRafId = null;
+        if (destroyed || !openState || sessionId !== spriteBakeSessionId) {
+          pendingSpriteBakes.length = 0;
+          return;
+        }
+        let painted = 0;
+        while (painted < SETTLEMENT_SPRITE_BATCH_SIZE && pendingSpriteBakes.length > 0) {
+          const next = pendingSpriteBakes.shift()!;
+          drawMiniSprite(next.canvas, next.speciesId, next.clan, next.element);
+          painted += 1;
+        }
+        if (pendingSpriteBakes.length > 0) {
+          schedulePendingSpriteBakeDrain(sessionId);
+        }
+      });
+      if (!ranSync) {
+        pendingSpriteBakeRafId = id;
+      }
+    } catch {
+      pendingSpriteBakeRafId = null;
+      while (pendingSpriteBakes.length > 0) {
+        const next = pendingSpriteBakes.shift()!;
+        drawMiniSprite(next.canvas, next.speciesId, next.clan, next.element);
+      }
+    }
+  }
+
+  function focusPrimarySettlementControl(): void {
+    if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
+      focusElementSafely(baseCampBtn);
+    } else if (!restartBtn.disabled) {
+      focusElementSafely(restartBtn);
+    } else if (!codexBtn.hidden) {
+      focusElementSafely(codexBtn);
+    } else {
+      focusElementSafely(card);
+    }
+  }
+
   function clearBoundList(): void {
     clearRevealTimers();
+    cancelPendingSpriteBakes();
     revealItems.length = 0;
     for (const canvas of boundCanvases) {
       try {
@@ -1148,6 +1260,7 @@ export function mountSettlementOverlay(
       lastRenderSignature = null;
       lastBoundSignature = null;
       unlockHighlightFiredForOpen = false;
+      cancelPendingFocusRaf();
       clearBoundList();
       return;
     }
@@ -1465,7 +1578,21 @@ export function mountSettlementOverlay(
           );
 
           const sprite = createEl('canvas', 'nc-canvas-icon');
-          drawMiniSprite(sprite, beast.speciesId, safeClan ?? 'corrode', safeElement ?? 'metal');
+          const spriteStyle = getWritableStyle(sprite);
+          if (spriteStyle !== null) {
+            try {
+              spriteStyle.width = `${SPRITE_SIZES.icon}px`;
+              spriteStyle.height = `${SPRITE_SIZES.icon}px`;
+            } catch {
+              // Ignore read-only/restricted canvas style stubs.
+            }
+          }
+          pendingSpriteBakes.push({
+            canvas: sprite,
+            speciesId: beast.speciesId,
+            clan: safeClan ?? 'corrode',
+            element: safeElement ?? 'metal',
+          });
           boundCanvases.push(sprite);
           const info = createEl('div', 'nc-settlement-beast-info');
           info.appendChild(createEl('span', 'nc-settlement-beast-name', trimmedName));
@@ -1726,18 +1853,43 @@ export function mountSettlementOverlay(
       throw err;
     }
 
-    lastRenderSignature = signature;
+      lastRenderSignature = signature;
     openState = true;
 
+    if (pendingSpriteBakes.length > 0) {
+      schedulePendingSpriteBakeDrain(spriteBakeSessionId);
+    }
+
     if (!wasOpen && openState && !higherOpenOnEnter) {
-      if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
-        focusElementSafely(baseCampBtn);
-      } else if (!restartBtn.disabled) {
-        focusElementSafely(restartBtn);
-      } else if (!codexBtn.hidden) {
-        focusElementSafely(codexBtn);
+      cancelPendingFocusRaf();
+      const shouldDeferFocus = options?.deferInitialFocus === true;
+      const raf =
+        shouldDeferFocus &&
+        typeof window !== 'undefined' &&
+        window !== null &&
+        typeof window.requestAnimationFrame === 'function'
+          ? window.requestAnimationFrame.bind(window)
+          : null;
+      if (raf !== null) {
+        let ranSync = false;
+        try {
+          const id = raf(() => {
+            ranSync = true;
+            pendingFocusRafId = null;
+            if (destroyed || !openState || hasHigherOpenDialog(false)) {
+              return;
+            }
+            focusPrimarySettlementControl();
+          });
+          if (!ranSync) {
+            pendingFocusRafId = id;
+          }
+        } catch {
+          pendingFocusRafId = null;
+          focusPrimarySettlementControl();
+        }
       } else {
-        focusElementSafely(card);
+        focusPrimarySettlementControl();
       }
     }
   }
@@ -1755,6 +1907,8 @@ export function mountSettlementOverlay(
     lastRenderSignature = null;
     lastBoundSignature = null;
     unlockHighlightFiredForOpen = false;
+    cancelPendingFocusRaf();
+    cancelPendingSpriteBakes();
     if (hasWindowListeners && typeof window !== 'undefined') {
       try {
         if (typeof window.removeEventListener === 'function') {

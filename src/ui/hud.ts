@@ -6610,7 +6610,7 @@ export function mountHud(
             createEl(
               'span',
               'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num',
-              `蓄力余 ${remTurns} 回合`,
+              remTurns <= 1 ? '本回合释放' : `蓄力余 ${remTurns} 回合`,
             ),
           );
         }
@@ -6636,6 +6636,16 @@ export function mountHud(
           bossFallback.length > 0 ? bossFallback : '暂无明确意图',
         );
         intentChildren.push(intentEmpty);
+      }
+      // R69-B8K ([R132-1][R128-Play-1]): Hoist Boss charge interrupt cue directly into targetPopIntent so it stays above the 123px 720p fold for both solo & multi-foe Boss battles
+      const hoistedBossInterrupt =
+        unit.isBoss && typeof battle.bossStage?.charge?.interruptLabel === 'string'
+          ? battle.bossStage.charge.interruptLabel.trim()
+          : '';
+      if (hoistedBossInterrupt.length > 0) {
+        intentChildren.push(
+          createEl('div', 'nc-target-pop-boss-interrupt', `破招要点：${hoistedBossInterrupt}`),
+        );
       }
       targetPopIntent.replaceChildren(...intentChildren);
 
@@ -6827,21 +6837,14 @@ export function mountHud(
               ? ` · 目标 ${charge.targetSummary.trim()}`
               : '';
           const pierceTag = charge.pierceShield === true ? '（穿盾）' : '';
+          const timingLabel = rem <= 1 ? '本回合释放' : `余 ${rem} 回合`;
           bossChildren.push(
             createEl(
               'div',
               'nc-target-pop-boss-charge',
-              `蓄力绝技「${ultName}」· 余 ${rem} 回合${targetSum}${pierceTag}`,
+              `蓄力绝技「${ultName}」· ${timingLabel}${targetSum}${pierceTag}`,
             ),
           );
-
-          const rawInterrupt =
-            typeof charge.interruptLabel === 'string' ? charge.interruptLabel.trim() : '';
-          if (rawInterrupt.length > 0) {
-            bossChildren.push(
-              createEl('div', 'nc-target-pop-boss-interrupt', `破招要点：${rawInterrupt}`),
-            );
-          }
         }
         targetPopBoss.replaceChildren(...bossChildren);
       } else if (!targetPopBoss.hidden || hasElementChildrenSafe(targetPopBoss)) {
@@ -7711,7 +7714,10 @@ export function mountHud(
         detailParts.push(`激怒×${safeEnrage}`);
       }
       if (bonusDetails.length > 0) {
-        detailParts.push(`修正明细：${bonusDetails.join('、')}`);
+        detailParts.push(`契修（遗物/词条）：${bonusDetails.join('、')}`);
+      } else if (bonusPct !== 0) {
+        const signedBonusText = bonusPct > 0 ? `+${bonusPct}` : String(bonusPct);
+        detailParts.push(`契修（遗物/词条结契修正）：${signedBonusText}%`);
       }
       if (detailParts.length > 0) {
         bodyNodes.push(createEl('div', 'nc-pact-pop-detail nc-num', detailParts.join(' · ')));
@@ -9311,6 +9317,7 @@ export function mountHud(
       lastAuthoritativeRelicHiddenCount = 0;
       setElementClass(relicPanel, 'nc-relic-panel--has-synergies', hasSynergies);
       setElementClass(bottomDock, 'nc-bottom-dock--relic-synergies', hasSynergies);
+      setElementClass(root, 'nc-hud--synergies-active', hasSynergies);
       if (currentRelics.length > 0 && !relicList.hidden && (hasSynergies || lastRelicListOverflow)) {
         scheduleRelicListOverflowSync();
       }
@@ -10445,8 +10452,10 @@ export function mountHud(
         factorBonusChip.hidden = false;
         factorBonusChip.className =
           bonusPct > 0
-            ? 'nc-factor-chip nc-factor-chip--pos nc-num'
-            : 'nc-factor-chip nc-factor-chip--neg nc-num';
+            ? 'nc-factor-chip nc-factor-chip--pos nc-factor-chip--interactive nc-num'
+            : 'nc-factor-chip nc-factor-chip--neg nc-factor-chip--interactive nc-num';
+        factorBonusChip.tabIndex = 0;
+        factorBonusChip.setAttribute('aria-describedby', 'nc-pact-popover');
         factorBonusChip.textContent = useCompactLabels
           ? bonusPct > 0
             ? `▲契+${bonusPct}%`
@@ -10464,6 +10473,8 @@ export function mountHud(
       } else {
         factorBonusChip.hidden = true;
         factorBonusChip.className = 'nc-factor-chip nc-num';
+        factorBonusChip.tabIndex = -1;
+        factorBonusChip.removeAttribute('aria-describedby');
         factorBonusChip.textContent = '';
         factorBonusChip.title = '';
         factorBonusChip.removeAttribute('aria-label');
@@ -11958,6 +11969,7 @@ export function mountHud(
     if (
       isTargetContainedIn(pactSlot, related) ||
       isTargetContainedIn(bindingChanceWrap, related) ||
+      isTargetContainedIn(bindingFactors, related) ||
       isTargetContainedIn(pactPopover, related)
     ) {
       clearPactPopoverHoverCloseTimer();
@@ -12000,6 +12012,7 @@ export function mountHud(
     if (
       isTargetContainedIn(pactSlot, related) ||
       isTargetContainedIn(bindingChanceWrap, related) ||
+      isTargetContainedIn(bindingFactors, related) ||
       isTargetContainedIn(pactPopover, related)
     ) {
       return;
@@ -12679,6 +12692,10 @@ export function mountHud(
   pactSlot.addEventListener('focusout', onPactTriggerFocusOut);
   bindingChanceWrap.addEventListener('mouseover', onPactTriggerPointerOver);
   bindingChanceWrap.addEventListener('mouseout', onPactTriggerPointerOut);
+  bindingFactors.addEventListener('mouseover', onPactTriggerPointerOver);
+  bindingFactors.addEventListener('mouseout', onPactTriggerPointerOut);
+  bindingFactors.addEventListener('focusin', onPactTriggerFocusIn);
+  bindingFactors.addEventListener('focusout', onPactTriggerFocusOut);
   pactPopover.addEventListener('mouseover', onPactPopoverPointerOver);
   pactPopover.addEventListener('mouseout', onPactTriggerPointerOut);
   pactPopover.addEventListener('focusin', onPactTriggerFocusIn);
@@ -13164,6 +13181,7 @@ export function mountHud(
       lastWhisperKey = nextWhisperKey;
       if (nextWhisperKey === 'hidden') {
         whisperBar.hidden = true;
+        whisperBar.textContent = '';
         whisperBar.title = '';
         whisperBar.removeAttribute('aria-label');
         whisperBar.className = 'nc-whisper-bar';
@@ -13586,6 +13604,15 @@ export function mountHud(
     runBestEffort(() =>
       bindingChanceWrap.removeEventListener?.('mouseout', onPactTriggerPointerOut),
     );
+    runBestEffort(() =>
+      bindingFactors.removeEventListener?.('mouseover', onPactTriggerPointerOver),
+    );
+    runBestEffort(() =>
+      bindingFactors.removeEventListener?.('mouseout', onPactTriggerPointerOut),
+    );
+    runBestEffort(() => bindingFactors.removeEventListener?.('focusin', onPactTriggerFocusIn));
+    runBestEffort(() => bindingFactors.removeEventListener?.('focusout', onPactTriggerFocusOut));
+    runBestEffort(() => setElementClass(root, 'nc-hud--synergies-active', false));
     runBestEffort(() => pactPopover.removeEventListener?.('mouseover', onPactPopoverPointerOver));
     runBestEffort(() => pactPopover.removeEventListener?.('mouseout', onPactTriggerPointerOut));
     runBestEffort(() => pactPopover.removeEventListener?.('focusin', onPactTriggerFocusIn));
