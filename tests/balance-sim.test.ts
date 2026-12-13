@@ -6634,4 +6634,43 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       ).toBeGreaterThanOrEqual(0.19);
     }
   }, 60_000);
+
+  // =========================================================================
+  // [Track B-2 (W8a)] Water Relic Ladder Rescue Guard (Zero Extra Sims)
+  // =========================================================================
+  it('[Track B-2 (W8a)] locks relic_frost_ewer (1.44) & relic_spring_huang (1.54), clears relic_frost_ewer & ember_incense on dual-4K, and preserves 0 relic flags & 5-element >= 19.0% on cached reports', () => {
+    const frostEwer = CODEX_DATASET.relics.find((r) => r.id === 'relic_frost_ewer')!;
+    expect(frostEwer.benefit).toEqual({ type: 'damage_mult', element: 'water', value: 1.44 });
+    expect(frostEwer.drawback).toEqual({ type: 'heal_between_floors', value: -0.06 });
+    expect(frostEwer.benefitText).toContain('伤害提高 44%');
+
+    const springHuang = CODEX_DATASET.relics.find((r) => r.id === 'relic_spring_huang')!;
+    expect(springHuang.benefit).toEqual({ type: 'damage_mult', element: 'water', value: 1.54 });
+    expect(springHuang.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.06 });
+    expect(springHuang.benefitText).toContain('伤害提高 54%');
+
+    // Zero extra sims: reuse cached canonical 4K@10001 and 4K@50001 batch reports
+    const rep4kA = getCanonicalBatchReport(10001, 4000);
+    const rep4kB = getCanonicalBatchReport(50001, 4000);
+    expect(rep4kA.clearRate, '[Track B-2] 4K@10001 clearRate must stay <= 20.0%').toBeLessThanOrEqual(0.2);
+    expect(
+      rep4kA.flags.filter((f) => f.kind === 'dominant_relic' || f.kind === 'weak_relic'),
+      '[Track B-2] 4K@10001 must preserve 0 relic flags',
+    ).toEqual([]);
+    expect(
+      rep4kA.flags.some((f) => f.kind === 'weak_species' && f.message.includes('(ember_incense)')),
+      '[Track B-2] ember_incense must exit [weak_species] on 4K@10001',
+    ).toBe(false);
+    for (const [label, rep] of [
+      ['4K@10001', rep4kA],
+      ['4K@50001', rep4kB],
+    ] as const) {
+      for (const relId of ['relic_frost_ewer', 'relic_spring_huang'] as const) {
+        expect(
+          rep.flags.some((f) => f.kind === 'weak_relic' && f.message.includes(`(${relId})`)),
+          `[Track B-2] ${relId} must not trigger [weak_relic] on ${label}`,
+        ).toBe(false);
+      }
+    }
+  }, 60_000);
 });

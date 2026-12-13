@@ -3746,7 +3746,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', 'cbedd8b0', '3be81a92', '405a3a5eda22d594', '51d41544652e3b64', '98324f6073dbba72', 'e493ca46e75c5318'] as const) {
+    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', 'cbedd8b0', '1e989a46', '06bfb84f2de02e35', 'b878ea191eb95525', 'f65f10268008e2da', '2633a9dcc0dd2f68'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3825,8 +3825,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('3be81a92');
-    expect(parityDoc).toContain('3be81a92');
+    expect(balanceDoc).toContain('1e989a46');
+    expect(parityDoc).toContain('1e989a46');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -3939,7 +3939,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // [P1-2] Verify exact pre-existing relic names & percentages cited in docs/CODEX.md §18.1 & docs/BALANCE.md
     for (const exactCitation of [
-      '冷泉玉瓶 +38%',
+      '冷泉玉瓶 +44%',
       '寒渊古砚 +30%',
       '玄土镇石 +38%',
       '沉岩石杵 +22%',

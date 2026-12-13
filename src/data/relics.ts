@@ -1470,14 +1470,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       element: 'water',
-      value: 1.38,
+      value: 1.44,
     },
     drawback: {
       type: 'heal_between_floors',
       value: -0.06,
     },
     benefitText:
-      '仅对「水行」技能及水行引爆生效、伤害提高 38%（非水行技能不享受加成），将渊瘴、暗汐与冷焰推向高阶纯水控杀',
+      '仅对「水行」技能及水行引爆生效、伤害提高 44%（非水行技能不享受加成），将渊瘴、暗汐与冷焰推向高阶纯水控杀',
     drawbackText:
       '瓶中冷泉寒冽涩滞沿途调息，每推进一层时的休整回血削减 6%，须靠战内回护稳控血线',
     lore: '残井玉栏旁掘出的青白细颈玉瓶，瓶腹常凝寒露，能催动水行秘术而令沿途休养微滞。',
@@ -2006,14 +2006,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       element: 'water',
-      value: 1.48,
+      value: 1.54,
     },
     drawback: {
       type: 'incoming_damage_mult',
       value: 1.06,
     },
     benefitText:
-      '仅对「水行」技能及水行引爆生效、伤害提高 48%（非水行技能不享受加成），全面放大跨族水行克火爆发、控场与渊潮清场上限',
+      '仅对「水行」技能及水行引爆生效、伤害提高 54%（非水行技能不享受加成），全面放大跨族水行克火爆发、控场与渊潮清场上限',
     drawbackText:
       '寒玉孤清偏重进袭疏于护体，全队承受的敌方攻击与回声伤害提高 6%，须借厚盾或叠弱稳控前排血线',
     lore: '深井残碑下掘出的半璧青玉古璜，玉纹如暗潮涌动，执之令水行攻势骤烈而守势微疏。',
