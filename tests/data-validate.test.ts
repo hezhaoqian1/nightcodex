@@ -8042,6 +8042,8 @@ describe('CodexDataset static validation', () => {
 
     expect(readLine('src/scenes/ExploreScene.ts', 1341)).toContain('DEFAULT_MAX_FLOORS = 5');
     expect(readLine('src/sim/index.ts', 4735)).toContain('function resolveDifficultyProfile');
+    expect(readLine('src/sim/index.ts', 4744)).toContain('DEFAULT_DIFFICULTY_ID');
+    expect(readLine('src/sim/index.ts', 4745)).toContain('return fallbackStandard');
     expect(readLine('src/sim/battle/relics.ts', 1240)).toContain('function adjustSkillHpCostByRelics');
     expect(readLine('src/sim/battle/effects.ts', 915)).toContain("case 'detonate_status'");
     expect(readLine('src/sim/index.ts', 3962)).toContain('DESCEND_HEAL_LIVING_BP');
@@ -8052,9 +8054,10 @@ describe('CodexDataset static validation', () => {
     expect(readLine('src/save/progression.ts', 431)).toContain('Math.min(1000');
 
     expect(unlocksDoc).toContain('ExploreScene.ts:1341');
-    expect(unlocksDoc).toContain('src/sim/index.ts:4735-4737');
+    expect(unlocksDoc).toContain('src/sim/index.ts:4744-4746');
     expect(unlocksDoc).not.toContain('ExploreScene.ts:1258');
     expect(unlocksDoc).not.toContain('src/sim/index.ts:4364-4366');
+    expect(unlocksDoc).not.toContain('src/sim/index.ts:4735-4737');
     expect(codexDoc).toContain('src/sim/battle/effects.ts:915-1084');
     expect(codexDoc).not.toContain('src/sim/battle/effects.ts:850-875,931-947');
     expect(parityDoc).toContain('src/sim/battle/relics.ts:1240-1250');
@@ -8063,11 +8066,12 @@ describe('CodexDataset static validation', () => {
     expect(parityDoc).toContain('src/sim/index.ts:507-510');
     expect(parityDoc).toContain('src/save/progression.ts:318,431');
     expect(parityDoc).toContain('ExploreScene.ts:1341');
-    expect(parityDoc).toContain('src/sim/index.ts:4735-4737');
+    expect(parityDoc).toContain('src/sim/index.ts:4744-4746');
     expect(parityDoc).not.toContain('src/sim/battle/relics.ts:1165');
     expect(parityDoc).not.toContain('src/sim/index.ts:3604-3605');
     expect(parityDoc).not.toContain('ExploreScene.ts:1258');
     expect(parityDoc).not.toContain('src/sim/index.ts:4364-4366');
+    expect(parityDoc).not.toContain('src/sim/index.ts:4735-4737');
     expect(unlocksDoc).not.toContain('file:///');
     expect(parityDoc).not.toContain('file:///');
   });
