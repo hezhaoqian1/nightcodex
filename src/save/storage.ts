@@ -3666,28 +3666,35 @@ function isValidBossBattleStateForSave(
     if (phase !== 2 && phase !== 3) {
       return false;
     }
+    const boundedRawLastEvents =
+      Array.isArray(rawLastEvents) && rawLastEvents.length <= MAX_LAST_EVENTS
+        ? rawLastEvents
+        : null;
     const singleEv =
-      Array.isArray(rawLastEvents) && rawLastEvents.length === 1 ? rawLastEvents[0] : undefined;
+      boundedRawLastEvents !== null && boundedRawLastEvents.length === 1
+        ? boundedRawLastEvents[0]
+        : undefined;
     const isTurn1NonAdvancingBossEvent =
       isPlainRecord(singleEv) &&
       ((singleEv['type'] === 'fled' &&
         singleEv['succeeded'] === false &&
         singleEv['hostilityDelta'] === 0) ||
         singleEv['type'] === 'action_ignored');
-    const p1ToP2Idx = Array.isArray(rawLastEvents)
-      ? rawLastEvents.findIndex(
-          (ev) =>
-            isPlainRecord(ev) &&
-            ev['type'] === 'boss_phase_changed' &&
-            ev['archetypeId'] === archetypeId &&
-            ev['bossUid'] === bossUid &&
-            ev['fromPhase'] === 1 &&
-            ev['toPhase'] === 2,
-        )
-      : -1;
+    const p1ToP2Idx =
+      boundedRawLastEvents !== null
+        ? boundedRawLastEvents.findIndex(
+            (ev) =>
+              isPlainRecord(ev) &&
+              ev['type'] === 'boss_phase_changed' &&
+              ev['archetypeId'] === archetypeId &&
+              ev['bossUid'] === bossUid &&
+              ev['fromPhase'] === 1 &&
+              ev['toPhase'] === 2,
+          )
+        : -1;
     let p2ToP3Idx = -1;
-    if (phase === 3 && p1ToP2Idx >= 0 && Array.isArray(rawLastEvents)) {
-      const relIdx = rawLastEvents
+    if (phase === 3 && p1ToP2Idx >= 0 && boundedRawLastEvents !== null) {
+      const relIdx = boundedRawLastEvents
         .slice(p1ToP2Idx + 1)
         .findIndex(
           (ev) =>
@@ -3709,8 +3716,8 @@ function isValidBossBattleStateForSave(
     }
     const finalPhaseChangeIdx = phase === 3 ? p2ToP3Idx : p1ToP2Idx;
     const postPhaseEvents =
-      !isTurn1NonAdvancingBossEvent && finalPhaseChangeIdx >= 0 && Array.isArray(rawLastEvents)
-        ? rawLastEvents.slice(finalPhaseChangeIdx + 1)
+      !isTurn1NonAdvancingBossEvent && finalPhaseChangeIdx >= 0 && boundedRawLastEvents !== null
+        ? boundedRawLastEvents.slice(finalPhaseChangeIdx + 1)
         : [];
     let hadPostPhaseShieldBreak = false;
     let hadPostPhaseActiveSwitch = false;
@@ -6086,6 +6093,18 @@ function isValidCanonicalOnceKeys(
   return true;
 }
 
+function everyDenseElement<T>(
+  list: readonly T[],
+  predicate: (item: T, index: number) => boolean,
+): boolean {
+  for (let i = 0; i < list.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(list, i) || !predicate(list[i] as T, i)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function computeExpectedMaxVisionRadiusForSave(
   floor: number,
   floorThemeMode: boolean,
@@ -6096,21 +6115,31 @@ function computeExpectedMaxVisionRadiusForSave(
 ): number {
   const baseVision = floorThemeMode && floor === 2 ? 5 : 7;
   let relicVisionDelta = 0;
-  for (const relic of relics) {
-    if (!relic.active) {
-      continue;
-    }
-    const delta = relicsById.get(relic.id)?.dungeonMod?.visionRadiusDelta;
-    if (delta !== undefined && Number.isFinite(delta)) {
-      const clampedSingle = Math.max(-3, Math.min(3, Math.floor(delta)));
-      relicVisionDelta += clampedSingle;
+  if (Array.isArray(relics) && relics.length <= MAX_RELICS) {
+    for (let i = 0; i < relics.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(relics, i)) {
+        continue;
+      }
+      const relic: unknown = relics[i];
+      if (!isPlainRecord(relic) || relic['active'] !== true || typeof relic['id'] !== 'string') {
+        continue;
+      }
+      const delta = relicsById.get(relic['id'])?.dungeonMod?.visionRadiusDelta;
+      if (delta !== undefined && Number.isFinite(delta)) {
+        const clampedSingle = Math.max(-3, Math.min(3, Math.floor(delta)));
+        relicVisionDelta += clampedSingle;
+      }
     }
   }
   relicVisionDelta = Math.max(-2, Math.min(3, relicVisionDelta));
   let usedSightAltars = 0;
-  if (altarMode && Array.isArray(altars)) {
-    for (const altar of altars as readonly { readonly used?: unknown; readonly kind?: unknown }[]) {
-      if (altar.used === true && altar.kind === 'sight_pact') {
+  if (altarMode && Array.isArray(altars) && altars.length <= MAX_ALTARS) {
+    for (let i = 0; i < altars.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(altars, i)) {
+        continue;
+      }
+      const altar: unknown = altars[i];
+      if (isPlainRecord(altar) && altar['used'] === true && altar['kind'] === 'sight_pact') {
         usedSightAltars += 1;
       }
     }
@@ -6674,7 +6703,8 @@ function isValidRunStateShape(
   const isPureFallbackParty =
     rawPreviewMembers !== null &&
     rawPreviewMembers.length >= 1 &&
-    rawPreviewMembers.every((member) => {
+    rawPreviewMembers.length <= 3 &&
+    everyDenseElement(rawPreviewMembers, (member) => {
       if (
         !isPlainRecord(member) ||
         typeof member['speciesId'] !== 'string' ||
@@ -6736,16 +6766,16 @@ function isValidRunStateShape(
     tiles.length !== width * height ||
     visible.length !== width * height ||
     explored.length !== width * height ||
-    !tiles.every((t) => typeof t === 'string' && VALID_TILE_KINDS.has(t)) ||
-    !explored.every((v) => typeof v === 'boolean') ||
-    !visible.every((v, idx) => typeof v === 'boolean' && (!v || explored[idx] === true)) ||
+    !everyDenseElement(tiles, (t) => typeof t === 'string' && VALID_TILE_KINDS.has(t)) ||
+    !everyDenseElement(explored, (v) => typeof v === 'boolean') ||
+    !everyDenseElement(visible, (v, idx) => typeof v === 'boolean' && (!v || explored[idx] === true)) ||
     !Array.isArray(dungeon['rooms']) ||
     dungeon['rooms'].length < 1 ||
     dungeon['rooms'].length > MAX_ROOMS ||
-    !dungeon['rooms'].every((r) => isValidRoom(r, width, height)) ||
+    !everyDenseElement(dungeon['rooms'], (r) => isValidRoom(r, width, height)) ||
     !Array.isArray(dungeon['encounters']) ||
     dungeon['encounters'].length > MAX_ENCOUNTERS ||
-    !dungeon['encounters'].every((e) =>
+    !everyDenseElement(dungeon['encounters'], (e) =>
       isValidEncounterNode(
         e,
         width,
@@ -6757,7 +6787,7 @@ function isValidRunStateShape(
     ) ||
     !Array.isArray(dungeon['shrines']) ||
     dungeon['shrines'].length > MAX_SHRINES ||
-    !dungeon['shrines'].every((s) =>
+    !everyDenseElement(dungeon['shrines'], (s) =>
       isValidShrineNode(s, width, height, tiles as readonly string[]),
     ) ||
     !isPointInBounds(dungeon['playerPos'], width, height) ||
@@ -6958,7 +6988,7 @@ function isValidRunStateShape(
   if (
     !Array.isArray(relics) ||
     relics.length > MAX_RELICS ||
-    !relics.every((r) =>
+    !everyDenseElement(relics, (r) =>
       isValidRelicInstance(r, effectiveRelicsById, lookups.knownBattleRewardRelicIds),
     ) ||
     !isValidCodexSnapshot(
@@ -7042,7 +7072,7 @@ function isValidRunStateShape(
       !Array.isArray(battle['enemies']) ||
       battle['enemies'].length < 1 ||
       battle['enemies'].length > MAX_BATTLE_ENEMIES ||
-      !battle['enemies'].every((enemy) =>
+      !everyDenseElement(battle['enemies'], (enemy) =>
         isValidCreatureInstance(
           enemy,
           false,
@@ -7234,7 +7264,7 @@ function isValidRunStateShape(
           }
         : undefined;
     if (
-      !battle['enemyIntents'].every((intent) =>
+      !everyDenseElement(battle['enemyIntents'], (intent) =>
         isValidEnemyIntent(intent, allowedBossUltimate, effectiveSkillsById),
       )
     ) {
@@ -7730,7 +7760,7 @@ function isValidRunStateShape(
   if (
     !Array.isArray(value['lastEvents']) ||
     value['lastEvents'].length > MAX_LAST_EVENTS ||
-    !value['lastEvents'].every((ev) =>
+    !everyDenseElement(value['lastEvents'], (ev) =>
       isValidSimEvent(
         ev,
         effectiveRelicsById,
@@ -15702,6 +15732,9 @@ export function saveRunState(
     return { ok: false, reason: 'invalid_run_fields' };
   }
   const rawMembers = state['party']['members'];
+  if (rawMembers.length < 1 || rawMembers.length > 3) {
+    return { ok: false, reason: 'invalid_run_fields' };
+  }
   for (let i = 0; i < rawMembers.length; i += 1) {
     const member = rawMembers[i];
     if (
