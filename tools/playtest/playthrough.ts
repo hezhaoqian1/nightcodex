@@ -1396,70 +1396,109 @@ export async function inspectDeepLiveBattlePopovers(
               };
             })()`,
           );
-        const initState = await readScrollState();
+        let initState = await readScrollState();
         if (!initState) {
           failed = true;
           errors.push(
             'battle-popover:.nc-target-popover:scrolled: target popover became unavailable before scroll inspection',
           );
-        } else if (initState.clientHeight > 0 && initState.scrollHeight - initState.clientHeight > 6) {
-          overflowed = true;
-          if (!initState.hasOverflowClass || !initState.cueVisible || initState.hasReachedClass) {
-            failed = true;
-            errors.push(
-              `battle-popover:.nc-target-popover:scrolled: initial overflowing popover missing expected overflow cue state (overflow=${String(initState.hasOverflowClass)}, cueVisible=${String(initState.cueVisible)}, reached=${String(initState.hasReachedClass)})`,
+        } else {
+          // Multi-foe Boss fight: if an add tab is initially locked and does not overflow,
+          // cycle visible target tabs via BODY-focused ArrowRight to locate the overflowing Boss tab.
+          if (!(initState.clientHeight > 0 && initState.scrollHeight - initState.clientHeight > 6)) {
+            const visibleTabCount = await page.evaluate<number>(
+              `(() => {
+                const wrap = document.querySelector('.nc-target-popover .nc-target-pop-tabs');
+                if (!wrap || wrap.hidden || (typeof wrap.closest === 'function' && wrap.closest('[hidden]'))) return 0;
+                const tabs = Array.from(wrap.querySelectorAll('.nc-target-pop-tab'));
+                return tabs.filter((t) => !t.hidden && !(typeof t.closest === 'function' && t.closest('[hidden]'))).length;
+              })()`,
             );
-          } else {
-            await page.pressKey('ArrowDown');
-            await page.waitAnimationFrame();
-            const afterDown = await readScrollState();
-            if (!afterDown || afterDown.scrollTop <= initState.scrollTop) {
+            for (let scanIdx = 1; scanIdx < visibleTabCount; scanIdx += 1) {
+              await page.pressKey('ArrowRight');
+              await page.waitAnimationFrame();
+              const candidate = await readScrollState();
+              if (!candidate) {
+                failed = true;
+                errors.push(
+                  'battle-popover:.nc-target-popover:scrolled: target popover became unavailable while cycling Boss tabs',
+                );
+                initState = null;
+                break;
+              }
+              initState = candidate;
+              if (candidate.clientHeight > 0 && candidate.scrollHeight - candidate.clientHeight > 6) {
+                break;
+              }
+            }
+          }
+          if (!failed && initState && initState.clientHeight > 0 && initState.scrollHeight - initState.clientHeight > 6) {
+            overflowed = true;
+            if (!initState.hasOverflowClass || !initState.cueVisible || initState.hasReachedClass) {
               failed = true;
               errors.push(
-                `battle-popover:.nc-target-popover:scrolled: BODY-focused ArrowDown did not scroll target popover (before=${initState.scrollTop}, after=${String(afterDown?.scrollTop)})`,
+                `battle-popover:.nc-target-popover:scrolled: initial overflowing popover missing expected overflow cue state (overflow=${String(initState.hasOverflowClass)}, cueVisible=${String(initState.cueVisible)}, reached=${String(initState.hasReachedClass)})`,
               );
             } else {
-              let cur = afterDown;
-              for (let stepIdx = 0; stepIdx < 6 && cur.scrollHeight - cur.scrollTop - cur.clientHeight > 6; stepIdx += 1) {
-                const prevTop = cur.scrollTop;
-                await page.pressKey('PageDown');
-                await page.waitAnimationFrame();
-                const next = await readScrollState();
-                if (!next || next.scrollTop <= prevTop) {
-                  failed = true;
-                  errors.push(
-                    `battle-popover:.nc-target-popover:scrolled: PageDown stalled before bottom (prevTop=${prevTop}, nextTop=${String(next?.scrollTop)})`,
-                  );
-                  break;
-                }
-                cur = next;
-              }
-              if (!failed) {
-                if (cur.scrollHeight - cur.scrollTop - cur.clientHeight > 6) {
-                  failed = true;
-                  errors.push(
-                    `battle-popover:.nc-target-popover:scrolled: PageDown did not reach bottom (scrollTop=${cur.scrollTop}, clientH=${cur.clientHeight}, scrollH=${cur.scrollHeight})`,
-                  );
-                } else if (!cur.cueVisible || !cur.hasReachedClass || cur.hasOverflowClass) {
-                  failed = true;
-                  errors.push(
-                    `battle-popover:.nc-target-popover:scrolled: reaching bottom did not keep cue visible / toggle --reached / clear --overflow (cueVisible=${String(cur.cueVisible)}, reached=${String(cur.hasReachedClass)}, overflow=${String(cur.hasOverflowClass)})`,
-                  );
-                } else {
-                  const scrolledSamples = await readUiLayoutOverflows(page);
-                  samplesByCheckpoint.push({
-                    checkpoint: 'battle-popover:.nc-target-popover:scrolled',
-                    samples: scrolledSamples,
-                  });
-                  const bottomTop = cur.scrollTop;
-                  await page.pressKey('PageUp');
+              await page.pressKey('ArrowDown');
+              await page.waitAnimationFrame();
+              const afterDown = await readScrollState();
+              if (!afterDown || afterDown.scrollTop <= initState.scrollTop) {
+                failed = true;
+                errors.push(
+                  `battle-popover:.nc-target-popover:scrolled: BODY-focused ArrowDown did not scroll target popover (before=${initState.scrollTop}, after=${String(afterDown?.scrollTop)})`,
+                );
+              } else {
+                let cur = afterDown;
+                for (let stepIdx = 0; stepIdx < 6 && cur.scrollHeight - cur.scrollTop - cur.clientHeight > 6; stepIdx += 1) {
+                  const prevTop = cur.scrollTop;
+                  await page.pressKey('PageDown');
                   await page.waitAnimationFrame();
-                  const afterUp = await readScrollState();
-                  if (!afterUp || afterUp.scrollTop >= bottomTop) {
+                  const next = await readScrollState();
+                  if (!next || next.scrollTop <= prevTop) {
                     failed = true;
                     errors.push(
-                      `battle-popover:.nc-target-popover:scrolled: PageUp did not scroll up from bottom (bottom=${bottomTop}, after=${String(afterUp?.scrollTop)})`,
+                      `battle-popover:.nc-target-popover:scrolled: PageDown stalled before bottom (prevTop=${prevTop}, nextTop=${String(next?.scrollTop)})`,
                     );
+                    break;
+                  }
+                  cur = next;
+                }
+                if (!failed) {
+                  if (cur.scrollHeight - cur.scrollTop - cur.clientHeight > 6) {
+                    failed = true;
+                    errors.push(
+                      `battle-popover:.nc-target-popover:scrolled: PageDown did not reach bottom (scrollTop=${cur.scrollTop}, clientH=${cur.clientHeight}, scrollH=${cur.scrollHeight})`,
+                    );
+                  } else if (!cur.cueVisible || !cur.hasReachedClass || cur.hasOverflowClass) {
+                    failed = true;
+                    errors.push(
+                      `battle-popover:.nc-target-popover:scrolled: reaching bottom did not keep cue visible / toggle --reached / clear --overflow (cueVisible=${String(cur.cueVisible)}, reached=${String(cur.hasReachedClass)}, overflow=${String(cur.hasOverflowClass)})`,
+                    );
+                  } else {
+                    const scrolledSamples = await readUiLayoutOverflows(page);
+                    samplesByCheckpoint.push({
+                      checkpoint: 'battle-popover:.nc-target-popover:scrolled',
+                      samples: scrolledSamples,
+                    });
+                    const bottomTop = cur.scrollTop;
+                    await page.pressKey('PageUp');
+                    await page.waitAnimationFrame();
+                    const afterUp = await readScrollState();
+                    if (!afterUp || afterUp.scrollTop >= bottomTop) {
+                      failed = true;
+                      errors.push(
+                        `battle-popover:.nc-target-popover:scrolled: PageUp did not scroll up from bottom (bottom=${bottomTop}, after=${String(afterUp?.scrollTop)})`,
+                      );
+                    } else if (
+                      afterUp.scrollHeight - afterUp.scrollTop - afterUp.clientHeight > 6 &&
+                      (!afterUp.cueVisible || afterUp.hasReachedClass || !afterUp.hasOverflowClass)
+                    ) {
+                      failed = true;
+                      errors.push(
+                        `battle-popover:.nc-target-popover:scrolled: PageUp above bottom did not restore overflow cue state (scrollTop=${afterUp.scrollTop}, cueVisible=${String(afterUp.cueVisible)}, reached=${String(afterUp.hasReachedClass)}, overflow=${String(afterUp.hasOverflowClass)})`,
+                      );
+                    }
                   }
                 }
               }
@@ -2849,6 +2888,60 @@ export async function captureTaggedScreenshot(
  *
  * Caller retains ownership of `page.close()`.
  */
+export interface BattleEntryRollupSummary {
+  readonly battleEntryMaxFrameMs: number;
+  readonly battleEntryColdMaxFrameMs: number;
+  readonly battleEntrySteadyMaxFrameMs: number;
+  readonly battleEntryFramesOver33ms: number;
+  readonly battleEntryFramesOver50ms: number;
+}
+
+/**
+ * NaN-preserving summary rollup for `BattleEntryMetric[]`: any corrupted (`NaN`/`Infinity`/`< 0`)
+ * `maxFrameMs` or non-integer/negative frame count propagates `Number.NaN` instead of silently
+ * collapsing to `0` or a healthy sibling entry's value.
+ */
+export function summarizeBattleEntryMetrics(
+  entries: readonly BattleEntryMetric[],
+): BattleEntryRollupSummary {
+  const maxNonNegFiniteOrNaN = (acc: number, v: number): number =>
+    !Number.isFinite(acc) || acc < 0 || typeof v !== 'number' || !Number.isFinite(v) || v < 0
+      ? Number.NaN
+      : v > acc
+        ? v
+        : acc;
+  const sumNonNegIntOrNaN = (acc: number, v: number): number =>
+    !Number.isFinite(acc) || acc < 0 || typeof v !== 'number' || !Number.isInteger(v) || v < 0
+      ? Number.NaN
+      : acc + v;
+  const round2OrNaN = (v: number): number =>
+    Number.isFinite(v) ? Math.round(v * 100) / 100 : Number.NaN;
+
+  let battleEntryMaxFrameMs = 0;
+  let battleEntryColdMaxFrameMs = 0;
+  let battleEntrySteadyMaxFrameMs = 0;
+  let battleEntryFramesOver33ms = 0;
+  let battleEntryFramesOver50ms = 0;
+  for (const entry of entries) {
+    battleEntryMaxFrameMs = maxNonNegFiniteOrNaN(battleEntryMaxFrameMs, entry.maxFrameMs);
+    const segIdx = entry.segmentBattleIndex ?? entry.battleIndex;
+    if (segIdx === 1) {
+      battleEntryColdMaxFrameMs = maxNonNegFiniteOrNaN(battleEntryColdMaxFrameMs, entry.maxFrameMs);
+    } else {
+      battleEntrySteadyMaxFrameMs = maxNonNegFiniteOrNaN(battleEntrySteadyMaxFrameMs, entry.maxFrameMs);
+    }
+    battleEntryFramesOver33ms = sumNonNegIntOrNaN(battleEntryFramesOver33ms, entry.framesOver33ms);
+    battleEntryFramesOver50ms = sumNonNegIntOrNaN(battleEntryFramesOver50ms, entry.framesOver50ms);
+  }
+  return {
+    battleEntryMaxFrameMs: round2OrNaN(battleEntryMaxFrameMs),
+    battleEntryColdMaxFrameMs: round2OrNaN(battleEntryColdMaxFrameMs),
+    battleEntrySteadyMaxFrameMs: round2OrNaN(battleEntrySteadyMaxFrameMs),
+    battleEntryFramesOver33ms,
+    battleEntryFramesOver50ms,
+  };
+}
+
 export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<PlaythroughSummary> {
   const { page } = options;
   const wallStart =
@@ -3849,26 +3942,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         }
       : undefined;
 
-  let battleEntryMaxFrameMs = 0;
-  let battleEntryColdMaxFrameMs = 0;
-  let battleEntrySteadyMaxFrameMs = 0;
-  let battleEntryFramesOver33ms = 0;
-  let battleEntryFramesOver50ms = 0;
-  for (const entry of telemetry.battleEntries) {
-    if (entry.maxFrameMs > battleEntryMaxFrameMs) {
-      battleEntryMaxFrameMs = entry.maxFrameMs;
-    }
-    const segIdx = entry.segmentBattleIndex ?? entry.battleIndex;
-    if (segIdx === 1) {
-      if (entry.maxFrameMs > battleEntryColdMaxFrameMs) {
-        battleEntryColdMaxFrameMs = entry.maxFrameMs;
-      }
-    } else if (entry.maxFrameMs > battleEntrySteadyMaxFrameMs) {
-      battleEntrySteadyMaxFrameMs = entry.maxFrameMs;
-    }
-    battleEntryFramesOver33ms += entry.framesOver33ms;
-    battleEntryFramesOver50ms += entry.framesOver50ms;
-  }
+  const battleEntryRollup = summarizeBattleEntryMetrics(telemetry.battleEntries);
 
   if (activeBattleTracker !== null) {
     battleLog.push({
@@ -3935,11 +4009,11 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     framePacing: telemetry.framePacing,
     longTasks: telemetry.longTasks,
     battleEntries: telemetry.battleEntries,
-    battleEntryMaxFrameMs: Math.round(battleEntryMaxFrameMs * 100) / 100,
-    battleEntryColdMaxFrameMs: Math.round(battleEntryColdMaxFrameMs * 100) / 100,
-    battleEntrySteadyMaxFrameMs: Math.round(battleEntrySteadyMaxFrameMs * 100) / 100,
-    battleEntryFramesOver33ms,
-    battleEntryFramesOver50ms,
+    battleEntryMaxFrameMs: battleEntryRollup.battleEntryMaxFrameMs,
+    battleEntryColdMaxFrameMs: battleEntryRollup.battleEntryColdMaxFrameMs,
+    battleEntrySteadyMaxFrameMs: battleEntryRollup.battleEntrySteadyMaxFrameMs,
+    battleEntryFramesOver33ms: battleEntryRollup.battleEntryFramesOver33ms,
+    battleEntryFramesOver50ms: battleEntryRollup.battleEntryFramesOver50ms,
     vaultsResolved,
     ...(altarsResolved > 0 ? { altarsResolved } : {}),
     ...(eliteTrialsResolved > 0 ? { eliteTrialsResolved } : {}),

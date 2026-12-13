@@ -2981,6 +2981,10 @@ export function buildStageDungeonView(
       marker,
       hasLantern: cell.hasLantern,
       ...(typeof cell.isCorridor === 'boolean' ? { isCorridor: cell.isCorridor } : {}),
+      ...((cell.fog === 'visible' || cell.fog === 'explored') &&
+      (cell.marker === 'vault' || cell.marker === 'boss')
+        ? { framingMarker: cell.marker }
+        : {}),
     });
   }
 
@@ -4763,17 +4767,28 @@ export function collectFloorPrewarmCreatureSpecs(
         addSpeciesSpec(enemy.speciesId, 'left', enemyIsBoss, liveElement);
       }
       if (battle.isBoss === true) {
-        if (battle.bossState?.archetypeId !== undefined) {
-          addBossPhasePrewarm(
-            resolvePrewarmBossPhaseSpecByArchetypeId(battle.bossState.archetypeId),
-          );
+        let bossEnemy: (typeof battle.enemies)[number] | undefined;
+        for (let idx = 0; idx < battle.enemies.length; idx += 1) {
+          const enemy = battle.enemies[idx];
+          if (
+            enemy != null &&
+            ((enemy as { isBoss?: unknown }).isBoss === true ||
+              (battleBossUid !== null && enemy.uid === battleBossUid))
+          ) {
+            bossEnemy = enemy;
+            break;
+          }
+        }
+        if (bossEnemy === undefined) {
+          bossEnemy = battle.enemies[0];
         }
         const leadEnemySpecies =
-          typeof battle.enemies[0]?.speciesId === 'string' ? battle.enemies[0].speciesId : '';
+          typeof bossEnemy?.speciesId === 'string' ? bossEnemy.speciesId : '';
         const battleEncounterId =
           typeof battle.encounterId === 'string' ? battle.encounterId : '';
         addBossPhasePrewarm(
-          resolvePrewarmBossPhaseSpec(floor, battleEncounterId, leadEnemySpecies),
+          resolvePrewarmBossPhaseSpecByArchetypeId(battle.bossState?.archetypeId) ??
+            resolvePrewarmBossPhaseSpec(floor, battleEncounterId, leadEnemySpecies),
         );
       }
     }
