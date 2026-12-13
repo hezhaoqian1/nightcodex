@@ -22072,6 +22072,8 @@ export interface DefeatPostmortemInput {
   readonly relicsCollected: number;
   readonly deathCauseName: string | null;
   readonly wasBossDefeat: boolean;
+  readonly wasEliteTrialDefeat?: boolean;
+  readonly finalBattleAllowFlee?: boolean;
   readonly bossArchetypeId?: BossArchetypeId | null;
   readonly bossAlreadySlain?: boolean;
   readonly bossChargesInterrupted?: number;
@@ -22100,11 +22102,12 @@ function sanitizePostmortemCauseName(raw: string | null | undefined): string {
   if (typeof raw !== 'string') {
     return '';
   }
-  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f「」\u2605]/g, '').trim();
   if (
     cleaned.length === 0 ||
     cleaned === '全队力竭' ||
-    isUnsafeWhisperIdKey(cleaned)
+    isUnsafeWhisperIdKey(cleaned) ||
+    UNSAFE_WHISPER_LITERAL_LABELS.has(cleaned)
   ) {
     return '';
   }
@@ -22122,15 +22125,24 @@ function extractPostmortemEnemyName(cleanCause: string, maxLen = 16): string | n
       enemyPart.length === 0 ||
       enemyPart === '全队力竭' ||
       isUnsafeWhisperIdKey(enemyPart) ||
+      UNSAFE_WHISPER_LITERAL_LABELS.has(enemyPart) ||
       PURE_STATUS_CAUSE_LABELS.has(enemyPart)
     ) {
       return null;
     }
     const bounded = enemyPart.slice(0, maxLen).trim();
-    return bounded.length > 0 && !isUnsafeWhisperIdKey(bounded) ? bounded : null;
+    return bounded.length > 0 &&
+      !isUnsafeWhisperIdKey(bounded) &&
+      !UNSAFE_WHISPER_LITERAL_LABELS.has(bounded)
+      ? bounded
+      : null;
   }
   const bounded = cleanCause.slice(0, maxLen).trim();
-  return bounded.length > 0 && !isUnsafeWhisperIdKey(bounded) ? bounded : null;
+  return bounded.length > 0 &&
+    !isUnsafeWhisperIdKey(bounded) &&
+    !UNSAFE_WHISPER_LITERAL_LABELS.has(bounded)
+    ? bounded
+    : null;
 }
 
 const KNOWN_BOSS_ARCHETYPE_IDS: ReadonlySet<string> = new Set([
@@ -22250,6 +22262,14 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
   const pactsSucceeded = safeNonNegInt(input.pactsSucceeded, 0);
   const relicsCollected = safeNonNegInt(input.relicsCollected, 0);
   const wasBossDefeat = input.wasBossDefeat === true;
+  const wasEliteTrialDefeat = input.wasEliteTrialDefeat === true;
+  const fleeDisallowed =
+    wasBossDefeat || wasEliteTrialDefeat || input.finalBattleAllowFlee === false;
+  const lastBattleEnrageStacks =
+    typeof input.lastBattleEnrageStacks === 'number' &&
+    Number.isFinite(input.lastBattleEnrageStacks)
+      ? Math.max(0, Math.floor(input.lastBattleEnrageStacks))
+      : 0;
   const cleanCause = sanitizePostmortemCauseName(input.deathCauseName);
   const enemyName = extractPostmortemEnemyName(cleanCause, 16);
   void safeNonNegInt(input.battlesWon, 0);
@@ -22315,6 +22335,20 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
     return `复盘：遇镇守${causeTag}优先用破盾技或五行克制击碎护盾，身中多层侵蚀时按 [1/2/3] 换阵止损。`;
   }
 
+  // Case 1B: Defeated inside an Elite Trial (fleeing is strictly prohibited)
+  if (wasEliteTrialDefeat) {
+    if (lastBattleEnrageStacks > 0) {
+      if (enemyName !== null) {
+        return `复盘：精锐试炼无退路，入坛前宜备足气血，「${enemyName}」激怒后先叠虚弱并按 [1/2/3] 换阵。`;
+      }
+      return '复盘：精锐试炼无退路，入坛前宜备足气血充能，敌兽激怒后攻防骤增，先叠虚弱并按 [1/2/3] 换阵。';
+    }
+    if (enemyName !== null) {
+      return `复盘：精锐试炼无退路，入坛前宜备足气血充能，战「${enemyName}」借五行克制先手并按 [1/2/3] 换阵。`;
+    }
+    return '复盘：精锐试炼无退路，入坛前宜备足气血与充能，战中借五行克制抢先手并按 [1/2/3] 换阵止损。';
+  }
+
   // Case 2: Never attempted a pact during the run
   if (pactsAttempted === 0) {
     if (Array.isArray(input.partySpeciesIds)) {
@@ -22360,15 +22394,16 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
     Number.isFinite(input.availableSanctuaryCount)
       ? Math.max(0, Math.floor(input.availableSanctuaryCount))
       : null;
-  const lastBattleEnrageStacks =
-    typeof input.lastBattleEnrageStacks === 'number' &&
-    Number.isFinite(input.lastBattleEnrageStacks)
-      ? Math.max(0, Math.floor(input.lastBattleEnrageStacks))
-      : 0;
 
   // Case 5a: Reached Floor 2+ with >= 3 relics already collected — avoid stale 1F relic advice
   if (floorReached >= 2 && relicsCollected >= 3) {
     if (lastBattleEnrageStacks > 0) {
+      if (fleeDisallowed) {
+        if (enemyName !== null) {
+          return `复盘：「${enemyName}」激怒后攻防骤增，此战无退路，强契前宜先叠虚弱并按 [1/2/3] 换阵。`;
+        }
+        return '复盘：此战无退路，敌兽激怒后攻防骤增，强契前先叠足虚弱并及时按 [1/2/3] 换阵止损。';
+      }
       if (enemyName !== null) {
         return `复盘：「${enemyName}」激怒后攻防骤增，强契前宜先叠虚弱，危急时按 [1/2/3] 换阵或 [F] 暂避。`;
       }
@@ -22380,6 +22415,12 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
           return `复盘：第 2 层遇「${enemyName}」先破盾并借五行克制，残血按 [1/2/3] 换阵并借憩息火盆续航。`;
         }
         return '复盘：第 2 层强敌攻防皆厚，先破盾并借五行克制，残血按 [1/2/3] 换阵并借憩息火盆续航。';
+      }
+      if (fleeDisallowed) {
+        if (enemyName !== null) {
+          return `复盘：第 2 层「${enemyName}」此战无退路，宜先破盾并借五行克制，残血按 [1/2/3] 换阵止损。`;
+        }
+        return '复盘：第 2 层强敌此战无退路，宜先破盾并借五行克制，残血或中减益时按 [1/2/3] 换阵止损。';
       }
       if (enemyName !== null) {
         return `复盘：第 2 层遇「${enemyName}」先破盾并借五行克制，危急时按 [1/2/3] 换阵或 [F] 暂避。`;
@@ -22397,6 +22438,12 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
   const noSanctuaryAvailable =
     availableSanctuaryCount === 0 || (availableSanctuaryCount === null && floorReached <= 1);
   if (noSanctuaryAvailable) {
+    if (fleeDisallowed) {
+      if (enemyName !== null) {
+        return `复盘：面对「${enemyName}」此战无退路，宜借五行克制抢先手破盾，残血按 [1/2/3] 换阵止损。`;
+      }
+      return '复盘：此战无退路，遇强敌宜借五行克制抢先手破盾，残血或中减益时按 [1/2/3] 换阵止损。';
+    }
     if (enemyName !== null) {
       return `复盘：面对「${enemyName}」借五行克制抢先手，避开高危精锐，残血按 [1/2/3] 换人或 [F] 暂避。`;
     }
@@ -22534,6 +22581,203 @@ function detectWasBossDefeat(
     return true;
   }
   return false;
+}
+
+function isEliteTrialBattleState(battle: unknown): boolean {
+  return (
+    isRecord(battle) &&
+    typeof battle.eliteTrialId === 'string' &&
+    battle.eliteTrialId.trim().length > 0
+  );
+}
+
+function detectWasEliteTrialDefeat(
+  state: RunState,
+  lastBattleWasEliteTrial?: boolean,
+): boolean {
+  if (state.phase === 'victory') {
+    return false;
+  }
+  if (isRecord(state.battle)) {
+    return isEliteTrialBattleState(state.battle);
+  }
+  if (lastBattleWasEliteTrial === true) {
+    return true;
+  }
+  if (lastBattleWasEliteTrial === false) {
+    return false;
+  }
+  if (state.eliteTrialMode !== true || !isRecord(state.dungeon)) {
+    return false;
+  }
+  const rawTrials = Array.isArray(state.dungeon.eliteTrials) ? state.dungeon.eliteTrials : [];
+  if (rawTrials.length === 0) {
+    return false;
+  }
+  const px = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.x : null;
+  const py = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.y : null;
+  let unresolvedTrialIds: Set<string> | null = null;
+  let hasUnresolvedTrialAtPlayerPos = false;
+  for (let i = 0; i < rawTrials.length; i += 1) {
+    const trial = rawTrials[i];
+    if (
+      !isRecord(trial) ||
+      trial.resolved === true ||
+      typeof trial.id !== 'string' ||
+      trial.id.trim().length === 0
+    ) {
+      continue;
+    }
+    const tid = trial.id.trim();
+    if (isUnsafeWhisperIdKey(tid)) {
+      continue;
+    }
+    if (unresolvedTrialIds === null) {
+      unresolvedTrialIds = new Set<string>();
+    }
+    unresolvedTrialIds.add(tid);
+    if (
+      px !== null &&
+      py !== null &&
+      isFinitePoint(trial.pos) &&
+      trial.pos.x === px &&
+      trial.pos.y === py
+    ) {
+      hasUnresolvedTrialAtPlayerPos = true;
+    }
+  }
+  if (unresolvedTrialIds === null) {
+    return false;
+  }
+  if (Array.isArray(state.lastEvents)) {
+    for (let i = state.lastEvents.length - 1; i >= 0; i -= 1) {
+      const ev = state.lastEvents[i];
+      if (!isRecord(ev) || typeof ev.type !== 'string') continue;
+      if (ev.type === 'encounter_triggered' && typeof ev.encounterId === 'string') {
+        const encId = ev.encounterId.trim();
+        if (encId.length > 0) {
+          return unresolvedTrialIds.has(encId);
+        }
+      }
+      if (ev.type === 'action_ignored' && ev.reason === 'cannot_flee_elite_trial') {
+        return true;
+      }
+    }
+  }
+  if (!hasUnresolvedTrialAtPlayerPos || !hadBattleGameoverEvent(state.lastEvents)) {
+    return false;
+  }
+  if (px !== null && py !== null && Array.isArray(state.dungeon.encounters)) {
+    for (let i = 0; i < state.dungeon.encounters.length; i += 1) {
+      const enc = state.dungeon.encounters[i];
+      if (!isRecord(enc) || enc.resolved === true || !isFinitePoint(enc.pos)) {
+        continue;
+      }
+      if (Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) <= 1) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function detectFinalBattleAllowFlee(
+  state: RunState,
+  index: ContentIndex,
+  wasBossDefeat: boolean,
+  wasEliteTrialDefeat: boolean,
+  lastBattleAllowFlee?: boolean,
+): boolean {
+  if (state.phase === 'victory') {
+    return true;
+  }
+  if (wasBossDefeat || wasEliteTrialDefeat) {
+    return false;
+  }
+  if (isRecord(state.battle)) {
+    return (
+      state.battle.isBoss !== true &&
+      !isRecord(state.battle.bossState) &&
+      !isEliteTrialBattleState(state.battle) &&
+      state.battle.allowEvade !== false
+    );
+  }
+  if (typeof lastBattleAllowFlee === 'boolean') {
+    return lastBattleAllowFlee;
+  }
+  if (Array.isArray(state.lastEvents)) {
+    for (let i = state.lastEvents.length - 1; i >= 0; i -= 1) {
+      const ev = state.lastEvents[i];
+      if (
+        isRecord(ev) &&
+        ev.type === 'action_ignored' &&
+        (ev.reason === 'cannot_flee_encounter' || ev.reason === 'cannot_flee_elite_trial')
+      ) {
+        return false;
+      }
+    }
+  }
+  const contentEncounters =
+    isRecord(index.content) && Array.isArray(index.content.encounters)
+      ? index.content.encounters
+      : null;
+  if (
+    hadBattleGameoverEvent(state.lastEvents) &&
+    isRecord(state.dungeon) &&
+    Array.isArray(state.dungeon.encounters) &&
+    isFinitePoint(state.dungeon.playerPos) &&
+    contentEncounters !== null &&
+    contentEncounters.length > 0
+  ) {
+    const px = state.dungeon.playerPos.x;
+    const py = state.dungeon.playerPos.y;
+    const floor = Math.max(1, safeNonNegInt(state.floor, 1));
+    let adjacentCount = 0;
+    let allAdjacentDisallowEvade = true;
+    for (let i = 0; i < state.dungeon.encounters.length; i += 1) {
+      const enc = state.dungeon.encounters[i];
+      if (
+        !isRecord(enc) ||
+        enc.resolved === true ||
+        enc.tier === 'boss' ||
+        typeof enc.speciesId !== 'string' ||
+        !isFinitePoint(enc.pos)
+      ) {
+        continue;
+      }
+      if (Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) > 1) {
+        continue;
+      }
+      adjacentCount += 1;
+      let matchedAny = false;
+      let encAllNoEvade = true;
+      for (let j = 0; j < contentEncounters.length; j += 1) {
+        const entry = contentEncounters[j];
+        if (
+          !isRecord(entry) ||
+          entry.speciesId !== enc.speciesId ||
+          entry.tier !== enc.tier ||
+          floor < entry.floorMin ||
+          floor > entry.floorMax
+        ) {
+          continue;
+        }
+        matchedAny = true;
+        if (entry.allowEvade !== false) {
+          encAllNoEvade = false;
+          break;
+        }
+      }
+      if (!matchedAny || !encAllNoEvade) {
+        allAdjacentDisallowEvade = false;
+        break;
+      }
+    }
+    if (adjacentCount > 0 && allAdjacentDisallowEvade) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function resolveSettledSummaryPrevCodexBound(
@@ -22750,6 +22994,8 @@ function projectSettlement(
   lastBattleBossUid?: string | null,
   lastBattleBossChargesInterrupted?: number,
   lastBattleBossUltimatesUnleashed?: number,
+  lastBattleWasEliteTrial?: boolean,
+  lastBattleAllowFlee?: boolean,
 ): SettlementView | null {
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
@@ -22954,6 +23200,16 @@ function projectSettlement(
   const pactsSucceeded = safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0);
   const pactsAttempted = safeNonNegInt(rawStats !== null ? rawStats.pactsAttempted : 0, 0);
   const wasBossDefeat = detectWasBossDefeat(state, index, lastBattleWasBoss);
+  const wasEliteTrialDefeat = wasBossDefeat
+    ? false
+    : detectWasEliteTrialDefeat(state, lastBattleWasEliteTrial);
+  const finalBattleAllowFlee = detectFinalBattleAllowFlee(
+    state,
+    index,
+    wasBossDefeat,
+    wasEliteTrialDefeat,
+    lastBattleAllowFlee,
+  );
   const bossArchetypeId = wasBossDefeat
     ? resolveBossArchetypeFromState(state, lastBattleBossArchetypeId)
     : null;
@@ -23051,6 +23307,8 @@ function projectSettlement(
         relicsCollected,
         deathCauseName,
         wasBossDefeat,
+        wasEliteTrialDefeat,
+        finalBattleAllowFlee,
         bossArchetypeId,
         bossAlreadySlain: slainBossInfo.bossAlreadySlain,
         bossChargesInterrupted: effectiveBossChargesInterrupted,
@@ -23337,6 +23595,8 @@ function projectWithIndex(
   lastBattleBossUid?: string | null,
   lastBattleBossChargesInterrupted?: number,
   lastBattleBossUltimatesUnleashed?: number,
+  lastBattleWasEliteTrial?: boolean,
+  lastBattleAllowFlee?: boolean,
 ): UiViewModel {
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const hasActiveSynergy =
@@ -23411,6 +23671,8 @@ function projectWithIndex(
       lastBattleBossUid,
       lastBattleBossChargesInterrupted,
       lastBattleBossUltimatesUnleashed,
+      lastBattleWasEliteTrial,
+      lastBattleAllowFlee,
     ),
     audioMuted,
     ...(audioMixer !== undefined ? { audioMixer } : {}),
@@ -23433,6 +23695,8 @@ export function projectRunStateToViewModel(
     readonly meta?: SettlementUnlockGoalMeta | null;
     readonly lastBattleEnemies?: readonly CreatureInstance[];
     readonly lastBattleWasBoss?: boolean;
+    readonly lastBattleWasEliteTrial?: boolean;
+    readonly lastBattleAllowFlee?: boolean;
     readonly lastBattleBossArchetypeId?: BossArchetypeId | null;
     readonly lastBattleEnrageStacks?: number;
     readonly lastBattleBossUid?: string | null;
@@ -23459,6 +23723,8 @@ export function projectRunStateToViewModel(
     options?.lastBattleBossUid,
     options?.lastBattleBossChargesInterrupted,
     options?.lastBattleBossUltimatesUnleashed,
+    options?.lastBattleWasEliteTrial,
+    options?.lastBattleAllowFlee,
   );
 }
 
@@ -24004,6 +24270,8 @@ export function createLiveViewModelSource(
   let lastVmMetaRef: SettlementUnlockGoalMeta | null = null;
   let lastVmBattleEnemiesRef: readonly CreatureInstance[] | undefined = undefined;
   let lastVmBattleWasBoss: boolean | undefined = undefined;
+  let lastVmBattleWasEliteTrial: boolean | undefined = undefined;
+  let lastVmBattleAllowFlee: boolean | undefined = undefined;
   let lastVmBattleBossArchetypeId: BossArchetypeId | null | undefined = undefined;
   let lastVmBattleEnrageStacks: number | undefined = undefined;
   let lastVmBattleBossUid: string | null | undefined = undefined;
@@ -24019,6 +24287,8 @@ export function createLiveViewModelSource(
   let lastBattleEventObservedTick = -1;
   let lastBattleEnemies: readonly CreatureInstance[] | undefined = undefined;
   let lastBattleWasBoss: boolean | undefined = undefined;
+  let lastBattleWasEliteTrial: boolean | undefined = undefined;
+  let lastBattleAllowFlee: boolean | undefined = undefined;
   let lastBattleBossArchetypeId: BossArchetypeId | null | undefined = undefined;
   let lastBattleEnrageStacks: number | undefined = undefined;
   let lastBattleBossUid: string | null | undefined = undefined;
@@ -24105,7 +24375,12 @@ export function createLiveViewModelSource(
         lastBattleEncounterId = nextEncounterId;
         lastBattleObservedTurn = nextTurn;
         lastBattleEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : undefined;
-        lastBattleWasBoss = Boolean(state.battle.isBoss || isRecord(state.battle.bossState));
+        const nextBattleWasBoss = Boolean(state.battle.isBoss || isRecord(state.battle.bossState));
+        const nextBattleWasEliteTrial = isEliteTrialBattleState(state.battle);
+        lastBattleWasBoss = nextBattleWasBoss;
+        lastBattleWasEliteTrial = nextBattleWasEliteTrial;
+        lastBattleAllowFlee =
+          !nextBattleWasBoss && !nextBattleWasEliteTrial && state.battle.allowEvade !== false;
         lastBattleBossArchetypeId =
           isRecord(state.battle.bossState) &&
           typeof state.battle.bossState.archetypeId === 'string' &&
@@ -24141,6 +24416,8 @@ export function createLiveViewModelSource(
         lastBattleEventObservedTick = -1;
         lastBattleEnemies = undefined;
         lastBattleWasBoss = undefined;
+        lastBattleWasEliteTrial = undefined;
+        lastBattleAllowFlee = undefined;
         lastBattleBossArchetypeId = undefined;
         lastBattleEnrageStacks = undefined;
         lastBattleBossUid = undefined;
@@ -24149,6 +24426,8 @@ export function createLiveViewModelSource(
       }
       const terminalBattleEnemies = isTerminalPhase ? lastBattleEnemies : undefined;
       const terminalBattleWasBoss = isTerminalPhase ? lastBattleWasBoss : undefined;
+      const terminalBattleWasEliteTrial = isTerminalPhase ? lastBattleWasEliteTrial : undefined;
+      const terminalBattleAllowFlee = isTerminalPhase ? lastBattleAllowFlee : undefined;
       const terminalBattleBossArchetypeId = isTerminalPhase
         ? lastBattleBossArchetypeId
         : undefined;
@@ -24181,6 +24460,8 @@ export function createLiveViewModelSource(
           (currentMeta === lastVmMetaRef &&
             terminalBattleEnemies === lastVmBattleEnemiesRef &&
             terminalBattleWasBoss === lastVmBattleWasBoss &&
+            terminalBattleWasEliteTrial === lastVmBattleWasEliteTrial &&
+            terminalBattleAllowFlee === lastVmBattleAllowFlee &&
             terminalBattleBossArchetypeId === lastVmBattleBossArchetypeId &&
             terminalBattleEnrageStacks === lastVmBattleEnrageStacks &&
             terminalBattleBossUid === lastVmBattleBossUid &&
@@ -24391,6 +24672,8 @@ export function createLiveViewModelSource(
         terminalBattleBossUid,
         terminalBattleBossChargesInterrupted,
         terminalBattleBossUltimatesUnleashed,
+        terminalBattleWasEliteTrial,
+        terminalBattleAllowFlee,
       );
       const rawLatestEventLine = nextVmRaw.latestEventLine ?? null;
       const resolvedLatestEventLine = exploreWhisperHold.resolve(state, rawLatestEventLine);
@@ -24412,6 +24695,8 @@ export function createLiveViewModelSource(
       lastVmMetaRef = currentMeta;
       lastVmBattleEnemiesRef = terminalBattleEnemies;
       lastVmBattleWasBoss = terminalBattleWasBoss;
+      lastVmBattleWasEliteTrial = terminalBattleWasEliteTrial;
+      lastVmBattleAllowFlee = terminalBattleAllowFlee;
       lastVmBattleBossArchetypeId = terminalBattleBossArchetypeId;
       lastVmBattleEnrageStacks = terminalBattleEnrageStacks;
       lastVmBattleBossUid = terminalBattleBossUid;

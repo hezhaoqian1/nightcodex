@@ -6678,11 +6678,11 @@ describe('CodexDataset static validation', () => {
 
     // Exact drawback & CODEX sync checks for R70 P1-1 & P1-2 (relic_ember_wick remains cross-team locked at -0.24)
     expect(relicById.get('relic_ember_wick')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
-    expect(relicById.get('relic_kiln_bellows')!.drawback).toEqual({ type: 'damage_mult', value: 0.95 });
+    expect(relicById.get('relic_kiln_bellows')!.drawback).toEqual({ type: 'damage_mult', value: 0.97 });
     expect(relicById.get('relic_stone_girdle')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.03 });
     expect(relicById.get('relic_calm_pendant')!.drawback).toEqual({ type: 'hostility_delta', value: 7 });
     expect(relicById.get('relic_pulse_bracelet')!.drawback).toEqual({ type: 'hostility_delta', value: 10 });
-    expect(codexLines.find((l) => l.startsWith('| `relic_kiln_bellows` |')) ?? '').toMatch(/全队直伤\s*`?-5%`?[^\n]*引爆不受减成/);
+    expect(codexLines.find((l) => l.startsWith('| `relic_kiln_bellows` |')) ?? '').toMatch(/全队直伤\s*`?-3%`?[^\n]*引爆不受减成/);
     expect(codexLines.find((l) => l.startsWith('| `relic_stone_girdle` |')) ?? '').toMatch(/结契成功率\s*`?-3%`?/);
     expect(codexLines.find((l) => l.startsWith('| `relic_calm_pendant` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+7`?/);
     expect(codexLines.find((l) => l.startsWith('| `relic_pulse_bracelet` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+10`?/);
@@ -8030,5 +8030,32 @@ describe('CodexDataset static validation', () => {
         expect(eh, `Batch 8C F${String(f)} normal ${enc.id} effHp (${String(eh)}) < minElite (${String(minEl)})`).toBeLessThan(minEl);
       }
     }
+  });
+
+  it('[R77 F5 / R80-3 / R81 P0] aligns CODEX.md §4.3 Boss phase transitions (cleanseDebuffs with weakness retained across phases, element shifts & phase skill swaps) and 4 skill/species disclosures', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split('\n');
+
+    // 1. [R77 F5] 4 CODEX.md skill/species disclosure omissions
+    expect(codexLines.find((l) => l.startsWith('| `echo_lullaby` |')) ?? '').toContain('封能');
+    const ironBreakRow = codexLines.find((l) => l.startsWith('| `uni_iron_break` |')) ?? '';
+    expect(ironBreakRow).toContain('封能');
+    expect(ironBreakRow).toContain('腐蚀');
+    const sealScriptStep = codexLines.find((l) => l.startsWith('3. **篆印兽 (`seal_script`')) ?? '';
+    expect(sealScriptStep).toContain('1 层');
+    expect(sealScriptStep).toContain('耗 1 充能');
+    const echoWellTierRow = codexLines.find((l) => l.includes('**#3**') && l.includes('`echo_well`')) ?? '';
+    expect(echoWellTierRow).toContain('封能阻断');
+
+    // 2. [R80-3 / R81 P0] CODEX.md §4.3 matches live src/sim/boss/mechanics.ts:38-45 (cleanseDebuffs: true, weakness retained across boss phases, all 5 boss phase element shifts & skill swaps)
+    expect(codexDoc).toContain('cleanseDebuffs: true');
+    expect(codexDoc).toContain('跨阶段保留');
+    expect(codexDoc).not.toContain('清空身上既有虚弱');
+    expect(codexDoc).toContain('土行转为火行');
+    expect(codexDoc).toContain('金行转为火行');
+    expect(codexDoc).toContain('火行转为土行');
+    expect(codexDoc).toContain('火行转为水行');
+    expect(codexDoc).toContain('水行转为木行');
+    expect(codexDoc).not.toContain('file:///');
   });
 });
