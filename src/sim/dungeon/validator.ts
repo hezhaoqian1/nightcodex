@@ -4497,7 +4497,21 @@ export function validateDungeonBatch(
   let floorsWithDetourLoop = 0;
 
   for (let i = 0; i < rawSeedCount; i++) {
-    const seed = seeds[i];
+    let seed: number | undefined;
+    try {
+      seed = seeds[i];
+    } catch {
+      totalSeeds++;
+      failedSeeds++;
+      if (firstFailures.length < MAX_RECORDED_FAILURES) {
+        firstFailures.push({
+          seed: Number.NaN,
+          floorIndex: 0,
+          errors: [`Failed to read seeds[${i}]: property getter or proxy threw`],
+        });
+      }
+      continue;
+    }
     if (seed === undefined) continue;
     totalSeeds++;
     const floor = generateForSeed(seed, i);
