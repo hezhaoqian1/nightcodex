@@ -1150,21 +1150,25 @@ describe('[WORLD-AUD-25.4] TOCTOU single-read parity, extreme finite coords, !ca
     const ts = 12;
     const originX = -ts;
 
-    // (i) 2F < 64 off-screen candidates -> mid-loop compaction NEVER runs -> exact 3 reads (Loop4 + Step4b + Step6)
+    // (i) 2F < 64 off-screen candidates -> mid-loop compaction NEVER runs -> single-snapshot x/y (1 read) + exact fog pass count (dedup + Loop2 + Loop4 + Step4b + Step6 = 5)
     {
       let readsX = 0;
       let readsY = 0;
+      let readsFog = 0;
       const edgeCell: DungeonRenderCell = {
         get x(): number {
           readsX += 1;
-          return readsX <= 3 ? 1 : Number.NaN;
+          return readsX === 1 ? 1 : Number.NaN;
         },
         get y(): number {
           readsY += 1;
-          return readsY <= 3 ? 64 : Number.NaN;
+          return readsY === 1 ? 64 : Number.NaN;
         },
         walkable: true,
-        fog: 'visible',
+        get fog(): FogState {
+          readsFog += 1;
+          return 'visible';
+        },
         marker: 'none',
         hasLantern: false,
       };
@@ -1178,28 +1182,33 @@ describe('[WORLD-AUD-25.4] TOCTOU single-read parity, extreme finite coords, !ca
 
       const rec = createRecordingCtx();
       drawSteleCloisterMistDriftOverlay(rec.ctx, cells, originX, 0, ts, theme2, 0.9, undefined, undefined, 480, 960);
-      expect(readsX, '2F <64 frame must keep exact 3 reads (0 mid-loop compactions)').toBe(3);
-      expect(readsY, '2F <64 frame must keep exact 3 reads (0 mid-loop compactions)').toBe(3);
+      expect(readsX, '2F <64 frame reads edgeCell.x strictly once via dedupXY').toBe(1);
+      expect(readsY, '2F <64 frame reads edgeCell.y strictly once via dedupXY').toBe(1);
+      expect(readsFog, '2F <64 frame runs 0 mid-loop compactions (dedup+Loop2+Loop4+Step4b+Step6 = 5 fog reads)').toBe(5);
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.counts.clip).toBe(1);
       expect(getAllClipRects(rec)).toEqual([{ x: 0, y: 64 * ts, w: ts, h: ts }]);
     }
 
-    // (ii) 2F >= 64 overflow frame -> strictly 1 read per pass (1 mid-loop compaction + 1 Loop4 + 1 Step4b + 1 Step6 = 4)
+    // (ii) 2F >= 64 overflow frame -> single-snapshot x/y (1 read) + exactly 1 mid-loop compaction (+1 fog read = 6)
     {
       let readsX = 0;
       let readsY = 0;
+      let readsFog = 0;
       const edgeCell: DungeonRenderCell = {
         get x(): number {
           readsX += 1;
-          return readsX <= 4 ? 1 : Number.NaN;
+          return readsX === 1 ? 1 : Number.NaN;
         },
         get y(): number {
           readsY += 1;
-          return readsY <= 4 ? 64 : Number.NaN;
+          return readsY === 1 ? 64 : Number.NaN;
         },
         walkable: true,
-        fog: 'visible',
+        get fog(): FogState {
+          readsFog += 1;
+          return 'visible';
+        },
         marker: 'none',
         hasLantern: false,
       };
@@ -1213,25 +1222,30 @@ describe('[WORLD-AUD-25.4] TOCTOU single-read parity, extreme finite coords, !ca
 
       const rec = createRecordingCtx();
       drawSteleCloisterMistDriftOverlay(rec.ctx, cells, originX, 0, ts, theme2, 0.9, undefined, undefined, 480, 960);
-      expect(readsX, '2F 64-overflow edgeCell.x strictly 1 read/pass (compact + Loop4 + Step4b + Step6)').toBe(4);
-      expect(readsY, '2F 64-overflow edgeCell.y strictly 1 read/pass (compact + Loop4 + Step4b + Step6)').toBe(4);
+      expect(readsX, '2F 64-overflow edgeCell.x strictly 1 read via dedupXY').toBe(1);
+      expect(readsY, '2F 64-overflow edgeCell.y strictly 1 read via dedupXY').toBe(1);
+      expect(readsFog, '2F 64-overflow runs exactly 1 mid-loop compaction (6 fog reads)').toBe(6);
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.counts.clip).toBe(1);
       expect(getAllClipRects(rec)).toEqual([{ x: 0, y: 64 * ts, w: ts, h: ts }]);
     }
 
     // (ii-b) 2F 8 confirmed-reachable + 57 walled-off -> compaction confirms all 8 and skips 65th candidate ->
-    //        Step 4b has 0 unchecked entries -> 0 redundant backfill scan (only 3 reads: compact + Loop 4 + Step 6)!
+    //        Step 4b has 0 unchecked entries -> 0 redundant backfill scan (readsX=1, fog reads=5 vs 6)!
     {
       let readsX = 0;
+      let readsFog = 0;
       const trackedEdgeCell: DungeonRenderCell = {
         get x(): number {
           readsX += 1;
-          return readsX <= 3 ? 1 : Number.NaN;
+          return readsX === 1 ? 1 : Number.NaN;
         },
         y: 0,
         walkable: true,
-        fog: 'visible',
+        get fog(): FogState {
+          readsFog += 1;
+          return 'visible';
+        },
         marker: 'none',
         hasLantern: false,
       };
@@ -1252,26 +1266,31 @@ describe('[WORLD-AUD-25.4] TOCTOU single-read parity, extreme finite coords, !ca
       }
       const rec = createRecordingCtx();
       drawSteleCloisterMistDriftOverlay(rec.ctx, cells, originX, 0, ts, theme2, 0.9, undefined, undefined, 480, 1200);
-      expect(readsX, '2F all-confirmed stash must skip redundant Step 4b scan (3 reads total)').toBe(3);
+      expect(readsX, '2F all-confirmed stash reads trackedEdgeCell.x strictly once via dedupXY').toBe(1);
+      expect(readsFog, '2F all-confirmed stash skips redundant Step 4b scan (5 fog reads: dedup+Loop2+compact+Loop4+Step6)').toBe(5);
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.counts.clip).toBe(1);
     }
 
-    // (iii) 5F < 72 off-screen candidates -> exact 2 reads (Step2b + Step4)
+    // (iii) 5F < 72 off-screen candidates -> 0 mid-loop compactions (readsX/Y=1 via dedupXY, 4 fog reads: dedup+Loop1+Step2b+Step4)
     {
       let readsX = 0;
       let readsY = 0;
+      let readsFog = 0;
       const edgeCell: DungeonRenderCell = {
         get x(): number {
           readsX += 1;
-          return readsX <= 2 ? 1 : Number.NaN;
+          return readsX === 1 ? 1 : Number.NaN;
         },
         get y(): number {
           readsY += 1;
-          return readsY <= 2 ? 75 : Number.NaN;
+          return readsY === 1 ? 75 : Number.NaN;
         },
         walkable: true,
-        fog: 'visible',
+        get fog(): FogState {
+          readsFog += 1;
+          return 'visible';
+        },
         marker: 'none',
         hasLantern: false,
       };
@@ -1285,27 +1304,32 @@ describe('[WORLD-AUD-25.4] TOCTOU single-read parity, extreme finite coords, !ca
 
       const rec = createRecordingCtx();
       drawBellGalleryResonanceOverlay(rec.ctx, cells, originX, 0, ts, theme5, 0.72, undefined, undefined, 480, 1080);
-      expect(readsX, '5F <72 frame must keep exact 2 reads (0 mid-loop compactions)').toBe(2);
-      expect(readsY, '5F <72 frame must keep exact 2 reads (0 mid-loop compactions)').toBe(2);
+      expect(readsX, '5F <72 frame reads edgeCell.x strictly once via dedupXY').toBe(1);
+      expect(readsY, '5F <72 frame reads edgeCell.y strictly once via dedupXY').toBe(1);
+      expect(readsFog, '5F <72 frame runs 0 mid-loop compactions (4 fog reads)').toBe(4);
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.counts.clip).toBe(1);
     }
 
-    // (iv) 5F >= 72 overflow frame -> strictly 1 read per pass (1 mid-loop compaction + 1 Step2b + 1 Step4 = 3)
+    // (iv) 5F >= 72 overflow frame -> readsX/Y=1 via dedupXY + exactly 1 mid-loop compaction (5 fog reads)
     {
       let readsX = 0;
       let readsY = 0;
+      let readsFog = 0;
       const edgeCell: DungeonRenderCell = {
         get x(): number {
           readsX += 1;
-          return readsX <= 3 ? 1 : Number.NaN;
+          return readsX === 1 ? 1 : Number.NaN;
         },
         get y(): number {
           readsY += 1;
-          return readsY <= 3 ? 75 : Number.NaN;
+          return readsY === 1 ? 75 : Number.NaN;
         },
         walkable: true,
-        fog: 'visible',
+        get fog(): FogState {
+          readsFog += 1;
+          return 'visible';
+        },
         marker: 'none',
         hasLantern: false,
       };
@@ -1319,25 +1343,30 @@ describe('[WORLD-AUD-25.4] TOCTOU single-read parity, extreme finite coords, !ca
 
       const rec = createRecordingCtx();
       drawBellGalleryResonanceOverlay(rec.ctx, cells, originX, 0, ts, theme5, 0.72, undefined, undefined, 480, 1080);
-      expect(readsX, '5F 72-overflow edgeCell.x strictly 1 read/pass (compact + Step2b + Step4)').toBe(3);
-      expect(readsY, '5F 72-overflow edgeCell.y strictly 1 read/pass (compact + Step2b + Step4)').toBe(3);
+      expect(readsX, '5F 72-overflow edgeCell.x strictly 1 read via dedupXY').toBe(1);
+      expect(readsY, '5F 72-overflow edgeCell.y strictly 1 read via dedupXY').toBe(1);
+      expect(readsFog, '5F 72-overflow runs exactly 1 mid-loop compaction (5 fog reads)').toBe(5);
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.counts.clip).toBe(1);
       expect(getAllClipRects(rec)).toEqual([{ x: 0, y: 75 * ts, w: ts, h: ts }]);
     }
 
     // (v) 5F 6 confirmed-reachable + 67 walled-off -> compaction confirms all 6 and skips 73rd candidate ->
-    //     Step 2b has 0 unchecked entries -> 0 redundant backfill scan (only 2 reads: compact + Step 4)!
+    //     Step 2b has 0 unchecked entries -> 0 redundant backfill scan (readsX=1, 4 fog reads vs 5)!
     {
       let readsX = 0;
+      let readsFog = 0;
       const trackedEdgeCell: DungeonRenderCell = {
         get x(): number {
           readsX += 1;
-          return readsX <= 2 ? 1 : Number.NaN;
+          return readsX === 1 ? 1 : Number.NaN;
         },
         y: 0,
         walkable: true,
-        fog: 'visible',
+        get fog(): FogState {
+          readsFog += 1;
+          return 'visible';
+        },
         marker: 'none',
         hasLantern: false,
       };
@@ -1355,7 +1384,8 @@ describe('[WORLD-AUD-25.4] TOCTOU single-read parity, extreme finite coords, !ca
       }
       const rec = createRecordingCtx();
       drawBellGalleryResonanceOverlay(rec.ctx, cells, originX, 0, ts, theme5, 0.72, undefined, undefined, 480, 1200);
-      expect(readsX, '5F all-confirmed stash must skip redundant Step 2b scan (2 reads total)').toBe(2);
+      expect(readsX, '5F all-confirmed stash reads trackedEdgeCell.x strictly once via dedupXY').toBe(1);
+      expect(readsFog, '5F all-confirmed stash skips redundant Step 2b scan (4 fog reads: dedup+Loop1+compact+Step4)').toBe(4);
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.counts.clip).toBe(1);
     }

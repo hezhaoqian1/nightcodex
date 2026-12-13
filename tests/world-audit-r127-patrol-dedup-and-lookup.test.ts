@@ -810,8 +810,8 @@ describe('[R127-3 & R127-4] 3F gliding patrol lantern order-independence and pub
       [l1, l2, l3],
     );
     expect(recBf12.getSaveDepth()).toBe(0);
-    // 1 (single patrol precollect) + 1 (Pass 4a) + 1 (Step 6 clip) = 3 x-reads
-    expect(probeXReads).toBe(3);
+    // Standalone single-snapshot dedup ([WORLD-AUD-34.4]) snapshots nonFlankProbe.x strictly ONCE across all passes
+    expect(probeXReads).toBe(1);
     // 0 from patrol precollect; Pass 2 (1) + Pass 4a (1) + Pass 4b (1) = 3 marker reads
     expect(probeMarkerReads).toBe(3);
 
