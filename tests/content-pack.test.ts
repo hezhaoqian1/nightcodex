@@ -4528,7 +4528,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_threshold_buckler')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 3800 } }],
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 3600 } }],
       downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_threshold_buckler')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);

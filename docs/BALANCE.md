@@ -1,14 +1,14 @@
 # 夜谱（Nightcodex）—— 平衡说明与数值验收文档（BALANCE）
 
 > **致玩家与后续维护者**：本文档前半部分用直白语言介绍《夜谱》的难度定位、四族构筑哲学、结契透明度与一键复现方式；后半部分完整保留全周期固定种子压测、红队反事实审计与逐帧锁步工程日志。  
-> **当前状态**：`dev-content` 在零冲突合入 `github/main @ 94b60d5b` 与 **R58–R73 独立只读五类严审 RED-FIRST 收口**基础上，完成 **Ship #7（Batch 8C 遭遇扩编 `150 → 168`，+18 组 F2–F5 跨族遭遇）**（`84` 兽 / `180` 技 / `120` 遗物 / `96` 词条 / `168` 遭遇，`120×120` 跨稀有/通配作用域零严格支配、`live-sim-bench N=1000` / `N=2000` 均达 **`84/84` 全夜兽实遇 & `120/120` 全遗物实拾**、`N=8,000` `0` `[dominant_species]` / `0` 遗物告警 / `0` Batch 8B 告警，详见 §11.50–§11.64）。
+> **当前状态**：`dev-content` 在零冲突合入 `github/main @ 94b60d5b` 与 **R58–R74 独立只读五类严审 RED-FIRST 收口**基础上，完成 **Ship #7（Batch 8C 遭遇扩编 `150 → 168`，+18 组 F2–F5 跨族遭遇）**（`84` 兽 / `180` 技 / `120` 遗物 / `96` 词条 / `168` 遭遇，`120×120` 跨稀有/通配作用域零严格支配、`live-sim-bench N=1000` / `N=2000` 均达 **`84/84` 全夜兽实遇 & `120/120` 全遗物实拾**、`N=8,000` `0` `[dominant_species]` / `0` 遗物告警 / `0` Batch 8B 告警，详见 §11.50–§11.65）。
 
 ---
 
 ## 零、写给玩家的夜谱平衡与构筑说明书
 
 ### 0.1 《夜谱》是什么样的难度体验？
-- **5 层地牢，步步吃紧但不靠脸赌命**：前 3 层会淘汰约三成鲁莽推进的新档（84 兽 / 180 技 / 120 遗物 / 96 词条 / 168 遭遇 Batch 8B v2 + Ship#5 + Batch 8A-Part1 + Ship#7 Batch 8C & R49–R73 / P0-1 + P0-2 + Track B 收口，口径 B `sim.ts N=2000` `10001` `52216c22fa716080` F1–3 **`29.8%`**，`N=4000` `4cf60f907cd05f64` F1–3 **`30.2%`**，样本外 `50001` `b35324d52fc85ff3` **`30.1%`**），第 4~5 层进入真正的双房守关验收；完全零局外加成的新档，在完整构筑、显式叠弱与结契轮换下，约每 5 局可打穿第 5 层守关首领（`N=2000` **`19.1%`**，`N=4000` **`19.4%`**，样本外 `50001` **`19.7%`**；详见 §11.12–§11.64）。
+- **5 层地牢，步步吃紧但不靠脸赌命**：前 3 层会淘汰约三成鲁莽推进的新档（84 兽 / 180 技 / 120 遗物 / 96 词条 / 168 遭遇 Batch 8B v2 + Ship#5 + Batch 8A-Part1 + Ship#7 Batch 8C & R49–R74 / P0-1 + P0-2 + Track B 收口，口径 B `sim.ts N=2000` `10001` `52216c22fa716080` F1–3 **`29.8%`**，`N=4000` `4cf60f907cd05f64` F1–3 **`30.2%`**，样本外 `50001` `b35324d52fc85ff3` **`30.1%`**），第 4~5 层进入真正的双房守关验收；完全零局外加成的新档，在完整构筑、显式叠弱与结契轮换下，约每 5 局可打穿第 5 层守关首领（`N=2000` **`19.1%`**，`N=4000` **`19.4%`**，样本外 `50001` **`19.7%`**；详见 §11.12–§11.65）。
 - **每局都有解，且没有“不拿就打不过”的唯一解**：
   - **200 种子 100% 有解证明**：盲选随机队通关约 `14%~16%`，但只要针对本局遭遇切换克制构筑，**200/200 种子全部存在零局外通关解（零死档）**。
   - **必选项消融历史基线验证（48 兽 / 60 遗物初始消融基线）**：即使同时从 48 兽 / 60 遗物池中禁用 Top-3 胜率夜兽与 Top-5 胜率遗物，规范口径 B 通关率依然稳定在 **`13.65%~14.20%`** 且 **`200/200` 固定种子全部存在零局外通关解**，后续扩编至 84 兽 / 120 遗物亦持续严守四窗随机 OOS `<= +9.0pp` 禁必选项红线。
@@ -26,7 +26,7 @@
 ```text
 结契成功率 = 基础率 + 虚弱层数×8% + 队内存活同族数×8% - 总敌意×0.5% + 遗物/词条加成（遗物与在场 bond 词条共用 ±50% 钳制，最终钳制于 5%~95%）
 ```
-- **失手不逃跑，而是激怒反扑**：结契失败目标不会逃走，但目标敌意 `+15`、本层敌意 `+5`（对当前目标实效 `+20` 敌意 / `-10%` 结契率，本层后续遭遇续承 `+5` 敌意）且目标攻防上涨（攻 `×1.25` 至少 `+2`、防 `×1.15` 至少 `+1`），给你清晰二次抉择——继续补虚弱安抚再试，还是干脆转火击杀。
+- **失手不逃跑，而是激怒反扑（且每战限 3 次尝试）**：结契失败目标不会逃走，但目标敌意 `+15`、本层敌意 `+5`（对当前目标实效 `+20` 敌意 / `-10%` 结契率，本层后续遭遇续承 `+5` 敌意）且目标攻防上涨（攻 `×1.25` 至少 `+2`、防 `×1.15` 至少 `+1`）；同时每场战斗至多发起 **`3` 次**结契尝试（成功与失败合计、双敌共用；耗尽后本战不可再结契），给你清晰二次抉择——继续补虚弱安抚再试，还是干脆转火击杀。
 - **28 只稀有夜兽均有可提前探测的专属条件**：`min_weakness`（叠够虚弱）、`shield_broken`（先破护盾）、`element_counter_hit`（先以克制五行技命中）、`hp_below_pct`（严格压至 50% 血以下且防误杀）；在首领战中，须先将首领压入最终阶段（第 3 层 P2 / 第 5 层 P3）并满足目标的 `bondCondition`，方可发起结契同行。
 
 ### 0.4 一条命令复现全部数字（交接速查）
@@ -1751,12 +1751,28 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - `sim.ts N=8000` 大样本 `10001`（**`f67cd5d2a78394be`**）：F1–3 **`29.9%`** / 通关 **`20.3%`** / 均层 `4.29` / 均回合 `5.63` / 结契 `81.5%`（成功 `53.5%`）/ **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B 告警**（仅 7 条 `[weak_species]`：`corrode_moss` / `seal_stele` / `echo_eave` / `ember_candle` / `seal_lacquer` / `ember_chain` / `echo_flint`）；
    - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（**`3e26cb46e1ad9f6e`**）：F1–3 **`13.8%`** / 通关 **`40.6%`** / 均层 `4.66` / 均回合 `5.56` / 结契 `79.8%`（成功 `53.4%`）。
 
-### 11.64 Ship #7（Batch 8C 遭遇扩编 `150 → 168`，+18 组 F2–F5 跨族遭遇，`84/84` 实机夜兽全覆盖）
+### 11.64 R74 独立只读五类严审闭环（`125a64bf` 全部 `3×P1 + 1×P2` RED-FIRST 闭环）
+1. **`[R74 F1/P1]` 消除全局易伤阶梯倒挂与 `'breaker'` 共鸣自抵消（`relic_serrated_pike` 改配正交 `hostility_delta: 10`、`relic_notched_awl` 改配 `max_hp_mult: 0.97`、`relic_threshold_buckler` 柔调 `0.36`）**：原罕见 `relic_serrated_pike`（错锋铜矛，易伤 `+2`）因 `damage_mult: 0.96` 永久折损常规直伤，在两窗未见 `N=6,000` 联合 OOS（`500001` `2498 < 2511`、`700001` `2530 < 2593`）被普通 `relic_notched_awl` 反超且在 `560001` 蚀渊易伤队净负（`-0.25pp`），同时其 `-400 bp` 恰好将 2 件 `'breaker'` `+400 bp` 增伤完全抵消（搭 `relic_alkali_spike` 仍净负 `9700`）。本轮将 `relic_serrated_pike` 改配正交 **`hostility_delta: 10`**（严格严于单族 `relic_hanging_chime +6`）、将普通 `relic_notched_awl` 改配正交 **`max_hp_mult: 0.97`**（7/7 易伤遗物代价彻底正交、`120×120` 零严格支配，2 件 `'breaker'` 实机 `offenseBp === 10100 > 10000`），并同步将普通 `relic_threshold_buckler` 由 `0.38` 微调至 **`0.36`** 稳保回声阶梯 `base 838 < 守槛木牌 890 < 残珀小铎 905 < 裂檐铜铎 1091`。三窗未见 `N=6,000` 联合全线达成大裕度严格单调 `基线 < 缺锋短锥 [C] < 错锋铜矛 [U] < 裂甲断戈 [R]`（`500001`: `2087 < 2297 < 2826 < 2941`；`700001`: `2158 < 2368 < 2876 < 2911`；`560001`: `2071 < 2205 < 2786 < 2869`；四窗随机上限 `+24 <= +54`）。
+2. **`[R74 F2/P1]` 清零全部纯开场护盾 + 生存惩罚遗物矛盾 `'sustain'` 标签**：`relic_garrison_plate`（戍关石甲，承伤 `+10%`）与 `relic_jade_bi`（寒玉残璧，气血上限 `-12%`）均由 `'sustain'` 迁为匹配护盾定位的 `'seal'`，真引擎 `evaluateRelicSynergies` + `computeRelicCombatProfile(..., true)` 实证激活 `'seal'` 一阶（`battleStartShieldActive === 36`, `defenseBp === 10500 < 11000`）并同步 `docs/CODEX.md §9.5`，加装全池永久守卫。
+3. **`[R74 F3/P1]` 对齐全部 3 只 `corrode_seep` 夜兽实机 `playstyleTip` 与 `CODEX.md #15` 原 `0` 蚀边界**：更新 `corrode_abyss` / `corrode_fume` / `corrode_ruin` 的 `src/data/species.ts` `playstyleTip`（直接映入 `CONTENT_PACK.species[].description`）并移除 `docs/CODEX.md:560` 虚假 `永不断层`，统一明示 `仅对已有≥1 层腐蚀目标保原层，原 0 蚀目标当回合跳 3 伤后归 0 不留层`。
+4. **`[R74 F4/P2]` 在 `docs/CODEX.md §4.2` 与 `docs/BALANCE.md §0.3` 完整披露实机每战 `3` 次结契上限**：以真引擎 `step()` 实证 `battle.maxPactAttempts === 3` 且第 4 次 `attempt_pact` 触发 `action_ignored(pact_attempts_exhausted)`，补齐玩家文档透明度（同步修正 `tests/balance-sim.test.ts:6065` 断言文案 `N=40000 → N=80000`，并将 `echo_well` `110001` 扩至 `N=8000` 与 `corrodeVuln` `alkali_spike` 扩至 `N=4000` 去噪，零放松门限）。
+5. **R74 全量更新基线（8 + 2 组原样哈希、Parity/Boss 全零漂移与 Balance Flags 如实披露）**：
+   - `parity-check.ts --strict`：`493/493 PASS`（`16600d11f8f4c962`）+ **`7/7 ZERO-DIFF`**（`253a4a01b3122e4e`），退出码 `0`（100% 零漂移）；
+   - `boss-bench.ts`：默认 **`3315ea40`** / `--synergy` **`3f131586`**（`300` 战，`33.3%` 胜率，`intRate=74.2%`，100% 零漂移）；
+   - `live-sim-bench.ts N=200`（默认种子 **`002fbaa2`**，`73/84` 兽 & `119/120` 遗物，`0` 超时）& `N=1000`（默认种子 **`54acec28`**，`80/84` 兽 & `120/120` 遗物全实拾，`0` 超时）；
+   - `sim.ts N=2000` 样本内 `10001`（**`a2a90a8eae7ad786`**）：F1–3 **`29.0%`** / 通关 **`18.9%`** / 均层 `4.31` / 均回合 `5.59` / 结契 `79.7%`（成功 `53.1%`）（21 条 flags：2 `[dominant_species]` / 13 `[weak_species]` / 2 `[dominant_relic]` / 4 `[weak_relic]`）；
+   - `sim.ts N=2000` 样本外 `50001`（**`b3e05a5a88e2e4d2`**）：F1–3 **`29.6%`** / 通关 **`18.1%`**（24 条 flags：2 `[dominant_species]` / 15 `[weak_species]` / 1 `[dominant_relic]` / 6 `[weak_relic]`）；
+   - `sim.ts N=4000` 样本内 `10001`（**`d592a4e0fb6c4ca4`**）：F1–3 **`30.0%`** / 通关 **`19.8%`** / **`0` `[dominant_relic]`、`0` `[weak_relic]`**（9 条物种 flags：2 `[dominant_species]` / 7 `[weak_species]`）；
+   - `sim.ts N=4000` 样本外 `50001`（**`ccf48fa50aef23a5`**）：F1–3 **`29.5%`** / 通关 **`19.7%`** / **`0` `[dominant_relic]`、`0` `[weak_relic]`**（10 条物种 flags：3 `[dominant_species]` / 7 `[weak_species]`）；
+   - `sim.ts N=8000` 大样本 `10001`（**`cd7c830b00f7d351`**）：F1–3 **`29.7%`** / 通关 **`20.4%`** / 均层 `4.29` / 均回合 `5.63` / 结契 `81.5%`（成功 `53.5%`）/ **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B 告警**（仅 7 条 `[weak_species]`：`corrode_moss` / `seal_stele` / `echo_eave` / `ember_candle` / `seal_lacquer` / `ember_chain` / `echo_flint`）；
+   - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（**`040b2b6cc2a30dfc`**）：F1–3 **`13.7%`** / 通关 **`40.4%`** / 均层 `4.66` / 均回合 `5.55` / 结契 `79.5%`（成功 `53.5%`）。
 
-在 `R73`（`a56efe56`）之上纯追加 18 组 F2–F5 跨族遭遇（`slice(150, 168)`：F2 普通 `enc_f2_key_rill` / `enc_f2_mound_xiao` / `enc_f2_niter_xiao` / `enc_f2_anvil_niter`、F2–F3 跨层普通 `enc_f23_hook_rill`、F3 普通 `enc_f3_key_mound` / `enc_f3_xiao_inkstone` / `enc_f3_fungus_mound`、F3 精锐 `enc_f3_elite_fungus_cresset`、F3–F4 跨层普通 `enc_f34_anvil_rill` / `enc_f34_key_cresset` / `enc_f34_billow_fungus` / `enc_f34_hook_gate`、F4 普通 `enc_f4_hook_inkstone` / `enc_f4_billow_inkstone`、F4 精锐 `enc_f4_elite_gate_anvil`、F4–F5 跨层普通 `enc_f45_billow_niter`、F5 普通 `enc_f5_gate_cresset`），严格遵守以下硬约束：
+### 11.65 Ship #7（Batch 8C 遭遇扩编 `150 → 168`，+18 组 F2–F5 跨族遭遇，`84/84` 实机夜兽全覆盖）
+
+在 `R74`（`7b9a6f2f`）之上纯追加 18 组 F2–F5 跨族遭遇（`slice(150, 168)`：F2 普通 `enc_f2_key_rill` / `enc_f2_mound_xiao` / `enc_f2_niter_xiao` / `enc_f2_anvil_niter`、F2–F3 跨层普通 `enc_f23_hook_rill`、F3 普通 `enc_f3_key_mound` / `enc_f3_xiao_inkstone` / `enc_f3_fungus_mound`、F3 精锐 `enc_f3_elite_fungus_cresset`、F3–F4 跨层普通 `enc_f34_anvil_rill` / `enc_f34_key_cresset` / `enc_f34_billow_fungus` / `enc_f34_hook_gate`、F4 普通 `enc_f4_hook_inkstone` / `enc_f4_billow_inkstone`、F4 精锐 `enc_f4_elite_gate_anvil`、F4–F5 跨层普通 `enc_f45_billow_niter`、F5 普通 `enc_f5_gate_cresset`），严格遵守以下硬约束：
 
 1. **纯追加与覆盖收益**：零改动既有 `slice(0, 150)` 遭遇、零新增 F1 遭遇、零新增 F3 首领、零新增 F5 精锐、既有 72 兽零跨层栖息漂移；为全部 12 只 Batch 8B 新兽每只精确增补 `3` 场遭遇（单兽总遭遇 `1 → 4`），实机 `live-sim-bench N=1000` 与 `N=2000` 均达成 **`84/84` 全夜兽实遇 & `120/120` 全遗物实拾**；全部 168/168 遭遇在 `CONTENT_PACK.encounters` 中 100% 独立可达且通过 `r21-encounter-reachability`（5/5）与 30 项首领测试套全绿（263/263）。
-2. **R10/R19/R20 同层精锐边界、F2–F5 遭遇微调、遗物/夜兽结构收口**：严守 R10 单调跨层缩放与同层精锐有效气血下限，同步收口 `relic_stone_mirror`（`+14` 敌意）、`relic_notched_awl`（`max_hp_mult 0.97`）、`relic_kiln_bellows`（`+50` 敌意）、`relic_ash_ladle`（严守 `0.65` 硬锁、改配正交 `damage_mult: 0.97` 引爆豁免与 `detonate` 共鸣标签）、`affix_clear_resonance`（`hp: +11` 压回 `<= 32.0%` 隔离红线）及 `ember_beacon`（`22` 盾）、`ember_mulberry`/`ember_splinter`（`11` 盾 / `12` 伤 `8` 盾）、`seal_ridge`（`18` 伤）、`seal_carve_rift`（`17` 伤），令宏曲线稳落 `N=1000` 通关 `<= 21.0%`、`N=4000` 通关 `<= 20.0%` 且 F1–3 死亡 `>= 30.0%`；OOS `N=40,000`（`90001..130000`）全 18 组遭遇均满足 `avgTurns < 9.0` 与 `30 回合超时率 <= 2.5%`。
+2. **R10/R19/R20 同层精锐边界、F2–F5 遭遇微调、遗物/夜兽结构收口**：严守 R10 单调跨层缩放与同层精锐有效气血下限，同步收口 `relic_stone_mirror`（`+14` 敌意）、`relic_ash_ladle`（严守 `0.65` 硬锁、改配正交 `damage_mult: 0.97` 引爆豁免与 `detonate` 共鸣标签）、`affix_clear_resonance`（`hp: +11` 压回 `<= 32.0%` 隔离红线）及 `ember_beacon`（`22` 盾）、`ember_mulberry`/`ember_splinter`（`11` 盾 / `12` 伤 `8` 盾）、`seal_ridge`（`18` 伤）、`seal_carve_rift`（`17` 伤），令宏曲线稳落 `N=1000` 通关 `<= 21.0%`、`N=4000` 通关 `<= 20.0%` 且 F1–3 死亡 `>= 30.0%`；OOS `N=40,000`（`90001..130000`）全 18 组遭遇均满足 `avgTurns < 9.0` 与 `30 回合超时率 <= 2.5%`。
 3. **Ship #7 全量更新基线（原样哈希与 Balance Flags 如实披露）**：
    - `parity-check.ts --strict`：Part 1 **`619/619 PASS`**（`5608893781c1c3e9`）+ Part 2 **`7/7 ZERO-DIFF`**（`253a4a01b3122e4e`），退出码 `0`；
    - `boss-bench.ts`：默认 **`530a9a11`** / `--synergy` **`36219ab6`**（`300` 战，`33.3%` 胜率，`intRate=74.2%`，全 5 首领 0/0/100% 胜率梯队无漂移）；
