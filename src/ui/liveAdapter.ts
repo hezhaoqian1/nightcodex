@@ -2315,6 +2315,9 @@ interface SimulatedSkillImpact {
   readonly selfShieldGain: number;
   readonly allyHealAmount: number;
   readonly chargeGainAmount: number;
+  readonly allyAllShieldGain: number;
+  readonly allyAllHealAmount: number;
+  readonly allyAllChargeGain: number;
   readonly calmHostilityAmount: number;
   readonly generatedPendingEcho: number;
   readonly consumedOnceKeys: ReadonlySet<string>;
@@ -2330,7 +2333,7 @@ interface SimulatedSkillImpact {
 function skillStacksConsumedByDetonateView(skillDef: SkillDef | undefined): boolean {
   const cost = skillDef?.cost;
   if (
-    cost === undefined ||
+    !isRecord(cost) ||
     cost.type !== 'stacks' ||
     typeof cost.statusId !== 'string' ||
     cost.statusId.trim().length === 0 ||
@@ -2355,15 +2358,14 @@ function resolvePostCastChargeGainView(def: SkillDef | undefined): number {
   }
   if (def.trigger !== 'active') {
     return def.chargeGain !== undefined && Number.isFinite(def.chargeGain) && def.chargeGain > 0
-      ? clampIntView(def.chargeGain, 1, 10, 1)
+      ? clampIntView(def.chargeGain, 0, 10, 0)
       : 0;
   }
-  if (def.chargeGain !== undefined) {
-    return Number.isFinite(def.chargeGain) && def.chargeGain > 0
-      ? clampIntView(def.chargeGain, 1, 10, 1)
-      : 0;
+  // Mirror combat.ts:420-425: only finite >= 0 chargeGain counts as explicit; negative/NaN falls back to default.
+  if (def.chargeGain !== undefined && Number.isFinite(def.chargeGain) && def.chargeGain >= 0) {
+    return clampIntView(def.chargeGain, 0, 10, 0);
   }
-  return def.cost.type === 'none' ? 1 : 0;
+  return !isRecord(def.cost) || def.cost.type === 'none' ? 1 : 0;
 }
 
 function findEnemySimByUid(
@@ -2601,7 +2603,7 @@ function simulateSkillImpact(
       : safeNonNegInt(unit.hp, 1);
   const maxSimCasterCharge = Math.max(1, safeNonNegInt(unit.maxCharge, 4));
   let simCasterCharge = safeNonNegInt(unit.charge, 0);
-  const topCost = def?.cost;
+  const topCost = isRecord(def?.cost) ? def.cost : undefined;
   const topCostStatusId =
     topCost !== undefined && topCost.type === 'stacks' && typeof topCost.statusId === 'string'
       ? topCost.statusId.trim()
@@ -2760,6 +2762,9 @@ function simulateSkillImpact(
   let selfShieldGain = 0;
   let allyHealAmount = 0;
   let chargeGainAmount = 0;
+  let allyAllShieldGain = 0;
+  let allyAllHealAmount = 0;
+  let allyAllChargeGain = 0;
   let calmHostilityAmount = 0;
   let generatedPendingEcho = 0;
   let enemyStatusAppliedMut: Map<string, number> | null = null;
@@ -2800,7 +2805,7 @@ function simulateSkillImpact(
         break;
       }
       const passiveTargets = resolvePassiveOnBreakTargetsView(allEnemySims, passiveDef, brokenTarget);
-      const pCost = passiveDef.cost;
+      const pCost = isRecord(passiveDef.cost) ? passiveDef.cost : undefined;
       const pCostStatusId =
         pCost !== undefined && pCost.type === 'stacks' && typeof pCost.statusId === 'string'
           ? pCost.statusId.trim()
@@ -2926,9 +2931,11 @@ function simulateSkillImpact(
         passiveDef.chargeGain > 0 &&
         (casterStatusesView.get('charge_lock') ?? 0) === 0
       ) {
-        const pChargeGain = clampIntView(passiveDef.chargeGain, 1, 10, 1);
-        chargeGainAmount += pChargeGain;
-        simCasterCharge = Math.min(maxSimCasterCharge, simCasterCharge + pChargeGain);
+        const pChargeGain = clampIntView(passiveDef.chargeGain, 0, 10, 0);
+        if (pChargeGain > 0) {
+          chargeGainAmount += pChargeGain;
+          simCasterCharge = Math.min(maxSimCasterCharge, simCasterCharge + pChargeGain);
+        }
       }
     }
   };
@@ -3311,18 +3318,28 @@ function simulateSkillImpact(
           break;
         }
         case 'shield': {
-          selfShieldGain += scaleSupportAmountView(unit, eff.power);
+          const shieldGain = scaleSupportAmountView(unit, eff.power);
+          selfShieldGain += shieldGain;
+          if (activeSkillTarget === 'ally_all') {
+            allyAllShieldGain += shieldGain;
+          }
           break;
         }
         case 'heal': {
           const healGain = scaleSupportAmountView(unit, eff.power);
           allyHealAmount += healGain;
+          if (activeSkillTarget === 'ally_all') {
+            allyAllHealAmount += healGain;
+          }
           simCasterHp = Math.min(safeUnitMaxHp, simCasterHp + healGain);
           break;
         }
         case 'gain_charge': {
+          const gained = clampIntView(eff.amount, 1, 10, 1);
+          if (activeSkillTarget === 'ally_all') {
+            allyAllChargeGain += gained;
+          }
           if ((casterStatusesView.get('charge_lock') ?? 0) === 0) {
-            const gained = clampIntView(eff.amount, 1, 10, 1);
             chargeGainAmount += gained;
             simCasterCharge = Math.min(maxSimCasterCharge, simCasterCharge + gained);
           }
@@ -3477,7 +3494,11 @@ function simulateSkillImpact(
     const legacyTargetSims =
       skillTarget === 'self' || skillTarget === 'ally_all' ? [] : targetSims;
     if (legacyEffect === 'shield') {
-      selfShieldGain += Math.max(1, legacyPower);
+      const shieldGain = Math.max(1, legacyPower);
+      selfShieldGain += shieldGain;
+      if (skillTarget === 'ally_all') {
+        allyAllShieldGain += shieldGain;
+      }
       if (legacyWeakness > 0 && legacyTargetSims.length > 0) {
         const weakBonus = consumePreviewStatusBonusCow(
           attackerMods.statusBonusEntries,
@@ -3493,6 +3514,9 @@ function simulateSkillImpact(
     } else if (legacyEffect === 'heal') {
       const healGain = Math.max(1, legacyPower);
       allyHealAmount += healGain;
+      if (skillTarget === 'ally_all') {
+        allyAllHealAmount += healGain;
+      }
       simCasterHp = Math.min(safeUnitMaxHp, simCasterHp + healGain);
     } else if (legacyEffect === 'apply_weakness') {
       if (legacyTargetSims.length > 0) {
@@ -3649,6 +3673,9 @@ function simulateSkillImpact(
     selfShieldGain,
     allyHealAmount,
     chargeGainAmount,
+    allyAllShieldGain,
+    allyAllHealAmount,
+    allyAllChargeGain,
     calmHostilityAmount,
     generatedPendingEcho,
     consumedOnceKeys: simConsumedOnceView,
@@ -5592,7 +5619,7 @@ function simulateUnitSwitchIncoming(
       primaryOppAlive: boolean,
     ): boolean => {
       const cost = skillDef.cost;
-      if (cost.type === 'none') {
+      if (!isRecord(cost) || cost.type === 'none') {
         return true;
       }
       if (cost.type === 'charge') {
@@ -6445,10 +6472,10 @@ function simulateUnitSwitchIncoming(
           pDef.chargeGain > 0 &&
           (simEnemy.statuses.get('charge_lock') ?? 0) === 0
         ) {
-          simEnemy.charge = Math.min(
-            simEnemy.unit.maxCharge,
-            simEnemy.charge + clampIntView(pDef.chargeGain, 1, 10, 1),
-          );
+          const gain = clampIntView(pDef.chargeGain, 0, 10, 0);
+          if (gain > 0) {
+            simEnemy.charge = Math.min(simEnemy.unit.maxCharge, simEnemy.charge + gain);
+          }
         }
       }
     };
@@ -7011,10 +7038,13 @@ function simulateUnitSwitchIncoming(
           pDef.chargeGain > 0 &&
           (simMemberStatuses[ownerIdx]?.get('charge_lock') ?? 0) === 0
         ) {
-          simMemberCharge[ownerIdx] = Math.min(
-            owner.maxCharge,
-            (simMemberCharge[ownerIdx] ?? 0) + clampIntView(pDef.chargeGain, 1, 10, 1),
-          );
+          const gain = clampIntView(pDef.chargeGain, 0, 10, 0);
+          if (gain > 0) {
+            simMemberCharge[ownerIdx] = Math.min(
+              owner.maxCharge,
+              (simMemberCharge[ownerIdx] ?? 0) + gain,
+            );
+          }
         }
       }
       return triggered;
@@ -9424,28 +9454,23 @@ function simulateUnitSwitchIncoming(
           const capturedUltOnHitActors: BossUltDamagedActorSnapshot[] = [];
           for (const damagedIdx of ultDamagedTargetIndices) {
             if (
-              (simMemberHp[damagedIdx] ?? 0) > 0 &&
-              simMemberOnHitTriggered[damagedIdx] !== true
-            ) {
-              const snap = buildSimPartyMemberSnapshot(damagedIdx);
-              if (snap !== null) {
-                capturedUltOnHitActors.push({ memberIndex: damagedIdx, unit: snap });
-              }
-            }
-          }
-          if (capturedUltOnHitActors.length > 0) {
-            bossUltOnHitDamagedActors = capturedUltOnHitActors;
-          }
-          for (const damagedIdx of ultDamagedTargetIndices) {
-            if (
               !simEnemies.some((e) => e.hp > 0) ||
               !partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)
             ) {
               break;
             }
             if ((simMemberHp[damagedIdx] ?? 0) > 0) {
+              if (simMemberOnHitTriggered[damagedIdx] !== true) {
+                const snap = buildSimPartyMemberSnapshot(damagedIdx);
+                if (snap !== null) {
+                  capturedUltOnHitActors.push({ memberIndex: damagedIdx, unit: snap });
+                }
+              }
               triggerPlayerSimPassives(damagedIdx, 'on_hit', bossSim.slotIndex, 1);
             }
+          }
+          if (capturedUltOnHitActors.length > 0) {
+            bossUltOnHitDamagedActors = capturedUltOnHitActors;
           }
           promoteFrontIfFainted();
         }
@@ -12430,10 +12455,10 @@ function projectEliteTrialOffer(
 function formatCodexSkillCostTag(def: SkillDef): string | null {
   const cost = def.cost;
   const amount =
-    cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+    isRecord(cost) && Number.isFinite(cost.amount) && cost.amount > 0
       ? Math.floor(cost.amount)
       : 0;
-  if (cost === undefined || amount <= 0) {
+  if (!isRecord(cost) || amount <= 0) {
     return null;
   }
   switch (cost.type) {
@@ -17222,7 +17247,7 @@ function isPassiveSimAffordable(
   primaryOpponent: CreatureInstance | undefined,
 ): boolean {
   const cost = def.cost;
-  if (cost.type === 'none') {
+  if (!isRecord(cost) || cost.type === 'none') {
     return true;
   }
   const amt = Number.isFinite(cost.amount) && cost.amount > 0 ? Math.floor(cost.amount) : 0;
@@ -18164,6 +18189,7 @@ interface PassiveTriggerSimResult {
   readonly bossSignals: BossInterruptActionSignals;
   readonly allyAllHealAmount: number;
   readonly allyAllShieldGain: number;
+  readonly allyAllChargeGain: number;
 }
 
 /**
@@ -18193,6 +18219,7 @@ function simulateUnitPassivesForTrigger(
       bossSignals: EMPTY_BOSS_INTERRUPT_SIGNALS,
       allyAllHealAmount: 0,
       allyAllShieldGain: 0,
+      allyAllChargeGain: 0,
     };
   }
   let hasMatchingPassive = false;
@@ -18217,6 +18244,7 @@ function simulateUnitPassivesForTrigger(
       bossSignals: EMPTY_BOSS_INTERRUPT_SIGNALS,
       allyAllHealAmount: 0,
       allyAllShieldGain: 0,
+      allyAllChargeGain: 0,
     };
   }
 
@@ -18227,6 +18255,7 @@ function simulateUnitPassivesForTrigger(
   let bossSignals: BossInterruptActionSignals = EMPTY_BOSS_INTERRUPT_SIGNALS;
   let allyAllHealAmount = 0;
   let allyAllShieldGain = 0;
+  let allyAllChargeGain = 0;
 
   for (let i = 0; i < casterSkillIds.length; i += 1) {
     if (curCaster.hp <= 0 || curEnemies.length === 0) {
@@ -18296,10 +18325,9 @@ function simulateUnitPassivesForTrigger(
     );
     curEnemies = materializeSimEnemies(sim.allEnemySims);
     curCaster = updateSimCasterAfterSkill(curCaster, def, sim);
-    if (sim.skillTarget === 'ally_all') {
-      allyAllHealAmount += safeNonNegInt(sim.allyHealAmount, 0);
-      allyAllShieldGain += safeNonNegInt(sim.selfShieldGain, 0);
-    }
+    allyAllHealAmount += safeNonNegInt(sim.allyAllHealAmount, 0);
+    allyAllShieldGain += safeNonNegInt(sim.allyAllShieldGain, 0);
+    allyAllChargeGain += safeNonNegInt(sim.allyAllChargeGain, 0);
     curPendingEcho = Math.min(
       MAX_PENDING_ECHO_STACKS_VIEW,
       curPendingEcho + sim.generatedPendingEcho,
@@ -18319,6 +18347,7 @@ function simulateUnitPassivesForTrigger(
     bossSignals,
     allyAllHealAmount,
     allyAllShieldGain,
+    allyAllChargeGain,
   };
 }
 
@@ -19103,8 +19132,9 @@ function applyAllyAllHealAndShieldToParty(
   healAmount: number,
   shieldGain: number,
   alsoExcludeIdx = -1,
+  chargeGain = 0,
 ): readonly (CreatureInstance | null | undefined)[] {
-  if (healAmount <= 0 && shieldGain <= 0) {
+  if (healAmount <= 0 && shieldGain <= 0 && chargeGain <= 0) {
     return party;
   }
   return party.map((m, idx) => {
@@ -19122,10 +19152,15 @@ function applyAllyAllHealAndShieldToParty(
       healAmount > 0 ? Math.min(maxHp, safeNonNegInt(m.hp, 0) + healAmount) : m.hp;
     const nextShield =
       shieldGain > 0 ? safeNonNegInt(m.shield, 0) + shieldGain : m.shield;
-    if (nextHp === m.hp && nextShield === m.shield) {
+    const maxCharge = Math.max(1, safeNonNegInt(m.maxCharge, 4));
+    const nextCharge =
+      chargeGain > 0 && readUnitStatusStacks(m, 'charge_lock') === 0
+        ? Math.min(maxCharge, safeNonNegInt(m.charge, 0) + chargeGain)
+        : m.charge;
+    if (nextHp === m.hp && nextShield === m.shield && nextCharge === m.charge) {
       return m;
     }
-    return { ...m, hp: nextHp, shield: nextShield };
+    return { ...m, hp: nextHp, shield: nextShield, charge: nextCharge };
   });
 }
 
@@ -19337,6 +19372,9 @@ function collectPreUltConsumedOnHitMembers(params: {
         for (let ei = 0; ei < skillDef.effects!.length; ei += 1) {
           const eff = skillDef.effects![ei];
           if (isRecord(eff) && eff.kind === 'strip_shield' && curShield > 0) {
+            if (eff.power !== undefined && !(Number.isFinite(eff.power) && eff.power > 0)) {
+              continue;
+            }
             const stripAmt =
               eff.power !== undefined ? scaleSupportAmountView(entry.actor, eff.power) : curShield;
             curShield = Math.max(0, curShield - stripAmt);
@@ -19501,13 +19539,17 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
     }
     if (
       params.updateCasterFromOnHit &&
-      (onHitRes.allyAllHealAmount > 0 || onHitRes.allyAllShieldGain > 0)
+      (onHitRes.allyAllHealAmount > 0 ||
+        onHitRes.allyAllShieldGain > 0 ||
+        onHitRes.allyAllChargeGain > 0)
     ) {
       curParty = applyAllyAllHealAndShieldToParty(
         curParty,
         damaged.memberIndex,
         onHitRes.allyAllHealAmount,
         onHitRes.allyAllShieldGain,
+        -1,
+        onHitRes.allyAllChargeGain,
       ).slice();
       if (
         params.frontIdx >= 0 &&
@@ -19558,10 +19600,9 @@ function buildPartyAfterSkillForBossUlt(
   def: SkillDef | undefined,
   sim: SimulatedSkillImpact,
 ): readonly (CreatureInstance | null | undefined)[] {
-  const isAllyAll = sim.skillTarget === 'ally_all';
-  const allyHeal = isAllyAll ? safeNonNegInt(sim.allyHealAmount, 0) : 0;
-  const allyShield = isAllyAll ? safeNonNegInt(sim.selfShieldGain, 0) : 0;
-  const allyCharge = isAllyAll ? safeNonNegInt(sim.chargeGainAmount, 0) : 0;
+  const allyHeal = safeNonNegInt(sim.allyAllHealAmount, 0);
+  const allyShield = safeNonNegInt(sim.allyAllShieldGain, 0);
+  const allyCharge = safeNonNegInt(sim.allyAllChargeGain, 0);
   const allyStatusEffects =
     Array.isArray(def?.effects)
       ? def.effects.filter(
@@ -19951,12 +19992,18 @@ function computePactSetupHint(
         simBossState,
       );
       simCaster = enterRes.caster;
-      if (enterRes.allyAllHealAmount > 0 || enterRes.allyAllShieldGain > 0) {
+      if (
+        enterRes.allyAllHealAmount > 0 ||
+        enterRes.allyAllShieldGain > 0 ||
+        enterRes.allyAllChargeGain > 0
+      ) {
         simParty = applyAllyAllHealAndShieldToParty(
           simParty,
           memberIdx,
           enterRes.allyAllHealAmount,
           enterRes.allyAllShieldGain,
+          -1,
+          enterRes.allyAllChargeGain,
         );
       }
       simParty = simParty.map((m, idx) => (idx === memberIdx ? simCaster : m));
