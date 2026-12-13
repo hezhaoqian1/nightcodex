@@ -361,9 +361,19 @@ export interface ReplayStorageLike {
 
 export type SaveRunReplayErrorReason =
   | 'storage_unavailable'
+  | 'invalid_options'
   | 'invalid_replay_log'
   | 'oversized'
+  | 'future_version_protected'
   | 'quota_or_write_error';
+
+export interface SaveRunReplayOptions {
+  /**
+   * When `true`, refuses to overwrite a valid-format future-version replay payload (`NCR2+`),
+   * returning `{ ok: false, reason: 'future_version_protected' }` with zero `setItem` calls.
+   */
+  readonly preserveFutureVersion?: boolean;
+}
 
 export type SaveRunReplayResult =
   | { readonly ok: true; readonly codeLength: number }
@@ -3323,10 +3333,38 @@ function tryRemoveReplayKey(storage: ReplayStorageLike): void {
 export function saveRunReplayLog(
   log: ReplayLogV1,
   storage?: ReplayStorageLike | null,
+  options?: SaveRunReplayOptions,
 ): SaveRunReplayResult {
+  let preserveFutureVersion = false;
+  if (options !== undefined) {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      return { ok: false, reason: 'invalid_options' };
+    }
+    const preserveProp = readOwnDataProp(options, 'preserveFutureVersion');
+    if (!preserveProp.ok) {
+      return { ok: false, reason: 'invalid_options' };
+    }
+    if (preserveProp.present && preserveProp.value !== undefined) {
+      if (typeof preserveProp.value !== 'boolean') {
+        return { ok: false, reason: 'invalid_options' };
+      }
+      preserveFutureVersion = preserveProp.value;
+    }
+  }
   const target = resolveReplayStorage(storage);
   if (target === null) {
     return { ok: false, reason: 'storage_unavailable' };
+  }
+  if (preserveFutureVersion) {
+    let existing: unknown;
+    try {
+      existing = target.getItem(REPLAY_STORAGE_KEY);
+    } catch {
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    if (isFutureVersionReplayRaw(existing)) {
+      return { ok: false, reason: 'future_version_protected' };
+    }
   }
   const encoded = encodeReplayCode(log);
   if (!encoded.ok) {

@@ -309,6 +309,54 @@ describe('Stage 6.2A — Slot-Scoped Replay Persistence & O(1) Resume Hydration'
         },
       };
       expect(clearRunReplayLog(undefinedGetStorage)).toBe(true);
+
+      // [Stage 17.3] saveRunReplayLog with preserveFutureVersion: true refuses to overwrite valid NCR2+ future replays!
+      storage.store.set(REPLAY_STORAGE_KEY, futureCode);
+      storage.resetCounters();
+      expect(saveRunReplayLog(rec.finalize(), storage, { preserveFutureVersion: true })).toEqual({
+        ok: false,
+        reason: 'future_version_protected',
+      });
+      expect(storage.setCalls).toBe(0);
+      expect(storage.store.get(REPLAY_STORAGE_KEY)).toBe(futureCode);
+
+      // Malformed 'NCR2-bad' is NOT a valid future version -> preserveFutureVersion: true overwrites cleanly
+      storage.store.set(REPLAY_STORAGE_KEY, 'NCR2-bad');
+      storage.resetCounters();
+      expect(saveRunReplayLog(rec.finalize(), storage, { preserveFutureVersion: true }).ok).toBe(true);
+      expect(storage.setCalls).toBe(1);
+      expect(storage.store.get(REPLAY_STORAGE_KEY)!.startsWith('NCR1-')).toBe(true);
+
+      // Invalid/hostile options on saveRunReplayLog fail closed with invalid_options (0 setCalls)
+      storage.resetCounters();
+      expect(
+        saveRunReplayLog(rec.finalize(), storage, { preserveFutureVersion: 'yes' as unknown as boolean }),
+      ).toEqual({ ok: false, reason: 'invalid_options' });
+      expect(saveRunReplayLog(rec.finalize(), storage, null as never)).toEqual({
+        ok: false,
+        reason: 'invalid_options',
+      });
+      const hostileSaveOpts = Object.defineProperty({}, 'preserveFutureVersion', {
+        get() {
+          throw new Error('HostileSaveOpts');
+        },
+        enumerable: true,
+      });
+      expect(saveRunReplayLog(rec.finalize(), storage, hostileSaveOpts as never)).toEqual({
+        ok: false,
+        reason: 'invalid_options',
+      });
+      expect(storage.setCalls).toBe(0);
+
+      // SecurityError on getItem when preserveFutureVersion: true fails closed as storage_unavailable (0 setCalls)
+      storage.throwOnGet = true;
+      storage.resetCounters();
+      expect(saveRunReplayLog(rec.finalize(), storage, { preserveFutureVersion: true })).toEqual({
+        ok: false,
+        reason: 'storage_unavailable',
+      });
+      expect(storage.setCalls).toBe(0);
+      storage.throwOnGet = false;
     });
   });
 
