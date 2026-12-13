@@ -132,6 +132,8 @@ interface PreIndexedRelicTrigger {
 }
 
 interface CachedAttackerModsEntry {
+  readonly uid: string;
+  readonly skillElement: string;
   readonly clan: Clan;
   readonly affixes: readonly string[] | undefined;
   readonly mods: PreviewAttackerMods;
@@ -1229,8 +1231,10 @@ function projectUnitSkills(
       break;
     }
 
-    const cdKey = `${unit.uid}:${skillId}`;
-    const rawCd = readSkillCooldownRaw(skillCooldowns, cdKey);
+    const rawCd =
+      typeof unit.uid === 'string' && typeof skillId === 'string'
+        ? readSkillCooldownRaw(skillCooldowns, `${unit.uid}:${skillId}`)
+        : 0;
     const cooldownRemaining = Number.isFinite(rawCd) && rawCd > 0 ? Math.floor(rawCd) : 0;
 
     let costTag: string | null = null;
@@ -1922,8 +1926,12 @@ function resolvePreviewAttackerMods(
   relicSynergyMode?: boolean,
 ): PreviewAttackerMods {
   const turnCache = index.previewTurnCache;
+  const hasStringUid = typeof attacker.uid === 'string';
+  const hasStringElement = typeof skillElement === 'string';
   const canUseTurnCache =
     turnCache !== undefined &&
+    hasStringUid &&
+    hasStringElement &&
     relics === turnCache.relicsRef &&
     (relicSynergyMode === true) === turnCache.relicSynergyMode &&
     (triggeredOnceKeys === turnCache.baseOnceKeysRef ||
@@ -1938,6 +1946,8 @@ function resolvePreviewAttackerMods(
     const existing = turnCache.attackerModsByKey?.get(cacheKey);
     if (
       existing !== undefined &&
+      existing.uid === attacker.uid &&
+      existing.skillElement === skillElement &&
       existing.clan === attacker.clan &&
       existing.affixes === attacker.affixes
     ) {
@@ -2082,7 +2092,9 @@ function resolvePreviewAttackerMods(
         if (trig.clanFilter !== undefined && trig.clanFilter !== attacker.clan) continue;
         if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) continue;
         const onceKey =
-          trig.oncePerBattle === true ? `${attacker.uid}:affix:${affixId}:${trigIdx}` : undefined;
+          trig.oncePerBattle === true && hasStringUid && typeof affixId === 'string'
+            ? `${attacker.uid}:affix:${affixId}:${trigIdx}`
+            : undefined;
         if (onceKey !== undefined && isConsumedOnceKey(onceKey)) continue;
         if (trig.op.op === 'apply_status' || trig.op.op === 'apply_weakness') {
           if (statusBonusEntries === null) statusBonusEntries = new Map<string, PreviewStatusBonusEntry[]>();
@@ -2150,6 +2162,8 @@ function resolvePreviewAttackerMods(
       turnCache.attackerModsByKey = new Map<string, CachedAttackerModsEntry>();
     }
     turnCache.attackerModsByKey.set(cacheKey, {
+      uid: attacker.uid,
+      skillElement,
       clan: attacker.clan,
       affixes: attacker.affixes,
       mods: result,
@@ -4757,8 +4771,10 @@ function simulateUnitSwitchIncoming(
       if (def.trigger !== 'active') {
         return false;
       }
-      const cdKey = `${foe.uid}:${def.id}`;
-      const rawCd = readSkillCooldownRaw(battle.skillCooldowns, cdKey);
+      const rawCd =
+        typeof foe.uid === 'string' && typeof def.id === 'string'
+          ? readSkillCooldownRaw(battle.skillCooldowns, `${foe.uid}:${def.id}`)
+          : 0;
       if (Number.isFinite(rawCd) && rawCd > 0) {
         return false;
       }
@@ -7105,8 +7121,10 @@ function simulateUnitSwitchIncoming(
       if (skillDef !== undefined && skillDef.trigger !== 'active') {
         return false;
       }
-      const cdKey = `${simEnemy.unit.uid}:${skillId}`;
-      const rawCd = readSkillCooldownRaw(battle.skillCooldowns, cdKey);
+      const rawCd =
+        typeof simEnemy.unit.uid === 'string' && typeof skillId === 'string'
+          ? readSkillCooldownRaw(battle.skillCooldowns, `${simEnemy.unit.uid}:${skillId}`)
+          : 0;
       if (Number.isFinite(rawCd) && rawCd > 0) {
         return false;
       }
@@ -18006,8 +18024,10 @@ function isSkillImmediatelyCastable(
   if (def !== undefined && def.trigger !== 'active') {
     return false;
   }
-  const cdKey = `${unit.uid}:${skillId}`;
-  const rawCd = readSkillCooldownRaw(skillCooldowns, cdKey);
+  const rawCd =
+    typeof unit.uid === 'string' && typeof skillId === 'string'
+      ? readSkillCooldownRaw(skillCooldowns, `${unit.uid}:${skillId}`)
+      : 0;
   const normalizedCd = Number.isFinite(rawCd) && rawCd > 0 ? Math.floor(rawCd) : 0;
   const effectiveCd = turnAdvance ? Math.max(0, normalizedCd - 1) : normalizedCd;
   if (effectiveCd > 0) {
