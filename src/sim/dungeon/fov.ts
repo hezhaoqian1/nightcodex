@@ -87,10 +87,23 @@ function isOpaqueAt(
   x: number,
   y: number,
 ): boolean {
-  if (x < 0 || x >= width || y < 0 || y >= height) {
+  if (
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    x < 0 ||
+    x >= width ||
+    y < 0 ||
+    y >= height
+  ) {
     return true;
   }
-  return (tiles[y * width + x] ?? 'wall') === 'wall';
+  let raw: unknown;
+  try {
+    raw = tiles[y * width + x];
+  } catch {
+    return true;
+  }
+  return raw !== 'floor' && raw !== 'corridor' && raw !== 'stairs_down';
 }
 
 function isNonArrayObject(value: unknown): boolean {

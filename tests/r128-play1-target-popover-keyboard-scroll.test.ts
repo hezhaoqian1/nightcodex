@@ -752,15 +752,21 @@ describe('R128-Play-1 [P1]: pure-keyboard ArrowUp/ArrowDown/PageUp/PageDown vert
       expect(targetPop.scrollTop).toBeGreaterThan(0);
       expect(env.docObj.activeElement).toBe(env.docBody);
 
-      // [J] still dispatches battle skill immediately while [T] is scrolled
+      // [Esc] closes open scrolled [T] popover & resets scrollTop to 0
+      env.dispatchWindowKeyDown('Escape', { code: 'Escape' });
+      expect(targetPop.hidden).toBe(true);
+      expect(targetPop.scrollTop).toBe(0);
+
+      // Re-open [T] & scroll -> [J] still dispatches battle skill immediately AND auto-closes [T] (R130-Play-1)
+      env.dispatchWindowKeyDown('t');
+      expect(targetPop.hidden).toBe(false);
+      env.dispatchWindowKeyDown('ArrowDown', { code: 'ArrowDown' });
+      expect(targetPop.scrollTop).toBeGreaterThan(0);
       const dispatchSpy = vi.spyOn(scene, 'dispatch');
       env.dispatchWindowKeyDown('j', { code: 'KeyJ' });
       expect(dispatchSpy).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'use_skill', skillIndex: 0 }),
       );
-
-      // [Esc] closes & resets scrollTop to 0
-      env.dispatchWindowKeyDown('Escape', { code: 'Escape' });
       expect(targetPop.hidden).toBe(true);
       expect(targetPop.scrollTop).toBe(0);
     } finally {

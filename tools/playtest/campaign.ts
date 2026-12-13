@@ -1085,6 +1085,8 @@ export interface BaseCampSubModalPerfMetric {
   readonly selector: string;
   readonly openWallMs: number;
   readonly firstRafMs: number;
+  readonly keyAnchored: boolean;
+  readonly rafMeasured: boolean;
   readonly longTasksSupported: boolean;
   readonly longTasksCount: number;
   readonly longTasksMaxMs: number;
@@ -1111,6 +1113,8 @@ export function parseBaseCampSubModalPerfSample(
   const obj = raw as Record<string, unknown>;
   const openWallMs = obj.openWallMs;
   const firstRafMs = obj.firstRafMs;
+  const keyAnchored = obj.keyAnchored;
+  const rafMeasured = obj.rafMeasured;
   const longTasksSupported = obj.longTasksSupported;
   const longTasksCount = obj.longTasksCount;
   const longTasksMaxMs = obj.longTasksMaxMs;
@@ -1121,6 +1125,8 @@ export function parseBaseCampSubModalPerfSample(
     typeof firstRafMs !== 'number' ||
     !Number.isFinite(firstRafMs) ||
     firstRafMs < 0 ||
+    typeof keyAnchored !== 'boolean' ||
+    typeof rafMeasured !== 'boolean' ||
     typeof longTasksSupported !== 'boolean' ||
     typeof longTasksCount !== 'number' ||
     !Number.isInteger(longTasksCount) ||
@@ -1140,6 +1146,8 @@ export function parseBaseCampSubModalPerfSample(
     selector,
     openWallMs: round2(openWallMs),
     firstRafMs: round2(firstRafMs),
+    keyAnchored,
+    rafMeasured,
     longTasksSupported,
     longTasksCount,
     longTasksMaxMs: round2(longTasksMaxMs),
@@ -1344,22 +1352,29 @@ export async function inspectBaseCampSubModals(
         if (state.obs !== null && typeof state.obs.takeRecords === 'function') {
           try { state.recordEntries(state.obs.takeRecords()); } catch {}
         }
+        const keyAnchored =
+          typeof state.keyAnchorTs === 'number' &&
+          Number.isFinite(state.keyAnchorTs) &&
+          state.keyAnchorTs >= state.armedAtTs;
         const anchorTs = state.getAnchorTs();
         let longTasksCount = 0;
         let longTasksMaxMs = 0;
         for (let i = 0; i < state.rawEntries.length; i += 1) {
           const e = state.rawEntries[i];
-          if (!e || e.startTime < anchorTs - 2) continue;
+          // Single-threaded Blink WillProcessTask lead is 0.05..16ms (probe.ts:590-594):
+          // reject finished pre-keydown tasks (end <= anchorTs) and entries predating the 16ms lead window.
+          if (!e || e.startTime + e.duration <= anchorTs || e.startTime < anchorTs - 16) continue;
           longTasksCount += 1;
           if (e.duration > longTasksMaxMs) longTasksMaxMs = e.duration;
         }
         const fallbackElapsedMs = Math.max(0, performance.now() - anchorTs);
-        const firstRafMs =
-          typeof state.firstRafMs === 'number' && Number.isFinite(state.firstRafMs) && state.firstRafMs >= 0
-            ? state.firstRafMs
-            : typeof state.visibleAtMs === 'number' && Number.isFinite(state.visibleAtMs) && state.visibleAtMs >= 0
-              ? state.visibleAtMs
-              : fallbackElapsedMs;
+        const rafMeasured =
+          typeof state.firstRafMs === 'number' && Number.isFinite(state.firstRafMs) && state.firstRafMs >= 0;
+        const firstRafMs = rafMeasured
+          ? state.firstRafMs
+          : typeof state.visibleAtMs === 'number' && Number.isFinite(state.visibleAtMs) && state.visibleAtMs >= 0
+            ? state.visibleAtMs
+            : fallbackElapsedMs;
         const openWallMs =
           typeof state.visibleAtMs === 'number' && Number.isFinite(state.visibleAtMs) && state.visibleAtMs >= 0
             ? state.visibleAtMs
@@ -1367,6 +1382,8 @@ export async function inspectBaseCampSubModals(
         const result = {
           openWallMs,
           firstRafMs,
+          keyAnchored,
+          rafMeasured,
           longTasksSupported: state.longTasksSupported === true,
           longTasksCount,
           longTasksMaxMs,
@@ -1390,6 +1407,12 @@ export async function inspectBaseCampSubModals(
         await page.waitAnimationFrame();
         opened = await waitForVisibility(spec.selector, true);
         if (opened) {
+          const needsPostOpenRaf = await page.evaluate<boolean>(
+            `Boolean(window.__ncSubModalPerf && window.__ncSubModalPerf.firstRafMs === null)`,
+          );
+          if (needsPostOpenRaf) {
+            await page.waitAnimationFrame();
+          }
           rawPerf = await endSubModalPerfProbe();
         }
       } finally {
@@ -1404,6 +1427,21 @@ export async function inspectBaseCampSubModals(
       const parsedPerf = parseBaseCampSubModalPerfSample(spec.checkpoint, spec.selector, rawPerf);
       if (parsedPerf !== null) {
         perfMetrics.push(parsedPerf);
+        if (!parsedPerf.keyAnchored) {
+          errors.push(
+            `[${label}/${spec.checkpoint}] subModalPerf probe was not keydown-anchored for ${spec.key} (possible CDP IPC skew)`,
+          );
+        }
+        if (!parsedPerf.rafMeasured) {
+          errors.push(
+            `[${label}/${spec.checkpoint}] subModalPerf probe did not observe a post-open animation frame (rafMeasured=false)`,
+          );
+        }
+        if (!parsedPerf.longTasksSupported) {
+          errors.push(
+            `[${label}/${spec.checkpoint}] subModalPerf LongTask PerformanceObserver is unsupported (longTasksSupported=false)`,
+          );
+        }
       } else {
         errors.push(
           `[${label}/${spec.checkpoint}] invalid or missing subModalPerf sample for ${spec.selector}`,

@@ -1102,6 +1102,7 @@ export function mountSettlementOverlay(
   let pendingSpriteBakeRafId: number | null = null;
   let spriteBakeSessionId = 0;
   let pendingFocusRafId: number | null = null;
+  let focusSessionId = 0;
 
   function cancelPendingSpriteBakes(): void {
     spriteBakeSessionId += 1;
@@ -1124,6 +1125,7 @@ export function mountSettlementOverlay(
   }
 
   function cancelPendingFocusRaf(): void {
+    focusSessionId += 1;
     const rafId = pendingFocusRafId;
     pendingFocusRafId = null;
     if (rafId !== null) {
@@ -1237,6 +1239,9 @@ export function mountSettlementOverlay(
         lastBoundSignature === null &&
         revealTimers.length === 0 &&
         boundCanvases.length === 0 &&
+        pendingFocusRafId === null &&
+        pendingSpriteBakeRafId === null &&
+        pendingSpriteBakes.length === 0 &&
         backdrop.hidden
       ) {
         return;
@@ -1587,12 +1592,19 @@ export function mountSettlementOverlay(
               // Ignore read-only/restricted canvas style stubs.
             }
           }
-          pendingSpriteBakes.push({
-            canvas: sprite,
-            speciesId: beast.speciesId,
-            clan: safeClan ?? 'corrode',
-            element: safeElement ?? 'metal',
-          });
+          const resolvedClan = safeClan ?? 'corrode';
+          const resolvedElement = safeElement ?? 'metal';
+          const shouldDeferSpriteBake = !isPreview && options?.deferInitialFocus === true;
+          if (shouldDeferSpriteBake) {
+            pendingSpriteBakes.push({
+              canvas: sprite,
+              speciesId: beast.speciesId,
+              clan: resolvedClan,
+              element: resolvedElement,
+            });
+          } else {
+            drawMiniSprite(sprite, beast.speciesId, resolvedClan, resolvedElement);
+          }
           boundCanvases.push(sprite);
           const info = createEl('div', 'nc-settlement-beast-info');
           info.appendChild(createEl('span', 'nc-settlement-beast-name', trimmedName));
@@ -1839,6 +1851,11 @@ export function mountSettlementOverlay(
       lastBoundSignature = null;
       unlockHighlightFiredForOpen = false;
       try {
+        cancelPendingFocusRaf();
+      } catch {
+        // Ignore focus rAF cancellation errors during rollback.
+      }
+      try {
         clearBoundList();
       } catch {
         // Ignore bound-list teardown errors during rollback.
@@ -1862,7 +1879,7 @@ export function mountSettlementOverlay(
 
     if (!wasOpen && openState && !higherOpenOnEnter) {
       cancelPendingFocusRaf();
-      const shouldDeferFocus = options?.deferInitialFocus === true;
+      const shouldDeferFocus = !isPreview && options?.deferInitialFocus === true;
       const raf =
         shouldDeferFocus &&
         typeof window !== 'undefined' &&
@@ -1871,12 +1888,18 @@ export function mountSettlementOverlay(
           ? window.requestAnimationFrame.bind(window)
           : null;
       if (raf !== null) {
+        const myFocusSession = focusSessionId;
         let ranSync = false;
         try {
           const id = raf(() => {
             ranSync = true;
             pendingFocusRafId = null;
-            if (destroyed || !openState || hasHigherOpenDialog(false)) {
+            if (
+              destroyed ||
+              !openState ||
+              myFocusSession !== focusSessionId ||
+              hasHigherOpenDialog(false)
+            ) {
               return;
             }
             focusPrimarySettlementControl();

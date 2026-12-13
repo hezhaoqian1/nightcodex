@@ -1407,8 +1407,8 @@ describe('[WORLD-AUD-7.3][P1] Static floor room seals deferred to Pass 2a above 
     expect(hostileExpRec.getSaveDepth()).toBe(0);
     expect(hostileExpRec.getSaveCount()).toBe(hostileExpRec.getRestoreCount());
 
-    // 4d. Mid-draw throw inside Pass 2a visible 2F pedestal (0.48 * callerAlpha) unwinds cleanly
-    const pedestalThrowTarget = (a: number): boolean => Math.abs(a - callerAlpha * 0.48) < 1e-4;
+    // 4d. Mid-draw throw inside Pass 2a visible 2F pedestal (0.30 * callerAlpha) unwinds cleanly
+    const pedestalThrowTarget = (a: number): boolean => Math.abs(a - callerAlpha * 0.3) < 1e-4;
     const writableVisRec = createOrderedRecorder({
       initialAlpha: callerAlpha,
       nonSnapshottingSaveRestore: true,
@@ -1428,7 +1428,7 @@ describe('[WORLD-AUD-7.3][P1] Static floor room seals deferred to Pass 2a above 
         2,
       ),
     ).toThrow('simulated stroke failure');
-    expect(writableVisRec.getAlphaAtThrow()).toBeCloseTo(callerAlpha * 0.48, 5);
+    expect(writableVisRec.getAlphaAtThrow()).toBeCloseTo(callerAlpha * 0.3, 5);
     expect(
       writableVisRec.ops.some((o) =>
         isPass2ShadowOrFeatherRectOnTile(o, 2 * tileSize, 2 * tileSize, tileSize),
@@ -1621,7 +1621,8 @@ describe('[WORLD-AUD-7.3][P1] Static floor room seals deferred to Pass 2a above 
       const grooveStyle = withAlpha(pf.abyssBg, 0.72);
       const trimAlpha = floor === 2 ? 0.58 : 0.68;
       const accentOp = floor === 2 ? 'stroke' : 'fill';
-      const accentAlpha = floor === 2 ? 0.48 : 0.74;
+      const accentStyle = floor === 2 ? '#314939' : pf.accentMid;
+      const accentAlpha = floor === 2 ? 0.3 : 0.74;
 
       const expectDynamicAltarOnceAfterPass2aOverlay = (
         rec: OrderedRecorder,
@@ -1705,7 +1706,7 @@ describe('[WORLD-AUD-7.3][P1] Static floor room seals deferred to Pass 2a above 
         const altarAccents = rec.ops.filter(
           (o) =>
             o.op === accentOp &&
-            o.style === pf.accentMid &&
+            o.style === accentStyle &&
             Math.abs(o.alpha - accentAlpha) < 1e-4 &&
             inAltarTile(o.bounds),
         );

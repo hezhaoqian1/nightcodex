@@ -254,6 +254,29 @@ function truncateTextWithHost<THost, TCtx>(
   return best;
 }
 
+function readSafeVisualString(visual: IntentVisual, key: keyof IntentVisual): string {
+  try {
+    const val = visual[key];
+    return typeof val === 'string' ? val : '';
+  } catch {
+    return '';
+  }
+}
+
+function safeMeasureWithHost<THost, TCtx>(
+  measureWidth: (host: THost, ctx: TCtx, text: string) => number,
+  host: THost,
+  ctx: TCtx,
+  text: string,
+): number {
+  try {
+    const w = measureWidth(host, ctx, text);
+    return typeof w === 'number' && Number.isFinite(w) ? w : Number.POSITIVE_INFINITY;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
 function resolveFittingPrimaryPlateTextCore<THost, TCtx>(
   host: THost,
   ctx: TCtx,
@@ -261,25 +284,30 @@ function resolveFittingPrimaryPlateTextCore<THost, TCtx>(
   visual: IntentVisual,
   maxWidth: number,
 ): string {
-  if (visual == null || typeof visual !== 'object') {
+  if (visual == null || typeof visual !== 'object' || typeof measureWidth !== 'function') {
     return '';
   }
-  const plateText = typeof visual.plateText === 'string' ? visual.plateText : '';
-  const compactPlateText = typeof visual.compactPlateText === 'string' ? visual.compactPlateText : '';
-  const ultraCompactPlateText =
-    typeof visual.ultraCompactPlateText === 'string' ? visual.ultraCompactPlateText : '';
+  const plateText = readSafeVisualString(visual, 'plateText');
+  const compactPlateText = readSafeVisualString(visual, 'compactPlateText');
+  const ultraCompactPlateText = readSafeVisualString(visual, 'ultraCompactPlateText');
 
-  if (measureWidth(host, ctx, plateText) <= maxWidth) {
+  if (plateText.length > 0 && safeMeasureWithHost(measureWidth, host, ctx, plateText) <= maxWidth) {
     return plateText;
   }
-  if (measureWidth(host, ctx, compactPlateText) <= maxWidth) {
+  if (
+    compactPlateText.length > 0 &&
+    safeMeasureWithHost(measureWidth, host, ctx, compactPlateText) <= maxWidth
+  ) {
     return compactPlateText;
   }
-  if (measureWidth(host, ctx, ultraCompactPlateText) <= maxWidth) {
+  if (
+    ultraCompactPlateText.length > 0 &&
+    safeMeasureWithHost(measureWidth, host, ctx, ultraCompactPlateText) <= maxWidth
+  ) {
     return ultraCompactPlateText;
   }
 
-  const trimmedMini = typeof visual.miniText === 'string' ? visual.miniText.trim() : '';
+  const trimmedMini = readSafeVisualString(visual, 'miniText').trim();
   const requiresReleaseTag = plateText.includes('本回合释放');
   const requiresCountdownTag = /(?:剩余\s*\d+\s*回合|余\d+回)/.test(plateText);
   const requiresBackScaleTag = /后排?60%/.test(plateText);
@@ -294,14 +322,14 @@ function resolveFittingPrimaryPlateTextCore<THost, TCtx>(
     miniPreservesCountdown &&
     miniPreservesBackScale
   ) {
-    const miniW = measureWidth(host, ctx, trimmedMini);
+    const miniW = safeMeasureWithHost(measureWidth, host, ctx, trimmedMini);
     if (miniW > 0 && miniW <= maxWidth) {
       return trimmedMini;
     }
   }
 
-  const tactical = typeof visual.tacticalPlateText === 'string' ? visual.tacticalPlateText : '';
-  if (tactical.length > 0 && measureWidth(host, ctx, tactical) <= maxWidth) {
+  const tactical = readSafeVisualString(visual, 'tacticalPlateText');
+  if (tactical.length > 0 && safeMeasureWithHost(measureWidth, host, ctx, tactical) <= maxWidth) {
     return tactical;
   }
 
@@ -310,11 +338,18 @@ function resolveFittingPrimaryPlateTextCore<THost, TCtx>(
       ? tactical
       : ultraCompactPlateText.length > 0
         ? ultraCompactPlateText
-        : plateText;
+        : compactPlateText.length > 0
+          ? compactPlateText
+          : plateText;
+  if (fallbackSource.length === 0) {
+    return '';
+  }
+  const guardedMeasure = (h: THost, c: TCtx, t: string): number =>
+    safeMeasureWithHost(measureWidth, h, c, t);
   return truncateTextWithHost(
     host,
     ctx,
-    measureWidth,
+    guardedMeasure,
     fallbackSource,
     maxWidth,
     requiresReleaseTag,
@@ -327,6 +362,9 @@ function invokeDirectMeasure(
   _ctx: undefined,
   text: string,
 ): number {
+  if (typeof measureFn !== 'function') {
+    return Number.POSITIVE_INFINITY;
+  }
   return measureFn(text);
 }
 
@@ -351,7 +389,7 @@ export function resolveCachedPrimaryPlateText<THost>(
   host: THost,
   measureWidth: (host: THost, ctx: CanvasRenderingContext2D, text: string) => number,
 ): string {
-  if (visual == null || typeof visual !== 'object') {
+  if (visual == null || typeof visual !== 'object' || typeof measureWidth !== 'function') {
     return '';
   }
   if (ctx == null || typeof ctx !== 'object') {

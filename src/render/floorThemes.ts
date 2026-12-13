@@ -292,8 +292,32 @@ const THEMED_MINIMAP_CELL_COLORS: Readonly<
   }),
 });
 
-// Pre-register every unique Floor 2-5 palette & minimap hex into Tier-1 PALETTE_ALPHA_TABLES
-// before buildMinimapPalette runs so all Floor 2-5 withAlpha() lookups bypass Tier-2 LRU churn.
+/**
+ * Deep high-chroma 1F-only pigments for 6-room 3x3 special-room architectural inlays
+ * ([WORLD-VIS-1F-COURTYARD-ELEVATION] Part A): uses subtractive high-alpha tinting
+ * (mirroring 3F's deep oxidized verdigris strategy) so inlays pop cleanly over 1F's
+ * brighter indigo floorWash (#192238, L = 0.01636) and Pass 3 warm lantern pools
+ * while staying strictly L <= 0.022 < L(wallCap) and WCAG 2.1 AA >= 4.5:1 across
+ * all 19 foreground tokens in Normal + Machado 2009 P/D/T vision.
+ */
+export const COURTYARD_SPECIAL_ROOM_PIGMENTS = Object.freeze({
+  vaultPrimary: '#482000',
+  vaultSecondary: '#3C2609',
+  altarPrimary: '#470B5F',
+  altarSecondary: '#482100',
+  sanctuaryPrimary: '#002E27',
+  sanctuarySecondary: '#002E21',
+  relicPrimary: '#402505',
+  relicSecondary: '#002D2E',
+  elitePrimary: '#521705',
+  eliteSecondary: '#432407',
+  bossPrimary: '#581007',
+  bossSecondary: '#422200',
+});
+
+// Pre-register every unique Floor 2-5 palette, minimap, and 1F inlay pigment hex into Tier-1
+// PALETTE_ALPHA_TABLES before buildMinimapPalette/buildFloorSpecialRoomInlayStyles run so
+// all withAlpha() lookups bypass Tier-2 LRU churn.
 {
   const uniqueThemeHexes = new Set<string>();
   for (const floor of [2, 3, 4, 5] as const) {
@@ -313,6 +337,13 @@ const THEMED_MINIMAP_CELL_COLORS: Readonly<
   uniqueThemeHexes.add(STELE_STONE_MOSS.dark);
   uniqueThemeHexes.add(STELE_STONE_MOSS.mid);
   uniqueThemeHexes.add(STELE_STONE_MOSS.bright);
+  const courtyardInlayHexes = Object.values(COURTYARD_SPECIAL_ROOM_PIGMENTS);
+  for (let i = 0; i < courtyardInlayHexes.length; i += 1) {
+    const hex = courtyardInlayHexes[i];
+    if (hex !== undefined) {
+      uniqueThemeHexes.add(hex);
+    }
+  }
   registerAlphaTableHexes(Array.from(uniqueThemeHexes));
 }
 
@@ -468,7 +499,13 @@ function safeGridSeedToken(value: unknown): string {
  * string allocations for safe integer grid coordinates.
  */
 export function hashGridSeed(prefixSeed: number, prefixStr: string, a: number, b: number): number {
-  if (typeof prefixSeed === 'number' && Number.isSafeInteger(a) && Number.isSafeInteger(b)) {
+  if (
+    Number.isInteger(prefixSeed) &&
+    prefixSeed >= 0 &&
+    prefixSeed <= 0xffffffff &&
+    Number.isSafeInteger(a) &&
+    Number.isSafeInteger(b)
+  ) {
     let h = hashFnvInt(prefixSeed, a);
     h ^= 58; // ':'
     h = Math.imul(h, 0x01000193);
@@ -6903,6 +6940,140 @@ function hasBasicWallCapCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D
   );
 }
 
+const SCRATCH_CUSTOM_FLOOR_PALETTE: { -readonly [K in keyof FloorThemePalette]: string } = {
+  abyssBg: '',
+  abyssGlint: '',
+  floorBase: '',
+  floorWash: '',
+  wallFace: '',
+  wallCap: '',
+  wallShadowInk: '',
+  wallTrimSubtle: '',
+  wallTrimStrong: '',
+  wallRimColor: '',
+  accentDark: '',
+  accentMid: '',
+  accentBright: '',
+  crackInk: '',
+  lanternCorePrimary: '',
+  lanternCoreBright: '',
+  lanternCoreMuted: '',
+};
+
+const SCRATCH_CUSTOM_FLOOR_THEME: { -readonly [K in keyof FloorThemeSpec]: FloorThemeSpec[K] } = {
+  floor: 1,
+  id: 'courtyard',
+  title: '',
+  englishTitle: '',
+  motif: 'flagstone',
+  palette: SCRATCH_CUSTOM_FLOOR_PALETTE,
+};
+
+/**
+ * Validates and single-reads `theme.motif`, `theme.palette`, and every palette token once
+ * inside `try/catch` into a zero-allocation scratch snapshot (with O(1) identity fast path
+ * for canonical frozen `FLOOR_THEMES[1..5]`), eliminating throwing-getter crashes and TOCTOU
+ * drift across `drawThemedFloorSurface` and `drawThemedWallCapRelief`.
+ */
+function resolveSafeFloorThemeSnapshot(theme: unknown): FloorThemeSpec | null {
+  if (theme === FLOOR_THEMES[1]) return FLOOR_THEMES[1];
+  if (theme === FLOOR_THEMES[2]) return FLOOR_THEMES[2];
+  if (theme === FLOOR_THEMES[3]) return FLOOR_THEMES[3];
+  if (theme === FLOOR_THEMES[4]) return FLOOR_THEMES[4];
+  if (theme === FLOOR_THEMES[5]) return FLOOR_THEMES[5];
+  if (theme === null || theme === undefined || typeof theme !== 'object') {
+    return null;
+  }
+  try {
+    const candidate = theme as Partial<FloorThemeSpec>;
+    const motif: unknown = candidate.motif;
+    if (typeof motif !== 'string') {
+      return null;
+    }
+    const palette: unknown = candidate.palette;
+    if (palette === null || palette === undefined || typeof palette !== 'object') {
+      return null;
+    }
+    const p = palette as Partial<FloorThemePalette>;
+    const abyssBg: unknown = p.abyssBg;
+    const abyssGlint: unknown = p.abyssGlint;
+    const floorBase: unknown = p.floorBase;
+    const floorWash: unknown = p.floorWash;
+    const wallFace: unknown = p.wallFace;
+    const wallCap: unknown = p.wallCap;
+    const wallShadowInk: unknown = p.wallShadowInk;
+    const wallTrimSubtle: unknown = p.wallTrimSubtle;
+    const wallTrimStrong: unknown = p.wallTrimStrong;
+    const wallRimColor: unknown = p.wallRimColor;
+    const accentDark: unknown = p.accentDark;
+    const accentMid: unknown = p.accentMid;
+    const accentBright: unknown = p.accentBright;
+    const crackInk: unknown = p.crackInk;
+    const lanternCorePrimary: unknown = p.lanternCorePrimary;
+    const lanternCoreBright: unknown = p.lanternCoreBright;
+    const lanternCoreMuted: unknown = p.lanternCoreMuted;
+    if (
+      typeof abyssBg !== 'string' ||
+      abyssBg.length === 0 ||
+      typeof abyssGlint !== 'string' ||
+      abyssGlint.length === 0 ||
+      typeof floorBase !== 'string' ||
+      floorBase.length === 0 ||
+      typeof floorWash !== 'string' ||
+      floorWash.length === 0 ||
+      typeof wallFace !== 'string' ||
+      wallFace.length === 0 ||
+      typeof wallCap !== 'string' ||
+      wallCap.length === 0 ||
+      typeof wallShadowInk !== 'string' ||
+      wallShadowInk.length === 0 ||
+      typeof wallTrimSubtle !== 'string' ||
+      wallTrimSubtle.length === 0 ||
+      typeof wallTrimStrong !== 'string' ||
+      wallTrimStrong.length === 0 ||
+      typeof wallRimColor !== 'string' ||
+      wallRimColor.length === 0 ||
+      typeof accentDark !== 'string' ||
+      accentDark.length === 0 ||
+      typeof accentMid !== 'string' ||
+      accentMid.length === 0 ||
+      typeof accentBright !== 'string' ||
+      accentBright.length === 0 ||
+      typeof crackInk !== 'string' ||
+      crackInk.length === 0 ||
+      typeof lanternCorePrimary !== 'string' ||
+      lanternCorePrimary.length === 0 ||
+      typeof lanternCoreBright !== 'string' ||
+      lanternCoreBright.length === 0 ||
+      typeof lanternCoreMuted !== 'string' ||
+      lanternCoreMuted.length === 0
+    ) {
+      return null;
+    }
+    SCRATCH_CUSTOM_FLOOR_PALETTE.abyssBg = abyssBg;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.abyssGlint = abyssGlint;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.floorBase = floorBase;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.floorWash = floorWash;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallFace = wallFace;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallCap = wallCap;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallShadowInk = wallShadowInk;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallTrimSubtle = wallTrimSubtle;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallTrimStrong = wallTrimStrong;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.wallRimColor = wallRimColor;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.accentDark = accentDark;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.accentMid = accentMid;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.accentBright = accentBright;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.crackInk = crackInk;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCorePrimary = lanternCorePrimary;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCoreBright = lanternCoreBright;
+    SCRATCH_CUSTOM_FLOOR_PALETTE.lanternCoreMuted = lanternCoreMuted;
+    SCRATCH_CUSTOM_FLOOR_THEME.motif = motif as FloorSurfaceMotif;
+    return SCRATCH_CUSTOM_FLOOR_THEME;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Draws the floor-themed walkable surface for Floors 1–5.
  * Optional `corridorAxis` switches all 5 floors between open room paving (`'none'`)
@@ -6920,7 +7091,6 @@ export function drawThemedFloorSurface(
 ): void {
   if (
     !hasBasicFloorCanvasCtx(ctx) ||
-    !isValidFloorTheme(theme) ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
     !Number.isFinite(size) ||
@@ -6928,6 +7098,10 @@ export function drawThemedFloorSurface(
     !Number.isFinite(gridY) ||
     size <= 0
   ) {
+    return;
+  }
+  const safeTheme = resolveSafeFloorThemeSnapshot(theme);
+  if (safeTheme === null) {
     return;
   }
   const scale = size / TILE_METRICS.size;
@@ -6946,22 +7120,22 @@ export function drawThemedFloorSurface(
   ) {
     return;
   }
-  switch (theme.motif) {
+  switch (safeTheme.motif) {
     case 'stele_slab':
-      drawSteleCloisterFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
+      drawSteleCloisterFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'seal_grid':
-      drawSealCourtFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
+      drawSealCourtFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'aqueduct_grate':
-      drawAqueductFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
+      drawAqueductFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'bell_arc':
-      drawBellGalleryFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
+      drawBellGalleryFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'flagstone':
     default:
-      drawCourtyardFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
+      drawCourtyardFloor(ctx, safeTheme, gridX, gridY, x, y, size, corridorAxis);
   }
 }
 
@@ -7490,7 +7664,6 @@ export function drawThemedWallCapRelief(
 ): void {
   if (
     !hasBasicWallCapCanvasCtx(ctx) ||
-    !isValidFloorTheme(theme) ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
     !Number.isFinite(size) ||
@@ -7517,6 +7690,10 @@ export function drawThemedWallCapRelief(
   ) {
     return;
   }
+  const safeTheme = resolveSafeFloorThemeSnapshot(theme);
+  if (safeTheme === null) {
+    return;
+  }
   const padX = size * 0.16;
   const padY = capH * 0.22;
   const rx = x + padX;
@@ -7527,20 +7704,21 @@ export function drawThemedWallCapRelief(
     return;
   }
 
-  const p = theme.palette;
+  const motif = safeTheme.motif;
+  const p = safeTheme.palette;
   const grooveW = Math.max(0.9, 1.05 * scale);
   const offset = 0.8 * scale;
   const prevLineCap = ctx.lineCap;
   const prevLineJoin = ctx.lineJoin;
 
   try {
-    if (theme.motif === 'flagstone' && variant !== 0) {
+    if (motif === 'flagstone' && variant !== 0) {
       // 1.06*scale (vs 1.05*scale) keeps rx + halfS clear of exact .xx5 centipixel ties across 48..64px,
       // preserving bit-for-bit StaticDungeonCache scroll-shift parity regardless of canvas origin offset.
       drawCourtyardWallCapNicheRelief(ctx, p, rx, ry, rw, rh, scale, Math.max(0.9, 1.06 * scale));
       return;
     }
-    if (theme.motif === 'stele_slab' && variant !== 0) {
+    if (motif === 'stele_slab' && variant !== 0) {
       drawSteleCloisterWallCapPedimentRelief(ctx, p, rx, ry, rw, rh, scale);
       return;
     }
@@ -7549,10 +7727,10 @@ export function drawThemedWallCapRelief(
     ctx.lineJoin = 'miter';
     ctx.lineWidth = grooveW;
     ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
-    traceThemedWallCapReliefPath(ctx, theme.motif, rx, ry, rw, rh, variant, offset, offset);
+    traceThemedWallCapReliefPath(ctx, motif, rx, ry, rw, rh, variant, offset, offset);
 
     ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
-    traceThemedWallCapReliefPath(ctx, theme.motif, rx, ry, rw, rh, variant, 0, 0);
+    traceThemedWallCapReliefPath(ctx, motif, rx, ry, rw, rh, variant, 0, 0);
   } finally {
     ctx.lineCap = prevLineCap;
     ctx.lineJoin = prevLineJoin;
@@ -7630,18 +7808,18 @@ interface FloorSpecialRoomAlphaSpec {
 const SPECIAL_ROOM_INLAY_ALPHAS: Readonly<Record<FloorNumber, FloorSpecialRoomAlphaSpec>> =
   Object.freeze({
     1: Object.freeze({
-      vaultPrimary: 0.04,
-      vaultSecondary: 0.06,
-      altarPrimary: 0.04,
-      altarSecondary: 0.07,
-      sanctuaryPrimary: 0.03,
-      sanctuarySecondary: 0.06,
-      relicPrimary: 0.06,
-      relicSecondary: 0.03,
-      elitePrimary: 0.05,
-      eliteSecondary: 0.06,
-      bossPrimary: 0.04,
-      bossSecondary: 0.03,
+      vaultPrimary: 0.84,
+      vaultSecondary: 0.76,
+      altarPrimary: 0.84,
+      altarSecondary: 0.78,
+      sanctuaryPrimary: 0.84,
+      sanctuarySecondary: 0.82,
+      relicPrimary: 0.78,
+      relicSecondary: 0.82,
+      elitePrimary: 0.86,
+      eliteSecondary: 0.76,
+      bossPrimary: 0.86,
+      bossSecondary: 0.84,
     }),
     2: Object.freeze({
       vaultPrimary: 0.08,
@@ -7706,6 +7884,56 @@ function buildFloorSpecialRoomInlayStyles(
   p: FloorThemePalette,
 ): FloorSpecialRoomInlayStyles {
   const a = SPECIAL_ROOM_INLAY_ALPHAS[floor];
+  if (floor === 1) {
+    const grooveDeep = withAlpha(p.abyssBg, 0.64);
+    const grooveMid = withAlpha(p.abyssBg, 0.6);
+    const grooveStone = withAlpha(p.abyssBg, 0.58);
+    const grooveSoft = withAlpha(p.abyssBg, 0.54);
+    const recessChannel = withAlpha(p.abyssBg, 0.44);
+
+    return Object.freeze({
+      vault: Object.freeze({
+        groove: grooveMid,
+        primary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.vaultPrimary, a.vaultPrimary),
+        secondary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.vaultSecondary, a.vaultSecondary),
+        recess: recessChannel,
+      }),
+      altar: Object.freeze({
+        groove: grooveMid,
+        primary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.altarPrimary, a.altarPrimary),
+        secondary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.altarSecondary, a.altarSecondary),
+        recess: recessChannel,
+      }),
+      sanctuary: Object.freeze({
+        groove: grooveSoft,
+        primary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.sanctuaryPrimary, a.sanctuaryPrimary),
+        secondary: withAlpha(
+          COURTYARD_SPECIAL_ROOM_PIGMENTS.sanctuarySecondary,
+          a.sanctuarySecondary,
+        ),
+        recess: recessChannel,
+      }),
+      relic: Object.freeze({
+        groove: grooveStone,
+        primary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.relicPrimary, a.relicPrimary),
+        secondary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.relicSecondary, a.relicSecondary),
+        recess: recessChannel,
+      }),
+      elite: Object.freeze({
+        groove: grooveDeep,
+        primary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.elitePrimary, a.elitePrimary),
+        secondary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.eliteSecondary, a.eliteSecondary),
+        recess: recessChannel,
+      }),
+      boss: Object.freeze({
+        groove: grooveDeep,
+        primary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.bossPrimary, a.bossPrimary),
+        secondary: withAlpha(COURTYARD_SPECIAL_ROOM_PIGMENTS.bossSecondary, a.bossSecondary),
+        recess: recessChannel,
+      }),
+    });
+  }
+
   const grooveDeep = withAlpha(p.abyssBg, 0.46);
   const grooveMid = withAlpha(p.abyssBg, 0.44);
   const grooveStone = withAlpha(p.abyssBg, 0.42);

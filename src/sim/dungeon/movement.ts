@@ -22,6 +22,7 @@ import type {
   MoveResult,
   Point,
   RevealSecretRoomResult,
+  TileKind,
 } from './types';
 
 export const FLEE_DISENGAGE_GRACE_STEPS = 3;
@@ -54,16 +55,48 @@ function manhattan(a: Point, b: Point): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 }
 
+interface ValidGridSnapshot {
+  readonly width: number;
+  readonly height: number;
+  readonly tiles: readonly TileKind[];
+}
+
+function snapshotValidGrid(floor: DungeonFloor): ValidGridSnapshot | null {
+  if (floor === undefined || floor === null || typeof floor !== 'object') {
+    return null;
+  }
+  let width: number;
+  let height: number;
+  let tiles: readonly TileKind[];
+  let tilesLength: number;
+  try {
+    if (Array.isArray(floor)) {
+      return null;
+    }
+    width = floor.width;
+    height = floor.height;
+    tiles = floor.tiles;
+    if (!Array.isArray(tiles)) {
+      return null;
+    }
+    tilesLength = tiles.length;
+  } catch {
+    return null;
+  }
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    tilesLength !== width * height
+  ) {
+    return null;
+  }
+  return { width, height, tiles };
+}
+
 function isValidGrid(floor: DungeonFloor): boolean {
-  return (
-    isPlainObject(floor) &&
-    Number.isInteger(floor.width) &&
-    Number.isInteger(floor.height) &&
-    floor.width > 0 &&
-    floor.height > 0 &&
-    Array.isArray(floor.tiles) &&
-    floor.tiles.length === floor.width * floor.height
-  );
+  return snapshotValidGrid(floor) !== null;
 }
 
 function isPlainObject(value: unknown): boolean {
@@ -987,20 +1020,38 @@ export function markTrapDisarmed(
   };
 }
 
+function isWalkableTileAtIndex(
+  tiles: readonly TileKind[],
+  index: number,
+): boolean {
+  let raw: unknown;
+  try {
+    raw = tiles[index];
+  } catch {
+    return false;
+  }
+  return raw === 'floor' || raw === 'corridor' || raw === 'stairs_down';
+}
+
 function computeWalkDistances(
   floor: DungeonFloor,
   origin: Point,
   maxDistance: number,
   avoidTraps: boolean,
   avoidStaticPois: boolean,
+  gridSnapshot?: ValidGridSnapshot,
 ): Int32Array {
-  const width = floor.width;
-  const height = floor.height;
-  if (
-    !isValidGrid(floor) ||
-    !isIntegerPointInBounds(origin, width, height) ||
-    !isWalkable(floor, origin.x, origin.y)
-  ) {
+  const grid = gridSnapshot ?? snapshotValidGrid(floor);
+  if (grid === null) {
+    return new Int32Array(0);
+  }
+  const { width, height, tiles } = grid;
+  const originPos = snapshotIntegerPointInBounds(origin, width, height);
+  if (originPos === null) {
+    return new Int32Array(0);
+  }
+  const startIdx = originPos.y * width + originPos.x;
+  if (!isWalkableTileAtIndex(tiles, startIdx)) {
     return new Int32Array(0);
   }
 
@@ -1008,7 +1059,6 @@ function computeWalkDistances(
   const dist = new Int32Array(total);
   dist.fill(-1);
 
-  const startIdx = origin.y * width + origin.x;
   let blocked: Uint8Array | null = null;
   if (avoidTraps) {
     blocked = markActiveTraps(floor, blocked, startIdx, -1);
@@ -1047,8 +1097,7 @@ function computeWalkDistances(
       if (dist[nIdx] !== -1) {
         continue;
       }
-      const tile = floor.tiles[nIdx];
-      if (tile === undefined || tile === 'wall') {
+      if (!isWalkableTileAtIndex(tiles, nIdx)) {
         continue;
       }
       dist[nIdx] = curDist + 1;
@@ -1092,14 +1141,14 @@ export function alertEncountersNear(
 ): AlertEncountersResult {
   const safeOptions = isPlainObject(options) ? options : undefined;
   const rawMaxWalk = safeOptions?.maxWalkDistance;
-  if (!isValidGrid(floor)) {
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
     return {
       floor,
       alertedIds: [],
     };
   }
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height } = grid;
   const encounters = floor.encounters;
   const originPos = snapshotIntegerPointInBounds(origin, width, height);
   if (
@@ -1167,6 +1216,7 @@ export function alertEncountersNear(
           maxWalkDistance,
           avoidTraps,
           avoidStaticPois,
+          grid,
         );
       }
       if (walkDistMap.length === 0) {
@@ -1232,19 +1282,22 @@ export function findPath(
   to: Point,
   options?: FindPathOptions,
 ): readonly Point[] | null {
-  if (!isValidGrid(floor)) {
+  const grid = snapshotValidGrid(floor);
+  if (grid === null) {
     return null;
   }
 
-  const width = floor.width;
-  const height = floor.height;
+  const { width, height, tiles } = grid;
   const fromPos = snapshotIntegerPointInBounds(from, width, height);
   const toPos = snapshotIntegerPointInBounds(to, width, height);
+  if (fromPos === null || toPos === null) {
+    return null;
+  }
+  const startIdx = fromPos.y * width + fromPos.x;
+  const goalIdx = toPos.y * width + toPos.x;
   if (
-    fromPos === null ||
-    toPos === null ||
-    !isWalkable(floor, fromPos.x, fromPos.y) ||
-    !isWalkable(floor, toPos.x, toPos.y)
+    !isWalkableTileAtIndex(tiles, startIdx) ||
+    !isWalkableTileAtIndex(tiles, goalIdx)
   ) {
     return null;
   }
@@ -1254,8 +1307,6 @@ export function findPath(
   const allowDisengagedPassThrough =
     safeOptions?.allowDisengagedPassThrough === true;
   const total = width * height;
-  const startIdx = fromPos.y * width + fromPos.x;
-  const goalIdx = toPos.y * width + toPos.x;
 
   if (startIdx === goalIdx) {
     if (
@@ -1364,8 +1415,7 @@ export function findPath(
       if (visited[nIdx] === 1) {
         continue;
       }
-      const tile = floor.tiles[nIdx];
-      if (tile === undefined || tile === 'wall') {
+      if (!isWalkableTileAtIndex(tiles, nIdx)) {
         continue;
       }
       if (blocked !== null && blocked[nIdx] === 1) {
