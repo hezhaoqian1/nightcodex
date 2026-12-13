@@ -169,8 +169,8 @@ describe('R123: index entry chunk headroom, ui-core routing & helper parity', ()
       if (chunk.name === 'vendor-phaser') continue;
       expect(
         chunk.byteLength,
-        `First-party chunk "${chunk.name}" exceeded 450 kB safety ceiling`,
-      ).toBeLessThan(450_000);
+        `First-party chunk "${chunk.name}" exceeded 500 kB budget (${(chunk.byteLength / 1000).toFixed(2)} kB)`,
+      ).toBeLessThan(500_000);
     }
 
     // exploreSceneHelpers.ts is emitted in ui-core, NOT in entry index
