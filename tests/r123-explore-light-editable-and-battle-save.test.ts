@@ -398,8 +398,14 @@ interface ExploreSceneTestAccess {
   cleanedUp: boolean;
   runSaveDirty: boolean;
   runSaveFailed: boolean;
+  metaSaveDirty: boolean;
+  metaSaveFailed: boolean;
   saveWriteFailed: boolean;
+  saveNotice: { readonly tone: string; readonly text: string } | null;
   pendingRunSaveTimer: ReturnType<typeof setTimeout> | null;
+  pendingMetaSaveTimer: ReturnType<typeof setTimeout> | null;
+  scheduleDebouncedRunSave(): void;
+  scheduleDebouncedMetaSave(): void;
   stageDungeonView: DungeonRenderView;
   playerGlideFrom: Point | null;
   playerGlideTo: Point | null;
@@ -1451,6 +1457,135 @@ describe('[R121-Play-1][R122-Play-2] Defer routine mid-battle saveRunState() whi
       if (loaded.status === 'ok') {
         expect(loaded.data.state.tick).toBe(turn1.tick);
       }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R123-R2][P2-1] preserves runSaveFailed/saveWriteFailed/warn notice across intervening successful META write when routine mid-battle turn arms scheduleDebouncedRunSave (and symmetrically for scheduleDebouncedMetaSave)', () => {
+    vi.useFakeTimers();
+    const env = installEnv();
+    phaserMockState.loopRunning = true;
+
+    // Find a battle entry that increments seenCount (seen-only codex change -> triggers scheduleDebouncedMetaSave)
+    const { preBattle, battleEntry, triggerInput } = findBattleEntryFromSeed(3);
+    const turn1Input: Input = { type: 'switch_active', memberIndex: 1 };
+    const turn1 = step(battleEntry, turn1Input, CONTENT_PACK);
+    expect(turn1.phase).toBe('battle');
+
+    const scene = new ExploreScene() as unknown as ExploreSceneTestAccess;
+    try {
+      scene.isPreview = false;
+      scene.persistRun = true;
+      scene.persistMeta = true;
+      scene.metaProgress = {
+        ...createDefaultMetaProgress(CONTENT_PACK),
+        bestFloor: Math.max(1, preBattle.floor),
+        codex: preBattle.codex,
+      };
+      scene.saveWriteFailed = false;
+      scene.runSaveFailed = false;
+      scene.metaSaveFailed = false;
+      scene.saveNotice = null;
+      const readNoticeTone = (): string | undefined => scene.saveNotice?.tone;
+      env.store.clear();
+      env.setItemKeys.length = 0;
+
+      // Fail ONLY RUN_STORAGE_KEY while allowing META_STORAGE_KEY to succeed
+      const origSetItem = globalThis.localStorage.setItem;
+      let failRun = true;
+      let failMeta = false;
+      globalThis.localStorage.setItem = (k: string, v: string): void => {
+        if (failRun && k === RUN_STORAGE_KEY) {
+          throw new Error('QuotaExceededError on RUN');
+        }
+        if (failMeta && k === META_STORAGE_KEY) {
+          throw new Error('QuotaExceededError on META');
+        }
+        origSetItem(k, v);
+      };
+
+      // t=0ms: Battle entry -> RUN_STORAGE_KEY fails synchronously, seen-only codex arms 350ms debounced META save!
+      scene.runState = battleEntry;
+      scene.persistProgressAfterStep(preBattle, battleEntry, triggerInput);
+      expect(scene.runSaveFailed).toBe(true);
+      expect(scene.saveWriteFailed).toBe(true);
+      expect(readNoticeTone()).toBe('warn');
+      expect(scene.pendingMetaSaveTimer).not.toBeNull();
+
+      // t=200ms: Routine mid-battle turn schedules 350ms debounced RUN save (due at t=550ms)
+      vi.advanceTimersByTime(200);
+      scene.runState = turn1;
+      scene.persistProgressAfterStep(battleEntry, turn1, turn1Input);
+      expect(scene.pendingRunSaveTimer).not.toBeNull();
+      expect(
+        scene.runSaveFailed,
+        'scheduleDebouncedRunSave() MUST NOT clear runSaveFailed before the 350ms write succeeds',
+      ).toBe(true);
+      expect(scene.saveWriteFailed).toBe(true);
+      expect(readNoticeTone()).toBe('warn');
+
+      // t=360ms: META_STORAGE_KEY debounced save fires and SUCCEEDS while RUN_STORAGE_KEY has still NOT succeeded!
+      vi.advanceTimersByTime(160);
+      expect(env.setItemKeys).toContain(META_STORAGE_KEY);
+      expect(scene.metaSaveDirty).toBe(false);
+      expect(scene.metaSaveFailed).toBe(false);
+      expect(
+        scene.runSaveFailed,
+        'succeeding META write MUST NOT clear runSaveFailed while RUN save is still pending/unhealed',
+      ).toBe(true);
+      expect(
+        scene.saveWriteFailed,
+        'succeeding META write MUST preserve saveWriteFailed=true until RUN save actually succeeds',
+      ).toBe(true);
+      expect(
+        readNoticeTone(),
+        'succeeding META write MUST preserve warn saveNotice until RUN save actually succeeds',
+      ).toBe('warn');
+
+      // Recover RUN_STORAGE_KEY -> t=560ms debounced RUN write fires and SUCCEEDS -> clears failure flags cleanly!
+      failRun = false;
+      vi.advanceTimersByTime(200);
+      expect(env.setItemKeys).toContain(RUN_STORAGE_KEY);
+      expect(scene.runSaveDirty).toBe(false);
+      expect(scene.runSaveFailed).toBe(false);
+      expect(scene.saveWriteFailed).toBe(false);
+      expect(scene.saveNotice).toBeNull();
+
+      // Symmetric check: metaSaveFailed MUST NOT be cleared prematurely by scheduleDebouncedMetaSave()
+      // so an intervening successful RUN debounced write preserves saveWriteFailed & warn saveNotice!
+      failMeta = true;
+      env.setItemKeys.length = 0;
+      scene.scheduleDebouncedMetaSave();
+      vi.advanceTimersByTime(360);
+      expect(scene.metaSaveFailed).toBe(true);
+      expect(scene.saveWriteFailed).toBe(true);
+      expect(readNoticeTone()).toBe('warn');
+
+      // t=0ms: arm debounced RUN save (due t=350ms), then t=150ms: re-arm debounced META save (due t=500ms)
+      scene.scheduleDebouncedRunSave();
+      vi.advanceTimersByTime(150);
+      scene.scheduleDebouncedMetaSave();
+      expect(
+        scene.metaSaveFailed,
+        'scheduleDebouncedMetaSave() MUST NOT clear metaSaveFailed before the 350ms write succeeds',
+      ).toBe(true);
+
+      // t=360ms: RUN debounced write succeeds while META is still failed/pending -> MUST preserve warn state!
+      vi.advanceTimersByTime(210);
+      expect(env.setItemKeys).toContain(RUN_STORAGE_KEY);
+      expect(scene.runSaveFailed).toBe(false);
+      expect(scene.metaSaveFailed).toBe(true);
+      expect(scene.saveWriteFailed).toBe(true);
+      expect(readNoticeTone()).toBe('warn');
+
+      // Recover META_STORAGE_KEY -> t=510ms META debounced write succeeds -> clears failure flags cleanly!
+      failMeta = false;
+      vi.advanceTimersByTime(160);
+      expect(env.setItemKeys).toContain(META_STORAGE_KEY);
+      expect(scene.metaSaveFailed).toBe(false);
+      expect(scene.saveWriteFailed).toBe(false);
+      expect(scene.saveNotice).toBeNull();
     } finally {
       scene.dispose();
     }

@@ -13521,7 +13521,6 @@ export class ExploreScene extends Phaser.Scene {
 
   private scheduleDebouncedMetaSave(): void {
     this.metaSaveDirty = true;
-    this.metaSaveFailed = false;
     if (typeof this.cancelPendingMetaSave === 'function') {
       this.cancelPendingMetaSave();
     } else if (this.pendingMetaSaveTimer != null) {
@@ -13573,7 +13572,6 @@ export class ExploreScene extends Phaser.Scene {
 
   private scheduleDebouncedRunSave(): void {
     this.runSaveDirty = true;
-    this.runSaveFailed = false;
     // True debounce: reset the timer on every explore step and defer synchronous
     // localStorage writes while a movement key is actively held so mid-walk saves
     // never cause periodic 350ms frame pacing spikes.
