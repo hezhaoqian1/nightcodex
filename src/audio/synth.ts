@@ -36,6 +36,7 @@ import {
   buildCorrodeTideSurgeVoice,
   buildDefeatStingerVoice,
   buildEliteTrialVoice,
+  buildEncounterDispersedVoice,
   buildEncounterStartVoice,
   buildEvadeWhooshVoice,
   buildFloorDescendVoice,
@@ -59,6 +60,7 @@ import {
   type DefeatStingerVoiceOptions,
   type EliteTrialVoiceKind,
   type EliteTrialVoiceOptions,
+  type EncounterDispersedVoiceOptions,
   type EncounterStartVoiceOptions,
   type EvadeWhooshVoiceOptions,
   type EventVoiceResult,
@@ -95,6 +97,7 @@ export {
   type ElementalCombatSfxParams,
   type EliteTrialVoiceKind,
   type EliteTrialVoiceOptions,
+  type EncounterDispersedVoiceOptions,
   type EncounterStartVoiceOptions,
   type EvadeWhooshVoiceOptions,
   type EventVoiceResult,
@@ -227,6 +230,12 @@ export interface AudioEngineOptions {
   readonly createContext?: () => AudioContext | null;
 }
 
+export interface MixerAuditionOptions {
+  readonly channel?: 'master' | 'sfx';
+  readonly normalizedLevel?: number;
+  readonly reducedStimulus?: boolean;
+}
+
 /** Deliberate tritone partner for `bind-fail` (A2 110.00Hz + Eb3 155.56Hz), strictly lowpassed. */
 const TRITONE_EB3_HZ = 155.56;
 
@@ -249,6 +258,22 @@ const MAX_SECRET_REVEAL_DELAY_SEC = 1.5;
 const SECRET_REVEAL_MIN_GAP_SEC = 0.16;
 const SECRET_REVEAL_TOTAL_DURATION_SEC = 0.405;
 const MAX_ACTIVE_SECRET_REVEAL_ENTRIES = 8;
+
+/** Real-time mixer slider audition throttle, ramp alignment, pitch span (C5 -> G5), and soft jade-chime envelope. */
+const MIXER_AUDITION_MIN_GAP_SEC = 0.13;
+const MIXER_AUDITION_CLOCK_REGRESS_RESET_SEC = 0.5;
+const MIXER_AUDITION_RAMP_ALIGN_DELAY_SEC = 0.015;
+const MIXER_AUDITION_MIN_HZ = PENTATONIC_D_HZ.C5; // 523.25Hz (C5)
+const MIXER_AUDITION_MAX_HZ = 783.99; // G5
+const MIXER_AUDITION_DEFAULT_HZ = PENTATONIC_D_HZ.D5; // 587.33Hz (D5)
+const MIXER_AUDITION_MASTER_PITCH_SCALE = 0.92;
+const MIXER_AUDITION_ATTACK_SEC = 0.004;
+const MIXER_AUDITION_FUND_DECAY_SEC = 0.075;
+const MIXER_AUDITION_FUND_STOP_SEC = 0.084;
+const MIXER_AUDITION_FUND_PEAK = 0.03; // <= 0.036 normal; * CALM_COMBAT_GAIN_SCALE (0.78) = 0.0234 <= 0.024 calm
+const MIXER_AUDITION_HARM_DECAY_SEC = 0.042;
+const MIXER_AUDITION_HARM_STOP_SEC = 0.046;
+const MIXER_AUDITION_HARM_PEAK = 0.008; // <= 0.009 non-calm soft 2x harmonic
 
 /** Shared cross-cue & elemental combat onset collision window and deterministic micro-stagger step (seconds). */
 const COMBAT_ONSET_COLLISION_SEC = 0.02;
@@ -296,7 +321,14 @@ interface CueAntiStackPolicy {
   readonly participatesInCrossCueStagger: boolean;
 }
 
-type ClanPayoffCueKey = 'clan-echo' | 'clan-ember' | 'clan-corrode' | 'clan-seal';
+type ClanPayoffCueKey =
+  | 'clan-echo'
+  | 'clan-ember'
+  | 'clan-corrode'
+  | 'clan-seal'
+  | 'status-echo'
+  | 'status-corrode'
+  | 'status-charge-lock';
 
 type AntiStackCueKey = SfxCueId | 'level-up' | 'clan-payoff';
 
@@ -770,6 +802,99 @@ const AMBIENCE_FLOOR_GUQIN_PROFILES: Readonly<
   }),
 });
 
+type NonStandardFootstepFloorTheme = Exclude<AmbienceFloorTheme, 'standard_lantern'>;
+
+interface FootstepFloorProfile {
+  readonly bpHz: number;
+  readonly bpQ: number;
+  readonly noiseAttackSec: number;
+  readonly noiseDecaySec: number;
+  readonly noiseDurationSec: number;
+  readonly noisePeak: number;
+  readonly thudStartHz: number;
+  readonly thudEndHz: number;
+  readonly thudSweepSec: number;
+  readonly thudDecaySec: number;
+  readonly thudStopSec: number;
+  readonly thudPeak: number;
+  readonly chimeHz?: number;
+  readonly chimePeak?: number;
+  readonly chimeAttackSec?: number;
+  readonly chimeDecaySec?: number;
+  readonly chimeStopSec?: number;
+}
+
+/**
+ * Ground-material acoustic texture profiles for 2F–5F `footstep` cues.
+ * 1F (`standard_lantern`) keeps the original 4-band flagstone recipe untouched (zero regression).
+ * Each non-standard floor uses exactly 1 post-envelope static bandpass slot (+4 total).
+ */
+const FOOTSTEP_FLOOR_PROFILES: Readonly<
+  Record<NonStandardFootstepFloorTheme, FootstepFloorProfile>
+> = Object.freeze({
+  stele_mist: Object.freeze({
+    bpHz: 330,
+    bpQ: 1.6,
+    noiseAttackSec: 0.004,
+    noiseDecaySec: 0.044,
+    noiseDurationSec: 0.049,
+    noisePeak: 0.025,
+    thudStartHz: 92,
+    thudEndHz: 54,
+    thudSweepSec: 0.032,
+    thudDecaySec: 0.032,
+    thudStopSec: 0.036,
+    thudPeak: 0.022,
+  }),
+  patrol_lantern: Object.freeze({
+    bpHz: 780,
+    bpQ: 2.8,
+    noiseAttackSec: 0.0025,
+    noiseDecaySec: 0.026,
+    noiseDurationSec: 0.031,
+    noisePeak: 0.026,
+    thudStartHz: 132,
+    thudEndHz: 76,
+    thudSweepSec: 0.02,
+    thudDecaySec: 0.02,
+    thudStopSec: 0.024,
+    thudPeak: 0.02,
+  }),
+  corrode_tide: Object.freeze({
+    bpHz: 960,
+    bpQ: 1.4,
+    noiseAttackSec: 0.005,
+    noiseDecaySec: 0.048,
+    noiseDurationSec: 0.053,
+    noisePeak: 0.026,
+    thudStartHz: 84,
+    thudEndHz: 50,
+    thudSweepSec: 0.034,
+    thudDecaySec: 0.034,
+    thudStopSec: 0.038,
+    thudPeak: 0.019,
+  }),
+  bell_echo: Object.freeze({
+    bpHz: 640,
+    bpQ: 3.4,
+    noiseAttackSec: 0.003,
+    noiseDecaySec: 0.036,
+    noiseDurationSec: 0.041,
+    noisePeak: 0.024,
+    thudStartHz: 118,
+    thudEndHz: 68,
+    thudSweepSec: 0.028,
+    thudDecaySec: 0.028,
+    thudStopSec: 0.032,
+    thudPeak: 0.02,
+    chimeHz: PENTATONIC_D_HZ.D5,
+    chimePeak: 0.0075,
+    chimeAttackSec: 0.004,
+    chimeDecaySec: 0.055,
+    chimeStopSec: 0.06,
+  }),
+});
+
 type EventThrottleKey =
   | 'blocked-thud'
   | 'corrode-tide-surge'
@@ -783,7 +908,8 @@ type EventThrottleKey =
   | 'floor-descend'
   | 'elite-trial'
   | 'relic-synergy'
-  | 'run-relight';
+  | 'run-relight'
+  | 'encounter-dispersed';
 
 type EventAntiStackKey =
   | 'victory-fanfare'
@@ -805,7 +931,8 @@ type EventAntiStackKey =
   | 'floor-descend'
   | 'elite-trial'
   | 'relic-synergy'
-  | 'run-relight';
+  | 'run-relight'
+  | 'encounter-dispersed';
 
 interface EventVoiceAntiStackPolicy {
   readonly collisionWindowSec: number;
@@ -856,6 +983,7 @@ const EVENT_THROTTLE_MS: Readonly<Record<EventThrottleKey, number>> = Object.fre
   'elite-trial': 65,
   'relic-synergy': 65,
   'run-relight': 65,
+  'encounter-dispersed': 65,
 });
 
 const REPEATABLE_BATTLE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
@@ -937,6 +1065,7 @@ const EVENT_VOICE_ANTI_STACK_POLICIES: Readonly<
   'elite-trial': COORDINATED_EXPLORE_EVENT_POLICY,
   'relic-synergy': COORDINATED_EXPLORE_EVENT_POLICY,
   'run-relight': COORDINATED_EXPLORE_EVENT_POLICY,
+  'encounter-dispersed': COORDINATED_EXPLORE_EVENT_POLICY,
 });
 
 const CLIMAX_HERO_EVENT_KEYS: readonly EventAntiStackKey[] = Object.freeze([
@@ -959,11 +1088,11 @@ function normalizeAmbienceFloorTheme(theme: string | null | undefined): Ambience
 }
 
 function readOwnOptionValue<T>(options: unknown, key: string): T | undefined {
-  if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+  if (typeof options !== 'object' || options === null) {
     return undefined;
   }
   try {
-    if (!Object.prototype.hasOwnProperty.call(options, key)) {
+    if (Array.isArray(options) || !Object.prototype.hasOwnProperty.call(options, key)) {
       return undefined;
     }
     return (options as Record<string, unknown>)[key] as T;
@@ -986,6 +1115,13 @@ const CLAN_CORRODE_BASE_LP_HZ = 980;
 const CLAN_CORRODE_MAX_LP_HZ = 1150;
 const CLAN_SEAL_BASE_LP_HZ = 1100;
 const CLAN_SEAL_MAX_LP_HZ = 1280;
+/** WuXing-tinted lowpass base cutoffs & hard ceilings for status-application voices (鸣 / 蚀 / 封能). */
+const STATUS_ECHO_BASE_LP_HZ = 1850;
+const STATUS_ECHO_MAX_LP_HZ = 2250;
+const STATUS_CORRODE_BASE_LP_HZ = 860;
+const STATUS_CORRODE_MAX_LP_HZ = 1050;
+const STATUS_CHARGE_LOCK_BASE_LP_HZ = 640;
+const STATUS_CHARGE_LOCK_MAX_LP_HZ = 780;
 const CALM_ELEMENTAL_LOWPASS_HZ: Readonly<Record<ElementId, number>> = Object.freeze({
   metal: 2400,
   wood: 1150,
@@ -1088,12 +1224,17 @@ function createPresentationRng(seed: number): () => number {
   };
 }
 
-function safeDisconnect(node: AudioNode): void {
+function tryDisconnect(node: AudioNode): boolean {
   try {
     node.disconnect();
+    return true;
   } catch {
-    // Node was already disconnected or context closed.
+    return false;
   }
+}
+
+function safeDisconnect(node: AudioNode): void {
+  tryDisconnect(node);
 }
 
 function safeStop(source: AudioScheduledSourceNode): void {
@@ -1411,28 +1552,35 @@ function generatePinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioB
 export function mapBattleEventToSfx(
   event: Pick<BattleEventView, 'kind' | 'effectiveness' | 'value'>,
 ): SfxCueId | null {
-  if (event == null || typeof event !== 'object') {
+  const rawKind = readOwnOptionValue<unknown>(event, 'kind');
+  if (typeof rawKind !== 'string') {
     return null;
   }
-  const kind: BattleEventKind = event.kind;
+  const kind = rawKind as BattleEventKind;
   switch (kind) {
     case 'crit':
       return 'hit-crit';
-    case 'hit':
-      if (event.effectiveness === 'advantage') {
+    case 'hit': {
+      const effectiveness = readOwnOptionValue<BattleEventView['effectiveness']>(
+        event,
+        'effectiveness',
+      );
+      if (effectiveness === 'advantage') {
         return 'hit-crit';
       }
-      if (event.effectiveness === 'disadvantage') {
+      if (effectiveness === 'disadvantage') {
         return 'hit-light';
       }
+      const value = readOwnOptionValue<BattleEventView['value']>(event, 'value');
       if (
-        event.value !== null &&
-        Number.isFinite(event.value) &&
-        event.value >= HEAVY_HIT_VALUE_THRESHOLD
+        typeof value === 'number' &&
+        Number.isFinite(value) &&
+        value >= HEAVY_HIT_VALUE_THRESHOLD
       ) {
         return 'hit-heavy';
       }
       return 'hit-light';
+    }
     case 'miss':
       return null;
     case 'shield_break':
@@ -1455,6 +1603,8 @@ export function mapBattleEventToSfx(
       return 'unit-swap';
     case 'boss_intro':
       return 'boss-gong';
+    case 'faint':
+      return null;
     default: {
       const exhaustiveCheck: never = kind;
       void exhaustiveCheck;
@@ -1466,20 +1616,37 @@ export function mapBattleEventToSfx(
 function resolveClanPayoffCueKey(
   event: (Pick<BattleEventView, 'kind'> & { readonly label?: string | null }) | null | undefined,
 ): ClanPayoffCueKey | null {
-  if (event == null || typeof event !== 'object') {
+  const rawKind = readOwnOptionValue<unknown>(event, 'kind');
+  if (typeof rawKind !== 'string') {
     return null;
   }
-  switch (event.kind) {
+  switch (rawKind as BattleEventView['kind']) {
     case 'echo_discharge':
       return 'clan-echo';
     case 'ember_recoil':
       return 'clan-ember';
     case 'corrode_tick':
       return 'clan-corrode';
-    case 'weakness_add':
-      return typeof event.label === 'string' && event.label.trimStart().startsWith('印')
-        ? 'clan-seal'
-        : null;
+    case 'weakness_add': {
+      const label = readOwnOptionValue<unknown>(event, 'label');
+      if (typeof label !== 'string') {
+        return null;
+      }
+      const trimmed = label.trimStart();
+      if (trimmed.startsWith('印')) {
+        return 'clan-seal';
+      }
+      if (trimmed.startsWith('鸣')) {
+        return 'status-echo';
+      }
+      if (trimmed.startsWith('蚀')) {
+        return 'status-corrode';
+      }
+      if (trimmed.startsWith('封能')) {
+        return 'status-charge-lock';
+      }
+      return null;
+    }
     default:
       return null;
   }
@@ -1574,6 +1741,8 @@ export class NightcodexAudio {
   private readonly recentSecretRevealTimesSec: number[] = [];
   private lastSecretRevealCtxSec = 0;
   private readonly activeSecretRevealEntries: ActiveSecretRevealEntry[] = [];
+  private lastMixerAuditionCtxSec = -Infinity;
+  private lastMixerAuditionWallMs = -Infinity;
 
   private ambienceRunning = false;
   private ambienceDesired = false;
@@ -1901,6 +2070,7 @@ export class NightcodexAudio {
       readonly variant?: 'focus' | 'confirm';
       readonly delaySec?: number;
       readonly reducedStimulus?: boolean;
+      readonly floorTheme?: AmbienceFloorTheme;
     },
   ): boolean {
     if (
@@ -1913,10 +2083,12 @@ export class NightcodexAudio {
       return false;
     }
 
-    const isOfflineContext = 'startRendering' in this.ctx;
-    if (this.ctx.state !== 'running') {
-      this.attemptResume(this.ctx, false);
-      if ((this.ctx.state as string) !== 'running' && !isOfflineContext) {
+    const ctx = this.ctx;
+    const sfxGain = this.sfxGain;
+    const isOfflineContext = 'startRendering' in ctx;
+    if (ctx.state !== 'running') {
+      this.attemptResume(ctx, false);
+      if ((ctx.state as string) !== 'running' && !isOfflineContext) {
         return false;
       }
     } else {
@@ -1925,24 +2097,43 @@ export class NightcodexAudio {
 
     let nowCtx: number;
     try {
-      nowCtx = this.getSafeCurrentTime(this.ctx);
+      nowCtx = this.getSafeCurrentTime(ctx);
     } catch {
       return false;
     }
-    const rawDelay = options?.delaySec;
+    const rawDelay = readOwnOptionValue<unknown>(options, 'delaySec');
     const delaySec =
       typeof rawDelay === 'number' && Number.isFinite(rawDelay)
         ? Math.max(0, Math.min(MAX_SFX_DELAY_SEC, rawDelay))
         : 0;
+    const rawElement = readOwnOptionValue<unknown>(options, 'element');
+    const element: ElementId | undefined = isValidElementId(rawElement) ? rawElement : undefined;
+    const rawVariant = readOwnOptionValue<unknown>(options, 'variant');
+    const variant: 'focus' | 'confirm' = rawVariant === 'confirm' ? 'confirm' : 'focus';
+    const rawReducedStimulus = readOwnOptionValue<unknown>(options, 'reducedStimulus');
+    const rawFloorTheme =
+      cue === 'footstep' ? readOwnOptionValue<unknown>(options, 'floorTheme') : undefined;
+
+    // Re-verify mutable engine & AudioContext state in case any hostile own option getter
+    // muted, suspended, disposed, or swapped the audio graph.
+    if (
+      !this.isUnlocked() ||
+      this.muted ||
+      this.backgroundSuspended ||
+      this.ctx !== ctx ||
+      this.sfxGain !== sfxGain ||
+      ((ctx.state as string) !== 'running' && !isOfflineContext)
+    ) {
+      return false;
+    }
+
     const scheduledSec = nowCtx + delaySec;
     const shouldThrottle = THROTTLED_CUES.has(cue);
     if (shouldThrottle && this.isCueThrottled(cue, scheduledSec, nowCtx)) {
       return false;
     }
 
-    const element = options?.element;
-    const variant = options?.variant ?? 'focus';
-    const isCalm = this.reducedStimulus || options?.reducedStimulus === true;
+    const isCalm = this.reducedStimulus || rawReducedStimulus === true;
     const stackPlan = this.planCueAntiStack(cue, scheduledSec, nowCtx, element);
     if (!stackPlan.allowed) {
       return false;
@@ -1952,11 +2143,17 @@ export class NightcodexAudio {
 
     try {
       switch (cue) {
-        case 'footstep':
-          this.playFootstep(this.ctx, this.sfxGain, effectiveSec, isCalm);
+        case 'footstep': {
+          const footstepFloorTheme: AmbienceFloorTheme =
+            typeof rawFloorTheme === 'string' &&
+            Object.prototype.hasOwnProperty.call(AMBIENCE_FLOOR_THEME_PROFILES, rawFloorTheme)
+              ? normalizeAmbienceFloorTheme(rawFloorTheme)
+              : this.ambienceFloorTheme;
+          this.playFootstep(ctx, sfxGain, effectiveSec, isCalm, footstepFloorTheme);
           break;
+        }
         case 'ui-click':
-          this.playUiClick(this.ctx, this.sfxGain, effectiveSec, variant, isCalm);
+          this.playUiClick(ctx, sfxGain, effectiveSec, variant, isCalm);
           break;
         case 'hit-light': {
           const onset = this.resolveCombatOnsetMicroStagger(effectiveSec, nowCtx);
@@ -1968,8 +2165,8 @@ export class NightcodexAudio {
             ? stackPlan.gainScale * HORIZON_COLLISION_GAIN_SCALE
             : stackPlan.gainScale;
           this.playHitLight(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             onset.effectiveSec,
             element,
             hitLightGainScale,
@@ -1981,8 +2178,8 @@ export class NightcodexAudio {
         }
         case 'hit-heavy':
           this.playHitHeavy(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             element,
@@ -1992,8 +2189,8 @@ export class NightcodexAudio {
           break;
         case 'hit-crit':
           this.playHitCrit(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             element,
             stackPlan.gainScale,
@@ -2003,8 +2200,8 @@ export class NightcodexAudio {
           break;
         case 'shield-break':
           this.playShieldBreak(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             element,
             stackPlan.gainScale,
@@ -2015,8 +2212,8 @@ export class NightcodexAudio {
           break;
         case 'weakness-add':
           this.playWeaknessAdd(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             element,
             stackPlan.gainScale,
@@ -2026,8 +2223,8 @@ export class NightcodexAudio {
           break;
         case 'heal':
           this.playHeal(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             element,
             stackPlan.gainScale,
@@ -2037,8 +2234,8 @@ export class NightcodexAudio {
           break;
         case 'unit-swap':
           this.playUnitSwap(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2048,8 +2245,8 @@ export class NightcodexAudio {
           break;
         case 'unit-defeat':
           this.playUnitDefeat(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2059,8 +2256,8 @@ export class NightcodexAudio {
           break;
         case 'bind-cast':
           this.playBindCast(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2069,8 +2266,8 @@ export class NightcodexAudio {
           break;
         case 'bind-success':
           this.playBindSuccess(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             element,
             stackPlan.gainScale,
@@ -2081,8 +2278,8 @@ export class NightcodexAudio {
           break;
         case 'bind-fail':
           this.playBindFail(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2091,8 +2288,8 @@ export class NightcodexAudio {
           break;
         case 'boss-gong':
           this.playBossGong(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2102,8 +2299,8 @@ export class NightcodexAudio {
           break;
         case 'card-flip':
           this.playCardFlip(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2112,8 +2309,8 @@ export class NightcodexAudio {
           break;
         case 'unlock-chime':
           this.playUnlockChime(
-            this.ctx,
-            this.sfxGain,
+            ctx,
+            sfxGain,
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
@@ -2492,6 +2689,166 @@ export class NightcodexAudio {
     if (this.recentSecretRevealTimesSec.length > 16) {
       this.recentSecretRevealTimesSec.splice(0, this.recentSecretRevealTimesSec.length - 16);
     }
+    return true;
+  }
+
+  /**
+   * Plays a gentle, zero-filter jade-chime (玉磬) live audition ping when dragging or
+   * arrow-stepping the Master or SFX mixer sliders.
+   *
+   * - Short-circuits before reading options or allocating nodes when locked, muted,
+   *   background-suspended, disposed, or when `masterVolume <= 0` / `sfxVolume <= 0`.
+   * - Independently throttled (`0.13s` minimum gap; resets if AudioContext clock regresses >0.5s).
+   * - Onset aligned to `nowCtx + 0.015` (the 15ms bus gain ramp target) so players hear the
+   *   newly adjusted loudness immediately.
+   * - Allocates 0 static filters and 0 dynamic filters; cleans up all nodes on `onended`.
+   */
+  public playMixerAuditionSfx(options?: MixerAuditionOptions): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    if (
+      this.masterVolume <= 0 ||
+      this.sfxVolume <= 0 ||
+      this.ctx === null ||
+      this.sfxGain === null
+    ) {
+      return false;
+    }
+
+    const ctx = this.ctx;
+    const sfxGain = this.sfxGain;
+    const isOfflineContext = 'startRendering' in ctx;
+    let nowCtx: number;
+    try {
+      nowCtx = this.getSafeCurrentTime(ctx);
+    } catch {
+      return false;
+    }
+    const nowWallMs = isOfflineContext ? Number.NaN : Date.now();
+
+    if (Number.isFinite(this.lastMixerAuditionCtxSec)) {
+      if (this.lastMixerAuditionCtxSec - nowCtx > MIXER_AUDITION_CLOCK_REGRESS_RESET_SEC) {
+        this.lastMixerAuditionCtxSec = -Infinity;
+        this.lastMixerAuditionWallMs = -Infinity;
+      } else if (nowCtx - this.lastMixerAuditionCtxSec < MIXER_AUDITION_MIN_GAP_SEC - 1e-6) {
+        const frozenClockWallElapsed =
+          !isOfflineContext &&
+          Number.isFinite(nowWallMs) &&
+          Math.abs(nowCtx - this.lastMixerAuditionCtxSec) <= 1e-6 &&
+          Number.isFinite(this.lastMixerAuditionWallMs) &&
+          nowWallMs - this.lastMixerAuditionWallMs + 1e-6 >= MIXER_AUDITION_MIN_GAP_SEC * 1000;
+        if (!frozenClockWallElapsed) {
+          return false;
+        }
+      }
+    }
+
+    const rawChannel = readOwnOptionValue<unknown>(options, 'channel');
+    const rawLevel = readOwnOptionValue<unknown>(options, 'normalizedLevel');
+    const ownReducedStimulus = readOwnOptionValue<unknown>(options, 'reducedStimulus');
+
+    // Re-verify mutable engine & AudioContext state in case a hostile own getter mutated audio state.
+    if (
+      this.disposed ||
+      this.muted ||
+      this.backgroundSuspended ||
+      this.masterVolume <= 0 ||
+      this.sfxVolume <= 0 ||
+      this.ctx !== ctx ||
+      this.sfxGain !== sfxGain ||
+      !this.isUnlocked() ||
+      ((ctx.state as string) !== 'running' && !isOfflineContext)
+    ) {
+      return false;
+    }
+    if (
+      Number.isFinite(this.lastMixerAuditionCtxSec) &&
+      nowCtx - this.lastMixerAuditionCtxSec < MIXER_AUDITION_MIN_GAP_SEC - 1e-6
+    ) {
+      const frozenClockWallElapsed =
+        !isOfflineContext &&
+        Number.isFinite(nowWallMs) &&
+        Math.abs(nowCtx - this.lastMixerAuditionCtxSec) <= 1e-6 &&
+        Number.isFinite(this.lastMixerAuditionWallMs) &&
+        nowWallMs - this.lastMixerAuditionWallMs + 1e-6 >= MIXER_AUDITION_MIN_GAP_SEC * 1000;
+      if (!frozenClockWallElapsed) {
+        return false;
+      }
+    }
+
+    const channel: 'master' | 'sfx' = rawChannel === 'master' ? 'master' : 'sfx';
+    const baseHz =
+      typeof rawLevel === 'number' && Number.isFinite(rawLevel)
+        ? MIXER_AUDITION_MIN_HZ +
+          clampUnit(rawLevel) * (MIXER_AUDITION_MAX_HZ - MIXER_AUDITION_MIN_HZ)
+        : MIXER_AUDITION_DEFAULT_HZ;
+    const effectiveReducedStimulus =
+      typeof ownReducedStimulus === 'boolean' ? ownReducedStimulus : this.reducedStimulus;
+
+    const pitchScale = channel === 'master' ? MIXER_AUDITION_MASTER_PITCH_SCALE : 1.0;
+    const fundHz = clampFilterHz(ctx, baseHz * pitchScale);
+    const fundPeak = effectiveReducedStimulus
+      ? MIXER_AUDITION_FUND_PEAK * CALM_COMBAT_GAIN_SCALE
+      : MIXER_AUDITION_FUND_PEAK;
+    const t = nowCtx + MIXER_AUDITION_RAMP_ALIGN_DELAY_SEC;
+
+    try {
+      this.runTrackedVoice(
+        (sources, nodes) => {
+          const fund = ctx.createOscillator();
+          sources.push(fund);
+          fund.type = 'sine';
+          fund.frequency.value = fundHz;
+          setParamValue(fund.frequency, fundHz, t);
+
+          const fundGain = ctx.createGain();
+          nodes.push(fundGain);
+          fundGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(fundGain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(fundGain.gain, fundPeak, t + MIXER_AUDITION_ATTACK_SEC);
+          expRampParam(
+            fundGain.gain,
+            MIN_EXP_GAIN,
+            t + MIXER_AUDITION_ATTACK_SEC + MIXER_AUDITION_FUND_DECAY_SEC,
+          );
+
+          fund.connect(fundGain);
+          fundGain.connect(sfxGain);
+          fund.start(t);
+          fund.stop(t + MIXER_AUDITION_FUND_STOP_SEC);
+
+          if (!effectiveReducedStimulus) {
+            const harm = ctx.createOscillator();
+            sources.push(harm);
+            harm.type = 'sine';
+            const harmHz = clampFilterHz(ctx, fundHz * 2);
+            harm.frequency.value = harmHz;
+            setParamValue(harm.frequency, harmHz, t);
+
+            const harmGain = ctx.createGain();
+            nodes.push(harmGain);
+            harmGain.gain.value = MIN_EXP_GAIN;
+            setParamValue(harmGain.gain, MIN_EXP_GAIN, t);
+            linearRampParam(harmGain.gain, MIXER_AUDITION_HARM_PEAK, t + MIXER_AUDITION_ATTACK_SEC);
+            expRampParam(harmGain.gain, MIN_EXP_GAIN, t + MIXER_AUDITION_HARM_DECAY_SEC);
+
+            harm.connect(harmGain);
+            harmGain.connect(sfxGain);
+            harm.start(t);
+            harm.stop(t + MIXER_AUDITION_HARM_STOP_SEC);
+          }
+        },
+        false,
+        t,
+      );
+    } catch {
+      return false;
+    }
+
+    this.lastMixerAuditionCtxSec = nowCtx;
+    this.lastMixerAuditionWallMs =
+      isOfflineContext || !Number.isFinite(nowWallMs) ? -Infinity : nowWallMs;
     return true;
   }
 
@@ -2983,6 +3340,45 @@ export class NightcodexAudio {
       {
         throttleKey: 'run-relight',
         antiStackKey: 'run-relight',
+        duckRatio: EVENT_DUCK_GENTLE_RATIO,
+      },
+    );
+  }
+
+  /** Plays the 5F finale mist-clearing jade-chime chord when remaining wild encounters disperse (throttled 65ms + anti-stacked + gentle duck + dynamic filter pool). */
+  public playEncounterDispersedSfx(
+    options?: EncounterDispersedVoiceOptions,
+    delaySec?: number,
+  ): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownCount = readOwnOptionValue<EncounterDispersedVoiceOptions['count']>(options, 'count');
+    const ownGainScale = readOwnOptionValue<EncounterDispersedVoiceOptions['gainScale']>(
+      options,
+      'gainScale',
+    );
+    const ownReducedStimulus = readOwnOptionValue<
+      EncounterDispersedVoiceOptions['reducedStimulus']
+    >(options, 'reducedStimulus');
+    const voiceOpts: EncounterDispersedVoiceOptions = {
+      ...(ownCount !== undefined ? { count: ownCount } : {}),
+      ...(ownGainScale !== undefined ? { gainScale: ownGainScale } : {}),
+      reducedStimulus:
+        typeof ownReducedStimulus === 'boolean' ? ownReducedStimulus : this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      delaySec,
+      (resources) =>
+        buildEncounterDispersedVoice(resources, {
+          ...voiceOpts,
+          ...(resources.acquireDynamicFilter !== undefined
+            ? { acquireDynamicFilter: resources.acquireDynamicFilter }
+            : {}),
+        }),
+      {
+        throttleKey: 'encounter-dispersed',
+        antiStackKey: 'encounter-dispersed',
         duckRatio: EVENT_DUCK_GENTLE_RATIO,
       },
     );
@@ -4023,6 +4419,8 @@ export class NightcodexAudio {
     this.combatLimiter.reset();
     this.recentSecretRevealTimesSec.length = 0;
     this.lastSecretRevealCtxSec = 0;
+    this.lastMixerAuditionCtxSec = -Infinity;
+    this.lastMixerAuditionWallMs = -Infinity;
 
     this.cancelAmbienceDucksAndRecover();
   }
@@ -4037,6 +4435,8 @@ export class NightcodexAudio {
     }
     this.disposed = true;
     this.unlocked = false;
+    this.lastMixerAuditionCtxSec = -Infinity;
+    this.lastMixerAuditionWallMs = -Infinity;
 
     this.stopAmbience();
     this.stopAllSfx();
@@ -4181,6 +4581,8 @@ export class NightcodexAudio {
     this.masterGainDesynced = false;
     this.sfxGainDesynced = false;
     this.ambienceGainDesynced = false;
+    this.lastMixerAuditionCtxSec = -Infinity;
+    this.lastMixerAuditionWallMs = -Infinity;
   }
 
   private getEffectiveSfxGain(): number {
@@ -6448,15 +6850,19 @@ export class NightcodexAudio {
   }
 
   private clearIdleDynamicSfxFilters(): void {
-    for (let i = 0; i < this.idleDynamicSfxFilters.length; i++) {
-      const filter = this.idleDynamicSfxFilters[i];
+    this.dynamicSfxFilterCtx = null;
+    if (this.idleDynamicSfxFilters.length === 0) {
+      this.idleDynamicSfxFilterSet.clear();
+      return;
+    }
+    const stale = this.idleDynamicSfxFilters.splice(0);
+    this.idleDynamicSfxFilterSet.clear();
+    for (let i = 0; i < stale.length; i++) {
+      const filter = stale[i];
       if (filter !== undefined) {
         safeDisconnect(filter);
       }
     }
-    this.idleDynamicSfxFilters.length = 0;
-    this.idleDynamicSfxFilterSet.clear();
-    this.dynamicSfxFilterCtx = null;
   }
 
   private isContextOpen(ctx: AudioContext): boolean {
@@ -6502,6 +6908,14 @@ export class NightcodexAudio {
     }
     if (this.dynamicSfxFilterCtx !== null && this.dynamicSfxFilterCtx !== ctx) {
       this.clearIdleDynamicSfxFilters();
+      if (
+        this.disposed ||
+        ctx !== this.ctx ||
+        this.currentTxIsAmbience ||
+        this.staticFilterTxDepth <= 0
+      ) {
+        return ctx.createBiquadFilter();
+      }
     }
     let filter: BiquadFilterNode;
     if (this.dynamicSfxFilterCtx === ctx && this.idleDynamicSfxFilters.length > 0) {
@@ -6514,6 +6928,21 @@ export class NightcodexAudio {
       }
     } else {
       filter = ctx.createBiquadFilter();
+    }
+    if (
+      this.disposed ||
+      ctx !== this.ctx ||
+      this.currentTxIsAmbience ||
+      this.staticFilterTxDepth <= 0
+    ) {
+      return filter;
+    }
+    if (
+      this.dynamicSfxFilterCtx !== null &&
+      this.dynamicSfxFilterCtx !== ctx &&
+      this.idleDynamicSfxFilters.length > 0
+    ) {
+      return filter;
     }
     this.dynamicSfxFilterCtx = ctx;
     if (!this.pendingRecyclableDynamicFilterCtxInvalid) {
@@ -6590,23 +7019,40 @@ export class NightcodexAudio {
   }
 
   private tryRecycleDynamicFilter(filter: BiquadFilterNode, voiceCtx: AudioContext): boolean {
-    if (this.idleDynamicSfxFilters.length >= NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS) {
+    if (
+      this.disposed ||
+      this.ctx !== voiceCtx ||
+      this.dynamicSfxFilterCtx !== voiceCtx ||
+      !this.isContextOpen(voiceCtx) ||
+      this.idleDynamicSfxFilters.length >= NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS
+    ) {
       return false;
     }
-    if (
-      !this.idleDynamicSfxFilterSet.has(filter) &&
-      this.tryResetDynamicFilter(filter) &&
+    if (!this.idleDynamicSfxFilterSet.has(filter)) {
+      const resetOk = this.tryResetDynamicFilter(filter);
+      if (
+        this.disposed ||
+        this.ctx !== voiceCtx ||
+        this.dynamicSfxFilterCtx !== voiceCtx ||
+        !this.isContextOpen(voiceCtx)
+      ) {
+        return false;
+      }
+      if (
+        resetOk &&
+        this.idleDynamicSfxFilters.length < NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS &&
+        !this.idleDynamicSfxFilterSet.has(filter)
+      ) {
+        this.idleDynamicSfxFilterSet.add(filter);
+        this.idleDynamicSfxFilters.push(filter);
+      }
+    }
+    return (
       !this.disposed &&
       this.ctx === voiceCtx &&
       this.dynamicSfxFilterCtx === voiceCtx &&
-      this.isContextOpen(voiceCtx) &&
-      this.idleDynamicSfxFilters.length < NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS &&
-      !this.idleDynamicSfxFilterSet.has(filter)
-    ) {
-      this.idleDynamicSfxFilterSet.add(filter);
-      this.idleDynamicSfxFilters.push(filter);
-    }
-    return this.idleDynamicSfxFilters.length < NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS;
+      this.idleDynamicSfxFilters.length < NightcodexAudio.MAX_IDLE_DYNAMIC_SFX_FILTERS
+    );
   }
 
   private recordPendingStaticFilterPromotion(
@@ -7353,12 +7799,74 @@ export class NightcodexAudio {
     this.activeVoices.delete(voice);
     this.ambienceVoices.delete(voice);
     this.removeSecretRevealEntry(voice);
+    const rec0 = voice.recyclableDynamicFilter0;
+    const rec1 = voice.recyclableDynamicFilter1;
+    const rec2 = voice.recyclableDynamicFilter2;
+    const recRest = voice.recyclableDynamicFiltersRest;
+    const voiceCtx = voice.ctx;
+    voice.recyclableDynamicFilter0 = undefined;
+    voice.recyclableDynamicFilter1 = undefined;
+    voice.recyclableDynamicFilter2 = undefined;
+    voice.recyclableDynamicFiltersRest = undefined;
+    voice.ctx = undefined;
     for (const source of voice.sources) {
       safeClearOnEnded(source);
       safeDisconnect(source);
     }
+    let rec0Seen = false;
+    let rec0Clean = false;
+    let rec1Seen = false;
+    let rec1Clean = false;
+    let rec2Seen = false;
+    let rec2Clean = false;
+    let recRestSeen: Set<BiquadFilterNode> | null = null;
+    let recRestClean: Set<BiquadFilterNode> | null = null;
+    const hasRecRest = recRest !== undefined && recRest.length > 0;
     for (const node of voice.nodes) {
-      safeDisconnect(node);
+      const ok = tryDisconnect(node);
+      if (rec0 !== undefined && node === rec0) {
+        rec0Seen = true;
+        rec0Clean = ok;
+      } else if (rec1 !== undefined && node === rec1) {
+        rec1Seen = true;
+        rec1Clean = ok;
+      } else if (rec2 !== undefined && node === rec2) {
+        rec2Seen = true;
+        rec2Clean = ok;
+      } else if (hasRecRest) {
+        for (let i = 0; i < recRest.length; i++) {
+          if (recRest[i] === node) {
+            if (recRestSeen === null) {
+              recRestSeen = new Set<BiquadFilterNode>();
+            }
+            recRestSeen.add(node as BiquadFilterNode);
+            if (ok) {
+              if (recRestClean === null) {
+                recRestClean = new Set<BiquadFilterNode>();
+              }
+              recRestClean.add(node as BiquadFilterNode);
+            }
+            break;
+          }
+        }
+      }
+    }
+    if (rec0 !== undefined && !rec0Seen) {
+      safeDisconnect(rec0);
+    }
+    if (rec1 !== undefined && !rec1Seen) {
+      safeDisconnect(rec1);
+    }
+    if (rec2 !== undefined && !rec2Seen) {
+      safeDisconnect(rec2);
+    }
+    if (hasRecRest) {
+      for (let i = 0; i < recRest.length; i++) {
+        const f = recRest[i];
+        if (f !== undefined && (recRestSeen === null || !recRestSeen.has(f))) {
+          safeDisconnect(f);
+        }
+      }
     }
     if (voice.borrowedStaticFilter0 !== undefined) {
       this.releaseStaticSfxFilter(voice.borrowedStaticFilter0);
@@ -7385,43 +7893,45 @@ export class NightcodexAudio {
       }
       voice.borrowedStaticFiltersRest = undefined;
     }
-    const rec0 = voice.recyclableDynamicFilter0;
-    const rec1 = voice.recyclableDynamicFilter1;
-    const rec2 = voice.recyclableDynamicFilter2;
-    const recRest = voice.recyclableDynamicFiltersRest;
-    const voiceCtx = voice.ctx;
-    voice.recyclableDynamicFilter0 = undefined;
-    voice.recyclableDynamicFilter1 = undefined;
-    voice.recyclableDynamicFilter2 = undefined;
-    voice.recyclableDynamicFiltersRest = undefined;
-    voice.ctx = undefined;
     if (
       naturalEnded &&
       !this.disposed &&
       !wasAmbience &&
-      (rec0 !== undefined || rec1 !== undefined || rec2 !== undefined || recRest !== undefined) &&
+      (rec0Clean || rec1Clean || rec2Clean || (recRestClean !== null && recRestClean.size > 0)) &&
       this.ctx !== null &&
       voiceCtx === this.ctx &&
       this.isContextOpen(voiceCtx)
     ) {
       if (this.dynamicSfxFilterCtx !== null && this.dynamicSfxFilterCtx !== voiceCtx) {
         this.clearIdleDynamicSfxFilters();
+        if (
+          this.disposed ||
+          this.ctx !== voiceCtx ||
+          !this.isContextOpen(voiceCtx) ||
+          (this.dynamicSfxFilterCtx !== null && this.dynamicSfxFilterCtx !== voiceCtx)
+        ) {
+          return;
+        }
       }
       this.dynamicSfxFilterCtx = voiceCtx;
       let hasRoom = true;
-      if (hasRoom && rec0 !== undefined) {
+      if (hasRoom && rec0Clean && rec0 !== undefined) {
         hasRoom = this.tryRecycleDynamicFilter(rec0, voiceCtx);
       }
-      if (hasRoom && rec1 !== undefined) {
+      if (hasRoom && rec1Clean && rec1 !== undefined) {
         hasRoom = this.tryRecycleDynamicFilter(rec1, voiceCtx);
       }
-      if (hasRoom && rec2 !== undefined) {
+      if (hasRoom && rec2Clean && rec2 !== undefined) {
         hasRoom = this.tryRecycleDynamicFilter(rec2, voiceCtx);
       }
-      if (hasRoom && recRest !== undefined) {
+      if (hasRoom && recRest !== undefined && recRestClean !== null && recRestClean.size > 0) {
         for (let i = 0; i < recRest.length; i++) {
           const filter = recRest[i];
-          if (filter !== undefined && !this.tryRecycleDynamicFilter(filter, voiceCtx)) {
+          if (
+            filter !== undefined &&
+            recRestClean.has(filter) &&
+            !this.tryRecycleDynamicFilter(filter, voiceCtx)
+          ) {
             break;
           }
         }
@@ -7444,29 +7954,91 @@ export class NightcodexAudio {
   // Procedural Synthesis Recipes (`docs/ART.md` §8.3 — All 14 Cues)
   // =========================================================================
 
-  /** 1. `footstep`: whisper-quiet flagstone step (BP 420–680Hz, Q=2.2, 35ms) + soft sine core (110→65Hz, 25ms), peak ~0.03 */
+  /** 1. `footstep`: whisper-quiet floor-differentiated step (1F flagstone BP 420–680Hz Q=2.2; 2F–5F material profiles), peak < 0.032 */
   private playFootstep(
     ctx: AudioContext,
     dest: GainNode,
     t: number,
     reducedStimulus = false,
+    floorTheme: AmbienceFloorTheme = 'standard_lantern',
   ): void {
     const pitch = this.nextPitchJitter();
     const effectiveGainScale = reducedStimulus ? CALM_COMBAT_GAIN_SCALE : 1.0;
+    const profile =
+      floorTheme !== 'standard_lantern' &&
+      Object.prototype.hasOwnProperty.call(FOOTSTEP_FLOOR_PROFILES, floorTheme)
+        ? FOOTSTEP_FLOOR_PROFILES[floorTheme]
+        : undefined;
+
+    if (profile === undefined) {
+      this.runTrackedVoice((sources, nodes) => {
+        if (this.whiteNoiseBuffer !== null) {
+          const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.04);
+          sources.push(source);
+          const rawBpCenter = Math.min(680, Math.max(420, (435 + this.rng() * 225) * pitch));
+          // Quantize onto 4 discrete flagstone bands (420 / 505 / 590 / 675Hz) so post-envelope
+          // static bandpass buses can be shared across footsteps with bounded cache cardinality.
+          const quantizedBpCenter = 420 + Math.round(((rawBpCenter - 420) / 260) * 3) * 85;
+          const bp = this.getOrCreateStaticSfxFilter(
+            ctx,
+            dest,
+            'bandpass',
+            quantizedBpCenter,
+            2.2,
+            t,
+            nodes,
+          );
+
+          const noiseGain = ctx.createGain();
+          nodes.push(noiseGain);
+          noiseGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(noiseGain.gain, 0.028 * effectiveGainScale, t + 0.003);
+          expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.035);
+
+          source.connect(noiseGain);
+          noiseGain.connect(bp);
+          source.start(t, offset, 0.04);
+        }
+
+        const osc = ctx.createOscillator();
+        sources.push(osc);
+        osc.type = 'sine';
+        const footStartHz = clampFilterHz(ctx, 110 * pitch);
+        const footEndHz = clampFilterHz(ctx, 65 * pitch);
+        osc.frequency.value = footStartHz;
+        setParamValue(osc.frequency, footStartHz, t);
+        expRampParam(osc.frequency, footEndHz, t + 0.025);
+
+        const oscGain = ctx.createGain();
+        nodes.push(oscGain);
+        oscGain.gain.value = MIN_EXP_GAIN;
+        setParamValue(oscGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(oscGain.gain, 0.022 * effectiveGainScale, t + 0.003);
+        expRampParam(oscGain.gain, MIN_EXP_GAIN, t + 0.026);
+
+        osc.connect(oscGain);
+        oscGain.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.029);
+      }, false, t);
+      return;
+    }
+
     this.runTrackedVoice((sources, nodes) => {
       if (this.whiteNoiseBuffer !== null) {
-        const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.04);
+        const { source, offset } = this.createNoiseSource(
+          ctx,
+          this.whiteNoiseBuffer,
+          profile.noiseDurationSec,
+        );
         sources.push(source);
-        const rawBpCenter = Math.min(680, Math.max(420, (435 + this.rng() * 225) * pitch));
-        // Quantize onto 4 discrete flagstone bands (420 / 505 / 590 / 675Hz) so post-envelope
-        // static bandpass buses can be shared across footsteps with bounded cache cardinality.
-        const quantizedBpCenter = 420 + Math.round(((rawBpCenter - 420) / 260) * 3) * 85;
         const bp = this.getOrCreateStaticSfxFilter(
           ctx,
           dest,
           'bandpass',
-          quantizedBpCenter,
-          2.2,
+          profile.bpHz,
+          profile.bpQ,
           t,
           nodes,
         );
@@ -7475,34 +8047,70 @@ export class NightcodexAudio {
         nodes.push(noiseGain);
         noiseGain.gain.value = MIN_EXP_GAIN;
         setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(noiseGain.gain, 0.028 * effectiveGainScale, t + 0.003);
-        expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.035);
+        linearRampParam(
+          noiseGain.gain,
+          profile.noisePeak * effectiveGainScale,
+          t + profile.noiseAttackSec,
+        );
+        expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + profile.noiseDecaySec);
 
         source.connect(noiseGain);
         noiseGain.connect(bp);
-        source.start(t, offset, 0.04);
+        source.start(t, offset, profile.noiseDurationSec);
       }
 
       const osc = ctx.createOscillator();
       sources.push(osc);
       osc.type = 'sine';
-      const footStartHz = clampFilterHz(ctx, 110 * pitch);
-      const footEndHz = clampFilterHz(ctx, 65 * pitch);
+      const footStartHz = clampFilterHz(ctx, profile.thudStartHz * pitch);
+      const footEndHz = clampFilterHz(ctx, profile.thudEndHz * pitch);
       osc.frequency.value = footStartHz;
       setParamValue(osc.frequency, footStartHz, t);
-      expRampParam(osc.frequency, footEndHz, t + 0.025);
+      expRampParam(osc.frequency, footEndHz, t + profile.thudSweepSec);
 
       const oscGain = ctx.createGain();
       nodes.push(oscGain);
       oscGain.gain.value = MIN_EXP_GAIN;
       setParamValue(oscGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(oscGain.gain, 0.022 * effectiveGainScale, t + 0.003);
-      expRampParam(oscGain.gain, MIN_EXP_GAIN, t + 0.026);
+      linearRampParam(oscGain.gain, profile.thudPeak * effectiveGainScale, t + 0.003);
+      expRampParam(oscGain.gain, MIN_EXP_GAIN, t + profile.thudDecaySec);
 
       osc.connect(oscGain);
       oscGain.connect(dest);
       osc.start(t);
-      osc.stop(t + 0.029);
+      osc.stop(t + profile.thudStopSec);
+
+      if (
+        !reducedStimulus &&
+        profile.chimeHz !== undefined &&
+        profile.chimePeak !== undefined &&
+        profile.chimeAttackSec !== undefined &&
+        profile.chimeDecaySec !== undefined &&
+        profile.chimeStopSec !== undefined
+      ) {
+        const chimeOsc = ctx.createOscillator();
+        sources.push(chimeOsc);
+        chimeOsc.type = 'sine';
+        const chimeFreq = clampFilterHz(ctx, profile.chimeHz * pitch);
+        chimeOsc.frequency.value = chimeFreq;
+        setParamValue(chimeOsc.frequency, chimeFreq, t);
+
+        const chimeGain = ctx.createGain();
+        nodes.push(chimeGain);
+        chimeGain.gain.value = MIN_EXP_GAIN;
+        setParamValue(chimeGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(
+          chimeGain.gain,
+          profile.chimePeak * effectiveGainScale,
+          t + profile.chimeAttackSec,
+        );
+        expRampParam(chimeGain.gain, MIN_EXP_GAIN, t + profile.chimeDecaySec);
+
+        chimeOsc.connect(chimeGain);
+        chimeGain.connect(dest);
+        chimeOsc.start(t);
+        chimeOsc.stop(t + profile.chimeStopSec);
+      }
     }, false, t);
   }
 
@@ -8040,7 +8648,7 @@ export class NightcodexAudio {
 
     this.runTrackedVoice((sources, nodes) => {
       const lpQ =
-        clanKey === 'clan-corrode'
+        clanKey === 'clan-corrode' || clanKey === 'status-corrode'
           ? reducedStimulus
             ? 0.85
             : 1.1
@@ -8048,9 +8656,13 @@ export class NightcodexAudio {
             ? reducedStimulus
               ? 0.78
               : 0.9
-            : reducedStimulus
-              ? 0.82
-              : 1.0;
+            : clanKey === 'status-echo'
+              ? reducedStimulus
+                ? 0.8
+                : 1.0
+              : reducedStimulus
+                ? 0.82
+                : 1.0;
       let lp: BiquadFilterNode;
       if (clanKey === 'clan-ember') {
         const baseLpFreq = Math.min(CLAN_EMBER_MAX_LP_HZ, CLAN_EMBER_BASE_LP_HZ * elMul);
@@ -8074,6 +8686,15 @@ export class NightcodexAudio {
           t,
           nodes,
         );
+      } else if (
+        clanKey === 'status-echo' ||
+        clanKey === 'status-corrode' ||
+        clanKey === 'status-charge-lock'
+      ) {
+        lp = this.acquireTrackedDynamicSfxFilter(ctx, nodes);
+        lp.type = 'lowpass';
+        lp.Q.value = lpQ;
+        lp.connect(dest);
       } else {
         lp = ctx.createBiquadFilter();
         nodes.push(lp);
@@ -8325,6 +8946,194 @@ export class NightcodexAudio {
           oGain.connect(lp);
           overtone.start(tOver);
           overtone.stop(tOver + 0.1);
+          break;
+        }
+        case 'status-echo': {
+          // Light bronze-overtone resonance mark (`鸣 +N`): D5 -> A4 gentle chime + optional D6 shimmer.
+          // Static parallel peak sum: 0.046 + 0.026 + 0.011 = 0.083 <= 0.095.
+          const baseLpFreq = Math.min(STATUS_ECHO_MAX_LP_HZ, STATUS_ECHO_BASE_LP_HZ * elMul);
+          const lpFreq = clampFilterHz(ctx, baseLpFreq * filterCalmMul);
+          const lpTailFreq = clampFilterHz(ctx, lpFreq * 0.62);
+          lp.frequency.value = lpFreq;
+          setParamValue(lp.frequency, lpFreq, t);
+          setParamValue(lp.frequency, lpFreq, t + 0.028);
+          expRampParam(lp.frequency, lpTailFreq, t + 0.145);
+
+          const mark = ctx.createOscillator();
+          sources.push(mark);
+          const mGain = ctx.createGain();
+          nodes.push(mGain);
+          mark.type = 'sine';
+          const markFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D5 * detuneRatio);
+          mark.frequency.value = markFreq;
+          setParamValue(mark.frequency, markFreq, t);
+          mGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(mGain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(
+            mGain.gain,
+            Math.max(MIN_EXP_GAIN, 0.046 * effectiveGainScale),
+            t + 0.003,
+          );
+          expRampParam(mGain.gain, MIN_EXP_GAIN, t + 0.095);
+          mark.connect(mGain);
+          mGain.connect(lp);
+          mark.start(t);
+          mark.stop(t + 0.105);
+
+          const tTail = t + 0.028;
+          const tailOsc = ctx.createOscillator();
+          sources.push(tailOsc);
+          const tailGain = ctx.createGain();
+          nodes.push(tailGain);
+          tailOsc.type = 'sine';
+          const tailFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.A4 * detuneRatio);
+          tailOsc.frequency.value = tailFreq;
+          setParamValue(tailOsc.frequency, tailFreq, tTail);
+          tailGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(tailGain.gain, MIN_EXP_GAIN, tTail);
+          linearRampParam(
+            tailGain.gain,
+            Math.max(MIN_EXP_GAIN, 0.026 * effectiveGainScale),
+            tTail + 0.004,
+          );
+          expRampParam(tailGain.gain, MIN_EXP_GAIN, tTail + 0.11);
+          tailOsc.connect(tailGain);
+          tailGain.connect(lp);
+          tailOsc.start(tTail);
+          tailOsc.stop(tTail + 0.12);
+
+          const shimmerBuf = this.whiteNoiseBuffer ?? this.pinkNoiseBuffer;
+          if (!reducedStimulus && shimmerBuf !== null) {
+            const bufDur =
+              Number.isFinite(shimmerBuf.duration) && shimmerBuf.duration > 0
+                ? shimmerBuf.duration
+                : 0.075;
+            const shimmerDur = Math.min(0.075, bufDur);
+            const tShimmer = t + 0.024;
+            const { source, offset } = this.createNoiseSource(ctx, shimmerBuf, shimmerDur);
+            sources.push(source);
+
+            const shimmerBp = this.acquireTrackedDynamicSfxFilter(ctx, nodes);
+            const shimmerGain = ctx.createGain();
+            nodes.push(shimmerGain);
+
+            shimmerBp.type = 'bandpass';
+            shimmerBp.Q.value = 7;
+            const shimmerBpHz = clampFilterHz(
+              ctx,
+              UNLOCK_CHIME_D6_HZ * detuneRatio * elMul * filterCalmMul,
+            );
+            shimmerBp.frequency.value = shimmerBpHz;
+            setParamValue(shimmerBp.frequency, shimmerBpHz, tShimmer);
+
+            const shimmerAttackSec = Math.min(0.006, shimmerDur * 0.25);
+            const shimmerReleaseSec = Math.max(shimmerAttackSec + 0.01, shimmerDur - 0.006);
+            shimmerGain.gain.value = MIN_EXP_GAIN;
+            setParamValue(shimmerGain.gain, MIN_EXP_GAIN, tShimmer);
+            linearRampParam(
+              shimmerGain.gain,
+              Math.max(MIN_EXP_GAIN, 0.011 * effectiveGainScale),
+              tShimmer + shimmerAttackSec,
+            );
+            expRampParam(shimmerGain.gain, MIN_EXP_GAIN, tShimmer + shimmerReleaseSec);
+
+            source.connect(shimmerBp);
+            shimmerBp.connect(shimmerGain);
+            shimmerGain.connect(lp);
+            source.start(tShimmer, offset, shimmerDur);
+          }
+          break;
+        }
+        case 'status-corrode': {
+          // Damp acid-stain brush (`蚀 +N`): pink-noise 760Hz BP + F3 -> D3 damp triangle seep.
+          // Static parallel peak sum: 0.032 + 0.044 = 0.076 <= 0.095.
+          const baseLpFreq = Math.min(STATUS_CORRODE_MAX_LP_HZ, STATUS_CORRODE_BASE_LP_HZ * elMul);
+          const lpFreq = clampFilterHz(ctx, baseLpFreq * filterCalmMul);
+          lp.frequency.value = lpFreq;
+          setParamValue(lp.frequency, lpFreq, t);
+
+          attachFilteredNoise(this.pinkNoiseBuffer ?? this.whiteNoiseBuffer, 760, 1.9, 0.038, 0.032);
+
+          const tSeep = t + 0.008;
+          const osc = ctx.createOscillator();
+          sources.push(osc);
+          const gain = ctx.createGain();
+          nodes.push(gain);
+          osc.type = 'triangle';
+          const startFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.F3 * detuneRatio);
+          const endFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D3 * detuneRatio);
+          osc.frequency.value = startFreq;
+          setParamValue(osc.frequency, startFreq, tSeep);
+          expRampParam(osc.frequency, endFreq, tSeep + 0.095);
+          gain.gain.value = MIN_EXP_GAIN;
+          setParamValue(gain.gain, MIN_EXP_GAIN, tSeep);
+          linearRampParam(
+            gain.gain,
+            Math.max(MIN_EXP_GAIN, 0.044 * effectiveGainScale),
+            tSeep + 0.004,
+          );
+          expRampParam(gain.gain, MIN_EXP_GAIN, tSeep + 0.105);
+          osc.connect(gain);
+          gain.connect(lp);
+          osc.start(tSeep);
+          osc.stop(tSeep + 0.115);
+          break;
+        }
+        case 'status-charge-lock': {
+          // Heavy bronze deadbolt latch (`封能 +N`): 520Hz dry click + D3 triangle + A2 sine lock-down.
+          // Static parallel peak sum: 0.020 + 0.044 + 0.030 = 0.094 <= 0.095.
+          const baseLpFreq = Math.min(
+            STATUS_CHARGE_LOCK_MAX_LP_HZ,
+            STATUS_CHARGE_LOCK_BASE_LP_HZ * elMul,
+          );
+          const lpFreq = clampFilterHz(ctx, baseLpFreq * filterCalmMul);
+          lp.frequency.value = lpFreq;
+          setParamValue(lp.frequency, lpFreq, t);
+
+          attachFilteredNoise(this.whiteNoiseBuffer ?? this.pinkNoiseBuffer, 520, 2.2, 0.018, 0.02);
+
+          const latch = ctx.createOscillator();
+          sources.push(latch);
+          const lGain = ctx.createGain();
+          nodes.push(lGain);
+          latch.type = 'triangle';
+          const latchFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D3 * detuneRatio);
+          latch.frequency.value = latchFreq;
+          setParamValue(latch.frequency, latchFreq, t);
+          lGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(lGain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(
+            lGain.gain,
+            Math.max(MIN_EXP_GAIN, 0.044 * effectiveGainScale),
+            t + 0.003,
+          );
+          expRampParam(lGain.gain, MIN_EXP_GAIN, t + 0.095);
+          latch.connect(lGain);
+          lGain.connect(lp);
+          latch.start(t);
+          latch.stop(t + 0.105);
+
+          const tBolt = t + 0.018;
+          const bolt = ctx.createOscillator();
+          sources.push(bolt);
+          const bGain = ctx.createGain();
+          nodes.push(bGain);
+          bolt.type = 'sine';
+          const boltFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.A2 * detuneRatio);
+          bolt.frequency.value = boltFreq;
+          setParamValue(bolt.frequency, boltFreq, tBolt);
+          bGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(bGain.gain, MIN_EXP_GAIN, tBolt);
+          linearRampParam(
+            bGain.gain,
+            Math.max(MIN_EXP_GAIN, 0.03 * effectiveGainScale),
+            tBolt + 0.004,
+          );
+          expRampParam(bGain.gain, MIN_EXP_GAIN, tBolt + 0.11);
+          bolt.connect(bGain);
+          bGain.connect(lp);
+          bolt.start(tBolt);
+          bolt.stop(tBolt + 0.12);
           break;
         }
         default: {

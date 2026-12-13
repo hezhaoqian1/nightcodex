@@ -1534,6 +1534,202 @@ function drawBossArriveCrownCrest(
 }
 
 /**
+ * Renders the restrained, monochrome-distinct 1F–5F architectural micro-crest centered along
+ * the normal arrive banner divider (`isSubtitleLess === false`, `dividerY = 6`) or top-rail
+ * (`isSubtitleLess === true`, `dividerY = -halfH + 9.5` at compact `0.85` scale).
+ *
+ * Strictly gated by callers to `!isBoss && floorTheme !== null` so Boss & legacy (`floor === null`)
+ * paths remain 100% bit-identical. Uses ONLY `floorTheme.bannerDividerStroke`,
+ * `floorTheme.bannerSecondaryRim`, and `PALETTE.inkDeep` with zero heap allocations.
+ */
+function drawNormalArriveFloorDividerCrest(
+  ctx: CanvasRenderingContext2D,
+  floorTheme: FloorEntranceTheme,
+  ruleHalfW: number,
+  dividerY: number,
+  isSubtitleLess: boolean,
+): void {
+  if (!Number.isFinite(ruleHalfW) || !Number.isFinite(dividerY) || ruleHalfW <= 0) {
+    return;
+  }
+
+  setLineCapSafe(ctx, 'round');
+  setLineJoinSafe(ctx, 'miter');
+  setMiterLimitSafe(ctx, 2.5);
+
+  if (!isSubtitleLess) {
+    const gapX = 8.5;
+    if (ruleHalfW < 16) {
+      // Plain divider line fallback when interior width is too narrow for the split crest
+      ctx.beginPath();
+      ctx.moveTo(-ruleHalfW, dividerY);
+      ctx.lineTo(ruleHalfW, dividerY);
+      ctx.strokeStyle = floorTheme.bannerDividerStroke;
+      ctx.lineWidth = 1.0;
+      ctx.stroke();
+      return;
+    }
+
+    // Split horizontal divider wings cleanly framing the centered 1F–5F architectural micro-crest
+    ctx.beginPath();
+    ctx.moveTo(-ruleHalfW, dividerY);
+    ctx.lineTo(-gapX, dividerY);
+    ctx.moveTo(gapX, dividerY);
+    ctx.lineTo(ruleHalfW, dividerY);
+    ctx.strokeStyle = floorTheme.bannerDividerStroke;
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+  } else {
+    if (ruleHalfW < 10) {
+      return;
+    }
+    // Restrained flanking top-rail hairlines anchoring the compact subtitle-less micro-crest
+    const tickInnerX = 7.2;
+    const tickOuterX = Math.min(ruleHalfW, 13.5);
+    if (tickOuterX > tickInnerX + 1) {
+      ctx.beginPath();
+      ctx.moveTo(-tickOuterX, dividerY);
+      ctx.lineTo(-tickInnerX, dividerY);
+      ctx.moveTo(tickInnerX, dividerY);
+      ctx.lineTo(tickOuterX, dividerY);
+      ctx.strokeStyle = floorTheme.bannerDividerStroke;
+      ctx.lineWidth = 1.0;
+      ctx.stroke();
+    }
+  }
+
+  const s = isSubtitleLess ? 0.85 : 1.0;
+  const floor = floorTheme.floor;
+
+  if (floor === 1) {
+    // 1F 残灯外庭 (courtyard): symmetric vertical lantern ember diamond + horizontal eaves cap ticks
+    const rx = 2.8 * s;
+    const ry = (isSubtitleLess ? 2.9 : 3.4) * s;
+    setLineJoinSafe(ctx, 'round');
+    ctx.beginPath();
+    traceDiamond(ctx, 0, dividerY, rx, ry);
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.fill();
+    ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+    setLineJoinSafe(ctx, 'miter');
+
+    const eaveY = dividerY - ry;
+    ctx.beginPath();
+    ctx.moveTo(-4.2 * s, eaveY);
+    ctx.lineTo(-1.3 * s, eaveY);
+    ctx.moveTo(1.3 * s, eaveY);
+    ctx.lineTo(4.2 * s, eaveY);
+    ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+    return;
+  }
+
+  if (floor === 2) {
+    // 2F 残碑回廊 (cloister): twin vertical stele pillar bars linked by a recessed stepped notched lintel
+    const pillarX = 3.2 * s;
+    const topY = dividerY - 2.8 * s;
+    const botY = dividerY + 2.8 * s;
+    const lintelY = dividerY - 1.6 * s;
+    const notchY = dividerY - 0.5 * s;
+    const notchHalfX = 1.1 * s;
+
+    ctx.beginPath();
+    ctx.moveTo(-pillarX, topY);
+    ctx.lineTo(-pillarX, botY);
+    ctx.moveTo(pillarX, topY);
+    ctx.lineTo(pillarX, botY);
+    ctx.moveTo(-pillarX, lintelY);
+    ctx.lineTo(-notchHalfX, lintelY);
+    ctx.lineTo(-notchHalfX, notchY);
+    ctx.lineTo(notchHalfX, notchY);
+    ctx.lineTo(notchHalfX, lintelY);
+    ctx.lineTo(pillarX, lintelY);
+    ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    return;
+  }
+
+  if (floor === 3) {
+    // 3F 镇碑古庭 (seal_court): chamfered square bronze seal frame + centered micro-square seal dot
+    const sealHalfW = 3.4 * s;
+    const sealHalfH = 3.0 * s;
+    const sealChamfer = 1.1 * s;
+    ctx.beginPath();
+    traceChamferedRect(
+      ctx,
+      -sealHalfW,
+      dividerY - sealHalfH,
+      sealHalfW * 2,
+      sealHalfH * 2,
+      sealChamfer,
+    );
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.fill();
+    ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    const dotHalf = 0.55 * s;
+    ctx.beginPath();
+    ctx.moveTo(-dotHalf, dividerY - dotHalf);
+    ctx.lineTo(dotHalf, dividerY - dotHalf);
+    ctx.lineTo(dotHalf, dividerY + dotHalf);
+    ctx.lineTo(-dotHalf, dividerY + dotHalf);
+    ctx.closePath();
+    ctx.fillStyle = floorTheme.bannerSecondaryRim;
+    ctx.fill();
+    return;
+  }
+
+  if (floor === 4) {
+    // 4F 蚀渊暗渠 (aqueduct): concave water-arch culvert chevron + centered single water-drop diamond
+    ctx.beginPath();
+    ctx.moveTo(-5.2 * s, dividerY + 1.6 * s);
+    ctx.lineTo(-2.2 * s, dividerY - 1.8 * s);
+    ctx.lineTo(0, dividerY + 0.2 * s);
+    ctx.lineTo(2.2 * s, dividerY - 1.8 * s);
+    ctx.lineTo(5.2 * s, dividerY + 1.6 * s);
+    ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    ctx.beginPath();
+    traceDiamond(ctx, 0, dividerY + 2.2 * s, 1.2 * s, 1.5 * s);
+    ctx.fillStyle = floorTheme.bannerSecondaryRim;
+    ctx.fill();
+    return;
+  }
+
+  // 5F 幽鸣钟廊 (bell_gallery): downward ceremonial bronze bell rim arc/polyline + centered harmonic clapper diamond
+  const bellR = 3.0 * s;
+  const bellCy = dividerY + 0.2 * s;
+  const bellStartAngle = Math.PI * 1.08;
+  const bellEndAngle = Math.PI * 1.92;
+  const lipY = dividerY + 2.6 * s;
+
+  ctx.beginPath();
+  ctx.moveTo(-4.8 * s, lipY);
+  ctx.lineTo(
+    Math.cos(bellStartAngle) * bellR,
+    bellCy + Math.sin(bellStartAngle) * bellR,
+  );
+  traceArcSafe(ctx, 0, bellCy, bellR, bellStartAngle, bellEndAngle, false, false, 8);
+  ctx.lineTo(4.8 * s, lipY);
+  ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  ctx.beginPath();
+  traceDiamond(ctx, 0, dividerY + 1.6 * s, 1.2 * s, 1.4 * s);
+  ctx.fillStyle = floorTheme.bannerSecondaryRim;
+  ctx.fill();
+}
+
+/**
  * Traces a floor-distinct atmospheric wipe mote silhouette centered at `(0, 0)` with zero heap allocations.
  * Preserves classic 4-vertex symmetric diamond geometry when `floor === null` or `floor === 1`.
  */
@@ -3348,6 +3544,8 @@ export class BattleEntranceDirector {
           traceDiamond(ctx, 0, 6, crestRx, crestRy);
           ctx.fillStyle = floorTheme.bannerSecondaryRim;
           ctx.fill();
+        } else if (!isBoss && floorTheme !== null && renderScale >= 0.25) {
+          drawNormalArriveFloorDividerCrest(ctx, floorTheme, ruleHalfW, 6, false);
         } else {
           ctx.beginPath();
           ctx.moveTo(-ruleHalfW, 6);
@@ -3400,6 +3598,8 @@ export class BattleEntranceDirector {
         traceDiamond(ctx, 0, crestY, crestRx, crestRy);
         ctx.fillStyle = floorTheme.bannerSecondaryRim;
         ctx.fill();
+      } else if (!isBoss && floorTheme !== null && renderScale >= 0.25 && halfW >= 24) {
+        drawNormalArriveFloorDividerCrest(ctx, floorTheme, halfW - 14, -halfH + 9.5, true);
       }
 
       // 4. Boss sovereign crown finial seated atop -halfH with 1F–5F architectural tip

@@ -253,7 +253,7 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
         const line = vm.latestEventLine ?? '';
         assertCleanPlayerCopy(line, `3-creature wipe turn ${turn + 1}`);
         expect(line, `turn ${turn + 1} KO whisper must clearly announce faint`).toMatch(
-          /力竭退阵|全队力竭/,
+          /力竭退场|全队力竭/,
         );
         expect(measureCjkEm(line), `turn ${turn + 1} line width: ${line}`).toBeLessThanOrEqual(55);
         koWhispers.push(line);
@@ -315,10 +315,10 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
     const line = vm.latestEventLine ?? '';
     assertCleanPlayerCopy(line, 'ally KO vs trailing shield_broken + echo_discharge');
     expect(line).toContain('#44 ');
-    expect(line).toContain('「檐鸣兽」');
+    expect(line).toContain('檐鸣兽');
     expect(line).toContain('「基础击」');
-    expect(line).toContain('28伤');
-    expect(line).toContain('力竭退阵');
+    expect(line).toContain('28 伤');
+    expect(line).toContain('力竭退场');
     expect(line).not.toContain('护盾碎裂');
     expect(line).not.toContain('余响回击');
     expect(line).not.toContain('切换主战');
@@ -349,9 +349,9 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
       { content: CONTENT_PACK },
     );
     assertCleanPlayerCopy(corrodeKoVm.latestEventLine, 'corrode KO');
-    expect(corrodeKoVm.latestEventLine).toContain('「檐鸣兽」');
-    expect(corrodeKoVm.latestEventLine).toContain('蚀毒11伤');
-    expect(corrodeKoVm.latestEventLine).toContain('力竭退阵');
+    expect(corrodeKoVm.latestEventLine).toContain('檐鸣兽');
+    expect(corrodeKoVm.latestEventLine).toContain('蚀渊侵蚀 11 伤');
+    expect(corrodeKoVm.latestEventLine).toContain('力竭退场');
     expect(corrodeKoVm.latestEventLine).not.toContain('护盾碎裂');
 
     // 2. Ember recoil KO
@@ -376,9 +376,9 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
       { content: CONTENT_PACK },
     );
     assertCleanPlayerCopy(recoilKoVm.latestEventLine, 'ember recoil KO');
-    expect(recoilKoVm.latestEventLine).toContain('「烛烬兽」');
-    expect(recoilKoVm.latestEventLine).toContain('燃血反噬7伤');
-    expect(recoilKoVm.latestEventLine).toContain('力竭退阵');
+    expect(recoilKoVm.latestEventLine).toContain('烛烬兽');
+    expect(recoilKoVm.latestEventLine).toContain('残薪燃血 7 伤');
+    expect(recoilKoVm.latestEventLine).toContain('力竭退场');
 
     // 3. Bare unit_fainted (no preceding damage event)
     const bareKoVm = projectRunStateToViewModel(
@@ -391,7 +391,7 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
       { content: CONTENT_PACK },
     );
     assertCleanPlayerCopy(bareKoVm.latestEventLine, 'bare ally KO');
-    expect(bareKoVm.latestEventLine).toBe('#47 「檐鸣兽」力竭退阵');
+    expect(bareKoVm.latestEventLine).toBe('#47 檐鸣兽 力竭退场');
 
     // 4. Simultaneous 2-ally KO on AoE attack
     const doubleKoVm = projectRunStateToViewModel(
@@ -431,8 +431,8 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
       { content: CONTENT_PACK },
     );
     assertCleanPlayerCopy(doubleKoVm.latestEventLine, 'double ally KO');
-    expect(doubleKoVm.latestEventLine).toContain('「檐鸣兽」「苔蚀兽」');
-    expect(doubleKoVm.latestEventLine).toContain('力竭退阵');
+    expect(doubleKoVm.latestEventLine).toContain('檐鸣兽、苔蚀兽');
+    expect(doubleKoVm.latestEventLine).toContain('力竭退场');
     expect(measureCjkEm(doubleKoVm.latestEventLine!)).toBeLessThanOrEqual(55);
 
     // 5. Same-turn failed pact + enraged enemy counterattack KO -> surfaces BOTH pact enrage AND ally KO!
@@ -473,8 +473,8 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
     );
     assertCleanPlayerCopy(pactThenKoVm.latestEventLine, 'pact fail + ally KO');
     expect(pactThenKoVm.latestEventLine).toContain('结契未果');
-    expect(pactThenKoVm.latestEventLine).toContain('陷入激怒×2');
-    expect(pactThenKoVm.latestEventLine).toContain('「檐鸣兽」力竭退阵');
+    expect(pactThenKoVm.latestEventLine).toContain('陷入激怒（2层：每层攻+25%/防+15%）');
+    expect(pactThenKoVm.latestEventLine).toContain('檐鸣兽 力竭退场');
     expect(measureCjkEm(pactThenKoVm.latestEventLine!)).toBeLessThanOrEqual(55);
   });
 
@@ -503,7 +503,7 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
     const vm = projectRunStateToViewModel(malformedState, { content: CONTENT_PACK });
     assertCleanPlayerCopy(vm.latestEventLine, 'malformed ally KO');
     expect(vm.latestEventLine).toContain('我方夜兽');
-    expect(vm.latestEventLine).toContain('力竭退阵');
+    expect(vm.latestEventLine).toContain('力竭退场');
     expect(vm.latestEventLine).not.toContain('ghost_uid');
 
     // Hostile prototype-key speciesId / skillId never leak
@@ -532,7 +532,7 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
       { content: CONTENT_PACK },
     );
     assertCleanPlayerCopy(protoKoVm.latestEventLine, 'hostile proto ally KO');
-    expect(protoKoVm.latestEventLine).toBe('#50 我方夜兽力竭退阵');
+    expect(protoKoVm.latestEventLine).toBe('#50 我方夜兽 力竭退场');
     expect(protoKoVm.latestEventLine).not.toContain('__proto__');
 
     // Negative controls: enemy unit_fainted does NOT emit ally KO; boss headlines keep precedence
@@ -558,7 +558,7 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
       { content: CONTENT_PACK },
     );
     expect(enemyFaintedVm.latestEventLine).toContain('基础击');
-    expect(enemyFaintedVm.latestEventLine).not.toContain('力竭退阵');
+    expect(enemyFaintedVm.latestEventLine).not.toContain('力竭退场');
 
     const bossUltWithAllyKoVm = projectRunStateToViewModel(
       {
@@ -583,7 +583,7 @@ describe('[R120-Play-5 #1] Party creature KO (unit_fainted side=player) whisper 
       { content: CONTENT_PACK },
     );
     expect(bossUltWithAllyKoVm.latestEventLine).toContain('首领倾泻绝技');
-    expect(bossUltWithAllyKoVm.latestEventLine).not.toContain('力竭退阵');
+    expect(bossUltWithAllyKoVm.latestEventLine).not.toContain('力竭退场');
   });
 });
 
@@ -653,11 +653,11 @@ describe('[R120-Play-5 #2] Quantified enrage whisper matches exact combat.ts (+2
       assertCleanPlayerCopy(line, `enrage stack ${expectedStack}`);
       expect(line).toContain('结契未果');
       expect(line).toContain('霜印兽');
-      expect(line).toContain(`陷入激怒×${expectedStack}`);
-      expect(line).toContain('攻+25%/防+15%');
-      if (expectedStack >= 2) {
-        expect(line).toContain('每层攻+25%/防+15%');
-      }
+      expect(line).toContain(
+        expectedStack === 1
+          ? '陷入激怒（1层：攻+25%/防+15%）'
+          : `陷入激怒（${expectedStack}层：每层攻+25%/防+15%）`,
+      );
       expect(line).not.toContain('攻防跃升');
       expect(measureCjkEm(line), `enrage stack ${expectedStack} width: ${line}`).toBeLessThanOrEqual(
         55,
@@ -669,12 +669,18 @@ describe('[R120-Play-5 #2] Quantified enrage whisper matches exact combat.ts (+2
     const base = enterFirstBattle(12103);
     const foe = base.battle!.enemies[0]!;
 
-    for (const badStacks of [0, -3, Number.NaN, Number.POSITIVE_INFINITY, 1.8] as const) {
+    for (const tc of [
+      { stacks: 0, expected: '陷入激怒（攻+25%/防+15%）' },
+      { stacks: -3, expected: '陷入激怒（攻+25%/防+15%）' },
+      { stacks: Number.NaN, expected: '陷入激怒（攻+25%/防+15%）' },
+      { stacks: Number.POSITIVE_INFINITY, expected: '陷入激怒（攻+25%/防+15%）' },
+      { stacks: 1.8, expected: '陷入激怒（1层：攻+25%/防+15%）' },
+    ] as const) {
       const vm = projectRunStateToViewModel(
         {
           ...base,
           tick: 30,
-          battle: { ...base.battle!, enemyEnrageStacks: badStacks },
+          battle: { ...base.battle!, enemyEnrageStacks: tc.stacks },
           lastEvents: [
             {
               type: 'pact_resolved',
@@ -688,9 +694,9 @@ describe('[R120-Play-5 #2] Quantified enrage whisper matches exact combat.ts (+2
         { content: CONTENT_PACK },
       );
       const line = vm.latestEventLine ?? '';
-      assertCleanPlayerCopy(line, `bad enrage stacks=${String(badStacks)}`);
-      expect(line).toContain('陷入激怒×1（攻+25%/防+15%）');
-      expect(line).not.toContain('激怒×0');
+      assertCleanPlayerCopy(line, `bad enrage stacks=${String(tc.stacks)}`);
+      expect(line).toContain(tc.expected);
+      expect(line).not.toContain('0层');
     }
 
     // Non-enraged failure keeps 挣脱封印
@@ -1037,8 +1043,8 @@ describe('[R121-RedTeam-R1] Pre-pact ally KO, strict lethal-cause boundary, and 
     const liveLine = liveVm.latestEventLine ?? '';
     assertCleanPlayerCopy(liveLine, 'R1 P1 real step() pre-pact bench KO');
     expect(liveLine).toContain('结契未果');
-    expect(liveLine).toContain('陷入激怒×1');
-    expect(liveLine).toContain('「檐鸣兽」力竭退阵');
+    expect(liveLine).toContain('陷入激怒（1层：攻+25%/防+15%）');
+    expect(liveLine).toContain('檐鸣兽 力竭退场');
     expect(measureCjkEm(liveLine)).toBeLessThanOrEqual(55);
 
     // 2. Same turn with 1 pre-pact ally KO AND 1 post-pact ally KO -> surfaces BOTH fainted allies
@@ -1067,7 +1073,7 @@ describe('[R121-RedTeam-R1] Pre-pact ally KO, strict lethal-cause boundary, and 
     );
     assertCleanPlayerCopy(dualOrderVm.latestEventLine, 'R1 P1 pre+post pact dual ally KO');
     expect(dualOrderVm.latestEventLine).toContain('结契未果');
-    expect(dualOrderVm.latestEventLine).toContain('「檐鸣兽」「烛烬兽」力竭退阵');
+    expect(dualOrderVm.latestEventLine).toContain('檐鸣兽、烛烬兽 力竭退场');
   });
 
   it('[P2-1] resolveAllyFaintLethalCause returns null immediately on unsafe/empty skillId or unknown statusId instead of blaming an earlier non-lethal hit', () => {
@@ -1152,7 +1158,7 @@ describe('[R121-RedTeam-R1] Pre-pact ally KO, strict lethal-cause boundary, and 
       );
       const line = vm.latestEventLine ?? '';
       assertCleanPlayerCopy(line, `R1 P2-1 ${tc.label}`);
-      expect(line, `${tc.label} must degrade to bare KO`).toBe('#62 「苔蚀兽」力竭退阵');
+      expect(line, `${tc.label} must degrade to bare KO`).toBe('#62 苔蚀兽 力竭退场');
       expect(line, `${tc.label} must NOT blame earlier non-lethal hit`).not.toContain('基础击');
       expect(line, `${tc.label} must NOT blame earlier 5伤`).not.toContain('5伤');
     }
@@ -1223,7 +1229,7 @@ describe('[R121-RedTeam-R1] Pre-pact ally KO, strict lethal-cause boundary, and 
     );
     const bracketLine = bracketKoVm.latestEventLine ?? '';
     assertCleanPlayerCopy(bracketLine, 'R1 P2-2 bracketed ally & skill');
-    expect(bracketLine).toBe('#63 「邪影兽甲」遭「碎刃击」21伤·力竭退阵');
+    expect(bracketLine).toBe('#63 邪影兽甲 遭「碎刃击」21 伤 · 力竭退场');
     expect(countChar(bracketLine, '「')).toBe(countChar(bracketLine, '」'));
     expect(bracketLine).not.toMatch(/[\u0000-\u001f\u007f]/);
 
@@ -1265,7 +1271,7 @@ describe('[R121-RedTeam-R1] Pre-pact ally KO, strict lethal-cause boundary, and 
       );
       const line = badNameVm.latestEventLine ?? '';
       assertCleanPlayerCopy(line, `R1 P2-2 bad resolved ally/skill (${badSpeciesId})`);
-      expect(line).toBe('#64 我方夜兽力竭退阵');
+      expect(line).toBe('#64 我方夜兽 力竭退场');
       expect(line).not.toContain('constructor');
       expect(line).not.toContain('__proto__');
       expect(line).not.toContain('valueOf');
@@ -1293,7 +1299,7 @@ describe('[R121-RedTeam-R1] Pre-pact ally KO, strict lethal-cause boundary, and 
       );
       const line = pactVm.latestEventLine ?? '';
       assertCleanPlayerCopy(line, `R1 P2-2 hostile pact species (${hostilePactSpeciesId})`);
-      expect(line).toContain('未知异兽陷入激怒×1（攻+25%/防+15%）');
+      expect(line).toContain('未知异兽 陷入激怒（1层：攻+25%/防+15%）');
       expect(line).not.toContain('__proto__');
       expect(line).not.toContain('constructor');
       expect(line).not.toContain('toString');
@@ -1319,7 +1325,7 @@ describe('[R121-RedTeam-R1] Pre-pact ally KO, strict lethal-cause boundary, and 
     );
     const bracketPactLine = bracketPactVm.latestEventLine ?? '';
     assertCleanPlayerCopy(bracketPactLine, 'R1 P2-2 bracketed pact species');
-    expect(bracketPactLine).toContain('邪影兽甲陷入激怒×1（攻+25%/防+15%）');
+    expect(bracketPactLine).toContain('邪影兽甲 陷入激怒（1层：攻+25%/防+15%）');
     expect(bracketPactLine).not.toMatch(/[\u0000-\u001f\u007f]/);
     expect(countChar(bracketPactLine, '「')).toBe(countChar(bracketPactLine, '」'));
   });

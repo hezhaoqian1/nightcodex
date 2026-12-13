@@ -1293,14 +1293,254 @@ describe('Stage 7 R23B #3: Calm Mode Zero-Delta, Tiny-Dais Skip & Sightline/Boun
     }
   });
 
-  it('automatically skips ambient motes on tiny daises (64x48 & tiny-2x2) with 0 delta and 0 out-of-bounds', () => {
-    for (const tinyLayout of [LAYOUT_TINY_64, LAYOUT_TINY_2]) {
-      for (const floor of ALL_FLOORS) {
-        const { motePaints, animRec } = captureAnimatedMoteDelta(floor, tinyLayout, 1.5, true);
-        expect(motePaints.length, `${tinyLayout.label} F${floor} must skip motes`).toBe(0);
-        expect(animRec.getSaveDepth()).toBe(0);
-        expect(animRec.getNonFiniteArgs()).toEqual([]);
+  it('automatically skips ambient motes on tiny daises (64x48 & tiny-2x2) with 0 delta and keeps all poly/ellipse bounds inside [0, w] x [0, h] across tiny & edge-hugging layouts', () => {
+    const collectContainmentViolations = (
+      layout: LayoutSpec,
+      floor: FloorNumber,
+      isBoss: boolean,
+      paints: readonly RecordedPaintOp[],
+      violations: string[],
+    ): void => {
+      for (let pIdx = 0; pIdx < paints.length; pIdx += 1) {
+        const paint = paints[pIdx]!;
+        const halfLw = paint.kind === 'stroke' ? paint.lineWidth * 0.5 : 0;
+
+        for (const sp of paint.subpaths) {
+          if (sp.kind === 'poly') {
+            let minX = Number.POSITIVE_INFINITY;
+            let maxX = Number.NEGATIVE_INFINITY;
+            let minY = Number.POSITIVE_INFINITY;
+            let maxY = Number.NEGATIVE_INFINITY;
+            for (const pt of sp.pts) {
+              if (pt.x - halfLw < minX) minX = pt.x - halfLw;
+              if (pt.x + halfLw > maxX) maxX = pt.x + halfLw;
+              if (pt.y - halfLw < minY) minY = pt.y - halfLw;
+              if (pt.y + halfLw > maxY) maxY = pt.y + halfLw;
+            }
+            if (minX < -1e-9 || maxX > layout.width + 1e-9 || minY < -1e-9 || maxY > layout.height + 1e-9) {
+              violations.push(
+                `${layout.label} F${floor} boss=${isBoss} paint#${pIdx} poly lw=${paint.lineWidth} bounds=[${minX.toFixed(4)}..${maxX.toFixed(4)}]x[${minY.toFixed(4)}..${maxY.toFixed(4)}] vs [0..${layout.width}]x[0..${layout.height}]`,
+              );
+              break;
+            }
+          } else {
+            const minX = sp.cx - sp.rx - halfLw;
+            const maxX = sp.cx + sp.rx + halfLw;
+            const minY = sp.cy - sp.ry - halfLw;
+            const maxY = sp.cy + sp.ry + halfLw;
+            if (minX < -1e-9 || maxX > layout.width + 1e-9 || minY < -1e-9 || maxY > layout.height + 1e-9) {
+              violations.push(
+                `${layout.label} F${floor} boss=${isBoss} paint#${pIdx} ellipse lw=${paint.lineWidth} bounds=[${minX.toFixed(4)}..${maxX.toFixed(4)}]x[${minY.toFixed(4)}..${maxY.toFixed(4)}] vs [0..${layout.width}]x[0..${layout.height}]`,
+              );
+              break;
+            }
+          }
+        }
       }
+    };
+
+    // Edge-hugging 360x140 (outerRx=170/175, outerRy=65/67) and wide-mobile (360x640@outerRx=155) stroke-inclusive containment checks
+    const edgeHuggingLayouts: readonly LayoutSpec[] = [
+      {
+        label: '360x140-edge-hugging-boss',
+        width: 360,
+        height: 140,
+        daisCx: 180,
+        daisCy: 70,
+        outerRx: 170,
+        outerRy: 65,
+        innerRx: 140,
+        innerRy: 50,
+      },
+      {
+        label: '360x140-tight-edge-hugging',
+        width: 360,
+        height: 140,
+        daisCx: 180,
+        daisCy: 70,
+        outerRx: 175,
+        outerRy: 67,
+        innerRx: 140,
+        innerRy: 50,
+      },
+      {
+        label: '360x640-mobile-outerRx155',
+        width: 360,
+        height: 640,
+        daisCx: 180,
+        daisCy: 335,
+        outerRx: 155,
+        outerRy: 50,
+        innerRx: 120,
+        innerRy: 38,
+      },
+    ];
+    const edgeViolations: string[] = [];
+    for (const edgeLayout of edgeHuggingLayouts) {
+      for (const floor of ALL_FLOORS) {
+        for (const isBoss of [false, true]) {
+          const rec = createRecordingCtx();
+          expect(
+            drawFloorBattleDaisAtmosphere(
+              rec.ctx,
+              makeParams(edgeLayout, { floor, elapsedSec: 1.5, isBoss }),
+            ),
+            `${edgeLayout.label} F${floor} boss=${isBoss}`,
+          ).toBe(true);
+          expect(rec.getSaveDepth()).toBe(0);
+          expect(rec.getNonFiniteArgs()).toEqual([]);
+          collectContainmentViolations(edgeLayout, floor, isBoss, rec.paints, edgeViolations);
+        }
+      }
+    }
+    expect(edgeViolations, 'edge-hugging layouts stroke-inclusive containment').toEqual([]);
+
+    const tinyLayouts: readonly LayoutSpec[] = [
+      LAYOUT_TINY_64,
+      LAYOUT_TINY_2,
+      {
+        label: 'tiny-1x1',
+        width: 1,
+        height: 1,
+        daisCx: 0.5,
+        daisCy: 0.5,
+        outerRx: 0.5,
+        outerRy: 0.5,
+        innerRx: 0.25,
+        innerRy: 0.25,
+      },
+    ];
+    const tinyViolations: string[] = [];
+    for (const tinyLayout of tinyLayouts) {
+      for (const floor of ALL_FLOORS) {
+        for (const isBoss of [false, true]) {
+          const { motePaints, animRec } = captureAnimatedMoteDelta(floor, tinyLayout, 1.5, isBoss);
+          expect(motePaints.length, `${tinyLayout.label} F${floor} boss=${isBoss} must skip motes`).toBe(0);
+          expect(animRec.getSaveDepth()).toBe(0);
+          expect(animRec.getNonFiniteArgs()).toEqual([]);
+          collectContainmentViolations(tinyLayout, floor, isBoss, animRec.paints, tinyViolations);
+        }
+      }
+    }
+    expect(tinyViolations, 'tiny layouts (64x48, tiny-2x2 & tiny-1x1) stroke-inclusive containment').toEqual([]);
+
+    // Standard viewports (1280x720, 1024x640, 800x600, 360x640@outerRx=140) must remain 100% bit-identical across 1F–5F
+    for (const stdLayout of [LAYOUT_1280, LAYOUT_1024, LAYOUT_800, LAYOUT_360]) {
+      // 1F corner brackets: exact outerRx*0.93 / outerRy*1.13
+      const rec1 = createRecordingCtx();
+      const pal1 = getFloorBattleAtmospherePalette(1);
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          rec1.ctx,
+          makeParams(stdLayout, { floor: 1, elapsedSec: 1.5, isBoss: false, reducedMotion: true }),
+        ),
+      ).toBe(true);
+      const f1Brackets = rec1.paints.find((p) => p.kind === 'stroke' && p.style === pal1.accentStroke && p.subpaths.length === 4);
+      expect(f1Brackets?.subpaths[0]?.kind === 'poly' && f1Brackets.subpaths[0].pts[1]?.x).toBe(
+        stdLayout.daisCx - stdLayout.outerRx * 0.93,
+      );
+      expect(f1Brackets?.subpaths[0]?.kind === 'poly' && f1Brackets.subpaths[0].pts[1]?.y).toBe(
+        stdLayout.daisCy - stdLayout.outerRy * 1.13,
+      );
+
+      // 2F stele tablets: exact outerRy*1.105 center offset
+      const rec2 = createRecordingCtx();
+      const pal2 = getFloorBattleAtmospherePalette(2);
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          rec2.ctx,
+          makeParams(stdLayout, { floor: 2, elapsedSec: 1.5, isBoss: false, reducedMotion: true }),
+        ),
+      ).toBe(true);
+      const f2NorthStele = rec2.paints.find((p) => p.kind === 'stroke' && p.style === pal2.secondaryStroke && p.pathClosed);
+      const f2NorthYs = f2NorthStele!.pathPoints.map((pt) => pt.y);
+      expect((Math.min(...f2NorthYs) + Math.max(...f2NorthYs)) * 0.5).toBeCloseTo(
+        stdLayout.daisCy - stdLayout.outerRy * 1.105,
+        12,
+      );
+
+      // 3F corner brackets, E/W rails, and outer rim arcs: exact unclamped geometry
+      const rec3 = createRecordingCtx();
+      const pal3 = getFloorBattleAtmospherePalette(3);
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          rec3.ctx,
+          makeParams(stdLayout, { floor: 3, elapsedSec: 1.5, isBoss: false, reducedMotion: true }),
+        ),
+      ).toBe(true);
+      const f3Brackets = rec3.paints.find((p) => p.kind === 'stroke' && p.style === pal3.secondaryStroke && p.subpaths.length === 8);
+      expect(f3Brackets?.subpaths[0]?.kind === 'poly' && f3Brackets.subpaths[0].pts[1]?.x).toBe(
+        stdLayout.daisCx - stdLayout.outerRx * 0.92,
+      );
+      expect(f3Brackets?.subpaths[0]?.kind === 'poly' && f3Brackets.subpaths[0].pts[1]?.y).toBe(
+        stdLayout.daisCy - stdLayout.outerRy * 1.15,
+      );
+      const f3Rails = rec3.paints.find((p) => p.kind === 'stroke' && p.style === pal3.accentStroke && p.subpaths.length === 14);
+      expect(f3Rails?.subpaths[0]?.kind === 'poly' && f3Rails.subpaths[0].pts[0]?.x).toBe(
+        stdLayout.daisCx - stdLayout.outerRx * 1.04,
+      );
+      const f3RimArc = rec3.paints.find(
+        (p) => p.kind === 'stroke' && p.style === pal3.ambientRimStroke && p.subpaths[0]?.kind === 'ellipse',
+      );
+      expect(f3RimArc?.subpaths[0]?.kind === 'ellipse' && f3RimArc.subpaths[0].rx).toBe(stdLayout.outerRx * 1.03);
+      expect(f3RimArc?.subpaths[0]?.kind === 'ellipse' && f3RimArc.subpaths[0].ry).toBe(stdLayout.outerRy * 1.06);
+
+      // 4F aqueduct troughs: exact outerRy*0.985 center offset
+      const rec4 = createRecordingCtx();
+      const pal4 = getFloorBattleAtmospherePalette(4);
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          rec4.ctx,
+          makeParams(stdLayout, { floor: 4, elapsedSec: 1.5, isBoss: false, reducedMotion: true }),
+        ),
+      ).toBe(true);
+      const f4NorthTrough = rec4.paints.find((p) => p.kind === 'stroke' && p.style === pal4.primaryStroke && p.pathClosed);
+      const f4NorthYs = f4NorthTrough!.pathPoints.map((pt) => pt.y);
+      expect((Math.min(...f4NorthYs) + Math.max(...f4NorthYs)) * 0.5).toBeCloseTo(
+        stdLayout.daisCy - stdLayout.outerRy * 0.985,
+        12,
+      );
+
+      // 5F wash, tiers, E/W cardinal tuning ticks, and Boss rings: exact unclamped geometry
+      const rec = createRecordingCtx();
+      const pal5 = getFloorBattleAtmospherePalette(5);
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          rec.ctx,
+          makeParams(stdLayout, { floor: 5, elapsedSec: 1.5, isBoss: true, reducedMotion: true }),
+        ),
+      ).toBe(true);
+      const wash = rec.paints[0]!;
+      expect(wash.subpaths[0]?.kind).toBe('ellipse');
+      if (wash.subpaths[0]?.kind === 'ellipse') {
+        expect(wash.subpaths[0].rx).toBe(stdLayout.outerRx * 1.18);
+        expect(wash.subpaths[0].ry).toBe(stdLayout.outerRy * 1.24);
+      }
+      const f5Ticks = rec.paints.find((p) => p.kind === 'stroke' && p.style === pal5.secondaryStroke && p.subpaths.length === 4);
+      expect(f5Ticks?.subpaths[0]?.kind === 'poly' && f5Ticks.subpaths[0].pts[1]?.x).toBe(
+        stdLayout.daisCx + stdLayout.outerRx * 1.07,
+      );
+      const ellipseStrokes = rec.paints.filter(
+        (p) => p.kind === 'stroke' && p.subpaths.length === 1 && p.subpaths[0]?.kind === 'ellipse',
+      );
+      const hasEllipse = (rx: number, ry: number): boolean =>
+        ellipseStrokes.some((p) => {
+          const sp = p.subpaths[0]!;
+          return sp.kind === 'ellipse' && sp.rx === rx && sp.ry === ry;
+        });
+      expect(hasEllipse(stdLayout.outerRx * 1.03, stdLayout.outerRy * 1.0), `${stdLayout.label} 5F tier1`).toBe(true);
+      expect(hasEllipse(stdLayout.outerRx * 1.1025, stdLayout.outerRy * 1.1575), `${stdLayout.label} 5F tier2`).toBe(true);
+      expect(hasEllipse(stdLayout.outerRx * 1.18, stdLayout.outerRy * 1.24), `${stdLayout.label} 5F tier3`).toBe(true);
+      const isFullEllipse = (p: RecordedPaintOp): boolean => {
+        const sp = p.subpaths[0];
+        return sp !== undefined && sp.kind === 'ellipse' && sp.end - sp.start >= Math.PI * 2 - 1e-6;
+      };
+      const bossAura = ellipseStrokes.find((p) => p.style === pal5.bossOuterRim && isFullEllipse(p));
+      const bossComp = ellipseStrokes.find((p) => p.style === pal5.bossInnerAccent && isFullEllipse(p));
+      expect(bossAura?.subpaths[0]?.kind === 'ellipse' && bossAura.subpaths[0].rx).toBe(stdLayout.outerRx * 1.12);
+      expect(bossAura?.subpaths[0]?.kind === 'ellipse' && bossAura.subpaths[0].ry).toBe(stdLayout.outerRy * 1.185);
+      expect(bossComp?.subpaths[0]?.kind === 'ellipse' && bossComp.subpaths[0].rx).toBe(stdLayout.outerRx * 1.085);
+      expect(bossComp?.subpaths[0]?.kind === 'ellipse' && bossComp.subpaths[0].ry).toBe(stdLayout.outerRy * 1.13);
     }
   });
 
@@ -1346,6 +1586,79 @@ describe('Stage 7 R23B #3: Calm Mode Zero-Delta, Tiny-Dais Skip & Sightline/Boun
         }
       }
     }
+
+    // Compact-landscape (< 480px tall), top-shifted, and wide-dais layouts:
+    // Every emitted mote must clear top banner (>= 48) AND never be shoved into central standing interior (rOuter >= 1.0)
+    const constrainedMoteLayouts: readonly LayoutSpec[] = [
+      {
+        label: '800x450-compact-landscape',
+        width: 800,
+        height: 450,
+        daisCx: 400,
+        daisCy: 90,
+        outerRx: 200,
+        outerRy: 50,
+        innerRx: 160,
+        innerRy: 38,
+      },
+      {
+        label: '800x480-top-shifted',
+        width: 800,
+        height: 480,
+        daisCx: 400,
+        daisCy: 90,
+        outerRx: 220,
+        outerRy: 50,
+        innerRx: 180,
+        innerRy: 38,
+      },
+      {
+        label: '200x200-wide-dais',
+        width: 200,
+        height: 200,
+        daisCx: 100,
+        daisCy: 100,
+        outerRx: 160,
+        outerRy: 45,
+        innerRx: 120,
+        innerRy: 34,
+      },
+    ];
+    for (const layout of constrainedMoteLayouts) {
+      for (const floor of ALL_FLOORS) {
+        for (const t of sampleTimes) {
+          const { motePaints } = captureAnimatedMoteDelta(floor, layout, t, false);
+          expect(
+            motePaints.length,
+            `${layout.label} F${floor} t=${t} should emit surviving non-intruding motes`,
+          ).toBeGreaterThan(0);
+
+          for (let mIdx = 0; mIdx < motePaints.length; mIdx += 1) {
+            const m = motePaints[mIdx]!;
+            const c = polygonCentroid(m.pathPoints);
+            const rOuter = Math.hypot(
+              (c.x - layout.daisCx) / layout.outerRx,
+              (c.y - layout.daisCy) / layout.outerRy,
+            );
+            expect(
+              rOuter,
+              `${layout.label} F${floor} t=${t} mote#${mIdx} must not intrude into central standing zone`,
+            ).toBeGreaterThanOrEqual(1.0);
+            for (const pt of m.pathPoints) {
+              expect(pt.x, `${layout.label} F${floor} x >= 1`).toBeGreaterThanOrEqual(1);
+              expect(pt.x, `${layout.label} F${floor} x <= w-1`).toBeLessThanOrEqual(layout.width - 1);
+              expect(pt.y, `${layout.label} F${floor} y >= 48 top banner reserve`).toBeGreaterThanOrEqual(48);
+              expect(pt.y, `${layout.label} F${floor} y <= h-1`).toBeLessThanOrEqual(layout.height - 1);
+            }
+          }
+
+          expect(
+            motePaints.length,
+            `${layout.label} F${floor} t=${t} should omit intruding slots instead of shoving onto arena`,
+          ).toBeLessThan(EXPECTED_MOTE_COUNT);
+        }
+      }
+    }
   });
 });
 
@@ -1354,8 +1667,9 @@ describe('Stage 7 R23B #3: Calm Mode Zero-Delta, Tiny-Dais Skip & Sightline/Boun
 // =============================================================================
 
 describe('Stage 7 R23B #4: 1px Multi-Layer Raster Composited Luminance (L <= 0.045, Normal + Machado P/D/T CVD)', () => {
-  it('keeps every rasterized pixel touched by 1F–5F ambient motes strictly <= 0.045 across Normal/Boss x 1280x720 & 360x640 x radial/fallback x Normal+P/D/T CVD', () => {
-    const sampleTimes = [0.6, 1.366, 4.8];
+  it('keeps every rasterized pixel touched by 1F–5F ambient motes strictly <= 0.045 across Normal/Boss x 1280x720, 1024x640 & 360x640 x radial/fallback x Normal+P/D/T CVD', () => {
+    // Covers exact p=0.50 peak alpha phase for all 6 slots (slots 0..5 -> t=5.04, 3.12, 1.08, 11.04, 9.12, 7.2) + breath peak 1.366
+    const sampleTimes = [1.08, 1.366, 3.12, 5.04, 7.2, 9.12, 11.04];
 
     for (const floor of ALL_FLOORS) {
       const substrates = [
@@ -1365,7 +1679,7 @@ describe('Stage 7 R23B #4: 1px Multi-Layer Raster Composited Luminance (L <= 0.0
         { name: `floor${floor}.floorBase`, rgb: rgbFromHex(FLOOR_THEMES[floor].palette.floorBase) },
       ];
 
-      for (const layout of [LAYOUT_1280, LAYOUT_360]) {
+      for (const layout of [LAYOUT_1280, LAYOUT_1024, LAYOUT_360]) {
         for (const isBoss of [false, true]) {
           for (const omitRadialGradient of [false, true]) {
             for (const t of sampleTimes) {

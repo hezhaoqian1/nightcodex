@@ -67,6 +67,7 @@ import {
   isLowHzFramePacing,
   isLowHzMedianMs,
   resolveEffectiveMeasuredHz,
+  resolveKeyDescriptor,
   type BrowserErrorEvent,
   type CdpPage,
 } from '../../tools/playtest/cdp';
@@ -74,6 +75,7 @@ import {
   MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   PASSIVE_PROBE_SCRIPT,
   aggregateProbeTelemetry,
+  isHardUiLayoutViolationKind,
   markGameplayReady,
   markGameplayReadyAndAnchor,
   pausePerfRecording,
@@ -89,10 +91,13 @@ import {
   type UiLayoutOverflowSample,
 } from '../../tools/playtest/probe';
 import {
+  LIVE_BATTLE_POPOVER_SELECTORS,
+  collectHardUiLayoutFailures,
   computeBaseCampRevealTimeoutMs,
   configureMotionPreset,
   dispatchDirectDomClick,
   extractEnemySpeciesIds,
+  inspectLiveBattlePopovers,
   playRunOnPage,
   resolveBattleAutoScreenshotName,
   resolveLeadEnemySpeciesId,
@@ -116,6 +121,7 @@ import {
   collectCampaignHzSamples,
   collectSuiteHzSamples,
   evaluatePlaythroughOutcomeFailures,
+  formatCampaignSuiteHeaderLines,
   formatFramePacingLine,
   formatPerfAttributionLines,
   formatPlaythroughIntegrityLine,
@@ -8196,11 +8202,25 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     }
 
     // (4g) Commit R32: `.nc-relic-list` vertical overflow cue contract (`relic_overflow_cue_missing`),
-    //      1:1 aligned with `src/ui/hud.ts:5721-5849` (`measureRelicListOverflow` / `commitRelicListOverflowDom`):
+    //      1:1 aligned with `src/ui/hud.ts` (`measureRelicListOverflow` / `commitRelicListOverflowDom`):
     //      whenever visible `.nc-relic-list` has >=1 `.nc-relic-slot` and `scrollH - clientH - scrollT > 2`,
     //      `.nc-relic-list--overflow` AND a visible, non-empty, non-zero-width, unclipped
     //      `.nc-relic-header .nc-relic-overflow-cue` MUST be active!
     {
+      // Live source coupling (R36 #6): assert real `src/ui/hud.ts` & `src/ui/styles.css` still define
+      // every probed selector and vertical scroll rule so mocks cannot drift silently.
+      const liveHudSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/hud.ts'), 'utf8');
+      const liveStylesSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/styles.css'), 'utf8');
+      for (const token of [
+        'nc-relic-list',
+        'nc-relic-list--overflow',
+        'nc-relic-header',
+        'nc-relic-overflow-cue',
+        'nc-relic-slot',
+      ]) {
+        expect(liveHudSrc).toContain(token);
+      }
+      expect(liveStylesSrc).toMatch(/\.nc-relic-list\s*\{[^}]*overflow-y:\s*auto/);
       const runRelicCueCase = (opts: {
         readonly hasOverflowClass: boolean;
         readonly omitClassList?: boolean;
@@ -8212,6 +8232,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         readonly scrollTop?: number;
         readonly slotCount?: number;
         readonly listHidden?: boolean;
+        readonly listAncestorHidden?: boolean;
         readonly headerRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
       }): readonly UiLayoutOverflowSample[] => {
         const slotEls = Array.from({ length: opts.slotCount ?? 14 }, (_, idx) => ({
@@ -8226,7 +8247,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           className:
             opts.rawClassName ??
             (opts.hasOverflowClass ? 'nc-relic-list nc-relic-list--overflow' : 'nc-relic-list'),
-          closest: () => null,
+          closest: (sel: string) =>
+            opts.listAncestorHidden && sel === '[hidden]' ? { hidden: true } : null,
           querySelectorAll: (sel: string) => (sel === '.nc-relic-slot' ? slotEls : []),
         };
         if (!opts.omitClassList) {
@@ -8370,6 +8392,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         { clientHeight: 0, scrollHeight: 0 },
         { slotCount: 0 },
         { listHidden: true },
+        { listAncestorHidden: true },
       ]) {
         expect(
           runRelicCueCase({ hasOverflowClass: false, cueEl: null, ...noOverflowOpts }).some(
@@ -8396,6 +8419,522 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           (s) => s.kind === 'relic_overflow_cue_missing',
         ),
       ).toBe(false);
+    }
+
+    // (4h) Commit R34: Mega-Batch 8J `dev-combat` interactive overlay probes —
+    //      `pact_replace_diff_overflow` (.nc-pact-replace-diff / .nc-pact-replace-diff-chip) &
+    //      `battle_popover_overflow` (.nc-battle-log-drawer / .nc-target-popover / .nc-pact-popover /
+    //      .nc-skill-popover / .nc-party-affix-popover) horizontal/vertical/viewport-clip parity.
+    {
+      // Live source coupling (R36 #6): verify every probed selector & overflow rule exists verbatim in live src/ui/**
+      const liveHudSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/hud.ts'), 'utf8');
+      const livePactReplaceSrc = fs.readFileSync(
+        path.resolve(REPO_ROOT, 'src/ui/pactReplaceModal.ts'),
+        'utf8',
+      );
+      const liveStylesSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/styles.css'), 'utf8');
+      for (const token of ['nc-pact-replace-backdrop', 'nc-pact-replace-diff', 'nc-pact-replace-diff-chip']) {
+        expect(livePactReplaceSrc).toContain(token);
+      }
+      for (const token of [
+        'nc-battle-log-drawer',
+        'nc-target-popover',
+        'nc-pact-popover',
+        'nc-skill-popover',
+        'nc-party-affix-popover',
+      ]) {
+        expect(liveHudSrc).toContain(token);
+        expect(liveStylesSrc).toContain(`.${token}`);
+      }
+      expect(liveStylesSrc).toMatch(/\.nc-skill-popover\s*\{[^}]*overflow:\s*hidden/);
+      expect(liveStylesSrc).toMatch(/\.nc-battle-log-drawer\s*\{[^}]*overflow-y:\s*auto/);
+      const runCombatOverlayCase = (opts: {
+        readonly pactOpen?: boolean;
+        readonly diffRowDims?: { readonly clientWidth: number; readonly scrollWidth: number; readonly clientHeight: number; readonly scrollHeight: number };
+        readonly diffChipRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
+        readonly diffChipDims?: { readonly clientWidth: number; readonly scrollWidth: number };
+        readonly popovers?: Readonly<Record<string, Record<string, unknown>>>;
+        readonly innerWidth?: number;
+        readonly innerHeight?: number;
+      }): readonly UiLayoutOverflowSample[] => {
+        const diffChipEl = {
+          hidden: false,
+          clientWidth: opts.diffChipDims?.clientWidth ?? 110,
+          scrollWidth: opts.diffChipDims?.scrollWidth ?? 110,
+          textContent: '▲ 补火行克制',
+          closest: () => null,
+          getBoundingClientRect: () =>
+            opts.diffChipRect ?? { left: 420, right: 530, width: 110, height: 20 },
+        };
+        const diffRowEl = {
+          hidden: false,
+          clientWidth: opts.diffRowDims?.clientWidth ?? 240,
+          scrollWidth: opts.diffRowDims?.scrollWidth ?? 240,
+          clientHeight: opts.diffRowDims?.clientHeight ?? 28,
+          scrollHeight: opts.diffRowDims?.scrollHeight ?? 28,
+          textContent: '▲ 补火行克制',
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 410, right: 650, width: 240, height: 28 }),
+          querySelectorAll: (sel: string) => (sel === '.nc-pact-replace-diff-chip' ? [diffChipEl] : []),
+        };
+        const pactBackdropEl = {
+          hidden: opts.pactOpen === false,
+          closest: () => null,
+        };
+        const popovers = opts.popovers ?? {};
+        const layoutWin: Record<string, unknown> = {
+          innerWidth: opts.innerWidth ?? 1280,
+          innerHeight: opts.innerHeight ?? 720,
+          performance: { now: () => 0 },
+          requestAnimationFrame: () => 0,
+          addEventListener: () => {},
+          getComputedStyle: (el: Record<string, unknown>) =>
+            (el && (el._computedStyle as Record<string, string>)) || {
+              overflowX: 'hidden',
+              overflowY: 'hidden',
+            },
+        };
+        const layoutDoc = {
+          querySelector: (sel: string) => {
+            if (sel === '.nc-pact-replace-backdrop') return pactBackdropEl;
+            if (sel in popovers) return popovers[sel] ?? null;
+            return null;
+          },
+          querySelectorAll: (sel: string) => {
+            if (sel === '.nc-pact-replace-backdrop .nc-pact-replace-diff') return [diffRowEl];
+            return [];
+          },
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
+        const probeApi = layoutWin.__ncPlaytestProbe as {
+          readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+        };
+        return probeApi.readUiLayoutOverflows();
+      };
+
+      // (a) Healthy PactReplace diff chips & hidden popovers -> 0 overflows
+      expect(runCombatOverlayCase({ pactOpen: true })).toEqual([]);
+
+      // (b) Right-clipped `.nc-pact-replace-diff-chip` past row right edge (680 > 650+2), PLUS
+      //     container x/y overflow (`diffRowDims`) and chip internal x overflow (`diffChipDims`) -> all flagged
+      const clippedDiffChip = runCombatOverlayCase({
+        pactOpen: true,
+        diffRowDims: { clientWidth: 240, scrollWidth: 290, clientHeight: 28, scrollHeight: 44 },
+        diffChipDims: { clientWidth: 110, scrollWidth: 145 },
+        diffChipRect: { left: 560, right: 680, width: 120, height: 20 },
+      });
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff' &&
+            s.axis === 'x' &&
+            s.scrollPx === 290 &&
+            s.clientPx === 240,
+        ),
+      ).toBe(true);
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff' &&
+            s.axis === 'y' &&
+            s.scrollPx === 44 &&
+            s.clientPx === 28,
+        ),
+      ).toBe(true);
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff-chip' &&
+            s.scrollPx === 145 &&
+            s.clientPx === 110,
+        ),
+      ).toBe(true);
+      expect(
+        clippedDiffChip.some(
+          (s) =>
+            s.kind === 'pact_replace_diff_overflow' &&
+            s.selector === '.nc-pact-replace-diff-chip' &&
+            s.scrollPx === 680 &&
+            s.clientPx === 650,
+        ),
+      ).toBe(true);
+
+      // (c) Hidden backdrop skips diff checks
+      expect(
+        runCombatOverlayCase({
+          pactOpen: false,
+          diffChipRect: { left: 560, right: 680, width: 120, height: 20 },
+        }),
+      ).toEqual([]);
+
+      // (d) Open `.nc-battle-log-drawer` with realistic Chromium CSS Overflow L3 `{ overflowX: 'auto', overflowY: 'auto' }`:
+      //     vertical scroll (`320 > 164`) stays allowed, while internal horizontal overflow (`510 > 458`) AND viewport-right
+      //     clipping (`1310 > 1280+2`) are BOTH caught!
+      const logDrawerSamples = runCombatOverlayCase({
+        pactOpen: false,
+        popovers: {
+          '.nc-battle-log-drawer': {
+            hidden: false,
+            clientWidth: 458,
+            scrollWidth: 510,
+            clientHeight: 164,
+            scrollHeight: 320,
+            textContent: '第 1 回合 战报',
+            closest: () => null,
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 852, right: 1310, top: 410, bottom: 574, width: 458, height: 164 }),
+          },
+        },
+      });
+      expect(
+        logDrawerSamples.some(
+          (s) =>
+            s.kind === 'battle_popover_overflow' &&
+            s.selector === '.nc-battle-log-drawer' &&
+            s.axis === 'x' &&
+            s.scrollPx === 510 &&
+            s.clientPx === 458,
+        ),
+      ).toBe(true);
+      expect(
+        logDrawerSamples.some(
+          (s) =>
+            s.kind === 'battle_popover_overflow' &&
+            s.selector === '.nc-battle-log-drawer' &&
+            s.axis === 'x' &&
+            s.scrollPx === 1310 &&
+            s.clientPx === 1280,
+        ),
+      ).toBe(true);
+      expect(logDrawerSamples.some((s) => s.axis === 'y')).toBe(false);
+
+      // (e) Open `.nc-skill-popover` (`overflow: hidden`) vertically clipped (scrollHeight 180 > clientHeight 126) -> flags `axis: 'y'`
+      const skillPopSamples = runCombatOverlayCase({
+        pactOpen: false,
+        popovers: {
+          '.nc-skill-popover': {
+            hidden: false,
+            clientWidth: 458,
+            scrollWidth: 458,
+            clientHeight: 126,
+            scrollHeight: 180,
+            textContent: '薪尽爆燃 预计伤害 64',
+            closest: () => null,
+            _computedStyle: { overflowX: 'hidden', overflowY: 'hidden' },
+            getBoundingClientRect: () => ({ left: 790, right: 1248, top: 440, bottom: 566, width: 458, height: 126 }),
+          },
+        },
+      });
+      expect(
+        skillPopSamples.some(
+          (s) =>
+            s.kind === 'battle_popover_overflow' &&
+            s.selector === '.nc-skill-popover' &&
+            s.axis === 'y' &&
+            s.scrollPx === 180 &&
+            s.clientPx === 126,
+        ),
+      ).toBe(true);
+
+      // (f) Open `.nc-party-affix-popover` / `.nc-target-popover` / `.nc-pact-popover` (realistic `{ overflowX: 'auto', overflowY: 'auto' }`):
+      //     catches top/left/bottom viewport clipping, ignores hidden/ancestor-hidden popovers, and skips viewport checks when innerWidth/innerHeight === 0
+      const multiClipSamples = runCombatOverlayCase({
+        pactOpen: false,
+        popovers: {
+          '.nc-target-popover': {
+            hidden: false,
+            clientWidth: 380,
+            scrollWidth: 380,
+            clientHeight: 164,
+            scrollHeight: 164,
+            textContent: '敌情详情',
+            closest: () => null,
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: -12, right: 368, top: -8, bottom: 156, width: 380, height: 164 }),
+          },
+          '.nc-pact-popover': {
+            hidden: false,
+            clientWidth: 380,
+            scrollWidth: 380,
+            clientHeight: 164,
+            scrollHeight: 164,
+            textContent: '灵契拆解',
+            closest: () => null,
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 790, right: 1170, top: 580, bottom: 744, width: 380, height: 164 }),
+          },
+          '.nc-party-affix-popover': {
+            hidden: false,
+            clientWidth: 368,
+            scrollWidth: 420,
+            clientHeight: 120,
+            scrollHeight: 120,
+            textContent: '隐藏态不报',
+            closest: (sel: string) => (sel === '[hidden]' ? { hidden: true } : null),
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 950, right: 1318, top: 450, bottom: 570, width: 368, height: 120 }),
+          },
+        },
+      });
+      expect(
+        multiClipSamples.some(
+          (s) => s.selector === '.nc-target-popover' && s.sampleText.includes('viewport-left'),
+        ),
+      ).toBe(true);
+      expect(
+        multiClipSamples.some(
+          (s) => s.selector === '.nc-target-popover' && s.sampleText.includes('viewport-top'),
+        ),
+      ).toBe(true);
+      expect(
+        multiClipSamples.some(
+          (s) => s.selector === '.nc-pact-popover' && s.sampleText.includes('viewport-bottom'),
+        ),
+      ).toBe(true);
+      expect(multiClipSamples.some((s) => s.selector === '.nc-party-affix-popover')).toBe(false);
+
+      // Unmeasured viewport (`innerWidth: 0, innerHeight: 0`) must not fabricate viewport-clip errors
+      expect(
+        runCombatOverlayCase({
+          pactOpen: false,
+          innerWidth: 0,
+          innerHeight: 0,
+          popovers: {
+            '.nc-target-popover': {
+              hidden: false,
+              clientWidth: 380,
+              scrollWidth: 380,
+              clientHeight: 164,
+              scrollHeight: 164,
+              textContent: '敌情详情',
+              closest: () => null,
+              _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+              getBoundingClientRect: () => ({ left: -12, right: 368, top: -8, bottom: 156, width: 380, height: 164 }),
+            },
+          },
+        }),
+      ).toEqual([]);
+    }
+
+    // (4i) Commit R35: Full 10 top-level modal containers + `.nc-audio-mixer-popover` zero-reflow
+    //      overflow & 4-edge viewport-clip probe (`modal_card_overflow`) coupled directly to `src/ui/styles.css`.
+    {
+      const liveStylesSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/styles.css'), 'utf8');
+      const modalSelectors = [
+        '.nc-basecamp-shell',
+        '.nc-codex-modal',
+        '.nc-chronicle-card',
+        '.nc-shrine-modal',
+        '.nc-sanctuary-modal',
+        '.nc-vault-card',
+        '.nc-altar-card',
+        '.nc-elite-trial-card',
+        '.nc-settlement-card',
+        '.nc-pact-replace-card',
+        '.nc-audio-mixer-popover',
+      ] as const;
+      for (const sel of modalSelectors) {
+        expect(liveStylesSrc).toContain(sel);
+      }
+      expect(liveStylesSrc).toMatch(/\.nc-basecamp-shell\s*\{[^}]*overflow:\s*hidden/);
+      expect(liveStylesSrc).toMatch(/\.nc-codex-modal\s*\{[^}]*overflow:\s*hidden/);
+      expect(liveStylesSrc).toMatch(/\.nc-settlement-card\s*\{[^}]*overflow-y:\s*auto/);
+
+      const runModalSurfaceCase = (opts: {
+        readonly surfaces: Readonly<Record<string, Record<string, unknown>>>;
+        readonly innerWidth?: number;
+        readonly innerHeight?: number;
+      }): readonly UiLayoutOverflowSample[] => {
+        const layoutWin: Record<string, unknown> = {
+          innerWidth: opts.innerWidth ?? 1280,
+          innerHeight: opts.innerHeight ?? 720,
+          performance: { now: () => 0 },
+          requestAnimationFrame: () => 0,
+          addEventListener: () => {},
+          getComputedStyle: (el: Record<string, unknown>) =>
+            (el && (el._computedStyle as Record<string, string>)) || {
+              overflowX: 'hidden',
+              overflowY: 'hidden',
+            },
+        };
+        const layoutDoc = {
+          querySelector: (sel: string) => opts.surfaces[sel] ?? null,
+          querySelectorAll: () => [],
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
+        const probeApi = layoutWin.__ncPlaytestProbe as {
+          readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+        };
+        return probeApi.readUiLayoutOverflows();
+      };
+
+      // (a) Healthy modals inside viewport -> 0 overflows
+      expect(
+        runModalSurfaceCase({
+          surfaces: {
+            '.nc-shrine-modal': {
+              hidden: false,
+              clientWidth: 1040,
+              scrollWidth: 1040,
+              clientHeight: 540,
+              scrollHeight: 620,
+              textContent: '神龛择遗',
+              closest: () => null,
+              _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+              getBoundingClientRect: () => ({ left: 120, right: 1160, top: 90, bottom: 630, width: 1040, height: 540 }),
+            },
+          },
+        }),
+      ).toEqual([]);
+
+      // (b) CSS Overflow L3 `{ overflowX: 'auto', overflowY: 'auto' }` on `.nc-settlement-card`:
+      //     vertical scroll stays allowed, while internal horizontal overflow AND viewport-right clip are BOTH caught!
+      const settlementSamples = runModalSurfaceCase({
+        surfaces: {
+          '.nc-settlement-card': {
+            hidden: false,
+            clientWidth: 748,
+            scrollWidth: 810,
+            clientHeight: 620,
+            scrollHeight: 820,
+            textContent: '凯旋归夜',
+            closest: () => null,
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 560, right: 1308, top: 50, bottom: 670, width: 748, height: 620 }),
+          },
+        },
+      });
+      expect(
+        settlementSamples.some(
+          (s) =>
+            s.kind === 'modal_card_overflow' &&
+            s.selector === '.nc-settlement-card' &&
+            s.axis === 'x' &&
+            s.scrollPx === 810 &&
+            s.clientPx === 748,
+        ),
+      ).toBe(true);
+      expect(
+        settlementSamples.some(
+          (s) =>
+            s.kind === 'modal_card_overflow' &&
+            s.selector === '.nc-settlement-card' &&
+            s.axis === 'x' &&
+            s.scrollPx === 1308 &&
+            s.clientPx === 1280,
+        ),
+      ).toBe(true);
+      expect(settlementSamples.some((s) => s.axis === 'y')).toBe(false);
+
+      // (c) `.nc-basecamp-shell` (`overflow: hidden`) vertical clipping caught as `modal_card_overflow` `axis: 'y'`
+      const baseCampSamples = runModalSurfaceCase({
+        surfaces: {
+          '.nc-basecamp-shell': {
+            hidden: false,
+            clientWidth: 1240,
+            scrollWidth: 1240,
+            clientHeight: 692,
+            scrollHeight: 744,
+            textContent: '归灯据点',
+            closest: () => null,
+            _computedStyle: { overflowX: 'hidden', overflowY: 'hidden' },
+            getBoundingClientRect: () => ({ left: 20, right: 1260, top: 14, bottom: 706, width: 1240, height: 692 }),
+          },
+        },
+      });
+      expect(
+        baseCampSamples.some(
+          (s) =>
+            s.kind === 'modal_card_overflow' &&
+            s.selector === '.nc-basecamp-shell' &&
+            s.axis === 'y' &&
+            s.scrollPx === 744 &&
+            s.clientPx === 692,
+        ),
+      ).toBe(true);
+
+      // (d) `.nc-audio-mixer-popover` viewport-left/top/bottom clip caught, ancestor-hidden `.nc-vault-card` skipped,
+      //     and `innerWidth: 0, innerHeight: 0` emits zero false viewport clips.
+      const mixerSamples = runModalSurfaceCase({
+        surfaces: {
+          '.nc-audio-mixer-popover': {
+            hidden: false,
+            clientWidth: 252,
+            scrollWidth: 252,
+            clientHeight: 160,
+            scrollHeight: 160,
+            textContent: '音量调节',
+            closest: () => null,
+            _computedStyle: { overflowX: 'visible', overflowY: 'visible' },
+            getBoundingClientRect: () => ({ left: -10, right: 242, top: -6, bottom: 735, width: 252, height: 160 }),
+          },
+          '.nc-vault-card': {
+            hidden: false,
+            clientWidth: 800,
+            scrollWidth: 920,
+            clientHeight: 500,
+            scrollHeight: 500,
+            textContent: '隐藏宝库',
+            closest: (sel: string) => (sel === '[hidden]' ? { hidden: true } : null),
+            _computedStyle: { overflowX: 'auto', overflowY: 'auto' },
+            getBoundingClientRect: () => ({ left: 200, right: 1350, top: 80, bottom: 580, width: 800, height: 500 }),
+          },
+        },
+      });
+      expect(
+        mixerSamples.some(
+          (s) => s.kind === 'modal_card_overflow' && s.selector === '.nc-audio-mixer-popover' && s.sampleText.includes('viewport-left'),
+        ),
+      ).toBe(true);
+      expect(
+        mixerSamples.some(
+          (s) => s.kind === 'modal_card_overflow' && s.selector === '.nc-audio-mixer-popover' && s.sampleText.includes('viewport-top'),
+        ),
+      ).toBe(true);
+      expect(
+        mixerSamples.some(
+          (s) => s.kind === 'modal_card_overflow' && s.selector === '.nc-audio-mixer-popover' && s.sampleText.includes('viewport-bottom'),
+        ),
+      ).toBe(true);
+      expect(mixerSamples.some((s) => s.selector === '.nc-vault-card')).toBe(false);
+      expect(
+        runModalSurfaceCase({
+          innerWidth: 0,
+          innerHeight: 0,
+          surfaces: {
+            '.nc-audio-mixer-popover': {
+              hidden: false,
+              clientWidth: 252,
+              scrollWidth: 252,
+              clientHeight: 160,
+              scrollHeight: 160,
+              textContent: '音量调节',
+              closest: () => null,
+              _computedStyle: { overflowX: 'visible', overflowY: 'visible' },
+              getBoundingClientRect: () => ({ left: -10, right: 242, top: -6, bottom: 735, width: 252, height: 160 }),
+            },
+          },
+        }),
+      ).toEqual([]);
     }
 
     // (4d) R25 RedTeam P2-4: formatWalkBurstHeaderLine surfaces (UNSUPPORTED) when longTasks.supported !== true
@@ -8501,5 +9040,911 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         flags: { capturedBattleShot: true, capturedBossShot: true, capturedFinalBossShot: false },
       }),
     ).toBe('boss-battle-f5');
+  });
+
+  it('25. R33 QualityRetro Audit (#1/#3): fail-closed NaN/negative perf & battle-entry budgets + 0448cb26 cancelActiveResumeWait / formatCampaignSuiteHeaderLines / aggregateProbeTelemetry guards', async () => {
+    const cleanFp: FramePacingSummary = {
+      totalFrames: 600,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 33.3,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over20ms: 1,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      maxExcessOverMedianMs: 16.6,
+      bootFrames: 10,
+      bootMaxFrameMs: 50,
+    };
+    const cleanLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const cleanSeg = {
+      frames: 300,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      maxFrameMs: 33.3,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      bootMaxFrameMs: 50,
+      bootLongTasks: 0,
+      gameplayLongTasks: 0,
+      longTasksSupported: true,
+    };
+
+    // (1a) validateRunPerfBudget MUST fail closed on NaN / Infinity / negative metrics (60Hz & low-Hz)
+    expect(
+      validateRunPerfBudget({ runLabel: 'clean', framePacing: cleanFp, longTasks: cleanLt }),
+    ).toEqual([]);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-frames',
+        framePacing: { ...cleanFp, totalFrames: Number.NaN },
+        longTasks: cleanLt,
+      }).some((e) => e.includes('unmeasured frame pacing')),
+    ).toBe(true);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-lt',
+        framePacing: cleanFp,
+        longTasks: { ...cleanLt, gameplayCount: Number.NaN },
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'neg-lt',
+        framePacing: cleanFp,
+        longTasks: { ...cleanLt, gameplayCount: -1 },
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-resume-timeout',
+        framePacing: cleanFp,
+        longTasks: cleanLt,
+        resumeTimeoutCount: Number.NaN,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-over50',
+        framePacing: { ...cleanFp, over50ms: Number.NaN },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-max-60hz',
+        framePacing: { ...cleanFp, maxFrameMs: Number.NaN },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-max-lowhz',
+        framePacing: { ...cleanFp, medianMs: 41.7, effectiveHz: 24, maxFrameMs: Number.NaN },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'neg-max-60hz',
+        framePacing: { ...cleanFp, maxFrameMs: -5 },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'neg-max-lowhz',
+        framePacing: { ...cleanFp, medianMs: 41.7, effectiveHz: 24, maxFrameMs: -5 },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-frames', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, frames: Number.NaN } },
+      ).some((e) => e.includes('unmeasured reload segment')),
+    ).toBe(true);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-lt', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, gameplayLongTasks: Number.NaN } },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-over50', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, over50ms: Number.NaN } },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-lowhz', framePacing: cleanFp, longTasks: cleanLt },
+        {
+          preReload: cleanSeg,
+          postReload: { ...cleanSeg, medianMs: 41.7, effectiveHz: 24, maxFrameMs: Number.NaN },
+        },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-neg-max-60hz', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, maxFrameMs: -1 } },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-neg-max-lowhz', framePacing: cleanFp, longTasks: cleanLt },
+        {
+          preReload: cleanSeg,
+          postReload: { ...cleanSeg, medianMs: 41.7, effectiveHz: 24, maxFrameMs: -1 },
+        },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // (1b) validateBattleEntries MUST fail closed on NaN / <=0 frameCount and non-finite stall/duration metrics
+    const cleanEntry = {
+      battleIndex: 2,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'seal_ink',
+      expectedTotalMs: 420,
+      expectedInputUnlockMs: 280,
+      hudVisibleMs: 274,
+      entranceDurationMs: 288,
+      frameCount: 17,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 16.8,
+      p95FrameMs: 16.8,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.1,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+    const mkBattleTarget = (entryOverride: Partial<typeof cleanEntry>, fpOverride?: Partial<FramePacingSummary>) => [
+      {
+        runLabel: 'be-check',
+        motion: 'normal' as const,
+        framePacing: { ...cleanFp, ...fpOverride },
+        battleEntries: [{ ...cleanEntry, ...entryOverride }],
+      },
+    ];
+    expect(validateBattleEntries(mkBattleTarget({}), 'normal')).toEqual([]);
+    expect(validateBattleEntries(mkBattleTarget({ frameCount: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ frameCount: -3 }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ framesOver50ms: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ maxFrameMs: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(
+        mkBattleTarget(
+          { medianMs: 41.7, effectiveHz: 24, maxFrameMs: Number.NaN },
+          { medianMs: 41.7, effectiveHz: 24 },
+        ),
+        'normal',
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ longTasksCount: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ entranceDurationMs: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ maxFrameMs: -2 }), 'normal').length).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(
+        mkBattleTarget(
+          { medianMs: 41.7, effectiveHz: 24, maxFrameMs: -2 },
+          { medianMs: 41.7, effectiveHz: 24 },
+        ),
+        'normal',
+      ).length,
+    ).toBeGreaterThan(0);
+    // Single-mutation checks (R36 #6): each invalid field fails independently with exact diagnostic
+    expect(
+      validateBattleEntries(mkBattleTarget({ entranceDurationMs: -10 }), 'normal').some((e) =>
+        e.includes('invalid entranceDurationMs=-10'),
+      ),
+    ).toBe(true);
+    expect(
+      validateBattleEntries(
+        mkBattleTarget({ expectedInputUnlockMs: 0, entranceDurationMs: 288 }),
+        'normal',
+      ).some((e) => e.includes('expected=0ms')),
+    ).toBe(true);
+    // Non-finite / negative entranceDurationMs MUST NOT poison cross-motion `mean()` under `motionOption === 'both'`
+    const crossMotionBadErrors = validateBattleEntries(
+      [
+        {
+          runLabel: 'cm-normal',
+          seed: 42,
+          motion: 'normal',
+          framePacing: cleanFp,
+          battleEntries: [
+            { ...cleanEntry, battleIndex: 2, entranceDurationMs: 288 },
+            { ...cleanEntry, battleIndex: 3, entranceDurationMs: Number.NaN },
+            { ...cleanEntry, battleIndex: 4, entranceDurationMs: -10 },
+          ],
+        },
+        {
+          runLabel: 'cm-reduced',
+          seed: 42,
+          motion: 'os-reduced',
+          framePacing: cleanFp,
+          battleEntries: [{ ...cleanEntry, battleIndex: 2, expectedInputUnlockMs: 200, entranceDurationMs: 205 }],
+        },
+      ],
+      'both',
+    );
+    expect(crossMotionBadErrors.some((e) => e.includes('invalid entranceDurationMs=NaN'))).toBe(true);
+    expect(crossMotionBadErrors.some((e) => e.includes('invalid entranceDurationMs=-10'))).toBe(true);
+    expect(
+      crossMotionBadErrors.some((e) => !e.includes('invalid entranceDurationMs') && e.includes('NaN')),
+    ).toBe(false);
+
+    // (2a) formatCampaignSuiteHeaderLines (`0448cb26`) emits LOW_HZ tag + ordered PerfNote lines
+    const lowHzEnv = {
+      gitSha: 'e83ef2bd',
+      chromeVersion: 'Chrome/158',
+      rendererMode: 'hardware-gpu' as const,
+      gpuDisabled: false,
+      measuredHz: 24,
+      viewport: '1280x720',
+      devicePixelRatio: 1,
+    };
+    const headerLines = formatCampaignSuiteHeaderLines(lowHzEnv, ['note-alpha', 'note-beta']);
+    expect(headerLines).toHaveLength(3);
+    expect(headerLines[0]).toContain(LOW_HZ_NON_COMPARABLE_TAG);
+    expect(headerLines[0]).toContain('measuredHz=24Hz');
+    expect(headerLines[1]).toBe('PerfNote: note-alpha');
+    expect(headerLines[2]).toBe('PerfNote: note-beta');
+    expect(formatCampaignSuiteHeaderLines({ ...lowHzEnv, measuredHz: 60 }, [])).toHaveLength(1);
+    expect(formatCampaignSuiteHeaderLines({ ...lowHzEnv, measuredHz: 60 })[0]).not.toContain(
+      LOW_HZ_NON_COMPARABLE_TAG,
+    );
+
+    // (2b) cancelActiveResumeWait (`0448cb26`): both pausePerfRecording() and resetPerfBuffers()
+    //      immediately cancel pending waitResumeSettled timer & pollRafId, resolve to true, and keep resumeTimeoutCount === 0
+    for (const cancelMode of ['pause', 'reset'] as const) {
+      let nowMs = 100;
+      let nextRafId = 1;
+      const rafCallbacks = new Map<number, (ts: number) => void>();
+      const cancelledRafIds: number[] = [];
+      let nextTimerId = 1;
+      const timers = new Map<number, () => void>();
+      const clearedTimerIds: number[] = [];
+      const probeWin: Record<string, unknown> = {
+        performance: { now: () => nowMs },
+        requestAnimationFrame: (cb: (ts: number) => void) => {
+          const id = nextRafId++;
+          rafCallbacks.set(id, cb);
+          return id;
+        },
+        cancelAnimationFrame: (id: number) => {
+          cancelledRafIds.push(id);
+          rafCallbacks.delete(id);
+        },
+        setTimeout: (cb: () => void) => {
+          const id = nextTimerId++;
+          timers.set(id, cb);
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          clearedTimerIds.push(id);
+          timers.delete(id);
+        },
+        addEventListener: () => {},
+      };
+      const probeDoc = {
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      new Function(
+        'window',
+        'document',
+        'performance',
+        'MutationObserver',
+        'PerformanceObserver',
+        'CanvasRenderingContext2D',
+        'setTimeout',
+        'clearTimeout',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        PASSIVE_PROBE_SCRIPT,
+      )(
+        probeWin,
+        probeDoc,
+        probeWin.performance,
+        undefined,
+        undefined,
+        undefined,
+        probeWin.setTimeout,
+        probeWin.clearTimeout,
+        probeWin.requestAnimationFrame,
+        probeWin.cancelAnimationFrame,
+      );
+      const api = probeWin.__ncPlaytestProbe as {
+        readonly pausePerfRecording: () => number | null;
+        readonly resumePerfRecording: () => number;
+        readonly resetPerfBuffers: () => void;
+        readonly waitResumeSettled: (maxWaitMs?: number) => Promise<boolean>;
+        readonly getPerfPauseState: () => { readonly resumeTimeoutCount: number };
+      };
+      // Fire 1 initial rAF so prevRafTs is populated (causing resumePerfRecording to enter drain wait)
+      const firstRafEntry = [...rafCallbacks.entries()][0];
+      expect(firstRafEntry).toBeDefined();
+      rafCallbacks.delete(firstRafEntry![0]);
+      firstRafEntry![1](nowMs);
+
+      nowMs += 16.7;
+      api.pausePerfRecording();
+      nowMs += 10;
+      api.resumePerfRecording();
+
+      const waitPromise = api.waitResumeSettled(600);
+      expect(timers.size).toBe(1);
+      const pendingTimerId = [...timers.keys()][0]!;
+      const pendingPollRafId = [...rafCallbacks.keys()].at(-1)!;
+
+      if (cancelMode === 'pause') {
+        api.pausePerfRecording();
+      } else {
+        api.resetPerfBuffers();
+      }
+
+      const settled = await waitPromise;
+      expect(settled).toBe(true);
+      expect(clearedTimerIds).toContain(pendingTimerId);
+      expect(cancelledRafIds).toContain(pendingPollRafId);
+      expect(api.getPerfPauseState().resumeTimeoutCount).toBe(0);
+    }
+
+    // (2c) aggregateProbeTelemetry (`0448cb26`): totalFrames 0 / NaN (despite finite medianMs/effectiveHz)
+    //      emits segmentHzDriftWarning on both single-segment and multi-segment aggregation (and multi-segment
+    //      recomputes totalFrames=0, medianMs=0, effectiveHz=0), failing closed in validateRunPerfBudget!
+    for (const badFrames of [0, Number.NaN]) {
+      const badSeg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: { ...cleanFp, totalFrames: badFrames, medianMs: 16.7, effectiveHz: 60 },
+        longTasks: cleanLt,
+        battleEntries: [],
+        rawFrames: { gameplayFrameDeltas: [], bootFrameDeltas: [] },
+      };
+      const singleAgg = aggregateProbeTelemetry([badSeg]);
+      expect(singleAgg.segmentHzDriftWarning).toContain('Segment telemetry incomplete: 1/1 segment recorded');
+      expect(
+        validateRunPerfBudget({
+          runLabel: `agg-single-${String(badFrames)}`,
+          framePacing: singleAgg.framePacing,
+          longTasks: singleAgg.longTasks,
+          segmentHzDriftWarning: singleAgg.segmentHzDriftWarning,
+        }).length,
+      ).toBeGreaterThanOrEqual(2);
+
+      const multiAgg = aggregateProbeTelemetry([badSeg, badSeg]);
+      expect(multiAgg.segmentHzDriftWarning).toContain('seg#1');
+      expect(multiAgg.segmentHzDriftWarning).toContain('seg#2');
+      expect(multiAgg.framePacing.totalFrames).toBe(0);
+      expect(multiAgg.framePacing.medianMs).toBe(0);
+      expect(multiAgg.framePacing.effectiveHz).toBe(0);
+    }
+  });
+
+  it('26. R36 4-Axis Quality Spot-Audit (#1–#4): KeyH + live popover inspection, fatal hard UI layout violations, contradictory 60Hz/LongTask budgets & cross-motion caliber guards', async () => {
+    const cleanFp: FramePacingSummary = {
+      totalFrames: 600,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 33.3,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over20ms: 1,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      maxExcessOverMedianMs: 16.6,
+      bootFrames: 10,
+      bootMaxFrameMs: 50,
+    };
+    const cleanLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const cleanSeg = {
+      frames: 300,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      maxFrameMs: 33.3,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      bootMaxFrameMs: 50,
+      bootLongTasks: 0,
+      gameplayLongTasks: 0,
+      longTasksSupported: true,
+    };
+    const cleanEntry = {
+      battleIndex: 2,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'seal_ink',
+      expectedTotalMs: 420,
+      expectedInputUnlockMs: 280,
+      hudVisibleMs: 274,
+      entranceDurationMs: 288,
+      frameCount: 17,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 16.8,
+      p95FrameMs: 16.8,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.1,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+
+    // (#3a) Contradictory 60Hz `over50ms === 0 && maxFrameMs > 50` MUST fail closed across run, reloadSegments & battleEntries
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'contra-run',
+        framePacing: { ...cleanFp, over50ms: 0, maxFrameMs: 85.4 },
+        longTasks: cleanLt,
+      }).some((e) => e.includes('85.4ms')),
+    ).toBe(true);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'contra-seg', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, over50ms: 0, maxFrameMs: 72.1 } },
+      ).some((e) => e.includes('72.1ms')),
+    ).toBe(true);
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'contra-be',
+            motion: 'normal',
+            framePacing: cleanFp,
+            battleEntries: [{ ...cleanEntry, framesOver50ms: 0, maxFrameMs: 66.7 }],
+          },
+        ],
+        'normal',
+      ).some((e) => e.includes('66.7ms')),
+    ).toBe(true);
+
+    // (#3b) Unvalidated `gameplayMaxMs`/`gameplayTotalMs`/`longTasksMaxMs` MUST fail closed on NaN, negative, or count===0 && max/total > 0
+    for (const badLt of [
+      { ...cleanLt, gameplayMaxMs: Number.NaN },
+      { ...cleanLt, gameplayMaxMs: -1 },
+      { ...cleanLt, gameplayMaxMs: 74 },
+      { ...cleanLt, gameplayTotalMs: Number.NaN },
+      { ...cleanLt, gameplayTotalMs: -2 },
+      { ...cleanLt, gameplayTotalMs: 52 },
+    ]) {
+      expect(
+        validateRunPerfBudget({ runLabel: 'bad-lt', framePacing: cleanFp, longTasks: badLt }).some((e) =>
+          e.includes('invalid gameplay LongTask metrics'),
+        ),
+      ).toBe(true);
+    }
+    for (const badMax of [Number.NaN, -1, 74]) {
+      expect(
+        validateBattleEntries(
+          [
+            {
+              runLabel: 'bad-be-lt',
+              motion: 'normal',
+              framePacing: cleanFp,
+              battleEntries: [{ ...cleanEntry, longTasksCount: 0, longTasksMaxMs: badMax }],
+            },
+          ],
+          'normal',
+        ).some((e) => e.includes('invalid LongTask metrics')),
+      ).toBe(true);
+    }
+
+    // (#1) KeyH descriptor in cdp.ts + `inspectLiveBattlePopovers` opens all 6 live popovers, samples overflows, and cleans up via Escape + blur
+    const keyH = resolveKeyDescriptor('KeyH');
+    expect(keyH).toEqual({ key: 'h', code: 'KeyH', windowsVirtualKeyCode: 72, text: 'h' });
+    expect(resolveKeyDescriptor('NonExistentKey')).toBeNull();
+
+    const keysPressed: string[] = [];
+    const evalScripts: string[] = [];
+    const openState = new Set<string>();
+    let disabledSlotFocused = false;
+    let enabledSecondSlotFocused = false;
+    let pactBtnFocused = false;
+    const mockFocusDom = {
+      querySelectorAll: (sel: string) => {
+        if (sel === '.nc-battle-action-btn--pact') {
+          return [
+            {
+              hidden: false,
+              disabled: false,
+              closest: () => null,
+              focus: () => {
+                pactBtnFocused = true;
+                openState.add('.nc-pact-popover');
+              },
+            },
+          ];
+        }
+        if (sel === '.nc-party-slot:not(.nc-party-slot--empty):not(.nc-party-slot--active)') {
+          return [
+            {
+              hidden: false,
+              disabled: true, // fainted slot #2 MUST be skipped!
+              closest: () => null,
+              focus: () => {
+                disabledSlotFocused = true;
+              },
+            },
+            {
+              hidden: false,
+              disabled: false, // living bench slot #3 MUST receive focus!
+              closest: () => null,
+              focus: () => {
+                enabledSecondSlotFocused = true;
+                openState.add('.nc-party-affix-popover');
+              },
+            },
+          ];
+        }
+        return [];
+      },
+    };
+    const mockPopoverPage = {
+      pressKey: async (k: string) => {
+        keysPressed.push(k);
+        if (k === 'KeyH') openState.add('.nc-battle-log-drawer');
+        if (k === 'Escape') openState.clear();
+      },
+      waitAnimationFrame: async () => {},
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        evalScripts.push(expr);
+        if (expr.includes('querySelectorAll') && expr.includes('.focus(')) {
+          // Execute the real `focusFirstMatching` inline script against mock DOM (R37B #2)
+          return (new Function('document', `return ${expr}`)(mockFocusDom) as T);
+        }
+        if (expr.includes('.nc-target-inspect-btn')) {
+          openState.add('.nc-target-popover');
+          return true as unknown as T;
+        }
+        if (expr.includes('.nc-skill-inspect-btn')) {
+          openState.add('.nc-skill-popover');
+          return true as unknown as T;
+        }
+        if (expr.includes('.nc-audio-mixer-toggle')) {
+          openState.add('.nc-audio-mixer-popover');
+          return true as unknown as T;
+        }
+        if (expr.includes('readUiLayoutOverflows')) {
+          if (openState.has('.nc-skill-popover')) {
+            return [
+              {
+                kind: 'battle_popover_overflow',
+                selector: '.nc-skill-popover',
+                axis: 'y',
+                scrollPx: 180,
+                clientPx: 126,
+                sampleText: 'skill overflow',
+              },
+            ] as unknown as T;
+          }
+          return [] as unknown as T;
+        }
+        for (const sel of LIVE_BATTLE_POPOVER_SELECTORS) {
+          if (expr.includes(JSON.stringify(sel))) {
+            return openState.has(sel) as unknown as T;
+          }
+        }
+        return undefined as unknown as T;
+      },
+    } as unknown as CdpPage;
+
+    const inspectRes = await inspectLiveBattlePopovers(
+      mockPopoverPage,
+      new Set(LIVE_BATTLE_POPOVER_SELECTORS),
+    );
+    expect(inspectRes.openedSelectors).toEqual([...LIVE_BATTLE_POPOVER_SELECTORS]);
+    expect(pactBtnFocused).toBe(true);
+    expect(disabledSlotFocused).toBe(false);
+    expect(enabledSecondSlotFocused).toBe(true);
+    expect(keysPressed).toContain('KeyH');
+    expect(keysPressed.filter((k) => k === 'Escape').length).toBeGreaterThanOrEqual(
+      LIVE_BATTLE_POPOVER_SELECTORS.length,
+    );
+    expect(evalScripts.some((s) => s.includes('active.blur'))).toBe(true);
+    expect(openState.size).toBe(0);
+    expect(
+      inspectRes.samplesByCheckpoint.some(
+        (c) =>
+          c.checkpoint === 'battle-popover:.nc-skill-popover' &&
+          c.samples.some((s) => s.kind === 'battle_popover_overflow'),
+      ),
+    ).toBe(true);
+
+    // R37B #3: even when `readUiLayoutOverflows` throws while `.nc-audio-mixer-popover` is open,
+    // `finally` MUST call `blurActive()` AFTER `Escape` (clearing focus restored to `.nc-audio-mixer-toggle`).
+    const throwTrace: string[] = [];
+    const throwingMixerPage = {
+      pressKey: async (k: string) => {
+        throwTrace.push(`key:${k}`);
+      },
+      waitAnimationFrame: async () => {},
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('.nc-audio-mixer-toggle')) return true as unknown as T;
+        if (expr.includes('".nc-audio-mixer-popover"')) return true as unknown as T;
+        if (expr.includes('readUiLayoutOverflows')) throw new Error('simulated-cdp-err');
+        if (expr.includes('active.blur')) throwTrace.push('blur');
+        return undefined as unknown as T;
+      },
+    } as unknown as CdpPage;
+    await expect(
+      inspectLiveBattlePopovers(throwingMixerPage, new Set(['.nc-audio-mixer-popover'])),
+    ).rejects.toThrow('simulated-cdp-err');
+    const lastEscIdx = throwTrace.lastIndexOf('key:Escape');
+    const lastBlurIdx = throwTrace.lastIndexOf('blur');
+    expect(lastEscIdx).toBeGreaterThanOrEqual(0);
+    expect(lastBlurIdx).toBeGreaterThan(lastEscIdx);
+
+    // (#4) Cross-run & cross-motion comparability: non-finite seed, mixed seeded/unseeded, mixed `floors` (incl. defined vs omitted),
+    //      and mixed `rendererMode` (incl. defined vs omitted) MUST fail closed under both `normal` and `both`!
+    expect(
+      validateBattleEntries(
+        [{ runLabel: 'nan-seed', seed: Number.NaN, motion: 'normal', framePacing: cleanFp, battleEntries: [cleanEntry] }],
+        'normal',
+      ).some((e) => e.includes('non-finite seed=NaN')),
+    ).toBe(true);
+    expect(
+      validateBattleEntries(
+        [
+          { runLabel: 'f5-a', seed: 42, floors: 5, motion: 'normal', framePacing: cleanFp, battleEntries: [cleanEntry] },
+          { runLabel: 'f-missing', seed: 42, motion: 'normal', framePacing: cleanFp, battleEntries: [cleanEntry] },
+        ],
+        'normal',
+      ).some((e) => e.includes('mixed floor targets') && e.includes('f-missing')),
+    ).toBe(true);
+    expect(
+      validateBattleEntries(
+        [
+          { runLabel: 'sw-a', seed: 42, rendererMode: 'software-60hz', motion: 'normal', framePacing: cleanFp, battleEntries: [cleanEntry] },
+          { runLabel: 'rm-missing', seed: 42, motion: 'normal', framePacing: cleanFp, battleEntries: [cleanEntry] },
+        ],
+        'normal',
+      ).some((e) => e.includes('mixed renderer modes') && e.includes('rm-missing')),
+    ).toBe(true);
+    const mixedSeedErrors = validateBattleEntries(
+      [
+        {
+          runLabel: 'seeded-normal',
+          seed: 42,
+          motion: 'normal',
+          framePacing: cleanFp,
+          battleEntries: [cleanEntry],
+        },
+        {
+          runLabel: 'unseeded-reduced',
+          motion: 'os-reduced',
+          framePacing: cleanFp,
+          battleEntries: [{ ...cleanEntry, expectedInputUnlockMs: 200, entranceDurationMs: 205 }],
+        },
+      ],
+      'both',
+    );
+    expect(mixedSeedErrors.some((e) => e.includes('seeded') && e.includes('unseeded'))).toBe(true);
+
+    // R37B #1: duplicate `runLabel` mixing seeded & unseeded runs MUST still fail closed (no runLabel-join bypass),
+    // and `seed: NaN` MUST NOT be silently merged into a valid single-seed group!
+    const dupLabelMixedSeedErrors = validateBattleEntries(
+      [
+        { runLabel: 'dup', seed: 42, motion: 'normal', framePacing: cleanFp, battleEntries: [cleanEntry] },
+        {
+          runLabel: 'dup',
+          motion: 'os-reduced',
+          framePacing: cleanFp,
+          battleEntries: [{ ...cleanEntry, expectedInputUnlockMs: 200, entranceDurationMs: 205 }],
+        },
+      ],
+      'both',
+    );
+    expect(dupLabelMixedSeedErrors.some((e) => e.includes('mixed seeded') && e.includes('unseeded'))).toBe(true);
+
+    const nanWithSeedErrors = validateBattleEntries(
+      [
+        { runLabel: 'valid-42', seed: 42, motion: 'normal', framePacing: cleanFp, battleEntries: [cleanEntry] },
+        {
+          runLabel: 'nan-reduced',
+          seed: Number.NaN,
+          motion: 'ui-reduced',
+          framePacing: cleanFp,
+          battleEntries: [{ ...cleanEntry, expectedInputUnlockMs: 200, entranceDurationMs: 205 }],
+        },
+      ],
+      'both',
+    );
+    expect(nanWithSeedErrors.some((e) => e.includes('non-finite seed=NaN'))).toBe(true);
+    expect(nanWithSeedErrors.some((e) => e.includes('mixed seeded'))).toBe(false);
+
+    // R37B #2: `validateCampaignCrossMotionBattleEntries` propagates `environment.rendererMode` and rewrites error prefix
+    const campRendererErrors = validateCampaignCrossMotionBattleEntries(
+      [
+        {
+          environment: { rendererMode: 'software-60hz' },
+          run1: { runLabel: 'camp-sw-r1', motion: 'normal', framePacing: cleanFp, battleEntries: [cleanEntry] },
+          run2: null,
+        },
+        {
+          environment: { rendererMode: 'hardware-gpu' },
+          run1: {
+            runLabel: 'camp-gpu-r1',
+            motion: 'os-reduced',
+            framePacing: cleanFp,
+            battleEntries: [{ ...cleanEntry, expectedInputUnlockMs: 200, entranceDurationMs: 205 }],
+          },
+          run2: null,
+        },
+      ],
+      'both',
+    );
+    expect(campRendererErrors.some((e) => e.includes('motion=both (run1): mixed renderer modes'))).toBe(true);
+
+    const mixedFloorErrors = validateBattleEntries(
+      [
+        {
+          runLabel: 'f3-normal',
+          seed: 42,
+          floors: 3,
+          motion: 'normal',
+          framePacing: cleanFp,
+          battleEntries: [cleanEntry],
+        },
+        {
+          runLabel: 'f5-reduced',
+          seed: 42,
+          floors: 5,
+          motion: 'os-reduced',
+          framePacing: cleanFp,
+          battleEntries: [{ ...cleanEntry, expectedInputUnlockMs: 200, entranceDurationMs: 205 }],
+        },
+      ],
+      'both',
+    );
+    expect(mixedFloorErrors.some((e) => e.includes('mixed floor targets'))).toBe(true);
+
+    const mixedRendererErrors = validateBattleEntries(
+      [
+        {
+          runLabel: 'sw-normal',
+          seed: 42,
+          rendererMode: 'software-60hz',
+          motion: 'normal',
+          framePacing: cleanFp,
+          battleEntries: [cleanEntry],
+        },
+        {
+          runLabel: 'gpu-reduced',
+          seed: 42,
+          rendererMode: 'hardware-gpu',
+          motion: 'os-reduced',
+          framePacing: cleanFp,
+          battleEntries: [{ ...cleanEntry, expectedInputUnlockMs: 200, entranceDurationMs: 205 }],
+        },
+      ],
+      'both',
+    );
+    expect(mixedRendererErrors.some((e) => e.includes('mixed renderer modes'))).toBe(true);
+
+    // (#2) Hard UI layout violations MUST fail `evaluatePlaythroughOutcomeFailures` & `collectHardUiLayoutFailures`, while `synergy_pill_clipped` stays informational
+    expect(isHardUiLayoutViolationKind('synergy_pill_clipped')).toBe(false);
+    expect(isHardUiLayoutViolationKind('modal_card_overflow')).toBe(true);
+    expect(
+      collectHardUiLayoutFailures('clean-info', [
+        {
+          kind: 'synergy_pill_clipped',
+          selector: '.nc-synergy-strip .nc-synergy-pill',
+          axis: 'x',
+          maxScrollPx: 1320,
+          minClientPx: 1254,
+          count: 1,
+          firstCheckpoint: 'final-dom',
+          sampleText: '❖ 破盾 3件·极鸣',
+        },
+      ]),
+    ).toEqual([]);
+    const baseRun = {
+      runLabel: 'layout-gate',
+      errors: [] as readonly BrowserErrorEvent[],
+      desyncErrors: [] as readonly string[],
+      battleChasePillLeaks: 0,
+      motionVerification: {
+        preset: 'normal' as const,
+        osReducedMedia: false,
+        motionBtnText: '动效: 完整',
+        motionBtnTitle: '',
+        motionAttr: 'full',
+        passed: true,
+        notes: [] as readonly string[],
+      },
+      outcome: 'victory' as const,
+      framePacing: cleanFp,
+      longTasks: cleanLt,
+    };
+    expect(
+      evaluatePlaythroughOutcomeFailures(
+        {
+          ...baseRun,
+          uiLayoutWarnings: [
+            {
+              kind: 'synergy_pill_clipped',
+              selector: '.nc-synergy-strip .nc-synergy-pill',
+              axis: 'x',
+              maxScrollPx: 1320,
+              minClientPx: 1254,
+              count: 1,
+              firstCheckpoint: 'final-dom',
+              sampleText: '❖ 破盾 3件·极鸣',
+            },
+          ],
+        },
+        { maxSteps: 1200, requireCanonical60Hz: true },
+      ),
+    ).toEqual([]);
+    for (const hardKind of [
+      'relic_overflow_cue_missing',
+      'synergy_overflow_cue_missing',
+      'pact_replace_diff_overflow',
+      'battle_popover_overflow',
+      'modal_card_overflow',
+      'topbar_overflow',
+      'whisper_overflow',
+      'coach_strip_overflow',
+      'pact_replace_affix_clipped',
+      'floor_chip_overflow',
+      'synergy_strip_overflow',
+    ] as const) {
+      const hardFailures = evaluatePlaythroughOutcomeFailures(
+        {
+          ...baseRun,
+          uiLayoutWarnings: [
+            {
+              kind: hardKind,
+              selector: '.nc-test',
+              axis: 'x',
+              maxScrollPx: 300,
+              minClientPx: 200,
+              count: 1,
+              firstCheckpoint: 'battle-enter#1',
+              sampleText: 'overflow',
+            },
+          ],
+        },
+        { maxSteps: 1200, requireCanonical60Hz: true },
+      );
+      expect(hardFailures.some((f) => f.includes(hardKind))).toBe(true);
+    }
   });
 });

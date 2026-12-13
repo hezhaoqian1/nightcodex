@@ -5,7 +5,10 @@ import { CONTENT_PACK } from '../../src/data/content-pack';
 import { RUN_STORAGE_KEY, loadRunSave, saveRunState, type StorageLike } from '../../src/save/storage';
 import { createRun, stateHash, step, type Direction, type DungeonFloor, type Input as SimInput, type RunState, type SimEvent, type StarterCreatureSpec } from '../../src/sim/index';
 import {
+  LOW_HZ_NON_COMPARABLE_TAG,
+  SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
+  isLowHzFramePacing,
   launchManagedChrome,
   resolvePlaytestEnvironment,
   sleep,
@@ -227,6 +230,10 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
   let bestNextManualTarget = mirror.hasManualTargetSelection;
   let bestScore = -Infinity;
   let bestActiveInterruptsNow = false;
+  let guardedBestPlan: BotActionPlan | null = null;
+  let guardedBestNextSelectedIdx = selectedIdx;
+  let guardedBestNextManualTarget = mirror.hasManualTargetSelection;
+  let guardedBestScore = -Infinity;
 
   for (const slot of getActiveSkillSlots(active)) {
     const isTargetIndependent =
@@ -287,6 +294,7 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
         }
       }
 
+      let slotHadLegalZeroTab = false;
       for (const { tabCount, nextManualTarget } of targetAttempts) {
         const isSameTargetBackLock =
           desiredTargetIdx === selectedIdx &&
@@ -305,43 +313,55 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
         };
         const preview = step(state, simInput, CONTENT_PACK);
         if (preview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+        if (tabCount === 0) {
+          slotHadLegalZeroTab = true;
+        }
 
         const { score: rawScore, interruptedNow } = scoreBossBattlePreview(
           state,
           preview,
           wantsClearAddsNow,
         );
+        // Pressing [Tab] costs 0 turns/HP; keep a small tiebreaker favoring 0-Tab (and fewer Tabs on equal score)
+        // without artificially penalizing `[R105-Play-1]` 2-Tab divergence cycles relative to 1-Tab cycles.
+        const score = rawScore - (tabCount > 0 ? 2 : 0) - tabCount * 0.01;
+        const keys =
+          tabCount > 0
+            ? [...Array<string>(tabCount).fill('Tab'), slot.keyCode]
+            : [slot.keyCode];
+        const candidatePlan: BotActionPlan = {
+          keys,
+          simInput,
+          reason:
+            tabCount > 0
+              ? `tab${tabCount}_cast_${slot.skillId}_${slot.keyCode}`
+              : `cast_${slot.skillId}_${slot.keyCode}`,
+        };
         // Only spend a manual front-lock on a `rowTarget === 'back'` skill when it is tactically
-        // decisive (charging boss, interrupts charge, or KOs the locked target) so normal turns do not
-        // permanently forfeit auto-back-snipe over minor front-shield chip damage.
+        // decisive (charging boss, interrupts charge, KOs the locked target, or when 0-Tab auto-snipe
+        // was illegal e.g. target-stack payoff like `echo_snap`), so normal turns do not permanently
+        // forfeit auto-back-snipe over minor front-shield chip (preserving R8 f3_abyss winrate).
         if (
           isSameTargetBackLock &&
+          slotHadLegalZeroTab &&
           charging === null &&
           !interruptedNow &&
           (preview.battle?.enemies[selectedIdx]?.hp ?? 0) > 0
         ) {
+          if (score > guardedBestScore) {
+            guardedBestScore = score;
+            guardedBestNextSelectedIdx = desiredTargetIdx;
+            guardedBestNextManualTarget = nextManualTarget;
+            guardedBestPlan = candidatePlan;
+          }
           continue;
         }
-        // Pressing [Tab] costs 0 turns/HP; keep a small tiebreaker favoring 0-Tab (and fewer Tabs on equal score)
-        // without artificially penalizing `[R105-Play-1]` 2-Tab divergence cycles relative to 1-Tab cycles.
-        const score = rawScore - (tabCount > 0 ? 2 : 0) - tabCount * 0.01;
         if (score > bestScore) {
           bestScore = score;
           bestNextSelectedIdx = desiredTargetIdx;
           bestNextManualTarget = nextManualTarget;
           bestActiveInterruptsNow = interruptedNow;
-          const keys =
-            tabCount > 0
-              ? [...Array<string>(tabCount).fill('Tab'), slot.keyCode]
-              : [slot.keyCode];
-          bestPlan = {
-            keys,
-            simInput,
-            reason:
-              tabCount > 0
-                ? `tab${tabCount}_cast_${slot.skillId}_${slot.keyCode}`
-                : `cast_${slot.skillId}_${slot.keyCode}`,
-          };
+          bestPlan = candidatePlan;
         }
       }
     }
@@ -449,6 +469,12 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
   }
 
   if (bestPlan === null) {
+    if (guardedBestPlan !== null) {
+      mirror.selectedTargetIndex = guardedBestNextSelectedIdx;
+      mirror.hasManualTargetSelection = guardedBestNextManualTarget;
+      mirror.lastActionWasSwitch = false;
+      return guardedBestPlan;
+    }
     const benchIdx = pickBench();
     if (benchIdx >= 0) return makeSwitch(benchIdx, 'switch_fallback');
     const fallbackSlot = getActiveSkillSlots(active)[0];
@@ -920,6 +946,24 @@ export function evaluateBossCaptureTelemetryGate(
   };
 }
 
+export function formatBossCaptureRafLine(params: {
+  readonly fp: FramePacingSummary;
+  readonly gpu: boolean;
+  readonly p99Pass: boolean;
+  readonly longTasksSupported: boolean;
+  readonly gameplayLongTasks: number | null;
+  readonly longTaskPass: boolean;
+  readonly resumeTimeoutCount: number | null;
+  readonly screenshotsEnabled: boolean;
+}): string {
+  const { fp, gpu, p99Pass, longTasksSupported, gameplayLongTasks, longTaskPass, resumeTimeoutCount, screenshotsEnabled } = params;
+  const gateTag = gpu ? `gpu<=100ms:${String(p99Pass)}` : `<=17ms:${String(p99Pass)}`;
+  const longTaskSuffix = longTasksSupported ? '' : ' [UNSUPPORTED]';
+  const lowHzSuffix = isLowHzFramePacing(fp) ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
+  const shotsSuffix = screenshotsEnabled ? ` ${SHOTS_ON_NON_COMPARABLE_TAG}` : '';
+  return `rAF: frames=${fp.totalFrames} hz=${fp.effectiveHz}Hz median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (${gateTag}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms} longTasks=${String(gameplayLongTasks)}${longTaskSuffix} (pass=${String(longTaskPass)}) resumeTimeouts=${resumeTimeoutCount}${lowHzSuffix}${shotsSuffix}`;
+}
+
 async function main(): Promise<void> {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const opts = parseArgs(process.argv.slice(2), repoRoot);
@@ -1101,11 +1145,9 @@ async function main(): Promise<void> {
     };
 
     if (!opts.json) {
-      const gateTag = opts.gpu ? `gpu<=100ms:${String(p99Pass)}` : `<=17ms:${String(p99Pass)}`;
-      const longTaskSuffix = longTasksSupported ? '' : ' [UNSUPPORTED]';
       console.log(`=== Nightcodex Floor ${prof.targetFloor} Boss (${prof.id}) Live Capture [${ok ? 'PASS' : 'FAIL'}] ===`);
       console.log(`seed=${report.seed} port=${report.port} party=[${report.party.join(', ')}] relics=[${report.relics.join(', ')}]`);
-      console.log(`rAF: frames=${fp.totalFrames} hz=${fp.effectiveHz}Hz median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (${gateTag}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms} longTasks=${String(gameplayLongTasks)}${longTaskSuffix} (pass=${String(longTaskPass)}) resumeTimeouts=${resumeTimeoutCount}`);
+      console.log(formatBossCaptureRafLine({ fp, gpu: opts.gpu, p99Pass, longTasksSupported, gameplayLongTasks, longTaskPass, resumeTimeoutCount, screenshotsEnabled: report.screenshotsEnabled }));
       console.log(`errors: console=${consoleErrors.length} page=${pageErrors.length} probe=${probeErrors.length} other=${otherErrors.length} desync=${desyncErrors.length}`);
       for (const errMsg of telemetryErrors) console.log(`  ! [telemetry] ${errMsg}`);
       for (const t of turns) console.log(`  T${t.turn} [${t.keys.join('+')} ${t.action}] P${t.bossPhase} boss=${t.bossHp}/${t.bossMaxHp} sh=${t.bossShield}${t.chargeActive ? ' [CHARGING]' : ''} :: ${t.events.join(' | ')}`);

@@ -3915,8 +3915,14 @@ export function mountBaseCampOverlay(
             if (rel.otherAbove) {
               return true;
             }
-          } else if (rel.otherZ > rel.selfZ || (rel.otherZ === rel.selfZ && i > scan.selfIdx)) {
-            return true;
+          } else {
+            const selfWinsSameZ = allowSameZEarlierActive && activeDialog === shell && rel.otherZ > 0;
+            if (
+              rel.otherZ > rel.selfZ ||
+              (rel.otherZ === rel.selfZ && i > scan.selfIdx && !selfWinsSameZ)
+            ) {
+              return true;
+            }
           }
         }
         if (docScan !== null && !docScan.foundSelf) {
@@ -3950,7 +3956,10 @@ export function mountBaseCampOverlay(
               if (activeDialogRel.kind === 'nested') {
                 return activeDialogRel.otherAbove;
               }
-              if (activeDialogRel.otherZ >= activeDialogRel.selfZ) {
+              if (
+                activeDialogRel.otherZ > activeDialogRel.selfZ ||
+                (activeDialogRel.otherZ === activeDialogRel.selfZ && activeDialogRel.otherZ > 0)
+              ) {
                 return true;
               }
             }

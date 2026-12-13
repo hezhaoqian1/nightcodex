@@ -981,7 +981,11 @@ export function mountShrineOfferModal(
             }
             continue;
           }
-          if (cmp.otherZ > cmp.selfZ || (cmp.otherZ === cmp.selfZ && i > scan.selfIdx)) {
+          const selfWinsSameZ = allowSameZEarlierActive && activeDialog === dialog && cmp.otherZ > 0;
+          if (
+            cmp.otherZ > cmp.selfZ ||
+            (cmp.otherZ === cmp.selfZ && i > scan.selfIdx && !selfWinsSameZ)
+          ) {
             return true;
           }
         }
@@ -1000,7 +1004,10 @@ export function mountShrineOfferModal(
             if (activeDialogCmp.relation === 'nested') {
               return activeDialogCmp.otherAbove;
             }
-            if (activeDialogCmp.otherZ >= activeDialogCmp.selfZ) {
+            if (
+              activeDialogCmp.otherZ > activeDialogCmp.selfZ ||
+              (activeDialogCmp.otherZ === activeDialogCmp.selfZ && activeDialogCmp.otherZ > 0)
+            ) {
               return true;
             }
           }

@@ -11365,6 +11365,12 @@ function resolveBattleEventTurn(
   }
   const safeTurn = Math.max(1, Math.round(battleTurn));
   if (safeTurn <= 1) {
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (isRecord(ev) && ev.type === 'encounter_triggered' && ev.initiatedBy === 'enemy') {
+        return 0;
+      }
+    }
     return 1;
   }
   let hasBattleEntryEvent = false;
@@ -11389,6 +11395,7 @@ function resolveBattleEventTurn(
       ev.type === 'active_switched' ||
       ev.type === 'pact_attempted' ||
       ev.type === 'pact_resolved' ||
+      ev.type === 'unit_fainted' ||
       BOSS_MILESTONE_EVENT_TYPES.has(ev.type)
     ) {
       hasTurnActionEvent = true;
@@ -11452,11 +11459,30 @@ function formatBossInterruptReasonLabel(reason: unknown): string {
   }
 }
 
+// Mirrors PACT_FAIL_ATK_MULT_BP (12500 -> +25%) and PACT_FAIL_DEF_MULT_BP (11500 -> +15%) in sim/battle/combat.ts.
+const PACT_FAIL_ENRAGE_ATK_PCT = 25;
+const PACT_FAIL_ENRAGE_DEF_PCT = 15;
+
+function formatPactFailEnrageDetail(enemyEnrageStacks: number | undefined): string {
+  const safeStacks =
+    typeof enemyEnrageStacks === 'number' && Number.isFinite(enemyEnrageStacks)
+      ? Math.min(99, Math.max(0, Math.floor(enemyEnrageStacks)))
+      : 0;
+  if (safeStacks >= 2) {
+    return `${safeStacks}层：每层攻+${PACT_FAIL_ENRAGE_ATK_PCT}%/防+${PACT_FAIL_ENRAGE_DEF_PCT}%`;
+  }
+  if (safeStacks === 1) {
+    return `1层：攻+${PACT_FAIL_ENRAGE_ATK_PCT}%/防+${PACT_FAIL_ENRAGE_DEF_PCT}%`;
+  }
+  return `攻+${PACT_FAIL_ENRAGE_ATK_PCT}%/防+${PACT_FAIL_ENRAGE_DEF_PCT}%`;
+}
+
 function projectSingleSimBattleEvent(
   ev: SimEvent,
   id: string,
   safeParty: readonly CreatureInstance[],
   turnField: { readonly turn?: number },
+  enemyEnrageStacks?: number,
 ): BattleEventView | null {
   switch (ev.type) {
     case 'attack_resolved': {
@@ -11627,7 +11653,10 @@ function projectSingleSimBattleEvent(
         label: '结契',
         ...turnField,
       };
-    case 'pact_resolved':
+    case 'pact_resolved': {
+      const failLabel = ev.enraged
+        ? `结契失败 · 激怒（${formatPactFailEnrageDetail(enemyEnrageStacks)}）`
+        : '结契失败 · 挣脱封印';
       return {
         id,
         kind: ev.succeeded ? 'bind_success' : 'bind_fail_rage',
@@ -11635,9 +11664,23 @@ function projectSingleSimBattleEvent(
         targetId: null,
         value: bpToDisplayPct(ev.chanceBp),
         effectiveness: null,
-        label: ev.succeeded ? '结契成功 · 入谱' : '结契失败 · 激怒',
+        label: ev.succeeded ? '结契成功 · 入谱' : failLabel,
         ...turnField,
       };
+    }
+    case 'unit_fainted': {
+      const targetUid = normalizeOptionalUnitId(ev.uid);
+      return {
+        id,
+        kind: 'faint',
+        sourceId: null,
+        targetId: targetUid,
+        value: null,
+        effectiveness: null,
+        label: ev.side === 'player' ? '力竭退场' : '已被击倒',
+        ...turnField,
+      };
+    }
     case 'boss_appeared':
       return {
         id,
@@ -11776,6 +11819,7 @@ export function projectSimBattleEvents(
   tick: number,
   partyMembers: readonly CreatureInstance[],
   battleTurn?: number,
+  enemyEnrageStacks?: number,
 ): readonly BattleEventView[] {
   if (!Array.isArray(events)) {
     return [];
@@ -11788,7 +11832,13 @@ export function projectSimBattleEvents(
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
     if (!isRecord(ev)) continue;
-    const projected = projectSingleSimBattleEvent(ev, `sim_${tick}_${i}`, safeParty, turnField);
+    const projected = projectSingleSimBattleEvent(
+      ev,
+      `sim_${tick}_${i}`,
+      safeParty,
+      turnField,
+      enemyEnrageStacks,
+    );
     if (projected !== null) {
       out.push(projected);
     }
@@ -11802,6 +11852,7 @@ function projectSimBattleAndCombatLogEvents(
   partyMembers: readonly CreatureInstance[],
   battleTurn: number | undefined,
   index: ContentIndex,
+  enemyEnrageStacks?: number,
 ): {
   readonly recentEvents: readonly BattleEventView[];
   readonly combatLogEvents?: readonly BattleEventView[];
@@ -11819,7 +11870,13 @@ function projectSimBattleAndCombatLogEvents(
     const ev = events[i];
     if (!isRecord(ev)) continue;
     const id = `sim_${tick}_${i}`;
-    const standardEv = projectSingleSimBattleEvent(ev, id, safeParty, turnField);
+    const standardEv = projectSingleSimBattleEvent(
+      ev,
+      id,
+      safeParty,
+      turnField,
+      enemyEnrageStacks,
+    );
     if (standardEv !== null) {
       recentEvents.push(standardEv);
       if (combatLogEvents !== undefined) {
@@ -11848,6 +11905,7 @@ export function projectSimCombatLogEvents(
   partyMembers: readonly CreatureInstance[],
   battleTurn: number | undefined,
   index: ContentIndex,
+  enemyEnrageStacks?: number,
 ): readonly BattleEventView[] {
   if (!Array.isArray(events)) {
     return [];
@@ -11861,7 +11919,13 @@ export function projectSimCombatLogEvents(
     const ev = events[i];
     if (!isRecord(ev)) continue;
     const id = `sim_${tick}_${i}`;
-    const standardEv = projectSingleSimBattleEvent(ev, id, safeParty, turnField);
+    const standardEv = projectSingleSimBattleEvent(
+      ev,
+      id,
+      safeParty,
+      turnField,
+      enemyEnrageStacks,
+    );
     if (standardEv !== null) {
       out.push(standardEv);
       continue;
@@ -12616,35 +12680,6 @@ function formatCollapsedEncounterMovesWhisper(
   return `${prefix}${primaryIdle.displayName} 等 ${candidates.length} 处游荡`;
 }
 
-function resolveSafeBattleEnrageStacks(state: RunState, eventIndex?: number): number {
-  const rawStacks = isRecord(state.battle) ? state.battle.enemyEnrageStacks : undefined;
-  const battleStacks =
-    typeof rawStacks === 'number' && Number.isFinite(rawStacks)
-      ? Math.max(0, Math.floor(rawStacks))
-      : 0;
-  let eventEnrageCount = 0;
-  if (Array.isArray(state.lastEvents)) {
-    const endIdx =
-      typeof eventIndex === 'number' &&
-      Number.isInteger(eventIndex) &&
-      eventIndex >= 0 &&
-      eventIndex < state.lastEvents.length
-        ? eventIndex
-        : state.lastEvents.length - 1;
-    for (let i = 0; i <= endIdx; i += 1) {
-      const candidate = state.lastEvents[i];
-      if (isRecord(candidate) && candidate.type === 'pact_resolved' && candidate.enraged === true) {
-        eventEnrageCount += 1;
-      }
-    }
-  }
-  return Math.max(1, Math.min(99, Math.max(battleStacks, eventEnrageCount)));
-}
-
-function formatEnrageStatBoostDetail(enrageStacks: number): string {
-  return enrageStacks >= 2 ? '每层攻+25%/防+15%' : '攻+25%/防+15%';
-}
-
 function sanitizeWhisperDisplayLabel(raw: unknown): string | null {
   if (typeof raw !== 'string') {
     return null;
@@ -12732,20 +12767,21 @@ function formatPartyFaintedSubject(
     resolvedNames.push(resolvePartyMemberDisplayName(entries[i]!.uid, state, index));
   }
   if (entries.length === 1) {
-    return resolvedNames[0] !== null ? `「${resolvedNames[0]}」` : '我方夜兽';
+    const singleName = resolvedNames[0] ?? null;
+    return singleName !== null ? singleName : '我方夜兽';
   }
   const named = resolvedNames.filter((n): n is string => n !== null);
   if (entries.length === 2) {
     if (named.length === 2) {
-      return `「${named[0]}」「${named[1]}」`;
+      return `${named[0]}、${named[1]}`;
     }
     if (named.length === 1) {
-      return `「${named[0]}」等 2 兽`;
+      return `${named[0]} 等 2 兽`;
     }
     return '我方 2 兽';
   }
   if (named.length >= 1) {
-    return `「${named[0]}」等 ${entries.length} 兽`;
+    return `${named[0]} 等 ${entries.length} 兽`;
   }
   return `我方 ${entries.length} 兽`;
 }
@@ -12798,7 +12834,7 @@ function resolveAllyFaintLethalCause(
       if (skillName === null) {
         return null;
       }
-      return includeDamage ? `遭「${skillName}」${safeDmg}伤` : `遭「${skillName}」`;
+      return includeDamage ? `遭「${skillName}」${safeDmg} 伤` : `遭「${skillName}」`;
     }
     if (
       prev.type === 'status_damage' &&
@@ -12813,10 +12849,10 @@ function resolveAllyFaintLethalCause(
         continue;
       }
       if (prev.statusId === 'corrode') {
-        return includeDamage ? `遭蚀毒${safeDmg}伤` : '遭蚀毒';
+        return includeDamage ? `遭蚀渊侵蚀 ${safeDmg} 伤` : '遭蚀渊侵蚀';
       }
       if (prev.statusId === 'ember_recoil') {
-        return includeDamage ? `燃血反噬${safeDmg}伤` : '燃血反噬';
+        return includeDamage ? `遭残薪燃血 ${safeDmg} 伤` : '遭残薪燃血';
       }
       return null;
     }
@@ -12848,11 +12884,11 @@ function formatPartyFaintedWhisper(
     entries.length === 1,
   );
   const isWipe = state.phase === 'gameover';
-  const tail = isWipe ? '全队力竭' : '力竭退阵';
+  const tail = isWipe ? '全队力竭' : '力竭退场';
   if (cause !== null) {
-    return `${prefix}${subject}${cause}·${tail}`;
+    return `${prefix}${subject} ${cause} · ${tail}`;
   }
-  return isWipe ? `${prefix}${subject}退阵·全队力竭` : `${prefix}${subject}力竭退阵`;
+  return isWipe ? `${prefix}${subject} 退阵 · 全队力竭` : `${prefix}${subject} 力竭退场`;
 }
 
 function formatSameTurnAllyKoClause(
@@ -12867,7 +12903,7 @@ function formatSameTurnAllyKoClause(
     return null;
   }
   const subject = formatPartyFaintedSubject(entries, state, index);
-  return state.phase === 'gameover' ? `${subject}全队力竭` : `${subject}力竭退阵`;
+  return state.phase === 'gameover' ? `${subject} 全队力竭` : `${subject} 力竭退场`;
 }
 
 function formatWhisperForEvent(
@@ -12904,7 +12940,7 @@ function formatWhisperForEvent(
       const name = sanitizeWhisperDisplayLabel(resolvedSpeciesName) ?? '未知异兽';
       const pct = bpToDisplayPct(ev.chanceBp);
       const sameTurnAllyKo = formatSameTurnAllyKoClause(state, index);
-      const koSuffix = sameTurnAllyKo !== null ? `·${sameTurnAllyKo}` : '';
+      const koSuffix = sameTurnAllyKo !== null ? ` · ${sameTurnAllyKo}` : '';
       if (ev.succeeded) {
         const baseSuccess = isCodexOnlyPactResolved(ev, state, partyUnchangedOnPact)
           ? `${prefix}结契成功！${name} 结契入谱 · 保留当前三兽（${pct}%）`
@@ -12912,9 +12948,11 @@ function formatWhisperForEvent(
         return `${baseSuccess}${koSuffix}`;
       }
       if (ev.enraged) {
-        const enrageStacks = resolveSafeBattleEnrageStacks(state, eventIndex);
-        const boostDetail = formatEnrageStatBoostDetail(enrageStacks);
-        return `${prefix}结契未果（${pct}%）· ${name}陷入激怒×${enrageStacks}（${boostDetail}）${koSuffix}`;
+        const enrageStacks =
+          isRecord(state.battle) && typeof state.battle.enemyEnrageStacks === 'number'
+            ? state.battle.enemyEnrageStacks
+            : undefined;
+        return `${prefix}结契未果（${pct}%）· ${name} 陷入激怒（${formatPactFailEnrageDetail(enrageStacks)}）${koSuffix}`;
       }
       return `${prefix}结契未果（${pct}%）· ${name} 挣脱封印${koSuffix}`;
     }
@@ -18195,6 +18233,7 @@ function projectBattle(
     safePartyMembersForBattle,
     battle.turn,
     index,
+    battle.enemyEnrageStacks,
   );
 
   return {
