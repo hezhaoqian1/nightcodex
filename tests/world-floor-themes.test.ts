@@ -1335,9 +1335,9 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
     expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.3))).toBe(true);
     expect(f2Rec.styles.includes(withAlpha(p2.abyssBg, 0.76))).toBe(true);
     expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.16))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha(p2.accentDark, 0.5))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha(p2.accentMid, 0.36))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha(p2.accentBright, 0.22))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha('#1C2C21', 0.12))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha('#314939', 0.04))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha('#506E5A', 0.04))).toBe(true);
 
     // 5. 3F seal court removes diagonal X clutter, uses warm parchment-pewter rim (R > G > B, separated from 5F violet), and restricts bronze brackets to even parity
     const p3 = FLOOR_THEMES[3].palette;
@@ -4357,7 +4357,7 @@ describe('1F Courtyard & 2F Broken-Stele Cloister architectural paving, corridor
       expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.4))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.wallTrimSubtle, 0.58))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.42))).toBe(true);
-      expect(patch.styles.includes(withAlpha(p2.accentBright, 0.24))).toBe(true);
+      expect(patch.styles.includes(withAlpha('#506E5A', 0.15))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.abyssBg, 0.8))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.38))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.abyssBg, 0.78))).toBe(true);
@@ -17272,7 +17272,7 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     // Layer A Variant tokens
     const v0HalfWashStyle = withAlpha(p2.floorWash, 0.28);
     const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.42);
-    const v0FracVeinStyle = withAlpha(p2.accentBright, 0.24);
+    const v0FracVeinStyle = withAlpha('#506E5A', 0.15);
     const v0FracDarkStyle = withAlpha(p2.abyssBg, 0.8);
     const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.38);
 
@@ -17288,8 +17288,8 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
 
     // Layer C Weathering tokens
-    const lichenDarkStyle = withAlpha(p2.accentDark, 0.2);
-    const lichenMidStyle = withAlpha(p2.accentMid, 0.12);
+    const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
+    const lichenMidStyle = withAlpha('#314939', 0.1);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
     const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.24);
 
@@ -17562,8 +17562,8 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.38);
     const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.38);
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
-    const lichenDarkStyle = withAlpha(p2.accentDark, 0.2);
-    const lichenMidStyle = withAlpha(p2.accentMid, 0.12);
+    const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
+    const lichenMidStyle = withAlpha('#314939', 0.1);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
     const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.24);
 
@@ -17921,7 +17921,7 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.4);
     const v0HalfWashStyle = withAlpha(p2.floorWash, 0.28);
     const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.42);
-    const v0FracVeinStyle = withAlpha(p2.accentBright, 0.24);
+    const v0FracVeinStyle = withAlpha('#506E5A', 0.15);
     const v0FracDarkStyle = withAlpha(p2.abyssBg, 0.8);
     const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.38);
     const v1MidWashStyle = withAlpha(p2.floorWash, 0.78);
@@ -17932,8 +17932,8 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.38);
     const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.38);
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
-    const lichenDarkStyle = withAlpha(p2.accentDark, 0.2);
-    const lichenMidStyle = withAlpha(p2.accentMid, 0.12);
+    const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
+    const lichenMidStyle = withAlpha('#314939', 0.1);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
     const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.24);
 

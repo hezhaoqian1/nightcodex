@@ -101,6 +101,17 @@ export interface FloorThemeSpec {
 
 const SLAB_WASH_ALPHAS = [0, 0.28, 0.56] as const;
 const STELE_ROOM_WASH_ALPHAS = [0, 0.56, 0.98] as const;
+/**
+ * Subdued moss-celadon stone-lichen pigment ramp (H ≈ 139°–140°) dedicated to 2F static
+ * stone terrain (corridor curbs/veins/lichen, room plaque/seam moss/veins/lichen, and
+ * wall-cap pediment patina), isolating static 2F stone from the high-chroma frost-aqua
+ * accents (`#194045`/`#277580`/`#5CD6E4`) reserved exclusively for 2F braziers & inlays.
+ */
+const STELE_STONE_MOSS = Object.freeze({
+  dark: '#1C2C21',
+  mid: '#314939',
+  bright: '#506E5A',
+});
 const BELL_CORRIDOR_WAVE_SWEEP = Math.PI * 0.4;
 const BELL_CORRIDOR_WAVE_COS = Math.cos(BELL_CORRIDOR_WAVE_SWEEP);
 const BELL_CORRIDOR_WAVE_SIN = Math.sin(BELL_CORRIDOR_WAVE_SWEEP);
@@ -299,8 +310,26 @@ const THEMED_MINIMAP_CELL_COLORS: Readonly<
     uniqueThemeHexes.add(cellOverride.wallVisible);
     uniqueThemeHexes.add(cellOverride.wallExplored);
   }
+  uniqueThemeHexes.add(STELE_STONE_MOSS.dark);
+  uniqueThemeHexes.add(STELE_STONE_MOSS.mid);
+  uniqueThemeHexes.add(STELE_STONE_MOSS.bright);
   registerAlphaTableHexes(Array.from(uniqueThemeHexes));
 }
+
+const STELE_MOSS_STYLES = Object.freeze({
+  dark12: withAlpha(STELE_STONE_MOSS.dark, 0.12),
+  dark16: withAlpha(STELE_STONE_MOSS.dark, 0.16),
+  dark18: withAlpha(STELE_STONE_MOSS.dark, 0.18),
+  mid04: withAlpha(STELE_STONE_MOSS.mid, 0.04),
+  mid06: withAlpha(STELE_STONE_MOSS.mid, 0.06),
+  mid08: withAlpha(STELE_STONE_MOSS.mid, 0.08),
+  mid10: withAlpha(STELE_STONE_MOSS.mid, 0.1),
+  bright04: withAlpha(STELE_STONE_MOSS.bright, 0.04),
+  bright15: withAlpha(STELE_STONE_MOSS.bright, 0.15),
+  pedimentWash: withAlpha(STELE_STONE_MOSS.dark, 0.38),
+  pedimentMid: withAlpha(STELE_STONE_MOSS.mid, 0.34),
+  pedimentBright: withAlpha(STELE_STONE_MOSS.bright, 0.28),
+});
 
 function buildMinimapPalette(floor: FloorNumber, p: FloorThemePalette): FloorMinimapPalette {
   const cellOverride = floor === 1 ? undefined : THEMED_MINIMAP_CELL_COLORS[floor];
@@ -858,10 +887,10 @@ function drawSteleCloisterCorridor(
   }
   ctx.stroke();
 
-  // 3b. Restrained celadon-lichen mortar patina ticks tucked along the recessed curb seams
-  //     (size >= 12; reuses corridor accentDark@0.20 + accentMid@0.06 so unique corridor rgba stays <= 24;
-  //     stacked floorWash -> accentDark@0.20 -> accentMid@0.06 stays strictly L = 0.021258 <= 0.022
-  //     < L(wallCap) with worst Machado CVD foeOchre/Protan = 4.566:1 >= 4.5:1;
+  // 3b. Restrained moss-celadon mortar patina ticks tucked along the recessed curb seams
+  //     (size >= 12; reuses corridor dark18 + mid06 so unique corridor rgba stays <= 24;
+  //     stacked floorWash -> dark18 -> mid06 stays strictly L = 0.01499 <= 0.022
+  //     < L(wallCap) with worst Machado CVD foeOchre/Protan = 5.012:1 >= 4.5:1;
   //     clears (0.14, 0.86) doorway sills and gates inner ticks clear of railStrong & fillet).
   if (size >= 12) {
     const curbDarkLW = Math.min(0.88 * scale, size * 0.04);
@@ -888,7 +917,7 @@ function drawSteleCloisterCorridor(
     const dIB1 = clampCoord(oppJointB + darkHalf, patinaMinA, patinaMaxA);
 
     if (dA1 > dA0 + 0.25 && dB1 > dB0 + 0.25) {
-      ctx.strokeStyle = withAlpha(p.accentDark, 0.2);
+      ctx.strokeStyle = STELE_MOSS_STYLES.dark18;
       ctx.lineWidth = curbDarkLW;
       ctx.beginPath();
       if (horiz) {
@@ -925,7 +954,7 @@ function drawSteleCloisterCorridor(
       const mIB0 = clampCoord(oppJointB - midHalf, patinaMinA, patinaMaxA);
       const mIB1 = clampCoord(oppJointB + midHalf, patinaMinA, patinaMaxA);
 
-      ctx.strokeStyle = withAlpha(p.accentMid, 0.06);
+      ctx.strokeStyle = STELE_MOSS_STYLES.mid06;
       ctx.lineWidth = curbMidLW;
       ctx.beginPath();
       if (horiz) {
@@ -989,7 +1018,7 @@ function drawSteleCloisterCorridor(
     }
     ctx.stroke();
 
-    ctx.strokeStyle = withAlpha(p.accentBright, 0.24);
+    ctx.strokeStyle = STELE_MOSS_STYLES.bright15;
     ctx.lineWidth = fracVeinLW;
     ctx.beginPath();
     if (horiz) {
@@ -1201,7 +1230,7 @@ function drawSteleCloisterCorridor(
         const fcMax = Math.max(fcMin, licCrossHi - rCross);
         const fa = clampCoord(baseAxis + offA * size * 0.1, faMin, faMax);
         const fc = clampCoord(baseCross + offC * crossAvail * 0.45, fcMin, fcMax);
-        ctx.fillStyle = i === fleckCount - 1 ? withAlpha(p.accentMid, 0.12) : withAlpha(p.accentDark, 0.2);
+        ctx.fillStyle = i === fleckCount - 1 ? STELE_MOSS_STYLES.mid10 : STELE_MOSS_STYLES.dark18;
         if (horiz) {
           fillLocalEllipse(ctx, x + fa, y + fc, rAxis, rCross);
         } else {
@@ -1520,9 +1549,9 @@ function drawSteleInlaidPlaque(
   const tabH = bedH - gap * 2;
   const bev = Math.max((outlineLW + bevelLW) * 0.5 + 0.12, 0.9 * scale);
 
-  // 3b. Restrained celadon-lichen corner moss crevices & recessed mortise bezel groove (size >= 12;
-  //     stacked floorWash -> accentDark@0.16 -> accentMid@0.08 stays strictly L = 0.021626 <= 0.022
-  //     < L(wallCap) with worst Machado CVD foeOchre/Protan = 4.543:1 >= 4.5:1 across all 9 foregrounds).
+  // 3b. Restrained moss-celadon corner moss crevices & recessed mortise bezel groove (size >= 12;
+  //     stacked floorWash -> dark16 -> mid08 stays strictly L = 0.01539 <= 0.022
+  //     < L(wallCap) with worst Machado CVD foeOchre/Protan = 4.980:1 >= 4.5:1 across all 19 foregrounds).
   if (size >= 12) {
     const moatX = gap * 0.5;
     const moatY = isUpright || size < 40 ? gap * 0.5 : gap * 0.4;
@@ -1535,7 +1564,7 @@ function drawSteleInlaidPlaque(
     if (mSpanX > 1 && mSpanY > 1) {
       const mossW = Math.min(mSpanX * 0.5, size * 0.16);
       const mossH = Math.min(mSpanY * 0.5, size * 0.16);
-      ctx.fillStyle = withAlpha(p.accentDark, 0.16);
+      ctx.fillStyle = STELE_MOSS_STYLES.dark16;
       ctx.fillRect(mX0, mY0, mossW, mossH);
       ctx.fillRect(mX1 - mossW, mY1 - mossH, mossW, mossH);
       if (!isUpright) {
@@ -1551,7 +1580,7 @@ function drawSteleInlaidPlaque(
         const bezelMossLW = Math.min(Math.max(0.45, 0.72 * scale), openMoat);
         const armX = mSpanX * 0.25;
         const armY = mSpanY * 0.25;
-        ctx.strokeStyle = withAlpha(p.accentMid, 0.08);
+        ctx.strokeStyle = STELE_MOSS_STYLES.mid08;
         ctx.lineWidth = bezelMossLW;
         ctx.beginPath();
         ctx.moveTo(mX0, mY0 + armY);
@@ -1947,12 +1976,12 @@ function drawSteleCloisterFloor(
     if (smMaxX >= smMinX) {
       const sm1X = clampCoord(topJointX, smMinX, smMaxX);
       const sm2X = clampCoord(botJointX, smMinX, smMaxX);
-      ctx.fillStyle = withAlpha(p.accentDark, 0.16);
+      ctx.fillStyle = STELE_MOSS_STYLES.dark16;
       ctx.fillRect(sm1X - seamMossHalfW, row1Y - seamMossH * 0.5, seamMossHalfW * 2, seamMossH);
       ctx.fillRect(sm2X - seamMossHalfW, row2Y - seamMossH * 0.5, seamMossHalfW * 2, seamMossH);
 
       const smFilHalfW = size * 0.065;
-      ctx.strokeStyle = withAlpha(p.accentMid, 0.08);
+      ctx.strokeStyle = STELE_MOSS_STYLES.mid08;
       ctx.lineWidth = Math.max(0.7, 0.85 * scale);
       ctx.beginPath();
       ctx.moveTo(sm1X - smFilHalfW, row1Y);
@@ -2034,7 +2063,7 @@ function drawSteleCloisterFloor(
       ctx.stroke();
     }
 
-    ctx.strokeStyle = withAlpha(p.accentBright, 0.22);
+    ctx.strokeStyle = STELE_MOSS_STYLES.bright04;
     ctx.lineWidth = Math.max(0.7, 0.85 * scale);
     ctx.beginPath();
     ctx.moveTo(startX - 0.5 * scale, startY - 0.5 * scale);
@@ -2070,13 +2099,13 @@ function drawSteleCloisterFloor(
       const fx = clampCoord(rawFx, x + rx + 0.1, x + size - rx - 0.1);
       const fy = clampCoord(rawFy, y + ry + 0.1, y + size - ry - 0.1);
       if (i === fleckCount - 1) {
-        ctx.fillStyle = withAlpha(p.accentBright, 0.22);
+        ctx.fillStyle = STELE_MOSS_STYLES.bright04;
         fillLocalEllipse(ctx, fx, fy, rx * 0.78, ry * 0.78);
       } else if (i >= fleckCount - 3) {
-        ctx.fillStyle = withAlpha(p.accentMid, 0.36);
+        ctx.fillStyle = STELE_MOSS_STYLES.mid04;
         fillLocalEllipse(ctx, fx, fy, rx * 0.88, ry * 0.88);
       } else {
-        ctx.fillStyle = withAlpha(p.accentDark, 0.5);
+        ctx.fillStyle = STELE_MOSS_STYLES.dark12;
         fillLocalEllipse(ctx, fx, fy, rx, ry);
       }
     }
@@ -7307,7 +7336,7 @@ function drawSteleCloisterWallCapPedimentRelief(
     closeSubpathOrLineTo(ctx, x0, y1);
     ctx.fill();
 
-    // 2. Weathered celadon-lichen patina wash nested inside the stepped pediment basin (accentDark@0.38).
+    // 2. Weathered moss-celadon patina wash nested inside the stepped pediment basin (dark@0.38).
     const washInset = halfS * 0.72;
     const washLeft = earL + washInset;
     const washRight = earR - washInset;
@@ -7316,7 +7345,7 @@ function drawSteleCloisterWallCapPedimentRelief(
     if (washRight > washLeft + 0.6 && washBot > washTop + 0.6) {
       const washMidX = washLeft + (washRight - washLeft) * 0.64;
       const washSlopeY = washTop + (washBot - washTop) * 0.34;
-      ctx.fillStyle = withAlpha(p.accentDark, 0.38);
+      ctx.fillStyle = STELE_MOSS_STYLES.pedimentWash;
       ctx.beginPath();
       ctx.moveTo(washLeft, washBot);
       ctx.lineTo(washLeft, washTop);
@@ -7327,7 +7356,7 @@ function drawSteleCloisterWallCapPedimentRelief(
       ctx.fill();
     }
 
-    // 3. Inscribed celadon-lichen crown bar & nested pediment vault accent (accentMid@0.34).
+    // 3. Inscribed moss-celadon crown bar & nested pediment vault accent (mid@0.34).
     const barPadX = halfS + patinaW * 0.5 + innerW * 0.04;
     const barX0 = earL + barPadX;
     const barX1 = earR - Math.max(barPadX, chipX * 0.92 + patinaW * 0.5);
@@ -7336,7 +7365,7 @@ function drawSteleCloisterWallCapPedimentRelief(
     const canDrawCrown = innerCrownR > patinaW * 0.5 + 0.2;
     const canDrawBar = barX1 > barX0 + 0.6 && barY - patinaW * 0.5 > y0 && barY + patinaW * 0.5 < y1;
     if (canDrawCrown || canDrawBar) {
-      ctx.strokeStyle = withAlpha(p.accentMid, 0.34);
+      ctx.strokeStyle = STELE_MOSS_STYLES.pedimentMid;
       ctx.lineWidth = patinaW;
       ctx.beginPath();
       if (canDrawCrown) {
@@ -7350,7 +7379,7 @@ function drawSteleCloisterWallCapPedimentRelief(
       ctx.stroke();
     }
 
-    // 4. Subtle celadon mineral catchlight along the recessed pediment ledge & left ear plinth (accentBright@0.28).
+    // 4. Subtle moss-celadon mineral catchlight along the recessed pediment ledge & left ear plinth (bright@0.28).
     const glX0 = earL + halfS + catchW * 0.5 + innerW * 0.06;
     const glX1 = cx + crownR * 0.46;
     const glY = plinthY - Math.max(catchW * 0.72, bodySpan * 0.18);
@@ -7358,7 +7387,7 @@ function drawSteleCloisterWallCapPedimentRelief(
     const earGlX1 = earL - halfS * 0.4;
     const earGlY = plinthY + (y1 - plinthY) * 0.46;
     if (glX1 > glX0 + 0.5 && glY - catchW * 0.5 > y0 && glY + catchW * 0.5 < y1) {
-      ctx.strokeStyle = withAlpha(p.accentBright, 0.28);
+      ctx.strokeStyle = STELE_MOSS_STYLES.pedimentBright;
       ctx.lineWidth = catchW;
       ctx.beginPath();
       ctx.moveTo(glX0, glY);
@@ -7714,7 +7743,7 @@ const SPECIAL_ROOM_INLAY_STYLES: Readonly<Record<FloorNumber, FloorSpecialRoomIn
     5: buildFloorSpecialRoomInlayStyles(5, FLOOR_THEMES[5].palette),
   });
 
-const EMPTY_INLAY_LINE_DASH: number[] = [];
+const EMPTY_INLAY_LINE_DASH: readonly number[] = Object.freeze<number[]>([]);
 
 function isValidSpecialRoomFloorNumber(floor: unknown): floor is FloorNumber {
   return floor === 1 || floor === 2 || floor === 3 || floor === 4 || floor === 5;
@@ -8514,8 +8543,6 @@ export function drawSpecialRoomSurroundingInlay(
 ): void {
   if (
     !hasSpecialRoomInlayCanvasCtx(ctx) ||
-    !isValidFloorTheme(theme) ||
-    !isValidSpecialRoomFloorNumber(theme.floor) ||
     !isFramedSpecialRoomMarker(marker) ||
     !Number.isInteger(relDx) ||
     !Number.isInteger(relDy) ||
@@ -8529,6 +8556,19 @@ export function drawSpecialRoomSurroundingInlay(
     !Number.isFinite(size) ||
     size < 16
   ) {
+    return;
+  }
+
+  let floorNum: unknown;
+  try {
+    if (!isValidFloorTheme(theme)) {
+      return;
+    }
+    floorNum = theme.floor;
+  } catch {
+    return;
+  }
+  if (!isValidSpecialRoomFloorNumber(floorNum)) {
     return;
   }
 
@@ -8557,7 +8597,7 @@ export function drawSpecialRoomSurroundingInlay(
     return;
   }
 
-  const floorStyles = SPECIAL_ROOM_INLAY_STYLES[theme.floor];
+  const floorStyles = SPECIAL_ROOM_INLAY_STYLES[floorNum];
   const grooveW = Math.min(Math.max(0.9, 1.8 * scale), size * 0.06);
   const heavyW = Math.min(Math.max(1.1, 2.2 * scale), size * 0.075);
   const accentW = Math.min(Math.max(0.72, 1.25 * scale), size * 0.045);
