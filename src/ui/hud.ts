@@ -4885,7 +4885,213 @@ export function mountHud(
   }
   const dialogScanBranches: DialogScanBranch[] = [];
 
-  function isDialogElementHidden(el: unknown, stopAt: unknown = container): boolean {
+  let cachedVisibleDialogEl: unknown = null;
+  let cachedVisibleDialogStopAt: unknown = null;
+  const cachedDialogChainNodes: unknown[] = [];
+  const cachedDialogChainIds: string[] = [];
+  const cachedDialogChainClasses: string[] = [];
+  const cachedDialogChainDisplays: string[] = [];
+  const cachedDialogChainVisibilities: string[] = [];
+  const cachedDialogChainCssTexts: string[] = [];
+  const cachedDialogChainAttrCounts: number[] = [];
+  const cachedDialogChainAttrKeys: string[] = [];
+  const cachedDialogChainAttrVals: string[] = [];
+
+  function invalidateSteadyVisibleDialogCache(): void {
+    cachedVisibleDialogEl = null;
+    cachedVisibleDialogStopAt = null;
+    cachedDialogChainNodes.length = 0;
+    cachedDialogChainIds.length = 0;
+    cachedDialogChainClasses.length = 0;
+    cachedDialogChainDisplays.length = 0;
+    cachedDialogChainVisibilities.length = 0;
+    cachedDialogChainCssTexts.length = 0;
+    cachedDialogChainAttrCounts.length = 0;
+    cachedDialogChainAttrKeys.length = 0;
+    cachedDialogChainAttrVals.length = 0;
+  }
+
+  function readSafeNodeStringProp(node: unknown, prop: 'id' | 'className'): string | null {
+    try {
+      const v = (node as Record<string, unknown>)[prop];
+      return typeof v === 'string' ? v : '';
+    } catch {
+      return null;
+    }
+  }
+
+  const dialogStyleReadScratch = { disp: '', vis: '', cssText: '' };
+
+  function readSafeInlineStyleFields(node: unknown): boolean {
+    try {
+      const st = (
+        node as {
+          readonly style?: {
+            readonly display?: unknown;
+            readonly visibility?: unknown;
+            readonly cssText?: unknown;
+          } | null;
+        }
+      ).style;
+      if (st == null || typeof st !== 'object') {
+        dialogStyleReadScratch.disp = '';
+        dialogStyleReadScratch.vis = '';
+        dialogStyleReadScratch.cssText = '';
+        return true;
+      }
+      dialogStyleReadScratch.disp = typeof st.display === 'string' ? st.display : '';
+      dialogStyleReadScratch.vis = typeof st.visibility === 'string' ? st.visibility : '';
+      dialogStyleReadScratch.cssText = typeof st.cssText === 'string' ? st.cssText : '';
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function readSafeNamedNodeMap(
+    node: unknown,
+  ): ArrayLike<{ readonly name?: unknown; readonly value?: unknown }> | null {
+    try {
+      const attrs = (node as { readonly attributes?: unknown }).attributes;
+      if (attrs == null || typeof attrs !== 'object') {
+        return null;
+      }
+      const len = (attrs as { readonly length?: unknown }).length;
+      if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > 128) {
+        return null;
+      }
+      return attrs as ArrayLike<{ readonly name?: unknown; readonly value?: unknown }>;
+    } catch {
+      return null;
+    }
+  }
+
+  // R69-B8O R2 ([R136-2][P1]): Zero-allocation full-chain identity + style + attribute verification
+  // walking from `el` all the way past `stopAt` (`container`) to `documentElement`.
+  function matchesSteadyVisibleDialogCache(el: unknown, stopAt: unknown): boolean {
+    if (
+      cachedDialogChainNodes.length === 0 ||
+      el !== cachedVisibleDialogEl ||
+      stopAt !== cachedVisibleDialogStopAt
+    ) {
+      return false;
+    }
+    let cur: unknown = el;
+    let nodeIdx = 0;
+    let attrCursor = 0;
+    const expectedNodes = cachedDialogChainNodes.length;
+    while (cur !== null && cur !== undefined && !isNonElementNode(cur) && nodeIdx < 64) {
+      if (nodeIdx >= expectedNodes || cur !== cachedDialogChainNodes[nodeIdx]) {
+        return false;
+      }
+      const idVal = readSafeNodeStringProp(cur, 'id');
+      const clsVal = readSafeNodeStringProp(cur, 'className');
+      if (idVal === null || clsVal === null) {
+        return false;
+      }
+      if (
+        idVal !== cachedDialogChainIds[nodeIdx] ||
+        clsVal !== cachedDialogChainClasses[nodeIdx]
+      ) {
+        return false;
+      }
+      if (
+        !readSafeInlineStyleFields(cur) ||
+        dialogStyleReadScratch.disp !== cachedDialogChainDisplays[nodeIdx] ||
+        dialogStyleReadScratch.vis !== cachedDialogChainVisibilities[nodeIdx] ||
+        dialogStyleReadScratch.cssText !== cachedDialogChainCssTexts[nodeIdx]
+      ) {
+        return false;
+      }
+      const attrs = readSafeNamedNodeMap(cur);
+      if (attrs === null) {
+        return false;
+      }
+      const attrLen = attrs.length;
+      if (attrLen !== cachedDialogChainAttrCounts[nodeIdx]) {
+        return false;
+      }
+      for (let a = 0; a < attrLen; a += 1) {
+        let name: unknown;
+        let val: unknown;
+        try {
+          const item = attrs[a];
+          name = item?.name;
+          val = item?.value;
+        } catch {
+          return false;
+        }
+        if (
+          typeof name !== 'string' ||
+          typeof val !== 'string' ||
+          name !== cachedDialogChainAttrKeys[attrCursor] ||
+          val !== cachedDialogChainAttrVals[attrCursor]
+        ) {
+          return false;
+        }
+        attrCursor += 1;
+      }
+      cur = getNextParentSafe(cur);
+      nodeIdx += 1;
+    }
+    return nodeIdx === expectedNodes && attrCursor === cachedDialogChainAttrKeys.length;
+  }
+
+  function recordSteadyVisibleDialogCache(el: unknown, stopAt: unknown): void {
+    invalidateSteadyVisibleDialogCache();
+    let cur: unknown = el;
+    let hops = 0;
+    while (cur !== null && cur !== undefined && !isNonElementNode(cur) && hops < 64) {
+      const idVal = readSafeNodeStringProp(cur, 'id');
+      const clsVal = readSafeNodeStringProp(cur, 'className');
+      const stOk = readSafeInlineStyleFields(cur);
+      const attrs = readSafeNamedNodeMap(cur);
+      if (idVal === null || clsVal === null || !stOk || attrs === null) {
+        invalidateSteadyVisibleDialogCache();
+        return;
+      }
+      const attrLen = attrs.length;
+      cachedDialogChainNodes.push(cur);
+      cachedDialogChainIds.push(idVal);
+      cachedDialogChainClasses.push(clsVal);
+      cachedDialogChainDisplays.push(dialogStyleReadScratch.disp);
+      cachedDialogChainVisibilities.push(dialogStyleReadScratch.vis);
+      cachedDialogChainCssTexts.push(dialogStyleReadScratch.cssText);
+      cachedDialogChainAttrCounts.push(attrLen);
+      for (let a = 0; a < attrLen; a += 1) {
+        let name: unknown;
+        let val: unknown;
+        try {
+          const item = attrs[a];
+          name = item?.name;
+          val = item?.value;
+        } catch {
+          invalidateSteadyVisibleDialogCache();
+          return;
+        }
+        if (typeof name !== 'string' || typeof val !== 'string') {
+          invalidateSteadyVisibleDialogCache();
+          return;
+        }
+        cachedDialogChainAttrKeys.push(name);
+        cachedDialogChainAttrVals.push(val);
+      }
+      cur = getNextParentSafe(cur);
+      hops += 1;
+    }
+    if (cur !== null && cur !== undefined && !isNonElementNode(cur)) {
+      invalidateSteadyVisibleDialogCache();
+      return;
+    }
+    cachedVisibleDialogEl = el;
+    cachedVisibleDialogStopAt = stopAt;
+  }
+
+  function isDialogElementHidden(
+    el: unknown,
+    stopAt: unknown = container,
+    allowSteadyVisibleCache = false,
+  ): boolean {
     if (isNonElementNode(el)) {
       return true;
     }
@@ -4893,15 +5099,24 @@ export function mountHud(
     // Short-circuit disconnected, self-hidden, or ancestor-[hidden]/inline-hidden dialogs first.
     try {
       if ((el as { readonly isConnected?: unknown }).isConnected === false) {
+        if (el === cachedVisibleDialogEl) {
+          invalidateSteadyVisibleDialogCache();
+        }
         return true;
       }
     } catch {
       // Ignore hostile isConnected getter.
     }
     if (isNodeSelfHidden(el, false)) {
+      if (el === cachedVisibleDialogEl) {
+        invalidateSteadyVisibleDialogCache();
+      }
       return true;
     }
     if (safeClosest(el, '[hidden]') != null) {
+      if (el === cachedVisibleDialogEl) {
+        invalidateSteadyVisibleDialogCache();
+      }
       return true;
     }
     let cur: unknown = getNextParentSafe(el);
@@ -4914,13 +5129,22 @@ export function mountHud(
       hops < 64
     ) {
       if (isNodeSelfHidden(cur, false)) {
+        if (el === cachedVisibleDialogEl) {
+          invalidateSteadyVisibleDialogCache();
+        }
         return true;
       }
       cur = getNextParentSafe(cur);
       hops += 1;
     }
+    if (allowSteadyVisibleCache && matchesSteadyVisibleDialogCache(el, stopAt)) {
+      return false;
+    }
     // Pass 2 (computed style only if Pass 1 did not already prove the dialog hidden):
     if (isNodeComputedHidden(el)) {
+      if (el === cachedVisibleDialogEl) {
+        invalidateSteadyVisibleDialogCache();
+      }
       return true;
     }
     cur = getNextParentSafe(el);
@@ -4933,19 +5157,27 @@ export function mountHud(
       hops < 64
     ) {
       if (isNodeComputedHidden(cur)) {
+        if (el === cachedVisibleDialogEl) {
+          invalidateSteadyVisibleDialogCache();
+        }
         return true;
       }
       cur = getNextParentSafe(cur);
       hops += 1;
     }
+    if (allowSteadyVisibleCache) {
+      recordSteadyVisibleDialogCache(el, stopAt);
+    } else if (cachedVisibleDialogEl !== null && el !== cachedVisibleDialogEl) {
+      invalidateSteadyVisibleDialogCache();
+    }
     return false;
   }
 
-  function isExternalDialogHidden(el: unknown): boolean {
-    return isDialogElementHidden(el, null);
+  function isExternalDialogHidden(el: unknown, allowSteadyVisibleCache = false): boolean {
+    return isDialogElementHidden(el, null, allowSteadyVisibleCache);
   }
 
-  function hasInContainerVisibleDialog(): boolean {
+  function hasInContainerVisibleDialog(allowSteadyVisibleCache = false): boolean {
     let containerChildren: unknown;
     try {
       containerChildren = (container as { readonly children?: unknown }).children;
@@ -5007,7 +5239,7 @@ export function mountHud(
 
             if (!isNodeSelfHidden(node, false)) {
               if (safeGetAttributeRaw(node, 'role') === 'dialog') {
-                if (!isDialogElementHidden(node, container)) {
+                if (!isDialogElementHidden(node, container, allowSteadyVisibleCache)) {
                   return true;
                 }
               } else if (
@@ -5078,7 +5310,7 @@ export function mountHud(
         el !== undefined &&
         typeof el === 'object' &&
         el !== mixerPopover &&
-        !isDialogElementHidden(el, container)
+        !isDialogElementHidden(el, container, allowSteadyVisibleCache)
       ) {
         return true;
       }
@@ -5087,32 +5319,50 @@ export function mountHud(
   }
 
   function resolveNearestElementSafe(node: unknown): unknown {
-    let cur: unknown = node;
-    let hops = 0;
-    const seen = new Set<unknown>();
+    // R69-B8O ([R133-4][P2]): 0-hop fast return avoids allocating new Set() on steady frames
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return null;
+    }
+    if (!isNonElementNode(node) && !isHudNonElementNodeSafe(node)) {
+      return node;
+    }
+    let cur: unknown = getNextParentSafe(node);
+    let hops = 1;
+    let seen: Set<unknown> | null = null;
     while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 32) {
-      if (seen.has(cur)) {
+      if (cur === node || (seen !== null && seen.has(cur))) {
         return null;
       }
-      seen.add(cur);
       if (!isNonElementNode(cur) && !isHudNonElementNodeSafe(cur)) {
         return cur;
       }
+      if (seen === null) {
+        seen = new Set<unknown>();
+        seen.add(node);
+      }
+      seen.add(cur);
       cur = getNextParentSafe(cur);
       hops += 1;
     }
     return null;
   }
 
-  function hasOtherVisibleDialog(): boolean {
-    if (hasInContainerVisibleDialog()) {
+  function hasOtherVisibleDialog(allowSteadyVisibleCache = false): boolean {
+    if (hasInContainerVisibleDialog(allowSteadyVisibleCache)) {
       return true;
     }
     const activeEl = getActiveElementSafe();
     const activeElementNode = resolveNearestElementSafe(activeEl);
     const activeDlg = safeClosest(activeElementNode, '[role="dialog"]');
-    if (activeDlg !== null && activeDlg !== mixerPopover && !isExternalDialogHidden(activeDlg)) {
+    if (
+      activeDlg !== null &&
+      activeDlg !== mixerPopover &&
+      !isExternalDialogHidden(activeDlg, allowSteadyVisibleCache)
+    ) {
       return true;
+    }
+    if (cachedVisibleDialogEl !== null) {
+      invalidateSteadyVisibleDialogCache();
     }
     return false;
   }
@@ -5930,14 +6180,24 @@ export function mountHud(
   pactPopover.hidden = true;
 
   const pactPopHead = createEl('div', 'nc-pact-pop-head');
+  const pactPopTitleGroup = createEl('div', 'nc-pact-pop-title-group');
   const pactPopTitle = createEl('strong', 'nc-pact-pop-title', '');
+  const pactPopScrollCue = createEl('span', 'nc-pact-pop-scroll-cue nc-num');
+  pactPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-prefix', '↓ '));
+  pactPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-ext', '下滑'));
+  pactPopScrollCue.appendChild(createEl('span', 'nc-scroll-cue-tail', '更多'));
+  pactPopScrollCue.title = '按 ↑/↓ 或 PageUp/PageDown 或滚轮浏览更多结契细则';
+  pactPopScrollCue.setAttribute('aria-hidden', 'true');
+  pactPopScrollCue.hidden = true;
+  pactPopTitleGroup.appendChild(pactPopTitle);
+  pactPopTitleGroup.appendChild(pactPopScrollCue);
   const pactPopMeta = createEl('div', 'nc-pact-pop-meta nc-num');
   const pactPopChance = createEl('span', 'nc-pact-pop-chance nc-num', '0%');
   const pactPopAttempts = createEl('span', 'nc-pact-pop-attempts nc-num', '');
   pactPopAttempts.hidden = true;
   pactPopMeta.appendChild(pactPopChance);
   pactPopMeta.appendChild(pactPopAttempts);
-  pactPopHead.appendChild(pactPopTitle);
+  pactPopHead.appendChild(pactPopTitleGroup);
   pactPopHead.appendChild(pactPopMeta);
 
   const pactPopBody = createEl('div', 'nc-pact-pop-body');
@@ -7547,6 +7807,129 @@ export function mountHud(
     }
   }
 
+  let pactPopScrollCueRaf: number | null = null;
+  let lastPactPopScrollCueState: TargetPopoverOverflowState = TARGET_POPOVER_NO_OVERFLOW;
+  let lastPactPopTargetName = '';
+  let pactPopGeomSh = 0;
+  let pactPopGeomCh = 0;
+  let pactPopGeomSt = 0;
+  let pactPopGeomCacheValid = false;
+  let pactPopGeomCacheRaf: number | null = null;
+
+  function invalidatePactPopoverGeomCache(): void {
+    pactPopGeomCacheValid = false;
+    if (pactPopGeomCacheRaf !== null) {
+      const caf = globalThis.cancelAnimationFrame;
+      if (typeof caf === 'function') {
+        runBestEffort(() => caf(pactPopGeomCacheRaf!));
+      }
+      pactPopGeomCacheRaf = null;
+    }
+  }
+
+  function schedulePactPopoverGeomCacheInvalidate(): void {
+    if (pactPopGeomCacheRaf !== null) {
+      return;
+    }
+    const raf = globalThis.requestAnimationFrame;
+    if (typeof raf === 'function') {
+      let completedSync = false;
+      const id = raf(() => {
+        completedSync = true;
+        pactPopGeomCacheRaf = null;
+        pactPopGeomCacheValid = false;
+      });
+      if (!completedSync) {
+        pactPopGeomCacheRaf = id;
+      }
+    }
+  }
+
+  function cancelPactPopoverScrollCueRaf(): void {
+    if (pactPopScrollCueRaf !== null) {
+      const caf = globalThis.cancelAnimationFrame;
+      if (typeof caf === 'function') {
+        runBestEffort(() => caf(pactPopScrollCueRaf!));
+      }
+      pactPopScrollCueRaf = null;
+    }
+  }
+
+  function applyPactPopoverScrollCue(next: TargetPopoverOverflowState): void {
+    if (lastPactPopScrollCueState === next) {
+      return;
+    }
+    lastPactPopScrollCueState = next;
+    const nextHidden = next === TARGET_POPOVER_NO_OVERFLOW;
+    const nextReached = next === TARGET_POPOVER_AT_BOTTOM;
+    if (pactPopScrollCue.hidden !== nextHidden) {
+      pactPopScrollCue.hidden = nextHidden;
+    }
+    setElementClass(pactPopScrollCue, 'nc-pact-pop-scroll-cue--reached', nextReached);
+  }
+
+  function resetPactPopoverScrollCue(): void {
+    applyPactPopoverScrollCue(TARGET_POPOVER_NO_OVERFLOW);
+  }
+
+  function measurePactPopoverOverflow(): TargetPopoverOverflowState {
+    let sh = 0;
+    let ch = 0;
+    let st = 0;
+    try {
+      sh = Number((pactPopover as { readonly scrollHeight?: unknown }).scrollHeight);
+      ch = Number((pactPopover as { readonly clientHeight?: unknown }).clientHeight);
+      st = Number((pactPopover as { readonly scrollTop?: unknown }).scrollTop);
+    } catch {
+      return TARGET_POPOVER_NO_OVERFLOW;
+    }
+    return computeTargetPopoverOverflowState(sh, ch, st);
+  }
+
+  function syncPactPopoverScrollCue(): void {
+    if (destroyed || pactPopover.hidden) {
+      resetPactPopoverScrollCue();
+      return;
+    }
+    applyPactPopoverScrollCue(measurePactPopoverOverflow());
+  }
+
+  function schedulePactPopoverScrollCue(): void {
+    cancelPactPopoverScrollCueRaf();
+    if (destroyed || pactPopover.hidden) {
+      resetPactPopoverScrollCue();
+      return;
+    }
+    const raf = globalThis.requestAnimationFrame;
+    if (typeof raf === 'function') {
+      let completedSync = false;
+      const rafId = raf(() => {
+        completedSync = true;
+        pactPopScrollCueRaf = null;
+        syncPactPopoverScrollCue();
+      });
+      if (!completedSync) {
+        pactPopScrollCueRaf = rafId;
+      }
+    }
+  }
+
+  const onPactPopoverScroll = (): void => {
+    if (destroyed) {
+      return;
+    }
+    invalidatePactPopoverGeomCache();
+    syncPactPopoverScrollCue();
+  };
+
+  function resetPactPopoverScrollTopSafe(): void {
+    try {
+      (pactPopover as { scrollTop: number }).scrollTop = 0;
+    } catch {
+      // Ignore read-only scrollTop stubs in headless tests.
+    }
+  }
+
   function clearPactPopoverHoverCloseTimer(): void {
     if (pactPopoverHoverCloseTimer !== null) {
       globalThis.clearTimeout(pactPopoverHoverCloseTimer);
@@ -7571,9 +7954,14 @@ export function mountHud(
 
   function closePactPopover(): void {
     clearPactPopoverHoverCloseTimer();
+    cancelPactPopoverScrollCueRaf();
+    invalidatePactPopoverGeomCache();
+    resetPactPopoverScrollTopSafe();
+    resetPactPopoverScrollCue();
     pactPopoverHovered = false;
     pactPopoverFocused = false;
     pactPopoverPinned = false;
+    lastPactPopTargetName = '';
     lastPactMemoBindingRef = null;
     factorBonusChip.setAttribute?.('aria-expanded', 'false');
     if (!pactPopover.hidden || lastPactPopoverKey !== '') {
@@ -7732,7 +8120,11 @@ export function mountHud(
       `${hasBreakdown ? 1 : 0}|${basePct ?? ''}|${weakBonus}|${sameClanCount}|${sameClanBonus}|${hostilityPenalty}|${safeTargetH ?? ''}|${safeFloorH ?? ''}|${safeEnrage}|${bonusPct}\u0000` +
       `${bonusDetails.join('|')}\u0000${rawHint}\u0000${showShiftPNote ? 1 : 0}`;
 
-    if (lastPactPopoverKey !== nextKey) {
+    const wasPactPopHidden = pactPopover.hidden;
+    const pactContentChanged = lastPactPopoverKey !== nextKey;
+    const pactTargetChanged = lastPactPopTargetName !== safeTargetName;
+
+    if (pactContentChanged) {
       lastPactPopoverKey = nextKey;
       pactPopTitle.textContent = `✦ 结契预判 · ${safeTargetName}`;
       pactPopChance.textContent = `${chance}%`;
@@ -7857,9 +8249,19 @@ export function mountHud(
       syncRelicPopover();
     }
 
-    if (pactPopover.hidden) {
+    if (wasPactPopHidden) {
       pactPopover.hidden = false;
       setElementClass(root, 'nc-hud--pact-open', true);
+    }
+    if (wasPactPopHidden || pactTargetChanged) {
+      lastPactPopTargetName = safeTargetName;
+      invalidatePactPopoverGeomCache();
+      resetPactPopoverScrollTopSafe();
+    } else if (pactContentChanged) {
+      invalidatePactPopoverGeomCache();
+    }
+    if (wasPactPopHidden || pactContentChanged || pactTargetChanged) {
+      schedulePactPopoverScrollCue();
     }
     if (!factorBonusChip.hidden) {
       factorBonusChip.setAttribute?.('aria-expanded', 'true');
@@ -9073,6 +9475,7 @@ export function mountHud(
       return undefined;
     }
     if (isSynergyStripAncestorHidden()) {
+      resetDownsideLedgerMeasureCache();
       lastDownsideLedgerWasUnmeasured = true;
       return undefined;
     }
@@ -11959,7 +12362,16 @@ export function mountHud(
           return false;
         }
       }
-      if (!Number.isFinite(sh) || !Number.isFinite(ch) || !Number.isFinite(st) || ch <= 0 || sh - ch <= 2) {
+      if (!Number.isFinite(sh) || !Number.isFinite(ch) || !Number.isFinite(st) || ch <= 0) {
+        return false;
+      }
+      if (sh - ch <= 2) {
+        // @mon-core [AUD-10I-5][P2]: Populate geom cache even when non-overflowing so 30-60Hz key-repeat avoids repeated reflow reads
+        targetPopGeomSh = sh;
+        targetPopGeomCh = ch;
+        targetPopGeomSt = st;
+        targetPopGeomCacheValid = true;
+        scheduleTargetPopoverGeomCacheInvalidate();
         return false;
       }
       const maxScroll = Math.max(0, Math.ceil(sh - ch));
@@ -12056,6 +12468,131 @@ export function mountHud(
     if (prevOverrideKey !== nextOverrideKey || !wasPinned) {
       handlers?.onUiSound?.('focus');
     }
+    return true;
+  }
+
+  function handlePactPopoverKeyDown(
+    event: KeyboardEvent,
+    getOtherDialogOpen?: () => boolean,
+    precomputed?: {
+      readonly key?: string;
+      readonly getActiveEl?: () => Element | null;
+      readonly isEditable?: () => boolean;
+    },
+  ): boolean {
+    if (
+      destroyed ||
+      mixerOpen ||
+      event.defaultPrevented ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
+      return false;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return false;
+    }
+    if (pactPopover.hidden || !isPactPopoverOpen() || !canShowPactPopover()) {
+      return false;
+    }
+    const key =
+      precomputed?.key !== undefined ? precomputed.key : resolveTargetNavKey(event);
+    if (
+      key !== 'ArrowUp' &&
+      key !== 'ArrowDown' &&
+      key !== 'PageUp' &&
+      key !== 'PageDown' &&
+      key !== 'Home' &&
+      key !== 'End'
+    ) {
+      return false;
+    }
+    const activeEl =
+      precomputed?.getActiveEl !== undefined ? precomputed.getActiveEl() : getActiveElementSafe();
+    const hasEditableTarget =
+      precomputed?.isEditable !== undefined
+        ? precomputed.isEditable()
+        : isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl);
+    if (hasEditableTarget) {
+      return false;
+    }
+    const focusInPactUi =
+      activeEl !== null &&
+      (isTargetContainedIn(pactPopover, activeEl) ||
+        isTargetContainedIn(bindingFactors, activeEl) ||
+        isTargetContainedIn(pactSlot, activeEl));
+    if (!focusInPactUi) {
+      if (
+        (activeEl !== null &&
+          (isTargetContainedIn(battleLogDrawer, activeEl) ||
+            isTargetContainedIn(mixerPopover, activeEl))) ||
+        isExternalInteractiveFocusTarget(activeEl) ||
+        isExternalInteractiveFocusTarget(event.target)
+      ) {
+        return false;
+      }
+    }
+    if (hasVisibleBlockingModal() || (getOtherDialogOpen ? getOtherDialogOpen() : hasOtherVisibleDialog())) {
+      return false;
+    }
+
+    let sh = 0;
+    let ch = 0;
+    let st = 0;
+    if (event.repeat && pactPopGeomCacheValid) {
+      sh = pactPopGeomSh;
+      ch = pactPopGeomCh;
+      st = pactPopGeomSt;
+    } else {
+      try {
+        sh = Number((pactPopover as { readonly scrollHeight?: unknown }).scrollHeight);
+        ch = Number((pactPopover as { readonly clientHeight?: unknown }).clientHeight);
+        st = Number((pactPopover as { readonly scrollTop?: unknown }).scrollTop);
+      } catch {
+        return false;
+      }
+    }
+    if (!Number.isFinite(sh) || !Number.isFinite(ch) || !Number.isFinite(st) || ch <= 0) {
+      return false;
+    }
+    if (sh - ch <= 2) {
+      pactPopGeomSh = sh;
+      pactPopGeomCh = ch;
+      pactPopGeomSt = st;
+      pactPopGeomCacheValid = true;
+      schedulePactPopoverGeomCacheInvalidate();
+      return false;
+    }
+    const maxScroll = Math.max(0, Math.ceil(sh - ch));
+    const curScroll = Math.min(maxScroll, Math.max(0, st));
+    const lineStep = Math.max(36, Math.round(ch * 0.45));
+    const pageStep = Math.max(56, Math.round(ch * 0.85));
+    const nextScrollTop =
+      key === 'Home'
+        ? 0
+        : key === 'End'
+          ? maxScroll
+          : key === 'ArrowDown'
+            ? Math.min(maxScroll, curScroll + lineStep)
+            : key === 'ArrowUp'
+              ? Math.max(0, curScroll - lineStep)
+              : key === 'PageDown'
+                ? Math.min(maxScroll, curScroll + pageStep)
+                : Math.max(0, curScroll - pageStep);
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    event.stopImmediatePropagation?.();
+    clearPactPopoverHoverCloseTimer();
+    pactPopoverPinned = true;
+    pactPopGeomSh = sh;
+    pactPopGeomCh = ch;
+    pactPopGeomSt = nextScrollTop;
+    pactPopGeomCacheValid = true;
+    schedulePactPopoverGeomCacheInvalidate();
+    runBestEffort(() => {
+      (pactPopover as { scrollTop: number }).scrollTop = nextScrollTop;
+    });
+    applyPactPopoverScrollCue(computeTargetPopoverOverflowState(sh, ch, nextScrollTop));
     return true;
   }
 
@@ -12596,6 +13133,18 @@ export function mountHud(
         ) {
           return;
         }
+      } else if (!pactPopover.hidden) {
+        const navKey = resolveTargetNavKey(event);
+        if (
+          navKey.length > 0 &&
+          handlePactPopoverKeyDown(event, isOtherDialogOpen, {
+            key: navKey,
+            getActiveEl,
+            isEditable: isAnyEditable,
+          })
+        ) {
+          return;
+        }
       }
       if (event.repeat) {
         return;
@@ -12808,6 +13357,7 @@ export function mountHud(
       return;
     }
     invalidateTargetPopoverGeomCache();
+    invalidatePactPopoverGeomCache();
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
     // Phase 1 (Pure Reads): measure party affix anchor & synergy strip overflow BEFORE any DPR redraw /
@@ -12846,6 +13396,10 @@ export function mountHud(
     if (!targetPopover.hidden) {
       premeasuredTargetPopoverOverflow = measureTargetPopoverOverflow();
     }
+    let premeasuredPactPopoverOverflow: TargetPopoverOverflowState | undefined;
+    if (!pactPopover.hidden) {
+      premeasuredPactPopoverOverflow = measurePactPopoverOverflow();
+    }
     if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
       if (isSynergyStripAncestorHidden()) {
         lastSynergyStripWasUnmeasured = true;
@@ -12861,6 +13415,9 @@ export function mountHud(
     }
     if (premeasuredTargetPopoverOverflow !== undefined) {
       applyTargetPopoverScrollCue(premeasuredTargetPopoverOverflow);
+    }
+    if (premeasuredPactPopoverOverflow !== undefined) {
+      applyPactPopoverScrollCue(premeasuredPactPopoverOverflow);
     }
     if (dpr !== lastRenderedDpr) {
       lastRenderedDpr = dpr;
@@ -12902,6 +13459,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
+    invalidateSteadyVisibleDialogCache();
     const synergyAncestorHidden =
       currentActiveSynergies.length > 0 &&
       !synergyStrip.hidden &&
@@ -12939,6 +13497,7 @@ export function mountHud(
       !popDownsideLedgerList.hidden &&
       !downsideAncestorHidden;
     const targetPopoverNeedsOverflowCheck = !targetPopover.hidden;
+    const pactPopoverNeedsOverflowCheck = !pactPopover.hidden;
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
     const dprChanged = dpr !== lastRenderedDpr;
@@ -12954,7 +13513,8 @@ export function mountHud(
       !relicNeedsOverflowCheck &&
       !partyPopoverNeedsReanchor &&
       !downsideLedgerNeedsOverflowCheck &&
-      !targetPopoverNeedsOverflowCheck
+      !targetPopoverNeedsOverflowCheck &&
+      !pactPopoverNeedsOverflowCheck
     ) {
       return;
     }
@@ -12965,6 +13525,7 @@ export function mountHud(
       !partyPopoverNeedsReanchor &&
       !downsideLedgerNeedsOverflowCheck &&
       !targetPopoverNeedsOverflowCheck &&
+      !pactPopoverNeedsOverflowCheck &&
       (lastDungeonView === null || minimapPanel.hidden)
     ) {
       hasRenderedMinimap = false;
@@ -12973,6 +13534,9 @@ export function mountHud(
     }
     if (targetPopoverNeedsOverflowCheck) {
       cancelTargetPopoverScrollCueRaf();
+    }
+    if (pactPopoverNeedsOverflowCheck) {
+      cancelPactPopoverScrollCueRaf();
     }
     if (
       synergyNeedsOverflowCheck ||
@@ -13094,6 +13658,7 @@ export function mountHud(
   pactPopover.addEventListener('mouseout', onPactTriggerPointerOut);
   pactPopover.addEventListener('focusin', onPactTriggerFocusIn);
   pactPopover.addEventListener('focusout', onPactTriggerFocusOut);
+  pactPopover.addEventListener('scroll', onPactPopoverScroll, TARGET_POPOVER_SCROLL_OPTS);
   fleeBtn.addEventListener('click', onFleeClick);
   coachDismissBtn.addEventListener('click', onCoachDismissClick);
   relicToastDismissBtn.addEventListener('click', onRelicToastDismissClick);
@@ -13402,12 +13967,20 @@ export function mountHud(
     const needsOtherDialogCheckForWhisper =
       !nextHasPartyBlockingModal &&
       (lastWhisperKey !== 'hidden' || saveNoticeText.length > 0 || latestEventText.length > 0);
-    const premeasuredHasOtherVisibleDialog =
+    const allowWhisperSteadyDialogCache =
+      !needsOtherDialogCheckForMixer &&
+      !needsOtherDialogCheckForPartyAffix &&
+      needsOtherDialogCheckForWhisper;
+    const needsAnyOtherDialogCheck =
       needsOtherDialogCheckForMixer ||
       needsOtherDialogCheckForPartyAffix ||
-      needsOtherDialogCheckForWhisper
-        ? hasOtherVisibleDialog()
-        : false;
+      needsOtherDialogCheckForWhisper;
+    const premeasuredHasOtherVisibleDialog = needsAnyOtherDialogCheck
+      ? hasOtherVisibleDialog(allowWhisperSteadyDialogCache)
+      : false;
+    if (!needsAnyOtherDialogCheck && cachedVisibleDialogEl !== null) {
+      invalidateSteadyVisibleDialogCache();
+    }
     let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
     if (
       inspectedPartySlot !== null &&
@@ -14018,6 +14591,19 @@ export function mountHud(
     runBestEffort(() => pactPopover.removeEventListener?.('mouseout', onPactTriggerPointerOut));
     runBestEffort(() => pactPopover.removeEventListener?.('focusin', onPactTriggerFocusIn));
     runBestEffort(() => pactPopover.removeEventListener?.('focusout', onPactTriggerFocusOut));
+    runBestEffort(() =>
+      pactPopover.removeEventListener?.(
+        'scroll',
+        onPactPopoverScroll,
+        TARGET_POPOVER_SCROLL_OPTS,
+      ),
+    );
+    cancelPactPopoverScrollCueRaf();
+    invalidatePactPopoverGeomCache();
+    invalidateSteadyVisibleDialogCache();
+    runBestEffort(() => {
+      resetPactPopoverScrollCue();
+    });
     runBestEffort(() => fleeBtn.removeEventListener?.('click', onFleeClick));
     runBestEffort(() => coachDismissBtn.removeEventListener?.('click', onCoachDismissClick));
     runBestEffort(() =>

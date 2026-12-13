@@ -231,25 +231,26 @@ function isFocusableLike(value: unknown): value is FocusableLike {
 const SHRINE_NUM_RE =
   /([+-]?\d+(?:\.\d+)?%|[+-]\d+(?:\.\d+)?|×\d+(?:\.\d+)?|\d+\/\d+|\d+(?:\.\d+)?[–~-]\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能))|\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步|血|件|充能)))/g;
 
-function populateShrineEffectText(targetEl: HTMLElement, text: string): void {
+function populateShrineEffectText(targetEl: HTMLElement, text: unknown): void {
+  const safeText = typeof text === 'string' ? text : '';
   SHRINE_NUM_RE.lastIndex = 0;
   let lastIdx = 0;
   let matched = false;
   let match: RegExpExecArray | null;
-  while ((match = SHRINE_NUM_RE.exec(text)) !== null) {
+  while ((match = SHRINE_NUM_RE.exec(safeText)) !== null) {
     matched = true;
     if (match.index > lastIdx) {
-      targetEl.appendChild(createEl('span', undefined, text.slice(lastIdx, match.index)));
+      targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx, match.index)));
     }
     targetEl.appendChild(createEl('span', 'nc-shrine-num nc-num', match[0]));
     lastIdx = match.index + match[0].length;
   }
   if (!matched) {
-    targetEl.textContent = text;
+    targetEl.textContent = safeText;
     return;
   }
-  if (lastIdx < text.length) {
-    targetEl.appendChild(createEl('span', undefined, text.slice(lastIdx)));
+  if (lastIdx < safeText.length) {
+    targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx)));
   }
 }
 
@@ -1282,23 +1283,54 @@ export function mountShrineOfferModal(
       rawSource === 'elite' || rawSource === 'boss' ? rawSource : 'shrine';
 
     const validCount = validOptions.length;
-    let signature = `${offer.shrineId}${SIG_FIELD}${source}${SIG_RECORD}${validCount}`;
+    const safeShrineId = typeof offer.shrineId === 'string' ? offer.shrineId : '';
+    let signature = `${safeShrineId}${SIG_FIELD}${source}${SIG_RECORD}${validCount}`;
     for (let idx = 0; idx < validCount; idx += 1) {
       const { optionIndex, relic: opt } = validOptions[idx]!;
-      signature += `${SIG_RECORD}${optionIndex}${SIG_FIELD}${opt.id}${SIG_FIELD}${opt.name}${SIG_FIELD}${opt.category}${SIG_FIELD}${opt.upside}${SIG_FIELD}${opt.downside}`;
+      const sigId = typeof opt.id === 'string' ? opt.id : '';
+      const sigName = typeof opt.name === 'string' ? opt.name : '';
+      const sigCategory = typeof opt.category === 'string' ? opt.category : '';
+      const sigUpside = typeof opt.upside === 'string' ? opt.upside : '';
+      const sigDownside = typeof opt.downside === 'string' ? opt.downside : '';
+      signature += `${SIG_RECORD}${optionIndex}${SIG_FIELD}${sigId}${SIG_FIELD}${sigName}${SIG_FIELD}${sigCategory}${SIG_FIELD}${sigUpside}${SIG_FIELD}${sigDownside}`;
       const previews = Array.isArray(opt.synergyPreviews) ? opt.synergyPreviews : [];
       signature += `${SIG_FIELD}${previews.length}`;
       for (let j = 0; j < previews.length; j += 1) {
         const preview = previews[j];
-        if (preview === undefined || preview === null) {
+        if (preview === undefined || preview === null || typeof preview !== 'object') {
           continue;
         }
+        const sigTag = typeof preview.tag === 'string' ? preview.tag : '';
         const sigTagLabel = typeof preview.tagLabel === 'string' ? preview.tagLabel : '';
+        const sigWillAct =
+          typeof preview.willActivateTier === 'number' && Number.isFinite(preview.willActivateTier)
+            ? preview.willActivateTier
+            : 0;
+        const sigCurTier =
+          typeof preview.currentTier === 'number' && Number.isFinite(preview.currentTier)
+            ? String(preview.currentTier)
+            : 'u';
+        const sigNextTier =
+          typeof preview.nextTier === 'number' && Number.isFinite(preview.nextTier)
+            ? String(preview.nextTier)
+            : 'u';
+        const sigCurCnt =
+          typeof preview.currentCount === 'number' && Number.isFinite(preview.currentCount)
+            ? preview.currentCount
+            : 0;
+        const sigNextCnt =
+          typeof preview.nextCount === 'number' && Number.isFinite(preview.nextCount)
+            ? preview.nextCount
+            : 0;
+        const sigThresh =
+          typeof preview.threshold === 'number' && Number.isFinite(preview.threshold)
+            ? preview.threshold
+            : 0;
         const sigChip = typeof preview.chipLabel === 'string' ? preview.chipLabel.trim() : '';
         const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
         const sigTeaser =
           typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
-        signature += `${SIG_FIELD}${preview.tag}:${sigTagLabel}:${preview.willActivateTier ?? 0}:${preview.currentTier ?? 'u'}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
+        signature += `${SIG_FIELD}${sigTag}:${sigTagLabel}:${sigWillAct}:${sigCurTier}:${sigNextTier}:${sigCurCnt}:${sigNextCnt}:${sigThresh}:${sigChip}:${sigBonus}:${sigTeaser}`;
       }
     }
 
@@ -1347,17 +1379,20 @@ export function mountShrineOfferModal(
       for (let idx = 0; idx < validCount; idx += 1) {
         const { optionIndex, relic } = validOptions[idx]!;
         const keyNum = optionIndex + 1;
-        const isKnownCategory = Object.prototype.hasOwnProperty.call(
-          RELIC_CATEGORY_LABELS,
-          relic.category,
-        );
+        const safeId = typeof relic.id === 'string' ? relic.id : '';
+        const safeName = typeof relic.name === 'string' ? relic.name : '';
+        const safeUpside = typeof relic.upside === 'string' ? relic.upside : '';
+        const safeDownside = typeof relic.downside === 'string' ? relic.downside : '';
+        const isKnownCategory =
+          typeof relic.category === 'string' &&
+          Object.prototype.hasOwnProperty.call(RELIC_CATEGORY_LABELS, relic.category);
         const safeCategory = isKnownCategory ? relic.category : 'combat';
         const categoryLabel = RELIC_CATEGORY_LABELS[safeCategory];
 
         const card = createEl('button', `nc-shrine-card nc-shrine-card--${safeCategory}`);
         card.type = 'button';
         setDatasetValue(card, 'optionIndex', String(optionIndex));
-        setDatasetValue(card, 'relicId', relic.id);
+        setDatasetValue(card, 'relicId', safeId);
         nextCardButtons.push(card);
         nextKeyEntries.push([keyNum, optionIndex]);
 
@@ -1368,7 +1403,7 @@ export function mountShrineOfferModal(
         );
         card.appendChild(cardHead);
 
-        card.appendChild(createEl('div', 'nc-shrine-name', relic.name));
+        card.appendChild(createEl('div', 'nc-shrine-name', safeName));
 
         const previews = Array.isArray(relic.synergyPreviews) ? relic.synergyPreviews : [];
         const activatingAriaSummaries: string[] = [];
@@ -1378,7 +1413,7 @@ export function mountShrineOfferModal(
           const MAX_VISIBLE_INLINE_TEASERS = 2;
           const validPreviews = previews.filter(
             (preview): preview is NonNullable<(typeof previews)[number]> =>
-              preview !== undefined && preview !== null,
+              preview !== undefined && preview !== null && typeof preview === 'object',
           );
           const synergyRow = createEl('div', 'nc-shrine-synergy-row');
           const visibleCount = Math.min(validPreviews.length, MAX_VISIBLE_SYNERGY_CHIPS);
@@ -1436,12 +1471,16 @@ export function mountShrineOfferModal(
                   preview.nextTier === 0 ? '' : isTier1OnlyCap ? '（已共鸣）' : '（已极鸣）';
               }
             }
+            const safeTag = typeof preview.tag === 'string' ? preview.tag : '';
+            const safeTagLabel =
+              typeof preview.tagLabel === 'string' ? preview.tagLabel.trim() : '';
+            const labelPrefix = safeTagLabel.length > 0 ? `${safeTagLabel} ` : '';
             const fallbackLabel =
               preview.willActivateTier === 2
-                ? `${preview.tagLabel} ${safeCurrentCount}→${safeNextCount} · 升格极鸣`
+                ? `${labelPrefix}${safeCurrentCount}→${safeNextCount} · 升格极鸣`
                 : preview.willActivateTier === 1
-                  ? `${preview.tagLabel} ${safeCurrentCount}→${safeNextCount} · 激活共鸣`
-                  : `${preview.tagLabel} ${safeCurrentCount}→${safeNextCount}${remainingSuffix}`;
+                  ? `${labelPrefix}${safeCurrentCount}→${safeNextCount} · 激活共鸣`
+                  : `${labelPrefix}${safeCurrentCount}→${safeNextCount}${remainingSuffix}`;
             const chipText =
               typeof preview.chipLabel === 'string' && preview.chipLabel.trim().length > 0
                 ? preview.chipLabel.trim()
@@ -1451,7 +1490,7 @@ export function mountShrineOfferModal(
               `nc-shrine-synergy-chip${modifierClass} nc-num`,
               chipText,
             );
-            setDatasetValue(chip, 'synergyTag', preview.tag);
+            setDatasetValue(chip, 'synergyTag', safeTag);
             if (isActivating) {
               setDatasetValue(chip, 'activateTier', String(preview.willActivateTier));
             }
@@ -1477,8 +1516,9 @@ export function mountShrineOfferModal(
             const fallbackTeaser =
               isZeroToOneTeaserEligible &&
               explicitTeaser.length === 0 &&
-              bonusText.length === 0
-                ? getRelicSynergyTier1BonusSummary(preview.tag)
+              bonusText.length === 0 &&
+              safeTag.length > 0
+                ? getRelicSynergyTier1BonusSummary(safeTag)
                 : '';
             const teaserText =
               explicitTeaser.length > 0
@@ -1522,10 +1562,21 @@ export function mountShrineOfferModal(
                       p.teaserBonusSummary.trim().length > 0
                     ? `2件：${p.teaserBonusSummary.trim()}`
                     : '';
+              const pSafeTagLabel =
+                typeof p.tagLabel === 'string' ? p.tagLabel.trim() : '';
+              const pCur =
+                typeof p.currentCount === 'number' && Number.isFinite(p.currentCount)
+                  ? Math.max(0, Math.floor(p.currentCount))
+                  : 0;
+              const pNext =
+                typeof p.nextCount === 'number' && Number.isFinite(p.nextCount)
+                  ? Math.max(0, Math.floor(p.nextCount))
+                  : 0;
+              const pPrefix = pSafeTagLabel.length > 0 ? `${pSafeTagLabel} ` : '';
               const pLabel =
                 typeof p.chipLabel === 'string' && p.chipLabel.trim().length > 0
                   ? p.chipLabel.trim()
-                  : `${p.tagLabel} ${p.currentCount}→${p.nextCount}`;
+                  : `${pPrefix}${pCur}→${pNext}`;
               collapsedDetails.push(pBonus.length > 0 ? `${pLabel}：${pBonus}` : pLabel);
               if ((p.willActivateTier === 1 || p.willActivateTier === 2) && pBonus.length > 0) {
                 activatingAriaSummaries.push(`${pLabel}（${pBonus}）`);
@@ -1607,7 +1658,7 @@ export function mountShrineOfferModal(
               }
               if (needsTagPrefix) {
                 const teaserItem = createEl('span', 'nc-shrine-synergy-teaser-item');
-                setDatasetValue(teaserItem, 'synergyTag', preview.tag);
+                setDatasetValue(teaserItem, 'synergyTag', typeof preview.tag === 'string' ? preview.tag : '');
                 teaserItem.title = fullTeaserTitle;
                 const teaserItemStyle = getWritableStyle(teaserItem);
                 if (teaserItemStyle !== null) {
@@ -1647,10 +1698,10 @@ export function mountShrineOfferModal(
         }
 
         const cardAriaParts = [
-          `[${optionIndex + 1}] ${relic.name}`,
+          `[${optionIndex + 1}] ${safeName}`,
           categoryLabel,
-          `增益：${relic.upside}`,
-          `代价：${relic.downside}`,
+          `增益：${safeUpside}`,
+          `代价：${safeDownside}`,
         ];
         if (activatingAriaSummaries.length > 0) {
           cardAriaParts.push(`共鸣效果：${activatingAriaSummaries.join('；')}`);
@@ -1667,7 +1718,7 @@ export function mountShrineOfferModal(
           createEl('span', 'nc-shrine-effect-tag nc-shrine-effect-tag--upside', '▲ 增益'),
         );
         const upsideTextEl = createEl('p', 'nc-shrine-effect-text');
-        populateShrineEffectText(upsideTextEl, relic.upside);
+        populateShrineEffectText(upsideTextEl, safeUpside);
         upsideBox.appendChild(upsideTextEl);
         effectsBox.appendChild(upsideBox);
 
@@ -1676,7 +1727,7 @@ export function mountShrineOfferModal(
           createEl('span', 'nc-shrine-effect-tag nc-shrine-effect-tag--downside', '▼ 代价'),
         );
         const downsideTextEl = createEl('p', 'nc-shrine-effect-text');
-        populateShrineEffectText(downsideTextEl, relic.downside);
+        populateShrineEffectText(downsideTextEl, safeDownside);
         downsideBox.appendChild(downsideTextEl);
         effectsBox.appendChild(downsideBox);
 
