@@ -1908,6 +1908,10 @@ export const BATTLE_TURN_CADENCE_SEC = 0.18;
 export const BATTLE_TURN_CADENCE_REDUCED_SEC = 0.08;
 export const BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_SEC = 0.032;
 export const BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_REDUCED_SEC = 0.03;
+export const BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_SEC = 0.045;
+export const BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_REDUCED_SEC = 0.04;
+export const BATTLE_TURN_SAME_SKILL_BUFFER_TAIL_SEC = 0.135;
+export const BATTLE_TURN_SAME_SKILL_BUFFER_TAIL_REDUCED_SEC = 0.04;
 export const BATTLE_ENTRANCE_NON_BOSS_CONFIRM_BUFFER_MS = 250;
 
 export type BufferedBattleEntranceAction =
@@ -2328,6 +2332,7 @@ export class ExploreScene extends Phaser.Scene {
   private bufferedBattleEntranceAction: BufferedBattleEntranceAction | null = null;
   private battleEntranceSameFrameSkipMode: 'none' | 'normal' | 'boss' = 'none';
   private battleTurnCadenceRemainingSec = 0;
+  private battleTurnCadenceArmedSec = 0;
   private battleTurnCadenceStateKey: string | null = null;
   private deferredBattleTurnAction: DeferredBattleTurnAction | null = null;
   private lastDispatchedBattleTurnAction: DeferredBattleTurnAction | null = null;
@@ -3071,10 +3076,38 @@ export class ExploreScene extends Phaser.Scene {
     return this.reducedMotion ? BATTLE_TURN_CADENCE_REDUCED_SEC : BATTLE_TURN_CADENCE_SEC;
   }
 
-  private getBattleTurnSameActionBufferTailSec(): number {
+  private getBattleTurnSameActionBufferTailSec(
+    actionKind?: DeferredBattleTurnAction['kind'],
+  ): number {
+    if (actionKind === 'skill') {
+      return this.reducedMotion === true
+        ? BATTLE_TURN_SAME_SKILL_BUFFER_TAIL_REDUCED_SEC
+        : BATTLE_TURN_SAME_SKILL_BUFFER_TAIL_SEC;
+    }
     return this.reducedMotion === true
       ? BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_REDUCED_SEC
       : BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_SEC;
+  }
+
+  private isWithinSameActionBufferTail(actionKind: DeferredBattleTurnAction['kind']): boolean {
+    const remainingSec = this.battleTurnCadenceRemainingSec;
+    if (!Number.isFinite(remainingSec) || remainingSec <= 0) {
+      return false;
+    }
+    const tailSec = this.getBattleTurnSameActionBufferTailSec(actionKind);
+    if (actionKind === 'skill') {
+      const bounceGuardSec =
+        this.reducedMotion === true
+          ? BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_REDUCED_SEC
+          : BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_SEC;
+      const armedSec = this.battleTurnCadenceArmedSec;
+      const effectiveTailSec =
+        Number.isFinite(armedSec) && armedSec > 0
+          ? Math.min(tailSec, Math.max(0, armedSec - bounceGuardSec))
+          : tailSec;
+      return remainingSec < effectiveTailSec - 1e-6;
+    }
+    return remainingSec <= tailSec + 1e-6;
   }
 
   private getBattleTurnCadenceStateKey(state: RunState | null = this.runState): string | null {
@@ -3115,6 +3148,7 @@ export class ExploreScene extends Phaser.Scene {
   private syncBattleTurnCadenceStateValidity(): void {
     if (
       !(this.battleTurnCadenceRemainingSec > 0) &&
+      !(this.battleTurnCadenceArmedSec > 0) &&
       this.deferredBattleTurnAction == null &&
       this.lastDispatchedBattleTurnAction == null &&
       this.lastDispatchedBattleActorUid == null &&
@@ -3168,7 +3202,9 @@ export class ExploreScene extends Phaser.Scene {
     dispatchedActorUid: string | null = this.getActiveLivingBattleActorUid(),
     pactAttemptConsumed = false,
   ): void {
-    this.battleTurnCadenceRemainingSec = this.getBattleTurnCadenceSec();
+    const cadenceSec = this.getBattleTurnCadenceSec();
+    this.battleTurnCadenceRemainingSec = cadenceSec;
+    this.battleTurnCadenceArmedSec = cadenceSec;
     this.deferredBattleTurnAction = null;
     this.lastDispatchedBattleTurnAction = dispatchedAction;
     this.lastDispatchedBattleActorUid = dispatchedAction !== null ? dispatchedActorUid : null;
@@ -3183,6 +3219,7 @@ export class ExploreScene extends Phaser.Scene {
     this.deferredBattleTurnAction = null;
     if (resetCadence) {
       this.battleTurnCadenceRemainingSec = 0;
+      this.battleTurnCadenceArmedSec = 0;
       this.battleTurnCadenceStateKey = null;
       this.lastDispatchedBattleTurnAction = null;
       this.lastDispatchedBattleActorUid = null;
@@ -3271,18 +3308,16 @@ export class ExploreScene extends Phaser.Scene {
           switchTarget.hp <= 0);
       const isConsumedPactBounce =
         action.kind === 'pact' && this.lastDispatchedPactAttemptConsumed === true;
-      const inSameActionBufferTail =
-        this.battleTurnCadenceRemainingSec <=
-        this.getBattleTurnSameActionBufferTailSec() + 1e-6;
+      const inSameActionBufferTail = this.isWithinSameActionBufferTail(action.kind);
       if (
         this.deferredBattleTurnAction == null &&
         isSameBattleTurnAction(action, this.lastDispatchedBattleTurnAction) &&
         (isDuplicateSwitchBounce ||
           (!inSameActionBufferTail && (!actorSubstituted || isConsumedPactBounce)))
       ) {
-        // Absorb accidental duplicate bounce inside the guard window so double-tap / double-click
-        // never auto-replays a surprise 2nd attack or burns a 2nd scarce pact attempt, while still
-        // buffering intentional follow-up presses in the final pre-ready tail before cadence unlock.
+        // Absorb accidental duplicate bounce inside the guard window (<=45ms full / <=40ms reduced
+        // for skills; 148ms full / 50ms reduced for scarce pact attempts; full window for already-active
+        // switches) while buffering intentional follow-up skill presses into the 1-slot cadence queue.
         return;
       }
       // 1-slot latest-wins cadence deferral: protects each turn's visual beat, damage floaters,
@@ -4842,6 +4877,15 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       this.battleTurnCadenceRemainingSec = Math.min(
         this.battleTurnCadenceRemainingSec,
+        this.getBattleTurnCadenceSec(),
+      );
+    }
+    if (
+      Number.isFinite(this.battleTurnCadenceArmedSec) &&
+      this.battleTurnCadenceArmedSec > 0
+    ) {
+      this.battleTurnCadenceArmedSec = Math.min(
+        this.battleTurnCadenceArmedSec,
         this.getBattleTurnCadenceSec(),
       );
     }
@@ -7992,6 +8036,7 @@ export class ExploreScene extends Phaser.Scene {
     let splitDeferredBattleExitRedraw = false;
     if (
       this.battleTurnCadenceRemainingSec > 0 ||
+      this.battleTurnCadenceArmedSec > 0 ||
       this.deferredBattleTurnAction != null ||
       this.lastDispatchedBattleTurnAction != null ||
       this.lastDispatchedBattleActorUid != null ||
@@ -8013,6 +8058,7 @@ export class ExploreScene extends Phaser.Scene {
           this.battleTurnCadenceRemainingSec = nextRemainingSec <= 1e-6 ? 0 : nextRemainingSec;
         }
         if (this.battleTurnCadenceRemainingSec <= 0) {
+          this.battleTurnCadenceArmedSec = 0;
           this.lastDispatchedBattleTurnAction = null;
           this.lastDispatchedBattleActorUid = null;
           this.lastDispatchedPactAttemptConsumed = false;
