@@ -5,7 +5,10 @@ import { CONTENT_PACK } from '../../src/data/content-pack';
 import { RUN_STORAGE_KEY, loadRunSave, saveRunState, type StorageLike } from '../../src/save/storage';
 import { createRun, stateHash, step, type Direction, type DungeonFloor, type Input as SimInput, type RunState, type SimEvent, type StarterCreatureSpec } from '../../src/sim/index';
 import {
+  LOW_HZ_NON_COMPARABLE_TAG,
+  SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
+  isLowHzFramePacing,
   launchManagedChrome,
   resolvePlaytestEnvironment,
   sleep,
@@ -943,6 +946,24 @@ export function evaluateBossCaptureTelemetryGate(
   };
 }
 
+export function formatBossCaptureRafLine(params: {
+  readonly fp: FramePacingSummary;
+  readonly gpu: boolean;
+  readonly p99Pass: boolean;
+  readonly longTasksSupported: boolean;
+  readonly gameplayLongTasks: number | null;
+  readonly longTaskPass: boolean;
+  readonly resumeTimeoutCount: number | null;
+  readonly screenshotsEnabled: boolean;
+}): string {
+  const { fp, gpu, p99Pass, longTasksSupported, gameplayLongTasks, longTaskPass, resumeTimeoutCount, screenshotsEnabled } = params;
+  const gateTag = gpu ? `gpu<=100ms:${String(p99Pass)}` : `<=17ms:${String(p99Pass)}`;
+  const longTaskSuffix = longTasksSupported ? '' : ' [UNSUPPORTED]';
+  const lowHzSuffix = isLowHzFramePacing(fp) ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
+  const shotsSuffix = screenshotsEnabled ? ` ${SHOTS_ON_NON_COMPARABLE_TAG}` : '';
+  return `rAF: frames=${fp.totalFrames} hz=${fp.effectiveHz}Hz median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (${gateTag}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms} longTasks=${String(gameplayLongTasks)}${longTaskSuffix} (pass=${String(longTaskPass)}) resumeTimeouts=${resumeTimeoutCount}${lowHzSuffix}${shotsSuffix}`;
+}
+
 async function main(): Promise<void> {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const opts = parseArgs(process.argv.slice(2), repoRoot);
@@ -1124,11 +1145,9 @@ async function main(): Promise<void> {
     };
 
     if (!opts.json) {
-      const gateTag = opts.gpu ? `gpu<=100ms:${String(p99Pass)}` : `<=17ms:${String(p99Pass)}`;
-      const longTaskSuffix = longTasksSupported ? '' : ' [UNSUPPORTED]';
       console.log(`=== Nightcodex Floor ${prof.targetFloor} Boss (${prof.id}) Live Capture [${ok ? 'PASS' : 'FAIL'}] ===`);
       console.log(`seed=${report.seed} port=${report.port} party=[${report.party.join(', ')}] relics=[${report.relics.join(', ')}]`);
-      console.log(`rAF: frames=${fp.totalFrames} hz=${fp.effectiveHz}Hz median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (${gateTag}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms} longTasks=${String(gameplayLongTasks)}${longTaskSuffix} (pass=${String(longTaskPass)}) resumeTimeouts=${resumeTimeoutCount}`);
+      console.log(formatBossCaptureRafLine({ fp, gpu: opts.gpu, p99Pass, longTasksSupported, gameplayLongTasks, longTaskPass, resumeTimeoutCount, screenshotsEnabled: report.screenshotsEnabled }));
       console.log(`errors: console=${consoleErrors.length} page=${pageErrors.length} probe=${probeErrors.length} other=${otherErrors.length} desync=${desyncErrors.length}`);
       for (const errMsg of telemetryErrors) console.log(`  ! [telemetry] ${errMsg}`);
       for (const t of turns) console.log(`  T${t.turn} [${t.keys.join('+')} ${t.action}] P${t.bossPhase} boss=${t.bossHp}/${t.bossMaxHp} sh=${t.bossShield}${t.chargeActive ? ' [CHARGING]' : ''} :: ${t.events.join(' | ')}`);

@@ -1536,7 +1536,7 @@ function drawBossArriveCrownCrest(
 /**
  * Renders the restrained, monochrome-distinct 1F–5F architectural micro-crest centered along
  * the normal arrive banner divider (`isSubtitleLess === false`, `dividerY = 6`) or top-rail
- * (`isSubtitleLess === true`, `dividerY = -halfH + 9.0` at compact `0.85` scale).
+ * (`isSubtitleLess === true`, `dividerY = -halfH + 9.5` at compact `0.85` scale).
  *
  * Strictly gated by callers to `!isBoss && floorTheme !== null` so Boss & legacy (`floor === null`)
  * paths remain 100% bit-identical. Uses ONLY `floorTheme.bannerDividerStroke`,
@@ -1604,7 +1604,8 @@ function drawNormalArriveFloorDividerCrest(
   if (floor === 1) {
     // 1F 残灯外庭 (courtyard): symmetric vertical lantern ember diamond + horizontal eaves cap ticks
     const rx = 2.8 * s;
-    const ry = 3.4 * s;
+    const ry = (isSubtitleLess ? 2.9 : 3.4) * s;
+    setLineJoinSafe(ctx, 'round');
     ctx.beginPath();
     traceDiamond(ctx, 0, dividerY, rx, ry);
     ctx.fillStyle = PALETTE.inkDeep;
@@ -1612,6 +1613,7 @@ function drawNormalArriveFloorDividerCrest(
     ctx.strokeStyle = floorTheme.bannerSecondaryRim;
     ctx.lineWidth = 1.15;
     ctx.stroke();
+    setLineJoinSafe(ctx, 'miter');
 
     const eaveY = dividerY - ry;
     ctx.beginPath();
@@ -3597,7 +3599,7 @@ export class BattleEntranceDirector {
         ctx.fillStyle = floorTheme.bannerSecondaryRim;
         ctx.fill();
       } else if (!isBoss && floorTheme !== null && renderScale >= 0.25 && halfW >= 24) {
-        drawNormalArriveFloorDividerCrest(ctx, floorTheme, halfW - 14, -halfH + 9.0, true);
+        drawNormalArriveFloorDividerCrest(ctx, floorTheme, halfW - 14, -halfH + 9.5, true);
       }
 
       // 4. Boss sovereign crown finial seated atop -halfH with 1F–5F architectural tip

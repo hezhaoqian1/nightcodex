@@ -493,7 +493,8 @@ export type BattleEventKind =
   | 'bind_success'
   | 'bind_fail_rage'
   | 'swap'
-  | 'boss_intro';
+  | 'boss_intro'
+  | 'faint';
 
 export interface BattleEventView {
   readonly id: string;
@@ -503,7 +504,7 @@ export interface BattleEventView {
   readonly value: number | null;
   readonly effectiveness: WuXingRelation | null;
   readonly label: string;
-  /** Optional 1-based battle turn on which this event occurred (projected by liveAdapter). */
+  /** Optional battle turn on which this event occurred (0 for enemy ambush opener, 1-based for battle turns; projected by liveAdapter). */
   readonly turn?: number;
 }
 

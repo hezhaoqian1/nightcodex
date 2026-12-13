@@ -238,8 +238,12 @@ const FLAT_CLIP_CELL_STRIDE = 4;
 
 /** Maximum simultaneous 2F stele-cloister mist-drift emitters per frame. */
 const MAX_STELE_MIST_EMITTERS = 8;
-/** Flat stride per emitter in SCRATCH_STELE_MIST_EMITTERS: [cx, cy, seedFrac, peakMidAlpha, gx, gy]. */
-const STELE_MIST_EMITTER_STRIDE = 6;
+/** Minimum squared grid distance between Loop 4 spatially spread mist emitters so distant rooms & corridors share mist coverage. */
+const STELE_MIST_SPREAD_MIN_DIST_SQ = 13;
+/** Flat stride per stashed Loop 4 backfill candidate in SCRATCH_STELE_MIST_CLIP_CELLS: [cx, cy, seedFrac, gx, gy]. */
+const STELE_MIST_STASH_STRIDE = 5;
+/** Flat stride per emitter in SCRATCH_STELE_MIST_EMITTERS: [cx, cy, seedFrac, peakMidAlpha, peakFilamentAlpha, gx, gy]. */
+const STELE_MIST_EMITTER_STRIDE = 7;
 /** Reusable flat numeric scratch storage for 2F silver-jade mist emitters (zero per-frame heap allocations). */
 const SCRATCH_STELE_MIST_EMITTERS: number[] = [];
 /** Flat stride per precomputed wisp in SCRATCH_STELE_MIST_WISPS: [wx, wy, rx, ry, waveY, midAlpha, filamentAlpha]. */
@@ -305,15 +309,26 @@ const SEAL_COURT_EMBER_LANE_X_FRAC: readonly number[] = Object.freeze([-0.28, 0.
 const STELE_MIST_PERIOD_SEC = 5.4;
 const STELE_MIST_WISPS_PER_EMITTER = 2;
 /**
- * Co-budgeted across all three live 2F layers over floorWash (#1B1D20, L=0.01216) and floorBase (#111112, L=0.00564)
- * — drifting mist ribbon (accentMid #587A6D) + filament (accentBright #8CB5A4) + unlit brazier halo (<= 0.048) +
- * 2F vignette mid/dark stops (0.035 / 0.12) — so even the worst-case 3-layer stack stays L <= 0.02221 <= 0.024
- * (strictly darker than 2F wallCap L=0.04357) and clears >= 4.5:1 WCAG 2.1 AA across Normal + Machado P/D/T ([WORLD-AUD-16.1]).
+ * High-chroma glacial silver-jade mist ribbon pigment (`#0066E0`, zero-red cool moonlight-jade)
+ * and luminous frost-celadon core filament pigment (`#34CCF6`) for 2F「残碑回廊」([WORLD-VIS-2F-MIST-POP]).
+ * Eliminating warm red in the mist body unlocks ~3.1x higher 1x chromatic pop (dMax >= 12.5 on floorWash,
+ * >= 13.4 on floorBase; CIELAB DeltaE >= 6.34; S >= 43%) while keeping worst-case 3-layer stacks
+ * (mist ribbon + core filament + unlit brazier halo <= 0.024 + 2F vignette stops 0.035 / 0.12)
+ * strictly L <= 0.02140 <= 0.024 (< 0.50 * L(wallCap)) and all 19 foreground tokens >= 4.515:1
+ * across Normal + Machado 2009 Protanopia / Deuteranopia / Tritanopia.
  */
-const STELE_MIST_FOCAL_MID_PEAK_ALPHA = 0.042;
-const STELE_MIST_PLAYER_MID_PEAK_ALPHA = 0.038;
-const STELE_MIST_AMBIENT_MID_PEAK_ALPHA = 0.036;
-const STELE_MIST_FILAMENT_ALPHA_SCALE = 0.35;
+export const STELE_MIST_RIBBON_PIGMENT = '#0066E0';
+export const STELE_MIST_FILAMENT_PIGMENT = '#34CCF6';
+/**
+ * Decoupled Pass A (glacial silver-jade ribbon) and Pass B (frost-celadon spine filament) peak alphas
+ * co-budgeted across all 2F surfaces, unlit brazier outer halo (<= 0.024), and 2F vignette stops ([WORLD-AUD-16.1]).
+ */
+const STELE_MIST_FOCAL_MID_PEAK_ALPHA = 0.065;
+const STELE_MIST_PLAYER_MID_PEAK_ALPHA = 0.061;
+const STELE_MIST_AMBIENT_MID_PEAK_ALPHA = 0.057;
+const STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA = 0.016;
+const STELE_MIST_PLAYER_FILAMENT_PEAK_ALPHA = 0.015;
+const STELE_MIST_AMBIENT_FILAMENT_PEAK_ALPHA = 0.014;
 const PHASE_SEED_STELE_MIST_STR = 'stele_mist:f2:';
 const PHASE_SEED_STELE_MIST = hashVisualSeed(PHASE_SEED_STELE_MIST_STR);
 
@@ -1292,7 +1307,12 @@ export function drawFloorCoupledSealPedestal(
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(tileSize) ||
-    tileSize < FLOOR_SEAL_PEDESTAL_MIN_TILE_SIZE
+    tileSize < FLOOR_SEAL_PEDESTAL_MIN_TILE_SIZE ||
+    !Number.isFinite(cx + tileSize) ||
+    !Number.isFinite(cx - tileSize) ||
+    !Number.isFinite(cy + tileSize) ||
+    !Number.isFinite(cy - tileSize) ||
+    !Number.isFinite(tileSize * tileSize)
   ) {
     return;
   }
@@ -2250,7 +2270,12 @@ function drawDungeonTileInternal(
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
     !Number.isFinite(size) ||
-    size <= 0
+    size <= 0 ||
+    !Number.isFinite(x * 2) ||
+    !Number.isFinite(y * 2) ||
+    !Number.isFinite(size * 100) ||
+    !Number.isFinite(x + size) ||
+    !Number.isFinite(y + size)
   ) {
     return;
   }
@@ -2373,7 +2398,12 @@ export function drawPlayerToken(
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(size) ||
-    size <= 0
+    size <= 0 ||
+    !Number.isFinite(size * 2) ||
+    !Number.isFinite(cx + size) ||
+    !Number.isFinite(cx - size) ||
+    !Number.isFinite(cy + size) ||
+    !Number.isFinite(cy - size)
   ) {
     return;
   }
@@ -3721,6 +3751,7 @@ function drawCorridorDepthPassInternal(
     !Number.isFinite(originY) ||
     !Number.isFinite(tileSize) ||
     tileSize <= 0 ||
+    !Number.isFinite(tileSize * 10) ||
     typeof floor !== 'number' ||
     !Number.isInteger(floor) ||
     floor < 1 ||
@@ -3766,6 +3797,14 @@ function drawCorridorDepthPassInternal(
 
       const tx = originX + cell.x * tileSize;
       const ty = originY + cell.y * tileSize;
+      if (
+        !Number.isFinite(tx) ||
+        !Number.isFinite(ty) ||
+        !Number.isFinite(tx + tileSize) ||
+        !Number.isFinite(ty + tileSize)
+      ) {
+        continue;
+      }
       const isVisible = cell.fog === 'visible';
 
       let north: DungeonRenderCell | undefined;
@@ -4301,7 +4340,19 @@ function drawLanternLightPool(
   radius: number,
   peakAlpha: number,
 ): void {
-  if (!Number.isFinite(radius) || !Number.isFinite(peakAlpha) || radius <= 0 || peakAlpha <= 0) {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(radius) ||
+    !Number.isFinite(peakAlpha) ||
+    radius <= 0 ||
+    peakAlpha <= 0 ||
+    !Number.isFinite(radius * 2) ||
+    !Number.isFinite(cx + radius) ||
+    !Number.isFinite(cx - radius) ||
+    !Number.isFinite(cy + radius) ||
+    !Number.isFinite(cy - radius)
+  ) {
     return;
   }
   const baseAlpha = readSafeGlobalAlpha(ctx);
@@ -7302,6 +7353,13 @@ export interface DungeonViewportOptions {
   /** Optional fractional tile-space camera center for smooth continuous scrolling during step glides. */
   readonly cameraX?: number;
   readonly cameraY?: number;
+  /**
+   * Optional fractional tile-space player render coordinates (e.g. `ExploreScene.ts` step-glide `renderPos.x/y`)
+   * so Pass 3 player light pools and Pass 5 player token glide smoothly while `cameraX`/`cameraY` pan
+   * independently (for example during battle-entrance framing or map inspection).
+   */
+  readonly playerRenderX?: number;
+  readonly playerRenderY?: number;
 }
 
 /**
@@ -8363,6 +8421,16 @@ function drawCorrodeTideOverlayInternal(
         }
         for (const cell of SCRATCH_STANDALONE_TIDE_CELLS.values()) {
           if (cell.walkable && mask[cell.y * gridWidth + cell.x] === true) {
+            const tx = originX + cell.x * tileSize;
+            const ty = originY + cell.y * tileSize;
+            if (
+              !Number.isFinite(tx) ||
+              !Number.isFinite(ty) ||
+              !Number.isFinite(tx + tileSize) ||
+              !Number.isFinite(ty + tileSize)
+            ) {
+              continue;
+            }
             if (cell.fog === 'visible') {
               const cellEdgeMask = resolveCellDoorwayThresholdEdges(
                 cell,
@@ -8422,6 +8490,16 @@ function drawCorrodeTideOverlayInternal(
             cell.y < gridHeight &&
             mask[cell.y * gridWidth + cell.x] === true
           ) {
+            const tx = originX + cell.x * tileSize;
+            const ty = originY + cell.y * tileSize;
+            if (
+              !Number.isFinite(tx) ||
+              !Number.isFinite(ty) ||
+              !Number.isFinite(tx + tileSize) ||
+              !Number.isFinite(ty + tileSize)
+            ) {
+              continue;
+            }
             const cellEdgeMask = resolveCellDoorwayThresholdEdges(
               cell,
               gridCells,
@@ -8466,6 +8544,16 @@ function drawCorrodeTideOverlayInternal(
             cell.y < gridHeight &&
             mask[cell.y * gridWidth + cell.x] === true
           ) {
+            const tx = originX + cell.x * tileSize;
+            const ty = originY + cell.y * tileSize;
+            if (
+              !Number.isFinite(tx) ||
+              !Number.isFinite(ty) ||
+              !Number.isFinite(tx + tileSize) ||
+              !Number.isFinite(ty + tileSize)
+            ) {
+              continue;
+            }
             SCRATCH_FLOODED_EXPLORED_CELLS.push(cell);
             SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
               resolveCellDoorwayThresholdEdges(
@@ -9248,6 +9336,11 @@ export function drawPatrolLanternBeacon(
   if (
     !Number.isFinite(effSize) ||
     effSize <= 0 ||
+    !Number.isFinite(beaconScale * 3) ||
+    !Number.isFinite(cx + effSize) ||
+    !Number.isFinite(cx - effSize) ||
+    !Number.isFinite(cy + effSize) ||
+    !Number.isFinite(cy - effSize) ||
     !Number.isFinite(bobPhase) ||
     !Number.isFinite(breathPhase)
   ) {
@@ -9724,24 +9817,25 @@ export function drawSteleBrazierBeacon(
       ctx.fillStyle = p.abyssBg;
       fillScaledEllipse(ctx, cx, cy + r * 0.92, r * 1.04, r * 0.34);
 
-      // 1b. Restrained cool silver-jade beckoning mist halo & twin contour arcs (visible fog only).
-      //     Co-budgeted with 2F mist drift & 2F vignette so worst-case 3-layer stack clears L <= 0.0222 & Machado P/D/T >= 4.5:1.
+      // 1b. Restrained cool silver-jade beckoning mist halo & crisp twin contour arcs (visible fog only).
+      //     Outer mist halo is co-budgeted (<= 0.024) with 2F mist drift & 2F vignette so worst-case 3-layer stacks
+      //     stay L <= 0.02140 <= 0.024 & all 19 tokens >= 4.515:1 (Normal + Machado P/D/T), while crisp twin arcs carry 1x invite.
       if (isVisible) {
-        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.02 + 0.028 * beckonPulse));
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.01 + 0.014 * beckonPulse));
         ctx.fillStyle = p.accentMid;
         ctx.beginPath();
         ctx.arc(cx, bowlY, r * (1.14 + 0.08 * beckonPulse), 0, Math.PI * 2);
         ctx.fill();
 
-        const beckonArcR = r * (1.1 + 0.08 * beckonPulse);
-        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.22 + 0.2 * beckonPulse));
+        const beckonArcR = r * (1.1 + 0.09 * beckonPulse);
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.36 + 0.34 * beckonPulse));
         ctx.strokeStyle = p.accentBright;
-        ctx.lineWidth = fineLw;
+        ctx.lineWidth = Math.max(fineLw, rimLw * 0.9);
         ctx.beginPath();
-        ctx.arc(cx, bowlY, beckonArcR, -Math.PI * 0.74, -Math.PI * 0.26);
+        ctx.arc(cx, bowlY, beckonArcR, -Math.PI * 0.78, -Math.PI * 0.22);
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(cx, bowlY, beckonArcR, Math.PI * 0.26, Math.PI * 0.74);
+        ctx.arc(cx, bowlY, beckonArcR, Math.PI * 0.22, Math.PI * 0.78);
         ctx.stroke();
       }
 
@@ -9786,7 +9880,7 @@ export function drawSteleBrazierBeacon(
       ctx.stroke();
 
       // Subtle interactive plinth corner ticks (frost-jade inlay markers on stepped shoulders).
-      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.68);
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * (isVisible ? 0.64 + 0.26 * beckonPulse : 0.68));
       ctx.strokeStyle = p.accentBright;
       ctx.lineWidth = fineLw;
       ctx.beginPath();
@@ -9818,7 +9912,7 @@ export function drawSteleBrazierBeacon(
       ctx.arc(cx, bowlY, r * 0.6, 0, Math.PI * 2);
       ctx.stroke();
 
-      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.74);
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * (isVisible ? 0.68 + 0.26 * beckonPulse : 0.74));
       ctx.strokeStyle = p.accentBright;
       ctx.lineWidth = fineLw;
       ctx.beginPath();
@@ -9829,7 +9923,7 @@ export function drawSteleBrazierBeacon(
       ctx.stroke();
 
       // 4. Enlarged dormant interactive frost-jade hearth crystal + central moonlit pilot spark.
-      writeSafeGlobalAlpha(ctx, effectiveAlpha * (isVisible ? 0.32 + 0.18 * beckonPulse : 0.38));
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * (isVisible ? 0.36 + 0.26 * beckonPulse : 0.38));
       ctx.fillStyle = p.accentMid;
       ctx.beginPath();
       ctx.arc(cx, bowlY, r * 0.44, 0, Math.PI * 2);
@@ -9845,13 +9939,13 @@ export function drawSteleBrazierBeacon(
       ctx.closePath();
       ctx.fill();
 
-      writeSafeGlobalAlpha(ctx, effectiveAlpha * (isVisible ? 0.78 + 0.22 * beckonPulse : 0.92));
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * (isVisible ? 0.72 + 0.28 * beckonPulse : 0.92));
       ctx.fillStyle = PALETTE.textPrimary;
       ctx.beginPath();
       ctx.arc(
         cx,
         bowlY,
-        Math.max(0.7 * compactClamp, r * (isVisible ? 0.1 + 0.04 * beckonPulse : 0.11)),
+        Math.max(0.7 * compactClamp, r * (isVisible ? 0.105 + 0.055 * beckonPulse : 0.11)),
         0,
         Math.PI * 2,
       );
@@ -10392,10 +10486,10 @@ export function drawSteleCloisterMistDriftOverlay(
   const maxDriftY = tileSize * 0.08;
   const maxRibbonRx = tileSize * 0.38;
   const maxRibbonRy = tileSize * 0.085;
-  const filamentLineWidth = Math.max(0.85, (1.15 * tileSize) / TILE_METRICS.size);
+  const filamentLineWidth = Math.max(0.85, (tileSize / TILE_METRICS.size) * 1.45);
   const reachX = maxDriftX + maxRibbonRx;
   const cullReachY =
-    tileSize * 0.26 + maxDriftY + maxRibbonRy * 1.33 + filamentLineWidth * 0.5;
+    tileSize * 0.25 + maxDriftY + maxRibbonRy * 1.33 + filamentLineWidth * 0.5;
   const reachY = tileSize * 0.28 + maxDriftY + maxRibbonRy * 1.6 + filamentLineWidth;
   if (
     !Number.isFinite(maxDriftX) ||
@@ -10435,6 +10529,10 @@ export function drawSteleCloisterMistDriftOverlay(
       : 0;
   const hasViewportBounds = vpW > 0 && vpH > 0;
   const maxFlatLen = MAX_STELE_MIST_EMITTERS * STELE_MIST_EMITTER_STRIDE;
+  // Flat stride for off-screen apron spill-in candidates temporarily stashed in SCRATCH_STELE_MIST_WISPS
+  // before Step 5: [cx, cy, seedFrac, peakMidAlpha, peakFilamentAlpha, gx, gy, reachableFlag].
+  const offscreenStride = 8;
+  const maxOffscreenStashLen = MAX_STELE_MIST_EMITTERS * 8 * offscreenStride;
 
   SCRATCH_STELE_MIST_EMITTERS.length = 0;
   SCRATCH_STELE_MIST_WISPS.length = 0;
@@ -10443,6 +10541,8 @@ export function drawSteleCloisterMistDriftOverlay(
   try {
     // 1. Collect visible non-burning stele braziers first ('unlit' / 'spent' / expired 'lit' with turnsRemaining <= 0).
     //    Active burning ('lit') braziers dispel cold mist with warm flame and are skipped across all emitter tiers ([WORLD-AUD-16.1]).
+    //    Strictly on-screen tiles fill SCRATCH_STELE_MIST_EMITTERS directly; off-screen apron spill-in candidates
+    //    are stashed in SCRATCH_STELE_MIST_WISPS so walled-off apron tiles can never starve on-screen emitters ([WORLD-AUD-23.4]).
     if (
       steleBraziers !== undefined &&
       steleBraziers !== null &&
@@ -10476,11 +10576,22 @@ export function drawSteleCloisterMistDriftOverlay(
         let duplicate = false;
         for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
           if (
-            SCRATCH_STELE_MIST_EMITTERS[k + 4] === bgx &&
-            SCRATCH_STELE_MIST_EMITTERS[k + 5] === bgy
+            SCRATCH_STELE_MIST_EMITTERS[k + 5] === bgx &&
+            SCRATCH_STELE_MIST_EMITTERS[k + 6] === bgy
           ) {
             duplicate = true;
             break;
+          }
+        }
+        if (!duplicate) {
+          for (let k = 0; k < SCRATCH_STELE_MIST_WISPS.length; k += offscreenStride) {
+            if (
+              SCRATCH_STELE_MIST_WISPS[k + 5] === bgx &&
+              SCRATCH_STELE_MIST_WISPS[k + 6] === bgy
+            ) {
+              duplicate = true;
+              break;
+            }
           }
         }
         if (duplicate) {
@@ -10503,9 +10614,17 @@ export function drawSteleCloisterMistDriftOverlay(
             continue;
           }
           if (Math.round(cellX) === bgx && Math.round(cellY) === bgy) {
+            const rx = originX + cellX * tileSize;
+            const ry = originY + cellY * tileSize;
+            const rxEnd = rx + tileSize;
+            const ryEnd = ry + tileSize;
             const cx = originX + (cellX + 0.5) * tileSize;
             const cy = originY + (cellY + 0.5) * tileSize;
             const inBounds =
+              Number.isFinite(rx) &&
+              Number.isFinite(ry) &&
+              Number.isFinite(rxEnd) &&
+              Number.isFinite(ryEnd) &&
               Number.isFinite(cx) &&
               Number.isFinite(cy) &&
               Number.isFinite(cx - reachX) &&
@@ -10521,14 +10640,30 @@ export function drawSteleCloisterMistDriftOverlay(
               const seedFrac =
                 (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, bgx, bgy) % 1000) /
                 1000;
-              SCRATCH_STELE_MIST_EMITTERS.push(
-                cx,
-                cy,
-                seedFrac,
-                STELE_MIST_FOCAL_MID_PEAK_ALPHA,
-                bgx,
-                bgy,
-              );
+              const isOnScreenTile =
+                !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
+              if (isOnScreenTile) {
+                SCRATCH_STELE_MIST_EMITTERS.push(
+                  cx,
+                  cy,
+                  seedFrac,
+                  STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+                  STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
+                  bgx,
+                  bgy,
+                );
+              } else if (SCRATCH_STELE_MIST_WISPS.length < maxOffscreenStashLen) {
+                SCRATCH_STELE_MIST_WISPS.push(
+                  cx,
+                  cy,
+                  seedFrac,
+                  STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+                  STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
+                  bgx,
+                  bgy,
+                  0,
+                );
+              }
             }
             break;
           }
@@ -10573,9 +10708,17 @@ export function drawSteleCloisterMistDriftOverlay(
       if (isTileDispelledByLitBrazier(gx, gy, steleBraziers)) {
         continue;
       }
+      const rx = originX + cellX * tileSize;
+      const ry = originY + cellY * tileSize;
+      const rxEnd = rx + tileSize;
+      const ryEnd = ry + tileSize;
       const cx = originX + (cellX + 0.5) * tileSize;
       const cy = originY + (cellY + 0.5) * tileSize;
       if (
+        !Number.isFinite(rx) ||
+        !Number.isFinite(ry) ||
+        !Number.isFinite(rxEnd) ||
+        !Number.isFinite(ryEnd) ||
         !Number.isFinite(cx) ||
         !Number.isFinite(cy) ||
         !Number.isFinite(cx - reachX) ||
@@ -10594,14 +10737,24 @@ export function drawSteleCloisterMistDriftOverlay(
       ) {
         continue;
       }
+      const isOnScreenTile =
+        !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
       let duplicate = false;
       for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
         if (
-          SCRATCH_STELE_MIST_EMITTERS[k + 4] === gx &&
-          SCRATCH_STELE_MIST_EMITTERS[k + 5] === gy
+          SCRATCH_STELE_MIST_EMITTERS[k + 5] === gx &&
+          SCRATCH_STELE_MIST_EMITTERS[k + 6] === gy
         ) {
           duplicate = true;
           break;
+        }
+      }
+      if (!duplicate && !isOnScreenTile) {
+        for (let k = 0; k < SCRATCH_STELE_MIST_WISPS.length; k += offscreenStride) {
+          if (SCRATCH_STELE_MIST_WISPS[k + 5] === gx && SCRATCH_STELE_MIST_WISPS[k + 6] === gy) {
+            duplicate = true;
+            break;
+          }
         }
       }
       if (duplicate) {
@@ -10609,14 +10762,28 @@ export function drawSteleCloisterMistDriftOverlay(
       }
       const seedFrac =
         (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, gx, gy) % 1000) / 1000;
-      SCRATCH_STELE_MIST_EMITTERS.push(
-        cx,
-        cy,
-        seedFrac,
-        STELE_MIST_FOCAL_MID_PEAK_ALPHA,
-        gx,
-        gy,
-      );
+      if (isOnScreenTile) {
+        SCRATCH_STELE_MIST_EMITTERS.push(
+          cx,
+          cy,
+          seedFrac,
+          STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+          STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
+          gx,
+          gy,
+        );
+      } else if (SCRATCH_STELE_MIST_WISPS.length < maxOffscreenStashLen) {
+        SCRATCH_STELE_MIST_WISPS.push(
+          cx,
+          cy,
+          seedFrac,
+          STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+          STELE_MIST_FOCAL_FILAMENT_PEAK_ALPHA,
+          gx,
+          gy,
+          0,
+        );
+      }
     }
 
     // 3. Include the player's visible walkable tile if on-screen and not already collected.
@@ -10632,11 +10799,19 @@ export function drawSteleCloisterMistDriftOverlay(
       let alreadyIncluded = isTileDispelledByLitBrazier(pgx, pgy, steleBraziers);
       for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
         if (
-          SCRATCH_STELE_MIST_EMITTERS[k + 4] === pgx &&
-          SCRATCH_STELE_MIST_EMITTERS[k + 5] === pgy
+          SCRATCH_STELE_MIST_EMITTERS[k + 5] === pgx &&
+          SCRATCH_STELE_MIST_EMITTERS[k + 6] === pgy
         ) {
           alreadyIncluded = true;
           break;
+        }
+      }
+      if (!alreadyIncluded) {
+        for (let k = 0; k < SCRATCH_STELE_MIST_WISPS.length; k += offscreenStride) {
+          if (SCRATCH_STELE_MIST_WISPS[k + 5] === pgx && SCRATCH_STELE_MIST_WISPS[k + 6] === pgy) {
+            alreadyIncluded = true;
+            break;
+          }
         }
       }
       if (!alreadyIncluded) {
@@ -10657,9 +10832,17 @@ export function drawSteleCloisterMistDriftOverlay(
             continue;
           }
           if (Math.round(cellX) === pgx && Math.round(cellY) === pgy) {
+            const rx = originX + cellX * tileSize;
+            const ry = originY + cellY * tileSize;
+            const rxEnd = rx + tileSize;
+            const ryEnd = ry + tileSize;
             const pcx = originX + (cellX + 0.5) * tileSize;
             const pcy = originY + (cellY + 0.5) * tileSize;
-            const onScreen =
+            const inBounds =
+              Number.isFinite(rx) &&
+              Number.isFinite(ry) &&
+              Number.isFinite(rxEnd) &&
+              Number.isFinite(ryEnd) &&
               Number.isFinite(pcx) &&
               Number.isFinite(pcy) &&
               Number.isFinite(pcx - reachX) &&
@@ -10671,18 +10854,34 @@ export function drawSteleCloisterMistDriftOverlay(
                   pcx - reachX < vpW &&
                   pcy + cullReachY > 0 &&
                   pcy - cullReachY < vpH));
-            if (onScreen) {
+            if (inBounds) {
               const seedFrac =
                 (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, pgx, pgy) % 1000) /
                 1000;
-              SCRATCH_STELE_MIST_EMITTERS.push(
-                pcx,
-                pcy,
-                seedFrac,
-                STELE_MIST_PLAYER_MID_PEAK_ALPHA,
-                pgx,
-                pgy,
-              );
+              const isOnScreenTile =
+                !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
+              if (isOnScreenTile) {
+                SCRATCH_STELE_MIST_EMITTERS.push(
+                  pcx,
+                  pcy,
+                  seedFrac,
+                  STELE_MIST_PLAYER_MID_PEAK_ALPHA,
+                  STELE_MIST_PLAYER_FILAMENT_PEAK_ALPHA,
+                  pgx,
+                  pgy,
+                );
+              } else if (SCRATCH_STELE_MIST_WISPS.length < maxOffscreenStashLen) {
+                SCRATCH_STELE_MIST_WISPS.push(
+                  pcx,
+                  pcy,
+                  seedFrac,
+                  STELE_MIST_PLAYER_MID_PEAK_ALPHA,
+                  STELE_MIST_PLAYER_FILAMENT_PEAK_ALPHA,
+                  pgx,
+                  pgy,
+                  0,
+                );
+              }
             }
             break;
           }
@@ -10690,81 +10889,331 @@ export function drawSteleCloisterMistDriftOverlay(
       }
     }
 
-    // 4. Sparse deterministic cloister lattice anchors ((gx + 2 * gy) mod 5 === 0, min spacing sqrt(5) tiles)
-    //    so wide rooms and long corridors far from braziers remain gently alive with drifting silver-jade mist.
-    for (
-      let i = 0;
-      i < visibleWalkableCells.length && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
-      i += 1
-    ) {
-      const cell = visibleWalkableCells[i];
-      if (
-        cell === undefined ||
-        cell === null ||
-        typeof cell !== 'object' ||
-        !cell.walkable ||
-        cell.fog !== 'visible'
+    // 4. Single-pass spatially spread cloister lattice anchors ((gx + 2 * gy) mod 5 === 0):
+    //    accepts anchors well-spaced (>= sqrt(13) tiles) across distant rooms & corridors first,
+    //    stashing closer lattice candidates in SCRATCH_STELE_MIST_CLIP_CELLS (zero allocs, single cell.x read)
+    //    for clean backfill in compact rooms before resetting the clip scratch for Step 6.
+    if (SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen) {
+      const maxStashLen = MAX_STELE_MIST_EMITTERS * 2 * STELE_MIST_STASH_STRIDE;
+      for (
+        let i = 0;
+        i < visibleWalkableCells.length && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+        i += 1
       ) {
-        continue;
-      }
-      const cellX = cell.x;
-      const cellY = cell.y;
-      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
-        continue;
-      }
-      const gx = Math.round(cellX);
-      const gy = Math.round(cellY);
-      if ((((gx + gy * 2) % 5) + 5) % 5 !== 0) {
-        continue;
-      }
-      if (isTileDispelledByLitBrazier(gx, gy, steleBraziers)) {
-        continue;
-      }
-      const cx = originX + (cellX + 0.5) * tileSize;
-      const cy = originY + (cellY + 0.5) * tileSize;
-      if (
-        !Number.isFinite(cx) ||
-        !Number.isFinite(cy) ||
-        !Number.isFinite(cx - reachX) ||
-        !Number.isFinite(cx + reachX) ||
-        !Number.isFinite(cy - reachY) ||
-        !Number.isFinite(cy + reachY)
-      ) {
-        continue;
-      }
-      if (
-        hasViewportBounds &&
-        (cx + reachX <= 0 ||
-          cx - reachX >= vpW ||
-          cy + cullReachY <= 0 ||
-          cy - cullReachY >= vpH)
-      ) {
-        continue;
-      }
-      let duplicate = false;
-      for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+        const cell = visibleWalkableCells[i];
         if (
-          SCRATCH_STELE_MIST_EMITTERS[k + 4] === gx &&
-          SCRATCH_STELE_MIST_EMITTERS[k + 5] === gy
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
         ) {
-          duplicate = true;
-          break;
+          continue;
+        }
+        const cellX = cell.x;
+        const cellY = cell.y;
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        const gx = Math.round(cellX);
+        const gy = Math.round(cellY);
+        if ((((gx + gy * 2) % 5) + 5) % 5 !== 0) {
+          continue;
+        }
+        if (isTileDispelledByLitBrazier(gx, gy, steleBraziers)) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        const cx = originX + (cellX + 0.5) * tileSize;
+        const cy = originY + (cellY + 0.5) * tileSize;
+        if (
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(rxEnd) ||
+          !Number.isFinite(ryEnd) ||
+          !Number.isFinite(cx) ||
+          !Number.isFinite(cy) ||
+          !Number.isFinite(cx - reachX) ||
+          !Number.isFinite(cx + reachX) ||
+          !Number.isFinite(cy - reachY) ||
+          !Number.isFinite(cy + reachY)
+        ) {
+          continue;
+        }
+        if (
+          hasViewportBounds &&
+          (cx + reachX <= 0 ||
+            cx - reachX >= vpW ||
+            cy + cullReachY <= 0 ||
+            cy - cullReachY >= vpH)
+        ) {
+          continue;
+        }
+        const isOnScreenTile =
+          !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
+        if (!isOnScreenTile) {
+          if (SCRATCH_STELE_MIST_WISPS.length < maxOffscreenStashLen) {
+            let duplicate = false;
+            for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+              if (
+                SCRATCH_STELE_MIST_EMITTERS[k + 5] === gx &&
+                SCRATCH_STELE_MIST_EMITTERS[k + 6] === gy
+              ) {
+                duplicate = true;
+                break;
+              }
+            }
+            if (!duplicate) {
+              for (let k = 0; k < SCRATCH_STELE_MIST_WISPS.length; k += offscreenStride) {
+                if (
+                  SCRATCH_STELE_MIST_WISPS[k + 5] === gx &&
+                  SCRATCH_STELE_MIST_WISPS[k + 6] === gy
+                ) {
+                  duplicate = true;
+                  break;
+                }
+              }
+            }
+            if (!duplicate) {
+              const seedFrac =
+                (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, gx, gy) % 1000) /
+                1000;
+              SCRATCH_STELE_MIST_WISPS.push(
+                cx,
+                cy,
+                seedFrac,
+                STELE_MIST_AMBIENT_MID_PEAK_ALPHA,
+                STELE_MIST_AMBIENT_FILAMENT_PEAK_ALPHA,
+                gx,
+                gy,
+                0,
+              );
+            }
+          }
+          continue;
+        }
+        let duplicate = false;
+        let tooClose = false;
+        for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+          const egx = SCRATCH_STELE_MIST_EMITTERS[k + 5];
+          const egy = SCRATCH_STELE_MIST_EMITTERS[k + 6];
+          if (egx === undefined || egy === undefined) {
+            continue;
+          }
+          if (egx === gx && egy === gy) {
+            duplicate = true;
+            break;
+          }
+          const dgx = gx - egx;
+          const dgy = gy - egy;
+          if (dgx * dgx + dgy * dgy < STELE_MIST_SPREAD_MIN_DIST_SQ) {
+            tooClose = true;
+          }
+        }
+        if (duplicate) {
+          continue;
+        }
+        const seedFrac =
+          (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, gx, gy) % 1000) / 1000;
+        if (!tooClose) {
+          SCRATCH_STELE_MIST_EMITTERS.push(
+            cx,
+            cy,
+            seedFrac,
+            STELE_MIST_AMBIENT_MID_PEAK_ALPHA,
+            STELE_MIST_AMBIENT_FILAMENT_PEAK_ALPHA,
+            gx,
+            gy,
+          );
+        } else if (SCRATCH_STELE_MIST_CLIP_CELLS.length < maxStashLen) {
+          let stashedDup = false;
+          for (let s = 0; s < SCRATCH_STELE_MIST_CLIP_CELLS.length; s += STELE_MIST_STASH_STRIDE) {
+            if (
+              SCRATCH_STELE_MIST_CLIP_CELLS[s + 3] === gx &&
+              SCRATCH_STELE_MIST_CLIP_CELLS[s + 4] === gy
+            ) {
+              stashedDup = true;
+              break;
+            }
+          }
+          if (!stashedDup) {
+            SCRATCH_STELE_MIST_CLIP_CELLS.push(cx, cy, seedFrac, gx, gy);
+          }
         }
       }
-      if (duplicate) {
-        continue;
+
+      if (
+        SCRATCH_STELE_MIST_CLIP_CELLS.length > 0 &&
+        SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen
+      ) {
+        for (
+          let s = 0;
+          s < SCRATCH_STELE_MIST_CLIP_CELLS.length &&
+          SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+          s += STELE_MIST_STASH_STRIDE
+        ) {
+          const cx = SCRATCH_STELE_MIST_CLIP_CELLS[s];
+          const cy = SCRATCH_STELE_MIST_CLIP_CELLS[s + 1];
+          const seedFrac = SCRATCH_STELE_MIST_CLIP_CELLS[s + 2];
+          const gx = SCRATCH_STELE_MIST_CLIP_CELLS[s + 3];
+          const gy = SCRATCH_STELE_MIST_CLIP_CELLS[s + 4];
+          if (
+            cx === undefined ||
+            cy === undefined ||
+            seedFrac === undefined ||
+            gx === undefined ||
+            gy === undefined
+          ) {
+            continue;
+          }
+          let duplicate = false;
+          for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+            if (
+              SCRATCH_STELE_MIST_EMITTERS[k + 5] === gx &&
+              SCRATCH_STELE_MIST_EMITTERS[k + 6] === gy
+            ) {
+              duplicate = true;
+              break;
+            }
+          }
+          if (!duplicate) {
+            SCRATCH_STELE_MIST_EMITTERS.push(
+              cx,
+              cy,
+              seedFrac,
+              STELE_MIST_AMBIENT_MID_PEAK_ALPHA,
+              STELE_MIST_AMBIENT_FILAMENT_PEAK_ALPHA,
+              gx,
+              gy,
+            );
+          }
+        }
       }
-      const seedFrac =
-        (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, gx, gy) % 1000) / 1000;
-      SCRATCH_STELE_MIST_EMITTERS.push(
-        cx,
-        cy,
-        seedFrac,
-        STELE_MIST_AMBIENT_MID_PEAK_ALPHA,
-        gx,
-        gy,
-      );
+      SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
     }
+
+    // 4b. Backfill off-screen apron spill-in candidates ONLY into remaining slots AND ONLY when
+    //     their exact mist reach ([cx +/- reachX] x [cy +/- cullReachY]) intersects the visible
+    //     on-screen portion of at least one non-dispelled visible walkable tile ([WORLD-AUD-23.4]).
+    if (
+      hasViewportBounds &&
+      SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen &&
+      SCRATCH_STELE_MIST_WISPS.length > 0
+    ) {
+      const stashLen = SCRATCH_STELE_MIST_WISPS.length;
+      let remainingUnmarked = stashLen / offscreenStride;
+      for (let j = 0; j < visibleWalkableCells.length && remainingUnmarked > 0; j += 1) {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        const cellX = cell.x;
+        const cellY = cell.y;
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(rxEnd) ||
+          !Number.isFinite(ryEnd)
+        ) {
+          continue;
+        }
+        if (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH) {
+          continue;
+        }
+        if (
+          rx >= reachX &&
+          rxEnd <= vpW - reachX &&
+          ry >= cullReachY &&
+          ryEnd <= vpH - cullReachY
+        ) {
+          continue;
+        }
+        if (isTileDispelledByLitBrazier(Math.round(cellX), Math.round(cellY), steleBraziers)) {
+          continue;
+        }
+        const vRx = rx > 0 ? rx : 0;
+        const vRxEnd = rxEnd < vpW ? rxEnd : vpW;
+        const vRy = ry > 0 ? ry : 0;
+        const vRyEnd = ryEnd < vpH ? ryEnd : vpH;
+        for (let s = 0; s < stashLen; s += offscreenStride) {
+          if (SCRATCH_STELE_MIST_WISPS[s + 7] === 1) {
+            continue;
+          }
+          const ecx = SCRATCH_STELE_MIST_WISPS[s];
+          const ecy = SCRATCH_STELE_MIST_WISPS[s + 1];
+          if (ecx === undefined || ecy === undefined) {
+            continue;
+          }
+          if (
+            vRxEnd > ecx - reachX &&
+            vRx < ecx + reachX &&
+            vRyEnd > ecy - cullReachY &&
+            vRy < ecy + cullReachY
+          ) {
+            SCRATCH_STELE_MIST_WISPS[s + 7] = 1;
+            remainingUnmarked -= 1;
+          }
+        }
+      }
+
+      for (
+        let s = 0;
+        s < stashLen && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+        s += offscreenStride
+      ) {
+        if (SCRATCH_STELE_MIST_WISPS[s + 7] !== 1) {
+          continue;
+        }
+        const ecx = SCRATCH_STELE_MIST_WISPS[s];
+        const ecy = SCRATCH_STELE_MIST_WISPS[s + 1];
+        const seedFrac = SCRATCH_STELE_MIST_WISPS[s + 2];
+        const midAlpha = SCRATCH_STELE_MIST_WISPS[s + 3];
+        const filAlpha = SCRATCH_STELE_MIST_WISPS[s + 4];
+        const egx = SCRATCH_STELE_MIST_WISPS[s + 5];
+        const egy = SCRATCH_STELE_MIST_WISPS[s + 6];
+        if (
+          ecx === undefined ||
+          ecy === undefined ||
+          seedFrac === undefined ||
+          midAlpha === undefined ||
+          filAlpha === undefined ||
+          egx === undefined ||
+          egy === undefined
+        ) {
+          continue;
+        }
+        let duplicate = false;
+        for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+          if (
+            SCRATCH_STELE_MIST_EMITTERS[k + 5] === egx &&
+            SCRATCH_STELE_MIST_EMITTERS[k + 6] === egy
+          ) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (!duplicate) {
+          SCRATCH_STELE_MIST_EMITTERS.push(ecx, ecy, seedFrac, midAlpha, filAlpha, egx, egy);
+        }
+      }
+    }
+    SCRATCH_STELE_MIST_WISPS.length = 0;
 
     if (SCRATCH_STELE_MIST_EMITTERS.length === 0) {
       return;
@@ -10787,16 +11236,18 @@ export function drawSteleCloisterMistDriftOverlay(
       const cy = SCRATCH_STELE_MIST_EMITTERS[idx + 1];
       const seedFrac = SCRATCH_STELE_MIST_EMITTERS[idx + 2];
       const peakMidAlpha = SCRATCH_STELE_MIST_EMITTERS[idx + 3];
+      const peakFilamentAlpha = SCRATCH_STELE_MIST_EMITTERS[idx + 4];
       if (
         cx === undefined ||
         cy === undefined ||
         seedFrac === undefined ||
-        peakMidAlpha === undefined
+        peakMidAlpha === undefined ||
+        peakFilamentAlpha === undefined
       ) {
         continue;
       }
 
-      const yJitter = (seedFrac - 0.5) * 0.08 * tileSize;
+      const yJitter = (seedFrac - 0.5) * 0.06 * tileSize;
       for (let w = 0; w < STELE_MIST_WISPS_PER_EMITTER; w += 1) {
         const phaseOff = STELE_MIST_PHASE_OFFSETS[w];
         const laneYFrac = STELE_MIST_LANE_Y_FRAC[w];
@@ -10809,12 +11260,12 @@ export function drawSteleCloisterMistDriftOverlay(
         if (sinEnv <= 0.001) {
           continue;
         }
-        const env = Math.pow(sinEnv, 1.25);
+        const env = Math.sqrt(sinEnv);
         const midAlpha = peakMidAlpha * env;
         if (midAlpha < 0.004) {
           continue;
         }
-        const filamentAlpha = midAlpha * STELE_MIST_FILAMENT_ALPHA_SCALE;
+        const filamentAlpha = peakFilamentAlpha * env;
 
         const dx = (p * 2 - 1) * maxDriftX;
         const breathY =
@@ -10822,7 +11273,7 @@ export function drawSteleCloisterMistDriftOverlay(
         const wx = cx + dx;
         const wy = cy + laneYFrac * tileSize + yJitter + breathY;
         const rx = tileSize * (0.34 + 0.04 * sinEnv);
-        const ry = tileSize * (0.085 - 0.008 * Math.abs(p - 0.5));
+        const ry = tileSize * (0.085 - 0.004 * Math.abs(p - 0.5));
         const waveY = Math.sin((p + seedFrac + w * 0.37) * Math.PI * 2) * (ry * 0.55);
         if (
           !Number.isFinite(wx) ||
@@ -10939,9 +11390,6 @@ export function drawSteleCloisterMistDriftOverlay(
       sortFlatClipCells4(SCRATCH_STELE_MIST_CLIP_CELLS);
     }
 
-    const accentMid = theme.palette.accentMid;
-    const accentBright = theme.palette.accentBright;
-
     ctx.save();
     try {
       if (canClip) {
@@ -10957,8 +11405,8 @@ export function drawSteleCloisterMistDriftOverlay(
         ctx.clip();
       }
 
-      // Pass A (1 fillStyle write): soft tapered horizontal silver-jade mist ribbon bodies.
-      ctx.fillStyle = accentMid;
+      // Pass A (1 fillStyle write): soft tapered horizontal glacial silver-jade mist ribbon bodies.
+      ctx.fillStyle = STELE_MIST_RIBBON_PIGMENT;
       for (let i = 0; i < SCRATCH_STELE_MIST_WISPS.length; i += STELE_MIST_WISP_STRIDE) {
         const wx = SCRATCH_STELE_MIST_WISPS[i];
         const wy = SCRATCH_STELE_MIST_WISPS[i + 1];
@@ -10977,9 +11425,9 @@ export function drawSteleCloisterMistDriftOverlay(
           continue;
         }
         writeSafeGlobalAlpha(ctx, baseAlpha * midAlpha);
-        const rxMid = rx * 0.58;
-        const ryLeft = ry * 0.82;
-        const ryRight = ry * 0.78;
+        const rxMid = rx * 0.64;
+        const ryLeft = ry * 0.92;
+        const ryRight = ry * 0.9;
         ctx.beginPath();
         ctx.moveTo(wx - rx, wy - waveY * 0.55);
         ctx.lineTo(wx - rxMid, wy - ryLeft - waveY * 0.25);
@@ -10993,12 +11441,12 @@ export function drawSteleCloisterMistDriftOverlay(
         ctx.fill();
       }
 
-      // Pass B (1 strokeStyle write): gossamer luminous silver-jade core filaments along each ribbon spine.
+      // Pass B (1 strokeStyle write): luminous frost-celadon silver-jade core filaments along each ribbon spine.
       safeSetLineDash(ctx, EMPTY_LINE_DASH);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.lineWidth = filamentLineWidth;
-      ctx.strokeStyle = accentBright;
+      ctx.strokeStyle = STELE_MIST_FILAMENT_PIGMENT;
       for (let i = 0; i < SCRATCH_STELE_MIST_WISPS.length; i += STELE_MIST_WISP_STRIDE) {
         const wx = SCRATCH_STELE_MIST_WISPS[i];
         const wy = SCRATCH_STELE_MIST_WISPS[i + 1];
@@ -11018,8 +11466,8 @@ export function drawSteleCloisterMistDriftOverlay(
           continue;
         }
         writeSafeGlobalAlpha(ctx, baseAlpha * filamentAlpha);
-        const rxOuter = rx * 0.72;
-        const rxInner = rx * 0.36;
+        const rxOuter = rx * 0.82;
+        const rxInner = rx * 0.42;
         ctx.beginPath();
         ctx.moveTo(wx - rxOuter, wy - waveY * 0.42);
         ctx.lineTo(wx - rxInner, wy - waveY * 0.16 - ry * 0.14);
@@ -12383,13 +12831,19 @@ export function drawBellGalleryResonanceOverlay(
       : 0;
   const hasViewportBounds = vpW > 0 && vpH > 0;
   const maxFlatLen = MAX_BELL_RESONANCE_EMITTERS * BELL_RESONANCE_STRIDE;
+  // Flat stride for off-screen apron spill-in candidates temporarily stashed in SCRATCH_BELL_RESONANCE_WAVES
+  // before Step 3: [cx, cy, phaseOffset, peakAlpha, gx, gy, reachableFlag].
+  const offscreenStride = 7;
+  const maxOffscreenStashLen = MAX_BELL_RESONANCE_EMITTERS * 12 * offscreenStride;
 
   SCRATCH_BELL_RESONANCE_XY.length = 0;
   SCRATCH_BELL_RESONANCE_WAVES.length = 0;
   SCRATCH_BELL_RESONANCE_CLIP_CELLS.length = 0;
 
   try {
-    // 1. Prioritize visible walkable acoustic focal tiles ('boss' | 'exit' | 'altar'), deduplicated by integer (gx, gy).
+    // 1. Prioritize strictly on-screen visible walkable acoustic focal tiles ('boss' | 'exit' | 'altar'),
+    //    deduplicated by integer (gx, gy). Off-screen apron spill-in candidates are stashed in
+    //    SCRATCH_BELL_RESONANCE_WAVES so walled-off apron tiles can never starve on-screen emitters ([WORLD-AUD-23.4]).
     for (
       let i = 0;
       i < visibleWalkableCells.length && SCRATCH_BELL_RESONANCE_XY.length < maxFlatLen;
@@ -12413,9 +12867,17 @@ export function drawBellGalleryResonanceOverlay(
       }
       const gx = Math.round(cellX);
       const gy = Math.round(cellY);
+      const rx = originX + cellX * tileSize;
+      const ry = originY + cellY * tileSize;
+      const rxEnd = rx + tileSize;
+      const ryEnd = ry + tileSize;
       const cx = originX + (cellX + 0.5) * tileSize;
       const cy = originY + (cellY + 0.5) * tileSize;
       if (
+        !Number.isFinite(rx) ||
+        !Number.isFinite(ry) ||
+        !Number.isFinite(rxEnd) ||
+        !Number.isFinite(ryEnd) ||
         !Number.isFinite(cx) ||
         !Number.isFinite(cy) ||
         !Number.isFinite(cx - reach) ||
@@ -12431,11 +12893,24 @@ export function drawBellGalleryResonanceOverlay(
       ) {
         continue;
       }
+      const isOnScreenTile =
+        !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
       let duplicate = false;
       for (let k = 0; k < SCRATCH_BELL_RESONANCE_XY.length; k += BELL_RESONANCE_STRIDE) {
         if (SCRATCH_BELL_RESONANCE_XY[k + 4] === gx && SCRATCH_BELL_RESONANCE_XY[k + 5] === gy) {
           duplicate = true;
           break;
+        }
+      }
+      if (!duplicate && !isOnScreenTile) {
+        for (let k = 0; k < SCRATCH_BELL_RESONANCE_WAVES.length; k += offscreenStride) {
+          if (
+            SCRATCH_BELL_RESONANCE_WAVES[k + 4] === gx &&
+            SCRATCH_BELL_RESONANCE_WAVES[k + 5] === gy
+          ) {
+            duplicate = true;
+            break;
+          }
         }
       }
       if (duplicate) {
@@ -12444,7 +12919,19 @@ export function drawBellGalleryResonanceOverlay(
       const phaseOffset =
         (hashGridSeed(PHASE_SEED_BELL_RESONANCE, PHASE_SEED_BELL_RESONANCE_STR, gx, gy) % 1000) /
         1000;
-      SCRATCH_BELL_RESONANCE_XY.push(cx, cy, phaseOffset, BELL_RESONANCE_FOCAL_PEAK_ALPHA, gx, gy);
+      if (isOnScreenTile) {
+        SCRATCH_BELL_RESONANCE_XY.push(cx, cy, phaseOffset, BELL_RESONANCE_FOCAL_PEAK_ALPHA, gx, gy);
+      } else if (SCRATCH_BELL_RESONANCE_WAVES.length < maxOffscreenStashLen) {
+        SCRATCH_BELL_RESONANCE_WAVES.push(
+          cx,
+          cy,
+          phaseOffset,
+          BELL_RESONANCE_FOCAL_PEAK_ALPHA,
+          gx,
+          gy,
+          0,
+        );
+      }
     }
 
     // 2. Include the player's visible walkable tile if on-screen and not already collected.
@@ -12465,6 +12952,17 @@ export function drawBellGalleryResonanceOverlay(
         }
       }
       if (!alreadyIncluded) {
+        for (let k = 0; k < SCRATCH_BELL_RESONANCE_WAVES.length; k += offscreenStride) {
+          if (
+            SCRATCH_BELL_RESONANCE_WAVES[k + 4] === pgx &&
+            SCRATCH_BELL_RESONANCE_WAVES[k + 5] === pgy
+          ) {
+            alreadyIncluded = true;
+            break;
+          }
+        }
+      }
+      if (!alreadyIncluded) {
         for (let i = 0; i < visibleWalkableCells.length; i += 1) {
           const cell = visibleWalkableCells[i];
           if (
@@ -12482,9 +12980,17 @@ export function drawBellGalleryResonanceOverlay(
             continue;
           }
           if (Math.round(cellX) === pgx && Math.round(cellY) === pgy) {
+            const rx = originX + cellX * tileSize;
+            const ry = originY + cellY * tileSize;
+            const rxEnd = rx + tileSize;
+            const ryEnd = ry + tileSize;
             const pcx = originX + (cellX + 0.5) * tileSize;
             const pcy = originY + (cellY + 0.5) * tileSize;
-            const onScreen =
+            const inBounds =
+              Number.isFinite(rx) &&
+              Number.isFinite(ry) &&
+              Number.isFinite(rxEnd) &&
+              Number.isFinite(ryEnd) &&
               Number.isFinite(pcx) &&
               Number.isFinite(pcy) &&
               Number.isFinite(pcx - reach) &&
@@ -12493,25 +12999,158 @@ export function drawBellGalleryResonanceOverlay(
               Number.isFinite(pcy + reach) &&
               (!hasViewportBounds ||
                 (pcx + reach > 0 && pcx - reach < vpW && pcy + reach > 0 && pcy - reach < vpH));
-            if (onScreen) {
+            if (inBounds) {
               const phaseOffset =
                 (hashGridSeed(PHASE_SEED_BELL_RESONANCE, PHASE_SEED_BELL_RESONANCE_STR, pgx, pgy) %
                   1000) /
                 1000;
-              SCRATCH_BELL_RESONANCE_XY.push(
-                pcx,
-                pcy,
-                phaseOffset,
-                BELL_RESONANCE_PLAYER_PEAK_ALPHA,
-                pgx,
-                pgy,
-              );
+              const isOnScreenTile =
+                !hasViewportBounds || (rxEnd > 0 && rx < vpW && ryEnd > 0 && ry < vpH);
+              if (isOnScreenTile) {
+                SCRATCH_BELL_RESONANCE_XY.push(
+                  pcx,
+                  pcy,
+                  phaseOffset,
+                  BELL_RESONANCE_PLAYER_PEAK_ALPHA,
+                  pgx,
+                  pgy,
+                );
+              } else if (SCRATCH_BELL_RESONANCE_WAVES.length < maxOffscreenStashLen) {
+                SCRATCH_BELL_RESONANCE_WAVES.push(
+                  pcx,
+                  pcy,
+                  phaseOffset,
+                  BELL_RESONANCE_PLAYER_PEAK_ALPHA,
+                  pgx,
+                  pgy,
+                  0,
+                );
+              }
             }
             break;
           }
         }
       }
     }
+
+    // 2b. Backfill off-screen apron spill-in candidates ONLY into remaining slots AND ONLY when
+    //     their exact acoustic circle (radius = reach) intersects the visible on-screen portion of
+    //     at least one visible walkable tile ([WORLD-AUD-23.4]).
+    if (
+      hasViewportBounds &&
+      SCRATCH_BELL_RESONANCE_XY.length < maxFlatLen &&
+      SCRATCH_BELL_RESONANCE_WAVES.length > 0
+    ) {
+      const stashLen = SCRATCH_BELL_RESONANCE_WAVES.length;
+      const reachSq = reach * reach;
+      const hasFiniteReachSq = Number.isFinite(reachSq * 2);
+      let remainingUnmarked = stashLen / offscreenStride;
+      for (let j = 0; j < visibleWalkableCells.length && remainingUnmarked > 0; j += 1) {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        const cellX = cell.x;
+        const cellY = cell.y;
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(rxEnd) ||
+          !Number.isFinite(ryEnd)
+        ) {
+          continue;
+        }
+        if (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH) {
+          continue;
+        }
+        if (rx >= reach && rxEnd <= vpW - reach && ry >= reach && ryEnd <= vpH - reach) {
+          continue;
+        }
+        const vRx = rx > 0 ? rx : 0;
+        const vRxEnd = rxEnd < vpW ? rxEnd : vpW;
+        const vRy = ry > 0 ? ry : 0;
+        const vRyEnd = ryEnd < vpH ? ryEnd : vpH;
+        for (let s = 0; s < stashLen; s += offscreenStride) {
+          if (SCRATCH_BELL_RESONANCE_WAVES[s + 6] === 1) {
+            continue;
+          }
+          const ecx = SCRATCH_BELL_RESONANCE_WAVES[s];
+          const ecy = SCRATCH_BELL_RESONANCE_WAVES[s + 1];
+          if (ecx === undefined || ecy === undefined) {
+            continue;
+          }
+          if (
+            vRxEnd > ecx - reach &&
+            vRx < ecx + reach &&
+            vRyEnd > ecy - reach &&
+            vRy < ecy + reach
+          ) {
+            let hitsCircle = true;
+            if (hasFiniteReachSq) {
+              const clampedX = ecx < vRx ? vRx : ecx > vRxEnd ? vRxEnd : ecx;
+              const clampedY = ecy < vRy ? vRy : ecy > vRyEnd ? vRyEnd : ecy;
+              const dx = ecx - clampedX;
+              const dy = ecy - clampedY;
+              hitsCircle = dx * dx + dy * dy < reachSq;
+            }
+            if (hitsCircle) {
+              SCRATCH_BELL_RESONANCE_WAVES[s + 6] = 1;
+              remainingUnmarked -= 1;
+            }
+          }
+        }
+      }
+
+      for (
+        let s = 0;
+        s < stashLen && SCRATCH_BELL_RESONANCE_XY.length < maxFlatLen;
+        s += offscreenStride
+      ) {
+        if (SCRATCH_BELL_RESONANCE_WAVES[s + 6] !== 1) {
+          continue;
+        }
+        const ecx = SCRATCH_BELL_RESONANCE_WAVES[s];
+        const ecy = SCRATCH_BELL_RESONANCE_WAVES[s + 1];
+        const phaseOffset = SCRATCH_BELL_RESONANCE_WAVES[s + 2];
+        const peakAlpha = SCRATCH_BELL_RESONANCE_WAVES[s + 3];
+        const egx = SCRATCH_BELL_RESONANCE_WAVES[s + 4];
+        const egy = SCRATCH_BELL_RESONANCE_WAVES[s + 5];
+        if (
+          ecx === undefined ||
+          ecy === undefined ||
+          phaseOffset === undefined ||
+          peakAlpha === undefined ||
+          egx === undefined ||
+          egy === undefined
+        ) {
+          continue;
+        }
+        let duplicate = false;
+        for (let k = 0; k < SCRATCH_BELL_RESONANCE_XY.length; k += BELL_RESONANCE_STRIDE) {
+          if (SCRATCH_BELL_RESONANCE_XY[k + 4] === egx && SCRATCH_BELL_RESONANCE_XY[k + 5] === egy) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (!duplicate) {
+          SCRATCH_BELL_RESONANCE_XY.push(ecx, ecy, phaseOffset, peakAlpha, egx, egy);
+        }
+      }
+    }
+    SCRATCH_BELL_RESONANCE_WAVES.length = 0;
 
     if (SCRATCH_BELL_RESONANCE_XY.length === 0) {
       return;
@@ -13629,8 +14268,10 @@ function drawLightPoolsForClip(
       const playerBreath = Math.sin(t * 2.4);
       const playerLightR =
         tileSize * (TILE_METRICS.lanternRadiusTiles * 1.04) * (0.96 + 0.04 * playerBreath);
-      const playerPeakAlpha = (0.185 + 0.024 * playerBreath) * intensityScale;
-      drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
+      if (Number.isFinite(playerLightR)) {
+        const playerPeakAlpha = (0.185 + 0.024 * playerBreath) * intensityScale;
+        drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
+      }
     }
   } finally {
     ctx.globalCompositeOperation =
@@ -13780,8 +14421,17 @@ export function drawDungeonViewport(
     drawViewportVignette(ctx, width, height, resolvedFloor);
     return;
   }
-  const playerCx = originX + (focusX + 0.5) * tileSize;
-  const playerCy = originY + (focusY + 0.5) * tileSize;
+  const rawPlayerTileX =
+    options?.playerRenderX !== undefined && Number.isFinite(options.playerRenderX)
+      ? options.playerRenderX
+      : dungeon.playerX;
+  const rawPlayerTileY =
+    options?.playerRenderY !== undefined && Number.isFinite(options.playerRenderY)
+      ? options.playerRenderY
+      : dungeon.playerY;
+  const playerCx = originX + (rawPlayerTileX + 0.5) * tileSize;
+  const playerCy = originY + (rawPlayerTileY + 0.5) * tileSize;
+  const hasFinitePlayerScreen = Number.isFinite(playerCx) && Number.isFinite(playerCy);
 
   let visibleWalkableCells: readonly DungeonRenderCell[] = EMPTY_RENDER_CELLS;
   let exploredWalkableCells: readonly DungeonRenderCell[] = EMPTY_RENDER_CELLS;
@@ -14762,8 +15412,8 @@ export function drawDungeonViewport(
     width,
     height,
     activeCellLookup,
-    hasValidPlayer ? Math.round(dungeon.playerX) : undefined,
-    hasValidPlayer ? Math.round(dungeon.playerY) : undefined,
+    hasValidPlayer ? Math.round(rawPlayerTileX) : undefined,
+    hasValidPlayer ? Math.round(rawPlayerTileY) : undefined,
   );
   if (SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0 && visibleWalkableCells.length > 0) {
     // Beacon visual radius (bob + outer aura + bronze frame) stays strictly <= 0.41 * tileSize;
@@ -14981,9 +15631,10 @@ export function drawDungeonViewport(
   }
 
   // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.
+  const showResolvedPlayerLight = showPlayerLight && hasFinitePlayerScreen;
   if (
     activeLanternCells.length > 0 ||
-    showPlayerLight ||
+    showResolvedPlayerLight ||
     SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0 ||
     SCRATCH_LIT_BRAZIER_LIGHTS.length > 0
   ) {
@@ -14998,7 +15649,7 @@ export function drawDungeonViewport(
       originY,
       tileSize,
       t,
-      showPlayerLight,
+      showResolvedPlayerLight,
       playerCx,
       playerCy,
       1.0,
@@ -15013,7 +15664,7 @@ export function drawDungeonViewport(
       originY,
       tileSize,
       t,
-      showPlayerLight,
+      showResolvedPlayerLight,
       playerCx,
       playerCy,
       0.34,
@@ -15024,7 +15675,7 @@ export function drawDungeonViewport(
   drawViewportVignette(ctx, width, height, resolvedFloor);
 
   // Pass 5: Player lantern-bearer token rendered cleanly on top (unless caller draws Pass C top-pass).
-  if (hasValidPlayer && options?.skipPlayerToken !== true) {
+  if (hasValidPlayer && hasFinitePlayerScreen && options?.skipPlayerToken !== true) {
     drawPlayerToken(ctx, playerCx, playerCy, tileSize, t);
   }
   } finally {

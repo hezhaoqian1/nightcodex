@@ -1364,7 +1364,7 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       const mirrorTexts = drawer
         .findAll((el) => el.classList.contains('nc-battle-log-text'))
         .map((el) => el.textContent);
-      expect(mirrorTexts).toContain('苔蚀兽 → 苔蚀兽：命中 18');
+      expect(mirrorTexts).toContain('苔蚀兽 → 苔蚀兽：造成 18 伤');
       expect(mirrorTexts).toContain('苔蚀兽：燃血 -4');
       expect(mirrorTexts).not.toContain('苔蚀兽 → 苔蚀兽：燃血 -4');
 
