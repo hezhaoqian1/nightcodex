@@ -804,6 +804,62 @@ describe('[AUD-10R-1] liveAdapter NaN & malformed-bounds guards', () => {
         }
       }
     });
+
+    it('3d. preserves signed finite floorHostility + target.hostility sim parity (floorHostility=-15, target.hostility=10 -> effectiveHostility=0)', () => {
+      const base = buildTwoFoeBattleState();
+      const foe1WithHostility10: CreatureInstance = {
+        ...base.battle!.enemies[1]!,
+        hostility: 10,
+      };
+      const zeroFloorState: RunState = {
+        ...base,
+        floorHostility: 0,
+        battle: {
+          ...base.battle!,
+          enemies: [base.battle!.enemies[0]!, foe1WithHostility10],
+        },
+      };
+      const negFloorState: RunState = {
+        ...zeroFloorState,
+        floorHostility: -15,
+      };
+      const partialNegFloorState: RunState = {
+        ...zeroFloorState,
+        floorHostility: -4,
+      };
+
+      const zeroFloorVm = projectRunStateToViewModel(zeroFloorState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 1,
+      });
+      const negFloorVm = projectRunStateToViewModel(negFloorState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 1,
+      });
+      const partialNegVm = projectRunStateToViewModel(partialNegFloorState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 1,
+      });
+
+      const zeroBinding = zeroFloorVm.battle?.binding;
+      const negBinding = negFloorVm.battle?.binding;
+      const partialBinding = partialNegVm.battle?.binding;
+      expect(zeroBinding).not.toBeNull();
+      expect(negBinding).not.toBeNull();
+      expect(partialBinding).not.toBeNull();
+
+      // floorHostility=-15 + target.hostility=10 => Math.max(0, -5) = 0 (matches combat.ts:1755)
+      expect(negBinding!.effectiveHostility).toBe(0);
+      expect(negBinding!.breakdown.hostilityPenaltyPct).toBe(0);
+      expect(negBinding!.breakdown.floorHostility).toBe(0);
+      expect(negBinding!.breakdown.targetHostility).toBe(10);
+      expect(negBinding!.chancePct).toBe(zeroBinding!.chancePct + 5);
+
+      // floorHostility=-4 + target.hostility=10 => Math.max(0, 6) = 6 (3% penalty)
+      expect(partialBinding!.effectiveHostility).toBe(6);
+      expect(partialBinding!.breakdown.hostilityPenaltyPct).toBe(3);
+      expect(partialBinding!.chancePct).toBe(zeroBinding!.chancePct + 2);
+    });
   });
 
   describe('4. Single-read flipping-getter TOCTOU regression guards', () => {

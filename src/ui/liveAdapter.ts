@@ -21370,9 +21370,19 @@ function projectBattle(
     null;
 
   const usingDefaultPactTarget = isSameEnemy(rawPactTarget, defaultRawPactTarget);
-  const safeFloorHostilityForBinding = safeNonNegInt(state.floorHostility, 0);
-  const safeTargetHostilityForBinding =
-    rawPactTarget !== null ? safeNonNegInt(rawPactTarget.hostility, 0) : 0;
+  const rawFloorHostility = state.floorHostility;
+  const rawTargetHostility = rawPactTarget !== null ? rawPactTarget.hostility : 0;
+  const finiteFloorHostility =
+    typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
+      ? rawFloorHostility
+      : 0;
+  const finiteTargetHostility =
+    typeof rawTargetHostility === 'number' && Number.isFinite(rawTargetHostility)
+      ? rawTargetHostility
+      : 0;
+  const effectiveSignedHostility = Math.max(0, finiteFloorHostility + finiteTargetHostility);
+  const safeFloorHostilityForBinding = safeNonNegInt(rawFloorHostility, 0);
+  const safeTargetHostilityForBinding = safeNonNegInt(rawTargetHostility, 0);
 
   let effectivePactFactors = pactFactors;
   if (!usingDefaultPactTarget && rawPactTarget !== null && pactFactors) {
@@ -21392,7 +21402,7 @@ function projectBattle(
         sameClanCount += 1;
       }
     }
-    const hostility = Math.max(0, safeFloorHostilityForBinding + safeTargetHostilityForBinding);
+    const hostility = effectiveSignedHostility;
     const weaknessBp = weakness * 800;
     const sameClanBp = sameClanCount * 800;
     const hostilityPenaltyBp = hostility * 50;
@@ -21542,7 +21552,7 @@ function projectBattle(
           enrageStacks: safeEnemyEnrageStacks,
           effectiveHostility: safeNonNegInt(
             effectivePactFactors.hostility,
-            safeFloorHostilityForBinding + safeTargetHostilityForBinding,
+            Math.floor(effectiveSignedHostility),
           ),
           pactSetupHint,
         }
