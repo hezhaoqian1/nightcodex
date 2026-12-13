@@ -711,6 +711,19 @@ interface ValidationReadState {
   index: number;
 }
 
+function readSafeArrayLengthOrThrow(arr: readonly unknown[]): number {
+  const len: unknown = arr.length;
+  if (
+    typeof len !== 'number' ||
+    !Number.isInteger(len) ||
+    len < 0 ||
+    len > 0xffffffff
+  ) {
+    throw new RangeError('Invalid array length');
+  }
+  return len;
+}
+
 /**
  * Validates every structural, reachability, placement, FOV, boss-contract,
  * shrine-integrity, vault-integrity, altar-integrity, elite-trial-integrity,
@@ -775,7 +788,9 @@ function validateDungeonFloorCore(
   const rawStairsPos = floor.stairsPos;
   readState.context = 'floor.tiles';
   const tilesArrayValid = Array.isArray(rawTiles);
-  const rawTilesLength = tilesArrayValid ? rawTiles.length : 0;
+  const rawTilesLength = tilesArrayValid
+    ? readSafeArrayLengthOrThrow(rawTiles)
+    : 0;
   const tiles: TileKind[] = tilesArrayValid
     ? new Array<TileKind>(rawTilesLength)
     : [];
@@ -788,7 +803,9 @@ function validateDungeonFloorCore(
   }
   readState.context = 'floor.visible';
   const visibleArrayValid = Array.isArray(rawVisible);
-  const rawVisibleLength = visibleArrayValid ? rawVisible.length : 0;
+  const rawVisibleLength = visibleArrayValid
+    ? readSafeArrayLengthOrThrow(rawVisible)
+    : 0;
   const visible: unknown[] = visibleArrayValid
     ? new Array<unknown>(rawVisibleLength)
     : [];
@@ -801,7 +818,9 @@ function validateDungeonFloorCore(
   }
   readState.context = 'floor.explored';
   const exploredArrayValid = Array.isArray(rawExplored);
-  const rawExploredLength = exploredArrayValid ? rawExplored.length : 0;
+  const rawExploredLength = exploredArrayValid
+    ? readSafeArrayLengthOrThrow(rawExplored)
+    : 0;
   const explored: unknown[] = exploredArrayValid
     ? new Array<unknown>(rawExploredLength)
     : [];
@@ -822,7 +841,9 @@ function validateDungeonFloorCore(
     : null;
   readState.context = 'floor.rooms';
   const roomsArrayValid = Array.isArray(rawRooms);
-  const rawRoomsLength = roomsArrayValid ? rawRooms.length : 0;
+  const rawRoomsLength = roomsArrayValid
+    ? readSafeArrayLengthOrThrow(rawRooms)
+    : 0;
   const rooms: RoomSnapshot[] = [];
   const rawRoomSlots: Array<RoomSnapshot | string> = [];
   if (roomsArrayValid) {
@@ -1241,7 +1262,7 @@ function validateDungeonFloorCore(
   const rawSecretRooms = floor.secretRooms;
   let secretRoomSnapshots: Array<SecretRoomSnapshot | null> | null = null;
   if (Array.isArray(rawSecretRooms)) {
-    const rawSecretRoomLength = rawSecretRooms.length;
+    const rawSecretRoomLength = readSafeArrayLengthOrThrow(rawSecretRooms);
     secretRoomSnapshots = new Array<SecretRoomSnapshot | null>(
       rawSecretRoomLength,
     );
@@ -1270,7 +1291,7 @@ function validateDungeonFloorCore(
       const rawChamberTiles: readonly Point[] = rawSr.chamberTiles;
       let chamberTiles: Array<Point | null> | null = null;
       if (Array.isArray(rawChamberTiles)) {
-        const rawChamberLength = rawChamberTiles.length;
+        const rawChamberLength = readSafeArrayLengthOrThrow(rawChamberTiles);
         chamberTiles = new Array<Point | null>(rawChamberLength);
         for (let ci = 0; ci < rawChamberLength; ci++) {
           const rawCt: Point | undefined = rawChamberTiles[ci];
@@ -1547,7 +1568,7 @@ function validateDungeonFloorCore(
     errors.push('floor.shrines must be an array');
   } else {
     const seenShrineIds = new Set<string>();
-    const rawShrineLength = rawShrines.length;
+    const rawShrineLength = readSafeArrayLengthOrThrow(rawShrines);
     for (let si = 0; si < rawShrineLength; si++) {
       readState.index = si;
       const shrine: ShrineNode | undefined = rawShrines[si];
@@ -1623,7 +1644,7 @@ function validateDungeonFloorCore(
       errors.push('floor.sanctuaries must be an array when defined');
     } else {
       const seenSanctuaryIds = new Set<string>();
-      const rawSanctuaryLength = rawSanctuaries.length;
+      const rawSanctuaryLength = readSafeArrayLengthOrThrow(rawSanctuaries);
       for (let sani = 0; sani < rawSanctuaryLength; sani++) {
         readState.index = sani;
         const sanctuary: SanctuaryNode | undefined = rawSanctuaries[sani];
@@ -1723,7 +1744,7 @@ function validateDungeonFloorCore(
       errors.push('floor.vaults must be an array when defined');
     } else {
       const seenVaultIds = new Set<string>();
-      const rawVaultLength = rawVaults.length;
+      const rawVaultLength = readSafeArrayLengthOrThrow(rawVaults);
       for (let vi = 0; vi < rawVaultLength; vi++) {
         readState.index = vi;
         const vault: VaultNode | undefined = rawVaults[vi];
@@ -1809,7 +1830,7 @@ function validateDungeonFloorCore(
       errors.push('floor.altars must be an array when defined');
     } else {
       const seenAltarIds = new Set<string>();
-      const rawAltarLength = rawAltars.length;
+      const rawAltarLength = readSafeArrayLengthOrThrow(rawAltars);
 
       for (let ai = 0; ai < rawAltarLength; ai++) {
         readState.index = ai;
@@ -1946,7 +1967,7 @@ function validateDungeonFloorCore(
       errors.push('floor.eliteTrials must be an array when defined');
     } else {
       const seenEliteTrialIds = new Set<string>();
-      const rawEliteTrialLength = rawEliteTrials.length;
+      const rawEliteTrialLength = readSafeArrayLengthOrThrow(rawEliteTrials);
 
       for (let ei = 0; ei < rawEliteTrialLength; ei++) {
         readState.index = ei;
@@ -2605,7 +2626,7 @@ function validateDungeonFloorCore(
     errors.push('floor.encounters must be an array');
   } else {
     const seenEncounterIds = new Set<string>();
-    const rawEncounterLength = rawEncounters.length;
+    const rawEncounterLength = readSafeArrayLengthOrThrow(rawEncounters);
     for (let ei = 0; ei < rawEncounterLength; ei++) {
       readState.index = ei;
       const enc: EncounterNode | undefined = rawEncounters[ei];
@@ -2819,7 +2840,7 @@ function validateDungeonFloorCore(
       errors.push('floor.traps must be an array when defined');
     } else {
       const seenTrapIds = new Set<string>();
-      const rawTrapLength = rawTraps.length;
+      const rawTrapLength = readSafeArrayLengthOrThrow(rawTraps);
       trapCount = rawTrapLength;
 
       for (let ti = 0; ti < rawTrapLength; ti++) {
@@ -4437,10 +4458,16 @@ export function validateDungeonBatch(
   generateForSeed: (seed: number, index: number) => DungeonFloor,
   options?: ValidateDungeonOptions,
 ): DungeonBatchReport {
-  const rawSeedCount =
-    Array.isArray(seeds) && typeof generateForSeed === 'function'
-      ? seeds.length
-      : 0;
+  let rawSeedCount = 0;
+  if (typeof generateForSeed === 'function') {
+    try {
+      if (Array.isArray(seeds)) {
+        rawSeedCount = readSafeArrayLengthOrThrow(seeds);
+      }
+    } catch {
+      rawSeedCount = 0;
+    }
+  }
   let totalSeeds = 0;
   let passedSeeds = 0;
   let failedSeeds = 0;

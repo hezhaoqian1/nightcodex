@@ -193,6 +193,23 @@ function snapshotValidGrid(
   return { width, height, total, tiles, playerPos, visionRadius };
 }
 
+function setOwnProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
 function cloneFloorSafe(
   floor: DungeonFloor,
   explicitOverrides: Readonly<Record<string, unknown>>,
@@ -207,11 +224,15 @@ function cloneFloorSafe(
         continue;
       }
       if (Object.prototype.hasOwnProperty.call(explicitOverrides, key)) {
-        result[key] = explicitOverrides[key];
+        setOwnProperty(result, key, explicitOverrides[key]);
       } else if (Object.prototype.hasOwnProperty.call(cachedValues, key)) {
-        result[key] = cachedValues[key];
+        setOwnProperty(result, key, cachedValues[key]);
       } else {
-        result[key] = (floor as unknown as Record<string, unknown>)[key];
+        setOwnProperty(
+          result,
+          key,
+          (floor as unknown as Record<string, unknown>)[key],
+        );
       }
     }
     const overrideKeys = Object.keys(explicitOverrides);
@@ -221,7 +242,7 @@ function cloneFloorSafe(
         key !== undefined &&
         !Object.prototype.hasOwnProperty.call(result, key)
       ) {
-        result[key] = explicitOverrides[key];
+        setOwnProperty(result, key, explicitOverrides[key]);
       }
     }
     return result as unknown as DungeonFloor;
@@ -408,7 +429,7 @@ export function updateFloorVisibility(floor: DungeonFloor): DungeonFloor {
     const rawExplored = floor.explored;
     if (Array.isArray(rawExplored)) {
       const len = rawExplored.length;
-      if (Number.isInteger(len) && len >= 0) {
+      if (Number.isInteger(len) && len >= 0 && len <= 0xffffffff) {
         prevExplored = rawExplored;
         prevExploredLen = len;
       }
