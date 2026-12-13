@@ -1199,7 +1199,8 @@ describe('R6.0 Part 2: drawFloorCoupledSealPedestal (2F–5F special-room archit
         expect(neRMax).toBeGreaterThan(floorGrooveOuterRadius(48));
         expect(swRMax).toBeGreaterThan(floorGrooveOuterRadius(48));
         expect(neSpan, '2F NE corner must feature asymmetric broken-stele chip distinct from SW').not.toBe(swSpan);
-        expect(rec2.styles.includes(p.accentMid), '2F pedestal must include celadon moss accentMid ticks').toBe(true);
+        expect(rec2.styles.includes('#314939'), '2F pedestal must include celadon moss (#314939) ticks').toBe(true);
+        expect(rec2.styles.includes(p.accentMid), '2F pedestal must not leak frost-aqua accentMid (#277580)').toBe(false);
       }
 
       // 5F echo arc LOD check: companion accentMid echo arcs appear at ts >= 32 and gate off at ts < 32

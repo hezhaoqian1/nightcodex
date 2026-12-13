@@ -1330,7 +1330,7 @@ function drawThemedRuinWall(
   // Floor-themed lichen / mineral patina tucked into wall mortar.
   const accentChance = themedFloor === 2 || themedFloor === 4 ? 0.22 : 0.14;
   if (nextWallRng() < accentChance) {
-    ctx.fillStyle = withAlpha(p.accentDark, 0.38);
+    ctx.fillStyle = withAlpha(themedFloor === 2 ? STELE_STONE_MOSS_DARK : p.accentDark, 0.38);
     fillScaledEllipse(
       ctx,
       topBrickX + (nextWallRng() - 0.5) * size * 0.08,
@@ -1339,7 +1339,7 @@ function drawThemedRuinWall(
       Math.max(0.7, size * 0.019),
     );
     if (nextWallRng() < 0.5) {
-      ctx.fillStyle = withAlpha(p.accentMid, 0.24);
+      ctx.fillStyle = withAlpha(themedFloor === 2 ? STELE_PEDESTAL_MOSS_MID : p.accentMid, 0.24);
       fillScaledEllipse(
         ctx,
         topBrickX + size * 0.02,
@@ -1403,6 +1403,9 @@ const PEDESTAL_ECHO_PAD = 0.54;
 const PEDESTAL_ECHO_C0 = Math.cos(PEDESTAL_ECHO_PAD);
 const PEDESTAL_ECHO_S0 = Math.sin(PEDESTAL_ECHO_PAD);
 const PEDESTAL_ECHO_MIN_TILE_SIZE = 32;
+/** Dedicated moss-celadon stone-lichen hexes for 2F static pedestals & wall mortar (isolates static stone from frost-aqua #277580). */
+const STELE_STONE_MOSS_DARK = '#1C2C21';
+const STELE_PEDESTAL_MOSS_MID = '#314939';
 
 /**
  * Draws the floor-coupled architectural stone pedestal framing special-room floor seals on Floors 2–5.
@@ -1528,8 +1531,8 @@ export function drawFloorCoupledSealPedestal(
       const rMossIn = rMinSafe + mossHw + 0.05;
       const rMossOut = rMaxSafe - mossHw - 0.05;
 
-      writeSafeGlobalAlpha(ctx, baseAlpha * 0.48);
-      ctx.strokeStyle = p.accentMid;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.3);
+      ctx.strokeStyle = STELE_PEDESTAL_MOSS_MID;
       ctx.lineWidth = mossLw;
       ctx.beginPath();
       for (let q = 0; q < 4; q += 1) {
@@ -2872,6 +2875,8 @@ function packCellCoord(x: number, y: number): number | string {
 
 /** Cached intrinsic `Map.prototype.size` getter for O(1) zero-alloc `[[MapData]]` slot checks. */
 const MAP_PROTOTYPE_SIZE_GET = Object.getOwnPropertyDescriptor(Map.prototype, 'size')?.get;
+const OBJECT_TO_STRING = Object.prototype.toString;
+const OBJECT_HAS_OWN = Object.prototype.hasOwnProperty;
 
 function isValidLookupMap(
   candidate: unknown,
@@ -2884,7 +2889,13 @@ function isValidLookupMap(
     if (typeof getFn !== 'function') {
       return false;
     }
-    if (getFn === Map.prototype.get && typeof MAP_PROTOTYPE_SIZE_GET === 'function') {
+    if (
+      typeof MAP_PROTOTYPE_SIZE_GET === 'function' &&
+      (getFn === Map.prototype.get ||
+        (OBJECT_TO_STRING.call(candidate) === '[object Map]' &&
+          !OBJECT_HAS_OWN.call(candidate, 'get') &&
+          getFn.name === 'get'))
+    ) {
       MAP_PROTOTYPE_SIZE_GET.call(candidate);
     }
     return true;
@@ -2944,7 +2955,13 @@ function resolveSafeIterableLookupMap(
     if (typeof valuesFn !== 'function') {
       return null;
     }
-    if (valuesFn === Map.prototype.values && typeof MAP_PROTOTYPE_SIZE_GET === 'function') {
+    if (
+      typeof MAP_PROTOTYPE_SIZE_GET === 'function' &&
+      (valuesFn === Map.prototype.values ||
+        (OBJECT_TO_STRING.call(lookup) === '[object Map]' &&
+          !OBJECT_HAS_OWN.call(lookup, 'values') &&
+          valuesFn.name === 'values'))
+    ) {
       MAP_PROTOTYPE_SIZE_GET.call(lookup);
     }
     return lookup;
@@ -4077,7 +4094,7 @@ export function drawCorridorDepthPass(
   drawCorridorDepthPassInternal(
     ctx,
     onScreenCells,
-    gridCells,
+    gridCells ?? null,
     gridWidth,
     gridHeight,
     sanitizePublicCellLookup(cellLookup),
@@ -4100,14 +4117,12 @@ function drawCorridorDepthPassInternal(
   tileSize: number,
   floor: FloorNumber,
 ): void {
+  const onScreenLen = readSafeCellListLength(onScreenCells);
   if (
     !hasBasicCanvasCtx(ctx) ||
     typeof ctx.closePath !== 'function' ||
     typeof ctx.translate !== 'function' ||
-    onScreenCells === null ||
-    onScreenCells === undefined ||
-    typeof onScreenCells.length !== 'number' ||
-    onScreenCells.length === 0 ||
+    onScreenLen === 0 ||
     !Number.isFinite(originX) ||
     !Number.isFinite(originY) ||
     !Number.isFinite(tileSize) ||
@@ -4132,18 +4147,14 @@ function drawCorridorDepthPassInternal(
   const abyssFeather = tileSize * 0.34;
   const twilightFeather = tileSize * 0.28;
   const mistFeather = tileSize * 0.14;
-  const hasValidGridDims =
-    Number.isInteger(gridWidth) &&
-    Number.isInteger(gridHeight) &&
-    gridWidth > 0 &&
-    gridHeight > 0;
+  const safeGridCells = hasSafeGridCells(gridCells, gridWidth, gridHeight) ? gridCells : null;
 
   ctx.save();
   try {
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
 
-    for (let i = 0; i < onScreenCells.length; i += 1) {
+    for (let i = 0; i < onScreenLen; i += 1) {
       const cell = onScreenCells[i];
       if (
         cell === undefined ||
@@ -4172,9 +4183,8 @@ function drawCorridorDepthPassInternal(
       let south: DungeonRenderCell | undefined;
       let west: DungeonRenderCell | undefined;
       let east: DungeonRenderCell | undefined;
-      if (gridCells !== null) {
+      if (safeGridCells !== null) {
         if (
-          hasValidGridDims &&
           Number.isInteger(cell.x) &&
           Number.isInteger(cell.y) &&
           cell.x >= 0 &&
@@ -4183,10 +4193,10 @@ function drawCorridorDepthPassInternal(
           cell.y < gridHeight
         ) {
           const idx = cell.y * gridWidth + cell.x;
-          north = cell.y > 0 ? gridCells[idx - gridWidth] : undefined;
-          south = cell.y + 1 < gridHeight ? gridCells[idx + gridWidth] : undefined;
-          west = cell.x > 0 ? gridCells[idx - 1] : undefined;
-          east = cell.x + 1 < gridWidth ? gridCells[idx + 1] : undefined;
+          north = cell.y > 0 ? safeGridCells[idx - gridWidth] : undefined;
+          south = cell.y + 1 < gridHeight ? safeGridCells[idx + gridWidth] : undefined;
+          west = cell.x > 0 ? safeGridCells[idx - 1] : undefined;
+          east = cell.x + 1 < gridWidth ? safeGridCells[idx + 1] : undefined;
         }
       } else if (cellLookup !== null) {
         north = getCellFromLookup(cellLookup, cell.x, cell.y - 1);
@@ -4477,7 +4487,7 @@ function drawCorridorDepthPassInternal(
           south,
           west,
           east,
-          gridCells,
+          safeGridCells,
           gridWidth,
           gridHeight,
           cellLookup,
@@ -9206,7 +9216,7 @@ export function drawCorrodeTideOverlay(
       tileSize,
       theme,
       t,
-      gridCells,
+      gridCells ?? null,
       sanitizePublicCellLookup(cellLookup),
       allCells,
       null,
@@ -9270,16 +9280,15 @@ function drawCorrodeTideOverlayInternal(
   if (phase !== 'calm' && phase !== 'warning' && phase !== 'surge') {
     return;
   }
-  const hasVisList =
-    visibleWalkableCells !== null &&
-    visibleWalkableCells !== undefined &&
-    typeof visibleWalkableCells.length === 'number';
-  const hasExpList =
-    exploredWalkableCells !== null &&
-    exploredWalkableCells !== undefined &&
-    typeof exploredWalkableCells.length === 'number';
-  const visLen = hasVisList ? visibleWalkableCells.length : 0;
-  const expLen = hasExpList ? exploredWalkableCells.length : 0;
+  const visLen = readSafeCellListLength(visibleWalkableCells);
+  const expLen = readSafeCellListLength(exploredWalkableCells);
+  const totalCells =
+    Number.isSafeInteger(gridWidth) &&
+    Number.isSafeInteger(gridHeight) &&
+    gridWidth > 0 &&
+    gridHeight > 0
+      ? gridWidth * gridHeight
+      : 0;
   if (
     theme === null ||
     theme === undefined ||
@@ -9291,36 +9300,38 @@ function drawCorrodeTideOverlayInternal(
     theme.palette.accentMid.length === 0 ||
     typeof theme.palette.accentBright !== 'string' ||
     theme.palette.accentBright.length === 0 ||
-    !Number.isInteger(gridWidth) ||
-    !Number.isInteger(gridHeight) ||
-    gridWidth <= 0 ||
-    gridHeight <= 0 ||
+    !Number.isSafeInteger(totalCells) ||
+    totalCells <= 0 ||
     !Number.isFinite(originX) ||
     !Number.isFinite(originY) ||
     !Number.isFinite(tileSize) ||
     tileSize <= 0 ||
-    (!hasVisList && !hasExpList) ||
     (visLen === 0 && expLen === 0)
   ) {
     return;
   }
   const mask = corrodeTide.floodedMask;
-  const totalCells = gridWidth * gridHeight;
-  if (mask === undefined || mask === null || typeof mask.length !== 'number' || !(mask.length >= totalCells)) {
+  let maskLenValid = false;
+  if (mask !== undefined && mask !== null && typeof mask === 'object') {
+    try {
+      const mLen: unknown = mask.length;
+      maskLenValid = typeof mLen === 'number' && Number.isSafeInteger(mLen) && mLen >= totalCells;
+    } catch {
+      return;
+    }
+  }
+  if (!maskLenValid) {
     return;
   }
 
+  const safeGridCells = hasSafeGridCells(gridCells, gridWidth, gridHeight) ? gridCells : null;
   let effectiveLookup: AnyCellLookup | null = cellLookup;
   let populatedScratchLookup = false;
-  if (
-    gridCells === null &&
-    effectiveLookup === null &&
-    allCells !== null &&
-    allCells !== undefined &&
-    typeof allCells.length === 'number'
-  ) {
+  const allCellsLen =
+    safeGridCells === null && effectiveLookup === null ? readSafeCellListLength(allCells) : 0;
+  if (allCellsLen > 0 && allCells !== null && allCells !== undefined) {
     SCRATCH_CORRODE_CELL_LOOKUP.clear();
-    for (let i = 0; i < allCells.length; i += 1) {
+    for (let i = 0; i < allCellsLen; i += 1) {
       const c = allCells[i];
       if (c !== undefined && c !== null && typeof c === 'object') {
         SCRATCH_CORRODE_CELL_LOOKUP.set(packCellCoord(c.x, c.y), c);
@@ -9334,7 +9345,7 @@ function drawCorrodeTideOverlayInternal(
     if (exploredWalkableCells === null) {
       // Standalone call: deduplicate coordinates last-wins so [visible, hidden] or [explored, hidden]
       // never leak hidden tiles and duplicate explored/visible entries never double-paint.
-      if (hasVisList) {
+      if (visLen > 0) {
         for (let i = 0; i < visLen; i += 1) {
           const cell = visibleWalkableCells[i];
           if (
@@ -9351,7 +9362,7 @@ function drawCorrodeTideOverlayInternal(
             SCRATCH_STANDALONE_TIDE_CELLS.set(packCellCoord(cell.x, cell.y), cell);
           }
         }
-        if (gridCells === null && effectiveLookup === null) {
+        if (safeGridCells === null && effectiveLookup === null) {
           effectiveLookup = SCRATCH_STANDALONE_TIDE_CELLS_VIEW;
         }
         for (const cell of SCRATCH_STANDALONE_TIDE_CELLS.values()) {
@@ -9369,7 +9380,7 @@ function drawCorrodeTideOverlayInternal(
             if (cell.fog === 'visible') {
               const cellEdgeMask = resolveCellDoorwayThresholdEdges(
                 cell,
-                gridCells,
+                safeGridCells,
                 gridWidth,
                 gridHeight,
                 effectiveLookup,
@@ -9382,7 +9393,7 @@ function drawCorrodeTideOverlayInternal(
                   resolveConnectedVisibleFloodedMask(
                     cell,
                     mask,
-                    gridCells,
+                    safeGridCells,
                     gridWidth,
                     gridHeight,
                     effectiveLookup,
@@ -9396,7 +9407,7 @@ function drawCorrodeTideOverlayInternal(
               SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
                 resolveCellDoorwayThresholdEdges(
                   cell,
-                  gridCells,
+                  safeGridCells,
                   gridWidth,
                   gridHeight,
                   effectiveLookup,
@@ -9408,7 +9419,7 @@ function drawCorrodeTideOverlayInternal(
         }
       }
     } else {
-      if (hasVisList) {
+      if (visLen > 0) {
         for (let i = 0; i < visLen; i += 1) {
           const cell = visibleWalkableCells[i];
           if (
@@ -9437,7 +9448,7 @@ function drawCorrodeTideOverlayInternal(
             }
             const cellEdgeMask = resolveCellDoorwayThresholdEdges(
               cell,
-              gridCells,
+              safeGridCells,
               gridWidth,
               gridHeight,
               effectiveLookup,
@@ -9450,7 +9461,7 @@ function drawCorrodeTideOverlayInternal(
                 resolveConnectedVisibleFloodedMask(
                   cell,
                   mask,
-                  gridCells,
+                  safeGridCells,
                   gridWidth,
                   gridHeight,
                   effectiveLookup,
@@ -9462,7 +9473,7 @@ function drawCorrodeTideOverlayInternal(
           }
         }
       }
-      if (hasExpList) {
+      if (expLen > 0) {
         for (let i = 0; i < expLen; i += 1) {
           const cell = exploredWalkableCells[i];
           if (
@@ -9493,7 +9504,7 @@ function drawCorrodeTideOverlayInternal(
             SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
               resolveCellDoorwayThresholdEdges(
                 cell,
-                gridCells,
+                safeGridCells,
                 gridWidth,
                 gridHeight,
                 effectiveLookup,
@@ -13628,12 +13639,18 @@ function collectSealCourtVisiblePatrolLanterns(
   playerGridX: number | undefined,
   playerGridY: number | undefined,
 ): void {
-  if (
-    patrolLanterns === undefined ||
-    patrolLanterns === null ||
-    typeof patrolLanterns.length !== 'number' ||
-    patrolLanterns.length === 0
-  ) {
+  let patrolCount = 0;
+  if (patrolLanterns !== undefined && patrolLanterns !== null && typeof patrolLanterns === 'object') {
+    try {
+      const len: unknown = patrolLanterns.length;
+      if (typeof len === 'number' && Number.isSafeInteger(len) && len > 0) {
+        patrolCount = len;
+      }
+    } catch {
+      return;
+    }
+  }
+  if (patrolCount === 0 || patrolLanterns === undefined || patrolLanterns === null) {
     return;
   }
   const hasPlayerGrid =
@@ -13643,25 +13660,17 @@ function collectSealCourtVisiblePatrolLanterns(
     Number.isFinite(playerGridY);
   const resolvedPlayerGridX = hasPlayerGrid ? Math.round(playerGridX) : 0;
   const resolvedPlayerGridY = hasPlayerGrid ? Math.round(playerGridY) : 0;
-  const useGridLookup =
-    gridCells !== null &&
-    gridCells !== undefined &&
-    Number.isInteger(gridWidth) &&
-    Number.isInteger(gridHeight) &&
-    gridWidth > 0 &&
-    gridHeight > 0 &&
-    gridCells.length >= gridWidth * gridHeight;
-  const validCellLookup: AnyCellLookup | null = !useGridLookup
-    ? resolveSafeCellLookup(cellLookup)
-    : null;
-  const useAllCells =
-    !useGridLookup &&
-    validCellLookup === null &&
-    allCells !== null &&
-    allCells !== undefined &&
-    typeof allCells.length === 'number';
+  const safeGridCells = hasSafeGridCells(gridCells, gridWidth, gridHeight) ? gridCells : null;
+  const validCellLookup: AnyCellLookup | null =
+    safeGridCells === null ? resolveSafeCellLookup(cellLookup) : null;
+  const allCellsLen =
+    safeGridCells === null && validCellLookup === null ? readSafeCellListLength(allCells) : 0;
+  const visCellsLen =
+    safeGridCells === null && validCellLookup === null && allCellsLen === 0
+      ? readSafeCellListLength(visibleWalkableCells)
+      : 0;
 
-  for (let i = 0; i < patrolLanterns.length; i += 1) {
+  for (let i = 0; i < patrolCount; i += 1) {
     const lantern = patrolLanterns[i];
     if (lantern === undefined || lantern === null || typeof lantern !== 'object') {
       continue;
@@ -13733,15 +13742,19 @@ function collectSealCourtVisiblePatrolLanterns(
       hasSconce = (cachedFlags & 2) !== 0;
     } else {
       let cell: DungeonRenderCell | undefined;
-      if (useGridLookup) {
+      if (safeGridCells !== null) {
         if (lgx >= 0 && lgx < gridWidth && lgy >= 0 && lgy < gridHeight) {
-          cell = gridCells[lgy * gridWidth + lgx];
+          cell = safeGridCells[lgy * gridWidth + lgx];
         }
       } else if (validCellLookup !== null) {
         cell = getCellFromLookup(validCellLookup, lgx, lgy);
       } else {
-        const scanCells = useAllCells ? allCells : visibleWalkableCells;
-        for (let j = scanCells.length - 1; j >= 0; j -= 1) {
+        const scanCells =
+          allCellsLen > 0 && allCells !== null && allCells !== undefined
+            ? allCells
+            : visibleWalkableCells;
+        const scanLen = allCellsLen > 0 ? allCellsLen : visCellsLen;
+        for (let j = scanLen - 1; j >= 0; j -= 1) {
           const candidate = scanCells[j];
           if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
             continue;
@@ -14535,10 +14548,7 @@ function drawSealCourtAmbientOverlayInternal(
     typeof theme.palette !== 'object' ||
     typeof theme.palette.accentBright !== 'string' ||
     theme.palette.accentBright.length === 0 ||
-    visibleWalkableCells === null ||
-    visibleWalkableCells === undefined ||
-    typeof visibleWalkableCells.length !== 'number' ||
-    visibleWalkableCells.length === 0 ||
+    readSafeCellListLength(visibleWalkableCells) === 0 ||
     !Number.isFinite(tileSize) ||
     tileSize < 12 ||
     !Number.isFinite(originX) ||

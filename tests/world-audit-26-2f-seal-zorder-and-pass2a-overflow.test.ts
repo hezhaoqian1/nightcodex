@@ -729,8 +729,8 @@ describe('[WORLD-AUD-26.3][P1] 2F Stele Cloister visible static floor seals defe
         const pedestalMoss = vpRec.ops.filter(
           (o) =>
             o.op === 'stroke' &&
-            o.style === p2.accentMid &&
-            Math.abs(o.alpha - 0.48) < 1e-4 &&
+            o.style === '#314939' &&
+            Math.abs(o.alpha - 0.3) < 1e-4 &&
             isBoundsInTile(o.bounds, tileLeft, tileTop, ts),
         );
 
