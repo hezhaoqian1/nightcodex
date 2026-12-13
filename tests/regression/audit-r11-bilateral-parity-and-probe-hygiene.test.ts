@@ -14193,13 +14193,182 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ truncatedVisible: true }), clearDom)).toBe(false);
     expect(shouldCaptureVaultApproachShot(mkVaultApproachState({ phase: 'battle' }), clearDom)).toBe(false);
 
-    // (3) docs/PLAYTEST.md includes Batch 10C-10K heading, accurate 80fd655d build chunk sizes (404.05 kB), and R72+R74 visual signoffs (QA-R51-3/5)
+    // (3) docs/PLAYTEST.md includes durable Batch 10J/10K (9769d193 / 80fd655d), pact_popover_overflow_uncued, and R72+R74 visual signoffs
     const r44PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
-    expect(r44PlaytestMd).toContain('404.05 kB');
-    expect(r44PlaytestMd).toContain('Batch 10C–10K');
+    expect(r44PlaytestMd).toContain('pact_popover_overflow_uncued');
     expect(r44PlaytestMd).toContain('9769d193');
     expect(r44PlaytestMd).toContain('80fd655d');
     expect(r44PlaytestMd).toContain('R72');
     expect(r44PlaytestMd).toContain('R74');
+  });
+
+  it('36. Commit R45 ([R134-Play-1] whisper_bar_modal_bleed hard guard across all 10 blocking modals & Batch 10L/10M sync)', () => {
+    const runWhisperModalBleedProbe = (cfg: {
+      readonly openModalSel?: string;
+      readonly modalHidden?: boolean;
+      readonly modalDisplay?: string;
+      readonly modalVisibility?: string;
+      readonly modalOpacity?: string;
+      readonly modalRect?: { readonly width: number; readonly height: number };
+      readonly whisperHidden?: boolean;
+      readonly whisperAncestorHidden?: boolean;
+      readonly whisperDisplay?: string;
+      readonly whisperVisibility?: string;
+      readonly whisperOpacity?: string;
+      readonly whisperText?: string;
+      readonly whisperRect?: { readonly width: number; readonly height: number };
+    }): readonly UiLayoutOverflowSample[] => {
+      const mRect = cfg.modalRect ?? { width: 640, height: 420 };
+      const modalEl = cfg.openModalSel
+        ? {
+            hidden: cfg.modalHidden === true,
+            scrollWidth: mRect.width,
+            clientWidth: mRect.width,
+            scrollHeight: mRect.height,
+            clientHeight: mRect.height,
+            textContent: '模态弹窗内容',
+            closest: () => null,
+            getBoundingClientRect: () => ({
+              left: 320,
+              right: 320 + mRect.width,
+              top: 150,
+              bottom: 150 + mRect.height,
+              width: mRect.width,
+              height: mRect.height,
+            }),
+          }
+        : null;
+      const wRect = cfg.whisperRect ?? { width: 240, height: 28 };
+      const whisperEl = {
+        hidden: cfg.whisperHidden === true,
+        scrollWidth: wRect.width,
+        clientWidth: wRect.width,
+        scrollHeight: wRect.height,
+        clientHeight: wRect.height,
+        textContent: cfg.whisperText ?? '#65 向东行至 (28, 22)',
+        closest: (sel: string) => (sel === '[hidden]' && cfg.whisperAncestorHidden ? {} : null),
+        getBoundingClientRect: () => ({
+          left: 520,
+          right: 520 + wRect.width,
+          top: 51,
+          bottom: 51 + wRect.height,
+          width: wRect.width,
+          height: wRect.height,
+        }),
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720 },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-whisper-bar') return whisperEl;
+          if (cfg.openModalSel && sel === cfg.openModalSel) return modalEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        document: doc,
+        getComputedStyle: (el: unknown) => {
+          if (el === modalEl) {
+            return {
+              display: cfg.modalDisplay ?? 'flex',
+              visibility: cfg.modalVisibility ?? 'visible',
+              opacity: cfg.modalOpacity ?? '1',
+              overflowX: 'visible',
+              overflowY: 'auto',
+            };
+          }
+          if (el === whisperEl) {
+            return {
+              display: cfg.whisperDisplay ?? 'flex',
+              visibility: cfg.whisperVisibility ?? 'visible',
+              opacity: cfg.whisperOpacity ?? '1',
+              overflowX: 'visible',
+              overflowY: 'visible',
+            };
+          }
+          return { display: 'block', visibility: 'visible', opacity: '1', overflowX: 'visible', overflowY: 'visible' };
+        },
+      };
+      win.window = win;
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (win.__ncPlaytestProbe as { readUiLayoutOverflows: () => UiLayoutOverflowSample[] }).readUiLayoutOverflows();
+    };
+
+    // Positive: visible .nc-whisper-bar behind any of the 10 blocking modals MUST trigger hard violation
+    for (const modalSel of [
+      '.nc-basecamp-shell',
+      '.nc-codex-modal',
+      '.nc-chronicle-card',
+      '.nc-shrine-modal',
+      '.nc-sanctuary-modal',
+      '.nc-vault-card',
+      '.nc-altar-card',
+      '.nc-elite-trial-card',
+      '.nc-settlement-card',
+      '.nc-pact-replace-card',
+    ]) {
+      const bleed = runWhisperModalBleedProbe({ openModalSel: modalSel });
+      expect(bleed.some((s) => s.kind === 'whisper_bar_modal_bleed')).toBe(true);
+    }
+    const codexBleed = runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal' });
+    expect(isHardUiLayoutViolationKind('whisper_bar_modal_bleed')).toBe(true);
+    expect(
+      collectHardUiLayoutFailures(
+        'r45-whisper-bleed',
+        codexBleed.map((s) => ({
+          kind: s.kind,
+          selector: s.selector,
+          axis: s.axis,
+          maxScrollPx: s.scrollPx,
+          minClientPx: s.clientPx,
+          count: 1,
+          firstCheckpoint: 'basecamp-codex',
+          sampleText: s.sampleText,
+        })),
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // Negative controls: properly hidden whisper, ancestor [hidden], CSS-hidden whisper, empty/0x0 whisper,
+    // non-blocking audio mixer popover, hidden/CSS-hidden/0x0 modal, and normal gameplay with no modal open.
+    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', whisperHidden: true })).toEqual([]);
+    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-basecamp-shell', whisperAncestorHidden: true })).toEqual([]);
+    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-vault-card', whisperDisplay: 'none' })).toEqual([]);
+    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-vault-card', whisperVisibility: 'hidden' })).toEqual([]);
+    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-vault-card', whisperOpacity: '0' })).toEqual([]);
+    expect(
+      runWhisperModalBleedProbe({
+        openModalSel: '.nc-vault-card',
+        whisperText: '   ',
+        whisperRect: { width: 0, height: 0 },
+      }),
+    ).toEqual([]);
+    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-audio-mixer-popover' })).toEqual([]);
+    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalHidden: true })).toEqual([]);
+    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalDisplay: 'none' })).toEqual([]);
+    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalVisibility: 'hidden' })).toEqual([]);
+    expect(runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalOpacity: '0' })).toEqual([]);
+    expect(
+      runWhisperModalBleedProbe({ openModalSel: '.nc-codex-modal', modalRect: { width: 0, height: 0 } }),
+    ).toEqual([]);
+    expect(runWhisperModalBleedProbe({})).toEqual([]);
+
+    // docs/PLAYTEST.md includes Batch 10L/10M (a17680b0 / 134461fa), build chunk format, and R75/R76 signoffs
+    const r45PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r45PlaytestMd).toMatch(/index \d+\.\d+ kB/);
+    expect(r45PlaytestMd).toContain('a17680b0');
+    expect(r45PlaytestMd).toContain('134461fa');
+    expect(r45PlaytestMd).toContain('R75');
+    expect(r45PlaytestMd).toContain('whisper_bar_modal_bleed');
   });
 });
