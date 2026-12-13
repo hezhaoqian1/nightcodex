@@ -1012,7 +1012,7 @@ describe('[WORLD-AUD-23.4] TOCTOU single-read getter guards & static redline gua
         640,
         480,
       );
-      expect(reads, 'pure on-screen 2F frame must keep exact 3 reads (Loop2 + Loop4 + Step6)').toBe(3);
+      expect(reads, 'pure on-screen 2F frame with standalone single-snapshot dedup reads landmarkCell.x strictly once').toBe(1);
       expect(rec.getSaveDepth()).toBe(0);
       expect(getAllClipRects(rec)).toEqual([{ x: 48, y: 96, w: 144, h: 48 }]);
     }
@@ -1050,8 +1050,8 @@ describe('[WORLD-AUD-23.4] TOCTOU single-read getter guards & static redline gua
         640,
         480,
       );
-      expect(readsX, '2F backfill edge cell.x read once per pass (Loop4 + backfill + Step6)').toBe(3);
-      expect(readsY, '2F backfill edge cell.y read once per pass (Loop4 + backfill + Step6)').toBe(3);
+      expect(readsX, '2F backfill edge cell.x read strictly once via standalone single-snapshot dedupXY').toBe(1);
+      expect(readsY, '2F backfill edge cell.y read strictly once via standalone single-snapshot dedupXY').toBe(1);
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.counts.clip).toBe(1);
       expect(getAllClipRects(rec)).toEqual([{ x: 0, y: 3 * ts, w: ts, h: ts }]);
@@ -1127,8 +1127,8 @@ describe('[WORLD-AUD-23.4] TOCTOU single-read getter guards & static redline gua
         640,
         480,
       );
-      expect(readsX, '5F backfill edge cell.x read once per pass (backfill + Step4)').toBe(2);
-      expect(readsY, '5F backfill edge cell.y read once per pass (backfill + Step4)').toBe(2);
+      expect(readsX, '5F backfill edge cell.x read strictly once via standalone single-snapshot dedupXY').toBe(1);
+      expect(readsY, '5F backfill edge cell.y read strictly once via standalone single-snapshot dedupXY').toBe(1);
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.counts.clip).toBe(1);
       expect(getAllClipRects(rec)).toEqual([{ x: 0, y: 3 * ts, w: ts, h: ts }]);

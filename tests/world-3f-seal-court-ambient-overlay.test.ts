@@ -2540,16 +2540,13 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
       const ts = 48;
 
       // (i) Non-landmark cell at player tile (2, 2) positioned AFTER an earlier (2, 2) entry with 7 non-glowing
-      //     landmarks: Loop 2 caps at 6 pre-plinth slots ([WORLD-AUD-25.3]), Pass 4a (farDarkOnly) reads
-      //     clipToctouCell.x once and skips it (inside player light), Pass 4b fills landmark #7 + player
-      //     (breaking on the first (2, 2) entry before clipToctouCell), and Step 6 reads clipToctouCell.x
-      //     once where it genuinely hits emitter (2, 2) -> push -> sortFlatClipCells4 -> emitMergedFlatClipRects4
-      //     = 2 total reads (strictly 1 per visiting pass). Any rogue extra read flips 2 -> 99 and breaks row-2 merge!
+      //     landmarks: standalone last-wins dedup ([WORLD-AUD-34.4]) snapshots clipToctouCell.x strictly ONCE
+      //     across Pass 4a, Pass 4b, and Step 6; any rogue extra read flips 2 -> 99 and breaks row-2 merge!
       let readsClipOnly = 0;
       const clipToctouCell: DungeonRenderCell = {
         get x() {
           readsClipOnly += 1;
-          return readsClipOnly <= 2 ? 2 : 99;
+          return readsClipOnly === 1 ? 2 : 99;
         },
         y: 2,
         walkable: true,
@@ -2582,20 +2579,19 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
         640,
         480,
       );
-      expect(readsClipOnly).toBe(2);
+      expect(readsClipOnly).toBe(1);
       expect(recClipToctou.getSaveDepth()).toBe(0);
       expect(recClipToctou.clips).toHaveLength(1);
       const row2Rects = (recClipToctou.clips[0]?.rects ?? []).filter((r) => r.y === 96);
       expect(row2Rects).toEqual([{ x: 48, y: 96, w: 144, h: 48 }]);
 
-      // (ii) Sole non-landmark player tile at (2, 2) with 7 other landmarks -> read strictly once in Pass 4a
-      //      (farDarkOnly), once in Pass 4b Loop 3 (emitter #8), and once in Step 6 (clip) = 3 total reads;
-      //      bridges (1, 2)-(2, 2)-(3, 2) into w=144.
+      // (ii) Sole non-landmark player tile at (2, 2) with 7 other landmarks -> standalone single-snapshot dedup
+      //      reads solePlayerToctouCell.x strictly ONCE across Pass 4a, Pass 4b, and Step 6; bridges (1, 2)-(2, 2)-(3, 2) into w=144.
       let readsSolePlayer = 0;
       const solePlayerToctouCell: DungeonRenderCell = {
         get x() {
           readsSolePlayer += 1;
-          return readsSolePlayer <= 3 ? 2 : Number.NaN;
+          return readsSolePlayer === 1 ? 2 : Number.NaN;
         },
         y: 2,
         walkable: true,
@@ -2626,20 +2622,20 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
         640,
         480,
       );
-      expect(readsSolePlayer).toBe(3);
+      expect(readsSolePlayer).toBe(1);
       expect(recSolePlayer.getSaveDepth()).toBe(0);
       expect(recSolePlayer.clips).toHaveLength(1);
       expect((recSolePlayer.clips[0]?.rects ?? []).filter((r) => r.y === 96)).toEqual([
         { x: 48, y: 96, w: 144, h: 48 },
       ]);
 
-      // (iii) Landmark cell with < 8 emitters -> read strictly once in Loop 2 (landmark), once in Loop 4 (sparse),
-      //       and once in Step 6 (clip) = 3 total reads; any extra read returns NaN and would poison sort!
+      // (iii) Landmark cell with < 8 emitters -> standalone single-snapshot dedup reads landmarkToctouCell.x
+      //       strictly ONCE across Loop 2, Loop 4, and Step 6; any extra read returns NaN and would poison sort!
       let readsMultiPass = 0;
       const landmarkToctouCell: DungeonRenderCell = {
         get x() {
           readsMultiPass += 1;
-          return readsMultiPass <= 3 ? 2 : Number.NaN;
+          return readsMultiPass === 1 ? 2 : Number.NaN;
         },
         y: 2,
         walkable: true,
@@ -2661,7 +2657,7 @@ describe('[WORLD-VIS-3F-AMBIENT] 3F「镇碑古庭」Zero-Allocation Verdigris S
         640,
         480,
       );
-      expect(readsMultiPass).toBe(3);
+      expect(readsMultiPass).toBe(1);
       expect(recMultiPass.getSaveDepth()).toBe(0);
       expect(recMultiPass.clips).toHaveLength(1);
       expect(recMultiPass.clips[0]?.rects ?? []).toEqual([{ x: 48, y: 96, w: 144, h: 48 }]);

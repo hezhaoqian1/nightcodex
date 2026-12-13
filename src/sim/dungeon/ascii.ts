@@ -22,44 +22,186 @@
  * - ` ` unexplored tile ('fog' mode)
  */
 
-import type {
-  AltarNode,
-  DungeonFloor,
-  EliteTrialNode,
-  EncounterNode,
-  Point,
-  SanctuaryNode,
-  SecretRoomNode,
-  ShrineNode,
-  TrapNode,
-  VaultNode,
-} from './types';
+import type { DungeonFloor, Point, TileKind } from './types';
 
 export type AsciiRenderMode = 'fog' | 'full';
 
-function isPlainObject(value: unknown): boolean {
-  return (
-    value !== undefined &&
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value)
-  );
+type SafeReadResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === undefined || value === null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
-function isIntegerPointInBounds(
-  p: Point,
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  if (value === undefined || value === null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function tryReadProp(target: unknown, key: string): SafeReadResult {
+  if (!isPlainObject(target)) {
+    return { ok: false };
+  }
+  try {
+    return { ok: true, value: target[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function tryReadArrayLength(value: unknown): number | null {
+  if (!safeIsArray(value)) {
+    return null;
+  }
+  try {
+    const len: unknown = value.length;
+    return typeof len === 'number' &&
+      Number.isInteger(len) &&
+      len >= 0 &&
+      len <= 0xffffffff
+      ? len
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function tryReadArrayElement(
+  arr: readonly unknown[],
+  index: number,
+): SafeReadResult {
+  try {
+    return { ok: true, value: arr[index] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function snapshotInBoundsPoint(
+  raw: unknown,
   width: number,
   height: number,
+): Point | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+  let x: unknown;
+  let y: unknown;
+  try {
+    x = raw['x'];
+    y = raw['y'];
+  } catch {
+    return null;
+  }
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    x < 0 ||
+    x >= width ||
+    y < 0 ||
+    y >= height
+  ) {
+    return null;
+  }
+  return { x: x + 0, y: y + 0 };
+}
+
+function readSafeTileAtIndex(
+  tiles: readonly unknown[],
+  idx: number,
+): TileKind {
+  const elem = tryReadArrayElement(tiles, idx);
+  if (!elem.ok) {
+    return 'wall';
+  }
+  const raw = elem.value;
+  return raw === 'floor' || raw === 'corridor' || raw === 'stairs_down'
+    ? raw
+    : 'wall';
+}
+
+function readSafeBooleanAtIndex(
+  arr: readonly unknown[] | null,
+  len: number,
+  idx: number,
 ): boolean {
-  return (
-    isPlainObject(p) &&
-    Number.isInteger(p.x) &&
-    Number.isInteger(p.y) &&
-    p.x >= 0 &&
-    p.x < width &&
-    p.y >= 0 &&
-    p.y < height
-  );
+  if (arr === null || idx < 0 || idx >= len) {
+    return false;
+  }
+  const elem = tryReadArrayElement(arr, idx);
+  return elem.ok && elem.value === true;
+}
+
+function snapshotArrayProp(
+  floor: DungeonFloor,
+  key: string,
+): { readonly arr: readonly unknown[]; readonly len: number } | null {
+  const read = tryReadProp(floor, key);
+  if (!read.ok || !safeIsArray(read.value)) {
+    return null;
+  }
+  const len = tryReadArrayLength(read.value);
+  if (len === null) {
+    return null;
+  }
+  return { arr: read.value, len };
+}
+
+function indexActivePoiLayer(
+  floor: DungeonFloor,
+  key: string,
+  flagKey: string,
+  width: number,
+  height: number,
+  total: number,
+): Uint8Array | null {
+  let layer: Uint8Array | null = null;
+  const snap = snapshotArrayProp(floor, key);
+  if (snap === null || snap.len === 0) {
+    return null;
+  }
+  for (let i = 0; i < snap.len; i++) {
+    const elem = tryReadArrayElement(snap.arr, i);
+    if (!elem.ok || !isPlainObject(elem.value)) {
+      continue;
+    }
+    const idRead = tryReadProp(elem.value, 'id');
+    if (!idRead.ok || typeof idRead.value !== 'string') {
+      continue;
+    }
+    const flagRead = tryReadProp(elem.value, flagKey);
+    if (!flagRead.ok || flagRead.value !== false) {
+      continue;
+    }
+    const posRead = tryReadProp(elem.value, 'pos');
+    const pos: Point | null = posRead.ok
+      ? snapshotInBoundsPoint(posRead.value, width, height)
+      : null;
+    if (pos === null) {
+      continue;
+    }
+    if (layer === null) {
+      layer = new Uint8Array(total);
+    }
+    layer[pos.y * width + pos.x] = 1;
+  }
+  return layer;
 }
 
 /**
@@ -74,162 +216,210 @@ export function renderDungeonAscii(
     return '';
   }
 
-  const width = floor.width;
-  const height = floor.height;
-  const tiles = floor.tiles;
-  if (
-    !Number.isInteger(width) ||
-    !Number.isInteger(height) ||
-    width <= 0 ||
-    height <= 0 ||
-    !Array.isArray(tiles) ||
-    tiles.length !== width * height
-  ) {
+  const widthRead = tryReadProp(floor, 'width');
+  const heightRead = tryReadProp(floor, 'height');
+  const tilesRead = tryReadProp(floor, 'tiles');
+  if (!widthRead.ok || !heightRead.ok || !tilesRead.ok) {
     return '';
   }
 
+  const rawWidth = widthRead.value;
+  const rawHeight = heightRead.value;
+  const rawTiles = tilesRead.value;
+  const tilesLen = tryReadArrayLength(rawTiles);
+  if (
+    typeof rawWidth !== 'number' ||
+    typeof rawHeight !== 'number' ||
+    !Number.isInteger(rawWidth) ||
+    !Number.isInteger(rawHeight) ||
+    rawWidth <= 0 ||
+    rawHeight <= 0 ||
+    rawWidth * rawHeight > 0xffffffff ||
+    tilesLen === null ||
+    !safeIsArray(rawTiles) ||
+    tilesLen !== rawWidth * rawHeight
+  ) {
+    return '';
+  }
+  const width: number = rawWidth;
+  const height: number = rawHeight;
+
   const total = width * height;
-  const visible = Array.isArray(floor.visible) ? floor.visible : null;
-  const explored = Array.isArray(floor.explored) ? floor.explored : null;
-  const hasPlayerPos = isIntegerPointInBounds(floor.playerPos, width, height);
-  const playerX = hasPlayerPos ? floor.playerPos.x : -1;
-  const playerY = hasPlayerPos ? floor.playerPos.y : -1;
+  const visibleSnap = mode === 'full' ? null : snapshotArrayProp(floor, 'visible');
+  const exploredSnap = mode === 'full' ? null : snapshotArrayProp(floor, 'explored');
+  const visible = visibleSnap !== null ? visibleSnap.arr : null;
+  const visibleLen = visibleSnap !== null ? visibleSnap.len : 0;
+  const explored = exploredSnap !== null ? exploredSnap.arr : null;
+  const exploredLen = exploredSnap !== null ? exploredSnap.len : 0;
+
+  const playerPosRead = tryReadProp(floor, 'playerPos');
+  const playerPos = playerPosRead.ok
+    ? snapshotInBoundsPoint(playerPosRead.value, width, height)
+    : null;
+  const playerX = playerPos !== null ? playerPos.x : -1;
+  const playerY = playerPos !== null ? playerPos.y : -1;
 
   // Local lookup tables for O(1) per-cell rendering (not persisted in DungeonFloor).
-  let encounterAt: Array<EncounterNode | undefined> | null = null;
-  if (Array.isArray(floor.encounters) && floor.encounters.length > 0) {
-    encounterAt = new Array<EncounterNode | undefined>(total);
-    for (const enc of floor.encounters) {
-      if (
-        isPlainObject(enc) &&
-        typeof enc.id === 'string' &&
-        enc.resolved === false &&
-        isIntegerPointInBounds(enc.pos, width, height)
-      ) {
-        const cellIdx = enc.pos.y * width + enc.pos.x;
-        if (encounterAt[cellIdx] === undefined) {
-          encounterAt[cellIdx] = enc;
+  // encounterAt encodes 0 = none, 1 = common ('E'), 2 = elite/boss/other ('X').
+  let encounterAt: Uint8Array | null = null;
+  const encountersSnap = snapshotArrayProp(floor, 'encounters');
+  if (encountersSnap !== null && encountersSnap.len > 0) {
+    for (let i = 0; i < encountersSnap.len; i++) {
+      const elem = tryReadArrayElement(encountersSnap.arr, i);
+      if (!elem.ok || !isPlainObject(elem.value)) {
+        continue;
+      }
+      const idRead = tryReadProp(elem.value, 'id');
+      if (!idRead.ok || typeof idRead.value !== 'string') {
+        continue;
+      }
+      const resolvedRead = tryReadProp(elem.value, 'resolved');
+      if (!resolvedRead.ok || resolvedRead.value !== false) {
+        continue;
+      }
+      const posRead = tryReadProp(elem.value, 'pos');
+      const pos = posRead.ok
+        ? snapshotInBoundsPoint(posRead.value, width, height)
+        : null;
+      if (pos === null) {
+        continue;
+      }
+      const tierRead = tryReadProp(elem.value, 'tier');
+      if (!tierRead.ok) {
+        continue;
+      }
+      const cellIdx = pos.y * width + pos.x;
+      if (encounterAt === null) {
+        encounterAt = new Uint8Array(total);
+      }
+      if (encounterAt[cellIdx] === 0) {
+        encounterAt[cellIdx] = tierRead.value === 'common' ? 1 : 2;
+      }
+    }
+  }
+
+  const shrineAt = indexActivePoiLayer(
+    floor,
+    'shrines',
+    'claimed',
+    width,
+    height,
+    total,
+  );
+  const sanctuaryAt = indexActivePoiLayer(
+    floor,
+    'sanctuaries',
+    'used',
+    width,
+    height,
+    total,
+  );
+  const vaultAt = indexActivePoiLayer(
+    floor,
+    'vaults',
+    'opened',
+    width,
+    height,
+    total,
+  );
+  const altarAt = indexActivePoiLayer(
+    floor,
+    'altars',
+    'used',
+    width,
+    height,
+    total,
+  );
+  const eliteTrialAt = indexActivePoiLayer(
+    floor,
+    'eliteTrials',
+    'resolved',
+    width,
+    height,
+    total,
+  );
+
+  let secretRoomAt: Uint8Array | null = null;
+  const secretRoomsSnap = snapshotArrayProp(floor, 'secretRooms');
+  if (secretRoomsSnap !== null && secretRoomsSnap.len > 0) {
+    for (let i = 0; i < secretRoomsSnap.len; i++) {
+      const elem = tryReadArrayElement(secretRoomsSnap.arr, i);
+      if (!elem.ok || !isPlainObject(elem.value)) {
+        continue;
+      }
+      const idRead = tryReadProp(elem.value, 'id');
+      if (!idRead.ok || typeof idRead.value !== 'string') {
+        continue;
+      }
+      const claimedRead = tryReadProp(elem.value, 'claimed');
+      if (!claimedRead.ok || claimedRead.value !== false) {
+        continue;
+      }
+      const revealedRead = tryReadProp(elem.value, 'revealed');
+      if (!revealedRead.ok) {
+        continue;
+      }
+      if (revealedRead.value === false) {
+        const cwRead = tryReadProp(elem.value, 'crackedWallPos');
+        const cwPos = cwRead.ok
+          ? snapshotInBoundsPoint(cwRead.value, width, height)
+          : null;
+        if (cwPos !== null) {
+          if (secretRoomAt === null) {
+            secretRoomAt = new Uint8Array(total);
+          }
+          secretRoomAt[cwPos.y * width + cwPos.x] = 1;
+        }
+      } else if (revealedRead.value === true) {
+        const posRead = tryReadProp(elem.value, 'pos');
+        const pos = posRead.ok
+          ? snapshotInBoundsPoint(posRead.value, width, height)
+          : null;
+        if (pos !== null) {
+          if (secretRoomAt === null) {
+            secretRoomAt = new Uint8Array(total);
+          }
+          secretRoomAt[pos.y * width + pos.x] = 1;
         }
       }
     }
   }
 
-  let shrineAt: Array<ShrineNode | undefined> | null = null;
-  if (Array.isArray(floor.shrines) && floor.shrines.length > 0) {
-    shrineAt = new Array<ShrineNode | undefined>(total);
-    for (const shrine of floor.shrines) {
-      if (
-        isPlainObject(shrine) &&
-        typeof shrine.id === 'string' &&
-        shrine.claimed === false &&
-        isIntegerPointInBounds(shrine.pos, width, height)
-      ) {
-        shrineAt[shrine.pos.y * width + shrine.pos.x] = shrine;
-      }
-    }
-  }
-
-  let sanctuaryAt: Array<SanctuaryNode | undefined> | null = null;
-  if (Array.isArray(floor.sanctuaries) && floor.sanctuaries.length > 0) {
-    sanctuaryAt = new Array<SanctuaryNode | undefined>(total);
-    for (const sanctuary of floor.sanctuaries) {
-      if (
-        isPlainObject(sanctuary) &&
-        typeof sanctuary.id === 'string' &&
-        sanctuary.used === false &&
-        isIntegerPointInBounds(sanctuary.pos, width, height)
-      ) {
-        sanctuaryAt[sanctuary.pos.y * width + sanctuary.pos.x] = sanctuary;
-      }
-    }
-  }
-
-  let vaultAt: Array<VaultNode | undefined> | null = null;
-  if (Array.isArray(floor.vaults) && floor.vaults.length > 0) {
-    vaultAt = new Array<VaultNode | undefined>(total);
-    for (const vault of floor.vaults) {
-      if (
-        isPlainObject(vault) &&
-        typeof vault.id === 'string' &&
-        vault.opened === false &&
-        isIntegerPointInBounds(vault.pos, width, height)
-      ) {
-        vaultAt[vault.pos.y * width + vault.pos.x] = vault;
-      }
-    }
-  }
-
-  let altarAt: Array<AltarNode | undefined> | null = null;
-  if (Array.isArray(floor.altars) && floor.altars.length > 0) {
-    altarAt = new Array<AltarNode | undefined>(total);
-    for (const altar of floor.altars) {
-      if (
-        isPlainObject(altar) &&
-        typeof altar.id === 'string' &&
-        altar.used === false &&
-        isIntegerPointInBounds(altar.pos, width, height)
-      ) {
-        altarAt[altar.pos.y * width + altar.pos.x] = altar;
-      }
-    }
-  }
-
-  let eliteTrialAt: Array<EliteTrialNode | undefined> | null = null;
-  if (Array.isArray(floor.eliteTrials) && floor.eliteTrials.length > 0) {
-    eliteTrialAt = new Array<EliteTrialNode | undefined>(total);
-    for (const trial of floor.eliteTrials) {
-      if (
-        isPlainObject(trial) &&
-        typeof trial.id === 'string' &&
-        trial.resolved === false &&
-        isIntegerPointInBounds(trial.pos, width, height)
-      ) {
-        eliteTrialAt[trial.pos.y * width + trial.pos.x] = trial;
-      }
-    }
-  }
-
-  let secretRoomAt: Array<SecretRoomNode | undefined> | null = null;
-  if (Array.isArray(floor.secretRooms) && floor.secretRooms.length > 0) {
-    secretRoomAt = new Array<SecretRoomNode | undefined>(total);
-    for (const secretRoom of floor.secretRooms) {
-      if (
-        !isPlainObject(secretRoom) ||
-        typeof secretRoom.id !== 'string' ||
-        secretRoom.claimed !== false
-      ) {
+  let trapAt: Uint8Array | null = null;
+  const trapsSnap = snapshotArrayProp(floor, 'traps');
+  if (trapsSnap !== null && trapsSnap.len > 0) {
+    for (let i = 0; i < trapsSnap.len; i++) {
+      const elem = tryReadArrayElement(trapsSnap.arr, i);
+      if (!elem.ok || !isPlainObject(elem.value)) {
         continue;
       }
-      if (
-        secretRoom.revealed === false &&
-        isIntegerPointInBounds(secretRoom.crackedWallPos, width, height)
-      ) {
-        secretRoomAt[
-          secretRoom.crackedWallPos.y * width + secretRoom.crackedWallPos.x
-        ] = secretRoom;
-      } else if (
-        secretRoom.revealed === true &&
-        isIntegerPointInBounds(secretRoom.pos, width, height)
-      ) {
-        secretRoomAt[secretRoom.pos.y * width + secretRoom.pos.x] = secretRoom;
+      const idRead = tryReadProp(elem.value, 'id');
+      if (!idRead.ok || typeof idRead.value !== 'string') {
+        continue;
       }
-    }
-  }
-
-  let trapAt: Array<TrapNode | undefined> | null = null;
-  if (Array.isArray(floor.traps) && floor.traps.length > 0) {
-    trapAt = new Array<TrapNode | undefined>(total);
-    for (const trap of floor.traps) {
-      if (
-        isPlainObject(trap) &&
-        typeof trap.id === 'string' &&
-        trap.triggered === false &&
-        trap.disarmed === false &&
-        trap.visible === true &&
-        isIntegerPointInBounds(trap.pos, width, height)
-      ) {
-        trapAt[trap.pos.y * width + trap.pos.x] = trap;
+      const triggeredRead = tryReadProp(elem.value, 'triggered');
+      if (!triggeredRead.ok || triggeredRead.value !== false) {
+        continue;
       }
+      const disarmedRead = tryReadProp(elem.value, 'disarmed');
+      if (!disarmedRead.ok || disarmedRead.value !== false) {
+        continue;
+      }
+      const visibleRead = tryReadProp(elem.value, 'visible');
+      if (!visibleRead.ok || visibleRead.value !== true) {
+        continue;
+      }
+      const posRead = tryReadProp(elem.value, 'pos');
+      const pos = posRead.ok
+        ? snapshotInBoundsPoint(posRead.value, width, height)
+        : null;
+      if (pos === null) {
+        continue;
+      }
+      if (trapAt === null) {
+        trapAt = new Uint8Array(total);
+      }
+      trapAt[pos.y * width + pos.x] = 1;
     }
   }
 
@@ -241,9 +431,11 @@ export function renderDungeonAscii(
 
     for (let x = 0; x < width; x++) {
       const idx = rowOffset + x;
-      const tile = tiles[idx] ?? 'wall';
-      const isVis = mode === 'full' || (visible !== null && visible[idx] === true);
-      const isExp = mode === 'full' || (explored !== null && explored[idx] === true);
+      const tile = readSafeTileAtIndex(rawTiles, idx);
+      const isVis =
+        mode === 'full' || readSafeBooleanAtIndex(visible, visibleLen, idx);
+      const isExp =
+        mode === 'full' || readSafeBooleanAtIndex(explored, exploredLen, idx);
 
       if (!isVis && !isExp) {
         row += ' ';
@@ -255,20 +447,20 @@ export function renderDungeonAscii(
           row += '@';
           continue;
         }
-        const enc = encounterAt !== null ? encounterAt[idx] : undefined;
-        if (enc !== undefined) {
-          row += enc.tier === 'common' ? 'E' : 'X';
+        const encMark = encounterAt !== null ? (encounterAt[idx] ?? 0) : 0;
+        if (encMark !== 0) {
+          row += encMark === 1 ? 'E' : 'X';
           continue;
         }
-        if (shrineAt !== null && shrineAt[idx] !== undefined) {
+        if (shrineAt !== null && shrineAt[idx] === 1) {
           row += '!';
           continue;
         }
-        if (sanctuaryAt !== null && sanctuaryAt[idx] !== undefined) {
+        if (sanctuaryAt !== null && sanctuaryAt[idx] === 1) {
           row += 'H';
           continue;
         }
-        if (vaultAt !== null && vaultAt[idx] !== undefined) {
+        if (vaultAt !== null && vaultAt[idx] === 1) {
           row += '$';
           continue;
         }
@@ -276,19 +468,19 @@ export function renderDungeonAscii(
           row += '>';
           continue;
         }
-        if (altarAt !== null && altarAt[idx] !== undefined) {
+        if (altarAt !== null && altarAt[idx] === 1) {
           row += '&';
           continue;
         }
-        if (eliteTrialAt !== null && eliteTrialAt[idx] !== undefined) {
+        if (eliteTrialAt !== null && eliteTrialAt[idx] === 1) {
           row += '*';
           continue;
         }
-        if (secretRoomAt !== null && secretRoomAt[idx] !== undefined) {
+        if (secretRoomAt !== null && secretRoomAt[idx] === 1) {
           row += '?';
           continue;
         }
-        if (trapAt !== null && trapAt[idx] !== undefined) {
+        if (trapAt !== null && trapAt[idx] === 1) {
           row += '^';
           continue;
         }
@@ -302,21 +494,21 @@ export function renderDungeonAscii(
       } else {
         // Explored-but-not-currently-visible: static landmarks remain in memory,
         // living encounters remain hidden in fog.
-        if (shrineAt !== null && shrineAt[idx] !== undefined) {
+        if (shrineAt !== null && shrineAt[idx] === 1) {
           row += '!';
-        } else if (sanctuaryAt !== null && sanctuaryAt[idx] !== undefined) {
+        } else if (sanctuaryAt !== null && sanctuaryAt[idx] === 1) {
           row += 'H';
-        } else if (vaultAt !== null && vaultAt[idx] !== undefined) {
+        } else if (vaultAt !== null && vaultAt[idx] === 1) {
           row += '$';
         } else if (tile === 'stairs_down') {
           row += '>';
-        } else if (altarAt !== null && altarAt[idx] !== undefined) {
+        } else if (altarAt !== null && altarAt[idx] === 1) {
           row += '&';
-        } else if (eliteTrialAt !== null && eliteTrialAt[idx] !== undefined) {
+        } else if (eliteTrialAt !== null && eliteTrialAt[idx] === 1) {
           row += '*';
-        } else if (secretRoomAt !== null && secretRoomAt[idx] !== undefined) {
+        } else if (secretRoomAt !== null && secretRoomAt[idx] === 1) {
           row += '?';
-        } else if (trapAt !== null && trapAt[idx] !== undefined) {
+        } else if (trapAt !== null && trapAt[idx] === 1) {
           row += '^';
         } else if (tile === 'floor' || tile === 'corridor') {
           row += ':';

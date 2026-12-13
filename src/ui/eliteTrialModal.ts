@@ -315,6 +315,32 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+const ELITE_TRIAL_TOKEN_RE =
+  /(?:[+-]\d+(?:\.\d+)?%?|×\d+(?:\.\d+)?|(?<!\d)\d+(?:选\d+|\/\d+|(?:\.\d+)?(?:%|(?=\s*(?:点|层|次|回合|格|步|血|件|充能|只|名|枚)))))/g;
+
+function populateEliteTrialText(targetEl: HTMLElement, text: unknown): void {
+  const safeText = typeof text === 'string' ? text : '';
+  ELITE_TRIAL_TOKEN_RE.lastIndex = 0;
+  let lastIdx = 0;
+  let matched = false;
+  let match: RegExpExecArray | null;
+  while ((match = ELITE_TRIAL_TOKEN_RE.exec(safeText)) !== null) {
+    matched = true;
+    if (match.index > lastIdx) {
+      targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx, match.index)));
+    }
+    targetEl.appendChild(createEl('span', 'nc-nowrap-token nc-num', match[0]));
+    lastIdx = match.index + match[0].length;
+  }
+  if (!matched) {
+    targetEl.textContent = safeText;
+    return;
+  }
+  if (lastIdx < safeText.length) {
+    targetEl.appendChild(createEl('span', undefined, safeText.slice(lastIdx)));
+  }
+}
+
 function safeInt(value: number, min = 0): number {
   if (!Number.isFinite(value)) {
     return min;
@@ -1350,8 +1376,12 @@ export function mountEliteTrialModal(
         '▲ 试炼奖赏',
       ),
     );
-    upsideBox.appendChild(createEl('p', 'nc-elite-trial-reward-headline', rewardHeadline));
-    upsideBox.appendChild(createEl('p', 'nc-elite-trial-reward-detail', rewardDetail));
+    const rewardHeadEl = createEl('p', 'nc-elite-trial-reward-headline');
+    populateEliteTrialText(rewardHeadEl, rewardHeadline);
+    upsideBox.appendChild(rewardHeadEl);
+    const rewardDetailEl = createEl('p', 'nc-elite-trial-reward-detail');
+    populateEliteTrialText(rewardDetailEl, rewardDetail);
+    upsideBox.appendChild(rewardDetailEl);
     btn.appendChild(upsideBox);
 
     const modifierHeadline = sanitizeOptionalCopy(trial.modifierHeadline) || kindMeta.modifierHeadline;
@@ -1365,8 +1395,12 @@ export function mountEliteTrialModal(
         '▼ 试炼凶险',
       ),
     );
-    downsideBox.appendChild(createEl('p', 'nc-elite-trial-modifier-headline', modifierHeadline));
-    downsideBox.appendChild(createEl('p', 'nc-elite-trial-modifier-detail', modifierDetail));
+    const modHeadEl = createEl('p', 'nc-elite-trial-modifier-headline');
+    populateEliteTrialText(modHeadEl, modifierHeadline);
+    downsideBox.appendChild(modHeadEl);
+    const modDetailEl = createEl('p', 'nc-elite-trial-modifier-detail');
+    populateEliteTrialText(modDetailEl, modifierDetail);
+    downsideBox.appendChild(modDetailEl);
 
     const previewNames = Array.isArray(trial.enemyPreviewNames)
       ? trial.enemyPreviewNames
