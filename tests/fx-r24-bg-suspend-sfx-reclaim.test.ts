@@ -618,6 +618,8 @@ interface AudioStateInspector {
   readonly lastCueTime: ReadonlyMap<string, readonly unknown[]>;
   readonly lastEventTime: ReadonlyMap<string, readonly unknown[]>;
   readonly activeSecretRevealEntries: readonly unknown[];
+  readonly staticSfxFilters: ReadonlyMap<string, MockAudioNode>;
+  readonly staticSfxFilterInUse: ReadonlyMap<unknown, number>;
 }
 
 function inspectAudio(audio: NightcodexAudio): AudioStateInspector {
@@ -650,7 +652,8 @@ describe('AUD5-4 — setBackgroundSuspended(true) reclaims pending/active SFX an
       const internals = inspectAudio(audio);
 
       expect(audio.unlock()).toBe(true);
-      const { ambienceGain } = ctx.getBusNodes();
+      const busNodes = ctx.getBusNodes();
+      const { ambienceGain } = busNodes;
       audio.setAmbienceFloorTheme('corrode_tide');
       expect(audio.startAmbience('boss')).toBe(true);
       expect(ctx.liveNodes.size).toBe(9); // 4 persistent bus + 5 ambience bed
@@ -711,12 +714,30 @@ describe('AUD5-4 — setBackgroundSuspended(true) reclaims pending/active SFX an
       expect(internals.lastCueTime.size).toBe(0);
       expect(internals.lastEventTime.size).toBe(0);
       expect(internals.activeSecretRevealEntries.length).toBe(0);
+      expect(internals.staticSfxFilterInUse.size).toBe(0);
 
-      expect(ctx.liveNodes.size).toBe(4); // only persistent bus nodes remain
+      const cachedStaticFilters = new Set<MockAudioNode>(internals.staticSfxFilters.values());
+      const persistentNodes = new Set<MockAudioNode>([
+        busNodes.sfxGain,
+        busNodes.ambienceGain,
+        busNodes.masterGain,
+        busNodes.compressor,
+        ...cachedStaticFilters,
+      ]);
+      expect(ctx.liveNodes.size).toBe(persistentNodes.size); // only persistent bus + cached static SFX filter nodes remain
+      for (const liveNode of ctx.liveNodes) {
+        expect(persistentNodes.has(liveNode)).toBe(true);
+      }
       expect(ctx.runningSources.size).toBe(0);
       for (const node of sfxNodes) {
-        expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
-        expect(node.activeConnections.size).toBe(0);
+        if (cachedStaticFilters.has(node)) {
+          // Persistent static filters stay passively wired to sfxGain across suspend/resume until dispose().
+          expect(node.activeConnections.size).toBe(1);
+          expect(node.activeConnections.has(busNodes.sfxGain)).toBe(true);
+        } else {
+          expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+          expect(node.activeConnections.size).toBe(0);
+        }
       }
       for (const src of sfxSources) {
         expect(src.onended).toBeNull();
@@ -733,10 +754,11 @@ describe('AUD5-4 — setBackgroundSuspended(true) reclaims pending/active SFX an
       expect(() => audio.setBackgroundSuspended(false)).not.toThrow();
       expect(audio.isBackgroundSuspended()).toBe(false);
       expect(ctx.state).toBe('running');
-      expect(ctx.liveNodes.size).toBe(9); // 4 bus + 5 restored ambience bed
+      expect(ctx.liveNodes.size).toBe(9 + cachedStaticFilters.size); // 4 bus + 5 restored ambience bed + cached static filters
       expect(ctx.runningSources.size).toBe(2);
       expect(vi.getTimerCount()).toBe(1);
 
+      const freshNodeStart = ctx.allNodes.length;
       const freshOscStart = ctx.oscillators.length;
       const freshBufStart = ctx.bufferSources.length;
 
@@ -759,6 +781,7 @@ describe('AUD5-4 — setBackgroundSuspended(true) reclaims pending/active SFX an
       expect(audio.playBlockedThudSfx({ kind: 'wall' })).toBe(true);
 
       // Cleanly complete the fresh SFX voices and advance time across the old window.
+      const allFreshNodes = ctx.allNodes.slice(freshNodeStart);
       const allFreshSources: MockScheduledSource[] = [
         ...ctx.oscillators.slice(freshOscStart),
         ...ctx.bufferSources.slice(freshBufStart),
@@ -767,13 +790,27 @@ describe('AUD5-4 — setBackgroundSuspended(true) reclaims pending/active SFX an
       for (const src of allFreshSources) {
         src.triggerEnded();
       }
-      expect(ctx.liveNodes.size).toBe(9);
+      const postResumeCachedFilters = new Set<MockAudioNode>(internals.staticSfxFilters.values());
+      expect(ctx.liveNodes.size).toBe(9 + postResumeCachedFilters.size);
+      for (const node of allFreshNodes) {
+        if (!postResumeCachedFilters.has(node)) {
+          expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+          expect(node.activeConnections.size).toBe(0);
+        }
+      }
       expect(ctx.runningSources.size).toBe(2);
       expect(internals.activeVoices.size).toBe(0);
+      expect(internals.staticSfxFilterInUse.size).toBe(0);
 
       audio.dispose();
       expect(ctx.liveNodes.size).toBe(0);
       expect(ctx.runningSources.size).toBe(0);
+      expect(internals.staticSfxFilters.size).toBe(0);
+      expect(internals.staticSfxFilterInUse.size).toBe(0);
+      for (const filterNode of [...cachedStaticFilters, ...postResumeCachedFilters]) {
+        expect(filterNode.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(filterNode.activeConnections.size).toBe(0);
+      }
     },
   );
 

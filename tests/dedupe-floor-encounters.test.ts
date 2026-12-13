@@ -279,10 +279,33 @@ describe('Opt-In Zero-RNG-Drift Floor Encounter Deduplication (dedupeFloorEncoun
         // 1. ZERO RNG DRIFT on every single floor of all 500 seeds!
         expect(onState.rngState, `seed=${seed} F${floor} rngState drift`).toEqual(offState.rngState);
 
-        // 2. Bosses & elites stay 100% untouched (identical id, speciesId, tier, pos)
-        const offNonCommon = offState.dungeon.encounters.filter((e) => e.tier !== 'common');
-        const onNonCommon = onState.dungeon.encounters.filter((e) => e.tier !== 'common');
-        expect(onNonCommon, `seed=${seed} F${floor} non-common preservation`).toEqual(offNonCommon);
+        // 2. Bosses stay 100% untouched; non-boss-floor elites stay 100% untouched;
+        //    boss-floor elites preserve id/pos/tier/state while avoiding same-species boss collisions.
+        const offBosses = offState.dungeon.encounters.filter((e) => e.tier === 'boss');
+        const onBosses = onState.dungeon.encounters.filter((e) => e.tier === 'boss');
+        expect(onBosses, `seed=${seed} F${floor} boss preservation`).toEqual(offBosses);
+
+        const offElites = offState.dungeon.encounters.filter((e) => e.tier === 'elite');
+        const onElites = onState.dungeon.encounters.filter((e) => e.tier === 'elite');
+        expect(onElites.length, `seed=${seed} F${floor} elite count`).toBe(offElites.length);
+        if (offBosses.length === 0) {
+          expect(onElites, `seed=${seed} F${floor} non-boss-floor elite preservation`).toEqual(
+            offElites,
+          );
+        } else {
+          const bossSpecies = new Set(offBosses.map((b) => b.speciesId));
+          for (let ei = 0; ei < offElites.length; ei += 1) {
+            const offE = offElites[ei]!;
+            const onE = onElites[ei]!;
+            expect({ ...onE, speciesId: '' }, `seed=${seed} F${floor} elite shape`).toEqual({
+              ...offE,
+              speciesId: '',
+            });
+            expect(bossSpecies.has(onE.speciesId), `seed=${seed} F${floor} elite != boss`).toBe(
+              false,
+            );
+          }
+        }
 
         // 3. Resolve EVERY live encounter pair on both off and on runs
         const offResolved = resolveLiveEncounterPairs(offState, CONTENT_PACK);

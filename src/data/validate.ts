@@ -32,6 +32,14 @@ export const ELEMENT_WEAKNESS: Readonly<Record<Element, Element>> = {
 };
 
 export function getElementMultiplier(attacker: Element, defender: Element): number {
+  if (
+    typeof attacker !== 'string' ||
+    typeof defender !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(ELEMENT_COUNTER, attacker) ||
+    !Object.prototype.hasOwnProperty.call(ELEMENT_COUNTER, defender)
+  ) {
+    return 1.0;
+  }
   if (ELEMENT_COUNTER[attacker] === defender) {
     return 1.35;
   }
@@ -56,6 +64,16 @@ export const STAT_BUDGET_BOUNDS: Readonly<Record<Rarity, readonly [number, numbe
 };
 
 export function computeStatBudget(stats: BaseStats): number {
+  if (
+    stats === null ||
+    typeof stats !== 'object' ||
+    !Number.isFinite(stats.hp) ||
+    !Number.isFinite(stats.atk) ||
+    !Number.isFinite(stats.def) ||
+    !Number.isFinite(stats.spd)
+  ) {
+    return Number.NaN;
+  }
   return Math.round(stats.hp / 4 + stats.atk * 2 + stats.def * 2 + stats.spd * 1.5);
 }
 
@@ -1549,7 +1567,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       (e) => e.floorMin <= floor && floor <= e.floorMax,
     );
     const normals = covering.filter((e) => e.kind === 'normal');
-    const nonBosses = covering.filter((e) => e.kind !== 'boss');
+    const nonBosses = covering.filter((e) => e.kind === 'normal' || e.kind === 'elite');
     const bosses = covering.filter((e) => e.kind === 'boss');
 
     if (normals.length === 0) {
@@ -1567,7 +1585,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       );
     }
     for (const enc of nonBosses) {
-      if (enc.allowEvade === false && nonBosses.length < 2) {
+      if ((enc.allowEvade === false || floor >= 5) && nonBosses.length < 2) {
         addError(
           'UNSOLVABLE_NON_BOSS_CHOICE',
           `encounters`,

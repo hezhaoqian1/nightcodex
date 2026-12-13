@@ -1,6 +1,11 @@
 import path from 'node:path';
-import { BATTLE_ENTRANCE_MS, BattleEntranceDirector } from '../../src/render/battleEntrance';
-import type { RunState } from '../../src/sim/index';
+import {
+  BATTLE_ENTRANCE_FAST_NON_BOSS_MS,
+  BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS,
+  BATTLE_ENTRANCE_MS,
+  BattleEntranceDirector,
+} from '../../src/render/battleEntrance';
+import type { Input as SimInput, RunState } from '../../src/sim/index';
 import {
   CANONICAL_MIN_60HZ,
   effectiveHzFromMedianMs,
@@ -18,6 +23,7 @@ import {
   collectProbeTelemetrySegment,
   endBattleEntry,
   getBattleEntryStatus,
+  isHardUiLayoutViolationKind,
   pausePerfRecording,
   readBaseCampSnapshot,
   readDomSnapshot,
@@ -39,11 +45,13 @@ import {
   BattleUiMirror,
   decideBattleAction,
   decideExploreAction,
+  hasActivePendingExploreOffer,
   hashShadow,
   resolveEngineExpectedPactReplaceSlot,
   stepShadow,
   verifyDomMatchesShadow,
   type BotActionPlan,
+  type PendingExploreOfferState,
 } from './strategy';
 
 export type MotionPreset = 'normal' | 'os-reduced' | 'ui-reduced';
@@ -127,6 +135,7 @@ export interface ReloadSegmentMetrics {
   readonly bootMaxFrameMs: number;
   readonly gameplayLongTasks: number;
   readonly bootLongTasks: number;
+  readonly longTasksSupported: boolean;
 }
 
 export function toReloadSegmentMetrics(
@@ -144,6 +153,7 @@ export function toReloadSegmentMetrics(
     bootMaxFrameMs: seg.framePacing.bootMaxFrameMs,
     gameplayLongTasks: seg.longTasks.gameplayCount,
     bootLongTasks: seg.longTasks.bootCount,
+    longTasksSupported: seg.longTasks.supported,
   };
 }
 
@@ -164,25 +174,40 @@ const BATTLE_ENTRANCE_TIMINGS_CACHE = new Map<string, BattleEntranceExpectedTimi
 export function resolveBattleEntranceTimings(
   preset: MotionPreset,
   isBoss: boolean,
+  fastNonBoss = false,
 ): BattleEntranceExpectedTimings {
   const reducedMotion = preset === 'ui-reduced';
-  const cacheKey = reducedMotion ? 'reduced' : isBoss ? 'boss' : 'normal';
+  const effectiveFastNonBoss = fastNonBoss === true && !isBoss;
+  const cacheKey = reducedMotion
+    ? effectiveFastNonBoss
+      ? 'reduced-fast'
+      : 'reduced'
+    : isBoss
+      ? 'boss'
+      : effectiveFastNonBoss
+        ? 'normal-fast'
+        : 'normal';
   const cached = BATTLE_ENTRANCE_TIMINGS_CACHE.get(cacheKey);
   if (cached !== undefined) {
     return cached;
   }
 
   const expectedTotalMs: number = reducedMotion
-    ? BATTLE_ENTRANCE_MS.reducedTotal
+    ? effectiveFastNonBoss
+      ? BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS.totalMs
+      : BATTLE_ENTRANCE_MS.reducedTotal
     : isBoss
       ? BATTLE_ENTRANCE_MS.bossTotal
-      : BATTLE_ENTRANCE_MS.normalTotal;
+      : effectiveFastNonBoss
+        ? BATTLE_ENTRANCE_FAST_NON_BOSS_MS.totalMs
+        : BATTLE_ENTRANCE_MS.normalTotal;
 
   const director = new BattleEntranceDirector();
   const sampleAt = (ms: number): { readonly hudAlpha: number; readonly inputLocked: boolean } => {
     director.start({
       isBoss,
       reducedMotion,
+      ...(effectiveFastNonBoss ? { fastNonBoss: true } : {}),
       enemyWorldPos: { x: 1, y: 0 },
       playerWorldPos: { x: 0, y: 0 },
       seed: 1,
@@ -229,6 +254,9 @@ export function resolveBattleEntranceTimings(
 }
 
 export interface BattleEntryValidationTarget {
+  readonly seed?: number;
+  readonly floors?: number;
+  readonly rendererMode?: 'hardware-gpu' | 'software-60hz';
   readonly runLabel: string;
   readonly motion: MotionPreset;
   readonly battleEntries: readonly BattleEntryMetric[];
@@ -345,10 +373,50 @@ export interface PlayRunOnPageOptions {
   readonly targetFloor: number | null;
   readonly maxSteps: number;
   readonly screenshotsDir: string | null;
+  readonly initialWallStartMs?: number;
+  readonly initialHarnessPausedMs?: number;
   readonly initialCdpErrorOffset?: number;
   readonly initialCdpWarningOffset?: number;
   readonly initialProbeErrorOffset?: number;
   readonly midRunReloadOnce?: (ctx: MidRunReloadContext) => Promise<MidRunReloadHookResult>;
+}
+
+/**
+ * Safely resolves the first non-null enemy's `speciesId` from a possibly sparse `battle.enemies`
+ * array (e.g. `[undefined, enemyB]` after lead-slot compaction/holes).
+ */
+export function resolveLeadEnemySpeciesId(
+  enemies: readonly ({ readonly speciesId: string } | null | undefined)[] | null | undefined,
+): string {
+  if (!Array.isArray(enemies)) {
+    return '';
+  }
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i];
+    if (enemy != null && typeof enemy.speciesId === 'string') {
+      return enemy.speciesId;
+    }
+  }
+  return '';
+}
+
+/**
+ * Safely extracts all non-null enemy `speciesId` values from a possibly sparse `battle.enemies` array.
+ */
+export function extractEnemySpeciesIds(
+  enemies: readonly ({ readonly speciesId: string } | null | undefined)[] | null | undefined,
+): string[] {
+  if (!Array.isArray(enemies)) {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i];
+    if (enemy != null && typeof enemy.speciesId === 'string') {
+      out.push(enemy.speciesId);
+    }
+  }
+  return out;
 }
 
 export async function waitForAppReady(page: CdpPage, timeoutMs = 15000): Promise<DomSnapshot> {
@@ -582,10 +650,10 @@ export function validateCrossRunHzComparability(
     errors.push(
       `${scopeLabel}: non-comparable effectiveHz — invalid/unmeasured 0Hz sample(s) [${detail}]`,
     );
-    return errors;
   }
+  const valid = samples.filter((s) => Number.isFinite(s.effectiveHz) && s.effectiveHz > 0);
   if (options?.requireCanonical60Hz === true) {
-    const belowCanonical = samples.filter((s) => Math.round(s.effectiveHz) < CANONICAL_MIN_60HZ);
+    const belowCanonical = valid.filter((s) => Math.round(s.effectiveHz) < CANONICAL_MIN_60HZ);
     if (belowCanonical.length > 0) {
       const detail = belowCanonical
         .map((s) => `${s.label}=${Math.round(s.effectiveHz)}Hz`)
@@ -595,10 +663,10 @@ export function validateCrossRunHzComparability(
       );
     }
   }
-  if (samples.length < 2) {
+  if (valid.length < 2) {
     return errors;
   }
-  const hzVals = samples.map((s) => Math.round(s.effectiveHz));
+  const hzVals = valid.map((s) => Math.round(s.effectiveHz));
   const minHz = Math.min(...hzVals);
   const maxHz = Math.max(...hzVals);
   if (maxHz <= 0) {
@@ -607,7 +675,7 @@ export function validateCrossRunHzComparability(
   const driftPct = Math.round(((maxHz - minHz) / maxHz) * 10000) / 100;
   const crossesCanonical50Hz = minHz < CANONICAL_MIN_60HZ && maxHz >= CANONICAL_MIN_60HZ;
   if (driftPct >= 20 || crossesCanonical50Hz) {
-    const detail = samples.map((s) => `${s.label}=${Math.round(s.effectiveHz)}Hz`).join(', ');
+    const detail = valid.map((s) => `${s.label}=${Math.round(s.effectiveHz)}Hz`).join(', ');
     errors.push(
       `${scopeLabel}: non-comparable effectiveHz across runs/segments (${minHz}Hz..${maxHz}Hz, drift=${driftPct}% [${detail}])`,
     );
@@ -615,57 +683,179 @@ export function validateCrossRunHzComparability(
   return errors;
 }
 
+export interface MidRunModalOpenFlags {
+  readonly shrineOpen: boolean;
+  readonly sanctuaryOpen: boolean;
+  readonly vaultOpen: boolean;
+  readonly altarOpen: boolean;
+  readonly eliteTrialOpen: boolean;
+  readonly pactReplaceOpen: boolean;
+}
+
+export function extractMidRunModalOpenFlags(dom: DomSnapshot): MidRunModalOpenFlags {
+  return {
+    shrineOpen: dom.shrineOpen === true,
+    sanctuaryOpen: dom.sanctuaryOpen === true,
+    vaultOpen: dom.vaultOpen === true,
+    altarOpen: dom.altarOpen === true,
+    eliteTrialOpen: dom.eliteTrialOpen === true,
+    pactReplaceOpen: dom.pactReplaceOpen === true,
+  };
+}
+
+/**
+ * Fires layout checkpoint sampling strictly on modal-open (`false -> true`) transitions rather
+ * than every steady intra-battle turn so `shots=ON` runs never black out post-turn battle rAFs
+ * & 24ms LongTask windows (`R28 StrictAudit #4 [P1]`).
+ */
+export function shouldSampleMidRunLayoutCheckpoint(
+  prev: MidRunModalOpenFlags,
+  cur: MidRunModalOpenFlags,
+): boolean {
+  return (
+    (!prev.shrineOpen && cur.shrineOpen) ||
+    (!prev.sanctuaryOpen && cur.sanctuaryOpen) ||
+    (!prev.vaultOpen && cur.vaultOpen) ||
+    (!prev.altarOpen && cur.altarOpen) ||
+    (!prev.eliteTrialOpen && cur.eliteTrialOpen) ||
+    (!prev.pactReplaceOpen && cur.pactReplaceOpen)
+  );
+}
+
+/**
+ * Pure `shots=ON`-only predicate for capturing a 2F `stele_mist` lit-brazier frame (`lantern-lit`).
+ */
+export function shouldCaptureLanternLitShot(
+  state: RunState,
+  ignitedSteleBrazierThisStep: boolean,
+): boolean {
+  if (state.phase !== 'explore' || hasActivePendingExploreOffer(state)) {
+    return false;
+  }
+  if (ignitedSteleBrazierThisStep) {
+    return true;
+  }
+  return (
+    state.floorThemeMode === true &&
+    state.floorTheme?.ruleId === 'stele_mist' &&
+    Array.isArray(state.floorTheme.steleBraziers) &&
+    state.floorTheme.steleBraziers.some((b) => b != null && b.state === 'lit')
+  );
+}
+
+/**
+ * Pure `shots=ON`-only predicate for capturing a 4F `corrode_tide` active surge frame (`tide-surge`)
+ * even when the bot dry-dodges damage, provided at least one flooded tile is visible on screen.
+ */
+export function shouldCaptureTideSurgeShot(
+  state: RunState,
+  triggeredTideSurgeDamageThisStep: boolean,
+): boolean {
+  if (state.phase !== 'explore' || hasActivePendingExploreOffer(state)) {
+    return false;
+  }
+  if (triggeredTideSurgeDamageThisStep) {
+    return true;
+  }
+  if (
+    state.floorThemeMode !== true ||
+    state.floorTheme?.ruleId !== 'corrode_tide' ||
+    state.floorTheme.corrodeTide?.phase !== 'surge'
+  ) {
+    return false;
+  }
+  const mask = state.floorTheme.corrodeTide.floodedMask;
+  const vis = state.dungeon?.visible;
+  if (!Array.isArray(mask) || !Array.isArray(vis)) {
+    return false;
+  }
+  const len = Math.min(mask.length, vis.length);
+  for (let i = 0; i < len; i += 1) {
+    if (mask[i] === true && vis[i] === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure `shots=ON`-only predicate for capturing a live boss charging/telegraph turn (`boss-charge`)
+ * so VisualQA can inspect boss charge banners and compact interrupt pills in-situ.
+ */
+export function shouldCaptureBossChargeShot(
+  state: RunState,
+  dom: Pick<DomSnapshot, 'pactReplaceOpen'>,
+): boolean {
+  return (
+    state.phase === 'battle' &&
+    state.battle?.isBoss === true &&
+    state.battle.bossState?.charge != null &&
+    dom.pactReplaceOpen !== true
+  );
+}
+
 /**
  * Flags mixed `screenshotsEnabled=true` vs `false` across a set of runs compared side-by-side
  * for performance metrics (Chromium PNG capture readback adds compositor/GC overhead).
  */
 export function validateCrossRunPerfComparability(
-  runs: ReadonlyArray<{ readonly runLabel: string; readonly screenshotsEnabled: boolean }>,
+  runs: ReadonlyArray<{
+    readonly runLabel: string;
+    readonly screenshotsEnabled: boolean;
+    readonly floors?: number;
+    readonly rendererMode?: 'hardware-gpu' | 'software-60hz';
+  }>,
   scopeLabel: string,
 ): readonly string[] {
+  const errors: string[] = [];
+  const invalidFloorRuns = runs.filter(
+    (r) =>
+      r.floors !== undefined &&
+      (!Number.isInteger(r.floors) || r.floors <= 0),
+  );
+  for (const r of invalidFloorRuns) {
+    errors.push(`${scopeLabel}: ${r.runLabel} has invalid floors=${String(r.floors)}`);
+  }
   if (runs.length < 2) {
-    return [];
+    return errors;
   }
   const withShots = runs.filter((r) => r.screenshotsEnabled);
   const withoutShots = runs.filter((r) => !r.screenshotsEnabled);
   if (withShots.length > 0 && withoutShots.length > 0) {
-    return [
+    errors.push(
       `${scopeLabel}: mixed screenshotsEnabled runs ([ON: ${withShots.map((r) => r.runLabel).join(', ')}] vs [OFF: ${withoutShots.map((r) => r.runLabel).join(', ')}]) — separate clean perf benchmarks from screenshot capture runs`,
-    ];
+    );
   }
-  return [];
+  const validFloorRuns = runs.filter(
+    (r) => typeof r.floors === 'number' && Number.isInteger(r.floors) && r.floors > 0,
+  );
+  const missingFloorRuns = runs.filter((r) => r.floors === undefined);
+  const distinctFloors = new Set(validFloorRuns.map((r) => r.floors as number));
+  if (distinctFloors.size >= 2 || (validFloorRuns.length > 0 && missingFloorRuns.length > 0)) {
+    errors.push(
+      `${scopeLabel}: mixed floor targets ([${[...distinctFloors].sort((a, b) => a - b).join(', ')}]${missingFloorRuns.length > 0 ? `, missing: ${missingFloorRuns.map((r) => r.runLabel).join(', ')}` : ''}) — cannot compare runs with different floor counts`,
+    );
+  }
+  const definedRendererRuns = runs.filter((r) => r.rendererMode !== undefined);
+  const missingRendererRuns = runs.filter((r) => r.rendererMode === undefined);
+  const distinctRenderers = new Set(definedRendererRuns.map((r) => r.rendererMode as string));
+  if (
+    distinctRenderers.size >= 2 ||
+    (definedRendererRuns.length > 0 && missingRendererRuns.length > 0)
+  ) {
+    errors.push(
+      `${scopeLabel}: mixed renderer modes ([${[...distinctRenderers].sort().join(', ')}]${missingRendererRuns.length > 0 ? `, missing: ${missingRendererRuns.map((r) => r.runLabel).join(', ')}` : ''}) — cannot compare runs across different renderer modes`,
+    );
+  }
+  return errors;
 }
 
 /**
- * Returns true iff the shadow run is in clean explore phase with no blocking modal
+ * Returns true iff the shadow run is in clean explore phase with no active blocking modal
  * (shrine offer, elite/boss battle reward offer, sanctuary, vault, altar, or elite trial) open over `.nc-save-pill`.
  */
-export function canTriggerMidRunReload(
-  state: Pick<
-    RunState,
-    | 'phase'
-    | 'pendingShrineOffer'
-    | 'pendingBattleReward'
-    | 'pendingSanctuaryId'
-    | 'pendingVaultId'
-    | 'pendingAltarId'
-    | 'pendingEliteTrialId'
-    | 'battleRewardMode'
-    | 'sanctuaryMode'
-    | 'vaultMode'
-    | 'altarMode'
-    | 'eliteTrialMode'
-  >,
-): boolean {
-  return (
-    state.phase === 'explore' &&
-    state.pendingShrineOffer == null &&
-    !(state.battleRewardMode !== false && state.pendingBattleReward != null) &&
-    !(state.sanctuaryMode !== false && state.pendingSanctuaryId != null) &&
-    !(state.vaultMode !== false && state.pendingVaultId != null) &&
-    !(state.altarMode !== false && state.pendingAltarId != null) &&
-    !(state.eliteTrialMode !== false && state.pendingEliteTrialId != null)
-  );
+export function canTriggerMidRunReload(state: PendingExploreOfferState): boolean {
+  return state.phase === 'explore' && !hasActivePendingExploreOffer(state);
 }
 
 /**
@@ -678,6 +868,508 @@ export function canTriggerMidRunReload(
  *   (catching 0-frame/0Hz segments, per-segment LongTasks, and canonical stalls hidden behind
  *   a low-Hz sibling segment).
  */
+export function collectHardUiLayoutFailures(
+  runLabel: string,
+  warnings: readonly UiLayoutWarning[] | undefined,
+): readonly string[] {
+  if (!warnings || warnings.length === 0) {
+    return [];
+  }
+  const failures: string[] = [];
+  for (const w of warnings) {
+    if (!isHardUiLayoutViolationKind(w.kind)) {
+      continue;
+    }
+    failures.push(
+      `${runLabel}: hard UI layout violation [${w.kind}] ${w.selector} (${w.axis}: ${w.maxScrollPx}px > ${w.minClientPx}px, ${w.count}x, first@${w.firstCheckpoint}${w.sampleText ? `, "${w.sampleText}"` : ''})`,
+    );
+  }
+  return failures;
+}
+
+export const LIVE_BATTLE_POPOVER_SELECTORS = [
+  '.nc-battle-log-drawer',
+  '.nc-target-popover',
+  '.nc-skill-popover',
+  '.nc-pact-popover',
+  '.nc-party-affix-popover',
+  '.nc-relic-popover',
+  '.nc-audio-mixer-popover',
+] as const;
+
+export type LiveBattlePopoverSelector = (typeof LIVE_BATTLE_POPOVER_SELECTORS)[number];
+
+/**
+ * Subset of `LIVE_BATTLE_POPOVER_SELECTORS` that MUST open unconditionally during any real battle
+ * (`.nc-pact-popover`, `.nc-party-affix-popover`, and `.nc-relic-popover` are conditional on battle/party/relic state).
+ */
+export const REQUIRED_LIVE_BATTLE_POPOVER_SELECTORS = [
+  '.nc-battle-log-drawer',
+  '.nc-target-popover',
+  '.nc-skill-popover',
+  '.nc-audio-mixer-popover',
+] as const satisfies readonly LiveBattlePopoverSelector[];
+
+export function collectUnopenedRequiredBattlePopoverErrors(
+  runLabel: string,
+  pendingSelectors: ReadonlySet<LiveBattlePopoverSelector>,
+  opts: {
+    readonly screenshotsEnabled: boolean;
+    readonly battlesEntered: number;
+    readonly outcome: PlaythroughSummary['outcome'];
+  },
+): readonly string[] {
+  if (!opts.screenshotsEnabled || opts.battlesEntered <= 0 || opts.outcome === 'desync_aborted') {
+    return [];
+  }
+  const errors: string[] = [];
+  for (const sel of REQUIRED_LIVE_BATTLE_POPOVER_SELECTORS) {
+    if (pendingSelectors.has(sel)) {
+      errors.push(
+        `[${runLabel}/battle-popovers] Required live battle popover ${sel} never opened across ${opts.battlesEntered} battle(s)`,
+      );
+    }
+  }
+  return errors;
+}
+
+export interface LiveBattlePopoverInspectionResult {
+  readonly openedSelectors: readonly LiveBattlePopoverSelector[];
+  readonly samplesByCheckpoint: ReadonlyArray<{
+    readonly checkpoint: string;
+    readonly samples: readonly UiLayoutOverflowSample[];
+  }>;
+  readonly errors: readonly string[];
+}
+
+/**
+ * Pure-presentation `shots=ON`-only live popover inspection pass (caller MUST wrap inside
+ * `pausePerfRecording` / `resumePerfRecording`). Opens each pending battle/HUD popover using
+ * zero-sim-mutation triggers (`KeyH`, `KeyT`, `.nc-skill-inspect-btn`, focus on
+ * `.nc-battle-action-btn--pact` / `.nc-party-slot`, `.nc-audio-mixer-toggle`), runs
+ * `readUiLayoutOverflows()`, and restores clean closed state via `Escape` + blur before returning.
+ */
+export async function inspectLiveBattlePopovers(
+  page: CdpPage,
+  pendingSelectors: ReadonlySet<LiveBattlePopoverSelector>,
+): Promise<LiveBattlePopoverInspectionResult> {
+  const openedSelectors: LiveBattlePopoverSelector[] = [];
+  const samplesByCheckpoint: Array<{
+    readonly checkpoint: string;
+    readonly samples: readonly UiLayoutOverflowSample[];
+  }> = [];
+  const errors: string[] = [];
+  if (pendingSelectors.size === 0) {
+    return { openedSelectors, samplesByCheckpoint, errors };
+  }
+
+  const isVisible = async (selector: string): Promise<boolean> =>
+    page.evaluate<boolean>(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        return Boolean(el && !el.hidden && !(typeof el.closest === 'function' && el.closest('[hidden]')));
+      })()`,
+    );
+
+  const blurActive = async (): Promise<void> => {
+    await page.evaluate<void>(
+      `(() => {
+        const active = document.activeElement;
+        if (active && typeof active.blur === 'function') active.blur();
+      })()`,
+    );
+  };
+
+  const focusFirstMatching = async (selectors: readonly string[]): Promise<boolean> =>
+    page.evaluate<boolean>(
+      `(() => {
+        const list = ${JSON.stringify(selectors)};
+        for (let i = 0; i < list.length; i += 1) {
+          const els = document.querySelectorAll(list[i]);
+          for (let j = 0; j < els.length; j += 1) {
+            const el = els[j];
+            if (
+              el &&
+              !el.hidden &&
+              !el.disabled &&
+              !(typeof el.closest === 'function' && el.closest('[hidden]')) &&
+              typeof el.focus === 'function'
+            ) {
+              el.focus({ preventScroll: true });
+              return true;
+            }
+          }
+        }
+        return false;
+      })()`,
+    );
+
+  const steps: ReadonlyArray<{
+    readonly selector: LiveBattlePopoverSelector;
+    readonly open: () => Promise<boolean>;
+    readonly needsBlur: boolean;
+  }> = [
+    {
+      selector: '.nc-battle-log-drawer',
+      open: async () => {
+        await page.pressKey('KeyH');
+        return true;
+      },
+      needsBlur: false,
+    },
+    {
+      selector: '.nc-target-popover',
+      open: async () => {
+        await page.pressKey('KeyT');
+        return true;
+      },
+      needsBlur: false,
+    },
+    {
+      selector: '.nc-skill-popover',
+      open: async () => dispatchDirectDomClick(page, '.nc-skill-inspect-btn'),
+      needsBlur: false,
+    },
+    {
+      selector: '.nc-pact-popover',
+      open: async () => focusFirstMatching(['.nc-battle-action-btn--pact']),
+      needsBlur: true,
+    },
+    {
+      selector: '.nc-party-affix-popover',
+      open: async () =>
+        focusFirstMatching([
+          '.nc-party-slot:not(.nc-party-slot--empty):not(.nc-party-slot--active)',
+          '.nc-party-slot:not(.nc-party-slot--empty)',
+        ]),
+      needsBlur: true,
+    },
+    {
+      selector: '.nc-relic-popover',
+      open: async () => dispatchDirectDomClick(page, '.nc-relic-slot'),
+      needsBlur: true,
+    },
+    {
+      selector: '.nc-audio-mixer-popover',
+      open: async () => dispatchDirectDomClick(page, '.nc-audio-mixer-toggle'),
+      needsBlur: true,
+    },
+  ];
+
+  try {
+    for (const step of steps) {
+      if (!pendingSelectors.has(step.selector)) {
+        continue;
+      }
+      const triggered = await step.open();
+      if (!triggered) {
+        continue;
+      }
+      await page.waitAnimationFrame();
+      const visible = await isVisible(step.selector);
+      if (visible) {
+        openedSelectors.push(step.selector);
+        const samples = await readUiLayoutOverflows(page);
+        samplesByCheckpoint.push({
+          checkpoint: `battle-popover:${step.selector}`,
+          samples,
+        });
+      }
+      await page.pressKey('Escape');
+      await page.waitAnimationFrame();
+      if (visible && (await isVisible(step.selector))) {
+        errors.push(
+          `battle-popover:${step.selector}: Escape failed to close popover cleanly`,
+        );
+        if (step.needsBlur) {
+          await blurActive();
+        }
+        break;
+      }
+      if (step.needsBlur) {
+        await blurActive();
+      }
+    }
+  } finally {
+    try {
+      await page.pressKey('Escape');
+      await blurActive();
+      await page.waitAnimationFrame();
+    } catch {
+      // Ignore cleanup errors on closed/navigating page
+    }
+  }
+
+  return { openedSelectors, samplesByCheckpoint, errors };
+}
+
+export const LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS = [
+  'battle-log-filter',
+  'target-multi-enemy-tabs',
+  'relic-downside-ledger',
+] as const;
+
+export type LiveBattlePopoverDeepCheckpoint =
+  (typeof LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS)[number];
+
+export interface DeepLiveBattlePopoverInspectionResult {
+  readonly completedCheckpoints: readonly LiveBattlePopoverDeepCheckpoint[];
+  readonly failedCheckpoints: readonly LiveBattlePopoverDeepCheckpoint[];
+  readonly samplesByCheckpoint: ReadonlyArray<{
+    readonly checkpoint: string;
+    readonly samples: readonly UiLayoutOverflowSample[];
+  }>;
+  readonly errors: readonly string[];
+}
+
+export async function inspectDeepLiveBattlePopovers(
+  page: CdpPage,
+  pendingCheckpoints: ReadonlySet<LiveBattlePopoverDeepCheckpoint>,
+  context: { readonly battleTurn: number; readonly livingEnemies: number },
+): Promise<DeepLiveBattlePopoverInspectionResult> {
+  const completedCheckpoints: LiveBattlePopoverDeepCheckpoint[] = [];
+  const failedCheckpoints: LiveBattlePopoverDeepCheckpoint[] = [];
+  const samplesByCheckpoint: Array<{
+    readonly checkpoint: string;
+    readonly samples: readonly UiLayoutOverflowSample[];
+  }> = [];
+  const errors: string[] = [];
+  if (pendingCheckpoints.size === 0) {
+    return { completedCheckpoints, failedCheckpoints, samplesByCheckpoint, errors };
+  }
+
+  const isVisible = async (selector: string): Promise<boolean> =>
+    page.evaluate<boolean>(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el || el.hidden) return false;
+        if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
+        return true;
+      })()`,
+    );
+
+  const blurActive = async (): Promise<void> => {
+    await page.evaluate<void>(
+      `(() => {
+        const active = document.activeElement;
+        if (active && typeof active.blur === 'function') {
+          active.blur();
+        }
+      })()`,
+    );
+  };
+
+  try {
+    // 1. Populated [H] battle log drawer + `全部`/`关键` filter pill toggle (`974ec363`)
+    if (pendingCheckpoints.has('battle-log-filter') && context.battleTurn >= 2) {
+      let failed = false;
+      await page.pressKey('KeyH');
+      await page.waitAnimationFrame();
+      if (!(await isVisible('.nc-battle-log-drawer'))) {
+        failed = true;
+        errors.push('battle-popover:.nc-battle-log-drawer:filtered: KeyH failed to open battle log drawer');
+      } else {
+        const clickedKey = await dispatchDirectDomClick(
+          page,
+          '.nc-battle-log-filter[data-log-filter="key"]',
+        );
+        if (!clickedKey) {
+          failed = true;
+          errors.push('battle-popover:.nc-battle-log-drawer:filtered: failed to click key filter pill');
+        } else {
+          await page.waitAnimationFrame();
+          const keyActive = await page.evaluate<boolean>(
+            `(() => {
+              const btn = document.querySelector('.nc-battle-log-filter[data-log-filter="key"]');
+              if (!btn) return false;
+              return btn.getAttribute('aria-pressed') === 'true' || btn.classList.contains('nc-battle-log-filter--active');
+            })()`,
+          );
+          if (!keyActive) {
+            failed = true;
+            errors.push('battle-popover:.nc-battle-log-drawer:filtered: key filter pill did not activate');
+          } else {
+            const samples = await readUiLayoutOverflows(page);
+            samplesByCheckpoint.push({
+              checkpoint: 'battle-popover:.nc-battle-log-drawer:filtered',
+              samples,
+            });
+          }
+          const clickedAll = await dispatchDirectDomClick(
+            page,
+            '.nc-battle-log-filter[data-log-filter="all"]',
+          );
+          if (!clickedAll) {
+            failed = true;
+            errors.push('battle-popover:.nc-battle-log-drawer:filtered: failed to click all filter pill to restore');
+          } else {
+            await page.waitAnimationFrame();
+            const allActive = await page.evaluate<boolean>(
+              `(() => {
+                const btn = document.querySelector('.nc-battle-log-filter[data-log-filter="all"]');
+                if (!btn) return false;
+                return btn.getAttribute('aria-pressed') === 'true' || btn.classList.contains('nc-battle-log-filter--active');
+              })()`,
+            );
+            if (!allActive) {
+              failed = true;
+              errors.push('battle-popover:.nc-battle-log-drawer:filtered: all filter pill did not restore active state');
+            }
+          }
+        }
+        await page.pressKey('Escape');
+        await page.waitAnimationFrame();
+        if (await isVisible('.nc-battle-log-drawer')) {
+          failed = true;
+          errors.push('battle-popover:.nc-battle-log-drawer:filtered: Escape failed to close drawer');
+        }
+      }
+      if (failed) {
+        failedCheckpoints.push('battle-log-filter');
+      } else {
+        completedCheckpoints.push('battle-log-filter');
+      }
+    }
+
+    // 2. Multi-enemy [T] target inspector tabs (`>= 2` tabs) + WAI-ARIA ArrowRight tab nav (`974ec363`)
+    if (pendingCheckpoints.has('target-multi-enemy-tabs') && context.livingEnemies >= 2) {
+      let failed = false;
+      await page.pressKey('KeyT');
+      await page.waitAnimationFrame();
+      if (!(await isVisible('.nc-target-popover'))) {
+        failed = true;
+        errors.push('battle-popover:.nc-target-popover:multi-enemy: KeyT failed to open target popover');
+      } else {
+        const tabInfo = await page.evaluate<{ readonly visible: boolean; readonly count: number; readonly activeIndex: number }>(
+          `(() => {
+            const tabsWrap = document.querySelector('.nc-target-pop-tabs');
+            if (!tabsWrap || tabsWrap.hidden || (typeof tabsWrap.closest === 'function' && tabsWrap.closest('[hidden]'))) {
+              return { visible: false, count: 0, activeIndex: -1 };
+            }
+            const tabs = Array.from(tabsWrap.querySelectorAll('.nc-target-pop-tab'));
+            const activeIndex = tabs.findIndex(
+              (t) => t.getAttribute('aria-selected') === 'true' || t.classList.contains('nc-target-pop-tab--active'),
+            );
+            return { visible: tabs.length >= 2, count: tabs.length, activeIndex };
+          })()`,
+        );
+        if (!tabInfo || !tabInfo.visible || tabInfo.count < 2) {
+          failed = true;
+          errors.push(
+            `battle-popover:.nc-target-popover:multi-enemy: expected >=2 visible target tabs for ${context.livingEnemies} living enemies (got visible=${String(tabInfo?.visible)}, count=${String(tabInfo?.count)})`,
+          );
+        } else {
+          const initialSamples = await readUiLayoutOverflows(page);
+          samplesByCheckpoint.push({
+            checkpoint: 'battle-popover:.nc-target-popover:multi-enemy',
+            samples: initialSamples,
+          });
+          const focused = await page.evaluate<boolean>(
+            `(() => {
+              const active = document.querySelector('.nc-target-pop-tab[aria-selected="true"], .nc-target-pop-tab--active');
+              if (!active || typeof active.focus !== 'function') return false;
+              active.focus();
+              return true;
+            })()`,
+          );
+          if (!focused) {
+            failed = true;
+            errors.push('battle-popover:.nc-target-popover:multi-enemy: failed to focus active target tab');
+          } else {
+            await page.pressKey('ArrowRight');
+            await page.waitAnimationFrame();
+            const nextActiveIndex = await page.evaluate<number>(
+              `(() => {
+                const tabs = Array.from(document.querySelectorAll('.nc-target-pop-tabs .nc-target-pop-tab'));
+                return tabs.findIndex(
+                  (t) => t.getAttribute('aria-selected') === 'true' || t.classList.contains('nc-target-pop-tab--active'),
+                );
+              })()`,
+            );
+            if (nextActiveIndex < 0 || nextActiveIndex === tabInfo.activeIndex) {
+              failed = true;
+              errors.push(
+                `battle-popover:.nc-target-popover:multi-enemy: ArrowRight did not advance active tab (before=${tabInfo.activeIndex}, after=${nextActiveIndex})`,
+              );
+            } else {
+              const navSamples = await readUiLayoutOverflows(page);
+              samplesByCheckpoint.push({
+                checkpoint: 'battle-popover:.nc-target-popover:multi-enemy-nav',
+                samples: navSamples,
+              });
+            }
+          }
+        }
+        await page.pressKey('Escape');
+        await page.waitAnimationFrame();
+        if (await isVisible('.nc-target-popover')) {
+          failed = true;
+          errors.push('battle-popover:.nc-target-popover:multi-enemy: Escape failed to close popover');
+        }
+        await blurActive();
+      }
+      if (failed) {
+        failedCheckpoints.push('target-multi-enemy-tabs');
+      } else {
+        completedCheckpoints.push('target-multi-enemy-tabs');
+      }
+    }
+
+    // 3. Downside relic ledger popover via `.nc-relic-downside-badge`
+    if (pendingCheckpoints.has('relic-downside-ledger') && (await isVisible('.nc-relic-downside-badge'))) {
+      let failed = false;
+      const clickedBadge = await dispatchDirectDomClick(page, '.nc-relic-downside-badge');
+      if (!clickedBadge) {
+        failed = true;
+        errors.push('battle-popover:.nc-relic-popover:downside-ledger: failed to click visible downside badge');
+      } else {
+        await page.waitAnimationFrame();
+        const ledgerVisible = await isVisible('.nc-relic-popover.nc-relic-popover--downside-ledger');
+        if (!ledgerVisible) {
+          failed = true;
+          errors.push('battle-popover:.nc-relic-popover:downside-ledger: downside badge click did not open downside ledger popover');
+        } else {
+          const ledgerSamples = await readUiLayoutOverflows(page);
+          samplesByCheckpoint.push({
+            checkpoint: 'battle-popover:.nc-relic-popover:downside-ledger',
+            samples: ledgerSamples,
+          });
+        }
+        await page.pressKey('Escape');
+        await page.waitAnimationFrame();
+        if (ledgerVisible && (await isVisible('.nc-relic-popover'))) {
+          failed = true;
+          errors.push('battle-popover:.nc-relic-popover:downside-ledger: Escape failed to close ledger');
+        }
+        await blurActive();
+      }
+      if (failed) {
+        failedCheckpoints.push('relic-downside-ledger');
+      } else {
+        completedCheckpoints.push('relic-downside-ledger');
+      }
+    }
+  } finally {
+    try {
+      await page.pressKey('Escape');
+      await blurActive();
+      await page.waitAnimationFrame();
+    } catch {
+      // Ignore cleanup errors on closed/navigating page
+    }
+  }
+
+  return { completedCheckpoints, failedCheckpoints, samplesByCheckpoint, errors };
+}
+
+function isFiniteNonNeg(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+function isNonNegInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0;
+}
+
 export function validateRunPerfBudget(
   run: Pick<
     PlaythroughSummary,
@@ -696,22 +1388,61 @@ export function validateRunPerfBudget(
     errors.push(`${run.runLabel}: ${run.segmentHzDriftWarning}`);
   }
   if (
+    run.resumeTimeoutCount !== undefined &&
+    !isNonNegInt(run.resumeTimeoutCount)
+  ) {
+    errors.push(
+      `${run.runLabel}: invalid resumeTimeoutCount=${String(run.resumeTimeoutCount)}`,
+    );
+  } else if (
     typeof run.resumeTimeoutCount === 'number' &&
-    Number.isFinite(run.resumeTimeoutCount) &&
     run.resumeTimeoutCount > 0
   ) {
     errors.push(
       `${run.runLabel}: probe pause-resume rAF drain timed out ${run.resumeTimeoutCount} time(s) (possible >=600ms post-resume stall)`,
     );
   }
-  if (run.longTasks.gameplayCount > 0) {
+  if (run.longTasks.supported !== true) {
     errors.push(
-      `${run.runLabel}: had ${run.longTasks.gameplayCount} gameplay LongTask(s) (max=${run.longTasks.gameplayMaxMs}ms, total=${run.longTasks.gameplayTotalMs}ms)`,
+      `${run.runLabel}: LongTask observer unsupported or failed (supported=${String(run.longTasks.supported)}) — cannot verify 0 gameplay LongTasks`,
+    );
+  }
+  const lt = run.longTasks;
+  if (
+    !isNonNegInt(lt.gameplayCount) ||
+    !isFiniteNonNeg(lt.gameplayMaxMs) ||
+    !isFiniteNonNeg(lt.gameplayTotalMs) ||
+    (lt.gameplayCount === 0 && (lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0)) ||
+    (lt.gameplayCount > 0 && (lt.gameplayMaxMs <= 0 || lt.gameplayTotalMs < lt.gameplayMaxMs))
+  ) {
+    errors.push(
+      `${run.runLabel}: invalid gameplay LongTask metrics (gameplayCount=${String(lt.gameplayCount)}, max=${String(lt.gameplayMaxMs)}ms, total=${String(lt.gameplayTotalMs)}ms)`,
+    );
+  } else if (lt.gameplayCount > 0) {
+    errors.push(
+      `${run.runLabel}: had ${lt.gameplayCount} gameplay LongTask(s) (max=${lt.gameplayMaxMs}ms, total=${lt.gameplayTotalMs}ms)`,
+    );
+  }
+  if (
+    !isNonNegInt(lt.bootCount) ||
+    !isFiniteNonNeg(lt.bootMaxMs) ||
+    !isNonNegInt(lt.totalCount) ||
+    !isFiniteNonNeg(lt.maxDurationMs) ||
+    (lt.bootCount === 0 && lt.bootMaxMs > 0) ||
+    (lt.bootCount > 0 && lt.bootMaxMs <= 0) ||
+    (lt.totalCount === 0 && lt.maxDurationMs > 0) ||
+    (lt.totalCount > 0 && lt.maxDurationMs <= 0) ||
+    (isNonNegInt(lt.gameplayCount) && lt.totalCount !== lt.bootCount + lt.gameplayCount) ||
+    (isFiniteNonNeg(lt.gameplayMaxMs) && lt.maxDurationMs < Math.max(lt.bootMaxMs, lt.gameplayMaxMs))
+  ) {
+    errors.push(
+      `${run.runLabel}: invalid LongTask summary metrics (bootCount=${String(lt.bootCount)}, bootMax=${String(lt.bootMaxMs)}ms, totalCount=${String(lt.totalCount)}, maxDuration=${String(lt.maxDurationMs)}ms, gameplayCount=${String(lt.gameplayCount)})`,
     );
   }
   const fp = run.framePacing;
   const fpResolvedHz = resolveEffectiveMeasuredHz(fp);
   const fpUnmeasured =
+    !isNonNegInt(fp.totalFrames) ||
     fp.totalFrames <= 0 ||
     !Number.isFinite(fp.medianMs) ||
     fp.medianMs <= 0 ||
@@ -723,6 +1454,23 @@ export function validateRunPerfBudget(
       `${run.runLabel}: unmeasured frame pacing (frames=${fp.totalFrames}, medianMs=${fp.medianMs}ms, effectiveHz=${fp.effectiveHz}Hz)`,
     );
   } else {
+    if (
+      !isFiniteNonNeg(fp.p95Ms) ||
+      !isFiniteNonNeg(fp.p99Ms) ||
+      !isNonNegInt(fp.over20ms) ||
+      !isNonNegInt(fp.over33ms) ||
+      !isNonNegInt(fp.over50ms) ||
+      !isNonNegInt(fp.droppedFramesVsMedian) ||
+      !isFiniteNonNeg(fp.maxExcessOverMedianMs) ||
+      !isNonNegInt(fp.bootFrames) ||
+      !isFiniteNonNeg(fp.bootMaxFrameMs) ||
+      (fp.bootFrames === 0 && fp.bootMaxFrameMs > 0) ||
+      (fp.bootFrames > 0 && fp.bootMaxFrameMs <= 0)
+    ) {
+      errors.push(
+        `${run.runLabel}: invalid framePacing metrics (p95=${String(fp.p95Ms)}ms, p99=${String(fp.p99Ms)}ms, over20=${String(fp.over20ms)}, over33=${String(fp.over33ms)}, over50=${String(fp.over50ms)}, dropped=${String(fp.droppedFramesVsMedian)}, excess=${String(fp.maxExcessOverMedianMs)}ms, bootFrames=${String(fp.bootFrames)}, bootMax=${String(fp.bootMaxFrameMs)}ms)`,
+      );
+    }
     const measuredLowHz = isLowHzFramePacing(fp);
     if (requireCanonical60Hz && measuredLowHz) {
       errors.push(
@@ -732,13 +1480,21 @@ export function validateRunPerfBudget(
     const allowLowHzRelaxation = !requireCanonical60Hz && measuredLowHz;
     if (allowLowHzRelaxation) {
       const rawThresholdMs = Math.max(50, fp.medianMs * 2.5);
-      if (fp.maxFrameMs > rawThresholdMs) {
+      if (!Number.isFinite(fp.maxFrameMs) || fp.maxFrameMs < 0 || fp.maxFrameMs > rawThresholdMs) {
         const stallThresholdMs = Math.round(rawThresholdMs * 100) / 100;
         errors.push(
           `${run.runLabel}: gameplay maxFrameMs=${fp.maxFrameMs}ms exceeded low-Hz stall threshold ${stallThresholdMs}ms (median=${fp.medianMs}ms, ${fpResolvedHz}Hz)`,
         );
       }
-    } else if (fp.over50ms > 0) {
+    } else if (
+      !isNonNegInt(fp.over50ms) ||
+      !Number.isFinite(fp.maxFrameMs) ||
+      fp.maxFrameMs < 0
+    ) {
+      errors.push(
+        `${run.runLabel}: invalid gameplay frame stall metrics at ${fpResolvedHz}Hz (over50ms=${fp.over50ms}, max=${fp.maxFrameMs}ms)`,
+      );
+    } else if (fp.over50ms > 0 || fp.maxFrameMs > 50) {
       errors.push(
         `${run.runLabel}: had ${fp.over50ms} gameplay frame(s) > 50ms at ${fpResolvedHz}Hz (max=${fp.maxFrameMs}ms)`,
       );
@@ -754,6 +1510,7 @@ export function validateRunPerfBudget(
       const segLabel = `${run.runLabel}/${segName}`;
       const segResolvedHz = resolveEffectiveMeasuredHz(seg);
       const unmeasured =
+        !isNonNegInt(seg.frames) ||
         seg.frames <= 0 ||
         !Number.isFinite(seg.medianMs) ||
         seg.medianMs <= 0 ||
@@ -765,10 +1522,31 @@ export function validateRunPerfBudget(
           `${segLabel}: unmeasured reload segment (frames=${seg.frames}, medianMs=${seg.medianMs}ms, effectiveHz=${seg.effectiveHz}Hz)`,
         );
       }
-      if (seg.gameplayLongTasks > 0) {
+      if (seg.longTasksSupported !== true) {
+        errors.push(
+          `${segLabel}: LongTask observer unsupported or failed on reload segment (longTasksSupported=${String(seg.longTasksSupported)})`,
+        );
+      }
+      if (!isNonNegInt(seg.gameplayLongTasks)) {
+        errors.push(
+          `${segLabel}: invalid gameplayLongTasks=${String(seg.gameplayLongTasks)}`,
+        );
+      } else if (seg.gameplayLongTasks > 0) {
         errors.push(`${segLabel}: had ${seg.gameplayLongTasks} gameplay LongTask(s)`);
       }
       if (!unmeasured) {
+        if (
+          !isFiniteNonNeg(seg.p95Ms) ||
+          !isFiniteNonNeg(seg.p99Ms) ||
+          !isNonNegInt(seg.over50ms) ||
+          !isNonNegInt(seg.droppedFramesVsMedian) ||
+          !isFiniteNonNeg(seg.bootMaxFrameMs) ||
+          !isNonNegInt(seg.bootLongTasks)
+        ) {
+          errors.push(
+            `${segLabel}: invalid reload segment metrics (p95=${String(seg.p95Ms)}ms, p99=${String(seg.p99Ms)}ms, over50ms=${String(seg.over50ms)}, dropped=${String(seg.droppedFramesVsMedian)}, bootMax=${String(seg.bootMaxFrameMs)}ms, bootLT=${String(seg.bootLongTasks)})`,
+          );
+        }
         const segBelowCanonical = isLowHzFramePacing(seg);
         if (requireCanonical60Hz && segBelowCanonical) {
           errors.push(
@@ -778,13 +1556,22 @@ export function validateRunPerfBudget(
         const allowLowHzRelaxation = !requireCanonical60Hz && segBelowCanonical;
         if (allowLowHzRelaxation) {
           const rawThresholdMs = Math.max(50, seg.medianMs * 2.5);
-          if (seg.maxFrameMs > rawThresholdMs) {
+          if (!Number.isFinite(seg.maxFrameMs) || seg.maxFrameMs < 0 || seg.maxFrameMs > rawThresholdMs) {
             const stallThresholdMs = Math.round(rawThresholdMs * 100) / 100;
             errors.push(
               `${segLabel}: gameplay maxFrameMs=${seg.maxFrameMs}ms exceeded low-Hz stall threshold ${stallThresholdMs}ms (median=${seg.medianMs}ms, ${segResolvedHz}Hz)`,
             );
           }
-        } else if (seg.over50ms > 0) {
+        } else if (
+          !Number.isFinite(seg.over50ms) ||
+          seg.over50ms < 0 ||
+          !Number.isFinite(seg.maxFrameMs) ||
+          seg.maxFrameMs < 0
+        ) {
+          errors.push(
+            `${segLabel}: invalid reload segment stall metrics at ${segResolvedHz}Hz (over50ms=${seg.over50ms}, max=${seg.maxFrameMs}ms)`,
+          );
+        } else if (seg.over50ms > 0 || seg.maxFrameMs > 50) {
           errors.push(
             `${segLabel}: had ${seg.over50ms} gameplay frame(s) > 50ms at ${segResolvedHz}Hz (max=${seg.maxFrameMs}ms)`,
           );
@@ -802,47 +1589,71 @@ export function validateBattleEntries(
 ): readonly string[] {
   const requireCanonical60Hz = options?.requireCanonical60Hz === true;
   const errors: string[] = [];
+  const prefix = motionOption === 'both' ? 'motion=both' : 'battleEntries';
+  for (const run of runs) {
+    if (run.seed !== undefined && !Number.isFinite(run.seed)) {
+      errors.push(`${prefix}: ${run.runLabel} has non-finite seed=${String(run.seed)}`);
+    }
+    if (run.floors !== undefined && (!Number.isInteger(run.floors) || run.floors <= 0)) {
+      errors.push(`${prefix}: ${run.runLabel} has invalid floors=${String(run.floors)}`);
+    }
+  }
   if (runs.length >= 2) {
     const withShots = runs.filter((r) => r.screenshotsEnabled === true);
-    const withoutShots = runs.filter((r) => r.screenshotsEnabled === false);
+    const withoutShots = runs.filter((r) => r.screenshotsEnabled !== true);
     if (withShots.length > 0 && withoutShots.length > 0) {
-      const prefix = motionOption === 'both' ? 'motion=both' : 'battleEntries';
       errors.push(
         `${prefix}: mixed screenshotsEnabled runs ([ON: ${withShots.map((r) => r.runLabel).join(', ')}] vs [OFF: ${withoutShots.map((r) => r.runLabel).join(', ')}]) — cannot mix screenshot-enabled and screenshot-disabled runs in cross-run comparison`,
       );
     }
+    const validFloorRuns = runs.filter(
+      (r) => typeof r.floors === 'number' && Number.isInteger(r.floors) && r.floors > 0,
+    );
+    const missingFloorRuns = runs.filter((r) => r.floors === undefined);
+    const distinctFloors = new Set(validFloorRuns.map((r) => r.floors as number));
+    if (distinctFloors.size >= 2 || (validFloorRuns.length > 0 && missingFloorRuns.length > 0)) {
+      errors.push(
+        `${prefix}: mixed floor targets ([${[...distinctFloors].sort((a, b) => a - b).join(', ')}]${missingFloorRuns.length > 0 ? `, missing: ${missingFloorRuns.map((r) => r.runLabel).join(', ')}` : ''}) — cannot compare runs with different floor counts`,
+      );
+    }
+    const definedRendererRuns = runs.filter((r) => r.rendererMode !== undefined);
+    const missingRendererRuns = runs.filter((r) => r.rendererMode === undefined);
+    const distinctRenderers = new Set(definedRendererRuns.map((r) => r.rendererMode as string));
+    if (
+      distinctRenderers.size >= 2 ||
+      (definedRendererRuns.length > 0 && missingRendererRuns.length > 0)
+    ) {
+      errors.push(
+        `${prefix}: mixed renderer modes ([${[...distinctRenderers].sort().join(', ')}]${missingRendererRuns.length > 0 ? `, missing: ${missingRendererRuns.map((r) => r.runLabel).join(', ')}` : ''}) — cannot compare runs across different renderer modes`,
+      );
+    }
   }
   const round2 = (v: number): number => Math.round(v * 100) / 100;
-  const presentModes = new Set<MotionPreset>();
-  const nonBossDurations: Record<MotionPreset, number[]> = {
-    normal: [],
-    'os-reduced': [],
-    'ui-reduced': [],
-  };
-  const bossDurations: Record<MotionPreset, number[]> = {
-    normal: [],
-    'os-reduced': [],
-    'ui-reduced': [],
-  };
+  const mean = (vals: readonly number[]): number =>
+    vals.reduce((acc, v) => acc + v, 0) / vals.length;
 
-  const rawEntryCounts: Record<MotionPreset, number> = {
-    normal: 0,
-    'os-reduced': 0,
-    'ui-reduced': 0,
-  };
-  const lowHzFilteredCounts: Record<MotionPreset, number> = {
-    normal: 0,
-    'os-reduced': 0,
-    'ui-reduced': 0,
-  };
-  const presetHzSamples: Record<MotionPreset, number[]> = {
-    normal: [],
-    'os-reduced': [],
-    'ui-reduced': [],
-  };
+  interface ProcessedBattleRun {
+    readonly seed?: number;
+    readonly hasExplicitSeed: boolean;
+    readonly floors?: number;
+    readonly rendererMode?: 'hardware-gpu' | 'software-60hz';
+    readonly runLabel: string;
+    readonly motion: MotionPreset;
+    readonly rawEntryCount: number;
+    readonly lowHzFilteredCount: number;
+    readonly hzSamples: readonly number[];
+    readonly nonBossDurations: readonly number[];
+    readonly bossDurations: readonly number[];
+  }
+  const processedRuns: ProcessedBattleRun[] = [];
 
   for (const run of runs) {
-    presentModes.add(run.motion);
+    const runHzSamples: number[] = [];
+    const runNonBossDurations: number[] = [];
+    const runBossDurations: number[] = [];
+    let runRawEntries = 0;
+    let runLowHzFiltered = 0;
+
     const rawRunMedianMs = run.framePacing?.medianMs;
     const hasRunMedian =
       typeof rawRunMedianMs === 'number' && Number.isFinite(rawRunMedianMs) && rawRunMedianMs > 0;
@@ -852,11 +1663,48 @@ export function validateBattleEntries(
         ? resolveEffectiveMeasuredHz(run.framePacing)
         : 0;
     if (runEffectiveHz > 0) {
-      presetHzSamples[run.motion].push(runEffectiveHz);
+      runHzSamples.push(runEffectiveHz);
     }
 
     for (const entry of run.battleEntries) {
-      rawEntryCounts[run.motion] += 1;
+      runRawEntries += 1;
+      if (
+        entry.effectiveHz !== undefined &&
+        (!Number.isFinite(entry.effectiveHz) || entry.effectiveHz <= 0)
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid effectiveHz=${String(entry.effectiveHz)}`,
+        );
+      }
+      if (
+        entry.segmentMedianMs !== undefined &&
+        (!Number.isFinite(entry.segmentMedianMs) || entry.segmentMedianMs <= 0)
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid segmentMedianMs=${String(entry.segmentMedianMs)}`,
+        );
+      }
+      if (
+        entry.segmentEffectiveHz !== undefined &&
+        (!Number.isFinite(entry.segmentEffectiveHz) || entry.segmentEffectiveHz <= 0)
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid segmentEffectiveHz=${String(entry.segmentEffectiveHz)}`,
+        );
+      }
+      if (
+        !isFiniteNonNeg(entry.hudVisibleMs) ||
+        !isFiniteNonNeg(entry.p95FrameMs) ||
+        !isNonNegInt(entry.framesOver20ms) ||
+        !isNonNegInt(entry.framesOver33ms) ||
+        !isNonNegInt(entry.framesOver50ms) ||
+        !isNonNegInt(entry.droppedFramesVsMedian) ||
+        !isFiniteNonNeg(entry.maxExcessOverMedianMs)
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid battle-entry metrics (hudVisibleMs=${String(entry.hudVisibleMs)}, p95=${String(entry.p95FrameMs)}, over20=${String(entry.framesOver20ms)}, over33=${String(entry.framesOver33ms)}, over50=${String(entry.framesOver50ms)}, dropped=${String(entry.droppedFramesVsMedian)}, excess=${String(entry.maxExcessOverMedianMs)}ms)`,
+        );
+      }
       const hasSegmentMedian =
         entry.segmentMedianMs !== undefined &&
         Number.isFinite(entry.segmentMedianMs) &&
@@ -934,10 +1782,10 @@ export function validateBattleEntries(
       const isLowHz = !requireCanonical60Hz && measuredLowHz;
       const isLowHzForStall = !requireCanonical60Hz && measuredLowHzForStall;
       if (entryResolvedHz > 0) {
-        presetHzSamples[run.motion].push(entryResolvedHz);
+        runHzSamples.push(entryResolvedHz);
       }
       if (ownResolvedHz > 0) {
-        presetHzSamples[run.motion].push(ownResolvedHz);
+        runHzSamples.push(ownResolvedHz);
       }
       if (hasOwnEntryMedian && Number.isFinite(baselineMedianMs) && baselineMedianMs > 0) {
         const ownHz = ownResolvedHz;
@@ -968,28 +1816,46 @@ export function validateBattleEntries(
       //   * At low-Hz (<50Hz, e.g. 24Hz --gpu 41.7ms), max(50, 2.5*median) (104.25ms) allows a single
       //     1-vsync compositor tick (83.4ms) with 0 LongTasks while still catching 3-vsync (125ms+) stalls;
       //     any main-thread LongTask >50ms still fails independently below.
-      const minWallScale = entryMedianMs > 50 ? entryMedianMs / 50 : 1;
+      const minWallScale = isLowHz && entryMedianMs > 50 ? entryMedianMs / 50 : 1;
       const maxWallScale = isLowHz ? entryMedianMs / 16.67 : 1;
       const stallThresholdMs = isLowHzForStall ? Math.max(50, stallMedianMs * 2.5) : 50;
 
-      if (entry.frameCount === 0) {
+      if (!isNonNegInt(entry.frameCount) || entry.frameCount <= 0) {
         errors.push(
-          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) captured 0 frames during battle entrance`,
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) captured ${entry.frameCount} frames during battle entrance`,
         );
       }
       if (isLowHzForStall) {
-        if (entry.maxFrameMs > stallThresholdMs) {
+        if (!Number.isFinite(entry.maxFrameMs) || entry.maxFrameMs < 0 || entry.maxFrameMs > stallThresholdMs) {
           const medianLabel = hasSegmentMedian ? 'segmentMedian' : 'runMedian';
           errors.push(
             `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) exceeded low-Hz stall threshold ${round2(stallThresholdMs)}ms (max=${entry.maxFrameMs}ms, ${medianLabel}=${round2(stallMedianMs)}ms)`,
           );
         }
-      } else if (entry.framesOver50ms > 0) {
+      } else if (
+        !isNonNegInt(entry.framesOver50ms) ||
+        !Number.isFinite(entry.maxFrameMs) ||
+        entry.maxFrameMs < 0
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid battle-entry stall metrics (framesOver50ms=${entry.framesOver50ms}, max=${entry.maxFrameMs}ms)`,
+        );
+      } else if (entry.framesOver50ms > 0 || entry.maxFrameMs > 50) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had ${entry.framesOver50ms} battle-entry frame(s) > 50ms (max=${entry.maxFrameMs}ms)`,
         );
       }
-      if (entry.longTasksCount > 0) {
+      if (
+        !isNonNegInt(entry.longTasksCount) ||
+        !Number.isFinite(entry.longTasksMaxMs) ||
+        entry.longTasksMaxMs < 0 ||
+        (entry.longTasksCount === 0 && entry.longTasksMaxMs > 0) ||
+        (entry.longTasksCount > 0 && entry.longTasksMaxMs <= 0)
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid LongTask metrics (count=${entry.longTasksCount}, max=${entry.longTasksMaxMs}ms) during battle entrance`,
+        );
+      } else if (entry.longTasksCount > 0) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had ${entry.longTasksCount} LongTask(s) during battle entrance (max=${entry.longTasksMaxMs}ms)`,
         );
@@ -997,166 +1863,279 @@ export function validateBattleEntries(
       const targetUnlockMs = entry.expectedInputUnlockMs ?? entry.expectedTotalMs;
       const upperBudgetMs = targetUnlockMs * maxWallScale + 600;
       const lowerBudgetMs = targetUnlockMs * minWallScale * 0.7;
-      if (entry.entranceDurationMs > upperBudgetMs) {
+      if (
+        !Number.isFinite(entry.entranceDurationMs) ||
+        entry.entranceDurationMs < 0 ||
+        !Number.isFinite(targetUnlockMs) ||
+        targetUnlockMs <= 0 ||
+        !Number.isFinite(upperBudgetMs) ||
+        !Number.isFinite(lowerBudgetMs)
+      ) {
         errors.push(
-          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms exceeded budget ${round2(upperBudgetMs)}ms (expected=${targetUnlockMs}ms, maxWallScale=${round2(maxWallScale)})`,
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid entranceDurationMs=${entry.entranceDurationMs}ms or budget (expected=${targetUnlockMs}ms)`,
         );
-      }
-      if (entry.entranceDurationMs < lowerBudgetMs) {
-        errors.push(
-          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms fell below lower bound ${round2(lowerBudgetMs)}ms (expected=${targetUnlockMs}ms, minWallScale=${round2(minWallScale)})`,
-        );
+      } else {
+        if (entry.entranceDurationMs > upperBudgetMs) {
+          errors.push(
+            `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms exceeded budget ${round2(upperBudgetMs)}ms (expected=${targetUnlockMs}ms, maxWallScale=${round2(maxWallScale)})`,
+          );
+        }
+        if (entry.entranceDurationMs < lowerBudgetMs) {
+          errors.push(
+            `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms fell below lower bound ${round2(lowerBudgetMs)}ms (expected=${targetUnlockMs}ms, minWallScale=${round2(minWallScale)})`,
+          );
+        }
       }
       // At low-Hz (e.g. --gpu 24Hz), Battle #1 of each browser load segment overlaps Phaser's
       // 120-frame startup cooldown; ALWAYS exclude `(segmentBattleIndex ?? battleIndex) === 1`
       // from cross-mode averages (never fall back to comparing single-battle cooldown runs).
       if (isLowHz && (entry.segmentBattleIndex ?? entry.battleIndex) === 1) {
-        lowHzFilteredCounts[run.motion] += 1;
+        runLowHzFiltered += 1;
         continue;
       }
-      if (entry.isBoss) {
-        bossDurations[run.motion].push(entry.entranceDurationMs);
-      } else {
-        nonBossDurations[run.motion].push(entry.entranceDurationMs);
+      if (Number.isFinite(entry.entranceDurationMs) && entry.entranceDurationMs >= 0) {
+        if (entry.isBoss) {
+          runBossDurations.push(entry.entranceDurationMs);
+        } else {
+          runNonBossDurations.push(entry.entranceDurationMs);
+        }
       }
     }
+
+    processedRuns.push({
+      ...(typeof run.seed === 'number' && Number.isFinite(run.seed) ? { seed: run.seed } : {}),
+      hasExplicitSeed: run.seed !== undefined,
+      ...(typeof run.floors === 'number' && Number.isFinite(run.floors) ? { floors: run.floors } : {}),
+      ...(run.rendererMode !== undefined ? { rendererMode: run.rendererMode } : {}),
+      runLabel: run.runLabel,
+      motion: run.motion,
+      rawEntryCount: runRawEntries,
+      lowHzFilteredCount: runLowHzFiltered,
+      hzSamples: runHzSamples,
+      nonBossDurations: runNonBossDurations,
+      bossDurations: runBossDurations,
+    });
   }
 
   if (motionOption === 'both') {
-    const resolvePresetHzBounds = (
-      preset: MotionPreset,
-    ): {
-      readonly minHz: number;
-      readonly maxHz: number;
-      readonly hasLowHz: boolean;
-      readonly hasHighHz: boolean;
-    } | null => {
-      const hzVals = presetHzSamples[preset].filter((hz) => Number.isFinite(hz) && hz > 0);
-      if (hzVals.length === 0) return null;
-      return {
-        minHz: Math.min(...hzVals),
-        maxHz: Math.max(...hzVals),
-        hasLowHz: hzVals.some((hz) => hz < CANONICAL_MIN_60HZ),
-        hasHighHz: hzVals.some((hz) => hz >= CANONICAL_MIN_60HZ),
-      };
-    };
-    const presetsPresent: readonly MotionPreset[] = ['normal', 'os-reduced', 'ui-reduced'];
-    const boundsByPreset = new Map<MotionPreset, NonNullable<ReturnType<typeof resolvePresetHzBounds>>>();
-    for (const preset of presetsPresent) {
-      const b = resolvePresetHzBounds(preset);
-      if (b === null) {
-        if (rawEntryCounts[preset] > 0) {
-          errors.push(
-            `motion=both: ${preset} had ${rawEntryCounts[preset]} battle entry(ies) with unmeasured 0Hz frame pacing — non-comparable across refresh rates`,
-          );
-        }
-        continue;
-      }
-      boundsByPreset.set(preset, b);
-      const intraDriftPct = b.maxHz > 0 ? round2(((b.maxHz - b.minHz) / b.maxHz) * 100) : 0;
-      if (intraDriftPct >= 20 || (b.hasLowHz && b.hasHighHz)) {
-        errors.push(
-          `motion=both: intra-preset effectiveHz spread in ${preset} (${b.minHz}Hz..${b.maxHz}Hz, drift=${intraDriftPct}% — non-comparable across refresh rates)`,
-        );
-      }
-    }
-    const presetPairs: ReadonlyArray<readonly [MotionPreset, MotionPreset]> = [
-      ['normal', 'os-reduced'],
-      ['normal', 'ui-reduced'],
-      ['os-reduced', 'ui-reduced'],
-    ];
-    for (const [presetA, presetB] of presetPairs) {
-      const boundsA = boundsByPreset.get(presetA);
-      const boundsB = boundsByPreset.get(presetB);
-      if (boundsA === undefined || boundsB === undefined) continue;
-      const maxHz = Math.max(boundsA.maxHz, boundsB.maxHz);
-      const minHz = Math.min(boundsA.minHz, boundsB.minHz);
-      const driftPct = maxHz > 0 ? round2(((maxHz - minHz) / maxHz) * 100) : 0;
-      const crossesLowHz =
-        boundsA.hasLowHz !== boundsB.hasLowHz || boundsA.hasHighHz !== boundsB.hasHighHz;
-      if (driftPct >= 20 || crossesLowHz) {
-        errors.push(
-          `motion=both: cross-preset effectiveHz mismatch (${presetA} ${boundsA.minHz}..${boundsA.maxHz}Hz vs ${presetB} ${boundsB.minHz}..${boundsB.maxHz}Hz, drift=${driftPct}% — non-comparable across refresh rates)`,
-        );
-      }
-    }
-    const isCooldownOnlyMode = (preset: MotionPreset): boolean =>
-      rawEntryCounts[preset] > 0 &&
-      lowHzFilteredCounts[preset] === rawEntryCounts[preset] &&
-      nonBossDurations[preset].length === 0 &&
-      bossDurations[preset].length === 0;
-    const mean = (vals: readonly number[]): number =>
-      vals.reduce((acc, v) => acc + v, 0) / vals.length;
-
-    const validatePool = (
-      pool: Record<MotionPreset, number[]>,
-      poolLabel: 'normal' | 'boss',
+    const validateCrossMotionGroup = (
+      groupRuns: readonly ProcessedBattleRun[],
+      scopePrefix: string,
     ): void => {
-      if (pool.normal.length === 0) {
-        if (presentModes.has('normal') && !isCooldownOnlyMode('normal')) {
-          const otherPoolCounts: string[] = [];
-          if (pool['ui-reduced'].length > 0) {
-            otherPoolCounts.push(`ui-reduced=${pool['ui-reduced'].length}`);
-          }
-          if (pool['os-reduced'].length > 0) {
-            otherPoolCounts.push(`os-reduced=${pool['os-reduced'].length}`);
-          }
-          if (otherPoolCounts.length > 0) {
-            errors.push(
-              `motion=both: normal had 0 comparable ${poolLabel} battle entries to compare against other motion presets (${otherPoolCounts.join(', ')})`,
-            );
-          }
-        }
-        return;
-      }
-      const normalMean = mean(pool.normal);
+      const presentModes = new Set<MotionPreset>();
+      const rawEntryCounts: Record<MotionPreset, number> = {
+        normal: 0,
+        'os-reduced': 0,
+        'ui-reduced': 0,
+      };
+      const lowHzFilteredCounts: Record<MotionPreset, number> = {
+        normal: 0,
+        'os-reduced': 0,
+        'ui-reduced': 0,
+      };
+      const presetHzSamples: Record<MotionPreset, number[]> = {
+        normal: [],
+        'os-reduced': [],
+        'ui-reduced': [],
+      };
+      // Per-run macro means prevent `--verify-determinism` (2 normal runs vs 1 reduced run)
+      // or uneven battle counts across runs from skewing cross-motion comparisons.
+      const nonBossRunMeans: Record<MotionPreset, number[]> = {
+        normal: [],
+        'os-reduced': [],
+        'ui-reduced': [],
+      };
+      const bossRunMeans: Record<MotionPreset, number[]> = {
+        normal: [],
+        'os-reduced': [],
+        'ui-reduced': [],
+      };
 
-      if (presentModes.has('ui-reduced') && !isCooldownOnlyMode('ui-reduced')) {
-        if (pool['ui-reduced'].length === 0) {
-          errors.push(
-            `motion=both: ui-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
-          );
-        } else {
-          const uiMean = mean(pool['ui-reduced']);
-          if (!(uiMean < normalMean)) {
-            errors.push(
-              `motion=both: ui-reduced mean ${poolLabel} battle entrance (${round2(uiMean)}ms) is not strictly shorter than normal (${round2(normalMean)}ms)`,
-            );
-          }
+      for (const proc of groupRuns) {
+        presentModes.add(proc.motion);
+        rawEntryCounts[proc.motion] += proc.rawEntryCount;
+        lowHzFilteredCounts[proc.motion] += proc.lowHzFilteredCount;
+        presetHzSamples[proc.motion].push(...proc.hzSamples);
+        if (proc.nonBossDurations.length > 0) {
+          nonBossRunMeans[proc.motion].push(mean(proc.nonBossDurations));
+        }
+        if (proc.bossDurations.length > 0) {
+          bossRunMeans[proc.motion].push(mean(proc.bossDurations));
         }
       }
 
-      if (presentModes.has('os-reduced') && !isCooldownOnlyMode('os-reduced')) {
-        if (pool['os-reduced'].length === 0) {
-          errors.push(
-            `motion=both: os-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
-          );
-        } else {
-          const osMean = mean(pool['os-reduced']);
-          if (Math.abs(osMean - normalMean) > 150) {
+      const resolvePresetHzBounds = (
+        preset: MotionPreset,
+      ): {
+        readonly minHz: number;
+        readonly maxHz: number;
+        readonly hasLowHz: boolean;
+        readonly hasHighHz: boolean;
+      } | null => {
+        const hzVals = presetHzSamples[preset].filter((hz) => Number.isFinite(hz) && hz > 0);
+        if (hzVals.length === 0) return null;
+        return {
+          minHz: Math.min(...hzVals),
+          maxHz: Math.max(...hzVals),
+          hasLowHz: hzVals.some((hz) => hz < CANONICAL_MIN_60HZ),
+          hasHighHz: hzVals.some((hz) => hz >= CANONICAL_MIN_60HZ),
+        };
+      };
+      const presetsPresent: readonly MotionPreset[] = ['normal', 'os-reduced', 'ui-reduced'];
+      const boundsByPreset = new Map<
+        MotionPreset,
+        NonNullable<ReturnType<typeof resolvePresetHzBounds>>
+      >();
+      for (const preset of presetsPresent) {
+        const b = resolvePresetHzBounds(preset);
+        if (b === null) {
+          if (rawEntryCounts[preset] > 0) {
             errors.push(
-              `motion=both: os-reduced mean ${poolLabel} battle entrance (${round2(osMean)}ms) drifted >150ms from normal (${round2(normalMean)}ms)`,
+              `${scopePrefix}: ${preset} had ${rawEntryCounts[preset]} battle entry(ies) with unmeasured 0Hz frame pacing — non-comparable across refresh rates`,
             );
           }
+          continue;
         }
+        boundsByPreset.set(preset, b);
+        const intraDriftPct = b.maxHz > 0 ? round2(((b.maxHz - b.minHz) / b.maxHz) * 100) : 0;
+        if (intraDriftPct >= 20 || (b.hasLowHz && b.hasHighHz)) {
+          errors.push(
+            `${scopePrefix}: intra-preset effectiveHz spread in ${preset} (${b.minHz}Hz..${b.maxHz}Hz, drift=${intraDriftPct}% — non-comparable across refresh rates)`,
+          );
+        }
+      }
+      const presetPairs: ReadonlyArray<readonly [MotionPreset, MotionPreset]> = [
+        ['normal', 'os-reduced'],
+        ['normal', 'ui-reduced'],
+        ['os-reduced', 'ui-reduced'],
+      ];
+      for (const [presetA, presetB] of presetPairs) {
+        const boundsA = boundsByPreset.get(presetA);
+        const boundsB = boundsByPreset.get(presetB);
+        if (boundsA === undefined || boundsB === undefined) continue;
+        const maxHz = Math.max(boundsA.maxHz, boundsB.maxHz);
+        const minHz = Math.min(boundsA.minHz, boundsB.minHz);
+        const driftPct = maxHz > 0 ? round2(((maxHz - minHz) / maxHz) * 100) : 0;
+        const crossesLowHz =
+          boundsA.hasLowHz !== boundsB.hasLowHz || boundsA.hasHighHz !== boundsB.hasHighHz;
+        if (driftPct >= 20 || crossesLowHz) {
+          errors.push(
+            `${scopePrefix}: cross-preset effectiveHz mismatch (${presetA} ${boundsA.minHz}..${boundsA.maxHz}Hz vs ${presetB} ${boundsB.minHz}..${boundsB.maxHz}Hz, drift=${driftPct}% — non-comparable across refresh rates)`,
+          );
+        }
+      }
+      const isCooldownOnlyMode = (preset: MotionPreset): boolean =>
+        rawEntryCounts[preset] > 0 &&
+        lowHzFilteredCounts[preset] === rawEntryCounts[preset] &&
+        nonBossRunMeans[preset].length === 0 &&
+        bossRunMeans[preset].length === 0;
+
+      const validatePool = (
+        pool: Record<MotionPreset, number[]>,
+        poolLabel: 'normal' | 'boss',
+      ): void => {
+        if (pool.normal.length === 0) {
+          if (presentModes.has('normal') && !isCooldownOnlyMode('normal')) {
+            const otherPoolCounts: string[] = [];
+            if (pool['ui-reduced'].length > 0) {
+              otherPoolCounts.push(`ui-reduced=${pool['ui-reduced'].length}`);
+            }
+            if (pool['os-reduced'].length > 0) {
+              otherPoolCounts.push(`os-reduced=${pool['os-reduced'].length}`);
+            }
+            if (otherPoolCounts.length > 0) {
+              errors.push(
+                `${scopePrefix}: normal had 0 comparable ${poolLabel} battle entries to compare against other motion presets (${otherPoolCounts.join(', ')})`,
+              );
+            }
+          }
+          return;
+        }
+        const normalMean = mean(pool.normal);
+
+        if (presentModes.has('ui-reduced') && !isCooldownOnlyMode('ui-reduced')) {
+          if (pool['ui-reduced'].length === 0) {
+            errors.push(
+              `${scopePrefix}: ui-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} run(s))`,
+            );
+          } else {
+            const uiMean = mean(pool['ui-reduced']);
+            if (!(uiMean < normalMean)) {
+              errors.push(
+                `${scopePrefix}: ui-reduced mean ${poolLabel} battle entrance (${round2(uiMean)}ms) is not strictly shorter than normal (${round2(normalMean)}ms)`,
+              );
+            }
+          }
+        }
+
+        if (presentModes.has('os-reduced') && !isCooldownOnlyMode('os-reduced')) {
+          if (pool['os-reduced'].length === 0) {
+            errors.push(
+              `${scopePrefix}: os-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} run(s))`,
+            );
+          } else {
+            const osMean = mean(pool['os-reduced']);
+            if (Math.abs(osMean - normalMean) > 150) {
+              errors.push(
+                `${scopePrefix}: os-reduced mean ${poolLabel} battle entrance (${round2(osMean)}ms) drifted >150ms from normal (${round2(normalMean)}ms)`,
+              );
+            }
+          }
+        }
+      };
+
+      const hasNormalEntries = nonBossRunMeans.normal.length > 0 || bossRunMeans.normal.length > 0;
+      if (hasNormalEntries) {
+        // Validate BOTH non-boss and boss pools independently whenever present so a regressed
+        // ui-reduced boss entrance can never hide behind passing non-boss battles!
+        validatePool(nonBossRunMeans, 'normal');
+        validatePool(bossRunMeans, 'boss');
+      } else if (
+        presentModes.has('normal') &&
+        !isCooldownOnlyMode('normal') &&
+        (nonBossRunMeans['ui-reduced'].length > 0 ||
+          bossRunMeans['ui-reduced'].length > 0 ||
+          nonBossRunMeans['os-reduced'].length > 0 ||
+          bossRunMeans['os-reduced'].length > 0)
+      ) {
+        errors.push(`${scopePrefix}: normal had 0 battle entries to compare against other motion presets`);
       }
     };
 
-    const hasNormalEntries = nonBossDurations.normal.length > 0 || bossDurations.normal.length > 0;
-    if (hasNormalEntries) {
-      // Validate BOTH non-boss and boss pools independently whenever present so a regressed
-      // ui-reduced boss entrance can never hide behind passing non-boss battles!
-      validatePool(nonBossDurations, 'normal');
-      validatePool(bossDurations, 'boss');
-    } else if (
-      presentModes.has('normal') &&
-      !isCooldownOnlyMode('normal') &&
-      (nonBossDurations['ui-reduced'].length > 0 ||
-        bossDurations['ui-reduced'].length > 0 ||
-        nonBossDurations['os-reduced'].length > 0 ||
-        bossDurations['os-reduced'].length > 0)
-    ) {
-      errors.push('motion=both: normal had 0 battle entries to compare against other motion presets');
+    const distinctSeeds: number[] = [];
+    const seenSeeds = new Set<number>();
+    for (const proc of processedRuns) {
+      if (proc.seed !== undefined && !seenSeeds.has(proc.seed)) {
+        seenSeeds.add(proc.seed);
+        distinctSeeds.push(proc.seed);
+      }
+    }
+    const unseededRuns = processedRuns.filter((proc) => !proc.hasExplicitSeed);
+    if (distinctSeeds.length >= 1 && unseededRuns.length > 0) {
+      errors.push(
+        `motion=both: mixed seeded (${distinctSeeds.map((s) => `seed=${s}`).join(', ')}) and unseeded (${unseededRuns.map((r) => r.runLabel).join(', ')}) runs — cannot mix seeded and unseeded runs in cross-motion comparison`,
+      );
+    }
+    if (distinctSeeds.length >= 2) {
+      for (const seed of distinctSeeds) {
+        validateCrossMotionGroup(
+          processedRuns.filter((proc) => proc.seed === seed),
+          `motion=both (seed=${seed})`,
+        );
+      }
+      if (unseededRuns.length > 0) {
+        validateCrossMotionGroup(unseededRuns, 'motion=both (unseeded)');
+      }
+    } else if (distinctSeeds.length === 1) {
+      validateCrossMotionGroup(
+        processedRuns.filter((proc) => proc.seed === distinctSeeds[0]),
+        unseededRuns.length > 0 ? `motion=both (seed=${distinctSeeds[0]})` : 'motion=both',
+      );
+      if (unseededRuns.length > 0) {
+        validateCrossMotionGroup(unseededRuns, 'motion=both (unseeded)');
+      }
+    } else {
+      validateCrossMotionGroup(unseededRuns, 'motion=both');
     }
   }
 
@@ -1171,11 +2150,51 @@ export async function verifyMotionPreset(
   return evaluateMotionPresetVerification(preset, dom);
 }
 
+/**
+ * Runs a symmetrical post-ready settle (1 rAF + `settleMs`) before `markGameplayReadyAndAnchor`
+ * across `normal`, `ui-reduced`, `os-reduced`, and mid-run F5 reloads so deferred boot prewarm
+ * slices land symmetrically between `boot` and `gameplay` (R23 Audit #3).
+ */
+export async function settlePreGameplayReady(
+  page: Pick<CdpPage, 'waitAnimationFrame'>,
+  settleMs = 60,
+): Promise<void> {
+  await page.waitAnimationFrame();
+  if (settleMs > 0) {
+    await sleep(settleMs);
+  }
+}
+
+/**
+ * Invokes `.click()` directly on a visible, enabled button matching `selector` without calling
+ * `scrollIntoView` or `getBoundingClientRect` (zero forced synchronous layout — used by
+ * `campaign.ts` to click `.nc-save-pill` inside budgeted gameplay without polluting frame pacing).
+ * Blurs active element afterward so subsequent keys stay routed to the stage.
+ */
+export async function dispatchDirectDomClick(
+  page: Pick<CdpPage, 'evaluate'>,
+  selector: string,
+): Promise<boolean> {
+  const clicked = await page.evaluate<boolean>(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.hidden || el.closest('[hidden]') !== null) return false;
+    if ('disabled' in el && Boolean(el.disabled)) return false;
+    el.click();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    return true;
+  })()`);
+  return clicked === true;
+}
+
 export async function configureMotionPreset(
   page: CdpPage,
   preset: MotionPreset,
 ): Promise<MotionVerification> {
   const preNotes: string[] = [];
+  let toggledMotionButton = false;
 
   if (preset === 'ui-reduced') {
     const before = await readDomSnapshot(page);
@@ -1184,6 +2203,7 @@ export async function configureMotionPreset(
       if (!clicked) {
         preNotes.push('Failed to click .nc-motion-btn');
       } else {
+        toggledMotionButton = true;
         const deadline = Date.now() + 1000;
         while (Date.now() < deadline) {
           const cur = await readDomSnapshot(page);
@@ -1199,6 +2219,10 @@ export async function configureMotionPreset(
         await page.waitAnimationFrame();
       }
     }
+  }
+  if (!toggledMotionButton) {
+    // Keep pre-verify rAF tick count symmetrical across normal, os-reduced, and already-reduced ui-reduced.
+    await page.waitAnimationFrame();
   }
 
   const verified = await verifyMotionPreset(page, preset);
@@ -1514,6 +2538,34 @@ export async function waitForDomSync(
   return { dom: lastDom, errors: lastErrors };
 }
 
+export type BattleAutoScreenshotTag = 'boss-battle-f5' | 'boss-battle' | 'battle-ready';
+
+export interface BattleAutoScreenshotFlags {
+  readonly capturedBattleShot: boolean;
+  readonly capturedBossShot: boolean;
+  readonly capturedFinalBossShot: boolean;
+}
+
+export function resolveBattleAutoScreenshotName(params: {
+  readonly isBossBattle: boolean;
+  readonly floor: number;
+  readonly flags: BattleAutoScreenshotFlags;
+}): BattleAutoScreenshotTag | null {
+  if (params.isBossBattle) {
+    if (params.floor >= 5 && !params.flags.capturedFinalBossShot) {
+      return 'boss-battle-f5';
+    }
+    if (params.floor < 5 && !params.flags.capturedBossShot) {
+      return 'boss-battle';
+    }
+    return null;
+  }
+  if (!params.flags.capturedBattleShot) {
+    return 'battle-ready';
+  }
+  return null;
+}
+
 export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
   const slots = dom.partySlots
     .map(
@@ -1571,6 +2623,17 @@ export function computeBrowserDomDigest(checkpoints: readonly string[]): string 
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
+/**
+ * Captures a tagged PNG screenshot when `screenshotsDir !== null`.
+ *
+ * Two-layer telemetry design (intentional):
+ * 1. `QA-R9-07` (anti-blackout): `settleBeforeMs` runs BEFORE `pausePerfRecording(page)` so live
+ *    post-floor-transition / post-VFX frames and LongTasks during visual settling are NEVER blacked out
+ *    (shots=ON runs are already isolated via `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`).
+ * 2. `R16-B` (wall accounting in `maybeShot`): `screenshotPausedMs` intentionally spans both the
+ *    screenshot-only `settleBeforeMs` wait and `[pausePerfRecording .. resumePerfRecording]` readback
+ *    so `gameplayWallDurationMs` excludes screenshot-only wall overhead absent from `shots=OFF` runs.
+ */
 export async function captureTaggedScreenshot(
   page: CdpPage,
   screenshotsDir: string | null,
@@ -1608,7 +2671,15 @@ export async function captureTaggedScreenshot(
  */
 export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<PlaythroughSummary> {
   const { page } = options;
-  const wallStart = Date.now();
+  const wallStart =
+    typeof options.initialWallStartMs === 'number' && Number.isFinite(options.initialWallStartMs)
+      ? options.initialWallStartMs
+      : Date.now();
+  const initialHarnessPausedMs =
+    typeof options.initialHarnessPausedMs === 'number' &&
+    Number.isFinite(options.initialHarnessPausedMs)
+      ? Math.max(0, options.initialHarnessPausedMs)
+      : 0;
   let screenshotPausedMs = 0;
   let canvasCheckPausedMs = 0;
   let layoutCheckPausedMs = 0;
@@ -1629,17 +2700,23 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     if (options.screenshotsDir === null) {
       return;
     }
+    // Includes screenshot-only `settleBeforeMs` wall overhead in `screenshotPausedMs` (`R16-B`),
+    // while `captureTaggedScreenshot` intentionally leaves the browser probe unpaused during
+    // `settleBeforeMs` (`QA-R9-07`) so live floor-transition / VFX spikes are never blacked out.
     const shotStart = Date.now();
-    const outPath = await captureTaggedScreenshot(
-      page,
-      options.screenshotsDir,
-      options.runLabel,
-      tag,
-      settleBeforeMs,
-    );
-    screenshotPausedMs += Math.max(0, Date.now() - shotStart);
-    if (outPath !== null) {
-      screenshots.push(outPath);
+    try {
+      const outPath = await captureTaggedScreenshot(
+        page,
+        options.screenshotsDir,
+        options.runLabel,
+        tag,
+        settleBeforeMs,
+      );
+      if (outPath !== null) {
+        screenshots.push(outPath);
+      }
+    } finally {
+      screenshotPausedMs += Math.max(0, Date.now() - shotStart);
     }
   };
 
@@ -1753,6 +2830,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedBattleShot = false;
   let capturedBossShot = false;
   let capturedFinalBossShot = false;
+  let capturedBossChargeShot = false;
   let capturedShrineShot = false;
   let capturedBattleRewardShot = false;
   let capturedVaultShot = false;
@@ -1761,7 +2839,116 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedSecretRoomRevealShot = false;
   let capturedSecretRoomClaimShot = false;
   let capturedTrapShot = false;
+  let capturedLanternLitShot = false;
   let capturedTideSurgeShot = false;
+  const pendingBattlePopoverSelectors = new Set<LiveBattlePopoverSelector>(
+    LIVE_BATTLE_POPOVER_SELECTORS,
+  );
+  const pendingDeepBattlePopoverCheckpoints = new Set<LiveBattlePopoverDeepCheckpoint>(
+    LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS,
+  );
+  const sampleBattlePopoversOnce = async (): Promise<void> => {
+    if (options.screenshotsDir === null || pendingBattlePopoverSelectors.size === 0) {
+      return;
+    }
+    const start = Date.now();
+    let paused = false;
+    try {
+      await pausePerfRecording(page);
+      paused = true;
+      const result = await inspectLiveBattlePopovers(page, pendingBattlePopoverSelectors);
+      for (const opened of result.openedSelectors) {
+        pendingBattlePopoverSelectors.delete(opened);
+      }
+      for (const entry of result.samplesByCheckpoint) {
+        recordUiLayoutOverflows(entry.checkpoint, entry.samples);
+      }
+      if (result.errors.length > 0) {
+        for (const err of result.errors) {
+          desyncErrors.push(`[${options.runLabel}/battle-enter#${battlesEntered}] ${err}`);
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      desyncErrors.push(
+        `[${options.runLabel}/battle-enter#${battlesEntered}] inspectLiveBattlePopovers failed: ${msg}`,
+      );
+    } finally {
+      if (paused) {
+        try {
+          await resumePerfRecording(page);
+        } catch {
+          // Ignore resume errors on closed/navigating page
+        }
+      }
+      layoutCheckPausedMs += Math.max(0, Date.now() - start);
+    }
+  };
+  const sampleDeepBattlePopoversOnce = async (
+    contextTag: string,
+    battleTurn: number,
+    livingEnemies: number,
+    allowRelicLedgerCheck: boolean,
+  ): Promise<void> => {
+    if (options.screenshotsDir === null || pendingDeepBattlePopoverCheckpoints.size === 0) {
+      return;
+    }
+    const eligible = new Set<LiveBattlePopoverDeepCheckpoint>();
+    if (pendingDeepBattlePopoverCheckpoints.has('battle-log-filter') && battleTurn >= 2) {
+      eligible.add('battle-log-filter');
+    }
+    if (pendingDeepBattlePopoverCheckpoints.has('target-multi-enemy-tabs') && livingEnemies >= 2) {
+      eligible.add('target-multi-enemy-tabs');
+    }
+    if (
+      allowRelicLedgerCheck &&
+      pendingDeepBattlePopoverCheckpoints.has('relic-downside-ledger')
+    ) {
+      eligible.add('relic-downside-ledger');
+    }
+    if (eligible.size === 0) {
+      return;
+    }
+    const start = Date.now();
+    let paused = false;
+    try {
+      await pausePerfRecording(page);
+      paused = true;
+      const result = await inspectDeepLiveBattlePopovers(page, eligible, {
+        battleTurn,
+        livingEnemies,
+      });
+      for (const doneCp of result.completedCheckpoints) {
+        pendingDeepBattlePopoverCheckpoints.delete(doneCp);
+      }
+      for (const failedCp of result.failedCheckpoints) {
+        pendingDeepBattlePopoverCheckpoints.delete(failedCp);
+      }
+      for (const entry of result.samplesByCheckpoint) {
+        recordUiLayoutOverflows(entry.checkpoint, entry.samples);
+      }
+      if (result.errors.length > 0) {
+        for (const err of result.errors) {
+          desyncErrors.push(`[${options.runLabel}/${contextTag}] ${err}`);
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      desyncErrors.push(
+        `[${options.runLabel}/${contextTag}] inspectDeepLiveBattlePopovers failed: ${msg}`,
+      );
+    } finally {
+      if (paused) {
+        try {
+          await resumePerfRecording(page);
+        } catch {
+          // Ignore resume errors on closed/navigating page
+        }
+      }
+      layoutCheckPausedMs += Math.max(0, Date.now() - start);
+    }
+  };
+  let prevModalFlags: MidRunModalOpenFlags = extractMidRunModalOpenFlags(bootSync.dom);
   let vaultsResolved = 0;
   let altarsResolved = 0;
   let eliteTrialsResolved = 0;
@@ -1906,12 +3093,14 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
     if (enteringBattle) {
       const isBoss = nextShadow.battle?.isBoss === true;
+      const fastNonBoss =
+        !isBoss && (nextShadow.stats?.battlesWon ?? prevShadow.stats?.battlesWon ?? 0) >= 1;
       const { expectedTotalMs, expectedInputUnlockMs, exactHudThresholdMs } =
-        resolveBattleEntranceTimings(options.preset, isBoss);
+        resolveBattleEntranceTimings(options.preset, isBoss, fastNonBoss);
       await beginBattleEntry(page, expectedTotalMs, exactHudThresholdMs, {
         floor: nextShadow.floor,
         isBoss,
-        speciesId: nextShadow.battle?.enemies[0]?.speciesId ?? '',
+        speciesId: resolveLeadEnemySpeciesId(nextShadow.battle?.enemies),
         expectedInputUnlockMs,
       });
     }
@@ -2018,6 +3207,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
     let triggeredTrapThisStep = false;
     let triggeredTideSurgeThisStep = false;
+    let ignitedSteleBrazierThisStep = false;
     let revealedSecretRoomThisStep = false;
     let claimedSecretRoomThisStep = false;
     for (const ev of shadow.lastEvents) {
@@ -2028,6 +3218,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         corrodeTideSurges += 1;
         corrodeTideDamage += ev.damage;
         triggeredTideSurgeThisStep = true;
+      } else if (ev.type === 'stele_brazier_ignited') {
+        ignitedSteleBrazierThisStep = true;
       } else if (ev.type === 'secret_room_revealed') {
         secretRoomsRevealed += 1;
         revealedSecretRoomThisStep = true;
@@ -2056,7 +3248,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         floor: nextShadow.floor,
         encounterId,
         tier,
-        enemySpeciesIds: (nextShadow.battle?.enemies ?? []).map((e) => e.speciesId),
+        enemySpeciesIds: extractEnemySpeciesIds(nextShadow.battle?.enemies),
         hasBossState: nextShadow.battle?.bossState != null,
         bossArchetypeId: nextShadow.battle?.bossState?.archetypeId ?? null,
         partyHpBefore: prevShadow.party.members.map((m) => m.hp),
@@ -2101,13 +3293,22 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
 
       const isBossBattle = shadow.battle?.isBoss === true;
-      if (isBossBattle && !capturedBossShot) {
-        capturedBossShot = true;
-        await maybeShot('boss-battle');
-      } else if (isBossBattle && shadow.floor >= 5 && !capturedFinalBossShot) {
+      const battleShotTag = resolveBattleAutoScreenshotName({
+        isBossBattle,
+        floor: shadow.floor,
+        flags: {
+          capturedBattleShot,
+          capturedBossShot,
+          capturedFinalBossShot,
+        },
+      });
+      if (battleShotTag === 'boss-battle-f5') {
         capturedFinalBossShot = true;
         await maybeShot('boss-battle-f5');
-      } else if (!isBossBattle && !capturedBattleShot) {
+      } else if (battleShotTag === 'boss-battle') {
+        capturedBossShot = true;
+        await maybeShot('boss-battle');
+      } else if (battleShotTag === 'battle-ready') {
         capturedBattleShot = true;
         await maybeShot('battle-ready');
       }
@@ -2129,6 +3330,17 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
       desyncErrors.push(...battleSync.errors);
       await sampleVisualCheckpointLayout(`battle-enter#${battlesEntered}`);
+      await sampleBattlePopoversOnce();
+      if (shadow.battle !== null) {
+        const livingOnEnter = shadow.battle.enemies.filter((e) => e.hp > 0).length;
+        await sampleDeepBattlePopoversOnce(
+          `battle-enter#${battlesEntered}`,
+          shadow.battle.turn,
+          livingOnEnter,
+          shadow.relics.length > 0,
+        );
+      }
+      prevModalFlags = extractMidRunModalOpenFlags(battleSync.dom);
       domCheckpoints.push(serializeDomCheckpoint(`battle-enter#${battlesEntered}`, battleSync.dom));
     } else if (leavingBattle) {
       mirror.reset();
@@ -2269,15 +3481,6 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         },
         resolveStepSyncTimeoutMs(endedBattleToTerminal),
       );
-      if (
-        shadow.phase === 'battle' ||
-        stepSync.dom.shrineOpen ||
-        stepSync.dom.vaultOpen ||
-        stepSync.dom.altarOpen ||
-        stepSync.dom.eliteTrialOpen
-      ) {
-        await sampleVisualCheckpointLayout(`act#${actionsTaken}/${plan.reason}`);
-      }
       if (shadow.phase === 'battle') {
         // Anchor battle same-action cadence strictly AFTER waitForDomSync confirms
         // ExploreScene actually committed the turn and re-armed armBattleTurnCadence()
@@ -2291,7 +3494,21 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         if (isR48PactSetupHint(stepSync.dom)) {
           pactHintSeenCount += 1;
         }
+        if (shadow.battle !== null && pendingDeepBattlePopoverCheckpoints.size > 0) {
+          const livingNow = shadow.battle.enemies.filter((e) => e.hp > 0).length;
+          await sampleDeepBattlePopoversOnce(
+            `battle#${battlesEntered}/T${shadow.battle.turn}`,
+            shadow.battle.turn,
+            livingNow,
+            false,
+          );
+        }
       }
+      const curModalFlags = extractMidRunModalOpenFlags(stepSync.dom);
+      if (shouldSampleMidRunLayoutCheckpoint(prevModalFlags, curModalFlags)) {
+        await sampleVisualCheckpointLayout(`act#${actionsTaken}/${plan.reason}`);
+      }
+      prevModalFlags = curModalFlags;
       desyncErrors.push(...stepSync.errors);
       if (shadow.lastEvents.some((ev) => ev.type === 'vault_resolved' && ev.choice !== 'leave')) {
         vaultsResolved += 1;
@@ -2360,11 +3577,32 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       } else if (!capturedTrapShot && triggeredTrapThisStep && shadow.phase === 'explore') {
         capturedTrapShot = true;
         await maybeShot('trap-triggered', 60);
-      } else if (!capturedTideSurgeShot && triggeredTideSurgeThisStep && shadow.phase === 'explore') {
-        capturedTideSurgeShot = true;
-        await maybeShot('tide-surge', 60);
       } else if (canTriggerMidRunReload(shadow) && shadow.stats.stepsTaken >= 6) {
         await runMidRunReloadHookIfDue('explore_checkpoint');
+      }
+
+      // Dedicated shots=ON-only visual hooks decoupled from midRunReloadOnce so shots=OFF
+      // incurs zero extra checks and zero mid-run F5 reload timing shift.
+      if (options.screenshotsDir !== null) {
+        if (
+          !capturedLanternLitShot &&
+          shouldCaptureLanternLitShot(shadow, ignitedSteleBrazierThisStep)
+        ) {
+          capturedLanternLitShot = true;
+          await maybeShot('lantern-lit', 60);
+        }
+        if (
+          !capturedTideSurgeShot &&
+          shouldCaptureTideSurgeShot(shadow, triggeredTideSurgeThisStep)
+        ) {
+          capturedTideSurgeShot = true;
+          await maybeShot('tide-surge', 60);
+        }
+        if (!capturedBossChargeShot && shouldCaptureBossChargeShot(shadow, stepSync.dom)) {
+          capturedBossChargeShot = true;
+          await sampleVisualCheckpointLayout('boss-charge');
+          await maybeShot('boss-charge', 60);
+        }
       }
     }
 
@@ -2383,6 +3621,14 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       outcome = 'stopped_at_floor';
     }
   }
+
+  desyncErrors.push(
+    ...collectUnopenedRequiredBattlePopoverErrors(options.runLabel, pendingBattlePopoverSelectors, {
+      screenshotsEnabled: options.screenshotsDir !== null,
+      battlesEntered,
+      outcome,
+    }),
+  );
 
   await sleep(60);
   const finalDom = await readDomSnapshot(page);
@@ -2451,10 +3697,15 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     activeBattleTracker = null;
   }
 
-  const wallDurationMs = Date.now() - wallStart;
+  const wallDurationMs = Math.max(0, Date.now() - wallStart);
   const gameplayWallDurationMs = Math.max(
     0,
-    wallDurationMs - screenshotPausedMs - canvasCheckPausedMs - layoutCheckPausedMs - reloadPausedMs,
+    wallDurationMs -
+      screenshotPausedMs -
+      canvasCheckPausedMs -
+      layoutCheckPausedMs -
+      reloadPausedMs -
+      initialHarnessPausedMs,
   );
 
   return {

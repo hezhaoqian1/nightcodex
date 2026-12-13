@@ -270,11 +270,23 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
     expect(stateHash(runA)).not.toBe(stateHash(legacyRun));
     expect(stateHash(JSON.parse(JSON.stringify(runA)) as RunState)).toBe(stateHash(runA));
 
-    // 2F: stele_mist (visionRadius = 5)
+    // 2F: stele_mist (visionRadius = 5 + 1..3 unlit Stele Mist-Braziers)
     const f2A = descendToFloor(runA, 2, CONTENT_PACK);
     const f2B = descendToFloor(runB, 2, CONTENT_PACK);
     expect(f2A.floorThemeMode).toBe(true);
-    expect(f2A.floorTheme).toEqual({ ruleId: 'stele_mist', turn: 0 });
+    expect(f2A.floorTheme?.ruleId).toBe('stele_mist');
+    expect(f2A.floorTheme?.turn).toBe(0);
+    expect('patrolLanterns' in f2A.floorTheme!).toBe(false);
+    expect('corrodeTide' in f2A.floorTheme!).toBe(false);
+    expect(Array.isArray(f2A.floorTheme?.steleBraziers)).toBe(true);
+    expect(f2A.floorTheme!.steleBraziers!.length).toBeGreaterThanOrEqual(1);
+    expect(f2A.floorTheme!.steleBraziers!.length).toBeLessThanOrEqual(3);
+    for (const brazier of f2A.floorTheme!.steleBraziers!) {
+      expect(brazier.state).toBe('unlit');
+      expect(brazier.turnsRemaining).toBe(0);
+      expect(brazier.lightRadius).toBe(6);
+      expect(brazier.alertRadius).toBe(7);
+    }
     expect(f2A.dungeon.visionRadius).toBe(5);
     expect(stateHash(f2A)).toBe(stateHash(f2B));
     expect(stateHash(JSON.parse(JSON.stringify(f2A)) as RunState)).toBe(stateHash(f2A));

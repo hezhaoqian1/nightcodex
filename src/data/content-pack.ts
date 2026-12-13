@@ -190,7 +190,8 @@ function mapBondCondition(condition: BondCondition): PactConditionDef {
       return { kind: 'hp_below_pct', value: Math.max(1, Math.min(99, toInt(condition.pct))) };
     default: {
       const _exhaustive: never = condition;
-      return _exhaustive;
+      void _exhaustive;
+      return { kind: 'shield_broken' };
     }
   }
 }
@@ -273,7 +274,8 @@ function mapSkillTarget(target: DataSkillTarget): SimSkillTarget {
       return 'ally_all';
     default: {
       const _exhaustive: never = target;
-      return _exhaustive;
+      void _exhaustive;
+      return 'enemy_active';
     }
   }
 }
@@ -300,7 +302,8 @@ function mapSkillCost(cost: DataSkillCost | undefined): SimSkillCost {
       };
     default: {
       const _exhaustive: never = cost;
-      return _exhaustive;
+      void _exhaustive;
+      return { type: 'none', amount: 0 };
     }
   }
 }
@@ -598,7 +601,8 @@ function mapRelicCategory(category: DataRelicCategory): SimRelicCategory {
       return 'dungeon';
     default: {
       const _exhaustive: never = category;
-      return _exhaustive;
+      void _exhaustive;
+      return 'combat';
     }
   }
 }
@@ -771,7 +775,11 @@ function mapRelicModifierToEffect(mod: RelicModifier | undefined): TriggeredEffe
       };
     default: {
       const _exhaustive: never = mod.type;
-      return _exhaustive;
+      void _exhaustive;
+      return {
+        hook: 'on_battle_start',
+        op: { op: 'add_shield', amount: 0, target: 'ally_active' },
+      };
     }
   }
 }
@@ -916,7 +924,8 @@ function mapEncounterTier(kind: DataEncounterDef['kind']): EncounterTier {
       return 'boss';
     default: {
       const _exhaustive: never = kind;
-      return _exhaustive;
+      void _exhaustive;
+      return 'common';
     }
   }
 }
@@ -1002,40 +1011,64 @@ function mapEncounters(
 ): readonly FloorEncounterEntry[] {
   const rarityById = new Map<string, DataSpeciesDef['rarity']>();
   for (const sp of species) {
-    if (isRecord(sp) && typeof sp.id === 'string' && sp.id.length > 0 && !rarityById.has(sp.id)) {
-      rarityById.set(sp.id, sp.rarity);
+    try {
+      if (isRecord(sp) && typeof sp.id === 'string' && sp.id.length > 0 && !rarityById.has(sp.id)) {
+        rarityById.set(sp.id, sp.rarity);
+      }
+    } catch {
+      // Skip hostile throwing species entry without wiping encounter rarity lookup
     }
   }
   const deduped = new Map<string, MutableEncounterEntry>();
   const authoredWeightById = new Map<string, number>();
 
   for (const enc of encounters) {
-    if (!isRecord(enc) || !Number.isFinite(enc.weight) || enc.weight <= 0) {
+    let floorMin: number;
+    let floorMax: number;
+    let tier: EncounterTier;
+    let weight: number;
+    let authoredSlots: readonly FloorEncounterEnemySlot[];
+    let encounterId: string;
+    let disallowEvade: boolean;
+    let validEnemyIds: readonly string[];
+    let selectedSpeciesIds: readonly string[];
+    try {
+      if (!isRecord(enc) || !Number.isFinite(enc.weight) || enc.weight <= 0) {
+        continue;
+      }
+      floorMin = Math.max(1, toInt(enc.floorMin));
+      floorMax = Math.max(floorMin, toInt(enc.floorMax));
+      tier = mapEncounterTier(enc.kind);
+      weight = Math.max(1, Math.min(MAX_ENCOUNTER_WEIGHT, toInt(enc.weight)));
+      const denseEnemies = collectDenseRecords(enc.enemies);
+      authoredSlots = mapEncounterEnemySlots(denseEnemies, true);
+      encounterId = typeof enc.id === 'string' ? enc.id.trim() : '';
+      disallowEvade = enc.allowEvade === false;
+      validEnemyIds = denseEnemies
+        .filter((other) => typeof other.speciesId === 'string')
+        .map((other) => other.speciesId.trim())
+        .filter((otherId) => otherId.length > 0);
+      const selected: string[] = [];
+      for (const slot of selectEncounterSlotsForTier(enc, rarityById, denseEnemies)) {
+        if (!isRecord(slot) || typeof slot.speciesId !== 'string') {
+          continue;
+        }
+        const speciesId = slot.speciesId.trim();
+        if (speciesId.length > 0) {
+          selected.push(speciesId);
+        }
+      }
+      selectedSpeciesIds = selected;
+    } catch {
+      // Skip hostile throwing encounter entry atomically without wiping valid sibling encounters
       continue;
     }
-    const floorMin = Math.max(1, toInt(enc.floorMin));
-    const floorMax = Math.max(floorMin, toInt(enc.floorMax));
-    const tier = mapEncounterTier(enc.kind);
-    const weight = Math.max(1, Math.min(MAX_ENCOUNTER_WEIGHT, toInt(enc.weight)));
-    const denseEnemies = collectDenseRecords(enc.enemies);
-    const authoredSlots = mapEncounterEnemySlots(denseEnemies, true);
-    const encounterId = typeof enc.id === 'string' ? enc.id.trim() : '';
+
     if (encounterId.length > 0 && !authoredWeightById.has(encounterId)) {
       authoredWeightById.set(encounterId, weight);
     }
-    const validEnemyIds = denseEnemies
-      .filter((other) => typeof other.speciesId === 'string')
-      .map((other) => other.speciesId.trim())
-      .filter((otherId) => otherId.length > 0);
 
-    for (const slot of selectEncounterSlotsForTier(enc, rarityById, denseEnemies)) {
-      if (!isRecord(slot) || typeof slot.speciesId !== 'string') {
-        continue;
-      }
-      const speciesId = slot.speciesId.trim();
-      if (speciesId.length === 0) {
-        continue;
-      }
+    for (const speciesId of selectedSpeciesIds) {
       const companion = validEnemyIds.find((otherId) => otherId !== speciesId);
       const key = `${String(floorMin)}|${String(floorMax)}|${speciesId}|${tier}`;
       const existing = deduped.get(key);
@@ -1045,7 +1078,7 @@ function mapEncounters(
         const sameOwner = existing.encounterId !== undefined && existing.encounterId === encounterId;
         if (sameOwner) {
           existing.weight += weight;
-          if (enc.allowEvade === false) {
+          if (disallowEvade) {
             existing.allowEvade = false;
           }
           if (existing.partnerSpeciesId === undefined && companion !== undefined) {
@@ -1064,7 +1097,7 @@ function mapEncounters(
           ...(companion !== undefined ? { partnerSpeciesId: companion } : {}),
           ...(encounterId.length > 0 ? { encounterId } : {}),
           ...(authoredSlots.length > 0 ? { enemySlots: authoredSlots } : {}),
-          ...(enc.allowEvade === false ? { allowEvade: false } : {}),
+          ...(disallowEvade ? { allowEvade: false } : {}),
           weight,
         });
       }
@@ -1218,11 +1251,60 @@ function mapEncounters(
         floorMin: entry.floorMin,
         floorMax: entry.floorMax,
         ...sharedFields,
-        ...(entry.allowEvade === false ? { allowEvade: false } : {}),
+        ...(entry.allowEvade === false || (entry.floorMin >= 5 && entry.tier !== 'boss')
+          ? { allowEvade: false }
+          : {}),
       });
     }
   }
   return entries;
+}
+
+function safeReadCollection<T>(dataset: CodexDataset, key: keyof CodexDataset): readonly T[] {
+  try {
+    return collectDenseRecords<T>(dataset[key] as readonly T[] | undefined);
+  } catch {
+    return [];
+  }
+}
+
+function dedupeByFirstId<T extends { readonly id?: unknown }>(
+  items: readonly T[],
+  trimId = false,
+): readonly T[] {
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const item of items) {
+    let rawId: unknown;
+    try {
+      rawId = item.id;
+    } catch {
+      continue;
+    }
+    if (typeof rawId === 'string') {
+      const normalized = trimId ? rawId.trim() : rawId;
+      if (normalized.length > 0) {
+        if (seen.has(normalized)) {
+          continue;
+        }
+        seen.add(normalized);
+      }
+    }
+    unique.push(item);
+  }
+  return unique;
+}
+
+function safeMapItems<T, U>(items: readonly T[], mapper: (item: T) => U): readonly U[] {
+  const out: U[] = [];
+  for (const item of items) {
+    try {
+      out.push(mapper(item));
+    } catch {
+      // Skip hostile throwing entries without crashing pack construction
+    }
+  }
+  return out;
 }
 
 export function buildContentPack(dataset: CodexDataset): ContentPack {
@@ -1236,26 +1318,45 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
       encounters: [],
     };
   }
-  const safeSpecies = collectDenseRecords(dataset.species);
-  const safeSkills = collectDenseRecords(dataset.skills);
-  const safeAffixes = collectDenseRecords(dataset.affixes);
-  const safeRelics = collectDenseRecords(dataset.relics);
-  const safeEncounters = collectDenseRecords(dataset.encounters);
+  const safeSpecies = safeReadCollection<DataSpeciesDef>(dataset, 'species');
+  const safeSkills = dedupeByFirstId(safeReadCollection<DataSkillDef>(dataset, 'skills'));
+  const safeAffixes = dedupeByFirstId(safeReadCollection<DataAffixDef>(dataset, 'affixes'));
+  const safeRelics = dedupeByFirstId(safeReadCollection<DataRelicDef>(dataset, 'relics'));
+  const safeEncounters = dedupeByFirstId(safeReadCollection<DataEncounterDef>(dataset, 'encounters'), true);
 
   const speciesIdSet = new Set<string>();
   const uniqueSpecies: DataSpeciesDef[] = [];
   const clanSpeciesCounts = new Map<string, number>();
   for (const sp of safeSpecies) {
-    if (typeof sp.id === 'string' && sp.id.length > 0) {
-      if (speciesIdSet.has(sp.id)) {
+    let spId: unknown;
+    let spClan: unknown;
+    try {
+      spId = sp.id;
+      spClan = sp.clan;
+    } catch {
+      continue;
+    }
+    if (typeof spId === 'string' && spId.length > 0) {
+      if (speciesIdSet.has(spId)) {
         continue;
       }
-      speciesIdSet.add(sp.id);
-      clanSpeciesCounts.set(sp.clan, (clanSpeciesCounts.get(sp.clan) ?? 0) + 1);
+      speciesIdSet.add(spId);
+      if (typeof spClan === 'string') {
+        clanSpeciesCounts.set(spClan, (clanSpeciesCounts.get(spClan) ?? 0) + 1);
+      }
     }
     uniqueSpecies.push(sp);
   }
-  const relicIdSet = new Set(safeRelics.map((r) => r.id));
+  const relicIdSet = new Set<string>();
+  for (const r of safeRelics) {
+    try {
+      if (typeof r.id === 'string' && r.id.length > 0) {
+        relicIdSet.add(r.id);
+      }
+    } catch {
+      // ignore throwing relic id
+    }
+  }
   const difficultyIdSet = new Set(SANCTUARY_DIFFICULTIES.map((d) => d.id));
 
   const validDefaults = SANCTUARY_DEFAULT_STARTER_SPECIES_IDS.filter((id) => speciesIdSet.has(id));
@@ -1287,13 +1388,20 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
           return true;
         });
 
+  let mappedEncounters: readonly FloorEncounterEntry[] = [];
+  try {
+    mappedEncounters = mapEncounters(safeEncounters, uniqueSpecies);
+  } catch {
+    mappedEncounters = [];
+  }
+
   return {
     version: CONTENT_PACK_VERSION,
-    species: uniqueSpecies.map(mapSpecies),
-    skills: safeSkills.map(mapSkill),
-    affixes: safeAffixes.map(mapAffix),
-    relics: safeRelics.map(mapRelic),
-    encounters: mapEncounters(safeEncounters, uniqueSpecies),
+    species: safeMapItems(uniqueSpecies, mapSpecies),
+    skills: safeMapItems(safeSkills, mapSkill),
+    affixes: safeMapItems(safeAffixes, mapAffix),
+    relics: safeMapItems(safeRelics, mapRelic),
+    encounters: mappedEncounters,
     ...(validDefaults.length > 0 ? { defaultStarterSpeciesIds: validDefaults } : {}),
     ...(validUnlockRules.length > 0
       ? {
@@ -1304,4 +1412,22 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
   };
 }
 
-export const CONTENT_PACK: ContentPack = buildContentPack(CODEX_DATASET);
+function deepFreeze<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
+  if (typeof value !== 'object' || value === null || seen.has(value)) {
+    return value;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      deepFreeze(value[i], seen);
+    }
+  } else {
+    const values = Object.values(value);
+    for (let i = 0; i < values.length; i += 1) {
+      deepFreeze(values[i], seen);
+    }
+  }
+  return Object.freeze(value);
+}
+
+export const CONTENT_PACK: ContentPack = deepFreeze(buildContentPack(CODEX_DATASET));

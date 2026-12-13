@@ -5843,6 +5843,108 @@ describe('Secret Room interop with 4F Corrode Tide and 3F Patrol Lanterns (P1-db
     }
     expect(tested3FSeeds).toBeGreaterThanOrEqual(25);
   });
+
+  it('[3bf588ba #5] strictly masks unrevealed secret chambers in 3F applyPatrolLanternVisibility while revealing crackedWallPos and illuminating after revealSecretRoom', () => {
+    const g = createGridBuilder(18, 9);
+    const rSpawn = g.carveRoom(0, 1, 2, 4, 5, 'spawn');
+    g.carveRoom(1, 6, 2, 4, 5, 'normal');
+    const rStairs = g.carveRoom(2, 14, 2, 3, 5, 'stairs');
+    g.carveCorridorH(5, 5, 4);
+    g.carveCorridorH(8, 15, 1);
+    g.setTile(11, 4, 'floor');
+    g.setTile(12, 4, 'floor');
+
+    const secretRoom: SecretRoomNode = {
+      id: 'secret_3f_mask',
+      crackedWallPos: { x: 10, y: 4 },
+      pos: { x: 11, y: 4 },
+      chamberTiles: [
+        { x: 11, y: 4 },
+        { x: 12, y: 4 },
+      ],
+      kind: 'relic_cache',
+      revealed: false,
+      claimed: false,
+    };
+
+    const sealedFloor = deepFreeze(
+      updateFloorVisibility(
+        g.buildFloor({
+          floorIndex: 3,
+          playerPos: rSpawn.center,
+          stairsPos: rStairs.center,
+          visionRadius: 3,
+          secretRooms: [secretRoom],
+        }),
+      ),
+    );
+
+    const crackedIdx = 4 * sealedFloor.width + 10;
+    const chamber1Idx = 4 * sealedFloor.width + 11;
+    const chamber2Idx = 4 * sealedFloor.width + 12;
+
+    expect(sealedFloor.visible[crackedIdx]).toBe(false);
+    expect(sealedFloor.visible[chamber1Idx]).toBe(false);
+    expect(sealedFloor.explored[chamber1Idx]).toBe(false);
+
+    // 1. Patrol lantern adjacent to sealed crackedWallPos illuminates crackedWallPos without leaking chamberTiles
+    const adjacentLantern: readonly PatrolLanternNode[] = deepFreeze([
+      {
+        id: 'lantern_adj',
+        route: [{ x: 9, y: 4 }],
+        routeIndex: 0,
+        lightRadius: 3,
+      },
+    ]);
+    const litSealed = applyPatrolLanternVisibility(sealedFloor, adjacentLantern);
+    expect(litSealed.visible[crackedIdx]).toBe(true);
+    expect(litSealed.explored[crackedIdx]).toBe(true);
+    expect(litSealed.visible[chamber1Idx]).toBe(false);
+    expect(litSealed.explored[chamber1Idx]).toBe(false);
+    expect(litSealed.visible[chamber2Idx]).toBe(false);
+    expect(litSealed.explored[chamber2Idx]).toBe(false);
+
+    // 2. Crafted patrol lantern placed INSIDE the unrevealed secret chamber MUST NEVER leak into visible or explored
+    const rogueInsideLantern: readonly PatrolLanternNode[] = deepFreeze([
+      {
+        id: 'lantern_inside_secret',
+        route: [{ x: 11, y: 4 }],
+        routeIndex: 0,
+        lightRadius: 3,
+      },
+    ]);
+    const litInside = applyPatrolLanternVisibility(sealedFloor, rogueInsideLantern);
+    expect(litInside.visible[chamber1Idx]).toBe(false);
+    expect(litInside.explored[chamber1Idx]).toBe(false);
+    expect(litInside.visible[chamber2Idx]).toBe(false);
+    expect(litInside.explored[chamber2Idx]).toBe(false);
+
+    // 3. Even if an unrevealed secret chamber has an unsealed LOS opening, adjacent patrol lantern STILL masks chamberTiles
+    const unsealedTiles = [...sealedFloor.tiles];
+    unsealedTiles[crackedIdx] = 'floor';
+    const unsealedUnrevealedFloor = deepFreeze({
+      ...sealedFloor,
+      tiles: unsealedTiles,
+    });
+    const litUnsealed = applyPatrolLanternVisibility(
+      unsealedUnrevealedFloor,
+      adjacentLantern,
+    );
+    expect(litUnsealed.visible[crackedIdx]).toBe(true);
+    expect(litUnsealed.visible[chamber1Idx]).toBe(false);
+    expect(litUnsealed.explored[chamber1Idx]).toBe(false);
+    expect(litUnsealed.visible[chamber2Idx]).toBe(false);
+    expect(litUnsealed.explored[chamber2Idx]).toBe(false);
+
+    // 4. After revealSecretRoom, the adjacent patrol lantern illuminates the chamber normally
+    const rev = revealSecretRoom(sealedFloor, 'secret_3f_mask');
+    expect(rev.revealed).toBe(true);
+    const litAfterReveal = applyPatrolLanternVisibility(rev.floor, adjacentLantern);
+    expect(litAfterReveal.visible[chamber1Idx]).toBe(true);
+    expect(litAfterReveal.explored[chamber1Idx]).toBe(true);
+    expect(litAfterReveal.visible[chamber2Idx]).toBe(true);
+    expect(litAfterReveal.explored[chamber2Idx]).toBe(true);
+  });
 });
 
 // =============================================================================

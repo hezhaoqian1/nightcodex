@@ -1142,7 +1142,7 @@ describe('validator negative tests for traps', () => {
         {
           id: 'boss_open',
           speciesId: 'boss_ruin_warden',
-          pos: { x: 6, y: 2 },
+          pos: { x: 5, y: 1 },
           tier: 'boss',
           aiState: 'idle',
           aggroRadius: 7,
@@ -1903,7 +1903,12 @@ describe('findPath avoidTraps & advanceEncounters trap avoidance', () => {
       },
     );
 
-    expect(validateDungeonFloor(boxedBridge, { allowTrapOnCriticalPath: true }).ok).toBe(true);
+    expect(
+      validateDungeonFloor(boxedBridge, {
+        allowTrapOnCriticalPath: true,
+        allowPlayerOutsideSpawn: true,
+      }).ok,
+    ).toBe(true);
 
     // Default findPath sees the bridge, avoidTraps returns null
     expect(findPath(boxedBridge, { x: 5, y: 2 }, { x: 2, y: 2 })).not.toBeNull();
@@ -1918,7 +1923,12 @@ describe('findPath avoidTraps & advanceEncounters trap avoidance', () => {
     expect(held.triggeredEncounterId).toBeUndefined();
     expect(held.floor.encounters[0]!.pos).toEqual({ x: 5, y: 2 });
     expect(held.floor).toBe(frozenBoxed);
-    expect(validateDungeonFloor(held.floor, { allowTrapOnCriticalPath: true }).ok).toBe(true);
+    expect(
+      validateDungeonFloor(held.floor, {
+        allowTrapOnCriticalPath: true,
+        allowPlayerOutsideSpawn: true,
+      }).ok,
+    ).toBe(true);
 
     // Fallback check: two chasing encounters on a loop where enc_blocker occupies the narrow
     // bypass while trap_top guards y=1 -> enc_waiter must NOT fall back onto trap_top!

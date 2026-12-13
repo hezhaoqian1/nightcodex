@@ -510,7 +510,7 @@ describe('[e3c8-4][P1] BossStage banner vertical clearance & same-turn stacking'
       '1280x720': {
         hudBar: [102, 156],
         hudCharge: [158, 186],
-        entrance: [336, 386],
+        entrance: [354, 396],
         interruptSolo: [196, 262],
         unleashSolo: [211.8, 277.8],
         phaseSolo: [270.6, 348.6],
@@ -523,7 +523,7 @@ describe('[e3c8-4][P1] BossStage banner vertical clearance & same-turn stacking'
       '1024x640': {
         hudBar: [102, 156],
         hudCharge: [158, 186],
-        entrance: [315, 365],
+        entrance: [342, 384],
         interruptSolo: [196, 262],
         unleashSolo: [192, 258],
         phaseSolo: [236.2, 314.2],

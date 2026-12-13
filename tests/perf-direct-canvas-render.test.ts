@@ -1546,7 +1546,8 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
         expect(remThrowAccess.usingDirectGameCanvas).toBe(false);
         expect(remThrowAccess.rendererClearsBeforeRender).toBe(true);
 
-        // Finding #7: preview mode (?preview=battle) MUST also register document 'visibilitychange' for direct-canvas self-healing and ignore post-dispose events
+        // Finding #6/#7: real preview mode (?preview=battle -> runState === null) MUST register document 'visibilitychange',
+        // survive visibilityState='hidden' without throwing or writing storage, self-heal on 'visible', and ignore post-dispose events
         const previewRec = createRecordingCanvas2D();
         const previewCanvas = {
           width: VIEWPORT.width,
@@ -1581,26 +1582,67 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
           cameras: { main: { transparent: true } },
           fallbackTextureCtx: createRecordingCanvas2D().ctx,
         };
+        const savedWin = Object.getOwnPropertyDescriptor(globalThis, 'window');
+        const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+        let storageWrites = 0;
+        const previewStorage = {
+          getItem: () => null,
+          setItem: () => {
+            storageWrites += 1;
+          },
+          removeItem: () => {},
+        };
+        Object.defineProperty(globalThis, 'localStorage', {
+          configurable: true,
+          writable: true,
+          value: previewStorage,
+        });
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          writable: true,
+          value: {
+            location: { search: '?preview=battle' },
+            localStorage: previewStorage,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          },
+        });
         docListeners.clear();
         const previewScene = new ExploreScene();
         const previewAccess = previewScene as unknown as SceneInternalAccess & {
           isPreview: boolean;
+          runState: unknown;
           stageDirty: boolean;
           handleVisibilityChange: () => void;
           handleDirectCanvasContextRestored: () => void;
         };
-        previewAccess.isPreview = true;
         try {
+          expect(previewAccess.isPreview).toBe(true);
+          expect(previewAccess.runState).toBeNull();
           previewScene.create();
           expect(previewAccess.usingDirectGameCanvas).toBe(true);
           const previewVisListeners = docListeners.get('visibilitychange');
           expect(previewVisListeners?.size ?? 0).toBe(1);
+
+          // Hidden transition in real preview mode (runState === null): must not throw and must not write storage
+          storageWrites = 0;
+          visState = 'hidden';
+          expect(() => {
+            for (const fn of [...(previewVisListeners ?? [])]) fn();
+          }).not.toThrow();
+          expect(storageWrites).toBe(0);
+
+          // Visible transition self-heals direct canvas
           previewAccess.stageDirty = false;
           visState = 'visible';
           for (const fn of [...(previewVisListeners ?? [])]) fn();
           expect(previewAccess.stageDirty).toBe(true);
         } finally {
           previewScene.dispose();
+          if (savedWin) Object.defineProperty(globalThis, 'window', savedWin);
+          else delete (globalThis as Record<string, unknown>).window;
+          if (savedStorage) Object.defineProperty(globalThis, 'localStorage', savedStorage);
+          else delete (globalThis as Record<string, unknown>).localStorage;
         }
         expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
         // Post-dispose calls to handlers remain inert
@@ -1609,6 +1651,46 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
         previewAccess.handleVisibilityChange();
         previewAccess.handleDirectCanvasContextRestored();
         expect(previewAccess.stageDirty).toBe(false);
+
+        // Audit #7: partial Node document mock (no HTMLElement, no getElementById, no add/removeEventListener,
+        // and throwing document.removeEventListener) must never throw in resolveUiContainer / create / dispose
+        delete (globalThis as Record<string, unknown>).HTMLElement;
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          writable: true,
+          value: { body: null },
+        });
+        const partialScene = new ExploreScene();
+        const partialAccess = partialScene as unknown as SceneInternalAccess & {
+          resolveUiContainer: () => HTMLElement | null;
+        };
+        expect(() => partialAccess.resolveUiContainer()).not.toThrow();
+        expect(partialAccess.resolveUiContainer()).toBeNull();
+        expect(() => partialScene.create()).not.toThrow();
+        expect(() => partialScene.dispose()).not.toThrow();
+
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          writable: true,
+          value: {
+            body: null,
+            visibilityState: 'visible',
+            addEventListener: () => {},
+            removeEventListener: () => {
+              throw new Error('detached document proxy');
+            },
+          },
+        });
+        const throwDocScene = new ExploreScene();
+        const throwDocAccess = throwDocScene as unknown as SceneInternalAccess & {
+          directCanvasTarget: unknown;
+        };
+        expect(() => throwDocScene.create()).not.toThrow();
+        expect(throwDocAccess.usingDirectGameCanvas).toBe(true);
+        expect(() => throwDocScene.dispose()).not.toThrow();
+        expect(throwDocAccess.directCanvasTarget).toBeNull();
+        expect(throwDocAccess.stageCtx).toBeNull();
+        expect(throwDocAccess.usingDirectGameCanvas).toBe(false);
       } finally {
         if (savedDoc) Object.defineProperty(globalThis, 'document', savedDoc);
         else delete (globalThis as Record<string, unknown>).document;

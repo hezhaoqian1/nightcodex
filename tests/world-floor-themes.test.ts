@@ -1335,9 +1335,9 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
     expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.3))).toBe(true);
     expect(f2Rec.styles.includes(withAlpha(p2.abyssBg, 0.76))).toBe(true);
     expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.16))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha(p2.accentDark, 0.5))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha(p2.accentMid, 0.36))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha(p2.accentBright, 0.22))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha('#1C2C21', 0.12))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha('#314939', 0.04))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha('#506E5A', 0.04))).toBe(true);
 
     // 5. 3F seal court removes diagonal X clutter, uses warm parchment-pewter rim (R > G > B, separated from 5F violet), and restricts bronze brackets to even parity
     const p3 = FLOOR_THEMES[3].palette;
@@ -1805,7 +1805,7 @@ describe('Static dungeon cache & gradient cache floor-transition safety', () => 
     drawDungeonViewport(directF2.ctx, buildDungeonView(2), VIEWPORT.width, VIEWPORT.height, 0);
 
     const expectedF1Vignette = `R(0:${withAlpha(p1.abyssBg, 0)},0.62:${withAlpha(p1.abyssBg, 0.08)},0.86:${withAlpha(p1.abyssBg, 0.34)},1:${withAlpha(p1.abyssBg, 0.62)})`;
-    const expectedF2Vignette = `R(0:${withAlpha(p2.abyssBg, 0)},0.58:${withAlpha(p2.wallFace, 0.14)},0.82:${withAlpha(p2.abyssBg, 0.36)},1:${withAlpha(p2.abyssBg, 0.62)})`;
+    const expectedF2Vignette = `R(0:${withAlpha(p2.abyssBg, 0)},0.46:${withAlpha(p2.accentMid, 0.035)},0.66:${withAlpha(p2.accentDark, 0.12)},0.84:${withAlpha(p2.abyssBg, 0.38)},1:${withAlpha(p2.abyssBg, 0.62)})`;
     const expectedOuterR = Math.hypot(VIEWPORT.width * 0.5, VIEWPORT.height * 0.5) * 1.04;
 
     expect(directF1.styles.includes(expectedF1Vignette), '1F direct vignette must stay bit-identical').toBe(true);
@@ -2821,12 +2821,33 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       .slice(pass2cPathStart + 1, pass2cClipIdx)
       .filter((o) => o.op === 'rect')
       .map((o) => o.geometry);
-    expect(pass2cClipRects.length).toBe(45); // 8x6 interior = 48 minus wall (4,3), hidden (1,1), explored (2,6)
-    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 2 * fracTileSize).toFixed(1)},${(fracOriginY + 1 * fracTileSize).toFixed(1)},`))).toBe(true);
-    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 3 * fracTileSize).toFixed(1)},${(fracOriginY + 3 * fracTileSize).toFixed(1)},`))).toBe(true);
-    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 1 * fracTileSize).toFixed(1)},${(fracOriginY + 1 * fracTileSize).toFixed(1)},`))).toBe(false);
-    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 2 * fracTileSize).toFixed(1)},${(fracOriginY + 6 * fracTileSize).toFixed(1)},`))).toBe(false);
-    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 4 * fracTileSize).toFixed(1)},${(fracOriginY + 3 * fracTileSize).toFixed(1)},`))).toBe(false);
+    // Bbox-filtered & horizontally run-merged Pass 2c clip emits strictly <= 6 rects (down from 45 unmerged)
+    // covering visible beacon tiles (2,1) & (3,3) while strictly excluding wall (4,3), hidden (1,1), explored (2,6)
+    // via full spatial rect parsing (catching any horizontally merged strip leak into adjacent walls/fog).
+    expect(pass2cClipRects.length).toBeGreaterThanOrEqual(2);
+    expect(pass2cClipRects.length).toBeLessThanOrEqual(6);
+    const parsedPass2cRects = pass2cClipRects.map((g) => {
+      const m = /^rect\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(g);
+      expect(m, `Pass 2c clip rect must match rect(x,y,w,h): ${g}`).not.toBeNull();
+      return {
+        x: Number(m?.[1] ?? Number.NaN),
+        y: Number(m?.[2] ?? Number.NaN),
+        w: Number(m?.[3] ?? Number.NaN),
+        h: Number(m?.[4] ?? Number.NaN),
+      };
+    });
+    const coversTile = (gx: number, gy: number): boolean => {
+      const cx = fracOriginX + (gx + 0.5) * fracTileSize;
+      const cy = fracOriginY + (gy + 0.5) * fracTileSize;
+      return parsedPass2cRects.some(
+        (r) => cx >= r.x - 0.1 && cx <= r.x + r.w + 0.1 && cy >= r.y - 0.1 && cy <= r.y + r.h + 0.1,
+      );
+    };
+    expect(coversTile(2, 1), 'Pass 2c clip must cover visible beacon tile (2,1)').toBe(true);
+    expect(coversTile(3, 3), 'Pass 2c clip must cover visible beacon tile (3,3)').toBe(true);
+    expect(coversTile(1, 1), 'Pass 2c clip must strictly exclude hidden tile (1,1)').toBe(false);
+    expect(coversTile(2, 6), 'Pass 2c clip must strictly exclude explored tile (2,6)').toBe(false);
+    expect(coversTile(4, 3), 'Pass 2c clip must strictly exclude adjacent wall tile (4,3)').toBe(false);
     // Both fractional beacons must be painted strictly inside the Pass 2c clip block (before Pass 3).
     const pass2cOps = fracRec.ops.slice(pass2cClipIdx + 1, pass3WalkClipIdx);
     expect(pass2cOps.filter((o) => o.op === 'fill' && o.style === PALETTE.textPrimary)).toHaveLength(2);
@@ -2889,7 +2910,9 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
           op.op === 'fill' &&
           op.style === PALETTE.amberPrimary &&
           op.alpha !== undefined &&
-          op.alpha < 1
+          op.alpha < 1 &&
+          idx > 0 &&
+          rec.ops[idx - 1]!.op === 'arc'
         ) {
           auraAlphas.push(op.alpha);
         }
@@ -3512,10 +3535,9 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     };
 
     // 1. Direct fallback mode:
-    //    - On 'warning'/'surge' (which paint a center flood wash): flooded static seals (relic, encounter, vault, altar, entrance)
-    //      re-stamp strictly AFTER the last corrodeTide overlay op!
-    //    - On 'calm' (outer corner L-ticks only, strictly disjoint from seals): static seals draw ONCE in the static pass
-    //      (never double-composited after corrodeTide!).
+    //    - Across ALL 3 phases ('calm', 'warning', 'surge'): Pass 1 defers flooded visible static seals
+    //      (relic, encounter, vault, altar, entrance) so Pass 2a draws them EXACTLY ONCE strictly AFTER
+    //      the last corrodeTide overlay op (eliminating 2x double-compositing in warning/surge!).
     //    - Across ALL 3 phases: flooded animated 'exit' & 'boss' seals render ONCE in Pass 2b strictly AFTER corrodeTide!
     for (const phase of ['calm', 'warning', 'surge'] as const) {
       const rec = createRecordingCtx();
@@ -3528,46 +3550,42 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       const phaseTideStyles = tideStylesByPhase[phase];
       let lastTideIdx = -1;
       for (let i = 0; i < rec.ops.length; i += 1) {
-        const op = rec.ops[i]!;
-        if ((op.op === 'fill' || op.op === 'stroke') && op.style !== undefined && phaseTideStyles.includes(op.style)) {
+        const op = rec.ops[i];
+        if (op !== undefined && (op.op === 'fill' || op.op === 'stroke') && op.style !== undefined && phaseTideStyles.includes(op.style)) {
           lastTideIdx = i;
         }
       }
       expect(lastTideIdx, `phase=${phase}: corrodeTide ops must be present`).toBeGreaterThan(-1);
 
       const afterTideOps = rec.ops.slice(lastTideIdx + 1);
-      const shouldRestampStatic = phase !== 'calm';
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.jadeBright),
-        `phase=${phase}: flooded relic seal stroke post-tide re-stamp=${shouldRestampStatic}`,
-      ).toBe(shouldRestampStatic);
+        `phase=${phase}: flooded relic seal stroke must paint strictly AFTER corrodeTide`,
+      ).toBe(true);
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.foeOchre),
-        `phase=${phase}: flooded encounter seal stroke post-tide re-stamp=${shouldRestampStatic}`,
-      ).toBe(shouldRestampStatic);
+        `phase=${phase}: flooded encounter seal stroke must paint strictly AFTER corrodeTide`,
+      ).toBe(true);
       expect(
         afterTideOps.some((o) => o.op === 'strokeRect' && o.style === PALETTE.amberBright),
-        `phase=${phase}: flooded vault seal stroke post-tide re-stamp=${shouldRestampStatic}`,
-      ).toBe(shouldRestampStatic);
+        `phase=${phase}: flooded vault seal stroke must paint strictly AFTER corrodeTide`,
+      ).toBe(true);
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.weaknessViolet),
-        `phase=${phase}: flooded altar seal stroke post-tide re-stamp=${shouldRestampStatic}`,
-      ).toBe(shouldRestampStatic);
+        `phase=${phase}: flooded altar seal stroke must paint strictly AFTER corrodeTide`,
+      ).toBe(true);
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.textPrimary),
-        `phase=${phase}: flooded entrance seal stroke post-tide re-stamp=${shouldRestampStatic}`,
-      ).toBe(shouldRestampStatic);
-      if (phase === 'calm') {
-        // Static seals must draw ONCE total on 'calm' (no double-compositing!).
-        expect(rec.ops.filter((o) => o.op === 'stroke' && o.style === PALETTE.jadeBright)).toHaveLength(1);
-        expect(rec.ops.filter((o) => o.op === 'strokeRect' && o.style === PALETTE.amberBright)).toHaveLength(1);
-      }
-      // Flooded animated 'exit' and 'boss' inner full-opacity emblem strokes (alpha === 1) draw ONCE after tide (in Pass 2b)!
-      // On 'warning'/'surge' vault clasp adds 1 full-opacity amberBright stroke (total 3); on 'calm' only exit's 2 render post-tide.
+        `phase=${phase}: flooded entrance seal stroke must paint strictly AFTER corrodeTide`,
+      ).toBe(true);
+      // Static seals must draw ONCE total across ALL 3 phases (no double-compositing in calm/warning/surge!).
+      expect(rec.ops.filter((o) => o.op === 'stroke' && o.style === PALETTE.jadeBright)).toHaveLength(1);
+      expect(rec.ops.filter((o) => o.op === 'strokeRect' && o.style === PALETTE.amberBright)).toHaveLength(1);
+      // Flooded deferred 'vault' clasp (1) + animated 'exit' (2) = 3 full-opacity amberBright strokes post-tide across ALL 3 phases!
       expect(
         afterTideOps.filter((o) => o.op === 'stroke' && o.style === PALETTE.amberBright && (o.alpha ?? 1) === 1),
-        `phase=${phase}: flooded animated exit seal must render once in Pass 2b without double-draw`,
-      ).toHaveLength(shouldRestampStatic ? 3 : 2);
+        `phase=${phase}: flooded vault (1) + animated exit (2) must render once post-tide without double-draw`,
+      ).toHaveLength(3);
       expect(
         afterTideOps.filter((o) => o.op === 'stroke' && o.style === PALETTE.dangerCoral && (o.alpha ?? 1) === 1),
         `phase=${phase}: flooded animated boss seal must render once in Pass 2b without double-draw`,
@@ -4339,7 +4357,7 @@ describe('1F Courtyard & 2F Broken-Stele Cloister architectural paving, corridor
       expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.4))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.wallTrimSubtle, 0.58))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.42))).toBe(true);
-      expect(patch.styles.includes(withAlpha(p2.accentBright, 0.24))).toBe(true);
+      expect(patch.styles.includes(withAlpha('#506E5A', 0.15))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.abyssBg, 0.8))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.38))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.abyssBg, 0.78))).toBe(true);
@@ -17254,7 +17272,7 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     // Layer A Variant tokens
     const v0HalfWashStyle = withAlpha(p2.floorWash, 0.28);
     const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.42);
-    const v0FracVeinStyle = withAlpha(p2.accentBright, 0.24);
+    const v0FracVeinStyle = withAlpha('#506E5A', 0.15);
     const v0FracDarkStyle = withAlpha(p2.abyssBg, 0.8);
     const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.38);
 
@@ -17270,8 +17288,8 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
 
     // Layer C Weathering tokens
-    const lichenDarkStyle = withAlpha(p2.accentDark, 0.2);
-    const lichenMidStyle = withAlpha(p2.accentMid, 0.12);
+    const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
+    const lichenMidStyle = withAlpha('#314939', 0.1);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
     const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.24);
 
@@ -17544,8 +17562,8 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.38);
     const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.38);
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
-    const lichenDarkStyle = withAlpha(p2.accentDark, 0.2);
-    const lichenMidStyle = withAlpha(p2.accentMid, 0.12);
+    const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
+    const lichenMidStyle = withAlpha('#314939', 0.1);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
     const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.24);
 
@@ -17903,7 +17921,7 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.4);
     const v0HalfWashStyle = withAlpha(p2.floorWash, 0.28);
     const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.42);
-    const v0FracVeinStyle = withAlpha(p2.accentBright, 0.24);
+    const v0FracVeinStyle = withAlpha('#506E5A', 0.15);
     const v0FracDarkStyle = withAlpha(p2.abyssBg, 0.8);
     const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.38);
     const v1MidWashStyle = withAlpha(p2.floorWash, 0.78);
@@ -17914,8 +17932,8 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.38);
     const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.38);
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
-    const lichenDarkStyle = withAlpha(p2.accentDark, 0.2);
-    const lichenMidStyle = withAlpha(p2.accentMid, 0.12);
+    const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
+    const lichenMidStyle = withAlpha('#314939', 0.1);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
     const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.24);
 

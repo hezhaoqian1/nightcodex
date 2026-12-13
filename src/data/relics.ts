@@ -358,10 +358,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.13,
+      value: 1.12,
     },
     benefitText: '每当以技能或回声击破敌方护盾（回合末腐蚀破盾不触发），立刻额外施加 2 层「虚弱」（受 5 层上限约束），专为破盾结契队打造「碎盾即锁息」连段',
-    drawbackText: '持网欺身破甲疏于自守，全队承受的敌方攻击与回声伤害提高 13%，面对无盾快攻敌阵将承受严峻血线压力（多件承伤增幅叠加至多 +200% / ×3.00，涵盖敌技、首领绝技与回声，不含腐蚀结算）',
+    drawbackText: '持网欺身破甲疏于自守，全队承受的敌方攻击与回声伤害提高 12%，面对无盾快攻敌阵将承受严峻血线压力（多件承伤增幅叠加至多 +200% / ×3.00，涵盖敌技、首领绝技与回声，不含腐蚀结算）',
     lore: '细密乌铁丝编成的古旧缠锁之器，专为在夜兽石甲崩裂的刹那顺势收束灵息。',
   },
   {
@@ -524,7 +524,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '寒玉残璧',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['shield', 'sustain', 'tempo'],
+    synergyTags: ['shield', 'seal', 'tempo'],
     benefit: {
       type: 'start_shield',
       value: 16,
@@ -597,17 +597,17 @@ export const RELICS: readonly RelicDef[] = [
     name: '巡廊木盾',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'shield', 'tempo', 'sustain'],
+    synergyTags: ['dungeon', 'shield', 'tempo', 'seal'],
     benefit: {
       type: 'start_shield',
       value: 10,
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.07,
+      value: -0.06,
     },
     benefitText: '每场战斗开场为首发夜兽赋予 10 点木盾且不减输出，每入一室皆能稳稳缓冲首轮冲击',
-    drawbackText: '负盾夜巡耗神费力，过层休整回血削减 7%，长线损耗须靠每战再生木盾或战内回复兜底（存活基础 20%、下限 0% 不扣血；倒地复苏同受影响，基础 25%、钳制 5%–75%）',
+    drawbackText: '负盾夜巡耗神费力，过层休整回血削减 6%，长线损耗须靠每战再生木盾或战内回复兜底（存活基础 20%、下限 0% 不扣血；倒地复苏同受影响，基础 25%、钳制 5%–75%）',
     lore: '荒城夜卒弃于石阶的包铁硬木圆盾，盾面刀痕犹在，宜于守巷迎敌却累于长途休整。',
   },
   {
@@ -695,10 +695,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.94,
+      value: 0.93,
     },
     benefitText: '每当以技能或回声击破敌方护盾（回合末腐蚀破盾不触发），额外施加 1 层「虚弱」（受 5 层上限约束）且保留完整输出与休整，顺势抢抓碎盾结契窗口',
-    drawbackText: '骨钩轻锋难护周身，全队最大气血上限降低 6%，面对无盾快攻敌阵须谨慎稳控血线',
+    drawbackText: '骨钩轻锋难护周身，全队最大气血上限降低 7%，面对无盾快攻敌阵须谨慎稳控血线',
     lore: '兽骨打磨的倒刺钩镰，专于护盾龟裂的刹那勾出破绽，握柄常年透着阴冷寒气。',
   },
   {
@@ -877,7 +877,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '戍关石甲',
     category: 'dungeon',
     rarity: 'uncommon',
-    synergyTags: ['dungeon', 'shield', 'tank', 'tempo', 'sustain'],
+    synergyTags: ['dungeon', 'shield', 'tank', 'tempo', 'seal'],
     benefit: {
       type: 'start_shield',
       value: 15,
@@ -941,10 +941,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.3,
+      value: -0.26,
     },
     benefitText: '每当以技能或回声击破敌方护盾（回合末腐蚀破盾不触发），立刻额外施加 3 层「虚弱」（至多叠至 5 层上限），单次破盾即可强力压低敌攻',
-    drawbackText: '重锁镇煞令夜兽惊惧抗拒，全队结契成功率降低 30%，须舍弃频繁结契、转向纯战强拆破盾压攻推进（多件结契减成叠加至多 -50%，最终结契率保底 5%）',
+    drawbackText: '重锁镇煞令夜兽惊惧抗拒，全队结契成功率降低 26%，须舍弃频繁结契、转向纯战强拆破盾压攻推进（多件结契减成叠加至多 -50%，最终结契率保底 5%）',
     lore: '旧地宫铁门遗落的玄铁连环锁，专趁夜兽护壁碎裂刹那扣锁其气脉，令其攻势顿竭。',
   },
 
@@ -1100,7 +1100,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '青纱暗披',
     category: 'dungeon',
     rarity: 'uncommon',
-    synergyTags: ['dungeon', 'tank', 'sustain', 'scout'],
+    synergyTags: ['dungeon', 'tank', 'seal', 'scout'],
     benefit: {
       type: 'incoming_damage_mult',
       value: 0.9,
@@ -1580,14 +1580,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'tank', 'bruiser', 'sustain', 'ember'],
     benefit: {
       type: 'max_hp_mult',
-      value: 1.17,
+      value: 1.18,
     },
     drawback: {
       type: 'bond_rate_bonus',
       value: -0.24,
     },
     benefitText:
-      '铁铠护脉令全队最大气血上限提高 17% 且保留完整过层休整与直伤，显著撑开重坦与燃血队血池',
+      '铁铠护脉令全队最大气血上限提高 18% 且保留完整过层休整与直伤，显著撑开重坦与燃血队血池',
     drawbackText:
       '重铠杀气凛冽隔绝灵息，全队结契成功率降低 24%，彻底转向纯战厚血硬撼深层强敌（多件结契减成叠加至多 -50%，最终结契率保底 5%）',
     lore: '古关城楼卸下的玄铁札甲，披之气血充沛如岳镇长廊，唯铁甲寒威令夜兽望而却步。',
@@ -1672,12 +1672,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.15,
+      value: -0.06,
     },
     benefitText:
       '兵符催阵提振锋芒，全队所有技能及状态引爆伤害提高 6%，补强前期跨族直攻与引爆清场（多件伤害增幅叠加至多 +200% / ×3.00）',
     drawbackText:
-      '军符杀气凛冽惊散兽魂，全队结契成功率降低 15%，舍弃高频结契、专走纯战推进（多件结契减成叠加至多 -50%，最终结契率保底 5%）',
+      '军符杀气凛冽惊散兽魂，全队结契成功率降低 6%，舍弃高频结契、专走纯战推进（多件结契减成叠加至多 -50%，最终结契率保底 5%）',
     lore: '旧戍营掘出的半枚青铜虎符，符背刻有催阵急令，执之全队锐气渐盛却令夜兽难近其锋。',
   },
   {
@@ -1994,13 +1994,13 @@ export const RELICS: readonly RelicDef[] = [
       value: 2,
     },
     drawback: {
-      type: 'damage_mult',
-      value: 0.96,
+      type: 'hostility_delta',
+      value: 10,
     },
     benefitText:
-      '任意族夜兽施加「易伤」时额外 +2 层且保留完整血池、休整与结契窗口，单轮即可迅速叠近 4 层封顶易伤增幅（+48%，余层可叠至 99 层延长回合末衰减续航），放大跨族破甲集火与引爆收官威力',
+      '任意族夜兽施加「易伤」时额外 +2 层且保留完整血池、直伤与过层休整，单轮即可迅速叠近 4 层封顶易伤增幅（+48%，余层可叠至 99 层延长回合末衰减续航），放大跨族破甲集火与引爆收官威力',
     drawbackText:
-      '错齿铜矛偏重撕甲留隙而微敛首击直锋，全队直接伤害降低 4%（引爆结算不受此减成），更宜依托多层易伤与状态引爆破壁清场（多件直伤减成叠加至多 -75% / ×0.25）',
+      '错齿铜矛寒锋惊兽，敌方开场初始敌意提高 10 点，须借叠弱或安抚稳控结契节奏，更宜依托多层易伤与状态引爆破壁清场',
     lore: '旧武库尘封的倒刺青铜短矛，矛身错锋专撕石甲裂隙，以寸寸破绽换取后手致命一击。',
   },
   {
@@ -2079,12 +2079,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'hostility_delta',
-      value: 37,
+      value: 39,
     },
     benefitText:
       '磐石重铠固本培元，全队最大气血上限提高 13% 且保留完整直伤、过层休整与探索视野，稳步拓宽正面推进的承伤容错',
     drawbackText:
-      '重甲行廊石声沉响惊动暗兽，敌方开场初始敌意提高 37 点，强行结契时须多加安抚或专走纯战推进',
+      '重甲行廊石声沉响惊动暗兽，敌方开场初始敌意提高 39 点，强行结契时须多加安抚或专走纯战推进',
     lore: '旧城暗关守卒遗落的青石鳞片护铠，披之周身气血厚实沉稳，唯步履铿然易引廊中夜兽警觉。',
   },
   {
@@ -2189,13 +2189,13 @@ export const RELICS: readonly RelicDef[] = [
       value: 1,
     },
     drawback: {
-      type: 'hostility_delta',
-      value: 10,
+      type: 'max_hp_mult',
+      value: 0.96,
     },
     benefitText:
-      '任意夜兽每次施加「易伤」时额外 +1 层（4 层封顶易伤增幅 +48%，余层可叠至 99 层延长回合末衰减续航）且保留完整血池、直伤与过层休整，补足前期破甲集火输出',
+      '任意夜兽每次施加「易伤」时额外 +1 层（4 层封顶易伤增幅 +48%，余层可叠至 99 层延长回合末衰减续航）且保留完整直伤、结契率与过层休整，补足前期破甲集火输出',
     drawbackText:
-      '缺锋锥寒惊扰暗廊兽群，敌方开场初始敌意提高 10 点，更宜凭先手破甲集火速决战局',
+      '缺锋锥寒反伤持器者气脉，全队最大气血上限降低 4%，更宜凭先手破甲集火速决战局',
     lore: '石阶缝间拾得的缺刃铁锥，锥锋虽已崩损，专刺甲隙却仍能撕开一层脆弱破口。',
   },
   {
@@ -2338,14 +2338,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['echo', 'burst'],
     benefit: {
       type: 'echo_ratio_bonus',
-      value: 0.38,
+      value: 0.36,
     },
     drawback: {
       type: 'max_hp_mult',
       value: 0.97,
     },
     benefitText:
-      '回合末与换阵待发「回声」余响伤害提高 38%（×1.38；当前仅幽鸣族技能附带回声；多件回声增幅叠加至多 +200% / ×3.00）且保留完整视野、直伤、结契与过层休整，温和补强幽鸣回声连击节奏',
+      '回合末与换阵待发「回声」余响伤害提高 36%（×1.36；当前仅幽鸣族技能附带回声；多件回声增幅叠加至多 +200% / ×3.00）且保留完整视野、直伤、结契与过层休整，温和补强幽鸣回声连击节奏',
     drawbackText:
       '铁木重牌微耗气脉，全队最大气血上限降低 3%，须借高频回声与换阵控损稳住前排',
     lore: '坍塌驿站门槛下挖出的包铜铁木手牌，牌面空腔能聚音回荡，令阵间余响倍增。',

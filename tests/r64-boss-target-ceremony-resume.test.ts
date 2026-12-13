@@ -473,7 +473,12 @@ describe('R64 Core UX & Mid-Battle Resume Fixes', () => {
         expect(scene.selectedTargetIndex).toBe(0);
         expect(scene.hasManualTargetSelection).toBe(false);
 
-        // Player [Tab]s 0 -> 1 -> 0 so Boss[0] is manually locked (hasManualTargetSelection = true)
+        // [R105-Play-1]: 1st [Tab] locks front Boss[0] directly (hasManualTargetSelection = true);
+        // 2nd [Tab] cycles 0 -> 1, 3rd wraps back 1 -> 0.
+        scene.onKeyDown(makeKey('Tab'));
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(true);
+
         scene.onKeyDown(makeKey('Tab'));
         expect(scene.selectedTargetIndex).toBe(1);
         expect(scene.hasManualTargetSelection).toBe(true);
@@ -556,10 +561,7 @@ describe('R64 Core UX & Mid-Battle Resume Fixes', () => {
         for (let i = 0; i < 6; i += 1) {
           scene.update(1000 + i * 50, 50);
         }
-        scene.onKeyDown(makeKey('Tab')); // 0 -> 2
-        expect(scene.selectedTargetIndex).toBe(2);
-        expect(scene.hasManualTargetSelection).toBe(true);
-        scene.onKeyDown(makeKey('Tab')); // 2 -> 0 (manually locked onto Boss[0])
+        scene.onKeyDown(makeKey('Tab')); // [R105-Play-1] 1st [Tab] locks front Boss[0] directly
         expect(scene.selectedTargetIndex).toBe(0);
         expect(scene.hasManualTargetSelection).toBe(true);
 

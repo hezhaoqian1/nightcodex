@@ -1183,7 +1183,9 @@ describe('R45-A Item 2: Vault Offer Modal (藏器宝库) DOM, Copy & Keyboard De
     // 2. Ignores modifier combos & editable targets
     activeEnv.dispatchWindowKeyDown({ code: 'Digit1', key: '1', ctrlKey: true });
     const fakeInput = new FakeElement('input');
+    activeEnv.host.appendChild(fakeInput);
     activeEnv.dispatchWindowKeyDown({ code: 'Digit2', key: '2', target: fakeInput as unknown as EventTarget });
+    fakeInput.remove();
     expect(chosen).toEqual([]);
 
     // 3. Shortcuts: [1]/Numpad1 -> plunder, [2]/Numpad2 -> skim, [0]/Numpad0/KeyS/Escape -> leave

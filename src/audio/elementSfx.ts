@@ -57,6 +57,24 @@ export interface ProceduralVoiceResources {
   readonly rng: () => number;
   readonly sources: AudioScheduledSourceNode[];
   readonly nodes: AudioNode[];
+  /**
+   * Optional static output filter provider (e.g. `NightcodexAudio.getOrCreateStaticSfxFilter`).
+   * Returned filters are strictly static (constant type/frequency/Q, zero AudioParam automation),
+   * already connected to `dest`, and lifecycle-managed by the provider (must not be pushed to
+   * `nodes[]` or re-connected to `dest` by the voice builder).
+   */
+  readonly getStaticFilter?: (
+    type: BiquadFilterType,
+    frequencyHz: number,
+    q: number,
+    t: number,
+  ) => BiquadFilterNode;
+  /**
+   * Optional exclusive recyclable dynamic filter provider (e.g. `NightcodexAudio.acquireDynamicSfxFilter`).
+   * Returned filters remain exclusive to the active voice, are pushed to `nodes[]` by the builder,
+   * and are reclaimed by the provider only on natural voice completion.
+   */
+  readonly acquireDynamicFilter?: () => BiquadFilterNode;
 }
 
 export interface ElementalCombatVoiceInput extends ProceduralVoiceResources {
@@ -548,6 +566,9 @@ export class CombatBurstLimiter {
 }
 
 export function resolveCombatPriority(params: ElementalCombatSfxParams): CombatBurstPriority {
+  if (params == null || typeof params !== 'object') {
+    return 'normal';
+  }
   const tier = sanitizeTier(params.tier);
   const relation = sanitizeRelation(params.relation);
   if (params.isCrit === true || tier === 'ultimate' || relation === 'advantage') {
@@ -666,6 +687,23 @@ function createTrackedOscillator(
   return osc;
 }
 
+function readAcquireDynamicFilter(
+  source: unknown,
+): (() => BiquadFilterNode) | undefined {
+  if (typeof source !== 'object' || source === null || Array.isArray(source)) {
+    return undefined;
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(source, 'acquireDynamicFilter')) {
+      return undefined;
+    }
+    const candidate = (source as Record<string, unknown>)['acquireDynamicFilter'];
+    return typeof candidate === 'function' ? (candidate as () => BiquadFilterNode) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function createTrackedFilter(
   ctx: AudioContext,
   nodes: AudioNode[],
@@ -673,8 +711,12 @@ function createTrackedFilter(
   frequencyHz: number,
   q: number,
   t: number,
+  acquireDynamicFilter?: () => BiquadFilterNode,
 ): BiquadFilterNode {
-  const filter = ctx.createBiquadFilter();
+  const filter =
+    typeof acquireDynamicFilter === 'function'
+      ? acquireDynamicFilter()
+      : ctx.createBiquadFilter();
   nodes.push(filter);
   filter.type = type;
   const safeHz = sanitizeFrequency(frequencyHz, ctx.sampleRate);
@@ -731,7 +773,13 @@ function createBoundedNoiseSource(
 }
 
 function hasUsableBuffer(buffer: AudioBuffer | null): buffer is AudioBuffer {
-  return buffer !== null && Number.isFinite(buffer.duration) && buffer.duration > 0;
+  return (
+    buffer !== null &&
+    Number.isFinite(buffer.duration) &&
+    buffer.duration > 0 &&
+    Number.isFinite(buffer.length) &&
+    buffer.length > 0
+  );
 }
 
 // =============================================================================
@@ -759,6 +807,77 @@ interface ElementBuildContext {
   readonly rng: () => number;
   readonly sources: AudioScheduledSourceNode[];
   readonly nodes: AudioNode[];
+  readonly getStaticFilter?: (
+    type: BiquadFilterType,
+    frequencyHz: number,
+    q: number,
+    t: number,
+  ) => BiquadFilterNode;
+  readonly acquireDynamicFilter?: () => BiquadFilterNode;
+}
+
+/**
+ * Obtains a strictly static (zero AudioParam automation) output filter connected to `b.dest`.
+ * When `b.getStaticFilter` is provided, delegates lifecycle and `.connect(dest)` ownership to the
+ * provider without pushing the shared bus filter to `b.nodes` or mutating its AudioParams.
+ * When omitted, falls back to a tracked transient filter connected directly to `b.dest`.
+ */
+function createStaticOutputFilter(
+  b: ElementBuildContext,
+  type: BiquadFilterType,
+  frequencyHz: number,
+  q: number,
+  t: number,
+): BiquadFilterNode {
+  const safeHz = sanitizeFrequency(frequencyHz, b.ctx.sampleRate);
+  const safeQ = sanitizeQ(q);
+  if (b.getStaticFilter !== undefined) {
+    return b.getStaticFilter(type, safeHz, safeQ, t);
+  }
+  const filter = createTrackedFilter(
+    b.ctx,
+    b.nodes,
+    type,
+    safeHz,
+    safeQ,
+    t,
+    b.acquireDynamicFilter,
+  );
+  filter.connect(b.dest);
+  return filter;
+}
+
+/**
+ * Creates an element output lowpass filter that damps downward post-onset when
+ * `b.postOnsetLpDampMul < 1.0` (always transient) and otherwise delegates to
+ * `createStaticOutputFilter` for shared bus reuse.
+ */
+function createDampableOutputLowpass(
+  b: ElementBuildContext,
+  startHz: number,
+  q: number,
+  t: number,
+  dampSec: number,
+): BiquadFilterNode {
+  if (b.postOnsetLpDampMul < 1.0) {
+    const lp = createTrackedFilter(
+      b.ctx,
+      b.nodes,
+      'lowpass',
+      startHz,
+      q,
+      t,
+      b.acquireDynamicFilter,
+    );
+    expRampParam(
+      lp.frequency,
+      sanitizeFrequency(startHz * b.postOnsetLpDampMul, b.ctx.sampleRate),
+      t + dampSec,
+    );
+    lp.connect(b.dest);
+    return lp;
+  }
+  return createStaticOutputFilter(b, 'lowpass', startHz, q, t);
 }
 
 /**
@@ -769,7 +888,7 @@ interface ElementBuildContext {
  * - Capped cleanly through a 5400Hz lowpass (zero ear-piercing harshness).
  */
 function buildMetalVoice(b: ElementBuildContext): void {
-  const { ctx, dest, t, effectiveBasePeak, cutoffMul, decayMul, tierDecayMul, sources, nodes } = b;
+  const { ctx, t, effectiveBasePeak, cutoffMul, decayMul, tierDecayMul, sources, nodes } = b;
   const hasShimmer = b.tier === 'ultimate' || b.isCrit;
   // Core layer weights sum strictly <= 1.00× basePeak while holding primary partial fixed at 0.49
   const scrapeWeight = hasShimmer ? 0.22 : 0.23;
@@ -779,15 +898,7 @@ function buildMetalVoice(b: ElementBuildContext): void {
   const transientAtk = hasShimmer ? 0.003 : 0.002;
 
   const masterLpStartHz = Math.min(5400, 5400 * cutoffMul);
-  const masterLp = createTrackedFilter(ctx, nodes, 'lowpass', masterLpStartHz, 0.85, t);
-  if (b.postOnsetLpDampMul < 1.0) {
-    expRampParam(
-      masterLp.frequency,
-      sanitizeFrequency(masterLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
-      t + 0.055,
-    );
-  }
-  masterLp.connect(dest);
+  const masterLp = createDampableOutputLowpass(b, masterLpStartHz, 0.85, t, 0.055);
 
   if (hasUsableBuffer(b.whiteNoiseBuffer)) {
     const scrapeDur = 0.045 * decayMul;
@@ -799,8 +910,24 @@ function buildMetalVoice(b: ElementBuildContext): void {
       b.rng,
     );
 
-    const scrapeHp = createTrackedFilter(ctx, nodes, 'highpass', 2200 * cutoffMul, 0.9, t);
-    const scrapeBp = createTrackedFilter(ctx, nodes, 'bandpass', 3200 * cutoffMul, 3.5, t);
+    const scrapeHp = createTrackedFilter(
+      ctx,
+      nodes,
+      'highpass',
+      2200 * cutoffMul,
+      0.9,
+      t,
+      b.acquireDynamicFilter,
+    );
+    const scrapeBp = createTrackedFilter(
+      ctx,
+      nodes,
+      'bandpass',
+      3200 * cutoffMul,
+      3.5,
+      t,
+      b.acquireDynamicFilter,
+    );
     expRampParam(
       scrapeBp.frequency,
       sanitizeFrequency(4800 * cutoffMul, ctx.sampleRate),
@@ -889,18 +1016,10 @@ function buildMetalVoice(b: ElementBuildContext): void {
  * - Warm wood lowpass cap at 1600Hz.
  */
 function buildWoodVoice(b: ElementBuildContext): void {
-  const { ctx, dest, t, effectiveBasePeak, cutoffMul, decayMul, tierDecayMul, sources, nodes } = b;
+  const { ctx, t, effectiveBasePeak, cutoffMul, decayMul, tierDecayMul, sources, nodes } = b;
 
   const woodLpStartHz = 1600 * cutoffMul;
-  const woodLp = createTrackedFilter(ctx, nodes, 'lowpass', woodLpStartHz, 0.9, t);
-  if (b.postOnsetLpDampMul < 1.0) {
-    expRampParam(
-      woodLp.frequency,
-      sanitizeFrequency(woodLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
-      t + 0.05,
-    );
-  }
-  woodLp.connect(dest);
+  const woodLp = createDampableOutputLowpass(b, woodLpStartHz, 0.9, t, 0.05);
 
   if (hasUsableBuffer(b.pinkNoiseBuffer)) {
     const whipDur = 0.085 * tierDecayMul * decayMul;
@@ -912,7 +1031,15 @@ function buildWoodVoice(b: ElementBuildContext): void {
       b.rng,
     );
 
-    const whipBp = createTrackedFilter(ctx, nodes, 'bandpass', 520 * cutoffMul, 2.6, t);
+    const whipBp = createTrackedFilter(
+      ctx,
+      nodes,
+      'bandpass',
+      520 * cutoffMul,
+      2.6,
+      t,
+      b.acquireDynamicFilter,
+    );
     expRampParam(
       whipBp.frequency,
       sanitizeFrequency(1650 * cutoffMul, ctx.sampleRate),
@@ -1037,7 +1164,15 @@ function buildWaterVoice(b: ElementBuildContext): void {
       b.rng,
     );
 
-    const waveBp = createTrackedFilter(ctx, nodes, 'bandpass', 400 * cutoffMul, 3.2, t);
+    const waveBp = createTrackedFilter(
+      ctx,
+      nodes,
+      'bandpass',
+      400 * cutoffMul,
+      3.2,
+      t,
+      b.acquireDynamicFilter,
+    );
     expRampParam(
       waveBp.frequency,
       sanitizeFrequency(1350 * cutoffMul, ctx.sampleRate),
@@ -1076,9 +1211,25 @@ function buildWaterVoice(b: ElementBuildContext): void {
       b.rng,
     );
 
-    const foamHp = createTrackedFilter(ctx, nodes, 'highpass', 1800, 0.85, tFoam);
+    const foamHp = createTrackedFilter(
+      ctx,
+      nodes,
+      'highpass',
+      1800,
+      0.85,
+      tFoam,
+      b.acquireDynamicFilter,
+    );
     const foamLpStartHz = Math.min(4800, 4800 * cutoffMul);
-    const foamLp = createTrackedFilter(ctx, nodes, 'lowpass', foamLpStartHz, 0.75, tFoam);
+    const foamLp = createTrackedFilter(
+      ctx,
+      nodes,
+      'lowpass',
+      foamLpStartHz,
+      0.75,
+      tFoam,
+      b.acquireDynamicFilter,
+    );
     if (b.postOnsetLpDampMul < 1.0) {
       expRampParam(
         foamLp.frequency,
@@ -1124,7 +1275,15 @@ function buildFireVoice(b: ElementBuildContext): void {
       b.rng,
     );
 
-    const flameLp = createTrackedFilter(ctx, nodes, 'lowpass', 220 * cutoffMul, 1.4, t);
+    const flameLp = createTrackedFilter(
+      ctx,
+      nodes,
+      'lowpass',
+      220 * cutoffMul,
+      1.4,
+      t,
+      b.acquireDynamicFilter,
+    );
     expRampParam(
       flameLp.frequency,
       sanitizeFrequency(980 * cutoffMul, ctx.sampleRate),
@@ -1162,14 +1321,7 @@ function buildFireVoice(b: ElementBuildContext): void {
   );
 
   const hearthLpStartHz = 520 * cutoffMul;
-  const hearthLp = createTrackedFilter(ctx, nodes, 'lowpass', hearthLpStartHz, 0.9, t);
-  if (b.postOnsetLpDampMul < 1.0) {
-    expRampParam(
-      hearthLp.frequency,
-      sanitizeFrequency(hearthLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
-      t + 0.055,
-    );
-  }
+  const hearthLp = createDampableOutputLowpass(b, hearthLpStartHz, 0.9, t, 0.055);
   const { gainNode: hearthGain, endTime: hearthEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -1178,9 +1330,8 @@ function buildFireVoice(b: ElementBuildContext): void {
     hearthDur,
     effectiveBasePeak * 0.5,
   );
-  hearthOsc.connect(hearthLp);
-  hearthLp.connect(hearthGain);
-  hearthGain.connect(dest);
+  hearthOsc.connect(hearthGain);
+  hearthGain.connect(hearthLp);
   hearthOsc.start(t);
   hearthOsc.stop(hearthEnd + 0.006);
 
@@ -1199,9 +1350,8 @@ function buildFireVoice(b: ElementBuildContext): void {
         b.rng,
       );
 
-      const crackleBp = createTrackedFilter(
-        ctx,
-        nodes,
+      const crackleBp = createStaticOutputFilter(
+        b,
         'bandpass',
         2600 * cutoffMul * (1 + i * 0.06),
         3.0,
@@ -1217,9 +1367,8 @@ function buildFireVoice(b: ElementBuildContext): void {
         effectiveBasePeak * (0.09 - i * 0.015),
       );
 
-      source.connect(crackleBp);
-      crackleBp.connect(crackleGain);
-      crackleGain.connect(dest);
+      source.connect(crackleGain);
+      crackleGain.connect(crackleBp);
       source.start(ti, offset, duration);
     }
   }
@@ -1269,14 +1418,7 @@ function buildEarthVoice(b: ElementBuildContext): void {
   );
 
   const stoneLpStartHz = 360 * cutoffMul;
-  const stoneLp = createTrackedFilter(ctx, nodes, 'lowpass', stoneLpStartHz, 1.0, t);
-  if (b.postOnsetLpDampMul < 1.0) {
-    expRampParam(
-      stoneLp.frequency,
-      sanitizeFrequency(stoneLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
-      t + 0.055,
-    );
-  }
+  const stoneLp = createDampableOutputLowpass(b, stoneLpStartHz, 1.0, t, 0.055);
   const { gainNode: stoneGain, endTime: stoneEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -1285,9 +1427,8 @@ function buildEarthVoice(b: ElementBuildContext): void {
     stoneDur,
     effectiveBasePeak * 0.3,
   );
-  stoneOsc.connect(stoneLp);
-  stoneLp.connect(stoneGain);
-  stoneGain.connect(dest);
+  stoneOsc.connect(stoneGain);
+  stoneGain.connect(stoneLp);
   stoneOsc.start(t);
   stoneOsc.stop(stoneEnd + 0.006);
 
@@ -1303,14 +1444,7 @@ function buildEarthVoice(b: ElementBuildContext): void {
     );
 
     const crunchLpStartHz = 520 * cutoffMul;
-    const crunchLp = createTrackedFilter(ctx, nodes, 'lowpass', crunchLpStartHz, 1.2, t);
-    if (b.postOnsetLpDampMul < 1.0) {
-      expRampParam(
-        crunchLp.frequency,
-        sanitizeFrequency(crunchLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
-        t + 0.055,
-      );
-    }
+    const crunchLp = createDampableOutputLowpass(b, crunchLpStartHz, 1.2, t, 0.055);
     const { gainNode: crunchGain } = createTrackedEnvelopeGain(
       ctx,
       nodes,
@@ -1320,9 +1454,8 @@ function buildEarthVoice(b: ElementBuildContext): void {
       effectiveBasePeak * 0.22,
     );
 
-    source.connect(crunchLp);
-    crunchLp.connect(crunchGain);
-    crunchGain.connect(dest);
+    source.connect(crunchGain);
+    crunchGain.connect(crunchLp);
     source.start(t, offset, duration);
 
     // `ultimate` adds a delayed secondary rock-fall rumble at +65ms
@@ -1337,7 +1470,7 @@ function buildEarthVoice(b: ElementBuildContext): void {
         b.rng,
       );
 
-      const rockLp = createTrackedFilter(ctx, nodes, 'lowpass', 380 * cutoffMul, 1.3, tRock);
+      const rockLp = createStaticOutputFilter(b, 'lowpass', 380 * cutoffMul, 1.3, tRock);
       const { gainNode: rockGain } = createTrackedEnvelopeGain(
         ctx,
         nodes,
@@ -1347,9 +1480,8 @@ function buildEarthVoice(b: ElementBuildContext): void {
         effectiveBasePeak * 0.24,
       );
 
-      rock.source.connect(rockLp);
-      rockLp.connect(rockGain);
-      rockGain.connect(dest);
+      rock.source.connect(rockGain);
+      rockGain.connect(rockLp);
       rock.source.start(tRock, rock.offset, rock.duration);
     }
   }
@@ -1359,15 +1491,14 @@ function buildEarthVoice(b: ElementBuildContext): void {
  * Adds a D-minor pentatonic harmonic bloom layer for `ultimate` / `advantage` hits.
  */
 function appendPentatonicBloomLayer(b: ElementBuildContext, element: ElementId): void {
-  const { ctx, dest, t, effectiveBloomPeak, cutoffMul, decayMul, sources, nodes } = b;
+  const { ctx, t, effectiveBloomPeak, cutoffMul, decayMul, sources, nodes } = b;
   const bloomHz = ELEMENT_BLOOM_HZ[element];
   const tBloom = t + 0.014;
   const hasOctave = b.tier === 'ultimate';
   const fundWeight = hasOctave ? 0.72 : 1.0;
   const octWeight = 0.28;
 
-  const bloomLp = createTrackedFilter(ctx, nodes, 'lowpass', 2200 * cutoffMul, 0.8, tBloom);
-  bloomLp.connect(dest);
+  const bloomLp = createStaticOutputFilter(b, 'lowpass', 2200 * cutoffMul, 0.8, tBloom);
 
   const bloomOsc = createTrackedOscillator(ctx, sources, 'sine');
   setParamValue(bloomOsc.frequency, detuneFreq(bloomHz, b.pitchDetuneRatio, ctx.sampleRate), tBloom);
@@ -1412,17 +1543,15 @@ function appendPentatonicBloomLayer(b: ElementBuildContext, element: ElementId):
  * Adds a crystalline bronze crit overtone (`A4 440Hz + 2.76x = 1214.4Hz`) + extra impact snap.
  */
 function appendCritAccentLayer(b: ElementBuildContext): void {
-  const { ctx, dest, t, effectiveCritPeak, cutoffMul, decayMul, sources, nodes } = b;
+  const { ctx, t, effectiveCritPeak, cutoffMul, decayMul, sources, nodes } = b;
 
-  const critLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const critLp = createStaticOutputFilter(
+    b,
     'lowpass',
     Math.min(2600, 2600 * cutoffMul),
     0.85,
     t,
   );
-  critLp.connect(dest);
 
   // Extra percussive impact snap (crisp triangle pitch drop)
   const snapOsc = createTrackedOscillator(ctx, sources, 'triangle');
@@ -1503,7 +1632,15 @@ function appendResistedDeflectLayer(b: ElementBuildContext, peakGain: number): v
   const lpStartHz = sanitizeFrequency(RESISTED_LP_START_HZ * calmFilterMul, ctx.sampleRate);
   const lpEndHz = sanitizeFrequency(RESISTED_LP_END_HZ * calmFilterMul, ctx.sampleRate);
 
-  const resistedLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, 1.15, t);
+  const resistedLp = createTrackedFilter(
+    ctx,
+    nodes,
+    'lowpass',
+    lpStartHz,
+    1.15,
+    t,
+    b.acquireDynamicFilter,
+  );
   expRampParam(resistedLp.frequency, lpEndHz, t + 0.048);
   resistedLp.connect(dest);
 
@@ -1540,13 +1677,12 @@ function appendResistedDeflectLayer(b: ElementBuildContext, peakGain: number): v
  * crisp triangle ping (1046.5Hz C6 -> 880Hz A5 through BP 1150Hz) + delicate jade sparkle (1760Hz A6).
  */
 function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): void {
-  const { ctx, dest, t, pitchDetuneRatio, sources, nodes } = c;
+  const { ctx, t, pitchDetuneRatio, sources, nodes } = c;
   const startHz = detuneFreq(1046.5, pitchDetuneRatio, ctx.sampleRate);
   const endHz = detuneFreq(880.0, pitchDetuneRatio, ctx.sampleRate);
   const sparkleHz = detuneFreq(1760.0, pitchDetuneRatio, ctx.sampleRate);
 
-  const deflectBp = createTrackedFilter(ctx, nodes, 'bandpass', 1150, 2.4, t);
-  deflectBp.connect(dest);
+  const deflectBp = createStaticOutputFilter(c, 'bandpass', 1150, 2.4, t);
 
   const deflectOsc = createTrackedOscillator(ctx, sources, 'triangle');
   deflectOsc.frequency.value = startHz;
@@ -1565,8 +1701,7 @@ function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): voi
   deflectOsc.start(t);
   deflectOsc.stop(deflectEnd + 0.006);
 
-  const sparkleLp = createTrackedFilter(ctx, nodes, 'lowpass', 3200, 0.8, t);
-  sparkleLp.connect(dest);
+  const sparkleLp = createStaticOutputFilter(c, 'lowpass', 3200, 0.8, t);
 
   const sparkleOsc = createTrackedOscillator(ctx, sources, 'sine');
   sparkleOsc.frequency.value = sparkleHz;
@@ -1590,13 +1725,12 @@ function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): voi
  * sine sweep (1318.5Hz E6 -> 1760Hz A6 -> 987.8Hz B5 through LP 3600Hz).
  */
 function appendShieldPierceLayer(c: ElementBuildContext, gainScale: number): void {
-  const { ctx, dest, t, pitchDetuneRatio, sources, nodes } = c;
+  const { ctx, t, pitchDetuneRatio, sources, nodes } = c;
   const startHz = detuneFreq(1318.5, pitchDetuneRatio, ctx.sampleRate);
   const apexHz = detuneFreq(1760.0, pitchDetuneRatio, ctx.sampleRate);
   const tailHz = detuneFreq(987.8, pitchDetuneRatio, ctx.sampleRate);
 
-  const pierceLp = createTrackedFilter(ctx, nodes, 'lowpass', 3600, 0.9, t);
-  pierceLp.connect(dest);
+  const pierceLp = createStaticOutputFilter(c, 'lowpass', 3600, 0.9, t);
 
   const pierceOsc = createTrackedOscillator(ctx, sources, 'sine');
   pierceOsc.frequency.value = startHz;
@@ -1709,6 +1843,7 @@ function appendAoeSweepLayer(
     profile.startHz * cutoffMul,
     profile.q,
     t,
+    b.acquireDynamicFilter,
   );
   expRampParam(
     sweepBp.frequency,
@@ -1868,6 +2003,7 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const decayMul = relMod.decayMul;
   const tierDecayMul = TIER_DECAY_MULTIPLIER[tier];
 
+  const acquireDynamicFilter = readAcquireDynamicFilter(input);
   const buildCtx: ElementBuildContext = {
     ctx: input.ctx,
     dest: input.dest,
@@ -1889,6 +2025,8 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     rng: input.rng,
     sources: input.sources,
     nodes: input.nodes,
+    ...(input.getStaticFilter !== undefined ? { getStaticFilter: input.getStaticFilter } : {}),
+    ...(acquireDynamicFilter !== undefined ? { acquireDynamicFilter } : {}),
   };
 
   switch (element) {
@@ -1958,7 +2096,16 @@ export function buildLevelUpVoice(
   const filterCalmMul = isCalm ? 0.72 : 1.0;
   const detuneRatio = sanitizePitchDetuneRatio(options?.detuneRatio);
 
-  const fanfareLp = createTrackedFilter(ctx, nodes, 'lowpass', 3200 * filterCalmMul, 0.85, t);
+  const acquireDynamicFilter = readAcquireDynamicFilter(input);
+  const fanfareLp = createTrackedFilter(
+    ctx,
+    nodes,
+    'lowpass',
+    3200 * filterCalmMul,
+    0.85,
+    t,
+    acquireDynamicFilter,
+  );
   expRampParam(fanfareLp.frequency, sanitizeFrequency(1800 * filterCalmMul, ctx.sampleRate), t + 0.68);
   fanfareLp.connect(dest);
 
@@ -2019,7 +2166,15 @@ export function buildLevelUpVoice(
         rng,
       );
 
-      const strikeBp = createTrackedFilter(ctx, nodes, 'bandpass', noteFreq * 3.2 * filterCalmMul, 2.8, ti);
+      const strikeBp = createTrackedFilter(
+        ctx,
+        nodes,
+        'bandpass',
+        noteFreq * 3.2 * filterCalmMul,
+        2.8,
+        ti,
+        acquireDynamicFilter,
+      );
       const { gainNode: strikeGain } = createTrackedEnvelopeGain(
         ctx,
         nodes,
