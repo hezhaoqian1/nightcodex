@@ -3210,10 +3210,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 0db0e0522fe37217 Part 1 hash').not.toContain('0db0e0522fe37217');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 55f5fe4a776249b1 Part 1 hash').not.toContain('55f5fe4a776249b1');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 684b82708e4eb98d Part 1 hash').not.toContain('684b82708e4eb98d');
-    expect(parityDoc, 'docs/PARITY.md must not retain stale 493/493 Part 1 frame count').not.toContain('493/493');
-    expect(parityDoc, 'docs/PARITY.md must not retain stale 16600d11f8f4c962 Part 1 hash').not.toContain('16600d11f8f4c962');
-    expect(parityDoc, 'docs/PARITY.md must cite current 492/492 Part 1 frame count').toContain('492/492');
-    expect(parityDoc, 'docs/PARITY.md must cite current 62b90095a107edca Part 1 hash').toContain('62b90095a107edca');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 492/492 Part 1 frame count').not.toContain('492/492');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 62b90095a107edca Part 1 hash').not.toContain('62b90095a107edca');
+    expect(parityDoc, 'docs/PARITY.md must cite current 493/493 Part 1 frame count').toContain('493/493');
+    expect(parityDoc, 'docs/PARITY.md must cite current 16600d11f8f4c962 Part 1 hash').toContain('16600d11f8f4c962');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3674,8 +3674,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('5e56a641');
-    expect(parityDoc).toContain('5e56a641');
+    expect(balanceDoc).toContain('02467316');
+    expect(parityDoc).toContain('02467316');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3752,7 +3752,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['62b90095a107edca', '253a4a01b3122e4e', '5e56a641', '4231324b', '8d7c704523b2a21d', 'e0581f2bf65b3fb5', 'c7bc734250dbe794', 'a2313a6dd5f5ab9d'] as const) {
+    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '02467316', 'f962f64f', '8ecc2a990ba82b1b', '3589f084d9ce17b4', 'ea83bc2879caa4ae', '5bb5613e0ed1aa2e'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3831,8 +3831,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('4231324b');
-    expect(parityDoc).toContain('4231324b');
+    expect(balanceDoc).toContain('f962f64f');
+    expect(parityDoc).toContain('f962f64f');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4501,7 +4501,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(liveRelicById.get('relic_stone_girdle')).toMatchObject({
       category: 'combat',
       effects: [{ hook: 'on_hit', clanFilter: 'seal', triggerStatusId: 'charge_lock', op: { op: 'apply_status', statusId: 'charge_lock', stacks: 2 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -300 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_threshold_buckler')).toMatchObject({

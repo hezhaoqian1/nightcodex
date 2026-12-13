@@ -24,10 +24,10 @@
 ### 0.3 结契概率完全透明，没有隐藏暗箱
 战斗界面直接把每一点成功率拆开给你看，公式零黑盒：
 ```text
-结契成功率 = 基础率 + 虚弱层数×8% + 队内同族数×8% - 敌意×0.5% + 遗物/词条加成（钳制于 5%~95%）
+结契成功率 = 基础率 + 虚弱层数×8% + 队内存活同族数×8% - 总敌意×0.5% + 遗物/词条加成（遗物与在场 bond 词条共用 ±50% 钳制，最终钳制于 5%~95%）
 ```
-- **失手不逃跑，而是激怒反扑**：结契失败目标不会逃走，但敌意 `+15` 且攻防上涨，给你清晰二次抉择——继续补虚弱安抚再试，还是干脆转火击杀。
-- **28 只稀有夜兽均有可提前探测的专属条件**：`min_weakness`（叠够虚弱）、`shield_broken`（先破护盾）、`element_counter_hit`（先以克制五行技命中）、`hp_below_pct`（严格压至 50% 血以下且防误杀），连首领战也能满足条件后直接结契同行。
+- **失手不逃跑，而是激怒反扑**：结契失败目标不会逃走，但目标敌意 `+15`、本层敌意 `+5`（对当前目标实效 `+20` 敌意 / `-10%` 结契率，本层后续遭遇续承 `+5` 敌意）且目标攻防上涨（攻 `×1.25` 至少 `+2`、防 `×1.15` 至少 `+1`），给你清晰二次抉择——继续补虚弱安抚再试，还是干脆转火击杀。
+- **28 只稀有夜兽均有可提前探测的专属条件**：`min_weakness`（叠够虚弱）、`shield_broken`（先破护盾）、`element_counter_hit`（先以克制五行技命中）、`hp_below_pct`（严格压至 50% 血以下且防误杀）；在首领战中，须先将首领压入最终阶段（第 3 层 P2 / 第 5 层 P3）并满足目标的 `bondCondition`，方可发起结契同行。
 
 ### 0.4 一条命令复现全部数字（交接速查）
 ```bash
@@ -1715,3 +1715,23 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - `sim.ts N=4000` 样本外 `50001`（**`a2313a6dd5f5ab9d`**）：F1–3 **`29.6%`** / 通关 **`19.4%`** / **`0` `[dominant_relic]`、`0` `[weak_relic]`**（8 条物种 flags：1 `[dominant_species]` / 7 `[weak_species]`）；
    - `sim.ts N=8000` 大样本 `10001`（**`8006bc6bda094d73`**）：F1–3 **`29.9%`** / 通关 **`20.3%`** / 均层 `4.29` / 均回合 `5.63` / 结契 `81.6%`（成功 `53.4%`）/ **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B 告警**（仅 7 条 `[weak_species]`：`corrode_moss` / `seal_stele` / `echo_eave` / `ember_candle` / `seal_lacquer` / `ember_chain` / `echo_flint`）；
    - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（**`0a857cae2599b84e`**）：F1–3 **`13.8%`** / 通关 **`40.5%`** / 均层 `4.66` / 均回合 `5.56` / 结契 `79.8%`（成功 `53.2%`）。
+
+
+### 11.62 R72 独立只读五类严审（`076b2459`）全 4 项（`3 P1 + 1 P2`）RED-FIRST 闭环（解除 `relic_stone_girdle` R70 血损陷阱并保持 120×120 零支配、`uni_stone_step` 与全池 `enemy_front` 真引擎实证同步、清零全池 15/15 减伤遗物矛盾 `burst` 标签与 `relic_start_incense_censer` 净结契披露）
+
+针对独立只读五类审计 `076b2459`（基于 `0ac9c0c6` 实机 `src/sim/**`、两窗大样本 OOS 与文档逐行核查）检出的全部 4 项真问题（3 P1 + 1 P2；同时通过实证否决了两项历史假线索），按 **RED-FIRST** 流程先补齐 `tests/data-validate.test.ts` `[R72]`（含 `uni_stone_step` 实机 `step()` 显式选靶后排与前排阵亡顺延后排双实证、`evaluateRelicSynergies` 实证与全池 0/15 `damage_mult < 1` `burst` 守卫）及 `tests/balance-sim.test.ts` `[R72 F1]`（`500001` 3 支刻印封能队 `N=9,000` 联合反事实），实证未修前双双挂红（`R72_BEFORE_RED_DV_EXIT=1`、`R72_BEFORE_RED_BS_EXIT=1`：`3121/9000 < 3249/9000`），随后逐项修闭并转全绿（零改动全部跨组锁测、`boss-bench` 与 `parity-check` Part 2 `7/7 ZERO-DIFF` 均 100% 零漂移）：
+
+1. **`[R72 F1/P1]` 解除普通档 `relic_stone_girdle`（负岩束带）R70 `-3%` 血损陷阱并守住 `120×120` 零支配与 `C < U` 阶梯**：R70 将 `relic_stone_girdle` 改配 `max_hp_mult: 0.97` 后在 4/4（`310001`）与 4/5（`500001`）刻印封能专精队均沦为净负陷阱（`3121 vs 3249` = `-128` 胜）。本轮将其恢复为零战损 `bond_rate_bonus: -0.03`（`visionRadiusDelta === 0`），同步将罕见 `relic_calm_pendant`（静澜玉坠，刻印封能 `+4`）初始敌意由 `+6` 微调至 **`+7`**（`-3.5%` 可安抚敌意严于 `-3.0%` 常驻结契），全池 `120×120` 跨稀有/通配作用域严格支配仍为 `[]`；三窗实测全线达成严格单调 `基线 < 负岩束带 < 静澜玉坠`（`500001` 联合 9k：`3241 < 3318 (+77) < 3348 (+107)`；`310001` 联合 6k：`2124 < 2239 (+115) < 2240 (+116)`；`97001`：`676 < 738 < 739`），同步 `src/data/relics.ts`、`docs/CODEX.md`、`tests/content-pack.test.ts:4504` 与 `tests/data-validate.test.ts:6682`。
+2. **`[R72 F2/P1]` 修正 `uni_stone_step` 虚假「无法越排打击后排」+ 全池 48/48 `enemy_front` 顺延披露与 `CODEX.md §2.2` 对齐**：实机 `src/sim/battle/combat.ts:3878-3902` + `effects.ts:160-204,304-329` 允许 `enemy_front` 在前排存活时手动选打后排（受 `0.60×` 掩护）且在前排阵亡后自动顺延后排满伤 `1.00×`。重写 `uni_stone_step`（`src/data/skills.ts:543`），为遗漏的 4 枚同类技（`ember_molten`、`ember_slag`、`ember_split_root`、`ember_bark_burst`）补齐 `（空顺延后排）`，并将 `docs/CODEX.md:56` 由 `前排限定技` 更正为 `前排优先技`、同步 §7 全部 5 技文案。
+3. **`[R72 F3/P1]` 清零全池 15/15 `damage_mult < 1` 遗物矛盾 `'burst'` 共鸣标签**：移除 R71 守卫的 `canonicalCount >= 2` 豁口，将全池最后 1 处违例 `relic_copper_gong`（暗廊铜锣，全队直伤 `-12%`）的规范共鸣标签由 `'burst'` 改为 `'seal'`（对齐同系 `relic_night_oil_lamp` 与自身 `控场、叠层与引爆流` 定位，保持 `canonicalCount === 1` 零跨组锁冲突），并用真引擎 `evaluateRelicSynergies` 实证与 `relic_cinder_flint` 不触发 `burst` 共鸣。
+4. **`[R72 F4/P2]` 补全据点半谱解锁 `relic_start_incense_censer` `-15%` 未安抚敌意折抵披露**：在 `src/data/unlocks.ts:365` 与 `docs/UNLOCKS.md:77` 同步补齐 `（未安抚时等效抵消 15% 结契率，净 +7%）`，与 `src/data/relics.ts` 及 `docs/CODEX.md §10.1` 完全一致。
+5. **R72 全量更新基线（8 + 2 组原样哈希、Boss/Parity Part 2 零漂移与 Balance Flags 如实披露）**：
+   - `parity-check.ts --strict`：`493/493 PASS`（`16600d11f8f4c962`）+ **`7/7 ZERO-DIFF`**（`253a4a01b3122e4e`），退出码 `0`；
+   - `boss-bench.ts`：默认 **`3315ea40`** / `--synergy` **`e26074af`**（`300` 战，`33.3%` 胜率，`intRate=74.2%`，100% 零漂移）；
+   - `live-sim-bench.ts N=200`（默认种子 **`02467316`**）：通关 `0.0%`（0/200，F1 `3.0%` / F2 `28.9%` / F3 `97.8%` / F4 `66.7%` / F5 `100.0%`，均层 `2.68`，`0` 超时，`73/84` 兽 & `119/120` 遗物）；`N=1000`（默认种子 **`f962f64f`**）：通关 `0.0%`（0/1000，F1 `3.0%` / F2 `25.6%` / F3 `97.2%` / F4 `35.0%` / F5 `100.0%`，均层 `2.73`，`0` 超时，`80/84` 兽 & `120/120` 遗物全实拾）；
+   - `sim.ts N=2000` 样本内 `10001`（**`8ecc2a990ba82b1b`**）：F1–3 **`29.1%`** / 通关 **`19.3%`** / 均层 `4.31` / 均回合 `5.60` / 结契 `79.7%`（成功 `53.0%`）（17 条 flags：2 `[dominant_species]` / 10 `[weak_species]` / 2 `[dominant_relic]` / 3 `[weak_relic]`）；
+   - `sim.ts N=2000` 样本外 `50001`（**`3589f084d9ce17b4`**）：F1–3 **`29.8%`** / 通关 **`18.0%`**（27 条 flags：3 `[dominant_species]` / 16 `[weak_species]` / 1 `[dominant_relic]` / 7 `[weak_relic]`）；
+   - `sim.ts N=4000` 样本内 `10001`（**`ea83bc2879caa4ae`**）：F1–3 **`30.2%`** / 通关 **`19.9%`** / **`0` `[dominant_relic]`、`0` `[weak_relic]`**（11 条物种 flags：2 `[dominant_species]` / 9 `[weak_species]`）；
+   - `sim.ts N=4000` 样本外 `50001`（**`5bb5613e0ed1aa2e`**）：F1–3 **`29.6%`** / 通关 **`19.4%`** / **`0` `[dominant_relic]`、`0` `[weak_relic]`**（9 条物种 flags：2 `[dominant_species]` / 7 `[weak_species]`）；
+   - `sim.ts N=8000` 大样本 `10001`（**`19a87e4b6903e0d3`**）：F1–3 **`29.8%`** / 通关 **`20.3%`** / 均层 `4.29` / 均回合 `5.63` / 结契 `81.5%`（成功 `53.5%`）/ **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B 告警**（仅 7 条 `[weak_species]`：`corrode_moss` / `seal_stele` / `echo_eave` / `ember_candle` / `seal_lacquer` / `ember_chain` / `echo_flint`）；
+   - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（**`c6fe06ba95ec7dfe`**）：F1–3 **`13.8%`** / 通关 **`40.4%`** / 均层 `4.66` / 均回合 `5.55` / 结契 `79.8%`（成功 `53.3%`）。
