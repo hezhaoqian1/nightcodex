@@ -879,7 +879,187 @@ function resolveNameWithIndex(speciesId: string, index: ContentIndex): string {
   return resolveSpeciesDisplayName(speciesId);
 }
 
-export function formatBondConditionLabel(condition: PactConditionDef | null | undefined): string | null {
+const COUNTERING_ELEMENT_BY_DEFENDER: Readonly<Record<Element, Element>> = {
+  metal: 'fire',
+  wood: 'metal',
+  earth: 'wood',
+  water: 'earth',
+  fire: 'water',
+};
+
+function resolveCounteringElementView(defenderElement: unknown): Element | null {
+  if (
+    typeof defenderElement === 'string' &&
+    Object.prototype.hasOwnProperty.call(COUNTERING_ELEMENT_BY_DEFENDER, defenderElement)
+  ) {
+    return COUNTERING_ELEMENT_BY_DEFENDER[defenderElement as Element];
+  }
+  return null;
+}
+
+const EXECUTABLE_STRUCTURED_TRIGGERS: ReadonlySet<string> = new Set([
+  'active',
+  'on_enter',
+  'on_hit',
+  'on_turn_end',
+  'on_break',
+]);
+
+function isSkillCostUnconditionallyImpossible(
+  member: CreatureInstance,
+  cost: SkillDef['cost'] | undefined,
+): boolean {
+  if (!isRecord(cost)) {
+    return false;
+  }
+  const rawAmt =
+    typeof cost.amount === 'number' && Number.isFinite(cost.amount)
+      ? Math.max(0, Math.floor(cost.amount))
+      : 0;
+  if (rawAmt <= 0) {
+    return false;
+  }
+  const isRealStackCost =
+    cost.type === 'stacks' &&
+    typeof cost.statusId === 'string' &&
+    cost.statusId.trim().length > 0 &&
+    (cost.from === 'self' || cost.from === 'target');
+  if (cost.type === 'charge' || (cost.type === 'stacks' && !isRealStackCost)) {
+    // Mirror statuses.ts:370-374 repairCreature: non-finite charge repairs to 0, maxCharge <= 0 or non-finite repairs to 3.
+    const safeCurCharge =
+      typeof member.charge === 'number' && Number.isFinite(member.charge)
+        ? Math.max(0, Math.floor(member.charge))
+        : 0;
+    const safeMaxCharge =
+      typeof member.maxCharge === 'number' &&
+      Number.isFinite(member.maxCharge) &&
+      member.maxCharge > 0
+        ? Math.floor(member.maxCharge)
+        : 3;
+    return rawAmt > Math.max(safeCurCharge, safeMaxCharge);
+  }
+  if (isRealStackCost) {
+    const stId = cost.statusId!.trim();
+    if (stId === 'weakness') {
+      return rawAmt > 5;
+    }
+    if (stId !== 'pending_echo') {
+      return rawAmt > 99;
+    }
+  }
+  return false;
+}
+
+function doesLivingPartyHaveCounterSkill(
+  partyMembers: readonly CreatureInstance[] | undefined,
+  activeIndex: number,
+  targetElement: Element,
+  index: ContentIndex,
+): boolean {
+  if (!Array.isArray(partyMembers) || !isValidElement(targetElement)) {
+    return false;
+  }
+  let livingPartyCount = 0;
+  for (let i = 0; i < partyMembers.length; i += 1) {
+    const member = partyMembers[i];
+    if (isRecord(member) && Number.isFinite(member.hp) && member.hp > 0) {
+      livingPartyCount += 1;
+    }
+  }
+  if (livingPartyCount === 0) {
+    return false;
+  }
+  for (let memberIdx = 0; memberIdx < partyMembers.length; memberIdx += 1) {
+    const member = partyMembers[memberIdx];
+    if (!isRecord(member) || !Number.isFinite(member.hp) || member.hp <= 0) {
+      continue;
+    }
+    const rawSkillIds =
+      Array.isArray(member.skillIds) && member.skillIds.length > 0
+        ? member.skillIds
+        : DEFAULT_UNIT_SKILL_IDS_VIEW;
+    for (let sIdx = 0; sIdx < rawSkillIds.length; sIdx += 1) {
+      const rawId = rawSkillIds[sIdx];
+      // Mirror combat.ts:386, 483: strict string match without coercion (never throws on Object.create(null));
+      // nullish falls back to 'basic_strike', non-string/unknown falls back to active damage of member.element.
+      const def =
+        typeof rawId === 'string'
+          ? index.skillsById.get(rawId)
+          : rawId == null
+            ? index.skillsById.get('basic_strike')
+            : undefined;
+      const effElement =
+        def !== undefined && isValidElement(def.element) ? def.element : member.element;
+      if (
+        !isValidElement(effElement) ||
+        resolveWuXingRelationView(effElement, targetElement) !== 'advantage'
+      ) {
+        continue;
+      }
+      if (def === undefined) {
+        // Built-in fallback skills (`basic_strike` / `probe_weakness` / unknown) deal damage in combat.ts
+        return true;
+      }
+      if (isSkillCostUnconditionallyImpossible(member, def.cost)) {
+        continue;
+      }
+      if (Array.isArray(def.effects) && def.effects.length > 0) {
+        if (
+          def.trigger !== undefined &&
+          (typeof def.trigger !== 'string' || !EXECUTABLE_STRUCTURED_TRIGGERS.has(def.trigger))
+        ) {
+          continue;
+        }
+        if (def.trigger === 'on_enter' && memberIdx === activeIndex && livingPartyCount <= 1) {
+          // Sole living active member cannot switch out & back in to re-trigger on_enter.
+          continue;
+        }
+        for (let eIdx = 0; eIdx < def.effects.length; eIdx += 1) {
+          const eff = def.effects[eIdx];
+          if (
+            isRecord(eff) &&
+            (eff.kind === 'damage' ||
+              (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield'))
+          ) {
+            return true;
+          }
+        }
+        continue;
+      }
+      // Legacy non-structured skills: passives do not run in passives.ts; active skills enter
+      // calculateAttackDamage in combat.ts unless effect is shield/heal/apply_weakness or 0-power apply_status.
+      if (def.trigger !== undefined && def.trigger !== 'active') {
+        continue;
+      }
+      if (
+        def.effect === 'shield' ||
+        def.effect === 'heal' ||
+        def.effect === 'apply_weakness'
+      ) {
+        continue;
+      }
+      if (
+        def.effect === 'apply_status' &&
+        !(typeof def.power === 'number' && Number.isFinite(def.power) && Math.floor(def.power) > 0)
+      ) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface FormatBondConditionLabelOptions {
+  readonly targetElement?: Element;
+  readonly partyHasCounterSkill?: boolean;
+  readonly conditionMet?: boolean;
+}
+
+export function formatBondConditionLabel(
+  condition: PactConditionDef | null | undefined,
+  options?: FormatBondConditionLabelOptions,
+): string | null {
   if (!condition || condition.kind === 'none') {
     return null;
   }
@@ -890,8 +1070,26 @@ export function formatBondConditionLabel(condition: PactConditionDef | null | un
       return `目标需叠满 ${condition.value ?? 1} 层虚弱`;
     case 'clear_adds':
       return '需先清除场上随从';
-    case 'advantage_hits':
-      return `需以五行克制命中 ${condition.value ?? 1} 次`;
+    case 'advantage_hits': {
+      const req =
+        condition.value !== undefined && Number.isFinite(condition.value)
+          ? Math.max(1, Math.floor(condition.value))
+          : 1;
+      const base = `需以五行克制命中 ${req} 次`;
+      if (!isRecord(options)) {
+        return base;
+      }
+      const counterEl = resolveCounteringElementView(options.targetElement);
+      if (counterEl === null || !isValidElement(options.targetElement)) {
+        return base;
+      }
+      const targetElLabel = ELEMENT_LABELS[options.targetElement];
+      const counterElLabel = ELEMENT_LABELS[counterEl];
+      if (options.partyHasCounterSkill === false && options.conditionMet !== true) {
+        return `${base}（${targetElLabel}惧${counterElLabel} · 全队无${counterElLabel}行技，本战无法解锁）`;
+      }
+      return `${base}（${targetElLabel}惧${counterElLabel}）`;
+    }
     case 'hp_below_pct':
       return `需将目标生命压至 ${condition.value ?? 50}% 以下`;
   }
@@ -16326,13 +16524,143 @@ const ENEMY_INTENT_STATUS_TAGS: readonly {
   { id: 'echo', label: '鸣' },
 ];
 
-function collectEnemyIntentStatusTags(
-  def: SkillDef | undefined,
-  matchingBossCharge: BossChargeState | null,
+const ENEMY_INTENT_DETONATE_SHORT_LABELS: Readonly<Record<string, string>> = {
+  corrode: '蚀',
+  seal: '印',
+  vulnerable: '易',
+  weakness: '弱',
+  echo: '鸣',
+  ember: '烬',
+  charge_lock: '封',
+};
+
+const EMPTY_ENEMY_INTENT_TAGS: readonly string[] = [];
+
+function resolveEnemyIntentDetonateShortLabel(statusId: string): string {
+  if (Object.prototype.hasOwnProperty.call(ENEMY_INTENT_DETONATE_SHORT_LABELS, statusId)) {
+    return ENEMY_INTENT_DETONATE_SHORT_LABELS[statusId]!;
+  }
+  const fallback = resolveStatusDisplay(statusId).shortLabel.trim();
+  return fallback.length > 0 ? fallback : statusId;
+}
+
+function clampIntentStatusStacks(statusId: string, rawStacks: number): number {
+  if (!Number.isFinite(rawStacks) || rawStacks <= 0) {
+    return 0;
+  }
+  const floored = Math.floor(rawStacks);
+  if (statusId === 'weakness') {
+    return Math.min(5, floored);
+  }
+  if (statusId === 'pending_echo') {
+    return floored;
+  }
+  return Math.min(99, floored);
+}
+
+function resolveEnemyIntentDetonateBaseInfo(
+  from: string | undefined,
+  statusId: string,
   intent?: EnemyIntent,
   actor?: CreatureInstance,
   partyMembers?: readonly CreatureInstance[],
-): readonly string[] {
+): { readonly stacks: number; readonly targetUnit: CreatureInstance | undefined } {
+  if (typeof statusId !== 'string' || statusId.trim().length === 0) {
+    return { stacks: 0, targetUnit: undefined };
+  }
+  if (from === 'self') {
+    const raw = isRecord(actor) ? readUnitStatusStacks(actor, statusId) : 0;
+    let firstTarget: CreatureInstance | undefined;
+    if (Array.isArray(partyMembers)) {
+      let firstLiving: CreatureInstance | undefined;
+      let firstFront: CreatureInstance | undefined;
+      for (let i = 0; i < partyMembers.length; i += 1) {
+        const m = partyMembers[i];
+        if (!isRecord(m) || !Number.isFinite(m.hp) || m.hp <= 0) {
+          continue;
+        }
+        if (firstLiving === undefined) firstLiving = m;
+        if (firstFront === undefined && m.row === 'front') firstFront = m;
+        if (intent?.targetRow === 'back' && m.row === 'back') {
+          firstTarget = m;
+          break;
+        }
+      }
+      if (firstTarget === undefined) {
+        firstTarget = firstFront ?? firstLiving;
+      }
+    }
+    return { stacks: clampIntentStatusStacks(statusId, raw), targetUnit: firstTarget };
+  }
+  if (!Array.isArray(partyMembers)) {
+    return { stacks: 0, targetUnit: undefined };
+  }
+  if (intent?.targetRow === 'all') {
+    let maxStacks = 0;
+    let bestTarget: CreatureInstance | undefined;
+    let firstFront: CreatureInstance | undefined;
+    let firstLiving: CreatureInstance | undefined;
+    for (let i = 0; i < partyMembers.length; i += 1) {
+      const m = partyMembers[i];
+      if (!isRecord(m) || !Number.isFinite(m.hp) || m.hp <= 0) {
+        continue;
+      }
+      if (firstLiving === undefined) firstLiving = m;
+      if (firstFront === undefined && m.row === 'front') firstFront = m;
+      const stacks = clampIntentStatusStacks(statusId, readUnitStatusStacks(m, statusId));
+      if (stacks > maxStacks) {
+        maxStacks = stacks;
+        bestTarget = m;
+      }
+    }
+    return { stacks: maxStacks, targetUnit: bestTarget ?? firstFront ?? firstLiving };
+  }
+  let target: CreatureInstance | undefined;
+  let firstLiving: CreatureInstance | undefined;
+  let firstFront: CreatureInstance | undefined;
+  for (let i = 0; i < partyMembers.length; i += 1) {
+    const m = partyMembers[i];
+    if (!isRecord(m) || !Number.isFinite(m.hp) || m.hp <= 0) {
+      continue;
+    }
+    if (firstLiving === undefined) {
+      firstLiving = m;
+    }
+    if (firstFront === undefined && m.row === 'front') {
+      firstFront = m;
+    }
+    if (intent?.targetRow === 'back' && m.row === 'back') {
+      target = m;
+      break;
+    }
+  }
+  if (target === undefined) {
+    target = firstFront ?? firstLiving;
+  }
+  return {
+    stacks:
+      target !== undefined
+        ? clampIntentStatusStacks(statusId, readUnitStatusStacks(target, statusId))
+        : 0,
+    targetUnit: target,
+  };
+}
+
+interface EnemyIntentEffectTagsResult {
+  readonly statusTags: readonly string[];
+  readonly detonateShortTags: readonly string[];
+  readonly detonateLabelTags: readonly string[];
+  readonly fallbackDetonateDamage: number;
+}
+
+function collectEnemyIntentEffectTags(
+  def: SkillDef | undefined,
+  matchingBossCharge: BossChargeState | null,
+  estDmg: number,
+  intent?: EnemyIntent,
+  actor?: CreatureInstance,
+  partyMembers?: readonly CreatureInstance[],
+): EnemyIntentEffectTagsResult {
   const statusStacks = new Map<string, number>();
   const addStacks = (id: string, amount: number | undefined): void => {
     if (amount === undefined || !Number.isFinite(amount) || amount <= 0) {
@@ -16345,6 +16673,10 @@ function collectEnemyIntentStatusTags(
     statusStacks.set(id, (statusStacks.get(id) ?? 0) + floored);
   };
 
+  let detonateShortTags: string[] | null = null;
+  let detonateLabelTags: string[] | null = null;
+  let fallbackDetonateDamage = 0;
+
   if (matchingBossCharge !== null) {
     addStacks('corrode', matchingBossCharge.applyCorrode);
     addStacks('seal', matchingBossCharge.applySeal);
@@ -16352,49 +16684,142 @@ function collectEnemyIntentStatusTags(
     addStacks('vulnerable', matchingBossCharge.applyVulnerable);
   } else if (def !== undefined) {
     if (Array.isArray(def.effects) && def.effects.length > 0) {
-      for (const eff of def.effects) {
+      let hasAnyDetonate = false;
+      for (let i = 0; i < def.effects.length; i += 1) {
+        const eff = def.effects[i];
+        if (isRecord(eff) && eff.kind === 'detonate_status') {
+          hasAnyDetonate = true;
+          break;
+        }
+      }
+
+      const trackedStacks = hasAnyDetonate ? new Map<string, number>() : null;
+      const trackedTargets = hasAnyDetonate && estDmg === 0 ? new Map<string, CreatureInstance | undefined>() : null;
+      const getTracked = (side: 'self' | 'target', statusId: string): number => {
+        const key = `${side}\u0000${statusId}`;
+        const existing = trackedStacks!.get(key);
+        if (existing !== undefined) {
+          return existing;
+        }
+        const info = resolveEnemyIntentDetonateBaseInfo(side, statusId, intent, actor, partyMembers);
+        trackedStacks!.set(key, info.stacks);
+        if (trackedTargets !== null) {
+          trackedTargets.set(key, info.targetUnit);
+        }
+        return info.stacks;
+      };
+      const hasLivingFrontAlly =
+        estDmg === 0 &&
+        hasAnyDetonate &&
+        Array.isArray(partyMembers) &&
+        partyMembers.some((m) => isRecord(m) && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'front');
+
+      for (let i = 0; i < def.effects.length; i += 1) {
+        const eff = def.effects[i];
         if (!isRecord(eff)) {
           continue;
         }
-        if (
-          eff.kind === 'apply_status' &&
-          eff.target !== 'self' &&
-          eff.target !== 'ally_all'
-        ) {
-          addStacks(eff.statusId, eff.stacks);
-        } else if (eff.kind === 'detonate_status' && eff.bonusEffect === 'weakness') {
-          let detonateStacks = 0;
-          if (eff.from === 'self') {
-            if (isRecord(actor)) {
-              detonateStacks = readUnitStatusStacks(actor, eff.statusId);
-            }
-          } else if (Array.isArray(partyMembers)) {
-            const livingParty = partyMembers.filter(
-              (m) => isRecord(m) && Number.isFinite(m.hp) && m.hp > 0,
-            );
-            let targets: readonly CreatureInstance[];
-            if (intent?.targetRow === 'all') {
-              targets = livingParty;
-            } else if (intent?.targetRow === 'back') {
-              const backTarget =
-                livingParty.find((m) => m.row === 'back') ??
-                livingParty.find((m) => m.row === 'front') ??
-                livingParty[0];
-              targets = backTarget !== undefined ? [backTarget] : [];
-            } else {
-              const frontTarget =
-                livingParty.find((m) => m.row === 'front') ?? livingParty[0];
-              targets = frontTarget !== undefined ? [frontTarget] : [];
-            }
-            for (const t of targets) {
-              const stacks = readUnitStatusStacks(t, eff.statusId);
-              if (stacks > detonateStacks) {
-                detonateStacks = stacks;
-              }
-            }
+        if (eff.kind === 'apply_status') {
+          const isOppTarget = eff.target !== 'self' && eff.target !== 'ally_all';
+          if (isOppTarget) {
+            addStacks(eff.statusId, eff.stacks);
           }
-          if (detonateStacks > 0) {
-            addStacks('weakness', Math.min(3, detonateStacks));
+          if (
+            trackedStacks !== null &&
+            typeof eff.statusId === 'string' &&
+            eff.statusId.trim().length > 0 &&
+            typeof eff.stacks === 'number' &&
+            Number.isFinite(eff.stacks) &&
+            Math.floor(eff.stacks) > 0
+          ) {
+            const side: 'self' | 'target' = isOppTarget ? 'target' : 'self';
+            const cur = getTracked(side, eff.statusId);
+            trackedStacks.set(
+              `${side}\u0000${eff.statusId}`,
+              clampIntentStatusStacks(eff.statusId, cur + Math.floor(eff.stacks)),
+            );
+          }
+        } else if (eff.kind === 'detonate_status' && trackedStacks !== null) {
+          if (typeof eff.statusId !== 'string' || eff.statusId.trim().length === 0) {
+            continue;
+          }
+          const side: 'self' | 'target' = eff.from === 'self' ? 'self' : 'target';
+          const stacks = getTracked(side, eff.statusId);
+          if (stacks <= 0) {
+            continue;
+          }
+          const remaining = eff.consumeAll === true ? 0 : Math.max(0, stacks - 1);
+          trackedStacks.set(`${side}\u0000${eff.statusId}`, remaining);
+          if (eff.bonusEffect === 'weakness') {
+            const weakGain = Math.min(3, stacks);
+            addStacks('weakness', weakGain);
+            const curWeak = getTracked('target', 'weakness');
+            trackedStacks.set(
+              'target\u0000weakness',
+              clampIntentStatusStacks('weakness', curWeak + weakGain),
+            );
+          }
+          if (eff.bonusEffect === 'shield') {
+            continue;
+          }
+          const shortName = resolveEnemyIntentDetonateShortLabel(eff.statusId);
+          if (detonateShortTags === null) {
+            detonateShortTags = [];
+            detonateLabelTags = [];
+          }
+          detonateShortTags.push(`爆${shortName}×${stacks}`);
+          detonateLabelTags!.push(
+            `引爆${stacks}层${shortName}(${eff.consumeAll === true ? '清层' : '留层'})`,
+          );
+          if (estDmg === 0 && isRecord(actor)) {
+            const detTarget = trackedTargets?.get(`${side}\u0000${eff.statusId}`);
+            if (isRecord(detTarget)) {
+              const pps = clampIntView(eff.powerPerStack, 1, 10000, 1);
+              const totalPower = Math.max(1, stacks * pps);
+              const effectiveRow: BattleRow =
+                detTarget.row === 'back' &&
+                hasLivingFrontAlly &&
+                intent?.targetRow !== 'back' &&
+                def.rowTarget !== 'back'
+                  ? 'back'
+                  : 'front';
+              const skillEl = isValidElement(def.element) ? def.element : actor.element;
+              const trackedTargetCorrode = trackedStacks.get('target\u0000corrode');
+              const trackedTargetVuln = trackedStacks.get('target\u0000vulnerable');
+              const trackedSelfWeak = trackedStacks.get('self\u0000weakness');
+              const trackedSelfEmber = trackedStacks.get('self\u0000ember');
+              const calc = computePreviewSkillDamage({
+                attackerAtk: actor.atk,
+                skillPower: 100,
+                basePower: totalPower,
+                ...(actor.powerScaleBp !== undefined ? { powerScaleBp: actor.powerScaleBp } : {}),
+                attackElement: skillEl,
+                defenderDef: detTarget.def,
+                defenderElement: detTarget.element,
+                defenderRow: effectiveRow,
+                defenderCorrodeStacks:
+                  trackedTargetCorrode !== undefined
+                    ? trackedTargetCorrode
+                    : clampIntentStatusStacks('corrode', readUnitStatusStacks(detTarget, 'corrode')),
+                defenderVulnerableStacks:
+                  trackedTargetVuln !== undefined
+                    ? trackedTargetVuln
+                    : clampIntentStatusStacks('vulnerable', readUnitStatusStacks(detTarget, 'vulnerable')),
+                attackerWeaknessStacks:
+                  trackedSelfWeak !== undefined
+                    ? trackedSelfWeak
+                    : clampIntentStatusStacks('weakness', readUnitStatusStacks(actor, 'weakness')),
+                attackerClan: actor.clan,
+                ...(def.clan !== undefined ? { skillClan: def.clan } : {}),
+                attackerHp: actor.hp,
+                attackerMaxHp: actor.maxHp,
+                attackerEmberStacks:
+                  trackedSelfEmber !== undefined
+                    ? trackedSelfEmber
+                    : clampIntentStatusStacks('ember', readUnitStatusStacks(actor, 'ember')),
+              });
+              fallbackDetonateDamage += calc.totalDamage;
+            }
           }
         }
       }
@@ -16418,7 +16843,12 @@ function collectEnemyIntentStatusTags(
       tags.push(`+${stacks}${entry.label}`);
     }
   }
-  return tags;
+  return {
+    statusTags: tags.length > 0 ? tags : EMPTY_ENEMY_INTENT_TAGS,
+    detonateShortTags: detonateShortTags ?? EMPTY_ENEMY_INTENT_TAGS,
+    detonateLabelTags: detonateLabelTags ?? EMPTY_ENEMY_INTENT_TAGS,
+    fallbackDetonateDamage,
+  };
 }
 
 function resolveEnemyIntentHitCount(
@@ -16511,16 +16941,23 @@ function projectEnemyIntent(
   const firstLabelPrefix = isFirst ? '先手 · ' : '';
   const firstShortSuffix = isFirst ? ' · 先手' : '';
   const actsFirstField = isFirst ? ({ actsFirst: true as const }) : {};
-  const statusTags = collectEnemyIntentStatusTags(
+  const effectTags = collectEnemyIntentEffectTags(
     def,
     matchingBossCharge,
+    estDmg,
     intent,
     actor,
     partyMembers,
   );
+  const statusTags = effectTags.statusTags;
   const statusShortTags = statusTags.slice(0, 2);
+  const detonateShortTags = effectTags.detonateShortTags;
+  const detonateLabelTags = effectTags.detonateLabelTags;
+  const hasDamagingDetonate = detonateLabelTags.length > 0;
+  const effectiveEstDmg =
+    estDmg > 0 ? estDmg : hasDamagingDetonate ? effectTags.fallbackDetonateDamage : 0;
 
-  if (estDmg === 0) {
+  if (estDmg === 0 && !hasDamagingDetonate) {
     if (
       matchingBossCharge !== null ||
       resolveBossUltimateDisplayName(intent.skillId, bossPhase) !== undefined
@@ -16760,8 +17197,20 @@ function projectEnemyIntent(
   const hitsLabelSuffix = totalHits > 1 ? `(×${totalHits})` : '';
   const hitsShortSuffix = totalHits > 1 ? `×${totalHits}` : '';
   const isPiercing = resolveEnemyIntentPiercing(def, matchingBossCharge);
-  const statusLabelSuffix = statusTags.length > 0 ? ` · ${statusTags.join('/')}` : '';
-  const statusShortSuffix = statusShortTags.length > 0 ? ` ${statusShortTags.join('/')}` : '';
+  const combinedLabelTags =
+    detonateLabelTags.length > 0
+      ? [...detonateLabelTags, ...statusTags]
+      : statusTags;
+  const combinedShortTags =
+    detonateShortTags.length > 0
+      ? [...detonateShortTags, ...statusShortTags].slice(0, 3)
+      : statusShortTags;
+  const statusLabelSuffix =
+    combinedLabelTags.length > 0 ? ` · ${combinedLabelTags.join('/')}` : '';
+  const statusShortSuffix =
+    combinedShortTags.length > 0 ? ` ${combinedShortTags.join('/')}` : '';
+  const dmgLabelPhrase = effectiveEstDmg > 0 ? `预计 ${effectiveEstDmg} 伤` : '引爆直伤';
+  const dmgShortPhrase = effectiveEstDmg > 0 ? `${effectiveEstDmg}伤` : '引爆';
   const extraFields = {
     ...actsFirstField,
     ...(releaseRem !== undefined ? { remainingTurns: releaseRem } : {}),
@@ -16771,11 +17220,11 @@ function projectEnemyIntent(
     return {
       actorUid: intent.actorUid,
       targetRow: intent.targetRow,
-      estimatedDamage: estDmg,
+      estimatedDamage: effectiveEstDmg,
       kind: 'sweep',
       skillName,
-      label: `${firstLabelPrefix}${isPiercing ? '群攻穿盾' : '群攻'} · 预计 ${estDmg} 伤${hitsLabelSuffix} (后排60%)${statusLabelSuffix}${releaseClause}`,
-      shortLabel: `${isPiercing ? '▲ 穿盾群攻' : '▲ 群攻'} ${estDmg}伤${hitsShortSuffix}${statusShortSuffix}${firstShortSuffix}`,
+      label: `${firstLabelPrefix}${isPiercing ? '群攻穿盾' : '群攻'} · ${dmgLabelPhrase}${hitsLabelSuffix} (后排60%)${statusLabelSuffix}${releaseClause}`,
+      shortLabel: `${isPiercing ? '▲ 穿盾群攻' : '▲ 群攻'} ${dmgShortPhrase}${hitsShortSuffix}${statusShortSuffix}${firstShortSuffix}`,
       ...extraFields,
     };
   }
@@ -16796,11 +17245,11 @@ function projectEnemyIntent(
       return {
         actorUid: intent.actorUid,
         targetRow: intent.targetRow,
-        estimatedDamage: estDmg,
+        estimatedDamage: effectiveEstDmg,
         kind: 'snipe',
         skillName,
-        label: `${firstLabelPrefix}袭后排[${slotNum}]${pierceTag} · 预计 ${estDmg} 伤${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
-        shortLabel: `▲ 袭后[${slotNum}] ${estDmg}伤${hitsShortSuffix}${pierceTag}${statusShortSuffix}${firstShortSuffix}`,
+        label: `${firstLabelPrefix}袭后排[${slotNum}]${pierceTag} · ${dmgLabelPhrase}${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
+        shortLabel: `▲ 袭后[${slotNum}] ${dmgShortPhrase}${hitsShortSuffix}${pierceTag}${statusShortSuffix}${firstShortSuffix}`,
         ...extraFields,
       };
     }
@@ -16808,22 +17257,22 @@ function projectEnemyIntent(
       return {
         actorUid: intent.actorUid,
         targetRow: intent.targetRow,
-        estimatedDamage: estDmg,
+        estimatedDamage: effectiveEstDmg,
         kind: 'snipe',
         skillName,
-        label: `${firstLabelPrefix}袭后排(转前锋)${pierceTag} · 预计 ${estDmg} 伤${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
-        shortLabel: `▲ 袭后→前锋 ${estDmg}伤${hitsShortSuffix}${pierceTag}${statusShortSuffix}${firstShortSuffix}`,
+        label: `${firstLabelPrefix}袭后排(转前锋)${pierceTag} · ${dmgLabelPhrase}${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
+        shortLabel: `▲ 袭后→前锋 ${dmgShortPhrase}${hitsShortSuffix}${pierceTag}${statusShortSuffix}${firstShortSuffix}`,
         ...extraFields,
       };
     }
     return {
       actorUid: intent.actorUid,
       targetRow: intent.targetRow,
-      estimatedDamage: estDmg,
+      estimatedDamage: effectiveEstDmg,
       kind: 'snipe',
       skillName,
-      label: `${firstLabelPrefix}袭后排${pierceTag} · 预计 ${estDmg} 伤${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
-      shortLabel: `▲ 袭后 ${estDmg}伤${hitsShortSuffix}${pierceTag}${statusShortSuffix}${firstShortSuffix}`,
+      label: `${firstLabelPrefix}袭后排${pierceTag} · ${dmgLabelPhrase}${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
+      shortLabel: `▲ 袭后 ${dmgShortPhrase}${hitsShortSuffix}${pierceTag}${statusShortSuffix}${firstShortSuffix}`,
       ...extraFields,
     };
   }
@@ -16832,11 +17281,11 @@ function projectEnemyIntent(
   return {
     actorUid: intent.actorUid,
     targetRow: intent.targetRow,
-    estimatedDamage: estDmg,
+    estimatedDamage: effectiveEstDmg,
     kind: 'attack',
     skillName,
-    label: `${firstLabelPrefix}${strikeTag}${pierceTag} · 预计 ${estDmg} 伤${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
-    shortLabel: `▶ ${strikeTag}${pierceTag} ${estDmg}伤${hitsShortSuffix}${statusShortSuffix}${firstShortSuffix}`,
+    label: `${firstLabelPrefix}${strikeTag}${pierceTag} · ${dmgLabelPhrase}${hitsLabelSuffix}${statusLabelSuffix}${releaseClause}`,
+    shortLabel: `▶ ${strikeTag}${pierceTag} ${dmgShortPhrase}${hitsShortSuffix}${statusShortSuffix}${firstShortSuffix}`,
     ...extraFields,
   };
 }
@@ -18545,6 +18994,7 @@ function simulateEndOfTurnOnEnemies(
   readonly bossInterruptAddedWeakness: number;
   readonly eotAllyAllHealAmount: number;
   readonly eotAllyAllShieldGain: number;
+  readonly eotAllyAllChargeGain: number;
 } {
   let curCaster = caster;
   let curEnemies: readonly CreatureInstance[] = livingEnemies;
@@ -18561,6 +19011,7 @@ function simulateEndOfTurnOnEnemies(
   let bossInterruptAddedWeakness = 0;
   let eotAllyAllHealAmount = 0;
   let eotAllyAllShieldGain = 0;
+  let eotAllyAllChargeGain = 0;
   let curProtectedBossVuln = clampIntView(initialProtectedBossVuln ?? 0, 0, 99, 0);
   const bossUid = isRecord(curBossState) ? curBossState.bossUid : undefined;
 
@@ -18609,6 +19060,7 @@ function simulateEndOfTurnOnEnemies(
     curOnceKeys = eotPassives.triggeredOnceKeys;
     eotAllyAllHealAmount += eotPassives.allyAllHealAmount;
     eotAllyAllShieldGain += eotPassives.allyAllShieldGain;
+    eotAllyAllChargeGain += eotPassives.allyAllChargeGain;
     if (eotPassives.bossSignals !== EMPTY_BOSS_INTERRUPT_SIGNALS) {
       playerEotSignals = mergeBossInterruptSignals(playerEotSignals, eotPassives.bossSignals);
     }
@@ -18805,6 +19257,7 @@ function simulateEndOfTurnOnEnemies(
     bossInterruptAddedWeakness,
     eotAllyAllHealAmount,
     eotAllyAllShieldGain,
+    eotAllyAllChargeGain,
   };
 }
 
@@ -19152,7 +19605,7 @@ function applyAllyAllHealAndShieldToParty(
       healAmount > 0 ? Math.min(maxHp, safeNonNegInt(m.hp, 0) + healAmount) : m.hp;
     const nextShield =
       shieldGain > 0 ? safeNonNegInt(m.shield, 0) + shieldGain : m.shield;
-    const maxCharge = Math.max(1, safeNonNegInt(m.maxCharge, 4));
+    const maxCharge = safeNonNegInt(m.maxCharge, 4);
     const nextCharge =
       chargeGain > 0 && readUnitStatusStacks(m, 'charge_lock') === 0
         ? Math.min(maxCharge, safeNonNegInt(m.charge, 0) + chargeGain)
@@ -19638,7 +20091,7 @@ function buildPartyAfterSkillForBossUlt(
       allyShield > 0 ? safeNonNegInt(member.shield, 0) + allyShield : member.shield;
     let nextCharge = safeNonNegInt(member.charge, 0);
     if (allyCharge > 0 && readUnitStatusStacks(member, 'charge_lock') === 0) {
-      nextCharge = Math.min(Math.max(1, safeNonNegInt(member.maxCharge, 4)), nextCharge + allyCharge);
+      nextCharge = Math.min(safeNonNegInt(member.maxCharge, 4), nextCharge + allyCharge);
     }
     let nextWeakness = member.weakness;
     let nextStatuses = member.statuses;
@@ -20229,6 +20682,8 @@ function computePactSetupHint(
             memberIdx,
             switchEotRes.eotAllyAllHealAmount,
             switchEotRes.eotAllyAllShieldGain,
+            -1,
+            switchEotRes.eotAllyAllChargeGain,
           ).map((m, idx) => (idx === memberIdx ? simCaster : m));
           simParty = applyBenchEotCorrodeAndDecayForPactHint(simParty, memberIdx);
         }
@@ -20640,6 +21095,8 @@ function computePactSetupHint(
           memberIdx,
           castEotRes.eotAllyAllHealAmount,
           castEotRes.eotAllyAllShieldGain,
+          -1,
+          castEotRes.eotAllyAllChargeGain,
         ).map((m, idx) => (idx === memberIdx ? castEotRes.caster : m)),
         memberIdx,
       );
@@ -20940,6 +21397,32 @@ function projectBattle(
       pactBondProgress?.badge.met === true);
   const safeFloorHostilityForBinding = safeNonNegInt(state.floorHostility, 0);
   const safeTargetHostilityForBinding = safeNonNegInt(rawPactTarget?.hostility ?? 0, 0);
+  const bindingConditionMet =
+    effectivePactFactors !== undefined
+      ? !isPactTargetPhaseLocked && effectivePactFactors.conditionMet
+      : false;
+  const bindingBondConditionLabel: string | null = showPhaseLockLabel
+    ? `需先将镇守压入终阶（当前 ${bossPhaseForLock}/${bossMaxPhasesForLock} 阶）`
+    : effectivePactFactors?.bondCondition?.kind === 'advantage_hits' &&
+        rawPactTarget !== null &&
+        isValidElement(rawPactTarget.element)
+      ? formatBondConditionLabel(effectivePactFactors.bondCondition, {
+          targetElement: rawPactTarget.element,
+          partyHasCounterSkill: bindingConditionMet
+            ? true
+            : doesLivingPartyHaveCounterSkill(
+                isRecord(state.party) && Array.isArray(state.party.members)
+                  ? state.party.members
+                  : undefined,
+                isRecord(state.party) && typeof state.party.activeIndex === 'number'
+                  ? state.party.activeIndex
+                  : -1,
+                rawPactTarget.element,
+                index,
+              ),
+          conditionMet: bindingConditionMet,
+        })
+      : formatBondConditionLabel(effectivePactFactors?.bondCondition);
   const binding: BindingTelemetryView | null =
     pactTarget && effectivePactFactors
       ? {
@@ -20963,13 +21446,11 @@ function projectBattle(
             ...(relicAffixBonusPct !== 0 ? { relicAffixBonusPct } : {}),
             ...(relicAffixBonusDetails.length > 0 ? { relicAffixBonusDetails } : {}),
           },
-          bondConditionLabel: showPhaseLockLabel
-            ? `需先将镇守压入终阶（当前 ${bossPhaseForLock}/${bossMaxPhasesForLock} 阶）`
-            : formatBondConditionLabel(effectivePactFactors.bondCondition),
+          bondConditionLabel: bindingBondConditionLabel,
           bondConditionProgress: showPhaseLockLabel
             ? `${bossPhaseForLock}/${bossMaxPhasesForLock}阶`
             : (pactBondProgress?.progress ?? null),
-          conditionMet: !isPactTargetPhaseLocked && effectivePactFactors.conditionMet,
+          conditionMet: bindingConditionMet,
           attemptsRemaining,
           maxAttempts: battle.maxPactAttempts,
           enrageStacks: battle.enemyEnrageStacks,

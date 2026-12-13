@@ -1862,6 +1862,9 @@ function formatNonShieldBossBondGuidance(
     return `先清除随从满足结契条件（${bondConditionLabel}）`;
   }
   if (condition.kind === 'advantage_hits' || bondConditionLabel.includes('克制')) {
+    if (bondConditionLabel.includes('无法解锁')) {
+      return `当前队伍无法满足其结契条件（${bondConditionLabel}），专注击破即可`;
+    }
     return `先以五行克制命中满足结契条件（${bondConditionLabel}）`;
   }
   if (
@@ -4330,7 +4333,7 @@ function readNonNegativeInt(value: unknown): number {
     : 0;
 }
 
-const MAX_RARE_BOND_CONDITION_LABEL_LEN = 28;
+const MAX_RARE_BOND_CONDITION_LABEL_LEN = 36;
 
 function stripWrappingParens(text: string): string {
   if (text.length < 2) {
@@ -5001,7 +5004,9 @@ export function resolveExploreOnboardingHint(
         stepTag: battleAttackTag,
         text:
           sanitizedCondLabel.length > 0
-            ? `此兽有稀有结契条件（${sanitizedCondLabel}）：先达成条件并叠高虚弱（每层 +8%），再按 [P] 结契。`
+            ? sanitizedCondLabel.includes('无法解锁')
+              ? `此兽稀有结契条件（${sanitizedCondLabel}），直接击破即可，无需为结契叠弱。`
+              : `此兽有稀有结契条件（${sanitizedCondLabel}）：先达成条件并叠高虚弱（每层 +8%），再按 [P] 结契。`
             : '此兽有稀有结契条件：先达成左侧条件并用挂弱技叠高虚弱（每层 +8%），再按 [P] 结契。',
         highlightAction,
       };
