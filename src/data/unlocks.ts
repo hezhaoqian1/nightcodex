@@ -197,7 +197,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 16 },
     title: '青铜镇尺',
     conditionLabel: '兽谱累计入谱 16 种夜兽',
-    detail: '开局遗物（普通·战斗）：每战开场首发获得 14 点护盾，全队直接伤害降低 8%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25）。',
+    detail: '开局遗物（普通·战斗）：每战开场首发获得 14 点护盾，全队直接伤害降低 15%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25）。',
   },
   {
     id: 'relic_start_echo_bell',

@@ -3686,8 +3686,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('c3886512');
-    expect(parityDoc).toContain('c3886512');
+    expect(balanceDoc).toContain('7bc3746e');
+    expect(parityDoc).toContain('7bc3746e');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3764,7 +3764,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/168-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['20d8b34ef4c14b54', '253a4a01b3122e4e', 'c3886512', '9b8ee408', '2b403e228c8e1096', '1f3662a4662b86d6', '245f4d6660ffb044', 'd77c5b500ddd5fa0'] as const) {
+    for (const hash of ['20d8b34ef4c14b54', '253a4a01b3122e4e', '7bc3746e', '58a21b96', 'ac889d829a7d2e32', 'd633a428d8c2d28e', 'c986c871c2c3b6cb', '51244fa3a7a2eaa9'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3857,8 +3857,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('9b8ee408');
-    expect(parityDoc).toContain('9b8ee408');
+    expect(balanceDoc).toContain('58a21b96');
+    expect(parityDoc).toContain('58a21b96');
     expect(parityDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('120 遗物');

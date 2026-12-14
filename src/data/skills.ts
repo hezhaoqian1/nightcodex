@@ -387,7 +387,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['bruiser', 'heal', 'detonate', 'shield', 'ember', 'wood'],
-    description: '【耗 1 充能·炼焰为盾血】以焦木重抽单体造成 15 点木行伤害、立刻自愈 10 点气血，并将自身全部「薪火」反向炼成护盾（每层 5 点）——越打越硬的残薪反打核心技。',
+    description: '【耗 1 充能·炼焰为盾血】以焦木重抽单体造成 15 点木行伤害、立刻自愈 10 点气血，并将自身全部「薪火」反向炼成护盾（每层 5 点；0 薪无盾）——越打越硬的残薪反打核心技。',
   },
   {
     id: 'ember_flare',
@@ -665,7 +665,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'enemy_all' } },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'weakness', 'vulnerable', 'bond_setup', 'corrode', 'fire'],
-    description: '耗 1 充能：全阵 12 点火伤，先清空全阵「腐蚀」再按原层数每层追 9 伤转等量「虚弱」（至多 3 层，引爆无减甲）并附 2 层「易伤」（回合末 -1）。',
+    description: '耗 1 充能：全阵 12 点火伤，先清空全阵「腐蚀」再按原层数每层追 9 伤转等量「虚弱」（至多 3 层，引爆无减甲；0 蚀无追）并附 2 层「易伤」（回合末 -1）。',
   },
 
   // ==================== 刻印族扩充 (seal) — 新增 6 技 ====================
@@ -782,7 +782,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'charge_lock', stacks: 2, target: 'enemy_all' } },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'shield', 'control', 'charge_lock', 'seal', 'earth'],
-    description: '耗 2 充能：全阵 14 点土伤，清空每敌全部「印记」化盾（每层 8 点），并全体附 2 层「封能」（回合末 -1，稳锁次轮充能）。',
+    description: '耗 2 充能：全阵 14 点土伤，清空每敌全部「印记」化盾（每层 8 点；0 印无盾），并全体附 2 层「封能」（回合末 -1，稳锁次轮充能）。',
   },
 
   // ==================== 幽鸣族扩充 (echo) — 新增 6 技 ====================
@@ -1529,7 +1529,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 6 },
     ],
     tags: ['payoff', 'shield_break', 'detonate', 'self_damage', 'shield', 'weakness', 'bond_setup', 'ember', 'metal'],
-    description: '自损 10% 最大气血（不蓄能）：剥敌前排（空顺延后排）12 盾打 14 金伤，先耗 1 薪再按原层每层 +6 伤转虚弱（至多 3 层、余薪计增伤），自凝 6 盾；气血≤消耗值禁放。',
+    description: '自损 10% 最大气血（不蓄能）：剥敌前排（空顺延后排）12 盾打 14 金伤，先耗 1 薪按原层每层 +6 伤转弱（至多 3 层、余薪计增伤；0 薪无追），凝 6 盾；血≤耗禁放。',
   },
   {
     id: 'ember_signal',
