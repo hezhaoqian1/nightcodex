@@ -177,6 +177,7 @@ interface ShiftedBossFixtureOptions {
   readonly selectedTargetIndex?: number;
   readonly enemyIntents?: BattleState['enemyIntents'];
   readonly skillCooldowns?: Readonly<Record<string, number>>;
+  readonly bossCharge?: NonNullable<BattleState['bossState']>['charge'];
   readonly content?: ContentPack;
 }
 
@@ -266,7 +267,7 @@ function buildShiftedBossFixture(opts: ShiftedBossFixtureOptions): {
       phaseThresholdsBp: opts.maxPhases === 3 ? [6500, 3000] : [5000],
       turnsSinceCharge: 0,
       summonCount: 0,
-      charge: null,
+      charge: opts.bossCharge ?? null,
     },
   };
   const state: RunState = {
@@ -291,8 +292,6 @@ function buildShiftedBossFixture(opts: ShiftedBossFixtureOptions): {
 }
 
 describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priority 5)', () => {
-  const generatedCopies: Array<{ readonly label: string; readonly stepTag: string; readonly text: string }> = [];
-
   it('(a) f3_kiln real step() Phase 1 -> Phase 2 shift (earth -> fire) with countered metal front ally + safe water countering bench ally advises switching to water bench', () => {
     const start = findFloor3KilnBattle([
       { speciesId: 'echo_eave' }, // metal: neutral vs P1 earth, countered by P2 fire (火克金)!
@@ -394,7 +393,6 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
     expect(hint!.text).toContain('惧水行');
     expect(hint!.text).toContain('避克并以水行反制');
     assertCleanShiftCoachCopy(hint!.stepTag, hint!.text, '(a) f3_kiln P2 metal->water counter');
-    generatedCopies.push({ label: 'a-kiln-water', stepTag: hint!.stepTag, text: hint!.text });
   });
 
   it('(a2) neutral bench ally carrying a ready countering active skill triggers counter copy with single-read cost snapshot, while cooldown/self-only skills fall back to neutral避开克制', () => {
@@ -456,7 +454,6 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
     expect(readyHint!.text).toContain('避克并以水行反制');
     expect(costReads).toBe(1);
     assertCleanShiftCoachCopy(readyHint!.stepTag, readyHint!.text, '(a2) cross-element counter skill');
-    generatedCopies.push({ label: 'a2-cross-skill', stepTag: readyHint!.stepTag, text: readyHint!.text });
 
     // Same bench ally but water skill is on cooldown (cd = 2 -> not ready next turn) -> neutral 避开克制
     const cdFix = buildShiftedBossFixture({
@@ -539,7 +536,6 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
       '「瘴蚀兽」转阶已转木行（克制「碑印兽」，现惧金行）：可按 [2] 切出「烛烬兽」避开克制！',
     );
     assertCleanShiftCoachCopy(fumeHint!.stepTag, fumeHint!.text, '(b) f5_abyss_fume P3 wood->neutral');
-    generatedCopies.push({ label: 'b-fume-p3', stepTag: fumeHint!.stepTag, text: fumeHint!.text });
 
     // Omitted ContentPack fallback uses archetypeId transition table cleanly!
     const fumeHintNoPack = resolveBossBattleTacticalHint(fumeP3Fix.state, fumeP3Fix.vm, undefined);
@@ -606,7 +602,6 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
       '「炉烬兽」转阶已转土行（克制「井鸣兽」，现惧木行）：可按 [2] 切出「苔蚀兽」避克并以木行反制！',
     );
     assertCleanShiftCoachCopy(brazierHint!.stepTag, brazierHint!.text, '(b) f5_warden_brazier P3 earth->wood');
-    generatedCopies.push({ label: 'b-brazier-p3', stepTag: brazierHint!.stepTag, text: brazierHint!.text });
   });
 
   it('(c) rejects lethal bench ally (returns null if only bench is lethal; skips lethal counter bench to safe neutral bench; returns null when solo or all bench dead/equally countered)', () => {
@@ -789,9 +784,40 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
         CONTENT_PACK,
       ),
     ).toBeNull();
-    // Priority 0-4 non-disturbance: charging, shielded, heavy corrode, and post-break pact still win over Priority 5!
+    // Priority 0-4 non-disturbance: charging (0.5), shielded (1), heavy corrode (2), post-break pact (3), and re-condensed shield (4) still win over Priority 5!
     const metalFrontP = makeUnit('echo_eave', 'ally_p_metal', 'front', { hp: 140, maxHp: 140 });
     const waterBenchP = makeUnit('echo_well', 'ally_p_water', 'back', { hp: 140, maxHp: 140 });
+
+    const chargingP2Fix = buildShiftedBossFixture({
+      archetypeId: 'f3_kiln',
+      bossSpeciesId: 'ember_kiln',
+      bossElement: 'fire',
+      phase: 2,
+      maxPhases: 2,
+      bossHp: 30,
+      bossMaxHp: 71,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactAttempts: 2,
+      maxPactAttempts: 2,
+      bossCharge: {
+        ultimateId: 'kiln_meltdown',
+        element: 'fire',
+        targetRow: 'all',
+        basePower: 30,
+        pierceShield: false,
+        remainingTurns: 1,
+        totalTurns: 1,
+        interruptKinds: ['counter_element'],
+        backlashDamageBp: 1000,
+        backlashWeakness: 1,
+        backlashVulnerable: 1,
+      },
+      party: [metalFrontP, waterBenchP],
+    });
+    expect(
+      resolveBossBattleTacticalHint(chargingP2Fix.state, chargingP2Fix.vm, CONTENT_PACK)?.stepTag,
+    ).toBe('蓄力打断');
 
     const shieldedP2Fix = buildShiftedBossFixture({
       archetypeId: 'f3_kiln',
@@ -851,6 +877,25 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
       resolveBossBattleTacticalHint(brokenPactFix.state, brokenPactFix.vm, CONTENT_PACK)?.stepTag,
     ).toBe('破盾契机');
 
+    const recondensedShieldFix = buildShiftedBossFixture({
+      archetypeId: 'f3_kiln',
+      bossSpeciesId: 'ember_kiln',
+      bossElement: 'fire',
+      phase: 2,
+      maxPhases: 2,
+      bossHp: 30,
+      bossMaxHp: 71,
+      bossShield: 22,
+      bossShieldBroken: true,
+      pactAttempts: 2,
+      maxPactAttempts: 2,
+      party: [metalFrontP, waterBenchP],
+    });
+    expect(
+      resolveBossBattleTacticalHint(recondensedShieldFix.state, recondensedShieldFix.vm, CONTENT_PACK)
+        ?.stepTag,
+    ).toBe('镇守破盾');
+
     // Non-zero activeIndex (slot 2 active countered, slot 1 bench countering) -> advises [1]
     const activeSlot2Fix = buildShiftedBossFixture({
       archetypeId: 'f5_abyss_fume',
@@ -886,11 +931,6 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
       activeSlot2Hint!.text,
       '(d) f5_abyss_fume P2 water->earth slot [1]',
     );
-    generatedCopies.push({
-      label: 'd-fume-p2-slot1',
-      stepTag: activeSlot2Hint!.stepTag,
-      text: activeSlot2Hint!.text,
-    });
   });
 
   it('(e) high-chance ready-to-pact final phase (>= 40%) does NOT override pact readiness, while < 40% or 0 attempts or escort-only target still coaches', () => {
@@ -1029,6 +1069,34 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
     );
     expect(escortTargetHint).not.toBeNull();
     expect(escortTargetHint!.stepTag).toBe('转阶换阵');
+
+    // [F3] Off-target final-phase Boss IS ready to pact (>= 40%, conditionMet=true, attemptsRemaining>0) while escort is selected -> MUST suppress Priority 5!
+    const offTargetReadyBossFix = buildShiftedBossFixture({
+      archetypeId: 'f3_kiln',
+      bossSpeciesId: 'ember_kiln',
+      bossElement: 'fire',
+      phase: 2,
+      maxPhases: 2,
+      bossHp: 30,
+      bossMaxHp: 71,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactAttempts: 0,
+      maxPactAttempts: 2,
+      pactChanceBp: 5500,
+      pactConditionMet: true,
+      escort,
+      party: [metalFront, waterBench],
+      selectedTargetIndex: 1,
+    });
+    expect(offTargetReadyBossFix.vm.battle?.binding?.targetInstanceId).toBe(escort.uid);
+    expect(
+      resolveBossBattleTacticalHint(
+        offTargetReadyBossFix.state,
+        offTargetReadyBossFix.vm,
+        CONTENT_PACK,
+      ),
+    ).toBeNull();
   });
 
   it('(f) hostile/malformed bossState, NaN/Infinity phase, sparse members, and Object.create(null) inputs never throw and respect safe slot indices', () => {
@@ -1050,8 +1118,8 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
 
     const nullProto = Object.create(null) as unknown;
 
-    // 1. Malformed bossState variants -> never throw, return null
-    const badBossStates: readonly unknown[] = [
+    // 1. Malformed bossState/phase/bossUid variants -> never throw AND strictly return null (both with CONTENT_PACK and undefined)
+    const strictNullBossStates: readonly unknown[] = [
       null,
       undefined,
       'corrupt',
@@ -1064,11 +1132,8 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
       { ...baseFix.state.battle!.bossState!, phase: '2' },
       { ...baseFix.state.battle!.bossState!, bossUid: 'wrong_boss_uid' },
       { ...baseFix.state.battle!.bossState!, bossUid: nullProto },
-      { ...baseFix.state.battle!.bossState!, archetypeId: 'toString' },
-      { ...baseFix.state.battle!.bossState!, archetypeId: '__proto__' },
-      { ...baseFix.state.battle!.bossState!, archetypeId: nullProto },
     ];
-    for (const badBs of badBossStates) {
+    for (const badBs of strictNullBossStates) {
       const mutated: RunState = {
         ...baseFix.state,
         battle: {
@@ -1077,7 +1142,31 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
         },
       };
       expect(() => resolveBossBattleTacticalHint(mutated, baseFix.vm, CONTENT_PACK)).not.toThrow();
+      expect(resolveBossBattleTacticalHint(mutated, baseFix.vm, CONTENT_PACK)).toBeNull();
       expect(() => resolveBossBattleTacticalHint(mutated, baseFix.vm, undefined)).not.toThrow();
+      expect(resolveBossBattleTacticalHint(mutated, baseFix.vm, undefined)).toBeNull();
+    }
+
+    // 1b. Corrupt archetypeId variants -> never throw; return null without ContentPack (prototype-safe lookup), while ContentPack falls back cleanly to bossSpecies base-element check
+    const corruptArchetypeBossStates: readonly unknown[] = [
+      { ...baseFix.state.battle!.bossState!, archetypeId: 'toString' },
+      { ...baseFix.state.battle!.bossState!, archetypeId: '__proto__' },
+      { ...baseFix.state.battle!.bossState!, archetypeId: nullProto },
+    ];
+    for (const badArchBs of corruptArchetypeBossStates) {
+      const mutated: RunState = {
+        ...baseFix.state,
+        battle: {
+          ...baseFix.state.battle!,
+          bossState: badArchBs as BattleState['bossState'],
+        },
+      };
+      expect(() => resolveBossBattleTacticalHint(mutated, baseFix.vm, undefined)).not.toThrow();
+      expect(resolveBossBattleTacticalHint(mutated, baseFix.vm, undefined)).toBeNull();
+      expect(() => resolveBossBattleTacticalHint(mutated, baseFix.vm, CONTENT_PACK)).not.toThrow();
+      expect(
+        resolveBossBattleTacticalHint(mutated, baseFix.vm, CONTENT_PACK)?.stepTag,
+      ).toBe('转阶换阵');
     }
 
     // 2. Hostile elements on boss & activeMember -> never throw, return null
@@ -1154,10 +1243,567 @@ describe('Wave R140 — Boss Phase-Shift Element Counter Tactical Coach (Priorit
     expect(resolveBossBattleTacticalHint(corruptBenchState, baseFix.vm, CONTENT_PACK)).toBeNull();
   });
 
-  it('(g) all generated shift coach strings pass findForbiddenTerm & copy hygiene gates', () => {
-    expect(generatedCopies.length).toBeGreaterThanOrEqual(4);
-    for (const sample of generatedCopies) {
-      assertCleanShiftCoachCopy(sample.stepTag, sample.text, sample.label);
+  it('(g) standalone self-contained Priority 5 copy hygiene check passes findForbiddenTerm & copy rules under isolated execution', () => {
+    const samples: Array<{ readonly label: string; readonly fixture: ReturnType<typeof buildShiftedBossFixture> }> = [
+      {
+        label: 'g-kiln-p2-counter',
+        fixture: buildShiftedBossFixture({
+          archetypeId: 'f3_kiln',
+          bossSpeciesId: 'ember_kiln',
+          bossElement: 'fire',
+          phase: 2,
+          maxPhases: 2,
+          bossHp: 30,
+          bossMaxHp: 71,
+          bossShield: 0,
+          bossShieldBroken: false,
+          pactChanceBp: 2200,
+          party: [
+            makeUnit('echo_eave', 'g_metal_0', 'front', { hp: 140, maxHp: 140 }),
+            makeUnit('echo_well', 'g_water_1', 'back', { hp: 140, maxHp: 140 }),
+          ],
+        }),
+      },
+      {
+        label: 'g-fume-p3-neutral',
+        fixture: buildShiftedBossFixture({
+          archetypeId: 'f5_abyss_fume',
+          bossSpeciesId: 'corrode_fume',
+          bossElement: 'wood',
+          floor: 5,
+          phase: 3,
+          maxPhases: 3,
+          bossHp: 60,
+          bossMaxHp: 200,
+          bossShield: 0,
+          bossShieldBroken: false,
+          pactChanceBp: 2200,
+          party: [
+            makeUnit('seal_stele', 'g_earth_0', 'front', { hp: 150, maxHp: 150 }),
+            makeUnit('ember_candle', 'g_fire_1', 'back', {
+              hp: 140,
+              maxHp: 140,
+              skillIds: ['ember_kindle'],
+            }),
+          ],
+        }),
+      },
+      {
+        label: 'g-brazier-p3-counter',
+        fixture: buildShiftedBossFixture({
+          archetypeId: 'f5_warden_brazier',
+          bossSpeciesId: 'ember_brazier',
+          bossElement: 'earth',
+          floor: 5,
+          phase: 3,
+          maxPhases: 3,
+          bossHp: 50,
+          bossMaxHp: 200,
+          bossShield: 0,
+          bossShieldBroken: false,
+          pactChanceBp: 2000,
+          party: [
+            makeUnit('echo_well', 'g_water_0', 'front', { hp: 150, maxHp: 150 }),
+            makeUnit('corrode_moss', 'g_wood_1', 'back', { hp: 140, maxHp: 140 }),
+          ],
+        }),
+      },
+      {
+        label: 'g-fume-p2-slot1-counter',
+        fixture: buildShiftedBossFixture({
+          archetypeId: 'f5_abyss_fume',
+          bossSpeciesId: 'corrode_fume',
+          bossElement: 'water',
+          floor: 5,
+          phase: 2,
+          maxPhases: 3,
+          bossHp: 110,
+          bossMaxHp: 200,
+          bossShield: 0,
+          bossShieldBroken: false,
+          pactAttempts: 2,
+          maxPactAttempts: 2,
+          activeIndex: 1,
+          party: [
+            makeUnit('seal_stele', 'g_slot1_earth', 'back', { hp: 150, maxHp: 150 }),
+            makeUnit('ember_candle', 'g_slot2_fire', 'front', { hp: 140, maxHp: 140 }),
+          ],
+        }),
+      },
+    ];
+    expect(samples.length).toBeGreaterThanOrEqual(4);
+    for (const sample of samples) {
+      const hint = resolveBossBattleTacticalHint(
+        sample.fixture.state,
+        sample.fixture.vm,
+        CONTENT_PACK,
+      );
+      expect(hint, sample.label).not.toBeNull();
+      assertCleanShiftCoachCopy(hint!.stepTag, hint!.text, sample.label);
     }
+  });
+
+  it('(h) [F1] same-element bench without ready counter damaging skill NEVER falsely claims 反制 and yields to actually-ready countering bench ally', () => {
+    const metalFront = makeUnit('echo_eave', 'f1_metal_0', 'front', { hp: 140, maxHp: 140 });
+
+    // 1. [2] corrode_abyss (water, charge=0 -> only wood corrode_spore ready), [3] echo_well (water, free echo_ripple ready)
+    // Must pick [3] echo_well with 避克并以水行反制！, NOT [2] corrode_abyss!
+    const abyssNoCharge = makeUnit('corrode_abyss', 'f1_abyss_1', 'back', {
+      hp: 150,
+      maxHp: 150,
+      charge: 0,
+    });
+    const echoWellReady = makeUnit('echo_well', 'f1_well_2', 'back', {
+      hp: 140,
+      maxHp: 140,
+      charge: 0,
+    });
+    const pickReadyCounterFix = buildShiftedBossFixture({
+      archetypeId: 'f3_kiln',
+      bossSpeciesId: 'ember_kiln',
+      bossElement: 'fire',
+      phase: 2,
+      maxPhases: 2,
+      bossHp: 30,
+      bossMaxHp: 71,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactChanceBp: 2200,
+      party: [metalFront, abyssNoCharge, echoWellReady],
+    });
+    const pickReadyHint = resolveBossBattleTacticalHint(
+      pickReadyCounterFix.state,
+      pickReadyCounterFix.vm,
+      CONTENT_PACK,
+    );
+    expect(pickReadyHint).not.toBeNull();
+    expect(pickReadyHint!.stepTag).toBe('转阶换阵');
+    expect(pickReadyHint!.text).toContain('[3]');
+    expect(pickReadyHint!.text).toContain('井鸣兽');
+    expect(pickReadyHint!.text).toContain('避克并以水行反制！');
+    expect(pickReadyHint!.text).not.toContain('[2]');
+
+    // 2. Solo bench ember_shrine (wood, charge=0 -> only fire ember_kindle ready) vs f5_warden_brazier P3 (earth)
+    // Must advise [2] with honest 避开克制！ (MUST NOT falsely promise 反制!)
+    const waterFront = makeUnit('echo_well', 'f1_water_0', 'front', { hp: 150, maxHp: 150 });
+    const shrineNoCharge = makeUnit('ember_shrine', 'f1_shrine_1', 'back', {
+      hp: 140,
+      maxHp: 140,
+      charge: 0,
+    });
+    const shrineFix = buildShiftedBossFixture({
+      archetypeId: 'f5_warden_brazier',
+      bossSpeciesId: 'ember_brazier',
+      bossElement: 'earth',
+      floor: 5,
+      phase: 3,
+      maxPhases: 3,
+      bossHp: 50,
+      bossMaxHp: 200,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactChanceBp: 2000,
+      party: [waterFront, shrineNoCharge],
+    });
+    const shrineHint = resolveBossBattleTacticalHint(shrineFix.state, shrineFix.vm, CONTENT_PACK);
+    expect(shrineHint).not.toBeNull();
+    expect(shrineHint!.stepTag).toBe('转阶换阵');
+    expect(shrineHint!.text).toContain('[2]');
+    expect(shrineHint!.text).toContain('龛烬兽');
+    expect(shrineHint!.text).toContain('避开克制！');
+    expect(shrineHint!.text).not.toContain('反制');
+
+    // 3. Resistant bench (0.75x incoming, no ready counter skill) preferred ahead of plain neutral bench with honest 避开克制！
+    const neutralMetalBench = makeUnit('echo_eave', 'f1_neutral_metal_1', 'back', {
+      hp: 140,
+      maxHp: 140,
+      charge: 0,
+    });
+    const resistVsNeutralFix = buildShiftedBossFixture({
+      archetypeId: 'f5_warden_brazier',
+      bossSpeciesId: 'ember_brazier',
+      bossElement: 'earth',
+      floor: 5,
+      phase: 3,
+      maxPhases: 3,
+      bossHp: 50,
+      bossMaxHp: 200,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactChanceBp: 2000,
+      party: [waterFront, neutralMetalBench, shrineNoCharge],
+    });
+    const resistHint = resolveBossBattleTacticalHint(
+      resistVsNeutralFix.state,
+      resistVsNeutralFix.vm,
+      CONTENT_PACK,
+    );
+    expect(resistHint).not.toBeNull();
+    expect(resistHint!.text).toContain('[3]');
+    expect(resistHint!.text).toContain('龛烬兽');
+    expect(resistHint!.text).toContain('避开克制！');
+    expect(resistHint!.text).not.toContain('反制');
+
+    // 4. Heal-only OR cooldown-gated same-element bench emits honest 避开克制！ (no false 反制)
+    const healOnlyWater = makeUnit('echo_well', 'f1_heal_water', 'back', {
+      hp: 140,
+      maxHp: 140,
+      skillIds: ['echo_lullaby'],
+    });
+    const healOnlyFix = buildShiftedBossFixture({
+      archetypeId: 'f3_kiln',
+      bossSpeciesId: 'ember_kiln',
+      bossElement: 'fire',
+      phase: 2,
+      maxPhases: 2,
+      bossHp: 30,
+      bossMaxHp: 71,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactChanceBp: 2200,
+      party: [metalFront, healOnlyWater],
+    });
+    const healOnlyHint = resolveBossBattleTacticalHint(
+      healOnlyFix.state,
+      healOnlyFix.vm,
+      CONTENT_PACK,
+    );
+    expect(healOnlyHint).not.toBeNull();
+    expect(healOnlyHint!.text).toContain('[2]');
+    expect(healOnlyHint!.text).toContain('避开克制！');
+    expect(healOnlyHint!.text).not.toContain('反制');
+  });
+
+  it('(i) [F2] single-read TOCTOU hardening: flipping getters & hostile Proxies on bossState, charge, phase, member.hp, members[], benchMember.uid, and ef.power never throw or drop priorities', () => {
+    const nullProto = Object.create(null) as unknown;
+    const metalFront = makeUnit('echo_eave', 'f2_metal_0', 'front', { hp: 140, maxHp: 140 });
+    const waterBench = makeUnit('echo_well', 'f2_water_1', 'back', { hp: 140, maxHp: 140 });
+    const baseFix = buildShiftedBossFixture({
+      archetypeId: 'f3_kiln',
+      bossSpeciesId: 'ember_kiln',
+      bossElement: 'fire',
+      phase: 2,
+      maxPhases: 2,
+      bossHp: 30,
+      bossMaxHp: 71,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactChanceBp: 2200,
+      party: [metalFront, waterBench],
+    });
+
+    // 1. bossState.phase & maxPhases flipping to Object.create(null) on read #2 during Phase 2/3 pact lock (Priority 3) -> 0 throws, 0 NaN/undefined leaks
+    const phaseLockFix = buildShiftedBossFixture({
+      archetypeId: 'f5_warden_brazier',
+      bossSpeciesId: 'ember_brazier',
+      bossElement: 'fire',
+      floor: 5,
+      phase: 2,
+      maxPhases: 3,
+      bossHp: 90,
+      bossMaxHp: 200,
+      bossShield: 0,
+      bossShieldBroken: true,
+      pactChanceBp: 3000,
+      party: [metalFront, waterBench],
+    });
+    let phaseReads = 0;
+    let maxPhasesReads = 0;
+    const flippingPhaseBs = { ...phaseLockFix.state.battle!.bossState! };
+    Object.defineProperty(flippingPhaseBs, 'phase', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        phaseReads += 1;
+        return phaseReads === 1 ? 2 : (nullProto as 2);
+      },
+    });
+    Object.defineProperty(flippingPhaseBs, 'maxPhases', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        maxPhasesReads += 1;
+        return maxPhasesReads === 1 ? 3 : (nullProto as 3);
+      },
+    });
+    const phaseFlipState: RunState = {
+      ...phaseLockFix.state,
+      battle: { ...phaseLockFix.state.battle!, bossState: flippingPhaseBs },
+    };
+    let phaseLockHint: ReturnType<typeof resolveBossBattleTacticalHint> = null;
+    expect(() => {
+      phaseLockHint = resolveBossBattleTacticalHint(phaseFlipState, phaseLockFix.vm, CONTENT_PACK);
+    }).not.toThrow();
+    expect(phaseReads).toBe(1);
+    expect(maxPhasesReads).toBe(1);
+    expect(phaseLockHint).not.toBeNull();
+    expect(phaseLockHint!.text).toContain('2/3 阶');
+    expect(phaseLockHint!.text).not.toContain('NaN');
+    expect(phaseLockHint!.text).not.toContain('undefined');
+
+    // 2. state.battle.bossState & bossState.bossUid flipping to null/wrong on read #2 -> Priority 5 still fires cleanly
+    let bossStateReads = 0;
+    let bossUidReads = 0;
+    const flippingUidBs = { ...baseFix.state.battle!.bossState! };
+    const expectedBossUid = flippingUidBs.bossUid;
+    Object.defineProperty(flippingUidBs, 'bossUid', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        bossUidReads += 1;
+        return bossUidReads === 1 ? expectedBossUid : 'flipped_wrong_uid';
+      },
+    });
+    const flippingBattle: BattleState = { ...baseFix.state.battle! };
+    Object.defineProperty(flippingBattle, 'bossState', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        bossStateReads += 1;
+        return bossStateReads === 1 ? flippingUidBs : null;
+      },
+    });
+    const flippingBsState: RunState = { ...baseFix.state, battle: flippingBattle };
+    const flippingBsHint = resolveBossBattleTacticalHint(flippingBsState, baseFix.vm, CONTENT_PACK);
+    expect(bossStateReads).toBe(1);
+    expect(bossUidReads).toBe(1);
+    expect(flippingBsHint?.stepTag).toBe('转阶换阵');
+
+    // 3. bossState.charge flipping to null on read #2 -> Priority 0.5 MUST NOT drop to Priority 5!
+    const chargeObj: NonNullable<NonNullable<BattleState['bossState']>['charge']> = {
+      ultimateId: 'kiln_meltdown',
+      element: 'fire',
+      targetRow: 'all',
+      basePower: 30,
+      pierceShield: false,
+      remainingTurns: 1,
+      totalTurns: 1,
+      interruptKinds: ['counter_element'],
+      backlashDamageBp: 1000,
+      backlashWeakness: 1,
+      backlashVulnerable: 1,
+    };
+    let chargeReads = 0;
+    const flippingChargeBs = { ...baseFix.state.battle!.bossState! };
+    Object.defineProperty(flippingChargeBs, 'charge', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        chargeReads += 1;
+        return chargeReads === 1 ? chargeObj : null;
+      },
+    });
+    const flippingChargeState: RunState = {
+      ...baseFix.state,
+      battle: { ...baseFix.state.battle!, bossState: flippingChargeBs },
+    };
+    const chargeHint = resolveBossBattleTacticalHint(flippingChargeState, baseFix.vm, CONTENT_PACK);
+    expect(chargeReads).toBe(1);
+    expect(chargeHint?.stepTag).toBe('蓄力打断');
+
+    // 4. Bench member.hp flipping to Object.create(null) on read #2 + members[] Proxy returning undefined on post-loop re-read of index 1 -> 0 throws, returns 转阶换阵!
+    let benchHpReads = 0;
+    const flippingHpBench: CreatureInstance = { ...waterBench };
+    Object.defineProperty(flippingHpBench, 'hp', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        benchHpReads += 1;
+        return benchHpReads === 1 ? 140 : (nullProto as number);
+      },
+    });
+    let index1Reads = 0;
+    const proxyMembers = new Proxy([metalFront, flippingHpBench], {
+      get(target, prop, receiver) {
+        if (prop === '1') {
+          index1Reads += 1;
+          return index1Reads === 1 ? target[1] : undefined;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const proxyMembersState: RunState = {
+      ...baseFix.state,
+      party: { ...baseFix.state.party, members: proxyMembers },
+    };
+    let proxyHint: ReturnType<typeof resolveBossBattleTacticalHint> = null;
+    expect(() => {
+      proxyHint = resolveBossBattleTacticalHint(proxyMembersState, baseFix.vm, CONTENT_PACK);
+    }).not.toThrow();
+    expect(benchHpReads).toBe(1);
+    expect(index1Reads).toBe(1);
+    const resolvedProxyHint = proxyHint as ReturnType<typeof resolveBossBattleTacticalHint>;
+    expect(resolvedProxyHint).not.toBeNull();
+    expect(resolvedProxyHint!.stepTag).toBe('转阶换阵');
+
+    // 5. benchMember.uid flipping to Object.create(null) on read #2 inside isBenchSkillReadyNextTurn -> 0 throws & respects cooldown on single read!
+    const emptyAllyVm: UiViewModel = {
+      ...baseFix.vm,
+      party: [],
+      battle: baseFix.vm.battle ? { ...baseFix.vm.battle, allies: [] } : null,
+    };
+    let uidReads = 0;
+    const flippingUidBench: CreatureInstance = {
+      ...waterBench,
+      skillIds: ['echo_ripple'],
+    };
+    Object.defineProperty(flippingUidBench, 'uid', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        uidReads += 1;
+        return uidReads === 1 ? 'f2_water_1' : (nullProto as string);
+      },
+    });
+    const cdUidFlipState: RunState = {
+      ...baseFix.state,
+      party: { ...baseFix.state.party, members: [metalFront, flippingUidBench] },
+      battle: {
+        ...baseFix.state.battle!,
+        skillCooldowns: { 'f2_water_1:echo_ripple': 3 },
+      },
+    };
+    let cdUidHint: ReturnType<typeof resolveBossBattleTacticalHint> = null;
+    expect(() => {
+      cdUidHint = resolveBossBattleTacticalHint(cdUidFlipState, emptyAllyVm, CONTENT_PACK);
+    }).not.toThrow();
+    expect(uidReads).toBe(1);
+    expect(cdUidHint).not.toBeNull();
+    // Because echo_ripple is on cooldown=3, single-read uid properly blocks 反制 and emits honest 避开克制！
+    expect(cdUidHint!.text).toContain('避开克制！');
+    expect(cdUidHint!.text).not.toContain('反制');
+
+    // 6. ef.power flipping to Object.create(null) on read #2 inside benchHasReadyCounterSkill -> 0 throws & recognizes damage!
+    let efPowerReads = 0;
+    const flippingEffect = { kind: 'damage' as const, power: 15 };
+    Object.defineProperty(flippingEffect, 'power', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        efPowerReads += 1;
+        return efPowerReads === 1 ? 15 : (nullProto as number);
+      },
+    });
+    const flippingPowerSkill: SkillDef = {
+      id: 'r140_f2_flip_power',
+      name: '单读水刃',
+      description: '单次读取威力',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 15,
+      cost: { type: 'none', amount: 0 },
+      effects: [flippingEffect],
+    };
+    const flipPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, flippingPowerSkill],
+    };
+    const flipPowerBench = makeUnit(
+      'echo_well',
+      'f2_power_water',
+      'back',
+      { hp: 140, maxHp: 140, skillIds: [flippingPowerSkill.id] },
+      flipPack,
+    );
+    const flipPowerFix = buildShiftedBossFixture({
+      archetypeId: 'f3_kiln',
+      bossSpeciesId: 'ember_kiln',
+      bossElement: 'fire',
+      phase: 2,
+      maxPhases: 2,
+      bossHp: 30,
+      bossMaxHp: 71,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactChanceBp: 2200,
+      party: [metalFront, flipPowerBench],
+      content: flipPack,
+    });
+    efPowerReads = 0;
+    let flipPowerHint: ReturnType<typeof resolveBossBattleTacticalHint> = null;
+    expect(() => {
+      flipPowerHint = resolveBossBattleTacticalHint(flipPowerFix.state, flipPowerFix.vm, flipPack);
+    }).not.toThrow();
+    expect(efPowerReads).toBe(1);
+    const resolvedFlipPowerHint = flipPowerHint as ReturnType<typeof resolveBossBattleTacticalHint>;
+    expect(resolvedFlipPowerHint).not.toBeNull();
+    expect(resolvedFlipPowerHint!.text).toContain('避克并以水行反制！');
+  });
+
+  it('(j) [F4] lazy bossCostSnapCache allocates zero Maps on Phase 1, unshifted P2, and non-countered Boss hot paths', () => {
+    const waterFront = makeUnit('echo_well', 'f4_water_0', 'front', { hp: 140, maxHp: 140 });
+    const woodBench = makeUnit('corrode_moss', 'f4_wood_1', 'back', { hp: 140, maxHp: 140 });
+    const fireFront = makeUnit('ember_candle', 'f4_fire_0', 'front', { hp: 140, maxHp: 140 });
+    const earthBench = makeUnit('seal_stele', 'f4_earth_1', 'back', { hp: 140, maxHp: 140 });
+
+    const p1Fix = buildShiftedBossFixture({
+      archetypeId: 'f3_kiln',
+      bossSpeciesId: 'ember_kiln',
+      bossElement: 'earth',
+      phase: 1,
+      maxPhases: 2,
+      bossHp: 60,
+      bossMaxHp: 71,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactAttempts: 2,
+      maxPactAttempts: 2,
+      party: [waterFront, woodBench],
+    });
+    const unshiftedFix = buildShiftedBossFixture({
+      archetypeId: 'f3_abyss',
+      bossSpeciesId: 'corrode_abyss',
+      bossElement: 'water',
+      phase: 2,
+      maxPhases: 2,
+      bossHp: 60,
+      bossMaxHp: 120,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactAttempts: 2,
+      maxPactAttempts: 2,
+      party: [fireFront, earthBench],
+    });
+    const nonCounteredFix = buildShiftedBossFixture({
+      archetypeId: 'f3_kiln',
+      bossSpeciesId: 'ember_kiln',
+      bossElement: 'fire',
+      phase: 2,
+      maxPhases: 2,
+      bossHp: 30,
+      bossMaxHp: 71,
+      bossShield: 0,
+      bossShieldBroken: false,
+      pactAttempts: 2,
+      maxPactAttempts: 2,
+      party: [woodBench, waterFront],
+    });
+
+    // Warm up CONTENT_PACK WeakMap caches first
+    resolveBossBattleTacticalHint(p1Fix.state, p1Fix.vm, CONTENT_PACK);
+
+    const OriginalMap = globalThis.Map;
+    let mapAllocations = 0;
+    const InstrumentedMap = new Proxy(OriginalMap, {
+      construct(target, argArray, newTarget) {
+        mapAllocations += 1;
+        return Reflect.construct(target, argArray, newTarget);
+      },
+    });
+    globalThis.Map = InstrumentedMap;
+    try {
+      expect(resolveBossBattleTacticalHint(p1Fix.state, p1Fix.vm, CONTENT_PACK)).toBeNull();
+      expect(
+        resolveBossBattleTacticalHint(unshiftedFix.state, unshiftedFix.vm, CONTENT_PACK),
+      ).toBeNull();
+      expect(
+        resolveBossBattleTacticalHint(nonCounteredFix.state, nonCounteredFix.vm, CONTENT_PACK),
+      ).toBeNull();
+    } finally {
+      globalThis.Map = OriginalMap;
+    }
+    expect(mapAllocations).toBe(0);
   });
 });

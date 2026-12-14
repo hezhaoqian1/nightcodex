@@ -1983,9 +1983,10 @@ export function resolveBossBattleTacticalHint(
   const rawBossState: unknown = state.battle.bossState;
   const bossState =
     rawBossState !== null && typeof rawBossState === 'object' && !Array.isArray(rawBossState)
-      ? state.battle.bossState!
+      ? (rawBossState as NonNullable<BattleState['bossState']>)
       : null;
-  const bossUid = typeof bossState?.bossUid === 'string' ? bossState.bossUid : undefined;
+  const rawBossUid: unknown = bossState?.bossUid;
+  const bossUid = typeof rawBossUid === 'string' ? rawBossUid : undefined;
   const boss: CreatureInstance | undefined =
     (bossUid !== undefined
       ? enemies.find((e): e is CreatureInstance => e != null && e.uid === bossUid)
@@ -2021,12 +2022,14 @@ export function resolveBossBattleTacticalHint(
   }
   const skillByIdGlobal = buildSkillLookup(content);
   const activeViewGlobal = findPartyUnitView(snapshot, activeMember, activePartyIndex);
-  const bossCostSnapCache = new Map<SkillDef, SkillCostSnapshot | undefined>();
+  let bossCostSnapCache: Map<SkillDef, SkillCostSnapshot | undefined> | null = null;
   const getBossCostSnapshot = (def: SkillDef | undefined): SkillCostSnapshot | undefined => {
     if (def === undefined) {
       return undefined;
     }
-    if (bossCostSnapCache.has(def)) {
+    if (bossCostSnapCache === null) {
+      bossCostSnapCache = new Map<SkillDef, SkillCostSnapshot | undefined>();
+    } else if (bossCostSnapCache.has(def)) {
       return bossCostSnapCache.get(def);
     }
     const snap = readSkillCostSnapshot(def);
@@ -2039,22 +2042,29 @@ export function resolveBossBattleTacticalHint(
       cooldowns !== undefined &&
       cooldowns !== null &&
       typeof cooldowns === 'object' &&
-      !Array.isArray(cooldowns) &&
-      typeof benchMember.uid === 'string' &&
-      benchMember.uid.length > 0
+      !Array.isArray(cooldowns)
     ) {
-      const cdKey = `${benchMember.uid}:${def.id}`;
-      if (Object.prototype.hasOwnProperty.call(cooldowns, cdKey)) {
-        const rawCd = cooldowns[cdKey];
-        if (
-          rawCd !== undefined &&
-          rawCd !== null &&
-          (typeof rawCd !== 'number' || !Number.isFinite(rawCd))
-        ) {
-          return false;
+      const rawBenchUid: unknown = benchMember.uid;
+      const rawDefId: unknown = def.id;
+      if (
+        typeof rawBenchUid === 'string' &&
+        rawBenchUid.length > 0 &&
+        typeof rawDefId === 'string' &&
+        rawDefId.length > 0
+      ) {
+        const cdKey = `${rawBenchUid}:${rawDefId}`;
+        if (Object.prototype.hasOwnProperty.call(cooldowns, cdKey)) {
+          const rawCd = cooldowns[cdKey];
+          if (
+            rawCd !== undefined &&
+            rawCd !== null &&
+            (typeof rawCd !== 'number' || !Number.isFinite(rawCd))
+          ) {
+            return false;
+          }
+          const cd = typeof rawCd === 'number' && rawCd > 0 ? Math.floor(rawCd) : 0;
+          if (cd > 1) return false;
         }
-        const cd = typeof rawCd === 'number' && rawCd > 0 ? Math.floor(rawCd) : 0;
-        if (cd > 1) return false;
       }
     }
     const cost = getBossCostSnapshot(def);
@@ -2062,19 +2072,21 @@ export function resolveBossBattleTacticalHint(
     const amount = cost.amount;
     if (amount <= 0) return true;
     if (cost.type === 'charge') {
+      const rawBenchCharge: unknown = benchMember.charge;
       return (
-        typeof benchMember.charge === 'number' &&
-        Number.isFinite(benchMember.charge) &&
-        benchMember.charge >= amount
+        typeof rawBenchCharge === 'number' &&
+        Number.isFinite(rawBenchCharge) &&
+        rawBenchCharge >= amount
       );
     }
     if (cost.type === 'stacks') {
       const statusId = cost.statusId;
       if (statusId.length === 0 || cost.from === undefined) {
+        const rawBenchCharge: unknown = benchMember.charge;
         return (
-          typeof benchMember.charge === 'number' &&
-          Number.isFinite(benchMember.charge) &&
-          benchMember.charge >= amount
+          typeof rawBenchCharge === 'number' &&
+          Number.isFinite(rawBenchCharge) &&
+          rawBenchCharge >= amount
         );
       }
       const holder = cost.from === 'self' ? benchMember : boss;
@@ -2083,21 +2095,24 @@ export function resolveBossBattleTacticalHint(
       return effStacks >= amount;
     }
     if (cost.type === 'hp_pct') {
+      const rawBenchMaxHp: unknown = benchMember.maxHp;
+      const rawBenchHp: unknown = benchMember.hp;
       if (
-        typeof benchMember.maxHp !== 'number' ||
-        !Number.isFinite(benchMember.maxHp) ||
-        benchMember.maxHp <= 0 ||
-        typeof benchMember.hp !== 'number' ||
-        !Number.isFinite(benchMember.hp) ||
-        benchMember.hp <= 0
+        typeof rawBenchMaxHp !== 'number' ||
+        !Number.isFinite(rawBenchMaxHp) ||
+        rawBenchMaxHp <= 0 ||
+        typeof rawBenchHp !== 'number' ||
+        !Number.isFinite(rawBenchHp) ||
+        rawBenchHp <= 0
       ) {
         return false;
       }
       const clampedBp = Math.min(10000, amount);
-      const rawCost = Math.max(1, Math.floor((benchMember.maxHp * clampedBp) / 10000));
+      const rawCost = Math.max(1, Math.floor((rawBenchMaxHp * clampedBp) / 10000));
+      const rawDefEl: unknown = def.element;
       const deltaBp = computeSelfHpCostDeltaBpForCoach(
         benchMember,
-        isValidElementId(def.element) ? def.element : benchMember.element,
+        isValidElementId(rawDefEl) ? rawDefEl : benchMember.element,
         state.battle?.triggeredOnceKeys,
         state.relics,
         content,
@@ -2107,7 +2122,7 @@ export function resolveBossBattleTacticalHint(
         deltaBp === 0
           ? rawCost
           : Math.max(1, Math.floor((rawCost * (10000 + deltaBp) + 5000) / 10000));
-      return Number.isFinite(hpCost) && benchMember.hp > hpCost;
+      return Number.isFinite(hpCost) && rawBenchHp > hpCost;
     }
     return true;
   };
@@ -2479,7 +2494,7 @@ export function resolveBossBattleTacticalHint(
   const rawBossCharge: unknown = bossState?.charge;
   const bossCharge =
     rawBossCharge !== null && typeof rawBossCharge === 'object' && !Array.isArray(rawBossCharge)
-      ? bossState!.charge!
+      ? (rawBossCharge as NonNullable<NonNullable<BattleState['bossState']>['charge']>)
       : null;
   if (bossAlive && bossCharge != null) {
     const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
@@ -3837,18 +3852,25 @@ export function resolveBossBattleTacticalHint(
 
   const rawBossPhaseForLock: unknown = bossState?.phase;
   const rawBossMaxPhasesForLock: unknown = bossState?.maxPhases;
+  const safeBossPhaseForLock =
+    typeof rawBossPhaseForLock === 'number' && Number.isFinite(rawBossPhaseForLock)
+      ? rawBossPhaseForLock
+      : null;
+  const safeBossMaxPhasesForLock =
+    typeof rawBossMaxPhasesForLock === 'number' && Number.isFinite(rawBossMaxPhasesForLock)
+      ? rawBossMaxPhasesForLock
+      : null;
   const bossPhaseLockedForPact =
     bossState != null &&
     boss != null &&
-    bossState.bossUid === boss.uid &&
-    typeof rawBossPhaseForLock === 'number' &&
-    Number.isFinite(rawBossPhaseForLock) &&
-    typeof rawBossMaxPhasesForLock === 'number' &&
-    Number.isFinite(rawBossMaxPhasesForLock) &&
-    rawBossPhaseForLock < rawBossMaxPhasesForLock;
+    bossUid !== undefined &&
+    bossUid === boss.uid &&
+    safeBossPhaseForLock !== null &&
+    safeBossMaxPhasesForLock !== null &&
+    safeBossPhaseForLock < safeBossMaxPhasesForLock;
   const bossPhaseLockLabel =
-    bossPhaseLockedForPact && bossState != null
-      ? `需先将镇守压入终阶（当前 ${bossState.phase}/${bossState.maxPhases} 阶）`
+    bossPhaseLockedForPact && safeBossPhaseForLock !== null && safeBossMaxPhasesForLock !== null
+      ? `需先将镇守压入终阶（当前 ${safeBossPhaseForLock}/${safeBossMaxPhasesForLock} 阶）`
       : null;
 
   const targetingBoss =
@@ -4403,16 +4425,15 @@ export function resolveBossBattleTacticalHint(
 
   // Priority 5: Boss Phase 2+ element shift countering active front ally (no charge, no shield)
   const bossPhase =
-    typeof rawBossPhaseForLock === 'number' && Number.isFinite(rawBossPhaseForLock)
-      ? Math.floor(rawBossPhaseForLock)
-      : 0;
+    safeBossPhaseForLock !== null ? Math.floor(safeBossPhaseForLock) : 0;
   if (
     boss != null &&
     bossAlive &&
     bossCharge === null &&
     bossState != null &&
     typeof boss.uid === 'string' &&
-    bossState.bossUid === boss.uid &&
+    bossUid !== undefined &&
+    bossUid === boss.uid &&
     bossPhase >= 2
   ) {
     const rawBossElement: unknown = boss.element;
@@ -4427,14 +4448,31 @@ export function resolveBossBattleTacticalHint(
         typeof rawBindingChancePct === 'number' && Number.isFinite(rawBindingChancePct)
           ? rawBindingChancePct
           : null;
-      const readyToPactBoss =
-        !bossPhaseLockedForPact &&
-        hasPactAttemptsRemaining &&
+      const rawStatePactTargetUid: unknown = state.battle.pactTargetUid;
+      const rawStateBossPactFactors =
+        rawStatePactTargetUid === boss.uid ? state.battle.pactFactors : undefined;
+      const rawStateBossChanceBp: unknown = rawStateBossPactFactors?.chanceBp;
+      const safeOffTargetBossChancePct =
+        typeof rawStateBossChanceBp === 'number' && Number.isFinite(rawStateBossChanceBp)
+          ? Math.max(0, Math.min(100, Math.round(rawStateBossChanceBp / 100)))
+          : null;
+      const readyToPactBossOnTarget =
         targetingBoss &&
         bindingView !== null &&
         bindingView.conditionMet === true &&
         safeBindingChancePct !== null &&
         safeBindingChancePct >= 40;
+      const readyToPactBossOffTarget =
+        !targetingBoss &&
+        (bindingView !== null
+          ? bossConditionMetOffTarget
+          : rawStateBossPactFactors?.conditionMet === true) &&
+        safeOffTargetBossChancePct !== null &&
+        safeOffTargetBossChancePct >= 40;
+      const readyToPactBoss =
+        !bossPhaseLockedForPact &&
+        hasPactAttemptsRemaining &&
+        (readyToPactBossOnTarget || readyToPactBossOffTarget);
 
       if (
         !readyToPactBoss &&
@@ -4456,19 +4494,23 @@ export function resolveBossBattleTacticalHint(
               continue;
             }
             const def = skillByIdGlobal.get(sid);
-            if (def !== undefined && def.trigger !== 'active') {
+            const defTrigger: unknown = def?.trigger;
+            if (def !== undefined && defTrigger !== 'active') {
               continue;
             }
             if (activeCount >= ACTIVE_SKILL_KEY_HINTS.length) {
               break;
             }
             activeCount += 1;
+            if (def === undefined || defTrigger !== 'active') {
+              continue;
+            }
+            const defTarget: unknown = def.target;
+            const defEffect: unknown = def.effect;
             if (
-              def === undefined ||
-              def.trigger !== 'active' ||
-              (def.target !== 'enemy_active' && def.target !== 'enemy_all') ||
-              def.effect === 'heal' ||
-              def.effect === 'shield'
+              (defTarget !== 'enemy_active' && defTarget !== 'enemy_all') ||
+              defEffect === 'heal' ||
+              defEffect === 'shield'
             ) {
               continue;
             }
@@ -4485,46 +4527,53 @@ export function resolveBossBattleTacticalHint(
               continue;
             }
             let dealsDamage = false;
-            if (Array.isArray(def.effects) && def.effects.length > 0) {
-              for (let eIdx = 0; eIdx < def.effects.length; eIdx += 1) {
-                const ef = def.effects[eIdx];
+            const rawEffects: unknown = def.effects;
+            if (Array.isArray(rawEffects) && rawEffects.length > 0) {
+              for (let eIdx = 0; eIdx < rawEffects.length; eIdx += 1) {
+                const ef = rawEffects[eIdx] as Record<string, unknown> | null | undefined;
                 if (ef == null || typeof ef !== 'object') {
                   continue;
                 }
-                if (
-                  ef.kind === 'damage' &&
-                  typeof ef.power === 'number' &&
-                  Number.isFinite(ef.power) &&
-                  ef.power > 0
-                ) {
-                  dealsDamage = true;
-                  break;
-                }
-                if (
-                  ef.kind === 'detonate_status' &&
-                  (ef.bonusEffect === undefined ||
-                    ef.bonusEffect === 'damage' ||
-                    ef.bonusEffect === 'weakness') &&
-                  typeof ef.powerPerStack === 'number' &&
-                  Number.isFinite(ef.powerPerStack) &&
-                  ef.powerPerStack > 0
-                ) {
-                  const stackSource = ef.from === 'self' ? member : boss;
-                  const rawAvail = readStatusStacks(stackSource, ef.statusId);
-                  const avail = ef.statusId === 'corrode' ? Math.max(0, rawAvail - 1) : rawAvail;
-                  if (avail > 0) {
+                const efKind: unknown = ef.kind;
+                if (efKind === 'damage') {
+                  const rawPower: unknown = ef.power;
+                  if (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0) {
                     dealsDamage = true;
                     break;
                   }
+                } else if (efKind === 'detonate_status') {
+                  const rawBonusEffect: unknown = ef.bonusEffect;
+                  const rawPowerPerStack: unknown = ef.powerPerStack;
+                  if (
+                    (rawBonusEffect === undefined ||
+                      rawBonusEffect === 'damage' ||
+                      rawBonusEffect === 'weakness') &&
+                    typeof rawPowerPerStack === 'number' &&
+                    Number.isFinite(rawPowerPerStack) &&
+                    rawPowerPerStack > 0
+                  ) {
+                    const rawStatusId: unknown = ef.statusId;
+                    if (typeof rawStatusId === 'string' && rawStatusId.length > 0) {
+                      const stackSource = ef.from === 'self' ? member : boss;
+                      const rawAvail = readStatusStacks(stackSource, rawStatusId);
+                      const avail = rawStatusId === 'corrode' ? Math.max(0, rawAvail - 1) : rawAvail;
+                      if (avail > 0) {
+                        dealsDamage = true;
+                        break;
+                      }
+                    }
+                  }
                 }
               }
-            } else if (
-              def.effect === 'damage' &&
-              typeof def.power === 'number' &&
-              Number.isFinite(def.power) &&
-              def.power > 0
-            ) {
-              dealsDamage = true;
+            } else if (defEffect === 'damage') {
+              const rawLegacyPower: unknown = def.power;
+              if (
+                typeof rawLegacyPower === 'number' &&
+                Number.isFinite(rawLegacyPower) &&
+                rawLegacyPower > 0
+              ) {
+                dealsDamage = true;
+              }
             }
             if (dealsDamage) {
               return true;
@@ -4533,14 +4582,24 @@ export function resolveBossBattleTacticalHint(
           return false;
         };
 
-        let counterBenchIdx = -1;
-        let neutralBenchIdx = -1;
+        interface ShiftBenchCandidate {
+          readonly idx: number;
+          readonly member: CreatureInstance;
+          readonly view: UnitView | undefined;
+        }
+        let counterBench: ShiftBenchCandidate | null = null;
+        let resistantBench: ShiftBenchCandidate | null = null;
+        let neutralBench: ShiftBenchCandidate | null = null;
         for (let idx = 0; idx < members.length; idx += 1) {
           if (idx === activePartyIndex) {
             continue;
           }
           const member = members[idx];
-          if (member == null || !Number.isFinite(member.hp) || member.hp <= 0) {
+          if (member == null) {
+            continue;
+          }
+          const rawMemberHp: unknown = member.hp;
+          if (typeof rawMemberHp !== 'number' || !Number.isFinite(rawMemberHp) || rawMemberHp <= 0) {
             continue;
           }
           const rawMemberElement: unknown = member.element;
@@ -4554,28 +4613,32 @@ export function resolveBossBattleTacticalHint(
           if (isPartyUnitSwitchLethal(snapshot, member, unitView)) {
             continue;
           }
+          const selfResistsBoss = getWuXingAdvantageTarget(rawMemberElement) === bossElement;
           const countersBoss =
-            getWuXingAdvantageTarget(rawMemberElement) === bossElement ||
-            benchHasReadyCounterSkill(member, rawMemberElement);
+            skillByIdGlobal !== null
+              ? benchHasReadyCounterSkill(member, rawMemberElement)
+              : selfResistsBoss;
           if (countersBoss) {
-            counterBenchIdx = idx;
+            counterBench = { idx, member, view: unitView };
             break;
           }
-          if (neutralBenchIdx < 0) {
-            neutralBenchIdx = idx;
+          if (selfResistsBoss) {
+            if (resistantBench === null) {
+              resistantBench = { idx, member, view: unitView };
+            }
+          } else if (neutralBench === null) {
+            neutralBench = { idx, member, view: unitView };
           }
         }
 
-        const chosenBenchIdx = counterBenchIdx >= 0 ? counterBenchIdx : neutralBenchIdx;
-        if (chosenBenchIdx >= 0) {
-          const chosenBench = members[chosenBenchIdx]!;
-          const chosenBenchView = findPartyUnitView(snapshot, chosenBench, chosenBenchIdx);
+        const chosenBench = counterBench ?? resistantBench ?? neutralBench;
+        if (chosenBench !== null) {
           const activeName = resolveUnitDisplayName(activeMember, activeViewGlobal, content);
-          const benchName = resolveUnitDisplayName(chosenBench, chosenBenchView, content);
+          const benchName = resolveUnitDisplayName(chosenBench.member, chosenBench.view, content);
           const bossElemLabel = ELEMENT_LABELS[bossElement];
           const counterElemLabel = getWuXingCounterLabelForDefender(bossElement);
-          const slot = chosenBenchIdx + 1;
-          const isCounterBench = counterBenchIdx >= 0;
+          const slot = chosenBench.idx + 1;
+          const isCounterBench = counterBench !== null;
           return {
             mode: 'battle_attack',
             stepTag: '转阶换阵',
