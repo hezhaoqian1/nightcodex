@@ -8551,14 +8551,30 @@ export function createCourtyardHearths(
   }
 
   const roomCandidates: CourtyardHearthRoomCandidate[] = [];
+  const allSeenRoomIds = new Set<number>();
+  const duplicateRoomIds = new Set<number>();
+  for (const room of sortedRooms) {
+    if (!Number.isInteger(room.id)) {
+      continue;
+    }
+    if (allSeenRoomIds.has(room.id)) {
+      duplicateRoomIds.add(room.id);
+    } else {
+      allSeenRoomIds.add(room.id);
+    }
+  }
   const seenRoomIds = new Set<number>();
   const usedTileIndices = new Set<number>();
 
   for (const room of sortedRooms) {
     if (
-      room.kind === 'spawn' ||
-      room.kind === 'stairs' ||
+      (room.kind !== 'normal' &&
+        room.kind !== 'shrine' &&
+        room.kind !== 'vault' &&
+        room.kind !== 'altar' &&
+        room.kind !== 'elite') ||
       !Number.isInteger(room.id) ||
+      duplicateRoomIds.has(room.id) ||
       seenRoomIds.has(room.id) ||
       !isValidInBoundsRoom(room, width, height)
     ) {
@@ -8813,24 +8829,40 @@ export function getCourtyardHearthLightRadius(
   return 0;
 }
 
+type SafeActiveHearthVisResult =
+  | {
+      readonly ok: true;
+      readonly snapshot: SafeCourtyardHearthVisibilitySnapshot | null;
+    }
+  | { readonly ok: false };
+
 function snapshotActiveHearthForVisibility(
   hearth: unknown,
   width: number,
   height: number,
   preReadState?: SafeReadResult,
-): SafeCourtyardHearthVisibilitySnapshot | null {
-  if (!isNonArrayObject(hearth)) {
-    return null;
+): SafeActiveHearthVisResult {
+  if (hearth === null || hearth === undefined || typeof hearth !== 'object') {
+    return { ok: true, snapshot: null };
+  }
+  let isArr: boolean;
+  try {
+    isArr = Array.isArray(hearth);
+  } catch {
+    return { ok: false };
+  }
+  if (isArr) {
+    return { ok: true, snapshot: null };
   }
   const stateRead = preReadState ?? tryReadProp(hearth, 'state');
   if (!stateRead.ok) {
-    return null;
+    return { ok: false };
   }
   let radius = 0;
   if (stateRead.value === 'kindled') {
     const turnsRead = tryReadProp(hearth, 'turnsRemaining');
     if (!turnsRead.ok) {
-      return null;
+      return { ok: false };
     }
     const rawTurns = turnsRead.value;
     const activeKindled =
@@ -8840,25 +8872,37 @@ function snapshotActiveHearthForVisibility(
       Number.isSafeInteger(Math.floor(rawTurns));
     if (activeKindled) {
       const kindledRead = tryReadProp(hearth, 'kindledRadius');
-      radius = kindledRead.ok ? readPositiveSafeRadius(kindledRead.value) : 0;
+      if (!kindledRead.ok) {
+        return { ok: false };
+      }
+      radius = readPositiveSafeRadius(kindledRead.value);
     } else {
       const emberRead = tryReadProp(hearth, 'emberRadius');
-      radius = emberRead.ok ? readPositiveSafeRadius(emberRead.value) : 0;
+      if (!emberRead.ok) {
+        return { ok: false };
+      }
+      radius = readPositiveSafeRadius(emberRead.value);
     }
   } else if (stateRead.value === 'embers') {
     const emberRead = tryReadProp(hearth, 'emberRadius');
-    radius = emberRead.ok ? readPositiveSafeRadius(emberRead.value) : 0;
+    if (!emberRead.ok) {
+      return { ok: false };
+    }
+    radius = readPositiveSafeRadius(emberRead.value);
   } else {
-    return null;
+    return { ok: true, snapshot: null };
   }
   if (radius <= 0) {
-    return null;
+    return { ok: true, snapshot: null };
   }
   const posSnap = snapshotOptionalPointProp(hearth, 'pos', width, height);
-  if (!posSnap.ok || posSnap.point === null) {
-    return null;
+  if (!posSnap.ok) {
+    return { ok: false };
   }
-  return { pos: posSnap.point, radius };
+  if (posSnap.point === null) {
+    return { ok: true, snapshot: null };
+  }
+  return { ok: true, snapshot: { pos: posSnap.point, radius } };
 }
 
 function computeCourtyardHearthVisibilityFromSnapshots(
@@ -9040,18 +9084,24 @@ export function applyCourtyardHearthVisibility(
     return floor;
   }
 
+  const hearthsArrSnap = snapshotOptionalArrayValue(hearths);
+  if (!hearthsArrSnap.ok) {
+    return floor;
+  }
   let hearthsVisList: SafeCourtyardHearthVisibilitySnapshot[] | null = null;
-  const hearthsLen = tryReadArrayLength(hearths);
-  if (hearthsLen !== null && safeIsArray(hearths)) {
+  if (hearthsArrSnap.items !== null) {
     hearthsVisList = [];
-    for (let i = 0; i < hearthsLen; i++) {
-      const elem = tryReadArrayElement(hearths, i);
-      if (!elem.ok) {
-        continue;
+    for (let i = 0; i < hearthsArrSnap.items.length; i++) {
+      const snapRes = snapshotActiveHearthForVisibility(
+        hearthsArrSnap.items[i],
+        width,
+        height,
+      );
+      if (!snapRes.ok) {
+        return floor;
       }
-      const snap = snapshotActiveHearthForVisibility(elem.value, width, height);
-      if (snap !== null) {
-        hearthsVisList.push(snap);
+      if (snapRes.snapshot !== null) {
+        hearthsVisList.push(snapRes.snapshot);
       }
     }
   }
@@ -9171,22 +9221,34 @@ export function kindleCourtyardHearth(
   // atomic banking, and locating the first matching valid 'dim' target.
   for (let i = 0; i < hearthsArrSnap.items.length; i++) {
     const h = hearthsArrSnap.items[i];
-    if (!isNonArrayObject(h)) {
+    if (h === undefined || h === null || typeof h !== 'object') {
+      continue;
+    }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(h);
+    } catch {
+      return failClosed();
+    }
+    if (isArr) {
       continue;
     }
     const stateRead = tryReadProp(h, 'state');
     if (!stateRead.ok) {
-      continue;
+      return failClosed();
     }
     if (stateRead.value === 'embers') {
-      const emberSnap = snapshotActiveHearthForVisibility(
+      const emberRes = snapshotActiveHearthForVisibility(
         h,
         width,
         height,
         stateRead,
       );
-      if (emberSnap !== null) {
-        otherHearthVisSnapshots.push(emberSnap);
+      if (!emberRes.ok) {
+        return failClosed();
+      }
+      if (emberRes.snapshot !== null) {
+        otherHearthVisSnapshots.push(emberRes.snapshot);
       }
       continue;
     }
@@ -9238,7 +9300,10 @@ export function kindleCourtyardHearth(
     }
 
     const posSnap = snapshotOptionalPointProp(h, 'pos', width, height);
-    if (!posSnap.ok || posSnap.point === null) {
+    if (!posSnap.ok) {
+      return failClosed();
+    }
+    if (posSnap.point === null) {
       continue;
     }
     const hPos = posSnap.point;
@@ -9255,17 +9320,16 @@ export function kindleCourtyardHearth(
     }
 
     const idRead = tryReadProp(h, 'id');
-    if (
-      !idRead.ok ||
-      typeof idRead.value !== 'string' ||
-      idRead.value.length === 0
-    ) {
+    if (!idRead.ok) {
+      return failClosed();
+    }
+    if (typeof idRead.value !== 'string' || idRead.value.length === 0) {
       continue;
     }
     const kindledRadiusRead = tryReadProp(h, 'kindledRadius');
     const emberRadiusRead = tryReadProp(h, 'emberRadius');
     if (!kindledRadiusRead.ok || !emberRadiusRead.ok) {
-      continue;
+      return failClosed();
     }
     const effKindled = readPositiveSafeRadius(kindledRadiusRead.value);
     const effEmber = readPositiveSafeRadius(emberRadiusRead.value);
