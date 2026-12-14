@@ -5126,6 +5126,7 @@ interface SwitchIncomingSimResult {
   readonly hasOtherLivingAllyPreTurnEnd: boolean;
   readonly hasOtherLivingAllyPostTurn: boolean;
   readonly forcedPostEnterSnapshot?: ForcedPostEnterSnapshot;
+  readonly onEnterCostSnapshots?: ReadonlyMap<string, SkillCostSnapshot | null | undefined>;
 }
 
 interface BossPhaseTransitionPreview {
@@ -5529,6 +5530,7 @@ function simulateUnitSwitchIncoming(
   let bossChargeInterruptedBySwitch = false;
   let bossInterruptPreTurnEndSnapshot: SwitchIncomingSimResult['bossInterruptPreTurnEndSnapshot'];
   let forcedPostEnterSnapshot: ForcedPostEnterSnapshot | undefined;
+  let onEnterCostSnapshots: Map<string, SkillCostSnapshot | null | undefined> | undefined;
 
   const benchShield = safeNonNegInt(benchUnit.shield, 0);
   let benchPreTurnEndHp = benchHp;
@@ -7398,8 +7400,24 @@ function simulateUnitSwitchIncoming(
         }
         const pTargets = resolveSimEnemyTargetIndices(pDef.target, pDef.rowTarget, primaryEnemySlot);
         const primaryTarget = pTargets[0];
-        const costSnap = parseSkillCostSnapshot(pDef.cost);
+        let parsedCostSnap: SkillCostSnapshot | undefined;
+        let costReadFailed = false;
+        try {
+          parsedCostSnap = parseSkillCostSnapshot(pDef.cost);
+        } catch {
+          costReadFailed = true;
+        }
+        const costSnap = parsedCostSnap;
+        if (trigger === 'on_enter' && ownerIdx === benchIndex) {
+          if (onEnterCostSnapshots === undefined) {
+            onEnterCostSnapshots = new Map<string, SkillCostSnapshot | null | undefined>();
+          }
+          if (!onEnterCostSnapshots.has(passiveId)) {
+            onEnterCostSnapshots.set(passiveId, costReadFailed ? null : costSnap);
+          }
+        }
         if (
+          costReadFailed ||
           !isSimPassiveAffordable(
             simMemberHp[ownerIdx] ?? 0,
             safeNonNegInt(owner.maxHp, 0),
@@ -10224,7 +10242,340 @@ function simulateUnitSwitchIncoming(
     hasOtherLivingAllyPreTurnEnd,
     hasOtherLivingAllyPostTurn,
     ...(forcedPostEnterSnapshot !== undefined ? { forcedPostEnterSnapshot } : {}),
+    ...(onEnterCostSnapshots !== undefined ? { onEnterCostSnapshots } : {}),
   };
+}
+
+function formatBenchOnEnterPassiveSummary(
+  benchUnit: CreatureInstance,
+  index: ContentIndex,
+  livingEnemies: readonly CreatureInstance[],
+  precomputedCostSnapshots?: ReadonlyMap<string, SkillCostSnapshot | null | undefined>,
+): string {
+  let rawSkillIds: unknown;
+  try {
+    rawSkillIds = benchUnit.skillIds;
+  } catch {
+    return '';
+  }
+  if (!Array.isArray(rawSkillIds) || rawSkillIds.length === 0 || livingEnemies.length === 0) {
+    return '';
+  }
+
+  let firstSummary = '';
+  let extraSummaries: string[] | undefined;
+  let cachedFrontEnemy: CreatureInstance | undefined;
+  let cachedBackEnemy: CreatureInstance | undefined;
+  let rowsScanned = false;
+
+  for (let i = 0; i < rawSkillIds.length; i += 1) {
+    let skillId: unknown;
+    try {
+      skillId = rawSkillIds[i];
+    } catch {
+      continue;
+    }
+    if (typeof skillId !== 'string' || skillId.length === 0) {
+      continue;
+    }
+    const def = index.skillsById.get(skillId);
+    if (def === undefined) {
+      continue;
+    }
+
+    let trigger: unknown;
+    let effects: unknown;
+    let defTarget: unknown;
+    let defRowTarget: unknown;
+    let rawName: unknown;
+    try {
+      trigger = def.trigger;
+      if (trigger !== 'on_enter') {
+        continue;
+      }
+      effects = def.effects;
+      if (!Array.isArray(effects) || effects.length === 0) {
+        continue;
+      }
+      defTarget = def.target;
+      defRowTarget = def.rowTarget;
+      rawName = def.name;
+    } catch {
+      continue;
+    }
+
+    if (!rowsScanned) {
+      rowsScanned = true;
+      for (let ei = 0; ei < livingEnemies.length; ei += 1) {
+        const foe = livingEnemies[ei];
+        if (foe === undefined || foe === null) {
+          continue;
+        }
+        let foeRow: unknown;
+        try {
+          foeRow = foe.row;
+        } catch {
+          continue;
+        }
+        if (cachedFrontEnemy === undefined && foeRow === 'front') {
+          cachedFrontEnemy = foe;
+        }
+        if (cachedBackEnemy === undefined && foeRow === 'back') {
+          cachedBackEnemy = foe;
+        }
+        if (cachedFrontEnemy !== undefined && cachedBackEnemy !== undefined) {
+          break;
+        }
+      }
+    }
+
+    const firstLiving = livingEnemies[0];
+    const primaryOpp =
+      defTarget === 'enemy_all'
+        ? firstLiving
+        : defRowTarget === 'back'
+          ? (cachedBackEnemy ?? cachedFrontEnemy ?? firstLiving)
+          : defRowTarget === 'front'
+            ? (cachedFrontEnemy ?? firstLiving)
+            : firstLiving;
+
+    let affordable = false;
+    try {
+      const hasCachedCost =
+        precomputedCostSnapshots !== undefined && precomputedCostSnapshots.has(skillId);
+      const cachedCostSnap = hasCachedCost ? precomputedCostSnapshots.get(skillId) : undefined;
+      affordable = isPassiveSimAffordable(
+        benchUnit,
+        def,
+        primaryOpp,
+        cachedCostSnap,
+        hasCachedCost,
+      );
+    } catch {
+      continue;
+    }
+    if (!affordable) {
+      continue;
+    }
+
+    let hasStripShield = false;
+    let hasPierceDamage = false;
+    let hasDamage = false;
+    let hasShield = false;
+    let hasHeal = false;
+    let chargeGainTotal = 0;
+    let calmHostilityTotal = 0;
+    let statusEntries: Array<{ readonly statusId: string; stacks: number }> | undefined;
+
+    for (let ei = 0; ei < effects.length; ei += 1) {
+      let eff: unknown;
+      try {
+        eff = effects[ei];
+      } catch {
+        continue;
+      }
+      if (!isRecord(eff)) {
+        continue;
+      }
+      let kind: unknown;
+      try {
+        kind = eff.kind;
+      } catch {
+        continue;
+      }
+      if (typeof kind !== 'string') {
+        continue;
+      }
+      try {
+        switch (kind) {
+          case 'strip_shield': {
+            const rawPower = eff.power;
+            if (
+              rawPower === undefined ||
+              (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0)
+            ) {
+              hasStripShield = true;
+            }
+            break;
+          }
+          case 'damage': {
+            const rawPierce = eff.pierceShield;
+            const rawPower = eff.power;
+            if (
+              rawPower === undefined ||
+              (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0)
+            ) {
+              hasDamage = true;
+              if (rawPierce === true) {
+                hasPierceDamage = true;
+              }
+            }
+            break;
+          }
+          case 'detonate_status': {
+            const rawBonus = eff.bonusEffect;
+            if (rawBonus === 'shield') {
+              hasShield = true;
+            } else {
+              hasDamage = true;
+            }
+            break;
+          }
+          case 'shield': {
+            const rawPower = eff.power;
+            if (
+              rawPower === undefined ||
+              (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0)
+            ) {
+              hasShield = true;
+            }
+            break;
+          }
+          case 'heal': {
+            const rawPower = eff.power;
+            if (
+              rawPower === undefined ||
+              (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0)
+            ) {
+              hasHeal = true;
+            }
+            break;
+          }
+          case 'gain_charge': {
+            const rawAmount = eff.amount;
+            if (typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount > 0) {
+              const amt = clampIntView(rawAmount, 0, 10, 0);
+              if (amt > 0) {
+                chargeGainTotal = Math.min(10, chargeGainTotal + amt);
+              }
+            }
+            break;
+          }
+          case 'apply_status': {
+            const rawStatusId = eff.statusId;
+            const rawStacks = eff.stacks;
+            const rawTarget = eff.target;
+            if (
+              rawTarget !== undefined &&
+              rawTarget !== 'self' &&
+              rawTarget !== 'target' &&
+              rawTarget !== 'ally_all' &&
+              rawTarget !== 'enemy_all'
+            ) {
+              break;
+            }
+            if (
+              typeof rawStatusId === 'string' &&
+              typeof rawStacks === 'number' &&
+              Number.isFinite(rawStacks) &&
+              rawStacks > 0
+            ) {
+              const statusId = rawStatusId.trim();
+              const stacks = clampIntView(rawStacks, 0, 99, 0);
+              if (statusId.length > 0 && !isUnsafePreviewStatusKey(statusId) && stacks > 0) {
+                if (statusEntries === undefined) {
+                  statusEntries = [{ statusId, stacks }];
+                } else {
+                  let merged = false;
+                  for (let si = 0; si < statusEntries.length; si += 1) {
+                    if (statusEntries[si]!.statusId === statusId) {
+                      statusEntries[si]!.stacks = Math.min(99, statusEntries[si]!.stacks + stacks);
+                      merged = true;
+                      break;
+                    }
+                  }
+                  if (!merged) {
+                    statusEntries.push({ statusId, stacks });
+                  }
+                }
+              }
+            }
+            break;
+          }
+          case 'calm_hostility': {
+            const rawDelta = eff.delta;
+            if (typeof rawDelta === 'number' && Number.isFinite(rawDelta) && rawDelta !== 0) {
+              const reduction = clampIntView(Math.abs(rawDelta), 0, 1000, 0);
+              if (reduction > 0) {
+                calmHostilityTotal = Math.min(1000, calmHostilityTotal + reduction);
+              }
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    const tags: string[] = [];
+    const pushTag = (tag: string): void => {
+      if (tags.length >= 3 || tag.length === 0 || tags.includes(tag)) {
+        return;
+      }
+      tags.push(tag);
+    };
+
+    if (hasStripShield) {
+      pushTag('破盾');
+    } else if (hasPierceDamage) {
+      pushTag('穿盾伤');
+    } else if (hasDamage) {
+      pushTag(
+        defTarget === 'enemy_all'
+          ? '群伤'
+          : defRowTarget === 'back'
+            ? '越排伤'
+            : '入场伤',
+      );
+    }
+
+    if (hasShield) {
+      pushTag(defTarget === 'ally_all' ? '全队护盾' : '获盾');
+    }
+    if (hasHeal) {
+      pushTag(defTarget === 'ally_all' ? '全队回血' : '回血');
+    }
+    if (chargeGainTotal > 0) {
+      pushTag(defTarget === 'ally_all' ? '全队充能' : `+${chargeGainTotal}充能`);
+    }
+    if (statusEntries !== undefined) {
+      for (let si = 0; si < statusEntries.length && tags.length < 3; si += 1) {
+        const entry = statusEntries[si]!;
+        const shortLabel = resolveStatusDisplay(entry.statusId).shortLabel.trim();
+        if (shortLabel.length > 0) {
+          pushTag(`+${entry.stacks}${shortLabel}`);
+        }
+      }
+    }
+    if (calmHostilityTotal > 0) {
+      pushTag(`降敌意${calmHostilityTotal}`);
+    }
+
+    const safeName =
+      typeof rawName === 'string' && rawName.trim().length > 0
+        ? rawName.trim()
+        : skillId.trim().length > 0
+          ? skillId.trim()
+          : '入场被动';
+    const formatted =
+      tags.length > 0 ? `入场「${safeName}」(${tags.join('/')})` : `入场「${safeName}」`;
+
+    if (firstSummary.length === 0) {
+      firstSummary = formatted;
+    } else if (extraSummaries === undefined) {
+      extraSummaries = [firstSummary, formatted];
+    } else {
+      extraSummaries.push(formatted);
+    }
+  }
+
+  if (extraSummaries !== undefined) {
+    return extraSummaries.join('、');
+  }
+  return firstSummary;
 }
 
 function computeUnitSwitchForecast(
@@ -10548,6 +10899,13 @@ function computeUnitSwitchForecast(
     }
   }
 
+  const onEnterSummary = formatBenchOnEnterPassiveSummary(
+    benchUnit,
+    index,
+    livingEnemies,
+    simResult.onEnterCostSnapshots,
+  );
+
   let tooltip: string;
   if (isForcedSwitch) {
     const parts: string[] = [
@@ -10555,6 +10913,9 @@ function computeUnitSwitchForecast(
     ];
     if (matchup !== 'neutral' || hasSideCounter) {
       parts.push(matchupSummary);
+    }
+    if (onEnterSummary.length > 0) {
+      parts.push(onEnterSummary);
     }
     if (skillsSummary.length > 0) {
       parts.push(skillsSummary);
@@ -10593,10 +10954,11 @@ function computeUnitSwitchForecast(
     } else {
       damageClause = `换入耗1回合，预计承伤 ${estimatedIncomingDamage}${lethalRisk ? '（危·致死）' : ''}`;
     }
+    const onEnterClause = onEnterSummary.length > 0 ? ` · ${onEnterSummary}` : '';
     tooltip =
       skillsSummary.length > 0
-        ? `切入「${unitName}」：${matchupSummary} · ${damageClause} · ${skillsSummary}`
-        : `切入「${unitName}」：${matchupSummary} · ${damageClause}`;
+        ? `切入「${unitName}」：${matchupSummary} · ${damageClause}${onEnterClause} · ${skillsSummary}`
+        : `切入「${unitName}」：${matchupSummary} · ${damageClause}${onEnterClause}`;
   }
 
   const interruptsBossCharge =
@@ -18107,8 +18469,22 @@ function isPassiveSimAffordable(
   owner: CreatureInstance,
   def: SkillDef,
   primaryOpponent: CreatureInstance | undefined,
+  precomputedCostSnap?: SkillCostSnapshot | null | undefined,
+  usePrecomputedCostSnap = false,
 ): boolean {
-  const costSnap = parseSkillCostSnapshot(def.cost);
+  if (usePrecomputedCostSnap && precomputedCostSnap === null) {
+    return false;
+  }
+  let costSnap: SkillCostSnapshot | undefined;
+  if (usePrecomputedCostSnap) {
+    costSnap = precomputedCostSnap ?? undefined;
+  } else {
+    try {
+      costSnap = parseSkillCostSnapshot(def.cost);
+    } catch {
+      return false;
+    }
+  }
   if (costSnap === undefined || costSnap.type === 'none' || costSnap.amount <= 0) {
     return true;
   }
