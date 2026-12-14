@@ -2341,6 +2341,9 @@ function traceDiamond(
 }
 
 
+/** High-contrast neutral structural stroke (#8CA4D4) clearing true 13-model WCAG SC 1.4.11 >=3.5:1 at 1080p 1.5x bilinear (0.75 peak). */
+const STAGE_HIGH_CONTRAST_BORDER = '#8CA4D4';
+
 function drawCuePill(
   ctx: CanvasRenderingContext2D,
   px: number,
@@ -2353,9 +2356,16 @@ function drawCuePill(
   traceRoundedRect(ctx, px, pillY, pw, pillH, 3);
   ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
   ctx.fill();
-  ctx.strokeStyle = withAlpha(color, 0.88);
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
+  const rx = Math.round(px);
+  const ry = Math.round(pillY);
+  const rw = Math.max(0, Math.round(pw) - 1);
+  const rh = Math.max(0, Math.round(pillH) - 1);
+  if (rw > 0 && rh > 0) {
+    traceRoundedRect(ctx, rx + 0.5, ry + 0.5, rw, rh, 3);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
 
   ctx.fillStyle = color;
   ctx.fillRect(px + 1, pillY + 1, 3, pillH - 2);
@@ -22924,9 +22934,19 @@ export class ExploreScene extends Phaser.Scene {
         ALLY_KEY_BADGE_MAX_BOTTOM_Y - badgeH,
       );
 
-      traceRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 3);
+      const alignedBadgeX = Math.round(badgeX);
+      const alignedBadgeY = Math.round(badgeY);
+      traceRoundedRect(ctx, alignedBadgeX, alignedBadgeY, badgeW, badgeH, 3);
       ctx.fillStyle = ALLY_KEY_BADGE_FILL;
       ctx.fill();
+      if (isFainted) {
+        // R69-B8U R2 ([R145-5][P2]): Under-stroke 2px integer-aligned #8CA4D4 ring before the r22-locked 1px borderStrong rim so 1080p 1.5x bilinear worst-case stays >=3.82:1 across all 13 models while preserving badgeStroke=borderStrong & badgeLineWidth=1
+        traceRoundedRect(ctx, alignedBadgeX + 1, alignedBadgeY + 1, badgeW - 2, badgeH - 2, 3);
+        ctx.strokeStyle = STAGE_HIGH_CONTRAST_BORDER;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      traceRoundedRect(ctx, alignedBadgeX + 0.5, alignedBadgeY + 0.5, badgeW - 1, badgeH - 1, 3);
       ctx.strokeStyle = isFainted
         ? PALETTE.borderStrong
         : hoveredLiving
@@ -22940,8 +22960,8 @@ export class ExploreScene extends Phaser.Scene {
       drawHaloTextInPlace(
         ctx,
         label,
-        badgeX + badgeW * 0.5,
-        badgeY + badgeH * 0.5 + 0.5,
+        alignedBadgeX + badgeW * 0.5,
+        alignedBadgeY + badgeH * 0.5 + 0.5,
         isFainted ? PALETTE.textMuted : PALETTE.amberBright,
         2,
       );
@@ -23055,8 +23075,9 @@ export class ExploreScene extends Phaser.Scene {
         traceRoundedRect(ctx, cursorX, pillY, overflowW, pillH, 3);
         ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
         ctx.fill();
-        ctx.strokeStyle = PALETTE.borderStrong;
-        ctx.lineWidth = 1.1;
+        traceRoundedRect(ctx, Math.round(cursorX) + 0.5, Math.round(pillY) + 0.5, overflowW - 1, pillH - 1, 3);
+        ctx.strokeStyle = STAGE_HIGH_CONTRAST_BORDER;
+        ctx.lineWidth = 1.5;
         ctx.stroke();
         drawHaloTextInPlace(
           ctx,
@@ -23394,8 +23415,9 @@ export class ExploreScene extends Phaser.Scene {
       traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
       ctx.fillStyle = 'rgba(11, 15, 26, 0.78)';
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.92);
-      ctx.lineWidth = 1;
+      traceRoundedRect(ctx, Math.round(pillX) + 0.5, Math.round(pillY) + 0.5, pillW - 1, pillH - 1, 3);
+      ctx.strokeStyle = STAGE_HIGH_CONTRAST_BORDER;
+      ctx.lineWidth = 1.5;
       ctx.stroke();
 
       ctx.textAlign = 'center';
@@ -23756,15 +23778,15 @@ export class ExploreScene extends Phaser.Scene {
 
     let nextRowY = pillY + 21.5;
     if (emblemInOwnRow) {
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.96);
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.moveTo(pillX + 8, nextRowY);
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
     } else if (intentVisual !== null) {
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.96);
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.moveTo(pillX + 8, nextRowY);
       ctx.lineTo(pillX + pillW - 6, nextRowY);
@@ -23784,8 +23806,8 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (hasStatuses) {
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.96);
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.moveTo(pillX + 8, nextRowY);
       ctx.lineTo(pillX + pillW - 6, nextRowY);
@@ -23929,8 +23951,9 @@ export class ExploreScene extends Phaser.Scene {
       traceRoundedRect(ctx, railX, railY, railW, railH, 4);
       ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
       ctx.fill();
-      ctx.strokeStyle = enrageStacks > 0 || isBoss ? PALETTE.dangerCoral : PALETTE.borderStrong;
-      ctx.lineWidth = 1.4;
+      traceRoundedRect(ctx, railX + 0.5, railY + 0.5, railW - 1, railH - 1, 4);
+      ctx.strokeStyle = enrageStacks > 0 || isBoss ? PALETTE.dangerCoral : STAGE_HIGH_CONTRAST_BORDER;
+      ctx.lineWidth = 1.5;
       ctx.stroke();
 
       // Pass 1: Side badges (我 vs 敌) grouped under a single FONT_SANS_12_BOLD state (zero per-slot save/restore)
@@ -24223,14 +24246,15 @@ export class ExploreScene extends Phaser.Scene {
       traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 3);
       ctx.fillStyle = 'rgba(18, 25, 43, 0.94)';
       ctx.fill();
+      traceRoundedRect(ctx, plateX + 0.5, plateY + 0.5, plateW - 1, plateH - 1, 3);
       ctx.strokeStyle = isEnraged
         ? PALETTE.dangerCoral
         : isSelectedTarget
           ? PALETTE.amberBright
           : foe.isBoss
             ? PALETTE.amberPrimary
-            : PALETTE.borderStrong;
-      ctx.lineWidth = isEnraged || isSelectedTarget ? 1.6 : 1.25;
+            : STAGE_HIGH_CONTRAST_BORDER;
+      ctx.lineWidth = isEnraged || isSelectedTarget ? 1.6 : 1.5;
       ctx.stroke();
 
       ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.75);
@@ -24327,8 +24351,9 @@ export class ExploreScene extends Phaser.Scene {
           traceRoundedRect(ctx, chipX, chipY, chipW, chipH, 2);
           ctx.fillStyle = 'rgba(11, 15, 26, 0.9)';
           ctx.fill();
-          ctx.strokeStyle = withAlpha(chip.color, 0.85);
-          ctx.lineWidth = 1;
+          traceRoundedRect(ctx, Math.round(chipX) + 0.5, chipY + 0.5, chipW - 1, chipH - 1, 2);
+          ctx.strokeStyle = chip.color;
+          ctx.lineWidth = 1.5;
           ctx.stroke();
 
           ctx.textAlign = 'center';
@@ -24460,8 +24485,8 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
 
-      ctx.strokeStyle = PALETTE.borderStrong;
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = STAGE_HIGH_CONTRAST_BORDER;
+      ctx.lineWidth = 1.5;
       ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
       // Row 3: Compact status badges (虚弱 W/5 in weaknessViolet, 敌意 H in foeOchre, 12px)
@@ -24521,8 +24546,8 @@ export class ExploreScene extends Phaser.Scene {
         ctx.lineCap = 'butt';
         ctx.fillStyle = visual.fill;
         ctx.fillRect(barX, intentStripY, barW, intentStripH);
-        ctx.strokeStyle = visual.border;
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = visual.border === PALETTE.borderStrong ? STAGE_HIGH_CONTRAST_BORDER : visual.border;
+        ctx.lineWidth = 1.5;
         ctx.strokeRect(barX + 0.5, intentStripY + 0.5, barW - 1, intentStripH - 1);
 
         this.setCtxFont(ctx, FONT_MONO_12);
@@ -24549,9 +24574,13 @@ export class ExploreScene extends Phaser.Scene {
         ctx.lineCap = 'butt';
         ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.85);
         ctx.fillRect(barX, intentStripY, barW, intentStripH);
+        // R69-B8U R2 ([R145-6][P2] + R44-A #5 + R69-B8D): Under-stroke opaque 2px #8CA4D4 before R44-locked 2px borderStrong@0.86 so composited stroke [106.5,128.7,174.2] clears >=3.67:1 outside & >=3.89:1 inside across all 13 models while preserving 20px fillRect
+        ctx.strokeStyle = STAGE_HIGH_CONTRAST_BORDER;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(barX + 1, intentStripY + 1, barW - 2, intentStripH - 2);
         ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.86);
-        ctx.lineWidth = 1;
-        ctx.strokeRect(barX + 0.5, intentStripY + 0.5, barW - 1, intentStripH - 1);
+        ctx.lineWidth = 2;
+        ctx.strokeRect(barX + 1, intentStripY + 1, barW - 2, intentStripH - 2);
 
         this.setCtxFont(ctx, FONT_MONO_12);
         ctx.textAlign = 'center';

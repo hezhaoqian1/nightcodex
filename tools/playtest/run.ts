@@ -243,8 +243,12 @@ interface FullPlaytestReport {
 }
 
 function parseIntArg(raw: string, name: string, min: number, max: number): number {
-  const n = Number.parseInt(raw, 10);
-  if (!Number.isInteger(n) || n < min || n > max) {
+  const trimmed = raw.trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${name}="${raw}" (expected integer in [${min}, ${max}])`);
+  }
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
     throw new Error(`Invalid ${name}="${raw}" (expected integer in [${min}, ${max}])`);
   }
   return n;
@@ -378,6 +382,9 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     }
   }
 
+  if (hasSeedArg && hasSeedsArg) {
+    throw new Error('Cannot combine --seed and --seeds (use either --seed=<int> or --seeds=<a,b,...>)');
+  }
   if (campaign && (hasSeedArg || hasSeedsArg)) {
     throw new Error(
       'Cannot combine --campaign with --seed or --seeds (--campaign uses canonical Base Camp seeds 20261128 -> 20261129)',
@@ -1240,11 +1247,11 @@ export function collectSuiteHzSamples(
           effectiveHz: ownHz,
         });
       }
-      const segHz = resolveEffectiveMeasuredHz({
-        medianMs: entry.segmentMedianMs,
-        effectiveHz: entry.segmentEffectiveHz,
-      });
-      if (segHz > 0) {
+      if (entry.segmentMedianMs !== undefined || entry.segmentEffectiveHz !== undefined) {
+        const segHz = resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        });
         samples.push({
           label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
           effectiveHz: segHz,
@@ -1660,7 +1667,7 @@ export function formatCampaignSuiteHeaderLines(
 
 export function formatBaseCampSubModalPerfLine(
   metrics: readonly BaseCampSubModalPerfMetric[] | undefined,
-  options?: { readonly lowHz?: boolean },
+  options?: { readonly lowHz?: boolean; readonly screenshotsEnabled?: boolean },
 ): string | null {
   if (!Array.isArray(metrics) || metrics.length === 0) {
     return null;
@@ -1669,8 +1676,10 @@ export function formatBaseCampSubModalPerfLine(
     (m) =>
       `${m.checkpoint}: open=${m.openWallMs}ms firstRaf=${m.firstRafMs}ms LT=${m.longTasksCount}${m.longTasksCount > 0 ? `(max=${m.longTasksMaxMs}ms)` : ''}${m.keyAnchored ? '' : ' [unanchored]'}${m.rafMeasured ? '' : ' [raf-unmeasured]'}${m.longTasksSupported ? '' : ' [LT-unsupported]'}`,
   );
+  const shotsSuffix =
+    options?.screenshotsEnabled === false ? '' : ` ${SHOTS_ON_NON_COMPARABLE_TAG}`;
   const lowHzSuffix = options?.lowHz === true ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
-  return `  subModalPerf ${SHOTS_ON_NON_COMPARABLE_TAG}${lowHzSuffix}: ${parts.join(' | ')}`;
+  return `  subModalPerf${shotsSuffix}${lowHzSuffix}: ${parts.join(' | ')}`;
 }
 
 function printCampaignHumanReport(report: CampaignReport): void {
@@ -1720,6 +1729,10 @@ function printCampaignHumanReport(report: CampaignReport): void {
       `  baseCampF5: reopened=${String(bc.f5ReopenedBaseCamp)} | run.v1=null:${String(bc.f5RunSlotRemainedNull)} | preservedLoadout=${String(bc.f5PreservedLoadout)} | postF5Squad=[${bc.squadAfterF5.join(',')}] postF5Relic=${String(bc.relicAfterF5)}`,
     );
     const subModalPerfLine = formatBaseCampSubModalPerfLine(bc.subModalPerf, {
+      screenshotsEnabled:
+        report.run1?.screenshotsEnabled === true ||
+        report.run2?.screenshotsEnabled === true ||
+        report.screenshots.length > 0,
       lowHz:
         typeof report.environment.measuredHz === 'number' &&
         report.environment.measuredHz > 0 &&

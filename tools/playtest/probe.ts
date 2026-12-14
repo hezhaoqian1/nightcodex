@@ -1484,12 +1484,27 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         (relicHeaderEl && typeof relicHeaderEl.querySelector === 'function'
           ? relicHeaderEl.querySelector('.' + cueClassName)
           : null) || document.querySelector(cueSelector);
-      const cueVisible = Boolean(
+      let cueVisible = Boolean(
         cueEl &&
           !cueEl.hidden &&
           !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
       );
-      const cueText = cueVisible ? String(cueEl.textContent || '').trim() : '';
+      if (cueVisible && cueEl && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        try {
+          const cueStyle = window.getComputedStyle(cueEl);
+          const cueOpacity = Number.parseFloat(String(cueStyle?.opacity ?? '1'));
+          if (
+            cueStyle?.display === 'none' ||
+            cueStyle?.visibility === 'hidden' ||
+            (Number.isFinite(cueOpacity) && cueOpacity <= 0)
+          ) {
+            cueVisible = false;
+          }
+        } catch {
+          cueVisible = false;
+        }
+      }
+      const cueText = cueVisible && cueEl ? String(cueEl.textContent || '').trim() : '';
       if (!hasOverflowClass) {
         uiLayoutOverflows.push({
           kind,
@@ -1966,11 +1981,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const sel = battlePopoverSelectors[i];
       checkOverlaySurfaceOverflow('battle_popover_overflow', sel, document.querySelector(sel));
     }
-    // Commit R40 (@mon-ui R69-B8H ced51cd4): .nc-target-popover vertical overflow cue contract
-    // (1:1 aligned with src/ui/hud.ts measureTargetPopoverOverflow threshold > 6px):
-    // whenever visible .nc-target-popover has scrollH - scrollT - clientH > 6, BOTH
-    // .nc-target-popover--overflow AND a visible, non-empty, unclipped .nc-target-pop-scroll-cue
-    // MUST be active!
+    // Commit R40+R50 (@mon-ui R69-B8H ced51cd4 & R69-B8R [R139-Play-2]): .nc-target-popover vertical
+    // overflow cue contract (1:1 aligned with src/ui/hud.ts computeTargetPopoverOverflowState:
+    // scrollH - clientH > 2 and scrollH - scrollT - clientH > min(6, max(2, floor((scrollH-clientH)*0.5)))):
+    // whenever visible .nc-target-popover overflows above bottom, BOTH .nc-target-popover--overflow
+    // AND a visible, non-empty, unclipped .nc-target-pop-scroll-cue MUST be active!
     const targetPopEl = document.querySelector('.nc-target-popover');
     if (targetPopEl) {
       const targetPopHidden = Boolean(
@@ -1987,7 +2002,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
         const scrollT =
           typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
-        if (clientH > 0 && scrollH > 0 && scrollH - clientH > 6 && scrollH - scrollT - clientH > 6) {
+        const targetOverflowDelta = scrollH - clientH;
+        const targetBottomTol = Math.min(6, Math.max(2, Math.floor(targetOverflowDelta * 0.5)));
+        if (
+          clientH > 0 &&
+          scrollH > 0 &&
+          targetOverflowDelta > 2 &&
+          scrollH - scrollT - clientH > targetBottomTol
+        ) {
           let targetPopCssVisible = true;
           if (typeof window.getComputedStyle === 'function') {
             try {
@@ -2049,8 +2071,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                       ? Math.min(tr.right, windowViewportRight)
                       : tr.right
                     : windowViewportRight;
+                const topBound =
+                  tr && Number.isFinite(tr.top) ? Math.max(0, tr.top) : 0;
                 const bottomBound =
-                  tr && Number.isFinite(tr.bottom) && tr.bottom > 0 ? tr.bottom : 0;
+                  tr && Number.isFinite(tr.bottom) && tr.bottom > 0
+                    ? windowViewportBottom > 0
+                      ? Math.min(tr.bottom, windowViewportBottom)
+                      : tr.bottom
+                    : windowViewportBottom;
                 cueRectOk = Boolean(
                   cr &&
                     Number.isFinite(cr.width) &&
@@ -2058,7 +2086,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                     Number.isFinite(cr.height) &&
                     cr.height > 0 &&
                     (rightBound <= 0 || cr.right <= rightBound + 2) &&
-                    (bottomBound <= 0 || (Number.isFinite(cr.top) && cr.top < bottomBound)),
+                    (bottomBound <= 0 ||
+                      (Number.isFinite(cr.top) &&
+                        cr.top < bottomBound &&
+                        Number.isFinite(cr.bottom) &&
+                        cr.bottom > topBound)),
                 );
               } catch {
                 cueRectOk = false;
@@ -2100,7 +2132,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
         const scrollT =
           typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
-        if (clientH > 0 && scrollH > 0 && scrollH - clientH > 6 && scrollH - scrollT - clientH > 6) {
+        const pactOverflowDelta = scrollH - clientH;
+        const pactBottomTol = Math.min(6, Math.max(2, Math.floor(pactOverflowDelta * 0.5)));
+        if (
+          clientH > 0 &&
+          scrollH > 0 &&
+          pactOverflowDelta > 2 &&
+          scrollH - scrollT - clientH > pactBottomTol
+        ) {
           let popCssVisible = true;
           if (typeof window.getComputedStyle === 'function') {
             try {
@@ -2158,8 +2197,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                       ? Math.min(pr.right, windowViewportRight)
                       : pr.right
                     : windowViewportRight;
+                const topBound =
+                  pr && Number.isFinite(pr.top) ? Math.max(0, pr.top) : 0;
                 const bottomBound =
-                  pr && Number.isFinite(pr.bottom) && pr.bottom > 0 ? pr.bottom : 0;
+                  pr && Number.isFinite(pr.bottom) && pr.bottom > 0
+                    ? windowViewportBottom > 0
+                      ? Math.min(pr.bottom, windowViewportBottom)
+                      : pr.bottom
+                    : windowViewportBottom;
                 cueRectOk = Boolean(
                   cr &&
                     Number.isFinite(cr.width) &&
@@ -2167,7 +2212,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                     Number.isFinite(cr.height) &&
                     cr.height > 0 &&
                     (rightBound <= 0 || cr.right <= rightBound + 2) &&
-                    (bottomBound <= 0 || (Number.isFinite(cr.top) && cr.top < bottomBound)),
+                    (bottomBound <= 0 ||
+                      (Number.isFinite(cr.top) &&
+                        cr.top < bottomBound &&
+                        Number.isFinite(cr.bottom) &&
+                        cr.bottom > topBound)),
                 );
               } catch {
                 cueRectOk = false;
