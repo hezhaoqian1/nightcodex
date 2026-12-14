@@ -6656,10 +6656,10 @@ export function mountHud(
       }
     }
     const boss = unit.isBoss ? battle.bossStage : undefined;
-    const bossThresholdsSig =
-      boss != null && Array.isArray(boss.phaseThresholdsBp)
-        ? boss.phaseThresholdsBp.join(',')
-        : '';
+    const rawBossThresholds = boss != null ? boss.phaseThresholdsBp : undefined;
+    const bossThresholdsSig = Array.isArray(rawBossThresholds)
+      ? rawBossThresholds.join(',')
+      : '';
     const bossCharge = boss?.charge;
     const bossSig = boss
       ? `${boss.phase}/${boss.maxPhases}|${boss.phaseTitle}|${bossThresholdsSig}|${boss.intentSummary ?? ''}|${
@@ -6956,7 +6956,8 @@ export function mountHud(
 
       let displayedIntentSkillName = '';
       if (intent !== null) {
-        if (intent.actsFirst === true) {
+        const intentActsFirst = intent.actsFirst === true;
+        if (intentActsFirst) {
           const firstBadge = createEl(
             'span',
             'nc-skill-pop-badge nc-skill-pop-badge--cost',
@@ -6971,12 +6972,13 @@ export function mountHud(
           displayedIntentSkillName = rawSkillName;
           intentHead.appendChild(createEl('span', 'nc-skill-pop-badge', `「${rawSkillName}」`));
         }
+        const rawRemTurns = intent.remainingTurns;
         const hasChargeTurns =
-          typeof intent.remainingTurns === 'number' &&
-          Number.isFinite(intent.remainingTurns) &&
-          Math.floor(intent.remainingTurns) >= 0;
+          typeof rawRemTurns === 'number' &&
+          Number.isFinite(rawRemTurns) &&
+          Math.floor(rawRemTurns) >= 0;
         if (hasChargeTurns) {
-          const remTurns = Math.floor(intent.remainingTurns!);
+          const remTurns = Math.floor(rawRemTurns);
           intentHead.appendChild(
             createEl(
               'span',
@@ -6987,11 +6989,16 @@ export function mountHud(
         }
         intentChildren.push(intentHead);
 
+        const rawLabelVal = intent.label;
+        const trimmedIntentLabel = typeof rawLabelVal === 'string' ? rawLabelVal.trim() : '';
+        const rawShortLabelVal = trimmedIntentLabel.length > 0 ? undefined : intent.shortLabel;
+        const trimmedShortLabel =
+          typeof rawShortLabelVal === 'string' ? rawShortLabelVal.trim() : '';
         const rawIntentText =
-          typeof intent.label === 'string' && intent.label.trim().length > 0
-            ? intent.label.trim()
-            : typeof intent.shortLabel === 'string' && intent.shortLabel.trim().length > 0
-              ? intent.shortLabel.trim()
+          trimmedIntentLabel.length > 0
+            ? trimmedIntentLabel
+            : trimmedShortLabel.length > 0
+              ? trimmedShortLabel
               : rawSkillName || '蓄势待发';
         // R69-B8M R2 (16781 R128 Top #1 / Audit R134-3 & R134-B8M-R2-1): Omit redundant "[先手 · ]蓄力中 · <skillName>（剩余 N 回合 / 本回合释放）" line when intentHead + hoisted interrupt already convey it so 720p ✦ 镇守阶段 clears 130px cleanly
         let isRedundantBossChargeDesc = false;
@@ -7002,10 +7009,9 @@ export function mountHud(
           hoistedBossInterrupt.length > 0 &&
           rawIntentText.includes(rawSkillName)
         ) {
-          const strippedLead =
-            intent.actsFirst === true
-              ? rawIntentText.replace(/^先手\s*[·・：:\-—]?\s*/, '')
-              : rawIntentText;
+          const strippedLead = intentActsFirst
+            ? rawIntentText.replace(/^先手\s*[·・：:\-—]?\s*/, '')
+            : rawIntentText;
           const remainder = strippedLead
             .replace(/^蓄力中\s*[·・：:\-—]?\s*/, '')
             .replace(rawSkillName, '')
@@ -8221,12 +8227,31 @@ export function mountHud(
         );
         if (bonusPct !== 0) {
           const signedBonus = bonusPct > 0 ? `+${bonusPct}` : String(bonusPct);
+          // R69-B8T R2 (@mon-core [R141-Play-1][P2] + [R143 P2-1]): Distinguish -50% lower clamp （触底） vs +50% upper clamp （封顶） matching combat.ts ±5000 bp
+          const bonusCapSuffix =
+            bonusPct <= -50 ? '（触底）' : bonusPct >= 50 ? '（封顶）' : '';
           factorsWrap.appendChild(
             createEl(
               'span',
               bonusPct > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--pos' : 'nc-pact-pop-chip nc-pact-pop-chip--neg',
-              `契修 ${signedBonus}%`,
+              `契修 ${signedBonus}%${bonusCapSuffix}`,
             ),
+          );
+        }
+        // R69-B8T R2 (@mon-core [R141-Play-1][P2] + [R143 P2-1]): Exact half-percent math (HOSTILITY_PENALTY_BP=50 -> -0.5%/pt) so odd hostility (e.g. 95.5% -> 95%) accurately shows 保底 5% / 上限 95%
+        const rawHalfPct =
+          basePct !== null
+            ? safeTargetH !== null && safeFloorH !== null
+              ? (basePct + weakBonus + sameClanBonus + bonusPct) * 2 - (safeTargetH + safeFloorH)
+              : (basePct + weakBonus + sameClanBonus - hostilityPenalty + bonusPct) * 2
+            : null;
+        if (chance <= 5 && rawHalfPct !== null && rawHalfPct < 10) {
+          factorsWrap.appendChild(
+            createEl('span', 'nc-pact-pop-chip nc-pact-pop-chip--cap', '保底 5%'),
+          );
+        } else if (chance >= 95 && rawHalfPct !== null && rawHalfPct > 190) {
+          factorsWrap.appendChild(
+            createEl('span', 'nc-pact-pop-chip nc-pact-pop-chip--cap', '上限 95%'),
           );
         }
         bodyNodes.push(factorsWrap);

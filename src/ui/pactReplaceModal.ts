@@ -527,15 +527,17 @@ function buildPactRequestSignature(request: PactReplaceRequest): string {
     stats != null && typeof stats === 'object'
       ? `${stats.maxHp}:${stats.atk}:${stats.def}:${stats.spd}`
       : '';
+  const rawInCodex = request.targetAlreadyInCodex;
+  const rawSlots = request.slots;
   let sig =
     `${getHiDpiRatio()}${SIG_FIELD}${request.targetIndex}${SIG_FIELD}${request.targetName}` +
     `${SIG_FIELD}${request.targetSpeciesId ?? ''}${SIG_FIELD}${request.targetClan ?? ''}` +
     `${SIG_FIELD}${request.targetElement ?? ''}` +
-    `${SIG_FIELD}${typeof request.targetAlreadyInCodex === 'boolean' ? (request.targetAlreadyInCodex ? '1' : '0') : ''}` +
+    `${SIG_FIELD}${typeof rawInCodex === 'boolean' ? (rawInCodex ? '1' : '0') : ''}` +
     `${SIG_FIELD}${request.targetRoleLabel ?? ''}${SIG_FIELD}${statsSig}` +
     `${SIG_FIELD}${request.chancePct}` +
     `${SIG_FIELD}${request.recommendedSlotIndex !== undefined ? String(request.recommendedSlotIndex) : ''}`;
-  const slots = Array.isArray(request.slots) ? request.slots : [];
+  const slots = Array.isArray(rawSlots) ? rawSlots : [];
   sig += `${SIG_RECORD}${slots.length}`;
   for (let i = 0; i < slots.length; i += 1) {
     const slot = slots[i];
@@ -544,12 +546,13 @@ function buildPactRequestSignature(request: PactReplaceRequest): string {
       continue;
     }
     const u = slot.unit;
+    const rawAffixes = u.affixes;
     sig +=
       `${SIG_RECORD}${slot.slotIndex}${SIG_FIELD}${slot.isLivingActive ? '1' : '0'}` +
       `${SIG_FIELD}${slot.isRecommended ? '1' : '0'}${SIG_FIELD}${u.speciesId ?? ''}` +
       `${SIG_FIELD}${u.name}${SIG_FIELD}${u.clan ?? ''}${SIG_FIELD}${u.element ?? ''}` +
       `${SIG_FIELD}${u.hp}${SIG_FIELD}${u.maxHp}${SIG_FIELD}${u.shield}`;
-    const affixes = Array.isArray(u.affixes) ? u.affixes : [];
+    const affixes = Array.isArray(rawAffixes) ? rawAffixes : [];
     sig += `${SIG_FIELD}${affixes.length}`;
     for (let j = 0; j < affixes.length; j += 1) {
       const a = affixes[j];
@@ -1028,6 +1031,7 @@ const SUBTITLE_DEFAULT_PRIMARY_LINE = `${SUBTITLE_PRIMARY_PREFIX}· 按 [1]/[2]/
 interface SlotStatDisplay {
   readonly text: string;
   readonly title: string;
+  readonly baseStats?: { readonly atk: number; readonly def: number; readonly spd: number };
 }
 
 function formatSubtitlePrimaryLine(
@@ -1055,8 +1059,15 @@ function formatSubtitlePrimaryLine(
 function resolveSlotStatDisplay(
   unit: UnitView,
   safeUnitClan: ClanId | null,
+  preResolvedSpeciesId?: string,
 ): SlotStatDisplay | null {
-  const speciesId = typeof unit.speciesId === 'string' ? unit.speciesId.trim() : '';
+  const speciesId =
+    preResolvedSpeciesId !== undefined
+      ? preResolvedSpeciesId
+      : (() => {
+          const rawSpeciesId = unit.speciesId;
+          return typeof rawSpeciesId === 'string' ? rawSpeciesId.trim() : '';
+        })();
   const speciesPreview = speciesId.length > 0 ? SPECIES_PREVIEW_BY_ID.get(speciesId) : undefined;
   const resolvedClan = safeUnitClan ?? speciesPreview?.clan;
   const roleShort =
@@ -1077,7 +1088,7 @@ function resolveSlotStatDisplay(
       roleShort.length > 0
         ? `定位：${roleShort} · 种族基础 攻 ${atk} · 防 ${def} · 速 ${baseSpd}${liveSpdNote}`
         : `种族基础 攻 ${atk} · 防 ${def} · 速 ${baseSpd}${liveSpdNote}`;
-    return { text, title };
+    return { text, title, baseStats: { atk, def, spd: baseSpd } };
   }
 
   if (unitSpd !== null) {
@@ -1111,12 +1122,26 @@ interface PactReplaceRecommendation {
 
 function resolvePactReplaceRecommendation(
   request: PactReplaceRequest,
+  preSlots?: readonly PactReplaceSlotOption[],
+  preTargetSpeciesId?: string,
 ): PactReplaceRecommendation {
-  const safeSlots = Array.isArray(request.slots) ? request.slots : [];
+  const safeSlots =
+    preSlots !== undefined
+      ? preSlots
+      : (() => {
+          const rawSlots = request.slots;
+          return Array.isArray(rawSlots) ? rawSlots : [];
+        })();
   const normalizedTargetSpeciesId =
-    typeof request.targetSpeciesId === 'string' ? request.targetSpeciesId.trim() : '';
+    preTargetSpeciesId !== undefined
+      ? preTargetSpeciesId
+      : (() => {
+          const rawTargetId = request.targetSpeciesId;
+          return typeof rawTargetId === 'string' ? rawTargetId.trim() : '';
+        })();
 
-  const isExplicitCodexOnly = request.recommendedSlotIndex === -1;
+  const rawRecIdx = request.recommendedSlotIndex;
+  const isExplicitCodexOnly = rawRecIdx === -1;
   let effectiveRecommendedSlot = -1;
   let isCodexOnlyRecommended = false;
 
@@ -1125,13 +1150,11 @@ function resolvePactReplaceRecommendation(
     isCodexOnlyRecommended = true;
   } else {
     const recommendedCandidate =
-      typeof request.recommendedSlotIndex === 'number' &&
-      Number.isInteger(request.recommendedSlotIndex) &&
-      request.recommendedSlotIndex >= 0
+      typeof rawRecIdx === 'number' && Number.isInteger(rawRecIdx) && rawRecIdx >= 0
         ? safeSlots.find(
             (s) =>
               isRenderableSlot(s) &&
-              s.slotIndex === request.recommendedSlotIndex &&
+              s.slotIndex === rawRecIdx &&
               !s.isLivingActive,
           )
         : safeSlots.find(
@@ -1145,19 +1168,44 @@ function resolvePactReplaceRecommendation(
 
   const hasMatchingLivingSlot =
     normalizedTargetSpeciesId.length > 0 &&
-    safeSlots.some(
-      (s) =>
-        isRenderableSlot(s) &&
-        !resolveUnitHpState(s.unit).isFainted &&
-        typeof s.unit.speciesId === 'string' &&
-        s.unit.speciesId.trim() === normalizedTargetSpeciesId,
-    );
+    safeSlots.some((s) => {
+      if (!isRenderableSlot(s) || resolveUnitHpState(s.unit).isFainted) {
+        return false;
+      }
+      const rawSlotSp = s.unit.speciesId;
+      return typeof rawSlotSp === 'string' && rawSlotSp.trim() === normalizedTargetSpeciesId;
+    });
 
   return {
     effectiveRecommendedSlot,
     isCodexOnlyRecommended,
     hasMatchingLivingSlot,
   };
+}
+
+function formatPactReplaceGuidanceNote(
+  recommendation: PactReplaceRecommendation,
+  targetAlreadyInCodex: boolean | undefined,
+): string {
+  const { isCodexOnlyRecommended, hasMatchingLivingSlot } = recommendation;
+  if (isCodexOnlyRecommended) {
+    if (hasMatchingLivingSlot) {
+      return targetAlreadyInCodex === false
+        ? '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位，永久收录新种并计入共鸣'
+        : '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位';
+    }
+    return targetAlreadyInCodex === false
+      ? '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱，永久收录新种并计入共鸣'
+      : '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱';
+  }
+
+  if (targetAlreadyInCodex === false) {
+    return '◇ 换位仅调整本局阵容，已入谱异兽永久保留；按 [0] 留当前三兽，仍永久收录新种并计入共鸣。';
+  }
+  if (targetAlreadyInCodex === true) {
+    return '◇ 该异兽已入兽谱，换位仅调本局战阵与词条（原入谱永久保留）；按 [0] 可留当前三兽。';
+  }
+  return '◇ 换位仅调整本局阵容，已入谱异兽永久保留；按 [0] 留当前三兽，仍可将目标结契入谱。';
 }
 
 /**
@@ -1174,27 +1222,9 @@ export function resolvePactReplaceGuidanceNote(
   if (request == null || typeof request !== 'object' || Array.isArray(request)) {
     return '';
   }
-  const { isCodexOnlyRecommended, hasMatchingLivingSlot } =
-    resolvePactReplaceRecommendation(request);
-
-  if (isCodexOnlyRecommended) {
-    if (hasMatchingLivingSlot) {
-      return request.targetAlreadyInCodex === false
-        ? '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位，永久收录新种并计入共鸣'
-        : '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位';
-    }
-    return request.targetAlreadyInCodex === false
-      ? '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱，永久收录新种并计入共鸣'
-      : '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱';
-  }
-
-  if (request.targetAlreadyInCodex === false) {
-    return '◇ 换位仅调整本局阵容，已入谱异兽永久保留；按 [0] 留当前三兽，仍永久收录新种并计入共鸣。';
-  }
-  if (request.targetAlreadyInCodex === true) {
-    return '◇ 该异兽已入兽谱，换位仅调本局战阵与词条（原入谱永久保留）；按 [0] 可留当前三兽。';
-  }
-  return '◇ 换位仅调整本局阵容，已入谱异兽永久保留；按 [0] 留当前三兽，仍可将目标结契入谱。';
+  const rawAlready = request.targetAlreadyInCodex;
+  const alreadyInCodex = typeof rawAlready === 'boolean' ? rawAlready : undefined;
+  return formatPactReplaceGuidanceNote(resolvePactReplaceRecommendation(request), alreadyInCodex);
 }
 
 export function mountPactReplaceModal(
@@ -1294,11 +1324,11 @@ export function mountPactReplaceModal(
   const subtitleEl = createEl('p', 'nc-pact-replace-subtitle');
   const subtitlePrimaryLineEl = createEl('span', undefined, SUBTITLE_DEFAULT_PRIMARY_LINE);
   subtitleEl.appendChild(subtitlePrimaryLineEl);
-  subtitleEl.appendChild(createEl('br'));
+  subtitleEl.appendChild(createEl('br', 'nc-pact-replace-subtitle-extra'));
   subtitleEl.appendChild(
     createEl(
       'span',
-      undefined,
+      'nc-pact-replace-subtitle-extra',
       '[0] 仅入谱不换阵 · 战中按 [Shift+P] 可跳过本窗直接仅入谱',
     ),
   );
@@ -1332,11 +1362,10 @@ export function mountPactReplaceModal(
 
   // Footer
   const footer = createEl('footer', 'nc-pact-replace-footer');
-  const footerHint = createEl(
-    'span',
-    'nc-pact-replace-hint',
-    '提示：出战存活兽不可换；按 [0] 仅入谱不换阵，按数字键立即结契。',
-  );
+  const footerHint = createEl('span', 'nc-pact-replace-hint');
+  footerHint.appendChild(createEl('span', undefined, '提示：出战存活兽不可换；'));
+  footerHint.appendChild(createEl('span', 'nc-sr-only', '按 [0] 仅入谱不换阵，'));
+  footerHint.appendChild(createEl('span', undefined, '按数字键立即结契。'));
   footerHint.title = '出战存活兽不可换；战中按 [Shift+P] 可跳过本窗直接仅入谱。';
   const actions = createEl('div', 'nc-pact-replace-actions');
   const codexOnlyBtn = createEl(
@@ -2577,8 +2606,9 @@ export function mountPactReplaceModal(
 
     const safeTargetClan = resolveSafeClan(request.targetClan);
     const safeTargetElement = resolveSafeElement(request.targetElement);
+    const rawTargetSpeciesId = request.targetSpeciesId;
     const normalizedTargetSpeciesId =
-      typeof request.targetSpeciesId === 'string' ? request.targetSpeciesId.trim() : '';
+      typeof rawTargetSpeciesId === 'string' ? rawTargetSpeciesId.trim() : '';
     const speciesPreview =
       normalizedTargetSpeciesId.length > 0
         ? SPECIES_PREVIEW_BY_ID.get(normalizedTargetSpeciesId)
@@ -2614,8 +2644,8 @@ export function mountPactReplaceModal(
       targetSpriteCanvas.hidden = true;
       zeroCanvasSafe(targetSpriteCanvas);
     }
-    const customRole =
-      typeof request.targetRoleLabel === 'string' ? request.targetRoleLabel.trim() : '';
+    const rawRoleLabel = request.targetRoleLabel;
+    const customRole = typeof rawRoleLabel === 'string' ? rawRoleLabel.trim() : '';
     const roleShort =
       customRole.length > 0
         ? customRole
@@ -2623,30 +2653,29 @@ export function mountPactReplaceModal(
             Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
           ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
           : '';
-    const rawBaseStats = isBaseStatsObject(request.targetBaseStats)
-      ? request.targetBaseStats
-      : undefined;
+    const rawBaseStatsCand = request.targetBaseStats;
+    const rawBaseStats = isBaseStatsObject(rawBaseStatsCand) ? rawBaseStatsCand : undefined;
+    // R69-B8T R2 ([R143 P1-1]): Resolve target base stats once (preferring targetBaseStats over speciesPreview) for BOTH header targetStatsBar & per-slot stat deltas
+    const resolvedTargetMaxHp =
+      resolveOptionalStatInt(rawBaseStats?.maxHp, 1) ??
+      (speciesPreview !== undefined ? safeInt(speciesPreview.maxHp, 1) : null);
+    const resolvedTargetAtk =
+      resolveOptionalStatInt(rawBaseStats?.atk, 1) ??
+      (speciesPreview !== undefined ? safeInt(speciesPreview.atk, 1) : null);
+    const resolvedTargetDef =
+      resolveOptionalStatInt(rawBaseStats?.def, 0) ??
+      (speciesPreview !== undefined ? safeInt(speciesPreview.def, 0) : null);
+    const resolvedTargetSpd =
+      resolveOptionalStatInt(rawBaseStats?.spd, 1) ??
+      (speciesPreview !== undefined ? safeInt(speciesPreview.spd, 1) : null);
     const statParts: string[] = [];
     if (roleShort.length > 0) {
       statParts.push(`定位：${roleShort}`);
     }
-    if (speciesPreview !== undefined) {
-      statParts.push(
-        `气血 ${resolveOptionalStatInt(rawBaseStats?.maxHp, 1) ?? safeInt(speciesPreview.maxHp, 1)}`,
-        `攻 ${resolveOptionalStatInt(rawBaseStats?.atk, 1) ?? safeInt(speciesPreview.atk, 1)}`,
-        `防 ${resolveOptionalStatInt(rawBaseStats?.def, 0) ?? safeInt(speciesPreview.def, 0)}`,
-        `速 ${resolveOptionalStatInt(rawBaseStats?.spd, 1) ?? safeInt(speciesPreview.spd, 1)}`,
-      );
-    } else if (rawBaseStats !== undefined) {
-      const maxHp = resolveOptionalStatInt(rawBaseStats.maxHp, 1);
-      const atk = resolveOptionalStatInt(rawBaseStats.atk, 1);
-      const def = resolveOptionalStatInt(rawBaseStats.def, 0);
-      const spd = resolveOptionalStatInt(rawBaseStats.spd, 1);
-      if (maxHp !== null) statParts.push(`气血 ${maxHp}`);
-      if (atk !== null) statParts.push(`攻 ${atk}`);
-      if (def !== null) statParts.push(`防 ${def}`);
-      if (spd !== null) statParts.push(`速 ${spd}`);
-    }
+    if (resolvedTargetMaxHp !== null) statParts.push(`气血 ${resolvedTargetMaxHp}`);
+    if (resolvedTargetAtk !== null) statParts.push(`攻 ${resolvedTargetAtk}`);
+    if (resolvedTargetDef !== null) statParts.push(`防 ${resolvedTargetDef}`);
+    if (resolvedTargetSpd !== null) statParts.push(`速 ${resolvedTargetSpd}`);
     if (statParts.length > 0) {
       targetStatsText.hidden = false;
       targetStatsText.textContent = statParts.join(' · ');
@@ -2655,8 +2684,11 @@ export function mountPactReplaceModal(
       targetStatsText.textContent = '';
     }
 
-    if (typeof request.targetAlreadyInCodex === 'boolean') {
-      const alreadyBound = request.targetAlreadyInCodex;
+    const rawAlreadyInCodex = request.targetAlreadyInCodex;
+    const targetAlreadyInCodex: boolean | undefined =
+      typeof rawAlreadyInCodex === 'boolean' ? rawAlreadyInCodex : undefined;
+    if (targetAlreadyInCodex !== undefined) {
+      const alreadyBound = targetAlreadyInCodex;
       targetCodexBadge.hidden = false;
       targetCodexBadge.className = alreadyBound
         ? 'nc-pact-replace-codex-badge nc-pact-replace-codex-badge--bound'
@@ -2674,17 +2706,22 @@ export function mountPactReplaceModal(
     targetStatsBar.hidden = targetStatsText.hidden && targetCodexBadge.hidden;
 
     codexOnlyBtn.title =
-      request.targetAlreadyInCodex === false
+      targetAlreadyInCodex === false
         ? CODEX_ONLY_NEW_SPECIES_TITLE
-        : request.targetAlreadyInCodex === true
+        : targetAlreadyInCodex === true
           ? CODEX_ONLY_BOUND_SPECIES_TITLE
           : CODEX_ONLY_DEFAULT_TITLE;
 
-    const safeSlots = Array.isArray(request.slots) ? request.slots : [];
-    const recommendation = resolvePactReplaceRecommendation(request);
+    const rawSlots = request.slots;
+    const safeSlots = Array.isArray(rawSlots) ? rawSlots : [];
+    const recommendation = resolvePactReplaceRecommendation(
+      request,
+      safeSlots,
+      normalizedTargetSpeciesId,
+    );
     effectiveRecommendedSlot = recommendation.effectiveRecommendedSlot;
     const isCodexOnlyRecommended = recommendation.isCodexOnlyRecommended;
-    const guidanceNote = resolvePactReplaceGuidanceNote(request);
+    const guidanceNote = formatPactReplaceGuidanceNote(recommendation, targetAlreadyInCodex);
     subtitlePrimaryLineEl.textContent = formatSubtitlePrimaryLine(
       safeSlots,
       isCodexOnlyRecommended,
@@ -2714,14 +2751,14 @@ export function mountPactReplaceModal(
       recommendNoteEl.textContent = '';
       guidanceNoteEl.hidden = guidanceNote.length === 0;
       guidanceNoteEl.textContent = guidanceNote;
-      const isNewSpecies = request.targetAlreadyInCodex === false;
+      const isNewSpecies = targetAlreadyInCodex === false;
       setDatasetSafe(
         guidanceNoteEl,
         'guidanceTone',
         'data-guidance-tone',
         isNewSpecies
           ? 'new-species'
-          : request.targetAlreadyInCodex === true
+          : targetAlreadyInCodex === true
             ? 'already-bound'
             : 'general',
       );
@@ -2777,6 +2814,8 @@ export function mountPactReplaceModal(
       }
 
       // Top row: positional hotkey badge ([1]..[3] only; omit unreachable [4+] badges) + state tag
+      const rawUnitSpeciesId = unit.speciesId;
+      const unitSpeciesId = typeof rawUnitSpeciesId === 'string' ? rawUnitSpeciesId.trim() : '';
       const topRow = createEl('div', 'nc-pact-replace-slot-top');
       if (displayIdx < 3) {
         const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
@@ -2785,8 +2824,7 @@ export function mountPactReplaceModal(
       const isDuplicateRecommended =
         isRecommended &&
         normalizedTargetSpeciesId.length > 0 &&
-        typeof unit.speciesId === 'string' &&
-        unit.speciesId.trim() === normalizedTargetSpeciesId;
+        unitSpeciesId === normalizedTargetSpeciesId;
       const badgeText = isLivingActive
         ? '当前主战（不可替换）'
         : isDuplicateRecommended
@@ -2820,7 +2858,7 @@ export function mountPactReplaceModal(
       const safeUnitElement = resolveSafeElement(unit.element);
       drawMiniSprite(
         spriteCanvas,
-        typeof unit.speciesId === 'string' ? unit.speciesId.trim() : '',
+        unitSpeciesId,
         safeUnitClan ?? 'corrode',
         safeUnitElement ?? 'metal',
         'right',
@@ -2875,7 +2913,7 @@ export function mountPactReplaceModal(
       btn.appendChild(hpWrap);
 
       // Symmetric species base stats line (攻/防/速) directly below HP bar for at-a-glance comparison
-      const slotStatDisplay = resolveSlotStatDisplay(unit, safeUnitClan);
+      const slotStatDisplay = resolveSlotStatDisplay(unit, safeUnitClan, unitSpeciesId);
       if (slotStatDisplay !== null) {
         const slotStatsEl = createEl(
           'div',
@@ -2886,19 +2924,50 @@ export function mountPactReplaceModal(
         if (slotStatsEl.style) {
           slotStatsEl.style.fontSize = 'var(--nc-fs-xs)';
           slotStatsEl.style.lineHeight = '1.3';
-          slotStatsEl.style.color = 'var(--nc-text-primary)';
           slotStatsEl.style.fontWeight = '500';
           slotStatsEl.style.whiteSpace = 'nowrap';
           slotStatsEl.style.overflow = 'hidden';
           slotStatsEl.style.textOverflow = 'ellipsis';
         }
         btn.appendChild(slotStatsEl);
+
+        // R69-B8T R2 (R133 Ugliest #3 + [R143 P1-1]): Color-coded base-stat swap deltas using unified resolvedTargetAtk/Def/Spd (honoring targetBaseStats overrides even without speciesPreview)
+        if (!isLivingActive && slotStatDisplay.baseStats !== undefined) {
+          const deltaEntries: Array<readonly [string, number]> = [];
+          if (resolvedTargetAtk !== null) {
+            deltaEntries.push(['攻', resolvedTargetAtk - slotStatDisplay.baseStats.atk]);
+          }
+          if (resolvedTargetDef !== null) {
+            deltaEntries.push(['防', resolvedTargetDef - slotStatDisplay.baseStats.def]);
+          }
+          if (resolvedTargetSpd !== null) {
+            deltaEntries.push(['速', resolvedTargetSpd - slotStatDisplay.baseStats.spd]);
+          }
+          if (deltaEntries.length > 0) {
+            const deltaEl = createEl('div', 'nc-pact-replace-stat-delta nc-num');
+            deltaEl.appendChild(createEl('span', 'nc-pact-replace-stat-delta-label', '换入：'));
+            for (let di = 0; di < deltaEntries.length; di += 1) {
+              const [lbl, d] = deltaEntries[di]!;
+              const tone = d > 0 ? 'up' : d < 0 ? 'down' : 'same';
+              const signed = d > 0 ? `+${d}` : d < 0 ? String(d) : '±0';
+              deltaEl.appendChild(
+                createEl(
+                  'span',
+                  `nc-pact-replace-stat-delta-item nc-pact-replace-stat-delta-item--${tone}`,
+                  `${lbl} ${signed}`,
+                ),
+              );
+            }
+            btn.appendChild(deltaEl);
+          }
+        }
       }
 
       // Affix pills (colorblind-safe polarity glyphs + descriptive tooltips matching hud.ts)
       const affixRow = createEl('div', 'nc-pact-replace-affixes');
       const affixSummaryEntries: Array<{ readonly compactLine: string; readonly fullLine: string }> = [];
-      const unitAffixes = Array.isArray(unit.affixes) ? unit.affixes : [];
+      const rawUnitAffixes = unit.affixes;
+      const unitAffixes = Array.isArray(rawUnitAffixes) ? rawUnitAffixes : [];
       let renderedAffixCount = 0;
       for (const affix of unitAffixes) {
         if (renderedAffixCount >= 3) {
@@ -2909,18 +2978,19 @@ export function mountPactReplaceModal(
         }
         const safePolarity = resolveSafeAffixPolarity(affix.polarity);
         const glyph = AFFIX_POLARITY_GLYPHS[safePolarity];
-        const affixName =
-          typeof affix.name === 'string' && affix.name.trim().length > 0
-            ? affix.name.trim()
-            : '未知词条';
+        const rawAffixName = affix.name;
+        const trimmedAffixName = typeof rawAffixName === 'string' ? rawAffixName.trim() : '';
+        const affixName = trimmedAffixName.length > 0 ? trimmedAffixName : '未知词条';
         const pill = createEl(
           'span',
           `nc-pact-replace-affix nc-pact-replace-affix--${safePolarity}`,
           `${glyph}${affixName}`,
         );
-        const rawSummary = typeof affix.summary === 'string' ? affix.summary.trim() : '';
+        const rawAffixSummary = affix.summary;
+        const rawSummary = typeof rawAffixSummary === 'string' ? rawAffixSummary.trim() : '';
+        const rawAffixId = affix.id;
         const compactEntry =
-          typeof affix.id === 'string' ? AFFIX_COMPACT_BY_ID.get(affix.id) : undefined;
+          typeof rawAffixId === 'string' ? AFFIX_COMPACT_BY_ID.get(rawAffixId) : undefined;
         const compactText =
           compactEntry !== undefined &&
           compactEntry.compact.length > 0 &&
@@ -2995,6 +3065,21 @@ export function mountPactReplaceModal(
           diffRow.appendChild(chipEl);
         }
         btn.appendChild(diffRow);
+      } else if (isLivingActive) {
+        // R69-B8T (R133 Ugliest #3 / R134 Top #4): Symmetrical active-slot lock summary closing 65-69px vertical void without rendering .nc-pact-replace-diff
+        const lockedNote = createEl('div', 'nc-pact-replace-locked-note');
+        setDatasetSafe(lockedNote, 'section', 'data-section', 'locked-active');
+        lockedNote.appendChild(
+          createEl('span', 'nc-pact-replace-locked-tag', '◆ 当前主战 · 在阵守位'),
+        );
+        lockedNote.appendChild(
+          createEl(
+            'span',
+            'nc-pact-replace-locked-desc',
+            '保留当前气血、充能与词条，仅可替换后备席位或先切换主战。',
+          ),
+        );
+        btn.appendChild(lockedNote);
       }
 
       // Primary action footer CTA pinned to card bottom baseline for immediate first-glance discoverability
