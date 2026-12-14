@@ -4845,4 +4845,27 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19g (F4/F5): value-aware wantsJson for --archive --json and hardened formatPreviewSmokeHumanReport', () => {
+    const cliProc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/preview-smoke.ts', '--archive', '--json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true },
+    );
+    expect(cliProc.status).toBe(1);
+    expect(cliProc.stdout.trim()).toBe('');
+    expect(cliProc.stderr).toMatch(/Error:/);
+
+    for (const bad of [null, undefined, 'bad', {}] as unknown[]) {
+      expect(() => {
+        try {
+          formatPreviewSmokeHumanReport(bad as PreviewSmokeReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid preview smoke report/i);
+    }
+  });
 });

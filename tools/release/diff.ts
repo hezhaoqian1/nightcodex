@@ -11,7 +11,9 @@ import {
   extractChunkNameFromPath,
   extractChunkNameFromPathWithSortedKnown,
   findForbiddenSymlinkAncestor,
+  formatUnknownError as formatSafeUnknownError,
   readRegularFileSafeBounded,
+  snapshotAndValidateReleaseBudgetConfig,
   validateCliArgv,
   validateWindowsPathSegments,
 } from './build';
@@ -399,7 +401,8 @@ function formatUntrustedValue(value: unknown): string {
     value === null ||
     value === undefined ||
     typeof value === 'number' ||
-    typeof value === 'boolean'
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
   ) {
     return String(value);
   }
@@ -407,7 +410,7 @@ function formatUntrustedValue(value: unknown): string {
 }
 
 function formatUnknownError(err: unknown): string {
-  return err instanceof Error ? err.message : formatUntrustedValue(err);
+  return formatSafeUnknownError(err);
 }
 
 function decodeStrictUtf8(buffer: Buffer, label: string): string {
@@ -1288,17 +1291,20 @@ export function loadManifestFromReleaseInput(
   }
   assertSafeDiffWindowsPath(inputPath, inputPath, 'release input');
 
+  const rawMaxManifestBytes: unknown = options !== undefined ? options.maxManifestBytes : undefined;
+  const rawMaxArchiveBytes: unknown = options !== undefined ? options.maxArchiveBytes : undefined;
+  const rawMaxReceiptBytes: unknown = options !== undefined ? options.maxReceiptBytes : undefined;
   const maxManifestBytes =
-    options?.maxManifestBytes !== undefined
-      ? assertPositiveSafeInt(options.maxManifestBytes, 'maxManifestBytes')
+    rawMaxManifestBytes !== undefined
+      ? assertPositiveSafeInt(rawMaxManifestBytes, 'maxManifestBytes')
       : MAX_MANIFEST_FILE_BYTES;
   const maxArchiveBytes =
-    options?.maxArchiveBytes !== undefined
-      ? assertPositiveSafeInt(options.maxArchiveBytes, 'maxArchiveBytes')
+    rawMaxArchiveBytes !== undefined
+      ? assertPositiveSafeInt(rawMaxArchiveBytes, 'maxArchiveBytes')
       : MAX_ARCHIVE_FILE_BYTES;
   const maxReceiptBytes =
-    options?.maxReceiptBytes !== undefined
-      ? assertPositiveSafeInt(options.maxReceiptBytes, 'maxReceiptBytes')
+    rawMaxReceiptBytes !== undefined
+      ? assertPositiveSafeInt(rawMaxReceiptBytes, 'maxReceiptBytes')
       : MAX_RECEIPT_FILE_BYTES;
 
   const resolvedPath = path.resolve(inputPath);
@@ -1761,8 +1767,9 @@ export function diffReleaseManifests(
       : undefined;
   const baseManifest = validateBuildManifest(baseManifestInput, 'base manifest');
   const headManifest = validateBuildManifest(headManifestInput, 'head manifest');
-  const budgets: ReleaseBudgetConfig =
-    rawBudgets !== undefined ? (rawBudgets as unknown as ReleaseBudgetConfig) : DEFAULT_RELEASE_BUDGETS;
+  const budgets: ReleaseBudgetConfig = snapshotAndValidateReleaseBudgetConfig(
+    rawBudgets !== undefined ? rawBudgets : DEFAULT_RELEASE_BUDGETS,
+  );
   const normalizedThresholds = validateThresholds(
     rawThresholds !== undefined ? (rawThresholds as unknown as ReleaseDiffThresholds) : undefined,
   );
@@ -2472,54 +2479,176 @@ export function formatDiffUsage(): string {
   ].join('\n');
 }
 
+function formatHumanFixed2(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : 'n/a';
+}
+
+function formatHumanSignedDecimalKb(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? formatSignedDecimalKb(value)
+    : 'n/a';
+}
+
+function formatHumanSignedPct(value: unknown): string {
+  if (value === null) {
+    return 'n/a';
+  }
+  return typeof value === 'number' && Number.isFinite(value) ? formatSignedPct(value) : 'n/a';
+}
+
+function formatHumanUtilPct(value: unknown): string {
+  if (value === null) {
+    return 'n/a';
+  }
+  return typeof value === 'number' && Number.isFinite(value) ? formatUtilizationPct(value) : 'n/a';
+}
+
+function formatHumanSignedCount(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value) ? formatSignedCount(value) : 'n/a';
+}
+
+function formatHumanBytesAsKb(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? toDecimalKb(value).toFixed(2)
+    : 'n/a';
+}
+
 export function formatDiffHumanReport(report: ReleaseDiffReport): string {
+  const rawReport: unknown = report;
+  if (!isPlainObject(rawReport)) {
+    throw new Error(
+      `Invalid release diff report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
+    );
+  }
+  const rawOk = rawReport['ok'];
+  if (typeof rawOk !== 'boolean') {
+    throw new Error(
+      `Invalid release diff report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
+    );
+  }
+  const reqObj = (
+    container: Readonly<Record<string, unknown>>,
+    key: string,
+    label: string,
+  ): Readonly<Record<string, unknown>> => {
+    const val = container[key];
+    if (!isPlainObject(val)) {
+      throw new Error(
+        `Invalid release diff ${label} "${formatUntrustedValue(val)}" (expected plain object).`,
+      );
+    }
+    return val;
+  };
+
+  const baseMeta = reqObj(rawReport, 'base', 'report.base');
+  const headMeta = reqObj(rawReport, 'head', 'report.head');
+  const summaryObj = reqObj(rawReport, 'summary', 'report.summary');
+  const totalsRaw = reqObj(rawReport, 'totalsDiff', 'report.totalsDiff');
+  const headBudgetsRaw = reqObj(rawReport, 'headBudgets', 'report.headBudgets');
+  const gatesRaw = reqObj(rawReport, 'gates', 'report.gates');
+
+  const tdFileCount = reqObj(totalsRaw, 'fileCount', 'report.totalsDiff.fileCount');
+  const tdRawBytes = reqObj(totalsRaw, 'rawBytes', 'report.totalsDiff.rawBytes');
+  const tdGzipBytes = reqObj(totalsRaw, 'gzipBytes', 'report.totalsDiff.gzipBytes');
+  const tdJsRaw = reqObj(totalsRaw, 'jsRawBytes', 'report.totalsDiff.jsRawBytes');
+  const tdJsGzip = reqObj(totalsRaw, 'jsGzipBytes', 'report.totalsDiff.jsGzipBytes');
+  const tdCssRaw = reqObj(totalsRaw, 'cssRawBytes', 'report.totalsDiff.cssRawBytes');
+  const tdCssGzip = reqObj(totalsRaw, 'cssGzipBytes', 'report.totalsDiff.cssGzipBytes');
+  const tdHtmlRaw = reqObj(totalsRaw, 'htmlRawBytes', 'report.totalsDiff.htmlRawBytes');
+  const tdHtmlGzip = reqObj(totalsRaw, 'htmlGzipBytes', 'report.totalsDiff.htmlGzipBytes');
+  const tdBudgets = reqObj(totalsRaw, 'budgets', 'report.totalsDiff.budgets');
+  const bJsRaw = reqObj(tdBudgets, 'jsRaw', 'report.totalsDiff.budgets.jsRaw');
+  const bJsGzip = reqObj(tdBudgets, 'jsGzip', 'report.totalsDiff.budgets.jsGzip');
+  const bCssRaw = reqObj(tdBudgets, 'cssRaw', 'report.totalsDiff.budgets.cssRaw');
+  const bCssGzip = reqObj(tdBudgets, 'cssGzip', 'report.totalsDiff.budgets.cssGzip');
+
+  const rawChunkDiffs = assertDensePlainArray(rawReport['chunkDiffs'], 'report.chunkDiffs');
+  const rawNonJsDiffs = assertDensePlainArray(rawReport['nonJsFileDiffs'], 'report.nonJsFileDiffs');
+  const headBudgetViolations = assertDensePlainArray(
+    headBudgetsRaw['violations'],
+    'report.headBudgets.violations',
+  );
+  const rawGateChecks = assertDensePlainArray(gatesRaw['checks'], 'report.gates.checks');
+
+  const formatMeta = (label: string, meta: Readonly<Record<string, unknown>>): string => {
+    const pkgName = formatUntrustedValue(meta['packageName']);
+    const pkgVer = formatUntrustedValue(meta['packageVersion']);
+    const rawKind = meta['inputKind'];
+    const kindStr =
+      rawKind === null || rawKind === undefined ? 'manifest' : formatUntrustedValue(rawKind);
+    const rawPath = meta['inputPath'];
+    const pathStr =
+      rawPath === null || rawPath === undefined ? 'in-memory' : formatUntrustedValue(rawPath);
+    const aggSha = formatUntrustedValue(meta['aggregateSha256']).slice(0, 16);
+    return `${label} : ${pkgName}@${pkgVer} (${kindStr}: ${pathStr}) [${aggSha}]`;
+  };
+
   const lines: string[] = [];
-  lines.push(`Nightcodex Release Size & Budget Diff — ${report.ok ? 'PASS' : 'FAIL'}`);
-  lines.push(
-    `Base : ${report.base.packageName}@${report.base.packageVersion} (${report.base.inputKind ?? 'manifest'}: ${report.base.inputPath ?? 'in-memory'}) [${report.base.aggregateSha256.slice(0, 16)}]`,
-  );
-  lines.push(
-    `Head : ${report.head.packageName}@${report.head.packageVersion} (${report.head.inputKind ?? 'manifest'}: ${report.head.inputPath ?? 'in-memory'}) [${report.head.aggregateSha256.slice(0, 16)}]`,
-  );
+  lines.push(`Nightcodex Release Size & Budget Diff — ${rawOk ? 'PASS' : 'FAIL'}`);
+  lines.push(formatMeta('Base', baseMeta));
+  lines.push(formatMeta('Head', headMeta));
   lines.push('');
 
-  const { totalsDiff } = report;
   lines.push('Totals Diff (decimal kB = B/1000):');
   lines.push(
-    `  Files     : ${totalsDiff.fileCount.base} -> ${totalsDiff.fileCount.head} (${formatSignedCount(totalsDiff.fileCount.delta)}, ${formatSignedPct(totalsDiff.fileCount.deltaPct)})`,
+    `  Files     : ${formatUntrustedValue(tdFileCount['base'])} -> ${formatUntrustedValue(tdFileCount['head'])} (${formatHumanSignedCount(tdFileCount['delta'])}, ${formatHumanSignedPct(tdFileCount['deltaPct'])})`,
   );
-  lines.push(
-    `  Total Raw : ${totalsDiff.rawBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.rawBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.rawBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.rawBytes.deltaPct)})`,
-  );
-  lines.push(
-    `  Total Gz9 : ${totalsDiff.gzipBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.gzipBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.gzipBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.gzipBytes.deltaPct)})`,
-  );
-  lines.push(
-    `  JS Raw    : ${totalsDiff.jsRawBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.jsRawBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.jsRawBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.jsRawBytes.deltaPct)}) | Budget ${totalsDiff.budgets.jsRaw.limitDecimalKb.toFixed(2)} kB | Headroom ${formatSignedDecimalKb(totalsDiff.budgets.jsRaw.headroomDecimalKb)} kB (${formatUtilizationPct(totalsDiff.budgets.jsRaw.utilizationPct)}${totalsDiff.budgets.jsRaw.overBudget ? ' OVER' : ''})`,
-  );
-  lines.push(
-    `  JS Gzip9  : ${totalsDiff.jsGzipBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.jsGzipBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.jsGzipBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.jsGzipBytes.deltaPct)}) | Budget ${totalsDiff.budgets.jsGzip.limitDecimalKb.toFixed(2)} kB | Headroom ${formatSignedDecimalKb(totalsDiff.budgets.jsGzip.headroomDecimalKb)} kB (${formatUtilizationPct(totalsDiff.budgets.jsGzip.utilizationPct)}${totalsDiff.budgets.jsGzip.overBudget ? ' OVER' : ''})`,
-  );
-  lines.push(
-    `  CSS Raw   : ${totalsDiff.cssRawBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.cssRawBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.cssRawBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.cssRawBytes.deltaPct)}) | Budget ${totalsDiff.budgets.cssRaw.limitDecimalKb.toFixed(2)} kB | Headroom ${formatSignedDecimalKb(totalsDiff.budgets.cssRaw.headroomDecimalKb)} kB (${formatUtilizationPct(totalsDiff.budgets.cssRaw.utilizationPct)}${totalsDiff.budgets.cssRaw.overBudget ? ' OVER' : ''})`,
-  );
-  lines.push(
-    `  CSS Gzip9 : ${totalsDiff.cssGzipBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.cssGzipBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.cssGzipBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.cssGzipBytes.deltaPct)}) | Budget ${totalsDiff.budgets.cssGzip.limitDecimalKb.toFixed(2)} kB | Headroom ${formatSignedDecimalKb(totalsDiff.budgets.cssGzip.headroomDecimalKb)} kB (${formatUtilizationPct(totalsDiff.budgets.cssGzip.utilizationPct)}${totalsDiff.budgets.cssGzip.overBudget ? ' OVER' : ''})`,
-  );
-  lines.push(
-    `  HTML Raw  : ${totalsDiff.htmlRawBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.htmlRawBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.htmlRawBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.htmlRawBytes.deltaPct)})`,
-  );
-  lines.push(
-    `  HTML Gz9  : ${totalsDiff.htmlGzipBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.htmlGzipBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.htmlGzipBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.htmlGzipBytes.deltaPct)})`,
-  );
+  const pushTotalLine = (
+    prefix: string,
+    metric: Readonly<Record<string, unknown>>,
+    budget?: { readonly obj: Readonly<Record<string, unknown>>; readonly key: string },
+  ): void => {
+    const core = `${prefix}${formatHumanFixed2(metric['baseDecimalKb'])} -> ${formatHumanFixed2(metric['headDecimalKb'])} kB (${formatHumanSignedDecimalKb(metric['deltaDecimalKb'])} kB, ${formatHumanSignedPct(metric['deltaPct'])})`;
+    if (budget === undefined) {
+      lines.push(core);
+      return;
+    }
+    const rawOverBudget = budget.obj['overBudget'];
+    if (typeof rawOverBudget !== 'boolean') {
+      throw new Error(
+        `Invalid release diff report.totalsDiff.budgets.${budget.key}.overBudget "${formatUntrustedValue(rawOverBudget)}" (expected boolean).`,
+      );
+    }
+    const overStr = rawOverBudget ? ' OVER' : '';
+    lines.push(
+      `${core} | Budget ${formatHumanFixed2(budget.obj['limitDecimalKb'])} kB | Headroom ${formatHumanSignedDecimalKb(budget.obj['headroomDecimalKb'])} kB (${formatHumanUtilPct(budget.obj['utilizationPct'])}${overStr})`,
+    );
+  };
+
+  pushTotalLine('  Total Raw : ', tdRawBytes);
+  pushTotalLine('  Total Gz9 : ', tdGzipBytes);
+  pushTotalLine('  JS Raw    : ', tdJsRaw, { obj: bJsRaw, key: 'jsRaw' });
+  pushTotalLine('  JS Gzip9  : ', tdJsGzip, { obj: bJsGzip, key: 'jsGzip' });
+  pushTotalLine('  CSS Raw   : ', tdCssRaw, { obj: bCssRaw, key: 'cssRaw' });
+  pushTotalLine('  CSS Gzip9 : ', tdCssGzip, { obj: bCssGzip, key: 'cssGzip' });
+  pushTotalLine('  HTML Raw  : ', tdHtmlRaw);
+  pushTotalLine('  HTML Gz9  : ', tdHtmlGzip);
 
   lines.push('');
   let chunkWidth = 5;
-  for (const chunk of report.chunkDiffs) {
-    if (chunk.chunkName.length > chunkWidth) {
-      chunkWidth = chunk.chunkName.length;
+  const snapChunks = rawChunkDiffs.map((chunk, idx) => {
+    const chunkName = formatUntrustedValue(chunk['chunkName']);
+    if (chunkName.length > chunkWidth) {
+      chunkWidth = chunkName.length;
     }
-  }
+    const rawOverBudget = chunk['overBudget'];
+    if (typeof rawOverBudget !== 'boolean') {
+      throw new Error(
+        `Invalid release diff report.chunkDiffs[${idx}].overBudget "${formatUntrustedValue(rawOverBudget)}" (expected boolean).`,
+      );
+    }
+    return {
+      chunkName,
+      status: formatUntrustedValue(chunk['status']),
+      baseRaw: formatHumanBytesAsKb(chunk['baseRawBytes']),
+      headRaw: formatHumanBytesAsKb(chunk['headRawBytes']),
+      deltaRawStr: `${formatHumanSignedDecimalKb(chunk['deltaRawDecimalKb'])} (${formatHumanSignedPct(chunk['deltaRawPct'])})`,
+      deltaGzipStr: `${formatHumanSignedDecimalKb(chunk['deltaGzipDecimalKb'])} (${formatHumanSignedPct(chunk['deltaGzipPct'])})`,
+      rawHeadroom: formatHumanSignedDecimalKb(chunk['rawHeadroomDecimalKb']),
+      gzipHeadroom: formatHumanSignedDecimalKb(chunk['gzipHeadroomDecimalKb']),
+      overBudget: rawOverBudget,
+    };
+  });
   const chunkHeader = [
     'Chunk'.padEnd(chunkWidth),
     'Status'.padEnd(9),
@@ -2534,36 +2663,44 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
   lines.push('JS Chunks:');
   lines.push(chunkHeader);
   lines.push('-'.repeat(chunkHeader.length));
-  for (const chunk of report.chunkDiffs) {
-    const deltaRawStr = `${formatSignedDecimalKb(chunk.deltaRawDecimalKb)} (${formatSignedPct(chunk.deltaRawPct)})`;
-    const deltaGzipStr = `${formatSignedDecimalKb(chunk.deltaGzipDecimalKb)} (${formatSignedPct(chunk.deltaGzipPct)})`;
+  for (const chunk of snapChunks) {
     lines.push(
       [
         chunk.chunkName.padEnd(chunkWidth),
         chunk.status.padEnd(9),
-        toDecimalKb(chunk.baseRawBytes).toFixed(2).padStart(10),
-        toDecimalKb(chunk.headRawBytes).toFixed(2).padStart(10),
-        deltaRawStr.padStart(18),
-        deltaGzipStr.padStart(18),
-        formatSignedDecimalKb(chunk.rawHeadroomDecimalKb).padStart(11),
-        formatSignedDecimalKb(chunk.gzipHeadroomDecimalKb).padStart(11),
+        chunk.baseRaw.padStart(10),
+        chunk.headRaw.padStart(10),
+        chunk.deltaRawStr.padStart(18),
+        chunk.deltaGzipStr.padStart(18),
+        chunk.rawHeadroom.padStart(11),
+        chunk.gzipHeadroom.padStart(11),
         chunk.overBudget ? 'OVER' : 'OK',
       ].join('  '),
     );
   }
   lines.push('-'.repeat(chunkHeader.length));
   lines.push(
-    `Summary: ${report.summary.addedChunks} added, ${report.summary.removedChunks} removed, ${report.summary.regressedChunks} regressed, ${report.summary.improvedChunks} improved, ${report.summary.unchangedChunks} unchanged (${report.summary.overBudgetChunks} over budget)`,
+    `Summary: ${formatUntrustedValue(summaryObj['addedChunks'])} added, ${formatUntrustedValue(summaryObj['removedChunks'])} removed, ${formatUntrustedValue(summaryObj['regressedChunks'])} regressed, ${formatUntrustedValue(summaryObj['improvedChunks'])} improved, ${formatUntrustedValue(summaryObj['unchangedChunks'])} unchanged (${formatUntrustedValue(summaryObj['overBudgetChunks'])} over budget)`,
   );
 
-  if (report.nonJsFileDiffs.length > 0) {
+  if (rawNonJsDiffs.length > 0) {
     lines.push('');
     let pathWidth = 4;
-    for (const file of report.nonJsFileDiffs) {
-      if (file.path.length > pathWidth) {
-        pathWidth = file.path.length;
+    const snapNonJs = rawNonJsDiffs.map((file) => {
+      const filePath = formatUntrustedValue(file['path']);
+      if (filePath.length > pathWidth) {
+        pathWidth = filePath.length;
       }
-    }
+      return {
+        path: filePath,
+        kind: formatUntrustedValue(file['kind']),
+        status: formatUntrustedValue(file['status']),
+        baseRaw: formatHumanBytesAsKb(file['baseRawBytes']),
+        headRaw: formatHumanBytesAsKb(file['headRawBytes']),
+        deltaRawStr: `${formatHumanSignedDecimalKb(file['deltaRawDecimalKb'])} (${formatHumanSignedPct(file['deltaRawPct'])})`,
+        deltaGzipStr: `${formatHumanSignedDecimalKb(file['deltaGzipDecimalKb'])} (${formatHumanSignedPct(file['deltaGzipPct'])})`,
+      };
+    });
     const nonJsHeader = [
       'Path'.padEnd(pathWidth),
       'Kind'.padEnd(8),
@@ -2576,38 +2713,60 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
     lines.push('Non-JS Artifacts:');
     lines.push(nonJsHeader);
     lines.push('-'.repeat(nonJsHeader.length));
-    for (const file of report.nonJsFileDiffs) {
-      const deltaRawStr = `${formatSignedDecimalKb(file.deltaRawDecimalKb)} (${formatSignedPct(file.deltaRawPct)})`;
-      const deltaGzipStr = `${formatSignedDecimalKb(file.deltaGzipDecimalKb)} (${formatSignedPct(file.deltaGzipPct)})`;
+    for (const file of snapNonJs) {
       lines.push(
         [
           file.path.padEnd(pathWidth),
           file.kind.padEnd(8),
           file.status.padEnd(9),
-          toDecimalKb(file.baseRawBytes).toFixed(2).padStart(10),
-          toDecimalKb(file.headRawBytes).toFixed(2).padStart(10),
-          deltaRawStr.padStart(18),
-          deltaGzipStr.padStart(18),
+          file.baseRaw.padStart(10),
+          file.headRaw.padStart(10),
+          file.deltaRawStr.padStart(18),
+          file.deltaGzipStr.padStart(18),
         ].join('  '),
       );
     }
   }
 
   lines.push('');
-  if (report.headBudgets.ok) {
+  const rawHeadBudgetsOk = headBudgetsRaw['ok'];
+  if (typeof rawHeadBudgetsOk !== 'boolean') {
+    throw new Error(
+      `Invalid release diff report.headBudgets.ok "${formatUntrustedValue(rawHeadBudgetsOk)}" (expected boolean).`,
+    );
+  }
+  const rawGatesOk = gatesRaw['ok'];
+  if (typeof rawGatesOk !== 'boolean') {
+    throw new Error(
+      `Invalid release diff report.gates.ok "${formatUntrustedValue(rawGatesOk)}" (expected boolean).`,
+    );
+  }
+  const snapGateChecks = rawGateChecks.map((check, idx) => {
+    const rawCheckOk = check['ok'];
+    if (typeof rawCheckOk !== 'boolean') {
+      throw new Error(
+        `Invalid release diff report.gates.checks[${idx}].ok "${formatUntrustedValue(rawCheckOk)}" (expected boolean).`,
+      );
+    }
+    return {
+      ok: rawCheckOk,
+      message: formatUntrustedValue(check['message']),
+    };
+  });
+  if (rawHeadBudgetsOk) {
     lines.push(
-      `Head Budgets : PASS (${report.headBudgets.evaluatedChunkCount} JS chunks + JS/CSS totals within ceilings)`,
+      `Head Budgets : PASS (${formatUntrustedValue(headBudgetsRaw['evaluatedChunkCount'])} JS chunks + JS/CSS totals within ceilings)`,
     );
   } else {
-    lines.push(`Head Budgets : FAIL (${report.headBudgets.violations.length} violation(s))`);
-    for (const violation of report.headBudgets.violations) {
-      lines.push(`  - ${violation.message}`);
+    lines.push(`Head Budgets : FAIL (${headBudgetViolations.length} violation(s))`);
+    for (const violation of headBudgetViolations) {
+      lines.push(`  - ${formatUntrustedValue(violation['message'])}`);
     }
   }
 
-  if (report.gates.checks.length > 0) {
-    lines.push(`Gates        : ${report.gates.ok ? 'PASS' : 'FAIL'}`);
-    for (const check of report.gates.checks) {
+  if (snapGateChecks.length > 0) {
+    lines.push(`Gates        : ${rawGatesOk ? 'PASS' : 'FAIL'}`);
+    for (const check of snapGateChecks) {
       lines.push(`  - [${check.ok ? 'PASS' : 'FAIL'}] ${check.message}`);
     }
   }

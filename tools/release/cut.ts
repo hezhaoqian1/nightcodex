@@ -8,8 +8,10 @@ import {
   assertOptionalAbortSignal,
   assertSafeOutDir,
   findForbiddenSymlinkAncestor,
+  formatUnknownError as formatSafeUnknownError,
   readRegularFileSafeBounded,
   validateCliArgv,
+  wantsJsonFlagFromRawArgs,
 } from './build';
 import {
   bundleReleaseArtifacts,
@@ -221,7 +223,8 @@ function formatUntrustedValue(value: unknown): string {
     value === null ||
     value === undefined ||
     typeof value === 'number' ||
-    typeof value === 'boolean'
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
   ) {
     return String(value);
   }
@@ -229,7 +232,7 @@ function formatUntrustedValue(value: unknown): string {
 }
 
 function formatUnknownError(err: unknown): string {
-  return err instanceof Error ? err.message : formatUntrustedValue(err);
+  return formatSafeUnknownError(err);
 }
 
 function isStrictSubpath(parent: string, child: string): boolean {
@@ -3877,46 +3880,332 @@ export function formatCutUsage(): string {
   ].join('\n');
 }
 
+const VALUE_TAKING_CUT_FLAGS: ReadonlySet<string> = new Set([
+  '--out-dir',
+  '--release-dir',
+  '--out',
+  '--report-out',
+  '--bundle-out',
+  '--test-workers',
+  '--diff-base',
+  '--max-js-raw-delta-kb',
+  '--max-js-gzip-delta-kb',
+  '--smoke-port',
+  '--smoke-seed',
+  '--smoke-floors',
+  '--smoke-subpath',
+  '--smoke-screenshots-dir',
+]);
+
+function assertCutReportPlainObject(
+  value: unknown,
+  label: string,
+): Readonly<Record<string, unknown>> {
+  if (!isPlainObject(value)) {
+    throw new Error(
+      `Invalid release cut report.${label} "${formatUntrustedValue(value)}" (expected plain object).`,
+    );
+  }
+  return value;
+}
+
+function assertCutReportDenseArray(value: unknown, label: string): readonly unknown[] {
+  if (!Array.isArray(value)) {
+    throw new Error(
+      `Invalid release cut report.${label} "${formatUntrustedValue(value)}" (expected array).`,
+    );
+  }
+  const snap: unknown[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    if (!(i in value)) {
+      throw new Error(`Invalid release cut report.${label}[${i}] (sparse array hole).`);
+    }
+    snap.push(value[i]);
+  }
+  return snap;
+}
+
+function formatCutFiniteFixed(value: unknown, digits: number): string {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : 'n/a';
+}
+
+function formatCutSignedKb(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value) ? formatSignedKb(value) : 'n/a';
+}
+
 export function formatCutHumanReport(report: ReleaseCutReport): string {
+  const rawReport: unknown = report;
+  if (!isPlainObject(rawReport)) {
+    throw new Error(
+      `Invalid release cut report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
+    );
+  }
+  const rawOk = rawReport['ok'];
+  if (typeof rawOk !== 'boolean') {
+    throw new Error(
+      `Invalid release cut report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
+    );
+  }
+
+  const rawSteps = assertCutReportDenseArray(rawReport['steps'], 'steps');
+  const stepsSnap: Array<{
+    readonly id: string;
+    readonly status: unknown;
+    readonly durStr: string;
+    readonly summary: string;
+    readonly errors: readonly string[];
+  }> = [];
+  for (let i = 0; i < rawSteps.length; i += 1) {
+    const rawStep = assertCutReportPlainObject(rawSteps[i], `steps[${i}]`);
+    const stepErrors = assertCutReportDenseArray(rawStep['errors'], `steps[${i}].errors`).map((e) =>
+      formatUntrustedValue(e),
+    );
+    stepsSnap.push({
+      id: formatUntrustedValue(rawStep['id']),
+      status: rawStep['status'],
+      durStr: formatCutFiniteFixed(rawStep['durationMs'], 1),
+      summary: formatUntrustedValue(rawStep['summary']),
+      errors: stepErrors,
+    });
+  }
+
+  const rawDiff = rawReport['diff'];
+  let diffSnap: {
+    readonly basePkgName: string;
+    readonly basePkgVer: string;
+    readonly baseShaShort: string;
+    readonly headPkgName: string;
+    readonly headPkgVer: string;
+    readonly headShaShort: string;
+    readonly jsRawBase: string;
+    readonly jsRawHead: string;
+    readonly jsRawDelta: string;
+    readonly jsGzipBase: string;
+    readonly jsGzipHead: string;
+    readonly jsGzipDelta: string;
+  } | null = null;
+  if (rawDiff !== null && rawDiff !== undefined) {
+    const diffObj = assertCutReportPlainObject(rawDiff, 'diff');
+    const totalsDiff = assertCutReportPlainObject(diffObj['totalsDiff'], 'diff.totalsDiff');
+    const jsRawBytes = assertCutReportPlainObject(
+      totalsDiff['jsRawBytes'],
+      'diff.totalsDiff.jsRawBytes',
+    );
+    const jsGzipBytes = assertCutReportPlainObject(
+      totalsDiff['jsGzipBytes'],
+      'diff.totalsDiff.jsGzipBytes',
+    );
+    const baseObj = assertCutReportPlainObject(diffObj['base'], 'diff.base');
+    const headObj = assertCutReportPlainObject(diffObj['head'], 'diff.head');
+    const baseShaStr = formatUntrustedValue(baseObj['aggregateSha256']);
+    const headShaStr = formatUntrustedValue(headObj['aggregateSha256']);
+    diffSnap = {
+      basePkgName: formatUntrustedValue(baseObj['packageName']),
+      basePkgVer: formatUntrustedValue(baseObj['packageVersion']),
+      baseShaShort: baseShaStr.slice(0, 12),
+      headPkgName: formatUntrustedValue(headObj['packageName']),
+      headPkgVer: formatUntrustedValue(headObj['packageVersion']),
+      headShaShort: headShaStr.slice(0, 12),
+      jsRawBase: formatCutFiniteFixed(jsRawBytes['baseDecimalKb'], 2),
+      jsRawHead: formatCutFiniteFixed(jsRawBytes['headDecimalKb'], 2),
+      jsRawDelta: formatCutSignedKb(jsRawBytes['deltaDecimalKb']),
+      jsGzipBase: formatCutFiniteFixed(jsGzipBytes['baseDecimalKb'], 2),
+      jsGzipHead: formatCutFiniteFixed(jsGzipBytes['headDecimalKb'], 2),
+      jsGzipDelta: formatCutSignedKb(jsGzipBytes['deltaDecimalKb']),
+    };
+  }
+
+  const rawSmoke = rawReport['smoke'];
+  let smokeSnap: {
+    readonly ok: boolean;
+    readonly port: string;
+    readonly floors: string;
+    readonly subpath: string;
+    readonly devParityLabel: string;
+    readonly screenshots: {
+      readonly passed: boolean;
+      readonly fileCount: number;
+      readonly shotDir: string;
+    } | null;
+  } | null = null;
+  if (rawSmoke !== null && rawSmoke !== undefined) {
+    const smokeObj = assertCutReportPlainObject(rawSmoke, 'smoke');
+    const smokeOpts = assertCutReportPlainObject(smokeObj['options'], 'smoke.options');
+    const smokeRootPreview = assertCutReportPlainObject(
+      smokeObj['rootPreview'],
+      'smoke.rootPreview',
+    );
+    const devParitySkipped = smokeObj['devParitySkipped'] === true;
+    let devParityLabel = 'SKIPPED';
+    if (!devParitySkipped) {
+      const rawDevParity = smokeObj['devParity'];
+      if (rawDevParity !== null && rawDevParity !== undefined) {
+        const devParityObj = assertCutReportPlainObject(rawDevParity, 'smoke.devParity');
+        devParityLabel = devParityObj['ok'] === true ? 'PASS' : 'FAIL';
+      } else {
+        devParityLabel = 'FAIL';
+      }
+    }
+    const rawSmokeShots = smokeRootPreview['screenshots'];
+    let smokeShotsSnap: {
+      readonly passed: boolean;
+      readonly fileCount: number;
+      readonly shotDir: string;
+    } | null = null;
+    if (rawSmokeShots !== null && rawSmokeShots !== undefined) {
+      const shotsObj = assertCutReportPlainObject(
+        rawSmokeShots,
+        'smoke.rootPreview.screenshots',
+      );
+      const shotFiles = assertCutReportDenseArray(
+        shotsObj['files'],
+        'smoke.rootPreview.screenshots.files',
+      );
+      const rawOutputDir = shotsObj['outputDir'];
+      const rawOptShotsDir = smokeOpts['screenshotsDir'];
+      const shotDir =
+        (typeof rawOutputDir === 'string' && rawOutputDir.length > 0 ? rawOutputDir : null) ??
+        (typeof rawOptShotsDir === 'string' && rawOptShotsDir.length > 0 ? rawOptShotsDir : null) ??
+        '(unknown)';
+      smokeShotsSnap = {
+        passed: shotsObj['passed'] === true,
+        fileCount: shotFiles.length,
+        shotDir,
+      };
+    }
+    smokeSnap = {
+      ok: smokeObj['ok'] === true,
+      port: formatUntrustedValue(smokeOpts['port']),
+      floors: formatUntrustedValue(smokeOpts['floors']),
+      subpath: formatUntrustedValue(smokeOpts['subpath']),
+      devParityLabel,
+      screenshots: smokeShotsSnap,
+    };
+  }
+
+  const rawRv = rawReport['receiptVerification'];
+  let rvSnap: {
+    readonly ok: boolean;
+    readonly durStr: string;
+    readonly resolutionMode: string;
+    readonly shotInfo: string;
+  } | null = null;
+  if (rawRv !== undefined && rawRv !== null) {
+    const rvObj = assertCutReportPlainObject(rawRv, 'receiptVerification');
+    const rvShots = assertCutReportPlainObject(
+      rvObj['screenshots'],
+      'receiptVerification.screenshots',
+    );
+    const rvShotFiles = assertCutReportDenseArray(
+      rvShots['files'],
+      'receiptVerification.screenshots.files',
+    );
+    const shotInfo =
+      rvShots['checked'] === true
+        ? `, screenshots=${rvShots['ok'] === true ? 'PASS' : 'FAIL'}(${rvShotFiles.length}/3)`
+        : '';
+    rvSnap = {
+      ok: rvObj['ok'] === true,
+      durStr: formatCutFiniteFixed(rvObj['durationMs'], 2),
+      resolutionMode: formatUntrustedValue(rvObj['resolutionMode']),
+      shotInfo,
+    };
+  }
+
+  const rawBundle = rawReport['bundle'];
+  let bundleSnap: {
+    readonly ok: boolean;
+    readonly durStr: string;
+    readonly artifactCount: string;
+    readonly shotInfo: string;
+    readonly shaSuffix: string;
+    readonly outDir: string;
+  } | null = null;
+  if (rawBundle !== undefined && rawBundle !== null) {
+    const bObj = assertCutReportPlainObject(rawBundle, 'bundle');
+    const rawShotCount = bObj['screenshotCount'];
+    const shotInfo =
+      typeof rawShotCount === 'number' && Number.isFinite(rawShotCount) && rawShotCount > 0
+        ? `, screenshots=${rawShotCount}/3`
+        : '';
+    const rawShaSums = bObj['sha256SumsSha256'];
+    const shaSuffix =
+      typeof rawShaSums === 'string' && rawShaSums.length >= 12
+        ? `, sha256sums=${rawShaSums.slice(0, 12)}`
+        : '';
+    bundleSnap = {
+      ok: bObj['ok'] === true,
+      durStr: formatCutFiniteFixed(bObj['durationMs'], 2),
+      artifactCount: formatUntrustedValue(bObj['artifactCount']),
+      shotInfo,
+      shaSuffix,
+      outDir: formatUntrustedValue(bObj['outDir']),
+    };
+  }
+
+  const failureReasonsSnap = assertCutReportDenseArray(
+    rawReport['failureReasons'],
+    'failureReasons',
+  ).map((r) => formatUntrustedValue(r));
+
+  const modeStr = formatUntrustedValue(rawReport['mode']);
+  const wallStr = formatCutFiniteFixed(rawReport['wallDurationMs'], 2);
+  const rawPkgName = rawReport['packageName'];
+  const rawPkgVer = rawReport['packageVersion'];
+  const outDirStr = formatUntrustedValue(rawReport['outDir']);
+  const rawArchivePath = rawReport['archivePath'];
+  const rawShaPath = rawReport['sha256FilePath'];
+  const rawArchiveSha = rawReport['archiveSha256'];
+  const rawAggSha = rawReport['aggregateSha256'];
+  const rawReportOutPath = rawReport['reportOutPath'];
+  const rawBundleOut = rawReport['bundleOut'];
+
   const lines: string[] = [];
   lines.push(
-    `Nightcodex Release Cut — ${report.ok ? 'PASS' : 'FAIL'} (mode=${report.mode}, ${report.wallDurationMs.toFixed(2)} ms)`,
+    `Nightcodex Release Cut — ${rawOk ? 'PASS' : 'FAIL'} (mode=${modeStr}, ${wallStr} ms)`,
   );
-  if (report.packageName !== null && report.packageVersion !== null) {
-    lines.push(`Package    : ${report.packageName}@${report.packageVersion}`);
+  if (
+    rawPkgName !== null &&
+    rawPkgName !== undefined &&
+    rawPkgVer !== null &&
+    rawPkgVer !== undefined
+  ) {
+    lines.push(
+      `Package    : ${formatUntrustedValue(rawPkgName)}@${formatUntrustedValue(rawPkgVer)}`,
+    );
   }
-  lines.push(`Output Dir : ${report.outDir}`);
-  if (report.archivePath !== null) {
-    lines.push(`Archive    : ${report.archivePath}`);
+  lines.push(`Output Dir : ${outDirStr}`);
+  if (rawArchivePath !== null && rawArchivePath !== undefined) {
+    lines.push(`Archive    : ${formatUntrustedValue(rawArchivePath)}`);
   }
-  if (report.sha256FilePath !== null) {
-    lines.push(`Checksum   : ${report.sha256FilePath}`);
+  if (rawShaPath !== null && rawShaPath !== undefined) {
+    lines.push(`Checksum   : ${formatUntrustedValue(rawShaPath)}`);
   }
-  if (report.archiveSha256 !== null) {
-    lines.push(`ArchiveSHA : ${report.archiveSha256}`);
+  if (rawArchiveSha !== null && rawArchiveSha !== undefined) {
+    lines.push(`ArchiveSHA : ${formatUntrustedValue(rawArchiveSha)}`);
   }
-  if (report.aggregateSha256 !== null) {
-    lines.push(`BuildSHA   : ${report.aggregateSha256}`);
+  if (rawAggSha !== null && rawAggSha !== undefined) {
+    lines.push(`BuildSHA   : ${formatUntrustedValue(rawAggSha)}`);
   }
-  if (report.reportOutPath !== null) {
-    lines.push(`Report     : ${report.reportOutPath}`);
+  if (rawReportOutPath !== null && rawReportOutPath !== undefined) {
+    lines.push(`Report     : ${formatUntrustedValue(rawReportOutPath)}`);
   }
-  if (report.bundleOut !== undefined && report.bundleOut !== null) {
-    lines.push(`Bundle Out : ${report.bundleOut}`);
+  if (rawBundleOut !== undefined && rawBundleOut !== null) {
+    lines.push(`Bundle Out : ${formatUntrustedValue(rawBundleOut)}`);
   }
   lines.push('');
 
   let maxIdLen = 16;
-  for (const step of report.steps) {
+  for (const step of stepsSnap) {
     if (step.id.length > maxIdLen) {
       maxIdLen = step.id.length;
     }
   }
   const idWidth = maxIdLen + 2;
-  for (const step of report.steps) {
+  for (const step of stepsSnap) {
     const tag = step.status === 'passed' ? 'PASS' : step.status === 'failed' ? 'FAIL' : 'SKIP';
     lines.push(
-      `  [${tag}] ${step.id.padEnd(idWidth)} ${`${step.durationMs.toFixed(1)} ms`.padStart(10)}  ${step.summary}`,
+      `  [${tag}] ${step.id.padEnd(idWidth)} ${`${step.durStr} ms`.padStart(10)}  ${step.summary}`,
     );
     if (step.status === 'failed') {
       for (const err of step.errors.slice(0, 8)) {
@@ -3928,64 +4217,50 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
     }
   }
 
-  if (report.diff !== null) {
-    const { totalsDiff } = report.diff;
+  if (diffSnap !== null) {
     lines.push('');
     lines.push(
-      `Diff Summary : base=${report.diff.base.packageName}@${report.diff.base.packageVersion} [${report.diff.base.aggregateSha256.slice(0, 12)}] -> head=${report.diff.head.packageName}@${report.diff.head.packageVersion} [${report.diff.head.aggregateSha256.slice(0, 12)}]`,
+      `Diff Summary : base=${diffSnap.basePkgName}@${diffSnap.basePkgVer} [${diffSnap.baseShaShort}] -> head=${diffSnap.headPkgName}@${diffSnap.headPkgVer} [${diffSnap.headShaShort}]`,
     );
     lines.push(
-      `  JS Raw     : ${totalsDiff.jsRawBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.jsRawBytes.headDecimalKb.toFixed(2)} kB (${formatSignedKb(totalsDiff.jsRawBytes.deltaDecimalKb)})`,
+      `  JS Raw     : ${diffSnap.jsRawBase} -> ${diffSnap.jsRawHead} kB (${diffSnap.jsRawDelta})`,
     );
     lines.push(
-      `  JS Gzip9   : ${totalsDiff.jsGzipBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.jsGzipBytes.headDecimalKb.toFixed(2)} kB (${formatSignedKb(totalsDiff.jsGzipBytes.deltaDecimalKb)})`,
+      `  JS Gzip9   : ${diffSnap.jsGzipBase} -> ${diffSnap.jsGzipHead} kB (${diffSnap.jsGzipDelta})`,
     );
   }
 
-  if (report.smoke !== null) {
+  if (smokeSnap !== null) {
     lines.push('');
     lines.push(
-      `Smoke Summary: ${report.smoke.ok ? 'PASS' : 'FAIL'} (port=${report.smoke.options.port}, floors=${report.smoke.options.floors}, subpath=${report.smoke.options.subpath}, devParity=${report.smoke.devParitySkipped ? 'SKIPPED' : report.smoke.devParity?.ok ? 'PASS' : 'FAIL'})`,
+      `Smoke Summary: ${smokeSnap.ok ? 'PASS' : 'FAIL'} (port=${smokeSnap.port}, floors=${smokeSnap.floors}, subpath=${smokeSnap.subpath}, devParity=${smokeSnap.devParityLabel})`,
     );
-    const screenshots = report.smoke.rootPreview.screenshots;
-    if (screenshots !== null) {
-      const shotDir =
-        nonEmptyString(screenshots.outputDir) ??
-        nonEmptyString(report.smoke.options.screenshotsDir) ??
-        '(unknown)';
+    if (smokeSnap.screenshots !== null) {
       lines.push(
-        `  Screenshots: ${screenshots.passed ? 'PASS' : 'FAIL'} (${screenshots.files.length} file(s), dir=${shotDir})`,
+        `  Screenshots: ${smokeSnap.screenshots.passed ? 'PASS' : 'FAIL'} (${smokeSnap.screenshots.fileCount} file(s), dir=${smokeSnap.screenshots.shotDir})`,
       );
     }
   }
 
-  if (report.receiptVerification !== undefined && report.receiptVerification !== null) {
-    const rv = report.receiptVerification;
-    const shotInfo = rv.screenshots.checked
-      ? `, screenshots=${rv.screenshots.ok ? 'PASS' : 'FAIL'}(${rv.screenshots.files.length}/3)`
-      : '';
+  if (rvSnap !== null) {
     lines.push('');
     lines.push(
-      `ReceiptVerify: ${rv.ok ? 'PASS' : 'FAIL'} (${rv.durationMs.toFixed(2)} ms, mode=${rv.resolutionMode}${shotInfo})`,
+      `ReceiptVerify: ${rvSnap.ok ? 'PASS' : 'FAIL'} (${rvSnap.durStr} ms, mode=${rvSnap.resolutionMode}${rvSnap.shotInfo})`,
     );
   }
 
-  if (report.bundle !== undefined && report.bundle !== null) {
-    const b = report.bundle;
-    const shotInfo = b.screenshotCount > 0 ? `, screenshots=${b.screenshotCount}/3` : '';
-    const shaSuffix =
-      b.sha256SumsSha256.length >= 12 ? `, sha256sums=${b.sha256SumsSha256.slice(0, 12)}` : '';
+  if (bundleSnap !== null) {
     lines.push('');
     lines.push(
-      `Bundle       : ${b.ok ? 'PASS' : 'FAIL'} (${b.durationMs.toFixed(2)} ms, files=${b.artifactCount}${shotInfo}${shaSuffix})`,
+      `Bundle       : ${bundleSnap.ok ? 'PASS' : 'FAIL'} (${bundleSnap.durStr} ms, files=${bundleSnap.artifactCount}${bundleSnap.shotInfo}${bundleSnap.shaSuffix})`,
     );
-    lines.push(`  Bundle Dir : ${b.outDir}`);
+    lines.push(`  Bundle Dir : ${bundleSnap.outDir}`);
   }
 
-  if (report.failureReasons.length > 0) {
+  if (failureReasonsSnap.length > 0) {
     lines.push('');
-    lines.push(`Failures (${report.failureReasons.length}):`);
-    for (const reason of report.failureReasons) {
+    lines.push(`Failures (${failureReasonsSnap.length}):`);
+    for (const reason of failureReasonsSnap) {
       lines.push(`  - ${reason}`);
     }
   }
@@ -4003,7 +4278,7 @@ function isMainModule(): boolean {
 
 async function runCli(): Promise<void> {
   const rawArgs = process.argv.slice(2);
-  const wantsJson = rawArgs.includes('--json');
+  const wantsJson = wantsJsonFlagFromRawArgs(rawArgs, VALUE_TAKING_CUT_FLAGS);
   const abortController = new AbortController();
   let receivedSignal: NodeJS.Signals | null = null;
   const onSigInt = (): void => {

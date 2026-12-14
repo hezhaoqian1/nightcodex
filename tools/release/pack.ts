@@ -11,6 +11,7 @@ import {
   compareAscii,
   evaluateBuildBudgets,
   findForbiddenSymlinkAncestor,
+  formatUnknownError as formatSafeUnknownError,
   readRegularFileSafeBounded as readRegularFileSafeBoundedShared,
   scanArtifactExternalUrls,
   scanHtmlStartTags,
@@ -18,6 +19,7 @@ import {
   validateWindowsPathPrefix,
   validateWindowsPathSegments,
   verifyBuildOutput,
+  wantsJsonFlagFromRawArgs,
   type ArtifactKind,
   type BuildManifest,
   type HtmlStartTag,
@@ -67,7 +69,7 @@ function decodeStrictUtf8(buf: Buffer, label: string): string {
   try {
     return STRICT_UTF8_DECODER.decode(buf);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     throw new Error(`${label} is not valid UTF-8: ${msg}`);
   }
 }
@@ -734,7 +736,8 @@ function formatUntrustedValue(value: unknown): string {
     value === null ||
     value === undefined ||
     typeof value === 'number' ||
-    typeof value === 'boolean'
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
   ) {
     return String(value);
   }
@@ -801,7 +804,7 @@ export function parseAndValidateDeterministicTarGz(
     tarBuf = rawInflated['buffer'];
     bytesConsumed = rawInflated['engine']['bytesWritten'];
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     throw new Error(`Failed to inflate gzip archive (corrupt stream or exceeds ${maxUncompressedBytes}B safety cap): ${msg}`);
   }
 
@@ -1018,7 +1021,7 @@ function parseBuildManifestJson(rawJson: string, label: string): BuildManifest {
   try {
     parsed = JSON.parse(rawJson);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     throw new Error(`${label} is not valid JSON: ${msg}`);
   }
   if (!isPlainObject(parsed)) {
@@ -1407,7 +1410,7 @@ function verifyArchivedReleaseIntegrity(
     try {
       viteManifestRaw = decodeStrictUtf8(viteManifestEntry.content, 'Archived .vite/manifest.json');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatSafeUnknownError(err);
       invalidUtf8Paths.add('.vite/manifest.json');
       errors.push(msg);
     }
@@ -1420,7 +1423,7 @@ function verifyArchivedReleaseIntegrity(
           viteManifestObj = parsed;
         }
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatSafeUnknownError(err);
         errors.push(`Archived .vite/manifest.json is not valid JSON: ${msg}`);
       }
     }
@@ -1545,7 +1548,7 @@ function verifyArchivedReleaseIntegrity(
     try {
       html = decodeStrictUtf8(indexHtmlEntry.content, 'Archived index.html');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatSafeUnknownError(err);
       invalidUtf8Paths.add('index.html');
       errors.push(msg);
     }
@@ -1734,7 +1737,7 @@ function verifyArchivedReleaseIntegrity(
     try {
       content = decodeStrictUtf8(entry.content, `Archived "${relPosix}"`);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatSafeUnknownError(err);
       invalidUtf8Paths.add(relPosix);
       errors.push(msg);
       continue;
@@ -2209,7 +2212,7 @@ export function packReleaseArchive(options: {
   try {
     writtenArchiveStat = fs.lstatSync(archivePath, { bigint: true });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatSafeUnknownError(err);
     throw new Error(`Post-pack verification failed: cannot inspect "${archivePath}": ${msg}`);
   }
   if (writtenArchiveStat.isSymbolicLink() || !writtenArchiveStat.isFile()) {
@@ -2233,7 +2236,7 @@ export function packReleaseArchive(options: {
   try {
     writtenShaStat = fs.lstatSync(sha256FilePath, { bigint: true });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatSafeUnknownError(err);
     throw new Error(`Post-pack verification failed: cannot inspect "${sha256FilePath}": ${msg}`);
   }
   if (writtenShaStat.isSymbolicLink() || !writtenShaStat.isFile()) {
@@ -2296,7 +2299,7 @@ function readRegularFileSafeBounded(params: {
   try {
     bigStat = fs.lstatSync(filePath, { bigint: true });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatSafeUnknownError(err);
     return {
       ok: false,
       error: `Failed to read ${fileKind === 'archive' ? 'archive' : 'checksum file'} "${filePath}": ${msg}`,
@@ -2344,7 +2347,7 @@ function readRegularFileSafeBounded(params: {
   try {
     canonicalPath = resolveStrictRealpath(filePath);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatSafeUnknownError(err);
     return {
       ok: false,
       error: `Failed to read ${fileKind === 'archive' ? 'archive' : 'checksum file'} "${filePath}": ${msg}`,
@@ -2435,7 +2438,7 @@ function readRegularFileSafeBounded(params: {
       casingWarning,
     };
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatSafeUnknownError(err);
     return {
       ok: false,
       error: `Failed to read ${fileKind === 'archive' ? 'archive' : 'checksum file'} "${filePath}": ${msg}`,
@@ -2498,7 +2501,7 @@ export function verifyAndReadReleaseArchive(options: {
     rawSha256FilePath = options.sha256FilePath;
     rawMaxUncompressedBytes = options.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES;
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatSafeUnknownError(err);
     return {
       report: {
         ok: false,
@@ -2737,7 +2740,7 @@ export function verifyAndReadReleaseArchive(options: {
         try {
           licenseText = decodeStrictUtf8(licenseEntry.content, 'Archived .vite/license.md');
         } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+          const msg = formatSafeUnknownError(err);
           errors.push(msg);
         }
         if (licenseText !== null && !/phaser/i.test(licenseText)) {
@@ -2784,7 +2787,7 @@ export function verifyAndReadReleaseArchive(options: {
         }
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatSafeUnknownError(err);
       errors.push(msg);
     }
   }
@@ -2841,39 +2844,101 @@ export function formatPackUsage(): string {
   ].join('\n');
 }
 
+const VALUE_TAKING_PACK_FLAGS: ReadonlySet<string> = new Set([
+  '--dist-dir',
+  '--out-dir',
+  '--out',
+  '--verify',
+  '--sha256-file',
+]);
+
+function formatPackFiniteFixed2(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : 'n/a';
+}
+
 export function formatPackHumanReport(report: ReleasePackReport | ReleaseVerifyReport): string {
+  const rawReport: unknown = report;
+  if (!isPlainObject(rawReport)) {
+    throw new Error(
+      `Invalid release pack report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
+    );
+  }
+  const rawOk = rawReport['ok'];
+  if (typeof rawOk !== 'boolean') {
+    throw new Error(
+      `Invalid release pack report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
+    );
+  }
+  const rawMode = rawReport['mode'];
+  if (rawMode !== 'pack' && rawMode !== 'verify') {
+    throw new Error(
+      `Invalid release pack report.mode "${formatUntrustedValue(rawMode)}" (expected "pack" or "verify").`,
+    );
+  }
+  const rawErrors = rawReport['errors'];
+  if (!Array.isArray(rawErrors)) {
+    throw new Error(
+      `Invalid release pack report.errors "${formatUntrustedValue(rawErrors)}" (expected array).`,
+    );
+  }
+  const errorsSnap: string[] = [];
+  for (let i = 0; i < rawErrors.length; i += 1) {
+    if (!(i in rawErrors)) {
+      throw new Error(`Invalid release pack report.errors[${i}] (sparse array hole).`);
+    }
+    errorsSnap.push(formatUntrustedValue(rawErrors[i]));
+  }
+
+  const durStr = formatPackFiniteFixed2(rawReport['durationMs']);
+  const archivePathStr = formatUntrustedValue(rawReport['archivePath']);
+  const archiveBytesStr = formatUntrustedValue(rawReport['archiveBytes']);
+  const fileCountStr = formatUntrustedValue(rawReport['fileCount']);
+  const shaPathStr = formatUntrustedValue(rawReport['sha256FilePath']);
+  const rawArchiveSha = rawReport['archiveSha256'];
+  const archiveShaStr = typeof rawArchiveSha === 'string' ? rawArchiveSha : formatUntrustedValue(rawArchiveSha);
+  const rawAggSha = rawReport['aggregateSha256'];
+  const rawPkgName = rawReport['packageName'];
+  const rawPkgVer = rawReport['packageVersion'];
+
   const lines: string[] = [];
-  if (report.mode === 'pack') {
+  if (rawMode === 'pack') {
+    lines.push(`Nightcodex Release Pack — ${rawOk ? 'PASS' : 'FAIL'} (${durStr} ms)`);
     lines.push(
-      `Nightcodex Release Pack — ${report.ok ? 'PASS' : 'FAIL'} (${report.durationMs.toFixed(2)} ms)`,
+      `Package    : ${formatUntrustedValue(rawPkgName)}@${formatUntrustedValue(rawPkgVer)}`,
     );
-    lines.push(`Package    : ${report.packageName}@${report.packageVersion}`);
-    lines.push(`Dist Dir   : ${report.distDir}`);
-    lines.push(`Archive    : ${report.archivePath} (${report.archiveBytes} B, ${report.fileCount} files)`);
-    lines.push(`Checksum   : ${report.sha256FilePath}`);
-    lines.push(`ArchiveSHA : ${report.archiveSha256}`);
-    lines.push(`BuildSHA   : ${report.aggregateSha256}`);
+    lines.push(`Dist Dir   : ${formatUntrustedValue(rawReport['distDir'])}`);
+    lines.push(`Archive    : ${archivePathStr} (${archiveBytesStr} B, ${fileCountStr} files)`);
+    lines.push(`Checksum   : ${shaPathStr}`);
+    lines.push(`ArchiveSHA : ${archiveShaStr}`);
+    lines.push(`BuildSHA   : ${formatUntrustedValue(rawAggSha)}`);
   } else {
-    lines.push(
-      `Nightcodex Release Archive Verify — ${report.ok ? 'PASS' : 'FAIL'} (${report.durationMs.toFixed(2)} ms)`,
-    );
-    lines.push(`Archive    : ${report.archivePath} (${report.archiveBytes} B, ${report.fileCount} files)`);
-    lines.push(`Checksum   : ${report.sha256FilePath}`);
-    if (report.packageName !== null && report.packageVersion !== null) {
-      lines.push(`Package    : ${report.packageName}@${report.packageVersion}`);
+    lines.push(`Nightcodex Release Archive Verify — ${rawOk ? 'PASS' : 'FAIL'} (${durStr} ms)`);
+    lines.push(`Archive    : ${archivePathStr} (${archiveBytesStr} B, ${fileCountStr} files)`);
+    lines.push(`Checksum   : ${shaPathStr}`);
+    if (
+      rawPkgName !== null &&
+      rawPkgName !== undefined &&
+      rawPkgVer !== null &&
+      rawPkgVer !== undefined
+    ) {
+      lines.push(
+        `Package    : ${formatUntrustedValue(rawPkgName)}@${formatUntrustedValue(rawPkgVer)}`,
+      );
     }
-    if (report.archiveSha256.length > 0) {
-      lines.push(`ArchiveSHA : ${report.archiveSha256}`);
+    if (archiveShaStr.length > 0 && rawArchiveSha !== null && rawArchiveSha !== undefined) {
+      lines.push(`ArchiveSHA : ${archiveShaStr}`);
     }
-    if (report.aggregateSha256 !== null) {
-      lines.push(`BuildSHA   : ${report.aggregateSha256} (budgets=${report.budgetsOk ? 'PASS' : 'FAIL'})`);
+    if (rawAggSha !== null && rawAggSha !== undefined) {
+      lines.push(
+        `BuildSHA   : ${formatUntrustedValue(rawAggSha)} (budgets=${rawReport['budgetsOk'] === true ? 'PASS' : 'FAIL'})`,
+      );
     }
   }
 
-  if (report.errors.length > 0) {
+  if (errorsSnap.length > 0) {
     lines.push('');
-    lines.push(`Errors (${report.errors.length}):`);
-    for (const err of report.errors) {
+    lines.push(`Errors (${errorsSnap.length}):`);
+    for (const err of errorsSnap) {
       lines.push(`  - ${err}`);
     }
   }
@@ -2890,7 +2955,7 @@ function isMainModule(): boolean {
 
 function runCli(): void {
   const rawArgs = process.argv.slice(2);
-  const wantsJson = rawArgs.includes('--json');
+  const wantsJson = wantsJsonFlagFromRawArgs(rawArgs, VALUE_TAKING_PACK_FLAGS);
   try {
     const options = parsePackCliArgs(rawArgs, REPO_ROOT);
     if (options.help) {
@@ -2921,7 +2986,7 @@ function runCli(): void {
       process.exitCode = 1;
     }
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatSafeUnknownError(err);
     if (wantsJson) {
       process.stdout.write(
         `${JSON.stringify({ ok: false, error: message, errors: [message] }, null, 2)}\n`,

@@ -5,7 +5,11 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
-import { validateCliArgv } from './build';
+import {
+  formatUnknownError as formatSafeUnknownError,
+  validateCliArgv,
+  wantsJsonFlagFromRawArgs,
+} from './build';
 import {
   parseSha256FileContent,
   verifyAndReadReleaseArchive,
@@ -292,7 +296,8 @@ function formatUntrustedValue(value: unknown): string {
     value === null ||
     value === undefined ||
     typeof value === 'number' ||
-    typeof value === 'boolean'
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
   ) {
     return String(value);
   }
@@ -416,7 +421,7 @@ function findForbiddenSymlinkAncestor(
       if (code === 'ENOENT' || code === 'ENOTDIR') {
         return { kind: 'ok' };
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatSafeUnknownError(err);
       return { kind: 'error', ancestor, message: msg };
     }
 
@@ -847,7 +852,7 @@ function validateRegularDirectory(
   try {
     stat = fs.lstatSync(resolved);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     return { ok: false, error: `${label} "${resolved}" cannot be inspected: ${msg}` };
   }
 
@@ -862,7 +867,7 @@ function validateRegularDirectory(
   try {
     canonicalDir = resolveStrictRealpath(resolved);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     return {
       ok: false,
       error: `Failed to resolve canonical path for ${label} "${resolved}": ${msg}`,
@@ -922,7 +927,7 @@ function validateRegularNonSymlinkFile(
   try {
     bigStat = fs.lstatSync(resolved, { bigint: true });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     return { ok: false, error: `${label} "${resolved}" cannot be inspected: ${msg}` };
   }
 
@@ -944,7 +949,7 @@ function validateRegularNonSymlinkFile(
   try {
     canonicalPath = resolveStrictRealpath(resolved);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     return {
       ok: false,
       error: `Failed to resolve canonical path for ${label} "${resolved}": ${msg}`,
@@ -1102,7 +1107,7 @@ function readReceiptJsonFile(
     }
     rawBytes = readBuf.subarray(0, totalRead);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     return {
       ok: false,
       resolvedPath: fileCheck.canonicalPath,
@@ -1122,7 +1127,7 @@ function readReceiptJsonFile(
   try {
     text = STRICT_UTF8_DECODER.decode(rawBytes);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     return {
       ok: false,
       resolvedPath: fileCheck.canonicalPath,
@@ -1134,7 +1139,7 @@ function readReceiptJsonFile(
   try {
     parsed = JSON.parse(text);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     return {
       ok: false,
       resolvedPath: fileCheck.canonicalPath,
@@ -2217,7 +2222,7 @@ function verifyScreenshotsSection(params: {
             `Relocated screenshots directory "${bundleScreensCandidate}" does not exist (place screenshots under "<bundle-dir>/screens" or pass --screenshots-dir <dir>).`,
           );
         } else {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatSafeUnknownError(err);
           errors.push(
             `Relocated screenshots directory "${bundleScreensCandidate}" cannot be inspected: ${msg}`,
           );
@@ -2294,7 +2299,7 @@ function verifyScreenshotsSection(params: {
   try {
     dirEntries = new Set(fs.readdirSync(canonicalScreenshotsDir));
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatSafeUnknownError(err);
     errors.push(`Failed to list screenshots directory "${canonicalScreenshotsDir}": ${msg}`);
     return {
       checked: true,
@@ -2470,7 +2475,7 @@ function verifyScreenshotsSection(params: {
         }
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatSafeUnknownError(err);
       ioError = `Failed to read screenshot "${entry.kind}" ("${fileCheck.canonicalPath}"): ${msg}`;
     } finally {
       if (fd !== null) {
@@ -2811,7 +2816,7 @@ function verifyReleaseReceiptInternal(
     rawMaxArchiveUncompressedBytes = options.maxArchiveUncompressedBytes;
     rawPreVerifiedArchive = options.preVerifiedArchive;
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatSafeUnknownError(err);
     const configErr = `Invalid verify options: failed reading option property (${msg}).`;
     return {
       report: {
@@ -3599,37 +3604,178 @@ export function formatVerifyReceiptUsage(): string {
   ].join('\n');
 }
 
+const VALUE_TAKING_VERIFY_RECEIPT_FLAGS: ReadonlySet<string> = new Set([
+  '--receipt',
+  '--bundle-dir',
+  '--screenshots-dir',
+]);
+
+function formatVerifyReceiptFiniteFixed2(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : 'n/a';
+}
+
 export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyReport): string {
+  const rawReport: unknown = report;
+  if (!isPlainObject(rawReport)) {
+    throw new Error(
+      `Invalid release receipt verify report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
+    );
+  }
+  const rawOk = rawReport['ok'];
+  if (typeof rawOk !== 'boolean') {
+    throw new Error(
+      `Invalid release receipt verify report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
+    );
+  }
+
+  const rawScreenshots = rawReport['screenshots'];
+  if (!isPlainObject(rawScreenshots)) {
+    throw new Error(
+      `Invalid release receipt verify report.screenshots "${formatUntrustedValue(rawScreenshots)}" (expected plain object).`,
+    );
+  }
+  const shotsChecked = rawScreenshots['checked'];
+  if (typeof shotsChecked !== 'boolean') {
+    throw new Error(
+      `Invalid release receipt verify report.screenshots.checked "${formatUntrustedValue(shotsChecked)}" (expected boolean).`,
+    );
+  }
+  const shotsOk = rawScreenshots['ok'];
+  const shotsResolvedDir = rawScreenshots['resolvedDir'];
+  const rawShotFiles = rawScreenshots['files'];
+  if (!Array.isArray(rawShotFiles)) {
+    throw new Error(
+      `Invalid release receipt verify report.screenshots.files "${formatUntrustedValue(rawShotFiles)}" (expected array).`,
+    );
+  }
+  const shotFilesSnap: Array<{
+    readonly kind: string;
+    readonly filename: string;
+    readonly actualBytes: string;
+    readonly width: string;
+    readonly height: string;
+    readonly ok: boolean;
+  }> = [];
+  for (let i = 0; i < rawShotFiles.length; i += 1) {
+    if (!(i in rawShotFiles)) {
+      throw new Error(
+        `Invalid release receipt verify report.screenshots.files[${i}] (sparse array hole).`,
+      );
+    }
+    const rawFile: unknown = rawShotFiles[i];
+    if (!isPlainObject(rawFile)) {
+      throw new Error(
+        `Invalid release receipt verify report.screenshots.files[${i}] "${formatUntrustedValue(rawFile)}" (expected plain object).`,
+      );
+    }
+    shotFilesSnap.push({
+      kind: formatUntrustedValue(rawFile['kind']),
+      filename: formatUntrustedValue(rawFile['filename']),
+      actualBytes: formatUntrustedValue(rawFile['actualBytes']),
+      width: formatUntrustedValue(rawFile['width']),
+      height: formatUntrustedValue(rawFile['height']),
+      ok: rawFile['ok'] === true,
+    });
+  }
+
+  const rawChecks = rawReport['checks'];
+  if (!Array.isArray(rawChecks)) {
+    throw new Error(
+      `Invalid release receipt verify report.checks "${formatUntrustedValue(rawChecks)}" (expected array).`,
+    );
+  }
+  const checksSnap: Array<{
+    readonly id: string;
+    readonly status: unknown;
+    readonly summary: string;
+  }> = [];
+  for (let i = 0; i < rawChecks.length; i += 1) {
+    if (!(i in rawChecks)) {
+      throw new Error(`Invalid release receipt verify report.checks[${i}] (sparse array hole).`);
+    }
+    const rawCheck: unknown = rawChecks[i];
+    if (!isPlainObject(rawCheck)) {
+      throw new Error(
+        `Invalid release receipt verify report.checks[${i}] "${formatUntrustedValue(rawCheck)}" (expected plain object).`,
+      );
+    }
+    checksSnap.push({
+      id: formatUntrustedValue(rawCheck['id']),
+      status: rawCheck['status'],
+      summary: formatUntrustedValue(rawCheck['summary']),
+    });
+  }
+
+  const rawErrors = rawReport['errors'];
+  if (!Array.isArray(rawErrors)) {
+    throw new Error(
+      `Invalid release receipt verify report.errors "${formatUntrustedValue(rawErrors)}" (expected array).`,
+    );
+  }
+  const errorsSnap: string[] = [];
+  for (let i = 0; i < rawErrors.length; i += 1) {
+    if (!(i in rawErrors)) {
+      throw new Error(`Invalid release receipt verify report.errors[${i}] (sparse array hole).`);
+    }
+    errorsSnap.push(formatUntrustedValue(rawErrors[i]));
+  }
+
+  const resModeStr = formatUntrustedValue(rawReport['resolutionMode']);
+  const durStr = formatVerifyReceiptFiniteFixed2(rawReport['durationMs']);
+  const receiptPathStr = formatUntrustedValue(rawReport['receiptPath']);
+  const rawBundleDir = rawReport['bundleDir'];
+  const rawPkgName = rawReport['packageName'];
+  const rawPkgVer = rawReport['packageVersion'];
+  const rawReceiptMode = rawReport['receiptMode'];
+  const rawSmokeIncluded = rawReport['smokeIncluded'];
+  const rawArchivePath = rawReport['archivePath'];
+  const rawShaPath = rawReport['sha256FilePath'];
+  const rawArchiveSha = rawReport['archiveSha256'];
+  const rawAggSha = rawReport['aggregateSha256'];
+
   const lines: string[] = [];
   lines.push(
-    `Nightcodex Release Receipt Verify — ${report.ok ? 'PASS' : 'FAIL'} (${report.resolutionMode}, ${report.durationMs.toFixed(2)} ms)`,
+    `Nightcodex Release Receipt Verify — ${rawOk ? 'PASS' : 'FAIL'} (${resModeStr}, ${durStr} ms)`,
   );
-  lines.push(`Receipt    : ${report.receiptPath}`);
-  if (report.bundleDir !== null) {
-    lines.push(`Bundle Dir : ${report.bundleDir}`);
+  lines.push(`Receipt    : ${receiptPathStr}`);
+  if (rawBundleDir !== null && rawBundleDir !== undefined) {
+    lines.push(`Bundle Dir : ${formatUntrustedValue(rawBundleDir)}`);
   }
-  if (report.packageName !== null && report.packageVersion !== null) {
+  if (
+    rawPkgName !== null &&
+    rawPkgName !== undefined &&
+    rawPkgVer !== null &&
+    rawPkgVer !== undefined
+  ) {
+    const modeLabel =
+      rawReceiptMode !== null && rawReceiptMode !== undefined
+        ? formatUntrustedValue(rawReceiptMode)
+        : 'unknown';
     lines.push(
-      `Package    : ${report.packageName}@${report.packageVersion} (mode=${report.receiptMode ?? 'unknown'}, smoke=${report.smokeIncluded ? 'PASS' : 'NONE'})`,
+      `Package    : ${formatUntrustedValue(rawPkgName)}@${formatUntrustedValue(rawPkgVer)} (mode=${modeLabel}, smoke=${rawSmokeIncluded === true ? 'PASS' : 'NONE'})`,
     );
   }
-  if (report.archivePath !== null) {
-    lines.push(`Archive    : ${report.archivePath}`);
+  if (rawArchivePath !== null && rawArchivePath !== undefined) {
+    lines.push(`Archive    : ${formatUntrustedValue(rawArchivePath)}`);
   }
-  if (report.sha256FilePath !== null) {
-    lines.push(`Checksum   : ${report.sha256FilePath}`);
+  if (rawShaPath !== null && rawShaPath !== undefined) {
+    lines.push(`Checksum   : ${formatUntrustedValue(rawShaPath)}`);
   }
-  if (report.archiveSha256 !== null) {
-    lines.push(`ArchiveSHA : ${report.archiveSha256}`);
+  if (rawArchiveSha !== null && rawArchiveSha !== undefined) {
+    lines.push(`ArchiveSHA : ${formatUntrustedValue(rawArchiveSha)}`);
   }
-  if (report.aggregateSha256 !== null) {
-    lines.push(`BuildSHA   : ${report.aggregateSha256}`);
+  if (rawAggSha !== null && rawAggSha !== undefined) {
+    lines.push(`BuildSHA   : ${formatUntrustedValue(rawAggSha)}`);
   }
-  if (report.screenshots.checked) {
+  if (shotsChecked) {
+    const dirLabel =
+      shotsResolvedDir !== null && shotsResolvedDir !== undefined
+        ? formatUntrustedValue(shotsResolvedDir)
+        : 'unresolved';
     lines.push(
-      `Screenshots: ${report.screenshots.ok ? 'PASS' : 'FAIL'} (${report.screenshots.files.length}/3, dir=${report.screenshots.resolvedDir ?? 'unresolved'})`,
+      `Screenshots: ${shotsOk === true ? 'PASS' : 'FAIL'} (${shotFilesSnap.length}/3, dir=${dirLabel})`,
     );
-    for (const file of report.screenshots.files) {
+    for (const file of shotFilesSnap) {
       lines.push(
         `  - ${file.kind.padEnd(8)} ${file.filename} (${file.actualBytes} B, ${file.width}x${file.height}, ${file.ok ? 'OK' : 'FAIL'})`,
       );
@@ -3638,21 +3784,21 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
   lines.push('');
 
   let maxIdLen = 14;
-  for (const check of report.checks) {
+  for (const check of checksSnap) {
     if (check.id.length > maxIdLen) {
       maxIdLen = check.id.length;
     }
   }
   const idWidth = maxIdLen + 2;
-  for (const check of report.checks) {
+  for (const check of checksSnap) {
     const tag = check.status === 'passed' ? 'PASS' : check.status === 'failed' ? 'FAIL' : 'SKIP';
     lines.push(`  [${tag}] ${check.id.padEnd(idWidth)} ${check.summary}`);
   }
 
-  if (report.errors.length > 0) {
+  if (errorsSnap.length > 0) {
     lines.push('');
-    lines.push(`Errors (${report.errors.length}):`);
-    for (const err of report.errors) {
+    lines.push(`Errors (${errorsSnap.length}):`);
+    for (const err of errorsSnap) {
       lines.push(`  - ${err}`);
     }
   }
@@ -3670,7 +3816,7 @@ function isMainModule(): boolean {
 
 function runCli(): void {
   const rawArgs = process.argv.slice(2);
-  const wantsJson = rawArgs.includes('--json');
+  const wantsJson = wantsJsonFlagFromRawArgs(rawArgs, VALUE_TAKING_VERIFY_RECEIPT_FLAGS);
 
   try {
     const options = parseVerifyReceiptCliArgs(rawArgs, process.cwd());
@@ -3698,7 +3844,7 @@ function runCli(): void {
       process.exitCode = 1;
     }
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatSafeUnknownError(err);
     if (wantsJson) {
       process.stdout.write(
         `${JSON.stringify({ ok: false, error: message, errors: [message] }, null, 2)}\n`,

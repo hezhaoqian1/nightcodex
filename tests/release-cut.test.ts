@@ -7002,4 +7002,27 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19g (F4/F5): value-aware wantsJson for --diff-base --json and hardened formatCutHumanReport', () => {
+    const cliProc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/cut.ts', '--diff-base', '--json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true },
+    );
+    expect(cliProc.status).toBe(1);
+    expect(cliProc.stdout.trim()).toBe('');
+    expect(cliProc.stderr).toMatch(/Error:/);
+
+    for (const bad of [null, undefined, 'bad', {}] as unknown[]) {
+      expect(() => {
+        try {
+          formatCutHumanReport(bad as ReleaseCutReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release cut report/i);
+    }
+  });
 });

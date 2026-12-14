@@ -58,6 +58,35 @@ export function validateCliArgv(argv: unknown): readonly string[] {
   return validatedArgv;
 }
 
+export function wantsJsonFlagFromRawArgs(
+  rawArgs: readonly string[],
+  valueTakingFlags: ReadonlySet<string>,
+): boolean {
+  if (!Array.isArray(rawArgs)) {
+    return false;
+  }
+  const hasValueFlag =
+    valueTakingFlags instanceof Set
+      ? (flag: string): boolean => valueTakingFlags.has(flag)
+      : (): boolean => false;
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    if (!(i in rawArgs)) {
+      continue;
+    }
+    const arg: unknown = rawArgs[i];
+    if (typeof arg !== 'string') {
+      continue;
+    }
+    if (arg === '--json') {
+      return true;
+    }
+    if (hasValueFlag(arg)) {
+      i += 1;
+    }
+  }
+  return false;
+}
+
 export function assertOptionalAbortSignal(
   signal: unknown,
   label = 'signal',
@@ -110,7 +139,7 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
     label = params.label;
     rawMinBytes = params.minBytes;
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatUnknownError(err);
     return {
       ok: false,
       error: `Invalid bounded read options: failed reading option property (${msg}).`,
@@ -148,7 +177,7 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
   try {
     rawExpectedStat = params.expectedStat;
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatUnknownError(err);
     return {
       ok: false,
       error: `Invalid expectedStat for ${label}: ${msg}`,
@@ -201,7 +230,7 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
       isSymlink = Boolean(capturedIsSymlinkFn.call(preStat));
       isRegularFile = Boolean(capturedIsFileFn.call(preStat));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      const msg = formatUnknownError(err);
       return {
         ok: false,
         error: `Invalid expectedStat for ${label}: ${msg}`,
@@ -216,7 +245,7 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
       preStat = fs.lstatSync(filePath, { bigint: true });
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
-      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      const msg = formatUnknownError(err);
       return {
         ok: false,
         error: `Failed to inspect ${label}: ${msg}`,
@@ -327,7 +356,7 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
     };
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException).code;
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatUnknownError(err);
     return {
       ok: false,
       error: `Failed to read ${label}: ${msg}`,
@@ -718,7 +747,7 @@ export function findForbiddenSymlinkAncestor(targetPath: string): SymlinkAncesto
       if (code === 'ENOENT' || code === 'ENOTDIR') {
         return { kind: 'ok' };
       }
-      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      const msg = formatUnknownError(err);
       return { kind: 'error', ancestor, message: msg };
     }
 
@@ -1520,16 +1549,23 @@ function isAllowlistedArtifactUrl(relPosixPath: string, normalizedUrl: string): 
   return false;
 }
 
-function matchPercentEncodedSvgXmlnsPrefix(
+function matchPercentEncodedSvgXmlnsPrefixAt(
   sourceText: string,
   absoluteMatchIndex: number,
-  candidate: string,
+  tokenEnd: number,
   insideVerifiedSvgToken: boolean,
+  minLookback = 0,
 ): string | null {
   let matchedW3c: string | null = null;
   for (const w3cUrl of ALLOWED_W3C_XML_URLS_LIST) {
-    if (candidate.startsWith(w3cUrl)) {
-      const after = candidate.slice(w3cUrl.length, w3cUrl.length + 3);
+    if (
+      absoluteMatchIndex + w3cUrl.length + 3 <= tokenEnd &&
+      sourceText.startsWith(w3cUrl, absoluteMatchIndex)
+    ) {
+      const after = sourceText.slice(
+        absoluteMatchIndex + w3cUrl.length,
+        absoluteMatchIndex + w3cUrl.length + 3,
+      );
       if (/^%(?:22|27|3[ce])$/i.test(after)) {
         matchedW3c = w3cUrl;
         break;
@@ -1539,7 +1575,7 @@ function matchPercentEncodedSvgXmlnsPrefix(
   if (matchedW3c === null) {
     return null;
   }
-  const lookbackStart = Math.max(0, absoluteMatchIndex - 2048);
+  const lookbackStart = Math.max(minLookback, absoluteMatchIndex - 2048);
   let tokenStart = absoluteMatchIndex;
   while (tokenStart > lookbackStart) {
     const ch = sourceText.charCodeAt(tokenStart - 1);
@@ -1549,7 +1585,7 @@ function matchPercentEncodedSvgXmlnsPrefix(
     tokenStart -= 1;
   }
   const prefixSlice = sourceText.slice(tokenStart, absoluteMatchIndex);
-  if (SVG_DATA_XMLNS_PREFIX_RE.test(prefixSlice)) {
+  if (!insideVerifiedSvgToken && SVG_DATA_XMLNS_PREFIX_RE.test(prefixSlice)) {
     return matchedW3c;
   }
   if (insideVerifiedSvgToken && SVG_NESTED_XMLNS_SUFFIX_RE.test(prefixSlice)) {
@@ -2149,16 +2185,19 @@ export function scanArtifactExternalUrls(options: {
           );
         }
         const rawAttr: unknown = attrEntries[j];
-        if (
-          !isPlainObject(rawAttr) ||
-          typeof rawAttr['name'] !== 'string' ||
-          typeof rawAttr['value'] !== 'string'
-        ) {
+        if (!isPlainObject(rawAttr)) {
           throw new Error(
             `Invalid cachedHtmlTags[${i}].attrEntries[${j}] "${formatUntrustedValue(rawAttr)}" (expected { name: string, value: string }).`,
           );
         }
-        validatedAttrs.push({ name: rawAttr['name'], value: rawAttr['value'] });
+        const attrName: unknown = rawAttr['name'];
+        const attrValue: unknown = rawAttr['value'];
+        if (typeof attrName !== 'string' || typeof attrValue !== 'string') {
+          throw new Error(
+            `Invalid cachedHtmlTags[${i}].attrEntries[${j}] "${formatUntrustedValue(rawAttr)}" (expected { name: string, value: string }).`,
+          );
+        }
+        validatedAttrs.push({ name: attrName, value: attrValue });
       }
       const attrsMap = new Map<string, string>();
       for (const a of validatedAttrs) {
@@ -2194,45 +2233,58 @@ export function scanArtifactExternalUrls(options: {
     }
   };
 
-  const scanPlainUrlsInText = (
-    sourceText: string,
-    sliceStart: number,
-    sliceEnd: number,
-    insideVerifiedSvgToken: boolean,
-  ): void => {
-    const slice =
-      sliceStart === 0 && sliceEnd === sourceText.length
-        ? sourceText
-        : sourceText.slice(sliceStart, sliceEnd);
-    for (const match of slice.matchAll(EXTERNAL_URL_FULL_RE)) {
+  const scanPlainUrlsInText = (sourceText: string): void => {
+    const urlRe = new RegExp(EXTERNAL_URL_FULL_RE.source, EXTERNAL_URL_FULL_RE.flags);
+    const schemeRe = /(?:https?|wss?):\/\//gi;
+    for (;;) {
+      const match = urlRe.exec(sourceText);
+      if (match === null) {
+        break;
+      }
       const rawMatch = match[0];
-      const absoluteMatchIndex = sliceStart + (match.index ?? 0);
-      const candidate = normalizeCandidateExternalUrl(rawMatch);
-      if (candidate.length === 0) {
-        continue;
-      }
-      if (isAllowlistedArtifactUrl(relPosixPath, candidate)) {
-        allowlistedCount += 1;
-        continue;
-      }
-      const w3cPrefix = matchPercentEncodedSvgXmlnsPrefix(
-        sourceText,
-        absoluteMatchIndex,
-        candidate,
-        insideVerifiedSvgToken,
-      );
-      if (w3cPrefix !== null) {
-        allowlistedCount += 1;
-        // Audit the rest of the continuous percent-encoded token for any smuggled external URLs
-        // while preserving full sourceText lookback and verified SVG data URI context.
-        const remainderStart = absoluteMatchIndex + w3cPrefix.length + 3;
-        const remainderEnd = absoluteMatchIndex + rawMatch.length;
-        if (remainderStart < remainderEnd) {
-          scanPlainUrlsInText(sourceText, remainderStart, remainderEnd, true);
+      const tokenStart = match.index;
+      const tokenEnd = tokenStart + rawMatch.length;
+      let cursor = tokenStart;
+      let segmentStart = 0;
+      let insideVerifiedSvgToken = false;
+
+      while (cursor < tokenEnd) {
+        const w3cPrefix = matchPercentEncodedSvgXmlnsPrefixAt(
+          sourceText,
+          cursor,
+          tokenEnd,
+          insideVerifiedSvgToken,
+          segmentStart,
+        );
+        if (w3cPrefix !== null) {
+          allowlistedCount += 1;
+          insideVerifiedSvgToken = true;
+          const searchStart = cursor + w3cPrefix.length + 3;
+          segmentStart = searchStart;
+          if (searchStart >= tokenEnd) {
+            break;
+          }
+          schemeRe.lastIndex = searchStart;
+          const sm = schemeRe.exec(sourceText);
+          if (sm === null || sm.index + sm[0].length >= tokenEnd) {
+            break;
+          }
+          cursor = sm.index;
+          continue;
         }
-        continue;
+
+        const candidate = normalizeCandidateExternalUrl(
+          cursor === tokenStart ? rawMatch : sourceText.slice(cursor, tokenEnd),
+        );
+        if (candidate.length > 0) {
+          if (isAllowlistedArtifactUrl(relPosixPath, candidate)) {
+            allowlistedCount += 1;
+          } else {
+            recordFinding('external-url', candidate);
+          }
+        }
+        break;
       }
-      recordFinding('external-url', candidate);
     }
   };
 
@@ -2257,7 +2309,7 @@ export function scanArtifactExternalUrls(options: {
     scanCssExternalUrlTargets(cssText, inspectCssUrlTarget);
   };
 
-  scanPlainUrlsInText(content, 0, content.length, false);
+  scanPlainUrlsInText(content);
 
   if (isCss) {
     checkCssUrlsInText(content);
@@ -2312,7 +2364,7 @@ export function scanArtifactExternalUrls(options: {
           const decodedStyle = hadEntity ? decodeHtmlCharReferences(attr.value) : attr.value;
           checkCssUrlsInText(decodedStyle);
           if (hadEntity) {
-            scanPlainUrlsInText(decodedStyle, 0, decodedStyle.length, false);
+            scanPlainUrlsInText(decodedStyle);
           }
           continue;
         }
@@ -2333,7 +2385,7 @@ export function scanArtifactExternalUrls(options: {
             }
           }
           if (hadEntity) {
-            scanPlainUrlsInText(decodedContent, 0, decodedContent.length, false);
+            scanPlainUrlsInText(decodedContent);
           }
           continue;
         }
@@ -2360,7 +2412,7 @@ export function scanArtifactExternalUrls(options: {
         }
 
         if (hadEntity) {
-          scanPlainUrlsInText(decoded, 0, decoded.length, false);
+          scanPlainUrlsInText(decoded);
         }
       }
     }
@@ -2520,11 +2572,24 @@ function formatUntrustedValue(value: unknown): string {
     value === null ||
     value === undefined ||
     typeof value === 'number' ||
-    typeof value === 'boolean'
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
   ) {
     return String(value);
   }
   return Array.isArray(value) ? '[Array]' : '[Object]';
+}
+
+export function formatUnknownError(err: unknown): string {
+  if (err instanceof Error) {
+    try {
+      const msg: unknown = err.message;
+      return typeof msg === 'string' ? msg : formatUntrustedValue(msg);
+    } catch {
+      return '[Error]';
+    }
+  }
+  return formatUntrustedValue(err);
 }
 
 function resolveSafeRepoRoot(rawRepoRoot: unknown): string {
@@ -2740,7 +2805,7 @@ function scanOutputTreeForIntegrity(
     entries = fs.readdirSync(currentDir, { withFileTypes: true });
   } catch (err: unknown) {
     const relDir = toPosixRelative(resolvedOutDir, currentDir) || '.';
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     errors.push(`Failed to read directory "${relDir}": ${msg}`);
     return false;
   }
@@ -2755,7 +2820,7 @@ function scanOutputTreeForIntegrity(
     try {
       stat = fs.lstatSync(absPath);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       errors.push(`Failed to inspect "${relPosix}": ${msg}`);
       continue;
     }
@@ -2799,7 +2864,7 @@ function readRequiredRegularTextFile(
     if (code === 'ENOENT') {
       errors.push(`Missing required file: ${label}.`);
     } else {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       errors.push(`Failed to inspect required file ${label}: ${msg}`);
     }
     return null;
@@ -2873,7 +2938,7 @@ function readRequiredRegularTextFile(
   try {
     return STRICT_UTF8_DECODER.decode(rawBuf);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     errors.push(`Required file ${label} is not valid UTF-8: ${msg}`);
     return null;
   }
@@ -3201,7 +3266,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
       parsedManifest = JSON.parse(viteManifestRaw);
       manifestParsed = true;
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUnknownError(err);
       errors.push(`.vite/manifest.json is not valid JSON: ${msg}`);
     }
 
@@ -3522,7 +3587,7 @@ function readReleasePackageMetadata(repoRoot: string): ReleasePackageMetadata {
   try {
     rawPkg = JSON.parse(STRICT_UTF8_DECODER.decode(pkgRead.buffer));
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     throw new Error(`Invalid package.json metadata at "${pkgPath}": ${msg}`);
   }
   if (!isPlainObject(rawPkg)) {
@@ -3550,7 +3615,7 @@ function readReleasePackageMetadata(repoRoot: string): ReleasePackageMetadata {
   try {
     vitePkgPath = resolveVitePackageJsonPath();
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     throw new Error(`Invalid installed Vite package metadata: ${msg}`);
   }
   const vitePkgRead = readRegularFileSafeBounded({
@@ -3566,7 +3631,7 @@ function readReleasePackageMetadata(repoRoot: string): ReleasePackageMetadata {
   try {
     rawVitePkg = JSON.parse(STRICT_UTF8_DECODER.decode(vitePkgRead.buffer));
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     throw new Error(`Invalid installed Vite package metadata at "${vitePkgPath}": ${msg}`);
   }
   if (!isPlainObject(rawVitePkg)) {
@@ -3605,28 +3670,47 @@ export function buildArtifactManifest(
   assertSafeWindowsPathSegments(outDir, outDir, 'outDir');
   const resolvedOutDir = path.resolve(outDir);
   assertSafeWindowsPathSegments(resolvedOutDir, outDir, 'outDir');
-  if (!isPlainObject(verification) || !Array.isArray(verification.scripts) || !Array.isArray(verification.stylesheets)) {
+  if (!isPlainObject(verification)) {
+    throw new Error(
+      `Invalid verification "${formatUntrustedValue(verification)}" (expected BuildVerificationResult with string[] scripts and stylesheets).`,
+    );
+  }
+  const rawScripts: unknown = verification.scripts;
+  const rawStylesheets: unknown = verification.stylesheets;
+  if (!Array.isArray(rawScripts) || !Array.isArray(rawStylesheets)) {
     throw new Error(
       `Invalid verification "${formatUntrustedValue(verification)}" (expected BuildVerificationResult with string[] scripts and stylesheets).`,
     );
   }
   const validatedScripts: string[] = [];
-  for (let i = 0; i < verification.scripts.length; i += 1) {
-    if (!(i in verification.scripts) || typeof verification.scripts[i] !== 'string') {
+  for (let i = 0; i < rawScripts.length; i += 1) {
+    if (!(i in rawScripts)) {
       throw new Error(
         `Invalid verification.scripts[${i}] (expected dense string[] without sparse holes).`,
       );
     }
-    validatedScripts.push(verification.scripts[i] as string);
+    const scriptItem: unknown = rawScripts[i];
+    if (typeof scriptItem !== 'string') {
+      throw new Error(
+        `Invalid verification.scripts[${i}] (expected dense string[] without sparse holes).`,
+      );
+    }
+    validatedScripts.push(scriptItem);
   }
   const validatedStylesheets: string[] = [];
-  for (let i = 0; i < verification.stylesheets.length; i += 1) {
-    if (!(i in verification.stylesheets) || typeof verification.stylesheets[i] !== 'string') {
+  for (let i = 0; i < rawStylesheets.length; i += 1) {
+    if (!(i in rawStylesheets)) {
       throw new Error(
         `Invalid verification.stylesheets[${i}] (expected dense string[] without sparse holes).`,
       );
     }
-    validatedStylesheets.push(verification.stylesheets[i] as string);
+    const styleItem: unknown = rawStylesheets[i];
+    if (typeof styleItem !== 'string') {
+      throw new Error(
+        `Invalid verification.stylesheets[${i}] (expected dense string[] without sparse holes).`,
+      );
+    }
+    validatedStylesheets.push(styleItem);
   }
   if (typeof base !== 'string' || base.trim().length === 0 || CONTROL_CHARS_RE.test(base)) {
     throw new Error(
@@ -3648,7 +3732,7 @@ export function buildArtifactManifest(
   try {
     outDirStat = fs.lstatSync(resolvedOutDir);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatUnknownError(err);
     throw new Error(`Build output directory is not accessible "${resolvedOutDir}": ${msg}`);
   }
   if (outDirStat.isSymbolicLink() || !outDirStat.isDirectory()) {
@@ -3866,40 +3950,95 @@ function assertValidBudgetCeiling(value: unknown, label: string): number {
   return value;
 }
 
-function assertValidReleaseBudgetConfig(budgets: ReleaseBudgetConfig): void {
+export function snapshotAndValidateReleaseBudgetConfig(budgets: unknown): ReleaseBudgetConfig {
+  if (budgets === DEFAULT_RELEASE_BUDGETS) {
+    return DEFAULT_RELEASE_BUDGETS;
+  }
   if (!isPlainObject(budgets)) {
     throw new Error('Invalid budget ceiling config: budgets must be a plain object.');
   }
-  assertValidBudgetCeiling(budgets.maxTotalJsRawBytes, 'maxTotalJsRawBytes');
-  assertValidBudgetCeiling(budgets.maxTotalJsGzipBytes, 'maxTotalJsGzipBytes');
-  assertValidBudgetCeiling(budgets.maxTotalCssRawBytes, 'maxTotalCssRawBytes');
-  assertValidBudgetCeiling(budgets.maxTotalCssGzipBytes, 'maxTotalCssGzipBytes');
-  assertValidBudgetCeiling(budgets.maxUnknownJsChunkRawBytes, 'maxUnknownJsChunkRawBytes');
-  assertValidBudgetCeiling(budgets.maxUnknownJsChunkGzipBytes, 'maxUnknownJsChunkGzipBytes');
+  const maxTotalJsRawBytes = assertValidBudgetCeiling(
+    budgets['maxTotalJsRawBytes'],
+    'maxTotalJsRawBytes',
+  );
+  const maxTotalJsGzipBytes = assertValidBudgetCeiling(
+    budgets['maxTotalJsGzipBytes'],
+    'maxTotalJsGzipBytes',
+  );
+  const maxTotalCssRawBytes = assertValidBudgetCeiling(
+    budgets['maxTotalCssRawBytes'],
+    'maxTotalCssRawBytes',
+  );
+  const maxTotalCssGzipBytes = assertValidBudgetCeiling(
+    budgets['maxTotalCssGzipBytes'],
+    'maxTotalCssGzipBytes',
+  );
+  const maxUnknownJsChunkRawBytes = assertValidBudgetCeiling(
+    budgets['maxUnknownJsChunkRawBytes'],
+    'maxUnknownJsChunkRawBytes',
+  );
+  const maxUnknownJsChunkGzipBytes = assertValidBudgetCeiling(
+    budgets['maxUnknownJsChunkGzipBytes'],
+    'maxUnknownJsChunkGzipBytes',
+  );
 
-  if (!Array.isArray(budgets.requiredChunks)) {
+  const rawRequiredChunks = budgets['requiredChunks'];
+  if (!Array.isArray(rawRequiredChunks)) {
     throw new Error('Invalid budget ceiling config: requiredChunks must be an array.');
   }
-  for (const name of budgets.requiredChunks) {
-    if (typeof name !== 'string' || name.trim().length === 0) {
-      throw new Error('Invalid budget ceiling config: requiredChunks entries must be non-empty strings.');
+  const requiredChunks: string[] = [];
+  for (let i = 0; i < rawRequiredChunks.length; i += 1) {
+    if (!(i in rawRequiredChunks)) {
+      throw new Error(
+        `Invalid budget ceiling config: requiredChunks[${i}] (sparse array hole is forbidden).`,
+      );
     }
+    const name: unknown = rawRequiredChunks[i];
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new Error(
+        'Invalid budget ceiling config: requiredChunks entries must be non-empty strings.',
+      );
+    }
+    requiredChunks.push(name);
   }
 
-  if (!isPlainObject(budgets.chunkBudgets)) {
+  const rawChunkBudgets = budgets['chunkBudgets'];
+  if (!isPlainObject(rawChunkBudgets)) {
     throw new Error('Invalid chunk budget config: chunkBudgets must be a plain object.');
   }
-  for (const chunkName of Object.keys(budgets.chunkBudgets)) {
+  const chunkBudgets: Record<string, ChunkSizeBudget> = Object.create(null) as Record<
+    string,
+    ChunkSizeBudget
+  >;
+  for (const chunkName of Object.keys(rawChunkBudgets)) {
     if (chunkName.trim().length === 0) {
       throw new Error('Invalid chunk budget config: chunkBudgets keys must be non-empty strings.');
     }
-    const entry = budgets.chunkBudgets[chunkName];
+    const entry = rawChunkBudgets[chunkName];
     if (!isPlainObject(entry)) {
       throw new Error(`Invalid chunk budget for "${chunkName}": expected plain object.`);
     }
-    assertValidBudgetCeiling(entry['maxRawBytes'], `chunkBudgets.${chunkName}.maxRawBytes`);
-    assertValidBudgetCeiling(entry['maxGzipBytes'], `chunkBudgets.${chunkName}.maxGzipBytes`);
+    const maxRawBytes = assertValidBudgetCeiling(
+      entry['maxRawBytes'],
+      `chunkBudgets.${chunkName}.maxRawBytes`,
+    );
+    const maxGzipBytes = assertValidBudgetCeiling(
+      entry['maxGzipBytes'],
+      `chunkBudgets.${chunkName}.maxGzipBytes`,
+    );
+    chunkBudgets[chunkName] = { maxRawBytes, maxGzipBytes };
   }
+
+  return {
+    maxTotalJsRawBytes,
+    maxTotalJsGzipBytes,
+    maxTotalCssRawBytes,
+    maxTotalCssGzipBytes,
+    maxUnknownJsChunkRawBytes,
+    maxUnknownJsChunkGzipBytes,
+    requiredChunks,
+    chunkBudgets,
+  };
 }
 
 const KEBAB_VERSION_TAIL_RE =
@@ -4019,41 +4158,76 @@ export function evaluateBuildBudgets(
   manifest: BuildManifest,
   budgets: ReleaseBudgetConfig = DEFAULT_RELEASE_BUDGETS,
 ): BuildBudgetEvaluation {
-  assertValidReleaseBudgetConfig(budgets);
-  if (!isPlainObject(manifest)) {
+  const safeBudgets = snapshotAndValidateReleaseBudgetConfig(budgets);
+  const rawManifest: unknown = manifest;
+  if (!isPlainObject(rawManifest)) {
     throw new Error('Invalid build manifest: expected a plain object.');
   }
-  if (!Array.isArray(manifest.files)) {
+  const rawFiles: unknown = rawManifest['files'];
+  if (!Array.isArray(rawFiles)) {
     throw new Error('Invalid build manifest: manifest.files must be an array.');
   }
-  if (!isPlainObject(manifest.totals)) {
+  const rawTotals: unknown = rawManifest['totals'];
+  if (!isPlainObject(rawTotals)) {
     throw new Error('Invalid build manifest: manifest.totals must be a plain object.');
   }
-  for (let idx = 0; idx < manifest.files.length; idx += 1) {
-    const rawFile: unknown = manifest.files[idx];
-    if (!isPlainObject(rawFile) || typeof rawFile['path'] !== 'string' || rawFile['path'].trim().length === 0) {
+
+  const snapshottedFiles: Array<{
+    readonly path: string;
+    readonly kind: unknown;
+    readonly rawBytes: unknown;
+    readonly gzipBytes: unknown;
+  }> = [];
+  for (let idx = 0; idx < rawFiles.length; idx += 1) {
+    if (!(idx in rawFiles)) {
       throw new Error(
         `Invalid build manifest: manifest.files[${idx}] must be a plain object with a non-empty string path.`,
       );
     }
+    const rawFile: unknown = rawFiles[idx];
+    if (!isPlainObject(rawFile)) {
+      throw new Error(
+        `Invalid build manifest: manifest.files[${idx}] must be a plain object with a non-empty string path.`,
+      );
+    }
+    const filePath: unknown = rawFile['path'];
+    if (typeof filePath !== 'string' || filePath.trim().length === 0) {
+      throw new Error(
+        `Invalid build manifest: manifest.files[${idx}] must be a plain object with a non-empty string path.`,
+      );
+    }
+    snapshottedFiles.push({
+      path: filePath,
+      kind: rawFile['kind'],
+      rawBytes: rawFile['rawBytes'],
+      gzipBytes: rawFile['gzipBytes'],
+    });
   }
+
+  const totalJsRawManifest = rawTotals['jsRawBytes'];
+  const totalJsGzipManifest = rawTotals['jsGzipBytes'];
+  const totalCssRawManifest = rawTotals['cssRawBytes'];
+  const totalCssGzipManifest = rawTotals['cssGzipBytes'];
 
   const violations: BuildBudgetViolation[] = [];
   const seenChunks = new Set<string>();
   const seenFilePaths = new Set<string>();
   const logicalChunks = new Map<string, AggregatedLogicalChunk>();
   const knownChunkNames =
-    budgets === DEFAULT_RELEASE_BUDGETS
+    safeBudgets === DEFAULT_RELEASE_BUDGETS
       ? DEFAULT_KNOWN_CHUNK_NAMES
       : Array.from(
-          new Set<string>([...budgets.requiredChunks, ...Object.keys(budgets.chunkBudgets)]),
+          new Set<string>([
+            ...safeBudgets.requiredChunks,
+            ...Object.keys(safeBudgets.chunkBudgets),
+          ]),
         )
           .filter((name) => name.length > 0)
           .sort((a, b) => b.length - a.length || compareAscii(a, b));
 
   const unknownJsBudget: ChunkSizeBudget = {
-    maxRawBytes: budgets.maxUnknownJsChunkRawBytes,
-    maxGzipBytes: budgets.maxUnknownJsChunkGzipBytes,
+    maxRawBytes: safeBudgets.maxUnknownJsChunkRawBytes,
+    maxGzipBytes: safeBudgets.maxUnknownJsChunkGzipBytes,
   };
 
   let evaluatedChunkCount = 0;
@@ -4062,7 +4236,7 @@ export function evaluateBuildBudgets(
   let filesCssRawBytes = 0;
   let filesCssGzipBytes = 0;
 
-  for (const file of manifest.files) {
+  for (const file of snapshottedFiles) {
     const normalizedPath = normalizeLeadingDotSlash(file.path);
     if (seenFilePaths.has(normalizedPath)) {
       violations.push({
@@ -4079,29 +4253,31 @@ export function evaluateBuildBudgets(
 
     const rawValid = isValidNonNegativeByteCount(file.rawBytes);
     const gzipValid = isValidNonNegativeByteCount(file.gzipBytes);
+    const rawNum = rawValid ? file.rawBytes : 0;
+    const gzipNum = gzipValid ? file.gzipBytes : 0;
 
     if (file.kind === 'css') {
       if (rawValid) {
-        filesCssRawBytes += file.rawBytes;
+        filesCssRawBytes += rawNum;
       } else {
         violations.push({
           scope: 'total-css',
           target: file.path,
           metric: 'rawBytes',
-          actual: file.rawBytes,
-          limit: budgets.maxTotalCssRawBytes,
+          actual: file.rawBytes as number,
+          limit: safeBudgets.maxTotalCssRawBytes,
           message: `CSS artifact "${file.path}" has invalid rawBytes value (${formatUntrustedValue(file.rawBytes)}).`,
         });
       }
       if (gzipValid) {
-        filesCssGzipBytes += file.gzipBytes;
+        filesCssGzipBytes += gzipNum;
       } else {
         violations.push({
           scope: 'total-css',
           target: file.path,
           metric: 'gzipBytes',
-          actual: file.gzipBytes,
-          limit: budgets.maxTotalCssGzipBytes,
+          actual: file.gzipBytes as number,
+          limit: safeBudgets.maxTotalCssGzipBytes,
           message: `CSS artifact "${file.path}" has invalid gzipBytes value (${formatUntrustedValue(file.gzipBytes)}).`,
         });
       }
@@ -4114,10 +4290,10 @@ export function evaluateBuildBudgets(
 
     evaluatedChunkCount += 1;
     if (rawValid) {
-      filesJsRawBytes += file.rawBytes;
+      filesJsRawBytes += rawNum;
     }
     if (gzipValid) {
-      filesJsGzipBytes += file.gzipBytes;
+      filesJsGzipBytes += gzipNum;
     }
 
     const chunkName = extractChunkNameFromPathWithSortedKnown(normalizedPath, knownChunkNames);
@@ -4128,18 +4304,18 @@ export function evaluateBuildBudgets(
           scope: 'chunk',
           target: file.path,
           metric: 'rawBytes',
-          actual: file.rawBytes,
+          actual: file.rawBytes as number,
           limit: unknownJsBudget.maxRawBytes,
           message: `JS artifact "${file.path}" has invalid rawBytes value (${formatUntrustedValue(file.rawBytes)}).`,
         });
-      } else if (file.rawBytes > unknownJsBudget.maxRawBytes) {
+      } else if (rawNum > unknownJsBudget.maxRawBytes) {
         violations.push({
           scope: 'chunk',
           target: file.path,
           metric: 'rawBytes',
-          actual: file.rawBytes,
+          actual: rawNum,
           limit: unknownJsBudget.maxRawBytes,
-          message: `Unknown JS artifact "${file.path}" raw size ${file.rawBytes} B (${bytesToDecimalKb(file.rawBytes).toFixed(2)} kB) exceeds budget ${unknownJsBudget.maxRawBytes} B (${bytesToDecimalKb(unknownJsBudget.maxRawBytes).toFixed(2)} kB).`,
+          message: `Unknown JS artifact "${file.path}" raw size ${rawNum} B (${bytesToDecimalKb(rawNum).toFixed(2)} kB) exceeds budget ${unknownJsBudget.maxRawBytes} B (${bytesToDecimalKb(unknownJsBudget.maxRawBytes).toFixed(2)} kB).`,
         });
       }
       if (!gzipValid) {
@@ -4147,18 +4323,18 @@ export function evaluateBuildBudgets(
           scope: 'chunk',
           target: file.path,
           metric: 'gzipBytes',
-          actual: file.gzipBytes,
+          actual: file.gzipBytes as number,
           limit: unknownJsBudget.maxGzipBytes,
           message: `JS artifact "${file.path}" has invalid gzipBytes value (${formatUntrustedValue(file.gzipBytes)}).`,
         });
-      } else if (file.gzipBytes > unknownJsBudget.maxGzipBytes) {
+      } else if (gzipNum > unknownJsBudget.maxGzipBytes) {
         violations.push({
           scope: 'chunk',
           target: file.path,
           metric: 'gzipBytes',
-          actual: file.gzipBytes,
+          actual: gzipNum,
           limit: unknownJsBudget.maxGzipBytes,
-          message: `Unknown JS artifact "${file.path}" gzip9 size ${file.gzipBytes} B (${bytesToDecimalKb(file.gzipBytes).toFixed(2)} kB) exceeds budget ${unknownJsBudget.maxGzipBytes} B (${bytesToDecimalKb(unknownJsBudget.maxGzipBytes).toFixed(2)} kB).`,
+          message: `Unknown JS artifact "${file.path}" gzip9 size ${gzipNum} B (${bytesToDecimalKb(gzipNum).toFixed(2)} kB) exceeds budget ${unknownJsBudget.maxGzipBytes} B (${bytesToDecimalKb(unknownJsBudget.maxGzipBytes).toFixed(2)} kB).`,
         });
       }
       continue;
@@ -4166,8 +4342,8 @@ export function evaluateBuildBudgets(
 
     seenChunks.add(chunkName);
     const existing = logicalChunks.get(chunkName);
-    const chunkBudget: ChunkSizeBudget = hasOwn(budgets.chunkBudgets, chunkName)
-      ? (budgets.chunkBudgets[chunkName] as ChunkSizeBudget)
+    const chunkBudget: ChunkSizeBudget = hasOwn(safeBudgets.chunkBudgets, chunkName)
+      ? (safeBudgets.chunkBudgets[chunkName] as ChunkSizeBudget)
       : unknownJsBudget;
 
     if (!rawValid) {
@@ -4175,7 +4351,7 @@ export function evaluateBuildBudgets(
         scope: 'chunk',
         target: chunkName,
         metric: 'rawBytes',
-        actual: file.rawBytes,
+        actual: file.rawBytes as number,
         limit: chunkBudget.maxRawBytes,
         message: `JS chunk "${chunkName}" (${file.path}) has invalid rawBytes value (${formatUntrustedValue(file.rawBytes)}).`,
       });
@@ -4185,7 +4361,7 @@ export function evaluateBuildBudgets(
         scope: 'chunk',
         target: chunkName,
         metric: 'gzipBytes',
-        actual: file.gzipBytes,
+        actual: file.gzipBytes as number,
         limit: chunkBudget.maxGzipBytes,
         message: `JS chunk "${chunkName}" (${file.path}) has invalid gzipBytes value (${formatUntrustedValue(file.gzipBytes)}).`,
       });
@@ -4193,20 +4369,20 @@ export function evaluateBuildBudgets(
 
     if (existing === undefined) {
       logicalChunks.set(chunkName, {
-        rawBytes: rawValid ? file.rawBytes : 0,
-        gzipBytes: gzipValid ? file.gzipBytes : 0,
+        rawBytes: rawNum,
+        gzipBytes: gzipNum,
         paths: [file.path],
         hasInvalidRaw: !rawValid,
         hasInvalidGzip: !gzipValid,
       });
     } else {
       if (rawValid) {
-        existing.rawBytes += file.rawBytes;
+        existing.rawBytes += rawNum;
       } else {
         existing.hasInvalidRaw = true;
       }
       if (gzipValid) {
-        existing.gzipBytes += file.gzipBytes;
+        existing.gzipBytes += gzipNum;
       } else {
         existing.hasInvalidGzip = true;
       }
@@ -4219,8 +4395,8 @@ export function evaluateBuildBudgets(
     if (agg === undefined) {
       continue;
     }
-    const chunkBudget: ChunkSizeBudget = hasOwn(budgets.chunkBudgets, chunkName)
-      ? (budgets.chunkBudgets[chunkName] as ChunkSizeBudget)
+    const chunkBudget: ChunkSizeBudget = hasOwn(safeBudgets.chunkBudgets, chunkName)
+      ? (safeBudgets.chunkBudgets[chunkName] as ChunkSizeBudget)
       : unknownJsBudget;
     const pathsLabel = agg.paths.join(', ');
 
@@ -4246,7 +4422,7 @@ export function evaluateBuildBudgets(
     }
   }
 
-  for (const requiredChunk of budgets.requiredChunks) {
+  for (const requiredChunk of safeBudgets.requiredChunks) {
     if (!seenChunks.has(requiredChunk)) {
       violations.push({
         scope: 'required-chunk',
@@ -4263,7 +4439,7 @@ export function evaluateBuildBudgets(
     scope: 'total-js' | 'total-css',
     metric: 'rawBytes' | 'gzipBytes',
     label: string,
-    manifestTotal: number,
+    manifestTotal: unknown,
     filesSum: number,
     limit: number,
   ): void => {
@@ -4272,7 +4448,7 @@ export function evaluateBuildBudgets(
         scope,
         target: scope,
         metric,
-        actual: manifestTotal,
+        actual: manifestTotal as number,
         limit,
         message: `${label} has invalid manifest total (${formatUntrustedValue(manifestTotal)}).`,
       });
@@ -4295,33 +4471,33 @@ export function evaluateBuildBudgets(
     'total-js',
     'rawBytes',
     'Total JS raw size',
-    manifest.totals.jsRawBytes,
+    totalJsRawManifest,
     filesJsRawBytes,
-    budgets.maxTotalJsRawBytes,
+    safeBudgets.maxTotalJsRawBytes,
   );
   checkAggregateTotal(
     'total-js',
     'gzipBytes',
     'Total JS gzip9 size',
-    manifest.totals.jsGzipBytes,
+    totalJsGzipManifest,
     filesJsGzipBytes,
-    budgets.maxTotalJsGzipBytes,
+    safeBudgets.maxTotalJsGzipBytes,
   );
   checkAggregateTotal(
     'total-css',
     'rawBytes',
     'Total CSS raw size',
-    manifest.totals.cssRawBytes,
+    totalCssRawManifest,
     filesCssRawBytes,
-    budgets.maxTotalCssRawBytes,
+    safeBudgets.maxTotalCssRawBytes,
   );
   checkAggregateTotal(
     'total-css',
     'gzipBytes',
     'Total CSS gzip9 size',
-    manifest.totals.cssGzipBytes,
+    totalCssGzipManifest,
     filesCssGzipBytes,
-    budgets.maxTotalCssGzipBytes,
+    safeBudgets.maxTotalCssGzipBytes,
   );
 
   return {
@@ -4816,28 +4992,98 @@ export function formatUsage(): string {
   ].join('\n');
 }
 
-export function formatHumanReport(report: ReleaseBuildReport): string {
-  const activePass = report.pass2 ?? report.pass1;
-  const { manifest } = activePass;
-  const lines: string[] = [];
+function formatFiniteFixed(value: unknown, digits = 2): string {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : 'n/a';
+}
 
+const VALUE_TAKING_BUILD_FLAGS: ReadonlySet<string> = new Set(['--out-dir']);
+
+export function formatHumanReport(report: ReleaseBuildReport): string {
+  const rawReport: unknown = report;
+  if (!isPlainObject(rawReport)) {
+    throw new Error(
+      `Invalid release build report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
+    );
+  }
+  const rawPass1 = rawReport['pass1'];
+  if (!isPlainObject(rawPass1)) {
+    throw new Error(
+      `Invalid release build report.pass1 "${formatUntrustedValue(rawPass1)}" (expected plain object).`,
+    );
+  }
+  const rawPass2 = rawReport['pass2'];
+  if (rawPass2 !== null && rawPass2 !== undefined && !isPlainObject(rawPass2)) {
+    throw new Error(
+      `Invalid release build report.pass2 "${formatUntrustedValue(rawPass2)}" (expected plain object or null).`,
+    );
+  }
+  const activePass = rawPass2 !== null && rawPass2 !== undefined ? rawPass2 : rawPass1;
+  const rawManifest = activePass['manifest'];
+  if (!isPlainObject(rawManifest)) {
+    throw new Error(
+      `Invalid release build report manifest "${formatUntrustedValue(rawManifest)}" (expected plain object).`,
+    );
+  }
+  const rawFiles = rawManifest['files'];
+  if (!Array.isArray(rawFiles)) {
+    throw new Error(
+      `Invalid release build report manifest.files "${formatUntrustedValue(rawFiles)}" (expected array).`,
+    );
+  }
+  const rawTotals = rawManifest['totals'];
+  if (!isPlainObject(rawTotals)) {
+    throw new Error(
+      `Invalid release build report manifest.totals "${formatUntrustedValue(rawTotals)}" (expected plain object).`,
+    );
+  }
+
+  const snapFiles: Array<{
+    readonly path: string;
+    readonly kind: string;
+    readonly rawBytes: string;
+    readonly decimalKb: string;
+    readonly gzipDecimalKb: string;
+    readonly sha16: string;
+  }> = [];
+  let pathWidth = 4;
+  for (let i = 0; i < rawFiles.length; i += 1) {
+    if (!(i in rawFiles)) {
+      throw new Error(`Invalid release build report manifest.files[${i}] (sparse array hole).`);
+    }
+    const entry: unknown = rawFiles[i];
+    if (!isPlainObject(entry)) {
+      throw new Error(
+        `Invalid release build report manifest.files[${i}] "${formatUntrustedValue(entry)}" (expected plain object).`,
+      );
+    }
+    const p = formatUntrustedValue(entry['path']);
+    if (p.length > pathWidth) {
+      pathWidth = p.length;
+    }
+    snapFiles.push({
+      path: p,
+      kind: formatUntrustedValue(entry['kind']),
+      rawBytes: formatUntrustedValue(entry['rawBytes']),
+      decimalKb: formatFiniteFixed(entry['decimalKb'], 2),
+      gzipDecimalKb: formatFiniteFixed(entry['gzipDecimalKb'], 2),
+      sha16: formatUntrustedValue(entry['sha256']).slice(0, 16),
+    });
+  }
+
+  const lines: string[] = [];
   lines.push(
-    `Nightcodex Release Build — ${manifest.packageName}@${manifest.packageVersion} (Vite ${manifest.viteVersion}, Phaser ${manifest.phaserVersion}, base=${manifest.base})`,
+    `Nightcodex Release Build — ${formatUntrustedValue(rawManifest['packageName'])}@${formatUntrustedValue(rawManifest['packageVersion'])} (Vite ${formatUntrustedValue(rawManifest['viteVersion'])}, Phaser ${formatUntrustedValue(rawManifest['phaserVersion'])}, base=${formatUntrustedValue(rawManifest['base'])})`,
   );
-  lines.push(`Output Dir : ${report.outDir}`);
+  lines.push(`Output Dir : ${formatUntrustedValue(rawReport['outDir'])}`);
   lines.push(
-    `Build Time : pass1=${report.pass1.durationMs.toFixed(2)} ms${
-      report.pass2 !== null ? ` | pass2=${report.pass2.durationMs.toFixed(2)} ms` : ''
+    `Build Time : pass1=${formatFiniteFixed(rawPass1['durationMs'], 2)} ms${
+      rawPass2 !== null && rawPass2 !== undefined
+        ? ` | pass2=${formatFiniteFixed(rawPass2['durationMs'], 2)} ms`
+        : ''
     }`,
   );
   lines.push('');
 
-  let pathWidth = 4;
-  for (const entry of manifest.files) {
-    if (entry.path.length > pathWidth) {
-      pathWidth = entry.path.length;
-    }
-  }
   const header = [
     'Path'.padEnd(pathWidth),
     'Kind'.padEnd(8),
@@ -4849,51 +5095,67 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
   lines.push(header);
   lines.push('-'.repeat(header.length));
 
-  for (const entry of manifest.files) {
+  for (const entry of snapFiles) {
     lines.push(
       [
         entry.path.padEnd(pathWidth),
         entry.kind.padEnd(8),
-        String(entry.rawBytes).padStart(10),
-        entry.decimalKb.toFixed(2).padStart(11),
-        entry.gzipDecimalKb.toFixed(2).padStart(11),
-        entry.sha256.slice(0, 16),
+        entry.rawBytes.padStart(10),
+        entry.decimalKb.padStart(11),
+        entry.gzipDecimalKb.padStart(11),
+        entry.sha16,
       ].join('  '),
     );
   }
 
   lines.push('-'.repeat(header.length));
   lines.push(
-    `Totals (${manifest.totals.fileCount} files): raw=${manifest.totals.rawBytes} B (${manifest.totals.decimalKb.toFixed(2)} kB, decimal kB=B/1000) | gzip9=${manifest.totals.gzipBytes} B (${manifest.totals.gzipDecimalKb.toFixed(2)} kB)`,
+    `Totals (${formatUntrustedValue(rawTotals['fileCount'])} files): raw=${formatUntrustedValue(rawTotals['rawBytes'])} B (${formatFiniteFixed(rawTotals['decimalKb'], 2)} kB, decimal kB=B/1000) | gzip9=${formatUntrustedValue(rawTotals['gzipBytes'])} B (${formatFiniteFixed(rawTotals['gzipDecimalKb'], 2)} kB)`,
   );
   lines.push(
-    `Breakdown        : js=${manifest.totals.jsRawBytes} B (gzip9 ${manifest.totals.jsGzipBytes} B) | css=${manifest.totals.cssRawBytes} B (gzip9 ${manifest.totals.cssGzipBytes} B) | html=${manifest.totals.htmlRawBytes} B (gzip9 ${manifest.totals.htmlGzipBytes} B)`,
+    `Breakdown        : js=${formatUntrustedValue(rawTotals['jsRawBytes'])} B (gzip9 ${formatUntrustedValue(rawTotals['jsGzipBytes'])} B) | css=${formatUntrustedValue(rawTotals['cssRawBytes'])} B (gzip9 ${formatUntrustedValue(rawTotals['cssGzipBytes'])} B) | html=${formatUntrustedValue(rawTotals['htmlRawBytes'])} B (gzip9 ${formatUntrustedValue(rawTotals['htmlGzipBytes'])} B)`,
   );
-  lines.push(`Aggregate SHA256 : ${manifest.aggregateSha256}`);
-  lines.push(`Manifest SHA256  : ${activePass.manifestSha256} (build-manifest.json)`);
+  lines.push(`Aggregate SHA256 : ${formatUntrustedValue(rawManifest['aggregateSha256'])}`);
+  lines.push(
+    `Manifest SHA256  : ${formatUntrustedValue(activePass['manifestSha256'])} (build-manifest.json)`,
+  );
 
-  const budgetEval = report.budgets ?? activePass.budgets;
-  if (budgetEval !== undefined) {
-    if (budgetEval.ok) {
+  const rawBudgets = rawReport['budgets'] ?? activePass['budgets'];
+  if (rawBudgets !== undefined) {
+    if (!isPlainObject(rawBudgets)) {
+      throw new Error(
+        `Invalid release build report.budgets "${formatUntrustedValue(rawBudgets)}" (expected plain object).`,
+      );
+    }
+    const budgetsOk = rawBudgets['ok'];
+    if (budgetsOk === true) {
       lines.push(
-        `Budgets          : PASS (${budgetEval.evaluatedChunkCount} JS chunks + JS/CSS totals within ceilings)`,
+        `Budgets          : PASS (${formatUntrustedValue(rawBudgets['evaluatedChunkCount'])} JS chunks + JS/CSS totals within ceilings)`,
       );
     } else {
-      lines.push(`Budgets          : FAILED (${budgetEval.violations.length} violation(s))`);
-      for (const violation of budgetEval.violations) {
-        lines.push(`  - ${violation.message}`);
+      const rawViolations = rawBudgets['violations'];
+      const viols = Array.isArray(rawViolations) ? rawViolations : [];
+      lines.push(`Budgets          : FAILED (${viols.length} violation(s))`);
+      for (let i = 0; i < viols.length; i += 1) {
+        const v: unknown = viols[i];
+        const msg = isPlainObject(v) ? formatUntrustedValue(v['message']) : formatUntrustedValue(v);
+        lines.push(`  - ${msg}`);
       }
     }
   }
 
-  if (!report.reproducibleVerified) {
+  const reproducibleVerified = rawReport['reproducibleVerified'];
+  const reproducible = rawReport['reproducible'];
+  if (reproducibleVerified !== true) {
     lines.push('Reproducibility  : NOT VERIFIED (pass --verify-reproducible to run 2x clean check)');
-  } else if (report.reproducible === true) {
+  } else if (reproducible === true) {
     lines.push('Reproducibility  : VERIFIED (pass1 === pass2, 100% byte-identical)');
   } else {
-    lines.push(`Reproducibility  : FAILED (${report.diffSummary.length} difference(s))`);
-    for (const diff of report.diffSummary) {
-      lines.push(`  - ${diff}`);
+    const rawDiffs = rawReport['diffSummary'];
+    const diffs = Array.isArray(rawDiffs) ? rawDiffs : [];
+    lines.push(`Reproducibility  : FAILED (${diffs.length} difference(s))`);
+    for (let i = 0; i < diffs.length; i += 1) {
+      lines.push(`  - ${formatUntrustedValue(diffs[i])}`);
     }
   }
 
@@ -4910,7 +5172,7 @@ function isMainModule(): boolean {
 
 async function runCli(): Promise<void> {
   const rawArgs = process.argv.slice(2);
-  const wantsJson = rawArgs.includes('--json');
+  const wantsJson = wantsJsonFlagFromRawArgs(rawArgs, VALUE_TAKING_BUILD_FLAGS);
   const abortController = new AbortController();
   let receivedSignal: NodeJS.Signals | null = null;
   const onSigInt = (): void => {
@@ -4946,7 +5208,7 @@ async function runCli(): Promise<void> {
       process.exitCode = 1;
     }
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatUnknownError(err);
     if (wantsJson) {
       const errorPayload: Record<string, unknown> = {
         ok: false,

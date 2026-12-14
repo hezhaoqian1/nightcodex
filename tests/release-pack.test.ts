@@ -3266,4 +3266,41 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19g (F4/F5): value-aware wantsJson for --verify --json and hardened formatPackHumanReport', () => {
+    const cliProc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/pack.ts', '--verify', '--json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true },
+    );
+    expect(cliProc.status).toBe(1);
+    expect(cliProc.stdout.trim()).toBe('');
+    expect(cliProc.stderr).toMatch(/Error:/);
+
+    for (const bad of [null, undefined, 'bad', {}] as unknown[]) {
+      expect(() => {
+        try {
+          formatPackHumanReport(bad as Parameters<typeof formatPackHumanReport>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release pack report/i);
+    }
+
+    // R1 F2: verifyReleaseArchive returns ok:false even when thrown Error has throwing .message getter
+    const hostileErr = Object.defineProperty(new Error('x'), 'message', {
+      get() {
+        throw new Error('msg-getter-boom');
+      },
+    });
+    const archiveRes = verifyReleaseArchive({
+      get archivePath(): string {
+        throw hostileErr;
+      },
+    });
+    expect(archiveRes.ok).toBe(false);
+    expect(archiveRes.errors.length).toBeGreaterThan(0);
+  });
 });

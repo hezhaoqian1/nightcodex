@@ -10,11 +10,13 @@ import {
   assertSafeOutDir,
   compareAscii,
   findForbiddenSymlinkAncestor,
+  formatUnknownError as formatSafeUnknownError,
   readRegularFileSafeBounded,
   validateCliArgv,
   runReleaseBuild,
   scanArtifactExternalUrls,
   validateWindowsPathSegments,
+  wantsJsonFlagFromRawArgs,
   type ReleaseBuildReport,
 } from './build';
 
@@ -1059,7 +1061,8 @@ function formatUntrustedValue(value: unknown): string {
     value === null ||
     value === undefined ||
     typeof value === 'number' ||
-    typeof value === 'boolean'
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
   ) {
     return String(value);
   }
@@ -1067,7 +1070,7 @@ function formatUntrustedValue(value: unknown): string {
 }
 
 function formatUnknownError(err: unknown): string {
-  return err instanceof Error ? err.message : formatUntrustedValue(err);
+  return formatSafeUnknownError(err);
 }
 const ANSI_ESCAPE_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9:;<=>?]*[ -/]*[@-~]/g;
 const NODE_EXPERIMENTAL_WARNING_RE =
@@ -1951,30 +1954,147 @@ export function formatPreflightUsage(): string {
   ].join('\n');
 }
 
+const VALUE_TAKING_PREFLIGHT_FLAGS: ReadonlySet<string> = new Set([
+  '--out-dir',
+  '--test-workers',
+]);
+
+function formatPreflightFiniteFixed(value: unknown, digits: number): string {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : 'n/a';
+}
+
 export function formatPreflightHumanReport(report: ReleasePreflightReport): string {
+  const rawReport: unknown = report;
+  if (!isPlainObject(rawReport)) {
+    throw new Error(
+      `Invalid release preflight report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
+    );
+  }
+  const rawOk = rawReport['ok'];
+  if (typeof rawOk !== 'boolean') {
+    throw new Error(
+      `Invalid release preflight report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
+    );
+  }
+  const rawSteps = rawReport['steps'];
+  if (!Array.isArray(rawSteps)) {
+    throw new Error(
+      `Invalid release preflight report.steps "${formatUntrustedValue(rawSteps)}" (expected array).`,
+    );
+  }
+  const stepsSnap: Array<{
+    readonly id: string;
+    readonly ok: boolean;
+    readonly durStr: string;
+    readonly summary: string;
+    readonly errors: readonly string[];
+  }> = [];
+  for (let i = 0; i < rawSteps.length; i += 1) {
+    if (!(i in rawSteps)) {
+      throw new Error(`Invalid release preflight report.steps[${i}] (sparse array hole).`);
+    }
+    const rawStep: unknown = rawSteps[i];
+    if (!isPlainObject(rawStep)) {
+      throw new Error(
+        `Invalid release preflight report.steps[${i}] "${formatUntrustedValue(rawStep)}" (expected plain object).`,
+      );
+    }
+    const stepOk = rawStep['ok'];
+    if (typeof stepOk !== 'boolean') {
+      throw new Error(
+        `Invalid release preflight report.steps[${i}].ok "${formatUntrustedValue(stepOk)}" (expected boolean).`,
+      );
+    }
+    const rawStepErrors = rawStep['errors'];
+    if (!Array.isArray(rawStepErrors)) {
+      throw new Error(
+        `Invalid release preflight report.steps[${i}].errors "${formatUntrustedValue(rawStepErrors)}" (expected array).`,
+      );
+    }
+    const stepErrorsSnap: string[] = [];
+    for (let j = 0; j < rawStepErrors.length; j += 1) {
+      if (!(j in rawStepErrors)) {
+        throw new Error(
+          `Invalid release preflight report.steps[${i}].errors[${j}] (sparse array hole).`,
+        );
+      }
+      stepErrorsSnap.push(formatUntrustedValue(rawStepErrors[j]));
+    }
+    stepsSnap.push({
+      id: formatUntrustedValue(rawStep['id']),
+      ok: stepOk,
+      durStr: formatPreflightFiniteFixed(rawStep['durationMs'], 1),
+      summary: formatUntrustedValue(rawStep['summary']),
+      errors: stepErrorsSnap,
+    });
+  }
+
+  const rawFailureReasons = rawReport['failureReasons'];
+  if (!Array.isArray(rawFailureReasons)) {
+    throw new Error(
+      `Invalid release preflight report.failureReasons "${formatUntrustedValue(rawFailureReasons)}" (expected array).`,
+    );
+  }
+  const failureReasonsSnap: string[] = [];
+  for (let i = 0; i < rawFailureReasons.length; i += 1) {
+    if (!(i in rawFailureReasons)) {
+      throw new Error(
+        `Invalid release preflight report.failureReasons[${i}] (sparse array hole).`,
+      );
+    }
+    failureReasonsSnap.push(formatUntrustedValue(rawFailureReasons[i]));
+  }
+
+  const rawBuildSummary = rawReport['buildSummary'];
+  let buildSummarySnap: {
+    readonly aggregateSha256: unknown;
+    readonly reproducible: unknown;
+    readonly budgetsOk: unknown;
+  } | null = null;
+  if (rawBuildSummary !== null && rawBuildSummary !== undefined) {
+    if (!isPlainObject(rawBuildSummary)) {
+      throw new Error(
+        `Invalid release preflight report.buildSummary "${formatUntrustedValue(rawBuildSummary)}" (expected plain object or null).`,
+      );
+    }
+    buildSummarySnap = {
+      aggregateSha256: rawBuildSummary['aggregateSha256'],
+      reproducible: rawBuildSummary['reproducible'],
+      budgetsOk: rawBuildSummary['budgetsOk'],
+    };
+  }
+
+  const modeStr = formatUntrustedValue(rawReport['mode']);
+  const wallStr = formatPreflightFiniteFixed(rawReport['wallDurationMs'], 2);
+  const outDirStr = formatUntrustedValue(rawReport['outDir']);
+
   const lines: string[] = [];
   lines.push(
-    `Nightcodex Release Preflight — ${report.ok ? 'PASS' : 'FAIL'} (mode=${report.mode}, ${report.wallDurationMs.toFixed(2)} ms)`,
+    `Nightcodex Release Preflight — ${rawOk ? 'PASS' : 'FAIL'} (mode=${modeStr}, ${wallStr} ms)`,
   );
-  lines.push(`Output Dir : ${report.outDir}`);
-  if (report.buildSummary !== null && report.buildSummary.aggregateSha256 !== null) {
+  lines.push(`Output Dir : ${outDirStr}`);
+  if (
+    buildSummarySnap !== null &&
+    buildSummarySnap.aggregateSha256 !== null &&
+    buildSummarySnap.aggregateSha256 !== undefined
+  ) {
     lines.push(
-      `Build SHA  : ${report.buildSummary.aggregateSha256} (reproducible=${String(report.buildSummary.reproducible)}, budgets=${String(report.buildSummary.budgetsOk)})`,
+      `Build SHA  : ${formatUntrustedValue(buildSummarySnap.aggregateSha256)} (reproducible=${formatUntrustedValue(buildSummarySnap.reproducible)}, budgets=${formatUntrustedValue(buildSummarySnap.budgetsOk)})`,
     );
   }
   lines.push('');
 
   let maxIdLen = 18;
-  for (const step of report.steps) {
+  for (const step of stepsSnap) {
     if (step.id.length > maxIdLen) {
       maxIdLen = step.id.length;
     }
   }
   const idWidth = maxIdLen + 2;
-  for (const step of report.steps) {
+  for (const step of stepsSnap) {
     const statusTag = step.ok ? 'PASS' : 'FAIL';
     lines.push(
-      `  [${statusTag}] ${step.id.padEnd(idWidth)} ${`${step.durationMs.toFixed(1)} ms`.padStart(10)}  ${step.summary}`,
+      `  [${statusTag}] ${step.id.padEnd(idWidth)} ${`${step.durStr} ms`.padStart(10)}  ${step.summary}`,
     );
     if (!step.ok) {
       for (const err of step.errors.slice(0, MAX_HUMAN_STEP_ERROR_LINES)) {
@@ -1986,10 +2106,10 @@ export function formatPreflightHumanReport(report: ReleasePreflightReport): stri
     }
   }
 
-  if (report.failureReasons.length > 0) {
+  if (failureReasonsSnap.length > 0) {
     lines.push('');
-    lines.push(`Failures (${report.failureReasons.length}):`);
-    for (const reason of report.failureReasons) {
+    lines.push(`Failures (${failureReasonsSnap.length}):`);
+    for (const reason of failureReasonsSnap) {
       lines.push(`  - ${reason}`);
     }
   }
@@ -2007,7 +2127,7 @@ function isMainModule(): boolean {
 
 async function runCli(): Promise<void> {
   const rawArgs = process.argv.slice(2);
-  const wantsJson = rawArgs.includes('--json');
+  const wantsJson = wantsJsonFlagFromRawArgs(rawArgs, VALUE_TAKING_PREFLIGHT_FLAGS);
   const abortController = new AbortController();
   let receivedSignal: NodeJS.Signals | null = null;
   const onSigInt = (): void => {

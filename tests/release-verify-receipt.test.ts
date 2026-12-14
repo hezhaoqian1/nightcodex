@@ -2381,4 +2381,41 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19g (F4/F5): value-aware wantsJson for --bundle-dir --json and hardened formatVerifyReceiptHumanReport', () => {
+    const cliProc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/verify-receipt.ts', '--bundle-dir', '--json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true },
+    );
+    expect(cliProc.status).toBe(1);
+    expect(cliProc.stdout.trim()).toBe('');
+    expect(cliProc.stderr).toMatch(/Error:/);
+
+    for (const bad of [null, undefined, 'bad', {}] as unknown[]) {
+      expect(() => {
+        try {
+          formatVerifyReceiptHumanReport(bad as Parameters<typeof formatVerifyReceiptHumanReport>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release receipt verify report/i);
+    }
+
+    // R1 F2: verifyReleaseReceipt returns ok:false even when thrown Error has throwing .message getter
+    const hostileErr = Object.defineProperty(new Error('x'), 'message', {
+      get() {
+        throw new Error('msg-getter-boom');
+      },
+    });
+    const receiptRes = verifyReleaseReceipt({
+      get receiptPath(): string {
+        throw hostileErr;
+      },
+    });
+    expect(receiptRes.ok).toBe(false);
+    expect(receiptRes.errors.length).toBeGreaterThan(0);
+  });
 });

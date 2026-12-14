@@ -3703,4 +3703,153 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
     expect(resMaxFile.ok).toBe(false);
     expect(resMaxFile.errors.some((e) => /maxFileBytes getter boom/i.test(e))).toBe(true);
   });
+
+  it('Commit 19g (F4/F5): value-aware wantsJson for --out-dir --json, BiDi/C1 stripping in inline RELEASE_NOTES fields, and hardened formatBundle*HumanReport', () => {
+    // F4a: CLI --out-dir --json emits human stderr error, NOT JSON stdout
+    const cliProc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/bundle.ts', '--out-dir', '--json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true },
+    );
+    expect(cliProc.status).toBe(1);
+    expect(cliProc.stdout.trim()).toBe('');
+    expect(cliProc.stderr).toMatch(/Error:/);
+
+    // F4b: sanitizeMarkdownInline strips BiDi overrides (\u202e, \u2066) and C1 controls (\u0085)
+    const notes = renderReleaseNotesMarkdown({
+      packageName: 'night\u202ecodex\u0085',
+      packageVersion: '0.1.0\u2066',
+      mode: 'full',
+      archiveFilename: 'nightcodex\u202e-0.1.0.tar.gz',
+      sha256Filename: 'nightcodex-0.1.0.tar.gz.sha256',
+      archiveSha256: 'a'.repeat(64),
+      aggregateSha256: 'b'.repeat(64),
+      archiveBytes: 1024,
+      archiveFileCount: 16,
+      budgetsOk: true,
+      smoke: null,
+      diff: null,
+    });
+    expect(notes).not.toMatch(/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+
+    // F5: formatBundleHumanReport & formatBundleVerifyHumanReport reject null/non-object cleanly (not raw TypeError)
+    for (const bad of [null, undefined, 'bad', {}] as unknown[]) {
+      expect(() => {
+        try {
+          formatBundleHumanReport(bad as ReleaseBundleReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release bundle report/i);
+      expect(() => {
+        try {
+          formatBundleVerifyHumanReport(bad as ReleaseBundleVerifyReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release bundle verify report/i);
+    }
+
+    // R1 F1a: formatBundleVerifyHumanReport rejects malformed screenshots (missing files/errors) with Error, NOT TypeError
+    expect(() => {
+      try {
+        formatBundleVerifyHumanReport({
+          ok: true,
+          errors: [],
+          manifestVerification: { ok: true, entries: [{}], errors: [] },
+          receiptVerification: {
+            archivePath: '/a',
+            sha256FilePath: '/s',
+            checks: [],
+            errors: [],
+            screenshots: { checked: true, ok: false },
+          },
+        } as unknown as ReleaseBundleVerifyReport);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid release bundle verify report/i);
+
+    // R1 F1b: formatBundleVerifyHumanReport snapshots manifestVerification/receiptVerification sub-properties once
+    let mEntriesReads = 0;
+    let mErrorsReads = 0;
+    let rErrorsReads = 0;
+    let rChecksReads = 0;
+    let rShotsReads = 0;
+    let rArchReads = 0;
+    let rShaReads = 0;
+    const formattedSnap = formatBundleVerifyHumanReport({
+      ok: true,
+      durationMs: 5,
+      bundleDir: '/b',
+      receiptPath: '/b/receipt.json',
+      manifestPath: '/b/SHA256SUMS',
+      releaseNotesPath: '/b/RELEASE_NOTES.md',
+      verifiedFileCount: 1,
+      errors: [],
+      manifestVerification: {
+        ok: true,
+        get entries() {
+          mEntriesReads += 1;
+          return mEntriesReads === 1 ? [{ relativePath: 'receipt.json' }] : null;
+        },
+        get errors() {
+          mErrorsReads += 1;
+          return mErrorsReads === 1 ? [] : null;
+        },
+      },
+      receiptVerification: {
+        get archivePath() {
+          rArchReads += 1;
+          return rArchReads === 1 ? '/b/a.tar.gz' : null;
+        },
+        get sha256FilePath() {
+          rShaReads += 1;
+          return rShaReads === 1 ? '/b/a.tar.gz.sha256' : null;
+        },
+        get checks() {
+          rChecksReads += 1;
+          return rChecksReads === 1 ? [] : null;
+        },
+        get errors() {
+          rErrorsReads += 1;
+          return rErrorsReads === 1 ? [] : null;
+        },
+        get screenshots() {
+          rShotsReads += 1;
+          return rShotsReads === 1
+            ? { checked: false, ok: true, resolvedDir: null, files: [], errors: [] }
+            : null;
+        },
+      },
+    } as unknown as ReleaseBundleVerifyReport);
+    expect(mEntriesReads).toBe(1);
+    expect(mErrorsReads).toBe(1);
+    expect(rErrorsReads).toBe(1);
+    expect(rChecksReads).toBe(1);
+    expect(rShotsReads).toBe(1);
+    expect(rArchReads).toBe(1);
+    expect(rShaReads).toBe(1);
+    expect(formattedSnap).toContain('[PASS] inventory');
+
+    // R1 F2: verifySha256SumsManifest returns ok:false even when thrown Error has throwing .message getter
+    const hostileErr = Object.defineProperty(new Error('x'), 'message', {
+      get() {
+        throw new Error('msg-getter-boom');
+      },
+    });
+    const badMsgRes = verifySha256SumsManifest('/tmp/x', {
+      get manifestFilename(): string {
+        throw hostileErr;
+      },
+    });
+    expect(badMsgRes.ok).toBe(false);
+    expect(badMsgRes.errors.length).toBeGreaterThan(0);
+  });
 });

@@ -61,9 +61,11 @@ import {
   DEFAULT_MAX_ARTIFACT_READ_BYTES,
   assertOptionalAbortSignal,
   findForbiddenSymlinkAncestor,
+  formatUnknownError as formatSafeUnknownError,
   readRegularFileSafeBounded,
   validateCliArgv,
   validateWindowsPathSegments,
+  wantsJsonFlagFromRawArgs,
 } from './build';
 import { verifyAndReadReleaseArchive } from './pack';
 
@@ -448,7 +450,7 @@ function resolveCanonicalThroughExistingAncestor(inputPath: string): string {
             `Unresolvable symbolic link ancestor "${cursor}" of "${inputPath}".`,
           );
         }
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatSafeUnknownError(err);
         throw new Error(
           `Unable to resolve canonical path for ancestor "${cursor}" of "${inputPath}": ${msg}`,
         );
@@ -459,7 +461,7 @@ function resolveCanonicalThroughExistingAncestor(inputPath: string): string {
         try {
           realStat = fs.statSync(realAncestor);
         } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatSafeUnknownError(err);
           throw new Error(
             `Unable to inspect resolved ancestor "${cursor}" of "${inputPath}": ${msg}`,
           );
@@ -593,7 +595,8 @@ function formatUntrustedValue(value: unknown): string {
     value === null ||
     value === undefined ||
     typeof value === 'number' ||
-    typeof value === 'boolean'
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
   ) {
     return String(value);
   }
@@ -601,7 +604,7 @@ function formatUntrustedValue(value: unknown): string {
 }
 
 function formatUnknownError(err: unknown): string {
-  return err instanceof Error ? err.message : formatUntrustedValue(err);
+  return formatSafeUnknownError(err);
 }
 
 function assertSafePreviewPath(
@@ -1535,7 +1538,7 @@ async function startViteCliServer(options: {
     try {
       distDirStat = fs.lstatSync(resolvedDistDir);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      const msg = formatSafeUnknownError(err);
       throw new Error(`Invalid distDir "${resolvedDistDir}": cannot be inspected (${msg}).`);
     }
     if (distDirStat.isSymbolicLink() || !distDirStat.isDirectory()) {
@@ -1800,7 +1803,7 @@ export async function startSubpathStaticServer(options: {
   try {
     distDirStat = fs.lstatSync(resolvedDistDir);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const msg = formatSafeUnknownError(err);
     throw new Error(`Invalid distDir "${resolvedDistDir}": cannot be inspected (${msg}).`);
   }
   if (distDirStat.isSymbolicLink() || !distDirStat.isDirectory()) {
@@ -2882,7 +2885,7 @@ export function selectCanonicalScreenshots(
       if (err instanceof Error && err.message.startsWith('Invalid tmpShotDir')) {
         throw err;
       }
-      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      const msg = formatSafeUnknownError(err);
       throw new Error(`Invalid tmpShotDir "${resolvedTmpShotDir}": cannot inspect directory (${msg}).`);
     }
   }
@@ -3798,7 +3801,7 @@ export async function runPreviewSmoke(
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatSafeUnknownError(err);
         throw new Error(`Invalid screenshotsDir "${resolvedScreenshotsDir}": ${msg}`);
       }
     }
@@ -3810,7 +3813,7 @@ export async function runPreviewSmoke(
     try {
       canonicalScreenshotsDir = resolveCanonicalThroughExistingAncestor(resolvedScreenshotsDir);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatSafeUnknownError(err);
       throw new Error(`Invalid screenshotsDir "${resolvedScreenshotsDir}": ${msg}`);
     }
     if (resolvedArchivePath === null) {
@@ -3818,7 +3821,7 @@ export async function runPreviewSmoke(
       try {
         canonicalDistDir = resolveCanonicalThroughExistingAncestor(distDir);
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatSafeUnknownError(err);
         throw new Error(`Invalid distDir "${distDir}": ${msg}`);
       }
       if (isSameOrSubpath(canonicalDistDir, canonicalScreenshotsDir)) {
@@ -4322,7 +4325,7 @@ export async function runPreviewSmoke(
       }
     } catch (err: unknown) {
       checkAborted('Step 2 root 404 probe');
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatSafeUnknownError(err);
       subpathFailureReasons.push(`Failed to probe root 404 isolation on subpath server: ${msg}`);
     }
     checkAborted('Step 2 root 404 probe');
@@ -4558,68 +4561,266 @@ export function formatPreviewSmokeUsage(): string {
   ].join('\n');
 }
 
-export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): string {
-  const lines: string[] = [];
-  const env = report.environment;
-  lines.push(
-    `Nightcodex Preview Smoke — ${report.ok ? 'PASS' : 'FAIL'} (${report.wallDurationMs}ms) | Chrome=${env.chromeVersion} | git=${env.gitSha} | renderer=${env.rendererMode}${env.measuredHz !== undefined ? ` (${env.measuredHz}Hz)` : ''}`,
-  );
-  lines.push(
-    `Config: port=${report.options.port} seed=${report.options.seed} floors=${report.options.floors} subpath=${report.options.subpath} skipDevParity=${String(report.options.skipDevParity)}`,
-  );
-  if (report.archive !== undefined && report.archive !== null) {
-    lines.push(
-      `Archive: ${report.archive.archivePath} (files=${report.archive.fileCount}, sha256=${report.archive.archiveSha256}${report.archive.aggregateSha256 !== null ? `, buildSha256=${report.archive.aggregateSha256}` : ''})`,
+const VALUE_TAKING_PREVIEW_SMOKE_FLAGS: ReadonlySet<string> = new Set([
+  '--port',
+  '--seed',
+  '--floors',
+  '--subpath',
+  '--archive',
+  '--sha256-file',
+  '--screenshots-dir',
+]);
+
+function assertPreviewSmokePlainObject(
+  value: unknown,
+  label: string,
+): Readonly<Record<string, unknown>> {
+  if (!isPlainObject(value)) {
+    throw new Error(
+      `Invalid preview smoke report.${label} "${formatUntrustedValue(value)}" (expected plain object).`,
     );
-    lines.push(`Checksum: ${report.archive.sha256FilePath}`);
+  }
+  return value;
+}
+
+function assertPreviewSmokeDenseArray(value: unknown, label: string): readonly unknown[] {
+  if (!Array.isArray(value)) {
+    throw new Error(
+      `Invalid preview smoke report.${label} "${formatUntrustedValue(value)}" (expected array).`,
+    );
+  }
+  const snap: unknown[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    if (!(i in value)) {
+      throw new Error(`Invalid preview smoke report.${label}[${i}] (sparse array hole).`);
+    }
+    snap.push(value[i]);
+  }
+  return snap;
+}
+
+export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): string {
+  const rawReport: unknown = report;
+  if (!isPlainObject(rawReport)) {
+    throw new Error(
+      `Invalid preview smoke report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
+    );
+  }
+  const rawOk = rawReport['ok'];
+  if (typeof rawOk !== 'boolean') {
+    throw new Error(
+      `Invalid preview smoke report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
+    );
+  }
+  const env = assertPreviewSmokePlainObject(rawReport['environment'], 'environment');
+  const optionsObj = assertPreviewSmokePlainObject(rawReport['options'], 'options');
+  const rootPreview = assertPreviewSmokePlainObject(rawReport['rootPreview'], 'rootPreview');
+  const smoke = assertPreviewSmokePlainObject(rootPreview['smoke'], 'rootPreview.smoke');
+  const rootRun = assertPreviewSmokePlainObject(
+    rootPreview['playthrough'],
+    'rootPreview.playthrough',
+  );
+  const rootFramePacing = assertPreviewSmokePlainObject(
+    rootRun['framePacing'],
+    'rootPreview.playthrough.framePacing',
+  );
+  const rootLongTasks = assertPreviewSmokePlainObject(
+    rootRun['longTasks'],
+    'rootPreview.playthrough.longTasks',
+  );
+  const smokeHttpErrors = assertPreviewSmokeDenseArray(
+    smoke['httpErrors'],
+    'rootPreview.smoke.httpErrors',
+  );
+  const smokeLoadFailures = assertPreviewSmokeDenseArray(
+    smoke['loadingFailures'],
+    'rootPreview.smoke.loadingFailures',
+  );
+  const smokeResizeRaw = assertPreviewSmokeDenseArray(
+    smoke['resizeChecks'],
+    'rootPreview.smoke.resizeChecks',
+  );
+  let smokeResizePassed = 0;
+  for (let i = 0; i < smokeResizeRaw.length; i += 1) {
+    const r = assertPreviewSmokePlainObject(
+      smokeResizeRaw[i],
+      `rootPreview.smoke.resizeChecks[${i}]`,
+    );
+    if (r['passed'] === true) {
+      smokeResizePassed += 1;
+    }
+  }
+  const smokePagehideSave = assertPreviewSmokePlainObject(
+    smoke['pagehideSave'],
+    'rootPreview.smoke.pagehideSave',
+  );
+  const rootPerfNotes = assertPreviewSmokeDenseArray(
+    rootRun['perfBudgetNotes'],
+    'rootPreview.playthrough.perfBudgetNotes',
+  ).map((n) => formatUntrustedValue(n));
+
+  const rawShots = rootPreview['screenshots'];
+  let shotsSnap: { readonly passed: boolean; readonly fileLabels: readonly string[] } | null = null;
+  if (rawShots !== null && rawShots !== undefined) {
+    const shotsObj = assertPreviewSmokePlainObject(rawShots, 'rootPreview.screenshots');
+    const rawFiles = assertPreviewSmokeDenseArray(
+      shotsObj['files'],
+      'rootPreview.screenshots.files',
+    );
+    const fileLabels: string[] = [];
+    for (let i = 0; i < rawFiles.length; i += 1) {
+      const f = assertPreviewSmokePlainObject(
+        rawFiles[i],
+        `rootPreview.screenshots.files[${i}]`,
+      );
+      fileLabels.push(
+        `${formatUntrustedValue(f['filename'])}=${formatUntrustedValue(f['bytes'])}B`,
+      );
+    }
+    shotsSnap = {
+      passed: shotsObj['passed'] === true,
+      fileLabels,
+    };
+  }
+
+  const sub = assertPreviewSmokePlainObject(rawReport['subpath'], 'subpath');
+  const subRun = assertPreviewSmokePlainObject(sub['playthrough'], 'subpath.playthrough');
+  const subParity = assertPreviewSmokePlainObject(
+    sub['parityVsRootPreview'],
+    'subpath.parityVsRootPreview',
+  );
+  const subParityDiffs = assertPreviewSmokeDenseArray(
+    subParity['diffs'],
+    'subpath.parityVsRootPreview.diffs',
+  ).map((d) => formatUntrustedValue(d));
+
+  const rawArchive = rawReport['archive'];
+  const archiveObj =
+    rawArchive !== undefined && rawArchive !== null
+      ? assertPreviewSmokePlainObject(rawArchive, 'archive')
+      : null;
+
+  const devParitySkipped = rawReport['devParitySkipped'] === true;
+  const rawDevParity = rawReport['devParity'];
+  let devSnap: {
+    readonly url: string;
+    readonly ok: boolean;
+    readonly outcome: string;
+    readonly hash: string;
+    readonly domDigest: string;
+    readonly vsRootPassed: boolean;
+    readonly vsSubpathPassed: boolean;
+    readonly destroyPassed: boolean;
+    readonly mounted: string;
+    readonly preNonBlank: string;
+    readonly postShell: string;
+    readonly postCanvas: string;
+    readonly postRootChildren: string;
+    readonly destroyErrorCount: number;
+  } | null = null;
+  if (!devParitySkipped && rawDevParity !== null && rawDevParity !== undefined) {
+    const dev = assertPreviewSmokePlainObject(rawDevParity, 'devParity');
+    const devRun = assertPreviewSmokePlainObject(dev['playthrough'], 'devParity.playthrough');
+    const devVsRoot = assertPreviewSmokePlainObject(
+      dev['parityVsRootPreview'],
+      'devParity.parityVsRootPreview',
+    );
+    const devVsSub = assertPreviewSmokePlainObject(
+      dev['parityVsSubpath'],
+      'devParity.parityVsSubpath',
+    );
+    const devDestroy = assertPreviewSmokePlainObject(
+      dev['destroyLifecycle'],
+      'devParity.destroyLifecycle',
+    );
+    const devDestroyErrors = assertPreviewSmokeDenseArray(
+      devDestroy['errors'],
+      'devParity.destroyLifecycle.errors',
+    );
+    devSnap = {
+      url: formatUntrustedValue(dev['url']),
+      ok: dev['ok'] === true,
+      outcome: formatUntrustedValue(devRun['outcome']),
+      hash: formatUntrustedValue(devRun['finalStateHash']),
+      domDigest: formatUntrustedValue(devRun['browserDomDigest']),
+      vsRootPassed: devVsRoot['passed'] === true,
+      vsSubpathPassed: devVsSub['passed'] === true,
+      destroyPassed: devDestroy['passed'] === true,
+      mounted: formatUntrustedValue(devDestroy['mounted']),
+      preNonBlank: formatUntrustedValue(devDestroy['canvasNonBlankBeforeDestroy']),
+      postShell: formatUntrustedValue(devDestroy['stageShellPresentAfterDestroy']),
+      postCanvas: formatUntrustedValue(devDestroy['canvasCountAfterDestroy']),
+      postRootChildren: formatUntrustedValue(devDestroy['testRootChildCountAfterDestroy']),
+      destroyErrorCount: devDestroyErrors.length,
+    };
+  }
+
+  const failureReasonsSnap = assertPreviewSmokeDenseArray(
+    rawReport['failureReasons'],
+    'failureReasons',
+  ).map((r) => formatUntrustedValue(r));
+
+  const lines: string[] = [];
+  const rawMeasuredHz = env['measuredHz'];
+  lines.push(
+    `Nightcodex Preview Smoke — ${rawOk ? 'PASS' : 'FAIL'} (${formatUntrustedValue(rawReport['wallDurationMs'])}ms) | Chrome=${formatUntrustedValue(env['chromeVersion'])} | git=${formatUntrustedValue(env['gitSha'])} | renderer=${formatUntrustedValue(env['rendererMode'])}${rawMeasuredHz !== undefined ? ` (${formatUntrustedValue(rawMeasuredHz)}Hz)` : ''}`,
+  );
+  lines.push(
+    `Config: port=${formatUntrustedValue(optionsObj['port'])} seed=${formatUntrustedValue(optionsObj['seed'])} floors=${formatUntrustedValue(optionsObj['floors'])} subpath=${formatUntrustedValue(optionsObj['subpath'])} skipDevParity=${formatUntrustedValue(optionsObj['skipDevParity'])}`,
+  );
+  if (archiveObj !== null) {
+    const archAgg = archiveObj['aggregateSha256'];
+    lines.push(
+      `Archive: ${formatUntrustedValue(archiveObj['archivePath'])} (files=${formatUntrustedValue(archiveObj['fileCount'])}, sha256=${formatUntrustedValue(archiveObj['archiveSha256'])}${archAgg !== null && archAgg !== undefined ? `, buildSha256=${formatUntrustedValue(archAgg)}` : ''})`,
+    );
+    lines.push(`Checksum: ${formatUntrustedValue(archiveObj['sha256FilePath'])}`);
   }
   lines.push('');
 
-  const { smoke, playthrough: rootRun, screenshots } = report.rootPreview;
   lines.push(
-    `[Step 1] Root vite preview (${report.rootPreview.url}): ${report.rootPreview.ok ? 'PASS' : 'FAIL'}`,
+    `[Step 1] Root vite preview (${formatUntrustedValue(rootPreview['url'])}): ${rootPreview['ok'] === true ? 'PASS' : 'FAIL'}`,
   );
   lines.push(
-    `  smoke: canvas=${smoke.canvasWidth}x${smoke.canvasHeight} nonBlank=${String(smoke.canvasNonBlank)} chunks=${smoke.emittedChunkCount} (js=${smoke.jsChunkCount}, css=${smoke.cssChunkCount}) httpErrors=${smoke.httpErrors.length} loadFail=${smoke.loadingFailures.length} resize=${smoke.resizeChecks.filter((r) => r.passed).length}/${smoke.resizeChecks.length} pagehideSave=${smoke.pagehideSave.passed ? 'OK' : 'FAIL'} unloadErrors=${smoke.unloadErrorCount}`,
+    `  smoke: canvas=${formatUntrustedValue(smoke['canvasWidth'])}x${formatUntrustedValue(smoke['canvasHeight'])} nonBlank=${formatUntrustedValue(smoke['canvasNonBlank'])} chunks=${formatUntrustedValue(smoke['emittedChunkCount'])} (js=${formatUntrustedValue(smoke['jsChunkCount'])}, css=${formatUntrustedValue(smoke['cssChunkCount'])}) httpErrors=${smokeHttpErrors.length} loadFail=${smokeLoadFailures.length} resize=${smokeResizePassed}/${smokeResizeRaw.length} pagehideSave=${smokePagehideSave['passed'] === true ? 'OK' : 'FAIL'} unloadErrors=${formatUntrustedValue(smoke['unloadErrorCount'])}`,
   );
   lines.push(
-    `  playthrough: outcome=${rootRun.outcome} floor=${rootRun.floorReached}/${rootRun.floors} (final=${rootRun.finalFloor}) steps=${rootRun.stepsTaken} battlesWon=${rootRun.battlesWon} pacts=${rootRun.pactsSucceeded} relics=${rootRun.relicsCollected} chunks=${rootRun.emittedChunkCount} hash=${rootRun.finalStateHash} domDigest=${rootRun.browserDomDigest} rAF=${rootRun.framePacing.effectiveHz}Hz(max=${rootRun.framePacing.maxFrameMs}ms,lt=${rootRun.longTasks.gameplayCount})`,
+    `  playthrough: outcome=${formatUntrustedValue(rootRun['outcome'])} floor=${formatUntrustedValue(rootRun['floorReached'])}/${formatUntrustedValue(rootRun['floors'])} (final=${formatUntrustedValue(rootRun['finalFloor'])}) steps=${formatUntrustedValue(rootRun['stepsTaken'])} battlesWon=${formatUntrustedValue(rootRun['battlesWon'])} pacts=${formatUntrustedValue(rootRun['pactsSucceeded'])} relics=${formatUntrustedValue(rootRun['relicsCollected'])} chunks=${formatUntrustedValue(rootRun['emittedChunkCount'])} hash=${formatUntrustedValue(rootRun['finalStateHash'])} domDigest=${formatUntrustedValue(rootRun['browserDomDigest'])} rAF=${formatUntrustedValue(rootFramePacing['effectiveHz'])}Hz(max=${formatUntrustedValue(rootFramePacing['maxFrameMs'])}ms,lt=${formatUntrustedValue(rootLongTasks['gameplayCount'])})`,
   );
-  if (rootRun.perfBudgetNotes.length > 0) {
-    lines.push(`  perfNotes: ${rootRun.perfBudgetNotes.join(' | ')}`);
+  if (rootPerfNotes.length > 0) {
+    lines.push(`  perfNotes: ${rootPerfNotes.join(' | ')}`);
   }
-  if (screenshots !== null) {
+  if (shotsSnap !== null) {
     lines.push(
-      `  screenshots: ${screenshots.passed ? 'PASS' : 'FAIL'} (${screenshots.files.map((f) => `${f.filename}=${f.bytes}B`).join(', ')})`,
+      `  screenshots: ${shotsSnap.passed ? 'PASS' : 'FAIL'} (${shotsSnap.fileLabels.join(', ')})`,
     );
   }
 
-  const sub = report.subpath;
-  lines.push(`[Step 2] Subpath (${sub.url}): ${sub.ok ? 'PASS' : 'FAIL'}`);
   lines.push(
-    `  isolation: rootIndex404=${String(sub.rootIndex404Verified)} rootAsset404=${String(sub.rootAsset404Verified)} canvasNonBlank=${String(sub.canvasNonBlank)} chunks=${sub.playthrough.emittedChunkCount}`,
+    `[Step 2] Subpath (${formatUntrustedValue(sub['url'])}): ${sub['ok'] === true ? 'PASS' : 'FAIL'}`,
   );
   lines.push(
-    `  playthrough: outcome=${sub.playthrough.outcome} hash=${sub.playthrough.finalStateHash} domDigest=${sub.playthrough.browserDomDigest} parityVsRoot=${sub.parityVsRootPreview.passed ? 'EXACT' : `DIFF(${sub.parityVsRootPreview.diffs.join(', ')})`}`,
+    `  isolation: rootIndex404=${formatUntrustedValue(sub['rootIndex404Verified'])} rootAsset404=${formatUntrustedValue(sub['rootAsset404Verified'])} canvasNonBlank=${formatUntrustedValue(sub['canvasNonBlank'])} chunks=${formatUntrustedValue(subRun['emittedChunkCount'])}`,
+  );
+  lines.push(
+    `  playthrough: outcome=${formatUntrustedValue(subRun['outcome'])} hash=${formatUntrustedValue(subRun['finalStateHash'])} domDigest=${formatUntrustedValue(subRun['browserDomDigest'])} parityVsRoot=${subParity['passed'] === true ? 'EXACT' : `DIFF(${subParityDiffs.join(', ')})`}`,
   );
 
-  if (report.devParitySkipped || report.devParity === null) {
+  if (devSnap === null) {
     lines.push('[Step 3] Vite dev parity & destroy lifecycle: SKIPPED (--skip-dev-parity)');
   } else {
-    const dev = report.devParity;
-    lines.push(`[Step 3] Vite dev parity & destroy (${dev.url}): ${dev.ok ? 'PASS' : 'FAIL'}`);
+    lines.push(`[Step 3] Vite dev parity & destroy (${devSnap.url}): ${devSnap.ok ? 'PASS' : 'FAIL'}`);
     lines.push(
-      `  playthrough: outcome=${dev.playthrough.outcome} hash=${dev.playthrough.finalStateHash} domDigest=${dev.playthrough.browserDomDigest} vsRoot=${dev.parityVsRootPreview.passed ? 'EXACT' : 'DIFF'} vsSubpath=${dev.parityVsSubpath.passed ? 'EXACT' : 'DIFF'}`,
+      `  playthrough: outcome=${devSnap.outcome} hash=${devSnap.hash} domDigest=${devSnap.domDigest} vsRoot=${devSnap.vsRootPassed ? 'EXACT' : 'DIFF'} vsSubpath=${devSnap.vsSubpathPassed ? 'EXACT' : 'DIFF'}`,
     );
     lines.push(
-      `  destroy(): ${dev.destroyLifecycle.passed ? 'PASS' : 'FAIL'} (mounted=${String(dev.destroyLifecycle.mounted)}, preNonBlank=${String(dev.destroyLifecycle.canvasNonBlankBeforeDestroy)}, postShell=${String(dev.destroyLifecycle.stageShellPresentAfterDestroy)}, postCanvas=${dev.destroyLifecycle.canvasCountAfterDestroy}, postRootChildren=${dev.destroyLifecycle.testRootChildCountAfterDestroy}, errors=${dev.destroyLifecycle.errors.length})`,
+      `  destroy(): ${devSnap.destroyPassed ? 'PASS' : 'FAIL'} (mounted=${devSnap.mounted}, preNonBlank=${devSnap.preNonBlank}, postShell=${devSnap.postShell}, postCanvas=${devSnap.postCanvas}, postRootChildren=${devSnap.postRootChildren}, errors=${devSnap.destroyErrorCount})`,
     );
   }
 
-  if (report.failureReasons.length > 0) {
+  if (failureReasonsSnap.length > 0) {
     lines.push('');
-    lines.push(`Failures (${report.failureReasons.length}):`);
-    for (const reason of report.failureReasons) {
+    lines.push(`Failures (${failureReasonsSnap.length}):`);
+    for (const reason of failureReasonsSnap) {
       lines.push(`  - ${reason}`);
     }
   }
@@ -4637,7 +4838,7 @@ function isMainModule(): boolean {
 
 async function runCli(): Promise<void> {
   const rawArgs = process.argv.slice(2);
-  const wantsJson = rawArgs.includes('--json');
+  const wantsJson = wantsJsonFlagFromRawArgs(rawArgs, VALUE_TAKING_PREVIEW_SMOKE_FLAGS);
   const cliAbortController = new AbortController();
   let receivedSignal: NodeJS.Signals | null = null;
   const onSigInt = (): void => {
@@ -4676,7 +4877,7 @@ async function runCli(): Promise<void> {
       process.exitCode = 1;
     }
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatSafeUnknownError(err);
     if (wantsJson) {
       const errorPayload: Record<string, unknown> = {
         ok: false,

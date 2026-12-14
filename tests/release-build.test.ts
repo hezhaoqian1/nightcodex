@@ -27,6 +27,7 @@ import {
   runSingleCleanBuild,
   scanArtifactExternalUrls,
   verifyBuildOutput,
+  wantsJsonFlagFromRawArgs,
   type BuildManifest,
   type ReleaseBuildPassResult,
   type ReleaseBuildReport,
@@ -4417,5 +4418,224 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('Commit 19g (F1/F2/F3/F4/F5): linear O(N) SVG URL scan without stack overflow, deep-snapshotted budgets/manifest/attrs/scripts, value-aware wantsJson, and hardened formatHumanReport', () => {
+    // F1: 6000 percent-encoded SVG xmlns runs (~228 KB) must complete in O(N) time with O(1) stack (no RangeError)
+    const bigSvgContent =
+      'data:image/svg+xml,' + 'xmlns=%22http://www.w3.org/2000/svg%22'.repeat(6000);
+    const t0 = performance.now();
+    const svgScan = scanArtifactExternalUrls({
+      relPosixPath: 'assets/app.js',
+      content: bigSvgContent,
+    });
+    const svgElapsedMs = performance.now() - t0;
+    expect(svgScan.allowlistedCount).toBe(6000);
+    expect(svgScan.findings).toEqual([]);
+    expect(svgElapsedMs).toBeLessThan(200);
+
+    // F1b: smuggled external URL immediately following %22 must still be caught!
+    const smuggledScan = scanArtifactExternalUrls({
+      relPosixPath: 'assets/app.js',
+      content:
+        'data:image/svg+xml,' +
+        'xmlns=%22http://www.w3.org/2000/svg%22'.repeat(50) +
+        'http://evil.example/leak',
+    });
+    expect(smuggledScan.allowlistedCount).toBe(50);
+    expect(smuggledScan.findings).toEqual([
+      { kind: 'external-url', value: 'http://evil.example/leak' },
+    ]);
+
+    // F2a: flipping budgets.maxTotalJsRawBytes (1000 -> NaN) must be snapshotted once (never bypass to ok=true!)
+    let maxJsReads = 0;
+    const fiveMbManifest: BuildManifest = {
+      schemaVersion: 1,
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      base: './',
+      phaserVersion: '3.90.0',
+      viteVersion: '8.4.0',
+      entry: { html: 'index.html', scripts: ['assets/index-AAAAAAAA.js'], stylesheets: [] },
+      totals: {
+        fileCount: 1,
+        rawBytes: 5_000_000,
+        decimalKb: 5000,
+        gzipBytes: 1_000_000,
+        gzipDecimalKb: 1000,
+        jsRawBytes: 5_000_000,
+        jsGzipBytes: 1_000_000,
+        cssRawBytes: 0,
+        cssGzipBytes: 0,
+        htmlRawBytes: 0,
+        htmlGzipBytes: 0,
+      },
+      files: [
+        {
+          path: 'assets/index-AAAAAAAA.js',
+          kind: 'js',
+          rawBytes: 5_000_000,
+          decimalKb: 5000,
+          gzipBytes: 1_000_000,
+          gzipDecimalKb: 1000,
+          sha256: 'a'.repeat(64),
+        },
+      ],
+      aggregateSha256: 'b'.repeat(64),
+    };
+    const flippingBudgets = {
+      ...DEFAULT_RELEASE_BUDGETS,
+      requiredChunks: ['index'],
+      chunkBudgets: { index: { maxRawBytes: 90_000_000, maxGzipBytes: 90_000_000 } },
+      get maxTotalJsRawBytes(): number {
+        maxJsReads += 1;
+        return maxJsReads === 1 ? 1000 : Number.NaN;
+      },
+    };
+    const evalA = evaluateBuildBudgets(fiveMbManifest, flippingBudgets);
+    expect(maxJsReads).toBe(1);
+    expect(evalA.ok).toBe(false);
+    expect(evalA.violations.some((v) => v.scope === 'total-js' && v.metric === 'rawBytes')).toBe(true);
+
+    // F2b: flipping manifest.files[0].rawBytes (5_000_000 -> NaN) must be snapshotted once (never bypass!)
+    let rawBytesReads = 0;
+    const flippingFilesManifest: BuildManifest = {
+      ...fiveMbManifest,
+      totals: { ...fiveMbManifest.totals, jsRawBytes: 500 },
+      files: [
+        {
+          path: 'assets/index-AAAAAAAA.js',
+          kind: 'js',
+          get rawBytes(): number {
+            rawBytesReads += 1;
+            return rawBytesReads === 1 ? 5_000_000 : Number.NaN;
+          },
+          decimalKb: 5000,
+          gzipBytes: 100,
+          gzipDecimalKb: 0.1,
+          sha256: 'a'.repeat(64),
+        },
+      ],
+    };
+    const strictBudgets = {
+      ...DEFAULT_RELEASE_BUDGETS,
+      requiredChunks: ['index'],
+      chunkBudgets: { index: { maxRawBytes: 90_000_000, maxGzipBytes: 90_000_000 } },
+      maxTotalJsRawBytes: 1000,
+    };
+    const evalB = evaluateBuildBudgets(flippingFilesManifest, strictBudgets);
+    expect(rawBytesReads).toBe(1);
+    expect(evalB.ok).toBe(false);
+    expect(evalB.violations.some((v) => v.scope === 'total-js' && v.metric === 'rawBytes')).toBe(true);
+
+    // F3b: scanArtifactExternalUrls snapshots attrEntries[j].value once (flipping to null must not throw TypeError)
+    let attrValReads = 0;
+    const attrScan = scanArtifactExternalUrls({
+      relPosixPath: 'index.html',
+      content: '<html></html>',
+      cachedHtmlTags: [
+        {
+          tagName: 'script',
+          attrs: new Map([['src', './assets/app.js']]),
+          attrEntries: [
+            {
+              name: 'src',
+              get value(): string {
+                attrValReads += 1;
+                return attrValReads === 1 ? './assets/app.js' : (null as unknown as string);
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(attrValReads).toBe(1);
+    expect(attrScan.findings).toEqual([]);
+
+    // F3c: buildArtifactManifest snapshots verification.scripts and element once
+    const tmp = makeTempDir('nightcodex-build-c19g-');
+    try {
+      const outDir = path.join(tmp, 'dist');
+      writeValidFixture(outDir);
+      fs.writeFileSync(
+        path.join(tmp, 'package.json'),
+        JSON.stringify({ name: 'c19g-demo', version: '1.0.0', dependencies: { phaser: '3.90.0' } }),
+        'utf8',
+      );
+      const baseVer = verifyBuildOutput(outDir);
+      let scriptsPropReads = 0;
+      let scriptElemReads = 0;
+      const singleScriptArr: string[] = [];
+      Object.defineProperty(singleScriptArr, '0', {
+        enumerable: true,
+        get(): string {
+          scriptElemReads += 1;
+          return scriptElemReads === 1 ? (baseVer.scripts[0] ?? 'assets/app.js') : (123 as unknown as string);
+        },
+      });
+      const manifestRes = buildArtifactManifest(
+        tmp,
+        outDir,
+        {
+          ...baseVer,
+          get scripts(): readonly string[] {
+            scriptsPropReads += 1;
+            return scriptsPropReads === 1 ? singleScriptArr : (null as unknown as readonly string[]);
+          },
+        },
+        './',
+      );
+      expect(scriptsPropReads).toBe(1);
+      expect(scriptElemReads).toBe(1);
+      expect(typeof manifestRes.entry.scripts[0]).toBe('string');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // F4: CLI --out-dir --json must emit human stderr error, NOT JSON stdout
+    const cliProc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/build.ts', '--out-dir', '--json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true },
+    );
+    expect(cliProc.status).toBe(1);
+    expect(cliProc.stdout.trim()).toBe('');
+    expect(stripNodeExperimentalWarnings(cliProc.stderr)).toMatch(/Error:/);
+
+    // F5: formatHumanReport rejects null/non-object cleanly (not raw TypeError)
+    for (const bad of [null, undefined, 'bad', {}] as unknown[]) {
+      expect(() => {
+        try {
+          formatHumanReport(bad as ReleaseBuildReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release build report/i);
+    }
+
+    // R1 F2: readRegularFileSafeBounded returns ok:false even when thrown Error has throwing .message getter
+    const hostileErr = Object.defineProperty(new Error('x'), 'message', {
+      get() {
+        throw new Error('msg-getter-boom');
+      },
+    });
+    const safeReadRes = readRegularFileSafeBounded({
+      get filePath(): string {
+        throw hostileErr;
+      },
+      maxBytes: 100,
+      label: 'x',
+    });
+    expect(safeReadRes.ok).toBe(false);
+
+    // R1 F3: wantsJsonFlagFromRawArgs handles null / non-Set valueTakingFlags without throwing TypeError
+    expect(
+      wantsJsonFlagFromRawArgs(['--out-dir', '--json'], null as unknown as ReadonlySet<string>),
+    ).toBe(true);
+    expect(
+      wantsJsonFlagFromRawArgs(['--out-dir', 'dist'], {} as unknown as ReadonlySet<string>),
+    ).toBe(false);
   });
 });

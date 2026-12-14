@@ -3767,4 +3767,109 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19g (F2c/F3a/F5): deep-snapshots budgets in diffReleaseManifests, snapshots size caps once in loadManifestFromReleaseInput, and hardens formatDiffHumanReport', () => {
+    const baseManifest = makeManifest({ packageVersion: '0.1.0' });
+    const headManifest = makeManifest({
+      packageVersion: '0.2.0',
+      chunkSizes: { 'sim-core': { rawBytes: 240_000, gzipBytes: 60_000 } },
+    });
+
+    // F2c: flipping budgets.maxTotalJsRawBytes (1000 -> 99_999_999) must be read strictly once -> consistent headBudgets & totalsDiff.budgets
+    let maxJsReads = 0;
+    const flippingBudgets: ReleaseBudgetConfig = {
+      ...DEFAULT_RELEASE_BUDGETS,
+      get maxTotalJsRawBytes(): number {
+        maxJsReads += 1;
+        return maxJsReads === 1 ? 1000 : 99_999_999;
+      },
+    };
+    const diffReport = diffReleaseManifests(baseManifest, headManifest, {
+      budgets: flippingBudgets,
+      thresholds: { failOnBudget: true },
+    });
+    expect(maxJsReads).toBe(1);
+    expect(diffReport.headBudgets.ok).toBe(false);
+    expect(diffReport.totalsDiff.budgets.jsRaw.overBudget).toBe(true);
+    expect(diffReport.totalsDiff.budgets.jsRaw.limitBytes).toBe(1000);
+
+    // F3a: loadManifestFromReleaseInput snapshots maxManifestBytes once (100 -> 99_999_999 must enforce 100-byte cap!)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightcodex-diff-c19g-'));
+    try {
+      const mPath = path.join(tmpDir, 'manifest.json');
+      fs.writeFileSync(mPath, `${JSON.stringify(headManifest, null, 2)}\n`, 'utf8');
+      let capReads = 0;
+      expect(() =>
+        loadManifestFromReleaseInput(mPath, {
+          get maxManifestBytes(): number {
+            capReads += 1;
+            return capReads === 1 ? 100 : 99_999_999;
+          },
+        }),
+      ).toThrow(/exceeds safety cap|maxBytes|100/i);
+      expect(capReads).toBe(1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // F5: formatDiffHumanReport rejects null/non-object cleanly (not raw TypeError)
+    for (const bad of [null, undefined, 'bad', {}] as unknown[]) {
+      expect(() => {
+        try {
+          formatDiffHumanReport(bad as Parameters<typeof formatDiffHumanReport>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release diff report/i);
+    }
+
+    // R1 F4: formatDiffHumanReport rejects non-boolean overBudget / headBudgets.ok / gates.ok / gates.checks[0].ok
+    const validDiff = diffReleaseManifests(baseManifest, headManifest, {
+      thresholds: { failOnBudget: true },
+    });
+    expect(() =>
+      formatDiffHumanReport({
+        ...validDiff,
+        totalsDiff: {
+          ...validDiff.totalsDiff,
+          budgets: {
+            ...validDiff.totalsDiff.budgets,
+            jsRaw: {
+              ...validDiff.totalsDiff.budgets.jsRaw,
+              overBudget: 'true' as unknown as boolean,
+            },
+          },
+        },
+      }),
+    ).toThrow(/Invalid release diff report\.totalsDiff\.budgets\.jsRaw\.overBudget/i);
+    expect(() =>
+      formatDiffHumanReport({
+        ...validDiff,
+        chunkDiffs: [{ ...validDiff.chunkDiffs[0]!, overBudget: 'true' as unknown as boolean }],
+      }),
+    ).toThrow(/Invalid release diff report\.chunkDiffs\[0\]\.overBudget/i);
+    expect(() =>
+      formatDiffHumanReport({
+        ...validDiff,
+        headBudgets: { ...validDiff.headBudgets, ok: 'false' as unknown as boolean },
+      }),
+    ).toThrow(/Invalid release diff report\.headBudgets\.ok/i);
+    expect(() =>
+      formatDiffHumanReport({
+        ...validDiff,
+        gates: { ...validDiff.gates, ok: 'false' as unknown as boolean },
+      }),
+    ).toThrow(/Invalid release diff report\.gates\.ok/i);
+    expect(() =>
+      formatDiffHumanReport({
+        ...validDiff,
+        gates: {
+          ...validDiff.gates,
+          checks: [{ ...validDiff.gates.checks[0]!, ok: 'false' as unknown as boolean }],
+        },
+      }),
+    ).toThrow(/Invalid release diff report\.gates\.checks\[0\]\.ok/i);
+  });
 });
