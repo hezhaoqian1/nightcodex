@@ -32,6 +32,7 @@ import {
   MAX_NOTICE_DETAIL_LEN,
   MAX_NOTICE_TITLE_LEN,
   MAX_RELICS,
+  MAX_SAFE_META_ARRAY_SCAN,
   MIN_VALID_CODEX_TOTAL_SPECIES,
   cloneChronicleEntries,
   cloneChronicleEntry,
@@ -56,6 +57,7 @@ import {
   isValidSafeIdArray,
   mergeChronicleEntries,
   mergeDifficultyRecords,
+  readBoundedArrayLength,
   safeNonNegInt,
   sanitizeChronicleForMeta,
   sanitizeDifficultyRecordsForMeta,
@@ -341,13 +343,18 @@ export function summarizeMetaChronicle(
   }
 
   const recentRuns: RunChronicleEntry[] = [];
-  if (Array.isArray(safeMeta?.chronicle)) {
-    for (
-      let i = 0;
-      i < safeMeta.chronicle.length && recentRuns.length < MAX_CHRONICLE_ENTRIES;
-      i += 1
-    ) {
-      const entry = safeMeta.chronicle[i];
+  const rawChronicle = safeMeta?.chronicle;
+  const chronicleLen = readBoundedArrayLength(rawChronicle, MAX_SAFE_META_ARRAY_SCAN);
+  if (chronicleLen !== null) {
+    const chronicleList = rawChronicle as readonly unknown[];
+    for (let i = 0; i < chronicleLen; i += 1) {
+      if (recentRuns.length >= MAX_CHRONICLE_ENTRIES) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(chronicleList, i)) {
+        continue;
+      }
+      const entry = chronicleList[i];
       if (isValidChronicleEntry(entry) && unlockedDifficultySet.has(entry.difficulty)) {
         recentRuns.push(cloneChronicleEntry(entry));
       }
@@ -384,14 +391,16 @@ function isSafePackContent(content: unknown): content is ContentPack {
 
 function collectSafePackIds(items: unknown, filterUnsafeTrimmed = false): ReadonlySet<string> {
   const ids = new Set<string>();
-  if (!Array.isArray(items)) {
+  const len = readBoundedArrayLength(items, MAX_SAFE_META_ARRAY_SCAN);
+  if (len === null) {
     return ids;
   }
-  for (let i = 0; i < items.length; i += 1) {
-    if (!(i in items)) {
+  const list = items as readonly unknown[];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(list, i)) {
       continue;
     }
-    const item: unknown = items[i];
+    const item: unknown = list[i];
     if (item !== null && item !== undefined && typeof item === 'object' && !Array.isArray(item)) {
       const id = (item as { readonly id?: unknown }).id;
       if (typeof id === 'string') {
@@ -422,11 +431,13 @@ const VALID_ELEMENT_SET_FOR_META: ReadonlySet<string> = new Set([
 ]);
 
 function isDenseArrayForPack(value: unknown): value is readonly unknown[] {
-  if (!Array.isArray(value)) {
+  const len = readBoundedArrayLength(value, MAX_SAFE_META_ARRAY_SCAN);
+  if (len === null) {
     return false;
   }
-  for (let i = 0; i < value.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, i)) {
+  const list = value as readonly unknown[];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(list, i)) {
       return false;
     }
   }
@@ -938,15 +949,17 @@ export function isValidMetaUnlockNotice(value: unknown): value is MetaUnlockNoti
 }
 
 export function isValidMetaUnlockNotices(value: unknown): value is readonly MetaUnlockNotice[] {
-  if (!Array.isArray(value) || value.length > MAX_META_UNLOCK_NOTICES) {
+  const len = readBoundedArrayLength(value, MAX_META_UNLOCK_NOTICES);
+  if (len === null) {
     return false;
   }
+  const list = value as readonly unknown[];
   const seenIds = new Set<string>();
-  for (let i = 0; i < value.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(value, i)) {
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(list, i)) {
       return false;
     }
-    const item = value[i];
+    const item = list[i];
     if (!isValidMetaUnlockNotice(item) || seenIds.has(item.id)) {
       return false;
     }
@@ -1431,12 +1444,20 @@ export function mergeMetaProgressMonotonic(
 
   const relicSet = new Set<string>();
   const addRelics = (list: readonly string[] | undefined): void => {
-    if (!Array.isArray(list)) {
+    const len = readBoundedArrayLength(list, MAX_SAFE_META_ARRAY_SCAN);
+    if (len === null) {
       return;
     }
-    for (let i = 0; i < list.length; i += 1) {
-      const id = list[i];
-      if (isValidNonEmptyId(id) && knownRelicIds.has(id) && relicSet.size < MAX_ID_ARRAY_LEN) {
+    const arr = list as readonly unknown[];
+    for (let i = 0; i < len; i += 1) {
+      if (relicSet.size >= MAX_ID_ARRAY_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+        continue;
+      }
+      const id = arr[i];
+      if (isValidNonEmptyId(id) && knownRelicIds.has(id)) {
         relicSet.add(id);
       }
     }
@@ -1561,25 +1582,33 @@ export function mergeMetaProgressMonotonic(
   const authRuleById = buildUnlockedRuleMap(evaluated);
   const defaultStarters = resolveDefaultStarterSpeciesIds(pack);
 
-  const isValidStarterSelection = (candidate: readonly string[] | undefined): boolean => {
-    if (!Array.isArray(candidate) || candidate.length < 1 || candidate.length > 3) {
-      return false;
+  const pickValidStarterSelection = (
+    candidate: readonly string[] | undefined,
+  ): readonly string[] | null => {
+    const len = readBoundedArrayLength(candidate, 3);
+    if (len === null || len < 1) {
+      return null;
     }
+    const arr = candidate as readonly unknown[];
     const seen = new Set<string>();
-    for (let i = 0; i < candidate.length; i += 1) {
-      const id = candidate[i]!;
+    const picked: string[] = [];
+    for (let i = 0; i < len; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+        return null;
+      }
+      const id = arr[i];
       if (!isValidNonEmptyId(id) || seen.has(id) || !authStarterSet.has(id)) {
-        return false;
+        return null;
       }
       seen.add(id);
+      picked.push(id);
     }
-    return true;
+    return picked;
   };
-  const selectedStarterIds = isValidStarterSelection(existing.selectedStarterIds)
-    ? [...existing.selectedStarterIds!]
-    : isValidStarterSelection(incoming.selectedStarterIds)
-      ? [...incoming.selectedStarterIds!]
-      : [...defaultStarters];
+  const selectedStarterIds =
+    pickValidStarterSelection(existing.selectedStarterIds) ??
+    pickValidStarterSelection(incoming.selectedStarterIds) ??
+    [...defaultStarters];
 
   const selectedStartingRelicId =
     resolveValidSelectedStartingRelicId(existing.selectedStartingRelicId, authRelicSet) ??
@@ -1626,11 +1655,19 @@ export function mergeMetaProgressMonotonic(
   const mergedNotices: MetaUnlockNotice[] = [];
   const seenNoticeIds = new Set<string>();
   const addNotices = (list: readonly MetaUnlockNotice[] | undefined): void => {
-    if (!Array.isArray(list)) {
+    const len = readBoundedArrayLength(list, MAX_SAFE_META_ARRAY_SCAN);
+    if (len === null) {
       return;
     }
-    for (let i = 0; i < list.length && mergedNotices.length < MAX_META_UNLOCK_NOTICES; i += 1) {
-      const notice = list[i];
+    const arr = list as readonly unknown[];
+    for (let i = 0; i < len; i += 1) {
+      if (mergedNotices.length >= MAX_META_UNLOCK_NOTICES) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+        continue;
+      }
+      const notice = arr[i];
       if (
         isValidMetaUnlockNotice(notice) &&
         !seenNoticeIds.has(notice.id) &&

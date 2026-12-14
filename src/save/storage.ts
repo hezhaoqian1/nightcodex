@@ -75,9 +75,11 @@ import {
   MAX_BOUNDED_RUN_INT,
   MAX_CODEX_ENTRIES,
   MAX_ID_ARRAY_LEN,
+  MAX_ID_LENGTH,
   MAX_META_UNLOCK_NOTICES,
   MAX_RELICS,
   MAX_SAFE_JSON_SCAN_DEPTH,
+  MAX_SAFE_META_ARRAY_SCAN,
   compareCodeUnits,
   containsUnsafeOwnKey,
   hasOnlyAllowedKeys,
@@ -90,6 +92,7 @@ import {
   isUnsafeKey,
   isValidNonEmptyId,
   isValidSafeIdArray,
+  readBoundedArrayLength,
   safeNonNegInt,
 } from './chronicleCore';
 import {
@@ -15316,22 +15319,34 @@ export function saveMetaProgress(
 
     const unlockedRelicIds: string[] = [];
     const rawUnlockedRelicIds = meta.unlockedRelicIds;
-    if (Array.isArray(rawUnlockedRelicIds)) {
-      for (const raw of rawUnlockedRelicIds) {
+    const rawUnlockedRelicIdsLen = readBoundedArrayLength(
+      rawUnlockedRelicIds,
+      MAX_SAFE_META_ARRAY_SCAN,
+    );
+    if (rawUnlockedRelicIdsLen !== null) {
+      const relicList = rawUnlockedRelicIds as readonly unknown[];
+      const seenRelicIds = new Set<string>();
+      for (let i = 0; i < rawUnlockedRelicIdsLen; i += 1) {
+        if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
+          break;
+        }
+        if (!Object.prototype.hasOwnProperty.call(relicList, i)) {
+          continue;
+        }
+        const raw = relicList[i];
         if (typeof raw !== 'string') {
           continue;
         }
         const trimmed = raw.trim();
         if (
           trimmed.length > 0 &&
+          trimmed.length <= MAX_ID_LENGTH &&
           !isUnsafeKey(trimmed) &&
           effectiveKnownRelicIds.has(trimmed) &&
-          !unlockedRelicIds.includes(trimmed)
+          !seenRelicIds.has(trimmed)
         ) {
+          seenRelicIds.add(trimmed);
           unlockedRelicIds.push(trimmed);
-          if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
-            break;
-          }
         }
       }
     }
@@ -15447,13 +15462,22 @@ export function saveMetaProgress(
 
     const filteredUnlocks: MetaUnlockNotice[] = [];
     const rawLastRunUnlocks = meta.lastRunUnlocks;
-    if (Array.isArray(rawLastRunUnlocks)) {
+    const rawLastRunUnlocksLen = readBoundedArrayLength(
+      rawLastRunUnlocks,
+      MAX_SAFE_META_ARRAY_SCAN,
+    );
+    if (rawLastRunUnlocksLen !== null) {
+      const unlockList = rawLastRunUnlocks as readonly unknown[];
       const seenNoticeIds = new Set<string>();
-      for (const notice of rawLastRunUnlocks) {
-        if (
-          filteredUnlocks.length >= MAX_META_UNLOCK_NOTICES ||
-          !isValidMetaUnlockNotice(notice)
-        ) {
+      for (let i = 0; i < rawLastRunUnlocksLen; i += 1) {
+        if (filteredUnlocks.length >= MAX_META_UNLOCK_NOTICES) {
+          break;
+        }
+        if (!Object.prototype.hasOwnProperty.call(unlockList, i)) {
+          continue;
+        }
+        const notice = unlockList[i];
+        if (!isValidMetaUnlockNotice(notice)) {
           continue;
         }
         const clonedNotice = cloneMetaUnlockNotices([notice])[0];
@@ -15476,8 +15500,9 @@ export function saveMetaProgress(
       }
     }
     const lastRunUnlocks: readonly MetaUnlockNotice[] = filteredUnlocks;
+    const rawChronicle = meta.chronicle;
     const firstPassChronicle = sanitizeChronicleForMeta(
-      meta.chronicle,
+      rawChronicle,
       bestFloor,
       runsCompleted,
       runsAttempted,
@@ -16670,22 +16695,41 @@ export function hasCodexChanged(prev: CodexSnapshot, next: CodexSnapshot): boole
 }
 
 export function hasNewRelics(meta: MetaProgress | null, state: RunState): boolean {
-  if (!isPlainRecord(state) || !Array.isArray(state['relics']) || state['relics'].length === 0) {
+  if (!isPlainRecord(state)) {
+    return false;
+  }
+  const rawStateRelics = state['relics'];
+  const stateRelicsLen = readBoundedArrayLength(rawStateRelics, MAX_SAFE_META_ARRAY_SCAN);
+  if (stateRelicsLen === null || stateRelicsLen === 0) {
     return false;
   }
   const held = new Set<string>();
-  if (isPlainRecord(meta) && Array.isArray(meta['unlockedRelicIds'])) {
-    for (const raw of meta['unlockedRelicIds']) {
-      if (typeof raw !== 'string') {
-        continue;
-      }
-      const trimmed = raw.trim();
-      if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
-        held.add(trimmed);
+  if (isPlainRecord(meta)) {
+    const rawUnlocked = meta['unlockedRelicIds'];
+    const unlockedLen = readBoundedArrayLength(rawUnlocked, MAX_SAFE_META_ARRAY_SCAN);
+    if (unlockedLen !== null) {
+      const unlockedList = rawUnlocked as readonly unknown[];
+      for (let i = 0; i < unlockedLen; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(unlockedList, i)) {
+          continue;
+        }
+        const raw = unlockedList[i];
+        if (typeof raw !== 'string') {
+          continue;
+        }
+        const trimmed = raw.trim();
+        if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
+          held.add(trimmed);
+        }
       }
     }
   }
-  for (const relic of state['relics']) {
+  const stateRelicList = rawStateRelics as readonly unknown[];
+  for (let i = 0; i < stateRelicsLen; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(stateRelicList, i)) {
+      continue;
+    }
+    const relic = stateRelicList[i];
     const trimmed =
       isPlainRecord(relic) && typeof relic['id'] === 'string' ? relic['id'].trim() : '';
     if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !held.has(trimmed)) {
@@ -16724,23 +16768,46 @@ export function mergeMetaFromRun(
   },
 ): MetaProgress {
   const unlockedRelicIds: string[] = [];
-  if (Array.isArray(prev?.unlockedRelicIds)) {
-    for (const raw of prev.unlockedRelicIds) {
+  const seenUnlockedRelics = new Set<string>();
+  const rawPrevUnlocked = prev?.unlockedRelicIds;
+  const prevUnlockedLen = readBoundedArrayLength(rawPrevUnlocked, MAX_SAFE_META_ARRAY_SCAN);
+  if (prevUnlockedLen !== null) {
+    const relicList = rawPrevUnlocked as readonly unknown[];
+    for (let i = 0; i < prevUnlockedLen; i += 1) {
+      if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(relicList, i)) {
+        continue;
+      }
+      const raw = relicList[i];
       if (typeof raw !== 'string') {
         continue;
       }
       const trimmed = raw.trim();
-      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !seenUnlockedRelics.has(trimmed)) {
+        seenUnlockedRelics.add(trimmed);
         unlockedRelicIds.push(trimmed);
       }
     }
   }
   const safeState = isPlainRecord(state) ? state : null;
-  if (safeState !== null && Array.isArray(safeState['relics'])) {
-    for (const relic of safeState['relics']) {
+  const rawStateRelics = safeState !== null ? safeState['relics'] : undefined;
+  const stateRelicsLen = readBoundedArrayLength(rawStateRelics, MAX_SAFE_META_ARRAY_SCAN);
+  if (stateRelicsLen !== null) {
+    const stateRelicList = rawStateRelics as readonly unknown[];
+    for (let i = 0; i < stateRelicsLen; i += 1) {
+      if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(stateRelicList, i)) {
+        continue;
+      }
+      const relic = stateRelicList[i];
       const trimmed =
         isPlainRecord(relic) && typeof relic['id'] === 'string' ? relic['id'].trim() : '';
-      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !seenUnlockedRelics.has(trimmed)) {
+        seenUnlockedRelics.add(trimmed);
         unlockedRelicIds.push(trimmed);
       }
     }
@@ -16799,6 +16866,42 @@ export function mergeMetaFromRun(
     prev?.unlockedRuleIds !== undefined;
   const evaluated = hasV2UnlockFields ? evaluateMetaProgress(mergedBase, options?.content) : null;
 
+  const rawPrevSelectedStarters = prev?.selectedStarterIds;
+  const prevSelectedStartersLen = readBoundedArrayLength(
+    rawPrevSelectedStarters,
+    MAX_SAFE_META_ARRAY_SCAN,
+  );
+  let preservedSelectedStarters: string[] | undefined;
+  if (prevSelectedStartersLen !== null) {
+    preservedSelectedStarters = [];
+    const list = rawPrevSelectedStarters as readonly string[];
+    const limit = Math.min(prevSelectedStartersLen, MAX_ID_ARRAY_LEN);
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+        continue;
+      }
+      preservedSelectedStarters.push(list[i]!);
+    }
+  }
+
+  const rawPrevLastRunUnlocks = prev?.lastRunUnlocks;
+  const prevLastRunUnlocksLen = readBoundedArrayLength(
+    rawPrevLastRunUnlocks,
+    MAX_SAFE_META_ARRAY_SCAN,
+  );
+  let preservedLastRunUnlocks: MetaUnlockNotice[] | undefined;
+  if (prevLastRunUnlocksLen !== null) {
+    preservedLastRunUnlocks = [];
+    const list = rawPrevLastRunUnlocks as readonly MetaUnlockNotice[];
+    const limit = Math.min(prevLastRunUnlocksLen, MAX_META_UNLOCK_NOTICES);
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+        continue;
+      }
+      preservedLastRunUnlocks.push(list[i]!);
+    }
+  }
+
   return {
     ...mergedBase,
     ...(evaluated !== null
@@ -16809,8 +16912,8 @@ export function mergeMetaFromRun(
           unlockedRuleIds: evaluated.unlockedRuleIds,
         }
       : {}),
-    ...(Array.isArray(prev?.selectedStarterIds)
-      ? { selectedStarterIds: [...prev.selectedStarterIds] }
+    ...(preservedSelectedStarters !== undefined
+      ? { selectedStarterIds: preservedSelectedStarters }
       : {}),
     ...(prev?.selectedStartingRelicId !== undefined
       ? { selectedStartingRelicId: prev.selectedStartingRelicId }
@@ -16819,7 +16922,7 @@ export function mergeMetaFromRun(
       ? { selectedDifficultyId: prev.selectedDifficultyId }
       : {}),
     ...(prev?.lastRunSummary !== undefined ? { lastRunSummary: prev.lastRunSummary } : {}),
-    ...(Array.isArray(prev?.lastRunUnlocks) ? { lastRunUnlocks: [...prev.lastRunUnlocks] } : {}),
+    ...(preservedLastRunUnlocks !== undefined ? { lastRunUnlocks: preservedLastRunUnlocks } : {}),
     ...(isValidRunChronicle(prev?.chronicle)
       ? { chronicle: cloneChronicleEntries(prev.chronicle) }
       : {}),
