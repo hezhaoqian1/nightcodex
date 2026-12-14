@@ -33,6 +33,8 @@ import {
   MAX_ID_LENGTH,
   MAX_META_UNLOCK_NOTICES,
   MAX_RELICS,
+  MAX_SAFE_ID_LIST_SCAN,
+  MAX_SAFE_META_ARRAY_SCAN,
   buildChronicleEntryFromRunState,
   compareCodeUnits,
   isNonNegSafeInt,
@@ -40,6 +42,7 @@ import {
   isUnsafeKey,
   isValidBoundedId,
   isValidDifficultyId,
+  readBoundedArrayLength,
   recordRunChronicleEntry,
   safeNonNegInt,
   sanitizeChronicleForMeta,
@@ -187,14 +190,16 @@ function resolveSafePack(content: ContentPack | undefined): ContentPack {
 
 function collectSafePackIds(items: unknown): Set<string> {
   const ids = new Set<string>();
-  if (!Array.isArray(items)) {
+  const len = readBoundedArrayLength(items, MAX_SAFE_META_ARRAY_SCAN);
+  if (len === null) {
     return ids;
   }
-  for (let i = 0; i < items.length; i += 1) {
-    if (!(i in items)) {
+  const arr = items as readonly unknown[];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(arr, i)) {
       continue;
     }
-    const item: unknown = items[i];
+    const item: unknown = arr[i];
     if (isRecordObject(item)) {
       const id = item['id'];
       if (typeof id === 'string' && id.trim().length > 0) {
@@ -218,38 +223,39 @@ function canonicalizeSafeIdList(
   allowedIds?: ReadonlySet<string>,
 ): readonly string[] {
   const merged: string[] = [];
-  if (Array.isArray(existing)) {
-    for (const raw of existing) {
+  const seen = new Set<string>();
+  const appendList = (list: unknown): void => {
+    const len = readBoundedArrayLength(list, MAX_SAFE_ID_LIST_SCAN);
+    if (len === null) {
+      return;
+    }
+    const arr = list as readonly unknown[];
+    for (let i = 0; i < len; i += 1) {
+      if (merged.length >= MAX_ID_ARRAY_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+        continue;
+      }
+      const raw = arr[i];
       if (typeof raw !== 'string') {
         continue;
       }
       const trimmed = raw.trim();
       if (
         trimmed.length > 0 &&
+        trimmed.length <= MAX_ID_LENGTH &&
         !isUnsafeKey(trimmed) &&
         (allowedIds === undefined || allowedIds.has(trimmed)) &&
-        !merged.includes(trimmed)
+        !seen.has(trimmed)
       ) {
+        seen.add(trimmed);
         merged.push(trimmed);
       }
     }
-  }
-  if (Array.isArray(added)) {
-    for (const raw of added) {
-      if (typeof raw !== 'string') {
-        continue;
-      }
-      const trimmed = raw.trim();
-      if (
-        trimmed.length > 0 &&
-        !isUnsafeKey(trimmed) &&
-        (allowedIds === undefined || allowedIds.has(trimmed)) &&
-        !merged.includes(trimmed)
-      ) {
-        merged.push(trimmed);
-      }
-    }
-  }
+  };
+  appendList(existing);
+  appendList(added);
   merged.sort(compareCodeUnits);
   return merged;
 }
@@ -444,13 +450,21 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
   const knownSpeciesIds = collectSafePackIds(pack.species);
   const hasSpeciesCatalog = knownSpeciesIds.size > 0;
 
-  const pickFrom = (candidates: readonly unknown[]): string[] => {
+  const pickFrom = (candidates: unknown): string[] => {
     const picked: string[] = [];
-    for (let i = 0; i < candidates.length; i += 1) {
-      if (!(i in candidates)) {
+    const len = readBoundedArrayLength(candidates, MAX_SAFE_META_ARRAY_SCAN);
+    if (len === null) {
+      return picked;
+    }
+    const list = candidates as readonly unknown[];
+    for (let i = 0; i < len; i += 1) {
+      if (picked.length >= 3) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(list, i)) {
         continue;
       }
-      const raw = candidates[i];
+      const raw = list[i];
       if (typeof raw !== 'string') {
         continue;
       }
@@ -464,18 +478,13 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
         continue;
       }
       picked.push(trimmed);
-      if (picked.length >= 3) {
-        break;
-      }
     }
     return picked;
   };
 
-  if (Array.isArray(pack.defaultStarterSpeciesIds) && pack.defaultStarterSpeciesIds.length > 0) {
-    const fromPack = pickFrom(pack.defaultStarterSpeciesIds);
-    if (fromPack.length > 0) {
-      return fromPack;
-    }
+  const fromPack = pickFrom(pack.defaultStarterSpeciesIds);
+  if (fromPack.length > 0) {
+    return fromPack;
   }
 
   const fromDefault = pickFrom(DEFAULT_STARTER_SPECIES_IDS);
@@ -495,15 +504,17 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
 
 export function resolvePackDifficulties(content?: ContentPack): readonly DifficultyDef[] {
   const pack = resolveSafePack(content);
-  const rawList =
-    Array.isArray(pack.difficulties) && pack.difficulties.length > 0
-      ? pack.difficulties
-      : DEFAULT_DIFFICULTIES;
+  const rawPackDiffs = pack.difficulties;
+  const rawPackDiffsLen = readBoundedArrayLength(rawPackDiffs, MAX_SAFE_META_ARRAY_SCAN);
+  const rawList: readonly DifficultyDef[] =
+    rawPackDiffsLen !== null && rawPackDiffsLen > 0 ? rawPackDiffs! : DEFAULT_DIFFICULTIES;
+  const rawListLen =
+    rawPackDiffsLen !== null && rawPackDiffsLen > 0 ? rawPackDiffsLen : DEFAULT_DIFFICULTIES.length;
 
   const seen = new Set<string>();
   const deduped: DifficultyDef[] = [];
-  for (let i = 0; i < rawList.length; i += 1) {
-    if (!(i in rawList)) {
+  for (let i = 0; i < rawListLen; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawList, i)) {
       continue;
     }
     const diff = rawList[i];
@@ -536,12 +547,16 @@ export function resolvePackDifficulties(content?: ContentPack): readonly Difficu
 
 export function resolvePackUnlockRules(content?: ContentPack): readonly UnlockRuleDef[] {
   const pack = resolveSafePack(content);
-  const rawRules = Array.isArray(pack.unlockRules) ? pack.unlockRules : DEFAULT_UNLOCK_RULES;
+  const rawPackRules = pack.unlockRules;
+  const rawPackRulesLen = readBoundedArrayLength(rawPackRules, MAX_SAFE_META_ARRAY_SCAN);
+  const rawRules: readonly UnlockRuleDef[] =
+    rawPackRulesLen !== null ? rawPackRules! : DEFAULT_UNLOCK_RULES;
+  const rawRulesLen = rawPackRulesLen !== null ? rawPackRulesLen : DEFAULT_UNLOCK_RULES.length;
 
   const seen = new Set<string>();
   const deduped: UnlockRuleDef[] = [];
-  for (let i = 0; i < rawRules.length; i += 1) {
-    if (!(i in rawRules)) {
+  for (let i = 0; i < rawRulesLen; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawRules, i)) {
       continue;
     }
     const rule = rawRules[i];
@@ -583,18 +598,22 @@ export function evaluateMetaProgress(
     echo: 0,
     ember: 0,
   };
-  const speciesList: readonly SpeciesDef[] = Array.isArray(pack.species) ? pack.species : [];
-  for (let i = 0; i < speciesList.length; i += 1) {
-    if (!(i in speciesList)) {
-      continue;
-    }
-    const sp = speciesList[i];
-    if (!isNonArrayObject(sp) || !isValidTrimmedId(sp.id) || knownSpeciesById.has(sp.id)) {
-      continue;
-    }
-    knownSpeciesById.set(sp.id, sp);
-    if (Object.prototype.hasOwnProperty.call(clanTotalCount, sp.clan)) {
-      clanTotalCount[sp.clan] += 1;
+  const rawSpeciesList = pack.species;
+  const speciesListLen = readBoundedArrayLength(rawSpeciesList, MAX_SAFE_META_ARRAY_SCAN);
+  if (speciesListLen !== null) {
+    const speciesList = rawSpeciesList as readonly SpeciesDef[];
+    for (let i = 0; i < speciesListLen; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(speciesList, i)) {
+        continue;
+      }
+      const sp = speciesList[i];
+      if (!isNonArrayObject(sp) || !isValidTrimmedId(sp.id) || knownSpeciesById.has(sp.id)) {
+        continue;
+      }
+      knownSpeciesById.set(sp.id, sp);
+      if (Object.prototype.hasOwnProperty.call(clanTotalCount, sp.clan)) {
+        clanTotalCount[sp.clan] += 1;
+      }
     }
   }
 
@@ -853,12 +872,18 @@ export function resolveValidSelectedStarterIds(
   unlockedStarterSet: ReadonlySet<string>,
   fallbackStarters: readonly string[],
 ): readonly string[] {
-  if (!Array.isArray(candidate) || candidate.length < 1 || candidate.length > 3) {
+  const len = readBoundedArrayLength(candidate, 3);
+  if (len === null || len < 1) {
     return [...fallbackStarters];
   }
+  const list = candidate as readonly unknown[];
   const seen = new Set<string>();
   const picked: string[] = [];
-  for (const id of candidate) {
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(list, i)) {
+      return [...fallbackStarters];
+    }
+    const id = list[i];
     if (!isValidTrimmedId(id) || seen.has(id) || !unlockedStarterSet.has(id)) {
       return [...fallbackStarters];
     }
@@ -905,12 +930,30 @@ export function buildUnlockedRuleMap(
   return map;
 }
 
+function cloneBoundedSummarySpeciesIds(value: unknown): readonly string[] {
+  const len = readBoundedArrayLength(value, MAX_ID_ARRAY_LEN);
+  if (len === null) {
+    // Fail-closed invalid sentinel so post-clone `isValidHubLastRunSummary` drops TOCTOU-flipped arrays.
+    return [''];
+  }
+  const list = value as readonly unknown[];
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(list, i)) {
+      out.push('');
+      continue;
+    }
+    out.push(list[i] as string);
+  }
+  return out;
+}
+
 export function cloneHubLastRunSummary(summary: HubLastRunSummary): HubLastRunSummary {
   return {
     outcome: summary.outcome,
     floorReached: summary.floorReached,
     maxFloors: summary.maxFloors,
-    newlyPactedSpeciesIds: [...summary.newlyPactedSpeciesIds],
+    newlyPactedSpeciesIds: cloneBoundedSummarySpeciesIds(summary.newlyPactedSpeciesIds),
     battlesWon: summary.battlesWon,
     difficultyId: summary.difficultyId,
     deathCause: summary.deathCause,
@@ -924,15 +967,28 @@ export function cloneHubLastRunSummary(summary: HubLastRunSummary): HubLastRunSu
 export function cloneMetaUnlockNotices(
   notices: readonly MetaUnlockNotice[],
 ): readonly MetaUnlockNotice[] {
-  return notices.map((notice) => ({
-    id: notice.id,
-    kind: notice.kind,
-    title: notice.title,
-    detail: notice.detail,
-    ...(notice.speciesId !== undefined ? { speciesId: notice.speciesId } : {}),
-    ...(notice.relicId !== undefined ? { relicId: notice.relicId } : {}),
-    ...(notice.difficultyId !== undefined ? { difficultyId: notice.difficultyId } : {}),
-  }));
+  const len = readBoundedArrayLength(notices, MAX_SAFE_META_ARRAY_SCAN);
+  if (len === null) {
+    return [];
+  }
+  const limit = Math.min(len, MAX_META_UNLOCK_NOTICES);
+  const out: MetaUnlockNotice[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(notices, i)) {
+      continue;
+    }
+    const notice = notices[i]!;
+    out.push({
+      id: notice.id,
+      kind: notice.kind,
+      title: notice.title,
+      detail: notice.detail,
+      ...(notice.speciesId !== undefined ? { speciesId: notice.speciesId } : {}),
+      ...(notice.relicId !== undefined ? { relicId: notice.relicId } : {}),
+      ...(notice.difficultyId !== undefined ? { difficultyId: notice.difficultyId } : {}),
+    });
+  }
+  return out;
 }
 
 function normalizeCodexForPack(codex: CodexSnapshot | undefined, pack: ContentPack): CodexSnapshot {
@@ -978,17 +1034,20 @@ export function updateHubSelection(
   const fallbackStarters = resolveDefaultStarterSpeciesIds(pack);
 
   let nextStarterIds: readonly string[];
-  if (safeSelection.starterIds !== undefined) {
-    if (
-      !Array.isArray(safeSelection.starterIds) ||
-      safeSelection.starterIds.length < 1 ||
-      safeSelection.starterIds.length > 3
-    ) {
+  const rawSelectionStarters = safeSelection.starterIds;
+  if (rawSelectionStarters !== undefined) {
+    const starterLen = readBoundedArrayLength(rawSelectionStarters, 3);
+    if (starterLen === null || starterLen < 1) {
       return { ok: false, reason: 'invalid_starter_count' };
     }
+    const starterList = rawSelectionStarters as readonly unknown[];
     const seen = new Set<string>();
     const validated: string[] = [];
-    for (const id of safeSelection.starterIds) {
+    for (let i = 0; i < starterLen; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(starterList, i)) {
+        return { ok: false, reason: 'duplicate_or_invalid_starter' };
+      }
+      const id = starterList[i];
       if (!isValidTrimmedId(id) || seen.has(id)) {
         return { ok: false, reason: 'duplicate_or_invalid_starter' };
       }
@@ -1111,13 +1170,31 @@ export function buildHubRunLoadout(
         ? selectedDifficultyDef.maxFloors
         : undefined;
 
+  const rawMetaUnlockedRelics = meta?.unlockedRelicIds;
+  const metaUnlockedRelicsLen = readBoundedArrayLength(
+    rawMetaUnlockedRelics,
+    MAX_SAFE_META_ARRAY_SCAN,
+  );
+  let safeUnlockedRelicIds: string[] | undefined;
+  if (metaUnlockedRelicsLen !== null) {
+    safeUnlockedRelicIds = [];
+    const list = rawMetaUnlockedRelics as readonly string[];
+    for (let i = 0; i < metaUnlockedRelicsLen; i += 1) {
+      if (safeUnlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+        continue;
+      }
+      safeUnlockedRelicIds.push(list[i]!);
+    }
+  }
+
   return {
     starterParty: validStarterIds.map((speciesId) => ({ speciesId })),
     content: pack,
     ...(meta?.codex !== undefined ? { codex: normalizeCodexForPack(meta.codex, pack) } : {}),
-    ...(Array.isArray(meta?.unlockedRelicIds)
-      ? { unlockedRelicIds: [...meta.unlockedRelicIds] }
-      : {}),
+    ...(safeUnlockedRelicIds !== undefined ? { unlockedRelicIds: safeUnlockedRelicIds } : {}),
     ...(validRelicId !== null ? { startingRelicIds: [validRelicId] } : {}),
     ...(validDifficultyId !== 'standard' ? { difficultyId: validDifficultyId } : {}),
     ...(resolvedMaxFloors !== undefined ? { maxFloors: resolvedMaxFloors } : {}),
@@ -1185,17 +1262,25 @@ function normalizePrevMetaForNonTerminal(
     return createDefaultMetaProgress(pack);
   }
   const unlockedRelicIds: string[] = [];
-  if (Array.isArray(prevMeta.unlockedRelicIds)) {
-    for (const raw of prevMeta.unlockedRelicIds) {
+  const rawPrevRelics = prevMeta.unlockedRelicIds;
+  const prevRelicsLen = readBoundedArrayLength(rawPrevRelics, MAX_SAFE_META_ARRAY_SCAN);
+  if (prevRelicsLen !== null) {
+    const relicList = rawPrevRelics as readonly unknown[];
+    const seenRelics = new Set<string>();
+    for (let i = 0; i < prevRelicsLen; i += 1) {
+      if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(relicList, i)) {
+        continue;
+      }
+      const raw = relicList[i];
       if (typeof raw !== 'string') {
         continue;
       }
       const trimmed = raw.trim();
-      if (
-        isValidBoundedId(trimmed, MAX_ID_LENGTH) &&
-        !unlockedRelicIds.includes(trimmed) &&
-        unlockedRelicIds.length < MAX_ID_ARRAY_LEN
-      ) {
+      if (isValidBoundedId(trimmed, MAX_ID_LENGTH) && !seenRelics.has(trimmed)) {
+        seenRelics.add(trimmed);
         unlockedRelicIds.push(trimmed);
       }
     }
@@ -1243,6 +1328,20 @@ function normalizePrevMetaForNonTerminal(
     unlockedDifficultySet,
   );
 
+  const preservedLastRunUnlocks: MetaUnlockNotice[] = [];
+  const rawPrevUnlocks = prevMeta.lastRunUnlocks;
+  const prevUnlocksLen = readBoundedArrayLength(rawPrevUnlocks, MAX_SAFE_META_ARRAY_SCAN);
+  if (prevUnlocksLen !== null) {
+    const unlockList = rawPrevUnlocks as readonly MetaUnlockNotice[];
+    const limit = Math.min(prevUnlocksLen, MAX_META_UNLOCK_NOTICES);
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(unlockList, i)) {
+        continue;
+      }
+      preservedLastRunUnlocks.push(unlockList[i]!);
+    }
+  }
+
   return {
     ...base,
     unlockedStarterIds: evaluated.unlockedStarterIds,
@@ -1263,7 +1362,7 @@ function normalizePrevMetaForNonTerminal(
       unlockedDifficultySet,
     ),
     lastRunSummary: prevMeta.lastRunSummary ?? null,
-    lastRunUnlocks: Array.isArray(prevMeta.lastRunUnlocks) ? [...prevMeta.lastRunUnlocks] : [],
+    lastRunUnlocks: preservedLastRunUnlocks,
     ...(preservedChronicle !== undefined ? { chronicle: preservedChronicle } : {}),
     ...(preservedDifficultyRecords !== undefined
       ? { difficultyRecords: preservedDifficultyRecords }
@@ -1291,29 +1390,44 @@ export function settleRunToMeta(
   const beforeRuleSet = new Set(before.unlockedRuleIds);
 
   const unlockedRelicIds: string[] = [];
-  if (Array.isArray(prevMeta?.unlockedRelicIds)) {
-    for (const raw of prevMeta.unlockedRelicIds) {
+  const seenRelics = new Set<string>();
+  const rawPrevRelics = prevMeta?.unlockedRelicIds;
+  const prevRelicsLen = readBoundedArrayLength(rawPrevRelics, MAX_SAFE_META_ARRAY_SCAN);
+  if (prevRelicsLen !== null) {
+    const relicList = rawPrevRelics as readonly unknown[];
+    for (let i = 0; i < prevRelicsLen; i += 1) {
+      if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(relicList, i)) {
+        continue;
+      }
+      const raw = relicList[i];
       if (typeof raw !== 'string') {
         continue;
       }
       const trimmed = raw.trim();
-      if (
-        isValidBoundedId(trimmed, MAX_ID_LENGTH) &&
-        !unlockedRelicIds.includes(trimmed) &&
-        unlockedRelicIds.length < MAX_ID_ARRAY_LEN
-      ) {
+      if (isValidBoundedId(trimmed, MAX_ID_LENGTH) && !seenRelics.has(trimmed)) {
+        seenRelics.add(trimmed);
         unlockedRelicIds.push(trimmed);
       }
     }
   }
-  if (Array.isArray(terminalState.relics)) {
-    for (const relic of terminalState.relics) {
+  const rawTerminalRelics = terminalState.relics;
+  const terminalRelicsLen = readBoundedArrayLength(rawTerminalRelics, MAX_SAFE_META_ARRAY_SCAN);
+  if (terminalRelicsLen !== null) {
+    const relicList = rawTerminalRelics as readonly (typeof terminalState.relics[number] | undefined)[];
+    for (let i = 0; i < terminalRelicsLen; i += 1) {
+      if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(relicList, i)) {
+        continue;
+      }
+      const relic = relicList[i];
       const trimmed = typeof relic?.id === 'string' ? relic.id.trim() : '';
-      if (
-        isValidBoundedId(trimmed, MAX_ID_LENGTH) &&
-        !unlockedRelicIds.includes(trimmed) &&
-        unlockedRelicIds.length < MAX_ID_ARRAY_LEN
-      ) {
+      if (isValidBoundedId(trimmed, MAX_ID_LENGTH) && !seenRelics.has(trimmed)) {
+        seenRelics.add(trimmed);
         unlockedRelicIds.push(trimmed);
       }
     }
@@ -1377,25 +1491,32 @@ export function settleRunToMeta(
   }
 
   const newlyPactedSpeciesIds: string[] = [];
-  const rawNewlyPacted = Array.isArray(rawStats?.newlyPactedSpeciesIds)
-    ? rawStats.newlyPactedSpeciesIds
-    : [];
-  for (const rawId of rawNewlyPacted) {
-    if (typeof rawId !== 'string' || newlyPactedSpeciesIds.length >= MAX_ID_ARRAY_LEN) {
-      continue;
-    }
-    const trimmed = rawId.trim();
-    const codexEntry =
-      isValidBoundedId(trimmed, MAX_ID_LENGTH) &&
-      Object.prototype.hasOwnProperty.call(mergedCodex.entries, trimmed)
-        ? mergedCodex.entries[trimmed]
-        : undefined;
-    if (
-      codexEntry !== undefined &&
-      codexEntry.pactedCount > 0 &&
-      !newlyPactedSpeciesIds.includes(trimmed)
-    ) {
-      newlyPactedSpeciesIds.push(trimmed);
+  const rawNewlyPacted = rawStats?.newlyPactedSpeciesIds;
+  const newlyPactedLen = readBoundedArrayLength(rawNewlyPacted, MAX_SAFE_META_ARRAY_SCAN);
+  if (newlyPactedLen !== null) {
+    const list = rawNewlyPacted as readonly unknown[];
+    const seenNewlyPacted = new Set<string>();
+    for (let i = 0; i < newlyPactedLen; i += 1) {
+      if (newlyPactedSpeciesIds.length >= MAX_ID_ARRAY_LEN) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+        continue;
+      }
+      const rawId = list[i];
+      if (typeof rawId !== 'string') {
+        continue;
+      }
+      const trimmed = rawId.trim();
+      const codexEntry =
+        isValidBoundedId(trimmed, MAX_ID_LENGTH) &&
+        Object.prototype.hasOwnProperty.call(mergedCodex.entries, trimmed)
+          ? mergedCodex.entries[trimmed]
+          : undefined;
+      if (codexEntry !== undefined && codexEntry.pactedCount > 0 && !seenNewlyPacted.has(trimmed)) {
+        seenNewlyPacted.add(trimmed);
+        newlyPactedSpeciesIds.push(trimmed);
+      }
     }
   }
 
@@ -1411,9 +1532,7 @@ export function settleRunToMeta(
       ? terminalState.difficultyId
       : 'standard';
 
-  const relicsCollected = Array.isArray(terminalState.relics)
-    ? Math.min(MAX_RELICS, terminalState.relics.length)
-    : 0;
+  const relicsCollected = terminalRelicsLen !== null ? Math.min(MAX_RELICS, terminalRelicsLen) : 0;
   const maxPossibleBefore = Math.max(
     0,
     mergedCodex.pactedSpeciesCount - newlyPactedSpeciesIds.length,

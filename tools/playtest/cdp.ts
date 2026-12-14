@@ -1231,6 +1231,17 @@ export class CdpPage {
   }
 }
 
+export function buildManagedChromeSpawnOptions(): {
+  readonly stdio: ['ignore', 'ignore', 'pipe'];
+  readonly windowsHide: true;
+} {
+  // [QA-R58-2 / R59-5] Do not leave child.stdout piped and unconsumed (Windows 4KB pipe deadlock).
+  return {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    windowsHide: true,
+  };
+}
+
 export async function launchManagedChrome(options?: {
   readonly chromePath?: string;
   readonly tmpRoot?: string;
@@ -1316,11 +1327,7 @@ export async function launchManagedChrome(options?: {
   };
 
   try {
-    child = spawn(chromePath, args, {
-      // [QA-R58-2] Do not leave child.stdout piped and unconsumed (Windows 4KB pipe deadlock).
-      stdio: ['ignore', 'ignore', 'pipe'],
-      windowsHide: true,
-    });
+    child = spawn(chromePath, args, buildManagedChromeSpawnOptions());
 
     const spawnState: { error: Error | null } = { error: null };
     child.once('error', (err) => {

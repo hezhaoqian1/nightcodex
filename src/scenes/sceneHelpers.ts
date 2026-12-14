@@ -602,8 +602,9 @@ function buildSkillLookup(content?: ContentPack): ReadonlyMap<string, SkillDef> 
 }
 
 function getEffectiveSkillIds(unit: CreatureInstance): readonly string[] {
-  if (Array.isArray(unit.skillIds) && unit.skillIds.length > 0) {
-    return unit.skillIds;
+  const rawSkillIds = unit.skillIds;
+  if (Array.isArray(rawSkillIds) && rawSkillIds.length > 0) {
+    return rawSkillIds;
   }
   return DEFAULT_FALLBACK_SKILL_IDS;
 }
@@ -665,7 +666,7 @@ function evalSelfHpCostRelicTrigger(
   relicId: string,
   trig: RelicDef['effects'][number] | RelicDef['downside'] | undefined,
   trigIdx: number,
-  unitClan: CreatureInstance['clan'],
+  unitClan: CreatureInstance['clan'] | undefined,
   skillElement: SkillDef['element'] | undefined,
   safeTriggeredOnceKeys: readonly string[] | undefined,
 ): number {
@@ -705,6 +706,9 @@ function computeSelfHpCostDeltaBpForCoach(
     return 0;
   }
   const safeTriggeredOnceKeys = Array.isArray(triggeredOnceKeys) ? triggeredOnceKeys : undefined;
+  const rawUnitClan: unknown = unit.clan;
+  const unitClan =
+    typeof rawUnitClan === 'string' ? (rawUnitClan as CreatureInstance['clan']) : undefined;
   let deltaBp = 0;
   let emberSynergyCount = 0;
   let emberId0: string | null = null;
@@ -728,7 +732,7 @@ function computeSelfHpCostDeltaBpForCoach(
           relic.id,
           effects[trigIdx],
           trigIdx,
-          unit.clan,
+          unitClan,
           skillElement,
           safeTriggeredOnceKeys,
         );
@@ -739,7 +743,7 @@ function computeSelfHpCostDeltaBpForCoach(
         relic.id,
         def.downside,
         effectCount,
-        unit.clan,
+        unitClan,
         skillElement,
         safeTriggeredOnceKeys,
       );
@@ -1104,27 +1108,36 @@ function findPartyUnitView(
   snapshot: UiViewModel,
   unit: CreatureInstance,
   slotIndex: number,
+  getUnitUid?: () => string | null,
 ): UnitView | undefined {
   const battleAllies = snapshot?.battle?.allies;
   const party = snapshot?.party;
-  if (Array.isArray(battleAllies) && battleAllies.length > 0) {
-    const byBattleId = battleAllies.find((u) => u != null && u.instanceId === unit.uid);
-    if (byBattleId !== undefined) {
-      return byBattleId;
+  const hasBattleAllies = Array.isArray(battleAllies) && battleAllies.length > 0;
+  const hasParty = Array.isArray(party) && party.length > 0;
+  if (hasBattleAllies || hasParty) {
+    const unitUid =
+      getUnitUid !== undefined
+        ? getUnitUid()
+        : (() => {
+            const rawUid: unknown = unit.uid;
+            return typeof rawUid === 'string' && rawUid.length > 0 ? rawUid : null;
+          })();
+    if (unitUid !== null) {
+      if (hasBattleAllies) {
+        const byBattleId = battleAllies.find((u) => u != null && u.instanceId === unitUid);
+        if (byBattleId !== undefined) {
+          return byBattleId;
+        }
+      }
+      if (hasParty) {
+        const byPartyId = party.find((u) => u != null && u.instanceId === unitUid);
+        if (byPartyId !== undefined) {
+          return byPartyId;
+        }
+      }
     }
   }
-  if (Array.isArray(party) && party.length > 0) {
-    const byPartyId = party.find((u) => u != null && u.instanceId === unit.uid);
-    if (byPartyId !== undefined) {
-      return byPartyId;
-    }
-  }
-  const fallbackList =
-    Array.isArray(battleAllies) && battleAllies.length > 0
-      ? battleAllies
-      : Array.isArray(party) && party.length > 0
-        ? party
-        : null;
+  const fallbackList = hasBattleAllies ? battleAllies : hasParty ? party : null;
   return fallbackList !== null ? (fallbackList[slotIndex] ?? undefined) : undefined;
 }
 
@@ -1168,8 +1181,13 @@ function resolveActiveWeaknessSkillsForUnit(
   relics?: RunState['relics'],
   content?: ContentPack,
   relicSynergyMode?: boolean,
+  knownUnitHp?: number | null,
 ): readonly ResolvedWeaknessSkill[] {
-  if (!unit || !Number.isFinite(unit.hp) || unit.hp <= 0) {
+  if (!unit) {
+    return [];
+  }
+  const rawUnitHp: unknown = knownUnitHp !== undefined ? knownUnitHp : unit.hp;
+  if (typeof rawUnitHp !== 'number' || !Number.isFinite(rawUnitHp) || rawUnitHp <= 0) {
     return [];
   }
 
@@ -1352,6 +1370,7 @@ interface FindWeaknessBenchAllyOptions {
   readonly skipBackRowForFrontFoe?: boolean;
   readonly primaryFoe?: CreatureInstance | undefined;
   readonly skillById?: ReadonlyMap<string, SkillDef> | null;
+  readonly knownActiveAlive?: boolean;
 }
 
 function findWeaknessBenchAllyInternal(
@@ -1368,7 +1387,12 @@ function findWeaknessBenchAllyInternal(
   const activeIndex = state.party.activeIndex;
   const activeMember = members[activeIndex];
   const activeAlive =
-    activeMember != null && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
+    options?.knownActiveAlive !== undefined
+      ? options.knownActiveAlive
+      : (() => {
+          const rawActiveHp: unknown = activeMember?.hp;
+          return typeof rawActiveHp === 'number' && Number.isFinite(rawActiveHp) && rawActiveHp > 0;
+        })();
   const primaryFoe =
     options && 'primaryFoe' in options
       ? options.primaryFoe
@@ -1979,6 +2003,20 @@ export function resolveBossBattleTacticalHint(
   if (members.length === 0 || activeMember == null) {
     return null;
   }
+  const rawActiveMemberHp: unknown = activeMember.hp;
+  const activeMemberHp =
+    typeof rawActiveMemberHp === 'number' && Number.isFinite(rawActiveMemberHp)
+      ? rawActiveMemberHp
+      : null;
+  const activeFainted = activeMemberHp === null || activeMemberHp <= 0;
+  let activeMemberUidSnap: string | null | undefined;
+  const getActiveMemberUid = (): string | null => {
+    if (activeMemberUidSnap === undefined) {
+      const rawUid: unknown = activeMember.uid;
+      activeMemberUidSnap = typeof rawUid === 'string' && rawUid.length > 0 ? rawUid : null;
+    }
+    return activeMemberUidSnap;
+  };
 
   const rawBossState: unknown = state.battle.bossState;
   const bossState =
@@ -2021,7 +2059,12 @@ export function resolveBossBattleTacticalHint(
     }
   }
   const skillByIdGlobal = buildSkillLookup(content);
-  const activeViewGlobal = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+  const activeViewGlobal = findPartyUnitView(
+    snapshot,
+    activeMember,
+    activePartyIndex,
+    getActiveMemberUid,
+  );
   let bossCostSnapCache: Map<SkillDef, SkillCostSnapshot | undefined> | null = null;
   const getBossCostSnapshot = (def: SkillDef | undefined): SkillCostSnapshot | undefined => {
     if (def === undefined) {
@@ -2166,6 +2209,10 @@ export function resolveBossBattleTacticalHint(
     def: SkillDef,
     firstLivingBackEnemy: CreatureInstance,
     turnAdvanceOnSwitch: boolean,
+    preSnapHp?: number | null,
+    getPreSnapUid?: () => string | null,
+    getPreSnapMaxHp?: () => number | null,
+    getPreSnapCharge?: () => number | null,
   ): boolean => {
     if (def.trigger !== 'active') {
       return false;
@@ -2174,21 +2221,26 @@ export function resolveBossBattleTacticalHint(
     if (
       skillCooldowns != null &&
       typeof skillCooldowns === 'object' &&
-      !Array.isArray(skillCooldowns) &&
-      typeof actorUnit.uid === 'string' &&
-      actorUnit.uid.length > 0
+      !Array.isArray(skillCooldowns)
     ) {
-      const cdKey = `${actorUnit.uid}:${def.id}`;
-      if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
-        const rawCd = skillCooldowns[cdKey];
-        if (
-          rawCd !== undefined &&
-          rawCd !== null &&
-          (typeof rawCd !== 'number' ||
-            !Number.isFinite(rawCd) ||
-            Math.floor(rawCd) - (turnAdvanceOnSwitch ? 1 : 0) > 0)
-        ) {
-          return false;
+      const rawActorUid: unknown =
+        getPreSnapUid !== undefined ? getPreSnapUid() : actorUnit.uid;
+      if (typeof rawActorUid === 'string' && rawActorUid.length > 0) {
+        const rawDefId: unknown = def.id;
+        if (typeof rawDefId === 'string' && rawDefId.length > 0) {
+          const cdKey = `${rawActorUid}:${rawDefId}`;
+          if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
+            const rawCd = skillCooldowns[cdKey];
+            if (
+              rawCd !== undefined &&
+              rawCd !== null &&
+              (typeof rawCd !== 'number' ||
+                !Number.isFinite(rawCd) ||
+                Math.floor(rawCd) - (turnAdvanceOnSwitch ? 1 : 0) > 0)
+            ) {
+              return false;
+            }
+          }
         }
       }
     }
@@ -2201,12 +2253,15 @@ export function resolveBossBattleTacticalHint(
       return true;
     }
     switch (cost.type) {
-      case 'charge':
+      case 'charge': {
+        const rawCharge: unknown =
+          getPreSnapCharge !== undefined ? getPreSnapCharge() : actorUnit.charge;
         return (
-          typeof actorUnit.charge === 'number' &&
-          Number.isFinite(actorUnit.charge) &&
-          actorUnit.charge >= costAmount
+          typeof rawCharge === 'number' &&
+          Number.isFinite(rawCharge) &&
+          rawCharge >= costAmount
         );
+      }
       case 'stacks': {
         const statusId = cost.statusId;
         if (statusId.length > 0 && cost.from !== undefined) {
@@ -2219,26 +2274,44 @@ export function resolveBossBattleTacticalHint(
               : rawStacks;
           return effectiveStacks >= costAmount;
         }
+        const rawCharge: unknown =
+          getPreSnapCharge !== undefined ? getPreSnapCharge() : actorUnit.charge;
         return (
-          typeof actorUnit.charge === 'number' &&
-          Number.isFinite(actorUnit.charge) &&
-          actorUnit.charge >= costAmount
+          typeof rawCharge === 'number' &&
+          Number.isFinite(rawCharge) &&
+          rawCharge >= costAmount
         );
       }
       case 'hp_pct': {
+        const rawMaxHp: unknown =
+          getPreSnapMaxHp !== undefined ? getPreSnapMaxHp() : actorUnit.maxHp;
+        const rawHp: unknown = preSnapHp !== undefined ? preSnapHp : actorUnit.hp;
         if (
-          typeof actorUnit.maxHp !== 'number' ||
-          !Number.isFinite(actorUnit.maxHp) ||
-          actorUnit.maxHp <= 0 ||
-          typeof actorUnit.hp !== 'number' ||
-          !Number.isFinite(actorUnit.hp) ||
-          actorUnit.hp <= 0
+          typeof rawMaxHp !== 'number' ||
+          !Number.isFinite(rawMaxHp) ||
+          rawMaxHp <= 0 ||
+          typeof rawHp !== 'number' ||
+          !Number.isFinite(rawHp) ||
+          rawHp <= 0
         ) {
           return false;
         }
         const clampedBp = Math.min(10000, costAmount);
-        const hpCost = Math.max(1, Math.floor((actorUnit.maxHp * clampedBp) / 10000));
-        return actorUnit.hp > hpCost;
+        const rawCost = Math.max(1, Math.floor((rawMaxHp * clampedBp) / 10000));
+        const rawDefEl: unknown = def.element;
+        const deltaBp = computeSelfHpCostDeltaBpForCoach(
+          actorUnit,
+          isValidElementId(rawDefEl) ? rawDefEl : actorUnit.element,
+          state.battle?.triggeredOnceKeys,
+          state.relics,
+          content,
+          state.relicSynergyMode,
+        );
+        const hpCost =
+          deltaBp === 0
+            ? rawCost
+            : Math.max(1, Math.floor((rawCost * (10000 + deltaBp) + 5000) / 10000));
+        return Number.isFinite(hpCost) && rawHp > hpCost;
       }
       default:
         return true;
@@ -2253,10 +2326,14 @@ export function resolveBossBattleTacticalHint(
       hasManualTargetSelection ||
       currentEnemy === undefined ||
       currentEnemy.row !== 'front' ||
-      actorUnit == null ||
-      !Number.isFinite(actorUnit.hp) ||
-      actorUnit.hp <= 0
+      actorUnit == null
     ) {
+      return false;
+    }
+    const rawActorHp: unknown = actorUnit === activeMember ? activeMemberHp : actorUnit.hp;
+    const actorHp =
+      typeof rawActorHp === 'number' && Number.isFinite(rawActorHp) ? rawActorHp : null;
+    if (actorHp === null || actorHp <= 0) {
       return false;
     }
     const firstLivingBackEnemy = livingEnemies.find(
@@ -2265,15 +2342,46 @@ export function resolveBossBattleTacticalHint(
     if (firstLivingBackEnemy === undefined) {
       return false;
     }
-    const turnAdvanceOnSwitch =
-      actorUnit !== activeMember && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
+    const turnAdvanceOnSwitch = actorUnit !== activeMember && !activeFainted;
+    let localActorUidSnap: string | null | undefined;
+    const getActorUid =
+      actorUnit === activeMember
+        ? getActiveMemberUid
+        : (): string | null => {
+            if (localActorUidSnap === undefined) {
+              const rawUid: unknown = actorUnit.uid;
+              localActorUidSnap = typeof rawUid === 'string' && rawUid.length > 0 ? rawUid : null;
+            }
+            return localActorUidSnap;
+          };
     if (skillByIdGlobal !== null) {
-      if (!Array.isArray(actorUnit.skillIds)) {
+      const rawSkillIds = actorUnit.skillIds;
+      if (!Array.isArray(rawSkillIds)) {
         return false;
       }
+      let localActorMaxHpSnap: number | null | undefined;
+      const getActorMaxHp = (): number | null => {
+        if (localActorMaxHpSnap === undefined) {
+          const rawMaxHp: unknown = actorUnit.maxHp;
+          localActorMaxHpSnap =
+            typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) && rawMaxHp > 0
+              ? rawMaxHp
+              : null;
+        }
+        return localActorMaxHpSnap;
+      };
+      let localActorChargeSnap: number | null | undefined;
+      const getActorCharge = (): number | null => {
+        if (localActorChargeSnap === undefined) {
+          const rawCharge: unknown = actorUnit.charge;
+          localActorChargeSnap =
+            typeof rawCharge === 'number' && Number.isFinite(rawCharge) ? rawCharge : null;
+        }
+        return localActorChargeSnap;
+      };
       let activeSlotIdx = 0;
-      for (let i = 0; i < actorUnit.skillIds.length; i += 1) {
-        const sid = actorUnit.skillIds[i];
+      for (let i = 0; i < rawSkillIds.length; i += 1) {
+        const sid = rawSkillIds[i];
         if (typeof sid !== 'string' || sid.trim().length === 0) continue;
         const def = skillByIdGlobal.get(sid);
         if (def !== undefined && def.trigger !== 'active') {
@@ -2292,6 +2400,10 @@ export function resolveBossBattleTacticalHint(
             def,
             firstLivingBackEnemy,
             turnAdvanceOnSwitch,
+            actorHp,
+            getActorUid,
+            getActorMaxHp,
+            getActorCharge,
           )
         ) {
           return true;
@@ -2306,30 +2418,33 @@ export function resolveBossBattleTacticalHint(
           ? snapshot.battle.activeSkills
           : [];
     const fallbackCooldowns = state.battle?.skillCooldowns;
-    const hasFallbackCooldowns =
+    const fallbackActorUid =
       fallbackCooldowns != null &&
       typeof fallbackCooldowns === 'object' &&
-      !Array.isArray(fallbackCooldowns) &&
-      typeof actorUnit.uid === 'string' &&
-      actorUnit.uid.length > 0;
+      !Array.isArray(fallbackCooldowns)
+        ? getActorUid()
+        : null;
     const slotLimit = Math.min(3, fallbackSlots.length);
     for (let i = 0; i < slotLimit; i += 1) {
       const slot = fallbackSlots[i];
       if (slot == null || slot.rowTarget !== 'back') {
         continue;
       }
-      if (hasFallbackCooldowns && typeof slot.id === 'string' && slot.id.length > 0) {
-        const cdKey = `${actorUnit.uid}:${slot.id}`;
-        if (Object.prototype.hasOwnProperty.call(fallbackCooldowns, cdKey)) {
-          const rawCd = fallbackCooldowns[cdKey];
-          if (
-            rawCd !== undefined &&
-            rawCd !== null &&
-            (typeof rawCd !== 'number' ||
-              !Number.isFinite(rawCd) ||
-              Math.floor(rawCd) - (turnAdvanceOnSwitch ? 1 : 0) > 0)
-          ) {
-            continue;
+      if (fallbackActorUid !== null && fallbackCooldowns != null) {
+        const rawSlotId: unknown = slot.id;
+        if (typeof rawSlotId === 'string' && rawSlotId.length > 0) {
+          const cdKey = `${fallbackActorUid}:${rawSlotId}`;
+          if (Object.prototype.hasOwnProperty.call(fallbackCooldowns, cdKey)) {
+            const rawCd = fallbackCooldowns[cdKey];
+            if (
+              rawCd !== undefined &&
+              rawCd !== null &&
+              (typeof rawCd !== 'number' ||
+                !Number.isFinite(rawCd) ||
+                Math.floor(rawCd) - (turnAdvanceOnSwitch ? 1 : 0) > 0)
+            ) {
+              continue;
+            }
           }
         }
       }
@@ -2428,7 +2543,6 @@ export function resolveBossBattleTacticalHint(
       : '后按 [Tab] 切回镇守，';
   };
 
-  const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
   if (activeFainted) {
     const uncounteredLivingBenchIdx = members.findIndex(
       (m, idx) =>
@@ -3981,7 +4095,7 @@ export function resolveBossBattleTacticalHint(
 
   // Priority 1: Boss shield still intact & boss shield not yet broken
   if (bossAlive && !bossShieldBroken && bossShield > 0) {
-    const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+    const activeView = activeViewGlobal;
     const skillById = buildSkillLookup(content);
     const activeStripSkills = resolveActiveStripShieldSkillsForUnit(
       activeMember,
@@ -4150,13 +4264,21 @@ export function resolveBossBattleTacticalHint(
 
   // Priority 2: Heavy corrode alert on living active ally in Boss fight
   const activeCorrode = readStatusStacks(activeMember, 'corrode');
-  const hasValidMaxHp = Number.isFinite(activeMember.maxHp) && activeMember.maxHp > 0;
-  const isLowHpForCorrode =
-    hasValidMaxHp &&
-    (activeMember.hp <= Number.MAX_SAFE_INTEGER / 100 &&
-    activeMember.maxHp <= Number.MAX_SAFE_INTEGER / 100
-      ? activeMember.hp * 100 <= activeMember.maxHp * 35
-      : activeMember.hp / activeMember.maxHp <= 0.35);
+  let isLowHpForCorrode = false;
+  if (activeCorrode === 2 && activeMemberHp !== null) {
+    const rawCorrodeMaxHp: unknown = activeMember.maxHp;
+    if (
+      typeof rawCorrodeMaxHp === 'number' &&
+      Number.isFinite(rawCorrodeMaxHp) &&
+      rawCorrodeMaxHp > 0
+    ) {
+      isLowHpForCorrode =
+        activeMemberHp <= Number.MAX_SAFE_INTEGER / 100 &&
+        rawCorrodeMaxHp <= Number.MAX_SAFE_INTEGER / 100
+          ? activeMemberHp * 100 <= rawCorrodeMaxHp * 35
+          : activeMemberHp / rawCorrodeMaxHp <= 0.35;
+    }
+  }
   if (activeCorrode >= 3 || (activeCorrode >= 2 && isLowHpForCorrode)) {
     const hasLivingBenchAlly = members.some(
       (m, idx) =>
@@ -5195,7 +5317,18 @@ export function resolveExploreOnboardingHint(
     if (members.length === 0 || activeMember == null) {
       return null;
     }
-    const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
+    const rawActiveHp: unknown = activeMember.hp;
+    const activeHp =
+      typeof rawActiveHp === 'number' && Number.isFinite(rawActiveHp) ? rawActiveHp : null;
+    const activeFainted = activeHp === null || activeHp <= 0;
+    let activeMemberUidSnap: string | null | undefined;
+    const getActiveMemberUid = (): string | null => {
+      if (activeMemberUidSnap === undefined) {
+        const rawUid: unknown = activeMember.uid;
+        activeMemberUidSnap = typeof rawUid === 'string' && rawUid.length > 0 ? rawUid : null;
+      }
+      return activeMemberUidSnap;
+    };
 
     const bindingView = snapshot?.battle?.binding ?? null;
     const bindingAttemptsRemaining =
@@ -5266,6 +5399,7 @@ export function resolveExploreOnboardingHint(
           skipLethalSwitch: false,
           skipBackRowForFrontFoe: true,
           primaryFoe,
+          knownActiveAlive: false,
         });
         if (bench !== null) {
           const counterWarn =
@@ -5307,7 +5441,12 @@ export function resolveExploreOnboardingHint(
         sanitizedCondLabel.includes('破盾');
       let highlightAction: OnboardingHintView['highlightAction'] = 'skill0';
       if (foeShield > 0 && conditionTargetsShieldBreak) {
-        const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+        const activeView = findPartyUnitView(
+          snapshot,
+          activeMember,
+          activePartyIndex,
+          getActiveMemberUid,
+        );
         const skillById = buildSkillLookup(content);
         const activeStripSkills = resolveActiveStripShieldSkillsForUnit(
           activeMember,
@@ -5341,7 +5480,12 @@ export function resolveExploreOnboardingHint(
     }
 
     if (foeWeakness === 0 && (isUntouched || chancePct < 40)) {
-      const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+      const activeView = findPartyUnitView(
+        snapshot,
+        activeMember,
+        activePartyIndex,
+        getActiveMemberUid,
+      );
       const skillById = buildSkillLookup(content);
       let hasMultiLivingFoes = false;
       let autoBackSnipeName: string | null = null;
@@ -5390,23 +5534,47 @@ export function resolveExploreOnboardingHint(
           if (firstLivingBackFoe != null) {
             if (skillById !== null) {
               const skillCooldowns = state.battle.skillCooldowns;
+              let activeMaxHpSnap: number | null | undefined;
+              const getActiveMaxHp = (): number | null => {
+                if (activeMaxHpSnap === undefined) {
+                  const rawMaxHp: unknown = activeMember.maxHp;
+                  activeMaxHpSnap =
+                    typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) && rawMaxHp > 0
+                      ? rawMaxHp
+                      : null;
+                }
+                return activeMaxHpSnap;
+              };
+              let activeChargeSnap: number | null | undefined;
+              const getActiveCharge = (): number | null => {
+                if (activeChargeSnap === undefined) {
+                  const rawCharge: unknown = activeMember.charge;
+                  activeChargeSnap =
+                    typeof rawCharge === 'number' && Number.isFinite(rawCharge) ? rawCharge : null;
+                }
+                return activeChargeSnap;
+              };
               const isBackSnipeDefCastableNow = (def: SkillDef): boolean => {
                 if (
                   skillCooldowns != null &&
                   typeof skillCooldowns === 'object' &&
-                  !Array.isArray(skillCooldowns) &&
-                  typeof activeMember.uid === 'string' &&
-                  activeMember.uid.length > 0
+                  !Array.isArray(skillCooldowns)
                 ) {
-                  const cdKey = `${activeMember.uid}:${def.id}`;
-                  if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
-                    const rawCd = skillCooldowns[cdKey];
-                    if (
-                      rawCd !== undefined &&
-                      rawCd !== null &&
-                      (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
-                    ) {
-                      return false;
+                  const rawUid = getActiveMemberUid();
+                  if (rawUid !== null) {
+                    const rawDefId: unknown = def.id;
+                    if (typeof rawDefId === 'string' && rawDefId.length > 0) {
+                      const cdKey = `${rawUid}:${rawDefId}`;
+                      if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
+                        const rawCd = skillCooldowns[cdKey];
+                        if (
+                          rawCd !== undefined &&
+                          rawCd !== null &&
+                          (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
+                        ) {
+                          return false;
+                        }
+                      }
                     }
                   }
                 }
@@ -5415,39 +5583,40 @@ export function resolveExploreOnboardingHint(
                   return true;
                 }
                 switch (cost.type) {
-                  case 'charge':
-                    return (
-                      typeof activeMember.charge === 'number' &&
-                      Number.isFinite(activeMember.charge) &&
-                      activeMember.charge >= cost.amount
-                    );
+                  case 'charge': {
+                    const rawCharge = getActiveCharge();
+                    return rawCharge !== null && rawCharge >= cost.amount;
+                  }
                   case 'stacks': {
                     if (cost.statusId.length > 0 && cost.from !== undefined) {
                       const holder = cost.from === 'self' ? activeMember : firstLivingBackFoe;
                       return readStatusStacks(holder, cost.statusId) >= cost.amount;
                     }
-                    return (
-                      typeof activeMember.charge === 'number' &&
-                      Number.isFinite(activeMember.charge) &&
-                      activeMember.charge >= cost.amount
-                    );
+                    const rawCharge = getActiveCharge();
+                    return rawCharge !== null && rawCharge >= cost.amount;
                   }
                   case 'hp_pct': {
-                    const rawMaxHp = activeMember.maxHp;
-                    const rawHp = activeMember.hp;
-                    if (
-                      typeof rawMaxHp !== 'number' ||
-                      !Number.isFinite(rawMaxHp) ||
-                      rawMaxHp <= 0 ||
-                      typeof rawHp !== 'number' ||
-                      !Number.isFinite(rawHp) ||
-                      rawHp <= 0
-                    ) {
+                    const rawMaxHp = getActiveMaxHp();
+                    const rawHp = activeHp;
+                    if (rawMaxHp === null || rawHp === null || rawHp <= 0) {
                       return false;
                     }
                     const clampedBp = Math.min(10000, cost.amount);
-                    const hpCost = Math.max(1, Math.floor((rawMaxHp * clampedBp) / 10000));
-                    return rawHp > hpCost;
+                    const rawCost = Math.max(1, Math.floor((rawMaxHp * clampedBp) / 10000));
+                    const rawDefEl: unknown = def.element;
+                    const deltaBp = computeSelfHpCostDeltaBpForCoach(
+                      activeMember,
+                      isValidElementId(rawDefEl) ? rawDefEl : activeMember.element,
+                      state.battle?.triggeredOnceKeys,
+                      state.relics,
+                      content,
+                      state.relicSynergyMode,
+                    );
+                    const hpCost =
+                      deltaBp === 0
+                        ? rawCost
+                        : Math.max(1, Math.floor((rawCost * (10000 + deltaBp) + 5000) / 10000));
+                    return Number.isFinite(hpCost) && rawHp > hpCost;
                   }
                   default:
                     return true;
@@ -5457,7 +5626,7 @@ export function resolveExploreOnboardingHint(
               let activeSlotIdx = 0;
               for (let i = 0; i < effectiveSkillIds.length; i += 1) {
                 const sid = effectiveSkillIds[i];
-                if (typeof sid !== 'string' || sid.length === 0) {
+                if (typeof sid !== 'string' || sid.trim().length === 0) {
                   continue;
                 }
                 const def = skillById.get(sid);
@@ -5549,6 +5718,7 @@ export function resolveExploreOnboardingHint(
         state.relics,
         content,
         state.relicSynergyMode,
+        activeHp,
       );
       const activeCastable = activeWeaknessSkills.find(
         (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
@@ -5561,6 +5731,7 @@ export function resolveExploreOnboardingHint(
               skipBackRowForFrontFoe: true,
               primaryFoe,
               skillById,
+              knownActiveAlive: true,
             })
           : null;
 
@@ -5674,7 +5845,12 @@ export function resolveExploreOnboardingHint(
 
     if (foeWeakness === 0) {
       if (chancePct < 100) {
-        const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+        const activeView = findPartyUnitView(
+          snapshot,
+          activeMember,
+          activePartyIndex,
+          getActiveMemberUid,
+        );
         const skillById = buildSkillLookup(content);
         const activeWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
           activeMember,
@@ -5686,6 +5862,7 @@ export function resolveExploreOnboardingHint(
           state.relics,
           content,
           state.relicSynergyMode,
+          activeHp,
         );
         const activeCastable = activeWeaknessSkills.find(
           (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
@@ -5704,6 +5881,7 @@ export function resolveExploreOnboardingHint(
           skipBackRowForFrontFoe: true,
           primaryFoe,
           skillById,
+          knownActiveAlive: true,
         });
         if (bench !== null) {
           const counterWarn =

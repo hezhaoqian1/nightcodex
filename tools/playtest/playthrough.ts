@@ -314,6 +314,7 @@ export interface PlaythroughSummary {
   readonly secretRoomsClaimed?: number;
   readonly maxRelicSynergiesActive?: number;
   readonly trapsTriggered: number;
+  readonly courtyardHearthsKindled?: number;
   readonly floorThemeRulesSeen: readonly string[];
   readonly corrodeTideSurges: number;
   readonly corrodeTideDamage: number;
@@ -720,6 +721,47 @@ export function shouldSampleMidRunLayoutCheckpoint(
     (!prev.altarOpen && cur.altarOpen) ||
     (!prev.eliteTrialOpen && cur.eliteTrialOpen) ||
     (!prev.pactReplaceOpen && cur.pactReplaceOpen)
+  );
+}
+
+/**
+ * Pure `shots=ON`-only predicate for capturing a 1F `standard_lantern` kindled courtyard hearth
+ * frame (`courtyard-hearth-kindled`) once kindled (`[R59-4]`).
+ */
+export function shouldCaptureCourtyardHearthKindledShot(
+  state: RunState,
+  dom: DomSnapshot | null | undefined,
+  kindledHearthThisStep: boolean,
+): boolean {
+  if (state.phase !== 'explore' || hasActivePendingExploreOffer(state)) {
+    return false;
+  }
+  if (
+    dom != null &&
+    (dom.baseCampOpen ||
+      dom.shrineOpen ||
+      dom.sanctuaryOpen ||
+      dom.vaultOpen ||
+      dom.altarOpen === true ||
+      dom.eliteTrialOpen === true ||
+      dom.pactReplaceOpen ||
+      dom.settlementOpen)
+  ) {
+    return false;
+  }
+  if (
+    state.floor !== 1 ||
+    state.floorThemeMode !== true ||
+    state.floorTheme?.ruleId !== 'standard_lantern'
+  ) {
+    return false;
+  }
+  if (kindledHearthThisStep) {
+    return true;
+  }
+  return (
+    Array.isArray(state.floorTheme.courtyardHearths) &&
+    state.floorTheme.courtyardHearths.some((h) => h != null && h.state === 'kindled')
   );
 }
 
@@ -1551,8 +1593,14 @@ export function resolveBattleTargetPactUnlockState(
     readonly uid: string;
     readonly trimmedUid: string;
   }
-  const snapshots: Array<EnemyPactSnapshot | null> = new Array(rawEnemies.length);
-  for (let i = 0; i < rawEnemies.length; i += 1) {
+  const MAX_BATTLE_ENEMIES_SNAPSHOT = 64;
+  const enemyLen = Math.min(rawEnemies.length, MAX_BATTLE_ENEMIES_SNAPSHOT);
+  const snapshots: Array<EnemyPactSnapshot | null> = new Array(enemyLen);
+  for (let i = 0; i < enemyLen; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawEnemies, i)) {
+      snapshots[i] = null;
+      continue;
+    }
     let rawEnemy: unknown;
     try {
       rawEnemy = rawEnemies[i];
@@ -1648,12 +1696,13 @@ export function resolveBattleTargetPactUnlockState(
       rawPhase = Number.NaN;
       rawMaxPhases = Number.NaN;
     }
-    const trimmedBossUid = typeof rawBossUid === 'string' ? rawBossUid.trim() : '';
-    // Mirrors src/sim/boss/mechanics.ts isBossPhaseLockedForPact & src/ui/liveAdapter.ts
+    const bossUid = typeof rawBossUid === 'string' ? rawBossUid : '';
+    // Mirrors src/sim/boss/mechanics.ts isBossPhaseLockedForPact & src/ui/liveAdapter.ts:
+    // requires non-blank bossUid + exact untrimmed equality (`bossUid === target.uid`)
     // without violating tests/sim-core.test.ts's no-deep-sim-import architecture boundary.
     bossPhaseLocked =
-      trimmedBossUid.length > 0 &&
-      trimmedBossUid === target.trimmedUid &&
+      bossUid.trim().length > 0 &&
+      bossUid === target.uid &&
       typeof rawPhase === 'number' &&
       Number.isFinite(rawPhase) &&
       typeof rawMaxPhases === 'number' &&
@@ -2782,7 +2831,7 @@ export function validateBattleEntries(
       }
       if (
         entry.segmentMedianMs !== undefined &&
-        (!Number.isFinite(entry.segmentMedianMs) || entry.segmentMedianMs <= 0)
+        effectiveHzFromMedianMs(entry.segmentMedianMs) <= 0
       ) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid segmentMedianMs=${String(entry.segmentMedianMs)}`,
@@ -2811,9 +2860,8 @@ export function validateBattleEntries(
       }
       const hasSegmentMedian =
         entry.segmentMedianMs !== undefined &&
-        Number.isFinite(entry.segmentMedianMs) &&
-        entry.segmentMedianMs > 0;
-      const hasPositiveEntryMedian = Number.isFinite(entry.medianMs) && entry.medianMs > 0;
+        effectiveHzFromMedianMs(entry.segmentMedianMs) > 0;
+      const hasPositiveEntryMedian = effectiveHzFromMedianMs(entry.medianMs) > 0;
       const hasOwnEntryMedian =
         hasPositiveEntryMedian && entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ;
       const entryMedianMs = hasSegmentMedian
@@ -2852,7 +2900,10 @@ export function validateBattleEntries(
       const ownResolvedHz = hasOwnEntryMedian
         ? resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: ownReportedHz })
         : 0;
-      if (entry.frameCount > 0 && (!hasPositiveEntryMedian || entryMedianMs <= 0)) {
+      if (
+        entry.frameCount > 0 &&
+        (!hasPositiveEntryMedian || entryResolvedHz <= 0 || (hasOwnEntryMedian && ownResolvedHz <= 0))
+      ) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had unmeasured 0Hz frame pacing (medianMs=${entry.medianMs}ms, baseline=${entryMedianMs}ms)`,
         );
@@ -4002,6 +4053,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedSecretRoomClaimShot = false;
   let capturedTrapShot = false;
   let capturedLanternLitShot = false;
+  let capturedCourtyardHearthKindledShot = false;
   let capturedTideSurgeShot = false;
   const pendingBattlePopoverSelectors = new Set<LiveBattlePopoverSelector>(
     LIVE_BATTLE_POPOVER_SELECTORS,
@@ -4123,6 +4175,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let secretRoomsClaimed = 0;
   let maxRelicSynergiesActive = bootSync.dom.relicSynergyActiveCount ?? 0;
   let trapsTriggered = 0;
+  let courtyardHearthsKindled = 0;
   let corrodeTideSurges = 0;
   let corrodeTideDamage = 0;
   let pactHintSeenCount = 0;
@@ -4375,6 +4428,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     let triggeredTrapThisStep = false;
     let triggeredTideSurgeThisStep = false;
     let ignitedSteleBrazierThisStep = false;
+    let kindledCourtyardHearthThisStep = false;
     let revealedSecretRoomThisStep = false;
     let claimedSecretRoomThisStep = false;
     for (const ev of shadow.lastEvents) {
@@ -4387,6 +4441,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         triggeredTideSurgeThisStep = true;
       } else if (ev.type === 'stele_brazier_ignited') {
         ignitedSteleBrazierThisStep = true;
+      } else if (ev.type === 'courtyard_hearth_kindled') {
+        courtyardHearthsKindled += 1;
+        kindledCourtyardHearthThisStep = true;
       } else if (ev.type === 'secret_room_revealed') {
         secretRoomsRevealed += 1;
         revealedSecretRoomThisStep = true;
@@ -4762,6 +4819,17 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       // incurs zero extra checks and zero mid-run F5 reload timing shift.
       if (options.screenshotsDir !== null) {
         if (
+          !capturedCourtyardHearthKindledShot &&
+          shouldCaptureCourtyardHearthKindledShot(
+            shadow,
+            stepSync.dom,
+            kindledCourtyardHearthThisStep,
+          )
+        ) {
+          capturedCourtyardHearthKindledShot = true;
+          await maybeShot('courtyard-hearth-kindled', 60);
+        }
+        if (
           !capturedLanternLitShot &&
           shouldCaptureLanternLitShot(shadow, ignitedSteleBrazierThisStep)
         ) {
@@ -4943,6 +5011,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     ...(secretRoomsClaimed > 0 ? { secretRoomsClaimed } : {}),
     ...(maxRelicSynergiesActive > 0 ? { maxRelicSynergiesActive } : {}),
     trapsTriggered,
+    ...(courtyardHearthsKindled > 0 ? { courtyardHearthsKindled } : {}),
     floorThemeRulesSeen,
     corrodeTideSurges,
     corrodeTideDamage,

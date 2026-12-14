@@ -267,6 +267,18 @@ export interface SteleBrazierView {
   readonly lightRadius?: number;
 }
 
+export type CourtyardHearthViewState = 'dim' | 'kindled' | 'embers';
+
+export interface CourtyardHearthView {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly state: CourtyardHearthViewState;
+  readonly turnsRemaining: number;
+  readonly kindledRadius: number;
+  readonly emberRadius: number;
+}
+
 export interface DungeonView {
   readonly floor: number;
   readonly maxFloor: number;
@@ -284,6 +296,7 @@ export interface DungeonView {
   readonly floorTelemetry?: FloorTelemetryView;
   readonly floorTheme?: FloorThemeView;
   readonly steleBraziers?: readonly SteleBrazierView[];
+  readonly courtyardHearths?: readonly CourtyardHearthView[];
   readonly cells: readonly MinimapCellView[];
 }
 
