@@ -1343,15 +1343,15 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'support',
     preferredRow: 'back',
     stats: { hp: 102, atk: 15, def: 13, spd: 16 },
-    startingShield: 10,
+    startingShield: 9,
     skillIds: ['seal_peach_ward', 'seal_charm_array', 'seal_shackle'],
-    weaknessNote: '惧金行斫桃（1.35 倍）；攻击 15 偏弱且仅 10 盾，侧重全队护阵与封能控场，遭金行强攻切后难独撑。',
+    weaknessNote: '惧金行斫桃（1.35 倍）；攻击 15 偏弱且仅 9 盾，侧重全队护阵与封能控场，遭金行强攻切后难独撑。',
     weaknessTags: ['metal_weak', 'low_atk', 'backline_fragile', 'team_reliant'],
     baseBondRate: 0.35,
     baseHostility: 26,
     lore: '雕自古宅门楣镇邪桃符的温润木兽，挥符可安煞回血、布阵撑盾，亦能以古篆锁住敌方蓄能拍点。',
     playstyleTip:
-      '木印全队护阵锁能辅：开场 10 盾，首合按 [K]「百桃护阵」零伤为全队含待命各凝 14 盾回 8 血、敌全阵落 1 印挂 1 弱降 8 敌意攒能；1 充能按 [L]「古篆封能」19 金伤锁能落 3 印；冷却中 [J]「桃符定煞」12 木伤凝 2 盾回 3 血落 2 印降 6 敌意。忌金。',
+      '木印全队护阵锁能辅：开场 9 盾，首合按 [K]「百桃护阵」零伤为全队含待命各凝 14 盾回 8 血、敌全阵落 1 印挂 1 弱降 8 敌意攒能；1 充能按 [L]「古篆封能」19 金伤锁能落 3 印；冷却中 [J]「桃符定煞」12 木伤凝 2 盾回 3 血落 2 印降 6 敌意。忌金。',
   },
   {
     id: 'seal_gouge',

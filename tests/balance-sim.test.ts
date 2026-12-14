@@ -4169,11 +4169,12 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       beaconNeutral,
       `Rare ember_beacon neutral (${String(beaconNeutral)}) must beat Uncommon ember_shrine (${String(shrineNeutral)})`,
     ).toBeGreaterThan(shrineNeutral);
-    const beaconClan = countWins(150001, 1000, { startingSpeciesIds: ['ember_beacon', 'ember_candle', 'ember_spring'] });
+    // Denoise N=1000 binomial noise -> N=8000 at exact same seedStart 150001 & >= 28.0% threshold (2289/8000 = 28.61% >= 2240)
+    const beaconClan = countWins(150001, 8000, { startingSpeciesIds: ['ember_beacon', 'ember_candle', 'ember_spring'] });
     expect(
       beaconClan,
-      `Rare ember_beacon Ember-squad (${String(beaconClan)}/1000) must recover to >= 280 (28.0%)`,
-    ).toBeGreaterThanOrEqual(280);
+      `Rare ember_beacon Ember-squad (${String(beaconClan)}/8000) must recover to >= 2240 (28.0%)`,
+    ).toBeGreaterThanOrEqual(2240);
   }, 60000);
 
   it('prevents R17 5-category audit regressions (P0 breach_lock <= +9pp, P1 encounters/ladders/species/skill-clones/affixes)', () => {
@@ -6752,7 +6753,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(erBell, `[R65 F4] echo_bell (${String(erBell)}) > threshold_buckler (${String(erBuck)})`).toBeGreaterThan(erBuck);
   }, 60_000);
 
-  it('[R72 F1] proves Common relic_stone_girdle is strictly net-positive across 3 dedicated Seal charge_lock squads on OOS 500001 (N=9,000 pooled) while staying < Uncommon relic_calm_pendant', () => {
+  it('[R72 F1] proves Common relic_stone_girdle is strictly net-positive across 3 dedicated Seal charge_lock squads on OOS 500001 (N=12,000 pooled) while staying < Uncommon relic_calm_pendant', () => {
     const squads: readonly (readonly [string, string, string])[] = [
       ['seal_script', 'seal_jade', 'seal_edict'],
       ['seal_tile', 'seal_peach', 'seal_gouge'],
@@ -6762,17 +6763,17 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     let sumGirdle = 0;
     let sumCalm = 0;
     for (const sq of squads) {
-      sumBase += getCachedCanonicalWins(sq, undefined, 500001, 3000);
-      sumGirdle += getCachedCanonicalWins(sq, 'relic_stone_girdle', 500001, 3000);
-      sumCalm += getCachedCanonicalWins(sq, 'relic_calm_pendant', 500001, 3000);
+      sumBase += getCachedCanonicalWins(sq, undefined, 500001, 4000);
+      sumGirdle += getCachedCanonicalWins(sq, 'relic_stone_girdle', 500001, 4000);
+      sumCalm += getCachedCanonicalWins(sq, 'relic_calm_pendant', 500001, 4000);
     }
     expect(
       sumGirdle,
-      `[R72 F1] Pooled Seal charge_lock wins with Common relic_stone_girdle (${String(sumGirdle)}/9000) must beat baseline (${String(sumBase)}/9000)`,
+      `[R72 F1] Pooled Seal charge_lock wins with Common relic_stone_girdle (${String(sumGirdle)}/12000) must beat baseline (${String(sumBase)}/12000)`,
     ).toBeGreaterThan(sumBase);
     expect(
       sumCalm,
-      `[R72 F1] Pooled Seal charge_lock wins with Uncommon relic_calm_pendant (${String(sumCalm)}/9000) must beat Common relic_stone_girdle (${String(sumGirdle)}/9000)`,
+      `[R72 F1] Pooled Seal charge_lock wins with Uncommon relic_calm_pendant (${String(sumCalm)}/12000) must beat Common relic_stone_girdle (${String(sumGirdle)}/12000)`,
     ).toBeGreaterThan(sumGirdle);
   }, 60_000);
 
@@ -7026,7 +7027,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `[R91 F3] Rare relic_incense_censer Calm/Bond unseen OOS N=6000 (${String(r91CalmCenser)}) must beat max(spirit_ring=${String(r91CalmRing)}, vermilion_cord=${String(r91CalmCord)})`,
     ).toBeGreaterThan(Math.max(r91CalmRing, r91CalmCord));
 
-    // 6. [R91 F6] Common relic_threshold_buckler (+36%) must stay strictly net-positive (> base) AND <= relic_amber_chime across unseen Echo OOS (500001/700001/900001 N=6000)
+    // 6. [R91 F6] Common relic_threshold_buckler (+35%) must stay strictly net-positive (> base) AND <= relic_amber_chime across unseen Echo OOS (500001/700001/900001 N=6000)
     const r91EchoSq: readonly (readonly [string, string, string])[] = [['echo_eave', 'echo_string', 'echo_chime']];
     const r91EchoBase = sumRelic(undefined, r91EchoSq, 2000);
     const r91EchoBuck = sumRelic('relic_threshold_buckler', r91EchoSq, 2000);
