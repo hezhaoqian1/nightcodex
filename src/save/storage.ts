@@ -5941,7 +5941,7 @@ function parseValidCourtyardHearthNode(
     if (!isBoundedPositiveInt(turnsRemaining, COURTYARD_HEARTH_KINDLED_TURNS_SAVE)) {
       return null;
     }
-  } else if (turnsRemaining !== 0) {
+  } else if (turnsRemaining !== 0 || Object.is(turnsRemaining, -0)) {
     return null;
   }
   const typedPos = pos as { readonly x: number; readonly y: number };

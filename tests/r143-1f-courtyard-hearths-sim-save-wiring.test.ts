@@ -1249,4 +1249,521 @@ describe('[R143] 1F Courtyard Hearths (残灯石炉) Core Sim & Save Wiring', ()
       expect(stateHash(loaded.data.state)).toBe(stateHash(afterKindle));
     }
   });
+
+  it('10. [R2 P1-2] handles sparse/null-padded AND huge-length (100_000_000) courtyardHearths in O(1) without hang/OOM across move, wait, interact, choose_altar, battle return, and saveRunState', () => {
+    const f1 = create1FThemedRun(20261441);
+    const h0 = f1.floorTheme!.courtyardHearths![0]!;
+    const approach = findAdjacentApproachTo(f1, h0.pos);
+    const quietBase: RunState = {
+      ...f1,
+      dungeon: {
+        ...f1.dungeon,
+        playerPos: approach.from,
+        encounters: f1.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+      },
+    };
+
+    // 10a. Small sparse & null/undefined-padded courtyardHearths still kindles cleanly with deterministic stateHash
+    const sparseArr: CourtyardHearthNode[] = [];
+    sparseArr[0] = null as unknown as CourtyardHearthNode;
+    sparseArr[1] = undefined as unknown as CourtyardHearthNode;
+    sparseArr[3] = h0;
+    const withSparseMove: RunState = {
+      ...quietBase,
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 0,
+        courtyardHearths: sparseArr,
+      },
+    };
+    const afterSparseMove = step(withSparseMove, { type: 'move', dir: approach.dir }, CONTENT_PACK);
+    expect(afterSparseMove.lastEvents.some((ev) => ev.type === 'courtyard_hearth_kindled')).toBe(
+      true,
+    );
+    expect(() => stateHash(afterSparseMove)).not.toThrow();
+
+    const withSparseInteract: RunState = {
+      ...withSparseMove,
+      dungeon: { ...withSparseMove.dungeon, playerPos: { ...h0.pos } },
+    };
+    const afterSparseInteract = step(withSparseInteract, { type: 'interact' }, CONTENT_PACK);
+    expect(afterSparseInteract.lastEvents.some((ev) => ev.type === 'courtyard_hearth_kindled')).toBe(
+      true,
+    );
+    expect(() => stateHash(afterSparseInteract)).not.toThrow();
+
+    // 10b. Hostile huge-length Proxy (length = 100_000_000) MUST fail closed in O(1) with 0 element reads!
+    let hostileIndexReads = 0;
+    const hostileHugeProxy = new Proxy([] as CourtyardHearthNode[], {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          return 100_000_000;
+        }
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          hostileIndexReads += 1;
+          if (hostileIndexReads > 128) {
+            throw new Error('unbounded-huge-courtyardHearths-scan');
+          }
+          return undefined;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const withHostileHuge: RunState = {
+      ...quietBase,
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 0,
+        courtyardHearths: hostileHugeProxy,
+      },
+    };
+
+    expect(() => step(withHostileHuge, { type: 'move', dir: approach.dir }, CONTENT_PACK)).not.toThrow();
+    expect(() => step(withHostileHuge, { type: 'wait' }, CONTENT_PACK)).not.toThrow();
+    expect(() => step(withHostileHuge, { type: 'interact' }, CONTENT_PACK)).not.toThrow();
+
+    // sight_pact choose_altar with huge courtyardHearths
+    const altarId = 'altar_r143_huge_sight';
+    const withHugeAltar: RunState = {
+      ...withHostileHuge,
+      altarMode: true,
+      pendingAltarId: altarId,
+      dungeon: {
+        ...withHostileHuge.dungeon,
+        altars: [
+          {
+            id: altarId,
+            pos: { ...withHostileHuge.dungeon.playerPos },
+            kind: 'sight_pact',
+            used: false,
+            hpCostPct: 10,
+          },
+        ],
+      },
+    };
+    expect(() =>
+      step(withHugeAltar, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK),
+    ).not.toThrow();
+
+    // Battle return with huge courtyardHearths (instant-KO elite trial or battle victory)
+    const trialId = 'trial_r143_huge';
+    const instantKoSkill = {
+      ...CONTENT_PACK.skills[0]!,
+      id: 'skill_r143_huge_ko',
+      trigger: 'on_enter' as const,
+      target: 'enemy_all' as const,
+      effect: 'damage' as const,
+      power: 9999,
+      cost: { type: 'none' as const, amount: 0 },
+    };
+    const customPack = { ...CONTENT_PACK, skills: [...CONTENT_PACK.skills, instantKoSkill] };
+    const withHugeTrial: RunState = {
+      ...withHostileHuge,
+      eliteTrialMode: true,
+      pendingEliteTrialId: trialId,
+      party: {
+        ...withHostileHuge.party,
+        members: withHostileHuge.party.members.map((m, idx) =>
+          idx === withHostileHuge.party.activeIndex ? { ...m, atk: 500, skillIds: [instantKoSkill.id] } : m,
+        ),
+      },
+      dungeon: {
+        ...withHostileHuge.dungeon,
+        eliteTrials: [
+          {
+            id: trialId,
+            pos: { ...withHostileHuge.dungeon.playerPos },
+            kind: 'echo_duel',
+            rewardKind: 'rare_relic',
+            resolved: false,
+          },
+        ],
+      },
+    };
+    expect(() =>
+      step(withHugeTrial, { type: 'choose_elite_trial', choice: 'accept' }, customPack),
+    ).not.toThrow();
+
+    expect(hostileIndexReads).toBe(0);
+
+    // Real plain sparse JS array with length = 100_000_000 completes cleanly in O(1) across step & saveRunState
+    const realHuge: CourtyardHearthNode[] = [];
+    realHuge.length = 100_000_000;
+    const withRealHuge: RunState = {
+      ...quietBase,
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 0,
+        courtyardHearths: realHuge,
+      },
+    };
+    const startMs = Date.now();
+    expect(() => step(withRealHuge, { type: 'move', dir: approach.dir }, CONTENT_PACK)).not.toThrow();
+    expect(() => step(withRealHuge, { type: 'wait' }, CONTENT_PACK)).not.toThrow();
+    expect(() => step(withRealHuge, { type: 'interact' }, CONTENT_PACK)).not.toThrow();
+    const storage = createMemoryStorage();
+    expect(saveRunState(withRealHuge, storage)).toEqual({
+      ok: false,
+      reason: 'invalid_run_fields',
+    });
+    expect(Date.now() - startMs).toBeLessThan(2000);
+  });
+
+  it('11. [R2 P1-1] enforces single-read fail-closed safety on flipping & throwing getters (floorTheme, courtyardHearths, h.pos, sibling h.id, revoked Proxy) across step() and saveRunState()', () => {
+    const f1 = create1FThemedRun(20261442);
+    const h0 = f1.floorTheme!.courtyardHearths![0]!;
+    const h1 = f1.floorTheme!.courtyardHearths![1]!;
+    const approach = findAdjacentApproachTo(f1, h0.pos);
+    const quietBase: RunState = {
+      ...f1,
+      dungeon: {
+        ...f1.dungeon,
+        playerPos: approach.from,
+        encounters: f1.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+      },
+    };
+
+    // 11a. Flipping getter on state.floorTheme (read 1 -> valid 1F theme, read 2+ -> THROWS!)
+    for (const action of ['move', 'wait', 'interact', 'choose_altar', 'battle_return'] as const) {
+      let floorThemeReads = 0;
+      const validTheme = {
+        ruleId: 'standard_lantern' as const,
+        turn: 0,
+        courtyardHearths: f1.floorTheme!.courtyardHearths!,
+      };
+      let candidate: RunState = { ...quietBase };
+      let pack = CONTENT_PACK;
+      if (action === 'interact') {
+        candidate = { ...quietBase, dungeon: { ...quietBase.dungeon, playerPos: { ...h0.pos } } };
+      } else if (action === 'choose_altar') {
+        const altarId = 'altar_r143_flip';
+        candidate = {
+          ...quietBase,
+          altarMode: true,
+          pendingAltarId: altarId,
+          dungeon: {
+            ...quietBase.dungeon,
+            altars: [
+              {
+                id: altarId,
+                pos: { ...quietBase.dungeon.playerPos },
+                kind: 'sight_pact',
+                used: false,
+                hpCostPct: 10,
+              },
+            ],
+          },
+        };
+      } else if (action === 'battle_return') {
+        const trialId = 'trial_r143_flip';
+        const koSkill = {
+          ...CONTENT_PACK.skills[0]!,
+          id: 'skill_r143_flip_ko',
+          trigger: 'on_enter' as const,
+          target: 'enemy_all' as const,
+          effect: 'damage' as const,
+          power: 9999,
+          cost: { type: 'none' as const, amount: 0 },
+        };
+        pack = { ...CONTENT_PACK, skills: [...CONTENT_PACK.skills, koSkill] };
+        candidate = {
+          ...quietBase,
+          eliteTrialMode: true,
+          pendingEliteTrialId: trialId,
+          party: {
+            ...quietBase.party,
+            members: quietBase.party.members.map((m, idx) =>
+              idx === quietBase.party.activeIndex ? { ...m, atk: 500, skillIds: [koSkill.id] } : m,
+            ),
+          },
+          dungeon: {
+            ...quietBase.dungeon,
+            eliteTrials: [
+              {
+                id: trialId,
+                pos: { ...quietBase.dungeon.playerPos },
+                kind: 'echo_duel',
+                rewardKind: 'rare_relic',
+                resolved: false,
+              },
+            ],
+          },
+        };
+      }
+      Object.defineProperty(candidate, 'floorTheme', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          floorThemeReads += 1;
+          if (floorThemeReads === 1) {
+            return validTheme;
+          }
+          throw new Error(`second read of state.floorTheme on ${action}`);
+        },
+      });
+
+      let next!: RunState;
+      expect(() => {
+        if (action === 'move') {
+          next = step(candidate, { type: 'move', dir: approach.dir }, pack);
+        } else if (action === 'wait') {
+          next = step(candidate, { type: 'wait' }, pack);
+        } else if (action === 'interact') {
+          next = step(candidate, { type: 'interact' }, pack);
+        } else if (action === 'choose_altar') {
+          next = step(candidate, { type: 'choose_altar', choice: 'offer' }, pack);
+        } else {
+          next = step(candidate, { type: 'choose_elite_trial', choice: 'accept' }, pack);
+        }
+      }, `flipping state.floorTheme on ${action} must not throw`).not.toThrow();
+      expect(floorThemeReads, `state.floorTheme read count on ${action}`).toBe(1);
+      expect(() => stateHash(next)).not.toThrow();
+    }
+
+    // 11b. Always-throwing getter on state.floorTheme & floorTheme.courtyardHearths across move/wait/interact/saveRunState
+    const throwingThemeState: RunState = { ...quietBase };
+    Object.defineProperty(throwingThemeState, 'floorTheme', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('floorTheme getter boom');
+      },
+    });
+    expect(() => step(throwingThemeState, { type: 'move', dir: approach.dir }, CONTENT_PACK)).not.toThrow();
+    expect(() => step(throwingThemeState, { type: 'wait' }, CONTENT_PACK)).not.toThrow();
+    expect(() => step(throwingThemeState, { type: 'interact' }, CONTENT_PACK)).not.toThrow();
+    const storage = createMemoryStorage();
+    expect(saveRunState(throwingThemeState, storage)).toEqual({
+      ok: false,
+      reason: 'invalid_run_fields',
+    });
+
+    // 11c. Flipping getter on floorTheme.courtyardHearths (read 1 -> [h0, h1], read 2+ -> THROWS!) on interact & move
+    for (const mode of ['move', 'interact'] as const) {
+      let hearthsReads = 0;
+      const flippingTheme: Record<string, unknown> = {
+        ruleId: 'standard_lantern',
+        turn: 0,
+      };
+      Object.defineProperty(flippingTheme, 'courtyardHearths', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          hearthsReads += 1;
+          if (hearthsReads === 1) {
+            return [h0, h1];
+          }
+          throw new Error(`second read of courtyardHearths on ${mode}`);
+        },
+      });
+      const stateWithFlipHearths: RunState = {
+        ...quietBase,
+        dungeon: {
+          ...quietBase.dungeon,
+          playerPos: mode === 'interact' ? { ...h0.pos } : approach.from,
+        },
+        floorTheme: flippingTheme as unknown as RunState['floorTheme'],
+      };
+      let next!: RunState;
+      expect(() => {
+        next =
+          mode === 'move'
+            ? step(stateWithFlipHearths, { type: 'move', dir: approach.dir }, CONTENT_PACK)
+            : step(stateWithFlipHearths, { type: 'interact' }, CONTENT_PACK);
+      }, `flipping courtyardHearths on ${mode} must not throw`).not.toThrow();
+      expect(hearthsReads, `courtyardHearths read count on ${mode}`).toBe(1);
+      expect(next.lastEvents.some((ev) => ev.type === 'courtyard_hearth_kindled')).toBe(true);
+    }
+
+    // 11d. Flipping getter on h0.pos AND throwing sibling h.id / revoked Proxy sibling in courtyardHearths
+    let posReads = 0;
+    const flippingPosH0: Record<string, unknown> = { ...h0 };
+    Object.defineProperty(flippingPosH0, 'pos', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        posReads += 1;
+        if (posReads === 1) {
+          return { x: h0.pos.x, y: h0.pos.y };
+        }
+        throw new Error('second read of h0.pos');
+      },
+    });
+    const throwingSibling: Record<string, unknown> = { ...h1 };
+    Object.defineProperty(throwingSibling, 'id', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('sibling h.id getter boom');
+      },
+    });
+    const revokedSibling = Proxy.revocable(h1, {});
+    revokedSibling.revoke();
+
+    const hostileSiblingsInteract: RunState = {
+      ...quietBase,
+      dungeon: {
+        ...quietBase.dungeon,
+        playerPos: { ...h0.pos },
+      },
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 0,
+        courtyardHearths: [
+          revokedSibling.proxy,
+          throwingSibling as unknown as CourtyardHearthNode,
+          flippingPosH0 as unknown as CourtyardHearthNode,
+        ],
+      },
+    };
+    let afterHostileSiblings!: RunState;
+    expect(() => {
+      afterHostileSiblings = step(hostileSiblingsInteract, { type: 'interact' }, CONTENT_PACK);
+    }, 'revoked Proxy + throwing sibling id + flipping h0.pos must not throw').not.toThrow();
+    expect(posReads).toBe(1);
+    expect(
+      afterHostileSiblings.lastEvents.some((ev) => ev.type === 'courtyard_hearth_kindled'),
+    ).toBe(true);
+    expect(() => stateHash(afterHostileSiblings)).not.toThrow();
+
+    // saveRunState rejects revoked Proxy / throwing sibling inside courtyardHearths fail-closed
+    expect(saveRunState(hostileSiblingsInteract, storage)).toEqual({
+      ok: false,
+      reason: 'invalid_run_fields',
+    });
+  });
+
+  it('12. [R2 P1/P2] rejects __proto__ own keys inside floorTheme/courtyardHearths in saveRunState/loadRunSave and rejects -0 turnsRemaining on dim/embers hearths', () => {
+    const storage = createMemoryStorage();
+    const f1Dim = create1FThemedRun(20261443);
+    const h0 = f1Dim.floorTheme!.courtyardHearths![0]!;
+    const approach = findAdjacentApproachTo(f1Dim, h0.pos);
+
+    // 12a. __proto__ own key inside floorTheme and inside a courtyardHearth entry MUST be rejected by saveRunState & loadRunSave
+    const protoTheme = JSON.parse(
+      JSON.stringify(f1Dim.floorTheme),
+    ) as Record<string, unknown>;
+    Object.defineProperty(protoTheme, '__proto__', {
+      value: { polluted: true },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const withProtoTheme: RunState = {
+      ...f1Dim,
+      floorTheme: protoTheme as unknown as RunState['floorTheme'],
+    };
+    expect(saveRunState(withProtoTheme, storage)).toEqual({
+      ok: false,
+      reason: 'invalid_run_fields',
+    });
+
+    const protoHearth = JSON.parse(JSON.stringify(h0)) as Record<string, unknown>;
+    Object.defineProperty(protoHearth, '__proto__', {
+      value: { polluted: true },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const withProtoHearth: RunState = {
+      ...f1Dim,
+      floorTheme: {
+        ...f1Dim.floorTheme!,
+        courtyardHearths: [protoHearth as unknown as CourtyardHearthNode],
+      },
+    };
+    expect(saveRunState(withProtoHearth, storage)).toEqual({
+      ok: false,
+      reason: 'invalid_run_fields',
+    });
+
+    // JSON raw payload with "__proto__" inside floorTheme / courtyardHearths rejected by loadRunSave
+    const validRaw = JSON.stringify({
+      schemaVersion: SAVE_SCHEMA_VERSION,
+      savedAt: 1700000000000,
+      stateHash: stateHash(f1Dim),
+      state: f1Dim,
+    });
+    const injectedThemeProto = validRaw.replace(
+      '"ruleId":"standard_lantern"',
+      '"__proto__":{"polluted":true},"ruleId":"standard_lantern"',
+    );
+    storage.map.clear();
+    storage.setItem(RUN_STORAGE_KEY, injectedThemeProto);
+    const loadedThemeProto = loadRunSave(storage);
+    expect(loadedThemeProto.status).toBe('corrupted');
+
+    const injectedHearthProto = validRaw.replace(
+      `"id":"${h0.id}"`,
+      `"__proto__":{"polluted":true},"id":"${h0.id}"`,
+    );
+    storage.map.clear();
+    storage.setItem(RUN_STORAGE_KEY, injectedHearthProto);
+    const loadedHearthProto = loadRunSave(storage);
+    expect(loadedHearthProto.status).toBe('corrupted');
+
+    // 12b. [P2-1] JSON save with "turnsRemaining": -0 on 'dim' AND 'embers' hearths MUST be rejected by loadRunSave!
+    const dimNegZeroRaw = JSON.stringify({
+      schemaVersion: SAVE_SCHEMA_VERSION,
+      savedAt: 1700000000000,
+      stateHash: stateHash(f1Dim),
+      state: f1Dim,
+    }).replace(
+      `"id":"${h0.id}","pos":{"x":${h0.pos.x},"y":${h0.pos.y}},"roomId":${h0.roomId},"state":"dim","turnsRemaining":0`,
+      `"id":"${h0.id}","pos":{"x":${h0.pos.x},"y":${h0.pos.y}},"roomId":${h0.roomId},"state":"dim","turnsRemaining":-0`,
+    );
+    expect(dimNegZeroRaw).toContain('"turnsRemaining":-0');
+    storage.map.clear();
+    storage.setItem(RUN_STORAGE_KEY, dimNegZeroRaw);
+    expect(loadRunSave(storage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // Also test 'embers' hearth with "turnsRemaining": -0
+    let f1Embers: RunState = {
+      ...f1Dim,
+      dungeon: {
+        ...f1Dim.dungeon,
+        playerPos: approach.from,
+        encounters: f1Dim.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+      },
+    };
+    f1Embers = step(deepFreeze(f1Embers), { type: 'move', dir: approach.dir }, CONTENT_PACK);
+    for (let i = 0; i < COURTYARD_HEARTH_KINDLED_TURNS; i += 1) {
+      f1Embers = step(deepFreeze(f1Embers), { type: 'wait' }, CONTENT_PACK);
+    }
+    const embersNegZeroRaw = JSON.stringify({
+      schemaVersion: SAVE_SCHEMA_VERSION,
+      savedAt: 1700000000000,
+      stateHash: stateHash(f1Embers),
+      state: f1Embers,
+    }).replace(
+      `"id":"${h0.id}","pos":{"x":${h0.pos.x},"y":${h0.pos.y}},"roomId":${h0.roomId},"state":"embers","turnsRemaining":0`,
+      `"id":"${h0.id}","pos":{"x":${h0.pos.x},"y":${h0.pos.y}},"roomId":${h0.roomId},"state":"embers","turnsRemaining":-0`,
+    );
+    expect(embersNegZeroRaw).toContain('"turnsRemaining":-0');
+    storage.map.clear();
+    storage.setItem(RUN_STORAGE_KEY, embersNegZeroRaw);
+    expect(loadRunSave(storage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // Also verify in-memory saveRunState rejects -0 turnsRemaining on dim & embers hearths
+    const dimNegZeroMem: RunState = {
+      ...f1Dim,
+      floorTheme: {
+        ...f1Dim.floorTheme!,
+        courtyardHearths: f1Dim.floorTheme!.courtyardHearths!.map((h) =>
+          h.id === h0.id ? { ...h, turnsRemaining: -0 } : h,
+        ),
+      },
+    };
+    expect(saveRunState(dimNegZeroMem, storage)).toEqual({
+      ok: false,
+      reason: 'invalid_run_fields',
+    });
+  });
 });
