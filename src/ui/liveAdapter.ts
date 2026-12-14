@@ -15762,6 +15762,20 @@ function formatSameTurnAllyKoClause(
   return state.phase === 'gameover' ? `${subject} 全队力竭` : `${subject} 力竭退场`;
 }
 
+function formatBossWhisperTitle(meta: {
+  readonly bossTitle: string;
+  readonly bossName: string;
+}): string {
+  const rawTitle: unknown = meta.bossTitle;
+  const rawName: unknown = meta.bossName;
+  const title = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+  const name = typeof rawName === 'string' ? rawName.trim() : '';
+  if (title.length > 0 && name.length > 0 && title !== name && !title.includes(name)) {
+    return `${title} · ${name}`;
+  }
+  return title || name;
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
@@ -16051,6 +16065,7 @@ function formatWhisperForEvent(
     }
     case 'boss_defeated': {
       const meta = getBossPresentationMeta(ev.archetypeId, ev.finalPhase);
+      const bossWhisperTitle = formatBossWhisperTitle(meta);
       const outcomeText = ev.outcome === 'pacted' ? '结契归降' : '伏诛退散';
       const rewards: string[] = [];
       if (ev.partyHealAmount > 0) rewards.push(`全队回血 +${ev.partyHealAmount}`);
@@ -16090,9 +16105,9 @@ function formatWhisperForEvent(
         if (dispersedCount > 0) {
           return `${prefix}${climaxBanner}！镇渊既平，余孽尽散 ${dispersedCount} 处，直赴终阶${rewardSuffix}`;
         }
-        return `${prefix}${climaxBanner}！第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText}${rewardSuffix}`;
+        return `${prefix}${climaxBanner}！第 ${ev.floor} 层镇守「${bossWhisperTitle}」${outcomeText}${rewardSuffix}`;
       }
-      return `${prefix}第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText} · 石阶解封${rewardSuffix}`;
+      return `${prefix}第 ${ev.floor} 层镇守「${bossWhisperTitle}」${outcomeText} · 石阶解封${rewardSuffix}`;
     }
     case 'encounters_dispersed': {
       const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
@@ -17146,6 +17161,7 @@ function formatLatestWhisper(
         ).length;
         if (!bossStillAlive && livingMinionCount > 0) {
           const meta = getBossPresentationMeta(partialBossState.archetypeId, partialBossState.phase);
+          const bossWhisperTitle = formatBossWhisperTitle(meta);
           const hasMinionShieldBroken = lastEvents.some(
             (ev) =>
               isRecord(ev) &&
@@ -17164,7 +17180,7 @@ function formatLatestWhisper(
             state.floor >= state.maxFloors;
           const goalTail = isClimax ? '破晓告捷' : '解封石阶';
           const outcomeHeadline = bossPactedThisTurn ? '结契成功' : '主身伏诛';
-          return `${prefix}镇守「${meta.bossTitle}」${outcomeHeadline}！余孽尚余 ${livingMinionCount} 只，清空或结契即可${goalTail}${minionBreakTail}`;
+          return `${prefix}镇守「${bossWhisperTitle}」${outcomeHeadline}！余孽尚余 ${livingMinionCount} 只，清空或结契即可${goalTail}${minionBreakTail}`;
         }
       }
     }
