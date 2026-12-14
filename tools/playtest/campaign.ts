@@ -2549,11 +2549,11 @@ export async function runBaseCampCampaign(
             effectiveHz: ownHz,
           });
         }
-        const segHz = resolveEffectiveMeasuredHz({
-          medianMs: entry.segmentMedianMs,
-          effectiveHz: entry.segmentEffectiveHz,
-        });
-        if (segHz > 0) {
+        if (entry.segmentMedianMs !== undefined || entry.segmentEffectiveHz !== undefined) {
+          const segHz = resolveEffectiveMeasuredHz({
+            medianMs: entry.segmentMedianMs,
+            effectiveHz: entry.segmentEffectiveHz,
+          });
           campaignHzSamples.push({
             label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
             effectiveHz: segHz,
