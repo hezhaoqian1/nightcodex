@@ -953,5 +953,164 @@ describe('R143 Core Sim & Save P1 Audit Fixes ([AUD-11F-1..4])', () => {
       expect(storage.getItem(META_STORAGE_KEY)).toBe(existingMetaRaw);
       expect(storage.getItem(RUN_STORAGE_KEY)).toBe(existingRunRaw);
     });
+
+    it('prevents post-clone TOCTOU corruption in saveMetaProgress for flipping getters on meta.chronicle and meta.difficultyRecords', () => {
+      const baseMeta: MetaProgress = {
+        ...createDefaultMetaProgress(CONTENT_PACK),
+        bestFloor: 3,
+        runsCompleted: 1,
+        runsAttempted: 2,
+      };
+
+      const makeBaseChronicleEntry = (): Record<string, unknown> => ({
+        runNumber: 1,
+        seed: 14308,
+        difficulty: 'standard',
+        outcome: 'victory',
+        maxFloor: 1,
+        turns: 10,
+        defeatedCount: 2,
+        bondedCount: 1,
+        partySpeciesIds: ['echo_eave'],
+        relicIds: [],
+      });
+
+      // 1. Flipping getters on meta.chronicle[0]
+      const chronicleFlipCases: readonly {
+        readonly label: string;
+        readonly field: string;
+        readonly validReads: number;
+        readonly validValue: unknown;
+        readonly poisonedValue: unknown;
+      }[] = [
+        { label: 'chronicle[0].maxFloor 1 -> 999', field: 'maxFloor', validReads: 2, validValue: 1, poisonedValue: 999 },
+        { label: 'chronicle[0].difficulty standard -> abyss', field: 'difficulty', validReads: 2, validValue: 'standard', poisonedValue: 'abyss' },
+        { label: 'chronicle[0].turns 10 -> -5', field: 'turns', validReads: 1, validValue: 10, poisonedValue: -5 },
+      ];
+
+      for (const tc of chronicleFlipCases) {
+        const storage = new TrackingStorage();
+        expect(saveMetaProgress(baseMeta, storage, () => 1796300600000)).toEqual({ ok: true });
+
+        const entry = makeBaseChronicleEntry();
+        let reads = 0;
+        Object.defineProperty(entry, tc.field, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            reads += 1;
+            return reads <= tc.validReads ? tc.validValue : tc.poisonedValue;
+          },
+        });
+
+        const poisonedMeta = {
+          ...baseMeta,
+          chronicle: [entry],
+        } as unknown as MetaProgress;
+
+        const writeRes = saveMetaProgress(poisonedMeta, storage, () => 1796300601000);
+        const reloaded = loadMetaSave(storage);
+        expect(reloaded.status, `${tc.label}: loadMetaSave must never be corrupted`).toBe('ok');
+        if (writeRes.ok && reloaded.status === 'ok') {
+          expect(reloaded.data.chronicle ?? [], `${tc.label}: poisoned entry dropped`).toHaveLength(0);
+        }
+      }
+
+      // 2. Flipping getters on meta.difficultyRecords.standard
+      const diffRecordFlipCases: readonly {
+        readonly label: string;
+        readonly field: 'fastestVictoryTurns' | 'runs';
+        readonly validReads: number;
+        readonly validValue: number;
+        readonly poisonedValue: unknown;
+      }[] = [
+        { label: 'difficultyRecords.standard.fastestVictoryTurns 20 -> -5', field: 'fastestVictoryTurns', validReads: 2, validValue: 20, poisonedValue: -5 },
+        { label: 'difficultyRecords.standard.fastestVictoryTurns 20 -> 1.5', field: 'fastestVictoryTurns', validReads: 2, validValue: 20, poisonedValue: 1.5 },
+        { label: 'difficultyRecords.standard.fastestVictoryTurns 20 -> "bad"', field: 'fastestVictoryTurns', validReads: 2, validValue: 20, poisonedValue: 'bad' },
+        { label: 'difficultyRecords.standard.runs 1 -> 1.5', field: 'runs', validReads: 1, validValue: 1, poisonedValue: 1.5 },
+      ];
+
+      for (const tc of diffRecordFlipCases) {
+        const storage = new TrackingStorage();
+        expect(saveMetaProgress(baseMeta, storage, () => 1796300610000)).toEqual({ ok: true });
+
+        const stdRecord: Record<string, unknown> = {
+          runs: 1,
+          victories: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestFloor: 3,
+          fastestVictoryTurns: 20,
+        };
+        let reads = 0;
+        Object.defineProperty(stdRecord, tc.field, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            reads += 1;
+            return reads <= tc.validReads ? tc.validValue : tc.poisonedValue;
+          },
+        });
+
+        const poisonedMeta = {
+          ...baseMeta,
+          difficultyRecords: { standard: stdRecord },
+        } as unknown as MetaProgress;
+
+        const writeRes = saveMetaProgress(poisonedMeta, storage, () => 1796300611000);
+        const reloaded = loadMetaSave(storage);
+        expect(reloaded.status, `${tc.label}: loadMetaSave must never be corrupted`).toBe('ok');
+        if (writeRes.ok && reloaded.status === 'ok') {
+          expect(
+            reloaded.data.difficultyRecords?.standard,
+            `${tc.label}: poisoned record dropped`,
+          ).toBeUndefined();
+        }
+      }
+    });
+
+    it('reads terminalState.phase strictly once in commitSettledRunToStorage so a valid victory getter throwing on read #2 still settles cleanly', () => {
+      const storage = new TrackingStorage();
+      const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+      const baseRun = createRun(14309, {
+        starterParty: DEFAULT_STARTERS,
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      expect(saveMetaProgress(baseMeta, storage, () => 1796300700000)).toEqual({ ok: true });
+      expect(saveRunState(baseRun, storage, () => 1796300700000)).toEqual({ ok: true });
+
+      const singleReadVictory: RunState = { ...baseRun, floor: 5 };
+      let phaseReads = 0;
+      Object.defineProperty(singleReadVictory, 'phase', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          phaseReads += 1;
+          if (phaseReads > 1) {
+            throw new Error('terminalState.phase must not be read more than once');
+          }
+          return 'victory';
+        },
+      });
+
+      const committed = commitSettledRunToStorage(
+        baseMeta,
+        singleReadVictory,
+        CONTENT_PACK,
+        storage,
+        () => 1796300701000,
+      );
+      expect(phaseReads).toBe(1);
+      expect(committed.metaWrite).toEqual({ ok: true });
+      expect(committed.meta.runsCompleted).toBe(1);
+      expect(storage.getItem(RUN_STORAGE_KEY)).toBeNull();
+
+      const reloaded = loadMetaSave(storage);
+      expect(reloaded.status).toBe('ok');
+      if (reloaded.status === 'ok') {
+        expect(reloaded.data.runsCompleted).toBe(1);
+      }
+    });
   });
 });

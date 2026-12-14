@@ -15129,20 +15129,78 @@ export function saveMetaProgress(
       }
     }
     const lastRunUnlocks: readonly MetaUnlockNotice[] = filteredUnlocks;
-    const sanitizedChronicle = sanitizeChronicleForMeta(
+    const firstPassChronicle = sanitizeChronicleForMeta(
       meta.chronicle,
       bestFloor,
       runsCompleted,
       runsAttempted,
       unlockedDifficultySet,
     );
-    const sanitizedDifficultyRecords = sanitizeDifficultyRecordsForMeta(
+    const reSanitizedChronicle =
+      firstPassChronicle !== undefined
+        ? sanitizeChronicleForMeta(
+            firstPassChronicle,
+            bestFloor,
+            runsCompleted,
+            runsAttempted,
+            unlockedDifficultySet,
+          )
+        : undefined;
+    const sanitizedChronicle =
+      reSanitizedChronicle !== undefined &&
+      !containsUnsafeOwnKey(reSanitizedChronicle) &&
+      isValidRunChronicle(reSanitizedChronicle) &&
+      isConsistentRunChronicle(
+        reSanitizedChronicle,
+        bestFloor,
+        runsCompleted,
+        runsAttempted,
+      ) &&
+      isConsistentRunChronicle(
+        reSanitizedChronicle,
+        bestFloor,
+        runsCompleted,
+        runsAttempted,
+        unlockedDifficultySet,
+      )
+        ? reSanitizedChronicle
+        : undefined;
+    const firstPassDifficultyRecords = sanitizeDifficultyRecordsForMeta(
       meta.difficultyRecords,
       bestFloor,
       runsCompleted,
       runsAttempted,
       unlockedDifficultySet,
     );
+    const reSanitizedDifficultyRecords =
+      firstPassDifficultyRecords !== undefined
+        ? sanitizeDifficultyRecordsForMeta(
+            firstPassDifficultyRecords,
+            bestFloor,
+            runsCompleted,
+            runsAttempted,
+            unlockedDifficultySet,
+          )
+        : undefined;
+    const sanitizedDifficultyRecords =
+      reSanitizedDifficultyRecords !== undefined &&
+      !containsUnsafeOwnKey(reSanitizedDifficultyRecords) &&
+      isValidDifficultyRecords(reSanitizedDifficultyRecords) &&
+      isConsistentDifficultyRecords(
+        reSanitizedDifficultyRecords,
+        bestFloor,
+        runsCompleted,
+        runsAttempted,
+      ) &&
+      isConsistentDifficultyRecords(
+        reSanitizedDifficultyRecords,
+        bestFloor,
+        runsCompleted,
+        runsAttempted,
+        unlockedDifficultySet,
+      )
+        ? reSanitizedDifficultyRecords
+        : undefined;
 
     if (
       !isValidSafeIdArray(unlockedRelicIds, true) ||
@@ -15613,7 +15671,27 @@ export function commitSettledRunToStorage(
         metaWrite: { ok: false, reason: 'invalid_phase' },
       };
     }
-    terminalSnapshot = { ...terminalState, phase } as RunState;
+    const copied: Record<string, unknown> = { phase };
+    const keys = Object.keys(terminalState);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (key === 'phase') {
+        continue;
+      }
+      if (isUnsafeKey(key)) {
+        return {
+          meta: safeFallbackPrevMeta(),
+          metaWrite: { ok: false, reason: 'invalid_run_fields' },
+        };
+      }
+      Object.defineProperty(copied, key, {
+        value: terminalState[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    terminalSnapshot = copied as unknown as RunState;
   } catch {
     return {
       meta: safeFallbackPrevMeta(),
