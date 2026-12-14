@@ -1237,41 +1237,71 @@ export function resolveExploreLatestEventLine(
   if (options?.hasPendingExploreOffer === true) {
     return rawWhisper;
   }
-  const events = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+  const rawEvents = readSafeSceneProp(state, 'lastEvents');
+  let events: readonly SimEvent[] = [];
+  let scanCount = 0;
+  if (rawEvents !== SCENE_PROP_READ_FAILED && rawEvents !== null && typeof rawEvents === 'object') {
+    try {
+      if (Array.isArray(rawEvents)) {
+        const len = rawEvents.length;
+        if (typeof len === 'number' && Number.isInteger(len) && len > 0) {
+          events = rawEvents as readonly SimEvent[];
+          scanCount = len < 256 ? len : 256;
+        }
+      }
+    } catch {
+      events = [];
+      scanCount = 0;
+    }
+  }
   let battleToExploreIdx = -1;
   let hasPreservedOutcome = false;
   let hasExploreStepEvent = false;
   let hasCombatOnlyEvent = false;
   let lastSucceededPactEv: Extract<SimEvent, { readonly type: 'pact_resolved' }> | null = null;
   let lastFailedPactEv: Extract<SimEvent, { readonly type: 'pact_resolved' }> | null = null;
-  for (let i = 0; i < events.length; i += 1) {
-    const ev = events[i];
-    if (!ev || typeof ev !== 'object') {
+  for (let i = 0; i < scanCount; i += 1) {
+    let ev: unknown;
+    try {
+      ev = events[i];
+    } catch {
       continue;
     }
-    if (ev.type === 'phase_changed' && ev.from === 'battle' && ev.to === 'explore') {
+    if (!isSafeNonArrayObject(ev)) {
+      continue;
+    }
+    const evType = readSafeSceneProp(ev, 'type');
+    if (typeof evType !== 'string') {
+      continue;
+    }
+    if (
+      evType === 'phase_changed' &&
+      readSafeSceneProp(ev, 'from') === 'battle' &&
+      readSafeSceneProp(ev, 'to') === 'explore'
+    ) {
       battleToExploreIdx = i;
     }
-    if (ev.type === 'pact_resolved') {
-      if (ev.succeeded === true) {
+    if (evType === 'pact_resolved') {
+      const pactEv = ev as unknown as Extract<SimEvent, { readonly type: 'pact_resolved' }>;
+      if (readSafeSceneProp(ev, 'succeeded') === true) {
         hasPreservedOutcome = true;
-        lastSucceededPactEv = ev;
+        lastSucceededPactEv = pactEv;
       } else {
-        lastFailedPactEv = ev;
+        lastFailedPactEv = pactEv;
         hasCombatOnlyEvent = true;
       }
-    } else if (EXPLORE_PRESERVED_OUTCOME_EVENTS.has(ev.type)) {
+    } else if (EXPLORE_PRESERVED_OUTCOME_EVENTS.has(evType)) {
       hasPreservedOutcome = true;
     }
     if (
-      ev.type === 'moved' ||
-      ev.type === 'move_blocked' ||
-      ev.type === 'waited' ||
-      ev.type === 'encounter_moved'
+      evType === 'moved' ||
+      evType === 'move_blocked' ||
+      evType === 'waited' ||
+      evType === 'encounter_moved'
     ) {
       hasExploreStepEvent = true;
     }
-    if (COMBAT_ONLY_WHISPER_EVENTS.has(ev.type)) {
+    if (COMBAT_ONLY_WHISPER_EVENTS.has(evType as SimEvent['type'])) {
       hasCombatOnlyEvent = true;
     }
   }
@@ -1282,12 +1312,18 @@ export function resolveExploreLatestEventLine(
   if (battleToExploreIdx >= 0 && (!hasPreservedOutcome || isStaleCombatText)) {
     let postBattleHeal = 0;
     for (let i = battleToExploreIdx - 1; i >= 0; i -= 1) {
-      const ev = events[i];
-      if (!ev || ev.type !== 'heal_resolved') {
+      let ev: unknown;
+      try {
+        ev = events[i];
+      } catch {
         break;
       }
-      if (Number.isFinite(ev.amount) && ev.amount > 0) {
-        postBattleHeal += Math.floor(ev.amount);
+      if (!isSafeNonArrayObject(ev) || readSafeSceneProp(ev, 'type') !== 'heal_resolved') {
+        break;
+      }
+      const rawAmount = readSafeSceneProp(ev, 'amount');
+      if (typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount > 0) {
+        postBattleHeal += Math.floor(rawAmount);
       }
     }
     const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? Math.floor(state.tick) : 0;

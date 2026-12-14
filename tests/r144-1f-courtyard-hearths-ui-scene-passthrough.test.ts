@@ -1115,4 +1115,356 @@ describe('R144 1F Courtyard Hearths (残灯石炉) UI + ExploreScene passthrough
     });
     expect(() => throwingEvSource.getSnapshot()).not.toThrow();
   });
+
+  it('k. [R3 R2-P1-3] flipping ev.type on courtyard_hearth_kindled through createLiveViewModelSource reads ev.type 1x and holds whisper on next routine step', () => {
+    const { stateWithHearths, hearths } = create1FThemedRunWithHearths(20261451);
+    const h0 = hearths[0]!;
+
+    let evTypeReads = 0;
+    const flippingKindleEv: Record<string, unknown> = {
+      hearthId: h0.id,
+      pos: h0.pos,
+      kindledRadius: 5,
+      durationTurns: 8,
+    };
+    Object.defineProperty(flippingKindleEv, 'type', {
+      enumerable: true,
+      get() {
+        evTypeReads += 1;
+        return evTypeReads === 1 ? 'courtyard_hearth_kindled' : 'moved';
+      },
+    });
+
+    let currentState: RunState = {
+      ...stateWithHearths,
+      tick: 2,
+      stats: { ...stateWithHearths.stats, stepsTaken: 1 },
+      lastEvents: [flippingKindleEv as unknown as SimEvent],
+    };
+
+    const source = createLiveViewModelSource(() => currentState, { content: CONTENT_PACK });
+    const snap1 = source.getSnapshot();
+    expect(evTypeReads).toBe(1);
+    expect(snap1.latestEventLine).toContain('残灯石炉');
+
+    // Next routine step: exploreWhisperHold MUST have recognized the single-read 'courtyard_hearth_kindled' and hold the whisper!
+    currentState = {
+      ...currentState,
+      tick: 3,
+      stats: { ...currentState.stats, stepsTaken: 2 },
+      lastEvents: [
+        {
+          type: 'moved',
+          floor: 1,
+          dir: 'right',
+          from: { x: h0.pos.x, y: h0.pos.y },
+          to: { x: h0.pos.x + 1, y: h0.pos.y },
+        },
+      ],
+    };
+    const snap2 = source.getSnapshot();
+    expect(snap2.latestEventLine).toBe(snap1.latestEventLine);
+  });
+
+  it('l. [R3 R2-P1-3] throwing ev.type while whisper hold is active and alongside encounter_moved never throws', () => {
+    const { stateWithHearths, hearths } = create1FThemedRunWithHearths(20261452);
+    const h0 = hearths[0]!;
+
+    let currentState: RunState = {
+      ...stateWithHearths,
+      tick: 2,
+      stats: { ...stateWithHearths.stats, stepsTaken: 1 },
+      lastEvents: [
+        {
+          type: 'courtyard_hearth_kindled',
+          hearthId: h0.id,
+          pos: h0.pos,
+          kindledRadius: 5,
+          durationTurns: 8,
+        } as unknown as SimEvent,
+      ],
+    };
+
+    const source = createLiveViewModelSource(() => currentState, { content: CONTENT_PACK });
+    const heldSnap = source.getSnapshot();
+    expect(heldSnap.latestEventLine).toContain('残灯石炉');
+
+    // Step 2: held !== null, hasSeededChasers === true -> routine move + throwing ev.type triggers hasUrgentVisibleChaseAlert!
+    const throwingEv: Record<string, unknown> = { id: 'boom_ev' };
+    Object.defineProperty(throwingEv, 'type', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile ev.type under hold');
+      },
+    });
+    currentState = {
+      ...currentState,
+      tick: 3,
+      stats: { ...currentState.stats, stepsTaken: 2 },
+      lastEvents: [
+        throwingEv as unknown as SimEvent,
+        {
+          type: 'moved',
+          floor: 1,
+          dir: 'right',
+          from: { x: h0.pos.x, y: h0.pos.y },
+          to: { x: h0.pos.x + 1, y: h0.pos.y },
+        },
+      ],
+    };
+    expect(() => source.getSnapshot()).not.toThrow();
+
+    // Step 3: throwing ev.type alongside encounter_moved triggers formatCollapsedEncounterMovesWhisper!
+    const encounterMoveState: RunState = {
+      ...stateWithHearths,
+      tick: 4,
+      lastEvents: [
+        throwingEv as unknown as SimEvent,
+        {
+          type: 'encounter_moved',
+          encounterId: 'enc_test',
+          speciesId: 'echo_eave',
+          from: { x: h0.pos.x, y: h0.pos.y },
+          to: { x: h0.pos.x, y: h0.pos.y },
+          aiState: 'patrol',
+        } as unknown as SimEvent,
+      ],
+    };
+    expect(() =>
+      projectRunStateToViewModel(encounterMoveState, { content: CONTENT_PACK }),
+    ).not.toThrow();
+  });
+
+  it('m. [R3 R2-P1-2] flipping/throwing state.floorThemeMode with stele_brazier_ignited, corrode_tide_surge, and gameover courtyard_hearth_kindled reads <= 1x', () => {
+    const { stateWithHearths, hearths } = create1FThemedRunWithHearths(20261453);
+    const h0 = hearths[0]!;
+
+    // 1. stele_brazier_ignited with flipping floorThemeMode (true -> false)
+    let steleModeReads = 0;
+    const steleState = {
+      ...stateWithHearths,
+      tick: 10,
+      lastEvents: [
+        {
+          type: 'stele_brazier_ignited',
+          brazierId: 'b0',
+          pos: h0.pos,
+          lightRadius: 6,
+          durationTurns: 6,
+          alertedEncounterIds: [],
+          floorTurn: 1,
+        },
+      ],
+    } as Record<string, unknown>;
+    Object.defineProperty(steleState, 'floorThemeMode', {
+      enumerable: true,
+      get() {
+        steleModeReads += 1;
+        return steleModeReads === 1 ? true : false;
+      },
+    });
+    const steleVm = projectRunStateToViewModel(steleState as unknown as RunState, {
+      content: CONTENT_PACK,
+    });
+    expect(steleModeReads).toBe(1);
+    expect(steleVm.latestEventLine).toContain('残碑引雾灯');
+
+    // 2. corrode_tide_surge with flipping floorThemeMode (true -> false)
+    let tideModeReads = 0;
+    const tideState = {
+      ...stateWithHearths,
+      tick: 11,
+      lastEvents: [
+        {
+          type: 'corrode_tide_surge',
+          pos: h0.pos,
+          actorUid: stateWithHearths.party.members[0]?.uid ?? null,
+          damage: 2,
+          floorTurn: 3,
+        },
+      ],
+    } as Record<string, unknown>;
+    Object.defineProperty(tideState, 'floorThemeMode', {
+      enumerable: true,
+      get() {
+        tideModeReads += 1;
+        return tideModeReads === 1 ? true : false;
+      },
+    });
+    const tideVm = projectRunStateToViewModel(tideState as unknown as RunState, {
+      content: CONTENT_PACK,
+    });
+    expect(tideModeReads).toBe(1);
+    expect(tideVm.latestEventLine).toContain('蚀潮涌漫');
+
+    // 3. gameover phase + courtyard_hearth_kindled with flipping floorThemeMode (true -> false)
+    let gameoverModeReads = 0;
+    const gameoverHearthState = {
+      ...stateWithHearths,
+      phase: 'gameover',
+      tick: 12,
+      lastEvents: [
+        {
+          type: 'courtyard_hearth_kindled',
+          hearthId: h0.id,
+          pos: h0.pos,
+          kindledRadius: 5,
+          durationTurns: 8,
+        },
+      ],
+    } as Record<string, unknown>;
+    Object.defineProperty(gameoverHearthState, 'floorThemeMode', {
+      enumerable: true,
+      get() {
+        gameoverModeReads += 1;
+        return gameoverModeReads === 1 ? true : false;
+      },
+    });
+    const gameoverVm = projectRunStateToViewModel(gameoverHearthState as unknown as RunState, {
+      content: CONTENT_PACK,
+    });
+    expect(gameoverModeReads).toBe(1);
+    expect(gameoverVm.latestEventLine).toContain('残灯石炉');
+
+    // 4. throwing floorThemeMode with stele_brazier_ignited / corrode_tide_surge / gameover never throws
+    for (const ev of [
+      {
+        type: 'stele_brazier_ignited',
+        brazierId: 'b0',
+        pos: h0.pos,
+        lightRadius: 6,
+        durationTurns: 6,
+        alertedEncounterIds: [],
+        floorTurn: 1,
+      },
+      {
+        type: 'corrode_tide_surge',
+        pos: h0.pos,
+        actorUid: null,
+        damage: 1,
+        floorTurn: 3,
+      },
+    ]) {
+      const throwingState = {
+        ...stateWithHearths,
+        tick: 13,
+        lastEvents: [ev],
+      } as Record<string, unknown>;
+      Object.defineProperty(throwingState, 'floorThemeMode', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile floorThemeMode');
+        },
+      });
+      expect(() =>
+        projectRunStateToViewModel(throwingState as unknown as RunState, {
+          content: CONTENT_PACK,
+        }),
+      ).not.toThrow();
+    }
+  });
+
+  it('n. [R3 R2-P1-1] SCRATCH_LAST_EVENT_TYPES is re-entrancy safe and huge sparse lastEvents (100_000_000) finishes in O(1) time', () => {
+    const { stateWithHearths, hearths } = create1FThemedRunWithHearths(20261454);
+    const h0 = hearths[0]!;
+
+    // 1. Huge sparse lastEvents (length = 100_000_000) completes quickly without OOM or hang
+    const sparseEvents: unknown[] = [];
+    sparseEvents[0] = {
+      type: 'courtyard_hearth_kindled',
+      hearthId: h0.id,
+      pos: h0.pos,
+      kindledRadius: 5,
+      durationTurns: 8,
+    };
+    sparseEvents.length = 100_000_000;
+    const hugeEventsState: RunState = {
+      ...stateWithHearths,
+      tick: 8,
+      lastEvents: sparseEvents as unknown as readonly SimEvent[],
+    };
+    const t0 = performance.now();
+    const hugeVm = projectRunStateToViewModel(hugeEventsState, { content: CONTENT_PACK });
+    const liveHugeSource = createLiveViewModelSource(() => hugeEventsState, {
+      content: CONTENT_PACK,
+    });
+    const liveHugeVm = liveHugeSource.getSnapshot();
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(200);
+    expect(hugeVm.latestEventLine).toContain('残灯石炉');
+    expect(liveHugeVm.latestEventLine).toContain('残灯石炉');
+
+    // 2. Re-entrancy: recursive projectRunStateToViewModel triggered from a getter inside outer lastEvents does NOT corrupt outer evTypes!
+    const innerState: RunState = {
+      ...stateWithHearths,
+      tick: 99,
+      lastEvents: [{ type: 'waited', tick: 99 }],
+    };
+    let innerLine: string | null = null;
+    const reentrantTriggerEv: Record<string, unknown> = {
+      type: 'courtyard_hearth_kindled',
+      hearthId: h0.id,
+      pos: h0.pos,
+      kindledRadius: 5,
+    };
+    Object.defineProperty(reentrantTriggerEv, 'durationTurns', {
+      enumerable: true,
+      get() {
+        if (innerLine === null) {
+          innerLine = projectRunStateToViewModel(innerState, { content: CONTENT_PACK }).latestEventLine ?? '';
+        }
+        return 8;
+      },
+    });
+    const outerState: RunState = {
+      ...stateWithHearths,
+      tick: 15,
+      lastEvents: [
+        { type: 'moved', floor: 1, dir: 'up', from: h0.pos, to: h0.pos },
+        reentrantTriggerEv as unknown as SimEvent,
+      ],
+    };
+    const outerVm = projectRunStateToViewModel(outerState, { content: CONTENT_PACK });
+    expect(innerLine).toContain('原地敛息');
+    expect(outerVm.latestEventLine).toContain('残灯石炉');
+  });
+
+  it('o. [R3 R2-P2-1] resolveExploreLatestEventLine single-reads flipping ev.type and survives throwing ev.type', () => {
+    const { stateWithHearths, hearths } = create1FThemedRunWithHearths(20261455);
+    const h0 = hearths[0]!;
+
+    // 1. Flipping ev.type ('courtyard_hearth_kindled' on 1st read -> 'attack_resolved' on 2nd read) read strictly 1x
+    let evTypeReads = 0;
+    const flippingEv: Record<string, unknown> = { hearthId: h0.id, pos: h0.pos };
+    Object.defineProperty(flippingEv, 'type', {
+      enumerable: true,
+      get() {
+        evTypeReads += 1;
+        return evTypeReads === 1 ? 'courtyard_hearth_kindled' : 'attack_resolved';
+      },
+    });
+    const flippingState: RunState = {
+      ...stateWithHearths,
+      tick: 20,
+      lastEvents: [flippingEv as unknown as SimEvent],
+    };
+    const rawLine = '#20 燃起残灯石炉（明照5格·8步）· 余温接力护灯照路';
+    expect(resolveExploreLatestEventLine(flippingState, rawLine)).toBe(rawLine);
+    expect(evTypeReads).toBe(1);
+
+    // 2. Throwing ev.type never throws
+    const throwingEv: Record<string, unknown> = {};
+    Object.defineProperty(throwingEv, 'type', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile ev.type in resolveExploreLatestEventLine');
+      },
+    });
+    const throwingState: RunState = {
+      ...stateWithHearths,
+      tick: 21,
+      lastEvents: [throwingEv as unknown as SimEvent],
+    };
+    expect(() => resolveExploreLatestEventLine(throwingState, rawLine)).not.toThrow();
+  });
 });
