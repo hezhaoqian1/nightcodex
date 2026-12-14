@@ -2568,6 +2568,13 @@ interface TargetPreviewSim {
   primaryHit: boolean;
   onHitTriggerHp: number;
   onHitChargeLocked: boolean;
+  onHitAnyOtherEnemyUnlocked: boolean;
+  onHitHasPassive: boolean;
+  onHitFirstIndex: number;
+  onHitFirstSkillId: string | null;
+  onHitSkillIds: readonly unknown[] | null;
+  onHitEnemyStatuses: ReadonlyMap<string, number> | null;
+  onHitCasterStatuses: ReadonlyMap<string, number> | null;
   readonly relation: WuXingRelation;
   statusesMut: Map<string, number> | null;
   statuses: ReadonlyMap<string, number>;
@@ -2595,6 +2602,7 @@ interface SimulatedSkillImpact {
   readonly selfStatusApplied: ReadonlyMap<string, number>;
   readonly detonateMissingStatusId: string | null;
   readonly pureDetonateDamageStatusId: string | null;
+  readonly localOnHitDefCache: Map<string, EnemyOnHitDefSnapshot | null> | null;
 }
 
 function skillStacksConsumedByDetonateView(
@@ -2723,6 +2731,12 @@ function resolveSimTargetHpFloorView(
 }
 
 function setSimEnemyStatusView(t: TargetPreviewSim, statusId: string, stacks: number): void {
+  if (t.onHitTriggerHp > 0 && t.onHitHasPassive && t.onHitEnemyStatuses === null) {
+    t.onHitEnemyStatuses =
+      t.statusesMut === null || t.statusesMut.size === 0
+        ? EMPTY_STATUS_NUM_MAP_VIEW
+        : new Map<string, number>(t.statusesMut);
+  }
   if (t.statusesMut === null) {
     t.statusesMut = new Map<string, number>();
     t.statuses = t.statusesMut;
@@ -2921,10 +2935,100 @@ function simulateSkillImpact(
     }
   }
 
+  const allEnemySims: TargetPreviewSim[] = [];
+  let anyTriggeredEnemyWithOnHit = false;
+  let localOnHitDefCache: Map<string, EnemyOnHitDefSnapshot | null> | null = null;
+  const getSimOnHitDefCache = (): Map<string, EnemyOnHitDefSnapshot | null> | undefined =>
+    index.previewTurnCache !== undefined && index.previewTurnCache.enemyOnHitDefCache !== null
+      ? index.previewTurnCache.enemyOnHitDefCache
+      : (localOnHitDefCache ?? undefined);
+  const setSimOnHitDefCache = (id: string, value: EnemyOnHitDefSnapshot | null): void => {
+    if (index.previewTurnCache !== undefined) {
+      if (index.previewTurnCache.enemyOnHitDefCache === null) {
+        index.previewTurnCache.enemyOnHitDefCache = new Map<
+          string,
+          EnemyOnHitDefSnapshot | null
+        >();
+      }
+      index.previewTurnCache.enemyOnHitDefCache.set(id, value);
+      return;
+    }
+    if (localOnHitDefCache === null) {
+      localOnHitDefCache = new Map<string, EnemyOnHitDefSnapshot | null>();
+    }
+    localOnHitDefCache.set(id, value);
+  };
+  const captureEnemyOnHitTriggerState = (t: TargetPreviewSim): void => {
+    t.onHitTriggerHp = t.simHp;
+    t.onHitChargeLocked = (t.statuses.get('charge_lock') ?? 0) > 0;
+    let anyOtherUnlocked = false;
+    for (let i = 0; i < allEnemySims.length; i += 1) {
+      const other = allEnemySims[i]!;
+      if (other !== t && other.simHp > 0 && (other.statuses.get('charge_lock') ?? 0) === 0) {
+        anyOtherUnlocked = true;
+        break;
+      }
+    }
+    t.onHitAnyOtherEnemyUnlocked = anyOtherUnlocked;
+    let rawSkillIds: unknown;
+    try {
+      rawSkillIds = t.unit.skillIds;
+    } catch {
+      t.onHitFirstIndex = -1;
+      return;
+    }
+    if (!Array.isArray(rawSkillIds) || rawSkillIds.length === 0) {
+      t.onHitFirstIndex = -1;
+      return;
+    }
+    for (let si = 0; si < rawSkillIds.length; si += 1) {
+      let skillId: unknown;
+      try {
+        skillId = rawSkillIds[si];
+      } catch {
+        continue;
+      }
+      if (typeof skillId !== 'string' || skillId.length === 0) {
+        continue;
+      }
+      const snap = readEnemyOnHitDefSnapshot(
+        skillId,
+        index,
+        getSimOnHitDefCache(),
+        setSimOnHitDefCache,
+        true,
+      );
+      if (snap !== null && !snap.costFailed) {
+        t.onHitHasPassive = true;
+        t.onHitFirstIndex = si;
+        t.onHitFirstSkillId = skillId;
+        t.onHitSkillIds = rawSkillIds;
+        anyTriggeredEnemyWithOnHit = true;
+        return;
+      }
+    }
+    t.onHitFirstIndex = -1;
+  };
+
   let casterStatusesMut = buildPreviewStatusMapOrEmpty(unit);
   let casterStatusesView: ReadonlyMap<string, number> =
     casterStatusesMut ?? EMPTY_STATUS_NUM_MAP_VIEW;
   const setCasterStatus = (statusId: string, stacks: number): void => {
+    if (anyTriggeredEnemyWithOnHit) {
+      let casterSnap: ReadonlyMap<string, number> | null = null;
+      for (let i = 0; i < allEnemySims.length; i += 1) {
+        const e = allEnemySims[i]!;
+        if (e.onHitTriggerHp > 0 && e.onHitHasPassive && e.onHitCasterStatuses === null) {
+          if (casterSnap === null) {
+            casterSnap =
+              casterStatusesMut === null || casterStatusesMut.size === 0
+                ? EMPTY_STATUS_NUM_MAP_VIEW
+                : new Map<string, number>(casterStatusesMut);
+          }
+          e.onHitCasterStatuses = casterSnap;
+        }
+      }
+    }
     if (casterStatusesMut === null) {
       casterStatusesMut = new Map<string, number>();
       casterStatusesView = casterStatusesMut;
@@ -2969,7 +3073,6 @@ function simulateSkillImpact(
 
   const bossFloorUid = isRecord(bossState) ? bossState.bossUid : undefined;
   let bossMinHp = 0;
-  const allEnemySims: TargetPreviewSim[] = [];
   for (let i = 0; i < livingEnemies.length; i += 1) {
     const enemy = livingEnemies[i]!;
     const enemyShield = safeNonNegInt(enemy.shield, 0);
@@ -2991,6 +3094,13 @@ function simulateSkillImpact(
       primaryHit: false,
       onHitTriggerHp: 0,
       onHitChargeLocked: false,
+      onHitAnyOtherEnemyUnlocked: false,
+      onHitHasPassive: false,
+      onHitFirstIndex: -1,
+      onHitFirstSkillId: null,
+      onHitSkillIds: null,
+      onHitEnemyStatuses: null,
+      onHitCasterStatuses: null,
       relation: resolveWuXingRelationView(skillElement, enemy.element),
       statusesMut: stMut,
       statuses: stMut ?? EMPTY_STATUS_NUM_MAP_VIEW,
@@ -3414,8 +3524,7 @@ function simulateSkillImpact(
         const prevHp = t.simHp;
         t.simHp = Math.max(minTargetHp, prevHp - totalDamage);
         if (depth < 2 && prevHp - t.simHp > 0 && t.simHp > 0 && t.onHitTriggerHp <= 0) {
-          t.onHitTriggerHp = t.simHp;
-          t.onHitChargeLocked = (t.statuses.get('charge_lock') ?? 0) > 0;
+          captureEnemyOnHitTriggerState(t);
         }
       } else {
         const prevShield = t.simShield;
@@ -3428,8 +3537,7 @@ function simulateSkillImpact(
           onSimShieldBreak(t, activeMods, depth);
         }
         if (depth < 2 && hpDmg > 0 && t.simHp > 0 && t.onHitTriggerHp <= 0) {
-          t.onHitTriggerHp = t.simHp;
-          t.onHitChargeLocked = (t.statuses.get('charge_lock') ?? 0) > 0;
+          captureEnemyOnHitTriggerState(t);
         }
       }
       return totalDamage;
@@ -3944,8 +4052,7 @@ function simulateSkillImpact(
           const dt = legacyTargetSims[ti]!;
           if (dt.onHitTriggerHp < 0) {
             if (dt.simHp > 0) {
-              dt.onHitTriggerHp = dt.simHp;
-              dt.onHitChargeLocked = (dt.statuses.get('charge_lock') ?? 0) > 0;
+              captureEnemyOnHitTriggerState(dt);
             } else {
               dt.onHitTriggerHp = 0;
             }
@@ -4009,6 +4116,7 @@ function simulateSkillImpact(
     selfStatusApplied: selfStatusAppliedMut ?? EMPTY_STATUS_NUM_MAP_VIEW,
     detonateMissingStatusId,
     pureDetonateDamageStatusId,
+    localOnHitDefCache,
   };
 }
 
@@ -4228,6 +4336,13 @@ function resolveBossPhaseTransitionConsequenceTag(
   return parts.length > 0 ? parts.join('/') : null;
 }
 
+interface EnemyOnHitDetonateEntry {
+  readonly from: 'self' | 'target';
+  readonly statusId: string;
+  readonly bonusEffect: 'damage' | 'shield' | 'weakness';
+  readonly priorApplied: boolean;
+}
+
 interface EnemyOnHitParsedEffects {
   readonly hasStripShield: boolean;
   readonly hasPierceDamage: boolean;
@@ -4238,7 +4353,7 @@ interface EnemyOnHitParsedEffects {
   readonly hasSelfHeal: boolean;
   readonly hasAllChargeGain: boolean;
   readonly selfChargeGainTotal: number;
-  readonly hasDetonateWeakness: boolean;
+  readonly detonateEntries: readonly EnemyOnHitDetonateEntry[] | undefined;
   readonly statusEntries:
     | readonly {
         readonly side: 'self' | 'enemy';
@@ -4259,6 +4374,86 @@ interface EnemyOnHitDefSnapshot {
   parsedEffects?: EnemyOnHitParsedEffects;
 }
 
+function isSafeEnemyOnHitLabel(label: string): boolean {
+  return (
+    label.length > 0 &&
+    !isUnsafeWhisperIdKey(label) &&
+    !UNSAFE_WHISPER_LITERAL_LABELS.has(label)
+  );
+}
+
+function readEnemyOnHitDefSnapshot(
+  skillId: string,
+  index: ContentIndex,
+  defCache: Map<string, EnemyOnHitDefSnapshot | null> | undefined,
+  setCachedDef: (id: string, value: EnemyOnHitDefSnapshot | null) => void,
+  shouldCache: boolean,
+): EnemyOnHitDefSnapshot | null {
+  if (defCache !== undefined && defCache.has(skillId)) {
+    return defCache.get(skillId)!;
+  }
+  const def = index.skillsById.get(skillId);
+  if (def === undefined) {
+    return null;
+  }
+  let trigger: unknown;
+  try {
+    trigger = def.trigger;
+  } catch {
+    if (shouldCache) {
+      setCachedDef(skillId, null);
+    }
+    return null;
+  }
+  if (trigger !== 'on_hit') {
+    return null;
+  }
+
+  let effects: unknown;
+  let defTarget: unknown;
+  let rawName: unknown;
+  let rawChargeGain: unknown;
+  try {
+    effects = def.effects;
+    if (!Array.isArray(effects) || effects.length === 0) {
+      if (shouldCache) {
+        setCachedDef(skillId, null);
+      }
+      return null;
+    }
+    defTarget = def.target;
+    rawName = def.name;
+    rawChargeGain = def.chargeGain;
+  } catch {
+    if (shouldCache) {
+      setCachedDef(skillId, null);
+    }
+    return null;
+  }
+
+  let costSnap: SkillCostSnapshot | undefined;
+  let costFailed = false;
+  try {
+    costSnap = parseSkillCostSnapshot(def.cost);
+  } catch {
+    costFailed = true;
+  }
+
+  const snap: EnemyOnHitDefSnapshot = {
+    def,
+    defTarget,
+    rawName,
+    rawChargeGain,
+    costSnap,
+    costFailed,
+    effects,
+  };
+  if (shouldCache) {
+    setCachedDef(skillId, snap);
+  }
+  return snap;
+}
+
 function parseEnemyOnHitEffects(
   defTarget: unknown,
   rawChargeGain: unknown,
@@ -4273,10 +4468,11 @@ function parseEnemyOnHitEffects(
   let hasSelfHeal = false;
   let hasAllChargeGain = false;
   let selfChargeGainTotal = 0;
-  let hasDetonateWeakness = false;
+  let detonateEntries: EnemyOnHitDetonateEntry[] | undefined;
   let statusEntries:
     | Array<{ readonly side: 'self' | 'enemy'; readonly statusId: string; stacks: number }>
     | undefined;
+  let activeAppliedCounts: Array<{ readonly key: string; stacks: number }> | undefined;
 
   if (typeof rawChargeGain === 'number' && Number.isFinite(rawChargeGain) && rawChargeGain > 0) {
     const topGain = clampIntView(rawChargeGain, 0, 10, 0);
@@ -4331,14 +4527,46 @@ function parseEnemyOnHitEffects(
           break;
         }
         case 'detonate_status': {
+          const rawFrom = eff.from;
+          if (rawFrom !== 'self' && rawFrom !== 'target') {
+            break;
+          }
+          const rawStatusId = eff.statusId;
+          if (typeof rawStatusId !== 'string') {
+            break;
+          }
+          const statusId = rawStatusId.trim();
+          if (!isSafeEnemyOnHitLabel(statusId)) {
+            break;
+          }
           const rawBonus = eff.bonusEffect;
-          if (rawBonus === 'shield') {
-            hasSelfShield = true;
-          } else {
-            hasDamage = true;
-            if (rawBonus === 'weakness') {
-              hasDetonateWeakness = true;
+          const bonusEffect: 'damage' | 'shield' | 'weakness' =
+            rawBonus === 'shield' ? 'shield' : rawBonus === 'weakness' ? 'weakness' : 'damage';
+          const appliedKey = `${rawFrom === 'self' ? 'self' : 'enemy'}:${statusId}`;
+          let priorEntry: { readonly key: string; stacks: number } | undefined;
+          if (activeAppliedCounts !== undefined) {
+            for (let ai = 0; ai < activeAppliedCounts.length; ai += 1) {
+              const cand = activeAppliedCounts[ai]!;
+              if (cand.key === appliedKey) {
+                priorEntry = cand;
+                break;
+              }
             }
+          }
+          const priorApplied = priorEntry !== undefined && priorEntry.stacks > 0;
+          if (priorApplied && priorEntry !== undefined) {
+            priorEntry.stacks = eff.consumeAll === true ? 0 : Math.max(0, priorEntry.stacks - 1);
+          }
+          const entry: EnemyOnHitDetonateEntry = {
+            from: rawFrom,
+            statusId,
+            bonusEffect,
+            priorApplied,
+          };
+          if (detonateEntries === undefined) {
+            detonateEntries = [entry];
+          } else {
+            detonateEntries.push(entry);
           }
           break;
         }
@@ -4404,12 +4632,29 @@ function parseEnemyOnHitEffects(
             rawStacks > 0
           ) {
             const statusId = rawStatusId.trim();
-            if (statusId.length > 0 && !isUnsafePreviewStatusKey(statusId)) {
+            if (isSafeEnemyOnHitLabel(statusId)) {
               const side: 'self' | 'enemy' =
                 rawTarget === 'self' || rawTarget === 'ally_all' ? 'self' : 'enemy';
               const maxCap = statusId === 'weakness' ? 5 : 99;
               const stacks = clampIntView(rawStacks, 0, maxCap, 0);
               if (stacks > 0) {
+                const appliedKey = `${side}:${statusId}`;
+                if (activeAppliedCounts === undefined) {
+                  activeAppliedCounts = [{ key: appliedKey, stacks }];
+                } else {
+                  let foundPrior = false;
+                  for (let ai = 0; ai < activeAppliedCounts.length; ai += 1) {
+                    const cand = activeAppliedCounts[ai]!;
+                    if (cand.key === appliedKey) {
+                      cand.stacks = Math.min(maxCap, cand.stacks + stacks);
+                      foundPrior = true;
+                      break;
+                    }
+                  }
+                  if (!foundPrior) {
+                    activeAppliedCounts.push({ key: appliedKey, stacks });
+                  }
+                }
                 if (statusEntries === undefined) {
                   statusEntries = [{ side, statusId, stacks }];
                 } else {
@@ -4452,7 +4697,7 @@ function parseEnemyOnHitEffects(
     hasSelfHeal,
     hasAllChargeGain,
     selfChargeGainTotal,
-    hasDetonateWeakness,
+    detonateEntries,
     statusEntries,
   };
 }
@@ -4462,8 +4707,35 @@ function formatEnemyOnHitEntry(
   snap: EnemyOnHitDefSnapshot,
   parsed: EnemyOnHitParsedEffects,
   t: TargetPreviewSim,
-  allEnemySims: readonly TargetPreviewSim[],
+  sim: SimulatedSkillImpact,
+  enemyTriggerStatuses: ReadonlyMap<string, number>,
+  casterTriggerStatuses: ReadonlyMap<string, number>,
 ): string {
+  let hasDetonateDamage = false;
+  let hasDetonateSelfShield = false;
+  let hasDetonateWeakness = false;
+  if (parsed.detonateEntries !== undefined) {
+    for (let di = 0; di < parsed.detonateEntries.length; di += 1) {
+      const entry = parsed.detonateEntries[di]!;
+      const hasStacks =
+        entry.priorApplied ||
+        (entry.from === 'self'
+          ? (enemyTriggerStatuses.get(entry.statusId) ?? 0) > 0
+          : sim.simCasterHp > 0 && (casterTriggerStatuses.get(entry.statusId) ?? 0) > 0);
+      if (!hasStacks) {
+        continue;
+      }
+      if (entry.bonusEffect === 'shield') {
+        hasDetonateSelfShield = true;
+      } else {
+        hasDetonateDamage = true;
+        if (entry.bonusEffect === 'weakness') {
+          hasDetonateWeakness = true;
+        }
+      }
+    }
+  }
+
   const tags: string[] = [];
   const pushTag = (tag: string): void => {
     if (tags.length >= 3 || tag.length === 0 || tags.includes(tag)) {
@@ -4474,15 +4746,16 @@ function formatEnemyOnHitEntry(
 
   if (parsed.hasStripShield) {
     pushTag('破我盾');
-  } else if (parsed.hasPierceDamage) {
+  }
+  if (parsed.hasPierceDamage) {
     pushTag('穿盾反伤');
-  } else if (parsed.hasDamage) {
+  } else if (parsed.hasDamage || hasDetonateDamage) {
     pushTag(snap.defTarget === 'enemy_all' ? '群反伤' : '反伤');
   }
 
   if (parsed.hasAllShield) {
     pushTag('敌全盾');
-  } else if (parsed.hasSelfShield) {
+  } else if (parsed.hasSelfShield || hasDetonateSelfShield) {
     pushTag('敌盾');
   }
 
@@ -4493,17 +4766,7 @@ function formatEnemyOnHitEntry(
   }
 
   if (parsed.hasAllChargeGain) {
-    let anyEnemyUnlocked = !t.onHitChargeLocked;
-    if (!anyEnemyUnlocked) {
-      for (let i = 0; i < allEnemySims.length; i += 1) {
-        const other = allEnemySims[i]!;
-        if (other !== t && other.simHp > 0 && (other.statuses.get('charge_lock') ?? 0) === 0) {
-          anyEnemyUnlocked = true;
-          break;
-        }
-      }
-    }
-    if (anyEnemyUnlocked) {
+    if (!t.onHitChargeLocked || t.onHitAnyOtherEnemyUnlocked) {
       pushTag('敌全充能');
     }
   } else if (parsed.selfChargeGainTotal > 0 && !t.onHitChargeLocked) {
@@ -4518,26 +4781,25 @@ function formatEnemyOnHitEntry(
         hasEnemyWeaknessOnUs = true;
       }
       const shortLabel = resolveStatusDisplay(entry.statusId).shortLabel.trim();
-      if (shortLabel.length > 0 && !isUnsafePreviewStatusKey(shortLabel)) {
+      if (isSafeEnemyOnHitLabel(shortLabel)) {
         pushTag(`${entry.side === 'self' ? '敌' : '我'}+${entry.stacks}${shortLabel}`);
       }
     }
   }
-  if (parsed.hasDetonateWeakness && !hasEnemyWeaknessOnUs) {
+  if (hasDetonateWeakness && !hasEnemyWeaknessOnUs) {
     const weakLabel = resolveStatusDisplay('weakness').shortLabel.trim();
-    if (weakLabel.length > 0) {
+    if (isSafeEnemyOnHitLabel(weakLabel)) {
       pushTag(`我+${weakLabel}`);
     }
   }
 
   const trimmedRawName = typeof snap.rawName === 'string' ? snap.rawName.trim() : '';
   const trimmedSkillId = skillId.trim();
-  const safeName =
-    trimmedRawName.length > 0 && !isUnsafePreviewStatusKey(trimmedRawName)
-      ? trimmedRawName
-      : trimmedSkillId.length > 0 && !isUnsafePreviewStatusKey(trimmedSkillId)
-        ? trimmedSkillId
-        : '受击反制';
+  const safeName = isSafeEnemyOnHitLabel(trimmedRawName)
+    ? trimmedRawName
+    : isSafeEnemyOnHitLabel(trimmedSkillId)
+      ? trimmedSkillId
+      : '受击反制';
   return tags.length > 0 ? `敌反「${safeName}」(${tags.join('/')})` : `敌反「${safeName}」`;
 }
 
@@ -4549,7 +4811,8 @@ function resolveEnemyOnHitPreviewTag(
   const allEnemySims = sim.allEnemySims;
   let triggeredCount = 0;
   for (let i = 0; i < allEnemySims.length; i += 1) {
-    if (allEnemySims[i]!.onHitTriggerHp > 0) {
+    const e = allEnemySims[i]!;
+    if (e.onHitTriggerHp > 0 && e.onHitHasPassive && e.onHitFirstIndex >= 0) {
       triggeredCount += 1;
     }
   }
@@ -4561,7 +4824,7 @@ function resolveEnemyOnHitPreviewTag(
   let defCache: Map<string, EnemyOnHitDefSnapshot | null> | undefined =
     turnCache !== undefined && turnCache.enemyOnHitDefCache !== null
       ? turnCache.enemyOnHitDefCache
-      : undefined;
+      : (sim.localOnHitDefCache ?? undefined);
   const setCachedDef = (id: string, value: EnemyOnHitDefSnapshot | null): void => {
     if (defCache === undefined) {
       defCache = new Map<string, EnemyOnHitDefSnapshot | null>();
@@ -4578,101 +4841,35 @@ function resolveEnemyOnHitPreviewTag(
 
   for (let ei = 0; ei < allEnemySims.length; ei += 1) {
     const t = allEnemySims[ei]!;
-    if (t.onHitTriggerHp <= 0) {
+    if (t.onHitTriggerHp <= 0 || !t.onHitHasPassive || t.onHitFirstIndex < 0) {
       continue;
     }
-    let rawSkillIds: unknown;
-    try {
-      rawSkillIds = t.unit.skillIds;
-    } catch {
+    const rawSkillIds = t.onHitSkillIds;
+    if (rawSkillIds === null) {
       continue;
     }
-    if (!Array.isArray(rawSkillIds) || rawSkillIds.length === 0) {
-      continue;
-    }
+    const enemyTriggerStatuses = t.onHitEnemyStatuses ?? t.statuses;
+    const casterTriggerStatuses = t.onHitCasterStatuses ?? sim.casterStatuses;
 
-    for (let si = 0; si < rawSkillIds.length; si += 1) {
+    for (let si = t.onHitFirstIndex; si < rawSkillIds.length; si += 1) {
       let skillId: unknown;
-      try {
-        skillId = rawSkillIds[si];
-      } catch {
-        continue;
+      if (si === t.onHitFirstIndex && t.onHitFirstSkillId !== null) {
+        skillId = t.onHitFirstSkillId;
+      } else {
+        try {
+          skillId = rawSkillIds[si];
+        } catch {
+          continue;
+        }
       }
       if (typeof skillId !== 'string' || skillId.length === 0) {
         continue;
       }
 
-      let snap: EnemyOnHitDefSnapshot | null;
-      if (defCache !== undefined && defCache.has(skillId)) {
-        snap = defCache.get(skillId)!;
-        if (snap === null) {
-          continue;
-        }
-      } else {
-        const def = index.skillsById.get(skillId);
-        if (def === undefined) {
-          continue;
-        }
-        const shouldCache =
-          turnCache !== undefined || triggeredCount > 1 || si + 1 < rawSkillIds.length;
-        let trigger: unknown;
-        try {
-          trigger = def.trigger;
-        } catch {
-          if (shouldCache) {
-            setCachedDef(skillId, null);
-          }
-          continue;
-        }
-        if (trigger !== 'on_hit') {
-          continue;
-        }
-
-        let effects: unknown;
-        let defTarget: unknown;
-        let rawName: unknown;
-        let rawChargeGain: unknown;
-        try {
-          effects = def.effects;
-          if (!Array.isArray(effects) || effects.length === 0) {
-            if (shouldCache) {
-              setCachedDef(skillId, null);
-            }
-            continue;
-          }
-          defTarget = def.target;
-          rawName = def.name;
-          rawChargeGain = def.chargeGain;
-        } catch {
-          if (shouldCache) {
-            setCachedDef(skillId, null);
-          }
-          continue;
-        }
-
-        let costSnap: SkillCostSnapshot | undefined;
-        let costFailed = false;
-        try {
-          costSnap = parseSkillCostSnapshot(def.cost);
-        } catch {
-          costFailed = true;
-        }
-
-        snap = {
-          def,
-          defTarget,
-          rawName,
-          rawChargeGain,
-          costSnap,
-          costFailed,
-          effects,
-        };
-        if (shouldCache) {
-          setCachedDef(skillId, snap);
-        }
-      }
-
-      if (snap.costFailed) {
+      const shouldCache =
+        turnCache !== undefined || triggeredCount > 1 || si + 1 < rawSkillIds.length;
+      const snap = readEnemyOnHitDefSnapshot(skillId, index, defCache, setCachedDef, shouldCache);
+      if (snap === null || snap.costFailed) {
         continue;
       }
       const costSnap = snap.costSnap;
@@ -4680,12 +4877,12 @@ function resolveEnemyOnHitPreviewTag(
         if (costSnap.type === 'stacks' && costSnap.isRealStackCost) {
           const req = Math.min(99, costSnap.amount);
           if (costSnap.from === 'self') {
-            if ((t.statuses.get(costSnap.statusId) ?? 0) < req) {
+            if ((enemyTriggerStatuses.get(costSnap.statusId) ?? 0) < req) {
               continue;
             }
           } else if (
             sim.simCasterHp <= 0 ||
-            (sim.casterStatuses.get(costSnap.statusId) ?? 0) < req
+            (casterTriggerStatuses.get(costSnap.statusId) ?? 0) < req
           ) {
             continue;
           }
@@ -4716,7 +4913,15 @@ function resolveEnemyOnHitPreviewTag(
           snap.rawChargeGain,
           snap.effects,
         ));
-      const formatted = formatEnemyOnHitEntry(skillId, snap, parsed, t, allEnemySims);
+      const formatted = formatEnemyOnHitEntry(
+        skillId,
+        snap,
+        parsed,
+        t,
+        sim,
+        enemyTriggerStatuses,
+        casterTriggerStatuses,
+      );
 
       if (firstEntry === null) {
         firstEntry = formatted;

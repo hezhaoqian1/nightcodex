@@ -1429,6 +1429,679 @@ describe('Wave R143 — Skill Impact Preview Enemy on_hit Retaliation Warning', 
       expect(sharedSummary).toContain('敌反「共鸣反盾」(敌盾)');
       assertCleanPlayerCopy(sharedSummary, 'shared_aoe_toctou');
     });
+
+    it('[F2] sanitizes prototype-chain keys (toString/valueOf) and literal tokens (NaN/undefined/Infinity) in name, id, and statusId', () => {
+      const protoSkill: SkillDef = {
+        id: 'toString',
+        name: 'toString',
+        description: '原型链键清洗测试',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'apply_status',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          { kind: 'apply_status', target: 'target', statusId: 'toString', stacks: 2 },
+          { kind: 'apply_status', target: 'target', statusId: 'valueOf', stacks: 2 },
+          { kind: 'apply_status', target: 'target', statusId: 'undefined', stacks: 1 },
+          { kind: 'apply_status', target: 'target', statusId: 'NaN', stacks: 1 },
+          { kind: 'apply_status', target: 'target', statusId: 'Infinity', stacks: 1 },
+          { kind: 'apply_status', target: 'target', statusId: 'weakness', stacks: 1 },
+        ],
+      };
+      const literalNameSkill: SkillDef = {
+        id: 'NaN',
+        name: 'NaN',
+        description: '字面量技能名清洗测试',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 8,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'shield', power: 8 }],
+      };
+      const pack = withSkills([PLAIN_HIT, protoSkill, literalNameSkill]);
+      const attacker = makeUnit({
+        uid: 'ally_f2',
+        speciesId: 'corrode_moss',
+        atk: 22,
+        spd: 30,
+        skillIds: [PLAIN_HIT.id],
+      });
+
+      const vmProto = projectRunStateToViewModel(
+        makeBattleRun({
+          attacker,
+          enemies: [
+            makeUnit({
+              uid: 'foe_proto',
+              speciesId: 'seal_stele',
+              hp: 200,
+              maxHp: 200,
+              skillIds: [protoSkill.id],
+            }),
+          ],
+          content: pack,
+        }),
+        { content: pack },
+      );
+      const protoSummary = vmProto.battle!.activeSkills![0]!.impactPreview!.effectSummary;
+      expect(protoSummary).toContain('敌反「受击反制」(我+1虚弱)');
+      expect(protoSummary).not.toContain('toString');
+      expect(protoSummary).not.toContain('valueOf');
+      expect(protoSummary).not.toContain('undefined');
+      expect(protoSummary).not.toContain('NaN');
+      expect(protoSummary).not.toContain('Infinity');
+      assertCleanPlayerCopy(protoSummary, 'f2_proto_keys');
+
+      const vmLiteral = projectRunStateToViewModel(
+        makeBattleRun({
+          attacker,
+          enemies: [
+            makeUnit({
+              uid: 'foe_literal',
+              speciesId: 'seal_stele',
+              hp: 200,
+              maxHp: 200,
+              skillIds: [literalNameSkill.id],
+            }),
+          ],
+          content: pack,
+        }),
+        { content: pack },
+      );
+      const literalSummary = vmLiteral.battle!.activeSkills![0]!.impactPreview!.effectSummary;
+      expect(literalSummary).toContain('敌反「受击反制」(敌盾)');
+      expect(literalSummary).not.toContain('NaN');
+      assertCleanPlayerCopy(literalSummary, 'f2_literal_name');
+    });
+  });
+
+  describe('(e2) Audit R2 regressions — F1 trigger-time snapshot, F3 detonate zero-stack, F4 strip_shield + damage', () => {
+    it('[F1] snapshots enemy/caster statuses and sibling charge_lock at hit trigger instant (corrode_slake, corrode_quell, ember_furnace, ally_all gain_charge)', () => {
+      const selfCorrodeOnHit: SkillDef = {
+        id: 'test_r143_f1_self_corrode_shield',
+        name: '蚀甲反盾',
+        description: '需自身2层蚀触发的受击反盾',
+        element: 'water',
+        clan: 'corrode',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 14,
+        cost: { type: 'stacks', amount: 2, statusId: 'corrode', from: 'self' },
+        effects: [{ kind: 'shield', power: 14 }],
+      };
+      const targetEmberOnHit: SkillDef = {
+        id: 'test_r143_f1_target_ember_shield',
+        name: '借烬反盾',
+        description: '需攻击者2层烬触发的受击反盾',
+        element: 'fire',
+        clan: 'ember',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 14,
+        cost: { type: 'stacks', amount: 2, statusId: 'ember', from: 'target' },
+        effects: [{ kind: 'shield', power: 14 }],
+      };
+      const allyAllChargeOnHit: SkillDef = {
+        id: 'test_r143_f1_ally_all_charge',
+        name: '同脉返能',
+        description: '敌方全体充能的受击被动',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_hit',
+        target: 'ally_all',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'gain_charge', amount: 1 }],
+      };
+      const hitThenLockAll: SkillDef = {
+        id: 'test_r143_f1_hit_then_lock_all',
+        name: '先击后群封',
+        description: '先对单体造成伤害再对敌方全体施加封能',
+        element: 'water',
+        clan: 'seal',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 20,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          { kind: 'damage', power: 20 },
+          { kind: 'apply_status', target: 'enemy_all', statusId: 'charge_lock', stacks: 1 },
+        ],
+      };
+
+      const pack = withSkills([
+        selfCorrodeOnHit,
+        targetEmberOnHit,
+        allyAllChargeOnHit,
+        hitThenLockAll,
+      ]);
+
+      // 1. corrode_slake ([damage 11, apply_status corrode 2 target, heal 6]) vs 0-corrode enemy -> NO warning, 0 shield in step()
+      const slakeRun = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_slake',
+          speciesId: 'corrode_moss',
+          hp: 200,
+          maxHp: 220,
+          atk: 24,
+          spd: 30,
+          charge: 4,
+          skillIds: ['corrode_slake'],
+        }),
+        enemies: [
+          makeUnit({
+            uid: 'foe_slake',
+            speciesId: 'corrode_loam',
+            hp: 220,
+            maxHp: 220,
+            shield: 0,
+            spd: 5,
+            statuses: [],
+            skillIds: ['basic_strike', selfCorrodeOnHit.id],
+          }),
+        ],
+        content: pack,
+      });
+      const slakeSummary =
+        projectRunStateToViewModel(slakeRun, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(slakeSummary).not.toContain('敌反');
+      const slakeAfter = step(slakeRun, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+      expect(slakeAfter.battle!.enemies[0]!.shield).toBe(0);
+
+      // 2. corrode_quell ([strip_shield 14, damage 10, detonate_status corrode consumeAll:true, ...]) vs 2-corrode enemy -> WARNS, shield > 0 in step()
+      const quellRun = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_quell',
+          speciesId: 'corrode_moss',
+          hp: 220,
+          maxHp: 220,
+          atk: 24,
+          spd: 30,
+          charge: 4,
+          skillIds: ['corrode_quell'],
+        }),
+        enemies: [
+          makeUnit({
+            uid: 'foe_quell',
+            speciesId: 'corrode_loam',
+            hp: 220,
+            maxHp: 220,
+            shield: 0,
+            spd: 5,
+            statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+            skillIds: ['basic_strike', selfCorrodeOnHit.id],
+          }),
+        ],
+        content: pack,
+      });
+      const quellSummary =
+        projectRunStateToViewModel(quellRun, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(quellSummary).toContain('敌反「蚀甲反盾」(敌盾)');
+      const quellAfter = step(quellRun, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+      expect(quellAfter.battle!.enemies[0]!.shield).toBeGreaterThan(0);
+
+      // 3. ember_furnace ([damage 30 pierce, apply_status vulnerable 2 target, apply_status ember 3 self]) with 0-ember caster -> NO warning, 0 shield in step()
+      const furnaceRun = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_furnace',
+          speciesId: 'ember_shrine',
+          hp: 220,
+          maxHp: 220,
+          atk: 24,
+          spd: 30,
+          charge: 4,
+          statuses: [],
+          skillIds: ['ember_furnace'],
+        }),
+        enemies: [
+          makeUnit({
+            uid: 'foe_furnace',
+            speciesId: 'seal_stele',
+            hp: 260,
+            maxHp: 260,
+            shield: 0,
+            spd: 5,
+            skillIds: ['basic_strike', targetEmberOnHit.id],
+          }),
+        ],
+        content: pack,
+      });
+      const furnaceSummary =
+        projectRunStateToViewModel(furnaceRun, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(furnaceSummary).not.toContain('敌反');
+      const furnaceAfter = step(
+        furnaceRun,
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        pack,
+      );
+      expect(furnaceAfter.battle!.enemies[0]!.shield).toBe(0);
+
+      // 4. [damage 20, apply_status charge_lock 1 enemy_all] vs pre-locked Enemy 0 (ally_all gain_charge) + unlocked Enemy 1 -> WARNS 敌全充能, enemy1.charge >= 1 in step()
+      const siblingRun = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_sibling',
+          speciesId: 'corrode_moss',
+          hp: 220,
+          maxHp: 220,
+          atk: 24,
+          spd: 30,
+          charge: 4,
+          skillIds: [hitThenLockAll.id],
+        }),
+        enemies: [
+          makeUnit({
+            uid: 'foe_sib_0',
+            speciesId: 'seal_stele',
+            row: 'front',
+            hp: 220,
+            maxHp: 220,
+            shield: 0,
+            spd: 5,
+            charge: 0,
+            statuses: [{ id: 'charge_lock', stacks: 1, duration: 1 }],
+            skillIds: ['basic_strike', allyAllChargeOnHit.id],
+          }),
+          makeUnit({
+            uid: 'foe_sib_1',
+            speciesId: 'seal_stele',
+            row: 'back',
+            hp: 220,
+            maxHp: 220,
+            shield: 0,
+            spd: 5,
+            charge: 0,
+            statuses: [],
+            skillIds: ['basic_strike'],
+          }),
+        ],
+        content: pack,
+      });
+      const siblingSummary =
+        projectRunStateToViewModel(siblingRun, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(siblingSummary).toContain('敌反「同脉返能」(敌全充能)');
+      const siblingAfter = step(
+        siblingRun,
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        pack,
+      );
+      expect(siblingAfter.battle!.enemies[1]!.charge).toBeGreaterThanOrEqual(1);
+    });
+
+    it('[F3] suppresses detonate_status damage/shield/weakness tags at 0 stacks and activates them when >=1 stack (or priorApplied) exists', () => {
+      const detTargetWeak: SkillDef = {
+        id: 'test_r143_f3_det_target_weak',
+        name: '蚀爆反噬',
+        description: '引爆攻击者蚀层并施加虚弱',
+        element: 'water',
+        clan: 'corrode',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 12,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'detonate_status',
+            statusId: 'corrode',
+            from: 'target',
+            consumeAll: true,
+            powerPerStack: 12,
+            bonusEffect: 'weakness',
+          },
+        ],
+      };
+      const detSelfShield: SkillDef = {
+        id: 'test_r143_f3_det_self_shield',
+        name: '收蚀凝壁',
+        description: '引爆自身蚀层化为护盾',
+        element: 'water',
+        clan: 'corrode',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 10,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'detonate_status',
+            statusId: 'corrode',
+            from: 'self',
+            consumeAll: true,
+            powerPerStack: 10,
+            bonusEffect: 'shield',
+          },
+        ],
+      };
+      const applyThenDetTarget: SkillDef = {
+        id: 'test_r143_f3_apply_then_det',
+        name: '先蚀后爆',
+        description: '同技能先挂蚀再引爆',
+        element: 'water',
+        clan: 'corrode',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 12,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          { kind: 'apply_status', target: 'target', statusId: 'corrode', stacks: 1 },
+          {
+            kind: 'detonate_status',
+            statusId: 'corrode',
+            from: 'target',
+            consumeAll: true,
+            powerPerStack: 12,
+            bonusEffect: 'damage',
+          },
+        ],
+      };
+      const pack = withSkills([PLAIN_HIT, detTargetWeak, detSelfShield, applyThenDetTarget]);
+
+      // 1a. from: 'target', 0 corrode on attacker -> NO 反伤 / 我+虚弱 in preview, 0 damage & 0 weakness from detonate in step()
+      const runTarget0 = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_f3_t0',
+          speciesId: 'corrode_moss',
+          hp: 220,
+          maxHp: 220,
+          atk: 22,
+          spd: 30,
+          statuses: [],
+          skillIds: [PLAIN_HIT.id],
+        }),
+        enemies: [
+          makeUnit({
+            uid: 'foe_f3_t0',
+            speciesId: 'corrode_loam',
+            hp: 220,
+            maxHp: 220,
+            spd: 5,
+            skillIds: ['basic_strike', detTargetWeak.id],
+          }),
+        ],
+        content: pack,
+      });
+      const sumTarget0 =
+        projectRunStateToViewModel(runTarget0, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumTarget0).toContain('敌反「蚀爆反噬」');
+      expect(sumTarget0).not.toContain('反伤');
+      expect(sumTarget0).not.toContain('我+虚弱');
+      const afterTarget0 = step(
+        runTarget0,
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        pack,
+      );
+      expect(afterTarget0.party.members[0]!.weakness).toBe(0);
+      expect(
+        afterTarget0.lastEvents.some(
+          (ev) =>
+            ev.type === 'attack_resolved' &&
+            ev.targetUid === 'ally_f3_t0' &&
+            ev.skillId === detTargetWeak.id &&
+            ev.damage > 0,
+        ),
+      ).toBe(false);
+
+      // 1b. from: 'target', 2 corrode on attacker -> WARNS (反伤/我+虚弱), deals damage & applies weakness in step()
+      const runTarget2 = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_f3_t2',
+          speciesId: 'corrode_moss',
+          hp: 220,
+          maxHp: 220,
+          atk: 22,
+          spd: 30,
+          statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+          skillIds: [PLAIN_HIT.id],
+        }),
+        enemies: [
+          makeUnit({
+            uid: 'foe_f3_t2',
+            speciesId: 'corrode_loam',
+            hp: 220,
+            maxHp: 220,
+            spd: 5,
+            skillIds: ['basic_strike', detTargetWeak.id],
+          }),
+        ],
+        content: pack,
+      });
+      const sumTarget2 =
+        projectRunStateToViewModel(runTarget2, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumTarget2).toContain('敌反「蚀爆反噬」(反伤/我+虚弱)');
+      const afterTarget2 = step(
+        runTarget2,
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        pack,
+      );
+      expect(afterTarget2.party.members[0]!.weakness).toBeGreaterThanOrEqual(1);
+      expect(
+        afterTarget2.lastEvents.some(
+          (ev) =>
+            ev.type === 'attack_resolved' &&
+            ev.targetUid === 'ally_f3_t2' &&
+            ev.skillId === detTargetWeak.id &&
+            ev.damage > 0,
+        ),
+      ).toBe(true);
+
+      // 2a. from: 'self', bonusEffect: 'shield', 0 corrode on enemy (even under corrode_slake!) -> NO 敌盾, 0 shield in step()
+      const runSelf0 = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_f3_s0',
+          speciesId: 'corrode_moss',
+          hp: 200,
+          maxHp: 220,
+          atk: 24,
+          spd: 30,
+          charge: 4,
+          skillIds: ['corrode_slake'],
+        }),
+        enemies: [
+          makeUnit({
+            uid: 'foe_f3_s0',
+            speciesId: 'corrode_loam',
+            hp: 220,
+            maxHp: 220,
+            shield: 0,
+            spd: 5,
+            statuses: [],
+            skillIds: ['basic_strike', detSelfShield.id],
+          }),
+        ],
+        content: pack,
+      });
+      const sumSelf0 =
+        projectRunStateToViewModel(runSelf0, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumSelf0).toContain('敌反「收蚀凝壁」');
+      expect(sumSelf0).not.toContain('敌盾');
+      const afterSelf0 = step(runSelf0, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+      expect(afterSelf0.battle!.enemies[0]!.shield).toBe(0);
+
+      // 2b. from: 'self', bonusEffect: 'shield', 2 corrode on enemy -> WARNS (敌盾), shield > 0 in step()
+      const runSelf2 = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_f3_s2',
+          speciesId: 'corrode_moss',
+          hp: 220,
+          maxHp: 220,
+          atk: 22,
+          spd: 30,
+          skillIds: [PLAIN_HIT.id],
+        }),
+        enemies: [
+          makeUnit({
+            uid: 'foe_f3_s2',
+            speciesId: 'corrode_loam',
+            hp: 220,
+            maxHp: 220,
+            shield: 0,
+            spd: 5,
+            statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+            skillIds: ['basic_strike', detSelfShield.id],
+          }),
+        ],
+        content: pack,
+      });
+      const sumSelf2 =
+        projectRunStateToViewModel(runSelf2, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumSelf2).toContain('敌反「收蚀凝壁」(敌盾)');
+      const afterSelf2 = step(runSelf2, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+      expect(afterSelf2.battle!.enemies[0]!.shield).toBeGreaterThan(0);
+
+      // 3. Same-skill priorApplied ([apply_status corrode, detonate_status corrode]) at 0 initial stacks -> WARNS 反伤 & deals damage in step()
+      const runPrior = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_f3_prior',
+          speciesId: 'corrode_moss',
+          hp: 220,
+          maxHp: 220,
+          atk: 22,
+          spd: 30,
+          statuses: [],
+          skillIds: [PLAIN_HIT.id],
+        }),
+        enemies: [
+          makeUnit({
+            uid: 'foe_f3_prior',
+            speciesId: 'corrode_loam',
+            hp: 220,
+            maxHp: 220,
+            spd: 5,
+            skillIds: ['basic_strike', applyThenDetTarget.id],
+          }),
+        ],
+        content: pack,
+      });
+      const sumPrior =
+        projectRunStateToViewModel(runPrior, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumPrior).toContain('敌反「先蚀后爆」(反伤/我+1蚀)');
+      const afterPrior = step(runPrior, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+      expect(
+        afterPrior.lastEvents.some(
+          (ev) =>
+            ev.type === 'attack_resolved' &&
+            ev.targetUid === 'ally_f3_prior' &&
+            ev.skillId === applyThenDetTarget.id &&
+            ev.damage > 0,
+        ),
+      ).toBe(true);
+    });
+
+    it('[F4] shows both 破我盾 and 反伤/穿盾反伤 when enemy on_hit combines strip_shield and damage', () => {
+      const stripAndDmg: SkillDef = {
+        id: 'test_r143_f4_strip_dmg',
+        name: '裂盾反斩',
+        description: '剥盾并造成反击伤害',
+        element: 'metal',
+        clan: 'seal',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 25,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          { kind: 'strip_shield', power: 10 },
+          { kind: 'damage', power: 25 },
+        ],
+      };
+      const stripAndPierce: SkillDef = {
+        id: 'test_r143_f4_strip_pierce',
+        name: '裂盾穿锋',
+        description: '剥盾并造成穿盾反击伤害',
+        element: 'metal',
+        clan: 'seal',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 25,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          { kind: 'strip_shield', power: 10 },
+          { kind: 'damage', power: 25, pierceShield: true },
+        ],
+      };
+      const pack = withSkills([PLAIN_HIT, stripAndDmg, stripAndPierce]);
+      const attacker = makeUnit({
+        uid: 'ally_f4',
+        speciesId: 'corrode_moss',
+        hp: 220,
+        maxHp: 220,
+        shield: 0,
+        atk: 22,
+        spd: 30,
+        skillIds: [PLAIN_HIT.id],
+      });
+
+      const runDmg = makeBattleRun({
+        attacker,
+        enemies: [
+          makeUnit({
+            uid: 'foe_f4_dmg',
+            speciesId: 'seal_stele',
+            hp: 220,
+            maxHp: 220,
+            spd: 5,
+            skillIds: ['basic_strike', stripAndDmg.id],
+          }),
+        ],
+        content: pack,
+      });
+      const sumDmg =
+        projectRunStateToViewModel(runDmg, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumDmg).toContain('敌反「裂盾反斩」(破我盾/反伤)');
+      assertCleanPlayerCopy(sumDmg, 'f4_strip_dmg');
+      const afterDmg = step(runDmg, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+      expect(
+        afterDmg.lastEvents.some(
+          (ev) =>
+            ev.type === 'attack_resolved' &&
+            ev.targetUid === 'ally_f4' &&
+            ev.skillId === stripAndDmg.id &&
+            ev.damage > 0,
+        ),
+      ).toBe(true);
+
+      const runPierce = makeBattleRun({
+        attacker,
+        enemies: [
+          makeUnit({
+            uid: 'foe_f4_pierce',
+            speciesId: 'seal_stele',
+            hp: 220,
+            maxHp: 220,
+            spd: 5,
+            skillIds: ['basic_strike', stripAndPierce.id],
+          }),
+        ],
+        content: pack,
+      });
+      const sumPierce =
+        projectRunStateToViewModel(runPierce, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumPierce).toContain('敌反「裂盾穿锋」(破我盾/穿盾反伤)');
+      assertCleanPlayerCopy(sumPierce, 'f4_strip_pierce');
+    });
   });
 
   describe('(f) Static redline compliance on src/ui/liveAdapter.ts', () => {
