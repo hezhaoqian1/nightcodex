@@ -46,19 +46,19 @@ import {
   resolveBossArchetype,
 } from './boss';
 import {
-  FLEE_DISENGAGE_GRACE_STEPS,
+  FLEE_DISENGAGE_GRACE_STEPS, COURTYARD_HEARTH_EMBER_RADIUS, COURTYARD_HEARTH_KINDLED_RADIUS, COURTYARD_HEARTH_KINDLED_TURNS,
   STELE_BRAZIER_DURATION_TURNS,
   STELE_BRAZIER_LIGHT_RADIUS,
-  advanceCorrodeTide,
+  advanceCorrodeTide, advanceCourtyardHearths,
   advanceEncounters,
   advancePatrolLanterns,
   advanceSteleBraziers,
   alertEncountersNear,
-  applyPatrolLanternVisibility,
+  applyPatrolLanternVisibility, applyCourtyardHearthVisibility,
   applySteleBrazierVisibility,
   computeFloorVisionRadius,
-  createPatrolLanterns,
-  createSteleBraziers,
+  createPatrolLanterns, createCourtyardHearths,
+  createSteleBraziers, kindleCourtyardHearth,
   evaluateCorrodeTide,
   generateDungeonFloor,
   getFloorStructuralProfile,
@@ -322,8 +322,8 @@ export type {
   SpeciesDef,
   StarterCreatureSpec,
   StatusEffectState,
-  SteleBrazierNode,
-  SteleBrazierState,
+  CourtyardHearthNode, SteleBrazierNode,
+  CourtyardHearthState, SteleBrazierState,
   TileKind,
   TrapKind,
   TrapNode,
@@ -1314,13 +1314,13 @@ function refreshSteleBrazierVisibilityOnExploreReturn(state: RunState): RunState
   if (
     state.phase !== 'explore' ||
     state.floorThemeMode !== true ||
-    state.floorTheme?.ruleId !== 'stele_mist' ||
-    !Array.isArray(state.floorTheme.steleBraziers) ||
-    state.floorTheme.steleBraziers.length === 0
+    state.floorTheme == null
   ) {
     return state;
   }
-  const litDungeon = applySteleBrazierVisibility(state.dungeon, state.floorTheme.steleBraziers);
+  const litDungeon = applyFloorThemeExploreVisibility(
+    state.dungeon, state.floorTheme,
+  );
   return litDungeon === state.dungeon ? state : { ...state, dungeon: litDungeon };
 }
 
@@ -1546,12 +1546,12 @@ function initializeFloorTheme(
       },
     };
   }
+  if (profile.ruleId === 'standard_lantern') {
+    return initializeStandardLanternTheme(dungeon);
+  }
   return {
     dungeon,
-    floorTheme: {
-      ruleId: profile.ruleId,
-      turn: 0,
-    },
+    floorTheme: { ruleId: profile.ruleId, turn: 0 },
   };
 }
 
@@ -1759,13 +1759,13 @@ function advanceFloorThemeStep(
     };
   }
 
+  if (currentTheme.ruleId === 'standard_lantern') {
+    return advanceStandardLanternThemeStep(state, currentTheme, nextFloor, nextTurn);
+  }
   return {
     state: {
       ...state,
-      floorTheme: {
-        ruleId: currentTheme.ruleId,
-        turn: nextTurn,
-      },
+      floorTheme: { ruleId: currentTheme.ruleId, turn: nextTurn },
     },
     dungeon: nextFloor,
     events: [],
@@ -2937,7 +2937,7 @@ function handleChooseAltar(
           state.floorTheme?.ruleId === 'stele_mist' &&
           state.floorTheme.steleBraziers !== undefined
         ? applySteleBrazierVisibility(resizedFloor, state.floorTheme.steleBraziers)
-        : updateFloorVisibility(resizedFloor);
+        : applyStandardLanternOrBaseVisibility(resizedFloor, state.floorThemeMode === true, state.floorTheme);
 
   const width = litFloor.width;
   const height = litFloor.height;
@@ -3771,7 +3771,7 @@ function applyRelicVisionRadius(
     ) {
       return applySteleBrazierVisibility(resizedFloor, floorTheme.steleBraziers);
     }
-    return updateFloorVisibility(resizedFloor);
+    return applyStandardLanternOrBaseVisibility(resizedFloor, floorThemeMode, floorTheme);
   }
   return floor;
 }
@@ -8044,6 +8044,36 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           );
         }
       }
+      if (
+        state.floorThemeMode === true &&
+        state.floorTheme?.ruleId === 'standard_lantern' &&
+        Array.isArray(state.floorTheme.courtyardHearths)
+      ) {
+        const dimHearthHere = state.floorTheme.courtyardHearths.find(
+          (h) =>
+            h != null &&
+            h.state === 'dim' &&
+            h.pos != null &&
+            h.pos.x === state.dungeon.playerPos.x &&
+            h.pos.y === state.dungeon.playerPos.y,
+        );
+        if (dimHearthHere !== undefined) {
+          const themeStep = advanceFloorThemeStep(state, state.dungeon);
+          const nextStepsTaken = Math.min(
+            Number.MAX_SAFE_INTEGER,
+            sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+          );
+          return advanceEncountersAndMaybeEngage(
+            themeStep.state,
+            themeStep.dungeon,
+            state.rngState,
+            nextTick,
+            nextStepsTaken,
+            [...themeStep.events],
+            content,
+          );
+        }
+      }
       return {
         ...state,
         tick: nextTick,
@@ -8589,6 +8619,133 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       return withUnknownInputIgnored(state, nextTick);
     }
   }
+}
+
+function applyFloorThemeExploreVisibility(
+  dungeon: DungeonFloor,
+  floorTheme: FloorThemeRuntimeState,
+): DungeonFloor {
+  if (
+    floorTheme.ruleId === 'stele_mist' &&
+    Array.isArray(floorTheme.steleBraziers) &&
+    floorTheme.steleBraziers.length > 0
+  ) {
+    return applySteleBrazierVisibility(dungeon, floorTheme.steleBraziers);
+  }
+  if (
+    floorTheme.ruleId === 'standard_lantern' &&
+    Array.isArray(floorTheme.courtyardHearths) &&
+    floorTheme.courtyardHearths.length > 0
+  ) {
+    return applyCourtyardHearthVisibility(dungeon, floorTheme.courtyardHearths);
+  }
+  return dungeon;
+}
+
+function applyStandardLanternOrBaseVisibility(
+  resizedFloor: DungeonFloor,
+  floorThemeMode: boolean,
+  floorTheme?: FloorThemeRuntimeState,
+): DungeonFloor {
+  if (
+    floorThemeMode &&
+    floorTheme?.ruleId === 'standard_lantern' &&
+    Array.isArray(floorTheme.courtyardHearths) &&
+    floorTheme.courtyardHearths.length > 0
+  ) {
+    return applyCourtyardHearthVisibility(resizedFloor, floorTheme.courtyardHearths);
+  }
+  return updateFloorVisibility(resizedFloor);
+}
+
+function initializeStandardLanternTheme(
+  dungeon: DungeonFloor,
+): {
+  readonly dungeon: DungeonFloor;
+  readonly floorTheme: FloorThemeRuntimeState;
+} {
+  const courtyardHearths = createCourtyardHearths(dungeon);
+  const litDungeon = applyCourtyardHearthVisibility(dungeon, courtyardHearths);
+  return {
+    dungeon: litDungeon,
+    floorTheme: {
+      ruleId: 'standard_lantern',
+      turn: 0,
+      ...(courtyardHearths.length > 0 ? { courtyardHearths } : {}),
+    },
+  };
+}
+
+function advanceStandardLanternThemeStep(
+  state: RunState,
+  currentTheme: FloorThemeRuntimeState,
+  nextFloor: DungeonFloor,
+  nextTurn: number,
+): {
+  readonly state: RunState;
+  readonly dungeon: DungeonFloor;
+  readonly events: readonly SimEvent[];
+} {
+  const rawHearths = Array.isArray(currentTheme.courtyardHearths)
+    ? currentTheme.courtyardHearths
+    : undefined;
+  if (rawHearths === undefined || rawHearths.length === 0) {
+    return {
+      state: {
+        ...state,
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: nextTurn,
+        },
+      },
+      dungeon: nextFloor,
+      events: [],
+    };
+  }
+
+  const tickedHearths = advanceCourtyardHearths(rawHearths);
+  const kindled = kindleCourtyardHearth(nextFloor, tickedHearths, nextFloor.playerPos);
+  if (kindled.kindledId !== undefined) {
+    const kindledNode = kindled.hearths.find((h) => h.id === kindled.kindledId);
+    const kindleEvent: SimEvent = {
+      type: 'courtyard_hearth_kindled',
+      hearthId: kindled.kindledId,
+      pos: { x: nextFloor.playerPos.x, y: nextFloor.playerPos.y },
+      kindledRadius: kindledNode?.kindledRadius ?? COURTYARD_HEARTH_KINDLED_RADIUS,
+      emberRadius: kindledNode?.emberRadius ?? COURTYARD_HEARTH_EMBER_RADIUS,
+      durationTurns: kindledNode?.turnsRemaining ?? COURTYARD_HEARTH_KINDLED_TURNS,
+      ...(kindled.bankedId !== undefined ? { bankedHearthId: kindled.bankedId } : {}),
+      newlyRevealedTiles: kindled.newlyRevealedTiles,
+      revealedCrackedWallIds: [...kindled.revealedCrackedWallIds],
+      floorTurn: nextTurn,
+    };
+    return {
+      state: {
+        ...state,
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: nextTurn,
+          courtyardHearths: kindled.hearths,
+        },
+      },
+      dungeon: kindled.floor,
+      events: [kindleEvent],
+    };
+  }
+
+  const litFloor = applyCourtyardHearthVisibility(nextFloor, tickedHearths);
+  return {
+    state: {
+      ...state,
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: nextTurn,
+        courtyardHearths: tickedHearths,
+      },
+    },
+    dungeon: litFloor,
+    events: [],
+  };
 }
 
 export function stateHash(state: RunState): string {

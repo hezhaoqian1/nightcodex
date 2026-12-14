@@ -25,6 +25,7 @@ import {
   type ContentPack,
   type CorrodeTidePhase,
   type CorrodeTideTileState,
+  type CourtyardHearthNode,
   type Element,
   type EliteTrialKind,
   type EliteTrialRewardKind,
@@ -421,9 +422,32 @@ const VALID_FLOOR_RULE_IDS: ReadonlySet<string> = new Set([
 const VALID_FLOOR_THEME_KEYS: ReadonlySet<string> = new Set([
   'ruleId',
   'turn',
+  'courtyardHearths',
   'steleBraziers',
   'patrolLanterns',
   'corrodeTide',
+]);
+const VALID_COURTYARD_HEARTH_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'pos',
+  'roomId',
+  'state',
+  'turnsRemaining',
+  'kindledRadius',
+  'emberRadius',
+]);
+const VALID_COURTYARD_HEARTH_STATES: ReadonlySet<string> = new Set(['dim', 'kindled', 'embers']);
+const VALID_COURTYARD_HEARTH_KINDLED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'hearthId',
+  'pos',
+  'kindledRadius',
+  'emberRadius',
+  'durationTurns',
+  'bankedHearthId',
+  'newlyRevealedTiles',
+  'revealedCrackedWallIds',
+  'floorTurn',
 ]);
 const VALID_STELE_BRAZIER_KEYS: ReadonlySet<string> = new Set([
   'id',
@@ -1208,6 +1232,7 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
   trap_triggered: VALID_TRAP_TRIGGERED_EVENT_KEYS,
   corrode_tide_surge: VALID_CORRODE_TIDE_SURGE_EVENT_KEYS,
   stele_brazier_ignited: VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS,
+  courtyard_hearth_kindled: VALID_COURTYARD_HEARTH_KINDLED_EVENT_KEYS,
   waited: new Set(['type', 'tick']),
   interacted: new Set(['type', 'floor', 'pos']),
   floor_descended: new Set(['type', 'floor', 'isBossFloor']),
@@ -1318,6 +1343,10 @@ const MAX_TRAP_DAMAGE = 20;
 const MAX_TRAP_CHARGE_GAINED = 1;
 const MAX_TRAP_HOSTILITY_DELTA = 10;
 const MAX_FLOOR_THEME_TURN = 1_000_000;
+const MAX_COURTYARD_HEARTHS = 3;
+const COURTYARD_HEARTH_KINDLED_RADIUS_SAVE = 5;
+const COURTYARD_HEARTH_EMBER_RADIUS_SAVE = 2;
+const COURTYARD_HEARTH_KINDLED_TURNS_SAVE = 8;
 const MAX_STELE_BRAZIERS = 3;
 const STELE_BRAZIER_LIGHT_RADIUS_SAVE = 6;
 const STELE_BRAZIER_ALERT_RADIUS_SAVE = 7;
@@ -5861,6 +5890,82 @@ function isValidSteleBrazierNode(
   return true;
 }
 
+interface ValidatedCourtyardHearthSnapshot {
+  readonly id: string;
+  readonly tileIdx: number;
+  readonly roomId: number;
+  readonly state: CourtyardHearthNode['state'];
+  readonly turnsRemaining: number;
+}
+
+function parseValidCourtyardHearthNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly unknown[],
+  reachable: Uint8Array,
+  roomsById: ReadonlyMap<number, ValidatedRoomShape>,
+): ValidatedCourtyardHearthSnapshot | null {
+  if (!isPlainRecord(value)) {
+    return null;
+  }
+  const keys = Object.keys(value);
+  if (
+    keys.length !== VALID_COURTYARD_HEARTH_KEYS.size ||
+    !keys.every((k) => VALID_COURTYARD_HEARTH_KEYS.has(k))
+  ) {
+    return null;
+  }
+  const id = value['id'];
+  const pos = value['pos'];
+  const roomId = value['roomId'];
+  const hearthState = value['state'];
+  const turnsRemaining = value['turnsRemaining'];
+  const kindledRadius = value['kindledRadius'];
+  const emberRadius = value['emberRadius'];
+  if (
+    !isValidNonEmptyId(id) ||
+    !isPlainRecord(pos) ||
+    Object.keys(pos).length !== 2 ||
+    !isPointInBounds(pos, width, height) ||
+    !isNonNegSafeInt(roomId) ||
+    typeof hearthState !== 'string' ||
+    !VALID_COURTYARD_HEARTH_STATES.has(hearthState) ||
+    kindledRadius !== COURTYARD_HEARTH_KINDLED_RADIUS_SAVE ||
+    emberRadius !== COURTYARD_HEARTH_EMBER_RADIUS_SAVE
+  ) {
+    return null;
+  }
+  if (hearthState === 'kindled') {
+    if (!isBoundedPositiveInt(turnsRemaining, COURTYARD_HEARTH_KINDLED_TURNS_SAVE)) {
+      return null;
+    }
+  } else if (turnsRemaining !== 0) {
+    return null;
+  }
+  const typedPos = pos as { readonly x: number; readonly y: number };
+  const tileIdx = typedPos.y * width + typedPos.x;
+  if (tiles[tileIdx] !== 'floor' || reachable[tileIdx] !== 1) {
+    return null;
+  }
+  const matchedRoom = roomsById.get(roomId);
+  if (
+    matchedRoom === undefined ||
+    matchedRoom.kind === 'spawn' ||
+    matchedRoom.kind === 'stairs' ||
+    !isPointInValidatedRoom(typedPos, matchedRoom)
+  ) {
+    return null;
+  }
+  return {
+    id,
+    tileIdx,
+    roomId,
+    state: hearthState as CourtyardHearthNode['state'],
+    turnsRemaining: turnsRemaining as number,
+  };
+}
+
 function isValidFloorThemeRuntimeState(
   value: unknown,
   floor: number,
@@ -5880,6 +5985,7 @@ function isValidFloorThemeRuntimeState(
   }
   const ruleId = value['ruleId'];
   const turn = value['turn'];
+  const courtyardHearths = value['courtyardHearths'];
   const steleBraziers = value['steleBraziers'];
   const patrolLanterns = value['patrolLanterns'];
   const corrodeTide = value['corrodeTide'];
@@ -5893,6 +5999,83 @@ function isValidFloorThemeRuntimeState(
     return false;
   }
   const roomCount = dungeonRooms.length;
+  if (ruleId === 'standard_lantern') {
+    if (
+      steleBraziers !== undefined ||
+      patrolLanterns !== undefined ||
+      corrodeTide !== undefined
+    ) {
+      return false;
+    }
+    if (courtyardHearths === undefined) {
+      return true;
+    }
+    if (
+      !Array.isArray(courtyardHearths) ||
+      courtyardHearths.length < 1 ||
+      courtyardHearths.length > MAX_COURTYARD_HEARTHS
+    ) {
+      return false;
+    }
+    const roomsById = new Map<number, ValidatedRoomShape>();
+    for (const room of dungeonRooms) {
+      roomsById.set(room.id, room);
+    }
+    const seenHearthIds = new Set<string>();
+    const seenHearthTiles = new Set<number>();
+    const seenHearthRooms = new Set<number>();
+    let kindledCount = 0;
+    let kindledTurnsRemaining = 0;
+    let emberCount = 0;
+    for (const rawNode of courtyardHearths) {
+      const snap = parseValidCourtyardHearthNode(
+        rawNode,
+        width,
+        height,
+        tiles,
+        reachable,
+        roomsById,
+      );
+      if (snap === null) {
+        return false;
+      }
+      if (
+        seenHearthIds.has(snap.id) ||
+        seenHearthTiles.has(snap.tileIdx) ||
+        seenHearthRooms.has(snap.roomId)
+      ) {
+        return false;
+      }
+      seenHearthIds.add(snap.id);
+      seenHearthTiles.add(snap.tileIdx);
+      seenHearthRooms.add(snap.roomId);
+      if (snap.state === 'kindled') {
+        kindledCount += 1;
+        if (kindledCount > 1) {
+          return false;
+        }
+        kindledTurnsRemaining = snap.turnsRemaining;
+      } else if (snap.state === 'embers') {
+        emberCount += 1;
+      }
+    }
+    if (kindledCount === 1) {
+      const minTurn =
+        emberCount + (COURTYARD_HEARTH_KINDLED_TURNS_SAVE - kindledTurnsRemaining + 1);
+      if (turn < minTurn) {
+        return false;
+      }
+    } else if (emberCount > 0) {
+      const minTurn = emberCount + COURTYARD_HEARTH_KINDLED_TURNS_SAVE;
+      if (turn < minTurn) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (courtyardHearths !== undefined) {
+    return false;
+  }
   if (ruleId === 'stele_mist') {
     if (patrolLanterns !== undefined || corrodeTide !== undefined) {
       return false;
@@ -8869,6 +9052,63 @@ function isValidRunStateShape(
     validatedFloorTheme = rawFloorTheme;
 
     if (
+      validatedFloorTheme.ruleId === 'standard_lantern' &&
+      validatedFloorTheme.courtyardHearths !== undefined
+    ) {
+      const hearthTileSet = new Set<number>();
+      for (const h of validatedFloorTheme.courtyardHearths) {
+        hearthTileSet.add(h.pos.y * width + h.pos.x);
+      }
+      if (hearthTileSet.has(stairsPos.y * width + stairsPos.x)) {
+        return false;
+      }
+      if (shrines.some((sh) => hearthTileSet.has(sh.pos.y * width + sh.pos.x))) {
+        return false;
+      }
+      if (
+        validSanctuaries !== undefined &&
+        validSanctuaries.some((s) => hearthTileSet.has(s.pos.y * width + s.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validVaults !== undefined &&
+        validVaults.some((v) => hearthTileSet.has(v.pos.y * width + v.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validAltars !== undefined &&
+        validAltars.some((a) => hearthTileSet.has(a.pos.y * width + a.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validEliteTrials !== undefined &&
+        validEliteTrials.some((t) => hearthTileSet.has(t.pos.y * width + t.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validTraps !== undefined &&
+        validTraps.some((t) => hearthTileSet.has(t.pos.y * width + t.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validSecretRooms !== undefined &&
+        validSecretRooms.some(
+          (sr) =>
+            hearthTileSet.has(sr.pos.y * width + sr.pos.x) ||
+            hearthTileSet.has(sr.crackedWallPos.y * width + sr.crackedWallPos.x) ||
+            sr.chamberTiles.some((ct) => hearthTileSet.has(ct.y * width + ct.x)),
+        )
+      ) {
+        return false;
+      }
+    }
+
+    if (
       validatedFloorTheme.ruleId === 'stele_mist' &&
       validatedFloorTheme.steleBraziers !== undefined
     ) {
@@ -9186,6 +9426,7 @@ function isValidRunStateShape(
   let trapTriggeredCount = 0;
   let corrodeTideSurgeCount = 0;
   let steleBrazierIgnitedCount = 0;
+  let courtyardHearthKindledCount = 0;
   let battleRewardEventCount = 0;
   let bossDefeatedCount = 0;
   let encountersDispersedCount = 0;
@@ -14034,6 +14275,71 @@ function isValidRunStateShape(
         return false;
       }
     }
+    if (evType === 'courtyard_hearth_kindled') {
+      courtyardHearthKindledCount += 1;
+      if (
+        courtyardHearthKindledCount > 1 ||
+        floorThemeMode !== true ||
+        validatedFloorTheme === undefined ||
+        validatedFloorTheme.ruleId !== 'standard_lantern' ||
+        !Array.isArray(validatedFloorTheme.courtyardHearths)
+      ) {
+        return false;
+      }
+      if (!isPointInBounds(ev['pos'], width, height)) {
+        return false;
+      }
+      const evPos = ev['pos'] as { readonly x: number; readonly y: number };
+      const evHearthId = ev['hearthId'];
+      const matchedHearth =
+        typeof evHearthId === 'string'
+          ? validatedFloorTheme.courtyardHearths.find((h) => h.id === evHearthId)
+          : undefined;
+      if (
+        matchedHearth === undefined ||
+        matchedHearth.state !== 'kindled' ||
+        matchedHearth.turnsRemaining !== COURTYARD_HEARTH_KINDLED_TURNS_SAVE ||
+        matchedHearth.pos.x !== evPos.x ||
+        matchedHearth.pos.y !== evPos.y ||
+        evPos.x !== playerPos.x ||
+        evPos.y !== playerPos.y ||
+        ev['kindledRadius'] !== COURTYARD_HEARTH_KINDLED_RADIUS_SAVE ||
+        ev['emberRadius'] !== COURTYARD_HEARTH_EMBER_RADIUS_SAVE ||
+        ev['durationTurns'] !== COURTYARD_HEARTH_KINDLED_TURNS_SAVE ||
+        !isBoundedNonNegInt(ev['newlyRevealedTiles'], width * height) ||
+        ev['floorTurn'] !== validatedFloorTheme.turn
+      ) {
+        return false;
+      }
+      const evBankedId = ev['bankedHearthId'];
+      if (evBankedId !== undefined) {
+        const matchedBanked =
+          typeof evBankedId === 'string'
+            ? validatedFloorTheme.courtyardHearths.find((h) => h.id === evBankedId)
+            : undefined;
+        if (
+          matchedBanked === undefined ||
+          matchedBanked.id === matchedHearth.id ||
+          matchedBanked.state !== 'embers' ||
+          matchedBanked.turnsRemaining !== 0
+        ) {
+          return false;
+        }
+      }
+      const wallIds = ev['revealedCrackedWallIds'];
+      if (
+        !Array.isArray(wallIds) ||
+        (wallIds.length > 0 &&
+          (validSecretRooms === undefined ||
+            !wallIds.every(
+              (id) =>
+                typeof id === 'string' &&
+                validSecretRooms.some((sr) => sr.id === id && !sr.revealed),
+            )))
+      ) {
+        return false;
+      }
+    }
     if (
       evType === 'battle_reward_offered' ||
       evType === 'battle_reward_claimed' ||
@@ -14610,6 +14916,47 @@ function isValidSimEvent(
           return false;
         }
         seenAlerted.add(id);
+      }
+      return true;
+    }
+    case 'courtyard_hearth_kindled': {
+      const keys = Object.keys(value);
+      const hearthId = value['hearthId'];
+      const pos = value['pos'];
+      const kindledRadius = value['kindledRadius'];
+      const emberRadius = value['emberRadius'];
+      const durationTurns = value['durationTurns'];
+      const bankedHearthId = value['bankedHearthId'];
+      const newlyRevealedTiles = value['newlyRevealedTiles'];
+      const revealedCrackedWallIds = value['revealedCrackedWallIds'];
+      const floorTurn = value['floorTurn'];
+      const hasBanked = bankedHearthId !== undefined;
+      const expectedKeyCount = hasBanked
+        ? VALID_COURTYARD_HEARTH_KINDLED_EVENT_KEYS.size
+        : VALID_COURTYARD_HEARTH_KINDLED_EVENT_KEYS.size - 1;
+      if (
+        keys.length !== expectedKeyCount ||
+        !keys.every((k) => VALID_COURTYARD_HEARTH_KINDLED_EVENT_KEYS.has(k)) ||
+        !isValidNonEmptyId(hearthId) ||
+        !isValidPoint(pos) ||
+        Object.keys(pos).length !== 2 ||
+        kindledRadius !== COURTYARD_HEARTH_KINDLED_RADIUS_SAVE ||
+        emberRadius !== COURTYARD_HEARTH_EMBER_RADIUS_SAVE ||
+        durationTurns !== COURTYARD_HEARTH_KINDLED_TURNS_SAVE ||
+        (hasBanked && (!isValidNonEmptyId(bankedHearthId) || bankedHearthId === hearthId)) ||
+        !isBoundedNonNegInt(newlyRevealedTiles, MAX_DUNGEON_DIM * MAX_DUNGEON_DIM) ||
+        !isBoundedPositiveInt(floorTurn, MAX_FLOOR_THEME_TURN) ||
+        !Array.isArray(revealedCrackedWallIds) ||
+        revealedCrackedWallIds.length > MAX_SECRET_ROOMS
+      ) {
+        return false;
+      }
+      const seenWallIds = new Set<string>();
+      for (const id of revealedCrackedWallIds) {
+        if (!isValidNonEmptyId(id) || seenWallIds.has(id)) {
+          return false;
+        }
+        seenWallIds.add(id);
       }
       return true;
     }
