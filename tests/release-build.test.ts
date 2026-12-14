@@ -4363,4 +4363,59 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19e (F6): readRegularFileSafeBounded catches throwing params getters and invokes snapshotted expectedStat methods once', () => {
+    const tmp = makeTempDir('nightcodex-build-c19e-');
+    try {
+      // Throwing params.filePath getter must return { ok: false, error }, never throw uncaught exception
+      const throwRes = readRegularFileSafeBounded({
+        get filePath(): string {
+          throw new Error('filePath getter exploded');
+        },
+        maxBytes: 1024,
+        label: 'x',
+      });
+      expect(throwRes.ok).toBe(false);
+      if (!throwRes.ok) {
+        expect(throwRes.error).toMatch(/filePath getter exploded/i);
+      }
+
+      // One-shot getters on expectedStat.isSymbolicLink and expectedStat.isFile must be read strictly once
+      const sampleFile = path.join(tmp, 'sample.txt');
+      fs.writeFileSync(sampleFile, 'hello-c19e\n', 'utf8');
+      const realStat = fs.lstatSync(sampleFile, { bigint: true });
+      let isSymReads = 0;
+      let isFileReads = 0;
+      const singleMethodStat = {
+        get isSymbolicLink(): () => boolean {
+          isSymReads += 1;
+          if (isSymReads > 1) {
+            throw new Error('isSymbolicLink must not be re-read');
+          }
+          return () => false;
+        },
+        get isFile(): () => boolean {
+          isFileReads += 1;
+          if (isFileReads > 1) {
+            throw new Error('isFile must not be re-read');
+          }
+          return () => true;
+        },
+        size: realStat.size,
+        dev: realStat.dev,
+        ino: realStat.ino,
+      };
+      const okRes = readRegularFileSafeBounded({
+        filePath: sampleFile,
+        maxBytes: 1024,
+        label: 'sample.txt',
+        expectedStat: singleMethodStat as unknown as fs.BigIntStats,
+      });
+      expect(okRes.ok, okRes.ok ? '' : okRes.error).toBe(true);
+      expect(isSymReads).toBe(1);
+      expect(isFileReads).toBe(1);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

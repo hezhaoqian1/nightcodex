@@ -100,8 +100,23 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
       error: `Invalid bounded read options "${formatUntrustedValue(rawParams)}" (expected plain object).`,
     };
   }
-  const { filePath, maxBytes, label } = params;
-  const minBytes = params.minBytes ?? 0;
+  let filePath: unknown;
+  let maxBytes: unknown;
+  let label: unknown;
+  let rawMinBytes: unknown;
+  try {
+    filePath = params.filePath;
+    maxBytes = params.maxBytes;
+    label = params.label;
+    rawMinBytes = params.minBytes;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    return {
+      ok: false,
+      error: `Invalid bounded read options: failed reading option property (${msg}).`,
+    };
+  }
+  const minBytes = rawMinBytes ?? 0;
   if (typeof label !== 'string' || label.length === 0) {
     return { ok: false, error: 'Invalid bounded read label (expected non-empty string).' };
   }
@@ -111,13 +126,13 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
       error: `Invalid path for ${label}: "${formatUntrustedValue(filePath)}".`,
     };
   }
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+  if (typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes) || maxBytes < 0) {
     return {
       ok: false,
       error: `Invalid maxBytes "${formatUntrustedValue(maxBytes)}" for ${label} (expected non-negative safe integer).`,
     };
   }
-  if (!Number.isSafeInteger(minBytes) || minBytes < 0 || minBytes > maxBytes) {
+  if (typeof minBytes !== 'number' || !Number.isSafeInteger(minBytes) || minBytes < 0 || minBytes > maxBytes) {
     return {
       ok: false,
       error: `Invalid minBytes "${formatUntrustedValue(minBytes)}" for ${label} (expected integer in 0..${maxBytes}).`,
@@ -145,6 +160,8 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
         ? (rawExpectedStat as Readonly<Record<string, unknown>>)
         : null;
     let validShape = false;
+    let capturedIsSymlinkFn: (() => boolean) | null = null;
+    let capturedIsFileFn: (() => boolean) | null = null;
     let capturedSize = 0n;
     let capturedDev = 0n;
     let capturedIno = 0n;
@@ -163,6 +180,8 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
           typeof inoVal === 'bigint'
         ) {
           validShape = true;
+          capturedIsSymlinkFn = isSymlinkFn as () => boolean;
+          capturedIsFileFn = isFileFn as () => boolean;
           capturedSize = sizeVal;
           capturedDev = devVal;
           capturedIno = inoVal;
@@ -171,7 +190,7 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
         validShape = false;
       }
     }
-    if (!validShape) {
+    if (!validShape || capturedIsSymlinkFn === null || capturedIsFileFn === null) {
       return {
         ok: false,
         error: `Invalid expectedStat "${formatUntrustedValue(rawExpectedStat)}" for ${label} (expected fs.BigIntStats).`,
@@ -179,8 +198,8 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
     }
     const preStat = rawExpectedStat as fs.BigIntStats;
     try {
-      isSymlink = preStat.isSymbolicLink();
-      isRegularFile = preStat.isFile();
+      isSymlink = Boolean(capturedIsSymlinkFn.call(preStat));
+      isRegularFile = Boolean(capturedIsFileFn.call(preStat));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
       return {

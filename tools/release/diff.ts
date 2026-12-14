@@ -2812,7 +2812,22 @@ export function formatDiffMarkdownReport(
         `Invalid release diff report.totalsDiff.budgets.${bKey} "${formatUntrustedValue(val)}" (expected plain object).`,
       );
     }
-    budgetHeadrooms[bKey] = val as unknown as TotalBudgetHeadroom;
+    const rawOverBudget = val['overBudget'];
+    if (typeof rawOverBudget !== 'boolean') {
+      throw new Error(
+        `Invalid release diff report.totalsDiff.budgets.${bKey}.overBudget "${formatUntrustedValue(rawOverBudget)}" (expected boolean).`,
+      );
+    }
+    budgetHeadrooms[bKey] = {
+      limitBytes: val['limitBytes'] as number,
+      limitDecimalKb: val['limitDecimalKb'] as number,
+      headBytes: val['headBytes'] as number,
+      headDecimalKb: val['headDecimalKb'] as number,
+      headroomBytes: val['headroomBytes'] as number,
+      headroomDecimalKb: val['headroomDecimalKb'] as number,
+      utilizationPct: val['utilizationPct'] as number | null,
+      overBudget: rawOverBudget,
+    };
   }
   const totalsDiffSnapshot = {
     fileCount: totalsFields['fileCount'] as unknown as CountMetricDiff,
@@ -2970,10 +2985,19 @@ export function formatDiffMarkdownReport(
   lines.push('');
   lines.push('## JS Chunks');
   lines.push('');
-  const chunkSnapshots = chunkDiffs.map((chunk) => ({
-    chunk,
-    status: chunk.status,
-  }));
+  const chunkSnapshots = chunkDiffs.map((chunk, i) => {
+    const rawOverBudget: unknown = (chunk as unknown as Readonly<Record<string, unknown>>)['overBudget'];
+    if (typeof rawOverBudget !== 'boolean') {
+      throw new Error(
+        `Invalid release diff report.chunkDiffs[${i}].overBudget "${formatUntrustedValue(rawOverBudget)}" (expected boolean).`,
+      );
+    }
+    return {
+      chunk,
+      status: chunk.status,
+      overBudget: rawOverBudget,
+    };
+  });
   const visibleChunks = includeUnchangedChunks
     ? chunkSnapshots
     : chunkSnapshots.filter((entry) => entry.status !== 'unchanged');
@@ -2984,7 +3008,7 @@ export function formatDiffMarkdownReport(
       '| Chunk | Status | Base Raw (kB) | Head Raw (kB) | Delta Raw (kB) | Delta Gzip9 (kB) | Raw Headroom (kB) | Gzip9 Headroom (kB) | Budget |',
     );
     lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
-    for (const { chunk, status } of visibleChunks) {
+    for (const { chunk, status, overBudget } of visibleChunks) {
       const baseRawStr = formatMdBytesAsKb(chunk.baseRawBytes);
       const headRawStr = formatMdBytesAsKb(chunk.headRawBytes);
       const deltaRawStr = `${formatMdSignedKb(chunk.deltaRawDecimalKb)} (${formatMdSignedPct(chunk.deltaRawPct)})`;
@@ -2992,7 +3016,7 @@ export function formatDiffMarkdownReport(
       const rawHeadroomStr = formatMdSignedKb(chunk.rawHeadroomDecimalKb);
       const gzipHeadroomStr = formatMdSignedKb(chunk.gzipHeadroomDecimalKb);
       lines.push(
-        `| ${sanitizeMdTableCodeCell(chunk.chunkName)} | ${sanitizeMdTableCell(status)} | ${baseRawStr} | ${headRawStr} | ${deltaRawStr} | ${deltaGzipStr} | ${rawHeadroomStr} | ${gzipHeadroomStr} | ${chunk.overBudget ? 'OVER' : 'OK'} |`,
+        `| ${sanitizeMdTableCodeCell(chunk.chunkName)} | ${sanitizeMdTableCell(status)} | ${baseRawStr} | ${headRawStr} | ${deltaRawStr} | ${deltaGzipStr} | ${rawHeadroomStr} | ${gzipHeadroomStr} | ${overBudget ? 'OVER' : 'OK'} |`,
       );
     }
   } else {
@@ -3044,12 +3068,22 @@ export function formatDiffMarkdownReport(
     }
   }
 
-  if (gateChecks.length > 0) {
+  const validatedGateChecks = gateChecks.map((check, i) => {
+    const rawCheckOk: unknown = (check as unknown as Readonly<Record<string, unknown>>)['ok'];
+    if (typeof rawCheckOk !== 'boolean') {
+      throw new Error(
+        `Invalid release diff report.gates.checks[${i}].ok "${formatUntrustedValue(rawCheckOk)}" (expected boolean).`,
+      );
+    }
+    return { check, ok: rawCheckOk };
+  });
+
+  if (validatedGateChecks.length > 0) {
     lines.push(`- **Gates**: \`${gatesOk ? 'PASS' : 'FAIL'}\``);
     lines.push('');
     lines.push('| Gate | Status | Actual | Limit | Message |');
     lines.push('| --- | --- | ---: | ---: | --- |');
-    for (const check of gateChecks) {
+    for (const { check, ok: checkOk } of validatedGateChecks) {
       const checkUnit = check.unit;
       const unitSuffix = checkUnit === 'kB' ? ' kB' : '';
       const actualStr =
@@ -3061,7 +3095,7 @@ export function formatDiffMarkdownReport(
           ? `${formatMdKb(check.limit)}${unitSuffix}`
           : formatMdCount(check.limit);
       lines.push(
-        `| ${sanitizeMdTableCodeCell(check.id)} | ${check.ok ? 'PASS' : 'FAIL'} | ${actualStr} | ${limitStr} | ${sanitizeMdTableCell(check.message)} |`,
+        `| ${sanitizeMdTableCodeCell(check.id)} | ${checkOk ? 'PASS' : 'FAIL'} | ${actualStr} | ${limitStr} | ${sanitizeMdTableCell(check.message)} |`,
       );
     }
   }

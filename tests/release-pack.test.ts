@@ -3196,4 +3196,74 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19e (F1/F3/F4): snapshots packReleaseArchive options once, catches throwing getters in verifyReleaseArchive, and snapshots buildDeterministicTarGz entry fields once', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-c19e-');
+    try {
+      const distDir = path.join(tmpRoot, 'dist');
+      const outDir = path.join(tmpRoot, 'release');
+      writeEntriesToDir(distDir, createSyntheticReleaseFiles());
+
+      // F1a: flipping expectedAggregateSha256 getter (mismatch hex on read 1, null on later reads) must NOT bypass provenance check!
+      let shaReads = 0;
+      expect(() =>
+        packReleaseArchive({
+          distDir,
+          outDir,
+          repoRoot: tmpRoot,
+          get expectedAggregateSha256(): string | null {
+            shaReads += 1;
+            return shaReads === 1 ? '0'.repeat(64) : null;
+          },
+        }),
+      ).toThrow(/aggregateSha256 mismatch/i);
+      expect(shaReads).toBe(1);
+
+      // F1b: flipping outFile getter (null on read 1, file on read 2) must NOT bypass outDir/outFile mutual exclusion!
+      let outFileReads = 0;
+      const explicitFile = path.join(tmpRoot, 'explicit-c19e.tar.gz');
+      const packRes = packReleaseArchive({
+        distDir,
+        outDir,
+        repoRoot: tmpRoot,
+        get outFile(): string | null {
+          outFileReads += 1;
+          return outFileReads === 1 ? null : explicitFile;
+        },
+      });
+      expect(outFileReads).toBe(1);
+      expect(packRes.ok).toBe(true);
+      expect(fs.existsSync(explicitFile)).toBe(false);
+
+      // F3: verifyReleaseArchive / verifyAndReadReleaseArchive catches throwing option getters and returns structured ok:false (never throws)
+      const throwRes = verifyReleaseArchive({
+        get archivePath(): string {
+          throw new Error('archivePath getter boom');
+        },
+      });
+      expect(throwRes.ok).toBe(false);
+      expect(throwRes.errors.some((e) => /archivePath getter boom/i.test(e))).toBe(true);
+
+      // F4: buildDeterministicTarGz snapshots entry.path and entry.content once (zero raw TypeError on flipping getters)
+      let pathReads = 0;
+      let contentReads = 0;
+      const gz = buildDeterministicTarGz([
+        {
+          get path(): string {
+            pathReads += 1;
+            return pathReads === 1 ? 'a.txt' : (123 as unknown as string);
+          },
+          get content(): Buffer {
+            contentReads += 1;
+            return contentReads === 1 ? Buffer.from('hello-c19e\n', 'utf8') : (null as unknown as Buffer);
+          },
+        },
+      ]);
+      expect(pathReads).toBe(1);
+      expect(contentReads).toBe(1);
+      expect(gz.byteLength).toBeGreaterThan(0);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

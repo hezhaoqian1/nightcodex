@@ -557,13 +557,20 @@ export function buildDeterministicTarGz(entries: readonly TarInputEntry[]): Buff
 
   for (const rawEntry of entries) {
     const entry: unknown = rawEntry;
-    if (!isPlainObject(entry) || typeof entry['path'] !== 'string' || !Buffer.isBuffer(entry['content'])) {
+    if (!isPlainObject(entry)) {
       throw new Error(
         `Invalid archive entry "${formatUntrustedValue(entry)}" (expected { path: string, content: Buffer }).`,
       );
     }
-    const entryPath = entry['path'];
-    const entryContent = entry['content'];
+    const rawPath: unknown = entry['path'];
+    const rawContent: unknown = entry['content'];
+    if (typeof rawPath !== 'string' || !Buffer.isBuffer(rawContent)) {
+      throw new Error(
+        `Invalid archive entry "${formatUntrustedValue(entry)}" (expected { path: string, content: Buffer }).`,
+      );
+    }
+    const entryPath = rawPath;
+    const entryContent = rawContent;
     validateSafeArchiveRelPath(entryPath, false);
     if (seenPaths.has(entryPath)) {
       throw new Error(`Duplicate archive entry path "${entryPath}".`);
@@ -1860,8 +1867,9 @@ export function packReleaseArchive(options: {
       `Invalid pack options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
+  const rawRepoRootInput: unknown = options.repoRoot;
   const resolvedRepoRoot = resolveSafePackRepoRoot(
-    options.repoRoot !== undefined ? options.repoRoot : REPO_ROOT,
+    rawRepoRootInput !== undefined ? rawRepoRootInput : REPO_ROOT,
   );
 
   const rawDistDir: unknown = options.distDir;
@@ -1878,57 +1886,63 @@ export function packReleaseArchive(options: {
   const resolvedDistDir = path.resolve(resolvedRepoRoot, rawDistDir);
   assertSafeWindowsPathSegments(resolvedDistDir, rawDistDir, 'distDir');
 
+  const rawOutFileInput: unknown = options.outFile;
+  const rawOutDirInput: unknown = options.outDir;
+  const rawExpectedAggregateSha256: unknown = options.expectedAggregateSha256;
+
   let preResolvedOutFile: string | null = null;
   let preResolvedOutDir: string | null = null;
   if (
-    options.outFile !== undefined &&
-    options.outFile !== null &&
-    options.outDir !== undefined &&
-    options.outDir !== null
+    rawOutFileInput !== undefined &&
+    rawOutFileInput !== null &&
+    rawOutDirInput !== undefined &&
+    rawOutDirInput !== null
   ) {
     throw new Error('Options outDir and outFile are mutually exclusive.');
   }
   if (
-    options.expectedAggregateSha256 !== undefined &&
-    options.expectedAggregateSha256 !== null &&
-    typeof options.expectedAggregateSha256 !== 'string'
+    rawExpectedAggregateSha256 !== undefined &&
+    rawExpectedAggregateSha256 !== null &&
+    typeof rawExpectedAggregateSha256 !== 'string'
   ) {
     throw new Error(
-      `Invalid expectedAggregateSha256 "${formatUntrustedValue(options.expectedAggregateSha256)}" (expected 64-character lowercase hex string).`,
+      `Invalid expectedAggregateSha256 "${formatUntrustedValue(rawExpectedAggregateSha256)}" (expected 64-character lowercase hex string).`,
     );
   }
-  if (options.outFile !== undefined && options.outFile !== null) {
-    const rawOutFile: unknown = options.outFile;
+  const validatedExpectedAggregateSha256: string | null =
+    rawExpectedAggregateSha256 !== undefined && rawExpectedAggregateSha256 !== null
+      ? rawExpectedAggregateSha256
+      : null;
+  if (rawOutFileInput !== undefined && rawOutFileInput !== null) {
     if (
-      typeof rawOutFile !== 'string' ||
-      rawOutFile.trim().length === 0 ||
-      CONTROL_CHARS_RE.test(rawOutFile)
+      typeof rawOutFileInput !== 'string' ||
+      rawOutFileInput.trim().length === 0 ||
+      CONTROL_CHARS_RE.test(rawOutFileInput)
     ) {
       throw new Error(
-        `Invalid outFile "${formatUntrustedValue(rawOutFile)}" (expected non-empty ".tar.gz" file path without NUL or ASCII control characters).`,
+        `Invalid outFile "${formatUntrustedValue(rawOutFileInput)}" (expected non-empty ".tar.gz" file path without NUL or ASCII control characters).`,
       );
     }
-    assertRawArchiveOutNotDirPath(rawOutFile);
-    assertSafeWindowsPathPrefix(rawOutFile, rawOutFile, 'outFile');
-    const resolvedOutFile = path.resolve(resolvedRepoRoot, rawOutFile);
+    assertRawArchiveOutNotDirPath(rawOutFileInput);
+    assertSafeWindowsPathPrefix(rawOutFileInput, rawOutFileInput, 'outFile');
+    const resolvedOutFile = path.resolve(resolvedRepoRoot, rawOutFileInput);
     assertValidArchiveFilename(path.basename(resolvedOutFile));
-    assertSafeWindowsPathSegments(rawOutFile, rawOutFile, 'outFile');
-    assertSafeWindowsPathSegments(resolvedOutFile, rawOutFile, 'outFile');
+    assertSafeWindowsPathSegments(rawOutFileInput, rawOutFileInput, 'outFile');
+    assertSafeWindowsPathSegments(resolvedOutFile, rawOutFileInput, 'outFile');
     preResolvedOutFile = resolvedOutFile;
-  } else if (options.outDir !== undefined && options.outDir !== null) {
-    const rawOutDir: unknown = options.outDir;
+  } else if (rawOutDirInput !== undefined && rawOutDirInput !== null) {
     if (
-      typeof rawOutDir !== 'string' ||
-      rawOutDir.trim().length === 0 ||
-      CONTROL_CHARS_RE.test(rawOutDir)
+      typeof rawOutDirInput !== 'string' ||
+      rawOutDirInput.trim().length === 0 ||
+      CONTROL_CHARS_RE.test(rawOutDirInput)
     ) {
       throw new Error(
-        `Invalid outDir "${formatUntrustedValue(rawOutDir)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+        `Invalid outDir "${formatUntrustedValue(rawOutDirInput)}" (expected non-empty directory path without NUL or ASCII control characters).`,
       );
     }
-    assertSafeWindowsPathSegments(rawOutDir, rawOutDir, 'outDir');
-    const resolvedOutDir = path.resolve(resolvedRepoRoot, rawOutDir);
-    assertSafeWindowsPathSegments(resolvedOutDir, rawOutDir, 'outDir');
+    assertSafeWindowsPathSegments(rawOutDirInput, rawOutDirInput, 'outDir');
+    const resolvedOutDir = path.resolve(resolvedRepoRoot, rawOutDirInput);
+    assertSafeWindowsPathSegments(resolvedOutDir, rawOutDirInput, 'outDir');
     preResolvedOutDir = resolvedOutDir;
   }
 
@@ -1996,12 +2010,11 @@ export function packReleaseArchive(options: {
     BUILD_MANIFEST_FILENAME,
   );
   if (
-    options.expectedAggregateSha256 !== undefined &&
-    options.expectedAggregateSha256 !== null &&
-    manifest.aggregateSha256 !== options.expectedAggregateSha256
+    validatedExpectedAggregateSha256 !== null &&
+    manifest.aggregateSha256 !== validatedExpectedAggregateSha256
   ) {
     throw new Error(
-      `Packed build aggregateSha256 mismatch vs expected provenance: expected=${formatUntrustedValue(options.expectedAggregateSha256)}, manifest=${manifest.aggregateSha256}.`,
+      `Packed build aggregateSha256 mismatch vs expected provenance: expected=${formatUntrustedValue(validatedExpectedAggregateSha256)}, manifest=${manifest.aggregateSha256}.`,
     );
   }
 
@@ -2477,10 +2490,35 @@ export function verifyAndReadReleaseArchive(options: {
   }
   const errors: string[] = [];
 
-  const rawArchivePath: unknown = options.archivePath;
-  const rawSha256FilePath: unknown = options.sha256FilePath;
-  const rawMaxUncompressedBytes: unknown =
-    options.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES;
+  let rawArchivePath: unknown;
+  let rawSha256FilePath: unknown;
+  let rawMaxUncompressedBytes: unknown;
+  try {
+    rawArchivePath = options.archivePath;
+    rawSha256FilePath = options.sha256FilePath;
+    rawMaxUncompressedBytes = options.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    return {
+      report: {
+        ok: false,
+        mode: 'verify',
+        archivePath: '[Object]',
+        sha256FilePath: '',
+        archiveBytes: 0,
+        archiveSha256: '',
+        packageName: null,
+        packageVersion: null,
+        fileCount: 0,
+        aggregateSha256: null,
+        budgetsOk: false,
+        durationMs: roundMs(performance.now() - start),
+        errors: [`Invalid verify options: failed reading option property (${msg}).`],
+      },
+      parsedArchive: null,
+      verifiedManifest: null,
+    };
+  }
 
   let archivePath: string;
   let archivePathValid = false;

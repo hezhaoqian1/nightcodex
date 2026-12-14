@@ -6869,4 +6869,153 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19e (F2): runReleaseCut snapshots options & runners once (zero TypeError, zero policy downgrade, zero preVerifiedArchive stub trust)', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c19e-');
+    try {
+      // F2a: flipping options.outDir & options.runners & options.verifyReceipt must be read once upfront (zero raw TypeError, zero policy downgrade)
+      let outDirReads = 0;
+      let runnersReads = 0;
+      let verifyReceiptReads = 0;
+      await expect(
+        (async () => {
+          try {
+            await runReleaseCut(
+              {
+                mode: 'fast',
+                get outDir(): string {
+                  outDirReads += 1;
+                  return outDirReads === 1 ? 'dist-ok' : (123 as unknown as string);
+                },
+                get runners(): ReleaseCutRunners {
+                  runnersReads += 1;
+                  return runnersReads === 1 ? {} : (null as unknown as ReleaseCutRunners);
+                },
+                get verifyReceipt(): boolean {
+                  verifyReceiptReads += 1;
+                  return verifyReceiptReads === 1 ? true : false;
+                },
+              },
+              tmpRepo,
+            );
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        })(),
+      ).rejects.toThrow(/--verify-receipt requires --report-out/i);
+      expect(outDirReads).toBe(1);
+      expect(runnersReads).toBe(1);
+      expect(verifyReceiptReads).toBe(1);
+
+      // F2b: flipping runners.verifyArchive getter (stub on read 1, undefined on read 2) must be snapshotted once so stub never promotes into preVerifiedArchive!
+      let verifyArchGetterReads = 0;
+      let capturedVerifyReceiptOpts: unknown = null;
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, 'release');
+      const reportOut = path.join(tmpRepo, 'reports', 'receipt.json');
+      const validSha = 'a'.repeat(64);
+      const fakeArchivePath = path.join(relDir, 'nightcodex-0.1.0.tar.gz');
+      const fakeShaPath = `${fakeArchivePath}.sha256`;
+      fs.mkdirSync(relDir, { recursive: true });
+      fs.writeFileSync(fakeArchivePath, 'not-a-real-archive', 'utf8');
+      fs.writeFileSync(fakeShaPath, `${validSha}  nightcodex-0.1.0.tar.gz\n`, 'utf8');
+
+      const runnersWithFlippingVerify: ReleaseCutRunners = {
+        runPreflight: async () => ({
+          ok: true,
+          mode: 'fast',
+          repoRoot: tmpRepo,
+          outDir: distDir,
+          wallDurationMs: 1,
+          steps: [],
+          buildSummary: {
+            ok: true,
+            reproducible: true,
+            budgetsOk: true,
+            aggregateSha256: validSha,
+            manifestSha256: validSha,
+          },
+          failureReasons: [],
+        }),
+        packArchive: () => ({
+          ok: true,
+          mode: 'pack',
+          distDir,
+          archivePath: fakeArchivePath,
+          sha256FilePath: fakeShaPath,
+          packageName: 'nightcodex',
+          packageVersion: '0.1.0',
+          fileCount: 16,
+          archiveBytes: 18,
+          archiveSha256: validSha,
+          aggregateSha256: validSha,
+          durationMs: 1,
+          errors: [],
+        }),
+        get verifyArchive() {
+          verifyArchGetterReads += 1;
+          if (verifyArchGetterReads === 1) {
+            return () => ({
+              ok: true,
+              mode: 'verify' as const,
+              archivePath: fakeArchivePath,
+              sha256FilePath: fakeShaPath,
+              archiveBytes: 18,
+              archiveSha256: validSha,
+              packageName: 'nightcodex',
+              packageVersion: '0.1.0',
+              fileCount: 16,
+              aggregateSha256: validSha,
+              budgetsOk: true,
+              durationMs: 1,
+              errors: [],
+            });
+          }
+          return undefined;
+        },
+        verifyReceipt: (opts) => {
+          capturedVerifyReceiptOpts = opts;
+          return {
+            ok: false,
+            resolutionMode: 'in-place',
+            receiptPath: opts.receiptPath,
+            bundleDir: null,
+            receiptMode: 'fast',
+            packageName: 'nightcodex',
+            packageVersion: '0.1.0',
+            archivePath: fakeArchivePath,
+            sha256FilePath: fakeShaPath,
+            archiveSha256: validSha,
+            aggregateSha256: validSha,
+            smokeIncluded: false,
+            archiveVerify: null,
+            screenshots: { checked: false, ok: true, required: false, resolvedDir: null, files: [], errors: [] },
+            checks: [],
+            durationMs: 1,
+            errors: ['stubbed stop'],
+          };
+        },
+      };
+
+      const res = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          reportOut,
+          verifyReceipt: true,
+          runners: runnersWithFlippingVerify,
+        },
+        tmpRepo,
+      );
+      expect(res.ok).toBe(false);
+      expect(verifyArchGetterReads).toBe(1);
+      expect(capturedVerifyReceiptOpts).not.toBeNull();
+      expect((capturedVerifyReceiptOpts as Record<string, unknown>)['preVerifiedArchive']).toBeUndefined();
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

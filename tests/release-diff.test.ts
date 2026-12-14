@@ -3642,4 +3642,51 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
     expect(md).toContain('| `sim-core` | regressed |');
     expect(md).not.toContain('| `sim-core` | unchanged |');
   });
+
+  it('Commit 19e (F5): formatDiffMarkdownReport enforces strict booleans on gates.checks[].ok, totalsDiff.budgets.*.overBudget, and chunkDiffs[].overBudget', () => {
+    const baseManifest = makeManifest({ packageVersion: '0.1.0' });
+    const headManifest = makeManifest({
+      packageVersion: '0.2.0',
+      chunkSizes: { 'sim-core': { rawBytes: 240_000, gzipBytes: 60_000 } },
+    });
+    const realReport = diffReleaseManifests(baseManifest, headManifest, {
+      thresholds: { failOnBudget: true, maxJsRawDeltaKb: 500 },
+    });
+
+    // Non-boolean gates.checks[0].ok ('false') must throw clean Error (NOT render PASS!)
+    expect(() =>
+      formatDiffMarkdownReport({
+        ...realReport,
+        gates: {
+          ...realReport.gates,
+          checks: [{ ...realReport.gates.checks[0]!, ok: 'false' as unknown as boolean }],
+        },
+      }),
+    ).toThrow(/Invalid release diff report\.gates\.checks\[0\]\.ok/i);
+
+    // Non-boolean totalsDiff.budgets.jsRaw.overBudget ('false') must throw clean Error (NOT render OVER!)
+    expect(() =>
+      formatDiffMarkdownReport({
+        ...realReport,
+        totalsDiff: {
+          ...realReport.totalsDiff,
+          budgets: {
+            ...realReport.totalsDiff.budgets,
+            jsRaw: {
+              ...realReport.totalsDiff.budgets.jsRaw,
+              overBudget: 'false' as unknown as boolean,
+            },
+          },
+        },
+      }),
+    ).toThrow(/Invalid release diff report\.totalsDiff\.budgets\.jsRaw\.overBudget/i);
+
+    // Non-boolean chunkDiffs[0].overBudget ('false') must throw clean Error (NOT render OVER!)
+    expect(() =>
+      formatDiffMarkdownReport({
+        ...realReport,
+        chunkDiffs: [{ ...realReport.chunkDiffs[0]!, overBudget: 'false' as unknown as boolean }],
+      }),
+    ).toThrow(/Invalid release diff report\.chunkDiffs\[0\]\.overBudget/i);
+  });
 });

@@ -1488,13 +1488,30 @@ export async function runReleaseCut(
   const validatedSignal = assertOptionalAbortSignal(signal);
   const resolvedRepoRoot = resolveSafeCutRepoRoot(repoRoot);
   let runners: ReleaseCutRunners = {};
-  if ('runners' in options && options.runners !== undefined) {
-    if (!isPlainObject(options.runners)) {
+  const rawRunnersOpt: unknown = 'runners' in options ? options.runners : undefined;
+  if (rawRunnersOpt !== undefined) {
+    if (!isPlainObject(rawRunnersOpt)) {
       throw new Error(
-        `Invalid runners option "${formatUntrustedValue(options.runners)}" (expected plain object).`,
+        `Invalid runners option "${formatUntrustedValue(rawRunnersOpt)}" (expected plain object).`,
       );
     }
-    runners = options.runners as ReleaseCutRunners;
+    const r = rawRunnersOpt as ReleaseCutRunners;
+    const runPreflight = r.runPreflight;
+    const packArchive = r.packArchive;
+    const verifyArchive = r.verifyArchive;
+    const runDiff = r.runDiff;
+    const runSmoke = r.runSmoke;
+    const verifyReceiptRunner = r.verifyReceipt;
+    const bundleArtifacts = r.bundleArtifacts;
+    runners = {
+      ...(runPreflight !== undefined ? { runPreflight } : {}),
+      ...(packArchive !== undefined ? { packArchive } : {}),
+      ...(verifyArchive !== undefined ? { verifyArchive } : {}),
+      ...(runDiff !== undefined ? { runDiff } : {}),
+      ...(runSmoke !== undefined ? { runSmoke } : {}),
+      ...(verifyReceiptRunner !== undefined ? { verifyReceipt: verifyReceiptRunner } : {}),
+      ...(bundleArtifacts !== undefined ? { bundleArtifacts } : {}),
+    };
   }
 
   const mode: PreflightMode = options.mode ?? 'full';
@@ -1507,20 +1524,21 @@ export async function runReleaseCut(
     throw new Error(`Invalid testWorkers "${formatUntrustedValue(testWorkers)}" (expected 1 or 2).`);
   }
 
+  const rawOutDir: unknown = options.outDir;
   if (
-    options.outDir !== undefined &&
-    (typeof options.outDir !== 'string' ||
-      options.outDir.trim().length === 0 ||
-      /[\x00-\x1f\x7f]/.test(options.outDir))
+    rawOutDir !== undefined &&
+    (typeof rawOutDir !== 'string' ||
+      rawOutDir.trim().length === 0 ||
+      /[\x00-\x1f\x7f]/.test(rawOutDir))
   ) {
     throw new Error('Option --out-dir requires a non-empty valid path.');
   }
-  if (options.outDir !== undefined) {
-    assertSafeWindowsDirSegments(options.outDir, options.outDir, '--out-dir');
+  if (rawOutDir !== undefined) {
+    assertSafeWindowsDirSegments(rawOutDir, rawOutDir, '--out-dir');
   }
   const requestedOutDir =
-    options.outDir !== undefined
-      ? path.resolve(resolvedRepoRoot, options.outDir)
+    rawOutDir !== undefined
+      ? path.resolve(resolvedRepoRoot, rawOutDir)
       : path.join(resolvedRepoRoot, 'dist');
   assertSafeWindowsDirSegments(requestedOutDir, requestedOutDir, '--out-dir');
   const safeOutDir = assertSafeOutDir(requestedOutDir, resolvedRepoRoot);
@@ -1626,8 +1644,9 @@ export async function runReleaseCut(
   }
 
   const rawDiffBase = options.diffBase ?? null;
+  const rawFailOnBudgetInput: unknown = options.failOnBudget;
   const rawFailOnBudget: unknown =
-    options.failOnBudget !== undefined ? options.failOnBudget : false;
+    rawFailOnBudgetInput !== undefined ? rawFailOnBudgetInput : false;
   if (typeof rawFailOnBudget !== 'boolean') {
     throw new Error(
       `Invalid --fail-on-budget="${formatUntrustedValue(rawFailOnBudget)}" (expected boolean).`,
@@ -1758,7 +1777,8 @@ export async function runReleaseCut(
     }
   }
 
-  const rawSmoke: unknown = options.smoke !== undefined ? options.smoke : false;
+  const rawSmokeInput: unknown = options.smoke;
+  const rawSmoke: unknown = rawSmokeInput !== undefined ? rawSmokeInput : false;
   if (typeof rawSmoke !== 'boolean') {
     throw new Error(
       `Invalid --smoke="${formatUntrustedValue(rawSmoke)}" (expected boolean).`,
@@ -1770,8 +1790,9 @@ export async function runReleaseCut(
   const smokeFloors = options.smokeFloors ?? DEFAULT_CUT_SMOKE_FLOORS;
   const smokeSubpath = options.smokeSubpath ?? DEFAULT_CUT_SMOKE_SUBPATH;
   const rawSmokeScreenshotsDir = options.smokeScreenshotsDir ?? null;
+  const rawSkipDevParityInput: unknown = options.skipDevParity;
   const rawSkipDevParity: unknown =
-    options.skipDevParity !== undefined ? options.skipDevParity : false;
+    rawSkipDevParityInput !== undefined ? rawSkipDevParityInput : false;
   if (typeof rawSkipDevParity !== 'boolean') {
     throw new Error(
       `Invalid --skip-dev-parity="${formatUntrustedValue(rawSkipDevParity)}" (expected boolean).`,
@@ -1851,8 +1872,9 @@ export async function runReleaseCut(
     }
   }
 
+  const rawVerifyReceiptInput: unknown = options.verifyReceipt;
   const rawVerifyReceipt: unknown =
-    options.verifyReceipt !== undefined ? options.verifyReceipt : false;
+    rawVerifyReceiptInput !== undefined ? rawVerifyReceiptInput : false;
   if (typeof rawVerifyReceipt !== 'boolean') {
     throw new Error(
       `Invalid --verify-receipt="${formatUntrustedValue(rawVerifyReceipt)}" (expected boolean).`,
@@ -1942,8 +1964,10 @@ export async function runReleaseCut(
     effectiveReportOut = canonicalReportOut;
   }
 
-  const rawBundleOut: unknown = options.bundleOut !== undefined ? options.bundleOut : null;
-  const rawBundleForce: unknown = options.bundleForce !== undefined ? options.bundleForce : false;
+  const rawBundleOutInput: unknown = options.bundleOut;
+  const rawBundleOut: unknown = rawBundleOutInput !== undefined ? rawBundleOutInput : null;
+  const rawBundleForceInput: unknown = options.bundleForce;
+  const rawBundleForce: unknown = rawBundleForceInput !== undefined ? rawBundleForceInput : false;
   if (typeof rawBundleForce !== 'boolean') {
     throw new Error(
       `Invalid --bundle-force="${formatUntrustedValue(rawBundleForce)}" (expected boolean).`,
