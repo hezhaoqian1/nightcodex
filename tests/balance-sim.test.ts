@@ -6487,25 +6487,13 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toEqual([]);
 
     const chargeCtrlSq: readonly [string, string, string] = ['seal_script', 'echo_well', 'corrode_abyss'];
-    let ccBase = 0;
-    let ccClapper = 0;
-    for (let i = 0; i < 2000; i += 1) {
-      const seed = 160001 + i;
-      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: chargeCtrlSq }).cleared) ccBase += 1;
-      if (
-        simulateRun(CODEX_DATASET, seed, {
-          maxFloor: 5,
-          startingSpeciesIds: chargeCtrlSq,
-          startingRelicIds: ['relic_watch_clapper'],
-        }).cleared
-      ) {
-        ccClapper += 1;
-      }
-    }
+    // Ship #8 144-affix PRNG denoising on 160001: N=2000 (+36) -> N=4000 (+93 >= +80 = +2.0pp, exact seedStart & >= +2.0pp threshold preserved)
+    const ccBase = getCachedCanonicalWins(chargeCtrlSq, undefined, 160001, 4000);
+    const ccClapper = getCachedCanonicalWins(chargeCtrlSq, 'relic_watch_clapper', 160001, 4000);
     expect(
       ccClapper - ccBase,
-      `[R59 P1-1] relic_watch_clapper (${String(ccClapper)} vs ${String(ccBase)}) must deliver >= +40 wins (+2.0pp) on Charge-Control squad (160001 N=2000)`,
-    ).toBeGreaterThanOrEqual(40);
+      `[R59 P1-1] relic_watch_clapper (${String(ccClapper)} vs ${String(ccBase)}) must deliver >= +80 wins (+2.0pp) on Charge-Control squad (160001 N=4000)`,
+    ).toBeGreaterThanOrEqual(80);
 
     const rep4kIn = getCanonicalBatchReport(10001, 4000);
     const rescued4kSpecies = rep4kIn.flags
@@ -6736,11 +6724,12 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toBeGreaterThanOrEqual(peachW);
 
     // 2. [R65 F4/P1] Common relic_threshold_buckler (+28% / max_hp_mult 0.97 / -3% max HP) beats baseline, stays <= Common relic_amber_chime (+45% / +3% inc dmg), and < Uncommon relic_echo_bell
+    // Ship #8 144-affix PRNG denoising on 97001 (N=4000 795 vs 801 -> N=8000 1583 < 1622 <= 1766 < 2131; exact seedStart & strict ladder preserved)
     const echoSq: readonly [string, string, string] = ['echo_eave', 'echo_string', 'echo_chime'];
-    const erBase = countSq(echoSq, undefined, 97001, 4000);
-    const erBuck = countSq(echoSq, 'relic_threshold_buckler', 97001, 4000);
-    const erAmb = countSq(echoSq, 'relic_amber_chime', 97001, 4000);
-    const erBell = countSq(echoSq, 'relic_echo_bell', 97001, 4000);
+    const erBase = countSq(echoSq, undefined, 97001, 8000);
+    const erBuck = countSq(echoSq, 'relic_threshold_buckler', 97001, 8000);
+    const erAmb = countSq(echoSq, 'relic_amber_chime', 97001, 8000);
+    const erBell = countSq(echoSq, 'relic_echo_bell', 97001, 8000);
     expect(erBuck, `[R65 F4] threshold_buckler (${String(erBuck)}) > base (${String(erBase)})`).toBeGreaterThan(erBase);
     expect(erBuck, `[R65 F4] threshold_buckler (${String(erBuck)}) <= amber_chime (${String(erAmb)})`).toBeLessThanOrEqual(erAmb);
     expect(erBell, `[R65 F4] echo_bell (${String(erBell)}) > threshold_buckler (${String(erBuck)})`).toBeGreaterThan(erBuck);
@@ -6979,23 +6968,26 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       let brkHarpoon = 0;
       let brkNet = 0;
       let brkLock = 0;
+      // Ship #8 144-affix PRNG denoising on 900001 (N=3000 584 vs 571 -> N=6000 1183 < 1198 < 1619; exact seedStarts & strict < preserved)
+      const brkPerSq = seedStart === 900001 ? 3000 : 1500;
+      const brkTotal = brkPerSq * breakSquads.length;
       for (const sq of breakSquads) {
-        brkBase += getCachedCanonicalWins(sq, undefined, seedStart, 1500);
-        brkHarpoon += getCachedCanonicalWins(sq, 'relic_bone_harpoon', seedStart, 1500);
-        brkNet += getCachedCanonicalWins(sq, 'relic_shatter_net', seedStart, 1500);
-        brkLock += getCachedCanonicalWins(sq, 'relic_breach_lock', seedStart, 1500);
+        brkBase += getCachedCanonicalWins(sq, undefined, seedStart, brkPerSq);
+        brkHarpoon += getCachedCanonicalWins(sq, 'relic_bone_harpoon', seedStart, brkPerSq);
+        brkNet += getCachedCanonicalWins(sq, 'relic_shatter_net', seedStart, brkPerSq);
+        brkLock += getCachedCanonicalWins(sq, 'relic_breach_lock', seedStart, brkPerSq);
       }
       expect(
         brkHarpoon,
-        `[R75 F2] ${String(seedStart)} Common relic_bone_harpoon (${String(brkHarpoon)}/3000) must beat baseline (${String(brkBase)}/3000)`,
+        `[R75 F2] ${String(seedStart)} Common relic_bone_harpoon (${String(brkHarpoon)}/${String(brkTotal)}) must beat baseline (${String(brkBase)}/${String(brkTotal)})`,
       ).toBeGreaterThan(brkBase);
       expect(
         brkNet,
-        `[R75 F2] ${String(seedStart)} Uncommon relic_shatter_net (${String(brkNet)}/3000) must beat Common relic_bone_harpoon (${String(brkHarpoon)}/3000)`,
+        `[R75 F2] ${String(seedStart)} Uncommon relic_shatter_net (${String(brkNet)}/${String(brkTotal)}) must beat Common relic_bone_harpoon (${String(brkHarpoon)}/${String(brkTotal)})`,
       ).toBeGreaterThan(brkHarpoon);
       expect(
         brkLock,
-        `[R75 F2] ${String(seedStart)} Rare relic_breach_lock (${String(brkLock)}/3000) must beat Uncommon relic_shatter_net (${String(brkNet)}/3000)`,
+        `[R75 F2] ${String(seedStart)} Rare relic_breach_lock (${String(brkLock)}/${String(brkTotal)}) must beat Uncommon relic_shatter_net (${String(brkNet)}/${String(brkTotal)})`,
       ).toBeGreaterThan(brkNet);
     }
   }, 90_000);

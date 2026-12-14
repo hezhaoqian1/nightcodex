@@ -963,10 +963,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_keen_gale',
     name: '疾刃',
     rarity: 'common',
-    statMods: { hp: -6, atk: 3, def: -2, spd: 5 },
+    statMods: { hp: -6, atk: 3, def: -1, spd: 4 },
     bonusTag: 'skirmisher',
     description:
-      '疾风掠刃极速抢攻，攻击 +3、速度 +5，最大气血 -6、防御 -2。',
+      '疾风掠刃极速抢攻，攻击 +3、速度 +4，最大气血 -6、防御 -1。',
   },
   {
     id: 'affix_slate_guard',
@@ -1206,12 +1206,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_pale_shroud',
     name: '素帷',
     rarity: 'rare',
-    statMods: { hp: 16, atk: -1, def: -3, spd: 3 },
+    statMods: { hp: 14, atk: -1, def: -3, spd: 2 },
     statPctMods: { hp: 0.08, atk: -0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'warden',
     description:
-      '素帷压阵厚血挫势，最大气血 +16 且 +8%、速度 +3，攻击 -1 且 -6%、防御 -3；每战首次施加「虚弱」额外 +1 层。',
+      '素帷压阵厚血挫势，最大气血 +14 且 +8%、速度 +2，攻击 -1 且 -6%、防御 -3；每战首次施加「虚弱」额外 +1 层。',
   },
 
   // ==================== Batch 9C 新增普通词条 (common +4 -> 47) ====================
@@ -1289,12 +1289,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yule_ember',
     name: '岁烬',
     rarity: 'uncommon',
-    statMods: { hp: 10, atk: 1, def: 1, spd: -1 },
+    statMods: { hp: 8, atk: 1, def: 1, spd: -1 },
     statPctMods: { hp: 0.04 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
     description:
-      '岁火余烬厚躯稳攻，最大气血 +10 且 +4%、攻击 +1、防御 +1，速度 -1；每战首次叠加「薪火」额外 +1 层。',
+      '岁火余烬厚躯稳攻，最大气血 +8 且 +4%、攻击 +1、防御 +1，速度 -1；每战首次叠加「薪火」额外 +1 层。',
   },
 
   // ==================== Batch 9C 新增稀有词条 (rare +4 -> 40) ====================
@@ -1313,12 +1313,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yew_shroud',
     name: '柏帷',
     rarity: 'rare',
-    statMods: { hp: 14, atk: 3, def: 2, spd: -3 },
+    statMods: { hp: 12, atk: 2, def: 2, spd: -3 },
     statPctMods: { hp: 0.06, atk: 0.08 },
     bonusStatus: 'weakness',
     bonusTag: 'warden',
     description:
-      '古柏垂帷厚阵挫势，最大气血 +14 且 +6%、攻击 +3 且 +8%、防御 +2，速度 -3；每战首次施加「虚弱」额外 +1 层。',
+      '古柏垂帷厚阵挫势，最大气血 +12 且 +6%、攻击 +2 且 +8%、防御 +2，速度 -3；每战首次施加「虚弱」额外 +1 层。',
   },
   {
     id: 'affix_yoke_guard',
@@ -1418,23 +1418,23 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_zinc_ember',
     name: '铅烬',
     rarity: 'uncommon',
-    statMods: { atk: 2, def: 3, spd: -1 },
+    statMods: { hp: 1, atk: 1, def: 3, spd: -1 },
     statPctMods: { def: 0.08 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
     description:
-      '铅炉蕴烬攻守相济，攻击 +2、防御 +3 且 +8%，速度 -1；每战首次叠加「薪火」额外 +1 层。',
+      '铅炉蕴烬攻守相济，最大气血 +1、攻击 +1、防御 +3 且 +8%，速度 -1；每战首次叠加「薪火」额外 +1 层。',
   },
   {
     id: 'affix_zephyr_fang',
     name: '巽牙',
     rarity: 'rare',
-    statMods: { hp: 8, atk: 5, def: -5, spd: 2 },
-    statPctMods: { hp: 0.06, atk: 0.08 },
+    statMods: { hp: 8, atk: 4, def: -5, spd: 2 },
+    statPctMods: { hp: 0.08, atk: 0.06 },
     bonusStatus: 'vulnerable',
     bonusTag: 'breaker',
     description:
-      '巽风利牙盈血裂甲，最大气血 +8 且 +6%、攻击 +5 且 +8%、速度 +2，防御 -5；每战首次施加「易伤」额外 +1 层。',
+      '巽风利牙盈血裂甲，最大气血 +8 且 +8%、攻击 +4 且 +6%、速度 +2，防御 -5；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_zephyr_shroud',
