@@ -159,18 +159,6 @@ function safeReadArrayWithLength(
   return snapshotArray(read.value);
 }
 
-function copyArraySnapshot<T>(snap: ArraySnapshot): T[] | null {
-  try {
-    const copy = new Array<T>(snap.length);
-    for (let i = 0; i < snap.length; i++) {
-      copy[i] = snap.items[i] as T;
-    }
-    return copy;
-  } catch {
-    return null;
-  }
-}
-
 interface ArrayMatch {
   readonly idx: number;
   readonly item: unknown;
@@ -867,18 +855,11 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       const enc = rawEnc as EncounterNode;
       let encId: unknown;
       let resolved: unknown;
-      let tier: unknown;
-      let rawGrace: unknown;
       let rawPos: unknown;
       try {
         encId = enc.id;
         resolved = enc.resolved;
         if (typeof encId !== 'string' || resolved !== false) {
-          continue;
-        }
-        tier = enc.tier;
-        rawGrace = enc.disengageGraceSteps;
-        if (computeActiveDisengageGraceSteps(resolved, tier, rawGrace) >= 2) {
           continue;
         }
         rawPos = enc.pos;
@@ -887,6 +868,19 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       }
       const encPos = snapshotIntegerPointInBounds(rawPos, width, height);
       if (encPos !== null && encPos.x === targetX && encPos.y === targetY) {
+        let graceSteps = 0;
+        try {
+          graceSteps = computeActiveDisengageGraceSteps(
+            resolved,
+            enc.tier,
+            enc.disengageGraceSteps,
+          );
+        } catch {
+          graceSteps = 0;
+        }
+        if (graceSteps >= 2) {
+          continue;
+        }
         return {
           floor,
           moved: false,
@@ -1415,14 +1409,16 @@ export function revealSecretRoom(
   let matchedItem: SecretRoomNode | null = null;
   let matchedId: string | null = null;
   let matchedWallPos: Point | null = null;
+  const prefixItems: unknown[] = [];
 
   for (let i = 0; i < secretRoomsSnap.length; i++) {
     let rawItem: unknown;
     try {
       rawItem = secretRoomsSnap.items[i];
     } catch {
-      continue;
+      return { floor, revealed: false };
     }
+    prefixItems.push(rawItem);
     if (!isPlainObject(rawItem)) {
       continue;
     }
@@ -1510,6 +1506,7 @@ export function revealSecretRoom(
     secretRoomsSnap,
     { idx: matchedIdx, item: matchedItem },
     () => updatedSecret,
+    prefixItems,
   );
   if (secretRooms === null) {
     return { floor, revealed: false };
@@ -2030,6 +2027,7 @@ export function alertEncountersNear(
   const useBfsGate = Number.isFinite(maxWalkDistance);
 
   const alertedIds: string[] = [];
+  const prefixItems: EncounterNode[] = [];
   let nextEncounters: EncounterNode[] | null = null;
   let walkDistMap: Int32Array | null = null;
   const cachedFloorProps: Record<string, unknown> = {
@@ -2041,7 +2039,16 @@ export function alertEncountersNear(
     try {
       rawEnc = encountersSnap.items[i];
     } catch {
-      continue;
+      return {
+        floor,
+        alertedIds: [],
+      };
+    }
+    const rawEncNode = rawEnc as EncounterNode;
+    if (nextEncounters === null) {
+      prefixItems.push(rawEncNode);
+    } else {
+      nextEncounters.push(rawEncNode);
     }
     if (!isPlainObject(rawEnc)) {
       continue;
@@ -2130,13 +2137,7 @@ export function alertEncountersNear(
       continue;
     }
     if (nextEncounters === null) {
-      nextEncounters = copyArraySnapshot<EncounterNode>(encountersSnap);
-      if (nextEncounters === null) {
-        return {
-          floor,
-          alertedIds: [],
-        };
-      }
+      nextEncounters = prefixItems.slice();
     }
     nextEncounters[i] = updatedEnc;
     alertedIds.push(encId);
@@ -2270,7 +2271,7 @@ function findPathInternal(
             if (!allowDisengagedPassThrough) {
               return null;
             }
-            if (slot.active && slot.graceSteps < 2) {
+            if (!slot.active || slot.graceSteps < 2) {
               return null;
             }
           }
@@ -2311,7 +2312,7 @@ function findPathInternal(
               if (!allowDisengagedPassThrough) {
                 return null;
               }
-              let graceSteps: number;
+              let graceSteps = 0;
               try {
                 graceSteps = computeActiveDisengageGraceSteps(
                   resolved,
@@ -2319,7 +2320,7 @@ function findPathInternal(
                   enc.disengageGraceSteps,
                 );
               } catch {
-                continue;
+                graceSteps = 0;
               }
               if (graceSteps < 2) {
                 return null;
@@ -2398,7 +2399,7 @@ function findPathInternal(
             continue;
           }
           if (allowDisengagedPassThrough) {
-            let graceSteps: number;
+            let graceSteps = 0;
             try {
               graceSteps = computeActiveDisengageGraceSteps(
                 resolved,
@@ -2406,7 +2407,7 @@ function findPathInternal(
                 enc.disengageGraceSteps,
               );
             } catch {
-              continue;
+              graceSteps = 0;
             }
             if (graceSteps >= 2) {
               continue;
