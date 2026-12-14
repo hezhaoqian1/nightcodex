@@ -1436,6 +1436,7 @@ function projectUnitSkills(
   cacheActiveSkillSims = false,
 ): readonly SkillSlotView[] {
   const keyHints = SKILL_KEY_HINTS_VIEW;
+  const bossChargeSnapshot = readSafeBossCharge(bossState);
   const rawSkillIds: readonly string[] =
     Array.isArray(unit.skillIds) && unit.skillIds.length > 0
       ? unit.skillIds
@@ -1586,19 +1587,26 @@ function projectUnitSkills(
       });
     }
     const bossInterrupt =
-      castable && skillSim !== undefined && isRecord(bossState) && isRecord(bossState.charge)
-        ? evaluateSkillBossChargeInterrupt(skillSim, bossState)
+      castable && skillSim !== undefined && isRecord(bossState) && bossChargeSnapshot !== null
+        ? evaluateSkillBossChargeInterrupt(skillSim, bossState, bossChargeSnapshot)
         : null;
     const bossInterruptBacklash =
       bossInterrupt !== null &&
       skillSim !== undefined &&
       isRecord(bossState) &&
-      isRecord(bossState.charge)
-        ? resolveBossInterruptBacklashPreview(skillSim, bossState)
+      bossChargeSnapshot !== null
+        ? resolveBossInterruptBacklashPreview(skillSim, bossState, bossChargeSnapshot)
         : undefined;
     const impactPreview =
       skillSim !== undefined
-        ? formatSkillImpactPreview(skillSim, index, bossInterruptBacklash)
+        ? formatSkillImpactPreview(
+            skillSim,
+            index,
+            bossInterruptBacklash,
+            bossState,
+            bossInterrupt !== null,
+            bossChargeSnapshot,
+          )
         : undefined;
 
     const effectiveRowTarget =
@@ -2608,34 +2616,62 @@ function findEnemySimByUid(
   return undefined;
 }
 
+function readSafeBossCharge(bossState: BossBattleState | undefined): BossChargeState | null {
+  if (!isRecord(bossState)) {
+    return null;
+  }
+  try {
+    const raw = bossState.charge;
+    return isRecord(raw) ? (raw as BossChargeState) : null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveSimBossPhaseFloorFromSnapshot(
   enemyUid: string,
   rawHp: number,
   rawMaxHp: number,
   bossState: BossBattleState | undefined,
 ): number {
-  const nextPhase =
-    isRecord(bossState) && (bossState.phase === 1 || bossState.phase === 2)
-      ? bossState.phase === 1
-        ? 2
-        : 3
-      : null;
+  if (!isRecord(bossState)) {
+    return 0;
+  }
+  let rawBossUid: unknown;
+  let rawPhase: unknown;
+  let rawMaxPhases: unknown;
+  let rawArchetypeId: unknown;
+  let rawThresholds: unknown;
+  try {
+    rawBossUid = bossState.bossUid;
+    rawPhase = bossState.phase;
+    rawMaxPhases = bossState.maxPhases;
+    rawArchetypeId = bossState.archetypeId;
+    rawThresholds = bossState.phaseThresholdsBp;
+  } catch {
+    return 0;
+  }
   if (
-    !isRecord(bossState) ||
-    enemyUid !== bossState.bossUid ||
-    nextPhase === null ||
-    bossState.phase >= bossState.maxPhases ||
-    getBossPhaseTransitionPreview(bossState.archetypeId, nextPhase) === undefined ||
-    !Array.isArray(bossState.phaseThresholdsBp)
+    rawBossUid !== enemyUid ||
+    (rawPhase !== 1 && rawPhase !== 2) ||
+    typeof rawMaxPhases !== 'number' ||
+    !Number.isFinite(rawMaxPhases) ||
+    rawPhase >= Math.floor(rawMaxPhases) ||
+    typeof rawArchetypeId !== 'string' ||
+    !Array.isArray(rawThresholds)
   ) {
+    return 0;
+  }
+  const nextPhase: 2 | 3 = rawPhase === 1 ? 2 : 3;
+  if (getBossPhaseTransitionPreview(rawArchetypeId as BossArchetypeId, nextPhase) === undefined) {
     return 0;
   }
   const safeMaxHp = safeNonNegInt(rawMaxHp, 0);
   if (safeMaxHp <= 1) {
     return 0;
   }
-  const thresholdBp = bossState.phaseThresholdsBp[bossState.phase - 1];
-  if (thresholdBp === undefined || !Number.isFinite(thresholdBp)) {
+  const thresholdBp: unknown = rawThresholds[rawPhase - 1];
+  if (typeof thresholdBp !== 'number' || !Number.isFinite(thresholdBp)) {
     return 0;
   }
   const safeBp = Math.floor(thresholdBp);
@@ -3919,9 +3955,15 @@ function simulateSkillImpact(
 function evaluateSkillBossChargeInterrupt(
   sim: SimulatedSkillImpact,
   bossState: BossBattleState,
+  preReadCharge?: BossChargeState | null,
 ): { readonly interruptReason: string } | null {
-  const charge = bossState.charge;
-  const bossUid = resolveBossUid(bossState);
+  const charge = preReadCharge !== undefined ? preReadCharge : readSafeBossCharge(bossState);
+  let bossUid: string | null;
+  try {
+    bossUid = resolveBossUid(bossState);
+  } catch {
+    return null;
+  }
   if (!isRecord(charge) || bossUid === null) {
     return null;
   }
@@ -3983,9 +4025,15 @@ interface BossInterruptBacklashPreview {
 function resolveBossInterruptBacklashPreview(
   sim: SimulatedSkillImpact,
   bossState: BossBattleState,
+  preReadCharge?: BossChargeState | null,
 ): BossInterruptBacklashPreview | undefined {
-  const charge = bossState.charge;
-  const bossUid = resolveBossUid(bossState);
+  const charge = preReadCharge !== undefined ? preReadCharge : readSafeBossCharge(bossState);
+  let bossUid: string | null;
+  try {
+    bossUid = resolveBossUid(bossState);
+  } catch {
+    return undefined;
+  }
   if (!isRecord(charge) || bossUid === null) {
     return undefined;
   }
@@ -4020,10 +4068,113 @@ function targetHitsPhaseFloorView(
   return afterBacklashHp <= t.hpFloor;
 }
 
+const BOSS_PHASE_CLEANSE_STATUS_IDS_VIEW = [
+  'corrode',
+  'echo',
+  'seal',
+  'vulnerable',
+  'charge_lock',
+  'pending_echo',
+] as const;
+
+function resolveBossPhaseTransitionConsequenceTag(
+  sim: SimulatedSkillImpact,
+  bossState: BossBattleState | undefined,
+  bossInterruptBacklash?: BossInterruptBacklashPreview,
+  bossInterruptedByCast = false,
+  preReadCharge?: BossChargeState | null,
+): string | null {
+  if (!isRecord(bossState)) {
+    return null;
+  }
+  let bossUid: string | null;
+  try {
+    bossUid = resolveBossUid(bossState);
+  } catch {
+    return null;
+  }
+  if (bossUid === null) {
+    return null;
+  }
+  const bossSim = findEnemySimByUid(sim.allEnemySims, bossUid);
+  if (bossSim === undefined || !targetHitsPhaseFloorView(bossSim, bossInterruptBacklash)) {
+    return null;
+  }
+  let curPhase: unknown;
+  let maxPhases: unknown;
+  let archetypeId: unknown;
+  let charge: BossChargeState | null;
+  try {
+    curPhase = bossState.phase;
+    maxPhases = bossState.maxPhases;
+    archetypeId = bossState.archetypeId;
+    charge =
+      preReadCharge !== undefined
+        ? preReadCharge
+        : readSafeBossCharge(bossState);
+  } catch {
+    return null;
+  }
+  if (
+    (curPhase !== 1 && curPhase !== 2) ||
+    typeof maxPhases !== 'number' ||
+    !Number.isFinite(maxPhases) ||
+    curPhase >= Math.floor(maxPhases) ||
+    typeof archetypeId !== 'string'
+  ) {
+    return null;
+  }
+  const nextPhase: 2 | 3 = curPhase === 1 ? 2 : 3;
+  const tr = getBossPhaseTransitionPreview(archetypeId as BossArchetypeId, nextPhase);
+  if (tr === undefined) {
+    return null;
+  }
+
+  const parts: string[] = [];
+
+  const currentBossElement = bossSim.unit.element;
+  if (
+    tr.shiftElementTo !== undefined &&
+    isValidElement(tr.shiftElementTo) &&
+    tr.shiftElementTo !== currentBossElement
+  ) {
+    const nextElLabel = ELEMENT_LABELS[tr.shiftElementTo];
+    const counterEl = resolveCounteringElementView(tr.shiftElementTo);
+    const counterLabel = counterEl !== null ? ELEMENT_LABELS[counterEl] : null;
+    if (nextElLabel && counterLabel) {
+      parts.push(`转${nextElLabel}惧${counterLabel}`);
+    }
+  }
+
+  if (tr.cleanseDebuffs === true) {
+    for (let i = 0; i < BOSS_PHASE_CLEANSE_STATUS_IDS_VIEW.length; i += 1) {
+      const stacks = bossSim.statuses.get(BOSS_PHASE_CLEANSE_STATUS_IDS_VIEW[i]!) ?? 0;
+      if (Number.isFinite(stacks) && stacks > 0) {
+        parts.push('清异留弱');
+        break;
+      }
+    }
+  }
+
+  if (tr.chargeOnEnter === true) {
+    const effectiveInterrupted =
+      bossInterruptedByCast === true ||
+      (charge !== null && evaluateSkillBossChargeInterrupt(sim, bossState, charge) !== null);
+    if (charge === null || effectiveInterrupted) {
+      parts.push('即蓄力');
+    }
+  }
+
+  return parts.length > 0 ? parts.join('/') : null;
+}
+
 function formatSkillImpactPreview(
   sim: SimulatedSkillImpact,
   index: ContentIndex,
   bossInterruptBacklash?: BossInterruptBacklashPreview,
+  bossState?: BossBattleState,
+  bossInterruptedByCast = false,
+  bossChargeSnapshot?: BossChargeState | null,
 ): SkillImpactPreviewView {
   const {
     skillTarget,
@@ -4110,6 +4261,15 @@ function formatSkillImpactPreview(
       break;
     }
   }
+  const phaseConsequenceTag = anyHitsPhaseFloor
+    ? resolveBossPhaseTransitionConsequenceTag(
+        sim,
+        bossState,
+        bossInterruptBacklash,
+        bossInterruptedByCast,
+        bossChargeSnapshot,
+      )
+    : null;
 
   let effectSummary = '';
   const appendPart = (part: string): void => {
@@ -4242,7 +4402,7 @@ function formatSkillImpactPreview(
   const priorityCount = (chargeLockStacks > 0 ? 1 : 0) + (vulnStacks > 0 ? 1 : 0);
 
   if (anyDamage) {
-    const maxDamageRiders = 3;
+    const maxDamageRiders = phaseConsequenceTag !== null ? 2 : 3;
     const baseSlots = Math.max(0, maxDamageRiders - priorityCount);
     let addedRiders = 0;
     const pushBase = (s: string): void => {
@@ -4279,12 +4439,23 @@ function formatSkillImpactPreview(
       const emberGain = selfStatusApplied.get('ember') ?? 0;
       if (emberGain > 0) {
         appendPart(`+${emberGain} 烬`);
+        addedRiders += 1;
       }
+    }
+    if (phaseConsequenceTag !== null) {
+      appendPart(`转阶${phaseConsequenceTag}`);
     }
   } else {
     const isNonEnemyTarget =
       skillTarget === 'self' || skillTarget === 'ally_active' || skillTarget === 'ally_all';
-    const maxNonDamageRiders = isNonEnemyTarget && anyHitsPhaseFloor ? 3 : 4;
+    const appendEnemyZeroPhaseConsequence = !isNonEnemyTarget && phaseConsequenceTag !== null;
+    const maxNonDamageRiders = isNonEnemyTarget
+      ? anyHitsPhaseFloor
+        ? 3
+        : 4
+      : appendEnemyZeroPhaseConsequence
+        ? 2
+        : 4;
     const baseSlots = Math.max(0, maxNonDamageRiders - priorityCount);
     let addedRiders = 0;
     const pushBase = (s: string): void => {
@@ -4330,10 +4501,17 @@ function formatSkillImpactPreview(
       const emberGain = selfStatusApplied.get('ember') ?? 0;
       if (emberGain > 0) {
         appendPart(`+${emberGain} 烬`);
+        addedRiders += 1;
       }
     }
     if (isNonEnemyTarget && anyHitsPhaseFloor) {
-      appendPart('首领触转阶线');
+      appendPart(
+        phaseConsequenceTag !== null
+          ? `首领触转阶线(${phaseConsequenceTag})`
+          : '首领触转阶线',
+      );
+    } else if (appendEnemyZeroPhaseConsequence) {
+      appendPart(`转阶${phaseConsequenceTag}`);
     }
   }
 
@@ -4954,6 +5132,7 @@ interface BossPhaseTransitionPreview {
   readonly shieldGain: number;
   readonly spdDelta: number;
   readonly defDelta?: number;
+  readonly cleanseDebuffs?: boolean;
   readonly shiftElementTo?: Element;
   readonly phaseSkillIds?: readonly string[];
   readonly selfEmberGain?: number;
@@ -4998,19 +5177,28 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       shieldGain: 84,
       spdDelta: 1,
       defDelta: 16,
+      cleanseDebuffs: true,
       summonSpeciesId: 'corrode_silt',
       summonScaleRatioBp: 7200,
       fallbackAllShield: 10,
     },
   },
   f3_kiln: {
-    2: { shieldGain: 22, spdDelta: 9, defDelta: 24, shiftElementTo: 'fire', selfEmberGain: 2 },
+    2: {
+      shieldGain: 22,
+      spdDelta: 9,
+      defDelta: 24,
+      cleanseDebuffs: true,
+      shiftElementTo: 'fire',
+      selfEmberGain: 2,
+    },
   },
   f3_fume: {
     2: {
       shieldGain: 58,
       spdDelta: 1,
       defDelta: 8,
+      cleanseDebuffs: true,
       summonSpeciesId: 'corrode_moss',
       summonScaleRatioBp: 7200,
       fallbackAllShield: 10,
@@ -5021,6 +5209,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       shieldGain: 40,
       spdDelta: 7,
       defDelta: 10,
+      cleanseDebuffs: true,
       shiftElementTo: 'fire',
       selfEmberGain: 1,
       summonSpeciesId: 'ember_candle',
@@ -5031,6 +5220,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       shieldGain: 36,
       spdDelta: 2,
       defDelta: 24,
+      cleanseDebuffs: true,
       shiftElementTo: 'earth',
       phaseSkillIds: ['ember_mound_pack', 'ember_smoke', 'ember_stoke'],
       selfEmberGain: 2,
@@ -5042,6 +5232,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       shieldGain: 40,
       spdDelta: 2,
       defDelta: 10,
+      cleanseDebuffs: true,
       shiftElementTo: 'water',
       phaseSkillIds: ['corrode_spout', 'seal_frost_mark', 'corrode_miasma'],
       summonSpeciesId: 'corrode_moss',
@@ -5052,6 +5243,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       shieldGain: 24,
       spdDelta: 2,
       defDelta: 18,
+      cleanseDebuffs: true,
       shiftElementTo: 'wood',
       phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
       chargeOnEnter: true,
@@ -13332,12 +13524,25 @@ function projectSingleBossMilestoneLogEvent(
         typeof ev.spdDelta === 'number' && Number.isFinite(ev.spdDelta) && ev.spdDelta > 0
           ? Math.floor(ev.spdDelta)
           : 0;
+      let rawArchetypeId: unknown;
+      try {
+        rawArchetypeId = ev.archetypeId;
+      } catch {
+        rawArchetypeId = undefined;
+      }
+      const tr =
+        (safeToPhase === 2 || safeToPhase === 3) && typeof rawArchetypeId === 'string'
+          ? getBossPhaseTransitionPreview(rawArchetypeId as BossArchetypeId, safeToPhase)
+          : undefined;
       const parts: string[] = ['转阶'];
       if (safeShield > 0) {
         parts.push(`护盾 +${safeShield}`);
       }
       if (safeSpd > 0) {
         parts.push(`速度 +${safeSpd}`);
+      }
+      if (tr?.cleanseDebuffs === true) {
+        parts.push('净异留虚弱');
       }
       return {
         id,
@@ -17031,12 +17236,10 @@ function projectEnemyIntent(
     bossUid !== null && isNonEmptyUid(intent.actorUid) && intent.actorUid === bossUid;
   const bossPhase =
     isBossIntentActor && isRecord(bossState) ? sanitizeBossPhase(bossState.phase) : undefined;
+  const safeBossCharge = isBossIntentActor ? readSafeBossCharge(bossState) : null;
   const matchingBossCharge =
-    isBossIntentActor &&
-    isRecord(bossState) &&
-    isRecord(bossState.charge) &&
-    intent.skillId === bossState.charge.ultimateId
-      ? bossState.charge
+    safeBossCharge !== null && intent.skillId === safeBossCharge.ultimateId
+      ? safeBossCharge
       : null;
   const skillName =
     def?.name ??
@@ -17977,30 +18180,44 @@ function resolveBossNextPhaseThresholdHpView(
   boss: CreatureInstance,
   bossState: BossBattleState | undefined,
 ): number | null {
+  if (!isRecord(bossState)) {
+    return null;
+  }
+  let rawBossUid: unknown;
+  let rawPhase: unknown;
+  let rawMaxPhases: unknown;
+  let rawArchetypeId: unknown;
+  let rawThresholds: unknown;
+  try {
+    rawBossUid = bossState.bossUid;
+    rawPhase = bossState.phase;
+    rawMaxPhases = bossState.maxPhases;
+    rawArchetypeId = bossState.archetypeId;
+    rawThresholds = bossState.phaseThresholdsBp;
+  } catch {
+    return null;
+  }
   if (
-    !isRecord(bossState) ||
-    boss.uid !== bossState.bossUid ||
-    !Number.isInteger(bossState.phase) ||
-    bossState.phase < 1 ||
-    bossState.phase >= bossState.maxPhases
+    rawBossUid !== boss.uid ||
+    (rawPhase !== 1 && rawPhase !== 2) ||
+    typeof rawMaxPhases !== 'number' ||
+    !Number.isFinite(rawMaxPhases) ||
+    rawPhase >= Math.floor(rawMaxPhases) ||
+    typeof rawArchetypeId !== 'string' ||
+    !Array.isArray(rawThresholds)
   ) {
     return null;
   }
-  const nextPhase = bossState.phase + 1;
-  const transPreviewMap =
-    typeof bossState.archetypeId === 'string' &&
-    Object.prototype.hasOwnProperty.call(BOSS_PHASE_TRANSITION_PREVIEWS, bossState.archetypeId)
-      ? BOSS_PHASE_TRANSITION_PREVIEWS[bossState.archetypeId]
-      : undefined;
-  if ((nextPhase !== 2 && nextPhase !== 3) || transPreviewMap?.[nextPhase] === undefined) {
+  const nextPhase: 2 | 3 = rawPhase === 1 ? 2 : 3;
+  if (getBossPhaseTransitionPreview(rawArchetypeId as BossArchetypeId, nextPhase) === undefined) {
     return null;
   }
   const safeMaxHp = clampIntView(boss.maxHp, 0, MAX_SAFE_STAT_VIEW, 0);
-  if (safeMaxHp <= 1 || !Array.isArray(bossState.phaseThresholdsBp)) {
+  if (safeMaxHp <= 1) {
     return null;
   }
-  const thresholdBp = bossState.phaseThresholdsBp[bossState.phase - 1];
-  if (thresholdBp === undefined || !Number.isFinite(thresholdBp)) {
+  const thresholdBp: unknown = rawThresholds[rawPhase - 1];
+  if (typeof thresholdBp !== 'number' || !Number.isFinite(thresholdBp)) {
     return null;
   }
   const safeBp = Math.floor(thresholdBp);
@@ -20483,10 +20700,7 @@ function computePactSetupHint(
     battleBossState !== undefined && typeof battleBossState.bossUid === 'string'
       ? battleBossState.bossUid
       : undefined;
-  const initialBossCharge: BossChargeState | null =
-    battleBossState !== undefined && isRecord(battleBossState.charge)
-      ? battleBossState.charge
-      : null;
+  const initialBossCharge: BossChargeState | null = readSafeBossCharge(battleBossState);
   const initialTurnsSinceCharge =
     battleBossState !== undefined
       ? clampIntView(battleBossState.turnsSinceCharge, 0, 100000, 0)
@@ -21808,7 +22022,7 @@ function projectBattle(
     activeAlly !== null ? Math.max(0, partyViews.indexOf(activeAlly)) : 0;
 
   const deferredUltimateBossUid =
-    bossUid !== null && isRecord(battle.bossState) && isRecord(battle.bossState.charge)
+    bossUid !== null && readSafeBossCharge(battle.bossState) !== null
       ? bossUid
       : null;
 
@@ -22042,7 +22256,7 @@ function projectBossStageView(
   const safeBossWeakness = clampIntView(rawBossWeakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
   const safeBossClan = sanitizeClan(bossEnemy.clan, bossEnemy.speciesId, index);
   const safeBossElement = sanitizeElement(bossEnemy.element, bossEnemy.speciesId, index);
-  const rawCharge = isRecord(bossState.charge) ? bossState.charge : null;
+  const rawCharge = readSafeBossCharge(bossState);
   const safeChargeElement: Element =
     rawCharge !== null && isValidElement(rawCharge.element) ? rawCharge.element : safeBossElement;
   const explicitMaxPhases =
