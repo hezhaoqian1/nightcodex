@@ -742,41 +742,58 @@ describe('Wave R139 — Boss Phase Transition Consequence Preview & Cleanse Batt
         .activeSkills![0]!.impactPreview!.effectSummary;
       expect(summary).not.toContain('转阶转');
       expect(summary).not.toContain('清异留弱');
+      expect(summary).not.toContain('触转阶线');
       assertCleanCopy(summary);
     }
 
-    // 6b. TOCTOU getter on bossState properties (flips across reads) never throws
-    let phaseReads = 0;
-    let archReads = 0;
-    let chargeReads = 0;
-    const toctouBossState = {
+    // 6b. [369f1412 F2 & F4] phaseThresholdsBp double-read TOCTOU & flipping phase/archetypeId never throw and reach resolveBossPhaseTransitionConsequenceTag cleanly
+    let thresholdsReads = 0;
+    const flipThresholdsBossState = {
+      archetypeId: 'f3_kiln',
       bossUid: boss.uid,
+      phase: 1,
+      maxPhases: 2,
+      turnsSinceCharge: 0,
+      summonCount: 0,
+      charge: null,
+      get phaseThresholdsBp() {
+        thresholdsReads += 1;
+        return thresholdsReads % 2 === 1 ? [5000] : (null as unknown as readonly number[]);
+      },
+    } as unknown as BossBattleState;
+    const runFlipThresholds = makeBossBattleRun({
+      attacker,
+      enemies: [boss],
+      bossState: flipThresholdsBossState,
+    });
+    const flipThresholdsVm = projectRunStateToViewModel(runFlipThresholds, { content: TEST_PACK });
+    expect(thresholdsReads).toBeGreaterThan(0);
+    assertCleanCopy(flipThresholdsVm.battle!.activeSkills![0]!.impactPreview!.effectSummary);
+
+    // Ensure resolveBossPhaseTransitionConsequenceTag actually runs when hpFloor > 0 and archetypeId/charge flip across reads
+    let archReads = 0;
+    const flipArchBossState = {
+      bossUid: boss.uid,
+      phase: 1,
+      maxPhases: 2,
       phaseThresholdsBp: [5000],
       turnsSinceCharge: 0,
       summonCount: 0,
-      maxPhases: 2,
-      get phase() {
-        phaseReads += 1;
-        return phaseReads % 2 === 1 ? 1 : Number.NaN;
-      },
+      charge: null,
       get archetypeId() {
         archReads += 1;
-        return archReads % 2 === 1 ? 'f3_kiln' : '__proto__';
-      },
-      get charge() {
-        chargeReads += 1;
-        return chargeReads % 2 === 1 ? null : { bogus: true };
+        // Stay 'f3_kiln' during initial floor calculation, flip to '__proto__' later -> never throws
+        return archReads <= 2 ? 'f3_kiln' : '__proto__';
       },
     } as unknown as BossBattleState;
-
-    const runToctou = makeBossBattleRun({
+    const runFlipArch = makeBossBattleRun({
       attacker,
       enemies: [boss],
-      bossState: toctouBossState,
+      bossState: flipArchBossState,
     });
-    expect(() => projectRunStateToViewModel(runToctou, { content: TEST_PACK })).not.toThrow();
-    const toctouVm = projectRunStateToViewModel(runToctou, { content: TEST_PACK });
-    assertCleanCopy(toctouVm.battle!.activeSkills![0]!.impactPreview!.effectSummary);
+    const flipArchVm = projectRunStateToViewModel(runFlipArch, { content: TEST_PACK });
+    expect(archReads).toBeGreaterThanOrEqual(2);
+    assertCleanCopy(flipArchVm.battle!.activeSkills![0]!.impactPreview!.effectSummary);
   });
 
   it('7. boss_phase_changed battle log includes 净异留虚弱 for all registered archetypes and stays clean for unknown archetype / TOCTOU getter', () => {
@@ -860,7 +877,8 @@ describe('Wave R139 — Boss Phase Transition Consequence Preview & Cleanse Batt
       assertCleanCopy(logEv!.label);
     }
 
-    // TOCTOU getter on ev.archetypeId never throws and reads once
+    // [369f1412 F4] TOCTOU getter on ev.archetypeId: single projectRunStateToViewModel call reads ev.archetypeId
+    // strictly once inside projectSingleBossMilestoneLogEvent (preserving 净异留虚弱 even when read #2 flips to 12345)
     let evArchReads = 0;
     const toctouEv = {
       type: 'boss_phase_changed',
@@ -880,11 +898,17 @@ describe('Wave R139 — Boss Phase Transition Consequence Preview & Cleanse Batt
       bossState: makeBossState({ bossUid: bossUnit.uid }),
       lastEvents: [toctouEv],
     });
-    expect(() => projectRunStateToViewModel(runEvToctou, { content: CONTENT_PACK })).not.toThrow();
     const vmEvToctou = projectRunStateToViewModel(runEvToctou, { content: CONTENT_PACK });
     const toctouLog = vmEvToctou.battle!.combatLogEvents!.find((e) => e.label.includes('转阶'));
     expect(toctouLog).toBeDefined();
+    expect(toctouLog!.label).toContain('净异留虚弱');
+    // Verify a second call (where read #1 is already non-string 12345) also never throws and omits 净异留虚弱
+    const vmEvToctou2 = projectRunStateToViewModel(runEvToctou, { content: CONTENT_PACK });
+    const toctouLog2 = vmEvToctou2.battle!.combatLogEvents!.find((e) => e.label.includes('转阶'));
+    expect(toctouLog2).toBeDefined();
+    expect(toctouLog2!.label).not.toContain('净异留虚弱');
     assertCleanCopy(toctouLog!.label);
+    assertCleanCopy(toctouLog2!.label);
   });
 
   it('8. Real step() parity: f3_kiln P1->P2 and f5_abyss_fume P2->P3 match previewed element shift, debuff cleanse (preserving weakness), immediate charge, and battle log', () => {
@@ -1052,5 +1076,180 @@ describe('Wave R139 — Boss Phase Transition Consequence Preview & Cleanse Batt
     expect(afterInterrupted.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(true);
     expect(afterInterrupted.lastEvents.some((e) => e.type === 'boss_charge_started')).toBe(true);
     expect(afterInterrupted.battle!.bossState!.charge).not.toBeNull();
+  });
+
+  it('9. [369f1412 F1] snapshots bossState.charge once across projectUnitSkills -> interrupt/backlash/consequence (no impossible 即蓄力 omission on null->charge flip & throwing charge safe)', () => {
+    const fumeP2 = makeUnit({
+      uid: 'boss_f1_toctou',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      hp: 98,
+      maxHp: 200,
+      shield: 0,
+      def: 10,
+      statuses: [],
+    });
+    const waterCharge = makeCharge({
+      ultimateId: 'abyss_fume_cataclysm',
+      element: 'water',
+      remainingTurns: 2,
+      totalTurns: 2,
+      interruptKinds: ['counter_element', 'shield_break'],
+    });
+    const attacker = makeUnit({
+      uid: 'ally_f1_earth',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      atk: 30,
+      skillIds: [PLAIN_EARTH_STRIKE.id],
+    });
+
+    // Across EVERY possible flip boundary N (0..8), Earth strike MUST emit '转阶转木惧金/即蓄力'
+    // because BOTH charge === null AND charge === waterCharge (interrupted by Earth) trigger chargeOnEnter!
+    for (let flipAfter = 0; flipAfter <= 8; flipAfter += 1) {
+      let reads = 0;
+      const flippingBossState = {
+        archetypeId: 'f5_abyss_fume',
+        bossUid: fumeP2.uid,
+        phase: 2,
+        maxPhases: 3,
+        phaseThresholdsBp: [7000, 4500],
+        turnsSinceCharge: 0,
+        summonCount: 0,
+        get charge() {
+          reads += 1;
+          return reads <= flipAfter ? null : waterCharge;
+        },
+      } as unknown as BossBattleState;
+      const runFlip = makeBossBattleRun({
+        attacker,
+        enemies: [fumeP2],
+        floor: 5,
+        encounterId: 'enc_f5_boss_abyss_fume',
+        bossState: flippingBossState,
+      });
+      const summary = projectRunStateToViewModel(runFlip, { content: TEST_PACK }).battle!
+        .activeSkills![0]!.impactPreview!.effectSummary;
+      expect(summary, `flipAfter=${flipAfter} dropped 即蓄力 due to multi-read TOCTOU`).toContain(
+        '转阶转木惧金/即蓄力',
+      );
+      assertCleanCopy(summary);
+    }
+
+    // Verify projectUnitSkills reads bossState.charge at most ONCE regardless of skill slot count (1 skill vs 3 skills -> 0 extra reads!)
+    const countBossChargeReads = (skillIds: readonly string[]): number => {
+      let reads = 0;
+      const countedBossState = {
+        archetypeId: 'f5_abyss_fume',
+        bossUid: fumeP2.uid,
+        phase: 2,
+        maxPhases: 3,
+        phaseThresholdsBp: [7000, 4500],
+        turnsSinceCharge: 0,
+        summonCount: 0,
+        get charge() {
+          reads += 1;
+          return waterCharge;
+        },
+      } as unknown as BossBattleState;
+      const baseRunCounted = makeBossBattleRun({
+        attacker: makeUnit({ ...attacker, skillIds }),
+        enemies: [fumeP2],
+        floor: 5,
+        encounterId: 'enc_f5_boss_abyss_fume',
+        bossState: countedBossState,
+      });
+      // Short-circuit computePactSetupHint so we measure ONLY projectUnitSkills reads per skill slot
+      const runCounted: RunState = {
+        ...baseRunCounted,
+        battle: {
+          ...baseRunCounted.battle!,
+          pactFactors: { ...baseRunCounted.battle!.pactFactors!, conditionMet: false },
+        },
+      };
+      projectRunStateToViewModel(runCounted, { content: TEST_PACK });
+      return reads;
+    };
+    const readsFor1Skill = countBossChargeReads([PLAIN_EARTH_STRIKE.id]);
+    const readsFor3Skills = countBossChargeReads([
+      PLAIN_EARTH_STRIKE.id,
+      PLAIN_FIRE_STRIKE.id,
+      PLAIN_WATER_STRIKE.id,
+    ]);
+    expect(readsFor3Skills - readsFor1Skill).toBe(0);
+
+    // Throwing bossState.charge getter must not crash projectUnitSkills
+    const throwingChargeBossState = {
+      archetypeId: 'f5_abyss_fume',
+      bossUid: fumeP2.uid,
+      phase: 2,
+      maxPhases: 3,
+      phaseThresholdsBp: [7000, 4500],
+      turnsSinceCharge: 0,
+      summonCount: 0,
+      get charge(): BossChargeState | null {
+        throw new Error('hostile charge getter');
+      },
+    } as unknown as BossBattleState;
+    const runThrow = makeBossBattleRun({
+      attacker,
+      enemies: [fumeP2],
+      floor: 5,
+      encounterId: 'enc_f5_boss_abyss_fume',
+      bossState: throwingChargeBossState,
+    });
+    // Ensure safe fallback when bossState.charge throws inside projectUnitSkills / bossStage
+    expect(() => projectRunStateToViewModel(runThrow, { content: TEST_PACK })).not.toThrow();
+  });
+
+  it('10. [369f1412 F3] uncastable (castable === false) counter-element skill crossing f5_abyss_fume P2->P3 floor while charging still previews /即蓄力 while keeping interruptsBossCharge gated', () => {
+    const fumeP2 = makeUnit({
+      uid: 'boss_f3_uncastable',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      hp: 96,
+      maxHp: 200,
+      shield: 0,
+      def: 10,
+      statuses: [],
+    });
+    const attacker = makeUnit({
+      uid: 'ally_f3_lowcharge',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      atk: 30,
+      charge: 0,
+      maxCharge: 4,
+      skillIds: ['seal_gavel'],
+    });
+    const runUncastable = makeBossBattleRun({
+      attacker,
+      enemies: [fumeP2],
+      floor: 5,
+      encounterId: 'enc_f5_boss_abyss_fume',
+      bossState: makeBossState({
+        archetypeId: 'f5_abyss_fume',
+        bossUid: fumeP2.uid,
+        phase: 2,
+        maxPhases: 3,
+        phaseThresholdsBp: [7000, 4500],
+        charge: makeCharge({
+          ultimateId: 'abyss_fume_cataclysm',
+          element: 'water',
+          remainingTurns: 2,
+          totalTurns: 2,
+          interruptKinds: ['counter_element', 'shield_break'],
+        }),
+      }),
+    });
+    const slot = projectRunStateToViewModel(runUncastable, { content: CONTENT_PACK }).battle!
+      .activeSkills![0]!;
+    expect(slot.id).toBe('seal_gavel');
+    expect(slot.castable).toBe(false);
+    expect(slot.interruptsBossCharge).toBeUndefined();
+    const summary = slot.impactPreview!.effectSummary;
+    // seal_gavel also applies charge_lock (cleansable), so all 3 tags appear: 转木惧金/清异留弱/即蓄力
+    expect(summary).toContain('转阶转木惧金/清异留弱/即蓄力');
+    assertCleanCopy(summary);
   });
 });
