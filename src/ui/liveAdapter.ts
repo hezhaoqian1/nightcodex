@@ -17775,6 +17775,7 @@ function snapshotEnemyWithScalars(
   enemy: CreatureInstance,
   weakness: number,
   hostility: number,
+  hp: number = enemy.hp,
 ): CreatureInstance {
   const powerScaleBp = enemy.powerScaleBp;
   return {
@@ -17784,7 +17785,7 @@ function snapshotEnemyWithScalars(
     clan: enemy.clan,
     row: enemy.row,
     level: enemy.level,
-    hp: enemy.hp,
+    hp,
     maxHp: enemy.maxHp,
     shield: enemy.shield,
     atk: enemy.atk,
@@ -20335,6 +20336,7 @@ function computePactSetupHint(
     readonly floorHostility: number;
     readonly targetHostility: number;
     readonly targetWeakness: number;
+    readonly battleTurn?: number;
   },
   enemySnapshotMaps?: {
     readonly rawBySafe: ReadonlyMap<CreatureInstance, CreatureInstance>;
@@ -20952,7 +20954,7 @@ function computePactSetupHint(
           simBossCharge,
           simTurnsSinceCharge,
           simLivingEnemies,
-          battle.turn,
+          preReadPactScalars?.battleTurn ?? safeNonNegInt(battle.turn, 0),
           bossDefeatedInBattle,
         );
         simLivingEnemies = turnEndBossRes.livingEnemies;
@@ -21438,23 +21440,34 @@ function projectBattle(
     return null;
   }
 
+  const rawBattleTurn = battle.turn;
+  const safeBattleTurn = safeNonNegInt(rawBattleTurn, 0);
+  const isBossBattle = battle.isBoss === true;
+  const rawPactTargetUid = battle.pactTargetUid;
+
   const rawBattleEnemies = battle.enemies;
   const rawEnemiesList = Array.isArray(rawBattleEnemies) ? rawBattleEnemies : [];
   const rawEnemies = rawEnemiesList.filter(
     (enemy): enemy is CreatureInstance => isRecord(enemy),
   );
-  const firstValidEnemy =
-    rawEnemiesList.find((enemy): enemy is CreatureInstance => isRecord(enemy)) ?? null;
-  const livingFrontIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0 && enemy.row === 'front');
-  const firstLivingIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0);
+  const firstValidEnemy = rawEnemies[0] ?? null;
+  const foeRawHp: number[] = rawEnemies.map((enemy) => enemy.hp);
+  const isLivingHp = (hp: unknown): boolean =>
+    typeof hp === 'number' && Number.isFinite(hp) && hp > 0;
+  const livingFrontIdx = rawEnemies.findIndex(
+    (enemy, idx) => isLivingHp(foeRawHp[idx]) && enemy.row === 'front',
+  );
+  const firstLivingIdx = rawEnemies.findIndex((_, idx) => isLivingHp(foeRawHp[idx]));
   const activeFoeIdx =
     livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
 
   const defaultRawPactTarget =
-    (isNonEmptyUid(battle.pactTargetUid)
-      ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid && enemy.hp > 0)
+    (isNonEmptyUid(rawPactTargetUid)
+      ? rawEnemies.find(
+          (enemy, idx) => enemy.uid === rawPactTargetUid && isLivingHp(foeRawHp[idx]),
+        )
       : undefined) ??
-    rawEnemies.find((enemy) => enemy.hp > 0) ??
+    (firstLivingIdx >= 0 ? rawEnemies[firstLivingIdx] : undefined) ??
     rawEnemies[0] ??
     null;
 
@@ -21466,10 +21479,12 @@ function projectBattle(
       ? rawEnemiesList[selectedTargetIndex]
       : undefined;
   const selectedCandidate = isRecord(rawSelectedCandidate) ? rawSelectedCandidate : undefined;
+  const selectedCandidateIdx =
+    selectedCandidate !== undefined ? rawEnemies.indexOf(selectedCandidate) : -1;
+  const selectedCandidateHp =
+    selectedCandidateIdx >= 0 ? foeRawHp[selectedCandidateIdx] : undefined;
   const selectedLivingEnemy =
-    selectedCandidate !== undefined &&
-    Number.isFinite(selectedCandidate.hp) &&
-    selectedCandidate.hp > 0
+    selectedCandidate !== undefined && isLivingHp(selectedCandidateHp)
       ? selectedCandidate
       : null;
 
@@ -21492,7 +21507,7 @@ function projectBattle(
   const bossPhaseForLock: 1 | 2 | 3 =
     rawBossPhaseForLock > bossMaxPhasesForLock ? bossMaxPhasesForLock : rawBossPhaseForLock;
   const isBossEnemy = (candidate: CreatureInstance): boolean => {
-    if (!battle.isBoss) {
+    if (!isBossBattle) {
       return false;
     }
     if (hasBossState) {
@@ -21531,7 +21546,12 @@ function projectBattle(
     const rawEnemyHostility = enemy.hostility;
     foeRawWeakness.push(rawEnemyWeakness);
     foeRawHostility.push(rawEnemyHostility);
-    const safeEnemy = snapshotEnemyWithScalars(enemy, rawEnemyWeakness, rawEnemyHostility);
+    const safeEnemy = snapshotEnemyWithScalars(
+      enemy,
+      rawEnemyWeakness,
+      rawEnemyHostility,
+      foeRawHp[idx]!,
+    );
     safeEnemies.push(safeEnemy);
     rawEnemyBySafeEnemy.set(safeEnemy, enemy);
     safeEnemyByRawEnemy.set(enemy, safeEnemy);
@@ -21568,7 +21588,7 @@ function projectBattle(
   const safePactTarget = rawPactTargetIdx >= 0 ? safeEnemies[rawPactTargetIdx]! : rawPactTarget;
   const pactTarget =
     (rawPactTargetIdx >= 0 ? foes[rawPactTargetIdx] : undefined) ??
-    foes.find((f) => f.hp > 0) ??
+    foes.find((f) => isLivingHp(f.hp)) ??
     foes[0] ??
     null;
 
@@ -21721,6 +21741,7 @@ function projectBattle(
             floorHostility: finiteFloorHostility,
             targetHostility: safeTargetHostilityForBinding,
             targetWeakness: safeTargetWeakness,
+            battleTurn: safeBattleTurn,
           },
           {
             rawBySafe: rawEnemyBySafeEnemy,
@@ -21803,7 +21824,7 @@ function projectBattle(
   // Speed-ordered turn queue mirroring sim execution order:
   // Speed descending -> ally wins speed ties -> ascending slot index.
   // Never promote a bench ally while activeIndex is fainted (sim rejects use_skill/attempt_pact with no_active_creature).
-  const activeAlly = partyViews.find((u) => u.isActive && u.hp > 0) ?? null;
+  const activeAlly = partyViews.find((u) => u.isActive && isLivingHp(u.hp)) ?? null;
   const activeAllySlotIdx =
     activeAlly !== null ? Math.max(0, partyViews.indexOf(activeAlly)) : 0;
 
@@ -21831,7 +21852,7 @@ function projectBattle(
   }
   for (let i = 0; i < foes.length; i += 1) {
     const foe = foes[i];
-    if (foe && foe.hp > 0) {
+    if (foe && isLivingHp(foe.hp)) {
       queueEntries.push({
         unit: foe,
         side: 'foe',
@@ -21931,7 +21952,7 @@ function projectBattle(
     Number.isFinite(state.party.activeIndex)
       ? state.party.activeIndex
       : 0;
-  const livingFoeCount = foes.filter((f) => f.hp > 0).length;
+  const livingFoeCount = foes.filter((f) => isLivingHp(f.hp)).length;
   const bossStage = isRecord(battle.bossState)
     ? projectBossStageView(
         battle.bossState,
@@ -21956,21 +21977,23 @@ function projectBattle(
     state.lastEvents,
     state.tick,
     safePartyMembersForBattle,
-    battle.turn,
+    typeof rawBattleTurn === 'number' && Number.isFinite(rawBattleTurn)
+      ? safeBattleTurn
+      : undefined,
     index,
     safeEnemyEnrageStacks,
   );
 
   return {
-    turn: battle.turn,
+    turn: safeBattleTurn,
     allies: partyViews,
     foes,
     binding,
     recentEvents,
     ...(combatLogEvents !== undefined ? { combatLogEvents } : {}),
-    canFlee: !battle.isBoss && !isEliteTrial && battle.allowEvade !== false,
+    canFlee: !isBossBattle && !isEliteTrial && battle.allowEvade !== false,
     fleeHostilityDelta: computeFleeHostilityDeltaView(state.relics, index),
-    isBoss: battle.isBoss,
+    isBoss: isBossBattle,
     ...(isEliteTrial ? { isEliteTrial: true } : {}),
     enemyEnrageStacks: safeEnemyEnrageStacks,
     enemyIntents,
@@ -25201,7 +25224,7 @@ export function createLiveViewModelSource(
         lastBattleEnemies = Array.isArray(rawBattleEnemies) ? rawBattleEnemies : undefined;
         const rawBossState = rawBattle.bossState;
         const hasBossStateRecord = isRecord(rawBossState);
-        const nextBattleWasBoss = Boolean(rawBattle.isBoss || hasBossStateRecord);
+        const nextBattleWasBoss = rawBattle.isBoss === true || hasBossStateRecord;
         const nextBattleWasEliteTrial = isEliteTrialBattleState(rawBattle);
         lastBattleWasBoss = nextBattleWasBoss;
         lastBattleWasEliteTrial = nextBattleWasEliteTrial;
