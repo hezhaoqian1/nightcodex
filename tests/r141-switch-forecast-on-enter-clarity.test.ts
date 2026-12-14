@@ -1671,6 +1671,526 @@ describe('Wave R141 — Switch Forecast on_enter Passive Clarity', () => {
     });
   });
 
+  describe('(j) [R3-F1] Unsimulated forced-switch sequential status mutations & weakness single-source parity', () => {
+    it('tracks apply_status producer -> stack consumer, detonate_status consumeAll exhaustion, and ignores statuses[{id:weakness}] in forced switch', () => {
+      const seal2Consumer: SkillDef = {
+        id: 'test_r141_r3_seal2_consumer',
+        name: '承印追击',
+        description: '耗敌2印打伤',
+        element: 'earth',
+        trigger: 'on_enter',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 10,
+        cost: { type: 'stacks', amount: 2, statusId: 'seal', from: 'target' },
+        effects: [{ kind: 'damage', power: 10 }],
+      };
+      const detAllEmberNone: SkillDef = {
+        id: 'test_r141_r3_det_all_ember_none',
+        name: '燃烬全爆',
+        description: '全耗自身烬打伤',
+        element: 'fire',
+        trigger: 'on_enter',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 8,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'detonate_status',
+            statusId: 'ember',
+            from: 'self',
+            consumeAll: true,
+            powerPerStack: 6,
+          },
+        ],
+      };
+      const detAllEmberCost1: SkillDef = {
+        ...detAllEmberNone,
+        id: 'test_r141_r3_det_all_ember_cost1',
+        name: '耗烬全爆',
+        cost: { type: 'stacks', amount: 1, statusId: 'ember', from: 'self' },
+      };
+      const cost2EmberEnter: SkillDef = {
+        id: 'test_r141_r3_cost2_ember',
+        name: '余烬护体',
+        description: '需自身2烬获盾',
+        element: 'fire',
+        trigger: 'on_enter',
+        target: 'self',
+        effect: 'shield',
+        power: 12,
+        cost: { type: 'stacks', amount: 2, statusId: 'ember', from: 'self' },
+        effects: [{ kind: 'shield', power: 12 }],
+      };
+      const cost2WeaknessEnter: SkillDef = {
+        id: 'test_r141_r3_cost2_weakness',
+        name: '趁虚袭阵',
+        description: '需敌2虚弱打伤',
+        element: 'wood',
+        trigger: 'on_enter',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 12,
+        cost: { type: 'stacks', amount: 2, statusId: 'weakness', from: 'target' },
+        effects: [{ kind: 'damage', power: 12 }],
+      };
+      const customPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [
+          ...CONTENT_PACK.skills,
+          seal2Consumer,
+          detAllEmberNone,
+          detAllEmberCost1,
+          cost2EmberEnter,
+          cost2WeaknessEnter,
+        ],
+      };
+
+      const base = enterFirstBattle(14121, [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'seal_edict' },
+        { speciesId: 'ember_candle' },
+      ]);
+      const cleanEnemies = base.battle!.enemies.map((e) => ({
+        ...e,
+        hp: 160,
+        maxHp: 160,
+        shield: 0,
+        spd: 1,
+        weakness: 0,
+        statuses: [],
+      }));
+
+      // 1. Producer (seal_decree +2 seal) -> Consumer (cost 2 target seal) on 0-seal enemy
+      const prodConsState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [
+            { ...base.party.members[0]!, spd: 30, hp: 120, maxHp: 120 },
+            {
+              ...base.party.members[1]!,
+              hp: 120,
+              maxHp: 120,
+              skillIds: ['seal_decree', 'test_r141_r3_seal2_consumer'],
+            },
+            base.party.members[2]!,
+          ],
+        },
+        battle: { ...base.battle!, enemies: cleanEnemies, enemyIntents: [] },
+      };
+      const forcedProdCons = makeForcedSwitchState(prodConsState);
+      const afterProdCons = step(forcedProdCons, { type: 'switch_active', memberIndex: 1 }, customPack);
+      expect(
+        afterProdCons.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.skillId === 'test_r141_r3_seal2_consumer',
+        ),
+      ).toBe(true);
+      const forcedProdConsTooltip =
+        projectRunStateToViewModel(forcedProdCons, { content: customPack }).party[1]
+          ?.switchForecast?.tooltip ?? '';
+      expect(forcedProdConsTooltip).toContain('入场「敕令镇殿」(获盾/+2印/降敌意8)');
+      expect(forcedProdConsTooltip).toContain('入场「承印追击」(入场伤)');
+
+      // 2. Detonate consumeAll (both cost:none & cost:1 ember) drains all 3 ember -> second cost:2 ember passive MUST NOT appear
+      for (const detId of ['test_r141_r3_det_all_ember_none', 'test_r141_r3_det_all_ember_cost1']) {
+        const detState: RunState = {
+          ...prodConsState,
+          party: {
+            ...prodConsState.party,
+            members: [
+              prodConsState.party.members[0]!,
+              {
+                ...base.party.members[1]!,
+                hp: 120,
+                maxHp: 120,
+                shield: 0,
+                statuses: [{ id: 'ember', stacks: 3, duration: -1 }],
+                skillIds: [detId, 'test_r141_r3_cost2_ember'],
+              },
+              prodConsState.party.members[2]!,
+            ],
+          },
+        };
+        const forcedDet = makeForcedSwitchState(detState);
+        const afterDet = step(forcedDet, { type: 'switch_active', memberIndex: 1 }, customPack);
+        expect(afterDet.party.members[1]!.shield).toBe(0);
+        const forcedDetTooltip =
+          projectRunStateToViewModel(forcedDet, { content: customPack }).party[1]?.switchForecast
+            ?.tooltip ?? '';
+        expect(forcedDetTooltip, detId).not.toContain('入场「余烬护体」');
+      }
+
+      // 3. Enemy weakness: 0 with stray statuses: [{ id: 'weakness', stacks: 2 }] -> statuses.ts reads 0 < 2 -> MUST hide!
+      const strayWeakState: RunState = {
+        ...prodConsState,
+        party: {
+          ...prodConsState.party,
+          members: [
+            prodConsState.party.members[0]!,
+            {
+              ...base.party.members[1]!,
+              hp: 120,
+              maxHp: 120,
+              skillIds: ['test_r141_r3_cost2_weakness'],
+            },
+            prodConsState.party.members[2]!,
+          ],
+        },
+        battle: {
+          ...prodConsState.battle!,
+          enemies: cleanEnemies.map((e) => ({
+            ...e,
+            weakness: 0,
+            statuses: [{ id: 'weakness', stacks: 2, duration: -1 }],
+          })),
+        },
+      };
+      const forcedStrayWeak = makeForcedSwitchState(strayWeakState);
+      const afterStrayWeak = step(
+        forcedStrayWeak,
+        { type: 'switch_active', memberIndex: 1 },
+        customPack,
+      );
+      expect(
+        afterStrayWeak.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.skillId === 'test_r141_r3_cost2_weakness',
+        ),
+      ).toBe(false);
+      expect(
+        projectRunStateToViewModel(forcedStrayWeak, { content: customPack }).party[1]
+          ?.switchForecast?.tooltip ?? '',
+      ).not.toContain('入场「趁虚袭阵」');
+    });
+  });
+
+  describe('(k) [R3-F2] Single-read rowTarget, throwing element/clan abort without phantom tags & throwing affixes fallback', () => {
+    it('reads rowTarget strictly once when undefined, aborts cleanly on throwing element/clan without phantom tooltip, and preserves base status on throwing affixes', () => {
+      let rowTargetReads = 0;
+      const singleRowTargetSkill: SkillDef = {
+        id: 'test_r141_r3_single_rowtarget',
+        name: '单读行标',
+        description: 'rowTarget 为 undefined 仅读一次',
+        element: 'earth',
+        trigger: 'on_enter',
+        target: 'self',
+        effect: 'shield',
+        power: 8,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'shield', power: 8 }],
+      };
+      Object.defineProperty(singleRowTargetSkill, 'rowTarget', {
+        enumerable: true,
+        get() {
+          if ((new Error().stack ?? '').includes('computeUnitSwitchForecast')) {
+            rowTargetReads += 1;
+            if (rowTargetReads === 1) return undefined;
+            throw new Error('hostile second rowTarget read');
+          }
+          return undefined;
+        },
+      });
+
+      const throwingElementSkill: SkillDef = {
+        id: 'test_r141_r3_throw_elem',
+        name: '裂行入阵',
+        description: 'element getter 抛错',
+        element: 'earth',
+        trigger: 'on_enter',
+        target: 'self',
+        effect: 'shield',
+        power: 8,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'shield', power: 8 }],
+      };
+      Object.defineProperty(throwingElementSkill, 'element', {
+        enumerable: true,
+        get() {
+          if ((new Error().stack ?? '').includes('computeUnitSwitchForecast')) {
+            throw new Error('hostile element getter');
+          }
+          return 'earth';
+        },
+      });
+
+      const throwingClanSkill: SkillDef = {
+        id: 'test_r141_r3_throw_clan',
+        name: '裂族入阵',
+        description: 'clan getter 抛错',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_enter',
+        target: 'self',
+        effect: 'shield',
+        power: 8,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'shield', power: 8 }],
+      };
+      Object.defineProperty(throwingClanSkill, 'clan', {
+        enumerable: true,
+        get() {
+          if ((new Error().stack ?? '').includes('computeUnitSwitchForecast')) {
+            throw new Error('hostile clan getter');
+          }
+          return 'seal';
+        },
+      });
+
+      const customPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [
+          ...CONTENT_PACK.skills,
+          singleRowTargetSkill,
+          throwingElementSkill,
+          throwingClanSkill,
+        ],
+      };
+
+      const base = enterFirstBattle(14122, [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'seal_edict' },
+        { speciesId: 'corrode_moss' },
+      ]);
+      const baseEnemies = base.battle!.enemies.map((e) => ({ ...e, spd: 1, hp: 140, maxHp: 140 }));
+
+      // 1. rowTarget === undefined read strictly once in normal switch
+      const rtState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [
+            { ...base.party.members[0]!, spd: 30, hp: 120, maxHp: 120 },
+            {
+              ...base.party.members[1]!,
+              hp: 120,
+              maxHp: 120,
+              skillIds: ['test_r141_r3_single_rowtarget'],
+            },
+            base.party.members[2]!,
+          ],
+        },
+        battle: { ...base.battle!, enemies: baseEnemies, enemyIntents: [] },
+      };
+      rowTargetReads = 0;
+      const rtVm = projectRunStateToViewModel(rtState, { content: customPack });
+      expect(rowTargetReads).toBe(1);
+      expect(rtVm.party[1]?.switchForecast?.tooltip ?? '').toContain('入场「单读行标」(获盾)');
+
+      // 2. Throwing element & clan emit NO phantom 入场「...」 in normal OR forced switch
+      const throwMetaState: RunState = {
+        ...rtState,
+        party: {
+          ...rtState.party,
+          members: [
+            rtState.party.members[0]!,
+            {
+              ...base.party.members[1]!,
+              hp: 120,
+              maxHp: 120,
+              skillIds: ['test_r141_r3_throw_elem', 'test_r141_r3_throw_clan'],
+            },
+            rtState.party.members[2]!,
+          ],
+        },
+      };
+      for (const s of [throwMetaState, makeForcedSwitchState(throwMetaState)]) {
+        const vm = projectRunStateToViewModel(s, { content: customPack });
+        const tip = vm.party[1]?.switchForecast?.tooltip ?? '';
+        expect(tip).not.toContain('裂行入阵');
+        expect(tip).not.toContain('裂族入阵');
+      }
+
+      // 3. Throwing affixes getter on forced switch still preserves base +2印 on seal_decree
+      const throwingAffixMember: CreatureInstance = {
+        ...base.party.members[1]!,
+        hp: 120,
+        maxHp: 120,
+      };
+      Object.defineProperty(throwingAffixMember, 'affixes', {
+        enumerable: true,
+        get() {
+          if ((new Error().stack ?? '').includes('formatBenchOnEnterPassiveSummary')) {
+            throw new Error('hostile affixes getter');
+          }
+          return [];
+        },
+      });
+      const throwAffixState: RunState = {
+        ...rtState,
+        party: {
+          ...rtState.party,
+          members: [rtState.party.members[0]!, throwingAffixMember, rtState.party.members[2]!],
+        },
+      };
+      const forcedAffixTooltip =
+        projectRunStateToViewModel(makeForcedSwitchState(throwAffixState), {
+          content: CONTENT_PACK,
+        }).party[1]?.switchForecast?.tooltip ?? '';
+      expect(forcedAffixTooltip).toContain('入场「敕令镇殿」(获盾/+2印/降敌意8)');
+    });
+  });
+
+  describe('(l) [R3-F3] Negative charge, NaN/negative charge repaired by earlier passive & fractional maxHp boundary', () => {
+    it('rejects negative charge on amount=0, repairs NaN/negative charge after earlier gain_charge/chargeGain, and enforces fractional maxHp>0 hp_pct cost', () => {
+      const charge0Enter: SkillDef = {
+        id: 'test_r141_r3_neg_charge0',
+        name: '零能校验',
+        description: 'charge=-1 不可触发 amount=0',
+        element: 'earth',
+        trigger: 'on_enter',
+        target: 'self',
+        effect: 'shield',
+        power: 8,
+        cost: { type: 'charge', amount: 0 },
+        effects: [{ kind: 'shield', power: 8 }],
+      };
+      const gain2Enter: SkillDef = {
+        id: 'test_r141_r3_gain2',
+        name: '回元聚能',
+        description: '无条件回充能 2',
+        element: 'water',
+        trigger: 'on_enter',
+        target: 'self',
+        effect: 'shield',
+        power: 4,
+        chargeGain: 2,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'shield', power: 4 }],
+      };
+      const spend1Enter: SkillDef = {
+        id: 'test_r141_r3_spend1',
+        name: '耗能成盾',
+        description: '耗 1 充能获盾',
+        element: 'water',
+        trigger: 'on_enter',
+        target: 'self',
+        effect: 'shield',
+        power: 10,
+        cost: { type: 'charge', amount: 1 },
+        effects: [{ kind: 'shield', power: 10 }],
+      };
+      const fracHpEnter: SkillDef = {
+        id: 'test_r141_r3_frac_hp',
+        name: '微顶血契',
+        description: 'maxHp=0.5 hp=1 仍需 1 血不可触发',
+        element: 'fire',
+        trigger: 'on_enter',
+        target: 'self',
+        effect: 'shield',
+        power: 8,
+        cost: { type: 'hp_pct', amount: 3000 },
+        effects: [{ kind: 'shield', power: 8 }],
+      };
+      const customPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, charge0Enter, gain2Enter, spend1Enter, fracHpEnter],
+      };
+
+      const base = enterFirstBattle(14123, [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ]);
+      const slowEnemies = base.battle!.enemies.map((e) => ({ ...e, spd: 1, hp: 140, maxHp: 140 }));
+
+      // 1. charge: -1 with amount: 0 -> hidden in BOTH normal & forced switch
+      const negChargeState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [
+            { ...base.party.members[0]!, spd: 30, hp: 120, maxHp: 120 },
+            {
+              ...base.party.members[1]!,
+              hp: 100,
+              maxHp: 100,
+              charge: -1,
+              skillIds: ['test_r141_r3_neg_charge0'],
+            },
+            base.party.members[2]!,
+          ],
+        },
+        battle: { ...base.battle!, enemies: slowEnemies, enemyIntents: [] },
+      };
+      for (const s of [negChargeState, makeForcedSwitchState(negChargeState)]) {
+        expect(
+          projectRunStateToViewModel(s, { content: customPack }).party[1]?.switchForecast
+            ?.tooltip ?? '',
+        ).not.toContain('入场「零能校验」');
+      }
+
+      // 2. charge: NaN and charge: -2 repaired by gain2 -> unlocks spend1 in BOTH normal & forced switch!
+      for (const initCharge of [Number.NaN, -2]) {
+        const repairState: RunState = {
+          ...negChargeState,
+          party: {
+            ...negChargeState.party,
+            members: [
+              negChargeState.party.members[0]!,
+              {
+                ...base.party.members[1]!,
+                hp: 100,
+                maxHp: 100,
+                charge: initCharge,
+                maxCharge: 3,
+                skillIds: ['test_r141_r3_gain2', 'test_r141_r3_spend1'],
+              },
+              negChargeState.party.members[2]!,
+            ],
+          },
+        };
+        for (const s of [repairState, makeForcedSwitchState(repairState)]) {
+          const tip =
+            projectRunStateToViewModel(s, { content: customPack }).party[1]?.switchForecast
+              ?.tooltip ?? '';
+          expect(tip, `initCharge=${initCharge}`).toContain('入场「回元聚能」(获盾/+2充能)');
+          expect(tip, `initCharge=${initCharge}`).toContain('入场「耗能成盾」(获盾)');
+        }
+      }
+
+      // 3. Fractional maxHp=0.5, hp=1 with hp_pct=3000 -> hpCost=1, 1>1 is false -> hidden in BOTH normal & forced switch!
+      const fracHpState: RunState = {
+        ...negChargeState,
+        party: {
+          ...negChargeState.party,
+          members: [
+            negChargeState.party.members[0]!,
+            {
+              ...base.party.members[1]!,
+              hp: 1,
+              maxHp: 0.5,
+              skillIds: ['test_r141_r3_frac_hp'],
+            },
+            negChargeState.party.members[2]!,
+          ],
+        },
+      };
+      for (const s of [fracHpState, makeForcedSwitchState(fracHpState)]) {
+        expect(
+          projectRunStateToViewModel(s, { content: customPack }).party[1]?.switchForecast
+            ?.tooltip ?? '',
+        ).not.toContain('入场「微顶血契」');
+      }
+    });
+  });
+
+  describe('(m) [R3-F4] Zero-closure / zero-Map fast path on non-on_enter bench units', () => {
+    it('hoists formatSingleOnEnterEntry & buildLocalOnEnterStatusMap and returns immediately on benchOnEnterSimulated with no triggered passives', () => {
+      const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/liveAdapter.ts'), 'utf8');
+      const fnStart = src.indexOf('function formatBenchOnEnterPassiveSummary(');
+      expect(fnStart).toBeGreaterThan(0);
+      const fnHead = src.slice(fnStart, fnStart + 500);
+      expect(fnHead).toContain('if (simResult.benchOnEnterSimulated === true)');
+      expect(fnHead).not.toContain('const formatSingleEntry =');
+      expect(src).toContain('function formatSingleOnEnterEntry(');
+      expect(src).toContain('function buildLocalOnEnterStatusMap(');
+    });
+  });
+
   describe('Static redline verification on src/ui/liveAdapter.ts', () => {
     it('maintains zero English stat abbrevs, zero deep sim imports, zero any/ts-ignore, and zero forbidden terms', () => {
       const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/liveAdapter.ts'), 'utf8');
