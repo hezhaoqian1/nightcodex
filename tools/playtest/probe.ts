@@ -1987,7 +1987,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
         const scrollT =
           typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
-        if (clientH > 0 && scrollH > 0 && scrollH - clientH > 6 && scrollH - scrollT - clientH > 6) {
+        const targetOverflowDelta = scrollH - clientH;
+        const targetBottomTol = Math.min(6, Math.max(2, Math.floor(targetOverflowDelta * 0.5)));
+        if (
+          clientH > 0 &&
+          scrollH > 0 &&
+          targetOverflowDelta > 2 &&
+          scrollH - scrollT - clientH > targetBottomTol
+        ) {
           let targetPopCssVisible = true;
           if (typeof window.getComputedStyle === 'function') {
             try {
@@ -2100,7 +2107,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
         const scrollT =
           typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
-        if (clientH > 0 && scrollH > 0 && scrollH - clientH > 6 && scrollH - scrollT - clientH > 6) {
+        const pactOverflowDelta = scrollH - clientH;
+        const pactBottomTol = Math.min(6, Math.max(2, Math.floor(pactOverflowDelta * 0.5)));
+        if (
+          clientH > 0 &&
+          scrollH > 0 &&
+          pactOverflowDelta > 2 &&
+          scrollH - scrollT - clientH > pactBottomTol
+        ) {
           let popCssVisible = true;
           if (typeof window.getComputedStyle === 'function') {
             try {

@@ -1086,11 +1086,27 @@ function isBossPhaseLockedForTarget(battle: BattleState, enemy: CreatureInstance
   );
 }
 
+const MAX_WEAKNESS_STACKS_VIEW = 5;
+const MAX_SAFE_HOSTILITY_VIEW = 1_000_000;
+const MAX_SAFE_BP_VIEW = 1_000_000;
+
+function clampIntView(raw: unknown, min: number, max: number, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return fallback;
+  }
+  const floored = Math.floor(raw);
+  if (floored < min) return min;
+  if (floored > max) return max;
+  return floored;
+}
+
 function createFallbackPactFactors(state: RunState): PactFactors {
-  const finiteFloorHostility =
-    typeof state?.floorHostility === 'number' && Number.isFinite(state.floorHostility)
-      ? state.floorHostility
-      : 0;
+  const finiteFloorHostility = clampIntView(
+    state?.floorHostility,
+    -MAX_SAFE_HOSTILITY_VIEW,
+    MAX_SAFE_HOSTILITY_VIEW,
+    0,
+  );
   return {
     weakness: 0,
     sameClanCount: 0,
@@ -1130,11 +1146,8 @@ function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number
   }
   const speciesDef = SPECIES_BY_ID.get(enemy.speciesId);
   const isTargetBoss = isBossTargetEnemy(battle, enemy);
-  const baseBp =
-    speciesDef?.basePactBp !== undefined && Number.isFinite(speciesDef.basePactBp)
-      ? Math.max(0, Math.floor(speciesDef.basePactBp))
-      : 2500;
-  const weakness = Number.isFinite(enemy.weakness) ? Math.max(0, Math.floor(enemy.weakness)) : 0;
+  const baseBp = clampIntView(speciesDef?.basePactBp, 0, MAX_SAFE_BP_VIEW, 2500);
+  const weakness = clampIntView(enemy.weakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
   let sameClanCount = 0;
   const partyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
   for (const member of partyMembers) {
@@ -1142,20 +1155,28 @@ function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number
       sameClanCount += 1;
     }
   }
-  const finiteFloorHostility =
-    typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
-      ? state.floorHostility
-      : 0;
-  const finiteEnemyHostility =
-    typeof enemy.hostility === 'number' && Number.isFinite(enemy.hostility) ? enemy.hostility : 0;
+  const finiteFloorHostility = clampIntView(
+    state.floorHostility,
+    -MAX_SAFE_HOSTILITY_VIEW,
+    MAX_SAFE_HOSTILITY_VIEW,
+    0,
+  );
+  const finiteEnemyHostility = clampIntView(
+    enemy.hostility,
+    -MAX_SAFE_HOSTILITY_VIEW,
+    MAX_SAFE_HOSTILITY_VIEW,
+    0,
+  );
   const hostility = Math.max(0, finiteFloorHostility + finiteEnemyHostility);
   const weaknessBp = weakness * 800;
   const sameClanBp = sameClanCount * 800;
   const hostilityPenaltyBp = hostility * 50;
   const pactBonusBp = computeRelicAndAffixPactBonusBp(state);
-  const chanceBp = Math.max(
+  const chanceBp = clampIntView(
+    baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp,
     500,
-    Math.min(9500, baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp),
+    9500,
+    500,
   );
   const bondCondition: PactConditionDef | null =
     speciesDef?.bondCondition !== undefined

@@ -378,6 +378,8 @@ interface ValidGridSnapshot {
   readonly width: number;
   readonly height: number;
   readonly tiles: readonly TileKind[];
+  readonly rawTiles: readonly TileKind[];
+  readonly tilesSnapshotted: boolean;
 }
 
 function isWallOrMissingTile(tile: unknown): boolean {
@@ -433,7 +435,45 @@ function snapshotValidGrid(floor: DungeonFloor): ValidGridSnapshot | null {
   if (total > 0xffffffff || tilesLength !== total) {
     return null;
   }
-  return { width, height, tiles };
+  return {
+    width,
+    height,
+    tiles,
+    rawTiles: tiles,
+    tilesSnapshotted: false,
+  };
+}
+
+/**
+ * Produces a normalized, immutable `TileKind[]` copy of `grid.rawTiles` in a
+ * single pass (reusing an already-read `presnapIdx` tile if provided) so
+ * multi-pass visibility + alert BFS helpers read every `floor.tiles[i]` <= 1x
+ * while keeping `grid.rawTiles` intact for `cloneFloorSafe` reference identity.
+ */
+function snapshotGridTiles(
+  grid: ValidGridSnapshot,
+  presnapIdx = -1,
+  presnapTile?: TileKind,
+): ValidGridSnapshot {
+  if (grid.tilesSnapshotted) {
+    return grid;
+  }
+  const total = grid.width * grid.height;
+  const rawTiles = grid.rawTiles;
+  const snap = new Array<TileKind>(total);
+  for (let i = 0; i < total; i++) {
+    snap[i] =
+      i === presnapIdx && presnapTile !== undefined
+        ? presnapTile
+        : readSafeTileAtIndex(rawTiles, i);
+  }
+  return {
+    width: grid.width,
+    height: grid.height,
+    tiles: snap,
+    rawTiles,
+    tilesSnapshotted: true,
+  };
 }
 
 function readSafeFloorIndex(floor: DungeonFloor): number {
@@ -2422,8 +2462,8 @@ function findFallbackWalkableRoute(
  *   always have Manhattan distance === 1.
  */
 export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanternNode[] {
-  const grid = snapshotValidGrid(floor);
-  if (grid === null) {
+  const rawGrid = snapshotValidGrid(floor);
+  if (rawGrid === null) {
     return [];
   }
   const profile = getFloorStructuralProfile(readSafeFloorIndex(floor));
@@ -2431,7 +2471,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     return [];
   }
 
-  const { width, height, tiles } = grid;
+  const { width, height } = rawGrid;
   const lightRadius = profile.patrolLanternLightRadius;
 
   // Single-snapshot all floor metadata upfront so throwing/flipping getters fail closed cleanly.
@@ -2457,6 +2497,11 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     return [];
   }
   const isBossFloor = isBossRead.value === true;
+
+  // Single-pass normalized TileKind[] snapshot so isWalkableAt / runWalkableBfs /
+  // illuminatesBossOrSpawn / computeVisible / weighted routing read every floor.tiles[i] <= 1x.
+  const grid = snapshotGridTiles(rawGrid);
+  const { tiles } = grid;
 
   // Deterministic room ordering independent of input array permutation.
   const sortedRooms = roomsSnap.rooms.slice().sort(compareRoomsDeterministic);
@@ -3233,7 +3278,7 @@ export function applyPatrolLanternVisibility(
     return floor;
   }
 
-  const { width, height, tiles } = grid;
+  const { width, height, rawTiles } = grid;
   const total = width * height;
   const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
   if (!secretRoomsSnap.ok) {
@@ -3261,6 +3306,14 @@ export function applyPatrolLanternVisibility(
     return floor;
   }
 
+  let snapGrid: ValidGridSnapshot | null = null;
+  const getSnapGrid = (): ValidGridSnapshot => {
+    if (snapGrid === null) {
+      snapGrid = snapshotGridTiles(grid);
+    }
+    return snapGrid;
+  };
+
   const unrevealedSecretMask = buildUnrevealedSecretChamberMaskFromSnapshots(
     secretRoomsSnap.items,
     width,
@@ -3270,7 +3323,13 @@ export function applyPatrolLanternVisibility(
     typeof visionRadiusRead.value === 'number' ? visionRadiusRead.value : 0;
   const playerVisible =
     playerPosSnap.point !== null
-      ? computeVisible(width, height, tiles, playerPosSnap.point, visionRadius)
+      ? computeVisible(
+          width,
+          height,
+          getSnapGrid().tiles,
+          playerPosSnap.point,
+          visionRadius,
+        )
       : null;
 
   let mergedLanternLit: Uint8Array | null = null;
@@ -3293,14 +3352,24 @@ export function applyPatrolLanternVisibility(
       const pos = getPatrolLanternPosition(
         elem.value as unknown as PatrolLanternNode,
       );
-      if (pos === null || !isWalkableAt(floor, pos.x, pos.y, grid)) {
+      if (pos === null) {
+        continue;
+      }
+      const effectiveGrid = getSnapGrid();
+      if (!isWalkableAt(floor, pos.x, pos.y, effectiveGrid)) {
         continue;
       }
       const lIdx = pos.y * width + pos.x;
       if (unrevealedSecretMask !== null && unrevealedSecretMask[lIdx] === 1) {
         continue;
       }
-      const lit = computeVisible(width, height, tiles, pos, lrRead.value);
+      const lit = computeVisible(
+        width,
+        height,
+        effectiveGrid.tiles,
+        pos,
+        lrRead.value,
+      );
       if (mergedLanternLit === null) {
         mergedLanternLit = new Uint8Array(total);
       }
@@ -3365,7 +3434,7 @@ export function applyPatrolLanternVisibility(
     {
       width,
       height,
-      tiles,
+      tiles: rawTiles,
       secretRooms: secretRoomsSnap.raw,
       playerPos: playerPosSnap.raw,
       visionRadius: visionRadiusRead.value,
@@ -6251,8 +6320,8 @@ function selectBestSteleBrazierSubset(
  * - Invariant to `floor.rooms` array ordering and never mutates `floor`.
  */
 export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierNode[] {
-  const grid = snapshotValidGrid(floor);
-  if (grid === null) {
+  const rawGrid = snapshotValidGrid(floor);
+  if (rawGrid === null) {
     return [];
   }
   const profile = getFloorStructuralProfile(readSafeFloorIndex(floor));
@@ -6260,7 +6329,7 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     return [];
   }
 
-  const { width, height, tiles } = grid;
+  const { width, height } = rawGrid;
   const total = width * height;
 
   // Single-snapshot all floor metadata upfront so throwing/flipping getters fail closed
@@ -6275,11 +6344,12 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     width,
     height,
   );
-  if (
-    !playerPosSnap.ok ||
-    playerPosSnap.point === null ||
-    !isWalkableAt(floor, playerPosSnap.point.x, playerPosSnap.point.y, grid)
-  ) {
+  if (!playerPosSnap.ok || playerPosSnap.point === null) {
+    return [];
+  }
+  const playerIdx = playerPosSnap.point.y * width + playerPosSnap.point.x;
+  const playerTile = readSafeTileAtIndex(rawGrid.rawTiles, playerIdx);
+  if (isWallOrMissingTile(playerTile)) {
     return [];
   }
   const stairsPosSnap = snapshotOptionalPointProp(
@@ -6335,6 +6405,12 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
   if (!encountersSnap.ok) {
     return [];
   }
+
+  // Single-pass normalized TileKind[] snapshot (reusing playerIdx read) so runWalkableBfs,
+  // walkableCount, countAlertableEncountersAt -> computeObstacleSafeAlertDistancesWithMask,
+  // and room candidate scans read every floor.tiles[i] <= 1x with 0 per-candidate copies.
+  const grid = snapshotGridTiles(rawGrid, playerIdx, playerTile);
+  const { tiles } = grid;
 
   const playerX = playerPosSnap.point.x;
   const playerY = playerPosSnap.point.y;
@@ -6940,12 +7016,25 @@ function computeSteleBrazierVisibilityFromSnapshots(
   prevVisMask: SafeVisibilityMaskSnapshot,
   prevExpMask: SafeVisibilityMaskSnapshot,
 ): ComputedVisibilityDiff {
-  const { width, height, tiles } = grid;
+  const { width, height } = grid;
   const total = width * height;
+  let snapGrid: ValidGridSnapshot | null = grid.tilesSnapshotted ? grid : null;
+  const getSnapGrid = (): ValidGridSnapshot => {
+    if (snapGrid === null) {
+      snapGrid = snapshotGridTiles(grid);
+    }
+    return snapGrid;
+  };
 
   const playerVisible =
     playerPos !== null
-      ? computeVisible(width, height, tiles, playerPos, visionRadius)
+      ? computeVisible(
+          width,
+          height,
+          getSnapGrid().tiles,
+          playerPos,
+          visionRadius,
+        )
       : null;
 
   let mergedBrazierLit: Uint8Array | null = null;
@@ -6971,7 +7060,11 @@ function computeSteleBrazierVisibilityFromSnapshots(
         continue;
       }
       const pos: Point | null = brazier.pos;
-      if (pos === null || !isWalkableAt(floor, pos.x, pos.y, grid)) {
+      if (pos === null) {
+        continue;
+      }
+      const effectiveGrid = getSnapGrid();
+      if (!isWalkableAt(floor, pos.x, pos.y, effectiveGrid)) {
         continue;
       }
 
@@ -6985,7 +7078,7 @@ function computeSteleBrazierVisibilityFromSnapshots(
       const lit = computeVisible(
         width,
         height,
-        tiles,
+        effectiveGrid.tiles,
         { x: bx, y: by },
         brazier.lightRadius,
       );
@@ -7214,14 +7307,15 @@ function computeObstacleSafeAlertDistancesWithMask(
   grid: ValidGridSnapshot,
   blocked: Uint8Array | null,
 ): Int32Array {
-  if (
-    !isPointInBounds(grid.width, grid.height, origin) ||
-    !isWalkableAt(floor, origin.x, origin.y, grid)
-  ) {
+  if (!isPointInBounds(grid.width, grid.height, origin)) {
+    return new Int32Array(0);
+  }
+  const safeGrid = grid.tilesSnapshotted ? grid : snapshotGridTiles(grid);
+  if (!isWalkableAt(floor, origin.x, origin.y, safeGrid)) {
     return new Int32Array(0);
   }
 
-  const { width, height, tiles } = grid;
+  const { width, height, tiles } = safeGrid;
   const total = width * height;
   const dist = new Int32Array(total);
   dist.fill(-1);
@@ -7536,7 +7630,7 @@ export function igniteSteleBrazier(
     return failClosed();
   }
 
-  const { width, height, tiles } = grid;
+  const { width, height, rawTiles } = grid;
   const total = width * height;
   const targetPosSnap = snapshotOptionalPoint(width, height, targetPos);
   if (!targetPosSnap.ok || targetPosSnap.point === null) {
@@ -7544,6 +7638,16 @@ export function igniteSteleBrazier(
   }
   const tx = targetPosSnap.point.x;
   const ty = targetPosSnap.point.y;
+  const targetIdx = ty * width + tx;
+  let targetTileRead = false;
+  let targetTile: TileKind = 'wall';
+  const isTargetTileWalkable = (): boolean => {
+    if (!targetTileRead) {
+      targetTileRead = true;
+      targetTile = readSafeTileAtIndex(rawTiles, targetIdx);
+    }
+    return !isWallOrMissingTile(targetTile);
+  };
 
   const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
   if (!secretRoomsSnap.ok) {
@@ -7618,7 +7722,7 @@ export function igniteSteleBrazier(
     if (
       bPos.x !== tx ||
       bPos.y !== ty ||
-      !isWalkableAt(floor, bPos.x, bPos.y, grid)
+      !isTargetTileWalkable()
     ) {
       continue;
     }
@@ -7689,7 +7793,7 @@ export function igniteSteleBrazier(
   const presnapshotted: Record<string, unknown> = {
     width,
     height,
-    tiles,
+    tiles: rawTiles,
     secretRooms: secretRoomsSnap.raw,
     playerPos: playerPosSnap.raw,
     visionRadius: visionRadiusRead.value,
@@ -7698,12 +7802,18 @@ export function igniteSteleBrazier(
     explored: prevExpSnap.raw,
   };
 
+  const snapGrid = snapshotGridTiles(
+    grid,
+    targetTileRead ? targetIdx : -1,
+    targetTileRead ? targetTile : undefined,
+  );
+
   const nextBraziers = braziersArrSnap.items.slice() as unknown as SteleBrazierNode[];
   nextBraziers[matchedIdx] = ignitedBrazier;
 
   const alerted = alertEncountersForSteleBrazierFromSnapshots(
     floor,
-    grid,
+    snapGrid,
     encountersSnap.items,
     playerPosSnap.point,
     ignitedBrazier.pos,
@@ -7719,7 +7829,7 @@ export function igniteSteleBrazier(
     typeof visionRadiusRead.value === 'number' ? visionRadiusRead.value : 0;
   const visDiff = computeSteleBrazierVisibilityFromSnapshots(
     floor,
-    grid,
+    snapGrid,
     unrevealedSecretMask,
     playerPosSnap.point,
     visionRadius,
@@ -8203,8 +8313,8 @@ function selectBestCourtyardHearthSubset(
 export function createCourtyardHearths(
   floor: DungeonFloor,
 ): readonly CourtyardHearthNode[] {
-  const grid = snapshotValidGrid(floor);
-  if (grid === null) {
+  const rawGrid = snapshotValidGrid(floor);
+  if (rawGrid === null) {
     return [];
   }
   const floorIndexRead = tryReadProp(floor, 'floorIndex');
@@ -8221,7 +8331,7 @@ export function createCourtyardHearths(
     return [];
   }
 
-  const { width, height, tiles } = grid;
+  const { width, height } = rawGrid;
   const total = width * height;
 
   const roomsSnap = snapshotSafeRoomsProp(floor);
@@ -8234,11 +8344,12 @@ export function createCourtyardHearths(
     width,
     height,
   );
-  if (
-    !playerPosSnap.ok ||
-    playerPosSnap.point === null ||
-    !isWalkableAt(floor, playerPosSnap.point.x, playerPosSnap.point.y, grid)
-  ) {
+  if (!playerPosSnap.ok || playerPosSnap.point === null) {
+    return [];
+  }
+  const playerIdx = playerPosSnap.point.y * width + playerPosSnap.point.x;
+  const playerTile = readSafeTileAtIndex(rawGrid.rawTiles, playerIdx);
+  if (isWallOrMissingTile(playerTile)) {
     return [];
   }
   const stairsPosSnap = snapshotOptionalPointProp(
@@ -8296,6 +8407,12 @@ export function createCourtyardHearths(
   if (!encountersSnap.ok) {
     return [];
   }
+
+  // Single-pass normalized TileKind[] snapshot (reusing playerIdx read) so runWalkableBfs,
+  // initialVisible computeVisible, walkableCount, doorway/bottleneck checks, and room scans
+  // read every floor.tiles[i] <= 1x.
+  const grid = snapshotGridTiles(rawGrid, playerIdx, playerTile);
+  const { tiles } = grid;
 
   const playerX = playerPosSnap.point.x;
   const playerY = playerPosSnap.point.y;
@@ -8434,14 +8551,30 @@ export function createCourtyardHearths(
   }
 
   const roomCandidates: CourtyardHearthRoomCandidate[] = [];
+  const allSeenRoomIds = new Set<number>();
+  const duplicateRoomIds = new Set<number>();
+  for (const room of sortedRooms) {
+    if (!Number.isInteger(room.id)) {
+      continue;
+    }
+    if (allSeenRoomIds.has(room.id)) {
+      duplicateRoomIds.add(room.id);
+    } else {
+      allSeenRoomIds.add(room.id);
+    }
+  }
   const seenRoomIds = new Set<number>();
   const usedTileIndices = new Set<number>();
 
   for (const room of sortedRooms) {
     if (
-      room.kind === 'spawn' ||
-      room.kind === 'stairs' ||
+      (room.kind !== 'normal' &&
+        room.kind !== 'shrine' &&
+        room.kind !== 'vault' &&
+        room.kind !== 'altar' &&
+        room.kind !== 'elite') ||
       !Number.isInteger(room.id) ||
+      duplicateRoomIds.has(room.id) ||
       seenRoomIds.has(room.id) ||
       !isValidInBoundsRoom(room, width, height)
     ) {
@@ -8696,24 +8829,40 @@ export function getCourtyardHearthLightRadius(
   return 0;
 }
 
+type SafeActiveHearthVisResult =
+  | {
+      readonly ok: true;
+      readonly snapshot: SafeCourtyardHearthVisibilitySnapshot | null;
+    }
+  | { readonly ok: false };
+
 function snapshotActiveHearthForVisibility(
   hearth: unknown,
   width: number,
   height: number,
   preReadState?: SafeReadResult,
-): SafeCourtyardHearthVisibilitySnapshot | null {
-  if (!isNonArrayObject(hearth)) {
-    return null;
+): SafeActiveHearthVisResult {
+  if (hearth === null || hearth === undefined || typeof hearth !== 'object') {
+    return { ok: true, snapshot: null };
+  }
+  let isArr: boolean;
+  try {
+    isArr = Array.isArray(hearth);
+  } catch {
+    return { ok: false };
+  }
+  if (isArr) {
+    return { ok: true, snapshot: null };
   }
   const stateRead = preReadState ?? tryReadProp(hearth, 'state');
   if (!stateRead.ok) {
-    return null;
+    return { ok: false };
   }
   let radius = 0;
   if (stateRead.value === 'kindled') {
     const turnsRead = tryReadProp(hearth, 'turnsRemaining');
     if (!turnsRead.ok) {
-      return null;
+      return { ok: false };
     }
     const rawTurns = turnsRead.value;
     const activeKindled =
@@ -8723,25 +8872,37 @@ function snapshotActiveHearthForVisibility(
       Number.isSafeInteger(Math.floor(rawTurns));
     if (activeKindled) {
       const kindledRead = tryReadProp(hearth, 'kindledRadius');
-      radius = kindledRead.ok ? readPositiveSafeRadius(kindledRead.value) : 0;
+      if (!kindledRead.ok) {
+        return { ok: false };
+      }
+      radius = readPositiveSafeRadius(kindledRead.value);
     } else {
       const emberRead = tryReadProp(hearth, 'emberRadius');
-      radius = emberRead.ok ? readPositiveSafeRadius(emberRead.value) : 0;
+      if (!emberRead.ok) {
+        return { ok: false };
+      }
+      radius = readPositiveSafeRadius(emberRead.value);
     }
   } else if (stateRead.value === 'embers') {
     const emberRead = tryReadProp(hearth, 'emberRadius');
-    radius = emberRead.ok ? readPositiveSafeRadius(emberRead.value) : 0;
+    if (!emberRead.ok) {
+      return { ok: false };
+    }
+    radius = readPositiveSafeRadius(emberRead.value);
   } else {
-    return null;
+    return { ok: true, snapshot: null };
   }
   if (radius <= 0) {
-    return null;
+    return { ok: true, snapshot: null };
   }
   const posSnap = snapshotOptionalPointProp(hearth, 'pos', width, height);
-  if (!posSnap.ok || posSnap.point === null) {
-    return null;
+  if (!posSnap.ok) {
+    return { ok: false };
   }
-  return { pos: posSnap.point, radius };
+  if (posSnap.point === null) {
+    return { ok: true, snapshot: null };
+  }
+  return { ok: true, snapshot: { pos: posSnap.point, radius } };
 }
 
 function computeCourtyardHearthVisibilityFromSnapshots(
@@ -8754,12 +8915,25 @@ function computeCourtyardHearthVisibilityFromSnapshots(
   prevVisMask: SafeVisibilityMaskSnapshot,
   prevExpMask: SafeVisibilityMaskSnapshot,
 ): CourtyardVisibilityDiff {
-  const { width, height, tiles } = grid;
+  const { width, height } = grid;
   const total = width * height;
+  let snapGrid: ValidGridSnapshot | null = grid.tilesSnapshotted ? grid : null;
+  const getSnapGrid = (): ValidGridSnapshot => {
+    if (snapGrid === null) {
+      snapGrid = snapshotGridTiles(grid);
+    }
+    return snapGrid;
+  };
 
   const playerVisible =
     playerPos !== null
-      ? computeVisible(width, height, tiles, playerPos, visionRadius)
+      ? computeVisible(
+          width,
+          height,
+          getSnapGrid().tiles,
+          playerPos,
+          visionRadius,
+        )
       : null;
 
   let mergedHearthLit: Uint8Array | null = null;
@@ -8773,7 +8947,8 @@ function computeCourtyardHearthVisibilityFromSnapshots(
       const pos: Point = hearth.pos;
       const hx: number = pos.x;
       const hy: number = pos.y;
-      if (!isWalkableAt(floor, hx, hy, grid)) {
+      const effectiveGrid = getSnapGrid();
+      if (!isWalkableAt(floor, hx, hy, effectiveGrid)) {
         continue;
       }
       const hIdx = hy * width + hx;
@@ -8782,7 +8957,13 @@ function computeCourtyardHearthVisibilityFromSnapshots(
       }
       const lit =
         hearth.precomputedLit ??
-        computeVisible(width, height, tiles, { x: hx, y: hy }, hearth.radius);
+        computeVisible(
+          width,
+          height,
+          effectiveGrid.tiles,
+          { x: hx, y: hy },
+          hearth.radius,
+        );
       if (mergedHearthLit === null) {
         mergedHearthLit = new Uint8Array(total);
       }
@@ -8903,18 +9084,24 @@ export function applyCourtyardHearthVisibility(
     return floor;
   }
 
+  const hearthsArrSnap = snapshotOptionalArrayValue(hearths);
+  if (!hearthsArrSnap.ok) {
+    return floor;
+  }
   let hearthsVisList: SafeCourtyardHearthVisibilitySnapshot[] | null = null;
-  const hearthsLen = tryReadArrayLength(hearths);
-  if (hearthsLen !== null && safeIsArray(hearths)) {
+  if (hearthsArrSnap.items !== null) {
     hearthsVisList = [];
-    for (let i = 0; i < hearthsLen; i++) {
-      const elem = tryReadArrayElement(hearths, i);
-      if (!elem.ok) {
-        continue;
+    for (let i = 0; i < hearthsArrSnap.items.length; i++) {
+      const snapRes = snapshotActiveHearthForVisibility(
+        hearthsArrSnap.items[i],
+        width,
+        height,
+      );
+      if (!snapRes.ok) {
+        return floor;
       }
-      const snap = snapshotActiveHearthForVisibility(elem.value, width, height);
-      if (snap !== null) {
-        hearthsVisList.push(snap);
+      if (snapRes.snapshot !== null) {
+        hearthsVisList.push(snapRes.snapshot);
       }
     }
   }
@@ -8993,7 +9180,7 @@ export function kindleCourtyardHearth(
     return failClosed();
   }
 
-  const { width, height, tiles } = grid;
+  const { width, height, rawTiles } = grid;
   const total = width * height;
   const targetPosSnap = snapshotOptionalPoint(width, height, targetPos);
   if (!targetPosSnap.ok || targetPosSnap.point === null) {
@@ -9001,6 +9188,16 @@ export function kindleCourtyardHearth(
   }
   const tx = targetPosSnap.point.x;
   const ty = targetPosSnap.point.y;
+  const targetIdx = ty * width + tx;
+  let targetTileRead = false;
+  let targetTile: TileKind = 'wall';
+  const isTargetTileWalkable = (): boolean => {
+    if (!targetTileRead) {
+      targetTileRead = true;
+      targetTile = readSafeTileAtIndex(rawTiles, targetIdx);
+    }
+    return !isWallOrMissingTile(targetTile);
+  };
 
   const secretRoomsSnap = snapshotSafeSecretRoomsProp(floor, width, height);
   if (!secretRoomsSnap.ok) {
@@ -9024,22 +9221,34 @@ export function kindleCourtyardHearth(
   // atomic banking, and locating the first matching valid 'dim' target.
   for (let i = 0; i < hearthsArrSnap.items.length; i++) {
     const h = hearthsArrSnap.items[i];
-    if (!isNonArrayObject(h)) {
+    if (h === undefined || h === null || typeof h !== 'object') {
+      continue;
+    }
+    let isArr: boolean;
+    try {
+      isArr = Array.isArray(h);
+    } catch {
+      return failClosed();
+    }
+    if (isArr) {
       continue;
     }
     const stateRead = tryReadProp(h, 'state');
     if (!stateRead.ok) {
-      continue;
+      return failClosed();
     }
     if (stateRead.value === 'embers') {
-      const emberSnap = snapshotActiveHearthForVisibility(
+      const emberRes = snapshotActiveHearthForVisibility(
         h,
         width,
         height,
         stateRead,
       );
-      if (emberSnap !== null) {
-        otherHearthVisSnapshots.push(emberSnap);
+      if (!emberRes.ok) {
+        return failClosed();
+      }
+      if (emberRes.snapshot !== null) {
+        otherHearthVisSnapshots.push(emberRes.snapshot);
       }
       continue;
     }
@@ -9091,14 +9300,17 @@ export function kindleCourtyardHearth(
     }
 
     const posSnap = snapshotOptionalPointProp(h, 'pos', width, height);
-    if (!posSnap.ok || posSnap.point === null) {
+    if (!posSnap.ok) {
+      return failClosed();
+    }
+    if (posSnap.point === null) {
       continue;
     }
     const hPos = posSnap.point;
     if (
       hPos.x !== tx ||
       hPos.y !== ty ||
-      !isWalkableAt(floor, hPos.x, hPos.y, grid)
+      !isTargetTileWalkable()
     ) {
       continue;
     }
@@ -9108,17 +9320,16 @@ export function kindleCourtyardHearth(
     }
 
     const idRead = tryReadProp(h, 'id');
-    if (
-      !idRead.ok ||
-      typeof idRead.value !== 'string' ||
-      idRead.value.length === 0
-    ) {
+    if (!idRead.ok) {
+      return failClosed();
+    }
+    if (typeof idRead.value !== 'string' || idRead.value.length === 0) {
       continue;
     }
     const kindledRadiusRead = tryReadProp(h, 'kindledRadius');
     const emberRadiusRead = tryReadProp(h, 'emberRadius');
     if (!kindledRadiusRead.ok || !emberRadiusRead.ok) {
-      continue;
+      return failClosed();
     }
     const effKindled = readPositiveSafeRadius(kindledRadiusRead.value);
     const effEmber = readPositiveSafeRadius(emberRadiusRead.value);
@@ -9230,10 +9441,16 @@ export function kindleCourtyardHearth(
     return failClosed();
   }
 
+  const snapGrid = snapshotGridTiles(
+    grid,
+    targetTileRead ? targetIdx : -1,
+    targetTileRead ? targetTile : undefined,
+  );
+
   const kindledLit = computeVisible(
     width,
     height,
-    tiles,
+    snapGrid.tiles,
     kindledPos,
     kindledEffectiveRadius,
   );
@@ -9272,7 +9489,7 @@ export function kindleCourtyardHearth(
     typeof visionRadiusRead.value === 'number' ? visionRadiusRead.value : 0;
   const visDiff = computeCourtyardHearthVisibilityFromSnapshots(
     floor,
-    grid,
+    snapGrid,
     unrevealedSecretMask,
     playerPosSnap.point,
     visionRadius,
@@ -9292,7 +9509,7 @@ export function kindleCourtyardHearth(
       {
         width,
         height,
-        tiles,
+        tiles: rawTiles,
         secretRooms: secretRoomsSnap.raw,
         playerPos: playerPosSnap.raw,
         visionRadius: visionRadiusRead.value,

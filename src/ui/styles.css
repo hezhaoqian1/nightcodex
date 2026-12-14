@@ -2112,6 +2112,23 @@
   color: var(--nc-text-secondary);
 }
 
+/* R69-B8T R2 (@mon-core [R141-Play-2][P2] + [R143 P1-3]): Place status heading & status chips/empty text inline with baseline alignment & flex:1 1 0 status list so 2-3 chips share Row 1 beside heading instead of stranding heading alone */
+.nc-target-popover > .nc-target-pop-statuses {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 6px;
+}
+
+.nc-target-popover > .nc-target-pop-statuses > .nc-target-pop-section-label {
+  flex-shrink: 0;
+}
+
+.nc-target-popover > .nc-target-pop-statuses > .nc-target-pop-status-list {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .nc-target-pop-clan {
   display: flex;
   flex-direction: column;
@@ -2408,6 +2425,14 @@
 .nc-pact-pop-chip--pos {
   border-color: var(--nc-ally-teal);
   color: var(--nc-jade-bright);
+}
+
+/* R69-B8T (@mon-core [R141-Play-1][P2]): High-contrast 5% floor / 95% ceiling badge (>=7.5:1 across all 13 vision models) */
+.nc-pact-pop-chip--cap {
+  border-color: var(--nc-amber-primary);
+  background: rgba(54, 36, 16, 0.92);
+  color: var(--nc-amber-bright);
+  font-weight: 700;
 }
 
 .nc-pact-pop-chip--neg {
@@ -7559,6 +7584,12 @@
   font-weight: 700;
 }
 
+/* R69-B8T (16781 R134 Ugliest #3): Align [2] meditate key badge to jade/teal matching 13-altar & 15-elite-trial (>=10.5:1 text, >=7.6:1 border) */
+.nc-sanctuary-card--meditate .nc-sanctuary-key {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
 .nc-sanctuary-tag {
   display: inline-flex;
   align-items: center;
@@ -7873,6 +7904,12 @@
   font-variant-numeric: tabular-nums;
   font-size: var(--nc-fs-xs);
   font-weight: 700;
+}
+
+/* R69-B8T (16781 R134 Ugliest #3): Align [2] cautious-skim key badge to jade/teal matching 12-sanctuary, 13-altar & 15-elite-trial */
+.nc-vault-option--skim .nc-vault-option-key {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
 }
 
 .nc-vault-option-tag {
@@ -9151,6 +9188,14 @@
 
 .nc-elite-trial-card > .nc-elite-trial-options > .nc-elite-trial-option > .nc-elite-trial-cta {
   border-top-color: rgba(154, 176, 218, 0.96);
+}
+
+/* R69-B8T R2 ([R143 P2-3]): Keep 58% subpixel top dividers >=3.0:1 across all 13 vision models on :hover/:focus-visible --nc-bg-elevated (#222E4A) without altering R69-B8R resting lock above */
+.nc-elite-trial-card > .nc-elite-trial-options > .nc-elite-trial-option:hover > .nc-elite-trial-downside > .nc-elite-trial-leave-note,
+.nc-elite-trial-card > .nc-elite-trial-options > .nc-elite-trial-option:focus-visible > .nc-elite-trial-downside > .nc-elite-trial-leave-note,
+.nc-elite-trial-card > .nc-elite-trial-options > .nc-elite-trial-option:hover > .nc-elite-trial-cta,
+.nc-elite-trial-card > .nc-elite-trial-options > .nc-elite-trial-option:focus-visible > .nc-elite-trial-cta {
+  border-top-color: rgba(170, 192, 232, 0.98);
 }
 
 .nc-elite-trial-card .nc-nowrap-token {
@@ -10574,6 +10619,11 @@
     row-gap: 1px;
   }
 
+  /* R69-B8T (16781 R134 Top #5): Clear the -1.7px DOM line-box touch between visible Boss section and status row below the 720p 130px fold */
+  .nc-target-popover > .nc-target-pop-boss:not([hidden]) + .nc-target-pop-statuses {
+    margin-top: 2px;
+  }
+
   /* R69-B8C (Audit-R122 #2): Keep multi-enemy .nc-target-pop-switcher single-row & compact at <=780px so Boss stage + intent fit above the 132px fold */
   .nc-target-pop-switcher {
     gap: 2px;
@@ -10661,6 +10711,11 @@
 
   .nc-pact-pop-chip {
     padding: 0 5px;
+  }
+
+  /* R69-B8T R2 ([R143 P2-1]): Tighten chip gap at <=780px when 6-chip clamp/floor breakdown is active */
+  .nc-pact-popover .nc-pact-pop-factors {
+    gap: 3px;
   }
 
   .nc-skill-popover--has-impact .nc-skill-pop-head {
@@ -11922,6 +11977,11 @@
   color: var(--nc-jade-bright);
 }
 
+/* R69-B8T R2 ([R143 P2-3]): Lift bench badge fill to deep jade-night surface matching --bound so :hover/:focus-visible (#222E4A) keeps >=6.8:1 across all 13 vision models (preserving base rule above) */
+.nc-pact-replace-slot .nc-pact-replace-badge.nc-pact-replace-badge--bench {
+  background: rgba(16, 38, 42, 0.92);
+}
+
 .nc-pact-replace-identity {
   display: flex;
   align-items: center;
@@ -12104,6 +12164,101 @@
 
 .nc-pact-replace-diff-chip--neutral {
   border-color: var(--nc-border-strong);
+  color: var(--nc-text-secondary);
+}
+
+/* R69-B8T (16781 R133 Ugliest #3 / R134 Top #4): Compact Pact-Replace header, visual [0] dedup, [1] locked summary & 13-model AA stat deltas (preserving all R12/R22/R63/onboard locked base selectors above) */
+.nc-pact-replace-card > .nc-pact-replace-header {
+  gap: 3px;
+  padding-bottom: 7px;
+}
+
+.nc-pact-replace-header > .nc-pact-replace-target-stats,
+.nc-pact-replace-header > .nc-pact-replace-guidance,
+.nc-pact-replace-header > .nc-pact-replace-recommend-note {
+  padding: 3px 8px;
+  line-height: 1.3;
+}
+
+.nc-pact-replace-subtitle > br.nc-pact-replace-subtitle-extra {
+  display: none;
+}
+
+.nc-pact-replace-subtitle > span.nc-pact-replace-subtitle-extra {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.nc-pact-replace-slot-stats {
+  color: var(--nc-text-primary);
+}
+
+.nc-pact-replace-slot--disabled .nc-pact-replace-slot-stats {
+  color: var(--nc-text-secondary);
+}
+
+.nc-pact-replace-stat-delta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+  padding: 2px 6px;
+  border-radius: 2px;
+  background: rgba(14, 20, 34, 0.78);
+  border: 1px solid #8CA4D4;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.25;
+}
+
+.nc-pact-replace-stat-delta-label {
+  color: var(--nc-text-secondary);
+  font-weight: 600;
+}
+
+.nc-pact-replace-stat-delta-item {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.nc-pact-replace-stat-delta-item--up {
+  color: var(--nc-jade-bright);
+}
+
+.nc-pact-replace-stat-delta-item--down {
+  color: var(--nc-danger-coral);
+}
+
+.nc-pact-replace-stat-delta-item--same {
+  color: var(--nc-text-secondary);
+  font-weight: 500;
+}
+
+.nc-pact-replace-locked-note {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+  padding: 5px 8px;
+  border-radius: 2px;
+  border-left: 2px solid var(--nc-border-strong);
+  background: rgba(25, 34, 56, 0.52);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+}
+
+.nc-pact-replace-locked-tag {
+  color: var(--nc-text-primary);
+  font-weight: 700;
+}
+
+.nc-pact-replace-locked-desc {
   color: var(--nc-text-secondary);
 }
 

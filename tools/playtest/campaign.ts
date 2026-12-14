@@ -1163,8 +1163,9 @@ export function parseBaseCampSubModalPerfSample(
 export async function inspectBaseCampSubModals(
   page: CdpPage,
   label: string,
-  options?: { readonly timeoutMs?: number },
+  options?: { readonly timeoutMs?: number; readonly includeLayoutCheck?: boolean },
 ): Promise<BaseCampSubModalInspectionResult> {
+  const includeLayoutCheck = options?.includeLayoutCheck ?? true;
   const timeoutMs =
     typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
       ? options.timeoutMs
@@ -1467,8 +1468,10 @@ export async function inspectBaseCampSubModals(
         );
       }
       openedSelectors.push(spec.selector);
-      const samples = await readUiLayoutOverflows(page);
-      samplesByCheckpoint.push({ checkpoint: spec.checkpoint, samples });
+      if (includeLayoutCheck) {
+        const samples = await readUiLayoutOverflows(page);
+        samplesByCheckpoint.push({ checkpoint: spec.checkpoint, samples });
+      }
       await page.pressKey('Escape');
       await page.waitAnimationFrame();
       const closed = await waitForVisibility(spec.selector, false);
@@ -1501,6 +1504,33 @@ export async function inspectBaseCampSubModals(
     ...(perfMetrics.length > 0 ? { perfMetrics } : {}),
     errors,
   };
+}
+
+export async function runInterPhaseLayoutCheck(
+  page: CdpPage,
+  label: string,
+  checkpoint: string,
+  screenshotsEnabled: boolean,
+): Promise<string[]> {
+  if (!screenshotsEnabled) {
+    return [];
+  }
+  const failures: string[] = [];
+  try {
+    const samples = await readUiLayoutOverflows(page);
+    for (const s of samples) {
+      if (!isHardUiLayoutViolationKind(s.kind)) {
+        continue;
+      }
+      failures.push(
+        `${label}/${checkpoint}: hard UI layout violation [${s.kind}] ${s.selector} (${s.axis}: ${s.scrollPx}px > ${s.clientPx}px${s.sampleText ? `, "${s.sampleText}"` : ''})`,
+      );
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    failures.push(`${label}/${checkpoint}: readUiLayoutOverflows failed: ${msg}`);
+  }
+  return failures;
 }
 
 export async function runBaseCampCampaign(
@@ -1668,21 +1698,14 @@ export async function runBaseCampCampaign(
     }
 
     const checkInterPhaseLayout = async (checkpoint: string): Promise<void> => {
-      if (options.screenshotsDir === null) {
-        return;
-      }
-      try {
-        const samples = await readUiLayoutOverflows(page);
-        for (const s of samples) {
-          if (!isHardUiLayoutViolationKind(s.kind)) {
-            continue;
-          }
-          failureReasons.push(
-            `${label}/${checkpoint}: hard UI layout violation [${s.kind}] ${s.selector} (${s.axis}: ${s.scrollPx}px > ${s.clientPx}px${s.sampleText ? `, "${s.sampleText}"` : ''})`,
-          );
-        }
-      } catch {
-        // Ignore layout check errors on closed/navigating page
+      const failures = await runInterPhaseLayoutCheck(
+        page,
+        label,
+        checkpoint,
+        options.screenshotsDir !== null,
+      );
+      if (failures.length > 0) {
+        failureReasons.push(...failures);
       }
     };
 
@@ -1768,11 +1791,14 @@ export async function runBaseCampCampaign(
     if (initialSnap.hasEmojiLock) {
       bcErrors.push(`[${label}/basecamp] Found forbidden lock emoji in Base Camp DOM before F5`);
     }
-    await checkInterPhaseLayout('basecamp-initial');
-    await captureShot('basecamp-initial');
+    // [QA-R57-5] Run Codex/Chronicle cold-open LongTask perf gate BEFORE basecamp-initial layout read / PNG readback
+    // on BOTH Clean 60Hz (shots=OFF, includeLayoutCheck=false) and shots=ON (includeLayoutCheck=true). Sits strictly
+    // after Run 1 telemetry collection and before Run 2 resetPerfBuffers so Run 1/Run 2 pacing stays 100% isolated.
     let subModalPerf: readonly BaseCampSubModalPerfMetric[] = [];
-    if (options.screenshotsDir !== null) {
-      const subModalRes = await inspectBaseCampSubModals(page, label);
+    {
+      const subModalRes = await inspectBaseCampSubModals(page, label, {
+        includeLayoutCheck: options.screenshotsDir !== null,
+      });
       if (subModalRes.perfMetrics !== undefined && subModalRes.perfMetrics.length > 0) {
         subModalPerf = subModalRes.perfMetrics;
       }
@@ -1790,6 +1816,8 @@ export async function runBaseCampCampaign(
         }
       }
     }
+    await checkInterPhaseLayout('basecamp-initial');
+    await captureShot('basecamp-initial');
 
     // Locked loadout chip click verification (find by .locked alone so removing aria-disabled fails loudly)
     let lockedChipTested = false;

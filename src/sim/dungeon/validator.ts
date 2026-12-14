@@ -5210,6 +5210,7 @@ function validateCourtyardHearthsCore(
   // 5. Per-hearth validation.
   const seenIds = new Set<string>();
   const seenCoords = new Set<string>();
+  const seenRoomIds = new Set<number>();
   let kindledCount = 0;
   let emberCount = 0;
   let dimCount = 0;
@@ -5342,6 +5343,13 @@ function validateCourtyardHearthsCore(
         `Courtyard hearth ${idLabel} references ambiguous duplicate roomId ${slot.roomId}`,
       );
     } else {
+      if (seenRoomIds.has(slot.roomId)) {
+        errors.push(
+          `Duplicate courtyard hearth roomId ${slot.roomId} at ${idLabel} (at most 1 hearth per distinct room)`,
+        );
+      } else {
+        seenRoomIds.add(slot.roomId);
+      }
       const room = roomById.get(slot.roomId);
       if (room === undefined) {
         errors.push(

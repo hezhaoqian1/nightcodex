@@ -1410,6 +1410,7 @@ export function revealSecretRoom(
   let matchedId: string | null = null;
   let matchedWallPos: Point | null = null;
   const prefixItems: unknown[] = [];
+  let memoizedTiles: Map<number, SafeReadResult> | null = null;
 
   for (let i = 0; i < secretRoomsSnap.length; i++) {
     let rawItem: unknown;
@@ -1442,29 +1443,39 @@ export function revealSecretRoom(
     if (wallPos === null) {
       continue;
     }
-    const wallIdx = wallPos.y * width + wallPos.x;
-    let rawWall: unknown;
-    try {
-      rawWall = gridTiles[wallIdx];
-    } catch {
-      continue;
-    }
-    if (rawWall !== 'wall') {
-      continue;
-    }
     const matched =
       matchById !== null
         ? itemId === matchById
         : matchByPos !== null &&
           wallPos.x === matchByPos.x &&
           wallPos.y === matchByPos.y;
-    if (matched) {
-      matchedIdx = i;
-      matchedItem = candidate;
-      matchedId = itemId;
-      matchedWallPos = wallPos;
-      break;
+    if (!matched) {
+      continue;
     }
+    const wallIdx = wallPos.y * width + wallPos.x;
+    let wallRead: SafeReadResult;
+    const cachedWall = memoizedTiles?.get(wallIdx);
+    if (cachedWall !== undefined) {
+      wallRead = cachedWall;
+    } else {
+      try {
+        wallRead = { ok: true, value: gridTiles[wallIdx] };
+      } catch {
+        wallRead = { ok: false };
+      }
+      if (memoizedTiles === null) {
+        memoizedTiles = new Map<number, SafeReadResult>();
+      }
+      memoizedTiles.set(wallIdx, wallRead);
+    }
+    if (!wallRead.ok || wallRead.value !== 'wall') {
+      continue;
+    }
+    matchedIdx = i;
+    matchedItem = candidate;
+    matchedId = itemId;
+    matchedWallPos = wallPos;
+    break;
   }
 
   if (
@@ -1476,16 +1487,28 @@ export function revealSecretRoom(
     return { floor, revealed: false };
   }
 
+  const matchedWallIdx = matchedWallPos.y * width + matchedWallPos.x;
   const total = width * height;
   const tiles = new Array<TileKind>(total);
   try {
     for (let i = 0; i < total; i++) {
-      tiles[i] = gridTiles[i] as TileKind;
+      if (i === matchedWallIdx) {
+        tiles[i] = 'floor';
+      } else {
+        const cached = memoizedTiles?.get(i);
+        if (cached !== undefined) {
+          if (!cached.ok) {
+            return { floor, revealed: false };
+          }
+          tiles[i] = cached.value as TileKind;
+        } else {
+          tiles[i] = gridTiles[i] as TileKind;
+        }
+      }
     }
   } catch {
     return { floor, revealed: false };
   }
-  tiles[matchedWallPos.y * width + matchedWallPos.x] = 'floor';
 
   const updatedSecret = cloneObjectSafe(
     matchedItem,
@@ -1794,6 +1817,27 @@ function isWalkableTileAtIndex(
   return readTileAtIndex(tiles, index) !== 'wall';
 }
 
+/**
+ * Tri-state per-tile walkability memo (`0 = unread`, `1 = walkable`, `2 = wall`)
+ * so every index in `tiles` is read at most once across endpoint checks and BFS.
+ */
+function isWalkableAtCached(
+  tiles: readonly TileKind[],
+  walkCache: Uint8Array,
+  index: number,
+): boolean {
+  const cached = walkCache[index];
+  if (cached === 1) {
+    return true;
+  }
+  if (cached === 2) {
+    return false;
+  }
+  const walkable = isWalkableTileAtIndex(tiles, index);
+  walkCache[index] = walkable ? 1 : 2;
+  return walkable;
+}
+
 type WalkDistancesResult =
   | { readonly ok: true; readonly dist: Int32Array }
   | { readonly ok: false };
@@ -1886,6 +1930,8 @@ function computeWalkDistances(
     });
   }
 
+  const walkCache = new Uint8Array(total);
+  walkCache[startIdx] = 1;
   const queue = new Int32Array(total);
   const limit = Math.floor(maxDistance);
   let head = 0;
@@ -1916,7 +1962,7 @@ function computeWalkDistances(
       if (dist[nIdx] !== -1) {
         continue;
       }
-      if (!isWalkableTileAtIndex(tiles, nIdx)) {
+      if (!isWalkableAtCached(tiles, walkCache, nIdx)) {
         continue;
       }
       dist[nIdx] = curDist + 1;
@@ -2212,6 +2258,7 @@ function findPathInternal(
   encounterSlotsOverride?: readonly (AdvanceEncounterSlot | null)[],
   precomputedTrapMask?: Uint8Array | null,
   precomputedStaticPoiMask?: Uint8Array | null,
+  walkCacheOverride?: Uint8Array,
 ): readonly Point[] | null {
   const grid = gridSnapshot ?? snapshotValidGrid(floor);
   if (grid === null) {
@@ -2226,11 +2273,21 @@ function findPathInternal(
   }
   const startIdx = fromPos.y * width + fromPos.x;
   const goalIdx = toPos.y * width + toPos.x;
-  if (
-    !isWalkableTileAtIndex(tiles, startIdx) ||
-    !isWalkableTileAtIndex(tiles, goalIdx)
-  ) {
-    return null;
+  if (walkCacheOverride !== undefined) {
+    if (
+      !isWalkableAtCached(tiles, walkCacheOverride, startIdx) ||
+      (goalIdx !== startIdx &&
+        !isWalkableAtCached(tiles, walkCacheOverride, goalIdx))
+    ) {
+      return null;
+    }
+  } else {
+    if (
+      !isWalkableTileAtIndex(tiles, startIdx) ||
+      (goalIdx !== startIdx && !isWalkableTileAtIndex(tiles, goalIdx))
+    ) {
+      return null;
+    }
   }
 
   const safeOptions = isPlainObject(options) ? options : undefined;
@@ -2457,6 +2514,14 @@ function findPathInternal(
   parent.fill(-1);
   const visited = new Uint8Array(total);
   const queue = new Int32Array(total);
+  let walkCache: Uint8Array;
+  if (walkCacheOverride !== undefined) {
+    walkCache = walkCacheOverride;
+  } else {
+    walkCache = new Uint8Array(total);
+    walkCache[startIdx] = 1;
+    walkCache[goalIdx] = 1;
+  }
 
   let head = 0;
   let tail = 0;
@@ -2487,7 +2552,7 @@ function findPathInternal(
       if (visited[nIdx] === 1) {
         continue;
       }
-      if (!isWalkableTileAtIndex(tiles, nIdx)) {
+      if (!isWalkableAtCached(tiles, walkCache, nIdx)) {
         continue;
       }
       if (blocked !== null && blocked[nIdx] === 1) {
@@ -2762,6 +2827,30 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   let playerLos: readonly boolean[] | null = null;
   let echoPlayerLos: readonly boolean[] | null = null;
   let fullLos: readonly boolean[] | null = null;
+  let tilesSnapshot: {
+    readonly grid: ValidGridSnapshot;
+    readonly walkCache: Uint8Array;
+  } | null = null;
+  const ensureTilesSnapshot = (): {
+    readonly grid: ValidGridSnapshot;
+    readonly walkCache: Uint8Array;
+  } => {
+    if (tilesSnapshot === null) {
+      const total = width * height;
+      const snapTiles = new Array<TileKind>(total);
+      const walkCache = new Uint8Array(total);
+      for (let i = 0; i < total; i++) {
+        const tile = readTileAtIndex(tiles, i);
+        snapTiles[i] = tile;
+        walkCache[i] = tile === 'wall' ? 2 : 1;
+      }
+      tilesSnapshot = {
+        grid: { width, height, tiles: snapTiles },
+        walkCache,
+      };
+    }
+    return tilesSnapshot;
+  };
 
   const readVisibleAt = (idx: number): boolean => {
     if (floorVisible === null) {
@@ -2836,7 +2925,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         playerLos = computeVisible(
           width,
           height,
-          tiles,
+          ensureTilesSnapshot().grid.tiles,
           playerPos,
           visionRadiusArg,
         );
@@ -2857,7 +2946,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         playerLos = computeVisible(
           width,
           height,
-          tiles,
+          ensureTilesSnapshot().grid.tiles,
           playerPos,
           visionRadiusArg,
         );
@@ -2867,7 +2956,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
           echoPlayerLos = computeVisible(
             width,
             height,
-            tiles,
+            ensureTilesSnapshot().grid.tiles,
             playerPos,
             echoLosRadius,
           );
@@ -3268,11 +3357,12 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
             openedVaultLeashFloor,
           );
           if (dist > leashRadius) {
+            const tileSnap = ensureTilesSnapshot();
             if (fullLos === null) {
               fullLos = computeVisible(
                 width,
                 height,
-                tiles,
+                tileSnap.grid.tiles,
                 playerPos,
                 width + height,
               );
@@ -3284,10 +3374,11 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
                 slot.pos,
                 playerPos,
                 getStaticObstaclePathOptions(),
-                grid,
+                tileSnap.grid,
                 undefined,
                 activeTrapMask,
                 activeStaticPoiMask,
+                tileSnap.walkCache,
               );
               const walkLeash = leashRadius + WALK_LEASH_BUFFER;
               if (leashPath === null || leashPath.length - 1 > walkLeash) {
@@ -3317,6 +3408,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         ...(fallbackOptions ?? {}),
       };
 
+      const tileSnap = ensureTilesSnapshot();
       let path: readonly Point[] | null;
       if (precomputedFallbackPath !== null) {
         // Reuse the static obstacle-safe path directly when no other unresolved
@@ -3341,10 +3433,11 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
               slot.pos,
               playerPos,
               primaryOptions,
-              grid,
+              tileSnap.grid,
               slots,
               activeTrapMask,
               activeStaticPoiMask,
+              tileSnap.walkCache,
             ) ?? precomputedFallbackPath)
           : precomputedFallbackPath;
       } else {
@@ -3354,20 +3447,22 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
             slot.pos,
             playerPos,
             primaryOptions,
-            grid,
+            tileSnap.grid,
             slots,
             activeTrapMask,
             activeStaticPoiMask,
+            tileSnap.walkCache,
           ) ??
           findPathInternal(
             floor,
             slot.pos,
             playerPos,
             fallbackOptions,
-            grid,
+            tileSnap.grid,
             slots,
             activeTrapMask,
             activeStaticPoiMask,
+            tileSnap.walkCache,
           );
       }
 
