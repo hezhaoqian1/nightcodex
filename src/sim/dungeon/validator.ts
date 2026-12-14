@@ -4777,6 +4777,9 @@ export function validateCourtyardHearths(
   }
 }
 
+const MAX_COURTYARD_HEARTH_VALIDATOR_GRID_CELLS = 1_000_000;
+const MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN = 65_536;
+
 function snapshotOptionalPosListForHearths(
   rawList: unknown,
   label: string,
@@ -4797,6 +4800,12 @@ function snapshotOptionalPosListForHearths(
     return [];
   }
   const len = readSafeArrayLengthOrThrow(rawList);
+  if (len > MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN) {
+    errors.push(
+      `Invalid ${label}: array length (${len}) exceeds maximum ${MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN}`,
+    );
+    return [];
+  }
   const points: Point[] = [];
   for (let i = 0; i < len; i++) {
     readState.index = i;
@@ -4826,57 +4835,61 @@ function validateCourtyardHearthsCore(
 ): CourtyardHearthValidationResult {
   const errors: string[] = [];
 
-  // 1. Single-pass upfront snapshot of hearths (guarded by readSafeArrayLengthOrThrow).
+  // 1. Single-pass upfront snapshot of hearths (guarded by readSafeArrayLengthOrThrow
+  //    and bounded by COURTYARD_HEARTH_MAX_COUNT before allocation/iteration).
   readState.context = 'hearths';
   readState.index = -1;
   const rawHearthsLength = readSafeArrayLengthOrThrow(hearths);
-  const hearthSnapshots: Array<CourtyardHearthSnapshot | string> = new Array<
-    CourtyardHearthSnapshot | string
-  >(rawHearthsLength);
-  for (let i = 0; i < rawHearthsLength; i++) {
-    readState.index = i;
-    const rawHearth: unknown = hearths[i];
-    if (!isPlainObjectStrict(rawHearth)) {
-      hearthSnapshots[i] = Array.isArray(rawHearth)
-        ? '[array]'
-        : formatValue(rawHearth);
-      continue;
-    }
-    const hObj = rawHearth as Record<string, unknown>;
-    const id = hObj['id'];
-    const rawPos = hObj['pos'];
-    let pos: Point | null = null;
-    let posInvalidLabel: string | null = null;
-    if (isPlainObjectStrict(rawPos)) {
-      const pObj = rawPos as Record<string, unknown>;
-      const px = pObj['x'];
-      const py = pObj['y'];
-      if (typeof px === 'number' && typeof py === 'number') {
-        pos = Object.freeze({ x: px, y: py });
-      } else {
-        posInvalidLabel = `(${formatValue(px)}, ${formatValue(py)})`;
+  const hearthSnapshots: Array<CourtyardHearthSnapshot | string> =
+    rawHearthsLength <= COURTYARD_HEARTH_MAX_COUNT
+      ? new Array<CourtyardHearthSnapshot | string>(rawHearthsLength)
+      : [];
+  if (rawHearthsLength <= COURTYARD_HEARTH_MAX_COUNT) {
+    for (let i = 0; i < rawHearthsLength; i++) {
+      readState.index = i;
+      const rawHearth: unknown = hearths[i];
+      if (!isPlainObjectStrict(rawHearth)) {
+        hearthSnapshots[i] = Array.isArray(rawHearth)
+          ? '[array]'
+          : formatValue(rawHearth);
+        continue;
       }
-    } else {
-      posInvalidLabel = Array.isArray(rawPos) ? '[array]' : formatValue(rawPos);
+      const hObj = rawHearth as Record<string, unknown>;
+      const id = hObj['id'];
+      const rawPos = hObj['pos'];
+      let pos: Point | null = null;
+      let posInvalidLabel: string | null = null;
+      if (isPlainObjectStrict(rawPos)) {
+        const pObj = rawPos as Record<string, unknown>;
+        const px = pObj['x'];
+        const py = pObj['y'];
+        if (typeof px === 'number' && typeof py === 'number') {
+          pos = Object.freeze({ x: px, y: py });
+        } else {
+          posInvalidLabel = `(${formatValue(px)}, ${formatValue(py)})`;
+        }
+      } else {
+        posInvalidLabel = Array.isArray(rawPos) ? '[array]' : formatValue(rawPos);
+      }
+      const roomId = hObj['roomId'];
+      const state = hObj['state'];
+      const turnsRemaining = hObj['turnsRemaining'];
+      const kindledRadius = hObj['kindledRadius'];
+      const emberRadius = hObj['emberRadius'];
+      hearthSnapshots[i] = Object.freeze({
+        index: i,
+        id,
+        pos,
+        posInvalidLabel,
+        roomId,
+        state,
+        turnsRemaining,
+        kindledRadius,
+        emberRadius,
+      });
     }
-    const roomId = hObj['roomId'];
-    const state = hObj['state'];
-    const turnsRemaining = hObj['turnsRemaining'];
-    const kindledRadius = hObj['kindledRadius'];
-    const emberRadius = hObj['emberRadius'];
-    hearthSnapshots[i] = Object.freeze({
-      index: i,
-      id,
-      pos,
-      posInvalidLabel,
-      roomId,
-      state,
-      turnsRemaining,
-      kindledRadius,
-      emberRadius,
-    });
+    readState.index = -1;
   }
-  readState.index = -1;
 
   // 2. Single-pass upfront snapshot of all required floor properties.
   readState.context = 'floor.width';
@@ -4910,15 +4923,27 @@ function validateCourtyardHearthsCore(
   readState.context = 'floor.encounters';
   const rawEncounters = floor.encounters;
 
+  const widthValid = Number.isInteger(width) && width >= 1;
+  const heightValid = Number.isInteger(height) && height >= 1;
+  const dimsValid = widthValid && heightValid;
+  const expectedTiles = dimsValid ? width * height : 0;
+  const expectedTilesSafe =
+    dimsValid &&
+    Number.isSafeInteger(expectedTiles) &&
+    expectedTiles >= 1 &&
+    expectedTiles <= MAX_COURTYARD_HEARTH_VALIDATOR_GRID_CELLS;
+
   readState.context = 'floor.tiles';
   const tilesArrayValid = Array.isArray(rawTiles);
   const rawTilesLength = tilesArrayValid
     ? readSafeArrayLengthOrThrow(rawTiles)
     : 0;
-  const tiles: TileKind[] = tilesArrayValid
+  const canSnapshotTiles =
+    tilesArrayValid && expectedTilesSafe && rawTilesLength === expectedTiles;
+  const tiles: TileKind[] = canSnapshotTiles
     ? new Array<TileKind>(rawTilesLength)
     : [];
-  if (tilesArrayValid) {
+  if (canSnapshotTiles) {
     for (let i = 0; i < rawTilesLength; i++) {
       readState.index = i;
       tiles[i] = rawTiles[i] as TileKind;
@@ -4943,37 +4968,43 @@ function validateCourtyardHearthsCore(
   const roomById = new Map<number, RoomSnapshot>();
   const duplicateRoomIds = new Set<number>();
   if (roomsArrayValid) {
-    for (let i = 0; i < rawRoomsLength; i++) {
-      readState.index = i;
-      const rawRoom: Room | undefined = rawRooms[i];
-      if (rawRoom === undefined || !isPlainObjectStrict(rawRoom)) {
-        continue;
-      }
-      const id = rawRoom.id;
-      const rx = rawRoom.x;
-      const ry = rawRoom.y;
-      const rw = rawRoom.width;
-      const rh = rawRoom.height;
-      const kind = rawRoom.kind;
-      const snap: RoomSnapshot = Object.freeze({
-        id,
-        x: rx,
-        y: ry,
-        width: rw,
-        height: rh,
-        center: null,
-        centerInvalidLabel: null,
-        kind,
-      });
-      if (Number.isInteger(id)) {
-        if (roomById.has(id)) {
-          duplicateRoomIds.add(id);
-        } else {
-          roomById.set(id, snap);
+    if (rawRoomsLength > MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN) {
+      errors.push(
+        `Invalid floor.rooms: array length (${rawRoomsLength}) exceeds maximum ${MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN}`,
+      );
+    } else {
+      for (let i = 0; i < rawRoomsLength; i++) {
+        readState.index = i;
+        const rawRoom: Room | undefined = rawRooms[i];
+        if (rawRoom === undefined || !isPlainObjectStrict(rawRoom)) {
+          continue;
+        }
+        const id = rawRoom.id;
+        const rx = rawRoom.x;
+        const ry = rawRoom.y;
+        const rw = rawRoom.width;
+        const rh = rawRoom.height;
+        const kind = rawRoom.kind;
+        const snap: RoomSnapshot = Object.freeze({
+          id,
+          x: rx,
+          y: ry,
+          width: rw,
+          height: rh,
+          center: null,
+          centerInvalidLabel: null,
+          kind,
+        });
+        if (Number.isInteger(id)) {
+          if (roomById.has(id)) {
+            duplicateRoomIds.add(id);
+          } else {
+            roomById.set(id, snap);
+          }
         }
       }
+      readState.index = -1;
     }
-    readState.index = -1;
   } else {
     errors.push(`Invalid floor.rooms: expected array (${formatValue(rawRooms)})`);
   }
@@ -5033,50 +5064,71 @@ function validateCourtyardHearthsCore(
       );
     } else {
       const srLen = readSafeArrayLengthOrThrow(rawSecretRooms);
-      for (let i = 0; i < srLen; i++) {
-        readState.index = i;
-        const rawSr: unknown = rawSecretRooms[i];
-        if (!isPlainObjectStrict(rawSr)) {
-          continue;
-        }
-        const srObj = rawSr as Record<string, unknown>;
-        const srPos = srObj['pos'];
-        if (isPlainObjectStrict(srPos)) {
-          const p = srPos as Record<string, unknown>;
-          const px = p['x'];
-          const py = p['y'];
-          if (typeof px === 'number' && typeof py === 'number') {
-            secretOverlapPositions.push({ x: px, y: py });
+      if (srLen > MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN) {
+        errors.push(
+          `Invalid floor.secretRooms: array length (${srLen}) exceeds maximum ${MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN}`,
+        );
+      } else {
+        let totalChamberTiles = 0;
+        for (let i = 0; i < srLen; i++) {
+          readState.index = i;
+          const rawSr: unknown = rawSecretRooms[i];
+          if (!isPlainObjectStrict(rawSr)) {
+            continue;
           }
-        }
-        const srCw = srObj['crackedWallPos'];
-        if (isPlainObjectStrict(srCw)) {
-          const p = srCw as Record<string, unknown>;
-          const px = p['x'];
-          const py = p['y'];
-          if (typeof px === 'number' && typeof py === 'number') {
-            const cwPt: Point = { x: px, y: py };
-            secretOverlapPositions.push(cwPt);
-            secretEntryPositions.push(cwPt);
+          const srObj = rawSr as Record<string, unknown>;
+          const srPos = srObj['pos'];
+          if (isPlainObjectStrict(srPos)) {
+            const p = srPos as Record<string, unknown>;
+            const px = p['x'];
+            const py = p['y'];
+            if (typeof px === 'number' && typeof py === 'number') {
+              secretOverlapPositions.push({ x: px, y: py });
+            }
           }
-        }
-        const rawChambers = srObj['chamberTiles'];
-        if (Array.isArray(rawChambers)) {
-          const ctLen = readSafeArrayLengthOrThrow(rawChambers);
-          for (let j = 0; j < ctLen; j++) {
-            const ct: unknown = rawChambers[j];
-            if (isPlainObjectStrict(ct)) {
-              const p = ct as Record<string, unknown>;
-              const px = p['x'];
-              const py = p['y'];
-              if (typeof px === 'number' && typeof py === 'number') {
-                secretOverlapPositions.push({ x: px, y: py });
+          const srCw = srObj['crackedWallPos'];
+          if (isPlainObjectStrict(srCw)) {
+            const p = srCw as Record<string, unknown>;
+            const px = p['x'];
+            const py = p['y'];
+            if (typeof px === 'number' && typeof py === 'number') {
+              const cwPt: Point = { x: px, y: py };
+              secretOverlapPositions.push(cwPt);
+              secretEntryPositions.push(cwPt);
+            }
+          }
+          const rawChambers = srObj['chamberTiles'];
+          if (Array.isArray(rawChambers)) {
+            const ctLen = readSafeArrayLengthOrThrow(rawChambers);
+            if (ctLen > MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN) {
+              errors.push(
+                `Invalid floor.secretRooms[${i}].chamberTiles: array length (${ctLen}) exceeds maximum ${MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN}`,
+              );
+            } else if (
+              totalChamberTiles + ctLen >
+              MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN
+            ) {
+              errors.push(
+                `Invalid floor.secretRooms[${i}].chamberTiles: cumulative chamberTiles total (${totalChamberTiles + ctLen}) exceeds maximum ${MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN}`,
+              );
+            } else {
+              totalChamberTiles += ctLen;
+              for (let j = 0; j < ctLen; j++) {
+                const ct: unknown = rawChambers[j];
+                if (isPlainObjectStrict(ct)) {
+                  const p = ct as Record<string, unknown>;
+                  const px = p['x'];
+                  const py = p['y'];
+                  if (typeof px === 'number' && typeof py === 'number') {
+                    secretOverlapPositions.push({ x: px, y: py });
+                  }
+                }
               }
             }
           }
         }
+        readState.index = -1;
       }
-      readState.index = -1;
     }
   }
 
@@ -5090,38 +5142,47 @@ function validateCourtyardHearthsCore(
     );
   } else {
     const encLen = readSafeArrayLengthOrThrow(rawEncounters);
-    for (let i = 0; i < encLen; i++) {
-      readState.index = i;
-      const rawEnc: unknown = rawEncounters[i];
-      if (!isPlainObjectStrict(rawEnc)) {
-        continue;
-      }
-      const encObj = rawEnc as Record<string, unknown>;
-      const resolved = encObj['resolved'];
-      if (resolved === true) {
-        continue;
-      }
-      const rawPos = encObj['pos'];
-      if (isPlainObjectStrict(rawPos)) {
-        const p = rawPos as Record<string, unknown>;
-        const px = p['x'];
-        const py = p['y'];
-        if (typeof px === 'number' && typeof py === 'number') {
-          unresolvedEncounterPositions.push({ x: px, y: py });
+    if (encLen > MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN) {
+      errors.push(
+        `Invalid floor.encounters: array length (${encLen}) exceeds maximum ${MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN}`,
+      );
+    } else {
+      for (let i = 0; i < encLen; i++) {
+        readState.index = i;
+        const rawEnc: unknown = rawEncounters[i];
+        if (!isPlainObjectStrict(rawEnc)) {
+          continue;
+        }
+        const encObj = rawEnc as Record<string, unknown>;
+        const resolved = encObj['resolved'];
+        if (resolved === true) {
+          continue;
+        }
+        const rawPos = encObj['pos'];
+        if (isPlainObjectStrict(rawPos)) {
+          const p = rawPos as Record<string, unknown>;
+          const px = p['x'];
+          const py = p['y'];
+          if (typeof px === 'number' && typeof py === 'number') {
+            unresolvedEncounterPositions.push({ x: px, y: py });
+          }
         }
       }
+      readState.index = -1;
     }
-    readState.index = -1;
   }
 
   // 3. Validate floor dimensions, grid, and floorIndex.
-  const widthValid = Number.isInteger(width) && width >= 1;
-  const heightValid = Number.isInteger(height) && height >= 1;
   if (!widthValid) {
     errors.push(`Invalid floor width: ${formatValue(width)} (expected integer >= 1)`);
   }
   if (!heightValid) {
     errors.push(`Invalid floor height: ${formatValue(height)} (expected integer >= 1)`);
+  }
+  if (dimsValid && !expectedTilesSafe) {
+    errors.push(
+      `Floor dimensions ${width}x${height} (${expectedTiles} tiles) exceed maximum supported grid size ${MAX_COURTYARD_HEARTH_VALIDATOR_GRID_CELLS}`,
+    );
   }
   const floorIndexValid = Number.isInteger(floorIndex) && floorIndex >= 1;
   if (!floorIndexValid) {
@@ -5129,16 +5190,15 @@ function validateCourtyardHearthsCore(
       `Invalid floorIndex: ${formatValue(floorIndex)} (expected integer >= 1)`,
     );
   }
-  const dimsValid = widthValid && heightValid;
-  const expectedTiles = dimsValid ? width * height : 0;
   if (!tilesArrayValid) {
     errors.push(`Invalid floor.tiles: expected array (${formatValue(rawTiles)})`);
-  } else if (dimsValid && tiles.length !== expectedTiles) {
+  } else if (dimsValid && rawTilesLength !== expectedTiles) {
     errors.push(
-      `floor.tiles.length (${tiles.length}) does not match width * height (${expectedTiles})`,
+      `floor.tiles.length (${rawTilesLength}) does not match width * height (${expectedTiles})`,
     );
   }
-  const gridUsable = dimsValid && tilesArrayValid && tiles.length === expectedTiles;
+  const gridUsable =
+    expectedTilesSafe && tilesArrayValid && rawTilesLength === expectedTiles;
 
   // 4. Floor-rule gating and count checks.
   const hearthCount = rawHearthsLength;
@@ -5162,7 +5222,7 @@ function validateCourtyardHearthsCore(
   let secretEntryMask: Uint8Array | null = null;
   const overlapReasonByTile = new Map<number, string>();
 
-  if (gridUsable && hearthCount > 0) {
+  if (gridUsable && hearthSnapshots.length > 0) {
     const markOverlap = (pt: Point | null, reason: string): void => {
       if (pt !== null && isPointInBounds(pt, width, height)) {
         const idx = pt.y * width + pt.x;
