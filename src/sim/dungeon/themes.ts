@@ -3201,33 +3201,64 @@ export function advancePatrolLanterns(
 
   for (let i = 0; i < items.length; i++) {
     const lantern = items[i];
-    if (!isNonArrayObject(lantern)) {
+    if (lantern === undefined || lantern === null || typeof lantern !== 'object') {
       result[i] = lantern as unknown as PatrolLanternNode;
       continue;
     }
+    let isLanternArr: boolean;
+    try {
+      isLanternArr = Array.isArray(lantern);
+    } catch {
+      return lanterns;
+    }
+    if (isLanternArr) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
+    }
+
     const routeRead = tryReadProp(lantern, 'route');
-    if (!routeRead.ok) {
-      result[i] = lantern as unknown as PatrolLanternNode;
-      continue;
-    }
-    const rawRoute = routeRead.value;
-    const len = tryReadArrayLength(rawRoute);
-    if (len === null || len === 0 || !safeIsArray(rawRoute)) {
-      result[i] = lantern as unknown as PatrolLanternNode;
-      continue;
-    }
     const routeIndexRead = tryReadProp(lantern, 'routeIndex');
     const idRead = tryReadProp(lantern, 'id');
     const lightRadiusRead = tryReadProp(lantern, 'lightRadius');
-    if (!routeIndexRead.ok || !idRead.ok || !lightRadiusRead.ok) {
+    if (
+      !routeRead.ok ||
+      !routeIndexRead.ok ||
+      !idRead.ok ||
+      !lightRadiusRead.ok
+    ) {
+      return lanterns;
+    }
+
+    const rawRoute = routeRead.value;
+    if (rawRoute === undefined || rawRoute === null || typeof rawRoute !== 'object') {
       result[i] = lantern as unknown as PatrolLanternNode;
       continue;
     }
+    let isRouteArr: boolean;
+    try {
+      isRouteArr = Array.isArray(rawRoute);
+    } catch {
+      return lanterns;
+    }
+    if (!isRouteArr) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
+    }
+    const len = tryReadArrayLength(rawRoute);
+    if (len === null) {
+      return lanterns;
+    }
+    if (len === 0) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
+    }
+
     const rawRouteIndex = routeIndexRead.value;
-    const baseIndex = normalizeRouteIndex(
-      typeof rawRouteIndex === 'number' ? rawRouteIndex : Number.NaN,
-      len,
-    );
+    if (typeof rawRouteIndex !== 'number' || !Number.isFinite(rawRouteIndex)) {
+      result[i] = lantern as unknown as PatrolLanternNode;
+      continue;
+    }
+    const baseIndex = normalizeRouteIndex(rawRouteIndex, len);
     const nextIndex = (baseIndex + (safeSteps % len)) % len;
     result[i] = {
       id: idRead.value as string,
