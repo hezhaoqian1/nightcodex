@@ -6660,10 +6660,11 @@ export function mountHud(
       boss != null && Array.isArray(boss.phaseThresholdsBp)
         ? boss.phaseThresholdsBp.join(',')
         : '';
+    const bossCharge = boss?.charge;
     const bossSig = boss
       ? `${boss.phase}/${boss.maxPhases}|${boss.phaseTitle}|${bossThresholdsSig}|${boss.intentSummary ?? ''}|${
-          boss.charge
-            ? `${boss.charge.ultimateName}|${boss.charge.remainingTurns}|${boss.charge.targetSummary}|${boss.charge.interruptLabel}|${boss.charge.pierceShield === true ? 1 : 0}`
+          bossCharge
+            ? `${bossCharge.ultimateName}|${bossCharge.remainingTurns}|${bossCharge.targetSummary}|${bossCharge.interruptLabel}|${bossCharge.pierceShield === true ? 1 : 0}`
             : ''
         }`
       : '';
@@ -6941,11 +6942,19 @@ export function mountHud(
       targetPopStats.replaceChildren(...statChips);
 
       // 2. Intent section
+      // R69-B8S R2 ([R142-3][P2]): Snapshot bossStage, bossStage.charge & charge.interruptLabel once per render (zero TOCTOU multi-read)
+      const bossStage = unit.isBoss ? battle.bossStage : undefined;
+      const bossCharge = bossStage != null ? bossStage.charge : undefined;
+      const rawBossInterrupt = bossCharge != null ? bossCharge.interruptLabel : undefined;
+      const hoistedBossInterrupt =
+        typeof rawBossInterrupt === 'string' ? rawBossInterrupt.trim() : '';
+
       const intentChildren: HTMLElement[] = [];
       const intentHead = createEl('div', 'nc-target-pop-intent-head');
       const intentLabelEl = createEl('span', 'nc-target-pop-section-label', '本回合意图');
       intentHead.appendChild(intentLabelEl);
 
+      let displayedIntentSkillName = '';
       if (intent !== null) {
         if (intent.actsFirst === true) {
           const firstBadge = createEl(
@@ -6956,12 +6965,10 @@ export function mountHud(
           intentHead.appendChild(firstBadge);
         }
         // R69-B8K ([R132-1][R128-Play-1]): Hoist Boss charge interrupt cue directly into targetPopIntent so it stays above the 123px 720p fold for both solo & multi-foe Boss battles
-        const hoistedBossInterrupt =
-          unit.isBoss && typeof battle.bossStage?.charge?.interruptLabel === 'string'
-            ? battle.bossStage.charge.interruptLabel.trim()
-            : '';
-        const rawSkillName = typeof intent.skillName === 'string' ? intent.skillName.trim() : '';
+        const rawIntentSkill = intent.skillName;
+        const rawSkillName = typeof rawIntentSkill === 'string' ? rawIntentSkill.trim() : '';
         if (rawSkillName.length > 0) {
+          displayedIntentSkillName = rawSkillName;
           intentHead.appendChild(createEl('span', 'nc-skill-pop-badge', `「${rawSkillName}」`));
         }
         const hasChargeTurns =
@@ -7013,10 +7020,8 @@ export function mountHud(
         }
       } else {
         intentChildren.push(intentHead);
-        const bossFallback =
-          unit.isBoss && typeof battle.bossStage?.intentSummary === 'string'
-            ? battle.bossStage.intentSummary.trim()
-            : '';
+        const rawBossSummary = bossStage != null ? bossStage.intentSummary : undefined;
+        const bossFallback = typeof rawBossSummary === 'string' ? rawBossSummary.trim() : '';
         const intentEmpty = createEl(
           'p',
           'nc-target-pop-intent-text nc-target-pop-intent-text--empty',
@@ -7024,13 +7029,9 @@ export function mountHud(
         );
         intentChildren.push(intentEmpty);
       }
-      const finalHoistedBossInterrupt =
-        unit.isBoss && typeof battle.bossStage?.charge?.interruptLabel === 'string'
-          ? battle.bossStage.charge.interruptLabel.trim()
-          : '';
-      if (finalHoistedBossInterrupt.length > 0) {
+      if (hoistedBossInterrupt.length > 0) {
         intentChildren.push(
-          createEl('div', 'nc-target-pop-boss-interrupt', `破招要点：${finalHoistedBossInterrupt}`),
+          createEl('div', 'nc-target-pop-boss-interrupt', `破招要点：${hoistedBossInterrupt}`),
         );
       }
       targetPopIntent.replaceChildren(...intentChildren);
@@ -7170,17 +7171,15 @@ export function mountHud(
         targetPopAffixes.replaceChildren();
       }
 
-      // 4c. Boss stage section (only when locked target is Boss and battle.bossStage is present)
-      const bossStage = unit.isBoss ? battle.bossStage : undefined;
+      // 4c. Boss stage section (reusing single-read bossStage & bossCharge snapshots from above)
       if (bossStage != null) {
         targetPopBoss.hidden = false;
         const bossChildren: HTMLElement[] = [];
         const safePhase = safeInt(bossStage.phase, 1);
         const safeMaxPhases = safeInt(bossStage.maxPhases, 1, 2);
-        const phaseTitle =
-          typeof bossStage.phaseTitle === 'string' && bossStage.phaseTitle.trim().length > 0
-            ? ` · ${bossStage.phaseTitle.trim()}`
-            : '';
+        const rawPhaseTitle = bossStage.phaseTitle;
+        const trimmedPhaseTitle = typeof rawPhaseTitle === 'string' ? rawPhaseTitle.trim() : '';
+        const phaseTitle = trimmedPhaseTitle.length > 0 ? ` · ${trimmedPhaseTitle}` : '';
         const bossPhaseEl = createEl(
           'div',
           'nc-target-pop-boss-phase',
@@ -7191,12 +7190,13 @@ export function mountHud(
         );
         bossChildren.push(bossPhaseEl);
 
+        const rawThresholds = bossStage.phaseThresholdsBp;
         if (
           safePhase < safeMaxPhases &&
-          Array.isArray(bossStage.phaseThresholdsBp) &&
-          bossStage.phaseThresholdsBp.length > 0
+          Array.isArray(rawThresholds) &&
+          rawThresholds.length > 0
         ) {
-          const thresholds = bossStage.phaseThresholdsBp
+          const thresholds = rawThresholds
             .slice(Math.max(0, safePhase - 1))
             .filter((bp): bp is number => typeof bp === 'number' && Number.isFinite(bp) && bp > 0)
             .map((bp) => `${Math.round(bp / 100)}%`);
@@ -7211,26 +7211,22 @@ export function mountHud(
           }
         }
 
-        const charge = bossStage.charge;
-        if (charge != null) {
-          const rem = safeInt(charge.remainingTurns, 0);
-          const ultName =
-            typeof charge.ultimateName === 'string' && charge.ultimateName.trim().length > 0
-              ? charge.ultimateName.trim()
-              : '镇守绝技';
-          const targetSum =
-            typeof charge.targetSummary === 'string' && charge.targetSummary.trim().length > 0
-              ? ` · 目标 ${charge.targetSummary.trim()}`
-              : '';
-          const pierceTag = charge.pierceShield === true ? '（穿盾）' : '';
+        if (bossCharge != null) {
+          const rawRem = bossCharge.remainingTurns;
+          const rem = safeInt(rawRem, 0);
+          const rawUltName = bossCharge.ultimateName;
+          const trimmedUltName = typeof rawUltName === 'string' ? rawUltName.trim() : '';
+          const ultName = trimmedUltName.length > 0 ? trimmedUltName : '镇守绝技';
+          const rawTargetSum = bossCharge.targetSummary;
+          const trimmedTargetSum = typeof rawTargetSum === 'string' ? rawTargetSum.trim() : '';
+          const pierceTag = bossCharge.pierceShield === true ? '（穿盾）' : '';
           const timingLabel = rem <= 1 ? '本回合释放' : `余 ${rem} 回合`;
-          bossChildren.push(
-            createEl(
-              'div',
-              'nc-target-pop-boss-charge',
-              `蓄力绝技「${ultName}」· ${timingLabel}${targetSum}${pierceTag}`,
-            ),
-          );
+          // R69-B8S (16781 R132 Ugliest #1): When intentHead right above already shows 「ultName」, use compact charge summary so final-phase phase+charge fits on 1 crisp row at both 720p & 1080p
+          const chargeText =
+            displayedIntentSkillName.length > 0 && displayedIntentSkillName === ultName
+              ? `绝技 · ${timingLabel}${trimmedTargetSum.length > 0 ? ` · ${trimmedTargetSum}` : ''}${pierceTag}`
+              : `蓄力绝技「${ultName}」· ${timingLabel}${trimmedTargetSum.length > 0 ? ` · 目标 ${trimmedTargetSum}` : ''}${pierceTag}`;
+          bossChildren.push(createEl('div', 'nc-target-pop-boss-charge', chargeText));
         }
         targetPopBoss.replaceChildren(...bossChildren);
       } else if (!targetPopBoss.hidden || hasElementChildrenSafe(targetPopBoss)) {
@@ -8237,12 +8233,13 @@ export function mountHud(
       }
 
       const detailParts: string[] = [];
+      // R69-B8S (@mon-core [R140-Play-1]): Include compact conversion note （每2点-1%） matching combat.ts HOSTILITY_PENALTY_BP=50 without triggering 720p line-wrap
       if (safeTargetH !== null && safeFloorH !== null) {
-        detailParts.push(`敌意来源：单体 ${safeTargetH} + 本层 ${safeFloorH}`);
+        detailParts.push(`敌意来源：单体 ${safeTargetH} + 本层 ${safeFloorH}（每2点-1%）`);
       } else if (safeTargetH !== null) {
-        detailParts.push(`敌意来源：单体 ${safeTargetH}`);
+        detailParts.push(`敌意来源：单体 ${safeTargetH}（每2点-1%）`);
       } else if (safeFloorH !== null) {
-        detailParts.push(`敌意来源：本层 ${safeFloorH}`);
+        detailParts.push(`敌意来源：本层 ${safeFloorH}（每2点-1%）`);
       }
       if (safeEnrage > 0) {
         detailParts.push(`激怒×${safeEnrage}`);

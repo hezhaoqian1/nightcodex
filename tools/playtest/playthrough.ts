@@ -889,6 +889,138 @@ export function shouldCaptureVaultApproachShot(
 }
 
 /**
+ * Shots=ON-only pre-modal capture predicate for Floor 3 (`[WORLD-VIS-3F-INLAY-AND-SEAL-CADENCE]`,
+ * `@mon-world 0e914dca` Pass 2a-seal-cadence Sub-Pass 2 3x3 stepped threshold inlays across all 6
+ * framed special-room markers: boss, elite, vault, altar, sanctuary, relic). Triggers once on
+ * `floor === 3` while non-modalized at Chebyshev distance 1..2 from any visible unresolved special
+ * landmark so VisualQA can inspect 3x3 floor inlays unobstructed.
+ */
+export function shouldCaptureFloor3SpecialRoomApproachShot(
+  state: RunState,
+  dom:
+    | Partial<
+        Pick<
+          DomSnapshot,
+          | 'shrineOpen'
+          | 'sanctuaryOpen'
+          | 'vaultOpen'
+          | 'altarOpen'
+          | 'eliteTrialOpen'
+          | 'pactReplaceOpen'
+          | 'baseCampOpen'
+          | 'settlementOpen'
+        >
+      >
+    | null
+    | undefined,
+): boolean {
+  if (
+    state == null ||
+    dom == null ||
+    state.phase !== 'explore' ||
+    state.floor !== 3 ||
+    hasActivePendingExploreOffer(state) ||
+    dom.shrineOpen === true ||
+    dom.sanctuaryOpen === true ||
+    dom.vaultOpen === true ||
+    dom.altarOpen === true ||
+    dom.eliteTrialOpen === true ||
+    dom.pactReplaceOpen === true ||
+    dom.baseCampOpen === true ||
+    dom.settlementOpen === true
+  ) {
+    return false;
+  }
+  const dungeon = state.dungeon;
+  if (dungeon == null) {
+    return false;
+  }
+  const width =
+    typeof dungeon.width === 'number' && Number.isInteger(dungeon.width) && dungeon.width > 0
+      ? dungeon.width
+      : 0;
+  const height =
+    typeof dungeon.height === 'number' && Number.isInteger(dungeon.height) && dungeon.height > 0
+      ? dungeon.height
+      : 0;
+  const px = dungeon.playerPos?.x;
+  const py = dungeon.playerPos?.y;
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    typeof px !== 'number' ||
+    typeof py !== 'number' ||
+    !Number.isInteger(px) ||
+    !Number.isInteger(py) ||
+    !Array.isArray(dungeon.visible)
+  ) {
+    return false;
+  }
+  const isVisibleApproachPos = (pos: { readonly x?: unknown; readonly y?: unknown } | null | undefined): boolean => {
+    if (pos == null) return false;
+    const nx = pos.x;
+    const ny = pos.y;
+    if (
+      typeof nx !== 'number' ||
+      typeof ny !== 'number' ||
+      !Number.isInteger(nx) ||
+      !Number.isInteger(ny) ||
+      nx < 0 ||
+      nx >= width ||
+      ny < 0 ||
+      ny >= height
+    ) {
+      return false;
+    }
+    const cheb = Math.max(Math.abs(nx - px), Math.abs(ny - py));
+    return cheb >= 1 && cheb <= 2 && dungeon.visible[ny * width + nx] === true;
+  };
+  if (Array.isArray(dungeon.encounters)) {
+    for (const enc of dungeon.encounters) {
+      if (enc != null && enc.resolved !== true && enc.tier === 'boss' && isVisibleApproachPos(enc.pos)) {
+        return true;
+      }
+    }
+  }
+  if (state.eliteTrialMode === true && Array.isArray(dungeon.eliteTrials)) {
+    for (const trial of dungeon.eliteTrials) {
+      if (trial != null && trial.resolved !== true && isVisibleApproachPos(trial.pos)) {
+        return true;
+      }
+    }
+  }
+  if (state.vaultMode === true && Array.isArray(dungeon.vaults)) {
+    for (const vault of dungeon.vaults) {
+      if (vault != null && vault.opened !== true && isVisibleApproachPos(vault.pos)) {
+        return true;
+      }
+    }
+  }
+  if (state.altarMode === true && Array.isArray(dungeon.altars)) {
+    for (const altar of dungeon.altars) {
+      if (altar != null && altar.used !== true && isVisibleApproachPos(altar.pos)) {
+        return true;
+      }
+    }
+  }
+  if (state.sanctuaryMode === true && Array.isArray(dungeon.sanctuaries)) {
+    for (const sanctuary of dungeon.sanctuaries) {
+      if (sanctuary != null && sanctuary.used !== true && isVisibleApproachPos(sanctuary.pos)) {
+        return true;
+      }
+    }
+  }
+  if (Array.isArray(dungeon.shrines)) {
+    for (const shrine of dungeon.shrines) {
+      if (shrine != null && shrine.claimed !== true && isVisibleApproachPos(shrine.pos)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Flags mixed `screenshotsEnabled=true` vs `false` across a set of runs compared side-by-side
  * for performance metrics (Chromium PNG capture readback adds compositor/GC overhead).
  */
@@ -1263,37 +1395,55 @@ export function resolveBattleTargetPactUnlockState(
   if (battle == null || !Array.isArray(battle.enemies) || battle.enemies.length === 0) {
     return { unlocked: false, targetUid: null };
   }
+  const isLivingEnemy = (
+    e: NonNullable<RunState['battle']>['enemies'][number] | null | undefined,
+  ): e is NonNullable<RunState['battle']>['enemies'][number] =>
+    e != null && typeof e.hp === 'number' && Number.isFinite(e.hp) && e.hp > 0;
+  // Mirrors src/ui/liveAdapter.ts:21405-21428 & ExploreScene.ts:11236-11240:
+  // selectedTargetIndex (living finite hp) -> battle.pactTargetUid (non-blank living) -> first living enemy.
   const indexed =
     selectedTargetIndex !== undefined &&
     Number.isInteger(selectedTargetIndex) &&
-    selectedTargetIndex >= 0
+    selectedTargetIndex >= 0 &&
+    selectedTargetIndex < battle.enemies.length
       ? battle.enemies[selectedTargetIndex]
       : undefined;
+  const hasExplicitPactUid =
+    typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.trim().length > 0;
   const target =
-    indexed != null && indexed.hp > 0
-      ? indexed
-      : (battle.enemies.find((e) => e != null && e.hp > 0 && e.row === 'front') ??
-        battle.enemies.find((e) => e != null && e.hp > 0) ??
-        null);
+    (isLivingEnemy(indexed) ? indexed : undefined) ??
+    (hasExplicitPactUid
+      ? battle.enemies.find((e) => isLivingEnemy(e) && e.uid === battle.pactTargetUid)
+      : undefined) ??
+    battle.enemies.find((e) => isLivingEnemy(e)) ??
+    null;
   if (target === null) {
     return { unlocked: false, targetUid: null };
   }
   const bossState = battle.bossState;
-  // Mirrors src/sim/boss/mechanics.ts isBossPhaseLockedForPact without violating
-  // tests/sim-core.test.ts's no-deep-sim-import architecture boundary.
+  const trimmedBossUid =
+    bossState != null &&
+    typeof bossState === 'object' &&
+    !Array.isArray(bossState) &&
+    typeof bossState.bossUid === 'string'
+      ? bossState.bossUid.trim()
+      : '';
+  const trimmedTargetUid = typeof target.uid === 'string' ? target.uid.trim() : '';
+  // Mirrors src/sim/boss/mechanics.ts isBossPhaseLockedForPact & src/ui/liveAdapter.ts
+  // without violating tests/sim-core.test.ts's no-deep-sim-import architecture boundary.
   const bossPhaseLocked =
     bossState != null &&
     typeof bossState === 'object' &&
     !Array.isArray(bossState) &&
-    typeof bossState.bossUid === 'string' &&
-    bossState.bossUid.trim().length > 0 &&
-    bossState.bossUid === target.uid &&
+    trimmedBossUid.length > 0 &&
+    trimmedTargetUid.length > 0 &&
+    trimmedBossUid === trimmedTargetUid &&
     Number.isFinite(bossState.phase) &&
     Number.isFinite(bossState.maxPhases) &&
     bossState.phase < bossState.maxPhases;
   return {
     unlocked: !bossPhaseLocked,
-    targetUid: typeof target.uid === 'string' && target.uid.length > 0 ? target.uid : null,
+    targetUid: trimmedTargetUid.length > 0 ? target.uid : null,
   };
 }
 
@@ -1550,6 +1700,7 @@ export async function inspectDeepLiveBattlePopovers(
             readonly clientHeight: number;
             readonly scrollTop: number;
             readonly hasOverflowClass: boolean;
+            readonly cueMounted: boolean;
             readonly cueVisible: boolean;
             readonly hasReachedClass: boolean;
           } | null>(
@@ -1557,14 +1708,46 @@ export async function inspectDeepLiveBattlePopovers(
               const el = document.querySelector('.nc-target-popover');
               if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) return null;
               const cue = el.querySelector('.nc-target-pop-scroll-cue');
-              const cueVisible = Boolean(
+              const cueMounted = Boolean(
                 cue && !cue.hidden && !(typeof cue.closest === 'function' && cue.closest('[hidden]')),
               );
+              let cueVisible = cueMounted;
+              if (cueVisible && cue && typeof window.getComputedStyle === 'function') {
+                try {
+                  const cs = window.getComputedStyle(cue);
+                  const op = Number.parseFloat(String(cs?.opacity ?? '1'));
+                  if (cs?.display === 'none' || cs?.visibility === 'hidden' || (Number.isFinite(op) && op <= 0)) {
+                    cueVisible = false;
+                  }
+                } catch {
+                  cueVisible = false;
+                }
+              }
+              if (cueVisible && cue && typeof cue.getBoundingClientRect === 'function') {
+                try {
+                  const cr = cue.getBoundingClientRect();
+                  const pr = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+                  const bottomBound = pr && Number.isFinite(pr.bottom) && pr.bottom > 0 ? pr.bottom : 0;
+                  if (
+                    !cr ||
+                    !Number.isFinite(cr.width) ||
+                    cr.width <= 0 ||
+                    !Number.isFinite(cr.height) ||
+                    cr.height <= 0 ||
+                    (bottomBound > 0 && (!Number.isFinite(cr.top) || cr.top >= bottomBound))
+                  ) {
+                    cueVisible = false;
+                  }
+                } catch {
+                  cueVisible = false;
+                }
+              }
               return {
                 scrollHeight: Number(el.scrollHeight) || 0,
                 clientHeight: Number(el.clientHeight) || 0,
                 scrollTop: Number(el.scrollTop) || 0,
                 hasOverflowClass: el.classList.contains('nc-target-popover--overflow'),
+                cueMounted,
                 cueVisible,
                 hasReachedClass: Boolean(cue && cue.classList.contains('nc-target-pop-scroll-cue--reached')),
               };
@@ -1644,10 +1827,10 @@ export async function inspectDeepLiveBattlePopovers(
                     errors.push(
                       `battle-popover:.nc-target-popover:scrolled: PageDown did not reach bottom (scrollTop=${cur.scrollTop}, clientH=${cur.clientHeight}, scrollH=${cur.scrollHeight})`,
                     );
-                  } else if (!cur.cueVisible || !cur.hasReachedClass || cur.hasOverflowClass) {
+                  } else if (!cur.cueMounted || !cur.hasReachedClass || cur.hasOverflowClass) {
                     failed = true;
                     errors.push(
-                      `battle-popover:.nc-target-popover:scrolled: reaching bottom did not keep cue visible / toggle --reached / clear --overflow (cueVisible=${String(cur.cueVisible)}, reached=${String(cur.hasReachedClass)}, overflow=${String(cur.hasOverflowClass)})`,
+                      `battle-popover:.nc-target-popover:scrolled: reaching bottom did not keep cue mounted / toggle --reached / clear --overflow (cueMounted=${String(cur.cueMounted)}, cueVisible=${String(cur.cueVisible)}, reached=${String(cur.hasReachedClass)}, overflow=${String(cur.hasOverflowClass)})`,
                     );
                   } else {
                     const scrolledSamples = await readUiLayoutOverflows(page);
@@ -1799,6 +1982,7 @@ export async function inspectDeepLiveBattlePopovers(
           readonly scrollHeight: number;
           readonly clientHeight: number;
           readonly scrollTop: number;
+          readonly cueMounted: boolean;
           readonly cueVisible: boolean;
           readonly hasReachedClass: boolean;
         } | null>(
@@ -1808,13 +1992,45 @@ export async function inspectDeepLiveBattlePopovers(
             const cue = typeof pop.querySelector === 'function'
               ? pop.querySelector('.nc-pact-pop-scroll-cue')
               : null;
-            const cueVisible = Boolean(
+            const cueMounted = Boolean(
               cue && !cue.hidden && !(typeof cue.closest === 'function' && cue.closest('[hidden]')),
             );
+            let cueVisible = cueMounted;
+            if (cueVisible && cue && typeof window.getComputedStyle === 'function') {
+              try {
+                const cs = window.getComputedStyle(cue);
+                const op = Number.parseFloat(String(cs?.opacity ?? '1'));
+                if (cs?.display === 'none' || cs?.visibility === 'hidden' || (Number.isFinite(op) && op <= 0)) {
+                  cueVisible = false;
+                }
+              } catch {
+                cueVisible = false;
+              }
+            }
+            if (cueVisible && cue && typeof cue.getBoundingClientRect === 'function') {
+              try {
+                const cr = cue.getBoundingClientRect();
+                const pr = typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null;
+                const bottomBound = pr && Number.isFinite(pr.bottom) && pr.bottom > 0 ? pr.bottom : 0;
+                if (
+                  !cr ||
+                  !Number.isFinite(cr.width) ||
+                  cr.width <= 0 ||
+                  !Number.isFinite(cr.height) ||
+                  cr.height <= 0 ||
+                  (bottomBound > 0 && (!Number.isFinite(cr.top) || cr.top >= bottomBound))
+                ) {
+                  cueVisible = false;
+                }
+              } catch {
+                cueVisible = false;
+              }
+            }
             return {
               scrollHeight: Number.isFinite(Number(pop.scrollHeight)) ? Number(pop.scrollHeight) : 0,
               clientHeight: Number.isFinite(Number(pop.clientHeight)) ? Number(pop.clientHeight) : 0,
               scrollTop: Number.isFinite(Number(pop.scrollTop)) ? Number(pop.scrollTop) : 0,
+              cueMounted,
               cueVisible,
               hasReachedClass: Boolean(
                 cue && cue.classList && typeof cue.classList.contains === 'function' && cue.classList.contains('nc-pact-pop-scroll-cue--reached'),
@@ -1880,10 +2096,10 @@ export async function inspectDeepLiveBattlePopovers(
                   errors.push(
                     `battle-popover:.nc-pact-popover:scrolled: PageDown did not reach bottom (scrollTop=${cur.scrollTop}, clientH=${cur.clientHeight}, scrollH=${cur.scrollHeight})`,
                   );
-                } else if (!cur.cueVisible || !cur.hasReachedClass) {
+                } else if (!cur.cueMounted || !cur.hasReachedClass) {
                   failed = true;
                   errors.push(
-                    `battle-popover:.nc-pact-popover:scrolled: reaching bottom did not keep cue mounted & toggle --reached (cueVisible=${String(cur.cueVisible)}, reached=${String(cur.hasReachedClass)})`,
+                    `battle-popover:.nc-pact-popover:scrolled: reaching bottom did not keep cue mounted & toggle --reached (cueMounted=${String(cur.cueMounted)}, cueVisible=${String(cur.cueVisible)}, reached=${String(cur.hasReachedClass)})`,
                   );
                 } else {
                   const scrolledSamples = await readUiLayoutOverflows(page);
@@ -3499,8 +3715,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       paused = true;
       const samples = await readUiLayoutOverflows(page);
       recordUiLayoutOverflows(checkpoint, samples);
-    } catch {
-      // Ignore layout sampling errors on closed/navigating page
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      desyncErrors.push(`[${options.runLabel}/${checkpoint}] readUiLayoutOverflows failed: ${msg}`);
     } finally {
       if (paused) {
         try {
@@ -3529,6 +3746,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedBattleRewardShot = false;
   let capturedVaultShot = false;
   let capturedVaultApproachShot = false;
+  let capturedFloor3InlayApproachShot = false;
   let capturedAltarShot = false;
   let capturedEliteTrialShot = false;
   let capturedSecretRoomRevealShot = false;
@@ -4315,6 +4533,13 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
           capturedVaultApproachShot = true;
           await maybeShot('vault-approach', 60);
         }
+        if (
+          !capturedFloor3InlayApproachShot &&
+          shouldCaptureFloor3SpecialRoomApproachShot(shadow, stepSync.dom)
+        ) {
+          capturedFloor3InlayApproachShot = true;
+          await maybeShot('floor-3-inlay-approach', 60);
+        }
       }
     }
 
@@ -4358,8 +4583,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   // guaranteeing zero forced-reflow contamination on clean shots=OFF runs.
   try {
     recordUiLayoutOverflows('final-dom', await readUiLayoutOverflows(page));
-  } catch {
-    // Ignore layout sampling errors on closed page
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    desyncErrors.push(`[${options.runLabel}/final-dom] readUiLayoutOverflows failed: ${msg}`);
   }
   const telemetry = aggregateProbeTelemetry(telemetrySegments);
   const reloadSegments =
