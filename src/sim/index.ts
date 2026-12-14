@@ -1609,7 +1609,7 @@ function advanceFloorThemeStep(
     const tickedBraziers = advanceSteleBraziers(rawBraziers);
     const ignited = igniteSteleBrazier(nextFloor, tickedBraziers, nextFloor.playerPos);
     if (ignited.ignitedId !== undefined) {
-      const ignitedNode = ignited.braziers.find((b) => b.id === ignited.ignitedId);
+      const ignitedNode = ignited.braziers.find((b) => b != null && b.id === ignited.ignitedId);
       const igniteEvent: SimEvent = {
         type: 'stele_brazier_ignited',
         brazierId: ignited.ignitedId,
@@ -1765,7 +1765,7 @@ function advanceFloorThemeStep(
   return {
     state: {
       ...state,
-      floorTheme: { ruleId: currentTheme.ruleId, turn: nextTurn },
+      floorTheme: { ruleId: currentTheme.ruleId === 'bell_echo' ? 'bell_echo' : 'standard_lantern', turn: nextTurn },
     },
     dungeon: nextFloor,
     events: [],
@@ -2918,7 +2918,7 @@ function handleChooseAltar(
   }
 
   // altar.kind === 'sight_pact'
-  const preExplored = usedDungeon.explored;
+  const preExplored = Array.isArray(usedDungeon.explored) ? usedDungeon.explored : [];
   const currentVision = safeFiniteInt(usedDungeon.visionRadius, MIN_VISION_RADIUS, MAX_SAFE_STAT);
   const boostedVision =
     currentVision >= MAX_VISION_RADIUS
@@ -2939,9 +2939,9 @@ function handleChooseAltar(
         ? applySteleBrazierVisibility(resizedFloor, state.floorTheme.steleBraziers)
         : applyStandardLanternOrBaseVisibility(resizedFloor, state.floorThemeMode === true, state.floorTheme);
 
-  const width = litFloor.width;
-  const height = litFloor.height;
-  const totalTiles = width * height;
+  const width = Number.isInteger(litFloor.width) && litFloor.width > 0 ? litFloor.width : 0;
+  const height = Number.isInteger(litFloor.height) && litFloor.height > 0 ? litFloor.height : 0;
+  const totalTiles = Array.isArray(litFloor.tiles) && litFloor.tiles.length === width * height ? width * height : 0;
   let nextExplored: boolean[] | null = null;
   let revealedNodes = 0;
 
@@ -2961,10 +2961,10 @@ function handleChooseAltar(
       return;
     }
     const already =
-      nextExplored !== null ? nextExplored[idx] === true : litFloor.explored[idx] === true;
+      nextExplored !== null ? nextExplored[idx] === true : isSafeExploredAt(litFloor.explored, idx);
     if (!already) {
       if (nextExplored === null) {
-        nextExplored = [...litFloor.explored];
+        nextExplored = cloneBoundedExploredForSightPact(litFloor.explored, totalTiles);
       }
       nextExplored[idx] = true;
     }
@@ -2996,7 +2996,7 @@ function handleChooseAltar(
             hasValidPos &&
             trapIdx >= 0 &&
             trapIdx < totalTiles &&
-            preExplored[trapIdx] !== true;
+            !isSafeExploredAt(preExplored, trapIdx);
           if (isActiveTrap && wasHiddenFlag) {
             revealedHiddenTraps += 1;
           }
@@ -3033,14 +3033,14 @@ function handleChooseAltar(
       return;
     }
     const already =
-      nextExplored !== null ? nextExplored[idx] === true : litFloor.explored[idx] === true;
+      nextExplored !== null ? nextExplored[idx] === true : isSafeExploredAt(litFloor.explored, idx);
     if (!already) {
       if (nextExplored === null) {
-        nextExplored = [...litFloor.explored];
+        nextExplored = cloneBoundedExploredForSightPact(litFloor.explored, totalTiles);
       }
       nextExplored[idx] = true;
     }
-    if (preExplored[idx] !== true && !countedNodeIndices.has(idx)) {
+    if (!isSafeExploredAt(preExplored, idx) && !countedNodeIndices.has(idx)) {
       countedNodeIndices.add(idx);
       revealedNodes += 1;
     }
@@ -6884,6 +6884,19 @@ function sanitizeFloorHostility(value: unknown): number {
   return safeFiniteInt(typeof value === 'number' ? value : undefined, 0, MAX_SAFE_STAT);
 }
 
+function isSafeExploredAt(explored: unknown, idx: number): boolean {
+  return Array.isArray(explored) && idx >= 0 && idx < explored.length && explored[idx] === true;
+}
+
+function cloneBoundedExploredForSightPact(explored: unknown, totalTiles: number): boolean[] {
+  const src = Array.isArray(explored) ? explored : null;
+  const out = new Array<boolean>(totalTiles);
+  for (let i = 0; i < totalTiles; i += 1) {
+    out[i] = src !== null && i < src.length && src[i] === true;
+  }
+  return out;
+}
+
 const INVALID_OWN_STAT_PROP = Symbol('invalid_own_stat_prop');
 
 function readOwnEnumerableDataProp(obj: object, key: string): unknown {
@@ -7818,21 +7831,33 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       if (isStandingOnStairs(state.dungeon)) {
         return handleDescend(state, nextTick, input, content);
       }
-      const unclaimedShrineHere = Array.isArray(state.dungeon.shrines)
-        ? state.dungeon.shrines.find(
+      const rawInteractFloor = readOwnEnumerableDataProp(state, 'floor');
+      const safeInteractFloor = sanitizeFloorNumber(rawInteractFloor);
+      const rawInteractMaxFloors = readOwnEnumerableDataProp(state, 'maxFloors');
+      const safeInteractMaxFloors = Math.max(
+        safeInteractFloor,
+        sanitizePositiveMaxFloors(rawInteractMaxFloors, safeInteractFloor),
+      );
+      const interactState =
+        Object.is(rawInteractFloor, safeInteractFloor) &&
+        Object.is(rawInteractMaxFloors, safeInteractMaxFloors)
+          ? state
+          : { ...state, floor: safeInteractFloor, maxFloors: safeInteractMaxFloors };
+      const unclaimedShrineHere = Array.isArray(interactState.dungeon.shrines)
+        ? interactState.dungeon.shrines.find(
             (s) =>
               s != null &&
               !s.claimed &&
               s.pos != null &&
-              s.pos.x === state.dungeon.playerPos.x &&
-              s.pos.y === state.dungeon.playerPos.y,
+              s.pos.x === interactState.dungeon.playerPos.x &&
+              s.pos.y === interactState.dungeon.playerPos.y,
           )
         : undefined;
       if (unclaimedShrineHere !== undefined) {
-        const themeStep = advanceFloorThemeStep(state, state.dungeon);
+        const themeStep = advanceFloorThemeStep(interactState, interactState.dungeon);
         const nextStepsTaken = Math.min(
           Number.MAX_SAFE_INTEGER,
-          sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+          sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
         );
         return claimShrine(
           themeStep.state,
@@ -7845,70 +7870,70 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         );
       }
       const unusedSanctuaryHere =
-        state.sanctuaryMode === true && Array.isArray(state.dungeon.sanctuaries)
-          ? state.dungeon.sanctuaries.find(
+        interactState.sanctuaryMode === true && Array.isArray(interactState.dungeon.sanctuaries)
+          ? interactState.dungeon.sanctuaries.find(
               (s) =>
                 s != null &&
                 !s.used &&
                 s.pos != null &&
-                s.pos.x === state.dungeon.playerPos.x &&
-                s.pos.y === state.dungeon.playerPos.y,
+                s.pos.x === interactState.dungeon.playerPos.x &&
+                s.pos.y === interactState.dungeon.playerPos.y,
             )
           : undefined;
       if (unusedSanctuaryHere !== undefined) {
         return {
-          ...omitPendingSanctuaryId(state),
+          ...omitPendingSanctuaryId(interactState),
           tick: nextTick,
           pendingSanctuaryId: unusedSanctuaryHere.id,
           lastEvents: [
             {
               type: 'sanctuary_entered',
               sanctuaryId: unusedSanctuaryHere.id,
-              pos: state.dungeon.playerPos,
+              pos: interactState.dungeon.playerPos,
             },
           ],
         };
       }
       const unopenedVaultHere =
-        state.vaultMode === true && Array.isArray(state.dungeon.vaults)
-          ? state.dungeon.vaults.find(
+        interactState.vaultMode === true && Array.isArray(interactState.dungeon.vaults)
+          ? interactState.dungeon.vaults.find(
               (v) =>
                 v != null &&
                 !v.opened &&
                 v.pos != null &&
-                v.pos.x === state.dungeon.playerPos.x &&
-                v.pos.y === state.dungeon.playerPos.y,
+                v.pos.x === interactState.dungeon.playerPos.x &&
+                v.pos.y === interactState.dungeon.playerPos.y,
             )
           : undefined;
       if (unopenedVaultHere !== undefined) {
         return {
-          ...omitPendingVaultId(state),
+          ...omitPendingVaultId(interactState),
           tick: nextTick,
           pendingVaultId: unopenedVaultHere.id,
           lastEvents: [
             {
               type: 'vault_entered',
               vaultId: unopenedVaultHere.id,
-              pos: state.dungeon.playerPos,
+              pos: interactState.dungeon.playerPos,
               alertRadius: unopenedVaultHere.alertRadius,
             },
           ],
         };
       }
       const unusedAltarHere =
-        state.altarMode === true && Array.isArray(state.dungeon.altars)
-          ? state.dungeon.altars.find(
+        interactState.altarMode === true && Array.isArray(interactState.dungeon.altars)
+          ? interactState.dungeon.altars.find(
               (a) =>
                 a != null &&
                 !a.used &&
                 a.pos != null &&
-                a.pos.x === state.dungeon.playerPos.x &&
-                a.pos.y === state.dungeon.playerPos.y,
+                a.pos.x === interactState.dungeon.playerPos.x &&
+                a.pos.y === interactState.dungeon.playerPos.y,
             )
           : undefined;
       if (unusedAltarHere !== undefined) {
         return {
-          ...omitPendingAltarId(state),
+          ...omitPendingAltarId(interactState),
           tick: nextTick,
           pendingAltarId: unusedAltarHere.id,
           lastEvents: [
@@ -7916,26 +7941,26 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               type: 'altar_entered',
               altarId: unusedAltarHere.id,
               kind: unusedAltarHere.kind,
-              pos: state.dungeon.playerPos,
+              pos: interactState.dungeon.playerPos,
               hpCostPct: unusedAltarHere.hpCostPct,
             },
           ],
         };
       }
       const unresolvedEliteTrialHere =
-        state.eliteTrialMode === true && Array.isArray(state.dungeon.eliteTrials)
-          ? state.dungeon.eliteTrials.find(
+        interactState.eliteTrialMode === true && Array.isArray(interactState.dungeon.eliteTrials)
+          ? interactState.dungeon.eliteTrials.find(
               (t) =>
                 t != null &&
                 !t.resolved &&
                 t.pos != null &&
-                t.pos.x === state.dungeon.playerPos.x &&
-                t.pos.y === state.dungeon.playerPos.y,
+                t.pos.x === interactState.dungeon.playerPos.x &&
+                t.pos.y === interactState.dungeon.playerPos.y,
             )
           : undefined;
       if (unresolvedEliteTrialHere !== undefined) {
         return {
-          ...omitPendingEliteTrialId(state),
+          ...omitPendingEliteTrialId(interactState),
           tick: nextTick,
           pendingEliteTrialId: unresolvedEliteTrialHere.id,
           lastEvents: [
@@ -7944,25 +7969,25 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               eliteTrialId: unresolvedEliteTrialHere.id,
               kind: unresolvedEliteTrialHere.kind,
               rewardKind: unresolvedEliteTrialHere.rewardKind,
-              pos: state.dungeon.playerPos,
+              pos: interactState.dungeon.playerPos,
             },
           ],
         };
       }
       if (
-        state.secretRoomMode === true &&
-        Array.isArray(state.dungeon.secretRooms) &&
-        state.dungeon.secretRooms.length > 0
+        interactState.secretRoomMode === true &&
+        Array.isArray(interactState.dungeon.secretRooms) &&
+        interactState.dungeon.secretRooms.length > 0
       ) {
         const claimableSecretHere = findRevealedUnclaimedSecretRoomAtPos(
-          state.dungeon.secretRooms,
-          state.dungeon.playerPos,
+          interactState.dungeon.secretRooms,
+          interactState.dungeon.playerPos,
         );
         if (claimableSecretHere !== undefined) {
-          const themeStep = advanceFloorThemeStep(state, state.dungeon);
+          const themeStep = advanceFloorThemeStep(interactState, interactState.dungeon);
           const nextStepsTaken = Math.min(
             Number.MAX_SAFE_INTEGER,
-            sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+            sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
           );
           return claimSecretRoom(
             themeStep.state,
@@ -7975,11 +8000,11 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           );
         }
         const adjacentWallPos = findAdjacentUnrevealedSecretRoomWallPos(
-          state.dungeon,
-          state.dungeon.playerPos,
+          interactState.dungeon,
+          interactState.dungeon.playerPos,
         );
         if (adjacentWallPos !== undefined) {
-          const revealResult = revealSecretRoom(state.dungeon, adjacentWallPos);
+          const revealResult = revealSecretRoom(interactState.dungeon, adjacentWallPos);
           if (revealResult.revealed && revealResult.secretRoomId !== undefined) {
             const revealedRoom = findSecretRoomById(
               revealResult.floor.secretRooms,
@@ -7996,15 +8021,15 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
                 },
                 pos: { x: revealedRoom.pos.x, y: revealedRoom.pos.y },
               };
-              const themeStep = advanceFloorThemeStep(state, revealResult.floor);
+              const themeStep = advanceFloorThemeStep(interactState, revealResult.floor);
               const nextStepsTaken = Math.min(
                 Number.MAX_SAFE_INTEGER,
-                sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+                sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
               );
               return advanceEncountersAndMaybeEngage(
                 themeStep.state,
                 themeStep.dungeon,
-                state.rngState,
+                interactState.rngState,
                 nextTick,
                 nextStepsTaken,
                 [revealedEvent, ...themeStep.events],
@@ -8015,28 +8040,28 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         }
       }
       if (
-        state.floorThemeMode === true &&
-        state.floorTheme?.ruleId === 'stele_mist' &&
-        Array.isArray(state.floorTheme.steleBraziers)
+        interactState.floorThemeMode === true &&
+        interactState.floorTheme?.ruleId === 'stele_mist' &&
+        Array.isArray(interactState.floorTheme.steleBraziers)
       ) {
-        const unlitBrazierHere = state.floorTheme.steleBraziers.find(
+        const unlitBrazierHere = interactState.floorTheme.steleBraziers.find(
           (b) =>
             b != null &&
             b.state === 'unlit' &&
             b.pos != null &&
-            b.pos.x === state.dungeon.playerPos.x &&
-            b.pos.y === state.dungeon.playerPos.y,
+            b.pos.x === interactState.dungeon.playerPos.x &&
+            b.pos.y === interactState.dungeon.playerPos.y,
         );
         if (unlitBrazierHere !== undefined) {
-          const themeStep = advanceFloorThemeStep(state, state.dungeon);
+          const themeStep = advanceFloorThemeStep(interactState, interactState.dungeon);
           const nextStepsTaken = Math.min(
             Number.MAX_SAFE_INTEGER,
-            sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+            sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
           );
           return advanceEncountersAndMaybeEngage(
             themeStep.state,
             themeStep.dungeon,
-            state.rngState,
+            interactState.rngState,
             nextTick,
             nextStepsTaken,
             [...themeStep.events],
@@ -8045,28 +8070,28 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         }
       }
       if (
-        state.floorThemeMode === true &&
-        state.floorTheme?.ruleId === 'standard_lantern' &&
-        Array.isArray(state.floorTheme.courtyardHearths)
+        interactState.floorThemeMode === true &&
+        interactState.floorTheme?.ruleId === 'standard_lantern' &&
+        Array.isArray(interactState.floorTheme.courtyardHearths)
       ) {
-        const dimHearthHere = state.floorTheme.courtyardHearths.find(
+        const dimHearthHere = interactState.floorTheme.courtyardHearths.find(
           (h) =>
             h != null &&
             h.state === 'dim' &&
             h.pos != null &&
-            h.pos.x === state.dungeon.playerPos.x &&
-            h.pos.y === state.dungeon.playerPos.y,
+            h.pos.x === interactState.dungeon.playerPos.x &&
+            h.pos.y === interactState.dungeon.playerPos.y,
         );
         if (dimHearthHere !== undefined) {
-          const themeStep = advanceFloorThemeStep(state, state.dungeon);
+          const themeStep = advanceFloorThemeStep(interactState, interactState.dungeon);
           const nextStepsTaken = Math.min(
             Number.MAX_SAFE_INTEGER,
-            sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+            sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
           );
           return advanceEncountersAndMaybeEngage(
             themeStep.state,
             themeStep.dungeon,
-            state.rngState,
+            interactState.rngState,
             nextTick,
             nextStepsTaken,
             [...themeStep.events],
@@ -8075,13 +8100,13 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         }
       }
       return {
-        ...state,
+        ...interactState,
         tick: nextTick,
         lastEvents: [
           {
             type: 'interacted',
-            floor: state.floor,
-            pos: state.dungeon.playerPos,
+            floor: safeInteractFloor,
+            pos: interactState.dungeon.playerPos,
           },
         ],
       };
@@ -8706,7 +8731,7 @@ function advanceStandardLanternThemeStep(
   const tickedHearths = advanceCourtyardHearths(rawHearths);
   const kindled = kindleCourtyardHearth(nextFloor, tickedHearths, nextFloor.playerPos);
   if (kindled.kindledId !== undefined) {
-    const kindledNode = kindled.hearths.find((h) => h.id === kindled.kindledId);
+    const kindledNode = kindled.hearths.find((h) => h != null && h.id === kindled.kindledId);
     const kindleEvent: SimEvent = {
       type: 'courtyard_hearth_kindled',
       hearthId: kindled.kindledId,
