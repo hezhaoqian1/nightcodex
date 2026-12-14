@@ -71,6 +71,8 @@ import type {
   CodexNextTargetView,
   CodexSkillSummaryView,
   CodexView,
+  CourtyardHearthView,
+  CourtyardHearthViewState,
   DungeonView,
   EliteTrialOfferView,
   EnemyIntentView,
@@ -10753,24 +10755,322 @@ function resolveSteleMistEffectiveVision(state: RunState): number {
   return rawVision;
 }
 
-function projectFloorTheme(state: RunState): FloorThemeView | undefined {
-  if (state.floorThemeMode !== true || !isRecord(state.floorTheme)) {
+const COURTYARD_HEARTH_SCAN_LIMIT = 16;
+const COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS = 5;
+const COURTYARD_HEARTH_DEFAULT_EMBER_RADIUS = 2;
+const COURTYARD_HEARTH_DEFAULT_KINDLED_TURNS = 8;
+const SAFE_PROP_READ_FAILED = Symbol('safe_prop_read_failed');
+
+function readPropSafe(obj: object, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return SAFE_PROP_READ_FAILED;
+  }
+}
+
+function isNonArrayObjectSafe(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function projectCourtyardHearths(
+  rawTheme: object,
+  width: number,
+  height: number,
+): readonly CourtyardHearthView[] | undefined {
+  const rawHearths = readPropSafe(rawTheme, 'courtyardHearths');
+  if (rawHearths === undefined || rawHearths === null || rawHearths === SAFE_PROP_READ_FAILED) {
     return undefined;
   }
-  const rawTheme = state.floorTheme;
-  const ruleId = rawTheme.ruleId;
-  const turn = safeNonNegInt(rawTheme.turn, 0);
+  let isArr = false;
+  try {
+    isArr = Array.isArray(rawHearths);
+  } catch {
+    return undefined;
+  }
+  if (!isArr) {
+    return undefined;
+  }
+  let rawLen: unknown;
+  try {
+    rawLen = (rawHearths as readonly unknown[]).length;
+  } catch {
+    return undefined;
+  }
+  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
+    return undefined;
+  }
+  const scanLimit = rawLen < COURTYARD_HEARTH_SCAN_LIMIT ? rawLen : COURTYARD_HEARTH_SCAN_LIMIT;
+  let projected: CourtyardHearthView[] | undefined;
+  for (let i = 0; i < scanLimit; i += 1) {
+    let entry: unknown;
+    try {
+      entry = (rawHearths as readonly unknown[])[i];
+    } catch {
+      continue;
+    }
+    if (!isNonArrayObjectSafe(entry)) {
+      continue;
+    }
+    const rawPos = readPropSafe(entry, 'pos');
+    if (!isNonArrayObjectSafe(rawPos)) {
+      continue;
+    }
+    const rawX = readPropSafe(rawPos, 'x');
+    const rawY = readPropSafe(rawPos, 'y');
+    if (
+      typeof rawX !== 'number' ||
+      typeof rawY !== 'number' ||
+      !Number.isInteger(rawX) ||
+      !Number.isInteger(rawY) ||
+      rawX < 0 ||
+      rawX >= width ||
+      rawY < 0 ||
+      rawY >= height
+    ) {
+      continue;
+    }
+    const rawState = readPropSafe(entry, 'state');
+    if (rawState !== 'dim' && rawState !== 'kindled' && rawState !== 'embers') {
+      continue;
+    }
+    const rawId = readPropSafe(entry, 'id');
+    if (rawId === SAFE_PROP_READ_FAILED) {
+      continue;
+    }
+    let safeId: string;
+    if (typeof rawId === 'string') {
+      const trimmed = rawId.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      safeId = trimmed;
+    } else if (rawId === undefined) {
+      safeId = `courtyard_hearth_${i}`;
+    } else {
+      continue;
+    }
+    const rawTurns = readPropSafe(entry, 'turnsRemaining');
+    if (rawTurns === SAFE_PROP_READ_FAILED) {
+      continue;
+    }
+    const rawKindledRadius = readPropSafe(entry, 'kindledRadius');
+    if (rawKindledRadius === SAFE_PROP_READ_FAILED) {
+      continue;
+    }
+    const rawEmberRadius = readPropSafe(entry, 'emberRadius');
+    if (rawEmberRadius === SAFE_PROP_READ_FAILED) {
+      continue;
+    }
+
+    let effectiveState: CourtyardHearthViewState = rawState;
+    let effectiveTurns = 0;
+    if (rawState === 'kindled') {
+      const flooredTurns =
+        typeof rawTurns === 'number' && Number.isFinite(rawTurns) ? Math.floor(rawTurns) : 0;
+      if (flooredTurns > 0 && Number.isSafeInteger(flooredTurns)) {
+        effectiveTurns = flooredTurns;
+      } else {
+        effectiveState = 'embers';
+        effectiveTurns = 0;
+      }
+    }
+    const kindledRadius =
+      typeof rawKindledRadius === 'number' &&
+      Number.isFinite(rawKindledRadius) &&
+      rawKindledRadius > 0
+        ? Math.max(1, Math.min(8, rawKindledRadius))
+        : COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS;
+    const emberRadius =
+      typeof rawEmberRadius === 'number' &&
+      Number.isFinite(rawEmberRadius) &&
+      rawEmberRadius > 0
+        ? Math.max(1, Math.min(4, rawEmberRadius))
+        : COURTYARD_HEARTH_DEFAULT_EMBER_RADIUS;
+
+    if (projected === undefined) {
+      projected = [];
+    }
+    projected.push({
+      id: safeId,
+      x: rawX + 0,
+      y: rawY + 0,
+      state: effectiveState,
+      turnsRemaining: effectiveTurns,
+      kindledRadius,
+      emberRadius,
+    });
+  }
+  return projected;
+}
+
+function formatCourtyardHearthKindledWhisper(
+  evRec: Record<string, unknown>,
+  state: RunState,
+  prefix: string,
+): string | null {
+  if (state.floorThemeMode !== true) {
+    return null;
+  }
+  const rawDuration = readPropSafe(evRec, 'durationTurns');
+  let durationTurns = COURTYARD_HEARTH_DEFAULT_KINDLED_TURNS;
+  if (
+    typeof rawDuration === 'number' &&
+    Number.isFinite(rawDuration) &&
+    Math.floor(rawDuration) > 0
+  ) {
+    durationTurns = Math.max(1, Math.min(99, Math.floor(rawDuration)));
+  } else {
+    const rawFallbackTurns = readPropSafe(evRec, 'turnsRemaining');
+    if (
+      typeof rawFallbackTurns === 'number' &&
+      Number.isFinite(rawFallbackTurns) &&
+      Math.floor(rawFallbackTurns) > 0
+    ) {
+      durationTurns = Math.max(1, Math.min(99, Math.floor(rawFallbackTurns)));
+    }
+  }
+  const rawKindledRadius = readPropSafe(evRec, 'kindledRadius');
+  let kindledRadius = COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS;
+  if (
+    typeof rawKindledRadius === 'number' &&
+    Number.isFinite(rawKindledRadius) &&
+    Math.floor(rawKindledRadius) > 0
+  ) {
+    kindledRadius = Math.max(1, Math.min(8, Math.floor(rawKindledRadius)));
+  } else {
+    const rawLightRadius = readPropSafe(evRec, 'lightRadius');
+    if (
+      typeof rawLightRadius === 'number' &&
+      Number.isFinite(rawLightRadius) &&
+      Math.floor(rawLightRadius) > 0
+    ) {
+      kindledRadius = Math.max(1, Math.min(8, Math.floor(rawLightRadius)));
+    }
+  }
+  const rawCracked = readPropSafe(evRec, 'revealedCrackedWallIds');
+  let revealedCrackedCount = 0;
+  if (
+    rawCracked !== SAFE_PROP_READ_FAILED &&
+    rawCracked !== null &&
+    typeof rawCracked === 'object'
+  ) {
+    try {
+      if (
+        Array.isArray(rawCracked) &&
+        Number.isInteger(rawCracked.length) &&
+        rawCracked.length > 0
+      ) {
+        revealedCrackedCount = rawCracked.length;
+      }
+    } catch {
+      revealedCrackedCount = 0;
+    }
+  }
+  const rawBanked = readPropSafe(evRec, 'bankedHearthId');
+  let hasBanked = typeof rawBanked === 'string' && rawBanked.trim().length > 0;
+  if (!hasBanked) {
+    const rawBankedAlt = readPropSafe(evRec, 'bankedId');
+    hasBanked = typeof rawBankedAlt === 'string' && rawBankedAlt.trim().length > 0;
+  }
+  if (revealedCrackedCount > 0) {
+    return `${prefix}燃起残灯石炉（明照${kindledRadius}格·${durationTurns}步）· 炉光照出墙隙密道`;
+  }
+  if (hasBanked) {
+    return `${prefix}燃起残灯石炉（明照${kindledRadius}格·${durationTurns}步）· 前炉转入余温长明`;
+  }
+  return `${prefix}燃起残灯石炉（明照${kindledRadius}格·${durationTurns}步）· 余温接力护灯照路`;
+}
+
+function projectFloorTheme(
+  state: RunState,
+  rawTheme: NonNullable<RunState['floorTheme']> | null,
+  ruleId: unknown,
+  courtyardHearths: readonly CourtyardHearthView[] | undefined,
+): FloorThemeView | undefined {
+  if (state.floorThemeMode !== true || rawTheme === null) {
+    return undefined;
+  }
+  const rawTurn = readPropSafe(rawTheme, 'turn');
+  const turn = typeof rawTurn === 'number' ? safeNonNegInt(rawTurn, 0) : 0;
 
   switch (ruleId) {
-    case 'standard_lantern':
+    case 'standard_lantern': {
+      const baseDetail = '残灯外庭：常规提灯视野，稳定探明四邻';
+      if (courtyardHearths === undefined || courtyardHearths.length === 0) {
+        return {
+          ruleId: 'standard_lantern',
+          turn,
+          chipLabel: '夜灯',
+          title: '残庭夜灯',
+          detail: baseDetail,
+          tone: 'neutral',
+        };
+      }
+      let dimCount = 0;
+      let kindledCount = 0;
+      let embersCount = 0;
+      let maxKindledTurns = 0;
+      let activeKindledRadius = COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS;
+      for (let i = 0; i < courtyardHearths.length; i += 1) {
+        const h = courtyardHearths[i]!;
+        if (h.state === 'kindled' && h.turnsRemaining > 0) {
+          kindledCount += 1;
+          if (h.turnsRemaining > maxKindledTurns) {
+            maxKindledTurns = h.turnsRemaining;
+            activeKindledRadius = h.kindledRadius;
+          }
+        } else if (h.state === 'embers') {
+          embersCount += 1;
+        } else {
+          dimCount += 1;
+        }
+      }
+      if (kindledCount > 0) {
+        const relaySuffix =
+          embersCount > 0 && dimCount > 0
+            ? `，余温留明 ${embersCount} 处，待燃 ${dimCount} 处`
+            : embersCount > 0
+              ? `，余温留明 ${embersCount} 处`
+              : dimCount > 0
+                ? `，尚有 ${dimCount} 处待燃`
+                : '';
+        return {
+          ruleId: 'standard_lantern',
+          turn,
+          chipLabel: `夜灯·炉燃${maxKindledTurns}步`,
+          title: '残庭夜灯',
+          detail: `${baseDetail} · 残灯石炉燃明（余 ${maxKindledTurns} 步，明照 ${activeKindledRadius} 格${relaySuffix}）`,
+          tone: 'lantern',
+        };
+      }
+      if (embersCount > 0) {
+        const restSuffix = dimCount > 0 ? `，尚有 ${dimCount} 处待燃` : '，本层石炉悉数留温';
+        return {
+          ruleId: 'standard_lantern',
+          turn,
+          chipLabel: `夜灯·余温${embersCount}`,
+          title: '残庭夜灯',
+          detail: `${baseDetail} · 残灯石炉余温长明 ${embersCount} 处${restSuffix}`,
+          tone: 'lantern',
+        };
+      }
       return {
         ruleId: 'standard_lantern',
         turn,
         chipLabel: '夜灯',
         title: '残庭夜灯',
-        detail: '残灯外庭：常规提灯视野，稳定探明四邻',
+        detail: baseDetail,
         tone: 'neutral',
       };
+    }
     case 'stele_mist': {
       const effectiveVision = resolveSteleMistEffectiveVision(state);
       const baseDetail =
@@ -11247,17 +11547,27 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
       : 0;
   const stairsUnlocked = rawDungeon !== null ? Boolean(rawDungeon.stairsUnlocked) : false;
 
-  const floorTheme = projectFloorTheme(state);
+  const rawFloorThemeCandidate =
+    state.floorThemeMode === true ? readPropSafe(state, 'floorTheme') : undefined;
+  const rawFloorTheme = isNonArrayObjectSafe(rawFloorThemeCandidate)
+    ? (rawFloorThemeCandidate as unknown as NonNullable<RunState['floorTheme']>)
+    : null;
+  const rawFloorThemeRuleId =
+    rawFloorTheme !== null ? readPropSafe(rawFloorTheme, 'ruleId') : undefined;
+  const courtyardHearths =
+    safeFloor === 1 && rawFloorTheme !== null && rawFloorThemeRuleId === 'standard_lantern' && validDims
+      ? projectCourtyardHearths(rawFloorTheme, width, height)
+      : undefined;
+  const floorTheme = projectFloorTheme(state, rawFloorTheme, rawFloorThemeRuleId, courtyardHearths);
   let steleBraziers: SteleBrazierView[] | undefined;
   if (
-    state.floorThemeMode === true &&
-    isRecord(state.floorTheme) &&
-    state.floorTheme.ruleId === 'stele_mist' &&
-    Array.isArray(state.floorTheme.steleBraziers) &&
-    state.floorTheme.steleBraziers.length > 0 &&
+    rawFloorTheme !== null &&
+    rawFloorThemeRuleId === 'stele_mist' &&
+    Array.isArray(rawFloorTheme.steleBraziers) &&
+    rawFloorTheme.steleBraziers.length > 0 &&
     validDims
   ) {
-    const rawBraziers = state.floorTheme.steleBraziers;
+    const rawBraziers = rawFloorTheme.steleBraziers;
     const projected: SteleBrazierView[] = [];
     for (let i = 0; i < rawBraziers.length; i += 1) {
       const b = rawBraziers[i];
@@ -11313,6 +11623,7 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
     floorTelemetry,
     ...(floorTheme !== undefined ? { floorTheme } : {}),
     ...(steleBraziers !== undefined ? { steleBraziers } : {}),
+    ...(courtyardHearths !== undefined ? { courtyardHearths } : {}),
     cells: cells ?? prevCells!,
   };
 }
@@ -14743,6 +15054,13 @@ function formatWhisperForEvent(
   if (!ev || typeof ev.type !== 'string') {
     return null;
   }
+  if ((ev.type as string) === 'courtyard_hearth_kindled') {
+    return formatCourtyardHearthKindledWhisper(
+      ev as unknown as Record<string, unknown>,
+      state,
+      prefix,
+    );
+  }
   const { dungeon } = state;
   switch (ev.type) {
     case 'encounter_triggered': {
@@ -15848,7 +16166,9 @@ function isEotDotThinShieldBreak(
   return hasShieldBreakingStatusDamage && !hasDirectAttack;
 }
 
-const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
+const HEADLINE_EVENT_TYPES: ReadonlySet<string> = new Set<
+  SimEvent['type'] | 'courtyard_hearth_kindled'
+>([
   'pact_resolved',
   'boss_appeared',
   'boss_phase_changed',
@@ -15878,6 +16198,7 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'trap_triggered',
   'corrode_tide_surge',
   'stele_brazier_ignited',
+  'courtyard_hearth_kindled',
   'fled',
 ]);
 
@@ -24864,6 +25185,9 @@ function hasActiveExploreOfferModal(state: RunState): boolean {
 function isHighPriorityExploreEvent(ev: SimEvent, state: RunState): boolean {
   if (!isRecord(ev) || typeof ev.type !== 'string') {
     return false;
+  }
+  if ((ev.type as string) === 'courtyard_hearth_kindled') {
+    return state.floorThemeMode === true;
   }
   switch (ev.type) {
     case 'trap_triggered':

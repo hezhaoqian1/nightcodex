@@ -19,6 +19,8 @@ import type { HaloTextAtlas } from '../render/haloTextAtlas';
 import { PALETTE, withAlpha, type ElementId } from '../render/palette';
 import type {
   CorrodeTideRenderState,
+  CourtyardHearthRenderItem,
+  CourtyardHearthRenderState,
   DungeonRenderCell,
   DungeonRenderView,
   PatrolLanternRenderItem,
@@ -1159,7 +1161,9 @@ export function resolveDuplicateAwarePactReplaceSlot(
   );
 }
 
-const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<SimEvent['type']> = new Set([
+const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<string> = new Set<
+  SimEvent['type'] | 'courtyard_hearth_kindled'
+>([
   'boss_defeated',
   'encounters_dispersed',
   'elite_trial_resolved',
@@ -1180,6 +1184,7 @@ const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<SimEvent['type']> = new Set(
   'trap_triggered',
   'corrode_tide_surge',
   'stele_brazier_ignited',
+  'courtyard_hearth_kindled',
   'floor_descended',
   'run_started',
   'run_restarted',
@@ -2875,6 +2880,156 @@ function resolveSteleBrazierRenderItems(
   return items.length > 0 ? items : undefined;
 }
 
+const COURTYARD_HEARTH_SCENE_SCAN_LIMIT = 16;
+const COURTYARD_HEARTH_SCENE_DEFAULT_KINDLED_RADIUS = 5;
+const COURTYARD_HEARTH_SCENE_DEFAULT_EMBER_RADIUS = 2;
+const SCENE_PROP_READ_FAILED = Symbol('scene_prop_read_failed');
+
+function readSafeSceneProp(obj: object, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return SCENE_PROP_READ_FAILED;
+  }
+}
+
+function isSafeNonArrayObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function resolveCourtyardHearthRenderItems(
+  rawFloorHearths: unknown,
+  fallbackViewHearths: unknown,
+  hasFloorTheme: boolean,
+  floor: number,
+  gridWidth: number,
+  gridHeight: number,
+): readonly CourtyardHearthRenderItem[] | undefined {
+  const source = hasFloorTheme ? rawFloorHearths : fallbackViewHearths;
+  if (source === undefined || source === null || source === SCENE_PROP_READ_FAILED) {
+    return undefined;
+  }
+  if (typeof floor === 'number' && floor !== 1) {
+    return undefined;
+  }
+  let isArr = false;
+  try {
+    isArr = Array.isArray(source);
+  } catch {
+    return undefined;
+  }
+  if (!isArr) {
+    return undefined;
+  }
+  let rawLen: unknown;
+  try {
+    rawLen = (source as readonly unknown[]).length;
+  } catch {
+    return undefined;
+  }
+  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
+    return undefined;
+  }
+  const hasValidDims =
+    Number.isInteger(gridWidth) && Number.isInteger(gridHeight) && gridWidth > 0 && gridHeight > 0;
+  const scanLimit =
+    rawLen < COURTYARD_HEARTH_SCENE_SCAN_LIMIT ? rawLen : COURTYARD_HEARTH_SCENE_SCAN_LIMIT;
+  let items: CourtyardHearthRenderItem[] | undefined;
+
+  for (let i = 0; i < scanLimit; i += 1) {
+    let entry: unknown;
+    try {
+      entry = (source as readonly unknown[])[i];
+    } catch {
+      continue;
+    }
+    if (!isSafeNonArrayObject(entry)) {
+      continue;
+    }
+    let rawX: unknown;
+    let rawY: unknown;
+    if (hasFloorTheme) {
+      const rawPos = readSafeSceneProp(entry, 'pos');
+      if (!isSafeNonArrayObject(rawPos)) {
+        continue;
+      }
+      rawX = readSafeSceneProp(rawPos, 'x');
+      rawY = readSafeSceneProp(rawPos, 'y');
+    } else {
+      rawX = readSafeSceneProp(entry, 'x');
+      rawY = readSafeSceneProp(entry, 'y');
+    }
+    if (
+      typeof rawX !== 'number' ||
+      typeof rawY !== 'number' ||
+      !Number.isInteger(rawX) ||
+      !Number.isInteger(rawY) ||
+      (hasValidDims && (rawX < 0 || rawX >= gridWidth || rawY < 0 || rawY >= gridHeight))
+    ) {
+      continue;
+    }
+    const rawState = readSafeSceneProp(entry, 'state');
+    if (rawState !== 'dim' && rawState !== 'kindled' && rawState !== 'embers') {
+      continue;
+    }
+    const rawTurns = readSafeSceneProp(entry, 'turnsRemaining');
+    if (rawTurns === SCENE_PROP_READ_FAILED) {
+      continue;
+    }
+    const rawKindledRadius = readSafeSceneProp(entry, 'kindledRadius');
+    if (rawKindledRadius === SCENE_PROP_READ_FAILED) {
+      continue;
+    }
+    const rawEmberRadius = readSafeSceneProp(entry, 'emberRadius');
+    if (rawEmberRadius === SCENE_PROP_READ_FAILED) {
+      continue;
+    }
+
+    let effectiveState: CourtyardHearthRenderState = rawState;
+    let effectiveTurns = 0;
+    if (rawState === 'kindled') {
+      const flooredTurns =
+        typeof rawTurns === 'number' && Number.isFinite(rawTurns) ? Math.floor(rawTurns) : 0;
+      if (flooredTurns > 0 && Number.isSafeInteger(flooredTurns)) {
+        effectiveTurns = flooredTurns;
+      } else {
+        effectiveState = 'embers';
+        effectiveTurns = 0;
+      }
+    }
+    const kindledRadius =
+      typeof rawKindledRadius === 'number' &&
+      Number.isFinite(rawKindledRadius) &&
+      rawKindledRadius > 0
+        ? Math.max(1, Math.min(8, rawKindledRadius))
+        : COURTYARD_HEARTH_SCENE_DEFAULT_KINDLED_RADIUS;
+    const emberRadius =
+      typeof rawEmberRadius === 'number' && Number.isFinite(rawEmberRadius) && rawEmberRadius > 0
+        ? Math.max(1, Math.min(4, rawEmberRadius))
+        : COURTYARD_HEARTH_SCENE_DEFAULT_EMBER_RADIUS;
+
+    if (items === undefined) {
+      items = [];
+    }
+    items.push({
+      x: rawX + 0,
+      y: rawY + 0,
+      state: effectiveState,
+      turnsRemaining: effectiveTurns,
+      kindledRadius,
+      emberRadius,
+    });
+  }
+  return items;
+}
+
 function resolveCorrodeTideRenderState(
   rawTide: FloorThemeRuntimeState['corrodeTide'],
   width: number,
@@ -3025,14 +3180,54 @@ export function buildStageDungeonView(
     });
   }
 
-  const patrolLanterns = resolvePatrolLanternRenderItems(floorTheme?.patrolLanterns);
-  const steleBraziers = resolveSteleBrazierRenderItems(
-    floorTheme?.ruleId === 'stele_mist' ? floorTheme.steleBraziers : undefined,
-    dungeon.steleBraziers,
-    floorTheme !== undefined,
+  const hasFloorTheme = floorTheme !== undefined;
+  const floorThemeObj = isSafeNonArrayObject(floorTheme) ? floorTheme : null;
+  const floorThemeRuleId =
+    floorThemeObj !== null ? readSafeSceneProp(floorThemeObj, 'ruleId') : undefined;
+  const rawPatrolLanterns =
+    floorThemeObj !== null ? readSafeSceneProp(floorThemeObj, 'patrolLanterns') : undefined;
+  const patrolLanterns = resolvePatrolLanternRenderItems(
+    rawPatrolLanterns === SCENE_PROP_READ_FAILED
+      ? undefined
+      : (rawPatrolLanterns as FloorThemeRuntimeState['patrolLanterns']),
   );
+  const rawSteleBraziers =
+    floorThemeObj !== null && floorThemeRuleId === 'stele_mist'
+      ? readSafeSceneProp(floorThemeObj, 'steleBraziers')
+      : undefined;
+  const steleBraziers = resolveSteleBrazierRenderItems(
+    rawSteleBraziers === SCENE_PROP_READ_FAILED
+      ? undefined
+      : (rawSteleBraziers as FloorThemeRuntimeState['steleBraziers']),
+    dungeon.steleBraziers,
+    hasFloorTheme,
+  );
+  const rawCourtyardHearths =
+    floorThemeObj !== null && floorThemeRuleId === 'standard_lantern'
+      ? readSafeSceneProp(floorThemeObj, 'courtyardHearths')
+      : undefined;
+  const fallbackDungeonTheme = !hasFloorTheme ? readSafeSceneProp(dungeon, 'floorTheme') : undefined;
+  const fallbackThemeRuleId = isSafeNonArrayObject(fallbackDungeonTheme)
+    ? readSafeSceneProp(fallbackDungeonTheme, 'ruleId')
+    : undefined;
+  const fallbackViewHearths =
+    !hasFloorTheme && (fallbackThemeRuleId === undefined || fallbackThemeRuleId === 'standard_lantern')
+      ? readSafeSceneProp(dungeon, 'courtyardHearths')
+      : undefined;
+  const courtyardHearths = resolveCourtyardHearthRenderItems(
+    rawCourtyardHearths === SCENE_PROP_READ_FAILED ? undefined : rawCourtyardHearths,
+    fallbackViewHearths === SCENE_PROP_READ_FAILED ? undefined : fallbackViewHearths,
+    hasFloorTheme,
+    dungeon.floor,
+    gridWidth,
+    gridHeight,
+  );
+  const rawCorrodeTide =
+    floorThemeObj !== null ? readSafeSceneProp(floorThemeObj, 'corrodeTide') : undefined;
   const corrodeTide = resolveCorrodeTideRenderState(
-    floorTheme?.corrodeTide,
+    rawCorrodeTide === SCENE_PROP_READ_FAILED
+      ? undefined
+      : (rawCorrodeTide as FloorThemeRuntimeState['corrodeTide']),
     dungeon.width,
     dungeon.height,
   );
@@ -3046,6 +3241,7 @@ export function buildStageDungeonView(
     cells,
     ...(patrolLanterns !== undefined ? { patrolLanterns } : {}),
     ...(steleBraziers !== undefined ? { steleBraziers } : {}),
+    ...(courtyardHearths !== undefined ? { courtyardHearths } : {}),
     ...(corrodeTide !== undefined ? { corrodeTide } : {}),
   };
 }
