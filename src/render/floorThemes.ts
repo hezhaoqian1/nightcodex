@@ -528,11 +528,6 @@ function pickWashAlpha(): number {
   return SLAB_WASH_ALPHAS[idx] ?? 0;
 }
 
-function pickSteleRoomWashAlpha(): number {
-  const idx = Math.floor(nextTileRng() * STELE_ROOM_WASH_ALPHAS.length);
-  return STELE_ROOM_WASH_ALPHAS[idx] ?? 0;
-}
-
 function clampCoord(val: number, minVal: number, maxVal: number): number {
   if (maxVal <= minVal) {
     return (minVal + maxVal) * 0.5;
@@ -673,6 +668,8 @@ function drawSteleCloisterCorridor(
   const runnerEnd = size - runnerStart;
   const innerA = size * 0.24;
   const innerB = size * 0.76;
+  const curbSpan = innerA - runnerStart;
+  const innerSpan = innerB - innerA;
 
   // Independent zero-allocation deterministic seed over (gridX, gridY, horiz).
   let corrSeed = hashGridSeed(SEED_PREFIX_STELE_CORRIDOR, 'floor:f2:corridor:', gridX, gridY);
@@ -753,6 +750,18 @@ function drawSteleCloisterCorridor(
   const tabNotchA = (tabA1 - tabA0) * 0.14;
   const tabNotchC = (tabC1 - tabC0) * 0.16;
 
+  // 0. Sunken flanking cloister side gutters [0..0.17] & [0.83..1.0] (solid wallShadowInk under
+  //    re-grounded floorBase runner track: 0 extra rgba tokens, avoids outer-edge .x5 rounding
+  //    overshoot at odd compact sizes like 15px, and lifts corridor arcade silhouette vs rooms).
+  ctx.fillStyle = p.wallShadowInk;
+  ctx.fillRect(x, y, size, size);
+  ctx.fillStyle = p.floorBase;
+  if (horiz) {
+    ctx.fillRect(x, y + runnerStart, size, runnerSpan);
+  } else {
+    ctx.fillRect(x + runnerStart, y, runnerSpan, size);
+  }
+
   // 1. Layer A substrate wash inside the centered carved runner track [0.17..0.83] (all L <= 0.022).
   if (activeVariant === 0) {
     // Variant 0 (~38%, plus graceful <16px fallback): Cleaved Fractured Stele Runner.
@@ -822,6 +831,77 @@ function drawSteleCloisterCorridor(
     ctx.fillStyle = withAlpha(p.crackInk, 0.42);
     traceSteleCorridorCartouche(ctx, horiz, x, y, tabA0, tabA1, tabC0, tabC1, tabNotchA, tabNotchC);
     ctx.fill();
+  }
+
+  // 1b. Raised parallel moonlit limestone runner curbs [0.17..0.24] & [0.76..0.83] (solid floorWash,
+  //     L = 0.01183 <= 0.022 < L(wallCap), >= 4.67:1 even under 3-layer mist stack, 0 extra rgba tokens)
+  //     paired with spaced transverse broken-stele threshold sleeper bars (size >= 16, strictly inside [0.155..0.845]).
+  ctx.fillStyle = p.floorWash;
+  if (horiz) {
+    ctx.fillRect(x, y + runnerStart, size, curbSpan);
+    ctx.fillRect(x, y + innerB, size, runnerEnd - innerB);
+  } else {
+    ctx.fillRect(x + runnerStart, y, curbSpan, size);
+    ctx.fillRect(x + innerB, y, runnerEnd - innerB, size);
+  }
+
+  if (size >= 16) {
+    const sleeperW = Math.max(1.4, size * 0.042);
+    const undercutW = Math.max(0.9, size * 0.022);
+    const barC0 = innerA + Math.max(0.4, size * 0.014);
+    const barCSpan = innerSpan - Math.max(0.8, size * 0.028);
+    if (barCSpan > 1) {
+      if (activeVariant === 0) {
+        const barA = splitPos > size * 0.5 ? size * 0.164 : size * 0.836 - sleeperW - undercutW;
+        ctx.fillStyle = p.floorWash;
+        if (horiz) {
+          ctx.fillRect(x + barA, y + barC0, sleeperW, barCSpan);
+        } else {
+          ctx.fillRect(x + barC0, y + barA, barCSpan, sleeperW);
+        }
+        ctx.fillStyle = p.wallShadowInk;
+        if (horiz) {
+          ctx.fillRect(x + barA + sleeperW, y + barC0, undercutW, barCSpan);
+        } else {
+          ctx.fillRect(x + barC0, y + barA + sleeperW, barCSpan, undercutW);
+        }
+      } else if (activeVariant === 1) {
+        const s1A = Math.max(size * 0.16, course1 - sleeperW - undercutW);
+        const s2A = Math.min(size * 0.84 - sleeperW - undercutW, course2 + halfMortar);
+        ctx.fillStyle = p.wallShadowInk;
+        if (horiz) {
+          ctx.fillRect(x + s1A, y + barC0, undercutW, barCSpan);
+          ctx.fillRect(x + s2A + sleeperW, y + barC0, undercutW, barCSpan);
+        } else {
+          ctx.fillRect(x + barC0, y + s1A, barCSpan, undercutW);
+          ctx.fillRect(x + barC0, y + s2A + sleeperW, barCSpan, undercutW);
+        }
+        ctx.fillStyle = p.floorWash;
+        if (horiz) {
+          ctx.fillRect(x + s1A + undercutW, y + barC0, sleeperW, barCSpan);
+          ctx.fillRect(x + s2A, y + barC0, sleeperW, barCSpan);
+        } else {
+          ctx.fillRect(x + barC0, y + s1A + undercutW, barCSpan, sleeperW);
+          ctx.fillRect(x + barC0, y + s2A, barCSpan, sleeperW);
+        }
+      } else {
+        const v2TabOutlineLW = Math.max(0.7, 0.95 * scale);
+        const leftSillA = size * 0.158;
+        const maxSillW = tabA0 - v2TabOutlineLW * 0.5 - leftSillA - 0.1;
+        const sillW = Math.min(Math.max(1.2, Math.min(sleeperW * 0.8, size * 0.03)), maxSillW);
+        if (sillW >= 0.4) {
+          const rightSillA = size * 0.842 - sillW;
+          ctx.fillStyle = p.floorWash;
+          if (horiz) {
+            ctx.fillRect(x + leftSillA, y + barC0, sillW, barCSpan);
+            ctx.fillRect(x + rightSillA, y + barC0, sillW, barCSpan);
+          } else {
+            ctx.fillRect(x + barC0, y + leftSillA, barCSpan, sillW);
+            ctx.fillRect(x + barC0, y + rightSillA, barCSpan, sillW);
+          }
+        }
+      }
+    }
   }
 
   ctx.lineCap = 'butt';
@@ -1816,15 +1896,14 @@ function drawSteleInlaidPlaque(
 
 /**
  * 2F · 残碑回廊 (Broken Stele Cloister):
- * - Rooms (`corridorAxis === 'none'`): Elongated 3-course fractured gallery flagstones,
- *   carved stele pedestal corner grooves, sparse (~28%, parity-gated) recessed inlaid
- *   ancient stele-tablet anchors (upright notched-crown & cleaved broken fragments),
- *   vertical epitaph ticks, angular limestone cleavage fractures with faint verdigris veins,
- *   and creeping pale moss-lichen.
- * - Corridors (`horizontal` | `vertical`): Continuous double-bordered limestone runner track
- *   with staggered flanking cloister masonry seams across 3 deterministic architectural
- *   gallery variants (cleaved broken-stele runner, 3-course inscribed ashlar plinth, and
- *   recessed notched-shoulder epitaph cartouche) plus side-border lichen and hairline cracks.
+ * - Rooms (`corridorAxis === 'none'`): Monumental 2x2 moonlit limestone sanctuary tablets
+ *   with raised outer framing borders, recessed dark inner court centers, carved stele
+ *   pedestal corner grooves, sparse (~29%, parity-gated) recessed inlaid ancient stele-tablet
+ *   anchors, restrained outer-border epitaph ticks, border-anchored cleavage cracks, and
+ *   corner-tucked pale moss-lichen.
+ * - Corridors (`horizontal` | `vertical`): Sunken flanking outer cloister gutters paired with
+ *   raised parallel moonlit limestone runner curbs and spaced transverse broken-stele threshold
+ *   sleeper bars across 3 deterministic architectural gallery variants.
  */
 function drawSteleCloisterFloor(
   ctx: CanvasRenderingContext2D,
@@ -1860,115 +1939,143 @@ function drawSteleCloisterFloor(
     return;
   }
 
-  // Three elongated horizontal stele-plinth courses (distinct from 1F's octagonal courtyard paving).
-  const row1Y = y + size * (0.29 + nextTileRng() * 0.06);
-  const row2Y = y + size * (0.64 + nextTileRng() * 0.06);
+  // Monumental 2x2 Grand Moonlit Sanctuary Tablet paving (de-clutters repetitive small-brick
+  // grid noise into serene 96x96px carved limestone tablets with raised outer coping borders,
+  // crisp NW moonlit chamfer lips, and calm deep dark slate-olive inner sanctuary courts).
+  const qx = gridX & 1;
+  const qy = gridY & 1;
   const parity = (gridX + gridY) & 1;
+  const blockBias = ((gridX >> 1) + (gridY >> 1)) & 1;
 
-  // Staggered transverse joints producing long rectangular gallery plinth flagstones.
-  const topJointX = x + size * (parity === 0 ? 0.66 + nextTileRng() * 0.14 : 0.20 + nextTileRng() * 0.14);
-  const midJointX = x + size * (parity === 0 ? 0.18 + nextTileRng() * 0.14 : 0.68 + nextTileRng() * 0.14);
-  const botJointX = x + size * (parity === 0 ? 0.44 + nextTileRng() * 0.16 : 0.36 + nextTileRng() * 0.16);
+  const topBandY = y + size * (0.20 + nextTileRng() * 0.04);
+  const botBandY = y + size * (0.76 + nextTileRng() * 0.04);
+  const sideBandW = size * (0.20 + nextTileRng() * 0.03);
+  const topJointX = x + size * (parity === 0 ? 0.66 + nextTileRng() * 0.12 : 0.22 + nextTileRng() * 0.12);
+  const botJointX = x + size * (parity === 0 ? 0.34 + nextTileRng() * 0.14 : 0.52 + nextTileRng() * 0.14);
 
-  const row1H = row1Y - y;
-  const row2H = row2Y - row1Y;
-  const row3H = y + size - row2Y;
+  const topBandH = topBandY - y;
+  const botBandH = y + size - botBandY;
+  const sideBandX = qx === 0 ? x : x + size - sideBandW;
+  const sideBandTop = qy === 0 ? topBandY : y;
+  const sideBandBot = qy === 1 ? botBandY : y + size;
+  const sideBandH = sideBandBot - sideBandTop;
 
-  // Tonal limestone washes per slab (scalar ops, zero allocations, strictly <= L(floorWash)).
-  let wash = pickSteleRoomWashAlpha();
-  if (wash > 0) {
-    ctx.fillStyle = withAlpha(p.floorWash, wash);
-    ctx.fillRect(x, y, topJointX - x, row1H);
+  // Raised weathered limestone washes ONLY on the outer framing border of each 2x2 grand tablet,
+  // keeping the broad inner sanctuary court serene dark floorBase (L <= 0.012, zero brick clutter).
+  const midWashAlpha = STELE_ROOM_WASH_ALPHAS[1];
+  const highWashAlpha = STELE_ROOM_WASH_ALPHAS[2];
+  const borderWashA = blockBias === 0 ? highWashAlpha : midWashAlpha;
+  const borderWashB = blockBias === 0 ? midWashAlpha : highWashAlpha;
+  if (qy === 0) {
+    ctx.fillStyle = withAlpha(p.floorWash, borderWashA);
+    ctx.fillRect(x, y, topJointX - x, topBandH);
+    ctx.fillStyle = withAlpha(p.floorWash, borderWashB);
+    ctx.fillRect(topJointX, y, x + size - topJointX, topBandH);
+  } else {
+    ctx.fillStyle = withAlpha(p.floorWash, borderWashB);
+    ctx.fillRect(x, botBandY, botJointX - x, botBandH);
+    ctx.fillStyle = withAlpha(p.floorWash, borderWashA);
+    ctx.fillRect(botJointX, botBandY, x + size - botJointX, botBandH);
   }
-  wash = pickSteleRoomWashAlpha();
-  if (wash > 0) {
-    ctx.fillStyle = withAlpha(p.floorWash, wash);
-    ctx.fillRect(topJointX, y, x + size - topJointX, row1H);
-  }
-  wash = pickSteleRoomWashAlpha();
-  if (wash > 0) {
-    ctx.fillStyle = withAlpha(p.floorWash, wash);
-    ctx.fillRect(x, row1Y, midJointX - x, row2H);
-  }
-  wash = pickSteleRoomWashAlpha();
-  if (wash > 0) {
-    ctx.fillStyle = withAlpha(p.floorWash, wash);
-    ctx.fillRect(midJointX, row1Y, x + size - midJointX, row2H);
-  }
-  wash = pickSteleRoomWashAlpha();
-  if (wash > 0) {
-    ctx.fillStyle = withAlpha(p.floorWash, wash);
-    ctx.fillRect(x, row2Y, botJointX - x, row3H);
-  }
-  wash = pickSteleRoomWashAlpha();
-  if (wash > 0) {
-    ctx.fillStyle = withAlpha(p.floorWash, wash);
-    ctx.fillRect(botJointX, row2Y, x + size - botJointX, row3H);
-  }
+  ctx.fillStyle = withAlpha(p.floorWash, parity === 0 ? midWashAlpha : highWashAlpha);
+  ctx.fillRect(sideBandX, sideBandTop, sideBandW, sideBandH);
 
-  // Crisp weathered ash-limestone bevel hairlines along the long horizontal plinth courses.
-  const bevelInset = mortarW * 0.85;
+  // Crisp weathered ash-limestone bevel hairlines ONLY along the grand 2x2 tablet border stones
+  // (replaces 6 noisy per-tile brick boxes with clean architectural sanctuary framing).
+  const bevelInset = Math.min(mortarW * 0.85, size * 0.14);
   ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.56);
   ctx.lineWidth = Math.max(0.85, 1.08 * scale);
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
-  drawSlabBevel(ctx, x, y, topJointX - x, row1H, bevelInset);
-  drawSlabBevel(ctx, topJointX, y, x + size - topJointX, row1H, bevelInset);
-  drawSlabBevel(ctx, x, row1Y, midJointX - x, row2H, bevelInset);
-  drawSlabBevel(ctx, midJointX, row1Y, x + size - midJointX, row2H, bevelInset);
-  drawSlabBevel(ctx, x, row2Y, botJointX - x, row3H, bevelInset);
-  drawSlabBevel(ctx, botJointX, row2Y, x + size - botJointX, row3H, bevelInset);
+  if (qy === 0) {
+    drawSlabBevel(ctx, x, y, topJointX - x, topBandH, bevelInset);
+    drawSlabBevel(ctx, topJointX, y, x + size - topJointX, topBandH, bevelInset);
+  } else {
+    drawSlabBevel(ctx, x, botBandY, botJointX - x, botBandH, bevelInset);
+    drawSlabBevel(ctx, botJointX, botBandY, x + size - botJointX, botBandH, bevelInset);
+  }
+  drawSlabBevel(ctx, sideBandX, sideBandTop, sideBandW, sideBandH, bevelInset);
 
-  // Crisp weathered limestone highlight lips beneath horizontal courses & beside vertical slab splits
-  // (keeps 3-course stele slab topology immediately legible even under 50% explored-fog dimming;
-  // gated at size >= 8 so offset + half-stroke strictly stays inside [x, x + size] x [y, y + size]).
+  // Crisp moonlit northwest chamfer lip on the 2x2 grand tablet outer north/west edges +
+  // subtle inner sanctuary step lip (legible even under 50% explored-fog dimming; gated >= 8px).
   if (size >= 8) {
     const seamLipOffset = Math.max(0.8, 0.95 * scale);
+    if (qy === 0 || qx === 0) {
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.24);
+      ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+      ctx.beginPath();
+      if (qy === 0) {
+        ctx.moveTo(x + mortarW, y + mortarW + seamLipOffset);
+        ctx.lineTo(x + size - mortarW, y + mortarW + seamLipOffset);
+      }
+      if (qx === 0) {
+        ctx.moveTo(x + mortarW + seamLipOffset, y + mortarW);
+        ctx.lineTo(x + mortarW + seamLipOffset, y + size - mortarW);
+      }
+      ctx.stroke();
+    }
+
     ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.16);
     ctx.lineWidth = Math.max(0.75, 0.9 * scale);
     ctx.beginPath();
-    ctx.moveTo(x + mortarW, row1Y + seamLipOffset);
-    ctx.lineTo(x + size - mortarW, row1Y + seamLipOffset);
-    ctx.moveTo(x + mortarW, row2Y + seamLipOffset);
-    ctx.lineTo(x + size - mortarW, row2Y + seamLipOffset);
-    if (row1H > mortarW * 2) {
-      ctx.moveTo(topJointX + seamLipOffset, y + mortarW);
-      ctx.lineTo(topJointX + seamLipOffset, row1Y - mortarW * 0.5);
+    if (qy === 0) {
+      ctx.moveTo(x + mortarW, topBandY + seamLipOffset);
+      ctx.lineTo(x + size - mortarW, topBandY + seamLipOffset);
+      if (topBandH > mortarW * 2) {
+        ctx.moveTo(topJointX + seamLipOffset, y + mortarW);
+        ctx.lineTo(topJointX + seamLipOffset, topBandY - mortarW * 0.5);
+      }
+    } else {
+      ctx.moveTo(x + mortarW, botBandY - seamLipOffset);
+      ctx.lineTo(x + size - mortarW, botBandY - seamLipOffset);
+      if (botBandH > mortarW * 2) {
+        ctx.moveTo(botJointX + seamLipOffset, botBandY + mortarW * 0.5);
+        ctx.lineTo(botJointX + seamLipOffset, y + size - mortarW);
+      }
     }
-    if (row2H > mortarW * 2) {
-      ctx.moveTo(midJointX + seamLipOffset, row1Y + mortarW * 0.5);
-      ctx.lineTo(midJointX + seamLipOffset, row2Y - mortarW * 0.5);
-    }
-    if (row3H > mortarW * 2) {
-      ctx.moveTo(botJointX + seamLipOffset, row2Y + mortarW * 0.5);
-      ctx.lineTo(botJointX + seamLipOffset, y + size - mortarW);
+    const innerEdgeX = qx === 0 ? x + sideBandW + seamLipOffset : x + size - sideBandW - seamLipOffset;
+    if (sideBandH > mortarW * 2) {
+      ctx.moveTo(innerEdgeX, sideBandTop + mortarW * 0.5);
+      ctx.lineTo(innerEdgeX, sideBandBot - mortarW * 0.5);
     }
     ctx.stroke();
   }
 
-  // Clean deeply incised horizontal & transverse mortar grooves.
-  const halfMortar = mortarW * 0.5;
+  // Deep recessed shadow mortar grooves on the 2x2 grand tablet perimeter & border stone joints.
+  const roomMortarW = Math.min(mortarW, size * 0.38);
+  const halfMortar = roomMortarW * 0.5;
   ctx.strokeStyle = withAlpha(p.crackInk, 0.76);
-  ctx.lineWidth = mortarW;
+  ctx.lineWidth = roomMortarW;
   ctx.beginPath();
-  ctx.moveTo(x, y + halfMortar);
-  ctx.lineTo(x + size, y + halfMortar);
-  ctx.moveTo(x + halfMortar, y);
-  ctx.lineTo(x + halfMortar, y + size);
-  ctx.moveTo(x, row1Y);
-  ctx.lineTo(x + size, row1Y);
-  ctx.moveTo(x, row2Y);
-  ctx.lineTo(x + size, row2Y);
-  ctx.moveTo(topJointX, y);
-  ctx.lineTo(topJointX, row1Y);
-  ctx.moveTo(midJointX, row1Y);
-  ctx.lineTo(midJointX, row2Y);
-  ctx.moveTo(botJointX, row2Y);
-  ctx.lineTo(botJointX, y + size);
+  if (qy === 0) {
+    ctx.moveTo(x, y + halfMortar);
+    ctx.lineTo(x + size, y + halfMortar);
+    ctx.moveTo(x, topBandY);
+    ctx.lineTo(x + size, topBandY);
+    ctx.moveTo(topJointX, y);
+    ctx.lineTo(topJointX, topBandY);
+  } else {
+    // Quiet interlocking notch along the shared 2x2 midline seam (clears recessed sanctuary center).
+    ctx.moveTo(topJointX, y);
+    ctx.lineTo(topJointX, y + size * 0.07);
+    ctx.moveTo(x, botBandY);
+    ctx.lineTo(x + size, botBandY);
+    ctx.moveTo(botJointX, botBandY);
+    ctx.lineTo(botJointX, y + size);
+  }
+  if (qx === 0) {
+    ctx.moveTo(x + halfMortar, y);
+    ctx.lineTo(x + halfMortar, y + size);
+    ctx.moveTo(x + sideBandW, sideBandTop);
+    ctx.lineTo(x + sideBandW, sideBandBot);
+  } else {
+    ctx.moveTo(x + size - sideBandW, sideBandTop);
+    ctx.lineTo(x + size - sideBandW, sideBandBot);
+  }
   ctx.stroke();
 
-  // Carved stele pedestal corner grooves anchoring gallery flagstones on 2F rooms.
-  // Kept strictly inside [0.075, 0.175] and [0.825, 0.925] so grooves never cross topJointX ([0.20, 0.80]).
+  // Carved stele pedestal corner grooves anchoring 2x2 sanctuary corners & shared center keystones.
+  // Kept strictly inside [0.075, 0.175] and [0.825, 0.925] so grooves never cross topJointX ([0.22, 0.78]).
   if (size >= 10) {
     const cornerPad = size * 0.075;
     const cornerArm = size * 0.1;
@@ -2000,25 +2107,26 @@ function drawSteleCloisterFloor(
     }
   }
 
-  // Plain 2F flagstones (size >= 16): recessed carved stele-course inner bezel frame +
-  // creeping horizontal-seam celadon-lichen patina (strictly <= 0.022 L, deltaL <= 0.022,
-  // and >= 4.5:1 Normal + Machado P/D/T CVD across all substrates & foreground tokens).
+  // Plain 2F flagstones (size >= 16): expansive calm dark recessed sanctuary tablet center well
+  // aligned to the 2x2 superblock interior + corner-tucked outer-seam celadon-lichen patina
+  // (strictly <= 0.022 L, deltaL <= 0.022, and >= 4.5:1 Normal + Machado P/D/T CVD across all tokens).
+  const borderSeamY = qy === 0 ? topBandY : botBandY;
+  const borderSeamJointX = qy === 0 ? topJointX : botJointX;
+  const innerCornerX = qx === 0 ? x + sideBandW : x + size - sideBandW;
   if (size >= 16) {
-    const slabLeft = parity === 0 ? midJointX : x;
-    const slabRight = parity === 0 ? x + size : midJointX;
-    const bezelPadX = Math.max(mortarW + 1.5 * scale, size * 0.06);
-    const bezelPadY = Math.max(mortarW + 1.2 * scale, row2H * 0.14);
-    const bx0 = slabLeft + bezelPadX;
-    const bx1 = slabRight - bezelPadX;
-    const by0 = row1Y + bezelPadY;
-    const by1 = row2Y - bezelPadY;
+    const outerInset = Math.max(mortarW * 1.16, size * 0.038);
+    const midInset = Math.max(mortarW * 1.16, size * 0.06);
+    const bx0 = qx === 0 ? x + sideBandW + outerInset : x + midInset;
+    const bx1 = qx === 0 ? x + size - midInset : x + size - sideBandW - outerInset;
+    const by0 = qy === 0 ? topBandY + outerInset : y + Math.max(mortarW * 1.16, size * 0.084);
+    const by1 = qy === 0 ? y + size - midInset : botBandY - outerInset;
     if (bx1 > bx0 + 2 && by1 > by0 + 1.4) {
-      // Recessed dark basalt depression well (solid hex adds zero extra rgba() strings) deepens
-      // plain 2F flagstones beneath the carved bezel and lifts wall-vs-floor figure-ground separation.
+      // Expansive recessed dark slate-olive sanctuary court (solid floorBase adds 0 rgba() strings),
+      // keeping room interiors calm so players, enemies, braziers & 3x3 special inlays pop cleanly.
       ctx.fillStyle = p.floorBase;
       ctx.fillRect(bx0, by0, bx1 - bx0, by1 - by0);
 
-      const bezelLipOff = Math.min(0.75 * scale, (by1 - by0) * 0.25);
+      const bezelLipOff = Math.min(size * 0.016, (by1 - by0) * 0.25);
       ctx.lineCap = 'butt';
       ctx.lineJoin = 'miter';
       ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.22);
@@ -2037,51 +2145,48 @@ function drawSteleCloisterFloor(
     }
 
     const seamMossH = Math.min(Math.max(1.2, 2.0 * scale), size * 0.045);
-    const seamMossHalfW = size * 0.11;
+    const seamMossHalfW = size * 0.1;
     const smMinX = x + size * 0.12 + seamMossHalfW;
     const smMaxX = x + size * 0.88 - seamMossHalfW;
     if (smMaxX >= smMinX) {
-      const sm1X = clampCoord(topJointX, smMinX, smMaxX);
-      const sm2X = clampCoord(botJointX, smMinX, smMaxX);
+      const smX = clampCoord(borderSeamJointX, smMinX, smMaxX);
       ctx.fillStyle = STELE_MOSS_STYLES.dark16;
-      ctx.fillRect(sm1X - seamMossHalfW, row1Y - seamMossH * 0.5, seamMossHalfW * 2, seamMossH);
-      ctx.fillRect(sm2X - seamMossHalfW, row2Y - seamMossH * 0.5, seamMossHalfW * 2, seamMossH);
+      ctx.fillRect(smX - seamMossHalfW, borderSeamY - seamMossH * 0.5, seamMossHalfW * 2, seamMossH);
 
-      const smFilHalfW = size * 0.065;
+      const smFilHalfW = size * 0.06;
       ctx.strokeStyle = STELE_MOSS_STYLES.mid08;
       ctx.lineWidth = Math.max(0.7, 0.85 * scale);
       ctx.beginPath();
-      ctx.moveTo(sm1X - smFilHalfW, row1Y);
-      ctx.lineTo(sm1X + smFilHalfW, row1Y);
-      ctx.moveTo(sm2X - smFilHalfW, row2Y);
-      ctx.lineTo(sm2X + smFilHalfW, row2Y);
+      ctx.moveTo(smX - smFilHalfW, borderSeamY);
+      ctx.lineTo(smX + smFilHalfW, borderSeamY);
       ctx.stroke();
     }
   }
 
-  // Deterministic cloister details on plain flagstones: incised epitaph ticks (~56%), fractured crack (~46%), moss-lichen (~52%).
+  // Curated, restrained cloister details leaving calm sanctuary tablet centers clean:
+  // sparse incised border epitaphs (~26%), outer-seam cleavage cracks (~28%), corner-tucked lichen (~38%).
   const epitaphRoll = nextTileRng();
   const crackRoll = nextTileRng();
   const lichenRoll = nextTileRng();
 
-  if (epitaphRoll < 0.56) {
-    // Carve a stele header bar + 2-3 vertical broken-stele inscription ticks into the widest central plinth slab.
-    const wideLeft = parity === 0 ? midJointX + size * 0.08 : x + size * 0.08;
-    const wideSpan = parity === 0 ? x + size - midJointX - size * 0.16 : midJointX - x - size * 0.16;
-    if (wideSpan > size * 0.24) {
-      const tickCount = nextTileRng() < 0.5 ? 2 : 3;
-      const tickTop = row1Y + row2H * 0.22;
-      const tickBot = row1Y + row2H * 0.78;
+  if (epitaphRoll < 0.26) {
+    const tickCount = nextTileRng() < 0.5 ? 2 : 3;
+    if (size >= 4) {
+      // Carve a restrained stele header bar + 2-3 vertical epitaph ticks near the outer border edge
+      // of the recessed sanctuary tablet (keeps the open tablet core calm and readable).
+      const wideLeft = qx === 0 ? x + sideBandW + size * 0.1 : x + size * 0.14;
+      const wideSpan = size * 0.44;
+      const tickTop = qy === 0 ? topBandY + size * 0.12 : botBandY - size * 0.32;
+      const tickBot = tickTop + size * 0.2;
       const stepX = wideSpan / (tickCount + 1);
       const firstTickX = wideLeft + stepX;
       const lastTickX = wideLeft + stepX * tickCount;
 
-      // Crisp pale limestone highlight lip beside carved stele header & vertical epitaph strokes.
       ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
       ctx.lineWidth = Math.max(0.9, 1.15 * scale);
       ctx.beginPath();
-      ctx.moveTo(firstTickX - stepX * 0.25 + 0.85 * scale, tickTop + 0.85 * scale);
-      ctx.lineTo(lastTickX + stepX * 0.25 + 0.85 * scale, tickTop + 0.85 * scale);
+      ctx.moveTo(firstTickX - stepX * 0.22 + 0.85 * scale, tickTop + 0.85 * scale);
+      ctx.lineTo(lastTickX + stepX * 0.22 + 0.85 * scale, tickTop + 0.85 * scale);
       for (let i = 1; i <= tickCount; i += 1) {
         const tx = wideLeft + stepX * i + 0.85 * scale;
         ctx.moveTo(tx, tickTop);
@@ -2092,8 +2197,8 @@ function drawSteleCloisterFloor(
       ctx.strokeStyle = withAlpha(p.abyssBg, 0.76);
       ctx.lineWidth = Math.max(1.0, 1.3 * scale);
       ctx.beginPath();
-      ctx.moveTo(firstTickX - stepX * 0.25, tickTop);
-      ctx.lineTo(lastTickX + stepX * 0.25, tickTop);
+      ctx.moveTo(firstTickX - stepX * 0.22, tickTop);
+      ctx.lineTo(lastTickX + stepX * 0.22, tickTop);
       for (let i = 1; i <= tickCount; i += 1) {
         const tx = wideLeft + stepX * i;
         ctx.moveTo(tx, tickTop);
@@ -2103,19 +2208,19 @@ function drawSteleCloisterFloor(
     }
   }
 
-  if (crackRoll < 0.46) {
-    // Crisp angular fractured-gallery limestone cleavage line + limestone catchlight + faint verdigris mineral vein.
-    const startX = nextTileRng() < 0.5 ? topJointX : botJointX;
-    const startY = nextTileRng() < 0.5 ? row1Y : row2Y;
+  if (crackRoll < 0.28) {
+    // Crisp weathered limestone fracture anchored strictly at the outer 2x2 tablet border joint.
+    const startX = clampCoord(borderSeamJointX, x + mortarW, x + size - mortarW);
+    const startY = clampCoord(borderSeamY, y + mortarW, y + size - mortarW);
     const dirX = startX > x + size * 0.5 ? -1 : 1;
-    const dirY = startY > y + size * 0.5 ? -1 : 1;
-    const midX = clampCoord(startX + dirX * size * (0.14 + nextTileRng() * 0.1), x + mortarW, x + size - mortarW);
-    const midY = clampCoord(startY + dirY * size * (0.08 + nextTileRng() * 0.08), y + mortarW, y + size - mortarW);
-    const endX = clampCoord(midX + dirX * size * (0.11 + nextTileRng() * 0.09), x + mortarW, x + size - mortarW);
-    const endY = clampCoord(midY + dirY * size * (0.10 + nextTileRng() * 0.08), y + mortarW, y + size - mortarW);
-    const hasFork = nextTileRng() < 0.45;
-    const forkX = clampCoord(midX - dirX * size * (0.06 + nextTileRng() * 0.05), x + mortarW, x + size - mortarW);
-    const forkY = clampCoord(midY + dirY * size * (0.08 + nextTileRng() * 0.06), y + mortarW, y + size - mortarW);
+    const dirY = qy === 0 ? 1 : -1;
+    const midX = clampCoord(startX + dirX * size * (0.11 + nextTileRng() * 0.08), x + mortarW, x + size - mortarW);
+    const midY = clampCoord(startY + dirY * size * (0.06 + nextTileRng() * 0.06), y + mortarW, y + size - mortarW);
+    const endX = clampCoord(midX + dirX * size * (0.09 + nextTileRng() * 0.07), x + mortarW, x + size - mortarW);
+    const endY = clampCoord(midY + dirY * size * (0.07 + nextTileRng() * 0.06), y + mortarW, y + size - mortarW);
+    const hasFork = nextTileRng() < 0.4;
+    const forkX = clampCoord(midX - dirX * size * (0.05 + nextTileRng() * 0.04), x + mortarW, x + size - mortarW);
+    const forkY = clampCoord(midY + dirY * size * (0.06 + nextTileRng() * 0.05), y + mortarW, y + size - mortarW);
 
     ctx.lineCap = 'round';
     ctx.lineJoin = 'miter';
@@ -2152,17 +2257,16 @@ function drawSteleCloisterFloor(
     ctx.lineCap = 'butt';
   }
 
-  if (size >= 10 && lichenRoll < 0.52) {
-    // Layered pale moss-lichen clusters tucked into horizontal limestone slab seams.
-    const anchorPick = Math.floor(nextTileRng() * 3);
-    const lx = anchorPick === 0 ? topJointX : anchorPick === 1 ? midJointX : botJointX;
-    const ly = anchorPick === 0 ? row1Y : anchorPick === 1 ? row1Y : row2Y;
+  if (size >= 10 && lichenRoll < 0.38) {
+    // Sparse weathered lichen tufts tucked ONLY at the outer 2x2 tablet border corners/joints.
+    const lx = nextTileRng() < 0.6 ? innerCornerX : borderSeamJointX;
+    const ly = borderSeamY;
     const fleckCount = 4 + Math.floor(nextTileRng() * 3);
     for (let i = 0; i < fleckCount; i += 1) {
-      const rawFx = lx + (nextTileRng() - 0.5) * size * 0.22;
-      const rawFy = ly + (nextTileRng() - 0.5) * size * 0.11;
-      const rx = Math.min(Math.max(0.95, size * (0.026 + nextTileRng() * 0.028)), size * 0.12);
-      const ry = Math.min(Math.max(0.75, size * (0.017 + nextTileRng() * 0.02)), size * 0.1);
+      const rawFx = lx + (nextTileRng() - 0.5) * size * 0.16;
+      const rawFy = ly + (nextTileRng() - 0.5) * size * 0.09;
+      const rx = Math.min(Math.max(0.9, size * (0.022 + nextTileRng() * 0.022)), size * 0.1);
+      const ry = Math.min(Math.max(0.7, size * (0.015 + nextTileRng() * 0.016)), size * 0.08);
       const fx = clampCoord(rawFx, x + rx + 0.1, x + size - rx - 0.1);
       const fy = clampCoord(rawFy, y + ry + 0.1, y + size - ry - 0.1);
       if (i === fleckCount - 1) {
@@ -7217,20 +7321,46 @@ function traceThemedWallCapReliefPath(
   ctx.beginPath();
   switch (motif) {
     case 'stele_slab': {
-      // Carved memorial stele tablet frame + 3 vertical epitaph inscription columns
-      // (variant !== 0 is dispatched to drawSteleCloisterWallCapPedimentRelief above).
-      traceRectPath(ctx, rx + dx, ry + dy, rw, rh);
-      const col1 = rx + rw * 0.28 + dx;
-      const col2 = rx + rw * 0.5 + dx;
-      const col3 = rx + rw * 0.72 + dx;
-      const top = ry + rh * 0.2 + dy;
-      const bot = ry + rh * 0.82 + dy;
-      ctx.moveTo(col1, top);
-      ctx.lineTo(col1, bot);
-      ctx.moveTo(col2, top);
-      ctx.lineTo(col2, bot - rh * 0.14);
-      ctx.moveTo(col3, top);
-      ctx.lineTo(col3, bot);
+      // Sculptural stepped-shoulder arched stele tablet + horizontal cornice lintel +
+      // 3 weathered asymmetric vertical epitaph inscription columns (distinct in 1-bit grayscale;
+      // variant !== 0 is dispatched to drawSteleCloisterWallCapPedimentRelief below).
+      const x0 = rx + dx;
+      const y0 = ry + dy;
+      const x1 = x0 + rw;
+      const y1 = y0 + rh;
+      const cx = x0 + rw * 0.5;
+      const crownR = Math.min(rw * 0.22, rh * 0.34);
+      const springY = y0 + crownR;
+      const shL = x0 + rw * 0.14;
+      const shR = x1 - rw * 0.14;
+      const plinthY = y1 - rh * 0.16;
+
+      ctx.moveTo(x0, y1);
+      ctx.lineTo(x0, plinthY);
+      ctx.lineTo(shL, plinthY);
+      ctx.lineTo(shL, springY);
+      ctx.lineTo(cx - crownR, springY);
+      traceUpperSemiArch(ctx, cx, springY, crownR);
+      ctx.lineTo(shR, springY);
+      ctx.lineTo(shR, plinthY);
+      ctx.lineTo(x1, plinthY);
+      ctx.lineTo(x1, y1);
+      closeSubpathOrLineTo(ctx, x0, y1);
+
+      const lintelY = springY + (plinthY - springY) * 0.24;
+      const colTop = lintelY + (plinthY - lintelY) * 0.22;
+      const colBot = plinthY - (plinthY - lintelY) * 0.14;
+      const innerSpanW = shR - shL;
+      const col1 = shL + innerSpanW * 0.24;
+      const col3 = shL + innerSpanW * 0.76;
+      ctx.moveTo(shL + innerSpanW * 0.14, lintelY);
+      ctx.lineTo(shR - innerSpanW * 0.14, lintelY);
+      ctx.moveTo(col1, colTop);
+      ctx.lineTo(col1, colBot);
+      ctx.moveTo(cx, colTop);
+      ctx.lineTo(cx, colBot - (colBot - colTop) * 0.24);
+      ctx.moveTo(col3, colTop);
+      ctx.lineTo(col3, colBot - (colBot - colTop) * 0.1);
       break;
     }
 
@@ -7651,6 +7781,53 @@ function drawSteleCloisterWallCapPedimentRelief(
       if (earGlX1 > earGlX0 + 0.4 && earGlY - catchW * 0.5 > y0 && earGlY + catchW * 0.5 < y1) {
         ctx.moveTo(earGlX0, earGlY);
         ctx.lineTo(earGlX1, earGlY);
+      }
+      ctx.stroke();
+    }
+
+    // 4b. Crisp moonlit limestone stepped-cornice bevel & vaulted pediment crest highlight
+    //     (wallTrimStrong@0.68 — cool silver-sage stone highlight, >= 3.0:1 grayscale CR vs
+    //     carved shadow groove, 0 frost-aqua, Tier-1 pre-registered, strictly inset inside the
+    //     recessed pediment cavity for bold 2.5D sculptural wall readability).
+    const moonInset = halfS + catchW * 0.53;
+    const moonCrownR = crownR - moonInset - Math.max(0.14, crownR * 0.06);
+    const moonShoulderY = springY + moonInset;
+    const moonLeftX = earL + moonInset;
+    const moonLeftShX1 = cx - crownR - halfS * 0.38;
+    const moonRightShX0 = cx + crownR + halfS * 0.38;
+    const moonRightShX1 = earR - chipX - halfS * 0.62;
+    const moonPlinthY = plinthY + moonInset;
+    const moonEarX0 = x0 + moonInset;
+    const moonEarX1 = earL - halfS * 0.34;
+    const moonCheekBot = plinthY - halfS - catchW * 0.44;
+    const hasMoonCrown = moonCrownR > catchW * 0.5 + 0.22 && springY - moonCrownR - catchW * 0.5 >= y0;
+    const hasMoonLeftSh = moonLeftShX1 > moonLeftX + 0.35 && moonShoulderY + catchW * 0.5 <= y1;
+    const hasMoonRightSh = moonRightShX1 > moonRightShX0 + 0.35 && moonShoulderY + catchW * 0.5 <= y1;
+    const hasMoonCheek = moonCheekBot > moonShoulderY + 0.35 && moonLeftX - catchW * 0.5 >= x0 && moonLeftX + catchW * 0.5 <= x1;
+    const hasMoonPlinth = moonEarX1 > moonEarX0 + 0.35 && moonPlinthY + catchW * 0.5 <= y1;
+    if (hasMoonCrown || hasMoonLeftSh || hasMoonRightSh || hasMoonCheek || hasMoonPlinth) {
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.68);
+      ctx.lineWidth = catchW;
+      ctx.beginPath();
+      if (hasMoonCrown) {
+        ctx.moveTo(cx - moonCrownR, springY);
+        traceUpperSemiArch(ctx, cx, springY, moonCrownR);
+      }
+      if (hasMoonLeftSh) {
+        ctx.moveTo(moonLeftX, moonShoulderY);
+        ctx.lineTo(moonLeftShX1, moonShoulderY);
+      }
+      if (hasMoonRightSh) {
+        ctx.moveTo(moonRightShX0, moonShoulderY);
+        ctx.lineTo(moonRightShX1, moonShoulderY);
+      }
+      if (hasMoonCheek) {
+        ctx.moveTo(moonLeftX, moonShoulderY);
+        ctx.lineTo(moonLeftX, moonCheekBot);
+      }
+      if (hasMoonPlinth) {
+        ctx.moveTo(moonEarX0, moonPlinthY);
+        ctx.lineTo(moonEarX1, moonPlinthY);
       }
       ctx.stroke();
     }
