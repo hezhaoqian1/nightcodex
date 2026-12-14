@@ -20636,19 +20636,39 @@ function computePactSetupHint(
       : clampIntView(rawPactTarget.weakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
   const targetCurHostility =
     preReadPactScalars !== undefined
-      ? preReadPactScalars.targetHostility
-      : clampNonNegIntView(rawPactTarget.hostility, MAX_SAFE_HOSTILITY_VIEW);
+      ? clampIntView(
+          preReadPactScalars.targetHostility,
+          -MAX_SAFE_HOSTILITY_VIEW,
+          MAX_SAFE_HOSTILITY_VIEW,
+          0,
+        )
+      : clampIntView(
+          rawPactTarget.hostility,
+          -MAX_SAFE_HOSTILITY_VIEW,
+          MAX_SAFE_HOSTILITY_VIEW,
+          0,
+        );
   const initialSameClanCount = countLivingSameClanMembers(safePartyMembers, rawPactTarget.clan);
   const floorHostility =
     preReadPactScalars !== undefined
-      ? preReadPactScalars.floorHostility
+      ? clampIntView(
+          preReadPactScalars.floorHostility,
+          -MAX_SAFE_HOSTILITY_VIEW,
+          MAX_SAFE_HOSTILITY_VIEW,
+          0,
+        )
       : clampIntView(
           state.floorHostility,
           -MAX_SAFE_HOSTILITY_VIEW,
           MAX_SAFE_HOSTILITY_VIEW,
           0,
         );
-  const curEffectiveHostility = Math.max(0, floorHostility + targetCurHostility);
+  const curEffectiveHostility = clampIntView(
+    floorHostility + targetCurHostility,
+    0,
+    MAX_SAFE_EFFECTIVE_HOSTILITY_VIEW,
+    0,
+  );
 
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const relicPactBonusBpSum = computeRelicOnlyPactBonusBpSumView(safeRelics, index);
@@ -21933,7 +21953,7 @@ function projectBattle(
           switchIncomingSimCache,
           {
             floorHostility: finiteFloorHostility,
-            targetHostility: safeTargetHostilityForBinding,
+            targetHostility: finiteTargetHostility,
             targetWeakness: safeTargetWeakness,
           },
           {
@@ -22146,12 +22166,25 @@ function projectBattle(
       ? state.party.activeIndex
       : 0;
   const livingFoeCount = foes.filter((f) => f.hp > 0).length;
+  const bossRawIdx =
+    hasBossState && bossUid !== null
+      ? safeEnemies.findIndex((e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === bossUid)
+      : -1;
+  const finiteBossHostility =
+    bossRawIdx >= 0
+      ? clampIntView(
+          foeRawHostility[bossRawIdx],
+          -MAX_SAFE_HOSTILITY_VIEW,
+          MAX_SAFE_HOSTILITY_VIEW,
+          0,
+        )
+      : undefined;
   const bossStage = isRecord(battle.bossState)
     ? projectBossStageView(
         battle.bossState,
         safeEnemies,
         foes,
-        safeFloorHostilityForBinding,
+        finiteFloorHostility,
         safeEnemyEnrageStacks,
         Array.isArray(rawIntents) ? rawIntents : [],
         enemyIntents,
@@ -22161,6 +22194,7 @@ function projectBattle(
         safePartyActiveIndex,
         state.relics,
         state.relicSynergyMode,
+        finiteBossHostility,
       )
     : undefined;
 
@@ -22236,6 +22270,7 @@ function projectBossStageView(
   activeIndex?: number,
   relics?: readonly RunState['relics'][number][],
   relicSynergyMode?: boolean,
+  preReadBossHostility?: number,
 ): BossStageHudView | undefined {
   const bossUid = resolveBossUid(bossState);
   if (bossUid === null) {
@@ -22252,8 +22287,27 @@ function projectBossStageView(
     (f) => isRecord(f) && isNonEmptyUid(f.instanceId) && f.instanceId === bossUid,
   );
   const rawBossWeakness = bossFoeView !== undefined ? bossFoeView.weakness : bossEnemy.weakness;
-  const rawBossHostility = bossFoeView !== undefined ? bossFoeView.hostility : bossEnemy.hostility;
+  const rawBossHostility =
+    preReadBossHostility !== undefined ? preReadBossHostility : bossEnemy.hostility;
   const safeBossWeakness = clampIntView(rawBossWeakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
+  const finiteBossFloorHostility = clampIntView(
+    floorHostility,
+    -MAX_SAFE_HOSTILITY_VIEW,
+    MAX_SAFE_HOSTILITY_VIEW,
+    0,
+  );
+  const finiteBossHostility = clampIntView(
+    rawBossHostility,
+    -MAX_SAFE_HOSTILITY_VIEW,
+    MAX_SAFE_HOSTILITY_VIEW,
+    0,
+  );
+  const effectiveBossHostility = clampIntView(
+    finiteBossFloorHostility + finiteBossHostility,
+    0,
+    MAX_SAFE_EFFECTIVE_HOSTILITY_VIEW,
+    0,
+  );
   const safeBossClan = sanitizeClan(bossEnemy.clan, bossEnemy.speciesId, index);
   const safeBossElement = sanitizeElement(bossEnemy.element, bossEnemy.speciesId, index);
   const rawCharge = readSafeBossCharge(bossState);
@@ -22430,11 +22484,7 @@ function projectBossStageView(
     phaseThresholdsBp: safePhaseThresholdsBp,
     weakness: isBossDefeated ? 0 : safeBossWeakness,
     enrageStacks: isBossDefeated ? 0 : safeNonNegInt(enrageStacks, 0),
-    effectiveHostility: Math.max(
-      0,
-      clampNonNegIntView(floorHostility, MAX_SAFE_HOSTILITY_VIEW) +
-        clampNonNegIntView(rawBossHostility, MAX_SAFE_HOSTILITY_VIEW),
-    ),
+    effectiveHostility: effectiveBossHostility,
     ...(isBossDefeated ? { statuses: [] as const } : statuses.length > 0 ? { statuses } : {}),
     isSelectedTarget:
       !isBossDefeated && isNonEmptyUid(selectedTargetUid) && selectedTargetUid === bossUid,
