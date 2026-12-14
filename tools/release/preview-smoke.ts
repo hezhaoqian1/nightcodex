@@ -881,9 +881,10 @@ export async function extractVerifiedReleaseArchiveToTempDir(
   }
 
   const resolvedArchivePath = assertSafePreviewPath(options.archivePath, 'archivePath', 'file path');
+  const rawSha256FilePath: unknown = options.sha256FilePath;
   const resolvedSha256FilePath =
-    options.sha256FilePath !== undefined && options.sha256FilePath !== null
-      ? assertSafePreviewPath(options.sha256FilePath, 'sha256FilePath', 'file path')
+    rawSha256FilePath !== undefined && rawSha256FilePath !== null
+      ? assertSafePreviewPath(rawSha256FilePath, 'sha256FilePath', 'file path')
       : null;
 
   const rawTmpRoot = options.tmpRoot ?? resolveTmpRoot();

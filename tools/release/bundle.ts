@@ -2044,9 +2044,38 @@ function verifySha256SumsManifestWithDigest(
       diskDirs: [],
     };
   }
-  const manifestFilename = options?.manifestFilename ?? SHA256SUMS_FILENAME;
-  const maxManifestBytes = options?.maxManifestBytes ?? DEFAULT_MAX_MANIFEST_BYTES;
-  const maxFileBytes = options?.maxFileBytes ?? DEFAULT_MAX_BUNDLE_FILE_BYTES;
+  let manifestFilename: string = SHA256SUMS_FILENAME;
+  let maxManifestBytes: number = DEFAULT_MAX_MANIFEST_BYTES;
+  let maxFileBytes: number = DEFAULT_MAX_BUNDLE_FILE_BYTES;
+  try {
+    if (options !== undefined) {
+      manifestFilename = options.manifestFilename ?? SHA256SUMS_FILENAME;
+      maxManifestBytes = options.maxManifestBytes ?? DEFAULT_MAX_MANIFEST_BYTES;
+      maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_BUNDLE_FILE_BYTES;
+    }
+  } catch (err: unknown) {
+    const isStringBundleDir = typeof bundleDir === 'string';
+    const fallbackBundleDir = isStringBundleDir ? bundleDir : formatUntrustedValue(bundleDir);
+    const fallbackManifestPath = isStringBundleDir
+      ? path.join(bundleDir.trim().length > 0 ? path.resolve(bundleDir) : bundleDir, SHA256SUMS_FILENAME)
+      : `${fallbackBundleDir}/${SHA256SUMS_FILENAME}`;
+    return {
+      result: {
+        ok: false,
+        bundleDir: fallbackBundleDir,
+        manifestPath: fallbackManifestPath,
+        entries: [],
+        verifiedFileCount: 0,
+        errors: [
+          `Invalid SHA256SUMS verify options: failed reading option property (${formatUnknownError(err)}).`,
+        ],
+      },
+      manifestSha256: null,
+      verifiedBytesByPath: emptyBytes,
+      actualBytesByPath: emptyBytes,
+      diskDirs: [],
+    };
+  }
   const errors: string[] = [];
 
   const isStringBundleDir = typeof bundleDir === 'string';

@@ -1650,18 +1650,16 @@ function validateThresholds(thresholds: ReleaseDiffThresholds | undefined): {
   readonly maxJsRawDeltaKb: number | null;
   readonly maxJsGzipDeltaKb: number | null;
 } {
-  if (
-    thresholds !== undefined &&
-    thresholds.failOnBudget !== undefined &&
-    typeof thresholds.failOnBudget !== 'boolean'
-  ) {
+  const rawFailOnBudget: unknown = thresholds !== undefined ? thresholds.failOnBudget : undefined;
+  const rawMax: unknown = thresholds !== undefined ? (thresholds.maxJsRawDeltaKb ?? null) : null;
+  const gzipMax: unknown = thresholds !== undefined ? (thresholds.maxJsGzipDeltaKb ?? null) : null;
+
+  if (rawFailOnBudget !== undefined && typeof rawFailOnBudget !== 'boolean') {
     throw new Error(
-      `Invalid failOnBudget "${formatUntrustedValue(thresholds.failOnBudget)}" (expected boolean).`,
+      `Invalid failOnBudget "${formatUntrustedValue(rawFailOnBudget)}" (expected boolean).`,
     );
   }
-  const failOnBudget = thresholds?.failOnBudget === true;
-  const rawMax = thresholds?.maxJsRawDeltaKb ?? null;
-  const gzipMax = thresholds?.maxJsGzipDeltaKb ?? null;
+  const failOnBudget = rawFailOnBudget === true;
 
   if (rawMax !== null && (typeof rawMax !== 'number' || !Number.isFinite(rawMax) || rawMax < 0)) {
     throw new Error(
@@ -1708,19 +1706,19 @@ export function diffReleaseManifests(
       `Invalid diff options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  if (options !== undefined && 'budgets' in options && options.budgets !== undefined) {
-    if (!isPlainObject(options.budgets)) {
-      throw new Error(
-        `Invalid budgets option "${formatUntrustedValue(options.budgets)}" (expected ReleaseBudgetConfig object).`,
-      );
-    }
+  const rawBudgets: unknown =
+    options !== undefined && 'budgets' in options ? options.budgets : undefined;
+  if (rawBudgets !== undefined && !isPlainObject(rawBudgets)) {
+    throw new Error(
+      `Invalid budgets option "${formatUntrustedValue(rawBudgets)}" (expected ReleaseBudgetConfig object).`,
+    );
   }
-  if (options !== undefined && 'thresholds' in options && options.thresholds !== undefined) {
-    if (!isPlainObject(options.thresholds)) {
-      throw new Error(
-        `Invalid thresholds option "${formatUntrustedValue(options.thresholds)}" (expected plain object).`,
-      );
-    }
+  const rawThresholds: unknown =
+    options !== undefined && 'thresholds' in options ? options.thresholds : undefined;
+  if (rawThresholds !== undefined && !isPlainObject(rawThresholds)) {
+    throw new Error(
+      `Invalid thresholds option "${formatUntrustedValue(rawThresholds)}" (expected plain object).`,
+    );
   }
   const validateMetaOption = (
     rawMeta: unknown,
@@ -1763,8 +1761,11 @@ export function diffReleaseManifests(
       : undefined;
   const baseManifest = validateBuildManifest(baseManifestInput, 'base manifest');
   const headManifest = validateBuildManifest(headManifestInput, 'head manifest');
-  const budgets = options?.budgets !== undefined ? options.budgets : DEFAULT_RELEASE_BUDGETS;
-  const normalizedThresholds = validateThresholds(options?.thresholds);
+  const budgets: ReleaseBudgetConfig =
+    rawBudgets !== undefined ? (rawBudgets as unknown as ReleaseBudgetConfig) : DEFAULT_RELEASE_BUDGETS;
+  const normalizedThresholds = validateThresholds(
+    rawThresholds !== undefined ? (rawThresholds as unknown as ReleaseDiffThresholds) : undefined,
+  );
 
   const headBudgets = evaluateBuildBudgets(headManifest, budgets);
 
@@ -2359,13 +2360,14 @@ export function runReleaseDiff(
   const maxReceiptBytes =
     'maxReceiptBytes' in options ? options.maxReceiptBytes : undefined;
   let budgets: ReleaseBudgetConfig = DEFAULT_RELEASE_BUDGETS;
-  if ('budgets' in options && options.budgets !== undefined) {
-    if (!isPlainObject(options.budgets)) {
+  const rawBudgets: unknown = 'budgets' in options ? options.budgets : undefined;
+  if (rawBudgets !== undefined) {
+    if (!isPlainObject(rawBudgets)) {
       throw new Error(
-        `Invalid budgets option "${formatUntrustedValue(options.budgets)}" (expected ReleaseBudgetConfig object).`,
+        `Invalid budgets option "${formatUntrustedValue(rawBudgets)}" (expected ReleaseBudgetConfig object).`,
       );
     }
-    budgets = options.budgets;
+    budgets = rawBudgets as unknown as ReleaseBudgetConfig;
   }
   const loadOpts: LoadManifestOptions = {
     ...(maxManifestBytes !== undefined ? { maxManifestBytes } : {}),
@@ -2373,20 +2375,25 @@ export function runReleaseDiff(
     ...(maxReceiptBytes !== undefined ? { maxReceiptBytes } : {}),
   };
 
-  if (options.failOnBudget !== undefined && typeof options.failOnBudget !== 'boolean') {
+  const rawFailOnBudget: unknown = options.failOnBudget;
+  if (rawFailOnBudget !== undefined && typeof rawFailOnBudget !== 'boolean') {
     throw new Error(
-      `Invalid failOnBudget "${formatUntrustedValue(options.failOnBudget)}" (expected boolean).`,
+      `Invalid failOnBudget "${formatUntrustedValue(rawFailOnBudget)}" (expected boolean).`,
     );
   }
+  const failOnBudget = rawFailOnBudget === true;
+  const maxJsRawDeltaKb = options.maxJsRawDeltaKb ?? null;
+  const maxJsGzipDeltaKb = options.maxJsGzipDeltaKb ?? null;
+
   const baseLoaded = loadManifestFromReleaseInput(resolvedBasePath, loadOpts);
   const headLoaded = loadManifestFromReleaseInput(resolvedHeadPath, loadOpts);
 
   return diffReleaseManifests(baseLoaded.manifest, headLoaded.manifest, {
     budgets,
     thresholds: {
-      failOnBudget: options.failOnBudget ?? false,
-      maxJsRawDeltaKb: options.maxJsRawDeltaKb ?? null,
-      maxJsGzipDeltaKb: options.maxJsGzipDeltaKb ?? null,
+      failOnBudget,
+      maxJsRawDeltaKb,
+      maxJsGzipDeltaKb,
     },
     baseMeta: {
       inputPath: baseLoaded.resolvedPath,

@@ -3675,4 +3675,32 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19f (F2): verifySha256SumsManifest catches throwing option getters and returns structured ok=false without throwing', () => {
+    const missingDir = path.join(os.tmpdir(), 'nonexistent-c19f-sums-bundle');
+
+    const resFilename = verifySha256SumsManifest(missingDir, {
+      get manifestFilename(): string {
+        throw new Error('manifestFilename getter boom');
+      },
+    });
+    expect(resFilename.ok).toBe(false);
+    expect(resFilename.errors.some((e) => /manifestFilename getter boom/i.test(e))).toBe(true);
+
+    const resMaxManifest = verifySha256SumsManifest(missingDir, {
+      get maxManifestBytes(): number {
+        throw new Error('maxManifestBytes getter boom');
+      },
+    });
+    expect(resMaxManifest.ok).toBe(false);
+    expect(resMaxManifest.errors.some((e) => /maxManifestBytes getter boom/i.test(e))).toBe(true);
+
+    const resMaxFile = verifySha256SumsManifest(missingDir, {
+      get maxFileBytes(): number {
+        throw new Error('maxFileBytes getter boom');
+      },
+    });
+    expect(resMaxFile.ok).toBe(false);
+    expect(resMaxFile.errors.some((e) => /maxFileBytes getter boom/i.test(e))).toBe(true);
+  });
 });

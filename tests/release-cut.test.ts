@@ -6910,17 +6910,19 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       expect(verifyReceiptReads).toBe(1);
 
       // F2b: flipping runners.verifyArchive getter (stub on read 1, undefined on read 2) must be snapshotted once so stub never promotes into preVerifiedArchive!
+      // Omit runners.verifyReceipt so real verifyReleaseReceipt executes against the bogus archive on disk (proving stub is NOT trusted via preVerifiedArchive).
       let verifyArchGetterReads = 0;
-      let capturedVerifyReceiptOpts: unknown = null;
       const distDir = path.join(tmpRepo, 'dist');
       const relDir = path.join(tmpRepo, 'release');
       const reportOut = path.join(tmpRepo, 'reports', 'receipt.json');
-      const validSha = 'a'.repeat(64);
+      const bogusArchivePayload = 'not-a-real-archive';
+      const actualBogusSha = crypto.createHash('sha256').update(bogusArchivePayload, 'utf8').digest('hex');
+      const validAggSha = 'b'.repeat(64);
       const fakeArchivePath = path.join(relDir, 'nightcodex-0.1.0.tar.gz');
       const fakeShaPath = `${fakeArchivePath}.sha256`;
       fs.mkdirSync(relDir, { recursive: true });
-      fs.writeFileSync(fakeArchivePath, 'not-a-real-archive', 'utf8');
-      fs.writeFileSync(fakeShaPath, `${validSha}  nightcodex-0.1.0.tar.gz\n`, 'utf8');
+      fs.writeFileSync(fakeArchivePath, bogusArchivePayload, 'utf8');
+      fs.writeFileSync(fakeShaPath, `${actualBogusSha}  nightcodex-0.1.0.tar.gz\n`, 'utf8');
 
       const runnersWithFlippingVerify: ReleaseCutRunners = {
         runPreflight: async () => ({
@@ -6934,8 +6936,8 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
             ok: true,
             reproducible: true,
             budgetsOk: true,
-            aggregateSha256: validSha,
-            manifestSha256: validSha,
+            aggregateSha256: validAggSha,
+            manifestSha256: validAggSha,
           },
           failureReasons: [],
         }),
@@ -6948,9 +6950,9 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
           packageName: 'nightcodex',
           packageVersion: '0.1.0',
           fileCount: 16,
-          archiveBytes: 18,
-          archiveSha256: validSha,
-          aggregateSha256: validSha,
+          archiveBytes: bogusArchivePayload.length,
+          archiveSha256: actualBogusSha,
+          aggregateSha256: validAggSha,
           durationMs: 1,
           errors: [],
         }),
@@ -6962,40 +6964,18 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
               mode: 'verify' as const,
               archivePath: fakeArchivePath,
               sha256FilePath: fakeShaPath,
-              archiveBytes: 18,
-              archiveSha256: validSha,
+              archiveBytes: bogusArchivePayload.length,
+              archiveSha256: actualBogusSha,
               packageName: 'nightcodex',
               packageVersion: '0.1.0',
               fileCount: 16,
-              aggregateSha256: validSha,
+              aggregateSha256: validAggSha,
               budgetsOk: true,
               durationMs: 1,
               errors: [],
             });
           }
           return undefined;
-        },
-        verifyReceipt: (opts) => {
-          capturedVerifyReceiptOpts = opts;
-          return {
-            ok: false,
-            resolutionMode: 'in-place',
-            receiptPath: opts.receiptPath,
-            bundleDir: null,
-            receiptMode: 'fast',
-            packageName: 'nightcodex',
-            packageVersion: '0.1.0',
-            archivePath: fakeArchivePath,
-            sha256FilePath: fakeShaPath,
-            archiveSha256: validSha,
-            aggregateSha256: validSha,
-            smokeIncluded: false,
-            archiveVerify: null,
-            screenshots: { checked: false, ok: true, required: false, resolvedDir: null, files: [], errors: [] },
-            checks: [],
-            durationMs: 1,
-            errors: ['stubbed stop'],
-          };
         },
       };
 
@@ -7012,8 +6992,12 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       );
       expect(res.ok).toBe(false);
       expect(verifyArchGetterReads).toBe(1);
-      expect(capturedVerifyReceiptOpts).not.toBeNull();
-      expect((capturedVerifyReceiptOpts as Record<string, unknown>)['preVerifiedArchive']).toBeUndefined();
+      expect(res.receiptVerification).not.toBeNull();
+      expect(res.receiptVerification?.ok).toBe(false);
+      expect(
+        res.receiptVerification?.errors.some((e) => /gzip|archive|decompress|magic|header|tar/i.test(e)),
+        res.receiptVerification?.errors.join('\n'),
+      ).toBe(true);
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }

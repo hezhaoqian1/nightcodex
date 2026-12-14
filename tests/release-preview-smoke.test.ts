@@ -4656,24 +4656,49 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       fs.writeFileSync(p2, pngPayload);
       fs.writeFileSync(p3, pngPayload);
 
-      // Duplicate kind + bogus kind + hostile tag
+      // Invalid bogus kind (preceded by valid distinct kinds so bogus kind guard actually runs)
       expect(() =>
         commitCanonicalScreenshots({
           outputDir: outDir,
           priorFailureCount: 0,
           selections: [
             { kind: 'explore', filename: 'a.png', tag: 'explore-start', sourcePath: p1 },
-            { kind: 'explore', filename: 'b.png', tag: 'battle-ready', sourcePath: p2 },
+            { kind: 'battle', filename: 'b.png', tag: 'battle-ready', sourcePath: p2 },
             {
               kind: 'bogus' as unknown as 'final',
+              filename: 'c.png',
+              tag: 'final',
+              sourcePath: p3,
+            },
+          ],
+        }),
+      ).toThrow(/Invalid screenshot kind/i);
+      expect(fs.existsSync(outDir), 'must not create outputDir on invalid kind').toBe(false);
+
+      // Hostile tag ({ toString: null }) with valid distinct kinds so tag guard actually runs without TypeError
+      let tagErr: unknown = null;
+      try {
+        commitCanonicalScreenshots({
+          outputDir: outDir,
+          priorFailureCount: 0,
+          selections: [
+            { kind: 'explore', filename: 'a.png', tag: 'explore-start', sourcePath: p1 },
+            { kind: 'battle', filename: 'b.png', tag: 'battle-ready', sourcePath: p2 },
+            {
+              kind: 'final',
               filename: 'c.png',
               tag: { toString: null } as unknown as string,
               sourcePath: p3,
             },
           ],
-        }),
-      ).toThrow(/Invalid screenshot (kind|tag)|duplicate/i);
-      expect(fs.existsSync(outDir), 'must not create outputDir on invalid kinds').toBe(false);
+        });
+      } catch (err: unknown) {
+        tagErr = err;
+      }
+      expect(tagErr).toBeInstanceOf(Error);
+      expect(tagErr).not.toBeInstanceOf(TypeError);
+      expect((tagErr as Error).message).toMatch(/Invalid screenshot tag/i);
+      expect(fs.existsSync(outDir), 'must not create outputDir on invalid tag').toBe(false);
 
       // Duplicate valid kind (missing final)
       expect(() =>
@@ -4686,7 +4711,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
             { kind: 'battle', filename: 'c.png', tag: 'final', sourcePath: p3 },
           ],
         }),
-      ).toThrow(/duplicate|distinct|kind/i);
+      ).toThrow(/Duplicate screenshot kind/i);
 
       // F2b: flipping options.selections & filename getters must snapshot once (zero TypeError / zero disk-vs-report divergence)
       let fnameReads = 0;
@@ -4792,6 +4817,30 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       await expect(runPreviewSmoke(badPortOpts)).rejects.toThrow(/Invalid port/i);
       expect(skipDevReads).toBe(1);
       expect(jsonReads).toBe(1);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 19f (F3): extractVerifiedReleaseArchiveToTempDir snapshots options.sha256FilePath once so flipping getters cannot drop explicit sidecar', async () => {
+    const tmp = makeTempDir('nightcodex-smoke-c19f-');
+    try {
+      const archivePath = path.join(tmp, 'nightcodex-0.1.0.tar.gz');
+      const customBadSidecar = path.join(tmp, 'explicit-missing-c19f.sha256');
+      fs.writeFileSync(archivePath, 'not-a-tar-gz', 'utf8');
+
+      let sha256Reads = 0;
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath,
+          get sha256FilePath(): string | null {
+            sha256Reads += 1;
+            return sha256Reads === 1 ? customBadSidecar : null;
+          },
+          tmpRoot: tmp,
+        }),
+      ).rejects.toThrow(/explicit-missing-c19f\.sha256/i);
+      expect(sha256Reads).toBe(1);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

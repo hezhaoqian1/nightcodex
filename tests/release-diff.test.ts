@@ -3689,4 +3689,82 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
       }),
     ).toThrow(/Invalid release diff report\.chunkDiffs\[0\]\.overBudget/i);
   });
+
+  it('Commit 19f (F1): diffReleaseManifests, validateThresholds, and runReleaseDiff snapshot options.thresholds, thresholds.failOnBudget, options.failOnBudget, and options.budgets once', () => {
+    const baseManifest = makeManifest({ packageVersion: '0.1.0' });
+    const headManifest = makeManifest({
+      packageVersion: '0.2.0',
+      chunkSizes: { 'sim-core': { rawBytes: 240_000, gzipBytes: 60_000 } },
+    });
+    const tightBudgets: ReleaseBudgetConfig = {
+      ...DEFAULT_RELEASE_BUDGETS,
+      chunkBudgets: {
+        ...DEFAULT_RELEASE_BUDGETS.chunkBudgets,
+        'sim-core': { maxRawBytes: 100_000, maxGzipBytes: 40_000 },
+      },
+    };
+
+    // 1a. diffReleaseManifests: flipping thresholds (valid -> null), failOnBudget (true -> false), budgets (tight -> undefined)
+    let thresholdsReads = 0;
+    let failOnBudgetReads = 0;
+    let budgetsReads = 0;
+    const flippingThresholds = {
+      get failOnBudget(): boolean {
+        failOnBudgetReads += 1;
+        return failOnBudgetReads === 1 ? true : false;
+      },
+    };
+    const manifestReport = diffReleaseManifests(baseManifest, headManifest, {
+      get thresholds() {
+        thresholdsReads += 1;
+        return thresholdsReads === 1
+          ? flippingThresholds
+          : (null as unknown as typeof flippingThresholds);
+      },
+      get budgets() {
+        budgetsReads += 1;
+        return budgetsReads === 1 ? tightBudgets : undefined;
+      },
+    });
+    expect(thresholdsReads).toBe(1);
+    expect(failOnBudgetReads).toBe(1);
+    expect(budgetsReads).toBe(1);
+    expect(manifestReport.headBudgets.ok).toBe(false);
+    expect(manifestReport.gates.ok).toBe(false);
+    expect(manifestReport.ok).toBe(false);
+
+    // 1b. runReleaseDiff: flipping failOnBudget (true -> false) and budgets (tight -> undefined)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightcodex-diff-c19f-'));
+    try {
+      const basePath = path.join(tmpDir, 'base-manifest.json');
+      const headPath = path.join(tmpDir, 'head-manifest.json');
+      fs.writeFileSync(basePath, `${JSON.stringify(baseManifest, null, 2)}\n`, 'utf8');
+      fs.writeFileSync(headPath, `${JSON.stringify(headManifest, null, 2)}\n`, 'utf8');
+
+      let runFailOnBudgetReads = 0;
+      let runBudgetsReads = 0;
+      const runReport = runReleaseDiff(
+        {
+          basePath,
+          headPath,
+          get failOnBudget(): boolean {
+            runFailOnBudgetReads += 1;
+            return runFailOnBudgetReads === 1 ? true : false;
+          },
+          get budgets() {
+            runBudgetsReads += 1;
+            return runBudgetsReads === 1 ? tightBudgets : undefined;
+          },
+        },
+        tmpDir,
+      );
+      expect(runFailOnBudgetReads).toBe(1);
+      expect(runBudgetsReads).toBe(1);
+      expect(runReport.headBudgets.ok).toBe(false);
+      expect(runReport.gates.ok).toBe(false);
+      expect(runReport.ok).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
