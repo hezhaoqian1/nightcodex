@@ -5129,9 +5129,9 @@ describe('CodexDataset static validation', () => {
     const bambooReed = relicById.get('relic_bamboo_reed')!;
     expect(locustGui.benefit.value - cypressBlade.benefit.value, '[R59 P1-4] Rare relic_locust_gui must beat Uncommon relic_cypress_blade while preserving boss-audit-r9 wood breakpoint').toBeGreaterThanOrEqual(0.04 - 1e-9);
     expect(locustGui.drawback.value, '[R59 P1-4] relic_locust_gui max_hp_mult must be eased to >= 0.93').toBeGreaterThanOrEqual(0.93 - 1e-9);
-    expect(notchedAwl.drawback, '[R59 P1-4 + Track B + R84/R88/Ship #7] relic_notched_awl must use light bond_rate_bonus=-0.03 drawback').toEqual({
-      type: 'bond_rate_bonus',
-      value: -0.03,
+    expect(notchedAwl.drawback, '[R59 P1-4 + Track B + R84/R88/Ship #7] relic_notched_awl must use light hostility_delta=6 drawback').toEqual({
+      type: 'hostility_delta',
+      value: 6,
     });
     expect(bambooReed.drawback.type, '[R59 P1-4] relic_bamboo_reed must use orthogonal heal_between_floors drawback').toBe('heal_between_floors');
 
@@ -7252,13 +7252,13 @@ describe('CodexDataset static validation', () => {
     // 1. [R74 F1/P1] serrated_pike + alkali_spike 2pc 'breaker' must yield net positive direct offense (>10000), and all 7 vulnerable relics stay orthogonal
     const serratedPike = CODEX_DATASET.relics.find((r) => r.id === 'relic_serrated_pike')!;
     const notchedAwl = CODEX_DATASET.relics.find((r) => r.id === 'relic_notched_awl')!;
-    expect(serratedPike.drawback, '[R74 F1/P1] relic_serrated_pike uses orthogonal hostility_delta=10').toEqual({
-      type: 'hostility_delta',
-      value: 10,
+    expect(serratedPike.drawback, '[R74 F1/P1 + R88/Ship #7] relic_serrated_pike uses orthogonal max_hp_mult=0.97').toEqual({
+      type: 'max_hp_mult',
+      value: 0.97,
     });
-    expect(notchedAwl.drawback, '[R74 F1/P1 + R84/R88/Ship #7] relic_notched_awl uses light bond_rate_bonus=-0.03').toEqual({
-      type: 'bond_rate_bonus',
-      value: -0.03,
+    expect(notchedAwl.drawback, '[R74 F1/P1 + R84/R88/Ship #7] relic_notched_awl uses light hostility_delta=6').toEqual({
+      type: 'hostility_delta',
+      value: 6,
     });
     const breakerPair = [
       { id: 'relic_serrated_pike', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
@@ -7945,8 +7945,8 @@ describe('CodexDataset static validation', () => {
     expect(byId.get('relic_basalt_cuirass')!.benefitText).toContain('13%');
     expect(byId.get('relic_basalt_cuirass')!.drawback).toEqual({ type: 'hostility_delta', value: 39 });
     expect(byId.get('relic_basalt_cuirass')!.drawbackText).toContain('39');
-    expect(byId.get('relic_notched_awl')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.03 });
-    expect(byId.get('relic_notched_awl')!.drawbackText).toContain('3%');
+    expect(byId.get('relic_notched_awl')!.drawback).toEqual({ type: 'hostility_delta', value: 6 });
+    expect(byId.get('relic_notched_awl')!.drawbackText).toContain('6');
 
     const bastionUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_bastion_mail')!;
     expect(bastionUnlock.detail, '[R75 F3] unlocks.ts relic_start_bastion_mail detail must match +18% / -24%').toContain('18%');
@@ -7964,7 +7964,7 @@ describe('CodexDataset static validation', () => {
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('-24%');
     expect(codexLines.find((l) => l.startsWith('| `relic_basalt_cuirass` |')) ?? '').toContain('+13%');
     expect(codexLines.find((l) => l.startsWith('| `relic_basalt_cuirass` |')) ?? '').toContain('+39');
-    expect(codexLines.find((l) => l.startsWith('| `relic_notched_awl` |')) ?? '').toContain('-3%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_notched_awl` |')) ?? '').toContain('+6');
     const mulberry = CODEX_DATASET.species.find((s) => s.id === 'ember_mulberry')!;
     expect(mulberry.startingShield, '[R75 R4] ember_mulberry startingShield calibrated to 10').toBe(10);
     expect(mulberry.playstyleTip, '[R75 R4] ember_mulberry playstyleTip must sync 开场 10 盾').toContain('开场 10 盾');
