@@ -92,6 +92,7 @@ describe('R5-A: Vite 8 / Rolldown bundle splitting & cold-load configuration', (
       'vendor-phaser',
       'vendor-deps',
       'game-data',
+      'sim-dungeon',
       'sim-core',
       'audio-synth',
       'save-layer',
@@ -204,6 +205,9 @@ describe('R5-A: Vite 8 / Rolldown bundle splitting & cold-load configuration', (
     };
 
     expect(findGroupTest('vendor-phaser').test('D:\\repo\\node_modules\\phaser\\dist\\phaser.js')).toBe(true);
+    expect(findGroupTest('sim-dungeon').test('D:/repo/src/sim/dungeon/generator.ts')).toBe(true);
+    expect(findGroupTest('sim-dungeon').test('D:\\repo\\src\\sim\\dungeon\\generator.ts')).toBe(true);
+    expect(findGroupTest('sim-dungeon').test('D:/repo/src/sim/index.ts')).toBe(false);
     expect(findGroupTest('render-stage').test('D:\\repo\\src\\render\\palette.ts')).toBe(true);
     expect(findGroupTest('ui-core').test('D:\\repo\\src\\scenes\\sceneHelpers.ts')).toBe(true);
     expect(findGroupTest('ui-modals').test('D:\\repo\\src\\ui\\codexModal.ts')).toBe(true);
@@ -269,6 +273,7 @@ describe('R5-A: Vite 8 / Rolldown bundle splitting & cold-load configuration', (
       'index',
       'vendor-phaser',
       'game-data',
+      'sim-dungeon',
       'sim-core',
       'audio-synth',
       'save-layer',

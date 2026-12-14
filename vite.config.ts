@@ -11,7 +11,8 @@ const UI_TS_MODULE_RE = /[\\/]src[\\/]ui[\\/].*\.ts$/;
  * Dependency direction (strict DAG, zero circular chunk initialization):
  *   vendor-phaser / vendor-deps (leaf)
  *   game-data (leaf)
- *   sim-core (leaf)
+ *   sim-dungeon (leaf)
+ *     <- sim-core
  *   audio-synth (leaf)
  *   render-stage (leaf)
  *     <- render-fx (vfx / boss stage / battle entrance / status auras)
@@ -37,6 +38,11 @@ export const NIGHTCODEX_CODE_SPLITTING_GROUPS: CodeSplittingGroup[] = [
     name: 'game-data',
     test: /[\\/]src[\\/]data[\\/]/,
     priority: 40,
+  },
+  {
+    name: 'sim-dungeon',
+    test: /[\\/]src[\\/]sim[\\/]dungeon[\\/]/,
+    priority: 42,
   },
   {
     name: 'sim-core',
