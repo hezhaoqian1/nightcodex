@@ -2144,6 +2144,29 @@
   color: var(--nc-text-primary);
 }
 
+/* R69-B8U (16781 R135 Top #1 / R136 Top #2): Lay out clan mechanic heading & detail inline so 1F-3F normal foe [T] popover fits <=130px at 720p (ov=0, 0 half-glyph chop) */
+.nc-target-popover > .nc-target-pop-clan {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  padding: 3px 7px;
+}
+
+.nc-target-popover > .nc-target-pop-clan > .nc-target-pop-section-label {
+  flex-shrink: 0;
+}
+
+.nc-target-popover > .nc-target-pop-clan > .nc-target-pop-clan-line {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* R69-B8U R2 ([R145-2][P1]): When >=2 clan mechanic lines are present, wrap 2nd+ lines to full width instead of squeezing into narrow side-by-side columns */
+.nc-target-popover > .nc-target-pop-clan > .nc-target-pop-clan-line:nth-of-type(n + 2) {
+  flex: 1 0 100%;
+}
+
 .nc-target-pop-affixes {
   display: flex;
   flex-direction: column;
@@ -3423,6 +3446,11 @@
   background: var(--nc-ink-deep);
   border: 1px solid var(--nc-border-strong);
   color: var(--nc-text-secondary);
+}
+
+/* R69-B8U (16781 R135 Top #4 / R136 Top #4): Provide +1.5px CJK line-box headroom so affix chips never clip 1px at 1080p/720p */
+.nc-slot-affixes > .nc-affix-chip {
+  line-height: 1.38;
 }
 
 .nc-affix-chip--more {
@@ -5108,6 +5136,42 @@
 .nc-codex-grid-wrap.nc-codex-grid-wrap--has-more-below::after {
   opacity: 1;
   visibility: visible;
+}
+
+/* R69-B8U (16781 R135 Top #3 / R136 Top #1): Crisp 42px solid-bottom curtain + explicit cue on Codex left species grid eliminating unknown-card bottom half-glyph hard-cut while preserving R69-B8G/B8J contracts */
+.nc-codex-modal .nc-codex-grid-wrap > .nc-codex-grid-pane {
+  padding-bottom: 46px;
+}
+
+.nc-codex-grid-scroll-cue {
+  position: absolute;
+  left: 0;
+  right: 10px;
+  bottom: 0;
+  height: 42px;
+  padding-top: 18px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  user-select: none;
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  background: linear-gradient(
+    to bottom,
+    rgba(11, 15, 26, 0) 0%,
+    rgba(11, 15, 26, 0.22) 26%,
+    rgba(11, 15, 26, 0.99) 48%,
+    rgba(11, 15, 26, 0.99) 100%
+  );
+}
+
+.nc-codex-grid-scroll-cue[hidden] {
+  display: none;
 }
 
 .nc-codex-grid {
@@ -7343,6 +7407,12 @@
   font-size: var(--nc-fs-xs);
   font-weight: 500;
   line-height: 1.3;
+}
+
+/* R69-B8U (16781 R135 Top #5): Lift 11-shrine resonance teaser dashed border from 2.05:1 to #8CA4D4 (>=5.77:1 across all 13 vision models) */
+.nc-shrine-synergy-row > .nc-shrine-synergy-bonus--teaser {
+  border-color: #8CA4D4;
+  border-left-color: #8CA4D4;
 }
 
 .nc-shrine-synergy-chip .nc-shrine-synergy-bonus {
@@ -10456,6 +10526,15 @@
     line-height: 1.15;
   }
 
+  /* R69-B8U R2 (16781 R135/R136/R137 Top #4 + [R145-1][P1]): Eliminate 1-2px CJK glyph-bottom clipping on 720p party names (1.38 = 19.32px >= 19px scrollH) & affix chips (1.38 = 16.56px) while reclaiming 5px internal slack so single-row cards stay <=106px and <=660px (0,2,0) restores 1.1 */
+  .nc-party-slot .nc-slot-identity {
+    gap: 1px;
+  }
+
+  .nc-party-slot .nc-slot-name {
+    line-height: 1.38;
+  }
+
   .nc-row-chip {
     line-height: 1.15;
   }
@@ -10473,8 +10552,16 @@
     line-height: 1.15;
   }
 
+  .nc-slot-affixes > .nc-affix-chip {
+    line-height: 1.38;
+  }
+
   .nc-vital-block {
     gap: 2px;
+  }
+
+  .nc-party-slot .nc-vital-block {
+    gap: 1px;
   }
 
   .nc-vital-readout {
@@ -10501,6 +10588,10 @@
     max-height: 40px;
     gap: 2px 4px;
     padding-bottom: 2px;
+  }
+
+  .nc-party-slot-wrap > .nc-party-slot .nc-slot-status-row {
+    padding-bottom: 0;
   }
 
   .nc-slot-status-row .nc-status-badge,
@@ -10624,6 +10715,12 @@
     margin-top: 2px;
   }
 
+  /* R69-B8U (16781 R135 Top #1 / R136 Top #2): Compact 720p inline clan mechanic row so normal foe [T] popover fits <=130px with 0 overflow & 0 half-glyph chop */
+  .nc-target-popover > .nc-target-pop-clan {
+    padding: 2px 6px;
+    line-height: 1.15;
+  }
+
   /* R69-B8C (Audit-R122 #2): Keep multi-enemy .nc-target-pop-switcher single-row & compact at <=780px so Boss stage + intent fit above the 132px fold */
   .nc-target-pop-switcher {
     gap: 2px;
@@ -10728,6 +10825,11 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* R69-B8U R2 (16781 R135/R137 Top #4): Eliminate 1-2px CJK glyph-bottom clipping on 720p skill popover title (1.4 = 19.6px matching 1080p) */
+  .nc-skill-popover--has-impact .nc-skill-pop-head > .nc-skill-pop-title {
+    line-height: 1.4;
   }
 
   .nc-skill-popover--has-impact .nc-skill-pop-badges {
@@ -16334,6 +16436,10 @@
     padding-bottom: 2px;
   }
 
+  .nc-party-slot-wrap > .nc-party-slot .nc-slot-status-row {
+    padding-bottom: 0;
+  }
+
   .nc-slot-status-row .nc-status-badge,
   .nc-slot-status-row .nc-switch-badge,
   .nc-slot-status-row .nc-eot-badge {
@@ -16847,6 +16953,12 @@
   .nc-slot-name,
   .nc-row-chip,
   .nc-affix-chip {
+    line-height: 1.1;
+  }
+
+  /* R69-B8U R2 ([R145-1][P1]): Match (0,2,0) specificity from <=780px/base rules so 1024x640 strictly restores 1.1 line-height contract */
+  .nc-party-slot .nc-slot-name,
+  .nc-slot-affixes > .nc-affix-chip {
     line-height: 1.1;
   }
 }

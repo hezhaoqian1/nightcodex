@@ -8049,28 +8049,28 @@ export function mountHud(
       return;
     }
 
-    const safeTargetName =
-      typeof binding.targetName === 'string' && binding.targetName.trim().length > 0
-        ? binding.targetName.trim()
-        : '未知目标';
+    const rawTargetName = binding.targetName;
+    const trimmedTargetName = typeof rawTargetName === 'string' ? rawTargetName.trim() : '';
+    const safeTargetName = trimmedTargetName.length > 0 ? trimmedTargetName : '未知目标';
     const chance = clampPct(safeInt(binding.chancePct, 0));
-    const hasRem =
-      binding.attemptsRemaining !== undefined &&
-      Number.isFinite(binding.attemptsRemaining);
+    const rawAttemptsRem = binding.attemptsRemaining;
+    const rawMaxAttempts = binding.maxAttempts;
+    const hasRem = rawAttemptsRem !== undefined && Number.isFinite(rawAttemptsRem);
     const hasMax =
-      binding.maxAttempts !== undefined &&
-      Number.isFinite(binding.maxAttempts) &&
-      binding.maxAttempts > 0;
-    const safeRem = hasRem ? safeInt(binding.attemptsRemaining, 0) : null;
-    const safeMax = hasRem && hasMax ? safeInt(binding.maxAttempts, 1) : null;
+      rawMaxAttempts !== undefined &&
+      Number.isFinite(rawMaxAttempts) &&
+      rawMaxAttempts > 0;
+    const safeRem = hasRem ? safeInt(rawAttemptsRem, 0) : null;
+    const safeMax = hasRem && hasMax ? safeInt(rawMaxAttempts, 1) : null;
     const attemptsExhausted = safeRem !== null && safeRem <= 0;
     const conditionMet = binding.conditionMet === true;
     const canPactNow = lastPactActiveAllyAlive && conditionMet && !attemptsExhausted;
 
-    const rawCondLabel =
-      typeof binding.bondConditionLabel === 'string' ? binding.bondConditionLabel.trim() : '';
+    const rawCondLabelVal = binding.bondConditionLabel;
+    const rawCondLabel = typeof rawCondLabelVal === 'string' ? rawCondLabelVal.trim() : '';
+    const rawCondProgressVal = binding.bondConditionProgress;
     const rawCondProgress =
-      typeof binding.bondConditionProgress === 'string' ? binding.bondConditionProgress.trim() : '';
+      typeof rawCondProgressVal === 'string' ? rawCondProgressVal.trim() : '';
     const progressSuffix =
       rawCondProgress.length > 0 && !hasEmbeddedBondProgress(rawCondLabel, rawCondProgress)
         ? `（${rawCondProgress}）`
@@ -8098,63 +8098,56 @@ export function mountHud(
     }
 
     const breakdown = binding.breakdown;
+    const rawBasePct = breakdown != null ? breakdown.basePct : undefined;
     const basePct =
-      breakdown != null &&
-      typeof breakdown.basePct === 'number' &&
-      Number.isFinite(breakdown.basePct)
-        ? safeInt(breakdown.basePct, 0)
+      typeof rawBasePct === 'number' && Number.isFinite(rawBasePct)
+        ? safeInt(rawBasePct, 0)
         : null;
+    const rawWeakBonus = breakdown != null ? breakdown.weaknessBonusPct : undefined;
     const weakBonus =
-      breakdown != null &&
-      typeof breakdown.weaknessBonusPct === 'number' &&
-      Number.isFinite(breakdown.weaknessBonusPct)
-        ? safeSignedInt(breakdown.weaknessBonusPct, 0)
+      typeof rawWeakBonus === 'number' && Number.isFinite(rawWeakBonus)
+        ? safeSignedInt(rawWeakBonus, 0)
         : 0;
+    const rawSameClanCount = breakdown != null ? breakdown.sameClanCount : undefined;
     const sameClanCount =
-      breakdown != null &&
-      typeof breakdown.sameClanCount === 'number' &&
-      Number.isFinite(breakdown.sameClanCount)
-        ? safeInt(breakdown.sameClanCount, 0)
+      typeof rawSameClanCount === 'number' && Number.isFinite(rawSameClanCount)
+        ? safeInt(rawSameClanCount, 0)
         : 0;
+    const rawSameClanBonus = breakdown != null ? breakdown.sameClanBonusPct : undefined;
     const sameClanBonus =
-      breakdown != null &&
-      typeof breakdown.sameClanBonusPct === 'number' &&
-      Number.isFinite(breakdown.sameClanBonusPct)
-        ? safeSignedInt(breakdown.sameClanBonusPct, 0)
+      typeof rawSameClanBonus === 'number' && Number.isFinite(rawSameClanBonus)
+        ? safeSignedInt(rawSameClanBonus, 0)
         : 0;
+    const rawHostilityPenalty = breakdown != null ? breakdown.hostilityPenaltyPct : undefined;
     const hostilityPenalty =
-      breakdown != null &&
-      typeof breakdown.hostilityPenaltyPct === 'number' &&
-      Number.isFinite(breakdown.hostilityPenaltyPct)
-        ? Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0))
+      typeof rawHostilityPenalty === 'number' && Number.isFinite(rawHostilityPenalty)
+        ? Math.abs(safeSignedInt(rawHostilityPenalty, 0))
         : 0;
+    const rawFloorH = breakdown != null ? breakdown.floorHostility : undefined;
     const safeFloorH =
-      breakdown != null &&
-      typeof breakdown.floorHostility === 'number' &&
-      Number.isFinite(breakdown.floorHostility)
-        ? safeInt(breakdown.floorHostility, 0)
+      typeof rawFloorH === 'number' && Number.isFinite(rawFloorH)
+        ? safeInt(rawFloorH, 0)
         : null;
+    const rawTargetH = breakdown != null ? breakdown.targetHostility : undefined;
     const safeTargetH =
-      breakdown != null &&
-      typeof breakdown.targetHostility === 'number' &&
-      Number.isFinite(breakdown.targetHostility)
-        ? safeInt(breakdown.targetHostility, 0)
+      typeof rawTargetH === 'number' && Number.isFinite(rawTargetH)
+        ? safeInt(rawTargetH, 0)
         : null;
     const rawEnrage = battleEnrage ?? binding.enrageStacks;
     const safeEnrage =
       typeof rawEnrage === 'number' && Number.isFinite(rawEnrage)
         ? safeInt(rawEnrage, 0)
         : 0;
+    const rawBonusPct = breakdown != null ? breakdown.relicAffixBonusPct : undefined;
     const bonusPct =
-      breakdown != null &&
-      typeof breakdown.relicAffixBonusPct === 'number' &&
-      Number.isFinite(breakdown.relicAffixBonusPct)
-        ? safeSignedInt(breakdown.relicAffixBonusPct, 0)
+      typeof rawBonusPct === 'number' && Number.isFinite(rawBonusPct)
+        ? safeSignedInt(rawBonusPct, 0)
         : 0;
+    const rawBonusDetails = breakdown != null ? breakdown.relicAffixBonusDetails : undefined;
     const bonusDetails: string[] = [];
-    if (breakdown != null && Array.isArray(breakdown.relicAffixBonusDetails)) {
-      for (let i = 0; i < breakdown.relicAffixBonusDetails.length; i += 1) {
-        const d = breakdown.relicAffixBonusDetails[i];
+    if (Array.isArray(rawBonusDetails)) {
+      for (let i = 0; i < rawBonusDetails.length; i += 1) {
+        const d = rawBonusDetails[i];
         if (typeof d === 'string') {
           const trimmed = d.trim();
           if (trimmed.length > 0) {
@@ -8163,8 +8156,8 @@ export function mountHud(
         }
       }
     }
-    const rawHint =
-      typeof binding.pactSetupHint === 'string' ? binding.pactSetupHint.trim() : '';
+    const rawHintVal = binding.pactSetupHint;
+    const rawHint = typeof rawHintVal === 'string' ? rawHintVal.trim() : '';
     const showShiftPNote = lastPactHasInteractiveActions && lastPactIsPartyFull && canPactNow;
 
     const hasBreakdown = breakdown != null;
@@ -10931,11 +10924,12 @@ export function mountHud(
       attemptsRem !== undefined && maxAttempts !== undefined
         ? `${safeInt(attemptsRem, 0)}/${safeInt(maxAttempts, 1)}`
         : 'none';
+    const rawBindingTargetName = binding.targetName;
     const nextBindingHeaderKey =
-      `${binding.targetName}\u0000${safeBattleTurn}\u0000${enrageStacks}\u0000${chance}\u0000${attemptsHeaderKey}`;
+      `${rawBindingTargetName}\u0000${safeBattleTurn}\u0000${enrageStacks}\u0000${chance}\u0000${attemptsHeaderKey}`;
     if (nextBindingHeaderKey !== lastBindingHeaderKey) {
       lastBindingHeaderKey = nextBindingHeaderKey;
-      bindingTargetName.textContent = binding.targetName;
+      bindingTargetName.textContent = rawBindingTargetName;
       bindingTurnTag.textContent = `第 ${safeBattleTurn} 回合`;
       bindingTurnTag.hidden = false;
       if (enrageStacks > 0) {
@@ -10974,10 +10968,10 @@ export function mountHud(
         }
       }
     }
-    const activeAllyElement: ElementId | null =
-      activeAllyUnit !== undefined && isValidElementId(activeAllyUnit.element)
-        ? activeAllyUnit.element
-        : null;
+    const rawActiveAllyElement = activeAllyUnit !== undefined ? activeAllyUnit.element : undefined;
+    const activeAllyElement: ElementId | null = isValidElementId(rawActiveAllyElement)
+      ? rawActiveAllyElement
+      : null;
     currentActiveAllyElement = activeAllyElement;
     const activeAllyAlive =
       validAllyCount === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
@@ -11000,10 +10994,8 @@ export function mountHud(
       : '';
 
     const breakdown = binding.breakdown ?? null;
-    const bonusPct =
-      breakdown !== null && breakdown.relicAffixBonusPct !== undefined
-        ? safeSignedInt(breakdown.relicAffixBonusPct, 0)
-        : 0;
+    const rawBonusPct = breakdown !== null ? breakdown.relicAffixBonusPct : undefined;
+    const bonusPct = rawBonusPct !== undefined ? safeSignedInt(rawBonusPct, 0) : 0;
     const hasBonus = bonusPct !== 0;
     const useCompactContainer = hasBonus && hasBondCondition;
     const useCompactLabels =
@@ -11014,8 +11006,8 @@ export function mountHud(
       setElementClass(bindingFactors, 'nc-binding-factors--compact', useCompactContainer);
     }
 
-    const basePctVal =
-      breakdown !== null && breakdown.basePct !== undefined ? safeInt(breakdown.basePct, 0) : null;
+    const rawBasePct = breakdown !== null ? breakdown.basePct : undefined;
+    const basePctVal = rawBasePct !== undefined ? safeInt(rawBasePct, 0) : null;
     const nextFactorBaseKey =
       basePctVal !== null ? `${basePctVal}|${useCompactLabels ? 1 : 0}` : 'hidden';
     if (nextFactorBaseKey !== lastFactorBaseKey) {
@@ -11103,9 +11095,10 @@ export function mountHud(
         rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility)
           ? safeInt(rawTargetHostility, 0)
           : null;
+      const rawEffectiveHostility = binding.effectiveHostility;
       const safeEffectiveH =
-        binding.effectiveHostility !== undefined && Number.isFinite(binding.effectiveHostility)
-          ? safeInt(binding.effectiveHostility, 0)
+        rawEffectiveHostility !== undefined && Number.isFinite(rawEffectiveHostility)
+          ? safeInt(rawEffectiveHostility, 0)
           : safeFloorH !== null || safeTargetH !== null
             ? Math.max(0, (safeFloorH ?? 0) + (safeTargetH ?? 0))
             : null;
