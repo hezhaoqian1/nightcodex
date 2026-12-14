@@ -2410,8 +2410,24 @@ export function resolveBossBattleTacticalHint(
     );
     const manualTargetOnBoss =
       hasManualTargetSelection && bindingView !== null && bindingView.targetInstanceId === boss.uid;
-    const unitMeetsTargetStackCost = (target: CreatureInstance, def: SkillDef): boolean => {
-      const cost = readSkillCostSnapshot(def);
+    const bossCostSnapCache = new Map<SkillDef, SkillCostSnapshot | undefined>();
+    const getBossCostSnapshot = (def: SkillDef | undefined): SkillCostSnapshot | undefined => {
+      if (def === undefined) {
+        return undefined;
+      }
+      if (bossCostSnapCache.has(def)) {
+        return bossCostSnapCache.get(def);
+      }
+      const snap = readSkillCostSnapshot(def);
+      bossCostSnapCache.set(def, snap);
+      return snap;
+    };
+    const unitMeetsTargetStackCost = (
+      target: CreatureInstance,
+      def: SkillDef,
+      costSnapshot?: SkillCostSnapshot,
+    ): boolean => {
+      const cost = costSnapshot !== undefined ? costSnapshot : getBossCostSnapshot(def);
       if (
         cost !== undefined &&
         cost.type === 'stacks' &&
@@ -2432,7 +2448,7 @@ export function resolveBossBattleTacticalHint(
       if (slot.castable !== false) {
         return def === undefined || unitMeetsTargetStackCost(boss, def);
       }
-      const bossSkillCost = readSkillCostSnapshot(def);
+      const bossSkillCost = getBossCostSnapshot(def);
       if (
         def === undefined ||
         def.trigger !== 'active' ||
@@ -2467,7 +2483,7 @@ export function resolveBossBattleTacticalHint(
           boss.row === 'front' &&
           hasLivingBackFoe &&
           !manualTargetOnBoss);
-      return previewedOtherTarget && unitMeetsTargetStackCost(boss, def);
+      return previewedOtherTarget && unitMeetsTargetStackCost(boss, def, bossSkillCost);
     };
     const skillCanPressBoss = (
       def: SkillDef,
@@ -2536,7 +2552,7 @@ export function resolveBossBattleTacticalHint(
       }
       const cd = typeof rawCd === 'number' && rawCd > 0 ? Math.floor(rawCd) : 0;
       if (cd > 1) return false;
-      const cost = readSkillCostSnapshot(def);
+      const cost = getBossCostSnapshot(def);
       if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown') return true;
       const amount = cost.amount;
       if (amount <= 0) return true;
@@ -3229,7 +3245,7 @@ export function resolveBossBattleTacticalHint(
             unitMeetsTargetStackCost(livingAdd, def)
           );
         }
-        const addSkillCost = readSkillCostSnapshot(def);
+        const addSkillCost = getBossCostSnapshot(def);
         if (
           def === undefined ||
           def.trigger !== 'active' ||
@@ -3269,7 +3285,7 @@ export function resolveBossBattleTacticalHint(
         const previewedOtherTarget =
           !targetingAdd ||
           (def.rowTarget === 'back' && hasLivingBackFoe && !manualTargetOnAdd);
-        return previewedOtherTarget && unitMeetsTargetStackCost(livingAdd, def);
+        return previewedOtherTarget && unitMeetsTargetStackCost(livingAdd, def, addSkillCost);
       };
       let directAddSlot: (typeof activeSlots)[number] | undefined;
       let readySingleAddSlot: (typeof activeSlots)[number] | undefined;
@@ -5015,6 +5031,7 @@ export function resolveExploreOnboardingHint(
       const skillById = buildSkillLookup(content);
       let hasMultiLivingFoes = false;
       let autoBackSnipeName: string | null = null;
+      let firstTabLocksFront = false;
       if (isUntouched) {
         const battleEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
         let livingFoeCount = 0;
@@ -5047,43 +5064,133 @@ export function resolveExploreOnboardingHint(
         const defaultTargetIsFront =
           defaultTargetIdx >= 0 && battleEnemies[defaultTargetIdx]?.row === 'front';
         if (hasMultiLivingFoes && defaultTargetIsFront && snapshot?.battle?.hasExplicitTarget !== true) {
-          let primarySkillRowTarget: 'front' | 'back' | undefined;
-          if (skillById !== null) {
-            const effectiveSkillIds = getEffectiveSkillIds(activeMember);
-            for (let i = 0; i < effectiveSkillIds.length; i += 1) {
-              const sid = effectiveSkillIds[i];
-              if (typeof sid !== 'string' || sid.length === 0) {
-                continue;
+          const autoBackSnipeIdx = resolveBackRowSnipeTargetIndex({
+            enemies: battleEnemies,
+            primarySkillRowTarget: 'back',
+            hasManualTargetSelection: false,
+            selectedTargetIndex: defaultTargetIdx,
+          });
+          const firstLivingBackFoe =
+            autoBackSnipeIdx !== null ? battleEnemies[autoBackSnipeIdx] : undefined;
+          let slot0BackSnipeCastable = false;
+          if (firstLivingBackFoe != null) {
+            if (skillById !== null) {
+              const skillCooldowns = state.battle.skillCooldowns;
+              const isBackSnipeDefCastableNow = (def: SkillDef): boolean => {
+                if (
+                  skillCooldowns != null &&
+                  typeof skillCooldowns === 'object' &&
+                  !Array.isArray(skillCooldowns) &&
+                  typeof activeMember.uid === 'string' &&
+                  activeMember.uid.length > 0
+                ) {
+                  const cdKey = `${activeMember.uid}:${def.id}`;
+                  if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
+                    const rawCd = skillCooldowns[cdKey];
+                    if (
+                      rawCd !== undefined &&
+                      rawCd !== null &&
+                      (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
+                    ) {
+                      return false;
+                    }
+                  }
+                }
+                const cost = readSkillCostSnapshot(def);
+                if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown' || cost.amount <= 0) {
+                  return true;
+                }
+                switch (cost.type) {
+                  case 'charge':
+                    return (
+                      typeof activeMember.charge === 'number' &&
+                      Number.isFinite(activeMember.charge) &&
+                      activeMember.charge >= cost.amount
+                    );
+                  case 'stacks': {
+                    if (cost.statusId.length > 0 && cost.from !== undefined) {
+                      const holder = cost.from === 'self' ? activeMember : firstLivingBackFoe;
+                      return readStatusStacks(holder, cost.statusId) >= cost.amount;
+                    }
+                    return (
+                      typeof activeMember.charge === 'number' &&
+                      Number.isFinite(activeMember.charge) &&
+                      activeMember.charge >= cost.amount
+                    );
+                  }
+                  case 'hp_pct': {
+                    const rawMaxHp = activeMember.maxHp;
+                    const rawHp = activeMember.hp;
+                    if (
+                      typeof rawMaxHp !== 'number' ||
+                      !Number.isFinite(rawMaxHp) ||
+                      rawMaxHp <= 0 ||
+                      typeof rawHp !== 'number' ||
+                      !Number.isFinite(rawHp) ||
+                      rawHp <= 0
+                    ) {
+                      return false;
+                    }
+                    const clampedBp = Math.min(10000, cost.amount);
+                    const hpCost = Math.max(1, Math.floor((rawMaxHp * clampedBp) / 10000));
+                    return rawHp > hpCost;
+                  }
+                  default:
+                    return true;
+                }
+              };
+              const effectiveSkillIds = getEffectiveSkillIds(activeMember);
+              let activeSlotIdx = 0;
+              for (let i = 0; i < effectiveSkillIds.length; i += 1) {
+                const sid = effectiveSkillIds[i];
+                if (typeof sid !== 'string' || sid.length === 0) {
+                  continue;
+                }
+                const def = skillById.get(sid);
+                if (def !== undefined && def.trigger !== undefined && def.trigger !== 'active') {
+                  continue;
+                }
+                if (activeSlotIdx >= 3) {
+                  break;
+                }
+                const slotIdx = activeSlotIdx;
+                activeSlotIdx += 1;
+                if (
+                  def !== undefined &&
+                  def.target !== 'enemy_all' &&
+                  def.target !== 'self' &&
+                  def.target !== 'ally_all' &&
+                  def.target !== 'ally_active' &&
+                  def.rowTarget === 'back' &&
+                  isBackSnipeDefCastableNow(def)
+                ) {
+                  firstTabLocksFront = true;
+                  if (slotIdx === 0) {
+                    slot0BackSnipeCastable = true;
+                  }
+                }
               }
-              const def = skillById.get(sid);
-              if (def !== undefined && def.trigger !== undefined && def.trigger !== 'active') {
-                continue;
+            } else {
+              const snapSkills = snapshot?.battle?.activeSkills ?? activeView?.skills;
+              if (Array.isArray(snapSkills)) {
+                const limit = Math.min(3, snapSkills.length);
+                for (let slotIdx = 0; slotIdx < limit; slotIdx += 1) {
+                  const snapSkill = snapSkills[slotIdx];
+                  if (
+                    snapSkill != null &&
+                    snapSkill.rowTarget === 'back' &&
+                    snapSkill.castable !== false
+                  ) {
+                    firstTabLocksFront = true;
+                    if (slotIdx === 0) {
+                      slot0BackSnipeCastable = true;
+                    }
+                  }
+                }
               }
-              if (def !== undefined) {
-                primarySkillRowTarget =
-                  def.target === 'enemy_all' ||
-                  def.target === 'self' ||
-                  def.target === 'ally_all' ||
-                  def.target === 'ally_active'
-                    ? undefined
-                    : def.rowTarget;
-              }
-              break;
             }
-          } else {
-            const snapSkill0 = snapshot?.battle?.activeSkills?.[0] ?? activeView?.skills?.[0];
-            primarySkillRowTarget = snapSkill0?.rowTarget;
           }
-          const autoBackSnipeIdx =
-            primarySkillRowTarget === 'back'
-              ? resolveBackRowSnipeTargetIndex({
-                  enemies: battleEnemies,
-                  primarySkillRowTarget,
-                  hasManualTargetSelection: false,
-                  selectedTargetIndex: defaultTargetIdx,
-                })
-              : null;
-          if (autoBackSnipeIdx !== null) {
+          if (slot0BackSnipeCastable && autoBackSnipeIdx !== null) {
             const autoBackSnipeFoe = battleEnemies[autoBackSnipeIdx];
             const snapFoes = Array.isArray(snapshot?.battle?.foes) ? snapshot.battle.foes : null;
             const foeUid =
@@ -5152,9 +5259,11 @@ export function resolveExploreOnboardingHint(
           ? `${
               autoBackSnipeName !== null
                 ? `先按 [J] 越排直击后排「${autoBackSnipeName}」（想改打前排先按 [Tab] 锁前排）`
-                : hasMultiLivingFoes
-                  ? '先按 [J] 出招（双敌按 [Tab] 切目标）'
-                  : '先按 [J] 出招'
+                : firstTabLocksFront
+                  ? '先按 [J] 出招（首按 [Tab] 锁前排，再按切后排）'
+                  : hasMultiLivingFoes
+                    ? '先按 [J] 出招（双敌按 [Tab] 切目标）'
+                    : '先按 [J] 出招'
             }，或按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`
           : activeWeaknessSkills.length === 0
             ? `当前主战无挂弱技：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`
@@ -5169,9 +5278,11 @@ export function resolveExploreOnboardingHint(
 
       if (activeCastable !== undefined) {
         const text = isUntouched
-          ? hasMultiLivingFoes
-            ? `先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（双敌按 [Tab] 切目标，每层 +8% 结契率），再按 [P] 结契！`
-            : `先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`
+          ? firstTabLocksFront
+            ? `先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（首按 [Tab] 锁前排，再按切后排；每层 +8% 结契率），再按 [P] 结契！`
+            : hasMultiLivingFoes
+              ? `先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（双敌按 [Tab] 切目标，每层 +8% 结契率），再按 [P] 结契！`
+              : `先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`
           : `按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
         return {
           mode: 'battle_attack',
@@ -5194,9 +5305,11 @@ export function resolveExploreOnboardingHint(
               ? `${
                   autoBackSnipeName !== null
                     ? `先按 [J] 越排直击后排「${autoBackSnipeName}」蓄能（想改打前排先按 [Tab] 锁前排）`
-                    : hasMultiLivingFoes
-                      ? '先按 [J] 出招蓄能（双敌按 [Tab] 切目标）'
-                      : '先按 [J] 出招蓄能'
+                    : firstTabLocksFront
+                      ? '先按 [J] 出招蓄能（首按 [Tab] 锁前排，再按切后排）'
+                      : hasMultiLivingFoes
+                        ? '先按 [J] 出招蓄能（双敌按 [Tab] 切目标）'
+                        : '先按 [J] 出招蓄能'
                 }，蓄满后施放「${activeGated.skillName}」或借遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`
               : `敌兽尚无虚弱：先按 [J] 蓄能施放「${activeGated.skillName}」或借遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
           } else {
@@ -5234,9 +5347,11 @@ export function resolveExploreOnboardingHint(
           ? `${
               autoBackSnipeName !== null
                 ? `先按 [J] 越排直击后排「${autoBackSnipeName}」（想改打前排先按 [Tab] 锁前排）`
-                : hasMultiLivingFoes
-                  ? '先按 [J] 出招压制（双敌按 [Tab] 切目标）'
-                  : '先按 [J] 出招压制'
+                : firstTabLocksFront
+                  ? '先按 [J] 出招压制（首按 [Tab] 锁前排，再按切后排）'
+                  : hasMultiLivingFoes
+                    ? '先按 [J] 出招压制（双敌按 [Tab] 切目标）'
+                    : '先按 [J] 出招压制'
             }；借助挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率）后，再按 [P] 结契入谱！`
           : '敌兽尚无虚弱（结契率偏低）：先借挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契入谱！',
         highlightAction: 'skill0',
