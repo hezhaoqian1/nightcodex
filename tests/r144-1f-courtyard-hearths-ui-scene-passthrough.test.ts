@@ -127,10 +127,29 @@ describe('R144 1F Courtyard Hearths (残灯石炉) UI + ExploreScene passthrough
   it('a. projects 1F courtyardHearths (dim / kindled / embers) into vm.dungeon.courtyardHearths, updates 1F HUD chip only once active, and omits on legacy 1F and 2F-5F', () => {
     const { baseState, hearths, stateWithHearths } = create1FThemedRunWithHearths(20261441);
 
-    // 1. Legacy 1F (no courtyardHearths field on floorTheme) omits courtyardHearths and preserves exact '夜灯' chip
-    const legacyVm = projectRunStateToViewModel(baseState, { content: CONTENT_PACK });
+    // 1. Legacy pre-hearth 1F (no courtyardHearths field on floorTheme) omits courtyardHearths and preserves exact '夜灯' chip
+    const legacyPreHearthState: RunState = {
+      ...baseState,
+      floorTheme: { ruleId: 'standard_lantern', turn: 0 },
+    };
+    const legacyVm = projectRunStateToViewModel(legacyPreHearthState, { content: CONTENT_PACK });
     expect('courtyardHearths' in legacyVm.dungeon).toBe(false);
     expect(legacyVm.dungeon.floorTheme).toEqual({
+      ruleId: 'standard_lantern',
+      turn: 0,
+      chipLabel: '夜灯',
+      title: '残庭夜灯',
+      detail: '残灯外庭：常规提灯视野，稳定探明四邻',
+      tone: 'neutral',
+    });
+
+    // 1b. Live createRun({ floorThemeMode: true }) natively spawns 2..3 real 'dim' hearths on Turn 0 while keeping exact '夜灯' chip
+    const nativeVm = projectRunStateToViewModel(baseState, { content: CONTENT_PACK });
+    expect(nativeVm.dungeon.courtyardHearths).toBeDefined();
+    expect(nativeVm.dungeon.courtyardHearths!.length).toBeGreaterThanOrEqual(2);
+    expect(nativeVm.dungeon.courtyardHearths!.length).toBeLessThanOrEqual(3);
+    expect(nativeVm.dungeon.courtyardHearths!.every((h) => h.state === 'dim' && h.turnsRemaining === 0)).toBe(true);
+    expect(nativeVm.dungeon.floorTheme).toEqual({
       ruleId: 'standard_lantern',
       turn: 0,
       chipLabel: '夜灯',
@@ -322,18 +341,46 @@ describe('R144 1F Courtyard Hearths (残灯石炉) UI + ExploreScene passthrough
     const stageFromFallback: DungeonRenderView = buildStageDungeonView(vm.dungeon);
     expect(stageFromFallback.courtyardHearths).toEqual(expectedRenderItems);
 
-    // Legacy 1F omits courtyardHearths cleanly on DungeonRenderView
+    // Legacy pre-hearth 1F omits courtyardHearths cleanly on DungeonRenderView
+    const legacyPreHearthTheme: FloorThemeRuntimeState = { ruleId: 'standard_lantern', turn: 0 };
     const plainVm = projectRunStateToViewModel(
-      { ...baseState, dungeon: fullyVisibleFloor },
+      { ...baseState, dungeon: fullyVisibleFloor, floorTheme: legacyPreHearthTheme },
       { content: CONTENT_PACK },
     );
-    const plainStage = buildStageDungeonView(plainVm.dungeon, baseState.floorTheme);
+    const plainStage = buildStageDungeonView(plainVm.dungeon, legacyPreHearthTheme);
     expect('courtyardHearths' in plainStage).toBe(false);
 
-    // Smoke render through tiles.ts drawDungeonViewport: WITH hearths emits strictly more draw calls than WITHOUT hearths!
+    // Live createRun({ floorThemeMode: true }) natively forwards its real Turn-0 'dim' hearths into buildStageDungeonView -> drawDungeonViewport
+    const nativeVisibleState: RunState = {
+      ...baseState,
+      dungeon: {
+        ...baseState.dungeon,
+        playerPos: { x: h0.pos.x, y: h0.pos.y },
+        visible: baseState.dungeon.tiles.map(() => true),
+        explored: baseState.dungeon.tiles.map(() => true),
+      },
+    };
+    const nativeVm = projectRunStateToViewModel(nativeVisibleState, { content: CONTENT_PACK });
+    const nativeStage = buildStageDungeonView(
+      nativeVm.dungeon,
+      nativeVisibleState.floorTheme,
+      nativeVisibleState.dungeon.secretRooms,
+    );
+    expect(nativeStage.courtyardHearths).toBeDefined();
+    expect(nativeStage.courtyardHearths!.length).toBeGreaterThanOrEqual(2);
+    expect(nativeStage.courtyardHearths!.length).toBeLessThanOrEqual(3);
+    expect(nativeStage.courtyardHearths!.every((h) => h.state === 'dim' && h.turnsRemaining === 0)).toBe(true);
+
+    // Smoke render through tiles.ts drawDungeonViewport: WITH hearths (both native dim & kindled/embers) emits strictly more draw calls than WITHOUT hearths!
     const plainCanvas = createStubCanvasCtx();
     drawDungeonViewport(plainCanvas.ctx, plainStage, 1280, 720, 1.25);
     expect(plainCanvas.saveDepth()).toBe(0);
+
+    disposeTileCaches();
+    const nativeCanvas = createStubCanvasCtx();
+    drawDungeonViewport(nativeCanvas.ctx, nativeStage, 1280, 720, 1.25);
+    expect(nativeCanvas.saveDepth()).toBe(0);
+    expect(nativeCanvas.drawCalls()).toBeGreaterThan(0);
 
     disposeTileCaches();
     const hearthCanvas = createStubCanvasCtx();
