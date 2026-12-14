@@ -1456,6 +1456,11 @@ export async function inspectBaseCampSubModals(
             `[${label}/${spec.checkpoint}] subModalPerf LongTask PerformanceObserver is unsupported (longTasksSupported=false)`,
           );
         }
+        if (parsedPerf.longTasksCount > 0) {
+          errors.push(
+            `[${label}/${spec.checkpoint}] cold-open had ${parsedPerf.longTasksCount} LongTask(s) (max=${parsedPerf.longTasksMaxMs}ms, open=${parsedPerf.openWallMs}ms, firstRaf=${parsedPerf.firstRafMs}ms)`,
+          );
+        }
       } else {
         errors.push(
           `[${label}/${spec.checkpoint}] invalid or missing subModalPerf sample for ${spec.selector}`,
