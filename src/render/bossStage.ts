@@ -380,6 +380,8 @@ const FONT_SANS_13_B = `700 13px ${SANS}`; const FONT_SANS_14_B = `700 14px ${SA
 const ALLY_UNLEASH_SLOTS: readonly Point2D[] = [BATTLE_STAGE_SLOTS.allyFront, BATTLE_STAGE_SLOTS.allyBackSlots[0], BATTLE_STAGE_SLOTS.allyBackSlots[1]];
 
 const PANEL_BG = withAlpha(PALETTE.bgPanel, 0.94); const CHIP_BG = withAlpha(PALETTE.bgIndigo, 0.94);
+// R69-B8T (16781 R134 Ugliest #1): Lifted blue-slate pill border surviving 1.5x bilinear scaling over charge strip (#26273B) & Boss HUD panel at >=3.5:1 across all 13 vision models
+const CHARGE_PILL_BORDER = '#8CA4D4';
 const BANNER_BG = withAlpha(PALETTE.bgAbyss, 0.90); const SHADOW_BG = withAlpha(PALETTE.bgAbyss, 0.72);
 const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.42);
 const THRESHOLD_PILL_BG = withAlpha(PALETTE.inkDeep, 0.88);
@@ -605,7 +607,7 @@ function computeCardBoxHeight(hasSub: boolean, has3: boolean, hasSeal: boolean):
 
 function drawPill(
   ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number,
-  bg: string, border: string | null, text: string, fg: string, font: string, halo: boolean, dashed = false,
+  bg: string, border: string | null, text: string, fg: string, font: string, halo: boolean, dashed = false, strokeWidth = 1.5,
 ): void {
   traceChamfer(ctx, x, y, w, h, 2);
   paint(ctx, bg, null);
@@ -619,16 +621,17 @@ function drawPill(
     const rh = finiteBox ? Math.max(0, Math.round(y + h) - ry0 - 1) : h;
     if (!finiteBox || (rw > 0 && rh > 0)) {
       traceChamfer(ctx, finiteBox ? rx0 + 0.5 : x, finiteBox ? ry0 + 0.5 : y, rw, rh, 2);
-      // R69-B8S (16781 R132 Top #5): Stroke at 1.25px (matching drawBackFoeMiniPlate) so 1920x1080 1.5x bilinear scaling keeps borderStrong crisp (>=3.65:1 vs 3.03:1 at 1px)
+      // R69-B8T (16781 R134 Ugliest #1): Stroke at >=1.5px on .5 centers (2.5px for contract-locked borderStrong pills) so 1920x1080 1.5x bilinear scaling retains >=3.0:1..>=3.5:1 across all 13 vision models
+      const safeStrokeWidth = Number.isFinite(strokeWidth) && strokeWidth > 0 ? strokeWidth : 1.5;
       if (dashed) {
         setDash(ctx, DASH_SUMMON);
         try {
-          paint(ctx, null, border, 1.25);
+          paint(ctx, null, border, safeStrokeWidth);
         } finally {
           setDash(ctx, DASH_EMPTY);
         }
       } else {
-        paint(ctx, null, border, 1.25);
+        paint(ctx, null, border, safeStrokeWidth);
       }
     }
   }
@@ -908,9 +911,11 @@ export function drawBossHudBar(
     setDash(ctx, DASH_EMPTY);
     traceChamfer(ctx, x, y, w, h, 4); ctx.lineJoin = 'miter';
     const outerStroke = isResolved
-      ? (isPacted ? PALETTE.jadeMid : PALETTE.borderStrong)
-      : isPhase3Climax ? PALETTE.dangerCoral : alert ? PALETTE.amberPrimary : PALETTE.borderStrong;
-    paint(ctx, PANEL_BG, outerStroke, isPhase3Climax ? 2.0 : 1.5);
+      ? (isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER)
+      : isPhase3Climax ? PALETTE.dangerCoral : alert ? PALETTE.amberPrimary : CHARGE_PILL_BORDER;
+    paint(ctx, PANEL_BG, null);
+    traceChamfer(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 4);
+    paint(ctx, null, outerStroke, isPhase3Climax ? 2.0 : 1.5);
     ctx.strokeStyle = isResolved ? PALETTE.borderSubtle : isPhase3Climax ? PALETTE.amberBright : alert ? CORAL_INNER : AMBER_INNER;
     ctx.lineWidth = 1; ctx.strokeRect(x + 2.5, y + 2.5, w - 5, h - 5);
     ctx.fillStyle = isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.textMuted) : alert ? PALETTE.dangerCoral : PALETTE.amberPrimary;
@@ -924,8 +929,12 @@ export function drawBossHudBar(
     const sealX = x + 9; const sealY = y + Math.round((h - PHASE_SEAL_SIZE) * 0.5);
     traceChamfer(ctx, sealX, sealY, PHASE_SEAL_SIZE, PHASE_SEAL_SIZE, 4);
     const sealFill = isResolved ? (isPacted ? PALETTE.jadeDark : PALETTE.inkWash) : (PHASE_SEAL_BG[phase - 1] ?? PALETTE.amberPrimary);
-    const sealStroke = isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.borderStrong) : (isPhase3Climax ? PALETTE.amberBright : null);
-    paint(ctx, sealFill, sealStroke, isPhase3Climax ? 1.5 : 1);
+    const sealStroke = isResolved ? (isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER) : (isPhase3Climax ? PALETTE.amberBright : null);
+    paint(ctx, sealFill, null);
+    if (sealStroke !== null) {
+      traceChamfer(ctx, sealX + 0.5, sealY + 0.5, PHASE_SEAL_SIZE - 1, PHASE_SEAL_SIZE - 1, 4);
+      paint(ctx, null, sealStroke, 1.5);
+    }
     ctx.strokeStyle = isResolved ? PALETTE.borderSubtle : isPhase3Climax ? PALETTE.amberBright : SEAL_INSET; ctx.lineWidth = 1; ctx.strokeRect(sealX + 3, sealY + 3, PHASE_SEAL_SIZE - 6, PHASE_SEAL_SIZE - 6);
     const phaseSealText = (maxPh === 3 ? PHASE_SEAL_LABELS_MAX3 : PHASE_SEAL_LABELS_MAX2)[phase - 1] ?? 'Ⅰ/Ⅱ';
     drawText(ctx, FONT_SERIF_12, phaseSealText, sealX + PHASE_SEAL_SIZE * 0.5, sealY + PHASE_SEAL_SIZE * 0.5 + 0.5, isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.textSecondary) : PALETTE.textOnAmber, 'center', 0, PHASE_SEAL_SIZE - 4);
@@ -1034,7 +1043,7 @@ export function drawBossHudBar(
             statusOverflowed = true;
             drawPill(
               ctx, rightX - overflowW, row1Y - 9, overflowW, 18,
-              CHIP_BG, PALETTE.borderStrong, overflowText, PALETTE.textPrimary, FONT_SANS_12_B, true, false,
+              CHIP_BG, PALETTE.borderStrong, overflowText, PALETTE.textPrimary, FONT_SANS_12_B, true, false, 2.5,
             );
             rightX -= overflowW + 5;
           }
@@ -1071,7 +1080,7 @@ export function drawBossHudBar(
           }
           cw = clamp(Math.floor(cw), minFloorIntentW, idealIntentW);
           if (rightX - cw - 6 >= leftX + counterW + 6 + minLeftFloor) {
-            drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, PALETTE.borderStrong, strCache.inT, PALETTE.textSecondary, FONT_SANS_12_M, true);
+            drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, PALETTE.borderStrong, strCache.inT, PALETTE.textSecondary, FONT_SANS_12_M, true, false, 2.5);
             rightX -= cw + 6;
           }
         }
@@ -1092,7 +1101,7 @@ export function drawBossHudBar(
       const pw = Math.min(phW, maxLeftEnd - leftX);
       drawText(ctx, FONT_SANS_12_M, strCache.phT, leftX, row1Y + 0.5, isResolved ? PALETTE.textMuted : isPhase3Climax ? PALETTE.amberBright : PALETTE.textSecondary, 'left', 2.0, pw); leftX += pw + 6;
     }
-    if (!isResolved && leftX + counterW <= rightX + 1) drawPill(ctx, leftX, row1Y - 9, counterW, 18, CHIP_BG, isPhase3Climax ? PALETTE.amberPrimary : PALETTE.borderStrong, counterTag, PALETTE.amberBright, FONT_SANS_12_B, true);
+    if (!isResolved && leftX + counterW <= rightX + 1) drawPill(ctx, leftX, row1Y - 9, counterW, 18, CHIP_BG, isPhase3Climax ? PALETTE.amberPrimary : CHARGE_PILL_BORDER, counterTag, PALETTE.amberBright, FONT_SANS_12_B, true);
 
     const barX = leftBase; const barY = y + 33; const barH = 14; const gap = w <= 620 ? 6 : 8;
     const hpTW = measurePx(ctx, FONT_MONO_12, strCache.hpT, 12);
@@ -1139,7 +1148,7 @@ export function drawBossHudBar(
       const dividerW = hpPx > 0 ? (shPx >= 4 ? 2 : shPx >= 2 ? 1 : 0) : 0;
       drawShieldBar(ctx, shX, barY, shPx, barH, dividerW);
     }
-    ctx.strokeStyle = isResolved ? PALETTE.borderSubtle : isPhase3Climax ? PALETTE.amberBright : PALETTE.borderStrong; ctx.lineWidth = isPhase3Climax ? 1.5 : 1; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+    ctx.strokeStyle = isResolved ? (isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER) : isPhase3Climax ? PALETTE.amberBright : CHARGE_PILL_BORDER; ctx.lineWidth = 1.5; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
     if (Array.isArray(view.phaseThresholdsBp)) {
       let spanCount = 0;
@@ -1191,7 +1200,7 @@ export function drawBossHudBar(
         resolvedBadgeW,
         16,
         CHIP_BG,
-        isPacted ? PALETTE.jadeBright : PALETTE.borderStrong,
+        isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER,
         resolvedBadgeText,
         isPacted ? PALETTE.jadeBright : PALETTE.textSecondary,
         FONT_SANS_12_B,
@@ -1272,7 +1281,9 @@ function drawBossChargeStrip(
   try {
     setDash(ctx, DASH_EMPTY);
     traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, PANEL_BG);
-    writeBaseAlphaSafe(ctx, baseAlpha * pulse); traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, CHARGE_TINT, PALETTE.dangerCoral, 1.5); writeBaseAlphaSafe(ctx, baseAlpha);
+    writeBaseAlphaSafe(ctx, baseAlpha * pulse); traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, CHARGE_TINT, null); writeBaseAlphaSafe(ctx, baseAlpha);
+    // R69-B8U (16781 R135 Top #2): Stroke outer dangerCoral frame on .5 centers at full baseAlpha so pulse=0.70 never dilutes 1080p bilinear contrast below 3.0:1
+    traceChamfer(ctx, sx + 0.5, sy + 0.5, sw - 1, sh - 1, 3); paint(ctx, null, PALETTE.dangerCoral, 1.5);
     ctx.beginPath(); ctx.moveTo(sx + 1, sy + 1); ctx.lineTo(sx + 6, sy + 1); ctx.lineTo(sx + 10, cy); ctx.lineTo(sx + 6, sy + sh - 1); ctx.lineTo(sx + 1, sy + sh - 1); ctx.closePath();
     paint(ctx, PALETTE.dangerCoral);
 
@@ -1372,7 +1383,7 @@ function drawBossChargeStrip(
       drawText(ctx, FONT_SANS_13_B, chgText, cx, cy + 0.5, PALETTE.dangerCoral, 'left', 2.2, drawW);
     }
     if (showT && cx + drawW + 8 + tW <= leftLimit) {
-      drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, PALETTE.borderStrong, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true);
+      drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, CHARGE_PILL_BORDER, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true);
     }
   } finally { ctx.restore(); writeBaseAlphaSafe(ctx, baseAlpha); }
 }

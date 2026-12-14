@@ -262,9 +262,20 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
     });
 
     expect(runA.floorThemeMode).toBe(true);
-    expect(runA.floorTheme).toEqual({ ruleId: 'standard_lantern', turn: 0 });
+    expect(runA.floorTheme?.ruleId).toBe('standard_lantern');
+    expect(runA.floorTheme?.turn).toBe(0);
+    expect('steleBraziers' in runA.floorTheme!).toBe(false);
     expect('patrolLanterns' in runA.floorTheme!).toBe(false);
     expect('corrodeTide' in runA.floorTheme!).toBe(false);
+    expect(Array.isArray(runA.floorTheme?.courtyardHearths)).toBe(true);
+    expect(runA.floorTheme!.courtyardHearths!.length).toBeGreaterThanOrEqual(2);
+    expect(runA.floorTheme!.courtyardHearths!.length).toBeLessThanOrEqual(3);
+    for (const hearth of runA.floorTheme!.courtyardHearths!) {
+      expect(hearth.state).toBe('dim');
+      expect(hearth.turnsRemaining).toBe(0);
+      expect(hearth.kindledRadius).toBe(5);
+      expect(hearth.emberRadius).toBe(2);
+    }
     expect(runA.dungeon.visionRadius).toBe(7);
     expect(stateHash(runA)).toBe(stateHash(runB));
     expect(stateHash(runA)).not.toBe(stateHash(legacyRun));
@@ -387,7 +398,12 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
     const restarted = step(deepFreeze(f4A), { type: 'restart', seed: 556677 }, CONTENT_PACK);
     expect(restarted.floorThemeMode).toBe(true);
     expect(restarted.floor).toBe(1);
-    expect(restarted.floorTheme).toEqual({ ruleId: 'standard_lantern', turn: 0 });
+    expect(restarted.floorTheme?.ruleId).toBe('standard_lantern');
+    expect(restarted.floorTheme?.turn).toBe(0);
+    expect(Array.isArray(restarted.floorTheme?.courtyardHearths)).toBe(true);
+    expect(restarted.floorTheme!.courtyardHearths!.length).toBeGreaterThanOrEqual(2);
+    expect(restarted.floorTheme!.courtyardHearths!.length).toBeLessThanOrEqual(3);
+    expect('steleBraziers' in restarted.floorTheme!).toBe(false);
     expect('patrolLanterns' in restarted.floorTheme!).toBe(false);
     expect('corrodeTide' in restarted.floorTheme!).toBe(false);
 
@@ -397,7 +413,11 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
       maxFloors: 5,
       floorThemeMode: true,
     });
-    expect(contentless.floorTheme).toEqual({ ruleId: 'standard_lantern', turn: 0 });
+    expect(contentless.floorTheme?.ruleId).toBe('standard_lantern');
+    expect(contentless.floorTheme?.turn).toBe(0);
+    expect(Array.isArray(contentless.floorTheme?.courtyardHearths)).toBe(true);
+    expect(contentless.floorTheme!.courtyardHearths!.length).toBeGreaterThanOrEqual(2);
+    expect(contentless.floorTheme!.courtyardHearths!.length).toBeLessThanOrEqual(3);
     const contentlessF3 = descendToFloor(contentless, 3);
     expect(contentlessF3.floorTheme?.ruleId).toBe('patrol_lantern');
     expect((contentlessF3.floorTheme?.patrolLanterns?.length ?? 0)).toBeGreaterThanOrEqual(1);
@@ -794,7 +814,11 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
 
     const run = createRun(20261204, enabledLoadout);
     expect(run.floorThemeMode).toBe(true);
-    expect(run.floorTheme).toEqual({ ruleId: 'standard_lantern', turn: 0 });
+    expect(run.floorTheme?.ruleId).toBe('standard_lantern');
+    expect(run.floorTheme?.turn).toBe(0);
+    expect(Array.isArray(run.floorTheme?.courtyardHearths)).toBe(true);
+    expect(run.floorTheme!.courtyardHearths!.length).toBeGreaterThanOrEqual(2);
+    expect(run.floorTheme!.courtyardHearths!.length).toBeLessThanOrEqual(3);
   });
 
   it('round-trips 125+ procedural 5-floor states (floorThemeMode + trapMode + vaultMode + sanctuaryMode + shrineChoiceMode) with 0 false rejections', () => {

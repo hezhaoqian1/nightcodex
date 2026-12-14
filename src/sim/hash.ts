@@ -12,6 +12,9 @@ const SALT_1 = 0xa5;
 const SALT_2 = 0x5a;
 const SALT_3 = 0x3c;
 
+const MAX_HASH_ARRAY_LENGTH = 1_000_000;
+const MAX_HASH_DEPTH = 512;
+
 function fmix32(value: number): number {
   let h = value >>> 0;
   h ^= h >>> 16;
@@ -75,7 +78,12 @@ function describeNonPlainObject(value: object): string {
   return typeof ctor?.name === 'string' && ctor.name.length > 0 ? ctor.name : 'Object';
 }
 
-function feedCanonical(value: unknown, hasher: QuadFnv1a32, ancestors: Set<object>): void {
+function feedCanonical(
+  value: unknown,
+  hasher: QuadFnv1a32,
+  ancestors: Set<object>,
+  depth: number,
+): void {
   if (value === null) {
     hasher.updateAscii('N;');
     return;
@@ -124,12 +132,28 @@ function feedCanonical(value: unknown, hasher: QuadFnv1a32, ancestors: Set<objec
       if (ancestors.has(value)) {
         throw new TypeError('stateHash encountered a circular reference');
       }
+      if (depth >= MAX_HASH_DEPTH) {
+        throw new RangeError(
+          `stateHash nesting depth exceeds limit (${String(MAX_HASH_DEPTH)})`,
+        );
+      }
       ancestors.add(value);
       try {
         if (Array.isArray(value)) {
-          hasher.updateAscii(`A${String(value.length)}[`);
-          for (let i = 0; i < value.length; i += 1) {
-            feedCanonical(value[i], hasher, ancestors);
+          const len: unknown = value.length;
+          if (
+            typeof len !== 'number' ||
+            !Number.isSafeInteger(len) ||
+            len < 0 ||
+            len > MAX_HASH_ARRAY_LENGTH
+          ) {
+            throw new RangeError(
+              `stateHash array length exceeds limit (${String(MAX_HASH_ARRAY_LENGTH)}): ${typeof len === 'number' ? String(len) : typeof len}`,
+            );
+          }
+          hasher.updateAscii(`A${String(len)}[`);
+          for (let i = 0; i < len; i += 1) {
+            feedCanonical(value[i], hasher, ancestors, depth + 1);
             hasher.updateAscii(',');
           }
           hasher.updateAscii(']');
@@ -137,15 +161,20 @@ function feedCanonical(value: unknown, hasher: QuadFnv1a32, ancestors: Set<objec
         }
 
         const record = value as Record<string, unknown>;
-        const keys = Object.keys(record)
-          .filter((k) => record[k] !== undefined)
-          .sort(compareCodeUnits);
-        hasher.updateAscii(`O${String(keys.length)}{`);
-        for (const key of keys) {
+        const rawKeys = Object.keys(record).sort(compareCodeUnits);
+        const entries: [string, unknown][] = [];
+        for (const key of rawKeys) {
+          const propValue = record[key];
+          if (propValue !== undefined) {
+            entries.push([key, propValue]);
+          }
+        }
+        hasher.updateAscii(`O${String(entries.length)}{`);
+        for (const [key, propValue] of entries) {
           hasher.updateAscii(`K${String(key.length)}:`);
           hasher.updateUtf16(key);
           hasher.updateAscii('=');
-          feedCanonical(record[key], hasher, ancestors);
+          feedCanonical(propValue, hasher, ancestors, depth + 1);
           hasher.updateAscii(',');
         }
         hasher.updateAscii('}');
@@ -161,6 +190,6 @@ function feedCanonical(value: unknown, hasher: QuadFnv1a32, ancestors: Set<objec
 
 export function stateHash(state: unknown): string {
   const hasher = new QuadFnv1a32();
-  feedCanonical(state, hasher, new Set<object>());
+  feedCanonical(state, hasher, new Set<object>(), 0);
   return hasher.digestHex();
 }

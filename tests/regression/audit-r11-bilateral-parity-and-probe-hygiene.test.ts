@@ -120,6 +120,8 @@ import {
   serializeBattleTurnActionSignature,
   settlePreGameplayReady,
   shouldCaptureFloor3SpecialRoomApproachShot,
+  shouldCaptureRevealedSecretRoomInlayApproachShot,
+  shouldCaptureSpecialRoomInlayApproachShot,
   shouldCaptureVaultApproachShot,
   summarizeBattleEntryMetrics,
   toReloadSegmentMetrics,
@@ -135,6 +137,7 @@ import {
   parseBaseCampSubModalPerfSample,
   readPreReloadSaveForMidRunF5,
   resolveCampaignMeasuredHz,
+  runInterPhaseLayoutCheck,
   runPostReloadManualSaveCheck,
   runWithPerfPaused,
   settleRun2EmbarkAndVerify,
@@ -12481,7 +12484,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(collectHardUiLayoutFailures('r44-6-flush', toWarnings(flushContactSamples))).toEqual([]);
 
     const cleanLayoutSamples = runLayoutProbeWithDom({
-      targetScrollH: 306, // delta === 6 (<= 6 threshold -> NOT overflow)
+      targetScrollH: 302, // delta === 2 (<= 2 R69-B8R [R139-Play-2] threshold -> NOT overflow)
       targetClientH: 300,
       hasOverflowClass: false,
       cueVisible: false,
@@ -12718,6 +12721,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(scrollPassRes.failedCheckpoints).toEqual([]);
     expect(scrollPassRes.completedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
     expect(scrollPassRes.samplesByCheckpoint.map((s) => s.checkpoint)).toEqual([
+      'battle-popover:.nc-target-popover:overflow',
       'battle-popover:.nc-target-popover:scrolled',
     ]);
     expect(scrollPass.keys).toContain('ArrowDown');
@@ -14179,8 +14183,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(runPactOverflowProbe({ scrollH: 147, clientH: 130, popDisplay: 'none' })).toEqual([]);
     expect(runPactOverflowProbe({ scrollH: 147, clientH: 130, popVisibility: 'hidden' })).toEqual([]);
     expect(runPactOverflowProbe({ scrollH: 147, clientH: 130, popOpacity: '0' })).toEqual([]);
-    // Tolerance <=6px and scrolled-to-bottom stay clean
-    expect(runPactOverflowProbe({ scrollH: 136, clientH: 130 })).toEqual([]);
+    // Tolerance <=2px (R69-B8R [R139-Play-2] / [QA-R57-2]) and scrolled-to-bottom stay clean
+    expect(runPactOverflowProbe({ scrollH: 132, clientH: 130 })).toEqual([]);
     expect(runPactOverflowProbe({ scrollH: 147, clientH: 130, scrollT: 17 })).toEqual([]);
     expect(isHardUiLayoutViolationKind('pact_popover_overflow_uncued')).toBe(true);
 
@@ -14638,16 +14642,18 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       badge.onClick = () => {
         badgeClicked = true;
       };
-      // Mirror src/ui/hud.ts:6486-6498 computeTargetPopoverOverflowState (> 6 / <= 6 thresholds) ([QA-R53-3])
+      // Mirror 78bffd29 src/ui/hud.ts:6509-6522 computeTargetPopoverOverflowState (> 2 + bottomTol) ([QA-R57-2])
       const syncCue = (fromPageUp = false) => {
-        const overflow = pactPop.scrollHeight - pactPop.clientHeight > 6;
+        const overflowDelta = pactPop.scrollHeight - pactPop.clientHeight;
+        const overflow = overflowDelta > 2;
         if (!overflow || opts?.missingInitialCue) {
           cueEl.hidden = true;
           cueEl.classList.remove('nc-pact-pop-scroll-cue--reached');
           return;
         }
         cueEl.hidden = false;
-        const atBottom = pactPop.scrollHeight - pactPop.scrollTop - pactPop.clientHeight <= 6;
+        const bottomTol = Math.min(6, Math.max(2, Math.floor(overflowDelta * 0.5)));
+        const atBottom = pactPop.scrollHeight - pactPop.scrollTop - pactPop.clientHeight <= bottomTol;
         if (atBottom && !opts?.brokenReachedToggle) {
           cueEl.classList.add('nc-pact-pop-scroll-cue--reached');
         } else if (fromPageUp && opts?.brokenRestoreCue) {
@@ -14749,7 +14755,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(okSingleStep.keys).not.toContain('PageDown');
     expect(okSingleStep.keys).toContain('PageUp');
 
-    // [QA-R53-3] Real (2, 6] boundary (135x130, diff=5: hud.ts scrolls on ArrowDown while cue stays hidden) -> zero false failure
+    // [QA-R57-2] R69-B8R [R139-Play-2] threshold parity: diff=5 (135x130, > 2) IS overflowing & completes scroll;
+    // diff=2 (132x130, <= 2) is non-overflowing clean fit!
     const okBoundary5 = mkPactScrollPage({ scrollHeight: 135, clientHeight: 130 });
     const okBoundary5Res = await inspectDeepLiveBattlePopovers(
       okBoundary5.page,
@@ -14758,8 +14765,19 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     );
     expect(okBoundary5Res.errors).toEqual([]);
     expect(okBoundary5Res.failedCheckpoints).toEqual([]);
-    expect(okBoundary5Res.completedCheckpoints).toEqual([]);
+    expect(okBoundary5Res.completedCheckpoints).toEqual(['pact-overflow-keyboard-scroll']);
     expect(okBoundary5.keys).toContain('ArrowDown');
+
+    const okBoundary2 = mkPactScrollPage({ scrollHeight: 132, clientHeight: 130 });
+    const okBoundary2Res = await inspectDeepLiveBattlePopovers(
+      okBoundary2.page,
+      new Set(['pact-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(okBoundary2Res.errors).toEqual([]);
+    expect(okBoundary2Res.failedCheckpoints).toEqual([]);
+    expect(okBoundary2Res.completedCheckpoints).toEqual([]);
+    expect(okBoundary2.keys).toContain('ArrowDown');
 
     // Non-overflowing path (720p clean fit 121x121): exercises ArrowDown safe no-op & defers checkpoint cleanly
     const okFit = mkPactScrollPage({ scrollHeight: 121, clientHeight: 121 });
@@ -15452,11 +15470,14 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           'pact-keyboard-toggle',
           'pact-overflow-keyboard-scroll',
         ]);
+        expect(realRes.samplesByCheckpoint.some((s) => s.checkpoint === 'battle-popover:.nc-target-popover:overflow')).toBe(true);
+        expect(realRes.samplesByCheckpoint.some((s) => s.checkpoint === 'battle-popover:.nc-target-popover:scrolled')).toBe(true);
         expect(realRes.samplesByCheckpoint.some((s) => s.checkpoint === 'battle-popover:.nc-pact-popover:overflow')).toBe(true);
         expect(realRes.samplesByCheckpoint.some((s) => s.checkpoint === 'battle-popover:.nc-pact-popover:scrolled')).toBe(true);
         expect(realRes.samplesByCheckpoint.every((s) => s.samples.length === 0)).toBe(true);
 
-        // (c) Real mountHud + (2, 6] boundary (135x130, diff=5 -> hud.ts scrolls on ArrowDown, cue stays hidden, zero false error)
+        // (c) [QA-R57-2] Real mountHud (78bffd29 R69-B8R [R139-Play-2]): diff=5 (135x130, > 2) activates cue & completes scroll;
+        //     diff=2 (132x130, <= 2) stays non-overflowing clean fit with zero false error.
         realPactPop.scrollHeight = 135;
         realPactPop.clientHeight = 130;
         const realBoundary5 = await inspectDeepLiveBattlePopovers(
@@ -15466,10 +15487,21 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         );
         expect(realBoundary5.errors).toEqual([]);
         expect(realBoundary5.failedCheckpoints).toEqual([]);
-        expect(realBoundary5.completedCheckpoints).toEqual([]);
+        expect(realBoundary5.completedCheckpoints).toEqual(['pact-overflow-keyboard-scroll']);
 
-        // (d) [QA-R56-3] CSS-hidden scroll cue (opacity: 0) on REAL mountHud MUST fail closed in BOTH
-        //     inspectDeepLiveBattlePopovers AND real PASSIVE_PROBE_SCRIPT!
+        realPactPop.scrollHeight = 132;
+        realPactPop.clientHeight = 130;
+        const realBoundary2 = await inspectDeepLiveBattlePopovers(
+          realHudPage,
+          new Set(['pact-overflow-keyboard-scroll']),
+          { battleTurn: 1, livingEnemies: 2, isBoss: true },
+        );
+        expect(realBoundary2.errors).toEqual([]);
+        expect(realBoundary2.failedCheckpoints).toEqual([]);
+        expect(realBoundary2.completedCheckpoints).toEqual([]);
+
+        // (d) [QA-R56-3] + [QA-R57-3] CSS-hidden scroll cue (opacity: 0) on REAL mountHud MUST fail closed in BOTH
+        //     inspectDeepLiveBattlePopovers AND real PASSIVE_PROBE_SCRIPT samplesByCheckpoint!
         realPactPop.scrollHeight = 280;
         realPactPop.clientHeight = 130;
         realPactCue.style.opacity = '0';
@@ -15481,6 +15513,11 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         expect(hiddenPactCueRes.failedCheckpoints).toEqual(['pact-overflow-keyboard-scroll']);
         expect(
           hiddenPactCueRes.errors.some((e) => e.includes('initial overflowing pact popover missing expected scroll cue')),
+        ).toBe(true);
+        expect(
+          hiddenPactCueRes.samplesByCheckpoint
+            .flatMap((s) => s.samples)
+            .some((s) => s.kind === 'pact_popover_overflow_uncued'),
         ).toBe(true);
         realPactCue.style.opacity = '1';
 
@@ -15495,6 +15532,11 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           hiddenTargetCueRes.errors.some(
             (e) => e.includes('initial overflowing popover missing expected overflow cue state') && e.includes('cueVisible=false'),
           ),
+        ).toBe(true);
+        expect(
+          hiddenTargetCueRes.samplesByCheckpoint
+            .flatMap((s) => s.samples)
+            .some((s) => s.kind === 'target_popover_overflow_cue_missing'),
         ).toBe(true);
         realTargetCue.style.opacity = '1';
       } finally {
@@ -15802,5 +15844,1710 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         hostCase.label,
       ).toEqual([]);
     }
+  });
+
+  it('Case #39 (R50): multi-floor (2F-5F) Commit 208/209 3x3 inlay + revealed walkable secret room approach capture predicates & shots=ON-only wiring', async () => {
+    const clearDom = {
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      baseCampOpen: false,
+      settlementOpen: false,
+    };
+
+    const mkExplore = (overrides: {
+      readonly floor?: number;
+      readonly phase?: RunState['phase'];
+      readonly px?: number;
+      readonly py?: number;
+      readonly visibleTile?: { x: number; y: number } | null;
+      readonly tileKindAtAnchor?: 'floor' | 'corridor' | 'stairs_down' | 'wall' | 'omit_tiles';
+      readonly secretRoomMode?: unknown;
+      readonly vaultMode?: unknown;
+      readonly altarMode?: unknown;
+      readonly sanctuaryMode?: unknown;
+      readonly eliteTrialMode?: unknown;
+      readonly shrines?: readonly { id: string; pos: { x: number; y: number }; claimed: boolean }[];
+      readonly sanctuaries?: readonly { id: string; pos: { x: number; y: number }; used: boolean }[];
+      readonly vaults?: readonly { id: string; pos: { x: number; y: number }; opened: boolean }[];
+      readonly altars?: readonly { id: string; pos: { x: number; y: number }; used: boolean }[];
+      readonly eliteTrials?: readonly { id: string; pos: { x: number; y: number }; resolved: boolean }[];
+      readonly encounters?: readonly { id: string; pos: { x: number; y: number }; resolved: boolean; tier: string }[];
+      readonly secretRooms?: readonly {
+        id: string;
+        crackedWallPos: { x: number; y: number };
+        pos: { x: number; y: number };
+        chamberTiles: readonly { x: number; y: number }[];
+        kind: 'relic_cache';
+        revealed: boolean;
+        claimed: boolean;
+      }[];
+      readonly pendingVaultId?: string | null;
+    }): RunState => {
+      const width = 12;
+      const height = 12;
+      const visible = Array.from({ length: width * height }, () => false);
+      if (overrides.visibleTile) {
+        visible[overrides.visibleTile.y * width + overrides.visibleTile.x] = true;
+      }
+      const tiles =
+        overrides.tileKindAtAnchor === 'omit_tiles'
+          ? undefined
+          : Array.from({ length: width * height }, () => 'floor' as 'floor' | 'corridor' | 'stairs_down' | 'wall');
+      if (tiles && overrides.visibleTile && overrides.tileKindAtAnchor && overrides.tileKindAtAnchor !== 'omit_tiles') {
+        tiles[overrides.visibleTile.y * width + overrides.visibleTile.x] = overrides.tileKindAtAnchor;
+      }
+      return {
+        phase: overrides.phase ?? 'explore',
+        floor: overrides.floor ?? 2,
+        maxFloors: 5,
+        vaultMode: overrides.vaultMode ?? true,
+        altarMode: overrides.altarMode ?? true,
+        sanctuaryMode: overrides.sanctuaryMode ?? true,
+        eliteTrialMode: overrides.eliteTrialMode ?? true,
+        secretRoomMode: overrides.secretRoomMode ?? true,
+        pendingVaultId: overrides.pendingVaultId ?? null,
+        dungeon: {
+          width,
+          height,
+          playerPos: { x: overrides.px ?? 4, y: overrides.py ?? 4 },
+          visible,
+          tiles,
+          shrines: overrides.shrines ?? [],
+          sanctuaries: overrides.sanctuaries ?? [],
+          vaults: overrides.vaults ?? [],
+          altars: overrides.altars ?? [],
+          eliteTrials: overrides.eliteTrials ?? [],
+          encounters: overrides.encounters ?? [],
+          secretRooms: overrides.secretRooms ?? [],
+        },
+      } as unknown as RunState;
+    };
+
+    const anchor = { x: 6, y: 4 }; // Chebyshev distance 2 from (4, 4)
+
+    // 1. All 4 inlaid floors (2F, 3F, 4F, 5F) fire for Commit 208 (3F: 6 non-secret markers) &
+    //    Commit 209 (2F/4F/5F: all 7 markers incl. revealed walkable secret room). ([QA-R57-1])
+    for (const floor of [2, 3, 4, 5] as const) {
+      const markers: { name: string; state: RunState }[] = [
+        {
+          name: 'boss',
+          state: mkExplore({
+            floor,
+            visibleTile: anchor,
+            encounters: [{ id: 'b1', pos: anchor, resolved: false, tier: 'boss' }],
+          }),
+        },
+        {
+          name: 'elite',
+          state: mkExplore({
+            floor,
+            visibleTile: anchor,
+            eliteTrials: [{ id: 'e1', pos: anchor, resolved: false }],
+          }),
+        },
+        {
+          name: 'vault',
+          state: mkExplore({
+            floor,
+            visibleTile: anchor,
+            vaults: [{ id: 'v1', pos: anchor, opened: false }],
+          }),
+        },
+        {
+          name: 'altar',
+          state: mkExplore({
+            floor,
+            visibleTile: anchor,
+            altars: [{ id: 'a1', pos: anchor, used: false }],
+          }),
+        },
+        {
+          name: 'sanctuary',
+          state: mkExplore({
+            floor,
+            visibleTile: anchor,
+            sanctuaries: [{ id: 's1', pos: anchor, used: false }],
+          }),
+        },
+        {
+          name: 'shrine',
+          state: mkExplore({
+            floor,
+            visibleTile: anchor,
+            shrines: [{ id: 'sh1', pos: anchor, claimed: false }],
+          }),
+        },
+      ];
+      if (floor !== 3) {
+        markers.push({
+          name: 'revealed_secret',
+          state: mkExplore({
+            floor,
+            visibleTile: anchor,
+            tileKindAtAnchor: 'floor',
+            secretRooms: [
+              {
+                id: 'sec1',
+                crackedWallPos: { x: 5, y: 4 },
+                pos: anchor,
+                chamberTiles: [anchor],
+                kind: 'relic_cache',
+                revealed: true,
+                claimed: false,
+              },
+            ],
+          }),
+        });
+      }
+      for (const m of markers) {
+        expect(
+          shouldCaptureSpecialRoomInlayApproachShot(m.state, clearDom, floor),
+          `floor=${floor} marker=${m.name}`,
+        ).toBe(true);
+        const otherFloor = floor === 5 ? 4 : floor + 1;
+        expect(
+          shouldCaptureSpecialRoomInlayApproachShot(m.state, clearDom, otherFloor),
+          `mismatch floor=${floor} vs target=${otherFloor}`,
+        ).toBe(false);
+      }
+    }
+
+    // 2. [QA-R57-1] Floor 3 Commit 208 does NOT frame 'secret' rooms (only 2F/4F/5F Commit 209 does!),
+    //    so f3Secret MUST return false across all 3 predicates, while F3 vault returns true.
+    const f3Secret = mkExplore({
+      floor: 3,
+      visibleTile: anchor,
+      tileKindAtAnchor: 'corridor',
+      secretRooms: [
+        {
+          id: 'sec3',
+          crackedWallPos: { x: 5, y: 4 },
+          pos: anchor,
+          chamberTiles: [anchor],
+          kind: 'relic_cache',
+          revealed: true,
+          claimed: false,
+        },
+      ],
+    });
+    expect(shouldCaptureFloor3SpecialRoomApproachShot(f3Secret, clearDom)).toBe(false);
+    expect(shouldCaptureSpecialRoomInlayApproachShot(f3Secret, clearDom, 3)).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(f3Secret, clearDom)).toBe(false);
+    expect(
+      shouldCaptureFloor3SpecialRoomApproachShot(
+        mkExplore({ floor: 3, visibleTile: anchor, vaults: [{ id: 'v3', pos: anchor, opened: false }] }),
+        clearDom,
+      ),
+    ).toBe(true);
+    expect(
+      shouldCaptureFloor3SpecialRoomApproachShot(
+        mkExplore({ floor: 2, visibleTile: anchor, vaults: [{ id: 'v2', pos: anchor, opened: false }] }),
+        clearDom,
+      ),
+    ).toBe(false);
+
+    // 3. Invalid targetFloor / 1F / 6F / non-integer rejected.
+    const f1Vault = mkExplore({ floor: 1, visibleTile: anchor, vaults: [{ id: 'v1', pos: anchor, opened: false }] });
+    expect(shouldCaptureSpecialRoomInlayApproachShot(f1Vault, clearDom, 1)).toBe(false);
+    expect(shouldCaptureSpecialRoomInlayApproachShot(f1Vault, clearDom, 6)).toBe(false);
+    expect(shouldCaptureSpecialRoomInlayApproachShot(f1Vault, clearDom, 2.5)).toBe(false);
+    expect(shouldCaptureSpecialRoomInlayApproachShot(f1Vault, clearDom, Number.NaN)).toBe(false);
+
+    // 4. Secret room zero-leak & walkable tile guards (both multi-floor and dedicated revealed-secret predicate).
+    const mkSecretState = (opts: Parameters<typeof mkExplore>[0]) =>
+      mkExplore({
+        floor: 4,
+        visibleTile: anchor,
+        tileKindAtAnchor: 'floor',
+        secretRooms: [
+          {
+            id: 'sec4',
+            crackedWallPos: { x: 5, y: 4 },
+            pos: anchor,
+            chamberTiles: [anchor],
+            kind: 'relic_cache',
+            revealed: true,
+            claimed: false,
+          },
+        ],
+        ...opts,
+      });
+
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ floor: 2 }), clearDom)).toBe(true);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ floor: 5, tileKindAtAnchor: 'corridor' }), clearDom)).toBe(true);
+    // [QA-R57-1] 'stairs_down' emits marker 'exit' (liveAdapter.ts:10966) and NEVER gets Commit 209 'secret' framing -> false!
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ floor: 5, tileKindAtAnchor: 'stairs_down' }), clearDom)).toBe(false);
+    expect(shouldCaptureSpecialRoomInlayApproachShot(mkSecretState({ floor: 5, tileKindAtAnchor: 'stairs_down' }), clearDom, 5)).toBe(false);
+    // 1F / 3F / 6F have no Commit 209 secret 3x3 inlay -> false
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ floor: 1 }), clearDom)).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ floor: 3 }), clearDom)).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ floor: 6 }), clearDom)).toBe(false);
+    // Unrevealed secret room -> MUST stay false (zero leak!)
+    const unrevealedSecret = mkSecretState({
+      secretRooms: [
+        {
+          id: 'sec-hidden',
+          crackedWallPos: { x: 5, y: 4 },
+          pos: anchor,
+          chamberTiles: [anchor],
+          kind: 'relic_cache',
+          revealed: false,
+          claimed: false,
+        },
+      ],
+    });
+    expect(shouldCaptureSpecialRoomInlayApproachShot(unrevealedSecret, clearDom, 4)).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(unrevealedSecret, clearDom)).toBe(false);
+    // Claimed secret room -> false
+    const claimedSecret = mkSecretState({
+      secretRooms: [
+        {
+          id: 'sec-claimed',
+          crackedWallPos: { x: 5, y: 4 },
+          pos: anchor,
+          chamberTiles: [anchor],
+          kind: 'relic_cache',
+          revealed: true,
+          claimed: true,
+        },
+      ],
+    });
+    expect(shouldCaptureSpecialRoomInlayApproachShot(claimedSecret, clearDom, 4)).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(claimedSecret, clearDom)).toBe(false);
+    // Non-walkable 'wall' tile or missing tiles array -> false (matches Commit 209 walkable===true gate)
+    expect(shouldCaptureSpecialRoomInlayApproachShot(mkSecretState({ tileKindAtAnchor: 'wall' }), clearDom, 4)).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ tileKindAtAnchor: 'wall' }), clearDom)).toBe(false);
+    expect(shouldCaptureSpecialRoomInlayApproachShot(mkSecretState({ tileKindAtAnchor: 'omit_tiles' }), clearDom, 4)).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ tileKindAtAnchor: 'omit_tiles' }), clearDom)).toBe(false);
+    // Strict secretRoomMode === true (rejects false, undefined, and truthy non-boolean 1)
+    expect(shouldCaptureSpecialRoomInlayApproachShot(mkSecretState({ secretRoomMode: false }), clearDom, 4)).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ secretRoomMode: 1 }), clearDom)).toBe(false);
+    // Distance 0 or 3, non-visible, pending offer, or open modal -> false
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ px: 6, py: 4 }), clearDom)).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ px: 3, py: 4 }), clearDom)).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({ visibleTile: null }), clearDom)).toBe(false);
+    expect(
+      shouldCaptureRevealedSecretRoomInlayApproachShot(
+        mkSecretState({
+          pendingVaultId: 'v-pending',
+          vaults: [{ id: 'v-pending', pos: { x: 1, y: 1 }, opened: false }],
+        }),
+        clearDom,
+      ),
+    ).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({}), { ...clearDom, vaultOpen: true })).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({}), { ...clearDom, altarOpen: true })).toBe(false);
+    expect(shouldCaptureRevealedSecretRoomInlayApproachShot(mkSecretState({}), { ...clearDom, settlementOpen: true })).toBe(false);
+
+    // 5. End-to-end playRunOnPage shots=ON captures floor-2-inlay-approach & secret-room-inlay-approach once; shots=OFF captures 0.
+    const liveRunState = createShadowRun(42, 5);
+    const makeF2SecretRunState = (revealed: boolean): RunState => {
+      const w = liveRunState.dungeon.width;
+      const h = liveRunState.dungeon.height;
+      const tiles = Array.from({ length: w * h }, () => 'floor' as 'floor' | 'corridor' | 'stairs_down' | 'wall');
+      if (!revealed) {
+        tiles[4 * w + 5] = 'wall';
+      }
+      return {
+        ...liveRunState,
+        phase: 'explore',
+        floor: 2,
+        secretRoomMode: true,
+        vaultMode: true,
+        dungeon: {
+          ...liveRunState.dungeon,
+          playerPos: { x: 4, y: 4 },
+          stairsPos: { x: Math.min(w - 2, 10), y: Math.min(h - 2, 10) },
+          tiles,
+          visible: Array.from({ length: w * h }, () => true),
+          explored: Array.from({ length: w * h }, () => true),
+          secretRooms: [
+            {
+              id: 'r50-sec-f2',
+              crackedWallPos: { x: 5, y: 4 },
+              pos: { x: 6, y: 4 },
+              chamberTiles: [{ x: 6, y: 4 }],
+              kind: 'relic_cache',
+              revealed,
+              claimed: false,
+            },
+          ],
+          encounters: [],
+          shrines: [],
+          sanctuaries: [],
+          vaults: [],
+          altars: [],
+          eliteTrials: [],
+        },
+      };
+    };
+
+    const runWithShotDir = async (
+      initialState: RunState,
+      screenshotsDir: string | null,
+      runLabel: string,
+    ): Promise<string[]> => {
+      const capturedPaths: string[] = [];
+      let liveShadow: RunState = initialState;
+      const mkDom = (): DomSnapshot => ({
+        ready: true,
+        floorBadgeText: `第 ${liveShadow.floor}/${liveShadow.maxFloors} 层`,
+        floor: liveShadow.floor,
+        maxFloors: liveShadow.maxFloors,
+        stepCount: liveShadow.stats.stepsTaken,
+        relicCount: liveShadow.relics.length,
+        relicIds: liveShadow.relics.map((r) => r.id),
+        codexPactedCount: liveShadow.codex.pactedSpeciesCount,
+        minimapHidden: false,
+        playerX: liveShadow.dungeon.playerPos.x,
+        playerY: liveShadow.dungeon.playerPos.y,
+        motionBtnText: '动画：完整',
+        motionBtnTitle: '',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        bindingBarVisible: false,
+        bindingTargetName: '',
+        bindingChancePct: null,
+        conditionPillState: 'hidden',
+        battleChasePillVisible: false,
+        baseCampOpen: false,
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        altarOpen: false,
+        eliteTrialOpen: false,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        settlementOutcome: null,
+        partySlots: liveShadow.party.members.map((m, idx) => ({
+          index: idx,
+          empty: false,
+          active: idx === liveShadow.party.activeIndex,
+          name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+          hpText: `${m.hp}/${m.maxHp}`,
+          hp: m.hp,
+          maxHp: m.maxHp,
+        })),
+      });
+      const fakePage = {
+        evaluate: async <T,>(expr: string): Promise<T> => {
+          if (expr.includes('readUiLayoutOverflows')) {
+            return [] as unknown as T;
+          }
+          if (expr.includes('readDom')) return mkDom() as unknown as T;
+          if (expr.includes('getTelemetrySegment')) {
+            return {
+              errors: [],
+              framePacing: {
+                totalFrames: 60,
+                medianMs: 16.67,
+                effectiveHz: 60,
+                maxFrameMs: 16.7,
+                p95Ms: 16.7,
+                p99Ms: 16.7,
+                over20ms: 0,
+                over33ms: 0,
+                over50ms: 0,
+                droppedFramesVsMedian: 0,
+                maxExcessOverMedianMs: 0.03,
+                bootFrames: 5,
+                bootMaxFrameMs: 16.7,
+              },
+              longTasks: {
+                supported: true,
+                bootCount: 0,
+                bootMaxMs: 0,
+                gameplayCount: 0,
+                gameplayMaxMs: 0,
+                gameplayTotalMs: 0,
+                totalCount: 0,
+                maxDurationMs: 0,
+              },
+              battleEntries: [],
+              resumeTimeoutCount: 0,
+              rawFrames: {
+                gameplayFrameDeltas: Array.from({ length: 60 }, () => 16.67),
+                bootFrameDeltas: [],
+              },
+            } as unknown as T;
+          }
+          return true as unknown as T;
+        },
+        pressKey: async (key: string) => {
+          if (key === 'ArrowRight') liveShadow = stepShadow(liveShadow, { type: 'move', dir: 'right' });
+          else if (key === 'ArrowLeft') liveShadow = stepShadow(liveShadow, { type: 'move', dir: 'left' });
+          else if (key === 'ArrowDown') liveShadow = stepShadow(liveShadow, { type: 'move', dir: 'down' });
+          else if (key === 'ArrowUp') liveShadow = stepShadow(liveShadow, { type: 'move', dir: 'up' });
+        },
+        waitAnimationFrame: async () => {},
+        captureScreenshot: async (outPath: string) => {
+          capturedPaths.push(outPath);
+        },
+        getCdpErrors: () => [],
+        getCdpWarnings: () => [],
+      } as unknown as CdpPage;
+      vi.useFakeTimers();
+      try {
+        const p = playRunOnPage({
+          page: fakePage,
+          initialShadow: initialState,
+          seed: 42,
+          floors: 5,
+          preset: 'normal',
+          runLabel,
+          motionVerification: {
+            preset: 'normal',
+            passed: true,
+            motionBtnText: '动画：完整',
+            motionBtnTitle: '',
+            motionAttr: 'full',
+            osReducedMedia: false,
+            notes: [],
+          },
+          stopAfterFloor: null,
+          targetFloor: 3,
+          maxSteps: 1,
+          screenshotsDir,
+        });
+        await vi.advanceTimersByTimeAsync(1000);
+        await p;
+      } finally {
+        vi.useRealTimers();
+      }
+      return capturedPaths;
+    };
+
+    const alreadyRevealedF2 = makeF2SecretRunState(true);
+    const shotsOffPaths = await runWithShotDir(alreadyRevealedF2, null, 'r50-shots-off');
+    expect(shotsOffPaths).toEqual([]);
+    const shotsOnPaths = await runWithShotDir(alreadyRevealedF2, 'D:\\learn-data\\.tmp\\r50-unused', 'r50-shots-on');
+    expect(shotsOnPaths.some((p) => p.endsWith('r50-shots-on-floor-2-inlay-approach.png'))).toBe(true);
+    expect(shotsOnPaths.some((p) => p.endsWith('r50-shots-on-secret-room-inlay-approach.png'))).toBe(true);
+
+    // [QA-R57-1] Same-step dedup: when a cracked wall breaks on 2F, secret-room-revealed fires and MUST NOT
+    // duplicate secret-room-inlay-approach OR floor-2-inlay-approach on that same frame (unless a non-secret special room is present).
+    const unrevealedF2 = makeF2SecretRunState(false);
+    const revealStepPaths = await runWithShotDir(unrevealedF2, 'D:\\learn-data\\.tmp\\r50-unused', 'r50-reveal-dedup');
+    expect(revealStepPaths.some((p) => p.endsWith('r50-reveal-dedup-secret-room-revealed.png'))).toBe(true);
+    expect(revealStepPaths.some((p) => p.endsWith('r50-reveal-dedup-secret-room-inlay-approach.png'))).toBe(false);
+    expect(revealStepPaths.some((p) => p.endsWith('r50-reveal-dedup-floor-2-inlay-approach.png'))).toBe(false);
+
+    // Non-secret special room (boss encounter at Chebyshev 2, lower explore priority than adjacent cracked wall)
+    // on the same reveal step STILL captures floor-2-inlay-approach cleanly.
+    const unrevealedF2WithBoss: RunState = {
+      ...unrevealedF2,
+      dungeon: {
+        ...unrevealedF2.dungeon,
+        encounters: [
+          {
+            id: 'r50-b2',
+            pos: { x: 4, y: 2 },
+            resolved: false,
+            tier: 'boss',
+            encounterId: 'boss_placeholder',
+          } as unknown as RunState['dungeon']['encounters'][number],
+        ],
+      },
+    };
+    const revealWithBossPaths = await runWithShotDir(
+      unrevealedF2WithBoss,
+      'D:\\learn-data\\.tmp\\r50-unused',
+      'r50-reveal-plus-boss',
+    );
+    expect(revealWithBossPaths.some((p) => p.endsWith('r50-reveal-plus-boss-secret-room-revealed.png'))).toBe(true);
+    expect(revealWithBossPaths.some((p) => p.endsWith('r50-reveal-plus-boss-secret-room-inlay-approach.png'))).toBe(false);
+    expect(revealWithBossPaths.some((p) => p.endsWith('r50-reveal-plus-boss-floor-2-inlay-approach.png'))).toBe(true);
+
+    // 6. [QA-R57-2] probe.ts & playthrough.ts R69-B8R [R139-Play-2] threshold parity:
+    //    (a) PASSIVE_PROBE_SCRIPT catches 3..6px overflow (sh=135, ch=130, st=0) on BOTH target & pact popovers,
+    //        and ignores <=2px (sh=132, ch=130).
+    const evalProbeForPopovers = (sh: number, ch: number, st: number) => {
+      const mkPop = (cls: string, cueCls: string) => ({
+        hidden: false,
+        clientHeight: ch,
+        scrollHeight: sh,
+        scrollTop: st,
+        classList: { contains: () => false },
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 100, top: 100, right: 420, bottom: 230, width: 320, height: ch }),
+        querySelector: (sel: string) =>
+          sel.includes(cueCls) || sel.includes('scroll-cue')
+            ? {
+                hidden: true,
+                textContent: '',
+                closest: () => null,
+                getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+              }
+            : null,
+      });
+      const targetPop = mkPop('nc-target-popover', 'nc-target-pop-scroll-cue');
+      const pactPop = mkPop('nc-pact-popover', 'nc-pact-pop-scroll-cue');
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720 },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-target-popover') return targetPop;
+          if (sel === '.nc-pact-popover') return pactPop;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', overflowX: 'visible' }),
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      const probeObj = win.__ncPlaytestProbe as { readUiLayoutOverflows: () => readonly { kind: string }[] };
+      return probeObj.readUiLayoutOverflows();
+    };
+    const diff5Probe = evalProbeForPopovers(135, 130, 0);
+    expect(diff5Probe.some((s) => s.kind === 'target_popover_overflow_cue_missing')).toBe(true);
+    expect(diff5Probe.some((s) => s.kind === 'pact_popover_overflow_uncued')).toBe(true);
+    const diff2Probe = evalProbeForPopovers(132, 130, 0);
+    expect(diff2Probe.some((s) => s.kind === 'target_popover_overflow_cue_missing')).toBe(false);
+    expect(diff2Probe.some((s) => s.kind === 'pact_popover_overflow_uncued')).toBe(false);
+    //    (b) bottomTol = Math.min(6, Math.max(2, Math.floor((sh - ch) * 0.5))):
+    //        At sh=138, ch=130 -> bottomTol=4. At st=3, remaining=5 > 4 -> STILL overflowing above bottom -> MUST continue PageDown!
+    const rem5AtDiff8 = evalProbeForPopovers(138, 130, 3);
+    expect(rem5AtDiff8.some((s) => s.kind === 'target_popover_overflow_cue_missing')).toBe(true);
+    expect(rem5AtDiff8.some((s) => s.kind === 'pact_popover_overflow_uncued')).toBe(true);
+    const rem4AtDiff8 = evalProbeForPopovers(138, 130, 4);
+    expect(rem4AtDiff8.some((s) => s.kind === 'target_popover_overflow_cue_missing')).toBe(false);
+    expect(rem4AtDiff8.some((s) => s.kind === 'pact_popover_overflow_uncued')).toBe(false);
+
+    //    (c) inspectDeepLiveBattlePopovers with sh=138, ch=130 (bottomTol=4), lineStep=3 (ArrowDown -> st=3, rem=5 > 4!):
+    //        OLD hardcoded > 6 stopped early & falsely failed `--reached`; NEW bottomTol=4 presses PageDown & passes!
+    const mkBottomTolPage = (mode: 'target' | 'pact') => {
+      const popCls = mode === 'target' ? 'nc-target-popover' : 'nc-pact-popover';
+      const cueCls = mode === 'target' ? 'nc-target-pop-scroll-cue' : 'nc-pact-pop-scroll-cue';
+      const openKey = mode === 'target' ? 'KeyT' : 'KeyB';
+      const keys: string[] = [];
+      let hidden = true;
+      let scrollTop = 0;
+      const sh = 138;
+      const ch = 130;
+      const maxTop = sh - ch; // 8
+      const bottomTol = Math.min(6, Math.max(2, Math.floor((sh - ch) * 0.5))); // 4
+      const cueClasses = new Set<string>([cueCls]);
+      const popClasses = new Set<string>([popCls]);
+      let cueHidden = true;
+      const sync = () => {
+        if (sh - ch <= 2) {
+          cueHidden = true;
+          cueClasses.delete(`${cueCls}--reached`);
+          popClasses.delete(`${popCls}--overflow`);
+          return;
+        }
+        cueHidden = false;
+        const atBottom = sh - scrollTop - ch <= bottomTol;
+        if (atBottom) {
+          cueClasses.add(`${cueCls}--reached`);
+          popClasses.delete(`${popCls}--overflow`);
+        } else {
+          cueClasses.delete(`${cueCls}--reached`);
+          popClasses.add(`${popCls}--overflow`);
+        }
+      };
+      const cueEl = {
+        get hidden() { return cueHidden; },
+        get textContent() { return '↓ 滚'; },
+        classList: { contains: (c: string) => cueClasses.has(c) },
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 100, top: 200, right: 200, bottom: 215, width: 100, height: 15 }),
+      };
+      const popEl = {
+        get hidden() { return hidden; },
+        get scrollHeight() { return sh; },
+        get clientHeight() { return ch; },
+        get scrollTop() { return scrollTop; },
+        classList: { contains: (c: string) => popClasses.has(c) },
+        closest: () => null,
+        querySelector: (s: string) => (s.includes(cueCls) || s.includes('scroll-cue') ? cueEl : null),
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({ left: 100, top: 100, right: 420, bottom: 230, width: 320, height: ch }),
+      };
+      const bodyEl = { blur: () => {} };
+      const bindingBarEl = {
+        hidden: false,
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 20, top: 600, right: 320, bottom: 660, width: 300, height: 60 }),
+      };
+      const doc = {
+        body: bodyEl,
+        activeElement: bodyEl,
+        querySelector: (sel: string) => {
+          if (sel === '.nc-binding-bar') return bindingBarEl;
+          if (sel === `.${popCls}`) return popEl;
+          if (sel === `.${popCls} .${cueCls}`) return cueEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const win = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        getComputedStyle: (el: unknown) =>
+          el === cueEl && cueClasses.has(`${cueCls}--reached`)
+            ? { display: 'block', visibility: 'hidden', opacity: '0' }
+            : { display: 'block', visibility: 'visible', opacity: '1' },
+        __ncPlaytestProbe: { readUiLayoutOverflows: () => [] },
+      };
+      const page = {
+        pressKey: async (k: string) => {
+          keys.push(k);
+          if (k === openKey) {
+            hidden = !hidden;
+            scrollTop = 0;
+            if (!hidden) sync();
+          } else if (k === 'ArrowDown' && !hidden) {
+            scrollTop = Math.min(maxTop, scrollTop + 3); // rem = 5 > bottomTol(4), <= 6!
+            sync();
+          } else if (k === 'PageDown' && !hidden) {
+            scrollTop = Math.min(maxTop, scrollTop + 5); // rem = 0 <= 4
+            sync();
+          } else if (k === 'PageUp' && !hidden) {
+            scrollTop = Math.max(0, scrollTop - 5); // rem = 5 > 4
+            sync();
+          } else if (k === 'Escape') {
+            hidden = true;
+          }
+        },
+        waitAnimationFrame: async () => {},
+        evaluate: async <T,>(expr: string): Promise<T> =>
+          new Function('window', 'document', 'HTMLElement', `return ${expr}`)(win, doc, Object) as T,
+      } as unknown as CdpPage;
+      return { page, keys };
+    };
+    const btTarget = mkBottomTolPage('target');
+    const btTargetRes = await inspectDeepLiveBattlePopovers(
+      btTarget.page,
+      new Set(['target-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(btTargetRes.errors).toEqual([]);
+    expect(btTargetRes.completedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
+    expect(btTarget.keys).toContain('PageDown');
+
+    const btPact = mkBottomTolPage('pact');
+    const btPactRes = await inspectDeepLiveBattlePopovers(
+      btPact.page,
+      new Set(['pact-overflow-keyboard-scroll']),
+      { battleTurn: 1, livingEnemies: 1, isBoss: true },
+    );
+    expect(btPactRes.errors).toEqual([]);
+    expect(btPactRes.completedCheckpoints).toEqual(['pact-overflow-keyboard-scroll']);
+    expect(btPact.keys).toContain('PageDown');
+
+    // 7. [QA-R57-4] strategy.ts pact weakness/hostility clamping & float64 overflow parity with 78bffd29 liveAdapter.ts [AUD-10Z-3]
+    const baseBattleSeed = createShadowRun(42, 5);
+    const foeSpeciesA = CONTENT_PACK.species[0]!;
+    const foeSpeciesB = CONTENT_PACK.species[1]!;
+    const mkEdgeUnit = (uid: string, speciesId: string, weakness: number, hostility: number) => ({
+      uid,
+      speciesId,
+      name: speciesId,
+      clan: CONTENT_PACK.species.find((s) => s.id === speciesId)?.clan ?? 'echo',
+      element: CONTENT_PACK.species.find((s) => s.id === speciesId)?.element ?? 'fire',
+      row: 'back' as const,
+      hp: 30,
+      maxHp: 40,
+      shield: 0,
+      maxShield: 0,
+      atk: 10,
+      def: 5,
+      spd: 10,
+      weakness,
+      hostility,
+      statuses: [],
+      skills: [],
+      aiIndex: 0,
+      isElite: false,
+      isBoss: false,
+      broken: false,
+    });
+    for (const edge of [
+      { label: 'weakness=6 clamped to 5', floorH: 0, enemyH: 0, weakness: 6 },
+      { label: 'fractional floorH=0.8 + enemyH=0.8 individually floored', floorH: 0.8, enemyH: 0.8, weakness: 1 },
+      { label: 'extreme float64 1e308 floorH & weakness no NaN', floorH: 1e308, enemyH: 0, weakness: 1e308 },
+    ]) {
+      const f0 = mkEdgeUnit('edge-f0', foeSpeciesA.id, 0, 0);
+      const f1 = mkEdgeUnit('edge-f1', foeSpeciesB.id, edge.weakness, edge.enemyH);
+      const edgeBattleState = {
+        ...baseBattleSeed,
+        phase: 'battle',
+        floor: 2,
+        floorHostility: edge.floorH,
+        battle: {
+          encounterId: 'edge-enc',
+          turn: 1,
+          isBoss: false,
+          enemies: [f0, f1],
+          pactTargetUid: 'edge-f0',
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          log: [],
+        },
+      } as unknown as RunState;
+      const vmEdge = projectRunStateToViewModel(edgeBattleState, { content: CONTENT_PACK, selectedTargetIndex: 1 });
+      const expectedPct = vmEdge.battle?.binding?.chancePct ?? null;
+      expect(typeof expectedPct === 'number' && Number.isFinite(expectedPct), edge.label).toBe(true);
+      const edgeDom: DomSnapshot = {
+        ready: true,
+        floorBadgeText: `第 ${edgeBattleState.floor}/${edgeBattleState.maxFloors} 层`,
+        floor: edgeBattleState.floor,
+        maxFloors: edgeBattleState.maxFloors,
+        stepCount: edgeBattleState.stats.stepsTaken,
+        relicCount: edgeBattleState.relics.length,
+        relicIds: edgeBattleState.relics.map((r) => r.id),
+        codexPactedCount: edgeBattleState.codex.pactedSpeciesCount,
+        minimapHidden: true,
+        playerX: edgeBattleState.dungeon.playerPos.x,
+        playerY: edgeBattleState.dungeon.playerPos.y,
+        motionBtnText: '动画：完整',
+        motionBtnTitle: '',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        bindingBarVisible: true,
+        bindingTargetName: vmEdge.battle?.binding?.targetName ?? '',
+        bindingChancePct: expectedPct,
+        conditionPillState: 'hidden',
+        battleChasePillVisible: false,
+        baseCampOpen: false,
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        altarOpen: false,
+        eliteTrialOpen: false,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        settlementOutcome: null,
+        partySlots: edgeBattleState.party.members.map((m, idx) => ({
+          index: idx,
+          empty: false,
+          active: idx === edgeBattleState.party.activeIndex,
+          name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+          hpText: `${m.hp}/${m.maxHp}`,
+          hp: m.hp,
+          maxHp: m.maxHp,
+        })),
+      };
+      expect(
+        verifyDomMatchesShadow(edgeDom, edgeBattleState, {
+          checkCoords: false,
+          checkBindingChance: true,
+          selectedTargetIndex: 1,
+        }),
+        edge.label,
+      ).toEqual([]);
+    }
+
+    // 8. [QA-R57-5] Clean 60Hz subModalPerf (includeLayoutCheck: false), non-silent runInterPhaseLayoutCheck,
+    //    and clean vs shots=ON caliber tag in formatBaseCampSubModalPerfLine.
+    let layoutReadCalls = 0;
+    const subModalOpen = new Set<string>();
+    const cleanSubModalPage = {
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('readUiLayoutOverflows')) {
+          layoutReadCalls += 1;
+          return [] as unknown as T;
+        }
+        if (expr.includes('__ncSubModalPerf')) {
+          if (expr.includes('firstRafMs === null')) return false as unknown as T;
+          if (expr.includes('state.cleanup')) {
+            return {
+              openWallMs: 14.2,
+              firstRafMs: 15.1,
+              keyAnchored: true,
+              rafMeasured: true,
+              longTasksSupported: true,
+              longTasksCount: 1,
+              longTasksMaxMs: 56.4,
+            } as unknown as T;
+          }
+          return true as unknown as T;
+        }
+        for (const spec of BASECAMP_SUBMODAL_SPECS) {
+          if (expr.includes(spec.selector)) {
+            return subModalOpen.has(spec.selector) as unknown as T;
+          }
+        }
+        return true as unknown as T;
+      },
+      pressKey: async (key: string) => {
+        if (key === 'Escape') {
+          subModalOpen.clear();
+          return;
+        }
+        const spec = BASECAMP_SUBMODAL_SPECS.find((s) => s.key === key);
+        if (spec) subModalOpen.add(spec.selector);
+      },
+      waitAnimationFrame: async () => {},
+    } as unknown as CdpPage;
+    const cleanSubModalRes = await inspectBaseCampSubModals(cleanSubModalPage, 'r57-5-clean', {
+      includeLayoutCheck: false,
+    });
+    expect(layoutReadCalls).toBe(0);
+    expect(cleanSubModalRes.samplesByCheckpoint).toEqual([]);
+    expect(cleanSubModalRes.errors.some((e) => e.includes('cold-open had 1 LongTask(s)'))).toBe(true);
+
+    const throwingInterPhasePage = {
+      evaluate: async () => {
+        throw new Error('inter-phase selector boom');
+      },
+    } as unknown as CdpPage;
+    const interPhaseFailures = await runInterPhaseLayoutCheck(
+      throwingInterPhasePage,
+      'r57-5-camp',
+      'basecamp-initial',
+      true,
+    );
+    expect(
+      interPhaseFailures.some(
+        (msg) => msg.includes('r57-5-camp/basecamp-initial') && msg.includes('inter-phase selector boom'),
+      ),
+    ).toBe(true);
+    expect(await runInterPhaseLayoutCheck(throwingInterPhasePage, 'r57-5-camp', 'basecamp-initial', false)).toEqual([]);
+
+    const sampleSubMetrics = [
+      {
+        checkpoint: 'basecamp-codex' as const,
+        selector: '.nc-codex-modal',
+        openWallMs: 14.2,
+        firstRafMs: 15.1,
+        keyAnchored: true,
+        rafMeasured: true,
+        longTasksSupported: true,
+        longTasksCount: 0,
+        longTasksMaxMs: 0,
+      },
+    ];
+    const cleanPerfLine = formatBaseCampSubModalPerfLine(sampleSubMetrics, { screenshotsEnabled: false });
+    expect(cleanPerfLine).not.toBeNull();
+    expect(cleanPerfLine!).not.toContain(SHOTS_ON_NON_COMPARABLE_TAG);
+    const shotsPerfLine = formatBaseCampSubModalPerfLine(sampleSubMetrics, { screenshotsEnabled: true });
+    expect(shotsPerfLine!).toContain(SHOTS_ON_NON_COMPARABLE_TAG);
+
+    // 9. [QA-R57-6] docs/PLAYTEST.md synced to 78bffd29 (Batch 11F) + unambiguous file/test counts + R50/Case #39 + closure of [QA-Vis-EliteTrialLeaveNoteDividerSubpixel].
+    const r50PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r50PlaytestMd).toContain('78bffd29');
+    expect(r50PlaytestMd).toContain('bde07854');
+    expect(r50PlaytestMd).toContain('62481183');
+    expect(r50PlaytestMd).toContain('#39');
+    expect(r50PlaytestMd).toContain('tests/regression/ 16 文件');
+    expect(r50PlaytestMd).toContain('QA-Vis-EliteTrialLeaveNoteDividerSubpixel');
+  });
+
+  it('Case #40 (R51): Core R144 [AUD-11G-7] resolveBattleTargetPactUnlockState & [AUD-11G-5] strategy.ts single-read TOCTOU & hostile getter fail-closed guards', () => {
+    // 1. [AUD-11G-7] resolveBattleTargetPactUnlockState MUST read battle.enemies, battle.pactTargetUid,
+    //    each enemy.hp / enemy.uid, and battle.bossState.{bossUid,phase,maxPhases} AT MOST ONCE
+    //    and never throw on hostile flipping/throwing getters!
+    const counts = {
+      enemies: 0,
+      pactTargetUid: 0,
+      bossState: 0,
+      bossUid: 0,
+      phase: 0,
+      maxPhases: 0,
+      escortHp: 0,
+      escortUid: 0,
+      bossHp: 0,
+      bossUidOnEnemy: 0,
+    };
+    const escortHostile = {};
+    Object.defineProperties(escortHostile, {
+      hp: {
+        enumerable: true,
+        get() {
+          counts.escortHp += 1;
+          if (counts.escortHp > 1) throw new TypeError('TOCTOU escort.hp re-read');
+          return 40;
+        },
+      },
+      uid: {
+        enumerable: true,
+        get() {
+          counts.escortUid += 1;
+          if (counts.escortUid > 1) throw new TypeError('TOCTOU escort.uid re-read');
+          return 'escort-1';
+        },
+      },
+    });
+    const bossHostile = {};
+    Object.defineProperties(bossHostile, {
+      hp: {
+        enumerable: true,
+        get() {
+          counts.bossHp += 1;
+          if (counts.bossHp > 1) throw new TypeError('TOCTOU boss.hp re-read');
+          return 120;
+        },
+      },
+      uid: {
+        enumerable: true,
+        get() {
+          counts.bossUidOnEnemy += 1;
+          if (counts.bossUidOnEnemy > 1) throw new TypeError('TOCTOU boss.uid re-read');
+          return 'boss-locked';
+        },
+      },
+    });
+    const bossStateHostile = {};
+    Object.defineProperties(bossStateHostile, {
+      bossUid: {
+        enumerable: true,
+        get() {
+          counts.bossUid += 1;
+          if (counts.bossUid > 1) throw new TypeError('TOCTOU bossState.bossUid re-read');
+          return ' boss-locked ';
+        },
+      },
+      phase: {
+        enumerable: true,
+        get() {
+          counts.phase += 1;
+          if (counts.phase > 1) throw new TypeError('TOCTOU bossState.phase re-read');
+          return 1;
+        },
+      },
+      maxPhases: {
+        enumerable: true,
+        get() {
+          counts.maxPhases += 1;
+          if (counts.maxPhases > 1) throw new TypeError('TOCTOU bossState.maxPhases re-read');
+          return 3;
+        },
+      },
+    });
+    const hostileBattle = {};
+    Object.defineProperties(hostileBattle, {
+      enemies: {
+        enumerable: true,
+        get() {
+          counts.enemies += 1;
+          if (counts.enemies > 1) throw new TypeError('TOCTOU battle.enemies re-read');
+          return [escortHostile, bossHostile];
+        },
+      },
+      pactTargetUid: {
+        enumerable: true,
+        get() {
+          counts.pactTargetUid += 1;
+          if (counts.pactTargetUid > 1) throw new TypeError('TOCTOU battle.pactTargetUid re-read');
+          return 'boss-locked';
+        },
+      },
+      bossState: {
+        enumerable: true,
+        get() {
+          counts.bossState += 1;
+          if (counts.bossState > 1) throw new TypeError('TOCTOU battle.bossState re-read');
+          return bossStateHostile;
+        },
+      },
+    });
+
+    const lockedRes = resolveBattleTargetPactUnlockState(hostileBattle as unknown as RunState['battle']);
+    expect(lockedRes).toEqual({ unlocked: false, targetUid: 'boss-locked' });
+    expect(counts.enemies).toBe(1);
+    expect(counts.pactTargetUid).toBe(1);
+    expect(counts.bossState).toBe(1);
+    expect(counts.bossUid).toBe(1);
+    expect(counts.phase).toBe(1);
+    expect(counts.maxPhases).toBe(1);
+    expect(counts.escortHp).toBeLessThanOrEqual(1);
+    expect(counts.escortUid).toBeLessThanOrEqual(1);
+    expect(counts.bossHp).toBe(1);
+    expect(counts.bossUidOnEnemy).toBe(1);
+
+    // Throwing getters fail closed without uncaught TypeError
+    const throwingBattle = {};
+    Object.defineProperty(throwingBattle, 'enemies', {
+      get() {
+        throw new TypeError('exploding battle.enemies');
+      },
+    });
+    expect(resolveBattleTargetPactUnlockState(throwingBattle as unknown as RunState['battle'])).toEqual({
+      unlocked: false,
+      targetUid: null,
+    });
+
+    const throwingBossStateBattle = {
+      enemies: [{ hp: 50, uid: 'foe-a' }],
+      pactTargetUid: 'foe-a',
+      get bossState() {
+        throw new TypeError('exploding bossState');
+      },
+    };
+    expect(
+      resolveBattleTargetPactUnlockState(throwingBossStateBattle as unknown as RunState['battle']),
+    ).toEqual({ unlocked: true, targetUid: 'foe-a' });
+
+    // 2. [AUD-11G-5] strategy.ts pact factor computation single-read TOCTOU guard on floorHostility,
+    //    enemy.hostility, enemy.weakness, battle.pactTargetUid, and battle.pactFactors!
+    const seedRun = createShadowRun(42, 5);
+    const spA = CONTENT_PACK.species[0]!;
+    const spB = CONTENT_PACK.species[1]!;
+    const sCounts = { floorH: 0, enemyH: 0, weakness: 0, pactUid: 0, pactFactors: 0 };
+    const foe0 = {
+      uid: 's-foe-0',
+      speciesId: spA.id,
+      name: spA.name,
+      clan: spA.clan,
+      element: spA.element,
+      row: 'front' as const,
+      hp: 30,
+      maxHp: 40,
+      shield: 0,
+      maxShield: 0,
+      atk: 10,
+      def: 5,
+      spd: 10,
+      weakness: 0,
+      hostility: 0,
+      statuses: [],
+      skills: [],
+      aiIndex: 0,
+      isElite: false,
+      isBoss: false,
+      broken: false,
+    };
+    const foe1: Record<string, unknown> = {
+      ...foe0,
+      uid: 's-foe-1',
+      speciesId: spB.id,
+      name: spB.name,
+      clan: spB.clan,
+      element: spB.element,
+      row: 'back',
+    };
+    Object.defineProperties(foe1, {
+      hostility: {
+        enumerable: true,
+        get() {
+          sCounts.enemyH += 1;
+          if (sCounts.enemyH > 1) throw new TypeError('TOCTOU enemy.hostility re-read');
+          return 12;
+        },
+      },
+      weakness: {
+        enumerable: true,
+        get() {
+          sCounts.weakness += 1;
+          if (sCounts.weakness > 1) throw new TypeError('TOCTOU enemy.weakness re-read');
+          return 2;
+        },
+      },
+    });
+    const toctouBattle: Record<string, unknown> = {
+      encounterId: 'toctou-enc',
+      turn: 1,
+      isBoss: false,
+      enemies: [foe0, foe1],
+      log: [],
+    };
+    Object.defineProperties(toctouBattle, {
+      pactTargetUid: {
+        enumerable: true,
+        get() {
+          sCounts.pactUid += 1;
+          if (sCounts.pactUid > 1) throw new TypeError('TOCTOU battle.pactTargetUid re-read');
+          return 's-foe-0';
+        },
+      },
+      pactFactors: {
+        enumerable: true,
+        get() {
+          sCounts.pactFactors += 1;
+          if (sCounts.pactFactors > 1) throw new TypeError('TOCTOU battle.pactFactors re-read');
+          return {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          };
+        },
+      },
+    });
+    const toctouState: Record<string, unknown> = {
+      ...seedRun,
+      phase: 'battle',
+      floor: 2,
+      battle: toctouBattle,
+    };
+    Object.defineProperty(toctouState, 'floorHostility', {
+      enumerable: true,
+      get() {
+        sCounts.floorH += 1;
+        if (sCounts.floorH > 1) throw new TypeError('TOCTOU state.floorHostility re-read');
+        return 6;
+      },
+    });
+    const vmRefState = {
+      ...seedRun,
+      phase: 'battle' as const,
+      floor: 2,
+      floorHostility: 6,
+      battle: {
+        encounterId: 'toctou-enc',
+        turn: 1,
+        isBoss: false,
+        enemies: [foe0, { ...foe0, uid: 's-foe-1', speciesId: spB.id, name: spB.name, clan: spB.clan, element: spB.element, row: 'back' as const, hostility: 12, weakness: 2 }],
+        pactTargetUid: 's-foe-0',
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        log: [],
+      },
+    } as unknown as RunState;
+    const expectedVm = projectRunStateToViewModel(vmRefState, { content: CONTENT_PACK, selectedTargetIndex: 1 });
+    const toctouDom: DomSnapshot = {
+      ready: true,
+      floorBadgeText: `第 ${seedRun.floor}/${seedRun.maxFloors} 层`,
+      floor: 2,
+      maxFloors: seedRun.maxFloors,
+      stepCount: seedRun.stats.stepsTaken,
+      relicCount: seedRun.relics.length,
+      relicIds: seedRun.relics.map((r) => r.id),
+      codexPactedCount: seedRun.codex.pactedSpeciesCount,
+      minimapHidden: true,
+      playerX: seedRun.dungeon.playerPos.x,
+      playerY: seedRun.dungeon.playerPos.y,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: true,
+      bindingTargetName: expectedVm.battle?.binding?.targetName ?? '',
+      bindingChancePct: expectedVm.battle?.binding?.chancePct ?? null,
+      conditionPillState: 'hidden',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: seedRun.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === seedRun.party.activeIndex,
+        name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: m.hp,
+        maxHp: m.maxHp,
+      })),
+    };
+    // Match floorBadgeText to floor 2
+    const toctouDomF2: DomSnapshot = { ...toctouDom, floorBadgeText: `第 2/${seedRun.maxFloors} 层` };
+    expect(
+      verifyDomMatchesShadow(toctouDomF2, toctouState as unknown as RunState, {
+        checkCoords: false,
+        checkBindingChance: true,
+        selectedTargetIndex: 1,
+      }),
+    ).toEqual([]);
+    expect(sCounts.floorH).toBe(1);
+    expect(sCounts.enemyH).toBe(1);
+    expect(sCounts.weakness).toBe(1);
+    expect(sCounts.pactUid).toBe(1);
+    expect(sCounts.pactFactors).toBeLessThanOrEqual(1);
+
+    // 2b. [R58 R2 P1-1 | Core R144 AUD-11G-5] Boss-battle single-read TOCTOU across
+    // verifyDomMatchesShadow -> resolveDefaultPactTarget / computeEffectivePactFactorsForTarget /
+    // isBossTargetEnemy / isBossPhaseLockedForTarget / isSameEnemy (cached, [Tab]-uncached, & blank pactTargetUid)
+    for (const mode of ['cached-boss', 'tab-uncached-boss', 'blank-pact-uncached-boss'] as const) {
+      const bCounts = {
+        enemies: 0,
+        bossState: 0,
+        bossUid: 0,
+        phase: 0,
+        maxPhases: 0,
+        pactUid: 0,
+        pactFactors: 0,
+        bossEnemyUid: 0,
+        escortEnemyUid: 0,
+        floorH: 0,
+        enemyH: 0,
+        weakness: 0,
+      };
+      const escortRec: Record<string, unknown> = {
+        ...foe0,
+        speciesId: spA.id,
+        name: spA.name,
+        clan: spA.clan,
+        element: spA.element,
+        row: 'front',
+        hp: 40,
+        maxHp: 40,
+      };
+      Object.defineProperty(escortRec, 'uid', {
+        enumerable: true,
+        get() {
+          bCounts.escortEnemyUid += 1;
+          if (bCounts.escortEnemyUid > 1) throw new TypeError(`TOCTOU [${mode}] escort.uid re-read (${bCounts.escortEnemyUid})`);
+          return 'escort-1';
+        },
+      });
+      const bossRec: Record<string, unknown> = {
+        ...foe0,
+        speciesId: spB.id,
+        name: spB.name,
+        clan: spB.clan,
+        element: spB.element,
+        row: 'back',
+        hp: 120,
+        maxHp: 120,
+      };
+      Object.defineProperty(bossRec, 'uid', {
+        enumerable: true,
+        get() {
+          bCounts.bossEnemyUid += 1;
+          if (bCounts.bossEnemyUid > 1) throw new TypeError(`TOCTOU [${mode}] boss.uid re-read (${bCounts.bossEnemyUid})`);
+          return 'boss-1';
+        },
+      });
+      Object.defineProperty(bossRec, 'hostility', {
+        enumerable: true,
+        get() {
+          bCounts.enemyH += 1;
+          if (bCounts.enemyH > 1) throw new TypeError(`TOCTOU [${mode}] boss.hostility re-read`);
+          return 10;
+        },
+      });
+      Object.defineProperty(bossRec, 'weakness', {
+        enumerable: true,
+        get() {
+          bCounts.weakness += 1;
+          if (bCounts.weakness > 1) throw new TypeError(`TOCTOU [${mode}] boss.weakness re-read`);
+          return 2;
+        },
+      });
+      const bossStateObj: Record<string, unknown> = {};
+      Object.defineProperties(bossStateObj, {
+        bossUid: {
+          enumerable: true,
+          get() {
+            bCounts.bossUid += 1;
+            if (bCounts.bossUid > 1) throw new TypeError(`TOCTOU [${mode}] bossState.bossUid re-read (${bCounts.bossUid})`);
+            return 'boss-1';
+          },
+        },
+        phase: {
+          enumerable: true,
+          get() {
+            bCounts.phase += 1;
+            if (bCounts.phase > 1) throw new TypeError(`TOCTOU [${mode}] bossState.phase re-read (${bCounts.phase})`);
+            return 1;
+          },
+        },
+        maxPhases: {
+          enumerable: true,
+          get() {
+            bCounts.maxPhases += 1;
+            if (bCounts.maxPhases > 1) throw new TypeError(`TOCTOU [${mode}] bossState.maxPhases re-read (${bCounts.maxPhases})`);
+            return 2;
+          },
+        },
+      });
+      const enemyList = mode === 'blank-pact-uncached-boss' ? [bossRec, escortRec] : [escortRec, bossRec];
+      const bossBattle: Record<string, unknown> = {
+        encounterId: `toctou-${mode}`,
+        turn: 1,
+        isBoss: true,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        log: [],
+      };
+      Object.defineProperties(bossBattle, {
+        enemies: {
+          enumerable: true,
+          get() {
+            bCounts.enemies += 1;
+            if (bCounts.enemies > 1) throw new TypeError(`TOCTOU [${mode}] battle.enemies re-read (${bCounts.enemies})`);
+            return enemyList;
+          },
+        },
+        bossState: {
+          enumerable: true,
+          get() {
+            bCounts.bossState += 1;
+            if (bCounts.bossState > 1) throw new TypeError(`TOCTOU [${mode}] battle.bossState re-read (${bCounts.bossState})`);
+            return bossStateObj;
+          },
+        },
+        pactTargetUid: {
+          enumerable: true,
+          get() {
+            bCounts.pactUid += 1;
+            if (bCounts.pactUid > 1) throw new TypeError(`TOCTOU [${mode}] battle.pactTargetUid re-read (${bCounts.pactUid})`);
+            return mode === 'cached-boss' ? 'boss-1' : mode === 'tab-uncached-boss' ? 'escort-1' : '';
+          },
+        },
+        pactFactors: {
+          enumerable: true,
+          get() {
+            bCounts.pactFactors += 1;
+            if (bCounts.pactFactors > 1) throw new TypeError(`TOCTOU [${mode}] battle.pactFactors re-read (${bCounts.pactFactors})`);
+            if (mode === 'blank-pact-uncached-boss') return null;
+            return {
+              weakness: 2,
+              sameClanCount: 0,
+              hostility: 16,
+              chanceBp: 3300,
+              breakdown: { baseBp: 2500, weaknessBp: 1600, sameClanBp: 0, hostilityPenaltyBp: 800 },
+              bondCondition: { kind: 'shield_broken' as const },
+              conditionMet: true,
+            };
+          },
+        },
+      });
+      const bossStateRun: Record<string, unknown> = {
+        ...seedRun,
+        phase: 'battle',
+        floor: 3,
+        battle: bossBattle,
+      };
+      Object.defineProperty(bossStateRun, 'floorHostility', {
+        enumerable: true,
+        get() {
+          bCounts.floorH += 1;
+          if (bCounts.floorH > 1) throw new TypeError(`TOCTOU [${mode}] state.floorHostility re-read`);
+          return 6;
+        },
+      });
+      const plainEscort = { ...foe0, uid: 'escort-1', speciesId: spA.id, name: spA.name, clan: spA.clan, element: spA.element, row: 'front' as const, hp: 40, maxHp: 40 };
+      const plainBoss = { ...foe0, uid: 'boss-1', speciesId: spB.id, name: spB.name, clan: spB.clan, element: spB.element, row: 'back' as const, hp: 120, maxHp: 120, hostility: 10, weakness: 2 };
+      const refBossState = {
+        ...seedRun,
+        phase: 'battle' as const,
+        floor: 3,
+        floorHostility: 6,
+        battle: {
+          encounterId: `toctou-${mode}`,
+          turn: 1,
+          isBoss: true,
+          enemies: mode === 'blank-pact-uncached-boss' ? [plainBoss, plainEscort] : [plainEscort, plainBoss],
+          bossState: { bossUid: 'boss-1', phase: 1, maxPhases: 2 },
+          pactTargetUid: mode === 'cached-boss' ? 'boss-1' : 'escort-1',
+          pactFactors: {
+            weakness: 2,
+            sameClanCount: 0,
+            hostility: 16,
+            chanceBp: 3300,
+            breakdown: { baseBp: 2500, weaknessBp: 1600, sameClanBp: 0, hostilityPenaltyBp: 800 },
+            bondCondition: { kind: 'shield_broken' as const },
+            conditionMet: true,
+          },
+          enemyShieldBroken: false,
+          brokenEnemyUids: [],
+          enemyAdvantageHits: 0,
+          enemyAdvantageHitsByUid: {},
+          log: [],
+        },
+      } as unknown as RunState;
+      const selIdx = mode === 'tab-uncached-boss' ? 1 : undefined;
+      const vmSelIdx = mode === 'tab-uncached-boss' ? 1 : mode === 'blank-pact-uncached-boss' ? 0 : undefined;
+      const refVm = projectRunStateToViewModel(refBossState, {
+        content: CONTENT_PACK,
+        ...(vmSelIdx !== undefined ? { selectedTargetIndex: vmSelIdx } : {}),
+      });
+      const bossDom: DomSnapshot = {
+        ...toctouDom,
+        floor: 3,
+        floorBadgeText: `第 3/${seedRun.maxFloors} 层`,
+        bindingTargetName: refVm.battle?.binding?.targetName ?? spB.name,
+        bindingChancePct: mode === 'cached-boss' ? 33 : (refVm.battle?.binding?.chancePct ?? null),
+        conditionPillState: 'unmet', // Phase 1/2 boss is phase-locked -> always 'unmet'
+      };
+      expect(
+        verifyDomMatchesShadow(bossDom, bossStateRun as unknown as RunState, {
+          checkCoords: false,
+          checkBindingChance: true,
+          ...(selIdx !== undefined ? { selectedTargetIndex: selIdx } : {}),
+        }),
+        `expected zero DOM mismatch in [${mode}]`,
+      ).toEqual([]);
+      expect(bCounts.enemies, `[${mode}] battle.enemies`).toBe(1);
+      expect(bCounts.bossState, `[${mode}] battle.bossState`).toBe(1);
+      expect(bCounts.bossUid, `[${mode}] bossState.bossUid`).toBe(1);
+      expect(bCounts.phase, `[${mode}] bossState.phase`).toBe(1);
+      expect(bCounts.maxPhases, `[${mode}] bossState.maxPhases`).toBe(1);
+      expect(bCounts.pactUid, `[${mode}] battle.pactTargetUid`).toBe(1);
+      expect(bCounts.bossEnemyUid, `[${mode}] boss.uid`).toBeLessThanOrEqual(1);
+      expect(bCounts.escortEnemyUid, `[${mode}] escort.uid`).toBeLessThanOrEqual(1);
+      expect(bCounts.pactFactors, `[${mode}] battle.pactFactors`).toBeLessThanOrEqual(1);
+    }
+
+    // 3. [QA-R58-1][P1] Sub-0.5ms / subnormal medianMs Hz fabrication & corrupt battle#N/seg Hz fail-closed
+    expect(effectiveHzFromMedianMs(0.5)).toBe(0);
+    expect(effectiveHzFromMedianMs(0.2)).toBe(0);
+    expect(effectiveHzFromMedianMs(1e-310)).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 0.2, effectiveHz: 0 })).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 1e-310, effectiveHz: 60 })).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 16.67, effectiveHz: 60 })).toBe(60);
+
+    const corruptSegRun = {
+      runLabel: 'r58-corrupt-seg',
+      framePacing: { medianMs: 16.67, effectiveHz: 60 },
+      battleEntries: [
+        {
+          battleIndex: 1,
+          frameCount: 12,
+          medianMs: 16.67,
+          effectiveHz: 60,
+          segmentMedianMs: 0,
+          segmentEffectiveHz: 60,
+        },
+        {
+          battleIndex: 2,
+          frameCount: 12,
+          medianMs: 16.67,
+          effectiveHz: 60,
+          segmentMedianMs: Number.NaN,
+          segmentEffectiveHz: 60,
+        },
+        {
+          battleIndex: 3,
+          frameCount: 12,
+          medianMs: 16.67,
+          effectiveHz: 60,
+          // legacy omission: both undefined -> still omitted cleanly
+        },
+      ],
+    } as unknown as Parameters<typeof collectSuiteHzSamples>[0][number];
+    const corruptSuiteSamples = collectSuiteHzSamples([corruptSegRun], []);
+    expect(corruptSuiteSamples).toContainEqual({ label: 'r58-corrupt-seg/battle#1/seg', effectiveHz: 0 });
+    expect(corruptSuiteSamples).toContainEqual({ label: 'r58-corrupt-seg/battle#2/seg', effectiveHz: 0 });
+    expect(corruptSuiteSamples.some((s) => s.label === 'r58-corrupt-seg/battle#3/seg')).toBe(false);
+    expect(
+      validateCrossRunHzComparability(corruptSuiteSamples, 'r58-corrupt-suite', { requireCanonical60Hz: true }).length,
+    ).toBeGreaterThan(0);
+    // Also verify campaign.ts mirrors the exact fail-closed battle#N/seg condition (no > 0 silent drop)
+    const campaignSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'tools/playtest/campaign.ts'), 'utf8');
+    expect(campaignSrc).toContain('if (entry.segmentMedianMs !== undefined || entry.segmentEffectiveHz !== undefined)');
+
+    // 4. [QA-R58-2][P1] launchManagedChrome MUST NOT leave child.stdout piped & unconsumed (Windows 4KB pipe deadlock)
+    const cdpSource = fs.readFileSync(path.resolve(REPO_ROOT, 'tools/playtest/cdp.ts'), 'utf8');
+    const launchBlockIdx = cdpSource.indexOf('export async function launchManagedChrome');
+    expect(launchBlockIdx).toBeGreaterThan(-1);
+    const launchSlice = cdpSource.slice(launchBlockIdx);
+    expect(launchSlice).toContain("stdio: ['ignore', 'ignore', 'pipe']");
+    expect(launchSlice).not.toContain("stdio: ['ignore', 'pipe', 'pipe']");
+
+    // 5. [QA-R58-3][P2] Strict parseIntArg (reject non-integer suffixes) & reject --seed + --seeds conflict
+    for (const badArgv of [
+      ['--seed=42,77'],
+      ['--floors=5.9'],
+      ['--port=16788abc'],
+      ['--seeds=1,42abc'],
+      ['--seed=99', '--seeds=1,2'],
+      ['--seeds=1,2', '--seed=99'],
+    ]) {
+      expect(() => parseCliArgs(badArgv), `expected parseCliArgs to reject ${badArgv.join(' ')}`).toThrow();
+    }
+
+    // 6. [QA-R58-4][P2] Probe CSS-hidden relic/synergy cues & off-top popover scroll cues MUST fail closed
+    const runR58Probe = (opts: {
+      readonly synergyCueVisibility?: string;
+      readonly relicCueOpacity?: string;
+      readonly targetCueTop?: number;
+      readonly targetCueBottom?: number;
+      readonly pactCueTop?: number;
+      readonly pactCueBottom?: number;
+    }) => {
+      const synPill = {
+        hidden: false,
+        textContent: '灵契 3件·极鸣',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 1180, top: 610, right: 1290, bottom: 632, width: 110, height: 22 }),
+      };
+      const synCue = {
+        hidden: false,
+        textContent: '▸ +1 共鸣',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 1140, top: 586, right: 1220, bottom: 604, width: 80, height: 18 }),
+      };
+      const synStrip = {
+        hidden: false,
+        scrollWidth: 320,
+        clientWidth: 260,
+        classList: { contains: (c: string) => c === 'nc-synergy-strip--overflow' },
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 960, top: 608, right: 1260, bottom: 636, width: 300, height: 28 }),
+        querySelectorAll: (s: string) => (s.includes('nc-synergy-pill') ? [synPill] : []),
+      };
+      const relCue = {
+        hidden: false,
+        textContent: '+2 可滚',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 1190, top: 586, right: 1250, bottom: 604, width: 60, height: 18 }),
+      };
+      const relList = {
+        hidden: false,
+        scrollHeight: 160,
+        clientHeight: 90,
+        scrollTop: 0,
+        classList: { contains: (c: string) => c === 'nc-relic-list--overflow' },
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 720, top: 640, right: 1260, bottom: 710, width: 540, height: 70 }),
+        querySelectorAll: (s: string) => (s.includes('nc-relic-slot') ? [{}] : []),
+      };
+      const relHeader = {
+        hidden: false,
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 720, top: 582, right: 1260, bottom: 608, width: 540, height: 26 }),
+        querySelector: (s: string) => {
+          if (s.includes('nc-synergy-overflow-cue')) return synCue;
+          if (s.includes('nc-relic-overflow-cue')) return relCue;
+          return null;
+        },
+      };
+      const targetCue = {
+        hidden: false,
+        textContent: '↓ 滚',
+        closest: () => null,
+        getBoundingClientRect: () => ({
+          left: 120,
+          top: opts.targetCueTop ?? 250,
+          right: 220,
+          bottom: opts.targetCueBottom ?? 268,
+          width: 100,
+          height: 18,
+        }),
+      };
+      const targetPop = {
+        hidden: false,
+        clientHeight: 130,
+        scrollHeight: 260,
+        scrollTop: 0,
+        classList: { contains: (c: string) => c === 'nc-target-popover--overflow' },
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 100, top: 200, right: 420, bottom: 330, width: 320, height: 130 }),
+        querySelector: (s: string) => (s.includes('nc-target-pop-scroll-cue') ? targetCue : null),
+      };
+      const pactCue = {
+        hidden: false,
+        textContent: '↓ 滚',
+        closest: () => null,
+        getBoundingClientRect: () => ({
+          left: 120,
+          top: opts.pactCueTop ?? 250,
+          right: 220,
+          bottom: opts.pactCueBottom ?? 268,
+          width: 100,
+          height: 18,
+        }),
+      };
+      const pactPop = {
+        hidden: false,
+        clientHeight: 130,
+        scrollHeight: 260,
+        scrollTop: 0,
+        classList: { contains: () => false },
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 100, top: 200, right: 420, bottom: 330, width: 320, height: 130 }),
+        querySelector: (s: string) => (s.includes('nc-pact-pop-scroll-cue') || s.includes('scroll-cue') ? pactCue : null),
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720 },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-relic-header') return relHeader;
+          if (sel === '.nc-synergy-strip') return synStrip;
+          if (sel === '.nc-relic-list') return relList;
+          if (sel === '.nc-synergy-overflow-cue') return synCue;
+          if (sel === '.nc-relic-overflow-cue') return relCue;
+          if (sel === '.nc-target-popover') return targetPop;
+          if (sel === '.nc-pact-popover') return pactPop;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        getComputedStyle: (el: unknown) => {
+          if (el === synCue && opts.synergyCueVisibility) {
+            return { display: 'inline-flex', visibility: opts.synergyCueVisibility, opacity: '1', overflowX: 'visible' };
+          }
+          if (el === relCue && opts.relicCueOpacity) {
+            return { display: 'inline-flex', visibility: 'visible', opacity: opts.relicCueOpacity, overflowX: 'visible' };
+          }
+          return { display: 'block', visibility: 'visible', opacity: '1', overflowX: 'visible' };
+        },
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (win.__ncPlaytestProbe as { readUiLayoutOverflows: () => readonly { kind: string }[] }).readUiLayoutOverflows();
+    };
+    const healthyCueRes = runR58Probe({});
+    expect(healthyCueRes.some((s) => s.kind === 'synergy_overflow_cue_missing')).toBe(false);
+    expect(healthyCueRes.some((s) => s.kind === 'relic_overflow_cue_missing')).toBe(false);
+    expect(healthyCueRes.some((s) => s.kind === 'target_popover_overflow_cue_missing')).toBe(false);
+    expect(healthyCueRes.some((s) => s.kind === 'pact_popover_overflow_uncued')).toBe(false);
+    const hiddenSynRelRes = runR58Probe({ synergyCueVisibility: 'hidden', relicCueOpacity: '0' });
+    expect(hiddenSynRelRes.some((s) => s.kind === 'synergy_overflow_cue_missing')).toBe(true);
+    expect(hiddenSynRelRes.some((s) => s.kind === 'relic_overflow_cue_missing')).toBe(true);
+    const offTopCueRes = runR58Probe({
+      targetCueTop: 50,
+      targetCueBottom: 70, // completely above popover top=200!
+      pactCueTop: 50,
+      pactCueBottom: 70,
+    });
+    expect(offTopCueRes.some((s) => s.kind === 'target_popover_overflow_cue_missing')).toBe(true);
+    expect(offTopCueRes.some((s) => s.kind === 'pact_popover_overflow_uncued')).toBe(true);
+
+    // 7. [QA-R58-5][P2] docs/PLAYTEST.md explicit caliber & EXIT=1 disclosure on r91-vis + Batch 11J/11K sync
+    const r51PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r51PlaytestMd).toMatch(/\[SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF\][^。]*r91-vis[^。]*EXIT=1/);
+    expect(r51PlaytestMd).toContain('0c239554');
+    expect(r51PlaytestMd).toContain('0fd4edf5');
+    expect(r51PlaytestMd).toContain('R77-F5-P2-1');
+    expect(r51PlaytestMd).toContain('#40');
   });
 });
