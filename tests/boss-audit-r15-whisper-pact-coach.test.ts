@@ -1006,7 +1006,7 @@ describe('R95-Play-2 [P2]: formatLatestWhisper elevates boss main-body defeat wh
 
     const vm = projectRunStateToViewModel(afterKill, { content: CONTENT_PACK });
     const line = vm.latestEventLine ?? '';
-    expect(line).toContain('镇守「渊蚀守坛」主身伏诛！');
+    expect(line).toContain('镇守「渊蚀守坛 · 渊蚀兽」主身伏诛！');
     expect(line).toContain('余孽尚余 1 只');
     expect(line).toContain('清空或结契即可解封石阶');
     expect(line).toContain('·护卫护盾碎裂');

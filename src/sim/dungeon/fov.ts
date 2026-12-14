@@ -19,6 +19,7 @@ interface ScanRow {
 
 const NEG_ONE: Fraction = { num: -1, den: 1 };
 const POS_ONE: Fraction = { num: 1, den: 1 };
+const MAX_FOV_GRID_CELLS = 1_000_000;
 
 function floorDiv(a: number, b: number): number {
   if (a >= 0) {
@@ -143,7 +144,7 @@ function isValidGrid(
     return false;
   }
   const total = width * height;
-  if (total > 0xffffffff) {
+  if (!Number.isSafeInteger(total) || total > MAX_FOV_GRID_CELLS) {
     return false;
   }
   try {
@@ -180,29 +181,32 @@ function snapshotValidGrid(
     }
     width = floor.width;
     height = floor.height;
+    if (
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      width <= 0 ||
+      height <= 0
+    ) {
+      return null;
+    }
+    const total = width * height;
+    if (!Number.isSafeInteger(total) || total > MAX_FOV_GRID_CELLS) {
+      return null;
+    }
     tiles = floor.tiles;
     if (!Array.isArray(tiles)) {
       return null;
     }
     tilesLength = tiles.length;
+    if (tilesLength !== total) {
+      return null;
+    }
     playerPos = floor.playerPos;
     visionRadius = floor.visionRadius;
+    return { width, height, total, tiles, playerPos, visionRadius };
   } catch {
     return null;
   }
-  if (
-    !Number.isInteger(width) ||
-    !Number.isInteger(height) ||
-    width <= 0 ||
-    height <= 0
-  ) {
-    return null;
-  }
-  const total = width * height;
-  if (total > 0xffffffff || tilesLength !== total) {
-    return null;
-  }
-  return { width, height, total, tiles, playerPos, visionRadius };
 }
 
 function setOwnProperty(
@@ -451,7 +455,7 @@ export function updateFloorVisibility(floor: DungeonFloor): DungeonFloor {
     const rawExplored = floor.explored;
     if (Array.isArray(rawExplored)) {
       const len = rawExplored.length;
-      if (Number.isInteger(len) && len >= 0 && len <= 0xffffffff) {
+      if (Number.isInteger(len) && len >= 0 && len <= MAX_FOV_GRID_CELLS) {
         prevExplored = rawExplored;
         prevExploredLen = len;
       }
