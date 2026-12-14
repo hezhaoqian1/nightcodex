@@ -911,9 +911,11 @@ export function drawBossHudBar(
     setDash(ctx, DASH_EMPTY);
     traceChamfer(ctx, x, y, w, h, 4); ctx.lineJoin = 'miter';
     const outerStroke = isResolved
-      ? (isPacted ? PALETTE.jadeMid : PALETTE.borderStrong)
-      : isPhase3Climax ? PALETTE.dangerCoral : alert ? PALETTE.amberPrimary : PALETTE.borderStrong;
-    paint(ctx, PANEL_BG, outerStroke, isPhase3Climax ? 2.0 : 1.5);
+      ? (isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER)
+      : isPhase3Climax ? PALETTE.dangerCoral : alert ? PALETTE.amberPrimary : CHARGE_PILL_BORDER;
+    paint(ctx, PANEL_BG, null);
+    traceChamfer(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 4);
+    paint(ctx, null, outerStroke, isPhase3Climax ? 2.0 : 1.5);
     ctx.strokeStyle = isResolved ? PALETTE.borderSubtle : isPhase3Climax ? PALETTE.amberBright : alert ? CORAL_INNER : AMBER_INNER;
     ctx.lineWidth = 1; ctx.strokeRect(x + 2.5, y + 2.5, w - 5, h - 5);
     ctx.fillStyle = isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.textMuted) : alert ? PALETTE.dangerCoral : PALETTE.amberPrimary;
@@ -927,8 +929,12 @@ export function drawBossHudBar(
     const sealX = x + 9; const sealY = y + Math.round((h - PHASE_SEAL_SIZE) * 0.5);
     traceChamfer(ctx, sealX, sealY, PHASE_SEAL_SIZE, PHASE_SEAL_SIZE, 4);
     const sealFill = isResolved ? (isPacted ? PALETTE.jadeDark : PALETTE.inkWash) : (PHASE_SEAL_BG[phase - 1] ?? PALETTE.amberPrimary);
-    const sealStroke = isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.borderStrong) : (isPhase3Climax ? PALETTE.amberBright : null);
-    paint(ctx, sealFill, sealStroke, isPhase3Climax ? 1.5 : 1);
+    const sealStroke = isResolved ? (isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER) : (isPhase3Climax ? PALETTE.amberBright : null);
+    paint(ctx, sealFill, null);
+    if (sealStroke !== null) {
+      traceChamfer(ctx, sealX + 0.5, sealY + 0.5, PHASE_SEAL_SIZE - 1, PHASE_SEAL_SIZE - 1, 4);
+      paint(ctx, null, sealStroke, 1.5);
+    }
     ctx.strokeStyle = isResolved ? PALETTE.borderSubtle : isPhase3Climax ? PALETTE.amberBright : SEAL_INSET; ctx.lineWidth = 1; ctx.strokeRect(sealX + 3, sealY + 3, PHASE_SEAL_SIZE - 6, PHASE_SEAL_SIZE - 6);
     const phaseSealText = (maxPh === 3 ? PHASE_SEAL_LABELS_MAX3 : PHASE_SEAL_LABELS_MAX2)[phase - 1] ?? 'Ⅰ/Ⅱ';
     drawText(ctx, FONT_SERIF_12, phaseSealText, sealX + PHASE_SEAL_SIZE * 0.5, sealY + PHASE_SEAL_SIZE * 0.5 + 0.5, isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.textSecondary) : PALETTE.textOnAmber, 'center', 0, PHASE_SEAL_SIZE - 4);
@@ -1142,7 +1148,7 @@ export function drawBossHudBar(
       const dividerW = hpPx > 0 ? (shPx >= 4 ? 2 : shPx >= 2 ? 1 : 0) : 0;
       drawShieldBar(ctx, shX, barY, shPx, barH, dividerW);
     }
-    ctx.strokeStyle = isResolved ? PALETTE.borderSubtle : isPhase3Climax ? PALETTE.amberBright : PALETTE.borderStrong; ctx.lineWidth = isPhase3Climax ? 1.5 : 1; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+    ctx.strokeStyle = isResolved ? (isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER) : isPhase3Climax ? PALETTE.amberBright : CHARGE_PILL_BORDER; ctx.lineWidth = 1.5; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
     if (Array.isArray(view.phaseThresholdsBp)) {
       let spanCount = 0;
@@ -1194,7 +1200,7 @@ export function drawBossHudBar(
         resolvedBadgeW,
         16,
         CHIP_BG,
-        isPacted ? PALETTE.jadeBright : PALETTE.borderStrong,
+        isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER,
         resolvedBadgeText,
         isPacted ? PALETTE.jadeBright : PALETTE.textSecondary,
         FONT_SANS_12_B,
@@ -1275,7 +1281,9 @@ function drawBossChargeStrip(
   try {
     setDash(ctx, DASH_EMPTY);
     traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, PANEL_BG);
-    writeBaseAlphaSafe(ctx, baseAlpha * pulse); traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, CHARGE_TINT, PALETTE.dangerCoral, 1.5); writeBaseAlphaSafe(ctx, baseAlpha);
+    writeBaseAlphaSafe(ctx, baseAlpha * pulse); traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, CHARGE_TINT, null); writeBaseAlphaSafe(ctx, baseAlpha);
+    // R69-B8U (16781 R135 Top #2): Stroke outer dangerCoral frame on .5 centers at full baseAlpha so pulse=0.70 never dilutes 1080p bilinear contrast below 3.0:1
+    traceChamfer(ctx, sx + 0.5, sy + 0.5, sw - 1, sh - 1, 3); paint(ctx, null, PALETTE.dangerCoral, 1.5);
     ctx.beginPath(); ctx.moveTo(sx + 1, sy + 1); ctx.lineTo(sx + 6, sy + 1); ctx.lineTo(sx + 10, cy); ctx.lineTo(sx + 6, sy + sh - 1); ctx.lineTo(sx + 1, sy + sh - 1); ctx.closePath();
     paint(ctx, PALETTE.dangerCoral);
 

@@ -1127,12 +1127,50 @@ describe('[WORLD-AUD-38.4][AUD-10S-1] single-read fog snapshots & hostile getter
         ),
       'Frame-2 incremental patch survives cell whose .fog throws after first snapshot read',
     ).not.toThrow();
-    expect(frame2FogReads, 'Frame-2 incremental patch snapshots cell.fog at least once').toBeGreaterThanOrEqual(1);
+    expect(frame2FogReads, 'Frame-2 incremental patch reads cell.fog strictly 1x (zero re-reads)').toBe(1);
     expect(activeDom.canvases.length, 'Frame-2 reused StaticDungeonCache without cold rebuild').toBe(incCanvasCountBefore);
+    const f1AbyssBg = FLOOR_THEMES[1].palette.abyssBg;
+    const incTileSize = 64;
+    const incPad = incTileSize * 2;
+    const incDrawOx = Math.round(VIEWPORT.width * 0.5 - (3 + 0.5) * incTileSize) + incPad;
+    const incDrawOy = Math.round(VIEWPORT.height * 0.5 - (2 + 0.5) * incTileSize) + incPad;
+    const tile22Tx = incDrawOx + 2 * incTileSize;
+    const tile22Ty = incDrawOy + 2 * incTileSize;
+    const tile22FloorStoneOps = (incStaticCanvas?.rec.ops ?? []).filter(
+      (o) =>
+        o.op !== 'drawImage' &&
+        !(o.op === 'fillRect' && o.style === f1AbyssBg) &&
+        o.bounds !== null &&
+        o.bounds.cx >= tile22Tx &&
+        o.bounds.cx <= tile22Tx + incTileSize &&
+        o.bounds.cy >= tile22Ty &&
+        o.bounds.cy <= tile22Ty + incTileSize,
+    );
     expect(
-      incStaticCanvas?.rec.ops.length ?? 0,
-      'Frame-2 executed incremental dirty-tile patch using nextStates[idx] (not unguarded cell.fog)',
+      tile22FloorStoneOps.length,
+      'Frame-2 incremental dirty-tile patch paints actual floor stone ops for (2,2) (not a blank abyss hole)',
     ).toBeGreaterThan(0);
+
+    // Frame-3 cache coherence: clean view with (2,2)='visible' hits zero-diff fast path without rebuilding or stale hole
+    incStaticCanvas?.rec.reset();
+    const frame3Cells: DungeonRenderCell[] = [
+      makeCell(1, 1, { walkable: true, fog: 'visible' }),
+      makeCell(2, 2, { walkable: true, fog: 'visible' }),
+      makeCell(3, 2, { walkable: true, fog: 'visible' }),
+    ];
+    drawDungeonViewport(
+      incRec.ctx,
+      { floor: 1, width: 5, height: 5, playerX: 3, playerY: 2, cells: frame3Cells },
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.4,
+      { skipPlayerToken: true },
+    );
+    expect(activeDom.canvases.length, 'Frame-3 reused coherent StaticDungeonCache').toBe(incCanvasCountBefore);
+    expect(
+      incStaticCanvas?.rec.ops.length ?? -1,
+      'Frame-3 clean view hits zero-diff static cache cleanly because (2,2) was baked on Frame 2',
+    ).toBe(0);
     expect(incRec.getSaveDepth()).toBe(0);
 
     // R2 [P1-2]: 2-frame sameDungeonRef cache-hit test proving ALL 3 Pass 2b loops (walkable boss floor seal,

@@ -1581,7 +1581,11 @@ export function mountCodexModal(
   gridContainer.setAttribute('role', 'region');
   gridContainer.setAttribute('aria-label', '兽谱名录');
   gridPane.appendChild(gridContainer);
+  const gridScrollCue = createEl('div', 'nc-codex-grid-scroll-cue', '↓ 下滑浏览更多夜兽');
+  gridScrollCue.setAttribute('aria-hidden', 'true');
+  gridScrollCue.hidden = true;
   gridWrap.appendChild(gridPane);
+  gridWrap.appendChild(gridScrollCue);
 
   const detailWrap = createEl('div', 'nc-codex-detail-wrap');
   const detailPane = createEl('aside', 'nc-codex-detail-pane');
@@ -1752,6 +1756,7 @@ export function mountCodexModal(
   function setGridHasMoreBelow(hasMoreBelow: boolean): void {
     lastGridHasMoreBelow = hasMoreBelow;
     gridWrap.classList.toggle('nc-codex-grid-wrap--has-more-below', hasMoreBelow);
+    gridScrollCue.hidden = !hasMoreBelow;
   }
 
   function readGridHasMoreBelow(): boolean {

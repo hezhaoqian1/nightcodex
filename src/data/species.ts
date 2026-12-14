@@ -1362,9 +1362,9 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'breaker',
     preferredRow: 'front',
     stats: { hp: 108, atk: 20, def: 14, spd: 11 },
-    startingShield: 18,
+    startingShield: 20,
     skillIds: ['seal_chisel_cut', 'seal_carve_rift', 'seal_gavel'],
-    weaknessNote: '畏火行熔凿（1.35 倍）；行速仅 11 偏缓，重倚 18 盾与积足 2 充能镇压，遭火攻或先手封能易失先机。',
+    weaknessNote: '畏火行熔凿（1.35 倍）；行速仅 11 偏缓，重倚 20 盾与积足 2 充能镇压，遭火攻或先手封能易失先机。',
     weaknessTags: ['fire_weak', 'low_spd', 'shield_reliant', 'control_weak'],
     baseBondRate: 0.2,
     baseHostility: 45,
@@ -1374,7 +1374,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '化生于废陵刻碑青铜重凿的铁甲金兽，双刃专劈厚壁并深镌三印压弱，积足充能更可引印化壁镇锁全军。',
     playstyleTip:
-      '金印重凿拆盾锁场核：开场 18 盾，起手 [K]「镌纹贯甲」剥 12 盾打 16 金伤凝 7 盾、深镌 3 印挂 1 弱并令敌全阵挂 1 封能攒能，冷却中按 [J]「铜凿裂碑」剥 13 盾打 14 金伤落 1 印挂 2 易伤攒能；攒够 2 充能按 [L]「镇玺重压」全阵 14 伤清印化盾锁能。忌火。',
+      '金印重凿拆盾锁场核：开场 20 盾，起手 [K]「镌纹贯甲」剥 12 盾打 16 金伤凝 7 盾、深镌 3 印挂 1 弱并令敌全阵挂 1 封能攒能，冷却中按 [J]「铜凿裂碑」剥 13 盾打 14 金伤落 1 印挂 2 易伤攒能；攒够 2 充能按 [L]「镇玺重压」全阵 14 伤清印化盾锁能。忌火。',
   },
 
   // --- 幽鸣族 Batch 7A (+3: water C, metal U, wood R) ---

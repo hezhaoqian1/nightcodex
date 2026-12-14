@@ -1,14 +1,14 @@
 # 夜谱（Nightcodex）—— 平衡说明与数值验收文档（BALANCE）
 
 > **致玩家与后续维护者**：本文档前半部分用直白语言介绍《夜谱》的难度定位、四族构筑哲学、结契透明度与一键复现方式；后半部分完整保留全周期固定种子压测、红队反事实审计与逐帧锁步工程日志。  
-> **当前状态**：`dev-content` 在零冲突合入 `github/main @ 94b60d5b`（含 Track B 四件非锁定遗物平衡、`dev-balance` Q8/Q9/Q10a `80.4k` 前缀去重及 `dev-qa`/`dev-audio`/`dev-fx`/`dev-art` 主干全量提交）基础上，连续闭环 **R58–R75 独立只读五类严审 RED-FIRST 收口**（`84` 兽 / `180` 技 / `120` 遗物 / `96` 词条 / `150` 遭遇，`120×120` 跨稀有/通配作用域零严格支配、`N=8,000` `0` `[dominant_species]` / `0` 遗物告警 / `0` Batch 7A–8B 告警 / 仅 6 条 `[weak_species]`，120/120 遗物全收录，详见 §11.50–§11.65）。
+> **当前状态**：`dev-content` 在零冲突合入 `github/main @ f8612fce` 与 **R58–R86 独立只读五类严审 RED-FIRST 收口**基础上，完成 **Ship #7（Batch 8C 遭遇扩编 `150 → 168`，+18 组 F2–F5 跨族遭遇 + 精准阶梯收口：`relic_kiln_bellows -3%`、`relic_fracture_mirror -14%`、`relic_spirit_ring -13%`、`relic_stone_pack +10%`、`relic_notched_awl` 直伤 `-3%`、`affix_clear_resonance` 气血 `+10`、`seal_gouge` 开场 `20` 盾、`relic_shatter_net +13%`、`relic_breach_lock -27%`、`relic_threshold_buckler +28%`、`relic_soothe_chime +5%`）**（`84` 兽 / `180` 技 / `120` 遗物 / `96` 词条 / `168` 遭遇，`120×120` 跨稀有/通配作用域零严格支配、`live-sim-bench N=1000` 达 **`83/84` 实机夜兽实遇 & `120/120` 全遗物实拾**、`N=8,000` `0` `[dominant_species]` / `0` 遗物告警 / `0` Batch 8B 告警，详见 §11.50–§11.66）。
 
 ---
 
 ## 零、写给玩家的夜谱平衡与构筑说明书
 
 ### 0.1 《夜谱》是什么样的难度体验？
-- **5 层地牢，步步吃紧但不靠脸赌命**：前 3 层会淘汰约三成鲁莽推进的新档（84 兽 / 180 技 / 120 遗物 / 96 词条 / 150 遭遇 Batch 8B v2 + Ship#5 + Batch 8A-Part1 & R49–R75 / P0-1 + P0-2 + Track B 收口，口径 B `sim.ts N=2000` `10001` `b4fa83dad79a0300` F1–3 **`29.2%`**，`N=4000` `b125bd266e01e98c` F1–3 **`30.1%`**，样本外 `50001` `8ab66ba641a4202a` **`29.7%`**），第 4~5 层进入真正的双房守关验收；完全零局外加成的新档，在完整构筑、显式叠弱与结契轮换下，约每 5 局可打穿第 5 层守关首领（`N=2000` **`19.1%`**，`N=4000` **`19.9%`**，样本外 `50001` **`18.4%`**；详见 §11.12–§11.65）。
+- **5 层地牢，步步吃紧但不靠脸赌命**：前 3 层会淘汰约三成鲁莽推进的新档（84 兽 / 180 技 / 120 遗物 / 96 词条 / 168 遭遇 Batch 8B v2 + Ship#5 + Batch 8A-Part1 + Ship#7 Batch 8C & R49–R88 / P0-1 + P0-2 + Track B 收口，口径 B `sim.ts N=2000` `10001` `e98255b53c9f833d` F1–3 **`29.6%`**，`N=4000` `e00528a4ad8fe27a` F1–3 **`30.0%`**，样本外 `50001` `df4bc2ff7d14de4f` **`28.8%`**），第 4~5 层进入真正的双房守关验收；完全零局外加成的新档，在完整构筑、显式叠弱与结契轮换下，约每 5 局可打穿第 5 层守关首领（`N=2000` **`20.1%`**，`N=4000` **`19.9%`**，样本外 `50001` **`21.1%`**；详见 §11.12–§11.66）。
 - **每局都有解，且没有“不拿就打不过”的唯一解**：
   - **200 种子 100% 有解证明**：盲选随机队通关约 `14%~16%`，但只要针对本局遭遇切换克制构筑，**200/200 种子全部存在零局外通关解（零死档）**。
   - **必选项消融历史基线验证（48 兽 / 60 遗物初始消融基线）**：即使同时从 48 兽 / 60 遗物池中禁用 Top-3 胜率夜兽与 Top-5 胜率遗物，规范口径 B 通关率依然稳定在 **`13.65%~14.20%`** 且 **`200/200` 固定种子全部存在零局外通关解**，后续扩编至 84 兽 / 120 遗物亦持续严守四窗随机 OOS `<= +9.0pp` 禁必选项红线。
@@ -1716,7 +1716,6 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - `sim.ts N=8000` 大样本 `10001`（**`8006bc6bda094d73`**）：F1–3 **`29.9%`** / 通关 **`20.3%`** / 均层 `4.29` / 均回合 `5.63` / 结契 `81.6%`（成功 `53.4%`）/ **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B 告警**（仅 7 条 `[weak_species]`：`corrode_moss` / `seal_stele` / `echo_eave` / `ember_candle` / `seal_lacquer` / `ember_chain` / `echo_flint`）；
    - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（**`0a857cae2599b84e`**）：F1–3 **`13.8%`** / 通关 **`40.5%`** / 均层 `4.66` / 均回合 `5.56` / 结契 `79.8%`（成功 `53.2%`）。
 
-
 ### 11.62 R72 独立只读五类严审（`076b2459`）全 4 项（`3 P1 + 1 P2`）RED-FIRST 闭环（解除 `relic_stone_girdle` R70 血损陷阱并保持 120×120 零支配、`uni_stone_step` 与全池 `enemy_front` 真引擎实证同步、清零全池 15/15 减伤遗物矛盾 `burst` 标签与 `relic_start_incense_censer` 净结契披露）
 
 针对独立只读五类审计 `076b2459`（基于 `0ac9c0c6` 实机 `src/sim/**`、两窗大样本 OOS 与文档逐行核查）检出的全部 4 项真问题（3 P1 + 1 P2；同时通过实证否决了两项历史假线索），按 **RED-FIRST** 流程先补齐 `tests/data-validate.test.ts` `[R72]`（含 `uni_stone_step` 实机 `step()` 显式选靶后排与前排阵亡顺延后排双实证、`evaluateRelicSynergies` 实证与全池 0/15 `damage_mult < 1` `burst` 守卫）及 `tests/balance-sim.test.ts` `[R72 F1]`（`500001` 3 支刻印封能队 `N=9,000` 联合反事实），实证未修前双双挂红（`R72_BEFORE_RED_DV_EXIT=1`、`R72_BEFORE_RED_BS_EXIT=1`：`3121/9000 < 3249/9000`），随后逐项修闭并转全绿（零改动全部跨组锁测、`boss-bench` 与 `parity-check` Part 2 `7/7 ZERO-DIFF` 均 100% 零漂移）：
@@ -1783,3 +1782,19 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - `sim.ts N=4000` 样本外 `50001`（**`87a44e84bbdd204e`**）：F1–3 **`29.8%`** / 通关 **`19.6%`** / **`0` `[dominant_relic]`、`0` `[weak_relic]`**（9 条物种 flags：1 `[dominant_species]` / 8 `[weak_species]`）；
    - `sim.ts N=8000` 大样本 `10001`（**`bba6ddb2b0d8a354`**）：F1–3 **`29.7%`** / 通关 **`20.6%`** / 均层 `4.29` / 均回合 `5.63` / 结契 `81.6%`（成功 `53.6%`）/ **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B 告警**（仅 **6** 条 `[weak_species]`：`corrode_moss` / `seal_stele` / `echo_eave` / `ember_candle` / `ember_chain` / `echo_flint`）；
    - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（**`053a800caff10ba2`**）：F1–3 **`14.0%`** / 通关 **`41.3%`** / 均层 `4.65` / 均回合 `5.56` / 结契 `79.7%`（成功 `53.6%`）。
+
+### 11.66 Ship #7（Batch 8C 遭遇扩编 `150 → 168`，+18 组 F2–F5 跨族遭遇 + 11 项潜伏阶梯与数值收口）
+
+在 `R75–R86`（叠合 `github/main @ f8612fce`）之上追加 18 组 F2–F5 跨族遭遇（`slice(150, 168)`：F2 普通 `enc_f2_key_rill` / `enc_f2_mound_xiao` / `enc_f2_niter_xiao` / `enc_f2_anvil_niter`、F2–F3 跨层普通 `enc_f23_hook_rill`、F3 普通 `enc_f3_key_mound` / `enc_f3_xiao_inkstone` / `enc_f3_fungus_mound`、F3 精锐 `enc_f3_elite_fungus_cresset`、F3–F4 跨层普通 `enc_f34_anvil_rill` / `enc_f34_key_cresset` / `enc_f34_billow_fungus` / `enc_f34_hook_gate`、F4 普通 `enc_f4_hook_inkstone` / `enc_f4_billow_inkstone`、F4 精锐 `enc_f4_elite_gate_anvil`、F4–F5 跨层普通 `enc_f45_billow_niter`、F5 普通 `enc_f5_gate_cresset`），并同步收口 168 遭遇压测显露的全部 11 项潜伏稀有度倒挂与阶梯微调：
+
+1. **遭遇追加与 11 项精准阶梯修正**：零改动既有 `slice(0, 150)` 遭遇、零新增 F1 遭遇、零新增 F3 首领、零新增 F5 精锐、既有 72 兽零跨层栖息漂移；为全部 12 只 Batch 8B 新兽每只精确增补 `3` 场遭遇（单兽总遭遇 `1 → 4`），全部 168/168 遭遇在 `CONTENT_PACK.encounters` 中 100% 独立可达，OOS `N=40,000` 全 18 组新遭遇均满足 `avgTurns < 9.0` 与 `30 回合超时率 <= 2.5%`；同步收口全部 11 项调校：稀有 `relic_kiln_bellows`（直伤 `-5% → -3%`）、稀有 `relic_fracture_mirror`（结契 `-15% → -14%`）、罕见 `relic_spirit_ring`（最大气血 `-14% → -13%`）、普通 `relic_stone_pack`（最大气血 `+12% → +10%`）、普通 `relic_notched_awl`（改为正交直伤 `-3%` 并归入 `detonate` 标签）、罕见 `relic_shatter_net`（承伤 `+12% → +13%`）、稀有 `relic_breach_lock`（结契 `-26% → -27%`）、稀有 `relic_soothe_chime`（承伤 `+6% → +5%`）、普通 `relic_threshold_buckler`（回声 `+36% → +28%`）、稀有 `seal_gouge`（开场盾 `18 → 20`）与 `affix_clear_resonance`（气血 `+12 → +10`）。
+2. **Ship #7 全量更新基线（叠合 `R75–R88` + `github/main @ f8612fce` 原样哈希）**：
+   - `parity-check.ts --strict`：Part 1 **`526/526 PASS`**（`20d8b34ef4c14b54`）+ Part 2 **`7/7 ZERO-DIFF`**（`253a4a01b3122e4e`），退出码 `0`；
+   - `live-sim-bench.ts N=200`（默认种子 **`c9e0d94f`**，`0.0% [0/200]`，`81/84` 兽 & `118/120` 遗物，`0` 超时）& `N=1000`（默认种子 **`579ef2e9`**，`0.0% [0/1000]`，`83/84` 兽（含 `24/24` Batch 7A+8B）& `120/120` 遗物全实拾，`0` 超时）；
+   - `sim.ts N=1000` 样本内 `10001`（**`9767c4922faaa99c`**）：F1–3 **`29.4%`** / 通关 **`20.7%`**；
+   - `sim.ts N=2000` 样本内 `10001`（**`e98255b53c9f833d`**）：F1–3 **`29.6%`** / 通关 **`20.1%`**（均层 `4.30` / 均回合 `5.58`）；
+   - `sim.ts N=2000` 样本外 `50001`（**`df4bc2ff7d14de4f`**）：F1–3 **`28.8%`** / 通关 **`21.1%`**；
+   - `sim.ts N=4000` 样本内 `10001`（**`e00528a4ad8fe27a`**）：F1–3 **`30.0%`** / 通关 **`19.9%`** / **`0` 遗物告警**；
+   - `sim.ts N=4000` 样本外 `50001`（**`1ca67d850c072a19`**）：F1–3 **`28.8%`** / 通关 **`20.6%`**（`0` `corrode_mire`/`corrode_ruin` 强势告警）；
+   - `sim.ts N=8000` 大样本 `10001`（**`1cd15afb8979bad5`**）：F1–3 **`29.4%`** / 通关 **`20.2%`** / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 8B 告警**（仅 6 条 `[weak_species]`：`seal_stele` / `echo_eave` / `ember_candle` / `ember_chain` / `seal_nail` / `seal_wax`）；
+   - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（**`78fba3833c9f88d9`**）：F1–3 **`13.9%`** / 通关 **`42.0%`**。
