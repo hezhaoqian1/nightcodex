@@ -62,6 +62,7 @@ import {
   type RelicDef,
   type RunState,
 } from '../../src/sim/index';
+import { mountHud } from '../../src/ui/hud';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 import type { BattleView } from '../../src/ui/viewModel';
 import {
@@ -118,6 +119,7 @@ import {
   resolveReloadPausedMs,
   serializeBattleTurnActionSignature,
   settlePreGameplayReady,
+  shouldCaptureFloor3SpecialRoomApproachShot,
   shouldCaptureVaultApproachShot,
   summarizeBattleEntryMetrics,
   toReloadSegmentMetrics,
@@ -10808,7 +10810,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     } as unknown as CdpPage;
 
     const perfRes = await inspectBaseCampSubModals(perfPage, 'bc-perf', { timeoutMs: 200 });
-    expect(perfRes.errors).toEqual([]);
+    // [QA-R56-2] Cold-open LongTask (63.4ms on basecamp-codex) MUST fail closed instead of exiting PASS!
+    expect(perfRes.errors.length).toBe(1);
+    expect(perfRes.errors[0]).toContain('basecamp-codex');
+    expect(perfRes.errors[0]).toContain('LongTask');
     expect(perfRes.perfMetrics).toHaveLength(2);
     const codexPerf = perfRes.perfMetrics?.find((m) => m.checkpoint === 'basecamp-codex');
     const chronPerf = perfRes.perfMetrics?.find((m) => m.checkpoint === 'basecamp-chronicle');
@@ -11079,7 +11084,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       },
     } as unknown as CdpPage;
     const preciseRes = await inspectBaseCampSubModals(precisePage, 'qa-aud-1-precise', { timeoutMs: 200 });
-    expect(preciseRes.errors).toEqual([]);
+    // [QA-R56-2] Cold-open 63.4ms Codex LongTask MUST fail closed while preserving exact metrics!
+    expect(preciseRes.errors.length).toBe(1);
+    expect(preciseRes.errors[0]).toContain('basecamp-codex');
+    expect(preciseRes.errors[0]).toContain('LongTask');
     const codexM = preciseRes.perfMetrics?.find((m) => m.checkpoint === 'basecamp-codex');
     const chronM = preciseRes.perfMetrics?.find((m) => m.checkpoint === 'basecamp-chronicle');
     expect(codexM).toBeDefined();
@@ -12008,7 +12016,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       },
     } as unknown as CdpPage;
     const r40SubRes = await inspectBaseCampSubModals(r40Page, 'r44-2-blink-lead', { timeoutMs: 200 });
-    expect(r40SubRes.errors).toEqual([]);
+    // [QA-R56-2] Blink lead-time LongTask (63.4ms) MUST still surface a fail-closed error!
+    expect(r40SubRes.errors.length).toBe(1);
+    expect(r40SubRes.errors[0]).toContain('basecamp-codex');
+    expect(r40SubRes.errors[0]).toContain('LongTask');
     const r40Codex = r40SubRes.perfMetrics?.find((m) => m.checkpoint === 'basecamp-codex');
     expect(r40Codex?.keyAnchored).toBe(true);
     expect(r40Codex?.longTasksCount).toBe(1);
@@ -12318,12 +12329,27 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       readonly cueVisible: boolean;
       readonly coachBottom: number;
       readonly relicTop: number;
+      readonly cueDisplay?: string;
+      readonly cueVisibility?: string;
+      readonly cueOpacity?: string;
+      readonly cueTop?: number;
+      readonly popDisplay?: string;
+      readonly popVisibility?: string;
+      readonly popOpacity?: string;
     }): readonly UiLayoutOverflowSample[] => {
+      const cueTop = cfg.cueTop ?? 120;
       const cueEl = {
         hidden: !cfg.cueVisible,
         textContent: '↓ 下滑',
         closest: () => null,
-        getBoundingClientRect: () => ({ left: 860, right: 920, top: 120, bottom: 136, width: 60, height: 16 }),
+        getBoundingClientRect: () => ({
+          left: 860,
+          right: 920,
+          top: cueTop,
+          bottom: cueTop + 16,
+          width: 60,
+          height: 16,
+        }),
       };
       const targetPopEl = {
         hidden: false,
@@ -12386,7 +12412,27 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         performance: { now: () => 1000 },
         console: { error: () => {}, warn: () => {} },
         document: lpDoc,
-        getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'auto' }),
+        getComputedStyle: (el: unknown) => {
+          if (el === cueEl) {
+            return {
+              display: cfg.cueDisplay ?? 'inline-flex',
+              visibility: cfg.cueVisibility ?? 'visible',
+              opacity: cfg.cueOpacity ?? '1',
+              overflowX: 'visible',
+              overflowY: 'visible',
+            };
+          }
+          if (el === targetPopEl) {
+            return {
+              display: cfg.popDisplay ?? 'block',
+              visibility: cfg.popVisibility ?? 'visible',
+              opacity: cfg.popOpacity ?? '1',
+              overflowX: 'visible',
+              overflowY: 'auto',
+            };
+          }
+          return { display: 'block', visibility: 'visible', opacity: '1', overflowX: 'visible', overflowY: 'auto' };
+        },
       };
       lpWin.window = lpWin;
       new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
@@ -12443,6 +12489,40 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       relicTop: 594, // +11px breathing room (R69-B8J)
     });
     expect(cleanLayoutSamples).toEqual([]);
+
+    // [QA-R56-3] CSS-hidden or below-fold .nc-target-pop-scroll-cue MUST emit target_popover_overflow_cue_missing,
+    // while CSS-hidden .nc-target-popover itself MUST NOT emit a false positive!
+    for (const negCfg of [
+      { cueDisplay: 'none' },
+      { cueVisibility: 'hidden' },
+      { cueOpacity: '0' },
+      { cueTop: 422 }, // below targetPopEl.bottom (420)
+    ]) {
+      const negSamples = runLayoutProbeWithDom({
+        targetScrollH: 360,
+        targetClientH: 300,
+        hasOverflowClass: true,
+        cueVisible: true,
+        coachBottom: 583,
+        relicTop: 594,
+        ...negCfg,
+      });
+      expect(
+        negSamples.some((s) => s.kind === 'target_popover_overflow_cue_missing'),
+        `expected target_popover_overflow_cue_missing for ${JSON.stringify(negCfg)}`,
+      ).toBe(true);
+    }
+    expect(
+      runLayoutProbeWithDom({
+        targetScrollH: 360,
+        targetClientH: 300,
+        hasOverflowClass: false,
+        cueVisible: false,
+        coachBottom: 583,
+        relicTop: 594,
+        popOpacity: '0',
+      }),
+    ).toEqual([]);
 
     // [QA-R44-5] docs/PLAYTEST.md report-evidence hygiene:
     //   - Disclaims pre-R39 CDP-skewed subModalPerf (openWallMs > firstRafMs)
@@ -14776,5 +14856,951 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r46PlaytestMd).toContain('eee95209');
     expect(r46PlaytestMd).toContain('r78b-vis');
     expect(r46PlaytestMd).toContain('R81');
+  });
+
+  it('38. Commit R49 (R56 4-Axis Retro-Audit Closure: QA-R56-1 through QA-R56-6)', async () => {
+    // ── [QA-R56-1] Bilateral parity: resolveBattleTargetPactUnlockState === liveAdapter projectRunStateToViewModel ──
+    const baseRun = createShadowRun(42, 5);
+    const bossSpeciesId = 'corrode_fume';
+    const escortSpeciesId = 'corrode_moss';
+    const mkLiveBattleState = (
+      enemies: readonly CreatureInstance[],
+      pactTargetUid: string | null,
+      phase: 1 | 2 | 3,
+      maxPhases: 2 | 3,
+      bossUid: string,
+      floorHostility = 0,
+    ): RunState =>
+      ({
+        ...baseRun,
+        phase: 'battle',
+        floor: 5,
+        floorHostility,
+        battle: {
+          turn: 1,
+          encounterId: 'enc_f5_elite_abyss_fume',
+          enemies,
+          enemyIntents: [],
+          enemyEnrageStacks: 0,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          pactTargetUid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: Math.max(0, floorHostility),
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          awaitingAction: 'player',
+          isBoss: true,
+          bossState: {
+            archetypeId: 'f5_abyss_fume',
+            bossUid,
+            phase,
+            maxPhases,
+            charge: null,
+            turnsSinceLastCharge: 0,
+            summonCount: 0,
+            shieldBreakCount: 0,
+          },
+        },
+      }) as unknown as RunState;
+
+    const escortFront = mkUnit('escort-front', escortSpeciesId, 'front', { hp: 30, maxHp: 40, hostility: 4 });
+    const bossBack = mkUnit('boss-back', bossSpeciesId, 'back', { hp: 100, maxHp: 120, hostility: 8 });
+    const bossFront = mkUnit('boss-front', bossSpeciesId, 'front', { hp: 100, maxHp: 120, hostility: 8 });
+    const escortBack = mkUnit('escort-back', escortSpeciesId, 'back', { hp: 30, maxHp: 40, hostility: 4 });
+    const infHpUnit = mkUnit('inf-foe', escortSpeciesId, 'front', { hp: Number.POSITIVE_INFINITY, maxHp: 40 });
+
+    const r56BilateralCases: ReadonlyArray<{
+      readonly label: string;
+      readonly state: RunState;
+      readonly selectedIdx?: number;
+      readonly expectedUid: string;
+      readonly expectedUnlocked: boolean;
+    }> = [
+      {
+        label: '[escort(front), boss(back)] + pactTargetUid=boss -> MUST pick locked boss, NOT front escort',
+        state: mkLiveBattleState([escortFront, bossBack], 'boss-back', 1, 3, 'boss-back'),
+        expectedUid: 'boss-back',
+        expectedUnlocked: false,
+      },
+      {
+        label: '[boss(front), escort(back)] + pactTargetUid=escort -> MUST pick unlocked escort, NOT front boss',
+        state: mkLiveBattleState([bossFront, escortBack], 'escort-back', 1, 3, 'boss-front'),
+        expectedUid: 'escort-back',
+        expectedUnlocked: true,
+      },
+      {
+        label: '[boss(back), escort(front)] + pactTargetUid=null -> MUST pick first living (boss), NOT front escort',
+        state: mkLiveBattleState([bossBack, escortFront], null, 1, 3, 'boss-back'),
+        expectedUid: 'boss-back',
+        expectedUnlocked: false,
+      },
+      {
+        label: 'selectedIdx pointing to hp:Infinity enemy -> MUST reject non-finite hp and fall back to default pactTargetUid',
+        state: mkLiveBattleState([infHpUnit, bossBack], 'boss-back', 1, 3, 'boss-back'),
+        selectedIdx: 0,
+        expectedUid: 'boss-back',
+        expectedUnlocked: false,
+      },
+    ];
+    for (const bc of r56BilateralCases) {
+      const got = resolveBattleTargetPactUnlockState(bc.state.battle, bc.selectedIdx);
+      const vm = projectRunStateToViewModel(bc.state, {
+        content: CONTENT_PACK,
+        ...(bc.selectedIdx !== undefined ? { selectedTargetIndex: bc.selectedIdx } : {}),
+      });
+      const vmTarget = vm.battle?.foes.find((f) => f.instanceId === bc.expectedUid);
+      const vmBinding = vm.battle?.binding;
+      expect(got, bc.label).toEqual({ unlocked: bc.expectedUnlocked, targetUid: bc.expectedUid });
+      expect(vmTarget, bc.label).toBeDefined();
+      expect(vmBinding?.targetInstanceId, bc.label).toBe(bc.expectedUid);
+      expect(vmBinding?.targetName, bc.label).toBe(vmTarget?.name);
+      if (!bc.expectedUnlocked) {
+        expect(vmBinding?.conditionMet, bc.label).toBe(false);
+        expect(vmBinding?.bondConditionLabel ?? '', bc.label).toContain('终阶');
+      } else {
+        expect(vmBinding?.bondConditionLabel ?? '', bc.label).not.toContain('终阶');
+      }
+    }
+
+    // ── [QA-R56-2] inspectBaseCampSubModals clean 0 LT happy path passes with errors: [] ──
+    let okClock = 5000;
+    const okOpen = new Set<string>();
+    const okKeydowns: Array<(e: { code: string }) => void> = [];
+    const okMutObs: Array<{ cb: () => void; disconnected: boolean }> = [];
+    const okRafs = new Map<number, (ts: number) => void>();
+    let okRafSeq = 1;
+    const okWin: Record<string, unknown> = {
+      performance: { now: () => okClock },
+      console: { error: () => {}, warn: () => {} },
+      addEventListener: (ev: string, fn: (e: { code: string }) => void) => {
+        if (ev === 'keydown') okKeydowns.push(fn);
+      },
+      removeEventListener: (ev: string, fn: (e: { code: string }) => void) => {
+        if (ev === 'keydown') {
+          const i = okKeydowns.indexOf(fn);
+          if (i >= 0) okKeydowns.splice(i, 1);
+        }
+      },
+      requestAnimationFrame: (cb: (ts: number) => void) => {
+        const id = okRafSeq++;
+        okRafs.set(id, cb);
+        return id;
+      },
+      cancelAnimationFrame: (id: number) => {
+        okRafs.delete(id);
+      },
+      PerformanceObserver: class {
+        public observe(): void {}
+        public takeRecords(): Array<{ startTime: number; duration: number }> {
+          return [];
+        }
+        public disconnect(): void {}
+      },
+      MutationObserver: class {
+        private readonly rec: { cb: () => void; disconnected: boolean };
+        constructor(cb: () => void) {
+          this.rec = { cb, disconnected: false };
+          okMutObs.push(this.rec);
+        }
+        public observe(): void {}
+        public disconnect(): void {
+          this.rec.disconnected = true;
+        }
+      },
+    };
+    const okDoc = {
+      documentElement: {},
+      querySelector: (sel: string) =>
+        okOpen.has(sel)
+          ? {
+              hidden: false,
+              closest: () => null,
+              getBoundingClientRect: () => ({ width: 420, height: 320 }),
+            }
+          : null,
+      querySelectorAll: () => [],
+    };
+    okWin.document = okDoc;
+    okWin.window = okWin;
+    new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+      okWin,
+      okDoc,
+      okWin.performance,
+      okWin.console,
+    );
+    const okSubModalPage = {
+      pressKey: async (k: string) => {
+        for (const fn of okKeydowns) fn({ code: k });
+        if (k === 'KeyC') {
+          okClock += 13.2;
+          okOpen.add('.nc-codex-modal');
+          for (const m of okMutObs) if (!m.disconnected) m.cb();
+        } else if (k === 'KeyH') {
+          okClock += 12.1;
+          okOpen.add('.nc-chronicle-card');
+          for (const m of okMutObs) if (!m.disconnected) m.cb();
+        } else if (k === 'Escape') {
+          okOpen.clear();
+        }
+      },
+      waitAnimationFrame: async () => {
+        okClock += 16.7;
+        const cbs = Array.from(okRafs.values());
+        okRafs.clear();
+        for (const cb of cbs) cb(okClock);
+      },
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('__ncSubModalPerf')) {
+          return new Function(
+            'window',
+            'document',
+            'performance',
+            'PerformanceObserver',
+            'MutationObserver',
+            'requestAnimationFrame',
+            'cancelAnimationFrame',
+            `return ${expr}`,
+          )(
+            okWin,
+            okDoc,
+            okWin.performance,
+            okWin.PerformanceObserver,
+            okWin.MutationObserver,
+            okWin.requestAnimationFrame,
+            okWin.cancelAnimationFrame,
+          ) as T;
+        }
+        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+        for (const spec of BASECAMP_SUBMODAL_SPECS) {
+          if (expr.includes(JSON.stringify(spec.selector))) {
+            return okOpen.has(spec.selector) as unknown as T;
+          }
+        }
+        return undefined as unknown as T;
+      },
+    } as unknown as CdpPage;
+    const cleanSubModalRes = await inspectBaseCampSubModals(okSubModalPage, 'r56-2-clean', { timeoutMs: 200 });
+    expect(cleanSubModalRes.errors).toEqual([]);
+    expect(cleanSubModalRes.perfMetrics?.every((m) => m.longTasksCount === 0)).toBe(true);
+
+    // ── [QA-R56-3] Real mounted mountHud + real PASSIVE_PROBE_SCRIPT + [R138-Play-1] + CSS-hidden scroll cue fail-closed ──
+    const prevG = globalThis as Record<string, unknown>;
+    const savedGlobals = {
+      document: prevG.document,
+      window: prevG.window,
+      HTMLElement: prevG.HTMLElement,
+      HTMLButtonElement: prevG.HTMLButtonElement,
+      HTMLCanvasElement: prevG.HTMLCanvasElement,
+      requestAnimationFrame: prevG.requestAnimationFrame,
+      cancelAnimationFrame: prevG.cancelAnimationFrame,
+    };
+    try {
+      const hudKeyListeners: Array<(ev: Record<string, unknown>) => void> = [];
+      const hudRafs = new Map<number, (ts: number) => void>();
+      let hudRafId = 1;
+      class RealHudEl {
+        public readonly tagName: string;
+        public id = '';
+        public hidden = false;
+        public disabled = false;
+        public tabIndex = -1;
+        public title = '';
+        private _ownText = '';
+        public parentNode: RealHudEl | null = null;
+        public readonly children: RealHudEl[] = [];
+        public readonly style: Record<string, string> = {};
+        public readonly dataset: Record<string, string> = {};
+        public scrollHeight = 120;
+        public clientHeight = 120;
+        public scrollTop = 0;
+        public scrollWidth = 280;
+        public clientWidth = 280;
+        public rectOverride: { left: number; right: number; top: number; bottom: number; width: number; height: number } | null = null;
+        private readonly _classes = new Set<string>();
+        private readonly _attrs = new Map<string, string>();
+        private readonly _listeners = new Map<string, Array<(ev: Record<string, unknown>) => void>>();
+        public readonly classList = {
+          add: (...cs: string[]) => cs.forEach((c) => c && this._classes.add(c)),
+          remove: (...cs: string[]) => cs.forEach((c) => this._classes.delete(c)),
+          toggle: (c: string, force?: boolean) => {
+            const on = force !== undefined ? force : !this._classes.has(c);
+            if (on) this._classes.add(c);
+            else this._classes.delete(c);
+            return on;
+          },
+          contains: (c: string) => this._classes.has(c),
+        };
+        constructor(tag: string) {
+          this.tagName = tag.toUpperCase();
+        }
+        public get textContent(): string {
+          if (this.children.length === 0) return this._ownText;
+          return this._ownText + this.children.map((c) => c.textContent).join('');
+        }
+        public set textContent(v: string) {
+          this._ownText = v == null ? '' : String(v);
+          this.children.length = 0;
+        }
+        public get className(): string {
+          return Array.from(this._classes).join(' ');
+        }
+        public set className(v: string) {
+          this._classes.clear();
+          for (const tok of String(v).split(/\s+/)) if (tok) this._classes.add(tok);
+        }
+        public appendChild(ch: RealHudEl): RealHudEl {
+          ch.parentNode = this;
+          this.children.push(ch);
+          return ch;
+        }
+        public replaceChildren(...nodes: RealHudEl[]): void {
+          this.children.length = 0;
+          for (const n of nodes) this.appendChild(n);
+        }
+        public remove(): void {
+          if (!this.parentNode) return;
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        }
+        public setAttribute(k: string, v: string): void {
+          this._attrs.set(k, String(v));
+          if (k === 'id') this.id = String(v);
+          if (k === 'hidden') this.hidden = true;
+        }
+        public getAttribute(k: string): string | null {
+          if (k === 'hidden') return this.hidden ? '' : null;
+          return this._attrs.get(k) ?? null;
+        }
+        public removeAttribute(k: string): void {
+          this._attrs.delete(k);
+          if (k === 'hidden') this.hidden = false;
+        }
+        public addEventListener(ev: string, fn: (e: Record<string, unknown>) => void): void {
+          const arr = this._listeners.get(ev) ?? [];
+          arr.push(fn);
+          this._listeners.set(ev, arr);
+        }
+        public removeEventListener(ev: string, fn: (e: Record<string, unknown>) => void): void {
+          const arr = this._listeners.get(ev);
+          if (!arr) return;
+          const idx = arr.indexOf(fn);
+          if (idx >= 0) arr.splice(idx, 1);
+        }
+        public dispatchEvent(ev: Record<string, unknown>): boolean {
+          const arr = this._listeners.get(String(ev.type ?? '')) ?? [];
+          for (const fn of [...arr]) fn({ target: this, currentTarget: this, preventDefault: () => {}, stopPropagation: () => {}, ...ev });
+          return true;
+        }
+        public focus(): void {
+          hudDoc.activeElement = this;
+        }
+        public blur(): void {
+          if (hudDoc.activeElement === this) hudDoc.activeElement = hudBody;
+        }
+        public click(): void {
+          this.dispatchEvent({ type: 'click' });
+        }
+        public getContext(): null {
+          return null;
+        }
+        public getBoundingClientRect() {
+          if (this.rectOverride) return this.rectOverride;
+          return { left: 600, right: 920, top: 100, bottom: 230, width: 320, height: 130 };
+        }
+        public contains(other: unknown): boolean {
+          if (other === this) return true;
+          return this.children.some((c) => c.contains(other));
+        }
+        public matchesSimple(part: string): boolean {
+          let rest = part.trim();
+          if (!rest) return false;
+          rest = rest.replace(/:not\(([^)]+)\)/g, (_, inner: string) => (this.matches(inner) ? '__FAIL__' : ''));
+          if (rest.includes('__FAIL__')) return false;
+          const attrRe = /\[([^\]=*~^$|]+)(\*?=)?(?:["']?([^\]"']*)["']?)?\]/g;
+          let m: RegExpExecArray | null;
+          while ((m = attrRe.exec(rest)) !== null) {
+            const val = m[1] === 'class' ? this.className : this.getAttribute(m[1]!);
+            if (val === null) return false;
+            if (m[2] === '=' && val !== m[3]) return false;
+            if (m[2] === '*=' && !val.includes(m[3] ?? '')) return false;
+          }
+          rest = rest.replace(attrRe, '');
+          const classes: string[] = [];
+          rest = rest.replace(/\.([a-zA-Z0-9_-]+)/g, (_, c: string) => {
+            classes.push(c);
+            return '';
+          });
+          if (!classes.every((c) => this._classes.has(c))) return false;
+          if (rest && rest !== '*' && this.tagName !== rest.toUpperCase()) return false;
+          return true;
+        }
+        public matches(sel: string): boolean {
+          return sel.split(',').some((branch) => {
+            const parts = branch.trim().split(/\s+/).filter(Boolean);
+            if (parts.length === 0) return false;
+            if (!this.matchesSimple(parts[parts.length - 1]!)) return false;
+            let cur = this.parentNode;
+            for (let i = parts.length - 2; i >= 0; i -= 1) {
+              let ok = false;
+              while (cur) {
+                if (cur.matchesSimple(parts[i]!)) {
+                  ok = true;
+                  cur = cur.parentNode;
+                  break;
+                }
+                cur = cur.parentNode;
+              }
+              if (!ok) return false;
+            }
+            return true;
+          });
+        }
+        public closest(sel: string): RealHudEl | null {
+          let cur: RealHudEl | null = this;
+          while (cur) {
+            if (cur.matches(sel)) return cur;
+            cur = cur.parentNode;
+          }
+          return null;
+        }
+        public querySelectorAll(sel: string): RealHudEl[] {
+          const out: RealHudEl[] = [];
+          const walk = (n: RealHudEl): void => {
+            for (const ch of n.children) {
+              if (ch.matches(sel)) out.push(ch);
+              walk(ch);
+            }
+          };
+          walk(this);
+          return out;
+        }
+        public querySelector(sel: string): RealHudEl | null {
+          return this.querySelectorAll(sel)[0] ?? null;
+        }
+      }
+      const hudDocEl = new RealHudEl('html');
+      hudDocEl.clientWidth = 1280;
+      hudDocEl.clientHeight = 720;
+      const hudBody = new RealHudEl('body');
+      const hudRoot = new RealHudEl('div');
+      hudDocEl.appendChild(hudBody);
+      hudBody.appendChild(hudRoot);
+      const hudDoc = {
+        body: hudBody,
+        documentElement: hudDocEl,
+        activeElement: hudBody as RealHudEl | null,
+        createElement: (tag: string) => new RealHudEl(tag),
+        querySelector: (sel: string) => hudRoot.querySelector(sel),
+        querySelectorAll: (sel: string) => hudRoot.querySelectorAll(sel),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const hudWin: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: hudDoc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: (ev: string, fn: (e: Record<string, unknown>) => void) => {
+          if (ev === 'keydown') hudKeyListeners.push(fn);
+        },
+        removeEventListener: (ev: string, fn: (e: Record<string, unknown>) => void) => {
+          if (ev === 'keydown') {
+            const idx = hudKeyListeners.indexOf(fn);
+            if (idx >= 0) hudKeyListeners.splice(idx, 1);
+          }
+        },
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: (cb: (ts: number) => void) => {
+          const id = hudRafId++;
+          hudRafs.set(id, cb);
+          return id;
+        },
+        cancelAnimationFrame: (id: number) => {
+          hudRafs.delete(id);
+        },
+        getComputedStyle: (el: RealHudEl) => {
+          // Mirror real src/ui/styles.css:1886-1889 & 2340-2343 where --reached sets visibility: hidden; opacity: 0
+          // while keeping the cue mounted in DOM to avoid header reflow!
+          const isReachedCue =
+            el?.classList?.contains('nc-target-pop-scroll-cue--reached') ||
+            el?.classList?.contains('nc-pact-pop-scroll-cue--reached');
+          return {
+            display: el?.style?.display || 'block',
+            visibility: el?.style?.visibility || (isReachedCue ? 'hidden' : 'visible'),
+            opacity: el?.style?.opacity || (isReachedCue ? '0' : '1'),
+            overflowX: el?.style?.overflowX || 'visible',
+            overflowY: el?.style?.overflowY || 'auto',
+          };
+        },
+        HTMLElement: RealHudEl,
+        HTMLButtonElement: RealHudEl,
+        HTMLCanvasElement: RealHudEl,
+      };
+      hudWin.window = hudWin;
+      prevG.document = hudDoc;
+      prevG.window = hudWin;
+      prevG.HTMLElement = RealHudEl;
+      prevG.HTMLButtonElement = RealHudEl;
+      prevG.HTMLCanvasElement = RealHudEl;
+      prevG.requestAnimationFrame = hudWin.requestAnimationFrame;
+      prevG.cancelAnimationFrame = hudWin.cancelAnimationFrame;
+
+      // Install REAL PASSIVE_PROBE_SCRIPT alongside REAL mountHud!
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        hudWin,
+        hudDoc,
+        hudWin.performance,
+        hudWin.console,
+      );
+      const realHud = mountHud(hudRoot as unknown as HTMLElement);
+      try {
+        const unlockedBossBattle = mkLiveBattleState([bossFront, escortBack], 'boss-front', 3, 3, 'boss-front', 6);
+        const liveVm = projectRunStateToViewModel(unlockedBossBattle, { content: CONTENT_PACK });
+        realHud.update(liveVm);
+
+        // (a) [R138-Play-1] hud_fade (alpha=0.35): canToggleBattlePopoverAfterEntranceSkip('pact'|'target') === true,
+        //     while direct togglePactPopover/toggleTargetPopover stays false until alpha reaches 1.
+        realHud.setBattleHudAlpha?.(0.35);
+        expect(realHud.canToggleBattlePopoverAfterEntranceSkip?.('pact')).toBe(true);
+        expect(realHud.canToggleBattlePopoverAfterEntranceSkip?.('target')).toBe(true);
+        expect(realHud.togglePactPopover?.()).toBe(false);
+        expect(realHud.toggleTargetPopover?.()).toBe(false);
+        realHud.setBattleHudAlpha?.(1);
+        expect(realHud.togglePactPopover?.()).toBe(true);
+        expect(realHud.togglePactPopover?.()).toBe(true); // closes cleanly
+        expect(realHud.toggleTargetPopover?.()).toBe(true);
+        expect(realHud.toggleTargetPopover?.()).toBe(true); // closes cleanly
+
+        const realPactPop = hudRoot.querySelector('.nc-pact-popover')!;
+        const realPactCue = hudRoot.querySelector('.nc-pact-pop-scroll-cue')!;
+        const realTargetPop = hudRoot.querySelector('.nc-target-popover')!;
+        const realTargetCue = hudRoot.querySelector('.nc-target-pop-scroll-cue')!;
+        const realCoachStrip = hudRoot.querySelector('.nc-coach-strip');
+        const realRelicPanel = hudRoot.querySelector('.nc-relic-panel');
+        realPactPop.rectOverride = { left: 620, right: 940, top: 200, bottom: 330, width: 320, height: 130 };
+        realPactCue.rectOverride = { left: 860, right: 920, top: 210, bottom: 226, width: 60, height: 16 };
+        realTargetPop.rectOverride = { left: 620, right: 940, top: 100, bottom: 400, width: 320, height: 300 };
+        realTargetCue.rectOverride = { left: 860, right: 920, top: 112, bottom: 128, width: 60, height: 16 };
+        if (realCoachStrip) {
+          realCoachStrip.rectOverride = { left: 804, right: 1262, top: 490, bottom: 580, width: 458, height: 90 };
+        }
+        if (realRelicPanel) {
+          realRelicPanel.rectOverride = { left: 720, right: 1263, top: 594, bottom: 707, width: 543, height: 113 };
+        }
+
+        const flushHudRafs = () => {
+          const jobs = Array.from(hudRafs.values());
+          hudRafs.clear();
+          for (const fn of jobs) fn(1016);
+        };
+        const keyMap: Record<string, string> = {
+          KeyB: 'b',
+          KeyT: 't',
+          ArrowDown: 'ArrowDown',
+          ArrowUp: 'ArrowUp',
+          PageDown: 'PageDown',
+          PageUp: 'PageUp',
+          Escape: 'Escape',
+        };
+        const realHudPage = {
+          pressKey: async (code: string) => {
+            const ev = {
+              code,
+              key: keyMap[code] ?? code,
+              target: hudDoc.activeElement ?? hudBody,
+              preventDefault: () => {},
+              stopPropagation: () => {},
+            };
+            for (const fn of [...hudKeyListeners]) fn(ev);
+          },
+          waitAnimationFrame: async () => {
+            flushHudRafs();
+          },
+          evaluate: async <T,>(expr: string): Promise<T> =>
+            new Function('window', 'document', 'HTMLElement', `return ${expr}`)(
+              hudWin,
+              hudDoc,
+              RealHudEl,
+            ) as T,
+        } as unknown as CdpPage;
+
+        // (b) Real mountHud + real PASSIVE_PROBE_SCRIPT: pact-keyboard-toggle + pact-overflow-keyboard-scroll (>6px) + target-overflow-keyboard-scroll
+        realPactPop.scrollHeight = 280;
+        realPactPop.clientHeight = 130;
+        realTargetPop.scrollHeight = 460;
+        realTargetPop.clientHeight = 300;
+        const realRes = await inspectDeepLiveBattlePopovers(
+          realHudPage,
+          new Set(['pact-keyboard-toggle', 'pact-overflow-keyboard-scroll', 'target-overflow-keyboard-scroll']),
+          { battleTurn: 1, livingEnemies: 2, isBoss: true },
+        );
+        expect(realRes.errors).toEqual([]);
+        expect(realRes.failedCheckpoints).toEqual([]);
+        expect(realRes.completedCheckpoints).toEqual([
+          'target-overflow-keyboard-scroll',
+          'pact-keyboard-toggle',
+          'pact-overflow-keyboard-scroll',
+        ]);
+        expect(realRes.samplesByCheckpoint.some((s) => s.checkpoint === 'battle-popover:.nc-pact-popover:overflow')).toBe(true);
+        expect(realRes.samplesByCheckpoint.some((s) => s.checkpoint === 'battle-popover:.nc-pact-popover:scrolled')).toBe(true);
+        expect(realRes.samplesByCheckpoint.every((s) => s.samples.length === 0)).toBe(true);
+
+        // (c) Real mountHud + (2, 6] boundary (135x130, diff=5 -> hud.ts scrolls on ArrowDown, cue stays hidden, zero false error)
+        realPactPop.scrollHeight = 135;
+        realPactPop.clientHeight = 130;
+        const realBoundary5 = await inspectDeepLiveBattlePopovers(
+          realHudPage,
+          new Set(['pact-overflow-keyboard-scroll']),
+          { battleTurn: 1, livingEnemies: 2, isBoss: true },
+        );
+        expect(realBoundary5.errors).toEqual([]);
+        expect(realBoundary5.failedCheckpoints).toEqual([]);
+        expect(realBoundary5.completedCheckpoints).toEqual([]);
+
+        // (d) [QA-R56-3] CSS-hidden scroll cue (opacity: 0) on REAL mountHud MUST fail closed in BOTH
+        //     inspectDeepLiveBattlePopovers AND real PASSIVE_PROBE_SCRIPT!
+        realPactPop.scrollHeight = 280;
+        realPactPop.clientHeight = 130;
+        realPactCue.style.opacity = '0';
+        const hiddenPactCueRes = await inspectDeepLiveBattlePopovers(
+          realHudPage,
+          new Set(['pact-overflow-keyboard-scroll']),
+          { battleTurn: 1, livingEnemies: 2, isBoss: true },
+        );
+        expect(hiddenPactCueRes.failedCheckpoints).toEqual(['pact-overflow-keyboard-scroll']);
+        expect(
+          hiddenPactCueRes.errors.some((e) => e.includes('initial overflowing pact popover missing expected scroll cue')),
+        ).toBe(true);
+        realPactCue.style.opacity = '1';
+
+        realTargetCue.style.opacity = '0';
+        const hiddenTargetCueRes = await inspectDeepLiveBattlePopovers(
+          realHudPage,
+          new Set(['target-overflow-keyboard-scroll']),
+          { battleTurn: 1, livingEnemies: 2, isBoss: true },
+        );
+        expect(hiddenTargetCueRes.failedCheckpoints).toEqual(['target-overflow-keyboard-scroll']);
+        expect(
+          hiddenTargetCueRes.errors.some(
+            (e) => e.includes('initial overflowing popover missing expected overflow cue state') && e.includes('cueVisible=false'),
+          ),
+        ).toBe(true);
+        realTargetCue.style.opacity = '1';
+      } finally {
+        realHud.destroy();
+      }
+    } finally {
+      prevG.document = savedGlobals.document;
+      prevG.window = savedGlobals.window;
+      prevG.HTMLElement = savedGlobals.HTMLElement;
+      prevG.HTMLButtonElement = savedGlobals.HTMLButtonElement;
+      prevG.HTMLCanvasElement = savedGlobals.HTMLCanvasElement;
+      prevG.requestAnimationFrame = savedGlobals.requestAnimationFrame;
+      prevG.cancelAnimationFrame = savedGlobals.cancelAnimationFrame;
+    }
+
+    // ── [QA-R56-4] Pure shouldCaptureFloor3SpecialRoomApproachShot predicate for Commit 208 3F 3x3 inlays ──
+    const floor3ApproachFn = shouldCaptureFloor3SpecialRoomApproachShot;
+    const mkF3Explore = (overrides: {
+      readonly floor?: number;
+      readonly phase?: RunState['phase'];
+      readonly px?: number;
+      readonly py?: number;
+      readonly visibleTile?: { x: number; y: number } | null;
+      readonly shrines?: readonly { id: string; pos: { x: number; y: number }; claimed: boolean }[];
+      readonly sanctuaries?: readonly { id: string; pos: { x: number; y: number }; used: boolean }[];
+      readonly vaults?: readonly { id: string; pos: { x: number; y: number }; opened: boolean }[];
+      readonly altars?: readonly { id: string; pos: { x: number; y: number }; used: boolean }[];
+      readonly eliteTrials?: readonly { id: string; pos: { x: number; y: number }; resolved: boolean }[];
+      readonly encounters?: readonly { id: string; pos: { x: number; y: number }; resolved: boolean; tier: string }[];
+      readonly pendingVaultId?: string | null;
+    }): RunState => {
+      const width = 12;
+      const height = 12;
+      const visible = Array.from({ length: width * height }, () => false);
+      if (overrides.visibleTile) {
+        visible[overrides.visibleTile.y * width + overrides.visibleTile.x] = true;
+      }
+      return {
+        ...baseRun,
+        floor: overrides.floor ?? 3,
+        phase: overrides.phase ?? 'explore',
+        vaultMode: true,
+        altarMode: true,
+        eliteTrialMode: true,
+        sanctuaryMode: true,
+        pendingVaultId: overrides.pendingVaultId ?? null,
+        dungeon: {
+          ...baseRun.dungeon,
+          width,
+          height,
+          playerPos: { x: overrides.px ?? 4, y: overrides.py ?? 4 },
+          visible,
+          shrines: overrides.shrines ?? [],
+          sanctuaries: overrides.sanctuaries ?? [],
+          vaults: overrides.vaults ?? [],
+          altars: overrides.altars ?? [],
+          eliteTrials: overrides.eliteTrials ?? [],
+          encounters: overrides.encounters ?? [],
+        },
+      } as unknown as RunState;
+    };
+    const clearDom: Partial<DomSnapshot> = {
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      baseCampOpen: false,
+      settlementOpen: false,
+    };
+    // All 6 framed 3F special-room markers trigger at Chebyshev distance 1..2 when visible & unresolved
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 6, y: 5 }, shrines: [{ id: 's1', pos: { x: 6, y: 5 }, claimed: false }] }), clearDom)).toBe(true);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 5, y: 4 }, sanctuaries: [{ id: 'sc1', pos: { x: 5, y: 4 }, used: false }] }), clearDom)).toBe(true);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 6, y: 6 }, vaults: [{ id: 'v1', pos: { x: 6, y: 6 }, opened: false }] }), clearDom)).toBe(true);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 3, y: 4 }, altars: [{ id: 'a1', pos: { x: 3, y: 4 }, used: false }] }), clearDom)).toBe(true);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 4, y: 2 }, eliteTrials: [{ id: 'e1', pos: { x: 4, y: 2 }, resolved: false }] }), clearDom)).toBe(true);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 5, y: 6 }, encounters: [{ id: 'b1', pos: { x: 5, y: 6 }, resolved: false, tier: 'boss' }] }), clearDom)).toBe(true);
+    // Negative controls: non-F3, battle, dom=null, modal open, pending offer, resolved/consumed, non-boss encounter, dist 0 / dist 3, hidden FoW
+    expect(floor3ApproachFn!(mkF3Explore({ floor: 2, visibleTile: { x: 5, y: 4 }, shrines: [{ id: 's1', pos: { x: 5, y: 4 }, claimed: false }] }), clearDom)).toBe(false);
+    expect(floor3ApproachFn!(mkF3Explore({ phase: 'battle', visibleTile: { x: 5, y: 4 }, shrines: [{ id: 's1', pos: { x: 5, y: 4 }, claimed: false }] }), clearDom)).toBe(false);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 5, y: 4 }, shrines: [{ id: 's1', pos: { x: 5, y: 4 }, claimed: false }] }), null)).toBe(false);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 5, y: 4 }, shrines: [{ id: 's1', pos: { x: 5, y: 4 }, claimed: false }] }), { ...clearDom, shrineOpen: true })).toBe(false);
+    expect(
+      floor3ApproachFn(
+        mkF3Explore({
+          visibleTile: { x: 5, y: 4 },
+          vaults: [{ id: 'v1', pos: { x: 5, y: 4 }, opened: false }],
+          pendingVaultId: 'v1',
+        }),
+        clearDom,
+      ),
+    ).toBe(false);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 5, y: 4 }, shrines: [{ id: 's1', pos: { x: 5, y: 4 }, claimed: true }] }), clearDom)).toBe(false);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 5, y: 4 }, encounters: [{ id: 'c1', pos: { x: 5, y: 4 }, resolved: false, tier: 'common' }] }), clearDom)).toBe(false);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 4, y: 4 }, shrines: [{ id: 's1', pos: { x: 4, y: 4 }, claimed: false }] }), clearDom)).toBe(false);
+    expect(floor3ApproachFn!(mkF3Explore({ visibleTile: { x: 7, y: 4 }, shrines: [{ id: 's1', pos: { x: 7, y: 4 }, claimed: false }] }), clearDom)).toBe(false);
+    expect(floor3ApproachFn(mkF3Explore({ visibleTile: null, shrines: [{ id: 's1', pos: { x: 5, y: 4 }, claimed: false }] }), clearDom)).toBe(false);
+    // [QA-R56-R2-2] Opt-in mode flags MUST require strict === true (undefined/--legacy MUST NOT fire!)
+    const mkUndefinedModeF3 = (extraDungeon: Record<string, unknown>): RunState =>
+      ({
+        ...mkF3Explore({ visibleTile: { x: 5, y: 4 } }),
+        vaultMode: undefined,
+        altarMode: undefined,
+        eliteTrialMode: undefined,
+        sanctuaryMode: undefined,
+        dungeon: {
+          ...mkF3Explore({ visibleTile: { x: 5, y: 4 } }).dungeon,
+          ...extraDungeon,
+        },
+      }) as unknown as RunState;
+    expect(floor3ApproachFn(mkUndefinedModeF3({ vaults: [{ id: 'v1', pos: { x: 5, y: 4 }, opened: false }] }), clearDom)).toBe(false);
+    expect(floor3ApproachFn(mkUndefinedModeF3({ altars: [{ id: 'a1', pos: { x: 5, y: 4 }, used: false }] }), clearDom)).toBe(false);
+    expect(floor3ApproachFn(mkUndefinedModeF3({ eliteTrials: [{ id: 'e1', pos: { x: 5, y: 4 }, resolved: false }] }), clearDom)).toBe(false);
+    expect(floor3ApproachFn(mkUndefinedModeF3({ sanctuaries: [{ id: 'sc1', pos: { x: 5, y: 4 }, used: false }] }), clearDom)).toBe(false);
+    // Unconditional markers (boss & shrines) still fire when opt-in mode flags are undefined
+    expect(floor3ApproachFn(mkUndefinedModeF3({ shrines: [{ id: 's1', pos: { x: 5, y: 4 }, claimed: false }] }), clearDom)).toBe(true);
+    expect(floor3ApproachFn(mkUndefinedModeF3({ encounters: [{ id: 'b1', pos: { x: 5, y: 4 }, resolved: false, tier: 'boss' }] }), clearDom)).toBe(true);
+
+    // ── [QA-R56-5] docs/PLAYTEST.md synced to Batch 10Y/10Z/11A with honest EXIT=1 disclosures & R86 caveat ──
+    const r49PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r49PlaytestMd).toContain('7517dd03');
+    expect(r49PlaytestMd).toContain('50c2d635');
+    expect(r49PlaytestMd).toContain('83eb1299');
+    expect(r49PlaytestMd).toContain('305488e8-dirty');
+    expect(r49PlaytestMd).toContain('r85-eee95209-m4-5seeds');
+    expect(r49PlaytestMd).toContain('seed303');
+    expect(r49PlaytestMd).toContain('seed505');
+    expect(r49PlaytestMd).toContain('step=383');
+    expect(r49PlaytestMd).toContain('r86b');
+    expect(r49PlaytestMd).toContain('SUBPASS2_3X3_INLAY_VISIBLE_IN_FRAME: NO');
+    expect(r49PlaytestMd).toContain('r87');
+
+    // ── [QA-R56-6] (a) Throwing readUiLayoutOverflows MUST surface in desyncErrors (no silent catch {}) ──
+    const throwShadow = createShadowRun(42, 5);
+    const throwDom: DomSnapshot = {
+      ready: true,
+      floorBadgeText: `第 ${throwShadow.floor}/${throwShadow.maxFloors} 层`,
+      floor: throwShadow.floor,
+      maxFloors: throwShadow.maxFloors,
+      stepCount: throwShadow.stats.stepsTaken,
+      relicCount: throwShadow.relics.length,
+      relicIds: throwShadow.relics.map((r) => r.id),
+      codexPactedCount: throwShadow.codex.pactedSpeciesCount,
+      minimapHidden: false,
+      playerX: throwShadow.dungeon.playerPos.x,
+      playerY: throwShadow.dungeon.playerPos.y,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: false,
+      bindingTargetName: '',
+      bindingChancePct: null,
+      conditionPillState: 'hidden',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: throwShadow.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === throwShadow.party.activeIndex,
+        name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: m.hp,
+        maxHp: m.maxHp,
+      })),
+    };
+    const throwingLayoutPage = {
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('readUiLayoutOverflows')) {
+          throw new Error('synthetic probe selector failure');
+        }
+        if (expr.includes('readDom')) return throwDom as unknown as T;
+        if (expr.includes('getTelemetrySegment')) {
+          return {
+            errors: [],
+            framePacing: {
+              totalFrames: 60,
+              medianMs: 16.67,
+              effectiveHz: 60,
+              maxFrameMs: 16.7,
+              p95Ms: 16.7,
+              p99Ms: 16.7,
+              over20ms: 0,
+              over33ms: 0,
+              over50ms: 0,
+              droppedFramesVsMedian: 0,
+              maxExcessOverMedianMs: 0.03,
+              bootFrames: 5,
+              bootMaxFrameMs: 16.7,
+            },
+            longTasks: {
+              supported: true,
+              bootCount: 0,
+              bootMaxMs: 0,
+              gameplayCount: 0,
+              gameplayMaxMs: 0,
+              gameplayTotalMs: 0,
+              totalCount: 0,
+              maxDurationMs: 0,
+            },
+            battleEntries: [],
+            resumeTimeoutCount: 0,
+            rawFrames: {
+              gameplayFrameDeltas: Array.from({ length: 60 }, () => 16.67),
+              bootFrameDeltas: [],
+            },
+          } as unknown as T;
+        }
+        return true as unknown as T;
+      },
+      pressKey: async () => {},
+      waitAnimationFrame: async () => {},
+      captureScreenshot: async () => {},
+      getCdpErrors: () => [],
+      getCdpWarnings: () => [],
+    } as unknown as CdpPage;
+    vi.useFakeTimers();
+    let throwRunSummary: Awaited<ReturnType<typeof playRunOnPage>>;
+    try {
+      const p = playRunOnPage({
+        page: throwingLayoutPage,
+        initialShadow: throwShadow,
+        seed: 42,
+        floors: 5,
+        preset: 'normal',
+        runLabel: 'r56-6-throw-layout',
+        motionVerification: {
+          preset: 'normal',
+          passed: true,
+          motionBtnText: '动画：完整',
+          motionBtnTitle: '',
+          motionAttr: 'full',
+          osReducedMedia: false,
+          notes: [],
+        },
+        stopAfterFloor: null,
+        targetFloor: 1,
+        maxSteps: 1,
+        screenshotsDir: 'D:\\learn-data\\.tmp\\r56-6-unused',
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      throwRunSummary = await p;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(
+      throwRunSummary.desyncErrors.some(
+        (e) => e.includes('initial-explore') && e.includes('synthetic probe selector failure'),
+      ),
+    ).toBe(true);
+    expect(
+      throwRunSummary.desyncErrors.some(
+        (e) => e.includes('final-dom') && e.includes('synthetic probe selector failure'),
+      ),
+    ).toBe(true);
+
+    // ── [QA-R56-6] (b) strategy.ts finite floorHostility/enemy.hostility parity with liveAdapter.ts [AUD-10R-1 R3] ──
+    for (const hostCase of [
+      { label: 'NaN floorHostility', floorH: Number.NaN, enemyH: 10 },
+      { label: 'NaN enemy.hostility', floorH: 8, enemyH: Number.NaN },
+      { label: 'signed negative floorHostility + positive enemy.hostility', floorH: -10, enemyH: 24 },
+    ]) {
+      const altFoe = mkUnit('alt-host-foe', escortSpeciesId, 'back', {
+        hp: 30,
+        maxHp: 40,
+        hostility: hostCase.enemyH,
+      });
+      const hostState = mkLiveBattleState([bossFront, altFoe], 'boss-front', 3, 3, 'boss-front', hostCase.floorH);
+      const vmAlt = projectRunStateToViewModel(hostState, { content: CONTENT_PACK, selectedTargetIndex: 1 });
+      const expectedPct = vmAlt.battle?.binding?.chancePct ?? null;
+      expect(expectedPct, hostCase.label).not.toBeNull();
+      const domAlt: DomSnapshot = {
+        ...throwDom,
+        floor: hostState.floor,
+        floorBadgeText: `第 ${hostState.floor}/${hostState.maxFloors} 层`,
+        minimapHidden: true,
+        bindingBarVisible: true,
+        bindingChancePct: expectedPct,
+        bindingTargetName: vmAlt.battle?.binding?.targetName ?? '',
+        partySlots: hostState.party.members.map((m, idx) => ({
+          index: idx,
+          empty: false,
+          active: idx === hostState.party.activeIndex,
+          name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+          hpText: `${m.hp}/${m.maxHp}`,
+          hp: m.hp,
+          maxHp: m.maxHp,
+        })),
+      };
+      expect(
+        verifyDomMatchesShadow(domAlt, hostState, {
+          checkCoords: false,
+          checkBindingChance: true,
+          selectedTargetIndex: 1,
+        }),
+        hostCase.label,
+      ).toEqual([]);
+    }
   });
 });
