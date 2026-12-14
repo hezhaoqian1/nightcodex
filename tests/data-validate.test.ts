@@ -8096,6 +8096,98 @@ describe('CodexDataset static validation', () => {
       }
     }
     expect(vecDominated, 'Zero strict raw+pct+bonus vector dominance across all 144x144 affixes').toEqual([]);
+
+    // 5. [R90 A-P1-3] Zero applyBp rounding dominance across all 144x144 (global 84-species) & zero same-rarity same-mechanic per-species rounding dominance involving slice(96, 144) (including 0/21 Seal species stone_glyph vs zither_seal)
+    const applyBpLive = (base: number, bp: number, minVal: number): number =>
+      bp === 0 ? Math.max(minVal, base) : Math.max(minVal, Math.floor((base * (10000 + bp) + 5000) / 10000));
+    const liveStatsFor = (af: (typeof all)[number], sp: (typeof CODEX_DATASET.species)[number]) => ({
+      hp: applyBpLive(Math.max(1, sp.stats.hp + (af.statMods.hp ?? 0)), Math.round((af.statPctMods?.hp ?? 0) * 10000), 1),
+      atk: applyBpLive(Math.max(1, sp.stats.atk + (af.statMods.atk ?? 0)), Math.round((af.statPctMods?.atk ?? 0) * 10000), 1),
+      def: applyBpLive(Math.max(1, sp.stats.def + (af.statMods.def ?? 0)), Math.round((af.statPctMods?.def ?? 0) * 10000), 0),
+      spd: Math.max(1, sp.stats.spd + (af.statMods.spd ?? 0)),
+    });
+    const mechKey = (a: (typeof all)[number]): string =>
+      `${a.bonusTag === 'guard' ? 'G' : ''}${a.bonusTag === 'bond' ? 'B' : ''}:${a.bonusStatus ?? 'none'}`;
+    const spGlobalDom: string[] = [];
+    const sameMechPerSpeciesDom: string[] = [];
+    for (let i = 0; i < all.length; i += 1) {
+      const a = all[i]!;
+      for (let j = 0; j < all.length; j += 1) {
+        if (i === j) continue;
+        const b = all[j]!;
+        const aG = a.bonusTag === 'guard' ? 1 : 0;
+        const bG = b.bonusTag === 'guard' ? 1 : 0;
+        const aB = a.bonusTag === 'bond' ? 1 : 0;
+        const bB = b.bonusTag === 'bond' ? 1 : 0;
+        if (aG < bG || aB < bB) continue;
+        if (b.bonusStatus !== undefined && a.bonusStatus !== b.bonusStatus) continue;
+        let allGe = true;
+        let anyGt = false;
+        let domSpCount = 0;
+        for (const sp of CODEX_DATASET.species) {
+          const s1 = liveStatsFor(a, sp);
+          const s2 = liveStatsFor(b, sp);
+          const ge = s1.hp >= s2.hp && s1.atk >= s2.atk && s1.def >= s2.def && s1.spd >= s2.spd;
+          const gt =
+            s1.hp > s2.hp ||
+            s1.atk > s2.atk ||
+            s1.def > s2.def ||
+            s1.spd > s2.spd ||
+            aG > bG ||
+            aB > bB ||
+            (a.bonusStatus !== undefined && b.bonusStatus === undefined);
+          if (!ge) allGe = false;
+          if (ge && gt) {
+            anyGt = true;
+            domSpCount += 1;
+          }
+        }
+        if (allGe && anyGt) spGlobalDom.push(`${a.id}>${b.id}`);
+        if ((i >= 96 || j >= 96) && a.rarity === b.rarity && mechKey(a) === mechKey(b) && domSpCount > 0) {
+          sameMechPerSpeciesDom.push(`${a.id}>${b.id}(${String(domSpCount)}/84)`);
+        }
+      }
+    }
+    expect(spGlobalDom, '[R90 A-P1-3] Zero 144x144 global 84-species applyBp dominance').toEqual([]);
+    expect(sameMechPerSpeciesDom, '[R90 A-P1-3] Zero same-rarity same-mechanic applyBp per-species dominance involving slice(96,144) (0/21 Seal stone_glyph vs zither_seal)').toEqual([]);
+
+    // 6. [R90 A-P1-4] Zero near-clone stat profiles in slice(96, 144) (>=3 identical non-zero/flat stat fields with same-rarity same-mechanic peer, or 4 identical flat fields with any same-rarity peer)
+    const statFields = ['hp', 'atk', 'def', 'spd', 'hpPct', 'atkPct', 'defPct'] as const;
+    const readField = (x: (typeof all)[number], k: (typeof statFields)[number]): number => {
+      if (k === 'hp') return x.statMods.hp ?? 0;
+      if (k === 'atk') return x.statMods.atk ?? 0;
+      if (k === 'def') return x.statMods.def ?? 0;
+      if (k === 'spd') return x.statMods.spd ?? 0;
+      if (k === 'hpPct') return x.statPctMods?.hp ?? 0;
+      if (k === 'atkPct') return x.statPctMods?.atk ?? 0;
+      return x.statPctMods?.def ?? 0;
+    };
+    const nearClones: string[] = [];
+    for (const a of added) {
+      for (const b of all) {
+        if (a.id === b.id || a.rarity !== b.rarity) continue;
+        const sameNZ = statFields.filter((k) => readField(a, k) !== 0 && readField(a, k) === readField(b, k));
+        const sameFlat = (['hp', 'atk', 'def', 'spd'] as const).filter((k) => readField(a, k) === readField(b, k));
+        if (mechKey(a) === mechKey(b) && (sameNZ.length >= 3 || sameFlat.length >= 3)) {
+          nearClones.push(`${a.id}~${b.id}(NZ:${sameNZ.join(',')};F:${sameFlat.join(',')})`);
+        } else if (sameFlat.length === 4) {
+          nearClones.push(`${a.id}==flat==${b.id}`);
+        }
+      }
+    }
+    expect(nearClones, '[R90 A-P1-4] Zero near-clone stat profiles in Ship #8 slice(96,144)').toEqual([]);
+
+    // 7. [R90 A-P2-1/2/3] Copy & doc hygiene checks
+    expect(byId.get('affix_slate_guard')?.description, '[R90 A-P2-2] affix_slate_guard must say 护阵 not 厚甲').toContain('护阵');
+    expect(byId.get('affix_slate_guard')?.description).not.toContain('厚甲');
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexDoc, '[R90 A-P2-1] CODEX.md §9.6 must cite 全池 144 枚').toContain('全池 144 枚完整收录');
+    expect(codexDoc, '[R90 A-P2-1] CODEX.md §9.6 must not retain stale 合为全池 96 枚').not.toContain('合为全池 96 枚');
+    expect(codexDoc, '[R90 A-P2-1] CODEX.md §10.2 must cite 全池 144 枚词条').toContain('全池 144 枚词条的 `bonusTag`');
+    expect(codexDoc, '[R90 A-P2-1] CODEX.md §10.2 must not retain stale 全池 96 枚词条').not.toContain('全池 96 枚词条的 `bonusTag`');
+    const ridgeRow = codexDoc.split('\n').find((l) => l.startsWith('| `affix_ridge_hide` |')) ?? '';
+    expect(ridgeRow, '[R90 A-P2-2] CODEX.md affix_ridge_hide must say 厚血 not 高防').toContain('厚血');
+    expect(ridgeRow).not.toContain('高防');
   });
 
   it('[Ship #7] enforces Batch 8C 150->168 encounter invariants (+18 F2-F5 encounters, exact +3 per Batch 8B species, 168/168 unique names/pairs, 0 F1/boss/F5-elite additions, and live effHp < same-floor elite)', () => {

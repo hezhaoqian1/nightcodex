@@ -975,7 +975,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statMods: { hp: 4, atk: -4 },
     bonusTag: 'guard',
     description:
-      '身披青板厚甲迎敌，开场附带 6 点护盾（含备战席），最大气血 +4，攻击 -4。',
+      '身披青板护阵迎敌，开场附带 6 点护盾（含备战席），最大气血 +4，攻击 -4。',
   },
   {
     id: 'affix_soft_flame',
@@ -1000,23 +1000,23 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_pungent_fume',
     name: '辛瘴',
     rarity: 'uncommon',
-    statMods: { hp: 2, atk: 1, def: -2, spd: 3 },
+    statMods: { hp: 4, atk: 1, def: -2, spd: 3 },
     statPctMods: { atk: 0.06 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
     description:
-      '辛烈毒瘴疾攻侵骨，最大气血 +2、攻击 +1 且 +6%、速度 +3，防御 -2；每战首次施加「腐蚀」额外 +1 层。',
+      '辛烈毒瘴疾攻侵骨，最大气血 +4、攻击 +1 且 +6%、速度 +3，防御 -2；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_kiln_ash',
     name: '窑灰',
     rarity: 'uncommon',
-    statMods: { atk: 2, def: -4, spd: 4 },
+    statMods: { hp: -2, atk: 3, def: -4, spd: 4 },
     statPctMods: { atk: 0.06 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
     description:
-      '窑灰随风疾掠炽燃，攻击 +2 且 +6%、速度 +4，防御 -4；每战首次叠加「薪火」额外 +1 层。',
+      '窑灰随风疾掠炽燃，攻击 +3 且 +6%、速度 +4，最大气血 -2、防御 -4；每战首次叠加「薪火」额外 +1 层。',
   },
   {
     id: 'affix_stele_moss',
@@ -1033,12 +1033,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_wind_chime',
     name: '风铎',
     rarity: 'uncommon',
-    statMods: { hp: 4, atk: -2, def: -3, spd: 5 },
+    statMods: { hp: 4, atk: -2, def: -2, spd: 5 },
     statPctMods: { hp: 0.04 },
     bonusStatus: 'echo',
     bonusTag: 'echo',
     description:
-      '长廊风铎先手轻鸣，最大气血 +4 且 +4%、速度 +5，攻击 -2、防御 -3；每战首次施加「回声」额外 +1 层。',
+      '长廊风铎先手轻鸣，最大气血 +4 且 +4%、速度 +5，攻击 -2、防御 -2；每战首次施加「回声」额外 +1 层。',
   },
 
   // ==================== Batch 7B 新增稀有词条 (rare +4 -> 32) ====================
@@ -1056,12 +1056,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_crag_fang',
     name: '崩牙',
     rarity: 'rare',
-    statMods: { hp: 6, atk: 5, def: 1, spd: -3 },
+    statMods: { hp: 1, atk: 6, def: 2, spd: -2 },
     statPctMods: { hp: 0.08, atk: 0.1 },
     bonusStatus: 'vulnerable',
     bonusTag: 'breaker',
     description:
-      '崩岩锐齿重击破壁，最大气血 +6 且 +8%、攻击 +5 且 +10%、防御 +1，速度 -3；每战首次施加「易伤」额外 +1 层。',
+      '崩岩锐齿重击破壁，最大气血 +1 且 +8%、攻击 +6 且 +10%、防御 +2，速度 -2；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_snare_chord',
@@ -1128,34 +1128,34 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_brine_vein',
     name: '卤脉',
     rarity: 'uncommon',
-    statMods: { hp: 10, atk: -2, def: 3, spd: -2 },
+    statMods: { hp: 10, atk: -2, def: 3, spd: -1 },
     statPctMods: { hp: 0.06, atk: -0.06 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
     description:
-      '苦卤凝脉厚血固防，最大气血 +10 且 +6%、防御 +3，攻击 -2 且 -6%、速度 -2；每战首次施加「腐蚀」额外 +1 层。',
+      '苦卤凝脉厚血固防，最大气血 +10 且 +6%、防御 +3，攻击 -2 且 -6%、速度 -1；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_rune_edge',
     name: '篆锋',
     rarity: 'uncommon',
-    statMods: { hp: -2, atk: 3, def: -2, spd: 3 },
+    statMods: { atk: 3, def: -2, spd: 3 },
     statPctMods: { atk: 0.08 },
     bonusStatus: 'seal',
     bonusTag: 'seal',
     description:
-      '古篆凝锋急攻刻阵，攻击 +3 且 +8%、速度 +3，最大气血 -2、防御 -2；每战首次施加「印记」额外 +1 层。',
+      '古篆凝锋急攻刻阵，攻击 +3 且 +8%、速度 +3，防御 -2；每战首次施加「印记」额外 +1 层。',
   },
   {
     id: 'affix_bell_rime',
     name: '铎霜',
     rarity: 'uncommon',
     statMods: { hp: -6, atk: 2, def: 3, spd: 2 },
-    statPctMods: { def: 0.07 },
+    statPctMods: { def: 0.08 },
     bonusStatus: 'echo',
     bonusTag: 'echo',
     description:
-      '铎霜镇音厚甲回荡，攻击 +2、防御 +3 且 +7%、速度 +2，最大气血 -6；每战首次施加「回声」额外 +1 层。',
+      '铎霜镇音厚甲回荡，攻击 +2、防御 +3 且 +8%、速度 +2，最大气血 -6；每战首次施加「回声」额外 +1 层。',
   },
   {
     id: 'affix_char_spark',
@@ -1184,12 +1184,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_rift_awl',
     name: '裂锥',
     rarity: 'rare',
-    statMods: { hp: -10, atk: 6, spd: 3 },
+    statMods: { hp: -7, atk: 6, spd: 3 },
     statPctMods: { atk: 0.1 },
     bonusStatus: 'vulnerable',
     bonusTag: 'breaker',
     description:
-      '裂甲短锥疾进强穿，攻击 +6 且 +10%、速度 +3，最大气血 -10；每战首次施加「易伤」额外 +1 层。',
+      '裂甲短锥疾进强穿，攻击 +6 且 +10%、速度 +3，最大气血 -7；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_mute_pin',
@@ -1206,12 +1206,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_pale_shroud',
     name: '素帷',
     rarity: 'rare',
-    statMods: { hp: 16, atk: -2, def: -4, spd: 3 },
+    statMods: { hp: 16, atk: -1, def: -3, spd: 3 },
     statPctMods: { hp: 0.08, atk: -0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'warden',
     description:
-      '素帷压阵厚血挫势，最大气血 +16 且 +8%、速度 +3，攻击 -2 且 -6%、防御 -4；每战首次施加「虚弱」额外 +1 层。',
+      '素帷压阵厚血挫势，最大气血 +16 且 +8%、速度 +3，攻击 -1 且 -6%、防御 -3；每战首次施加「虚弱」额外 +1 层。',
   },
 
   // ==================== Batch 9C 新增普通词条 (common +4 -> 47) ====================
@@ -1228,10 +1228,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yew_breeze',
     name: '柏岚',
     rarity: 'common',
-    statMods: { hp: -4, atk: 2, def: -1, spd: 2 },
+    statMods: { hp: -5, atk: 2, def: -2, spd: 3 },
     bonusTag: 'bond',
     description:
-      '柏岚清气迅攻安魂，攻击 +2、速度 +2，最大气血 -4、防御 -1；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
+      '柏岚清气迅攻安魂，攻击 +2、速度 +3，最大气血 -5、防御 -2；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
   },
   {
     id: 'affix_yoke_hide',
@@ -1267,12 +1267,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yoke_seal',
     name: '轭篆',
     rarity: 'uncommon',
-    statMods: { hp: 8, atk: 1, def: -4, spd: 2 },
+    statMods: { hp: 8, atk: 1, def: -3, spd: 2 },
     statPctMods: { hp: 0.04 },
     bonusStatus: 'seal',
     bonusTag: 'seal',
     description:
-      '轭篆镇印厚血疾行，最大气血 +8 且 +4%、攻击 +1、速度 +2，防御 -4；每战首次施加「印记」额外 +1 层。',
+      '轭篆镇印厚血疾行，最大气血 +8 且 +4%、攻击 +1、速度 +2，防御 -3；每战首次施加「印记」额外 +1 层。',
   },
   {
     id: 'affix_yew_chime',
@@ -1289,12 +1289,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yule_ember',
     name: '岁烬',
     rarity: 'uncommon',
-    statMods: { hp: 10, atk: 1, def: 1, spd: -2 },
+    statMods: { hp: 10, atk: 1, def: 1, spd: -1 },
     statPctMods: { hp: 0.04 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
     description:
-      '岁火余烬厚躯稳攻，最大气血 +10 且 +4%、攻击 +1、防御 +1，速度 -2；每战首次叠加「薪火」额外 +1 层。',
+      '岁火余烬厚躯稳攻，最大气血 +10 且 +4%、攻击 +1、防御 +1，速度 -1；每战首次叠加「薪火」额外 +1 层。',
   },
 
   // ==================== Batch 9C 新增稀有词条 (rare +4 -> 40) ====================
@@ -1302,44 +1302,44 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yew_fang',
     name: '柏牙',
     rarity: 'rare',
-    statMods: { hp: -10, atk: 2, def: 3, spd: 4 },
+    statMods: { hp: -10, atk: 3, def: 3, spd: 4 },
     statPctMods: { atk: 0.08, def: 0.08 },
     bonusStatus: 'vulnerable',
     bonusTag: 'breaker',
     description:
-      '柏牙铁齿疾进破甲，攻击 +2 且 +8%、防御 +3 且 +8%、速度 +4，最大气血 -10；每战首次施加「易伤」额外 +1 层。',
+      '柏牙铁齿疾进破甲，攻击 +3 且 +8%、防御 +3 且 +8%、速度 +4，最大气血 -10；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_yew_shroud',
     name: '柏帷',
     rarity: 'rare',
-    statMods: { hp: 12, atk: 1, def: 2, spd: -3 },
-    statPctMods: { hp: 0.06, atk: 0.06 },
+    statMods: { hp: 14, atk: 3, def: 2, spd: -3 },
+    statPctMods: { hp: 0.06, atk: 0.08 },
     bonusStatus: 'weakness',
     bonusTag: 'warden',
     description:
-      '古柏垂帷厚阵挫势，最大气血 +12 且 +6%、攻击 +1 且 +6%、防御 +2，速度 -3；每战首次施加「虚弱」额外 +1 层。',
+      '古柏垂帷厚阵挫势，最大气血 +14 且 +6%、攻击 +3 且 +8%、防御 +2，速度 -3；每战首次施加「虚弱」额外 +1 层。',
   },
   {
     id: 'affix_yoke_guard',
     name: '轭璧',
     rarity: 'rare',
-    statMods: { hp: 6, atk: 2, def: -6, spd: 2 },
-    statPctMods: { hp: 0.06, atk: 0.06 },
+    statMods: { hp: 10, atk: -1, def: 3, spd: -3 },
+    statPctMods: { hp: 0.06, def: 0.07 },
     bonusTag: 'guard',
     description:
-      '重轭佩璧盈血疾护，开场附带 6 点护盾（含备战席），最大气血 +6 且 +6%、攻击 +2 且 +6%、速度 +2，防御 -6。',
+      '重轭佩璧沉甲护阵，开场附带 6 点护盾（含备战席），最大气血 +10 且 +6%、防御 +3 且 +7%，攻击 -1、速度 -3。',
   },
   {
     id: 'affix_yoke_pin',
     name: '轭簪',
     rarity: 'rare',
-    statMods: { hp: 10, def: 4, spd: -3 },
+    statMods: { hp: 10, atk: -4, def: 5, spd: -1 },
     statPctMods: { hp: 0.08, def: 0.08 },
     bonusStatus: 'charge_lock',
     bonusTag: 'controller',
     description:
-      '轭簪锁窍厚血铁御，最大气血 +10 且 +8%、防御 +4 且 +8%，速度 -3；每战首次施加「封能」额外 +1 层。',
+      '轭簪锁窍厚血铁御，最大气血 +10 且 +8%、防御 +5 且 +8%，攻击 -4、速度 -1；每战首次施加「封能」额外 +1 层。',
   },
 
   // =========================================================================
@@ -1367,10 +1367,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_zinc_plate',
     name: '铅甲',
     rarity: 'common',
-    statMods: { hp: 4, atk: -3, def: 6, spd: -2 },
+    statMods: { hp: 4, atk: -2, def: 6, spd: -2 },
     bonusTag: 'bulwark',
     description:
-      '重铅铸甲厚血沉壁，最大气血 +4、防御 +6，攻击 -3、速度 -2。',
+      '重铅铸甲厚血沉壁，最大气血 +4、防御 +6，攻击 -2、速度 -2。',
   },
   {
     id: 'affix_zinc_stride',
@@ -1396,12 +1396,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_zither_seal',
     name: '筝篆',
     rarity: 'uncommon',
-    statMods: { hp: 8, atk: 2, def: -4, spd: 2 },
+    statMods: { hp: 10, atk: 3, def: -4, spd: 1 },
     statPctMods: { atk: 0.08 },
     bonusStatus: 'seal',
     bonusTag: 'seal',
     description:
-      '古筝落篆盈血振刃，最大气血 +8、攻击 +2 且 +8%、速度 +2，防御 -4；每战首次施加「印记」额外 +1 层。',
+      '古筝落篆盈血振刃，最大气血 +10、攻击 +3 且 +8%、速度 +1，防御 -4；每战首次施加「印记」额外 +1 层。',
   },
   {
     id: 'affix_zither_echo',
@@ -1429,23 +1429,23 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_zephyr_fang',
     name: '巽牙',
     rarity: 'rare',
-    statMods: { hp: 8, atk: 5, def: -5, spd: 1 },
+    statMods: { hp: 8, atk: 5, def: -5, spd: 2 },
     statPctMods: { hp: 0.06, atk: 0.08 },
     bonusStatus: 'vulnerable',
     bonusTag: 'breaker',
     description:
-      '巽风利牙盈血裂甲，最大气血 +8 且 +6%、攻击 +5 且 +8%、速度 +1，防御 -5；每战首次施加「易伤」额外 +1 层。',
+      '巽风利牙盈血裂甲，最大气血 +8 且 +6%、攻击 +5 且 +8%、速度 +2，防御 -5；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_zephyr_shroud',
     name: '巽帷',
     rarity: 'rare',
-    statMods: { hp: 13, atk: -2, def: 4, spd: -3 },
+    statMods: { hp: 13, atk: -2, def: 4, spd: -2 },
     statPctMods: { hp: 0.06, def: 0.08, atk: -0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'warden',
     description:
-      '巽帷沉阵厚血铁御，最大气血 +13 且 +6%、防御 +4 且 +8%，攻击 -2 且 -6%、速度 -3；每战首次施加「虚弱」额外 +1 层。',
+      '巽帷沉阵厚血铁御，最大气血 +13 且 +6%、防御 +4 且 +8%，攻击 -2 且 -6%、速度 -2；每战首次施加「虚弱」额外 +1 层。',
   },
   {
     id: 'affix_zither_pin',

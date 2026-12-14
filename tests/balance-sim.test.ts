@@ -6790,8 +6790,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
           expect(liftPp, `${label} Uncommon ${af.id} lift +${liftPp.toFixed(2)}pp must stay in [7.0, 15.0]pp`).toBeGreaterThanOrEqual(7.0);
           expect(liftPp, `${label} Uncommon ${af.id} lift +${liftPp.toFixed(2)}pp must stay <= 15.0pp`).toBeLessThanOrEqual(15.0);
         } else {
-          expect(liftPp, `${label} Rare ${af.id} lift +${liftPp.toFixed(2)}pp must stay in [11.5, 25.0]pp`).toBeGreaterThanOrEqual(11.5);
-          expect(liftPp, `${label} Rare ${af.id} lift +${liftPp.toFixed(2)}pp must stay <= 25.0pp`).toBeLessThanOrEqual(25.0);
+          expect(liftPp, `${label} Rare ${af.id} lift +${liftPp.toFixed(2)}pp must stay in [11.5, 22.0]pp`).toBeGreaterThanOrEqual(11.5);
+          expect(liftPp, `${label} Rare ${af.id} lift +${liftPp.toFixed(2)}pp must stay <= 22.0pp`).toBeLessThanOrEqual(22.0);
           const isoWins = evalAf(af.id, 190001, 1000);
           expect(isoWins, `${label} Rare ${af.id} isolated (${String(isoWins)}/1000) must stay <= 320 (32.0%)`).toBeLessThanOrEqual(320);
         }
@@ -6800,25 +6800,68 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(Math.max(...lifts.uncommon), `${label} max Uncommon must stay < min Rare`).toBeLessThan(Math.min(...lifts.rare));
     }
 
-    // 2. Pooled OOS N=6,000 (200001+300001+400001) cross-batch boundary monotonicity against existing ceiling
+    // 2. [R90 A-P0-1/A-P1-1] Pooled OOS N=6,000 (200001+300001+400001) dynamic min/max cross-batch & cross-pool C < U < R bounds across ALL 48 new affixes
     const eval6k = (id: string | null): number =>
       evalAf(id, 200001, 2000) + evalAf(id, 300001, 2000) + evalAf(id, 400001, 2000);
     const noop6k = eval6k(null);
-    const yardWard6k = eval6k('affix_yard_ward');
-    const softFlame6k = eval6k('affix_soft_flame');
     const heavyClaw6k = eval6k('affix_heavy_claw');
-    const bellRime6k = eval6k('affix_bell_rime');
-    const pungentFume6k = eval6k('affix_pungent_fume');
-    const yewFang6k = eval6k('affix_yew_fang');
-    const zincBond6k = eval6k('affix_zinc_bond');
-    expect(yardWard6k, 'Lowest Ship #8 Common must beat noop on 6k OOS').toBeGreaterThan(noop6k);
-    expect(softFlame6k, 'Highest Ship #8 Common must stay < lowest Ship #8 Uncommon on 6k OOS').toBeLessThan(bellRime6k);
-    expect(bellRime6k, 'Lowest Ship #8 Uncommon (bell_rime) must beat existing heavy_claw on 6k OOS').toBeGreaterThan(heavyClaw6k);
-    expect(pungentFume6k, 'Highest Ship #8 Uncommon (pungent_fume) must stay <= 20.5% (1230/6000)').toBeLessThanOrEqual(1230);
-    expect(pungentFume6k, 'Highest Ship #8 Uncommon (pungent_fume) must stay < lowest Ship #8 Rare (yew_fang) on 6k OOS').toBeLessThan(yewFang6k);
-    expect(zincBond6k, 'Highest Ship #8 Rare (zinc_bond) must stay <= 32.0% (1920/6000)').toBeLessThanOrEqual(1920);
+    const witherDew6k = eval6k('affix_wither_dew');
+    const wins6kByRarity: Record<'common' | 'uncommon' | 'rare', Array<{ id: string; w: number }>> = {
+      common: [],
+      uncommon: [],
+      rare: [],
+    };
+    for (const af of CODEX_DATASET.affixes.slice(96, 144)) {
+      const w = eval6k(af.id);
+      wins6kByRarity[af.rarity].push({ id: af.id, w });
+      if (af.rarity === 'common') {
+        expect(w, `Ship #8 Common ${af.id} (${String(w)}/6000) must beat noop (${String(noop6k)}) on 6k OOS`).toBeGreaterThan(noop6k);
+      } else if (af.rarity === 'uncommon') {
+        expect(w, `Ship #8 Uncommon ${af.id} (${String(w)}/6000) must beat existing affix_heavy_claw (${String(heavyClaw6k)}) on 6k OOS`).toBeGreaterThan(heavyClaw6k);
+        expect(w, `Ship #8 Uncommon ${af.id} (${String(w)}/6000) must stay <= 20.5% (1230/6000)`).toBeLessThanOrEqual(1230);
+      } else {
+        expect(w, `Ship #8 Rare ${af.id} (${String(w)}/6000) must beat existing affix_wither_dew (${String(witherDew6k)}) on 6k OOS`).toBeGreaterThan(witherDew6k);
+        expect(w, `Ship #8 Rare ${af.id} (${String(w)}/6000) must stay <= 32.0% (1920/6000)`).toBeLessThanOrEqual(1920);
+      }
+    }
+    const maxNewC6k = Math.max(...wins6kByRarity.common.map((x) => x.w));
+    const minNewU6k = Math.min(...wins6kByRarity.uncommon.map((x) => x.w));
+    const maxNewU6k = Math.max(...wins6kByRarity.uncommon.map((x) => x.w));
+    const minNewR6k = Math.min(...wins6kByRarity.rare.map((x) => x.w));
+    expect(maxNewC6k, `Highest Ship #8 Common (${String(maxNewC6k)}) must stay < lowest Ship #8 Uncommon (${String(minNewU6k)}) on 6k OOS`).toBeLessThan(minNewU6k);
+    expect(maxNewU6k, `Highest Ship #8 Uncommon (${String(maxNewU6k)}) must stay < lowest Ship #8 Rare (${String(minNewR6k)}) on 6k OOS`).toBeLessThan(minNewR6k);
 
-    // 3. [R51 P1-6] Calibrated affix_zinc_stride & affix_zither_echo beat noop on matching squads
+    // 3. [R90 A-P1-2] Synergy-squad N=6,000 (700001, 3x2000) ladders: all 4 new Rare Vulnerable > affix_cold_thorn; all 4 new Rare Weakness > affix_wither_dew
+    const vulnSquads: readonly (readonly [string, string, string])[] = [
+      ['corrode_rust', 'corrode_thorn', 'corrode_fume'],
+      ['echo_bamboo', 'echo_sheng', 'echo_torch'],
+      ['ember_kiln', 'ember_forge', 'seal_vermilion'],
+    ];
+    const evalSyn700k = (id: string, squads: readonly (readonly [string, string, string])[]): number =>
+      squads.reduce((sum, sq) => sum + evalAf(id, 700001, 2000, sq), 0);
+    const coldThornVuln6k = evalSyn700k('affix_cold_thorn', vulnSquads);
+    for (const rareVulnId of ['affix_crag_fang', 'affix_rift_awl', 'affix_yew_fang', 'affix_zephyr_fang'] as const) {
+      const rw = evalSyn700k(rareVulnId, vulnSquads);
+      expect(
+        rw,
+        `[R90 A-P1-2] Rare ${rareVulnId} (${String(rw)}/6000) must strictly beat Uncommon affix_cold_thorn (${String(coldThornVuln6k)}/6000) across 3 Vulnerable squads on 700001`,
+      ).toBeGreaterThan(coldThornVuln6k);
+    }
+    const weakSquads: readonly (readonly [string, string, string])[] = [
+      ['corrode_moss', 'corrode_abyss', 'echo_well'],
+      ['corrode_moss', 'corrode_abyss', 'seal_lacquer'],
+      ['seal_stele', 'seal_ink', 'seal_rime'],
+    ];
+    const witherDewWeak6k = evalSyn700k('affix_wither_dew', weakSquads);
+    for (const rareWeakId of ['affix_wither_mist', 'affix_pale_shroud', 'affix_yew_shroud', 'affix_zephyr_shroud'] as const) {
+      const rw = evalSyn700k(rareWeakId, weakSquads);
+      expect(
+        rw,
+        `[R90 A-P1-2] Rare ${rareWeakId} (${String(rw)}/6000) must strictly beat Uncommon affix_wither_dew (${String(witherDewWeak6k)}/6000) across 3 Weakness squads on 700001`,
+      ).toBeGreaterThan(witherDewWeak6k);
+    }
+
+    // 4. [R51 P1-6] Calibrated affix_zinc_stride & affix_zither_echo beat noop on matching squads
     expect(byId.get('affix_zinc_stride')!.statMods.hp ?? 0).toBeGreaterThanOrEqual(-6);
     expect(byId.get('affix_zither_echo')!.statMods.atk ?? 0).toBeGreaterThanOrEqual(-1);
     expect(byId.get('affix_zither_echo')!.statMods.spd ?? 0).toBeGreaterThanOrEqual(-2);
@@ -6830,7 +6873,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ]) {
       expect(evalAf('affix_zither_echo', 98001, 800, echoSq)).toBeGreaterThan(evalAf(null, 98001, 800, echoSq));
     }
-  }, 120_000);
+  }, 240_000);
 
   it('[R72 F1] proves Common relic_stone_girdle is strictly net-positive across 3 dedicated Seal charge_lock squads on OOS 500001 (N=9,000 pooled) while staying < Uncommon relic_calm_pendant', () => {
     const squads: readonly (readonly [string, string, string])[] = [
