@@ -1988,62 +1988,98 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const scrollT =
           typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
         if (clientH > 0 && scrollH > 0 && scrollH - clientH > 6 && scrollH - scrollT - clientH > 6) {
-          const hasOverflowClass = Boolean(
-            targetPopEl.classList &&
-              typeof targetPopEl.classList.contains === 'function' &&
-              targetPopEl.classList.contains('nc-target-popover--overflow'),
-          );
-          const cueEl =
-            typeof targetPopEl.querySelector === 'function'
-              ? targetPopEl.querySelector('.nc-target-pop-scroll-cue')
-              : null;
-          const cueVisible = Boolean(
-            cueEl &&
-              !cueEl.hidden &&
-              !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
-          );
-          const cueText = cueVisible ? String(cueEl.textContent || '').trim() : '';
-          let cueRectOk = cueVisible;
-          if (cueVisible && typeof cueEl.getBoundingClientRect === 'function') {
+          let targetPopCssVisible = true;
+          if (typeof window.getComputedStyle === 'function') {
             try {
-              const cr = cueEl.getBoundingClientRect();
-              const tr =
-                typeof targetPopEl.getBoundingClientRect === 'function'
-                  ? targetPopEl.getBoundingClientRect()
-                  : null;
-              const rightBound =
-                tr && Number.isFinite(tr.right) && tr.right > 0
-                  ? windowViewportRight > 0
-                    ? Math.min(tr.right, windowViewportRight)
-                    : tr.right
-                  : windowViewportRight;
-              cueRectOk = Boolean(
-                cr &&
-                  Number.isFinite(cr.width) &&
-                  cr.width > 0 &&
-                  Number.isFinite(cr.height) &&
-                  cr.height > 0 &&
-                  (rightBound <= 0 || cr.right <= rightBound + 2),
-              );
+              const popStyle = window.getComputedStyle(targetPopEl);
+              const popOpacity = Number.parseFloat(String(popStyle?.opacity ?? '1'));
+              if (
+                popStyle?.display === 'none' ||
+                popStyle?.visibility === 'hidden' ||
+                (Number.isFinite(popOpacity) && popOpacity <= 0)
+              ) {
+                targetPopCssVisible = false;
+              }
             } catch {
-              cueRectOk = false;
+              targetPopCssVisible = true;
             }
           }
-          if (!hasOverflowClass || !cueVisible || cueText.length === 0 || !cueRectOk) {
-            uiLayoutOverflows.push({
-              kind: 'target_popover_overflow_cue_missing',
-              selector: '.nc-target-popover',
-              axis: 'y',
-              scrollPx: Math.round(scrollH - scrollT),
-              clientPx: Math.round(clientH),
-              sampleText:
-                'class=' +
-                String(hasOverflowClass) +
-                ' cue=' +
-                String(cueVisible) +
-                ' rect=' +
-                String(cueRectOk),
-            });
+          if (targetPopCssVisible) {
+            const hasOverflowClass = Boolean(
+              targetPopEl.classList &&
+                typeof targetPopEl.classList.contains === 'function' &&
+                targetPopEl.classList.contains('nc-target-popover--overflow'),
+            );
+            const cueEl =
+              typeof targetPopEl.querySelector === 'function'
+                ? targetPopEl.querySelector('.nc-target-pop-scroll-cue')
+                : null;
+            let cueVisible = Boolean(
+              cueEl &&
+                !cueEl.hidden &&
+                !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
+            );
+            if (cueVisible && cueEl && typeof window.getComputedStyle === 'function') {
+              try {
+                const cueStyle = window.getComputedStyle(cueEl);
+                const cueOpacity = Number.parseFloat(String(cueStyle?.opacity ?? '1'));
+                if (
+                  cueStyle?.display === 'none' ||
+                  cueStyle?.visibility === 'hidden' ||
+                  (Number.isFinite(cueOpacity) && cueOpacity <= 0)
+                ) {
+                  cueVisible = false;
+                }
+              } catch {
+                cueVisible = false;
+              }
+            }
+            const cueText = cueVisible && cueEl ? String(cueEl.textContent || '').trim() : '';
+            let cueRectOk = cueVisible;
+            if (cueVisible && cueEl && typeof cueEl.getBoundingClientRect === 'function') {
+              try {
+                const cr = cueEl.getBoundingClientRect();
+                const tr =
+                  typeof targetPopEl.getBoundingClientRect === 'function'
+                    ? targetPopEl.getBoundingClientRect()
+                    : null;
+                const rightBound =
+                  tr && Number.isFinite(tr.right) && tr.right > 0
+                    ? windowViewportRight > 0
+                      ? Math.min(tr.right, windowViewportRight)
+                      : tr.right
+                    : windowViewportRight;
+                const bottomBound =
+                  tr && Number.isFinite(tr.bottom) && tr.bottom > 0 ? tr.bottom : 0;
+                cueRectOk = Boolean(
+                  cr &&
+                    Number.isFinite(cr.width) &&
+                    cr.width > 0 &&
+                    Number.isFinite(cr.height) &&
+                    cr.height > 0 &&
+                    (rightBound <= 0 || cr.right <= rightBound + 2) &&
+                    (bottomBound <= 0 || (Number.isFinite(cr.top) && cr.top < bottomBound)),
+                );
+              } catch {
+                cueRectOk = false;
+              }
+            }
+            if (!hasOverflowClass || !cueVisible || cueText.length === 0 || !cueRectOk) {
+              uiLayoutOverflows.push({
+                kind: 'target_popover_overflow_cue_missing',
+                selector: '.nc-target-popover',
+                axis: 'y',
+                scrollPx: Math.round(scrollH - scrollT),
+                clientPx: Math.round(clientH),
+                sampleText:
+                  'class=' +
+                  String(hasOverflowClass) +
+                  ' cue=' +
+                  String(cueVisible) +
+                  ' rect=' +
+                  String(cueRectOk),
+              });
+            }
           }
         }
       }

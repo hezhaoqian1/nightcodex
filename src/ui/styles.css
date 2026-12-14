@@ -2188,6 +2188,11 @@
   flex: 1 0 100%;
 }
 
+/* R69-B8S (16781 R132 Ugliest #1): In final Boss phase (no .nc-target-pop-boss-threshold), let phase + compact charge pair cleanly side-by-side on 1 row (~348px <= 426px@720p & <= 466px@1080p), eliminating 1080p 16px scroll/orphan "当前状态" & 720p -9.1px half-glyph chop while keeping P1 phase+threshold+charge 2-row */
+.nc-target-popover > .nc-target-pop-boss > .nc-target-pop-boss-phase + .nc-target-pop-boss-charge {
+  flex: 0 1 auto;
+}
+
 .nc-battle-log-btn {
   min-height: 24px;
   padding: 2px 7px;
@@ -8050,7 +8055,7 @@
 }
 
 .nc-altar-card {
-  width: min(780px, calc(100% - 24px));
+  width: min(820px, calc(100% - 24px));
   max-height: calc(100% - 20px);
   overflow-y: auto;
   padding: 18px 22px 16px;
@@ -8219,6 +8224,12 @@
 .nc-altar-option--offer .nc-altar-option-key {
   border-color: var(--nc-weakness-violet);
   color: var(--nc-weakness-violet);
+}
+
+/* R69-B8S (16781 R132 Ugliest #3): Align [2] leave shortcut key badge to jade/teal matching sanctuary/vault/elite-trial modals (>=10.7:1 text, >=6.1:1 border across all 13 vision models) */
+.nc-altar-option--leave .nc-altar-option-key {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
 }
 
 .nc-altar-option-tag {
@@ -8600,6 +8611,29 @@
 
 .nc-altar-card > .nc-altar-options > .nc-altar-option--leave > .nc-altar-cta {
   border-top-color: rgba(104, 195, 183, 0.82);
+}
+
+/* R69-B8S (16781 R132 Ugliest #3): Keep all 3 member HP pills on 1 balanced horizontal row (prefix on compact top row + 1px 5px pills) and flatten nested sub-boxes inside offer/leave downside panels (preserving R63/R69-B8I/B8K/B8N/B8R locked rules above) */
+.nc-altar-option--offer > .nc-altar-downside > .nc-altar-member-strip-row > .nc-altar-member-strip-prefix {
+  flex: 1 0 100%;
+  line-height: 1.2;
+}
+
+.nc-altar-option--offer > .nc-altar-downside > .nc-altar-member-strip-row > .nc-altar-member-strip > .nc-altar-member-token {
+  padding: 1px 5px;
+  gap: 2px;
+}
+
+.nc-altar-option--offer > .nc-altar-downside > .nc-altar-net-preview {
+  background: transparent;
+  padding: 2px 0 2px 8px;
+}
+
+.nc-altar-option--leave > .nc-altar-downside.nc-altar-downside--leave > .nc-altar-leave-note {
+  background: transparent;
+  border-left: none;
+  border-top: 1px solid rgba(154, 176, 218, 0.96);
+  padding: 6px 2px 0;
 }
 
 /* ==========================================================================
@@ -15318,6 +15352,38 @@
       rgba(11, 15, 26, 0.99) 48%,
       #0B0F1A 100%
     );
+  }
+
+  /* R69-B8S R3 (16781 R132 Ugliest #2 + [R142-1/R2-1][P1]): On 720p single-banner returning BaseCamp (first-guide[hidden]), allow loadout-section (min-height: 167px <= 209px@1121x681; overflow: hidden) -> relics group (flex: 0 100 auto; min-height: 66px = 1 border + 3 pad + 15 label + 2 gap + 44 chips + 1px subpixel margin -> 0px overlap with detail) -> chips (flex-shrink: 100 down to 44px, max-height: 114px) -> detail (flex: 0 1 auto; min-height: 48px; overflow-y: auto) so normal 1280x720 reveals all 5 relic rows (110px <= 114px, 0 scrollbars) while tight 1121x681 / 9-line relic detail stays internally scrollable and NEVER overlaps chips or sticky embark-bar (preserving r69-b8n 88px baseline above) */
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section {
+    flex: 0 1 auto;
+    min-height: 167px;
+    overflow: hidden;
+  }
+
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-group:not(.nc-basecamp-loadout-group--relics),
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-group--relics > .nc-basecamp-loadout-label {
+    flex-shrink: 0;
+  }
+
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-group--relics {
+    flex: 0 100 auto;
+    min-height: 66px;
+  }
+
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-group--relics > .nc-basecamp-loadout-chips {
+    flex: 0 100 auto;
+    min-height: 44px;
+    max-height: 114px;
+  }
+
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail {
+    flex: 0 1 auto;
+    min-height: 48px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   }
 }
 

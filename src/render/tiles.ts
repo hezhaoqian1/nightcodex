@@ -762,6 +762,219 @@ const SEAL_COURT_INLAY_TWO_PI_OVER_PERIOD = (Math.PI * 2) / SEAL_COURT_INLAY_PER
 const PHASE_SEED_SEAL_COURT_CADENCE_STR = 'seal_cadence:f3:';
 const PHASE_SEED_SEAL_COURT_CADENCE = hashVisualSeed(PHASE_SEED_SEAL_COURT_CADENCE_STR);
 
+export type ChamberFramingFloor = 2 | 4 | 5;
+export type ChamberFramingRoomMarker = FramedSpecialRoomMarker | 'secret';
+
+export interface ChamberFramingPigment {
+  readonly apron: string;
+  readonly rail: string;
+}
+
+interface ChamberFramingCellWithAxis {
+  readonly corridorAxis?: unknown;
+}
+
+/**
+ * 2F/4F/5F Pass 2a-chamber-framing 3x3 special-room & revealed-secret framing pigments
+ * (3 floors x 7 room types = 42 slots / 41 unique hexes; strict floor hue isolation,
+ * L <= 0.024 on 2F & <= 0.022 on 4F/5F, WCAG AA CR >= 4.5:1 across N/P/D/T, dE76 >= 6.0).
+ */
+export const CHAMBER_FRAMING_PIGMENTS: Readonly<
+  Record<ChamberFramingFloor, Readonly<Record<ChamberFramingRoomMarker, ChamberFramingPigment>>>
+> = Object.freeze({
+  2: Object.freeze({
+    sanctuary: Object.freeze({ apron: '#06112E', rail: '#071436' }),
+    vault: Object.freeze({ apron: '#301503', rail: '#351803' }),
+    altar: Object.freeze({ apron: '#2C0840', rail: '#320A49' }),
+    relic: Object.freeze({ apron: '#100D36', rail: '#13103F' }),
+    elite: Object.freeze({ apron: '#421104', rail: '#481304' }),
+    boss: Object.freeze({ apron: '#4A080A', rail: '#52090B' }),
+    secret: Object.freeze({ apron: '#410929', rail: '#480B2E' }),
+  }),
+  4: Object.freeze({
+    sanctuary: Object.freeze({ apron: '#071C40', rail: '#08214A' }),
+    vault: Object.freeze({ apron: '#381D04', rail: '#3E2004' }),
+    altar: Object.freeze({ apron: '#36094E', rail: '#3D0B58' }),
+    relic: Object.freeze({ apron: '#171248', rail: '#1B1652' }),
+    elite: Object.freeze({ apron: '#461304', rail: '#4C1505' }),
+    boss: Object.freeze({ apron: '#4D0808', rail: '#540909' }),
+    secret: Object.freeze({ apron: '#47092D', rail: '#4E0B32' }),
+  }),
+  5: Object.freeze({
+    sanctuary: Object.freeze({ apron: '#04271D', rail: '#042D22' }),
+    vault: Object.freeze({ apron: '#381E04', rail: '#3D2104' }),
+    altar: Object.freeze({ apron: '#420945', rail: '#480B4B' }),
+    relic: Object.freeze({ apron: '#061E41', rail: '#07234B' }),
+    elite: Object.freeze({ apron: '#461304', rail: '#4C1504' }),
+    boss: Object.freeze({ apron: '#4D080A', rail: '#54090B' }),
+    secret: Object.freeze({ apron: '#490923', rail: '#500B27' }),
+  }),
+});
+
+registerAlphaTableHexes([
+  CHAMBER_FRAMING_PIGMENTS[2].sanctuary.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].sanctuary.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].vault.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].vault.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].altar.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].altar.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].relic.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].relic.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].elite.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].elite.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].boss.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].boss.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].secret.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].secret.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].sanctuary.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].sanctuary.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].vault.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].vault.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].altar.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].altar.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].relic.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].relic.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].elite.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].elite.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].boss.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].boss.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].secret.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].secret.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].sanctuary.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].sanctuary.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].vault.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].vault.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].altar.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].altar.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].relic.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].relic.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].elite.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].elite.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].boss.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].boss.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].secret.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].secret.rail,
+]);
+
+/** Maximum simultaneous 2F/4F/5F 3x3 special-room chamber framing tiles per frame. */
+const MAX_CHAMBER_FRAMING_TILES = 48;
+/** Max grid cell count for zero-Map direct-indexed single-read neighbor caching (256x256). */
+const MAX_CHAMBER_FRAMING_DIRECT_GRID_CELLS = 65536;
+
+/** Flat stride per snapshotted cell in SCRATCH_CHAMBER_FRAMING_CELLS: [gx, gy, cellX, cellY, flags, framingCode]. */
+const CHAMBER_FRAMING_CELL_STRIDE = 6;
+/** Flat stride per framing draw in SCRATCH_CHAMBER_FRAMING_DRAWS: [rx, ry, markerCode, relDx, relDy, apronAlpha, railAlpha]. */
+const CHAMBER_FRAMING_DRAW_STRIDE = 7;
+
+const CHAMBER_FRAMING_FLAG_VISIBLE_WALKABLE = 1;
+const CHAMBER_FRAMING_FLAG_ELIGIBLE = 2;
+const CHAMBER_FRAMING_FLAG_CORRIDOR_FALSE = 4;
+const CHAMBER_FRAMING_FLAG_REVEALED_WALKABLE = 8;
+const CHAMBER_FRAMING_FLAG_KNOWN_WALL = 16;
+const CHAMBER_FRAMING_FLAG_PRESENT_NON_WALL = 32;
+
+const CHAMBER_FRAMING_NB_CODE_MASK = 7;
+const CHAMBER_FRAMING_NB_REVEALED_WALKABLE = 8;
+const CHAMBER_FRAMING_NB_KNOWN_WALL = 16;
+const CHAMBER_FRAMING_NB_PRESENT_NON_WALL = 32;
+const CHAMBER_FRAMING_NB_VISIBLE_WALKABLE = 64;
+
+/** Pass 1 priority parity + 7th anchor `secret` at bottom: boss(7) > elite(6) > vault(5) > altar(4) > sanctuary(3) > relic(2) > secret(1). */
+const CHAMBER_FRAMING_CODE_NONE = 0;
+const CHAMBER_FRAMING_CODE_SECRET = 1;
+const CHAMBER_FRAMING_CODE_RELIC = 2;
+const CHAMBER_FRAMING_CODE_SANCTUARY = 3;
+const CHAMBER_FRAMING_CODE_ALTAR = 4;
+const CHAMBER_FRAMING_CODE_VAULT = 5;
+const CHAMBER_FRAMING_CODE_ELITE = 6;
+const CHAMBER_FRAMING_CODE_BOSS = 7;
+
+const CHAMBER_FRAMING_F2_APRON_HEXES: ReadonlyArray<string> = Object.freeze([
+  '',
+  CHAMBER_FRAMING_PIGMENTS[2].secret.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].relic.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].sanctuary.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].altar.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].vault.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].elite.apron,
+  CHAMBER_FRAMING_PIGMENTS[2].boss.apron,
+]);
+const CHAMBER_FRAMING_F2_RAIL_HEXES: ReadonlyArray<string> = Object.freeze([
+  '',
+  CHAMBER_FRAMING_PIGMENTS[2].secret.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].relic.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].sanctuary.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].altar.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].vault.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].elite.rail,
+  CHAMBER_FRAMING_PIGMENTS[2].boss.rail,
+]);
+const CHAMBER_FRAMING_F4_APRON_HEXES: ReadonlyArray<string> = Object.freeze([
+  '',
+  CHAMBER_FRAMING_PIGMENTS[4].secret.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].relic.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].sanctuary.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].altar.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].vault.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].elite.apron,
+  CHAMBER_FRAMING_PIGMENTS[4].boss.apron,
+]);
+const CHAMBER_FRAMING_F4_RAIL_HEXES: ReadonlyArray<string> = Object.freeze([
+  '',
+  CHAMBER_FRAMING_PIGMENTS[4].secret.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].relic.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].sanctuary.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].altar.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].vault.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].elite.rail,
+  CHAMBER_FRAMING_PIGMENTS[4].boss.rail,
+]);
+const CHAMBER_FRAMING_F5_APRON_HEXES: ReadonlyArray<string> = Object.freeze([
+  '',
+  CHAMBER_FRAMING_PIGMENTS[5].secret.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].relic.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].sanctuary.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].altar.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].vault.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].elite.apron,
+  CHAMBER_FRAMING_PIGMENTS[5].boss.apron,
+]);
+const CHAMBER_FRAMING_F5_RAIL_HEXES: ReadonlyArray<string> = Object.freeze([
+  '',
+  CHAMBER_FRAMING_PIGMENTS[5].secret.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].relic.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].sanctuary.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].altar.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].vault.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].elite.rail,
+  CHAMBER_FRAMING_PIGMENTS[5].boss.rail,
+]);
+const CHAMBER_FRAMING_APRON_PEAKS: ReadonlyArray<number> = Object.freeze([
+  0, 0.84, 0.84, 0.84, 0.84, 0.84, 0.84, 0.86,
+]);
+const CHAMBER_FRAMING_RAIL_PEAKS: ReadonlyArray<number> = Object.freeze([
+  0, 0.86, 0.86, 0.86, 0.86, 0.86, 0.86, 0.88,
+]);
+
+const CHAMBER_FRAMING_PERIOD_SEC = 5.2;
+const CHAMBER_FRAMING_TWO_PI_OVER_PERIOD = (Math.PI * 2) / CHAMBER_FRAMING_PERIOD_SEC;
+const PHASE_SEED_CHAMBER_FRAMING_F2_STR = 'chamber_frame:f2:';
+const PHASE_SEED_CHAMBER_FRAMING_F2 = hashVisualSeed(PHASE_SEED_CHAMBER_FRAMING_F2_STR);
+const PHASE_SEED_CHAMBER_FRAMING_F4_STR = 'chamber_frame:f4:';
+const PHASE_SEED_CHAMBER_FRAMING_F4 = hashVisualSeed(PHASE_SEED_CHAMBER_FRAMING_F4_STR);
+const PHASE_SEED_CHAMBER_FRAMING_F5_STR = 'chamber_frame:f5:';
+const PHASE_SEED_CHAMBER_FRAMING_F5 = hashVisualSeed(PHASE_SEED_CHAMBER_FRAMING_F5_STR);
+
+/** Reusable flat numeric & standalone-dedup scratch buffers for 2F/4F/5F Pass 2a-chamber-framing. */
+const SCRATCH_CHAMBER_FRAMING_CELLS: number[] = [];
+const SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX = new Map<number | string, number>();
+const SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE: number[] = [];
+const SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED: number[] = [];
+const SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS: number[] = [];
+const SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX = new Map<number | string, number>();
+const SCRATCH_CHAMBER_FRAMING_DRAWS: number[] = [];
+const SCRATCH_CHAMBER_FRAMING_CLIP_CELLS: number[] = [];
+
 /** Precomputed per-mote phase, horizontal sway, and vertical rise fractions (strictly within [-1, 1] * maxDrift). */
 const COURTYARD_MOTE_PHASE_OFFSETS: readonly number[] = Object.freeze([0, 1 / 3, 2 / 3]);
 const COURTYARD_MOTE_BASE_X_FRAC: readonly number[] = Object.freeze([-0.34, 0.04, 0.36]);
@@ -6099,6 +6312,14 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_SEAL_CADENCE_OVERFLOW.length = 0;
   SCRATCH_SEAL_CADENCE_DRAWS.length = 0;
   SCRATCH_SEAL_CADENCE_CLIP_CELLS.length = 0;
+  SCRATCH_CHAMBER_FRAMING_CELLS.length = 0;
+  SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.clear();
+  SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE.length = 0;
+  SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED.length = 0;
+  SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length = 0;
+  SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.clear();
+  SCRATCH_CHAMBER_FRAMING_DRAWS.length = 0;
+  SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.length = 0;
 }
 
 /**
@@ -23577,6 +23798,1727 @@ function drawSealCourtCadenceOverlayInternal(
   }
 }
 
+function isChamberFramingAnchorMarker(marker: unknown): marker is ChamberFramingRoomMarker {
+  return marker === 'secret' || isFramedSpecialRoomMarker(marker);
+}
+
+/**
+ * Returns 2F/4F/5F chamber-framing priority & batch code (1..7) aligned with Pass 1
+ * `getFramedSpecialRoomPriority` plus 7th anchor `secret` at bottom:
+ * `boss(7) > elite(6) > vault(5) > altar(4) > sanctuary(3) > relic(2) > secret(1)`.
+ */
+function getChamberFramingCode(marker: ChamberFramingRoomMarker): number {
+  switch (marker) {
+    case 'boss':
+      return CHAMBER_FRAMING_CODE_BOSS;
+    case 'elite':
+      return CHAMBER_FRAMING_CODE_ELITE;
+    case 'vault':
+      return CHAMBER_FRAMING_CODE_VAULT;
+    case 'altar':
+      return CHAMBER_FRAMING_CODE_ALTAR;
+    case 'sanctuary':
+      return CHAMBER_FRAMING_CODE_SANCTUARY;
+    case 'relic':
+      return CHAMBER_FRAMING_CODE_RELIC;
+    case 'secret':
+      return CHAMBER_FRAMING_CODE_SECRET;
+    default:
+      return CHAMBER_FRAMING_CODE_NONE;
+  }
+}
+
+/**
+ * Resolves 2F/4F/5F framing code (0..7) matching Pass 1 `resolveEffectiveFramingMarker`
+ * precedence: checks explicit `framingMarker` BEFORE falling back to `marker`.
+ */
+function resolveChamberFramingCode(
+  rawMarker: unknown,
+  rawFramingMarker: unknown,
+): number {
+  if (isFramedSpecialRoomMarker(rawFramingMarker)) {
+    return getChamberFramingCode(rawFramingMarker);
+  }
+  if (isChamberFramingAnchorMarker(rawMarker)) {
+    return getChamberFramingCode(rawMarker);
+  }
+  return CHAMBER_FRAMING_CODE_NONE;
+}
+
+function packChamberFramingSnapshotFlags(flags: number, framingCode: number): number {
+  let packed = framingCode & CHAMBER_FRAMING_NB_CODE_MASK;
+  if ((flags & CHAMBER_FRAMING_FLAG_REVEALED_WALKABLE) !== 0) {
+    packed |= CHAMBER_FRAMING_NB_REVEALED_WALKABLE;
+  }
+  if ((flags & CHAMBER_FRAMING_FLAG_KNOWN_WALL) !== 0) {
+    packed |= CHAMBER_FRAMING_NB_KNOWN_WALL;
+  }
+  if ((flags & CHAMBER_FRAMING_FLAG_PRESENT_NON_WALL) !== 0) {
+    packed |= CHAMBER_FRAMING_NB_PRESENT_NON_WALL;
+  }
+  if ((flags & CHAMBER_FRAMING_FLAG_VISIBLE_WALKABLE) !== 0) {
+    packed |= CHAMBER_FRAMING_NB_VISIBLE_WALKABLE;
+  }
+  return packed;
+}
+
+function resetChamberFramingGridNeighborCache(): void {
+  for (let t = 0; t < SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED.length; t += 1) {
+    const touchedIdx = SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED[t];
+    if (touchedIdx !== undefined) {
+      SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[touchedIdx] = 0;
+    }
+  }
+  SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED.length = 0;
+}
+
+/**
+ * Packs a neighbor cell's revealed-walkable / known-wall / framingCode state single-read
+ * inside `try/catch`. Only `walkable === true && (fog === 'visible' || fog === 'explored')`
+ * can emit an anchor framing code (never unrevealed cracked secret walls or hidden cells).
+ */
+function packChamberFramingRawNeighborState(cell: DungeonRenderCell | undefined): number {
+  if (cell === undefined || cell === null || typeof cell !== 'object') {
+    return 0;
+  }
+  try {
+    const walkable: unknown = cell.walkable;
+    const fog: unknown = cell.fog;
+    const isRevealed = fog === 'visible' || fog === 'explored';
+    if (walkable === false && isRevealed) {
+      return CHAMBER_FRAMING_NB_KNOWN_WALL;
+    }
+    if (walkable === true && isRevealed) {
+      const rawMarker: unknown = cell.marker;
+      const rawFramingMarker: unknown = cell.framingMarker;
+      const framingCode = resolveChamberFramingCode(rawMarker, rawFramingMarker);
+      return (
+        framingCode |
+        CHAMBER_FRAMING_NB_REVEALED_WALKABLE |
+        CHAMBER_FRAMING_NB_PRESENT_NON_WALL |
+        (fog === 'visible' ? CHAMBER_FRAMING_NB_VISIBLE_WALKABLE : 0)
+      );
+    }
+    return CHAMBER_FRAMING_NB_PRESENT_NON_WALL;
+  } catch {
+    return 0;
+  }
+}
+
+function lookupChamberFramingNeighborState(
+  gx: number,
+  gy: number,
+  cellX: number,
+  cellY: number,
+  dx: number,
+  dy: number,
+  safeGridCells: ReadonlyArray<DungeonRenderCell | undefined> | null,
+  gridWidth: number,
+  gridHeight: number,
+  useGridNbCache: boolean,
+  validCellLookup: AnyCellLookup | null,
+  useAllCellsMap: boolean,
+  useStandaloneDedupMap: boolean,
+  deduplicate: boolean,
+): number {
+  const nx = gx + dx;
+  const ny = gy + dy;
+  if (!Number.isSafeInteger(nx) || !Number.isSafeInteger(ny)) {
+    return 0;
+  }
+  if (safeGridCells !== null) {
+    if (nx < 0 || nx >= gridWidth || ny < 0 || ny >= gridHeight) {
+      return 0;
+    }
+    const gridIdx = ny * gridWidth + nx;
+    if (useGridNbCache) {
+      const cached = SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[gridIdx];
+      if (cached !== undefined && cached !== 0) {
+        return cached - 1;
+      }
+      let packed = 0;
+      try {
+        packed = packChamberFramingRawNeighborState(safeGridCells[gridIdx]);
+      } catch {
+        packed = 0;
+      }
+      SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[gridIdx] = packed + 1;
+      SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED.push(gridIdx);
+      return packed;
+    }
+    const cacheKey = packCellCoord(nx, ny);
+    const cachedSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(cacheKey);
+    if (cachedSlot !== undefined) {
+      return SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[cachedSlot] ?? 0;
+    }
+    let packed = 0;
+    try {
+      packed = packChamberFramingRawNeighborState(safeGridCells[gridIdx]);
+    } catch {
+      packed = 0;
+    }
+    const slotIdx = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
+    SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(cacheKey, slotIdx);
+    SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(packed);
+    return packed;
+  }
+  if (validCellLookup !== null) {
+    const fx = cellX + dx;
+    const fy = cellY + dy;
+    const hasFiniteExact = Number.isFinite(fx) && Number.isFinite(fy);
+    if (deduplicate) {
+      const dedupSlot = SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.get(packCellCoord(nx, ny));
+      if (dedupSlot !== undefined) {
+        const dCellX = SCRATCH_CHAMBER_FRAMING_CELLS[dedupSlot + 2];
+        const dCellY = SCRATCH_CHAMBER_FRAMING_CELLS[dedupSlot + 3];
+        const dFlags = SCRATCH_CHAMBER_FRAMING_CELLS[dedupSlot + 4];
+        const dFraming = SCRATCH_CHAMBER_FRAMING_CELLS[dedupSlot + 5];
+        if (
+          dFlags !== undefined &&
+          dFraming !== undefined &&
+          ((hasFiniteExact && dCellX === fx && dCellY === fy) || (fx === nx && fy === ny))
+        ) {
+          return packChamberFramingSnapshotFlags(dFlags, dFraming);
+        }
+      }
+    }
+    const cacheKey = hasFiniteExact ? packCellCoord(fx, fy) : packCellCoord(nx, ny);
+    const cachedSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(cacheKey);
+    if (cachedSlot !== undefined) {
+      return SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[cachedSlot] ?? 0;
+    }
+    let found: DungeonRenderCell | undefined;
+    if (hasFiniteExact) {
+      found = getCellFromLookup(validCellLookup, fx, fy);
+    }
+    if (found === undefined && (cellX !== gx || cellY !== gy)) {
+      const intKey = packCellCoord(nx, ny);
+      if (deduplicate) {
+        const intDedupSlot = SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.get(intKey);
+        if (intDedupSlot !== undefined) {
+          const dFlags = SCRATCH_CHAMBER_FRAMING_CELLS[intDedupSlot + 4];
+          const dFraming = SCRATCH_CHAMBER_FRAMING_CELLS[intDedupSlot + 5];
+          if (dFlags !== undefined && dFraming !== undefined) {
+            const dPacked = packChamberFramingSnapshotFlags(dFlags, dFraming);
+            const fSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
+            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(cacheKey, fSlot);
+            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(dPacked);
+            return dPacked;
+          }
+        }
+      }
+      const intCachedSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(intKey);
+      if (intCachedSlot !== undefined) {
+        SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(cacheKey, intCachedSlot);
+        return SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[intCachedSlot] ?? 0;
+      }
+      found = getCellFromLookup(validCellLookup, nx, ny);
+      const packed = packChamberFramingRawNeighborState(found);
+      const slotIdx = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
+      SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(intKey, slotIdx);
+      SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(cacheKey, slotIdx);
+      SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(packed);
+      return packed;
+    }
+    const packed = packChamberFramingRawNeighborState(found);
+    const slotIdx = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
+    SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(cacheKey, slotIdx);
+    SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(packed);
+    return packed;
+  }
+  if (useAllCellsMap) {
+    const intKey = packCellCoord(nx, ny);
+    if (deduplicate) {
+      const dedupSlot = SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.get(intKey);
+      if (dedupSlot !== undefined) {
+        const dFlags = SCRATCH_CHAMBER_FRAMING_CELLS[dedupSlot + 4];
+        const dFraming = SCRATCH_CHAMBER_FRAMING_CELLS[dedupSlot + 5];
+        if (dFlags !== undefined && dFraming !== undefined) {
+          return packChamberFramingSnapshotFlags(dFlags, dFraming);
+        }
+      }
+    }
+    const slot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(intKey);
+    if (slot === undefined) {
+      return 0;
+    }
+    return SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[slot] ?? 0;
+  }
+  if (useStandaloneDedupMap) {
+    const slot = SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.get(packCellCoord(nx, ny));
+    if (slot === undefined) {
+      return 0;
+    }
+    const nFlags = SCRATCH_CHAMBER_FRAMING_CELLS[slot + 4];
+    const nFraming = SCRATCH_CHAMBER_FRAMING_CELLS[slot + 5];
+    if (nFlags === undefined || nFraming === undefined) {
+      return 0;
+    }
+    return packChamberFramingSnapshotFlags(nFlags, nFraming);
+  }
+  return 0;
+}
+
+function isChamberFramingInferredCorridor(
+  gx: number,
+  gy: number,
+  cellX: number,
+  cellY: number,
+  northState: number,
+  southState: number,
+  westState: number,
+  eastState: number,
+  safeGridCells: ReadonlyArray<DungeonRenderCell | undefined> | null,
+  gridWidth: number,
+  gridHeight: number,
+  useGridNbCache: boolean,
+  validCellLookup: AnyCellLookup | null,
+  useAllCellsMap: boolean,
+  useStandaloneDedupMap: boolean,
+  deduplicate: boolean,
+): boolean {
+  const hasNS =
+    (northState & CHAMBER_FRAMING_NB_KNOWN_WALL) !== 0 &&
+    (southState & CHAMBER_FRAMING_NB_KNOWN_WALL) !== 0;
+  const hasWE =
+    (westState & CHAMBER_FRAMING_NB_KNOWN_WALL) !== 0 &&
+    (eastState & CHAMBER_FRAMING_NB_KNOWN_WALL) !== 0;
+  if (hasNS === hasWE) {
+    return false;
+  }
+  const nwState = lookupChamberFramingNeighborState(
+    gx,
+    gy,
+    cellX,
+    cellY,
+    -1,
+    -1,
+    safeGridCells,
+    gridWidth,
+    gridHeight,
+    useGridNbCache,
+    validCellLookup,
+    useAllCellsMap,
+    useStandaloneDedupMap,
+    deduplicate,
+  );
+  const neState = lookupChamberFramingNeighborState(
+    gx,
+    gy,
+    cellX,
+    cellY,
+    1,
+    -1,
+    safeGridCells,
+    gridWidth,
+    gridHeight,
+    useGridNbCache,
+    validCellLookup,
+    useAllCellsMap,
+    useStandaloneDedupMap,
+    deduplicate,
+  );
+  const swState = lookupChamberFramingNeighborState(
+    gx,
+    gy,
+    cellX,
+    cellY,
+    -1,
+    1,
+    safeGridCells,
+    gridWidth,
+    gridHeight,
+    useGridNbCache,
+    validCellLookup,
+    useAllCellsMap,
+    useStandaloneDedupMap,
+    deduplicate,
+  );
+  const seState = lookupChamberFramingNeighborState(
+    gx,
+    gy,
+    cellX,
+    cellY,
+    1,
+    1,
+    safeGridCells,
+    gridWidth,
+    gridHeight,
+    useGridNbCache,
+    validCellLookup,
+    useAllCellsMap,
+    useStandaloneDedupMap,
+    deduplicate,
+  );
+  if (hasNS) {
+    const n2State = lookupChamberFramingNeighborState(
+      gx,
+      gy,
+      cellX,
+      cellY,
+      0,
+      -2,
+      safeGridCells,
+      gridWidth,
+      gridHeight,
+      useGridNbCache,
+      validCellLookup,
+      useAllCellsMap,
+      useStandaloneDedupMap,
+      deduplicate,
+    );
+    const s2State = lookupChamberFramingNeighborState(
+      gx,
+      gy,
+      cellX,
+      cellY,
+      0,
+      2,
+      safeGridCells,
+      gridWidth,
+      gridHeight,
+      useGridNbCache,
+      validCellLookup,
+      useAllCellsMap,
+      useStandaloneDedupMap,
+      deduplicate,
+    );
+    const northPillar =
+      (nwState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+      (neState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+      (n2State & CHAMBER_FRAMING_NB_PRESENT_NON_WALL) !== 0;
+    const southPillar =
+      (swState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+      (seState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+      (s2State & CHAMBER_FRAMING_NB_PRESENT_NON_WALL) !== 0;
+    if (northPillar || southPillar) {
+      return false;
+    }
+    return true;
+  }
+  const w2State = lookupChamberFramingNeighborState(
+    gx,
+    gy,
+    cellX,
+    cellY,
+    -2,
+    0,
+    safeGridCells,
+    gridWidth,
+    gridHeight,
+    useGridNbCache,
+    validCellLookup,
+    useAllCellsMap,
+    useStandaloneDedupMap,
+    deduplicate,
+  );
+  const e2State = lookupChamberFramingNeighborState(
+    gx,
+    gy,
+    cellX,
+    cellY,
+    2,
+    0,
+    safeGridCells,
+    gridWidth,
+    gridHeight,
+    useGridNbCache,
+    validCellLookup,
+    useAllCellsMap,
+    useStandaloneDedupMap,
+    deduplicate,
+  );
+  const westPillar =
+    (nwState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+    (swState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+    (w2State & CHAMBER_FRAMING_NB_PRESENT_NON_WALL) !== 0;
+  const eastPillar =
+    (neState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+    (seState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+    (e2State & CHAMBER_FRAMING_NB_PRESENT_NON_WALL) !== 0;
+  if (westPillar || eastPillar) {
+    return false;
+  }
+  return true;
+}
+
+function isChamberFramingTileFlooded(
+  mask: ReadonlyArray<boolean>,
+  gx: number,
+  gy: number,
+  gridWidth: number,
+  gridHeight: number,
+): boolean {
+  if (gx < 0 || gx >= gridWidth || gy < 0 || gy >= gridHeight) {
+    return false;
+  }
+  const idx = gy * gridWidth + gx;
+  try {
+    return mask[idx] === true;
+  } catch {
+    return true;
+  }
+}
+
+function traceChamberFramingApronPath(
+  ctx: CanvasRenderingContext2D,
+  floor: ChamberFramingFloor,
+  relDx: number,
+  relDy: number,
+  ix: number,
+  iy: number,
+  tileSize: number,
+): void {
+  const isCardinal = relDx === 0 || relDy === 0;
+  if (floor === 2) {
+    if (isCardinal) {
+      // 2F 12v fractured limestone stele-terrace cardinal apron
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.06);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.94, 0.06);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.94, 0.34);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.82, 0.34);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.82, 0.52);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.58, 0.52);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.54, 0.44);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.46, 0.44);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.42, 0.52);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.18, 0.52);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.18, 0.34);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.34);
+      ctx.closePath();
+    } else {
+      // 2F 8v double-stepped corner stair
+      sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.06);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.56, 0.06);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.56, 0.22);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.4, 0.22);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.4, 0.4);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.22, 0.4);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.22, 0.56);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.56);
+      ctx.closePath();
+    }
+    return;
+  }
+  if (floor === 4) {
+    if (isCardinal) {
+      // 4F 6v chamfered dry-weir trapezoidal bulkhead
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.06);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.94, 0.06);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.94, 0.26);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.76, 0.5);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.24, 0.5);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.26);
+      ctx.closePath();
+    } else {
+      // 4F 5v 45deg weir deflector corner
+      sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.06);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.56, 0.06);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.56, 0.2);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.2, 0.56);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.56);
+      ctx.closePath();
+    }
+    return;
+  }
+  if (isCardinal) {
+    // 5F 8v 5-facet harmonic-chime octant prow
+    sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.06);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.94, 0.06);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.94, 0.24);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.8, 0.44);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.62, 0.54);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.38, 0.54);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.2, 0.44);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.24);
+    ctx.closePath();
+  } else {
+    // 5F 6v 3-facet octant wedge
+    sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.06);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.56, 0.06);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.52, 0.24);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.4, 0.4);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.24, 0.52);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.56);
+    ctx.closePath();
+  }
+}
+
+function traceChamberFramingRailPath(
+  ctx: CanvasRenderingContext2D,
+  floor: ChamberFramingFloor,
+  relDx: number,
+  relDy: number,
+  ix: number,
+  iy: number,
+  tileSize: number,
+): void {
+  const isCardinal = relDx === 0 || relDy === 0;
+  if (floor === 2) {
+    if (isCardinal) {
+      // 2F chipped split lintel + stepped terrace bar + twin epitaph brackets
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.14);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.44, 0.14);
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.56, 0.14);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.94, 0.14);
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.14, 0.28);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.24, 0.28);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.24, 0.44);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.76, 0.44);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.76, 0.28);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.86, 0.28);
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.38, 0.2);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.34, 0.2);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.34, 0.36);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.38, 0.36);
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.62, 0.2);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.66, 0.2);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.66, 0.36);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.62, 0.36);
+    } else {
+      // 2F double-stepped stair rail + chisel mark
+      sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.46);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.16, 0.46);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.16, 0.32);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.32, 0.32);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.32, 0.16);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.46, 0.16);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.46, 0.06);
+      sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.12, 0.12);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.24, 0.24);
+    }
+    return;
+  }
+  if (floor === 4) {
+    if (isCardinal) {
+      // 4F twin sluice-lock tracks + 3 perpendicular sluice cleats
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.08, 0.15);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.92, 0.15);
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.24, 0.41);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.76, 0.41);
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.3, 0.15);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.3, 0.41);
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.5, 0.15);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.5, 0.41);
+      sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.7, 0.15);
+      sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.7, 0.41);
+    } else {
+      // 4F outer + inner 45deg sluice-lock elbows
+      sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.46);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.16, 0.46);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.46, 0.16);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.46, 0.06);
+      sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.06, 0.24);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.14, 0.24);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.24, 0.14);
+      sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.24, 0.06);
+    }
+    return;
+  }
+  if (isCardinal) {
+    // 5F inner chime collar + faceted octant rib + twin tuning-fork prongs
+    sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.12, 0.14);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.88, 0.14);
+    sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.14, 0.24);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.26, 0.38);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.41, 0.46);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.59, 0.46);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.74, 0.38);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.86, 0.24);
+    sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.42, 0.14);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.42, 0.36);
+    sealCadenceMoveCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.58, 0.14);
+    sealCadenceLineCardinal(ctx, relDx, relDy, ix, iy, tileSize, 0.58, 0.36);
+  } else {
+    // 5F inner faceted octant rib + diagonal Y-prong
+    sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.1, 0.46);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.24, 0.42);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.34, 0.34);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.42, 0.24);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.46, 0.1);
+    sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.1, 0.1);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.22, 0.22);
+    sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.22, 0.22);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.34, 0.2);
+    sealCadenceMoveCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.22, 0.22);
+    sealCadenceLineCorner(ctx, relDx, relDy, ix, iy, tileSize, 0.2, 0.34);
+  }
+}
+
+/**
+ * Renders 2F/4F/5F Pass 2a-chamber-framing 3x3 architectural aprons & inlaid rails for all
+ * 6 framed special room types plus revealed walkable `'secret'` chambers (`ts >= 16`, cap 48).
+ * Skips flooded 4F cells pre-cap, uses pure polygonal paths (0 `arc()`, 0 `'lighter'`,
+ * 0 `withAlpha()`, single run-merged FoW clip, zero per-frame heap allocations).
+ */
+export function drawSpecialRoomChamberFramingOverlay(
+  ctx: CanvasRenderingContext2D,
+  visibleWalkableCells: ReadonlyArray<DungeonRenderCell>,
+  originX: number,
+  originY: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  timeSec: number,
+  viewportWidth?: number,
+  viewportHeight?: number,
+  gridCells?: ReadonlyArray<DungeonRenderCell | undefined> | null,
+  gridWidth?: number,
+  gridHeight?: number,
+  cellLookup?: ReadonlyMap<string, DungeonRenderCell> | null,
+  allCells?: ReadonlyArray<DungeonRenderCell> | null,
+  corrodeTideMask?: ReadonlyArray<boolean> | null,
+): void {
+  drawSpecialRoomChamberFramingOverlayInternal(
+    ctx,
+    visibleWalkableCells,
+    originX,
+    originY,
+    tileSize,
+    theme,
+    timeSec,
+    viewportWidth,
+    viewportHeight,
+    gridCells ?? null,
+    gridWidth ?? 0,
+    gridHeight ?? 0,
+    sanitizePublicCellLookup(cellLookup),
+    allCells ?? null,
+    corrodeTideMask ?? null,
+    true,
+  );
+}
+
+function drawSpecialRoomChamberFramingOverlayInternal(
+  ctx: CanvasRenderingContext2D,
+  visibleWalkableCells: ReadonlyArray<DungeonRenderCell>,
+  originX: number,
+  originY: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  timeSec: number,
+  viewportWidth: number | undefined,
+  viewportHeight: number | undefined,
+  gridCells: ReadonlyArray<DungeonRenderCell | undefined> | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: AnyCellLookup | null,
+  allCells: ReadonlyArray<DungeonRenderCell> | null,
+  corrodeTideMask: ReadonlyArray<boolean> | null,
+  deduplicate: boolean,
+  exploredWalkableCells: ReadonlyArray<DungeonRenderCell> | null = null,
+): void {
+  let hasRequiredCtx = false;
+  try {
+    hasRequiredCtx = hasBasicCanvasCtx(ctx) && typeof ctx.closePath === 'function';
+  } catch {
+    return;
+  }
+  if (!hasRequiredCtx || theme === null || theme === undefined || typeof theme !== 'object') {
+    return;
+  }
+  let themeFloor: unknown;
+  try {
+    themeFloor = theme.floor;
+  } catch {
+    return;
+  }
+  if (themeFloor !== 2 && themeFloor !== 4 && themeFloor !== 5) {
+    return;
+  }
+  if (
+    !Number.isFinite(originX) ||
+    !Number.isFinite(originY) ||
+    !Number.isFinite(tileSize) ||
+    tileSize < 16 ||
+    !Number.isFinite(tileSize * 100)
+  ) {
+    return;
+  }
+
+  const visibleLen = readSafeCellListLength(visibleWalkableCells);
+  if (visibleLen === 0) {
+    return;
+  }
+
+  if (
+    viewportWidth !== undefined &&
+    (typeof viewportWidth !== 'number' || !Number.isFinite(viewportWidth) || viewportWidth <= 0)
+  ) {
+    return;
+  }
+  if (
+    viewportHeight !== undefined &&
+    (typeof viewportHeight !== 'number' || !Number.isFinite(viewportHeight) || viewportHeight <= 0)
+  ) {
+    return;
+  }
+  const hasViewportBounds = viewportWidth !== undefined && viewportHeight !== undefined;
+  const vpW = hasViewportBounds ? viewportWidth : 0;
+  const vpH = hasViewportBounds ? viewportHeight : 0;
+
+  const scale = tileSize / TILE_METRICS.size;
+  const scaledRailLw = 1.45 * scale;
+  const railLw = Number.isFinite(scaledRailLw)
+    ? Math.min(Math.max(0.95, scaledRailLw), tileSize * 0.05)
+    : Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(scale) || !Number.isFinite(railLw) || railLw <= 0) {
+    return;
+  }
+
+  const hasValidDims =
+    Number.isInteger(gridWidth) &&
+    Number.isInteger(gridHeight) &&
+    gridWidth > 0 &&
+    gridHeight > 0 &&
+    Number.isSafeInteger(gridWidth * gridHeight);
+  let validCorrodeTideMask: ReadonlyArray<boolean> | null = null;
+  if (themeFloor === 4 && corrodeTideMask !== null && corrodeTideMask !== undefined) {
+    if (typeof corrodeTideMask !== 'object') {
+      return;
+    }
+    let maskLen: unknown = 0;
+    try {
+      maskLen = corrodeTideMask.length;
+    } catch {
+      return;
+    }
+    if (
+      hasValidDims &&
+      typeof maskLen === 'number' &&
+      Number.isSafeInteger(maskLen) &&
+      maskLen >= gridWidth * gridHeight
+    ) {
+      validCorrodeTideMask = corrodeTideMask;
+    }
+  }
+
+  const baseAlpha = readSafeGlobalAlpha(ctx);
+  if (baseAlpha <= 0) {
+    return;
+  }
+
+  const safeT = normalizeTime(timeSec);
+  const floor: ChamberFramingFloor = themeFloor;
+  const phaseSeedHash =
+    floor === 2
+      ? PHASE_SEED_CHAMBER_FRAMING_F2
+      : floor === 4
+        ? PHASE_SEED_CHAMBER_FRAMING_F4
+        : PHASE_SEED_CHAMBER_FRAMING_F5;
+  const phaseSeedStr =
+    floor === 2
+      ? PHASE_SEED_CHAMBER_FRAMING_F2_STR
+      : floor === 4
+        ? PHASE_SEED_CHAMBER_FRAMING_F4_STR
+        : PHASE_SEED_CHAMBER_FRAMING_F5_STR;
+  const apronHexes =
+    floor === 2
+      ? CHAMBER_FRAMING_F2_APRON_HEXES
+      : floor === 4
+        ? CHAMBER_FRAMING_F4_APRON_HEXES
+        : CHAMBER_FRAMING_F5_APRON_HEXES;
+  const railHexes =
+    floor === 2
+      ? CHAMBER_FRAMING_F2_RAIL_HEXES
+      : floor === 4
+        ? CHAMBER_FRAMING_F4_RAIL_HEXES
+        : CHAMBER_FRAMING_F5_RAIL_HEXES;
+
+  const safeGridCells = hasSafeGridCells(gridCells, gridWidth, gridHeight) ? gridCells : null;
+  const useGridNbCache =
+    safeGridCells !== null && gridWidth * gridHeight <= MAX_CHAMBER_FRAMING_DIRECT_GRID_CELLS;
+  const validCellLookup: AnyCellLookup | null =
+    safeGridCells === null ? resolveSafeCellLookup(cellLookup) : null;
+  const allCellsLen =
+    safeGridCells === null &&
+    validCellLookup === null &&
+    !(deduplicate && allCells === visibleWalkableCells)
+      ? readSafeCellListLength(allCells)
+      : 0;
+  const useAllCellsMap = safeGridCells === null && validCellLookup === null && allCellsLen > 0;
+  const useStandaloneDedupMap =
+    safeGridCells === null && validCellLookup === null && !useAllCellsMap && deduplicate;
+  const useNeighborMapCache =
+    useAllCellsMap || validCellLookup !== null || (safeGridCells !== null && !useGridNbCache);
+
+  SCRATCH_CHAMBER_FRAMING_CELLS.length = 0;
+  if (deduplicate) {
+    SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.clear();
+  }
+  if (SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED.length > 0) {
+    resetChamberFramingGridNeighborCache();
+  }
+  SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length = 0;
+  if (useNeighborMapCache) {
+    SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.clear();
+  }
+  SCRATCH_CHAMBER_FRAMING_DRAWS.length = 0;
+  SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.length = 0;
+
+  const maxDrawFlatLen = MAX_CHAMBER_FRAMING_TILES * CHAMBER_FRAMING_DRAW_STRIDE;
+
+  try {
+    // 0. Single-read TOCTOU-safe snapshot of visibleWalkableCells into flat stride-6
+    //    SCRATCH_CHAMBER_FRAMING_CELLS ([gx, gy, cellX, cellY, flags, framingCode]).
+    //    Defer Map.prototype.set dedup/neighbor indexing until we confirm at least one eligible
+    //    target AND at least one possible anchor exist (guaranteeing 0 Map.set on anchorless
+    //    steady-state !hasValidGrid frames).
+    let hasEligibleTarget = false;
+    let hasVisibleAnchor = false;
+    for (let i = 0; i < visibleLen; i += 1) {
+      let cell: DungeonRenderCell | undefined;
+      let cellX = Number.NaN;
+      let cellY = Number.NaN;
+      try {
+        const raw = visibleWalkableCells[i];
+        if (raw === undefined || raw === null || typeof raw !== 'object') {
+          continue;
+        }
+        cell = raw;
+        cellX = raw.x;
+        cellY = raw.y;
+      } catch {
+        continue;
+      }
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+        continue;
+      }
+      const gx = Math.round(cellX) + 0;
+      const gy = Math.round(cellY) + 0;
+      if (!Number.isSafeInteger(gx) || !Number.isSafeInteger(gy)) {
+        continue;
+      }
+
+      let flags = 0;
+      let framingCode = CHAMBER_FRAMING_CODE_NONE;
+      try {
+        const walkable: unknown = cell.walkable;
+        const fog: unknown = cell.fog;
+        const rawMarker: unknown = cell.marker;
+        const rawFramingMarker: unknown = cell.framingMarker;
+        const rawIsCorridor: unknown = cell.isCorridor;
+        const rawCorridorAxis: unknown = (cell as ChamberFramingCellWithAxis).corridorAxis;
+
+        const isRevealed = fog === 'visible' || fog === 'explored';
+        if (walkable === false && isRevealed) {
+          flags = CHAMBER_FRAMING_FLAG_KNOWN_WALL;
+        } else if (walkable === true && isRevealed) {
+          flags = CHAMBER_FRAMING_FLAG_REVEALED_WALKABLE | CHAMBER_FRAMING_FLAG_PRESENT_NON_WALL;
+          framingCode = resolveChamberFramingCode(rawMarker, rawFramingMarker);
+          if (fog === 'visible') {
+            flags |= CHAMBER_FRAMING_FLAG_VISIBLE_WALKABLE;
+            if (rawIsCorridor === false) {
+              flags |= CHAMBER_FRAMING_FLAG_CORRIDOR_FALSE;
+            }
+            const isExplicitCorridor =
+              rawIsCorridor === true ||
+              rawCorridorAxis === 'horizontal' ||
+              rawCorridorAxis === 'vertical';
+            const hasAnyOwnOrFramingMarker =
+              rawMarker !== 'none' ||
+              rawFramingMarker === 'boss' ||
+              rawFramingMarker === 'exit' ||
+              isChamberFramingAnchorMarker(rawFramingMarker) ||
+              hasKnownRoomMarkerStyle(rawFramingMarker);
+            if (!hasAnyOwnOrFramingMarker && !isExplicitCorridor) {
+              flags |= CHAMBER_FRAMING_FLAG_ELIGIBLE;
+            }
+          }
+        } else {
+          flags = CHAMBER_FRAMING_FLAG_PRESENT_NON_WALL;
+        }
+      } catch {
+        flags = 0;
+        framingCode = CHAMBER_FRAMING_CODE_NONE;
+      }
+
+      if (framingCode !== CHAMBER_FRAMING_CODE_NONE) {
+        hasVisibleAnchor = true;
+      }
+      if ((flags & CHAMBER_FRAMING_FLAG_ELIGIBLE) !== 0) {
+        hasEligibleTarget = true;
+      }
+
+      if (
+        safeGridCells !== null &&
+        useGridNbCache &&
+        gx >= 0 &&
+        gx < gridWidth &&
+        gy >= 0 &&
+        gy < gridHeight
+      ) {
+        const nbPacked = packChamberFramingSnapshotFlags(flags, framingCode);
+        const gridIdx = gy * gridWidth + gx;
+        const prevCached = SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[gridIdx];
+        if (prevCached === undefined || prevCached === 0) {
+          SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED.push(gridIdx);
+        }
+        SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[gridIdx] = nbPacked + 1;
+      }
+
+      if (deduplicate || (flags & CHAMBER_FRAMING_FLAG_VISIBLE_WALKABLE) !== 0) {
+        SCRATCH_CHAMBER_FRAMING_CELLS.push(gx, gy, cellX, cellY, flags, framingCode);
+      }
+    }
+
+    const rawCellsLen = SCRATCH_CHAMBER_FRAMING_CELLS.length;
+    if (rawCellsLen === 0 || !hasEligibleTarget) {
+      return;
+    }
+
+    if (!hasVisibleAnchor) {
+      if (exploredWalkableCells !== null) {
+        // When valid-grid Uint16Array cache is active (`useGridNbCache` + `deduplicate === false`),
+        // proceed directly with 0 Map.prototype.set calls so border anchors outside the render pad
+        // remain framed identically to Pass 1 static inlays.
+        if (deduplicate || safeGridCells === null || !useGridNbCache) {
+          const expLen = readSafeCellListLength(exploredWalkableCells);
+          let hasBackingAnchor = false;
+          for (let i = 0; i < expLen; i += 1) {
+            try {
+              const rawExp = exploredWalkableCells[i];
+              if (rawExp === undefined || rawExp === null || typeof rawExp !== 'object') {
+                continue;
+              }
+              if (
+                resolveChamberFramingCode(rawExp.marker, rawExp.framingMarker) !==
+                CHAMBER_FRAMING_CODE_NONE
+              ) {
+                hasBackingAnchor = true;
+                break;
+              }
+            } catch {
+              continue;
+            }
+          }
+          // Also probe immediate 8-neighbors in safeGridCells / validCellLookup / allCells (0 Map.set, 0 allocs)
+          // so revealed walkable anchors lying 1 tile outside bufW/bufH (e.g. pad=0 direct fallback or scroll edge)
+          // are never dropped by the fast-bail.
+          if (!hasBackingAnchor && (safeGridCells !== null || validCellLookup !== null)) {
+            outerProbe: for (let i = 0; i < rawCellsLen; i += 6) {
+              const pFlags = SCRATCH_CHAMBER_FRAMING_CELLS[i + 4];
+              if (pFlags === undefined || (pFlags & CHAMBER_FRAMING_FLAG_ELIGIBLE) === 0) {
+                continue;
+              }
+              const pGx = SCRATCH_CHAMBER_FRAMING_CELLS[i];
+              const pGy = SCRATCH_CHAMBER_FRAMING_CELLS[i + 1];
+              const pCx = SCRATCH_CHAMBER_FRAMING_CELLS[i + 2];
+              const pCy = SCRATCH_CHAMBER_FRAMING_CELLS[i + 3];
+              if (
+                pGx === undefined ||
+                pGy === undefined ||
+                pCx === undefined ||
+                pCy === undefined
+              ) {
+                continue;
+              }
+              for (let dy = -1; dy <= 1; dy += 1) {
+                for (let dx = -1; dx <= 1; dx += 1) {
+                  if (dx === 0 && dy === 0) {
+                    continue;
+                  }
+                  const nx = pGx + dx;
+                  const ny = pGy + dy;
+                  let nb: DungeonRenderCell | undefined;
+                  if (safeGridCells !== null) {
+                    if (nx >= 0 && nx < gridWidth && ny >= 0 && ny < gridHeight) {
+                      try {
+                        nb = safeGridCells[ny * gridWidth + nx];
+                      } catch {
+                        nb = undefined;
+                      }
+                    }
+                  } else if (validCellLookup !== null) {
+                    const fx = pCx + dx;
+                    const fy = pCy + dy;
+                    if (Number.isFinite(fx) && Number.isFinite(fy)) {
+                      nb = getCellFromLookup(validCellLookup, fx, fy);
+                    }
+                    if (nb === undefined && (pCx !== pGx || pCy !== pGy)) {
+                      nb = getCellFromLookup(validCellLookup, nx, ny);
+                    }
+                  }
+                  if (nb === undefined || nb === null || typeof nb !== 'object') {
+                    continue;
+                  }
+                  try {
+                    const nbWalk: unknown = nb.walkable;
+                    const nbFog: unknown = nb.fog;
+                    if (
+                      nbWalk === true &&
+                      (nbFog === 'visible' || nbFog === 'explored') &&
+                      resolveChamberFramingCode(nb.marker, nb.framingMarker) !==
+                        CHAMBER_FRAMING_CODE_NONE
+                    ) {
+                      hasBackingAnchor = true;
+                      break outerProbe;
+                    }
+                  } catch {
+                    continue;
+                  }
+                }
+              }
+            }
+          } else if (!hasBackingAnchor && useAllCellsMap && allCells !== null) {
+            for (let i = 0; i < allCellsLen; i += 1) {
+              try {
+                const rawNb = allCells[i];
+                if (rawNb === undefined || rawNb === null || typeof rawNb !== 'object') {
+                  continue;
+                }
+                const nbWalk: unknown = rawNb.walkable;
+                const nbFog: unknown = rawNb.fog;
+                if (
+                  nbWalk === true &&
+                  (nbFog === 'visible' || nbFog === 'explored') &&
+                  resolveChamberFramingCode(rawNb.marker, rawNb.framingMarker) !==
+                    CHAMBER_FRAMING_CODE_NONE
+                ) {
+                  hasBackingAnchor = true;
+                  break;
+                }
+              } catch {
+                continue;
+              }
+            }
+          }
+          if (!hasBackingAnchor) {
+            return;
+          }
+        }
+      } else if (safeGridCells === null && validCellLookup === null && !useAllCellsMap) {
+        return;
+      }
+    }
+
+    if (safeGridCells !== null && !useGridNbCache) {
+      for (let i = 0; i < rawCellsLen; i += 6) {
+        const sGx = SCRATCH_CHAMBER_FRAMING_CELLS[i];
+        const sGy = SCRATCH_CHAMBER_FRAMING_CELLS[i + 1];
+        const sFlags = SCRATCH_CHAMBER_FRAMING_CELLS[i + 4];
+        const sCode = SCRATCH_CHAMBER_FRAMING_CELLS[i + 5];
+        if (
+          sGx === undefined ||
+          sGy === undefined ||
+          sFlags === undefined ||
+          sCode === undefined
+        ) {
+          continue;
+        }
+        if (sGx >= 0 && sGx < gridWidth && sGy >= 0 && sGy < gridHeight) {
+          const nbPacked = packChamberFramingSnapshotFlags(sFlags, sCode);
+          const nbKey = packCellCoord(sGx, sGy);
+          const prevSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(nbKey);
+          if (prevSlot !== undefined) {
+            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[prevSlot] = nbPacked;
+          } else {
+            const nbSlotIdx = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
+            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(nbKey, nbSlotIdx);
+            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(nbPacked);
+          }
+        }
+      }
+    }
+
+    if (deduplicate) {
+      let writeIdx = 0;
+      for (let readIdx = 0; readIdx < rawCellsLen; readIdx += 6) {
+        const rGx = SCRATCH_CHAMBER_FRAMING_CELLS[readIdx];
+        const rGy = SCRATCH_CHAMBER_FRAMING_CELLS[readIdx + 1];
+        const rCellX = SCRATCH_CHAMBER_FRAMING_CELLS[readIdx + 2];
+        const rCellY = SCRATCH_CHAMBER_FRAMING_CELLS[readIdx + 3];
+        const rFlags = SCRATCH_CHAMBER_FRAMING_CELLS[readIdx + 4];
+        const rFramingCode = SCRATCH_CHAMBER_FRAMING_CELLS[readIdx + 5];
+        if (
+          rGx === undefined ||
+          rGy === undefined ||
+          rCellX === undefined ||
+          rCellY === undefined ||
+          rFlags === undefined ||
+          rFramingCode === undefined
+        ) {
+          continue;
+        }
+        const coordKey = packCellCoord(rGx, rGy);
+        const existingIdx = SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.get(coordKey);
+        if (existingIdx !== undefined) {
+          SCRATCH_CHAMBER_FRAMING_CELLS[existingIdx] = rGx;
+          SCRATCH_CHAMBER_FRAMING_CELLS[existingIdx + 1] = rGy;
+          SCRATCH_CHAMBER_FRAMING_CELLS[existingIdx + 2] = rCellX;
+          SCRATCH_CHAMBER_FRAMING_CELLS[existingIdx + 3] = rCellY;
+          SCRATCH_CHAMBER_FRAMING_CELLS[existingIdx + 4] = rFlags;
+          SCRATCH_CHAMBER_FRAMING_CELLS[existingIdx + 5] = rFramingCode;
+        } else {
+          SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.set(coordKey, writeIdx);
+          if (writeIdx !== readIdx) {
+            SCRATCH_CHAMBER_FRAMING_CELLS[writeIdx] = rGx;
+            SCRATCH_CHAMBER_FRAMING_CELLS[writeIdx + 1] = rGy;
+            SCRATCH_CHAMBER_FRAMING_CELLS[writeIdx + 2] = rCellX;
+            SCRATCH_CHAMBER_FRAMING_CELLS[writeIdx + 3] = rCellY;
+            SCRATCH_CHAMBER_FRAMING_CELLS[writeIdx + 4] = rFlags;
+            SCRATCH_CHAMBER_FRAMING_CELLS[writeIdx + 5] = rFramingCode;
+          }
+          writeIdx += 6;
+        }
+      }
+      SCRATCH_CHAMBER_FRAMING_CELLS.length = writeIdx;
+    }
+
+    const cellsLen = SCRATCH_CHAMBER_FRAMING_CELLS.length;
+    if (cellsLen === 0) {
+      return;
+    }
+
+    // 0b. Snapshot standalone `allCells` last-wins when neither `gridCells` nor `cellLookup` was supplied.
+    if (useAllCellsMap && allCells !== null) {
+      for (let i = 0; i < allCellsLen; i += 1) {
+        let nbCell: DungeonRenderCell | undefined;
+        let nx = Number.NaN;
+        let ny = Number.NaN;
+        try {
+          const raw = allCells[i];
+          if (raw === undefined || raw === null || typeof raw !== 'object') {
+            continue;
+          }
+          nbCell = raw;
+          nx = raw.x;
+          ny = raw.y;
+        } catch {
+          continue;
+        }
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+          continue;
+        }
+        const ngx = Math.round(nx) + 0;
+        const ngy = Math.round(ny) + 0;
+        if (!Number.isSafeInteger(ngx) || !Number.isSafeInteger(ngy)) {
+          continue;
+        }
+        const nbKey = packCellCoord(ngx, ngy);
+        if (deduplicate && SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.has(nbKey)) {
+          continue;
+        }
+        const packed = packChamberFramingRawNeighborState(nbCell);
+        const existingSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(nbKey);
+        if (existingSlot !== undefined) {
+          SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[existingSlot] = packed;
+        } else {
+          const slotIdx = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
+          SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(nbKey, slotIdx);
+          SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(packed);
+        }
+      }
+    }
+
+    let unionMinX = Number.POSITIVE_INFINITY;
+    let unionMaxX = Number.NEGATIVE_INFINITY;
+    let unionMinY = Number.POSITIVE_INFINITY;
+    let unionMaxY = Number.NEGATIVE_INFINITY;
+    let activeCodeMask = 0;
+
+    // 1. Resolve up to MAX_CHAMBER_FRAMING_TILES = 48 visible unmarked room framing tiles
+    //    with pre-cap viewport & 4F-corrode-tide culling. Cardinal beats diagonal;
+    //    priority boss(7) > elite(6) > vault(5) > altar(4) > sanctuary(3) > relic(2) > secret(1).
+    for (
+      let i = 0;
+      i < cellsLen && SCRATCH_CHAMBER_FRAMING_DRAWS.length < maxDrawFlatLen;
+      i += CHAMBER_FRAMING_CELL_STRIDE
+    ) {
+      const gx = SCRATCH_CHAMBER_FRAMING_CELLS[i];
+      const gy = SCRATCH_CHAMBER_FRAMING_CELLS[i + 1];
+      const cellX = SCRATCH_CHAMBER_FRAMING_CELLS[i + 2];
+      const cellY = SCRATCH_CHAMBER_FRAMING_CELLS[i + 3];
+      const flags = SCRATCH_CHAMBER_FRAMING_CELLS[i + 4];
+      if (
+        gx === undefined ||
+        gy === undefined ||
+        cellX === undefined ||
+        cellY === undefined ||
+        flags === undefined ||
+        (flags & CHAMBER_FRAMING_FLAG_VISIBLE_WALKABLE) === 0 ||
+        (flags & CHAMBER_FRAMING_FLAG_ELIGIBLE) === 0
+      ) {
+        continue;
+      }
+      if (
+        cellX + 1 === cellX ||
+        cellX - 1 === cellX ||
+        cellY + 1 === cellY ||
+        cellY - 1 === cellY
+      ) {
+        continue;
+      }
+      const rx = originX + cellX * tileSize;
+      const ry = originY + cellY * tileSize;
+      if (!hasSafeFiniteTileRect(rx, ry, tileSize)) {
+        continue;
+      }
+      if (
+        hasViewportBounds &&
+        (rx + tileSize <= 0 || rx >= vpW || ry + tileSize <= 0 || ry >= vpH)
+      ) {
+        continue;
+      }
+      // 4F Corrode Tide pre-cap skip (fail-closed on throwing mask index)
+      if (
+        validCorrodeTideMask !== null &&
+        isChamberFramingTileFlooded(validCorrodeTideMask, gx, gy, gridWidth, gridHeight)
+      ) {
+        continue;
+      }
+
+      const northState = lookupChamberFramingNeighborState(
+        gx,
+        gy,
+        cellX,
+        cellY,
+        0,
+        -1,
+        safeGridCells,
+        gridWidth,
+        gridHeight,
+        useGridNbCache,
+        validCellLookup,
+        useAllCellsMap,
+        useStandaloneDedupMap,
+        deduplicate,
+      );
+      const westState = lookupChamberFramingNeighborState(
+        gx,
+        gy,
+        cellX,
+        cellY,
+        -1,
+        0,
+        safeGridCells,
+        gridWidth,
+        gridHeight,
+        useGridNbCache,
+        validCellLookup,
+        useAllCellsMap,
+        useStandaloneDedupMap,
+        deduplicate,
+      );
+      const eastState = lookupChamberFramingNeighborState(
+        gx,
+        gy,
+        cellX,
+        cellY,
+        1,
+        0,
+        safeGridCells,
+        gridWidth,
+        gridHeight,
+        useGridNbCache,
+        validCellLookup,
+        useAllCellsMap,
+        useStandaloneDedupMap,
+        deduplicate,
+      );
+      const southState = lookupChamberFramingNeighborState(
+        gx,
+        gy,
+        cellX,
+        cellY,
+        0,
+        1,
+        safeGridCells,
+        gridWidth,
+        gridHeight,
+        useGridNbCache,
+        validCellLookup,
+        useAllCellsMap,
+        useStandaloneDedupMap,
+        deduplicate,
+      );
+
+      if (
+        (flags & CHAMBER_FRAMING_FLAG_CORRIDOR_FALSE) === 0 &&
+        isChamberFramingInferredCorridor(
+          gx,
+          gy,
+          cellX,
+          cellY,
+          northState,
+          southState,
+          westState,
+          eastState,
+          safeGridCells,
+          gridWidth,
+          gridHeight,
+          useGridNbCache,
+          validCellLookup,
+          useAllCellsMap,
+          useStandaloneDedupMap,
+          deduplicate,
+        )
+      ) {
+        continue;
+      }
+
+      let bestCode = 0;
+      let bestRelDx = 0;
+      let bestRelDy = 0;
+      let bestAnchorVisible = false;
+
+      // Cardinal scan in ascending (nb.y, nb.x) order: North, West, East, South.
+      const northWalk = (northState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0;
+      const northCode = northWalk ? northState & CHAMBER_FRAMING_NB_CODE_MASK : 0;
+      if (northCode > bestCode) {
+        bestCode = northCode;
+        bestRelDx = 0;
+        bestRelDy = 1;
+        bestAnchorVisible = (northState & CHAMBER_FRAMING_NB_VISIBLE_WALKABLE) !== 0;
+      }
+      const westWalk = (westState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0;
+      const westCode = westWalk ? westState & CHAMBER_FRAMING_NB_CODE_MASK : 0;
+      if (westCode > bestCode) {
+        bestCode = westCode;
+        bestRelDx = 1;
+        bestRelDy = 0;
+        bestAnchorVisible = (westState & CHAMBER_FRAMING_NB_VISIBLE_WALKABLE) !== 0;
+      }
+      const eastWalk = (eastState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0;
+      const eastCode = eastWalk ? eastState & CHAMBER_FRAMING_NB_CODE_MASK : 0;
+      if (eastCode > bestCode) {
+        bestCode = eastCode;
+        bestRelDx = -1;
+        bestRelDy = 0;
+        bestAnchorVisible = (eastState & CHAMBER_FRAMING_NB_VISIBLE_WALKABLE) !== 0;
+      }
+      const southWalk = (southState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0;
+      const southCode = southWalk ? southState & CHAMBER_FRAMING_NB_CODE_MASK : 0;
+      if (southCode > bestCode) {
+        bestCode = southCode;
+        bestRelDx = 0;
+        bestRelDy = -1;
+        bestAnchorVisible = (southState & CHAMBER_FRAMING_NB_VISIBLE_WALKABLE) !== 0;
+      }
+
+      // Diagonal scan in ascending (nb.y, nb.x) order: NW, NE, SW, SE (requires >=1 shared orthogonal revealed walkable connector).
+      if (bestCode === 0 && (northWalk || westWalk || eastWalk || southWalk)) {
+        if (northWalk || westWalk) {
+          const nwState = lookupChamberFramingNeighborState(
+            gx,
+            gy,
+            cellX,
+            cellY,
+            -1,
+            -1,
+            safeGridCells,
+            gridWidth,
+            gridHeight,
+            useGridNbCache,
+            validCellLookup,
+            useAllCellsMap,
+            useStandaloneDedupMap,
+            deduplicate,
+          );
+          const nwCode =
+            (nwState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0
+              ? nwState & CHAMBER_FRAMING_NB_CODE_MASK
+              : 0;
+          if (nwCode > bestCode) {
+            bestCode = nwCode;
+            bestRelDx = 1;
+            bestRelDy = 1;
+            bestAnchorVisible = (nwState & CHAMBER_FRAMING_NB_VISIBLE_WALKABLE) !== 0;
+          }
+        }
+        if (northWalk || eastWalk) {
+          const neState = lookupChamberFramingNeighborState(
+            gx,
+            gy,
+            cellX,
+            cellY,
+            1,
+            -1,
+            safeGridCells,
+            gridWidth,
+            gridHeight,
+            useGridNbCache,
+            validCellLookup,
+            useAllCellsMap,
+            useStandaloneDedupMap,
+            deduplicate,
+          );
+          const neCode =
+            (neState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0
+              ? neState & CHAMBER_FRAMING_NB_CODE_MASK
+              : 0;
+          if (neCode > bestCode) {
+            bestCode = neCode;
+            bestRelDx = -1;
+            bestRelDy = 1;
+            bestAnchorVisible = (neState & CHAMBER_FRAMING_NB_VISIBLE_WALKABLE) !== 0;
+          }
+        }
+        if (southWalk || westWalk) {
+          const swState = lookupChamberFramingNeighborState(
+            gx,
+            gy,
+            cellX,
+            cellY,
+            -1,
+            1,
+            safeGridCells,
+            gridWidth,
+            gridHeight,
+            useGridNbCache,
+            validCellLookup,
+            useAllCellsMap,
+            useStandaloneDedupMap,
+            deduplicate,
+          );
+          const swCode =
+            (swState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0
+              ? swState & CHAMBER_FRAMING_NB_CODE_MASK
+              : 0;
+          if (swCode > bestCode) {
+            bestCode = swCode;
+            bestRelDx = 1;
+            bestRelDy = -1;
+            bestAnchorVisible = (swState & CHAMBER_FRAMING_NB_VISIBLE_WALKABLE) !== 0;
+          }
+        }
+        if (southWalk || eastWalk) {
+          const seState = lookupChamberFramingNeighborState(
+            gx,
+            gy,
+            cellX,
+            cellY,
+            1,
+            1,
+            safeGridCells,
+            gridWidth,
+            gridHeight,
+            useGridNbCache,
+            validCellLookup,
+            useAllCellsMap,
+            useStandaloneDedupMap,
+            deduplicate,
+          );
+          const seCode =
+            (seState & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0
+              ? seState & CHAMBER_FRAMING_NB_CODE_MASK
+              : 0;
+          if (seCode > bestCode) {
+            bestCode = seCode;
+            bestRelDx = -1;
+            bestRelDy = -1;
+            bestAnchorVisible = (seState & CHAMBER_FRAMING_NB_VISIBLE_WALKABLE) !== 0;
+          }
+        }
+      }
+
+      if (bestCode === 0) {
+        continue;
+      }
+
+      // Live visible anchors breathe harmonically over 5.2s; remembered explored-fog anchors
+      // hold a quiet static resting shimmer (0 timeSec drift, preserving explored-fog stillness).
+      let breath = 0;
+      if (bestAnchorVisible) {
+        const phaseRad =
+          ((hashGridSeed(phaseSeedHash, phaseSeedStr, gx, gy) % 1000) / 1000) * (Math.PI * 2);
+        breath = 0.5 - 0.5 * Math.cos(safeT * CHAMBER_FRAMING_TWO_PI_OVER_PERIOD + phaseRad);
+      }
+      const apronPeak = CHAMBER_FRAMING_APRON_PEAKS[bestCode] ?? 0;
+      const railPeak = CHAMBER_FRAMING_RAIL_PEAKS[bestCode] ?? 0;
+      const apronAlpha = apronPeak * (0.88 + 0.12 * breath);
+      const railAlpha = railPeak * (0.86 + 0.14 * breath);
+      if (
+        !Number.isFinite(apronAlpha) ||
+        !Number.isFinite(railAlpha) ||
+        apronAlpha <= 0 ||
+        railAlpha <= 0
+      ) {
+        continue;
+      }
+
+      activeCodeMask |= 1 << bestCode;
+      SCRATCH_CHAMBER_FRAMING_DRAWS.push(
+        rx,
+        ry,
+        bestCode,
+        bestRelDx,
+        bestRelDy,
+        apronAlpha,
+        railAlpha,
+      );
+      if (rx < unionMinX) unionMinX = rx;
+      if (rx + tileSize > unionMaxX) unionMaxX = rx + tileSize;
+      if (ry < unionMinY) unionMinY = ry;
+      if (ry + tileSize > unionMaxY) unionMaxY = ry + tileSize;
+    }
+
+    const drawLen = SCRATCH_CHAMBER_FRAMING_DRAWS.length;
+    if (
+      drawLen === 0 ||
+      !Number.isFinite(unionMinX) ||
+      !Number.isFinite(unionMaxX) ||
+      !Number.isFinite(unionMinY) ||
+      !Number.isFinite(unionMaxY)
+    ) {
+      return;
+    }
+
+    // 2. Unified single-clip run-merged FoW clip across snapshotted visible walkable tiles.
+    let canClip = false;
+    try {
+      canClip = typeof ctx.rect === 'function' && typeof ctx.clip === 'function';
+    } catch {
+      canClip = false;
+    }
+    if (canClip) {
+      SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.length = 0;
+      for (let j = 0; j < cellsLen; j += CHAMBER_FRAMING_CELL_STRIDE) {
+        const cellX = SCRATCH_CHAMBER_FRAMING_CELLS[j + 2];
+        const cellY = SCRATCH_CHAMBER_FRAMING_CELLS[j + 3];
+        const flags = SCRATCH_CHAMBER_FRAMING_CELLS[j + 4];
+        if (
+          cellX === undefined ||
+          cellY === undefined ||
+          flags === undefined ||
+          (flags & CHAMBER_FRAMING_FLAG_VISIBLE_WALKABLE) === 0
+        ) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        if (!hasSafeFiniteTileRect(rx, ry, tileSize)) {
+          continue;
+        }
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (hasViewportBounds && (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH)) {
+          continue;
+        }
+        if (rxEnd <= unionMinX || rx >= unionMaxX || ryEnd <= unionMinY || ry >= unionMaxY) {
+          continue;
+        }
+        let hitsActive = false;
+        for (let k = 0; k < drawLen; k += CHAMBER_FRAMING_DRAW_STRIDE) {
+          const ix = SCRATCH_CHAMBER_FRAMING_DRAWS[k];
+          const iy = SCRATCH_CHAMBER_FRAMING_DRAWS[k + 1];
+          if (ix === undefined || iy === undefined) {
+            continue;
+          }
+          if (rxEnd > ix && rx < ix + tileSize && ryEnd > iy && ry < iy + tileSize) {
+            hitsActive = true;
+            break;
+          }
+        }
+        if (!hitsActive) {
+          continue;
+        }
+        SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.push(cellY, cellX, rx, ry);
+      }
+      if (SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.length === 0) {
+        return;
+      }
+      sortFlatClipCells4(SCRATCH_CHAMBER_FRAMING_CLIP_CELLS);
+    }
+
+    ctx.save();
+    try {
+      if (canClip) {
+        ctx.beginPath();
+        const emittedClipRects = emitMergedFlatClipRects4(
+          ctx,
+          SCRATCH_CHAMBER_FRAMING_CLIP_CELLS,
+          tileSize,
+        );
+        if (emittedClipRects === 0) {
+          return;
+        }
+        ctx.clip();
+      }
+
+      safeSetLineDash(ctx, EMPTY_LINE_DASH);
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.lineWidth = railLw;
+
+      // 3. Paint floor-authentic aprons & inlaid rails batched by room code (1..7)
+      //    (<= 1 fillStyle + <= 1 strokeStyle per active room type, vertices in [0.06, 0.94], 0 arc()).
+      for (let code = 1; code <= 7; code += 1) {
+        if ((activeCodeMask & (1 << code)) === 0) {
+          continue;
+        }
+        const apronHex = apronHexes[code];
+        const railHex = railHexes[code];
+        if (apronHex === undefined || railHex === undefined || apronHex.length === 0) {
+          continue;
+        }
+
+        ctx.fillStyle = apronHex;
+        for (let k = 0; k < drawLen; k += CHAMBER_FRAMING_DRAW_STRIDE) {
+          if (SCRATCH_CHAMBER_FRAMING_DRAWS[k + 2] !== code) {
+            continue;
+          }
+          const ix = SCRATCH_CHAMBER_FRAMING_DRAWS[k];
+          const iy = SCRATCH_CHAMBER_FRAMING_DRAWS[k + 1];
+          const relDx = SCRATCH_CHAMBER_FRAMING_DRAWS[k + 3];
+          const relDy = SCRATCH_CHAMBER_FRAMING_DRAWS[k + 4];
+          const apronAlpha = SCRATCH_CHAMBER_FRAMING_DRAWS[k + 5];
+          if (
+            ix === undefined ||
+            iy === undefined ||
+            relDx === undefined ||
+            relDy === undefined ||
+            apronAlpha === undefined
+          ) {
+            continue;
+          }
+          writeSafeGlobalAlpha(ctx, baseAlpha * apronAlpha);
+          ctx.beginPath();
+          traceChamberFramingApronPath(ctx, floor, relDx, relDy, ix, iy, tileSize);
+          ctx.fill();
+        }
+
+        ctx.strokeStyle = railHex;
+        for (let k = 0; k < drawLen; k += CHAMBER_FRAMING_DRAW_STRIDE) {
+          if (SCRATCH_CHAMBER_FRAMING_DRAWS[k + 2] !== code) {
+            continue;
+          }
+          const ix = SCRATCH_CHAMBER_FRAMING_DRAWS[k];
+          const iy = SCRATCH_CHAMBER_FRAMING_DRAWS[k + 1];
+          const relDx = SCRATCH_CHAMBER_FRAMING_DRAWS[k + 3];
+          const relDy = SCRATCH_CHAMBER_FRAMING_DRAWS[k + 4];
+          const railAlpha = SCRATCH_CHAMBER_FRAMING_DRAWS[k + 6];
+          if (
+            ix === undefined ||
+            iy === undefined ||
+            relDx === undefined ||
+            relDy === undefined ||
+            railAlpha === undefined
+          ) {
+            continue;
+          }
+          writeSafeGlobalAlpha(ctx, baseAlpha * railAlpha);
+          ctx.beginPath();
+          traceChamberFramingRailPath(ctx, floor, relDx, relDy, ix, iy, tileSize);
+          ctx.stroke();
+        }
+      }
+    } finally {
+      writeSafeGlobalAlpha(ctx, baseAlpha);
+      ctx.restore();
+    }
+  } finally {
+    SCRATCH_CHAMBER_FRAMING_CELLS.length = 0;
+    SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.clear();
+    if (SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED.length > 0) {
+      resetChamberFramingGridNeighborCache();
+    }
+    SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length = 0;
+    SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.clear();
+    SCRATCH_CHAMBER_FRAMING_DRAWS.length = 0;
+    SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.length = 0;
+  }
+}
+
 function pushCellToRenderBuckets(
   cell: DungeonRenderCell,
   drawOriginX: number,
@@ -24504,6 +26446,36 @@ export function drawDungeonViewport(
   }
 
   const showResolvedPlayerLight = showPlayerLight && hasFinitePlayerScreen;
+
+  // Dynamic Pass 2a-chamber-framing (2F/4F/5F 3x3 special-room & revealed-secret architectural framing):
+  // Floor-authentic aprons & inlaid rails for 2F (fractured stele terrace), 4F (dry-weir bulkhead,
+  // skipping flooded tiles), and 5F (harmonic-chime octant prow), clipped strictly to visible walkable
+  // tiles and painted BEFORE 4F corrosive tide, 2F mist drift, 5F acoustic nodal pulse, Pass 2b seals,
+  // and Pass 2c beacons.
+  if (
+    (resolvedFloor === 2 || resolvedFloor === 4 || resolvedFloor === 5) &&
+    visibleWalkableCells.length > 0
+  ) {
+    drawSpecialRoomChamberFramingOverlayInternal(
+      ctx,
+      visibleWalkableCells,
+      originX,
+      originY,
+      tileSize,
+      theme,
+      t,
+      width,
+      height,
+      activeGridCells,
+      gridWidth,
+      gridHeight,
+      activeCellLookup,
+      activeGridCells === null && activeCellLookup === null ? cells : null,
+      resolvedFloor === 4 ? activeCorrodeTideMask : null,
+      activeGridCells === null,
+      exploredWalkableCells,
+    );
+  }
 
   // Dynamic Pass 2a: 4F corrosive tide overlays on visible and mapped explored walkable flooded tiles
   // (rendered strictly after static cache blit and before ALL room seals, sconces, beacons, and entities).

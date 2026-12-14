@@ -1087,10 +1087,14 @@ function isBossPhaseLockedForTarget(battle: BattleState, enemy: CreatureInstance
 }
 
 function createFallbackPactFactors(state: RunState): PactFactors {
+  const finiteFloorHostility =
+    typeof state?.floorHostility === 'number' && Number.isFinite(state.floorHostility)
+      ? state.floorHostility
+      : 0;
   return {
     weakness: 0,
     sameClanCount: 0,
-    hostility: Math.max(0, state?.floorHostility ?? 0),
+    hostility: Math.max(0, finiteFloorHostility),
     chanceBp: 500,
     breakdown: { baseBp: 500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
     bondCondition: null,
@@ -1138,7 +1142,13 @@ function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number
       sameClanCount += 1;
     }
   }
-  const hostility = Math.max(0, (state.floorHostility ?? 0) + (enemy.hostility ?? 0));
+  const finiteFloorHostility =
+    typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
+      ? state.floorHostility
+      : 0;
+  const finiteEnemyHostility =
+    typeof enemy.hostility === 'number' && Number.isFinite(enemy.hostility) ? enemy.hostility : 0;
+  const hostility = Math.max(0, finiteFloorHostility + finiteEnemyHostility);
   const weaknessBp = weakness * 800;
   const sameClanBp = sameClanCount * 800;
   const hostilityPenaltyBp = hostility * 50;
