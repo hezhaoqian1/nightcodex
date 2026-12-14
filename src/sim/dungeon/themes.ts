@@ -264,16 +264,26 @@ function tryReadProp(target: unknown, key: string): SafeReadResult {
   }
 }
 
-function tryReadArrayLength(value: unknown): number | null {
+const MAX_THEME_GRID_CELLS = 1_000_000;
+const MAX_SNAPSHOT_ARRAY_LEN = 65_536;
+
+function tryReadArrayLength(
+  value: unknown,
+  maxLength = MAX_SNAPSHOT_ARRAY_LEN,
+): number | null {
   if (!safeIsArray(value)) {
     return null;
   }
+  const cap =
+    Number.isInteger(maxLength) && maxLength >= 0 && maxLength <= 0xffffffff
+      ? maxLength
+      : MAX_SNAPSHOT_ARRAY_LEN;
   try {
     const len: unknown = value.length;
     return typeof len === 'number' &&
       Number.isInteger(len) &&
       len >= 0 &&
-      len <= 0xffffffff
+      len <= cap
       ? len
       : null;
   } catch {
@@ -432,7 +442,11 @@ function snapshotValidGrid(floor: DungeonFloor): ValidGridSnapshot | null {
     return null;
   }
   const total = width * height;
-  if (total > 0xffffffff || tilesLength !== total) {
+  if (
+    !Number.isSafeInteger(total) ||
+    total > MAX_THEME_GRID_CELLS ||
+    tilesLength !== total
+  ) {
     return null;
   }
   return {
@@ -585,15 +599,19 @@ type OptionalArrayPropSnapshot =
 function snapshotOptionalArrayProp(
   target: unknown,
   key: string,
+  maxLength?: number,
 ): OptionalArrayPropSnapshot {
   const read = tryReadProp(target, key);
   if (!read.ok) {
     return { ok: false };
   }
-  return snapshotOptionalArrayValue(read.value);
+  return snapshotOptionalArrayValue(read.value, maxLength);
 }
 
-function snapshotOptionalArrayValue(raw: unknown): OptionalArrayPropSnapshot {
+function snapshotOptionalArrayValue(
+  raw: unknown,
+  maxLength = MAX_SNAPSHOT_ARRAY_LEN,
+): OptionalArrayPropSnapshot {
   if (raw === undefined || raw === null || typeof raw !== 'object') {
     return { ok: true, raw, items: null };
   }
@@ -607,7 +625,11 @@ function snapshotOptionalArrayValue(raw: unknown): OptionalArrayPropSnapshot {
     return { ok: true, raw, items: null };
   }
   const arr = raw as readonly unknown[];
-  const len = tryReadArrayLength(arr);
+  const cap =
+    Number.isInteger(maxLength) && maxLength >= 0
+      ? Math.min(maxLength, MAX_SNAPSHOT_ARRAY_LEN)
+      : MAX_SNAPSHOT_ARRAY_LEN;
+  const len = tryReadArrayLength(arr, cap);
   if (len === null) {
     return { ok: false };
   }
@@ -763,6 +785,7 @@ function snapshotSafeSecretRoomsProp(
     return { ok: true, raw: arrSnap.raw, items: [] };
   }
   const items: SafeSecretRoomSnapshot[] = [];
+  let totalChamberTiles = 0;
   for (let i = 0; i < arrSnap.items.length; i++) {
     const rawSr = arrSnap.items[i];
     if (rawSr === undefined || rawSr === null || typeof rawSr !== 'object') {
@@ -787,7 +810,11 @@ function snapshotSafeSecretRoomsProp(
       width,
       height,
     );
-    const chamberSnap = snapshotOptionalArrayProp(rawSr, 'chamberTiles');
+    const chamberSnap = snapshotOptionalArrayProp(
+      rawSr,
+      'chamberTiles',
+      Math.max(0, MAX_SNAPSHOT_ARRAY_LEN - totalChamberTiles),
+    );
     if (
       !idRead.ok ||
       !revealedRead.ok ||
@@ -800,6 +827,7 @@ function snapshotSafeSecretRoomsProp(
     }
     const chamberTiles: Point[] = [];
     if (chamberSnap.items !== null) {
+      totalChamberTiles += chamberSnap.items.length;
       for (let j = 0; j < chamberSnap.items.length; j++) {
         const ctSnap = snapshotOptionalPoint(width, height, chamberSnap.items[j]);
         if (!ctSnap.ok) {
@@ -994,7 +1022,7 @@ function snapshotVisibilityMaskProp(
     return { ok: true, raw, mask: { exactDense: false, codes: null } };
   }
   const arr = raw as readonly unknown[];
-  const len = tryReadArrayLength(arr);
+  const len = tryReadArrayLength(arr, MAX_THEME_GRID_CELLS);
   if (len === null) {
     return { ok: false };
   }
@@ -1046,7 +1074,7 @@ function isStrictBooleanMask(
   mask: readonly boolean[] | undefined,
   expectedLength: number,
 ): mask is readonly boolean[] {
-  const len = tryReadArrayLength(mask);
+  const len = tryReadArrayLength(mask, MAX_THEME_GRID_CELLS);
   if (len === null || len !== expectedLength || !safeIsArray(mask)) {
     return false;
   }
@@ -3332,9 +3360,25 @@ export function applyPatrolLanternVisibility(
         )
       : null;
 
+  let lanternsIsArr = false;
+  if (
+    lanterns !== null &&
+    lanterns !== undefined &&
+    typeof lanterns === 'object'
+  ) {
+    try {
+      lanternsIsArr = Array.isArray(lanterns);
+    } catch {
+      return floor;
+    }
+  }
+  const lanternsLen = lanternsIsArr ? tryReadArrayLength(lanterns) : null;
+  if (lanternsIsArr && lanternsLen === null) {
+    return floor;
+  }
+
   let mergedLanternLit: Uint8Array | null = null;
-  const lanternsLen = tryReadArrayLength(lanterns);
-  if (lanternsLen !== null && safeIsArray(lanterns)) {
+  if (lanternsLen !== null && lanternsIsArr) {
     for (let li = 0; li < lanternsLen; li++) {
       const elem = tryReadArrayElement(lanterns, li);
       if (!elem.ok || !isNonArrayObject(elem.value)) {
@@ -5874,7 +5918,8 @@ export function advanceCorrodeTide(
     typeof rawPeriod === 'number' && Number.isFinite(rawPeriod) ? rawPeriod : 0;
   const phase = computeCorrodeTidePhase(normalizedTurn, period);
   const floodedMask: readonly boolean[] =
-    safeIsArray(rawMask) && tryReadArrayLength(rawMask) !== null
+    safeIsArray(rawMask) &&
+    tryReadArrayLength(rawMask, MAX_THEME_GRID_CELLS) !== null
       ? (rawMask as readonly boolean[])
       : [];
 
@@ -5931,7 +5976,7 @@ export function isTileUnderCorrodeTide(
     return false;
   }
   const mask = maskRead.value;
-  const len = tryReadArrayLength(mask);
+  const len = tryReadArrayLength(mask, MAX_THEME_GRID_CELLS);
   if (len === null) {
     return false;
   }
@@ -7177,9 +7222,25 @@ export function applySteleBrazierVisibility(
     return floor;
   }
 
+  let braziersIsArr = false;
+  if (
+    braziers !== null &&
+    braziers !== undefined &&
+    typeof braziers === 'object'
+  ) {
+    try {
+      braziersIsArr = Array.isArray(braziers);
+    } catch {
+      return floor;
+    }
+  }
+  const braziersLen = braziersIsArr ? tryReadArrayLength(braziers) : null;
+  if (braziersIsArr && braziersLen === null) {
+    return floor;
+  }
+
   let braziersVisList: SafeSteleBrazierVisibilitySnapshot[] | null = null;
-  const braziersLen = tryReadArrayLength(braziers);
-  if (braziersLen !== null && safeIsArray(braziers)) {
+  if (braziersLen !== null && braziersIsArr) {
     braziersVisList = [];
     for (let i = 0; i < braziersLen; i++) {
       const elem = tryReadArrayElement(braziers, i);
@@ -9084,7 +9145,10 @@ export function applyCourtyardHearthVisibility(
     return floor;
   }
 
-  const hearthsArrSnap = snapshotOptionalArrayValue(hearths);
+  const hearthsArrSnap = snapshotOptionalArrayValue(
+    hearths,
+    COURTYARD_HEARTH_MAX_COUNT,
+  );
   if (!hearthsArrSnap.ok) {
     return floor;
   }
@@ -9175,7 +9239,10 @@ export function kindleCourtyardHearth(
   if (grid === null) {
     return failClosed();
   }
-  const hearthsArrSnap = snapshotOptionalArrayValue(hearths);
+  const hearthsArrSnap = snapshotOptionalArrayValue(
+    hearths,
+    COURTYARD_HEARTH_MAX_COUNT,
+  );
   if (!hearthsArrSnap.ok || hearthsArrSnap.items === null) {
     return failClosed();
   }
@@ -9545,7 +9612,10 @@ export function advanceCourtyardHearths(
   if (!safeIsArray(hearths)) {
     return [];
   }
-  const arrSnap = snapshotOptionalArrayValue(hearths);
+  const arrSnap = snapshotOptionalArrayValue(
+    hearths,
+    COURTYARD_HEARTH_MAX_COUNT,
+  );
   if (!arrSnap.ok || arrSnap.items === null) {
     return [];
   }
