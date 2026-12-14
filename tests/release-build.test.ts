@@ -4638,4 +4638,107 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       wantsJsonFlagFromRawArgs(['--out-dir', 'dist'], {} as unknown as ReadonlySet<string>),
     ).toBe(false);
   });
+
+  it('Commit 19h (Retro F2 & F3): formatHumanReport enforces strict booleans & dense arrays, and readRegularFileSafeBounded rejects explicit null minBytes upfront', () => {
+    const validBaseReport: ReleaseBuildReport = {
+      ok: true,
+      outDir: '/tmp/dist',
+      reproducibleVerified: true,
+      reproducible: true,
+      pass1: {
+        durationMs: 10,
+        manifestSha256: 'a'.repeat(64),
+        manifest: {
+          schemaVersion: 1,
+          packageName: 'p',
+          packageVersion: '1.0.0',
+          viteVersion: '8.4.0',
+          phaserVersion: '3.90.0',
+          base: './',
+          entry: { html: 'index.html', scripts: [], stylesheets: [] },
+          files: [],
+          totals: {
+            fileCount: 0,
+            rawBytes: 0,
+            decimalKb: 0,
+            gzipBytes: 0,
+            gzipDecimalKb: 0,
+            jsRawBytes: 0,
+            jsGzipBytes: 0,
+            cssRawBytes: 0,
+            cssGzipBytes: 0,
+            htmlRawBytes: 0,
+            htmlGzipBytes: 0,
+          },
+          aggregateSha256: 'b'.repeat(64),
+        },
+      },
+      pass2: null,
+      diffSummary: [],
+      budgets: { ok: true, evaluatedChunkCount: 1, violations: [] },
+    };
+
+    const sparse = new Array<string>(2);
+    const badCases: Array<{ readonly report: unknown; readonly pattern: RegExp }> = [
+      { report: { ...validBaseReport, ok: 'true' }, pattern: /Invalid release build report\.ok/i },
+      {
+        report: { ...validBaseReport, reproducibleVerified: 'true' },
+        pattern: /Invalid release build report\.reproducibleVerified/i,
+      },
+      {
+        report: { ...validBaseReport, reproducible: 'yes' },
+        pattern: /Invalid release build report\.reproducible/i,
+      },
+      {
+        report: { ...validBaseReport, budgets: { ok: 'true', evaluatedChunkCount: 1, violations: [] } },
+        pattern: /Invalid release build report\.budgets\.ok/i,
+      },
+      {
+        report: { ...validBaseReport, budgets: { ok: false, evaluatedChunkCount: 1, violations: 'bad' } },
+        pattern: /Invalid release build report\.budgets\.violations/i,
+      },
+      {
+        report: { ...validBaseReport, budgets: { ok: false, evaluatedChunkCount: 1, violations: sparse } },
+        pattern: /Invalid release build report\.budgets\.violations\[0\].*sparse/i,
+      },
+      {
+        report: { ...validBaseReport, reproducible: false, diffSummary: 'bad' },
+        pattern: /Invalid release build report\.diffSummary/i,
+      },
+      {
+        report: { ...validBaseReport, reproducible: false, diffSummary: sparse },
+        pattern: /Invalid release build report\.diffSummary\[0\].*sparse/i,
+      },
+    ];
+
+    for (const c of badCases) {
+      expect(() => {
+        try {
+          formatHumanReport(c.report as ReleaseBuildReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(c.pattern);
+    }
+
+    // Retro F3 (P2): readRegularFileSafeBounded rejects explicit null minBytes upfront BEFORE lstatSync
+    const lstatSpy = vi.spyOn(fs, 'lstatSync');
+    try {
+      const nullMinRes = readRegularFileSafeBounded({
+        filePath: path.join(REPO_ROOT, 'package.json'),
+        maxBytes: 1024,
+        minBytes: null as unknown as number,
+        label: 'pkg',
+      });
+      expect(nullMinRes.ok).toBe(false);
+      if (!nullMinRes.ok) {
+        expect(nullMinRes.error).toMatch(/Invalid minBytes "null"/i);
+      }
+      expect(lstatSpy).not.toHaveBeenCalled();
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
 });

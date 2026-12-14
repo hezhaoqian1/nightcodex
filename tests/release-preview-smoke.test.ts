@@ -4868,4 +4868,80 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       }).toThrow(/Invalid preview smoke report/i);
     }
   });
+
+  it('Commit 19h (Retro F4): formatPreviewSmokeHumanReport omits (nullHz) when environment.measuredHz is null', () => {
+    const nullHzReport = {
+      ok: true,
+      wallDurationMs: 100,
+      environment: {
+        chromeVersion: 'Chrome/158',
+        gitSha: 'abc1234',
+        rendererMode: 'canvas',
+        measuredHz: null,
+      },
+      options: {
+        port: 16796,
+        seed: 42,
+        floors: 1,
+        subpath: '/nightcodex/v0.1.0/',
+        skipDevParity: true,
+      },
+      archive: null,
+      rootPreview: {
+        url: 'http://127.0.0.1:16796/',
+        ok: true,
+        smoke: {
+          canvasWidth: 1280,
+          canvasHeight: 720,
+          canvasNonBlank: true,
+          emittedChunkCount: 11,
+          jsChunkCount: 11,
+          cssChunkCount: 1,
+          httpErrors: [],
+          loadingFailures: [],
+          resizeChecks: [],
+          pagehideSave: { passed: true },
+          unloadErrorCount: 0,
+        },
+        playthrough: {
+          outcome: 'victory',
+          floorReached: 1,
+          floors: 1,
+          finalFloor: 1,
+          stepsTaken: 10,
+          battlesWon: 1,
+          pactsSucceeded: 0,
+          relicsCollected: 0,
+          emittedChunkCount: 11,
+          finalStateHash: 'hash1',
+          browserDomDigest: 'dom1',
+          framePacing: { effectiveHz: 60, maxFrameMs: 16.7 },
+          longTasks: { gameplayCount: 0 },
+          perfBudgetNotes: [],
+        },
+        screenshots: null,
+      },
+      subpath: {
+        url: 'http://127.0.0.1:16796/nightcodex/v0.1.0/',
+        ok: true,
+        rootIndex404Verified: true,
+        rootAsset404Verified: true,
+        canvasNonBlank: true,
+        playthrough: {
+          outcome: 'victory',
+          emittedChunkCount: 11,
+          finalStateHash: 'hash1',
+          browserDomDigest: 'dom1',
+        },
+        parityVsRootPreview: { passed: true, diffs: [] },
+      },
+      devParitySkipped: true,
+      devParity: null,
+      failureReasons: [],
+    } as unknown as PreviewSmokeReport;
+
+    const rendered = formatPreviewSmokeHumanReport(nullHzReport);
+    expect(rendered).toContain('renderer=canvas');
+    expect(rendered).not.toContain('nullHz');
+  });
 });

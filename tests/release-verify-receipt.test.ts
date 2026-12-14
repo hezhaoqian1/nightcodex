@@ -2418,4 +2418,19 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
     expect(receiptRes.ok).toBe(false);
     expect(receiptRes.errors.length).toBeGreaterThan(0);
   });
+
+  it('Commit 19h (Retro F3): verifyReleaseReceipt rejects explicit null maxReceiptBytes upfront before disk I/O', () => {
+    const lstatSpy = vi.spyOn(fs, 'lstatSync');
+    try {
+      const res = verifyReleaseReceipt({
+        receiptPath: 'nonexistent-c19h-receipt.json',
+        maxReceiptBytes: null as unknown as number,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => /Invalid maxReceiptBytes "null"/i.test(e))).toBe(true);
+      expect(lstatSpy).not.toHaveBeenCalled();
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
 });

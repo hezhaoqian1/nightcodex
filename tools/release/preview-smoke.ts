@@ -4763,7 +4763,7 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
   const lines: string[] = [];
   const rawMeasuredHz = env['measuredHz'];
   lines.push(
-    `Nightcodex Preview Smoke — ${rawOk ? 'PASS' : 'FAIL'} (${formatUntrustedValue(rawReport['wallDurationMs'])}ms) | Chrome=${formatUntrustedValue(env['chromeVersion'])} | git=${formatUntrustedValue(env['gitSha'])} | renderer=${formatUntrustedValue(env['rendererMode'])}${rawMeasuredHz !== undefined ? ` (${formatUntrustedValue(rawMeasuredHz)}Hz)` : ''}`,
+    `Nightcodex Preview Smoke — ${rawOk ? 'PASS' : 'FAIL'} (${formatUntrustedValue(rawReport['wallDurationMs'])}ms) | Chrome=${formatUntrustedValue(env['chromeVersion'])} | git=${formatUntrustedValue(env['gitSha'])} | renderer=${formatUntrustedValue(env['rendererMode'])}${rawMeasuredHz !== undefined && rawMeasuredHz !== null ? ` (${formatUntrustedValue(rawMeasuredHz)}Hz)` : ''}`,
   );
   lines.push(
     `Config: port=${formatUntrustedValue(optionsObj['port'])} seed=${formatUntrustedValue(optionsObj['seed'])} floors=${formatUntrustedValue(optionsObj['floors'])} subpath=${formatUntrustedValue(optionsObj['subpath'])} skipDevParity=${formatUntrustedValue(optionsObj['skipDevParity'])}`,

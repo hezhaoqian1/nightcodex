@@ -2499,7 +2499,9 @@ export function verifyAndReadReleaseArchive(options: {
   try {
     rawArchivePath = options.archivePath;
     rawSha256FilePath = options.sha256FilePath;
-    rawMaxUncompressedBytes = options.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES;
+    const optMaxUncompressed: unknown = options.maxUncompressedBytes;
+    rawMaxUncompressedBytes =
+      optMaxUncompressed !== undefined ? optMaxUncompressed : DEFAULT_MAX_UNCOMPRESSED_BYTES;
   } catch (err: unknown) {
     const msg = formatSafeUnknownError(err);
     return {

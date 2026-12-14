@@ -1868,6 +1868,30 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     lines.push(
       `- **Baseline -> Head**: \`${baseLabel}\` (\`${baseShaLabel}\`) -> \`${pkgName}@${pkgVer}\` (\`${headShaLabel}\`)`,
     );
+    if (
+      diff.totalRawBaseKb !== undefined &&
+      diff.totalRawBaseKb !== null &&
+      diff.totalRawHeadKb !== undefined &&
+      diff.totalRawHeadKb !== null &&
+      diff.totalRawDeltaKb !== undefined &&
+      diff.totalRawDeltaKb !== null
+    ) {
+      lines.push(
+        `- **Total Raw**: \`${roundKb(diff.totalRawBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.totalRawHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.totalRawDeltaKb)}\`)`,
+      );
+    }
+    if (
+      diff.totalGzipBaseKb !== undefined &&
+      diff.totalGzipBaseKb !== null &&
+      diff.totalGzipHeadKb !== undefined &&
+      diff.totalGzipHeadKb !== null &&
+      diff.totalGzipDeltaKb !== undefined &&
+      diff.totalGzipDeltaKb !== null
+    ) {
+      lines.push(
+        `- **Total Gzip9**: \`${roundKb(diff.totalGzipBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.totalGzipHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.totalGzipDeltaKb)}\`)`,
+      );
+    }
     if (diff.jsRawBaseKb !== null && diff.jsRawHeadKb !== null && diff.jsRawDeltaKb !== null) {
       lines.push(
         `- **JS Raw**: \`${roundKb(diff.jsRawBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.jsRawHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.jsRawDeltaKb)}\`)`,
@@ -1879,14 +1903,42 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       );
     }
     if (
+      diff.cssRawBaseKb !== undefined &&
+      diff.cssRawBaseKb !== null &&
+      diff.cssRawHeadKb !== undefined &&
+      diff.cssRawHeadKb !== null &&
+      diff.cssRawDeltaKb !== undefined &&
+      diff.cssRawDeltaKb !== null
+    ) {
+      lines.push(
+        `- **CSS Raw**: \`${roundKb(diff.cssRawBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.cssRawHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.cssRawDeltaKb)}\`)`,
+      );
+    }
+    if (
+      diff.cssGzipBaseKb !== undefined &&
+      diff.cssGzipBaseKb !== null &&
+      diff.cssGzipHeadKb !== undefined &&
+      diff.cssGzipHeadKb !== null &&
+      diff.cssGzipDeltaKb !== undefined &&
+      diff.cssGzipDeltaKb !== null
+    ) {
+      lines.push(
+        `- **CSS Gzip9**: \`${roundKb(diff.cssGzipBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.cssGzipHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.cssGzipDeltaKb)}\`)`,
+      );
+    }
+    if (
       diff.addedChunks !== null &&
       diff.removedChunks !== null &&
       diff.regressedChunks !== null &&
       diff.improvedChunks !== null &&
       diff.unchangedChunks !== null
     ) {
+      const overBudgetSuffix =
+        diff.overBudgetChunks !== undefined && diff.overBudgetChunks !== null
+          ? `, overBudget=\`${diff.overBudgetChunks}\``
+          : '';
       lines.push(
-        `- **Chunks**: added=\`${diff.addedChunks}\`, removed=\`${diff.removedChunks}\`, regressed=\`${diff.regressedChunks}\`, improved=\`${diff.improvedChunks}\`, unchanged=\`${diff.unchangedChunks}\``,
+        `- **Chunks**: added=\`${diff.addedChunks}\`, removed=\`${diff.removedChunks}\`, regressed=\`${diff.regressedChunks}\`, improved=\`${diff.improvedChunks}\`, unchanged=\`${diff.unchangedChunks}\`${overBudgetSuffix}`,
       );
     }
 
@@ -2057,9 +2109,12 @@ function verifySha256SumsManifestWithDigest(
   let maxFileBytes: number = DEFAULT_MAX_BUNDLE_FILE_BYTES;
   try {
     if (options !== undefined) {
-      manifestFilename = options.manifestFilename ?? SHA256SUMS_FILENAME;
-      maxManifestBytes = options.maxManifestBytes ?? DEFAULT_MAX_MANIFEST_BYTES;
-      maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_BUNDLE_FILE_BYTES;
+      const rawMf: unknown = options.manifestFilename;
+      const rawMm: unknown = options.maxManifestBytes;
+      const rawMfBytes: unknown = options.maxFileBytes;
+      manifestFilename = (rawMf !== undefined ? rawMf : SHA256SUMS_FILENAME) as string;
+      maxManifestBytes = (rawMm !== undefined ? rawMm : DEFAULT_MAX_MANIFEST_BYTES) as number;
+      maxFileBytes = (rawMfBytes !== undefined ? rawMfBytes : DEFAULT_MAX_BUNDLE_FILE_BYTES) as number;
     }
   } catch (err: unknown) {
     const isStringBundleDir = typeof bundleDir === 'string';
@@ -2547,9 +2602,15 @@ export function verifyReleaseBundleWithManifest(
   const rawRequireSmoke: unknown = rawRequireSmokeInput !== undefined ? rawRequireSmokeInput : false;
   const rawRequireScreenshots: unknown =
     rawRequireScreenshotsInput !== undefined ? rawRequireScreenshotsInput : false;
-  const maxManifestBytes = (rawMaxManifestBytesInput ?? DEFAULT_MAX_MANIFEST_BYTES) as number;
-  const maxFileBytes = (rawMaxFileBytesInput ?? DEFAULT_MAX_BUNDLE_FILE_BYTES) as number;
-  const maxReceiptBytes = (rawMaxReceiptBytesInput ?? MAX_RECEIPT_FILE_BYTES) as number;
+  const maxManifestBytes = (
+    rawMaxManifestBytesInput !== undefined ? rawMaxManifestBytesInput : DEFAULT_MAX_MANIFEST_BYTES
+  ) as number;
+  const maxFileBytes = (
+    rawMaxFileBytesInput !== undefined ? rawMaxFileBytesInput : DEFAULT_MAX_BUNDLE_FILE_BYTES
+  ) as number;
+  const maxReceiptBytes = (
+    rawMaxReceiptBytesInput !== undefined ? rawMaxReceiptBytesInput : MAX_RECEIPT_FILE_BYTES
+  ) as number;
 
   const stringBundleDir: string | null = typeof rawBundleDirInput === 'string' ? rawBundleDirInput : null;
   const fallbackBundleDir =

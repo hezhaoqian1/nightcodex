@@ -3852,4 +3852,94 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
     expect(badMsgRes.ok).toBe(false);
     expect(badMsgRes.errors.length).toBeGreaterThan(0);
   });
+
+  it('Commit 19h (Retro F1 & F3): renders Total/CSS diff totals and overBudget chunk count in RELEASE_NOTES.md, and rejects explicit null caps/manifestFilename upfront before disk I/O', () => {
+    // Retro F1 (P1): renderReleaseNotesMarkdown renders Total Raw/Gzip9, CSS Raw/Gzip9, and overBudget chunks
+    const rn = renderReleaseNotesMarkdown({
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      mode: 'full',
+      aggregateSha256: 'a'.repeat(64),
+      archiveSha256: 'b'.repeat(64),
+      archiveFilename: 'nightcodex-0.1.0.tar.gz',
+      sha256Filename: 'nightcodex-0.1.0.tar.gz.sha256',
+      archiveBytes: 1000,
+      archiveFileCount: 5,
+      budgetsOk: true,
+      smoke: null,
+      diff: {
+        basePackageName: 'nightcodex',
+        basePackageVersion: '0.0.9',
+        baseAggregateSha256: 'c'.repeat(64),
+        headAggregateSha256: 'a'.repeat(64),
+        jsRawBaseKb: 100,
+        jsRawHeadKb: 110,
+        jsRawDeltaKb: 10,
+        jsGzipBaseKb: 30,
+        jsGzipHeadKb: 33,
+        jsGzipDeltaKb: 3,
+        addedChunks: 0,
+        removedChunks: 0,
+        regressedChunks: 1,
+        improvedChunks: 0,
+        unchangedChunks: 2,
+        overBudgetChunks: 7,
+        totalRawBaseKb: 555.55,
+        totalRawHeadKb: 666.66,
+        totalRawDeltaKb: 111.11,
+        totalGzipBaseKb: 222.22,
+        totalGzipHeadKb: 233.33,
+        totalGzipDeltaKb: 11.11,
+        cssRawBaseKb: 12.34,
+        cssRawHeadKb: 14.56,
+        cssRawDeltaKb: 2.22,
+        cssGzipBaseKb: 4.56,
+        cssGzipHeadKb: 5.67,
+        cssGzipDeltaKb: 1.11,
+      },
+    });
+    expect(rn).toContain('- **Total Raw**: `555.55 kB` -> `666.66 kB` (`+111.11 kB`)');
+    expect(rn).toContain('- **Total Gzip9**: `222.22 kB` -> `233.33 kB` (`+11.11 kB`)');
+    expect(rn).toContain('- **CSS Raw**: `12.34 kB` -> `14.56 kB` (`+2.22 kB`)');
+    expect(rn).toContain('- **CSS Gzip9**: `4.56 kB` -> `5.67 kB` (`+1.11 kB`)');
+    expect(rn).toContain(
+      '- **Chunks**: added=`0`, removed=`0`, regressed=`1`, improved=`0`, unchanged=`2`, overBudget=`7`',
+    );
+
+    // Retro F3 (P2): explicit null caps/manifestFilename rejected upfront BEFORE lstatSync
+    const lstatSpy = vi.spyOn(fs, 'lstatSync');
+    try {
+      const sumsNullFilename = verifySha256SumsManifest('nonexistent-c19h-dir', {
+        manifestFilename: null as unknown as string,
+      });
+      expect(sumsNullFilename.ok).toBe(false);
+      expect(sumsNullFilename.errors[0]).toMatch(/Invalid manifest filename "null"/i);
+
+      const sumsNullMaxManifest = verifySha256SumsManifest('nonexistent-c19h-dir', {
+        maxManifestBytes: null as unknown as number,
+      });
+      expect(sumsNullMaxManifest.ok).toBe(false);
+      expect(sumsNullMaxManifest.errors[0]).toMatch(/Invalid maxManifestBytes "null"/i);
+
+      const sumsNullMaxFile = verifySha256SumsManifest('nonexistent-c19h-dir', {
+        maxFileBytes: null as unknown as number,
+      });
+      expect(sumsNullMaxFile.ok).toBe(false);
+      expect(sumsNullMaxFile.errors[0]).toMatch(/Invalid maxFileBytes "null"/i);
+
+      const bundleNullCaps = verifyReleaseBundle({
+        bundleDir: 'nonexistent-c19h-dir',
+        maxManifestBytes: null as unknown as number,
+        maxFileBytes: null as unknown as number,
+        maxReceiptBytes: null as unknown as number,
+      });
+      expect(bundleNullCaps.ok).toBe(false);
+      expect(bundleNullCaps.errors.some((e) => /Invalid maxManifestBytes "null"/i.test(e))).toBe(true);
+      expect(bundleNullCaps.errors.some((e) => /Invalid maxFileBytes "null"/i.test(e))).toBe(true);
+      expect(bundleNullCaps.errors.some((e) => /Invalid maxReceiptBytes "null"/i.test(e))).toBe(true);
+      expect(lstatSpy).not.toHaveBeenCalled();
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
 });

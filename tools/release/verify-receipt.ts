@@ -2867,7 +2867,9 @@ function verifyReleaseReceiptInternal(
     rawRequireFullInput !== undefined ? rawRequireFullInput : false;
   const rawRequireSmoke: unknown =
     rawRequireSmokeInput !== undefined ? rawRequireSmokeInput : false;
-  const maxReceiptBytes = (rawMaxReceiptBytesInput ?? MAX_RECEIPT_FILE_BYTES) as number;
+  const maxReceiptBytes = (
+    rawMaxReceiptBytesInput !== undefined ? rawMaxReceiptBytesInput : MAX_RECEIPT_FILE_BYTES
+  ) as number;
   const resolutionMode: ReceiptVerificationMode =
     rawBundleDir !== null || rawScreenshotsDir !== null ? 'relocated' : 'in-place';
 

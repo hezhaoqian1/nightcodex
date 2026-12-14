@@ -145,7 +145,7 @@ export function readRegularFileSafeBounded(params: SafeBoundedReadOptions): Safe
       error: `Invalid bounded read options: failed reading option property (${msg}).`,
     };
   }
-  const minBytes = rawMinBytes ?? 0;
+  const minBytes: unknown = rawMinBytes !== undefined ? rawMinBytes : 0;
   if (typeof label !== 'string' || label.length === 0) {
     return { ok: false, error: 'Invalid bounded read label (expected non-empty string).' };
   }
@@ -5005,6 +5005,38 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
       `Invalid release build report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
+  const rawOk = rawReport['ok'];
+  if (typeof rawOk !== 'boolean') {
+    throw new Error(
+      `Invalid release build report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
+    );
+  }
+  const rawReproducibleVerified = rawReport['reproducibleVerified'];
+  if (typeof rawReproducibleVerified !== 'boolean') {
+    throw new Error(
+      `Invalid release build report.reproducibleVerified "${formatUntrustedValue(rawReproducibleVerified)}" (expected boolean).`,
+    );
+  }
+  const rawReproducible = rawReport['reproducible'];
+  if (rawReproducible !== null && typeof rawReproducible !== 'boolean') {
+    throw new Error(
+      `Invalid release build report.reproducible "${formatUntrustedValue(rawReproducible)}" (expected boolean or null).`,
+    );
+  }
+  const rawDiffSummary = rawReport['diffSummary'];
+  if (!Array.isArray(rawDiffSummary)) {
+    throw new Error(
+      `Invalid release build report.diffSummary "${formatUntrustedValue(rawDiffSummary)}" (expected array).`,
+    );
+  }
+  const diffSummarySnap: string[] = [];
+  for (let i = 0; i < rawDiffSummary.length; i += 1) {
+    if (!(i in rawDiffSummary)) {
+      throw new Error(`Invalid release build report.diffSummary[${i}] (sparse array hole).`);
+    }
+    diffSummarySnap.push(formatUntrustedValue(rawDiffSummary[i]));
+  }
+
   const rawPass1 = rawReport['pass1'];
   if (!isPlainObject(rawPass1)) {
     throw new Error(
@@ -5120,7 +5152,9 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
     `Manifest SHA256  : ${formatUntrustedValue(activePass['manifestSha256'])} (build-manifest.json)`,
   );
 
-  const rawBudgets = rawReport['budgets'] ?? activePass['budgets'];
+  const rawReportBudgets = rawReport['budgets'];
+  const rawBudgets =
+    rawReportBudgets !== undefined ? rawReportBudgets : activePass['budgets'];
   if (rawBudgets !== undefined) {
     if (!isPlainObject(rawBudgets)) {
       throw new Error(
@@ -5128,34 +5162,47 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
       );
     }
     const budgetsOk = rawBudgets['ok'];
-    if (budgetsOk === true) {
+    if (typeof budgetsOk !== 'boolean') {
+      throw new Error(
+        `Invalid release build report.budgets.ok "${formatUntrustedValue(budgetsOk)}" (expected boolean).`,
+      );
+    }
+    const rawViolations = rawBudgets['violations'];
+    if (!Array.isArray(rawViolations)) {
+      throw new Error(
+        `Invalid release build report.budgets.violations "${formatUntrustedValue(rawViolations)}" (expected array).`,
+      );
+    }
+    const violsSnap: string[] = [];
+    for (let i = 0; i < rawViolations.length; i += 1) {
+      if (!(i in rawViolations)) {
+        throw new Error(
+          `Invalid release build report.budgets.violations[${i}] (sparse array hole).`,
+        );
+      }
+      const v: unknown = rawViolations[i];
+      violsSnap.push(isPlainObject(v) ? formatUntrustedValue(v['message']) : formatUntrustedValue(v));
+    }
+    if (budgetsOk) {
       lines.push(
         `Budgets          : PASS (${formatUntrustedValue(rawBudgets['evaluatedChunkCount'])} JS chunks + JS/CSS totals within ceilings)`,
       );
     } else {
-      const rawViolations = rawBudgets['violations'];
-      const viols = Array.isArray(rawViolations) ? rawViolations : [];
-      lines.push(`Budgets          : FAILED (${viols.length} violation(s))`);
-      for (let i = 0; i < viols.length; i += 1) {
-        const v: unknown = viols[i];
-        const msg = isPlainObject(v) ? formatUntrustedValue(v['message']) : formatUntrustedValue(v);
+      lines.push(`Budgets          : FAILED (${violsSnap.length} violation(s))`);
+      for (const msg of violsSnap) {
         lines.push(`  - ${msg}`);
       }
     }
   }
 
-  const reproducibleVerified = rawReport['reproducibleVerified'];
-  const reproducible = rawReport['reproducible'];
-  if (reproducibleVerified !== true) {
+  if (!rawReproducibleVerified) {
     lines.push('Reproducibility  : NOT VERIFIED (pass --verify-reproducible to run 2x clean check)');
-  } else if (reproducible === true) {
+  } else if (rawReproducible === true) {
     lines.push('Reproducibility  : VERIFIED (pass1 === pass2, 100% byte-identical)');
   } else {
-    const rawDiffs = rawReport['diffSummary'];
-    const diffs = Array.isArray(rawDiffs) ? rawDiffs : [];
-    lines.push(`Reproducibility  : FAILED (${diffs.length} difference(s))`);
-    for (let i = 0; i < diffs.length; i += 1) {
-      lines.push(`  - ${formatUntrustedValue(diffs[i])}`);
+    lines.push(`Reproducibility  : FAILED (${diffSummarySnap.length} difference(s))`);
+    for (const diffLine of diffSummarySnap) {
+      lines.push(`  - ${diffLine}`);
     }
   }
 

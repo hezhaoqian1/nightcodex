@@ -3303,4 +3303,19 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
     expect(archiveRes.ok).toBe(false);
     expect(archiveRes.errors.length).toBeGreaterThan(0);
   });
+
+  it('Commit 19h (Retro F3): verifyReleaseArchive rejects explicit null maxUncompressedBytes upfront before disk I/O', () => {
+    const lstatSpy = vi.spyOn(fs, 'lstatSync');
+    try {
+      const res = verifyReleaseArchive({
+        archivePath: 'nonexistent-c19h-archive.tar.gz',
+        maxUncompressedBytes: null as unknown as number,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => /Invalid maxUncompressedBytes "null"/i.test(e))).toBe(true);
+      expect(lstatSpy).not.toHaveBeenCalled();
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
 });
