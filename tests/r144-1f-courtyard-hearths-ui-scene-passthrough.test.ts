@@ -767,4 +767,352 @@ describe('R144 1F Courtyard Hearths (残灯石炉) UI + ExploreScene passthrough
       turnsRemaining: 0,
     });
   });
+
+  it('f. [R2 P1-1] createLiveViewModelSource and projectRunStateToViewModel guard throwing floorTheme/floorThemeMode getters and read each <= 1x', () => {
+    const { baseState, hearths, stateWithHearths } = create1FThemedRunWithHearths(20261446);
+
+    // 1. Throwing state.floorTheme getter in createLiveViewModelSource must fail closed without throwing
+    const throwingFloorThemeState = { ...baseState } as Record<string, unknown>;
+    Object.defineProperty(throwingFloorThemeState, 'floorTheme', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile floorTheme getter');
+      },
+    });
+    const throwingSource = createLiveViewModelSource(
+      () => throwingFloorThemeState as unknown as RunState,
+      { content: CONTENT_PACK },
+    );
+    expect(() => throwingSource.getSnapshot()).not.toThrow();
+    const throwingSnap = throwingSource.getSnapshot();
+    expect('floorTheme' in throwingSnap.dungeon).toBe(false);
+    expect('courtyardHearths' in throwingSnap.dungeon).toBe(false);
+
+    // 2. Throwing state.floorThemeMode getter in createLiveViewModelSource must fail closed without throwing
+    const throwingModeState = { ...stateWithHearths } as Record<string, unknown>;
+    Object.defineProperty(throwingModeState, 'floorThemeMode', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile floorThemeMode getter');
+      },
+    });
+    const throwingModeSource = createLiveViewModelSource(
+      () => throwingModeState as unknown as RunState,
+      { content: CONTENT_PACK },
+    );
+    expect(() => throwingModeSource.getSnapshot()).not.toThrow();
+    const throwingModeSnap = throwingModeSource.getSnapshot();
+    expect('floorTheme' in throwingModeSnap.dungeon).toBe(false);
+    expect('courtyardHearths' in throwingModeSnap.dungeon).toBe(false);
+
+    // 3. Flipping/single-read state.floorThemeMode and state.floorTheme in createLiveViewModelSource
+    let liveModeReads = 0;
+    let liveThemeReads = 0;
+    const singleReadLiveState = { ...stateWithHearths } as Record<string, unknown>;
+    Object.defineProperty(singleReadLiveState, 'floorThemeMode', {
+      enumerable: true,
+      get() {
+        liveModeReads += 1;
+        return liveModeReads === 1 ? true : false;
+      },
+    });
+    Object.defineProperty(singleReadLiveState, 'floorTheme', {
+      enumerable: true,
+      get() {
+        liveThemeReads += 1;
+        if (liveThemeReads > 1) {
+          throw new Error('floorTheme read more than once in createLiveViewModelSource');
+        }
+        return stateWithHearths.floorTheme;
+      },
+    });
+    const singleReadSource = createLiveViewModelSource(
+      () => singleReadLiveState as unknown as RunState,
+      { content: CONTENT_PACK },
+    );
+    const singleReadSnap = singleReadSource.getSnapshot();
+    expect(liveModeReads).toBe(1);
+    expect(liveThemeReads).toBe(1);
+    expect(singleReadSnap.dungeon.floorTheme?.ruleId).toBe('standard_lantern');
+    expect(singleReadSnap.dungeon.courtyardHearths?.length).toBe(hearths.length);
+
+    // 4. Flipping/single-read state.floorThemeMode and state.floorTheme in projectRunStateToViewModel
+    let directModeReads = 0;
+    let directThemeReads = 0;
+    const singleReadDirectState = { ...stateWithHearths } as Record<string, unknown>;
+    Object.defineProperty(singleReadDirectState, 'floorThemeMode', {
+      enumerable: true,
+      get() {
+        directModeReads += 1;
+        return directModeReads === 1 ? true : false;
+      },
+    });
+    Object.defineProperty(singleReadDirectState, 'floorTheme', {
+      enumerable: true,
+      get() {
+        directThemeReads += 1;
+        if (directThemeReads > 1) {
+          throw new Error('floorTheme read more than once in projectRunStateToViewModel');
+        }
+        return stateWithHearths.floorTheme;
+      },
+    });
+    const directVm = projectRunStateToViewModel(singleReadDirectState as unknown as RunState, {
+      content: CONTENT_PACK,
+    });
+    expect(directModeReads).toBe(1);
+    expect(directThemeReads).toBe(1);
+    expect(directVm.dungeon.floorTheme?.ruleId).toBe('standard_lantern');
+    expect(directVm.dungeon.courtyardHearths?.length).toBe(hearths.length);
+  });
+
+  it('g. [R2 P1-2] resolveCourtyardHearthRenderItems fails closed when dungeon dimensions are invalid', () => {
+    const { stateWithHearths } = create1FThemedRunWithHearths(20261447);
+    const validVm = projectRunStateToViewModel(stateWithHearths, { content: CONTENT_PACK });
+
+    const invalidDimCases: readonly { readonly width: number; readonly height: number }[] = [
+      { width: 0, height: 0 },
+      { width: -5, height: 10 },
+      { width: 10, height: 0 },
+      { width: Number.NaN, height: 10 },
+      { width: 10.5, height: 10 },
+      { width: Number.POSITIVE_INFINITY, height: 10 },
+    ];
+
+    const hostileFloorTheme: FloorThemeWithHearths = {
+      ruleId: 'standard_lantern',
+      turn: 1,
+      courtyardHearths: [
+        {
+          id: 'neg_oob',
+          pos: { x: -99, y: -42 },
+          roomId: 0,
+          state: 'kindled',
+          turnsRemaining: 5,
+          kindledRadius: 5,
+          emberRadius: 2,
+        },
+        {
+          id: 'in_origin',
+          pos: { x: 1, y: 1 },
+          roomId: 1,
+          state: 'dim',
+          turnsRemaining: 0,
+          kindledRadius: 5,
+          emberRadius: 2,
+        },
+      ],
+    };
+
+    for (const dims of invalidDimCases) {
+      const badDungeon: DungeonView = {
+        ...validVm.dungeon,
+        width: dims.width,
+        height: dims.height,
+        courtyardHearths: [
+          {
+            id: 'neg_oob_view',
+            x: -99,
+            y: -42,
+            state: 'kindled',
+            turnsRemaining: 5,
+            kindledRadius: 5,
+            emberRadius: 2,
+          },
+        ],
+      };
+
+      const stageFromTheme = buildStageDungeonView(badDungeon, hostileFloorTheme);
+      expect('courtyardHearths' in stageFromTheme).toBe(false);
+
+      const stageFromFallback = buildStageDungeonView(badDungeon);
+      expect('courtyardHearths' in stageFromFallback).toBe(false);
+    }
+  });
+
+  it('h. [R2 P1-3] buildStageDungeonView fallback path fails closed on throwing, revoked-Proxy, or malformed dungeon.floorTheme', () => {
+    const { stateWithHearths } = create1FThemedRunWithHearths(20261448);
+    const validVm = projectRunStateToViewModel(stateWithHearths, { content: CONTENT_PACK });
+    expect(validVm.dungeon.courtyardHearths?.length).toBeGreaterThan(0);
+
+    // 1. Throwing dungeon.floorTheme getter
+    const throwingThemeDungeon = { ...validVm.dungeon } as Record<string, unknown>;
+    Object.defineProperty(throwingThemeDungeon, 'floorTheme', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile dungeon.floorTheme getter');
+      },
+    });
+    expect(() =>
+      buildStageDungeonView(throwingThemeDungeon as unknown as DungeonView),
+    ).not.toThrow();
+    expect(
+      'courtyardHearths' in buildStageDungeonView(throwingThemeDungeon as unknown as DungeonView),
+    ).toBe(false);
+
+    // 2. Revoked Proxy as dungeon.floorTheme
+    const revocable = Proxy.revocable({ ruleId: 'stele_mist', turn: 1 }, {});
+    revocable.revoke();
+    const revokedThemeDungeon = {
+      ...validVm.dungeon,
+      floorTheme: revocable.proxy,
+    } as unknown as DungeonView;
+    expect(() => buildStageDungeonView(revokedThemeDungeon)).not.toThrow();
+    expect('courtyardHearths' in buildStageDungeonView(revokedThemeDungeon)).toBe(false);
+
+    // 3. Malformed non-object / missing-ruleId / throwing-ruleId dungeon.floorTheme
+    const throwingRuleIdTheme: Record<string, unknown> = { turn: 0 };
+    Object.defineProperty(throwingRuleIdTheme, 'ruleId', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile ruleId getter');
+      },
+    });
+    for (const badTheme of [null, [], 123, 'standard_lantern', true, {}, throwingRuleIdTheme]) {
+      const badThemeDungeon = {
+        ...validVm.dungeon,
+        floorTheme: badTheme,
+      } as unknown as DungeonView;
+      expect('courtyardHearths' in buildStageDungeonView(badThemeDungeon)).toBe(false);
+    }
+
+    // 4. Genuinely absent floorTheme (undefined) still allows valid 1F fallback
+    const { floorTheme: _omitted, ...noThemeDungeon } = validVm.dungeon;
+    const allowedStage = buildStageDungeonView(noThemeDungeon);
+    expect(allowedStage.courtyardHearths?.length).toBe(validVm.dungeon.courtyardHearths!.length);
+  });
+
+  it('i. [R2 P1-4] buildStageDungeonView enforces strict floor === 1 gate and single-reads dungeon.floor safely', () => {
+    const { stateWithHearths } = create1FThemedRunWithHearths(20261449);
+    const validVm = projectRunStateToViewModel(stateWithHearths, { content: CONTENT_PACK });
+
+    // 1. Non-number floor values ('2', '1', null, undefined, {}) must fail closed on BOTH paths
+    for (const badFloor of ['2', '1', null, undefined, {}, Number.NaN]) {
+      const badFloorDungeon = {
+        ...validVm.dungeon,
+        floor: badFloor,
+      } as unknown as DungeonView;
+      expect(
+        'courtyardHearths' in buildStageDungeonView(badFloorDungeon, stateWithHearths.floorTheme),
+      ).toBe(false);
+      expect('courtyardHearths' in buildStageDungeonView(badFloorDungeon)).toBe(false);
+    }
+
+    // 2. Throwing dungeon.floor getter must not throw and must omit courtyardHearths
+    const throwingFloorDungeon = { ...validVm.dungeon } as Record<string, unknown>;
+    Object.defineProperty(throwingFloorDungeon, 'floor', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile dungeon.floor getter');
+      },
+    });
+    expect(() =>
+      buildStageDungeonView(
+        throwingFloorDungeon as unknown as DungeonView,
+        stateWithHearths.floorTheme,
+      ),
+    ).not.toThrow();
+    const throwingStage = buildStageDungeonView(
+      throwingFloorDungeon as unknown as DungeonView,
+      stateWithHearths.floorTheme,
+    );
+    expect('courtyardHearths' in throwingStage).toBe(false);
+
+    // 3. Flipping/counting dungeon.floor getter must be read strictly 1x
+    let floorReads = 0;
+    const flippingFloorDungeon = { ...validVm.dungeon } as Record<string, unknown>;
+    Object.defineProperty(flippingFloorDungeon, 'floor', {
+      enumerable: true,
+      get() {
+        floorReads += 1;
+        return floorReads === 1 ? 1 : 2;
+      },
+    });
+    const flippingStage = buildStageDungeonView(
+      flippingFloorDungeon as unknown as DungeonView,
+      stateWithHearths.floorTheme,
+    );
+    expect(floorReads).toBe(1);
+    expect(flippingStage.floor).toBe(1);
+    expect(flippingStage.courtyardHearths?.length).toBe(validVm.dungeon.courtyardHearths!.length);
+  });
+
+  it('j. [R2 P2-1] formatCourtyardHearthKindledWhisper single-reads revealedCrackedWallIds.length and whisper/priority paths single-read ev.type safely', () => {
+    const { stateWithHearths, hearths } = create1FThemedRunWithHearths(20261450);
+    const h0 = hearths[0]!;
+
+    // 1. revealedCrackedWallIds.length read strictly <= 1x via Proxy array
+    let crackedLengthReads = 0;
+    const crackedProxy = new Proxy(['sr_1'], {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          crackedLengthReads += 1;
+          if (crackedLengthReads > 1) {
+            throw new Error('revealedCrackedWallIds.length read more than once');
+          }
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const crackedState: RunState = {
+      ...stateWithHearths,
+      tick: 5,
+      lastEvents: [
+        {
+          type: 'courtyard_hearth_kindled',
+          hearthId: h0.id,
+          pos: h0.pos,
+          kindledRadius: 5,
+          durationTurns: 8,
+          revealedCrackedWallIds: crackedProxy,
+        } as unknown as SimEvent,
+      ],
+    };
+    const crackedVm = projectRunStateToViewModel(crackedState, { content: CONTENT_PACK });
+    expect(crackedLengthReads).toBe(1);
+    expect(crackedVm.latestEventLine).toContain('墙隙密道');
+
+    // 2. Flipping ev.type getter ('courtyard_hearth_kindled' on 1st read, 'moved' on 2nd read) read strictly 1x in projectRunStateToViewModel
+    let evTypeReads = 0;
+    const flippingEv: Record<string, unknown> = {
+      hearthId: h0.id,
+      pos: h0.pos,
+      kindledRadius: 5,
+      durationTurns: 8,
+    };
+    Object.defineProperty(flippingEv, 'type', {
+      enumerable: true,
+      get() {
+        evTypeReads += 1;
+        return evTypeReads === 1 ? 'courtyard_hearth_kindled' : 'moved';
+      },
+    });
+    const flippingEvState: RunState = {
+      ...stateWithHearths,
+      tick: 6,
+      lastEvents: [flippingEv as unknown as SimEvent],
+    };
+    const flippingEvVm = projectRunStateToViewModel(flippingEvState, { content: CONTENT_PACK });
+    expect(evTypeReads).toBe(1);
+    expect(flippingEvVm.latestEventLine).toContain('残灯石炉');
+
+    // 3. Throwing ev.type getter fails closed cleanly in both projectRunStateToViewModel and createLiveViewModelSource
+    const throwingEv: Record<string, unknown> = { hearthId: h0.id };
+    Object.defineProperty(throwingEv, 'type', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile ev.type getter');
+      },
+    });
+    const throwingEvState: RunState = {
+      ...stateWithHearths,
+      tick: 7,
+      lastEvents: [throwingEv as unknown as SimEvent],
+    };
+    expect(() => projectRunStateToViewModel(throwingEvState, { content: CONTENT_PACK })).not.toThrow();
+    const throwingEvSource = createLiveViewModelSource(() => throwingEvState, {
+      content: CONTENT_PACK,
+    });
+    expect(() => throwingEvSource.getSnapshot()).not.toThrow();
+  });
 });

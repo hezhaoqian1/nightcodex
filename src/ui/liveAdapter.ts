@@ -10915,8 +10915,13 @@ function formatCourtyardHearthKindledWhisper(
   evRec: Record<string, unknown>,
   state: RunState,
   prefix: string,
+  preReadFloorThemeEnabled?: boolean,
 ): string | null {
-  if (state.floorThemeMode !== true) {
+  const floorThemeEnabled =
+    preReadFloorThemeEnabled !== undefined
+      ? preReadFloorThemeEnabled
+      : readPropSafe(state, 'floorThemeMode') === true;
+  if (!floorThemeEnabled) {
     return null;
   }
   const rawDuration = readPropSafe(evRec, 'durationTurns');
@@ -10963,12 +10968,11 @@ function formatCourtyardHearthKindledWhisper(
     typeof rawCracked === 'object'
   ) {
     try {
-      if (
-        Array.isArray(rawCracked) &&
-        Number.isInteger(rawCracked.length) &&
-        rawCracked.length > 0
-      ) {
-        revealedCrackedCount = rawCracked.length;
+      if (Array.isArray(rawCracked)) {
+        const crackedLen = rawCracked.length;
+        if (typeof crackedLen === 'number' && Number.isInteger(crackedLen) && crackedLen > 0) {
+          revealedCrackedCount = crackedLen;
+        }
       }
     } catch {
       revealedCrackedCount = 0;
@@ -10995,7 +10999,7 @@ function projectFloorTheme(
   ruleId: unknown,
   courtyardHearths: readonly CourtyardHearthView[] | undefined,
 ): FloorThemeView | undefined {
-  if (state.floorThemeMode !== true || rawTheme === null) {
+  if (rawTheme === null) {
     return undefined;
   }
   const rawTurn = readPropSafe(rawTheme, 'turn');
@@ -11203,7 +11207,13 @@ let scratchDungeonMarkerGrid: (RoomMarker | undefined)[] = [];
 let scratchDungeonChasingGrid = new Uint8Array(0);
 let scratchDungeonLanternGrid = new Uint8Array(0);
 
-function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[]): DungeonView {
+function projectDungeon(
+  state: RunState,
+  prevCells?: readonly MinimapCellView[],
+  hasPreReadFloorTheme = false,
+  preReadFloorThemeEnabled = false,
+  preReadFloorTheme: unknown = undefined,
+): DungeonView {
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
   const rawWidth =
     rawDungeon !== null &&
@@ -11547,11 +11557,18 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
       : 0;
   const stairsUnlocked = rawDungeon !== null ? Boolean(rawDungeon.stairsUnlocked) : false;
 
-  const rawFloorThemeCandidate =
-    state.floorThemeMode === true ? readPropSafe(state, 'floorTheme') : undefined;
-  const rawFloorTheme = isNonArrayObjectSafe(rawFloorThemeCandidate)
-    ? (rawFloorThemeCandidate as unknown as NonNullable<RunState['floorTheme']>)
-    : null;
+  const floorThemeEnabled = hasPreReadFloorTheme
+    ? preReadFloorThemeEnabled
+    : readPropSafe(state, 'floorThemeMode') === true;
+  const rawFloorThemeCandidate = hasPreReadFloorTheme
+    ? preReadFloorTheme
+    : floorThemeEnabled
+      ? readPropSafe(state, 'floorTheme')
+      : undefined;
+  const rawFloorTheme =
+    floorThemeEnabled && isNonArrayObjectSafe(rawFloorThemeCandidate)
+      ? (rawFloorThemeCandidate as unknown as NonNullable<RunState['floorTheme']>)
+      : null;
   const rawFloorThemeRuleId =
     rawFloorTheme !== null ? readPropSafe(rawFloorTheme, 'ruleId') : undefined;
   const courtyardHearths =
@@ -14877,7 +14894,11 @@ function collectPlayerFaintedEntries(
   let hasAnonymousEntry = false;
   for (let i = start; i < lastEvents.length; i += 1) {
     const candidate = lastEvents[i];
-    if (!isRecord(candidate) || candidate.type !== 'unit_fainted' || candidate.side !== 'player') {
+    if (
+      !isNonArrayObjectSafe(candidate) ||
+      readPropSafe(candidate, 'type') !== 'unit_fainted' ||
+      readPropSafe(candidate, 'side') !== 'player'
+    ) {
       continue;
     }
     if (isNonEmptyUid(candidate.uid)) {
@@ -15050,19 +15071,40 @@ function formatWhisperForEvent(
   prefix: string,
   partyUnchangedOnPact = false,
   eventIndex?: number,
+  preReadEvType?: string,
+  preReadFloorThemeEnabled?: boolean,
 ): string | null {
-  if (!ev || typeof ev.type !== 'string') {
+  if (!isNonArrayObjectSafe(ev)) {
     return null;
   }
-  if ((ev.type as string) === 'courtyard_hearth_kindled') {
+  if (preReadEvType === 'courtyard_hearth_kindled') {
     return formatCourtyardHearthKindledWhisper(
       ev as unknown as Record<string, unknown>,
       state,
       prefix,
+      preReadFloorThemeEnabled,
     );
   }
-  const { dungeon } = state;
-  switch (ev.type) {
+  let evTypeRead = false;
+  try {
+    const evType = ev.type;
+    evTypeRead = true;
+    if (typeof evType !== 'string') {
+      return null;
+    }
+    if (preReadEvType !== undefined && (evType as string) !== preReadEvType) {
+      return null;
+    }
+    if ((evType as string) === 'courtyard_hearth_kindled') {
+      return formatCourtyardHearthKindledWhisper(
+        ev as unknown as Record<string, unknown>,
+        state,
+        prefix,
+        preReadFloorThemeEnabled,
+      );
+    }
+    const { dungeon } = state;
+    switch (evType) {
     case 'encounter_triggered': {
       const tier: 'boss' | 'elite' | 'common' =
         ev.tier === 'boss' ? 'boss' : ev.tier === 'elite' ? 'elite' : 'common';
@@ -16065,6 +16107,12 @@ function formatWhisperForEvent(
     }
     default:
       return null;
+    }
+  } catch (err) {
+    if (!evTypeRead) {
+      return null;
+    }
+    throw err;
   }
 }
 
@@ -16222,11 +16270,12 @@ const HEADLINE_ACTION_IGNORED_REASONS: ReadonlySet<string> = new Set([
  * - 10: mid-turn / battle-lock headline `action_ignored`
  * - 0: non-headline (delegated to ally-KO, `SECONDARY_HEADLINE_EVENT_TYPES` = `shield_broken`, and fallback)
  */
-function getHeadlineWhisperPriority(ev: SimEvent): number {
-  if (typeof ev.type !== 'string') {
+function getHeadlineWhisperPriority(ev: SimEvent, preReadEvType?: string): number {
+  const evType = preReadEvType !== undefined ? preReadEvType : readPropSafe(ev, 'type');
+  if (typeof evType !== 'string') {
     return 0;
   }
-  switch (ev.type) {
+  switch (evType) {
     case 'boss_defeated':
     case 'encounters_dispersed':
     case 'elite_trial_resolved':
@@ -16240,20 +16289,25 @@ function getHeadlineWhisperPriority(ev: SimEvent): number {
     case 'boss_summoned':
       return 40;
     case 'pact_resolved':
-      return ev.succeeded === true ? 30 : 20;
-    case 'action_ignored':
-      return typeof ev.reason === 'string' && HEADLINE_ACTION_IGNORED_REASONS.has(ev.reason)
+      return readPropSafe(ev, 'succeeded') === true ? 30 : 20;
+    case 'action_ignored': {
+      const reason = readPropSafe(ev, 'reason');
+      return typeof reason === 'string' && HEADLINE_ACTION_IGNORED_REASONS.has(reason)
         ? 10
         : 0;
+    }
     default:
-      return HEADLINE_EVENT_TYPES.has(ev.type) ? 20 : 0;
+      return HEADLINE_EVENT_TYPES.has(evType) ? 20 : 0;
   }
 }
+
+const SCRATCH_LAST_EVENT_TYPES: (string | undefined)[] = [];
 
 function formatLatestWhisper(
   state: RunState,
   index: ContentIndex,
   partyUnchangedOnPact = false,
+  preReadFloorThemeEnabled?: boolean,
 ): string | null {
   if (
     state.phase === 'explore' &&
@@ -16348,9 +16402,42 @@ function formatLatestWhisper(
     return '精锐试炼 · [1]迎战试炼 / [2]暂离保留';
   }
   const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+  const lastEventCount = lastEvents.length;
+  if (lastEventCount === 0) {
+    return null;
+  }
   const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
   const prefix = tick > 0 ? `#${tick} ` : '';
-  const hasBossDefeatedEvent = lastEvents.some((ev) => isRecord(ev) && ev.type === 'boss_defeated');
+  const evTypes =
+    lastEventCount <= 64 ? SCRATCH_LAST_EVENT_TYPES : new Array<string | undefined>(lastEventCount);
+  evTypes.length = lastEventCount;
+  let hasBossDefeatedEvent = false;
+  let hasBossComboCandidate = false;
+  for (let i = 0; i < lastEventCount; i += 1) {
+    const ev = lastEvents[i];
+    if (!isNonArrayObjectSafe(ev)) {
+      evTypes[i] = undefined;
+      continue;
+    }
+    const rawType = readPropSafe(ev, 'type');
+    if (typeof rawType !== 'string') {
+      evTypes[i] = undefined;
+      continue;
+    }
+    evTypes[i] = rawType;
+    if (rawType === 'boss_defeated') {
+      hasBossDefeatedEvent = true;
+    } else if (
+      rawType === 'boss_phase_changed' ||
+      rawType === 'boss_summoned' ||
+      rawType === 'boss_element_shifted' ||
+      rawType === 'boss_charge_interrupted' ||
+      rawType === 'boss_ultimate_unleashed' ||
+      rawType === 'boss_charge_started'
+    ) {
+      hasBossComboCandidate = true;
+    }
+  }
   if (
     state.phase === 'battle' &&
     isRecord(state.battle) &&
@@ -16460,7 +16547,7 @@ function formatLatestWhisper(
       }
     }
   }
-  if (state.phase !== 'gameover' && !hasBossDefeatedEvent) {
+  if (state.phase !== 'gameover' && !hasBossDefeatedEvent && hasBossComboCandidate) {
     const phaseEvs: Array<Extract<SimEvent, { readonly type: 'boss_phase_changed' }>> = [];
     const shiftEvs: Array<Extract<SimEvent, { readonly type: 'boss_element_shifted' }>> = [];
     let interruptEv: Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }> | undefined;
@@ -17027,16 +17114,26 @@ function formatLatestWhisper(
   }
   let bestHeadlinePriority = 0;
   let bestHeadlineLine: string | null = null;
-  for (let i = lastEvents.length - 1; i >= 0; i--) {
-    const ev = lastEvents[i];
-    if (!isRecord(ev)) {
+  for (let i = lastEventCount - 1; i >= 0; i--) {
+    const evType = evTypes[i];
+    if (evType === undefined) {
       continue;
     }
-    const priority = getHeadlineWhisperPriority(ev);
+    const ev = lastEvents[i] as SimEvent;
+    const priority = getHeadlineWhisperPriority(ev, evType);
     if (priority <= bestHeadlinePriority) {
       continue;
     }
-    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
+    const line = formatWhisperForEvent(
+      ev,
+      state,
+      index,
+      prefix,
+      partyUnchangedOnPact,
+      i,
+      evType,
+      preReadFloorThemeEnabled,
+    );
     if (line !== null) {
       bestHeadlinePriority = priority;
       bestHeadlineLine = line;
@@ -17049,37 +17146,73 @@ function formatLatestWhisper(
   if (partyFaintedLine !== null) {
     return partyFaintedLine;
   }
-  for (let i = lastEvents.length - 1; i >= 0; i--) {
-    const ev = lastEvents[i];
-    if (!isRecord(ev) || !SECONDARY_HEADLINE_EVENT_TYPES.has(ev.type)) {
+  for (let i = lastEventCount - 1; i >= 0; i--) {
+    const evType = evTypes[i];
+    if (evType === undefined || !SECONDARY_HEADLINE_EVENT_TYPES.has(evType as SimEvent['type'])) {
       continue;
     }
+    const simEv = lastEvents[i] as SimEvent;
     if (
-      ev.type === 'shield_broken' &&
-      (!isNonEmptyUid(ev.targetUid) ||
-        isShieldBrokenOnFaintedBattleUnit(ev, state, lastEvents) ||
-        isEotDotThinShieldBreak(ev, state, lastEvents, i))
+      evType === 'shield_broken' &&
+      (!isNonEmptyUid(readPropSafe(simEv, 'targetUid')) ||
+        isShieldBrokenOnFaintedBattleUnit(
+          simEv as Extract<SimEvent, { readonly type: 'shield_broken' }>,
+          state,
+          lastEvents,
+        ) ||
+        isEotDotThinShieldBreak(
+          simEv as Extract<SimEvent, { readonly type: 'shield_broken' }>,
+          state,
+          lastEvents,
+          i,
+        ))
     ) {
       continue;
     }
-    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
+    const line = formatWhisperForEvent(
+      simEv,
+      state,
+      index,
+      prefix,
+      partyUnchangedOnPact,
+      i,
+      evType,
+      preReadFloorThemeEnabled,
+    );
     if (line !== null) return line;
   }
   let handledEncounterMoves = false;
-  for (let i = lastEvents.length - 1; i >= 0; i--) {
-    const ev = lastEvents[i];
-    if (!isRecord(ev)) continue;
-    if (ev.type === 'shield_broken' && isShieldBrokenOnFaintedBattleUnit(ev, state, lastEvents)) {
+  for (let i = lastEventCount - 1; i >= 0; i--) {
+    const evType = evTypes[i];
+    if (evType === undefined) continue;
+    const simEv = lastEvents[i] as SimEvent;
+    if (
+      evType === 'shield_broken' &&
+      isShieldBrokenOnFaintedBattleUnit(
+        simEv as Extract<SimEvent, { readonly type: 'shield_broken' }>,
+        state,
+        lastEvents,
+      )
+    ) {
       continue;
     }
-    if (ev.type === 'encounter_moved') {
+    if (evType === 'encounter_moved') {
       if (handledEncounterMoves) continue;
       handledEncounterMoves = true;
       const collapsed = formatCollapsedEncounterMovesWhisper(lastEvents, state, index, prefix);
       if (collapsed !== null) return collapsed;
       continue;
     }
-    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
+    const line = formatWhisperForEvent(
+      simEv,
+      state,
+      index,
+      prefix,
+      partyUnchangedOnPact,
+      i,
+      evType,
+      preReadFloorThemeEnabled,
+    );
     if (line !== null) return line;
   }
   return null;
@@ -24943,6 +25076,7 @@ function projectWithIndex(
   lastBattleAllowFlee?: boolean,
   lastBattleEncounterId?: string | null,
   lastBattleTier?: 'normal' | 'elite' | 'boss' | null,
+  preReadFloorThemeEnabled?: boolean,
 ): UiViewModel {
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const hasActiveSynergy =
@@ -24996,10 +25130,24 @@ function projectWithIndex(
   const eliteTrialOffer = projectEliteTrialOffer(state, index);
   const relicSynergies = precomputedSlices !== undefined ? precomputedSlices.relicSynergies : projectRelicSynergies(state, index);
 
+  const resolvedFloorThemeEnabled =
+    preReadFloorThemeEnabled !== undefined
+      ? preReadFloorThemeEnabled
+      : readPropSafe(state, 'floorThemeMode') === true;
+  const resolvedDungeon =
+    precomputedDungeon ??
+    projectDungeon(
+      state,
+      undefined,
+      true,
+      resolvedFloorThemeEnabled,
+      resolvedFloorThemeEnabled ? readPropSafe(state, 'floorTheme') : undefined,
+    );
+
   return {
     phase: state.phase,
     seedLabel: `种子 · ${String(state.seed)}`,
-    dungeon: precomputedDungeon ?? projectDungeon(state),
+    dungeon: resolvedDungeon,
     party,
     relics: precomputedSlices?.relics ?? projectRelics(state, index),
     ...(relicSynergies !== undefined ? { relicSynergies } : {}),
@@ -25024,7 +25172,12 @@ function projectWithIndex(
     ),
     audioMuted,
     ...(audioMixer !== undefined ? { audioMixer } : {}),
-    latestEventLine: formatLatestWhisper(state, index, partyUnchangedOnPact),
+    latestEventLine: formatLatestWhisper(
+      state,
+      index,
+      partyUnchangedOnPact,
+      resolvedFloorThemeEnabled,
+    ),
     ...(shrineOffer !== null ? { shrineOffer } : {}),
     ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
     ...(pendingVault !== null ? { pendingVault } : {}),
@@ -25094,6 +25247,7 @@ export interface ExploreWhisperPriorityHoldTracker {
     state: RunState,
     rawWhisper: string | null,
     hasPendingOfferOverride?: boolean,
+    preReadFloorThemeEnabled?: boolean,
   ): string | null;
   reset(): void;
 }
@@ -25182,39 +25336,59 @@ function hasActiveExploreOfferModal(state: RunState): boolean {
   return false;
 }
 
-function isHighPriorityExploreEvent(ev: SimEvent, state: RunState): boolean {
-  if (!isRecord(ev) || typeof ev.type !== 'string') {
+function isHighPriorityExploreEvent(
+  ev: SimEvent,
+  state: RunState,
+  preReadEvType?: string,
+  preReadFloorThemeEnabled?: boolean,
+): boolean {
+  if (!isNonArrayObjectSafe(ev)) {
     return false;
   }
-  if ((ev.type as string) === 'courtyard_hearth_kindled') {
-    return state.floorThemeMode === true;
+  const evType = preReadEvType !== undefined ? preReadEvType : readPropSafe(ev, 'type');
+  if (typeof evType !== 'string') {
+    return false;
   }
-  switch (ev.type) {
-    case 'trap_triggered':
-      return state.trapMode === true;
+  const evRec = ev as Record<string, unknown>;
+  switch (evType) {
+    case 'courtyard_hearth_kindled':
     case 'corrode_tide_surge':
     case 'stele_brazier_ignited':
-      return state.floorThemeMode === true;
+      return preReadFloorThemeEnabled !== undefined
+        ? preReadFloorThemeEnabled
+        : readPropSafe(state, 'floorThemeMode') === true;
+    case 'trap_triggered':
+      return readPropSafe(state, 'trapMode') === true;
     case 'shrine_claimed':
     case 'floor_descended':
       return true;
     case 'battle_reward_claimed':
-      return state.battleRewardMode === true;
+      return readPropSafe(state, 'battleRewardMode') === true;
     case 'sanctuary_resolved':
-      return state.sanctuaryMode === true && ev.choice !== 'leave';
+      return (
+        readPropSafe(state, 'sanctuaryMode') === true && readPropSafe(evRec, 'choice') !== 'leave'
+      );
     case 'vault_resolved':
-      return state.vaultMode === true && ev.choice !== 'leave';
+      return (
+        readPropSafe(state, 'vaultMode') === true && readPropSafe(evRec, 'choice') !== 'leave'
+      );
     case 'altar_resolved':
-      return state.altarMode === true && ev.choice !== 'leave' && ev.effect !== 'left';
+      return (
+        readPropSafe(state, 'altarMode') === true &&
+        readPropSafe(evRec, 'choice') !== 'leave' &&
+        readPropSafe(evRec, 'effect') !== 'left'
+      );
     case 'elite_trial_resolved':
-      return state.eliteTrialMode === true && ev.choice !== 'leave';
+      return (
+        readPropSafe(state, 'eliteTrialMode') === true && readPropSafe(evRec, 'choice') !== 'leave'
+      );
     case 'secret_room_revealed':
     case 'secret_room_claimed':
-      return state.secretRoomMode === true;
+      return readPropSafe(state, 'secretRoomMode') === true;
     case 'fled':
-      return ev.succeeded === true;
+      return readPropSafe(evRec, 'succeeded') === true;
     case 'action_ignored':
-      return ev.reason === 'boss_locks_stairs';
+      return readPropSafe(evRec, 'reason') === 'boss_locks_stairs';
     default:
       return false;
   }
@@ -25353,19 +25527,25 @@ function syncExploreChaserSnapshot(
   for (let i = 0; i < lastEvents.length; i += 1) {
     const ev = lastEvents[i];
     if (
-      !isRecord(ev) ||
-      ev.type !== 'encounter_moved' ||
-      ev.aiState !== 'chasing' ||
-      !isNonEmptyUid(ev.encounterId) ||
-      !isVisibleExploreGridTile(dungeon.width, dungeon.height, dungeon.visible, ev.to)
+      !isNonArrayObjectSafe(ev) ||
+      readPropSafe(ev, 'type') !== 'encounter_moved' ||
+      readPropSafe(ev, 'aiState') !== 'chasing'
     ) {
       continue;
     }
-    knownChasingIds.add(ev.encounterId);
+    const encId = readPropSafe(ev, 'encounterId');
+    const evTo = readPropSafe(ev, 'to');
+    if (
+      !isNonEmptyUid(encId) ||
+      !isVisibleExploreGridTile(dungeon.width, dungeon.height, dungeon.visible, evTo)
+    ) {
+      continue;
+    }
+    knownChasingIds.add(encId);
     if (playerPos !== null) {
       knownChaserDistById.set(
-        ev.encounterId,
-        Math.abs(ev.to.x - playerPos.x) + Math.abs(ev.to.y - playerPos.y),
+        encId,
+        Math.abs(evTo.x - playerPos.x) + Math.abs(evTo.y - playerPos.y),
       );
     }
   }
@@ -25410,6 +25590,7 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
       state: RunState,
       rawWhisper: string | null,
       hasPendingOfferOverride = false,
+      preReadFloorThemeEnabled?: boolean,
     ): string | null {
       if (!isRecord(state) || state.phase !== 'explore' || isRecord(state.battle)) {
         reset();
@@ -25462,17 +25643,28 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
       let hasSilentActionIgnored = false;
       for (let i = 0; i < lastEvents.length; i += 1) {
         const ev = lastEvents[i];
-        if (!isRecord(ev) || typeof ev.type !== 'string') {
+        if (!isNonArrayObjectSafe(ev)) {
           continue;
         }
-        if (ev.type === 'run_started' || ev.type === 'run_restarted') {
+        const evType = readPropSafe(ev, 'type');
+        if (typeof evType !== 'string') {
+          continue;
+        }
+        if (evType === 'run_started' || evType === 'run_restarted') {
           hasRunBoundaryEvent = true;
         }
-        if (isHighPriorityExploreEvent(ev, state)) {
+        if (
+          isHighPriorityExploreEvent(
+            ev as unknown as SimEvent,
+            state,
+            evType,
+            preReadFloorThemeEnabled,
+          )
+        ) {
           hasHighPriority = true;
-        } else if (ROUTINE_EXPLORE_WHISPER_EVENT_TYPES.has(ev.type)) {
+        } else if (ROUTINE_EXPLORE_WHISPER_EVENT_TYPES.has(evType as SimEvent['type'])) {
           hasRoutineStepEvent = true;
-        } else if (ev.type === 'action_ignored' && !hasDisplayableRawWhisper) {
+        } else if (evType === 'action_ignored' && !hasDisplayableRawWhisper) {
           hasSilentActionIgnored = true;
         } else {
           hasNonRoutineEvent = true;
@@ -25882,8 +26074,15 @@ export function createLiveViewModelSource(
       const rawDungeon = state.dungeon;
       const rawMaxFloors = state.maxFloors;
       const rawFloorHostility = state.floorHostility;
-      const rawFloorThemeMode = state.floorThemeMode;
-      const rawFloorTheme = state.floorTheme;
+      const floorThemeModeRead = readPropSafe(state, 'floorThemeMode');
+      const rawFloorThemeMode: boolean | undefined =
+        floorThemeModeRead === true ? true : floorThemeModeRead === false ? false : undefined;
+      const floorThemeEnabled = rawFloorThemeMode === true;
+      const rawFloorThemeRead = floorThemeEnabled ? readPropSafe(state, 'floorTheme') : undefined;
+      const rawFloorTheme: RunState['floorTheme'] =
+        rawFloorThemeRead === SAFE_PROP_READ_FAILED
+          ? undefined
+          : (rawFloorThemeRead as RunState['floorTheme']);
       const rawSanctuaryMode = state.sanctuaryMode;
       const rawVaultMode = state.vaultMode;
       const rawTrapMode = state.trapMode;
@@ -25927,7 +26126,13 @@ export function createLiveViewModelSource(
         lastAltarMode = rawAltarMode;
         lastEliteTrialMode = rawEliteTrialMode;
         lastSecretRoomMode = rawSecretRoomMode;
-        cachedDungeonView = projectDungeon(state, cachedDungeonView?.cells);
+        cachedDungeonView = projectDungeon(
+          state,
+          cachedDungeonView?.cells,
+          true,
+          floorThemeEnabled,
+          rawFloorTheme,
+        );
       }
 
       const codex = isRecord(state.codex) ? state.codex : null;
@@ -26052,9 +26257,16 @@ export function createLiveViewModelSource(
         terminalBattleWasEliteTrial,
         terminalBattleAllowFlee,
         terminalBattleEncounterId,
+        undefined,
+        floorThemeEnabled,
       );
       const rawLatestEventLine = nextVmRaw.latestEventLine ?? null;
-      const resolvedLatestEventLine = exploreWhisperHold.resolve(state, rawLatestEventLine);
+      const resolvedLatestEventLine = exploreWhisperHold.resolve(
+        state,
+        rawLatestEventLine,
+        false,
+        floorThemeEnabled,
+      );
       const nextVm =
         resolvedLatestEventLine === rawLatestEventLine
           ? nextVmRaw

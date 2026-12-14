@@ -2908,7 +2908,7 @@ function resolveCourtyardHearthRenderItems(
   rawFloorHearths: unknown,
   fallbackViewHearths: unknown,
   hasFloorTheme: boolean,
-  floor: number,
+  floor: unknown,
   gridWidth: number,
   gridHeight: number,
 ): readonly CourtyardHearthRenderItem[] | undefined {
@@ -2916,7 +2916,7 @@ function resolveCourtyardHearthRenderItems(
   if (source === undefined || source === null || source === SCENE_PROP_READ_FAILED) {
     return undefined;
   }
-  if (typeof floor === 'number' && floor !== 1) {
+  if (floor !== 1) {
     return undefined;
   }
   let isArr = false;
@@ -2939,6 +2939,9 @@ function resolveCourtyardHearthRenderItems(
   }
   const hasValidDims =
     Number.isInteger(gridWidth) && Number.isInteger(gridHeight) && gridWidth > 0 && gridHeight > 0;
+  if (!hasValidDims) {
+    return undefined;
+  }
   const scanLimit =
     rawLen < COURTYARD_HEARTH_SCENE_SCAN_LIMIT ? rawLen : COURTYARD_HEARTH_SCENE_SCAN_LIMIT;
   let items: CourtyardHearthRenderItem[] | undefined;
@@ -2971,7 +2974,10 @@ function resolveCourtyardHearthRenderItems(
       typeof rawY !== 'number' ||
       !Number.isInteger(rawX) ||
       !Number.isInteger(rawY) ||
-      (hasValidDims && (rawX < 0 || rawX >= gridWidth || rawY < 0 || rawY >= gridHeight))
+      rawX < 0 ||
+      rawX >= gridWidth ||
+      rawY < 0 ||
+      rawY >= gridHeight
     ) {
       continue;
     }
@@ -3202,23 +3208,29 @@ export function buildStageDungeonView(
     dungeon.steleBraziers,
     hasFloorTheme,
   );
+  const rawDungeonFloor = readSafeSceneProp(dungeon, 'floor');
+  const safeDungeonFloor =
+    typeof rawDungeonFloor === 'number' && Number.isFinite(rawDungeonFloor)
+      ? rawDungeonFloor
+      : undefined;
   const rawCourtyardHearths =
     floorThemeObj !== null && floorThemeRuleId === 'standard_lantern'
       ? readSafeSceneProp(floorThemeObj, 'courtyardHearths')
       : undefined;
   const fallbackDungeonTheme = !hasFloorTheme ? readSafeSceneProp(dungeon, 'floorTheme') : undefined;
-  const fallbackThemeRuleId = isSafeNonArrayObject(fallbackDungeonTheme)
-    ? readSafeSceneProp(fallbackDungeonTheme, 'ruleId')
-    : undefined;
+  const fallbackThemeAllowsHearths =
+    fallbackDungeonTheme === undefined ||
+    (isSafeNonArrayObject(fallbackDungeonTheme) &&
+      readSafeSceneProp(fallbackDungeonTheme, 'ruleId') === 'standard_lantern');
   const fallbackViewHearths =
-    !hasFloorTheme && (fallbackThemeRuleId === undefined || fallbackThemeRuleId === 'standard_lantern')
+    !hasFloorTheme && fallbackThemeAllowsHearths
       ? readSafeSceneProp(dungeon, 'courtyardHearths')
       : undefined;
   const courtyardHearths = resolveCourtyardHearthRenderItems(
     rawCourtyardHearths === SCENE_PROP_READ_FAILED ? undefined : rawCourtyardHearths,
     fallbackViewHearths === SCENE_PROP_READ_FAILED ? undefined : fallbackViewHearths,
     hasFloorTheme,
-    dungeon.floor,
+    safeDungeonFloor,
     gridWidth,
     gridHeight,
   );
@@ -3233,7 +3245,7 @@ export function buildStageDungeonView(
   );
 
   return {
-    floor: dungeon.floor,
+    ...(safeDungeonFloor !== undefined ? { floor: safeDungeonFloor } : {}),
     width: dungeon.width,
     height: dungeon.height,
     playerX: dungeon.playerX,
