@@ -430,6 +430,7 @@ import {
   step,
   type AltarChoice,
   type AltarNode,
+  type BossArchetypeId,
   type CodexSnapshot,
   type ContentPack,
   type Direction,
@@ -2412,6 +2413,40 @@ export function buildChronicleSummaryForMeta(
   meta: MetaProgress | null | undefined,
 ): MetaChronicleSummary {
   return summarizeMetaChronicle(meta ?? null, CONTENT_PACK);
+}
+
+const BOSS_PHASE_TRANSITION_CLEANSE_MINOR_BY_ARCHETYPE: Readonly<
+  Record<BossArchetypeId, Readonly<Partial<Record<2 | 3, boolean>>>>
+> = {
+  f3_abyss: { 2: true },
+  f3_kiln: { 2: true },
+  f3_fume: { 2: true },
+  f5_warden_brazier: { 2: true, 3: true },
+  f5_abyss_fume: { 2: true, 3: true },
+};
+
+export function doesBossPhaseTransitionCleanseMinor(
+  archetypeId: unknown,
+  toPhase: unknown,
+): boolean {
+  if (typeof archetypeId !== 'string' || (toPhase !== 2 && toPhase !== 3)) {
+    return false;
+  }
+  if (
+    !Object.prototype.hasOwnProperty.call(
+      BOSS_PHASE_TRANSITION_CLEANSE_MINOR_BY_ARCHETYPE,
+      archetypeId,
+    )
+  ) {
+    return false;
+  }
+  const transitions =
+    BOSS_PHASE_TRANSITION_CLEANSE_MINOR_BY_ARCHETYPE[archetypeId as BossArchetypeId];
+  return (
+    transitions !== undefined &&
+    Object.prototype.hasOwnProperty.call(transitions, toPhase) &&
+    transitions[toPhase] === true
+  );
 }
 
 
@@ -14667,6 +14702,83 @@ export class ExploreScene extends Phaser.Scene {
       const lastEvents: readonly SimEvent[] = Array.isArray(state.lastEvents)
         ? state.lastEvents
         : EMPTY_SIM_EVENTS;
+      interface BossPhaseChangedSnapshot {
+        readonly archetypeId: string;
+        readonly fromPhase: 1 | 2;
+        readonly toPhase: 2 | 3;
+        readonly rawToPhase: unknown;
+        readonly shieldGained: number;
+        readonly spdDelta: number;
+        readonly bossUid: string;
+      }
+      let phaseChangedSnapshotsByIdx: Map<number, BossPhaseChangedSnapshot> | null = null;
+      const getBossPhaseChangedSnapshot = (
+        evIndex: number,
+        evObj: Extract<SimEvent, { readonly type: 'boss_phase_changed' }>,
+      ): BossPhaseChangedSnapshot => {
+        const existing = phaseChangedSnapshotsByIdx?.get(evIndex);
+        if (existing !== undefined) return existing;
+        let rawArchetypeId: unknown;
+        let rawFromPhase: unknown;
+        let rawToPhase: unknown;
+        let rawShieldGained: unknown;
+        let rawSpdDelta: unknown;
+        let rawBossUid: unknown;
+        try {
+          rawArchetypeId = evObj.archetypeId;
+        } catch {
+          rawArchetypeId = undefined;
+        }
+        try {
+          rawFromPhase = evObj.fromPhase;
+        } catch {
+          rawFromPhase = undefined;
+        }
+        try {
+          rawToPhase = evObj.toPhase;
+        } catch {
+          rawToPhase = undefined;
+        }
+        try {
+          rawShieldGained = evObj.shieldGained;
+        } catch {
+          rawShieldGained = undefined;
+        }
+        try {
+          rawSpdDelta = evObj.spdDelta;
+        } catch {
+          rawSpdDelta = undefined;
+        }
+        try {
+          rawBossUid = evObj.bossUid;
+        } catch {
+          rawBossUid = undefined;
+        }
+        const snapshot: BossPhaseChangedSnapshot = {
+          archetypeId: typeof rawArchetypeId === 'string' ? rawArchetypeId : '',
+          fromPhase: rawFromPhase === 2 ? 2 : 1,
+          toPhase: rawToPhase === 3 ? 3 : 2,
+          rawToPhase,
+          shieldGained:
+            typeof rawShieldGained === 'number' &&
+            Number.isFinite(rawShieldGained) &&
+            rawShieldGained > 0
+              ? Math.floor(rawShieldGained)
+              : 0,
+          spdDelta:
+            typeof rawSpdDelta === 'number' &&
+            Number.isFinite(rawSpdDelta) &&
+            rawSpdDelta > 0
+              ? Math.floor(rawSpdDelta)
+              : 0,
+          bossUid: typeof rawBossUid === 'string' ? rawBossUid : '',
+        };
+        if (phaseChangedSnapshotsByIdx === null) {
+          phaseChangedSnapshotsByIdx = new Map();
+        }
+        phaseChangedSnapshotsByIdx.set(evIndex, snapshot);
+        return snapshot;
+      };
       const feedbackBattle = vm.battle ?? this.battleOutroView;
       const hideBossHudInFeedback =
         vm.battle === null &&
@@ -15557,9 +15669,14 @@ export class ExploreScene extends Phaser.Scene {
                 if (priorEv.type === 'shield_broken' && priorEv.targetUid === battleEv.targetId) {
                   brokeBeforeThisEvent = true;
                   gainedShieldBeforeThisEvent = false;
+                } else if (priorEv.type === 'boss_phase_changed') {
+                  const priorPhaseSnap = getBossPhaseChangedSnapshot(j, priorEv);
+                  if (priorPhaseSnap.bossUid === battleEv.targetId && priorPhaseSnap.shieldGained > 0) {
+                    brokeBeforeThisEvent = false;
+                    gainedShieldBeforeThisEvent = true;
+                  }
                 } else if (
-                  (priorEv.type === 'boss_phase_changed' ||
-                    priorEv.type === 'boss_charge_started') &&
+                  priorEv.type === 'boss_charge_started' &&
                   priorEv.bossUid === battleEv.targetId &&
                   priorEv.shieldGained > 0
                 ) {
@@ -15584,9 +15701,13 @@ export class ExploreScene extends Phaser.Scene {
               for (let j = simIdx + 1; j < lastEvents.length; j += 1) {
                 const laterEv = lastEvents[j];
                 if (laterEv == null) continue;
-                if (
-                  (laterEv.type === 'boss_phase_changed' ||
-                    laterEv.type === 'boss_charge_started') &&
+                if (laterEv.type === 'boss_phase_changed') {
+                  const laterPhaseSnap = getBossPhaseChangedSnapshot(j, laterEv);
+                  if (laterPhaseSnap.bossUid === battleEv.targetId && laterPhaseSnap.shieldGained > 0) {
+                    bossShieldGainedAfterThisEvent += laterPhaseSnap.shieldGained;
+                  }
+                } else if (
+                  laterEv.type === 'boss_charge_started' &&
                   laterEv.bossUid === battleEv.targetId &&
                   laterEv.shieldGained > 0
                 ) {
@@ -16803,11 +16924,13 @@ export class ExploreScene extends Phaser.Scene {
         const bossShieldGainSuppressedUids = new Set<string>();
         for (let i = 0; i < lastEvents.length; i += 1) {
           const ev = lastEvents[i];
-          if (
-            ev != null &&
-            (ev.type === 'boss_phase_changed' || ev.type === 'boss_charge_started') &&
-            ev.shieldGained > 0
-          ) {
+          if (ev == null) continue;
+          if (ev.type === 'boss_phase_changed') {
+            const phaseSnap = getBossPhaseChangedSnapshot(i, ev);
+            if (phaseSnap.shieldGained > 0 && phaseSnap.bossUid.length > 0) {
+              bossShieldGainSuppressedUids.add(phaseSnap.bossUid);
+            }
+          } else if (ev.type === 'boss_charge_started' && ev.shieldGained > 0) {
             bossShieldGainSuppressedUids.add(ev.bossUid);
           }
         }
@@ -17039,12 +17162,16 @@ export class ExploreScene extends Phaser.Scene {
           switch (ev.type) {
             case 'boss_phase_changed': {
               if (state.phase === 'gameover') break;
-              const meta = getBossPresentationMeta(ev.archetypeId, ev.toPhase);
+              const phaseSnap = getBossPhaseChangedSnapshot(evIdx, ev);
+              const meta = getBossPresentationMeta(phaseSnap.archetypeId, phaseSnap.toPhase);
               const details: string[] = [];
-              if (ev.shieldGained > 0) details.push(`护盾 +${ev.shieldGained}`);
-              if (ev.spdDelta > 0) details.push(`速度 +${ev.spdDelta}`);
+              if (phaseSnap.shieldGained > 0) details.push(`护盾 +${phaseSnap.shieldGained}`);
+              if (phaseSnap.spdDelta > 0) details.push(`速度 +${phaseSnap.spdDelta}`);
+              if (doesBossPhaseTransitionCleanseMinor(phaseSnap.archetypeId, phaseSnap.rawToPhase)) {
+                details.push('净异留弱');
+              }
               const basePhaseDelayMs = Math.max(
-                resolveBossCeremonyDelayMs(ev.bossUid),
+                resolveBossCeremonyDelayMs(phaseSnap.bossUid),
                 lastBossInterruptDelayMs,
               );
               const bossPhaseDelayMs =
@@ -17053,18 +17180,18 @@ export class ExploreScene extends Phaser.Scene {
                   : basePhaseDelayMs;
               phaseDelayByEvIdx.set(evIdx, bossPhaseDelayMs);
               lastPhaseCeremonyDelayMs = bossPhaseDelayMs;
-              const existingPhaseVisualDelayMs = firstPhaseVisualDelayMsByBossUid.get(ev.bossUid);
+              const existingPhaseVisualDelayMs = firstPhaseVisualDelayMsByBossUid.get(phaseSnap.bossUid);
               const phaseVisualDelayMs =
                 existingPhaseVisualDelayMs !== undefined ? existingPhaseVisualDelayMs : bossPhaseDelayMs;
               if (existingPhaseVisualDelayMs === undefined) {
-                firstPhaseVisualDelayMsByBossUid.set(ev.bossUid, phaseVisualDelayMs);
+                firstPhaseVisualDelayMsByBossUid.set(phaseSnap.bossUid, phaseVisualDelayMs);
               }
               const phaseSeedSalt =
                 phaseCeremonyCount > 0 ? Math.imul(phaseCeremonyCount, 0x9e3779b9) : 0;
               phaseCeremonyCount += 1;
               const phasePayload = {
-                fromPhase: ev.fromPhase,
-                toPhase: ev.toPhase,
+                fromPhase: phaseSnap.fromPhase,
+                toPhase: phaseSnap.toPhase,
                 phaseTitle: meta.phaseTitle,
                 detailTag: details.join(' · '),
                 bossPos: BATTLE_STAGE_SLOTS.foeFront,
