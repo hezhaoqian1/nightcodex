@@ -9,6 +9,7 @@ import {
   createRun,
   stateHash,
   step,
+  type ContentPack,
   type CreatureInstance,
   type Direction,
   type EncounterNode,
@@ -454,8 +455,11 @@ describe('[AUD-11F-6][P2] liveAdapter projectBattle turn, isBoss, and finite-HP 
     const battle = vm.battle!;
     // livingFrontIdx & firstLivingIdx must skip hp: Infinity -> foeAliveBack is active, not foeInfFront
     expect(battle.foes[0]!.instanceId).toBe('foe_inf_front');
+    expect(battle.foes[0]!.hp).toBe(0);
+    expect(Number.isFinite(battle.foes[0]!.hp)).toBe(true);
     expect(battle.foes[0]!.isActive).toBe(false);
     expect(battle.foes[1]!.instanceId).toBe('foe_alive_back');
+    expect(battle.foes[1]!.hp).toBe(45);
     expect(battle.foes[1]!.isActive).toBe(true);
 
     // defaultRawPactTarget must skip hp: Infinity even when pactTargetUid matches it
@@ -499,7 +503,7 @@ describe('[AUD-11F-6][P2] liveAdapter projectBattle turn, isBoss, and finite-HP 
     expect(vmTwoFront.battle!.livingFoeCount).toBe(1);
     expect(vmTwoFront.battle!.binding!.targetInstanceId).toBe('foe_alive_front');
 
-    // All-non-finite enemies -> livingFoeCount === 0, turnOrder has 0 foes, binding targetHp === 0
+    // All-non-finite enemies -> livingFoeCount === 0, turnOrder has 0 foes, binding targetHp === 0, foes[i].hp === 0
     const allNonFiniteState: RunState = {
       ...base,
       battle: {
@@ -511,11 +515,13 @@ describe('[AUD-11F-6][P2] liveAdapter projectBattle turn, isBoss, and finite-HP 
       },
     };
     const vmAllBad = projectRunStateToViewModel(allNonFiniteState, { content: CONTENT_PACK });
+    expect(vmAllBad.battle!.foes[0]!.hp).toBe(0);
+    expect(vmAllBad.battle!.foes[1]!.hp).toBe(0);
     expect(vmAllBad.battle!.livingFoeCount).toBe(0);
     expect((vmAllBad.battle!.turnOrder ?? []).filter((slot) => slot.side === 'foe')).toEqual([]);
     expect(vmAllBad.battle!.binding!.targetHp).toBe(0);
 
-    // Active ally with hp: Infinity must also be treated as non-living in activeSkills and turnOrder
+    // Active ally with hp: Infinity must also be treated as non-living and sanitized to hp === 0
     const infActiveAllyState: RunState = {
       ...base,
       party: {
@@ -527,11 +533,39 @@ describe('[AUD-11F-6][P2] liveAdapter projectBattle turn, isBoss, and finite-HP 
       },
     };
     const vmInfAlly = projectRunStateToViewModel(infActiveAllyState, { content: CONTENT_PACK });
+    expect(vmInfAlly.battle!.allies[0]!.hp).toBe(0);
+    expect(vmInfAlly.party[0]!.hp).toBe(0);
     expect(vmInfAlly.battle!.activeSkills).toEqual([]);
     expect((vmInfAlly.battle!.turnOrder ?? []).filter((slot) => slot.side === 'ally')).toEqual([]);
+
+    // Positive finite fractional hp (e.g., 0.5) is preserved, while negative / -0 sanitize cleanly to +0
+    const edgeHpState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: base.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, hp: 0.5 } : idx === 1 ? { ...m, hp: -0 } : { ...m, hp: -7 },
+        ),
+      },
+      battle: {
+        ...base.battle!,
+        enemies: [
+          { ...foeAliveBack, uid: 'foe_frac', row: 'front', hp: 0.5 },
+          { ...foeAliveBack, uid: 'foe_neg', row: 'back', hp: -3 },
+        ],
+      },
+    };
+    const vmEdgeHp = projectRunStateToViewModel(edgeHpState, { content: CONTENT_PACK });
+    expect(vmEdgeHp.battle!.allies[0]!.hp).toBe(0.5);
+    expect(vmEdgeHp.battle!.allies[1]!.hp).toBe(0);
+    expect(Object.is(vmEdgeHp.battle!.allies[1]!.hp, -0)).toBe(false);
+    expect(vmEdgeHp.battle!.allies[2]!.hp).toBe(0);
+    expect(vmEdgeHp.battle!.foes[0]!.hp).toBe(0.5);
+    expect(vmEdgeHp.battle!.foes[1]!.hp).toBe(0);
+    expect(vmEdgeHp.battle!.livingFoeCount).toBe(1);
   });
 
-  it('2d. single-reads enemy.hp inside projectBattle without TOCTOU divergence', () => {
+  it('2d. single-reads enemy.hp inside projectBattle (including clear_adds bondCondition) without TOCTOU divergence', () => {
     const base = buildTwoFoeBattleState();
     let hpReadsInProjectBattle = 0;
     const baseFoe0 = base.battle!.enemies[0]!;
@@ -563,5 +597,114 @@ describe('[AUD-11F-6][P2] liveAdapter projectBattle turn, isBoss, and finite-HP 
     expect(vm.battle!.livingFoeCount).toBe(2);
     expect(vm.battle!.binding!.targetInstanceId).toBe(baseFoe0.uid);
     expect(vm.battle!.hasExplicitTarget).toBe(true);
+
+    // [P2-1] clear_adds bondCondition must NOT re-read raw battle.enemies / enemy.hp inside projectBattle
+    const baseFoe1 = base.battle!.enemies[1]!;
+    const clearAddsPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: CONTENT_PACK.species.map((sp) =>
+        sp.id === baseFoe0.speciesId || sp.id === baseFoe1.speciesId
+          ? { ...sp, bondCondition: { kind: 'clear_adds' as const } }
+          : sp,
+      ),
+    };
+
+    for (const flippedSecondVal of [Number.POSITIVE_INFINITY, 0] as const) {
+      for (const targetSelection of [undefined, 1] as const) {
+        let clearAddsFoe0Reads = 0;
+        let clearAddsFoe1Reads = 0;
+        const flip0: Record<string, unknown> = { ...baseFoe0 };
+        delete flip0.hp;
+        Object.defineProperty(flip0, 'hp', {
+          enumerable: true,
+          get() {
+            if (!(new Error().stack ?? '').includes('projectBattle')) {
+              return 40;
+            }
+            clearAddsFoe0Reads += 1;
+            return clearAddsFoe0Reads === 1 ? 40 : flippedSecondVal;
+          },
+        });
+        const flip1: Record<string, unknown> = { ...baseFoe1 };
+        delete flip1.hp;
+        Object.defineProperty(flip1, 'hp', {
+          enumerable: true,
+          get() {
+            if (!(new Error().stack ?? '').includes('projectBattle')) {
+              return 45;
+            }
+            clearAddsFoe1Reads += 1;
+            return clearAddsFoe1Reads === 1 ? 45 : flippedSecondVal;
+          },
+        });
+
+        const clearAddsState: RunState = {
+          ...base,
+          battle: {
+            ...base.battle!,
+            pactTargetUid: baseFoe0.uid,
+            pactFactors: {
+              ...base.battle!.pactFactors,
+              bondCondition: { kind: 'clear_adds' },
+              conditionMet: false,
+            },
+            enemies: [
+              flip0 as unknown as CreatureInstance,
+              flip1 as unknown as CreatureInstance,
+            ],
+          },
+        };
+
+        const label = `clear_adds-flip-${String(flippedSecondVal)}-sel-${String(targetSelection)}`;
+        const clearAddsVm = projectRunStateToViewModel(clearAddsState, {
+          content: clearAddsPack,
+          selectedTargetIndex: targetSelection,
+        });
+
+        expect(clearAddsFoe0Reads, `${label}: foe0 reads`).toBe(1);
+        expect(clearAddsFoe1Reads, `${label}: foe1 reads`).toBe(1);
+        expect(clearAddsVm.battle!.foes[0]!.bondStatusBadge, label).toEqual({
+          label: '余1随',
+          met: false,
+        });
+        expect(clearAddsVm.battle!.foes[1]!.bondStatusBadge, label).toEqual({
+          label: '余1随',
+          met: false,
+        });
+        expect(clearAddsVm.battle!.binding!.bondConditionProgress, label).toBe('余 1 随从');
+        expect(clearAddsVm.battle!.binding!.conditionMet, label).toBe(false);
+        expect(clearAddsVm.battle!.livingFoeCount, label).toBe(2);
+      }
+    }
+
+    // [P2-2] projectUnit single-reads unit.hp on an explore-phase party member
+    const exploreRun = createRealRun(20270319);
+    let exploreMemberHpReads = 0;
+    const baseExploreAlly = exploreRun.party.members[0]!;
+    const flippingExploreAlly: Record<string, unknown> = { ...baseExploreAlly };
+    delete flippingExploreAlly.hp;
+    Object.defineProperty(flippingExploreAlly, 'hp', {
+      enumerable: true,
+      get() {
+        if (!(new Error().stack ?? '').includes('projectUnit')) {
+          return 30;
+        }
+        exploreMemberHpReads += 1;
+        return exploreMemberHpReads === 1 ? 30 : Number.POSITIVE_INFINITY;
+      },
+    });
+    const exploreFlipState: RunState = {
+      ...exploreRun,
+      party: {
+        ...exploreRun.party,
+        members: [
+          flippingExploreAlly as unknown as CreatureInstance,
+          ...exploreRun.party.members.slice(1),
+        ],
+      },
+    };
+    const exploreVm = projectRunStateToViewModel(exploreFlipState, { content: CONTENT_PACK });
+    expect(exploreMemberHpReads).toBe(1);
+    expect(exploreVm.party[0]!.hp).toBe(30);
   });
 });
