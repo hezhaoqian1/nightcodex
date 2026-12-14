@@ -972,8 +972,8 @@ describe('[R69-B8T #3] @mon-core [R141-Play-2][P2] + R134 Top #5 + [R143 P1-3/P2
 // 4. R134 Ugliest #1 ([R143 P2-2] drawPill 1.5px, #8CA4D4 + overflow +N, non-charging intentPill, 0.75 bilinear) & Ugliest #3
 // =============================================================================
 
-describe('[R69-B8T #4] R134 Ugliest #1 (drawPill 1.5px, #8CA4D4 on counter/target/+N, non-charging intentPill, 0.75 bilinear) & Ugliest #3', () => {
-  it('strokes Boss HUD pills at lineWidth >= 1.5 across BOTH charging (counter/target/+N -> #8CA4D4) AND non-charging (intentPill -> borderStrong) with true 13-model >=3.5:1 at 0.75 bilinear blend', () => {
+describe('[R69-B8T #4] R134 Ugliest #1 (drawPill 1.5px #8CA4D4 on counter/target + 2.5px borderStrong on +N/intentPill, 13-model bilinear) & Ugliest #3', () => {
+  it('strokes Boss HUD pills at >=1.5px (#8CA4D4 on counter/target) and >=2.5px (PALETTE.borderStrong on +N overflow & non-charging intentPill) clearing true 13-model bilinear contrast', () => {
     const makeCtx = () => {
       const strokes: Array<{ strokeStyle: string; lineWidth: number; pts: Array<{ x: number; y: number }> }> = [];
       let curPts: Array<{ x: number; y: number }> = [];
@@ -1049,16 +1049,26 @@ describe('[R69-B8T #4] R134 Ugliest #1 (drawPill 1.5px, #8CA4D4 on counter/targe
     };
     const runCharging = makeCtx();
     drawBossHudBar(runCharging.ctxObj as unknown as CanvasRenderingContext2D, chargingBoss, 1.0, false, 1280);
-    // [惧水] counter + [全阵] target + overflow +1 pill => >= 3 bright #8CA4D4 pills
+    // [惧水] counter + [全阵] target => >= 2 bright #8CA4D4 pills at >= 1.5px
     const brightPills = runCharging.strokes.filter(
       (s) => s.strokeStyle.toUpperCase() === '#8CA4D4' && s.pts.length === 8,
     );
-    expect(brightPills.length).toBeGreaterThanOrEqual(3);
+    expect(brightPills.length).toBeGreaterThanOrEqual(2);
     for (const s of brightPills) {
       expect(s.lineWidth).toBeGreaterThanOrEqual(1.5);
     }
 
-    // Non-charging Boss MUST actually render & assert PALETTE.borderStrong intent pill at lineWidth >= 1.5 (zero dead branch!)
+    // Overflow +1 status pill preserves PALETTE.borderStrong (r69-b7a contract) at >= 2.5px (0.9167 bilinear -> >=3.0:1 across all 13 models!)
+    const overflowPill = runCharging.strokes.find(
+      (s) =>
+        s.strokeStyle === PALETTE.borderStrong &&
+        s.pts.length === 8 &&
+        Math.max(...s.pts.map((p) => p.y)) - Math.min(...s.pts.map((p) => p.y)) <= 20,
+    );
+    expect(overflowPill).toBeDefined();
+    expect(overflowPill!.lineWidth).toBeGreaterThanOrEqual(2.5);
+
+    // Non-charging Boss MUST actually render & assert PALETTE.borderStrong intent pill at lineWidth >= 2.5 (zero dead branch!)
     const nonChargingBoss: BossStageHudView = {
       ...chargingBoss,
       statuses: [],
@@ -1074,12 +1084,19 @@ describe('[R69-B8T #4] R134 Ugliest #1 (drawPill 1.5px, #8CA4D4 on counter/targe
         Math.max(...s.pts.map((p) => p.y)) - Math.min(...s.pts.map((p) => p.y)) <= 20,
     );
     expect(intentPill).toBeDefined();
-    expect(intentPill!.lineWidth).toBeGreaterThanOrEqual(1.5);
+    expect(intentPill!.lineWidth).toBeGreaterThanOrEqual(2.5);
 
-    // True 13-model WCAG SC 1.4.11 check at exact worst-case 0.75 (2/3*1.0 + 1/3*0.25) 1.5x bilinear blend over charge strip [38,39,59]
+    // True 13-model WCAG SC 1.4.11 checks:
+    // (a) #8CA4D4 at 1.5px (worst-case 0.75 bilinear) over charge strip [38,39,59] >= 3.5:1
     const chargeBg: readonly [number, number, number] = [38, 39, 59];
     const bilinearPeak = over([140, 164, 212], 0.75, chargeBg);
     expect(minContrastAll13Models(bilinearPeak, chargeBg)).toBeGreaterThanOrEqual(3.5);
+    // (b) PALETTE.borderStrong (#657BA8) at 2.5px (worst-case 2/3*1.0 + 1/3*0.75 = 11/12 = 0.9167 bilinear) over PANEL_BG & CHIP_BG >= 3.0:1
+    const borderStrongRgb: readonly [number, number, number] = [101, 123, 168];
+    const hudPanelBg: readonly [number, number, number] = [25, 34, 56];
+    const chipBg: readonly [number, number, number] = [19, 27, 46];
+    expect(minContrastAll13Models(over(borderStrongRgb, 11 / 12, hudPanelBg), hudPanelBg)).toBeGreaterThanOrEqual(3.0);
+    expect(minContrastAll13Models(over(borderStrongRgb, 11 / 12, chipBg), chipBg)).toBeGreaterThanOrEqual(3.0);
   });
 
   it('aligns 12-sanctuary-modal (--meditate) and 14-vault-modal (--skim) [2] shortcut key badges to jade/teal with true 13-model AA contrast', () => {
