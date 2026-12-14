@@ -7,6 +7,7 @@ import {
   drawBellGalleryResonanceOverlay,
   drawCourtyardHearthGlowOverlay,
   drawDungeonViewport,
+  drawSpecialRoomChamberFramingOverlay,
   drawStaticDungeonPass,
   type DungeonRenderCell,
   type DungeonRenderView,
@@ -1074,12 +1075,15 @@ describe('[WORLD-LIVE-27.1][P1] End-to-end buildStageDungeonView -> 3x3 inlay, F
 
       // Active boss stage must NOT emit Pass 2b animated center boss seal on the main canvas;
       // any main-canvas stroke delta vs clearedStage must come strictly from 5F Commit 205B
-      // ([WORLD-AUD-33.1]) drawBellGalleryResonanceOverlay framingMarker linkage.
+      // ([WORLD-AUD-33.1]) drawBellGalleryResonanceOverlay and Commit 209 ([WORLD-VIS-SPECIAL-ROOM-2F-4F-5F-CHAMBER-FRAMING])
+      // drawSpecialRoomChamberFramingOverlay framingMarker linkage.
       if (tc.marker === 'boss') {
+        const activeVisibleWalkable = activeStage.cells.filter((c) => c.walkable && c.fog === 'visible');
+        const clearedVisibleWalkable = clearedStage.cells.filter((c) => c.walkable && c.fog === 'visible');
         const activeBellSpy = createGeometrySpyCtx();
         drawBellGalleryResonanceOverlay(
           activeBellSpy.ctx,
-          activeStage.cells.filter((c) => c.walkable && c.fog === 'visible'),
+          activeVisibleWalkable,
           originX,
           originY,
           tileSize,
@@ -1098,7 +1102,7 @@ describe('[WORLD-LIVE-27.1][P1] End-to-end buildStageDungeonView -> 3x3 inlay, F
         const clearedBellSpy = createGeometrySpyCtx();
         drawBellGalleryResonanceOverlay(
           clearedBellSpy.ctx,
-          clearedStage.cells.filter((c) => c.walkable && c.fog === 'visible'),
+          clearedVisibleWalkable,
           originX,
           originY,
           tileSize,
@@ -1119,10 +1123,54 @@ describe('[WORLD-LIVE-27.1][P1] End-to-end buildStageDungeonView -> 3x3 inlay, F
           bellOverlayStrokeDelta,
           '5F Commit 205B drawBellGalleryResonanceOverlay must respond to framingMarker="boss"',
         ).toBeGreaterThan(0);
+
+        const activeFramingSpy = createGeometrySpyCtx();
+        drawSpecialRoomChamberFramingOverlay(
+          activeFramingSpy.ctx,
+          activeVisibleWalkable,
+          originX,
+          originY,
+          tileSize,
+          FLOOR_THEMES[5],
+          0.25,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          null,
+          w,
+          h,
+          null,
+          activeStage.cells,
+          null,
+        );
+        const clearedFramingSpy = createGeometrySpyCtx();
+        drawSpecialRoomChamberFramingOverlay(
+          clearedFramingSpy.ctx,
+          clearedVisibleWalkable,
+          originX,
+          originY,
+          tileSize,
+          FLOOR_THEMES[5],
+          0.25,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          null,
+          w,
+          h,
+          null,
+          clearedStage.cells,
+          null,
+        );
+        const chamberFramingStrokeDelta =
+          activeFramingSpy.counts.stroke - clearedFramingSpy.counts.stroke;
+        expect(
+          chamberFramingStrokeDelta,
+          '5F Commit 209 drawSpecialRoomChamberFramingOverlay must respond to framingMarker="boss"',
+        ).toBeGreaterThan(0);
+
         expect(
           activeMainStrokeCount,
-          '5F Boss built via buildStageDungeonView must emit zero Pass 2b center boss seal (only bell resonance overlay delta)',
-        ).toBe(refMain.counts.stroke + bellOverlayStrokeDelta);
+          '5F Boss built via buildStageDungeonView must emit zero Pass 2b center boss seal (only bell resonance + 3x3 chamber framing deltas)',
+        ).toBe(refMain.counts.stroke + bellOverlayStrokeDelta + chamberFramingStrokeDelta);
 
         // Positive control: setting explicit cell.marker="boss" DOES emit Pass 2b center boss seal strokes
         const explicitBossSealStage: DungeonRenderView = {

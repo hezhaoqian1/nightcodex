@@ -58,8 +58,13 @@ export {
 } from './movement';
 export { renderDungeonAscii } from './ascii';
 export type { AsciiRenderMode } from './ascii';
-export { validateDungeonBatch, validateDungeonFloor } from './validator';
+export {
+  validateCourtyardHearths,
+  validateDungeonBatch,
+  validateDungeonFloor,
+} from './validator';
 export type {
+  CourtyardHearthValidationResult,
   DungeonBatchFailure,
   DungeonBatchReport,
   DungeonFloorMetrics,
@@ -69,8 +74,10 @@ export type {
 } from './validator';
 export {
   advanceCorrodeTide,
+  advanceCourtyardHearths,
   advancePatrolLanterns,
   advanceSteleBraziers,
+  applyCourtyardHearthVisibility,
   applyPatrolLanternVisibility,
   applySteleBrazierVisibility,
   BASE_BOSS_AGGRO_RADIUS,
@@ -79,14 +86,21 @@ export {
   computeCorrodeTidePhase,
   computeFloorAggroRadius,
   computeFloorVisionRadius,
+  COURTYARD_HEARTH_EMBER_RADIUS,
+  COURTYARD_HEARTH_KINDLED_RADIUS,
+  COURTYARD_HEARTH_KINDLED_TURNS,
+  COURTYARD_HEARTH_MAX_COUNT,
+  createCourtyardHearths,
   createPatrolLanterns,
   createSteleBraziers,
   evaluateCorrodeTide,
   FLOOR_STRUCTURAL_PROFILES,
+  getCourtyardHearthLightRadius,
   getFloorStructuralProfile,
   getPatrolLanternPosition,
   igniteSteleBrazier,
   isTileUnderCorrodeTide,
+  kindleCourtyardHearth,
   MAX_VISION_RADIUS,
   MIN_VISION_RADIUS,
   normalizeCampaignFloor,
@@ -100,10 +114,13 @@ export type {
   CampaignFloorNumber,
   CorrodeTidePhase,
   CorrodeTideTileState,
+  CourtyardHearthNode,
+  CourtyardHearthState,
   FloorArchetypeId,
   FloorRuleId,
   FloorStructuralProfile,
   IgniteSteleBrazierResult,
+  KindleCourtyardHearthResult,
   PatrolLanternNode,
   SteleBrazierNode,
   SteleBrazierState,

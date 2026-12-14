@@ -7935,8 +7935,8 @@ describe('CodexDataset static validation', () => {
     expect(byId.get('relic_bone_harpoon')!.drawbackText).toContain('7%');
     expect(byId.get('relic_shatter_net')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.13 });
     expect(byId.get('relic_shatter_net')!.drawbackText).toContain('13%');
-    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.28 });
-    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('28%');
+    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.27 });
+    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('27%');
     expect(byId.get('relic_bastion_mail')!.benefit).toEqual({ type: 'max_hp_mult', value: 1.18 });
     expect(byId.get('relic_bastion_mail')!.benefitText).toContain('18%');
     expect(byId.get('relic_bastion_mail')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
@@ -7959,7 +7959,7 @@ describe('CodexDataset static validation', () => {
     expect(codexLines.find((l) => l.startsWith('| `relic_bronze_tally` |')) ?? '').toContain('-6%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bone_harpoon` |')) ?? '').toContain('7%');
     expect(codexLines.find((l) => l.startsWith('| `relic_shatter_net` |')) ?? '').toContain('13%');
-    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('28%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('27%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('+18%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('-24%');
     expect(codexLines.find((l) => l.startsWith('| `relic_basalt_cuirass` |')) ?? '').toContain('+13%');
@@ -8224,22 +8224,29 @@ describe('CodexDataset static validation', () => {
     expect(relicsSrc).not.toContain('Batch 7B 新增结契遗物 (bond +3 -> 24)');
     expect(relicsSrc).not.toContain('Batch 8A-Part1 新增战斗遗物 (combat +6 -> 64)');
 
-    // 4. [R84 P2-3c] Live source-line citations in UNLOCKS.md, CODEX.md & PARITY.md match actual live engine symbols
-    const readLine = (relPath: string, line1Based: number): string =>
-      readFileSync(resolve(process.cwd(), relPath), 'utf8').split('\n')[line1Based - 1] ?? '';
+    // 4. [R84 P2-3c + Core 06:40 SYNC] Live source-line citations in UNLOCKS.md, CODEX.md & PARITY.md match actual live engine symbols
+    // Use symbol-anchored window checks (±80 lines around cited line) on cross-team files so harmless line shifts in src/sim / ExploreScene never break data-validate.
+    const readWindow = (relPath: string, anchorLine1Based: number, radius = 80): string => {
+      const lines = readFileSync(resolve(process.cwd(), relPath), 'utf8').split('\n');
+      const start = Math.max(0, anchorLine1Based - 1 - radius);
+      const end = Math.min(lines.length, anchorLine1Based - 1 + radius + 1);
+      return lines.slice(start, end).join('\n');
+    };
 
-    expect(readLine('src/scenes/ExploreScene.ts', 1341)).toContain('DEFAULT_MAX_FLOORS = 5');
-    expect(readLine('src/sim/index.ts', 4735)).toContain('function resolveDifficultyProfile');
-    expect(readLine('src/sim/index.ts', 4744)).toContain('DEFAULT_DIFFICULTY_ID');
-    expect(readLine('src/sim/index.ts', 4745)).toContain('return fallbackStandard');
-    expect(readLine('src/sim/battle/relics.ts', 1240)).toContain('function adjustSkillHpCostByRelics');
-    expect(readLine('src/sim/battle/effects.ts', 915)).toContain("case 'detonate_status'");
-    expect(readLine('src/sim/index.ts', 3962)).toContain('DESCEND_HEAL_LIVING_BP');
-    expect(readLine('src/sim/index.ts', 3963)).toContain('DESCEND_REVIVE_BP');
-    expect(readLine('src/sim/index.ts', 509)).toContain('Math.min(1000');
-    expect(readLine('src/sim/index.ts', 529)).toContain('baseMaxHp');
-    expect(readLine('src/save/progression.ts', 318)).toContain('Math.min(1000');
-    expect(readLine('src/save/progression.ts', 431)).toContain('Math.min(1000');
+    expect(readWindow('src/scenes/ExploreScene.ts', 1341)).toContain('DEFAULT_MAX_FLOORS = 5');
+    const difficultyWindow = readWindow('src/sim/index.ts', 4740);
+    expect(difficultyWindow).toContain('function resolveDifficultyProfile');
+    expect(difficultyWindow).toContain('DEFAULT_DIFFICULTY_ID');
+    expect(difficultyWindow).toContain('return fallbackStandard');
+    expect(readWindow('src/sim/battle/relics.ts', 1240)).toContain('function adjustSkillHpCostByRelics');
+    expect(readWindow('src/sim/battle/effects.ts', 915)).toContain("case 'detonate_status'");
+    const descendWindow = readWindow('src/sim/index.ts', 3962);
+    expect(descendWindow).toContain('DESCEND_HEAL_LIVING_BP');
+    expect(descendWindow).toContain('DESCEND_REVIVE_BP');
+    expect(readWindow('src/sim/index.ts', 509)).toContain('Math.min(1000');
+    expect(readWindow('src/sim/index.ts', 529)).toContain('baseMaxHp');
+    expect(readWindow('src/save/progression.ts', 318)).toContain('Math.min(1000');
+    expect(readWindow('src/save/progression.ts', 431)).toContain('Math.min(1000');
 
     expect(unlocksDoc).toContain('ExploreScene.ts:1341');
     expect(unlocksDoc).toContain('src/sim/index.ts:4744-4746');

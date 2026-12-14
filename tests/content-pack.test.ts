@@ -3222,6 +3222,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale ed13e124ec4231d7 Part 1 hash').not.toContain('ed13e124ec4231d7');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 546/546 Part 1 frame count').not.toContain('546/546');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 871a7590f2eb721c Part 1 hash').not.toContain('871a7590f2eb721c');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 531/531 Part 1 frame count').not.toContain('531/531');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale e22cb6521ba0d0e0 Part 1 hash').not.toContain('e22cb6521ba0d0e0');
     expect(parityDoc, 'docs/PARITY.md must cite current 526/526 Part 1 frame count').toContain('526/526');
     expect(parityDoc, 'docs/PARITY.md must cite current 20d8b34ef4c14b54 Part 1 hash').toContain('20d8b34ef4c14b54');
 
@@ -3684,8 +3686,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('f515a803');
-    expect(parityDoc).toContain('f515a803');
+    expect(balanceDoc).toContain('c9e0d94f');
+    expect(parityDoc).toContain('c9e0d94f');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3855,8 +3857,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('dc3da9b5');
-    expect(parityDoc).toContain('dc3da9b5');
+    expect(balanceDoc).toContain('579ef2e9');
+    expect(parityDoc).toContain('579ef2e9');
     expect(parityDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('120 遗物');

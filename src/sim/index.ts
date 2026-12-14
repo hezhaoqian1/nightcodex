@@ -3378,9 +3378,19 @@ function handleChooseEliteTrial(
     return withIgnored(state, nextTick, input, 'invalid_elite_trial_choice');
   }
 
+  const safeFloor = sanitizeFloorNumber(readOwnEnumerableDataProp(state, 'floor'));
+  const safeMaxFloors = Math.max(
+    safeFloor,
+    sanitizePositiveMaxFloors(readOwnEnumerableDataProp(state, 'maxFloors'), safeFloor),
+  );
+  const clearedState: RunState = {
+    ...omitPendingEliteTrialId(state),
+    floor: safeFloor,
+    maxFloors: safeMaxFloors,
+  };
   if (choice === 'leave') {
     return {
-      ...omitPendingEliteTrialId(state),
+      ...clearedState,
       tick: nextTick,
       lastEvents: [
         {
@@ -3393,12 +3403,6 @@ function handleChooseEliteTrial(
       ],
     };
   }
-
-  const safeFloor = sanitizeFloorNumber(readOwnEnumerableDataProp(state, 'floor'));
-  const safeMaxFloors = Math.max(
-    safeFloor,
-    sanitizePositiveMaxFloors(readOwnEnumerableDataProp(state, 'maxFloors'), safeFloor),
-  );
   const [leadSpeciesId, partnerSpeciesId] = resolveEliteTrialEnemyPair(
     trial,
     safeFloor,
@@ -3416,11 +3420,7 @@ function handleChooseEliteTrial(
   };
 
   return enterBattle(
-    {
-      ...omitPendingEliteTrialId(state),
-      floor: safeFloor,
-      maxFloors: safeMaxFloors,
-    },
+    clearedState,
     state.dungeon,
     state.rngState,
     nextTick,
@@ -7259,15 +7259,28 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
   const sanitizedFloor = isBattleActionInput ? sanitizeFloorNumber(rawEntryFloor) : 1;
   const entryFloorSanitized =
     isBattleActionInput && !Object.is(rawEntryFloor, sanitizedFloor);
+  const rawEntryMaxFloors = isBattleActionInput
+    ? readOwnEnumerableDataProp(exploreState, 'maxFloors')
+    : undefined;
+  const sanitizedMaxFloors = isBattleActionInput
+    ? Math.max(sanitizedFloor, sanitizePositiveMaxFloors(rawEntryMaxFloors, sanitizedFloor))
+    : 1;
+  const entryMaxFloorsSanitized =
+    isBattleActionInput && !Object.is(rawEntryMaxFloors, sanitizedMaxFloors);
   const sanitizedStats = isBattleActionInput
     ? sanitizeBattleStatsObject(exploreState.stats, sanitizedFloor)
     : exploreState.stats;
   const entryStatsSanitized = sanitizedStats !== exploreState.stats;
   const state =
-    entryHostilitySanitized || entryFloorSanitized || entryStatsSanitized
+    entryHostilitySanitized ||
+    entryFloorSanitized ||
+    entryMaxFloorsSanitized ||
+    entryStatsSanitized
       ? {
           ...exploreState,
-          ...(isBattleActionInput ? { floor: sanitizedFloor } : {}),
+          ...(isBattleActionInput
+            ? { floor: sanitizedFloor, maxFloors: sanitizedMaxFloors }
+            : {}),
           floorHostility: sanitizedHostility,
           stats: sanitizedStats,
         }
@@ -7748,11 +7761,23 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       if (hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
       }
-      const rngAdvance = nextUint32(state.rngState);
-      const themeStep = advanceFloorThemeStep(state, state.dungeon);
+      const rawWaitFloor = readOwnEnumerableDataProp(state, 'floor');
+      const safeWaitFloor = sanitizeFloorNumber(rawWaitFloor);
+      const rawWaitMaxFloors = readOwnEnumerableDataProp(state, 'maxFloors');
+      const safeWaitMaxFloors = Math.max(
+        safeWaitFloor,
+        sanitizePositiveMaxFloors(rawWaitMaxFloors, safeWaitFloor),
+      );
+      const waitState =
+        Object.is(rawWaitFloor, safeWaitFloor) &&
+        Object.is(rawWaitMaxFloors, safeWaitMaxFloors)
+          ? state
+          : { ...state, floor: safeWaitFloor, maxFloors: safeWaitMaxFloors };
+      const rngAdvance = nextUint32(waitState.rngState);
+      const themeStep = advanceFloorThemeStep(waitState, waitState.dungeon);
       const nextStepsTaken = Math.min(
         Number.MAX_SAFE_INTEGER,
-        sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+        sanitizeSafeNonNegStatInt(waitState.stats.stepsTaken) + 1,
       );
       return advanceEncountersAndMaybeEngage(
         themeStep.state,

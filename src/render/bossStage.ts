@@ -619,15 +619,16 @@ function drawPill(
     const rh = finiteBox ? Math.max(0, Math.round(y + h) - ry0 - 1) : h;
     if (!finiteBox || (rw > 0 && rh > 0)) {
       traceChamfer(ctx, finiteBox ? rx0 + 0.5 : x, finiteBox ? ry0 + 0.5 : y, rw, rh, 2);
+      // R69-B8S (16781 R132 Top #5): Stroke at 1.25px (matching drawBackFoeMiniPlate) so 1920x1080 1.5x bilinear scaling keeps borderStrong crisp (>=3.65:1 vs 3.03:1 at 1px)
       if (dashed) {
         setDash(ctx, DASH_SUMMON);
         try {
-          paint(ctx, null, border, 1);
+          paint(ctx, null, border, 1.25);
         } finally {
           setDash(ctx, DASH_EMPTY);
         }
       } else {
-        paint(ctx, null, border, 1);
+        paint(ctx, null, border, 1.25);
       }
     }
   }

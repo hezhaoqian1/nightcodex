@@ -11,8 +11,11 @@ import { MAX_DISENGAGE_GRACE_STEPS } from './movement';
 import {
   BASE_BOSS_AGGRO_RADIUS,
   BASE_NORMAL_AGGRO_RADIUS,
+  COURTYARD_HEARTH_KINDLED_TURNS,
+  COURTYARD_HEARTH_MAX_COUNT,
   getFloorStructuralProfile,
 } from './themes';
+import type { CourtyardHearthNode, CourtyardHearthState } from './themes';
 import type {
   AltarKind,
   AltarNode,
@@ -4497,7 +4500,21 @@ export function validateDungeonBatch(
   let floorsWithDetourLoop = 0;
 
   for (let i = 0; i < rawSeedCount; i++) {
-    const seed = seeds[i];
+    let seed: number | undefined;
+    try {
+      seed = seeds[i];
+    } catch {
+      totalSeeds++;
+      failedSeeds++;
+      if (firstFailures.length < MAX_RECORDED_FAILURES) {
+        firstFailures.push({
+          seed: Number.NaN,
+          floorIndex: 0,
+          errors: [`Failed to read seeds[${i}]: property getter or proxy threw`],
+        });
+      }
+      continue;
+    }
     if (seed === undefined) continue;
     totalSeeds++;
     const floor = generateForSeed(seed, i);
@@ -4578,5 +4595,862 @@ export function validateDungeonBatch(
     secretRoomCount: finalizeRange(secretRoomCountAcc),
     floorsWithDetourLoop,
     detourLoopRatePct,
+  };
+}
+
+export interface CourtyardHearthValidationResult {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly hearthCount: number;
+  readonly kindledCount: number;
+  readonly emberCount: number;
+  readonly dimCount: number;
+}
+
+const VALID_COURTYARD_HEARTH_STATES: Readonly<
+  Record<CourtyardHearthState, true>
+> = {
+  dim: true,
+  kindled: true,
+  embers: true,
+};
+
+function isValidCourtyardHearthState(
+  value: unknown,
+): value is CourtyardHearthState {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(VALID_COURTYARD_HEARTH_STATES, value)
+  );
+}
+
+interface CourtyardHearthSnapshot {
+  readonly index: number;
+  readonly id: unknown;
+  readonly pos: Point | null;
+  readonly posInvalidLabel: string | null;
+  readonly roomId: unknown;
+  readonly state: unknown;
+  readonly turnsRemaining: unknown;
+  readonly kindledRadius: unknown;
+  readonly emberRadius: unknown;
+}
+
+function isLocalWalkableBottleneckInGrid(
+  width: number,
+  height: number,
+  tiles: readonly TileKind[],
+  x: number,
+  y: number,
+): boolean {
+  let ringMask = 0;
+  for (let i = 0; i < 8; i++) {
+    const nx = x + (OCTILE_DX[i] ?? 0);
+    const ny = y + (OCTILE_DY[i] ?? 0);
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+      continue;
+    }
+    if (isWalkableTile(tiles[ny * width + nx])) {
+      ringMask |= 1 << i;
+    }
+  }
+  const cardinalMask = ringMask & 0b01010101;
+  if (cardinalMask === 0 || (cardinalMask & (cardinalMask - 1)) === 0) {
+    return false;
+  }
+  let startBit = 0;
+  while ((cardinalMask & (1 << startBit)) === 0) {
+    startBit += 2;
+  }
+  let visited = 1 << startBit;
+  for (let step = 1; step < 8; step++) {
+    const idx = (startBit + step) & 7;
+    if ((ringMask & (1 << idx)) === 0) {
+      break;
+    }
+    visited |= 1 << idx;
+  }
+  for (let step = 1; step < 8; step++) {
+    const idx = (startBit - step + 8) & 7;
+    if ((ringMask & (1 << idx)) === 0) {
+      break;
+    }
+    visited |= 1 << idx;
+  }
+  return (visited & cardinalMask) !== cardinalMask;
+}
+
+function isHearthRoomDoorwayOrSecretEntry(
+  width: number,
+  height: number,
+  tiles: readonly TileKind[],
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  x: number,
+  y: number,
+  secretEntryMask: Uint8Array | null,
+): boolean {
+  for (let dir = 0; dir < 4; dir++) {
+    const nx = x + (CARDINAL_DX[dir] ?? 0);
+    const ny = y + (CARDINAL_DY[dir] ?? 0);
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+      continue;
+    }
+    const nIdx = ny * width + nx;
+    const nTile = tiles[nIdx];
+    if (nTile === 'corridor') {
+      return true;
+    }
+    if (secretEntryMask !== null && secretEntryMask[nIdx] === 1) {
+      return true;
+    }
+    const outsideRoom = nx < minX || nx > maxX || ny < minY || ny > maxY;
+    if (outsideRoom && isWalkableTile(nTile)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function createFailedHearthValidation(
+  error: string,
+): CourtyardHearthValidationResult {
+  return {
+    ok: false,
+    errors: [error],
+    hearthCount: 0,
+    kindledCount: 0,
+    emberCount: 0,
+    dimCount: 0,
+  };
+}
+
+/**
+ * Standalone pure fail-closed validator for 1F Courtyard Hearths ("残灯石炉").
+ *
+ * Reads every inspected property on `floor` and every `CourtyardHearthNode` at
+ * most once and validates:
+ * - Non-1F (`ruleId !== 'standard_lantern'`) floors have strictly `0` hearths.
+ * - Count `<= COURTYARD_HEARTH_MAX_COUNT` (`3`) and `kindledCount <= 1`.
+ * - Unique non-empty `id` and unique `(x, y)` coordinates.
+ * - Valid `state`, `turnsRemaining` (`0` for `'dim'`/`'embers'`, integer `1..8`
+ *   for `'kindled'`), and radii (`kindledRadius > emberRadius >= 1`).
+ * - In-bounds `'floor'` tile reachable from `playerPos`, inside a valid
+ *   matching non-`spawn`/non-`stairs` room, non-doorway, non-bottleneck, and
+ *   strictly disjoint from `stairsPos`, static POIs, traps, secret rooms, and
+ *   unresolved encounters (while explicitly allowing `playerPos === hearth.pos`
+ *   for mid-run states).
+ */
+export function validateCourtyardHearths(
+  floor: DungeonFloor,
+  hearths: readonly CourtyardHearthNode[],
+): CourtyardHearthValidationResult {
+  if (!isPlainObject(floor)) {
+    return createFailedHearthValidation('Floor must be a plain object');
+  }
+  let hearthsIsArray = false;
+  try {
+    hearthsIsArray = Array.isArray(hearths);
+  } catch {
+    return createFailedHearthValidation(
+      'Failed to inspect hearths: property getter or proxy threw',
+    );
+  }
+  if (!hearthsIsArray) {
+    return createFailedHearthValidation(
+      `Invalid hearths: expected array (${formatValue(hearths)})`,
+    );
+  }
+  const readState: ValidationReadState = { context: 'hearths', index: -1 };
+  try {
+    return validateCourtyardHearthsCore(floor, hearths, readState);
+  } catch {
+    const location =
+      readState.index >= 0
+        ? `${readState.context}[${readState.index}]`
+        : readState.context;
+    return createFailedHearthValidation(
+      `Failed to read ${location}: property getter or proxy threw`,
+    );
+  }
+}
+
+function snapshotOptionalPosListForHearths(
+  rawList: unknown,
+  label: string,
+  required: boolean,
+  readState: ValidationReadState,
+  errors: string[],
+): readonly Point[] {
+  readState.context = label;
+  readState.index = -1;
+  if (rawList === undefined) {
+    if (required) {
+      errors.push(`Invalid ${label}: expected array (undefined)`);
+    }
+    return [];
+  }
+  if (!Array.isArray(rawList)) {
+    errors.push(`Invalid ${label}: expected array (${formatValue(rawList)})`);
+    return [];
+  }
+  const len = readSafeArrayLengthOrThrow(rawList);
+  const points: Point[] = [];
+  for (let i = 0; i < len; i++) {
+    readState.index = i;
+    const item: unknown = rawList[i];
+    if (!isPlainObjectStrict(item)) {
+      continue;
+    }
+    const rawPos: unknown = (item as Record<string, unknown>)['pos'];
+    if (!isPlainObjectStrict(rawPos)) {
+      continue;
+    }
+    const posObj = rawPos as Record<string, unknown>;
+    const px = posObj['x'];
+    const py = posObj['y'];
+    if (typeof px === 'number' && typeof py === 'number') {
+      points.push({ x: px, y: py });
+    }
+  }
+  readState.index = -1;
+  return points;
+}
+
+function validateCourtyardHearthsCore(
+  floor: DungeonFloor,
+  hearths: readonly CourtyardHearthNode[],
+  readState: ValidationReadState,
+): CourtyardHearthValidationResult {
+  const errors: string[] = [];
+
+  // 1. Single-pass upfront snapshot of hearths (guarded by readSafeArrayLengthOrThrow).
+  readState.context = 'hearths';
+  readState.index = -1;
+  const rawHearthsLength = readSafeArrayLengthOrThrow(hearths);
+  const hearthSnapshots: Array<CourtyardHearthSnapshot | string> = new Array<
+    CourtyardHearthSnapshot | string
+  >(rawHearthsLength);
+  for (let i = 0; i < rawHearthsLength; i++) {
+    readState.index = i;
+    const rawHearth: unknown = hearths[i];
+    if (!isPlainObjectStrict(rawHearth)) {
+      hearthSnapshots[i] = Array.isArray(rawHearth)
+        ? '[array]'
+        : formatValue(rawHearth);
+      continue;
+    }
+    const hObj = rawHearth as Record<string, unknown>;
+    const id = hObj['id'];
+    const rawPos = hObj['pos'];
+    let pos: Point | null = null;
+    let posInvalidLabel: string | null = null;
+    if (isPlainObjectStrict(rawPos)) {
+      const pObj = rawPos as Record<string, unknown>;
+      const px = pObj['x'];
+      const py = pObj['y'];
+      if (typeof px === 'number' && typeof py === 'number') {
+        pos = Object.freeze({ x: px, y: py });
+      } else {
+        posInvalidLabel = `(${formatValue(px)}, ${formatValue(py)})`;
+      }
+    } else {
+      posInvalidLabel = Array.isArray(rawPos) ? '[array]' : formatValue(rawPos);
+    }
+    const roomId = hObj['roomId'];
+    const state = hObj['state'];
+    const turnsRemaining = hObj['turnsRemaining'];
+    const kindledRadius = hObj['kindledRadius'];
+    const emberRadius = hObj['emberRadius'];
+    hearthSnapshots[i] = Object.freeze({
+      index: i,
+      id,
+      pos,
+      posInvalidLabel,
+      roomId,
+      state,
+      turnsRemaining,
+      kindledRadius,
+      emberRadius,
+    });
+  }
+  readState.index = -1;
+
+  // 2. Single-pass upfront snapshot of all required floor properties.
+  readState.context = 'floor.width';
+  const width = floor.width;
+  readState.context = 'floor.height';
+  const height = floor.height;
+  readState.context = 'floor.floorIndex';
+  const floorIndex = floor.floorIndex;
+  readState.context = 'floor.tiles';
+  const rawTiles = floor.tiles;
+  readState.context = 'floor.playerPos';
+  const rawPlayerPos = floor.playerPos;
+  readState.context = 'floor.stairsPos';
+  const rawStairsPos = floor.stairsPos;
+  readState.context = 'floor.rooms';
+  const rawRooms = floor.rooms;
+  readState.context = 'floor.shrines';
+  const rawShrines = floor.shrines;
+  readState.context = 'floor.sanctuaries';
+  const rawSanctuaries = floor.sanctuaries;
+  readState.context = 'floor.vaults';
+  const rawVaults = floor.vaults;
+  readState.context = 'floor.altars';
+  const rawAltars = floor.altars;
+  readState.context = 'floor.eliteTrials';
+  const rawEliteTrials = floor.eliteTrials;
+  readState.context = 'floor.traps';
+  const rawTraps = floor.traps;
+  readState.context = 'floor.secretRooms';
+  const rawSecretRooms = floor.secretRooms;
+  readState.context = 'floor.encounters';
+  const rawEncounters = floor.encounters;
+
+  readState.context = 'floor.tiles';
+  const tilesArrayValid = Array.isArray(rawTiles);
+  const rawTilesLength = tilesArrayValid
+    ? readSafeArrayLengthOrThrow(rawTiles)
+    : 0;
+  const tiles: TileKind[] = tilesArrayValid
+    ? new Array<TileKind>(rawTilesLength)
+    : [];
+  if (tilesArrayValid) {
+    for (let i = 0; i < rawTilesLength; i++) {
+      readState.index = i;
+      tiles[i] = rawTiles[i] as TileKind;
+    }
+    readState.index = -1;
+  }
+
+  readState.context = 'floor.playerPos';
+  const playerPos: Point | null = isPlainObjectStrict(rawPlayerPos)
+    ? Object.freeze({ x: rawPlayerPos.x, y: rawPlayerPos.y })
+    : null;
+  readState.context = 'floor.stairsPos';
+  const stairsPos: Point | null = isPlainObjectStrict(rawStairsPos)
+    ? Object.freeze({ x: rawStairsPos.x, y: rawStairsPos.y })
+    : null;
+
+  readState.context = 'floor.rooms';
+  const roomsArrayValid = Array.isArray(rawRooms);
+  const rawRoomsLength = roomsArrayValid
+    ? readSafeArrayLengthOrThrow(rawRooms)
+    : 0;
+  const roomById = new Map<number, RoomSnapshot>();
+  const duplicateRoomIds = new Set<number>();
+  if (roomsArrayValid) {
+    for (let i = 0; i < rawRoomsLength; i++) {
+      readState.index = i;
+      const rawRoom: Room | undefined = rawRooms[i];
+      if (rawRoom === undefined || !isPlainObjectStrict(rawRoom)) {
+        continue;
+      }
+      const id = rawRoom.id;
+      const rx = rawRoom.x;
+      const ry = rawRoom.y;
+      const rw = rawRoom.width;
+      const rh = rawRoom.height;
+      const kind = rawRoom.kind;
+      const snap: RoomSnapshot = Object.freeze({
+        id,
+        x: rx,
+        y: ry,
+        width: rw,
+        height: rh,
+        center: null,
+        centerInvalidLabel: null,
+        kind,
+      });
+      if (Number.isInteger(id)) {
+        if (roomById.has(id)) {
+          duplicateRoomIds.add(id);
+        } else {
+          roomById.set(id, snap);
+        }
+      }
+    }
+    readState.index = -1;
+  } else {
+    errors.push(`Invalid floor.rooms: expected array (${formatValue(rawRooms)})`);
+  }
+
+  const shrinePositions = snapshotOptionalPosListForHearths(
+    rawShrines,
+    'floor.shrines',
+    true,
+    readState,
+    errors,
+  );
+  const sanctuaryPositions = snapshotOptionalPosListForHearths(
+    rawSanctuaries,
+    'floor.sanctuaries',
+    false,
+    readState,
+    errors,
+  );
+  const vaultPositions = snapshotOptionalPosListForHearths(
+    rawVaults,
+    'floor.vaults',
+    false,
+    readState,
+    errors,
+  );
+  const altarPositions = snapshotOptionalPosListForHearths(
+    rawAltars,
+    'floor.altars',
+    false,
+    readState,
+    errors,
+  );
+  const eliteTrialPositions = snapshotOptionalPosListForHearths(
+    rawEliteTrials,
+    'floor.eliteTrials',
+    false,
+    readState,
+    errors,
+  );
+  const trapPositions = snapshotOptionalPosListForHearths(
+    rawTraps,
+    'floor.traps',
+    false,
+    readState,
+    errors,
+  );
+
+  // Snapshot secretRooms (pos, crackedWallPos, chamberTiles) strictly once.
+  readState.context = 'floor.secretRooms';
+  readState.index = -1;
+  const secretOverlapPositions: Point[] = [];
+  const secretEntryPositions: Point[] = [];
+  if (rawSecretRooms !== undefined) {
+    if (!Array.isArray(rawSecretRooms)) {
+      errors.push(
+        `Invalid floor.secretRooms: expected array (${formatValue(rawSecretRooms)})`,
+      );
+    } else {
+      const srLen = readSafeArrayLengthOrThrow(rawSecretRooms);
+      for (let i = 0; i < srLen; i++) {
+        readState.index = i;
+        const rawSr: unknown = rawSecretRooms[i];
+        if (!isPlainObjectStrict(rawSr)) {
+          continue;
+        }
+        const srObj = rawSr as Record<string, unknown>;
+        const srPos = srObj['pos'];
+        if (isPlainObjectStrict(srPos)) {
+          const p = srPos as Record<string, unknown>;
+          const px = p['x'];
+          const py = p['y'];
+          if (typeof px === 'number' && typeof py === 'number') {
+            secretOverlapPositions.push({ x: px, y: py });
+          }
+        }
+        const srCw = srObj['crackedWallPos'];
+        if (isPlainObjectStrict(srCw)) {
+          const p = srCw as Record<string, unknown>;
+          const px = p['x'];
+          const py = p['y'];
+          if (typeof px === 'number' && typeof py === 'number') {
+            const cwPt: Point = { x: px, y: py };
+            secretOverlapPositions.push(cwPt);
+            secretEntryPositions.push(cwPt);
+          }
+        }
+        const rawChambers = srObj['chamberTiles'];
+        if (Array.isArray(rawChambers)) {
+          const ctLen = readSafeArrayLengthOrThrow(rawChambers);
+          for (let j = 0; j < ctLen; j++) {
+            const ct: unknown = rawChambers[j];
+            if (isPlainObjectStrict(ct)) {
+              const p = ct as Record<string, unknown>;
+              const px = p['x'];
+              const py = p['y'];
+              if (typeof px === 'number' && typeof py === 'number') {
+                secretOverlapPositions.push({ x: px, y: py });
+              }
+            }
+          }
+        }
+      }
+      readState.index = -1;
+    }
+  }
+
+  // Snapshot unresolved encounters strictly once.
+  readState.context = 'floor.encounters';
+  readState.index = -1;
+  const unresolvedEncounterPositions: Point[] = [];
+  if (!Array.isArray(rawEncounters)) {
+    errors.push(
+      `Invalid floor.encounters: expected array (${formatValue(rawEncounters)})`,
+    );
+  } else {
+    const encLen = readSafeArrayLengthOrThrow(rawEncounters);
+    for (let i = 0; i < encLen; i++) {
+      readState.index = i;
+      const rawEnc: unknown = rawEncounters[i];
+      if (!isPlainObjectStrict(rawEnc)) {
+        continue;
+      }
+      const encObj = rawEnc as Record<string, unknown>;
+      const resolved = encObj['resolved'];
+      if (resolved === true) {
+        continue;
+      }
+      const rawPos = encObj['pos'];
+      if (isPlainObjectStrict(rawPos)) {
+        const p = rawPos as Record<string, unknown>;
+        const px = p['x'];
+        const py = p['y'];
+        if (typeof px === 'number' && typeof py === 'number') {
+          unresolvedEncounterPositions.push({ x: px, y: py });
+        }
+      }
+    }
+    readState.index = -1;
+  }
+
+  // 3. Validate floor dimensions, grid, and floorIndex.
+  const widthValid = Number.isInteger(width) && width >= 1;
+  const heightValid = Number.isInteger(height) && height >= 1;
+  if (!widthValid) {
+    errors.push(`Invalid floor width: ${formatValue(width)} (expected integer >= 1)`);
+  }
+  if (!heightValid) {
+    errors.push(`Invalid floor height: ${formatValue(height)} (expected integer >= 1)`);
+  }
+  const floorIndexValid = Number.isInteger(floorIndex) && floorIndex >= 1;
+  if (!floorIndexValid) {
+    errors.push(
+      `Invalid floorIndex: ${formatValue(floorIndex)} (expected integer >= 1)`,
+    );
+  }
+  const dimsValid = widthValid && heightValid;
+  const expectedTiles = dimsValid ? width * height : 0;
+  if (!tilesArrayValid) {
+    errors.push(`Invalid floor.tiles: expected array (${formatValue(rawTiles)})`);
+  } else if (dimsValid && tiles.length !== expectedTiles) {
+    errors.push(
+      `floor.tiles.length (${tiles.length}) does not match width * height (${expectedTiles})`,
+    );
+  }
+  const gridUsable = dimsValid && tilesArrayValid && tiles.length === expectedTiles;
+
+  // 4. Floor-rule gating and count checks.
+  const hearthCount = rawHearthsLength;
+  if (floorIndexValid) {
+    const profile = getFloorStructuralProfile(floorIndex);
+    if (profile.ruleId !== 'standard_lantern' && hearthCount > 0) {
+      errors.push(
+        `Non-1F floor ${floorIndex} (${profile.ruleId}) must have 0 courtyard hearths, found ${hearthCount}`,
+      );
+    }
+  }
+  if (hearthCount > COURTYARD_HEARTH_MAX_COUNT) {
+    errors.push(
+      `Courtyard hearth count (${hearthCount}) exceeds maximum ${COURTYARD_HEARTH_MAX_COUNT}`,
+    );
+  }
+
+  // Build spatial exclusion masks and reachability BFS when grid is usable and hearths exist.
+  let playerDist: Int32Array | null = null;
+  let playerPosUsable = false;
+  let secretEntryMask: Uint8Array | null = null;
+  const overlapReasonByTile = new Map<number, string>();
+
+  if (gridUsable && hearthCount > 0) {
+    const markOverlap = (pt: Point | null, reason: string): void => {
+      if (pt !== null && isPointInBounds(pt, width, height)) {
+        const idx = pt.y * width + pt.x;
+        if (!overlapReasonByTile.has(idx)) {
+          overlapReasonByTile.set(idx, reason);
+        }
+      }
+    };
+
+    markOverlap(stairsPos, 'stairsPos');
+    for (const p of shrinePositions) markOverlap(p, 'shrine');
+    for (const p of sanctuaryPositions) markOverlap(p, 'sanctuary');
+    for (const p of vaultPositions) markOverlap(p, 'vault');
+    for (const p of altarPositions) markOverlap(p, 'altar');
+    for (const p of eliteTrialPositions) markOverlap(p, 'eliteTrial');
+    for (const p of trapPositions) markOverlap(p, 'trap');
+    for (const p of secretOverlapPositions) markOverlap(p, 'secretRoom');
+    for (const p of unresolvedEncounterPositions) {
+      markOverlap(p, 'unresolved encounter');
+    }
+
+    for (const cw of secretEntryPositions) {
+      if (isPointInBounds(cw, width, height)) {
+        if (secretEntryMask === null) {
+          secretEntryMask = new Uint8Array(expectedTiles);
+        }
+        secretEntryMask[cw.y * width + cw.x] = 1;
+      }
+    }
+
+    if (
+      playerPos !== null &&
+      isPointInBounds(playerPos, width, height) &&
+      isWalkableTile(tiles[playerPos.y * width + playerPos.x])
+    ) {
+      playerPosUsable = true;
+      playerDist = computeBfsDistances(width, height, tiles, playerPos);
+    } else {
+      errors.push(
+        `floor.playerPos is invalid or unwalkable; cannot verify courtyard hearth reachability`,
+      );
+    }
+  }
+
+  // 5. Per-hearth validation.
+  const seenIds = new Set<string>();
+  const seenCoords = new Set<string>();
+  let kindledCount = 0;
+  let emberCount = 0;
+  let dimCount = 0;
+
+  for (let i = 0; i < hearthSnapshots.length; i++) {
+    const slot = hearthSnapshots[i];
+    if (slot === undefined) {
+      continue;
+    }
+    if (typeof slot === 'string') {
+      errors.push(`Courtyard hearth at index ${i} is invalid (${slot})`);
+      continue;
+    }
+
+    // id check
+    let idLabel = `#${i}`;
+    if (typeof slot.id !== 'string' || slot.id.length === 0) {
+      errors.push(
+        `Courtyard hearth at index ${i} has invalid empty/non-string id: ${formatValue(slot.id)}`,
+      );
+    } else {
+      idLabel = `"${slot.id}"`;
+      if (seenIds.has(slot.id)) {
+        errors.push(`Duplicate courtyard hearth id: "${slot.id}"`);
+      } else {
+        seenIds.add(slot.id);
+      }
+    }
+
+    // state & turnsRemaining checks
+    if (!isValidCourtyardHearthState(slot.state)) {
+      errors.push(
+        `Courtyard hearth ${idLabel} has invalid state "${formatValue(slot.state)}"`,
+      );
+    } else if (slot.state === 'dim') {
+      dimCount += 1;
+      if (typeof slot.turnsRemaining !== 'number' || slot.turnsRemaining !== 0) {
+        errors.push(
+          `Courtyard hearth ${idLabel} in state "dim" must have turnsRemaining === 0 (got ${formatValue(slot.turnsRemaining)})`,
+        );
+      }
+    } else if (slot.state === 'embers') {
+      emberCount += 1;
+      if (typeof slot.turnsRemaining !== 'number' || slot.turnsRemaining !== 0) {
+        errors.push(
+          `Courtyard hearth ${idLabel} in state "embers" must have turnsRemaining === 0 (got ${formatValue(slot.turnsRemaining)})`,
+        );
+      }
+    } else {
+      kindledCount += 1;
+      if (
+        typeof slot.turnsRemaining !== 'number' ||
+        !Number.isInteger(slot.turnsRemaining) ||
+        slot.turnsRemaining < 1 ||
+        slot.turnsRemaining > COURTYARD_HEARTH_KINDLED_TURNS
+      ) {
+        errors.push(
+          `Courtyard hearth ${idLabel} in state "kindled" must have integer turnsRemaining in 1..${COURTYARD_HEARTH_KINDLED_TURNS} (got ${formatValue(slot.turnsRemaining)})`,
+        );
+      }
+    }
+
+    // radii checks: kindledRadius > emberRadius >= 1 (safe integers)
+    const emberValid =
+      typeof slot.emberRadius === 'number' &&
+      Number.isSafeInteger(slot.emberRadius) &&
+      slot.emberRadius >= 1;
+    const kindledValid =
+      typeof slot.kindledRadius === 'number' &&
+      Number.isSafeInteger(slot.kindledRadius) &&
+      slot.kindledRadius >= 1;
+    if (!emberValid) {
+      errors.push(
+        `Courtyard hearth ${idLabel} has invalid emberRadius: ${formatValue(slot.emberRadius)} (expected integer >= 1)`,
+      );
+    }
+    if (!kindledValid) {
+      errors.push(
+        `Courtyard hearth ${idLabel} has invalid kindledRadius: ${formatValue(slot.kindledRadius)} (expected integer >= 1)`,
+      );
+    }
+    if (
+      emberValid &&
+      kindledValid &&
+      (slot.kindledRadius as number) <= (slot.emberRadius as number)
+    ) {
+      errors.push(
+        `Courtyard hearth ${idLabel} kindledRadius (${formatValue(slot.kindledRadius)}) must exceed emberRadius (${formatValue(slot.emberRadius)})`,
+      );
+    }
+
+    // pos & coordinate uniqueness checks
+    let posInBounds = false;
+    if (slot.pos === null) {
+      errors.push(
+        `Courtyard hearth ${idLabel} has invalid pos (${slot.posInvalidLabel ?? 'null'})`,
+      );
+    } else if (!Number.isInteger(slot.pos.x) || !Number.isInteger(slot.pos.y)) {
+      errors.push(
+        `Courtyard hearth ${idLabel} pos (${formatValue(slot.pos.x)}, ${formatValue(slot.pos.y)}) must have integer coordinates`,
+      );
+    } else {
+      const coordKey = `${slot.pos.x},${slot.pos.y}`;
+      if (seenCoords.has(coordKey)) {
+        errors.push(
+          `Duplicate courtyard hearth coordinates (${slot.pos.x}, ${slot.pos.y}) at ${idLabel}`,
+        );
+      } else {
+        seenCoords.add(coordKey);
+      }
+      if (dimsValid) {
+        if (!isPointInBounds(slot.pos, width, height)) {
+          errors.push(
+            `Courtyard hearth ${idLabel} pos (${slot.pos.x}, ${slot.pos.y}) is out of floor bounds ${width}x${height}`,
+          );
+        } else {
+          posInBounds = true;
+        }
+      }
+    }
+
+    // roomId matching check (non-spawn, non-stairs, valid in-bounds room containing pos)
+    let matchedRoom: RoomSnapshot | null = null;
+    if (typeof slot.roomId !== 'number' || !Number.isInteger(slot.roomId)) {
+      errors.push(
+        `Courtyard hearth ${idLabel} has non-integer roomId: ${formatValue(slot.roomId)}`,
+      );
+    } else if (duplicateRoomIds.has(slot.roomId)) {
+      errors.push(
+        `Courtyard hearth ${idLabel} references ambiguous duplicate roomId ${slot.roomId}`,
+      );
+    } else {
+      const room = roomById.get(slot.roomId);
+      if (room === undefined) {
+        errors.push(
+          `Courtyard hearth ${idLabel} references missing roomId ${slot.roomId}`,
+        );
+      } else if (!isRoomGeometryValid(room)) {
+        errors.push(
+          `Courtyard hearth ${idLabel} references room #${slot.roomId} with invalid geometry`,
+        );
+      } else if (
+        dimsValid &&
+        (room.x < 0 ||
+          room.y < 0 ||
+          room.x + room.width > width ||
+          room.y + room.height > height)
+      ) {
+        errors.push(
+          `Courtyard hearth ${idLabel} references out-of-bounds room #${slot.roomId}`,
+        );
+      } else if (!isValidRoomKind(room.kind)) {
+        errors.push(
+          `Courtyard hearth ${idLabel} references room #${slot.roomId} with invalid kind: ${formatValue(room.kind)}`,
+        );
+      } else if (room.kind === 'spawn' || room.kind === 'stairs') {
+        errors.push(
+          `Courtyard hearth ${idLabel} cannot be placed in "${room.kind}" room #${slot.roomId}`,
+        );
+      } else {
+        matchedRoom = room;
+        if (slot.pos !== null && !isPointInRoom(slot.pos, room)) {
+          errors.push(
+            `Courtyard hearth ${idLabel} pos (${slot.pos.x}, ${slot.pos.y}) lies outside room #${slot.roomId} bounds`,
+          );
+        }
+      }
+    }
+
+    // Grid, reachability, doorway, bottleneck, and overlap checks
+    if (gridUsable && posInBounds && slot.pos !== null) {
+      const idx = slot.pos.y * width + slot.pos.x;
+      const tile = tiles[idx];
+      if (tile !== 'floor') {
+        errors.push(
+          `Courtyard hearth ${idLabel} at (${slot.pos.x}, ${slot.pos.y}) must stand on a "floor" tile (found "${formatValue(tile)}")`,
+        );
+      } else {
+        if (
+          matchedRoom !== null &&
+          isPointInRoom(slot.pos, matchedRoom) &&
+          isHearthRoomDoorwayOrSecretEntry(
+            width,
+            height,
+            tiles,
+            matchedRoom.x,
+            matchedRoom.x + matchedRoom.width - 1,
+            matchedRoom.y,
+            matchedRoom.y + matchedRoom.height - 1,
+            slot.pos.x,
+            slot.pos.y,
+            secretEntryMask,
+          )
+        ) {
+          errors.push(
+            `Courtyard hearth ${idLabel} at (${slot.pos.x}, ${slot.pos.y}) cannot sit on a room doorway or secret-entry tile`,
+          );
+        }
+
+        if (
+          isLocalWalkableBottleneckInGrid(
+            width,
+            height,
+            tiles,
+            slot.pos.x,
+            slot.pos.y,
+          )
+        ) {
+          errors.push(
+            `Courtyard hearth ${idLabel} at (${slot.pos.x}, ${slot.pos.y}) cannot sit on a 1-tile local bottleneck`,
+          );
+        }
+      }
+
+      if (playerPosUsable && playerDist !== null && (playerDist[idx] ?? -1) < 0) {
+        errors.push(
+          `Courtyard hearth ${idLabel} at (${slot.pos.x}, ${slot.pos.y}) is unreachable from playerPos`,
+        );
+      }
+
+      const overlapReason = overlapReasonByTile.get(idx);
+      if (overlapReason !== undefined) {
+        errors.push(
+          `Courtyard hearth ${idLabel} at (${slot.pos.x}, ${slot.pos.y}) overlaps ${overlapReason}`,
+        );
+      }
+    }
+  }
+
+  if (kindledCount > 1) {
+    errors.push(
+      `Expected at most 1 kindled courtyard hearth (single-peak relay), found ${kindledCount}`,
+    );
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    hearthCount,
+    kindledCount,
+    emberCount,
+    dimCount,
   };
 }

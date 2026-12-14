@@ -358,6 +358,9 @@ function buildVaultSubtitle(params: {
 
 let nextVaultModalTitleId = 1;
 
+const VAULT_TOKEN_RE =
+  /(?:（\d+\s*→\s*\d+）|敌意\s*[+-]\d+|\+\d+(?:\s*(?:气血|充能)|%)|充能\s*\+\d+|直距\s*\d+\s*格内|≤\s*\d+\s*格|(?<!\d)\d+(?:\s*→\s*\d+|\s*股追兵|\s*只))/g;
+
 export function mountVaultOfferModal(
   container: HTMLElement,
   callbacks: VaultOfferModalCallbacks,
@@ -1303,12 +1306,11 @@ export function mountVaultOfferModal(
     btn.appendChild(head);
 
     const populateVaultBodyText = (bodyEl: HTMLSpanElement, bodyText: string): void => {
-      const tokenRe =
-        /(（\d+\s*→\s*\d+）|\d+\s*→\s*\d+|敌意\s*[+\-]\d+|\+\d+\s*气血|\+\d+\s*充能|充能\s*\+\d+|\+\d+%|\d+\s*股追兵|\d+\s*只|直距\s*\d+\s*格内|≤\s*\d+\s*格)/g;
+      VAULT_TOKEN_RE.lastIndex = 0;
       let lastIdx = 0;
       let match: RegExpExecArray | null;
       let matchedAny = false;
-      while ((match = tokenRe.exec(bodyText)) !== null) {
+      while ((match = VAULT_TOKEN_RE.exec(bodyText)) !== null) {
         matchedAny = true;
         if (match.index > lastIdx) {
           bodyEl.appendChild(

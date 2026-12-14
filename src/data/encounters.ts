@@ -2349,7 +2349,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'echo_anvil', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'echo_anvil', row: 'front', levelScale: 0.52, extraShield: 10 },
       { speciesId: 'corrode_rill', row: 'back', levelScale: 0.49 },
     ],
     allowEvade: true,
@@ -2405,7 +2405,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 10,
     enemies: [
-      { speciesId: 'corrode_fungus', row: 'front', levelScale: 0.58, extraShield: 16 },
+      { speciesId: 'corrode_fungus', row: 'front', levelScale: 0.58, extraShield: 12 },
       { speciesId: 'echo_cresset', row: 'back', levelScale: 0.52 },
     ],
     allowEvade: true,

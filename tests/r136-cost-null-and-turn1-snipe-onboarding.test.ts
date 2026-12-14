@@ -273,7 +273,11 @@ describe('R136 [R136-1][P2] SkillDef.cost === null & single-snapshot hardening a
           ],
         },
       };
-      expect(() => projectRunStateToViewModel(state, { content: customPack })).not.toThrow();
+      const vm = projectRunStateToViewModel(state, { content: customPack });
+      expect(vm.battle?.activeSkills?.[0]?.id).toBe(playerActiveFlaky.id);
+      expect(vm.battle?.activeSkills?.[0]?.castable).toBe(true);
+      expect(vm.party[1]?.switchForecast).toBeDefined();
+      expect(vm.party[1]?.switchForecast?.estimatedIncomingDamage).toBeGreaterThan(0);
     }
   });
 
