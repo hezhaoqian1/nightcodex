@@ -7235,8 +7235,9 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
     return rawState;
   }
   if (input == null || typeof input !== 'object') {
+    const themeSafeState = snapshotStateFloorThemeOnce(rawState);
     const state =
-      rawState.phase === 'explore' ? sanitizeExplorePartyState(rawState) : rawState;
+      themeSafeState.phase === 'explore' ? sanitizeExplorePartyState(themeSafeState) : themeSafeState;
     const baseTick = Number.isFinite(state.tick) ? state.tick : 0;
     return sanitizeStepOutput(withUnknownInputIgnored(state, baseTick + 1));
   }
@@ -7263,9 +7264,10 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
   const preSanitizeExplore =
     rawState.phase === 'explore' &&
     input.type !== 'switch_active';
-  const exploreState = snapshotStateFloorThemeOnce(
-    preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState,
-  );
+  const themeSnapshottedState = snapshotStateFloorThemeOnce(rawState);
+  const exploreState = preSanitizeExplore
+    ? sanitizeExplorePartyState(themeSnapshottedState)
+    : themeSnapshottedState;
   const sanitizedHostility = sanitizeFloorHostility(exploreState.floorHostility);
   const entryHostilitySanitized = !Object.is(exploreState.floorHostility, sanitizedHostility);
   const rawEntryFloor = isBattleActionInput
@@ -8673,6 +8675,19 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
 const MAX_SAFE_FLOOR_THEME_NODES = 64;
 
+function defineClonedOwnDataProp(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function cloneRunStateWithOverrides(
   state: RunState,
   overrides: Readonly<Record<string, unknown>>,
@@ -8688,22 +8703,22 @@ function cloneRunStateWithOverrides(
   }
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
-    if (key === undefined || key === omitKey) {
+    if (key === undefined || key === omitKey || isUnsafeCodexKey(key)) {
       continue;
     }
     if (Object.prototype.hasOwnProperty.call(overrides, key)) {
-      cloned[key] = overrides[key];
+      defineClonedOwnDataProp(cloned, key, overrides[key]);
       continue;
     }
     if (
       presnapshotted !== undefined &&
       Object.prototype.hasOwnProperty.call(presnapshotted, key)
     ) {
-      cloned[key] = presnapshotted[key];
+      defineClonedOwnDataProp(cloned, key, presnapshotted[key]);
       continue;
     }
     try {
-      cloned[key] = (state as unknown as Record<string, unknown>)[key];
+      defineClonedOwnDataProp(cloned, key, (state as unknown as Record<string, unknown>)[key]);
     } catch {
       continue;
     }
@@ -8711,8 +8726,12 @@ function cloneRunStateWithOverrides(
   const overrideKeys = Object.keys(overrides);
   for (let i = 0; i < overrideKeys.length; i += 1) {
     const key = overrideKeys[i];
-    if (key !== undefined && !Object.prototype.hasOwnProperty.call(cloned, key)) {
-      cloned[key] = overrides[key];
+    if (
+      key !== undefined &&
+      !isUnsafeCodexKey(key) &&
+      !Object.prototype.hasOwnProperty.call(cloned, key)
+    ) {
+      defineClonedOwnDataProp(cloned, key, overrides[key]);
     }
   }
   return cloned as unknown as RunState;

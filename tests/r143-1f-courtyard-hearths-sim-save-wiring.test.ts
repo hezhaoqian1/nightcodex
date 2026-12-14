@@ -1766,4 +1766,158 @@ describe('[R143] 1F Courtyard Hearths (残灯石炉) Core Sim & Save Wiring', ()
       reason: 'invalid_run_fields',
     });
   });
+
+  it('13. [R3 R2-P1-1 & R2-P2-1] prevents __proto__ prototype mutation in cloneRunStateWithOverrides and snapshots throwing floorTheme before sanitizeExplorePartyState', () => {
+    const f1 = create1FThemedRun(20261444, { battleRewardMode: false });
+    const h0 = f1.floorTheme!.courtyardHearths![0]!;
+    const approach = findAdjacentApproachTo(f1, h0.pos);
+
+    // 13a. [R2-P1-1] Own enumerable '__proto__' on state in snapshotStateFloorThemeOnce (step with getter floorTheme)
+    const stateWithProtoAndGetter: RunState = {
+      ...f1,
+      dungeon: {
+        ...f1.dungeon,
+        playerPos: approach.from,
+        encounters: f1.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+      },
+    };
+    const validTheme = f1.floorTheme!;
+    Object.defineProperty(stateWithProtoAndGetter, '__proto__', {
+      value: { polluted: true },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(stateWithProtoAndGetter, 'floorTheme', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return validTheme;
+      },
+    });
+    const afterGetterMove = step(
+      stateWithProtoAndGetter,
+      { type: 'move', dir: approach.dir },
+      CONTENT_PACK,
+    );
+    expect(Object.getPrototypeOf(afterGetterMove)).toBe(Object.prototype);
+    expect('polluted' in afterGetterMove).toBe(false);
+    expect(() => stateHash(afterGetterMove)).not.toThrow();
+
+    // 13b. [R2-P1-1] Own enumerable '__proto__' on state in refreshSteleBrazierVisibilityOnExploreReturn (battle return with battleRewardMode: false & kindled hearth far from trial)
+    let trialState: RunState | null = null;
+    let farHearth: CourtyardHearthNode | null = null;
+    let trialId: string | null = null;
+    for (let seed = 20261440; seed < 20261520 && trialState === null; seed += 1) {
+      const cand = create1FThemedRun(seed, { battleRewardMode: false });
+      const hs = cand.floorTheme?.courtyardHearths ?? [];
+      const ts = cand.dungeon.eliteTrials ?? [];
+      for (const t of ts) {
+        if (t.resolved) continue;
+        for (const h of hs) {
+          if (Math.abs(h.pos.x - t.pos.x) + Math.abs(h.pos.y - t.pos.y) >= 10) {
+            trialState = cand;
+            farHearth = h;
+            trialId = t.id;
+            break;
+          }
+        }
+        if (trialState !== null) break;
+      }
+    }
+    expect(trialState).not.toBeNull();
+    const baseTrial = trialState!;
+    const matchedTrial = baseTrial.dungeon.eliteTrials!.find((t) => t.id === trialId)!;
+    const customVisionRelic = {
+      ...CONTENT_PACK.relics.find((r) => r.id === 'relic_night_lantern')!,
+      id: 'relic_r143_r3_sight',
+      rarity: 'rare' as const,
+      dungeonMod: { visionRadiusDelta: 1 },
+    };
+    const koSkill = {
+      ...CONTENT_PACK.skills[0]!,
+      id: 'skill_r143_r3_ko',
+      trigger: 'on_enter' as const,
+      target: 'enemy_all' as const,
+      effect: 'damage' as const,
+      power: 9999,
+      cost: { type: 'none' as const, amount: 0 },
+    };
+    const customPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, koSkill],
+      relics: [customVisionRelic],
+    };
+    const protoBattleReturnState: RunState = {
+      ...baseTrial,
+      battleRewardMode: undefined,
+      pendingEliteTrialId: matchedTrial.id,
+      relics: [],
+      party: {
+        ...baseTrial.party,
+        members: baseTrial.party.members.map((m, idx) =>
+          idx === baseTrial.party.activeIndex ? { ...m, atk: 500, skillIds: [koSkill.id] } : m,
+        ),
+      },
+      dungeon: {
+        ...baseTrial.dungeon,
+        playerPos: { ...matchedTrial.pos },
+        visionRadius: 7,
+        eliteTrials: baseTrial.dungeon.eliteTrials!.map((t) =>
+          t.id === matchedTrial.id ? { ...t, rewardKind: 'rare_relic' as const, resolved: false } : t,
+        ),
+      },
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 4,
+        courtyardHearths: baseTrial.floorTheme!.courtyardHearths!.map((h) =>
+          h.id === farHearth!.id ? { ...h, state: 'kindled' as const, turnsRemaining: 5 } : h,
+        ),
+      },
+    };
+    Object.defineProperty(protoBattleReturnState, '__proto__', {
+      value: { polluted: true },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    const afterBattleReturn = step(
+      protoBattleReturnState,
+      { type: 'choose_elite_trial', choice: 'accept' },
+      customPack,
+    );
+    expect(afterBattleReturn.phase).toBe('explore');
+    expect(Object.getPrototypeOf(afterBattleReturn)).toBe(Object.prototype);
+    expect('polluted' in afterBattleReturn).toBe(false);
+    expect(() => stateHash(afterBattleReturn)).not.toThrow();
+  });
+
+  it('14. [R3 R2-P2-1] snapshots throwing floorTheme before sanitizeExplorePartyState when party.members[0].hp is NaN', () => {
+    const f1 = create1FThemedRun(20261444, { battleRewardMode: false });
+    const nanHpThrowingTheme: RunState = {
+      ...f1,
+      party: {
+        ...f1.party,
+        members: f1.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, hp: Number.NaN } : m,
+        ),
+      },
+      dungeon: {
+        ...f1.dungeon,
+        encounters: f1.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+      },
+    };
+    Object.defineProperty(nanHpThrowingTheme, 'floorTheme', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('floorTheme getter triggered by sanitizeExplorePartyState');
+      },
+    });
+    let afterNanWait!: RunState;
+    expect(() => {
+      afterNanWait = step(nanHpThrowingTheme, { type: 'wait' }, CONTENT_PACK);
+    }).not.toThrow();
+    expect(() => stateHash(afterNanWait)).not.toThrow();
+  });
 });
