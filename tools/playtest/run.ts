@@ -243,8 +243,12 @@ interface FullPlaytestReport {
 }
 
 function parseIntArg(raw: string, name: string, min: number, max: number): number {
-  const n = Number.parseInt(raw, 10);
-  if (!Number.isInteger(n) || n < min || n > max) {
+  const trimmed = raw.trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${name}="${raw}" (expected integer in [${min}, ${max}])`);
+  }
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
     throw new Error(`Invalid ${name}="${raw}" (expected integer in [${min}, ${max}])`);
   }
   return n;
@@ -378,6 +382,9 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     }
   }
 
+  if (hasSeedArg && hasSeedsArg) {
+    throw new Error('Cannot combine --seed and --seeds (use either --seed=<int> or --seeds=<a,b,...>)');
+  }
   if (campaign && (hasSeedArg || hasSeedsArg)) {
     throw new Error(
       'Cannot combine --campaign with --seed or --seeds (--campaign uses canonical Base Camp seeds 20261128 -> 20261129)',
@@ -1240,11 +1247,11 @@ export function collectSuiteHzSamples(
           effectiveHz: ownHz,
         });
       }
-      const segHz = resolveEffectiveMeasuredHz({
-        medianMs: entry.segmentMedianMs,
-        effectiveHz: entry.segmentEffectiveHz,
-      });
-      if (segHz > 0) {
+      if (entry.segmentMedianMs !== undefined || entry.segmentEffectiveHz !== undefined) {
+        const segHz = resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        });
         samples.push({
           label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
           effectiveHz: segHz,

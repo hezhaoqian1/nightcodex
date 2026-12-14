@@ -438,12 +438,49 @@ function getWuXingCounterLabelForDefender(element: ElementId): string {
     : '水';
 }
 
-function getWuXingAdvantageTarget(element: unknown): ElementId | undefined {
+function isValidElementId(value: unknown): value is ElementId {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(WUXING_ADVANTAGE_TARGET, value)
+  );
+}
+
+const KNOWN_BOSS_PHASE_SHIFT_ELEMENTS: Readonly<
+  Record<string, Readonly<Partial<Record<2 | 3, ElementId>>>>
+> = {
+  f3_kiln: { 2: 'fire' },
+  f5_warden_brazier: { 2: 'fire', 3: 'earth' },
+  f5_abyss_fume: { 2: 'water', 3: 'wood' },
+};
+
+function hasBossElementShiftedInPhase(
+  bossElement: ElementId,
+  bossSpecies: SpeciesDef | undefined,
+  archetypeId: unknown,
+  bossPhase: number,
+): boolean {
+  if (bossSpecies !== undefined) {
+    const rawBaseElement: unknown = bossSpecies.element;
+    return isValidElementId(rawBaseElement) && bossElement !== rawBaseElement;
+  }
   if (
-    typeof element === 'string' &&
-    Object.prototype.hasOwnProperty.call(WUXING_ADVANTAGE_TARGET, element)
+    typeof archetypeId !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(KNOWN_BOSS_PHASE_SHIFT_ELEMENTS, archetypeId)
   ) {
-    return WUXING_ADVANTAGE_TARGET[element as ElementId];
+    return false;
+  }
+  const phaseMap = KNOWN_BOSS_PHASE_SHIFT_ELEMENTS[archetypeId];
+  if (phaseMap === undefined) {
+    return false;
+  }
+  const shiftedAtPhase: ElementId | undefined =
+    bossPhase >= 3 ? (phaseMap[3] ?? phaseMap[2]) : phaseMap[2];
+  return shiftedAtPhase !== undefined && bossElement === shiftedAtPhase;
+}
+
+function getWuXingAdvantageTarget(element: unknown): ElementId | undefined {
+  if (isValidElementId(element)) {
+    return WUXING_ADVANTAGE_TARGET[element];
   }
   return undefined;
 }
@@ -1900,6 +1937,10 @@ function formatNonShieldBossBondGuidance(
  * - Priority 3: Post-shield-break pact opening (`bossShieldBroken && bossAlive && bindingView`
  *   targeting boss with `conditionMet`), highlighting `[P]` once `chancePct >= 40`; otherwise
  *   guides the Boss's unmet non-shield `bondConditionLabel` when applicable.
+ * - Priority 4: Boss re-condensed shield after prior break.
+ * - Priority 5: Phase 2+ Boss shifted element and now counters the active front ally (no charge,
+ *   no shield, and not overriding a >=40% ready-to-pact final-phase Boss) — recommends switching to
+ *   a safe non-lethal bench ally that counters (or avoids being countered by) the shifted element.
  */
 export function resolveBossBattleTacticalHint(
   state: RunState,
@@ -1939,7 +1980,13 @@ export function resolveBossBattleTacticalHint(
     return null;
   }
 
-  const bossUid = state.battle.bossState?.bossUid;
+  const rawBossState: unknown = state.battle.bossState;
+  const bossState =
+    rawBossState !== null && typeof rawBossState === 'object' && !Array.isArray(rawBossState)
+      ? (rawBossState as NonNullable<BattleState['bossState']>)
+      : null;
+  const rawBossUid: unknown = bossState?.bossUid;
+  const bossUid = typeof rawBossUid === 'string' ? rawBossUid : undefined;
   const boss: CreatureInstance | undefined =
     (bossUid !== undefined
       ? enemies.find((e): e is CreatureInstance => e != null && e.uid === bossUid)
@@ -1975,6 +2022,110 @@ export function resolveBossBattleTacticalHint(
   }
   const skillByIdGlobal = buildSkillLookup(content);
   const activeViewGlobal = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+  let bossCostSnapCache: Map<SkillDef, SkillCostSnapshot | undefined> | null = null;
+  const getBossCostSnapshot = (def: SkillDef | undefined): SkillCostSnapshot | undefined => {
+    if (def === undefined) {
+      return undefined;
+    }
+    if (bossCostSnapCache === null) {
+      bossCostSnapCache = new Map<SkillDef, SkillCostSnapshot | undefined>();
+    } else if (bossCostSnapCache.has(def)) {
+      return bossCostSnapCache.get(def);
+    }
+    const snap = readSkillCostSnapshot(def);
+    bossCostSnapCache.set(def, snap);
+    return snap;
+  };
+  const isBenchSkillReadyNextTurn = (def: SkillDef, benchMember: CreatureInstance): boolean => {
+    const cooldowns = state.battle?.skillCooldowns;
+    if (
+      cooldowns !== undefined &&
+      cooldowns !== null &&
+      typeof cooldowns === 'object' &&
+      !Array.isArray(cooldowns)
+    ) {
+      const rawBenchUid: unknown = benchMember.uid;
+      const rawDefId: unknown = def.id;
+      if (
+        typeof rawBenchUid === 'string' &&
+        rawBenchUid.length > 0 &&
+        typeof rawDefId === 'string' &&
+        rawDefId.length > 0
+      ) {
+        const cdKey = `${rawBenchUid}:${rawDefId}`;
+        if (Object.prototype.hasOwnProperty.call(cooldowns, cdKey)) {
+          const rawCd = cooldowns[cdKey];
+          if (
+            rawCd !== undefined &&
+            rawCd !== null &&
+            (typeof rawCd !== 'number' || !Number.isFinite(rawCd))
+          ) {
+            return false;
+          }
+          const cd = typeof rawCd === 'number' && rawCd > 0 ? Math.floor(rawCd) : 0;
+          if (cd > 1) return false;
+        }
+      }
+    }
+    const cost = getBossCostSnapshot(def);
+    if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown') return true;
+    const amount = cost.amount;
+    if (amount <= 0) return true;
+    if (cost.type === 'charge') {
+      const rawBenchCharge: unknown = benchMember.charge;
+      return (
+        typeof rawBenchCharge === 'number' &&
+        Number.isFinite(rawBenchCharge) &&
+        rawBenchCharge >= amount
+      );
+    }
+    if (cost.type === 'stacks') {
+      const statusId = cost.statusId;
+      if (statusId.length === 0 || cost.from === undefined) {
+        const rawBenchCharge: unknown = benchMember.charge;
+        return (
+          typeof rawBenchCharge === 'number' &&
+          Number.isFinite(rawBenchCharge) &&
+          rawBenchCharge >= amount
+        );
+      }
+      const holder = cost.from === 'self' ? benchMember : boss;
+      const rawStacks = readStatusStacks(holder, statusId);
+      const effStacks = statusId === 'corrode' ? Math.max(0, rawStacks - 1) : rawStacks;
+      return effStacks >= amount;
+    }
+    if (cost.type === 'hp_pct') {
+      const rawBenchMaxHp: unknown = benchMember.maxHp;
+      const rawBenchHp: unknown = benchMember.hp;
+      if (
+        typeof rawBenchMaxHp !== 'number' ||
+        !Number.isFinite(rawBenchMaxHp) ||
+        rawBenchMaxHp <= 0 ||
+        typeof rawBenchHp !== 'number' ||
+        !Number.isFinite(rawBenchHp) ||
+        rawBenchHp <= 0
+      ) {
+        return false;
+      }
+      const clampedBp = Math.min(10000, amount);
+      const rawCost = Math.max(1, Math.floor((rawBenchMaxHp * clampedBp) / 10000));
+      const rawDefEl: unknown = def.element;
+      const deltaBp = computeSelfHpCostDeltaBpForCoach(
+        benchMember,
+        isValidElementId(rawDefEl) ? rawDefEl : benchMember.element,
+        state.battle?.triggeredOnceKeys,
+        state.relics,
+        content,
+        state.relicSynergyMode,
+      );
+      const hpCost =
+        deltaBp === 0
+          ? rawCost
+          : Math.max(1, Math.floor((rawCost * (10000 + deltaBp) + 5000) / 10000));
+      return Number.isFinite(hpCost) && rawBenchHp > hpCost;
+    }
+    return true;
+  };
   // Mirrors `ExploreScene.hasAutoBackRowSnipeDivergence` (`[R105-Play-1]` + `[R110-5]`):
   // when `!hasManualTargetSelection`, the highlighted target is front-row, another living back-row
   // foe exists, and at least one of the acting unit's first 3 active slots (`[J]/[K]/[L]`) holds a
@@ -2041,7 +2192,7 @@ export function resolveBossBattleTacticalHint(
         }
       }
     }
-    const cost = readSkillCostSnapshot(def);
+    const cost = getBossCostSnapshot(def);
     if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown') {
       return true;
     }
@@ -2340,7 +2491,11 @@ export function resolveBossBattleTacticalHint(
     boss != null ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
 
   // Priority 0.5: Boss actively charging ultimate — interrupt takes highest tactical priority
-  const bossCharge = state.battle.bossState?.charge ?? null;
+  const rawBossCharge: unknown = bossState?.charge;
+  const bossCharge =
+    rawBossCharge !== null && typeof rawBossCharge === 'object' && !Array.isArray(rawBossCharge)
+      ? (rawBossCharge as NonNullable<NonNullable<BattleState['bossState']>['charge']>)
+      : null;
   if (bossAlive && bossCharge != null) {
     const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
     const skillById = buildSkillLookup(content);
@@ -2410,18 +2565,6 @@ export function resolveBossBattleTacticalHint(
     );
     const manualTargetOnBoss =
       hasManualTargetSelection && bindingView !== null && bindingView.targetInstanceId === boss.uid;
-    const bossCostSnapCache = new Map<SkillDef, SkillCostSnapshot | undefined>();
-    const getBossCostSnapshot = (def: SkillDef | undefined): SkillCostSnapshot | undefined => {
-      if (def === undefined) {
-        return undefined;
-      }
-      if (bossCostSnapCache.has(def)) {
-        return bossCostSnapCache.get(def);
-      }
-      const snap = readSkillCostSnapshot(def);
-      bossCostSnapCache.set(def, snap);
-      return snap;
-    };
     const unitMeetsTargetStackCost = (
       target: CreatureInstance,
       def: SkillDef,
@@ -2534,77 +2677,6 @@ export function resolveBossBattleTacticalHint(
         return false;
       }
       return def.effect === 'damage' && def.power > 0;
-    };
-    const isBenchSkillReadyNextTurn = (def: SkillDef, benchMember: CreatureInstance): boolean => {
-      const cdKey = `${benchMember.uid}:${def.id}`;
-      const cooldowns = state.battle?.skillCooldowns;
-      const hasCdEntry =
-        cooldowns !== undefined &&
-        cooldowns !== null &&
-        Object.prototype.hasOwnProperty.call(cooldowns, cdKey);
-      const rawCd = hasCdEntry ? cooldowns[cdKey] : 0;
-      if (
-        rawCd !== undefined &&
-        rawCd !== null &&
-        (typeof rawCd !== 'number' || !Number.isFinite(rawCd))
-      ) {
-        return false;
-      }
-      const cd = typeof rawCd === 'number' && rawCd > 0 ? Math.floor(rawCd) : 0;
-      if (cd > 1) return false;
-      const cost = getBossCostSnapshot(def);
-      if (cost === undefined || cost.type === 'none' || cost.type === 'cooldown') return true;
-      const amount = cost.amount;
-      if (amount <= 0) return true;
-      if (cost.type === 'charge') {
-        return (
-          typeof benchMember.charge === 'number' &&
-          Number.isFinite(benchMember.charge) &&
-          benchMember.charge >= amount
-        );
-      }
-      if (cost.type === 'stacks') {
-        const statusId = cost.statusId;
-        if (statusId.length === 0 || cost.from === undefined) {
-          return (
-            typeof benchMember.charge === 'number' &&
-            Number.isFinite(benchMember.charge) &&
-            benchMember.charge >= amount
-          );
-        }
-        const holder = cost.from === 'self' ? benchMember : boss;
-        const rawStacks = getUnitStatusStacks(holder, statusId);
-        const effStacks = statusId === 'corrode' ? Math.max(0, rawStacks - 1) : rawStacks;
-        return effStacks >= amount;
-      }
-      if (cost.type === 'hp_pct') {
-        if (
-          typeof benchMember.maxHp !== 'number' ||
-          !Number.isFinite(benchMember.maxHp) ||
-          benchMember.maxHp <= 0 ||
-          typeof benchMember.hp !== 'number' ||
-          !Number.isFinite(benchMember.hp) ||
-          benchMember.hp <= 0
-        ) {
-          return false;
-        }
-        const clampedBp = Math.min(10000, amount);
-        const rawCost = Math.max(1, Math.floor((benchMember.maxHp * clampedBp) / 10000));
-        const deltaBp = computeSelfHpCostDeltaBpForCoach(
-          benchMember,
-          def.element ?? benchMember.element,
-          state.battle?.triggeredOnceKeys,
-          state.relics,
-          content,
-          state.relicSynergyMode,
-        );
-        const hpCost =
-          deltaBp === 0
-            ? rawCost
-            : Math.max(1, Math.floor((rawCost * (10000 + deltaBp) + 5000) / 10000));
-        return Number.isFinite(hpCost) && benchMember.hp > hpCost;
-      }
-      return true;
     };
     const counterElemLabel = getWuXingCounterLabelForDefender(boss.element);
     const pierceWarn = bossCharge.pierceShield ? '（无视护盾，叠盾无效）' : '';
@@ -3778,14 +3850,27 @@ export function resolveBossBattleTacticalHint(
     };
   }
 
+  const rawBossPhaseForLock: unknown = bossState?.phase;
+  const rawBossMaxPhasesForLock: unknown = bossState?.maxPhases;
+  const safeBossPhaseForLock =
+    typeof rawBossPhaseForLock === 'number' && Number.isFinite(rawBossPhaseForLock)
+      ? rawBossPhaseForLock
+      : null;
+  const safeBossMaxPhasesForLock =
+    typeof rawBossMaxPhasesForLock === 'number' && Number.isFinite(rawBossMaxPhasesForLock)
+      ? rawBossMaxPhasesForLock
+      : null;
   const bossPhaseLockedForPact =
-    state.battle.bossState != null &&
+    bossState != null &&
     boss != null &&
-    state.battle.bossState.bossUid === boss.uid &&
-    state.battle.bossState.phase < state.battle.bossState.maxPhases;
+    bossUid !== undefined &&
+    bossUid === boss.uid &&
+    safeBossPhaseForLock !== null &&
+    safeBossMaxPhasesForLock !== null &&
+    safeBossPhaseForLock < safeBossMaxPhasesForLock;
   const bossPhaseLockLabel =
-    bossPhaseLockedForPact && state.battle.bossState != null
-      ? `需先将镇守压入终阶（当前 ${state.battle.bossState.phase}/${state.battle.bossState.maxPhases} 阶）`
+    bossPhaseLockedForPact && safeBossPhaseForLock !== null && safeBossMaxPhasesForLock !== null
+      ? `需先将镇守压入终阶（当前 ${safeBossPhaseForLock}/${safeBossMaxPhasesForLock} 阶）`
       : null;
 
   const targetingBoss =
@@ -4336,6 +4421,235 @@ export function resolveBossBattleTacticalHint(
           : `镇守「${bossName}」已重凝 ${bossShield} 盾：集中攻击或用五行克制再次击破护盾！`,
       highlightAction: null,
     };
+  }
+
+  // Priority 5: Boss Phase 2+ element shift countering active front ally (no charge, no shield)
+  const bossPhase =
+    safeBossPhaseForLock !== null ? Math.floor(safeBossPhaseForLock) : 0;
+  if (
+    boss != null &&
+    bossAlive &&
+    bossCharge === null &&
+    bossState != null &&
+    typeof boss.uid === 'string' &&
+    bossUid !== undefined &&
+    bossUid === boss.uid &&
+    bossPhase >= 2
+  ) {
+    const rawBossElement: unknown = boss.element;
+    if (
+      isValidElementId(rawBossElement) &&
+      hasBossElementShiftedInPhase(rawBossElement, bossSpecies, bossState.archetypeId, bossPhase)
+    ) {
+      const bossElement: ElementId = rawBossElement;
+      const rawActiveElement: unknown = activeMember.element;
+      const rawBindingChancePct: unknown = bindingView?.chancePct;
+      const safeBindingChancePct =
+        typeof rawBindingChancePct === 'number' && Number.isFinite(rawBindingChancePct)
+          ? rawBindingChancePct
+          : null;
+      const rawStatePactTargetUid: unknown = state.battle.pactTargetUid;
+      const rawStateBossPactFactors =
+        rawStatePactTargetUid === boss.uid ? state.battle.pactFactors : undefined;
+      const rawStateBossChanceBp: unknown = rawStateBossPactFactors?.chanceBp;
+      const safeOffTargetBossChancePct =
+        typeof rawStateBossChanceBp === 'number' && Number.isFinite(rawStateBossChanceBp)
+          ? Math.max(0, Math.min(100, Math.round(rawStateBossChanceBp / 100)))
+          : null;
+      const readyToPactBossOnTarget =
+        targetingBoss &&
+        bindingView !== null &&
+        bindingView.conditionMet === true &&
+        safeBindingChancePct !== null &&
+        safeBindingChancePct >= 40;
+      const readyToPactBossOffTarget =
+        !targetingBoss &&
+        (bindingView !== null
+          ? bossConditionMetOffTarget
+          : rawStateBossPactFactors?.conditionMet === true) &&
+        safeOffTargetBossChancePct !== null &&
+        safeOffTargetBossChancePct >= 40;
+      const readyToPactBoss =
+        !bossPhaseLockedForPact &&
+        hasPactAttemptsRemaining &&
+        (readyToPactBossOnTarget || readyToPactBossOffTarget);
+
+      if (
+        !readyToPactBoss &&
+        isValidElementId(rawActiveElement) &&
+        getWuXingAdvantageTarget(bossElement) === rawActiveElement
+      ) {
+        const benchHasReadyCounterSkill = (
+          member: CreatureInstance,
+          memberElement: ElementId,
+        ): boolean => {
+          if (skillByIdGlobal === null) {
+            return false;
+          }
+          const skillIds = getEffectiveSkillIds(member);
+          let activeCount = 0;
+          for (let sIdx = 0; sIdx < skillIds.length; sIdx += 1) {
+            const sid = skillIds[sIdx];
+            if (typeof sid !== 'string' || sid.length === 0) {
+              continue;
+            }
+            const def = skillByIdGlobal.get(sid);
+            const defTrigger: unknown = def?.trigger;
+            if (def !== undefined && defTrigger !== 'active') {
+              continue;
+            }
+            if (activeCount >= ACTIVE_SKILL_KEY_HINTS.length) {
+              break;
+            }
+            activeCount += 1;
+            if (def === undefined || defTrigger !== 'active') {
+              continue;
+            }
+            const defTarget: unknown = def.target;
+            const defEffect: unknown = def.effect;
+            if (
+              (defTarget !== 'enemy_active' && defTarget !== 'enemy_all') ||
+              defEffect === 'heal' ||
+              defEffect === 'shield'
+            ) {
+              continue;
+            }
+            const rawSkillElement: unknown = def.element;
+            const skillElement: ElementId | undefined = isValidElementId(rawSkillElement)
+              ? rawSkillElement
+              : rawSkillElement === undefined
+                ? memberElement
+                : undefined;
+            if (skillElement === undefined || getWuXingAdvantageTarget(skillElement) !== bossElement) {
+              continue;
+            }
+            if (!isBenchSkillReadyNextTurn(def, member)) {
+              continue;
+            }
+            let dealsDamage = false;
+            const rawEffects: unknown = def.effects;
+            if (Array.isArray(rawEffects) && rawEffects.length > 0) {
+              for (let eIdx = 0; eIdx < rawEffects.length; eIdx += 1) {
+                const ef = rawEffects[eIdx] as Record<string, unknown> | null | undefined;
+                if (ef == null || typeof ef !== 'object') {
+                  continue;
+                }
+                const efKind: unknown = ef.kind;
+                if (efKind === 'damage') {
+                  const rawPower: unknown = ef.power;
+                  if (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0) {
+                    dealsDamage = true;
+                    break;
+                  }
+                } else if (efKind === 'detonate_status') {
+                  const rawBonusEffect: unknown = ef.bonusEffect;
+                  const rawPowerPerStack: unknown = ef.powerPerStack;
+                  if (
+                    (rawBonusEffect === undefined ||
+                      rawBonusEffect === 'damage' ||
+                      rawBonusEffect === 'weakness') &&
+                    typeof rawPowerPerStack === 'number' &&
+                    Number.isFinite(rawPowerPerStack) &&
+                    rawPowerPerStack > 0
+                  ) {
+                    const rawStatusId: unknown = ef.statusId;
+                    if (typeof rawStatusId === 'string' && rawStatusId.length > 0) {
+                      const stackSource = ef.from === 'self' ? member : boss;
+                      const rawAvail = readStatusStacks(stackSource, rawStatusId);
+                      const avail = rawStatusId === 'corrode' ? Math.max(0, rawAvail - 1) : rawAvail;
+                      if (avail > 0) {
+                        dealsDamage = true;
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+            } else if (defEffect === 'damage') {
+              const rawLegacyPower: unknown = def.power;
+              if (
+                typeof rawLegacyPower === 'number' &&
+                Number.isFinite(rawLegacyPower) &&
+                rawLegacyPower > 0
+              ) {
+                dealsDamage = true;
+              }
+            }
+            if (dealsDamage) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        interface ShiftBenchCandidate {
+          readonly idx: number;
+          readonly member: CreatureInstance;
+          readonly view: UnitView | undefined;
+        }
+        let counterBench: ShiftBenchCandidate | null = null;
+        let resistantBench: ShiftBenchCandidate | null = null;
+        let neutralBench: ShiftBenchCandidate | null = null;
+        for (let idx = 0; idx < members.length; idx += 1) {
+          if (idx === activePartyIndex) {
+            continue;
+          }
+          const member = members[idx];
+          if (member == null) {
+            continue;
+          }
+          const rawMemberHp: unknown = member.hp;
+          if (typeof rawMemberHp !== 'number' || !Number.isFinite(rawMemberHp) || rawMemberHp <= 0) {
+            continue;
+          }
+          const rawMemberElement: unknown = member.element;
+          if (!isValidElementId(rawMemberElement)) {
+            continue;
+          }
+          if (getWuXingAdvantageTarget(bossElement) === rawMemberElement) {
+            continue;
+          }
+          const unitView = findPartyUnitView(snapshot, member, idx);
+          if (isPartyUnitSwitchLethal(snapshot, member, unitView)) {
+            continue;
+          }
+          const selfResistsBoss = getWuXingAdvantageTarget(rawMemberElement) === bossElement;
+          const countersBoss =
+            skillByIdGlobal !== null
+              ? benchHasReadyCounterSkill(member, rawMemberElement)
+              : selfResistsBoss;
+          if (countersBoss) {
+            counterBench = { idx, member, view: unitView };
+            break;
+          }
+          if (selfResistsBoss) {
+            if (resistantBench === null) {
+              resistantBench = { idx, member, view: unitView };
+            }
+          } else if (neutralBench === null) {
+            neutralBench = { idx, member, view: unitView };
+          }
+        }
+
+        const chosenBench = counterBench ?? resistantBench ?? neutralBench;
+        if (chosenBench !== null) {
+          const activeName = resolveUnitDisplayName(activeMember, activeViewGlobal, content);
+          const benchName = resolveUnitDisplayName(chosenBench.member, chosenBench.view, content);
+          const bossElemLabel = ELEMENT_LABELS[bossElement];
+          const counterElemLabel = getWuXingCounterLabelForDefender(bossElement);
+          const slot = chosenBench.idx + 1;
+          const isCounterBench = counterBench !== null;
+          return {
+            mode: 'battle_attack',
+            stepTag: '转阶换阵',
+            text: isCounterBench
+              ? `「${bossName}」转阶已转${bossElemLabel}行（克制「${activeName}」，现惧${counterElemLabel}行）：可按 [${slot}] 切出「${benchName}」避克并以${counterElemLabel}行反制！`
+              : `「${bossName}」转阶已转${bossElemLabel}行（克制「${activeName}」，现惧${counterElemLabel}行）：可按 [${slot}] 切出「${benchName}」避开克制！`,
+            highlightAction: null,
+          };
+        }
+      }
+    }
   }
 
   return null;

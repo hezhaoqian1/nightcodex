@@ -16758,4 +16758,796 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r50PlaytestMd).toContain('tests/regression/ 16 文件');
     expect(r50PlaytestMd).toContain('QA-Vis-EliteTrialLeaveNoteDividerSubpixel');
   });
+
+  it('Case #40 (R51): Core R144 [AUD-11G-7] resolveBattleTargetPactUnlockState & [AUD-11G-5] strategy.ts single-read TOCTOU & hostile getter fail-closed guards', () => {
+    // 1. [AUD-11G-7] resolveBattleTargetPactUnlockState MUST read battle.enemies, battle.pactTargetUid,
+    //    each enemy.hp / enemy.uid, and battle.bossState.{bossUid,phase,maxPhases} AT MOST ONCE
+    //    and never throw on hostile flipping/throwing getters!
+    const counts = {
+      enemies: 0,
+      pactTargetUid: 0,
+      bossState: 0,
+      bossUid: 0,
+      phase: 0,
+      maxPhases: 0,
+      escortHp: 0,
+      escortUid: 0,
+      bossHp: 0,
+      bossUidOnEnemy: 0,
+    };
+    const escortHostile = {};
+    Object.defineProperties(escortHostile, {
+      hp: {
+        enumerable: true,
+        get() {
+          counts.escortHp += 1;
+          if (counts.escortHp > 1) throw new TypeError('TOCTOU escort.hp re-read');
+          return 40;
+        },
+      },
+      uid: {
+        enumerable: true,
+        get() {
+          counts.escortUid += 1;
+          if (counts.escortUid > 1) throw new TypeError('TOCTOU escort.uid re-read');
+          return 'escort-1';
+        },
+      },
+    });
+    const bossHostile = {};
+    Object.defineProperties(bossHostile, {
+      hp: {
+        enumerable: true,
+        get() {
+          counts.bossHp += 1;
+          if (counts.bossHp > 1) throw new TypeError('TOCTOU boss.hp re-read');
+          return 120;
+        },
+      },
+      uid: {
+        enumerable: true,
+        get() {
+          counts.bossUidOnEnemy += 1;
+          if (counts.bossUidOnEnemy > 1) throw new TypeError('TOCTOU boss.uid re-read');
+          return 'boss-locked';
+        },
+      },
+    });
+    const bossStateHostile = {};
+    Object.defineProperties(bossStateHostile, {
+      bossUid: {
+        enumerable: true,
+        get() {
+          counts.bossUid += 1;
+          if (counts.bossUid > 1) throw new TypeError('TOCTOU bossState.bossUid re-read');
+          return ' boss-locked ';
+        },
+      },
+      phase: {
+        enumerable: true,
+        get() {
+          counts.phase += 1;
+          if (counts.phase > 1) throw new TypeError('TOCTOU bossState.phase re-read');
+          return 1;
+        },
+      },
+      maxPhases: {
+        enumerable: true,
+        get() {
+          counts.maxPhases += 1;
+          if (counts.maxPhases > 1) throw new TypeError('TOCTOU bossState.maxPhases re-read');
+          return 3;
+        },
+      },
+    });
+    const hostileBattle = {};
+    Object.defineProperties(hostileBattle, {
+      enemies: {
+        enumerable: true,
+        get() {
+          counts.enemies += 1;
+          if (counts.enemies > 1) throw new TypeError('TOCTOU battle.enemies re-read');
+          return [escortHostile, bossHostile];
+        },
+      },
+      pactTargetUid: {
+        enumerable: true,
+        get() {
+          counts.pactTargetUid += 1;
+          if (counts.pactTargetUid > 1) throw new TypeError('TOCTOU battle.pactTargetUid re-read');
+          return 'boss-locked';
+        },
+      },
+      bossState: {
+        enumerable: true,
+        get() {
+          counts.bossState += 1;
+          if (counts.bossState > 1) throw new TypeError('TOCTOU battle.bossState re-read');
+          return bossStateHostile;
+        },
+      },
+    });
+
+    const lockedRes = resolveBattleTargetPactUnlockState(hostileBattle as unknown as RunState['battle']);
+    expect(lockedRes).toEqual({ unlocked: false, targetUid: 'boss-locked' });
+    expect(counts.enemies).toBe(1);
+    expect(counts.pactTargetUid).toBe(1);
+    expect(counts.bossState).toBe(1);
+    expect(counts.bossUid).toBe(1);
+    expect(counts.phase).toBe(1);
+    expect(counts.maxPhases).toBe(1);
+    expect(counts.escortHp).toBeLessThanOrEqual(1);
+    expect(counts.escortUid).toBeLessThanOrEqual(1);
+    expect(counts.bossHp).toBe(1);
+    expect(counts.bossUidOnEnemy).toBe(1);
+
+    // Throwing getters fail closed without uncaught TypeError
+    const throwingBattle = {};
+    Object.defineProperty(throwingBattle, 'enemies', {
+      get() {
+        throw new TypeError('exploding battle.enemies');
+      },
+    });
+    expect(resolveBattleTargetPactUnlockState(throwingBattle as unknown as RunState['battle'])).toEqual({
+      unlocked: false,
+      targetUid: null,
+    });
+
+    const throwingBossStateBattle = {
+      enemies: [{ hp: 50, uid: 'foe-a' }],
+      pactTargetUid: 'foe-a',
+      get bossState() {
+        throw new TypeError('exploding bossState');
+      },
+    };
+    expect(
+      resolveBattleTargetPactUnlockState(throwingBossStateBattle as unknown as RunState['battle']),
+    ).toEqual({ unlocked: true, targetUid: 'foe-a' });
+
+    // 2. [AUD-11G-5] strategy.ts pact factor computation single-read TOCTOU guard on floorHostility,
+    //    enemy.hostility, enemy.weakness, battle.pactTargetUid, and battle.pactFactors!
+    const seedRun = createShadowRun(42, 5);
+    const spA = CONTENT_PACK.species[0]!;
+    const spB = CONTENT_PACK.species[1]!;
+    const sCounts = { floorH: 0, enemyH: 0, weakness: 0, pactUid: 0, pactFactors: 0 };
+    const foe0 = {
+      uid: 's-foe-0',
+      speciesId: spA.id,
+      name: spA.name,
+      clan: spA.clan,
+      element: spA.element,
+      row: 'front' as const,
+      hp: 30,
+      maxHp: 40,
+      shield: 0,
+      maxShield: 0,
+      atk: 10,
+      def: 5,
+      spd: 10,
+      weakness: 0,
+      hostility: 0,
+      statuses: [],
+      skills: [],
+      aiIndex: 0,
+      isElite: false,
+      isBoss: false,
+      broken: false,
+    };
+    const foe1: Record<string, unknown> = {
+      ...foe0,
+      uid: 's-foe-1',
+      speciesId: spB.id,
+      name: spB.name,
+      clan: spB.clan,
+      element: spB.element,
+      row: 'back',
+    };
+    Object.defineProperties(foe1, {
+      hostility: {
+        enumerable: true,
+        get() {
+          sCounts.enemyH += 1;
+          if (sCounts.enemyH > 1) throw new TypeError('TOCTOU enemy.hostility re-read');
+          return 12;
+        },
+      },
+      weakness: {
+        enumerable: true,
+        get() {
+          sCounts.weakness += 1;
+          if (sCounts.weakness > 1) throw new TypeError('TOCTOU enemy.weakness re-read');
+          return 2;
+        },
+      },
+    });
+    const toctouBattle: Record<string, unknown> = {
+      encounterId: 'toctou-enc',
+      turn: 1,
+      isBoss: false,
+      enemies: [foe0, foe1],
+      log: [],
+    };
+    Object.defineProperties(toctouBattle, {
+      pactTargetUid: {
+        enumerable: true,
+        get() {
+          sCounts.pactUid += 1;
+          if (sCounts.pactUid > 1) throw new TypeError('TOCTOU battle.pactTargetUid re-read');
+          return 's-foe-0';
+        },
+      },
+      pactFactors: {
+        enumerable: true,
+        get() {
+          sCounts.pactFactors += 1;
+          if (sCounts.pactFactors > 1) throw new TypeError('TOCTOU battle.pactFactors re-read');
+          return {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          };
+        },
+      },
+    });
+    const toctouState: Record<string, unknown> = {
+      ...seedRun,
+      phase: 'battle',
+      floor: 2,
+      battle: toctouBattle,
+    };
+    Object.defineProperty(toctouState, 'floorHostility', {
+      enumerable: true,
+      get() {
+        sCounts.floorH += 1;
+        if (sCounts.floorH > 1) throw new TypeError('TOCTOU state.floorHostility re-read');
+        return 6;
+      },
+    });
+    const vmRefState = {
+      ...seedRun,
+      phase: 'battle' as const,
+      floor: 2,
+      floorHostility: 6,
+      battle: {
+        encounterId: 'toctou-enc',
+        turn: 1,
+        isBoss: false,
+        enemies: [foe0, { ...foe0, uid: 's-foe-1', speciesId: spB.id, name: spB.name, clan: spB.clan, element: spB.element, row: 'back' as const, hostility: 12, weakness: 2 }],
+        pactTargetUid: 's-foe-0',
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        log: [],
+      },
+    } as unknown as RunState;
+    const expectedVm = projectRunStateToViewModel(vmRefState, { content: CONTENT_PACK, selectedTargetIndex: 1 });
+    const toctouDom: DomSnapshot = {
+      ready: true,
+      floorBadgeText: `第 ${seedRun.floor}/${seedRun.maxFloors} 层`,
+      floor: 2,
+      maxFloors: seedRun.maxFloors,
+      stepCount: seedRun.stats.stepsTaken,
+      relicCount: seedRun.relics.length,
+      relicIds: seedRun.relics.map((r) => r.id),
+      codexPactedCount: seedRun.codex.pactedSpeciesCount,
+      minimapHidden: true,
+      playerX: seedRun.dungeon.playerPos.x,
+      playerY: seedRun.dungeon.playerPos.y,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: true,
+      bindingTargetName: expectedVm.battle?.binding?.targetName ?? '',
+      bindingChancePct: expectedVm.battle?.binding?.chancePct ?? null,
+      conditionPillState: 'hidden',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: seedRun.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === seedRun.party.activeIndex,
+        name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: m.hp,
+        maxHp: m.maxHp,
+      })),
+    };
+    // Match floorBadgeText to floor 2
+    const toctouDomF2: DomSnapshot = { ...toctouDom, floorBadgeText: `第 2/${seedRun.maxFloors} 层` };
+    expect(
+      verifyDomMatchesShadow(toctouDomF2, toctouState as unknown as RunState, {
+        checkCoords: false,
+        checkBindingChance: true,
+        selectedTargetIndex: 1,
+      }),
+    ).toEqual([]);
+    expect(sCounts.floorH).toBe(1);
+    expect(sCounts.enemyH).toBe(1);
+    expect(sCounts.weakness).toBe(1);
+    expect(sCounts.pactUid).toBe(1);
+    expect(sCounts.pactFactors).toBeLessThanOrEqual(1);
+
+    // 2b. [R58 R2 P1-1 | Core R144 AUD-11G-5] Boss-battle single-read TOCTOU across
+    // verifyDomMatchesShadow -> resolveDefaultPactTarget / computeEffectivePactFactorsForTarget /
+    // isBossTargetEnemy / isBossPhaseLockedForTarget / isSameEnemy (cached, [Tab]-uncached, & blank pactTargetUid)
+    for (const mode of ['cached-boss', 'tab-uncached-boss', 'blank-pact-uncached-boss'] as const) {
+      const bCounts = {
+        enemies: 0,
+        bossState: 0,
+        bossUid: 0,
+        phase: 0,
+        maxPhases: 0,
+        pactUid: 0,
+        pactFactors: 0,
+        bossEnemyUid: 0,
+        escortEnemyUid: 0,
+        floorH: 0,
+        enemyH: 0,
+        weakness: 0,
+      };
+      const escortRec: Record<string, unknown> = {
+        ...foe0,
+        speciesId: spA.id,
+        name: spA.name,
+        clan: spA.clan,
+        element: spA.element,
+        row: 'front',
+        hp: 40,
+        maxHp: 40,
+      };
+      Object.defineProperty(escortRec, 'uid', {
+        enumerable: true,
+        get() {
+          bCounts.escortEnemyUid += 1;
+          if (bCounts.escortEnemyUid > 1) throw new TypeError(`TOCTOU [${mode}] escort.uid re-read (${bCounts.escortEnemyUid})`);
+          return 'escort-1';
+        },
+      });
+      const bossRec: Record<string, unknown> = {
+        ...foe0,
+        speciesId: spB.id,
+        name: spB.name,
+        clan: spB.clan,
+        element: spB.element,
+        row: 'back',
+        hp: 120,
+        maxHp: 120,
+      };
+      Object.defineProperty(bossRec, 'uid', {
+        enumerable: true,
+        get() {
+          bCounts.bossEnemyUid += 1;
+          if (bCounts.bossEnemyUid > 1) throw new TypeError(`TOCTOU [${mode}] boss.uid re-read (${bCounts.bossEnemyUid})`);
+          return 'boss-1';
+        },
+      });
+      Object.defineProperty(bossRec, 'hostility', {
+        enumerable: true,
+        get() {
+          bCounts.enemyH += 1;
+          if (bCounts.enemyH > 1) throw new TypeError(`TOCTOU [${mode}] boss.hostility re-read`);
+          return 10;
+        },
+      });
+      Object.defineProperty(bossRec, 'weakness', {
+        enumerable: true,
+        get() {
+          bCounts.weakness += 1;
+          if (bCounts.weakness > 1) throw new TypeError(`TOCTOU [${mode}] boss.weakness re-read`);
+          return 2;
+        },
+      });
+      const bossStateObj: Record<string, unknown> = {};
+      Object.defineProperties(bossStateObj, {
+        bossUid: {
+          enumerable: true,
+          get() {
+            bCounts.bossUid += 1;
+            if (bCounts.bossUid > 1) throw new TypeError(`TOCTOU [${mode}] bossState.bossUid re-read (${bCounts.bossUid})`);
+            return 'boss-1';
+          },
+        },
+        phase: {
+          enumerable: true,
+          get() {
+            bCounts.phase += 1;
+            if (bCounts.phase > 1) throw new TypeError(`TOCTOU [${mode}] bossState.phase re-read (${bCounts.phase})`);
+            return 1;
+          },
+        },
+        maxPhases: {
+          enumerable: true,
+          get() {
+            bCounts.maxPhases += 1;
+            if (bCounts.maxPhases > 1) throw new TypeError(`TOCTOU [${mode}] bossState.maxPhases re-read (${bCounts.maxPhases})`);
+            return 2;
+          },
+        },
+      });
+      const enemyList = mode === 'blank-pact-uncached-boss' ? [bossRec, escortRec] : [escortRec, bossRec];
+      const bossBattle: Record<string, unknown> = {
+        encounterId: `toctou-${mode}`,
+        turn: 1,
+        isBoss: true,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        log: [],
+      };
+      Object.defineProperties(bossBattle, {
+        enemies: {
+          enumerable: true,
+          get() {
+            bCounts.enemies += 1;
+            if (bCounts.enemies > 1) throw new TypeError(`TOCTOU [${mode}] battle.enemies re-read (${bCounts.enemies})`);
+            return enemyList;
+          },
+        },
+        bossState: {
+          enumerable: true,
+          get() {
+            bCounts.bossState += 1;
+            if (bCounts.bossState > 1) throw new TypeError(`TOCTOU [${mode}] battle.bossState re-read (${bCounts.bossState})`);
+            return bossStateObj;
+          },
+        },
+        pactTargetUid: {
+          enumerable: true,
+          get() {
+            bCounts.pactUid += 1;
+            if (bCounts.pactUid > 1) throw new TypeError(`TOCTOU [${mode}] battle.pactTargetUid re-read (${bCounts.pactUid})`);
+            return mode === 'cached-boss' ? 'boss-1' : mode === 'tab-uncached-boss' ? 'escort-1' : '';
+          },
+        },
+        pactFactors: {
+          enumerable: true,
+          get() {
+            bCounts.pactFactors += 1;
+            if (bCounts.pactFactors > 1) throw new TypeError(`TOCTOU [${mode}] battle.pactFactors re-read (${bCounts.pactFactors})`);
+            if (mode === 'blank-pact-uncached-boss') return null;
+            return {
+              weakness: 2,
+              sameClanCount: 0,
+              hostility: 16,
+              chanceBp: 3300,
+              breakdown: { baseBp: 2500, weaknessBp: 1600, sameClanBp: 0, hostilityPenaltyBp: 800 },
+              bondCondition: { kind: 'shield_broken' as const },
+              conditionMet: true,
+            };
+          },
+        },
+      });
+      const bossStateRun: Record<string, unknown> = {
+        ...seedRun,
+        phase: 'battle',
+        floor: 3,
+        battle: bossBattle,
+      };
+      Object.defineProperty(bossStateRun, 'floorHostility', {
+        enumerable: true,
+        get() {
+          bCounts.floorH += 1;
+          if (bCounts.floorH > 1) throw new TypeError(`TOCTOU [${mode}] state.floorHostility re-read`);
+          return 6;
+        },
+      });
+      const plainEscort = { ...foe0, uid: 'escort-1', speciesId: spA.id, name: spA.name, clan: spA.clan, element: spA.element, row: 'front' as const, hp: 40, maxHp: 40 };
+      const plainBoss = { ...foe0, uid: 'boss-1', speciesId: spB.id, name: spB.name, clan: spB.clan, element: spB.element, row: 'back' as const, hp: 120, maxHp: 120, hostility: 10, weakness: 2 };
+      const refBossState = {
+        ...seedRun,
+        phase: 'battle' as const,
+        floor: 3,
+        floorHostility: 6,
+        battle: {
+          encounterId: `toctou-${mode}`,
+          turn: 1,
+          isBoss: true,
+          enemies: mode === 'blank-pact-uncached-boss' ? [plainBoss, plainEscort] : [plainEscort, plainBoss],
+          bossState: { bossUid: 'boss-1', phase: 1, maxPhases: 2 },
+          pactTargetUid: mode === 'cached-boss' ? 'boss-1' : 'escort-1',
+          pactFactors: {
+            weakness: 2,
+            sameClanCount: 0,
+            hostility: 16,
+            chanceBp: 3300,
+            breakdown: { baseBp: 2500, weaknessBp: 1600, sameClanBp: 0, hostilityPenaltyBp: 800 },
+            bondCondition: { kind: 'shield_broken' as const },
+            conditionMet: true,
+          },
+          enemyShieldBroken: false,
+          brokenEnemyUids: [],
+          enemyAdvantageHits: 0,
+          enemyAdvantageHitsByUid: {},
+          log: [],
+        },
+      } as unknown as RunState;
+      const selIdx = mode === 'tab-uncached-boss' ? 1 : undefined;
+      const vmSelIdx = mode === 'tab-uncached-boss' ? 1 : mode === 'blank-pact-uncached-boss' ? 0 : undefined;
+      const refVm = projectRunStateToViewModel(refBossState, {
+        content: CONTENT_PACK,
+        ...(vmSelIdx !== undefined ? { selectedTargetIndex: vmSelIdx } : {}),
+      });
+      const bossDom: DomSnapshot = {
+        ...toctouDom,
+        floor: 3,
+        floorBadgeText: `第 3/${seedRun.maxFloors} 层`,
+        bindingTargetName: refVm.battle?.binding?.targetName ?? spB.name,
+        bindingChancePct: mode === 'cached-boss' ? 33 : (refVm.battle?.binding?.chancePct ?? null),
+        conditionPillState: 'unmet', // Phase 1/2 boss is phase-locked -> always 'unmet'
+      };
+      expect(
+        verifyDomMatchesShadow(bossDom, bossStateRun as unknown as RunState, {
+          checkCoords: false,
+          checkBindingChance: true,
+          ...(selIdx !== undefined ? { selectedTargetIndex: selIdx } : {}),
+        }),
+        `expected zero DOM mismatch in [${mode}]`,
+      ).toEqual([]);
+      expect(bCounts.enemies, `[${mode}] battle.enemies`).toBe(1);
+      expect(bCounts.bossState, `[${mode}] battle.bossState`).toBe(1);
+      expect(bCounts.bossUid, `[${mode}] bossState.bossUid`).toBe(1);
+      expect(bCounts.phase, `[${mode}] bossState.phase`).toBe(1);
+      expect(bCounts.maxPhases, `[${mode}] bossState.maxPhases`).toBe(1);
+      expect(bCounts.pactUid, `[${mode}] battle.pactTargetUid`).toBe(1);
+      expect(bCounts.bossEnemyUid, `[${mode}] boss.uid`).toBeLessThanOrEqual(1);
+      expect(bCounts.escortEnemyUid, `[${mode}] escort.uid`).toBeLessThanOrEqual(1);
+      expect(bCounts.pactFactors, `[${mode}] battle.pactFactors`).toBeLessThanOrEqual(1);
+    }
+
+    // 3. [QA-R58-1][P1] Sub-0.5ms / subnormal medianMs Hz fabrication & corrupt battle#N/seg Hz fail-closed
+    expect(effectiveHzFromMedianMs(0.5)).toBe(0);
+    expect(effectiveHzFromMedianMs(0.2)).toBe(0);
+    expect(effectiveHzFromMedianMs(1e-310)).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 0.2, effectiveHz: 0 })).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 1e-310, effectiveHz: 60 })).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 16.67, effectiveHz: 60 })).toBe(60);
+
+    const corruptSegRun = {
+      runLabel: 'r58-corrupt-seg',
+      framePacing: { medianMs: 16.67, effectiveHz: 60 },
+      battleEntries: [
+        {
+          battleIndex: 1,
+          frameCount: 12,
+          medianMs: 16.67,
+          effectiveHz: 60,
+          segmentMedianMs: 0,
+          segmentEffectiveHz: 60,
+        },
+        {
+          battleIndex: 2,
+          frameCount: 12,
+          medianMs: 16.67,
+          effectiveHz: 60,
+          segmentMedianMs: Number.NaN,
+          segmentEffectiveHz: 60,
+        },
+        {
+          battleIndex: 3,
+          frameCount: 12,
+          medianMs: 16.67,
+          effectiveHz: 60,
+          // legacy omission: both undefined -> still omitted cleanly
+        },
+      ],
+    } as unknown as Parameters<typeof collectSuiteHzSamples>[0][number];
+    const corruptSuiteSamples = collectSuiteHzSamples([corruptSegRun], []);
+    expect(corruptSuiteSamples).toContainEqual({ label: 'r58-corrupt-seg/battle#1/seg', effectiveHz: 0 });
+    expect(corruptSuiteSamples).toContainEqual({ label: 'r58-corrupt-seg/battle#2/seg', effectiveHz: 0 });
+    expect(corruptSuiteSamples.some((s) => s.label === 'r58-corrupt-seg/battle#3/seg')).toBe(false);
+    expect(
+      validateCrossRunHzComparability(corruptSuiteSamples, 'r58-corrupt-suite', { requireCanonical60Hz: true }).length,
+    ).toBeGreaterThan(0);
+    // Also verify campaign.ts mirrors the exact fail-closed battle#N/seg condition (no > 0 silent drop)
+    const campaignSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'tools/playtest/campaign.ts'), 'utf8');
+    expect(campaignSrc).toContain('if (entry.segmentMedianMs !== undefined || entry.segmentEffectiveHz !== undefined)');
+
+    // 4. [QA-R58-2][P1] launchManagedChrome MUST NOT leave child.stdout piped & unconsumed (Windows 4KB pipe deadlock)
+    const cdpSource = fs.readFileSync(path.resolve(REPO_ROOT, 'tools/playtest/cdp.ts'), 'utf8');
+    const launchBlockIdx = cdpSource.indexOf('export async function launchManagedChrome');
+    expect(launchBlockIdx).toBeGreaterThan(-1);
+    const launchSlice = cdpSource.slice(launchBlockIdx);
+    expect(launchSlice).toContain("stdio: ['ignore', 'ignore', 'pipe']");
+    expect(launchSlice).not.toContain("stdio: ['ignore', 'pipe', 'pipe']");
+
+    // 5. [QA-R58-3][P2] Strict parseIntArg (reject non-integer suffixes) & reject --seed + --seeds conflict
+    for (const badArgv of [
+      ['--seed=42,77'],
+      ['--floors=5.9'],
+      ['--port=16788abc'],
+      ['--seeds=1,42abc'],
+      ['--seed=99', '--seeds=1,2'],
+      ['--seeds=1,2', '--seed=99'],
+    ]) {
+      expect(() => parseCliArgs(badArgv), `expected parseCliArgs to reject ${badArgv.join(' ')}`).toThrow();
+    }
+
+    // 6. [QA-R58-4][P2] Probe CSS-hidden relic/synergy cues & off-top popover scroll cues MUST fail closed
+    const runR58Probe = (opts: {
+      readonly synergyCueVisibility?: string;
+      readonly relicCueOpacity?: string;
+      readonly targetCueTop?: number;
+      readonly targetCueBottom?: number;
+      readonly pactCueTop?: number;
+      readonly pactCueBottom?: number;
+    }) => {
+      const synPill = {
+        hidden: false,
+        textContent: '灵契 3件·极鸣',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 1180, top: 610, right: 1290, bottom: 632, width: 110, height: 22 }),
+      };
+      const synCue = {
+        hidden: false,
+        textContent: '▸ +1 共鸣',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 1140, top: 586, right: 1220, bottom: 604, width: 80, height: 18 }),
+      };
+      const synStrip = {
+        hidden: false,
+        scrollWidth: 320,
+        clientWidth: 260,
+        classList: { contains: (c: string) => c === 'nc-synergy-strip--overflow' },
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 960, top: 608, right: 1260, bottom: 636, width: 300, height: 28 }),
+        querySelectorAll: (s: string) => (s.includes('nc-synergy-pill') ? [synPill] : []),
+      };
+      const relCue = {
+        hidden: false,
+        textContent: '+2 可滚',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 1190, top: 586, right: 1250, bottom: 604, width: 60, height: 18 }),
+      };
+      const relList = {
+        hidden: false,
+        scrollHeight: 160,
+        clientHeight: 90,
+        scrollTop: 0,
+        classList: { contains: (c: string) => c === 'nc-relic-list--overflow' },
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 720, top: 640, right: 1260, bottom: 710, width: 540, height: 70 }),
+        querySelectorAll: (s: string) => (s.includes('nc-relic-slot') ? [{}] : []),
+      };
+      const relHeader = {
+        hidden: false,
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 720, top: 582, right: 1260, bottom: 608, width: 540, height: 26 }),
+        querySelector: (s: string) => {
+          if (s.includes('nc-synergy-overflow-cue')) return synCue;
+          if (s.includes('nc-relic-overflow-cue')) return relCue;
+          return null;
+        },
+      };
+      const targetCue = {
+        hidden: false,
+        textContent: '↓ 滚',
+        closest: () => null,
+        getBoundingClientRect: () => ({
+          left: 120,
+          top: opts.targetCueTop ?? 250,
+          right: 220,
+          bottom: opts.targetCueBottom ?? 268,
+          width: 100,
+          height: 18,
+        }),
+      };
+      const targetPop = {
+        hidden: false,
+        clientHeight: 130,
+        scrollHeight: 260,
+        scrollTop: 0,
+        classList: { contains: (c: string) => c === 'nc-target-popover--overflow' },
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 100, top: 200, right: 420, bottom: 330, width: 320, height: 130 }),
+        querySelector: (s: string) => (s.includes('nc-target-pop-scroll-cue') ? targetCue : null),
+      };
+      const pactCue = {
+        hidden: false,
+        textContent: '↓ 滚',
+        closest: () => null,
+        getBoundingClientRect: () => ({
+          left: 120,
+          top: opts.pactCueTop ?? 250,
+          right: 220,
+          bottom: opts.pactCueBottom ?? 268,
+          width: 100,
+          height: 18,
+        }),
+      };
+      const pactPop = {
+        hidden: false,
+        clientHeight: 130,
+        scrollHeight: 260,
+        scrollTop: 0,
+        classList: { contains: () => false },
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 100, top: 200, right: 420, bottom: 330, width: 320, height: 130 }),
+        querySelector: (s: string) => (s.includes('nc-pact-pop-scroll-cue') || s.includes('scroll-cue') ? pactCue : null),
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720 },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-relic-header') return relHeader;
+          if (sel === '.nc-synergy-strip') return synStrip;
+          if (sel === '.nc-relic-list') return relList;
+          if (sel === '.nc-synergy-overflow-cue') return synCue;
+          if (sel === '.nc-relic-overflow-cue') return relCue;
+          if (sel === '.nc-target-popover') return targetPop;
+          if (sel === '.nc-pact-popover') return pactPop;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        getComputedStyle: (el: unknown) => {
+          if (el === synCue && opts.synergyCueVisibility) {
+            return { display: 'inline-flex', visibility: opts.synergyCueVisibility, opacity: '1', overflowX: 'visible' };
+          }
+          if (el === relCue && opts.relicCueOpacity) {
+            return { display: 'inline-flex', visibility: 'visible', opacity: opts.relicCueOpacity, overflowX: 'visible' };
+          }
+          return { display: 'block', visibility: 'visible', opacity: '1', overflowX: 'visible' };
+        },
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (win.__ncPlaytestProbe as { readUiLayoutOverflows: () => readonly { kind: string }[] }).readUiLayoutOverflows();
+    };
+    const healthyCueRes = runR58Probe({});
+    expect(healthyCueRes.some((s) => s.kind === 'synergy_overflow_cue_missing')).toBe(false);
+    expect(healthyCueRes.some((s) => s.kind === 'relic_overflow_cue_missing')).toBe(false);
+    expect(healthyCueRes.some((s) => s.kind === 'target_popover_overflow_cue_missing')).toBe(false);
+    expect(healthyCueRes.some((s) => s.kind === 'pact_popover_overflow_uncued')).toBe(false);
+    const hiddenSynRelRes = runR58Probe({ synergyCueVisibility: 'hidden', relicCueOpacity: '0' });
+    expect(hiddenSynRelRes.some((s) => s.kind === 'synergy_overflow_cue_missing')).toBe(true);
+    expect(hiddenSynRelRes.some((s) => s.kind === 'relic_overflow_cue_missing')).toBe(true);
+    const offTopCueRes = runR58Probe({
+      targetCueTop: 50,
+      targetCueBottom: 70, // completely above popover top=200!
+      pactCueTop: 50,
+      pactCueBottom: 70,
+    });
+    expect(offTopCueRes.some((s) => s.kind === 'target_popover_overflow_cue_missing')).toBe(true);
+    expect(offTopCueRes.some((s) => s.kind === 'pact_popover_overflow_uncued')).toBe(true);
+
+    // 7. [QA-R58-5][P2] docs/PLAYTEST.md explicit caliber & EXIT=1 disclosure on r91-vis + Batch 11J/11K sync
+    const r51PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r51PlaytestMd).toMatch(/\[SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF\][^。]*r91-vis[^。]*EXIT=1/);
+    expect(r51PlaytestMd).toContain('0c239554');
+    expect(r51PlaytestMd).toContain('0fd4edf5');
+    expect(r51PlaytestMd).toContain('R77-F5-P2-1');
+    expect(r51PlaytestMd).toContain('#40');
+  });
 });

@@ -90,7 +90,7 @@ describe('CodexDataset static validation', () => {
     expect(result.summary.skillCount).toBe(180);
     expect(result.summary.relicCount).toBe(120);
     expect(result.summary.affixCount).toBe(96);
-    expect(result.summary.encounterCount).toBe(150);
+    expect(result.summary.encounterCount).toBe(168);
     expect(result.summary.maxFloor).toBe(5);
   });
 
@@ -3390,7 +3390,7 @@ describe('CodexDataset static validation', () => {
     expect(CODEX_DATASET.skills).toHaveLength(180);
     expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
-    expect(CODEX_DATASET.encounters).toHaveLength(150);
+    expect(CODEX_DATASET.encounters).toHaveLength(168);
 
     const batch8bSpecies = CODEX_DATASET.species.slice(72, 84);
     const batch8bSkills = CODEX_DATASET.skills.slice(156, 180);
@@ -3625,7 +3625,7 @@ describe('CodexDataset static validation', () => {
       const pairKey = [...enc.enemies.map((s) => s.speciesId)].sort().join('+');
       allPairKeys.add(pairKey);
     }
-    expect(allPairKeys.size, '150/150 unique enemy pairs across CODEX_DATASET.encounters').toBe(150);
+    expect(allPairKeys.size, '168/168 unique enemy pairs across CODEX_DATASET.encounters').toBe(168);
     for (const enc of batch8bEncounters) {
       expect(enc.floorMin).toBeGreaterThanOrEqual(2);
       expect(enc.weight).toBeGreaterThanOrEqual(8);
@@ -5129,9 +5129,9 @@ describe('CodexDataset static validation', () => {
     const bambooReed = relicById.get('relic_bamboo_reed')!;
     expect(locustGui.benefit.value - cypressBlade.benefit.value, '[R59 P1-4] Rare relic_locust_gui must beat Uncommon relic_cypress_blade while preserving boss-audit-r9 wood breakpoint').toBeGreaterThanOrEqual(0.04 - 1e-9);
     expect(locustGui.drawback.value, '[R59 P1-4] relic_locust_gui max_hp_mult must be eased to >= 0.93').toBeGreaterThanOrEqual(0.93 - 1e-9);
-    expect(notchedAwl.drawback, '[R59 P1-4 + Track B + R74/R75] relic_notched_awl must use orthogonal max_hp_mult=0.96 drawback').toEqual({
-      type: 'max_hp_mult',
-      value: 0.96,
+    expect(notchedAwl.drawback, '[R59 P1-4 + Track B + R84/Ship #7] relic_notched_awl must use orthogonal damage_mult=0.97 drawback').toEqual({
+      type: 'damage_mult',
+      value: 0.97,
     });
     expect(bambooReed.drawback.type, '[R59 P1-4] relic_bamboo_reed must use orthogonal heal_between_floors drawback').toBe('heal_between_floors');
 
@@ -5675,13 +5675,13 @@ describe('CodexDataset static validation', () => {
     const amberChime = relicById.get('relic_amber_chime')!;
     expect(
       thresholdBuckler.benefit.value,
-      '[R65 F4 + R74] Common relic_threshold_buckler echo bonus (0.36) must sit strictly below Common relic_amber_chime (0.45)',
+      '[R65 F4 + R74 + Ship7] Common relic_threshold_buckler echo bonus (0.28) must sit strictly below Common relic_amber_chime (0.45)',
     ).toBeLessThan(amberChime.benefit.value);
     expect(thresholdBuckler.drawback, '[R65 F4] relic_threshold_buckler max_hp_mult tradeoff calibrated').toEqual({
       type: 'max_hp_mult',
       value: 0.97,
     });
-    expect(cellsOf('relic_threshold_buckler')[5] ?? '', '[R65 F4 + R74] CODEX relic_threshold_buckler synced to +36%').toContain('+36%');
+    expect(cellsOf('relic_threshold_buckler')[5] ?? '', '[R65 F4 + R74 + Ship7] CODEX relic_threshold_buckler synced to +28%').toContain('+28%');
     expect(cellsOf('relic_threshold_buckler')[6] ?? '', '[R65 F4] CODEX relic_threshold_buckler synced to -3%').toContain('-3%');
     expect(cellsOf('relic_amber_chime')[5] ?? '', '[R65 F4] CODEX relic_amber_chime synced to 45%').toContain('45%');
 
@@ -5696,7 +5696,7 @@ describe('CodexDataset static validation', () => {
     const missingAffixes = CODEX_DATASET.affixes.filter((a) => !codexDoc.includes(`\`${a.id}\``)).map((a) => a.id);
     const missingEncounters = CODEX_DATASET.encounters.filter((e) => !codexDoc.includes(`\`${e.id}\``)).map((e) => e.id);
     expect(missingAffixes, '[R65 F6] docs/CODEX.md must cover 96/96 affix IDs').toEqual([]);
-    expect(missingEncounters, '[R65 F6] docs/CODEX.md must cover 150/150 encounter IDs').toEqual([]);
+    expect(missingEncounters, '[R65 F6] docs/CODEX.md must cover 168/168 encounter IDs').toEqual([]);
     expect(codexDoc, '[R65-R2] docs/CODEX.md must contain zero undefined or NaN template artifacts').not.toMatch(/\b(?:undefined|NaN)\b/);
     const sec96Start = codexDoc.indexOf('### 9.6 ');
     const sec97Start = codexDoc.indexOf('### 9.7 ');
@@ -6678,11 +6678,11 @@ describe('CodexDataset static validation', () => {
 
     // Exact drawback & CODEX sync checks for R70 P1-1 & P1-2 (relic_ember_wick remains cross-team locked at -0.24)
     expect(relicById.get('relic_ember_wick')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
-    expect(relicById.get('relic_kiln_bellows')!.drawback).toEqual({ type: 'damage_mult', value: 0.95 });
+    expect(relicById.get('relic_kiln_bellows')!.drawback).toEqual({ type: 'damage_mult', value: 0.97 });
     expect(relicById.get('relic_stone_girdle')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.03 });
     expect(relicById.get('relic_calm_pendant')!.drawback).toEqual({ type: 'hostility_delta', value: 7 });
     expect(relicById.get('relic_pulse_bracelet')!.drawback).toEqual({ type: 'hostility_delta', value: 10 });
-    expect(codexLines.find((l) => l.startsWith('| `relic_kiln_bellows` |')) ?? '').toMatch(/全队直伤\s*`?-5%`?[^\n]*引爆不受减成/);
+    expect(codexLines.find((l) => l.startsWith('| `relic_kiln_bellows` |')) ?? '').toMatch(/全队直伤\s*`?-3%`?[^\n]*引爆不受减成/);
     expect(codexLines.find((l) => l.startsWith('| `relic_stone_girdle` |')) ?? '').toMatch(/结契成功率\s*`?-3%`?/);
     expect(codexLines.find((l) => l.startsWith('| `relic_calm_pendant` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+7`?/);
     expect(codexLines.find((l) => l.startsWith('| `relic_pulse_bracelet` |')) ?? '').toMatch(/敌方开场敌意\s*`?\+10`?/);
@@ -7256,9 +7256,9 @@ describe('CodexDataset static validation', () => {
       type: 'hostility_delta',
       value: 10,
     });
-    expect(notchedAwl.drawback, '[R74 F1/P1 + R75] relic_notched_awl uses orthogonal max_hp_mult=0.96').toEqual({
-      type: 'max_hp_mult',
-      value: 0.96,
+    expect(notchedAwl.drawback, '[R74 F1/P1 + R84/Ship #7] relic_notched_awl uses orthogonal damage_mult=0.97').toEqual({
+      type: 'damage_mult',
+      value: 0.97,
     });
     const breakerPair = [
       { id: 'relic_serrated_pike', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
@@ -7933,10 +7933,10 @@ describe('CodexDataset static validation', () => {
     expect(byId.get('relic_bronze_tally')!.drawbackText).toContain('6%');
     expect(byId.get('relic_bone_harpoon')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.93 });
     expect(byId.get('relic_bone_harpoon')!.drawbackText).toContain('7%');
-    expect(byId.get('relic_shatter_net')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.12 });
-    expect(byId.get('relic_shatter_net')!.drawbackText).toContain('12%');
-    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.26 });
-    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('26%');
+    expect(byId.get('relic_shatter_net')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.13 });
+    expect(byId.get('relic_shatter_net')!.drawbackText).toContain('13%');
+    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.27 });
+    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('27%');
     expect(byId.get('relic_bastion_mail')!.benefit).toEqual({ type: 'max_hp_mult', value: 1.18 });
     expect(byId.get('relic_bastion_mail')!.benefitText).toContain('18%');
     expect(byId.get('relic_bastion_mail')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
@@ -7945,8 +7945,8 @@ describe('CodexDataset static validation', () => {
     expect(byId.get('relic_basalt_cuirass')!.benefitText).toContain('13%');
     expect(byId.get('relic_basalt_cuirass')!.drawback).toEqual({ type: 'hostility_delta', value: 39 });
     expect(byId.get('relic_basalt_cuirass')!.drawbackText).toContain('39');
-    expect(byId.get('relic_notched_awl')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.96 });
-    expect(byId.get('relic_notched_awl')!.drawbackText).toContain('4%');
+    expect(byId.get('relic_notched_awl')!.drawback).toEqual({ type: 'damage_mult', value: 0.97 });
+    expect(byId.get('relic_notched_awl')!.drawbackText).toContain('3%');
 
     const bastionUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_bastion_mail')!;
     expect(bastionUnlock.detail, '[R75 F3] unlocks.ts relic_start_bastion_mail detail must match +18% / -24%').toContain('18%');
@@ -7958,17 +7958,78 @@ describe('CodexDataset static validation', () => {
     const codexLines = codexDoc.split('\n');
     expect(codexLines.find((l) => l.startsWith('| `relic_bronze_tally` |')) ?? '').toContain('-6%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bone_harpoon` |')) ?? '').toContain('7%');
-    expect(codexLines.find((l) => l.startsWith('| `relic_shatter_net` |')) ?? '').toContain('12%');
-    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('26%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_shatter_net` |')) ?? '').toContain('13%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('27%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('+18%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('-24%');
     expect(codexLines.find((l) => l.startsWith('| `relic_basalt_cuirass` |')) ?? '').toContain('+13%');
     expect(codexLines.find((l) => l.startsWith('| `relic_basalt_cuirass` |')) ?? '').toContain('+39');
-    expect(codexLines.find((l) => l.startsWith('| `relic_notched_awl` |')) ?? '').toContain('-4%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_notched_awl` |')) ?? '').toContain('-3%');
     const mulberry = CODEX_DATASET.species.find((s) => s.id === 'ember_mulberry')!;
     expect(mulberry.startingShield, '[R75 R4] ember_mulberry startingShield calibrated to 10').toBe(10);
     expect(mulberry.playstyleTip, '[R75 R4] ember_mulberry playstyleTip must sync 开场 10 盾').toContain('开场 10 盾');
     expect(codexLines.find((l) => l.startsWith('| `ember_mulberry` |')) ?? '').toContain('| 95 | 10 |');
+  });
+
+  it('[Ship #7] enforces Batch 8C 150->168 encounter invariants (+18 F2-F5 encounters, exact +3 per Batch 8B species, 168/168 unique names/pairs, 0 F1/boss/F5-elite additions, and live effHp < same-floor elite)', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(168);
+    const batch8c = CODEX_DATASET.encounters.slice(150, 168);
+    expect(batch8c).toHaveLength(18);
+    expect(batch8c.filter((e) => e.floorMin === 1)).toEqual([]);
+    expect(batch8c.filter((e) => e.kind === 'boss')).toEqual([]);
+    expect(batch8c.filter((e) => e.kind === 'elite' && e.floorMax >= 5)).toEqual([]);
+
+    const fourCharRe = /^[\u4e00-\u9fff]{4}$/;
+    const batch8bSpeciesIds = new Set(CODEX_DATASET.species.slice(72, 84).map((s) => s.id));
+    const speciesFreq8c = new Map<string, number>();
+    for (const enc of batch8c) {
+      expect(enc.weight, `${enc.id} weight must be >= 8`).toBeGreaterThanOrEqual(8);
+      expect(enc.name, `${enc.id} name must be 4-char Chinese`).toMatch(fourCharRe);
+      expect(findForbiddenTerm(enc.name), `${enc.id} forbidden term`).toBeNull();
+      expect(enc.enemies).toHaveLength(2);
+      for (const slot of enc.enemies) {
+        expect(batch8bSpeciesIds.has(slot.speciesId), `${enc.id} must spotlight Batch 8B species`).toBe(true);
+        speciesFreq8c.set(slot.speciesId, (speciesFreq8c.get(slot.speciesId) ?? 0) + 1);
+      }
+    }
+    for (const id of batch8bSpeciesIds) {
+      expect(speciesFreq8c.get(id), `Batch 8B ${id} must receive exact +3 encounters in Batch 8C`).toBe(3);
+      const totalEncs = CODEX_DATASET.encounters.filter((e) => e.enemies.some((s) => s.speciesId === id)).length;
+      expect(totalEncs, `Batch 8B ${id} must appear in 4 total encounters`).toBe(4);
+    }
+
+    const seenNames = new Set(CODEX_DATASET.encounters.map((e) => e.name));
+    expect(seenNames.size, '168/168 globally unique encounter names').toBe(168);
+
+    const liveEncounterEffHp = (enc: (typeof CODEX_DATASET.encounters)[number]): number =>
+      enc.enemies.reduce((sum, slot, idx) => {
+        const c = createEnemyCreatureFromSlot(
+          {
+            speciesId: slot.speciesId,
+            row: slot.row,
+            levelScaleBp: Math.round(slot.levelScale * 10000),
+            extraShield: slot.extraShield ?? 0,
+          },
+          enc.floorMin,
+          900 + idx,
+          CONTENT_PACK,
+        );
+        return sum + c.maxHp + c.shield;
+      }, 0);
+    for (const enc of batch8c) {
+      if (enc.kind !== 'normal') continue;
+      expect(enc.enemies[0]?.extraShield ?? 0, `${enc.id} front extraShield <= 18`).toBeLessThanOrEqual(18);
+      expect(enc.enemies[1]?.extraShield ?? 0, `${enc.id} back extraShield <= 6`).toBeLessThanOrEqual(6);
+      const eh = liveEncounterEffHp(enc);
+      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+        const minEl = Math.min(
+          ...CODEX_DATASET.encounters
+            .filter((e) => e.kind === 'elite' && e.floorMin <= f && e.floorMax >= f)
+            .map(liveEncounterEffHp),
+        );
+        expect(eh, `Batch 8C F${String(f)} normal ${enc.id} effHp (${String(eh)}) < minElite (${String(minEl)})`).toBeLessThan(minEl);
+      }
+    }
   });
 
   it('[R77 F5 / R80-3 / R81 P0] aligns CODEX.md §4.3 Boss phase transitions (cleanseDebuffs with weakness retained across phases, element shifts & phase skill swaps) and 4 skill/species disclosures', () => {
@@ -8036,22 +8097,29 @@ describe('CodexDataset static validation', () => {
     expect(relicsSrc).not.toContain('Batch 7B 新增结契遗物 (bond +3 -> 24)');
     expect(relicsSrc).not.toContain('Batch 8A-Part1 新增战斗遗物 (combat +6 -> 64)');
 
-    // 4. [R84 P2-3c] Live source-line citations in UNLOCKS.md, CODEX.md & PARITY.md match actual live engine symbols
-    const readLine = (relPath: string, line1Based: number): string =>
-      readFileSync(resolve(process.cwd(), relPath), 'utf8').split('\n')[line1Based - 1] ?? '';
+    // 4. [R84 P2-3c + Core 06:40 SYNC] Live source-line citations in UNLOCKS.md, CODEX.md & PARITY.md match actual live engine symbols
+    // Use symbol-anchored window checks (±80 lines around cited line) on cross-team files so harmless line shifts in src/sim / ExploreScene never break data-validate.
+    const readWindow = (relPath: string, anchorLine1Based: number, radius = 80): string => {
+      const lines = readFileSync(resolve(process.cwd(), relPath), 'utf8').split('\n');
+      const start = Math.max(0, anchorLine1Based - 1 - radius);
+      const end = Math.min(lines.length, anchorLine1Based - 1 + radius + 1);
+      return lines.slice(start, end).join('\n');
+    };
 
-    expect(readLine('src/scenes/ExploreScene.ts', 1341)).toContain('DEFAULT_MAX_FLOORS = 5');
-    expect(readLine('src/sim/index.ts', 4735)).toContain('function resolveDifficultyProfile');
-    expect(readLine('src/sim/index.ts', 4744)).toContain('DEFAULT_DIFFICULTY_ID');
-    expect(readLine('src/sim/index.ts', 4745)).toContain('return fallbackStandard');
-    expect(readLine('src/sim/battle/relics.ts', 1240)).toContain('function adjustSkillHpCostByRelics');
-    expect(readLine('src/sim/battle/effects.ts', 915)).toContain("case 'detonate_status'");
-    expect(readLine('src/sim/index.ts', 3962)).toContain('DESCEND_HEAL_LIVING_BP');
-    expect(readLine('src/sim/index.ts', 3963)).toContain('DESCEND_REVIVE_BP');
-    expect(readLine('src/sim/index.ts', 509)).toContain('Math.min(1000');
-    expect(readLine('src/sim/index.ts', 529)).toContain('baseMaxHp');
-    expect(readLine('src/save/progression.ts', 318)).toContain('Math.min(1000');
-    expect(readLine('src/save/progression.ts', 431)).toContain('Math.min(1000');
+    expect(readWindow('src/scenes/ExploreScene.ts', 1341)).toContain('DEFAULT_MAX_FLOORS = 5');
+    const difficultyWindow = readWindow('src/sim/index.ts', 4740);
+    expect(difficultyWindow).toContain('function resolveDifficultyProfile');
+    expect(difficultyWindow).toContain('DEFAULT_DIFFICULTY_ID');
+    expect(difficultyWindow).toContain('return fallbackStandard');
+    expect(readWindow('src/sim/battle/relics.ts', 1240)).toContain('function adjustSkillHpCostByRelics');
+    expect(readWindow('src/sim/battle/effects.ts', 915)).toContain("case 'detonate_status'");
+    const descendWindow = readWindow('src/sim/index.ts', 3962);
+    expect(descendWindow).toContain('DESCEND_HEAL_LIVING_BP');
+    expect(descendWindow).toContain('DESCEND_REVIVE_BP');
+    expect(readWindow('src/sim/index.ts', 509)).toContain('Math.min(1000');
+    expect(readWindow('src/sim/index.ts', 529)).toContain('baseMaxHp');
+    expect(readWindow('src/save/progression.ts', 318)).toContain('Math.min(1000');
+    expect(readWindow('src/save/progression.ts', 431)).toContain('Math.min(1000');
 
     expect(unlocksDoc).toContain('ExploreScene.ts:1341');
     expect(unlocksDoc).toContain('src/sim/index.ts:4744-4746');

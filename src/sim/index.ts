@@ -46,19 +46,19 @@ import {
   resolveBossArchetype,
 } from './boss';
 import {
-  FLEE_DISENGAGE_GRACE_STEPS,
+  FLEE_DISENGAGE_GRACE_STEPS, COURTYARD_HEARTH_EMBER_RADIUS, COURTYARD_HEARTH_KINDLED_RADIUS, COURTYARD_HEARTH_KINDLED_TURNS,
   STELE_BRAZIER_DURATION_TURNS,
   STELE_BRAZIER_LIGHT_RADIUS,
-  advanceCorrodeTide,
+  advanceCorrodeTide, advanceCourtyardHearths,
   advanceEncounters,
   advancePatrolLanterns,
   advanceSteleBraziers,
   alertEncountersNear,
-  applyPatrolLanternVisibility,
+  applyPatrolLanternVisibility, applyCourtyardHearthVisibility,
   applySteleBrazierVisibility,
   computeFloorVisionRadius,
-  createPatrolLanterns,
-  createSteleBraziers,
+  createPatrolLanterns, createCourtyardHearths,
+  createSteleBraziers, kindleCourtyardHearth,
   evaluateCorrodeTide,
   generateDungeonFloor,
   getFloorStructuralProfile,
@@ -74,7 +74,7 @@ import {
   movePlayer,
   revealSecretRoom,
   updateFloorVisibility,
-  type DungeonConfig,
+  type CourtyardHearthNode, type DungeonConfig, type PatrolLanternNode, type SteleBrazierNode,
   type DungeonFloor,
   type EncounterNode,
   type EncounterStepEvent,
@@ -322,8 +322,8 @@ export type {
   SpeciesDef,
   StarterCreatureSpec,
   StatusEffectState,
-  SteleBrazierNode,
-  SteleBrazierState,
+  CourtyardHearthNode, SteleBrazierNode,
+  CourtyardHearthState, SteleBrazierState,
   TileKind,
   TrapKind,
   TrapNode,
@@ -1311,17 +1311,17 @@ function canonicalizeResolvedBossEncounter(
 }
 
 function refreshSteleBrazierVisibilityOnExploreReturn(state: RunState): RunState {
-  if (
-    state.phase !== 'explore' ||
-    state.floorThemeMode !== true ||
-    state.floorTheme?.ruleId !== 'stele_mist' ||
-    !Array.isArray(state.floorTheme.steleBraziers) ||
-    state.floorTheme.steleBraziers.length === 0
-  ) {
+  if (state.phase !== 'explore' || state.floorThemeMode !== true) {
     return state;
   }
-  const litDungeon = applySteleBrazierVisibility(state.dungeon, state.floorTheme.steleBraziers);
-  return litDungeon === state.dungeon ? state : { ...state, dungeon: litDungeon };
+  const safeTheme = readSafeFloorTheme(state);
+  if (safeTheme === null) {
+    return state;
+  }
+  const litDungeon = applyFloorThemeExploreVisibility(state.dungeon, safeTheme);
+  return litDungeon === state.dungeon
+    ? state
+    : cloneRunStateWithOverrides(state, { dungeon: litDungeon }, { floorTheme: safeTheme });
 }
 
 function disperseFinalFloorNonBossEncounters(state: RunState): RunState {
@@ -1546,12 +1546,12 @@ function initializeFloorTheme(
       },
     };
   }
+  if (profile.ruleId === 'standard_lantern') {
+    return initializeStandardLanternTheme(dungeon);
+  }
   return {
     dungeon,
-    floorTheme: {
-      ruleId: profile.ruleId,
-      turn: 0,
-    },
+    floorTheme: { ruleId: profile.ruleId, turn: 0 },
   };
 }
 
@@ -1576,23 +1576,23 @@ function advanceFloorThemeStep(
   readonly dungeon: DungeonFloor;
   readonly events: readonly SimEvent[];
 } {
-  if (
-    state.floorThemeMode !== true ||
-    state.floorTheme == null ||
-    typeof state.floorTheme !== 'object' ||
-    Array.isArray(state.floorTheme)
-  ) {
+  if (state.floorThemeMode !== true) {
     return { state, dungeon: nextFloor, events: [] };
   }
-
-  const currentTheme = state.floorTheme;
-  const nextTurn = safeFiniteInt(currentTheme.turn, 0, MAX_SAFE_STAT) + 1;
-
-  if (currentTheme.ruleId === 'stele_mist') {
-    const rawBraziers = Array.isArray(currentTheme.steleBraziers)
-      ? currentTheme.steleBraziers
-      : undefined;
-    if (rawBraziers === undefined || rawBraziers.length === 0) {
+  const currentTheme = readSafeFloorTheme(state);
+  if (currentTheme === null) {
+    return { state, dungeon: nextFloor, events: [] };
+  }
+  const themeRuleId = readSafeThemeRuleId(currentTheme);
+  const nextTurn = safeFiniteInt(readSafeThemeTurn(currentTheme), 0, MAX_SAFE_STAT) + 1;
+  if (themeRuleId === 'standard_lantern') {
+    return advanceStandardLanternThemeStep(state, currentTheme, nextFloor, nextTurn);
+  }
+  if (themeRuleId === 'stele_mist') {
+    const rawBraziers = readSafeSteleBraziers(currentTheme);
+    if (
+      rawBraziers === undefined || rawBraziers.length === 0
+    ) {
       return {
         state: {
           ...state,
@@ -1609,7 +1609,7 @@ function advanceFloorThemeStep(
     const tickedBraziers = advanceSteleBraziers(rawBraziers);
     const ignited = igniteSteleBrazier(nextFloor, tickedBraziers, nextFloor.playerPos);
     if (ignited.ignitedId !== undefined) {
-      const ignitedNode = ignited.braziers.find((b) => b.id === ignited.ignitedId);
+      const ignitedNode = ignited.braziers.find((b) => b != null && b.id === ignited.ignitedId);
       const igniteEvent: SimEvent = {
         type: 'stele_brazier_ignited',
         brazierId: ignited.ignitedId,
@@ -1648,7 +1648,7 @@ function advanceFloorThemeStep(
     };
   }
 
-  if (currentTheme.ruleId === 'patrol_lantern') {
+  if (themeRuleId === 'patrol_lantern') {
     const nextLanterns = advancePatrolLanterns(
       Array.isArray(currentTheme.patrolLanterns) ? currentTheme.patrolLanterns : [],
       1,
@@ -1668,7 +1668,7 @@ function advanceFloorThemeStep(
     };
   }
 
-  if (currentTheme.ruleId === 'corrode_tide') {
+  if (themeRuleId === 'corrode_tide') {
     const expectedTiles = nextFloor.width * nextFloor.height;
     const prevTide = currentTheme.corrodeTide;
     const nextTide =
@@ -1759,14 +1759,14 @@ function advanceFloorThemeStep(
     };
   }
 
+  const fallbackRuleId = themeRuleId === 'bell_echo' ? ('bell_echo' as const) : ('standard_lantern' as const);
   return {
-    state: {
-      ...state,
+    state: cloneRunStateWithOverrides(state, {
       floorTheme: {
-        ruleId: currentTheme.ruleId,
+        ruleId: fallbackRuleId,
         turn: nextTurn,
       },
-    },
+    }),
     dungeon: nextFloor,
     events: [],
   };
@@ -2918,7 +2918,7 @@ function handleChooseAltar(
   }
 
   // altar.kind === 'sight_pact'
-  const preExplored = usedDungeon.explored;
+  const preExplored = Array.isArray(usedDungeon.explored) ? usedDungeon.explored : [];
   const currentVision = safeFiniteInt(usedDungeon.visionRadius, MIN_VISION_RADIUS, MAX_SAFE_STAT);
   const boostedVision =
     currentVision >= MAX_VISION_RADIUS
@@ -2928,20 +2928,20 @@ function handleChooseAltar(
     boostedVision !== usedDungeon.visionRadius
       ? { ...usedDungeon, visionRadius: boostedVision }
       : usedDungeon;
+  const altarFloorTheme =
+    state.floorThemeMode === true
+      ? readSafeFloorTheme(state)
+      : null;
   const litFloor: DungeonFloor =
-    state.floorThemeMode === true &&
-    state.floorTheme?.ruleId === 'patrol_lantern' &&
-    state.floorTheme.patrolLanterns !== undefined
-      ? applyPatrolLanternVisibility(resizedFloor, state.floorTheme.patrolLanterns)
-      : state.floorThemeMode === true &&
-          state.floorTheme?.ruleId === 'stele_mist' &&
-          state.floorTheme.steleBraziers !== undefined
-        ? applySteleBrazierVisibility(resizedFloor, state.floorTheme.steleBraziers)
-        : updateFloorVisibility(resizedFloor);
+    applyResizedFloorThemeVisibility(
+      resizedFloor,
+      state.floorThemeMode === true,
+      altarFloorTheme,
+    );
 
-  const width = litFloor.width;
-  const height = litFloor.height;
-  const totalTiles = width * height;
+  const width = Number.isInteger(litFloor.width) && litFloor.width > 0 ? litFloor.width : 0;
+  const height = Number.isInteger(litFloor.height) && litFloor.height > 0 ? litFloor.height : 0;
+  const totalTiles = Array.isArray(litFloor.tiles) && litFloor.tiles.length === width * height ? width * height : 0;
   let nextExplored: boolean[] | null = null;
   let revealedNodes = 0;
 
@@ -2961,10 +2961,10 @@ function handleChooseAltar(
       return;
     }
     const already =
-      nextExplored !== null ? nextExplored[idx] === true : litFloor.explored[idx] === true;
+      nextExplored !== null ? nextExplored[idx] === true : isSafeExploredAt(litFloor.explored, idx);
     if (!already) {
       if (nextExplored === null) {
-        nextExplored = [...litFloor.explored];
+        nextExplored = cloneBoundedExploredForSightPact(litFloor.explored, totalTiles);
       }
       nextExplored[idx] = true;
     }
@@ -2996,7 +2996,7 @@ function handleChooseAltar(
             hasValidPos &&
             trapIdx >= 0 &&
             trapIdx < totalTiles &&
-            preExplored[trapIdx] !== true;
+            !isSafeExploredAt(preExplored, trapIdx);
           if (isActiveTrap && wasHiddenFlag) {
             revealedHiddenTraps += 1;
           }
@@ -3033,14 +3033,14 @@ function handleChooseAltar(
       return;
     }
     const already =
-      nextExplored !== null ? nextExplored[idx] === true : litFloor.explored[idx] === true;
+      nextExplored !== null ? nextExplored[idx] === true : isSafeExploredAt(litFloor.explored, idx);
     if (!already) {
       if (nextExplored === null) {
-        nextExplored = [...litFloor.explored];
+        nextExplored = cloneBoundedExploredForSightPact(litFloor.explored, totalTiles);
       }
       nextExplored[idx] = true;
     }
-    if (preExplored[idx] !== true && !countedNodeIndices.has(idx)) {
+    if (!isSafeExploredAt(preExplored, idx) && !countedNodeIndices.has(idx)) {
       countedNodeIndices.add(idx);
       revealedNodes += 1;
     }
@@ -3757,21 +3757,21 @@ function applyRelicVisionRadius(
       ...floor,
       visionRadius: desiredVisionRadius,
     };
+    let safeTheme: FloorThemeRuntimeState | null = null;
     if (
       floorThemeMode &&
-      floorTheme?.ruleId === 'patrol_lantern' &&
-      floorTheme.patrolLanterns !== undefined
+      floorTheme != null &&
+      typeof floorTheme === 'object'
     ) {
-      return applyPatrolLanternVisibility(resizedFloor, floorTheme.patrolLanterns);
+      try {
+        if (!Array.isArray(floorTheme)) {
+          safeTheme = floorTheme;
+        }
+      } catch {
+        safeTheme = null;
+      }
     }
-    if (
-      floorThemeMode &&
-      floorTheme?.ruleId === 'stele_mist' &&
-      floorTheme.steleBraziers !== undefined
-    ) {
-      return applySteleBrazierVisibility(resizedFloor, floorTheme.steleBraziers);
-    }
-    return updateFloorVisibility(resizedFloor);
+    return applyResizedFloorThemeVisibility(resizedFloor, floorThemeMode, safeTheme);
   }
   return floor;
 }
@@ -6884,6 +6884,19 @@ function sanitizeFloorHostility(value: unknown): number {
   return safeFiniteInt(typeof value === 'number' ? value : undefined, 0, MAX_SAFE_STAT);
 }
 
+function isSafeExploredAt(explored: unknown, idx: number): boolean {
+  return Array.isArray(explored) && idx >= 0 && idx < explored.length && explored[idx] === true;
+}
+
+function cloneBoundedExploredForSightPact(explored: unknown, totalTiles: number): boolean[] {
+  const src = Array.isArray(explored) ? explored : null;
+  const out = new Array<boolean>(totalTiles);
+  for (let i = 0; i < totalTiles; i += 1) {
+    out[i] = src !== null && i < src.length && src[i] === true;
+  }
+  return out;
+}
+
 const INVALID_OWN_STAT_PROP = Symbol('invalid_own_stat_prop');
 
 function readOwnEnumerableDataProp(obj: object, key: string): unknown {
@@ -7222,8 +7235,9 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
     return rawState;
   }
   if (input == null || typeof input !== 'object') {
+    const themeSafeState = snapshotStateFloorThemeOnce(rawState);
     const state =
-      rawState.phase === 'explore' ? sanitizeExplorePartyState(rawState) : rawState;
+      themeSafeState.phase === 'explore' ? sanitizeExplorePartyState(themeSafeState) : themeSafeState;
     const baseTick = Number.isFinite(state.tick) ? state.tick : 0;
     return sanitizeStepOutput(withUnknownInputIgnored(state, baseTick + 1));
   }
@@ -7250,7 +7264,10 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
   const preSanitizeExplore =
     rawState.phase === 'explore' &&
     input.type !== 'switch_active';
-  const exploreState = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
+  const themeSnapshottedState = snapshotStateFloorThemeOnce(rawState);
+  const exploreState = preSanitizeExplore
+    ? sanitizeExplorePartyState(themeSnapshottedState)
+    : themeSnapshottedState;
   const sanitizedHostility = sanitizeFloorHostility(exploreState.floorHostility);
   const entryHostilitySanitized = !Object.is(exploreState.floorHostility, sanitizedHostility);
   const rawEntryFloor = isBattleActionInput
@@ -7818,21 +7835,33 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       if (isStandingOnStairs(state.dungeon)) {
         return handleDescend(state, nextTick, input, content);
       }
-      const unclaimedShrineHere = Array.isArray(state.dungeon.shrines)
-        ? state.dungeon.shrines.find(
+      const rawInteractFloor = readOwnEnumerableDataProp(state, 'floor');
+      const safeInteractFloor = sanitizeFloorNumber(rawInteractFloor);
+      const rawInteractMaxFloors = readOwnEnumerableDataProp(state, 'maxFloors');
+      const safeInteractMaxFloors = Math.max(
+        safeInteractFloor,
+        sanitizePositiveMaxFloors(rawInteractMaxFloors, safeInteractFloor),
+      );
+      const interactState =
+        Object.is(rawInteractFloor, safeInteractFloor) &&
+        Object.is(rawInteractMaxFloors, safeInteractMaxFloors)
+          ? state
+          : { ...state, floor: safeInteractFloor, maxFloors: safeInteractMaxFloors };
+      const unclaimedShrineHere = Array.isArray(interactState.dungeon.shrines)
+        ? interactState.dungeon.shrines.find(
             (s) =>
               s != null &&
               !s.claimed &&
               s.pos != null &&
-              s.pos.x === state.dungeon.playerPos.x &&
-              s.pos.y === state.dungeon.playerPos.y,
+              s.pos.x === interactState.dungeon.playerPos.x &&
+              s.pos.y === interactState.dungeon.playerPos.y,
           )
         : undefined;
       if (unclaimedShrineHere !== undefined) {
-        const themeStep = advanceFloorThemeStep(state, state.dungeon);
+        const themeStep = advanceFloorThemeStep(interactState, interactState.dungeon);
         const nextStepsTaken = Math.min(
           Number.MAX_SAFE_INTEGER,
-          sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+          sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
         );
         return claimShrine(
           themeStep.state,
@@ -7845,70 +7874,70 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         );
       }
       const unusedSanctuaryHere =
-        state.sanctuaryMode === true && Array.isArray(state.dungeon.sanctuaries)
-          ? state.dungeon.sanctuaries.find(
+        interactState.sanctuaryMode === true && Array.isArray(interactState.dungeon.sanctuaries)
+          ? interactState.dungeon.sanctuaries.find(
               (s) =>
                 s != null &&
                 !s.used &&
                 s.pos != null &&
-                s.pos.x === state.dungeon.playerPos.x &&
-                s.pos.y === state.dungeon.playerPos.y,
+                s.pos.x === interactState.dungeon.playerPos.x &&
+                s.pos.y === interactState.dungeon.playerPos.y,
             )
           : undefined;
       if (unusedSanctuaryHere !== undefined) {
         return {
-          ...omitPendingSanctuaryId(state),
+          ...omitPendingSanctuaryId(interactState),
           tick: nextTick,
           pendingSanctuaryId: unusedSanctuaryHere.id,
           lastEvents: [
             {
               type: 'sanctuary_entered',
               sanctuaryId: unusedSanctuaryHere.id,
-              pos: state.dungeon.playerPos,
+              pos: interactState.dungeon.playerPos,
             },
           ],
         };
       }
       const unopenedVaultHere =
-        state.vaultMode === true && Array.isArray(state.dungeon.vaults)
-          ? state.dungeon.vaults.find(
+        interactState.vaultMode === true && Array.isArray(interactState.dungeon.vaults)
+          ? interactState.dungeon.vaults.find(
               (v) =>
                 v != null &&
                 !v.opened &&
                 v.pos != null &&
-                v.pos.x === state.dungeon.playerPos.x &&
-                v.pos.y === state.dungeon.playerPos.y,
+                v.pos.x === interactState.dungeon.playerPos.x &&
+                v.pos.y === interactState.dungeon.playerPos.y,
             )
           : undefined;
       if (unopenedVaultHere !== undefined) {
         return {
-          ...omitPendingVaultId(state),
+          ...omitPendingVaultId(interactState),
           tick: nextTick,
           pendingVaultId: unopenedVaultHere.id,
           lastEvents: [
             {
               type: 'vault_entered',
               vaultId: unopenedVaultHere.id,
-              pos: state.dungeon.playerPos,
+              pos: interactState.dungeon.playerPos,
               alertRadius: unopenedVaultHere.alertRadius,
             },
           ],
         };
       }
       const unusedAltarHere =
-        state.altarMode === true && Array.isArray(state.dungeon.altars)
-          ? state.dungeon.altars.find(
+        interactState.altarMode === true && Array.isArray(interactState.dungeon.altars)
+          ? interactState.dungeon.altars.find(
               (a) =>
                 a != null &&
                 !a.used &&
                 a.pos != null &&
-                a.pos.x === state.dungeon.playerPos.x &&
-                a.pos.y === state.dungeon.playerPos.y,
+                a.pos.x === interactState.dungeon.playerPos.x &&
+                a.pos.y === interactState.dungeon.playerPos.y,
             )
           : undefined;
       if (unusedAltarHere !== undefined) {
         return {
-          ...omitPendingAltarId(state),
+          ...omitPendingAltarId(interactState),
           tick: nextTick,
           pendingAltarId: unusedAltarHere.id,
           lastEvents: [
@@ -7916,26 +7945,26 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               type: 'altar_entered',
               altarId: unusedAltarHere.id,
               kind: unusedAltarHere.kind,
-              pos: state.dungeon.playerPos,
+              pos: interactState.dungeon.playerPos,
               hpCostPct: unusedAltarHere.hpCostPct,
             },
           ],
         };
       }
       const unresolvedEliteTrialHere =
-        state.eliteTrialMode === true && Array.isArray(state.dungeon.eliteTrials)
-          ? state.dungeon.eliteTrials.find(
+        interactState.eliteTrialMode === true && Array.isArray(interactState.dungeon.eliteTrials)
+          ? interactState.dungeon.eliteTrials.find(
               (t) =>
                 t != null &&
                 !t.resolved &&
                 t.pos != null &&
-                t.pos.x === state.dungeon.playerPos.x &&
-                t.pos.y === state.dungeon.playerPos.y,
+                t.pos.x === interactState.dungeon.playerPos.x &&
+                t.pos.y === interactState.dungeon.playerPos.y,
             )
           : undefined;
       if (unresolvedEliteTrialHere !== undefined) {
         return {
-          ...omitPendingEliteTrialId(state),
+          ...omitPendingEliteTrialId(interactState),
           tick: nextTick,
           pendingEliteTrialId: unresolvedEliteTrialHere.id,
           lastEvents: [
@@ -7944,25 +7973,25 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               eliteTrialId: unresolvedEliteTrialHere.id,
               kind: unresolvedEliteTrialHere.kind,
               rewardKind: unresolvedEliteTrialHere.rewardKind,
-              pos: state.dungeon.playerPos,
+              pos: interactState.dungeon.playerPos,
             },
           ],
         };
       }
       if (
-        state.secretRoomMode === true &&
-        Array.isArray(state.dungeon.secretRooms) &&
-        state.dungeon.secretRooms.length > 0
+        interactState.secretRoomMode === true &&
+        Array.isArray(interactState.dungeon.secretRooms) &&
+        interactState.dungeon.secretRooms.length > 0
       ) {
         const claimableSecretHere = findRevealedUnclaimedSecretRoomAtPos(
-          state.dungeon.secretRooms,
-          state.dungeon.playerPos,
+          interactState.dungeon.secretRooms,
+          interactState.dungeon.playerPos,
         );
         if (claimableSecretHere !== undefined) {
-          const themeStep = advanceFloorThemeStep(state, state.dungeon);
+          const themeStep = advanceFloorThemeStep(interactState, interactState.dungeon);
           const nextStepsTaken = Math.min(
             Number.MAX_SAFE_INTEGER,
-            sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+            sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
           );
           return claimSecretRoom(
             themeStep.state,
@@ -7975,11 +8004,11 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           );
         }
         const adjacentWallPos = findAdjacentUnrevealedSecretRoomWallPos(
-          state.dungeon,
-          state.dungeon.playerPos,
+          interactState.dungeon,
+          interactState.dungeon.playerPos,
         );
         if (adjacentWallPos !== undefined) {
-          const revealResult = revealSecretRoom(state.dungeon, adjacentWallPos);
+          const revealResult = revealSecretRoom(interactState.dungeon, adjacentWallPos);
           if (revealResult.revealed && revealResult.secretRoomId !== undefined) {
             const revealedRoom = findSecretRoomById(
               revealResult.floor.secretRooms,
@@ -7996,15 +8025,15 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
                 },
                 pos: { x: revealedRoom.pos.x, y: revealedRoom.pos.y },
               };
-              const themeStep = advanceFloorThemeStep(state, revealResult.floor);
+              const themeStep = advanceFloorThemeStep(interactState, revealResult.floor);
               const nextStepsTaken = Math.min(
                 Number.MAX_SAFE_INTEGER,
-                sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
+                sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
               );
               return advanceEncountersAndMaybeEngage(
                 themeStep.state,
                 themeStep.dungeon,
-                state.rngState,
+                interactState.rngState,
                 nextTick,
                 nextStepsTaken,
                 [revealedEvent, ...themeStep.events],
@@ -8014,44 +8043,97 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           }
         }
       }
-      if (
-        state.floorThemeMode === true &&
-        state.floorTheme?.ruleId === 'stele_mist' &&
-        Array.isArray(state.floorTheme.steleBraziers)
-      ) {
-        const unlitBrazierHere = state.floorTheme.steleBraziers.find(
-          (b) =>
-            b != null &&
-            b.state === 'unlit' &&
-            b.pos != null &&
-            b.pos.x === state.dungeon.playerPos.x &&
-            b.pos.y === state.dungeon.playerPos.y,
-        );
-        if (unlitBrazierHere !== undefined) {
-          const themeStep = advanceFloorThemeStep(state, state.dungeon);
-          const nextStepsTaken = Math.min(
-            Number.MAX_SAFE_INTEGER,
-            sanitizeSafeNonNegStatInt(state.stats.stepsTaken) + 1,
-          );
-          return advanceEncountersAndMaybeEngage(
-            themeStep.state,
-            themeStep.dungeon,
-            state.rngState,
-            nextTick,
-            nextStepsTaken,
-            [...themeStep.events],
-            content,
-          );
+      if (interactState.floorThemeMode === true) {
+        const interactTheme = readSafeFloorTheme(interactState);
+        const interactRuleId =
+          interactTheme !== null ? readSafeThemeRuleId(interactTheme) : undefined;
+        if (interactTheme !== null && interactRuleId === 'stele_mist') {
+          const rawBraziers = readSafeSteleBraziers(interactTheme);
+          if (rawBraziers !== undefined && rawBraziers.length > 0) {
+            let hasUnlitBrazierHere = false;
+            const px = interactState.dungeon.playerPos.x;
+            const py = interactState.dungeon.playerPos.y;
+            for (let i = 0; i < rawBraziers.length; i += 1) {
+              if (!Object.prototype.hasOwnProperty.call(rawBraziers, i)) {
+                continue;
+              }
+              try {
+                const b = rawBraziers[i];
+                if (b != null && b.state === 'unlit') {
+                  const bPos = b.pos;
+                  if (bPos != null && bPos.x === px && bPos.y === py) {
+                    hasUnlitBrazierHere = true;
+                    break;
+                  }
+                }
+              } catch {
+                continue;
+              }
+            }
+            if (hasUnlitBrazierHere) {
+              const themeStep = advanceFloorThemeStep(interactState, interactState.dungeon);
+              const nextStepsTaken = Math.min(
+                Number.MAX_SAFE_INTEGER,
+                sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
+              );
+              return advanceEncountersAndMaybeEngage(
+                themeStep.state,
+                themeStep.dungeon,
+                interactState.rngState,
+                nextTick,
+                nextStepsTaken,
+                [...themeStep.events],
+                content,
+              );
+            }
+          }
+        } else if (interactTheme !== null && interactRuleId === 'standard_lantern') {
+          const safeHearths = snapshotSafeCourtyardHearths(interactTheme);
+          if (safeHearths !== undefined && safeHearths.length > 0) {
+            let hasDimHearthHere = false;
+            const px = interactState.dungeon.playerPos.x;
+            const py = interactState.dungeon.playerPos.y;
+            for (let i = 0; i < safeHearths.length; i += 1) {
+              const h = safeHearths[i];
+              if (h !== undefined && h.state === 'dim' && h.pos.x === px && h.pos.y === py) {
+                hasDimHearthHere = true;
+                break;
+              }
+            }
+            if (hasDimHearthHere) {
+              const nextTurn =
+                safeFiniteInt(readSafeThemeTurn(interactTheme), 0, MAX_SAFE_STAT) + 1;
+              const themeStep = advanceStandardLanternThemeStepWithHearths(
+                interactState,
+                safeHearths,
+                interactState.dungeon,
+                nextTurn,
+              );
+              const nextStepsTaken = Math.min(
+                Number.MAX_SAFE_INTEGER,
+                sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
+              );
+              return advanceEncountersAndMaybeEngage(
+                themeStep.state,
+                themeStep.dungeon,
+                interactState.rngState,
+                nextTick,
+                nextStepsTaken,
+                [...themeStep.events],
+                content,
+              );
+            }
+          }
         }
       }
       return {
-        ...state,
+        ...interactState,
         tick: nextTick,
         lastEvents: [
           {
             type: 'interacted',
-            floor: state.floor,
-            pos: state.dungeon.playerPos,
+            floor: safeInteractFloor,
+            pos: interactState.dungeon.playerPos,
           },
         ],
       };
@@ -8589,6 +8671,434 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       return withUnknownInputIgnored(state, nextTick);
     }
   }
+}
+
+const MAX_SAFE_FLOOR_THEME_NODES = 64;
+
+function defineClonedOwnDataProp(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function cloneRunStateWithOverrides(
+  state: RunState,
+  overrides: Readonly<Record<string, unknown>>,
+  presnapshotted?: Readonly<Record<string, unknown>>,
+  omitKey?: string,
+): RunState {
+  const cloned: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(state as unknown as object);
+  } catch {
+    return state;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (key === undefined || key === omitKey || isUnsafeCodexKey(key)) {
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+      defineClonedOwnDataProp(cloned, key, overrides[key]);
+      continue;
+    }
+    if (
+      presnapshotted !== undefined &&
+      Object.prototype.hasOwnProperty.call(presnapshotted, key)
+    ) {
+      defineClonedOwnDataProp(cloned, key, presnapshotted[key]);
+      continue;
+    }
+    try {
+      defineClonedOwnDataProp(cloned, key, (state as unknown as Record<string, unknown>)[key]);
+    } catch {
+      continue;
+    }
+  }
+  const overrideKeys = Object.keys(overrides);
+  for (let i = 0; i < overrideKeys.length; i += 1) {
+    const key = overrideKeys[i];
+    if (
+      key !== undefined &&
+      !isUnsafeCodexKey(key) &&
+      !Object.prototype.hasOwnProperty.call(cloned, key)
+    ) {
+      defineClonedOwnDataProp(cloned, key, overrides[key]);
+    }
+  }
+  return cloned as unknown as RunState;
+}
+
+function readSafeFloorTheme(state: RunState): FloorThemeRuntimeState | null {
+  let raw: unknown;
+  try {
+    raw = state.floorTheme;
+  } catch {
+    return null;
+  }
+  if (raw === null || raw === undefined || typeof raw !== 'object') {
+    return null;
+  }
+  try {
+    if (Array.isArray(raw)) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return raw as FloorThemeRuntimeState;
+}
+
+function snapshotStateFloorThemeOnce(state: RunState): RunState {
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(state, 'floorTheme');
+  } catch {
+    return state;
+  }
+  if (desc === undefined || (!('get' in desc) && !('set' in desc))) {
+    return state;
+  }
+  const safeTheme = readSafeFloorTheme(state);
+  if (safeTheme === null) {
+    return cloneRunStateWithOverrides(state, {}, undefined, 'floorTheme');
+  }
+  return cloneRunStateWithOverrides(state, { floorTheme: safeTheme });
+}
+
+function readSafeThemeRuleId(theme: FloorThemeRuntimeState): unknown {
+  try {
+    return theme.ruleId;
+  } catch {
+    return undefined;
+  }
+}
+
+function readSafeThemeTurn(theme: FloorThemeRuntimeState): number | undefined {
+  try {
+    const raw: unknown = theme.turn;
+    return typeof raw === 'number' ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readSafeBoundedThemeArray<T>(
+  theme: FloorThemeRuntimeState,
+  key: 'courtyardHearths' | 'steleBraziers' | 'patrolLanterns',
+): readonly T[] | undefined {
+  let raw: unknown;
+  try {
+    raw = (theme as unknown as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+  if (raw === null || raw === undefined || typeof raw !== 'object') {
+    return undefined;
+  }
+  try {
+    if (!Array.isArray(raw)) {
+      return undefined;
+    }
+    const len: unknown = raw.length;
+    if (
+      typeof len !== 'number' ||
+      !Number.isInteger(len) ||
+      len < 0 ||
+      len > MAX_SAFE_FLOOR_THEME_NODES
+    ) {
+      return undefined;
+    }
+    return raw as readonly T[];
+  } catch {
+    return undefined;
+  }
+}
+
+function readSafeSteleBraziers(
+  theme: FloorThemeRuntimeState,
+): readonly SteleBrazierNode[] | undefined {
+  return readSafeBoundedThemeArray<SteleBrazierNode>(theme, 'steleBraziers');
+}
+
+function snapshotSafeCourtyardHearths(
+  theme: FloorThemeRuntimeState,
+): readonly CourtyardHearthNode[] | undefined {
+  const rawArr = readSafeBoundedThemeArray<unknown>(theme, 'courtyardHearths');
+  if (rawArr === undefined) {
+    return undefined;
+  }
+  const out: CourtyardHearthNode[] = [];
+  for (let i = 0; i < rawArr.length; i += 1) {
+    let hasSlot = false;
+    try {
+      hasSlot = Object.prototype.hasOwnProperty.call(rawArr, i);
+    } catch {
+      continue;
+    }
+    if (!hasSlot) {
+      continue;
+    }
+    try {
+      const rawNode = rawArr[i];
+      if (rawNode === null || rawNode === undefined || typeof rawNode !== 'object') {
+        continue;
+      }
+      if (Array.isArray(rawNode)) {
+        continue;
+      }
+      const rec = rawNode as Record<string, unknown>;
+      const id = rec['id'];
+      const rawState = rec['state'];
+      const rawPos = rec['pos'];
+      if (
+        typeof id !== 'string' ||
+        id.length === 0 ||
+        (rawState !== 'dim' && rawState !== 'kindled' && rawState !== 'embers') ||
+        rawPos === null ||
+        rawPos === undefined ||
+        typeof rawPos !== 'object' ||
+        Array.isArray(rawPos)
+      ) {
+        continue;
+      }
+      const posRec = rawPos as Record<string, unknown>;
+      const x = posRec['x'];
+      const y = posRec['y'];
+      if (
+        typeof x !== 'number' ||
+        !Number.isFinite(x) ||
+        typeof y !== 'number' ||
+        !Number.isFinite(y)
+      ) {
+        continue;
+      }
+      const rawRoomId = rec['roomId'];
+      const rawTurns = rec['turnsRemaining'];
+      const rawKindledRadius = rec['kindledRadius'];
+      const rawEmberRadius = rec['emberRadius'];
+      out.push({
+        id,
+        pos: { x: x === 0 ? 0 : x, y: y === 0 ? 0 : y },
+        roomId:
+          typeof rawRoomId === 'number' && Number.isFinite(rawRoomId)
+            ? rawRoomId === 0
+              ? 0
+              : rawRoomId
+            : 0,
+        state: rawState,
+        turnsRemaining:
+          typeof rawTurns === 'number' && Number.isFinite(rawTurns)
+            ? rawTurns === 0
+              ? 0
+              : rawTurns
+            : 0,
+        kindledRadius:
+          typeof rawKindledRadius === 'number' && Number.isFinite(rawKindledRadius)
+            ? rawKindledRadius
+            : COURTYARD_HEARTH_KINDLED_RADIUS,
+        emberRadius:
+          typeof rawEmberRadius === 'number' && Number.isFinite(rawEmberRadius)
+            ? rawEmberRadius
+            : COURTYARD_HEARTH_EMBER_RADIUS,
+      });
+    } catch {
+      continue;
+    }
+  }
+  return out;
+}
+
+function applyFloorThemeExploreVisibility(
+  dungeon: DungeonFloor,
+  floorTheme: FloorThemeRuntimeState,
+): DungeonFloor {
+  const ruleId = readSafeThemeRuleId(floorTheme);
+  if (ruleId === 'stele_mist') {
+    const braziers = readSafeSteleBraziers(floorTheme);
+    if (braziers !== undefined && braziers.length > 0) {
+      return applySteleBrazierVisibility(dungeon, braziers);
+    }
+    return dungeon;
+  }
+  if (ruleId === 'standard_lantern') {
+    const hearths = snapshotSafeCourtyardHearths(floorTheme);
+    if (hearths !== undefined && hearths.length > 0) {
+      return applyCourtyardHearthVisibility(dungeon, hearths);
+    }
+  }
+  return dungeon;
+}
+
+function applyResizedFloorThemeVisibility(
+  resizedFloor: DungeonFloor,
+  floorThemeMode: boolean,
+  floorTheme: FloorThemeRuntimeState | null,
+): DungeonFloor {
+  if (floorThemeMode && floorTheme !== null) {
+    const ruleId = readSafeThemeRuleId(floorTheme);
+    if (ruleId === 'patrol_lantern') {
+      const lanterns = readSafeBoundedThemeArray<PatrolLanternNode>(floorTheme, 'patrolLanterns');
+      if (lanterns !== undefined) {
+        return applyPatrolLanternVisibility(resizedFloor, lanterns);
+      }
+    } else if (ruleId === 'stele_mist') {
+      const braziers = readSafeSteleBraziers(floorTheme);
+      if (braziers !== undefined) {
+        return applySteleBrazierVisibility(resizedFloor, braziers);
+      }
+    } else if (ruleId === 'standard_lantern') {
+      const hearths = snapshotSafeCourtyardHearths(floorTheme);
+      if (hearths !== undefined && hearths.length > 0) {
+        return applyCourtyardHearthVisibility(resizedFloor, hearths);
+      }
+    }
+  }
+  return updateFloorVisibility(resizedFloor);
+}
+
+function initializeStandardLanternTheme(
+  dungeon: DungeonFloor,
+): {
+  readonly dungeon: DungeonFloor;
+  readonly floorTheme: FloorThemeRuntimeState;
+} {
+  const courtyardHearths = createCourtyardHearths(dungeon);
+  const litDungeon = applyCourtyardHearthVisibility(dungeon, courtyardHearths);
+  return {
+    dungeon: litDungeon,
+    floorTheme: {
+      ruleId: 'standard_lantern',
+      turn: 0,
+      ...(courtyardHearths.length > 0 ? { courtyardHearths } : {}),
+    },
+  };
+}
+
+function findSafeKindledHearthById(
+  hearths: readonly CourtyardHearthNode[],
+  targetId: string,
+): CourtyardHearthNode | undefined {
+  for (let i = 0; i < hearths.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(hearths, i)) {
+      continue;
+    }
+    try {
+      const h = hearths[i];
+      if (h != null && typeof h === 'object' && readOwnEnumerableDataProp(h, 'id') === targetId) {
+        return h;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+function advanceStandardLanternThemeStepWithHearths(
+  state: RunState,
+  rawHearths: readonly CourtyardHearthNode[] | undefined,
+  nextFloor: DungeonFloor,
+  nextTurn: number,
+): {
+  readonly state: RunState;
+  readonly dungeon: DungeonFloor;
+  readonly events: readonly SimEvent[];
+} {
+  if (rawHearths === undefined || rawHearths.length === 0) {
+    return {
+      state: cloneRunStateWithOverrides(state, {
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: nextTurn,
+        },
+      }),
+      dungeon: nextFloor,
+      events: [],
+    };
+  }
+
+  const tickedHearths = advanceCourtyardHearths(rawHearths);
+  const kindled = kindleCourtyardHearth(nextFloor, tickedHearths, nextFloor.playerPos);
+  if (kindled.kindledId !== undefined) {
+    const kindledNode = findSafeKindledHearthById(kindled.hearths, kindled.kindledId);
+    const kindledRadius =
+      kindledNode !== undefined &&
+      typeof kindledNode.kindledRadius === 'number' &&
+      Number.isFinite(kindledNode.kindledRadius)
+        ? kindledNode.kindledRadius
+        : COURTYARD_HEARTH_KINDLED_RADIUS;
+    const emberRadius =
+      kindledNode !== undefined &&
+      typeof kindledNode.emberRadius === 'number' &&
+      Number.isFinite(kindledNode.emberRadius)
+        ? kindledNode.emberRadius
+        : COURTYARD_HEARTH_EMBER_RADIUS;
+    const durationTurns =
+      kindledNode !== undefined &&
+      typeof kindledNode.turnsRemaining === 'number' &&
+      Number.isFinite(kindledNode.turnsRemaining)
+        ? kindledNode.turnsRemaining
+        : COURTYARD_HEARTH_KINDLED_TURNS;
+    const kindleEvent: SimEvent = {
+      type: 'courtyard_hearth_kindled',
+      hearthId: kindled.kindledId,
+      pos: { x: nextFloor.playerPos.x, y: nextFloor.playerPos.y },
+      kindledRadius,
+      emberRadius,
+      durationTurns,
+      ...(kindled.bankedId !== undefined ? { bankedHearthId: kindled.bankedId } : {}),
+      newlyRevealedTiles: kindled.newlyRevealedTiles,
+      revealedCrackedWallIds: [...kindled.revealedCrackedWallIds],
+      floorTurn: nextTurn,
+    };
+    return {
+      state: cloneRunStateWithOverrides(state, {
+        floorTheme: {
+          ruleId: 'standard_lantern',
+          turn: nextTurn,
+          courtyardHearths: kindled.hearths,
+        },
+      }),
+      dungeon: kindled.floor,
+      events: [kindleEvent],
+    };
+  }
+
+  const litFloor = applyCourtyardHearthVisibility(nextFloor, tickedHearths);
+  return {
+    state: cloneRunStateWithOverrides(state, {
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: nextTurn,
+        courtyardHearths: tickedHearths,
+      },
+    }),
+    dungeon: litFloor,
+    events: [],
+  };
+}
+
+function advanceStandardLanternThemeStep(
+  state: RunState,
+  currentTheme: FloorThemeRuntimeState,
+  nextFloor: DungeonFloor,
+  nextTurn: number,
+): {
+  readonly state: RunState;
+  readonly dungeon: DungeonFloor;
+  readonly events: readonly SimEvent[];
+} {
+  const safeHearths = snapshotSafeCourtyardHearths(currentTheme);
+  return advanceStandardLanternThemeStepWithHearths(state, safeHearths, nextFloor, nextTurn);
 }
 
 export function stateHash(state: RunState): string {
