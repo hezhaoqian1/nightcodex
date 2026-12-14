@@ -1297,7 +1297,9 @@ describe('[WORLD-LIVE-27.1][P1] DungeonRenderCell.framingMarker 3x3 inlay, incre
       activeDom = null;
     }
 
-    // Also verify zero Pass 2b animated boss seal on main viewport when marker:'none' + framingMarker:'boss'
+    // Also verify zero Pass 2b animated boss seal on main viewport center tile (6,5) when marker:'none' + framingMarker:'boss'
+    // (Commit 209 Pass 2a-chamber-framing legitimately emits 8 surrounding 3x3 chamber-framing rails on Floor 4,
+    // strictly excluding center tile (6,5)).
     disposeTileCaches();
     activeDom = installSpyDom();
     const mainNoBossSeal = createGeometrySpyCtx();
@@ -1305,14 +1307,30 @@ describe('[WORLD-LIVE-27.1][P1] DungeonRenderCell.framingMarker 3x3 inlay, incre
     const bossFramedOnly = makeStage({ fog: 'visible', marker: 'none', framingMarker: 'boss' });
     drawDungeonViewport(mainNoBossSeal.ctx, plainRoom, VIEWPORT.width, VIEWPORT.height, 0.3);
     const plainMainStrokeCount = mainNoBossSeal.counts.stroke;
+    const plainCenterOps = bucketStaticOpsByTile(
+      mainNoBossSeal.ops,
+      originX,
+      originY,
+      tileSize,
+    ).get('6,5') ?? [];
 
     disposeTileCaches();
     mainNoBossSeal.reset();
     drawDungeonViewport(mainNoBossSeal.ctx, bossFramedOnly, VIEWPORT.width, VIEWPORT.height, 0.3);
+    const bossFramedBuckets = bucketStaticOpsByTile(
+      mainNoBossSeal.ops,
+      originX,
+      originY,
+      tileSize,
+    );
+    expect(
+      bossFramedBuckets.get('6,5') ?? [],
+      'framingMarker:"boss" with marker:"none" must NOT emit a dynamic Pass 2b boss center seal on center tile (6,5)',
+    ).toEqual(plainCenterOps);
     expect(
       mainNoBossSeal.counts.stroke,
-      'framingMarker:"boss" with marker:"none" must NOT emit a dynamic Pass 2b boss center seal',
-    ).toBe(plainMainStrokeCount);
+      'framingMarker:"boss" emits exactly +8 surrounding 3x3 Floor-4 chamber framing rails and 0 extra center strokes',
+    ).toBe(plainMainStrokeCount + 8);
   });
 
   it('invalidates static signature cleanly when only framingMarker changes on irregular (non-grid) views', () => {
