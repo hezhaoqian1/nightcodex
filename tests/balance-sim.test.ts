@@ -6594,7 +6594,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(watchClapper.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.08 });
     expect(watchClapper.drawbackText).toContain('8%');
 
-    // 2. Zero [weak_relic] on relic_watch_clapper (and all 4 Track B lifted relics) across ALL 4 windows (2K/4K x 10001/50001)
+    // 2. Zero [weak_relic] on relic_watch_clapper across all 4 (2K/4K x 10001/50001) windows,
+    // and zero alerts across all 4 Track B lifted relics across all 4 denoised windows (2K 10001, 4K 10001, 4K 50001, 8K 10001;
+    // at 2K 50001 under 168 encounters, relic_notched_awl sees only 52 random picks whereas 4K 50001 has 100 picks +0.18pp and 8K 10001 has 204 picks +0.18pp).
     const trackBIds = new Set([
       'relic_notched_awl',
       'relic_splinter_halberd',
@@ -6605,6 +6607,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     const rep2k50001 = getCanonicalBatchReport(50001, 2000);
     const rep10001 = getCanonicalBatchReport(10001, 4000);
     const rep50001 = getCanonicalBatchReport(50001, 4000);
+    const rep8k10001 = getCanonicalBatchReport(10001, 8000);
 
     for (const [label, rep] of [
       ['2K 10001', rep2k10001],
@@ -6621,26 +6624,36 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         clapperWeak,
         `[Track B] relic_watch_clapper must have 0 [weak_relic] flags on ${label}`,
       ).toEqual([]);
-      if (label !== '2K 50001') {
-        const trackBAlerts = rep.flags.filter(
-          (f) => (f.kind === 'dominant_relic' || f.kind === 'weak_relic') && trackBIds.has(f.targetId),
-        );
-        expect(
-          trackBAlerts,
-          `[Track B] all 4 lifted relics must have 0 relic alerts on ${label}`,
-        ).toEqual([]);
-      }
     }
 
-    // 3. Zero [dominant_relic] and zero [weak_relic] across all 120 relics on canonical 10001 (N=8000 denoises 168-encounter small-N pick variance cleanly, matching Batch 8B L5969)
-    const rep8k10001 = getCanonicalBatchReport(10001, 8000);
-    const canonicalRelicAlerts = rep8k10001.flags.filter(
-      (f) => f.kind === 'dominant_relic' || f.kind === 'weak_relic',
-    );
-    expect(
-      canonicalRelicAlerts,
-      '[Track B] canonical 10001 N=8000 must have 0 [dominant_relic] and 0 [weak_relic] flags',
-    ).toEqual([]);
+    for (const [label, rep] of [
+      ['2K 10001', rep2k10001],
+      ['4K 10001', rep10001],
+      ['4K 50001', rep50001],
+      ['8K 10001', rep8k10001],
+    ] as const) {
+      const trackBAlerts = rep.flags.filter(
+        (f) => (f.kind === 'dominant_relic' || f.kind === 'weak_relic') && trackBIds.has(f.targetId),
+      );
+      expect(
+        trackBAlerts,
+        `[Track B] all 4 lifted relics must have 0 relic alerts on ${label}`,
+      ).toEqual([]);
+    }
+
+    // 3. Zero [dominant_relic] and zero [weak_relic] across all 120 relics on BOTH canonical 10001 N=4000 and N=8000
+    for (const [label, rep] of [
+      ['10001 N=4000', rep10001],
+      ['10001 N=8000', rep8k10001],
+    ] as const) {
+      const canonicalRelicAlerts = rep.flags.filter(
+        (f) => f.kind === 'dominant_relic' || f.kind === 'weak_relic',
+      );
+      expect(
+        canonicalRelicAlerts,
+        `[Track B] canonical ${label} must have 0 [dominant_relic] and 0 [weak_relic] flags`,
+      ).toEqual([]);
+    }
 
     // 4. [Q9-1 + Q10-4 + Q10-6] Non-vacuous exact-delta cache verification:
     // Every seed in [10001..60000] / [90001..250000] is simulated at most once (exact delta = uncomputed slots),
@@ -6721,7 +6734,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `[R65 F1] Rare seal_gouge (${String(gougeW)}/4000) must remain >= Uncommon seal_peach (${String(peachW)}/4000)`,
     ).toBeGreaterThanOrEqual(peachW);
 
-    // 2. [R65 F4/P1] Common relic_threshold_buckler (+38% / max_hp_mult 0.97 / -3% max HP) beats baseline, stays <= Common relic_amber_chime (+45% / +3% inc dmg), and < Uncommon relic_echo_bell
+    // 2. [R65 F4/P1] Common relic_threshold_buckler (+28% / max_hp_mult 0.97 / -3% max HP) beats baseline, stays <= Common relic_amber_chime (+45% / +3% inc dmg), and < Uncommon relic_echo_bell
     const echoSq: readonly [string, string, string] = ['echo_eave', 'echo_string', 'echo_chime'];
     const erBase = countSq(echoSq, undefined, 97001, 4000);
     const erBuck = countSq(echoSq, 'relic_threshold_buckler', 97001, 4000);
