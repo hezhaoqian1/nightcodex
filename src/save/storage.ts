@@ -76,6 +76,7 @@ import {
   MAX_ID_ARRAY_LEN,
   MAX_META_UNLOCK_NOTICES,
   MAX_RELICS,
+  MAX_SAFE_JSON_SCAN_DEPTH,
   compareCodeUnits,
   containsUnsafeOwnKey,
   hasOnlyAllowedKeys,
@@ -14950,190 +14951,214 @@ export function saveMetaProgress(
   if (target === null) {
     return { ok: false, reason: 'unavailable' };
   }
-  if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) {
-    return { ok: false, reason: 'invalid_meta_fields' };
-  }
-  const lookups = resolveContentLookupContext(options?.content);
-  if (lookups === null) {
-    return { ok: false, reason: 'invalid_meta_fields' };
-  }
-  const pack = lookups.pack;
-  const effectiveKnownSpeciesIds = lookups.knownSpeciesIds;
-  const effectiveKnownAffixIds = lookups.knownAffixIds;
-  const effectiveKnownRelicIds = lookups.knownRelicIds;
 
-  const unlockedRelicIds: string[] = [];
-  if (Array.isArray(meta.unlockedRelicIds)) {
-    for (const raw of meta.unlockedRelicIds) {
-      if (typeof raw !== 'string') {
-        continue;
-      }
-      const trimmed = raw.trim();
-      if (
-        trimmed.length > 0 &&
-        !isUnsafeKey(trimmed) &&
-        effectiveKnownRelicIds.has(trimmed) &&
-        !unlockedRelicIds.includes(trimmed)
-      ) {
-        unlockedRelicIds.push(trimmed);
-        if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
-          break;
+  let serialized: string;
+  try {
+    if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) {
+      return { ok: false, reason: 'invalid_meta_fields' };
+    }
+    const rawContent = options !== undefined && options !== null ? options.content : undefined;
+    const lookups = resolveContentLookupContext(rawContent);
+    if (lookups === null) {
+      return { ok: false, reason: 'invalid_meta_fields' };
+    }
+    const pack = lookups.pack;
+    const effectiveKnownSpeciesIds = lookups.knownSpeciesIds;
+    const effectiveKnownAffixIds = lookups.knownAffixIds;
+    const effectiveKnownRelicIds = lookups.knownRelicIds;
+
+    const unlockedRelicIds: string[] = [];
+    const rawUnlockedRelicIds = meta.unlockedRelicIds;
+    if (Array.isArray(rawUnlockedRelicIds)) {
+      for (const raw of rawUnlockedRelicIds) {
+        if (typeof raw !== 'string') {
+          continue;
+        }
+        const trimmed = raw.trim();
+        if (
+          trimmed.length > 0 &&
+          !isUnsafeKey(trimmed) &&
+          effectiveKnownRelicIds.has(trimmed) &&
+          !unlockedRelicIds.includes(trimmed)
+        ) {
+          unlockedRelicIds.push(trimmed);
+          if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
+            break;
+          }
         }
       }
     }
-  }
-  unlockedRelicIds.sort(compareCodeUnits);
+    unlockedRelicIds.sort(compareCodeUnits);
 
-  const bestFloor = Math.min(1000, safeNonNegInt(meta.bestFloor));
-  const runsCompleted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(meta.runsCompleted));
-  const runsAttempted = Math.min(
-    MAX_BOUNDED_RUN_INT,
-    Math.max(runsCompleted, safeNonNegInt(meta.runsAttempted)),
-  );
+    const bestFloor = Math.min(1000, safeNonNegInt(meta.bestFloor));
+    const runsCompleted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(meta.runsCompleted));
+    const runsAttempted = Math.min(
+      MAX_BOUNDED_RUN_INT,
+      Math.max(runsCompleted, safeNonNegInt(meta.runsAttempted)),
+    );
 
-  const hasSanitizableCodex =
-    meta.codex !== null &&
-    typeof meta.codex === 'object' &&
-    !Array.isArray(meta.codex) &&
-    meta.codex.entries !== null &&
-    typeof meta.codex.entries === 'object' &&
-    !Array.isArray(meta.codex.entries) &&
-    typeof meta.codex.totalSpeciesCount === 'number' &&
-    Number.isFinite(meta.codex.totalSpeciesCount) &&
-    meta.codex.totalSpeciesCount >= 1;
-  if (!hasSanitizableCodex) {
-    return { ok: false, reason: 'invalid_meta_fields' };
-  }
-  const normalizedTotalSpecies = Math.min(
-    MAX_BOUNDED_RUN_INT,
-    Math.floor(meta.codex.totalSpeciesCount),
-  );
-  let sanitizedCodex: CodexSnapshot = mergeCodexMonotonic(
-    undefined,
-    meta.codex,
-    normalizedTotalSpecies,
-    {
-      knownAffixIds: effectiveKnownAffixIds,
-    },
-  );
-  if (!isValidCodexSnapshot(sanitizedCodex, effectiveKnownSpeciesIds, effectiveKnownAffixIds)) {
-    sanitizedCodex = mergeCodexMonotonic(undefined, meta.codex, normalizedTotalSpecies, {
-      knownSpeciesIds: effectiveKnownSpeciesIds ?? KNOWN_SPECIES_IDS,
-      knownAffixIds: effectiveKnownAffixIds,
-    });
-  }
-  if (!isValidCodexSnapshot(sanitizedCodex, effectiveKnownSpeciesIds, effectiveKnownAffixIds)) {
-    return { ok: false, reason: 'invalid_meta_fields' };
-  }
+    const rawCodex = meta.codex;
+    const rawCodexEntries =
+      rawCodex !== null && typeof rawCodex === 'object' && !Array.isArray(rawCodex)
+        ? rawCodex.entries
+        : null;
+    const rawTotalSpeciesCount =
+      rawCodex !== null && typeof rawCodex === 'object' && !Array.isArray(rawCodex)
+        ? rawCodex.totalSpeciesCount
+        : Number.NaN;
+    const hasSanitizableCodex =
+      rawCodex !== null &&
+      typeof rawCodex === 'object' &&
+      !Array.isArray(rawCodex) &&
+      rawCodexEntries !== null &&
+      typeof rawCodexEntries === 'object' &&
+      !Array.isArray(rawCodexEntries) &&
+      typeof rawTotalSpeciesCount === 'number' &&
+      Number.isFinite(rawTotalSpeciesCount) &&
+      rawTotalSpeciesCount >= 1;
+    if (!hasSanitizableCodex) {
+      return { ok: false, reason: 'invalid_meta_fields' };
+    }
+    const normalizedTotalSpecies = Math.min(
+      MAX_BOUNDED_RUN_INT,
+      Math.floor(rawTotalSpeciesCount),
+    );
+    let sanitizedCodex: CodexSnapshot = mergeCodexMonotonic(
+      undefined,
+      rawCodex,
+      normalizedTotalSpecies,
+      {
+        knownAffixIds: effectiveKnownAffixIds,
+      },
+    );
+    if (!isValidCodexSnapshot(sanitizedCodex, effectiveKnownSpeciesIds, effectiveKnownAffixIds)) {
+      sanitizedCodex = mergeCodexMonotonic(undefined, rawCodex, normalizedTotalSpecies, {
+        knownSpeciesIds: effectiveKnownSpeciesIds ?? KNOWN_SPECIES_IDS,
+        knownAffixIds: effectiveKnownAffixIds,
+      });
+    }
+    if (!isValidCodexSnapshot(sanitizedCodex, effectiveKnownSpeciesIds, effectiveKnownAffixIds)) {
+      return { ok: false, reason: 'invalid_meta_fields' };
+    }
 
-  const sanitizedForEval: MetaProgress = {
-    codex: sanitizedCodex,
-    unlockedRelicIds,
-    bestFloor,
-    runsCompleted,
-    runsAttempted,
-  };
-  let evaluated: MetaEvaluationResult;
-  let defaultStarters: readonly string[];
-  try {
-    evaluated = evaluateMetaProgress(sanitizedForEval, pack);
-    defaultStarters = resolveDefaultStarterSpeciesIds(pack);
-  } catch {
-    return { ok: false, reason: 'invalid_meta_fields' };
-  }
-  const unlockedStarterSet = new Set(evaluated.unlockedStarterIds);
-  const unlockedStartingRelicSet = new Set(evaluated.unlockedStartingRelicIds);
-  const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
-  const unlockedRuleById = buildUnlockedRuleMap(evaluated);
+    const sanitizedForEval: MetaProgress = {
+      codex: sanitizedCodex,
+      unlockedRelicIds,
+      bestFloor,
+      runsCompleted,
+      runsAttempted,
+    };
+    const evaluated: MetaEvaluationResult = evaluateMetaProgress(sanitizedForEval, pack);
+    const defaultStarters: readonly string[] = resolveDefaultStarterSpeciesIds(pack);
+    const unlockedStarterSet = new Set(evaluated.unlockedStarterIds);
+    const unlockedStartingRelicSet = new Set(evaluated.unlockedStartingRelicIds);
+    const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
+    const unlockedRuleById = buildUnlockedRuleMap(evaluated);
 
-  const selectedStarterIds = resolveValidSelectedStarterIds(
-    meta.selectedStarterIds,
-    unlockedStarterSet,
-    defaultStarters,
-  );
-  const selectedStartingRelicId =
-    typeof meta.selectedStartingRelicId === 'string' &&
-    isValidNonEmptyId(meta.selectedStartingRelicId) &&
-    unlockedStartingRelicSet.has(meta.selectedStartingRelicId)
-      ? meta.selectedStartingRelicId
-      : null;
-  const selectedDifficultyId =
-    typeof meta.selectedDifficultyId === 'string' &&
-    isValidNonEmptyId(meta.selectedDifficultyId) &&
-    unlockedDifficultySet.has(meta.selectedDifficultyId)
-      ? meta.selectedDifficultyId
-      : 'standard';
+    const selectedStarterIds = resolveValidSelectedStarterIds(
+      meta.selectedStarterIds,
+      unlockedStarterSet,
+      defaultStarters,
+    );
+    const rawSelectedStartingRelicId = meta.selectedStartingRelicId;
+    const selectedStartingRelicId =
+      typeof rawSelectedStartingRelicId === 'string' &&
+      isValidNonEmptyId(rawSelectedStartingRelicId) &&
+      unlockedStartingRelicSet.has(rawSelectedStartingRelicId)
+        ? rawSelectedStartingRelicId
+        : null;
+    const rawSelectedDifficultyId = meta.selectedDifficultyId;
+    const selectedDifficultyId =
+      typeof rawSelectedDifficultyId === 'string' &&
+      isValidNonEmptyId(rawSelectedDifficultyId) &&
+      unlockedDifficultySet.has(rawSelectedDifficultyId)
+        ? rawSelectedDifficultyId
+        : 'standard';
 
-  const lastRunSummary =
-    meta.lastRunSummary !== undefined &&
-    meta.lastRunSummary !== null &&
-    isValidHubLastRunSummary(meta.lastRunSummary) &&
-    isConsistentHubLastRunSummary(
-      meta.lastRunSummary,
-      sanitizedCodex,
+    const rawLastRunSummary = meta.lastRunSummary;
+    let lastRunSummary: HubLastRunSummary | null = null;
+    if (
+      rawLastRunSummary !== undefined &&
+      rawLastRunSummary !== null &&
+      isValidHubLastRunSummary(rawLastRunSummary)
+    ) {
+      const clonedSummary = cloneHubLastRunSummary(rawLastRunSummary);
+      if (
+        isValidHubLastRunSummary(clonedSummary) &&
+        isConsistentHubLastRunSummary(
+          clonedSummary,
+          sanitizedCodex,
+          bestFloor,
+          runsCompleted,
+          runsAttempted,
+          unlockedDifficultySet,
+        )
+      ) {
+        lastRunSummary = clonedSummary;
+      }
+    }
+
+    const filteredUnlocks: MetaUnlockNotice[] = [];
+    const rawLastRunUnlocks = meta.lastRunUnlocks;
+    if (Array.isArray(rawLastRunUnlocks)) {
+      const seenNoticeIds = new Set<string>();
+      for (const notice of rawLastRunUnlocks) {
+        if (
+          filteredUnlocks.length >= MAX_META_UNLOCK_NOTICES ||
+          !isValidMetaUnlockNotice(notice)
+        ) {
+          continue;
+        }
+        const clonedNotice = cloneMetaUnlockNotices([notice])[0];
+        if (
+          clonedNotice === undefined ||
+          !isValidMetaUnlockNotice(clonedNotice) ||
+          seenNoticeIds.has(clonedNotice.id) ||
+          !isConsistentMetaUnlockNotice(
+            clonedNotice,
+            unlockedRuleById,
+            unlockedStarterSet,
+            unlockedStartingRelicSet,
+            unlockedDifficultySet,
+          )
+        ) {
+          continue;
+        }
+        seenNoticeIds.add(clonedNotice.id);
+        filteredUnlocks.push(clonedNotice);
+      }
+    }
+    const lastRunUnlocks: readonly MetaUnlockNotice[] = filteredUnlocks;
+    const sanitizedChronicle = sanitizeChronicleForMeta(
+      meta.chronicle,
       bestFloor,
       runsCompleted,
       runsAttempted,
       unlockedDifficultySet,
-    )
-      ? cloneHubLastRunSummary(meta.lastRunSummary)
-      : null;
+    );
+    const sanitizedDifficultyRecords = sanitizeDifficultyRecordsForMeta(
+      meta.difficultyRecords,
+      bestFloor,
+      runsCompleted,
+      runsAttempted,
+      unlockedDifficultySet,
+    );
 
-  const filteredUnlocks: MetaUnlockNotice[] = [];
-  if (Array.isArray(meta.lastRunUnlocks)) {
-    const seenNoticeIds = new Set<string>();
-    for (const notice of meta.lastRunUnlocks) {
-      if (
-        filteredUnlocks.length >= MAX_META_UNLOCK_NOTICES ||
-        !isValidMetaUnlockNotice(notice) ||
-        seenNoticeIds.has(notice.id) ||
-        !isConsistentMetaUnlockNotice(
-          notice,
-          unlockedRuleById,
-          unlockedStarterSet,
-          unlockedStartingRelicSet,
-          unlockedDifficultySet,
-        )
-      ) {
-        continue;
-      }
-      seenNoticeIds.add(notice.id);
-      filteredUnlocks.push(notice);
+    if (
+      !isValidSafeIdArray(unlockedRelicIds, true) ||
+      !unlockedRelicIds.every((id) => effectiveKnownRelicIds.has(id)) ||
+      !isValidSafeIdArray(evaluated.unlockedStarterIds, true) ||
+      !isValidSafeIdArray(evaluated.unlockedStartingRelicIds, true) ||
+      !isValidSafeIdArray(evaluated.unlockedDifficultyIds, true) ||
+      !isValidSafeIdArray(evaluated.unlockedRuleIds, true) ||
+      !isValidSafeIdArray(selectedStarterIds, true) ||
+      selectedStarterIds.length < 1 ||
+      selectedStarterIds.length > 3 ||
+      !selectedStarterIds.every((id) => unlockedStarterSet.has(id))
+    ) {
+      return { ok: false, reason: 'invalid_meta_fields' };
     }
-  }
-  const lastRunUnlocks = cloneMetaUnlockNotices(filteredUnlocks);
-  const sanitizedChronicle = sanitizeChronicleForMeta(
-    meta.chronicle,
-    bestFloor,
-    runsCompleted,
-    runsAttempted,
-    unlockedDifficultySet,
-  );
-  const sanitizedDifficultyRecords = sanitizeDifficultyRecordsForMeta(
-    meta.difficultyRecords,
-    bestFloor,
-    runsCompleted,
-    runsAttempted,
-    unlockedDifficultySet,
-  );
 
-  if (
-    !isValidSafeIdArray(unlockedRelicIds, true) ||
-    !unlockedRelicIds.every((id) => effectiveKnownRelicIds.has(id)) ||
-    !isValidSafeIdArray(evaluated.unlockedStarterIds, true) ||
-    !isValidSafeIdArray(evaluated.unlockedStartingRelicIds, true) ||
-    !isValidSafeIdArray(evaluated.unlockedDifficultyIds, true) ||
-    !isValidSafeIdArray(evaluated.unlockedRuleIds, true) ||
-    !isValidSafeIdArray(selectedStarterIds, true) ||
-    selectedStarterIds.length < 1 ||
-    selectedStarterIds.length > 3 ||
-    !selectedStarterIds.every((id) => unlockedStarterSet.has(id))
-  ) {
-    return { ok: false, reason: 'invalid_meta_fields' };
-  }
-
-  let serialized: string;
-  try {
     const hashBody: MetaHashInput = {
       schemaVersion: META_SCHEMA_VERSION,
       codex: sanitizedCodex,
@@ -15566,17 +15591,44 @@ export function commitSettledRunToStorage(
   now?: () => number,
   options?: { readonly alreadyCountedAttempt?: boolean },
 ): CommitSettledRunResult {
-  if (
-    !isPlainRecord(terminalState) ||
-    (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover')
-  ) {
-    const normalizedPrevMeta = settleRunToMeta(prevMeta, terminalState, content, options);
+  const safeFallbackPrevMeta = (): MetaProgress => {
+    try {
+      return settleRunToMeta(prevMeta, null as unknown as RunState, content, options);
+    } catch {
+      return createDefaultMetaProgress(CONTENT_PACK);
+    }
+  };
+  let terminalSnapshot: RunState;
+  try {
+    if (!isPlainRecord(terminalState)) {
+      return {
+        meta: safeFallbackPrevMeta(),
+        metaWrite: { ok: false, reason: 'invalid_phase' },
+      };
+    }
+    const phase = terminalState['phase'];
+    if (phase !== 'victory' && phase !== 'gameover') {
+      return {
+        meta: safeFallbackPrevMeta(),
+        metaWrite: { ok: false, reason: 'invalid_phase' },
+      };
+    }
+    terminalSnapshot = { ...terminalState, phase } as RunState;
+  } catch {
     return {
-      meta: normalizedPrevMeta,
-      metaWrite: { ok: false, reason: 'invalid_phase' },
+      meta: safeFallbackPrevMeta(),
+      metaWrite: { ok: false, reason: 'invalid_run_fields' },
     };
   }
-  const settled = settleRunToMeta(prevMeta, terminalState, content, options);
+  let settled: MetaProgress;
+  try {
+    settled = settleRunToMeta(prevMeta, terminalSnapshot, content, options);
+  } catch {
+    return {
+      meta: safeFallbackPrevMeta(),
+      metaWrite: { ok: false, reason: 'invalid_meta_fields' },
+    };
+  }
   let metaWrite = saveMetaProgress(settled, storage, now, { content });
   if (!metaWrite.ok && metaWrite.reason === 'quota_or_write_error') {
     clearRunSave(storage);
@@ -15730,6 +15782,118 @@ function sanitizeRunPreRunBaseline(
   }
 }
 
+const MAX_RUN_SNAPSHOT_NODES = 524_288;
+
+function snapshotPlainRunValue(
+  value: unknown,
+  depth: number,
+  ancestors: Set<object>,
+  budget: { nodes: number },
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (value === null) {
+    return { ok: true, value: null };
+  }
+  const t = typeof value;
+  if (t === 'boolean') {
+    return { ok: true, value };
+  }
+  if (t === 'number') {
+    if (!Number.isFinite(value)) {
+      return { ok: false };
+    }
+    return { ok: true, value };
+  }
+  if (t === 'string') {
+    if ((value as string).length > MAX_RUN_SAVE_CHARS) {
+      return { ok: false };
+    }
+    return { ok: true, value };
+  }
+  if (t !== 'object') {
+    return { ok: false };
+  }
+  if (depth > MAX_SAFE_JSON_SCAN_DEPTH) {
+    return { ok: false };
+  }
+  const obj = value as object;
+  if (ancestors.has(obj)) {
+    return { ok: false };
+  }
+  if (Array.isArray(obj)) {
+    const len = obj.length;
+    if (!Number.isInteger(len) || len < 0 || len > MAX_RUN_SNAPSHOT_NODES) {
+      return { ok: false };
+    }
+    budget.nodes += len + 1;
+    if (budget.nodes > MAX_RUN_SNAPSHOT_NODES) {
+      return { ok: false };
+    }
+    ancestors.add(obj);
+    try {
+      const out = new Array<unknown>(len);
+      for (let i = 0; i < len; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(obj, i)) {
+          return { ok: false };
+        }
+        const elem = (obj as readonly unknown[])[i];
+        const snap = snapshotPlainRunValue(elem, depth + 1, ancestors, budget);
+        if (!snap.ok) {
+          return { ok: false };
+        }
+        out[i] = snap.value;
+      }
+      return { ok: true, value: out };
+    } finally {
+      ancestors.delete(obj);
+    }
+  }
+  if (!isPlainRecord(obj)) {
+    return { ok: false };
+  }
+  const keys = Object.keys(obj);
+  if (keys.length > MAX_RUN_SNAPSHOT_NODES) {
+    return { ok: false };
+  }
+  budget.nodes += keys.length + 1;
+  if (budget.nodes > MAX_RUN_SNAPSHOT_NODES) {
+    return { ok: false };
+  }
+  ancestors.add(obj);
+  try {
+    const out: Record<string, unknown> = {};
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (isUnsafeKey(key)) {
+        return { ok: false };
+      }
+      const propVal = obj[key];
+      if (propVal === undefined) {
+        out[key] = undefined;
+        continue;
+      }
+      const snap = snapshotPlainRunValue(propVal, depth + 1, ancestors, budget);
+      if (!snap.ok) {
+        return { ok: false };
+      }
+      out[key] = snap.value;
+    }
+    return { ok: true, value: out };
+  } finally {
+    ancestors.delete(obj);
+  }
+}
+
+function snapshotRunStateForSave(rawState: unknown): Record<string, unknown> | null {
+  if (!isPlainRecord(rawState)) {
+    return null;
+  }
+  const snap = snapshotPlainRunValue(rawState, 0, new Set<object>(), { nodes: 0 });
+  if (!snap.ok || !isPlainRecord(snap.value)) {
+    return null;
+  }
+  return snap.value;
+}
+
 export function saveRunState(
   state: RunState,
   storage?: StorageLike | null,
@@ -15737,53 +15901,62 @@ export function saveRunState(
   options?: { readonly preRunBaseline?: RunPreRunBaseline; readonly content?: ContentPack },
 ): SaveWriteResult {
   const target = getStorage(storage);
-  if (
-    !isPlainRecord(state) ||
-    !hasOnlyAllowedKeys(state, VALID_RUN_STATE_KEYS) ||
-    state['version'] !== 1 ||
-    typeof state['phase'] !== 'string' ||
-    !VALID_RUN_PHASES.has(state['phase']) ||
-    !isPlainRecord(state['party']) ||
-    !Array.isArray(state['party']['members']) ||
-    !isPlainRecord(state['dungeon']) ||
-    !isPlainRecord(state['codex']) ||
-    !isPlainRecord(state['stats']) ||
-    !Array.isArray(state['rngState'])
-  ) {
-    return { ok: false, reason: 'invalid_run_fields' };
-  }
-  const rawMembers = state['party']['members'];
-  if (rawMembers.length < 1 || rawMembers.length > 3) {
-    return { ok: false, reason: 'invalid_run_fields' };
-  }
-  for (let i = 0; i < rawMembers.length; i += 1) {
-    const member = rawMembers[i];
+  let snapshot: RunState;
+  let lookups: ContentLookupContext | null;
+  try {
+    const snap = snapshotRunStateForSave(state);
     if (
-      !Object.prototype.hasOwnProperty.call(rawMembers, i) ||
-      !isPlainRecord(member) ||
-      typeof member['hp'] !== 'number' ||
-      !Number.isFinite(member['hp'])
+      snap === null ||
+      !hasOnlyAllowedKeys(snap, VALID_RUN_STATE_KEYS) ||
+      snap['version'] !== 1 ||
+      typeof snap['phase'] !== 'string' ||
+      !VALID_RUN_PHASES.has(snap['phase']) ||
+      !isPlainRecord(snap['party']) ||
+      !Array.isArray(snap['party']['members']) ||
+      !isPlainRecord(snap['dungeon']) ||
+      !isPlainRecord(snap['codex']) ||
+      !isPlainRecord(snap['stats']) ||
+      !Array.isArray(snap['rngState'])
     ) {
       return { ok: false, reason: 'invalid_run_fields' };
     }
-  }
-  const lookups = resolveContentLookupContext(options?.content);
-  if (lookups === null) {
-    return { ok: false, reason: 'invalid_run_fields' };
-  }
-  if (
-    !isValidRunStateShape(state, {
-      requireExplicitPactBonusBp: true,
-      allowAllFaintedMembers: true,
-      lookups,
-    })
-  ) {
+    const rawMembers = snap['party']['members'];
+    if (rawMembers.length < 1 || rawMembers.length > 3) {
+      return { ok: false, reason: 'invalid_run_fields' };
+    }
+    for (let i = 0; i < rawMembers.length; i += 1) {
+      const member = rawMembers[i];
+      if (
+        !Object.prototype.hasOwnProperty.call(rawMembers, i) ||
+        !isPlainRecord(member) ||
+        typeof member['hp'] !== 'number' ||
+        !Number.isFinite(member['hp'])
+      ) {
+        return { ok: false, reason: 'invalid_run_fields' };
+      }
+    }
+    const rawContent = options !== undefined && options !== null ? options.content : undefined;
+    lookups = resolveContentLookupContext(rawContent);
+    if (lookups === null) {
+      return { ok: false, reason: 'invalid_run_fields' };
+    }
+    if (
+      !isValidRunStateShape(snap, {
+        requireExplicitPactBonusBp: true,
+        allowAllFaintedMembers: true,
+        lookups,
+      })
+    ) {
+      return { ok: false, reason: 'invalid_run_fields' };
+    }
+    snapshot = snap;
+  } catch {
     return { ok: false, reason: 'invalid_run_fields' };
   }
   const hasLivingMember =
-    state.party.members.length >= 1 &&
-    state.party.members.some((member) => member.hp > 0);
-  if (!isResumablePhase(state.phase) || !hasLivingMember) {
+    snapshot.party.members.length >= 1 &&
+    snapshot.party.members.some((member) => member.hp > 0);
+  if (!isResumablePhase(snapshot.phase) || !hasLivingMember) {
     if (target !== null) {
       safeRemoveItem(target, RUN_STORAGE_KEY);
     }
@@ -15793,7 +15966,7 @@ export function saveRunState(
     return { ok: false, reason: 'unavailable' };
   }
   try {
-    const hash = stateHash(state);
+    const hash = stateHash(snapshot);
     let rawPreRunBaseline: RunPreRunBaseline | undefined;
     try {
       rawPreRunBaseline = options?.preRunBaseline;
@@ -15804,7 +15977,7 @@ export function saveRunState(
       rawPreRunBaseline !== undefined
         ? sanitizeRunPreRunBaseline(
             rawPreRunBaseline,
-            state,
+            snapshot,
             lookups.knownRelicIds,
             lookups.speciesById,
           )
@@ -15813,7 +15986,7 @@ export function saveRunState(
       schemaVersion: SAVE_SCHEMA_VERSION,
       savedAt: safeTimestamp(now),
       stateHash: hash,
-      state,
+      state: snapshot,
       ...(cleanBaseline !== undefined
         ? {
             preRunBaseline: cleanBaseline,
