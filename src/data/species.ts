@@ -1332,7 +1332,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 25,
     lore: '凝自皇档秘匣朱红火漆蜡印的炽躯夜兽，滚蜡连落即可封印挂弱，再借炙印留层追伤并铺全阵虚弱。',
     playstyleTip:
-      '火印前排连落留印锋：开场 6 盾，起手 [J]「热蜡封缄」连打前排 2 段各 5 火伤、落 2 印挂 1 弱攒能；冷却就绪按 [K]「融蜡炙印」14 火伤留印每层追 6 伤、凝 7 盾攒能；1 充能按 [L]「炽漆蚀印」全阵 13 伤落 1 印压 2 弱。忌水。',
+      '火印前排连落留印锋：开场 6 盾，起手 [J]「热蜡封缄」连打前排 2 段各 5 穿盾火伤（不剥盾）、落 2 印挂 1 弱攒能；冷却就绪按 [K]「融蜡炙印」14 火伤留印每层追 6 伤、凝 7 盾攒能；1 充能按 [L]「炽漆蚀印」全阵 13 伤落 1 印压 2 弱。忌水。',
   },
   {
     id: 'seal_peach',
@@ -1343,15 +1343,15 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'support',
     preferredRow: 'back',
     stats: { hp: 102, atk: 15, def: 13, spd: 16 },
-    startingShield: 10,
+    startingShield: 8,
     skillIds: ['seal_peach_ward', 'seal_charm_array', 'seal_shackle'],
-    weaknessNote: '惧金行斫桃（1.35 倍）；攻击 15 偏弱且仅 10 盾，侧重全队护阵与封能控场，遭金行强攻切后难独撑。',
+    weaknessNote: '惧金行斫桃（1.35 倍）；攻击 15 偏弱且仅 8 盾，侧重全队护阵与封能控场，遭金行强攻切后难独撑。',
     weaknessTags: ['metal_weak', 'low_atk', 'backline_fragile', 'team_reliant'],
     baseBondRate: 0.35,
     baseHostility: 26,
     lore: '雕自古宅门楣镇邪桃符的温润木兽，挥符可安煞回血、布阵撑盾，亦能以古篆锁住敌方蓄能拍点。',
     playstyleTip:
-      '木印全队护阵锁能辅：开场 10 盾，首合按 [K]「百桃护阵」零伤为全队含待命各凝 14 盾回 8 血、敌全阵落 1 印挂 1 弱降 8 敌意攒能；1 充能按 [L]「古篆封能」19 金伤锁能落 3 印；冷却中 [J]「桃符定煞」12 木伤凝 2 盾回 3 血落 2 印降 6 敌意。忌金。',
+      '木印全队护阵锁能辅：开场 8 盾，首合按 [K]「百桃护阵」零伤为全队含待命各凝 14 盾回 8 血、敌全阵落 1 印挂 1 弱降 8 敌意攒能；1 充能按 [L]「古篆封能」19 金伤锁能落 3 印；冷却中 [J]「桃符定煞」12 木伤凝 2 盾回 3 血落 2 印降 6 敌意。忌金。',
   },
   {
     id: 'seal_gouge',
@@ -1362,9 +1362,9 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'breaker',
     preferredRow: 'front',
     stats: { hp: 108, atk: 20, def: 14, spd: 11 },
-    startingShield: 20,
+    startingShield: 19,
     skillIds: ['seal_chisel_cut', 'seal_carve_rift', 'seal_gavel'],
-    weaknessNote: '畏火行熔凿（1.35 倍）；行速仅 11 偏缓，重倚 20 盾与积足 2 充能镇压，遭火攻或先手封能易失先机。',
+    weaknessNote: '畏火行熔凿（1.35 倍）；行速仅 11 偏缓，重倚 19 盾与积足 2 充能镇压，遭火攻或先手封能易失先机。',
     weaknessTags: ['fire_weak', 'low_spd', 'shield_reliant', 'control_weak'],
     baseBondRate: 0.2,
     baseHostility: 45,
@@ -1374,7 +1374,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '化生于废陵刻碑青铜重凿的铁甲金兽，双刃专劈厚壁并深镌三印压弱，积足充能更可引印化壁镇锁全军。',
     playstyleTip:
-      '金印重凿拆盾锁场核：开场 20 盾，起手 [K]「镌纹贯甲」剥 12 盾打 16 金伤凝 7 盾、深镌 3 印挂 1 弱并令敌全阵挂 1 封能攒能，冷却中按 [J]「铜凿裂碑」剥 13 盾打 14 金伤落 1 印挂 2 易伤攒能；攒够 2 充能按 [L]「镇玺重压」全阵 14 伤清印化盾锁能。忌火。',
+      '金印重凿拆盾锁场核：开场 19 盾，起手 [K]「镌纹贯甲」剥 12 盾打 16 金伤凝 7 盾、深镌 3 印挂 1 弱并令敌全阵挂 1 封能攒能，冷却中按 [J]「铜凿裂碑」剥 13 盾打 14 金伤落 1 印挂 2 易伤攒能；攒够 2 充能按 [L]「镇玺重压」全阵 14 伤清印化盾锁能。忌火。',
   },
 
   // --- 幽鸣族 Batch 7A (+3: water C, metal U, wood R) ---

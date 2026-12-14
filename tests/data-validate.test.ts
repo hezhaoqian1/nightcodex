@@ -958,9 +958,9 @@ describe('CodexDataset static validation', () => {
     // 1. P0-1 & P0-2: Zero strict dominance among same-clan same-trigger same-cost same-target skills (covering active charge/cooldown/hp_pct AND passives!)
     const isSameFamilyTarget = (ta: string, tb: string): boolean => {
       if (ta === tb) return true;
-      // enemy_all strictly dominates all enemy_*; enemy_back (full-damage snipe ignoring front cover while still freely selectable in combat.ts:3889-3902 & effects.ts:288-293) dominates enemy_single
+      // enemy_all strictly dominates all enemy_*; enemy_back (full-damage snipe ignoring front cover while still freely selectable in combat.ts:3889-3902 & effects.ts:288-293) dominates enemy_single & enemy_front ([R91 F2])
       if (ta === 'enemy_all' && tb.startsWith('enemy_')) return true;
-      if (ta === 'enemy_back' && tb === 'enemy_single') return true;
+      if (ta === 'enemy_back' && (tb === 'enemy_single' || tb === 'enemy_front')) return true;
       return false;
     };
     const skillStrictDoms: string[] = [];
@@ -4003,7 +4003,7 @@ describe('CodexDataset static validation', () => {
 
     // R43 P1-5 & P1-7 + 5x5 relics
     expect(relById.get('relic_iron_sash')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.08 });
-    expect(relById.get('relic_garrison_plate')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.1 });
+    expect(relById.get('relic_garrison_plate')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.05 });
     expect(relById.get('relic_seal_shackle')!.drawback).toEqual({ type: 'heal_between_floors', value: -0.03 });
     expect(relById.get('relic_gilt_knife')!.benefit.value).toBe(1.24);
     expect(relById.get('relic_gilt_knife')!.drawback.value).toBe(-0.04);
@@ -5408,10 +5408,10 @@ describe('CodexDataset static validation', () => {
     const negOverflowRelics = CODEX_DATASET.relics
       .filter((r) => r.drawback.type === 'damage_mult' && r.drawback.value < 1)
       .sort((a, b) => a.drawback.value - b.drawback.value)
-      .slice(0, 7)
+      .slice(0, 8)
       .map((r) => ({ id: r.id, charges: 0, maxCharges: 0, triggeredCount: 0, active: true }));
     const negMods = resolveAttackerRelicModifiers(negOverflowRelics, corrodeWaterAttacker, 'water', CONTENT_PACK);
-    expect(negMods.offenseBp, '[R63 P1-1] 7 strongest negative damage_mult relics (-77%+ raw) must clamp at 2500 (×0.25)').toBe(2500);
+    expect(negMods.offenseBp, '[R63 P1-1] 8 strongest negative damage_mult relics (-76%+ raw) must clamp at 2500 (×0.25)').toBe(2500);
 
     // All 31 positive & 14 negative damage_mult relics disclose +200%/×3.00 and -75%/×0.25 in relics.ts, CODEX.md, unlocks.ts, UNLOCKS.md
     for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'damage_mult' && x.benefit.value > 1)) {
@@ -5675,13 +5675,13 @@ describe('CodexDataset static validation', () => {
     const amberChime = relicById.get('relic_amber_chime')!;
     expect(
       thresholdBuckler.benefit.value,
-      '[R65 F4 + R74 + Ship7] Common relic_threshold_buckler echo bonus (0.28) must sit strictly below Common relic_amber_chime (0.45)',
+      '[R65 F4 + R74 + R91] Common relic_threshold_buckler echo bonus (0.36) must sit strictly below Common relic_amber_chime (0.45)',
     ).toBeLessThan(amberChime.benefit.value);
     expect(thresholdBuckler.drawback, '[R65 F4] relic_threshold_buckler max_hp_mult tradeoff calibrated').toEqual({
       type: 'max_hp_mult',
       value: 0.97,
     });
-    expect(cellsOf('relic_threshold_buckler')[5] ?? '', '[R65 F4 + R74 + Ship7] CODEX relic_threshold_buckler synced to +28%').toContain('+28%');
+    expect(cellsOf('relic_threshold_buckler')[5] ?? '', '[R65 F4 + R74 + R91] CODEX relic_threshold_buckler synced to +36%').toContain('+36%');
     expect(cellsOf('relic_threshold_buckler')[6] ?? '', '[R65 F4] CODEX relic_threshold_buckler synced to -3%').toContain('-3%');
     expect(cellsOf('relic_amber_chime')[5] ?? '', '[R65 F4] CODEX relic_amber_chime synced to 45%').toContain('45%');
 
@@ -7075,17 +7075,17 @@ describe('CodexDataset static validation', () => {
       '[R72 F3/P1] copper_gong + cinder_flint must not activate burst synergy tier',
     ).toBe(false);
 
-    // 3. [R72 F4/P2] relic_start_incense_censer Sanctuary unlock copy + docs/UNLOCKS.md disclose -15% uncalmed hostility offset (+7% net)
+    // 3. [R72 F4/P2 + R91 F3] relic_start_incense_censer Sanctuary unlock copy + docs/UNLOCKS.md disclose -13% uncalmed hostility offset (+9% net)
     const censerUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_incense_censer')!;
-    expect(censerUnlock.detail, '[R72 F4/P2] unlocks.ts relic_start_incense_censer must disclose 15% hostility offset').toMatch(
-      /(?:抵消|折抵)[^\n]*15%/,
+    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3] unlocks.ts relic_start_incense_censer must disclose 13% hostility offset').toMatch(
+      /(?:抵消|折抵)[^\n]*13%/,
     );
-    expect(censerUnlock.detail, '[R72 F4/P2] unlocks.ts relic_start_incense_censer must disclose +7% net').toMatch(/净\s*\+7%/);
+    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3] unlocks.ts relic_start_incense_censer must disclose +9% net').toMatch(/净\s*\+9%/);
     const censerUnlockRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes('`relic_start_incense_censer`')) ?? '';
-    expect(censerUnlockRow, '[R72 F4/P2] docs/UNLOCKS.md relic_start_incense_censer row must disclose 15% hostility offset').toMatch(
-      /(?:抵消|折抵)[^\n]*15%/,
+    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3] docs/UNLOCKS.md relic_start_incense_censer row must disclose 13% hostility offset').toMatch(
+      /(?:抵消|折抵)[^\n]*13%/,
     );
-    expect(censerUnlockRow, '[R72 F4/P2] docs/UNLOCKS.md relic_start_incense_censer row must disclose +7% net').toMatch(/净\s*\+7%/);
+    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3] docs/UNLOCKS.md relic_start_incense_censer row must disclose +9% net').toMatch(/净\s*\+9%/);
   });
 
   it('[R73] closes 619f63ae 3xP1+1xP2 (zero heal_between_floors<0 sustain relics via watch_buckler/gauze_cloak->seal + live synergy/profile proof, corrode_seep live player-before-enemy EOT 0-corrode proof & copy, echo_snap/20x enemy_back live manual front-row step() proof & CODEX §2.2, and 96/96 CODEX affix scope/cap parity)', () => {
@@ -7295,8 +7295,8 @@ describe('CodexDataset static validation', () => {
     expect(shieldSyn.activeTiers.some((t) => t.tag === 'sustain'), '[R74 F2/P1] garrison_plate + jade_bi must NOT activate sustain').toBe(false);
     expect(shieldSyn.activeTiers.some((t) => t.tag === 'seal'), '[R74 F2/P1] garrison_plate + jade_bi must activate seal Tier-1').toBe(true);
     const shieldProf = computeRelicCombatProfile(shieldPair, undefined, CONTENT_PACK, true);
-    expect(shieldProf.battleStartShieldActive, '[R74 F2/P1] garrison_plate (15) + jade_bi (16) + seal Tier-1 (+5) === 36').toBe(36);
-    expect(shieldProf.defenseBp, '[R74 F2/P1] seal Tier-1 offsets garrison_plate +10% incoming dmg to 10500 < 11000').toBe(10500);
+    expect(shieldProf.battleStartShieldActive, '[R74 F2/P1][Batch Q1] garrison_plate (12) + jade_bi (16) + seal Tier-1 (+5) === 33').toBe(33);
+    expect(shieldProf.defenseBp, '[R74 F2/P1][Batch Q1] seal Tier-1 offsets garrison_plate +5% incoming dmg to 10000 < 10500').toBe(10000);
 
     // 3. [R74 F3/P1] All 3 corrode_seep owners' live playstyleTip / CONTENT_PACK description & CODEX #15 row must disclose 0-corrode returning to 0 stacks
     for (const spId of ['corrode_abyss', 'corrode_fume', 'corrode_ruin'] as const) {
@@ -8142,5 +8142,48 @@ describe('CodexDataset static validation', () => {
     expect(parityDoc).not.toContain('src/sim/index.ts:4735-4737');
     expect(unlocksDoc).not.toContain('file:///');
     expect(parityDoc).not.toContain('file:///');
+  });
+
+  // =========================================================================
+  // [Batch Q1] Existing-Catalog Quality RED-FIRST Copy & Data Regression Guards
+  // (R87 P1-2 / P2-1, R89 B4, R90 B-P1-1 / B-P1-2 / B-P2-2, Audit #17)
+  // =========================================================================
+  it('[Batch Q1] enforces echo_seven_chords 0-echo copy disclosure, seal_script charge_lock doc honesty, and tuned Q1 relic/affix data & CODEX sync', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    const skById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const afById = new Map(CODEX_DATASET.affixes.map((a) => [a.id, a]));
+    const relById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // 1. [R90 B-P2-2] echo_seven_chords discloses 0 鸣无追 in both src/data/skills.ts & docs/CODEX.md
+    const sevenChords = skById.get('echo_seven_chords')!;
+    expect(sevenChords.description, '[R90 B-P2-2] echo_seven_chords must disclose ；0 鸣无追').toContain('；0 鸣无追');
+    expect(sevenChords.description.length, '[R90 B-P2-2] echo_seven_chords description stays <= 92 chars').toBeLessThanOrEqual(92);
+    expect(codexDoc, '[R90 B-P2-2] docs/CODEX.md must sync echo_seven_chords description verbatim').toContain(sevenChords.description);
+
+    // 2. [R87 P2-1] docs/CODEX.md #4 & docs/BALANCE.md §0.2 clarify 古篆封能 only blocks gaining new charge (does not silence already-charged ultimates)
+    const sealScriptRow = codexDoc.split('\n').find((l) => l.includes('**#4**') && l.includes('`seal_script`')) ?? '';
+    expect(sealScriptRow, '[R87 P2-1] CODEX #4 seal_script row must exist').not.toBe('');
+    expect(sealScriptRow, '[R87 P2-1] CODEX #4 must not falsely claim 把绝技按死').not.toContain('把绝技按死');
+    expect(sealScriptRow, '[R87 P2-1] CODEX #4 must clarify charge_lock does not block already-charged ultimates').toContain('不阻断已蓄足耗能的绝技');
+    const sealBalanceLine = balanceDoc.split('\n').find((l) => l.includes('- **刻印（土/金/火/水/木）**')) ?? '';
+    expect(sealBalanceLine, '[R87 P2-1] BALANCE §0.2 seal line must exist').not.toBe('');
+    expect(sealBalanceLine, '[R87 P2-1] BALANCE §0.2 must not falsely claim 摁死首领蓄能技').not.toContain('摁死首领蓄能技');
+    expect(sealBalanceLine, '[R87 P2-1] BALANCE §0.2 must clarify charge_lock only blocks new charge').toContain('不阻断已蓄足耗能的绝技');
+
+    // 3. [R90 B-P1-1 / B-P1-2] Tuned Guard & Bond affixes
+    expect(afById.get('affix_iron_scale')!.statMods).toEqual({ atk: 2, spd: 2, hp: -6, def: -2 });
+    expect(afById.get('affix_edged_ward')!.statMods).toEqual({ atk: 3, hp: 6, spd: -1 });
+    expect(afById.get('affix_crisp_chime')!.statMods).toEqual({ spd: 3, atk: 1, hp: -3, def: -1 });
+    expect(afById.get('affix_night_resonance')!.statMods).toEqual({ spd: 5, hp: 12, def: -3 });
+    expect(afById.get('affix_vermilion_seal')!.statMods).toEqual({ hp: 6, atk: 5, spd: 3, def: -3 });
+
+    // 4. [R89 B4 / R87 P1-2 / Audit #17] Tuned Echo & Shield relics
+    expect(relById.get('relic_wutong_se')!.benefit).toEqual({ type: 'damage_mult', clan: 'echo', value: 1.44 });
+    expect(relById.get('relic_wutong_se')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.91 });
+    expect(relById.get('relic_bronze_ruler')!.benefit).toEqual({ type: 'start_shield', value: 14 });
+    expect(relById.get('relic_bronze_ruler')!.drawback).toEqual({ type: 'damage_mult', value: 0.92 });
+    expect(relById.get('relic_garrison_plate')!.benefit).toEqual({ type: 'start_shield', value: 12 });
+    expect(relById.get('relic_garrison_plate')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.05 });
   });
 });

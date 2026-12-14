@@ -197,7 +197,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 16 },
     title: '青铜镇尺',
     conditionLabel: '兽谱累计入谱 16 种夜兽',
-    detail: '开局遗物（普通·战斗）：每战开场首发获得 14 点护盾，全队直接伤害降低 15%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25）。',
+    detail: '开局遗物（普通·战斗）：每战开场首发获得 14 点护盾，全队直接伤害降低 8%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25）。',
   },
   {
     id: 'relic_start_echo_bell',
@@ -362,7 +362,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 42 },
     title: '沉香契炉',
     conditionLabel: '兽谱累计入谱 42 种夜兽（半谱里程碑）',
-    detail: '开局遗物（稀有·结契）：结契成功率提高 22%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%）且不折损攻防气血，入战敌方初始敌意 +30（未安抚时等效抵消 15% 结契率，净 +7%），宜配安抚敌意阵容。',
+    detail: '开局遗物（稀有·结契）：结契成功率提高 22%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%）且不折损攻防气血，入战敌方初始敌意 +26（未安抚时等效抵消 13% 结契率，净 +9%），宜配安抚敌意阵容。',
   },
   {
     id: 'starter_corrode_ruin',

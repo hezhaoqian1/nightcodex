@@ -2725,13 +2725,13 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 5, hits: 2 },
+      { kind: 'damage', power: 5, hits: 2, pierceShield: true },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
-    tags: ['generator', 'multi_hit', 'weakness', 'bond_setup', 'seal', 'fire'],
+    tags: ['generator', 'multi_hit', 'pierce', 'weakness', 'bond_setup', 'seal', 'fire'],
     description:
-      '无耗、+1 充能：泼洒滚烫蜡滴连击敌前排（空顺延后排）2 段各 5 点火伤，落刻 2 层「印记」并附 1 层「虚弱」。',
+      '无耗、+1 充能：泼洒滚烫蜡滴连击敌前排（空顺延后排）2 段各 5 穿盾火伤（不剥盾），落刻 2 层「印记」并附 1 层「虚弱」。',
   },
   {
     id: 'seal_melt_stamp',
@@ -2967,7 +2967,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'multi_hit', 'pierce', 'detonate', 'shield', 'weakness', 'bond_setup', 'echo', 'wood'],
     description:
-      '冷却 2、+1 充能：2 段各 8 穿盾木伤（不剥盾，蓄 45% 余响），留鸣每层追 6 伤（先扣盾、仅耗 1 层），凝 5 盾压 2 虚弱。',
+      '冷却 2、+1 充能：2 段各 8 穿盾木伤（不剥盾，蓄 45% 余响），留鸣每层追 6 伤（先扣盾、仅耗 1 层；0 鸣无追），凝 5 盾压 2 虚弱。',
   },
 
   // --- 残薪族 Batch 7A (ember) — 新增 6 技 ---
