@@ -160,6 +160,9 @@ export function hasOnlyAllowedKeys(
 }
 
 export function readBoundedArrayLength(value: unknown, maxLen: number): number | null {
+  if (typeof maxLen !== 'number' || !Number.isSafeInteger(maxLen) || maxLen < 0) {
+    return null;
+  }
   try {
     if (!Array.isArray(value)) {
       return null;
@@ -185,6 +188,13 @@ export function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
   }
   let isArr: boolean;
   try {
+    if (
+      Object.prototype.hasOwnProperty.call(value, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(value, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(value, 'prototype')
+    ) {
+      return true;
+    }
     isArr = Array.isArray(value);
   } catch {
     return true;
@@ -204,13 +214,6 @@ export function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
       }
     }
     return false;
-  }
-  if (
-    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(value, 'prototype')
-  ) {
-    return true;
   }
   const keys = Object.keys(value);
   for (let i = 0; i < keys.length; i += 1) {
@@ -585,7 +588,16 @@ export function sanitizeChronicleForMeta(
     if (authDifficultySet !== undefined && !authDifficultySet.has(item.difficulty)) {
       continue;
     }
-    clean.push(cloneChronicleEntry(item));
+    const cloned = cloneChronicleEntry(item);
+    if (
+      !isValidChronicleEntry(cloned) ||
+      cloned.maxFloor > bestFloor ||
+      (cloned.outcome === 'victory' && runsCompleted < 1) ||
+      (authDifficultySet !== undefined && !authDifficultySet.has(cloned.difficulty))
+    ) {
+      continue;
+    }
+    clean.push(cloned);
   }
   return clean;
 }
@@ -665,11 +677,17 @@ export function recordRunChronicleEntry(
       }
       const item = list[i];
       if (isValidChronicleEntry(item)) {
-        prevValid.push(cloneChronicleEntry(item));
+        const cloned = cloneChronicleEntry(item);
+        if (isValidChronicleEntry(cloned)) {
+          prevValid.push(cloned);
+        }
       }
     }
   }
   const nextEntry = cloneChronicleEntry(entry);
+  if (!isValidChronicleEntry(nextEntry)) {
+    return prevValid.slice(0, MAX_CHRONICLE_ENTRIES);
+  }
   return [nextEntry, ...prevValid].slice(0, MAX_CHRONICLE_ENTRIES);
 }
 
@@ -845,12 +863,16 @@ export function mergeChronicleEntries(
       if (!isValidChronicleEntry(item)) {
         continue;
       }
-      const key = chronicleEntryFingerprint(item);
+      const cloned = cloneChronicleEntry(item);
+      if (!isValidChronicleEntry(cloned)) {
+        continue;
+      }
+      const key = chronicleEntryFingerprint(cloned);
       if (seen.has(key)) {
         continue;
       }
       seen.add(key);
-      combined.push(cloneChronicleEntry(item));
+      combined.push(cloned);
     }
   };
   pushValid(existing);

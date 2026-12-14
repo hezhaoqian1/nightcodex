@@ -78,6 +78,7 @@ import {
   MAX_ID_LENGTH,
   MAX_META_UNLOCK_NOTICES,
   MAX_RELICS,
+  MAX_SAFE_ID_LIST_SCAN,
   MAX_SAFE_JSON_SCAN_DEPTH,
   MAX_SAFE_META_ARRAY_SCAN,
   compareCodeUnits,
@@ -16637,61 +16638,84 @@ export function hasCodexChanged(prev: CodexSnapshot, next: CodexSnapshot): boole
   if (prev === next) {
     return false;
   }
-  const prevIsObj = isPlainRecord(prev);
-  const nextIsObj = isPlainRecord(next);
-  if (!prevIsObj || !nextIsObj) {
-    return prevIsObj !== nextIsObj;
-  }
-  if (
-    prev['pactedSpeciesCount'] !== next['pactedSpeciesCount'] ||
-    prev['totalSpeciesCount'] !== next['totalSpeciesCount'] ||
-    prev['globalBonusBp'] !== next['globalBonusBp']
-  ) {
-    return true;
-  }
-  const prevEntriesRaw = prev['entries'];
-  const nextEntriesRaw = next['entries'];
-  const prevEntriesIsObj = isPlainRecord(prevEntriesRaw);
-  const nextEntriesIsObj = isPlainRecord(nextEntriesRaw);
-  if (!prevEntriesIsObj || !nextEntriesIsObj) {
-    return prevEntriesIsObj !== nextEntriesIsObj;
-  }
-  const prevKeys = Object.keys(prevEntriesRaw);
-  const nextKeys = Object.keys(nextEntriesRaw);
-  if (prevKeys.length !== nextKeys.length) {
-    return true;
-  }
-  for (const key of nextKeys) {
-    if (!Object.prototype.hasOwnProperty.call(prevEntriesRaw, key)) {
-      return true;
+  try {
+    const prevIsObj = isPlainRecord(prev);
+    const nextIsObj = isPlainRecord(next);
+    if (!prevIsObj || !nextIsObj) {
+      return prevIsObj !== nextIsObj;
     }
-    const p = prevEntriesRaw[key];
-    const n = nextEntriesRaw[key];
-    if (p === n) {
-      continue;
-    }
-    if (!isPlainRecord(p) || !isPlainRecord(n)) {
-      return true;
-    }
-    const pAffixes = Array.isArray(p['discoveredAffixes']) ? p['discoveredAffixes'] : null;
-    const nAffixes = Array.isArray(n['discoveredAffixes']) ? n['discoveredAffixes'] : null;
     if (
-      p['seenCount'] !== n['seenCount'] ||
-      p['pactedCount'] !== n['pactedCount'] ||
-      (pAffixes === null) !== (nAffixes === null) ||
-      (pAffixes !== null && nAffixes !== null && pAffixes.length !== nAffixes.length)
+      prev['pactedSpeciesCount'] !== next['pactedSpeciesCount'] ||
+      prev['totalSpeciesCount'] !== next['totalSpeciesCount'] ||
+      prev['globalBonusBp'] !== next['globalBonusBp']
     ) {
       return true;
     }
-    if (pAffixes !== null && nAffixes !== null) {
-      for (let i = 0; i < nAffixes.length; i += 1) {
-        if (pAffixes[i] !== nAffixes[i]) {
+    const prevEntriesRaw = prev['entries'];
+    const nextEntriesRaw = next['entries'];
+    const prevEntriesIsObj = isPlainRecord(prevEntriesRaw);
+    const nextEntriesIsObj = isPlainRecord(nextEntriesRaw);
+    if (!prevEntriesIsObj || !nextEntriesIsObj) {
+      return prevEntriesIsObj !== nextEntriesIsObj;
+    }
+    const prevKeys = Object.keys(prevEntriesRaw);
+    const nextKeys = Object.keys(nextEntriesRaw);
+    if (prevKeys.length !== nextKeys.length) {
+      return true;
+    }
+    for (const key of nextKeys) {
+      if (!Object.prototype.hasOwnProperty.call(prevEntriesRaw, key)) {
+        return true;
+      }
+      const p = prevEntriesRaw[key];
+      const n = nextEntriesRaw[key];
+      if (p === n) {
+        continue;
+      }
+      if (!isPlainRecord(p) || !isPlainRecord(n)) {
+        return true;
+      }
+      const pRawAffixes = p['discoveredAffixes'];
+      const nRawAffixes = n['discoveredAffixes'];
+      const pIsArr = Array.isArray(pRawAffixes);
+      const nIsArr = Array.isArray(nRawAffixes);
+      if (
+        p['seenCount'] !== n['seenCount'] ||
+        p['pactedCount'] !== n['pactedCount'] ||
+        pIsArr !== nIsArr
+      ) {
+        return true;
+      }
+      if (pIsArr && nIsArr) {
+        if (pRawAffixes === nRawAffixes) {
+          if (readBoundedArrayLength(pRawAffixes, MAX_SAFE_ID_LIST_SCAN) === null) {
+            return true;
+          }
+          continue;
+        }
+        const pLen = readBoundedArrayLength(pRawAffixes, MAX_SAFE_ID_LIST_SCAN);
+        const nLen = readBoundedArrayLength(nRawAffixes, MAX_SAFE_ID_LIST_SCAN);
+        if (pLen === null || nLen === null || pLen !== nLen) {
           return true;
+        }
+        const pList = pRawAffixes as readonly unknown[];
+        const nList = nRawAffixes as readonly unknown[];
+        for (let i = 0; i < nLen; i += 1) {
+          const pHas = Object.prototype.hasOwnProperty.call(pList, i);
+          const nHas = Object.prototype.hasOwnProperty.call(nList, i);
+          if (pHas !== nHas) {
+            return true;
+          }
+          if (pHas && pList[i] !== nList[i]) {
+            return true;
+          }
         }
       }
     }
+    return false;
+  } catch {
+    return true;
   }
-  return false;
 }
 
 export function hasNewRelics(meta: MetaProgress | null, state: RunState): boolean {
@@ -16902,6 +16926,32 @@ export function mergeMetaFromRun(
     }
   }
 
+  let preservedChronicle: readonly RunChronicleEntry[] | undefined;
+  try {
+    const rawPrevChronicle = prev?.chronicle;
+    if (isValidRunChronicle(rawPrevChronicle)) {
+      const clonedChronicle = cloneChronicleEntries(rawPrevChronicle);
+      if (isValidRunChronicle(clonedChronicle)) {
+        preservedChronicle = clonedChronicle;
+      }
+    }
+  } catch {
+    preservedChronicle = undefined;
+  }
+
+  let preservedDifficultyRecords: DifficultyRecordsMap | undefined;
+  try {
+    const rawPrevDiffRecords = prev?.difficultyRecords;
+    if (isValidDifficultyRecords(rawPrevDiffRecords)) {
+      const clonedDiffRecords = cloneDifficultyRecords(rawPrevDiffRecords);
+      if (isValidDifficultyRecords(clonedDiffRecords)) {
+        preservedDifficultyRecords = clonedDiffRecords;
+      }
+    }
+  } catch {
+    preservedDifficultyRecords = undefined;
+  }
+
   return {
     ...mergedBase,
     ...(evaluated !== null
@@ -16923,11 +16973,9 @@ export function mergeMetaFromRun(
       : {}),
     ...(prev?.lastRunSummary !== undefined ? { lastRunSummary: prev.lastRunSummary } : {}),
     ...(preservedLastRunUnlocks !== undefined ? { lastRunUnlocks: preservedLastRunUnlocks } : {}),
-    ...(isValidRunChronicle(prev?.chronicle)
-      ? { chronicle: cloneChronicleEntries(prev.chronicle) }
-      : {}),
-    ...(isValidDifficultyRecords(prev?.difficultyRecords)
-      ? { difficultyRecords: cloneDifficultyRecords(prev.difficultyRecords) }
+    ...(preservedChronicle !== undefined ? { chronicle: preservedChronicle } : {}),
+    ...(preservedDifficultyRecords !== undefined
+      ? { difficultyRecords: preservedDifficultyRecords }
       : {}),
   };
 }

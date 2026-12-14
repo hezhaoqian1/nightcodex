@@ -482,13 +482,9 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
     return picked;
   };
 
-  const packDefaultStarters = pack.defaultStarterSpeciesIds;
-  const packDefaultLen = readBoundedArrayLength(packDefaultStarters, MAX_SAFE_META_ARRAY_SCAN);
-  if (packDefaultLen !== null && packDefaultLen > 0) {
-    const fromPack = pickFrom(packDefaultStarters);
-    if (fromPack.length > 0) {
-      return fromPack;
-    }
+  const fromPack = pickFrom(pack.defaultStarterSpeciesIds);
+  if (fromPack.length > 0) {
+    return fromPack;
   }
 
   const fromDefault = pickFrom(DEFAULT_STARTER_SPECIES_IDS);
@@ -1038,8 +1034,8 @@ export function updateHubSelection(
   const fallbackStarters = resolveDefaultStarterSpeciesIds(pack);
 
   let nextStarterIds: readonly string[];
-  if (safeSelection.starterIds !== undefined) {
-    const rawSelectionStarters = safeSelection.starterIds;
+  const rawSelectionStarters = safeSelection.starterIds;
+  if (rawSelectionStarters !== undefined) {
     const starterLen = readBoundedArrayLength(rawSelectionStarters, 3);
     if (starterLen === null || starterLen < 1) {
       return { ok: false, reason: 'invalid_starter_count' };

@@ -4,19 +4,32 @@ import {
   MAX_CHRONICLE_ENTRIES,
   MAX_ID_ARRAY_LEN,
   MAX_META_UNLOCK_NOTICES,
+  containsUnsafeOwnKey,
+  isValidChronicleEntry,
+  isValidRunChronicle,
+  readBoundedArrayLength,
   sanitizeChronicleForMeta,
 } from '../src/save/chronicleCore';
 import {
+  isValidHubLastRunSummary,
+  normalizeValidatedMetaProgress,
+} from '../src/save/chronicle';
+import {
   createDefaultMetaProgress,
+  exportMetaBackupCode,
+  hasCodexChanged,
+  importMetaBackupCode,
   isValidMetaProgress,
   loadMetaSave,
   mergeChronicleEntries,
   mergeMetaFromRun,
   mergeMetaProgressMonotonic,
   recordRunChronicleEntry,
+  resolveDefaultStarterSpeciesIds,
   saveMetaProgress,
   settleRunToMeta,
   summarizeMetaChronicle,
+  updateHubSelection,
   type HubLastRunSummary,
   type MetaProgress,
   type MetaUnlockNotice,
@@ -949,6 +962,441 @@ describe('R146 Core Audit [AUD-11L-1][P1]: saveMetaProgress & sanitizeChronicleF
         expect(loaded.data.chronicle).toBeUndefined();
         expect(loaded.data.lastRunSummary).toBeNull();
         expect(loaded.data.codex.entries['echo_eave']?.discoveredAffixes).toEqual([]);
+      }
+    });
+  });
+
+  describe('R2 Red-Team Hardening ([P1-1], [P2-1..3], & containsUnsafeOwnKey)', () => {
+    function makeFlippingChronicleEntry(
+      runNumber: number,
+      field: 'partySpeciesIds' | 'relicIds',
+      validReads: number,
+      validValue: readonly string[],
+      flippedValue: readonly string[],
+    ): RunChronicleEntry {
+      const entry: Record<string, unknown> = { ...makeValidChronicleEntry(runNumber) };
+      let reads = 0;
+      Object.defineProperty(entry, field, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          return reads <= validReads ? validValue : flippedValue;
+        },
+      });
+      return entry as unknown as RunChronicleEntry;
+    }
+
+    function makeFlippingSummary(
+      validReads: number,
+      flippedNewlyPacted: readonly string[],
+    ): HubLastRunSummary {
+      const summary: Record<string, unknown> = {
+        outcome: 'victory',
+        floorReached: 5,
+        maxFloors: 5,
+        battlesWon: 4,
+        difficultyId: 'standard',
+        deathCause: null,
+      };
+      let reads = 0;
+      Object.defineProperty(summary, 'newlyPactedSpeciesIds', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          return reads <= validReads ? ['echo_eave'] : flippedNewlyPacted;
+        },
+      });
+      return summary as unknown as HubLastRunSummary;
+    }
+
+    it('[P1-1a] summarizeMetaChronicle drops TOCTOU-flipped entry instead of leaking [""] sentinel', () => {
+      const spy = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const flippingEntry = makeFlippingChronicleEntry(1, 'partySpeciesIds', 1, ['echo_eave'], spy.proxy);
+      const meta: MetaProgress = { ...makeBaseMeta(), chronicle: [flippingEntry] };
+      const t0 = performance.now();
+      const summary = summarizeMetaChronicle(meta, CONTENT_PACK);
+      expect(performance.now() - t0).toBeLessThan(50);
+      expect(spy.didExceedCap()).toBe(false);
+      expect(spy.getIndexReads()).toBe(0);
+      expect(summary.recentRuns).toEqual([]);
+    });
+
+    it('[P1-1b] standalone sanitizeChronicleForMeta and non-terminal settleRunToMeta drop TOCTOU [""] sentinel', () => {
+      const spy1 = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const flipping1 = makeFlippingChronicleEntry(1, 'partySpeciesIds', 1, ['echo_eave'], spy1.proxy);
+      const cleaned = sanitizeChronicleForMeta([flipping1], 5, 2, 4);
+      expect(spy1.didExceedCap()).toBe(false);
+      expect(spy1.getIndexReads()).toBe(0);
+      expect(cleaned).toEqual([]);
+
+      const spy2 = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const flipping2 = makeFlippingChronicleEntry(2, 'relicIds', 1, [CONTENT_PACK.relics[0]!.id], spy2.proxy);
+      const activeRun = createRun(14620, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      const settled = settleRunToMeta(
+        { ...makeBaseMeta(), chronicle: [flipping2] },
+        activeRun,
+        CONTENT_PACK,
+      );
+      expect(spy2.didExceedCap()).toBe(false);
+      expect(spy2.getIndexReads()).toBe(0);
+      expect(settled.chronicle).toEqual([]);
+      expect(isValidMetaProgress(settled, { content: CONTENT_PACK })).toBe(true);
+    });
+
+    it('[P1-1c] recordRunChronicleEntry drops TOCTOU-flipped prevChronicle entry without leaking [""] sentinel', () => {
+      const spy = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const flippingPrev = makeFlippingChronicleEntry(1, 'partySpeciesIds', 1, ['echo_eave'], spy.proxy);
+      const freshEntry = makeValidChronicleEntry(2);
+      const recorded = recordRunChronicleEntry([flippingPrev], freshEntry);
+      expect(spy.didExceedCap()).toBe(false);
+      expect(spy.getIndexReads()).toBe(0);
+      expect(recorded).toEqual([freshEntry]);
+      expect(isValidRunChronicle(recorded)).toBe(true);
+    });
+
+    it('[P1-1d] mergeChronicleEntries prevents BOTH read #2 JSON.stringify DoS AND read #3 [""] sentinel leak', () => {
+      // Read #2 flip (previously fed 100M sparse array into JSON.stringify in chronicleEntryFingerprint)
+      const spyRead2 = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const flipRead2 = makeFlippingChronicleEntry(1, 'partySpeciesIds', 1, ['echo_eave'], spyRead2.proxy);
+      const t0 = performance.now();
+      const merged2 = mergeChronicleEntries([flipRead2], []);
+      expect(performance.now() - t0).toBeLessThan(50);
+      expect(spyRead2.didExceedCap()).toBe(false);
+      expect(spyRead2.getIndexReads()).toBe(0);
+      expect(merged2).toEqual([]);
+
+      // Read #3 flip (previously passed fingerprint on read #2, then leaked [''] on read #3 clone)
+      const spyRead3 = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const flipRead3 = makeFlippingChronicleEntry(1, 'partySpeciesIds', 2, ['echo_eave'], spyRead3.proxy);
+      const t1 = performance.now();
+      const merged3 = mergeChronicleEntries([flipRead3], []);
+      expect(performance.now() - t1).toBeLessThan(50);
+      expect(spyRead3.didExceedCap()).toBe(false);
+      expect(spyRead3.getIndexReads()).toBe(0);
+      expect(merged3 !== undefined && isValidRunChronicle(merged3)).toBe(true);
+      for (const e of merged3 ?? []) {
+        expect(isValidChronicleEntry(e)).toBe(true);
+        expect(e.partySpeciesIds).not.toContain('');
+      }
+    });
+
+    it('[P1-1e] mergeMetaProgressMonotonic -> pickConsistentSummary blocks TOCTOU DoS and [""] sentinel leak', () => {
+      for (const validReads of [1, 2, 3, 4] as const) {
+        const spy = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+        const flippingSummary = makeFlippingSummary(validReads, spy.proxy);
+        const t0 = performance.now();
+        const merged = mergeMetaProgressMonotonic(
+          { ...makeBaseMeta(), lastRunSummary: flippingSummary },
+          makeBaseMeta(),
+          CONTENT_PACK,
+        );
+        expect(performance.now() - t0, `validReads=${String(validReads)}`).toBeLessThan(50);
+        expect(spy.didExceedCap(), `validReads=${String(validReads)}: no spin`).toBe(false);
+        expect(spy.getIndexReads(), `validReads=${String(validReads)}: 0 sparse reads`).toBe(0);
+        if (merged.lastRunSummary !== null && merged.lastRunSummary !== undefined) {
+          expect(isValidHubLastRunSummary(merged.lastRunSummary)).toBe(true);
+          expect(merged.lastRunSummary.newlyPactedSpeciesIds).not.toContain('');
+        }
+        if (validReads === 1) {
+          expect(merged.lastRunSummary).toBeNull();
+        }
+      }
+    });
+
+    it('[P1-1f] normalizeValidatedMetaProgress and exportMetaBackupCode reject post-clone [""] sentinels and invalid post-clone meta', () => {
+      // Direct normalizeValidatedMetaProgress must never leak ['']
+      const spySummary = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const spyChronicle = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const normalized = normalizeValidatedMetaProgress(
+        {
+          ...makeBaseMeta(),
+          lastRunSummary: {
+            outcome: 'victory',
+            floorReached: 5,
+            maxFloors: 5,
+            newlyPactedSpeciesIds: spySummary.proxy,
+            battlesWon: 4,
+            difficultyId: 'standard',
+            deathCause: null,
+          },
+          chronicle: [{ ...makeValidChronicleEntry(1), partySpeciesIds: spyChronicle.proxy }],
+        },
+        CONTENT_PACK,
+      );
+      expect(spySummary.getIndexReads()).toBe(0);
+      expect(spyChronicle.getIndexReads()).toBe(0);
+      expect(normalized.lastRunSummary).toBeNull();
+      expect(normalized.chronicle).toEqual([]);
+
+      // exportMetaBackupCode with TOCTOU flip on chronicle[0].partySpeciesIds
+      const spyExportParty = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const flipExportChronicle = makeFlippingChronicleEntry(
+        1,
+        'partySpeciesIds',
+        2,
+        ['echo_eave'],
+        spyExportParty.proxy,
+      );
+      const exportRes1 = exportMetaBackupCode(
+        { ...makeBaseMeta(), chronicle: [flipExportChronicle] },
+        { content: CONTENT_PACK },
+      );
+      expect(spyExportParty.didExceedCap()).toBe(false);
+      expect(spyExportParty.getIndexReads()).toBe(0);
+      if (exportRes1.ok) {
+        const imported1 = importMetaBackupCode(exportRes1.code, undefined, { content: CONTENT_PACK });
+        expect(imported1.ok, 'exported backup code must always be cleanly importable').toBe(true);
+        if (imported1.ok) {
+          expect(imported1.meta.chronicle ?? []).toEqual([]);
+        }
+      }
+
+      // exportMetaBackupCode with TOCTOU flip producing inconsistent post-clone meta (maxFloor 2 -> 5 with bestFloor=2)
+      // Read #1 containsUnsafeOwnKey, #2 isValidChronicleEntry, #3 isConsistentRunChronicle, #4 cloneChronicleEntry
+      const baseFloor2: MetaProgress = { ...makeBaseMeta(), bestFloor: 2 };
+      const flipMaxFloor: Record<string, unknown> = { ...makeValidChronicleEntry(1), maxFloor: 2 };
+      let mfReads = 0;
+      Object.defineProperty(flipMaxFloor, 'maxFloor', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          mfReads += 1;
+          return mfReads <= 3 ? 2 : 5;
+        },
+      });
+      const exportRes2 = exportMetaBackupCode(
+        { ...baseFloor2, chronicle: [flipMaxFloor as unknown as RunChronicleEntry] },
+        { content: CONTENT_PACK },
+      );
+      expect(mfReads).toBe(4);
+      expect(exportRes2).toEqual({ ok: false, reason: 'invalid_meta' });
+    });
+
+    it('[P1-1g] mergeMetaFromRun single-reads prev.chronicle, never throws on hostile getters, and never leaks [""] sentinel', () => {
+      const run = createRun(14621, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+
+      // Flipping entry partySpeciesIds on clone read must NOT leak ['']
+      const spy = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const flippingEntry = makeFlippingChronicleEntry(1, 'partySpeciesIds', 1, ['echo_eave'], spy.proxy);
+      const merged = mergeMetaFromRun(
+        { ...makeBaseMeta(), chronicle: [flippingEntry] },
+        run,
+        { content: CONTENT_PACK },
+      );
+      expect(spy.didExceedCap()).toBe(false);
+      expect(spy.getIndexReads()).toBe(0);
+      expect(merged.chronicle).toBeUndefined();
+
+      // Single-read getter on prev.chronicle throwing on read #2 succeeds cleanly
+      const singleReadMeta: Record<string, unknown> = { ...makeBaseMeta() };
+      const validChronicle = [makeValidChronicleEntry(1)];
+      let chronicleGetterReads = 0;
+      Object.defineProperty(singleReadMeta, 'chronicle', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          chronicleGetterReads += 1;
+          if (chronicleGetterReads > 1) {
+            throw new Error('prev.chronicle must only be read once');
+          }
+          return validChronicle;
+        },
+      });
+      let mergedSingle!: MetaProgress;
+      expect(() => {
+        mergedSingle = mergeMetaFromRun(singleReadMeta as unknown as MetaProgress, run, {
+          content: CONTENT_PACK,
+        });
+      }).not.toThrow();
+      expect(chronicleGetterReads).toBe(1);
+      expect(mergedSingle.chronicle).toEqual(validChronicle);
+
+      // Throwing getter on prev.chronicle read #1 does not throw uncaught
+      const throwingMeta: Record<string, unknown> = { ...makeBaseMeta() };
+      Object.defineProperty(throwingMeta, 'chronicle', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('prev.chronicle boom');
+        },
+      });
+      let mergedThrowing!: MetaProgress;
+      expect(() => {
+        mergedThrowing = mergeMetaFromRun(throwingMeta as unknown as MetaProgress, run, {
+          content: CONTENT_PACK,
+        });
+      }).not.toThrow();
+      expect(mergedThrowing.chronicle).toBeUndefined();
+    });
+
+    it('[P2-1] bounds hasCodexChanged on 100_000_000 sparse discoveredAffixes and hostile Proxy .length getters', () => {
+      const baseCodex = makeBaseMeta().codex;
+
+      // 1. Two distinct 100M sparse discoveredAffixes arrays -> O(1) fail-closed `true`, 0 index reads
+      const spyA = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const spyB = createCountingArraySpy<string>(makeSparseArray<string>(HUGE_SPARSE_LEN));
+      const codexA = {
+        ...baseCodex,
+        entries: {
+          ...baseCodex.entries,
+          echo_eave: { ...baseCodex.entries['echo_eave']!, discoveredAffixes: spyA.proxy },
+        },
+      };
+      const codexB = {
+        ...baseCodex,
+        entries: {
+          ...baseCodex.entries,
+          echo_eave: { ...baseCodex.entries['echo_eave']!, discoveredAffixes: spyB.proxy },
+        },
+      };
+      const t0 = performance.now();
+      expect(hasCodexChanged(codexA, codexB)).toBe(true);
+      expect(performance.now() - t0).toBeLessThan(50);
+      expect(spyA.didExceedCap()).toBe(false);
+      expect(spyB.didExceedCap()).toBe(false);
+      expect(spyA.getIndexReads()).toBe(0);
+      expect(spyB.getIndexReads()).toBe(0);
+      expect(spyA.getLengthReads()).toBe(1);
+      expect(spyB.getLengthReads()).toBe(1);
+
+      // 2. Hostile Proxy .length getter (throwing & TOCTOU flip 1 -> 100M) -> never throws, fails closed `true`
+      for (const mode of ['throw', 'toctou_flip'] as const) {
+        let lenReads = 0;
+        let idxReads = 0;
+        const hostileProxy = new Proxy(['affix_sharp_fang'], {
+          get(t, prop, receiver) {
+            if (prop === 'length') {
+              lenReads += 1;
+              if (mode === 'throw') throw new Error('hasCodexChanged length boom');
+              return lenReads === 1 ? 1 : HUGE_SPARSE_LEN;
+            }
+            if (typeof prop === 'string' && INDEX_KEY_RE.test(prop)) {
+              idxReads += 1;
+              if (idxReads > FAIL_FAST_INDEX_CAP) {
+                throw new Error('UNBOUNDED_INDEX_SCAN');
+              }
+            }
+            return Reflect.get(t, prop, receiver);
+          },
+        });
+        const hostileCodex = {
+          ...baseCodex,
+          entries: {
+            ...baseCodex.entries,
+            echo_eave: { ...baseCodex.entries['echo_eave']!, discoveredAffixes: hostileProxy },
+          },
+        };
+        const otherCodex = {
+          ...baseCodex,
+          entries: {
+            ...baseCodex.entries,
+            echo_eave: { ...baseCodex.entries['echo_eave']!, discoveredAffixes: ['affix_sharp_fang'] },
+          },
+        };
+        let changed = false;
+        expect(() => {
+          changed = hasCodexChanged(hostileCodex, otherCodex);
+        }, `hasCodexChanged mode=${mode}: must not throw`).not.toThrow();
+        expect(lenReads, `hasCodexChanged mode=${mode}: single-read .length`).toBe(1);
+        expect(idxReads, `hasCodexChanged mode=${mode}: bounded index reads`).toBeLessThanOrEqual(2);
+        if (mode === 'throw') {
+          expect(changed).toBe(true);
+        }
+      }
+
+      // 3. Normal equal vs differing discoveredAffixes still exact
+      const copySame = {
+        ...baseCodex,
+        entries: {
+          ...baseCodex.entries,
+          echo_eave: {
+            ...baseCodex.entries['echo_eave']!,
+            discoveredAffixes: [...baseCodex.entries['echo_eave']!.discoveredAffixes],
+          },
+        },
+      };
+      expect(hasCodexChanged(baseCodex, copySame)).toBe(false);
+    });
+
+    it('[P2-2] single-reads defaultStarterSpeciesIds.length in resolveDefaultStarterSpeciesIds and starterIds in updateHubSelection', () => {
+      // 1. resolveDefaultStarterSpeciesIds single-read .length
+      const starterSpy = createCountingArraySpy<string>(['echo_eave', 'corrode_moss']);
+      const customPack: ContentPack = {
+        ...CONTENT_PACK,
+        defaultStarterSpeciesIds: starterSpy.proxy,
+      };
+      const resolved = resolveDefaultStarterSpeciesIds(customPack);
+      expect(resolved).toEqual(['echo_eave', 'corrode_moss']);
+      expect(starterSpy.getLengthReads()).toBe(1);
+
+      // 2. updateHubSelection single-read selection.starterIds
+      let getterReads = 0;
+      const selection: Record<string, unknown> = {};
+      Object.defineProperty(selection, 'starterIds', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          getterReads += 1;
+          if (getterReads > 1) {
+            throw new Error('selection.starterIds must only be read once');
+          }
+          return ['echo_eave', 'corrode_moss'];
+        },
+      });
+      const selRes = updateHubSelection(
+        makeBaseMeta(),
+        selection as Parameters<typeof updateHubSelection>[1],
+        CONTENT_PACK,
+      );
+      expect(getterReads).toBe(1);
+      expect(selRes.ok).toBe(true);
+    });
+
+    it('[P2-3] rejects NaN, Infinity, negative, fractional, and non-number maxLen in readBoundedArrayLength', () => {
+      const sample = ['a', 'b'];
+      expect(readBoundedArrayLength(sample, Number.NaN)).toBeNull();
+      expect(readBoundedArrayLength(sample, Number.POSITIVE_INFINITY)).toBeNull();
+      expect(readBoundedArrayLength(sample, Number.NEGATIVE_INFINITY)).toBeNull();
+      expect(readBoundedArrayLength(sample, -1)).toBeNull();
+      expect(readBoundedArrayLength(sample, 1.5)).toBeNull();
+      expect(readBoundedArrayLength(sample, '10' as unknown as number)).toBeNull();
+      expect(readBoundedArrayLength(sample, 2)).toBe(2);
+      expect(readBoundedArrayLength([], 0)).toBe(0);
+    });
+
+    it('[Bonus] containsUnsafeOwnKey rejects length=65537 arrays with smuggled __proto__ AND in-memory arrays with own non-index unsafe keys', () => {
+      // 1. Oversized array (65537 > 65536) with smuggled __proto__ at index 65536 -> rejected O(1) with 0 index reads
+      const smuggled = Object.create(null) as Record<string, unknown>;
+      Object.defineProperty(smuggled, '__proto__', {
+        value: { polluted: true },
+        enumerable: true,
+        configurable: true,
+      });
+      const oversizedArr = makeSparseArray<unknown>(65537, { 65536: smuggled });
+      const oversizedSpy = createCountingArraySpy<unknown>(oversizedArr);
+      expect(containsUnsafeOwnKey(oversizedSpy.proxy)).toBe(true);
+      expect(oversizedSpy.getIndexReads()).toBe(0);
+
+      // 2. Small in-memory arrays carrying own non-index '__proto__', 'constructor', or 'prototype' properties
+      for (const unsafeKey of ['__proto__', 'constructor', 'prototype'] as const) {
+        const arr: unknown[] = ['safe_element'];
+        Object.defineProperty(arr, unsafeKey, {
+          value: { evil: true },
+          enumerable: true,
+          configurable: true,
+        });
+        expect(
+          containsUnsafeOwnKey(arr),
+          `array with own ${unsafeKey} property must be rejected`,
+        ).toBe(true);
       }
     });
   });

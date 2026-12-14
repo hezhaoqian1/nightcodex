@@ -32,6 +32,7 @@ import {
   MAX_NOTICE_DETAIL_LEN,
   MAX_NOTICE_TITLE_LEN,
   MAX_RELICS,
+  MAX_SAFE_ID_LIST_SCAN,
   MAX_SAFE_META_ARRAY_SCAN,
   MIN_VALID_CODEX_TOTAL_SPECIES,
   cloneChronicleEntries,
@@ -356,7 +357,10 @@ export function summarizeMetaChronicle(
       }
       const entry = chronicleList[i];
       if (isValidChronicleEntry(entry) && unlockedDifficultySet.has(entry.difficulty)) {
-        recentRuns.push(cloneChronicleEntry(entry));
+        const cloned = cloneChronicleEntry(entry);
+        if (isValidChronicleEntry(cloned) && unlockedDifficultySet.has(cloned.difficulty)) {
+          recentRuns.push(cloned);
+        }
       }
     }
   }
@@ -1211,11 +1215,25 @@ function cloneCodexSnapshotCanonical(
     const key = keys[i]!;
     const entry = codex.entries[key];
     if (entry !== undefined) {
+      const rawAffixes = entry.discoveredAffixes;
+      const affixLen = readBoundedArrayLength(rawAffixes, MAX_SAFE_ID_LIST_SCAN);
+      const copiedAffixes: string[] = [];
+      if (affixLen !== null) {
+        const list = rawAffixes as readonly unknown[];
+        for (let j = 0; j < affixLen; j += 1) {
+          if (Object.prototype.hasOwnProperty.call(list, j)) {
+            copiedAffixes.push(list[j] as string);
+          }
+        }
+      } else {
+        copiedAffixes.push('');
+      }
+      copiedAffixes.sort(compareCodeUnits);
       const cleanEntry: CodexEntry = {
         speciesId: entry.speciesId,
         seenCount: entry.seenCount,
         pactedCount: entry.pactedCount,
-        discoveredAffixes: [...entry.discoveredAffixes].sort(compareCodeUnits),
+        discoveredAffixes: copiedAffixes,
       };
       entries[key] = cleanEntry;
       if (cleanEntry.pactedCount > 0) {
@@ -1350,7 +1368,20 @@ export function normalizeValidatedMetaProgress(
 ): MetaProgress {
   const pack = isSafePackContent(content) ? content : CONTENT_PACK;
   const codex = cloneCodexSnapshotCanonical(meta.codex, countSafePackSpecies(pack));
-  const unlockedRelicIds = [...meta.unlockedRelicIds].sort(compareCodeUnits);
+  const rawUnlockedRelics = meta.unlockedRelicIds;
+  const unlockedRelicsLen = readBoundedArrayLength(rawUnlockedRelics, MAX_SAFE_META_ARRAY_SCAN);
+  const unlockedRelicIds: string[] = [];
+  if (unlockedRelicsLen !== null) {
+    const list = rawUnlockedRelics as readonly unknown[];
+    for (let i = 0; i < unlockedRelicsLen; i += 1) {
+      if (Object.prototype.hasOwnProperty.call(list, i)) {
+        unlockedRelicIds.push(list[i] as string);
+      }
+    }
+  } else {
+    unlockedRelicIds.push('');
+  }
+  unlockedRelicIds.sort(compareCodeUnits);
   const bestFloor = meta.bestFloor;
   const runsCompleted = meta.runsCompleted;
   const runsAttempted = meta.runsAttempted;
@@ -1381,13 +1412,25 @@ export function normalizeValidatedMetaProgress(
     meta.selectedDifficultyId,
     unlockedDifficultySet,
   );
-  const lastRunSummary =
-    meta.lastRunSummary !== undefined && meta.lastRunSummary !== null
-      ? cloneHubLastRunSummary(meta.lastRunSummary)
-      : null;
-  const lastRunUnlocks = Array.isArray(meta.lastRunUnlocks)
-    ? cloneMetaUnlockNotices(meta.lastRunUnlocks)
-    : [];
+  const rawLastRunSummary = meta.lastRunSummary;
+  let lastRunSummary: HubLastRunSummary | null = null;
+  if (rawLastRunSummary !== undefined && rawLastRunSummary !== null) {
+    const clonedSummary = cloneHubLastRunSummary(rawLastRunSummary);
+    if (isValidHubLastRunSummary(clonedSummary)) {
+      lastRunSummary = clonedSummary;
+    }
+  }
+  const rawLastRunUnlocks = meta.lastRunUnlocks;
+  const lastRunUnlocks =
+    rawLastRunUnlocks !== undefined
+      ? cloneMetaUnlockNotices(rawLastRunUnlocks).filter((n) => isValidMetaUnlockNotice(n))
+      : [];
+  const rawChronicle = meta.chronicle;
+  const normalizedChronicle =
+    rawChronicle !== undefined
+      ? cloneChronicleEntries(rawChronicle).filter((entry) => isValidChronicleEntry(entry))
+      : undefined;
+  const rawDifficultyRecords = meta.difficultyRecords;
 
   return {
     codex,
@@ -1404,9 +1447,9 @@ export function normalizeValidatedMetaProgress(
     selectedDifficultyId,
     lastRunSummary,
     lastRunUnlocks,
-    ...(meta.chronicle !== undefined ? { chronicle: cloneChronicleEntries(meta.chronicle) } : {}),
-    ...(meta.difficultyRecords !== undefined
-      ? { difficultyRecords: cloneDifficultyRecords(meta.difficultyRecords) }
+    ...(normalizedChronicle !== undefined ? { chronicle: normalizedChronicle } : {}),
+    ...(rawDifficultyRecords !== undefined
+      ? { difficultyRecords: cloneDifficultyRecords(rawDifficultyRecords) }
       : {}),
   };
 }
@@ -1634,17 +1677,22 @@ export function mergeMetaProgressMonotonic(
     if (
       candidate !== undefined &&
       candidate !== null &&
-      isValidHubLastRunSummary(candidate) &&
-      isConsistentHubLastRunSummary(
-        candidate,
-        mergedCodex,
-        bestFloor,
-        runsCompleted,
-        runsAttempted,
-        authDifficultySet,
-      )
+      isValidHubLastRunSummary(candidate)
     ) {
-      return cloneHubLastRunSummary(candidate);
+      const cloned = cloneHubLastRunSummary(candidate);
+      if (
+        isValidHubLastRunSummary(cloned) &&
+        isConsistentHubLastRunSummary(
+          cloned,
+          mergedCodex,
+          bestFloor,
+          runsCompleted,
+          runsAttempted,
+          authDifficultySet,
+        )
+      ) {
+        return cloned;
+      }
     }
     return null;
   };
@@ -1668,19 +1716,24 @@ export function mergeMetaProgressMonotonic(
         continue;
       }
       const notice = arr[i];
+      if (!isValidMetaUnlockNotice(notice)) {
+        continue;
+      }
+      const clonedNotice = cloneMetaUnlockNotices([notice])[0];
       if (
-        isValidMetaUnlockNotice(notice) &&
-        !seenNoticeIds.has(notice.id) &&
+        clonedNotice !== undefined &&
+        isValidMetaUnlockNotice(clonedNotice) &&
+        !seenNoticeIds.has(clonedNotice.id) &&
         isConsistentMetaUnlockNotice(
-          notice,
+          clonedNotice,
           authRuleById,
           authStarterSet,
           authRelicSet,
           authDifficultySet,
         )
       ) {
-        seenNoticeIds.add(notice.id);
-        mergedNotices.push(notice);
+        seenNoticeIds.add(clonedNotice.id);
+        mergedNotices.push(clonedNotice);
       }
     }
   };
@@ -1982,6 +2035,14 @@ export function exportMetaBackupCode(
   }
   try {
     const clean = normalizeValidatedMetaProgress(meta, options?.content);
+    if (
+      !isValidMetaProgress(clean, {
+        content: options?.content,
+        allowSavePayloadWrapper: false,
+      })
+    ) {
+      return { ok: false, reason: 'invalid_meta' };
+    }
     const json = JSON.stringify(canonicalizeForJson(clean));
     if (json.length > MAX_BACKUP_JSON_CHARS) {
       return { ok: false, reason: 'oversized' };
