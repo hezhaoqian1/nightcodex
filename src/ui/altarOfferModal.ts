@@ -384,7 +384,7 @@ function buildOfferSignature(offer: AltarOfferModalView): string {
 let nextAltarModalTitleId = 1;
 
 const ALTAR_BLESSING_TOKEN_RE =
-  /(?:（(?:合计|保底|最多|至少)\s*[+-]?\d+[^（）]*）|[+-]\d+(?:\.\d+)?%?(?:\s*(?:气血|护盾|充能|层|回合|点))?)/g;
+  /(?:（(?:合计|保底|最多|至少)\s*[+-]?\d[^（）]*）|[+-]\d+(?:\.\d+)?%?(?:\s*(?:气血|护盾|充能|层|回合|点))?)/g;
 const ALTAR_COST_TOKEN_RE = /(?:最大气血\s*\d+%|共损\s*\d+\s*气血|(?<!\d)\d+\s*气血)/g;
 
 export function mountAltarOfferModal(
