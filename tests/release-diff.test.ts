@@ -3591,4 +3591,55 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
     );
     expect(actual).toBe(expected);
   });
+
+  it('Commit 19d (F7): formatDiffMarkdownReport rejects non-boolean headBudgets.ok & gates.ok and snapshots chunk.status once', () => {
+    const baseManifest = makeManifest({ packageVersion: '0.1.0' });
+    const headManifest = makeManifest({
+      packageVersion: '0.2.0',
+      chunkSizes: { 'sim-core': { rawBytes: 240_000, gzipBytes: 60_000 } },
+    });
+    const realReport = diffReleaseManifests(baseManifest, headManifest, {
+      thresholds: { failOnBudget: true, maxJsRawDeltaKb: 500 },
+    });
+
+    // Non-boolean headBudgets.ok ('false') must throw clean Error (NOT render PASS and hide violations!)
+    expect(() =>
+      formatDiffMarkdownReport({
+        ...realReport,
+        headBudgets: {
+          ...realReport.headBudgets,
+          ok: 'false' as unknown as boolean,
+        },
+      }),
+    ).toThrow(/Invalid release diff report\.headBudgets\.ok/i);
+
+    // Non-boolean gates.ok ('false') must throw clean Error (NOT render PASS!)
+    expect(() =>
+      formatDiffMarkdownReport({
+        ...realReport,
+        gates: {
+          ...realReport.gates,
+          ok: 'false' as unknown as boolean,
+        },
+      }),
+    ).toThrow(/Invalid release diff report\.gates\.ok/i);
+
+    // Flipping chunk.status getter ('regressed' on read 1, 'unchanged' on read 2) must snapshot once
+    let statusReads = 0;
+    const simChunk = realReport.chunkDiffs.find((c) => c.chunkName === 'sim-core')!;
+    const flippingChunk = {
+      ...simChunk,
+      get status(): typeof simChunk.status {
+        statusReads += 1;
+        return statusReads === 1 ? 'regressed' : 'unchanged';
+      },
+    };
+    const md = formatDiffMarkdownReport(
+      { ...realReport, chunkDiffs: [flippingChunk] },
+      { includeUnchangedChunks: false },
+    );
+    expect(statusReads).toBe(1);
+    expect(md).toContain('| `sim-core` | regressed |');
+    expect(md).not.toContain('| `sim-core` | unchanged |');
+  });
 });

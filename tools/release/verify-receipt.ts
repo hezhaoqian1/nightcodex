@@ -2548,29 +2548,62 @@ function tryVerifyArchiveWithPreVerifiedHint(
   if (!isPlainObject(hint)) {
     return null;
   }
-  const hintSha = hint['archiveSha256'];
-  const hintVerifyRaw = hint['archiveVerify'];
-  if (typeof hintSha !== 'string' || !SHA256_HEX_RE.test(hintSha) || !isPlainObject(hintVerifyRaw)) {
+  let hintSha: unknown;
+  let hintVerifyRaw: unknown;
+  let rawHintCap: unknown;
+  let hvOk: unknown;
+  let hvMode: unknown;
+  let hvBudgetsOk: unknown;
+  let hvErrors: unknown;
+  let hvArchiveSha256: unknown;
+  let hvArchiveBytes: unknown;
+  let hvFileCount: unknown;
+  let hvAggregateSha256: unknown;
+  let hvPackageName: unknown;
+  let hvPackageVersion: unknown;
+  try {
+    hintSha = hint['archiveSha256'];
+    hintVerifyRaw = hint['archiveVerify'];
+    if (
+      typeof hintSha !== 'string' ||
+      !SHA256_HEX_RE.test(hintSha) ||
+      !isPlainObject(hintVerifyRaw)
+    ) {
+      return null;
+    }
+    rawHintCap = hint['verifiedMaxUncompressedBytes'];
+    hvOk = hintVerifyRaw['ok'];
+    hvMode = hintVerifyRaw['mode'];
+    hvBudgetsOk = hintVerifyRaw['budgetsOk'];
+    hvErrors = hintVerifyRaw['errors'];
+    hvArchiveSha256 = hintVerifyRaw['archiveSha256'];
+    hvArchiveBytes = hintVerifyRaw['archiveBytes'];
+    hvFileCount = hintVerifyRaw['fileCount'];
+    hvAggregateSha256 = hintVerifyRaw['aggregateSha256'];
+    hvPackageName = hintVerifyRaw['packageName'];
+    hvPackageVersion = hintVerifyRaw['packageVersion'];
+  } catch {
     return null;
   }
-  const hv = hintVerifyRaw as unknown as ReleaseVerifyReport;
   if (
-    hv.ok !== true ||
-    hv.mode !== 'verify' ||
-    hv.budgetsOk !== true ||
-    !Array.isArray(hv.errors) ||
-    hv.errors.length > 0 ||
-    hv.archiveSha256 !== hintSha ||
-    !Number.isSafeInteger(hv.archiveBytes) ||
-    hv.archiveBytes <= 0 ||
-    !Number.isSafeInteger(hv.fileCount) ||
-    hv.fileCount <= 0 ||
-    typeof hv.aggregateSha256 !== 'string' ||
-    !SHA256_HEX_RE.test(hv.aggregateSha256) ||
-    typeof hv.packageName !== 'string' ||
-    hv.packageName.length === 0 ||
-    typeof hv.packageVersion !== 'string' ||
-    hv.packageVersion.length === 0
+    hvOk !== true ||
+    hvMode !== 'verify' ||
+    hvBudgetsOk !== true ||
+    !Array.isArray(hvErrors) ||
+    hvErrors.length > 0 ||
+    hvArchiveSha256 !== hintSha ||
+    typeof hvArchiveBytes !== 'number' ||
+    !Number.isSafeInteger(hvArchiveBytes) ||
+    hvArchiveBytes <= 0 ||
+    typeof hvFileCount !== 'number' ||
+    !Number.isSafeInteger(hvFileCount) ||
+    hvFileCount <= 0 ||
+    typeof hvAggregateSha256 !== 'string' ||
+    !SHA256_HEX_RE.test(hvAggregateSha256) ||
+    typeof hvPackageName !== 'string' ||
+    hvPackageName.length === 0 ||
+    typeof hvPackageVersion !== 'string' ||
+    hvPackageVersion.length === 0
   ) {
     return null;
   }
@@ -2583,7 +2616,6 @@ function tryVerifyArchiveWithPreVerifiedHint(
     return null;
   }
   const effectiveCap = maxArchiveUncompressedBytes ?? DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES;
-  const rawHintCap = hint['verifiedMaxUncompressedBytes'];
   if (
     rawHintCap !== undefined &&
     (typeof rawHintCap !== 'number' || !Number.isSafeInteger(rawHintCap) || rawHintCap <= 0)
@@ -2592,7 +2624,7 @@ function tryVerifyArchiveWithPreVerifiedHint(
   }
   const hintVerifiedCap =
     rawHintCap !== undefined ? rawHintCap : DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES;
-  if (hintVerifiedCap > effectiveCap || hv.archiveBytes > effectiveCap) {
+  if (hintVerifiedCap > effectiveCap || hvArchiveBytes > effectiveCap) {
     return null;
   }
 
@@ -2611,7 +2643,7 @@ function tryVerifyArchiveWithPreVerifiedHint(
       return null;
     }
     const fdSize = Number(fstat.size);
-    if (!Number.isSafeInteger(fdSize) || fdSize !== hv.archiveBytes) {
+    if (!Number.isSafeInteger(fdSize) || fdSize !== hvArchiveBytes) {
       return null;
     }
     const hash = crypto.createHash('sha256');
@@ -2622,12 +2654,12 @@ function tryVerifyArchiveWithPreVerifiedHint(
         break;
       }
       actualArchBytes += readNow;
-      if (actualArchBytes > hv.archiveBytes) {
+      if (actualArchBytes > hvArchiveBytes) {
         return null;
       }
       hash.update(chunk.subarray(0, readNow));
     }
-    if (actualArchBytes !== hv.archiveBytes) {
+    if (actualArchBytes !== hvArchiveBytes) {
       return null;
     }
     actualArchSha = hash.digest('hex');
@@ -2699,10 +2731,10 @@ function tryVerifyArchiveWithPreVerifiedHint(
     sha256FilePath: resolvedSha256Path,
     archiveBytes: actualArchBytes,
     archiveSha256: actualArchSha,
-    packageName: hv.packageName,
-    packageVersion: hv.packageVersion,
-    fileCount: hv.fileCount,
-    aggregateSha256: hv.aggregateSha256,
+    packageName: hvPackageName,
+    packageVersion: hvPackageVersion,
+    fileCount: hvFileCount,
+    aggregateSha256: hvAggregateSha256,
     budgetsOk: true,
     durationMs: roundMs(performance.now() - verifyStart),
     errors: [],
@@ -2759,17 +2791,78 @@ function verifyReleaseReceiptInternal(
       verifiedArchiveManifest: null,
     };
   }
-  const rawBundleDir = options.bundleDir ?? null;
-  const safeRawReceiptPath = formatUntrustedValue(options.receiptPath);
+  let rawReceiptPath: unknown;
+  let rawBundleDirInput: unknown;
+  let rawScreenshotsDirInput: unknown;
+  let rawRequireScreenshotsInput: unknown;
+  let rawRequireFullInput: unknown;
+  let rawRequireSmokeInput: unknown;
+  let rawMaxReceiptBytesInput: unknown;
+  let rawMaxArchiveUncompressedBytes: unknown;
+  let rawPreVerifiedArchive: unknown;
+  try {
+    rawReceiptPath = options.receiptPath;
+    rawBundleDirInput = options.bundleDir;
+    rawScreenshotsDirInput = options.screenshotsDir;
+    rawRequireScreenshotsInput = options.requireScreenshots;
+    rawRequireFullInput = options.requireFull;
+    rawRequireSmokeInput = options.requireSmoke;
+    rawMaxReceiptBytesInput = options.maxReceiptBytes;
+    rawMaxArchiveUncompressedBytes = options.maxArchiveUncompressedBytes;
+    rawPreVerifiedArchive = options.preVerifiedArchive;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    const configErr = `Invalid verify options: failed reading option property (${msg}).`;
+    return {
+      report: {
+        ok: false,
+        resolutionMode: 'in-place',
+        receiptPath: '[Object]',
+        bundleDir: null,
+        receiptMode: null,
+        packageName: null,
+        packageVersion: null,
+        archivePath: null,
+        sha256FilePath: null,
+        archiveSha256: null,
+        aggregateSha256: null,
+        smokeIncluded: false,
+        archiveVerify: null,
+        screenshots: {
+          checked: false,
+          ok: true,
+          required: false,
+          resolvedDir: null,
+          files: [],
+          errors: [],
+        },
+        checks: [
+          {
+            id: 'receipt-file',
+            ok: false,
+            status: 'failed',
+            summary: 'FAIL (invalid configuration)',
+            errors: [configErr],
+          },
+        ],
+        durationMs: roundMs(performance.now() - start),
+        errors: [configErr],
+      },
+      verifiedArchiveManifest: null,
+    };
+  }
+  const rawBundleDir = (rawBundleDirInput ?? null) as string | null;
+  const safeRawReceiptPath = formatUntrustedValue(rawReceiptPath);
   const safeRawBundleDir: string | null =
     rawBundleDir !== null ? formatUntrustedValue(rawBundleDir) : null;
-  const rawScreenshotsDir = options.screenshotsDir ?? null;
+  const rawScreenshotsDir = (rawScreenshotsDirInput ?? null) as string | null;
   const rawRequireScreenshots: unknown =
-    options.requireScreenshots !== undefined ? options.requireScreenshots : false;
-  const rawRequireFull: unknown = options.requireFull !== undefined ? options.requireFull : false;
-  const rawRequireSmoke: unknown = options.requireSmoke !== undefined ? options.requireSmoke : false;
-  const maxReceiptBytes = options.maxReceiptBytes ?? MAX_RECEIPT_FILE_BYTES;
-  const rawMaxArchiveUncompressedBytes: unknown = options.maxArchiveUncompressedBytes;
+    rawRequireScreenshotsInput !== undefined ? rawRequireScreenshotsInput : false;
+  const rawRequireFull: unknown =
+    rawRequireFullInput !== undefined ? rawRequireFullInput : false;
+  const rawRequireSmoke: unknown =
+    rawRequireSmokeInput !== undefined ? rawRequireSmokeInput : false;
+  const maxReceiptBytes = (rawMaxReceiptBytesInput ?? MAX_RECEIPT_FILE_BYTES) as number;
   const resolutionMode: ReceiptVerificationMode =
     rawBundleDir !== null || rawScreenshotsDir !== null ? 'relocated' : 'in-place';
 
@@ -2851,7 +2944,7 @@ function verifyReleaseReceiptInternal(
   const validatedMaxArchiveUncompressedBytes = rawMaxArchiveUncompressedBytes as number | undefined;
 
   // Stage 1: Receipt file inspection & JSON parsing.
-  const readResult = readReceiptJsonFile(options.receiptPath, maxReceiptBytes);
+  const readResult = readReceiptJsonFile(rawReceiptPath as string, maxReceiptBytes);
   if (!readResult.ok) {
     checks.push({
       id: 'receipt-file',
@@ -3168,11 +3261,11 @@ function verifyReleaseReceiptInternal(
 
   if (archiveErrors.length === 0 && resolvedArchivePath !== null && resolvedSha256Path !== null) {
     archiveVerifyReport =
-      !needManifest && options.preVerifiedArchive !== undefined
+      !needManifest && rawPreVerifiedArchive !== undefined
         ? tryVerifyArchiveWithPreVerifiedHint(
             resolvedArchivePath,
             resolvedSha256Path,
-            options.preVerifiedArchive,
+            rawPreVerifiedArchive,
             validatedMaxArchiveUncompressedBytes,
           )
         : null;
@@ -3230,7 +3323,7 @@ function verifyReleaseReceiptInternal(
       archiveVerifyReport.aggregateSha256 !== parsedReceipt.aggregateSha256
     ) {
       provenanceErrors.push(
-        `Aggregate SHA-256 mismatch vs receipt: receipt=${parsedReceipt.aggregateSha256}, verified=${String(archiveVerifyReport.aggregateSha256)}.`,
+        `Aggregate SHA-256 mismatch vs receipt: receipt=${parsedReceipt.aggregateSha256}, verified=${formatUntrustedValue(archiveVerifyReport.aggregateSha256)}.`,
       );
     }
     if (
@@ -3238,7 +3331,7 @@ function verifyReleaseReceiptInternal(
       archiveVerifyReport.packageName !== parsedReceipt.packageName
     ) {
       provenanceErrors.push(
-        `Package name mismatch vs receipt: receipt="${parsedReceipt.packageName}", verified="${String(archiveVerifyReport.packageName)}".`,
+        `Package name mismatch vs receipt: receipt="${parsedReceipt.packageName}", verified="${formatUntrustedValue(archiveVerifyReport.packageName)}".`,
       );
     }
     if (
@@ -3246,7 +3339,7 @@ function verifyReleaseReceiptInternal(
       archiveVerifyReport.packageVersion !== parsedReceipt.packageVersion
     ) {
       provenanceErrors.push(
-        `Package version mismatch vs receipt: receipt="${parsedReceipt.packageVersion}", verified="${String(archiveVerifyReport.packageVersion)}".`,
+        `Package version mismatch vs receipt: receipt="${parsedReceipt.packageVersion}", verified="${formatUntrustedValue(archiveVerifyReport.packageVersion)}".`,
       );
     }
 
@@ -3254,7 +3347,7 @@ function verifyReleaseReceiptInternal(
       const p = parsedReceipt.pack;
       if (p.archiveSha256 !== null && p.archiveSha256 !== archiveVerifyReport.archiveSha256) {
         provenanceErrors.push(
-          `Receipt pack.archiveSha256 mismatch vs verified archive: pack=${p.archiveSha256}, verified=${archiveVerifyReport.archiveSha256}.`,
+          `Receipt pack.archiveSha256 mismatch vs verified archive: pack=${p.archiveSha256}, verified=${formatUntrustedValue(archiveVerifyReport.archiveSha256)}.`,
         );
       }
       if (
@@ -3262,7 +3355,7 @@ function verifyReleaseReceiptInternal(
         p.aggregateSha256 !== archiveVerifyReport.aggregateSha256
       ) {
         provenanceErrors.push(
-          `Receipt pack.aggregateSha256 mismatch vs verified archive: pack=${p.aggregateSha256}, verified=${String(archiveVerifyReport.aggregateSha256)}.`,
+          `Receipt pack.aggregateSha256 mismatch vs verified archive: pack=${p.aggregateSha256}, verified=${formatUntrustedValue(archiveVerifyReport.aggregateSha256)}.`,
         );
       }
       if (p.packageName !== null && p.packageName !== archiveVerifyReport.packageName) {

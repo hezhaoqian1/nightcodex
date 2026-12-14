@@ -1413,9 +1413,11 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
   };
   const pkgName = sanitizeMarkdownInline(assertNonEmptyStrField(input.packageName, 'packageName'));
   const pkgVer = sanitizeMarkdownInline(assertNonEmptyStrField(input.packageVersion, 'packageVersion'));
-  if (input.mode !== 'fast' && input.mode !== 'full') {
-    throw new Error(`Invalid mode "${formatUntrustedValue(input.mode)}" (expected "fast" or "full").`);
+  const rawMode: unknown = input.mode;
+  if (rawMode !== 'fast' && rawMode !== 'full') {
+    throw new Error(`Invalid mode "${formatUntrustedValue(rawMode)}" (expected "fast" or "full").`);
   }
+  const mode = rawMode;
   const archiveFile = sanitizeMarkdownInline(
     assertNonEmptyStrField(input.archiveFilename, 'archiveFilename'),
   );
@@ -1428,51 +1430,60 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
   const archSha = sanitizeMarkdownInline(
     assertNonEmptyStrField(input.archiveSha256, 'archiveSha256'),
   );
+  const rawArchiveBytes: unknown = input.archiveBytes;
   if (
-    typeof input.archiveBytes !== 'number' ||
-    !Number.isSafeInteger(input.archiveBytes) ||
-    input.archiveBytes < 0
+    typeof rawArchiveBytes !== 'number' ||
+    !Number.isSafeInteger(rawArchiveBytes) ||
+    rawArchiveBytes < 0
   ) {
     throw new Error(
-      `Invalid archiveBytes "${formatUntrustedValue(input.archiveBytes)}" (expected non-negative safe integer).`,
+      `Invalid archiveBytes "${formatUntrustedValue(rawArchiveBytes)}" (expected non-negative safe integer).`,
     );
   }
+  const archiveBytes = rawArchiveBytes;
+  const rawArchiveFileCount: unknown = input.archiveFileCount;
   if (
-    typeof input.archiveFileCount !== 'number' ||
-    !Number.isSafeInteger(input.archiveFileCount) ||
-    input.archiveFileCount < 0
+    typeof rawArchiveFileCount !== 'number' ||
+    !Number.isSafeInteger(rawArchiveFileCount) ||
+    rawArchiveFileCount < 0
   ) {
     throw new Error(
-      `Invalid archiveFileCount "${formatUntrustedValue(input.archiveFileCount)}" (expected non-negative safe integer).`,
+      `Invalid archiveFileCount "${formatUntrustedValue(rawArchiveFileCount)}" (expected non-negative safe integer).`,
     );
   }
-  if (typeof input.budgetsOk !== 'boolean') {
+  const archiveFileCount = rawArchiveFileCount;
+  const rawBudgetsOk: unknown = input.budgetsOk;
+  if (typeof rawBudgetsOk !== 'boolean') {
     throw new Error(
-      `Invalid budgetsOk "${formatUntrustedValue(input.budgetsOk)}" (expected boolean).`,
+      `Invalid budgetsOk "${formatUntrustedValue(rawBudgetsOk)}" (expected boolean).`,
     );
   }
-  const archiveKb = roundKb(bytesToDecimalKb(input.archiveBytes)).toFixed(2);
+  const budgetsOk = rawBudgetsOk;
+  const archiveKb = roundKb(bytesToDecimalKb(archiveBytes)).toFixed(2);
   let smoke: ReleaseNotesSmokeSummary | null = null;
-  if (input.smoke !== undefined && input.smoke !== null) {
-    const rawSmoke: unknown = input.smoke;
+  const rawSmoke: unknown = input.smoke;
+  if (rawSmoke !== undefined && rawSmoke !== null) {
     if (!isPlainObject(rawSmoke)) {
       throw new Error(
         `Invalid smoke summary "${formatUntrustedValue(rawSmoke)}" (expected plain object or null).`,
       );
     }
-    if (typeof rawSmoke['ok'] !== 'boolean') {
+    const rawSmokeOk = rawSmoke['ok'];
+    if (typeof rawSmokeOk !== 'boolean') {
       throw new Error(
-        `Invalid smoke.ok "${formatUntrustedValue(rawSmoke['ok'])}" (expected boolean).`,
+        `Invalid smoke.ok "${formatUntrustedValue(rawSmokeOk)}" (expected boolean).`,
       );
     }
-    if (rawSmoke['rootPreviewOk'] !== null && typeof rawSmoke['rootPreviewOk'] !== 'boolean') {
+    const rawRootPreviewOk = rawSmoke['rootPreviewOk'];
+    if (rawRootPreviewOk !== null && typeof rawRootPreviewOk !== 'boolean') {
       throw new Error(
-        `Invalid smoke.rootPreviewOk "${formatUntrustedValue(rawSmoke['rootPreviewOk'])}" (expected boolean or null).`,
+        `Invalid smoke.rootPreviewOk "${formatUntrustedValue(rawRootPreviewOk)}" (expected boolean or null).`,
       );
     }
-    if (rawSmoke['subpathOk'] !== null && typeof rawSmoke['subpathOk'] !== 'boolean') {
+    const rawSubpathOk = rawSmoke['subpathOk'];
+    if (rawSubpathOk !== null && typeof rawSubpathOk !== 'boolean') {
       throw new Error(
-        `Invalid smoke.subpathOk "${formatUntrustedValue(rawSmoke['subpathOk'])}" (expected boolean or null).`,
+        `Invalid smoke.subpathOk "${formatUntrustedValue(rawSubpathOk)}" (expected boolean or null).`,
       );
     }
     const rawDevParity = rawSmoke['devParityStatus'];
@@ -1539,17 +1550,17 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       });
     }
     smoke = {
-      ok: rawSmoke['ok'],
-      rootPreviewOk: rawSmoke['rootPreviewOk'],
-      subpathOk: rawSmoke['subpathOk'],
+      ok: rawSmokeOk,
+      rootPreviewOk: rawRootPreviewOk,
+      subpathOk: rawSubpathOk,
       devParityStatus: rawDevParity,
       screenshots: validatedShots,
     };
   }
 
   let diff: ReleaseNotesDiffSummary | null = null;
-  if (input.diff !== undefined && input.diff !== null) {
-    const rawDiff: unknown = input.diff;
+  const rawDiff: unknown = input.diff;
+  if (rawDiff !== undefined && rawDiff !== null) {
     if (!isPlainObject(rawDiff)) {
       throw new Error(
         `Invalid diff summary "${formatUntrustedValue(rawDiff)}" (expected plain object or null).`,
@@ -1635,9 +1646,10 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
         value['utilizationPct'],
         `${field}.utilizationPct`,
       );
-      if (typeof value['overBudget'] !== 'boolean') {
+      const rawOverBudget = value['overBudget'];
+      if (typeof rawOverBudget !== 'boolean') {
         throw new Error(
-          `Invalid diff.${field}.overBudget "${formatUntrustedValue(value['overBudget'])}" (expected boolean).`,
+          `Invalid diff.${field}.overBudget "${formatUntrustedValue(rawOverBudget)}" (expected boolean).`,
         );
       }
       return {
@@ -1645,13 +1657,13 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
         limitDecimalKb,
         headroomDecimalKb,
         utilizationPct,
-        overBudget: value['overBudget'],
+        overBudget: rawOverBudget,
       };
     };
 
     let validatedBudgets: ReleaseNotesBudgetHeadroomSummary | null = null;
-    if (rawDiff['budgets'] !== undefined && rawDiff['budgets'] !== null) {
-      const rawBudgets = rawDiff['budgets'];
+    const rawBudgets = rawDiff['budgets'];
+    if (rawBudgets !== undefined && rawBudgets !== null) {
       if (!isPlainObject(rawBudgets)) {
         throw new Error(
           `Invalid diff.budgets "${formatUntrustedValue(rawBudgets)}" (expected plain object or null).`,
@@ -1666,8 +1678,8 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     }
 
     let validatedChunkDiffs: readonly ReleaseNotesChunkDiffEntry[] | null = null;
-    if (rawDiff['chunkDiffs'] !== undefined && rawDiff['chunkDiffs'] !== null) {
-      const rawChunkDiffs = rawDiff['chunkDiffs'];
+    const rawChunkDiffs = rawDiff['chunkDiffs'];
+    if (rawChunkDiffs !== undefined && rawChunkDiffs !== null) {
       if (!Array.isArray(rawChunkDiffs)) {
         throw new Error(
           `Invalid diff.chunkDiffs "${formatUntrustedValue(rawChunkDiffs)}" (expected array or null).`,
@@ -1697,9 +1709,10 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
           }
           return v;
         };
-        if (typeof entry['overBudget'] !== 'boolean') {
+        const rawChunkOverBudget = entry['overBudget'];
+        if (typeof rawChunkOverBudget !== 'boolean') {
           throw new Error(
-            `Invalid diff.chunkDiffs[${i}].overBudget "${formatUntrustedValue(entry['overBudget'])}" (expected boolean).`,
+            `Invalid diff.chunkDiffs[${i}].overBudget "${formatUntrustedValue(rawChunkOverBudget)}" (expected boolean).`,
           );
         }
         chunksOut.push({
@@ -1711,7 +1724,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
           deltaGzipKb: requireFinite(entry['deltaGzipKb'], 'deltaGzipKb'),
           rawHeadroomKb: requireFinite(entry['rawHeadroomKb'], 'rawHeadroomKb'),
           gzipHeadroomKb: requireFinite(entry['gzipHeadroomKb'], 'gzipHeadroomKb'),
-          overBudget: entry['overBudget'],
+          overBudget: rawChunkOverBudget,
         });
       }
       validatedChunkDiffs = chunksOut;
@@ -1723,8 +1736,8 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     );
 
     let validatedGates: readonly ReleaseNotesGateCheck[] | null = null;
-    if (rawDiff['gates'] !== undefined && rawDiff['gates'] !== null) {
-      const rawGates = rawDiff['gates'];
+    const rawGates = rawDiff['gates'];
+    if (rawGates !== undefined && rawGates !== null) {
       if (!Array.isArray(rawGates)) {
         throw new Error(
           `Invalid diff.gates "${formatUntrustedValue(rawGates)}" (expected array or null).`,
@@ -1742,13 +1755,14 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
           );
         }
         const id = assertNonEmptyStrField(entry['id'], `diff.gates[${i}].id`);
-        if (typeof entry['ok'] !== 'boolean') {
+        const rawGateOk = entry['ok'];
+        if (typeof rawGateOk !== 'boolean') {
           throw new Error(
-            `Invalid diff.gates[${i}].ok "${formatUntrustedValue(entry['ok'])}" (expected boolean).`,
+            `Invalid diff.gates[${i}].ok "${formatUntrustedValue(rawGateOk)}" (expected boolean).`,
           );
         }
         const message = assertNonEmptyStrField(entry['message'], `diff.gates[${i}].message`);
-        gatesOut.push({ id, ok: entry['ok'], message });
+        gatesOut.push({ id, ok: rawGateOk, message });
       }
       validatedGates = gatesOut;
     }
@@ -1820,14 +1834,14 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
   lines.push('## Release Summary');
   lines.push('');
   lines.push(`- **Package**: \`${pkgName}@${pkgVer}\``);
-  lines.push(`- **Mode**: \`${input.mode}\``);
+  lines.push(`- **Mode**: \`${mode}\``);
   lines.push(`- **BuildSHA**: \`${aggSha}\``);
   lines.push(`- **ArchiveSHA**: \`${archSha}\``);
   lines.push(
-    `- **Archive**: \`${archiveFile}\` (\`${input.archiveBytes} B\` / \`${archiveKb} kB\`, \`${input.archiveFileCount}\` files)`,
+    `- **Archive**: \`${archiveFile}\` (\`${archiveBytes} B\` / \`${archiveKb} kB\`, \`${archiveFileCount}\` files)`,
   );
   lines.push(`- **Checksum Sidecar**: \`${sha256File}\``);
-  lines.push(`- **Budgets**: \`${input.budgetsOk ? 'PASS' : 'FAIL'}\``);
+  lines.push(`- **Budgets**: \`${budgetsOk ? 'PASS' : 'FAIL'}\``);
   lines.push(`- **Preview Smoke**: \`${smoke !== null ? (smoke.ok ? 'PASS' : 'FAIL') : 'NOT INCLUDED'}\``);
 
   if (diff !== null) {
@@ -2450,32 +2464,75 @@ export function verifyReleaseBundleWithManifest(
       verifiedArchiveManifest: null,
     };
   }
-  const rawRequireFull: unknown = options.requireFull !== undefined ? options.requireFull : false;
-  const rawRequireSmoke: unknown = options.requireSmoke !== undefined ? options.requireSmoke : false;
+  let rawBundleDirInput: unknown;
+  let rawRequireFullInput: unknown;
+  let rawRequireSmokeInput: unknown;
+  let rawRequireScreenshotsInput: unknown;
+  let rawMaxManifestBytesInput: unknown;
+  let rawMaxFileBytesInput: unknown;
+  let rawMaxReceiptBytesInput: unknown;
+  let maxArchiveUncompressedBytes: unknown;
+  try {
+    rawBundleDirInput = options.bundleDir;
+    rawRequireFullInput = options.requireFull;
+    rawRequireSmokeInput = options.requireSmoke;
+    rawRequireScreenshotsInput = options.requireScreenshots;
+    rawMaxManifestBytesInput = options.maxManifestBytes;
+    rawMaxFileBytesInput = options.maxFileBytes;
+    rawMaxReceiptBytesInput = options.maxReceiptBytes;
+    maxArchiveUncompressedBytes = options.maxArchiveUncompressedBytes;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+    return {
+      report: {
+        ok: false,
+        bundleDir: '[Object]',
+        receiptPath: `[Object]/${NORMALIZED_RECEIPT_FILENAME}`,
+        manifestPath: `[Object]/${SHA256SUMS_FILENAME}`,
+        releaseNotesPath: `[Object]/${RELEASE_NOTES_FILENAME}`,
+        packageName: null,
+        packageVersion: null,
+        receiptMode: null,
+        archiveSha256: null,
+        aggregateSha256: null,
+        sha256SumsSha256: null,
+        verifiedFileCount: 0,
+        screenshotCount: 0,
+        manifestVerification: null,
+        receiptVerification: null,
+        durationMs: roundMs(performance.now() - start),
+        errors: [`Invalid verify options: failed reading option property (${msg}).`],
+      },
+      verifiedArchiveManifest: null,
+    };
+  }
+  const rawRequireFull: unknown = rawRequireFullInput !== undefined ? rawRequireFullInput : false;
+  const rawRequireSmoke: unknown = rawRequireSmokeInput !== undefined ? rawRequireSmokeInput : false;
   const rawRequireScreenshots: unknown =
-    options.requireScreenshots !== undefined ? options.requireScreenshots : false;
-  const maxManifestBytes = options.maxManifestBytes ?? DEFAULT_MAX_MANIFEST_BYTES;
-  const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_BUNDLE_FILE_BYTES;
-  const maxReceiptBytes = options.maxReceiptBytes ?? MAX_RECEIPT_FILE_BYTES;
-  const maxArchiveUncompressedBytes = options.maxArchiveUncompressedBytes;
+    rawRequireScreenshotsInput !== undefined ? rawRequireScreenshotsInput : false;
+  const maxManifestBytes = (rawMaxManifestBytesInput ?? DEFAULT_MAX_MANIFEST_BYTES) as number;
+  const maxFileBytes = (rawMaxFileBytesInput ?? DEFAULT_MAX_BUNDLE_FILE_BYTES) as number;
+  const maxReceiptBytes = (rawMaxReceiptBytesInput ?? MAX_RECEIPT_FILE_BYTES) as number;
 
-  const isStringBundleDir = typeof options.bundleDir === 'string';
-  const fallbackBundleDir = isStringBundleDir
-    ? options.bundleDir
-    : formatUntrustedValue(options.bundleDir);
+  const stringBundleDir: string | null = typeof rawBundleDirInput === 'string' ? rawBundleDirInput : null;
+  const fallbackBundleDir =
+    stringBundleDir !== null ? stringBundleDir : formatUntrustedValue(rawBundleDirInput);
   const fallbackBase =
-    isStringBundleDir && options.bundleDir.trim().length > 0
-      ? path.resolve(options.bundleDir)
+    stringBundleDir !== null && stringBundleDir.trim().length > 0
+      ? path.resolve(stringBundleDir)
       : fallbackBundleDir;
-  const fallbackReceiptPath = isStringBundleDir
-    ? path.join(fallbackBase, NORMALIZED_RECEIPT_FILENAME)
-    : `${fallbackBundleDir}/${NORMALIZED_RECEIPT_FILENAME}`;
-  const fallbackManifestPath = isStringBundleDir
-    ? path.join(fallbackBase, SHA256SUMS_FILENAME)
-    : `${fallbackBundleDir}/${SHA256SUMS_FILENAME}`;
-  const fallbackReleaseNotesPath = isStringBundleDir
-    ? path.join(fallbackBase, RELEASE_NOTES_FILENAME)
-    : `${fallbackBundleDir}/${RELEASE_NOTES_FILENAME}`;
+  const fallbackReceiptPath =
+    stringBundleDir !== null
+      ? path.join(fallbackBase, NORMALIZED_RECEIPT_FILENAME)
+      : `${fallbackBundleDir}/${NORMALIZED_RECEIPT_FILENAME}`;
+  const fallbackManifestPath =
+    stringBundleDir !== null
+      ? path.join(fallbackBase, SHA256SUMS_FILENAME)
+      : `${fallbackBundleDir}/${SHA256SUMS_FILENAME}`;
+  const fallbackReleaseNotesPath =
+    stringBundleDir !== null
+      ? path.join(fallbackBase, RELEASE_NOTES_FILENAME)
+      : `${fallbackBundleDir}/${RELEASE_NOTES_FILENAME}`;
 
   const configErrors: string[] = [];
   if (typeof rawRequireFull !== 'boolean') {
@@ -2510,7 +2567,9 @@ export function verifyReleaseBundleWithManifest(
   }
   if (
     maxArchiveUncompressedBytes !== undefined &&
-    (!Number.isSafeInteger(maxArchiveUncompressedBytes) || maxArchiveUncompressedBytes <= 0)
+    (typeof maxArchiveUncompressedBytes !== 'number' ||
+      !Number.isSafeInteger(maxArchiveUncompressedBytes) ||
+      maxArchiveUncompressedBytes <= 0)
   ) {
     configErrors.push(
       `Invalid maxArchiveUncompressedBytes "${formatUntrustedValue(maxArchiveUncompressedBytes)}" (expected positive safe integer).`,
@@ -2543,9 +2602,10 @@ export function verifyReleaseBundleWithManifest(
   const requireFull = rawRequireFull as boolean;
   const requireSmoke = rawRequireSmoke as boolean;
   const requireScreenshots = rawRequireScreenshots as boolean;
+  const validatedMaxArchiveUncompressedBytes = maxArchiveUncompressedBytes as number | undefined;
 
   // Step 1: Validate bundle directory (read-only; intentionally NO assertSafeOutDir so arbitrary relocated dirs work).
-  const dirCheck = validateRegularDirectory(options.bundleDir, 'Bundle directory');
+  const dirCheck = validateRegularDirectory(rawBundleDirInput as string, 'Bundle directory');
   if (!dirCheck.ok) {
     return {
       report: {
@@ -2606,7 +2666,9 @@ export function verifyReleaseBundleWithManifest(
     requireSmoke,
     requireScreenshots,
     maxReceiptBytes,
-    ...(maxArchiveUncompressedBytes !== undefined ? { maxArchiveUncompressedBytes } : {}),
+    ...(validatedMaxArchiveUncompressedBytes !== undefined
+      ? { maxArchiveUncompressedBytes: validatedMaxArchiveUncompressedBytes }
+      : {}),
   });
   const receiptVerification = receiptRes.report;
   for (const err of receiptVerification.errors) {
@@ -3369,11 +3431,15 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
       `Invalid bundle options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  const rawForce: unknown = options.force !== undefined ? options.force : false;
-  const rawRequireFull: unknown = options.requireFull !== undefined ? options.requireFull : false;
-  const rawRequireSmoke: unknown = options.requireSmoke !== undefined ? options.requireSmoke : false;
+  const rawForceInput: unknown = options.force;
+  const rawRequireFullInput: unknown = options.requireFull;
+  const rawRequireSmokeInput: unknown = options.requireSmoke;
+  const rawRequireScreenshotsInput: unknown = options.requireScreenshots;
+  const rawForce: unknown = rawForceInput !== undefined ? rawForceInput : false;
+  const rawRequireFull: unknown = rawRequireFullInput !== undefined ? rawRequireFullInput : false;
+  const rawRequireSmoke: unknown = rawRequireSmokeInput !== undefined ? rawRequireSmokeInput : false;
   const rawRequireScreenshots: unknown =
-    options.requireScreenshots !== undefined ? options.requireScreenshots : false;
+    rawRequireScreenshotsInput !== undefined ? rawRequireScreenshotsInput : false;
   if (typeof rawForce !== 'boolean') {
     throw new Error(`Invalid force "${formatUntrustedValue(rawForce)}" (expected boolean).`);
   }
@@ -3396,8 +3462,12 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   const requireFull = rawRequireFull;
   const requireSmoke = rawRequireSmoke;
   const requireScreenshots = rawRequireScreenshots;
-  const maxReceiptBytes = options.maxReceiptBytes ?? MAX_RECEIPT_FILE_BYTES;
-  const rawRepoRoot: unknown = options.repoRoot !== undefined ? options.repoRoot : REPO_ROOT;
+  const rawMaxReceiptBytesOpt = options.maxReceiptBytes;
+  const rawMaxArchiveUncompressedBytesOpt = options.maxArchiveUncompressedBytes;
+  const rawPreVerifiedArchiveOpt = options.preVerifiedArchive;
+  const maxReceiptBytes = rawMaxReceiptBytesOpt ?? MAX_RECEIPT_FILE_BYTES;
+  const rawRepoRootInput: unknown = options.repoRoot;
+  const rawRepoRoot: unknown = rawRepoRootInput !== undefined ? rawRepoRootInput : REPO_ROOT;
   if (!isCleanNonEmptyString(rawRepoRoot)) {
     throw new Error(
       `Invalid repoRoot "${formatUntrustedValue(rawRepoRoot)}" (expected non-empty directory path without NUL or ASCII control characters).`,
@@ -3413,37 +3483,41 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   }
 
   // Step 1: Validate CLI/API paths & --out-dir upfront BEFORE touching filesystem.
-  if (!isCleanNonEmptyString(options.receiptPath)) {
+  const rawReceiptPath: unknown = options.receiptPath;
+  if (!isCleanNonEmptyString(rawReceiptPath)) {
     throw new Error('Receipt path must be a non-empty valid ".json" file path.');
   }
-  assertRawFileNotDirPath(options.receiptPath, 'receipt path');
-  assertValidWindowsPath(options.receiptPath, options.receiptPath, 'receipt path');
+  assertRawFileNotDirPath(rawReceiptPath, 'receipt path');
+  assertValidWindowsPath(rawReceiptPath, rawReceiptPath, 'receipt path');
 
-  if (!isCleanNonEmptyString(options.outDir)) {
+  const rawOutDir: unknown = options.outDir;
+  if (!isCleanNonEmptyString(rawOutDir)) {
     throw new Error('Output directory (--out-dir) must be a non-empty valid path.');
   }
-  assertValidWindowsPath(options.outDir, options.outDir, '--out-dir');
+  assertValidWindowsPath(rawOutDir, rawOutDir, '--out-dir');
 
-  if (options.sourceBundleDir !== undefined && options.sourceBundleDir !== null) {
-    if (!isCleanNonEmptyString(options.sourceBundleDir)) {
+  const rawSourceBundleDir: unknown = options.sourceBundleDir;
+  if (rawSourceBundleDir !== undefined && rawSourceBundleDir !== null) {
+    if (!isCleanNonEmptyString(rawSourceBundleDir)) {
       throw new Error('Option --source-bundle-dir must be a non-empty valid directory path.');
     }
     assertValidWindowsPath(
-      options.sourceBundleDir,
-      options.sourceBundleDir,
+      rawSourceBundleDir,
+      rawSourceBundleDir,
       '--source-bundle-dir',
     );
   }
 
-  if (options.screenshotsDir !== undefined && options.screenshotsDir !== null) {
-    if (!isCleanNonEmptyString(options.screenshotsDir)) {
+  const rawScreenshotsDir: unknown = options.screenshotsDir;
+  if (rawScreenshotsDir !== undefined && rawScreenshotsDir !== null) {
+    if (!isCleanNonEmptyString(rawScreenshotsDir)) {
       throw new Error('Option --screenshots-dir must be a non-empty valid directory path.');
     }
-    assertValidWindowsPath(options.screenshotsDir, options.screenshotsDir, '--screenshots-dir');
+    assertValidWindowsPath(rawScreenshotsDir, rawScreenshotsDir, '--screenshots-dir');
   }
 
-  const resolvedOutDir = path.resolve(resolvedRepoRoot, options.outDir);
-  assertValidWindowsPath(resolvedOutDir, options.outDir, '--out-dir');
+  const resolvedOutDir = path.resolve(resolvedRepoRoot, rawOutDir);
+  assertValidWindowsPath(resolvedOutDir, rawOutDir, '--out-dir');
   // Ensure existing ancestors of --out-dir do not traverse a forbidden symlink/junction BEFORE assertSafeOutDir.
   const outAncestorCheck = findForbiddenSymlinkAncestor(resolvedOutDir, resolvedRepoRoot);
   if (outAncestorCheck.kind === 'symlink') {
@@ -3459,8 +3533,8 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   const canonicalOutDir = assertSafeOutDir(resolvedOutDir, resolvedRepoRoot);
 
   const outCandidates = [resolvedOutDir, canonicalOutDir];
-  const resolvedReceiptInput = path.resolve(resolvedRepoRoot, options.receiptPath);
-  assertValidWindowsPath(resolvedReceiptInput, options.receiptPath, 'receipt path');
+  const resolvedReceiptInput = path.resolve(resolvedRepoRoot, rawReceiptPath);
+  assertValidWindowsPath(resolvedReceiptInput, rawReceiptPath, 'receipt path');
   assertNoOverlapWithOutDir(
     outCandidates,
     [resolvedReceiptInput, safeRealpath(resolvedReceiptInput)],
@@ -3470,9 +3544,9 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   );
 
   let resolvedSrcBundle: string | null = null;
-  if (options.sourceBundleDir !== undefined && options.sourceBundleDir !== null) {
-    resolvedSrcBundle = path.resolve(resolvedRepoRoot, options.sourceBundleDir);
-    assertValidWindowsPath(resolvedSrcBundle, options.sourceBundleDir, '--source-bundle-dir');
+  if (rawSourceBundleDir !== undefined && rawSourceBundleDir !== null) {
+    resolvedSrcBundle = path.resolve(resolvedRepoRoot, rawSourceBundleDir as string);
+    assertValidWindowsPath(resolvedSrcBundle, rawSourceBundleDir as string, '--source-bundle-dir');
     assertNoOverlapWithOutDir(
       outCandidates,
       [resolvedSrcBundle, safeRealpath(resolvedSrcBundle)],
@@ -3483,9 +3557,9 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   }
 
   let resolvedShots: string | null = null;
-  if (options.screenshotsDir !== undefined && options.screenshotsDir !== null) {
-    resolvedShots = path.resolve(resolvedRepoRoot, options.screenshotsDir);
-    assertValidWindowsPath(resolvedShots, options.screenshotsDir, '--screenshots-dir');
+  if (rawScreenshotsDir !== undefined && rawScreenshotsDir !== null) {
+    resolvedShots = path.resolve(resolvedRepoRoot, rawScreenshotsDir as string);
+    assertValidWindowsPath(resolvedShots, rawScreenshotsDir as string, '--screenshots-dir');
     assertNoOverlapWithOutDir(
       outCandidates,
       [resolvedShots, safeRealpath(resolvedShots)],
@@ -3503,12 +3577,12 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
     requireFull,
     requireSmoke,
     requireScreenshots,
-    ...(options.maxReceiptBytes !== undefined ? { maxReceiptBytes: options.maxReceiptBytes } : {}),
-    ...(options.maxArchiveUncompressedBytes !== undefined
-      ? { maxArchiveUncompressedBytes: options.maxArchiveUncompressedBytes }
+    ...(rawMaxReceiptBytesOpt !== undefined ? { maxReceiptBytes: rawMaxReceiptBytesOpt } : {}),
+    ...(rawMaxArchiveUncompressedBytesOpt !== undefined
+      ? { maxArchiveUncompressedBytes: rawMaxArchiveUncompressedBytesOpt }
       : {}),
-    ...(options.preVerifiedArchive !== undefined
-      ? { preVerifiedArchive: options.preVerifiedArchive }
+    ...(rawPreVerifiedArchiveOpt !== undefined
+      ? { preVerifiedArchive: rawPreVerifiedArchiveOpt }
       : {}),
   });
 
@@ -3646,7 +3720,7 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
 
   const maxArchiveBytes = Math.max(
     DEFAULT_MAX_BUNDLE_FILE_BYTES,
-    options.maxArchiveUncompressedBytes ?? DEFAULT_MAX_BUNDLE_FILE_BYTES,
+    rawMaxArchiveUncompressedBytesOpt ?? DEFAULT_MAX_BUNDLE_FILE_BYTES,
   );
   const archiveRead = readRegularFileSafe({
     filePath: sourceArchivePath,
@@ -3907,15 +3981,15 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
       requireFull,
       requireSmoke,
       requireScreenshots,
-      ...(options.maxReceiptBytes !== undefined ? { maxReceiptBytes: options.maxReceiptBytes } : {}),
-      ...(options.maxArchiveUncompressedBytes !== undefined
-        ? { maxArchiveUncompressedBytes: options.maxArchiveUncompressedBytes }
+      ...(rawMaxReceiptBytesOpt !== undefined ? { maxReceiptBytes: rawMaxReceiptBytesOpt } : {}),
+      ...(rawMaxArchiveUncompressedBytesOpt !== undefined
+        ? { maxArchiveUncompressedBytes: rawMaxArchiveUncompressedBytesOpt }
         : {}),
       preVerifiedArchive: {
         archiveSha256,
         archiveVerify,
         verifiedMaxUncompressedBytes:
-          options.maxArchiveUncompressedBytes ?? DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+          rawMaxArchiveUncompressedBytesOpt ?? DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
       },
     });
     if (!stagedVerification.ok) {

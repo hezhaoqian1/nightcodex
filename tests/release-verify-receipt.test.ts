@@ -2302,4 +2302,83 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       ).toBe(true);
     }
   });
+
+  it('Commit 19d (F1): verifyReleaseReceipt snapshots options & preVerifiedArchive once, never crashes with TypeError, and blocks policy-gate downgrade', () => {
+    const tmp = makeTempDir('nightcodex-vr-c19d-');
+    try {
+      const archive = createSyntheticArchive(tmp);
+      const fastReceipt = writeReceipt(
+        path.join(tmp, 'fast-receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+      const fullReceipt = writeReceipt(
+        path.join(tmp, 'full-receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false, screenshots: null }),
+      );
+      const archiveVerify = verifyReleaseArchive({
+        archivePath: archive.archivePath,
+        sha256FilePath: archive.sha256FilePath,
+      });
+      expect(archiveVerify.ok).toBe(true);
+
+      // 1a. Flipping preVerifiedArchive.archiveVerify.packageName getter must NOT throw uncaught TypeError
+      let pkgReads = 0;
+      const hostileVerify = {
+        ...archiveVerify,
+        get packageName(): string {
+          pkgReads += 1;
+          return pkgReads <= 2 ? archiveVerify.packageName! : ({ toString: null } as unknown as string);
+        },
+      };
+      const hintRes = verifyReleaseReceipt({
+        receiptPath: fullReceipt,
+        preVerifiedArchive: {
+          archiveSha256: archive.archiveSha256,
+          archiveVerify: hostileVerify,
+        },
+      });
+      expect(hintRes.ok, hintRes.errors.join('\n')).toBe(true);
+      expect(pkgReads).toBe(1);
+
+      // 1b. Throwing preVerifiedArchive getter must fall back gracefully (never throw out of verifyReleaseReceipt)
+      const throwingHintRes = verifyReleaseReceipt({
+        receiptPath: fullReceipt,
+        preVerifiedArchive: {
+          get archiveSha256(): string {
+            throw new Error('hostile hint boom');
+          },
+          archiveVerify,
+        } as unknown as Parameters<typeof verifyReleaseReceipt>[0]['preVerifiedArchive'],
+      });
+      expect(throwingHintRes.ok, throwingHintRes.errors.join('\n')).toBe(true);
+
+      // 1c. One-shot flipping requireFull getter (true on read 1, false on read 2) MUST NOT silently downgrade policy gate on a fast receipt!
+      let reqFullReads = 0;
+      const policyRes = verifyReleaseReceipt({
+        receiptPath: fastReceipt,
+        get requireFull(): boolean {
+          reqFullReads += 1;
+          return reqFullReads === 1 ? true : false;
+        },
+      });
+      expect(reqFullReads).toBe(1);
+      expect(policyRes.ok).toBe(false);
+      expect(
+        policyRes.errors.some((e) => /mode.*full|--require-full/i.test(e)),
+        policyRes.errors.join('\n'),
+      ).toBe(true);
+
+      // 1d. Throwing getter on options itself must return structured FAIL (invalid configuration), never throw out of verifyReleaseReceipt
+      const throwingOptRes = verifyReleaseReceipt({
+        get receiptPath(): string {
+          throw new Error('options getter exploded');
+        },
+      });
+      expect(throwingOptRes.ok).toBe(false);
+      expect(throwingOptRes.checks[0]?.summary).toBe('FAIL (invalid configuration)');
+      expect(throwingOptRes.errors.some((e) => /options getter exploded/i.test(e))).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

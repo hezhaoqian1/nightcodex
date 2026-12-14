@@ -3513,4 +3513,166 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
       }).toThrow(/Invalid CLI argument/i);
     }
   });
+
+  it('Commit 19d (F3): renderReleaseNotesMarkdown, verifyReleaseBundle, and bundleReleaseArtifacts snapshot inputs once without TypeError, policy downgrade, or GFM status flips', () => {
+    // 3a. renderReleaseNotesMarkdown: flipping getters on archiveBytes, budgets, chunkDiffs.overBudget, gates.ok
+    let archBytesReads = 0;
+    let fileCountReads = 0;
+    let modeReads = 0;
+    let overBudgetReads = 0;
+    let gateOkReads = 0;
+    let chunksArrReads = 0;
+    let gatesArrReads = 0;
+    const notes = renderReleaseNotesMarkdown({
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      get mode(): 'fast' | 'full' {
+        modeReads += 1;
+        return modeReads === 1 ? 'full' : ('broken' as 'full');
+      },
+      aggregateSha256: 'a'.repeat(64),
+      archiveSha256: 'b'.repeat(64),
+      archiveFilename: 'nightcodex-0.1.0.tar.gz',
+      sha256Filename: 'nightcodex-0.1.0.tar.gz.sha256',
+      get archiveBytes(): number {
+        archBytesReads += 1;
+        return archBytesReads === 1 ? 24_500 : (Symbol('x') as unknown as number);
+      },
+      get archiveFileCount(): number {
+        fileCountReads += 1;
+        return fileCountReads === 1 ? 16 : (Symbol('y') as unknown as number);
+      },
+      budgetsOk: true,
+      smoke: null,
+      diff: {
+        basePackageName: 'nightcodex',
+        basePackageVersion: '0.0.9',
+        baseAggregateSha256: 'c'.repeat(64),
+        headAggregateSha256: 'a'.repeat(64),
+        jsRawBaseKb: 100,
+        jsRawHeadKb: 105,
+        jsRawDeltaKb: 5,
+        jsGzipBaseKb: 30,
+        jsGzipHeadKb: 31,
+        jsGzipDeltaKb: 1,
+        addedChunks: 0,
+        removedChunks: 0,
+        regressedChunks: 1,
+        improvedChunks: 0,
+        unchangedChunks: 0,
+        get chunkDiffs() {
+          chunksArrReads += 1;
+          return chunksArrReads === 1
+            ? [
+                {
+                  chunkName: 'sim-core',
+                  status: 'regressed' as const,
+                  baseRawKb: 100,
+                  headRawKb: 105,
+                  deltaRawKb: 5,
+                  deltaGzipKb: 1,
+                  rawHeadroomKb: 50,
+                  gzipHeadroomKb: 20,
+                  get overBudget(): boolean {
+                    overBudgetReads += 1;
+                    return overBudgetReads === 1 ? false : ('false' as unknown as boolean);
+                  },
+                },
+              ]
+            : null;
+        },
+        get gates() {
+          gatesArrReads += 1;
+          return gatesArrReads === 1
+            ? [
+                {
+                  id: 'max-js-raw-delta-kb',
+                  get ok(): boolean {
+                    gateOkReads += 1;
+                    return gateOkReads === 1 ? false : ('false' as unknown as boolean);
+                  },
+                  message: 'exceeded threshold',
+                },
+              ]
+            : null;
+        },
+      },
+    });
+    expect(archBytesReads).toBe(1);
+    expect(fileCountReads).toBe(1);
+    expect(modeReads).toBe(1);
+    expect(chunksArrReads).toBe(1);
+    expect(gatesArrReads).toBe(1);
+    expect(overBudgetReads).toBe(1);
+    expect(gateOkReads).toBe(1);
+    expect(notes).toContain('| `sim-core` | regressed | 100.00 | 105.00 | +5.00 | +1.00 | +50.00 | +20.00 | OK |');
+    expect(notes).toContain('| `max-js-raw-delta-kb` | FAIL | exceeded threshold |');
+
+    // 3b. verifyReleaseBundle: flipping bundleDir & requireFull getters must NEVER throw raw TypeError or silently downgrade policy
+    let bDirReads = 0;
+    const flipDirRes = verifyReleaseBundle({
+      get bundleDir(): string {
+        bDirReads += 1;
+        return bDirReads === 1 ? path.join(os.tmpdir(), 'nonexistent-c19d-bundle') : (null as unknown as string);
+      },
+    });
+    expect(bDirReads).toBe(1);
+    expect(flipDirRes.ok).toBe(false);
+
+    const throwingBundleRes = verifyReleaseBundle({
+      get bundleDir(): string {
+        throw new Error('bundleDir getter boom');
+      },
+    });
+    expect(throwingBundleRes.ok).toBe(false);
+    expect(throwingBundleRes.errors.some((e) => /bundleDir getter boom/i.test(e))).toBe(true);
+
+    // 3c. verifyReleaseBundle policy-gate downgrade check on real fast bundle
+    const tmp = makeTempDir('nightcodex-bundle-c19d-');
+    try {
+      const archive = createSyntheticArchive(tmp);
+      const fastReceipt = writeReceipt(
+        path.join(tmp, 'fast-receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+      const outBundleDir = path.join(tmp, 'handoff');
+      const bundled = bundleReleaseArtifacts({
+        receiptPath: fastReceipt,
+        outDir: outBundleDir,
+        repoRoot: tmp,
+      });
+      expect(bundled.ok, bundled.errors.join('\n')).toBe(true);
+
+      let reqFullReads = 0;
+      const policyRes = verifyReleaseBundle({
+        bundleDir: outBundleDir,
+        get requireFull(): boolean {
+          reqFullReads += 1;
+          return reqFullReads === 1 ? true : false;
+        },
+      });
+      expect(reqFullReads).toBe(1);
+      expect(policyRes.ok).toBe(false);
+      expect(
+        policyRes.errors.some((e) => /mode.*full|--require-full/i.test(e)),
+        policyRes.errors.join('\n'),
+      ).toBe(true);
+
+      // 3d. bundleReleaseArtifacts: flipping outDir getter must be read once (zero raw TypeError)
+      let outDirReads = 0;
+      const singleOutDir = path.join(tmp, 'handoff-2');
+      const bundled2 = bundleReleaseArtifacts({
+        receiptPath: fastReceipt,
+        repoRoot: tmp,
+        get outDir(): string {
+          outDirReads += 1;
+          return outDirReads === 1 ? singleOutDir : (123 as unknown as string);
+        },
+      });
+      expect(outDirReads).toBe(1);
+      expect(bundled2.ok, bundled2.errors.join('\n')).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

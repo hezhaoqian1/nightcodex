@@ -1297,57 +1297,61 @@ export async function runNodeCommandStep(options: {
       `Invalid step options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
     );
   }
-  if (typeof options.id !== 'string' || options.id.trim().length === 0) {
+  const stepId: unknown = options.id;
+  if (typeof stepId !== 'string' || stepId.trim().length === 0) {
     throw new Error(
-      `Invalid step id "${formatUntrustedValue(options.id)}" (expected non-empty string).`,
+      `Invalid step id "${formatUntrustedValue(stepId)}" (expected non-empty string).`,
     );
   }
-  if (typeof options.label !== 'string' || options.label.trim().length === 0) {
+  const stepLabel: unknown = options.label;
+  if (typeof stepLabel !== 'string' || stepLabel.trim().length === 0) {
     throw new Error(
-      `Invalid step label "${formatUntrustedValue(options.label)}" (expected non-empty string).`,
+      `Invalid step label "${formatUntrustedValue(stepLabel)}" (expected non-empty string).`,
     );
   }
+  const rawCwd: unknown = options.cwd;
   if (
-    typeof options.cwd !== 'string' ||
-    options.cwd.trim().length === 0 ||
-    /[\x00-\x1f\x7f]/.test(options.cwd)
+    typeof rawCwd !== 'string' ||
+    rawCwd.trim().length === 0 ||
+    /[\x00-\x1f\x7f]/.test(rawCwd)
   ) {
     throw new Error(
-      `Invalid step cwd "${formatUntrustedValue(options.cwd)}" (expected non-empty directory path without NUL or ASCII control characters).`,
+      `Invalid step cwd "${formatUntrustedValue(rawCwd)}" (expected non-empty directory path without NUL or ASCII control characters).`,
     );
   }
-  const rawCwdWinErr = validateWindowsPathSegments(options.cwd, options.cwd, 'cwd');
+  const rawCwdWinErr = validateWindowsPathSegments(rawCwd, rawCwd, 'cwd');
   if (rawCwdWinErr !== null) {
     throw new Error(rawCwdWinErr);
   }
-  const resolvedCwd = path.resolve(options.cwd);
-  const resolvedCwdWinErr = validateWindowsPathSegments(resolvedCwd, options.cwd, 'cwd');
+  const resolvedCwd = path.resolve(rawCwd);
+  const resolvedCwdWinErr = validateWindowsPathSegments(resolvedCwd, rawCwd, 'cwd');
   if (resolvedCwdWinErr !== null) {
     throw new Error(resolvedCwdWinErr);
   }
-  if (!Array.isArray(options.args)) {
+  const rawArgs: unknown = options.args;
+  if (!Array.isArray(rawArgs)) {
     throw new Error(
-      `Invalid step args "${formatUntrustedValue(options.args)}" (expected array of NUL-free strings).`,
+      `Invalid step args "${formatUntrustedValue(rawArgs)}" (expected array of NUL-free strings).`,
     );
   }
   const validatedArgs: string[] = [];
-  for (let i = 0; i < options.args.length; i += 1) {
-    if (!(i in options.args)) {
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    if (!(i in rawArgs)) {
       throw new Error(
         `Invalid step args[${i}] (sparse array hole is forbidden; expected array of NUL-free strings).`,
       );
     }
-    const arg: unknown = options.args[i];
+    const arg: unknown = rawArgs[i];
     if (typeof arg !== 'string' || arg.includes('\0')) {
       throw new Error(
-        `Invalid step args "${formatUntrustedValue(options.args)}" (expected array of NUL-free strings).`,
+        `Invalid step args "${formatUntrustedValue(rawArgs)}" (expected array of NUL-free strings).`,
       );
     }
     validatedArgs.push(arg);
   }
   let validatedExtraEnv: Record<string, string> | null = null;
-  if (options.extraEnv !== undefined) {
-    const rawExtraEnv: unknown = options.extraEnv;
+  const rawExtraEnv: unknown = options.extraEnv;
+  if (rawExtraEnv !== undefined) {
     if (!isPlainObject(rawExtraEnv)) {
       throw new Error(
         `Invalid step extraEnv "${formatUntrustedValue(rawExtraEnv)}" (expected plain object of NUL-free strings).`,
@@ -1363,26 +1367,29 @@ export async function runNodeCommandStep(options: {
       validatedExtraEnv[k] = v;
     }
   }
+  const rawTimeoutMs: unknown = options.timeoutMs;
   if (
-    options.timeoutMs !== undefined &&
-    (!Number.isFinite(options.timeoutMs) ||
-      options.timeoutMs <= 0 ||
-      options.timeoutMs > MAX_STEP_TIMEOUT_MS)
+    rawTimeoutMs !== undefined &&
+    (typeof rawTimeoutMs !== 'number' ||
+      !Number.isFinite(rawTimeoutMs) ||
+      rawTimeoutMs <= 0 ||
+      rawTimeoutMs > MAX_STEP_TIMEOUT_MS)
   ) {
     throw new Error(
-      `Invalid timeoutMs "${formatUntrustedValue(options.timeoutMs)}" for step "${formatUntrustedValue(options.id)}" (expected positive finite number <= ${MAX_STEP_TIMEOUT_MS}).`,
+      `Invalid timeoutMs "${formatUntrustedValue(rawTimeoutMs)}" for step "${formatUntrustedValue(stepId)}" (expected positive finite number <= ${MAX_STEP_TIMEOUT_MS}).`,
     );
   }
+  const validatedTimeoutMs: number | undefined = rawTimeoutMs;
   const validatedSignal = assertOptionalAbortSignal(options.signal);
   const start = performance.now();
   if (validatedSignal?.aborted) {
     return {
-      id: options.id,
-      label: options.label,
+      id: stepId,
+      label: stepLabel,
       ok: false,
       durationMs: 0,
       summary: 'ABORTED',
-      errors: [`${options.label} aborted before start.`],
+      errors: [`${stepLabel} aborted before start.`],
     };
   }
 
@@ -1422,12 +1429,12 @@ export async function runNodeCommandStep(options: {
     if (validatedSignal !== undefined) {
       if (validatedSignal.aborted) {
         resolve({
-          id: options.id,
-          label: options.label,
+          id: stepId,
+          label: stepLabel,
           ok: false,
           durationMs: 0,
           summary: 'ABORTED',
-          errors: [`${options.label} aborted before start.`],
+          errors: [`${stepLabel} aborted before start.`],
         });
         return;
       }
@@ -1436,13 +1443,13 @@ export async function runNodeCommandStep(options: {
         signalSubscribed = true;
       } catch (err: unknown) {
         resolve({
-          id: options.id,
-          label: options.label,
+          id: stepId,
+          label: stepLabel,
           ok: false,
           durationMs: 0,
           summary: 'ABORTED',
           errors: [
-            `${options.label} failed to subscribe to AbortSignal (${formatUnknownError(err)}).`,
+            `${stepLabel} failed to subscribe to AbortSignal (${formatUnknownError(err)}).`,
           ],
         });
         return;
@@ -1450,12 +1457,12 @@ export async function runNodeCommandStep(options: {
       if (preSpawnAborted || validatedSignal.aborted) {
         cleanupSignalSubscription();
         resolve({
-          id: options.id,
-          label: options.label,
+          id: stepId,
+          label: stepLabel,
           ok: false,
           durationMs: 0,
           summary: 'ABORTED',
-          errors: [`${options.label} aborted before start.`],
+          errors: [`${stepLabel} aborted before start.`],
         });
         return;
       }
@@ -1473,12 +1480,12 @@ export async function runNodeCommandStep(options: {
     } catch (err: unknown) {
       cleanupSignalSubscription();
       resolve({
-        id: options.id,
-        label: options.label,
+        id: stepId,
+        label: stepLabel,
         ok: false,
         durationMs: roundMs(performance.now() - start),
         summary: 'SPAWN_ERROR',
-        errors: [`Failed to spawn ${options.label}: ${formatUnknownError(err)}`],
+        errors: [`Failed to spawn ${stepLabel}: ${formatUnknownError(err)}`],
       });
       return;
     }
@@ -1505,8 +1512,8 @@ export async function runNodeCommandStep(options: {
       }
       cleanupSignalSubscription();
       resolve({
-        id: options.id,
-        label: options.label,
+        id: stepId,
+        label: stepLabel,
         ok,
         durationMs: roundMs(performance.now() - start),
         summary,
@@ -1551,13 +1558,13 @@ export async function runNodeCommandStep(options: {
           // Ignore stream teardown errors.
         }
         if (terminationReason === 'ABORTED' || validatedSignal?.aborted) {
-          finish(false, 'ABORTED', [`${options.label} aborted by signal.`]);
+          finish(false, 'ABORTED', [`${stepLabel} aborted by signal.`]);
         } else if (terminationReason === 'TIMEOUT') {
           finish(false, 'TIMEOUT', [
-            `${options.label} timed out after ${String(options.timeoutMs)}ms.`,
+            `${stepLabel} timed out after ${String(validatedTimeoutMs)}ms.`,
           ]);
         } else {
-          finish(false, 'ABORTED', [`${options.label} aborted by signal.`]);
+          finish(false, 'ABORTED', [`${stepLabel} aborted by signal.`]);
         }
       }, delayMs);
       forceCloseTimer.unref();
@@ -1582,11 +1589,11 @@ export async function runNodeCommandStep(options: {
       triggerTermination('ABORTED');
     }
 
-    if (options.timeoutMs !== undefined && !settled) {
+    if (validatedTimeoutMs !== undefined && !settled) {
       timeoutTimer = setTimeout(() => {
         timeoutTimer = null;
         triggerTermination('TIMEOUT');
-      }, options.timeoutMs);
+      }, validatedTimeoutMs);
       timeoutTimer.unref();
     }
 
@@ -1598,7 +1605,7 @@ export async function runNodeCommandStep(options: {
     });
 
     child.once('error', (err) => {
-      finish(false, 'SPAWN_ERROR', [`Failed to spawn ${options.label}: ${err.message}`]);
+      finish(false, 'SPAWN_ERROR', [`Failed to spawn ${stepLabel}: ${err.message}`]);
     });
 
     child.once('exit', () => {
@@ -1609,12 +1616,12 @@ export async function runNodeCommandStep(options: {
 
     child.once('close', (code, sig) => {
       if (terminationReason === 'ABORTED' || validatedSignal?.aborted) {
-        finish(false, 'ABORTED', [`${options.label} aborted by signal.`]);
+        finish(false, 'ABORTED', [`${stepLabel} aborted by signal.`]);
         return;
       }
       if (terminationReason === 'TIMEOUT') {
         finish(false, 'TIMEOUT', [
-          `${options.label} timed out after ${String(options.timeoutMs)}ms.`,
+          `${stepLabel} timed out after ${String(validatedTimeoutMs)}ms.`,
         ]);
         return;
       }
@@ -1629,7 +1636,7 @@ export async function runNodeCommandStep(options: {
       );
       const exitDesc = sig !== null ? `signal ${sig}` : `exit code ${String(code)}`;
       finish(false, `FAIL (${exitDesc})`, [
-        `${options.label} failed with ${exitDesc}.`,
+        `${stepLabel} failed with ${exitDesc}.`,
         ...diagnosticLines,
       ]);
     });
@@ -1654,25 +1661,27 @@ export async function runReleasePreflight(
       `Invalid preflight options "${formatUntrustedValue(rawOpts)}" (expected plain object).`,
     );
   }
+  const rawRepoRoot: unknown = rawOptions.repoRoot;
   const resolvedRepoRoot = resolveSafePreflightRepoRoot(
-    rawOptions.repoRoot !== undefined ? rawOptions.repoRoot : REPO_ROOT,
+    rawRepoRoot !== undefined ? rawRepoRoot : REPO_ROOT,
   );
+  const rawOutDir: unknown = rawOptions.outDir;
   if (
-    rawOptions.outDir !== undefined &&
-    (typeof rawOptions.outDir !== 'string' ||
-      rawOptions.outDir.trim().length === 0 ||
-      /[\x00-\x1f\x7f]/.test(rawOptions.outDir))
+    rawOutDir !== undefined &&
+    (typeof rawOutDir !== 'string' ||
+      rawOutDir.trim().length === 0 ||
+      /[\x00-\x1f\x7f]/.test(rawOutDir))
   ) {
     throw new Error('Option --out-dir requires a non-empty valid path.');
   }
-  if (rawOptions.outDir !== undefined) {
-    assertSafePreflightOutDirSegments(rawOptions.outDir, rawOptions.outDir);
+  if (rawOutDir !== undefined) {
+    assertSafePreflightOutDirSegments(rawOutDir, rawOutDir);
   }
   const requestedOutDir =
-    rawOptions.outDir !== undefined
-      ? path.resolve(resolvedRepoRoot, rawOptions.outDir)
+    rawOutDir !== undefined
+      ? path.resolve(resolvedRepoRoot, rawOutDir)
       : path.join(resolvedRepoRoot, 'dist');
-  assertSafePreflightOutDirSegments(requestedOutDir, rawOptions.outDir ?? requestedOutDir);
+  assertSafePreflightOutDirSegments(requestedOutDir, rawOutDir ?? requestedOutDir);
   const safeOutDir = assertSafeOutDir(requestedOutDir, resolvedRepoRoot);
 
   const mode = rawOptions.mode;

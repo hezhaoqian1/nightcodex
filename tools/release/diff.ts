@@ -2840,14 +2840,26 @@ export function formatDiffMarkdownReport(
     headBudgetsRaw['violations'],
     'report.headBudgets.violations',
   ) as unknown as ReleaseDiffReport['headBudgets']['violations'];
-  const headBudgetsOk = headBudgetsRaw['ok'];
+  const headBudgetsOkRaw = headBudgetsRaw['ok'];
+  if (typeof headBudgetsOkRaw !== 'boolean') {
+    throw new Error(
+      `Invalid release diff report.headBudgets.ok "${formatUntrustedValue(headBudgetsOkRaw)}" (expected boolean).`,
+    );
+  }
+  const headBudgetsOk = headBudgetsOkRaw;
   const headBudgetsEvaluatedChunkCount = headBudgetsRaw['evaluatedChunkCount'] as number;
   const gatesRaw = requiredObjects.gates;
   const gateChecks = assertDensePlainArray(
     gatesRaw['checks'],
     'report.gates.checks',
   ) as unknown as ReleaseDiffReport['gates']['checks'];
-  const gatesOk = gatesRaw['ok'];
+  const gatesOkRaw = gatesRaw['ok'];
+  if (typeof gatesOkRaw !== 'boolean') {
+    throw new Error(
+      `Invalid release diff report.gates.ok "${formatUntrustedValue(gatesOkRaw)}" (expected boolean).`,
+    );
+  }
+  const gatesOk = gatesOkRaw;
 
   let includeInputPaths = false;
   let includeUnchangedChunks = true;
@@ -2958,17 +2970,21 @@ export function formatDiffMarkdownReport(
   lines.push('');
   lines.push('## JS Chunks');
   lines.push('');
+  const chunkSnapshots = chunkDiffs.map((chunk) => ({
+    chunk,
+    status: chunk.status,
+  }));
   const visibleChunks = includeUnchangedChunks
-    ? chunkDiffs
-    : chunkDiffs.filter((chunk) => chunk.status !== 'unchanged');
-  const omittedUnchangedCount = chunkDiffs.length - visibleChunks.length;
+    ? chunkSnapshots
+    : chunkSnapshots.filter((entry) => entry.status !== 'unchanged');
+  const omittedUnchangedCount = chunkSnapshots.length - visibleChunks.length;
 
   if (visibleChunks.length > 0) {
     lines.push(
       '| Chunk | Status | Base Raw (kB) | Head Raw (kB) | Delta Raw (kB) | Delta Gzip9 (kB) | Raw Headroom (kB) | Gzip9 Headroom (kB) | Budget |',
     );
     lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
-    for (const chunk of visibleChunks) {
+    for (const { chunk, status } of visibleChunks) {
       const baseRawStr = formatMdBytesAsKb(chunk.baseRawBytes);
       const headRawStr = formatMdBytesAsKb(chunk.headRawBytes);
       const deltaRawStr = `${formatMdSignedKb(chunk.deltaRawDecimalKb)} (${formatMdSignedPct(chunk.deltaRawPct)})`;
@@ -2976,7 +2992,7 @@ export function formatDiffMarkdownReport(
       const rawHeadroomStr = formatMdSignedKb(chunk.rawHeadroomDecimalKb);
       const gzipHeadroomStr = formatMdSignedKb(chunk.gzipHeadroomDecimalKb);
       lines.push(
-        `| ${sanitizeMdTableCodeCell(chunk.chunkName)} | ${sanitizeMdTableCell(chunk.status)} | ${baseRawStr} | ${headRawStr} | ${deltaRawStr} | ${deltaGzipStr} | ${rawHeadroomStr} | ${gzipHeadroomStr} | ${chunk.overBudget ? 'OVER' : 'OK'} |`,
+        `| ${sanitizeMdTableCodeCell(chunk.chunkName)} | ${sanitizeMdTableCell(status)} | ${baseRawStr} | ${headRawStr} | ${deltaRawStr} | ${deltaGzipStr} | ${rawHeadroomStr} | ${gzipHeadroomStr} | ${chunk.overBudget ? 'OVER' : 'OK'} |`,
       );
     }
   } else {

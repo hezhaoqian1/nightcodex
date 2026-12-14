@@ -2057,4 +2057,58 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19d (F6): runReleasePreflight and runNodeCommandStep snapshot outDir/cwd/args/timeoutMs once without TypeError', async () => {
+    const tmpRepo = makeTempDir('nightcodex-preflight-c19d-');
+    try {
+      // 6a. runReleasePreflight snapshots outDir once (no TypeError in path.resolve on flipping getter)
+      let outDirReads = 0;
+      await expect(
+        (async () => {
+          try {
+            await runReleasePreflight({
+              mode: 'invalid' as 'fast',
+              repoRoot: tmpRepo,
+              get outDir(): string {
+                outDirReads += 1;
+                return outDirReads === 1 ? 'dist-ok' : (123 as unknown as string);
+              },
+            });
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        })(),
+      ).rejects.toThrow(/Invalid preflight mode/i);
+      expect(outDirReads).toBe(1);
+
+      // 6b. runNodeCommandStep snapshots id/label/cwd/args/timeoutMs once
+      let cwdReads = 0;
+      let argsReads = 0;
+      let timeoutReads = 0;
+      const stepRes = await runNodeCommandStep({
+        id: 'c19d-once',
+        label: 'Single read step',
+        get cwd(): string {
+          cwdReads += 1;
+          return cwdReads === 1 ? REPO_ROOT : (123 as unknown as string);
+        },
+        get args(): readonly string[] {
+          argsReads += 1;
+          return argsReads === 1 ? ['-e', 'process.exit(0)'] : (null as unknown as readonly string[]);
+        },
+        get timeoutMs(): number {
+          timeoutReads += 1;
+          return timeoutReads === 1 ? 5000 : (Number.NaN as number);
+        },
+      });
+      expect(stepRes.ok, stepRes.errors.join('\n')).toBe(true);
+      expect(cwdReads).toBe(1);
+      expect(argsReads).toBe(1);
+      expect(timeoutReads).toBe(1);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

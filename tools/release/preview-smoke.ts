@@ -1765,16 +1765,21 @@ export async function startSubpathStaticServer(options: {
     );
   }
   const resolvedDistDir = assertSafePreviewPath(options.distDir, 'distDir', 'directory path');
-  if (!Number.isSafeInteger(options.port) || options.port < 1024 || options.port > 65535) {
+  const rawPort: unknown = options.port;
+  if (typeof rawPort !== 'number' || !Number.isSafeInteger(rawPort) || rawPort < 1024 || rawPort > 65535) {
     throw new Error(
-      `Invalid port "${formatUntrustedValue(options.port)}" (expected integer in [1024, 65535]).`,
+      `Invalid port "${formatUntrustedValue(rawPort)}" (expected integer in [1024, 65535]).`,
     );
   }
-  if (!isValidSubpathPrefix(options.subpathPrefix)) {
+  const validatedPort = rawPort;
+  const rawSubpathPrefix: unknown = options.subpathPrefix;
+  if (typeof rawSubpathPrefix !== 'string' || !isValidSubpathPrefix(rawSubpathPrefix)) {
     throw new Error(
-      `Invalid subpath "${formatUntrustedValue(options.subpathPrefix)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+      `Invalid subpath "${formatUntrustedValue(rawSubpathPrefix)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
     );
   }
+  const validatedSubpathPrefix = rawSubpathPrefix;
+  const rawPortWaitTimeoutMs = options.portWaitTimeoutMs ?? 0;
   const validatedSignal = assertOptionalAbortSignal(options.signal);
   if (validatedSignal?.aborted) {
     throw new Error('Subpath static server startup aborted before bind.');
@@ -1802,12 +1807,12 @@ export async function startSubpathStaticServer(options: {
       `Invalid distDir "${resolvedDistDir}": must be a regular directory (symlinks are forbidden).`,
     );
   }
-  await waitForPortFree(options.port, options.portWaitTimeoutMs ?? 0, validatedSignal);
+  await waitForPortFree(validatedPort, rawPortWaitTimeoutMs, validatedSignal);
   if (validatedSignal?.aborted) {
     throw new Error('Subpath static server startup aborted after port check.');
   }
 
-  const canonicalSubpath = canonicalizeSubpathPrefix(options.subpathPrefix);
+  const canonicalSubpath = canonicalizeSubpathPrefix(validatedSubpathPrefix);
 
   const server = http.createServer((req, res) => {
     const method = (req.method ?? 'GET').toUpperCase();
@@ -1819,7 +1824,7 @@ export async function startSubpathStaticServer(options: {
 
     const rawUrl = req.url ?? '/';
     const rawPathname = rawUrl.split('?', 1)[0]?.split('#', 1)[0] ?? '/';
-    const resolved = resolveSubpathStaticFile(resolvedDistDir, options.subpathPrefix, rawPathname);
+    const resolved = resolveSubpathStaticFile(resolvedDistDir, validatedSubpathPrefix, rawPathname);
     if (resolved.status !== 200) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end('Not Found');
@@ -1860,7 +1865,7 @@ export async function startSubpathStaticServer(options: {
     };
     server.once('error', onError);
     server.once('listening', onListening);
-    server.listen({ host: '127.0.0.1', port: options.port, exclusive: true });
+    server.listen({ host: '127.0.0.1', port: validatedPort, exclusive: true });
   });
 
   let stopPromise: Promise<void> | null = null;
@@ -1882,8 +1887,8 @@ export async function startSubpathStaticServer(options: {
   }
 
   return {
-    url: `http://127.0.0.1:${options.port}${canonicalSubpath}`,
-    port: options.port,
+    url: `http://127.0.0.1:${validatedPort}${canonicalSubpath}`,
+    port: validatedPort,
     stop,
   };
 }
@@ -2851,36 +2856,63 @@ export function selectCanonicalScreenshots(
   readonly selections: readonly CanonicalScreenshotSelection[];
   readonly missingReasons: readonly string[];
 } {
-  const rawTmpShotDir: unknown = tmpShotDir;
-  if (
-    typeof rawTmpShotDir !== 'string' ||
-    rawTmpShotDir.trim().length === 0 ||
-    CONTROL_CHARS_RE.test(rawTmpShotDir)
-  ) {
+  const resolvedTmpShotDir = assertSafePreviewPath(tmpShotDir, 'tmpShotDir', 'directory path');
+  const tmpAncestorCheck = findForbiddenSymlinkAncestor(resolvedTmpShotDir);
+  if (tmpAncestorCheck.kind === 'symlink') {
     throw new Error(
-      `Invalid tmpShotDir "${formatUntrustedValue(rawTmpShotDir)}" (expected non-empty directory path).`,
+      `Invalid tmpShotDir "${resolvedTmpShotDir}": traverses forbidden symlink ancestor "${tmpAncestorCheck.ancestor}".`,
     );
+  }
+  if (tmpAncestorCheck.kind === 'error') {
+    throw new Error(
+      `Invalid tmpShotDir "${resolvedTmpShotDir}": failed to inspect ancestor "${tmpAncestorCheck.ancestor}": ${tmpAncestorCheck.message}`,
+    );
+  }
+  try {
+    const dirStat = fs.lstatSync(resolvedTmpShotDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new Error(
+        `Invalid tmpShotDir "${resolvedTmpShotDir}": must be a regular directory (symlinks are forbidden).`,
+      );
+    }
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') {
+      if (err instanceof Error && err.message.startsWith('Invalid tmpShotDir')) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : formatUntrustedValue(err);
+      throw new Error(`Invalid tmpShotDir "${resolvedTmpShotDir}": cannot inspect directory (${msg}).`);
+    }
   }
   const rawSafeLabel: unknown = safeLabel;
   if (
     typeof rawSafeLabel !== 'string' ||
     rawSafeLabel.trim().length === 0 ||
+    rawSafeLabel !== rawSafeLabel.trim() ||
+    rawSafeLabel === '.' ||
+    rawSafeLabel === '..' ||
+    rawSafeLabel.endsWith('.') ||
     CONTROL_CHARS_RE.test(rawSafeLabel) ||
-    /[/\\]/.test(rawSafeLabel)
+    /[<>:"/\\|?*]/.test(rawSafeLabel)
   ) {
     throw new Error(
-      `Invalid safeLabel "${formatUntrustedValue(rawSafeLabel)}" (expected non-empty label without path separators).`,
+      `Invalid safeLabel "${formatUntrustedValue(rawSafeLabel)}" (expected clean filename-safe label).`,
     );
   }
   const rawTimestamp: unknown = timestamp;
   if (
     typeof rawTimestamp !== 'string' ||
     rawTimestamp.trim().length === 0 ||
+    rawTimestamp !== rawTimestamp.trim() ||
+    rawTimestamp === '.' ||
+    rawTimestamp === '..' ||
+    rawTimestamp.endsWith('.') ||
     CONTROL_CHARS_RE.test(rawTimestamp) ||
-    /[/\\]/.test(rawTimestamp)
+    /[<>:"/\\|?*]/.test(rawTimestamp)
   ) {
     throw new Error(
-      `Invalid timestamp "${formatUntrustedValue(rawTimestamp)}" (expected non-empty timestamp string without path separators).`,
+      `Invalid timestamp "${formatUntrustedValue(rawTimestamp)}" (expected clean filename-safe timestamp string).`,
     );
   }
   const targets: ReadonlyArray<{
@@ -2890,17 +2922,17 @@ export function selectCanonicalScreenshots(
   }> = [
     {
       kind: 'explore',
-      filename: `prod-explore-${timestamp}.png`,
+      filename: `prod-explore-${rawTimestamp}.png`,
       candidateTags: ['explore-start'],
     },
     {
       kind: 'battle',
-      filename: `prod-battle-${timestamp}.png`,
+      filename: `prod-battle-${rawTimestamp}.png`,
       candidateTags: ['battle-ready', 'boss-battle', 'boss-battle-f5'],
     },
     {
       kind: 'final',
-      filename: `prod-final-${timestamp}.png`,
+      filename: `prod-final-${rawTimestamp}.png`,
       candidateTags: ['final', 'boss-battle-f5', 'boss-battle'],
     },
   ];
@@ -2912,8 +2944,8 @@ export function selectCanonicalScreenshots(
 
   for (const target of targets) {
     const picked = pickFirstDistinctScreenshot(
-      tmpShotDir,
-      safeLabel,
+      resolvedTmpShotDir,
+      rawSafeLabel,
       target.candidateTags,
       usedSourcePaths,
       usedTags,
@@ -2953,18 +2985,20 @@ export function commitCanonicalScreenshots(options: {
     );
   }
   const resolvedOutputDir = assertSafePreviewPath(options.outputDir, 'outputDir', 'directory path');
-  if (!Array.isArray(options.selections)) {
+  const rawSelections: unknown = options.selections;
+  if (!Array.isArray(rawSelections)) {
     throw new Error(
-      `Invalid screenshot selections "${formatUntrustedValue(options.selections)}" (expected array).`,
+      `Invalid screenshot selections "${formatUntrustedValue(rawSelections)}" (expected array).`,
     );
   }
+  const rawPriorFailureCount: unknown = options.priorFailureCount;
   if (
-    typeof options.priorFailureCount !== 'number' ||
-    !Number.isSafeInteger(options.priorFailureCount) ||
-    options.priorFailureCount < 0
+    typeof rawPriorFailureCount !== 'number' ||
+    !Number.isSafeInteger(rawPriorFailureCount) ||
+    rawPriorFailureCount < 0
   ) {
     throw new Error(
-      `Invalid priorFailureCount "${formatUntrustedValue(options.priorFailureCount)}" (expected non-negative safe integer).`,
+      `Invalid priorFailureCount "${formatUntrustedValue(rawPriorFailureCount)}" (expected non-negative safe integer).`,
     );
   }
   const validatedSignal = assertOptionalAbortSignal(options.signal);
@@ -2973,35 +3007,57 @@ export function commitCanonicalScreenshots(options: {
   }
   const failureReasons: string[] = [];
 
-  if (options.priorFailureCount > 0) {
+  if (rawPriorFailureCount > 0) {
     return { files: [], failureReasons };
   }
-  if (options.selections.length !== 3) {
+  if (rawSelections.length !== 3) {
     failureReasons.push(
-      `Expected 3 distinct canonical screenshot PNGs before writing, found ${options.selections.length}.`,
+      `Expected 3 distinct canonical screenshot PNGs before writing, found ${rawSelections.length}.`,
     );
     return { files: [], failureReasons };
   }
 
-  // Validate selection filenames & source paths upfront BEFORE any filesystem I/O.
+  // Validate selection kind/tag/filename/sourcePath upfront ONCE BEFORE any filesystem I/O.
   const normalizedSelections: {
     readonly picked: CanonicalScreenshotSelection;
     readonly resolvedSourcePath: string;
     readonly destPath: string;
   }[] = [];
   const seenLowerFilenames = new Set<string>();
-  for (let i = 0; i < options.selections.length; i += 1) {
-    if (!(i in options.selections)) {
+  const seenKinds = new Set<'explore' | 'battle' | 'final'>();
+  for (let i = 0; i < rawSelections.length; i += 1) {
+    if (!(i in rawSelections)) {
       throw new Error(`Invalid screenshot selection[${i}] (sparse array hole is forbidden).`);
     }
-    const rawPicked = options.selections[i];
-    const pickedUnknown: unknown = rawPicked;
-    if (!isPlainObject(pickedUnknown) || rawPicked === undefined) {
+    const rawPicked: unknown = rawSelections[i];
+    if (!isPlainObject(rawPicked)) {
       throw new Error(
-        `Invalid screenshot selection "${formatUntrustedValue(pickedUnknown)}" (expected plain object).`,
+        `Invalid screenshot selection "${formatUntrustedValue(rawPicked)}" (expected plain object).`,
       );
     }
-    const fname: unknown = rawPicked.filename;
+    const rawKind: unknown = rawPicked['kind'];
+    if (rawKind !== 'explore' && rawKind !== 'battle' && rawKind !== 'final') {
+      throw new Error(
+        `Invalid screenshot kind "${formatUntrustedValue(rawKind)}" (expected "explore", "battle", or "final").`,
+      );
+    }
+    if (seenKinds.has(rawKind)) {
+      throw new Error(
+        `Duplicate screenshot kind "${rawKind}" in commitCanonicalScreenshots (expected distinct explore, battle, final).`,
+      );
+    }
+    seenKinds.add(rawKind);
+    const rawTag: unknown = rawPicked['tag'];
+    if (
+      typeof rawTag !== 'string' ||
+      rawTag.trim().length === 0 ||
+      CONTROL_CHARS_RE.test(rawTag)
+    ) {
+      throw new Error(
+        `Invalid screenshot tag "${formatUntrustedValue(rawTag)}" (expected non-empty control-char-free string).`,
+      );
+    }
+    const fname: unknown = rawPicked['filename'];
     if (
       typeof fname !== 'string' ||
       fname.trim().length === 0 ||
@@ -3031,7 +3087,7 @@ export function commitCanonicalScreenshots(options: {
       );
     }
     seenLowerFilenames.add(lowerFname);
-    const resolvedSourcePath = assertSafePreviewPath(rawPicked.sourcePath, 'sourcePath', 'file path');
+    const resolvedSourcePath = assertSafePreviewPath(rawPicked['sourcePath'], 'sourcePath', 'file path');
     const destPath = path.join(resolvedOutputDir, fname);
     if (!isStrictSubpath(resolvedOutputDir, destPath) || !pathsEqual(path.dirname(destPath), resolvedOutputDir)) {
       throw new Error(
@@ -3039,7 +3095,12 @@ export function commitCanonicalScreenshots(options: {
       );
     }
     normalizedSelections.push({
-      picked: rawPicked,
+      picked: {
+        kind: rawKind,
+        filename: fname,
+        tag: rawTag,
+        sourcePath: resolvedSourcePath,
+      },
       resolvedSourcePath,
       destPath,
     });
@@ -3622,16 +3683,18 @@ export async function runPreviewSmoke(
     throw new Error(`Invalid help "${formatUntrustedValue(rawHelp)}" (expected boolean).`);
   }
   const externalSignal = assertOptionalAbortSignal(rawOptions.signal);
+  const rawRepoRoot: unknown = rawOptions.repoRoot;
   const repoRoot =
-    rawOptions.repoRoot !== undefined
-      ? resolveSafePreviewRepoRoot(rawOptions.repoRoot)
+    rawRepoRoot !== undefined
+      ? resolveSafePreviewRepoRoot(rawRepoRoot)
       : path.resolve(REPO_ROOT);
   const defaultDistDir = path.resolve(repoRoot, 'dist');
 
   let resolvedArchivePath: string | null = null;
-  if (rawOptions.archivePath !== undefined && rawOptions.archivePath !== null) {
+  const rawArchivePath: unknown = rawOptions.archivePath;
+  if (rawArchivePath !== undefined && rawArchivePath !== null) {
     resolvedArchivePath = assertSafePreviewPath(
-      rawOptions.archivePath,
+      rawArchivePath,
       'archivePath',
       'file path',
       repoRoot,
@@ -3639,25 +3702,27 @@ export async function runPreviewSmoke(
   }
 
   let resolvedSha256FilePath: string | null = null;
-  if (rawOptions.sha256FilePath !== undefined && rawOptions.sha256FilePath !== null) {
+  const rawSha256FilePath: unknown = rawOptions.sha256FilePath;
+  if (rawSha256FilePath !== undefined && rawSha256FilePath !== null) {
     if (resolvedArchivePath === null) {
       throw new Error('Option sha256FilePath is only valid when archivePath is also specified.');
     }
     resolvedSha256FilePath = assertSafePreviewPath(
-      rawOptions.sha256FilePath,
+      rawSha256FilePath,
       'sha256FilePath',
       'file path',
       repoRoot,
     );
   }
 
+  const rawDistDir: unknown = rawOptions.distDir;
   const distDir =
-    rawOptions.distDir !== undefined
-      ? assertSafePreviewPath(rawOptions.distDir, 'distDir', 'directory path', repoRoot)
+    rawDistDir !== undefined
+      ? assertSafePreviewPath(rawDistDir, 'distDir', 'directory path', repoRoot)
       : defaultDistDir;
   if (
     resolvedArchivePath !== null &&
-    rawOptions.distDir !== undefined &&
+    rawDistDir !== undefined &&
     !pathsEqual(distDir, defaultDistDir)
   ) {
     throw new Error(
@@ -3707,9 +3772,10 @@ export async function runPreviewSmoke(
 
   let resolvedScreenshotsDir: string | null = null;
   let canonicalScreenshotsDir: string | null = null;
-  if (rawOptions.screenshotsDir !== null) {
+  const rawScreenshotsDir: unknown = rawOptions.screenshotsDir;
+  if (rawScreenshotsDir !== null) {
     resolvedScreenshotsDir = assertSafePreviewPath(
-      rawOptions.screenshotsDir,
+      rawScreenshotsDir,
       'screenshotsDir',
       'directory path',
       repoRoot,
@@ -3800,9 +3866,9 @@ export async function runPreviewSmoke(
     floors: rawOptions.floors,
     subpath: rawOptions.subpath,
     screenshotsDir: resolvedScreenshotsDir,
-    skipDevParity: rawOptions.skipDevParity,
-    json: rawOptions.json ?? false,
-    help: rawOptions.help ?? false,
+    skipDevParity: rawSkipDevParity,
+    json: rawJson ?? false,
+    help: rawHelp ?? false,
     ...(resolvedArchivePath !== null ? { archivePath: resolvedArchivePath } : {}),
     ...(resolvedSha256FilePath !== null ? { sha256FilePath: resolvedSha256FilePath } : {}),
   };

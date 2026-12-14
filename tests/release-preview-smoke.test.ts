@@ -4637,4 +4637,163 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('Commit 19d (F2/F4/F5): validates commitCanonicalScreenshots kind/tag/snapshots, blocks symlinked tmpShotDir & illegal Windows chars in selectCanonicalScreenshots, and snapshots subpathPrefix/runPreviewSmoke booleans', async () => {
+    const tmp = makeTempDir('nightcodex-smoke-c19d-');
+    try {
+      // F2a: commitCanonicalScreenshots must reject duplicate/invalid kinds & invalid/hostile tags (zero getters needed!)
+      const srcDir = path.join(tmp, 'src');
+      const outDir = path.join(tmp, 'out');
+      fs.mkdirSync(srcDir, { recursive: true });
+      const pngPayload = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.alloc(12_000, 0x33),
+      ]);
+      const p1 = path.join(srcDir, '1.png');
+      const p2 = path.join(srcDir, '2.png');
+      const p3 = path.join(srcDir, '3.png');
+      fs.writeFileSync(p1, pngPayload);
+      fs.writeFileSync(p2, pngPayload);
+      fs.writeFileSync(p3, pngPayload);
+
+      // Duplicate kind + bogus kind + hostile tag
+      expect(() =>
+        commitCanonicalScreenshots({
+          outputDir: outDir,
+          priorFailureCount: 0,
+          selections: [
+            { kind: 'explore', filename: 'a.png', tag: 'explore-start', sourcePath: p1 },
+            { kind: 'explore', filename: 'b.png', tag: 'battle-ready', sourcePath: p2 },
+            {
+              kind: 'bogus' as unknown as 'final',
+              filename: 'c.png',
+              tag: { toString: null } as unknown as string,
+              sourcePath: p3,
+            },
+          ],
+        }),
+      ).toThrow(/Invalid screenshot (kind|tag)|duplicate/i);
+      expect(fs.existsSync(outDir), 'must not create outputDir on invalid kinds').toBe(false);
+
+      // Duplicate valid kind (missing final)
+      expect(() =>
+        commitCanonicalScreenshots({
+          outputDir: outDir,
+          priorFailureCount: 0,
+          selections: [
+            { kind: 'explore', filename: 'a.png', tag: 'explore-start', sourcePath: p1 },
+            { kind: 'explore', filename: 'b.png', tag: 'battle-ready', sourcePath: p2 },
+            { kind: 'battle', filename: 'c.png', tag: 'final', sourcePath: p3 },
+          ],
+        }),
+      ).toThrow(/duplicate|distinct|kind/i);
+
+      // F2b: flipping options.selections & filename getters must snapshot once (zero TypeError / zero disk-vs-report divergence)
+      let fnameReads = 0;
+      let selReads = 0;
+      const singleSel = [
+        {
+          kind: 'explore' as const,
+          get filename(): string {
+            fnameReads += 1;
+            return fnameReads === 1 ? 'prod-explore-c19d.png' : '../evil.png';
+          },
+          tag: 'explore-start',
+          sourcePath: p1,
+        },
+        { kind: 'battle' as const, filename: 'prod-battle-c19d.png', tag: 'battle-ready', sourcePath: p2 },
+        { kind: 'final' as const, filename: 'prod-final-c19d.png', tag: 'final', sourcePath: p3 },
+      ];
+      const committed = commitCanonicalScreenshots({
+        outputDir: outDir,
+        priorFailureCount: 0,
+        get selections() {
+          selReads += 1;
+          return selReads === 1 ? singleSel : (null as unknown as typeof singleSel);
+        },
+      });
+      expect(selReads).toBe(1);
+      expect(fnameReads).toBe(1);
+      expect(committed.failureReasons).toEqual([]);
+      expect(committed.files[0]?.filename).toBe('prod-explore-c19d.png');
+
+      // F4: selectCanonicalScreenshots rejects symlink/junction tmpShotDir & Windows-illegal safeLabel/timestamp/UNC tmpShotDir
+      const realShots = path.join(tmp, 'real-shots');
+      fs.mkdirSync(realShots, { recursive: true });
+      fs.writeFileSync(path.join(realShots, 'prod-explore-start.png'), Buffer.alloc(128, 1));
+      fs.writeFileSync(path.join(realShots, 'prod-battle-ready.png'), Buffer.alloc(128, 2));
+      fs.writeFileSync(path.join(realShots, 'prod-final.png'), Buffer.alloc(128, 3));
+      const linkShots = path.join(tmp, 'link-shots');
+      fs.symlinkSync(realShots, linkShots, process.platform === 'win32' ? 'junction' : 'dir');
+
+      expect(() => selectCanonicalScreenshots(linkShots, 'prod', '20261214T000000Z')).toThrow(
+        /symlink|regular directory|tmpShotDir/i,
+      );
+      expect(() => selectCanonicalScreenshots(realShots, 'prod', '2026:12:14')).toThrow(
+        /Invalid timestamp/i,
+      );
+      expect(() => selectCanonicalScreenshots(realShots, 'prod*', '20261214T000000Z')).toThrow(
+        /Invalid safeLabel/i,
+      );
+      expect(() => selectCanonicalScreenshots('\\\\?\\C:\\tmp\\shots', 'prod', '20261214T000000Z')).toThrow(
+        /tmpShotDir|Windows|UNC|extended/i,
+      );
+
+      // F5a: startSubpathStaticServer snapshots options.subpathPrefix once so live HTTP requests never re-read it
+      const distDir = path.join(tmp, 'dist');
+      writeSyntheticDistFixture(distDir);
+      let subpathReads = 0;
+      const port = 17939;
+      const server = await startSubpathStaticServer({
+        distDir,
+        port,
+        get subpathPrefix(): string {
+          subpathReads += 1;
+          if (subpathReads > 1) {
+            throw new Error('subpathPrefix must not be re-read after upfront validation');
+          }
+          return '/app/';
+        },
+      });
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/app/index.html`);
+        expect(res.status).toBe(200);
+        await res.body?.cancel();
+        expect(subpathReads).toBe(1);
+      } finally {
+        await server.stop();
+      }
+
+      // F5b: runPreviewSmoke snapshots skipDevParity/json/help once (flipping getter fails fast without re-reading)
+      let skipDevReads = 0;
+      let jsonReads = 0;
+      const badPortOpts = {
+        distDir,
+        port: 99, // invalid port triggers clean rejection after options snapshot
+        seed: 1,
+        floors: 1,
+        subpath: '/app/',
+        screenshotsDir: null,
+        get skipDevParity(): boolean {
+          skipDevReads += 1;
+          if (skipDevReads > 1) {
+            throw new Error('skipDevParity must not be re-read');
+          }
+          return true;
+        },
+        get json(): boolean {
+          jsonReads += 1;
+          if (jsonReads > 1) {
+            throw new Error('json must not be re-read');
+          }
+          return false;
+        },
+      };
+      await expect(runPreviewSmoke(badPortOpts)).rejects.toThrow(/Invalid port/i);
+      expect(skipDevReads).toBe(1);
+      expect(jsonReads).toBe(1);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
