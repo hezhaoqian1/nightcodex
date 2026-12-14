@@ -3222,10 +3222,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale ed13e124ec4231d7 Part 1 hash').not.toContain('ed13e124ec4231d7');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 546/546 Part 1 frame count').not.toContain('546/546');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 871a7590f2eb721c Part 1 hash').not.toContain('871a7590f2eb721c');
-    expect(parityDoc, 'docs/PARITY.md must not retain stale 526/526 Part 1 frame count').not.toContain('526/526');
-    expect(parityDoc, 'docs/PARITY.md must not retain stale 20d8b34ef4c14b54 Part 1 hash').not.toContain('20d8b34ef4c14b54');
-    expect(parityDoc, 'docs/PARITY.md must cite current 531/531 Part 1 frame count').toContain('531/531');
-    expect(parityDoc, 'docs/PARITY.md must cite current e22cb6521ba0d0e0 Part 1 hash').toContain('e22cb6521ba0d0e0');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 531/531 Part 1 frame count').not.toContain('531/531');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale e22cb6521ba0d0e0 Part 1 hash').not.toContain('e22cb6521ba0d0e0');
+    expect(parityDoc, 'docs/PARITY.md must cite current 526/526 Part 1 frame count').toContain('526/526');
+    expect(parityDoc, 'docs/PARITY.md must cite current 20d8b34ef4c14b54 Part 1 hash').toContain('20d8b34ef4c14b54');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3686,8 +3686,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('39deec78');
-    expect(parityDoc).toContain('39deec78');
+    expect(balanceDoc).toContain('c9e0d94f');
+    expect(parityDoc).toContain('c9e0d94f');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3764,7 +3764,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/168-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['e22cb6521ba0d0e0', '253a4a01b3122e4e', '39deec78', '2251d2e9', 'ccf4293fd0280b63', '93ae081e89011220', '15230d59744a0a99', '6354eb89f59b085f'] as const) {
+    for (const hash of ['20d8b34ef4c14b54', '253a4a01b3122e4e', 'c9e0d94f', '579ef2e9', 'e98255b53c9f833d', 'df4bc2ff7d14de4f', 'e00528a4ad8fe27a', '1ca67d850c072a19'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3777,7 +3777,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   // =========================================================================
   // Batch 7C, 8B & 8C Expansion (168 encounters) Live ContentPack, Bench & Doc Guards
   // =========================================================================
-  it('projects all 18 Batch 7C, 6 Batch 8B, and 18 Batch 8C encounters into live CONTENT_PACK (168/168 reachable), hits >=82/84 live species (all 24/24 Batch 7A+8B) & 120/120 relics in live-sim-bench N=1000, and keeps docs/CODEX.md §17, §19 & §21 weight-synced', () => {
+  it('projects all 18 Batch 7C, 6 Batch 8B, and 18 Batch 8C encounters into live CONTENT_PACK (168/168 reachable), hits >=83/84 live species & 120/120 relics in live-sim-bench N=1000, and keeps docs/CODEX.md §17, §19 & §21 weight-synced', () => {
     expect(CODEX_DATASET.encounters).toHaveLength(168);
     const batch7c = CODEX_DATASET.encounters.slice(126, 144);
     const batch8bEncs = CODEX_DATASET.encounters.slice(144, 150);
@@ -3802,7 +3802,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     //    (decoupled from live reportHash equality to stay resilient to cross-team src/sim/** fixes)
     const bench1000 = runLiveEngineBench(createLiveBenchSeeds(10001, 1000));
     expect(bench1000.timeoutCount, 'live-sim-bench N=1000 must have 0 timeouts').toBe(0);
-    expect(bench1000.distinctSpeciesEncounteredCount, 'live-sim-bench N=1000 must encounter >= 82/84 live species (all 24/24 Batch 7A+8B)').toBeGreaterThanOrEqual(82);
+    expect(bench1000.distinctSpeciesEncounteredCount, 'live-sim-bench N=1000 must encounter >= 83/84 live species (all 24/24 Batch 7A+8B)').toBeGreaterThanOrEqual(83);
     const seen1000 = new Set(bench1000.distinctSpeciesEncountered);
     for (const sp of CODEX_DATASET.species.slice(60, 84)) {
       expect(seen1000.has(sp.id), `live-sim-bench N=1000 must encounter Batch 7A/8B species ${sp.id}`).toBe(true);
@@ -3857,8 +3857,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('2251d2e9');
-    expect(parityDoc).toContain('2251d2e9');
+    expect(balanceDoc).toContain('579ef2e9');
+    expect(parityDoc).toContain('579ef2e9');
     expect(parityDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4526,7 +4526,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(liveRelicById.get('relic_stone_girdle')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_hit', clanFilter: 'seal', triggerStatusId: 'charge_lock', op: { op: 'apply_status', statusId: 'charge_lock', stacks: 1 } }],
+      effects: [{ hook: 'on_hit', clanFilter: 'seal', triggerStatusId: 'charge_lock', op: { op: 'apply_status', statusId: 'charge_lock', stacks: 2 } }],
       downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
