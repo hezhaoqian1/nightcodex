@@ -1660,7 +1660,7 @@ export function formatCampaignSuiteHeaderLines(
 
 export function formatBaseCampSubModalPerfLine(
   metrics: readonly BaseCampSubModalPerfMetric[] | undefined,
-  options?: { readonly lowHz?: boolean },
+  options?: { readonly lowHz?: boolean; readonly screenshotsEnabled?: boolean },
 ): string | null {
   if (!Array.isArray(metrics) || metrics.length === 0) {
     return null;
@@ -1669,8 +1669,10 @@ export function formatBaseCampSubModalPerfLine(
     (m) =>
       `${m.checkpoint}: open=${m.openWallMs}ms firstRaf=${m.firstRafMs}ms LT=${m.longTasksCount}${m.longTasksCount > 0 ? `(max=${m.longTasksMaxMs}ms)` : ''}${m.keyAnchored ? '' : ' [unanchored]'}${m.rafMeasured ? '' : ' [raf-unmeasured]'}${m.longTasksSupported ? '' : ' [LT-unsupported]'}`,
   );
+  const shotsSuffix =
+    options?.screenshotsEnabled === false ? '' : ` ${SHOTS_ON_NON_COMPARABLE_TAG}`;
   const lowHzSuffix = options?.lowHz === true ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
-  return `  subModalPerf ${SHOTS_ON_NON_COMPARABLE_TAG}${lowHzSuffix}: ${parts.join(' | ')}`;
+  return `  subModalPerf${shotsSuffix}${lowHzSuffix}: ${parts.join(' | ')}`;
 }
 
 function printCampaignHumanReport(report: CampaignReport): void {
@@ -1720,6 +1722,10 @@ function printCampaignHumanReport(report: CampaignReport): void {
       `  baseCampF5: reopened=${String(bc.f5ReopenedBaseCamp)} | run.v1=null:${String(bc.f5RunSlotRemainedNull)} | preservedLoadout=${String(bc.f5PreservedLoadout)} | postF5Squad=[${bc.squadAfterF5.join(',')}] postF5Relic=${String(bc.relicAfterF5)}`,
     );
     const subModalPerfLine = formatBaseCampSubModalPerfLine(bc.subModalPerf, {
+      screenshotsEnabled:
+        report.run1?.screenshotsEnabled === true ||
+        report.run2?.screenshotsEnabled === true ||
+        report.screenshots.length > 0,
       lowHz:
         typeof report.environment.measuredHz === 'number' &&
         report.environment.measuredHz > 0 &&

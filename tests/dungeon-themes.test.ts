@@ -1976,8 +1976,9 @@ describe('3F Patrol Lanterns (镇印巡灯)', () => {
       expect(spl.route[Math.floor(spl.route.length / 2)]).toEqual(spRight.center);
     }
 
-    // 8. Room-less floor (rooms: []) with a playable playerPos skips the redundant playerDist BFS
-    //    and runs only the 2 fallback diameter BFS passes while returning the exact expected route.
+    // 8. Room-less floor (rooms: []) with a playable playerPos snapshots floor.tiles
+    //    strictly once upfront (single-read TOCTOU protection) and runs only the 2 fallback
+    //    diameter BFS passes on the snapshot while returning the exact expected route.
     const gRoomless = createGridBuilder(9, 5);
     gRoomless.carveCorridorH(1, 7, 2);
     const baseRoomless = gRoomless.buildFloor({
@@ -1985,7 +1986,7 @@ describe('3F Patrol Lanterns (镇印巡灯)', () => {
       playerPos: { x: 1, y: 2 },
       stairsPos: { x: 7, y: 2 },
     });
-    const farTileIdx = 2 * baseRoomless.width + 7; // (7, 2): >1 step from playerPos, only read by BFS
+    const farTileIdx = 2 * baseRoomless.width + 7; // (7, 2): >1 step from playerPos, read once during tile snapshot
     let farTileReads = 0;
     const trackedTiles = new Proxy(baseRoomless.tiles, {
       get(target, prop, receiver) {
@@ -2001,7 +2002,7 @@ describe('3F Patrol Lanterns (镇印巡灯)', () => {
       tiles: trackedTiles,
     };
     const roomlessLanterns = createPatrolLanterns(roomlessFloor);
-    expect(farTileReads).toBe(2);
+    expect(farTileReads).toBe(1);
     expect(roomlessLanterns.length).toBe(1);
     const rl = roomlessLanterns[0];
     expect(rl).toBeDefined();
