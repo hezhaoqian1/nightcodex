@@ -2142,6 +2142,8 @@ export function hasNewRelicsSafe(meta: MetaProgress | null, state: RunState): bo
       return false;
     }
   }
+  const isUnsafeRelicKey = (k: string): boolean =>
+    k === '__proto__' || k === 'constructor' || k === 'prototype';
   let unlockedSet: Set<string> | null = null;
   try {
     const rawUnlocked =
@@ -2160,7 +2162,10 @@ export function hasNewRelicsSafe(meta: MetaProgress | null, state: RunState): bo
         }
         const entry = rawUnlocked[i];
         if (typeof entry === 'string') {
-          unlockedSet.add(entry);
+          const trimmed = entry.trim();
+          if (trimmed.length > 0 && !isUnsafeRelicKey(trimmed)) {
+            unlockedSet.add(trimmed);
+          }
         }
       }
     }
@@ -2185,7 +2190,7 @@ export function hasNewRelicsSafe(meta: MetaProgress | null, state: RunState): bo
       continue;
     }
     const trimmedId = rawId.trim();
-    if (trimmedId.length === 0) {
+    if (trimmedId.length === 0 || isUnsafeRelicKey(trimmedId)) {
       continue;
     }
     if (unlockedSet === null || !unlockedSet.has(trimmedId)) {

@@ -1228,6 +1228,52 @@ describe('[8b2879f9 R1] Adversarial audit closures (P1-1..5 & P2-1..2)', () => {
     expect(vmOwnKeys.dungeon.floor).toBe(4);
     expect(vmOwnKeys.seedLabel).toContain('77777');
   });
+
+  it('[771094e3 P2-3] hasNewRelicsSafe malformed-relics fallback matches hasNewRelics on __proto__ keys and whitespace-padded unlockedRelicIds', () => {
+    const base = makeExploreState(164924);
+    // __proto__ alongside a malformed slot must stay false (matching clean hasNewRelics)
+    const mkRelic = (id: string) => ({
+      id,
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    });
+    const protoClean = hasNewRelicsSafe(
+      { unlockedRelicIds: [] } as unknown as Parameters<typeof hasNewRelicsSafe>[0],
+      {
+        ...base,
+        relics: [mkRelic('__proto__')],
+      },
+    );
+    const protoMalformed = hasNewRelicsSafe(
+      { unlockedRelicIds: [] } as unknown as Parameters<typeof hasNewRelicsSafe>[0],
+      {
+        ...base,
+        relics: [mkRelic(''), mkRelic('__proto__')],
+      },
+    );
+    expect(protoClean).toBe(false);
+    expect(protoMalformed).toBe(false);
+
+    // Whitespace-padded unlockedRelicIds must match trimmed relic id identically across clean vs malformed
+    const wsClean = hasNewRelicsSafe(
+      { unlockedRelicIds: ['  relic_a  '] } as unknown as Parameters<typeof hasNewRelicsSafe>[0],
+      {
+        ...base,
+        relics: [mkRelic('relic_a')],
+      },
+    );
+    const wsMalformed = hasNewRelicsSafe(
+      { unlockedRelicIds: ['  relic_a  '] } as unknown as Parameters<typeof hasNewRelicsSafe>[0],
+      {
+        ...base,
+        relics: [mkRelic(''), mkRelic('relic_a')],
+      },
+    );
+    expect(wsClean).toBe(false);
+    expect(wsMalformed).toBe(false);
+  });
 });
 
 describe('[R164-2/3/4] static redlines & barrel import invariants', () => {

@@ -879,6 +879,258 @@ describe('[R164-Play-1] Clamped pact boost math honesty & Elite Trial +15% clari
       expect(vmHostile.battle?.binding?.breakdown.relicAffixBonusPct).toBeUndefined();
     });
 
+    it('6c. [771094e3 R1 P1-1/P1-2/P2-1/P2-2] hardens activeMember.affixes, corrupt breakdown, negative suppression gates, and whitespace eliteTrialId', () => {
+      const saltLead = makeCreature('corrode_salt', baseBattle.party.members[0]!.uid, 'front', {
+        hp: 100,
+        maxHp: 100,
+        shield: 50,
+        spd: 30,
+        charge: 2,
+      });
+      const foe = makeCreature('seal_stele', 'foe_r164_771094e3', 'front', {
+        hp: 200,
+        maxHp: 200,
+        hostility: 20,
+        atk: 1,
+        spd: 1,
+      });
+
+      // [P1-1] Revoked Proxy activeMember.affixes must NOT wipe battle ViewModel to explore fallback
+      const revAffixes = Proxy.revocable<string[]>([], {});
+      revAffixes.revoke();
+      const revAffixState: RunState = {
+        ...baseBattle,
+        codex: { ...baseBattle.codex, entries: {} },
+        party: {
+          ...baseBattle.party,
+          activeIndex: 0,
+          members: [{ ...saltLead, affixes: revAffixes.proxy }],
+        },
+        battle: {
+          ...baseBattle.battle!,
+          enemies: [foe],
+          pactTargetUid: foe.uid,
+          maxPactAttempts: 3,
+          pactAttempts: 0,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 20,
+            chanceBp: 3400,
+            breakdown: {
+              baseBp: 4400,
+              weaknessBp: 0,
+              sameClanBp: 0,
+              hostilityPenaltyBp: 1000,
+              bonusBp: 0,
+            },
+            bondCondition: null,
+            conditionMet: true,
+          },
+        },
+      };
+      const vmRevAffix = projectRunStateToViewModel(revAffixState, { content: CONTENT_PACK });
+      expect(vmRevAffix.phase).toBe('battle');
+      expect(vmRevAffix.battle).not.toBeNull();
+      expect(vmRevAffix.party.length).toBeGreaterThan(0);
+
+      // [P1-1] 20M sparse activeMember.affixes must stay bounded (< 25ms)
+      const sparseAffixes = new Array<string>(20_000_000);
+      const sparseAffixState: RunState = {
+        ...revAffixState,
+        party: {
+          ...revAffixState.party,
+          members: [{ ...saltLead, affixes: sparseAffixes }],
+        },
+      };
+      const tSparse0 = performance.now();
+      const vmSparseAffix = projectRunStateToViewModel(sparseAffixState, { content: CONTENT_PACK });
+      expect(performance.now() - tSparse0).toBeLessThan(25);
+      expect(vmSparseAffix.phase).toBe('battle');
+
+      // [P1-2a] hostility=1e308 + hostilityPenaltyBp=Infinity + bonusBp=NaN -> MUST fail closed (null), NOT (+8%)
+      const vmNanInf = projectRunStateToViewModel(
+        {
+          ...revAffixState,
+          floorHostility: 1e308,
+          party: { ...baseBattle.party, activeIndex: 0, members: [saltLead] },
+          battle: {
+            ...revAffixState.battle!,
+            enemies: [{ ...foe, hostility: 1e308 }],
+            pactFactors: {
+              weakness: 0,
+              sameClanCount: 0,
+              hostility: 1e308,
+              chanceBp: 500,
+              breakdown: {
+                baseBp: 4400,
+                weaknessBp: 0,
+                sameClanBp: 0,
+                hostilityPenaltyBp: Number.POSITIVE_INFINITY,
+                bonusBp: Number.NaN,
+              },
+              bondCondition: null,
+              conditionMet: true,
+            },
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmNanInf.battle?.binding?.pactSetupHint).toBeNull();
+
+      // [P1-2b] Non-number hostilityPenaltyBp ("4500") & empty breakdown {} at chanceBp=500 -> fail closed (null)
+      const vmStrPenalty = projectRunStateToViewModel(
+        {
+          ...revAffixState,
+          party: { ...baseBattle.party, activeIndex: 0, members: [saltLead] },
+          battle: {
+            ...revAffixState.battle!,
+            enemies: [{ ...foe, hostility: 90 }],
+            pactFactors: {
+              weakness: 0,
+              sameClanCount: 0,
+              hostility: 90,
+              chanceBp: 500,
+              breakdown: {
+                baseBp: 4400,
+                weaknessBp: 0,
+                sameClanBp: 0,
+                hostilityPenaltyBp: '4500' as unknown as number,
+              },
+              bondCondition: null,
+              conditionMet: true,
+            },
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmStrPenalty.battle?.binding?.pactSetupHint).toBeNull();
+
+      const vmEmptyBd = projectRunStateToViewModel(
+        {
+          ...revAffixState,
+          party: { ...baseBattle.party, activeIndex: 0, members: [saltLead] },
+          battle: {
+            ...revAffixState.battle!,
+            enemies: [{ ...foe, hostility: 78 }],
+            pactFactors: {
+              weakness: 0,
+              sameClanCount: 0,
+              hostility: 78,
+              chanceBp: 500,
+              breakdown: {} as unknown as NonNullable<RunState['battle']>['pactFactors']['breakdown'],
+              bondCondition: null,
+              conditionMet: true,
+            },
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmEmptyBd.battle?.binding?.pactSetupHint).toBeNull();
+
+      // [P2-1] Trial negative-net hint must NOT leak past any of the 4 negative suppression gates
+      const trialGateBase: RunState = {
+        ...revAffixState,
+        relics: [
+          {
+            id: 'relic_iron_gate_shield',
+            active: true,
+            charges: 0,
+            maxCharges: null,
+            triggeredCount: 0,
+          },
+        ],
+        party: { ...baseBattle.party, activeIndex: 0, members: [saltLead] },
+        battle: {
+          ...revAffixState.battle!,
+          eliteTrialId: 'elite_trial_f3_0',
+          eliteTrialKind: 'ember_crucible',
+          eliteTrialRewardKind: 'high_bond_sigil',
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 500,
+            breakdown: {
+              baseBp: 4400,
+              weaknessBp: 0,
+              sameClanBp: 0,
+              hostilityPenaltyBp: 0,
+              bonusBp: -3000,
+            },
+            bondCondition: null,
+            conditionMet: true,
+          },
+        },
+      };
+      // Gate 1: already pacted
+      const vmPacted = projectRunStateToViewModel(
+        {
+          ...trialGateBase,
+          codex: {
+            ...trialGateBase.codex,
+            entries: {
+              [foe.speciesId]: {
+                speciesId: foe.speciesId,
+                seenCount: 1,
+                pactedCount: 1,
+                discoveredAffixes: [],
+              },
+            },
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmPacted.battle?.binding?.pactSetupHint).toBeNull();
+      // Gate 2: 0 attempts remaining
+      const vmZeroAttempts = projectRunStateToViewModel(
+        {
+          ...trialGateBase,
+          battle: { ...trialGateBase.battle!, pactAttempts: 3, maxPactAttempts: 3 },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmZeroAttempts.battle?.binding?.pactSetupHint).toBeNull();
+      // Gate 3: conditionMet === false
+      const vmCondFalse = projectRunStateToViewModel(
+        {
+          ...trialGateBase,
+          battle: {
+            ...trialGateBase.battle!,
+            pactFactors: { ...trialGateBase.battle!.pactFactors, conditionMet: false },
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmCondFalse.battle?.binding?.pactSetupHint).toBeNull();
+      // Gate 4: chancePct >= 55%
+      const vmHighChance = projectRunStateToViewModel(
+        {
+          ...trialGateBase,
+          battle: {
+            ...trialGateBase.battle!,
+            pactFactors: { ...trialGateBase.battle!.pactFactors, chanceBp: 6900 },
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmHighChance.battle?.binding?.pactSetupHint).toBeNull();
+
+      // [P2-2] Whitespace-only eliteTrialId ("   ") must NOT emit trial +15% bonus or （含试炼 +15%）
+      const vmWsTrial = projectRunStateToViewModel(
+        {
+          ...trialGateBase,
+          battle: { ...trialGateBase.battle!, eliteTrialId: '   ' },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmWsTrial.battle?.isEliteTrial).toBeUndefined();
+      expect(vmWsTrial.battle?.binding?.breakdown.relicAffixBonusDetails ?? []).not.toContain(
+        '试炼法则·高契符印 +15%',
+      );
+      expect(vmWsTrial.battle?.binding?.pactSetupHint ?? '').not.toContain('含试炼');
+    });
+
     it('7. Enforces hard static redlines and ../sim/index boundary on src/ui/liveAdapter.ts', () => {
       const adapterSrc = fs.readFileSync(path.join(WORKTREE_ROOT, 'src/ui/liveAdapter.ts'), 'utf8');
       expect(adapterSrc).not.toMatch(ENG_STAT_RE);

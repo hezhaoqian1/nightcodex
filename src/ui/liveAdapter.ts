@@ -30127,16 +30127,22 @@ function computeMemberAffixPactBonusBpSumView(
   member: CreatureInstance | undefined,
   index: ContentIndex,
 ): number {
-  if (
-    !isRecord(member) ||
-    !Number.isFinite(member.hp) ||
-    member.hp <= 0 ||
-    !Array.isArray(member.affixes)
-  ) {
+  if (!isNonArrayObjectSafe(member)) {
     return 0;
   }
+  const rawHp = readPropSafe(member, 'hp');
+  if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || rawHp <= 0) {
+    return 0;
+  }
+  const rawAffixes = readPropSafe(member, 'affixes');
+  const affixesLen = readBoundedArrayScanLen(rawAffixes, MAX_SWITCH_PASSIVE_SCAN_LEN);
+  if (affixesLen <= 0) {
+    return 0;
+  }
+  const affixesArr = rawAffixes as readonly unknown[];
   let bonusBp = 0;
-  for (const affixId of member.affixes) {
+  for (let i = 0; i < affixesLen; i += 1) {
+    const affixId = readOwnArrayElemSafe(affixesArr, i);
     if (typeof affixId !== 'string') continue;
     const affixDef = index.affixesById.get(affixId);
     const val = affixDef?.statMod?.pactBonusBp;
@@ -30198,7 +30204,7 @@ function computeEliteTrialPactBonusBpView(
   const rawTrialId = readPropSafe(battle, 'eliteTrialId');
   const rawRewardKind = readPropSafe(battle, 'eliteTrialRewardKind');
   return typeof rawTrialId === 'string' &&
-    rawTrialId.length > 0 &&
+    rawTrialId.trim().length > 0 &&
     rawRewardKind === 'high_bond_sigil'
     ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_VIEW
     : 0;
@@ -30378,19 +30384,18 @@ function collectRelicAndAffixPactBonusDetailsView(
           }
         })()
       : undefined;
-  if (isRecord(activeMember)) {
-    const rawHp = activeMember.hp;
-    const rawAffixes = activeMember.affixes;
-    if (
-      typeof rawHp === 'number' &&
-      Number.isFinite(rawHp) &&
-      rawHp > 0 &&
-      Array.isArray(rawAffixes) &&
-      rawAffixes.length > 0
-    ) {
+  if (isNonArrayObjectSafe(activeMember)) {
+    const rawHp = readPropSafe(activeMember, 'hp');
+    const rawAffixes = readPropSafe(activeMember, 'affixes');
+    const affixesLen =
+      typeof rawHp === 'number' && Number.isFinite(rawHp) && rawHp > 0
+        ? readBoundedArrayScanLen(rawAffixes, MAX_SWITCH_PASSIVE_SCAN_LEN)
+        : 0;
+    if (affixesLen > 0) {
+      const affixesArr = rawAffixes as readonly unknown[];
       let bearerTag: string | null = null;
-      for (let i = 0; i < rawAffixes.length; i += 1) {
-        const affixId = rawAffixes[i];
+      for (let i = 0; i < affixesLen; i += 1) {
+        const affixId = readOwnArrayElemSafe(affixesArr, i);
         if (typeof affixId !== 'string') continue;
         const affixDef = index.affixesById.get(affixId);
         const rawStatModCandidate = affixDef !== undefined ? affixDef.statMod : undefined;
@@ -30403,7 +30408,11 @@ function collectRelicAndAffixPactBonusDetailsView(
           );
           if (clamped !== 0 && affixDef !== undefined) {
             if (bearerTag === null) {
-              bearerTag = resolvePactAffixBearerTagView(activeMember.speciesId, index);
+              const rawSpeciesId = readPropSafe(activeMember, 'speciesId');
+              bearerTag =
+                typeof rawSpeciesId === 'string'
+                  ? resolvePactAffixBearerTagView(rawSpeciesId, index)
+                  : '';
             }
             const rawAffixName = affixDef.name;
             const trimmedAffixName = typeof rawAffixName === 'string' ? rawAffixName.trim() : '';
@@ -33366,6 +33375,7 @@ function computePactSetupHint(
     readonly rawBySafe: ReadonlyMap<CreatureInstance, CreatureInstance>;
     readonly safeByRaw: ReadonlyMap<CreatureInstance, CreatureInstance>;
   },
+  relicAffixBonusPct = 0,
 ): string | null {
   if (
     rawPactTarget === null ||
@@ -33536,10 +33546,23 @@ function computePactSetupHint(
     0,
   );
   const rawBreakdownCandidate = readPropSafe(effectivePactFactors, 'breakdown');
-  const breakdown = isRecord(rawBreakdownCandidate) ? rawBreakdownCandidate : undefined;
+  if (rawBreakdownCandidate === SAFE_PROP_READ_FAILED) {
+    return null;
+  }
+  const breakdown = isNonArrayObjectSafe(rawBreakdownCandidate)
+    ? rawBreakdownCandidate
+    : undefined;
+  if (
+    rawBreakdownCandidate !== undefined &&
+    rawBreakdownCandidate !== null &&
+    breakdown === undefined
+  ) {
+    return null;
+  }
   let hasExplicitBreakdownBonusBp = false;
   let effectiveBreakdownBonusBp = currentPactBonusBp;
   let unclampedBaseBp = currentChanceBp;
+  let breakdownResolved = false;
   if (breakdown !== undefined) {
     const rawBaseBp = readPropSafe(breakdown, 'baseBp');
     const rawWeaknessBp = readPropSafe(breakdown, 'weaknessBp');
@@ -33547,56 +33570,78 @@ function computePactSetupHint(
     const rawHostilityPenaltyBp = readPropSafe(breakdown, 'hostilityPenaltyBp');
     const rawBreakdownBonusBp = readPropSafe(breakdown, 'bonusBp');
     const coreInvalid =
-      rawBaseBp === SAFE_PROP_READ_FAILED ||
-      rawWeaknessBp === SAFE_PROP_READ_FAILED ||
-      rawSameClanBp === SAFE_PROP_READ_FAILED ||
-      rawHostilityPenaltyBp === SAFE_PROP_READ_FAILED ||
-      rawBreakdownBonusBp === SAFE_PROP_READ_FAILED ||
-      (typeof rawBaseBp === 'number' && Number.isNaN(rawBaseBp)) ||
-      (typeof rawWeaknessBp === 'number' && Number.isNaN(rawWeaknessBp)) ||
-      (typeof rawSameClanBp === 'number' && Number.isNaN(rawSameClanBp)) ||
-      (typeof rawHostilityPenaltyBp === 'number' && Number.isNaN(rawHostilityPenaltyBp)) ||
-      (typeof rawBreakdownBonusBp === 'number' && Number.isNaN(rawBreakdownBonusBp));
-    if (!coreInvalid) {
-      const coreBreakdownSum =
-        clampNonNegSaturatingIntView(rawBaseBp, MAX_SAFE_BP_VIEW) +
-        clampNonNegSaturatingIntView(rawWeaknessBp, MAX_SAFE_BP_VIEW) +
-        clampNonNegSaturatingIntView(rawSameClanBp, MAX_SAFE_BP_VIEW) -
-        clampNonNegSaturatingIntView(rawHostilityPenaltyBp, MAX_SAFE_EFFECTIVE_HOSTILITY_VIEW * 50);
-      if (typeof rawBreakdownBonusBp === 'number') {
-        hasExplicitBreakdownBonusBp = true;
-        effectiveBreakdownBonusBp =
-          rawBreakdownBonusBp === Infinity
-            ? MAX_PACT_BONUS_BP_VIEW
-            : rawBreakdownBonusBp === -Infinity
-              ? -MAX_PACT_BONUS_BP_VIEW
-              : clampIntView(
-                  rawBreakdownBonusBp,
-                  -MAX_PACT_BONUS_BP_VIEW,
-                  MAX_PACT_BONUS_BP_VIEW,
-                  0,
-                );
-        const rawSum = coreBreakdownSum + effectiveBreakdownBonusBp;
-        if (
-          clampIntView(rawSum, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
-          currentChanceBp
-        ) {
-          unclampedBaseBp = rawSum;
-        }
-      } else if (rawBreakdownBonusBp === undefined) {
-        const rawWithCurrent = coreBreakdownSum + currentPactBonusBp;
-        if (
-          clampIntView(rawWithCurrent, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
-          currentChanceBp
-        ) {
-          unclampedBaseBp = rawWithCurrent;
-        } else if (
-          clampIntView(coreBreakdownSum, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
-          currentChanceBp
-        ) {
-          effectiveBreakdownBonusBp = 0;
-          unclampedBaseBp = coreBreakdownSum;
-        }
+      typeof rawBaseBp !== 'number' ||
+      Number.isNaN(rawBaseBp) ||
+      typeof rawWeaknessBp !== 'number' ||
+      Number.isNaN(rawWeaknessBp) ||
+      typeof rawSameClanBp !== 'number' ||
+      Number.isNaN(rawSameClanBp) ||
+      typeof rawHostilityPenaltyBp !== 'number' ||
+      Number.isNaN(rawHostilityPenaltyBp) ||
+      (rawBreakdownBonusBp !== undefined &&
+        (typeof rawBreakdownBonusBp !== 'number' || Number.isNaN(rawBreakdownBonusBp)));
+    if (coreInvalid) {
+      return null;
+    }
+    const coreBreakdownSum =
+      clampNonNegSaturatingIntView(rawBaseBp, MAX_SAFE_BP_VIEW) +
+      clampNonNegSaturatingIntView(rawWeaknessBp, MAX_SAFE_BP_VIEW) +
+      clampNonNegSaturatingIntView(rawSameClanBp, MAX_SAFE_BP_VIEW) -
+      clampNonNegSaturatingIntView(rawHostilityPenaltyBp, MAX_SAFE_EFFECTIVE_HOSTILITY_VIEW * 50);
+    if (typeof rawBreakdownBonusBp === 'number') {
+      hasExplicitBreakdownBonusBp = true;
+      effectiveBreakdownBonusBp =
+        rawBreakdownBonusBp === Infinity
+          ? MAX_PACT_BONUS_BP_VIEW
+          : rawBreakdownBonusBp === -Infinity
+            ? -MAX_PACT_BONUS_BP_VIEW
+            : clampIntView(
+                rawBreakdownBonusBp,
+                -MAX_PACT_BONUS_BP_VIEW,
+                MAX_PACT_BONUS_BP_VIEW,
+                0,
+              );
+      const rawSum = coreBreakdownSum + effectiveBreakdownBonusBp;
+      if (
+        clampIntView(rawSum, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
+        currentChanceBp
+      ) {
+        unclampedBaseBp = rawSum;
+        breakdownResolved = true;
+      }
+    } else {
+      const rawWithCurrent = coreBreakdownSum + currentPactBonusBp;
+      if (
+        clampIntView(rawWithCurrent, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
+        currentChanceBp
+      ) {
+        unclampedBaseBp = rawWithCurrent;
+        breakdownResolved = true;
+      } else if (
+        clampIntView(coreBreakdownSum, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
+        currentChanceBp
+      ) {
+        effectiveBreakdownBonusBp = 0;
+        unclampedBaseBp = coreBreakdownSum;
+        breakdownResolved = true;
+      }
+    }
+  }
+  if (!breakdownResolved && currentChanceBp <= MIN_PACT_BP_VIEW) {
+    const targetSpDef = index.speciesById.get(rawPactTarget.speciesId);
+    const rawSpeciesBaseBp = targetSpDef?.basePactBp;
+    if (typeof rawSpeciesBaseBp === 'number' && Number.isFinite(rawSpeciesBaseBp)) {
+      const reconstructed =
+        clampIntView(rawSpeciesBaseBp, 0, MAX_SAFE_BP_VIEW, 0) +
+        targetCurWeak * 800 +
+        initialSameClanCount * 800 -
+        curEffectiveHostility * 50 +
+        currentPactBonusBp;
+      if (
+        clampIntView(reconstructed, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
+        currentChanceBp
+      ) {
+        unclampedBaseBp = reconstructed;
       }
     }
   }
@@ -34648,17 +34693,24 @@ function computePactSetupHint(
     }
   }
 
+  const eliteTrialPactBonusPct =
+    eliteTrialPactBonusBp > 0 ? bpToDisplayPct(eliteTrialPactBonusBp) : 0;
+  const showTrialNegNetNote = eliteTrialPactBonusPct > 0 && relicAffixBonusPct < 0;
+  const trialNegNetSuffix = showTrialNegNetNote ? `（含试炼 +${eliteTrialPactBonusPct}%）` : '';
+
   const chosen =
     activeBest !== null && (benchBest === null || benchBest.deltaPct < activeBest.deltaPct + 8)
       ? activeBest
       : benchBest;
   if (chosen === null) {
-    return null;
+    return showTrialNegNetNote
+      ? `契修 ${relicAffixBonusPct}%（含试炼 +${eliteTrialPactBonusPct}%）`
+      : null;
   }
   if (!chosen.isBench) {
-    return `提契：[${chosen.keyHint}]${chosen.skillName} (+${chosen.deltaPct}%)`;
+    return `提契：[${chosen.keyHint}]${chosen.skillName} (+${chosen.deltaPct}%)${trialNegNetSuffix}`;
   }
-  return `提契：切[${chosen.memberIndex + 1}]${chosen.memberName}→[${chosen.keyHint}]${chosen.skillName} (+${chosen.deltaPct}%)${chosen.isCountered ? ' · 遭克慎入' : ''}`;
+  return `提契：切[${chosen.memberIndex + 1}]${chosen.memberName}→[${chosen.keyHint}]${chosen.skillName} (+${chosen.deltaPct}%)${chosen.isCountered ? ' · 遭克慎入' : ''}${trialNegNetSuffix}`;
 }
 
 function projectBattle(
@@ -35013,14 +35065,11 @@ function projectBattle(
         ? -bpToDisplayPct(-rawBonusBp)
         : 0;
   const relicAffixBonusDetails = collectRelicAndAffixPactBonusDetailsView(state, index, battle);
-  const eliteTrialPactBonusBpForBinding = computeEliteTrialPactBonusBpView(battle);
-  const eliteTrialPactBonusPctForBinding =
-    eliteTrialPactBonusBpForBinding > 0 ? bpToDisplayPct(eliteTrialPactBonusBpForBinding) : 0;
   const safeMaxPactAttempts = safeNonNegInt(battle.maxPactAttempts, 0);
   const safePactAttempts = safeNonNegInt(battle.pactAttempts, 0);
   const safeEnemyEnrageStacks = safeNonNegInt(battle.enemyEnrageStacks, 0);
   const attemptsRemaining = Math.max(0, safeMaxPactAttempts - safePactAttempts);
-  const rawPactSetupHint =
+  const pactSetupHint =
     pactTarget && isRecord(effectivePactFactors)
       ? computePactSetupHint(
           state,
@@ -35043,14 +35092,9 @@ function projectBattle(
             rawBySafe: rawEnemyBySafeEnemy,
             safeByRaw: safeEnemyByRawEnemy,
           },
+          relicAffixBonusPct,
         )
       : null;
-  const pactSetupHint =
-    eliteTrialPactBonusPctForBinding > 0 && relicAffixBonusPct < 0
-      ? rawPactSetupHint !== null
-        ? `${rawPactSetupHint}（含试炼 +${eliteTrialPactBonusPctForBinding}%）`
-        : `契修 ${relicAffixBonusPct}%（含试炼 +${eliteTrialPactBonusPctForBinding}%）`
-      : rawPactSetupHint;
   const isPactTargetPhaseLocked = isEnemyPhaseLocked(rawPactTarget);
   const showPhaseLockLabel =
     isPactTargetPhaseLocked &&
