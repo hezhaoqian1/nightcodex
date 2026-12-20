@@ -1025,8 +1025,7 @@ export function hasConstituentLowHz(
     });
     const ownHz =
       entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
-      Number.isFinite(entry.medianMs) &&
-      entry.medianMs > 0
+      effectiveHzFromMedianMs(entry.medianMs) > 0
         ? resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: entry.effectiveHz })
         : 0;
     if ((segHz > 0 && segHz < CANONICAL_MIN_60HZ) || (ownHz > 0 && ownHz < CANONICAL_MIN_60HZ)) {
@@ -1605,6 +1604,53 @@ export function auditPlaytestDocSyntax(
             `content pack count mismatch (${key}/${label}): doc=${docCount} vs live CODEX_DATASET=${liveCount}`,
           );
         }
+      }
+    }
+  }
+
+  // (6) [R61-6] Every `shots=ON` performance-reporting clause MUST carry the canonical caliber
+  //     isolation tag `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` in its immediate clause so
+  //     screenshot-enabled runs are never silently mixed with Clean 60Hz numbers.
+  const SHOTS_CALIBER_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
+  const shotsPerfMetricRe =
+    /(?:(?:VIS_)?EXIT=[01]|\b(?:max|p99|p95|bMax|openWallMs|firstRafMs|wall)=\d|\b\d+\s*LT\b|>\s*50(?:ms)?=\d|\d+\.\d+ms\s*\/\s*\d+\.\d+ms)/;
+  const docLines = docText.split(/\r?\n/);
+  let inCodeFence = false;
+  for (let lineIdx = 0; lineIdx < docLines.length; lineIdx += 1) {
+    const line = docLines[lineIdx]!;
+    if (/^\s*```/.test(line)) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence || /^\s*#/.test(line)) {
+      continue;
+    }
+    const matches = Array.from(line.matchAll(/`shots=ON`/g));
+    for (let mIdx = 0; mIdx < matches.length; mIdx += 1) {
+      const m = matches[mIdx]!;
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      const prevMatchEnd = mIdx > 0 ? (matches[mIdx - 1]!.index ?? 0) + matches[mIdx - 1]![0].length : 0;
+      const nextMatchStart =
+        mIdx + 1 < matches.length ? (matches[mIdx + 1]!.index ?? line.length) : line.length;
+      const rawBefore = line.slice(Math.max(prevMatchEnd, start - 96), start);
+      const sepBeforeIdx = Math.max(rawBefore.lastIndexOf('；'), rawBefore.lastIndexOf('。'));
+      const beforeClause = sepBeforeIdx >= 0 ? rawBefore.slice(sepBeforeIdx + 1) : rawBefore;
+      const rawAfter = line.slice(end, Math.min(nextMatchStart, end + 260));
+      const sepAfterCandidates = [rawAfter.indexOf('；'), rawAfter.indexOf('。')].filter((i) => i >= 0);
+      const afterClause =
+        sepAfterCandidates.length > 0
+          ? rawAfter.slice(0, Math.min(...sepAfterCandidates))
+          : rawAfter;
+      if (
+        shotsPerfMetricRe.test(afterClause) &&
+        !beforeClause.includes(SHOTS_CALIBER_TAG) &&
+        !afterClause.includes(SHOTS_CALIBER_TAG)
+      ) {
+        const snippet = (beforeClause + m[0] + afterClause).trim().slice(0, 120);
+        errors.push(
+          `line ${lineIdx + 1}: shots=ON performance clause missing "${SHOTS_CALIBER_TAG}": ${snippet}`,
+        );
       }
     }
   }

@@ -74,6 +74,7 @@ function makeUnit(
 
 function makeBattleRun(opts: {
   readonly attacker: CreatureInstance;
+  readonly bench?: readonly CreatureInstance[];
   readonly enemies: readonly CreatureInstance[];
   readonly bossState?: BossBattleState;
   readonly isBoss?: boolean;
@@ -95,7 +96,7 @@ function makeBattleRun(opts: {
     party: {
       ...base.party,
       activeIndex: 0,
-      members: [opts.attacker],
+      members: [opts.attacker, ...(opts.bench ?? [])],
     },
     battle: {
       encounterId: opts.isBoss ? 'enc_f3_boss_kiln' : 'enc_r143_test',
@@ -2121,6 +2122,602 @@ describe('Wave R143 — Skill Impact Preview Enemy on_hit Retaliation Warning', 
       expect(findForbiddenTerm(adapterSrc)).toBeNull();
       expect(adapterSrc).not.toMatch(SLANG_RE);
       expect(adapterSrc).not.toMatch(ENG_STAT_RE);
+    });
+  });
+
+  describe('(g) Audit R2 hardening ([F4] sparse/hostile enemy on_hit bounds & [F5] enemy_all bench detonate parity)', () => {
+    function createTrackedSparseArrayProxy<T>(
+      length: number,
+      entries: ReadonlyArray<readonly [number, T]>,
+    ): {
+      readonly proxy: readonly T[];
+      readonly getNumericGetCount: () => number;
+      readonly getTotalNumericAccesses: () => number;
+      readonly didTouchIndex: (index: number) => boolean;
+    } {
+      const backing: T[] = [];
+      backing.length = length;
+      for (const [idx, val] of entries) {
+        backing[idx] = val;
+      }
+      let numericGetCount = 0;
+      let numericHasCount = 0;
+      let numericOwnDescCount = 0;
+      const touched = new Set<number>();
+      const recordIdx = (prop: string | symbol): number | null => {
+        if (typeof prop === 'string' && /^(0|[1-9]\d*)$/.test(prop)) {
+          const idx = Number(prop);
+          touched.add(idx);
+          return idx;
+        }
+        return null;
+      };
+      const proxy = new Proxy(backing, {
+        get(target, prop, receiver): unknown {
+          if (recordIdx(prop) !== null) {
+            numericGetCount += 1;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+        has(target, prop): boolean {
+          if (recordIdx(prop) !== null) {
+            numericHasCount += 1;
+          }
+          return Reflect.has(target, prop);
+        },
+        getOwnPropertyDescriptor(target, prop): PropertyDescriptor | undefined {
+          if (recordIdx(prop) !== null) {
+            numericOwnDescCount += 1;
+          }
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+      });
+      return {
+        proxy,
+        getNumericGetCount: () => numericGetCount,
+        getTotalNumericAccesses: () => numericGetCount + numericHasCount + numericOwnDescCount,
+        didTouchIndex: (index: number) => touched.has(index),
+      };
+    }
+
+    it('[F4] bounds enemy.skillIds & def.effects scans to <= 64 own indices and never throws on hostile length proxies', () => {
+      const unaffordableOnHit: SkillDef = {
+        id: 'test_r143_f4_unaffordable_on_hit',
+        name: '高耗反壁',
+        description: '需3充能方可受击反盾',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 15,
+        cost: { type: 'charge', amount: 3 },
+        effects: [{ kind: 'shield', power: 15 }],
+      };
+      const sparseEffectsTracker = createTrackedSparseArrayProxy<
+        NonNullable<SkillDef['effects']>[number]
+      >(10_000, [[135, { kind: 'shield', power: 15 }]]);
+      const sparseEffectsOnHit: SkillDef = {
+        id: 'test_r143_f4_sparse_effects_on_hit',
+        name: '稀效反壁',
+        description: '测试稀疏效果数组受击反壁',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 15,
+        cost: { type: 'none', amount: 0 },
+        effects: sparseEffectsTracker.proxy as NonNullable<SkillDef['effects']>,
+      };
+
+      let effectsLenReads = 0;
+      const flippingEffectsBacking: NonNullable<SkillDef['effects']> = [
+        { kind: 'shield', power: 12 },
+      ];
+      const flippingEffectsProxy = new Proxy(flippingEffectsBacking, {
+        get(target, prop, receiver): unknown {
+          if (prop === 'length') {
+            effectsLenReads += 1;
+            if (effectsLenReads === 1) {
+              return 1;
+            }
+            throw new Error('hostile-effects-length-read-twice');
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const flippingEffectsOnHit: SkillDef = {
+        id: 'test_r143_f4_flip_len_effects',
+        name: '单读反壁',
+        description: '测试效果数组长度单读防重入',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 12,
+        cost: { type: 'none', amount: 0 },
+        get effects(): NonNullable<SkillDef['effects']> {
+          return flippingEffectsProxy as NonNullable<SkillDef['effects']>;
+        },
+      };
+      const throwingEffectsProxy = new Proxy([{ kind: 'shield', power: 12 }], {
+        get(target, prop, receiver): unknown {
+          if (prop === 'length') {
+            throw new Error('hostile-effects-length-always');
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const throwingEffectsOnHit: SkillDef = {
+        id: 'test_r143_f4_throw_len_effects',
+        name: '坏长反壁',
+        description: '测试效果数组长度抛错兜底',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_hit',
+        target: 'self',
+        effect: 'shield',
+        power: 12,
+        cost: { type: 'none', amount: 0 },
+        effects: throwingEffectsProxy as NonNullable<SkillDef['effects']>,
+      };
+
+      const packSkills = withSkills([PLAIN_HIT, unaffordableOnHit]);
+      const packSparseEff = withSkills([PLAIN_HIT, sparseEffectsOnHit]);
+      const packFlipEff = withSkills([PLAIN_HIT, flippingEffectsOnHit]);
+      const packThrowEff = withSkills([PLAIN_HIT, throwingEffectsOnHit]);
+      const attacker = makeUnit({
+        uid: 'ally_f4_bounds',
+        speciesId: 'corrode_moss',
+        atk: 22,
+        spd: 30,
+        skillIds: [PLAIN_HIT.id],
+      });
+
+      // 1. Sparse enemy.skillIds (length=10_000, arr[135]='ember_flare') -> 0 hole reads, <= 64 checks, never touches 135
+      const sparseSkills1 = createTrackedSparseArrayProxy<string>(10_000, [[135, 'ember_flare']]);
+      const runSparse1 = makeBattleRun({
+        attacker,
+        enemies: [
+          makeUnit({
+            uid: 'foe_f4_sparse_1',
+            speciesId: 'ember_shrine',
+            hp: 200,
+            maxHp: 200,
+            spd: 5,
+            skillIds: sparseSkills1.proxy as string[],
+          }),
+        ],
+        content: packSkills,
+      });
+      let sumSparse1 = '';
+      expect(() => {
+        sumSparse1 =
+          projectRunStateToViewModel(runSparse1, { content: packSkills }).battle!.activeSkills![0]!
+            .impactPreview!.effectSummary;
+      }).not.toThrow();
+      expect(sumSparse1).not.toContain('敌反');
+      expect(sparseSkills1.getNumericGetCount()).toBe(0);
+      expect(sparseSkills1.getTotalNumericAccesses()).toBeLessThanOrEqual(64);
+      expect(sparseSkills1.didTouchIndex(135)).toBe(false);
+
+      // 2. Sparse enemy.skillIds with unaffordable on_hit at index 0 & ember_flare at index 135
+      // Exercises resolveEnemyOnHitPreviewTag continuation loop past onHitFirstIndex
+      const sparseSkills2 = createTrackedSparseArrayProxy<string>(10_000, [
+        [0, unaffordableOnHit.id],
+        [135, 'ember_flare'],
+      ]);
+      const runSparse2 = makeBattleRun({
+        attacker,
+        enemies: [
+          makeUnit({
+            uid: 'foe_f4_sparse_2',
+            speciesId: 'seal_stele',
+            hp: 200,
+            maxHp: 200,
+            charge: 0,
+            spd: 5,
+            skillIds: sparseSkills2.proxy as string[],
+          }),
+        ],
+        content: packSkills,
+      });
+      let sumSparse2 = '';
+      expect(() => {
+        sumSparse2 =
+          projectRunStateToViewModel(runSparse2, { content: packSkills }).battle!.activeSkills![0]!
+            .impactPreview!.effectSummary;
+      }).not.toThrow();
+      expect(sumSparse2).not.toContain('敌反');
+      expect(sparseSkills2.getNumericGetCount()).toBeLessThanOrEqual(1);
+      expect(sparseSkills2.getTotalNumericAccesses()).toBeLessThanOrEqual(65);
+      expect(sparseSkills2.didTouchIndex(135)).toBe(false);
+
+      // 3. Throwing .length Proxy on enemy.skillIds -> 0 throws
+      const throwingSkillIdsProxy = new Proxy(['ember_flare'], {
+        get(target, prop, receiver): unknown {
+          if (prop === 'length') {
+            throw new Error('hostile-skillIds-length');
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const runThrowingSkillIds = makeBattleRun({
+        attacker,
+        enemies: [
+          makeUnit({
+            uid: 'foe_f4_throw_len',
+            speciesId: 'ember_shrine',
+            hp: 200,
+            maxHp: 200,
+            spd: 5,
+            skillIds: throwingSkillIdsProxy as string[],
+          }),
+        ],
+        content: packSkills,
+      });
+      expect(() => {
+        const sum =
+          projectRunStateToViewModel(runThrowingSkillIds, { content: packSkills }).battle!
+            .activeSkills![0]!.impactPreview!.effectSummary;
+        expect(sum).not.toContain('敌反');
+      }).not.toThrow();
+
+      // 4. Sparse def.effects (length=10_000, eff[135]={kind:'shield',power:15}) -> 0 hole reads, <= 64 checks, never touches 135
+      const runSparseEff = makeBattleRun({
+        attacker,
+        enemies: [
+          makeUnit({
+            uid: 'foe_f4_sparse_eff',
+            speciesId: 'seal_stele',
+            hp: 200,
+            maxHp: 200,
+            spd: 5,
+            skillIds: [sparseEffectsOnHit.id],
+          }),
+        ],
+        content: packSparseEff,
+      });
+      let sumSparseEff = '';
+      expect(() => {
+        sumSparseEff =
+          projectRunStateToViewModel(runSparseEff, { content: packSparseEff }).battle!
+            .activeSkills![0]!.impactPreview!.effectSummary;
+      }).not.toThrow();
+      expect(sumSparseEff).not.toContain('(敌盾)');
+      expect(sparseEffectsTracker.getNumericGetCount()).toBe(0);
+      expect(sparseEffectsTracker.getTotalNumericAccesses()).toBeLessThanOrEqual(64);
+      expect(sparseEffectsTracker.didTouchIndex(135)).toBe(false);
+
+      // 5. Flipping def.effects.length Proxy (returns 1 on read #1, throws on read #2) -> single-read safe & shows (敌盾)
+      const runFlipEff = makeBattleRun({
+        attacker,
+        enemies: [
+          makeUnit({
+            uid: 'foe_f4_flip_eff',
+            speciesId: 'seal_stele',
+            hp: 200,
+            maxHp: 200,
+            spd: 5,
+            skillIds: [flippingEffectsOnHit.id],
+          }),
+        ],
+        content: packFlipEff,
+      });
+      let sumFlipEff = '';
+      expect(() => {
+        sumFlipEff =
+          projectRunStateToViewModel(runFlipEff, { content: packFlipEff }).battle!
+            .activeSkills![0]!.impactPreview!.effectSummary;
+      }).not.toThrow();
+      expect(effectsLenReads).toBe(1);
+      expect(sumFlipEff).toContain('敌反「单读反壁」(敌盾)');
+
+      // 6. Always-throwing def.effects.length Proxy -> 0 throws across both ContentIndex & enemy on_hit snapshot
+      const runThrowEff = makeBattleRun({
+        attacker,
+        enemies: [
+          makeUnit({
+            uid: 'foe_f4_throw_eff',
+            speciesId: 'seal_stele',
+            hp: 200,
+            maxHp: 200,
+            spd: 5,
+            skillIds: [throwingEffectsOnHit.id],
+          }),
+        ],
+        content: packThrowEff,
+      });
+      expect(() => {
+        const sum =
+          projectRunStateToViewModel(runThrowEff, { content: packThrowEff }).battle!
+            .activeSkills![0]!.impactPreview!.effectSummary;
+        expect(sum).not.toContain('敌反');
+      }).not.toThrow();
+    });
+
+    it('[F5] shows 群反伤/敌盾 for enemy_all on_hit detonate_status(from=target) when only a living bench ally holds stacks (matching step())', () => {
+      const aoeDetonateDmg: SkillDef = {
+        id: 'test_r143_f5_aoe_det_dmg',
+        name: '众蚀引爆',
+        description: '受击引爆我方全体蚀层造成群体反伤',
+        element: 'water',
+        clan: 'corrode',
+        trigger: 'on_hit',
+        target: 'enemy_all',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'detonate_status',
+            statusId: 'corrode',
+            from: 'target',
+            powerPerStack: 18,
+            bonusEffect: 'damage',
+            consumeAll: true,
+          },
+        ],
+      };
+      const aoeDetonateShield: SkillDef = {
+        id: 'test_r143_f5_aoe_det_shield',
+        name: '众印凝壁',
+        description: '受击引爆我方全体印层为自身获盾',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_hit',
+        target: 'enemy_all',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'detonate_status',
+            statusId: 'seal',
+            from: 'target',
+            powerPerStack: 12,
+            bonusEffect: 'shield',
+            consumeAll: true,
+          },
+        ],
+      };
+      const pack = withSkills([PLAIN_HIT, aoeDetonateDmg, aoeDetonateShield]);
+      const cleanAttacker = makeUnit({
+        uid: 'ally_f5_active',
+        speciesId: 'corrode_moss',
+        hp: 220,
+        maxHp: 220,
+        atk: 22,
+        spd: 30,
+        statuses: [],
+        skillIds: [PLAIN_HIT.id],
+      });
+      const corrodedBench = makeUnit({
+        uid: 'ally_f5_bench',
+        speciesId: 'ember_candle',
+        row: 'back',
+        hp: 180,
+        maxHp: 180,
+        statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+        skillIds: ['basic_strike'],
+      });
+      const enemyDmg = makeUnit({
+        uid: 'foe_f5_dmg',
+        speciesId: 'corrode_loam',
+        hp: 240,
+        maxHp: 240,
+        spd: 5,
+        skillIds: ['basic_strike', aoeDetonateDmg.id],
+      });
+
+      // 1. Living bench holds 2 corrode, active holds 0 -> warns (群反伤) & step() deals detonate damage to bench
+      const runAliveBench = makeBattleRun({
+        attacker: cleanAttacker,
+        bench: [corrodedBench],
+        enemies: [enemyDmg],
+        content: pack,
+      });
+      const sumAlive =
+        projectRunStateToViewModel(runAliveBench, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumAlive).toContain('敌反「众蚀引爆」(群反伤)');
+      assertCleanPlayerCopy(sumAlive, 'f5_alive_bench_det_dmg');
+      const afterAlive = step(
+        runAliveBench,
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        pack,
+      );
+      expect(
+        afterAlive.lastEvents.some(
+          (ev) =>
+            ev.type === 'attack_resolved' &&
+            ev.targetUid === corrodedBench.uid &&
+            ev.skillId === aoeDetonateDmg.id &&
+            ev.damage > 0,
+        ),
+      ).toBe(true);
+
+      // 2. Fainted bench (hp=0) holds 2 corrode -> suppresses (群反伤) & step() deals 0 detonate damage
+      const runFaintedBench = makeBattleRun({
+        attacker: cleanAttacker,
+        bench: [{ ...corrodedBench, hp: 0 }],
+        enemies: [enemyDmg],
+        content: pack,
+      });
+      const sumFainted =
+        projectRunStateToViewModel(runFaintedBench, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumFainted).toContain('敌反「众蚀引爆」');
+      expect(sumFainted).not.toContain('群反伤');
+      const afterFainted = step(
+        runFaintedBench,
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        pack,
+      );
+      expect(
+        afterFainted.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.skillId === aoeDetonateDmg.id && ev.damage > 0,
+        ),
+      ).toBe(false);
+
+      // 3. Living bench with 0 corrode -> suppresses (群反伤) & step() deals 0 detonate damage
+      const runCleanBench = makeBattleRun({
+        attacker: cleanAttacker,
+        bench: [{ ...corrodedBench, statuses: [] }],
+        enemies: [enemyDmg],
+        content: pack,
+      });
+      const sumClean =
+        projectRunStateToViewModel(runCleanBench, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumClean).toContain('敌反「众蚀引爆」');
+      expect(sumClean).not.toContain('群反伤');
+      const afterClean = step(
+        runCleanBench,
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        pack,
+      );
+      expect(
+        afterClean.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.skillId === aoeDetonateDmg.id && ev.damage > 0,
+        ),
+      ).toBe(false);
+
+      // 4. Living bench holds 2 seal, active holds 0 -> warns (敌盾) & step() grants enemy shield
+      const sealedBench = makeUnit({
+        uid: 'ally_f5_bench_seal',
+        speciesId: 'ember_candle',
+        row: 'back',
+        hp: 180,
+        maxHp: 180,
+        statuses: [{ id: 'seal', stacks: 2, duration: 3 }],
+        skillIds: ['basic_strike'],
+      });
+      const enemyShield = makeUnit({
+        uid: 'foe_f5_shield',
+        speciesId: 'seal_stele',
+        hp: 240,
+        maxHp: 240,
+        shield: 0,
+        spd: 5,
+        skillIds: ['basic_strike', aoeDetonateShield.id],
+      });
+      const runBenchShield = makeBattleRun({
+        attacker: cleanAttacker,
+        bench: [sealedBench],
+        enemies: [enemyShield],
+        content: pack,
+      });
+      const sumBenchShield =
+        projectRunStateToViewModel(runBenchShield, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sumBenchShield).toContain('敌反「众印凝壁」(敌盾)');
+      const afterBenchShield = step(
+        runBenchShield,
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        pack,
+      );
+      expect(afterBenchShield.battle!.enemies[0]!.shield).toBeGreaterThan(0);
+    });
+
+    it('[F3] checks first living party member (not activeIndex > 0) for enemy_all on_hit stacks cost(from=target) matching passives.ts & step()', () => {
+      const aoeCostOnHit: SkillDef = {
+        id: 'test_r143_f3_aoe_stack_cost',
+        name: '众蚀反噬',
+        description: '需首位存活目标持蚀触发群体反伤',
+        element: 'water',
+        clan: 'corrode',
+        trigger: 'on_hit',
+        target: 'enemy_all',
+        effect: 'damage',
+        power: 16,
+        cost: { type: 'stacks', from: 'target', statusId: 'corrode', amount: 1 },
+        effects: [{ kind: 'damage', power: 16 }],
+      };
+      const pack = withSkills([PLAIN_HIT, aoeCostOnHit]);
+      const baseRun = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_f3_slot0',
+          speciesId: 'ember_candle',
+          row: 'back',
+          hp: 180,
+          maxHp: 180,
+          statuses: [],
+          skillIds: ['basic_strike'],
+        }),
+        bench: [
+          makeUnit({
+            uid: 'ally_f3_active1',
+            speciesId: 'corrode_moss',
+            row: 'front',
+            hp: 200,
+            maxHp: 200,
+            atk: 22,
+            spd: 30,
+            statuses: [],
+            skillIds: [PLAIN_HIT.id],
+          }),
+        ],
+        enemies: [
+          makeUnit({
+            uid: 'foe_f3_aoe_cost',
+            speciesId: 'corrode_loam',
+            hp: 240,
+            maxHp: 240,
+            spd: 5,
+            skillIds: ['basic_strike', aoeCostOnHit.id],
+          }),
+        ],
+        content: pack,
+      });
+
+      // Case 4A (False Negative before fix): activeIndex=1, slot0(bench)=2 corrode, slot1(active)=0 corrode -> MUST warn & step() fires!
+      const run4A: RunState = {
+        ...baseRun,
+        party: {
+          ...baseRun.party,
+          activeIndex: 1,
+          members: [
+            { ...baseRun.party.members[0]!, statuses: [{ id: 'corrode', stacks: 2, duration: 3 }] },
+            { ...baseRun.party.members[1]!, statuses: [] },
+          ],
+        },
+      };
+      const sum4A =
+        projectRunStateToViewModel(run4A, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sum4A).toContain('敌反「众蚀反噬」(群反伤)');
+      const after4A = step(run4A, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+      expect(
+        after4A.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.skillId === aoeCostOnHit.id && ev.damage > 0,
+        ),
+      ).toBe(true);
+
+      // Case 4B (False Positive before fix): activeIndex=1, slot0(bench)=0 corrode, slot1(active)=2 corrode -> MUST NOT warn & step() does NOT fire!
+      const run4B: RunState = {
+        ...baseRun,
+        party: {
+          ...baseRun.party,
+          activeIndex: 1,
+          members: [
+            { ...baseRun.party.members[0]!, statuses: [] },
+            { ...baseRun.party.members[1]!, statuses: [{ id: 'corrode', stacks: 2, duration: 3 }] },
+          ],
+        },
+      };
+      const sum4B =
+        projectRunStateToViewModel(run4B, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sum4B).not.toContain('敌反');
+      const after4B = step(run4B, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+      expect(
+        after4B.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.skillId === aoeCostOnHit.id && ev.damage > 0,
+        ),
+      ).toBe(false);
     });
   });
 });

@@ -121,6 +121,16 @@ const MINIMAP_LEGEND_TRAP = 2;
 const MINIMAP_LEGEND_ALTAR = 4;
 const MINIMAP_LEGEND_ELITE = 8;
 const MINIMAP_LEGEND_SECRET = 16;
+const MINIMAP_LEGEND_HEARTH = 32;
+
+const MAX_MINIMAP_COURTYARD_HEARTHS = 64;
+// Flat numeric stride [hx, hy, stateCode(1=dim,2=kindled,3=embers), revealed(0|1)] for 0-alloc minimap hearth sync
+const MINIMAP_HEARTH_STRIDE = 4;
+const MINIMAP_HEARTH_STATE_DIM = 1;
+const MINIMAP_HEARTH_STATE_KINDLED = 2;
+const MINIMAP_HEARTH_STATE_EMBERS = 3;
+const MINIMAP_HEARTH_DIM_STONE = '#C4D0E8';
+const MINIMAP_HEARTH_KINDLED_HALO = withAlpha(PALETTE.amberBright, 0.36);
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
@@ -148,6 +158,8 @@ const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
 
 let minimapWalkableGridScratch = new Uint8Array(0);
 const minimapMarkedCellsScratch: MinimapCellView[] = [];
+const minimapHearthsHashScratch: number[] = [];
+const minimapHearthsRenderScratch: number[] = [];
 
 const EMPTY_RELIC_COUNT_LABEL = '0 件 · 探古坛';
 const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可择一启封';
@@ -178,11 +190,14 @@ function hasConcreteRelicDownside(relic: RelicView): boolean {
   if (relic == null) {
     return false;
   }
-  const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
-  if (!relic.active || (safeCharges !== null && safeCharges <= 0)) {
+  const rawCharges = relic.charges;
+  const safeCharges = rawCharges === null ? null : safeInt(rawCharges, 0);
+  const isActive = Boolean(relic.active);
+  if (!isActive || (safeCharges !== null && safeCharges <= 0)) {
     return false;
   }
-  const raw = typeof relic.downside === 'string' ? relic.downside.trim() : '';
+  const rawDownside = relic.downside;
+  const raw = typeof rawDownside === 'string' ? rawDownside.trim() : '';
   if (raw.length === 0) {
     return false;
   }
@@ -544,29 +559,32 @@ interface LivingFoeEntry {
 }
 
 function resolveSafeTargetName(unit: UnitView): string {
-  return typeof unit.name === 'string' && unit.name.trim().length > 0
-    ? unit.name.trim()
-    : '未知目标';
+  const rawName = unit.name;
+  const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
+  return trimmed.length > 0 ? trimmed : '未知目标';
 }
 
 function collectLivingFoeEntries(battle: BattleView | null): readonly LivingFoeEntry[] {
-  if (!battle || !Array.isArray(battle.foes) || battle.foes.length === 0) {
+  if (!battle) {
+    return [];
+  }
+  const foes = battle.foes;
+  if (!Array.isArray(foes) || foes.length === 0) {
     return [];
   }
   const seenKeys = new Set<string>();
   const out: LivingFoeEntry[] = [];
-  for (let i = 0; i < battle.foes.length; i += 1) {
-    const foe = battle.foes[i];
-    if (
-      foe == null ||
-      typeof foe !== 'object' ||
-      typeof foe.hp !== 'number' ||
-      !Number.isFinite(foe.hp) ||
-      Math.round(foe.hp) <= 0
-    ) {
+  for (let i = 0; i < foes.length; i += 1) {
+    const foe = foes[i];
+    if (foe == null || typeof foe !== 'object') {
       continue;
     }
-    const rawId = typeof foe.instanceId === 'string' ? foe.instanceId.trim() : '';
+    const rawHp = foe.hp;
+    if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || Math.round(rawHp) <= 0) {
+      continue;
+    }
+    const rawInstanceId = foe.instanceId;
+    const rawId = typeof rawInstanceId === 'string' ? rawInstanceId.trim() : '';
     const key = rawId.length > 0 && !seenKeys.has(rawId) ? rawId : `__idx_${i}`;
     seenKeys.add(key);
     out.push({ key, unit: foe });
@@ -574,49 +592,92 @@ function collectLivingFoeEntries(battle: BattleView | null): readonly LivingFoeE
   return out;
 }
 
+interface BackSnipeSkillSnapInput {
+  readonly count: number;
+  readonly activeSkills?: readonly (SkillSlotView | null | undefined)[] | null;
+  readonly rowTargets: readonly (string | undefined)[];
+  readonly castables: readonly boolean[];
+  readonly blockedReasons: readonly string[];
+}
+
+interface BackSnipeFoeSnapInput {
+  readonly unit: UnitView;
+  readonly row: UnitView['row'];
+}
+
 function findDefaultBackSnipeTarget(
   battle: BattleView,
   foes: readonly UnitView[],
   lockedFoe: UnitView,
+  opts?: {
+    readonly lockedFoeRow?: UnitView['row'];
+    readonly preReadFoes?: readonly BackSnipeFoeSnapInput[];
+    readonly cachedSkills?: BackSnipeSkillSnapInput;
+  },
 ): UnitView | null {
-  if (lockedFoe.row !== 'front' || foes.length < 2) {
+  const lockedRow = opts?.lockedFoeRow !== undefined ? opts.lockedFoeRow : lockedFoe.row;
+  const foeCount = opts?.preReadFoes !== undefined ? opts.preReadFoes.length : foes.length;
+  if (lockedRow !== 'front' || foeCount < 2) {
     return null;
   }
   let firstBackFoe: UnitView | null = null;
-  for (let i = 0; i < foes.length; i += 1) {
-    const u = foes[i];
-    if (
-      u == null ||
-      typeof u !== 'object' ||
-      typeof u.hp !== 'number' ||
-      !Number.isFinite(u.hp) ||
-      Math.round(u.hp) <= 0 ||
-      u === lockedFoe
-    ) {
-      continue;
+  if (opts?.preReadFoes !== undefined) {
+    for (let i = 0; i < opts.preReadFoes.length; i += 1) {
+      const entry = opts.preReadFoes[i]!;
+      if (entry.unit !== lockedFoe && entry.row === 'back') {
+        firstBackFoe = entry.unit;
+        break;
+      }
     }
-    if (u.row === 'back') {
-      firstBackFoe = u;
-      break;
+  } else {
+    for (let i = 0; i < foes.length; i += 1) {
+      const u = foes[i];
+      if (u == null || typeof u !== 'object' || u === lockedFoe) {
+        continue;
+      }
+      const rawHp = u.hp;
+      if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || Math.round(rawHp) <= 0) {
+        continue;
+      }
+      if (u.row === 'back') {
+        firstBackFoe = u;
+        break;
+      }
     }
   }
-  if (firstBackFoe === null || !Array.isArray(battle.activeSkills)) {
+  const activeSkills =
+    opts?.cachedSkills?.activeSkills !== undefined
+      ? opts.cachedSkills.activeSkills
+      : battle.activeSkills;
+  if (firstBackFoe === null || !Array.isArray(activeSkills)) {
     return null;
   }
-  const slotLimit = Math.min(3, battle.activeSkills.length);
+  const cachedSkills = opts?.cachedSkills;
+  const slotLimit = Math.min(3, activeSkills.length);
   for (let i = 0; i < slotLimit; i += 1) {
-    const sk = battle.activeSkills[i];
-    if (sk == null || typeof sk !== 'object' || sk.rowTarget !== 'back' || sk.castable === false) {
+    const sk = activeSkills[i];
+    if (sk == null || typeof sk !== 'object') {
       continue;
     }
+    const useCached = cachedSkills !== undefined && i < cachedSkills.count;
+    const rowTarget = useCached ? cachedSkills.rowTargets[i] : sk.rowTarget;
+    if (rowTarget !== 'back') {
+      continue;
+    }
+    const isCastable = useCached ? cachedSkills.castables[i] !== false : sk.castable !== false;
+    if (!isCastable) {
+      continue;
+    }
+    const rawCooldown = sk.cooldownRemaining;
     if (
-      typeof sk.cooldownRemaining === 'number' &&
-      Number.isFinite(sk.cooldownRemaining) &&
-      Math.floor(sk.cooldownRemaining) > 0
+      typeof rawCooldown === 'number' &&
+      Number.isFinite(rawCooldown) &&
+      Math.floor(rawCooldown) > 0
     ) {
       continue;
     }
-    if (typeof sk.blockedReason === 'string' && sk.blockedReason.trim().length > 0) {
+    const rawBlocked = useCached ? cachedSkills.blockedReasons[i] : sk.blockedReason;
+    if (typeof rawBlocked === 'string' && rawBlocked.trim().length > 0) {
       continue;
     }
     return firstBackFoe;
@@ -624,35 +685,55 @@ function findDefaultBackSnipeTarget(
   return null;
 }
 
-function resolveCurrentTargetFoe(battle: BattleView | null): UnitView | null {
-  if (!battle || !Array.isArray(battle.foes) || battle.foes.length === 0) {
+function resolveCurrentTargetFoe(
+  battle: BattleView | null,
+  preRead?: {
+    readonly foes?: readonly UnitView[];
+    readonly binding?: BattleView['binding'];
+    readonly targetInstanceId?: unknown;
+    readonly selectedTargetName?: unknown;
+    readonly selectedTargetRow?: unknown;
+  },
+): UnitView | null {
+  if (!battle) {
+    return null;
+  }
+  const foes = preRead?.foes !== undefined ? preRead.foes : battle.foes;
+  if (!Array.isArray(foes) || foes.length === 0) {
     return null;
   }
 
-  const binding = battle.binding as
+  const binding = (preRead !== undefined && 'binding' in preRead ? preRead.binding : battle.binding) as
     | (NonNullable<BattleView['binding']> & { readonly targetId?: unknown })
     | null
     | undefined;
-  const rawTargetId =
-    typeof binding?.targetInstanceId === 'string' && binding.targetInstanceId.trim().length > 0
-      ? binding.targetInstanceId.trim()
-      : typeof binding?.targetId === 'string' && binding.targetId.trim().length > 0
-        ? binding.targetId.trim()
-        : '';
+  const rawBindingInstId =
+    preRead !== undefined ? preRead.targetInstanceId : binding?.targetInstanceId;
+  const trimmedInstId = typeof rawBindingInstId === 'string' ? rawBindingInstId.trim() : '';
+  const rawBindingLegacyId = trimmedInstId.length > 0 ? undefined : binding?.targetId;
+  const trimmedLegacyId = typeof rawBindingLegacyId === 'string' ? rawBindingLegacyId.trim() : '';
+  const rawTargetId = trimmedInstId.length > 0 ? trimmedInstId : trimmedLegacyId;
+
+  const rawSelectedNameVal =
+    preRead !== undefined ? preRead.selectedTargetName : battle.selectedTargetName;
   const rawSelectedName =
-    typeof battle.selectedTargetName === 'string' ? battle.selectedTargetName.trim() : '';
+    typeof rawSelectedNameVal === 'string' ? rawSelectedNameVal.trim() : '';
+  const rawSelectedRowVal =
+    preRead !== undefined ? preRead.selectedTargetRow : battle.selectedTargetRow;
   const selectedRow =
-    battle.selectedTargetRow === 'front' || battle.selectedTargetRow === 'back'
-      ? battle.selectedTargetRow
-      : null;
+    rawSelectedRowVal === 'front' || rawSelectedRowVal === 'back' ? rawSelectedRowVal : null;
 
   let firstLiving: UnitView | null = null;
   let nameRowMatch: UnitView | null = null;
   let nameOnlyMatch: UnitView | null = null;
 
-  for (let i = 0; i < battle.foes.length; i += 1) {
-    const foe = battle.foes[i];
-    if (foe == null || !Number.isFinite(foe.hp) || Math.round(foe.hp) <= 0) {
+  for (let i = 0; i < foes.length; i += 1) {
+    const foe = foes[i];
+    if (foe == null) {
+      continue;
+    }
+    const rawHp = foe.hp;
+    if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || Math.round(rawHp) <= 0) {
       continue;
     }
     if (rawTargetId.length > 0 && foe.instanceId === rawTargetId) {
@@ -1683,6 +1764,208 @@ function drawVaultMarker(
   }
 }
 
+function collectMinimapHearthSnapshots(
+  dungeon: DungeonView,
+  cols: number,
+  rows: number,
+  out: number[],
+  preResolvedFloor?: number,
+): void {
+  out.length = 0;
+  let resolvedFloor = 0;
+  try {
+    resolvedFloor =
+      preResolvedFloor !== undefined ? preResolvedFloor : resolveFloorNumber(dungeon.floor);
+  } catch {
+    return;
+  }
+  // Strict 1F-only gate matching tiles.ts:28452 & liveAdapter.ts:13384 (0 reads of courtyardHearths on 2F..5F)
+  if (resolvedFloor !== 1) {
+    return;
+  }
+  let rawHearths: DungeonView['courtyardHearths'];
+  let isArr = false;
+  let rawLen = 0;
+  try {
+    rawHearths = dungeon.courtyardHearths;
+    if (Array.isArray(rawHearths)) {
+      isArr = true;
+      rawLen = rawHearths.length;
+    }
+  } catch {
+    return;
+  }
+  if (!isArr || !Number.isFinite(rawLen) || rawLen <= 0) {
+    return;
+  }
+  const limit = Math.min(Math.floor(rawLen), MAX_MINIMAP_COURTYARD_HEARTHS);
+  for (let i = 0; i < limit; i += 1) {
+    let rawX: unknown;
+    let rawY: unknown;
+    let rawState: unknown;
+    let stateCode = 0;
+    let coordsValid = false;
+    try {
+      const item = rawHearths![i];
+      if (item == null || typeof item !== 'object') {
+        continue;
+      }
+      rawX = item.x;
+      rawY = item.y;
+      if (
+        typeof rawX !== 'number' ||
+        typeof rawY !== 'number' ||
+        !Number.isInteger(rawX) ||
+        !Number.isInteger(rawY) ||
+        rawX < 0 ||
+        rawX >= cols ||
+        rawY < 0 ||
+        rawY >= rows
+      ) {
+        continue;
+      }
+      coordsValid = true;
+      rawState = item.state;
+      if (rawState === 'dim') {
+        stateCode = MINIMAP_HEARTH_STATE_DIM;
+      } else if (rawState === 'embers') {
+        stateCode = MINIMAP_HEARTH_STATE_EMBERS;
+      } else if (rawState === 'kindled') {
+        let turnsOk = false;
+        try {
+          const rawTurns: unknown = item.turnsRemaining;
+          if (rawTurns === undefined) {
+            turnsOk = true;
+          } else if (typeof rawTurns === 'number' && Number.isFinite(rawTurns)) {
+            const floored = Math.floor(rawTurns);
+            turnsOk = floored > 0 && Number.isSafeInteger(floored);
+          }
+        } catch {
+          turnsOk = false;
+        }
+        stateCode = turnsOk ? MINIMAP_HEARTH_STATE_KINDLED : MINIMAP_HEARTH_STATE_EMBERS;
+      }
+    } catch {
+      stateCode = 0;
+    }
+    if (!coordsValid) {
+      continue;
+    }
+    const hx = rawX as number;
+    const hy = rawY as number;
+    let existingIdx = -1;
+    for (let j = 0; j < out.length; j += MINIMAP_HEARTH_STRIDE) {
+      if (out[j] === hx && out[j + 1] === hy) {
+        existingIdx = j;
+        break;
+      }
+    }
+    if (stateCode === 0) {
+      // Last-wins tombstone: invalid duplicate at same (hx, hy) clears any earlier entry
+      if (existingIdx >= 0) {
+        const lastStart = out.length - MINIMAP_HEARTH_STRIDE;
+        if (existingIdx !== lastStart) {
+          out[existingIdx] = out[lastStart]!;
+          out[existingIdx + 1] = out[lastStart + 1]!;
+          out[existingIdx + 2] = out[lastStart + 2]!;
+          out[existingIdx + 3] = out[lastStart + 3]!;
+        }
+        out.length = lastStart;
+      }
+      continue;
+    }
+    if (existingIdx >= 0) {
+      out[existingIdx + 2] = stateCode;
+      out[existingIdx + 3] = 0;
+    } else {
+      out.push(hx, hy, stateCode, 0);
+    }
+  }
+}
+
+function drawCourtyardHearthMinimapMarker(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  stateCode: number,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(size) || size <= 0) {
+    return;
+  }
+  const r = Math.max(2.6, size * 0.36);
+  ctx.save();
+  try {
+    if (stateCode === MINIMAP_HEARTH_STATE_KINDLED) {
+      // Warm radiant halo + dark ink backing + upright bright-amber flame diamond + hot cream core
+      ctx.fillStyle = MINIMAP_HEARTH_KINDLED_HALO;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(4.4, size * 0.62), 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.amberBright;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 1.12);
+      ctx.lineTo(cx + r * 0.82, cy + r * 0.14);
+      ctx.lineTo(cx, cy + r * 0.96);
+      ctx.lineTo(cx - r * 0.82, cy + r * 0.14);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.textPrimary;
+      ctx.beginPath();
+      ctx.arc(cx, cy + r * 0.08, Math.max(1.2, r * 0.36), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stateCode === MINIMAP_HEARTH_STATE_EMBERS) {
+      // Dark backing + warm amber-ochre ring + glowing amber center ember pip
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = PALETTE.amberPrimary;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.86, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = PALETTE.amberBright;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(1.2, r * 0.38), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Dim unlit stone hearth: dark backing + crisp hollow moonlight-slate stone octagon rim
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      const h = r * 0.84;
+      const cut = h * 0.42;
+      ctx.strokeStyle = MINIMAP_HEARTH_DIM_STONE;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - cut, cy - h);
+      ctx.lineTo(cx + cut, cy - h);
+      ctx.lineTo(cx + h, cy - cut);
+      ctx.lineTo(cx + h, cy + cut);
+      ctx.lineTo(cx + cut, cy + h);
+      ctx.lineTo(cx - cut, cy + h);
+      ctx.lineTo(cx - h, cy + cut);
+      ctx.lineTo(cx - h, cy - cut);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  } finally {
+    ctx.restore();
+  }
+}
+
 function drawMinimapSurveyFrame(
   ctx: CanvasRenderingContext2D,
   minimapW: number,
@@ -1791,7 +2074,11 @@ function drawMinimapSurveyFrame(
   }
 }
 
-function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
+function renderMinimap(
+  canvas: HTMLCanvasElement,
+  dungeon: DungeonView,
+  preCollectedHearths?: readonly number[],
+): void {
   const { w: minimapW, h: minimapH } = getMinimapCssSize();
   const ctx = prepareCanvas(canvas, minimapW, minimapH);
   if (!ctx) {
@@ -1874,8 +2161,9 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       }
       const idx = cy * cols + cx;
 
-      if (cell.fog === 'hidden') {
-        // Hidden cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
+      const cellFog = cell.fog;
+      if (cellFog !== 'visible' && cellFog !== 'explored') {
+        // Hidden/unknown cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
         cellGrid[idx] = (cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK;
         continue;
       }
@@ -1889,7 +2177,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
 
       if (!cell.walkable) {
         const fillKind =
-          cell.fog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
+          cellFog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
         cellGrid[idx] = ((cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK) | fillKind;
         presentFillMask |= 1 << fillKind;
         continue;
@@ -1900,7 +2188,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       if (cx < minWalkableCol) minWalkableCol = cx;
       if (cx > maxWalkableCol) maxWalkableCol = cx;
 
-      if (cell.fog === 'visible') {
+      if (cellFog === 'visible') {
         hasVisibleWalkable = true;
         let packed = MINIMAP_WALK_VISIBLE | MINIMAP_FILL_FLOOR_VISIBLE;
         presentFillMask |= 1 << MINIMAP_FILL_FLOOR_VISIBLE;
@@ -2121,6 +2409,34 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       }
     }
 
+    // Pass 2b: 1F Courtyard Hearths (`dim` / `kindled` / `embers`), strictly walkable + FoW-gated on non-hidden floor cells & drawn under Player Diamond
+    let hearthsList: readonly number[];
+    if (preCollectedHearths !== undefined) {
+      hearthsList = preCollectedHearths;
+    } else {
+      collectMinimapHearthSnapshots(dungeon, cols, rows, minimapHearthsRenderScratch, resolvedFloor);
+      hearthsList = minimapHearthsRenderScratch;
+    }
+    if (hearthsList.length > 0) {
+      const hearthMarkerSize = Math.min(Math.max(9, cellSize * 1.6), 14);
+      for (let i = 0; i < hearthsList.length; i += MINIMAP_HEARTH_STRIDE) {
+        const hx = hearthsList[i]!;
+        const hy = hearthsList[i + 1]!;
+        const stateCode = hearthsList[i + 2]!;
+        if (hx < 0 || hx >= cols || hy < 0 || hy >= rows) {
+          continue;
+        }
+        // Strict walkable + FoW gate matching tiles.ts:14308: draw ONLY on explicitly present walkable visible/explored floor cells
+        const fillKind = (cellGrid[hy * cols + hx] ?? 0) & MINIMAP_FILL_KIND_MASK;
+        if (fillKind !== MINIMAP_FILL_FLOOR_EXPLORED && fillKind !== MINIMAP_FILL_FLOOR_VISIBLE) {
+          continue;
+        }
+        const hcx = offsetX + hx * cellSize + cellSize / 2;
+        const hcy = offsetY + hy * cellSize + cellSize / 2;
+        drawCourtyardHearthMinimapMarker(ctx, hcx, hcy, hearthMarkerSize, stateCode);
+      }
+    }
+
     // Pass 3: Player lantern diamond indicator (always crisp ON TOP of all markers)
     if (
       Number.isFinite(dungeon.playerX) &&
@@ -2136,6 +2452,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     }
   } finally {
     minimapMarkedCellsScratch.length = 0;
+    minimapHearthsRenderScratch.length = 0;
   }
 }
 
@@ -2474,10 +2791,28 @@ interface ResolvedActiveMatchup {
   readonly tip: string;
 }
 
+interface BattleTargetPreReadScratch {
+  hasPreRead: boolean;
+  targetInstanceId: unknown;
+  hasReadExplicitTarget: boolean;
+  hasExplicitTarget: boolean | undefined;
+  selectedTargetRow: unknown;
+  selectedTargetName: unknown;
+  hasSelectedTargetRow: boolean;
+  hasSelectedTargetName: boolean;
+}
+
 function resolveBattleMatchupContext(
   phase: UiViewModel['phase'],
   battle: BattleView | null | undefined,
+  preRead?: BattleTargetPreReadScratch,
 ): ActiveBattleMatchupContext | null {
+  if (preRead !== undefined) {
+    preRead.hasPreRead = false;
+    preRead.hasReadExplicitTarget = false;
+    preRead.hasSelectedTargetRow = false;
+    preRead.hasSelectedTargetName = false;
+  }
   if (phase !== 'battle' || battle == null || typeof battle !== 'object') {
     return null;
   }
@@ -2497,10 +2832,11 @@ function resolveBattleMatchupContext(
       if (firstLivingEl === null) {
         firstLivingEl = foeEl;
       }
-      if (f.row === 'front' && frontFoeEl === null) {
+      const foeRow = f.row;
+      if (foeRow === 'front' && frontFoeEl === null) {
         frontFoeEl = foeEl;
       }
-      if (f.row === 'back' && firstLivingBackEl === null) {
+      if (foeRow === 'back' && firstLivingBackEl === null) {
         firstLivingBackEl = foeEl;
       }
     }
@@ -2510,26 +2846,34 @@ function resolveBattleMatchupContext(
   let targetIsNonDefaultBack = false;
   const binding = battle.binding;
   if (binding != null && typeof binding === 'object') {
+    const rawTargetInstId = binding.targetInstanceId;
+    if (preRead !== undefined) {
+      preRead.hasPreRead = true;
+      preRead.targetInstanceId = rawTargetInstId;
+    }
     const targetId =
-      typeof binding.targetInstanceId === 'string' && binding.targetInstanceId.length > 0
-        ? binding.targetInstanceId
-        : null;
+      typeof rawTargetInstId === 'string' && rawTargetInstId.length > 0 ? rawTargetInstId : null;
     const matched =
       targetId !== null
         ? foes.find((f) => f != null && typeof f === 'object' && f.instanceId === targetId)
         : undefined;
     if (matched !== undefined) {
-      if (safeInt(matched.hp, 0) > 0 && isValidElementId(matched.element)) {
-        targetElement = matched.element;
+      const matchedEl = matched.element;
+      if (safeInt(matched.hp, 0) > 0 && isValidElementId(matchedEl)) {
+        targetElement = matchedEl;
         targetIsNonDefaultBack = matched.row === 'back' && frontFoeEl !== null;
       }
-    } else if (
-      typeof binding.targetHp === 'number' &&
-      safeInt(binding.targetHp, 0) > 0 &&
-      isValidElementId(binding.targetElement)
-    ) {
-      targetElement = binding.targetElement;
-      livingFoeElementsMask |= HUD_ELEMENT_BIT[binding.targetElement];
+    } else {
+      const rawTargetHp = binding.targetHp;
+      const rawTargetEl = binding.targetElement;
+      if (
+        typeof rawTargetHp === 'number' &&
+        safeInt(rawTargetHp, 0) > 0 &&
+        isValidElementId(rawTargetEl)
+      ) {
+        targetElement = rawTargetEl;
+        livingFoeElementsMask |= HUD_ELEMENT_BIT[rawTargetEl];
+      }
     }
   }
   if (targetElement === null) {
@@ -2539,17 +2883,37 @@ function resolveBattleMatchupContext(
     return null;
   }
 
-  const isExplicitTarget =
-    battle.hasExplicitTarget === true ||
-    (battle.hasExplicitTarget === undefined &&
-      (targetIsNonDefaultBack ||
-        (battle.selectedTargetRow === 'back' &&
-          typeof battle.selectedTargetName === 'string' &&
-          battle.selectedTargetName.trim().length > 0)));
+  const rawExplicitTarget = battle.hasExplicitTarget;
+  if (preRead !== undefined) {
+    preRead.hasReadExplicitTarget = true;
+    preRead.hasExplicitTarget =
+      typeof rawExplicitTarget === 'boolean' ? rawExplicitTarget : undefined;
+  }
+  let isExplicitTarget = rawExplicitTarget === true;
+  if (!isExplicitTarget && rawExplicitTarget === undefined) {
+    if (targetIsNonDefaultBack) {
+      isExplicitTarget = true;
+    } else {
+      const rawSelRow = battle.selectedTargetRow;
+      if (preRead !== undefined) {
+        preRead.selectedTargetRow = rawSelRow;
+        preRead.hasSelectedTargetRow = true;
+      }
+      if (rawSelRow === 'back') {
+        const rawSelName = battle.selectedTargetName;
+        if (preRead !== undefined) {
+          preRead.selectedTargetName = rawSelName;
+          preRead.hasSelectedTargetName = true;
+        }
+        isExplicitTarget = typeof rawSelName === 'string' && rawSelName.trim().length > 0;
+      }
+    }
+  }
+  const activeSkills = battle.activeSkills;
   const primarySkillIsBack =
     !isExplicitTarget &&
-    Array.isArray(battle.activeSkills) &&
-    battle.activeSkills[0]?.rowTarget === 'back';
+    Array.isArray(activeSkills) &&
+    activeSkills[0]?.rowTarget === 'back';
   const primaryBackSnipeElement = primarySkillIsBack ? firstLivingBackEl : null;
 
   return {
@@ -3918,12 +4282,13 @@ function updatePartySlot(
 
 interface LegendEntry {
   readonly label: string;
-  readonly marker: RoomMarker | 'player' | 'vault';
+  readonly marker: RoomMarker | 'player' | 'vault' | 'hearth';
   readonly conditionalVault?: boolean;
   readonly conditionalTrap?: boolean;
   readonly conditionalAltar?: boolean;
   readonly conditionalElite?: boolean;
   readonly conditionalSecret?: boolean;
+  readonly conditionalHearth?: boolean;
 }
 
 export function encodeMinimapMarkerCode(marker: string | undefined): number {
@@ -3972,10 +4337,11 @@ export function encodeMinimapMarkerCode(marker: string | undefined): number {
 
 interface MinimapCellsScanScratch {
   hash: number;
+  hearthsHash: number;
   legendFlags: number;
 }
 
-const minimapCellsScanScratch: MinimapCellsScanScratch = { hash: 0, legendFlags: 0 };
+const minimapCellsScanScratch: MinimapCellsScanScratch = { hash: 0, hearthsHash: 0, legendFlags: 0 };
 
 export function hashMinimapCells(
   cells: readonly DungeonView['cells'][number][],
@@ -3991,11 +4357,14 @@ function scanMinimapCellsInto(
   out: MinimapCellsScanScratch,
   width?: number,
   height?: number,
+  hearthScratch?: number[],
 ): void {
   let h = 0x811c9dc5;
   let legendFlags = 0;
+  const hearthLen = hearthScratch !== undefined ? hearthScratch.length : 0;
   if (!Array.isArray(cells)) {
     out.hash = h >>> 0;
+    out.hearthsHash = 0x811c9dc5;
     out.legendFlags = 0;
     return;
   }
@@ -4007,6 +4376,7 @@ function scanMinimapCellsInto(
     const totalCells = cols * rows;
     if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
       out.hash = h >>> 0;
+      out.hearthsHash = 0x811c9dc5;
       out.legendFlags = 0;
       return;
     }
@@ -4031,6 +4401,13 @@ function scanMinimapCellsInto(
     }
     const fog = c.fog;
     const fogCode = fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
+    if (hearthLen > 0) {
+      for (let k = 0; k < hearthLen; k += MINIMAP_HEARTH_STRIDE) {
+        if (hearthScratch![k] === c.x && hearthScratch![k + 1] === c.y) {
+          hearthScratch![k + 3] = fogCode !== 0 && c.walkable ? 1 : 0;
+        }
+      }
+    }
     const marker: string | undefined = c.marker;
     const markerCode =
       marker === undefined || marker === 'none' || marker === ''
@@ -4080,7 +4457,20 @@ function scanMinimapCellsInto(
     h ^= flags;
     h = Math.imul(h, 0x01000193);
   }
+  let hh = 0x811c9dc5;
+  if (hearthLen > 0) {
+    for (let k = 0; k < hearthLen; k += MINIMAP_HEARTH_STRIDE) {
+      if (hearthScratch![k + 3] === 1) {
+        legendFlags |= MINIMAP_LEGEND_HEARTH;
+        hh ^= ((hearthScratch![k]! << 16) | (hearthScratch![k + 1]! & 0xffff));
+        hh = Math.imul(hh, 0x01000193);
+        hh ^= hearthScratch![k + 2]!;
+        hh = Math.imul(hh, 0x01000193);
+      }
+    }
+  }
   out.hash = h >>> 0;
+  out.hearthsHash = hh >>> 0;
   out.legendFlags = legendFlags;
 }
 
@@ -4109,6 +4499,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '憩息', marker: 'sanctuary' },
   { label: '出口', marker: 'exit' },
   { label: '首领', marker: 'boss' },
+  { label: '残炉', marker: 'hearth', conditionalHearth: true },
   { label: '宝库', marker: 'vault', conditionalVault: true },
   { label: '机关', marker: 'trap', conditionalTrap: true },
   { label: '血契', marker: 'altar', conditionalAltar: true },
@@ -4184,6 +4575,7 @@ function releaseCanvas(canvas: HTMLCanvasElement): void {
 function buildMinimapLegend(): {
   readonly element: HTMLDivElement;
   readonly canvases: readonly HTMLCanvasElement[];
+  readonly hearthItem: HTMLSpanElement | null;
   readonly vaultItem: HTMLSpanElement | null;
   readonly trapItem: HTMLSpanElement | null;
   readonly altarItem: HTMLSpanElement | null;
@@ -4197,6 +4589,7 @@ function buildMinimapLegend(): {
     readonly marker: LegendEntry['marker'];
     readonly canvas: HTMLCanvasElement;
   }> = [];
+  let hearthItem: HTMLSpanElement | null = null;
   let vaultItem: HTMLSpanElement | null = null;
   let trapItem: HTMLSpanElement | null = null;
   let altarItem: HTMLSpanElement | null = null;
@@ -4206,7 +4599,10 @@ function buildMinimapLegend(): {
   for (const entry of MINIMAP_LEGEND_ENTRIES) {
     const item = createEl('span', 'nc-legend-item');
     item.dataset.legendMarker = entry.marker;
-    if (entry.conditionalVault) {
+    if (entry.conditionalHearth) {
+      item.hidden = true;
+      hearthItem = item;
+    } else if (entry.conditionalVault) {
       item.hidden = true;
       vaultItem = item;
     } else if (entry.conditionalTrap) {
@@ -4240,6 +4636,8 @@ function buildMinimapLegend(): {
       }
       if (pair.marker === 'player') {
         drawPlayerDiamond(ctx, 6, 6, 4.5, false);
+      } else if (pair.marker === 'hearth') {
+        drawCourtyardHearthMinimapMarker(ctx, 6, 6, 9.5, MINIMAP_HEARTH_STATE_KINDLED);
       } else if (pair.marker === 'vault') {
         drawVaultMarker(ctx, 6, 6, 11);
       } else {
@@ -4252,6 +4650,7 @@ function buildMinimapLegend(): {
   return {
     element: legend,
     canvases,
+    hearthItem,
     vaultItem,
     trapItem,
     altarItem,
@@ -4271,9 +4670,86 @@ export function mountHud(
   let destroyed = false;
   let wroteDatasetMotion = false;
   let currentRelics: readonly RelicView[] = [];
+  let currentRelicCssCategories: readonly RelicView['category'][] = [];
   let lastRelicSignature = '';
   let lastRelicSynergySignature = '';
   let hasRenderedRelics = false;
+  interface MutableRelicTagScratch {
+    tag: NonNullable<RelicView['synergyTags']>[number]['tag'];
+    label: string;
+  }
+  interface MutableRelicSnapshot {
+    id: string;
+    name: string;
+    rawCategory: unknown;
+    cssCategory: RelicView['category'];
+    upside: string;
+    downside: string;
+    charges: number | null;
+    active: boolean;
+    synergyTagCount: number;
+    synergyTags: MutableRelicTagScratch[];
+  }
+  interface MutableSynergySnapshot {
+    tag: RelicSynergyBadgeView['tag'];
+    safeLabel: string;
+    count: number;
+    tier: 1 | 2;
+    nextThreshold: 2 | 3 | null;
+    pillLabel: string;
+    activeBonusSummary: string;
+    nextBonusSummary: string | null;
+    tooltip: string;
+  }
+  const scratchRelicSnaps: MutableRelicSnapshot[] = [];
+  const scratchSynergySnaps: MutableSynergySnapshot[] = [];
+  const scratchSkillRowTargets: (string | undefined)[] = [];
+  const scratchSkillNames: (string | undefined)[] = [];
+  const scratchSkillKeyHints: (string | undefined)[] = [];
+  const scratchSkillCastables: boolean[] = [];
+  const scratchSkillBlockedReasons: string[] = [];
+  const scratchBattleTargetPreRead: BattleTargetPreReadScratch = {
+    hasPreRead: false,
+    targetInstanceId: undefined,
+    hasReadExplicitTarget: false,
+    hasExplicitTarget: undefined,
+    selectedTargetRow: undefined,
+    selectedTargetName: undefined,
+    hasSelectedTargetRow: false,
+    hasSelectedTargetName: false,
+  };
+  const scratchResolveTargetPreRead: {
+    foes: readonly UnitView[] | undefined;
+    binding: BattleView['binding'];
+    targetInstanceId: unknown;
+    selectedTargetName: unknown;
+    selectedTargetRow: unknown;
+  } = {
+    foes: undefined,
+    binding: null,
+    targetInstanceId: undefined,
+    selectedTargetName: undefined,
+    selectedTargetRow: undefined,
+  };
+  const scratchBackSnipeCachedSkills: {
+    count: number;
+    activeSkills: readonly (SkillSlotView | null | undefined)[] | null;
+    rowTargets: readonly (string | undefined)[];
+    castables: readonly boolean[];
+    blockedReasons: readonly string[];
+  } = {
+    count: 0,
+    activeSkills: null,
+    rowTargets: scratchSkillRowTargets,
+    castables: scratchSkillCastables,
+    blockedReasons: scratchSkillBlockedReasons,
+  };
+  const scratchBackSnipeOpts: {
+    readonly cachedSkills: BackSnipeSkillSnapInput;
+  } = {
+    cachedSkills: scratchBackSnipeCachedSkills,
+  };
+  let lastResolvedHasLockedTarget = false;
   let hasRenderedParty = false;
   let lastPartyUnits: readonly UnitView[] = [];
   let lastActiveMatchupCtx: ActiveBattleMatchupContext | null = null;
@@ -4295,6 +4771,7 @@ export function mountHud(
   let lastMinimapChasing = -1;
   let lastMinimapStairsUnlocked = -1;
   let lastMinimapCellsHash = 0;
+  let lastMinimapHearthsHash = 0;
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastFloorThemeRef: FloorThemeView | undefined;
@@ -4303,6 +4780,7 @@ export function mountHud(
   let lastMinimapH = 0;
   let lastMinimapDpr = 0;
   let lastRenderedDpr = getHiDpiRatio();
+  let lastHearthLegendVisible = false;
   let lastVaultLegendVisible = false;
   let lastTrapLegendVisible = false;
   let lastAltarLegendVisible = false;
@@ -5534,6 +6012,7 @@ export function mountHud(
   const {
     element: minimapLegend,
     canvases: legendCanvases,
+    hearthItem: hearthLegendItem,
     vaultItem: vaultLegendItem,
     trapItem: trapLegendItem,
     altarItem: altarLegendItem,
@@ -6380,12 +6859,16 @@ export function mountHud(
       !targetInspectBtn.hidden &&
       bindingBar.style.pointerEvents !== 'none' &&
       currentBattleHudAlpha >= 1 &&
-      resolveCurrentTargetFoe(currentInspectedBattle) !== null
+      currentInspectedBattle !== null &&
+      lastResolvedHasLockedTarget
     );
   }
 
-  function syncTargetInspectButtonState(): void {
-    const hasTarget = lastIsBattlePhase && resolveCurrentTargetFoe(currentInspectedBattle) !== null;
+  function syncTargetInspectButtonState(preResolvedHasTarget?: boolean): void {
+    const hasTarget =
+      preResolvedHasTarget !== undefined
+        ? lastIsBattlePhase && preResolvedHasTarget
+        : lastIsBattlePhase && resolveCurrentTargetFoe(currentInspectedBattle) !== null;
     const nextVisible = !bindingBar.hidden && hasTarget;
     if (nextVisible !== lastTargetInspectBtnVisible) {
       lastTargetInspectBtnVisible = nextVisible;
@@ -6612,75 +7095,188 @@ export function mountHud(
     syncTargetInspectButtonState();
   }
 
-  function buildTargetPopoverKey(
+  interface TargetPopoverStatusSnap {
+    readonly id: string;
+    readonly shortLabel: string;
+    readonly stacks: number;
+    readonly duration: number;
+    readonly tone: StatusTone;
+  }
+  interface TargetPopoverAffixSnap {
+    readonly id: string;
+    readonly polarity: ReturnType<typeof getSafeAffixPolarity>;
+    readonly name: string;
+    readonly summary: string;
+  }
+  interface TargetPopoverUnitSnap {
+    readonly safeName: string;
+    readonly rawElement: unknown;
+    readonly validElement: ElementId | null;
+    readonly clan: unknown;
+    readonly row: UnitView['row'];
+    readonly isBoss: boolean;
+    readonly safeHp: number;
+    readonly safeMaxHp: number;
+    readonly safeShield: number;
+    readonly safeWeak: number;
+    readonly statuses: readonly TargetPopoverStatusSnap[];
+    readonly statusSig: string;
+    readonly clanTelemetry: UnitView['clanTelemetry'];
+    readonly affixes: readonly TargetPopoverAffixSnap[];
+    readonly affixSig: string;
+  }
+  interface TargetPopoverTabSnap {
+    readonly key: string;
+    readonly unit: UnitView;
+    readonly name: string;
+    readonly row: UnitView['row'];
+    readonly isBoss: boolean;
+    readonly safeHp: number;
+  }
+
+  function snapshotTargetPopoverUnit(
     unit: UnitView,
+    preRead?: TargetPopoverTabSnap,
+  ): TargetPopoverUnitSnap {
+    const safeName = preRead !== undefined ? preRead.name : resolveSafeTargetName(unit);
+    const rawElement = unit.element;
+    const validElement: ElementId | null = isValidElementId(rawElement) ? rawElement : null;
+    const clan = unit.clan;
+    const row = preRead !== undefined ? preRead.row : unit.row;
+    const isBoss = preRead !== undefined ? preRead.isBoss : Boolean(unit.isBoss);
+    const safeHp = preRead !== undefined ? preRead.safeHp : safeInt(unit.hp, 0);
+    const safeMaxHp = safeInt(unit.maxHp, 1);
+    const safeShield = safeInt(unit.shield, 0);
+    const safeWeak = safeInt(unit.weakness, 0);
+
+    const rawStatuses = unit.statuses;
+    const statuses: TargetPopoverStatusSnap[] = [];
+    let statusSig = '';
+    if (Array.isArray(rawStatuses)) {
+      for (let i = 0; i < rawStatuses.length; i += 1) {
+        const st = rawStatuses[i];
+        if (st == null) continue;
+        const rawStId = st.id;
+        const safeStId = typeof rawStId === 'string' ? rawStId : '';
+        const rawShort = st.shortLabel;
+        const safeShort = typeof rawShort === 'string' ? rawShort.trim() : '';
+        const rawStacks = st.stacks;
+        const rawDur = st.duration;
+        const rawTone = st.tone;
+        statusSig += `\u001e${safeStId}\u001d${typeof rawShort === 'string' ? rawShort : ''}\u001d${rawStacks}\u001d${rawDur}\u001d${rawTone}`;
+        if (
+          safeShort.length > 0 &&
+          typeof rawStacks === 'number' &&
+          Number.isFinite(rawStacks) &&
+          Math.floor(rawStacks) > 0
+        ) {
+          statuses.push({
+            id: safeStId,
+            shortLabel: safeShort,
+            stacks: Math.floor(rawStacks),
+            duration:
+              typeof rawDur === 'number' && Number.isFinite(rawDur) ? Math.floor(rawDur) : 0,
+            tone: getSafeStatusTone(rawTone),
+          });
+        }
+      }
+    }
+
+    const clanTelemetry = unit.clanTelemetry;
+
+    const rawAffixes = unit.affixes;
+    const affixes: TargetPopoverAffixSnap[] = [];
+    let affixSig = '';
+    if (Array.isArray(rawAffixes)) {
+      for (let i = 0; i < rawAffixes.length; i += 1) {
+        const a = rawAffixes[i];
+        if (a == null) continue;
+        const safePol = getSafeAffixPolarity(a.polarity);
+        const rawAffId = a.id;
+        const safeId = typeof rawAffId === 'string' ? rawAffId : '';
+        const rawAffName = a.name;
+        const safeNameRaw = typeof rawAffName === 'string' ? rawAffName : '';
+        const rawAffSum = a.summary;
+        const safeSumRaw = typeof rawAffSum === 'string' ? rawAffSum : '';
+        affixSig += `\u001e${safeId}\u001d${safePol}\u001d${safeNameRaw}\u001d${safeSumRaw}`;
+        const trimmedName = safeNameRaw.trim();
+        const trimmedSum = safeSumRaw.trim();
+        if (trimmedName.length > 0 || trimmedSum.length > 0) {
+          affixes.push({
+            id: safeId,
+            polarity: safePol,
+            name: trimmedName,
+            summary: trimmedSum,
+          });
+        }
+      }
+    }
+
+    return {
+      safeName,
+      rawElement,
+      validElement,
+      clan,
+      row,
+      isBoss,
+      safeHp,
+      safeMaxHp,
+      safeShield,
+      safeWeak,
+      statuses,
+      statusSig,
+      clanTelemetry,
+      affixes,
+      affixSig,
+    };
+  }
+
+  function buildTargetPopoverKey(
+    unitSnap: TargetPopoverUnitSnap,
     battle: BattleView,
+    bossStage: BattleView['bossStage'],
+    bossCharge: NonNullable<BattleView['bossStage']>['charge'] | undefined,
     intent: EnemyIntentView | null,
     atk: number | null,
     def: number | null,
     spd: number | null,
-    livingEntries: readonly LivingFoeEntry[],
-    lockedEntry: LivingFoeEntry,
+    tabSnaps: readonly TargetPopoverTabSnap[],
+    lockedKey: string,
     inspectedKey: string,
     backSnipeTargetName: string,
+    explicitLock: boolean,
+    battleIsBoss: boolean,
   ): string {
-    const safeHp = safeInt(unit.hp, 0);
-    const safeMaxHp = safeInt(unit.maxHp, 1);
-    const safeShield = safeInt(unit.shield, 0);
-    const safeWeak = safeInt(unit.weakness, 0);
     const intentSig = intent
       ? `${intent.actorUid}|${intent.label}|${intent.skillName ?? ''}|${intent.shortLabel ?? ''}|${intent.actsFirst === true ? 1 : 0}|${intent.remainingTurns ?? ''}|${intent.targetRow}|${intent.estimatedDamage}`
       : 'none';
-    const statuses = Array.isArray(unit.statuses) ? unit.statuses : [];
-    let statusSig = '';
-    for (let i = 0; i < statuses.length; i += 1) {
-      const st = statuses[i];
-      if (st != null) {
-        statusSig += `\u001e${st.id}\u001d${st.shortLabel}\u001d${st.stacks}\u001d${st.duration}\u001d${st.tone}`;
-      }
-    }
-    const tel = unit.clanTelemetry;
+    const tel = unitSnap.clanTelemetry;
     const telSig = tel
       ? `${tel.corrodeStacks}|${tel.corrodeDefShred}|${tel.corrodeEotDamage}|${tel.sealStacks}|${tel.sealSlow}|${tel.echoStacks}|${tel.pendingEcho}|${tel.emberStacks}|${tel.emberBonusPct}`
       : '';
-    const affixes = Array.isArray(unit.affixes) ? unit.affixes : [];
-    let affixSig = '';
-    for (let i = 0; i < affixes.length; i += 1) {
-      const a = affixes[i];
-      if (a != null) {
-        const safePol = getSafeAffixPolarity(a.polarity);
-        const safeId = typeof a.id === 'string' ? a.id : '';
-        const safeName = typeof a.name === 'string' ? a.name : '';
-        const safeSum = typeof a.summary === 'string' ? a.summary : '';
-        affixSig += `\u001e${safeId}\u001d${safePol}\u001d${safeName}\u001d${safeSum}`;
-      }
-    }
-    const boss = unit.isBoss ? battle.bossStage : undefined;
-    const rawBossThresholds = boss != null ? boss.phaseThresholdsBp : undefined;
+    const rawBossThresholds = bossStage != null ? bossStage.phaseThresholdsBp : undefined;
     const bossThresholdsSig = Array.isArray(rawBossThresholds)
       ? rawBossThresholds.join(',')
       : '';
-    const bossCharge = boss?.charge;
-    const bossSig = boss
-      ? `${boss.phase}/${boss.maxPhases}|${boss.phaseTitle}|${bossThresholdsSig}|${boss.intentSummary ?? ''}|${
+    const bossSig = bossStage
+      ? `${bossStage.phase}/${bossStage.maxPhases}|${bossStage.phaseTitle}|${bossThresholdsSig}|${bossStage.intentSummary ?? ''}|${
           bossCharge
             ? `${bossCharge.ultimateName}|${bossCharge.remainingTurns}|${bossCharge.targetSummary}|${bossCharge.interruptLabel}|${bossCharge.pierceShield === true ? 1 : 0}`
             : ''
         }`
       : '';
-    const safeName = resolveSafeTargetName(unit);
     let switcherSig = '';
-    if (livingEntries.length >= 2) {
-      for (let i = 0; i < livingEntries.length; i += 1) {
-        const entry = livingEntries[i]!;
-        switcherSig += `\u001e${entry.key}\u001d${resolveSafeTargetName(entry.unit)}\u001d${entry.unit.row}\u001d${entry.unit.isBoss ? 1 : 0}`;
+    if (tabSnaps.length >= 2) {
+      for (let i = 0; i < tabSnaps.length; i += 1) {
+        const entry = tabSnaps[i]!;
+        switcherSig += `\u001e${entry.key}\u001d${entry.name}\u001d${entry.row}\u001d${entry.isBoss ? 1 : 0}`;
       }
-      switcherSig += `\u001dL:${lockedEntry.key}\u001dI:${inspectedKey}\u001dE:${battle.hasExplicitTarget === true ? 1 : 0}\u001dS:${backSnipeTargetName}\u001dB:${battle.isBoss === true ? 1 : 0}`;
+      switcherSig += `\u001dL:${lockedKey}\u001dI:${inspectedKey}\u001dE:${explicitLock ? 1 : 0}\u001dS:${backSnipeTargetName}\u001dB:${battleIsBoss ? 1 : 0}`;
     }
     return (
-      `${inspectedKey}\u001f${safeName}\u001f${unit.element}\u001f${unit.clan}\u001f${unit.row}\u001f${unit.isBoss ? 1 : 0}` +
-      `\u001f${safeHp}/${safeMaxHp}+${safeShield}|w${safeWeak}|a${atk ?? ''}|d${def ?? ''}|s${spd ?? ''}` +
-      `\u001f${intentSig}\u001f${statusSig}\u001f${telSig}\u001f${affixSig}\u001f${bossSig}\u001f${switcherSig}`
+      `${inspectedKey}\u001f${unitSnap.safeName}\u001f${String(unitSnap.rawElement)}\u001f${String(unitSnap.clan)}\u001f${unitSnap.row}\u001f${unitSnap.isBoss ? 1 : 0}` +
+      `\u001f${unitSnap.safeHp}/${unitSnap.safeMaxHp}+${unitSnap.safeShield}|w${unitSnap.safeWeak}|a${atk ?? ''}|d${def ?? ''}|s${spd ?? ''}` +
+      `\u001f${intentSig}\u001f${unitSnap.statusSig}\u001f${telSig}\u001f${unitSnap.affixSig}\u001f${bossSig}\u001f${switcherSig}`
     );
   }
 
@@ -6696,8 +7292,7 @@ export function mountHud(
       return;
     }
     const battle = currentInspectedBattle;
-    const lockedFoe = resolveCurrentTargetFoe(battle);
-    if (!battle || !lockedFoe) {
+    if (!battle || !lastResolvedHasLockedTarget) {
       closeTargetPopover();
       return;
     }
@@ -6707,26 +7302,89 @@ export function mountHud(
       lastTargetMemoBattleRef === battle &&
       lastTargetMemoOverrideKey === inspectedTargetOverrideKey
     ) {
-      syncTargetInspectButtonState();
+      syncTargetInspectButtonState(true);
       return;
     }
 
-    const livingEntries = collectLivingFoeEntries(battle);
-    const lockedEntry =
-      livingEntries.find((entry) => entry.unit === lockedFoe) ?? livingEntries[0] ?? null;
-    if (!lockedEntry) {
+    // R69-B8V R2 ([R147-2][P1]): Single-pass living-foe snapshot + locked-target resolution so foe.hp/instanceId/name/row/isBoss are strictly read <= 1 time per syncTargetPopover call
+    const rawBattleFoes = battle.foes;
+    if (!Array.isArray(rawBattleFoes) || rawBattleFoes.length === 0) {
+      closeTargetPopover();
+      return;
+    }
+    const binding = battle.binding as
+      | (NonNullable<BattleView['binding']> & { readonly targetId?: unknown })
+      | null
+      | undefined;
+    const rawBindingInstId = binding?.targetInstanceId;
+    const trimmedInstId = typeof rawBindingInstId === 'string' ? rawBindingInstId.trim() : '';
+    const rawBindingLegacyId = trimmedInstId.length > 0 ? undefined : binding?.targetId;
+    const trimmedLegacyId = typeof rawBindingLegacyId === 'string' ? rawBindingLegacyId.trim() : '';
+    const rawTargetId = trimmedInstId.length > 0 ? trimmedInstId : trimmedLegacyId;
+    const rawSelectedNameVal = battle.selectedTargetName;
+    const rawSelectedName = typeof rawSelectedNameVal === 'string' ? rawSelectedNameVal.trim() : '';
+    const rawSelectedRowVal = battle.selectedTargetRow;
+    const selectedRow =
+      rawSelectedRowVal === 'front' || rawSelectedRowVal === 'back' ? rawSelectedRowVal : null;
+
+    const seenKeys = new Set<string>();
+    const tabSnaps: TargetPopoverTabSnap[] = [];
+    let idMatchSnap: TargetPopoverTabSnap | null = null;
+    let nameRowMatchSnap: TargetPopoverTabSnap | null = null;
+    let nameOnlyMatchSnap: TargetPopoverTabSnap | null = null;
+
+    for (let i = 0; i < rawBattleFoes.length; i += 1) {
+      const foe = rawBattleFoes[i];
+      if (foe == null || typeof foe !== 'object') {
+        continue;
+      }
+      const rawHp = foe.hp;
+      if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || Math.round(rawHp) <= 0) {
+        continue;
+      }
+      const rawInstanceId = foe.instanceId;
+      const trimmedId = typeof rawInstanceId === 'string' ? rawInstanceId.trim() : '';
+      const key = trimmedId.length > 0 && !seenKeys.has(trimmedId) ? trimmedId : `__idx_${i}`;
+      seenKeys.add(key);
+      const rawNameVal = foe.name;
+      const trimmedName = typeof rawNameVal === 'string' ? rawNameVal.trim() : '';
+      const safeName = trimmedName.length > 0 ? trimmedName : '未知目标';
+      const row = foe.row;
+      const isBoss = Boolean(foe.isBoss);
+      const snap: TargetPopoverTabSnap = {
+        key,
+        unit: foe,
+        name: safeName,
+        row,
+        isBoss,
+        safeHp: safeInt(rawHp, 0),
+      };
+      tabSnaps.push(snap);
+      if (idMatchSnap === null && rawTargetId.length > 0 && rawInstanceId === rawTargetId) {
+        idMatchSnap = snap;
+      }
+      if (rawSelectedName.length > 0 && rawNameVal === rawSelectedName) {
+        if (selectedRow !== null && row === selectedRow && nameRowMatchSnap === null) {
+          nameRowMatchSnap = snap;
+        } else if (nameOnlyMatchSnap === null) {
+          nameOnlyMatchSnap = snap;
+        }
+      }
+    }
+
+    const resolvedLockedTabSnap =
+      idMatchSnap ?? nameRowMatchSnap ?? nameOnlyMatchSnap ?? tabSnaps[0] ?? null;
+    if (resolvedLockedTabSnap === null) {
       closeTargetPopover();
       return;
     }
 
-    let inspectedEntry = lockedEntry;
+    let inspectedEntry: TargetPopoverTabSnap = resolvedLockedTabSnap;
     if (inspectedTargetOverrideKey !== null) {
-      if (livingEntries.length < 2 || inspectedTargetOverrideKey === lockedEntry.key) {
+      if (tabSnaps.length < 2 || inspectedTargetOverrideKey === resolvedLockedTabSnap.key) {
         inspectedTargetOverrideKey = null;
       } else {
-        const overrideMatch = livingEntries.find(
-          (entry) => entry.key === inspectedTargetOverrideKey,
-        );
+        const overrideMatch = tabSnaps.find((entry) => entry.key === inspectedTargetOverrideKey);
         if (overrideMatch !== undefined) {
           inspectedEntry = overrideMatch;
         } else {
@@ -6735,33 +7393,51 @@ export function mountHud(
       }
     }
 
+    const lockedEntry = resolvedLockedTabSnap;
     const unit = inspectedEntry.unit;
+    const unitSnap = snapshotTargetPopoverUnit(unit, inspectedEntry);
     const isInspectingLocked = inspectedEntry.key === lockedEntry.key;
+
     const backSnipeTarget = findDefaultBackSnipeTarget(
       battle,
-      Array.isArray(battle.foes) ? battle.foes : [],
+      rawBattleFoes,
       lockedEntry.unit,
+      {
+        lockedFoeRow: resolvedLockedTabSnap.row,
+        preReadFoes: tabSnaps,
+      },
     );
     const hasBackSnipe = backSnipeTarget !== null;
-    const backSnipeTargetName =
-      backSnipeTarget !== null ? resolveSafeTargetName(backSnipeTarget) : '';
+    let backSnipeTargetName = '';
+    if (backSnipeTarget !== null) {
+      const matchedBackSnap = tabSnaps.find((t) => t.unit === backSnipeTarget);
+      backSnipeTargetName =
+        matchedBackSnap !== undefined ? matchedBackSnap.name : resolveSafeTargetName(backSnipeTarget);
+    }
     const explicitLock = battle.hasExplicitTarget === true;
+    const battleIsBoss = battle.isBoss === true;
+    const bossStage = unitSnap.isBoss ? battle.bossStage : undefined;
+    const bossCharge = bossStage != null ? bossStage.charge : undefined;
 
     const intent = resolveTargetIntent(unit, battle);
     const atk = readOptionalUnitCombatStat(unit, 'atk');
     const def = readOptionalUnitCombatStat(unit, 'def');
     const spd = resolveTargetSpd(unit, battle);
     const nextKey = buildTargetPopoverKey(
-      unit,
+      unitSnap,
       battle,
+      bossStage,
+      bossCharge,
       intent,
       atk,
       def,
       spd,
-      livingEntries,
-      lockedEntry,
+      tabSnaps,
+      lockedEntry.key,
       inspectedEntry.key,
       backSnipeTargetName,
+      explicitLock,
+      battleIsBoss,
     );
 
     const targetContentChanged = lastTargetPopoverKey !== nextKey;
@@ -6773,19 +7449,23 @@ export function mountHud(
       invalidateTargetPopoverGeomCache();
 
       // 0. Multi-foe target switcher tabs & front-lock/inspected-vs-locked clarity cue
-      if (livingEntries.length >= 2) {
+      if (tabSnaps.length >= 2) {
         targetPopSwitcher.hidden = false;
         const isEffectivelyLocked = !(hasBackSnipe && !explicitLock);
         const tabButtons: HTMLButtonElement[] = [];
-        for (let i = 0; i < livingEntries.length; i += 1) {
-          const entry = livingEntries[i]!;
-          const foe = entry.unit;
-          const isInspectedTab = entry.key === inspectedEntry.key;
-          const isLockedTab = isEffectivelyLocked && entry.key === lockedEntry.key;
-          const isDefaultFrontTab = !isEffectivelyLocked && entry.key === lockedEntry.key;
-          const rowShort = foe.row === 'back' ? '后' : '前';
-          const rowFull = foe.row === 'back' ? '后排' : '前排';
-          const tabName = resolveSafeTargetName(foe);
+        let lockedTabSnap: TargetPopoverTabSnap = tabSnaps[0]!;
+        for (let i = 0; i < tabSnaps.length; i += 1) {
+          const tab = tabSnaps[i]!;
+          const isInspectedTab = tab.key === inspectedEntry.key;
+          const isLockedTab = isEffectivelyLocked && tab.key === lockedEntry.key;
+          const isDefaultFrontTab = !isEffectivelyLocked && tab.key === lockedEntry.key;
+          if (tab.key === lockedEntry.key) {
+            lockedTabSnap = tab;
+          }
+          const isBackRow = tab.row === 'back';
+          const rowShort = isBackRow ? '后' : '前';
+          const rowFull = isBackRow ? '后排' : '前排';
+          const tabName = tab.name;
           const tabClasses = [
             'nc-target-pop-tab',
             'nc-num',
@@ -6806,7 +7486,7 @@ export function mountHud(
           );
           tabBtn.type = 'button';
           tabBtn.tabIndex = isInspectedTab ? 0 : -1;
-          setHudDataAttrSafe(tabBtn, 'targetKey', 'data-target-key', entry.key);
+          setHudDataAttrSafe(tabBtn, 'targetKey', 'data-target-key', tab.key);
           tabBtn.setAttribute('role', 'tab');
           tabBtn.setAttribute('aria-selected', isInspectedTab ? 'true' : 'false');
           tabBtn.title = isLockedTab
@@ -6824,9 +7504,9 @@ export function mountHud(
         }
         targetPopTabs.replaceChildren(...tabButtons);
 
-        const lockedName = resolveSafeTargetName(lockedEntry.unit);
-        const lockedRowFull = lockedEntry.unit.row === 'back' ? '后排' : '前排';
-        const nextRowLabel = battle.isBoss === true ? '护卫' : '后排';
+        const lockedName = lockedTabSnap.name;
+        const lockedRowFull = lockedTabSnap.row === 'back' ? '后排' : '前排';
+        const nextRowLabel = battleIsBoss ? '护卫' : '后排';
         if (!isInspectingLocked) {
           targetPopSwitchHint.className =
             'nc-target-pop-switch-hint nc-target-pop-switch-hint--preview nc-num';
@@ -6852,10 +7532,10 @@ export function mountHud(
       }
 
       // 1. Header: Name + Role / Element / Clan / Row / Boss badges
-      const safeTargetName = resolveSafeTargetName(unit);
+      const safeTargetName = unitSnap.safeName;
       targetPopTitle.textContent = safeTargetName;
       const headBadges: HTMLSpanElement[] = [];
-      if (livingEntries.length >= 2) {
+      if (tabSnaps.length >= 2) {
         if (!isInspectingLocked) {
           headBadges.push(
             createEl(
@@ -6882,38 +7562,39 @@ export function mountHud(
           );
         }
       }
-      if (unit.isBoss) {
+      if (unitSnap.isBoss) {
         headBadges.push(
           createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost', '✦ 镇守'),
         );
       }
-      if (isValidElementId(unit.element)) {
+      if (unitSnap.validElement !== null) {
         headBadges.push(
           createEl(
             'span',
-            `nc-skill-pop-badge nc-skill-pop-badge--el nc-skill-pop-badge--el-${unit.element}`,
-            `${ELEMENT_LABELS[unit.element]}行`,
+            `nc-skill-pop-badge nc-skill-pop-badge--el nc-skill-pop-badge--el-${unitSnap.validElement}`,
+            `${ELEMENT_LABELS[unitSnap.validElement]}行`,
           ),
         );
       }
-      const clanName = getSafeClanFullLabel(unit.clan);
+      const clanName = getSafeClanFullLabel(unitSnap.clan);
       if (clanName.length > 0) {
         headBadges.push(createEl('span', 'nc-skill-pop-badge', clanName));
       }
+      const isBackRowUnit = unitSnap.row === 'back';
       headBadges.push(
         createEl(
           'span',
-          unit.row === 'back' ? 'nc-skill-pop-badge nc-skill-pop-badge--back' : 'nc-skill-pop-badge',
-          unit.row === 'back' ? '后排' : '前排',
+          isBackRowUnit ? 'nc-skill-pop-badge nc-skill-pop-badge--back' : 'nc-skill-pop-badge',
+          isBackRowUnit ? '后排' : '前排',
         ),
       );
       targetPopBadges.replaceChildren(...headBadges);
 
       // 1b. Vitals & Combat Stats (only show stats present on UnitView/turnOrder; never fabricate)
-      const safeHp = safeInt(unit.hp, 0);
-      const safeMaxHp = safeInt(unit.maxHp, 1);
-      const safeShield = safeInt(unit.shield, 0);
-      const safeWeakness = safeInt(unit.weakness, 0);
+      const safeHp = unitSnap.safeHp;
+      const safeMaxHp = unitSnap.safeMaxHp;
+      const safeShield = unitSnap.safeShield;
+      const safeWeakness = unitSnap.safeWeak;
       const statChips: HTMLSpanElement[] = [];
       statChips.push(createEl('span', 'nc-target-pop-stat', `气血 ${safeHp}/${safeMaxHp}`));
       if (safeShield > 0) {
@@ -6942,9 +7623,7 @@ export function mountHud(
       targetPopStats.replaceChildren(...statChips);
 
       // 2. Intent section
-      // R69-B8S R2 ([R142-3][P2]): Snapshot bossStage, bossStage.charge & charge.interruptLabel once per render (zero TOCTOU multi-read)
-      const bossStage = unit.isBoss ? battle.bossStage : undefined;
-      const bossCharge = bossStage != null ? bossStage.charge : undefined;
+      // R69-B8S R2 ([R142-3][P2]) + R69-B8V ([R146-1][P1]): Reuse single-read bossStage & bossCharge snapshots (zero TOCTOU multi-read)
       const rawBossInterrupt = bossCharge != null ? bossCharge.interruptLabel : undefined;
       const hoistedBossInterrupt =
         typeof rawBossInterrupt === 'string' ? rawBossInterrupt.trim() : '';
@@ -7003,7 +7682,7 @@ export function mountHud(
         // R69-B8M R2 (16781 R128 Top #1 / Audit R134-3 & R134-B8M-R2-1): Omit redundant "[先手 · ]蓄力中 · <skillName>（剩余 N 回合 / 本回合释放）" line when intentHead + hoisted interrupt already convey it so 720p ✦ 镇守阶段 clears 130px cleanly
         let isRedundantBossChargeDesc = false;
         if (
-          unit.isBoss &&
+          unitSnap.isBoss &&
           rawSkillName.length > 0 &&
           hasChargeTurns &&
           hoistedBossInterrupt.length > 0 &&
@@ -7042,19 +7721,12 @@ export function mountHud(
       }
       targetPopIntent.replaceChildren(...intentChildren);
 
-      // 3. Statuses section
+      // 3. Statuses section (reusing single-read unitSnap.statuses; zero TOCTOU on st.id/shortLabel/stacks)
       const statusSectionChildren: HTMLElement[] = [];
       const statusHeading = createEl('span', 'nc-target-pop-section-label', '当前状态');
       statusSectionChildren.push(statusHeading);
 
-      const validStatuses = (Array.isArray(unit.statuses) ? unit.statuses : []).filter(
-        (st) =>
-          st != null &&
-          typeof st.shortLabel === 'string' &&
-          st.shortLabel.trim().length > 0 &&
-          Number.isFinite(st.stacks) &&
-          Math.floor(st.stacks) > 0,
-      );
+      const validStatuses = unitSnap.statuses;
       const statusList = createEl('div', 'nc-target-pop-status-list');
       if (validStatuses.length === 0) {
         const emptyStatus = createEl('span', 'nc-target-pop-empty', '无异常状态');
@@ -7062,7 +7734,7 @@ export function mountHud(
       } else {
         for (let i = 0; i < validStatuses.length; i += 1) {
           const st = validStatuses[i]!;
-          const shortLbl = st.shortLabel.trim();
+          const shortLbl = st.shortLabel;
           const fullName = Object.prototype.hasOwnProperty.call(TARGET_STATUS_FULL_NAMES, st.id)
             ? TARGET_STATUS_FULL_NAMES[st.id]!
             : shortLbl;
@@ -7070,14 +7742,11 @@ export function mountHud(
             fullName !== shortLbl && !fullName.includes(shortLbl)
               ? `${fullName}（${shortLbl}）`
               : fullName;
-          const stacks = Math.floor(st.stacks);
-          const dur = Number.isFinite(st.duration) ? Math.floor(st.duration) : 0;
-          const durText = dur > 0 ? ` · 余 ${dur} 回合` : '';
-          const tone = getSafeStatusTone(st.tone);
+          const durText = st.duration > 0 ? ` · 余 ${st.duration} 回合` : '';
           const chip = createEl(
             'span',
-            `nc-status-badge nc-status-badge--${tone} nc-target-pop-status-item nc-num`,
-            `${displayName}×${stacks}${durText}`,
+            `nc-status-badge nc-status-badge--${st.tone} nc-target-pop-status-item nc-num`,
+            `${displayName}×${st.stacks}${durText}`,
           );
           statusList.appendChild(chip);
         }
@@ -7086,7 +7755,7 @@ export function mountHud(
       targetPopStatuses.replaceChildren(...statusSectionChildren);
 
       // 4a. Clan telemetry section (only if any active telemetry values > 0)
-      const tel = unit.clanTelemetry;
+      const tel = unitSnap.clanTelemetry;
       const clanLines: string[] = [];
       if (tel != null) {
         const cStacks = safeInt(tel.corrodeStacks, 0);
@@ -7137,20 +7806,13 @@ export function mountHud(
         targetPopClan.replaceChildren();
       }
 
-      // 4b. Affixes section (defensive Array.isArray + null/string/polarity normalization)
-      const rawAffixes = Array.isArray(unit.affixes) ? unit.affixes : [];
+      // 4b. Affixes section (reusing single-read unitSnap.affixes)
       const affixRows: HTMLDivElement[] = [];
-      for (let i = 0; i < rawAffixes.length; i += 1) {
-        const a = rawAffixes[i];
-        if (a == null) {
-          continue;
-        }
-        const safeName = typeof a.name === 'string' ? a.name.trim() : '';
-        const safeSummary = typeof a.summary === 'string' ? a.summary.trim() : '';
-        if (safeName.length === 0 && safeSummary.length === 0) {
-          continue;
-        }
-        const safePolarity = getSafeAffixPolarity(a.polarity);
+      for (let i = 0; i < unitSnap.affixes.length; i += 1) {
+        const a = unitSnap.affixes[i]!;
+        const safeName = a.name;
+        const safeSummary = a.summary;
+        const safePolarity = a.polarity;
         const displayName = safeName.length > 0 ? safeName : safeSummary;
         const row = createEl(
           'div',
@@ -7293,7 +7955,7 @@ export function mountHud(
     }
     lastTargetMemoBattleRef = battle;
     lastTargetMemoOverrideKey = inspectedTargetOverrideKey;
-    syncTargetInspectButtonState();
+    syncTargetInspectButtonState(true);
   }
 
   function closeSkillPopover(): void {
@@ -9120,8 +9782,10 @@ export function mountHud(
       popUpsideDesc.textContent = relic.upside;
       popDownsideTag.textContent = '▼ 代价';
       popDownsideDesc.textContent = relic.downside;
-      const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
-      const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
+      const rawRelicCharges = relic.charges;
+      const safeCharges = rawRelicCharges === null ? null : safeInt(rawRelicCharges, 0);
+      const isActiveRelic = Boolean(relic.active);
+      const isDepleted = !isActiveRelic || (safeCharges !== null && safeCharges <= 0);
       popChargeInfo.textContent =
         safeCharges === null
           ? '机制：被动常驻'
@@ -9180,14 +9844,17 @@ export function mountHud(
       setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
       setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
       popUpsideTag.textContent = '▲ 生效加成';
+      const rawActiveSummary = synergy.activeBonusSummary;
+      const trimmedActiveSummary =
+        typeof rawActiveSummary === 'string' ? rawActiveSummary.trim() : '';
       popUpsideDesc.textContent =
-        typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
-          ? synergy.activeBonusSummary.trim()
-          : synergy.tooltip;
+        trimmedActiveSummary.length > 0 ? trimmedActiveSummary : synergy.tooltip;
       popDownsideTag.textContent = isTier2 ? '✦ 满阶' : '◇ 下阶';
+      const rawNextSummary = isTier2 ? null : synergy.nextBonusSummary;
+      const trimmedNextSummary = typeof rawNextSummary === 'string' ? rawNextSummary.trim() : '';
       popDownsideDesc.textContent =
-        !isTier2 && typeof synergy.nextBonusSummary === 'string' && synergy.nextBonusSummary.trim().length > 0
-          ? `再携 1 件升格极鸣：${synergy.nextBonusSummary.trim()}`
+        !isTier2 && trimmedNextSummary.length > 0
+          ? `再携 1 件升格极鸣：${trimmedNextSummary}`
           : '已达满阶极鸣，全部共鸣加成常驻生效';
       popChargeInfo.textContent = `同类词条：${safeCount} 件（同名遗物不叠）`;
       popStateInfo.textContent = isTier2 ? '❖ 极鸣生效中' : '● 共鸣生效中';
@@ -9228,10 +9895,11 @@ export function mountHud(
       const summaryParts: string[] = [];
       for (let i = 0; i < count; i += 1) {
         const activeRelic = currentActiveDownsides[i]!;
+        const activeName = activeRelic.name;
         const downsideText = activeRelic.downside.trim();
-        summaryParts.push(`「${activeRelic.name}」${downsideText}`);
+        summaryParts.push(`「${activeName}」${downsideText}`);
         const row = createEl('li', 'nc-downside-ledger-item');
-        row.appendChild(createEl('span', 'nc-downside-ledger-name', `「${activeRelic.name}」`));
+        row.appendChild(createEl('span', 'nc-downside-ledger-name', `「${activeName}」`));
         const descSpan = createEl('span', 'nc-downside-ledger-desc');
         populateDownsideDesc(descSpan, downsideText);
         row.appendChild(descSpan);
@@ -9291,28 +9959,6 @@ export function mountHud(
     lastRenderedSynergyPopoverTag = null;
     lastRenderedDownsideLedger = false;
     lastRenderedRelicPopoverContentKey = '';
-  }
-
-  function computeRelicSignature(relics: readonly RelicView[], dpr = getHiDpiRatio()): string {
-    if (!Array.isArray(relics) || relics.length === 0) return 'empty';
-    let count = 0;
-    let itemsSig = '';
-    for (const r of relics) {
-      if (r == null) continue;
-      count += 1;
-      let tagSig = '';
-      if (Array.isArray(r.synergyTags) && r.synergyTags.length > 0) {
-        for (let i = 0; i < r.synergyTags.length; i += 1) {
-          const t = r.synergyTags[i];
-          if (t != null) {
-            tagSig += `,${t.tag}:${t.label}`;
-          }
-        }
-      }
-      itemsSig += `|${r.id}:${r.category}:${r.charges ?? 'p'}:${r.active ? '1' : '0'}:${r.name}:${r.upside}:${r.downside}:${tagSig}`;
-    }
-    if (count === 0) return 'empty';
-    return `${count}@${dpr}${itemsSig}`;
   }
 
   function cancelPendingSynergyOverflowRaf(): void {
@@ -9954,24 +10600,71 @@ export function mountHud(
   }
 
   function renderRelicSynergies(synergies: readonly RelicSynergyBadgeView[] | undefined): void {
-    let active: readonly RelicSynergyBadgeView[] = EMPTY_SYNERGIES;
+    // R69-B8V ([R146-1][P1]): Single-read reusable scratch snapshot (0 steady-frame allocations, <=1 getter read per synergy property)
+    let activeCount = 0;
+    let pinnedFound = false;
+    let hoveredFound = false;
+    let nextSig = '';
     if (Array.isArray(synergies) && synergies.length > 0) {
-      let mutableActive: RelicSynergyBadgeView[] | null = null;
       for (let i = 0; i < synergies.length; i += 1) {
         const badge = synergies[i];
-        if (badge !== undefined && badge !== null && (badge.tier === 1 || badge.tier === 2)) {
-          if (mutableActive === null) {
-            mutableActive = [];
-          }
-          mutableActive.push(badge);
+        if (badge === undefined || badge === null) continue;
+        const rawTier = badge.tier;
+        if (rawTier !== 1 && rawTier !== 2) continue;
+        const rawTag = badge.tag;
+        const rawLabel = badge.label;
+        const trimmedLabel = typeof rawLabel === 'string' ? rawLabel.trim() : '';
+        const safeLabel = trimmedLabel.length > 0 ? trimmedLabel : rawTag;
+        const safeCount = safeInt(badge.count, rawTier === 2 ? 3 : 2);
+        const rawPillLabel = badge.pillLabel;
+        const safePillLabel = typeof rawPillLabel === 'string' ? rawPillLabel : '';
+        const rawTooltip = badge.tooltip;
+        const safeTooltip = typeof rawTooltip === 'string' ? rawTooltip : '';
+        const rawActiveBonus = badge.activeBonusSummary;
+        const safeActiveBonus = typeof rawActiveBonus === 'string' ? rawActiveBonus : '';
+        const rawNextBonus = badge.nextBonusSummary;
+        const safeNextBonus = typeof rawNextBonus === 'string' ? rawNextBonus : null;
+        const rawNextThreshold = badge.nextThreshold;
+        const safeNextThreshold: 2 | 3 | null =
+          rawNextThreshold === 2 || rawNextThreshold === 3 ? rawNextThreshold : null;
+
+        let slot = scratchSynergySnaps[activeCount];
+        if (slot === undefined) {
+          slot = {
+            tag: rawTag,
+            safeLabel,
+            count: safeCount,
+            tier: rawTier,
+            nextThreshold: safeNextThreshold,
+            pillLabel: safePillLabel,
+            activeBonusSummary: safeActiveBonus,
+            nextBonusSummary: safeNextBonus,
+            tooltip: safeTooltip,
+          };
+          scratchSynergySnaps[activeCount] = slot;
+        } else {
+          slot.tag = rawTag;
+          slot.safeLabel = safeLabel;
+          slot.count = safeCount;
+          slot.tier = rawTier;
+          slot.nextThreshold = safeNextThreshold;
+          slot.pillLabel = safePillLabel;
+          slot.activeBonusSummary = safeActiveBonus;
+          slot.nextBonusSummary = safeNextBonus;
+          slot.tooltip = safeTooltip;
         }
-      }
-      if (mutableActive !== null) {
-        active = mutableActive;
+        activeCount += 1;
+        if (pinnedSynergyTag !== null && rawTag === pinnedSynergyTag) {
+          pinnedFound = true;
+        }
+        if (hoveredSynergyTag !== null && rawTag === hoveredSynergyTag) {
+          hoveredFound = true;
+        }
+        nextSig += `\u001e${rawTag}\u001f${safeLabel}\u001f${rawTier}\u001f${safeCount}\u001f${safePillLabel}\u001f${safeTooltip}\u001f${safeActiveBonus}\u001f${safeNextBonus ?? ''}`;
       }
     }
-    currentActiveSynergies = active;
-    const hasSynergies = active.length > 0;
+
+    const hasSynergies = activeCount > 0;
     if (lastRelicPanelHasSynergies !== hasSynergies) {
       lastRelicPanelHasSynergies = hasSynergies;
       lastMeasuredRelicClientH = 0;
@@ -9984,17 +10677,18 @@ export function mountHud(
         scheduleRelicListOverflowSync();
       }
     }
-    const isDenseSynergies = active.length >= 4;
+    const isDenseSynergies = activeCount >= 4;
     if (lastSynergyStripDense !== isDenseSynergies) {
       lastSynergyStripDense = isDenseSynergies;
       setElementClass(synergyStrip, 'nc-synergy-strip--dense', isDenseSynergies);
     }
-    const isUltraDenseSynergies = active.length >= 7;
+    const isUltraDenseSynergies = activeCount >= 7;
     if (lastSynergyStripUltraDense !== isUltraDenseSynergies) {
       lastSynergyStripUltraDense = isUltraDenseSynergies;
       setElementClass(synergyStrip, 'nc-synergy-strip--ultra-dense', isUltraDenseSynergies);
     }
-    if (active.length === 0) {
+    if (activeCount === 0) {
+      currentActiveSynergies = EMPTY_SYNERGIES;
       if (lastSynergyStripOverflow || pendingSynergyOverflowRafId !== null) {
         syncSynergyStripOverflow();
       }
@@ -10015,23 +10709,17 @@ export function mountHud(
     }
 
     let clearedStaleSynergy = false;
-    if (pinnedSynergyTag !== null && !active.some((b) => b.tag === pinnedSynergyTag)) {
+    if (pinnedSynergyTag !== null && !pinnedFound) {
       pinnedSynergyTag = null;
       clearedStaleSynergy = true;
     }
-    if (hoveredSynergyTag !== null && !active.some((b) => b.tag === hoveredSynergyTag)) {
+    if (hoveredSynergyTag !== null && !hoveredFound) {
       hoveredSynergyTag = null;
       clearedStaleSynergy = true;
     }
 
-    let nextSig = String(active.length);
-    for (let i = 0; i < active.length; i += 1) {
-      const b = active[i]!;
-      const safeLabelForSig =
-        typeof b.label === 'string' && b.label.trim().length > 0 ? b.label.trim() : b.tag;
-      nextSig += `\u001e${b.tag}\u001f${safeLabelForSig}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
-    }
-    if (nextSig === lastRelicSynergySignature) {
+    const fullSig = `${activeCount}${nextSig}`;
+    if (fullSig === lastRelicSynergySignature) {
       if (
         lastSynergyStripWasUnmeasured &&
         !synergyStrip.hidden &&
@@ -10044,27 +10732,41 @@ export function mountHud(
       }
       return;
     }
-    lastRelicSynergySignature = nextSig;
+    lastRelicSynergySignature = fullSig;
+
+    // Commit immutable plain snapshots so syncRelicPopover never re-reads external getters
+    const frozenActive: RelicSynergyBadgeView[] = [];
+    for (let i = 0; i < activeCount; i += 1) {
+      const s = scratchSynergySnaps[i]!;
+      frozenActive.push({
+        tag: s.tag,
+        label: s.safeLabel,
+        count: s.count,
+        tier: s.tier,
+        nextThreshold: s.nextThreshold,
+        pillLabel: s.pillLabel,
+        activeBonusSummary: s.activeBonusSummary,
+        nextBonusSummary: s.nextBonusSummary,
+        tooltip: s.tooltip,
+      });
+    }
+    currentActiveSynergies = frozenActive;
+
     synergyStrip.hidden = false;
     synergyButtonByTag.clear();
 
-    const isCrowdedSynergies = active.length >= 5;
+    const isCrowdedSynergies = activeCount >= 5;
     const pills: HTMLButtonElement[] = [];
-    for (let i = 0; i < active.length; i += 1) {
-      const badge = active[i]!;
+    for (let i = 0; i < activeCount; i += 1) {
+      const badge = frozenActive[i]!;
       const isTier2 = badge.tier === 2;
-      const safeCount = safeInt(badge.count, isTier2 ? 3 : 2);
-      const safeLabel =
-        typeof badge.label === 'string' && badge.label.trim().length > 0
-          ? badge.label.trim()
-          : badge.tag;
+      const safeCount = badge.count;
+      const safeLabel = badge.label;
       const fallbackLabel = isTier2
         ? `❖ ${safeLabel} ${safeCount}件·极鸣`
         : `✦ ${safeLabel} ${safeCount}件`;
-      const fullLabelText =
-        typeof badge.pillLabel === 'string' && badge.pillLabel.trim().length > 0
-          ? badge.pillLabel.trim()
-          : fallbackLabel;
+      const trimmedPill = badge.pillLabel.trim();
+      const fullLabelText = trimmedPill.length > 0 ? trimmedPill : fallbackLabel;
       const labelText = isUltraDenseSynergies
         ? isTier2
           ? `❖${safeLabel}${safeCount}极`
@@ -10083,10 +10785,9 @@ export function mountHud(
       pill.dataset.synergyTag = badge.tag;
       pill.dataset.synergyTier = String(badge.tier);
       pill.setAttribute('aria-expanded', 'false');
+      const trimmedTip = badge.tooltip.trim();
       const tipText =
-        typeof badge.tooltip === 'string' && badge.tooltip.trim().length > 0
-          ? badge.tooltip.trim()
-          : `${safeLabel} ${safeCount}件：${badge.activeBonusSummary}`;
+        trimmedTip.length > 0 ? trimmedTip : `${safeLabel} ${safeCount}件：${badge.activeBonusSummary}`;
       pill.title = tipText;
       pill.setAttribute('aria-label', tipText);
       synergyButtonByTag.set(badge.tag, pill);
@@ -10124,19 +10825,98 @@ export function mountHud(
     dpr = getHiDpiRatio(),
     skipOverflowSync = false,
   ): void {
-    const safeRelics: readonly RelicView[] = Array.isArray(relics)
-      ? relics.filter((r): r is RelicView => r != null)
-      : [];
-    currentRelics = safeRelics;
+    // R69-B8V ([R146-1][P1]): Single-read reusable scratch snapshot (0 steady-frame allocations, <=1 getter read per relic property, whitelisted category CSS token)
+    let count = 0;
+    let itemsSig = '';
+    let pinnedFound = false;
+    let hoveredFound = false;
+    if (Array.isArray(relics) && relics.length > 0) {
+      for (let i = 0; i < relics.length; i += 1) {
+        const r = relics[i];
+        if (r == null) continue;
+        const rawId = r.id;
+        const safeId = typeof rawId === 'string' ? rawId : '';
+        const rawName = r.name;
+        const safeName = typeof rawName === 'string' ? rawName : '';
+        const rawCategory = r.category;
+        const validCategory = getSafeRelicCategory(rawCategory);
+        const cssCategory: RelicView['category'] = validCategory ?? 'combat';
+        const rawCharges = r.charges;
+        const safeCharges = rawCharges === null ? null : safeInt(rawCharges, 0);
+        const isActive = Boolean(r.active);
+        const rawUpside = r.upside;
+        const safeUpside = typeof rawUpside === 'string' ? rawUpside : '';
+        const rawDownside = r.downside;
+        const safeDownside = typeof rawDownside === 'string' ? rawDownside : '';
 
-    if (pinnedRelicId && !safeRelics.some((r) => r.id === pinnedRelicId)) {
+        let slot = scratchRelicSnaps[count];
+        if (slot === undefined) {
+          slot = {
+            id: safeId,
+            name: safeName,
+            rawCategory,
+            cssCategory,
+            upside: safeUpside,
+            downside: safeDownside,
+            charges: safeCharges,
+            active: isActive,
+            synergyTagCount: 0,
+            synergyTags: [],
+          };
+          scratchRelicSnaps[count] = slot;
+        } else {
+          slot.id = safeId;
+          slot.name = safeName;
+          slot.rawCategory = rawCategory;
+          slot.cssCategory = cssCategory;
+          slot.upside = safeUpside;
+          slot.downside = safeDownside;
+          slot.charges = safeCharges;
+          slot.active = isActive;
+        }
+
+        let tagSig = '';
+        let tagCount = 0;
+        const rawTags = r.synergyTags;
+        if (Array.isArray(rawTags) && rawTags.length > 0) {
+          for (let j = 0; j < rawTags.length; j += 1) {
+            const t = rawTags[j];
+            if (t != null) {
+              const tTag = t.tag;
+              const tLabel = typeof t.label === 'string' ? t.label : '';
+              let tagScratch = slot.synergyTags[tagCount];
+              if (tagScratch === undefined) {
+                tagScratch = { tag: tTag, label: tLabel };
+                slot.synergyTags[tagCount] = tagScratch;
+              } else {
+                tagScratch.tag = tTag;
+                tagScratch.label = tLabel;
+              }
+              tagCount += 1;
+              tagSig += `,${tTag}:${tLabel}`;
+            }
+          }
+        }
+        slot.synergyTagCount = tagCount;
+        itemsSig += `|${safeId}:${String(rawCategory)}:${safeCharges ?? 'p'}:${isActive ? '1' : '0'}:${safeName}:${safeUpside}:${safeDownside}:${tagSig}`;
+        if (pinnedRelicId !== null && safeId === pinnedRelicId) {
+          pinnedFound = true;
+        }
+        if (hoveredRelicId !== null && safeId === hoveredRelicId) {
+          hoveredFound = true;
+        }
+        count += 1;
+      }
+    }
+
+    if (pinnedRelicId && !pinnedFound) {
       pinnedRelicId = null;
     }
-    if (hoveredRelicId && !safeRelics.some((r) => r.id === hoveredRelicId)) {
+    if (hoveredRelicId && !hoveredFound) {
       hoveredRelicId = null;
     }
 
-    const nextSig = computeRelicSignature(safeRelics, dpr);
+    const nextSig = count === 0 ? 'empty' : `${count}@${dpr}${itemsSig}`;
     if (hasRenderedRelics && nextSig === lastRelicSignature) {
       if (
         !skipOverflowSync &&
@@ -10162,17 +10942,45 @@ export function mountHud(
     hasRenderedRelics = true;
     lastRelicSignature = nextSig;
 
-    const isEmpty = safeRelics.length === 0;
-    relicCount.textContent = isEmpty ? EMPTY_RELIC_COUNT_LABEL : `${safeRelics.length} 件`;
+    // Commit immutable plain snapshots so syncRelicPopover & DPR redraws never re-read external getters
+    const frozenRelics: RelicView[] = [];
+    const frozenCssCategories: RelicView['category'][] = [];
+    for (let i = 0; i < count; i += 1) {
+      const s = scratchRelicSnaps[i]!;
+      let copiedTags: { readonly tag: NonNullable<RelicView['synergyTags']>[number]['tag']; readonly label: string }[] | undefined;
+      if (s.synergyTagCount > 0) {
+        copiedTags = [];
+        for (let j = 0; j < s.synergyTagCount; j += 1) {
+          const ts = s.synergyTags[j]!;
+          copiedTags.push({ tag: ts.tag, label: ts.label });
+        }
+      }
+      frozenRelics.push({
+        id: s.id,
+        name: s.name,
+        category: s.rawCategory as RelicView['category'],
+        upside: s.upside,
+        downside: s.downside,
+        charges: s.charges,
+        active: s.active,
+        synergyTags: copiedTags,
+      });
+      frozenCssCategories.push(s.cssCategory);
+    }
+    currentRelics = frozenRelics;
+    currentRelicCssCategories = frozenCssCategories;
+
+    const isEmpty = count === 0;
+    relicCount.textContent = isEmpty ? EMPTY_RELIC_COUNT_LABEL : `${count} 件`;
     relicPanel.title = isEmpty ? EMPTY_RELIC_TOOLTIP : '';
     relicPanel.setAttribute(
       'aria-label',
-      isEmpty ? EMPTY_RELIC_ARIA_LABEL : `遗物栏，已持有 ${safeRelics.length} 件`,
+      isEmpty ? EMPTY_RELIC_ARIA_LABEL : `遗物栏，已持有 ${count} 件`,
     );
 
     const activeDownsides: RelicView[] = [];
-    for (let i = 0; i < safeRelics.length; i += 1) {
-      const r = safeRelics[i]!;
+    for (let i = 0; i < frozenRelics.length; i += 1) {
+      const r = frozenRelics[i]!;
       if (hasConcreteRelicDownside(r)) {
         activeDownsides.push(r);
       }
@@ -10201,16 +11009,16 @@ export function mountHud(
         relicDownsideBadge.removeAttribute('aria-label');
         relicDownsideBadge.setAttribute('aria-expanded', 'false');
       } else {
-        const count = activeDownsides.length;
+        const dCount = activeDownsides.length;
         const ledgerParts: string[] = [];
-        for (let i = 0; i < count; i += 1) {
+        for (let i = 0; i < dCount; i += 1) {
           const r = activeDownsides[i]!;
           ledgerParts.push(`「${r.name}」${r.downside.trim()}`);
         }
-        const ledgerTip = `点击展开/收起生效遗物代价总览（共 ${count} 项）：${ledgerParts.join('；')}`;
+        const ledgerTip = `点击展开/收起生效遗物代价总览（共 ${dCount} 项）：${ledgerParts.join('；')}`;
         relicDownsideBadge.hidden = false;
-        setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--stacked', count >= 2);
-        relicDownsideBadge.textContent = `▼ 代价 ×${count}`;
+        setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--stacked', dCount >= 2);
+        relicDownsideBadge.textContent = `▼ 代价 ×${dCount}`;
         relicDownsideBadge.title = ledgerTip;
         relicDownsideBadge.setAttribute('aria-label', ledgerTip);
       }
@@ -10232,12 +11040,14 @@ export function mountHud(
 
     relicList.hidden = false;
 
-    for (const relic of safeRelics) {
-      const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
+    for (let i = 0; i < frozenRelics.length; i += 1) {
+      const relic = frozenRelics[i]!;
+      const cssCategory = currentRelicCssCategories[i] ?? 'combat';
+      const safeCharges = relic.charges;
       const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
       const btn = createEl(
         'button',
-        `nc-relic-slot nc-relic-slot--${relic.category}${isDepleted ? ' nc-relic-slot--inactive' : ''}`,
+        `nc-relic-slot nc-relic-slot--${cssCategory}${isDepleted ? ' nc-relic-slot--inactive' : ''}`,
       );
       btn.type = 'button';
       btn.dataset.relicId = relic.id;
@@ -10250,14 +11060,7 @@ export function mountHud(
           : safeCharges > 0 && relic.active
             ? `限次可用，余 ${safeCharges} 次`
             : '本局次数已耗尽';
-      const validSynergyTags: readonly NonNullable<RelicView['synergyTags']>[number][] =
-        Array.isArray(relic.synergyTags)
-          ? relic.synergyTags.filter(
-              (
-                t: NonNullable<RelicView['synergyTags']>[number],
-              ): t is NonNullable<RelicView['synergyTags']>[number] => t != null,
-            )
-          : [];
+      const validSynergyTags = relic.synergyTags ?? [];
       const synergySuffix =
         validSynergyTags.length > 0
           ? `，共鸣：${validSynergyTags.map((t) => t.label).join('/')}`
@@ -10269,7 +11072,7 @@ export function mountHud(
       const iconCanvas = createEl('canvas', 'nc-relic-canvas');
       const iconCtx = prepareCanvas(iconCanvas, 16, 16);
       if (iconCtx) {
-        drawRelicCategoryEmblem(iconCtx, relic.category, 8, 8, 15, {
+        drawRelicCategoryEmblem(iconCtx, cssCategory, 8, 8, 15, {
           color: isDepleted ? PALETTE.textSecondary : undefined,
         });
       }
@@ -10617,6 +11420,7 @@ export function mountHud(
     battle: BattleView | null,
     suppressPactHint = false,
     codex?: CodexView | null,
+    preRead?: BattleTargetPreReadScratch,
   ): void {
     const binding = battle?.binding ?? null;
     if (!battle || !binding) {
@@ -10718,6 +11522,7 @@ export function mountHud(
         battleActionHint.title = '';
       }
       currentInspectedBattle = null;
+      lastResolvedHasLockedTarget = false;
       lastTrackedLockedTargetSig = '';
       closeSkillPopover();
       closeTargetPopover();
@@ -10729,7 +11534,28 @@ export function mountHud(
     }
     lastBindingCleared = false;
 
-    const nextBattleTargetKey = `${battle.selectedTargetName ?? ''}|${battle.selectedTargetRow ?? ''}|${binding.targetInstanceId}|${binding.targetName}`;
+    // R69-B8V R2 ([R146-1][R147-2][P1]): Single-read snapshots for binding & battle target headers (reusing matchup pre-read when present so getters never fire twice across update())
+    const battleHasExplicitTarget =
+      preRead?.hasReadExplicitTarget === true
+        ? preRead.hasExplicitTarget === true
+        : battle.hasExplicitTarget === true;
+    const selectedTargetName =
+      preRead?.hasSelectedTargetName === true
+        ? (preRead.selectedTargetName as BattleView['selectedTargetName'])
+        : battle.selectedTargetName;
+    const selectedTargetRow =
+      preRead?.hasSelectedTargetRow === true
+        ? (preRead.selectedTargetRow as BattleView['selectedTargetRow'])
+        : battle.selectedTargetRow;
+    const bindingTargetInstanceId =
+      preRead?.hasPreRead === true
+        ? (preRead.targetInstanceId as string)
+        : binding.targetInstanceId;
+    const rawBindingTargetName = binding.targetName;
+    const safeBindingTargetName = typeof rawBindingTargetName === 'string' ? rawBindingTargetName : '';
+    const bindingConditionMet = Boolean(binding.conditionMet);
+
+    const nextBattleTargetKey = `${selectedTargetName ?? ''}|${selectedTargetRow ?? ''}|${bindingTargetInstanceId}|${safeBindingTargetName}`;
     const targetChanged =
       lastBattleTargetKey !== '' && lastBattleTargetKey !== nextBattleTargetKey;
     lastBattleTargetKey = nextBattleTargetKey;
@@ -10744,13 +11570,15 @@ export function mountHud(
     currentBattleLivingFoeCount = livingFoeCount;
 
     // Compact in-battle target Codex status pill (✦ 新种 / ✓ 已入谱), memoized for 0 steady-frame writes
+    const rawTargetSpeciesId = binding.targetSpeciesId;
     let resolvedTargetSpeciesId =
-      typeof binding.targetSpeciesId === 'string' ? binding.targetSpeciesId.trim() : '';
+      typeof rawTargetSpeciesId === 'string' ? rawTargetSpeciesId.trim() : '';
     if (resolvedTargetSpeciesId.length === 0) {
       for (let i = 0; i < foesList.length; i += 1) {
         const foe = foesList[i];
-        if (foe != null && foe.instanceId === binding.targetInstanceId) {
-          resolvedTargetSpeciesId = typeof foe.speciesId === 'string' ? foe.speciesId.trim() : '';
+        if (foe != null && foe.instanceId === bindingTargetInstanceId) {
+          const rawFoeSpecies = foe.speciesId;
+          resolvedTargetSpeciesId = typeof rawFoeSpecies === 'string' ? rawFoeSpecies.trim() : '';
           break;
         }
       }
@@ -10770,8 +11598,8 @@ export function mountHud(
       matchedCodexBoundCount < 0
         ? 'hidden'
         : matchedCodexBoundCount > 0
-          ? `b\u0000${binding.targetName}\u0000${matchedCodexBoundCount}`
-          : `n\u0000${binding.targetName}`;
+          ? `b\u0000${safeBindingTargetName}\u0000${matchedCodexBoundCount}`
+          : `n\u0000${safeBindingTargetName}`;
     if (nextBindingCodexKey !== lastBindingCodexKey) {
       lastBindingCodexKey = nextBindingCodexKey;
       if (matchedCodexBoundCount < 0) {
@@ -10781,14 +11609,14 @@ export function mountHud(
         bindingCodexPill.removeAttribute('aria-label');
         bindingCodexPill.className = 'nc-binding-codex-pill';
       } else if (matchedCodexBoundCount === 0) {
-        const newTip = `未入兽谱新种「${binding.targetName}」· 成功结契可收录入谱并永久提升兽谱共鸣`;
+        const newTip = `未入兽谱新种「${safeBindingTargetName}」· 成功结契可收录入谱并永久提升兽谱共鸣`;
         bindingCodexPill.hidden = false;
         bindingCodexPill.className = 'nc-binding-codex-pill nc-binding-codex-pill--new';
         bindingCodexPill.textContent = '✦ 新种';
         bindingCodexPill.title = newTip;
         bindingCodexPill.setAttribute('aria-label', newTip);
       } else {
-        const boundTip = `「${binding.targetName}」已收录入兽谱（已结契 ${matchedCodexBoundCount} 次）`;
+        const boundTip = `「${safeBindingTargetName}」已收录入兽谱（已结契 ${matchedCodexBoundCount} 次）`;
         bindingCodexPill.hidden = false;
         bindingCodexPill.className = 'nc-binding-codex-pill nc-binding-codex-pill--bound';
         bindingCodexPill.textContent = '✓ 已入谱';
@@ -10799,25 +11627,40 @@ export function mountHud(
 
     const metaEl = binding.targetElement;
     const metaRow = binding.targetRow;
-    const metaShield =
-      binding.targetShield !== undefined ? safeInt(binding.targetShield, 0) : undefined;
-    const metaHp = binding.targetHp !== undefined ? safeInt(binding.targetHp, 0) : undefined;
-    const metaMaxHp =
-      binding.targetMaxHp !== undefined ? safeInt(binding.targetMaxHp, 1) : undefined;
+    const rawTargetShield = binding.targetShield;
+    const metaShield = rawTargetShield !== undefined ? safeInt(rawTargetShield, 0) : undefined;
+    const rawTargetHp = binding.targetHp;
+    const metaHp = rawTargetHp !== undefined ? safeInt(rawTargetHp, 0) : undefined;
+    const rawTargetMaxHp = binding.targetMaxHp;
+    const metaMaxHp = rawTargetMaxHp !== undefined ? safeInt(rawTargetMaxHp, 1) : undefined;
     const hasLivingFoe = foesList.some((f) => f != null && f.hp > 0);
     const frontCleared =
       hasLivingFoe && !foesList.some((f) => f != null && f.hp > 0 && f.row === 'front');
+
+    // R69-B8V R2 ([R147-1/2][P1]): Reuse mount-scoped skill scratch arrays (0 per-frame array allocs, single-read rowTarget/name/keyHint/castable/blockedReason)
+    const activeSkillsCount = activeSkillsList !== null ? activeSkillsList.length : 0;
     let backSnipeCount = 0;
     let firstBackSnipeKey = '';
     let backSnipeKeysLabel = '';
     if (activeSkillsList !== null) {
-      for (let i = 0; i < activeSkillsList.length; i += 1) {
+      for (let i = 0; i < activeSkillsCount; i += 1) {
         const sk = activeSkillsList[i];
+        const skRowTarget = sk != null ? sk.rowTarget : undefined;
+        const skName = sk != null ? sk.name : undefined;
+        const skKeyHint = sk != null ? sk.keyHint : undefined;
+        const skCastable = sk != null ? sk.castable !== false : true;
+        const rawSkBlocked = sk != null ? sk.blockedReason : undefined;
+        const skBlockedReason = typeof rawSkBlocked === 'string' ? rawSkBlocked.trim() : '';
+        scratchSkillRowTargets[i] = skRowTarget;
+        scratchSkillNames[i] = skName;
+        scratchSkillKeyHints[i] = skKeyHint;
+        scratchSkillCastables[i] = skCastable;
+        scratchSkillBlockedReasons[i] = skBlockedReason;
         if (
           sk != null &&
-          (sk.rowTarget === 'back' || (typeof sk.name === 'string' && sk.name.endsWith('·后')))
+          (skRowTarget === 'back' || (typeof skName === 'string' && skName.endsWith('·后')))
         ) {
-          const rawHint = sk.keyHint?.trim();
+          const rawHint = typeof skKeyHint === 'string' ? skKeyHint.trim() : undefined;
           const hint =
             rawHint !== undefined && rawHint.length > 0
               ? rawHint
@@ -10852,7 +11695,7 @@ export function mountHud(
             ? `back_snipe:${backSnipeKeysLabel}`
             : 'back_guarded';
     const safeMetaElLabel = getSafeElementLabel(metaEl);
-    const nextTargetMetaKey = `${binding.targetName}|${safeMetaElLabel}|${metaRow ?? ''}|${backMetaMode}|${metaShield ?? ''}|${metaHp ?? ''}|${metaMaxHp ?? ''}`;
+    const nextTargetMetaKey = `${safeBindingTargetName}|${safeMetaElLabel}|${metaRow ?? ''}|${backMetaMode}|${metaShield ?? ''}|${metaHp ?? ''}|${metaMaxHp ?? ''}`;
     if (lastBindingTargetMetaKey !== nextTargetMetaKey) {
       lastBindingTargetMetaKey = nextTargetMetaKey;
       const metaParts: string[] = [];
@@ -10884,7 +11727,7 @@ export function mountHud(
           metaRow === 'back'
             ? 'nc-binding-target-meta nc-binding-target-meta--back nc-num'
             : 'nc-binding-target-meta nc-num';
-        const tipParts: string[] = [binding.targetName];
+        const tipParts: string[] = [safeBindingTargetName];
         if (safeMetaElLabel.length > 0) tipParts.push(`${safeMetaElLabel}行`);
         if (metaRow !== undefined) {
           tipParts.push(
@@ -10924,12 +11767,11 @@ export function mountHud(
       attemptsRem !== undefined && maxAttempts !== undefined
         ? `${safeInt(attemptsRem, 0)}/${safeInt(maxAttempts, 1)}`
         : 'none';
-    const rawBindingTargetName = binding.targetName;
     const nextBindingHeaderKey =
-      `${rawBindingTargetName}\u0000${safeBattleTurn}\u0000${enrageStacks}\u0000${chance}\u0000${attemptsHeaderKey}`;
+      `${safeBindingTargetName}\u0000${safeBattleTurn}\u0000${enrageStacks}\u0000${chance}\u0000${attemptsHeaderKey}`;
     if (nextBindingHeaderKey !== lastBindingHeaderKey) {
       lastBindingHeaderKey = nextBindingHeaderKey;
-      bindingTargetName.textContent = rawBindingTargetName;
+      bindingTargetName.textContent = safeBindingTargetName;
       bindingTurnTag.textContent = `第 ${safeBattleTurn} 回合`;
       bindingTurnTag.hidden = false;
       if (enrageStacks > 0) {
@@ -10973,8 +11815,13 @@ export function mountHud(
       ? rawActiveAllyElement
       : null;
     currentActiveAllyElement = activeAllyElement;
+    // R69-B8V R2 ([AUD-11Q-4][P1]): Match combat.ts:3959-3966 — require an explicit living active ally with finite hp > 0
+    const rawActiveAllyHp = activeAllyUnit !== undefined ? activeAllyUnit.hp : undefined;
     const activeAllyAlive =
-      validAllyCount === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
+      activeAllyUnit !== undefined &&
+      typeof rawActiveAllyHp === 'number' &&
+      Number.isFinite(rawActiveAllyHp) &&
+      rawActiveAllyHp > 0;
     const attemptsExhausted = attemptsRem !== undefined && attemptsRem <= 0;
 
     const rawBondConditionLabel = safeTrim(binding.bondConditionLabel);
@@ -10986,7 +11833,7 @@ export function mountHud(
         ? `（${progressText}）`
         : '';
     const conditionText = hasBondCondition
-      ? binding.conditionMet
+      ? bindingConditionMet
         ? activeAllyAlive || attemptsExhausted
           ? `✓ 条件达成：${rawBondConditionLabel}${progressSuffix}`
           : `✓ 条件达成：${rawBondConditionLabel}${progressSuffix}（需先换存活主战）`
@@ -11188,13 +12035,13 @@ export function mountHud(
     }
 
     const nextConditionPillKey = hasBondCondition
-      ? `${binding.conditionMet ? 1 : 0}\u0000${conditionText}`
+      ? `${bindingConditionMet ? 1 : 0}\u0000${conditionText}`
       : 'hidden';
     if (nextConditionPillKey !== lastConditionPillKey) {
       lastConditionPillKey = nextConditionPillKey;
       if (hasBondCondition) {
         conditionPill.hidden = false;
-        conditionPill.className = binding.conditionMet
+        conditionPill.className = bindingConditionMet
           ? 'nc-condition-pill nc-condition-pill--met'
           : 'nc-condition-pill nc-condition-pill--unmet';
         conditionPill.textContent = conditionText;
@@ -11208,7 +12055,7 @@ export function mountHud(
 
     const hasInteractiveActions =
       handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined;
-    const canPact = activeAllyAlive && binding.conditionMet && !attemptsExhausted;
+    const canPact = activeAllyAlive && bindingConditionMet && !attemptsExhausted;
     const isPartyFull = validAllyCount >= 3;
     lastPactActiveAllyAlive = activeAllyAlive;
     lastPactIsPartyFull = isPartyFull;
@@ -11261,6 +12108,15 @@ export function mountHud(
       }
     }
 
+    scratchResolveTargetPreRead.foes = foesList;
+    scratchResolveTargetPreRead.binding = binding;
+    scratchResolveTargetPreRead.targetInstanceId = bindingTargetInstanceId;
+    scratchResolveTargetPreRead.selectedTargetName = selectedTargetName;
+    scratchResolveTargetPreRead.selectedTargetRow = selectedTargetRow;
+    const lockedTargetFoe = resolveCurrentTargetFoe(battle, scratchResolveTargetPreRead);
+    scratchResolveTargetPreRead.foes = undefined;
+    scratchResolveTargetPreRead.binding = null;
+
     if (battleActions.hidden !== !hasInteractiveActions) {
       battleActions.hidden = !hasInteractiveActions;
     }
@@ -11303,10 +12159,13 @@ export function mountHud(
           continue;
         }
         visibleSkillCount += 1;
-        const keyLabel = sk?.keyHint ?? fallback?.key ?? String(i + 1);
-        const nameLabel = sk?.name ?? fallback?.name ?? '秘技';
-        const skillEl = sk !== undefined ? SKILL_ELEMENT_BY_ID.get(sk.id) : undefined;
-        const isOffensiveSkill = sk !== undefined && SKILL_IS_OFFENSIVE_BY_ID.get(sk.id) === true;
+        const hasCachedSlot = i < activeSkillsCount;
+        const keyLabel = (hasCachedSlot ? scratchSkillKeyHints[i] : undefined) ?? fallback?.key ?? String(i + 1);
+        const nameLabel = (hasCachedSlot ? scratchSkillNames[i] : undefined) ?? fallback?.name ?? '秘技';
+        const rawSkId = sk !== undefined ? sk.id : undefined;
+        const skillEl = rawSkId !== undefined ? SKILL_ELEMENT_BY_ID.get(rawSkId) : undefined;
+        const isOffensiveSkill =
+          rawSkId !== undefined && SKILL_IS_OFFENSIVE_BY_ID.get(rawSkId) === true;
         const crossEl: ElementId | null =
           skillEl !== undefined &&
           isOffensiveSkill &&
@@ -11314,22 +12173,27 @@ export function mountHud(
           skillEl !== activeAllyElement
             ? skillEl
             : null;
-        const backSuffix =
-          sk?.rowTarget === 'back' && livingFoeCount >= 2 ? '·后' : '';
+        const rowTarget = (hasCachedSlot ? scratchSkillRowTargets[i] : undefined) ?? '';
+        const backSuffix = rowTarget === 'back' && livingFoeCount >= 2 ? '·后' : '';
+        const rawCostTag = sk?.costTag;
         const costSuffix =
-          sk?.costTag !== undefined && sk.costTag !== null && sk.costTag.length > 0
-            ? `·${sk.costTag}`
-            : '';
-        const blocked = sk?.castable === false;
+          typeof rawCostTag === 'string' && rawCostTag.length > 0 ? `·${rawCostTag}` : '';
+        const blocked = hasCachedSlot ? scratchSkillCastables[i] === false : sk?.castable === false;
         const interruptsBossCharge = sk?.interruptsBossCharge === true;
-        const interruptReason = sk?.interruptReason?.trim() ?? '';
-        const skillDesc = sk?.description?.trim() ?? '';
-        const blockedMsg = sk?.blockedReason?.trim() ?? '';
+        const rawInterruptReasonVal = sk?.interruptReason;
+        const interruptReason =
+          typeof rawInterruptReasonVal === 'string' ? rawInterruptReasonVal.trim() : '';
+        const rawSkillDescVal = sk?.description;
+        const skillDesc = typeof rawSkillDescVal === 'string' ? rawSkillDescVal.trim() : '';
+        const blockedMsg = hasCachedSlot
+          ? (scratchSkillBlockedReasons[i] ?? '')
+          : typeof sk?.blockedReason === 'string'
+            ? sk.blockedReason.trim()
+            : '';
         const impact = sk?.impactPreview;
         const impactTarget = impact?.targetSummary ?? '';
         const impactMatchup = impact?.matchupTag ?? '';
         const impactEffect = impact?.effectSummary ?? '';
-        const rowTarget = sk?.rowTarget ?? '';
         const skillIndexStr = String(sk?.skillIndex ?? i);
         const nextSlotKey =
           `v\u0000${keyLabel}\u0000${nameLabel}\u0000${skillEl ?? ''}\u0000${crossEl ?? ''}\u0000${activeAllyElement ?? ''}\u0000${backSuffix}\u0000${costSuffix}\u0000${blocked ? 1 : 0}\u0000${interruptsBossCharge ? 1 : 0}\u0000${interruptReason}\u0000${skillIndexStr}\u0000${rowTarget}\u0000${blockedMsg}\u0000${impact !== undefined ? 1 : 0}\u0000${impactTarget}\u0000${impactMatchup}\u0000${impactEffect}\u0000${skillDesc}`;
@@ -11473,15 +12337,17 @@ export function mountHud(
       const showTargetCycle = handlers?.onCycleTarget !== undefined && livingFoeCount >= 2;
       if (showTargetCycle) {
         const fallbackFoe = foesList.find((f) => f != null && f.hp > 0);
-        const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
-        const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
-        const lockedFoeForBtn = resolveCurrentTargetFoe(battle);
+        const targetLabel = selectedTargetName ?? fallbackFoe?.name ?? '目标';
+        const rowTag = (selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
+        scratchBackSnipeCachedSkills.count = activeSkillsCount;
+        scratchBackSnipeCachedSkills.activeSkills = activeSkillsList;
         const backSnipeForBtn =
           rowTag === '·前' &&
-          lockedFoeForBtn !== null &&
-          battle.hasExplicitTarget !== true
-            ? findDefaultBackSnipeTarget(battle, foesList, lockedFoeForBtn)
+          lockedTargetFoe !== null &&
+          !battleHasExplicitTarget
+            ? findDefaultBackSnipeTarget(battle, foesList, lockedTargetFoe, scratchBackSnipeOpts)
             : null;
+        scratchBackSnipeCachedSkills.activeSkills = null;
         const targetGlyph = backSnipeForBtn !== null ? '◇' : '◎';
         const backSnipeBtnName =
           backSnipeForBtn !== null ? resolveSafeTargetName(backSnipeForBtn) : '';
@@ -11508,30 +12374,30 @@ export function mountHud(
 
       const targetDiffersFromPact =
         showTargetCycle &&
-        battle.selectedTargetName !== undefined &&
-        battle.selectedTargetName !== null &&
-        battle.selectedTargetName !== binding.targetName;
+        selectedTargetName !== undefined &&
+        selectedTargetName !== null &&
+        selectedTargetName !== safeBindingTargetName;
       const densePactLabel = visibleSkillCount >= 3 ? 1 : 0;
       const condLabelForTip = rawBondConditionLabel;
-      const nextPactBtnKey = `${canPact ? 1 : 0}\u0000${attemptsExhausted ? 1 : 0}\u0000${activeAllyAlive ? 1 : 0}\u0000${binding.conditionMet ? 1 : 0}\u0000${targetDiffersFromPact ? 1 : 0}\u0000${densePactLabel}\u0000${isPartyFull ? 1 : 0}\u0000${chance}\u0000${binding.targetName}\u0000${condLabelForTip}`;
+      const nextPactBtnKey = `${canPact ? 1 : 0}\u0000${attemptsExhausted ? 1 : 0}\u0000${activeAllyAlive ? 1 : 0}\u0000${bindingConditionMet ? 1 : 0}\u0000${targetDiffersFromPact ? 1 : 0}\u0000${densePactLabel}\u0000${isPartyFull ? 1 : 0}\u0000${chance}\u0000${safeBindingTargetName}\u0000${condLabelForTip}`;
       if (lastPactBtnKey !== nextPactBtnKey) {
         lastPactBtnKey = nextPactBtnKey;
         pactBtn.disabled = !canPact;
         setElementClass(pactSlot, 'nc-pact-slot--disabled', !canPact);
-        const lockSuffix = !binding.conditionMet ? ' ✕' : '';
+        const lockSuffix = !bindingConditionMet ? ' ✕' : '';
         pactBtn.textContent = attemptsExhausted
           ? '[P] 结契次数耗尽'
           : !activeAllyAlive
             ? '[P] 需先换阵'
             : targetDiffersFromPact
               ? visibleSkillCount >= 3
-                ? `[P] 契·${binding.targetName} ${chance}%${lockSuffix}`
-                : `[P] 结契·${binding.targetName} ${chance}%${lockSuffix}`
+                ? `[P] 契·${safeBindingTargetName} ${chance}%${lockSuffix}`
+                : `[P] 结契·${safeBindingTargetName} ${chance}%${lockSuffix}`
               : `[P] 结契 ${chance}%${lockSuffix}`;
         const pactTooltip = canPact
           ? isPartyFull
-            ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编按 [P] 选替换槽位，按 [Shift+P] 直接仅入谱（跳过换位弹窗））`
-            : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`
+            ? `按 [P] 对「${safeBindingTargetName}」尝试结契（当前成功率 ${chance}%；满编按 [P] 选替换槽位，按 [Shift+P] 直接仅入谱（跳过换位弹窗））`
+            : `按 [P] 对「${safeBindingTargetName}」尝试结契（当前成功率 ${chance}%）`
           : attemptsExhausted
             ? '本战结契次数已耗尽，无法再次尝试结契'
             : !activeAllyAlive
@@ -11625,14 +12491,14 @@ export function mountHud(
     }
     syncSkillPopover();
     currentInspectedBattle = battle;
-    const lockedTargetFoe = resolveCurrentTargetFoe(battle);
+    lastResolvedHasLockedTarget = lockedTargetFoe !== null;
     const lockedTargetIdx =
-      lockedTargetFoe !== null && Array.isArray(battle.foes)
-        ? battle.foes.indexOf(lockedTargetFoe)
-        : -1;
+      lockedTargetFoe !== null ? foesList.indexOf(lockedTargetFoe) : -1;
+    const rawLockedId = lockedTargetFoe !== null ? lockedTargetFoe.instanceId : '';
+    const safeLockedId = typeof rawLockedId === 'string' ? rawLockedId : '';
     const nextLockedTargetSig =
       lockedTargetFoe !== null
-        ? `${lockedTargetIdx}\u001f${typeof lockedTargetFoe.instanceId === 'string' ? lockedTargetFoe.instanceId : ''}\u001f${resolveSafeTargetName(lockedTargetFoe)}\u001f${lockedTargetFoe.row}\u001f${battle.hasExplicitTarget === true ? 1 : 0}`
+        ? `${lockedTargetIdx}\u001f${safeLockedId}\u001f${resolveSafeTargetName(lockedTargetFoe)}\u001f${lockedTargetFoe.row}\u001f${battleHasExplicitTarget ? 1 : 0}`
         : '';
     if (nextLockedTargetSig !== lastTrackedLockedTargetSig) {
       lastTrackedLockedTargetSig = nextLockedTargetSig;
@@ -11643,7 +12509,7 @@ export function mountHud(
     } else if (isTargetInspectorOpen()) {
       syncTargetPopover();
     } else {
-      syncTargetInspectButtonState();
+      syncTargetInspectButtonState(true);
     }
     if (lastIsBattlePhase) {
       collectBattleLogEvents(battle);
@@ -13348,6 +14214,7 @@ export function mountHud(
   const matchesMinimapCache = (
     dungeon: DungeonView,
     cellsHash: number,
+    hearthsHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
   ): boolean => {
@@ -13370,6 +14237,7 @@ export function mountHud(
       safeChasing === lastMinimapChasing &&
       stairsFlag === lastMinimapStairsUnlocked &&
       cellsHash === lastMinimapCellsHash &&
+      hearthsHash === lastMinimapHearthsHash &&
       mmSize.w === lastMinimapW &&
       mmSize.h === lastMinimapH &&
       dpr === lastMinimapDpr
@@ -13379,6 +14247,7 @@ export function mountHud(
   const storeMinimapCache = (
     dungeon: DungeonView,
     cellsHash: number,
+    hearthsHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
   ): void => {
@@ -13393,6 +14262,7 @@ export function mountHud(
       dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
     lastMinimapStairsUnlocked = dungeon.stairsUnlocked === false ? 0 : 1;
     lastMinimapCellsHash = cellsHash;
+    lastMinimapHearthsHash = hearthsHash;
     lastMinimapW = mmSize.w;
     lastMinimapH = mmSize.h;
     lastMinimapDpr = dpr;
@@ -13522,14 +14392,33 @@ export function mountHud(
       lastMinimapDungeonRef = null;
       return;
     }
-    scanMinimapCellsInto(
-      lastDungeonView.cells,
-      minimapCellsScanScratch,
-      safeInt(lastDungeonView.width, 1),
-      safeInt(lastDungeonView.height, 1),
-    );
-    storeMinimapCache(lastDungeonView, minimapCellsScanScratch.hash, mmSize, dpr);
-    renderMinimap(minimapCanvas, lastDungeonView);
+    const resizeCols = safeInt(lastDungeonView.width, 1);
+    const resizeRows = safeInt(lastDungeonView.height, 1);
+    try {
+      collectMinimapHearthSnapshots(
+        lastDungeonView,
+        resizeCols,
+        resizeRows,
+        minimapHearthsHashScratch,
+      );
+      scanMinimapCellsInto(
+        lastDungeonView.cells,
+        minimapCellsScanScratch,
+        resizeCols,
+        resizeRows,
+        minimapHearthsHashScratch,
+      );
+      storeMinimapCache(
+        lastDungeonView,
+        minimapCellsScanScratch.hash,
+        minimapCellsScanScratch.hearthsHash,
+        mmSize,
+        dpr,
+      );
+      renderMinimap(minimapCanvas, lastDungeonView, minimapHearthsHashScratch);
+    } finally {
+      minimapHearthsHashScratch.length = 0;
+    }
   };
 
   const onWindowResize = (): void => {
@@ -13759,6 +14648,7 @@ export function mountHud(
   function applyBattleHudAlpha(
     rawAlpha: number | undefined,
     deferPartyAffixSync = false,
+    preResolvedHasTarget?: boolean,
   ): void {
     const prevBindingHidden = bindingBar.hidden;
     const hudAlpha =
@@ -13931,7 +14821,13 @@ export function mountHud(
       setElementClass(pactBtn, 'nc-btn--coach-pulse', highlightPact);
     }
     syncSkillInspectButtonState();
-    syncTargetInspectButtonState();
+    syncTargetInspectButtonState(
+      preResolvedHasTarget !== undefined
+        ? preResolvedHasTarget
+        : currentInspectedBattle !== null
+          ? lastResolvedHasLockedTarget
+          : false,
+    );
     syncBattleLogButtonState();
     if (
       !deferPartyAffixSync &&
@@ -14280,66 +15176,89 @@ export function mountHud(
         dpr === lastMinimapDpr &&
         hasRenderedMinimap;
       if (!sameRefAndViewport) {
-        // Single pass computes both the 32-bit FNV-1a cells hash AND all 5 conditional legend flags
-        scanMinimapCellsInto(
-          vm.dungeon.cells,
-          minimapCellsScanScratch,
-          safeInt(vm.dungeon.width, 1),
-          safeInt(vm.dungeon.height, 1),
-        );
-        const cellsHash = minimapCellsScanScratch.hash;
-        const legendFlags = minimapCellsScanScratch.legendFlags;
-        const hasVault = (legendFlags & MINIMAP_LEGEND_VAULT) !== 0;
-        if (hasVault !== lastVaultLegendVisible) {
-          lastVaultLegendVisible = hasVault;
-          if (vaultLegendItem !== null) {
-            vaultLegendItem.hidden = !hasVault;
+        const mmCols = safeInt(vm.dungeon.width, 1);
+        const mmRows = safeInt(vm.dungeon.height, 1);
+        try {
+          // Single pass computes 32-bit FNV-1a cells hash, revealed 1F hearth hash, AND all 6 conditional legend flags (0 extra dungeon.cells reads)
+          collectMinimapHearthSnapshots(
+            vm.dungeon,
+            mmCols,
+            mmRows,
+            minimapHearthsHashScratch,
+            safeFloor,
+          );
+          scanMinimapCellsInto(
+            vm.dungeon.cells,
+            minimapCellsScanScratch,
+            mmCols,
+            mmRows,
+            minimapHearthsHashScratch,
+          );
+          const cellsHash = minimapCellsScanScratch.hash;
+          const hearthsHash = minimapCellsScanScratch.hearthsHash;
+          const legendFlags = minimapCellsScanScratch.legendFlags;
+          const hasHearth = (legendFlags & MINIMAP_LEGEND_HEARTH) !== 0;
+          if (hasHearth !== lastHearthLegendVisible) {
+            lastHearthLegendVisible = hasHearth;
+            if (hearthLegendItem !== null) {
+              hearthLegendItem.hidden = !hasHearth;
+            }
           }
-        }
-        const hasTrap = (legendFlags & MINIMAP_LEGEND_TRAP) !== 0;
-        if (hasTrap !== lastTrapLegendVisible) {
-          lastTrapLegendVisible = hasTrap;
-          if (trapLegendItem !== null) {
-            trapLegendItem.hidden = !hasTrap;
+          const hasVault = (legendFlags & MINIMAP_LEGEND_VAULT) !== 0;
+          if (hasVault !== lastVaultLegendVisible) {
+            lastVaultLegendVisible = hasVault;
+            if (vaultLegendItem !== null) {
+              vaultLegendItem.hidden = !hasVault;
+            }
           }
-        }
-        const hasAltar = (legendFlags & MINIMAP_LEGEND_ALTAR) !== 0;
-        if (hasAltar !== lastAltarLegendVisible) {
-          lastAltarLegendVisible = hasAltar;
-          if (altarLegendItem !== null) {
-            altarLegendItem.hidden = !hasAltar;
+          const hasTrap = (legendFlags & MINIMAP_LEGEND_TRAP) !== 0;
+          if (hasTrap !== lastTrapLegendVisible) {
+            lastTrapLegendVisible = hasTrap;
+            if (trapLegendItem !== null) {
+              trapLegendItem.hidden = !hasTrap;
+            }
           }
-        }
-        const hasElite = (legendFlags & MINIMAP_LEGEND_ELITE) !== 0;
-        if (hasElite !== lastEliteLegendVisible) {
-          lastEliteLegendVisible = hasElite;
-          if (eliteLegendItem !== null) {
-            eliteLegendItem.hidden = !hasElite;
+          const hasAltar = (legendFlags & MINIMAP_LEGEND_ALTAR) !== 0;
+          if (hasAltar !== lastAltarLegendVisible) {
+            lastAltarLegendVisible = hasAltar;
+            if (altarLegendItem !== null) {
+              altarLegendItem.hidden = !hasAltar;
+            }
           }
-        }
-        const hasSecret = (legendFlags & MINIMAP_LEGEND_SECRET) !== 0;
-        if (hasSecret !== lastSecretLegendVisible) {
-          lastSecretLegendVisible = hasSecret;
-          if (secretLegendItem !== null) {
-            secretLegendItem.hidden = !hasSecret;
+          const hasElite = (legendFlags & MINIMAP_LEGEND_ELITE) !== 0;
+          if (hasElite !== lastEliteLegendVisible) {
+            lastEliteLegendVisible = hasElite;
+            if (eliteLegendItem !== null) {
+              eliteLegendItem.hidden = !hasElite;
+            }
           }
-        }
-        const visibleLegendCount =
-          6 +
-          (hasVault ? 1 : 0) +
-          (hasTrap ? 1 : 0) +
-          (hasAltar ? 1 : 0) +
-          (hasElite ? 1 : 0) +
-          (hasSecret ? 1 : 0);
-        const isDenseLegend = visibleLegendCount > 6;
-        if (isDenseLegend !== lastLegendDense) {
-          lastLegendDense = isDenseLegend;
-          setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
-        }
-        const minimapChanged = !matchesMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
-        storeMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
-        if (minimapChanged) {
-          renderMinimap(minimapCanvas, vm.dungeon);
+          const hasSecret = (legendFlags & MINIMAP_LEGEND_SECRET) !== 0;
+          if (hasSecret !== lastSecretLegendVisible) {
+            lastSecretLegendVisible = hasSecret;
+            if (secretLegendItem !== null) {
+              secretLegendItem.hidden = !hasSecret;
+            }
+          }
+          const visibleLegendCount =
+            6 +
+            (hasHearth ? 1 : 0) +
+            (hasVault ? 1 : 0) +
+            (hasTrap ? 1 : 0) +
+            (hasAltar ? 1 : 0) +
+            (hasElite ? 1 : 0) +
+            (hasSecret ? 1 : 0);
+          const isDenseLegend = visibleLegendCount > 6;
+          if (isDenseLegend !== lastLegendDense) {
+            lastLegendDense = isDenseLegend;
+            setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
+          }
+          const minimapChanged = !matchesMinimapCache(vm.dungeon, cellsHash, hearthsHash, mmSize, dpr);
+          storeMinimapCache(vm.dungeon, cellsHash, hearthsHash, mmSize, dpr);
+          if (minimapChanged) {
+            renderMinimap(minimapCanvas, vm.dungeon, minimapHearthsHashScratch);
+          }
+        } finally {
+          minimapHearthsHashScratch.length = 0;
         }
       }
     }
@@ -14351,7 +15270,11 @@ export function mountHud(
       (resolvedOsReduced && options?.reducedStimulus !== false);
     lastInBattleForParty = inBattleNow;
     lastSuppressHitFeedback = suppressHitFeedback;
-    const activeMatchupCtx = resolveBattleMatchupContext(vm.phase, vm.battle);
+    const activeMatchupCtx = resolveBattleMatchupContext(
+      vm.phase,
+      vm.battle,
+      scratchBattleTargetPreRead,
+    );
     hasRenderedParty = true;
     lastPartyUnits = nextPartyUnits;
     lastActiveMatchupCtx = activeMatchupCtx;
@@ -14383,7 +15306,7 @@ export function mountHud(
       resetBattleLogCache();
       closeBattleLogDrawer();
     }
-    renderBinding(vm.battle ?? null, isBattleCoach, vm.codex);
+    renderBinding(vm.battle ?? null, isBattleCoach, vm.codex, scratchBattleTargetPreRead);
 
     // Shrine relic acquisition toast (non-blocking top-center banner; suppressed while explore blocking modals are open; memoized)
     const rawRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
@@ -14450,6 +15373,9 @@ export function mountHud(
         coachText.textContent = onboardingText;
       } else {
         coachStrip.hidden = true;
+        coachStrip.className = 'nc-coach-strip';
+        coachTag.textContent = '';
+        coachText.textContent = '';
       }
       setElementClass(
         root,
@@ -14467,7 +15393,7 @@ export function mountHud(
     lastBattleCoachBaseVisible = isBattleCoach;
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
-    applyBattleHudAlpha(options?.battleHudAlpha, true);
+    applyBattleHudAlpha(options?.battleHudAlpha, true, lastResolvedHasLockedTarget);
     if (
       (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null) &&
       (lastInBattleOutro ||
@@ -14794,6 +15720,7 @@ export function mountHud(
     lastMinimapChasing = -1;
     lastMinimapStairsUnlocked = -1;
     lastMinimapCellsHash = 0;
+    lastMinimapHearthsHash = 0;
     lastBindingCleared = false;
     lastBindingHeaderKey = '';
     lastBindingCodexKey = 'hidden';
@@ -14828,9 +15755,12 @@ export function mountHud(
     lastBattleTargetKey = '';
     lastDungeonView = null;
     lastMinimapDungeonRef = null;
+    minimapHearthsHashScratch.length = 0;
+    minimapHearthsRenderScratch.length = 0;
     hasRenderedParty = false;
     lastPartyUnits = [];
     lastActiveMatchupCtx = null;
+    lastHearthLegendVisible = false;
     lastVaultLegendVisible = false;
     lastTrapLegendVisible = false;
     lastAltarLegendVisible = false;
@@ -14841,9 +15771,33 @@ export function mountHud(
     lastInBattleForParty = null;
     lastSuppressHitFeedback = false;
     currentRelics = [];
+    currentRelicCssCategories = [];
+    scratchRelicSnaps.length = 0;
+    scratchSynergySnaps.length = 0;
+    scratchSkillRowTargets.length = 0;
+    scratchSkillNames.length = 0;
+    scratchSkillKeyHints.length = 0;
+    scratchSkillCastables.length = 0;
+    scratchSkillBlockedReasons.length = 0;
+    scratchBattleTargetPreRead.hasPreRead = false;
+    scratchBattleTargetPreRead.targetInstanceId = undefined;
+    scratchBattleTargetPreRead.hasReadExplicitTarget = false;
+    scratchBattleTargetPreRead.hasExplicitTarget = undefined;
+    scratchBattleTargetPreRead.selectedTargetRow = undefined;
+    scratchBattleTargetPreRead.selectedTargetName = undefined;
+    scratchBattleTargetPreRead.hasSelectedTargetRow = false;
+    scratchBattleTargetPreRead.hasSelectedTargetName = false;
+    scratchResolveTargetPreRead.foes = undefined;
+    scratchResolveTargetPreRead.binding = null;
+    scratchResolveTargetPreRead.targetInstanceId = undefined;
+    scratchResolveTargetPreRead.selectedTargetName = undefined;
+    scratchResolveTargetPreRead.selectedTargetRow = undefined;
+    scratchBackSnipeCachedSkills.count = 0;
+    scratchBackSnipeCachedSkills.activeSkills = null;
     currentActiveSkills = [];
     currentActiveAllyElement = null;
     currentInspectedBattle = null;
+    lastResolvedHasLockedTarget = false;
     lastTargetInspectBtnVisible = false;
     lastTargetInspectBtnActive = false;
     lastTargetMemoBattleRef = null;
@@ -14964,7 +15918,7 @@ export function mountHud(
     }
     return kind === 'pact'
       ? currentInspectedBattle.binding !== null
-      : resolveCurrentTargetFoe(currentInspectedBattle) !== null;
+      : lastResolvedHasLockedTarget;
   }
 
   function toggleTargetPopoverPublic(): boolean {

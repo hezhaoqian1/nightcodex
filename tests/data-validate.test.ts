@@ -2551,8 +2551,8 @@ describe('CodexDataset static validation', () => {
     for (const enc of CODEX_DATASET.encounters) {
       if (enc.floorMax === 1) {
         if (enc.id === 'enc_f1_elite_knell') {
-          expect(enc.enemies[0]?.levelScale).toBe(0.56);
-          expect(enc.enemies[1]?.levelScale).toBe(0.7);
+          expect(enc.enemies[0]?.levelScale).toBe(0.58);
+          expect(enc.enemies[1]?.levelScale).toBe(0.6);
           continue;
         }
         const backScale = enc.enemies[1]?.levelScale ?? 0;
@@ -8423,5 +8423,123 @@ describe('CodexDataset static validation', () => {
     expect(relById.get('relic_bronze_ruler')!.drawback).toEqual({ type: 'damage_mult', value: 0.85 });
     expect(relById.get('relic_garrison_plate')!.benefit).toEqual({ type: 'start_shield', value: 15 });
     expect(relById.get('relic_garrison_plate')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.1 });
+  });
+
+  it('[Batch Q2] closes R94 Part B (B5 brine_jar tag, B6 stone_shell/wall clone) & R95 (R95-1 F1 elite knell cap, R95-3 ally_all skill dominance, R95-5 echo_spark_in > echo_rustle, R95-7 hyperbolic multi-hit copy proof, R95-8a/b/c honest copy)', () => {
+    const skById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const spById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const relById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    const afById = new Map(CODEX_DATASET.affixes.map((a) => [a.id, a]));
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+
+    // 1. [R95-3] Zero strict active ally_all skill dominance (specifically breaks seal_charm_array > corrode_fen via orthogonal corrode status)
+    const activeAllyAll = CODEX_DATASET.skills.filter((s) => s.trigger === 'active' && s.target === 'ally_all');
+    const allyAllDom: string[] = [];
+    for (const a of activeAllyAll) {
+      for (const b of activeAllyAll) {
+        if (a.id === b.id) continue;
+        const aCostCharge = a.cost.type === 'charge' ? a.cost.value : 0;
+        const bCostCharge = b.cost.type === 'charge' ? b.cost.value : 0;
+        const aCd = a.cost.type === 'cooldown' ? a.cost.value : 0;
+        const bCd = b.cost.type === 'cooldown' ? b.cost.value : 0;
+        if (aCostCharge > bCostCharge || (aCd > bCd && bCostCharge === 0)) continue;
+        const aGain = a.chargeGain ?? 0;
+        const bGain = b.chargeGain ?? 0;
+        if (aGain < bGain) continue;
+        const sumKind = (sk: typeof a, kind: string): number =>
+          sk.effects.filter((e) => e.kind === kind).reduce((acc, e) => acc + (e.power ?? Math.abs(e.hostilityDelta ?? 0)), 0);
+        const statusesOf = (sk: typeof a): Map<string, number> => {
+          const m = new Map<string, number>();
+          for (const e of sk.effects) {
+            if (e.kind === 'apply_status' && e.status) {
+              const key = `${e.status.statusId}:${e.status.target}`;
+              m.set(key, (m.get(key) ?? 0) + e.status.stacks);
+            }
+          }
+          return m;
+        };
+        const aSt = statusesOf(a);
+        const bSt = statusesOf(b);
+        const coversAllBStatuses = [...bSt.entries()].every(([k, v]) => (aSt.get(k) ?? 0) >= v);
+        if (
+          coversAllBStatuses &&
+          sumKind(a, 'shield') >= sumKind(b, 'shield') &&
+          sumKind(a, 'heal') >= sumKind(b, 'heal') &&
+          sumKind(a, 'calm_hostility') >= sumKind(b, 'calm_hostility') &&
+          sumKind(a, 'gain_charge') >= sumKind(b, 'gain_charge') &&
+          (sumKind(a, 'shield') > sumKind(b, 'shield') ||
+            sumKind(a, 'heal') > sumKind(b, 'heal') ||
+            aGain > bGain ||
+            aSt.size > bSt.size)
+        ) {
+          allyAllDom.push(`${a.id} > ${b.id}`);
+        }
+      }
+    }
+    expect(allyAllDom, '[R95-3] Zero active ally_all skill may strictly dominate another').toEqual([]);
+
+    // 2. [R95-1] Floor 1 elites must not exceed levelScale <= 0.60 or combined extraShield <= 30
+    const f1Elites = CODEX_DATASET.encounters.filter((e) => e.floorMin === 1 && e.kind === 'elite');
+    for (const enc of f1Elites) {
+      const maxScale = Math.max(...enc.enemies.map((en) => en.levelScale));
+      const totalExtraShield = enc.enemies.reduce((acc, en) => acc + (en.extraShield ?? 0), 0);
+      expect(maxScale, `[R95-1] F1 elite ${enc.id} max levelScale (${String(maxScale)}) must stay <= 0.60`).toBeLessThanOrEqual(0.6);
+      expect(totalExtraShield, `[R95-1] F1 elite ${enc.id} combined extraShield (${String(totalExtraShield)}) must stay <= 30`).toBeLessThanOrEqual(30);
+    }
+
+    // 3. [R95-7] Live engine hyperbolic DEF proof (3x5 >= 1x15 across def 8/17/25/40) + zero false multi-hit armor-dilution copy
+    for (const def of [8, 17, 25, 40] as const) {
+      const single = computeIntegerSkillDamage({
+        attackerAtk: 16,
+        skillPower: 100,
+        basePower: 15,
+        defenderDef: def,
+        attackElement: 'wood',
+        defenderElement: 'water',
+        defenderRow: 'front',
+      }).totalDamage;
+      const perHit = computeIntegerSkillDamage({
+        attackerAtk: 16,
+        skillPower: 100,
+        basePower: 5,
+        defenderDef: def,
+        attackElement: 'wood',
+        defenderElement: 'water',
+        defenderRow: 'front',
+      }).totalDamage;
+      expect(perHit * 3, `[R95-7] 3x5 multi-hit (${String(perHit * 3)}) must be >= 1x15 single-hit (${String(single)}) at def=${String(def)}`).toBeGreaterThanOrEqual(single);
+    }
+    expect(skById.get('echo_flute')!.description, '[R95-7] echo_flute must drop false 遇厚甲单段易受减伤 copy').not.toContain('遇厚甲单段易受减伤');
+    expect(codexDoc, '[R95-7] docs/CODEX.md §3.3 must drop false 多段低单伤易被护盾与护甲层层稀释 claim').not.toContain('层层稀释');
+
+    // 4. [R95-8a/b/c] Slow 1-stack charge_lock speed-gate disclosure, F4 normal 0-relic note on enc_f34_*, and honest ember_pine note
+    for (const spId of ['seal_tile', 'seal_gouge', 'seal_inscribe'] as const) {
+      expect(
+        spById.get(spId)!.playstyleTip ?? '',
+        `[R95-8a] Slow 1-stack charge_lock species ${spId} playstyleTip must disclose speed gate (先手/慢敌)`,
+      ).toMatch(/先手|慢敌|比敌更快|后手/);
+    }
+    expect(codexDoc, '[R95-8b] docs/CODEX.md must disclose F4 normal 0-relic override for enc_f34_* bridging encounters').toMatch(/enc_f34_.*第\s*4\s*层普通战.*0\s*遗物|F3\/F4.*F4\s*普通战.*不掉遗物/);
+    expect(codexDoc, '[R95-8c] docs/CODEX.md must drop stale ember_pine 现已稳定处于普通档中游 claim').not.toContain('现已稳定处于普通档中游');
+
+    // 5. [R95-5] Rare echo_torch on_enter passive echo_spark_in must deliver >= 6 pierce power & >= 35% echo ratio (preserving +1鸣/+2易伤 locked by r141-switch-forecast-on-enter-clarity.test.ts)
+    const sparkIn = skById.get('echo_spark_in')!;
+    const sparkDmg = sparkIn.effects.find((e) => e.kind === 'damage');
+    expect(sparkDmg?.power, '[R95-5] echo_spark_in damage power >= 6').toBeGreaterThanOrEqual(6);
+    expect(sparkDmg?.echoRatio, '[R95-5] echo_spark_in echoRatio >= 0.35').toBeGreaterThanOrEqual(0.35);
+    expect(
+      sparkIn.effects.find((e) => e.kind === 'apply_status' && e.status?.statusId === 'echo')?.status?.stacks,
+      '[R95-5] echo_spark_in preserves +1 echo locked by r141',
+    ).toBe(1);
+
+    // 6. [R94-B6] Separate Common guard near-clone pair affix_stone_shell vs affix_stone_wall (L1 >= 6; note R94-B5 corrode_censer/seal_tablet/brine_jar tags remain locked by R60/R66/relic-synergy-mode.test.ts)
+    const shell = afById.get('affix_stone_shell')!.statMods;
+    const wall = afById.get('affix_stone_wall')!.statMods;
+    const l1 =
+      Math.abs((shell.hp ?? 0) - (wall.hp ?? 0)) +
+      Math.abs((shell.atk ?? 0) - (wall.atk ?? 0)) +
+      Math.abs((shell.def ?? 0) - (wall.def ?? 0)) +
+      Math.abs((shell.spd ?? 0) - (wall.spd ?? 0));
+    expect(l1, `[R94-B6] affix_stone_shell vs affix_stone_wall L1 (${String(l1)}) must be >= 6`).toBeGreaterThanOrEqual(6);
   });
 });

@@ -164,6 +164,7 @@ export interface UiLayoutOverflowSample {
     | 'pact_replace_diff_overflow'
     | 'battle_popover_overflow'
     | 'modal_card_overflow'
+    | 'codex_grid_overflow_cue_missing'
     | 'whisper_bar_modal_bleed'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
@@ -203,6 +204,7 @@ export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']
     case 'pact_replace_diff_overflow':
     case 'battle_popover_overflow':
     case 'modal_card_overflow':
+    case 'codex_grid_overflow_cue_missing':
     case 'whisper_bar_modal_bleed':
     case 'floor_chip_overflow':
     case 'topbar_overflow':
@@ -2257,6 +2259,172 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const sel = modalCardSelectors[i];
       checkOverlaySurfaceOverflow('modal_card_overflow', sel, document.querySelector(sel));
     }
+    // [R60-4] Batch 11P R69-B8U (src/ui/codexModal.ts:1756-1769): when .nc-codex-grid-pane
+    // has vertical overflow (maxScroll > 4 && scrollTop < maxScroll - 4), require active
+    // .nc-codex-grid-wrap--has-more-below class AND visible, non-empty, in-bounds
+    // .nc-codex-grid-scroll-cue inside .nc-codex-grid-wrap.
+    const codexWrapEl = document.querySelector('.nc-codex-grid-wrap');
+    const codexPaneEl =
+      codexWrapEl && typeof codexWrapEl.querySelector === 'function'
+        ? codexWrapEl.querySelector('.nc-codex-grid-pane')
+        : document.querySelector('.nc-codex-grid-pane');
+    if (codexWrapEl && codexPaneEl) {
+      const codexHidden = Boolean(
+        codexWrapEl.hidden ||
+          codexPaneEl.hidden ||
+          (typeof codexWrapEl.closest === 'function' && codexWrapEl.closest('[hidden]')) ||
+          (typeof codexPaneEl.closest === 'function' && codexPaneEl.closest('[hidden]')),
+      );
+      if (!codexHidden) {
+        const rawClientH = codexPaneEl.clientHeight;
+        const rawScrollH = codexPaneEl.scrollHeight;
+        const rawScrollT = codexPaneEl.scrollTop;
+        const clientH =
+          typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
+        const scrollH =
+          typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
+        const scrollT =
+          typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+        const maxScroll = scrollH - clientH;
+        if (clientH > 0 && scrollH > 0 && maxScroll > 4 && scrollT < maxScroll - 4) {
+          let codexHasMoreBelow = true;
+          if (maxScroll - scrollT <= 46 && typeof codexPaneEl.getBoundingClientRect === 'function') {
+            const codexGridContentEl =
+              codexPaneEl.firstElementChild ||
+              (typeof codexPaneEl.querySelector === 'function'
+                ? codexPaneEl.querySelector('.nc-codex-sections, .nc-codex-grid')
+                : null);
+            if (
+              codexGridContentEl &&
+              typeof codexGridContentEl.getBoundingClientRect === 'function'
+            ) {
+              try {
+                const paneRect = codexPaneEl.getBoundingClientRect();
+                const gridRect = codexGridContentEl.getBoundingClientRect();
+                if (
+                  paneRect &&
+                  gridRect &&
+                  Number.isFinite(paneRect.height) &&
+                  paneRect.height > 0 &&
+                  Number.isFinite(gridRect.height) &&
+                  gridRect.height > 0 &&
+                  Number.isFinite(paneRect.bottom) &&
+                  Number.isFinite(gridRect.bottom)
+                ) {
+                  codexHasMoreBelow = gridRect.bottom - paneRect.bottom > 4;
+                }
+              } catch {
+                codexHasMoreBelow = true;
+              }
+            }
+          }
+          let codexWrapCssVisible = codexHasMoreBelow;
+          if (codexWrapCssVisible && typeof window.getComputedStyle === 'function') {
+            try {
+              const wrapStyle = window.getComputedStyle(codexWrapEl);
+              const wrapOpacity = Number.parseFloat(String(wrapStyle?.opacity ?? '1'));
+              if (
+                wrapStyle?.display === 'none' ||
+                wrapStyle?.visibility === 'hidden' ||
+                (Number.isFinite(wrapOpacity) && wrapOpacity <= 0)
+              ) {
+                codexWrapCssVisible = false;
+              }
+            } catch {
+              codexWrapCssVisible = true;
+            }
+          }
+          if (codexWrapCssVisible) {
+          const hasMoreClass =
+            codexWrapEl.classList && typeof codexWrapEl.classList.contains === 'function'
+              ? Boolean(codexWrapEl.classList.contains('nc-codex-grid-wrap--has-more-below'))
+              : typeof codexWrapEl.className === 'string' &&
+                (' ' + codexWrapEl.className + ' ')
+                  .replace(/\\s+/g, ' ')
+                  .indexOf(' nc-codex-grid-wrap--has-more-below ') !== -1;
+          const cueEl =
+            typeof codexWrapEl.querySelector === 'function'
+              ? codexWrapEl.querySelector('.nc-codex-grid-scroll-cue')
+              : document.querySelector('.nc-codex-grid-scroll-cue');
+          let cueVisible = Boolean(
+            cueEl &&
+              !cueEl.hidden &&
+              !(typeof cueEl.closest === 'function' && cueEl.closest('[hidden]')),
+          );
+          if (cueVisible && cueEl && typeof window.getComputedStyle === 'function') {
+            try {
+              const cueStyle = window.getComputedStyle(cueEl);
+              const cueOpacity = Number.parseFloat(String(cueStyle?.opacity ?? '1'));
+              if (
+                cueStyle?.display === 'none' ||
+                cueStyle?.visibility === 'hidden' ||
+                (Number.isFinite(cueOpacity) && cueOpacity <= 0)
+              ) {
+                cueVisible = false;
+              }
+            } catch {
+              cueVisible = false;
+            }
+          }
+          const cueText = cueVisible && cueEl ? String(cueEl.textContent || '').trim() : '';
+          let cueRectOk = cueVisible;
+          if (cueVisible && cueEl && typeof cueEl.getBoundingClientRect === 'function') {
+            try {
+              const cr = cueEl.getBoundingClientRect();
+              const wr =
+                typeof codexWrapEl.getBoundingClientRect === 'function'
+                  ? codexWrapEl.getBoundingClientRect()
+                  : null;
+              const rightBound =
+                wr && Number.isFinite(wr.right) && wr.right > 0
+                  ? windowViewportRight > 0
+                    ? Math.min(wr.right, windowViewportRight)
+                    : wr.right
+                  : windowViewportRight;
+              const topBound = wr && Number.isFinite(wr.top) ? Math.max(0, wr.top) : 0;
+              const bottomBound =
+                wr && Number.isFinite(wr.bottom) && wr.bottom > 0
+                  ? windowViewportBottom > 0
+                    ? Math.min(wr.bottom, windowViewportBottom)
+                    : wr.bottom
+                  : windowViewportBottom;
+              cueRectOk = Boolean(
+                cr &&
+                  Number.isFinite(cr.width) &&
+                  cr.width > 0 &&
+                  Number.isFinite(cr.height) &&
+                  cr.height > 0 &&
+                  (rightBound <= 0 || cr.right <= rightBound + 2) &&
+                  (bottomBound <= 0 ||
+                    (Number.isFinite(cr.top) &&
+                      cr.top < bottomBound &&
+                      Number.isFinite(cr.bottom) &&
+                      cr.bottom > topBound)),
+              );
+            } catch {
+              cueRectOk = false;
+            }
+          }
+          if (!hasMoreClass || !cueVisible || cueText.length === 0 || !cueRectOk) {
+            uiLayoutOverflows.push({
+              kind: 'codex_grid_overflow_cue_missing',
+              selector: '.nc-codex-grid-wrap .nc-codex-grid-scroll-cue',
+              axis: 'y',
+              scrollPx: Math.round(scrollH - scrollT),
+              clientPx: Math.round(clientH),
+              sampleText:
+                'class=' +
+                String(hasMoreClass) +
+                ' cue=' +
+                String(cueVisible) +
+                ' rect=' +
+                String(cueRectOk),
+            });
+          }
+          }
+        }
+      }
+    }
     const readRenderedBoxHeight = (el, allowZeroOpacity) => {
       if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) {
         return 0;
@@ -4025,6 +4193,34 @@ export function aggregateProbeTelemetry(
     }
     return true;
   };
+  const isSegmentHzMetadataConsistentWithRawFrames = (
+    fp: FramePacingSummary,
+    raw: ProbeTelemetrySegment['rawFrames'] | undefined,
+  ): boolean => {
+    if (!raw || !Array.isArray(raw.gameplayFrameDeltas)) {
+      return false;
+    }
+    if (raw.gameplayFrameDeltas.length === 0) {
+      return !Number.isFinite(fp.totalFrames) || fp.totalFrames <= 0;
+    }
+    if (!isNonNegIntMetric(fp.totalFrames) || fp.totalFrames <= 0) {
+      return false;
+    }
+    if (raw.gameplayFrameDeltas.some((d) => !Number.isFinite(d) || d < 0)) {
+      return true;
+    }
+    const rawCheck = summarizeRawFrames(raw.gameplayFrameDeltas, []);
+    if (!Number.isFinite(rawCheck.medianMs) || !Number.isFinite(rawCheck.effectiveHz)) {
+      return true;
+    }
+    if (!isNonNegFiniteMetric(fp.medianMs) || !isNonNegFiniteMetric(fp.effectiveHz)) {
+      return false;
+    }
+    return (
+      Math.abs(rawCheck.medianMs - fp.medianMs) <= 0.1 &&
+      Math.abs(rawCheck.effectiveHz - fp.effectiveHz) <= 1
+    );
+  };
   const isValidSegmentFramePacingAndRawFrames = (
     fp: FramePacingSummary,
     raw: ProbeTelemetrySegment['rawFrames'] | undefined,
@@ -4108,51 +4304,63 @@ export function aggregateProbeTelemetry(
     const hasInvalidRawGameplay = soleRawGameplay.some((d) => !Number.isFinite(d) || d < 0);
     const hasInvalidRawBoot = soleRawBoot.some((d) => !Number.isFinite(d) || d < 0);
     const soleFpRawValid = isValidSegmentFramePacingAndRawFrames(sole.framePacing, sole.rawFrames);
+    const soleHzConsistent = isSegmentHzMetadataConsistentWithRawFrames(
+      sole.framePacing,
+      sole.rawFrames,
+    );
     const soleLtValid = isValidSegmentLongTasks(sole.longTasks);
-    const baseSoleFramePacing: FramePacingSummary =
+    const invalidRawSummary =
       hasInvalidRawGameplay || hasInvalidRawBoot
+        ? summarizeRawFrames(
+            hasInvalidRawGameplay ? soleRawGameplay : [],
+            hasInvalidRawBoot ? soleRawBoot : [],
+          )
+        : null;
+    const baseSoleFramePacing: FramePacingSummary = {
+      ...sole.framePacing,
+      ...(hasInvalidRawGameplay
         ? {
-            ...sole.framePacing,
-            ...summarizeRawFrames(
-              hasInvalidRawGameplay ? soleRawGameplay : [],
-              hasInvalidRawBoot ? soleRawBoot : [],
-            ),
-            ...(hasInvalidRawGameplay
-              ? {}
-              : {
-                  totalFrames: sole.framePacing.totalFrames,
-                  medianMs: sole.framePacing.medianMs,
-                  effectiveHz: sole.framePacing.effectiveHz,
-                  maxFrameMs: sole.framePacing.maxFrameMs,
-                  p95Ms: sole.framePacing.p95Ms,
-                  p99Ms: sole.framePacing.p99Ms,
-                  over20ms: sole.framePacing.over20ms,
-                  over33ms: sole.framePacing.over33ms,
-                  over50ms: sole.framePacing.over50ms,
-                  droppedFramesVsMedian: sole.framePacing.droppedFramesVsMedian,
-                  maxExcessOverMedianMs: sole.framePacing.maxExcessOverMedianMs,
-                }),
-            ...(hasInvalidRawBoot
-              ? {}
-              : {
-                  bootFrames: sole.framePacing.bootFrames,
-                  bootMaxFrameMs: sole.framePacing.bootMaxFrameMs,
-                }),
+            totalFrames: invalidRawSummary!.totalFrames,
+            medianMs: invalidRawSummary!.medianMs,
+            effectiveHz: invalidRawSummary!.effectiveHz,
+            maxFrameMs: invalidRawSummary!.maxFrameMs,
+            p95Ms: invalidRawSummary!.p95Ms,
+            p99Ms: invalidRawSummary!.p99Ms,
+            over20ms: invalidRawSummary!.over20ms,
+            over33ms: invalidRawSummary!.over33ms,
+            over50ms: invalidRawSummary!.over50ms,
+            droppedFramesVsMedian: invalidRawSummary!.droppedFramesVsMedian,
+            maxExcessOverMedianMs: invalidRawSummary!.maxExcessOverMedianMs,
           }
-        : !soleFpRawValid
+        : !soleHzConsistent
           ? {
-              ...sole.framePacing,
+              medianMs: Number.NaN,
+              effectiveHz: Number.NaN,
               maxFrameMs: Number.NaN,
+              p95Ms: Number.NaN,
+              p99Ms: Number.NaN,
               over20ms: Number.NaN,
               over33ms: Number.NaN,
               over50ms: Number.NaN,
+              droppedFramesVsMedian: Number.NaN,
+              maxExcessOverMedianMs: Number.NaN,
             }
-          : sole.framePacing;
+          : !soleFpRawValid
+            ? {
+                maxFrameMs: Number.NaN,
+                over20ms: Number.NaN,
+                over33ms: Number.NaN,
+                over50ms: Number.NaN,
+              }
+            : {}),
+      ...(hasInvalidRawBoot
+        ? {
+            bootFrames: invalidRawSummary!.bootFrames,
+            bootMaxFrameMs: invalidRawSummary!.bootMaxFrameMs,
+          }
+        : {}),
+    };
     const segMedianMsValid = effectiveHzFromMedianMs(baseSoleFramePacing.medianMs) > 0;
-    const segSubMsCorrupt =
-      !segMedianMsValid &&
-      Number.isFinite(baseSoleFramePacing.medianMs) &&
-      baseSoleFramePacing.medianMs > 0;
     const segMedianMs = segMedianMsValid ? baseSoleFramePacing.medianMs : undefined;
     const segEffectiveHz =
       segMedianMsValid &&
@@ -4221,18 +4429,10 @@ export function aggregateProbeTelemetry(
         ...entry,
         ...(entry.segmentMedianMs !== undefined
           ? {}
-          : segMedianMs !== undefined
-            ? { segmentMedianMs: segMedianMs }
-            : segSubMsCorrupt
-              ? { segmentMedianMs: baseSoleFramePacing.medianMs }
-              : {}),
+          : { segmentMedianMs: segMedianMs !== undefined ? segMedianMs : baseSoleFramePacing.medianMs }),
         ...(entry.segmentEffectiveHz !== undefined
           ? {}
-          : segEffectiveHz !== undefined
-            ? { segmentEffectiveHz: segEffectiveHz }
-            : segSubMsCorrupt
-              ? { segmentEffectiveHz: 0 }
-              : {}),
+          : { segmentEffectiveHz: segEffectiveHz !== undefined ? segEffectiveHz : 0 }),
       })),
       resumeTimeoutCount: accumulateResumeTimeoutCount(0, sole.resumeTimeoutCount),
       ...(soleWarning !== undefined ? { segmentHzDriftWarning: soleWarning } : {}),
@@ -4257,6 +4457,7 @@ export function aggregateProbeTelemetry(
   let resumeTimeoutCount = 0;
   let anySegmentLongTasksInvalid = false;
   let anySegmentFramePacingInvalid = false;
+  let anySegmentHzMetadataCorrupt = false;
 
   const positiveSegmentHz: number[] = [];
   const unmeasuredSegmentDetails: string[] = [];
@@ -4265,8 +4466,20 @@ export function aggregateProbeTelemetry(
     const segmentIndex = segIdx + 1;
     errors.push(...seg.errors);
     warnings.push(...seg.warnings);
-    if (!isValidSegmentFramePacingAndRawFrames(seg.framePacing, seg.rawFrames)) {
+    const segFpRawValid = isValidSegmentFramePacingAndRawFrames(seg.framePacing, seg.rawFrames);
+    const segHzConsistent = isSegmentHzMetadataConsistentWithRawFrames(
+      seg.framePacing,
+      seg.rawFrames,
+    );
+    const segHasInvalidRawGameplay =
+      Array.isArray(seg.rawFrames?.gameplayFrameDeltas) &&
+      seg.rawFrames.gameplayFrameDeltas.some((d) => !Number.isFinite(d) || d < 0);
+    const segHzUsable = segHzConsistent && !segHasInvalidRawGameplay;
+    if (!segFpRawValid) {
       anySegmentFramePacingInvalid = true;
+    }
+    if (!segHzConsistent) {
+      anySegmentHzMetadataCorrupt = true;
     }
     if (seg.rawFrames && Array.isArray(seg.rawFrames.gameplayFrameDeltas)) {
       for (let i = 0; i < seg.rawFrames.gameplayFrameDeltas.length; i += 1) {
@@ -4284,17 +4497,14 @@ export function aggregateProbeTelemetry(
         ? seg.framePacing.slowFramesOver50ms.map((ev) => ({ ...ev, segmentIndex }))
         : [],
     );
-    const segMedianValid = effectiveHzFromMedianMs(seg.framePacing.medianMs) > 0;
-    const segSubMsCorrupt =
-      !segMedianValid &&
-      Number.isFinite(seg.framePacing.medianMs) &&
-      seg.framePacing.medianMs > 0;
+    const segMedianValid = segHzUsable && effectiveHzFromMedianMs(seg.framePacing.medianMs) > 0;
     const segEffectiveValid =
       segMedianValid &&
       Number.isFinite(seg.framePacing.effectiveHz) &&
       seg.framePacing.effectiveHz > 0;
-    const segResolvedHz = resolveEffectiveMeasuredHz(seg.framePacing);
+    const segResolvedHz = segHzUsable ? resolveEffectiveMeasuredHz(seg.framePacing) : 0;
     if (
+      segHzUsable &&
       Number.isFinite(seg.framePacing.totalFrames) &&
       seg.framePacing.totalFrames > 0 &&
       segMedianValid &&
@@ -4303,9 +4513,11 @@ export function aggregateProbeTelemetry(
     ) {
       positiveSegmentHz.push(segResolvedHz);
     } else {
-      const hzLabel = Number.isFinite(seg.framePacing.effectiveHz)
-        ? `${seg.framePacing.effectiveHz}Hz`
-        : 'NaNHz';
+      const hzLabel = !segHzUsable
+        ? 'invalid/corrupt'
+        : Number.isFinite(seg.framePacing.effectiveHz)
+          ? `${seg.framePacing.effectiveHz}Hz`
+          : 'NaNHz';
       const medianLabel = Number.isFinite(seg.framePacing.medianMs)
         ? `${seg.framePacing.medianMs}ms`
         : 'NaNms';
@@ -4342,24 +4554,22 @@ export function aggregateProbeTelemetry(
 
     const segMedianMs = segMedianValid ? seg.framePacing.medianMs : undefined;
     const segEffectiveHz = segEffectiveValid ? seg.framePacing.effectiveHz : undefined;
+    const stampedSegmentMedianMs =
+      segMedianMs !== undefined
+        ? segMedianMs
+        : segHzUsable
+          ? seg.framePacing.medianMs
+          : Number.NaN;
     for (const entry of seg.battleEntries) {
       battleEntries.push({
         ...entry,
         segmentBattleIndex: entry.segmentBattleIndex ?? entry.battleIndex,
         ...(entry.segmentMedianMs !== undefined
           ? {}
-          : segMedianMs !== undefined
-            ? { segmentMedianMs: segMedianMs }
-            : segSubMsCorrupt
-              ? { segmentMedianMs: seg.framePacing.medianMs }
-              : {}),
+          : { segmentMedianMs: stampedSegmentMedianMs }),
         ...(entry.segmentEffectiveHz !== undefined
           ? {}
-          : segEffectiveHz !== undefined
-            ? { segmentEffectiveHz: segEffectiveHz }
-            : segSubMsCorrupt
-              ? { segmentEffectiveHz: 0 }
-              : {}),
+          : { segmentEffectiveHz: segEffectiveHz !== undefined ? segEffectiveHz : 0 }),
         battleIndex: battleEntries.length + 1,
       });
     }
@@ -4396,15 +4606,29 @@ export function aggregateProbeTelemetry(
     MAX_ATTRIBUTED_PERF_EVENTS,
   );
   const rawMergedFramePacing = summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas);
-  const mergedFramePacing: FramePacingSummary = anySegmentFramePacingInvalid
+  const mergedFramePacing: FramePacingSummary = anySegmentHzMetadataCorrupt
     ? {
         ...rawMergedFramePacing,
+        medianMs: Number.NaN,
+        effectiveHz: Number.NaN,
         maxFrameMs: Number.NaN,
+        p95Ms: Number.NaN,
+        p99Ms: Number.NaN,
         over20ms: Number.NaN,
         over33ms: Number.NaN,
         over50ms: Number.NaN,
+        droppedFramesVsMedian: Number.NaN,
+        maxExcessOverMedianMs: Number.NaN,
       }
-    : rawMergedFramePacing;
+    : anySegmentFramePacingInvalid
+      ? {
+          ...rawMergedFramePacing,
+          maxFrameMs: Number.NaN,
+          over20ms: Number.NaN,
+          over33ms: Number.NaN,
+          over50ms: Number.NaN,
+        }
+      : rawMergedFramePacing;
   const finalTotalCount = anySegmentLongTasksInvalid ? Number.NaN : totalCount;
   const finalMaxDurationMs = anySegmentLongTasksInvalid
     ? Number.NaN

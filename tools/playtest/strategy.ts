@@ -885,7 +885,15 @@ function previewSkillCast(
   return preview;
 }
 
-function computeRelicAndAffixPactBonusBp(state: RunState): number {
+function computeRelicAndAffixPactBonusBp(
+  state: RunState,
+  preRead?: {
+    readonly eliteTrialId?: unknown;
+    readonly partyMembers?: readonly (CreatureInstance | undefined)[];
+    readonly partyLivingMask?: readonly boolean[];
+    readonly activePartyIndex?: number;
+  },
+): number {
   const MAX_PACT_BONUS_BP = 5000;
   const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP = 1500;
   let bonusBp = 0;
@@ -908,9 +916,27 @@ function computeRelicAndAffixPactBonusBp(state: RunState): number {
       }
     }
   }
-  const members = Array.isArray(state.party?.members) ? state.party.members : [];
-  const activeMember = members[state.party?.activeIndex ?? 0];
-  if (activeMember != null && activeMember.hp > 0 && Array.isArray(activeMember.affixes)) {
+  const hasPreReadParty = preRead !== undefined && preRead.partyMembers !== undefined;
+  const partySnap = hasPreReadParty ? undefined : state.party;
+  const members = hasPreReadParty ? preRead.partyMembers! : readPartyMembers(partySnap);
+  const rawActiveIdx =
+    preRead !== undefined && preRead.activePartyIndex !== undefined
+      ? preRead.activePartyIndex
+      : partySnap?.activeIndex;
+  const activeIdx =
+    typeof rawActiveIdx === 'number' &&
+    Number.isInteger(rawActiveIdx) &&
+    rawActiveIdx >= 0 &&
+    rawActiveIdx < members.length
+      ? rawActiveIdx
+      : -1;
+  const activeMember = activeIdx >= 0 ? members[activeIdx] : undefined;
+  const activeMemberAlive =
+    activeMember != null &&
+    (preRead?.partyLivingMask !== undefined
+      ? preRead.partyLivingMask[activeIdx] === true
+      : isLivingFiniteHp(activeMember.hp));
+  if (activeMemberAlive && activeMember != null && Array.isArray(activeMember.affixes)) {
     for (const affixId of activeMember.affixes) {
       const affixDef = AFFIX_BY_ID.get(affixId);
       const val = affixDef?.statMod?.pactBonusBp;
@@ -925,10 +951,14 @@ function computeRelicAndAffixPactBonusBp(state: RunState): number {
   // Mirror `src/sim/battle/relics.ts` (`computeRelicCombatProfile` clamp FIRST) then
   // `src/sim/battle/combat.ts` (`getEliteTrialPactBonusBp` add high_bond_sigil + clamp again).
   bonusBp = Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
+  const rawEliteTrialId =
+    preRead !== undefined && 'eliteTrialId' in preRead
+      ? preRead.eliteTrialId
+      : state.battle?.eliteTrialId;
   if (
-    typeof state.battle?.eliteTrialId === 'string' &&
-    state.battle.eliteTrialId.length > 0 &&
-    state.battle.eliteTrialRewardKind === 'high_bond_sigil'
+    typeof rawEliteTrialId === 'string' &&
+    rawEliteTrialId.length > 0 &&
+    state.battle?.eliteTrialRewardKind === 'high_bond_sigil'
   ) {
     bonusBp = Math.max(
       -MAX_PACT_BONUS_BP,
@@ -938,15 +968,64 @@ function computeRelicAndAffixPactBonusBp(state: RunState): number {
   return bonusBp;
 }
 
+const MAX_BATTLE_ENEMIES_SNAPSHOT = 64;
+const MAX_PARTY_MEMBERS_SNAPSHOT = 64;
+const COURTYARD_HEARTH_MAX_COUNT = 3;
+const COURTYARD_HEARTH_VIEW_SCAN_LIMIT = 16;
+const COURTYARD_HEARTH_DEFAULT_EMBER_RADIUS = 2;
+const COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS = 5;
+const COURTYARD_HEARTH_MAX_SAFE_RADIUS = 1_000_000;
+
 function isLivingFiniteHp(raw: unknown): boolean {
   return typeof raw === 'number' && Number.isFinite(raw) && raw > 0;
+}
+
+function readPositiveSafeHearthRadius(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return fallback;
+  }
+  const floored = Math.floor(raw);
+  return floored >= 1 && Number.isSafeInteger(floored)
+    ? Math.min(COURTYARD_HEARTH_MAX_SAFE_RADIUS, floored)
+    : fallback;
+}
+
+function readPartyMembers(
+  party: RunState['party'] | null | undefined,
+): readonly (CreatureInstance | undefined)[] {
+  const raw = party?.members;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const cap = Math.min(raw.length, MAX_PARTY_MEMBERS_SNAPSHOT);
+  const out: (CreatureInstance | undefined)[] = new Array(cap);
+  for (let i = 0; i < cap; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+      out[i] = undefined;
+      continue;
+    }
+    const candidate = raw[i];
+    out[i] =
+      typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)
+        ? candidate
+        : undefined;
+  }
+  return out;
 }
 
 function readBattleEnemies(
   battle: BattleState,
 ): readonly (CreatureInstance | null | undefined)[] {
   const raw = battle.enemies;
-  return Array.isArray(raw) ? raw : [];
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const cap = Math.min(raw.length, MAX_BATTLE_ENEMIES_SNAPSHOT);
+  const out: Array<CreatureInstance | null | undefined> = [];
+  for (let i = 0; i < cap; i += 1) {
+    out.push(Object.prototype.hasOwnProperty.call(raw, i) ? raw[i] : undefined);
+  }
+  return out;
 }
 
 interface BossStateSnapshot {
@@ -1034,7 +1113,8 @@ function evaluateBondConditionForEnemy(
   if (condition.kind === 'hp_below_pct') {
     const req = Math.max(1, Math.min(99, Math.floor(condition.value ?? 50)));
     const hp = preRead !== undefined && preRead.enemyHp !== undefined ? preRead.enemyHp : enemy.hp;
-    return Number.isFinite(enemy.maxHp) && enemy.maxHp > 0 && Number.isFinite(hp) && hp * 100 < enemy.maxHp * req;
+    const maxHp = enemy.maxHp;
+    return Number.isFinite(maxHp) && maxHp > 0 && Number.isFinite(hp) && hp * 100 < maxHp * req;
   }
   return false;
 }
@@ -1188,9 +1268,15 @@ function isBossTargetEnemy(
     readonly enemies?: readonly (CreatureInstance | null | undefined)[];
     readonly bossStateSnap?: BossStateSnapshot | null;
     readonly enemyUid?: unknown;
+    readonly battleIsBoss?: unknown;
+    readonly getEnemyUid?: (unit: CreatureInstance) => unknown;
   },
 ): boolean {
-  if (!battle.isBoss || enemy == null) {
+  const isBoss =
+    preRead !== undefined && 'battleIsBoss' in preRead
+      ? Boolean(preRead.battleIsBoss)
+      : Boolean(battle.isBoss);
+  if (!isBoss || enemy == null) {
     return false;
   }
   const bossSnap =
@@ -1198,7 +1284,12 @@ function isBossTargetEnemy(
       ? preRead.bossStateSnap
       : snapshotBossState(battle.bossState);
   if (bossSnap != null) {
-    const enemyUid = preRead !== undefined && 'enemyUid' in preRead ? preRead.enemyUid : enemy.uid;
+    const enemyUid =
+      preRead !== undefined && 'enemyUid' in preRead
+        ? preRead.enemyUid
+        : preRead?.getEnemyUid !== undefined
+          ? preRead.getEnemyUid(enemy)
+          : enemy.uid;
     return isNonBlankUid(bossSnap.bossUid) && isNonBlankUid(enemyUid) && enemyUid === bossSnap.bossUid;
   }
   const battleEnemies =
@@ -1206,9 +1297,21 @@ function isBossTargetEnemy(
       ? preRead.enemies
       : readBattleEnemies(battle);
   const firstValidEnemy = battleEnemies.find((e) => e != null) ?? null;
-  const enemyUidOpts =
-    preRead !== undefined && 'enemyUid' in preRead ? { bUid: preRead.enemyUid } : undefined;
-  return isSameEnemy(firstValidEnemy, enemy, enemyUidOpts);
+  if (firstValidEnemy === null) {
+    return false;
+  }
+  if (firstValidEnemy === enemy) {
+    return true;
+  }
+  const aUid =
+    preRead?.getEnemyUid !== undefined ? preRead.getEnemyUid(firstValidEnemy) : firstValidEnemy.uid;
+  const bUid =
+    preRead !== undefined && 'enemyUid' in preRead
+      ? preRead.enemyUid
+      : preRead?.getEnemyUid !== undefined
+        ? preRead.getEnemyUid(enemy)
+        : enemy.uid;
+  return isSameEnemy(firstValidEnemy, enemy, { aUid, bUid });
 }
 
 /**
@@ -1291,6 +1394,13 @@ function computeEffectivePactFactorsForTarget(
     readonly pactTargetUid?: unknown;
     readonly bossStateSnap?: BossStateSnapshot | null;
     readonly enemyUid?: unknown;
+    readonly enemySpeciesId?: unknown;
+    readonly battleIsBoss?: unknown;
+    readonly battleEliteTrialId?: unknown;
+    readonly partyMembers?: readonly (CreatureInstance | undefined)[];
+    readonly partyLivingMask?: readonly boolean[];
+    readonly activePartyIndex?: number;
+    readonly getEnemyUid?: (unit: CreatureInstance) => unknown;
   },
 ): PactFactors {
   const battle = state.battle;
@@ -1307,6 +1417,15 @@ function computeEffectivePactFactorsForTarget(
   if (enemy == null) {
     return cachedPactFactors ?? createFallbackPactFactors(state);
   }
+  const localUidCache = preRead?.getEnemyUid === undefined ? new Map<CreatureInstance, unknown>() : null;
+  const getEnemyUid =
+    preRead?.getEnemyUid ??
+    ((unit: CreatureInstance): unknown => {
+      if (!localUidCache!.has(unit)) {
+        localUidCache!.set(unit, unit.uid);
+      }
+      return localUidCache!.get(unit);
+    });
   // When `battle.pactTargetUid` is non-empty, require an exact UID match so stale/mismatched
   // `pactTargetUid` forces fresh recomputation instead of reusing cached factors for another foe;
   // when blank, separate Boss vs Escort by object-reference identity via `resolveDefaultPactTarget`.
@@ -1316,37 +1435,63 @@ function computeEffectivePactFactorsForTarget(
     preRead !== undefined && 'bossStateSnap' in preRead
       ? preRead.bossStateSnap
       : snapshotBossState(battle.bossState);
-  const enemyUid = preRead !== undefined && 'enemyUid' in preRead ? preRead.enemyUid : enemy.uid;
+  const enemyUid = preRead !== undefined && 'enemyUid' in preRead ? preRead.enemyUid : getEnemyUid(enemy);
   const hasExplicitPactTargetUid = isNonBlankUid(rawPactTargetUid);
-  const matchesCachedPactTarget = hasExplicitPactTargetUid
-    ? enemyUid === rawPactTargetUid
-    : isSameEnemy(
-        enemy,
-        resolveDefaultPactTarget(battle, {
-          enemies: battleEnemies,
-          ...(livingMask !== undefined ? { livingMask } : {}),
-          pactTargetUid: rawPactTargetUid,
-        }),
-        { aUid: enemyUid },
-      );
+  let matchesCachedPactTarget: boolean;
+  if (hasExplicitPactTargetUid) {
+    matchesCachedPactTarget = enemyUid === rawPactTargetUid;
+  } else {
+    const defaultTarget = resolveDefaultPactTarget(battle, {
+      enemies: battleEnemies,
+      ...(livingMask !== undefined ? { livingMask } : {}),
+      pactTargetUid: rawPactTargetUid,
+    });
+    matchesCachedPactTarget =
+      defaultTarget === null
+        ? false
+        : defaultTarget === enemy
+          ? true
+          : isSameEnemy(enemy, defaultTarget, {
+              aUid: enemyUid,
+              bUid: getEnemyUid(defaultTarget),
+            });
+  }
   if (matchesCachedPactTarget && cachedPactFactors != null) {
     return isBossPhaseLockedForTarget(battle, enemy, { bossStateSnap, enemyUid }) &&
       cachedPactFactors.conditionMet
       ? { ...cachedPactFactors, conditionMet: false }
       : cachedPactFactors;
   }
-  const speciesDef = SPECIES_BY_ID.get(enemy.speciesId);
+  const rawSpeciesId =
+    preRead !== undefined && 'enemySpeciesId' in preRead ? preRead.enemySpeciesId : enemy.speciesId;
+  const speciesDef = typeof rawSpeciesId === 'string' ? SPECIES_BY_ID.get(rawSpeciesId) : undefined;
   const isTargetBoss = isBossTargetEnemy(battle, enemy, {
     enemies: battleEnemies,
     bossStateSnap,
     enemyUid,
+    ...(preRead !== undefined && 'battleIsBoss' in preRead ? { battleIsBoss: preRead.battleIsBoss } : {}),
+    getEnemyUid,
   });
   const baseBp = clampIntView(speciesDef?.basePactBp, 0, MAX_SAFE_BP_VIEW, 2500);
   const weakness = clampIntView(enemy.weakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
+  const enemyClan = enemy.clan;
   let sameClanCount = 0;
-  const partyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
-  for (const member of partyMembers) {
-    if (member != null && isLivingFiniteHp(member.hp) && member.clan === enemy.clan) {
+  const hasPreReadParty = preRead?.partyMembers !== undefined;
+  const partySnap = hasPreReadParty ? undefined : state.party;
+  const partyMembers = hasPreReadParty ? preRead!.partyMembers! : readPartyMembers(partySnap);
+  const partyLivingMask: readonly boolean[] =
+    preRead?.partyLivingMask !== undefined
+      ? preRead.partyLivingMask
+      : partyMembers.map((m) => m != null && isLivingFiniteHp(m.hp));
+  const resolvedActivePartyIdx =
+    preRead?.activePartyIndex !== undefined
+      ? preRead.activePartyIndex
+      : typeof partySnap?.activeIndex === 'number' && Number.isInteger(partySnap.activeIndex)
+        ? partySnap.activeIndex
+        : -1;
+  for (let i = 0; i < partyMembers.length; i += 1) {
+    const member = partyMembers[i];
+    if (member != null && partyLivingMask[i] === true && member.clan === enemyClan) {
       sameClanCount += 1;
     }
   }
@@ -1366,7 +1511,14 @@ function computeEffectivePactFactorsForTarget(
   const weaknessBp = weakness * 800;
   const sameClanBp = sameClanCount * 800;
   const hostilityPenaltyBp = hostility * 50;
-  const pactBonusBp = computeRelicAndAffixPactBonusBp(state);
+  const pactBonusBp = computeRelicAndAffixPactBonusBp(state, {
+    ...(preRead !== undefined && 'battleEliteTrialId' in preRead
+      ? { eliteTrialId: preRead.battleEliteTrialId }
+      : {}),
+    partyMembers,
+    partyLivingMask,
+    activePartyIndex: resolvedActivePartyIdx,
+  });
   const chanceBp = clampIntView(
     baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp,
     500,
@@ -4374,17 +4526,22 @@ export function decideExploreAction(
   // On 4F corrode_tide warning turns (next step triggers 'surge'), avoid stepping onto flooded tiles
   // when a dry first-step route exists within detour budget; if standing on a dry tile and the only
   // path forward enters a flooded chokepoint (with no adjacent enemy), wait ('Space') to let surge pass.
+  // [R60-R2-1] Snapshot `state.floorTheme` & `corrodeTide` ONCE across `decideExploreAction` so
+  // getter-backed floorTheme objects are never multi-read or TOCTOU-flipped between guards.
+  const shadowFloorTheme = state.floorThemeMode === true ? state.floorTheme : undefined;
+  const shadowFloorThemeRuleId = shadowFloorTheme?.ruleId;
+  const shadowCorrodeTide =
+    shadowFloorThemeRuleId === 'corrode_tide' ? shadowFloorTheme?.corrodeTide : undefined;
+  const shadowCorrodeTideWarning = shadowCorrodeTide?.phase === 'warning';
+  const shadowCorrodeTideMask =
+    shadowCorrodeTideWarning && Array.isArray(shadowCorrodeTide?.floodedMask)
+      ? shadowCorrodeTide.floodedMask
+      : null;
   const surgeAvoidFirstSteps = new Set<string>();
   let standingOnDryBeforeSurge = false;
   let adjacentEnemyThreat = false;
-  if (
-    state.floorThemeMode === true &&
-    state.floorTheme?.ruleId === 'corrode_tide' &&
-    state.floorTheme.corrodeTide?.phase === 'warning'
-  ) {
-    const mask = Array.isArray(state.floorTheme.corrodeTide.floodedMask)
-      ? state.floorTheme.corrodeTide.floodedMask
-      : null;
+  if (shadowCorrodeTideWarning) {
+    const mask = shadowCorrodeTideMask;
     if (mask !== null && Number.isInteger(dungeon.width) && dungeon.width > 0) {
       standingOnDryBeforeSurge =
         pos.x >= 0 && pos.y >= 0 && pos.x < dungeon.width
@@ -4559,24 +4716,71 @@ export function decideExploreAction(
 
   const finalFloorVictoryUnlocked = dungeon.stairsUnlocked && state.floor === state.maxFloors;
 
-  // 4b. 1F Courtyard Hearths (`[R59-4]` / `src/sim/index.ts:8090-8126`): if currently standing
-  //     on a `'dim'` 1F courtyard hearth (and not on another active tile interactable), kindle
-  //     it in-place via `[Enter]` (`{ type: 'interact' }`) rather than walking away.
+  // 4b. 1F Courtyard Hearths (`[R59-4]` / `[R60-1]` / `[R60-R2-1]` / `src/sim/index.ts:8090-8126` &
+  //     `src/sim/dungeon/themes.ts:9570-9618`): if currently standing on a kindlable `'dim'` 1F
+  //     courtyard hearth (not on stairs—even when locked, since `interact` on `stairs_down` routes
+  //     to `handleDescend()`—nor on another active tile interactable or inside an unrevealed secret
+  //     chamber), kindle it in-place via `[Enter]` (`{ type: 'interact' }`).
   if (
     !finalFloorVictoryUnlocked &&
     state.floor === 1 &&
-    state.floorThemeMode === true &&
-    state.floorTheme?.ruleId === 'standard_lantern' &&
-    Array.isArray(state.floorTheme.courtyardHearths)
+    shadowFloorThemeRuleId === 'standard_lantern' &&
+    isWalkable(dungeon, pos.x, pos.y)
   ) {
-    const onDimCourtyardHearth = state.floorTheme.courtyardHearths.some(
-      (h) => h != null && h.state === 'dim' && hasValidPoint(h.pos) && h.pos.x === pos.x && h.pos.y === pos.y,
-    );
-    if (onDimCourtyardHearth) {
-      const onUnlockedStairs =
-        dungeon.stairsUnlocked && stairsPos !== null && stairsPos.x === pos.x && stairsPos.y === pos.y;
+    const hearths = shadowFloorTheme?.courtyardHearths;
+    const hearthScanCap = Array.isArray(hearths)
+      ? Math.min(hearths.length, COURTYARD_HEARTH_MAX_COUNT)
+      : 0;
+    let onKindlableDimCourtyardHearth = false;
+    if (Array.isArray(hearths)) {
+    for (let i = 0; i < hearthScanCap; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(hearths, i)) {
+        continue;
+      }
+      const h = hearths[i];
+      if (h == null || h.state !== 'dim') {
+        continue;
+      }
+      const hPos = h.pos;
+      if (!hasValidPoint(hPos) || hPos.x !== pos.x || hPos.y !== pos.y) {
+        continue;
+      }
+      if (typeof h.id !== 'string' || h.id.length === 0) {
+        continue;
+      }
+      const effEmber = readPositiveSafeHearthRadius(
+        h.emberRadius,
+        COURTYARD_HEARTH_DEFAULT_EMBER_RADIUS,
+      );
+      const effKindled = readPositiveSafeHearthRadius(
+        h.kindledRadius,
+        COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS,
+      );
+      if (effEmber >= 1 && effKindled > effEmber) {
+        onKindlableDimCourtyardHearth = true;
+        break;
+      }
+    }
+    }
+    if (onKindlableDimCourtyardHearth) {
+      const inUnrevealedSecretRoom =
+        Array.isArray(dungeon.secretRooms) &&
+        dungeon.secretRooms.some((sr) => {
+          if (sr == null || sr.revealed === true) {
+            return false;
+          }
+          if (hasValidPoint(sr.pos) && sr.pos.x === pos.x && sr.pos.y === pos.y) {
+            return true;
+          }
+          return (
+            Array.isArray(sr.chamberTiles) &&
+            sr.chamberTiles.some((pt: Point) => hasValidPoint(pt) && pt.x === pos.x && pt.y === pos.y)
+          );
+        });
+      const onAnyStairs = stairsPos !== null && stairsPos.x === pos.x && stairsPos.y === pos.y;
       const onOtherInteractable =
-        onUnlockedStairs ||
+        onAnyStairs ||
+        inUnrevealedSecretRoom ||
         (Array.isArray(dungeon.shrines) &&
           dungeon.shrines.some((s) => s != null && !s.claimed && hasValidPoint(s.pos) && s.pos.x === pos.x && s.pos.y === pos.y)) ||
         (state.vaultMode === true &&
@@ -4729,14 +4933,10 @@ export function decideExploreAction(
       );
     });
     if (unrevealedSecrets.length > 0) {
-      const isTideWarning =
-        state.floorThemeMode === true &&
-        state.floorTheme?.ruleId === 'corrode_tide' &&
-        state.floorTheme.corrodeTide?.phase === 'warning';
-      const rawTideMask = isTideWarning ? state.floorTheme?.corrodeTide?.floodedMask : undefined;
+      const isTideWarning = shadowCorrodeTideWarning;
       const tideMask =
-        Array.isArray(rawTideMask) && Number.isInteger(dungeon.width) && dungeon.width > 0
-          ? rawTideMask
+        shadowCorrodeTideMask !== null && Number.isInteger(dungeon.width) && dungeon.width > 0
+          ? shadowCorrodeTideMask
           : undefined;
       for (const sr of unrevealedSecrets) {
         for (const dir of DIRECTIONS) {
@@ -5203,19 +5403,36 @@ export function verifyDomMatchesShadow(
   // Align with `src/ui/liveAdapter.ts:projectRunStateToViewModel`: skip null/non-object entries,
   // compact valid members onto contiguous DOM slots `0..compactMembers.length-1`, and compare each
   // member's original `rawIndex` against `shadow.party.activeIndex` to verify `isActive`.
-  const shadowMembers = Array.isArray(shadow.party?.members) ? shadow.party.members : [];
+  const shadowParty = shadow.party;
+  const shadowMembers = readPartyMembers(shadowParty);
   const domPartySlots = Array.isArray(dom.partySlots) ? dom.partySlots : [];
   const activePartyIndex =
-    typeof shadow.party?.activeIndex === 'number' ? shadow.party.activeIndex : -1;
-  const compactMembers: Array<{ readonly member: CreatureInstance; readonly rawIndex: number }> = [];
+    typeof shadowParty?.activeIndex === 'number' && Number.isInteger(shadowParty.activeIndex)
+      ? shadowParty.activeIndex
+      : -1;
+  const shadowPartyLivingMask: boolean[] = new Array(shadowMembers.length);
+  const compactMembers: Array<{
+    readonly member: CreatureInstance;
+    readonly rawIndex: number;
+    readonly expectedHp: number;
+  }> = [];
   for (let rawIndex = 0; rawIndex < shadowMembers.length; rawIndex += 1) {
     const member = shadowMembers[rawIndex];
-    if (typeof member === 'object' && member !== null && !Array.isArray(member)) {
-      compactMembers.push({ member, rawIndex });
+    if (member == null) {
+      shadowPartyLivingMask[rawIndex] = false;
+      continue;
     }
+    const rawMemberHp = member.hp;
+    const living = isLivingFiniteHp(rawMemberHp);
+    shadowPartyLivingMask[rawIndex] = living;
+    compactMembers.push({
+      member,
+      rawIndex,
+      expectedHp: living ? (rawMemberHp as number) : 0,
+    });
   }
   for (let compactIdx = 0; compactIdx < compactMembers.length; compactIdx += 1) {
-    const { member, rawIndex } = compactMembers[compactIdx]!;
+    const { member, rawIndex, expectedHp: expectedMemberHp } = compactMembers[compactIdx]!;
     const domSlot = domPartySlots[compactIdx];
     if (domSlot == null || domSlot.empty) {
       errors.push(`${prefix}party slot ${compactIdx} missing/empty in DOM (shadow species=${member.speciesId})`);
@@ -5227,9 +5444,9 @@ export function verifyDomMatchesShadow(
         `${prefix}party slot ${compactIdx} name mismatch: DOM="${domSlot.name}" vs shadow="${expectedName}" (${member.speciesId})`,
       );
     }
-    if (domSlot.hp !== member.hp || domSlot.maxHp !== member.maxHp) {
+    if (domSlot.hp !== expectedMemberHp || domSlot.maxHp !== member.maxHp) {
       errors.push(
-        `${prefix}party slot ${compactIdx} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${member.hp}/${member.maxHp}`,
+        `${prefix}party slot ${compactIdx} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${expectedMemberHp}/${member.maxHp}`,
       );
     }
     const expectedActive = rawIndex === activePartyIndex;
@@ -5310,6 +5527,15 @@ export function verifyDomMatchesShadow(
     }
     if (dom.bindingBarVisible && hasLivingEnemy && shadowBattle != null) {
       const battle = shadowBattle;
+      const battleIsBoss = battle.isBoss;
+      const battleEliteTrialId = battle.eliteTrialId;
+      const cachedEnemyUids = new Map<CreatureInstance, unknown>();
+      const getEnemyUid = (unit: CreatureInstance): unknown => {
+        if (!cachedEnemyUids.has(unit)) {
+          cachedEnemyUids.set(unit, unit.uid);
+        }
+        return cachedEnemyUids.get(unit);
+      };
       const selectedIdx = options?.selectedTargetIndex;
       const selectedCandidate =
         selectedIdx !== undefined &&
@@ -5332,7 +5558,7 @@ export function verifyDomMatchesShadow(
       if (selectedLivingEnemy !== null && selectedIdx !== undefined) {
         rawPactTarget = selectedLivingEnemy;
         rawPactTargetIdx = selectedIdx;
-        targetEnemyUid = selectedLivingEnemy.uid;
+        targetEnemyUid = getEnemyUid(selectedLivingEnemy);
       } else {
         const resolved = resolveDefaultPactTargetWithMeta(battle, {
           enemies: shadowEnemies,
@@ -5341,20 +5567,21 @@ export function verifyDomMatchesShadow(
         });
         rawPactTarget = resolved.target;
         rawPactTargetIdx = resolved.index;
-        targetEnemyUid =
-          resolved.hasTargetUid
-            ? resolved.targetUid
-            : rawPactTarget !== null
-              ? rawPactTarget.uid
-              : undefined;
+        if (resolved.hasTargetUid && rawPactTarget !== null) {
+          cachedEnemyUids.set(rawPactTarget, resolved.targetUid);
+          targetEnemyUid = resolved.targetUid;
+        } else {
+          targetEnemyUid = rawPactTarget !== null ? getEnemyUid(rawPactTarget) : undefined;
+        }
       }
 
       if (rawPactTarget !== null && rawPactTargetIdx >= 0) {
+        const rawTargetSpeciesId = rawPactTarget.speciesId;
         const expectedTargetName =
-          SPECIES_NAME_BY_ID.get(rawPactTarget.speciesId) ?? rawPactTarget.speciesId;
+          SPECIES_NAME_BY_ID.get(rawTargetSpeciesId) ?? rawTargetSpeciesId;
         if (dom.bindingTargetName !== expectedTargetName) {
           errors.push(
-            `${prefix}binding target name mismatch: DOM="${dom.bindingTargetName}" vs shadow="${expectedTargetName}" (${rawPactTarget.speciesId})`,
+            `${prefix}binding target name mismatch: DOM="${dom.bindingTargetName}" vs shadow="${expectedTargetName}" (${rawTargetSpeciesId})`,
           );
         }
 
@@ -5367,6 +5594,13 @@ export function verifyDomMatchesShadow(
           pactTargetUid: rawPactTargetUid,
           bossStateSnap,
           enemyUid: targetEnemyUid,
+          enemySpeciesId: rawTargetSpeciesId,
+          battleIsBoss,
+          battleEliteTrialId,
+          partyMembers: shadowMembers,
+          partyLivingMask: shadowPartyLivingMask,
+          activePartyIndex,
+          getEnemyUid,
         });
         const cond = effectiveFactors.bondCondition;
         const isPactTargetPhaseLocked = isBossPhaseLockedForTarget(battle, rawPactTarget, {
@@ -5417,9 +5651,9 @@ export function verifyDomMatchesShadow(
         // Boss, Elite Trial, and non-boss `allowEvade === false` (5F R60-C) fights MUST disable `.nc-battle-action-btn--flee`;
         // fleeable encounters MUST keep it enabled.
         const expectFleeDisabled =
-          battle.isBoss ||
-          (typeof battle.eliteTrialId === 'string' &&
-            battle.eliteTrialId.trim().length > 0) ||
+          battleIsBoss ||
+          (typeof battleEliteTrialId === 'string' &&
+            battleEliteTrialId.trim().length > 0) ||
           battle.allowEvade === false;
         if (dom.battleFleeDisabled !== expectFleeDisabled) {
           errors.push(
@@ -5668,9 +5902,10 @@ export function verifyDomMatchesShadow(
             }
           }
           if (dom.floorThemeRuleId !== undefined) {
+            const shadowFloorTheme = shadow.floorTheme;
             const expectedRuleId =
-              shadow.floorThemeMode === true && shadow.floorTheme != null
-                ? (shadow.floorTheme.ruleId ?? null)
+              shadow.floorThemeMode === true && shadowFloorTheme != null
+                ? (shadowFloorTheme.ruleId ?? null)
                 : null;
             if (dom.floorThemeRuleId !== expectedRuleId) {
               errors.push(
@@ -5679,7 +5914,7 @@ export function verifyDomMatchesShadow(
             }
             const expectedTidePhase =
               expectedRuleId === 'corrode_tide'
-                ? (shadow.floorTheme?.corrodeTide?.phase ?? 'calm')
+                ? (shadowFloorTheme?.corrodeTide?.phase ?? 'calm')
                 : null;
             if (
               dom.floorThemeTidePhase !== undefined &&
@@ -5690,7 +5925,78 @@ export function verifyDomMatchesShadow(
               );
             }
             if (dom.floorThemeChipText !== undefined) {
-              if (expectedRuleId !== null && (dom.floorThemeChipText === null || dom.floorThemeChipText.length === 0)) {
+              if (expectedRuleId === 'standard_lantern') {
+                // Mirror `src/ui/liveAdapter.ts:12593-12886,13384-13388` (`projectCourtyardHearths` +
+                // `projectFloorTheme` gated strictly on `safeFloor === 1`): verify exact
+                // `standard_lantern` HUD chip label (`夜灯` / `夜灯·炉燃<N>步` / `夜灯·余温<N>`).
+                let kindledCount = 0;
+                let embersCount = 0;
+                let maxKindledTurns = 0;
+                const rawHearths = shadow.floor === 1 ? shadowFloorTheme?.courtyardHearths : undefined;
+                if (Array.isArray(rawHearths)) {
+                  const scanLimit = Math.min(rawHearths.length, COURTYARD_HEARTH_VIEW_SCAN_LIMIT);
+                  for (let i = 0; i < scanLimit; i += 1) {
+                    if (!Object.prototype.hasOwnProperty.call(rawHearths, i)) {
+                      continue;
+                    }
+                    const h = rawHearths[i];
+                    if (h == null || typeof h !== 'object' || Array.isArray(h)) {
+                      continue;
+                    }
+                    const hPos = h.pos;
+                    if (
+                      !hasValidPoint(hPos) ||
+                      hPos.x < 0 ||
+                      hPos.y < 0 ||
+                      hPos.x >= width ||
+                      hPos.y >= height
+                    ) {
+                      continue;
+                    }
+                    const rawState = h.state;
+                    if (rawState !== 'dim' && rawState !== 'kindled' && rawState !== 'embers') {
+                      continue;
+                    }
+                    const rawId = h.id;
+                    if (rawId !== undefined && (typeof rawId !== 'string' || rawId.trim().length === 0)) {
+                      continue;
+                    }
+                    let effectiveState: 'dim' | 'kindled' | 'embers' = rawState;
+                    let effectiveTurns = 0;
+                    if (rawState === 'kindled') {
+                      const rawTurns = h.turnsRemaining;
+                      const flooredTurns =
+                        typeof rawTurns === 'number' && Number.isFinite(rawTurns)
+                          ? Math.floor(rawTurns)
+                          : 0;
+                      if (flooredTurns > 0 && Number.isSafeInteger(flooredTurns)) {
+                        effectiveTurns = flooredTurns;
+                      } else {
+                        effectiveState = 'embers';
+                      }
+                    }
+                    if (effectiveState === 'kindled' && effectiveTurns > 0) {
+                      kindledCount += 1;
+                      if (effectiveTurns > maxKindledTurns) {
+                        maxKindledTurns = effectiveTurns;
+                      }
+                    } else if (effectiveState === 'embers') {
+                      embersCount += 1;
+                    }
+                  }
+                }
+                const expectedLanternChip =
+                  kindledCount > 0
+                    ? `夜灯·炉燃${maxKindledTurns}步`
+                    : embersCount > 0
+                      ? `夜灯·余温${embersCount}`
+                      : '夜灯';
+                if (dom.floorThemeChipText !== expectedLanternChip) {
+                  errors.push(
+                    `${prefix}floor telemetry 1F lantern chip mismatch: DOM="${String(dom.floorThemeChipText)}" vs shadow="${expectedLanternChip}"`,
+                  );
+                }
+              } else if (expectedRuleId !== null && (dom.floorThemeChipText === null || dom.floorThemeChipText.length === 0)) {
                 errors.push(
                   `${prefix}expected non-empty .nc-floor-chip--theme label when floorThemeMode=true (${expectedRuleId})`,
                 );

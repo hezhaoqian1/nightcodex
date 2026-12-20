@@ -6083,8 +6083,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     for (const [label, sq, relicId, nRuns] of [
       ['echoVuln', ['echo_bamboo', 'echo_sheng', 'echo_flint'] as const, 'relic_chord_needle', 1000],
       ['emberVuln', ['ember_kiln', 'ember_chain', 'ember_hook'] as const, 'relic_cinder_hook', 4000],
-      // Denoise corrodeVuln 1-win flip at N=4000 (1396 vs 1397) -> N=8000 at exact same seedStart 97001 (2854 > 2792, +62 wins; strict > preserved)
-      ['corrodeVuln', ['corrode_rust', 'corrode_fume', 'corrode_soot'] as const, 'relic_alkali_spike', 8000],
+      // Denoise corrodeVuln at N=16000 on exact same seedStart 97001 (5905 > 5839, +66 wins; strict > preserved)
+      ['corrodeVuln', ['corrode_rust', 'corrode_fume', 'corrode_soot'] as const, 'relic_alkali_spike', 16000],
     ] as const) {
       const b = countWins(sq, undefined, 97001, nRuns);
       const u = countWins(sq, relicId, 97001, nRuns);
@@ -7178,4 +7178,82 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `[R91 F6] Common relic_threshold_buckler unseen Echo OOS N=6000 (${String(r91EchoBuck)}) must stay <= Common relic_amber_chime (${String(r91EchoAmb)})`,
     ).toBeLessThanOrEqual(r91EchoAmb);
   }, 60_000);
+
+  it('[Batch Q2] enforces R94 Part B ladders (B1 ember_cord > ember_tassel > hearth_sash, B2 spirit_ring > vermilion_cord & < cinnabar_casket, B3 all Common guard affixes < crisp_chime, B4 hush_pin +2 > base on cross-clan charge_lock)', () => {
+    const windows = [500001, 700001, 900001] as const;
+    const sumRel = (relId: string | undefined, squads: readonly (readonly [string, string, string])[] | undefined, perWin: number): number =>
+      windows.reduce(
+        (acc, sd) =>
+          acc +
+          (squads
+            ? squads.reduce((sAcc, sq) => sAcc + getCachedCanonicalWins(sq, relId, sd, perWin), 0)
+            : getCachedCanonicalWins(undefined, relId, sd, perWin)),
+        0,
+      );
+
+    // 1. [R94-B1] Ember weakness 3-tier ladder across 3 squads x 3 unseen OOS windows (N=9,000)
+    const emberWeakSqs: readonly (readonly [string, string, string])[] = [
+      ['ember_candle', 'ember_forge', 'ember_beacon'],
+      ['ember_shrine', 'ember_chain', 'ember_altar'],
+      ['ember_pine', 'ember_phosphor', 'ember_incense'],
+    ];
+    const b1Sash = sumRel('relic_hearth_sash', emberWeakSqs, 1000);
+    const b1Tassel = sumRel('relic_ember_tassel', emberWeakSqs, 1000);
+    const b1Cord = sumRel('relic_ember_cord', emberWeakSqs, 1000);
+    expect(b1Tassel, `[R94-B1] Uncommon ember_tassel (${String(b1Tassel)}) > Common hearth_sash (${String(b1Sash)})`).toBeGreaterThan(b1Sash);
+    expect(b1Cord, `[R94-B1] Rare ember_cord (${String(b1Cord)}) > Uncommon ember_tassel (${String(b1Tassel)})`).toBeGreaterThan(b1Tassel);
+
+    // 2. [R94-B2] Bond 3-tier ladder (vermilion_cord < spirit_ring < cinnabar_casket) on BOTH random (N=6k) and 3 Bond squads (N=9k)
+    const b2RandV = sumRel('relic_vermilion_cord', undefined, 2000);
+    const b2RandS = sumRel('relic_spirit_ring', undefined, 2000);
+    const b2RandC = sumRel('relic_cinnabar_casket', undefined, 2000);
+    expect(b2RandS, `[R94-B2] Random OOS N=6k spirit_ring (${String(b2RandS)}) > vermilion_cord (${String(b2RandV)})`).toBeGreaterThan(b2RandV);
+    expect(b2RandC, `[R94-B2] Random OOS N=6k cinnabar_casket (${String(b2RandC)}) > spirit_ring (${String(b2RandS)})`).toBeGreaterThan(b2RandS);
+    const bondSqs: readonly (readonly [string, string, string])[] = [
+      ['echo_well', 'corrode_moss', 'seal_ink'],
+      ['echo_well', 'seal_stele', 'corrode_salt'],
+      ['corrode_abyss', 'seal_peach', 'echo_tide'],
+    ];
+    const b2BondV = sumRel('relic_vermilion_cord', bondSqs, 1000);
+    const b2BondS = sumRel('relic_spirit_ring', bondSqs, 1000);
+    const b2BondC = sumRel('relic_cinnabar_casket', bondSqs, 1000);
+    expect(b2BondS, `[R94-B2] Bond OOS N=9k spirit_ring (${String(b2BondS)}) > vermilion_cord (${String(b2BondV)})`).toBeGreaterThan(b2BondV);
+    expect(b2BondC, `[R94-B2] Bond OOS N=9k cinnabar_casket (${String(b2BondC)}) > spirit_ring (${String(b2BondS)})`).toBeGreaterThan(b2BondS);
+
+    // 3. [R94-B3] All 6 Common guard affixes stay strictly < Uncommon affix_crisp_chime across Guard squads (N=6,000)
+    const guardSqs: readonly (readonly [string, string, string])[] = [
+      ['echo_eave', 'corrode_soot', 'ember_candle'],
+      ['seal_stele', 'corrode_salt', 'seal_rime'],
+    ];
+    const evalGuard6k = (afId: string): number => {
+      const af = CODEX_DATASET.affixes.find((a) => a.id === afId)!;
+      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [af] };
+      let w = 0;
+      for (const sd of [500001, 700001] as const) {
+        for (const sq of guardSqs) {
+          for (let i = 0; i < 1500; i += 1) {
+            if (simulateRun(ds, sd + i, { maxFloor: 5, startingSpeciesIds: sq }).cleared) w += 1;
+          }
+        }
+      }
+      return w;
+    };
+    const crispW = evalGuard6k('affix_crisp_chime');
+    for (const cGuardId of ['affix_iron_scale', 'affix_stone_shell', 'affix_stone_wall', 'affix_ash_shell', 'affix_eave_ward', 'affix_ruin_wall'] as const) {
+      const cw = evalGuard6k(cGuardId);
+      expect(cw, `[R94-B3] Common ${cGuardId} (${String(cw)}) must stay < Uncommon affix_crisp_chime (${String(crispW)})`).toBeLessThan(crispW);
+    }
+
+    // 4. [R94-B4] 3 real cross-clan charge_lock squads x 3 unseen OOS windows (500001/700001/900001, N=9,000): hush_pin (+2) > base & pulse_bracelet (+3) > hush_pin
+    const crossLockSqs: readonly (readonly [string, string, string])[] = [
+      ['seal_script', 'echo_drum', 'corrode_mercury'],
+      ['seal_script', 'echo_well', 'corrode_mercury'],
+      ['seal_edict', 'echo_well', 'echo_drum'],
+    ];
+    const clBase = sumRel(undefined, crossLockSqs, 1000);
+    const clHush = sumRel('relic_hush_pin', crossLockSqs, 1000);
+    const clPulse = sumRel('relic_pulse_bracelet', crossLockSqs, 1000);
+    expect(clHush, `[R94-B4] Common relic_hush_pin (${String(clHush)}/9000) > base (${String(clBase)}/9000) on cross-clan charge_lock`).toBeGreaterThan(clBase);
+    expect(clPulse, `[R94-B4] Uncommon relic_pulse_bracelet (${String(clPulse)}/9000) > Common relic_hush_pin (${String(clHush)}/9000)`).toBeGreaterThan(clHush);
+  }, 90_000);
 });

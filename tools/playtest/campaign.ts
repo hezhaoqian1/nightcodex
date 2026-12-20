@@ -1063,8 +1063,7 @@ export function resolveCampaignMeasuredHz(
       );
       if (
         entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
-        Number.isFinite(entry.medianMs) &&
-        entry.medianMs > 0
+        effectiveHzFromMedianMs(entry.medianMs) > 0
       ) {
         pushPositive(
           resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: entry.effectiveHz }),

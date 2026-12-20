@@ -557,7 +557,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_vermilion_cord')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1800 } }],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1700 } },
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -2100 } },
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
@@ -807,8 +807,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(f1Rust?.enemySlots?.[0]).toEqual({
       speciesId: 'corrode_rust',
       row: 'front',
-      levelScaleBp: 5600,
-      extraShield: 6,
+      levelScaleBp: 5800,
+      extraShield: 10,
     });
     expect(
       CONTENT_PACK.encounters.find(
@@ -3224,8 +3224,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 871a7590f2eb721c Part 1 hash').not.toContain('871a7590f2eb721c');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 531/531 Part 1 frame count').not.toContain('531/531');
     expect(parityDoc, 'docs/PARITY.md must not retain stale e22cb6521ba0d0e0 Part 1 hash').not.toContain('e22cb6521ba0d0e0');
-    expect(parityDoc, 'docs/PARITY.md must cite current 526/526 Part 1 frame count').toContain('526/526');
-    expect(parityDoc, 'docs/PARITY.md must cite current 20d8b34ef4c14b54 Part 1 hash').toContain('20d8b34ef4c14b54');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 526/526 Part 1 frame count').not.toContain('526/526');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 20d8b34ef4c14b54 Part 1 hash').not.toContain('20d8b34ef4c14b54');
+    expect(parityDoc, 'docs/PARITY.md must cite current 527/527 Part 1 frame count').toContain('527/527');
+    expect(parityDoc, 'docs/PARITY.md must cite current 447e6baafb771710 Part 1 hash').toContain('447e6baafb771710');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(

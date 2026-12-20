@@ -332,6 +332,22 @@ export function computeCombatAudioHitRank(battleEv: BattleEventView): number {
   );
 }
 
+const MAX_DRAW_SCOUT_AVOID_RECTS = 16;
+const SCRATCH_DRAW_SCOUT_AVOID_RECTS: Array<{
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}> = Array.from({ length: MAX_DRAW_SCOUT_AVOID_RECTS }, () => ({
+  x: 0,
+  y: 0,
+  width: 0,
+  height: 0,
+}));
+const SCRATCH_SCOUT_ROAMER_POS: { x: number; y: number } = { x: 0, y: 0 };
+const SCRATCH_SCOUT_PLAYER_POS: { x: number; y: number } = { x: 0, y: 0 };
+let scratchDrawScoutInUse = false;
+
 const SCRATCH_ROAMER_SCOUT_PILL_INPUT: {
   roamerPos: Point2D;
   playerPos: Point2D;
@@ -346,6 +362,8 @@ const SCRATCH_ROAMER_SCOUT_PILL_INPUT: {
   hasTopBanner: boolean;
   hasRelicToast: boolean;
   hasBottomPromptPill: boolean;
+  avoidRects: readonly StageBoxRect[] | undefined;
+  avoidRectCount: number;
 } = {
   roamerPos: ZERO_POINT,
   playerPos: ZERO_POINT,
@@ -360,6 +378,8 @@ const SCRATCH_ROAMER_SCOUT_PILL_INPUT: {
   hasTopBanner: false,
   hasRelicToast: false,
   hasBottomPromptPill: false,
+  avoidRects: undefined,
+  avoidRectCount: 0,
 };
 
 export function formatBackSnipeKeyPrefix(backSnipeKeys: readonly string[]): string {
@@ -3794,6 +3814,8 @@ export interface RoamerScoutPillRectCacheEntry {
   hasTopBanner: boolean;
   hasRelicToast: boolean;
   hasBottomPromptPill: boolean;
+  avoidCount: number;
+  avoidCoords: number[];
   rect: StageBoxRect;
 }
 
@@ -6238,6 +6260,8 @@ export function drawExploreRoamerScoutPill(
   hasRelicToast: boolean,
   hasDisengagedStatusPill: boolean,
   cachedRect: RoamerScoutPillRectCacheEntry | null | undefined,
+  avoidRects?: readonly StageBoxRect[],
+  avoidRectCount?: number,
 ): RoamerScoutPillRectCacheEntry | null {
   const existingCachedRect = cachedRect ?? null;
   let nextCachedRect = existingCachedRect;
@@ -6249,83 +6273,259 @@ export function drawExploreRoamerScoutPill(
   );
   const pillH = 24;
   const hasStatusPill = scout.isChasing || scout.isBoss || hasDisengagedStatusPill;
-  const prevCachedRect = existingCachedRect;
+
+  // Read point coordinates into locals BEFORE acquiring scratch buffers so a re-entrant
+  // getter on `scout.pos` or `playerPos` can never corrupt in-flight scratch state.
+  const scoutPosX = scout.pos.x;
+  const scoutPosY = scout.pos.y;
+  const playerPosX = playerPos.x;
+  const playerPosY = playerPos.y;
+
+  const useScratch = !scratchDrawScoutInUse;
+  if (useScratch) {
+    scratchDrawScoutInUse = true;
+  }
+  const avoidSlots: Array<{ x: number; y: number; width: number; height: number }> = useScratch
+    ? SCRATCH_DRAW_SCOUT_AVOID_RECTS
+    : [];
+
   let rect: StageBoxRect;
-  if (
-    prevCachedRect !== null &&
-    prevCachedRect.roamerX === scout.pos.x &&
-    prevCachedRect.roamerY === scout.pos.y &&
-    prevCachedRect.playerX === playerPos.x &&
-    prevCachedRect.playerY === playerPos.y &&
-    prevCachedRect.roamerCenterX === roamerCenterX &&
-    prevCachedRect.roamerCenterY === roamerCenterY &&
-    prevCachedRect.tileSize === tileSize &&
-    prevCachedRect.hasStatusPill === hasStatusPill &&
-    prevCachedRect.pillWidth === pillW &&
-    prevCachedRect.pillHeight === pillH &&
-    prevCachedRect.viewportWidth === viewportWidth &&
-    prevCachedRect.viewportHeight === viewportHeight &&
-    prevCachedRect.hasTopBanner === hasTopBanner &&
-    prevCachedRect.hasRelicToast === hasRelicToast &&
-    prevCachedRect.hasBottomPromptPill === hasBottomPromptPill
-  ) {
-    rect = prevCachedRect.rect;
-  } else {
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = scout.pos;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = playerPos;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterX = roamerCenterX;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterY = roamerCenterY;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.tileSize = tileSize;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasStatusPill = hasStatusPill;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillWidth = pillW;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillHeight = pillH;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportWidth = viewportWidth;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportHeight = viewportHeight;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = hasTopBanner;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = hasRelicToast;
-    SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = hasBottomPromptPill;
-    try {
-      rect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
-    } finally {
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = ZERO_POINT;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = ZERO_POINT;
+  try {
+    // Snapshot valid avoid rects once into slots (zero per-frame heap alloc when non-reentrant).
+    let validAvoidCount = 0;
+    if (avoidRects !== undefined && avoidRects !== null) {
+      let rawArrLen: unknown = 0;
+      let isArr = false;
+      try {
+        if (Array.isArray(avoidRects)) {
+          isArr = true;
+          rawArrLen = avoidRects.length;
+        }
+      } catch {
+        isArr = false;
+      }
+      const safeArrLen =
+        isArr && typeof rawArrLen === 'number' && Number.isFinite(rawArrLen) && rawArrLen > 0
+          ? Math.floor(rawArrLen)
+          : 0;
+      const requestedLen =
+        typeof avoidRectCount === 'number' && Number.isFinite(avoidRectCount)
+          ? Math.max(0, Math.floor(avoidRectCount))
+          : safeArrLen;
+      const scanLimit = Math.min(safeArrLen, requestedLen, MAX_DRAW_SCOUT_AVOID_RECTS);
+      for (let i = 0; i < scanLimit; i += 1) {
+        let hasOwn = false;
+        try {
+          hasOwn = Object.prototype.hasOwnProperty.call(avoidRects, i);
+        } catch {
+          continue;
+        }
+        if (!hasOwn) {
+          continue;
+        }
+        let entry: unknown;
+        try {
+          entry = avoidRects[i];
+        } catch {
+          continue;
+        }
+        if (entry === null || typeof entry !== 'object') {
+          continue;
+        }
+        let ax: unknown;
+        let ay: unknown;
+        let aw: unknown;
+        let ah: unknown;
+        try {
+          const r = entry as StageBoxRect;
+          ax = r.x;
+          ay = r.y;
+          aw = r.width;
+          ah = r.height;
+        } catch {
+          continue;
+        }
+        if (
+          typeof ax === 'number' &&
+          typeof ay === 'number' &&
+          typeof aw === 'number' &&
+          typeof ah === 'number' &&
+          Number.isFinite(ax) &&
+          Number.isFinite(ay) &&
+          Number.isFinite(aw) &&
+          Number.isFinite(ah) &&
+          aw > 0 &&
+          ah > 0
+        ) {
+          if (useScratch) {
+            const slot = avoidSlots[validAvoidCount]!;
+            slot.x = ax;
+            slot.y = ay;
+            slot.width = aw;
+            slot.height = ah;
+          } else {
+            avoidSlots.push({ x: ax, y: ay, width: aw, height: ah });
+          }
+          validAvoidCount += 1;
+        }
+      }
     }
-    if (prevCachedRect === null) {
-      nextCachedRect = {
-        roamerX: scout.pos.x,
-        roamerY: scout.pos.y,
-        playerX: playerPos.x,
-        playerY: playerPos.y,
-        roamerCenterX,
-        roamerCenterY,
-        tileSize,
-        hasStatusPill,
-        pillWidth: pillW,
-        pillHeight: pillH,
-        viewportWidth,
-        viewportHeight,
-        hasTopBanner,
-        hasRelicToast,
-        hasBottomPromptPill,
-        rect,
-      };
+
+    const prevCachedRect = existingCachedRect;
+    let avoidMatchesCache = false;
+    if (prevCachedRect !== null && prevCachedRect.avoidCount === validAvoidCount) {
+      avoidMatchesCache = true;
+      const prevCoords = prevCachedRect.avoidCoords;
+      for (let i = 0; i < validAvoidCount; i += 1) {
+        const slot = avoidSlots[i]!;
+        const b = i * 4;
+        if (
+          prevCoords[b] !== slot.x ||
+          prevCoords[b + 1] !== slot.y ||
+          prevCoords[b + 2] !== slot.width ||
+          prevCoords[b + 3] !== slot.height
+        ) {
+          avoidMatchesCache = false;
+          break;
+        }
+      }
+    }
+
+    if (
+      prevCachedRect !== null &&
+      avoidMatchesCache &&
+      prevCachedRect.roamerX === scoutPosX &&
+      prevCachedRect.roamerY === scoutPosY &&
+      prevCachedRect.playerX === playerPosX &&
+      prevCachedRect.playerY === playerPosY &&
+      prevCachedRect.roamerCenterX === roamerCenterX &&
+      prevCachedRect.roamerCenterY === roamerCenterY &&
+      prevCachedRect.tileSize === tileSize &&
+      prevCachedRect.hasStatusPill === hasStatusPill &&
+      prevCachedRect.pillWidth === pillW &&
+      prevCachedRect.pillHeight === pillH &&
+      prevCachedRect.viewportWidth === viewportWidth &&
+      prevCachedRect.viewportHeight === viewportHeight &&
+      prevCachedRect.hasTopBanner === hasTopBanner &&
+      prevCachedRect.hasRelicToast === hasRelicToast &&
+      prevCachedRect.hasBottomPromptPill === hasBottomPromptPill
+    ) {
+      rect = prevCachedRect.rect;
     } else {
-      prevCachedRect.roamerX = scout.pos.x;
-      prevCachedRect.roamerY = scout.pos.y;
-      prevCachedRect.playerX = playerPos.x;
-      prevCachedRect.playerY = playerPos.y;
-      prevCachedRect.roamerCenterX = roamerCenterX;
-      prevCachedRect.roamerCenterY = roamerCenterY;
-      prevCachedRect.tileSize = tileSize;
-      prevCachedRect.hasStatusPill = hasStatusPill;
-      prevCachedRect.pillWidth = pillW;
-      prevCachedRect.pillHeight = pillH;
-      prevCachedRect.viewportWidth = viewportWidth;
-      prevCachedRect.viewportHeight = viewportHeight;
-      prevCachedRect.hasTopBanner = hasTopBanner;
-      prevCachedRect.hasRelicToast = hasRelicToast;
-      prevCachedRect.hasBottomPromptPill = hasBottomPromptPill;
-      prevCachedRect.rect = rect;
+      if (useScratch) {
+        SCRATCH_SCOUT_ROAMER_POS.x = scoutPosX;
+        SCRATCH_SCOUT_ROAMER_POS.y = scoutPosY;
+        SCRATCH_SCOUT_PLAYER_POS.x = playerPosX;
+        SCRATCH_SCOUT_PLAYER_POS.y = playerPosY;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = SCRATCH_SCOUT_ROAMER_POS;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = SCRATCH_SCOUT_PLAYER_POS;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterX = roamerCenterX;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterY = roamerCenterY;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.tileSize = tileSize;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasStatusPill = hasStatusPill;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillWidth = pillW;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillHeight = pillH;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportWidth = viewportWidth;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportHeight = viewportHeight;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = hasTopBanner;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = hasRelicToast;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = hasBottomPromptPill;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRects =
+          validAvoidCount > 0 ? avoidSlots : undefined;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRectCount = validAvoidCount;
+        try {
+          rect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
+        } finally {
+          SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = ZERO_POINT;
+          SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = ZERO_POINT;
+          SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRects = undefined;
+          SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRectCount = 0;
+        }
+      } else {
+        rect = computeRoamerScoutPillRect({
+          roamerPos: { x: scoutPosX, y: scoutPosY },
+          playerPos: { x: playerPosX, y: playerPosY },
+          roamerCenterX,
+          roamerCenterY,
+          tileSize,
+          hasStatusPill,
+          pillWidth: pillW,
+          pillHeight: pillH,
+          viewportWidth,
+          viewportHeight,
+          hasTopBanner,
+          hasRelicToast,
+          hasBottomPromptPill,
+          avoidRects: validAvoidCount > 0 ? avoidSlots : undefined,
+          avoidRectCount: validAvoidCount,
+        });
+      }
+      if (prevCachedRect === null) {
+        const avoidCoords = new Array<number>(validAvoidCount * 4);
+        for (let i = 0; i < validAvoidCount; i += 1) {
+          const slot = avoidSlots[i]!;
+          const b = i * 4;
+          avoidCoords[b] = slot.x;
+          avoidCoords[b + 1] = slot.y;
+          avoidCoords[b + 2] = slot.width;
+          avoidCoords[b + 3] = slot.height;
+        }
+        nextCachedRect = {
+          roamerX: scoutPosX,
+          roamerY: scoutPosY,
+          playerX: playerPosX,
+          playerY: playerPosY,
+          roamerCenterX,
+          roamerCenterY,
+          tileSize,
+          hasStatusPill,
+          pillWidth: pillW,
+          pillHeight: pillH,
+          viewportWidth,
+          viewportHeight,
+          hasTopBanner,
+          hasRelicToast,
+          hasBottomPromptPill,
+          avoidCount: validAvoidCount,
+          avoidCoords,
+          rect,
+        };
+      } else {
+        prevCachedRect.roamerX = scoutPosX;
+        prevCachedRect.roamerY = scoutPosY;
+        prevCachedRect.playerX = playerPosX;
+        prevCachedRect.playerY = playerPosY;
+        prevCachedRect.roamerCenterX = roamerCenterX;
+        prevCachedRect.roamerCenterY = roamerCenterY;
+        prevCachedRect.tileSize = tileSize;
+        prevCachedRect.hasStatusPill = hasStatusPill;
+        prevCachedRect.pillWidth = pillW;
+        prevCachedRect.pillHeight = pillH;
+        prevCachedRect.viewportWidth = viewportWidth;
+        prevCachedRect.viewportHeight = viewportHeight;
+        prevCachedRect.hasTopBanner = hasTopBanner;
+        prevCachedRect.hasRelicToast = hasRelicToast;
+        prevCachedRect.hasBottomPromptPill = hasBottomPromptPill;
+        prevCachedRect.avoidCount = validAvoidCount;
+        const prevCoords = prevCachedRect.avoidCoords;
+        const neededLen = validAvoidCount * 4;
+        if (prevCoords.length < neededLen) {
+          prevCoords.length = neededLen;
+        }
+        for (let i = 0; i < validAvoidCount; i += 1) {
+          const slot = avoidSlots[i]!;
+          const b = i * 4;
+          prevCoords[b] = slot.x;
+          prevCoords[b + 1] = slot.y;
+          prevCoords[b + 2] = slot.width;
+          prevCoords[b + 3] = slot.height;
+        }
+        prevCachedRect.rect = rect;
+      }
+    }
+  } finally {
+    if (useScratch) {
+      scratchDrawScoutInUse = false;
     }
   }
 
@@ -6373,4 +6573,191 @@ export function drawExploreRoamerScoutPill(
     rect.width - emblemPadLeft - padRight + 2,
   );
   return nextCachedRect;
+}
+
+export interface BrowserSeedSyncLocationLike {
+  readonly href?: string;
+  readonly pathname?: string;
+  readonly search?: string;
+  readonly hash?: string;
+}
+
+export interface BrowserSeedSyncHistoryLike {
+  readonly state?: unknown;
+  replaceState?: (data: unknown, unused: string, url?: string | URL | null) => void;
+}
+
+export interface BrowserSeedSyncWindowLike {
+  readonly location?: BrowserSeedSyncLocationLike | null;
+  readonly history?: BrowserSeedSyncHistoryLike | null;
+}
+
+export interface SyncBrowserSeedQueryParamOptions {
+  readonly isPreview?: boolean;
+  readonly win?: BrowserSeedSyncWindowLike | null;
+}
+
+export const MAX_SEED_SYNC_URL_LENGTH = 65_536;
+
+/**
+ * Pure URL helper that updates an existing valid `?seed=` query parameter to `nextSeed`.
+ *
+ * - Returns `null` when `?seed=` is absent or invalid per `parseBootQuery` rules
+ *   (never pollutes clean URLs and never converts normal persistent-save URLs like
+ *   `?seed=` or `?seed=abc` into isolated seed mode).
+ * - Returns `null` when `rawUrl` exceeds `MAX_SEED_SYNC_URL_LENGTH` (O(1) stall guard).
+ * - Returns `null` when `nextSeed` is not a non-negative safe integer.
+ * - Returns `null` when the existing single `?seed=` already equals `String(nextSeed)`.
+ * - Preserves origin/pathname prefix, all other query params + order, and `#hash`.
+ */
+export function buildSeedSyncedUrl(rawUrl: string, nextSeed: number): string | null {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_SEED_SYNC_URL_LENGTH
+  ) {
+    return null;
+  }
+  if (typeof nextSeed !== 'number' || !Number.isSafeInteger(nextSeed) || nextSeed < 0) {
+    return null;
+  }
+
+  const hashIndex = rawUrl.indexOf('#');
+  const beforeHash = hashIndex >= 0 ? rawUrl.slice(0, hashIndex) : rawUrl;
+  const hash = hashIndex >= 0 ? rawUrl.slice(hashIndex) : '';
+  const queryIndex = beforeHash.indexOf('?');
+  if (queryIndex < 0) {
+    return null;
+  }
+
+  const prefix = beforeHash.slice(0, queryIndex);
+  const rawQuery = beforeHash.slice(queryIndex + 1);
+  if (rawQuery.length === 0) {
+    return null;
+  }
+
+  const params = new URLSearchParams(rawQuery);
+  const rawExistingSeed = params.get('seed')?.trim();
+  if (rawExistingSeed === undefined || !/^-?\d+$/.test(rawExistingSeed)) {
+    return null;
+  }
+  const parsedExistingSeed = Number(rawExistingSeed);
+  if (!Number.isSafeInteger(parsedExistingSeed)) {
+    return null;
+  }
+
+  const nextSeedStr = String(nextSeed);
+  const existingSeeds = params.getAll('seed');
+  if (existingSeeds.length === 1 && existingSeeds[0] === nextSeedStr) {
+    return null;
+  }
+
+  params.set('seed', nextSeedStr);
+  const nextQuery = params.toString();
+  if (nextQuery.length === 0) {
+    return null;
+  }
+
+  const updatedUrl = `${prefix}?${nextQuery}${hash}`;
+  return updatedUrl === rawUrl ? null : updatedUrl;
+}
+
+/**
+ * Syncs an existing valid browser `?seed=` query parameter via `history.replaceState` after
+ * a restart or new-seed run transition.
+ *
+ * - Strictly no-op when `isPreview` is true, `nextSeed` is invalid, `?seed=` is absent or
+ *   invalid per `parseBootQuery`, URL exceeds `MAX_SEED_SYNC_URL_LENGTH`, or `?seed=`
+ *   already equals `String(nextSeed)`.
+ * - Uses `history.replaceState(history.state ?? null, '', updatedUrl)` (never `pushState` or reload).
+ * - Single-read guarded in `try/catch` (including `globalThis.window`) so headless Node,
+ *   restricted iframes, and throwing getters (`SecurityError`, etc.) never throw or block restart.
+ */
+export function syncBrowserSeedQueryParam(
+  nextSeed: number,
+  options?: SyncBrowserSeedQueryParamOptions,
+): boolean {
+  if (typeof nextSeed !== 'number' || !Number.isSafeInteger(nextSeed) || nextSeed < 0) {
+    return false;
+  }
+
+  try {
+    const hasOptionsObj = options != null && typeof options === 'object';
+    if (hasOptionsObj && options.isPreview === true) {
+      return false;
+    }
+
+    const win: BrowserSeedSyncWindowLike | null | undefined =
+      hasOptionsObj && 'win' in options
+        ? options.win
+        : ((globalThis as { readonly window?: unknown }).window as
+            | BrowserSeedSyncWindowLike
+            | null
+            | undefined);
+    if (win == null || typeof win !== 'object') {
+      return false;
+    }
+
+    const loc = win.location;
+    if (loc == null || typeof loc !== 'object') {
+      return false;
+    }
+
+    const rawHref = loc.href;
+    let currentUrl: string;
+    if (typeof rawHref === 'string' && rawHref.length > 0) {
+      if (rawHref.length > MAX_SEED_SYNC_URL_LENGTH) {
+        return false;
+      }
+      currentUrl = rawHref;
+    } else {
+      const rawSearch = loc.search;
+      if (
+        typeof rawSearch !== 'string' ||
+        rawSearch.length === 0 ||
+        rawSearch.length > MAX_SEED_SYNC_URL_LENGTH
+      ) {
+        return false;
+      }
+      const rawPathname = loc.pathname;
+      const rawHash = loc.hash;
+      const pathname = typeof rawPathname === 'string' ? rawPathname : '';
+      const rawHashStr = typeof rawHash === 'string' ? rawHash : '';
+      const needsSearchPrefix = rawSearch.charCodeAt(0) !== 63; // '?'
+      const needsHashPrefix = rawHashStr.length > 0 && rawHashStr.charCodeAt(0) !== 35; // '#'
+      const totalLen =
+        pathname.length +
+        rawSearch.length +
+        (needsSearchPrefix ? 1 : 0) +
+        rawHashStr.length +
+        (needsHashPrefix ? 1 : 0);
+      if (totalLen > MAX_SEED_SYNC_URL_LENGTH) {
+        return false;
+      }
+      const search = needsSearchPrefix ? `?${rawSearch}` : rawSearch;
+      const hash =
+        rawHashStr.length > 0 ? (needsHashPrefix ? `#${rawHashStr}` : rawHashStr) : '';
+      currentUrl = `${pathname}${search}${hash}`;
+    }
+
+    const updatedUrl = buildSeedSyncedUrl(currentUrl, nextSeed);
+    if (updatedUrl === null) {
+      return false;
+    }
+
+    const hist = win.history;
+    if (hist == null || typeof hist !== 'object') {
+      return false;
+    }
+    const replaceState = hist.replaceState;
+    if (typeof replaceState !== 'function') {
+      return false;
+    }
+
+    const currentState = hist.state ?? null;
+    replaceState.call(hist, currentState, '', updatedUrl);
+    return true;
+  } catch {
+    return false;
+  }
 }
