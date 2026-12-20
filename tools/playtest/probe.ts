@@ -2789,7 +2789,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         );
       }
     }
-    // [R65][R67][R68] Informational cross-battle stale-count guard tracking @mon-core [R161-Play-2]
+    // [R65][R67][R68][R69] Informational cross-battle stale-count guard tracking @mon-core [R161-Play-2]
     // (pure DOM visibility/text/children read; runs ONLY inside readUiLayoutOverflows).
     const isElHiddenForLog = (el) => {
       if (!el) return true;
@@ -2802,6 +2802,33 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       let cur = el;
       let depth = 0;
       while (cur && depth < 32) {
+        if (cur.hidden) {
+          return true;
+        }
+        if (typeof window.getComputedStyle === 'function') {
+          try {
+            const st = window.getComputedStyle(cur);
+            if (st && (st.display === 'none' || st.visibility === 'hidden')) {
+              return true;
+            }
+          } catch {
+            // fall through
+          }
+        }
+        cur = cur.parentElement || null;
+        depth += 1;
+      }
+      return false;
+    };
+    // [R69][R77-1] Boundary-scoped visibility check strictly inside stopAt (drawerBodyEl):
+    // NEVER walks into or past stopAt (nor calls closest('[hidden]')), so real entries inside a
+    // closed .nc-battle-log-drawer[hidden] are not falsely treated as hidden, while hidden entries
+    // or hidden .nc-battle-log-empty placeholders inside drawerBodyEl ARE accurately skipped.
+    const isElHiddenWithin = (el, stopAt) => {
+      if (!el) return true;
+      let cur = el;
+      let depth = 0;
+      while (cur && cur !== stopAt && depth < 32) {
         if (cur.hidden) {
           return true;
         }
@@ -2857,7 +2884,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
               : [];
           let visibleEntryCount = 0;
           for (let bi = 0; bi < bodyEntryNodes.length; bi += 1) {
-            if (!isElHiddenForLog(bodyEntryNodes[bi])) {
+            if (!isElHiddenWithin(bodyEntryNodes[bi], drawerBodyEl)) {
               visibleEntryCount += 1;
             }
           }
@@ -2867,7 +2894,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
               : [];
           const collectEmptyNodes = [];
           for (let ei = 0; ei < emptyNodes.length; ei += 1) {
-            if (emptyNodes[ei]) collectEmptyNodes.push(emptyNodes[ei]);
+            if (emptyNodes[ei] && !isElHiddenWithin(emptyNodes[ei], drawerBodyEl)) {
+              collectEmptyNodes.push(emptyNodes[ei]);
+            }
           }
           if (collectEmptyNodes.length === 0 && drawerBodyEl && drawerBodyEl.children && bodyChildrenLen > 0) {
             for (let ci = 0; ci < bodyChildrenLen; ci += 1) {
@@ -2876,7 +2905,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                 ch &&
                 ch.classList &&
                 typeof ch.classList.contains === 'function' &&
-                ch.classList.contains('nc-battle-log-empty')
+                ch.classList.contains('nc-battle-log-empty') &&
+                !isElHiddenWithin(ch, drawerBodyEl)
               ) {
                 collectEmptyNodes.push(ch);
               }
@@ -4885,6 +4915,48 @@ export function aggregateProbeTelemetry(
     typeof v === 'number' && Number.isInteger(v) && v >= 0;
   const isNonNegFiniteMetric = (v: unknown): v is number =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const hasInvalidRawFrameDeltas = (arr: readonly number[]): boolean => {
+    for (let i = 0; i < arr.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+        return true;
+      }
+      const d = arr[i];
+      if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const hasSafeAttributedEvents = (
+    arr: unknown,
+    metricKey: 'deltaMs' | 'durationMs',
+  ): boolean => {
+    if (!Array.isArray(arr)) {
+      return false;
+    }
+    for (let i = 0; i < arr.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+        return false;
+      }
+      const ev: unknown = arr[i];
+      if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
+        return false;
+      }
+      const rec = ev as Record<string, unknown>;
+      const metric = rec[metricKey];
+      const startTimeMs = rec.startTimeMs;
+      if (
+        typeof metric !== 'number' ||
+        !Number.isFinite(metric) ||
+        metric < 0 ||
+        typeof startTimeMs !== 'number' ||
+        !Number.isFinite(startTimeMs)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
   const isValidSegmentLongTasks = (lt: LongTaskSummary): boolean => {
     if (
       !isNonNegIntMetric(lt.bootCount) ||
@@ -4920,19 +4992,44 @@ export function aggregateProbeTelemetry(
     ) {
       return false;
     }
-    if (
-      lt.gameplayEvents !== undefined &&
-      (!Array.isArray(lt.gameplayEvents) ||
-        lt.gameplayEvents.length > lt.gameplayCount ||
-        lt.gameplayEvents.some(
-          (ev) =>
-            typeof ev !== 'object' ||
-            ev === null ||
-            !isNonNegFiniteMetric(ev.durationMs) ||
-            ev.durationMs > lt.gameplayMaxMs + 0.05,
-        ))
-    ) {
-      return false;
+    if (lt.gameplayEvents !== undefined) {
+      const events = lt.gameplayEvents;
+      if (!Array.isArray(events) || events.length > lt.gameplayCount) {
+        return false;
+      }
+      let evSum = 0;
+      let evMax = 0;
+      for (let i = 0; i < events.length; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(events, i)) {
+          return false;
+        }
+        const ev: unknown = events[i];
+        if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
+          return false;
+        }
+        const durationMs = (ev as { readonly durationMs?: unknown }).durationMs;
+        if (
+          typeof durationMs !== 'number' ||
+          !Number.isFinite(durationMs) ||
+          durationMs < 49.95 ||
+          durationMs > lt.gameplayMaxMs + 0.05
+        ) {
+          return false;
+        }
+        evSum += durationMs;
+        if (durationMs > evMax) evMax = durationMs;
+      }
+      if (events.length > 0 && evSum > lt.gameplayTotalMs + 0.05 * events.length) {
+        return false;
+      }
+      if (events.length === lt.gameplayCount && lt.gameplayCount > 0) {
+        if (
+          Math.abs(evMax - lt.gameplayMaxMs) > 0.05 ||
+          Math.abs(evSum - lt.gameplayTotalMs) > 0.05 * lt.gameplayCount
+        ) {
+          return false;
+        }
+      }
     }
     return true;
   };
@@ -4953,7 +5050,7 @@ export function aggregateProbeTelemetry(
     ) {
       return false;
     }
-    if (raw.gameplayFrameDeltas.some((d) => !Number.isFinite(d) || d < 0)) {
+    if (hasInvalidRawFrameDeltas(raw.gameplayFrameDeltas)) {
       return true;
     }
     const rawCheck = summarizeRawFrames(raw.gameplayFrameDeltas, []);
@@ -5033,23 +5130,34 @@ export function aggregateProbeTelemetry(
       return false;
     }
     if (fp.slowFramesOver50ms !== undefined) {
-      if (
-        !Array.isArray(fp.slowFramesOver50ms) ||
-        fp.slowFramesOver50ms.length > fp.over50ms ||
-        fp.slowFramesOver50ms.some((ev) => {
-          if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
-            return true;
-          }
-          const deltaMs = (ev as { readonly deltaMs?: unknown }).deltaMs;
-          return (
-            typeof deltaMs !== 'number' ||
-            !Number.isFinite(deltaMs) ||
-            deltaMs <= 49.95 ||
-            deltaMs > fp.maxFrameMs + 0.05
-          );
-        })
-      ) {
+      const slowFrames = fp.slowFramesOver50ms;
+      if (!Array.isArray(slowFrames) || slowFrames.length > fp.over50ms) {
         return false;
+      }
+      let sfMax = 0;
+      for (let i = 0; i < slowFrames.length; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(slowFrames, i)) {
+          return false;
+        }
+        const ev: unknown = slowFrames[i];
+        if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
+          return false;
+        }
+        const deltaMs = (ev as { readonly deltaMs?: unknown }).deltaMs;
+        if (
+          typeof deltaMs !== 'number' ||
+          !Number.isFinite(deltaMs) ||
+          deltaMs <= 49.95 ||
+          deltaMs > fp.maxFrameMs + 0.05
+        ) {
+          return false;
+        }
+        if (deltaMs > sfMax) sfMax = deltaMs;
+      }
+      if (slowFrames.length === fp.over50ms && fp.over50ms > 0) {
+        if (Math.abs(sfMax - fp.maxFrameMs) > 0.05) {
+          return false;
+        }
       }
     }
     return true;
@@ -5068,8 +5176,8 @@ export function aggregateProbeTelemetry(
     const soleRawBoot = Array.isArray(sole.rawFrames?.bootFrameDeltas)
       ? sole.rawFrames.bootFrameDeltas
       : [];
-    const hasInvalidRawGameplay = soleRawGameplay.some((d) => !Number.isFinite(d) || d < 0);
-    const hasInvalidRawBoot = soleRawBoot.some((d) => !Number.isFinite(d) || d < 0);
+    const hasInvalidRawGameplay = hasInvalidRawFrameDeltas(soleRawGameplay);
+    const hasInvalidRawBoot = hasInvalidRawFrameDeltas(soleRawBoot);
     const soleFpRawValid = isValidSegmentFramePacingAndRawFrames(sole.framePacing, sole.rawFrames);
     const soleHzConsistent = isSegmentHzMetadataConsistentWithRawFrames(
       sole.framePacing,
@@ -5149,10 +5257,10 @@ export function aggregateProbeTelemetry(
       ? `Segment telemetry incomplete: 1/1 segment recorded ${baseSoleFramePacing.totalFrames} frames / ${Number.isFinite(baseSoleFramePacing.effectiveHz) ? `${baseSoleFramePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${baseSoleFramePacing.medianMs}ms)`
       : undefined;
     const soleSlowFrames =
-      Array.isArray(baseSoleFramePacing.slowFramesOver50ms) &&
-      baseSoleFramePacing.slowFramesOver50ms.length > 0
+      hasSafeAttributedEvents(baseSoleFramePacing.slowFramesOver50ms, 'deltaMs') &&
+      baseSoleFramePacing.slowFramesOver50ms!.length > 0
         ? mergeCappedAttributedEvents(
-            [baseSoleFramePacing.slowFramesOver50ms],
+            [baseSoleFramePacing.slowFramesOver50ms!],
             (ev) => ev.deltaMs,
             MAX_ATTRIBUTED_PERF_EVENTS,
           )
@@ -5167,9 +5275,10 @@ export function aggregateProbeTelemetry(
           })()
         : baseSoleFramePacing;
     const soleGameplayEvents =
-      Array.isArray(sole.longTasks.gameplayEvents) && sole.longTasks.gameplayEvents.length > 0
+      hasSafeAttributedEvents(sole.longTasks.gameplayEvents, 'durationMs') &&
+      sole.longTasks.gameplayEvents!.length > 0
         ? mergeCappedAttributedEvents(
-            [sole.longTasks.gameplayEvents],
+            [sole.longTasks.gameplayEvents!],
             (ev) => ev.durationMs,
             MAX_ATTRIBUTED_PERF_EVENTS,
           )
@@ -5243,7 +5352,7 @@ export function aggregateProbeTelemetry(
     );
     const segHasInvalidRawGameplay =
       Array.isArray(seg.rawFrames?.gameplayFrameDeltas) &&
-      seg.rawFrames.gameplayFrameDeltas.some((d) => !Number.isFinite(d) || d < 0);
+      hasInvalidRawFrameDeltas(seg.rawFrames.gameplayFrameDeltas);
     const segHzUsable = segHzConsistent && !segHasInvalidRawGameplay;
     if (!segFpRawValid) {
       anySegmentFramePacingInvalid = true;
@@ -5262,9 +5371,9 @@ export function aggregateProbeTelemetry(
       }
     }
     perSegmentSlowFrames.push(
-      Array.isArray(seg.framePacing.slowFramesOver50ms) &&
-        seg.framePacing.slowFramesOver50ms.length > 0
-        ? seg.framePacing.slowFramesOver50ms.map((ev) => ({ ...ev, segmentIndex }))
+      hasSafeAttributedEvents(seg.framePacing.slowFramesOver50ms, 'deltaMs') &&
+        seg.framePacing.slowFramesOver50ms!.length > 0
+        ? seg.framePacing.slowFramesOver50ms!.map((ev) => ({ ...ev, segmentIndex }))
         : [],
     );
     const segMedianValid =
@@ -5320,8 +5429,9 @@ export function aggregateProbeTelemetry(
     totalCount = addNonNegMetric(totalCount, seg.longTasks.totalCount);
     maxDurationMs = maxNonNegMetric(maxDurationMs, seg.longTasks.maxDurationMs);
     perSegmentGameplayEvents.push(
-      Array.isArray(seg.longTasks.gameplayEvents) && seg.longTasks.gameplayEvents.length > 0
-        ? seg.longTasks.gameplayEvents.map((ev) => ({ ...ev, segmentIndex }))
+      hasSafeAttributedEvents(seg.longTasks.gameplayEvents, 'durationMs') &&
+        seg.longTasks.gameplayEvents!.length > 0
+        ? seg.longTasks.gameplayEvents!.map((ev) => ({ ...ev, segmentIndex }))
         : [],
     );
     resumeTimeoutCount = accumulateResumeTimeoutCount(resumeTimeoutCount, seg.resumeTimeoutCount);

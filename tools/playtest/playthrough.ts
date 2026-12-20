@@ -2653,18 +2653,80 @@ function hasInvalidSlowFrameEvents(
   if (!Array.isArray(slowFrames) || slowFrames.length > over50ms) {
     return true;
   }
-  return slowFrames.some((ev) => {
+  let sfMax = 0;
+  for (let i = 0; i < slowFrames.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(slowFrames, i)) {
+      return true;
+    }
+    const ev: unknown = slowFrames[i];
     if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
       return true;
     }
     const deltaMs = (ev as { readonly deltaMs?: unknown }).deltaMs;
-    return (
+    if (
       typeof deltaMs !== 'number' ||
       !Number.isFinite(deltaMs) ||
       deltaMs <= 49.95 ||
       deltaMs > maxFrameMs + 0.05
-    );
-  });
+    ) {
+      return true;
+    }
+    if (deltaMs > sfMax) sfMax = deltaMs;
+  }
+  if (slowFrames.length === over50ms && over50ms > 0) {
+    if (Math.abs(sfMax - maxFrameMs) > 0.05) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasInvalidGameplayLongTaskEvents(
+  gameplayEvents: unknown,
+  gameplayCount: number,
+  gameplayMaxMs: number,
+  gameplayTotalMs: number,
+): boolean {
+  if (gameplayEvents === undefined) {
+    return false;
+  }
+  if (!Array.isArray(gameplayEvents) || gameplayEvents.length > gameplayCount) {
+    return true;
+  }
+  let evSum = 0;
+  let evMax = 0;
+  for (let i = 0; i < gameplayEvents.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(gameplayEvents, i)) {
+      return true;
+    }
+    const ev: unknown = gameplayEvents[i];
+    if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
+      return true;
+    }
+    const durationMs = (ev as { readonly durationMs?: unknown }).durationMs;
+    if (
+      typeof durationMs !== 'number' ||
+      !Number.isFinite(durationMs) ||
+      durationMs < 49.95 ||
+      durationMs > gameplayMaxMs + 0.05
+    ) {
+      return true;
+    }
+    evSum += durationMs;
+    if (durationMs > evMax) evMax = durationMs;
+  }
+  if (gameplayEvents.length > 0 && evSum > gameplayTotalMs + 0.05 * gameplayEvents.length) {
+    return true;
+  }
+  if (gameplayEvents.length === gameplayCount && gameplayCount > 0) {
+    if (
+      Math.abs(evMax - gameplayMaxMs) > 0.05 ||
+      Math.abs(evSum - gameplayTotalMs) > 0.05 * gameplayCount
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function validateRunPerfBudget(
@@ -2714,16 +2776,12 @@ export function validateRunPerfBudget(
       (lt.gameplayMaxMs <= 0 ||
         lt.gameplayTotalMs < lt.gameplayMaxMs - 0.05 ||
         lt.gameplayTotalMs > lt.gameplayMaxMs * lt.gameplayCount + 0.05 * lt.gameplayCount)) ||
-    (lt.gameplayEvents !== undefined &&
-      (!Array.isArray(lt.gameplayEvents) ||
-        lt.gameplayEvents.length > lt.gameplayCount ||
-        lt.gameplayEvents.some(
-          (ev) =>
-            typeof ev !== 'object' ||
-            ev === null ||
-            !isFiniteNonNeg(ev.durationMs) ||
-            ev.durationMs > lt.gameplayMaxMs + 0.05,
-        )))
+    hasInvalidGameplayLongTaskEvents(
+      lt.gameplayEvents,
+      lt.gameplayCount,
+      lt.gameplayMaxMs,
+      lt.gameplayTotalMs,
+    )
   ) {
     errors.push(
       `${run.runLabel}: invalid gameplay LongTask metrics (gameplayCount=${String(lt.gameplayCount)}, max=${String(lt.gameplayMaxMs)}ms, total=${String(lt.gameplayTotalMs)}ms, events=${String(lt.gameplayEvents?.length ?? 0)})`,
@@ -3893,6 +3951,20 @@ export interface BattleTurnActionKey {
   readonly primaryKey: string;
 }
 
+/**
+ * Resets transient scene-mirror state on mid-run F5 reload to mirror `ExploreScene.create`
+ * (`src/scenes/ExploreScene.ts:6107`): clears same-action battle cadence tracking AND
+ * `declinedEliteTrialKeys` so stepping onto a previously declined Elite Trial tile after reload
+ * re-opens the trial modal identically to live `ExploreScene`.
+ */
+export function resetSceneMirrorsOnReload(
+  battleCadence: Pick<BattleSameActionCadenceTracker, 'reset'>,
+  declinedEliteTrialKeys: Set<string>,
+): void {
+  battleCadence.reset();
+  declinedEliteTrialKeys.clear();
+}
+
 export class BattleSameActionCadenceTracker {
   private readonly preset: MotionPreset;
   private lastCommittedAction: BattleTurnActionKey | null = null;
@@ -4732,8 +4804,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       capturePreReloadSegment,
     });
     reloadPausedMs += resolveReloadPausedMs(hookResult.reloadPausedMs, Date.now() - reloadStart);
-    battleCadence.reset();
-    declinedEliteTrialKeys.clear();
+    resetSceneMirrorsOnReload(battleCadence, declinedEliteTrialKeys);
     cachedStartupRafPeriodMs = null;
     if (!capturedPreReload) {
       desyncErrors.push(
@@ -5181,6 +5252,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         stepsOnFloor = 0;
         battlesOnFloor = 0;
         recentExplorePos.length = 0;
+        declinedEliteTrialKeys.clear();
       }
       const selectedTargetIdx =
         shadow.phase === 'battle' && shadow.battle !== null && mirror.hasManualTargetSelection

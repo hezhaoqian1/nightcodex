@@ -386,6 +386,16 @@ export function stepShadowWithSceneMirrors(
       ? resolvePendingEliteTrialDeclineKey(prevState)
       : null;
   const steppedState = step(prevState, input, CONTENT_PACK);
+  if (
+    declinedEliteTrialKeys instanceof Set &&
+    (input.type === 'restart' ||
+      steppedState.floor !== prevState.floor ||
+      steppedState.lastEvents.some((ev) => ev != null && ev.type === 'floor_descended'))
+  ) {
+    // Matches `ExploreScene.launchHubRun` (:12028) on `restart` and
+    // `ExploreScene.clearTransientFloorAndBattleRefs` (:14576 -> :24655) on `floor_descended`.
+    declinedEliteTrialKeys.clear();
+  }
   if (input.type === 'choose_elite_trial' && declinedEliteTrialKeys instanceof Set) {
     const resolvedTrial = findResolvedEliteTrialChoiceEvent(steppedState);
     if (resolvedTrial !== null && resolvedTrial.choice === 'leave') {
