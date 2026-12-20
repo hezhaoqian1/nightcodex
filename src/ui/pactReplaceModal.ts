@@ -64,6 +64,59 @@ export interface PactReplaceModalController {
 const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
+const MAX_PACT_SLOTS = 16;
+const MAX_PACT_AFFIXES = 16;
+const SAFE_PROP_THREW = Symbol('SAFE_PROP_THREW');
+
+function isSafeRecord(value: unknown): value is Record<string, unknown> {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeBoundedLength(arr: readonly unknown[], maxLen: number): number {
+  try {
+    const raw = arr.length;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return 0;
+    }
+    return raw > maxLen ? maxLen : Math.floor(raw);
+  } catch {
+    return 0;
+  }
+}
+
+function safeHasIndex(arr: readonly unknown[], index: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, index);
+  } catch {
+    return false;
+  }
+}
+
+function readPropStrict(obj: unknown, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return SAFE_PROP_THREW;
+  }
+}
 
 interface FocusableLike {
   focus?: (options?: FocusOptions) => void;
@@ -521,50 +574,292 @@ function focusElementSafely(target: FocusableLike | null | undefined): boolean {
   }
 }
 
-function buildPactRequestSignature(request: PactReplaceRequest): string {
+interface NormalizedPactAffix {
+  readonly id: string;
+  readonly name: string;
+  readonly polarity: UnitView['affixes'][number]['polarity'];
+  readonly summary: string;
+}
+
+interface NormalizedPactUnit {
+  readonly speciesId: string;
+  readonly name: string;
+  readonly clan: ClanId | null;
+  readonly element: ElementId | null;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly shield: number;
+  readonly spd: number | null;
+  readonly affixes: readonly NormalizedPactAffix[];
+}
+
+interface RenderableSlotSnapshot {
+  readonly displayIdx: number;
+  readonly displaySlotNumber: number;
+  readonly slotIndex: number;
+  readonly unit: NormalizedPactUnit;
+  readonly isLivingActive: boolean;
+  readonly isRecommended: boolean;
+  readonly element: ElementId | null;
+  readonly clan: ClanId | null;
+  readonly speciesId: string;
+}
+
+interface NormalizedTargetBaseStats {
+  readonly maxHp: number | null;
+  readonly atk: number | null;
+  readonly def: number | null;
+  readonly spd: number | null;
+}
+
+interface NormalizedPactRequest {
+  readonly targetIndex: number;
+  readonly targetName: string;
+  readonly targetSpeciesId: string;
+  readonly targetClan: ClanId | null;
+  readonly targetElement: ElementId | null;
+  readonly targetAlreadyInCodex: boolean | undefined;
+  readonly targetRoleLabel: string;
+  readonly targetBaseStats: NormalizedTargetBaseStats | null;
+  readonly chancePct: number;
+  readonly slots: readonly RenderableSlotSnapshot[];
+  readonly recommendedSlotIndex: number | undefined;
+}
+
+function readRenderableSlotSnapshot(
+  slot: unknown,
+  displayIdx = 0,
+): RenderableSlotSnapshot | null {
+  if (!isSafeRecord(slot)) {
+    return null;
+  }
+  const rawSlotIndex = readPropStrict(slot, 'slotIndex');
+  const rawUnit = readPropStrict(slot, 'unit');
+  const rawIsLivingActive = readPropStrict(slot, 'isLivingActive');
+  const rawIsRecommended = readPropStrict(slot, 'isRecommended');
+  if (
+    rawSlotIndex === SAFE_PROP_THREW ||
+    rawUnit === SAFE_PROP_THREW ||
+    rawIsLivingActive === SAFE_PROP_THREW ||
+    rawIsRecommended === SAFE_PROP_THREW
+  ) {
+    return null;
+  }
+  if (
+    typeof rawSlotIndex !== 'number' ||
+    !Number.isInteger(rawSlotIndex) ||
+    rawSlotIndex < 0 ||
+    !isSafeRecord(rawUnit)
+  ) {
+    return null;
+  }
+  const uSpeciesId = readPropStrict(rawUnit, 'speciesId');
+  const uName = readPropStrict(rawUnit, 'name');
+  const uClan = readPropStrict(rawUnit, 'clan');
+  const uElement = readPropStrict(rawUnit, 'element');
+  const uHp = readPropStrict(rawUnit, 'hp');
+  const uMaxHp = readPropStrict(rawUnit, 'maxHp');
+  const uShield = readPropStrict(rawUnit, 'shield');
+  const uSpd = readPropStrict(rawUnit, 'spd');
+  const uAffixes = readPropStrict(rawUnit, 'affixes');
+  if (uName === SAFE_PROP_THREW || uHp === SAFE_PROP_THREW || uMaxHp === SAFE_PROP_THREW) {
+    return null;
+  }
+
+  const affixes: NormalizedPactAffix[] = [];
+  if (uAffixes !== SAFE_PROP_THREW && isSafeArray(uAffixes)) {
+    const affixLimit = safeBoundedLength(uAffixes, MAX_PACT_AFFIXES);
+    for (let j = 0; j < affixLimit; j += 1) {
+      if (!safeHasIndex(uAffixes, j)) {
+        continue;
+      }
+      const rawAffix = readPropStrict(uAffixes, String(j));
+      if (rawAffix === SAFE_PROP_THREW || !isSafeRecord(rawAffix)) {
+        continue;
+      }
+      const aId = readPropStrict(rawAffix, 'id');
+      const aName = readPropStrict(rawAffix, 'name');
+      const aPolarity = readPropStrict(rawAffix, 'polarity');
+      const aSummary = readPropStrict(rawAffix, 'summary');
+      if (
+        aId === SAFE_PROP_THREW &&
+        aName === SAFE_PROP_THREW &&
+        aPolarity === SAFE_PROP_THREW &&
+        aSummary === SAFE_PROP_THREW
+      ) {
+        continue;
+      }
+      affixes.push({
+        id: typeof aId === 'string' ? aId : '',
+        name: typeof aName === 'string' ? aName : '',
+        polarity: resolveSafeAffixPolarity(aPolarity),
+        summary: typeof aSummary === 'string' ? aSummary : '',
+      });
+    }
+  }
+
+  const safeSpeciesId = typeof uSpeciesId === 'string' ? uSpeciesId.trim() : '';
+  const safeClan = resolveSafeClan(uClan);
+  const safeElement = resolveSafeElement(uElement);
+  const maxHp = Math.max(1, safeInt(uMaxHp, 1));
+  const hp = uHp === Number.POSITIVE_INFINITY ? maxHp : safeInt(uHp, 0);
+
+  return {
+    displayIdx,
+    displaySlotNumber: displayIdx + 1,
+    slotIndex: rawSlotIndex,
+    unit: {
+      speciesId: safeSpeciesId,
+      name: resolveSafeName(uName),
+      clan: safeClan,
+      element: safeElement,
+      hp,
+      maxHp,
+      shield: safeInt(uShield, 0),
+      spd: resolveOptionalStatInt(uSpd, 1),
+      affixes,
+    },
+    isLivingActive: Boolean(rawIsLivingActive),
+    isRecommended: Boolean(rawIsRecommended),
+    element: safeElement,
+    clan: safeClan,
+    speciesId: safeSpeciesId,
+  };
+}
+
+function normalizePactReplaceRequest(raw: unknown): NormalizedPactRequest | null {
+  if (!isSafeRecord(raw)) {
+    return null;
+  }
+  const rawTargetIndex = readPropStrict(raw, 'targetIndex');
+  const rawTargetName = readPropStrict(raw, 'targetName');
+  const rawTargetSpeciesId = readPropStrict(raw, 'targetSpeciesId');
+  const rawTargetClan = readPropStrict(raw, 'targetClan');
+  const rawTargetElement = readPropStrict(raw, 'targetElement');
+  const rawTargetAlreadyInCodex = readPropStrict(raw, 'targetAlreadyInCodex');
+  const rawTargetRoleLabel = readPropStrict(raw, 'targetRoleLabel');
+  const rawTargetBaseStats = readPropStrict(raw, 'targetBaseStats');
+  const rawChancePct = readPropStrict(raw, 'chancePct');
+  const rawSlots = readPropStrict(raw, 'slots');
+  const rawRecommendedSlotIndex = readPropStrict(raw, 'recommendedSlotIndex');
+
+  if (
+    rawTargetIndex === SAFE_PROP_THREW ||
+    rawTargetName === SAFE_PROP_THREW ||
+    rawTargetSpeciesId === SAFE_PROP_THREW ||
+    rawTargetClan === SAFE_PROP_THREW ||
+    rawTargetElement === SAFE_PROP_THREW ||
+    rawTargetAlreadyInCodex === SAFE_PROP_THREW ||
+    rawTargetRoleLabel === SAFE_PROP_THREW ||
+    rawTargetBaseStats === SAFE_PROP_THREW ||
+    rawChancePct === SAFE_PROP_THREW ||
+    rawSlots === SAFE_PROP_THREW ||
+    rawRecommendedSlotIndex === SAFE_PROP_THREW
+  ) {
+    return null;
+  }
+
+  let targetBaseStats: NormalizedTargetBaseStats | null = null;
+  if (isSafeRecord(rawTargetBaseStats)) {
+    const rawMaxHp = readPropStrict(rawTargetBaseStats, 'maxHp');
+    const rawAtk = readPropStrict(rawTargetBaseStats, 'atk');
+    const rawDef = readPropStrict(rawTargetBaseStats, 'def');
+    const rawSpd = readPropStrict(rawTargetBaseStats, 'spd');
+    if (
+      rawMaxHp !== SAFE_PROP_THREW ||
+      rawAtk !== SAFE_PROP_THREW ||
+      rawDef !== SAFE_PROP_THREW ||
+      rawSpd !== SAFE_PROP_THREW
+    ) {
+      targetBaseStats = {
+        maxHp: resolveOptionalStatInt(rawMaxHp, 1),
+        atk: resolveOptionalStatInt(rawAtk, 1),
+        def: resolveOptionalStatInt(rawDef, 0),
+        spd: resolveOptionalStatInt(rawSpd, 1),
+      };
+    }
+  }
+
+  const slots: RenderableSlotSnapshot[] = [];
+  if (isSafeArray(rawSlots)) {
+    const slotLimit = safeBoundedLength(rawSlots, MAX_PACT_SLOTS);
+    for (let i = 0; i < slotLimit; i += 1) {
+      if (!safeHasIndex(rawSlots, i)) {
+        continue;
+      }
+      const rawSlot = readPropStrict(rawSlots, String(i));
+      if (rawSlot === SAFE_PROP_THREW) {
+        continue;
+      }
+      const snap = readRenderableSlotSnapshot(rawSlot, i);
+      if (snap !== null) {
+        slots.push(snap);
+      }
+    }
+  }
+
+  return {
+    targetIndex: resolveSafeTargetIndex(rawTargetIndex),
+    targetName: resolveSafeName(rawTargetName),
+    targetSpeciesId: typeof rawTargetSpeciesId === 'string' ? rawTargetSpeciesId.trim() : '',
+    targetClan: resolveSafeClan(rawTargetClan),
+    targetElement: resolveSafeElement(rawTargetElement),
+    targetAlreadyInCodex:
+      typeof rawTargetAlreadyInCodex === 'boolean' ? rawTargetAlreadyInCodex : undefined,
+    targetRoleLabel: typeof rawTargetRoleLabel === 'string' ? rawTargetRoleLabel.trim() : '',
+    targetBaseStats,
+    chancePct: clampPct(rawChancePct),
+    slots,
+    recommendedSlotIndex:
+      typeof rawRecommendedSlotIndex === 'number' && Number.isFinite(rawRecommendedSlotIndex)
+        ? rawRecommendedSlotIndex
+        : undefined,
+  };
+}
+
+function buildPactRequestSignature(request: NormalizedPactRequest): string {
   const stats = request.targetBaseStats;
   const statsSig =
-    stats != null && typeof stats === 'object'
-      ? `${stats.maxHp}:${stats.atk}:${stats.def}:${stats.spd}`
+    stats !== null
+      ? `${stats.maxHp ?? ''}:${stats.atk ?? ''}:${stats.def ?? ''}:${stats.spd ?? ''}`
       : '';
-  const rawInCodex = request.targetAlreadyInCodex;
-  const rawSlots = request.slots;
-  const rawRecommendedSlotIndex = request.recommendedSlotIndex;
   let sig =
     `${getHiDpiRatio()}${SIG_FIELD}${request.targetIndex}${SIG_FIELD}${request.targetName}` +
-    `${SIG_FIELD}${request.targetSpeciesId ?? ''}${SIG_FIELD}${request.targetClan ?? ''}` +
+    `${SIG_FIELD}${request.targetSpeciesId}${SIG_FIELD}${request.targetClan ?? ''}` +
     `${SIG_FIELD}${request.targetElement ?? ''}` +
-    `${SIG_FIELD}${typeof rawInCodex === 'boolean' ? (rawInCodex ? '1' : '0') : ''}` +
-    `${SIG_FIELD}${request.targetRoleLabel ?? ''}${SIG_FIELD}${statsSig}` +
+    `${SIG_FIELD}${request.targetAlreadyInCodex !== undefined ? (request.targetAlreadyInCodex ? '1' : '0') : ''}` +
+    `${SIG_FIELD}${request.targetRoleLabel}${SIG_FIELD}${statsSig}` +
     `${SIG_FIELD}${request.chancePct}` +
-    `${SIG_FIELD}${rawRecommendedSlotIndex !== undefined ? String(rawRecommendedSlotIndex) : ''}`;
-  const slots = Array.isArray(rawSlots) ? rawSlots : [];
-  sig += `${SIG_RECORD}${slots.length}`;
-  for (let i = 0; i < slots.length; i += 1) {
+    `${SIG_FIELD}${request.recommendedSlotIndex !== undefined ? String(request.recommendedSlotIndex) : ''}`;
+  const slots = request.slots;
+  const slotLimit = safeBoundedLength(slots, MAX_PACT_SLOTS);
+  sig += `${SIG_RECORD}${slotLimit}`;
+  for (let i = 0; i < slotLimit; i += 1) {
+    if (!safeHasIndex(slots, i)) {
+      continue;
+    }
     const slot = slots[i];
-    if (slot == null || typeof slot !== 'object') {
-      sig += `${SIG_RECORD}null`;
+    if (!slot) {
       continue;
     }
     const u = slot.unit;
-    if (u == null || typeof u !== 'object') {
-      sig += `${SIG_RECORD}null`;
-      continue;
-    }
-    const rawAffixes = u.affixes;
     sig +=
-      `${SIG_RECORD}${slot.slotIndex}${SIG_FIELD}${slot.isLivingActive ? '1' : '0'}` +
-      `${SIG_FIELD}${slot.isRecommended ? '1' : '0'}${SIG_FIELD}${u.speciesId ?? ''}` +
+      `${SIG_RECORD}${slot.displayIdx}:${slot.slotIndex}${SIG_FIELD}${slot.isLivingActive ? '1' : '0'}` +
+      `${SIG_FIELD}${slot.isRecommended ? '1' : '0'}${SIG_FIELD}${u.speciesId}` +
       `${SIG_FIELD}${u.name}${SIG_FIELD}${u.clan ?? ''}${SIG_FIELD}${u.element ?? ''}` +
-      `${SIG_FIELD}${u.hp}${SIG_FIELD}${u.maxHp}${SIG_FIELD}${u.shield}`;
-    const affixes = Array.isArray(rawAffixes) ? rawAffixes : [];
-    sig += `${SIG_FIELD}${affixes.length}`;
-    for (let j = 0; j < affixes.length; j += 1) {
-      const a = affixes[j];
-      if (!a || typeof a !== 'object') {
+      `${SIG_FIELD}${u.hp}${SIG_FIELD}${u.maxHp}${SIG_FIELD}${u.shield}${SIG_FIELD}${u.spd ?? ''}`;
+    const affixes = u.affixes;
+    const affixLimit = safeBoundedLength(affixes, MAX_PACT_AFFIXES);
+    sig += `${SIG_FIELD}${affixLimit}`;
+    for (let j = 0; j < affixLimit; j += 1) {
+      if (!safeHasIndex(affixes, j)) {
         continue;
       }
-      sig += `${SIG_FIELD}${a.id ?? ''}:${a.name ?? ''}:${a.polarity ?? ''}:${a.summary ?? ''}`;
+      const a = affixes[j];
+      if (!a) {
+        continue;
+      }
+      sig += `${SIG_FIELD}${a.id}:${a.name}:${a.polarity}:${a.summary}`;
     }
   }
   return sig;
@@ -592,65 +887,6 @@ function resolveSafeTargetIndex(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
-function isRenderableSlot(
-  slot: PactReplaceSlotOption | null | undefined,
-): slot is PactReplaceSlotOption {
-  if (slot == null || typeof slot !== 'object' || Array.isArray(slot)) {
-    return false;
-  }
-  const slotIndex = slot.slotIndex;
-  if (typeof slotIndex !== 'number' || !Number.isInteger(slotIndex) || slotIndex < 0) {
-    return false;
-  }
-  const unit = slot.unit;
-  return unit != null && typeof unit === 'object' && !Array.isArray(unit);
-}
-
-interface RenderableSlotSnapshot {
-  readonly displayIdx: number;
-  readonly displaySlotNumber: number;
-  readonly slotIndex: number;
-  readonly unit: UnitView;
-  readonly isLivingActive: boolean;
-  readonly isRecommended: boolean;
-  readonly element: ElementId | null;
-  readonly clan: ClanId | null;
-  readonly speciesId: string;
-}
-
-function readRenderableSlotSnapshot(
-  slot: PactReplaceSlotOption | null | undefined,
-  displayIdx = 0,
-): RenderableSlotSnapshot | null {
-  if (slot == null || typeof slot !== 'object' || Array.isArray(slot)) {
-    return null;
-  }
-  const slotIndex = slot.slotIndex;
-  if (typeof slotIndex !== 'number' || !Number.isInteger(slotIndex) || slotIndex < 0) {
-    return null;
-  }
-  const unit = slot.unit;
-  if (unit == null || typeof unit !== 'object' || Array.isArray(unit)) {
-    return null;
-  }
-  const rawSp = unit.speciesId;
-  return {
-    displayIdx,
-    displaySlotNumber: displayIdx + 1,
-    slotIndex,
-    unit,
-    isLivingActive: Boolean(slot.isLivingActive),
-    isRecommended: Boolean(slot.isRecommended),
-    element: resolveSafeElement(unit.element),
-    clan: resolveSafeClan(unit.clan),
-    speciesId: typeof rawSp === 'string' ? rawSp.trim() : '',
-  };
-}
-
-function isBaseStatsObject(stats: unknown): stats is Partial<PactReplaceTargetBaseStats> {
-  return stats != null && typeof stats === 'object' && !Array.isArray(stats);
-}
-
 function resolveOptionalStatInt(value: unknown, min: number): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min) {
     return null;
@@ -658,15 +894,12 @@ function resolveOptionalStatInt(value: unknown, min: number): number | null {
   return Math.round(value);
 }
 
-function resolveUnitHpState(unit: UnitView): {
+function resolveUnitHpState(unit: NormalizedPactUnit): {
   readonly hp: number;
   readonly maxHp: number;
   readonly isFainted: boolean;
 } {
-  const maxHp = Math.max(1, safeInt(unit.maxHp, 1));
-  const rawHp = unit.hp;
-  const hp = rawHp === Number.POSITIVE_INFINITY ? maxHp : safeInt(rawHp, 0);
-  return { hp, maxHp, isFainted: hp <= 0 };
+  return { hp: unit.hp, maxHp: unit.maxHp, isFainted: unit.hp <= 0 };
 }
 
 function getHiDpiRatio(): number {
@@ -1099,33 +1332,12 @@ function formatSubtitlePrimaryLineFromSnapshots(
   return `${SUBTITLE_PRIMARY_PREFIX}· 按 ${selectableKeys.join('/')} 直选 · ${confirmCue} · [Esc] 取消`;
 }
 
-function formatSubtitlePrimaryLine(
-  slots: readonly PactReplaceSlotOption[],
-  isCodexOnlyRecommended: boolean,
-): string {
-  const snaps: RenderableSlotSnapshot[] = [];
-  const maxHotkeySlots = Math.min(slots.length, 3);
-  for (let displayIdx = 0; displayIdx < maxHotkeySlots; displayIdx += 1) {
-    const snap = readRenderableSlotSnapshot(slots[displayIdx], displayIdx);
-    if (snap !== null) {
-      snaps.push(snap);
-    }
-  }
-  return formatSubtitlePrimaryLineFromSnapshots(snaps, isCodexOnlyRecommended);
-}
-
 function resolveSlotStatDisplay(
-  unit: UnitView,
+  unit: NormalizedPactUnit,
   safeUnitClan: ClanId | null,
   preResolvedSpeciesId?: string,
 ): SlotStatDisplay | null {
-  const speciesId =
-    preResolvedSpeciesId !== undefined
-      ? preResolvedSpeciesId
-      : (() => {
-          const rawSpeciesId = unit.speciesId;
-          return typeof rawSpeciesId === 'string' ? rawSpeciesId.trim() : '';
-        })();
+  const speciesId = preResolvedSpeciesId !== undefined ? preResolvedSpeciesId : unit.speciesId;
   const speciesPreview = speciesId.length > 0 ? SPECIES_PREVIEW_BY_ID.get(speciesId) : undefined;
   const resolvedClan = safeUnitClan ?? speciesPreview?.clan;
   const roleShort =
@@ -1133,7 +1345,7 @@ function resolveSlotStatDisplay(
     Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
       ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
       : '';
-  const unitSpd = resolveOptionalStatInt(unit.spd, 1);
+  const unitSpd = unit.spd;
 
   if (speciesPreview !== undefined) {
     const atk = safeInt(speciesPreview.atk, 1);
@@ -1179,40 +1391,10 @@ interface PactReplaceRecommendation {
 }
 
 function resolvePactReplaceRecommendation(
-  request: PactReplaceRequest,
-  preSlots?: readonly PactReplaceSlotOption[],
-  preTargetSpeciesId?: string,
-  preRenderSnapshots?: readonly RenderableSlotSnapshot[],
+  request: NormalizedPactRequest,
 ): PactReplaceRecommendation {
-  const normalizedTargetSpeciesId =
-    preTargetSpeciesId !== undefined
-      ? preTargetSpeciesId
-      : (() => {
-          const rawTargetId = request.targetSpeciesId;
-          return typeof rawTargetId === 'string' ? rawTargetId.trim() : '';
-        })();
-
-  let renderableSlots: readonly RenderableSlotSnapshot[];
-  if (preRenderSnapshots !== undefined) {
-    renderableSlots = preRenderSnapshots;
-  } else {
-    const safeSlots =
-      preSlots !== undefined
-        ? preSlots
-        : (() => {
-            const rawSlots = request.slots;
-            return Array.isArray(rawSlots) ? rawSlots : [];
-          })();
-    const collected: RenderableSlotSnapshot[] = [];
-    for (let i = 0; i < safeSlots.length; i += 1) {
-      const snap = readRenderableSlotSnapshot(safeSlots[i], i);
-      if (snap !== null) {
-        collected.push(snap);
-      }
-    }
-    renderableSlots = collected;
-  }
-
+  const normalizedTargetSpeciesId = request.targetSpeciesId;
+  const renderableSlots = request.slots;
   const rawRecIdx = request.recommendedSlotIndex;
   const isExplicitCodexOnly = rawRecIdx === -1;
   let effectiveRecommendedSlot = -1;
@@ -1284,12 +1466,14 @@ function formatPactReplaceGuidanceNote(
 export function resolvePactReplaceGuidanceNote(
   request: PactReplaceRequest | null | undefined,
 ): string {
-  if (request == null || typeof request !== 'object' || Array.isArray(request)) {
+  const normalized = normalizePactReplaceRequest(request);
+  if (normalized === null) {
     return '';
   }
-  const rawAlready = request.targetAlreadyInCodex;
-  const alreadyInCodex = typeof rawAlready === 'boolean' ? rawAlready : undefined;
-  return formatPactReplaceGuidanceNote(resolvePactReplaceRecommendation(request), alreadyInCodex);
+  return formatPactReplaceGuidanceNote(
+    resolvePactReplaceRecommendation(normalized),
+    normalized.targetAlreadyInCodex,
+  );
 }
 
 export function mountPactReplaceModal(
@@ -1570,8 +1754,13 @@ export function mountPactReplaceModal(
     if (destroyed || !openState || currentRequest === null) {
       return;
     }
+    const rawTargetIdx = readPropStrict(currentRequest, 'targetIndex');
+    if (rawTargetIdx === SAFE_PROP_THREW) {
+      closeInternal();
+      return;
+    }
     if (slotIndex === -1) {
-      const targetIndex = resolveSafeTargetIndex(currentRequest.targetIndex);
+      const targetIndex = resolveSafeTargetIndex(rawTargetIdx);
       closeInternal();
       handlers?.onUiSound?.('confirm');
       handlers?.onSelectSlot?.(targetIndex, -1);
@@ -1581,20 +1770,30 @@ export function mountPactReplaceModal(
       handlers?.onUiSound?.('focus');
       return;
     }
-    const safeSlots = Array.isArray(currentRequest.slots) ? currentRequest.slots : [];
+    const rawSlots = readPropStrict(currentRequest, 'slots');
     let matchedSnap: RenderableSlotSnapshot | null = null;
-    for (let i = 0; i < safeSlots.length; i += 1) {
-      const snap = readRenderableSlotSnapshot(safeSlots[i], i);
-      if (snap !== null && snap.slotIndex === slotIndex) {
-        matchedSnap = snap;
-        break;
+    if (rawSlots !== SAFE_PROP_THREW && isSafeArray(rawSlots)) {
+      const slotLimit = safeBoundedLength(rawSlots, MAX_PACT_SLOTS);
+      for (let i = 0; i < slotLimit; i += 1) {
+        if (!safeHasIndex(rawSlots, i)) {
+          continue;
+        }
+        const rawSlot = readPropStrict(rawSlots, String(i));
+        if (rawSlot === SAFE_PROP_THREW) {
+          continue;
+        }
+        const snap = readRenderableSlotSnapshot(rawSlot, i);
+        if (snap !== null && snap.slotIndex === slotIndex) {
+          matchedSnap = snap;
+          break;
+        }
       }
     }
     if (matchedSnap === null || matchedSnap.isLivingActive) {
       handlers?.onUiSound?.('focus');
       return;
     }
-    const targetIndex = resolveSafeTargetIndex(currentRequest.targetIndex);
+    const targetIndex = resolveSafeTargetIndex(rawTargetIdx);
     closeInternal();
     handlers?.onUiSound?.('confirm');
     handlers?.onSelectSlot?.(targetIndex, slotIndex);
@@ -2500,10 +2699,20 @@ export function mountPactReplaceModal(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        const safeSlots = Array.isArray(currentRequest.slots) ? currentRequest.slots : [];
-        const targetSnap = readRenderableSlotSnapshot(safeSlots[digitSlot], digitSlot);
-        if (targetSnap !== null) {
-          confirmSlot(targetSnap.slotIndex);
+        const rawSlots = readPropStrict(currentRequest, 'slots');
+        if (
+          rawSlots !== SAFE_PROP_THREW &&
+          isSafeArray(rawSlots) &&
+          digitSlot < safeBoundedLength(rawSlots, MAX_PACT_SLOTS) &&
+          safeHasIndex(rawSlots, digitSlot)
+        ) {
+          const rawSlot = readPropStrict(rawSlots, String(digitSlot));
+          if (rawSlot !== SAFE_PROP_THREW) {
+            const targetSnap = readRenderableSlotSnapshot(rawSlot, digitSlot);
+            if (targetSnap !== null) {
+              confirmSlot(targetSnap.slotIndex);
+            }
+          }
         }
       }
       return;
@@ -2671,16 +2880,14 @@ export function mountPactReplaceModal(
   }
   container.appendChild(backdrop);
 
-  function renderSlots(request: PactReplaceRequest): void {
-    const safeChance = clampPct(request.chancePct);
-    const safeTargetName = resolveSafeName(request.targetName);
+  function renderSlots(request: NormalizedPactRequest): void {
+    const safeChance = request.chancePct;
+    const safeTargetName = request.targetName;
     titleEl.textContent = `满编结契 · 选择替换位（目标：「${safeTargetName}」 ${safeChance}%）`;
 
-    const safeTargetClan = resolveSafeClan(request.targetClan);
-    const safeTargetElement = resolveSafeElement(request.targetElement);
-    const rawTargetSpeciesId = request.targetSpeciesId;
-    const normalizedTargetSpeciesId =
-      typeof rawTargetSpeciesId === 'string' ? rawTargetSpeciesId.trim() : '';
+    const safeTargetClan = request.targetClan;
+    const safeTargetElement = request.targetElement;
+    const normalizedTargetSpeciesId = request.targetSpeciesId;
     const speciesPreview =
       normalizedTargetSpeciesId.length > 0
         ? SPECIES_PREVIEW_BY_ID.get(normalizedTargetSpeciesId)
@@ -2716,8 +2923,7 @@ export function mountPactReplaceModal(
       targetSpriteCanvas.hidden = true;
       zeroCanvasSafe(targetSpriteCanvas);
     }
-    const rawRoleLabel = request.targetRoleLabel;
-    const customRole = typeof rawRoleLabel === 'string' ? rawRoleLabel.trim() : '';
+    const customRole = request.targetRoleLabel;
     const roleShort =
       customRole.length > 0
         ? customRole
@@ -2725,20 +2931,19 @@ export function mountPactReplaceModal(
             Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
           ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
           : '';
-    const rawBaseStatsCand = request.targetBaseStats;
-    const rawBaseStats = isBaseStatsObject(rawBaseStatsCand) ? rawBaseStatsCand : undefined;
+    const rawBaseStats = request.targetBaseStats;
     // R69-B8T R2 ([R143 P1-1]): Resolve target base stats once (preferring targetBaseStats over speciesPreview) for BOTH header targetStatsBar & per-slot stat deltas
     const resolvedTargetMaxHp =
-      resolveOptionalStatInt(rawBaseStats?.maxHp, 1) ??
+      rawBaseStats?.maxHp ??
       (speciesPreview !== undefined ? safeInt(speciesPreview.maxHp, 1) : null);
     const resolvedTargetAtk =
-      resolveOptionalStatInt(rawBaseStats?.atk, 1) ??
+      rawBaseStats?.atk ??
       (speciesPreview !== undefined ? safeInt(speciesPreview.atk, 1) : null);
     const resolvedTargetDef =
-      resolveOptionalStatInt(rawBaseStats?.def, 0) ??
+      rawBaseStats?.def ??
       (speciesPreview !== undefined ? safeInt(speciesPreview.def, 0) : null);
     const resolvedTargetSpd =
-      resolveOptionalStatInt(rawBaseStats?.spd, 1) ??
+      rawBaseStats?.spd ??
       (speciesPreview !== undefined ? safeInt(speciesPreview.spd, 1) : null);
     const statParts: string[] = [];
     if (roleShort.length > 0) {
@@ -2756,9 +2961,7 @@ export function mountPactReplaceModal(
       targetStatsText.textContent = '';
     }
 
-    const rawAlreadyInCodex = request.targetAlreadyInCodex;
-    const targetAlreadyInCodex: boolean | undefined =
-      typeof rawAlreadyInCodex === 'boolean' ? rawAlreadyInCodex : undefined;
+    const targetAlreadyInCodex = request.targetAlreadyInCodex;
     if (targetAlreadyInCodex !== undefined) {
       const alreadyBound = targetAlreadyInCodex;
       targetCodexBadge.hidden = false;
@@ -2784,21 +2987,8 @@ export function mountPactReplaceModal(
           ? CODEX_ONLY_BOUND_SPECIES_TITLE
           : CODEX_ONLY_DEFAULT_TITLE;
 
-    const rawSlots = request.slots;
-    const safeSlots = Array.isArray(rawSlots) ? rawSlots : [];
-    const renderSnapshots: RenderableSlotSnapshot[] = [];
-    for (let i = 0; i < safeSlots.length; i += 1) {
-      const snap = readRenderableSlotSnapshot(safeSlots[i], i);
-      if (snap !== null) {
-        renderSnapshots.push(snap);
-      }
-    }
-    const recommendation = resolvePactReplaceRecommendation(
-      request,
-      safeSlots,
-      normalizedTargetSpeciesId,
-      renderSnapshots,
-    );
+    const renderSnapshots = request.slots;
+    const recommendation = resolvePactReplaceRecommendation(request);
     effectiveRecommendedSlot = recommendation.effectiveRecommendedSlot;
     const isCodexOnlyRecommended = recommendation.isCodexOnlyRecommended;
     const guidanceNote = formatPactReplaceGuidanceNote(recommendation, targetAlreadyInCodex);
@@ -3039,31 +3229,32 @@ export function mountPactReplaceModal(
       // Affix pills (colorblind-safe polarity glyphs + descriptive tooltips matching hud.ts)
       const affixRow = createEl('div', 'nc-pact-replace-affixes');
       const affixSummaryEntries: Array<{ readonly compactLine: string; readonly fullLine: string }> = [];
-      const rawUnitAffixes = unit.affixes;
-      const unitAffixes = Array.isArray(rawUnitAffixes) ? rawUnitAffixes : [];
+      const unitAffixes = unit.affixes;
+      const affixLimit = safeBoundedLength(unitAffixes, MAX_PACT_AFFIXES);
       let renderedAffixCount = 0;
-      for (const affix of unitAffixes) {
+      for (let j = 0; j < affixLimit; j += 1) {
         if (renderedAffixCount >= 3) {
           break;
         }
-        if (!affix || typeof affix !== 'object') {
+        if (!safeHasIndex(unitAffixes, j)) {
           continue;
         }
-        const safePolarity = resolveSafeAffixPolarity(affix.polarity);
+        const affix = unitAffixes[j];
+        if (!affix) {
+          continue;
+        }
+        const safePolarity = affix.polarity;
         const glyph = AFFIX_POLARITY_GLYPHS[safePolarity];
-        const rawAffixName = affix.name;
-        const trimmedAffixName = typeof rawAffixName === 'string' ? rawAffixName.trim() : '';
+        const trimmedAffixName = affix.name.trim();
         const affixName = trimmedAffixName.length > 0 ? trimmedAffixName : '未知词条';
         const pill = createEl(
           'span',
           `nc-pact-replace-affix nc-pact-replace-affix--${safePolarity}`,
           `${glyph}${affixName}`,
         );
-        const rawAffixSummary = affix.summary;
-        const rawSummary = typeof rawAffixSummary === 'string' ? rawAffixSummary.trim() : '';
-        const rawAffixId = affix.id;
+        const rawSummary = affix.summary.trim();
         const compactEntry =
-          typeof rawAffixId === 'string' ? AFFIX_COMPACT_BY_ID.get(rawAffixId) : undefined;
+          affix.id.length > 0 ? AFFIX_COMPACT_BY_ID.get(affix.id) : undefined;
         const compactText =
           compactEntry !== undefined &&
           compactEntry.compact.length > 0 &&
@@ -3245,7 +3436,14 @@ export function mountPactReplaceModal(
   }
 
   function open(request: PactReplaceRequest): void {
-    if (destroyed || request == null || typeof request !== 'object' || Array.isArray(request)) {
+    if (destroyed) {
+      return;
+    }
+    const safeRequest = normalizePactReplaceRequest(request);
+    if (safeRequest === null) {
+      if (openState) {
+        closeInternal();
+      }
       return;
     }
     const wasOpen = openState;
@@ -3264,7 +3462,7 @@ export function mountPactReplaceModal(
         nextPreviouslyFocused = null;
       }
     }
-    const signature = buildPactRequestSignature(request);
+    const signature = buildPactRequestSignature(safeRequest);
     if (wasOpen && signature === lastRenderSignature) {
       currentRequest = request;
       openState = true;
@@ -3278,6 +3476,14 @@ export function mountPactReplaceModal(
         const initialBtn = resolveInitialFocusButton();
         autoFocusedDefaultBtn = initialBtn;
         focusElementSafely(initialBtn);
+      }
+      return;
+    }
+
+    const renderRequest = normalizePactReplaceRequest(request);
+    if (renderRequest === null) {
+      if (openState) {
+        closeInternal();
       }
       return;
     }
@@ -3301,7 +3507,7 @@ export function mountPactReplaceModal(
       wasOpen && !activeOwnedByExternal && hasHigherOpenDialog(true);
 
     try {
-      renderSlots(request);
+      renderSlots(renderRequest);
       if (backdrop.hidden) {
         backdrop.hidden = false;
       }
@@ -3328,7 +3534,7 @@ export function mountPactReplaceModal(
       previouslyFocused = nextPreviouslyFocused;
     }
     currentRequest = request;
-    lastRenderSignature = signature;
+    lastRenderSignature = buildPactRequestSignature(renderRequest);
     openState = true;
 
     if (!wasOpen) {
