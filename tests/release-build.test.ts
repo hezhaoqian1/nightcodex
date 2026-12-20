@@ -4834,6 +4834,28 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       wantsJsonFlagFromRawArgs(['--out', '--json'], protoThrow as unknown as ReadonlySet<string>),
     ).toBe(true);
 
+    // Commit 20b (Finding 6): non-revoked array Proxy with throwing get/has traps & throwing element getter MUST return false (never TypeError)
+    const hostileGetArray = new Proxy(['--json'], {
+      get() {
+        throw new TypeError('proxy-get-boom');
+      },
+    });
+    const hostileHasArray = new Proxy(['--json'], {
+      has() {
+        throw new TypeError('proxy-has-boom');
+      },
+    });
+    const throwingElemArray: string[] = [];
+    Object.defineProperty(throwingElemArray, 0, {
+      enumerable: true,
+      get() {
+        throw new TypeError('elem-boom');
+      },
+    });
+    expect(wantsJsonFlagFromRawArgs(hostileGetArray as unknown as readonly string[], new Set())).toBe(false);
+    expect(wantsJsonFlagFromRawArgs(hostileHasArray as unknown as readonly string[], new Set())).toBe(false);
+    expect(wantsJsonFlagFromRawArgs(throwingElemArray, new Set())).toBe(false);
+
     expect(() => {
       try {
         formatHumanReport(revoked as unknown as ReleaseBuildReport);

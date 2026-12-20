@@ -2096,30 +2096,35 @@ export function wantsJsonOutputFromRawArgs(rawArgs: readonly string[]): boolean 
   if (!isSafeArray(rawArgs)) {
     return false;
   }
-  for (let i = 0; i < rawArgs.length; i += 1) {
-    if (!(i in rawArgs)) {
-      continue;
-    }
-    const arg: unknown = rawArgs[i];
-    if (typeof arg !== 'string') {
-      continue;
-    }
-    if (arg === '--json' || arg === '--format=json') {
-      return true;
-    }
-    if (arg === '--format') {
-      const next: unknown = i + 1 < rawArgs.length && i + 1 in rawArgs ? rawArgs[i + 1] : undefined;
-      if (next === 'json') {
+  try {
+    const len = rawArgs.length;
+    for (let i = 0; i < len; i += 1) {
+      if (!(i in rawArgs)) {
+        continue;
+      }
+      const arg: unknown = rawArgs[i];
+      if (typeof arg !== 'string') {
+        continue;
+      }
+      if (arg === '--json' || arg === '--format=json') {
         return true;
       }
-      if (typeof next === 'string') {
+      if (arg === '--format') {
+        const next: unknown = i + 1 < len && i + 1 in rawArgs ? rawArgs[i + 1] : undefined;
+        if (next === 'json') {
+          return true;
+        }
+        if (typeof next === 'string') {
+          i += 1;
+        }
+        continue;
+      }
+      if (VALUE_TAKING_DIFF_FLAGS.has(arg)) {
         i += 1;
       }
-      continue;
     }
-    if (VALUE_TAKING_DIFF_FLAGS.has(arg)) {
-      i += 1;
-    }
+  } catch {
+    return false;
   }
   return false;
 }

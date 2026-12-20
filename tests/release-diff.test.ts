@@ -3878,6 +3878,29 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
     rev.revoke();
 
     expect(wantsJsonOutputFromRawArgs(rev.proxy as unknown as readonly string[])).toBe(false);
+
+    // Commit 20b (Finding 6): non-revoked array Proxy with throwing get/has traps & throwing element getter MUST return false (never TypeError)
+    const hostileGetArray = new Proxy(['--json'], {
+      get() {
+        throw new TypeError('proxy-get-boom');
+      },
+    });
+    const hostileHasArray = new Proxy(['--json'], {
+      has() {
+        throw new TypeError('proxy-has-boom');
+      },
+    });
+    const throwingElemArray: string[] = [];
+    Object.defineProperty(throwingElemArray, 0, {
+      enumerable: true,
+      get() {
+        throw new TypeError('elem-boom');
+      },
+    });
+    expect(wantsJsonOutputFromRawArgs(hostileGetArray as unknown as readonly string[])).toBe(false);
+    expect(wantsJsonOutputFromRawArgs(hostileHasArray as unknown as readonly string[])).toBe(false);
+    expect(wantsJsonOutputFromRawArgs(throwingElemArray)).toBe(false);
+
     expect(() => {
       try {
         formatDiffHumanReport(rev.proxy as unknown as Parameters<typeof formatDiffHumanReport>[0]);

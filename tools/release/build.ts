@@ -95,20 +95,25 @@ export function wantsJsonFlagFromRawArgs(
         }
       }
     : (): boolean => false;
-  for (let i = 0; i < rawArgs.length; i += 1) {
-    if (!(i in rawArgs)) {
-      continue;
+  try {
+    const len = rawArgs.length;
+    for (let i = 0; i < len; i += 1) {
+      if (!(i in rawArgs)) {
+        continue;
+      }
+      const arg: unknown = rawArgs[i];
+      if (typeof arg !== 'string') {
+        continue;
+      }
+      if (arg === '--json') {
+        return true;
+      }
+      if (hasValueFlag(arg)) {
+        i += 1;
+      }
     }
-    const arg: unknown = rawArgs[i];
-    if (typeof arg !== 'string') {
-      continue;
-    }
-    if (arg === '--json') {
-      return true;
-    }
-    if (hasValueFlag(arg)) {
-      i += 1;
-    }
+  } catch {
+    return false;
   }
   return false;
 }

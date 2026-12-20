@@ -3,7 +3,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_DOCTOR_SMOKE_PORT,
   REPO_ROOT,
@@ -742,6 +742,7 @@ describe('runReleaseDoctor security, snapshot, and AbortSignal hardening', () =>
 
     const chromeReport = await runReleaseDoctor({
       repoRoot: repo,
+      platform: 'win32',
       checkSmoke: true,
       chromePath: path.join(junctionChromeDir, 'chrome.exe'),
       env: {},
@@ -1074,33 +1075,21 @@ describe('live repository & CLI smoke', () => {
     expect(hostEnvCheck?.details.join('\n')).toMatch(/NIGHTCODEX_PREFLIGHT_INNER/i);
     expect(hostEnvCheck?.details.join('\n')).toMatch(/npm_config_store_dir/i);
 
-    // F5: in-flight AbortSignal cancels real defaultRunGitStatus cleanly without hanging
+    // F5 (Commit 20b Finding 5): deterministic real defaultRunGitStatus cancellation (NEVER accepts normal fulfillment!)
     const liveAbortAc = new AbortController();
-    const liveAbortTimer = setTimeout(() => liveAbortAc.abort(), 1);
-    try {
-      const livePromise = runReleaseDoctor({
-        repoRoot: REPO_ROOT,
-        env: {},
-        nodeVersion: '26.13.1',
-        allowedNodeFlags: new Set(['--no-experimental-webstorage']),
-        gitTimeoutMs: 5000,
-        signal: liveAbortAc.signal,
-      });
-      await livePromise.then(
-        (res) => {
-          // If git finished in <1ms before abort fired, report must still be valid
-          expect(res.checks.length).toBe(6);
-        },
-        (err: unknown) => {
-          expect(err).toBeInstanceOf(Error);
-          expect((err as Error).message).toMatch(/aborted/i);
-        },
-      );
-    } finally {
-      clearTimeout(liveAbortTimer);
-    }
+    const livePromise = runReleaseDoctor({
+      repoRoot: REPO_ROOT,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      gitTimeoutMs: 5000,
+      signal: liveAbortAc.signal,
+    });
+    // Checks 1-4 and spawn('git', ...) execute synchronously before the first await yields.
+    liveAbortAc.abort();
+    await expect(livePromise).rejects.toThrow(/aborted/i);
 
-    // F5: deterministic in-flight AbortSignal propagation to runGitStatus & checkPortFree
+    // F5: deterministic in-flight AbortSignal propagation to runGitStatus
     const inFlightAc = new AbortController();
     const abortRunPromise = runReleaseDoctor({
       repoRoot: REPO_ROOT,
@@ -1118,20 +1107,220 @@ describe('live repository & CLI smoke', () => {
     });
     await expect(abortRunPromise).rejects.toThrow(/aborted/i);
 
+    // F5 (Commit 20b Finding 5): checkPortFree spy MUST actually be invoked with portAc.signal and cancel in-flight
     const portAc = new AbortController();
-    const portAbortPromise = runReleaseDoctor({
-      repoRoot: REPO_ROOT,
+    const checkPortFreeSpy = vi.fn(
+      async (_port: number, sig?: AbortSignal) => {
+        expect(sig).toBe(portAc.signal);
+        return await new Promise<{ readonly free: boolean }>((_resolve, reject) => {
+          sig?.addEventListener('abort', () => reject(new Error('Release doctor aborted by signal.')), {
+            once: true,
+          });
+          portAc.abort();
+        });
+      },
+    );
+    await expect(
+      runReleaseDoctor({
+        repoRoot: REPO_ROOT,
+        checkSmoke: true,
+        chromePath: fakeChrome,
+        env: {},
+        nodeVersion: '26.13.1',
+        allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+        runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+        checkPortFree: checkPortFreeSpy,
+        signal: portAc.signal,
+      }),
+    ).rejects.toThrow(/aborted/i);
+    expect(checkPortFreeSpy).toHaveBeenCalledTimes(1);
+
+    // F5 (Commit 20b Finding 5): real defaultProbeLoopbackPortFree honors in-flight AbortSignal deterministically
+    const realPortAc = new AbortController();
+    const origAddListener = realPortAc.signal.addEventListener.bind(realPortAc.signal);
+    const addListenerSpy = vi
+      .spyOn(realPortAc.signal, 'addEventListener')
+      .mockImplementation((type, listener, options) => {
+        origAddListener(type, listener, options);
+        if (type === 'abort') {
+          queueMicrotask(() => realPortAc.abort());
+        }
+      });
+    try {
+      await expect(
+        runReleaseDoctor({
+          repoRoot: REPO_ROOT,
+          checkSmoke: true,
+          smokePort: 16891,
+          chromePath: fakeChrome,
+          env: {},
+          nodeVersion: '26.13.1',
+          allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+          runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+          signal: realPortAc.signal,
+        }),
+      ).rejects.toThrow(/aborted/i);
+      expect(addListenerSpy).toHaveBeenCalled();
+    } finally {
+      addListenerSpy.mockRestore();
+    }
+  });
+
+  it('Commit 20b (Findings 2, 3, 4 & 7): wildcard 0.0.0.0 port detection, win32 env masking/unrelated-getter safety, CHROME_PATH cwd & POSIX symlink ancestor parity, and Markdown path redaction', async () => {
+    const healthyRepo = createHealthyFixtureRepo();
+    const fakeChromeDir = makeTempDir('nc-doctor-c20b-chrome-');
+    const fakeChrome = path.join(fakeChromeDir, 'chrome.exe');
+    fs.writeFileSync(fakeChrome, 'fake-chrome', 'utf8');
+
+    // Finding 2: defaultProbeLoopbackPortFree detects wildcard 0.0.0.0 listener (even on Windows where exclusive 127.0.0.1 bind succeeds!)
+    const wildcardServer = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      wildcardServer.once('error', reject);
+      wildcardServer.listen(0, '0.0.0.0', () => resolve());
+    });
+    try {
+      const boundAddr = wildcardServer.address();
+      expect(boundAddr !== null && typeof boundAddr === 'object').toBe(true);
+      const wildcardPort = (boundAddr as net.AddressInfo).port;
+      const portReport = await runReleaseDoctor({
+        repoRoot: healthyRepo,
+        checkSmoke: true,
+        smokePort: wildcardPort,
+        chromePath: fakeChrome,
+        env: {},
+        nodeVersion: '26.13.1',
+        allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+        runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+      });
+      const smokeCheck = portReport.checks.find((c) => c.id === 'smoke-readiness');
+      expect(portReport.ok).toBe(false);
+      expect(smokeCheck?.status).toBe('failed');
+      expect(smokeCheck?.details.join('\n')).toMatch(/already responding|already in use/i);
+    } finally {
+      await new Promise<void>((resolve) => wildcardServer.close(() => resolve()));
+    }
+
+    // Finding 3a: win32 undefined/non-string alias MUST NOT mask defined string case variants
+    for (const maskedEnv of [
+      { nightcodex_preflight_inner: undefined, Nightcodex_Preflight_Inner: '1' },
+      { NIGHTCODEX_PREFLIGHT_INNER: undefined, nightcodex_preflight_inner: '1' },
+      { NIGHTCODEX_PREFLIGHT_INNER: 123 as unknown as string, nightcodex_preflight_inner: '1' },
+    ]) {
+      const envRes = await runReleaseDoctor({
+        repoRoot: healthyRepo,
+        platform: 'win32',
+        env: maskedEnv,
+        nodeVersion: '26.13.1',
+        allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+        runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+      });
+      expect(envRes.ok).toBe(false);
+      expect(envRes.checks.find((c) => c.id === 'host-env')?.status).toBe('failed');
+    }
+
+    // Finding 3b: win32 MUST NOT eagerly read unrelated getters on options.env (symmetric with POSIX!)
+    let unrelatedReadCount = 0;
+    const envWithExplodingUnrelated: Record<string, string | undefined> = {};
+    Object.defineProperty(envWithExplodingUnrelated, 'UNRELATED_EXPLODING_KEY', {
+      enumerable: true,
+      get() {
+        unrelatedReadCount += 1;
+        throw new Error('unrelated-getter-boom');
+      },
+    });
+    const unrelatedRes = await runReleaseDoctor({
+      repoRoot: healthyRepo,
+      platform: 'win32',
+      env: envWithExplodingUnrelated,
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(unrelatedRes.ok).toBe(true);
+    expect(unrelatedReadCount).toBe(0);
+
+    // Finding 4a: relative CHROME_PATH resolves against cwd (matching tools/playtest/cdp.ts), NOT repoRoot!
+    const otherCwd = makeTempDir('nc-doctor-c20b-cwd-');
+    fs.writeFileSync(path.join(healthyRepo, 'repo-only-chrome.exe'), 'fake-chrome', 'utf8');
+    fs.writeFileSync(path.join(otherCwd, 'cwd-only-chrome.exe'), 'fake-chrome', 'utf8');
+
+    const repoOnlyRes = await runReleaseDoctor({
+      repoRoot: healthyRepo,
+      cwd: otherCwd,
+      platform: 'win32',
       checkSmoke: true,
-      chromePath: fakeChrome,
+      env: { CHROME_PATH: './repo-only-chrome.exe' },
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(repoOnlyRes.ok).toBe(false);
+    expect(repoOnlyRes.checks.find((c) => c.id === 'smoke-readiness')?.status).toBe('failed');
+
+    const cwdOnlyRes = await runReleaseDoctor({
+      repoRoot: healthyRepo,
+      cwd: otherCwd,
+      platform: 'win32',
+      checkSmoke: true,
+      env: { CHROME_PATH: './cwd-only-chrome.exe' },
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(cwdOnlyRes.ok).toBe(true);
+    expect(cwdOnlyRes.checks.find((c) => c.id === 'smoke-readiness')?.status).toBe('passed');
+
+    // Finding 4b: POSIX external OS/package-manager symlinked ancestor dir allowed (like /bin -> usr/bin, Homebrew, Nix)
+    const realOptDir = makeTempDir('nc-doctor-c20b-opt-real-');
+    const posixChromeReal = path.join(realOptDir, 'google-chrome');
+    fs.writeFileSync(posixChromeReal, '#!/bin/sh\necho ok\n', 'utf8');
+    if (process.platform !== 'win32') {
+      fs.chmodSync(posixChromeReal, 0o755);
+    }
+    const linkHostDir = makeTempDir('nc-doctor-c20b-opt-link-');
+    const linkedOptDir = path.join(linkHostDir, 'chrome-current');
+    fs.symlinkSync(realOptDir, linkedOptDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const posixLinkRes = await runReleaseDoctor({
+      repoRoot: healthyRepo,
+      platform: 'linux',
+      checkSmoke: true,
+      env: { CHROME_PATH: path.join(linkedOptDir, 'google-chrome') },
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(posixLinkRes.ok).toBe(true);
+    expect(posixLinkRes.checks.find((c) => c.id === 'smoke-readiness')?.status).toBe('passed');
+
+    // Finding 7: formatDoctorMarkdownReport with default includePaths=false MUST redact host paths in failure details
+    const noRolldownRepo = createHealthyFixtureRepo({ omitRolldown: true });
+    const secretChromeParent = makeTempDir('nc-doctor-c20b-secret-host-');
+    const missingSecretChrome = path.join(secretChromeParent, 'missing-chrome.exe');
+    const failReport = await runReleaseDoctor({
+      repoRoot: noRolldownRepo,
+      checkSmoke: true,
+      chromePath: missingSecretChrome,
       env: {},
       nodeVersion: '26.13.1',
       allowedNodeFlags: new Set(['--no-experimental-webstorage']),
-      runGitStatus: async () => {
-        portAc.abort();
-        return { ok: true, branch: 'dev-rel', dirtyLines: [] };
-      },
-      signal: portAc.signal,
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
     });
-    await expect(portAbortPromise).rejects.toThrow(/aborted/i);
+    expect(failReport.ok).toBe(false);
+    const mdDefault = formatDoctorMarkdownReport(failReport);
+    expect(mdDefault).not.toContain(noRolldownRepo);
+    expect(mdDefault).not.toContain(noRolldownRepo.replace(/\\/g, '\\\\'));
+    expect(mdDefault).not.toContain(secretChromeParent);
+    expect(mdDefault).not.toContain(secretChromeParent.replace(/\\/g, '\\\\'));
+    expect(mdDefault).toContain('&lt;repoRoot&gt;');
+    expect(mdDefault).toContain('&lt;chromePath&gt;');
+
+    const mdWithPaths = formatDoctorMarkdownReport(failReport, { includePaths: true });
+    expect(mdWithPaths).toContain(noRolldownRepo);
+    expect(mdWithPaths).toContain(missingSecretChrome);
   });
 });
