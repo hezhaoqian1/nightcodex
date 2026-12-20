@@ -751,18 +751,18 @@ export function executeStructuredSkillEffects(
             const ally = allies[i];
             if (isLivingUnit(ally)) {
               const rawAllyShield = safeProp(ally, 'shield');
-              allies[i] = {
-                ...ally,
+              allies[i] = safePatchUnit(ally, {
                 shield: addSafeShield(typeof rawAllyShield === 'number' ? rawAllyShield : 0, amount),
-              };
+              });
             }
           }
         } else if (safeFiniteNumber(safeProp(caster, 'hp'), 0) > 0) {
           const rawCasterShield = safeProp(caster, 'shield');
-          updateCaster({
-            ...caster,
-            shield: addSafeShield(typeof rawCasterShield === 'number' ? rawCasterShield : 0, amount),
-          });
+          updateCaster(
+            safePatchUnit(caster, {
+              shield: addSafeShield(typeof rawCasterShield === 'number' ? rawCasterShield : 0, amount),
+            }),
+          );
         }
         break;
       }
@@ -803,7 +803,7 @@ export function executeStructuredSkillEffects(
             continue;
           }
           const resultingHp = safeHp + healed;
-          allies[idx] = { ...recipient, hp: resultingHp };
+          allies[idx] = safePatchUnit(recipient, { hp: resultingHp });
           safePushEvent(events, {
             type: 'heal_resolved',
             actorUid: casterUid,
@@ -951,13 +951,14 @@ export function executeStructuredSkillEffects(
             if (isLivingUnit(casterNow)) {
               const scaledShield = scaleSupportAmount(casterNow, totalPower);
               const rawCurShield = safeProp(casterNow, 'shield');
-              updateCaster({
-                ...casterNow,
-                shield: addSafeShield(
-                  typeof rawCurShield === 'number' ? rawCurShield : 0,
-                  scaledShield,
-                ),
-              });
+              updateCaster(
+                safePatchUnit(casterNow, {
+                  shield: addSafeShield(
+                    typeof rawCurShield === 'number' ? rawCurShield : 0,
+                    scaledShield,
+                  ),
+                }),
+              );
             }
           } else {
             let selfDetonateWaveWeakBonus: number | undefined;
@@ -1045,13 +1046,14 @@ export function executeStructuredSkillEffects(
             if (isLivingUnit(casterNow)) {
               const scaledShield = scaleSupportAmount(casterNow, totalPower);
               const rawCurShield = safeProp(casterNow, 'shield');
-              updateCaster({
-                ...casterNow,
-                shield: addSafeShield(
-                  typeof rawCurShield === 'number' ? rawCurShield : 0,
-                  scaledShield,
-                ),
-              });
+              updateCaster(
+                safePatchUnit(casterNow, {
+                  shield: addSafeShield(
+                    typeof rawCurShield === 'number' ? rawCurShield : 0,
+                    scaledShield,
+                  ),
+                }),
+              );
             }
           } else {
             const dealt = applyHitToOpponent(
@@ -1117,10 +1119,9 @@ export function executeStructuredSkillEffects(
               0,
               MAX_SAFE_EFFECT_VALUE,
             );
-            allies[idx] = {
-              ...recipient,
+            allies[idx] = safePatchUnit(recipient, {
               charge: Math.min(safeMaxCharge, safeCharge + gain),
-            };
+            });
           }
         }
         break;
@@ -1159,7 +1160,7 @@ export function executeStructuredSkillEffects(
           }
           const oppUid = safeUnitUid(opp);
           recordHitTargetUid(oppUid);
-          let updatedOpp: CreatureInstance = { ...opp, shield: nextShield };
+          let updatedOpp: CreatureInstance = safePatchUnit(opp, { shield: nextShield });
           if (nextShield === 0) {
             safePushEvent(events, { type: 'shield_broken', targetUid: oppUid });
             if (defenderSide === 'enemy') {
@@ -1235,14 +1236,8 @@ export function executeStructuredSkillEffects(
             const rawHostility = safeProp(opp, 'hostility');
             opponents[oppIdx] =
               casterSide === 'player'
-                ? applyEnemyHostilityDelta(
-                    opp,
-                    -reduction,
-                    hostilityReliefByUid,
-                    MAX_SAFE_ENEMY_HOSTILITY,
-                  )
-                : {
-                    ...opp,
+                ? safeApplyEnemyHostilityDelta(opp, -reduction, hostilityReliefByUid)
+                : safePatchUnit(opp, {
                     hostility: Math.max(
                       0,
                       clampInt(
@@ -1251,7 +1246,7 @@ export function executeStructuredSkillEffects(
                         MAX_SAFE_EFFECT_VALUE,
                       ) - reduction,
                     ),
-                  };
+                  });
           }
         }
         break;
@@ -2265,7 +2260,7 @@ function createEmptyEchoDischargeResult(): EchoDischargeResult {
   };
 }
 
-function safePatchUnit(
+export function safePatchUnit(
   unit: CreatureInstance,
   patch: Partial<CreatureInstance>,
 ): CreatureInstance {
@@ -2273,6 +2268,18 @@ function safePatchUnit(
     return { ...unit, ...patch };
   } catch {
     return unit;
+  }
+}
+
+function safeApplyEnemyHostilityDelta(
+  enemy: CreatureInstance,
+  delta: number,
+  reliefByUid?: Map<string, number>,
+): CreatureInstance {
+  try {
+    return applyEnemyHostilityDelta(enemy, delta, reliefByUid, MAX_SAFE_ENEMY_HOSTILITY);
+  } catch {
+    return enemy;
   }
 }
 

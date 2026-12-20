@@ -1144,4 +1144,194 @@ describe('[R151-6 R2] 02fc367f red-team hardening (4 P1 + 4 P2)', () => {
     );
     expect(cleanedRes.enemies[0]!.statuses).toEqual([{ id: STATUS_VULNERABLE, stacks: 1, duration: 0 }]);
   });
+
+  it('19. [P2-R2-1] guards throwing enumerable getters on unit spreads and applyEnemyHostilityDelta across effects & passives', () => {
+    const makeThrowingUnit = (overrides: Partial<CreatureInstance> = {}): CreatureInstance => {
+      const unit = makeUnit(overrides);
+      Object.defineProperty(unit, 'hostileTrap', {
+        enumerable: true,
+        get() {
+          throw new Error('throwing_enumerable_getter');
+        },
+      });
+      return unit;
+    };
+
+    // 19a. effects.ts: shield (ally_all & self), heal, detonate_status (self & target shield), gain_charge, strip_shield, calm_hostility (player & enemy)
+    const throwingCaster = makeThrowingUnit({
+      uid: 'p_trap',
+      hp: 30,
+      maxHp: 60,
+      shield: 5,
+      charge: 1,
+      maxCharge: 4,
+      statuses: [{ id: STATUS_EMBER, stacks: 2, duration: 0 }],
+    });
+    const throwingEnemy = makeThrowingUnit({
+      uid: 'e_trap',
+      hp: 60,
+      maxHp: 60,
+      shield: 10,
+      hostility: 30,
+      statuses: [{ id: STATUS_CORRODE, stacks: 2, duration: 0 }],
+    });
+
+    expect(() =>
+      executeStructuredSkillEffects(
+        makeStructuredParams({
+          skillTarget: 'ally_all',
+          partyMembers: [throwingCaster],
+          enemies: [throwingEnemy],
+          effects: [
+            { kind: 'shield', power: 10 },
+            { kind: 'heal', power: 10 },
+            { kind: 'gain_charge', amount: 1 },
+            { kind: 'detonate_status', statusId: STATUS_EMBER, from: 'self', consumeAll: true, powerPerStack: 5, bonusEffect: 'shield' },
+            { kind: 'detonate_status', statusId: STATUS_CORRODE, from: 'target', consumeAll: true, powerPerStack: 5, bonusEffect: 'shield' },
+            { kind: 'strip_shield', power: 5 },
+            { kind: 'calm_hostility', delta: -10 },
+          ],
+        }),
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      executeStructuredSkillEffects(
+        makeStructuredParams({
+          casterSide: 'enemy',
+          skillTarget: 'enemy_active',
+          partyMembers: [throwingCaster],
+          enemies: [throwingEnemy],
+          effects: [
+            { kind: 'shield', power: 5 },
+            { kind: 'calm_hostility', delta: -10 },
+          ],
+        }),
+      ),
+    ).not.toThrow();
+
+    // 19b. passives.ts: charge cost, hp_pct cost, and explicit chargeGain on a unit with a throwing enumerable getter
+    const chargeCostPassive: SkillDef = {
+      id: 'r151_6_r3_charge_passive',
+      name: 'R3 Charge Passive',
+      description: 'Spends charge and grants chargeGain.',
+      element: 'water',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 15,
+      chargeGain: 1,
+      cost: { type: 'charge', amount: 1 },
+      effects: [{ kind: 'damage', power: 15 }],
+    };
+    const hpCostPassive: SkillDef = {
+      id: 'r151_6_r3_hp_passive',
+      name: 'R3 HP Passive',
+      description: 'Spends hp_pct and grants chargeGain.',
+      element: 'fire',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 15,
+      chargeGain: 1,
+      cost: { type: 'hp_pct', amount: 1000 },
+      effects: [{ kind: 'damage', power: 15 }],
+    };
+    const r3Pack: ContentPack = {
+      ...r2Pack,
+      skills: [...r2Pack.skills, chargeCostPassive, hpCostPassive],
+    };
+
+    const throwingPassivePlayer = makeThrowingUnit({
+      uid: 'p_trap_pass',
+      hp: 60,
+      maxHp: 60,
+      charge: 2,
+      maxCharge: 4,
+      skillIds: [chargeCostPassive.id, hpCostPassive.id],
+    });
+    const throwingPassiveEnemy = makeThrowingUnit({
+      uid: 'e_trap_pass',
+      hp: 80,
+      maxHp: 80,
+      charge: 2,
+      maxCharge: 4,
+      skillIds: [chargeCostPassive.id],
+    });
+
+    expect(() =>
+      triggerUnitPassives({
+        state: makePassiveState({
+          partyMembers: [throwingPassivePlayer],
+          enemies: [makeUnit({ uid: 'e_ok', hp: 80, maxHp: 80, shield: 0 })],
+        }),
+        ownerSide: 'player',
+        ownerIndex: 0,
+        trigger: 'on_enter',
+        primaryOpponentIndex: 0,
+        depth: 0,
+        content: r3Pack,
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      triggerUnitPassives({
+        state: makePassiveState({
+          partyMembers: [makeUnit({ uid: 'p_ok', hp: 80, maxHp: 80, shield: 0 })],
+          enemies: [throwingPassiveEnemy],
+        }),
+        ownerSide: 'enemy',
+        ownerIndex: 0,
+        trigger: 'on_enter',
+        primaryOpponentIndex: 0,
+        depth: 0,
+        content: r3Pack,
+      }),
+    ).not.toThrow();
+  });
+
+  it('20. [P2-R2-2] triggerHitAndBreakPassives reads partyMembers/enemies safely when state getters throw on subsequent reads', () => {
+    const party = [makeUnit({ uid: 'p1', hp: 60, maxHp: 60, skillIds: [] })];
+    const enemies = [makeUnit({ uid: 'e1', hp: 60, maxHp: 60, skillIds: [] })];
+
+    let partyReads = 0;
+    let enemyReads = 0;
+    const hostileState = {
+      activeIndex: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      activeFainted: false,
+      events: [] as SimEvent[],
+      onHitTriggeredUids: new Set<string>(),
+      get partyMembers() {
+        partyReads += 1;
+        if (partyReads > 1) {
+          throw new Error('second_party_read_boom');
+        }
+        return party;
+      },
+      get enemies() {
+        enemyReads += 1;
+        if (enemyReads > 1) {
+          throw new Error('second_enemy_read_boom');
+        }
+        return enemies;
+      },
+    } as unknown as PassiveExecutionState;
+
+    expect(() =>
+      triggerHitAndBreakPassives({
+        state: hostileState,
+        attackerSide: 'player',
+        attackerIndex: 0,
+        brokenTargetIndices: [0],
+        damagedTargetIndices: [0],
+        depth: 0,
+        content: r2Pack,
+      }),
+    ).not.toThrow();
+  });
 });

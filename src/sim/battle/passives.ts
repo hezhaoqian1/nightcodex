@@ -23,6 +23,7 @@ import {
   safeGetStatusStacks,
   safeHasOwn,
   safeIsArray,
+  safePatchUnit,
   safeProp,
   safePushEvent,
   safeSetAdd,
@@ -491,7 +492,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       const amt = clampNonNegInt(costAmount, 100);
       const rawCharge = safeProp(updatedOwner, 'charge');
       const baseCharge = typeof rawCharge === 'number' && Number.isFinite(rawCharge) ? Math.floor(rawCharge) : 0;
-      updatedOwner = { ...updatedOwner, charge: Math.max(0, baseCharge - amt) };
+      updatedOwner = safePatchUnit(updatedOwner, { charge: Math.max(0, baseCharge - amt) });
     } else if (costType === 'hp_pct' && cost !== undefined) {
       const hpCost = computePassiveHpCost(updatedOwner, cost);
       const curOwnerHp = safeFiniteNumber(safeProp(updatedOwner, 'hp'), 0);
@@ -506,7 +507,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             : 1;
         const nextHp = Math.max(1, recoilFloor, curOwnerHp - hpCost);
         const actualRecoil = curOwnerHp - nextHp;
-        updatedOwner = { ...updatedOwner, hp: nextHp };
+        updatedOwner = safePatchUnit(updatedOwner, { hp: nextHp });
         if (actualRecoil > 0) {
           safePushEvent(events, {
             type: 'status_damage',
@@ -724,20 +725,22 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
         if (isLivingUnit(afterOwner) && safeGetStatusStacks(afterOwner, STATUS_CHARGE_LOCK) === 0) {
           const maxC = clampNonNegInt(safeProp(afterOwner, 'maxCharge'), 1000000);
           const curC = clampNonNegInt(safeProp(afterOwner, 'charge'), 1000000);
-          postParty = replaceUnitAtBounded(postParty, ownerIndex, {
-            ...afterOwner,
-            charge: Math.min(maxC, curC + explicitChargeGain),
-          });
+          postParty = replaceUnitAtBounded(
+            postParty,
+            ownerIndex,
+            safePatchUnit(afterOwner, { charge: Math.min(maxC, curC + explicitChargeGain) }),
+          );
         }
       } else {
         const afterOwner = safeUnitAt(postEnemies, ownerIndex);
         if (isLivingUnit(afterOwner) && safeGetStatusStacks(afterOwner, STATUS_CHARGE_LOCK) === 0) {
           const maxC = clampNonNegInt(safeProp(afterOwner, 'maxCharge'), 1000000);
           const curC = clampNonNegInt(safeProp(afterOwner, 'charge'), 1000000);
-          postEnemies = replaceUnitAtBounded(postEnemies, ownerIndex, {
-            ...afterOwner,
-            charge: Math.min(maxC, curC + explicitChargeGain),
-          });
+          postEnemies = replaceUnitAtBounded(
+            postEnemies,
+            ownerIndex,
+            safePatchUnit(afterOwner, { charge: Math.min(maxC, curC + explicitChargeGain) }),
+          );
         }
       }
     }
@@ -829,6 +832,19 @@ export function triggerHitAndBreakPassives(
     }
   }
   const defenderSide: 'player' | 'enemy' = attackerSide === 'player' ? 'enemy' : 'player';
+  let curParty = rawParty as readonly CreatureInstance[];
+  let curEnemies = rawEnemies as readonly CreatureInstance[];
+
+  const syncCurRosters = (nextState: PassiveExecutionState): void => {
+    const nextParty = safeProp(nextState, 'partyMembers');
+    if (safeIsArray(nextParty)) {
+      curParty = nextParty as readonly CreatureInstance[];
+    }
+    const nextEnemies = safeProp(nextState, 'enemies');
+    if (safeIsArray(nextEnemies)) {
+      curEnemies = nextEnemies as readonly CreatureInstance[];
+    }
+  };
 
   const brokenIndices: number[] = [];
   forEachBoundedArrayItem(safeProp(params, 'brokenTargetIndices'), MAX_PASSIVE_EFFECTS, (idx) => {
@@ -838,7 +854,7 @@ export function triggerHitAndBreakPassives(
   });
   for (let i = 0; i < brokenIndices.length; i += 1) {
     const brokenIdx = brokenIndices[i]!;
-    if (!hasLivingUnit(cur.partyMembers) || !hasLivingUnit(cur.enemies)) {
+    if (!hasLivingUnit(curParty) || !hasLivingUnit(curEnemies)) {
       break;
     }
     cur = triggerUnitPassives({
@@ -850,6 +866,7 @@ export function triggerHitAndBreakPassives(
       depth: rawDepth,
       content: rawContent,
     });
+    syncCurRosters(cur);
   }
 
   const damagedIndices: number[] = [];
@@ -860,10 +877,10 @@ export function triggerHitAndBreakPassives(
   });
   for (let i = 0; i < damagedIndices.length; i += 1) {
     const damagedIdx = damagedIndices[i]!;
-    if (!hasLivingUnit(cur.partyMembers) || !hasLivingUnit(cur.enemies)) {
+    if (!hasLivingUnit(curParty) || !hasLivingUnit(curEnemies)) {
       break;
     }
-    const defenders = defenderSide === 'player' ? cur.partyMembers : cur.enemies;
+    const defenders = defenderSide === 'player' ? curParty : curEnemies;
     const defender = safeUnitAt(defenders, damagedIdx);
     const defUid = defender != null ? safeProp(defender, 'uid') : undefined;
     if (
@@ -881,6 +898,7 @@ export function triggerHitAndBreakPassives(
       depth: rawDepth,
       content: rawContent,
     });
+    syncCurRosters(cur);
   }
 
   return cur;
