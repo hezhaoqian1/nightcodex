@@ -26,6 +26,10 @@ export const MAX_SAFE_JSON_SCAN_DEPTH = 32 as const;
 export const MAX_SAFE_META_ARRAY_SCAN = 4096 as const;
 export const MAX_SAFE_ID_LIST_SCAN = 1024 as const;
 const MAX_SAFE_UNSAFE_KEY_ARRAY_LEN = 65536 as const;
+const MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS = 8192 as const;
+const MAX_SAFE_UNSAFE_KEY_NODES = 200_000 as const;
+const MAX_SAFE_META_SNAPSHOT_NODES = 200_000 as const;
+const MAX_SAFE_META_SNAPSHOT_STRING_LEN = 524_288 as const;
 
 export const DIFFICULTY_IDS = ['standard', 'ashen', 'abyssal'] as const;
 export type DifficultyId = (typeof DIFFICULTY_IDS)[number];
@@ -128,35 +132,94 @@ export function isUnsafeKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
 
+const READ_FAILED = Symbol('read_failed');
+
+const INVALID_CHRONICLE_ENTRY_SENTINEL: RunChronicleEntry = {
+  runNumber: 0,
+  seed: 0,
+  difficulty: 'standard',
+  outcome: 'defeat',
+  maxFloor: 0,
+  turns: 0,
+  defeatedCount: 0,
+  bondedCount: 0,
+  partySpeciesIds: [''],
+  relicIds: [''],
+};
+
+const INVALID_DIFFICULTY_RECORD_SENTINEL: DifficultyClearRecord = {
+  runs: 0,
+  victories: 0,
+  currentStreak: 0,
+  bestStreak: 0,
+  bestFloor: 0,
+};
+
+function safeReadProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null) {
+    return undefined;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadOwnIndex(list: readonly unknown[], index: number): unknown {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(list, index)) {
+      return READ_FAILED;
+    }
+    return list[index];
+  } catch {
+    return READ_FAILED;
+  }
+}
+
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const proto: unknown = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) {
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return false;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(value, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(value, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(value, 'prototype')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
     return false;
   }
-  if (
-    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(value, 'prototype')
-  ) {
-    return false;
-  }
-  return true;
 }
 
 export function hasOnlyAllowedKeys(
   record: Record<string, unknown>,
   allowed: ReadonlySet<string>,
 ): boolean {
-  const keys = Object.keys(record);
-  for (let i = 0; i < keys.length; i += 1) {
-    if (!allowed.has(keys[i]!)) {
-      return false;
-    }
+  if (typeof record !== 'object' || record === null) {
+    return false;
   }
-  return true;
+  try {
+    const keys = Object.keys(record);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (!allowed.has(keys[i]!)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function readBoundedArrayLength(value: unknown, maxLen: number): number | null {
@@ -182,50 +245,315 @@ export function readBoundedArrayLength(value: unknown, maxLen: number): number |
   }
 }
 
-export function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
-  if (depth > MAX_SAFE_JSON_SCAN_DEPTH || typeof value !== 'object' || value === null) {
-    return depth > MAX_SAFE_JSON_SCAN_DEPTH;
+function scanUnsafeOwnKey(
+  value: unknown,
+  depth: number,
+  ancestors: Set<object>,
+  cleanSubtreeHeight: Map<object, number>,
+  budget: { nodes: number },
+): number {
+  if (
+    typeof depth !== 'number' ||
+    !Number.isSafeInteger(depth) ||
+    depth < 0 ||
+    depth > MAX_SAFE_JSON_SCAN_DEPTH
+  ) {
+    return -1;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return 0;
+  }
+  const obj = value as object;
+  if (ancestors.has(obj)) {
+    return -1;
+  }
+  const cachedHeight = cleanSubtreeHeight.get(obj);
+  if (cachedHeight !== undefined) {
+    return depth + cachedHeight > MAX_SAFE_JSON_SCAN_DEPTH ? -1 : cachedHeight;
+  }
+  budget.nodes += 1;
+  if (budget.nodes > MAX_SAFE_UNSAFE_KEY_NODES) {
+    return -1;
   }
   let isArr: boolean;
   try {
     if (
-      Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-      Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-      Object.prototype.hasOwnProperty.call(value, 'prototype')
+      Object.prototype.hasOwnProperty.call(obj, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(obj, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(obj, 'prototype')
     ) {
-      return true;
+      return -1;
     }
-    isArr = Array.isArray(value);
+    const proto: unknown = Object.getPrototypeOf(obj);
+    isArr = Array.isArray(obj);
+    if (isArr && proto !== Array.prototype) {
+      return -1;
+    }
   } catch {
-    return true;
+    return -1;
   }
   if (isArr) {
-    const len = readBoundedArrayLength(value, MAX_SAFE_UNSAFE_KEY_ARRAY_LEN);
+    const len = readBoundedArrayLength(obj, MAX_SAFE_UNSAFE_KEY_ARRAY_LEN);
     if (len === null) {
-      return true;
+      return -1;
     }
-    const list = value as readonly unknown[];
-    for (let i = 0; i < len; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+  }
+  let names: string[];
+  try {
+    names = Object.getOwnPropertyNames(obj);
+  } catch {
+    return -1;
+  }
+  if (!isArr && names.length > MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS) {
+    return -1;
+  }
+  budget.nodes += names.length;
+  if (budget.nodes > MAX_SAFE_UNSAFE_KEY_NODES) {
+    return -1;
+  }
+  ancestors.add(obj);
+  let maxChildHeight = 0;
+  try {
+    for (let i = 0; i < names.length; i += 1) {
+      const key = names[i]!;
+      if (isArr && key === 'length') {
         continue;
       }
-      if (containsUnsafeOwnKey(list[i], depth + 1)) {
-        return true;
+      if (isUnsafeKey(key)) {
+        return -1;
+      }
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(obj, key);
+      } catch {
+        return -1;
+      }
+      if (desc === undefined) {
+        continue;
+      }
+      if (desc.get !== undefined || desc.set !== undefined) {
+        return -1;
+      }
+      let propVal: unknown = desc.value;
+      if (desc.enumerable === true) {
+        try {
+          const liveVal = (obj as Record<string, unknown>)[key];
+          if (!Object.is(liveVal, desc.value)) {
+            return -1;
+          }
+          propVal = liveVal;
+        } catch {
+          return -1;
+        }
+      }
+      const childHeight = scanUnsafeOwnKey(
+        propVal,
+        depth + 1,
+        ancestors,
+        cleanSubtreeHeight,
+        budget,
+      );
+      if (childHeight < 0) {
+        return -1;
+      }
+      if (childHeight + 1 > maxChildHeight) {
+        maxChildHeight = childHeight + 1;
       }
     }
-    return false;
+  } finally {
+    ancestors.delete(obj);
   }
-  const keys = Object.keys(value);
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i]!;
-    if (isUnsafeKey(key)) {
-      return true;
+  cleanSubtreeHeight.set(obj, maxChildHeight);
+  return maxChildHeight;
+}
+
+export function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
+  return (
+    scanUnsafeOwnKey(value, depth, new Set<object>(), new Map<object, number>(), { nodes: 0 }) < 0
+  );
+}
+
+const ARRAY_INDEX_KEY_RE = /^(0|[1-9]\d*)$/;
+
+function snapshotPlainMetaNode(
+  value: unknown,
+  depth: number,
+  ancestors: Set<object>,
+  budget: { nodes: number },
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (value === null || value === undefined) {
+    return { ok: true, value };
+  }
+  const t = typeof value;
+  if (t === 'boolean') {
+    return { ok: true, value };
+  }
+  if (t === 'number') {
+    return Number.isFinite(value) ? { ok: true, value } : { ok: false };
+  }
+  if (t === 'string') {
+    return (value as string).length <= MAX_SAFE_META_SNAPSHOT_STRING_LEN
+      ? { ok: true, value }
+      : { ok: false };
+  }
+  if (t !== 'object') {
+    return { ok: false };
+  }
+  if (depth > MAX_SAFE_JSON_SCAN_DEPTH) {
+    return { ok: false };
+  }
+  const obj = value as object;
+  if (ancestors.has(obj)) {
+    return { ok: false };
+  }
+  let isArr: boolean;
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(obj, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(obj, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(obj, 'prototype')
+    ) {
+      return { ok: false };
     }
-    if (containsUnsafeOwnKey((value as Record<string, unknown>)[key], depth + 1)) {
-      return true;
+    isArr = Array.isArray(obj);
+    if (isArr && Object.getPrototypeOf(obj) !== Array.prototype) {
+      return { ok: false };
+    }
+  } catch {
+    return { ok: false };
+  }
+
+  if (isArr) {
+    const len = readBoundedArrayLength(obj, MAX_SAFE_META_ARRAY_SCAN);
+    if (len === null) {
+      return { ok: false };
+    }
+    budget.nodes += len + 1;
+    if (budget.nodes > MAX_SAFE_META_SNAPSHOT_NODES) {
+      return { ok: false };
+    }
+    let ownNames: string[];
+    try {
+      ownNames = Object.getOwnPropertyNames(obj);
+    } catch {
+      return { ok: false };
+    }
+    // Dense arrays have exact own property names: '0'..'len-1' plus 'length'
+    if (ownNames.length !== len + 1) {
+      return { ok: false };
+    }
+    for (let i = 0; i < ownNames.length; i += 1) {
+      const k = ownNames[i]!;
+      if (k === 'length') {
+        continue;
+      }
+      if (!ARRAY_INDEX_KEY_RE.test(k)) {
+        return { ok: false };
+      }
+      const idx = Number(k);
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) {
+        return { ok: false };
+      }
+    }
+    ancestors.add(obj);
+    try {
+      const out = new Array<unknown>(len);
+      for (let i = 0; i < len; i += 1) {
+        let desc: PropertyDescriptor | undefined;
+        try {
+          desc = Object.getOwnPropertyDescriptor(obj, i);
+        } catch {
+          return { ok: false };
+        }
+        if (
+          desc === undefined ||
+          desc.get !== undefined ||
+          desc.set !== undefined ||
+          desc.enumerable !== true
+        ) {
+          return { ok: false };
+        }
+        let liveVal: unknown;
+        try {
+          liveVal = (obj as readonly unknown[])[i];
+        } catch {
+          return { ok: false };
+        }
+        if (!Object.is(liveVal, desc.value)) {
+          return { ok: false };
+        }
+        const child = snapshotPlainMetaNode(liveVal, depth + 1, ancestors, budget);
+        if (!child.ok) {
+          return { ok: false };
+        }
+        out[i] = child.value;
+      }
+      return { ok: true, value: out };
+    } finally {
+      ancestors.delete(obj);
     }
   }
-  return false;
+
+  if (!isPlainRecord(obj)) {
+    return { ok: false };
+  }
+  let names: string[];
+  try {
+    names = Object.getOwnPropertyNames(obj);
+  } catch {
+    return { ok: false };
+  }
+  budget.nodes += names.length + 1;
+  if (budget.nodes > MAX_SAFE_META_SNAPSHOT_NODES) {
+    return { ok: false };
+  }
+  ancestors.add(obj);
+  try {
+    const out: Record<string, unknown> = {};
+    for (let i = 0; i < names.length; i += 1) {
+      const key = names[i]!;
+      if (isUnsafeKey(key)) {
+        return { ok: false };
+      }
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(obj, key);
+      } catch {
+        return { ok: false };
+      }
+      if (
+        desc === undefined ||
+        desc.get !== undefined ||
+        desc.set !== undefined ||
+        desc.enumerable !== true
+      ) {
+        return { ok: false };
+      }
+      let liveVal: unknown;
+      try {
+        liveVal = (obj as Record<string, unknown>)[key];
+      } catch {
+        return { ok: false };
+      }
+      if (!Object.is(liveVal, desc.value)) {
+        return { ok: false };
+      }
+      const child = snapshotPlainMetaNode(liveVal, depth + 1, ancestors, budget);
+      if (!child.ok) {
+        return { ok: false };
+      }
+      out[key] = child.value;
+    }
+    return { ok: true, value: out };
+  } finally {
+    ancestors.delete(obj);
+  }
+}
+
+export function snapshotPlainMetaValue(
+  value: unknown,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  return snapshotPlainMetaNode(value, 0, new Set<object>(), { nodes: 0 });
 }
 
 export function isSafeInt(value: unknown): value is number {
@@ -268,34 +596,42 @@ export function isValidNonEmptyId(value: unknown): value is string {
   return isValidBoundedId(value, MAX_ID_LENGTH);
 }
 
+export function snapshotValidSafeIdArray(
+  value: unknown,
+  requireUnique = false,
+  maxItems: number = MAX_ID_ARRAY_LEN,
+  maxIdLen: number = MAX_ID_LENGTH,
+): readonly string[] | null {
+  const len = readBoundedArrayLength(value, maxItems);
+  if (len === null) {
+    return null;
+  }
+  const list = value as readonly unknown[];
+  const seen = requireUnique ? new Set<string>() : null;
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const item = safeReadOwnIndex(list, i);
+    if (item === READ_FAILED || !isValidBoundedId(item, maxIdLen)) {
+      return null;
+    }
+    if (seen !== null) {
+      if (seen.has(item)) {
+        return null;
+      }
+      seen.add(item);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
 export function isValidSafeIdArray(
   value: unknown,
   requireUnique = false,
   maxItems: number = MAX_ID_ARRAY_LEN,
   maxIdLen: number = MAX_ID_LENGTH,
 ): value is readonly string[] {
-  const len = readBoundedArrayLength(value, maxItems);
-  if (len === null) {
-    return false;
-  }
-  const list = value as readonly unknown[];
-  const seen = requireUnique ? new Set<string>() : null;
-  for (let i = 0; i < len; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(list, i)) {
-      return false;
-    }
-    const item = list[i];
-    if (!isValidBoundedId(item, maxIdLen)) {
-      return false;
-    }
-    if (seen !== null) {
-      if (seen.has(item)) {
-        return false;
-      }
-      seen.add(item);
-    }
-  }
-  return true;
+  return snapshotValidSafeIdArray(value, requireUnique, maxItems, maxIdLen) !== null;
 }
 
 // ---------------------------------------------------------------------------
@@ -310,43 +646,47 @@ export function isValidChronicleEntry(value: unknown): value is RunChronicleEntr
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_CHRONICLE_ENTRY_KEYS)) {
     return false;
   }
-  const runNumber = value['runNumber'];
-  const seed = value['seed'];
-  const difficulty = value['difficulty'];
-  const outcome = value['outcome'];
-  const maxFloor = value['maxFloor'];
-  const turns = value['turns'];
-  const defeatedCount = value['defeatedCount'];
-  const bondedCount = value['bondedCount'];
-  const partySpeciesIds = value['partySpeciesIds'];
-  const relicIds = value['relicIds'];
-  const finalFoeSpeciesId = value['finalFoeSpeciesId'];
-  const recordedOrder = value['recordedOrder'];
+  try {
+    const runNumber = value['runNumber'];
+    const seed = value['seed'];
+    const difficulty = value['difficulty'];
+    const outcome = value['outcome'];
+    const maxFloor = value['maxFloor'];
+    const turns = value['turns'];
+    const defeatedCount = value['defeatedCount'];
+    const bondedCount = value['bondedCount'];
+    const partySpeciesIds = value['partySpeciesIds'];
+    const relicIds = value['relicIds'];
+    const finalFoeSpeciesId = value['finalFoeSpeciesId'];
+    const recordedOrder = value['recordedOrder'];
 
-  if (
-    !isBoundedPositiveInt(runNumber) ||
-    !isNonNegSafeInt(seed) ||
-    !isValidDifficultyId(difficulty) ||
-    (outcome !== 'victory' && outcome !== 'defeat') ||
-    !isBoundedPositiveInt(maxFloor, MAX_CHRONICLE_FLOOR) ||
-    !isBoundedNonNegInt(turns) ||
-    !isBoundedNonNegInt(defeatedCount) ||
-    !isBoundedNonNegInt(bondedCount) ||
-    !isValidSafeIdArray(partySpeciesIds, false, MAX_CHRONICLE_PARTY_LEN, MAX_CHRONICLE_ID_LEN) ||
-    !isValidSafeIdArray(relicIds, false, MAX_CHRONICLE_RELICS_LEN, MAX_CHRONICLE_ID_LEN)
-  ) {
+    if (
+      !isBoundedPositiveInt(runNumber) ||
+      !isNonNegSafeInt(seed) ||
+      !isValidDifficultyId(difficulty) ||
+      (outcome !== 'victory' && outcome !== 'defeat') ||
+      !isBoundedPositiveInt(maxFloor, MAX_CHRONICLE_FLOOR) ||
+      !isBoundedNonNegInt(turns) ||
+      !isBoundedNonNegInt(defeatedCount) ||
+      !isBoundedNonNegInt(bondedCount) ||
+      !isValidSafeIdArray(partySpeciesIds, false, MAX_CHRONICLE_PARTY_LEN, MAX_CHRONICLE_ID_LEN) ||
+      !isValidSafeIdArray(relicIds, false, MAX_CHRONICLE_RELICS_LEN, MAX_CHRONICLE_ID_LEN)
+    ) {
+      return false;
+    }
+    if (
+      finalFoeSpeciesId !== undefined &&
+      !isValidBoundedId(finalFoeSpeciesId, MAX_CHRONICLE_ID_LEN)
+    ) {
+      return false;
+    }
+    if (recordedOrder !== undefined && !isNonNegSafeInt(recordedOrder)) {
+      return false;
+    }
+    return true;
+  } catch {
     return false;
   }
-  if (
-    finalFoeSpeciesId !== undefined &&
-    !isValidBoundedId(finalFoeSpeciesId, MAX_CHRONICLE_ID_LEN)
-  ) {
-    return false;
-  }
-  if (recordedOrder !== undefined && !isNonNegSafeInt(recordedOrder)) {
-    return false;
-  }
-  return true;
 }
 
 export function isValidRunChronicle(value: unknown): value is readonly RunChronicleEntry[] {
@@ -356,7 +696,8 @@ export function isValidRunChronicle(value: unknown): value is readonly RunChroni
   }
   const list = value as readonly unknown[];
   for (let i = 0; i < len; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(list, i) || !isValidChronicleEntry(list[i])) {
+    const item = safeReadOwnIndex(list, i);
+    if (item === READ_FAILED || !isValidChronicleEntry(item)) {
       return false;
     }
   }
@@ -367,55 +708,63 @@ export function isValidDifficultyClearRecord(value: unknown): value is Difficult
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_DIFFICULTY_RECORD_KEYS)) {
     return false;
   }
-  const runs = value['runs'];
-  const victories = value['victories'];
-  const currentStreak = value['currentStreak'];
-  const bestStreak = value['bestStreak'];
-  const bestFloor = value['bestFloor'];
-  const fastestVictoryTurns = value['fastestVictoryTurns'];
+  try {
+    const runs = value['runs'];
+    const victories = value['victories'];
+    const currentStreak = value['currentStreak'];
+    const bestStreak = value['bestStreak'];
+    const bestFloor = value['bestFloor'];
+    const fastestVictoryTurns = value['fastestVictoryTurns'];
 
-  // Every recorded difficulty entry MUST represent at least 1 real run (`runs >= 1`)
-  // so zero-run entries can never bypass locked-difficulty checks or forge `bestFloor`.
-  if (
-    !isBoundedPositiveInt(runs) ||
-    !isBoundedNonNegInt(victories) ||
-    victories > runs ||
-    !isBoundedNonNegInt(currentStreak) ||
-    !isBoundedNonNegInt(bestStreak) ||
-    currentStreak > bestStreak ||
-    bestStreak > victories ||
-    !isBoundedPositiveInt(bestFloor, MAX_CHRONICLE_FLOOR)
-  ) {
+    // Every recorded difficulty entry MUST represent at least 1 real run (`runs >= 1`)
+    // so zero-run entries can never bypass locked-difficulty checks or forge `bestFloor`.
+    if (
+      !isBoundedPositiveInt(runs) ||
+      !isBoundedNonNegInt(victories) ||
+      victories > runs ||
+      !isBoundedNonNegInt(currentStreak) ||
+      !isBoundedNonNegInt(bestStreak) ||
+      currentStreak > bestStreak ||
+      bestStreak > victories ||
+      !isBoundedPositiveInt(bestFloor, MAX_CHRONICLE_FLOOR)
+    ) {
+      return false;
+    }
+    if (victories === 0) {
+      return fastestVictoryTurns === undefined;
+    }
+    if (fastestVictoryTurns !== undefined && !isBoundedNonNegInt(fastestVictoryTurns)) {
+      return false;
+    }
+    return true;
+  } catch {
     return false;
   }
-  if (victories === 0) {
-    return fastestVictoryTurns === undefined;
-  }
-  if (fastestVictoryTurns !== undefined && !isBoundedNonNegInt(fastestVictoryTurns)) {
-    return false;
-  }
-  return true;
 }
 
 export function isValidDifficultyRecords(value: unknown): value is DifficultyRecordsMap {
   if (!isPlainRecord(value)) {
     return false;
   }
-  const keys = Object.keys(value);
-  if (keys.length > DIFFICULTY_IDS.length) {
+  try {
+    const keys = Object.keys(value);
+    if (keys.length > DIFFICULTY_IDS.length) {
+      return false;
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (!isValidDifficultyId(key)) {
+        return false;
+      }
+      const record = Object.prototype.hasOwnProperty.call(value, key) ? value[key] : undefined;
+      if (!isValidDifficultyClearRecord(record)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
     return false;
   }
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i]!;
-    if (!isValidDifficultyId(key)) {
-      return false;
-    }
-    const record = Object.prototype.hasOwnProperty.call(value, key) ? value[key] : undefined;
-    if (!isValidDifficultyClearRecord(record)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 export function isConsistentRunChronicle(
@@ -425,18 +774,36 @@ export function isConsistentRunChronicle(
   runsAttempted: number,
   authDifficultySet?: ReadonlySet<string>,
 ): boolean {
-  if (chronicle.length > 0 && runsAttempted < 1) {
+  const len = readBoundedArrayLength(chronicle, MAX_SAFE_META_ARRAY_SCAN);
+  if (len === null) {
     return false;
   }
-  for (let i = 0; i < chronicle.length; i += 1) {
-    const entry = chronicle[i]!;
-    if (entry.maxFloor > bestFloor) {
+  if (len > 0 && runsAttempted < 1) {
+    return false;
+  }
+  const list = chronicle as readonly unknown[];
+  for (let i = 0; i < len; i += 1) {
+    const rawEntry = safeReadOwnIndex(list, i);
+    if (rawEntry === READ_FAILED || !isPlainRecord(rawEntry)) {
       return false;
     }
-    if (entry.outcome === 'victory' && runsCompleted < 1) {
-      return false;
-    }
-    if (authDifficultySet !== undefined && !authDifficultySet.has(entry.difficulty)) {
+    try {
+      const maxFloor = rawEntry['maxFloor'];
+      const outcome = rawEntry['outcome'];
+      const difficulty = rawEntry['difficulty'];
+      if (typeof maxFloor !== 'number' || !Number.isFinite(maxFloor) || maxFloor > bestFloor) {
+        return false;
+      }
+      if (outcome === 'victory' && runsCompleted < 1) {
+        return false;
+      }
+      if (
+        authDifficultySet !== undefined &&
+        (typeof difficulty !== 'string' || !authDifficultySet.has(difficulty))
+      ) {
+        return false;
+      }
+    } catch {
       return false;
     }
   }
@@ -450,22 +817,46 @@ export function isConsistentDifficultyRecords(
   runsAttempted: number,
   authDifficultySet?: ReadonlySet<string>,
 ): boolean {
+  if (!isPlainRecord(records)) {
+    return false;
+  }
   let totalRuns = 0;
   let totalVictories = 0;
   for (const diff of DIFFICULTY_IDS) {
-    const rec = Object.prototype.hasOwnProperty.call(records, diff) ? records[diff] : undefined;
+    let rec: unknown;
+    try {
+      rec = Object.prototype.hasOwnProperty.call(records, diff) ? records[diff] : undefined;
+    } catch {
+      return false;
+    }
     if (rec === undefined) {
       continue;
     }
-    if (!isBoundedPositiveInt(rec.runs) || rec.bestFloor > bestFloor) {
+    if (!isPlainRecord(rec)) {
       return false;
     }
-    if (authDifficultySet !== undefined && !authDifficultySet.has(diff)) {
-      return false;
-    }
-    totalRuns += rec.runs;
-    totalVictories += rec.victories;
-    if (totalRuns > runsAttempted || totalVictories > runsCompleted) {
+    try {
+      const runs = rec['runs'];
+      const recBestFloor = rec['bestFloor'];
+      const victories = rec['victories'];
+      if (
+        !isBoundedPositiveInt(runs) ||
+        typeof recBestFloor !== 'number' ||
+        !Number.isFinite(recBestFloor) ||
+        recBestFloor > bestFloor ||
+        !isBoundedNonNegInt(victories)
+      ) {
+        return false;
+      }
+      if (authDifficultySet !== undefined && !authDifficultySet.has(diff)) {
+        return false;
+      }
+      totalRuns += runs;
+      totalVictories += victories;
+      if (totalRuns > runsAttempted || totalVictories > runsCompleted) {
+        return false;
+      }
+    } catch {
       return false;
     }
   }
@@ -481,30 +872,53 @@ function cloneBoundedChronicleIdArray(value: unknown, maxLen: number): readonly 
   const list = value as readonly unknown[];
   const out: string[] = [];
   for (let i = 0; i < len; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(list, i)) {
+    const item = safeReadOwnIndex(list, i);
+    if (item === READ_FAILED || typeof item !== 'string') {
       out.push('');
       continue;
     }
-    out.push(list[i] as string);
+    out.push(item);
   }
   return out;
 }
 
 export function cloneChronicleEntry(entry: RunChronicleEntry): RunChronicleEntry {
-  return {
-    runNumber: entry.runNumber,
-    seed: entry.seed,
-    difficulty: entry.difficulty,
-    outcome: entry.outcome,
-    maxFloor: entry.maxFloor,
-    turns: entry.turns,
-    defeatedCount: entry.defeatedCount,
-    bondedCount: entry.bondedCount,
-    partySpeciesIds: cloneBoundedChronicleIdArray(entry.partySpeciesIds, MAX_CHRONICLE_PARTY_LEN),
-    relicIds: cloneBoundedChronicleIdArray(entry.relicIds, MAX_CHRONICLE_RELICS_LEN),
-    ...(entry.finalFoeSpeciesId !== undefined ? { finalFoeSpeciesId: entry.finalFoeSpeciesId } : {}),
-    ...(entry.recordedOrder !== undefined ? { recordedOrder: entry.recordedOrder } : {}),
-  };
+  if (!isPlainRecord(entry)) {
+    return INVALID_CHRONICLE_ENTRY_SENTINEL;
+  }
+  try {
+    const runNumber = entry.runNumber;
+    const seed = entry.seed;
+    const difficulty = entry.difficulty;
+    const outcome = entry.outcome;
+    const maxFloor = entry.maxFloor;
+    const turns = entry.turns;
+    const defeatedCount = entry.defeatedCount;
+    const bondedCount = entry.bondedCount;
+    const partySpeciesIds = cloneBoundedChronicleIdArray(
+      entry.partySpeciesIds,
+      MAX_CHRONICLE_PARTY_LEN,
+    );
+    const relicIds = cloneBoundedChronicleIdArray(entry.relicIds, MAX_CHRONICLE_RELICS_LEN);
+    const finalFoeSpeciesId = entry.finalFoeSpeciesId;
+    const recordedOrder = entry.recordedOrder;
+    return {
+      runNumber,
+      seed,
+      difficulty,
+      outcome,
+      maxFloor,
+      turns,
+      defeatedCount,
+      bondedCount,
+      partySpeciesIds,
+      relicIds,
+      ...(finalFoeSpeciesId !== undefined ? { finalFoeSpeciesId } : {}),
+      ...(recordedOrder !== undefined ? { recordedOrder } : {}),
+    };
+  } catch {
+    return INVALID_CHRONICLE_ENTRY_SENTINEL;
+  }
 }
 
 export function cloneChronicleEntries(
@@ -517,33 +931,64 @@ export function cloneChronicleEntries(
   const limit = Math.min(len, MAX_CHRONICLE_ENTRIES);
   const out: RunChronicleEntry[] = [];
   for (let i = 0; i < limit; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(entries, i)) {
+    let item: RunChronicleEntry;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(entries, i)) {
+        continue;
+      }
+      item = entries[i]!;
+    } catch {
+      out.push(INVALID_CHRONICLE_ENTRY_SENTINEL);
       continue;
     }
-    out.push(cloneChronicleEntry(entries[i]!));
+    out.push(cloneChronicleEntry(item));
   }
   return out;
 }
 
 export function cloneDifficultyClearRecord(record: DifficultyClearRecord): DifficultyClearRecord {
-  return {
-    runs: record.runs,
-    victories: record.victories,
-    currentStreak: record.currentStreak,
-    bestStreak: record.bestStreak,
-    bestFloor: record.bestFloor,
-    ...(record.victories > 0 && record.fastestVictoryTurns !== undefined
-      ? { fastestVictoryTurns: record.fastestVictoryTurns }
-      : {}),
-  };
+  if (!isPlainRecord(record)) {
+    return INVALID_DIFFICULTY_RECORD_SENTINEL;
+  }
+  try {
+    const runs = record.runs;
+    const victories = record.victories;
+    const currentStreak = record.currentStreak;
+    const bestStreak = record.bestStreak;
+    const bestFloor = record.bestFloor;
+    const fastestVictoryTurns = record.fastestVictoryTurns;
+    return {
+      runs,
+      victories,
+      currentStreak,
+      bestStreak,
+      bestFloor,
+      ...(victories > 0 && fastestVictoryTurns !== undefined
+        ? { fastestVictoryTurns }
+        : {}),
+    };
+  } catch {
+    return INVALID_DIFFICULTY_RECORD_SENTINEL;
+  }
 }
 
 export function cloneDifficultyRecords(records: DifficultyRecordsMap): DifficultyRecordsMap {
+  if (!isPlainRecord(records)) {
+    return {};
+  }
   const cloned: Partial<Record<DifficultyId, DifficultyClearRecord>> = {};
   for (const diff of DIFFICULTY_IDS) {
-    const rec = Object.prototype.hasOwnProperty.call(records, diff) ? records[diff] : undefined;
+    let rec: unknown;
+    try {
+      rec = Object.prototype.hasOwnProperty.call(records, diff) ? records[diff] : undefined;
+    } catch {
+      continue;
+    }
     if (rec !== undefined) {
-      cloned[diff] = cloneDifficultyClearRecord(rec);
+      const clonedRec = cloneDifficultyClearRecord(rec as DifficultyClearRecord);
+      if (isValidDifficultyClearRecord(clonedRec)) {
+        cloned[diff] = clonedRec;
+      }
     }
   }
   return cloned;
@@ -572,20 +1017,20 @@ export function sanitizeChronicleForMeta(
     if (clean.length >= MAX_CHRONICLE_ENTRIES) {
       break;
     }
-    if (!Object.prototype.hasOwnProperty.call(list, i)) {
+    const item = safeReadOwnIndex(list, i);
+    if (item === READ_FAILED || !isValidChronicleEntry(item)) {
       continue;
     }
-    const item = list[i];
-    if (!isValidChronicleEntry(item)) {
-      continue;
+    let passesPreCheck = false;
+    try {
+      passesPreCheck =
+        item.maxFloor <= bestFloor &&
+        !(item.outcome === 'victory' && runsCompleted < 1) &&
+        (authDifficultySet === undefined || authDifficultySet.has(item.difficulty));
+    } catch {
+      passesPreCheck = false;
     }
-    if (item.maxFloor > bestFloor) {
-      continue;
-    }
-    if (item.outcome === 'victory' && runsCompleted < 1) {
-      continue;
-    }
-    if (authDifficultySet !== undefined && !authDifficultySet.has(item.difficulty)) {
+    if (!passesPreCheck) {
       continue;
     }
     const cloned = cloneChronicleEntry(item);
@@ -621,37 +1066,57 @@ export function sanitizeDifficultyRecordsForMeta(
   const maxAllowedFloor = Math.max(1, Math.min(MAX_CHRONICLE_FLOOR, bestFloor));
 
   for (const diff of DIFFICULTY_IDS) {
-    const raw = Object.prototype.hasOwnProperty.call(candidate, diff) ? candidate[diff] : undefined;
+    let raw: unknown;
+    try {
+      raw = Object.prototype.hasOwnProperty.call(candidate, diff) ? candidate[diff] : undefined;
+    } catch {
+      continue;
+    }
     if (!isValidDifficultyClearRecord(raw)) {
       continue;
     }
-    if (authDifficultySet !== undefined && !authDifficultySet.has(diff)) {
+    if (authDifficultySet !== undefined) {
+      let diffAllowed = false;
+      try {
+        diffAllowed = authDifficultySet.has(diff) === true;
+      } catch {
+        diffAllowed = false;
+      }
+      if (!diffAllowed) {
+        continue;
+      }
+    }
+    try {
+      const remainingRuns = Math.max(0, runsAttempted - usedRuns);
+      const remainingVictories = Math.max(0, runsCompleted - usedVictories);
+      const clampedRuns = Math.min(raw.runs, remainingRuns);
+      // Never emit a `runs === 0` entry when earlier difficulties exhaust `runsAttempted`.
+      if (clampedRuns < 1) {
+        continue;
+      }
+      const clampedVictories = Math.min(raw.victories, clampedRuns, remainingVictories);
+      const clampedBestStreak = Math.min(raw.bestStreak, clampedVictories);
+      const clampedCurrentStreak = Math.min(raw.currentStreak, clampedBestStreak);
+      const clampedBestFloor = Math.max(1, Math.min(maxAllowedFloor, raw.bestFloor));
+      const emitted: DifficultyClearRecord = {
+        runs: clampedRuns,
+        victories: clampedVictories,
+        currentStreak: clampedCurrentStreak,
+        bestStreak: clampedBestStreak,
+        bestFloor: clampedBestFloor,
+        ...(clampedVictories > 0 && raw.fastestVictoryTurns !== undefined
+          ? { fastestVictoryTurns: raw.fastestVictoryTurns }
+          : {}),
+      };
+      if (!isValidDifficultyClearRecord(emitted)) {
+        continue;
+      }
+      usedRuns += emitted.runs;
+      usedVictories += emitted.victories;
+      clean[diff] = emitted;
+    } catch {
       continue;
     }
-    const remainingRuns = Math.max(0, runsAttempted - usedRuns);
-    const remainingVictories = Math.max(0, runsCompleted - usedVictories);
-    const clampedRuns = Math.min(raw.runs, remainingRuns);
-    // Never emit a `runs === 0` entry when earlier difficulties exhaust `runsAttempted`.
-    if (clampedRuns < 1) {
-      continue;
-    }
-    const clampedVictories = Math.min(raw.victories, clampedRuns, remainingVictories);
-    const clampedBestStreak = Math.min(raw.bestStreak, clampedVictories);
-    const clampedCurrentStreak = Math.min(raw.currentStreak, clampedBestStreak);
-    const clampedBestFloor = Math.max(1, Math.min(maxAllowedFloor, raw.bestFloor));
-    usedRuns += clampedRuns;
-    usedVictories += clampedVictories;
-
-    clean[diff] = {
-      runs: clampedRuns,
-      victories: clampedVictories,
-      currentStreak: clampedCurrentStreak,
-      bestStreak: clampedBestStreak,
-      bestFloor: clampedBestFloor,
-      ...(clampedVictories > 0 && raw.fastestVictoryTurns !== undefined
-        ? { fastestVictoryTurns: raw.fastestVictoryTurns }
-        : {}),
-    };
   }
   return clean;
 }
@@ -672,17 +1137,17 @@ export function recordRunChronicleEntry(
       if (prevValid.length >= MAX_CHRONICLE_ENTRIES) {
         break;
       }
-      if (!Object.prototype.hasOwnProperty.call(list, i)) {
-        continue;
-      }
-      const item = list[i];
-      if (isValidChronicleEntry(item)) {
+      const item = safeReadOwnIndex(list, i);
+      if (item !== READ_FAILED && isValidChronicleEntry(item)) {
         const cloned = cloneChronicleEntry(item);
         if (isValidChronicleEntry(cloned)) {
           prevValid.push(cloned);
         }
       }
     }
+  }
+  if (!isValidChronicleEntry(entry)) {
+    return prevValid.slice(0, MAX_CHRONICLE_ENTRIES);
   }
   const nextEntry = cloneChronicleEntry(entry);
   if (!isValidChronicleEntry(nextEntry)) {
@@ -707,27 +1172,52 @@ export function updateDifficultyRecords(
   const next: Partial<Record<DifficultyId, DifficultyClearRecord>> = {};
   if (prevRecords !== undefined && isPlainRecord(prevRecords)) {
     for (const diff of DIFFICULTY_IDS) {
-      const existing = Object.prototype.hasOwnProperty.call(prevRecords, diff)
-        ? prevRecords[diff]
-        : undefined;
+      let existing: unknown;
+      try {
+        existing = Object.prototype.hasOwnProperty.call(prevRecords, diff)
+          ? prevRecords[diff]
+          : undefined;
+      } catch {
+        continue;
+      }
       if (isValidDifficultyClearRecord(existing)) {
-        next[diff] = cloneDifficultyClearRecord(existing);
+        const clonedExisting = cloneDifficultyClearRecord(existing);
+        if (isValidDifficultyClearRecord(clonedExisting)) {
+          next[diff] = clonedExisting;
+        }
       }
     }
   }
-  const diff: DifficultyId = isValidDifficultyId(update.difficulty)
-    ? update.difficulty
+  let rawUpdateDifficulty: unknown;
+  let rawUpdateOutcome: unknown;
+  let rawUpdateMaxFloor: unknown;
+  let rawUpdateTurns: unknown;
+  try {
+    if (typeof update !== 'object' || update === null || Array.isArray(update)) {
+      return cloneDifficultyRecords(next);
+    }
+    rawUpdateDifficulty = update.difficulty;
+    rawUpdateOutcome = update.outcome;
+    rawUpdateMaxFloor = update.maxFloor;
+    rawUpdateTurns = update.turns;
+  } catch {
+    return cloneDifficultyRecords(next);
+  }
+  const diff: DifficultyId = isValidDifficultyId(rawUpdateDifficulty)
+    ? rawUpdateDifficulty
     : 'standard';
+  const rawMaxTotalRuns = safeReadProp(bounds, 'maxTotalRuns');
+  const rawMaxTotalVictories = safeReadProp(bounds, 'maxTotalVictories');
   const maxTotalRuns = Math.min(
     MAX_BOUNDED_RUN_INT,
-    bounds?.maxTotalRuns !== undefined && isNonNegSafeInt(bounds.maxTotalRuns)
-      ? bounds.maxTotalRuns
+    rawMaxTotalRuns !== undefined && isNonNegSafeInt(rawMaxTotalRuns)
+      ? rawMaxTotalRuns
       : MAX_BOUNDED_RUN_INT,
   );
   const maxTotalVictories = Math.min(
     maxTotalRuns,
-    bounds?.maxTotalVictories !== undefined && isNonNegSafeInt(bounds.maxTotalVictories)
-      ? bounds.maxTotalVictories
+    rawMaxTotalVictories !== undefined && isNonNegSafeInt(rawMaxTotalVictories)
+      ? rawMaxTotalVictories
       : MAX_BOUNDED_RUN_INT,
   );
 
@@ -754,10 +1244,10 @@ export function updateDifficultyRecords(
   const victoriesBudget = Math.max(0, maxTotalVictories - otherVictories);
   const clampedFloor = Math.max(
     1,
-    Math.min(MAX_CHRONICLE_FLOOR, Math.floor(safeNonNegInt(update.maxFloor) || 1)),
+    Math.min(MAX_CHRONICLE_FLOOR, Math.floor(safeNonNegInt(rawUpdateMaxFloor) || 1)),
   );
-  const safeTurns = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(update.turns));
-  const isVictory = update.outcome === 'victory';
+  const safeTurns = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(rawUpdateTurns));
+  const isVictory = rawUpdateOutcome === 'victory';
   const prev = next[diff];
 
   const runs = Math.min(runsBudget, (prev?.runs ?? 0) + 1);
@@ -856,11 +1346,8 @@ export function mergeChronicleEntries(
     }
     const arr = list as readonly unknown[];
     for (let i = 0; i < listLen; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
-        continue;
-      }
-      const item = arr[i];
-      if (!isValidChronicleEntry(item)) {
+      const item = safeReadOwnIndex(arr, i);
+      if (item === READ_FAILED || !isValidChronicleEntry(item)) {
         continue;
       }
       const cloned = cloneChronicleEntry(item);
@@ -881,6 +1368,26 @@ export function mergeChronicleEntries(
   return combined.slice(0, MAX_CHRONICLE_ENTRIES);
 }
 
+function readValidClonedDifficultyRecord(
+  records: DifficultyRecordsMap | undefined,
+  diff: DifficultyId,
+): DifficultyClearRecord | undefined {
+  if (records === undefined || !isPlainRecord(records)) {
+    return undefined;
+  }
+  let raw: unknown;
+  try {
+    raw = Object.prototype.hasOwnProperty.call(records, diff) ? records[diff] : undefined;
+  } catch {
+    return undefined;
+  }
+  if (!isValidDifficultyClearRecord(raw)) {
+    return undefined;
+  }
+  const cloned = cloneDifficultyClearRecord(raw);
+  return isValidDifficultyClearRecord(cloned) ? cloned : undefined;
+}
+
 export function mergeDifficultyRecords(
   existing: DifficultyRecordsMap | undefined,
   incoming: DifficultyRecordsMap | undefined,
@@ -890,29 +1397,17 @@ export function mergeDifficultyRecords(
   }
   const merged: Partial<Record<DifficultyId, DifficultyClearRecord>> = {};
   for (const diff of DIFFICULTY_IDS) {
-    const a =
-      existing !== undefined &&
-      isPlainRecord(existing) &&
-      Object.prototype.hasOwnProperty.call(existing, diff) &&
-      isValidDifficultyClearRecord(existing[diff])
-        ? existing[diff]
-        : undefined;
-    const b =
-      incoming !== undefined &&
-      isPlainRecord(incoming) &&
-      Object.prototype.hasOwnProperty.call(incoming, diff) &&
-      isValidDifficultyClearRecord(incoming[diff])
-        ? incoming[diff]
-        : undefined;
+    const a = readValidClonedDifficultyRecord(existing, diff);
+    const b = readValidClonedDifficultyRecord(incoming, diff);
     if (a === undefined && b === undefined) {
       continue;
     }
     if (a === undefined && b !== undefined) {
-      merged[diff] = cloneDifficultyClearRecord(b);
+      merged[diff] = b;
       continue;
     }
     if (a !== undefined && b === undefined) {
-      merged[diff] = cloneDifficultyClearRecord(a);
+      merged[diff] = a;
       continue;
     }
     if (a !== undefined && b !== undefined) {
@@ -955,45 +1450,47 @@ export function buildChronicleEntryFromRunState(
     readonly knownSpeciesIds?: ReadonlySet<string>;
   },
 ): RunChronicleEntry {
-  const rawStats = isPlainRecord(terminalState.stats) ? terminalState.stats : null;
-  const seed =
-    typeof terminalState.seed === 'number' && Number.isFinite(terminalState.seed)
-      ? (terminalState.seed | 0) >>> 0
-      : 0;
-  const outcome: RunChronicleOutcome = terminalState.phase === 'victory' ? 'victory' : 'defeat';
+  const rawStatsVal = safeReadProp(terminalState, 'stats');
+  const rawStats = isPlainRecord(rawStatsVal) ? rawStatsVal : null;
+  const rawSeed = safeReadProp(terminalState, 'seed');
+  const seed = typeof rawSeed === 'number' && Number.isFinite(rawSeed) ? (rawSeed | 0) >>> 0 : 0;
+  const outcome: RunChronicleOutcome =
+    safeReadProp(terminalState, 'phase') === 'victory' ? 'victory' : 'defeat';
   const maxFloor = Math.max(
     1,
-    Math.min(MAX_CHRONICLE_FLOOR, safeNonNegInt(params.floorReached) || 1),
+    Math.min(MAX_CHRONICLE_FLOOR, safeNonNegInt(safeReadProp(params, 'floorReached')) || 1),
   );
   const turns = Math.min(
     MAX_BOUNDED_RUN_INT,
     Math.max(
-      safeNonNegInt(terminalState.tick),
-      safeNonNegInt(rawStats !== null ? rawStats['stepsTaken'] : 0),
+      safeNonNegInt(safeReadProp(terminalState, 'tick')),
+      safeNonNegInt(rawStats !== null ? safeReadProp(rawStats, 'stepsTaken') : 0),
     ),
   );
   const defeatedCount = Math.min(
     MAX_BOUNDED_RUN_INT,
-    safeNonNegInt(rawStats !== null ? rawStats['battlesWon'] : 0),
+    safeNonNegInt(rawStats !== null ? safeReadProp(rawStats, 'battlesWon') : 0),
   );
   const bondedCount = Math.min(
     MAX_BOUNDED_RUN_INT,
-    safeNonNegInt(rawStats !== null ? rawStats['pactsSucceeded'] : 0),
+    safeNonNegInt(rawStats !== null ? safeReadProp(rawStats, 'pactsSucceeded') : 0),
   );
 
   const partySpeciesIds: string[] = [];
-  const rawPartyMembers = terminalState.party?.members;
+  const rawParty = safeReadProp(terminalState, 'party');
+  const rawPartyMembers = safeReadProp(rawParty, 'members');
   const partyMembersLen = readBoundedArrayLength(rawPartyMembers, MAX_SAFE_META_ARRAY_SCAN);
   if (partyMembersLen !== null) {
-    const members = rawPartyMembers as readonly (typeof terminalState.party.members[number] | undefined)[];
+    const members = rawPartyMembers as readonly unknown[];
     for (let i = 0; i < partyMembersLen; i += 1) {
       if (partySpeciesIds.length >= MAX_CHRONICLE_PARTY_LEN) {
         break;
       }
-      if (!Object.prototype.hasOwnProperty.call(members, i)) {
+      const member = safeReadOwnIndex(members, i);
+      if (member === READ_FAILED) {
         continue;
       }
-      const rawSpecies = members[i]?.speciesId;
+      const rawSpecies = safeReadProp(member, 'speciesId');
       if (typeof rawSpecies === 'string') {
         const trimmed = rawSpecies.trim();
         if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {
@@ -1004,18 +1501,19 @@ export function buildChronicleEntryFromRunState(
   }
 
   const relicIds: string[] = [];
-  const rawRelics = terminalState.relics;
+  const rawRelics = safeReadProp(terminalState, 'relics');
   const relicsLen = readBoundedArrayLength(rawRelics, MAX_SAFE_META_ARRAY_SCAN);
   if (relicsLen !== null) {
-    const relics = rawRelics as readonly (typeof terminalState.relics[number] | undefined)[];
+    const relics = rawRelics as readonly unknown[];
     for (let i = 0; i < relicsLen; i += 1) {
       if (relicIds.length >= MAX_CHRONICLE_RELICS_LEN) {
         break;
       }
-      if (!Object.prototype.hasOwnProperty.call(relics, i)) {
+      const relic = safeReadOwnIndex(relics, i);
+      if (relic === READ_FAILED) {
         continue;
       }
-      const rawId = relics[i]?.id;
+      const rawId = safeReadProp(relic, 'id');
       if (typeof rawId === 'string') {
         const trimmed = rawId.trim();
         if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN) && !relicIds.includes(trimmed)) {
@@ -1026,14 +1524,12 @@ export function buildChronicleEntryFromRunState(
   }
 
   let finalFoeSpeciesId: string | undefined;
-  const battleEnemies = terminalState.battle?.enemies;
+  const rawBattle = safeReadProp(terminalState, 'battle');
+  const battleEnemies = safeReadProp(rawBattle, 'enemies');
   const battleEnemiesLen = readBoundedArrayLength(battleEnemies, MAX_SAFE_META_ARRAY_SCAN);
-  if (
-    battleEnemiesLen !== null &&
-    battleEnemiesLen > 0 &&
-    Object.prototype.hasOwnProperty.call(battleEnemies, 0)
-  ) {
-    const candidate = (battleEnemies as readonly { readonly speciesId?: unknown }[])[0]?.speciesId;
+  if (battleEnemiesLen !== null && battleEnemiesLen > 0) {
+    const firstEnemy = safeReadOwnIndex(battleEnemies as readonly unknown[], 0);
+    const candidate = firstEnemy !== READ_FAILED ? safeReadProp(firstEnemy, 'speciesId') : undefined;
     if (typeof candidate === 'string') {
       const trimmed = candidate.trim();
       if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {
@@ -1041,34 +1537,48 @@ export function buildChronicleEntryFromRunState(
       }
     }
   }
-  const rawEncounters = terminalState.dungeon?.encounters;
+  const rawDungeon = safeReadProp(terminalState, 'dungeon');
+  const rawEncounters = safeReadProp(rawDungeon, 'encounters');
   const encountersLen = readBoundedArrayLength(rawEncounters, MAX_SAFE_META_ARRAY_SCAN);
+  const rawDeathCause = rawStats !== null ? safeReadProp(rawStats, 'deathCause') : undefined;
   if (
     finalFoeSpeciesId === undefined &&
     outcome === 'defeat' &&
-    rawStats !== null &&
-    typeof rawStats['deathCause'] === 'string'
+    typeof rawDeathCause === 'string'
   ) {
-    const trimmed = rawStats['deathCause'].trim();
+    const trimmed = rawDeathCause.trim();
     if (
       isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN) &&
       SPECIES_ID_ASCII_REGEX.test(trimmed) &&
       !NON_SPECIES_DEATH_CAUSES.has(trimmed)
     ) {
-      const knownInPack =
-        params.knownSpeciesIds === undefined || params.knownSpeciesIds.has(trimmed);
-      const seenInCodex =
-        isPlainRecord(terminalState.codex?.entries) &&
-        Object.prototype.hasOwnProperty.call(terminalState.codex.entries, trimmed);
+      const knownSpeciesIds = safeReadProp(params, 'knownSpeciesIds');
+      let knownInPack = false;
+      if (knownSpeciesIds === undefined) {
+        knownInPack = true;
+      } else {
+        try {
+          knownInPack = (knownSpeciesIds as ReadonlySet<string>).has(trimmed) === true;
+        } catch {
+          knownInPack = false;
+        }
+      }
+      const rawCodex = safeReadProp(terminalState, 'codex');
+      const rawCodexEntries = safeReadProp(rawCodex, 'entries');
+      let seenInCodex = false;
+      if (isPlainRecord(rawCodexEntries)) {
+        try {
+          seenInCodex = Object.prototype.hasOwnProperty.call(rawCodexEntries, trimmed);
+        } catch {
+          seenInCodex = false;
+        }
+      }
       let presentInFloor = false;
       if (encountersLen !== null) {
         const encList = rawEncounters as readonly unknown[];
         for (let i = 0; i < encountersLen; i += 1) {
-          if (!Object.prototype.hasOwnProperty.call(encList, i)) {
-            continue;
-          }
-          const enc = encList[i];
-          if (isPlainRecord(enc) && enc['speciesId'] === trimmed) {
+          const enc = safeReadOwnIndex(encList, i);
+          if (enc !== READ_FAILED && isPlainRecord(enc) && safeReadProp(enc, 'speciesId') === trimmed) {
             presentInFloor = true;
             break;
           }
@@ -1079,36 +1589,38 @@ export function buildChronicleEntryFromRunState(
       }
     }
   }
+  const rawPlayerPos = safeReadProp(rawDungeon, 'playerPos');
   if (
     finalFoeSpeciesId === undefined &&
     outcome === 'defeat' &&
     encountersLen !== null &&
-    isPlainRecord(terminalState.dungeon?.playerPos)
+    isPlainRecord(rawPlayerPos)
   ) {
-    const px = terminalState.dungeon.playerPos['x'];
-    const py = terminalState.dungeon.playerPos['y'];
+    const px = safeReadProp(rawPlayerPos, 'x');
+    const py = safeReadProp(rawPlayerPos, 'y');
     if (isSafeInt(px) && isSafeInt(py)) {
       const encList = rawEncounters as readonly unknown[];
       let bestDist = 2;
       let bestSpeciesId: string | undefined;
       for (let i = 0; i < encountersLen; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(encList, i)) {
+        const enc = safeReadOwnIndex(encList, i);
+        if (enc === READ_FAILED || !isPlainRecord(enc) || safeReadProp(enc, 'resolved') === true) {
           continue;
         }
-        const enc = encList[i];
-        if (
-          !isPlainRecord(enc) ||
-          enc['resolved'] === true ||
-          !isPlainRecord(enc['pos']) ||
-          !isSafeInt(enc['pos']['x']) ||
-          !isSafeInt(enc['pos']['y'])
-        ) {
+        const encPos = safeReadProp(enc, 'pos');
+        if (!isPlainRecord(encPos)) {
           continue;
         }
-        const dist = Math.abs(enc['pos']['x'] - px) + Math.abs(enc['pos']['y'] - py);
-        if (dist < bestDist && typeof enc['speciesId'] === 'string') {
+        const ex = safeReadProp(encPos, 'x');
+        const ey = safeReadProp(encPos, 'y');
+        if (!isSafeInt(ex) || !isSafeInt(ey)) {
+          continue;
+        }
+        const dist = Math.abs(ex - px) + Math.abs(ey - py);
+        const encSpecies = safeReadProp(enc, 'speciesId');
+        if (dist < bestDist && typeof encSpecies === 'string') {
           bestDist = dist;
-          bestSpeciesId = enc['speciesId'];
+          bestSpeciesId = encSpecies;
         }
       }
       if (bestSpeciesId !== undefined) {
@@ -1122,12 +1634,13 @@ export function buildChronicleEntryFromRunState(
   if (finalFoeSpeciesId === undefined && encountersLen !== null) {
     const encList = rawEncounters as readonly unknown[];
     for (let i = 0; i < encountersLen; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(encList, i)) {
+      const enc = safeReadOwnIndex(encList, i);
+      if (enc === READ_FAILED || !isPlainRecord(enc) || safeReadProp(enc, 'tier') !== 'boss') {
         continue;
       }
-      const enc = encList[i];
-      if (isPlainRecord(enc) && enc['tier'] === 'boss' && typeof enc['speciesId'] === 'string') {
-        const trimmed = enc['speciesId'].trim();
+      const encSpecies = safeReadProp(enc, 'speciesId');
+      if (typeof encSpecies === 'string') {
+        const trimmed = encSpecies.trim();
         if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {
           finalFoeSpeciesId = trimmed;
         }
@@ -1138,17 +1651,19 @@ export function buildChronicleEntryFromRunState(
 
   const runNumber = Math.max(
     1,
-    Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(params.runNumber) || 1),
+    Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(safeReadProp(params, 'runNumber')) || 1),
   );
+  const rawRecordedOrder = safeReadProp(params, 'recordedOrder');
   const recordedOrder =
-    params.recordedOrder !== undefined && isNonNegSafeInt(params.recordedOrder)
-      ? params.recordedOrder
+    rawRecordedOrder !== undefined && isNonNegSafeInt(rawRecordedOrder)
+      ? rawRecordedOrder
       : undefined;
+  const rawDifficulty = safeReadProp(params, 'difficulty');
 
   return {
     runNumber,
     seed,
-    difficulty: isValidDifficultyId(params.difficulty) ? params.difficulty : 'standard',
+    difficulty: isValidDifficultyId(rawDifficulty) ? rawDifficulty : 'standard',
     outcome,
     maxFloor,
     turns,
