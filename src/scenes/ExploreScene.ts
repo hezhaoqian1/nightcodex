@@ -314,6 +314,7 @@ import {
   safeInt,
   safeSetLineDash,
   setActiveHaloTextAtlasState,
+  syncBrowserSeedQueryParam,
   toBattleTurnActionFromInput,
   traceDiamondPath,
   traceEllipseSafe,
@@ -11041,6 +11042,7 @@ export class ExploreScene extends Phaser.Scene {
     this.lastRunPrevCodexCount = null;
     this.lastRunRelicsCollected = null;
     this.runState = freshRun;
+    syncBrowserSeedQueryParam(freshRun.seed, { isPreview: this.isPreview });
     this.bossCoachDismissed = false;
     this.pactReplaceModal?.close();
     this.pactReplacedMemberName = null;
