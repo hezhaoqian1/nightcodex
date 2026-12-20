@@ -850,6 +850,178 @@ describe('[R166-6][P2] Guarded battle foe property reads prevent ViewModel colla
     expect(vmSoleThrowRow.party.length).toBe(baseBattle.party.members.length);
     expect(vmSoleThrowRow.battle).not.toBeNull();
   });
+
+  it('[0209685c R1 P1-1/P1-2/P2-1] preserves full party & battle/gameover VM under default-target throwing foe getters, boss/advantage_hits rawPactTarget getters, and flipping gameover speciesId', () => {
+    const baseBattle = enterFirstBattle(20261662);
+    const foe0 = baseBattle.battle!.enemies[0]!;
+    const foe1: CreatureInstance = {
+      ...foe0,
+      uid: 'foe_r166_aud_second',
+      row: 'back',
+      hp: Math.max(10, foe0.hp),
+    };
+    const expectedPartyLen = baseBattle.party.members.length;
+    expect(expectedPartyLen).toBe(3);
+
+    const withThrowingProp = (base: CreatureInstance, prop: string): CreatureInstance => {
+      const clone: Record<string, unknown> = { ...base };
+      Object.defineProperty(clone, prop, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error(`boom-${prop}`);
+        },
+      });
+      return clone as unknown as CreatureInstance;
+    };
+
+    // [P1-1] Default-target (no selectedTargetIndex) throwing foe.row (dual & sole enemy) must keep all 3 party members
+    const vmDefRow = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 401,
+        battle: {
+          ...baseBattle.battle!,
+          enemies: [withThrowingProp(foe0, 'row'), foe1],
+        },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmDefRow.phase).toBe('battle');
+    expect(vmDefRow.battle).not.toBeNull();
+    expect(vmDefRow.party.length).toBe(expectedPartyLen);
+
+    const vmSoleDefRow = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 402,
+        battle: {
+          ...baseBattle.battle!,
+          enemies: [withThrowingProp(foe0, 'row')],
+        },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmSoleDefRow.phase).toBe('battle');
+    expect(vmSoleDefRow.battle).not.toBeNull();
+    expect(vmSoleDefRow.party.length).toBe(expectedPartyLen);
+
+    // [P1-1] Throwing element, shield, def, uid, speciesId, clan on selected enemy (sel=1) must keep full party & battle VM
+    for (const prop of ['element', 'shield', 'def', 'uid', 'speciesId', 'clan'] as const) {
+      const vmProp = projectRunStateToViewModel(
+        {
+          ...baseBattle,
+          tick: 410,
+          battle: {
+            ...baseBattle.battle!,
+            enemies: [foe0, withThrowingProp(foe1, prop)],
+          },
+        },
+        { content: CONTENT_PACK, selectedTargetIndex: 1 },
+      );
+      expect(vmProp.phase, `sel=1 throwing ${prop} phase`).toBe('battle');
+      expect(vmProp.battle, `sel=1 throwing ${prop} battle`).not.toBeNull();
+      expect(vmProp.party.length, `sel=1 throwing ${prop} partyLen`).toBe(expectedPartyLen);
+    }
+
+    // [P1-2] advantage_hits bond condition with throwing foe.element on default target (sel=0)
+    const vmAdvHits = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        tick: 420,
+        battle: {
+          ...baseBattle.battle!,
+          enemies: [withThrowingProp(foe0, 'element')],
+          pactFactors: {
+            ...baseBattle.battle!.pactFactors,
+            bondCondition: { kind: 'advantage_hits', value: 2 },
+            conditionMet: false,
+          },
+        },
+      },
+      { content: CONTENT_PACK, selectedTargetIndex: 0 },
+    );
+    expect(vmAdvHits.phase).toBe('battle');
+    expect(vmAdvHits.battle).not.toBeNull();
+    expect(vmAdvHits.party.length).toBe(expectedPartyLen);
+
+    // [P1-1 & P1-2] Boss battle with throwing boss.row and boss.uid (default target)
+    for (const bossProp of ['row', 'uid'] as const) {
+      const vmBoss = projectRunStateToViewModel(
+        {
+          ...baseBattle,
+          tick: 430,
+          battle: {
+            ...baseBattle.battle!,
+            isBoss: true,
+            enemies: [withThrowingProp(foe0, bossProp)],
+            bossState: {
+              archetypeId: 'f3_corrode_kiln',
+              bossUid: foe0.uid,
+              phase: 1,
+              maxPhases: 2,
+              charge: null,
+              turnsSinceCharge: 0,
+              summonCount: 0,
+              elementShiftIndex: 0,
+              interruptedCount: 0,
+              ultimatesUnleashed: 0,
+            } as unknown as NonNullable<RunState['battle']>['bossState'],
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmBoss.phase, `boss throwing ${bossProp} phase`).toBe('battle');
+      expect(vmBoss.battle, `boss throwing ${bossProp} battle`).not.toBeNull();
+      expect(vmBoss.party.length, `boss throwing ${bossProp} partyLen`).toBe(expectedPartyLen);
+    }
+
+    // [P2-1] gameover with corrode deathCause and flipping enemy.speciesId getter (valid read #1, throws read #2)
+    let spReadCount = 0;
+    const flippingEnemy: Record<string, unknown> = { ...foe0 };
+    Object.defineProperty(flippingEnemy, 'speciesId', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        spReadCount += 1;
+        if (spReadCount === 1) {
+          return 'corrode_moss';
+        }
+        throw new Error('boom-speciesId-read-2');
+      },
+    });
+    const vmGameover = projectRunStateToViewModel(
+      {
+        ...baseBattle,
+        phase: 'gameover',
+        tick: 440,
+        battle: null,
+        lastEvents: [
+          {
+            type: 'status_damage',
+            targetUid: baseBattle.party.members[0]!.uid,
+            statusId: 'corrode',
+            stacks: 2,
+            damage: 20,
+            blockedByShield: 0,
+            remainingHp: 0,
+          },
+          {
+            type: 'unit_fainted',
+            uid: baseBattle.party.members[0]!.uid,
+            side: 'player',
+          },
+        ],
+      },
+      {
+        content: CONTENT_PACK,
+        lastBattleEnemies: [flippingEnemy as unknown as CreatureInstance],
+      },
+    );
+    expect(vmGameover.phase).toBe('gameover');
+    expect(vmGameover.settlement).not.toBeNull();
+    expect(vmGameover.party.length).toBe(expectedPartyLen);
+  });
 });
 
 describe('[R167-6][P2] & [R167-7][P2] 60Hz frozen affix/status ViewModel fast-path & fail-closed POI flag getters', () => {

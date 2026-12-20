@@ -4321,7 +4321,7 @@ function simulateSkillImpact(
     let frontTarget: CreatureInstance | undefined;
     for (let i = 0; i < livingEnemies.length; i += 1) {
       const e = livingEnemies[i]!;
-      if (e.row === 'front') {
+      if (readPropSafe(e, 'row') === 'front') {
         frontTarget = e;
         break;
       }
@@ -19767,6 +19767,7 @@ function computeUnitSwitchForecast(
   knownBenchHp?: number,
   sharedOnHitCostCache?: SharedOnHitCostCache,
   preReadLivingEnemies?: readonly CreatureInstance[],
+  preReadAllBattleEnemies?: readonly (CreatureInstance | undefined)[],
 ): UnitSwitchForecastView | undefined {
   const battle = state.battle;
   if (state.phase !== 'battle' || battle === null) {
@@ -19776,7 +19777,7 @@ function computeUnitSwitchForecast(
   if (benchHp <= 0) {
     return undefined;
   }
-  const rawBattleEnemies = battle.enemies ?? [];
+  const rawBattleEnemies = preReadAllBattleEnemies ?? battle.enemies ?? [];
   let livingEnemies: readonly CreatureInstance[];
   if (preReadLivingEnemies !== undefined) {
     livingEnemies = preReadLivingEnemies;
@@ -20278,6 +20279,7 @@ function projectUnit(
   relicSynergyMode?: boolean,
   partyMembers?: readonly CreatureInstance[],
   sharedOnHitCostCache?: SharedOnHitCostCache,
+  allBattleEnemies?: readonly (CreatureInstance | undefined)[],
 ): UnitView {
   const rawHp = unit.hp;
   const safeHp = isLivingHp(rawHp) ? rawHp : 0;
@@ -20316,6 +20318,7 @@ function projectUnit(
           safeHp,
           sharedOnHitCostCache,
           livingEnemies,
+          allBattleEnemies,
         )
       : undefined;
   const eotWarning =
@@ -35277,7 +35280,12 @@ function projectBattle(
 
   let effectivePactFactors = pactFactors;
   if (!usingDefaultPactTarget && rawPactTarget !== null && isRecord(pactFactors)) {
-    const speciesDef = index.speciesById.get(rawPactTarget.speciesId);
+    const safeTargetSpId =
+      safePactTarget !== null ? safePactTarget.speciesId : '';
+    const safeTargetClan =
+      safePactTarget !== null ? safePactTarget.clan : undefined;
+    const speciesDef =
+      safeTargetSpId.length > 0 ? index.speciesById.get(safeTargetSpId) : undefined;
     const isTargetBoss = isBossEnemy(rawPactTarget);
     const rawBasePactBp = isNonArrayObjectSafe(speciesDef)
       ? readPropSafe(speciesDef, 'basePactBp')
@@ -35307,9 +35315,10 @@ function projectBattle(
         continue;
       }
       if (
+        safeTargetClan !== undefined &&
         isNonArrayObjectSafe(member) &&
         isLivingHp(readPropSafe(member, 'hp')) &&
-        readPropSafe(member, 'clan') === rawPactTarget.clan
+        readPropSafe(member, 'clan') === safeTargetClan
       ) {
         sameClanCount += 1;
       }
@@ -35442,10 +35451,10 @@ function projectBattle(
   const bindingBondConditionLabel: string | null = showPhaseLockLabel
     ? `需先将镇守压入终阶（当前 ${bossPhaseForLock}/${bossMaxPhasesForLock} 阶）`
     : effectivePactFactors?.bondCondition?.kind === 'advantage_hits' &&
-        rawPactTarget !== null &&
-        isValidElement(rawPactTarget.element)
+        safePactTarget !== null &&
+        isValidElement(safePactTarget.element)
       ? formatBondConditionLabel(effectivePactFactors.bondCondition, {
-          targetElement: rawPactTarget.element,
+          targetElement: safePactTarget.element,
           partyHasCounterSkill: bindingConditionMet
             ? true
             : doesLivingPartyHaveCounterSkill(
@@ -35453,7 +35462,7 @@ function projectBattle(
                 isRecord(state.party) && typeof state.party.activeIndex === 'number'
                   ? state.party.activeIndex
                   : -1,
-                rawPactTarget.element,
+                safePactTarget.element,
                 index,
               ),
           conditionMet: bindingConditionMet,
@@ -35705,7 +35714,7 @@ function projectBattle(
         safeEnemyEnrageStacks,
         boundedRawIntents,
         enemyIntents,
-        rawPactTarget !== null && isNonEmptyUid(rawPactTarget.uid) ? rawPactTarget.uid : null,
+        safePactTarget !== null && isNonEmptyUid(safePactTarget.uid) ? safePactTarget.uid : null,
         index,
         safePartyMembersForBattle,
         safePartyActiveIndex,
@@ -36098,11 +36107,11 @@ function resolveKnownBattleEnemyName(
   if (enemiesScanLen === 0) {
     return null;
   }
-  const ordered: CreatureInstance[] = [];
-  const livingFront: CreatureInstance[] = [];
-  const livingOther: CreatureInstance[] = [];
-  const faintedFront: CreatureInstance[] = [];
-  const faintedOther: CreatureInstance[] = [];
+  const ordered: string[] = [];
+  const livingFront: string[] = [];
+  const livingOther: string[] = [];
+  const faintedFront: string[] = [];
+  const faintedOther: string[] = [];
   const enemiesArr = enemies as readonly unknown[];
   for (let ei = 0; ei < enemiesScanLen; ei += 1) {
     const rawEnemy = readOwnArrayElemSafe(enemiesArr, ei);
@@ -36112,28 +36121,24 @@ function resolveKnownBattleEnemyName(
     const enemy = rawEnemy as unknown as CreatureInstance;
     const rawEnemyUid = readPropSafe(enemy, 'uid');
     const rawEnemySp = readPropSafe(enemy, 'speciesId');
-    if (
-      (excludeUid != null && rawEnemyUid === excludeUid) ||
-      typeof rawEnemySp !== 'string' ||
-      rawEnemySp.trim().length === 0
-    ) {
+    const trimmedSp = typeof rawEnemySp === 'string' ? rawEnemySp.trim() : '';
+    if ((excludeUid != null && rawEnemyUid === excludeUid) || trimmedSp.length === 0) {
       continue;
     }
     const isAlive = isLivingHp(readPropSafe(enemy, 'hp'));
     const isFront = readPropSafe(enemy, 'row') === 'front';
     if (isAlive && isFront) {
-      livingFront.push(enemy);
+      livingFront.push(trimmedSp);
     } else if (isAlive) {
-      livingOther.push(enemy);
+      livingOther.push(trimmedSp);
     } else if (isFront) {
-      faintedFront.push(enemy);
+      faintedFront.push(trimmedSp);
     } else {
-      faintedOther.push(enemy);
+      faintedOther.push(trimmedSp);
     }
   }
   ordered.push(...livingFront, ...livingOther, ...faintedFront, ...faintedOther);
-  for (const enemy of ordered) {
-    const speciesId = enemy.speciesId.trim();
+  for (const speciesId of ordered) {
     const packSp = index.speciesById.get(speciesId);
     const packName = isNonArrayObjectSafe(packSp) ? readPropSafe(packSp, 'name') : undefined;
     const rawKnownName =
@@ -38709,27 +38714,39 @@ function projectPartyUnits(
     MAX_BATTLE_ENEMIES_SCAN_VIEW,
   );
   const livingBattleEnemies: CreatureInstance[] = [];
+  let allSafeBattleEnemies: (CreatureInstance | undefined)[] | undefined;
   let requestedEnemy: CreatureInstance | undefined;
   let requestedEnemyLiving = false;
   let backRowEnemyTarget: CreatureInstance | undefined;
   if (battleEnemiesScanLen > 0) {
+    allSafeBattleEnemies = new Array<CreatureInstance | undefined>(battleEnemiesScanLen);
     const enemiesArr = rawBattleEnemies as readonly unknown[];
     for (let ei = 0; ei < battleEnemiesScanLen; ei += 1) {
       const elem = readOwnArrayElemSafe(enemiesArr, ei);
       if (!isRecord(elem)) {
         continue;
       }
-      const foe = elem as unknown as CreatureInstance;
-      const foeHp = readPropSafe(foe, 'hp');
+      const rawFoe = elem as unknown as CreatureInstance;
+      const foeHp = readPropSafe(rawFoe, 'hp');
       const foeIsLiving = isLivingHp(foeHp);
+      const rawWeak = readPropSafe(rawFoe, 'weakness');
+      const rawHost = readPropSafe(rawFoe, 'hostility');
+      const safeFoe = snapshotEnemyWithScalars(
+        rawFoe,
+        typeof rawWeak === 'number' && Number.isFinite(rawWeak) ? rawWeak : 0,
+        typeof rawHost === 'number' && Number.isFinite(rawHost) ? rawHost : 0,
+        typeof foeHp === 'number' && Number.isFinite(foeHp) ? foeHp : 0,
+        index,
+      );
+      allSafeBattleEnemies[ei] = safeFoe;
       if (ei === selectedTargetIndex) {
-        requestedEnemy = foe;
+        requestedEnemy = safeFoe;
         requestedEnemyLiving = foeIsLiving;
       }
       if (foeIsLiving) {
-        livingBattleEnemies.push(foe);
-        if (backRowEnemyTarget === undefined && readPropSafe(foe, 'row') === 'back') {
-          backRowEnemyTarget = foe;
+        livingBattleEnemies.push(safeFoe);
+        if (backRowEnemyTarget === undefined && safeFoe.row === 'back') {
+          backRowEnemyTarget = safeFoe;
         }
       }
     }
@@ -38811,6 +38828,7 @@ function projectPartyUnits(
             partySynergyMode,
             rawPartyMembers,
             sharedOnHitCostCache,
+            allSafeBattleEnemies,
           ),
         );
       } catch {
