@@ -4832,31 +4832,102 @@ function hashPrewarmEncounterSelectionUint32(
   return h >>> 0;
 }
 
+function safePrewarmReadProp(obj: unknown, key: string): unknown {
+  if (obj === null || obj === undefined || typeof obj !== 'object') {
+    return undefined;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safePrewarmReadString(obj: unknown, key: string): string {
+  const raw = safePrewarmReadProp(obj, key);
+  return typeof raw === 'string' ? raw : '';
+}
+
+function safePrewarmBoundedArrayLength(value: unknown, maxLen: number): number {
+  try {
+    if (!Array.isArray(value)) {
+      return -1;
+    }
+    const rawLen = value.length;
+    if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+      return 0;
+    }
+    return rawLen > maxLen ? maxLen : Math.floor(rawLen);
+  } catch {
+    return -1;
+  }
+}
+
+function safePrewarmReadArrayElement(arr: unknown, idx: number): unknown {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(arr, idx)) {
+      return undefined;
+    }
+    return (arr as readonly unknown[])[idx];
+  } catch {
+    return undefined;
+  }
+}
+
+const PREWARM_MAX_CONTENT_SPECIES = 512;
+const PREWARM_MAX_CONTENT_ENCOUNTERS = 1024;
+const PREWARM_MAX_DUNGEON_ENCOUNTERS = 64;
+const PREWARM_MAX_ELITE_TRIALS = 32;
+const PREWARM_MAX_COMBATANTS = 16;
+
 function resolvePrewarmEffectiveEncounterFloor(
   floorIndex: number,
-  content: ContentPack,
+  rawEncounters: unknown,
   tierFilter?: EncounterTier,
 ): number {
+  const encLen = safePrewarmBoundedArrayLength(rawEncounters, PREWARM_MAX_CONTENT_ENCOUNTERS);
   let maxEncounterFloor = -Infinity;
-  for (const entry of content.encounters) {
-    if (entry == null || (tierFilter !== undefined && entry.tier !== tierFilter)) {
+  for (let i = 0; i < encLen; i += 1) {
+    const entry = safePrewarmReadArrayElement(rawEncounters, i);
+    if (entry == null || typeof entry !== 'object') {
       continue;
     }
-    const speciesId = typeof entry.speciesId === 'string' ? entry.speciesId.trim() : '';
+    let tier: unknown;
+    let rawSpeciesId: unknown;
+    let weight: unknown;
+    let floorMin: unknown;
+    let floorMax: unknown;
+    try {
+      const rec = entry as FloorEncounterEntry;
+      tier = rec.tier;
+      rawSpeciesId = rec.speciesId;
+      weight = rec.weight;
+      floorMin = rec.floorMin;
+      floorMax = rec.floorMax;
+    } catch {
+      continue;
+    }
+    if (tierFilter !== undefined && tier !== tierFilter) {
+      continue;
+    }
+    const speciesId = typeof rawSpeciesId === 'string' ? rawSpeciesId.trim() : '';
     if (
       speciesId.length === 0 ||
-      !Number.isFinite(entry.weight) ||
-      entry.weight <= 0 ||
-      !Number.isFinite(entry.floorMin) ||
-      !Number.isFinite(entry.floorMax)
+      typeof weight !== 'number' ||
+      !Number.isFinite(weight) ||
+      weight <= 0 ||
+      typeof floorMin !== 'number' ||
+      !Number.isFinite(floorMin) ||
+      typeof floorMax !== 'number' ||
+      !Number.isFinite(floorMax)
     ) {
       continue;
     }
-    if (floorIndex >= entry.floorMin && floorIndex <= entry.floorMax) {
+    if (floorIndex >= floorMin && floorIndex <= floorMax) {
       return floorIndex;
     }
-    if (entry.floorMax > maxEncounterFloor) {
-      maxEncounterFloor = entry.floorMax;
+    if (floorMax > maxEncounterFloor) {
+      maxEncounterFloor = floorMax;
     }
   }
   return Number.isFinite(maxEncounterFloor)
@@ -4865,125 +4936,197 @@ function resolvePrewarmEffectiveEncounterFloor(
 }
 
 function resolveMatchedFloorEncounterDefsForPrewarm(
-  encounter: EncounterNode,
+  leadId: string,
+  encounterTier: unknown,
   floor: number,
   effectiveFloor: number,
-  content: ContentPack,
+  rawEncounters: unknown,
 ): readonly FloorEncounterEntry[] {
-  const leadId = encounter.speciesId.trim();
-  if (leadId.length === 0 || content.encounters.length === 0) {
+  const encLen = safePrewarmBoundedArrayLength(rawEncounters, PREWARM_MAX_CONTENT_ENCOUNTERS);
+  if (leadId.length === 0 || encLen <= 0) {
     return [];
   }
-  const onFloor: FloorEncounterEntry[] = [];
-  for (const entry of content.encounters) {
-    if (
-      entry == null ||
-      typeof entry.speciesId !== 'string' ||
-      !Number.isFinite(entry.weight) ||
-      entry.weight <= 0 ||
-      !Number.isFinite(entry.floorMin) ||
-      !Number.isFinite(entry.floorMax)
-    ) {
+  interface ValidatedFloorEncounterRef {
+    readonly entry: FloorEncounterEntry;
+    readonly tier: unknown;
+    readonly floorMin: number;
+    readonly floorMax: number;
+    readonly hasPartner: boolean;
+  }
+  const matchingLead: ValidatedFloorEncounterRef[] = [];
+  const onFloor: ValidatedFloorEncounterRef[] = [];
+  for (let i = 0; i < encLen; i += 1) {
+    const raw = safePrewarmReadArrayElement(rawEncounters, i);
+    if (raw == null || typeof raw !== 'object') {
+      continue;
+    }
+    let speciesId: unknown;
+    let weight: unknown;
+    let floorMin: unknown;
+    let floorMax: unknown;
+    let tier: unknown;
+    let partnerSpeciesId: unknown;
+    try {
+      const rec = raw as FloorEncounterEntry;
+      speciesId = rec.speciesId;
+      weight = rec.weight;
+      floorMin = rec.floorMin;
+      floorMax = rec.floorMax;
+      tier = rec.tier;
+      partnerSpeciesId = rec.partnerSpeciesId;
+    } catch {
       continue;
     }
     if (
-      entry.floorMin <= effectiveFloor &&
-      effectiveFloor <= entry.floorMax &&
-      entry.speciesId.trim() === leadId
+      typeof speciesId !== 'string' ||
+      speciesId.trim() !== leadId ||
+      typeof weight !== 'number' ||
+      !Number.isFinite(weight) ||
+      weight <= 0 ||
+      typeof floorMin !== 'number' ||
+      !Number.isFinite(floorMin) ||
+      typeof floorMax !== 'number' ||
+      !Number.isFinite(floorMax)
     ) {
-      onFloor.push(entry);
+      continue;
+    }
+    const ref: ValidatedFloorEncounterRef = {
+      entry: raw as FloorEncounterEntry,
+      tier,
+      floorMin,
+      floorMax,
+      hasPartner: typeof partnerSpeciesId === 'string' && partnerSpeciesId.trim().length > 0,
+    };
+    matchingLead.push(ref);
+    if (floorMin <= effectiveFloor && effectiveFloor <= floorMax) {
+      onFloor.push(ref);
     }
   }
 
-  const exact = onFloor.filter((entry) => entry.tier === encounter.tier);
+  const exact = onFloor.filter((entry) => entry.tier === encounterTier);
   if (exact.length > 0) {
-    return exact;
+    return exact.map((entry) => entry.entry);
   }
 
-  if (encounter.tier === 'boss') {
+  if (encounterTier === 'boss') {
     const eliteFallback = onFloor.filter((entry) => entry.tier === 'elite');
     if (eliteFallback.length > 0) {
-      return eliteFallback;
+      return eliteFallback.map((entry) => entry.entry);
     }
-    const clampedBossFloor = resolvePrewarmEffectiveEncounterFloor(floor, content, 'boss');
+    const clampedBossFloor = resolvePrewarmEffectiveEncounterFloor(floor, rawEncounters, 'boss');
     if (clampedBossFloor !== effectiveFloor) {
-      const clampedBossEntries = content.encounters.filter(
+      const clampedBossEntries = matchingLead.filter(
         (entry) =>
-          entry != null &&
           entry.tier === 'boss' &&
-          typeof entry.speciesId === 'string' &&
-          entry.speciesId.trim() === leadId &&
-          Number.isFinite(entry.weight) &&
-          entry.weight > 0 &&
           entry.floorMin <= clampedBossFloor &&
           clampedBossFloor <= entry.floorMax,
       );
       if (clampedBossEntries.length > 0) {
-        return clampedBossEntries;
+        return clampedBossEntries.map((entry) => entry.entry);
       }
     }
     const commonFallback = onFloor.filter((entry) => entry.tier === 'common');
     if (commonFallback.length > 0) {
-      return commonFallback;
+      return commonFallback.map((entry) => entry.entry);
     }
   }
 
-  return onFloor.filter(
-    (entry) =>
-      typeof entry.partnerSpeciesId === 'string' && entry.partnerSpeciesId.trim().length > 0,
-  );
+  return onFloor.filter((entry) => entry.hasPartner).map((entry) => entry.entry);
 }
 
 function resolvePrewarmEliteTrialEnemyPair(
-  trial: EliteTrialNode,
+  trialId: string,
+  trialKind: EliteTrialKind,
   floor: number,
   seed: number,
   effectiveFloor: number,
-  content: ContentPack,
+  rawSpecies: unknown,
+  rawEncounters: unknown,
 ): readonly [string, string] | null {
-  if (
-    trial == null ||
-    typeof trial.id !== 'string' ||
-    !isValidPrewarmEliteTrialKind(trial.kind)
-  ) {
-    return null;
-  }
-  if (content.species.length === 0 && content.encounters.length === 0) {
-    return PREWARM_ELITE_TRIAL_FALLBACK_PAIRS[trial.kind];
+  const speciesLen = safePrewarmBoundedArrayLength(rawSpecies, PREWARM_MAX_CONTENT_SPECIES);
+  const encLen = safePrewarmBoundedArrayLength(rawEncounters, PREWARM_MAX_CONTENT_ENCOUNTERS);
+  if (speciesLen <= 0 && encLen <= 0) {
+    return PREWARM_ELITE_TRIAL_FALLBACK_PAIRS[trialKind];
   }
 
+  const validSpecies: Array<{ readonly id: string; readonly sp: SpeciesDef }> = [];
+  for (let i = 0; i < speciesLen; i += 1) {
+    const raw = safePrewarmReadArrayElement(rawSpecies, i);
+    if (raw == null || typeof raw !== 'object') {
+      continue;
+    }
+    let id: unknown;
+    let clan: unknown;
+    let element: unknown;
+    let rarity: unknown;
+    try {
+      const rec = raw as SpeciesDef;
+      id = rec.id;
+      clan = rec.clan;
+      element = rec.element;
+      rarity = rec.rarity;
+    } catch {
+      continue;
+    }
+    if (typeof id !== 'string') {
+      continue;
+    }
+    const trimmed = id.trim();
+    if (trimmed.length === 0 || isUnsafePrewarmKey(trimmed)) {
+      continue;
+    }
+    validSpecies.push({
+      id: trimmed,
+      sp: { id: trimmed, clan, element, rarity } as SpeciesDef,
+    });
+  }
+  validSpecies.sort((a, b) => comparePrewarmCodeUnits(a.id, b.id));
   const speciesById = new Map<string, SpeciesDef>();
-  const sortedSpecies = [...content.species]
-    .filter(
-      (sp) =>
-        sp != null &&
-        typeof sp.id === 'string' &&
-        sp.id.trim().length > 0 &&
-        !isUnsafePrewarmKey(sp.id.trim()),
-    )
-    .sort((a, b) => comparePrewarmCodeUnits(a.id.trim(), b.id.trim()));
-  for (const sp of sortedSpecies) {
-    const trimmed = sp.id.trim();
-    if (!speciesById.has(trimmed)) {
-      speciesById.set(trimmed, sp);
+  for (let i = 0; i < validSpecies.length; i += 1) {
+    const item = validSpecies[i]!;
+    if (!speciesById.has(item.id)) {
+      speciesById.set(item.id, item.sp);
     }
   }
 
   const floorEliteSet = new Set<string>();
   const floorNonBossSet = new Set<string>();
-  for (const entry of content.encounters) {
+  for (let i = 0; i < encLen; i += 1) {
+    const raw = safePrewarmReadArrayElement(rawEncounters, i);
+    if (raw == null || typeof raw !== 'object') {
+      continue;
+    }
+    let tier: unknown;
+    let floorMin: unknown;
+    let floorMax: unknown;
+    let speciesId: unknown;
+    let weight: unknown;
+    try {
+      const rec = raw as FloorEncounterEntry;
+      tier = rec.tier;
+      floorMin = rec.floorMin;
+      floorMax = rec.floorMax;
+      speciesId = rec.speciesId;
+      weight = rec.weight;
+    } catch {
+      continue;
+    }
     if (
-      entry == null ||
-      entry.tier === 'boss' ||
-      effectiveFloor < entry.floorMin ||
-      effectiveFloor > entry.floorMax ||
-      typeof entry.speciesId !== 'string' ||
-      !Number.isFinite(entry.weight) ||
-      entry.weight <= 0
+      tier === 'boss' ||
+      typeof floorMin !== 'number' ||
+      typeof floorMax !== 'number' ||
+      !Number.isFinite(floorMin) ||
+      !Number.isFinite(floorMax) ||
+      effectiveFloor < floorMin ||
+      effectiveFloor > floorMax ||
+      typeof speciesId !== 'string' ||
+      typeof weight !== 'number' ||
+      !Number.isFinite(weight) ||
+      weight <= 0
     ) {
       continue;
     }
-    const id = entry.speciesId.trim();
+    const id = speciesId.trim();
     if (id.length === 0 || isUnsafePrewarmKey(id)) {
       continue;
     }
@@ -4992,7 +5135,7 @@ function resolvePrewarmEliteTrialEnemyPair(
       continue;
     }
     floorNonBossSet.add(id);
-    if (entry.tier === 'elite') {
+    if (tier === 'elite') {
       floorEliteSet.add(id);
     }
   }
@@ -5008,12 +5151,12 @@ function resolvePrewarmEliteTrialEnemyPair(
   const filterByPrimaryClan = (ids: readonly string[]): readonly string[] =>
     ids.filter((id) => {
       const sp = speciesById.get(id);
-      return sp !== undefined && matchesPrewarmEliteTrialPrimaryClan(sp, trial.kind);
+      return sp !== undefined && matchesPrewarmEliteTrialPrimaryClan(sp, trialKind);
     });
   const filterByAffinity = (ids: readonly string[]): readonly string[] =>
     ids.filter((id) => {
       const sp = speciesById.get(id);
-      return sp !== undefined && matchesPrewarmEliteTrialAffinity(sp, trial.kind);
+      return sp !== undefined && matchesPrewarmEliteTrialAffinity(sp, trialKind);
     });
 
   const prioritizedPools: readonly (readonly string[])[] = [
@@ -5032,13 +5175,13 @@ function resolvePrewarmEliteTrialEnemyPair(
   let leadSpeciesId: string | undefined;
   for (const pool of prioritizedPools) {
     if (pool.length > 0) {
-      const roll = hashPrewarmEncounterSelectionUint32(seed, floor, `${trial.id}:lead`, trial.kind);
+      const roll = hashPrewarmEncounterSelectionUint32(seed, floor, `${trialId}:lead`, trialKind);
       leadSpeciesId = pool[roll % pool.length];
       break;
     }
   }
   if (leadSpeciesId === undefined) {
-    return PREWARM_ELITE_TRIAL_FALLBACK_PAIRS[trial.kind];
+    return PREWARM_ELITE_TRIAL_FALLBACK_PAIRS[trialKind];
   }
 
   let partnerSpeciesId: string | undefined;
@@ -5048,8 +5191,8 @@ function resolvePrewarmEliteTrialEnemyPair(
       const roll = hashPrewarmEncounterSelectionUint32(
         seed,
         floor,
-        `${trial.id}:partner`,
-        trial.kind,
+        `${trialId}:partner`,
+        trialKind,
       );
       partnerSpeciesId = distinct[roll % distinct.length];
       break;
@@ -5071,6 +5214,49 @@ export function collectFloorPrewarmCreatureSpecs(
 ): CreatureRenderSpec[] {
   const specs: CreatureRenderSpec[] = [];
   const seenSpec = new Set<string>();
+  const isDefaultContent = content === CONTENT_PACK;
+  const rawContentSpecies = isDefaultContent
+    ? CONTENT_PACK.species
+    : safePrewarmReadProp(content, 'species');
+  const rawContentEncounters = isDefaultContent
+    ? CONTENT_PACK.encounters
+    : safePrewarmReadProp(content, 'encounters');
+  let resolvedVisualContent: ContentPack | undefined = isDefaultContent ? CONTENT_PACK : undefined;
+  let visualContentResolved = isDefaultContent;
+  const getSafeVisualContent = (): ContentPack | undefined => {
+    if (!visualContentResolved) {
+      visualContentResolved = true;
+      const spLen = safePrewarmBoundedArrayLength(rawContentSpecies, PREWARM_MAX_CONTENT_SPECIES);
+      if (spLen >= 0) {
+        const safeSpecies: Array<{
+          readonly id: string;
+          readonly clan: unknown;
+          readonly element: unknown;
+        }> = [];
+        for (let i = 0; i < spLen; i += 1) {
+          const item = safePrewarmReadArrayElement(rawContentSpecies, i);
+          if (item == null || typeof item !== 'object') {
+            continue;
+          }
+          try {
+            const rec = item as {
+              readonly id?: unknown;
+              readonly clan?: unknown;
+              readonly element?: unknown;
+            };
+            if (typeof rec.id === 'string') {
+              safeSpecies.push({ id: rec.id, clan: rec.clan, element: rec.element });
+            }
+          } catch {
+            continue;
+          }
+        }
+        resolvedVisualContent = { species: safeSpecies } as unknown as ContentPack;
+      }
+    }
+    return resolvedVisualContent;
+  };
+
   const addSpeciesSpec = (
     speciesId: unknown,
     facing: 'right' | 'left',
@@ -5084,7 +5270,7 @@ export function collectFloorPrewarmCreatureSpecs(
     if (trimmedId.length === 0) {
       return;
     }
-    const visual = resolveVisualClanForSpecies(trimmedId, content);
+    const visual = resolveVisualClanForSpecies(trimmedId, getSafeVisualContent());
     const resolvedElement: ElementId =
       typeof elementOverride === 'string' && isValidElementId(elementOverride)
         ? elementOverride
@@ -5103,48 +5289,22 @@ export function collectFloorPrewarmCreatureSpecs(
     });
   };
 
-  const safeReadProp = (obj: unknown, key: string): unknown => {
-    if (obj === null || obj === undefined || typeof obj !== 'object') {
-      return undefined;
-    }
-    try {
-      return (obj as Record<string, unknown>)[key];
-    } catch {
-      return undefined;
-    }
-  };
-  const safeReadString = (obj: unknown, key: string): string => {
-    const raw = safeReadProp(obj, key);
-    return typeof raw === 'string' ? raw : '';
-  };
-  const safeBoundedArrayLength = (value: unknown, maxLen: number): number => {
-    try {
-      if (!Array.isArray(value)) {
-        return -1;
-      }
-      const rawLen = value.length;
-      if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
-        return 0;
-      }
-      return rawLen > maxLen ? maxLen : Math.floor(rawLen);
-    } catch {
-      return -1;
-    }
-  };
-
   const addBossPhasePrewarm = (bossSpec: PrewarmBossPhaseSpec | undefined): void => {
     if (bossSpec === undefined) {
       return;
     }
-    const summonLen = safeBoundedArrayLength(bossSpec.summonSpeciesIds, 16);
+    const summonLen = safePrewarmBoundedArrayLength(
+      bossSpec.summonSpeciesIds,
+      PREWARM_MAX_COMBATANTS,
+    );
     for (let i = 0; i < summonLen; i += 1) {
       const summonSpeciesId = bossSpec.summonSpeciesIds[i];
       if (typeof summonSpeciesId === 'string') {
         addSpeciesSpec(summonSpeciesId, 'left', false);
       }
     }
-    const shiftLen = safeBoundedArrayLength(bossSpec.shiftElements, 16);
-    const leadLen = safeBoundedArrayLength(bossSpec.leadSpeciesIds, 16);
+    const shiftLen = safePrewarmBoundedArrayLength(bossSpec.shiftElements, PREWARM_MAX_COMBATANTS);
+    const leadLen = safePrewarmBoundedArrayLength(bossSpec.leadSpeciesIds, PREWARM_MAX_COMBATANTS);
     if (shiftLen > 0 && leadLen > 0) {
       for (let i = 0; i < shiftLen; i += 1) {
         const shiftElement = bossSpec.shiftElements[i];
@@ -5158,30 +5318,23 @@ export function collectFloorPrewarmCreatureSpecs(
     }
   };
 
-  if (runState !== null) {
+  if (runState != null) {
+    const rawFloor = safePrewarmReadProp(runState, 'floor');
     const floor =
-      typeof runState.floor === 'number' && Number.isFinite(runState.floor)
-        ? Math.max(1, Math.floor(runState.floor))
+      typeof rawFloor === 'number' && Number.isFinite(rawFloor)
+        ? Math.max(1, Math.floor(rawFloor))
         : 1;
-    const seed =
-      typeof runState.seed === 'number' && Number.isFinite(runState.seed) ? runState.seed : 0;
-    const effectiveFloor = resolvePrewarmEffectiveEncounterFloor(floor, content);
+    const rawSeed = safePrewarmReadProp(runState, 'seed');
+    const seed = typeof rawSeed === 'number' && Number.isFinite(rawSeed) ? rawSeed : 0;
+    const effectiveFloor = resolvePrewarmEffectiveEncounterFloor(floor, rawContentEncounters);
 
     // Priority 1: Live party members
-    const partyObj = safeReadProp(runState, 'party');
-    const partyMembers = safeReadProp(partyObj, 'members');
-    const partyMembersLen = safeBoundedArrayLength(partyMembers, 16);
+    const partyObj = safePrewarmReadProp(runState, 'party');
+    const partyMembers = safePrewarmReadProp(partyObj, 'members');
+    const partyMembersLen = safePrewarmBoundedArrayLength(partyMembers, PREWARM_MAX_COMBATANTS);
     for (let idx = 0; idx < partyMembersLen; idx += 1) {
-      let member: unknown;
-      try {
-        if (!Object.prototype.hasOwnProperty.call(partyMembers, idx)) {
-          continue;
-        }
-        member = (partyMembers as readonly unknown[])[idx];
-      } catch {
-        continue;
-      }
-      const memberSpecies = safeReadString(member, 'speciesId');
+      const member = safePrewarmReadArrayElement(partyMembers, idx);
+      const memberSpecies = safePrewarmReadString(member, 'speciesId');
       if (memberSpecies.length === 0) {
         continue;
       }
@@ -5189,42 +5342,35 @@ export function collectFloorPrewarmCreatureSpecs(
     }
 
     // Priority 2: Currently active battle enemies (mid-battle load/restore) + active boss summons
-    const battle = safeReadProp(runState, 'battle');
-    const battleEnemies = safeReadProp(battle, 'enemies');
-    const battleEnemiesLen = safeBoundedArrayLength(battleEnemies, 16);
+    const battle = safePrewarmReadProp(runState, 'battle');
+    const battleEnemies = safePrewarmReadProp(battle, 'enemies');
+    const battleEnemiesLen = safePrewarmBoundedArrayLength(battleEnemies, PREWARM_MAX_COMBATANTS);
     if (battle != null && battleEnemiesLen >= 0) {
-      const battleIsBoss = safeReadProp(battle, 'isBoss') === true;
-      const bossState = safeReadProp(battle, 'bossState');
-      const rawBossUid = safeReadProp(bossState, 'bossUid');
-      const battleBossUid = typeof rawBossUid === 'string' && rawBossUid.length > 0 ? rawBossUid : null;
+      const battleIsBoss = safePrewarmReadProp(battle, 'isBoss') === true;
+      const bossState = safePrewarmReadProp(battle, 'bossState');
+      const rawBossUid = safePrewarmReadProp(bossState, 'bossUid');
+      const battleBossUid =
+        typeof rawBossUid === 'string' && rawBossUid.length > 0 ? rawBossUid : null;
       let leadEnemySpecies = '';
       let matchedBossSpecies = '';
       for (let idx = 0; idx < battleEnemiesLen; idx += 1) {
-        let enemy: unknown;
-        try {
-          if (!Object.prototype.hasOwnProperty.call(battleEnemies, idx)) {
-            continue;
-          }
-          enemy = (battleEnemies as readonly unknown[])[idx];
-        } catch {
-          continue;
-        }
-        const speciesId = safeReadString(enemy, 'speciesId');
+        const enemy = safePrewarmReadArrayElement(battleEnemies, idx);
+        const speciesId = safePrewarmReadString(enemy, 'speciesId');
         if (speciesId.length === 0) {
           continue;
         }
         if (leadEnemySpecies.length === 0) {
           leadEnemySpecies = speciesId;
         }
-        const explicitIsBoss = safeReadProp(enemy, 'isBoss') === true;
-        const enemyUid = safeReadProp(enemy, 'uid');
+        const explicitIsBoss = safePrewarmReadProp(enemy, 'isBoss') === true;
+        const enemyUid = safePrewarmReadProp(enemy, 'uid');
         const matchesBossUid = battleBossUid !== null && enemyUid === battleBossUid;
         const enemyIsBoss =
           explicitIsBoss || (battleIsBoss && (battleBossUid !== null ? matchesBossUid : idx === 0));
         if (matchedBossSpecies.length === 0 && (explicitIsBoss || matchesBossUid)) {
           matchedBossSpecies = speciesId;
         }
-        const rawElement = safeReadProp(enemy, 'element');
+        const rawElement = safePrewarmReadProp(enemy, 'element');
         const liveElement =
           typeof rawElement === 'string' && isValidElementId(rawElement) ? rawElement : undefined;
         addSpeciesSpec(speciesId, 'left', enemyIsBoss, liveElement);
@@ -5232,8 +5378,8 @@ export function collectFloorPrewarmCreatureSpecs(
       if (battleIsBoss) {
         const resolvedLeadSpecies =
           matchedBossSpecies.length > 0 ? matchedBossSpecies : leadEnemySpecies;
-        const battleEncounterId = safeReadString(battle, 'encounterId');
-        const bossArchetypeId = safeReadProp(bossState, 'archetypeId');
+        const battleEncounterId = safePrewarmReadString(battle, 'encounterId');
+        const bossArchetypeId = safePrewarmReadProp(bossState, 'archetypeId');
         addBossPhasePrewarm(
           resolvePrewarmBossPhaseSpecByArchetypeId(bossArchetypeId) ??
             resolvePrewarmBossPhaseSpec(floor, battleEncounterId, resolvedLeadSpecies),
@@ -5241,89 +5387,148 @@ export function collectFloorPrewarmCreatureSpecs(
       }
     }
 
+    const dungeonObj = safePrewarmReadProp(runState, 'dungeon');
+
     // Priority 3: Actual unresolved floor encounters + matched partner/enemySlots + boss phase summons
-    const unresolvedEncounters: EncounterNode[] = [];
-    if (Array.isArray(runState.dungeon?.encounters)) {
-      for (const enc of runState.dungeon.encounters) {
-        if (enc == null || enc.resolved === true || typeof enc.speciesId !== 'string') {
-          continue;
-        }
-        unresolvedEncounters.push(enc);
-        addSpeciesSpec(enc.speciesId, 'left', enc.tier === 'boss');
+    interface SafePrewarmEncounterRef {
+      readonly id: string;
+      readonly speciesId: string;
+      readonly tier: unknown;
+    }
+    const unresolvedEncounters: SafePrewarmEncounterRef[] = [];
+    const dungeonEncounters = safePrewarmReadProp(dungeonObj, 'encounters');
+    const dungeonEncountersLen = safePrewarmBoundedArrayLength(
+      dungeonEncounters,
+      PREWARM_MAX_DUNGEON_ENCOUNTERS,
+    );
+    for (let idx = 0; idx < dungeonEncountersLen; idx += 1) {
+      const enc = safePrewarmReadArrayElement(dungeonEncounters, idx);
+      if (enc == null || typeof enc !== 'object') {
+        continue;
       }
+      let resolved: unknown;
+      try {
+        resolved = (enc as { readonly resolved?: unknown }).resolved;
+      } catch {
+        continue;
+      }
+      if (resolved === true) {
+        continue;
+      }
+      const encSpeciesId = safePrewarmReadProp(enc, 'speciesId');
+      if (typeof encSpeciesId !== 'string') {
+        continue;
+      }
+      const encTier = safePrewarmReadProp(enc, 'tier');
+      const encId = safePrewarmReadString(enc, 'id');
+      unresolvedEncounters.push({ id: encId, speciesId: encSpeciesId, tier: encTier });
+      addSpeciesSpec(encSpeciesId, 'left', encTier === 'boss');
     }
 
-    for (const enc of unresolvedEncounters) {
+    for (let idx = 0; idx < unresolvedEncounters.length; idx += 1) {
+      const enc = unresolvedEncounters[idx]!;
       const encIsBoss = enc.tier === 'boss';
       const leadId = enc.speciesId.trim();
       const matchedDefs = resolveMatchedFloorEncounterDefsForPrewarm(
-        enc,
+        leadId,
+        enc.tier,
         floor,
         effectiveFloor,
-        content,
+        rawContentEncounters,
       );
-      for (const encDef of matchedDefs) {
-        if (typeof encDef.partnerSpeciesId === 'string') {
-          addSpeciesSpec(encDef.partnerSpeciesId, 'left', false);
+      for (let d = 0; d < matchedDefs.length; d += 1) {
+        const encDef = matchedDefs[d]!;
+        const partnerSpeciesId = safePrewarmReadString(encDef, 'partnerSpeciesId');
+        if (partnerSpeciesId.length > 0) {
+          addSpeciesSpec(partnerSpeciesId, 'left', false);
         }
-        if (Array.isArray(encDef.enemySlots)) {
-          for (const slot of encDef.enemySlots) {
-            if (slot == null || typeof slot.speciesId !== 'string') {
-              continue;
-            }
-            const slotIsBoss = encIsBoss && slot.speciesId.trim() === leadId;
-            addSpeciesSpec(slot.speciesId, 'left', slotIsBoss);
+        const rawEnemySlots = safePrewarmReadProp(encDef, 'enemySlots');
+        const enemySlotsLen = safePrewarmBoundedArrayLength(rawEnemySlots, PREWARM_MAX_COMBATANTS);
+        for (let s = 0; s < enemySlotsLen; s += 1) {
+          const slot = safePrewarmReadArrayElement(rawEnemySlots, s);
+          const slotSpeciesId = safePrewarmReadString(slot, 'speciesId');
+          if (slotSpeciesId.length === 0) {
+            continue;
           }
+          const slotIsBoss = encIsBoss && slotSpeciesId.trim() === leadId;
+          addSpeciesSpec(slotSpeciesId, 'left', slotIsBoss);
         }
         if (encIsBoss) {
-          const defEncounterId =
-            typeof encDef.encounterId === 'string' ? encDef.encounterId : '';
+          const defEncounterId = safePrewarmReadString(encDef, 'encounterId');
           addBossPhasePrewarm(resolvePrewarmBossPhaseSpec(floor, defEncounterId, leadId));
         }
       }
       if (encIsBoss) {
-        const nodeId = typeof enc.id === 'string' ? enc.id : '';
-        addBossPhasePrewarm(resolvePrewarmBossPhaseSpec(floor, nodeId, leadId));
+        addBossPhasePrewarm(resolvePrewarmBossPhaseSpec(floor, enc.id, leadId));
         addBossPhasePrewarm(resolvePrewarmBossPhaseSpec(floor, '', leadId));
       }
     }
 
     // Priority 4: Unresolved elite trials (exact deterministic pair per trial)
-    if (Array.isArray(runState.dungeon?.eliteTrials)) {
-      for (const trial of runState.dungeon.eliteTrials) {
-        if (trial == null || trial.resolved === true) {
-          continue;
-        }
-        const pair = resolvePrewarmEliteTrialEnemyPair(
-          trial,
-          floor,
-          seed,
-          effectiveFloor,
-          content,
-        );
-        if (pair !== null) {
-          addSpeciesSpec(pair[0], 'left', false);
-          addSpeciesSpec(pair[1], 'left', false);
-        }
+    const dungeonEliteTrials = safePrewarmReadProp(dungeonObj, 'eliteTrials');
+    const dungeonEliteTrialsLen = safePrewarmBoundedArrayLength(
+      dungeonEliteTrials,
+      PREWARM_MAX_ELITE_TRIALS,
+    );
+    for (let idx = 0; idx < dungeonEliteTrialsLen; idx += 1) {
+      const trial = safePrewarmReadArrayElement(dungeonEliteTrials, idx);
+      if (trial == null || typeof trial !== 'object') {
+        continue;
+      }
+      let resolved: unknown;
+      try {
+        resolved = (trial as { readonly resolved?: unknown }).resolved;
+      } catch {
+        continue;
+      }
+      if (resolved === true) {
+        continue;
+      }
+      const trialId = safePrewarmReadProp(trial, 'id');
+      const trialKind = safePrewarmReadProp(trial, 'kind');
+      if (typeof trialId !== 'string' || !isValidPrewarmEliteTrialKind(trialKind)) {
+        continue;
+      }
+      const pair = resolvePrewarmEliteTrialEnemyPair(
+        trialId,
+        trialKind,
+        floor,
+        seed,
+        effectiveFloor,
+        rawContentSpecies,
+        rawContentEncounters,
+      );
+      if (pair !== null) {
+        addSpeciesSpec(pair[0], 'left', false);
+        addSpeciesSpec(pair[1], 'left', false);
       }
     }
-  } else if (fallbackBattleVm !== null) {
-    if (Array.isArray(fallbackBattleVm.allies)) {
-      for (const ally of fallbackBattleVm.allies) {
-        if (ally != null && typeof ally.speciesId === 'string') {
-          addSpeciesSpec(ally.speciesId, 'right', false);
-        }
+  } else if (fallbackBattleVm != null) {
+    const fallbackAllies = safePrewarmReadProp(fallbackBattleVm, 'allies');
+    const fallbackAlliesLen = safePrewarmBoundedArrayLength(
+      fallbackAllies,
+      PREWARM_MAX_COMBATANTS,
+    );
+    for (let idx = 0; idx < fallbackAlliesLen; idx += 1) {
+      const ally = safePrewarmReadArrayElement(fallbackAllies, idx);
+      const allySpecies = safePrewarmReadString(ally, 'speciesId');
+      if (allySpecies.length > 0) {
+        addSpeciesSpec(allySpecies, 'right', false);
       }
     }
-    if (Array.isArray(fallbackBattleVm.foes)) {
-      for (const foe of fallbackBattleVm.foes) {
-        if (foe != null && typeof foe.speciesId === 'string') {
-          const foeElement =
-            typeof foe.element === 'string' && isValidElementId(foe.element)
-              ? foe.element
-              : undefined;
-          addSpeciesSpec(foe.speciesId, 'left', Boolean(foe.isBoss), foeElement);
-        }
+    const fallbackFoes = safePrewarmReadProp(fallbackBattleVm, 'foes');
+    const fallbackFoesLen = safePrewarmBoundedArrayLength(fallbackFoes, PREWARM_MAX_COMBATANTS);
+    for (let idx = 0; idx < fallbackFoesLen; idx += 1) {
+      const foe = safePrewarmReadArrayElement(fallbackFoes, idx);
+      const foeSpecies = safePrewarmReadString(foe, 'speciesId');
+      if (foeSpecies.length > 0) {
+        const rawFoeElement = safePrewarmReadProp(foe, 'element');
+        const foeElement =
+          typeof rawFoeElement === 'string' && isValidElementId(rawFoeElement)
+            ? rawFoeElement
+            : undefined;
+        const foeIsBoss = Boolean(safePrewarmReadProp(foe, 'isBoss'));
+        addSpeciesSpec(foeSpecies, 'left', foeIsBoss, foeElement);
       }
     }
   }

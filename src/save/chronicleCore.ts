@@ -1338,37 +1338,212 @@ function chronicleEntryFingerprint(entry: RunChronicleEntry): string {
   ]);
 }
 
+interface SafeChronicleSortKey {
+  readonly valid: boolean;
+  readonly recordedOrder: number;
+  readonly runNumber: number;
+  readonly seed: number;
+  readonly maxFloor: number;
+  readonly outcomeRank: number;
+  readonly turns: number;
+  readonly difficultyRank: number;
+  readonly fingerprint: string;
+}
+
+const INVALID_CHRONICLE_SORT_KEY: SafeChronicleSortKey = Object.freeze({
+  valid: false,
+  recordedOrder: -1,
+  runNumber: -1,
+  seed: -1,
+  maxFloor: -1,
+  outcomeRank: 0,
+  turns: Number.MAX_SAFE_INTEGER,
+  difficultyRank: -1,
+  fingerprint: '',
+});
+
+function safeReadChronicleSortField(obj: unknown, key: string): unknown {
+  if (obj === null || typeof obj !== 'object') {
+    return READ_FAILED;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return READ_FAILED;
+  }
+}
+
+function readSafeSortStringArray(value: unknown): readonly string[] | null {
+  const len = readBoundedArrayLength(value, MAX_SAFE_META_ARRAY_SCAN);
+  if (len === null) {
+    return null;
+  }
+  const arr = value as readonly unknown[];
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const item = safeReadOwnIndex(arr, i);
+    if (item === READ_FAILED || typeof item !== 'string') {
+      return null;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function extractChronicleSortKey(entry: unknown): SafeChronicleSortKey {
+  if (entry === null || typeof entry !== 'object') {
+    return INVALID_CHRONICLE_SORT_KEY;
+  }
+  const rawRecordedOrder = safeReadChronicleSortField(entry, 'recordedOrder');
+  const rawRunNumber = safeReadChronicleSortField(entry, 'runNumber');
+  const rawSeed = safeReadChronicleSortField(entry, 'seed');
+  const rawDifficulty = safeReadChronicleSortField(entry, 'difficulty');
+  const rawOutcome = safeReadChronicleSortField(entry, 'outcome');
+  const rawMaxFloor = safeReadChronicleSortField(entry, 'maxFloor');
+  const rawTurns = safeReadChronicleSortField(entry, 'turns');
+  const rawDefeatedCount = safeReadChronicleSortField(entry, 'defeatedCount');
+  const rawBondedCount = safeReadChronicleSortField(entry, 'bondedCount');
+  const rawPartySpeciesIds = safeReadChronicleSortField(entry, 'partySpeciesIds');
+  const rawRelicIds = safeReadChronicleSortField(entry, 'relicIds');
+  const rawFinalFoeSpeciesId = safeReadChronicleSortField(entry, 'finalFoeSpeciesId');
+
+  if (
+    rawRecordedOrder === READ_FAILED ||
+    rawRunNumber === READ_FAILED ||
+    rawSeed === READ_FAILED ||
+    rawDifficulty === READ_FAILED ||
+    rawOutcome === READ_FAILED ||
+    rawMaxFloor === READ_FAILED ||
+    rawTurns === READ_FAILED ||
+    rawDefeatedCount === READ_FAILED ||
+    rawBondedCount === READ_FAILED ||
+    rawPartySpeciesIds === READ_FAILED ||
+    rawRelicIds === READ_FAILED ||
+    rawFinalFoeSpeciesId === READ_FAILED
+  ) {
+    return INVALID_CHRONICLE_SORT_KEY;
+  }
+
+  if (
+    typeof rawRunNumber !== 'number' ||
+    !Number.isFinite(rawRunNumber) ||
+    typeof rawSeed !== 'number' ||
+    !Number.isFinite(rawSeed) ||
+    typeof rawMaxFloor !== 'number' ||
+    !Number.isFinite(rawMaxFloor) ||
+    typeof rawTurns !== 'number' ||
+    !Number.isFinite(rawTurns) ||
+    typeof rawDefeatedCount !== 'number' ||
+    !Number.isFinite(rawDefeatedCount) ||
+    typeof rawBondedCount !== 'number' ||
+    !Number.isFinite(rawBondedCount)
+  ) {
+    return INVALID_CHRONICLE_SORT_KEY;
+  }
+
+  if (
+    rawRecordedOrder !== undefined &&
+    rawRecordedOrder !== null &&
+    (typeof rawRecordedOrder !== 'number' || !Number.isFinite(rawRecordedOrder))
+  ) {
+    return INVALID_CHRONICLE_SORT_KEY;
+  }
+
+  if (
+    rawFinalFoeSpeciesId !== undefined &&
+    rawFinalFoeSpeciesId !== null &&
+    typeof rawFinalFoeSpeciesId !== 'string'
+  ) {
+    return INVALID_CHRONICLE_SORT_KEY;
+  }
+
+  if (rawOutcome !== 'victory' && rawOutcome !== 'defeat') {
+    return INVALID_CHRONICLE_SORT_KEY;
+  }
+
+  if (
+    typeof rawDifficulty !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(DIFFICULTY_RANK, rawDifficulty)
+  ) {
+    return INVALID_CHRONICLE_SORT_KEY;
+  }
+
+  const partySpeciesIds = readSafeSortStringArray(rawPartySpeciesIds);
+  const relicIds = readSafeSortStringArray(rawRelicIds);
+  if (partySpeciesIds === null || relicIds === null) {
+    return INVALID_CHRONICLE_SORT_KEY;
+  }
+
+  let fingerprint: string;
+  try {
+    fingerprint = JSON.stringify([
+      rawRunNumber,
+      rawSeed,
+      rawDifficulty,
+      rawOutcome,
+      rawMaxFloor,
+      rawTurns,
+      rawDefeatedCount,
+      rawBondedCount,
+      partySpeciesIds,
+      relicIds,
+      rawFinalFoeSpeciesId ?? null,
+      rawRecordedOrder ?? null,
+    ]);
+  } catch {
+    return INVALID_CHRONICLE_SORT_KEY;
+  }
+
+  return {
+    valid: true,
+    recordedOrder: rawRecordedOrder ?? -1,
+    runNumber: rawRunNumber,
+    seed: rawSeed,
+    maxFloor: rawMaxFloor,
+    outcomeRank: rawOutcome === 'victory' ? 2 : 1,
+    turns: rawTurns,
+    difficultyRank: DIFFICULTY_RANK[rawDifficulty as DifficultyId],
+    fingerprint,
+  };
+}
+
 /**
  * Mathematical strict total order (irreflexive, antisymmetric, transitive) for Run Chronicle entries.
  * Compares a single pure lexicographic key tuple per entry without cross-entry fallback branches:
- * `(recordedOrder ?? -1 desc, runNumber desc, seed desc, maxFloor desc, victory before defeat,
- *   turns asc, difficulty rank desc, canonical JSON fingerprint asc)`.
+ * `(valid before invalid, recordedOrder ?? -1 desc, runNumber desc, seed desc, maxFloor desc,
+ *   victory before defeat, turns asc, difficulty rank desc, canonical JSON fingerprint asc)`.
  */
 export function compareChronicleNewestFirst(a: RunChronicleEntry, b: RunChronicleEntry): number {
-  const aOrder = a.recordedOrder ?? -1;
-  const bOrder = b.recordedOrder ?? -1;
-  if (aOrder !== bOrder) {
-    return aOrder > bOrder ? -1 : 1;
+  const keyA = extractChronicleSortKey(a);
+  const keyB = extractChronicleSortKey(b);
+  if (keyA.valid !== keyB.valid) {
+    return keyA.valid ? -1 : 1;
   }
-  if (a.runNumber !== b.runNumber) {
-    return a.runNumber > b.runNumber ? -1 : 1;
+  if (!keyA.valid) {
+    return 0;
   }
-  if (a.seed !== b.seed) {
-    return a.seed > b.seed ? -1 : 1;
+  if (keyA.recordedOrder !== keyB.recordedOrder) {
+    return keyA.recordedOrder > keyB.recordedOrder ? -1 : 1;
   }
-  if (a.maxFloor !== b.maxFloor) {
-    return a.maxFloor > b.maxFloor ? -1 : 1;
+  if (keyA.runNumber !== keyB.runNumber) {
+    return keyA.runNumber > keyB.runNumber ? -1 : 1;
   }
-  if (a.outcome !== b.outcome) {
-    return a.outcome === 'victory' ? -1 : 1;
+  if (keyA.seed !== keyB.seed) {
+    return keyA.seed > keyB.seed ? -1 : 1;
   }
-  if (a.turns !== b.turns) {
-    return a.turns < b.turns ? -1 : 1;
+  if (keyA.maxFloor !== keyB.maxFloor) {
+    return keyA.maxFloor > keyB.maxFloor ? -1 : 1;
   }
-  if (a.difficulty !== b.difficulty) {
-    return DIFFICULTY_RANK[a.difficulty] > DIFFICULTY_RANK[b.difficulty] ? -1 : 1;
+  if (keyA.outcomeRank !== keyB.outcomeRank) {
+    return keyA.outcomeRank > keyB.outcomeRank ? -1 : 1;
   }
-  return compareCodeUnits(chronicleEntryFingerprint(a), chronicleEntryFingerprint(b));
+  if (keyA.turns !== keyB.turns) {
+    return keyA.turns < keyB.turns ? -1 : 1;
+  }
+  if (keyA.difficultyRank !== keyB.difficultyRank) {
+    return keyA.difficultyRank > keyB.difficultyRank ? -1 : 1;
+  }
+  return compareCodeUnits(keyA.fingerprint, keyB.fingerprint);
 }
 
 export function mergeChronicleEntries(

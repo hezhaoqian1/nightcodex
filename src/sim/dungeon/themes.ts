@@ -6862,6 +6862,8 @@ function buildCorrodeTideMaskFromGrid(
   const roomDryCount = new Int32Array(sortedRooms.length);
   const roomMinDry = new Int32Array(sortedRooms.length);
   const roomAssignScanBudget = createRoomTileScanBudget(total);
+  let roomAssignExhausted = false;
+  let assignedRoomLimit = sortedRooms.length;
 
   for (let r = 0; r < sortedRooms.length; r++) {
     const room = sortedRooms[r];
@@ -6877,6 +6879,8 @@ function buildCorrodeTideMaskFromGrid(
     }
     const roomArea = (maxX - minX + 1) * (maxY - minY + 1);
     if (roomAssignScanBudget.remaining < roomArea) {
+      roomAssignExhausted = true;
+      assignedRoomLimit = r;
       break;
     }
     roomAssignScanBudget.remaining -= roomArea;
@@ -6949,6 +6953,7 @@ function buildCorrodeTideMaskFromGrid(
   let allEliteMask: Uint8Array | null = null;
   let nonEliteDry: Uint8Array | null = null;
   let nonEliteWalkableDry: Uint8Array | null = null;
+  let eliteGuardOverflow = false;
   const singleEliteDryBoxes: GridBox[] = [];
   const singleEliteWalkableDryBoxes: GridBox[] = [];
   if (eliteBoxes.length > 0) {
@@ -7012,6 +7017,38 @@ function buildCorrodeTideMaskFromGrid(
             zeroed < nonEliteWalkableDryZeroed
           ) {
             singleEliteWalkableDryBoxes.push(box);
+          }
+        }
+      }
+    } else if (
+      eliteBoxes.length > MAX_CORRODE_ELITE_GUARD_ROOMS &&
+      (nonEliteDryZeroed > 0 || nonEliteWalkableDryZeroed > 0)
+    ) {
+      // Fail-closed O(W * H) multi-elite overflow guard: by exact non-elite dominance,
+      // any tile outside `allEliteMask` and non-adjacent to `allEliteMask` preserves
+      // every single-elite graph `G \ (E_i U ...)` whenever it preserves `nonEliteDry`
+      // and `nonEliteWalkableDry`. Protecting `allEliteMask` and its 4-orthogonal
+      // neighborhood preserves all single-elite connectivity with zero extra RAM.
+      eliteGuardOverflow = true;
+      for (let y = 0; y < height; y++) {
+        const rowOff = y * width;
+        for (let x = 0; x < width; x++) {
+          const i = rowOff + x;
+          if (allEliteMask[i] !== 1) {
+            continue;
+          }
+          protectedMask[i] = 1;
+          if (y > 0) {
+            protectedMask[i - width] = 1;
+          }
+          if (x + 1 < width) {
+            protectedMask[i + 1] = 1;
+          }
+          if (y + 1 < height) {
+            protectedMask[i + width] = 1;
+          }
+          if (x > 0) {
+            protectedMask[i - 1] = 1;
           }
         }
       }
@@ -7123,6 +7160,13 @@ function buildCorrodeTideMaskFromGrid(
         continue;
       }
       processedCrackedWalls.add(cwIdx);
+
+      if (eliteGuardOverflow) {
+        for (const nIdx of mainNeighbors) {
+          protectedMask[nIdx] = 1;
+        }
+        continue;
+      }
 
       if (mainNeighbors.length === 1) {
         const soleIdx = mainNeighbors[0];
@@ -7346,7 +7390,11 @@ function buildCorrodeTideMaskFromGrid(
       return false;
     }
     const r = roomIndexByTile[idx] ?? -1;
-    if (r !== -1 && (roomDryCount[r] ?? 0) <= (roomMinDry[r] ?? 0)) {
+    if (r === -1) {
+      if (roomAssignExhausted) {
+        return false;
+      }
+    } else if ((roomDryCount[r] ?? 0) <= (roomMinDry[r] ?? 0)) {
       return false;
     }
     if (
@@ -7887,7 +7935,7 @@ function buildCorrodeTideMaskFromGrid(
     return tryFloodRoomFloorTile(x, y);
   };
 
-  for (let r = 0; r < sortedRooms.length && pass2ScanBudget.remaining > 0; r++) {
+  for (let r = 0; r < assignedRoomLimit && pass2ScanBudget.remaining > 0; r++) {
     const room = sortedRooms[r];
     if (room === undefined || !hasFiniteRoomBounds(room)) {
       continue;
@@ -8065,7 +8113,7 @@ function buildCorrodeTideMaskFromGrid(
     for (const mode of ['interior', 'non_doorway', 'any'] as const) {
       for (
         let r = 0;
-        r < sortedRooms.length &&
+        r < assignedRoomLimit &&
         floodedCount === 0 &&
         pass2bScanBudget.remaining > 0;
         r++
@@ -8111,25 +8159,30 @@ function buildCorrodeTideMaskFromGrid(
   }
 
   // Pass 3: Unassigned walkable `'floor'` tiles (e.g. room-less fixtures) get spaced grate pockets.
-  const unassignedQuotaDry = Math.max(1, Math.floor((totalWalkable * 3 + 4) / 5));
-  let currentDry = 0;
-  for (let i = 0; i < total; i++) {
-    if (dry[i] === 1) currentDry++;
-  }
+  if (!roomAssignExhausted) {
+    const unassignedQuotaDry = Math.max(
+      1,
+      Math.floor((totalWalkable * 3 + 4) / 5),
+    );
+    let currentDry = 0;
+    for (let i = 0; i < total; i++) {
+      if (dry[i] === 1) currentDry++;
+    }
 
-  for (let y = 0; y < height && currentDry > unassignedQuotaDry; y++) {
-    for (let x = 0; x < width && currentDry > unassignedQuotaDry; x++) {
-      const idx = y * width + x;
-      if (
-        roomIndexByTile[idx] !== -1 ||
-        tileKind[idx] !== TIDE_TILE_FLOOR ||
-        dry[idx] !== 1
-      ) {
-        continue;
-      }
-      if (x % 2 === 1 && y % 2 === 1) {
-        if (tryFloodTile(x, y)) {
-          currentDry--;
+    for (let y = 0; y < height && currentDry > unassignedQuotaDry; y++) {
+      for (let x = 0; x < width && currentDry > unassignedQuotaDry; x++) {
+        const idx = y * width + x;
+        if (
+          roomIndexByTile[idx] !== -1 ||
+          tileKind[idx] !== TIDE_TILE_FLOOR ||
+          dry[idx] !== 1
+        ) {
+          continue;
+        }
+        if (x % 2 === 1 && y % 2 === 1) {
+          if (tryFloodTile(x, y)) {
+            currentDry--;
+          }
         }
       }
     }

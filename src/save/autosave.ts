@@ -267,6 +267,79 @@ function normalizeNonNegativeInt(value: unknown, min: number, fallback: number):
   return floored === 0 ? 0 : floored;
 }
 
+const READ_FAILED = Symbol('autosave_read_failed');
+const MAX_AUTOSAVE_EVENTS_SCAN = 256;
+
+interface SafePhaseReadOk {
+  readonly ok: true;
+  readonly phase: RunState['phase'] | undefined;
+  readonly isTerminal: boolean;
+}
+
+type SafePhaseRead = SafePhaseReadOk | { readonly ok: false };
+
+function safeReadProp(obj: unknown, key: string): unknown {
+  if (obj == null || typeof obj !== 'object') {
+    return READ_FAILED;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return READ_FAILED;
+  }
+}
+
+function readSafeRunPhase(state: unknown): SafePhaseRead {
+  const rawPhase = safeReadProp(state, 'phase');
+  if (rawPhase === READ_FAILED) {
+    return { ok: false };
+  }
+  const phase = rawPhase as RunState['phase'] | undefined;
+  return {
+    ok: true,
+    phase,
+    isTerminal: isTerminalRunPhase(phase),
+  };
+}
+
+function safeReadOwnIndex(list: readonly unknown[], index: number): unknown {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(list, index)) {
+      return READ_FAILED;
+    }
+    return list[index];
+  } catch {
+    return READ_FAILED;
+  }
+}
+
+function safeReadEventType(ev: unknown): string | undefined {
+  const rawType = safeReadProp(ev, 'type');
+  return typeof rawType === 'string' ? rawType : undefined;
+}
+
+function readSafeEventsArray(
+  state: RunState,
+): { readonly events: readonly unknown[]; readonly length: number } | null {
+  const raw = safeReadProp(state, 'lastEvents');
+  if (raw === READ_FAILED || raw == null || typeof raw !== 'object') {
+    return null;
+  }
+  try {
+    if (!Array.isArray(raw)) {
+      return null;
+    }
+    const len: unknown = (raw as readonly unknown[]).length;
+    if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) {
+      return null;
+    }
+    const floored = Math.floor(len);
+    return floored > 0 ? { events: raw as readonly unknown[], length: floored } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function isTerminalRunPhase(phase: RunState['phase'] | undefined): boolean {
   return phase === 'victory' || phase === 'gameover';
 }
@@ -274,41 +347,39 @@ export function isTerminalRunPhase(phase: RunState['phase'] | undefined): boolea
 export function resolveAutosavePolicyConfig(
   config?: AutosavePolicyConfig,
 ): ResolvedAutosavePolicyConfig {
-  const cfg = config != null && typeof config === 'object' ? config : undefined;
+  const rawDebounce = safeReadProp(config, 'debounceMs');
+  const rawMaxDirtySteps = safeReadProp(config, 'maxDirtySteps');
+  const rawMaxDirtyMs = safeReadProp(config, 'maxDirtyMs');
   return {
-    debounceMs: normalizeNonNegativeInt(cfg?.debounceMs, 0, DEFAULT_AUTOSAVE_POLICY.debounceMs),
+    debounceMs: normalizeNonNegativeInt(rawDebounce, 0, DEFAULT_AUTOSAVE_POLICY.debounceMs),
     maxDirtySteps: normalizeNonNegativeInt(
-      cfg?.maxDirtySteps,
+      rawMaxDirtySteps,
       1,
       DEFAULT_AUTOSAVE_POLICY.maxDirtySteps,
     ),
-    maxDirtyMs: normalizeNonNegativeInt(cfg?.maxDirtyMs, 0, DEFAULT_AUTOSAVE_POLICY.maxDirtyMs),
+    maxDirtyMs: normalizeNonNegativeInt(rawMaxDirtyMs, 0, DEFAULT_AUTOSAVE_POLICY.maxDirtyMs),
   };
 }
 
-function isNoOpEvent(ev: SimEvent | null | undefined): boolean {
-  return (
-    ev != null &&
-    typeof ev === 'object' &&
-    (ev.type === 'move_blocked' || ev.type === 'action_ignored')
-  );
+function isNoOpEventType(evType: string | undefined): boolean {
+  return evType === 'move_blocked' || evType === 'action_ignored';
 }
 
-function isCriticalEvent(ev: SimEvent | null | undefined, secretRoomMode: boolean): boolean {
-  if (ev == null || typeof ev !== 'object' || typeof ev.type !== 'string') {
+function isCriticalEventType(evType: string | undefined, secretRoomMode: boolean): boolean {
+  if (evType === undefined) {
     return false;
   }
-  if (CRITICAL_EVENT_TYPE_SET.has(ev.type)) {
+  if (CRITICAL_EVENT_TYPE_SET.has(evType)) {
     return true;
   }
-  return secretRoomMode && SECRET_ROOM_EVENT_TYPE_SET.has(ev.type);
+  return secretRoomMode && SECRET_ROOM_EVENT_TYPE_SET.has(evType);
 }
 
 /**
  * Pure classification of a single simulation step transition for run autosave.
  *
  * Priority order:
- * 1. `noop` (invalid nullish nextState, or blocked/ignored no-op with identical phase & floor)
+ * 1. `noop` (invalid nullish/unreadable nextState, or blocked/ignored no-op with identical phase & floor)
  * 2. `terminal_settle` (`victory` / `gameover`)
  * 3. `immediate` (phase/floor transitions, critical inputs, battle steps, critical events)
  * 4. `debounced` (ordinary explore steps)
@@ -322,30 +393,51 @@ export function classifyAutosaveStep(
     return DECISION_INVALID_STATE;
   }
 
-  const prevObj = prevState != null && typeof prevState === 'object' ? prevState : null;
-  const prevPhase = prevObj?.phase;
-  const prevFloor = prevObj?.floor;
-  const nextPhase = nextState.phase;
-  const nextFloor = nextState.floor;
-  const samePhaseAndFloor =
-    prevObj !== null && nextPhase === prevPhase && nextFloor === prevFloor;
+  const rawNextPhase = safeReadProp(nextState, 'phase');
+  const rawNextFloor = safeReadProp(nextState, 'floor');
+  if (rawNextPhase === READ_FAILED || rawNextFloor === READ_FAILED) {
+    return DECISION_INVALID_STATE;
+  }
+  const nextPhase = rawNextPhase as RunState['phase'] | undefined;
+  const nextFloor = rawNextFloor;
 
-  const events = Array.isArray(nextState.lastEvents) ? nextState.lastEvents : null;
-  const secretRoomMode = nextState.secretRoomMode === true;
+  let prevUsable = false;
+  let prevPhase: RunState['phase'] | undefined;
+  let prevFloor: unknown;
+  if (prevState != null && typeof prevState === 'object') {
+    const rawPrevPhase = safeReadProp(prevState, 'phase');
+    const rawPrevFloor = safeReadProp(prevState, 'floor');
+    if (rawPrevPhase !== READ_FAILED && rawPrevFloor !== READ_FAILED) {
+      prevUsable = true;
+      prevPhase = rawPrevPhase as RunState['phase'] | undefined;
+      prevFloor = rawPrevFloor;
+    }
+  }
+  const samePhaseAndFloor = prevUsable && nextPhase === prevPhase && nextFloor === prevFloor;
+
+  const eventsInfo = readSafeEventsArray(nextState);
+  const rawSecretRoomMode = safeReadProp(nextState, 'secretRoomMode');
+  const secretRoomMode = rawSecretRoomMode === true;
 
   let scannedEvents = false;
   let hasCriticalEvent = false;
 
-  if (samePhaseAndFloor && events !== null && events.length > 0) {
+  if (samePhaseAndFloor && eventsInfo !== null) {
     scannedEvents = true;
-    let allNoOp = true;
-    for (let i = 0; i < events.length; i += 1) {
-      const ev = events[i];
-      if (isNoOpEvent(ev)) {
+    const scanLimit = Math.min(eventsInfo.length, MAX_AUTOSAVE_EVENTS_SCAN);
+    let allNoOp = eventsInfo.length <= scanLimit;
+    for (let i = 0; i < scanLimit; i += 1) {
+      const ev = safeReadOwnIndex(eventsInfo.events, i);
+      if (ev === READ_FAILED) {
+        allNoOp = false;
+        continue;
+      }
+      const evType = safeReadEventType(ev);
+      if (isNoOpEventType(evType)) {
         continue;
       }
       allNoOp = false;
-      if (!hasCriticalEvent && isCriticalEvent(ev, secretRoomMode)) {
+      if (!hasCriticalEvent && isCriticalEventType(evType, secretRoomMode)) {
         hasCriticalEvent = true;
         break;
       }
@@ -367,8 +459,8 @@ export function classifyAutosaveStep(
     return DECISION_FLOOR_CHANGED;
   }
 
-  const inputType = input != null && typeof input === 'object' ? input.type : undefined;
-  if (typeof inputType === 'string' && CRITICAL_INPUT_TYPE_SET.has(inputType)) {
+  const rawInputType = safeReadProp(input, 'type');
+  if (typeof rawInputType === 'string' && CRITICAL_INPUT_TYPE_SET.has(rawInputType)) {
     return DECISION_CRITICAL_INPUT;
   }
 
@@ -380,9 +472,14 @@ export function classifyAutosaveStep(
     return DECISION_CRITICAL_EVENT;
   }
 
-  if (!scannedEvents && events !== null && events.length > 0) {
-    for (let i = 0; i < events.length; i += 1) {
-      if (isCriticalEvent(events[i], secretRoomMode)) {
+  if (!scannedEvents && eventsInfo !== null) {
+    const scanLimit = Math.min(eventsInfo.length, MAX_AUTOSAVE_EVENTS_SCAN);
+    for (let i = 0; i < scanLimit; i += 1) {
+      const ev = safeReadOwnIndex(eventsInfo.events, i);
+      if (ev === READ_FAILED) {
+        continue;
+      }
+      if (isCriticalEventType(safeReadEventType(ev), secretRoomMode)) {
         return DECISION_CRITICAL_EVENT;
       }
     }
@@ -405,19 +502,41 @@ function isLifecycleTrigger(trigger: AutosaveFlushTrigger): boolean {
 }
 
 export function createAutosaveController(options: AutosaveControllerOptions): AutosaveController {
-  const opts: Partial<AutosaveControllerOptions> =
-    options != null && typeof options === 'object' ? options : {};
-  const resolvedConfig = resolveAutosavePolicyConfig(opts.config);
-  let nowFn: (() => number) | null = typeof opts.now === 'function' ? opts.now : () => Date.now();
-  let scheduleTimerFn = typeof opts.scheduleTimer === 'function' ? opts.scheduleTimer : null;
-  let clearTimerFn = typeof opts.clearTimer === 'function' ? opts.clearTimer : null;
-  let persistRunFn = typeof opts.persistRun === 'function' ? opts.persistRun : null;
-  let clearTerminalRunFn =
-    typeof opts.clearTerminalRun === 'function' ? opts.clearTerminalRun : null;
-  let isContinuousMovementActiveFn =
-    typeof opts.isContinuousMovementActive === 'function' ? opts.isContinuousMovementActive : null;
-  let hasExplicitCanPersist = opts.canPersistRun !== undefined;
-  let canPersistRunFn = typeof opts.canPersistRun === 'function' ? opts.canPersistRun : null;
+  const hasOptionsObj = options != null && typeof options === 'object';
+  const rawConfig = hasOptionsObj ? safeReadProp(options, 'config') : undefined;
+  const resolvedConfig = resolveAutosavePolicyConfig(
+    rawConfig === READ_FAILED ? undefined : (rawConfig as AutosavePolicyConfig | undefined),
+  );
+  const rawNow = hasOptionsObj ? safeReadProp(options, 'now') : undefined;
+  let nowFn: (() => number) | null =
+    typeof rawNow === 'function' ? (rawNow as () => number) : () => Date.now();
+  const rawScheduleTimer = hasOptionsObj ? safeReadProp(options, 'scheduleTimer') : undefined;
+  let scheduleTimerFn: ((fn: () => void, delayMs: number) => unknown) | null =
+    typeof rawScheduleTimer === 'function'
+      ? (rawScheduleTimer as (fn: () => void, delayMs: number) => unknown)
+      : null;
+  const rawClearTimer = hasOptionsObj ? safeReadProp(options, 'clearTimer') : undefined;
+  let clearTimerFn: ((handle: unknown) => void) | null =
+    typeof rawClearTimer === 'function' ? (rawClearTimer as (handle: unknown) => void) : null;
+  const rawPersistRun = hasOptionsObj ? safeReadProp(options, 'persistRun') : undefined;
+  let persistRunFn: ((state: RunState, trigger: AutosaveFlushTrigger) => boolean) | null =
+    typeof rawPersistRun === 'function'
+      ? (rawPersistRun as (state: RunState, trigger: AutosaveFlushTrigger) => boolean)
+      : null;
+  const rawClearTerminalRun = hasOptionsObj ? safeReadProp(options, 'clearTerminalRun') : undefined;
+  let clearTerminalRunFn: ((state: RunState, trigger: AutosaveFlushTrigger) => boolean) | null =
+    typeof rawClearTerminalRun === 'function'
+      ? (rawClearTerminalRun as (state: RunState, trigger: AutosaveFlushTrigger) => boolean)
+      : null;
+  const rawIsContinuous = hasOptionsObj
+    ? safeReadProp(options, 'isContinuousMovementActive')
+    : undefined;
+  let isContinuousMovementActiveFn: (() => boolean) | null =
+    typeof rawIsContinuous === 'function' ? (rawIsContinuous as () => boolean) : null;
+  const rawCanPersist = hasOptionsObj ? safeReadProp(options, 'canPersistRun') : undefined;
+  let hasExplicitCanPersist = rawCanPersist !== undefined;
+  let canPersistRunFn: (() => boolean) | null =
+    typeof rawCanPersist === 'function' ? (rawCanPersist as () => boolean) : null;
 
   let disposed = false;
   let dirty = false;
@@ -608,7 +727,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
 
     if (!disposed && mutationEpoch === capturedMutationEpoch) {
       const fallbackNow = prevFirstDirtyAtMs ?? safeNow();
-      if (!disposed && mutationEpoch === capturedMutationEpoch) {
+      if (!disposed && mutationEpoch === capturedMutationEpoch && readSafeRunPhase(state).ok) {
         // Preserve accurate dirty awareness when a write fails so a later retry
         // or lifecycle flush can persist the unsaved progress without crashing.
         dirty = true;
@@ -631,7 +750,13 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     }
 
     const state = latestDirtyState;
-    if (isTerminalRunPhase(state.phase)) {
+    const statePhase = readSafeRunPhase(state);
+    if (!statePhase.ok) {
+      mutationEpoch += 1;
+      clearDirtyState();
+      return NO_FLUSH_RESULT;
+    }
+    if (statePhase.isTerminal) {
       const ok = clearTerminalWithEpoch(state, 'terminal_settle');
       return {
         flushed: ok,
@@ -640,12 +765,18 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       };
     }
 
-    if (state.phase === 'explore' && safeIsContinuousMovementActive()) {
+    if (statePhase.phase === 'explore' && safeIsContinuousMovementActive()) {
       if (disposed || !dirty || latestDirtyState === null) {
         return NO_FLUSH_RESULT;
       }
       const freshState = latestDirtyState;
-      if (isTerminalRunPhase(freshState.phase)) {
+      const freshPhase = readSafeRunPhase(freshState);
+      if (!freshPhase.ok) {
+        mutationEpoch += 1;
+        clearDirtyState();
+        return NO_FLUSH_RESULT;
+      }
+      if (freshPhase.isTerminal) {
         const ok = clearTerminalWithEpoch(freshState, 'terminal_settle');
         return {
           flushed: ok,
@@ -657,8 +788,15 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       if (disposed || !dirty || latestDirtyState === null) {
         return NO_FLUSH_RESULT;
       }
-      if (isTerminalRunPhase(latestDirtyState.phase)) {
-        const ok = clearTerminalWithEpoch(latestDirtyState, 'terminal_settle');
+      const afterNowState = latestDirtyState;
+      const afterNowPhase = readSafeRunPhase(afterNowState);
+      if (!afterNowPhase.ok) {
+        mutationEpoch += 1;
+        clearDirtyState();
+        return NO_FLUSH_RESULT;
+      }
+      if (afterNowPhase.isTerminal) {
+        const ok = clearTerminalWithEpoch(afterNowState, 'terminal_settle');
         return {
           flushed: ok,
           writeOk: ok,
@@ -666,7 +804,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
         };
       }
       if (elapsedMs !== null && elapsedMs >= resolvedConfig.maxDirtyMs) {
-        const ok = persistNonTerminal(latestDirtyState, 'max_dirty_ms_backstop', 0);
+        const ok = persistNonTerminal(afterNowState, 'max_dirty_ms_backstop', 0);
         return {
           flushed: ok,
           writeOk: ok,
@@ -681,7 +819,13 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       return NO_FLUSH_RESULT;
     }
     const freshState = latestDirtyState;
-    if (isTerminalRunPhase(freshState.phase)) {
+    const freshPhase = readSafeRunPhase(freshState);
+    if (!freshPhase.ok) {
+      mutationEpoch += 1;
+      clearDirtyState();
+      return NO_FLUSH_RESULT;
+    }
+    if (freshPhase.isTerminal) {
       const ok = clearTerminalWithEpoch(freshState, 'terminal_settle');
       return {
         flushed: ok,
@@ -974,10 +1118,27 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       return false;
     }
 
-    const providedState =
-      currentState != null && typeof currentState === 'object' ? currentState : undefined;
+    let providedState: RunState | undefined;
+    let providedPhase: SafePhaseReadOk | null = null;
+    if (currentState != null && typeof currentState === 'object') {
+      const checked = readSafeRunPhase(currentState);
+      if (!checked.ok) {
+        if (
+          dirty &&
+          latestDirtyState !== null &&
+          (latestDirtyState === currentState || !readSafeRunPhase(latestDirtyState).ok)
+        ) {
+          cancelPending();
+          mutationEpoch += 1;
+          clearDirtyState();
+        }
+        return false;
+      }
+      providedState = currentState;
+      providedPhase = checked;
+    }
 
-    if (providedState !== undefined && isTerminalRunPhase(providedState.phase)) {
+    if (providedState !== undefined && providedPhase !== null && providedPhase.isTerminal) {
       cancelPending();
       if (disposed || !dirty) {
         return false;
@@ -1003,11 +1164,19 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
         return false;
       }
       if (providedState !== undefined) {
+        const rechecked = readSafeRunPhase(providedState);
         mutationEpoch += 1;
-        latestDirtyState = providedState;
-      } else if (latestDirtyState !== null && isTerminalRunPhase(latestDirtyState.phase)) {
-        mutationEpoch += 1;
-        clearDirtyState();
+        if (!rechecked.ok || rechecked.isTerminal) {
+          clearDirtyState();
+        } else {
+          latestDirtyState = providedState;
+        }
+      } else if (latestDirtyState !== null) {
+        const latestPhase = readSafeRunPhase(latestDirtyState);
+        if (!latestPhase.ok || latestPhase.isTerminal) {
+          mutationEpoch += 1;
+          clearDirtyState();
+        }
       }
       return false;
     }
@@ -1022,18 +1191,31 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       clearDirtyState();
       return false;
     }
+    const statePhase = readSafeRunPhase(state);
+    if (!statePhase.ok) {
+      cancelPending();
+      mutationEpoch += 1;
+      clearDirtyState();
+      return false;
+    }
     if (providedState !== undefined) {
       mutationEpoch += 1;
       latestDirtyState = providedState;
     }
 
-    if (isTerminalRunPhase(state.phase)) {
+    if (statePhase.isTerminal) {
       cancelPending();
       if (disposed || !dirty) {
         return false;
       }
       const freshTerminal = latestDirtyState ?? state;
-      if (isTerminalRunPhase(freshTerminal.phase)) {
+      const freshTerminalPhase = readSafeRunPhase(freshTerminal);
+      if (!freshTerminalPhase.ok) {
+        mutationEpoch += 1;
+        clearDirtyState();
+        return false;
+      }
+      if (freshTerminalPhase.isTerminal) {
         return clearTerminalWithEpoch(freshTerminal, 'terminal_settle');
       }
     }
@@ -1044,7 +1226,13 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
         return false;
       }
       const freshStepState = latestDirtyState;
-      if (isTerminalRunPhase(freshStepState.phase)) {
+      const freshStepPhase = readSafeRunPhase(freshStepState);
+      if (!freshStepPhase.ok) {
+        mutationEpoch += 1;
+        clearDirtyState();
+        return false;
+      }
+      if (freshStepPhase.isTerminal) {
         return clearTerminalWithEpoch(freshStepState, 'terminal_settle');
       }
       return persistNonTerminal(freshStepState, 'max_dirty_steps_backstop', 0);
@@ -1055,12 +1243,25 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       return false;
     }
     const freshAfterNow = latestDirtyState;
-    if (isTerminalRunPhase(freshAfterNow.phase)) {
+    const freshAfterNowPhase = readSafeRunPhase(freshAfterNow);
+    if (!freshAfterNowPhase.ok) {
+      cancelPending();
+      mutationEpoch += 1;
+      clearDirtyState();
+      return false;
+    }
+    if (freshAfterNowPhase.isTerminal) {
       cancelPending();
       if (disposed || !dirty || latestDirtyState === null) {
         return false;
       }
-      if (isTerminalRunPhase(latestDirtyState.phase)) {
+      const latestTerminalPhase = readSafeRunPhase(latestDirtyState);
+      if (!latestTerminalPhase.ok) {
+        mutationEpoch += 1;
+        clearDirtyState();
+        return false;
+      }
+      if (latestTerminalPhase.isTerminal) {
         return clearTerminalWithEpoch(latestDirtyState, 'terminal_settle');
       }
     }
@@ -1070,7 +1271,13 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
         return false;
       }
       const freshMsState = latestDirtyState;
-      if (isTerminalRunPhase(freshMsState.phase)) {
+      const freshMsPhase = readSafeRunPhase(freshMsState);
+      if (!freshMsPhase.ok) {
+        mutationEpoch += 1;
+        clearDirtyState();
+        return false;
+      }
+      if (freshMsPhase.isTerminal) {
         return clearTerminalWithEpoch(freshMsState, 'terminal_settle');
       }
       return persistNonTerminal(freshMsState, 'max_dirty_ms_backstop', 0);
@@ -1099,11 +1306,26 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       disposed = true;
     }
     try {
-      const providedState =
-        currentState != null && typeof currentState === 'object' ? currentState : undefined;
       cancelPending();
       if ((!isDispose && disposed) || !dirty) {
         return false;
+      }
+
+      let providedState: RunState | undefined;
+      if (currentState != null && typeof currentState === 'object') {
+        const checkedProvided = readSafeRunPhase(currentState);
+        if (!checkedProvided.ok) {
+          if (
+            !isDispose &&
+            latestDirtyState !== null &&
+            (latestDirtyState === currentState || !readSafeRunPhase(latestDirtyState).ok)
+          ) {
+            mutationEpoch += 1;
+            clearDirtyState();
+          }
+          return false;
+        }
+        providedState = currentState;
       }
 
       if (!safeCanPersistRun()) {
@@ -1111,15 +1333,19 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
           return false;
         }
         if (providedState !== undefined) {
+          const rechecked = readSafeRunPhase(providedState);
           mutationEpoch += 1;
-          if (isTerminalRunPhase(providedState.phase)) {
+          if (!rechecked.ok || rechecked.isTerminal) {
             clearDirtyState();
           } else {
             latestDirtyState = providedState;
           }
-        } else if (latestDirtyState !== null && isTerminalRunPhase(latestDirtyState.phase)) {
-          mutationEpoch += 1;
-          clearDirtyState();
+        } else if (latestDirtyState !== null) {
+          const latestPhase = readSafeRunPhase(latestDirtyState);
+          if (!latestPhase.ok || latestPhase.isTerminal) {
+            mutationEpoch += 1;
+            clearDirtyState();
+          }
         }
         return false;
       }
@@ -1135,7 +1361,14 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
         return false;
       }
 
-      if (isTerminalRunPhase(state.phase)) {
+      const statePhase = readSafeRunPhase(state);
+      if (!statePhase.ok) {
+        mutationEpoch += 1;
+        clearDirtyState();
+        return false;
+      }
+
+      if (statePhase.isTerminal) {
         return clearTerminalWithEpoch(state, trigger);
       }
 
@@ -1151,7 +1384,17 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     if (disposed) {
       return false;
     }
-    if (currentState == null || typeof currentState !== 'object') {
+    const initialPhase = readSafeRunPhase(currentState);
+    if (!initialPhase.ok) {
+      if (
+        dirty &&
+        latestDirtyState !== null &&
+        (latestDirtyState === currentState || !readSafeRunPhase(latestDirtyState).ok)
+      ) {
+        cancelPending();
+        mutationEpoch += 1;
+        clearDirtyState();
+      }
       return false;
     }
     cancelPending();
@@ -1163,8 +1406,9 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
         return false;
       }
       if (dirty) {
+        const guardPhase = readSafeRunPhase(currentState);
         mutationEpoch += 1;
-        if (isTerminalRunPhase(currentState.phase)) {
+        if (!guardPhase.ok || guardPhase.isTerminal) {
           clearDirtyState();
         } else {
           latestDirtyState = currentState;
@@ -1176,7 +1420,16 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       return false;
     }
 
-    if (isTerminalRunPhase(currentState.phase)) {
+    const finalPhase = readSafeRunPhase(currentState);
+    if (!finalPhase.ok) {
+      if (dirty && latestDirtyState === currentState) {
+        mutationEpoch += 1;
+        clearDirtyState();
+      }
+      return false;
+    }
+
+    if (finalPhase.isTerminal) {
       return clearTerminalWithEpoch(currentState, 'manual');
     }
 
