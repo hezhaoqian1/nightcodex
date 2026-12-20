@@ -63,6 +63,8 @@ import {
   findForbiddenSymlinkAncestor,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
+  isPlainObject,
+  isSafeArray,
   readRegularFileSafeBounded,
   validateCliArgv,
   validateWindowsPathSegments,
@@ -579,10 +581,6 @@ function parseStrictNonNegSeed(raw: string): number {
 }
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
-
-function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function roundMs(ms: number): number {
   return Math.round(ms * 100) / 100;
@@ -1966,7 +1964,7 @@ export function extractAssetChunkUrls(
     );
   }
   const rawResponses: unknown = responses;
-  if (!Array.isArray(rawResponses)) {
+  if (!isSafeArray(rawResponses)) {
     throw new Error(
       `Invalid responses "${formatUntrustedValue(rawResponses)}" (expected array of network response records).`,
     );
@@ -2975,7 +2973,7 @@ export function commitCanonicalScreenshots(options: {
   }
   const resolvedOutputDir = assertSafePreviewPath(options.outputDir, 'outputDir', 'directory path');
   const rawSelections: unknown = options.selections;
-  if (!Array.isArray(rawSelections)) {
+  if (!isSafeArray(rawSelections)) {
     throw new Error(
       `Invalid screenshot selections "${formatUntrustedValue(rawSelections)}" (expected array).`,
     );
@@ -4569,7 +4567,7 @@ function assertPreviewSmokePlainObject(
 }
 
 function assertPreviewSmokeDenseArray(value: unknown, label: string): readonly unknown[] {
-  if (!Array.isArray(value)) {
+  if (!isSafeArray(value)) {
     throw new Error(
       `Invalid preview smoke report.${label} "${formatUntrustedValue(value)}" (expected array).`,
     );

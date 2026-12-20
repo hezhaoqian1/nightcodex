@@ -43,6 +43,8 @@ interface FixtureRepoOptions {
   readonly includeBomOnPackageJson?: boolean;
   readonly omitPhaserCore?: boolean;
   readonly omitViteConfig?: boolean;
+  readonly omitRolldown?: boolean;
+  readonly brokenRolldown?: boolean;
 }
 
 function createHealthyFixtureRepo(opts: FixtureRepoOptions = {}): string {
@@ -108,6 +110,22 @@ function createHealthyFixtureRepo(opts: FixtureRepoOptions = {}): string {
   writeFile('node_modules/vite/package.json', JSON.stringify({ name: 'vite', version: '8.4.0' }));
   writeFile('node_modules/vitest/package.json', JSON.stringify({ name: 'vitest', version: '5.1.2' }));
   writeFile('node_modules/typescript/package.json', JSON.stringify({ name: 'typescript', version: '7.0.2' }));
+  if (!opts.omitRolldown) {
+    writeFile(
+      'node_modules/rolldown/package.json',
+      JSON.stringify({
+        name: 'rolldown',
+        version: '1.0.0-stub',
+        exports: { './experimental': './experimental.cjs' },
+      }),
+    );
+    writeFile(
+      'node_modules/rolldown/experimental.cjs',
+      opts.brokenRolldown
+        ? 'module.exports = {};\n'
+        : 'module.exports = { parseSync() { return { errors: [] }; } };\n',
+    );
+  }
 
   if (!opts.omitPhaserCore) {
     writeFile('node_modules/phaser/src/phaser-core.js', 'export default {};\n');
@@ -393,7 +411,7 @@ describe('runReleaseDoctor core checks', () => {
     });
     expect(bomReport.ok).toBe(false);
     expect(bomReport.checks.find((c) => c.id === 'manifest-lock-sync')?.details.join('\n')).toMatch(
-      /BOM|JSON/i,
+      /UTF-8 BOM/i,
     );
   });
 
@@ -965,5 +983,155 @@ describe('live repository & CLI smoke', () => {
     const innerParsed = JSON.parse(innerFailCli.stdout) as ReleaseDoctorReport;
     expect(innerParsed.ok).toBe(false);
     expect(innerParsed.checks.find((c) => c.id === 'host-env')?.status).toBe('failed');
+  });
+
+  it('Commit 21c (F1/F2/F3/F5): doctor enforces Proxy safety, repoRoot-scoped rolldown, cdp.ts Chrome parity, win32 case-insensitive env, and in-flight abort', async () => {
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+    const protoThrow = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error('proto-boom');
+        },
+      },
+    );
+
+    // F1: revoked & getPrototypeOf-throwing Proxy on options & allowedNodeFlags throw domain Error (not TypeError / proto-boom)
+    for (const fn of [
+      () => runReleaseDoctor(rev.proxy as unknown as Record<string, unknown>),
+      () => runReleaseDoctor({ allowedNodeFlags: rev.proxy as unknown as ReadonlySet<string> }),
+      () => runReleaseDoctor({ allowedNodeFlags: protoThrow as unknown as ReadonlySet<string> }),
+    ]) {
+      await expect(fn()).rejects.toSatisfy(
+        (err: unknown) => err instanceof Error && !(err instanceof TypeError) && /Invalid/i.test(err.message),
+      );
+    }
+
+    // F2: installed-toolchain MUST resolve rolldown/experimental strictly from options.repoRoot (not host repo)
+    const noRolldownRepo = createHealthyFixtureRepo({ omitRolldown: true });
+    const noRolldownReport = await runReleaseDoctor({
+      repoRoot: noRolldownRepo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(noRolldownReport.ok).toBe(false);
+    expect(
+      noRolldownReport.checks.find((c) => c.id === 'installed-toolchain')?.details.join('\n'),
+    ).toMatch(/rolldown/i);
+
+    const brokenRolldownRepo = createHealthyFixtureRepo({ brokenRolldown: true });
+    const brokenRolldownReport = await runReleaseDoctor({
+      repoRoot: brokenRolldownRepo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(brokenRolldownReport.ok).toBe(false);
+    expect(
+      brokenRolldownReport.checks.find((c) => c.id === 'installed-toolchain')?.details.join('\n'),
+    ).toMatch(/parseSync/i);
+
+    // F3: Chrome resolution matches tools/playtest/cdp.ts (blank/untrimmed CHROME_PATH & non-win32 missing CHROME_PATH fail!)
+    const fakeChrome = path.join(makeTempDir('nc-doctor-c21c-chrome-'), 'chrome.exe');
+    fs.writeFileSync(fakeChrome, 'fake-chrome', 'utf8');
+    for (const envCase of [
+      { env: { CHROME_PATH: '' }, platform: 'win32' as NodeJS.Platform, pattern: /empty|whitespace/i },
+      { env: { CHROME_PATH: '   ' }, platform: 'win32' as NodeJS.Platform, pattern: /empty|whitespace/i },
+      { env: { CHROME_PATH: `  ${fakeChrome}  ` }, platform: 'win32' as NodeJS.Platform, pattern: /whitespace/i },
+      { env: {}, platform: 'darwin' as NodeJS.Platform, pattern: /CHROME_PATH.*explicitly|Windows-only/i },
+      { env: {}, platform: 'linux' as NodeJS.Platform, pattern: /CHROME_PATH.*explicitly|Windows-only/i },
+    ]) {
+      const rep = await runReleaseDoctor({
+        repoRoot: noRolldownRepo,
+        checkSmoke: true,
+        platform: envCase.platform,
+        env: envCase.env,
+        nodeVersion: '26.13.1',
+        allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+        checkPortFree: async () => ({ free: true }),
+        runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+      });
+      const smokeCheck = rep.checks.find((c) => c.id === 'smoke-readiness');
+      expect(smokeCheck?.status).toBe('failed');
+      expect(smokeCheck?.details.join('\n')).toMatch(envCase.pattern);
+    }
+
+    // F5: win32 case-insensitive options.env matching on cloned plain objects
+    const winEnvReport = await runReleaseDoctor({
+      repoRoot: noRolldownRepo,
+      platform: 'win32',
+      env: { nightcodex_preflight_inner: '1', NPM_CONFIG_STORE_DIR: 'D:\\store' },
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    const hostEnvCheck = winEnvReport.checks.find((c) => c.id === 'host-env');
+    expect(hostEnvCheck?.status).toBe('failed');
+    expect(hostEnvCheck?.details.join('\n')).toMatch(/NIGHTCODEX_PREFLIGHT_INNER/i);
+    expect(hostEnvCheck?.details.join('\n')).toMatch(/npm_config_store_dir/i);
+
+    // F5: in-flight AbortSignal cancels real defaultRunGitStatus cleanly without hanging
+    const liveAbortAc = new AbortController();
+    const liveAbortTimer = setTimeout(() => liveAbortAc.abort(), 1);
+    try {
+      const livePromise = runReleaseDoctor({
+        repoRoot: REPO_ROOT,
+        env: {},
+        nodeVersion: '26.13.1',
+        allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+        gitTimeoutMs: 5000,
+        signal: liveAbortAc.signal,
+      });
+      await livePromise.then(
+        (res) => {
+          // If git finished in <1ms before abort fired, report must still be valid
+          expect(res.checks.length).toBe(6);
+        },
+        (err: unknown) => {
+          expect(err).toBeInstanceOf(Error);
+          expect((err as Error).message).toMatch(/aborted/i);
+        },
+      );
+    } finally {
+      clearTimeout(liveAbortTimer);
+    }
+
+    // F5: deterministic in-flight AbortSignal propagation to runGitStatus & checkPortFree
+    const inFlightAc = new AbortController();
+    const abortRunPromise = runReleaseDoctor({
+      repoRoot: REPO_ROOT,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      signal: inFlightAc.signal,
+      runGitStatus: async (_root, _timeout, sig) =>
+        await new Promise((_resolve, reject) => {
+          sig?.addEventListener('abort', () => reject(new Error('Release doctor aborted by signal.')), {
+            once: true,
+          });
+          inFlightAc.abort();
+        }),
+    });
+    await expect(abortRunPromise).rejects.toThrow(/aborted/i);
+
+    const portAc = new AbortController();
+    const portAbortPromise = runReleaseDoctor({
+      repoRoot: REPO_ROOT,
+      checkSmoke: true,
+      chromePath: fakeChrome,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => {
+        portAc.abort();
+        return { ok: true, branch: 'dev-rel', dirtyLines: [] };
+      },
+      signal: portAc.signal,
+    });
+    await expect(portAbortPromise).rejects.toThrow(/aborted/i);
   });
 });

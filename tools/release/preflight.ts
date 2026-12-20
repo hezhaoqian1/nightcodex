@@ -12,6 +12,8 @@ import {
   findForbiddenSymlinkAncestor,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
+  isPlainObject,
+  isSafeArray,
   readRegularFileSafeBounded,
   validateCliArgv,
   runReleaseBuild,
@@ -206,10 +208,6 @@ const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: t
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null;
-}
-
-function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function roundMs(ms: number): number {
@@ -493,9 +491,9 @@ function extractStaticStringFromAstNode(node: unknown): string | null {
     const expressions = node['expressions'];
     const quasis = node['quasis'];
     if (
-      Array.isArray(expressions) &&
+      isSafeArray(expressions) &&
       expressions.length === 0 &&
-      Array.isArray(quasis) &&
+      isSafeArray(quasis) &&
       quasis.length === 1 &&
       isRecord(quasis[0]) &&
       isRecord(quasis[0]['value'])
@@ -530,7 +528,7 @@ function walkAstIterative(
     const keys = Object.keys(current);
     for (let i = keys.length - 1; i >= 0; i -= 1) {
       const val = current[keys[i]!];
-      if (Array.isArray(val)) {
+      if (isSafeArray(val)) {
         for (let j = val.length - 1; j >= 0; j -= 1) {
           if (isRecord(val[j])) {
             stack.push(val[j]);
@@ -776,7 +774,7 @@ export function auditSimImportPurity(repoRoot: string = REPO_ROOT): StaticAuditR
     }
 
     const parsed = parseSync(rel, content);
-    if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+    if (isSafeArray(parsed.errors) && parsed.errors.length > 0) {
       const firstErr = parsed.errors[0]?.message;
       violations.push(
         `${rel}: failed to parse module AST (${typeof firstErr === 'string' ? firstErr : 'syntax error'}).`,
@@ -813,7 +811,7 @@ export function auditSimImportPurity(repoRoot: string = REPO_ROOT): StaticAuditR
           isRecord(callee) &&
           callee['type'] === 'Identifier' &&
           callee['name'] === 'require' &&
-          Array.isArray(args) &&
+          isSafeArray(args) &&
           args.length >= 1
         ) {
           const spec = extractStaticStringFromAstNode(args[0]);
@@ -883,7 +881,7 @@ export function auditReleaseToolsCodeQuality(repoRoot: string = REPO_ROOT): Stat
     }
 
     const parsed = parseSync(rel, raw);
-    if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+    if (isSafeArray(parsed.errors) && parsed.errors.length > 0) {
       const firstErr = parsed.errors[0]?.message;
       violations.push(
         `${rel}: failed to parse TypeScript AST (${typeof firstErr === 'string' ? firstErr : 'syntax error'}).`,
@@ -1318,7 +1316,7 @@ export async function runNodeCommandStep(options: {
     throw new Error(resolvedCwdWinErr);
   }
   const rawArgs: unknown = options.args;
-  if (!Array.isArray(rawArgs)) {
+  if (!isSafeArray(rawArgs)) {
     throw new Error(
       `Invalid step args "${formatUntrustedValue(rawArgs)}" (expected array of NUL-free strings).`,
     );
@@ -1679,7 +1677,8 @@ export async function runReleasePreflight(
       `Invalid preflight mode "${formatUntrustedValue(mode)}" (expected "fast" or "full").`,
     );
   }
-  const testWorkers = rawOptions.testWorkers ?? 2;
+  const rawTestWorkers: unknown = rawOptions.testWorkers;
+  const testWorkers = rawTestWorkers !== undefined ? rawTestWorkers : 2;
   if (testWorkers !== 1 && testWorkers !== 2) {
     throw new Error(`Invalid testWorkers "${formatUntrustedValue(testWorkers)}" (expected 1 or 2).`);
   }
@@ -1963,7 +1962,7 @@ export function formatPreflightHumanReport(report: ReleasePreflightReport): stri
     );
   }
   const rawSteps = rawReport['steps'];
-  if (!Array.isArray(rawSteps)) {
+  if (!isSafeArray(rawSteps)) {
     throw new Error(
       `Invalid release preflight report.steps "${formatUntrustedValue(rawSteps)}" (expected array).`,
     );
@@ -1992,7 +1991,7 @@ export function formatPreflightHumanReport(report: ReleasePreflightReport): stri
       );
     }
     const rawStepErrors = rawStep['errors'];
-    if (!Array.isArray(rawStepErrors)) {
+    if (!isSafeArray(rawStepErrors)) {
       throw new Error(
         `Invalid release preflight report.steps[${i}].errors "${formatUntrustedValue(rawStepErrors)}" (expected array).`,
       );
@@ -2016,7 +2015,7 @@ export function formatPreflightHumanReport(report: ReleasePreflightReport): stri
   }
 
   const rawFailureReasons = rawReport['failureReasons'];
-  if (!Array.isArray(rawFailureReasons)) {
+  if (!isSafeArray(rawFailureReasons)) {
     throw new Error(
       `Invalid release preflight report.failureReasons "${formatUntrustedValue(rawFailureReasons)}" (expected array).`,
     );

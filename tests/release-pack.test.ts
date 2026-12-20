@@ -3373,4 +3373,24 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       }).toThrow(/Invalid release pack report\.budgetsOk/i);
     }
   });
+
+  it('Commit 21c (F1): verifyReleaseArchive returns ok=false (no TypeError) and formatPackHumanReport throws domain Error on revoked Proxy', () => {
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+    const res = verifyReleaseArchive(
+      rev.proxy as unknown as Parameters<typeof verifyReleaseArchive>[0],
+    );
+    expect(res.ok).toBe(false);
+    expect(res.errors[0]).toMatch(/expected plain object/i);
+
+    expect(() => {
+      try {
+        formatPackHumanReport(rev.proxy as unknown as Parameters<typeof formatPackHumanReport>[0]);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid release pack report/i);
+  });
 });

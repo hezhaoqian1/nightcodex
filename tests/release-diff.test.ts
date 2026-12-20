@@ -3872,4 +3872,20 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
       }),
     ).toThrow(/Invalid release diff report\.gates\.checks\[0\]\.ok/i);
   });
+
+  it('Commit 21c (F1): wantsJsonOutputFromRawArgs and formatDiffHumanReport survive revoked Proxy without TypeError', () => {
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+
+    expect(wantsJsonOutputFromRawArgs(rev.proxy as unknown as readonly string[])).toBe(false);
+    expect(() => {
+      try {
+        formatDiffHumanReport(rev.proxy as unknown as Parameters<typeof formatDiffHumanReport>[0]);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid release diff report/i);
+  });
 });

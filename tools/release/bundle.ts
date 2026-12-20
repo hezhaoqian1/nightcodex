@@ -10,6 +10,8 @@ import {
   compareAscii,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
+  isPlainObject,
+  isSafeArray,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
 } from './build';
@@ -334,10 +336,6 @@ function roundMs(ms: number): number {
 
 function formatUnknownError(err: unknown): string {
   return formatSafeUnknownError(err);
-}
-
-function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function hasOwn(obj: Readonly<Record<string, unknown>>, key: string): boolean {
@@ -1491,7 +1489,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
       );
     }
     const rawShots = rawSmoke['screenshots'];
-    if (!Array.isArray(rawShots)) {
+    if (!isSafeArray(rawShots)) {
       throw new Error(
         `Invalid smoke.screenshots "${formatUntrustedValue(rawShots)}" (expected array).`,
       );
@@ -1673,7 +1671,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     let validatedChunkDiffs: readonly ReleaseNotesChunkDiffEntry[] | null = null;
     const rawChunkDiffs = rawDiff['chunkDiffs'];
     if (rawChunkDiffs !== undefined && rawChunkDiffs !== null) {
-      if (!Array.isArray(rawChunkDiffs)) {
+      if (!isSafeArray(rawChunkDiffs)) {
         throw new Error(
           `Invalid diff.chunkDiffs "${formatUntrustedValue(rawChunkDiffs)}" (expected array or null).`,
         );
@@ -1731,7 +1729,7 @@ export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
     let validatedGates: readonly ReleaseNotesGateCheck[] | null = null;
     const rawGates = rawDiff['gates'];
     if (rawGates !== undefined && rawGates !== null) {
-      if (!Array.isArray(rawGates)) {
+      if (!isSafeArray(rawGates)) {
         throw new Error(
           `Invalid diff.gates "${formatUntrustedValue(rawGates)}" (expected array or null).`,
         );
@@ -3203,7 +3201,7 @@ function extractReleaseNotesDiffSummary(
 
   let chunkDiffs: readonly ReleaseNotesChunkDiffEntry[] | null = null;
   let truncatedChunkDiffCount: number | null = null;
-  if (hasOwn(diff, 'chunkDiffs') && Array.isArray(diff['chunkDiffs'])) {
+  if (hasOwn(diff, 'chunkDiffs') && isSafeArray(diff['chunkDiffs'])) {
     const extracted: ReleaseNotesChunkDiffEntry[] = [];
     for (let i = 0; i < diff['chunkDiffs'].length; i += 1) {
       if (!(i in diff['chunkDiffs'])) {
@@ -3269,7 +3267,7 @@ function extractReleaseNotesDiffSummary(
     hasOwn(diff, 'gates') &&
     isPlainObject(diff['gates']) &&
     hasOwn(diff['gates'], 'checks') &&
-    Array.isArray(diff['gates']['checks'])
+    isSafeArray(diff['gates']['checks'])
   ) {
     const rawChecks = diff['gates']['checks'];
     const extractedGates: ReleaseNotesGateCheck[] = [];
@@ -3565,10 +3563,35 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
   const requireFull = rawRequireFull;
   const requireSmoke = rawRequireSmoke;
   const requireScreenshots = rawRequireScreenshots;
-  const rawMaxReceiptBytesOpt = options.maxReceiptBytes;
-  const rawMaxArchiveUncompressedBytesOpt = options.maxArchiveUncompressedBytes;
+  const rawMaxReceiptBytesOpt: unknown = options.maxReceiptBytes;
+  const rawMaxArchiveUncompressedBytesOpt: unknown = options.maxArchiveUncompressedBytes;
   const rawPreVerifiedArchiveOpt = options.preVerifiedArchive;
-  const maxReceiptBytes = rawMaxReceiptBytesOpt ?? MAX_RECEIPT_FILE_BYTES;
+  const maxReceiptBytes =
+    rawMaxReceiptBytesOpt !== undefined ? rawMaxReceiptBytesOpt : MAX_RECEIPT_FILE_BYTES;
+  if (
+    typeof maxReceiptBytes !== 'number' ||
+    !Number.isSafeInteger(maxReceiptBytes) ||
+    maxReceiptBytes <= 0
+  ) {
+    throw new Error(
+      `Invalid maxReceiptBytes "${formatUntrustedValue(maxReceiptBytes)}" (expected positive safe integer).`,
+    );
+  }
+  const validatedMaxReceiptBytesOpt =
+    rawMaxReceiptBytesOpt !== undefined ? maxReceiptBytes : undefined;
+  let validatedMaxArchiveUncompressedBytesOpt: number | undefined;
+  if (rawMaxArchiveUncompressedBytesOpt !== undefined) {
+    if (
+      typeof rawMaxArchiveUncompressedBytesOpt !== 'number' ||
+      !Number.isSafeInteger(rawMaxArchiveUncompressedBytesOpt) ||
+      rawMaxArchiveUncompressedBytesOpt <= 0
+    ) {
+      throw new Error(
+        `Invalid maxArchiveUncompressedBytes "${formatUntrustedValue(rawMaxArchiveUncompressedBytesOpt)}" (expected positive safe integer).`,
+      );
+    }
+    validatedMaxArchiveUncompressedBytesOpt = rawMaxArchiveUncompressedBytesOpt;
+  }
   const rawRepoRootInput: unknown = options.repoRoot;
   const rawRepoRoot: unknown = rawRepoRootInput !== undefined ? rawRepoRootInput : REPO_ROOT;
   if (!isCleanNonEmptyString(rawRepoRoot)) {
@@ -3680,9 +3703,11 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
     requireFull,
     requireSmoke,
     requireScreenshots,
-    ...(rawMaxReceiptBytesOpt !== undefined ? { maxReceiptBytes: rawMaxReceiptBytesOpt } : {}),
-    ...(rawMaxArchiveUncompressedBytesOpt !== undefined
-      ? { maxArchiveUncompressedBytes: rawMaxArchiveUncompressedBytesOpt }
+    ...(validatedMaxReceiptBytesOpt !== undefined
+      ? { maxReceiptBytes: validatedMaxReceiptBytesOpt }
+      : {}),
+    ...(validatedMaxArchiveUncompressedBytesOpt !== undefined
+      ? { maxArchiveUncompressedBytes: validatedMaxArchiveUncompressedBytesOpt }
       : {}),
     ...(rawPreVerifiedArchiveOpt !== undefined
       ? { preVerifiedArchive: rawPreVerifiedArchiveOpt }
@@ -4084,15 +4109,17 @@ export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBu
       requireFull,
       requireSmoke,
       requireScreenshots,
-      ...(rawMaxReceiptBytesOpt !== undefined ? { maxReceiptBytes: rawMaxReceiptBytesOpt } : {}),
-      ...(rawMaxArchiveUncompressedBytesOpt !== undefined
-        ? { maxArchiveUncompressedBytes: rawMaxArchiveUncompressedBytesOpt }
+      ...(validatedMaxReceiptBytesOpt !== undefined
+        ? { maxReceiptBytes: validatedMaxReceiptBytesOpt }
+        : {}),
+      ...(validatedMaxArchiveUncompressedBytesOpt !== undefined
+        ? { maxArchiveUncompressedBytes: validatedMaxArchiveUncompressedBytesOpt }
         : {}),
       preVerifiedArchive: {
         archiveSha256,
         archiveVerify,
         verifiedMaxUncompressedBytes:
-          rawMaxArchiveUncompressedBytesOpt ?? DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+          validatedMaxArchiveUncompressedBytesOpt ?? DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
       },
     });
     if (!stagedVerification.ok) {
@@ -4323,7 +4350,7 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
     );
   }
   const rawErrors = rawReport['errors'];
-  if (!Array.isArray(rawErrors)) {
+  if (!isSafeArray(rawErrors)) {
     throw new Error(
       `Invalid release bundle verify report.errors "${formatUntrustedValue(rawErrors)}" (expected array).`,
     );
@@ -4365,7 +4392,7 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
     }
     manifestOk = rawManifestOk;
     const rawManifestEntries = manifestVer['entries'];
-    if (!Array.isArray(rawManifestEntries)) {
+    if (!isSafeArray(rawManifestEntries)) {
       throw new Error(
         `Invalid release bundle verify report.manifestVerification.entries "${formatUntrustedValue(rawManifestEntries)}" (expected array).`,
       );
@@ -4380,7 +4407,7 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
     manifestEntriesLen = rawManifestEntries.length;
 
     const rawManifestErrors = manifestVer['errors'];
-    if (!Array.isArray(rawManifestErrors)) {
+    if (!isSafeArray(rawManifestErrors)) {
       throw new Error(
         `Invalid release bundle verify report.manifestVerification.errors "${formatUntrustedValue(rawManifestErrors)}" (expected array).`,
       );
@@ -4417,7 +4444,7 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
     receiptSha256FilePath = receiptVer['sha256FilePath'];
 
     const rawReceiptErrors = receiptVer['errors'];
-    if (!Array.isArray(rawReceiptErrors)) {
+    if (!isSafeArray(rawReceiptErrors)) {
       throw new Error(
         `Invalid release bundle verify report.receiptVerification.errors "${formatUntrustedValue(rawReceiptErrors)}" (expected array).`,
       );
@@ -4432,7 +4459,7 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
     }
 
     const rawReceiptChecks = receiptVer['checks'];
-    if (!Array.isArray(rawReceiptChecks)) {
+    if (!isSafeArray(rawReceiptChecks)) {
       throw new Error(
         `Invalid release bundle verify report.receiptVerification.checks "${formatUntrustedValue(rawReceiptChecks)}" (expected array).`,
       );
@@ -4476,7 +4503,7 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
       );
     }
     const rawScFiles = rawReceiptShots['files'];
-    if (!Array.isArray(rawScFiles)) {
+    if (!isSafeArray(rawScFiles)) {
       throw new Error(
         `Invalid release bundle verify report.receiptVerification.screenshots.files "${formatUntrustedValue(rawScFiles)}" (expected array).`,
       );
@@ -4489,7 +4516,7 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
       }
     }
     const rawScErrors = rawReceiptShots['errors'];
-    if (!Array.isArray(rawScErrors)) {
+    if (!isSafeArray(rawScErrors)) {
       throw new Error(
         `Invalid release bundle verify report.receiptVerification.screenshots.errors "${formatUntrustedValue(rawScErrors)}" (expected array).`,
       );
@@ -4672,13 +4699,13 @@ export function formatBundleHumanReport(report: ReleaseBundleReport): string {
     );
   }
   const rawArtifacts = rawReport['artifacts'];
-  if (!Array.isArray(rawArtifacts)) {
+  if (!isSafeArray(rawArtifacts)) {
     throw new Error(
       `Invalid release bundle report.artifacts "${formatUntrustedValue(rawArtifacts)}" (expected array).`,
     );
   }
   const rawErrors = rawReport['errors'];
-  if (!Array.isArray(rawErrors)) {
+  if (!isSafeArray(rawErrors)) {
     throw new Error(
       `Invalid release bundle report.errors "${formatUntrustedValue(rawErrors)}" (expected array).`,
     );

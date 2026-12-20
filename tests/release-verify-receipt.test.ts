@@ -2500,4 +2500,27 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       }).toThrow(c.pattern);
     }
   });
+
+  it('Commit 21c (F1): verifyReleaseReceipt returns ok=false (no TypeError) and formatVerifyReceiptHumanReport throws domain Error on revoked Proxy', () => {
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+
+    const res = verifyReleaseReceipt(
+      rev.proxy as unknown as Parameters<typeof verifyReleaseReceipt>[0],
+    );
+    expect(res.ok).toBe(false);
+    expect(res.errors[0]).toMatch(/expected plain object/i);
+
+    expect(() => {
+      try {
+        formatVerifyReceiptHumanReport(
+          rev.proxy as unknown as Parameters<typeof formatVerifyReceiptHumanReport>[0],
+        );
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid release receipt verify report/i);
+  });
 });

@@ -4064,4 +4064,36 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
       }).toThrow(c.pattern);
     }
   });
+
+  it('Commit 21c (F1/F4): revoked Proxy returns ok=false in verifyReleaseBundle/verifySha256SumsManifest and bundleReleaseArtifacts rejects explicit null maxReceiptBytes', () => {
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+
+    const bundleRes = verifyReleaseBundle(
+      rev.proxy as unknown as Parameters<typeof verifyReleaseBundle>[0],
+    );
+    expect(bundleRes.ok).toBe(false);
+    expect(bundleRes.errors[0]).toMatch(/expected plain object/i);
+
+    const sumsRes = verifySha256SumsManifest(
+      'nonexistent-c21c-dir',
+      rev.proxy as unknown as Parameters<typeof verifySha256SumsManifest>[1],
+    );
+    expect(sumsRes.ok).toBe(false);
+    expect(sumsRes.errors[0]).toMatch(/expected plain object/i);
+
+    const lstatSpy = vi.spyOn(fs, 'lstatSync');
+    try {
+      expect(() =>
+        bundleReleaseArtifacts({
+          receiptPath: 'nonexistent-c21c-receipt.json',
+          outDir: 'nonexistent-c21c-out',
+          maxReceiptBytes: null as unknown as number,
+        }),
+      ).toThrow(/Invalid maxReceiptBytes "null"/i);
+      expect(lstatSpy).not.toHaveBeenCalled();
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
 });

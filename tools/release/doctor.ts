@@ -5,12 +5,15 @@ import net from 'node:net';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { types as utilTypes } from 'node:util';
 import {
   REPO_ROOT as BUILD_REPO_ROOT,
   assertOptionalAbortSignal,
   findForbiddenSymlinkAncestor,
   formatUnknownError,
   formatUntrustedValue,
+  isPlainObject,
+  isSafeArray,
   readRegularFileSafeBounded,
   validateCliArgv,
   validateWindowsPathSegments,
@@ -19,7 +22,6 @@ import {
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 export const REPO_ROOT = BUILD_REPO_ROOT;
-const TOOL_REQUIRE = createRequire(import.meta.url);
 
 export const DEFAULT_DOCTOR_SMOKE_PORT = 16780;
 export const MAX_DOCTOR_PACKAGE_JSON_BYTES = 1 * 1024 * 1024; // 1 MiB
@@ -147,10 +149,6 @@ function roundMs(ms: number): number {
   return normalizeZero(Math.round(ms * 100) / 100);
 }
 
-function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function normalizePathForCompare(inputPath: string): string {
   const resolved = path.resolve(inputPath);
   const rootPrefix = path.parse(resolved).root;
@@ -163,6 +161,16 @@ function normalizePathForCompare(inputPath: string): string {
 
 function pathsEqual(a: string, b: string): boolean {
   return normalizePathForCompare(a) === normalizePathForCompare(b);
+}
+
+function isSameOrSubpath(parentDir: string, candidatePath: string): boolean {
+  const normParent = normalizePathForCompare(parentDir);
+  const normCandidate = normalizePathForCompare(candidatePath);
+  if (normCandidate === normParent) {
+    return true;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normCandidate.startsWith(prefix);
 }
 
 function safeRealpath(inputPath: string): string {
@@ -702,6 +710,67 @@ function checkRegularNonEmptyFile(
   return { ok: true, bytes: stat.size };
 }
 
+function checkChromeExecutableFile(
+  filePath: string,
+  label: string,
+  platform: NodeJS.Platform,
+): { readonly ok: true; readonly bytes: number } | { readonly ok: false; readonly error: string } {
+  const ancestor = findForbiddenSymlinkAncestor(filePath);
+  if (ancestor.kind === 'symlink') {
+    return {
+      ok: false,
+      error: `${label} traverses forbidden symbolic link/junction ancestor "${ancestor.ancestor}".`,
+    };
+  }
+  if (ancestor.kind === 'error') {
+    return {
+      ok: false,
+      error: `${label} failed ancestor inspection at "${ancestor.ancestor}": ${ancestor.message}`,
+    };
+  }
+
+  let lstat: fs.Stats;
+  try {
+    lstat = fs.lstatSync(filePath);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: `${label} is missing or unreadable (${formatUnknownError(err)}).`,
+    };
+  }
+
+  let effectiveStat: fs.Stats = lstat;
+  if (lstat.isSymbolicLink()) {
+    if (platform === 'win32') {
+      return {
+        ok: false,
+        error: `${label} must be a regular file, not a symbolic link.`,
+      };
+    }
+    try {
+      effectiveStat = fs.statSync(filePath);
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        error: `${label} symbolic link target is missing or unreadable (${formatUnknownError(err)}).`,
+      };
+    }
+  }
+  if (!effectiveStat.isFile()) {
+    return {
+      ok: false,
+      error: `${label} must resolve to a regular file.`,
+    };
+  }
+  if (effectiveStat.size <= 0) {
+    return {
+      ok: false,
+      error: `${label} is empty (0 bytes).`,
+    };
+  }
+  return { ok: true, bytes: effectiveStat.size };
+}
+
 async function defaultProbeLoopbackPortFree(
   port: number,
   signal?: AbortSignal,
@@ -1132,6 +1201,19 @@ export async function runReleaseDoctor(
     explicitChromePath = resolvedChrome;
   }
 
+  if (
+    rawPlatform !== undefined &&
+    (typeof rawPlatform !== 'string' ||
+      rawPlatform.trim().length === 0 ||
+      CONTROL_CHARS_RE.test(rawPlatform))
+  ) {
+    throw new Error(
+      `Invalid platform "${formatUntrustedValue(rawPlatform)}" (expected non-empty platform string).`,
+    );
+  }
+  const platform: NodeJS.Platform =
+    rawPlatform !== undefined ? (rawPlatform as NodeJS.Platform) : process.platform;
+
   let envSnapshot: Readonly<Record<string, string | undefined>>;
   if (rawEnv === undefined) {
     envSnapshot = {
@@ -1146,16 +1228,38 @@ export async function runReleaseDoctor(
         `Invalid env option "${formatUntrustedValue(rawEnv)}" (expected plain object).`,
       );
     }
-    const snapEnv = (key: string): string | undefined => {
-      const val = hasOwn(rawEnv, key) ? rawEnv[key] : undefined;
-      return typeof val === 'string' ? val : undefined;
-    };
-    envSnapshot = {
-      NIGHTCODEX_PREFLIGHT_INNER: snapEnv('NIGHTCODEX_PREFLIGHT_INNER'),
-      npm_config_store_dir: snapEnv('npm_config_store_dir'),
-      NODE_OPTIONS: snapEnv('NODE_OPTIONS'),
-      CHROME_PATH: snapEnv('CHROME_PATH'),
-    };
+    if (platform === 'win32') {
+      const exactVals = new Map<string, string | undefined>();
+      const lowerVals = new Map<string, string | undefined>();
+      for (const key of Object.keys(rawEnv)) {
+        const val = rawEnv[key];
+        const strVal = typeof val === 'string' ? val : undefined;
+        exactVals.set(key, strVal);
+        const lowerKey = key.toLowerCase();
+        if (!lowerVals.has(lowerKey)) {
+          lowerVals.set(lowerKey, strVal);
+        }
+      }
+      const snapWinEnv = (key: string): string | undefined =>
+        exactVals.has(key) ? exactVals.get(key) : lowerVals.get(key.toLowerCase());
+      envSnapshot = {
+        NIGHTCODEX_PREFLIGHT_INNER: snapWinEnv('NIGHTCODEX_PREFLIGHT_INNER'),
+        npm_config_store_dir: snapWinEnv('npm_config_store_dir'),
+        NODE_OPTIONS: snapWinEnv('NODE_OPTIONS'),
+        CHROME_PATH: snapWinEnv('CHROME_PATH'),
+      };
+    } else {
+      const snapEnv = (key: string): string | undefined => {
+        const val = hasOwn(rawEnv, key) ? rawEnv[key] : undefined;
+        return typeof val === 'string' ? val : undefined;
+      };
+      envSnapshot = {
+        NIGHTCODEX_PREFLIGHT_INNER: snapEnv('NIGHTCODEX_PREFLIGHT_INNER'),
+        npm_config_store_dir: snapEnv('npm_config_store_dir'),
+        NODE_OPTIONS: snapEnv('NODE_OPTIONS'),
+        CHROME_PATH: snapEnv('CHROME_PATH'),
+      };
+    }
   }
 
   if (
@@ -1173,12 +1277,18 @@ export async function runReleaseDoctor(
   let allowedNodeFlags: ReadonlySet<string>;
   if (rawAllowedNodeFlags === undefined) {
     allowedNodeFlags = process.allowedNodeEnvironmentFlags;
-  } else if (rawAllowedNodeFlags instanceof Set) {
+  } else if (utilTypes.isSet(rawAllowedNodeFlags)) {
     const copy = new Set<string>();
-    for (const flag of rawAllowedNodeFlags) {
-      if (typeof flag === 'string') {
-        copy.add(flag);
+    try {
+      for (const flag of rawAllowedNodeFlags) {
+        if (typeof flag === 'string') {
+          copy.add(flag);
+        }
       }
+    } catch (err: unknown) {
+      throw new Error(
+        `Invalid allowedNodeFlags: failed iterating Set (${formatUnknownError(err)}).`,
+      );
     }
     allowedNodeFlags = copy;
   } else {
@@ -1201,19 +1311,6 @@ export async function runReleaseDoctor(
     }
     gitTimeoutMs = rawGitTimeoutMs;
   }
-
-  if (
-    rawPlatform !== undefined &&
-    (typeof rawPlatform !== 'string' ||
-      rawPlatform.trim().length === 0 ||
-      CONTROL_CHARS_RE.test(rawPlatform))
-  ) {
-    throw new Error(
-      `Invalid platform "${formatUntrustedValue(rawPlatform)}" (expected non-empty platform string).`,
-    );
-  }
-  const platform: NodeJS.Platform =
-    rawPlatform !== undefined ? (rawPlatform as NodeJS.Platform) : process.platform;
 
   if (rawCheckPortFree !== undefined && typeof rawCheckPortFree !== 'function') {
     throw new Error(
@@ -1539,12 +1636,29 @@ export async function runReleaseDoctor(
 
     checkAborted();
     try {
-      const rolldownExp: unknown = TOOL_REQUIRE('rolldown/experimental');
-      if (!isPlainObject(rolldownExp) || typeof rolldownExp['parseSync'] !== 'function') {
-        errors.push('rolldown/experimental does not export required parseSync() AST parser.');
+      const repoNodeModulesDir = path.join(resolvedRepoRoot, 'node_modules');
+      const repoRequire = createRequire(path.join(resolvedRepoRoot, 'package.json'));
+      const resolvedRolldown = repoRequire.resolve('rolldown/experimental');
+      if (
+        !isSameOrSubpath(repoNodeModulesDir, resolvedRolldown) ||
+        !isSameOrSubpath(safeRealpath(repoNodeModulesDir), safeRealpath(resolvedRolldown))
+      ) {
+        errors.push(
+          `rolldown/experimental resolved outside repository node_modules ("${resolvedRolldown}").`,
+        );
+      } else {
+        const rolldownFileRes = checkRegularNonEmptyFile(resolvedRolldown, 'rolldown/experimental');
+        if (!rolldownFileRes.ok) {
+          errors.push(rolldownFileRes.error);
+        } else {
+          const rolldownExp: unknown = repoRequire(resolvedRolldown);
+          if (!isPlainObject(rolldownExp) || typeof rolldownExp['parseSync'] !== 'function') {
+            errors.push('rolldown/experimental does not export required parseSync() AST parser.');
+          }
+        }
       }
     } catch (err: unknown) {
-      errors.push(`Failed loading rolldown/experimental parseSync: ${formatUnknownError(err)}`);
+      errors.push(`Failed loading rolldown/experimental parseSync from "${resolvedRepoRoot}": ${formatUnknownError(err)}`);
     }
 
     if (errors.length === 0) {
@@ -1714,45 +1828,59 @@ export async function runReleaseDoctor(
     const rawEnvChrome = envSnapshot['CHROME_PATH'];
     let resolvedChrome: string | null = explicitChromePath;
     let chromeSource = 'explicit --chrome-path';
-    if (resolvedChrome === null && rawEnvChrome !== undefined && rawEnvChrome.length > 0) {
+    if (resolvedChrome === null && rawEnvChrome !== undefined) {
+      chromeSource = 'CHROME_PATH';
       if (CONTROL_CHARS_RE.test(rawEnvChrome)) {
-        chromeSource = 'CHROME_PATH';
         errors.push('CHROME_PATH contains forbidden ASCII control characters.');
         remediation.push('Fix CHROME_PATH or pass a valid --chrome-path <path>.');
+      } else if (rawEnvChrome.trim().length === 0) {
+        errors.push(
+          'CHROME_PATH is set to an empty or whitespace-only string; smoke:preview (tools/playtest/cdp.ts) uses CHROME_PATH verbatim and will fail.',
+        );
+        remediation.push('Unset CHROME_PATH or set it to a valid Chrome executable path.');
+      } else if (rawEnvChrome !== rawEnvChrome.trim()) {
+        errors.push(
+          'CHROME_PATH contains leading or trailing whitespace; smoke:preview (tools/playtest/cdp.ts) uses CHROME_PATH verbatim and will fail.',
+        );
+        remediation.push('Remove leading/trailing spaces from CHROME_PATH or pass --chrome-path <path>.');
+      } else if (
+        rawEnvChrome.endsWith('/') ||
+        rawEnvChrome.endsWith('\\') ||
+        /(?:^|[/\\])\.\.?$/.test(rawEnvChrome)
+      ) {
+        errors.push(`CHROME_PATH "${rawEnvChrome}" must point to a Chrome executable file, not a directory.`);
+        remediation.push('Set CHROME_PATH to a regular Chrome executable file or pass --chrome-path <path>.');
       } else {
-        const envChromeTrimmed = rawEnvChrome.trim();
-        if (envChromeTrimmed.length > 0) {
-          chromeSource = 'CHROME_PATH';
-          if (
-            envChromeTrimmed.endsWith('/') ||
-            envChromeTrimmed.endsWith('\\') ||
-            /(?:^|[/\\])\.\.?$/.test(envChromeTrimmed)
-          ) {
-            errors.push(`CHROME_PATH "${envChromeTrimmed}" must point to a Chrome executable file, not a directory.`);
-            remediation.push('Set CHROME_PATH to a regular Chrome executable file or pass --chrome-path <path>.');
-          } else {
-            try {
-              assertSafeDoctorPath(envChromeTrimmed, envChromeTrimmed, 'CHROME_PATH');
-              resolvedChrome = path.resolve(resolvedRepoRoot, envChromeTrimmed);
-              assertSafeDoctorPath(resolvedChrome, envChromeTrimmed, 'CHROME_PATH');
-            } catch (err: unknown) {
-              errors.push(formatUnknownError(err));
-              remediation.push('Fix CHROME_PATH or pass a valid --chrome-path <path>.');
-            }
-          }
-        } else {
-          chromeSource = `platform default (${platform})`;
-          resolvedChrome = resolveDefaultChromePathForPlatform(platform);
+        try {
+          assertSafeDoctorPath(rawEnvChrome, rawEnvChrome, 'CHROME_PATH');
+          resolvedChrome = path.resolve(resolvedRepoRoot, rawEnvChrome);
+          assertSafeDoctorPath(resolvedChrome, rawEnvChrome, 'CHROME_PATH');
+        } catch (err: unknown) {
+          errors.push(formatUnknownError(err));
+          remediation.push('Fix CHROME_PATH or pass a valid --chrome-path <path>.');
         }
       }
     } else if (resolvedChrome === null) {
-      chromeSource = `platform default (${platform})`;
-      resolvedChrome = resolveDefaultChromePathForPlatform(platform);
+      if (platform === 'win32') {
+        chromeSource = 'platform default (win32)';
+        resolvedChrome = DEFAULT_WINDOWS_CHROME_PATH;
+      } else {
+        chromeSource = `platform default (${platform})`;
+        const suggested = resolveDefaultChromePathForPlatform(platform);
+        errors.push(
+          `On ${platform}, smoke:preview (tools/playtest/cdp.ts) uses a Windows-only built-in default and requires CHROME_PATH to be set explicitly.`,
+        );
+        remediation.push(`Set CHROME_PATH="${suggested}" or pass --chrome-path <path>.`);
+      }
     }
 
     effectiveChromePath = resolvedChrome;
     if (resolvedChrome !== null) {
-      const chromeFileRes = checkRegularNonEmptyFile(resolvedChrome, `Chrome binary (${chromeSource})`);
+      const chromeFileRes = checkChromeExecutableFile(
+        resolvedChrome,
+        `Chrome binary (${chromeSource})`,
+        platform,
+      );
       if (!chromeFileRes.ok) {
         errors.push(chromeFileRes.error);
         remediation.push('Install Chrome or pass --chrome-path <path> / set CHROME_PATH.');
@@ -1948,7 +2076,7 @@ interface SnapshottedDoctorReport {
 }
 
 function snapshotDenseStringArray(value: unknown, label: string): readonly string[] {
-  if (!Array.isArray(value)) {
+  if (!isSafeArray(value)) {
     throw new Error(`Invalid ${label} "${formatUntrustedValue(value)}" (expected array).`);
   }
   const out: string[] = [];
@@ -1988,7 +2116,7 @@ function snapshotDoctorReport(rawReport: unknown): SnapshottedDoctorReport {
   }
 
   const rawChecks = rawReport['checks'];
-  if (!Array.isArray(rawChecks)) {
+  if (!isSafeArray(rawChecks)) {
     throw new Error(
       `Invalid release doctor report.checks "${formatUntrustedValue(rawChecks)}" (expected array).`,
     );

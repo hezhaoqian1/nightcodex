@@ -13,6 +13,8 @@ import {
   findForbiddenSymlinkAncestor,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
+  isPlainObject,
+  isSafeArray,
   readRegularFileSafeBounded as readRegularFileSafeBoundedShared,
   scanArtifactExternalUrls,
   scanHtmlStartTags,
@@ -133,10 +135,6 @@ export interface ReleaseVerifyReport {
   readonly budgetsOk: boolean;
   readonly durationMs: number;
   readonly errors: readonly string[];
-}
-
-function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function hasOwn(obj: Readonly<Record<string, unknown>>, key: string): boolean {
@@ -545,7 +543,7 @@ function deriveExpectedSortedDirs(filePaths: readonly string[]): readonly string
 
 export function buildDeterministicTarGz(entries: readonly TarInputEntry[]): Buffer {
   const rawEntries: unknown = entries;
-  if (!Array.isArray(rawEntries)) {
+  if (!isSafeArray(rawEntries)) {
     throw new Error(
       `Invalid archive entries "${formatUntrustedValue(rawEntries)}" (expected array of { path, content } entries).`,
     );
@@ -1040,7 +1038,7 @@ function parseBuildManifestJson(rawJson: string, label: string): BuildManifest {
   for (const field of ['scripts', 'stylesheets'] as const) {
     const arr = rawEntry[field];
     if (
-      !Array.isArray(arr) ||
+      !isSafeArray(arr) ||
       arr.length === 0 ||
       !arr.every((item) => typeof item === 'string' && item.trim().length > 0)
     ) {
@@ -1055,7 +1053,7 @@ function parseBuildManifestJson(rawJson: string, label: string): BuildManifest {
   }
 
   const rawFiles = parsed['files'];
-  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+  if (!isSafeArray(rawFiles) || rawFiles.length === 0) {
     throw new Error(`${label} missing non-empty files[] array.`);
   }
   for (let i = 0; i < rawFiles.length; i += 1) {
@@ -1431,7 +1429,7 @@ function verifyArchivedReleaseIntegrity(
       } else {
         errors.push('Archived .vite/manifest.json "index.html" entry missing valid "file".');
       }
-      if (Array.isArray(htmlEntry['css'])) {
+      if (isSafeArray(htmlEntry['css'])) {
         for (const cssItem of htmlEntry['css']) {
           if (typeof cssItem === 'string' && cssItem.trim().length > 0) {
             expectedEntryCss.add(normalizeLeadingDotSlash(cssItem));
@@ -1441,7 +1439,7 @@ function verifyArchivedReleaseIntegrity(
 
       // Collect transitive static import CSS & allowed modulepreload chunks in O(N) via index cursor.
       const visited = new Set<string>(['index.html']);
-      const queue: string[] = Array.isArray(htmlEntry['imports'])
+      const queue: string[] = isSafeArray(htmlEntry['imports'])
         ? htmlEntry['imports'].filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
         : [];
       for (let queueHead = 0; queueHead < queue.length; queueHead += 1) {
@@ -1458,14 +1456,14 @@ function verifyArchivedReleaseIntegrity(
         if (typeof impFile === 'string' && impFile.trim().length > 0) {
           allowedPreloadFiles.add(normalizeLeadingDotSlash(impFile));
         }
-        if (Array.isArray(chunk['css'])) {
+        if (isSafeArray(chunk['css'])) {
           for (const cssItem of chunk['css']) {
             if (typeof cssItem === 'string' && cssItem.trim().length > 0) {
               expectedEntryCss.add(normalizeLeadingDotSlash(cssItem));
             }
           }
         }
-        if (Array.isArray(chunk['imports'])) {
+        if (isSafeArray(chunk['imports'])) {
           for (const nextKey of chunk['imports']) {
             if (typeof nextKey === 'string' && nextKey.trim().length > 0 && !visited.has(nextKey)) {
               queue.push(nextKey);
@@ -1498,7 +1496,7 @@ function verifyArchivedReleaseIntegrity(
       for (const arrayField of ['css', 'assets'] as const) {
         const val = rawChunk[arrayField];
         if (val === undefined) continue;
-        if (!Array.isArray(val)) {
+        if (!isSafeArray(val)) {
           errors.push(`Archived .vite/manifest.json[${chunkKey}].${arrayField} must be an array.`);
           continue;
         }
@@ -1511,7 +1509,7 @@ function verifyArchivedReleaseIntegrity(
       for (const impField of ['imports', 'dynamicImports'] as const) {
         const val = rawChunk[impField];
         if (val === undefined) continue;
-        if (!Array.isArray(val)) {
+        if (!isSafeArray(val)) {
           errors.push(`Archived .vite/manifest.json[${chunkKey}].${impField} must be an array.`);
           continue;
         }
@@ -2863,7 +2861,7 @@ export function formatPackHumanReport(report: ReleasePackReport | ReleaseVerifyR
     );
   }
   const rawErrors = rawReport['errors'];
-  if (!Array.isArray(rawErrors)) {
+  if (!isSafeArray(rawErrors)) {
     throw new Error(
       `Invalid release pack report.errors "${formatUntrustedValue(rawErrors)}" (expected array).`,
     );

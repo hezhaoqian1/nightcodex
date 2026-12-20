@@ -7129,4 +7129,31 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       }).toThrow(c.pattern);
     }
   });
+
+  it('Commit 21c (F1/F4): runReleaseCut rejects explicit null mode/testWorkers/smoke options upfront and survives revoked Proxy without TypeError', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    for (const tc of [
+      { opts: { mode: null }, pattern: /Invalid cut mode "null"/i },
+      { opts: { testWorkers: null }, pattern: /Invalid testWorkers "null"/i },
+      { opts: { smokePort: null }, pattern: /Invalid --smoke-port="null"/i },
+      { opts: { smokeSeed: null }, pattern: /Invalid --smoke-seed="null"/i },
+      { opts: { smokeFloors: null }, pattern: /Invalid --smoke-floors="null"/i },
+      { opts: { smokeSubpath: null }, pattern: /Invalid --smoke-subpath="null"/i },
+    ]) {
+      await expect(
+        runReleaseCut(
+          tc.opts as unknown as Parameters<typeof runReleaseCut>[0],
+          REPO_ROOT,
+          ac.signal,
+        ),
+      ).rejects.toThrow(tc.pattern);
+    }
+
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+    await expect(
+      runReleaseCut(rev.proxy as unknown as Parameters<typeof runReleaseCut>[0], REPO_ROOT),
+    ).rejects.toThrow(/Invalid cut options.*expected plain object/i);
+  });
 });

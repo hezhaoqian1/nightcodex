@@ -28,6 +28,7 @@ import {
   runReleaseBuild,
   runSingleCleanBuild,
   scanArtifactExternalUrls,
+  validateCliArgv,
   verifyBuildOutput,
   wantsJsonFlagFromRawArgs,
   type BuildManifest,
@@ -4792,5 +4793,55 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     if (!readRevokedRes.ok) {
       expect(readRevokedRes.error).toContain('[Object]');
     }
+  });
+
+  it('Commit 21c (F1): revoked & getPrototypeOf-throwing Proxies never throw uncaught TypeError in readRegularFileSafeBounded, CLI guards, or formatHumanReport', () => {
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+    const revoked = rev.proxy;
+    const protoThrow = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error('proto-boom');
+        },
+      },
+    );
+
+    const readRes = readRegularFileSafeBounded(
+      revoked as unknown as Parameters<typeof readRegularFileSafeBounded>[0],
+    );
+    expect(readRes.ok).toBe(false);
+    if (!readRes.ok) {
+      expect(readRes.error).toMatch(/expected plain object/i);
+    }
+
+    expect(() => {
+      try {
+        validateCliArgv(revoked);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid CLI arguments/i);
+
+    expect(wantsJsonFlagFromRawArgs(revoked as unknown as readonly string[], new Set())).toBe(false);
+    expect(
+      wantsJsonFlagFromRawArgs(['--out', '--json'], revoked as unknown as ReadonlySet<string>),
+    ).toBe(true);
+    expect(
+      wantsJsonFlagFromRawArgs(['--out', '--json'], protoThrow as unknown as ReadonlySet<string>),
+    ).toBe(true);
+
+    expect(() => {
+      try {
+        formatHumanReport(revoked as unknown as ReleaseBuildReport);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid release build report/i);
   });
 });

@@ -13,6 +13,8 @@ import {
   findForbiddenSymlinkAncestor,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
+  isPlainObject,
+  isSafeArray,
   readRegularFileSafeBounded,
   snapshotAndValidateReleaseBudgetConfig,
   validateCliArgv,
@@ -317,10 +319,6 @@ function computeUtilizationPct(actual: number, limit: number): number | null {
   return normalizeZero(Math.round(scaled) / 100);
 }
 
-function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function hasOwn(obj: Readonly<Record<string, unknown>>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
@@ -493,7 +491,7 @@ export function validateBuildManifest(value: unknown, label: string = 'build-man
     throw new Error(`${label} entry.html must be "index.html".`);
   }
   const validateStringArray = (rawArr: unknown, fieldLabel: string): readonly string[] => {
-    if (!Array.isArray(rawArr)) {
+    if (!isSafeArray(rawArr)) {
       throw new Error(`${fieldLabel} must be an array of non-empty strings.`);
     }
     const out: string[] = [];
@@ -536,7 +534,7 @@ export function validateBuildManifest(value: unknown, label: string = 'build-man
   };
 
   const rawFiles = getOwn(value, 'files');
-  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+  if (!isSafeArray(rawFiles) || rawFiles.length === 0) {
     throw new Error(`${label} missing non-empty files[] array.`);
   }
 
@@ -2095,7 +2093,7 @@ const VALUE_TAKING_DIFF_FLAGS: ReadonlySet<string> = new Set([
 ]);
 
 export function wantsJsonOutputFromRawArgs(rawArgs: readonly string[]): boolean {
-  if (!Array.isArray(rawArgs)) {
+  if (!isSafeArray(rawArgs)) {
     return false;
   }
   for (let i = 0; i < rawArgs.length; i += 1) {
@@ -2874,7 +2872,7 @@ function formatMdInputKind(kind: unknown): string {
 }
 
 function assertDensePlainArray(value: unknown, label: string): readonly Record<string, unknown>[] {
-  if (!Array.isArray(value)) {
+  if (!isSafeArray(value)) {
     throw new Error(`Invalid ${label} "${formatUntrustedValue(value)}" (expected array).`);
   }
   const out: Record<string, unknown>[] = [];

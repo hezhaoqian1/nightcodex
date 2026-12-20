@@ -8,6 +8,8 @@ import zlib from 'node:zlib';
 import {
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
+  isPlainObject,
+  isSafeArray,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
 } from './build';
@@ -269,10 +271,6 @@ function normalizeZero(value: number): number {
 
 function roundMs(ms: number): number {
   return normalizeZero(Math.round(ms * 100) / 100);
-}
-
-function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function hasOwn(obj: Readonly<Record<string, unknown>>, key: string): boolean {
@@ -1258,7 +1256,7 @@ function parseAndValidateReceiptSchema(
     errors.push('Receipt field "wallDurationMs" must be a finite non-negative number.');
   }
 
-  if (!hasOwn(raw, 'failureReasons') || !Array.isArray(raw['failureReasons'])) {
+  if (!hasOwn(raw, 'failureReasons') || !isSafeArray(raw['failureReasons'])) {
     errors.push('Receipt field "failureReasons" must be an array of strings.');
   } else {
     const rawReasons: readonly unknown[] = raw['failureReasons'];
@@ -1282,7 +1280,7 @@ function parseAndValidateReceiptSchema(
   }
 
   const stepsById = new Map<ReceiptStageId, ParsedReceiptStep>();
-  if (!hasOwn(raw, 'steps') || !Array.isArray(raw['steps'])) {
+  if (!hasOwn(raw, 'steps') || !isSafeArray(raw['steps'])) {
     errors.push('Receipt field "steps" must be an array of CutStepRecord objects.');
   } else {
     const rawSteps: readonly unknown[] = raw['steps'];
@@ -1342,7 +1340,7 @@ function parseAndValidateReceiptSchema(
       }
       const stepErrorList: string[] = [];
       let totalStepErrorCount = 0;
-      if (!Array.isArray(rawStepErrors)) {
+      if (!isSafeArray(rawStepErrors)) {
         pushStepDiag(`Receipt steps[${idx}].errors must be an array of strings.`);
         stepValid = false;
       } else {
@@ -1426,7 +1424,7 @@ function parseAndValidateReceiptSchema(
         errors.push('Receipt preflight.ok is false.');
       }
       if (hasOwn(pre, 'failureReasons') && pre['failureReasons'] !== undefined) {
-        if (!Array.isArray(pre['failureReasons'])) {
+        if (!isSafeArray(pre['failureReasons'])) {
           errors.push('Receipt preflight.failureReasons must be an array.');
         } else if (pre['failureReasons'].length > 0) {
           errors.push(
@@ -1511,7 +1509,7 @@ function parseAndValidateReceiptSchema(
         errors.push('Receipt pack.ok is false.');
       }
       if (hasOwn(p, 'errors') && p['errors'] !== undefined) {
-        if (!Array.isArray(p['errors'])) {
+        if (!isSafeArray(p['errors'])) {
           errors.push('Receipt pack.errors must be an array.');
         } else if (p['errors'].length > 0) {
           errors.push(`Receipt pack.errors must be empty (found ${p['errors'].length} error(s)).`);
@@ -1615,7 +1613,7 @@ function parseAndValidateReceiptSchema(
         errors.push('Receipt verifyArchive.ok is false.');
       }
       if (hasOwn(va, 'errors') && va['errors'] !== undefined) {
-        if (!Array.isArray(va['errors'])) {
+        if (!isSafeArray(va['errors'])) {
           errors.push('Receipt verifyArchive.errors must be an array.');
         } else if (va['errors'].length > 0) {
           errors.push(
@@ -1762,7 +1760,7 @@ function parseAndValidateReceiptSchema(
             errors.push('Receipt diff.gates.ok must be true.');
           }
           if (hasOwn(d['gates'], 'failures') && d['gates']['failures'] !== undefined) {
-            if (!Array.isArray(d['gates']['failures'])) {
+            if (!isSafeArray(d['gates']['failures'])) {
               errors.push('Receipt diff.gates.failures must be an array.');
             } else if (d['gates']['failures'].length > 0) {
               errors.push(
@@ -1856,7 +1854,7 @@ function parseAndValidateReceiptSchema(
         }
       }
       if (hasOwn(s, 'failureReasons') && s['failureReasons'] !== undefined) {
-        if (!Array.isArray(s['failureReasons'])) {
+        if (!isSafeArray(s['failureReasons'])) {
           errors.push('Receipt smoke.failureReasons must be an array.');
         } else if (s['failureReasons'].length > 0) {
           errors.push(
@@ -1906,7 +1904,7 @@ function parseAndValidateReceiptSchema(
                 scOutputDir = sc['outputDir'];
               }
               const parsedFiles: ParsedReceiptScreenshotEntry[] = [];
-              if (!Array.isArray(sc['files'])) {
+              if (!isSafeArray(sc['files'])) {
                 errors.push('Receipt smoke.rootPreview.screenshots.files must be an array.');
               } else {
                 const rawFiles: readonly unknown[] = sc['files'];
@@ -2579,7 +2577,7 @@ function tryVerifyArchiveWithPreVerifiedHint(
     hvOk !== true ||
     hvMode !== 'verify' ||
     hvBudgetsOk !== true ||
-    !Array.isArray(hvErrors) ||
+    !isSafeArray(hvErrors) ||
     hvErrors.length > 0 ||
     hvArchiveSha256 !== hintSha ||
     typeof hvArchiveBytes !== 'number' ||
@@ -3635,7 +3633,7 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
   }
   const shotsResolvedDir = rawScreenshots['resolvedDir'];
   const rawShotFiles = rawScreenshots['files'];
-  if (!Array.isArray(rawShotFiles)) {
+  if (!isSafeArray(rawShotFiles)) {
     throw new Error(
       `Invalid release receipt verify report.screenshots.files "${formatUntrustedValue(rawShotFiles)}" (expected array).`,
     );
@@ -3677,7 +3675,7 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
   }
 
   const rawChecks = rawReport['checks'];
-  if (!Array.isArray(rawChecks)) {
+  if (!isSafeArray(rawChecks)) {
     throw new Error(
       `Invalid release receipt verify report.checks "${formatUntrustedValue(rawChecks)}" (expected array).`,
     );
@@ -3705,7 +3703,7 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
   }
 
   const rawErrors = rawReport['errors'];
-  if (!Array.isArray(rawErrors)) {
+  if (!isSafeArray(rawErrors)) {
     throw new Error(
       `Invalid release receipt verify report.errors "${formatUntrustedValue(rawErrors)}" (expected array).`,
     );

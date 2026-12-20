@@ -10,6 +10,8 @@ import {
   findForbiddenSymlinkAncestor,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
+  isPlainObject,
+  isSafeArray,
   readRegularFileSafeBounded,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
@@ -739,10 +741,6 @@ function sanitizePackageSegment(raw: string, label: string): string {
     throw new Error(`Invalid ${label} "${raw}" for archive filename.`);
   }
   return safe;
-}
-
-function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isValidSubpathPrefix(subpath: string): boolean {
@@ -1502,12 +1500,14 @@ export async function runReleaseCut(
     };
   }
 
-  const mode: PreflightMode = options.mode ?? 'full';
+  const rawModeInput: unknown = options.mode;
+  const mode = rawModeInput !== undefined ? rawModeInput : 'full';
   if (mode !== 'fast' && mode !== 'full') {
     throw new Error(`Invalid cut mode "${formatUntrustedValue(mode)}" (expected "fast" or "full").`);
   }
 
-  const testWorkers = options.testWorkers ?? 2;
+  const rawTestWorkersInput: unknown = options.testWorkers;
+  const testWorkers = rawTestWorkersInput !== undefined ? rawTestWorkersInput : 2;
   if (testWorkers !== 1 && testWorkers !== 2) {
     throw new Error(`Invalid testWorkers "${formatUntrustedValue(testWorkers)}" (expected 1 or 2).`);
   }
@@ -1773,10 +1773,16 @@ export async function runReleaseCut(
     );
   }
   const smoke = rawSmoke;
-  const smokePort = options.smokePort ?? DEFAULT_CUT_SMOKE_PORT;
-  const smokeSeed = options.smokeSeed ?? DEFAULT_CUT_SMOKE_SEED;
-  const smokeFloors = options.smokeFloors ?? DEFAULT_CUT_SMOKE_FLOORS;
-  const smokeSubpath = options.smokeSubpath ?? DEFAULT_CUT_SMOKE_SUBPATH;
+  const rawSmokePortInput: unknown = options.smokePort;
+  const smokePort = rawSmokePortInput !== undefined ? rawSmokePortInput : DEFAULT_CUT_SMOKE_PORT;
+  const rawSmokeSeedInput: unknown = options.smokeSeed;
+  const smokeSeed = rawSmokeSeedInput !== undefined ? rawSmokeSeedInput : DEFAULT_CUT_SMOKE_SEED;
+  const rawSmokeFloorsInput: unknown = options.smokeFloors;
+  const smokeFloors =
+    rawSmokeFloorsInput !== undefined ? rawSmokeFloorsInput : DEFAULT_CUT_SMOKE_FLOORS;
+  const rawSmokeSubpathInput: unknown = options.smokeSubpath;
+  const smokeSubpath =
+    rawSmokeSubpathInput !== undefined ? rawSmokeSubpathInput : DEFAULT_CUT_SMOKE_SUBPATH;
   const rawSmokeScreenshotsDir = options.smokeScreenshotsDir ?? null;
   const rawSkipDevParityInput: unknown = options.skipDevParity;
   const rawSkipDevParity: unknown =
@@ -1788,13 +1794,23 @@ export async function runReleaseCut(
   }
   const skipDevParity = rawSkipDevParity;
 
-  if (!Number.isSafeInteger(smokePort) || smokePort < 1024 || smokePort > 65535) {
+  if (
+    typeof smokePort !== 'number' ||
+    !Number.isSafeInteger(smokePort) ||
+    smokePort < 1024 ||
+    smokePort > 65535
+  ) {
     throw new Error(`Invalid --smoke-port="${formatUntrustedValue(smokePort)}" (expected integer in [1024, 65535]).`);
   }
-  if (!Number.isSafeInteger(smokeSeed) || smokeSeed < 0) {
+  if (typeof smokeSeed !== 'number' || !Number.isSafeInteger(smokeSeed) || smokeSeed < 0) {
     throw new Error(`Invalid --smoke-seed="${formatUntrustedValue(smokeSeed)}" (expected non-negative safe integer).`);
   }
-  if (!Number.isSafeInteger(smokeFloors) || smokeFloors < 1 || smokeFloors > 5) {
+  if (
+    typeof smokeFloors !== 'number' ||
+    !Number.isSafeInteger(smokeFloors) ||
+    smokeFloors < 1 ||
+    smokeFloors > 5
+  ) {
     throw new Error(`Invalid --smoke-floors="${formatUntrustedValue(smokeFloors)}" (expected integer in [1, 5]).`);
   }
   if (typeof smokeSubpath !== 'string' || !isValidSubpathPrefix(smokeSubpath)) {
@@ -3895,7 +3911,7 @@ function assertCutReportPlainObject(
 }
 
 function assertCutReportDenseArray(value: unknown, label: string): readonly unknown[] {
-  if (!Array.isArray(value)) {
+  if (!isSafeArray(value)) {
     throw new Error(
       `Invalid release cut report.${label} "${formatUntrustedValue(value)}" (expected array).`,
     );

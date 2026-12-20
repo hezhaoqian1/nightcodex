@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { types as utilTypes } from 'node:util';
 import zlib from 'node:zlib';
 import type { UserConfig } from 'vite';
 
@@ -34,8 +35,27 @@ export type SafeBoundedReadResult =
   | { readonly ok: true; readonly buffer: Buffer; readonly stat: fs.BigIntStats }
   | { readonly ok: false; readonly error: string; readonly code?: string };
 
+export function isSafeArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 export function validateCliArgv(argv: unknown): readonly string[] {
-  if (!Array.isArray(argv)) {
+  if (!isSafeArray(argv)) {
     throw new Error(
       `Invalid CLI arguments "${formatUntrustedValue(argv)}" (expected array of strings).`,
     );
@@ -62,13 +82,19 @@ export function wantsJsonFlagFromRawArgs(
   rawArgs: readonly string[],
   valueTakingFlags: ReadonlySet<string>,
 ): boolean {
-  if (!Array.isArray(rawArgs)) {
+  if (!isSafeArray(rawArgs)) {
     return false;
   }
-  const hasValueFlag =
-    valueTakingFlags instanceof Set
-      ? (flag: string): boolean => valueTakingFlags.has(flag)
-      : (): boolean => false;
+  const isRealSet = utilTypes.isSet(valueTakingFlags);
+  const hasValueFlag = isRealSet
+    ? (flag: string): boolean => {
+        try {
+          return valueTakingFlags.has(flag);
+        } catch {
+          return false;
+        }
+      }
+    : (): boolean => false;
   for (let i = 0; i < rawArgs.length; i += 1) {
     if (!(i in rawArgs)) {
       continue;
@@ -846,10 +872,6 @@ function tryResolveCanonicalThroughExistingAncestor(inputPath: string): string {
   } catch {
     return safeRealpath(inputPath);
   }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function hasOwn(obj: Record<string, unknown>, key: string): boolean {
@@ -2141,7 +2163,7 @@ export function scanArtifactExternalUrls(options: {
   let validatedCachedHtmlTags: readonly HtmlStartTag[] | undefined;
   const rawCachedHtmlTags: unknown = options.cachedHtmlTags;
   if (rawCachedHtmlTags !== undefined) {
-    if (!Array.isArray(rawCachedHtmlTags)) {
+    if (!isSafeArray(rawCachedHtmlTags)) {
       throw new Error(
         `Invalid cachedHtmlTags "${formatUntrustedValue(rawCachedHtmlTags)}" (expected array of HTML tag objects).`,
       );
@@ -2172,7 +2194,7 @@ export function scanArtifactExternalUrls(options: {
           `Invalid cachedHtmlTags[${i}].rawText "${formatUntrustedValue(rawText)}" (expected string).`,
         );
       }
-      if (!Array.isArray(attrEntries)) {
+      if (!isSafeArray(attrEntries)) {
         throw new Error(
           `Invalid cachedHtmlTags[${i}].attrEntries "${formatUntrustedValue(attrEntries)}" (expected array).`,
         );
@@ -2578,7 +2600,7 @@ export function formatUntrustedValue(value: unknown): string {
     return String(value);
   }
   try {
-    return Array.isArray(value) ? '[Array]' : '[Object]';
+    return isSafeArray(value) ? '[Array]' : '[Object]';
   } catch {
     return '[Object]';
   }
@@ -3308,7 +3330,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
             expectedEntryScripts.add(normalizeLeadingDotSlash(entryFile));
           }
 
-          if (Array.isArray(entryCss)) {
+          if (isSafeArray(entryCss)) {
             for (const cssItem of entryCss) {
               if (typeof cssItem === 'string' && cssItem.trim().length > 0) {
                 const normCss = normalizeLeadingDotSlash(cssItem);
@@ -3323,7 +3345,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
           // Traverse transitive static imports of index.html for modulepreload & split CSS parity.
           const visitedImports = new Set<string>(['index.html']);
           const queue: string[] = [];
-          if (Array.isArray(htmlEntry['imports'])) {
+          if (isSafeArray(htmlEntry['imports'])) {
             for (const imp of htmlEntry['imports']) {
               if (typeof imp === 'string' && imp.trim().length > 0) {
                 queue.push(imp);
@@ -3347,7 +3369,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
             if (typeof impFile === 'string' && impFile.trim().length > 0) {
               allowedPreloadFiles.add(normalizeLeadingDotSlash(impFile));
             }
-            if (Array.isArray(impChunk['css'])) {
+            if (isSafeArray(impChunk['css'])) {
               for (const impCss of impChunk['css']) {
                 if (typeof impCss === 'string' && impCss.trim().length > 0) {
                   const normImpCss = normalizeLeadingDotSlash(impCss);
@@ -3358,7 +3380,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
                 }
               }
             }
-            if (Array.isArray(impChunk['imports'])) {
+            if (isSafeArray(impChunk['imports'])) {
               for (const nestedImp of impChunk['imports']) {
                 if (typeof nestedImp === 'string' && nestedImp.trim().length > 0) {
                   queue.push(nestedImp);
@@ -3452,7 +3474,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
             if (fieldVal === undefined) {
               continue;
             }
-            if (!Array.isArray(fieldVal)) {
+            if (!isSafeArray(fieldVal)) {
               errors.push(
                 `.vite/manifest.json entry "${chunkKey}".${arrayField} must be an array of strings.`,
               );
@@ -3481,7 +3503,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
             if (fieldVal === undefined) {
               continue;
             }
-            if (!Array.isArray(fieldVal)) {
+            if (!isSafeArray(fieldVal)) {
               errors.push(
                 `.vite/manifest.json entry "${chunkKey}".${importField} must be an array of strings.`,
               );
@@ -3685,7 +3707,7 @@ export function buildArtifactManifest(
   }
   const rawScripts: unknown = verification.scripts;
   const rawStylesheets: unknown = verification.stylesheets;
-  if (!Array.isArray(rawScripts) || !Array.isArray(rawStylesheets)) {
+  if (!isSafeArray(rawScripts) || !isSafeArray(rawStylesheets)) {
     throw new Error(
       `Invalid verification "${formatUntrustedValue(verification)}" (expected BuildVerificationResult with string[] scripts and stylesheets).`,
     );
@@ -3851,7 +3873,7 @@ export function buildArtifactManifest(
 }
 
 function hasPluginOption(opt: unknown): boolean {
-  if (Array.isArray(opt)) {
+  if (isSafeArray(opt)) {
     return opt.length > 0;
   }
   return opt !== null && typeof opt === 'object';
@@ -3870,7 +3892,7 @@ function buildConfigHasBundlerPlugins(buildCfg: unknown): boolean {
       return true;
     }
     const outOpts = bundlerOpts['output'];
-    const outList = Array.isArray(outOpts) ? outOpts : isPlainObject(outOpts) ? [outOpts] : [];
+    const outList = isSafeArray(outOpts) ? outOpts : isPlainObject(outOpts) ? [outOpts] : [];
     for (const outItem of outList) {
       if (isPlainObject(outItem) && hasPluginOption(outItem['plugins'])) {
         return true;
@@ -3991,7 +4013,7 @@ export function snapshotAndValidateReleaseBudgetConfig(budgets: unknown): Releas
   );
 
   const rawRequiredChunks = budgets['requiredChunks'];
-  if (!Array.isArray(rawRequiredChunks)) {
+  if (!isSafeArray(rawRequiredChunks)) {
     throw new Error('Invalid budget ceiling config: requiredChunks must be an array.');
   }
   const requiredChunks: string[] = [];
@@ -4172,7 +4194,7 @@ export function evaluateBuildBudgets(
     throw new Error('Invalid build manifest: expected a plain object.');
   }
   const rawFiles: unknown = rawManifest['files'];
-  if (!Array.isArray(rawFiles)) {
+  if (!isSafeArray(rawFiles)) {
     throw new Error('Invalid build manifest: manifest.files must be an array.');
   }
   const rawTotals: unknown = rawManifest['totals'];
@@ -4545,7 +4567,7 @@ async function executeSingleCleanBuildPass(
   const mergedPlugins =
     existingPlugins === undefined
       ? [captureBasePlugin]
-      : Array.isArray(existingPlugins)
+      : isSafeArray(existingPlugins)
         ? [...existingPlugins, captureBasePlugin]
         : [existingPlugins, captureBasePlugin];
 
@@ -4664,7 +4686,7 @@ function validateBuildPassForCompare(pass: unknown, label: string): ReleaseBuild
   };
   for (const arrKey of ['scripts', 'stylesheets'] as const) {
     const arr = entry[arrKey];
-    if (!Array.isArray(arr)) {
+    if (!isSafeArray(arr)) {
       throw new Error(
         `Invalid ${label}.manifest.entry.${arrKey} "${formatUntrustedValue(arr)}" (expected string array).`,
       );
@@ -4693,7 +4715,7 @@ function validateBuildPassForCompare(pass: unknown, label: string): ReleaseBuild
     );
   }
   const files = manifest['files'];
-  if (!Array.isArray(files)) {
+  if (!isSafeArray(files)) {
     throw new Error(
       `Invalid ${label}.manifest.files "${formatUntrustedValue(files)}" (expected array).`,
     );
@@ -5032,7 +5054,7 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
     );
   }
   const rawDiffSummary = rawReport['diffSummary'];
-  if (!Array.isArray(rawDiffSummary)) {
+  if (!isSafeArray(rawDiffSummary)) {
     throw new Error(
       `Invalid release build report.diffSummary "${formatUntrustedValue(rawDiffSummary)}" (expected array).`,
     );
@@ -5065,7 +5087,7 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
     );
   }
   const rawFiles = rawManifest['files'];
-  if (!Array.isArray(rawFiles)) {
+  if (!isSafeArray(rawFiles)) {
     throw new Error(
       `Invalid release build report manifest.files "${formatUntrustedValue(rawFiles)}" (expected array).`,
     );
@@ -5176,7 +5198,7 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
       );
     }
     const rawViolations = rawBudgets['violations'];
-    if (!Array.isArray(rawViolations)) {
+    if (!isSafeArray(rawViolations)) {
       throw new Error(
         `Invalid release build report.budgets.violations "${formatUntrustedValue(rawViolations)}" (expected array).`,
       );

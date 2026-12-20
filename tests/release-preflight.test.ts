@@ -2181,4 +2181,22 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       }).toThrow(bad.pattern);
     }
   });
+
+  it('Commit 21c (F1/F4): runReleasePreflight rejects explicit null testWorkers upfront and survives revoked Proxy without TypeError', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      runReleasePreflight({
+        mode: 'fast',
+        testWorkers: null as unknown as number,
+        signal: ac.signal,
+      }),
+    ).rejects.toThrow(/Invalid testWorkers "null"/i);
+
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+    await expect(
+      runReleasePreflight(rev.proxy as unknown as Parameters<typeof runReleasePreflight>[0]),
+    ).rejects.toThrow(/Invalid preflight options.*expected plain object/i);
+  });
 });
