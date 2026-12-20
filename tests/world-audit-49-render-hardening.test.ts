@@ -6,6 +6,7 @@ import { TILE_METRICS, VIEWPORT, type FogState, type RoomMarker } from '../src/r
 import { FLOOR_THEMES } from '../src/render/floorThemes';
 import {
   CHAMBER_FRAMING_PIGMENTS,
+  CORRODE_TIDE_ABYSS_FILL,
   SEAL_COURT_CADENCE_FILLET,
   SEAL_COURT_CADENCE_WELL,
   SEAL_COURT_INLAY_PIGMENTS,
@@ -1513,6 +1514,8 @@ describe('[WORLD-AUD-49.2][P1] 4F corrodeTide zero unguarded cell.x/cell.y re-re
         onDrawOp: (_op, style): void => {
           if (
             style.includes(tideAccentMid) ||
+            style.includes(CORRODE_TIDE_ABYSS_FILL) ||
+            style.includes('rgba(0, 35, 54') ||
             style.includes(tideAccentBright) ||
             style.includes('rgba(208, 198, 107') ||
             style.includes('rgba(105, 114, 54')

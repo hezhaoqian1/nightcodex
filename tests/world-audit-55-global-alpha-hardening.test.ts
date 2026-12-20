@@ -1080,7 +1080,7 @@ describe('[WORLD-AUD-5.5][P2] globalAlpha read/write & finally restoration harde
             grid.lookup,
             grid.cells,
           ),
-        throwSpec: { op: 'fill', matchAlpha: (a) => a < callerAlpha * 0.2 },
+        throwSpec: { op: 'fill', matchAlpha: (a) => a < callerAlpha * 0.4 },
       },
       {
         label: '13. drawCorrodeTideOverlayInternal warning Layer 2 brackets (stroke)',

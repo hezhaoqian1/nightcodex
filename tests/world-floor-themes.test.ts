@@ -20,6 +20,7 @@ import {
 } from '../src/render/floorThemes';
 import { PALETTE, contrastRatio, hexToRgb, relativeLuminance, withAlpha } from '../src/render/palette';
 import {
+  CORRODE_TIDE_ABYSS_FILL,
   EXPLORED_FLOOR_FOG_ALPHA,
   EXPLORED_WALL_FOG_ALPHA,
   disposeTileCaches,
@@ -2410,15 +2411,15 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       ),
     ).toBe(true);
 
-    // Warning: lighter pulsing wash (accentMid, 0.07..0.12) + pulsing BROKEN corner L-brackets ONLY (accentBright, 0.60..0.80) —
+    // Warning: subtractive pulsing abyssal wash (CORRODE_TIDE_ABYSS_FILL, 0.22..0.34) + pulsing BROKEN corner L-brackets ONLY (accentBright, 0.60..0.80) —
     // MUST NOT draw a full perimeter rect stroke!
-    const warnFillOp = warnRec.ops.find((o) => o.op === 'fill' && o.style === p4.accentMid);
+    const warnFillOp = warnRec.ops.find((o) => o.op === 'fill' && o.style === CORRODE_TIDE_ABYSS_FILL);
     const warnStrokeIdx = warnRec.ops.findIndex((o) => o.op === 'stroke' && o.style === p4.accentBright);
     expect(warnFillOp).toBeDefined();
     expect(warnStrokeIdx).toBeGreaterThan(-1);
     const warnStrokeOp = warnRec.ops[warnStrokeIdx]!;
-    expect(warnFillOp!.alpha).toBeGreaterThanOrEqual(0.07 - 1e-6);
-    expect(warnFillOp!.alpha).toBeLessThanOrEqual(0.12 + 1e-6);
+    expect(warnFillOp!.alpha).toBeGreaterThanOrEqual(0.22 - 1e-6);
+    expect(warnFillOp!.alpha).toBeLessThanOrEqual(0.34 + 1e-6);
     expect(warnStrokeOp.alpha).toBeGreaterThanOrEqual(0.6 - 1e-6);
     expect(warnStrokeOp.alpha).toBeLessThanOrEqual(0.8 + 1e-6);
     let warnBeginIdx = warnStrokeIdx;
@@ -2432,9 +2433,9 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     ).toBe(false);
     expect(warnStrokePath.filter((o) => o.op === 'moveTo')).toHaveLength(8); // 4 corners * 2 tiles
 
-    // Surge: stronger corrosive sheen (accentMid@0.20) + full solid brighter luminous rect rim (accentBright@0.82)
+    // Surge: subtractive abyssal sheen (CORRODE_TIDE_ABYSS_FILL@0.58) + full solid brighter luminous rect rim (accentBright@0.82)
     // + stronger animated horizontal ripples (accentBright, 0.40..0.56).
-    expect(surgeRec.ops.some((o) => o.op === 'fill' && o.style === withAlpha(p4.accentMid, 0.2))).toBe(true);
+    expect(surgeRec.ops.some((o) => o.op === 'fill' && o.style === withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58))).toBe(true);
     const surgeRimIdx = surgeRec.ops.findIndex((o) => o.op === 'stroke' && o.style === withAlpha(p4.accentBright, 0.82));
     expect(surgeRimIdx).toBeGreaterThan(-1);
     const surgeRimOp = surgeRec.ops[surgeRimIdx]!;
@@ -2649,11 +2650,11 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     );
 
     const calmTickOp = calmRec.ops[calmStrokeIdx]!;
-    const warnFillTrough = warnTroughRec.ops.find((o) => o.op === 'fill' && o.style === p4.accentMid)!;
-    const warnFillPeak = warnPeakRec.ops.find((o) => o.op === 'fill' && o.style === p4.accentMid)!;
+    const warnFillTrough = warnTroughRec.ops.find((o) => o.op === 'fill' && o.style === CORRODE_TIDE_ABYSS_FILL)!;
+    const warnFillPeak = warnPeakRec.ops.find((o) => o.op === 'fill' && o.style === CORRODE_TIDE_ABYSS_FILL)!;
     const warnRimTrough = warnTroughRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright)!;
     const warnRimPeak = warnPeakRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright)!;
-    const surgeFillOp = surgeRec.ops.find((o) => o.op === 'fill' && o.style === withAlpha(p4.accentMid, 0.2))!;
+    const surgeFillOp = surgeRec.ops.find((o) => o.op === 'fill' && o.style === withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58))!;
     const surgeRippleTrough = surgeTroughRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright)!;
     const surgeRipplePeak = surgePeakRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright)!;
 
@@ -2666,11 +2667,11 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     const surgeSolidRimAlpha = parseRgbaAlpha(surgeRimOp.style);
 
     expect(calmRenderedAlpha).toBeCloseTo(0.58, 4);
-    expect(warningTroughFillAlpha).toBeCloseTo(0.07, 4);
-    expect(warningPeakFillAlpha).toBeCloseTo(0.12, 4);
+    expect(warningTroughFillAlpha).toBeCloseTo(0.22, 4);
+    expect(warningPeakFillAlpha).toBeCloseTo(0.34, 4);
     expect(warningTroughRimAlpha).toBeCloseTo(0.6, 4);
     expect(warningPeakRimAlpha).toBeCloseTo(0.8, 4);
-    expect(surgeFillAlpha).toBeCloseTo(0.2, 3);
+    expect(surgeFillAlpha).toBeCloseTo(0.58, 3);
     expect(surgeSolidRimAlpha).toBeCloseTo(0.82, 3);
     expect(surgeRippleTrough.alpha).toBeCloseTo(0.4, 4);
     expect(surgeRipplePeak.alpha).toBeCloseTo(0.56, 4);
@@ -2703,8 +2704,8 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       expect(calmCr, `4F calm ticks over ${groundName} CR=${calmCr.toFixed(2)}:1`).toBeGreaterThanOrEqual(3.0);
 
       // Strict monotonic fill escalation: L(surgeFill) > L(warningPeakFill) and L(warningPeakFill) <= 0.0255.
-      const warnPeakComp = blendHex(p4.accentMid, groundHex, warningPeakFillAlpha);
-      const surgeComp = blendHex(p4.accentMid, groundHex, surgeFillAlpha);
+      const warnPeakComp = blendHex(CORRODE_TIDE_ABYSS_FILL, groundHex, warningPeakFillAlpha);
+      const surgeComp = blendHex(CORRODE_TIDE_ABYSS_FILL, groundHex, surgeFillAlpha);
       const warnPeakLum = rgbLuminance(warnPeakComp.r, warnPeakComp.g, warnPeakComp.b);
       const surgeLum = rgbLuminance(surgeComp.r, surgeComp.g, surgeComp.b);
       expect(warnPeakLum, `4F warningPeak over ${groundName} luminance`).toBeLessThanOrEqual(0.0255);
@@ -3538,8 +3539,8 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
 
     const tideStylesByPhase: Readonly<Record<'calm' | 'warning' | 'surge', readonly string[]>> = {
       calm: [p4.accentBright],
-      warning: [p4.accentMid, p4.accentBright],
-      surge: [withAlpha(p4.accentMid, 0.2), withAlpha(p4.accentBright, 0.82), p4.accentBright],
+      warning: [CORRODE_TIDE_ABYSS_FILL, p4.accentBright],
+      surge: [withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58), CORRODE_TIDE_ABYSS_FILL, withAlpha(p4.accentBright, 0.82), p4.accentBright],
     };
 
     // 1. Direct fallback mode:
@@ -22797,9 +22798,9 @@ describe('[Audit 393795a1 Finding #4 P1] 4F Corrode Tide explored-fog visibility
     expect(visCalmStrokes.length, 'visible calm flooded tile must emit 1 stroke op').toBe(1);
     const calmStroke = visCalmStrokes[0]!;
 
-    const warnTroughFill = warnTroughRec.ops.find((o) => o.op === 'fill' && o.style === p4.accentMid);
+    const warnTroughFill = warnTroughRec.ops.find((o) => o.op === 'fill' && o.style === CORRODE_TIDE_ABYSS_FILL);
     const warnTroughStroke = warnTroughRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright);
-    const warnPeakFill = warnPeakRec.ops.find((o) => o.op === 'fill' && o.style === p4.accentMid);
+    const warnPeakFill = warnPeakRec.ops.find((o) => o.op === 'fill' && o.style === CORRODE_TIDE_ABYSS_FILL);
     const warnPeakStroke = warnPeakRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright);
     const surgeRimStroke = surgeRec.ops.find(
       (o) => o.op === 'stroke' && o.style === withAlpha(p4.accentBright, 0.82),
@@ -22826,8 +22827,8 @@ describe('[Audit 393795a1 Finding #4 P1] 4F Corrode Tide explored-fog visibility
       ['floorBase', p4.floorBase],
     ] as const) {
       const groundRgb = hexToRgb(groundHex);
-      const warnTroughBg = blendHex(p4.accentMid, groundHex, warnTroughFill!.alpha ?? 0.07);
-      const warnPeakBg = blendHex(p4.accentMid, groundHex, warnPeakFill!.alpha ?? 0.12);
+      const warnTroughBg = blendHex(CORRODE_TIDE_ABYSS_FILL, groundHex, warnTroughFill!.alpha ?? 0.22);
+      const warnPeakBg = blendHex(CORRODE_TIDE_ABYSS_FILL, groundHex, warnPeakFill!.alpha ?? 0.34);
 
       const calmComp = blendRgbOverRgb(calmColor, groundRgb, calmColor.effectiveAlpha);
       const warnTroughOverWash = blendRgbOverRgb(warnTroughColor, warnTroughBg, warnTroughColor.effectiveAlpha);

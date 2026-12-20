@@ -9,6 +9,7 @@ import {
 } from '../src/render/floorThemes';
 import { PALETTE, withAlpha } from '../src/render/palette';
 import {
+  CORRODE_TIDE_ABYSS_FILL,
   disposeTileCaches,
   drawDungeonTile,
   drawDungeonViewport,
@@ -741,9 +742,9 @@ describe('[WORLD-AUD-5.4][P2] tiles.ts floor-texture gate removal, 4F tide seal 
         const lastTideIdx = rec.paints.reduce(
           (acc, op, idx) =>
             op.style === p4.accentBright ||
-            op.style === p4.accentMid ||
+            op.style === CORRODE_TIDE_ABYSS_FILL ||
             op.style === withAlpha(p4.accentBright, 0.82) ||
-            op.style === withAlpha(p4.accentMid, 0.2)
+            op.style === withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58)
               ? idx
               : acc,
           -1,
