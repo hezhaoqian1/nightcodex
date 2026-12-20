@@ -1149,10 +1149,12 @@ describe('R69-B7R Fix 2 [R102 P1-3]: CodexModal short idle release window avoids
     const skeletonNodes = env.host.countSubtreeNodes();
 
     try {
-      // Cold open preserves R65-B/R67 20-sync-card / 127-canvas Frame-0 lock
+      // Cold open preserves R65-B/R67/R69-B9C 24-immediate-card / 20-sync-portrait / 67-canvas Frame-0 lock (tightening 127 -> 67)
       modal.open(codexView);
-      expect(env.createdCanvases).toHaveLength(127);
+      expect(env.host.findAllByClass('nc-codex-card')).toHaveLength(24);
+      expect(env.createdCanvases).toHaveLength(67);
       env.flushAllRafFrames();
+      expect(env.host.findAllByClass('nc-codex-card')).toHaveLength(84);
       expect(env.host.querySelectorAll('canvas')).toHaveLength(255);
 
       const firstCardBeforeClose = env.host.findAllByClass('nc-codex-card')[0]!;
