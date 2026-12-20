@@ -8,6 +8,7 @@ import {
   resolveEliteTrialVictoryRewards,
 } from '../src/sim/battle/combat';
 import {
+  compactRelicListSafe,
   compactSparseEnemies,
   compactSparseParty,
   hasMalformedNonNullCreature,
@@ -25,6 +26,7 @@ import {
   type CreatureInstance,
   type EnemyIntent,
   type FloorThemeRuntimeState,
+  type Input,
   type PatrolLanternNode,
   type RelicDef,
   type RelicInstance,
@@ -1817,6 +1819,409 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
       expect(s3.relics[0]?.charges).toBe(0);
       expect(Object.prototype.hasOwnProperty.call(s3.relics[0]!, 'evilGetter')).toBe(false);
       expect(() => stateHash(s3)).not.toThrow();
+    });
+  });
+
+  describe('[R5 Red-Team b92ea074] 3xP1 + 2xP2 hardening (top-level shell, non-enum descriptors, accessor floor/maxFloors, throwing relic slot, null/neg-zero)', () => {
+    function createDefaultUnthemedRun(seed: number): RunState {
+      return createRun(seed, {
+        starterParty: STARTER_PARTY,
+        content: CONTENT_PACK,
+        maxFloors: 5,
+      });
+    }
+
+    it('[R5-P1-1] guards sim-returned s1 against top-level throwing/flipping getters, Proxy throwing get traps, and non-enumerable party/relics/floorTheme descriptors', () => {
+      const makeSimReturnedBase = (variant: 'unthemed' | 'bell_echo' | 'battle'): RunState => {
+        if (variant === 'unthemed') {
+          return step(createDefaultUnthemedRun(15041), { type: 'wait' }, CONTENT_PACK);
+        }
+        if (variant === 'bell_echo') {
+          const f5 = descendToFloor(createThemedRun(15042), 5);
+          expect(f5.floorTheme?.ruleId).toBe('bell_echo');
+          return step(f5, { type: 'wait' }, CONTENT_PACK);
+        }
+        const b = makeOneHitEliteTrialBattleState(descendToFloor(createThemedRun(15043), 3));
+        const sturdyBattle: RunState = {
+          ...b,
+          battle: {
+            ...b.battle!,
+            enemies: [{ ...b.battle!.enemies[0]!, hp: 500, maxHp: 500 }],
+          },
+        };
+        return step(sturdyBattle, { type: 'use_skill', skillIndex: 99 }, CONTENT_PACK);
+      };
+
+      // 1a. Top-level throwing getters on floor, maxFloors, evilTopLevel across wait/move/interact/switch_active & battle wait
+      const exploreActions: readonly Input[] = [
+        { type: 'wait' },
+        { type: 'move', dir: 'right' },
+        { type: 'interact' },
+        { type: 'switch_active', memberIndex: 1 },
+      ];
+      for (const variant of ['unthemed', 'bell_echo'] as const) {
+        for (const propName of ['floor', 'maxFloors', 'evilTopLevel'] as const) {
+          for (const action of exploreActions) {
+            const s1 = makeSimReturnedBase(variant);
+            Object.defineProperty(s1, propName, {
+              enumerable: true,
+              configurable: true,
+              get() {
+                throw new Error(`boom top-level ${propName}`);
+              },
+            });
+            let next!: RunState;
+            expect(() => {
+              next = step(s1, action, CONTENT_PACK);
+            }, `${variant} ${propName} ${action.type}`).not.toThrow();
+            expect(Number.isSafeInteger(next.floor) && next.floor >= 1).toBe(true);
+            expect(Number.isSafeInteger(next.maxFloors) && next.maxFloors >= next.floor).toBe(true);
+            expect(Object.prototype.hasOwnProperty.call(next, 'evilTopLevel')).toBe(false);
+            expect(() => stateHash(next)).not.toThrow();
+          }
+        }
+      }
+      // Battle wait with top-level throwing getter on sim-returned battle state
+      for (const propName of ['floor', 'maxFloors', 'evilTopLevel'] as const) {
+        const b1 = makeSimReturnedBase('battle');
+        Object.defineProperty(b1, propName, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            throw new Error(`boom battle top-level ${propName}`);
+          },
+        });
+        let next!: RunState;
+        expect(() => {
+          next = step(b1, { type: 'wait' }, CONTENT_PACK);
+        }, `battle wait ${propName}`).not.toThrow();
+        expect(Number.isSafeInteger(next.floor) && next.floor >= 1).toBe(true);
+        expect(Number.isSafeInteger(next.maxFloors) && next.maxFloors >= next.floor).toBe(true);
+        expect(() => stateHash(next)).not.toThrow();
+      }
+
+      // 1b. Proxy wrapping sim-returned s1 whose get trap throws on floor
+      for (const variant of ['unthemed', 'bell_echo'] as const) {
+        for (const action of exploreActions) {
+          const s1 = makeSimReturnedBase(variant);
+          const proxied = new Proxy(s1, {
+            get(target, prop, receiver) {
+              if (prop === 'floor') {
+                throw new Error('boom proxy get floor');
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+          let next!: RunState;
+          expect(() => {
+            next = step(proxied, action, CONTENT_PACK);
+          }, `proxy ${variant} ${action.type}`).not.toThrow();
+          expect(() => stateHash(next)).not.toThrow();
+        }
+      }
+      {
+        const b1 = makeSimReturnedBase('battle');
+        const proxiedBattle = new Proxy(b1, {
+          get(target, prop, receiver) {
+            if (prop === 'floor') {
+              throw new Error('boom proxy battle floor');
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        let next!: RunState;
+        expect(() => {
+          next = step(proxiedBattle, { type: 'wait' }, CONTENT_PACK);
+        }).not.toThrow();
+        expect(() => stateHash(next)).not.toThrow();
+      }
+
+      // 1c. Flipping floor/maxFloors getters (2/5 -> NaN/Infinity) on sim-returned s1 across repeated switch_active
+      {
+        const s1 = makeSimReturnedBase('unthemed');
+        let floorReads = 0;
+        let maxReads = 0;
+        Object.defineProperty(s1, 'floor', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            floorReads += 1;
+            return floorReads === 1 ? 2 : Number.NaN;
+          },
+        });
+        Object.defineProperty(s1, 'maxFloors', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            maxReads += 1;
+            return maxReads === 1 ? 5 : Number.POSITIVE_INFINITY;
+          },
+        });
+        const r1 = step(s1, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+        const r2 = step(s1, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+        expect(floorReads).toBe(0);
+        expect(maxReads).toBe(0);
+        expect(Number.isSafeInteger(r1.floor) && r1.floor >= 1).toBe(true);
+        expect(Number.isSafeInteger(r1.maxFloors) && r1.maxFloors >= r1.floor).toBe(true);
+        expect(stateHash(r1)).toBe(stateHash(r2));
+      }
+
+      // 1d. Non-enumerable party, relics, and floorTheme descriptors on sim-returned s1 must be preserved (never dropped/wiped)
+      {
+        const withRelic = step(
+          {
+            ...createDefaultUnthemedRun(15044),
+            relics: [
+              {
+                id: CONTENT_PACK.relics[0]!.id,
+                active: true,
+                charges: 0,
+                maxCharges: null,
+                triggeredCount: 0,
+              },
+            ],
+          },
+          { type: 'wait' },
+          CONTENT_PACK,
+        );
+        const sNonEnumParty = step(withRelic, { type: 'wait' }, CONTENT_PACK);
+        Object.defineProperty(sNonEnumParty, 'party', {
+          value: sNonEnumParty.party,
+          enumerable: false,
+          writable: true,
+          configurable: true,
+        });
+        const afterNonEnumParty = step(sNonEnumParty, { type: 'wait' }, CONTENT_PACK);
+        expect(afterNonEnumParty.party).toBeDefined();
+        expect(afterNonEnumParty.party.members.length).toBe(STARTER_PARTY.length);
+        expect(Object.getOwnPropertyDescriptor(afterNonEnumParty, 'party')?.enumerable).toBe(true);
+        expect(() => stateHash(afterNonEnumParty)).not.toThrow();
+
+        const sNonEnumRelics = step(withRelic, { type: 'wait' }, CONTENT_PACK);
+        Object.defineProperty(sNonEnumRelics, 'relics', {
+          value: sNonEnumRelics.relics,
+          enumerable: false,
+          writable: true,
+          configurable: true,
+        });
+        const afterNonEnumRelics = step(sNonEnumRelics, { type: 'wait' }, CONTENT_PACK);
+        expect(afterNonEnumRelics.relics).toHaveLength(1);
+        expect(afterNonEnumRelics.relics[0]?.id).toBe(CONTENT_PACK.relics[0]!.id);
+        expect(Object.getOwnPropertyDescriptor(afterNonEnumRelics, 'relics')?.enumerable).toBe(true);
+        expect(() => stateHash(afterNonEnumRelics)).not.toThrow();
+
+        // Also non-enumerable party on a themed 3F run (patrol_lantern) + non-enumerable floorTheme on 5F bell_echo
+        const s3f = step(descendToFloor(createThemedRun(15045), 3), { type: 'wait' }, CONTENT_PACK);
+        Object.defineProperty(s3f, 'party', {
+          value: s3f.party,
+          enumerable: false,
+          writable: true,
+          configurable: true,
+        });
+        const after3fNonEnumParty = step(s3f, { type: 'wait' }, CONTENT_PACK);
+        expect(after3fNonEnumParty.party).toBeDefined();
+        expect(after3fNonEnumParty.party.members.length).toBe(STARTER_PARTY.length);
+        expect(() => stateHash(after3fNonEnumParty)).not.toThrow();
+
+        const s5f = makeSimReturnedBase('bell_echo');
+        Object.defineProperty(s5f, 'floorTheme', {
+          value: s5f.floorTheme,
+          enumerable: false,
+          writable: true,
+          configurable: true,
+        });
+        const after5fNonEnumTheme = step(s5f, { type: 'wait' }, CONTENT_PACK);
+        expect(after5fNonEnumTheme.floorTheme?.ruleId).toBe('bell_echo');
+        expect(Object.getOwnPropertyDescriptor(after5fNonEnumTheme, 'floorTheme')?.enumerable).toBe(
+          true,
+        );
+        expect(() => stateHash(after5fNonEnumTheme)).not.toThrow();
+
+        // Non-enumerable floor & maxFloors descriptors on sim-returned s1 must also be preserved (never dropped to undefined)
+        const sNonEnumFloor = makeSimReturnedBase('bell_echo');
+        Object.defineProperty(sNonEnumFloor, 'floor', {
+          value: sNonEnumFloor.floor,
+          enumerable: false,
+          writable: true,
+          configurable: true,
+        });
+        Object.defineProperty(sNonEnumFloor, 'maxFloors', {
+          value: sNonEnumFloor.maxFloors,
+          enumerable: false,
+          writable: true,
+          configurable: true,
+        });
+        const afterNonEnumFloor = step(
+          sNonEnumFloor,
+          { type: 'switch_active', memberIndex: 1 },
+          CONTENT_PACK,
+        );
+        expect(afterNonEnumFloor.floor).toBe(5);
+        expect(afterNonEnumFloor.maxFloors).toBe(5);
+        expect(Object.getOwnPropertyDescriptor(afterNonEnumFloor, 'floor')?.enumerable).toBe(true);
+        expect(Object.getOwnPropertyDescriptor(afterNonEnumFloor, 'maxFloors')?.enumerable).toBe(
+          true,
+        );
+        expect(() => stateHash(afterNonEnumFloor)).not.toThrow();
+      }
+    });
+
+    it('[R5-P1-2] materializes safe own-data floor & maxFloors (never undefined) for accessor getters across switch_active, null input, choose_reward, gameover wait, and direct combat helpers', () => {
+      const attachAccessors = (base: RunState, floorData?: number): {
+        readonly state: RunState;
+        readonly getReads: () => number;
+      } => {
+        const s: RunState = { ...base, ...(floorData !== undefined ? { floor: floorData } : {}) };
+        let reads = 0;
+        if (floorData === undefined) {
+          Object.defineProperty(s, 'floor', {
+            enumerable: true,
+            configurable: true,
+            get() {
+              reads += 1;
+              return reads === 1 ? 2 : Number.NaN;
+            },
+          });
+        }
+        Object.defineProperty(s, 'maxFloors', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            reads += 1;
+            return reads === 1 ? 5 : Number.POSITIVE_INFINITY;
+          },
+        });
+        return { state: s, getReads: () => reads };
+      };
+
+      const exploreBase = createThemedRun(15046);
+      const rewardBase: RunState = {
+        ...exploreBase,
+        battleRewardMode: true,
+        pendingBattleReward: {
+          encounterId: 'enc_r150_r5',
+          source: 'elite',
+          relicIds: [CONTENT_PACK.relics[0]!.id],
+        },
+      };
+      const gameoverBase: RunState = { ...exploreBase, phase: 'gameover', battle: null };
+
+      const cases: readonly {
+        readonly label: string;
+        readonly base: RunState;
+        readonly input: Input;
+      }[] = [
+        { label: 'switch_active', base: exploreBase, input: { type: 'switch_active', memberIndex: 1 } },
+        { label: 'null input', base: exploreBase, input: null as unknown as Input },
+        { label: 'choose_reward skip', base: rewardBase, input: { type: 'choose_reward', optionIndex: -1 } },
+        { label: 'gameover wait', base: gameoverBase, input: { type: 'wait' } },
+      ];
+
+      for (const tc of cases) {
+        // Both floor & maxFloors as accessors -> floor=1, maxFloors=1, 0 getter reads, deterministic hash
+        const both = attachAccessors(tc.base);
+        const r1 = step(both.state, tc.input, CONTENT_PACK);
+        const r2 = step(both.state, tc.input, CONTENT_PACK);
+        expect(both.getReads(), `${tc.label}: 0 getter reads`).toBe(0);
+        expect('floor' in r1, `${tc.label}: floor key present`).toBe(true);
+        expect('maxFloors' in r1, `${tc.label}: maxFloors key present`).toBe(true);
+        expect(r1.floor, `${tc.label}: floor safe int`).toBe(1);
+        expect(r1.maxFloors, `${tc.label}: maxFloors safe int`).toBe(1);
+        expect(Object.getOwnPropertyDescriptor(r1, 'floor')?.value).toBe(1);
+        expect(Object.getOwnPropertyDescriptor(r1, 'maxFloors')?.value).toBe(1);
+        expect(stateHash(r1)).toBe(stateHash(r2));
+
+        // Data floor=3 + accessor maxFloors -> floor=3, maxFloors=3, 0 getter reads
+        const maxOnly = attachAccessors(tc.base, 3);
+        const m1 = step(maxOnly.state, tc.input, CONTENT_PACK);
+        expect(maxOnly.getReads(), `${tc.label} maxOnly: 0 getter reads`).toBe(0);
+        expect(m1.floor, `${tc.label} maxOnly: floor preserved`).toBe(3);
+        expect(m1.maxFloors, `${tc.label} maxOnly: maxFloors >= floor`).toBe(3);
+        expect(() => stateHash(m1)).not.toThrow();
+      }
+
+      // Direct combat & statuses clone helpers preserve safe floor & maxFloors instead of dropping them
+      const battleBase = makeOneHitEliteTrialBattleState(descendToFloor(exploreBase, 3));
+      const battleBoth = attachAccessors({
+        ...battleBase,
+        battle: {
+          ...battleBase.battle!,
+          enemies: [null as unknown as CreatureInstance, battleBase.battle!.enemies[0]!],
+        },
+      });
+      const san = sanitizeBattleEnemiesState(battleBoth.state, 1, true);
+      expect(battleBoth.getReads()).toBe(0);
+      expect('floor' in san.state && san.state.floor === 1).toBe(true);
+      expect('maxFloors' in san.state && san.state.maxFloors === 1).toBe(true);
+      expect(() => stateHash(san.state)).not.toThrow();
+
+      const battleSwitchBoth = attachAccessors({
+        ...battleBase,
+        party: {
+          ...battleBase.party,
+          activeIndex: 0,
+          members: [{ ...battleBase.party.members[0]!, hp: 0 }, battleBase.party.members[1]!],
+        },
+      });
+      const sw = handleBattleSwitch(battleSwitchBoth.state, 1, battleBase.tick + 1, CONTENT_PACK);
+      expect(battleSwitchBoth.getReads()).toBe(0);
+      expect('floor' in sw && sw.floor === 1).toBe(true);
+      expect('maxFloors' in sw && sw.maxFloors === 1).toBe(true);
+      expect(() => stateHash(sw)).not.toThrow();
+    });
+
+    it('[R5-P1-3] compactRelicListSafe continues past a throwing element getter at index 0 and preserves valid relics at subsequent indices', () => {
+      const validRelic: RelicInstance = {
+        id: CONTENT_PACK.relics[0]!.id,
+        active: true,
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      };
+      const hostileRelics: RelicInstance[] = [validRelic, validRelic];
+      Object.defineProperty(hostileRelics, 0, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('boom relics[0] getter');
+        },
+      });
+
+      const direct = compactRelicListSafe(hostileRelics);
+      expect(direct).toHaveLength(1);
+      expect(direct[0]?.id).toBe(validRelic.id);
+
+      const s0 = createDefaultUnthemedRun(15047);
+      const next = step({ ...s0, relics: hostileRelics }, { type: 'wait' }, CONTENT_PACK);
+      expect(next.relics).toHaveLength(1);
+      expect(next.relics[0]?.id).toBe(validRelic.id);
+      expect(() => stateHash(next)).not.toThrow();
+    });
+
+    it('[R5-P2-1] breaks party/members aliasing on in-place null/undefined slot mutation of sim-returned s1', () => {
+      const s1 = step(createDefaultUnthemedRun(15048), { type: 'wait' }, CONTENT_PACK);
+      (s1.party.members as unknown as (CreatureInstance | null)[])[0] = null;
+      const s2 = step(s1, { type: 'wait' }, CONTENT_PACK);
+      expect(s2.party).not.toBe(s1.party);
+      expect(s2.party.members).not.toBe(s1.party.members);
+      expect(() => stateHash(s2)).not.toThrow();
+
+      const s3 = step(createDefaultUnthemedRun(15049), { type: 'wait' }, CONTENT_PACK);
+      (s3.party.members as unknown as (CreatureInstance | undefined)[])[0] = undefined;
+      const s4 = step(s3, { type: 'wait' }, CONTENT_PACK);
+      expect(s4.party).not.toBe(s3.party);
+      expect(s4.party.members).not.toBe(s3.party.members);
+      expect(() => stateHash(s4)).not.toThrow();
+    });
+
+    it('[R5-P2-2] normalizes in-place negative-zero powerScaleBp (-0 -> +0) on sim-returned creature without reusing mutated reference', () => {
+      const s1 = step(createDefaultUnthemedRun(15050), { type: 'wait' }, CONTENT_PACK);
+      (s1.party.members[0] as unknown as { powerScaleBp: number }).powerScaleBp = -0;
+      const s2 = step(s1, { type: 'wait' }, CONTENT_PACK);
+      expect(s2.party.members[0]).not.toBe(s1.party.members[0]);
+      expect(Object.is(s2.party.members[0]?.powerScaleBp, 0)).toBe(true);
+      expect(Object.is(s2.party.members[0]?.powerScaleBp, -0)).toBe(false);
+      expect(() => stateHash(s2)).not.toThrow();
     });
   });
 });

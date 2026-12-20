@@ -58,7 +58,7 @@ import {
   STATUS_VULNERABLE,
   STATUS_WEAKNESS,
   applyCorrodeEndOfTurn,
-  clearBattleStatuses, compactRelicListSafe, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, markSimOwnedPlainRef, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
+  clearBattleStatuses, compactRelicListSafe, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, markSimOwnedPlainRef, resolveSafeFloorForCloneFallback, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
   decayTransientStatuses,
   effectiveUnitSpd,
   getStatusStacks,
@@ -4882,7 +4882,22 @@ function cloneCombatRunStateWithOverrides(
         });
         continue;
       }
-      if (key === 'floor' || key === 'maxFloors') {
+      if (key === 'floor') {
+        Object.defineProperty(cloned, 'floor', {
+          value: 1,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        continue;
+      }
+      if (key === 'maxFloors') {
+        Object.defineProperty(cloned, 'maxFloors', {
+          value: resolveSafeFloorForCloneFallback(state as unknown as object, overrides),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
         continue;
       }
       const val = (state as unknown as Record<string, unknown>)[key];
@@ -4893,6 +4908,21 @@ function cloneCombatRunStateWithOverrides(
         configurable: true,
       });
     } catch {
+      if (key === 'floor') {
+        Object.defineProperty(cloned, 'floor', {
+          value: 1,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else if (key === 'maxFloors') {
+        Object.defineProperty(cloned, 'maxFloors', {
+          value: resolveSafeFloorForCloneFallback(state as unknown as object, overrides),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
       continue;
     }
   }
@@ -4906,6 +4936,44 @@ function cloneCombatRunStateWithOverrides(
     ) {
       Object.defineProperty(cloned, key, {
         value: overrides[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  if (!Object.prototype.hasOwnProperty.call(cloned, 'floor')) {
+    let floorDesc: PropertyDescriptor | undefined;
+    let floorDescFailed = false;
+    try {
+      floorDesc = Object.getOwnPropertyDescriptor(state, 'floor');
+    } catch {
+      floorDescFailed = true;
+    }
+    if (floorDescFailed || floorDesc !== undefined) {
+      Object.defineProperty(cloned, 'floor', {
+        value:
+          !floorDescFailed && floorDesc !== undefined && 'value' in floorDesc ? floorDesc.value : 1,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  if (!Object.prototype.hasOwnProperty.call(cloned, 'maxFloors')) {
+    let maxDesc: PropertyDescriptor | undefined;
+    let maxDescFailed = false;
+    try {
+      maxDesc = Object.getOwnPropertyDescriptor(state, 'maxFloors');
+    } catch {
+      maxDescFailed = true;
+    }
+    if (maxDescFailed || maxDesc !== undefined) {
+      Object.defineProperty(cloned, 'maxFloors', {
+        value:
+          !maxDescFailed && maxDesc !== undefined && 'value' in maxDesc
+            ? maxDesc.value
+            : resolveSafeFloorForCloneFallback(state as unknown as object, overrides),
         enumerable: true,
         writable: true,
         configurable: true,
@@ -5891,8 +5959,12 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
   if (state == null || typeof state !== 'object') {
     return state;
   }
-  const safeFloor = sanitizeSafePosStatInt(state.floor, 1);
-  const floorChanged = !Object.is(safeFloor, state.floor);
+  const rawFloor = readOwnEnumerableDataProp(state as unknown as object, 'floor');
+  const safeFloor = sanitizeSafePosStatInt(rawFloor, 1);
+  const floorChanged = !Object.is(safeFloor, rawFloor);
+  const rawMaxFloors = readOwnEnumerableDataProp(state as unknown as object, 'maxFloors');
+  const safeMaxFloors = Math.max(safeFloor, sanitizeSafePosStatInt(rawMaxFloors, safeFloor));
+  const maxFloorsChanged = !Object.is(safeMaxFloors, rawMaxFloors);
 
   const safeHostility =
     typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
@@ -6068,6 +6140,7 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
 
   if (
     !floorChanged &&
+    !maxFloorsChanged &&
     !hostilityChanged &&
     nextStats === state.stats &&
     nextBattle === state.battle &&
@@ -6078,6 +6151,7 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
   }
   return cloneCombatRunStateWithOverrides(state, {
     floor: safeFloor,
+    maxFloors: safeMaxFloors,
     floorHostility: safeHostility,
     stats: nextStats,
     battle: nextBattle,

@@ -145,6 +145,63 @@ export function isIntactSimOwnedPlainObjectShell(
   }
 }
 
+export function isIntactSimOwnedDataShell(value: unknown): boolean {
+  if (!isSimOwnedPlainRef(value)) {
+    return false;
+  }
+  try {
+    const obj = value as object;
+    if (Object.getPrototypeOf(obj) !== Object.prototype) {
+      return false;
+    }
+    if (Object.getOwnPropertySymbols(obj).length !== 0) {
+      return false;
+    }
+    const ownNames = Object.getOwnPropertyNames(obj);
+    for (let i = 0; i < ownNames.length; i += 1) {
+      const k = ownNames[i];
+      if (k === undefined || isUnsafePlainKey(k)) {
+        return false;
+      }
+      const desc = Object.getOwnPropertyDescriptor(obj, k);
+      if (desc === undefined || !('value' in desc) || desc.enumerable !== true) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveSafeFloorForCloneFallback(
+  source: object,
+  overrides: Readonly<Record<string, unknown>>,
+  presnapshotted?: Readonly<Record<string, unknown>>,
+): number {
+  let rawFloor: unknown;
+  if (Object.prototype.hasOwnProperty.call(overrides, 'floor')) {
+    rawFloor = overrides['floor'];
+  } else if (
+    presnapshotted !== undefined &&
+    Object.prototype.hasOwnProperty.call(presnapshotted, 'floor')
+  ) {
+    rawFloor = presnapshotted['floor'];
+  } else {
+    try {
+      const floorDesc = Object.getOwnPropertyDescriptor(source, 'floor');
+      if (floorDesc !== undefined && 'value' in floorDesc) {
+        rawFloor = floorDesc.value;
+      }
+    } catch {
+      rawFloor = undefined;
+    }
+  }
+  return typeof rawFloor === 'number' && Number.isFinite(rawFloor)
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(rawFloor)))
+    : 1;
+}
+
 function isUnsafePlainKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
@@ -189,7 +246,10 @@ export function compactRelicListSafe(
     const slot = readSafeOwnElement(relics, i, arrayShellIntact);
     if (!slot.ok) {
       canReuseArray = false;
-      break;
+      if (!slot.present) {
+        break;
+      }
+      continue;
     }
     if (!slot.present) {
       canReuseArray = false;
@@ -914,6 +974,7 @@ function snapshotOrInspectCreature(
           !Object.is(rawCharge, -0) &&
           !Object.is(rawWeakness, -0) &&
           !Object.is(rawHostility, -0) &&
+          !Object.is(rawPowerScaleBp, -0) &&
           skillIdsSnap.reusable &&
           statusesSnap.reusable &&
           affixesSnap.reusable));
@@ -1126,6 +1187,9 @@ export function sanitizeNonNullCreaturesInPlace(
     }
     const m = slot.value;
     if (m == null) {
+      if (materializeUntrusted) {
+        needsRebuild = true;
+      }
       out.push(m as unknown as CreatureInstance);
       continue;
     }
@@ -1512,7 +1576,22 @@ function clonePlainObjectWithOverrides<T extends object>(
         });
         continue;
       }
-      if (key === 'floor' || key === 'maxFloors') {
+      if (key === 'floor') {
+        Object.defineProperty(cloned, 'floor', {
+          value: 1,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        continue;
+      }
+      if (key === 'maxFloors') {
+        Object.defineProperty(cloned, 'maxFloors', {
+          value: resolveSafeFloorForCloneFallback(source, overrides),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
         continue;
       }
       const val = (source as Record<string, unknown>)[key];
@@ -1523,6 +1602,21 @@ function clonePlainObjectWithOverrides<T extends object>(
         configurable: true,
       });
     } catch {
+      if (key === 'floor') {
+        Object.defineProperty(cloned, 'floor', {
+          value: 1,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else if (key === 'maxFloors') {
+        Object.defineProperty(cloned, 'maxFloors', {
+          value: resolveSafeFloorForCloneFallback(source, overrides),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
       continue;
     }
   }
@@ -1538,6 +1632,44 @@ function clonePlainObjectWithOverrides<T extends object>(
     ) {
       Object.defineProperty(cloned, key, {
         value: overrides[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  if (!Object.prototype.hasOwnProperty.call(cloned, 'floor')) {
+    let floorDesc: PropertyDescriptor | undefined;
+    let floorDescFailed = false;
+    try {
+      floorDesc = Object.getOwnPropertyDescriptor(source, 'floor');
+    } catch {
+      floorDescFailed = true;
+    }
+    if (floorDescFailed || floorDesc !== undefined) {
+      Object.defineProperty(cloned, 'floor', {
+        value:
+          !floorDescFailed && floorDesc !== undefined && 'value' in floorDesc ? floorDesc.value : 1,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  if (!Object.prototype.hasOwnProperty.call(cloned, 'maxFloors')) {
+    let maxDesc: PropertyDescriptor | undefined;
+    let maxDescFailed = false;
+    try {
+      maxDesc = Object.getOwnPropertyDescriptor(source, 'maxFloors');
+    } catch {
+      maxDescFailed = true;
+    }
+    if (maxDescFailed || maxDesc !== undefined) {
+      Object.defineProperty(cloned, 'maxFloors', {
+        value:
+          !maxDescFailed && maxDesc !== undefined && 'value' in maxDesc
+            ? maxDesc.value
+            : resolveSafeFloorForCloneFallback(source, overrides),
         enumerable: true,
         writable: true,
         configurable: true,

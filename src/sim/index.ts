@@ -33,7 +33,7 @@ import {
 } from './battle/combat';
 import {
   compactRelicListSafe, compactSparseParty,
-  hasLivingPartyMemberSafe, isIntactSimOwnedPlainObjectShell, markSimOwnedPlainRef,
+  hasLivingPartyMemberSafe, isIntactSimOwnedDataShell, isIntactSimOwnedPlainObjectShell, markSimOwnedPlainRef, resolveSafeFloorForCloneFallback,
   sanitizeBattleEnemiesState,
   sanitizeNonNullCreaturesInPlace,
 } from './battle/statuses';
@@ -6759,7 +6759,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
   );
   const starterSpeciesIds = members.map((m) => m.speciesId);
 
-  return {
+  return markSimOwnedPlainRef({
     version: 1,
     seed: normalizedSeed,
     tick: 0,
@@ -6797,7 +6797,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     ...(loadout.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
     ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
-  };
+  });
 }
 
 function sanitizeExplorePartyState(state: RunState): RunState {
@@ -7218,18 +7218,24 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
     return rawState;
   }
   if (input == null || typeof input !== 'object') {
-    const entrySafeState = snapshotStatePartyAndRelicsOnce(snapshotStateFloorThemeOnce(rawState));
+    const entrySafeState = snapshotStepEntryStateOnce(rawState);
     const state =
       entrySafeState.phase === 'explore' ? sanitizeExplorePartyState(entrySafeState) : entrySafeState;
     const baseTick = Number.isFinite(state.tick) ? state.tick : 0;
-    return sanitizeStepOutput(withUnknownInputIgnored(state, baseTick + 1));
+    const result = sanitizeStepOutput(withUnknownInputIgnored(state, baseTick + 1));
+    return result !== rawState && result != null && typeof result === 'object'
+      ? markSimOwnedPlainRef(result)
+      : result;
   }
   const safeContent = sanitizeRelicContentPack(content);
   if (input.type === 'restart') {
     if (input.seed === undefined && !isValidRngState(rawState.rngState)) {
       return rawState;
     }
-    return sanitizeStepOutput(stepInternal(rawState, input, safeContent));
+    const result = sanitizeStepOutput(stepInternal(rawState, input, safeContent));
+    return result !== rawState && result != null && typeof result === 'object'
+      ? markSimOwnedPlainRef(result)
+      : result;
   }
   const isBattleActionInput =
     input.type === 'use_skill' ||
@@ -7247,9 +7253,7 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
   const preSanitizeExplore =
     rawState.phase === 'explore' &&
     input.type !== 'switch_active';
-  const entrySnapshottedState = snapshotStatePartyAndRelicsOnce(
-    snapshotStateFloorThemeOnce(rawState),
-  );
+  const entrySnapshottedState = snapshotStepEntryStateOnce(rawState);
   const exploreState = preSanitizeExplore
     ? sanitizeExplorePartyState(entrySnapshottedState)
     : entrySnapshottedState;
@@ -7286,7 +7290,10 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
           stats: sanitizedStats,
         })
       : exploreState;
-  return sanitizeStepOutput(stepInternal(state, input, safeContent), entryHostilitySanitized);
+  const result = sanitizeStepOutput(stepInternal(state, input, safeContent), entryHostilitySanitized);
+  return result !== rawState && result != null && typeof result === 'object'
+    ? markSimOwnedPlainRef(result)
+    : result;
 }
 
 function stepInternal(state: RunState, input: Input, content?: ContentPack): RunState {
@@ -8810,11 +8817,29 @@ function cloneRunStateWithOverrides(
         defineClonedOwnDataProp(cloned, key, desc.value);
         continue;
       }
-      if (key === 'floor' || key === 'maxFloors') {
+      if (key === 'floor') {
+        defineClonedOwnDataProp(cloned, 'floor', 1);
+        continue;
+      }
+      if (key === 'maxFloors') {
+        defineClonedOwnDataProp(
+          cloned,
+          'maxFloors',
+          resolveSafeFloorForCloneFallback(state as unknown as object, overrides, presnapshotted),
+        );
         continue;
       }
       defineClonedOwnDataProp(cloned, key, (state as unknown as Record<string, unknown>)[key]);
     } catch {
+      if (key === 'floor') {
+        defineClonedOwnDataProp(cloned, 'floor', 1);
+      } else if (key === 'maxFloors') {
+        defineClonedOwnDataProp(
+          cloned,
+          'maxFloors',
+          resolveSafeFloorForCloneFallback(state as unknown as object, overrides, presnapshotted),
+        );
+      }
       continue;
     }
   }
@@ -8827,6 +8852,40 @@ function cloneRunStateWithOverrides(
       !Object.prototype.hasOwnProperty.call(cloned, key)
     ) {
       defineClonedOwnDataProp(cloned, key, overrides[key]);
+    }
+  }
+  if (omitKey !== 'floor' && !Object.prototype.hasOwnProperty.call(cloned, 'floor')) {
+    let floorDesc: PropertyDescriptor | undefined;
+    let floorDescFailed = false;
+    try {
+      floorDesc = Object.getOwnPropertyDescriptor(state, 'floor');
+    } catch {
+      floorDescFailed = true;
+    }
+    if (floorDescFailed || floorDesc !== undefined) {
+      defineClonedOwnDataProp(
+        cloned,
+        'floor',
+        !floorDescFailed && floorDesc !== undefined && 'value' in floorDesc ? floorDesc.value : 1,
+      );
+    }
+  }
+  if (omitKey !== 'maxFloors' && !Object.prototype.hasOwnProperty.call(cloned, 'maxFloors')) {
+    let maxDesc: PropertyDescriptor | undefined;
+    let maxDescFailed = false;
+    try {
+      maxDesc = Object.getOwnPropertyDescriptor(state, 'maxFloors');
+    } catch {
+      maxDescFailed = true;
+    }
+    if (maxDescFailed || maxDesc !== undefined) {
+      defineClonedOwnDataProp(
+        cloned,
+        'maxFloors',
+        !maxDescFailed && maxDesc !== undefined && 'value' in maxDesc
+          ? maxDesc.value
+          : resolveSafeFloorForCloneFallback(state as unknown as object, overrides, presnapshotted),
+      );
     }
   }
   return cloned as unknown as RunState;
@@ -9170,66 +9229,82 @@ function snapshotFloorThemeValueOnce(
   });
 }
 
-function snapshotStateFloorThemeOnce(state: RunState): RunState {
-  let desc: PropertyDescriptor | undefined;
-  try {
-    desc = Object.getOwnPropertyDescriptor(state, 'floorTheme');
-  } catch {
-    return state;
-  }
-  if (desc === undefined) {
-    return state;
-  }
-  if (!('get' in desc) && !('set' in desc)) {
-    const rawVal = desc.value;
-    if (rawVal === undefined) {
-      return state;
-    }
-    const safeTheme = isAlivePlainFloorThemeObject(rawVal)
-      ? snapshotFloorThemeValueOnce(rawVal, state)
-      : null;
-    if (safeTheme === null) {
-      return cloneRunStateWithOverrides(state, {}, undefined, 'floorTheme');
-    }
-    if (safeTheme === rawVal) {
-      return state;
-    }
-    return cloneRunStateWithOverrides(state, { floorTheme: safeTheme });
-  }
-  const rawTheme = readSafeFloorTheme(state);
-  const safeTheme =
-    rawTheme !== null ? snapshotFloorThemeValueOnce(rawTheme, state) : null;
-  if (safeTheme === null) {
-    return cloneRunStateWithOverrides(state, {}, undefined, 'floorTheme');
-  }
-  return cloneRunStateWithOverrides(state, { floorTheme: safeTheme });
-}
-
-function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
-  let partyDesc: PropertyDescriptor | undefined;
-  let relicsDesc: PropertyDescriptor | undefined;
-  try {
-    partyDesc = Object.getOwnPropertyDescriptor(state, 'party');
-    relicsDesc = Object.getOwnPropertyDescriptor(state, 'relics');
-  } catch {
-    return state;
-  }
+function snapshotStepEntryStateOnce(state: RunState): RunState {
   const overrides: Record<string, unknown> = {};
   let needsClone = false;
+  let omitFloorTheme = false;
 
-  // 1. Party single-read + always-verified bounded materialization (reuse only if sim-owned & 100% intact)
-  let rawParty: unknown;
-  let partyIsGetter = false;
-  let partyReadFailed = false;
-  if (partyDesc !== undefined && ('get' in partyDesc || 'set' in partyDesc)) {
-    partyIsGetter = true;
-    try {
-      rawParty = state.party;
-    } catch {
-      partyReadFailed = true;
+  // 0. floorTheme single-read + enumerable-descriptor check
+  let themeDesc: PropertyDescriptor | undefined;
+  let themeDescFailed = false;
+  try {
+    themeDesc = Object.getOwnPropertyDescriptor(state, 'floorTheme');
+  } catch {
+    themeDescFailed = true;
+  }
+  if (themeDescFailed) {
+    omitFloorTheme = true;
+    needsClone = true;
+  } else if (themeDesc !== undefined) {
+    const themeIsAccessor = 'get' in themeDesc || 'set' in themeDesc;
+    const themeIsNonEnum = themeDesc.enumerable !== true;
+    if (!themeIsAccessor) {
+      const rawVal = themeDesc.value;
+      if (rawVal === undefined) {
+        if (themeIsNonEnum) {
+          omitFloorTheme = true;
+          needsClone = true;
+        }
+      } else {
+        const safeTheme = isAlivePlainFloorThemeObject(rawVal)
+          ? snapshotFloorThemeValueOnce(rawVal, state)
+          : null;
+        if (safeTheme === null) {
+          omitFloorTheme = true;
+          needsClone = true;
+        } else if (safeTheme !== rawVal || themeIsNonEnum) {
+          overrides['floorTheme'] = safeTheme;
+          needsClone = true;
+        }
+      }
+    } else {
+      const rawTheme = readSafeFloorTheme(state);
+      const safeTheme =
+        rawTheme !== null ? snapshotFloorThemeValueOnce(rawTheme, state) : null;
+      if (safeTheme === null) {
+        omitFloorTheme = true;
+        needsClone = true;
+      } else {
+        overrides['floorTheme'] = safeTheme;
+        needsClone = true;
+      }
     }
-  } else {
-    rawParty = partyDesc?.value;
+  }
+
+  // 1. Party single-read + enumerable-descriptor & bounded materialization check
+  let partyDesc: PropertyDescriptor | undefined;
+  let partyDescFailed = false;
+  try {
+    partyDesc = Object.getOwnPropertyDescriptor(state, 'party');
+  } catch {
+    partyDescFailed = true;
+  }
+  let rawParty: unknown;
+  let partyIsAccessor = false;
+  let partyIsNonEnum = true;
+  let partyReadFailed = partyDescFailed;
+  if (!partyDescFailed && partyDesc !== undefined) {
+    partyIsAccessor = 'get' in partyDesc || 'set' in partyDesc;
+    partyIsNonEnum = partyDesc.enumerable !== true;
+    if (partyIsAccessor) {
+      try {
+        rawParty = state.party;
+      } catch {
+        partyReadFailed = true;
+      }
+    } else {
+      rawParty = partyDesc.value;
+    }
   }
   if (partyReadFailed || rawParty == null || typeof rawParty !== 'object') {
     overrides['party'] = markSimOwnedPlainRef({
@@ -9257,7 +9332,7 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
       needsClone = true;
     } else {
       const partyShellIntact =
-        !partyIsGetter && isIntactSimOwnedPlainObjectShell(rawParty, PARTY_STATE_KEYS);
+        !partyIsAccessor && isIntactSimOwnedPlainObjectShell(rawParty, PARTY_STATE_KEYS);
       let rawMembers: unknown;
       let rawActiveIndex: unknown;
       let rawMaxSize: unknown;
@@ -9285,53 +9360,77 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
           typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
             ? rawActiveIndex
             : 0;
-        const canReuseParty =
+        const partyObjReusable =
           partyShellIntact &&
           safeMembers === rawMembers &&
           rawActiveIndex === safeActive &&
           !Object.is(rawActiveIndex, -0) &&
           rawMaxSize === 3;
-        if (!canReuseParty) {
-          overrides['party'] = markSimOwnedPlainRef({
-            members: safeMembers,
-            activeIndex: safeActive,
-            maxSize: 3,
-          });
+        if (!partyObjReusable || partyIsNonEnum) {
+          overrides['party'] = partyObjReusable
+            ? rawParty
+            : markSimOwnedPlainRef({
+                members: safeMembers,
+                activeIndex: safeActive,
+                maxSize: 3,
+              });
           needsClone = true;
         }
       }
     }
   }
 
-  // 2. Relics single-read + always-verified bounded materialization (reuse only if sim-owned & 100% intact)
+  // 2. Relics single-read + enumerable-descriptor & bounded materialization check
+  let relicsDesc: PropertyDescriptor | undefined;
+  let relicsDescFailed = false;
+  try {
+    relicsDesc = Object.getOwnPropertyDescriptor(state, 'relics');
+  } catch {
+    relicsDescFailed = true;
+  }
   let rawRelics: unknown;
-  let relicsIsGetter = false;
-  let relicsReadFailed = false;
-  if (relicsDesc !== undefined && ('get' in relicsDesc || 'set' in relicsDesc)) {
-    relicsIsGetter = true;
-    try {
-      rawRelics = state.relics;
-    } catch {
-      relicsReadFailed = true;
+  let relicsIsAccessor = false;
+  let relicsIsNonEnum = true;
+  let relicsReadFailed = relicsDescFailed;
+  if (!relicsDescFailed && relicsDesc !== undefined) {
+    relicsIsAccessor = 'get' in relicsDesc || 'set' in relicsDesc;
+    relicsIsNonEnum = relicsDesc.enumerable !== true;
+    if (relicsIsAccessor) {
+      try {
+        rawRelics = state.relics;
+      } catch {
+        relicsReadFailed = true;
+      }
+    } else {
+      rawRelics = relicsDesc.value;
     }
-  } else {
-    rawRelics = relicsDesc?.value;
   }
   if (relicsReadFailed) {
     overrides['relics'] = markSimOwnedPlainRef([]);
     needsClone = true;
   } else {
     const safeRelics = compactRelicList(rawRelics as readonly RelicInstance[] | null | undefined);
-    if (relicsIsGetter || safeRelics !== rawRelics) {
+    if (relicsIsAccessor || relicsIsNonEnum || safeRelics !== rawRelics) {
       overrides['relics'] = safeRelics;
       needsClone = true;
     }
   }
 
+  // 3. Top-level shell integrity check: only skip cloning if `state` itself is an intact
+  // sim-owned plain object whose own descriptors are ALL enumerable data properties.
+  if (!needsClone && !isIntactSimOwnedDataShell(state)) {
+    needsClone = true;
+  }
+
   if (!needsClone) {
     return state;
   }
-  return cloneRunStateWithOverrides(state, overrides);
+  return cloneRunStateWithOverrides(
+    state,
+    overrides,
+    undefined,
+    omitFloorTheme ? 'floorTheme' : undefined,
+  );
 }
 
 function readSafeThemeRuleId(theme: FloorThemeRuntimeState): unknown {
