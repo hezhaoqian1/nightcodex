@@ -51,7 +51,7 @@ import {
   hashShadow,
   inspectCourtyardHearthsForView,
   resolveEngineExpectedPactReplaceSlot,
-  stepShadow,
+  stepShadowWithSceneMirrors,
   verifyDomMatchesShadow,
   type BotActionPlan,
   type PendingExploreOfferState,
@@ -2611,8 +2611,20 @@ function hasInconsistentQuantileBuckets(params: {
 }): boolean {
   const { totalFrames, medianMs, quantiles, over20ms, over33ms, over50ms, droppedFramesVsMedian } =
     params;
-  const dropBound = medianMs * 1.5 + 0.15;
-  const dropFloor = medianMs * 1.5 - 0.15;
+  const drop = medianMs * 1.5;
+  // Cross-bucket set inclusion between `droppedFramesVsMedian` (> 1.5 * medianMs) and fixed buckets
+  if (over20ms !== undefined) {
+    if (drop > 20.05 && droppedFramesVsMedian > over20ms) return true;
+    if (drop < 19.95 && over20ms > droppedFramesVsMedian) return true;
+  }
+  if (over33ms !== undefined) {
+    if (drop > 33.35 && droppedFramesVsMedian > over33ms) return true;
+    if (drop < 33.25 && over33ms > droppedFramesVsMedian) return true;
+  }
+  if (drop > 50.05 && droppedFramesVsMedian > over50ms) return true;
+  if (drop < 49.95 && over50ms > droppedFramesVsMedian) return true;
+  const dropBound = drop + 0.15;
+  const dropFloor = drop - 0.15;
   for (let i = 0; i < quantiles.length; i += 1) {
     const [q, qVal] = quantiles[i]!;
     const minTail = minTailCountAtQuantile(totalFrames, q);
@@ -2626,6 +2638,93 @@ function hasInconsistentQuantileBuckets(params: {
     if (over33ms !== undefined && over33ms >= minTail && qVal < 33.24) return true;
     if (over20ms !== undefined && over20ms >= minTail && qVal < 19.94) return true;
     if (droppedFramesVsMedian >= minTail && qVal < dropFloor) return true;
+  }
+  return false;
+}
+
+function hasInvalidSlowFrameEvents(
+  slowFrames: unknown,
+  over50ms: number,
+  maxFrameMs: number,
+): boolean {
+  if (slowFrames === undefined) {
+    return false;
+  }
+  if (!Array.isArray(slowFrames) || slowFrames.length > over50ms) {
+    return true;
+  }
+  let sfMax = 0;
+  for (let i = 0; i < slowFrames.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(slowFrames, i)) {
+      return true;
+    }
+    const ev: unknown = slowFrames[i];
+    if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
+      return true;
+    }
+    const deltaMs = (ev as { readonly deltaMs?: unknown }).deltaMs;
+    if (
+      typeof deltaMs !== 'number' ||
+      !Number.isFinite(deltaMs) ||
+      deltaMs <= 49.95 ||
+      deltaMs > maxFrameMs + 0.05
+    ) {
+      return true;
+    }
+    if (deltaMs > sfMax) sfMax = deltaMs;
+  }
+  if (slowFrames.length === over50ms && over50ms > 0) {
+    if (Math.abs(sfMax - maxFrameMs) > 0.05) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasInvalidGameplayLongTaskEvents(
+  gameplayEvents: unknown,
+  gameplayCount: number,
+  gameplayMaxMs: number,
+  gameplayTotalMs: number,
+): boolean {
+  if (gameplayEvents === undefined) {
+    return false;
+  }
+  if (!Array.isArray(gameplayEvents) || gameplayEvents.length > gameplayCount) {
+    return true;
+  }
+  let evSum = 0;
+  let evMax = 0;
+  for (let i = 0; i < gameplayEvents.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(gameplayEvents, i)) {
+      return true;
+    }
+    const ev: unknown = gameplayEvents[i];
+    if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
+      return true;
+    }
+    const durationMs = (ev as { readonly durationMs?: unknown }).durationMs;
+    if (
+      typeof durationMs !== 'number' ||
+      !Number.isFinite(durationMs) ||
+      durationMs < 49.95 ||
+      durationMs > gameplayMaxMs + 0.05
+    ) {
+      return true;
+    }
+    evSum += durationMs;
+    if (durationMs > evMax) evMax = durationMs;
+  }
+  if (gameplayEvents.length > 0 && evSum > gameplayTotalMs + 0.05 * gameplayEvents.length) {
+    return true;
+  }
+  if (gameplayEvents.length === gameplayCount && gameplayCount > 0) {
+    if (
+      Math.abs(evMax - gameplayMaxMs) > 0.05 ||
+      Math.abs(evSum - gameplayTotalMs) > 0.05 * gameplayCount
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -2677,16 +2776,12 @@ export function validateRunPerfBudget(
       (lt.gameplayMaxMs <= 0 ||
         lt.gameplayTotalMs < lt.gameplayMaxMs - 0.05 ||
         lt.gameplayTotalMs > lt.gameplayMaxMs * lt.gameplayCount + 0.05 * lt.gameplayCount)) ||
-    (lt.gameplayEvents !== undefined &&
-      (!Array.isArray(lt.gameplayEvents) ||
-        lt.gameplayEvents.length > lt.gameplayCount ||
-        lt.gameplayEvents.some(
-          (ev) =>
-            typeof ev !== 'object' ||
-            ev === null ||
-            !isFiniteNonNeg(ev.durationMs) ||
-            ev.durationMs > lt.gameplayMaxMs + 0.05,
-        )))
+    hasInvalidGameplayLongTaskEvents(
+      lt.gameplayEvents,
+      lt.gameplayCount,
+      lt.gameplayMaxMs,
+      lt.gameplayTotalMs,
+    )
   ) {
     errors.push(
       `${run.runLabel}: invalid gameplay LongTask metrics (gameplayCount=${String(lt.gameplayCount)}, max=${String(lt.gameplayMaxMs)}ms, total=${String(lt.gameplayTotalMs)}ms, events=${String(lt.gameplayEvents?.length ?? 0)})`,
@@ -2785,7 +2880,7 @@ export function validateRunPerfBudget(
           droppedFramesVsMedian: fp.droppedFramesVsMedian,
         }) ||
         Math.abs(fp.maxExcessOverMedianMs - Math.max(0, fp.maxFrameMs - fp.medianMs)) > 0.1 ||
-        (Array.isArray(fp.slowFramesOver50ms) && fp.slowFramesOver50ms.length > fp.over50ms))
+        hasInvalidSlowFrameEvents(fp.slowFramesOver50ms, fp.over50ms, fp.maxFrameMs))
     ) {
       errors.push(
         `${run.runLabel}: inconsistent framePacing quantiles/buckets (median=${fp.medianMs}ms, p95=${fp.p95Ms}ms, p99=${fp.p99Ms}ms, max=${fp.maxFrameMs}ms, excess=${fp.maxExcessOverMedianMs}ms, over20=${fp.over20ms}, over33=${fp.over33ms}, over50=${fp.over50ms}, slowEvents=${fp.slowFramesOver50ms?.length ?? 0}, dropped=${fp.droppedFramesVsMedian}, total=${fp.totalFrames})`,
@@ -2932,6 +3027,22 @@ export function validateRunPerfBudget(
         } else if (seg.over50ms > 0 || seg.maxFrameMs > 50) {
           errors.push(
             `${segLabel}: had ${seg.over50ms} gameplay frame(s) > 50ms at ${segResolvedHz}Hz (max=${seg.maxFrameMs}ms)`,
+          );
+        }
+      }
+    }
+    if (bothSegmentsMeasured) {
+      const preHz = resolveEffectiveMeasuredHz(reloadSegments.preReload);
+      const postHz = resolveEffectiveMeasuredHz(reloadSegments.postReload);
+      if (preHz > 0 && postHz > 0 && run.segmentHzDriftWarning === undefined) {
+        const maxSegHz = Math.max(preHz, postHz);
+        const minSegHz = Math.min(preHz, postHz);
+        const segDriftPct = Math.round(((maxSegHz - minSegHz) / maxSegHz) * 10000) / 100;
+        const crossesCanonical50Hz =
+          minSegHz < CANONICAL_MIN_60HZ && maxSegHz >= CANONICAL_MIN_60HZ;
+        if (segDriftPct >= 20 || crossesCanonical50Hz) {
+          errors.push(
+            `${run.runLabel}: Cross-reload effectiveHz drifted ${segDriftPct}% across reloadSegments (${preHz}Hz vs ${postHz}Hz)`,
           );
         }
       }
@@ -3840,6 +3951,20 @@ export interface BattleTurnActionKey {
   readonly primaryKey: string;
 }
 
+/**
+ * Resets transient scene-mirror state on mid-run F5 reload to mirror `ExploreScene.create`
+ * (`src/scenes/ExploreScene.ts:6107`): clears same-action battle cadence tracking AND
+ * `declinedEliteTrialKeys` so stepping onto a previously declined Elite Trial tile after reload
+ * re-opens the trial modal identically to live `ExploreScene`.
+ */
+export function resetSceneMirrorsOnReload(
+  battleCadence: Pick<BattleSameActionCadenceTracker, 'reset'>,
+  declinedEliteTrialKeys: Set<string>,
+): void {
+  battleCadence.reset();
+  declinedEliteTrialKeys.clear();
+}
+
 export class BattleSameActionCadenceTracker {
   private readonly preset: MotionPreset;
   private lastCommittedAction: BattleTurnActionKey | null = null;
@@ -4625,6 +4750,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     );
   let outcome: PlaythroughSummary['outcome'] = 'max_steps';
   const recentExplorePos: string[] = [];
+  const declinedEliteTrialKeys = new Set<string>();
   const battleLog: BattleLogEntry[] = [];
   let activeBattleTracker: {
     readonly index: number;
@@ -4678,7 +4804,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       capturePreReloadSegment,
     });
     reloadPausedMs += resolveReloadPausedMs(hookResult.reloadPausedMs, Date.now() - reloadStart);
-    battleCadence.reset();
+    resetSceneMirrorsOnReload(battleCadence, declinedEliteTrialKeys);
     cachedStartupRafPeriodMs = null;
     if (!capturedPreReload) {
       desyncErrors.push(
@@ -4721,7 +4847,11 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
           });
 
     const prevShadow = shadow;
-    const nextShadow = stepShadow(shadow, plan.simInput);
+    const { nextState: nextShadow, stepEvents } = stepShadowWithSceneMirrors(
+      shadow,
+      plan.simInput,
+      declinedEliteTrialKeys,
+    );
     const enteringBattle = shadow.phase !== 'battle' && nextShadow.phase === 'battle';
     const leavingBattle = shadow.phase === 'battle' && nextShadow.phase === 'explore';
     const endedBattleToTerminal =
@@ -4849,7 +4979,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     let kindledCourtyardHearthThisStep = false;
     let revealedSecretRoomThisStep = false;
     let claimedSecretRoomThisStep = false;
-    for (const ev of shadow.lastEvents) {
+    for (const ev of stepEvents) {
       if (ev.type === 'trap_triggered') {
         trapsTriggered += 1;
         triggeredTrapThisStep = true;
@@ -5122,6 +5252,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         stepsOnFloor = 0;
         battlesOnFloor = 0;
         recentExplorePos.length = 0;
+        declinedEliteTrialKeys.clear();
       }
       const selectedTargetIdx =
         shadow.phase === 'battle' && shadow.battle !== null && mirror.hasManualTargetSelection
