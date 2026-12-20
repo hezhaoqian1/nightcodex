@@ -1224,6 +1224,15 @@
   letter-spacing: 0;
 }
 
+/* R69-B9M R2 ([R167-R2-1] / 16781 R150 #5): Wrap :has() in :where() so base 7+-chip compaction stays (0,2,0)/(0,3,0) and NEVER overrides responsive @media telemetry rules */
+.nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
+  gap: 3px;
+}
+
+.nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+  padding: 1px 4px;
+}
+
 .nc-floor-chip--clear {
   border-color: var(--nc-ally-teal);
   background: rgba(35, 78, 82, 0.34);
@@ -1824,6 +1833,8 @@
   width: min(458px, calc(100vw - 822px));
   max-height: 164px;
   overflow-y: auto;
+  scroll-snap-type: y proximity;
+  scroll-padding-top: 6px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   padding: 7px 10px;
@@ -1844,6 +1855,15 @@
 .nc-target-popover:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: 2px;
+}
+
+/* R69-B9M (16781 R149 #5): Snap target inspector sections cleanly at top when scrolling long boss cards */
+.nc-target-popover > .nc-target-pop-head,
+.nc-target-popover > .nc-target-pop-intent,
+.nc-target-popover > .nc-target-pop-boss,
+.nc-target-popover > .nc-target-pop-statuses,
+.nc-target-popover > .nc-target-pop-clan {
+  scroll-snap-align: start;
 }
 
 /* R69-B8H R2 + R69-B8X R2 ([R149-P1-1]): Keep bottom 3px dashed amber border + inset cue 100% unmasked (11.89:1) & confine subtle 3px edge feather strictly to padding band (calc(100% - 6px) -> calc(100% - 3px) at >=0.86 alpha) so visible above-fold text & border stay >=4.5:1 / >=11.89:1 across all 13 vision models */
@@ -2298,6 +2318,8 @@
   width: min(458px, calc(100vw - 822px));
   max-height: 164px;
   overflow-y: auto;
+  scroll-snap-type: y proximity;
+  scroll-padding-top: 6px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   padding: 7px 10px;
@@ -2329,6 +2351,8 @@
   width: min(458px, calc(100vw - 822px));
   max-height: 164px;
   overflow-y: auto;
+  scroll-snap-type: y proximity;
+  scroll-padding-top: 6px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   padding: 7px 10px;
@@ -5659,6 +5683,7 @@
   font-size: var(--nc-fs-base);
   line-height: 1.55;
   color: var(--nc-text-primary);
+  text-wrap: balance;
 }
 
 .nc-affix-list {
@@ -7582,7 +7607,9 @@
 }
 
 /* R69-B9K (16781 R147 #2 / 07-shrine Ugliest #1): Mute parenthetical mechanical clamp numerals inside .nc-shrine-effect-note so primary numbers pop cleanly (WCAG AA >=5.0:1) */
-.nc-shrine-card .nc-shrine-effect-note .nc-shrine-num {
+.nc-shrine-card .nc-shrine-effect-note .nc-shrine-num,
+/* R69-B9M (16781 R149 #4): Also mute standalone cap-limit numerals (e.g. 逼近 5 层上限) */
+.nc-shrine-card .nc-shrine-num.nc-shrine-num--cap {
   background: transparent;
   padding: 0;
   font-weight: 600;
@@ -10280,6 +10307,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.5;
+  text-wrap: balance;
 }
 
 .nc-settlement-next-hook {
@@ -11920,6 +11948,11 @@
     gap: 2px 2px;
   }
 
+  /* R69-B9M R2 ([R167-R2-1] / 16781 R150 #5): Strictly compact 7+-chip endgame stacks at 1280x720 (padding 3px -> 2px) so 8 chips fit in 2 rows */
+  .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+    padding: 1px 2px;
+  }
+
   .nc-hud > .nc-coach-strip--explore {
     max-width: min(616px, calc(100vw - 560px));
   }
@@ -13537,6 +13570,15 @@
   .nc-hud > .nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
     padding: 1px 3px;
   }
+
+  /* R69-B9M R2 ([R167-R2-1] / 16781 R150 #5): Strictly compact 7+-chip endgame stacks at 1920x1080 (gap 3px 4px -> 2px 3px, padding 3px -> 2px) so 8 chips fit in 2 rows */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
+    gap: 2px 3px;
+  }
+
+  .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+    padding: 1px 2px;
+  }
 }
 
 /* R69-B8M R2 ([R134-B8M-R2-2]): Step target-popover height safely at >=1680x1050 (1920x1050 avail 250.3/204.3px) & >=1680x1080 (1920x1080 avail 262.0/216.0px) */
@@ -14762,11 +14804,12 @@
   display: block;
   min-width: 0;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .nc-basecamp-loadout-detail-line--summary {
   color: var(--nc-text-primary);
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 
 /* R69-B9L (16781 R149 #2): Keep signed/range numerals (-2–+3, -100%–+100%) unbroken across wraps */

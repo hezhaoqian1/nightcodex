@@ -539,7 +539,8 @@ describe('Push #58 [R166-2][P1]: statusAura ember plinth rim & low-shield inner 
       expect(min13Contrast(compGlow, glowBg), `${sc.label} over clanEmber@${sc.glowAlpha}`).toBeGreaterThanOrEqual(3.0);
     }
 
-    // B. Low-shield non-calm inner dashed hexagon over #222E4A AND over elWater@0.18 crystal fill
+    // B. Low-shield non-calm dashed hexagon sits strictly outside elWater fill (>=3.0:1 over #222E4A across all 13 models)
+    //    AND overlay bevel/hatch strokes clear >=3.0:1 directly over elWater@0.18 crystal fill
     strokes.length = 0;
     drawUnitStatusAuras(ctx, {
       x: 200, y: 200, plinthX: 200, plinthY: 236, size: 98, isFront: false,
@@ -553,9 +554,22 @@ describe('Push #58 [R166-2][P1]: statusAura ember plinth rim & low-shield inner 
     expect(innerHex.length).toBeGreaterThanOrEqual(2);
     expect(innerHex[0]!.ga).toBeCloseTo(0.384, 4);
     const effA = innerHex.reduce((acc, s) => 1 - (1 - acc) * (1 - s.ga), 0);
-    const waterFill = overRgb(toRgb(PALETTE.elWater), 0.18, bg);
     expect(min13Contrast(overRgb(toRgb(PALETTE.jadeBright), effA, bg), bg)).toBeGreaterThanOrEqual(3.0);
-    expect(min13Contrast(overRgb(toRgb(PALETTE.jadeBright), effA, waterFill), waterFill)).toBeGreaterThanOrEqual(3.0);
+    strokes.length = 0;
+    drawUnitStatusAuras(ctx, {
+      x: 200, y: 200, plinthX: 200, plinthY: 236, size: 98, isFront: false,
+      shield: 5, maxHp: 100, weakness: 0,
+      animTimeSec: -Math.PI / (2 * 2.6),
+      reducedMotion: false,
+      reducedStimulus: false,
+      layer: 'overlay',
+    });
+    const overlayJade = strokes.filter((s) => s.style === PALETTE.jadeBright);
+    expect(overlayJade.length).toBeGreaterThanOrEqual(2);
+    const waterFill = overRgb(toRgb(PALETTE.elWater), 0.18, bg);
+    for (const s of overlayJade) {
+      expect(min13Contrast(overRgb(toRgb(PALETTE.jadeBright), s.ga, waterFill), waterFill)).toBeGreaterThanOrEqual(3.0);
+    }
   });
 });
 

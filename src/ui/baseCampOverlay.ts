@@ -655,6 +655,51 @@ function normalizeLastRun(lastRun: unknown): BaseCampLastRunView | null {
   return isRecord(lastRun) ? (lastRun as unknown as BaseCampLastRunView) : null;
 }
 
+function readBaseCampHandler<K extends keyof BaseCampOverlayHandlers>(
+  handlers: BaseCampOverlayHandlers | null | undefined,
+  key: K,
+): BaseCampOverlayHandlers[K] | undefined {
+  try {
+    const fn = handlers?.[key];
+    return typeof fn === 'function' ? fn : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function stripTrailingUnlockPunct(text: string): string {
+  // R69-B9M ([R167-5]): Strict O(N) backward trim replacing O(N^2) /[\s，,；;、：:。]+$/u
+  let end = text.length;
+  while (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (
+      code <= 0x20 ||
+      code === 0x2c /* , */ ||
+      code === 0x3a /* : */ ||
+      code === 0x3b /* ; */ ||
+      code === 0xa0 /* nbsp */ ||
+      code === 0x1680 ||
+      (code >= 0x2000 && code <= 0x200a) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0x202f ||
+      code === 0x205f ||
+      code === 0x3000 /* ideographic space */ ||
+      code === 0x3001 /* 、 */ ||
+      code === 0x3002 /* 。 */ ||
+      code === 0xfeff ||
+      code === 0xff0c /* ， */ ||
+      code === 0xff1a /* ： */ ||
+      code === 0xff1b /* ； */
+    ) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
+
 function safeStarters(view: unknown): BaseCampStarterOptionView[] {
   if (!isSafeRecord(view)) {
     return [];
@@ -678,7 +723,38 @@ function safeStarters(view: unknown): BaseCampStarterOptionView[] {
     if (isSafeRecord(s)) {
       const sId = safeProp(s, 'speciesId');
       if (typeof sId === 'string' && sId.length > 0) {
-        out.push(s as unknown as BaseCampStarterOptionView);
+        const rawClan = safeProp(s, 'clan');
+        const rawEl = safeProp(s, 'element');
+        const rawRarity = safeProp(s, 'rarity');
+        const rawState = safeProp(s, 'state');
+        const rawSlot = safeProp(s, 'selectedSlotNumber');
+        const rawProg = safeProp(s, 'unlockProgressLabel');
+        out.push({
+          speciesId: sId,
+          name: safeString(safeProp(s, 'name'), sId),
+          clan: resolveSafeClanId(rawClan) ?? 'corrode',
+          element: resolveSafeElementId(rawEl) ?? 'wood',
+          rarity: (rawRarity === 'common' || rawRarity === 'rare' || rawRarity === 'epic'
+            ? rawRarity
+            : 'common') as BaseCampStarterOptionView['rarity'],
+          roleLabel: safeString(safeProp(s, 'roleLabel')),
+          habitatLabel: safeString(safeProp(s, 'habitatLabel')),
+          minFloor: safeInt(safeProp(s, 'minFloor') as number, 1, 1),
+          maxHp: safeInt(safeProp(s, 'maxHp') as number, 0, 0),
+          atk: safeInt(safeProp(s, 'atk') as number, 0, 0),
+          def: safeInt(safeProp(s, 'def') as number, 0, 0),
+          spd: safeInt(safeProp(s, 'spd') as number, 0, 0),
+          state:
+            rawState === 'selected' || rawState === 'unlocked' || rawState === 'locked'
+              ? rawState
+              : 'locked',
+          selectedSlotNumber:
+            rawSlot === 1 || rawSlot === 2 || rawSlot === 3 ? rawSlot : null,
+          unlockConditionLabel: safeString(safeProp(s, 'unlockConditionLabel')),
+          unlockProgressLabel: typeof rawProg === 'string' ? rawProg : null,
+          unlockedJustNow: safeProp(s, 'unlockedJustNow') === true,
+          discovered: safeProp(s, 'discovered') === true,
+        });
       }
     }
   }
@@ -1065,7 +1141,7 @@ export function formatConciseUnlockDetail(
     }
   }
   const rawHead = bestStop >= minStop ? source.slice(0, bestStop) : source.slice(0, limit);
-  const cleanedHead = rawHead.replace(/[\s，,；;、：:。]+$/u, '');
+  const cleanedHead = stripTrailingUnlockPunct(rawHead);
   const finalHead = cleanedHead.length > 0 ? cleanedHead : rawHead.trimEnd();
   return `${finalHead}…`;
 }
@@ -1707,7 +1783,7 @@ export function mountBaseCampOverlay(
       } else {
         queueRosterScrollCue();
       }
-      handlers?.onUiSound?.('focus');
+      readBaseCampHandler(handlers, 'onUiSound')?.('focus');
     };
     btn.addEventListener('click', onClick);
     dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
@@ -1745,7 +1821,7 @@ export function mountBaseCampOverlay(
       } else {
         queueRosterScrollCue();
       }
-      handlers?.onUiSound?.('focus');
+      readBaseCampHandler(handlers, 'onUiSound')?.('focus');
     };
     btn.addEventListener('click', onClick);
     dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
@@ -1937,13 +2013,13 @@ export function mountBaseCampOverlay(
   const onChronicleClick = (): void => {
     if (destroyed) return;
     chronicleBtn.blur?.();
-    handlers?.onOpenChronicle?.();
+    readBaseCampHandler(handlers, 'onOpenChronicle')?.();
   };
 
   const onCodexClick = (): void => {
     if (destroyed) return;
     codexBtn.blur?.();
-    handlers?.onOpenCodex?.();
+    readBaseCampHandler(handlers, 'onOpenCodex')?.();
   };
 
   let activeUpdateFocusGuard: {
@@ -1981,13 +2057,13 @@ export function mountBaseCampOverlay(
     const selectedIds = resolveVisibleSelectedStarterIds(currentView);
     if (selectedIds.length === 0) return;
     startBtn.blur?.();
-    handlers?.onStartRun?.([...selectedIds]);
+    readBaseCampHandler(handlers, 'onStartRun')?.([...selectedIds]);
   };
 
   const onResetClick = (): void => {
     if (destroyed || resetBtn.disabled) return;
     resetBtn.blur?.();
-    handlers?.onResetDefaultSquad?.();
+    readBaseCampHandler(handlers, 'onResetDefaultSquad')?.();
   };
 
   const onHarvestCardsClick = (): void => {
@@ -2175,7 +2251,7 @@ export function mountBaseCampOverlay(
     if (handle.tagEl.textContent !== '✦ 新入谱') {
       handle.tagEl.textContent = '✦ 新入谱';
     }
-    handlers?.onCardReveal?.(index, handle.speciesId);
+    readBaseCampHandler(handlers, 'onCardReveal')?.(index, handle.speciesId);
   }
 
   function triggerUnlockDing(): void {
@@ -2187,7 +2263,9 @@ export function mountBaseCampOverlay(
     for (const pill of unlockPills) {
       addClass(pill, 'nc-basecamp-unlock-pill--ding');
     }
-    handlers?.onUnlockHighlight?.(unlockTotalCount > 0 ? unlockTotalCount : unlockPills.length);
+    readBaseCampHandler(handlers, 'onUnlockHighlight')?.(
+      unlockTotalCount > 0 ? unlockTotalCount : unlockPills.length,
+    );
   }
 
   function hasPendingHarvestReveal(): boolean {
@@ -2485,7 +2563,7 @@ export function mountBaseCampOverlay(
       for (let i = 0; i < harvestCards.length; i += 1) {
         const handle = harvestCards[i];
         if (handle) {
-          handlers?.onCardReveal?.(i, handle.speciesId);
+          readBaseCampHandler(handlers, 'onCardReveal')?.(i, handle.speciesId);
         }
       }
       if (unlockPills.length > 0) {
@@ -2669,11 +2747,11 @@ export function mountBaseCampOverlay(
           promoteBtn.type = 'button';
           setDatasetValue(promoteBtn, 'action', 'data-action', 'promote');
           setDatasetValue(promoteBtn, 'speciesId', 'data-species-id', member.speciesId);
-          promoteBtn.disabled = isPreview || handlers?.onPromoteLead === undefined;
+          promoteBtn.disabled = isPreview || readBaseCampHandler(handlers, 'onPromoteLead') === undefined;
           const speciesId = member.speciesId;
           const onPromote = (): void => {
             if (destroyed || promoteBtn.disabled) return;
-            handlers?.onPromoteLead?.(speciesId);
+            readBaseCampHandler(handlers, 'onPromoteLead')?.(speciesId);
           };
           promoteBtn.addEventListener('click', onPromote);
           squadCleanupFns.push(() => promoteBtn.removeEventListener('click', onPromote));
@@ -2685,14 +2763,15 @@ export function mountBaseCampOverlay(
         removeBtn.type = 'button';
         setDatasetValue(removeBtn, 'action', 'data-action', 'remove');
         setDatasetValue(removeBtn, 'speciesId', 'data-species-id', member.speciesId);
-        removeBtn.disabled = isPreview || isSoleMember || handlers?.onToggleStarter === undefined;
+        removeBtn.disabled =
+          isPreview || isSoleMember || readBaseCampHandler(handlers, 'onToggleStarter') === undefined;
         if (isSoleMember) {
           removeBtn.title = '至少保留 1 只夜兽出征';
         }
         const speciesId = member.speciesId;
         const onRemove = (): void => {
           if (destroyed || removeBtn.disabled) return;
-          handlers?.onToggleStarter?.(speciesId);
+          readBaseCampHandler(handlers, 'onToggleStarter')?.(speciesId);
         };
         removeBtn.addEventListener('click', onRemove);
         squadCleanupFns.push(() => removeBtn.removeEventListener('click', onRemove));
@@ -3054,7 +3133,7 @@ export function mountBaseCampOverlay(
         ];
         if (relics.length > 0) {
           idleLines.push({
-            text: `开局遗物：未携行（已解锁 ${unlockedRelicCount}/${relics.length}）· 悬停或点击下方词签可预览增益、代价与解锁进度`,
+            text: `开局遗物：未携行（已解锁 ${unlockedRelicCount}/${relics.length}）· 悬停或点击上方词签可预览增益、代价与解锁进度`,
             tone: 'hint',
           });
         }
@@ -3140,7 +3219,8 @@ export function mountBaseCampOverlay(
             : [{ text: baseInfoText, tone: diff.unlocked ? 'summary' : undefined }],
         );
         btn.title = infoText;
-        const canSelect = diff.unlocked && !isPreview && handlers?.onSelectDifficulty !== undefined;
+        const canSelect =
+          diff.unlocked && !isPreview && readBaseCampHandler(handlers, 'onSelectDifficulty') !== undefined;
         if (!diff.unlocked) {
           btn.disabled = false;
           btn.setAttribute('aria-disabled', 'true');
@@ -3164,12 +3244,12 @@ export function mountBaseCampOverlay(
           if (!diff.unlocked) {
             pinnedDetail = infoDetail;
             setDetailContent(infoDetail, true);
-            handlers?.onUiSound?.('focus');
+            readBaseCampHandler(handlers, 'onUiSound')?.('focus');
             return;
           }
           if (!canSelect || btn.disabled) return;
           pinnedDetail = null;
-          handlers?.onSelectDifficulty?.(diffId);
+          readBaseCampHandler(handlers, 'onSelectDifficulty')?.(diffId);
         };
         btn.addEventListener('mouseenter', onInspect);
         btn.addEventListener('focus', onInspect);
@@ -3227,7 +3307,7 @@ export function mountBaseCampOverlay(
       const noneInfo = '轻装无遗物：不携带开局遗物，规避一切遗物代价词条。';
       const noneDetail = makeDetailContent([{ text: noneInfo, tone: 'summary' }]);
       noneBtn.title = noneInfo;
-      noneBtn.disabled = isPreview || handlers?.onSelectStartingRelic === undefined;
+      noneBtn.disabled = isPreview || readBaseCampHandler(handlers, 'onSelectStartingRelic') === undefined;
       const onInspectNone = (): void => {
         if (destroyed) return;
         setDetailContent(noneDetail, false);
@@ -3239,7 +3319,7 @@ export function mountBaseCampOverlay(
       const onPickNone = (): void => {
         if (destroyed || noneBtn.disabled) return;
         pinnedDetail = null;
-        handlers?.onSelectStartingRelic?.(null);
+        readBaseCampHandler(handlers, 'onSelectStartingRelic')?.(null);
       };
       noneBtn.addEventListener('mouseenter', onInspectNone);
       noneBtn.addEventListener('focus', onInspectNone);
@@ -3284,7 +3364,7 @@ export function mountBaseCampOverlay(
             ]);
         btn.title = infoDetail.tooltip;
         const canSelect =
-          relic.unlocked && !isPreview && handlers?.onSelectStartingRelic !== undefined;
+          relic.unlocked && !isPreview && readBaseCampHandler(handlers, 'onSelectStartingRelic') !== undefined;
         if (!relic.unlocked) {
           btn.disabled = false;
           btn.setAttribute('aria-disabled', 'true');
@@ -3308,12 +3388,12 @@ export function mountBaseCampOverlay(
           if (!relic.unlocked) {
             pinnedDetail = infoDetail;
             setDetailContent(infoDetail, true);
-            handlers?.onUiSound?.('focus');
+            readBaseCampHandler(handlers, 'onUiSound')?.('focus');
             return;
           }
           if (!canSelect || btn.disabled) return;
           pinnedDetail = null;
-          handlers?.onSelectStartingRelic?.(relic.selected ? null : relicId);
+          readBaseCampHandler(handlers, 'onSelectStartingRelic')?.(relic.selected ? null : relicId);
         };
         btn.addEventListener('mouseenter', onInspect);
         btn.addEventListener('focus', onInspect);
@@ -3467,10 +3547,14 @@ export function mountBaseCampOverlay(
       if (destroyed || btn.disabled || currentIsPreview) {
         return;
       }
-      const toggle = handlers?.onToggleStarter;
-      const swap = handlers?.onSwapStarter;
+      const toggle = readBaseCampHandler(handlers, 'onToggleStarter');
+      const swap = readBaseCampHandler(handlers, 'onSwapStarter');
       if (currentView !== null) {
-        const maxParty = safeInt(currentView.maxPartySize, 1, 3);
+        const maxParty = safeInt(
+          safeProp(currentView as unknown as Record<string, unknown>, 'maxPartySize') as number,
+          1,
+          3,
+        );
         const visibleSelectedIds = resolveVisibleSelectedStarterIds(currentView);
         const alreadySelected = visibleSelectedIds.includes(speciesId);
         if (!alreadySelected && visibleSelectedIds.length >= maxParty) {
@@ -3699,8 +3783,9 @@ export function mountBaseCampOverlay(
 
       const isSoleSelected = isSelected && visibleSelectedIds.length <= 1;
       const canActivateCard = isQuickSwap
-        ? handlers?.onSwapStarter !== undefined || handlers?.onToggleStarter !== undefined
-        : handlers?.onToggleStarter !== undefined;
+        ? readBaseCampHandler(handlers, 'onSwapStarter') !== undefined ||
+          readBaseCampHandler(handlers, 'onToggleStarter') !== undefined
+        : readBaseCampHandler(handlers, 'onToggleStarter') !== undefined;
       const cardDisabled =
         isPreview ||
         !canActivateCard ||
@@ -4561,7 +4646,7 @@ export function mountBaseCampOverlay(
         targetEl = active === shell ? first : (focusables[activeIdx + 1] ?? null);
       }
       if (targetEl !== null && (focusables.length > 1 || targetEl !== active)) {
-        handlers?.onUiSound?.('focus');
+        readBaseCampHandler(handlers, 'onUiSound')?.('focus');
       }
       return;
     }
@@ -4571,27 +4656,29 @@ export function mountBaseCampOverlay(
     }
 
     if (isCodexKey) {
-      if (handlers?.onOpenCodex === undefined || hasHigherVisibleDialog(true)) {
+      const openCodex = readBaseCampHandler(handlers, 'onOpenCodex');
+      if (openCodex === undefined || hasHigherVisibleDialog(true)) {
         return;
       }
       event.preventDefault?.();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        handlers.onOpenCodex();
+        openCodex();
       }
       return;
     }
 
     if (isChronicleKey) {
-      if (handlers?.onOpenChronicle === undefined || hasHigherVisibleDialog(true)) {
+      const openChronicle = readBaseCampHandler(handlers, 'onOpenChronicle');
+      if (openChronicle === undefined || hasHigherVisibleDialog(true)) {
         return;
       }
       event.preventDefault?.();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        handlers.onOpenChronicle();
+        openChronicle();
       }
       return;
     }
@@ -4602,17 +4689,18 @@ export function mountBaseCampOverlay(
       }
       const keySelectedIds =
         currentView !== null ? resolveVisibleSelectedStarterIds(currentView) : [];
+      const startRun = readBaseCampHandler(handlers, 'onStartRun');
       if (
         !startBtn.disabled &&
         keySelectedIds.length > 0 &&
-        handlers?.onStartRun !== undefined &&
+        startRun !== undefined &&
         !hasHigherVisibleDialog(true)
       ) {
         event.preventDefault?.();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         if (!event.repeat) {
-          handlers.onStartRun([...keySelectedIds]);
+          startRun([...keySelectedIds]);
         }
       }
     }
@@ -4783,11 +4871,13 @@ export function mountBaseCampOverlay(
       const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
       const bonusStr = formatBonusPct(safeProp(viewRec, 'globalBonusPct') as number);
       const nextBonusSummary = safeString(safeProp(viewRec, 'globalBonusSummary'));
-      const hasChronicle = handlers?.onOpenChronicle !== undefined;
-      const hideCodex = handlers?.onOpenCodex === undefined;
+      const hasChronicle = readBaseCampHandler(handlers, 'onOpenChronicle') !== undefined;
+      const hideCodex = readBaseCampHandler(handlers, 'onOpenCodex') === undefined;
       const hasSquad = visibleSelectedIds.length > 0;
-      const nextStartDisabled = !hasSquad || isPreview || handlers?.onStartRun === undefined;
-      const nextResetDisabled = isPreview || handlers?.onResetDefaultSquad === undefined;
+      const nextStartDisabled =
+        !hasSquad || isPreview || readBaseCampHandler(handlers, 'onStartRun') === undefined;
+      const nextResetDisabled =
+        isPreview || readBaseCampHandler(handlers, 'onResetDefaultSquad') === undefined;
       const safeUnlockedCount = safeInt(
         safeProp(view as unknown as Record<string, unknown>, 'unlockedCount') as number,
         0,

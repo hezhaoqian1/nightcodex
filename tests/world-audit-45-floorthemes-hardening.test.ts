@@ -330,7 +330,7 @@ describe('[WORLD-AUD-45.5][P2] 2F 2x2 Sanctuary Tablet Seam Alignment, qy===1 Fl
   it('1. aligns 2F 2x2 Moonlit Sanctuary Tablet topBandY, botBandY, and sideBandW with 0.000px internal midline seam discontinuity across 121 superblocks (bx,by in -5..5) at 48px & 64px and zero .xx5 centipixel drift across 48..64px', () => {
     const theme2 = FLOOR_THEMES[2];
     const mortarStyle = withAlpha(theme2.palette.crackInk, 0.76);
-    const innerLipStyle = withAlpha(theme2.palette.wallTrimStrong, 0.16);
+    const innerLipStyle = withAlpha(theme2.palette.wallTrimStrong, 0.02);
 
     const mapSetSpy = vi.spyOn(Map.prototype, 'set');
     const mapDelSpy = vi.spyOn(Map.prototype, 'delete');
@@ -407,7 +407,7 @@ describe('[WORLD-AUD-45.5][P2] 2F 2x2 Sanctuary Tablet Seam Alignment, qy===1 Fl
               );
             }
 
-            // Inner chamfer lips (wallTrimStrong@0.16) align seamlessly across both horizontal & vertical midlines
+            // Inner chamfer lips (wallTrimStrong@0.02) align seamlessly across both horizontal & vertical midlines
             const nwHorizLip = nw.segs.find((s) => s.style === innerLipStyle && Math.abs(s.y0 - s.y1) < 1e-6);
             const neHorizLip = ne.segs.find((s) => s.style === innerLipStyle && Math.abs(s.y0 - s.y1) < 1e-6);
             const swHorizLip = sw.segs.find((s) => s.style === innerLipStyle && Math.abs(s.y0 - s.y1) < 1e-6);

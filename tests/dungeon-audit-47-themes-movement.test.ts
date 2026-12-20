@@ -266,9 +266,17 @@ describe('[WORLD-AUD-47.2A][P1] Bounded local-box visibility & source deduplicat
         turnsRemaining: 6,
       }));
       const actual = applySteleBrazierVisibility(floor, litBraziers);
+      // Aligned with [WORLD-AUD-61.3]: canonical braziers (lightRadius >= 6) dynamically expand
+      // to min(max(lightRadius, floor.visionRadius + 1), 32) while synthetic lightRadius < 6 stays unboosted.
       const expected = fullGridVisibilityOracle(
         floor,
-        litBraziers.map((b) => ({ pos: b.pos, radius: b.lightRadius })),
+        litBraziers.map((b) => ({
+          pos: b.pos,
+          radius:
+            b.lightRadius >= STELE_BRAZIER_LIGHT_RADIUS
+              ? Math.min(Math.max(b.lightRadius, floor.visionRadius + 1), 32)
+              : b.lightRadius,
+        })),
       );
       expect(actual.visible, `2F seed=${seed} visible bit-parity`).toEqual(expected.visible);
       expect(actual.explored, `2F seed=${seed} explored bit-parity`).toEqual(expected.explored);

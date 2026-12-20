@@ -1542,8 +1542,9 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
       Math.max(roomEnergy.horizEdge, roomEnergy.vertEdge) /
       Math.max(1e-6, Math.min(roomEnergy.horizEdge, roomEnergy.vertEdge));
 
-    // Recalibrated for R58 [WORLD-AUD-58.3] stacked Machado P/D/T >= 4.5:1 closure on causewayStone (#1A1815) & sluiceBrass (#261807):
-    expect(stdY, `4F room static stdY=${stdY.toFixed(2)} >= 7.3`).toBeGreaterThanOrEqual(7.3);
+    // Recalibrated for R58 [WORLD-AUD-58.3] stacked Machado P/D/T >= 4.5:1 closure on causewayStone (#1A1815) & sluiceBrass (#261807),
+    // and R61 [WORLD-AUD-61.2] 4F room grate bar AA closure (wallTrimSubtle 0.56 -> 0.36, actual stdY ~7.08):
+    expect(stdY, `4F room static stdY=${stdY.toFixed(2)} >= 7.0`).toBeGreaterThanOrEqual(7.0);
     expect(baySplit, `4F room baySplit=${baySplit.toFixed(2)} Y >= 7.2 Y`).toBeGreaterThanOrEqual(7.2);
     expect(warmPct, `4F room warm brass share=${warmPct.toFixed(2)}% >= 7.0%`).toBeGreaterThanOrEqual(7.0);
     expect(lRoom, `4F room meanL=${lRoom.toFixed(5)} <= 0.022`).toBeLessThanOrEqual(0.022);
