@@ -350,6 +350,10 @@ const STELE_MIST_WISP_STRIDE = 7;
 const SCRATCH_STELE_MIST_WISPS: number[] = [];
 /** Reusable flat numeric scratch storage for 2F stele-mist clip-rect filtering & horizontal run-merging. */
 const SCRATCH_STELE_MIST_CLIP_CELLS: number[] = [];
+/** Reusable flat numeric scratch [bgx, bgy, ...] of seen integer brazier coords for reverse last-wins Step 1 dedup (<= 64 entries). */
+const SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS: number[] = [];
+/** Reusable flat numeric scratch [bgx, bgy, ...] of surviving non-lit brazier coords (emitted in original forward order). */
+const SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS: number[] = [];
 
 /** Maximum simultaneous 3F seal-court ambient emitters per frame. */
 const MAX_SEAL_COURT_EMITTERS = 8;
@@ -7391,6 +7395,8 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_STELE_MIST_EMITTERS.length = 0;
   SCRATCH_STELE_MIST_WISPS.length = 0;
   SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
+  SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length = 0;
+  SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length = 0;
   SCRATCH_SEAL_COURT_EMITTERS.length = 0;
   SCRATCH_SEAL_COURT_RUNES.length = 0;
   SCRATCH_SEAL_COURT_EMBERS.length = 0;
@@ -16033,7 +16039,10 @@ function isTileDispelledByLitBrazier(
       const by = b.y;
       if (Number.isInteger(bx) && Number.isInteger(by) && bx === gx && by === gy) {
         try {
-          return resolveEffectiveSteleBrazierState(b.state, b.turnsRemaining) === 'lit';
+          const rawState: unknown = b.state;
+          void b.lightRadius;
+          const rawTurns: unknown = b.turnsRemaining;
+          return resolveEffectiveSteleBrazierState(rawState, rawTurns) === 'lit';
         } catch {
           return false;
         }
@@ -17964,6 +17973,8 @@ function drawSteleCloisterMistDriftOverlayInternal(
   SCRATCH_STELE_MIST_EMITTERS.length = 0;
   SCRATCH_STELE_MIST_WISPS.length = 0;
   SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
+  SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length = 0;
+  SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length = 0;
 
   try {
     const needsVisibleDedup = !fromViewport && visLen > 1;
@@ -17985,63 +17996,75 @@ function drawSteleCloisterMistDriftOverlayInternal(
     }
     // 1. Collect visible non-burning stele braziers first ('unlit' / 'spent' / expired 'lit' with turnsRemaining <= 0).
     //    Active burning ('lit') braziers dispel cold mist with warm flame and are skipped across all emitter tiers ([WORLD-AUD-16.1]).
+    //    Reverse last-wins scan enforces tombstone semantics for invalid/throwing state/lightRadius/turnsRemaining duplicates
+    //    matching collectRenderSteleBraziers 1:1, then emits surviving coords in original forward order ([WORLD-AUD-47.4], [WORLD-AUD-48.3]).
     //    Strictly on-screen tiles fill SCRATCH_STELE_MIST_EMITTERS directly; off-screen apron spill-in candidates
     //    are stashed in SCRATCH_STELE_MIST_WISPS so walled-off apron tiles can never starve on-screen emitters ([WORLD-AUD-23.4], [WORLD-AUD-27.1]).
     if (steleBraziers !== undefined && steleBraziers !== null && steleBraziersLen > 0) {
-      for (
-        let i = 0;
-        i < steleBraziersLen && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
-        i += 1
-      ) {
+      SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length = 0;
+      SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length = 0;
+      for (let i = steleBraziersLen - 1; i >= 0; i -= 1) {
         let brazier: SteleBrazierRenderItem | undefined;
-        let bgx = Number.NaN;
-        let bgy = Number.NaN;
-        let effectiveState: SteleBrazierRenderState | null = null;
+        let rawX: unknown;
+        let rawY: unknown;
         try {
           brazier = steleBraziers[i];
           if (brazier === undefined || brazier === null || typeof brazier !== 'object') {
             continue;
           }
-          effectiveState = resolveEffectiveSteleBrazierState(
-            brazier.state,
-            brazier.turnsRemaining,
-          );
-          if (effectiveState === null || effectiveState === 'lit') {
-            continue;
-          }
-          bgx = brazier.x;
-          bgy = brazier.y;
+          rawX = brazier.x;
+          rawY = brazier.y;
         } catch {
           continue;
         }
-        if (!Number.isInteger(bgx) || !Number.isInteger(bgy)) {
+        if (
+          typeof rawX !== 'number' ||
+          typeof rawY !== 'number' ||
+          !Number.isInteger(rawX) ||
+          !Number.isInteger(rawY)
+        ) {
           continue;
         }
-        if (isTileDispelledByLitBrazier(bgx, bgy, steleBraziers, steleBraziersLen)) {
-          continue;
-        }
-        let duplicate = false;
-        for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+        const bgx = rawX + 0;
+        const bgy = rawY + 0;
+        let seen = false;
+        for (let s = 0; s < SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length; s += 2) {
           if (
-            SCRATCH_STELE_MIST_EMITTERS[k + 5] === bgx &&
-            SCRATCH_STELE_MIST_EMITTERS[k + 6] === bgy
+            SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS[s] === bgx &&
+            SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS[s + 1] === bgy
           ) {
-            duplicate = true;
+            seen = true;
             break;
           }
         }
-        if (!duplicate) {
-          for (let k = 0; k < SCRATCH_STELE_MIST_WISPS.length; k += offscreenStride) {
-            if (
-              SCRATCH_STELE_MIST_WISPS[k + 5] === bgx &&
-              SCRATCH_STELE_MIST_WISPS[k + 6] === bgy
-            ) {
-              duplicate = true;
-              break;
-            }
-          }
+        if (seen) {
+          continue;
         }
-        if (duplicate) {
+        SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.push(bgx, bgy);
+
+        let effectiveState: SteleBrazierRenderState | null = null;
+        try {
+          const rawState: unknown = brazier.state;
+          void brazier.lightRadius;
+          const rawTurns: unknown = brazier.turnsRemaining;
+          effectiveState = resolveEffectiveSteleBrazierState(rawState, rawTurns);
+        } catch {
+          continue;
+        }
+        if (effectiveState === null || effectiveState === 'lit') {
+          continue;
+        }
+        SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.push(bgx, bgy);
+      }
+
+      for (
+        let k = SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length - 2;
+        k >= 0 && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+        k -= 2
+      ) {
+        const bgx = SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS[k];
+        const bgy = SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS[k + 1];
+        if (bgx === undefined || bgy === undefined) {
           continue;
         }
         confirmedReachableOffscreen = tryCollectSteleMistCoordCell(
@@ -18082,6 +18105,8 @@ function drawSteleCloisterMistDriftOverlayInternal(
           preSnappedLookupMeta,
         );
       }
+      SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length = 0;
+      SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length = 0;
     }
 
     // 2. Visible walkable 2F focal landmark tiles ('sanctuary' | 'relic' | 'vault' | 'altar' | 'exit' | 'entrance').
@@ -19058,6 +19083,8 @@ function drawSteleCloisterMistDriftOverlayInternal(
     SCRATCH_STELE_MIST_EMITTERS.length = 0;
     SCRATCH_STELE_MIST_WISPS.length = 0;
     SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
+    SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length = 0;
+    SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length = 0;
     SCRATCH_APRON_ALL_CELLS_LOOKUP.clear();
     if (!fromViewport) {
       SCRATCH_COURTYARD_DEDUP_CELLS.length = 0;
@@ -26914,6 +26941,7 @@ function lookupSealCadenceNeighborState(
     const fy = cellY + dy;
     const hasFiniteExact = Number.isFinite(fx) && Number.isFinite(fy);
     if (deduplicate) {
+      // Exact-integer visibleWalkableCells entries intentionally take last-wins precedence over distinct cellLookup entries (hidden-tombstone FoW safety; require exact coord match to block fractional aliasing [WORLD-AUD-48.2]).
       const dedupSlot = SCRATCH_SEAL_CADENCE_DEDUP_INDEX.get(packCellCoord(nx, ny));
       if (dedupSlot !== undefined) {
         const dCellX = SCRATCH_SEAL_CADENCE_CELLS[dedupSlot + 2];
@@ -26923,7 +26951,9 @@ function lookupSealCadenceNeighborState(
         if (
           dFlags !== undefined &&
           dFraming !== undefined &&
-          ((hasFiniteExact && dCellX === fx && dCellY === fy) || (fx === nx && fy === ny))
+          hasFiniteExact &&
+          dCellX === fx &&
+          dCellY === fy
         ) {
           return packSealCadenceSnapshotFlags(dFlags, dFraming);
         }
@@ -26983,6 +27013,7 @@ function lookupSealCadenceNeighborState(
   if (useAllCellsMap) {
     const intKey = packCellCoord(nx, ny);
     if (deduplicate) {
+      // Exact-integer visibleWalkableCells entries intentionally take last-wins precedence over distinct allCells entries (world-audit-38 1a/1b hidden-tombstone FoW safety).
       const dedupSlot = SCRATCH_SEAL_CADENCE_DEDUP_INDEX.get(intKey);
       if (dedupSlot !== undefined) {
         const dFlags = SCRATCH_SEAL_CADENCE_CELLS[dedupSlot + 4];
@@ -27788,6 +27819,24 @@ function drawSealCourtCadenceOverlayInternal(
 
       if (deduplicate) {
         const coordKey = packCellCoord(gx, gy);
+        // Seed exact-integer snapshots into NEIGHBOR_INDEX for validCellLookup so exact-integer tombstones & anchors survive later fractional cells at the same rounded bucket without redundant cellLookup.get calls ([WORLD-AUD-48.2]).
+        if (
+          !hasPreSnappedState &&
+          safeGridCells === null &&
+          validCellLookup !== null &&
+          cellX === gx &&
+          cellY === gy
+        ) {
+          const exactPacked = packSealCadenceSnapshotFlags(flags, framingCode);
+          const prevExactSlot = SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.get(coordKey);
+          if (prevExactSlot !== undefined) {
+            SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS[prevExactSlot] = exactPacked;
+          } else {
+            const exactSlotIdx = SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.length;
+            SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.set(coordKey, exactSlotIdx);
+            SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.push(exactPacked);
+          }
+        }
         const existingIdx = SCRATCH_SEAL_CADENCE_DEDUP_INDEX.get(coordKey);
         if (existingIdx !== undefined) {
           SCRATCH_SEAL_CADENCE_CELLS[existingIdx] = gx;
@@ -27910,8 +27959,8 @@ function drawSealCourtCadenceOverlayInternal(
               fbFlags !== undefined &&
               (fbFlags & SEAL_CADENCE_FLAG_VISIBLE_WALKABLE) !== 0 &&
               (validCellLookup === null ||
-                (lx === lgx && ly === lgy) ||
-                (fbCellX === lx && fbCellY === ly))
+                (fbCellX === lx && fbCellY === ly) ||
+                ((lx !== lgx || ly !== lgy) && fbCellX === lgx && fbCellY === lgy))
             ) {
               st = SEAL_CADENCE_NB_VISIBLE_WALKABLE;
             }
@@ -30673,6 +30722,7 @@ function drawSpecialRoomChamberFramingOverlayInternal(
           continue;
         }
         const coordKey = packCellCoord(rGx, rGy);
+        // Exact-integer visibleWalkableCells entries intentionally take last-wins precedence over distinct cellLookup entries (world-audit-42 2c/2d hidden-tombstone FoW safety & 0 redundant lookup.get calls).
         if (
           !hasPreSnappedState &&
           safeGridCells === null &&
