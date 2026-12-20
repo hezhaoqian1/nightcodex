@@ -382,6 +382,8 @@ const ALLY_UNLEASH_SLOTS: readonly Point2D[] = [BATTLE_STAGE_SLOTS.allyFront, BA
 const PANEL_BG = withAlpha(PALETTE.bgPanel, 0.94); const CHIP_BG = withAlpha(PALETTE.bgIndigo, 0.94);
 // R69-B8T (16781 R134 Ugliest #1): Lifted blue-slate pill border surviving 1.5x bilinear scaling over charge strip (#26273B) & Boss HUD panel at >=3.5:1 across all 13 vision models
 const CHARGE_PILL_BORDER = '#8CA4D4';
+// R69-B8W (16781 R138 09-boss-battle@1080p): Bright cool moonlight-slate target pill border stroked at 2.0px over crimson charge strip (#26273B) so 1.5x bilinear edges stay >=4.6:1 across all 13 vision models
+const CHARGE_TARGET_PILL_BORDER = '#BACFF2';
 const BANNER_BG = withAlpha(PALETTE.bgAbyss, 0.90); const SHADOW_BG = withAlpha(PALETTE.bgAbyss, 0.72);
 const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.42);
 const THRESHOLD_PILL_BG = withAlpha(PALETTE.inkDeep, 0.88);
@@ -1411,7 +1413,7 @@ function drawBossChargeStrip(
       drawText(ctx, FONT_SANS_13_B, chgText, cx, cy + 0.5, PALETTE.dangerCoral, 'left', 2.2, drawW);
     }
     if (showT && cx + drawW + 8 + tW <= leftLimit) {
-      drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, CHARGE_PILL_BORDER, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true);
+      drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, CHARGE_TARGET_PILL_BORDER, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true, false, 2.0);
     }
   } finally { ctx.restore(); writeBaseAlphaSafe(ctx, baseAlpha); }
 }

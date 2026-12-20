@@ -26,6 +26,9 @@ import type { DungeonFloor, Point, TileKind } from './types';
 
 export type AsciiRenderMode = 'fog' | 'full';
 
+const MAX_ASCII_GRID_CELLS = 1_000_000;
+const MAX_ASCII_COLLECTION_LEN = 65_536;
+
 type SafeReadResult =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false };
@@ -63,16 +66,25 @@ function tryReadProp(target: unknown, key: string): SafeReadResult {
   }
 }
 
-function tryReadArrayLength(value: unknown): number | null {
+function tryReadArrayLength(
+  value: unknown,
+  maxLength = MAX_ASCII_COLLECTION_LEN,
+): number | null {
   if (!safeIsArray(value)) {
     return null;
   }
+  const cap =
+    Number.isInteger(maxLength) &&
+    maxLength >= 0 &&
+    maxLength <= MAX_ASCII_GRID_CELLS
+      ? maxLength
+      : MAX_ASCII_COLLECTION_LEN;
   try {
     const len: unknown = value.length;
     return typeof len === 'number' &&
       Number.isInteger(len) &&
       len >= 0 &&
-      len <= 0xffffffff
+      len <= cap
       ? len
       : null;
   } catch {
@@ -151,12 +163,13 @@ function readSafeBooleanAtIndex(
 function snapshotArrayProp(
   floor: DungeonFloor,
   key: string,
+  maxLength = MAX_ASCII_COLLECTION_LEN,
 ): { readonly arr: readonly unknown[]; readonly len: number } | null {
   const read = tryReadProp(floor, key);
   if (!read.ok || !safeIsArray(read.value)) {
     return null;
   }
-  const len = tryReadArrayLength(read.value);
+  const len = tryReadArrayLength(read.value, maxLength);
   if (len === null) {
     return null;
   }
@@ -218,35 +231,48 @@ export function renderDungeonAscii(
 
   const widthRead = tryReadProp(floor, 'width');
   const heightRead = tryReadProp(floor, 'height');
-  const tilesRead = tryReadProp(floor, 'tiles');
-  if (!widthRead.ok || !heightRead.ok || !tilesRead.ok) {
+  if (!widthRead.ok || !heightRead.ok) {
     return '';
   }
 
   const rawWidth = widthRead.value;
   const rawHeight = heightRead.value;
-  const rawTiles = tilesRead.value;
-  const tilesLen = tryReadArrayLength(rawTiles);
   if (
     typeof rawWidth !== 'number' ||
     typeof rawHeight !== 'number' ||
     !Number.isInteger(rawWidth) ||
     !Number.isInteger(rawHeight) ||
     rawWidth <= 0 ||
-    rawHeight <= 0 ||
-    rawWidth * rawHeight > 0xffffffff ||
-    tilesLen === null ||
-    !safeIsArray(rawTiles) ||
-    tilesLen !== rawWidth * rawHeight
+    rawHeight <= 0
   ) {
+    return '';
+  }
+
+  const total = rawWidth * rawHeight;
+  if (!Number.isSafeInteger(total) || total > MAX_ASCII_GRID_CELLS) {
+    return '';
+  }
+
+  const tilesRead = tryReadProp(floor, 'tiles');
+  if (!tilesRead.ok || !safeIsArray(tilesRead.value)) {
+    return '';
+  }
+  const rawTiles = tilesRead.value;
+  const tilesLen = tryReadArrayLength(rawTiles, MAX_ASCII_GRID_CELLS);
+  if (tilesLen === null || tilesLen !== total) {
     return '';
   }
   const width: number = rawWidth;
   const height: number = rawHeight;
 
-  const total = width * height;
-  const visibleSnap = mode === 'full' ? null : snapshotArrayProp(floor, 'visible');
-  const exploredSnap = mode === 'full' ? null : snapshotArrayProp(floor, 'explored');
+  const visibleSnap =
+    mode === 'full'
+      ? null
+      : snapshotArrayProp(floor, 'visible', MAX_ASCII_GRID_CELLS);
+  const exploredSnap =
+    mode === 'full'
+      ? null
+      : snapshotArrayProp(floor, 'explored', MAX_ASCII_GRID_CELLS);
   const visible = visibleSnap !== null ? visibleSnap.arr : null;
   const visibleLen = visibleSnap !== null ? visibleSnap.len : 0;
   const explored = exploredSnap !== null ? exploredSnap.arr : null;

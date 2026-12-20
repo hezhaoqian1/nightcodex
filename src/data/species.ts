@@ -1332,7 +1332,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 25,
     lore: '凝自皇档秘匣朱红火漆蜡印的炽躯夜兽，滚蜡连落即可封印挂弱，再借炙印留层追伤并铺全阵虚弱。',
     playstyleTip:
-      '火印前排连落留印锋：开场 6 盾，起手 [J]「热蜡封缄」连打前排 2 段各 5 火伤、落 2 印挂 1 弱攒能；冷却就绪按 [K]「融蜡炙印」14 火伤留印每层追 6 伤、凝 7 盾攒能；1 充能按 [L]「炽漆蚀印」全阵 13 伤落 1 印压 2 弱。忌水。',
+      '火印前排连落留印锋：开场 6 盾，起手 [J]「热蜡封缄」连打前排 2 段各 5 穿盾火伤（不剥盾）、落 2 印挂 1 弱攒能；冷却就绪按 [K]「融蜡炙印」14 火伤留印每层追 6 伤、凝 7 盾攒能；1 充能按 [L]「炽漆蚀印」全阵 13 伤落 1 印压 2 弱。忌水。',
   },
   {
     id: 'seal_peach',
@@ -1343,15 +1343,15 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'support',
     preferredRow: 'back',
     stats: { hp: 102, atk: 15, def: 13, spd: 16 },
-    startingShield: 10,
+    startingShield: 9,
     skillIds: ['seal_peach_ward', 'seal_charm_array', 'seal_shackle'],
-    weaknessNote: '惧金行斫桃（1.35 倍）；攻击 15 偏弱且仅 10 盾，侧重全队护阵与封能控场，遭金行强攻切后难独撑。',
+    weaknessNote: '惧金行斫桃（1.35 倍）；攻击 15 偏弱且仅 9 盾，侧重全队护阵与封能控场，遭金行强攻切后难独撑。',
     weaknessTags: ['metal_weak', 'low_atk', 'backline_fragile', 'team_reliant'],
     baseBondRate: 0.35,
     baseHostility: 26,
     lore: '雕自古宅门楣镇邪桃符的温润木兽，挥符可安煞回血、布阵撑盾，亦能以古篆锁住敌方蓄能拍点。',
     playstyleTip:
-      '木印全队护阵锁能辅：开场 10 盾，首合按 [K]「百桃护阵」零伤为全队含待命各凝 14 盾回 8 血、敌全阵落 1 印挂 1 弱降 8 敌意攒能；1 充能按 [L]「古篆封能」19 金伤锁能落 3 印；冷却中 [J]「桃符定煞」12 木伤凝 2 盾回 3 血落 2 印降 6 敌意。忌金。',
+      '木印全队护阵锁能辅：开场 9 盾，首合按 [K]「百桃护阵」零伤为全队含待命各凝 14 盾回 8 血、敌全阵落 1 印挂 1 弱降 8 敌意攒能；1 充能按 [L]「古篆封能」19 金伤锁能落 3 印；冷却中 [J]「桃符定煞」12 木伤凝 2 盾回 3 血落 2 印降 6 敌意。忌金。',
   },
   {
     id: 'seal_gouge',
