@@ -981,10 +981,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_soft_flame',
     name: '柔焰',
     rarity: 'common',
-    statMods: { hp: -3, atk: -2, def: 5, spd: 1 },
+    statMods: { hp: -4, atk: -2, def: 5 },
     bonusTag: 'bond',
     description:
-      '柔焰敛锋厚甲轻灵，防御 +5、速度 +1，最大气血 -3、攻击 -2；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
+      '柔焰敛锋厚甲稳守，防御 +5，最大气血 -4、攻击 -2；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
   },
   {
     id: 'affix_deep_loam',
@@ -1000,12 +1000,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_pungent_fume',
     name: '辛瘴',
     rarity: 'uncommon',
-    statMods: { hp: 4, atk: 1, def: -2, spd: 3 },
+    statMods: { hp: 2, atk: 1, def: -2, spd: 3 },
     statPctMods: { atk: 0.06 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
     description:
-      '辛烈毒瘴疾攻侵骨，最大气血 +4、攻击 +1 且 +6%、速度 +3，防御 -2；每战首次施加「腐蚀」额外 +1 层。',
+      '辛烈毒瘴疾攻侵骨，最大气血 +2、攻击 +1 且 +6%、速度 +3，防御 -2；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_kiln_ash',
@@ -1078,12 +1078,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_wither_mist',
     name: '枯岚',
     rarity: 'rare',
-    statMods: { hp: 9, atk: -2, def: 4, spd: -1 },
+    statMods: { hp: 5, atk: -2, def: 5, spd: -2 },
     statPctMods: { hp: 0.08, def: 0.07, atk: -0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'warden',
     description:
-      '枯岚沉阵厚甲挫锋，最大气血 +9 且 +8%、防御 +4 且 +7%，攻击 -2 且 -6%、速度 -1；每战首次施加「虚弱」额外 +1 层。',
+      '枯岚沉阵厚甲挫锋，最大气血 +5 且 +8%、防御 +5 且 +7%，攻击 -2 且 -6%、速度 -2；每战首次施加「虚弱」额外 +1 层。',
   },
 
   // ==================== Batch 8A-Part2 新增普通词条 (common +4 -> 43) ====================
@@ -1091,9 +1091,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_iron_heel',
     name: '铁踵',
     rarity: 'common',
-    statMods: { hp: 9, atk: 1, def: 2, spd: -1 },
+    statMods: { hp: 8, atk: 2, def: 1, spd: -2 },
     bonusTag: 'bruiser',
-    description: '铁踵沉踏厚血固势，最大气血 +9、攻击 +1、防御 +2，速度 -1。',
+    description: '铁踵沉踏厚血固势，最大气血 +8、攻击 +2、防御 +1，速度 -2。',
   },
   {
     id: 'affix_mild_breeze',
@@ -1128,12 +1128,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_brine_vein',
     name: '卤脉',
     rarity: 'uncommon',
-    statMods: { hp: -4, atk: -2, def: 5, spd: -3 },
-    statPctMods: { def: 0.08 },
+    statMods: { hp: 13, atk: -2, def: 1, spd: -2 },
+    statPctMods: { hp: 0.08 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
     description:
-      '苦卤凝脉沉甲固阵，防御 +5 且 +8%，最大气血 -4、攻击 -2、速度 -3；每战首次施加「腐蚀」额外 +1 层。',
+      '苦卤凝脉厚血固阵，最大气血 +13 且 +8%、防御 +1，攻击 -2、速度 -2；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_rune_edge',
@@ -1150,12 +1150,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_bell_rime',
     name: '铎霜',
     rarity: 'uncommon',
-    statMods: { hp: -6, atk: 2, def: 3, spd: 2 },
+    statMods: { hp: -7, atk: 2, def: 3, spd: 2 },
     statPctMods: { def: 0.08 },
     bonusStatus: 'echo',
     bonusTag: 'echo',
     description:
-      '铎霜镇音厚甲回荡，攻击 +2、防御 +3 且 +8%、速度 +2，最大气血 -6；每战首次施加「回声」额外 +1 层。',
+      '铎霜镇音厚甲回荡，攻击 +2、防御 +3 且 +8%、速度 +2，最大气血 -7；每战首次施加「回声」额外 +1 层。',
   },
   {
     id: 'affix_char_spark',
@@ -1174,11 +1174,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_still_cord',
     name: '静绶',
     rarity: 'rare',
-    statMods: { hp: -5, atk: 2, def: 6, spd: -4 },
-    statPctMods: { atk: 0.08, def: 0.08 },
+    statMods: { hp: 6, atk: 2, def: 5, spd: -4 },
+    statPctMods: { hp: 0.06, atk: 0.08, def: 0.08 },
     bonusTag: 'bond',
     description:
-      '素绶澄心铁壁稳契，攻击 +2 且 +8%、防御 +6 且 +8%，最大气血 -5、速度 -4；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
+      '素绶澄心铁壁稳契，最大气血 +6 且 +6%、攻击 +2 且 +8%、防御 +5 且 +8%，速度 -4；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
   },
   {
     id: 'affix_rift_awl',
@@ -1246,9 +1246,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yoke_step',
     name: '轭步',
     rarity: 'common',
-    statMods: { hp: 10, atk: -3, def: -2, spd: 5 },
+    statMods: { hp: 4, atk: 2, def: -1, spd: 1 },
     bonusTag: 'bruiser',
-    description: '沉轭迈步健体疾行，最大气血 +10、速度 +5，攻击 -3、防御 -2。',
+    description: '沉轭迈步健体强攻，最大气血 +4、攻击 +2、速度 +1，防御 -1。',
   },
 
   // ==================== Batch 9C 新增精良词条 (uncommon +4 -> 45) ====================
@@ -1256,12 +1256,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yeast_brine',
     name: '酵卤',
     rarity: 'uncommon',
-    statMods: { hp: 2, atk: -1, def: 3, spd: 1 },
+    statMods: { hp: -1, atk: -1, def: 3, spd: 1 },
     statPctMods: { def: 0.07 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
     description:
-      '酵卤浸锋固甲强蚀，最大气血 +2、防御 +3 且 +7%、速度 +1，攻击 -1；每战首次施加「腐蚀」额外 +1 层。',
+      '酵卤浸锋固甲强蚀，防御 +3 且 +7%、速度 +1，最大气血 -1、攻击 -1；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_yoke_seal',
@@ -1278,23 +1278,23 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yew_chime',
     name: '柏铎',
     rarity: 'uncommon',
-    statMods: { hp: 6, atk: -2, spd: 2 },
+    statMods: { hp: 4, atk: -3, def: 1, spd: 2 },
     statPctMods: { hp: 0.06 },
     bonusStatus: 'echo',
     bonusTag: 'echo',
     description:
-      '柏木鸣铎健躯振音，最大气血 +6 且 +6%、速度 +2，攻击 -2；每战首次施加「回声」额外 +1 层。',
+      '柏木鸣铎健躯稳音，最大气血 +4 且 +6%、防御 +1、速度 +2，攻击 -3；每战首次施加「回声」额外 +1 层。',
   },
   {
     id: 'affix_yule_ember',
     name: '岁烬',
     rarity: 'uncommon',
-    statMods: { hp: 8, atk: 1, def: 1, spd: -1 },
+    statMods: { hp: 6, atk: 1, def: 1, spd: -1 },
     statPctMods: { hp: 0.04 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
     description:
-      '岁火余烬厚躯稳攻，最大气血 +8 且 +4%、攻击 +1、防御 +1，速度 -1；每战首次叠加「薪火」额外 +1 层。',
+      '岁火余烬厚躯稳攻，最大气血 +6 且 +4%、攻击 +1、防御 +1，速度 -1；每战首次叠加「薪火」额外 +1 层。',
   },
 
   // ==================== Batch 9C 新增稀有词条 (rare +4 -> 40) ====================
@@ -1302,12 +1302,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yew_fang',
     name: '柏牙',
     rarity: 'rare',
-    statMods: { hp: -6, atk: 6, def: 3, spd: -4 },
-    statPctMods: { atk: 0.12, hp: -0.06 },
+    statMods: { hp: 6, atk: 5, def: -6, spd: 3 },
+    statPctMods: { hp: 0.06, atk: 0.08 },
     bonusStatus: 'vulnerable',
     bonusTag: 'breaker',
     description:
-      '柏牙锐齿沉锋破甲，攻击 +6 且 +12%、防御 +3，最大气血 -6 且 -6%、速度 -4；每战首次施加「易伤」额外 +1 层。',
+      '柏牙锐齿疾锋破甲，最大气血 +6 且 +6%、攻击 +5 且 +8%、速度 +3，防御 -6；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_yew_shroud',
@@ -1334,12 +1334,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yoke_pin',
     name: '轭簪',
     rarity: 'rare',
-    statMods: { hp: 10, atk: -4, def: 5, spd: -1 },
+    statMods: { hp: 8, atk: -4, def: 5, spd: -1 },
     statPctMods: { hp: 0.08, def: 0.08 },
     bonusStatus: 'charge_lock',
     bonusTag: 'controller',
     description:
-      '轭簪锁窍厚血铁御，最大气血 +10 且 +8%、防御 +5 且 +8%，攻击 -4、速度 -1；每战首次施加「封能」额外 +1 层。',
+      '轭簪锁窍厚血铁御，最大气血 +8 且 +8%、防御 +5 且 +8%，攻击 -4、速度 -1；每战首次施加「封能」额外 +1 层。',
   },
 
   // =========================================================================
@@ -1358,10 +1358,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_zephyr_bond',
     name: '芷绶',
     rarity: 'common',
-    statMods: { hp: 9, atk: -5, def: 1, spd: 3 },
+    statMods: { hp: 6, atk: -5, def: 1, spd: 3 },
     bonusTag: 'bond',
     description:
-      '芳芷垂绶延血迎契，最大气血 +9、防御 +1、速度 +3，攻击 -5；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
+      '芳芷垂绶延血迎契，最大气血 +6、防御 +1、速度 +3，攻击 -5；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
   },
   {
     id: 'affix_zinc_plate',
@@ -1376,21 +1376,21 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_zinc_stride',
     name: '铅步',
     rarity: 'common',
-    statMods: { hp: -10, atk: 4, def: 5, spd: -2 },
+    statMods: { hp: -2, atk: 2, def: 3, spd: -1 },
     bonusTag: 'bruiser',
     description:
-      '铅步沉身重甲强击，攻击 +4、防御 +5，最大气血 -10、速度 -2。',
+      '铅步沉身稳守强击，攻击 +2、防御 +3，最大气血 -2、速度 -1。',
   },
   {
     id: 'affix_zinc_brine',
     name: '铅卤',
     rarity: 'uncommon',
-    statMods: { hp: 8, atk: -1, def: 2, spd: -1 },
+    statMods: { hp: 5, atk: -1, def: 2, spd: -1 },
     statPctMods: { hp: 0.06 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
     description:
-      '沉铅浸卤厚血侵肤，最大气血 +8 且 +6%、防御 +2，攻击 -1、速度 -1；每战首次施加「腐蚀」额外 +1 层。',
+      '沉铅浸卤厚血侵肤，最大气血 +5 且 +6%、防御 +2，攻击 -1、速度 -1；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_zither_seal',
@@ -1418,12 +1418,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_zinc_ember',
     name: '铅烬',
     rarity: 'uncommon',
-    statMods: { hp: 7, atk: 3, def: -3, spd: 1 },
-    statPctMods: { atk: 0.06 },
+    statMods: { hp: 4, atk: 2, def: -5, spd: 3 },
+    statPctMods: { hp: 0.06 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
     description:
-      '铅炉蕴烬稳势燃锋，最大气血 +7、攻击 +3 且 +6%、速度 +1，防御 -3；每战首次叠加「薪火」额外 +1 层。',
+      '铅炉蕴烬稳势燃锋，最大气血 +4 且 +6%、攻击 +2、速度 +3，防御 -5；每战首次叠加「薪火」额外 +1 层。',
   },
   {
     id: 'affix_zephyr_fang',
@@ -1451,21 +1451,21 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_zither_pin',
     name: '筝簪',
     rarity: 'rare',
-    statMods: { hp: 16, atk: 5, def: -2, spd: -2 },
+    statMods: { hp: 13, atk: 5, def: -2, spd: -2 },
     statPctMods: { hp: 0.08, atk: 0.08 },
     bonusStatus: 'charge_lock',
     bonusTag: 'controller',
     description:
-      '筝簪截脉厚血强击，最大气血 +16 且 +8%、攻击 +5 且 +8%，防御 -2、速度 -2；每战首次施加「封能」额外 +1 层。',
+      '筝簪截脉厚血强击，最大气血 +13 且 +8%、攻击 +5 且 +8%，防御 -2、速度 -2；每战首次施加「封能」额外 +1 层。',
   },
   {
     id: 'affix_zinc_bond',
     name: '铅绶',
     rarity: 'rare',
-    statMods: { hp: 16, atk: 2, def: -4, spd: 1 },
+    statMods: { hp: 14, atk: 1, def: -5, spd: 1 },
     statPctMods: { hp: 0.08, atk: 0.06 },
     bonusTag: 'bond',
     description:
-      '沉铅系绶盈血利锋，最大气血 +16 且 +8%、攻击 +2 且 +6%、速度 +1，防御 -4；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
+      '沉铅系绶盈血利锋，最大气血 +14 且 +8%、攻击 +1 且 +6%、速度 +1，防御 -5；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
   },
 ];
