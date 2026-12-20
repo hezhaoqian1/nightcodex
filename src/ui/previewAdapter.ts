@@ -39,7 +39,7 @@ export type PreviewScenario = 'dungeon' | 'battle' | 'settlement' | 'base_camp';
  * Anything else returns `null` so live simulation mode remains untouched.
  */
 export function parsePreviewScenario(search: string): PreviewScenario | null {
-  if (!search) {
+  if (typeof search !== 'string' || search.length === 0) {
     return null;
   }
   const withoutHash = search.split('#', 1)[0] ?? '';
@@ -916,7 +916,10 @@ const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFr
 export function createPreviewViewModelSource(
   scenario: PreviewScenario = 'dungeon',
 ): UiViewModelSource {
-  const snapshot = PREVIEW_SNAPSHOTS[scenario] ?? PREVIEW_SNAPSHOTS.dungeon;
+  const snapshot =
+    typeof scenario === 'string' && Object.prototype.hasOwnProperty.call(PREVIEW_SNAPSHOTS, scenario)
+      ? PREVIEW_SNAPSHOTS[scenario]
+      : PREVIEW_SNAPSHOTS.dungeon;
   return Object.freeze({
     mode: 'preview' as const,
     getSnapshot(): UiViewModel {

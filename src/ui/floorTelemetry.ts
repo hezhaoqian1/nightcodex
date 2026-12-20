@@ -14,7 +14,7 @@
  *   never spoiling whether a Boss locks the stairs before the player discovers them.
  */
 
-import type { DungeonFloor, Point } from '../sim/index';
+import type { DungeonFloor } from '../sim/index';
 import type { FloorStairsStatus, FloorTelemetryView } from './viewModel';
 
 export type { FloorStairsStatus, FloorTelemetryView };
@@ -32,80 +32,171 @@ export const FLOOR_STAIRS_LABELS: Readonly<Record<FloorStairsStatus, string>> = 
   unlocked: '石阶·已启',
 };
 
+const MAX_TELEMETRY_DIM = 128;
+const MAX_TELEMETRY_CELLS = MAX_TELEMETRY_DIM * MAX_TELEMETRY_DIM;
+const MAX_TELEMETRY_NODES = 256;
+
+function isSafeRecord(val: unknown): val is Record<string, unknown> {
+  if (val == null || typeof val !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(val);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeArray(val: unknown): val is readonly unknown[] {
+  if (val == null || typeof val !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(val);
+  } catch {
+    return false;
+  }
+}
+
+function safeProp(obj: unknown, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeHasIndex(arr: readonly unknown[], idx: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, idx);
+  } catch {
+    return false;
+  }
+}
+
+function safeBoundedLength(arr: readonly unknown[], cap: number): number {
+  try {
+    const raw = arr.length;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return 0;
+    }
+    return Math.min(Math.floor(raw), cap);
+  } catch {
+    return 0;
+  }
+}
+
 function isWalkableTile(tile: unknown): boolean {
   return tile === 'floor' || tile === 'corridor' || tile === 'stairs_down';
 }
 
-function isInBoundsPoint(
-  pos: Point | null | undefined,
+function readInBoundsTileIndex(
+  pos: unknown,
   width: number,
   height: number,
-): pos is Point {
-  if (!pos || !Number.isInteger(pos.x) || !Number.isInteger(pos.y)) {
+): number {
+  if (!isSafeRecord(pos)) {
+    return -1;
+  }
+  const x = safeProp(pos, 'x');
+  const y = safeProp(pos, 'y');
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    x < 0 ||
+    x >= width ||
+    y < 0 ||
+    y >= height
+  ) {
+    return -1;
+  }
+  return y * width + x;
+}
+
+function isIndexFlagTrue(
+  flags: readonly unknown[],
+  flagsLimit: number,
+  idx: number,
+): boolean {
+  if (idx < 0 || idx >= flagsLimit || !safeHasIndex(flags, idx)) {
     return false;
   }
-  return pos.x >= 0 && pos.x < width && pos.y >= 0 && pos.y < height;
+  return safeProp(flags, String(idx)) === true;
 }
 
 function isTileExploredAt(
-  pos: Point | null | undefined,
+  pos: unknown,
   width: number,
   height: number,
-  explored: readonly boolean[],
+  explored: readonly unknown[],
+  exploredLimit: number,
 ): boolean {
-  if (!isInBoundsPoint(pos, width, height)) {
-    return false;
-  }
-  const idx = pos.y * width + pos.x;
-  return explored[idx] === true;
+  const idx = readInBoundsTileIndex(pos, width, height);
+  return isIndexFlagTrue(explored, exploredLimit, idx);
 }
+
+const EMPTY_FLOOR_TELEMETRY: FloorTelemetryView = Object.freeze({
+  exploredPct: 0,
+  remainingRoamers: 0,
+  discoveredUnclaimedRelics: 0,
+  discoveredUnclaimedSanctuaries: 0,
+  stairsStatus: 'undiscovered',
+  stairsLabel: FLOOR_STAIRS_LABELS.undiscovered,
+});
 
 export function computeFloorTelemetry(
   dungeon: DungeonFloor | null | undefined,
   modes?: FloorTelemetryModeFlags,
 ): FloorTelemetryView {
-  if (!dungeon) {
-    return {
-      exploredPct: 0,
-      remainingRoamers: 0,
-      discoveredUnclaimedRelics: 0,
-      discoveredUnclaimedSanctuaries: 0,
-      stairsStatus: 'undiscovered',
-      stairsLabel: FLOOR_STAIRS_LABELS.undiscovered,
-    };
+  if (!isSafeRecord(dungeon)) {
+    return { ...EMPTY_FLOOR_TELEMETRY };
   }
 
-  const allowSanctuaries = modes === undefined || modes.sanctuaryMode === true;
-  const allowVaults = modes === undefined || modes.vaultMode === true;
-  const allowTraps = modes === undefined || modes.trapMode === true;
-  const allowAltars = modes === undefined || modes.altarMode === true;
+  const safeModes = isSafeRecord(modes) ? modes : undefined;
+  const allowSanctuaries = safeModes === undefined || safeProp(safeModes, 'sanctuaryMode') === true;
+  const allowVaults = safeModes === undefined || safeProp(safeModes, 'vaultMode') === true;
+  const allowTraps = safeModes === undefined || safeProp(safeModes, 'trapMode') === true;
+  const allowAltars = safeModes === undefined || safeProp(safeModes, 'altarMode') === true;
 
+  const rawWidth = safeProp(dungeon, 'width');
+  const rawHeight = safeProp(dungeon, 'height');
   const width =
-    typeof dungeon.width === 'number' && Number.isFinite(dungeon.width) && dungeon.width > 0
-      ? Math.floor(dungeon.width)
+    typeof rawWidth === 'number' && Number.isFinite(rawWidth) && rawWidth > 0
+      ? Math.min(Math.floor(rawWidth), MAX_TELEMETRY_DIM)
       : 0;
   const height =
-    typeof dungeon.height === 'number' && Number.isFinite(dungeon.height) && dungeon.height > 0
-      ? Math.floor(dungeon.height)
+    typeof rawHeight === 'number' && Number.isFinite(rawHeight) && rawHeight > 0
+      ? Math.min(Math.floor(rawHeight), MAX_TELEMETRY_DIM)
       : 0;
-  const totalCells = width * height;
+  const totalCells = Math.min(width * height, MAX_TELEMETRY_CELLS);
 
-  const tiles = Array.isArray(dungeon.tiles) ? dungeon.tiles : [];
-  const visible = Array.isArray(dungeon.visible) ? dungeon.visible : [];
-  const explored = Array.isArray(dungeon.explored) ? dungeon.explored : [];
-  const scanCells = Math.min(totalCells, tiles.length);
+  const rawTiles = safeProp(dungeon, 'tiles');
+  const rawVisible = safeProp(dungeon, 'visible');
+  const rawExplored = safeProp(dungeon, 'explored');
+  const tiles = isSafeArray(rawTiles) ? rawTiles : [];
+  const visible = isSafeArray(rawVisible) ? rawVisible : [];
+  const explored = isSafeArray(rawExplored) ? rawExplored : [];
+  const tilesLimit = safeBoundedLength(tiles, MAX_TELEMETRY_CELLS);
+  const visibleLimit = safeBoundedLength(visible, MAX_TELEMETRY_CELLS);
+  const exploredLimit = safeBoundedLength(explored, MAX_TELEMETRY_CELLS);
+  const scanCells = Math.min(totalCells, tilesLimit);
 
   let totalWalkable = 0;
   let exploredWalkable = 0;
   let exploredStairsTileFound = false;
 
   for (let i = 0; i < scanCells; i += 1) {
-    const tile = tiles[i];
+    if (!safeHasIndex(tiles, i)) {
+      continue;
+    }
+    const tile = safeProp(tiles, String(i));
     if (!isWalkableTile(tile)) {
       continue;
     }
     totalWalkable += 1;
-    if (explored[i] === true) {
+    if (i < exploredLimit && safeHasIndex(explored, i) && safeProp(explored, String(i)) === true) {
       exploredWalkable += 1;
       if (tile === 'stairs_down') {
         exploredStairsTileFound = true;
@@ -119,24 +210,29 @@ export function computeFloorTelemetry(
       : Math.max(0, Math.min(100, Math.floor((exploredWalkable * 100) / totalWalkable)));
 
   let remainingRoamers = 0;
-  if (Array.isArray(dungeon.encounters)) {
-    for (let i = 0; i < dungeon.encounters.length; i += 1) {
-      const enc = dungeon.encounters[i];
-      if (enc !== undefined && enc !== null && enc.resolved !== true) {
+  const rawEncounters = safeProp(dungeon, 'encounters');
+  if (isSafeArray(rawEncounters)) {
+    const encLimit = safeBoundedLength(rawEncounters, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < encLimit; i += 1) {
+      if (!safeHasIndex(rawEncounters, i)) continue;
+      const enc = safeProp(rawEncounters, String(i));
+      if (isSafeRecord(enc) && safeProp(enc, 'resolved') !== true) {
         remainingRoamers += 1;
       }
     }
   }
 
   let discoveredUnclaimedRelics = 0;
-  if (totalCells > 0 && Array.isArray(dungeon.shrines)) {
-    for (let i = 0; i < dungeon.shrines.length; i += 1) {
-      const shrine = dungeon.shrines[i];
+  const rawShrines = safeProp(dungeon, 'shrines');
+  if (totalCells > 0 && isSafeArray(rawShrines)) {
+    const shrineLimit = safeBoundedLength(rawShrines, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < shrineLimit; i += 1) {
+      if (!safeHasIndex(rawShrines, i)) continue;
+      const shrine = safeProp(rawShrines, String(i));
       if (
-        shrine !== undefined &&
-        shrine !== null &&
-        shrine.claimed !== true &&
-        isTileExploredAt(shrine.pos, width, height, explored)
+        isSafeRecord(shrine) &&
+        safeProp(shrine, 'claimed') !== true &&
+        isTileExploredAt(safeProp(shrine, 'pos'), width, height, explored, exploredLimit)
       ) {
         discoveredUnclaimedRelics += 1;
       }
@@ -144,14 +240,16 @@ export function computeFloorTelemetry(
   }
 
   let discoveredUnclaimedSanctuaries = 0;
-  if (allowSanctuaries && totalCells > 0 && Array.isArray(dungeon.sanctuaries)) {
-    for (let i = 0; i < dungeon.sanctuaries.length; i += 1) {
-      const sanctuary = dungeon.sanctuaries[i];
+  const rawSanctuaries = safeProp(dungeon, 'sanctuaries');
+  if (allowSanctuaries && totalCells > 0 && isSafeArray(rawSanctuaries)) {
+    const sanctLimit = safeBoundedLength(rawSanctuaries, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < sanctLimit; i += 1) {
+      if (!safeHasIndex(rawSanctuaries, i)) continue;
+      const sanctuary = safeProp(rawSanctuaries, String(i));
       if (
-        typeof sanctuary === 'object' &&
-        sanctuary !== null &&
-        sanctuary.used !== true &&
-        isTileExploredAt(sanctuary.pos, width, height, explored)
+        isSafeRecord(sanctuary) &&
+        safeProp(sanctuary, 'used') !== true &&
+        isTileExploredAt(safeProp(sanctuary, 'pos'), width, height, explored, exploredLimit)
       ) {
         discoveredUnclaimedSanctuaries += 1;
       }
@@ -159,14 +257,16 @@ export function computeFloorTelemetry(
   }
 
   let discoveredUnopenedVaults = 0;
-  if (allowVaults && totalCells > 0 && Array.isArray(dungeon.vaults)) {
-    for (let i = 0; i < dungeon.vaults.length; i += 1) {
-      const vault = dungeon.vaults[i];
+  const rawVaults = safeProp(dungeon, 'vaults');
+  if (allowVaults && totalCells > 0 && isSafeArray(rawVaults)) {
+    const vaultLimit = safeBoundedLength(rawVaults, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < vaultLimit; i += 1) {
+      if (!safeHasIndex(rawVaults, i)) continue;
+      const vault = safeProp(rawVaults, String(i));
       if (
-        typeof vault === 'object' &&
-        vault !== null &&
-        vault.opened !== true &&
-        isTileExploredAt(vault.pos, width, height, explored)
+        isSafeRecord(vault) &&
+        safeProp(vault, 'opened') !== true &&
+        isTileExploredAt(safeProp(vault, 'pos'), width, height, explored, exploredLimit)
       ) {
         discoveredUnopenedVaults += 1;
       }
@@ -174,16 +274,18 @@ export function computeFloorTelemetry(
   }
 
   let discoveredActiveTraps = 0;
-  if (allowTraps && totalCells > 0 && Array.isArray(dungeon.traps)) {
-    for (let i = 0; i < dungeon.traps.length; i += 1) {
-      const trap = dungeon.traps[i];
+  const rawTraps = safeProp(dungeon, 'traps');
+  if (allowTraps && totalCells > 0 && isSafeArray(rawTraps)) {
+    const trapLimit = safeBoundedLength(rawTraps, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < trapLimit; i += 1) {
+      if (!safeHasIndex(rawTraps, i)) continue;
+      const trap = safeProp(rawTraps, String(i));
       if (
-        typeof trap === 'object' &&
-        trap !== null &&
-        trap.triggered !== true &&
-        trap.disarmed !== true &&
-        trap.visible !== false &&
-        isTileExploredAt(trap.pos, width, height, explored)
+        isSafeRecord(trap) &&
+        safeProp(trap, 'triggered') !== true &&
+        safeProp(trap, 'disarmed') !== true &&
+        safeProp(trap, 'visible') !== false &&
+        isTileExploredAt(safeProp(trap, 'pos'), width, height, explored, exploredLimit)
       ) {
         discoveredActiveTraps += 1;
       }
@@ -191,31 +293,35 @@ export function computeFloorTelemetry(
   }
 
   let altarUnspent = 0;
-  if (allowAltars && totalCells > 0 && Array.isArray(dungeon.altars)) {
-    for (let i = 0; i < dungeon.altars.length; i += 1) {
-      const altar = dungeon.altars[i];
-      if (
-        typeof altar === 'object' &&
-        altar !== null &&
-        altar.used !== true &&
-        (isTileExploredAt(altar.pos, width, height, explored) ||
-          isTileExploredAt(altar.pos, width, height, visible))
-      ) {
-        altarUnspent += 1;
+  const rawAltars = safeProp(dungeon, 'altars');
+  if (allowAltars && totalCells > 0 && isSafeArray(rawAltars)) {
+    const altarLimit = safeBoundedLength(rawAltars, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < altarLimit; i += 1) {
+      if (!safeHasIndex(rawAltars, i)) continue;
+      const altar = safeProp(rawAltars, String(i));
+      if (isSafeRecord(altar) && safeProp(altar, 'used') !== true) {
+        const altarIdx = readInBoundsTileIndex(safeProp(altar, 'pos'), width, height);
+        if (
+          altarIdx >= 0 &&
+          (isIndexFlagTrue(explored, exploredLimit, altarIdx) ||
+            isIndexFlagTrue(visible, visibleLimit, altarIdx))
+        ) {
+          altarUnspent += 1;
+        }
       }
     }
   }
 
+  const stairsIdx =
+    totalCells > 0 ? readInBoundsTileIndex(safeProp(dungeon, 'stairsPos'), width, height) : -1;
   const stairsDiscovered =
     totalCells > 0 &&
-    (isInBoundsPoint(dungeon.stairsPos, width, height)
-      ? isTileExploredAt(dungeon.stairsPos, width, height, explored)
-      : exploredStairsTileFound);
+    (stairsIdx >= 0 ? isIndexFlagTrue(explored, exploredLimit, stairsIdx) : exploredStairsTileFound);
 
   let stairsStatus: FloorStairsStatus;
   if (!stairsDiscovered) {
     stairsStatus = 'undiscovered';
-  } else if (dungeon.stairsUnlocked !== true) {
+  } else if (safeProp(dungeon, 'stairsUnlocked') !== true) {
     stairsStatus = 'locked_boss';
   } else {
     stairsStatus = 'unlocked';
