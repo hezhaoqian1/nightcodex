@@ -518,10 +518,11 @@ describe('[WORLD-AUD-49.3][P1] Themes generator O(R*W*H*E) & O(R*W^2*H^2) DoS ha
         expect(rng.getState()).toEqual(rngAfterGen);
       }
     }
-    // Updated under [WORLD-AUD-61.3]: 1F (createCourtyardHearths) and 3F (createPatrolLanterns)
-    // remain 100% bit-identical; only pure-trap 2F stele braziers shifted to non-trap in-room tiles.
+    // Updated under [R64-64.1] (after [WORLD-AUD-61.3]): 1F (createCourtyardHearths) and
+    // 3F (createPatrolLanterns) remain 100% bit-identical; 2F stele braziers now require
+    // genuine walkable non-secret tile vision gain (eliminating all 16 wall-only r=6/r=7 gaps).
     expect(digest.digest('hex')).toBe(
-      '0134582e0d292301c7a5a249f12e59aee392d68ba1213b0347dd432f58c50051',
+      'ceef04a0ae6cef7f71806ec13df085a3e05a40f42f83038af7b745dac206a2dc',
     );
 
     // 6b. Exact obstacle-endpoint and duplicate-encounter semantics in createSteleBraziers:
