@@ -22615,11 +22615,11 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
   });
 
   it('Case #50 (R61): [R156-Play-1]/[R154-Play-1] condition_pill_overflow & codex_sections_overflow zero-reflow diagnostic probes, [R68-1] Base Camp/inter-phase warning retention & formatting, Rule 6 alternating-class seenClasses closure & Batch 12S/12T PLAYTEST.md sync', async () => {
-    // 1. Both new diagnostic kinds MUST be informational (false from isHardUiLayoutViolationKind)
-    //    until @mon-ui closes [R156-Play-1] / [R154-Play-1], preventing live false failures while
-    //    quantifying regressions in every shots=ON run.
-    expect(isHardUiLayoutViolationKind('condition_pill_overflow')).toBe(false);
-    expect(isHardUiLayoutViolationKind('codex_sections_overflow')).toBe(false);
+    // 1. Both probes were promoted to HARD violations in R63 after @mon-ui R69-B9G (a7e4dc0f, Batch 12W
+    //    05b262b7) closed both to 0 across all 184+8 live checkpoints (R122-vis + Visual QA R122);
+    //    see Case #52 (R63) for the full hard-gate promotion contract.
+    expect(isHardUiLayoutViolationKind('condition_pill_overflow')).toBe(true);
+    expect(isHardUiLayoutViolationKind('codex_sections_overflow')).toBe(true);
 
     // 2. Execute REAL PASSIVE_PROBE_SCRIPT to verify ([R68-2] strict coverage):
     //    (a) readDom(false) matches live selectors (`.nc-binding-bar`, `.nc-condition-pill`) and
@@ -22802,8 +22802,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(cleanProbe.overflows).toEqual([]);
 
     // 2c. [R68-1][P1] Base Camp / inter-phase layout warning retention & formatting:
-    //     Informational `codex_sections_overflow` MUST be preserved (never silently dropped!) and
-    //     formatted by `formatCampaignUiLayoutWarningsLine`, while NOT failing hard gates;
+    //     Informational diagnostics (e.g. `synergy_pill_clipped`) MUST be preserved (never silently
+    //     dropped!) and formatted by `formatCampaignUiLayoutWarningsLine`, while NOT failing hard gates;
     //     hard violations like `codex_grid_overflow_cue_missing` MUST both be recorded AND fail hard gates.
     const bcWarnMap = new Map<
       string,
@@ -22818,16 +22818,16 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         sampleText: string;
       }
     >();
-    const infoCodexSample: UiLayoutOverflowSample = {
-      kind: 'codex_sections_overflow',
-      selector: '.nc-codex-sections',
+    const infoWarnSample: UiLayoutOverflowSample = {
+      kind: 'synergy_pill_clipped',
+      selector: '.nc-synergy-strip',
       axis: 'x',
       scrollPx: 812,
       clientPx: 808,
-      sampleText: '1F 夜兽图鉴',
+      sampleText: '❖ 破盾 3件·极鸣',
     };
     const infoPage = {
-      evaluate: async <T,>() => [infoCodexSample] as unknown as T,
+      evaluate: async <T,>() => [infoWarnSample] as unknown as T,
     } as unknown as CdpPage;
     const infoFailures = await runInterPhaseLayoutCheck(
       infoPage,
@@ -22846,7 +22846,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       sampleText: 'class=false cue=false rect=false',
     };
     const hardPage = {
-      evaluate: async <T,>() => [infoCodexSample, hardCodexSample] as unknown as T,
+      evaluate: async <T,>() => [infoWarnSample, hardCodexSample] as unknown as T,
     } as unknown as CdpPage;
     const hardFailures = await runInterPhaseLayoutCheck(
       hardPage,
@@ -22859,9 +22859,9 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(hardFailures[0]).toContain('codex_grid_overflow_cue_missing');
     const recordedWarnings = Array.from(bcWarnMap.values());
     expect(recordedWarnings).toHaveLength(2);
-    const codexSecWarn = recordedWarnings.find((w) => w.kind === 'codex_sections_overflow');
-    expect(codexSecWarn).toMatchObject({
-      selector: '.nc-codex-sections',
+    const infoSecWarn = recordedWarnings.find((w) => w.kind === 'synergy_pill_clipped');
+    expect(infoSecWarn).toMatchObject({
+      selector: '.nc-synergy-strip',
       axis: 'x',
       maxScrollPx: 812,
       minClientPx: 808,
@@ -22870,7 +22870,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     });
     const formattedBcLine = formatCampaignUiLayoutWarningsLine(recordedWarnings);
     expect(formattedBcLine).toContain('uiLayoutWarnings:');
-    expect(formattedBcLine).toContain('codex_sections_overflow(x:812>808px x2 @basecamp-codex-hydrated)');
+    expect(formattedBcLine).toContain('synergy_pill_clipped(x:812>808px x2 @basecamp-codex-hydrated)');
     expect(formatCampaignUiLayoutWarningsLine(undefined)).toBeNull();
     expect(formatCampaignUiLayoutWarningsLine([])).toBeNull();
 
@@ -23343,8 +23343,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const bcErrorsR69: string[] = [];
     const failureReasonsR69: string[] = [];
     const sharedInfoSample: UiLayoutOverflowSample = {
-      kind: 'condition_pill_overflow',
-      selector: '.nc-condition-pill',
+      kind: 'synergy_pill_clipped',
+      selector: '.nc-synergy-strip',
       axis: 'x',
       scrollPx: 420,
       clientPx: 380,
@@ -23383,11 +23383,11 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       settlementHardSample,
     ]);
     expect(Array.from(bcWarnMapR69.values()).map((w) => [w.kind, w.count, w.firstCheckpoint])).toEqual([
-      ['condition_pill_overflow', 1, 'basecamp-initial'],
+      ['synergy_pill_clipped', 1, 'basecamp-initial'],
       ['codex_grid_overflow_cue_missing', 1, 'basecamp-initial'],
     ]);
     expect(Array.from(settlementWarnMap.values()).map((w) => [w.kind, w.count, w.firstCheckpoint])).toEqual([
-      ['condition_pill_overflow', 1, 'run2-settlement'],
+      ['synergy_pill_clipped', 1, 'run2-settlement'],
       ['modal_card_overflow', 1, 'run2-settlement'],
     ]);
     expect(bcErrorsR69).toHaveLength(1);
@@ -23469,8 +23469,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     }
     const joinedReport = loggedLines.join('\n');
     expect(joinedReport).toContain('  FAIL | enteredViaKeyB=true');
-    expect(joinedReport).toContain('uiLayoutWarnings: condition_pill_overflow(x:420>380px x1 @basecamp-initial)');
-    expect(joinedReport).toContain('interPhaseUiLayoutWarnings: condition_pill_overflow(x:420>380px x1 @run2-settlement)');
+    expect(joinedReport).toContain('uiLayoutWarnings: synergy_pill_clipped(x:420>380px x1 @basecamp-initial)');
+    expect(joinedReport).toContain('interPhaseUiLayoutWarnings: synergy_pill_clipped(x:420>380px x1 @run2-settlement)');
 
     // 5. docs/PLAYTEST.md synced through Batch 12U (7bf970e9) & Batch 12V (4448e8cc, 848 test files, R119-R121b & Visual QA R120)
     const r62PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
@@ -23489,5 +23489,130 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r62PlaytestMd, diskShotsR62, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #52 (R63): promote condition_pill_overflow ([R156-Play-1]) & codex_sections_overflow ([R154-Play-1]) to HARD UI layout gates after Batch 12W R69-B9G 0-overflow signoff & sync PLAYTEST.md through Batch 12W (05b262b7, R122-clean/R122-vis/Visual QA R122)', async () => {
+    // 1. Both closed UI overflow probes MUST now be HARD violations, while informational kinds remain false
+    expect(isHardUiLayoutViolationKind('condition_pill_overflow')).toBe(true);
+    expect(isHardUiLayoutViolationKind('codex_sections_overflow')).toBe(true);
+    expect(isHardUiLayoutViolationKind('synergy_pill_clipped')).toBe(false);
+    expect(isHardUiLayoutViolationKind('coach_relic_flush_contact')).toBe(false);
+
+    // 2. collectHardUiLayoutFailures MUST reject both in-run condition_pill_overflow and codex_sections_overflow
+    const hardFailures = collectHardUiLayoutFailures('r63-hard-check', [
+      {
+        kind: 'condition_pill_overflow',
+        selector: '.nc-condition-pill',
+        axis: 'x',
+        maxScrollPx: 469,
+        minClientPx: 385,
+        count: 1,
+        firstCheckpoint: 'battle-enter#20',
+        sampleText: '✕ 未满足：需以五行克制命中 1 次',
+      },
+      {
+        kind: 'codex_sections_overflow',
+        selector: '.nc-codex-sections',
+        axis: 'x',
+        maxScrollPx: 812,
+        minClientPx: 808,
+        count: 2,
+        firstCheckpoint: 'basecamp-codex',
+        sampleText: '1F 夜兽图鉴',
+      },
+      {
+        kind: 'synergy_pill_clipped',
+        selector: '.nc-synergy-strip',
+        axis: 'x',
+        maxScrollPx: 620,
+        minClientPx: 540,
+        count: 1,
+        firstCheckpoint: 'battle-enter#15',
+        sampleText: '❖ 破盾',
+      },
+    ]);
+    expect(hardFailures).toHaveLength(2);
+    expect(hardFailures.some((e) => e.includes('condition_pill_overflow'))).toBe(true);
+    expect(hardFailures.some((e) => e.includes('codex_sections_overflow'))).toBe(true);
+
+    // 3. routeCampaignPhaseLayoutSamples + runInterPhaseLayoutCheck MUST fail Base Camp on codex_sections_overflow
+    const bcWarnMap = new Map<string, MutableUiLayoutWarning>();
+    const settlementWarnMap = new Map<string, MutableUiLayoutWarning>();
+    const bcErrors: string[] = [];
+    const failureReasons: string[] = [];
+    const codexOverflowSample: UiLayoutOverflowSample = {
+      kind: 'codex_sections_overflow',
+      selector: '.nc-codex-sections',
+      axis: 'x',
+      scrollPx: 812,
+      clientPx: 808,
+      sampleText: '1F 夜兽图鉴',
+    };
+    const routed = routeCampaignPhaseLayoutSamples(
+      {
+        settlementWarningMap: settlementWarnMap,
+        baseCampWarningMap: bcWarnMap,
+        baseCampErrors: bcErrors,
+        failureReasons,
+      },
+      'r63-bc',
+      'basecamp-codex-hydrated',
+      [codexOverflowSample],
+    );
+    expect(routed).toHaveLength(1);
+    expect(bcErrors).toHaveLength(1);
+    expect(bcErrors[0]).toContain('codex_sections_overflow');
+    expect(failureReasons).toEqual([]);
+    expect(settlementWarnMap.size).toBe(0);
+    expect(bcWarnMap.size).toBe(1);
+
+    const mockCodexPage = {
+      evaluate: async <T,>() => [codexOverflowSample] as unknown as T,
+    } as unknown as CdpPage;
+    const interPhaseErrs = await runInterPhaseLayoutCheck(
+      mockCodexPage,
+      'r63-interphase',
+      'basecamp-codex',
+      true,
+    );
+    expect(interPhaseErrs).toHaveLength(1);
+    expect(interPhaseErrs[0]).toContain('codex_sections_overflow');
+
+    // 4. [R70-1][P1] auditPlaytestDocSyntax Rule 6 MUST catch untagged rNNN-vis/RNNN-vis + LongTask perf clauses
+    expect(
+      auditPlaytestDocSyntax(
+        '| `[QA-Perf-Test]` | P2 | `@mon-core` | Batch 12W `R122-clean`/`R122-vis` 录得 `52–61ms` LongTask | cmd |\n',
+        [],
+      ).some((e) => /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e)),
+      'untagged R122-vis + LongTask clause MUST fail Rule 6',
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax(
+        '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] `r122-vis` 录得 `61ms` LongTask\n',
+        [],
+      ),
+    ).toEqual([]);
+
+    // 5. docs/PLAYTEST.md synced through Batch 12W (05b262b7, 852 test files, R122-clean/R122-vis/Visual QA R122, §5 separated calibers)
+    const r63PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r63PlaytestMd).toContain('05b262b7');
+    expect(r63PlaytestMd).toContain('3bdb50a7');
+    expect(r63PlaytestMd).toContain('a7e4dc0f');
+    expect(r63PlaytestMd).toContain('95fe051a');
+    const r63TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r63PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r63TestFileCount).toBeGreaterThanOrEqual(852);
+    expect(r63PlaytestMd).toContain('#52');
+    expect(r63PlaytestMd).toContain('Visual QA Inspector R122');
+    expect(r63PlaytestMd).toContain('r122-clean');
+    expect(r63PlaytestMd).toContain('r122-vis');
+    expect(r63PlaytestMd).toContain('[QA-Perf-F5WardenBrazierP2-54ms]');
+    expect(r63PlaytestMd).toContain('[QA-Vis-BaseCampRelicDescBottomSliver]');
+    const diskShotsR63 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r63PlaytestMd, diskShotsR63, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });
