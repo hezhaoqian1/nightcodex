@@ -906,7 +906,9 @@ function drawShieldBarrierUnderlay(
   const shimmer = calmMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 2.6);
   const breathScale = calmMotion ? 1 : 1 + Math.sin(animTime * 2.2) * 0.015;
   const hexR = safeRadius(r * 1.14 * breathScale);
-  const innerR = safeRadius(hexR * 0.89);
+  // R69-B9M ([R167-1]): Place dashed jadeBright halo strictly outside the elWater crystal fill (haloR > hexR)
+  // so every strength [0.2..1.0] in both calm & non-calm modes renders directly over #222E4A (>=3.04:1 across all 13 models).
+  const haloR = safeRadius(hexR * 1.07);
 
   // 1. Soft translucent ice-jade hexagonal crystal backing fill behind creature silhouette
   //    (pre-quantized strength lookup — zero per-frame withAlpha calls & exact style-alpha parity)
@@ -939,7 +941,7 @@ function drawShieldBarrierUnderlay(
     traceHexagon(ctx, cx, cy, hexR);
     ctx.stroke();
 
-    // 3. Inner dashed hexagonal crystalline backing ring (constant PALETTE.jadeBright + globalAlpha)
+    // 3. Outer dashed hexagonal crystalline halo ring (constant PALETTE.jadeBright + globalAlpha, strictly outside elWater fill)
     ctx.strokeStyle = PALETTE.jadeBright;
     ctx.lineWidth = Math.max(
       sizeFactor >= 0.75 ? 1.25 : 0.6,
@@ -949,13 +951,12 @@ function drawShieldBarrierUnderlay(
       writeSafeGlobalAlpha(ctx, baseAlpha * innerAlpha);
     }
     safeSetLineDash(ctx, DASH_SHIELD_FACET);
-    traceHexagon(ctx, cx, cy, innerR);
+    traceHexagon(ctx, cx, cy, haloR);
     ctx.stroke();
-    // R69-B9G ([R161-5]) + R69-B9L ([R166-2]): Reinforce low-shield non-calm inner hex (<0.56) to >=0.74 effective alpha
-    // (>=3.06:1 across all 13 vision models directly over elWater@0.18 crystal fill & >=4.1:1 on #222E4A) while preserving
-    // fx-status-aura 3-paint underlay count on mid/high shields (innerAlpha >= 0.56, >=3.04:1 over #222E4A).
+    // R69-B9G ([R161-5]) + R69-B9M ([R167-1]): Monotonic low-shield non-calm floor (>=0.56 effective alpha over #222E4A,
+    // >=3.04:1 across all 13 vision models, zero cliff at innerAlpha=0.56) while preserving fx-status-aura 3-paint underlay count.
     if (!calmMotion && innerAlpha < 0.56 && baseAlpha !== null) {
-      const boostAlpha = (0.74 - innerAlpha) / (1 - innerAlpha);
+      const boostAlpha = (0.56 - innerAlpha) / (1 - innerAlpha);
       writeSafeGlobalAlpha(ctx, baseAlpha * boostAlpha);
       ctx.stroke();
     }
@@ -989,12 +990,14 @@ function drawShieldBarrierOverlay(
   const innerR = safeRadius(hexR * 0.89);
 
   const baseAlpha = readSafeGlobalAlpha(ctx);
+  // R69-B9M ([R167-1]): Lift bevel & hatch alphas so foreground jadeBright facets clear >=3.0:1 across all 13 models
+  // directly over elWater@0.18/#222E4A in both calmDense (<=0.80 cap) and non-calm shimmer troughs.
   const bevelAlpha = calmDense
-    ? 0.6 + strength * 0.18
-    : 0.72 + strength * 0.2 + shimmer * 0.08;
+    ? 0.72 + strength * 0.08
+    : 0.76 + strength * 0.16 + shimmer * 0.08;
   const hatchAlpha = calmDense
-    ? 0.52 + strength * 0.2
-    : 0.58 + strength * 0.24 + shimmer * 0.08;
+    ? 0.72 + strength * 0.08
+    : 0.74 + strength * 0.18 + shimmer * 0.08;
 
   try {
     // 1. Lightweight foreground specular corner bevels (top-left 3->4->5 & bottom-right 0->1->2)
@@ -1063,9 +1066,8 @@ function drawShieldBarrierOverlay(
     // 2. CVD-safe 135° diagonal etch ticks tucked in upper-left crystal corner strictly outside 0.75 * r
     // Exact 135° lines satisfy dy = -dx (running bottom-left to top-right).
     const hatchCount = strength >= 0.72 ? 4 : strength >= 0.38 ? 3 : 2;
-    const normalHatchAlpha = 0.58 + strength * 0.24 + shimmer * 0.08;
     if (baseAlpha !== null) {
-      writeSafeGlobalAlpha(ctx, baseAlpha * normalHatchAlpha);
+      writeSafeGlobalAlpha(ctx, baseAlpha * hatchAlpha);
     }
     ctx.lineWidth = Math.max(0.65, (isFront ? 1.45 : 1.05) * sizeFactor);
     for (let k = 0; k < hatchCount; k += 1) {

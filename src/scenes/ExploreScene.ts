@@ -21397,7 +21397,11 @@ export class ExploreScene extends Phaser.Scene {
           this.runState !== null
             ? this.runState.dungeon.stairsUnlocked
             : vm.dungeon.stairsUnlocked !== false;
-        this.drawStairsPromptPill(ctx, width, unlocked);
+        const isFinalFloor =
+          this.runState !== null
+            ? this.runState.floor >= this.runState.maxFloors
+            : vm.dungeon.floor >= vm.dungeon.maxFloor;
+        this.drawStairsPromptPill(ctx, width, unlocked, isFinalFloor);
         hasBottomPromptPill = true;
       } else if (this.isPlayerOnUnusedSanctuary(vm)) {
         this.drawSanctuaryPromptPill(ctx, width);
@@ -22393,9 +22397,12 @@ export class ExploreScene extends Phaser.Scene {
     ctx: CanvasRenderingContext2D,
     width: number,
     unlocked: boolean,
+    isFinalFloor = false,
   ): void {
     const label = unlocked
-      ? '◆ 已立于石阶之上 · 按 [E] 或 [Enter] 下探深层'
+      ? isFinalFloor
+        ? '◆ 已立于通关出口 · 按 [E] 或 [Enter] 凯旋归营'
+        : '◆ 已立于石阶之上 · 按 [E] 或 [Enter] 下探深层'
       : '石阶被镇守封印 · 尚不可下探';
     const accent = unlocked ? PALETTE.jadeBright : PALETTE.dangerCoral;
 

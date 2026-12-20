@@ -1338,8 +1338,25 @@ export function mountChronicleModal(
     backupStatusEl.hidden = currentIsPreview && tone !== 'error';
   };
 
+  const readChronicleCb = <K extends keyof ChronicleModalCallbacks>(
+    key: K,
+  ): ChronicleModalCallbacks[K] | undefined => {
+    try {
+      const fn = callbacks?.[key];
+      return typeof fn === 'function' ? fn : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const syncBackupControls = (isPreview: boolean): void => {
-    if (lastBackupControlsPreview === isPreview) {
+    const hasExport = readChronicleCb('onExportBackup') !== undefined;
+    const hasImport = readChronicleCb('onImportBackup') !== undefined;
+    if (
+      lastBackupControlsPreview === isPreview &&
+      exportBtn.disabled === (isPreview || !hasExport) &&
+      importMergeBtn.disabled === (isPreview || !hasImport)
+    ) {
       return;
     }
     lastBackupControlsPreview = isPreview;
@@ -1356,20 +1373,21 @@ export function mountChronicleModal(
       backupInput.setAttribute('aria-disabled', 'false');
     }
     backupInput.placeholder = isPreview ? BACKUP_PLACEHOLDER_PREVIEW : BACKUP_PLACEHOLDER_LIVE;
-    exportBtn.disabled = isPreview || callbacks.onExportBackup === undefined;
-    importMergeBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
-    importReplaceBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
+    exportBtn.disabled = isPreview || !hasExport;
+    importMergeBtn.disabled = isPreview || !hasImport;
+    importReplaceBtn.disabled = isPreview || !hasImport;
   };
 
   const handleExportClick = (): void => {
-    if (destroyed || !openState || currentIsPreview || callbacks.onExportBackup === undefined) {
+    const exportFn = readChronicleCb('onExportBackup');
+    if (destroyed || !openState || currentIsPreview || exportFn === undefined) {
       return;
     }
     backupAsyncSeq += 1;
     const seq = backupAsyncSeq;
     let res: unknown;
     try {
-      res = callbacks.onExportBackup();
+      res = exportFn();
     } catch {
       setBackupStatus(formatBackupExportError('invalid_meta'), 'error');
       return;
@@ -1439,19 +1457,20 @@ export function mountChronicleModal(
   };
 
   const handleImport = (mode: MetaBackupImportMode): void => {
-    if (destroyed || !openState || currentIsPreview || callbacks.onImportBackup === undefined) {
+    const importFn = readChronicleCb('onImportBackup');
+    if (destroyed || !openState || currentIsPreview || importFn === undefined) {
       return;
     }
     backupAsyncSeq += 1;
     const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
     if (rawCode.length === 0) {
       setBackupStatus(formatBackupImportError('empty'), 'error');
-      callbacks.onUiSound?.('focus');
+      readChronicleCb('onUiSound')?.('focus');
       return;
     }
     let res: unknown;
     try {
-      res = callbacks.onImportBackup(rawCode, mode);
+      res = importFn(rawCode, mode);
     } catch {
       setBackupStatus(formatBackupImportError('invalid_format'), 'error');
       return;
@@ -1905,7 +1924,7 @@ export function mountChronicleModal(
         targetEl = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetEl !== null && (focusables.length > 1 || targetEl !== active)) {
-        callbacks.onUiSound?.('focus');
+        readChronicleCb('onUiSound')?.('focus');
       }
       return;
     }
@@ -2148,7 +2167,7 @@ export function mountChronicleModal(
       return;
     }
     hideSilently();
-    callbacks.onClose?.();
+    readChronicleCb('onClose')?.();
   }
 
   function isOpen(): boolean {
