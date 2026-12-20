@@ -11,6 +11,7 @@
 
 import { CONTENT_PACK } from '../data/content-pack';
 import { findForbiddenTerm, SPECIES_BY_ID } from '../data/index';
+import type { SpeciesDef as DataSpeciesDef } from '../data/types';
 import {
   formatChargeTargetSummary,
   formatInterruptInstruction,
@@ -367,6 +368,38 @@ const CONTENT_SNAP_NODE_BUDGET = 100_000;
 const CONTENT_IMMUTABLE_PROBE_BUDGET = 16_384;
 let defaultContentPackIndex: ContentIndex | null = null;
 let trustedContentPackObjects: WeakSet<object> | null = null;
+interface FrozenBuiltInSpeciesFallback {
+  readonly name: string;
+  readonly clan: Clan;
+  readonly element: Element;
+  readonly rarity: 'common' | 'uncommon' | 'rare' | 'boss';
+  readonly lore: string;
+  readonly bondHint: string | null;
+}
+
+const FROZEN_BUILTIN_SPECIES_FALLBACK_BY_ID: ReadonlyMap<string, FrozenBuiltInSpeciesFallback> = (() => {
+  const map = new Map<string, FrozenBuiltInSpeciesFallback>();
+  for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
+    const sp = CONTENT_PACK.species[i]!;
+    const rawData: DataSpeciesDef | undefined = SPECIES_BY_ID.get(sp.id);
+    map.set(
+      sp.id,
+      Object.freeze({
+        name: sp.name,
+        clan: sp.clan,
+        element: sp.element,
+        rarity: sp.rarity,
+        lore: typeof rawData?.lore === 'string' && rawData.lore.length > 0 ? rawData.lore : sp.description,
+        bondHint:
+          typeof rawData?.bondCondition?.description === 'string'
+            ? rawData.bondCondition.description
+            : null,
+      }),
+    );
+  }
+  return map;
+})();
+
 const EMPTY_CONTENT_INDEX: ContentIndex = Object.freeze({
   speciesById: new Map(), skillsById: new Map(), affixesById: new Map(),
   relicsById: new Map(), relicTriggersById: new Map(), synergyDefsById: new Map(), habitatBySpecies: new Map(),
@@ -1326,8 +1359,8 @@ export function resolveSpeciesDisplayName(
       }
     }
   }
-  const fromDataset = SPECIES_BY_ID.get(speciesId);
-  if (fromDataset) return fromDataset.name;
+  const fromDataset = FROZEN_BUILTIN_SPECIES_FALLBACK_BY_ID.get(speciesId);
+  if (fromDataset !== undefined && fromDataset.name.trim().length > 0) return fromDataset.name;
 
   const lower = speciesId.toLowerCase();
   if (lower === 'starter_echo') return '檐鸣兽';
@@ -1643,8 +1676,10 @@ export function resolveVisualClanForSpecies(
       }
     }
   }
-  const fromDataset = SPECIES_BY_ID.get(speciesId);
-  if (fromDataset) return Object.freeze({ clan: fromDataset.clan, element: fromDataset.element });
+  const fromDataset = FROZEN_BUILTIN_SPECIES_FALLBACK_BY_ID.get(speciesId);
+  if (fromDataset !== undefined) {
+    return Object.freeze({ clan: fromDataset.clan, element: fromDataset.element });
+  }
 
   const lower = speciesId.toLowerCase();
   if (lower.includes('corrode')) return FALLBACK_VISUAL_CLANS.corrode;
@@ -4170,7 +4205,7 @@ function hasAnyLivingEnemySimView(allEnemySims: readonly TargetPreviewSim[]): bo
 function hasLivingFrontEnemySimView(allEnemySims: readonly TargetPreviewSim[]): boolean {
   for (let i = 0; i < allEnemySims.length; i += 1) {
     const e = allEnemySims[i]!;
-    if (e.simHp > 0 && e.unit.row === 'front') return true;
+    if (e.simHp > 0 && readPropSafe(e.unit, 'row') === 'front') return true;
   }
   return false;
 }
@@ -4196,7 +4231,7 @@ function resolvePassiveOnBreakTargetsView(
   if (passiveDef.rowTarget === 'back' || passiveDef.rowTarget === 'front') {
     for (let i = 0; i < allEnemySims.length; i += 1) {
       const e = allEnemySims[i]!;
-      if (e.simHp > 0 && e.unit.row === passiveDef.rowTarget) {
+      if (e.simHp > 0 && readPropSafe(e.unit, 'row') === passiveDef.rowTarget) {
         fallback = e;
         break;
       }
@@ -6433,8 +6468,10 @@ function simulateSkillImpact(
         return 0;
       }
       const isDetonate = detonateStatusId !== null;
+      const rawTargetRow = readPropSafe(t.unit, 'row');
+      const safeTargetRow: BattleRow = rawTargetRow === 'back' ? 'back' : 'front';
       const rowBp = resolvePreviewRowWeightBp(
-        t.unit.row,
+        safeTargetRow,
         activeSkillTarget,
         activeRowTarget,
         waveHasLivingFront,
@@ -6483,7 +6520,7 @@ function simulateSkillImpact(
               unit.powerScaleBp,
               relation,
               t.unit.def,
-              t.unit.row,
+              safeTargetRow,
               rowBp,
               t.statuses.get('corrode') ?? 0,
               t.statuses.get('vulnerable') ?? 0,
@@ -6503,7 +6540,7 @@ function simulateSkillImpact(
               benchCaster.powerScaleBp,
               relation,
               t.unit.def,
-              t.unit.row,
+              safeTargetRow,
               rowBp,
               t.statuses.get('corrode') ?? 0,
               t.statuses.get('vulnerable') ?? 0,
@@ -7184,6 +7221,8 @@ function simulateSkillImpact(
       let legacyAnyDamaged = false;
       for (let ti = 0; ti < legacyTargetSims.length; ti += 1) {
         const t = legacyTargetSims[ti]!;
+        const legacySafeTargetRow: BattleRow =
+          readPropSafe(t.unit, 'row') === 'back' ? 'back' : 'front';
         const totalDamage = computePreviewSkillDamageTotalFlat(
           unit.atk,
           legacyPower,
@@ -7191,7 +7230,7 @@ function simulateSkillImpact(
           undefined,
           t.relation,
           t.unit.def,
-          t.unit.row,
+          legacySafeTargetRow,
           undefined,
           0,
           0,
@@ -8527,7 +8566,7 @@ function formatSkillImpactPreview(
     const t0 = targetSims[0];
     if (t0 !== undefined) {
       const targetName = resolveNameWithIndex(t0.unit.speciesId, index);
-      const rowLabel = t0.unit.row === 'back' ? '后排' : '前排';
+      const rowLabel = readPropSafe(t0.unit, 'row') === 'back' ? '后排' : '前排';
       targetSummary = `${isHostileImpact ? '命中' : '作用于'} ${targetName}·${rowLabel}`;
     } else {
       targetSummary = '作用于 目标';
@@ -8630,7 +8669,7 @@ function formatSkillImpactPreview(
       let anyShieldBroken = false;
       for (let i = 0; i < targetSims.length; i += 1) {
         const t = targetSims[i]!;
-        if (t.unit.row === 'back') backRowCount += 1;
+        if (readPropSafe(t.unit, 'row') === 'back') backRowCount += 1;
         else frontRowCount += 1;
         if (t.totalRawDamage > 0) {
           damagedCount += 1;
@@ -8657,7 +8696,7 @@ function formatSkillImpactPreview(
               : '伤';
         if (damagedCount === 1 && onlyHit !== undefined) {
           const scopeTag =
-            onlyHit.unit.row === 'back'
+            readPropSafe(onlyHit.unit, 'row') === 'back'
               ? backRowCount === 1
                 ? '仅后排'
                 : '仅1敌'
@@ -8941,7 +8980,7 @@ function readClampedStatusStacks(
   statusId: string,
   cap: number,
 ): number {
-  if (!isRecord(unit) || !Number.isFinite(unit.hp) || unit.hp <= 0) {
+  if (!isRecord(unit) || !isLivingHp(readPropSafe(unit, 'hp'))) {
     return 0;
   }
   let rawStatuses: unknown;
@@ -9384,7 +9423,7 @@ function computeUnitEotWarning(
       const arr = rawBattleEnemies as readonly unknown[];
       for (let i = 0; i < scanLen; i += 1) {
         const foe = readOwnArrayElemSafe(arr, i);
-        if (isRecord(foe) && isLivingHp(foe.hp)) {
+        if (isRecord(foe) && isLivingHp(readPropSafe(foe, 'hp'))) {
           collected.push(foe as unknown as CreatureInstance);
         }
       }
@@ -10232,11 +10271,14 @@ function simulateUnitSwitchIncoming(
     >();
     for (let i = 0; i < rawBattleEnemiesScanLen; i += 1) {
       const foe = readOwnArrayElemSafe(rawBattleEnemies as readonly unknown[], i);
-      if (isRecord(foe) && isLivingHp(foe.hp)) {
-        livingByUid.set((foe as unknown as CreatureInstance).uid, {
-          actor: foe as unknown as CreatureInstance,
-          slotIndex: i,
-        });
+      if (isRecord(foe) && isLivingHp(readPropSafe(foe, 'hp'))) {
+        const foeUid = readPropSafe(foe, 'uid');
+        if (typeof foeUid === 'string') {
+          livingByUid.set(foeUid, {
+            actor: foe as unknown as CreatureInstance,
+            slotIndex: i,
+          });
+        }
       }
     }
     const partyMembers = safePartyMembers;
@@ -10317,9 +10359,10 @@ function simulateUnitSwitchIncoming(
       if (def.trigger !== 'active') {
         return false;
       }
+      const rawFoeUid = readPropSafe(foe, 'uid');
       const rawCd =
-        typeof foe.uid === 'string' && typeof def.id === 'string'
-          ? readSkillCooldownRaw(battle.skillCooldowns, `${foe.uid}:${def.id}`)
+        typeof rawFoeUid === 'string' && typeof def.id === 'string'
+          ? readSkillCooldownRaw(battle.skillCooldowns, `${rawFoeUid}:${def.id}`)
           : 0;
       if (Number.isFinite(rawCd) && rawCd > 0) {
         return false;
@@ -10329,23 +10372,28 @@ function simulateUnitSwitchIncoming(
         if (costSnap.isRealStackCost) {
           const primaryTarget = def.rowTarget === 'back' ? (backTarget ?? activeTarget) : activeTarget;
           const holder = costSnap.from === 'self' ? foe : primaryTarget;
-          if (!isRecord(holder) || !Number.isFinite(holder.hp) || holder.hp <= 0) {
+          if (!isRecord(holder) || !isLivingHp(readPropSafe(holder, 'hp'))) {
             return false;
           }
           if (readUnitStatusStacks(holder, costSnap.statusId) < costSnap.amount) {
             return false;
           }
         } else if (costSnap.type === 'charge' || costSnap.type === 'stacks') {
-          if (safeNonNegInt(foe.charge, 0) < costSnap.amount) {
+          const rawFoeCharge = readPropSafe(foe, 'charge');
+          if (safeNonNegInt(typeof rawFoeCharge === 'number' ? rawFoeCharge : 0, 0) < costSnap.amount) {
             return false;
           }
-        } else if (costSnap.type === 'hp_pct' && Number.isFinite(foe.maxHp) && foe.maxHp > 0) {
-          const clampedBp = Math.min(BP_UNIT_VIEW, costSnap.amount);
-          if (clampedBp > 0) {
-            const safeMaxHp = clampIntView(foe.maxHp, 1, MAX_SAFE_STAT_VIEW, 1);
-            const hpCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / BP_UNIT_VIEW));
-            if (safeNonNegInt(foe.hp, 0) <= hpCost) {
-              return false;
+        } else if (costSnap.type === 'hp_pct') {
+          const rawFoeMaxHp = readPropSafe(foe, 'maxHp');
+          if (typeof rawFoeMaxHp === 'number' && Number.isFinite(rawFoeMaxHp) && rawFoeMaxHp > 0) {
+            const clampedBp = Math.min(BP_UNIT_VIEW, costSnap.amount);
+            if (clampedBp > 0) {
+              const safeMaxHp = clampIntView(rawFoeMaxHp, 1, MAX_SAFE_STAT_VIEW, 1);
+              const hpCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / BP_UNIT_VIEW));
+              const rawFoeHp = readPropSafe(foe, 'hp');
+              if (safeNonNegInt(typeof rawFoeHp === 'number' ? rawFoeHp : 0, 0) <= hpCost) {
+                return false;
+              }
             }
           }
         }
@@ -10362,8 +10410,11 @@ function simulateUnitSwitchIncoming(
         continue;
       }
       const foe = rawFoe as unknown as CreatureInstance;
-      const foeHp = clampLivingUnitHpView(foe.hp);
-      const foeIntent = intentByActorUid.get(foe.uid);
+      const rawFoeHp = readPropSafe(foe, 'hp');
+      const foeHp = clampLivingUnitHpView(typeof rawFoeHp === 'number' ? rawFoeHp : 0);
+      const rawFoeUid = readPropSafe(foe, 'uid');
+      const foeUid = typeof rawFoeUid === 'string' ? rawFoeUid : '';
+      const foeIntent = intentByActorUid.get(foeUid);
       const rawFoeSkillIds = readPropSafe(foe, 'skillIds');
       const hasSkillIds =
         rawFoeSkillIds !== SAFE_PROP_READ_FAILED && isSafeArray(rawFoeSkillIds);
@@ -10397,8 +10448,8 @@ function simulateUnitSwitchIncoming(
         simBossUid !== null &&
         isRecord(battle.bossState) &&
         isRecord(battle.bossState.charge) &&
-        isNonEmptyUid(foe.uid) &&
-        foe.uid === simBossUid;
+        isNonEmptyUid(foeUid) &&
+        foeUid === simBossUid;
       const isLiveOwnedIntent =
         isForcedSwitch || isBossCharging
           ? hasSkillIds
@@ -10408,17 +10459,24 @@ function simulateUnitSwitchIncoming(
               (!hasAnyLegalOwnedActive && foeIntent.skillId === 'basic_strike'));
       const statuses = buildPreviewStatusMap(foe);
       statuses.delete('pending_echo');
+      const rawFoeMaxHp = readPropSafe(foe, 'maxHp');
+      const rawFoeShield = readPropSafe(foe, 'shield');
+      const rawFoeDef = readPropSafe(foe, 'def');
+      const rawFoeElement = readPropSafe(foe, 'element');
+      const rawFoeRow = readPropSafe(foe, 'row');
+      const rawFoeCharge = readPropSafe(foe, 'charge');
+      const rawFoeHostility = readPropSafe(foe, 'hostility');
       const simEnemy: SimEnemyState = {
         unit: foe,
         slotIndex: i,
         hp: foeHp,
-        maxHp: safeNonNegInt(foe.maxHp, foeHp),
-        shield: safeNonNegInt(foe.shield, 0),
-        def: safeNonNegInt(foe.def, 0),
-        element: foe.element,
-        row: foe.row,
-        charge: safeNonNegInt(foe.charge, 0),
-        hostility: clampIntView(foe.hostility, 0, MAX_SAFE_STAT_VIEW, 0),
+        maxHp: safeNonNegInt(typeof rawFoeMaxHp === 'number' ? rawFoeMaxHp : foeHp, foeHp),
+        shield: safeNonNegInt(typeof rawFoeShield === 'number' ? rawFoeShield : 0, 0),
+        def: safeNonNegInt(typeof rawFoeDef === 'number' ? rawFoeDef : 0, 0),
+        element: isValidElement(rawFoeElement) ? rawFoeElement : 'water',
+        row: rawFoeRow === 'back' ? 'back' : 'front',
+        charge: safeNonNegInt(typeof rawFoeCharge === 'number' ? rawFoeCharge : 0, 0),
+        hostility: clampIntView(typeof rawFoeHostility === 'number' ? rawFoeHostility : 0, 0, MAX_SAFE_STAT_VIEW, 0),
         skillIds: hasSkillIds ? foeSkillIds : EMPTY_SKILL_IDS_VIEW,
         statuses,
         pendingEcho: readClampedStatusStacks(foe, 'pending_echo', MAX_PENDING_ECHO_STACKS_VIEW),
@@ -10426,7 +10484,9 @@ function simulateUnitSwitchIncoming(
         onHitTriggered: false,
       };
       simEnemies.push(simEnemy);
-      simEnemyByUid.set(foe.uid, simEnemy);
+      if (foeUid.length > 0) {
+        simEnemyByUid.set(foeUid, simEnemy);
+      }
     }
 
     const fasterIntents: QualifiedEnemyIntent[] = [];
@@ -19725,7 +19785,7 @@ function computeUnitSwitchForecast(
       const enemiesArr = rawBattleEnemies as readonly unknown[];
       for (let i = 0; i < rawEnemiesScanLen; i += 1) {
         const foe = readOwnArrayElemSafe(enemiesArr, i);
-        if (isRecord(foe) && isLivingHp(foe.hp)) {
+        if (isRecord(foe) && isLivingHp(readPropSafe(foe, 'hp'))) {
           collected.push(foe as unknown as CreatureInstance);
         }
       }
@@ -19739,25 +19799,28 @@ function computeUnitSwitchForecast(
   const explicitFocusEnemy =
     selectedEnemy !== undefined &&
     selectedEnemy !== null &&
-    Number.isFinite(selectedEnemy.hp) &&
-    selectedEnemy.hp > 0
+    isLivingHp(readPropSafe(selectedEnemy, 'hp'))
       ? selectedEnemy
       : null;
 
-  const isSameLivingEnemy = (a: CreatureInstance, b: CreatureInstance): boolean =>
-    a === b || (typeof a.uid === 'string' && a.uid.length > 0 && a.uid === b.uid);
+  const isSameLivingEnemy = (a: CreatureInstance, b: CreatureInstance): boolean => {
+    if (a === b) return true;
+    const aUid = readPropSafe(a, 'uid');
+    const bUid = readPropSafe(b, 'uid');
+    return typeof aUid === 'string' && aUid.length > 0 && aUid === bUid;
+  };
 
-  const hasLivingFrontFoe = livingEnemies.some((e) => e.row === 'front');
+  const hasLivingFrontFoe = livingEnemies.some((e) => readPropSafe(e, 'row') === 'front');
   const pactTargetCandidate =
     typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.length > 0
-      ? livingEnemies.find((e) => e.uid === battle.pactTargetUid)
+      ? livingEnemies.find((e) => readPropSafe(e, 'uid') === battle.pactTargetUid)
       : undefined;
   const frontFoe =
     (pactTargetCandidate !== undefined &&
-    (!hasLivingFrontFoe || pactTargetCandidate.row === 'front')
+    (!hasLivingFrontFoe || readPropSafe(pactTargetCandidate, 'row') === 'front')
       ? pactTargetCandidate
       : undefined) ??
-    livingEnemies.find((e) => e.row === 'front') ??
+    livingEnemies.find((e) => readPropSafe(e, 'row') === 'front') ??
     livingEnemies[0];
 
   const focusEnemy = explicitFocusEnemy ?? frontFoe;
@@ -19823,7 +19886,7 @@ function computeUnitSwitchForecast(
         if (resolveWuXingRelationView(benchUnit.element, foe.element) !== 'advantage') {
           continue;
         }
-        if (hasLivingFrontFoe && foe.row === 'back') {
+        if (hasLivingFrontFoe && readPropSafe(foe, 'row') === 'back') {
           if (backRowAdvantageFoe === undefined) {
             backRowAdvantageFoe = foe;
           }
@@ -19967,7 +20030,10 @@ function computeUnitSwitchForecast(
           : '目标';
     const otherCounterLabel =
       otherCounteringElement !== null ? getElementLabelSafe(otherCounteringElement) : null;
-    const otherCounterScope = otherCounteringFoe?.row === 'back' ? '后排' : '场上';
+    const otherCounterScope =
+      otherCounteringFoe !== undefined && readPropSafe(otherCounteringFoe, 'row') === 'back'
+        ? '后排'
+        : '场上';
     const otherCounterNote =
       otherCounterLabel !== null
         ? `（另受${otherCounterScope}${otherCounterLabel}行克制，受击 1.35×）`
@@ -19993,7 +20059,7 @@ function computeUnitSwitchForecast(
         counteringFoe !== undefined &&
         frontFoe !== undefined &&
         !isSameLivingEnemy(counteringFoe, frontFoe) &&
-        counteringFoe.row === 'back';
+        readPropSafe(counteringFoe, 'row') === 'back';
       const counterPrefix = isBackRowCounter
         ? counterName !== undefined
           ? `受后排${counterLabel}行克制（${counterName}，×1.35）`
@@ -23328,7 +23394,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     const rec = readPropSafe(codexEntries, speciesId);
     if (!isNonArrayObjectSafe(rec)) continue;
     const visual = resolveVisualClanForSpecies(speciesId);
-    const datasetEntry = SPECIES_BY_ID.get(speciesId);
+    const datasetEntry = FROZEN_BUILTIN_SPECIES_FALLBACK_BY_ID.get(speciesId);
     const habitat = formatHabitat(index.habitatBySpecies.get(speciesId));
     const rawSeenCount = readPropSafe(rec, 'seenCount');
     const rawPactedCount = readPropSafe(rec, 'pactedCount');
@@ -23344,7 +23410,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       rarity: datasetEntry?.rarity ?? 'common',
       lore: datasetEntry?.lore ?? '夜谱已录兽影。',
       signatureAffixes: projectCodexDiscoveredAffixes(rec, index),
-      bondHint: datasetEntry?.bondCondition?.description ?? null,
+      bondHint: datasetEntry?.bondHint ?? null,
       ...habitat,
     });
     addedIds.add(speciesId);
@@ -23370,7 +23436,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     if (!isNonArrayObjectSafe(rawMember)) continue;
     const rawSpeciesId = readPropSafe(rawMember, 'speciesId');
     if (typeof rawSpeciesId !== 'string' || addedIds.has(rawSpeciesId)) continue;
-    const datasetEntry = SPECIES_BY_ID.get(rawSpeciesId);
+    const datasetEntry = FROZEN_BUILTIN_SPECIES_FALLBACK_BY_ID.get(rawSpeciesId);
     const habitat = formatHabitat(index.habitatBySpecies.get(rawSpeciesId));
     const rawMemberAffixes = readPropSafe(rawMember, 'affixes');
     const memberAffixScanLen = Math.min(
@@ -23397,7 +23463,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       rarity: datasetEntry?.rarity ?? 'common',
       lore: datasetEntry?.lore ?? '随行入夜的初始结契之兽。',
       signatureAffixes: safeMemberAffixes,
-      bondHint: datasetEntry?.bondCondition?.description ?? null,
+      bondHint: datasetEntry?.bondHint ?? null,
       ...habitat,
     });
     addedIds.add(rawSpeciesId);
@@ -24902,12 +24968,76 @@ function resolveRelativeBearingLabel(dx: number, dy: number): RelativeBearingLab
 const MAX_ENCOUNTERS_WHISPER_SCAN = MAX_DUNGEON_NODE_SCAN_VIEW;
 const WALL_BFS_DETOUR_TOLERANCE = 2;
 const WALL_BFS_BOX_CAPACITY = 2048;
+const WALL_BFS_SINGLE_SOURCE_MAX_CELLS = 4096;
+const WALL_BFS_UNREACHABLE_DIST = 0xffff;
 const WALL_BFS_VISITED = new Uint32Array(WALL_BFS_BOX_CAPACITY);
-const WALL_BFS_QUEUE_X = new Int32Array(WALL_BFS_BOX_CAPACITY);
-const WALL_BFS_QUEUE_Y = new Int32Array(WALL_BFS_BOX_CAPACITY);
-const WALL_BFS_QUEUE_D = new Uint16Array(WALL_BFS_BOX_CAPACITY);
+const WALL_BFS_QUEUE_X = new Int32Array(WALL_BFS_SINGLE_SOURCE_MAX_CELLS);
+const WALL_BFS_QUEUE_Y = new Int32Array(WALL_BFS_SINGLE_SOURCE_MAX_CELLS);
+const WALL_BFS_QUEUE_D = new Uint16Array(WALL_BFS_SINGLE_SOURCE_MAX_CELLS);
+const WALL_BFS_SS_DIST = new Uint16Array(WALL_BFS_SINGLE_SOURCE_MAX_CELLS);
+const WALL_BFS_SS_STAMP = new Uint32Array(WALL_BFS_SINGLE_SOURCE_MAX_CELLS);
 let wallBfsVisitStamp = 0;
+let wallBfsSingleSourceStamp = 0;
 let wallBfsScratchInUse = false;
+
+interface WallBfsStepContext {
+  active: boolean;
+  built: boolean;
+  malformed: boolean;
+  startTile: string | null;
+  rawTiles: readonly unknown[] | null;
+  width: number;
+  height: number;
+  px: number;
+  py: number;
+  stamp: number;
+}
+
+const WALL_BFS_STEP_CTX: WallBfsStepContext = {
+  active: false,
+  built: false,
+  malformed: false,
+  startTile: null,
+  rawTiles: null,
+  width: 0,
+  height: 0,
+  px: -1,
+  py: -1,
+  stamp: 0,
+};
+
+function acquireWallBfsStepContext(): boolean {
+  if (WALL_BFS_STEP_CTX.active) {
+    return false;
+  }
+  WALL_BFS_STEP_CTX.active = true;
+  WALL_BFS_STEP_CTX.built = false;
+  WALL_BFS_STEP_CTX.malformed = false;
+  WALL_BFS_STEP_CTX.startTile = null;
+  WALL_BFS_STEP_CTX.rawTiles = null;
+  WALL_BFS_STEP_CTX.width = 0;
+  WALL_BFS_STEP_CTX.height = 0;
+  WALL_BFS_STEP_CTX.px = -1;
+  WALL_BFS_STEP_CTX.py = -1;
+  WALL_BFS_STEP_CTX.stamp = 0;
+  return true;
+}
+
+function releaseWallBfsStepContext(owned: boolean): void {
+  if (!owned) {
+    return;
+  }
+  WALL_BFS_STEP_CTX.active = false;
+  WALL_BFS_STEP_CTX.built = false;
+  WALL_BFS_STEP_CTX.malformed = false;
+  WALL_BFS_STEP_CTX.startTile = null;
+  WALL_BFS_STEP_CTX.rawTiles = null;
+  WALL_BFS_STEP_CTX.width = 0;
+  WALL_BFS_STEP_CTX.height = 0;
+  WALL_BFS_STEP_CTX.px = -1;
+  WALL_BFS_STEP_CTX.py = -1;
+  WALL_BFS_STEP_CTX.stamp = 0;
+}
 
 function isWalkableDungeonTileKind(tile: string): boolean {
   return tile === 'floor' || tile === 'corridor' || tile === 'stairs_down';
@@ -24955,10 +25085,113 @@ function validateEncounterMoveTiles(
   return rawTiles;
 }
 
+function ensureSingleSourceWallBfsDistMap(
+  rawTiles: readonly unknown[],
+  width: number,
+  height: number,
+  px: number,
+  py: number,
+  startTile: string,
+): number {
+  const ctx = WALL_BFS_STEP_CTX;
+  if (
+    ctx.built &&
+    ctx.rawTiles === rawTiles &&
+    ctx.width === width &&
+    ctx.height === height &&
+    ctx.px === px &&
+    ctx.py === py
+  ) {
+    return ctx.malformed ? -2 : ctx.stamp;
+  }
+  if (wallBfsScratchInUse) {
+    return -2;
+  }
+  wallBfsSingleSourceStamp = (wallBfsSingleSourceStamp + 1) >>> 0;
+  if (wallBfsSingleSourceStamp === 0) {
+    WALL_BFS_SS_STAMP.fill(0);
+    wallBfsSingleSourceStamp = 1;
+  }
+  const stamp = wallBfsSingleSourceStamp;
+  wallBfsScratchInUse = true;
+  let malformed = false;
+  try {
+    let head = 0;
+    let tail = 0;
+    const startIdx = py * width + px;
+    WALL_BFS_SS_STAMP[startIdx] = stamp;
+    WALL_BFS_SS_DIST[startIdx] = 0;
+    WALL_BFS_QUEUE_X[tail] = px;
+    WALL_BFS_QUEUE_Y[tail] = py;
+    WALL_BFS_QUEUE_D[tail] = 0;
+    tail += 1;
+
+    while (head < tail) {
+      const cx = WALL_BFS_QUEUE_X[head]!;
+      const cy = WALL_BFS_QUEUE_Y[head]!;
+      const cd = WALL_BFS_QUEUE_D[head]!;
+      head += 1;
+      const nextDist = cd + 1;
+
+      for (let dir = 0; dir < 4; dir += 1) {
+        const nx = dir === 0 ? cx + 1 : dir === 1 ? cx - 1 : cx;
+        const ny = dir === 2 ? cy + 1 : dir === 3 ? cy - 1 : cy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+          continue;
+        }
+        const nIdx = ny * width + nx;
+        if (WALL_BFS_SS_STAMP[nIdx] === stamp) {
+          continue;
+        }
+        WALL_BFS_SS_STAMP[nIdx] = stamp;
+        const tile = readOwnArrayElemSafe(rawTiles, nIdx);
+        if (typeof tile !== 'string') {
+          WALL_BFS_SS_DIST[nIdx] = WALL_BFS_UNREACHABLE_DIST;
+          malformed = true;
+          break;
+        }
+        if (!isWalkableDungeonTileKind(tile)) {
+          WALL_BFS_SS_DIST[nIdx] = WALL_BFS_UNREACHABLE_DIST;
+          continue;
+        }
+        WALL_BFS_SS_DIST[nIdx] = nextDist;
+        if (tail >= WALL_BFS_SINGLE_SOURCE_MAX_CELLS) {
+          malformed = true;
+          break;
+        }
+        WALL_BFS_QUEUE_X[tail] = nx;
+        WALL_BFS_QUEUE_Y[tail] = ny;
+        WALL_BFS_QUEUE_D[tail] = nextDist;
+        tail += 1;
+      }
+      if (malformed) {
+        break;
+      }
+    }
+  } finally {
+    wallBfsScratchInUse = false;
+  }
+  ctx.built = true;
+  ctx.malformed = malformed;
+  ctx.startTile = startTile;
+  ctx.rawTiles = rawTiles;
+  ctx.width = width;
+  ctx.height = height;
+  ctx.px = px;
+  ctx.py = py;
+  ctx.stamp = stamp;
+  return malformed ? -2 : stamp;
+}
+
 /**
  * Computes bounded 4-neighbor walkable path distance from `playerPt` to `(toX, toY)`
  * within `directDist + WALL_BFS_DETOUR_TOLERANCE`, using a zero-alloc scratch buffer
  * (`WALL_BFS_BOX_CAPACITY = 2048`, covering every `directDist <= 84` and full dungeon diagonals).
+ *
+ * When a per-step `WALL_BFS_STEP_CTX` is active on grids with `width * height <= 4096`,
+ * computes a single-source BFS distance map from `playerPt` at most once per projection/step
+ * so dense 256-event / 256-encounter steps stay strictly O(width * height) (~0.2ms) with zero
+ * cross-call caching on mutable `rawTiles`.
  *
  * Returns:
  * - `>= 0` (or `+Infinity` when `playerPt === null`): reachable / not wall-separated.
@@ -24983,7 +25216,19 @@ function resolveEncounterMoveWalkDist(
   }
   const px = playerPt.x;
   const py = playerPt.y;
-  const startTile = readOwnArrayElemSafe(rawTiles, py * width + px);
+  const ctx = WALL_BFS_STEP_CTX;
+  const hasMatchingStartCache =
+    ctx.active &&
+    ctx.built &&
+    ctx.startTile !== null &&
+    ctx.rawTiles === rawTiles &&
+    ctx.width === width &&
+    ctx.height === height &&
+    ctx.px === px &&
+    ctx.py === py;
+  const startTile = hasMatchingStartCache
+    ? ctx.startTile!
+    : readOwnArrayElemSafe(rawTiles, py * width + px);
   if (typeof startTile !== 'string') {
     return -2;
   }
@@ -25022,6 +25267,27 @@ function resolveEncounterMoveWalkDist(
     return -2;
   }
   const maxWalkDist = directDist + WALL_BFS_DETOUR_TOLERANCE;
+
+  // Fast O(1)-lookup per-step single-source BFS path for grids <= 4096 cells.
+  // Proof of exact equivalence with the 1-tile padded bounding-box BFS:
+  // any 4-neighbor path deviating by k >= 2 tiles outside [min(px,toX)..max(px,toX)]
+  // or [min(py,toY)..max(py,toY)] incurs >= +2k >= +4 extra steps, exceeding directDist + 2.
+  const gridCells = width * height;
+  if (ctx.active && gridCells > 0 && gridCells <= WALL_BFS_SINGLE_SOURCE_MAX_CELLS) {
+    const ssStamp = ensureSingleSourceWallBfsDistMap(rawTiles, width, height, px, py, startTile);
+    if (ssStamp < 0) {
+      return -2;
+    }
+    const targetIdx = toY * width + toX;
+    if (WALL_BFS_SS_STAMP[targetIdx] !== ssStamp) {
+      return -1;
+    }
+    const dist = WALL_BFS_SS_DIST[targetIdx]!;
+    if (dist === WALL_BFS_UNREACHABLE_DIST || dist > maxWalkDist) {
+      return -1;
+    }
+    return dist;
+  }
 
   wallBfsVisitStamp = (wallBfsVisitStamp + 1) >>> 0;
   if (wallBfsVisitStamp === 0) {
@@ -25568,38 +25834,43 @@ function formatCollapsedEncounterMovesWhisper(
   const anonymous: ResolvedEncounterMoveCandidate[] = [];
   const scanCount =
     preReadScanCount !== undefined ? preReadScanCount : resolveBoundedEventScanCount(lastEvents);
-  for (let i = 0; i < scanCount; i += 1) {
-    if (readEventTypeAt(lastEvents, i, preReadEvTypes) !== 'encounter_moved') {
-      continue;
+  const ownedBfsCtx = acquireWallBfsStepContext();
+  try {
+    for (let i = 0; i < scanCount; i += 1) {
+      if (readEventTypeAt(lastEvents, i, preReadEvTypes) !== 'encounter_moved') {
+        continue;
+      }
+      let ev: unknown;
+      try {
+        ev = lastEvents[i];
+      } catch {
+        continue;
+      }
+      if (!isNonArrayObjectSafe(ev)) {
+        continue;
+      }
+      let candidate: ResolvedEncounterMoveCandidate | null;
+      try {
+        candidate = resolveEncounterMoveCandidate(
+          ev as unknown as Extract<SimEvent, { readonly type: 'encounter_moved' }>,
+          state,
+          index,
+          i,
+        );
+      } catch {
+        continue;
+      }
+      if (candidate === null) {
+        continue;
+      }
+      if (candidate.encounterKey.length > 0) {
+        byId.set(candidate.encounterKey, candidate);
+      } else {
+        anonymous.push(candidate);
+      }
     }
-    let ev: unknown;
-    try {
-      ev = lastEvents[i];
-    } catch {
-      continue;
-    }
-    if (!isNonArrayObjectSafe(ev)) {
-      continue;
-    }
-    let candidate: ResolvedEncounterMoveCandidate | null;
-    try {
-      candidate = resolveEncounterMoveCandidate(
-        ev as unknown as Extract<SimEvent, { readonly type: 'encounter_moved' }>,
-        state,
-        index,
-        i,
-      );
-    } catch {
-      continue;
-    }
-    if (candidate === null) {
-      continue;
-    }
-    if (candidate.encounterKey.length > 0) {
-      byId.set(candidate.encounterKey, candidate);
-    } else {
-      anonymous.push(candidate);
-    }
+  } finally {
+    releaseWallBfsStepContext(ownedBfsCtx);
   }
   const candidates: ResolvedEncounterMoveCandidate[] = [...byId.values(), ...anonymous];
   if (candidates.length === 0) {
@@ -25804,10 +26075,8 @@ function resolveSafeWhisperEnemyName(
   }
   const fromPack = index.speciesById.get(trimmed);
   const fromPackName = isNonArrayObjectSafe(fromPack) ? readPropSafe(fromPack, 'name') : undefined;
-  const fallbackDef = SPECIES_BY_ID.get(trimmed);
-  const fallbackName = isNonArrayObjectSafe(fallbackDef)
-    ? readPropSafe(fallbackDef, 'name')
-    : undefined;
+  const fallbackDef = FROZEN_BUILTIN_SPECIES_FALLBACK_BY_ID.get(trimmed);
+  const fallbackName = fallbackDef !== undefined ? fallbackDef.name : undefined;
   const rawName =
     typeof fromPackName === 'string' && fromPackName.trim().length > 0
       ? fromPackName
@@ -26201,12 +26470,9 @@ function resolveBattleUnitSpeciesLabelSafe(
   if (typeof rawPackName === 'string' && rawPackName.trim().length > 0) {
     candidateName = rawPackName;
   } else {
-    const fallbackDef = SPECIES_BY_ID.get(trimmedSpeciesId);
-    const fallbackName = isNonArrayObjectSafe(fallbackDef)
-      ? readPropSafe(fallbackDef, 'name')
-      : undefined;
-    if (typeof fallbackName === 'string' && fallbackName.trim().length > 0) {
-      candidateName = fallbackName;
+    const fallbackDef = FROZEN_BUILTIN_SPECIES_FALLBACK_BY_ID.get(trimmedSpeciesId);
+    if (fallbackDef !== undefined && fallbackDef.name.trim().length > 0) {
+      candidateName = fallbackDef.name;
     } else {
       const resolved = resolveSpeciesDisplayName(trimmedSpeciesId);
       if (resolved === trimmedSpeciesId || resolved === '未知异兽') {
@@ -27838,7 +28104,11 @@ function isEotDotThinShieldBreak(
       }
     }
   }
-  if (brokenFoe === undefined || !Number.isFinite(brokenFoe.hp) || brokenFoe.hp <= 0) {
+  if (brokenFoe === undefined) {
+    return false;
+  }
+  const brokenFoeHp = readPropSafe(brokenFoe, 'hp');
+  if (!isLivingHp(brokenFoeHp)) {
     return false;
   }
   const scanCount =
@@ -30570,9 +30840,11 @@ function snapshotEnemyWithScalars(
   enemy: CreatureInstance,
   weakness: number,
   hostility: number,
-  hp: number = enemy.hp,
+  hp?: number,
   index?: ContentIndex,
 ): CreatureInstance {
+  const rawHpVal = hp !== undefined ? hp : readPropSafe(enemy, 'hp');
+  const safeHp = typeof rawHpVal === 'number' && Number.isFinite(rawHpVal) ? rawHpVal : 0;
   const rawPowerScaleBp = readPropSafe(enemy, 'powerScaleBp');
   const powerScaleBp =
     typeof rawPowerScaleBp === 'number' && Number.isFinite(rawPowerScaleBp)
@@ -30594,31 +30866,59 @@ function snapshotEnemyWithScalars(
     rawElement === 'earth'
       ? rawElement
       : 'water';
+  const rawUid = readPropSafe(enemy, 'uid');
+  const safeUid = typeof rawUid === 'string' ? rawUid : '';
+  const rawSpeciesId = readPropSafe(enemy, 'speciesId');
+  const safeSpeciesId = typeof rawSpeciesId === 'string' ? rawSpeciesId : '';
+  const rawClan = readPropSafe(enemy, 'clan');
+  const safeClan: Clan = sanitizeClan(rawClan, safeSpeciesId, index);
+  const rawRow = readPropSafe(enemy, 'row');
+  const safeRow: BattleRow = rawRow === 'back' ? 'back' : 'front';
+  const rawLevel = readPropSafe(enemy, 'level');
+  const safeLevel = typeof rawLevel === 'number' && Number.isFinite(rawLevel) ? rawLevel : 1;
+  const rawShield = readPropSafe(enemy, 'shield');
+  const safeShield = typeof rawShield === 'number' && Number.isFinite(rawShield) ? rawShield : 0;
+  const rawAtk = readPropSafe(enemy, 'atk');
+  const safeAtk = typeof rawAtk === 'number' && Number.isFinite(rawAtk) ? rawAtk : 0;
+  const rawDef = readPropSafe(enemy, 'def');
+  const safeDef = typeof rawDef === 'number' && Number.isFinite(rawDef) ? rawDef : 0;
+  const rawSpd = readPropSafe(enemy, 'spd');
+  const safeSpd = typeof rawSpd === 'number' && Number.isFinite(rawSpd) ? rawSpd : 0;
   const rawSkillIds = readPropSafe(enemy, 'skillIds');
   const safeSkillIds: readonly string[] =
     rawSkillIds !== SAFE_PROP_READ_FAILED && isSafeArray(rawSkillIds)
       ? (rawSkillIds as readonly string[])
       : EMPTY_SKILL_IDS_VIEW;
+  const rawAffixes = readPropSafe(enemy, 'affixes');
+  const safeAffixes: readonly string[] =
+    rawAffixes !== SAFE_PROP_READ_FAILED && isSafeArray(rawAffixes)
+      ? (rawAffixes as readonly string[])
+      : EMPTY_SKILL_IDS_VIEW;
+  const rawStatuses = readPropSafe(enemy, 'statuses');
+  const safeStatuses: CreatureInstance['statuses'] =
+    rawStatuses !== SAFE_PROP_READ_FAILED && isSafeArray(rawStatuses)
+      ? (rawStatuses as CreatureInstance['statuses'])
+      : EMPTY_CREATURE_STATUS_LIST_VIEW;
   return {
-    uid: enemy.uid,
-    speciesId: enemy.speciesId,
+    uid: safeUid,
+    speciesId: safeSpeciesId,
     element: safeElement,
-    clan: enemy.clan,
-    row: enemy.row,
-    level: enemy.level,
-    hp,
+    clan: safeClan,
+    row: safeRow,
+    level: safeLevel,
+    hp: safeHp,
     maxHp: safeMaxHp,
-    shield: enemy.shield,
-    atk: enemy.atk,
-    def: enemy.def,
-    spd: enemy.spd,
+    shield: safeShield,
+    atk: safeAtk,
+    def: safeDef,
+    spd: safeSpd,
     charge: safeCharge,
     maxCharge: rawMaxCharge !== null ? rawMaxCharge : Number.NaN,
     weakness,
     hostility,
     skillIds: safeSkillIds,
-    affixes: enemy.affixes,
-    statuses: enemy.statuses,
+    affixes: safeAffixes,
+    statuses: safeStatuses,
     ...(powerScaleBp !== undefined ? { powerScaleBp } : {}),
   };
 }
@@ -34762,19 +35062,23 @@ function projectBattle(
   }
   const firstValidEnemy = rawEnemies[0] ?? null;
   const foeRawHp: number[] = new Array<number>(rawEnemies.length);
+  const foeSafeUid: string[] = new Array<string>(rawEnemies.length);
   let livingEnemyCount = 0;
   let livingFrontIdx = -1;
   let firstLivingIdx = -1;
   for (let i = 0; i < rawEnemies.length; i += 1) {
     const enemy = rawEnemies[i]!;
-    const hpVal = enemy.hp;
+    const rawHp = readPropSafe(enemy, 'hp');
+    const hpVal = typeof rawHp === 'number' ? rawHp : Number.NaN;
     foeRawHp[i] = hpVal;
+    const rawUid = readPropSafe(enemy, 'uid');
+    foeSafeUid[i] = typeof rawUid === 'string' ? rawUid : '';
     if (isLivingHp(hpVal)) {
       livingEnemyCount += 1;
       if (firstLivingIdx < 0) {
         firstLivingIdx = i;
       }
-      if (livingFrontIdx < 0 && enemy.row === 'front') {
+      if (livingFrontIdx < 0 && readPropSafe(enemy, 'row') === 'front') {
         livingFrontIdx = i;
       }
     }
@@ -34785,7 +35089,7 @@ function projectBattle(
   let defaultRawPactTarget: CreatureInstance | null = null;
   if (isNonEmptyUid(rawPactTargetUid)) {
     for (let i = 0; i < rawEnemies.length; i += 1) {
-      if (rawEnemies[i]!.uid === rawPactTargetUid && isLivingHp(foeRawHp[i])) {
+      if (foeSafeUid[i] === rawPactTargetUid && isLivingHp(foeRawHp[i])) {
         defaultRawPactTarget = rawEnemies[i]!;
         break;
       }
@@ -34810,10 +35114,19 @@ function projectBattle(
 
   const rawPactTarget = selectedLivingEnemy ?? defaultRawPactTarget;
 
-  const isSameEnemy = (a: CreatureInstance | null, b: CreatureInstance | null): boolean =>
-    a !== null &&
-    b !== null &&
-    (a === b || (isNonEmptyUid(a.uid) && isNonEmptyUid(b.uid) && a.uid === b.uid));
+  const readEnemyUidSafe = (candidate: CreatureInstance | null): string => {
+    if (candidate === null) return '';
+    const u = readPropSafe(candidate, 'uid');
+    return typeof u === 'string' ? u : '';
+  };
+
+  const isSameEnemy = (a: CreatureInstance | null, b: CreatureInstance | null): boolean => {
+    if (a === null || b === null) return false;
+    if (a === b) return true;
+    const aUid = readEnemyUidSafe(a);
+    const bUid = readEnemyUidSafe(b);
+    return isNonEmptyUid(aUid) && isNonEmptyUid(bUid) && aUid === bUid;
+  };
 
   const hasBossState = isRecord(battle.bossState);
   const bossUid = resolveBossUid(battle.bossState);
@@ -34831,17 +35144,18 @@ function projectBattle(
       return false;
     }
     if (hasBossState) {
-      return bossUid !== null && isNonEmptyUid(candidate.uid) && candidate.uid === bossUid;
+      const candUid = readEnemyUidSafe(candidate);
+      return bossUid !== null && isNonEmptyUid(candUid) && candUid === bossUid;
     }
     return isSameEnemy(firstValidEnemy, candidate);
   };
-  const isEnemyPhaseLocked = (candidate: CreatureInstance | null): boolean =>
-    hasBossState &&
-    bossUid !== null &&
-    candidate !== null &&
-    isNonEmptyUid(candidate.uid) &&
-    candidate.uid === bossUid &&
-    bossPhaseForLock < bossMaxPhasesForLock;
+  const isEnemyPhaseLocked = (candidate: CreatureInstance | null): boolean => {
+    if (!hasBossState || bossUid === null || candidate === null) {
+      return false;
+    }
+    const candUid = readEnemyUidSafe(candidate);
+    return isNonEmptyUid(candUid) && candUid === bossUid && bossPhaseForLock < bossMaxPhasesForLock;
+  };
 
   const pactFactors = battle.pactFactors;
 
@@ -34852,7 +35166,9 @@ function projectBattle(
   const safeEnemyByRawEnemy = new Map<CreatureInstance, CreatureInstance>();
   const foes: UnitView[] = rawEnemies.map((enemy, idx) => {
     const isBossUnit = isBossEnemy(enemy);
-    const speciesDef = index.speciesById.get(enemy.speciesId);
+    const rawEnemySpeciesId = readPropSafe(enemy, 'speciesId');
+    const speciesDef =
+      typeof rawEnemySpeciesId === 'string' ? index.speciesById.get(rawEnemySpeciesId) : undefined;
     const rawSpBondCond = isNonArrayObjectSafe(speciesDef)
       ? readPropSafe(speciesDef, 'bondCondition')
       : undefined;
@@ -34868,8 +35184,10 @@ function projectBattle(
         : undefined) ??
       safeSpBondCond ??
       (isBossUnit ? { kind: 'shield_broken' } : undefined);
-    const rawEnemyWeakness = enemy.weakness;
-    const rawEnemyHostility = enemy.hostility;
+    const rawWeakRead = readPropSafe(enemy, 'weakness');
+    const rawHostRead = readPropSafe(enemy, 'hostility');
+    const rawEnemyWeakness = typeof rawWeakRead === 'number' ? rawWeakRead : 0;
+    const rawEnemyHostility = typeof rawHostRead === 'number' ? rawHostRead : 0;
     foeRawWeakness.push(rawEnemyWeakness);
     foeRawHostility.push(rawEnemyHostility);
     const safeEnemy = snapshotEnemyWithScalars(
@@ -35786,15 +36104,17 @@ function resolveKnownBattleEnemyName(
       continue;
     }
     const enemy = rawEnemy as unknown as CreatureInstance;
+    const rawEnemyUid = readPropSafe(enemy, 'uid');
+    const rawEnemySp = readPropSafe(enemy, 'speciesId');
     if (
-      (excludeUid != null && enemy.uid === excludeUid) ||
-      typeof enemy.speciesId !== 'string' ||
-      enemy.speciesId.trim().length === 0
+      (excludeUid != null && rawEnemyUid === excludeUid) ||
+      typeof rawEnemySp !== 'string' ||
+      rawEnemySp.trim().length === 0
     ) {
       continue;
     }
-    const isAlive = Number.isFinite(enemy.hp) && enemy.hp > 0;
-    const isFront = enemy.row === 'front';
+    const isAlive = isLivingHp(readPropSafe(enemy, 'hp'));
+    const isFront = readPropSafe(enemy, 'row') === 'front';
     if (isAlive && isFront) {
       livingFront.push(enemy);
     } else if (isAlive) {
@@ -35808,8 +36128,12 @@ function resolveKnownBattleEnemyName(
   ordered.push(...livingFront, ...livingOther, ...faintedFront, ...faintedOther);
   for (const enemy of ordered) {
     const speciesId = enemy.speciesId.trim();
+    const packSp = index.speciesById.get(speciesId);
+    const packName = isNonArrayObjectSafe(packSp) ? readPropSafe(packSp, 'name') : undefined;
     const rawKnownName =
-      index.speciesById.get(speciesId)?.name ?? SPECIES_BY_ID.get(speciesId)?.name ?? null;
+      typeof packName === 'string' && packName.trim().length > 0
+        ? packName
+        : (FROZEN_BUILTIN_SPECIES_FALLBACK_BY_ID.get(speciesId)?.name ?? null);
     if (typeof rawKnownName === 'string') {
       const trimmed = rawKnownName.trim();
       if (trimmed.length > 0) {
@@ -35887,8 +36211,14 @@ function resolveAdjacentEncounterEnemyName(state: RunState, index: ContentIndex)
   if (bestSpeciesId === null) {
     return null;
   }
+  const bestPackSp = index.speciesById.get(bestSpeciesId);
+  const bestPackName = isNonArrayObjectSafe(bestPackSp)
+    ? readPropSafe(bestPackSp, 'name')
+    : undefined;
   const rawKnownName =
-    index.speciesById.get(bestSpeciesId)?.name ?? SPECIES_BY_ID.get(bestSpeciesId)?.name ?? null;
+    typeof bestPackName === 'string' && bestPackName.trim().length > 0
+      ? bestPackName
+      : (FROZEN_BUILTIN_SPECIES_FALLBACK_BY_ID.get(bestSpeciesId)?.name ?? null);
   if (typeof rawKnownName === 'string') {
     const trimmed = rawKnownName.trim();
     if (trimmed.length > 0) {
@@ -38374,6 +38704,7 @@ function projectPartyUnits(
   );
   const livingBattleEnemies: CreatureInstance[] = [];
   let requestedEnemy: CreatureInstance | undefined;
+  let requestedEnemyLiving = false;
   let backRowEnemyTarget: CreatureInstance | undefined;
   if (battleEnemiesScanLen > 0) {
     const enemiesArr = rawBattleEnemies as readonly unknown[];
@@ -38383,18 +38714,21 @@ function projectPartyUnits(
         continue;
       }
       const foe = elem as unknown as CreatureInstance;
+      const foeHp = readPropSafe(foe, 'hp');
+      const foeIsLiving = isLivingHp(foeHp);
       if (ei === selectedTargetIndex) {
         requestedEnemy = foe;
+        requestedEnemyLiving = foeIsLiving;
       }
-      if (isLivingHp(foe.hp)) {
+      if (foeIsLiving) {
         livingBattleEnemies.push(foe);
-        if (backRowEnemyTarget === undefined && foe.row === 'back') {
+        if (backRowEnemyTarget === undefined && readPropSafe(foe, 'row') === 'back') {
           backRowEnemyTarget = foe;
         }
       }
     }
   }
-  const hasExplicitTarget = requestedEnemy !== undefined && isLivingHp(requestedEnemy.hp);
+  const hasExplicitTarget = requestedEnemy !== undefined && requestedEnemyLiving;
   const primaryEnemyTarget = hasExplicitTarget ? requestedEnemy : livingBattleEnemies[0];
   if (backRowEnemyTarget === undefined) {
     backRowEnemyTarget = primaryEnemyTarget;
@@ -39481,6 +39815,7 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
         : preReadLastEvents !== undefined
           ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
           : acquireBoundedLastEventsSnapshotFromState(state);
+      const ownedBfsCtx = acquireWallBfsStepContext();
       try {
         const lastEvents: readonly (SimEvent | undefined)[] =
           localEventsSnap !== null ? localEventsSnap.events : preReadLastEvents!;
@@ -39644,6 +39979,7 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
         held = null;
         return finalize(rawWhisper);
       } finally {
+        releaseWallBfsStepContext(ownedBfsCtx);
         if (localEventsSnap !== null) {
           releaseBoundedLastEventsSnapshot(localEventsSnap);
         }
@@ -40285,44 +40621,51 @@ export function createLiveViewModelSource(
         relicCache.version === explorePartyCache.relicsVersion && index === explorePartyCache.indexRef &&
         Object.is(activePartyIndex, explorePartyCache.activeIndex) && walkExplorePartySnap(partyMembers, explorePartyCache.snap, null);
       const snap = ensureTickEventsSnapshot();
-      const nextVmRaw = projectWithIndex(
-        state,
-        index,
-        audioMuted,
-        effectiveTargetIndex,
-        cachedDungeonView,
-        cachedCodexView,
-        activeBattle !== null ? cachedSwitchSimByBenchUnit : undefined,
-        currentMeta,
-        terminalBattleEnemies,
-        nextPactPartyUnchanged,
-        audioMixer,
-        terminalBattleWasBoss,
-        terminalBattleBossArchetypeId,
-        { ...(partyHit ? { party: explorePartyCache.party! } : {}), relics: relicCache.relics!, synergyEval: relicCache.synergyEval, relicSynergies: relicCache.synergies },
-        terminalBattleEnrageStacks,
-        terminalBattleBossUid,
-        terminalBattleBossChargesInterrupted,
-        terminalBattleBossUltimatesUnleashed,
-        terminalBattleWasEliteTrial,
-        terminalBattleAllowFlee,
-        terminalBattleEncounterId,
-        undefined,
-        floorThemeEnabled,
-        snap.events,
-        snap.evTypes,
-        snap.scanCount,
-      );
-      const rawLatestEventLine = nextVmRaw.latestEventLine ?? null;
-      const resolvedLatestEventLine = exploreWhisperHold.resolve(
-        state,
-        rawLatestEventLine,
-        false,
-        floorThemeEnabled,
-        snap.events,
-        snap.evTypes,
-        snap.scanCount,
-      );
+      const ownedStepBfsCtx = acquireWallBfsStepContext();
+      let nextVmRaw: UiViewModel;
+      let resolvedLatestEventLine: string | null;
+      try {
+        nextVmRaw = projectWithIndex(
+          state,
+          index,
+          audioMuted,
+          effectiveTargetIndex,
+          cachedDungeonView,
+          cachedCodexView,
+          activeBattle !== null ? cachedSwitchSimByBenchUnit : undefined,
+          currentMeta,
+          terminalBattleEnemies,
+          nextPactPartyUnchanged,
+          audioMixer,
+          terminalBattleWasBoss,
+          terminalBattleBossArchetypeId,
+          { ...(partyHit ? { party: explorePartyCache.party! } : {}), relics: relicCache.relics!, synergyEval: relicCache.synergyEval, relicSynergies: relicCache.synergies },
+          terminalBattleEnrageStacks,
+          terminalBattleBossUid,
+          terminalBattleBossChargesInterrupted,
+          terminalBattleBossUltimatesUnleashed,
+          terminalBattleWasEliteTrial,
+          terminalBattleAllowFlee,
+          terminalBattleEncounterId,
+          undefined,
+          floorThemeEnabled,
+          snap.events,
+          snap.evTypes,
+          snap.scanCount,
+        );
+        const rawLatestEventLine = nextVmRaw.latestEventLine ?? null;
+        resolvedLatestEventLine = exploreWhisperHold.resolve(
+          state,
+          rawLatestEventLine,
+          false,
+          floorThemeEnabled,
+          snap.events,
+          snap.evTypes,
+          snap.scanCount,
+        );
+      } finally {
+        releaseWallBfsStepContext(ownedStepBfsCtx);
+      }
       const nextVm =
         resolvedLatestEventLine === (nextVmRaw.latestEventLine ?? null)
           ? nextVmRaw
