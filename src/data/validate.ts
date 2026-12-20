@@ -65,17 +65,34 @@ export const STAT_BUDGET_BOUNDS: Readonly<Record<Rarity, readonly [number, numbe
 });
 
 export function computeStatBudget(stats: BaseStats): number {
+  if (stats === null || typeof stats !== 'object') {
+    return Number.NaN;
+  }
+  let hp: unknown;
+  let atk: unknown;
+  let def: unknown;
+  let spd: unknown;
+  try {
+    hp = stats.hp;
+    atk = stats.atk;
+    def = stats.def;
+    spd = stats.spd;
+  } catch {
+    return Number.NaN;
+  }
   if (
-    stats === null ||
-    typeof stats !== 'object' ||
-    !Number.isFinite(stats.hp) ||
-    !Number.isFinite(stats.atk) ||
-    !Number.isFinite(stats.def) ||
-    !Number.isFinite(stats.spd)
+    typeof hp !== 'number' ||
+    typeof atk !== 'number' ||
+    typeof def !== 'number' ||
+    typeof spd !== 'number' ||
+    !Number.isFinite(hp) ||
+    !Number.isFinite(atk) ||
+    !Number.isFinite(def) ||
+    !Number.isFinite(spd)
   ) {
     return Number.NaN;
   }
-  return Math.round(stats.hp / 4 + stats.atk * 2 + stats.def * 2 + stats.spd * 1.5);
+  return Math.round(hp / 4 + atk * 2 + def * 2 + spd * 1.5);
 }
 
 export interface ValidationIssue {
@@ -154,8 +171,23 @@ const RELIC_INTEGER_MODIFIER_TYPES: ReadonlySet<RelicModifier['type']> = new Set
   'weakness_on_break',
 ]);
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isRecord<T>(value: T): value is NonNullable<T> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function safeDisplay(value: unknown): string {
@@ -189,36 +221,47 @@ function safeDisplay(value: unknown): string {
 }
 
 function isSparseArray(arr: readonly unknown[]): boolean {
-  const len = arr.length;
-  if (len === 0) {
-    return false;
-  }
-  const keys = Object.keys(arr);
-  if (keys.length < len) {
-    return true;
-  }
-  // ES OrdinaryOwnPropertyKeys orders all integer array indices (< 2^32 - 1) first in ascending numeric
-  // order before expando keys. Since keys.length >= len here, this loop is O(populated keys) and also
-  // catches sparse arrays padded with expando properties.
-  for (let i = 0; i < len; i += 1) {
-    if (keys[i] !== String(i)) {
+  try {
+    const len = arr.length;
+    if (len === 0) {
+      return false;
+    }
+    const keys = Object.keys(arr);
+    if (keys.length < len) {
       return true;
     }
+    // ES OrdinaryOwnPropertyKeys orders all integer array indices (< 2^32 - 1) first in ascending numeric
+    // order before expando keys. Since keys.length >= len here, this loop is O(populated keys) and also
+    // catches sparse arrays padded with expando properties.
+    for (let i = 0; i < len; i += 1) {
+      if (keys[i] !== String(i)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
   }
-  return false;
 }
 
 function hasOnlyNonEmptyStrings(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length === 0 || isSparseArray(value)) {
+  if (!safeIsArray(value)) {
     return false;
   }
-  for (let k = 0; k < value.length; k += 1) {
-    const item: unknown = value[k];
-    if (typeof item !== 'string' || item.trim().length === 0) {
+  try {
+    if (value.length === 0 || isSparseArray(value)) {
       return false;
     }
+    for (let k = 0; k < value.length; k += 1) {
+      const item: unknown = value[k];
+      if (typeof item !== 'string' || item.trim().length === 0) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
 const TARGET_SET: ReadonlySet<string> = new Set(SKILL_TARGETS);
 const RELIC_CATEGORY_SET: ReadonlySet<string> = new Set(['combat', 'dungeon', 'bond']);
@@ -302,6 +345,9 @@ function buildForbiddenRules(): readonly ForbiddenRule[] {
 const FORBIDDEN_RULES: readonly ForbiddenRule[] = buildForbiddenRules();
 
 export function findForbiddenTerm(text: string): string | null {
+  if (typeof text !== 'string') {
+    return null;
+  }
   for (const rule of FORBIDDEN_RULES) {
     if (rule.pattern.test(text)) {
       return rule.label;
@@ -341,7 +387,14 @@ function scanStringsRecursively(
         continue;
       }
       seen.add(value);
-      if (Array.isArray(value)) {
+      let isArr: boolean;
+      try {
+        isArr = Array.isArray(value);
+      } catch {
+        addError('INVALID_ENTRY', path, `Failed to inspect object at ${path}.`);
+        continue;
+      }
+      if (isArr) {
         // Iterate only populated own keys via Object.keys to avoid O(array.length) sparse-array CPU DoS.
         // Push in reverse order so DFS traversal preserves left-to-right ordering.
         let keys: string[];
@@ -581,7 +634,12 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         addError('INVALID_ENTRY', String(name), `Sparse array is not allowed at ${String(name)}.`);
         return [];
       }
-      return value as readonly T[];
+      const len = value.length;
+      const snapshot: T[] = [];
+      for (let i = 0; i < len; i += 1) {
+        snapshot.push(value[i] as T);
+      }
+      return snapshot;
     } catch {
       addError('INVALID_ENTRY', String(name), `Reading dataset.${String(name)} threw an error.`);
       return [];
@@ -755,7 +813,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       }
     }
 
-    if (!Array.isArray(skill.effects) || skill.effects.length === 0) {
+    if (!safeIsArray(skill.effects) || skill.effects.length === 0) {
       addError('EMPTY_SKILL_EFFECTS', `${basePath}.effects`, `Skill "${skillIdLabel}" must define at least 1 effect.`);
       continue;
     }
@@ -1124,7 +1182,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
 
     // Validate species skill references and anti-deadlock invariant
-    const skillIdsArr = Array.isArray(sp.skillIds) ? sp.skillIds : null;
+    const skillIdsArr = safeIsArray(sp.skillIds) ? sp.skillIds : null;
     const skillIdsSparse = skillIdsArr !== null && isSparseArray(skillIdsArr);
     if (skillIdsSparse) {
       addError('INVALID_ENTRY', `${basePath}.skillIds`, `Sparse array is not allowed at ${basePath}.skillIds.`);
@@ -1409,14 +1467,19 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     if (typeof enc.name !== 'string' || enc.name.trim().length === 0) {
       addError('INVALID_ENCOUNTER_NAME', `${basePath}.name`, `Encounter "${encIdLabel}" must have a non-empty name.`);
     }
-    if (!ENCOUNTER_KIND_SET.has(enc.kind)) {
+    const encKind = enc.kind;
+    const encAllowEvade = enc.allowEvade;
+    const encIdRaw = enc.id;
+    const floorMin = enc.floorMin;
+    const floorMax = enc.floorMax;
+    if (!ENCOUNTER_KIND_SET.has(encKind)) {
       addError(
         'INVALID_ENCOUNTER_KIND',
         `${basePath}.kind`,
-        `Encounter "${encIdLabel}" has invalid kind "${safeDisplay(enc.kind)}".`,
+        `Encounter "${encIdLabel}" has invalid kind "${safeDisplay(encKind)}".`,
       );
     }
-    const floorMinValid = Number.isInteger(enc.floorMin) && enc.floorMin >= 1 && enc.floorMin <= MAX_VALID_FLOOR;
+    const floorMinValid = Number.isInteger(floorMin) && floorMin >= 1 && floorMin <= MAX_VALID_FLOOR;
     if (!floorMinValid) {
       addError(
         'INVALID_FLOOR_RANGE',
@@ -1425,20 +1488,21 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       );
     }
     const floorMaxValid =
-      Number.isInteger(enc.floorMax) &&
-      enc.floorMax >= 1 &&
-      enc.floorMax <= MAX_VALID_FLOOR &&
-      (!floorMinValid || enc.floorMax >= enc.floorMin);
+      Number.isInteger(floorMax) &&
+      floorMax >= 1 &&
+      floorMax <= MAX_VALID_FLOOR &&
+      (!floorMinValid || floorMax >= floorMin);
     if (!floorMaxValid) {
       addError(
         'INVALID_FLOOR_RANGE',
         `${basePath}.floorMax`,
         `Encounter "${encIdLabel}" floorMax must be integer in [floorMin, ${String(MAX_VALID_FLOOR)}].`,
       );
-    } else if (floorMinValid && enc.floorMax > maxFloor) {
-      maxFloor = enc.floorMax;
+    } else if (floorMinValid && floorMax > maxFloor) {
+      maxFloor = Math.min(floorMax, MAX_VALID_FLOOR);
     }
-    const weightValid = Number.isInteger(enc.weight) && enc.weight >= 1 && enc.weight <= MAX_ENCOUNTER_WEIGHT;
+    const encWeight = enc.weight;
+    const weightValid = Number.isInteger(encWeight) && encWeight >= 1 && encWeight <= MAX_ENCOUNTER_WEIGHT;
     if (!weightValid) {
       addError(
         'INVALID_ENCOUNTER_WEIGHT',
@@ -1446,11 +1510,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         `Encounter "${encIdLabel}" weight must be an integer in [1, ${String(MAX_ENCOUNTER_WEIGHT)}].`,
       );
     }
-    if (typeof enc.allowEvade !== 'boolean') {
+    if (typeof encAllowEvade !== 'boolean') {
       addError(
         'INVALID_ALLOW_EVADE',
         `${basePath}.allowEvade`,
-        `Encounter "${encIdLabel}" allowEvade must be a boolean, got ${safeDisplay(enc.allowEvade)}.`,
+        `Encounter "${encIdLabel}" allowEvade must be a boolean, got ${safeDisplay(encAllowEvade)}.`,
       );
     }
     if (
@@ -1464,7 +1528,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         `Encounter "${encIdLabel}" rewardRelicChoices must be an integer in [0, ${String(MAX_REWARD_RELIC_CHOICES)}], got ${safeDisplay(enc.rewardRelicChoices)}.`,
       );
     }
-    if (!Array.isArray(enc.enemies) || enc.enemies.length === 0) {
+    if (!safeIsArray(enc.enemies) || enc.enemies.length === 0) {
       addError('EMPTY_ENCOUNTER_ENEMIES', `${basePath}.enemies`, `Encounter "${encIdLabel}" must have >= 1 enemy.`);
       continue;
     }
@@ -1510,7 +1574,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
 
     // Mirror content-pack.ts slot selection (filter named non-empty slots BEFORE index-0/lead selection)
     // to detect fully shadowed encounters that would vanish from CONTENT_PACK.encounters
-    if (floorMinValid && floorMaxValid && ENCOUNTER_KIND_SET.has(enc.kind) && weightValid) {
+    if (floorMinValid && floorMaxValid && ENCOUNTER_KIND_SET.has(encKind) && weightValid) {
       const isNamedSlot = (slot: (typeof enc.enemies)[number]): boolean =>
         isRecord(slot) && typeof slot.speciesId === 'string' && slot.speciesId.trim().length > 0;
       const namedEnemies = enc.enemies.filter(isNamedSlot);
@@ -1519,19 +1583,19 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         return rarity === 'rare' || rarity === 'boss';
       };
       const selectedSlots =
-        enc.kind === 'normal' || namedEnemies.length <= 1
+        encKind === 'normal' || namedEnemies.length <= 1
           ? namedEnemies
-          : enc.kind === 'boss'
+          : encKind === 'boss'
             ? (() => {
                 const highTierLeads = namedEnemies.filter(isHighTierLead);
                 return highTierLeads.length > 0 ? highTierLeads : namedEnemies.slice(0, 1);
               })()
             : namedEnemies.filter((s, idx) => idx === 0 || isHighTierLead(s));
       if (selectedSlots.length > 0) {
-        const encId = typeof enc.id === 'string' ? enc.id.trim() : '';
+        const encId = typeof encIdRaw === 'string' ? encIdRaw.trim() : '';
         let claimedAny = false;
         for (const slot of selectedSlots) {
-          const key = `${String(enc.floorMin)}|${String(enc.floorMax)}|${slot.speciesId.trim()}|${enc.kind}`;
+          const key = `${String(floorMin)}|${String(floorMax)}|${slot.speciesId.trim()}|${encKind}`;
           const owner = claimedSlotOwner.get(key);
           if (owner === undefined) {
             claimedSlotOwner.set(key, encId);
@@ -1544,18 +1608,18 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           addError(
             'SHADOWED_ENCOUNTER',
             basePath,
-            `Encounter "${encIdLabel}" has all selected slots shadowed by earlier encounters in (${String(enc.floorMin)}..${String(enc.floorMax)}, ${enc.kind}) and would be dropped from CONTENT_PACK.`,
+            `Encounter "${encIdLabel}" has all selected slots shadowed by earlier encounters in (${String(floorMin)}..${String(floorMax)}, ${encKind}) and would be dropped from CONTENT_PACK.`,
           );
         }
       }
     }
-    if (Number.isInteger(enc.floorMin) && Number.isInteger(enc.floorMax)) {
+    if (floorMinValid && floorMaxValid) {
       safeFloorEncounters.push({
-        id: enc.id,
-        floorMin: enc.floorMin,
-        floorMax: enc.floorMax,
-        kind: enc.kind,
-        allowEvade: enc.allowEvade,
+        id: encIdRaw,
+        floorMin,
+        floorMax,
+        kind: encKind,
+        allowEvade: encAllowEvade,
       });
     }
     } catch {
@@ -1563,6 +1627,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
   }
 
+  maxFloor = Math.min(maxFloor, MAX_VALID_FLOOR);
   for (let floor = 1; floor <= maxFloor; floor += 1) {
     const covering = safeFloorEncounters.filter(
       (e) => e.floorMin <= floor && floor <= e.floorMax,

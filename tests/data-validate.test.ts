@@ -9105,4 +9105,89 @@ describe('[R166-2-data][P1] exported data singletons & lookup Maps deep immutabi
     expect(findForbiddenTerm(immutableSrc)).toBeNull();
     expect(immutableSrc.includes('\u2605')).toBe(false);
   });
+
+  it('[R162-8-data][R115-3][R116-3] fails closed on revoked Proxy root/nested/mid-call collections, computeStatBudget, Symbol findForbiddenTerm, and enc.floorMax TOCTOU DoS', () => {
+    const revRoot = Proxy.revocable({}, {});
+    revRoot.revoke();
+    const rootRes = validateDataset(revRoot.proxy as unknown as CodexDataset);
+    expect(rootRes.ok).toBe(false);
+    expect(rootRes.errors.some((e) => e.code === 'INVALID_ENTRY')).toBe(true);
+    expect(rootRes.summary.speciesCount).toBe(0);
+
+    const revArr = Proxy.revocable([] as unknown[], {});
+    revArr.revoke();
+    const revEntry = Proxy.revocable({}, {});
+    revEntry.revoke();
+    const revStrArr = Proxy.revocable(['echo'] as string[], {});
+    revStrArr.revoke();
+
+    const validSpecies = CODEX_DATASET.species[0]!;
+    const validSkill = CODEX_DATASET.skills[0]!;
+    const validRelic = CODEX_DATASET.relics[0]!;
+    const nestedHostile = {
+      species: [revEntry.proxy, { ...validSpecies, skillIds: revStrArr.proxy }],
+      skills: [revEntry.proxy, { ...validSkill, effects: revArr.proxy }],
+      relics: [revEntry.proxy, { ...validRelic, synergyTags: revStrArr.proxy }],
+      affixes: revArr.proxy,
+      encounters: [revEntry.proxy],
+    } as unknown as CodexDataset;
+    let nestedRes: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      nestedRes = validateDataset(nestedHostile);
+    }).not.toThrow();
+    expect(nestedRes!.ok).toBe(false);
+    expect(nestedRes!.errors.some((e) => e.code === 'INVALID_ENTRY')).toBe(true);
+
+    expect(() => findForbiddenTerm(Symbol('s') as unknown as string)).not.toThrow();
+    expect(findForbiddenTerm(Symbol('s') as unknown as string)).toBeNull();
+
+    const revStats = Proxy.revocable({ hp: 100, atk: 15, def: 12, spd: 12 }, {});
+    revStats.revoke();
+    expect(() => computeStatBudget(revStats.proxy as unknown as Parameters<typeof computeStatBudget>[0])).not.toThrow();
+    expect(Number.isNaN(computeStatBudget(revStats.proxy as unknown as Parameters<typeof computeStatBudget>[0]))).toBe(true);
+
+    let lenReads = 0;
+    const revColl = Proxy.revocable([CODEX_DATASET.skills[0]!], {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          lenReads += 1;
+          if (lenReads >= 3) {
+            revColl.revoke();
+            throw new TypeError("Cannot perform 'get' on a proxy that has been revoked");
+          }
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const midRevokeDs = {
+      species: [],
+      skills: revColl.proxy,
+      relics: [],
+      affixes: [],
+      encounters: [],
+    } as unknown as CodexDataset;
+    expect(() => validateDataset(midRevokeDs)).not.toThrow();
+    expect(validateDataset(midRevokeDs).ok).toBe(false);
+
+    // [R116-3] Hostile getter TOCTOU on enc.floorMax must never bypass MAX_VALID_FLOOR or cause CPU/memory DoS
+    let floorMaxReads = 0;
+    const toctouEnc = { ...CODEX_DATASET.encounters[0]! };
+    Object.defineProperty(toctouEnc, 'floorMax', {
+      enumerable: true,
+      get() {
+        floorMaxReads += 1;
+        return floorMaxReads <= 1 ? 1 : 5_000_000;
+      },
+    });
+    const t0 = performance.now();
+    const toctouRes = validateDataset({
+      ...CODEX_DATASET,
+      encounters: [toctouEnc, ...CODEX_DATASET.encounters.slice(1)],
+    });
+    const elapsedMs = performance.now() - t0;
+    expect(floorMaxReads, '[R116-3] enc.floorMax must be read <= 2 times total (single encounter-loop snapshot)').toBeLessThanOrEqual(2);
+    expect(toctouRes.summary.maxFloor, '[R116-3] maxFloor must remain bounded <= 100').toBeLessThanOrEqual(100);
+    expect(toctouRes.errors.some((e) => e.code === 'INVALID_FLOOR_RANGE'), '[R116-3] out-of-range floorMax must emit INVALID_FLOOR_RANGE').toBe(true);
+    expect(elapsedMs, '[R116-3] TOCTOU encounter must validate fast (< 250ms)').toBeLessThan(250);
+  });
 });
