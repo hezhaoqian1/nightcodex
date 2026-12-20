@@ -576,7 +576,10 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
     let eliteTrialModal: ReturnType<typeof mountEliteTrialModal> | null = null;
     let settlementOverlay: ReturnType<typeof mountSettlementOverlay> | null = null;
     try {
-      hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+      hud = mountHud(mountedEnv.root as unknown as HTMLElement, {
+        onUseSkill() {},
+        onAttemptPact() {},
+      });
       eliteTrialModal = mountEliteTrialModal(mountedEnv.root as unknown as HTMLElement, {
         onChoose() {},
       });
