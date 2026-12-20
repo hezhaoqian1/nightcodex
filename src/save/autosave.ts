@@ -100,6 +100,9 @@ export interface AutosaveController {
    * Handles page/scene lifecycle flush hooks (`pagehide`, `visibility_hidden`,
    * `beforeunload`, `dispose`). Always cancels any pending debounce timer for valid
    * lifecycle events; flushes synchronously only when dirty and `canPersistRun()` is true.
+   * For `'dispose'`, attempts the final best-effort flush and then permanently latches
+   * disposed while releasing all retained state, timer, and callback references even if
+   * persistence or cancellation fails or throws.
    */
   handleLifecycleEvent(event: AutosaveLifecycleEvent, currentState?: RunState): boolean;
   /**
@@ -173,6 +176,12 @@ const DECISION_INVALID_STATE: AutosaveDecision = Object.freeze({
 const DECISION_NOOP: AutosaveDecision = Object.freeze({
   kind: 'noop',
   reason: 'blocked_or_ignored',
+  isTerminalTransition: false,
+});
+
+const DECISION_DISPOSED: AutosaveDecision = Object.freeze({
+  kind: 'noop',
+  reason: 'disposed',
   isTerminalTransition: false,
 });
 
@@ -399,17 +408,18 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
   const opts: Partial<AutosaveControllerOptions> =
     options != null && typeof options === 'object' ? options : {};
   const resolvedConfig = resolveAutosavePolicyConfig(opts.config);
-  const nowFn: () => number = typeof opts.now === 'function' ? opts.now : () => Date.now();
-  const scheduleTimerFn = typeof opts.scheduleTimer === 'function' ? opts.scheduleTimer : null;
-  const clearTimerFn = typeof opts.clearTimer === 'function' ? opts.clearTimer : null;
-  const persistRunFn = typeof opts.persistRun === 'function' ? opts.persistRun : null;
-  const clearTerminalRunFn =
+  let nowFn: (() => number) | null = typeof opts.now === 'function' ? opts.now : () => Date.now();
+  let scheduleTimerFn = typeof opts.scheduleTimer === 'function' ? opts.scheduleTimer : null;
+  let clearTimerFn = typeof opts.clearTimer === 'function' ? opts.clearTimer : null;
+  let persistRunFn = typeof opts.persistRun === 'function' ? opts.persistRun : null;
+  let clearTerminalRunFn =
     typeof opts.clearTerminalRun === 'function' ? opts.clearTerminalRun : null;
-  const isContinuousMovementActiveFn =
+  let isContinuousMovementActiveFn =
     typeof opts.isContinuousMovementActive === 'function' ? opts.isContinuousMovementActive : null;
-  const hasExplicitCanPersist = opts.canPersistRun !== undefined;
-  const canPersistRunFn = typeof opts.canPersistRun === 'function' ? opts.canPersistRun : null;
+  let hasExplicitCanPersist = opts.canPersistRun !== undefined;
+  let canPersistRunFn = typeof opts.canPersistRun === 'function' ? opts.canPersistRun : null;
 
+  let disposed = false;
   let dirty = false;
   let dirtySteps = 0;
   let firstDirtyAtMs: number | null = null;
@@ -426,6 +436,9 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
   let lastFlushTrigger: AutosaveFlushTrigger | null = null;
 
   const safeNow = (): number | null => {
+    if (nowFn === null) {
+      return null;
+    }
     try {
       const value = nowFn();
       if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -525,6 +538,30 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     safeClearTimer(handle);
   };
 
+  const finalizeDispose = (): void => {
+    disposed = true;
+    mutationEpoch += 1;
+    cancelPending();
+    clearDirtyState();
+    nowFn = null;
+    scheduleTimerFn = null;
+    clearTimerFn = null;
+    persistRunFn = null;
+    clearTerminalRunFn = null;
+    isContinuousMovementActiveFn = null;
+    canPersistRunFn = null;
+    hasExplicitCanPersist = true;
+  };
+
+  const createDisposedStepOutcome = (): AutosaveStepOutcome => ({
+    decision: DECISION_DISPOSED,
+    flushed: false,
+    writeOk: null,
+    trigger: null,
+    scheduledTimer: false,
+    blockedByGuard: false,
+  });
+
   const recordSuccessfulFlush = (trigger: AutosaveFlushTrigger): void => {
     totalFlushes += 1;
     if (isBackstopTrigger(trigger)) {
@@ -569,9 +606,9 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       return true;
     }
 
-    if (mutationEpoch === capturedMutationEpoch) {
+    if (!disposed && mutationEpoch === capturedMutationEpoch) {
       const fallbackNow = prevFirstDirtyAtMs ?? safeNow();
-      if (mutationEpoch === capturedMutationEpoch) {
+      if (!disposed && mutationEpoch === capturedMutationEpoch) {
         // Preserve accurate dirty awareness when a write fails so a later retry
         // or lifecycle flush can persist the unsaved progress without crashing.
         dirty = true;
@@ -586,10 +623,10 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
   const onDebounceTimerFired = (
     timerTrigger: 'debounced_timer' | 'movement_stopped',
   ): FlushAttemptResult => {
-    if (!dirty || latestDirtyState === null || !safeCanPersistRun()) {
+    if (disposed || !dirty || latestDirtyState === null || !safeCanPersistRun()) {
       return NO_FLUSH_RESULT;
     }
-    if (!dirty || latestDirtyState === null) {
+    if (disposed || !dirty || latestDirtyState === null) {
       return NO_FLUSH_RESULT;
     }
 
@@ -604,7 +641,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     }
 
     if (state.phase === 'explore' && safeIsContinuousMovementActive()) {
-      if (!dirty || latestDirtyState === null) {
+      if (disposed || !dirty || latestDirtyState === null) {
         return NO_FLUSH_RESULT;
       }
       const freshState = latestDirtyState;
@@ -617,7 +654,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
         };
       }
       const elapsedMs = syncFirstDirtyAt(safeNow());
-      if (!dirty || latestDirtyState === null) {
+      if (disposed || !dirty || latestDirtyState === null) {
         return NO_FLUSH_RESULT;
       }
       if (isTerminalRunPhase(latestDirtyState.phase)) {
@@ -640,7 +677,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       return NO_FLUSH_RESULT;
     }
 
-    if (!dirty || latestDirtyState === null) {
+    if (disposed || !dirty || latestDirtyState === null) {
       return NO_FLUSH_RESULT;
     }
     const freshState = latestDirtyState;
@@ -664,8 +701,16 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
   const armDebounceTimer = (
     timerTrigger: 'debounced_timer' | 'movement_stopped',
   ): ArmTimerResult => {
+    if (disposed) {
+      return {
+        flushed: false,
+        writeOk: null,
+        trigger: null,
+        scheduledTimer: false,
+      };
+    }
     cancelPending();
-    if (scheduleTimerFn === null) {
+    if (disposed || scheduleTimerFn === null) {
       return {
         flushed: false,
         writeOk: null,
@@ -675,6 +720,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     }
 
     const gen = timerGeneration;
+    const localClearTimerFn = clearTimerFn;
     let inScheduleCall = true;
     let fired = false;
     let firedSynchronously = false;
@@ -684,7 +730,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
 
     try {
       const handle = scheduleTimerFn(() => {
-        if (fired || gen !== timerGeneration) {
+        if (fired || disposed || gen !== timerGeneration) {
           return;
         }
         fired = true;
@@ -700,7 +746,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       }, resolvedConfig.debounceMs);
 
       inScheduleCall = false;
-      if (!firedSynchronously && gen === timerGeneration && hasPendingTimer) {
+      if (!firedSynchronously && !disposed && gen === timerGeneration && hasPendingTimer) {
         pendingTimerHandle = handle;
         return {
           flushed: false,
@@ -708,6 +754,13 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
           trigger: null,
           scheduledTimer: true,
         };
+      }
+      if (!firedSynchronously && localClearTimerFn !== null) {
+        try {
+          localClearTimerFn(handle);
+        } catch {
+          // Swallow cancellation failures for handles orphaned by re-entrant cancel/reset/dispose.
+        }
       }
     } catch {
       inScheduleCall = false;
@@ -740,6 +793,10 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     nextState: RunState,
     input: Input,
   ): AutosaveStepOutcome => {
+    if (disposed) {
+      return createDisposedStepOutcome();
+    }
+
     const decision = classifyAutosaveStep(prevState, nextState, input);
 
     if (decision.kind === 'noop') {
@@ -758,6 +815,9 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     if (decision.kind === 'terminal_settle') {
       cancelPending();
       clearDirtyState();
+      if (disposed) {
+        return createDisposedStepOutcome();
+      }
       if (!decision.isTerminalTransition) {
         return {
           decision,
@@ -769,6 +829,9 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
         };
       }
       if (!safeCanPersistRun()) {
+        if (disposed) {
+          return createDisposedStepOutcome();
+        }
         return {
           decision,
           flushed: false,
@@ -777,6 +840,9 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
           scheduledTimer: false,
           blockedByGuard: true,
         };
+      }
+      if (disposed) {
+        return createDisposedStepOutcome();
       }
       const ok = clearTerminalWithEpoch(nextState, 'terminal_settle');
       return {
@@ -791,7 +857,13 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
 
     if (decision.kind === 'immediate') {
       cancelPending();
+      if (disposed) {
+        return createDisposedStepOutcome();
+      }
       if (!safeCanPersistRun()) {
+        if (disposed) {
+          return createDisposedStepOutcome();
+        }
         if (dirty) {
           mutationEpoch += 1;
           latestDirtyState = nextState;
@@ -804,6 +876,9 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
           scheduledTimer: false,
           blockedByGuard: true,
         };
+      }
+      if (disposed) {
+        return createDisposedStepOutcome();
       }
       const ok = persistNonTerminal(nextState, 'immediate', 1);
       return {
@@ -818,7 +893,13 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
 
     // decision.kind === 'debounced'
     if (!safeCanPersistRun()) {
+      if (disposed) {
+        return createDisposedStepOutcome();
+      }
       cancelPending();
+      if (disposed) {
+        return createDisposedStepOutcome();
+      }
       if (dirty) {
         mutationEpoch += 1;
         latestDirtyState = nextState;
@@ -832,8 +913,14 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
         blockedByGuard: true,
       };
     }
+    if (disposed) {
+      return createDisposedStepOutcome();
+    }
 
     const currentNow = safeNow();
+    if (disposed) {
+      return createDisposedStepOutcome();
+    }
     dirty = true;
     dirtySteps += 1;
     latestDirtyState = nextState;
@@ -841,6 +928,9 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
 
     if (dirtySteps >= resolvedConfig.maxDirtySteps) {
       cancelPending();
+      if (disposed) {
+        return createDisposedStepOutcome();
+      }
       const ok = persistNonTerminal(nextState, 'max_dirty_steps_backstop', 0);
       return {
         decision,
@@ -854,6 +944,9 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
 
     if (elapsedMs !== null && elapsedMs >= resolvedConfig.maxDirtyMs) {
       cancelPending();
+      if (disposed) {
+        return createDisposedStepOutcome();
+      }
       const ok = persistNonTerminal(nextState, 'max_dirty_ms_backstop', 0);
       return {
         decision,
@@ -877,17 +970,21 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
   };
 
   const notifyMovementStopped = (currentState?: RunState): boolean => {
+    if (disposed) {
+      return false;
+    }
+
     const providedState =
       currentState != null && typeof currentState === 'object' ? currentState : undefined;
 
     if (providedState !== undefined && isTerminalRunPhase(providedState.phase)) {
       cancelPending();
-      if (!dirty) {
+      if (disposed || !dirty) {
         return false;
       }
       mutationEpoch += 1;
       clearDirtyState();
-      if (!safeCanPersistRun()) {
+      if (!safeCanPersistRun() || disposed) {
         return false;
       }
       return clearTerminalWithEpoch(providedState, 'terminal_settle');
@@ -898,8 +995,11 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     }
 
     if (!safeCanPersistRun()) {
+      if (disposed) {
+        return false;
+      }
       cancelPending();
-      if (!dirty) {
+      if (disposed || !dirty) {
         return false;
       }
       if (providedState !== undefined) {
@@ -912,7 +1012,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       return false;
     }
 
-    if (!dirty) {
+    if (disposed || !dirty) {
       return false;
     }
 
@@ -929,7 +1029,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
 
     if (isTerminalRunPhase(state.phase)) {
       cancelPending();
-      if (!dirty) {
+      if (disposed || !dirty) {
         return false;
       }
       const freshTerminal = latestDirtyState ?? state;
@@ -940,7 +1040,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
 
     if (dirtySteps >= resolvedConfig.maxDirtySteps) {
       cancelPending();
-      if (!dirty || latestDirtyState === null) {
+      if (disposed || !dirty || latestDirtyState === null) {
         return false;
       }
       const freshStepState = latestDirtyState;
@@ -951,13 +1051,13 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     }
 
     const elapsedMs = syncFirstDirtyAt(safeNow());
-    if (!dirty || latestDirtyState === null) {
+    if (disposed || !dirty || latestDirtyState === null) {
       return false;
     }
     const freshAfterNow = latestDirtyState;
     if (isTerminalRunPhase(freshAfterNow.phase)) {
       cancelPending();
-      if (!dirty || latestDirtyState === null) {
+      if (disposed || !dirty || latestDirtyState === null) {
         return false;
       }
       if (isTerminalRunPhase(latestDirtyState.phase)) {
@@ -966,7 +1066,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     }
     if (elapsedMs !== null && elapsedMs >= resolvedConfig.maxDirtyMs) {
       cancelPending();
-      if (!dirty || latestDirtyState === null) {
+      if (disposed || !dirty || latestDirtyState === null) {
         return false;
       }
       const freshMsState = latestDirtyState;
@@ -987,59 +1087,81 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     event: AutosaveLifecycleEvent,
     currentState?: RunState,
   ): boolean => {
+    if (disposed) {
+      return false;
+    }
     const trigger = resolveLifecycleTrigger(event);
     if (trigger === null) {
       return false;
     }
-    const providedState =
-      currentState != null && typeof currentState === 'object' ? currentState : undefined;
-    cancelPending();
-    if (!dirty) {
-      return false;
+    const isDispose = event === 'dispose';
+    if (isDispose) {
+      disposed = true;
     }
-
-    if (!safeCanPersistRun()) {
-      if (!dirty) {
+    try {
+      const providedState =
+        currentState != null && typeof currentState === 'object' ? currentState : undefined;
+      cancelPending();
+      if ((!isDispose && disposed) || !dirty) {
         return false;
       }
-      if (providedState !== undefined) {
-        mutationEpoch += 1;
-        if (isTerminalRunPhase(providedState.phase)) {
-          clearDirtyState();
-        } else {
-          latestDirtyState = providedState;
+
+      if (!safeCanPersistRun()) {
+        if (isDispose || disposed || !dirty) {
+          return false;
         }
-      } else if (latestDirtyState !== null && isTerminalRunPhase(latestDirtyState.phase)) {
+        if (providedState !== undefined) {
+          mutationEpoch += 1;
+          if (isTerminalRunPhase(providedState.phase)) {
+            clearDirtyState();
+          } else {
+            latestDirtyState = providedState;
+          }
+        } else if (latestDirtyState !== null && isTerminalRunPhase(latestDirtyState.phase)) {
+          mutationEpoch += 1;
+          clearDirtyState();
+        }
+        return false;
+      }
+
+      if ((!isDispose && disposed) || !dirty) {
+        return false;
+      }
+
+      const state = providedState ?? latestDirtyState;
+      if (state === null) {
         mutationEpoch += 1;
         clearDirtyState();
+        return false;
       }
-      return false;
-    }
 
-    if (!dirty) {
-      return false;
-    }
+      if (isTerminalRunPhase(state.phase)) {
+        return clearTerminalWithEpoch(state, trigger);
+      }
 
-    const state = providedState ?? latestDirtyState;
-    if (state === null) {
-      mutationEpoch += 1;
-      clearDirtyState();
-      return false;
+      return persistNonTerminal(state, trigger, 0);
+    } finally {
+      if (isDispose) {
+        finalizeDispose();
+      }
     }
-
-    if (isTerminalRunPhase(state.phase)) {
-      return clearTerminalWithEpoch(state, trigger);
-    }
-
-    return persistNonTerminal(state, trigger, 0);
   };
 
   const flushManual = (currentState: RunState): boolean => {
+    if (disposed) {
+      return false;
+    }
     if (currentState == null || typeof currentState !== 'object') {
       return false;
     }
     cancelPending();
+    if (disposed) {
+      return false;
+    }
     if (!safeCanPersistRun()) {
+      if (disposed) {
+        return false;
+      }
       if (dirty) {
         mutationEpoch += 1;
         if (isTerminalRunPhase(currentState.phase)) {
@@ -1048,6 +1170,9 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
           latestDirtyState = currentState;
         }
       }
+      return false;
+    }
+    if (disposed) {
       return false;
     }
 

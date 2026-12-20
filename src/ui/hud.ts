@@ -562,34 +562,46 @@ function resolveBattleUnitName(battle: BattleView, unitId: unknown): string {
   if (targetId.length === 0) {
     return '';
   }
-  const allies = battle.allies;
-  if (Array.isArray(allies)) {
+  const allies = safeHudProp<unknown>(battle, 'allies', null);
+  if (safeIsArray(allies)) {
     const allyLimit = safeBoundedLength(allies, MAX_HUD_BATTLE_UNITS);
     for (let i = 0; i < allyLimit; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(allies, i)) {
+      if (!safeHudHasIndex(allies, i)) {
         continue;
       }
-      const unit = allies[i];
-      if (unit != null && unit.instanceId === targetId && typeof unit.name === 'string') {
-        const trimmed = unit.name.trim();
-        if (trimmed.length > 0) {
-          return trimmed;
+      const unit = safeHudProp<unknown>(allies, String(i), null);
+      if (!isSafeHudRecord(unit)) {
+        continue;
+      }
+      if (safeHudProp<unknown>(unit, 'instanceId', '') === targetId) {
+        const rawName = safeHudProp<unknown>(unit, 'name', '');
+        if (typeof rawName === 'string') {
+          const trimmed = rawName.trim();
+          if (trimmed.length > 0) {
+            return trimmed;
+          }
         }
       }
     }
   }
-  const foes = battle.foes;
-  if (Array.isArray(foes)) {
+  const foes = safeHudProp<unknown>(battle, 'foes', null);
+  if (safeIsArray(foes)) {
     const foeLimit = safeBoundedLength(foes, MAX_HUD_BATTLE_UNITS);
     for (let i = 0; i < foeLimit; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+      if (!safeHudHasIndex(foes, i)) {
         continue;
       }
-      const unit = foes[i];
-      if (unit != null && unit.instanceId === targetId && typeof unit.name === 'string') {
-        const trimmed = unit.name.trim();
-        if (trimmed.length > 0) {
-          return trimmed;
+      const unit = safeHudProp<unknown>(foes, String(i), null);
+      if (!isSafeHudRecord(unit)) {
+        continue;
+      }
+      if (safeHudProp<unknown>(unit, 'instanceId', '') === targetId) {
+        const rawName = safeHudProp<unknown>(unit, 'name', '');
+        if (typeof rawName === 'string') {
+          const trimmed = rawName.trim();
+          if (trimmed.length > 0) {
+            return trimmed;
+          }
         }
       }
     }
@@ -599,11 +611,13 @@ function resolveBattleUnitName(battle: BattleView, unitId: unknown): string {
 
 function formatBattleLogEntryText(
   battle: BattleView,
-  ev: BattleEventView,
+  ev: Record<string, unknown>,
   safeLabel: string,
 ): string {
-  const sourceId = typeof ev.sourceId === 'string' ? ev.sourceId.trim() : '';
-  const targetId = typeof ev.targetId === 'string' ? ev.targetId.trim() : '';
+  const rawSourceId = safeHudProp<unknown>(ev, 'sourceId', '');
+  const rawTargetId = safeHudProp<unknown>(ev, 'targetId', '');
+  const sourceId = typeof rawSourceId === 'string' ? rawSourceId.trim() : '';
+  const targetId = typeof rawTargetId === 'string' ? rawTargetId.trim() : '';
   const sourceName = resolveBattleUnitName(battle, sourceId);
   const targetName = resolveBattleUnitName(battle, targetId);
   const isDistinctUnits = sourceId.length > 0 && targetId.length > 0 && sourceId !== targetId;
@@ -8365,22 +8379,31 @@ export function mountHud(
         const emptyStatus = createEl('span', 'nc-target-pop-empty', '无异常状态');
         statusList.appendChild(emptyStatus);
       } else {
+        const useCompactStatusChips = validStatuses.length >= 3;
         for (let i = 0; i < validStatuses.length; i += 1) {
           const st = validStatuses[i]!;
           const shortLbl = st.shortLabel;
           const fullName = Object.prototype.hasOwnProperty.call(TARGET_STATUS_FULL_NAMES, st.id)
             ? TARGET_STATUS_FULL_NAMES[st.id]!
             : shortLbl;
-          const displayName =
+          const fullDisplayName =
             fullName !== shortLbl && !fullName.includes(shortLbl)
               ? `${fullName}（${shortLbl}）`
               : fullName;
-          const durText = st.duration > 0 ? ` · 余 ${st.duration} 回合` : '';
+          const fullDurText = st.duration > 0 ? ` · 余 ${st.duration} 回合` : '';
+          const fullChipText = `${fullDisplayName}×${st.stacks}${fullDurText}`;
+          const renderedChipText = useCompactStatusChips
+            ? `${fullName}×${st.stacks}${st.duration > 0 ? `·余${st.duration}回` : ''}`
+            : fullChipText;
           const chip = createEl(
             'span',
             `nc-status-badge nc-status-badge--${st.tone} nc-target-pop-status-item nc-num`,
-            `${displayName}×${st.stacks}${durText}`,
+            renderedChipText,
           );
+          if (useCompactStatusChips) {
+            chip.title = fullChipText;
+            chip.setAttribute('aria-label', fullChipText);
+          }
           statusList.appendChild(chip);
         }
       }
@@ -8977,7 +9000,6 @@ export function mountHud(
       if (!isSafeHudRecord(evRaw)) {
         continue;
       }
-      const ev = evRaw as unknown as BattleEventView;
       const rawIdVal = safeHudProp<unknown>(evRaw, 'id', '');
       const rawId = typeof rawIdVal === 'string' ? rawIdVal.trim() : '';
       if (rawId.length === 0 || battleLogSeenIds.has(rawId)) {
@@ -8991,26 +9013,33 @@ export function mountHud(
         }
       }
 
-      const rawLabel = typeof ev.label === 'string' ? ev.label.trim() : '';
-      let safeLabel =
-        rawLabel.length > 0 ? rawLabel : formatBattleLogFallbackLabel(ev.kind, ev.value);
-      if (
-        ev.kind === 'bind_attempt' &&
-        safeLabel === '结契' &&
-        typeof ev.value === 'number' &&
-        Number.isFinite(ev.value)
-      ) {
-        safeLabel = `结契 ${clampPct(safeInt(ev.value, 0))}%`;
-      }
-      safeLabel = normalizeBattleLogLabel(ev.kind, safeLabel);
+      // Core [R156-5][P1]: Single-read safe extraction of all battle event fields.
+      const evLabelVal = safeHudProp<unknown>(evRaw, 'label', '');
+      const evKind = safeHudProp<unknown>(evRaw, 'kind', '');
+      const evValue = safeHudProp<unknown>(evRaw, 'value', undefined);
+      const evEffectiveness = safeHudProp<unknown>(evRaw, 'effectiveness', undefined);
+      const evTurn = safeHudProp<unknown>(evRaw, 'turn', undefined);
 
-      const badge = resolveBattleLogBadge(ev.kind, ev.effectiveness, safeLabel);
-      const text = formatBattleLogEntryText(battle, ev, safeLabel);
+      const rawLabel = typeof evLabelVal === 'string' ? evLabelVal.trim() : '';
+      let safeLabel =
+        rawLabel.length > 0 ? rawLabel : formatBattleLogFallbackLabel(evKind, evValue);
+      if (
+        evKind === 'bind_attempt' &&
+        safeLabel === '结契' &&
+        typeof evValue === 'number' &&
+        Number.isFinite(evValue)
+      ) {
+        safeLabel = `结契 ${clampPct(safeInt(evValue, 0))}%`;
+      }
+      safeLabel = normalizeBattleLogLabel(evKind, safeLabel);
+
+      const badge = resolveBattleLogBadge(evKind, evEffectiveness, safeLabel);
+      const text = formatBattleLogEntryText(battle, evRaw, safeLabel);
       const entryTurn =
-        typeof ev.turn === 'number' && Number.isFinite(ev.turn)
-          ? ev.turn === 0
+        typeof evTurn === 'number' && Number.isFinite(evTurn)
+          ? evTurn === 0
             ? 0
-            : safeInt(ev.turn, 1, safeTurn)
+            : safeInt(evTurn, 1, safeTurn)
           : safeTurn;
       pushBattleLogEntry({
         id: rawId,
@@ -9018,7 +9047,7 @@ export function mountHud(
         badgeTag: badge.tag,
         badgeTone: badge.tone,
         text,
-        isKey: isKeyBattleLogEntry(ev.kind, badge.tone),
+        isKey: isKeyBattleLogEntry(evKind, badge.tone),
       });
       added = true;
     }
@@ -12638,7 +12667,10 @@ export function mountHud(
         : undefined;
     const bonusPct = rawBonusPct !== undefined ? safeSignedInt(rawBonusPct, 0) : 0;
     const hasBonus = bonusPct !== 0;
-    const useCompactContainer = hasBonus && hasBondCondition;
+    // R69-B9G ([R161-1] & Core [R156-Play-1]): Ultra-long >=32-char warnings (e.g., element-unreachable)
+    // promote to full-width wrap + compact factor chips while preserving r51-b's 29-char Boss contract.
+    const isLongCondition = hasBondCondition && conditionText.length >= 32;
+    const useCompactContainer = hasBondCondition && (hasBonus || isLongCondition);
     const useCompactLabels =
       useCompactContainer && (conditionText.length >= 16 || hasBondProgress);
 
@@ -12845,19 +12877,23 @@ export function mountHud(
     }
 
     const nextConditionPillKey = hasBondCondition
-      ? `${bindingConditionMet ? 1 : 0}\u0000${conditionText}`
+      ? `${bindingConditionMet ? 1 : 0}|${isLongCondition ? 1 : 0}\u0000${conditionText}`
       : 'hidden';
     if (nextConditionPillKey !== lastConditionPillKey) {
       lastConditionPillKey = nextConditionPillKey;
       if (hasBondCondition) {
         conditionPill.hidden = false;
-        conditionPill.className = bindingConditionMet
+        const baseCondClass = bindingConditionMet
           ? 'nc-condition-pill nc-condition-pill--met'
           : 'nc-condition-pill nc-condition-pill--unmet';
+        conditionPill.className = isLongCondition
+          ? `${baseCondClass} nc-condition-pill--long`
+          : baseCondClass;
         conditionPill.textContent = conditionText;
         conditionPill.title = conditionText;
       } else {
         conditionPill.hidden = true;
+        conditionPill.className = 'nc-condition-pill';
         conditionPill.textContent = '';
         conditionPill.title = '';
       }
@@ -15531,12 +15567,41 @@ export function mountHud(
   fleeBtn.addEventListener('click', onFleeClick);
   coachDismissBtn.addEventListener('click', onCoachDismissClick);
   relicToastDismissBtn.addEventListener('click', onRelicToastDismissClick);
-  document.addEventListener('mousedown', onDocumentPointerDown);
-  window.addEventListener('keydown', onWindowKeyDown);
-  window.addEventListener('resize', onWindowResize);
-
-  container.appendChild(root);
-  container.appendChild(relicToastLayer);
+  // Core [R156-4][P1]: Append DOM & bind global listeners atomically; roll back on any failure.
+  let appendedRoot = false;
+  let appendedRelicToast = false;
+  let attachedDocMouseDown = false;
+  let attachedWinKeyDown = false;
+  let attachedWinResize = false;
+  try {
+    container.appendChild(root);
+    appendedRoot = true;
+    container.appendChild(relicToastLayer);
+    appendedRelicToast = true;
+    document.addEventListener('mousedown', onDocumentPointerDown);
+    attachedDocMouseDown = true;
+    window.addEventListener('keydown', onWindowKeyDown);
+    attachedWinKeyDown = true;
+    window.addEventListener('resize', onWindowResize);
+    attachedWinResize = true;
+  } catch (err) {
+    if (attachedWinResize) {
+      try { window.removeEventListener('resize', onWindowResize); } catch { /* ignore */ }
+    }
+    if (attachedWinKeyDown) {
+      try { window.removeEventListener('keydown', onWindowKeyDown); } catch { /* ignore */ }
+    }
+    if (attachedDocMouseDown) {
+      try { document.removeEventListener('mousedown', onDocumentPointerDown); } catch { /* ignore */ }
+    }
+    if (appendedRelicToast) {
+      try { relicToastLayer.remove(); } catch { /* ignore */ }
+    }
+    if (appendedRoot) {
+      try { root.remove(); } catch { /* ignore */ }
+    }
+    throw err;
+  }
 
   // =========================================================================
   // Controller API

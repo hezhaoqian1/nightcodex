@@ -485,9 +485,12 @@ const clampBannerCenterY = (pos: number, halfH: number, minTopY: number, maxBotY
 const resolveBannerSafeBottomY = (h: number, halfH: number): number =>
   Math.max(BOSS_HUD_SAFE_TOP_Y + halfH * 2, resolveBattleBannerBottomY(h));
 
+const MAX_BOSS_TEXT_CACHE_LEN = 128;
+
 function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fontPx: number): number {
   if (text.length === 0) return 0;
-  let cache = WIDTH_CACHE.get(ctx);
+  const cacheableText = text.length <= MAX_BOSS_TEXT_CACHE_LEN;
+  let cache = cacheableText ? WIDTH_CACHE.get(ctx) : undefined;
   if (cache !== undefined) {
     const fontMap = cache.byFont.get(font);
     if (fontMap !== undefined) {
@@ -528,6 +531,10 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     let u = 0; for (let i = 0; i < text.length; i += 1) u += text.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
     return Math.ceil(u * Math.max(VIEWPORT.minFontPx, fontPx));
   }
+  const ceiled = Math.ceil(width);
+  if (!cacheableText) {
+    return ceiled;
+  }
   if (cache === undefined) {
     cache = { byFont: new Map(), size: 0 };
     WIDTH_CACHE.set(ctx, cache);
@@ -547,7 +554,6 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     targetMap = new Map();
     cache.byFont.set(font, targetMap);
   }
-  const ceiled = Math.ceil(width);
   if (!targetMap.has(text)) {
     cache.size += 1;
   }
@@ -771,7 +777,8 @@ function truncateToWidthCached(
   if (!Number.isFinite(maxW) || maxW <= 0 || text.length === 0) return EMPTY_TRUNC;
   const limit = Math.floor(maxW);
   if (limit <= 0) return EMPTY_TRUNC;
-  let entry = TRUNC_CACHE.get(ctx);
+  const cacheableText = text.length <= MAX_BOSS_TEXT_CACHE_LEN;
+  let entry = cacheableText ? TRUNC_CACHE.get(ctx) : undefined;
   if (entry !== undefined && entry.font === font && entry.src === text && entry.maxW === limit) {
     return entry;
   }
@@ -782,8 +789,9 @@ function truncateToWidthCached(
   if (ellW <= limit) {
     bestText = ellipsis;
     bestW = ellW;
+    // Cap binary search prefix on oversized inputs so O(log N) never allocates huge slices.
     let lo = 0;
-    let hi = text.length - 1;
+    let hi = Math.min(text.length - 1, MAX_BOSS_TEXT_CACHE_LEN * 2);
     while (lo <= hi) {
       const origMid = (lo + hi) >> 1;
       let end = origMid;
@@ -801,6 +809,9 @@ function truncateToWidthCached(
         hi = origMid - 1;
       }
     }
+  }
+  if (!cacheableText) {
+    return { text: bestText, width: bestW };
   }
   if (entry === undefined) {
     entry = { font, src: text, maxW: limit, text: bestText, width: bestW };
@@ -3088,7 +3099,7 @@ function getBossCeremonyWarmupChunks(): readonly string[] {
     return cachedBossCeremonyWarmupChunks;
   }
   const parts: string[] = [
-    '五行转相改惧金木水火土阶段一二三连破召蓄力打断成功反噬自伤易伤绝技倾泻增援入阵镇守伏诛归契破晓归亭古庭解封穿盾后排狙击全阵气血护盾虚弱激怒敌意已结契已伏诛→·：（）',
+    '五行转相改惧金木水火土阶段一二三连破召蓄力打断成功反噬自伤易伤绝技倾泻增援入阵镇守伏诛归契破晓归亭古庭解封穿盾后排狙击全阵气血护盾虚弱激怒敌意已结契已伏诛净异→·：（）',
     '⚠「」剩余回合中本释放对主战预计伤前任击命中施加封能清除卫至≥或按机制已有层再触发期即◎ⅠⅡⅢ×…0123456789/%+-()蚀印鸣响烬苔淤烛速度队获赠遗物兽承领克',
     FALLBACK_ENTRY.bossName,
     FALLBACK_ENTRY.bossTitle,
@@ -3710,6 +3721,49 @@ const PREWARM_WIDTH_ENTRIES: readonly PrewarmWidthEntry[] = [
   { font: FONT_MONO_12, fontPx: 12, text: '30%' },
   { font: FONT_MONO_12, fontPx: 12, text: '70%' },
   { font: FONT_MONO_12, fontPx: 12, text: '45%' },
+  // All 5 bosses Phase 2/3 ceremony card titles, cleanse detail tags, summons, element shifts, interrupts & defeat headlines
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅱ · 浊渊唤潮' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅱ · 开窑焚火' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅱ · 焦瘴合围' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅱ · 赤炉焚渊' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅲ · 终夜融炉' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '连破二/三阶 · 终夜融炉' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅱ · 浊潮返噬' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅲ · 终夜归瘴' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '连破二/三阶 · 终夜归瘴' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '终夜伏诛 · 破晓归亭' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '终夜归契 · 破晓归亭' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '镇守伏诛 · 古庭解封' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '镇守归契 · 古庭解封' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +84 · 速度 +1 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +22 · 速度 +9 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +58 · 速度 +1 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +40 · 速度 +7 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +36 · 速度 +2 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +76 · 速度 +9 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +40 · 速度 +2 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +24 · 速度 +2 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +64 · 速度 +4 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '增援入阵 · 淤蚀兽' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '增援入阵 · 苔蚀兽' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '增援入阵 · 烛烬兽' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 土→火（改惧水）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 金→火（改惧水）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 火→土（改惧木）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 金→火→土（改惧木）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 火→水（改惧土）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 水→木（改惧金）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 火→水→木（改惧金）' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「渊潮覆坛」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「窑烬焚坛」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「赤瘴狙阵」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「焦瘴覆阵」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「熔铜镇压」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「焚渊赤炉」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「破晓熔灾」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「双瘴狙渊」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「冥渊覆潮」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「破晓毒渊」蓄力已破' },
 ];
 
 const PREWARM_SLICE0_HUD_INDICES: readonly number[] = [0, 8, 9];
@@ -3929,8 +3983,32 @@ const WARM_PHASE2_ARG = {
   viewportHeight: VIEWPORT.height as number,
   seed: 4,
 };
+const WARM_BRAZIER_PHASE2_ARG = {
+  fromPhase: 1 as const,
+  toPhase: 2 as const,
+  phaseTitle: '赤炉焚渊',
+  detailTag: '护盾 +40 · 速度 +7 · 净异留虚弱',
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  viewportWidth: VIEWPORT.width as number,
+  viewportHeight: VIEWPORT.height as number,
+  seed: 6,
+};
+const WARM_BRAZIER_PHASE3_ARG = {
+  fromPhase: 2 as const,
+  toPhase: 3 as const,
+  phaseTitle: '终夜融炉',
+  detailTag: '护盾 +36 · 速度 +2 · 净异留虚弱',
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  viewportWidth: VIEWPORT.width as number,
+  viewportHeight: VIEWPORT.height as number,
+  seed: 7,
+};
 const WARM_SUMMON_ARG = {
   speciesName: '苔蚀兽',
+  slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+} as const;
+const WARM_BRAZIER_SUMMON_ARG = {
+  speciesName: '烛烬兽',
   slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
 } as const;
 const WARM_SHIFT1_ARG = {
@@ -3945,6 +4023,18 @@ const WARM_SHIFT2_ARG = {
   bossPos: BATTLE_STAGE_SLOTS.foeFront,
   seed: 5,
 } as const;
+const WARM_BRAZIER_SHIFT1_ARG = {
+  fromElement: 'metal' as const,
+  toElement: 'fire' as const,
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  seed: 8,
+} as const;
+const WARM_BRAZIER_SHIFT2_ARG = {
+  fromElement: 'fire' as const,
+  toElement: 'earth' as const,
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  seed: 9,
+} as const;
 const WARM_INTERRUPT_ARG = {
   ultimateName: '破晓毒渊',
   selfDamage: 12,
@@ -3952,11 +4042,27 @@ const WARM_INTERRUPT_ARG = {
   bossPos: BATTLE_STAGE_SLOTS.foeFront,
   seed: 2,
 } as const;
+const WARM_BRAZIER_INTERRUPT_ARG = {
+  ultimateName: '熔铜镇压',
+  selfDamage: 14,
+  vulnerableApplied: 1,
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  seed: 10,
+} as const;
 const WARM_UNLEASH_ARG = {
   archetypeId: 'f5_abyss_fume' as const,
   ultimateId: 'abyss_fume_cataclysm' as const,
   element: 'wood' as const,
   totalDamage: 38,
+  targetsHit: 3,
+  targetRow: 'all' as const,
+} as const;
+const WARM_BRAZIER_UNLEASH_ARG = {
+  archetypeId: 'f5_warden_brazier' as const,
+  ultimateId: 'brazier_cataclysm' as const,
+  phase: 2 as const,
+  element: 'fire' as const,
+  totalDamage: 42,
   targetsHit: 3,
   targetRow: 'all' as const,
 } as const;
@@ -4051,7 +4157,7 @@ export function prewarmBossStageGraphics(
       }
       const warmBossDir = reusableWarmBossDir;
       try {
-        // Pass 1: phase plaque, coalesced phase, summon arrival, chained element shift, interrupt, unleash
+        // Pass 1a: f5_abyss_fume phase plaque, coalesced phase, summon arrival, chained fire->water->wood shift, interrupt, unleash
         WARM_PHASE1_ARG.viewportWidth = w;
         WARM_PHASE1_ARG.viewportHeight = h;
         WARM_PHASE2_ARG.viewportWidth = w;
@@ -4065,6 +4171,28 @@ export function prewarmBossStageGraphics(
         warmBossDir.triggerElementShift(WARM_SHIFT2_ARG);
         warmBossDir.triggerChargeInterrupt(WARM_INTERRUPT_ARG);
         warmBossDir.triggerUltimateUnleashed(WARM_UNLEASH_ARG);
+        warmBossDir.update(60);
+        warmBossDir.drawOverlay(ctx, w, h);
+
+        // Pass 1b: f5_warden_brazier Phase 2 & 3 ceremonies (赤炉焚渊 + 净异留虚弱 + 烛烬兽 + metal->fire / fire->earth + 熔铜镇压)
+        WARM_BRAZIER_PHASE2_ARG.viewportWidth = w;
+        WARM_BRAZIER_PHASE2_ARG.viewportHeight = h;
+        warmBossDir.reset();
+        warmBossDir.beginStep();
+        warmBossDir.triggerPhaseChange(WARM_BRAZIER_PHASE2_ARG);
+        warmBossDir.triggerSummonArrival(WARM_BRAZIER_SUMMON_ARG);
+        warmBossDir.triggerElementShift(WARM_BRAZIER_SHIFT1_ARG);
+        warmBossDir.triggerChargeInterrupt(WARM_BRAZIER_INTERRUPT_ARG);
+        warmBossDir.triggerUltimateUnleashed(WARM_BRAZIER_UNLEASH_ARG);
+        warmBossDir.update(60);
+        warmBossDir.drawOverlay(ctx, w, h);
+
+        WARM_BRAZIER_PHASE3_ARG.viewportWidth = w;
+        WARM_BRAZIER_PHASE3_ARG.viewportHeight = h;
+        warmBossDir.reset();
+        warmBossDir.beginStep();
+        warmBossDir.triggerPhaseChange(WARM_BRAZIER_PHASE3_ARG);
+        warmBossDir.triggerElementShift(WARM_BRAZIER_SHIFT2_ARG);
         warmBossDir.update(60);
         warmBossDir.drawOverlay(ctx, w, h);
 

@@ -67,6 +67,7 @@ import {
   type MotionPreset,
   type MotionVerification,
   type PlaythroughSummary,
+  type UiLayoutWarning,
 } from './playthrough';
 import {
   createShadowRun,
@@ -129,6 +130,7 @@ export interface CampaignBaseCampCheck {
   readonly f5RunSlotRemainedNull: boolean;
   readonly f5PreservedLoadout: boolean;
   readonly subModalPerf?: readonly BaseCampSubModalPerfMetric[];
+  readonly uiLayoutWarnings?: readonly UiLayoutWarning[];
   readonly errors: readonly string[];
 }
 
@@ -183,6 +185,7 @@ export interface CampaignReport {
   readonly totalBrowserWarnings: number;
   readonly totalDesyncErrors: number;
   readonly extraErrors: readonly BrowserErrorEvent[];
+  readonly interPhaseUiLayoutWarnings?: readonly UiLayoutWarning[];
   readonly screenshots: readonly string[];
   readonly perfComparabilityNotes?: readonly string[];
   readonly failureReasons: readonly string[];
@@ -1715,11 +1718,74 @@ export async function captureBaseCampCodexVisualShot(
   return { captured, samples, errors };
 }
 
+export interface MutableUiLayoutWarning {
+  kind: UiLayoutOverflowSample['kind'];
+  selector: string;
+  axis: 'x' | 'y';
+  maxScrollPx: number;
+  minClientPx: number;
+  count: number;
+  firstCheckpoint: string;
+  sampleText: string;
+}
+
+/**
+ * Aggregates all `UiLayoutOverflowSample` entries (both hard violations and informational
+ * diagnostics such as `codex_sections_overflow`) into a deduplicated warning map so Base Camp
+ * and inter-phase checkpoints never silently drop informational diagnostics.
+ */
+export function recordCampaignUiLayoutSamples(
+  warningMap: Map<string, MutableUiLayoutWarning>,
+  checkpoint: string,
+  samples: readonly UiLayoutOverflowSample[] | undefined,
+): void {
+  if (!samples || samples.length === 0) {
+    return;
+  }
+  for (const s of samples) {
+    const key = `${s.kind}|${s.selector}|${s.axis}`;
+    const existing = warningMap.get(key);
+    if (existing === undefined) {
+      warningMap.set(key, {
+        kind: s.kind,
+        selector: s.selector,
+        axis: s.axis,
+        maxScrollPx: s.scrollPx,
+        minClientPx: s.clientPx,
+        count: 1,
+        firstCheckpoint: checkpoint,
+        sampleText: s.sampleText,
+      });
+    } else {
+      existing.count += 1;
+      if (s.scrollPx > existing.maxScrollPx) existing.maxScrollPx = s.scrollPx;
+      if (s.clientPx < existing.minClientPx) existing.minClientPx = s.clientPx;
+    }
+  }
+}
+
+export function formatCampaignUiLayoutWarningsLine(
+  warnings: readonly UiLayoutWarning[] | undefined,
+  prefix = '  uiLayoutWarnings: ',
+): string | null {
+  if (!warnings || warnings.length === 0) {
+    return null;
+  }
+  const desc = warnings
+    .map(
+      (w) =>
+        `${w.kind}(${w.axis}:${w.maxScrollPx}>${w.minClientPx}px x${w.count} @${w.firstCheckpoint})`,
+    )
+    .join(', ');
+  return `${prefix}${desc}`;
+}
+
 export async function runInterPhaseLayoutCheck(
   page: CdpPage,
   label: string,
   checkpoint: string,
   screenshotsEnabled: boolean,
+  onSamples?: (samples: readonly UiLayoutOverflowSample[]) => void,
 ): Promise<string[]> {
   if (!screenshotsEnabled) {
     return [];
@@ -1727,6 +1793,9 @@ export async function runInterPhaseLayoutCheck(
   const failures: string[] = [];
   try {
     const samples = await readUiLayoutOverflows(page);
+    if (onSamples !== undefined) {
+      onSamples(samples);
+    }
     for (const s of samples) {
       if (!isHardUiLayoutViolationKind(s.kind)) {
         continue;
@@ -1827,6 +1896,8 @@ export async function runBaseCampCampaign(
   let run2MidRunReload: CampaignMidRunReloadCheck | null = null;
   let run2: PlaythroughSummary | null = null;
   let run2Settlement: CampaignSettlementStorageCheck | null = null;
+  const interPhaseUiLayoutWarningMap = new Map<string, MutableUiLayoutWarning>();
+  const bcUiLayoutWarningMap = new Map<string, MutableUiLayoutWarning>();
 
   const page = await options.browser.createIsolatedPage({ width: 1280, height: 720 });
   let cdpErrorCursor = 0;
@@ -1944,6 +2015,12 @@ export async function runBaseCampCampaign(
         label,
         checkpoint,
         options.screenshotsDir !== null,
+        (samples) => {
+          recordCampaignUiLayoutSamples(interPhaseUiLayoutWarningMap, checkpoint, samples);
+          if (checkpoint.startsWith('basecamp-')) {
+            recordCampaignUiLayoutSamples(bcUiLayoutWarningMap, checkpoint, samples);
+          }
+        },
       );
       if (failures.length > 0) {
         failureReasons.push(...failures);
@@ -2052,6 +2129,8 @@ export async function runBaseCampCampaign(
         bcErrors.push(...subModalRes.errors);
       }
       for (const entry of subModalRes.samplesByCheckpoint) {
+        recordCampaignUiLayoutSamples(bcUiLayoutWarningMap, entry.checkpoint, entry.samples);
+        recordCampaignUiLayoutSamples(interPhaseUiLayoutWarningMap, entry.checkpoint, entry.samples);
         for (const s of entry.samples) {
           if (!isHardUiLayoutViolationKind(s.kind)) {
             continue;
@@ -2069,6 +2148,16 @@ export async function runBaseCampCampaign(
       if (codexShotRes.errors.length > 0) {
         bcErrors.push(...codexShotRes.errors);
       }
+      recordCampaignUiLayoutSamples(
+        bcUiLayoutWarningMap,
+        'basecamp-codex-hydrated',
+        codexShotRes.samples,
+      );
+      recordCampaignUiLayoutSamples(
+        interPhaseUiLayoutWarningMap,
+        'basecamp-codex-hydrated',
+        codexShotRes.samples,
+      );
       for (const s of codexShotRes.samples) {
         if (!isHardUiLayoutViolationKind(s.kind)) {
           continue;
@@ -2405,6 +2494,9 @@ export async function runBaseCampCampaign(
       f5RunSlotRemainedNull,
       f5PreservedLoadout,
       ...(subModalPerf.length > 0 ? { subModalPerf } : {}),
+      ...(bcUiLayoutWarningMap.size > 0
+        ? { uiLayoutWarnings: Array.from(bcUiLayoutWarningMap.values()) }
+        : {}),
       errors: bcErrors,
     };
 
@@ -2917,6 +3009,9 @@ export async function runBaseCampCampaign(
       totalBrowserWarnings,
       totalDesyncErrors,
       extraErrors,
+      ...(interPhaseUiLayoutWarningMap.size > 0
+        ? { interPhaseUiLayoutWarnings: Array.from(interPhaseUiLayoutWarningMap.values()) }
+        : {}),
       screenshots,
       ...(perfComparabilityNotes.length > 0 ? { perfComparabilityNotes } : {}),
       failureReasons,

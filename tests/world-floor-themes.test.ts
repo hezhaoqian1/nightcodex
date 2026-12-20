@@ -6,6 +6,7 @@ import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import {
   COURTYARD_ARCHITECTURE_PIGMENTS,
   FLOOR_THEMES,
+  SEAL_COURT_ARCHITECTURE_PIGMENTS,
   drawThemedFloorSurface,
   drawThemedWallCapRelief,
   getFloorMinimapPalette,
@@ -10852,6 +10853,7 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
             const allowed3fV1Styles = new Set<string>([
               withAlpha(p.wallShadowInk, 0.42),
               withAlpha(p.accentDark, 0.38),
+              SEAL_COURT_ARCHITECTURE_PIGMENTS.wallVerdigris,
               withAlpha(p.wallTrimStrong, 0.68),
               withAlpha(p.accentMid, 0.44),
               shadowStyle,

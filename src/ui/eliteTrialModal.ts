@@ -264,6 +264,58 @@ const DEFAULT_ELITE_TRIAL_SUBTITLE =
 
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
+const MAX_ELITE_TRIAL_ENEMY_PREVIEWS = 16;
+const SAFE_PROP_THREW = Symbol('SAFE_PROP_THREW');
+
+function isSafeRecord(value: unknown): value is Record<string, unknown> {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeBoundedLength(arr: readonly unknown[], maxLen: number): number {
+  try {
+    const raw = arr.length;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return 0;
+    }
+    return raw > maxLen ? maxLen : Math.floor(raw);
+  } catch {
+    return 0;
+  }
+}
+
+function safeHasIndex(arr: readonly unknown[], index: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, index);
+  } catch {
+    return false;
+  }
+}
+
+function readPropStrict(obj: unknown, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return SAFE_PROP_THREW;
+  }
+}
 
 function isFocusableLike(value: unknown): value is FocusableLike {
   if (value === null || value === undefined || typeof value !== 'object') {
@@ -341,8 +393,8 @@ function populateEliteTrialText(targetEl: HTMLElement, text: unknown): void {
   }
 }
 
-function safeInt(value: number, min = 0): number {
-  if (!Number.isFinite(value)) {
+function safeInt(value: unknown, min = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return min;
   }
   return Math.max(min, Math.round(value));
@@ -381,11 +433,99 @@ function resolveRewardMeta(rewardKind: EliteTrialRewardKind): EliteTrialRewardMe
   return ELITE_TRIAL_REWARD_META.rare_relic;
 }
 
+function normalizeEliteTrial(raw: unknown): EliteTrialModalView | null {
+  if (raw == null || !isSafeRecord(raw)) {
+    return null;
+  }
+  const rawEliteTrialId = readPropStrict(raw, 'eliteTrialId');
+  const rawFloor = readPropStrict(raw, 'floor');
+  const rawKind = readPropStrict(raw, 'kind');
+  const rawRewardKind = readPropStrict(raw, 'rewardKind');
+  const rawTitle = readPropStrict(raw, 'title');
+  const rawSubtitle = readPropStrict(raw, 'subtitle');
+  const rawTag = readPropStrict(raw, 'tag');
+  const rawRewardBadge = readPropStrict(raw, 'rewardBadge');
+  const rawFloorHostility = readPropStrict(raw, 'floorHostility');
+  const rawRewardHeadline = readPropStrict(raw, 'rewardHeadline');
+  const rawRewardDetail = readPropStrict(raw, 'rewardDetail');
+  const rawModifierHeadline = readPropStrict(raw, 'modifierHeadline');
+  const rawModifierDetail = readPropStrict(raw, 'modifierDetail');
+  const rawEnemyPreviewNames = readPropStrict(raw, 'enemyPreviewNames');
+
+  if (
+    rawEliteTrialId === SAFE_PROP_THREW ||
+    rawFloor === SAFE_PROP_THREW ||
+    rawKind === SAFE_PROP_THREW ||
+    rawRewardKind === SAFE_PROP_THREW ||
+    rawTitle === SAFE_PROP_THREW ||
+    rawSubtitle === SAFE_PROP_THREW ||
+    rawTag === SAFE_PROP_THREW ||
+    rawRewardBadge === SAFE_PROP_THREW ||
+    rawFloorHostility === SAFE_PROP_THREW ||
+    rawRewardHeadline === SAFE_PROP_THREW ||
+    rawRewardDetail === SAFE_PROP_THREW ||
+    rawModifierHeadline === SAFE_PROP_THREW ||
+    rawModifierDetail === SAFE_PROP_THREW ||
+    rawEnemyPreviewNames === SAFE_PROP_THREW
+  ) {
+    return null;
+  }
+
+  const enemyPreviewNames: string[] = [];
+  if (isSafeArray(rawEnemyPreviewNames)) {
+    const limit = safeBoundedLength(rawEnemyPreviewNames, MAX_ELITE_TRIAL_ENEMY_PREVIEWS);
+    for (let i = 0; i < limit; i += 1) {
+      if (!safeHasIndex(rawEnemyPreviewNames, i)) {
+        continue;
+      }
+      const rawName = readPropStrict(rawEnemyPreviewNames, String(i));
+      if (rawName === SAFE_PROP_THREW) {
+        continue;
+      }
+      const clean = sanitizeOptionalCopy(rawName);
+      if (clean.length > 0) {
+        enemyPreviewNames.push(clean);
+      }
+    }
+  }
+
+  const safeKind: EliteTrialKind =
+    typeof rawKind === 'string' &&
+    Object.prototype.hasOwnProperty.call(ELITE_TRIAL_KIND_META, rawKind)
+      ? (rawKind as EliteTrialKind)
+      : 'iron_gauntlet';
+  const safeRewardKind: EliteTrialRewardKind =
+    typeof rawRewardKind === 'string' &&
+    Object.prototype.hasOwnProperty.call(ELITE_TRIAL_REWARD_META, rawRewardKind)
+      ? (rawRewardKind as EliteTrialRewardKind)
+      : 'rare_relic';
+
+  return {
+    eliteTrialId: sanitizeOptionalCopy(rawEliteTrialId),
+    floor: safeInt(rawFloor, 1),
+    kind: safeKind,
+    rewardKind: safeRewardKind,
+    title: sanitizeOptionalCopy(rawTitle),
+    subtitle: sanitizeOptionalCopy(rawSubtitle),
+    tag: sanitizeOptionalCopy(rawTag),
+    rewardBadge: sanitizeOptionalCopy(rawRewardBadge),
+    ...(typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
+      ? { floorHostility: rawFloorHostility }
+      : {}),
+    rewardHeadline: sanitizeOptionalCopy(rawRewardHeadline),
+    rewardDetail: sanitizeOptionalCopy(rawRewardDetail),
+    modifierHeadline: sanitizeOptionalCopy(rawModifierHeadline),
+    modifierDetail: sanitizeOptionalCopy(rawModifierDetail),
+    enemyPreviewNames,
+  };
+}
+
 function buildTrialSignature(trial: EliteTrialModalView): string {
-  const names = Array.isArray(trial.enemyPreviewNames) ? trial.enemyPreviewNames : [];
+  const names = isSafeArray(trial.enemyPreviewNames) ? trial.enemyPreviewNames : [];
+  const limit = safeBoundedLength(names, MAX_ELITE_TRIAL_ENEMY_PREVIEWS);
   const parts: string[] = [
     sanitizeOptionalCopy(trial.eliteTrialId),
-    String(trial.floor),
+    String(safeInt(trial.floor, 1)),
     sanitizeOptionalCopy(trial.kind),
     sanitizeOptionalCopy(trial.rewardKind),
     sanitizeOptionalCopy(trial.title),
@@ -399,9 +539,12 @@ function buildTrialSignature(trial: EliteTrialModalView): string {
     sanitizeOptionalCopy(trial.rewardDetail),
     sanitizeOptionalCopy(trial.modifierHeadline),
     sanitizeOptionalCopy(trial.modifierDetail),
-    String(names.length),
+    String(limit),
   ];
-  for (let i = 0; i < names.length; i += 1) {
+  for (let i = 0; i < limit; i += 1) {
+    if (!safeHasIndex(names, i)) {
+      continue;
+    }
     const name = sanitizeOptionalCopy(names[i]);
     if (name.length > 0) {
       parts.push(`${SIG_RECORD}${name}`);
@@ -1311,6 +1454,9 @@ export function mountEliteTrialModal(
     }
   };
 
+  leaveBtn.addEventListener('click', onLeaveClick);
+  container.appendChild(backdrop);
+
   let attachedWindow: Window | null = null;
   {
     const win = getWindowSafe();
@@ -1325,9 +1471,6 @@ export function mountEliteTrialModal(
       }
     }
   }
-
-  leaveBtn.addEventListener('click', onLeaveClick);
-  container.appendChild(backdrop);
 
   function bindOptionClick(
     btn: HTMLButtonElement,
@@ -1402,11 +1545,19 @@ export function mountEliteTrialModal(
     populateEliteTrialText(modDetailEl, modifierDetail);
     downsideBox.appendChild(modDetailEl);
 
-    const previewNames = Array.isArray(trial.enemyPreviewNames)
-      ? trial.enemyPreviewNames
-          .map((n) => sanitizeOptionalCopy(n))
-          .filter((n) => n.length > 0)
-      : [];
+    const previewNames: string[] = [];
+    if (isSafeArray(trial.enemyPreviewNames)) {
+      const limit = safeBoundedLength(trial.enemyPreviewNames, MAX_ELITE_TRIAL_ENEMY_PREVIEWS);
+      for (let i = 0; i < limit; i += 1) {
+        if (!safeHasIndex(trial.enemyPreviewNames, i)) {
+          continue;
+        }
+        const clean = sanitizeOptionalCopy(trial.enemyPreviewNames[i]);
+        if (clean.length > 0) {
+          previewNames.push(clean);
+        }
+      }
+    }
     if (previewNames.length > 0) {
       const enemyStrip = createEl(
         'p',
@@ -1492,7 +1643,8 @@ export function mountEliteTrialModal(
       return;
     }
     const wasOpen = openState;
-    if (trial == null) {
+    const safeTrial = trial == null ? null : normalizeEliteTrial(trial);
+    if (safeTrial == null) {
       if (!wasOpen && lastRenderSignature === null && backdrop.hidden) {
         return;
       }
@@ -1527,7 +1679,7 @@ export function mountEliteTrialModal(
       return;
     }
 
-    const signature = buildTrialSignature(trial);
+    const signature = buildTrialSignature(safeTrial);
 
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
     let nextPreviouslyFocused = previouslyFocused;
@@ -1562,32 +1714,34 @@ export function mountEliteTrialModal(
     const higherOpenOnRefresh =
       wasOpen && !hadFocusOnLeave && !activeOwnedByExternal && hasHigherOpenDialog(true);
 
-    const kindMeta = resolveKindMeta(trial.kind);
-    const rewardMeta = resolveRewardMeta(trial.rewardKind);
-    const safeFloor = safeInt(trial.floor, 1);
+    const kindMeta = resolveKindMeta(safeTrial.kind);
+    const rewardMeta = resolveRewardMeta(safeTrial.rewardKind);
+    const safeFloor = safeInt(safeTrial.floor, 1);
     const hostilitySuffix =
-      trial.floorHostility !== undefined && Number.isFinite(trial.floorHostility)
-        ? ` · 本层敌意 ${safeInt(trial.floorHostility, 0)}`
+      safeTrial.floorHostility !== undefined && Number.isFinite(safeTrial.floorHostility)
+        ? ` · 本层敌意 ${safeInt(safeTrial.floorHostility, 0)}`
         : '';
 
-    const resolvedTitle = sanitizeOptionalCopy(trial.title) || kindMeta.title;
-    const resolvedSubtitle = sanitizeOptionalCopy(trial.subtitle) || DEFAULT_ELITE_TRIAL_SUBTITLE;
-    const resolvedRewardBadge = sanitizeOptionalCopy(trial.rewardBadge) || rewardMeta.label;
-    const resolvedRuleSummary = sanitizeOptionalCopy(trial.modifierHeadline) || kindMeta.shortRule;
+    const resolvedTitle = sanitizeOptionalCopy(safeTrial.title) || kindMeta.title;
+    const resolvedSubtitle = sanitizeOptionalCopy(safeTrial.subtitle) || DEFAULT_ELITE_TRIAL_SUBTITLE;
+    const resolvedRewardBadge = sanitizeOptionalCopy(safeTrial.rewardBadge) || rewardMeta.label;
+    const resolvedRuleSummary = sanitizeOptionalCopy(safeTrial.modifierHeadline) || kindMeta.shortRule;
 
     const nextCleanups: (() => void)[] = [];
     let clearedPreviousListeners = false;
     try {
-      const acceptBtn = buildAcceptCard(trial, kindMeta, rewardMeta, nextCleanups);
+      const acceptBtn = buildAcceptCard(safeTrial, kindMeta, rewardMeta, nextCleanups);
       const leaveCardBtn = buildLeaveCard(nextCleanups);
 
-      titleEl.textContent = `第 ${safeFloor} 层 · 精锐试炼坛（${resolvedTitle}）`;
-      subtitleEl.textContent = resolvedSubtitle;
-      metaEl.textContent = `第 ${safeFloor} 层 · 奖赏品阶：${resolvedRewardBadge} · 试炼法则：${resolvedRuleSummary}${hostilitySuffix}`;
-
       const nextButtons = [acceptBtn, leaveCardBtn];
+      const nextTitle = `第 ${safeFloor} 层 · 精锐试炼坛（${resolvedTitle}）`;
+      const nextMeta = `第 ${safeFloor} 层 · 奖赏品阶：${resolvedRewardBadge} · 试炼法则：${resolvedRuleSummary}${hostilitySuffix}`;
+
       clearedPreviousListeners = true;
       clearOptionListeners();
+      titleEl.textContent = nextTitle;
+      subtitleEl.textContent = resolvedSubtitle;
+      metaEl.textContent = nextMeta;
       replaceElementChildren(optionsWrap, nextButtons);
       optionListenerCleanups = nextCleanups;
       currentOptionButtons = nextButtons;
@@ -1607,6 +1761,11 @@ export function mountEliteTrialModal(
       }
       if (!wasOpen || clearedPreviousListeners) {
         clearOptionListeners();
+        try {
+          replaceElementChildren(optionsWrap, []);
+        } catch {
+          // Ignore restricted DOM teardown errors on rollback.
+        }
         openState = false;
         lastRenderSignature = null;
         previouslyFocused = null;
