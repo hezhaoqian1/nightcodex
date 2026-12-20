@@ -6374,3 +6374,158 @@ export function drawExploreRoamerScoutPill(
   );
   return nextCachedRect;
 }
+
+export interface BrowserSeedSyncLocationLike {
+  readonly href?: string;
+  readonly pathname?: string;
+  readonly search?: string;
+  readonly hash?: string;
+}
+
+export interface BrowserSeedSyncHistoryLike {
+  readonly state?: unknown;
+  replaceState?: (data: unknown, unused: string, url?: string | URL | null) => void;
+}
+
+export interface BrowserSeedSyncWindowLike {
+  readonly location?: BrowserSeedSyncLocationLike | null;
+  readonly history?: BrowserSeedSyncHistoryLike | null;
+}
+
+export interface SyncBrowserSeedQueryParamOptions {
+  readonly isPreview?: boolean;
+  readonly win?: BrowserSeedSyncWindowLike | null;
+}
+
+/**
+ * Pure URL helper that updates an existing `?seed=` query parameter to `nextSeed`.
+ *
+ * - Returns `null` when `?seed=` is absent (never pollutes clean URLs).
+ * - Returns `null` when `nextSeed` is not a non-negative safe integer.
+ * - Returns `null` when the existing single `?seed=` already equals `String(nextSeed)`.
+ * - Preserves origin/pathname prefix, all other query params + order, and `#hash`.
+ */
+export function buildSeedSyncedUrl(rawUrl: string, nextSeed: number): string | null {
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0) {
+    return null;
+  }
+  if (typeof nextSeed !== 'number' || !Number.isSafeInteger(nextSeed) || nextSeed < 0) {
+    return null;
+  }
+
+  const hashIndex = rawUrl.indexOf('#');
+  const beforeHash = hashIndex >= 0 ? rawUrl.slice(0, hashIndex) : rawUrl;
+  const hash = hashIndex >= 0 ? rawUrl.slice(hashIndex) : '';
+  const queryIndex = beforeHash.indexOf('?');
+  if (queryIndex < 0) {
+    return null;
+  }
+
+  const prefix = beforeHash.slice(0, queryIndex);
+  const rawQuery = beforeHash.slice(queryIndex + 1);
+  if (rawQuery.length === 0) {
+    return null;
+  }
+
+  const params = new URLSearchParams(rawQuery);
+  if (!params.has('seed')) {
+    return null;
+  }
+
+  const nextSeedStr = String(nextSeed);
+  const existingSeeds = params.getAll('seed');
+  if (existingSeeds.length === 1 && existingSeeds[0] === nextSeedStr) {
+    return null;
+  }
+
+  params.set('seed', nextSeedStr);
+  const nextQuery = params.toString();
+  if (nextQuery.length === 0) {
+    return null;
+  }
+
+  const updatedUrl = `${prefix}?${nextQuery}${hash}`;
+  return updatedUrl === rawUrl ? null : updatedUrl;
+}
+
+/**
+ * Syncs an existing browser `?seed=` query parameter via `history.replaceState` after
+ * a restart or new-seed run transition.
+ *
+ * - Strictly no-op when `isPreview` is true, `nextSeed` is invalid, `?seed=` is absent,
+ *   or `?seed=` already equals `String(nextSeed)`.
+ * - Uses `history.replaceState(history.state ?? null, '', updatedUrl)` (never `pushState` or reload).
+ * - Single-read guarded in `try/catch` so headless Node, restricted iframes, and throwing
+ *   getters (`SecurityError`, etc.) never throw or block restart.
+ */
+export function syncBrowserSeedQueryParam(
+  nextSeed: number,
+  options?: SyncBrowserSeedQueryParamOptions,
+): boolean {
+  if (typeof nextSeed !== 'number' || !Number.isSafeInteger(nextSeed) || nextSeed < 0) {
+    return false;
+  }
+
+  try {
+    if (options?.isPreview === true) {
+      return false;
+    }
+
+    const win: BrowserSeedSyncWindowLike | null | undefined =
+      options !== undefined && 'win' in options
+        ? options.win
+        : typeof window !== 'undefined'
+          ? (window as unknown as BrowserSeedSyncWindowLike)
+          : undefined;
+    if (win == null || typeof win !== 'object') {
+      return false;
+    }
+
+    const loc = win.location;
+    if (loc == null || typeof loc !== 'object') {
+      return false;
+    }
+
+    const rawHref = loc.href;
+    let currentUrl: string;
+    if (typeof rawHref === 'string' && rawHref.length > 0) {
+      currentUrl = rawHref;
+    } else {
+      const rawSearch = loc.search;
+      if (typeof rawSearch !== 'string' || rawSearch.length === 0) {
+        return false;
+      }
+      const rawPathname = loc.pathname;
+      const rawHash = loc.hash;
+      const pathname = typeof rawPathname === 'string' ? rawPathname : '';
+      const search = rawSearch.startsWith('?') ? rawSearch : `?${rawSearch}`;
+      const hash =
+        typeof rawHash === 'string' && rawHash.length > 0
+          ? rawHash.startsWith('#')
+            ? rawHash
+            : `#${rawHash}`
+          : '';
+      currentUrl = `${pathname}${search}${hash}`;
+    }
+
+    const updatedUrl = buildSeedSyncedUrl(currentUrl, nextSeed);
+    if (updatedUrl === null) {
+      return false;
+    }
+
+    const hist = win.history;
+    if (hist == null || typeof hist !== 'object') {
+      return false;
+    }
+    const replaceState = hist.replaceState;
+    if (typeof replaceState !== 'function') {
+      return false;
+    }
+
+    const currentState = hist.state ?? null;
+    replaceState.call(hist, currentState, '', updatedUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
