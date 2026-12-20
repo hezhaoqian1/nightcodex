@@ -3476,5 +3476,430 @@ describe('Wave R145 — Switch Forecast on_turn_end Passive Clarity & Active Pau
       expect(activeIdxReadsInPause).toBe(0);
       expect(pauseSnapTip).toContain('离阵停回末「鼓风炽铜」');
     });
+
+    it('[R2-P1-1] pausedActiveContext.statuses does NOT alias live simMemberStatuses[activeIndex] when incoming bench ember_spring (ember_bath) applies ally_all ember or kills all enemies', () => {
+      const base = createBaseBattleState();
+      const calmFoe = makeUnit('seal_stele', 'foe_r2p11', 'front', {
+        hp: 200,
+        maxHp: 200,
+        spd: 1,
+        statuses: [],
+      });
+      const needEmberShield: SkillDef = {
+        id: 'test_r145_r2p11_need_ember',
+        name: '燃烬守势',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 12,
+        cost: { type: 'stacks', amount: 1, statusId: 'ember', from: 'self' },
+        description: '耗1烬获盾。',
+        effects: [{ kind: 'shield', power: 12 }],
+      };
+      const detEmberShield: SkillDef = {
+        id: 'test_r145_r2p11_det_ember',
+        name: '孤烬爆盾',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        description: '引爆自身烬获盾。',
+        effects: [
+          {
+            kind: 'detonate_status',
+            from: 'self',
+            statusId: 'ember',
+            powerPerStack: 6,
+            consumeAll: true,
+            bonusEffect: 'shield',
+          },
+        ],
+      };
+      const needCorrodeShield: SkillDef = {
+        id: 'test_r145_r2p11_need_corrode',
+        name: '余蚀凝壁',
+        clan: 'corrode',
+        element: 'water',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 10,
+        cost: { type: 'stacks', amount: 1, statusId: 'corrode', from: 'self' },
+        description: '耗1侵蚀获盾。',
+        effects: [{ kind: 'shield', power: 10 }],
+      };
+      const packR2P11: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, needEmberShield, detEmberShield, needCorrodeShield],
+      };
+
+      // (1) Active has 0 ember (and 1 seal so simMemberStatuses[activeIndex] is non-empty too!);
+      //     slot 1 is REAL ember_spring (`ember_bath` applies +1 ember to ally_all at turn end)
+      for (const activeStatuses of [
+        [] as CreatureInstance['statuses'],
+        [{ id: 'seal', stacks: 1, duration: -1 }] as CreatureInstance['statuses'],
+      ]) {
+        const activeZeroEmber = makeUnit('ember_candle', 'act_r2p11', 'front', {
+          hp: 120,
+          maxHp: 120,
+          shield: 1,
+          spd: 20,
+          statuses: activeStatuses,
+          skillIds: [needEmberShield.id, detEmberShield.id],
+        });
+        const benchSpring = makeUnit('ember_spring', 'bench_r2p11_spring', 'back', {
+          hp: 120,
+          maxHp: 120,
+          spd: 20,
+        });
+        const benchStele = makeUnit('seal_stele', 'bench_r2p11_stele', 'back', {
+          hp: 120,
+          maxHp: 120,
+          spd: 20,
+        });
+        const state: RunState = {
+          ...base,
+          party: {
+            ...base.party,
+            activeIndex: 0,
+            members: [activeZeroEmber, benchSpring, benchStele],
+          },
+          battle: {
+            ...base.battle!,
+            enemies: [calmFoe],
+            enemyIntents: [],
+          },
+        };
+        const vm = projectRunStateToViewModel(state, { content: packR2P11 });
+        expect(vm.party[2]?.switchForecast?.tooltip ?? '').not.toContain('离阵停回末');
+        expect(vm.party[1]?.switchForecast?.tooltip ?? '').not.toContain('离阵停回末');
+      }
+
+      // (2) Active has 1 corrode (if active stays, corrode ticks 1 -> 0 BEFORE on_turn_end so needCorrodeShield NEVER fires!);
+      //     incoming bench kills sole 1-HP enemy during bench on_turn_end (skipping bench corrode tick on active)
+      const active1Corrode = makeUnit('corrode_moss', 'act_r2p11_c1', 'front', {
+        hp: 120,
+        maxHp: 120,
+        spd: 20,
+        statuses: [{ id: 'corrode', stacks: 1, duration: 2 }],
+        skillIds: [needCorrodeShield.id],
+      });
+      const benchSeep = makeUnit('corrode_abyss', 'bench_r2p11_seep', 'back', {
+        hp: 120,
+        maxHp: 120,
+        spd: 20,
+      });
+      const oneHpFoe = makeUnit('seal_stele', 'foe_r2p11_1hp', 'front', {
+        hp: 1,
+        maxHp: 100,
+        shield: 0,
+        spd: 1,
+      });
+      const killEotState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [active1Corrode, benchSeep, base.party.members[2]!],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [oneHpFoe],
+          enemyIntents: [],
+        },
+      };
+      const killEotTip =
+        projectRunStateToViewModel(killEotState, { content: packR2P11 }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(killEotTip).not.toContain('离阵停回末');
+    });
+
+    it('[R2-P1-2] formatActiveOnTurnEndPauseSummary keeps exact step() parity on same-skill apply+detonate, same-skill charge_lock+gain_charge, and enemy_all apply_status unlocking back-row skill #2', () => {
+      const base = createBaseBattleState();
+      const frontFoe = makeUnit('seal_stele', 'foe_r2p12_f', 'front', {
+        hp: 200,
+        maxHp: 200,
+        spd: 1,
+        statuses: [],
+      });
+      const backFoe = makeUnit('seal_stele', 'foe_r2p12_b', 'back', {
+        hp: 200,
+        maxHp: 200,
+        spd: 1,
+        statuses: [],
+      });
+
+      // (1) Same-skill apply_status('ember', 2, 'self') + detonate_status('ember', 'self', consumeAll: true)
+      //     must NOT leak unconsumed +2 ember into Skill #1 (`二烬续盾`)!
+      const applyThenDet: SkillDef = {
+        id: 'test_r145_r2p12_apply_det',
+        name: '聚散余焰',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        description: '先叠2烬再全爆获盾。',
+        effects: [
+          { kind: 'apply_status', statusId: 'ember', stacks: 2, target: 'self' },
+          {
+            kind: 'detonate_status',
+            from: 'self',
+            statusId: 'ember',
+            powerPerStack: 5,
+            consumeAll: true,
+            bonusEffect: 'shield',
+          },
+        ],
+      };
+      const need2EmberShield: SkillDef = {
+        id: 'test_r145_r2p12_need2_ember',
+        name: '二烬续盾',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 20,
+        cost: { type: 'stacks', amount: 2, statusId: 'ember', from: 'self' },
+        description: '耗2烬获20盾。',
+        effects: [{ kind: 'shield', power: 20 }],
+      };
+
+      // (2) Same-skill apply_status('charge_lock', 1, 'self') + gain_charge(2)
+      //     must block gain_charge so Skill #1 (`二能雷盾`) stays locked!
+      const lockThenCharge: SkillDef = {
+        id: 'test_r145_r2p12_lock_chg',
+        name: '封气试蓄',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        description: '先封充能再试蓄2能。',
+        effects: [
+          { kind: 'apply_status', statusId: 'charge_lock', stacks: 1, target: 'self' },
+          { kind: 'gain_charge', amount: 2 },
+        ],
+      };
+      const need2ChargeShield: SkillDef = {
+        id: 'test_r145_r2p12_need2_chg',
+        name: '二能雷盾',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 20,
+        cost: { type: 'charge', amount: 2 },
+        description: '耗2能获20盾。',
+        effects: [{ kind: 'shield', power: 20 }],
+      };
+
+      // (3) enemy_all apply_status('seal', 2, 'enemy_all') updates back-row enemy too, unlocking Skill #1 (`后排引印`)!
+      const aoeSealEot: SkillDef = {
+        id: 'test_r145_r2p12_aoe_seal',
+        name: '全阵落印',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'enemy_all',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        description: '对全体敌兽施加2层印记。',
+        effects: [{ kind: 'apply_status', statusId: 'seal', stacks: 2, target: 'enemy_all' }],
+      };
+      const backRowConsumeSeal: SkillDef = {
+        id: 'test_r145_r2p12_back_seal',
+        name: '后排引印',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'enemy_active',
+        rowTarget: 'back',
+        effect: 'shield',
+        power: 15,
+        cost: { type: 'stacks', amount: 2, statusId: 'seal', from: 'target' },
+        description: '耗后排敌兽2层印记获盾。',
+        effects: [{ kind: 'shield', power: 15 }],
+      };
+      const calmActionSkill: SkillDef = {
+        id: 'test_r145_r2p12_calm_act',
+        name: '静息蓄势',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'self',
+        effect: 'shield',
+        power: 1,
+        cost: { type: 'none', amount: 0 },
+        description: '静息1盾。',
+        effects: [{ kind: 'shield', power: 1 }],
+      };
+      const packR2P12: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [
+          ...CONTENT_PACK.skills,
+          applyThenDet,
+          need2EmberShield,
+          lockThenCharge,
+          need2ChargeShield,
+          aoeSealEot,
+          backRowConsumeSeal,
+          calmActionSkill,
+        ],
+      };
+
+      // Subcase 1
+      const s1: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [
+            makeUnit('ember_brazier', 'act_r2p12_1', 'front', {
+              hp: 120,
+              maxHp: 120,
+              shield: 0,
+              spd: 20,
+              statuses: [],
+              skillIds: [calmActionSkill.id, applyThenDet.id, need2EmberShield.id],
+            }),
+            base.party.members[1]!,
+            base.party.members[2]!,
+          ],
+        },
+        battle: { ...base.battle!, enemies: [frontFoe], enemyIntents: [] },
+      };
+      const stay1 = step(s1, { type: 'use_skill', skillIndex: 0 }, packR2P12);
+      expect(stay1.party.members[0]!.statuses.find((s) => s.id === 'ember')?.stacks ?? 0).toBe(0);
+      expect(stay1.party.members[0]!.shield).toBeLessThan(20);
+      const tip1 =
+        projectRunStateToViewModel(s1, { content: packR2P12 }).party[1]?.switchForecast?.tooltip ??
+        '';
+      expect(tip1).toContain('离阵停回末「聚散余焰」');
+      expect(tip1).not.toContain('二烬续盾');
+
+      // Subcase 2
+      const s2: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [
+            makeUnit('seal_stele', 'act_r2p12_2', 'front', {
+              hp: 120,
+              maxHp: 120,
+              shield: 0,
+              charge: 0,
+              maxCharge: 4,
+              spd: 20,
+              statuses: [],
+              skillIds: [calmActionSkill.id, lockThenCharge.id, need2ChargeShield.id],
+            }),
+            base.party.members[1]!,
+            base.party.members[2]!,
+          ],
+        },
+        battle: { ...base.battle!, enemies: [frontFoe], enemyIntents: [] },
+      };
+      const stay2 = step(s2, { type: 'use_skill', skillIndex: 0 }, packR2P12);
+      expect(stay2.party.members[0]!.shield).toBeLessThan(15);
+      const tip2 =
+        projectRunStateToViewModel(s2, { content: packR2P12 }).party[1]?.switchForecast?.tooltip ??
+        '';
+      expect(tip2).toContain('离阵停回末「封气试蓄」');
+      expect(tip2).not.toContain('二能雷盾');
+
+      // Subcase 3
+      const s3: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [
+            makeUnit('seal_stele', 'act_r2p12_3', 'front', {
+              hp: 120,
+              maxHp: 120,
+              shield: 0,
+              spd: 20,
+              statuses: [],
+              skillIds: [calmActionSkill.id, aoeSealEot.id, backRowConsumeSeal.id],
+            }),
+            base.party.members[1]!,
+            base.party.members[2]!,
+          ],
+        },
+        battle: { ...base.battle!, enemies: [frontFoe, backFoe], enemyIntents: [] },
+      };
+      const stay3 = step(s3, { type: 'use_skill', skillIndex: 0 }, packR2P12);
+      expect(stay3.party.members[0]!.shield).toBeGreaterThanOrEqual(15);
+      const tip3 =
+        projectRunStateToViewModel(s3, { content: packR2P12 }).party[1]?.switchForecast?.tooltip ??
+        '';
+      expect(tip3).toContain('离阵停回末「全阵落印、后排引印」');
+    });
+
+    it('[R2-P1-3] throwing benchUnit.affixes getter & revoked Proxy element in state.relics never crash resolvePreviewAttackerMods or evict bench units on voluntary & forced on_enter + on_turn_end', () => {
+      const base = createBaseBattleState();
+      const calmFoe = makeUnit('seal_stele', 'foe_r2p13', 'front', {
+        hp: 200,
+        maxHp: 200,
+        spd: 1,
+        statuses: [],
+      });
+      const hostileBench = makeUnit('seal_stele', 'bench_r2p13', 'back', {
+        hp: 120,
+        maxHp: 120,
+        spd: 20,
+        skillIds: ['seal_decree', 'seal_rebound'],
+      });
+      Object.defineProperty(hostileBench, 'affixes', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('hostile bench affixes');
+        },
+      });
+      const revRelic = Proxy.revocable(
+        { id: 'relic_seal_tablet', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        {},
+      );
+      revRelic.revoke();
+      const volState: RunState = {
+        ...base,
+        relics: [
+          revRelic.proxy as unknown as RunState['relics'][number],
+          { id: 'relic_seal_tablet', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ],
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [base.party.members[0]!, hostileBench, base.party.members[2]!],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [calmFoe],
+          enemyIntents: [],
+        },
+      };
+      for (const s of [volState, makeForcedSwitchState(volState)]) {
+        const vm = projectRunStateToViewModel(s, { content: CONTENT_PACK });
+        expect(vm.party.length).toBe(3);
+        const tip = vm.party[1]?.switchForecast?.tooltip ?? '';
+        expect(tip).toContain('入场「敕令镇殿」');
+        expect(tip).toContain('回末「碑纹余震」');
+      }
+    });
   });
 });
