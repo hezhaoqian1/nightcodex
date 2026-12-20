@@ -1592,18 +1592,6 @@ function resolveExploreLandmarkActionAtTile(
   eliteTrialEnabled: boolean,
   secretRoomEnabled: boolean,
 ): 'descend' | 'interact' | null {
-  const stairsPos = dungeon.stairsPos;
-  if (
-    dungeon.stairsUnlocked === true &&
-    stairsPos !== null &&
-    stairsPos !== undefined &&
-    Number.isInteger(stairsPos.x) &&
-    Number.isInteger(stairsPos.y) &&
-    stairsPos.x === tileX &&
-    stairsPos.y === tileY
-  ) {
-    return 'descend';
-  }
   const MAX_SCENE_POI_SCAN = 256;
   const readBoundedSceneArrayLen = (raw: unknown): number => {
     try {
@@ -1629,6 +1617,26 @@ function resolveExploreLandmarkActionAtTile(
       return undefined;
     }
   };
+  const stairsPos = readScenePropSafe(dungeon, 'stairsPos');
+  if (
+    readScenePropSafe(dungeon, 'stairsUnlocked') === true &&
+    stairsPos !== null &&
+    stairsPos !== undefined &&
+    typeof stairsPos === 'object'
+  ) {
+    const sx = readScenePropSafe(stairsPos, 'x');
+    const sy = readScenePropSafe(stairsPos, 'y');
+    if (
+      typeof sx === 'number' &&
+      typeof sy === 'number' &&
+      Number.isInteger(sx) &&
+      Number.isInteger(sy) &&
+      sx === tileX &&
+      sy === tileY
+    ) {
+      return 'descend';
+    }
+  }
   const matchesPoiTile = (node: unknown, flagKey: string, wantFlag: boolean, requireRevealed = false): boolean => {
     if (node === null || typeof node !== 'object') {
       return false;
@@ -1694,10 +1702,16 @@ export function resolveExploreClickAction(
   params: ResolveExploreClickActionParams,
 ): ExploreClickAction | null {
   try {
-    if (params === null || params === undefined || !params.canAct) {
-      return null;
-    }
+    return resolveExploreClickActionImpl(params);
   } catch {
+    return null;
+  }
+}
+
+function resolveExploreClickActionImpl(
+  params: ResolveExploreClickActionParams,
+): ExploreClickAction | null {
+  if (params === null || params === undefined || !params.canAct) {
     return null;
   }
   const { stageX, stageY, tileSize, originX, originY, dungeon } = params;

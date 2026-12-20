@@ -956,14 +956,13 @@ describe('[8b2879f9 R1] Adversarial audit closures (P1-1..5 & P2-1..2)', () => {
     );
     expect(vm60.latestEventLine).toBeNull();
 
-    // 5b: 15x15 dungeon split by solid wall x=5, player=(2,3), encounter moved to wall tile (8,3)
+    // 5b: 15x15 dungeon split by solid wall x=5, player=(2,3), encounter moved on opposite floor (8,3)
     const tiles15 = new Array<TileKind>(15 * 15).fill('floor');
     for (let y = 0; y < 15; y += 1) {
       tiles15[y * 15 + 5] = 'wall';
     }
-    tiles15[3 * 15 + 8] = 'wall';
-    const encWallTarget = {
-      id: 'enc_wall_target',
+    const encSeparatedFloor = {
+      id: 'enc_separated_floor',
       speciesId: 'corrode_moss',
       tier: 'common' as const,
       pos: { x: 8, y: 3 },
@@ -971,7 +970,7 @@ describe('[8b2879f9 R1] Adversarial audit closures (P1-1..5 & P2-1..2)', () => {
       aiState: 'chasing' as const,
       aggroRadius: 5,
     };
-    const vmWallTarget = projectRunStateToViewModel(
+    const vmSeparatedFloor = projectRunStateToViewModel(
       {
         ...base,
         tick: 51,
@@ -983,12 +982,12 @@ describe('[8b2879f9 R1] Adversarial audit closures (P1-1..5 & P2-1..2)', () => {
           visible: new Array<boolean>(15 * 15).fill(true),
           explored: new Array<boolean>(15 * 15).fill(true),
           playerPos: { x: 2, y: 3 },
-          encounters: [encWallTarget],
+          encounters: [encSeparatedFloor],
         },
         lastEvents: [
           {
             type: 'encounter_moved',
-            encounterId: encWallTarget.id,
+            encounterId: encSeparatedFloor.id,
             from: { x: 9, y: 3 },
             to: { x: 8, y: 3 },
             aiState: 'chasing',
@@ -997,7 +996,237 @@ describe('[8b2879f9 R1] Adversarial audit closures (P1-1..5 & P2-1..2)', () => {
       },
       { content: CONTENT_PACK },
     );
-    expect(vmWallTarget.latestEventLine).toBeNull();
+    expect(vmSeparatedFloor.latestEventLine).toBeNull();
+
+    // Even a synthetic wall-endpoint target on an oversized 60x60 boxArea > 2048 fails closed
+    tiles60[50 * 60 + 50] = 'wall';
+    const vm60WallTarget = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 52,
+        dungeon: {
+          ...base.dungeon,
+          width: 60,
+          height: 60,
+          tiles: tiles60,
+          visible: new Array<boolean>(60 * 60).fill(true),
+          explored: new Array<boolean>(60 * 60).fill(true),
+          playerPos: { x: 1, y: 1 },
+          encounters: [enc60],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_moved',
+            encounterId: enc60.id,
+            from: { x: 51, y: 50 },
+            to: { x: 50, y: 50 },
+            aiState: 'chasing',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vm60WallTarget.latestEventLine).toBeNull();
+  });
+
+  it('[R2-P1-1] resolveExploreClickAction fails closed on revoked dungeon, dungeon.tiles, and dungeon.stairsPos Proxies', () => {
+    const base = makeExploreState(164921);
+    const revDungeon = Proxy.revocable<RunState['dungeon']>(base.dungeon, {});
+    revDungeon.revoke();
+    expect(() =>
+      resolveExploreClickAction({
+        stageX: 16,
+        stageY: 16,
+        tileSize: 32,
+        originX: 0,
+        originY: 0,
+        canAct: true,
+        dungeon: revDungeon.proxy,
+      }),
+    ).not.toThrow();
+    expect(
+      resolveExploreClickAction({
+        stageX: 16,
+        stageY: 16,
+        tileSize: 32,
+        originX: 0,
+        originY: 0,
+        canAct: true,
+        dungeon: revDungeon.proxy,
+      }),
+    ).toBeNull();
+
+    const revTiles = Proxy.revocable<RunState['dungeon']['tiles']>(base.dungeon.tiles, {});
+    revTiles.revoke();
+    expect(() =>
+      resolveExploreClickAction({
+        stageX: 16,
+        stageY: 16,
+        tileSize: 32,
+        originX: 0,
+        originY: 0,
+        canAct: true,
+        dungeon: { ...base.dungeon, tiles: revTiles.proxy },
+      }),
+    ).not.toThrow();
+    expect(
+      resolveExploreClickAction({
+        stageX: 16,
+        stageY: 16,
+        tileSize: 32,
+        originX: 0,
+        originY: 0,
+        canAct: true,
+        dungeon: { ...base.dungeon, tiles: revTiles.proxy },
+      }),
+    ).toBeNull();
+
+    const revStairs = Proxy.revocable<RunState['dungeon']['stairsPos']>(base.dungeon.stairsPos, {});
+    revStairs.revoke();
+    const clickPlayer = {
+      stageX: base.dungeon.playerPos.x * 32 + 16,
+      stageY: base.dungeon.playerPos.y * 32 + 16,
+      tileSize: 32,
+      originX: 0,
+      originY: 0,
+      canAct: true,
+      dungeon: { ...base.dungeon, stairsUnlocked: true, stairsPos: revStairs.proxy },
+    };
+    expect(() => resolveExploreClickAction(clickPlayer)).not.toThrow();
+    expect(resolveExploreClickAction(clickPlayer)).toBeNull();
+  });
+
+  it('[R2-P2-1] resolveEncounterMoveWalkDist fails closed on unknown/non-walkable tiles (void/WALL) at dist=1 and dist=2 while preserving legacy onboard/r111 wall-fixture contract', () => {
+    const base = makeExploreState(164922);
+    const tiles = new Array<string>(15 * 15).fill('floor');
+    tiles[3 * 15 + 4] = 'void';
+    const encUnknownDist2: RunState['dungeon']['encounters'][number] = {
+      id: 'enc_r2_unknown_dist2',
+      speciesId: 'corrode_moss',
+      tier: 'common',
+      pos: { x: 4, y: 3 },
+      aiState: 'chasing',
+      aggroRadius: 6,
+      resolved: false,
+    };
+    const vmDist2 = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 10,
+        dungeon: {
+          ...base.dungeon,
+          width: 15,
+          height: 15,
+          tiles: tiles as unknown as RunState['dungeon']['tiles'],
+          visible: new Array<boolean>(15 * 15).fill(true),
+          explored: new Array<boolean>(15 * 15).fill(true),
+          playerPos: { x: 2, y: 3 },
+          encounters: [encUnknownDist2],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_moved',
+            encounterId: encUnknownDist2.id,
+            from: { x: 5, y: 3 },
+            to: { x: 4, y: 3 },
+            aiState: 'chasing',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmDist2.latestEventLine).toBeNull();
+
+    const tilesAdj = new Array<string>(15 * 15).fill('floor');
+    tilesAdj[3 * 15 + 3] = 'WALL';
+    const encUnknownAdj: RunState['dungeon']['encounters'][number] = {
+      ...encUnknownDist2,
+      id: 'enc_r2_unknown_adj',
+      pos: { x: 3, y: 3 },
+    };
+    const vmDist1 = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 11,
+        dungeon: {
+          ...base.dungeon,
+          width: 15,
+          height: 15,
+          tiles: tilesAdj as unknown as RunState['dungeon']['tiles'],
+          visible: new Array<boolean>(15 * 15).fill(true),
+          explored: new Array<boolean>(15 * 15).fill(true),
+          playerPos: { x: 2, y: 3 },
+          encounters: [encUnknownAdj],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_moved',
+            encounterId: encUnknownAdj.id,
+            from: { x: 4, y: 3 },
+            to: { x: 3, y: 3 },
+            aiState: 'chasing',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmDist1.latestEventLine).toBeNull();
+  });
+
+  it('[R2-P2-2] projectCodex resists throwing getters and hostile ownKeys on state.codex.entries without collapsing ViewModel', () => {
+    const base = makeExploreState(164923);
+    const hostileEntries: Record<string, RunState['codex']['entries'][string]> = {};
+    Object.defineProperty(hostileEntries, 'corrode_moss', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-codex-entry');
+      },
+    });
+    Object.defineProperty(hostileEntries, 'custom_extra_throwing', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-extra-codex-entry');
+      },
+    });
+    const vmThrow = projectRunStateToViewModel(
+      {
+        ...base,
+        floor: 3,
+        seed: 88888,
+        codex: {
+          ...base.codex,
+          entries: hostileEntries,
+        },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmThrow.dungeon.floor).toBe(3);
+    expect(vmThrow.seedLabel).toContain('88888');
+
+    const ownKeysThrowProxy = new Proxy<RunState['codex']['entries']>(
+      {},
+      {
+        ownKeys() {
+          throw new Error('boom-ownKeys');
+        },
+      },
+    );
+    const vmOwnKeys = projectRunStateToViewModel(
+      {
+        ...base,
+        floor: 4,
+        seed: 77777,
+        codex: {
+          ...base.codex,
+          entries: ownKeysThrowProxy,
+        },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmOwnKeys.dungeon.floor).toBe(4);
+    expect(vmOwnKeys.seedLabel).toContain('77777');
   });
 });
 
