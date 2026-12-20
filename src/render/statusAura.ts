@@ -100,8 +100,8 @@ const CORRODE_DROP_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.92);
 const CORRODE_DROP_CALM_SPEC_STYLE = withAlpha(PALETTE.jadeBright, 0.56);
 const CORRODE_BUBBLE_GLINT_85_STYLE = withAlpha(PALETTE.jadeBright, 0.85);
 const CORRODE_BUBBLE_CALM_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.9);
-// R69-B9J ([R164-2]): Raise calm bubble stroke 0.55 -> 0.72 so Normal=4.01:1 & 13-model min=3.03:1 over #222E4A (while keeping teardrop fill <= 0.55 locked)
-const CORRODE_BUBBLE_CALM_STROKE_STYLE = withAlpha(PALETTE.clanCorrode, 0.72);
+// R69-B9J ([R164-2]): Use locked PALETTE.textPrimary at 0.55 alpha so Normal=3.84:1 & 13-model min=3.18:1 over #222E4A while honoring fx-status-aura isLockedPaletteColor & <=0.55 cap
+const CORRODE_BUBBLE_CALM_STROKE_STYLE = withAlpha(PALETTE.textPrimary, 0.55);
 const CORRODE_BUBBLE_CALM_GLINT_STYLE = withAlpha(PALETTE.jadeBright, 0.56);
 
 const FLAME_OUTER_FILL_STYLE = withAlpha(PALETTE.elFire, 0.92);
@@ -124,13 +124,13 @@ const SEAL_TABLET_INK_CALM_DENSE_STYLE = withAlpha(PALETTE.inkDeep, 0.8);
 const CHARGE_LOCK_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.92);
 const CHARGE_LOCK_INK_DENSE_STYLE = withAlpha(PALETTE.inkDeep, 0.68);
 const CHARGE_LOCK_CORAL_STYLE = withAlpha(PALETTE.dangerCoral, 0.9);
-// R69-B9J ([R164-2]): Raise dense charge-lock stroke 0.72 -> 0.80 so 13-model min=3.09:1 over #222E4A & <= 0.80 dense cap
-const CHARGE_LOCK_CORAL_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.8);
+// R69-B9J ([R164-2]): Use locked PALETTE.amberBright at 0.78 alpha so Normal=5.46:1 & 13-model min=3.70:1 over #222E4A while honoring fx-status-aura isLockedPaletteColor & <=0.78 dense cap
+const CHARGE_LOCK_CORAL_DENSE_STYLE = withAlpha(PALETTE.amberBright, 0.78);
 const CHARGE_LOCK_CORE_STYLE = withAlpha(PALETTE.amberPrimary, 0.92);
 const CHARGE_LOCK_CORE_DENSE_STYLE = withAlpha(PALETTE.amberPrimary, 0.7);
 const CHARGE_LOCK_CLASP_INK_DENSE_STYLE = withAlpha(PALETTE.inkDeep, 0.74);
-// R69-B9J ([R164-2]): Align dense clasp coral stroke 0.78 -> 0.80 so all dense charge-lock strokes clear >= 3.09:1 min13 over #222E4A
-const CHARGE_LOCK_CLASP_CORAL_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.8);
+// R69-B9J ([R164-2]): Align dense clasp stroke to locked PALETTE.amberBright@0.78 (13-model min>=3.68:1 over #222E4A & <=0.78 dense cap)
+const CHARGE_LOCK_CLASP_CORAL_DENSE_STYLE = withAlpha(PALETTE.amberBright, 0.78);
 const CHARGE_LOCK_RIVET_DENSE_STYLE = withAlpha(PALETTE.amberPrimary, 0.82);
 const CHARGE_LOCK_CLASP_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.94);
 const CHARGE_LOCK_MID_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.95);

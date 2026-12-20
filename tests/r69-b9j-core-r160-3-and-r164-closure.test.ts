@@ -698,7 +698,8 @@ describe('Push #56 [Audit R164-2][P1]: statusAura calm corrode bubble, dense cha
 
     const bg = toRgb('#222E4A');
     const inkRgb = toRgb(PALETTE.inkDeep);
-    const corrodeRgb = toRgb(PALETTE.clanCorrode);
+    const calmBubbleRgb = toRgb(PALETTE.textPrimary);
+    const denseCoralRgb = toRgb(PALETTE.amberBright);
     const coralRgb = toRgb(PALETTE.dangerCoral);
 
     // 1. Calm corrode bubble stroke (reducedStimulus=true)
@@ -715,10 +716,11 @@ describe('Push #56 [Audit R164-2][P1]: statusAura calm corrode bubble, dense cha
     const calmBubbleStrokes = paints
       .filter((p) => p.kind === 'stroke')
       .map((p) => ({ parsed: parseRgba(p.style), ga: p.ga }))
-      .filter((x) => x.parsed && x.parsed.rgb[0] === corrodeRgb[0] && x.parsed.rgb[1] === corrodeRgb[1]);
+      .filter((x) => x.parsed && x.parsed.rgb[0] === calmBubbleRgb[0] && x.parsed.rgb[1] === calmBubbleRgb[1]);
     expect(calmBubbleStrokes.length).toBeGreaterThanOrEqual(2);
     const bubbleInk = overRgb(inkRgb, 0.9, bg);
     for (const s of calmBubbleStrokes) {
+      expect(s.parsed!.alpha).toBeLessThanOrEqual(0.55);
       const comp = overRgb(s.parsed!.rgb, s.parsed!.alpha * s.ga, bubbleInk);
       expect(min13Contrast(comp, bg)).toBeGreaterThanOrEqual(3.0);
     }
@@ -734,10 +736,11 @@ describe('Push #56 [Audit R164-2][P1]: statusAura calm corrode bubble, dense cha
     const lockCoralStrokes = paints
       .filter((p) => p.kind === 'stroke')
       .map((p) => ({ parsed: parseRgba(p.style), ga: p.ga }))
-      .filter((x) => x.parsed && x.parsed.rgb[0] === coralRgb[0] && x.parsed.rgb[1] === coralRgb[1]);
+      .filter((x) => x.parsed && x.parsed.rgb[0] === denseCoralRgb[0] && x.parsed.rgb[1] === denseCoralRgb[1]);
     expect(lockCoralStrokes.length).toBeGreaterThanOrEqual(1);
     const lockInk = overRgb(inkRgb, 0.68, bg);
     for (const s of lockCoralStrokes) {
+      expect(s.parsed!.alpha).toBeLessThanOrEqual(0.78);
       const comp = overRgb(s.parsed!.rgb, s.parsed!.alpha * s.ga, lockInk);
       expect(min13Contrast(comp, bg)).toBeGreaterThanOrEqual(3.0);
     }
