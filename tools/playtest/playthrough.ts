@@ -2662,8 +2662,13 @@ function hasInvalidSlowFrameEvents(
     if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
       return true;
     }
-    const deltaMs = (ev as { readonly deltaMs?: unknown }).deltaMs;
+    const rec = ev as { readonly deltaMs?: unknown; readonly startTimeMs?: unknown };
+    const deltaMs = rec.deltaMs;
+    const startTimeMs = rec.startTimeMs;
     if (
+      typeof startTimeMs !== 'number' ||
+      !Number.isFinite(startTimeMs) ||
+      startTimeMs < 0 ||
       typeof deltaMs !== 'number' ||
       !Number.isFinite(deltaMs) ||
       deltaMs <= 49.95 ||
@@ -2703,8 +2708,13 @@ function hasInvalidGameplayLongTaskEvents(
     if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
       return true;
     }
-    const durationMs = (ev as { readonly durationMs?: unknown }).durationMs;
+    const rec = ev as { readonly durationMs?: unknown; readonly startTimeMs?: unknown };
+    const durationMs = rec.durationMs;
+    const startTimeMs = rec.startTimeMs;
     if (
+      typeof startTimeMs !== 'number' ||
+      !Number.isFinite(startTimeMs) ||
+      startTimeMs < 0 ||
       typeof durationMs !== 'number' ||
       !Number.isFinite(durationMs) ||
       durationMs < 49.95 ||
@@ -2722,6 +2732,14 @@ function hasInvalidGameplayLongTaskEvents(
     if (
       Math.abs(evMax - gameplayMaxMs) > 0.05 ||
       Math.abs(evSum - gameplayTotalMs) > 0.05 * gameplayCount
+    ) {
+      return true;
+    }
+  } else if (gameplayEvents.length > 0 && gameplayEvents.length < gameplayCount) {
+    const remainingCount = gameplayCount - gameplayEvents.length;
+    if (
+      evSum + remainingCount * gameplayMaxMs < gameplayTotalMs - 0.05 * gameplayCount ||
+      evSum + remainingCount * 49.95 > gameplayTotalMs + 0.05 * gameplayCount
     ) {
       return true;
     }
@@ -2773,7 +2791,7 @@ export function validateRunPerfBudget(
     !isFiniteNonNeg(lt.gameplayTotalMs) ||
     (lt.gameplayCount === 0 && (lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0)) ||
     (lt.gameplayCount > 0 &&
-      (lt.gameplayMaxMs <= 0 ||
+      (lt.gameplayMaxMs < 49.95 ||
         lt.gameplayTotalMs < lt.gameplayMaxMs - 0.05 ||
         lt.gameplayTotalMs > lt.gameplayMaxMs * lt.gameplayCount + 0.05 * lt.gameplayCount)) ||
     hasInvalidGameplayLongTaskEvents(
@@ -2797,9 +2815,9 @@ export function validateRunPerfBudget(
     !isNonNegInt(lt.totalCount) ||
     !isFiniteNonNeg(lt.maxDurationMs) ||
     (lt.bootCount === 0 && lt.bootMaxMs > 0) ||
-    (lt.bootCount > 0 && lt.bootMaxMs <= 0) ||
+    (lt.bootCount > 0 && lt.bootMaxMs < 49.95) ||
     (lt.totalCount === 0 && lt.maxDurationMs > 0) ||
-    (lt.totalCount > 0 && lt.maxDurationMs <= 0) ||
+    (lt.totalCount > 0 && lt.maxDurationMs < 49.95) ||
     (isNonNegInt(lt.gameplayCount) && lt.totalCount !== lt.bootCount + lt.gameplayCount) ||
     (isFiniteNonNeg(lt.gameplayMaxMs) &&
       Math.abs(lt.maxDurationMs - Math.max(lt.bootMaxMs, lt.gameplayMaxMs)) > 0.05)
@@ -3098,6 +3116,13 @@ export function validateRunPerfBudget(
         isFiniteNonNeg(post.p99Ms) &&
         (fp.p99Ms < Math.min(pre.p99Ms, post.p99Ms) - 0.05 ||
           fp.p99Ms > Math.max(pre.p99Ms, post.p99Ms) + 0.05);
+      const droppedMismatch =
+        Math.abs(pre.medianMs - post.medianMs) <= 0.1 &&
+        Math.abs(fp.medianMs - pre.medianMs) <= 0.1 &&
+        isNonNegInt(fp.droppedFramesVsMedian) &&
+        isNonNegInt(pre.droppedFramesVsMedian) &&
+        isNonNegInt(post.droppedFramesVsMedian) &&
+        pre.droppedFramesVsMedian + post.droppedFramesVsMedian !== fp.droppedFramesVsMedian;
       if (
         framesMismatch ||
         maxMismatch ||
@@ -3107,10 +3132,11 @@ export function validateRunPerfBudget(
         bootMaxMismatch ||
         medianEnvMismatch ||
         p95EnvMismatch ||
-        p99EnvMismatch
+        p99EnvMismatch ||
+        droppedMismatch
       ) {
         errors.push(
-          `${run.runLabel}: inconsistent reloadSegments rollup vs framePacing/longTasks (pre+post frames=${segFramesSum} vs totalFrames=${fp.totalFrames}, segMax=${String(segMax)}ms vs fpMax=${String(fp.maxFrameMs)}ms, segOver50=${String(pre.over50ms + post.over50ms)} vs fpOver50=${String(fp.over50ms)}, segLT=${String(pre.gameplayLongTasks + post.gameplayLongTasks)} vs ltCount=${String(lt.gameplayCount)}, segBootLT=${String(pre.bootLongTasks + post.bootLongTasks)} vs bootCount=${String(lt.bootCount)}, segBootMax=${String(segBootMax)}ms vs fpBootMax=${String(fp.bootMaxFrameMs)}ms, fpMed/p95/p99=${fp.medianMs}/${fp.p95Ms}/${fp.p99Ms}ms vs seg=[${Math.min(pre.medianMs, post.medianMs)}..${Math.max(pre.medianMs, post.medianMs)}]/[${Math.min(pre.p95Ms, post.p95Ms)}..${Math.max(pre.p95Ms, post.p95Ms)}]/[${Math.min(pre.p99Ms, post.p99Ms)}..${Math.max(pre.p99Ms, post.p99Ms)}])`,
+          `${run.runLabel}: inconsistent reloadSegments rollup vs framePacing/longTasks (pre+post frames=${segFramesSum} vs totalFrames=${fp.totalFrames}, segMax=${String(segMax)}ms vs fpMax=${String(fp.maxFrameMs)}ms, segOver50=${String(pre.over50ms + post.over50ms)} vs fpOver50=${String(fp.over50ms)}, segDropped=${String(pre.droppedFramesVsMedian + post.droppedFramesVsMedian)} vs fpDropped=${String(fp.droppedFramesVsMedian)}, segLT=${String(pre.gameplayLongTasks + post.gameplayLongTasks)} vs ltCount=${String(lt.gameplayCount)}, segBootLT=${String(pre.bootLongTasks + post.bootLongTasks)} vs bootCount=${String(lt.bootCount)}, segBootMax=${String(segBootMax)}ms vs fpBootMax=${String(fp.bootMaxFrameMs)}ms, fpMed/p95/p99=${fp.medianMs}/${fp.p95Ms}/${fp.p99Ms}ms vs seg=[${Math.min(pre.medianMs, post.medianMs)}..${Math.max(pre.medianMs, post.medianMs)}]/[${Math.min(pre.p95Ms, post.p95Ms)}..${Math.max(pre.p95Ms, post.p95Ms)}]/[${Math.min(pre.p99Ms, post.p99Ms)}..${Math.max(pre.p99Ms, post.p99Ms)}])`,
         );
       }
     }
@@ -3220,7 +3246,21 @@ export function validateBattleEntries(
       runHzSamples.push(runEffectiveHz);
     }
 
-    for (const entry of run.battleEntries) {
+    if (!Array.isArray(run.battleEntries)) {
+      errors.push(`${run.runLabel}: invalid battleEntries (expected array)`);
+      continue;
+    }
+    for (let entryIdx = 0; entryIdx < run.battleEntries.length; entryIdx += 1) {
+      if (!Object.prototype.hasOwnProperty.call(run.battleEntries, entryIdx)) {
+        errors.push(`${run.runLabel}: sparse battleEntries hole at index ${entryIdx}`);
+        continue;
+      }
+      const rawEntry: unknown = run.battleEntries[entryIdx];
+      if (typeof rawEntry !== 'object' || rawEntry === null || Array.isArray(rawEntry)) {
+        errors.push(`${run.runLabel}: invalid battleEntries[${entryIdx}] (expected object)`);
+        continue;
+      }
+      const entry = rawEntry as BattleEntryMetric;
       runRawEntries += 1;
       if (
         entry.effectiveHz !== undefined &&
@@ -3801,11 +3841,19 @@ export function validateBattleEntries(
       );
     }
     if (distinctSeeds.length >= 2) {
+      const allPresetsPresent = new Set<MotionPreset>(processedRuns.map((p) => p.motion));
       for (const seed of distinctSeeds) {
-        validateCrossMotionGroup(
-          processedRuns.filter((proc) => proc.seed === seed),
-          `motion=both (seed=${seed})`,
-        );
+        const seedRuns = processedRuns.filter((proc) => proc.seed === seed);
+        if (allPresetsPresent.size >= 2) {
+          const seedPresets = new Set<MotionPreset>(seedRuns.map((p) => p.motion));
+          if (seedPresets.size < allPresetsPresent.size) {
+            const missingPresets = [...allPresetsPresent].filter((m) => !seedPresets.has(m));
+            errors.push(
+              `motion=both (seed=${seed}): missing paired motion preset(s) [${missingPresets.join(', ')}] (present: [${[...seedPresets].join(', ')}]) — cannot skip cross-motion comparison across mismatched seeds`,
+            );
+          }
+        }
+        validateCrossMotionGroup(seedRuns, `motion=both (seed=${seed})`);
       }
       if (unseededRuns.length > 0) {
         validateCrossMotionGroup(unseededRuns, 'motion=both (unseeded)');

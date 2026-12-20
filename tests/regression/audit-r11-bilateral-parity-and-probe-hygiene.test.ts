@@ -46,6 +46,7 @@ vi.mock('phaser', () => ({
 
 import { CONTENT_PACK } from '../../src/data/content-pack';
 import { CODEX_DATASET } from '../../src/data/index';
+import { loadRunSave, saveRunState, type StorageLike } from '../../src/save/storage';
 import { BossStageDirector } from '../../src/render/bossStage';
 import {
   BATTLE_TURN_CADENCE_REDUCED_SEC,
@@ -24061,9 +24062,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
   });
 
   it('Case #54 (R65): zero-reflow battle-outro/non-battle/single-foe [Tab] hard guards ([R155-Play-4]/[R158-Play-2]/[R163-6]/[R163-R2-2]), [R161-Play-2] hidden [H] battle-log-drawer stale-count INFO probe & 07-shrine 720p card/inline-pill HARD overflow guard', async () => {
-    // 1. Classification contract: shrine_card_overflow is HARD, battle_log_drawer_stale_count is INFO
+    // 1. Classification contract: shrine_card_overflow is HARD, and battle_log_drawer_stale_count was promoted
+    //    from INFO -> HARD in R70 after Batch 13K (2458766e, @mon-ui R69-B9J/B9K/B9L) confirmed 160 -> 0 live!
     expect(isHardUiLayoutViolationKind('shrine_card_overflow')).toBe(true);
-    expect(isHardUiLayoutViolationKind('battle_log_drawer_stale_count')).toBe(false);
+    expect(isHardUiLayoutViolationKind('battle_log_drawer_stale_count')).toBe(true);
     const shrineHardFail = collectHardUiLayoutFailures('r65-hard', [
       {
         kind: 'shrine_card_overflow',
@@ -24086,8 +24088,9 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         sampleText: '最近 20/36 条 · [Esc] 关闭',
       },
     ]);
-    expect(shrineHardFail).toHaveLength(1);
+    expect(shrineHardFail).toHaveLength(2);
     expect(shrineHardFail[0]).toContain('shrine_card_overflow');
+    expect(shrineHardFail[1]).toContain('battle_log_drawer_stale_count');
 
     // 2. Execute REAL PASSIVE_PROBE_SCRIPT for:
     //    (a) readDom(false) zero-reflow geometry spy + battle outro/action DOM fields
@@ -26174,7 +26177,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         removeEventListener: () => {},
       };
       const winObj = {
-        location: { search: existingStorage ? `?seed=${seed}&floors=5` : `?new=1&seed=${seed}&floors=5` },
+        location: { search: existingStorage ? '' : `?new=1&seed=${seed}&floors=5` },
         localStorage: storage,
         document: docObj,
         innerWidth: 1280,
@@ -26210,6 +26213,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       scene.create();
       return {
         scene,
+        storage: storage as StorageLike,
         storageMap,
         cleanup: () => {
           try {
@@ -26402,11 +26406,20 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         reenterHarness.cleanup();
       }
     }
-    // [R77-3b] Non-vacuous F5 reload verification: real `resetSceneMirrorsOnReload` clears BOTH battleCadence
-    // AND declinedEliteTrialKeys, matching a freshly recreated real ExploreScene from saved localStorage!
+    // [R77-3b] & [R78-2]: Non-vacuous F5 reload verification — flush real saveRunState, recreate real
+    // ExploreScene from saved localStorage, assert EXACT preReloadHash & preReloadTick resumed (not tick-0!),
+    // reset shadow via real `resetSceneMirrorsOnReload`, then step OFF + BACK ONTO the previously declined
+    // Elite Trial tile on BOTH live ExploreScene & stepShadowWithSceneMirrors and assert identical modal re-open!
     {
       const savedHarness = createMinimalSceneHarness(77);
       let savedStorage: Map<string, string>;
+      let preReloadHash = '';
+      let preReloadTick = 0;
+      let preReloadState!: RunState;
+      let trialPos!: { readonly x: number; readonly y: number };
+      let trialId = '';
+      const cadence = new BattleSameActionCadenceTracker('normal');
+      let mirrorDeclined = new Set<string>();
       try {
         let s = savedHarness.scene.runState!;
         const m = new BattleUiMirror();
@@ -26427,8 +26440,25 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           if (s.phase === 'explore') { st += 1; rpos.push(`${s.floor}:${s.dungeon.playerPos.x},${s.dungeon.playerPos.y}`); if (rpos.length > 8) rpos.shift(); }
         }
         expect(savedHarness.scene.declinedEliteTrialKeys.size).toBeGreaterThanOrEqual(1);
-        const cadence = new BattleSameActionCadenceTracker('normal');
-        const mirrorDeclined = new Set<string>(savedHarness.scene.declinedEliteTrialKeys);
+        const declinedTrial = (s.dungeon.eliteTrials ?? []).find(
+          (t) => t != null && t.pos.x === s.dungeon.playerPos.x && t.pos.y === s.dungeon.playerPos.y,
+        );
+        expect(declinedTrial).toBeDefined();
+        trialPos = declinedTrial!.pos;
+        trialId = declinedTrial!.id;
+        // Clear nearby encounters so step-off + step-back deterministically tests the trial tile itself
+        const cleanReloadState: RunState = {
+          ...s,
+          dungeon: { ...s.dungeon, encounters: [] },
+        };
+        saveRunState(cleanReloadState, savedHarness.storage);
+        expect(loadRunSave(savedHarness.storage).status).toBe('ok');
+        preReloadState = cleanReloadState;
+        preReloadHash = stateHash(cleanReloadState);
+        preReloadTick = cleanReloadState.tick;
+        expect(preReloadTick).toBeGreaterThan(0);
+
+        mirrorDeclined = new Set<string>(savedHarness.scene.declinedEliteTrialKeys);
         const sampleAction = { actionSig: 'use_skill:0', primaryKey: 'KeyJ' };
         cadence.recordCommitted(sampleAction, 1000, 10);
         expect(cadence.computePreDispatchWaitMs(sampleAction, 1010)).toBeGreaterThan(0);
@@ -26442,6 +26472,48 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       const reloadedHarness = createMinimalSceneHarness(77, savedStorage);
       try {
         expect(reloadedHarness.scene.declinedEliteTrialKeys.size).toBe(0);
+        expect(reloadedHarness.scene.runState!.tick).toBe(preReloadTick);
+        expect(stateHash(reloadedHarness.scene.runState!)).toBe(preReloadHash);
+        const adjDirs: ReadonlyArray<{
+          readonly dx: number;
+          readonly dy: number;
+          readonly stepOff: 'left' | 'right' | 'up' | 'down';
+          readonly stepBack: 'left' | 'right' | 'up' | 'down';
+        }> = [
+          { dx: -1, dy: 0, stepOff: 'left', stepBack: 'right' },
+          { dx: 1, dy: 0, stepOff: 'right', stepBack: 'left' },
+          { dx: 0, dy: -1, stepOff: 'up', stepBack: 'down' },
+          { dx: 0, dy: 1, stepOff: 'down', stepBack: 'up' },
+        ];
+        const floor = preReloadState.dungeon;
+        const adj = adjDirs.find((c) => {
+          const nx = trialPos.x + c.dx;
+          const ny = trialPos.y + c.dy;
+          if (nx < 0 || ny < 0 || nx >= floor.width || ny >= floor.height) return false;
+          const t = floor.tiles[ny * floor.width + nx];
+          return t !== undefined && t !== 'wall';
+        });
+        expect(adj).toBeDefined();
+        // Step OFF the declined trial tile on BOTH live ExploreScene and shadow mirror
+        reloadedHarness.scene.dispatch({ type: 'move', dir: adj!.stepOff });
+        let shadowAfterReload = stepShadowWithSceneMirrors(
+          preReloadState,
+          { type: 'move', dir: adj!.stepOff },
+          mirrorDeclined,
+        ).nextState;
+        expect(stateHash(shadowAfterReload)).toBe(stateHash(reloadedHarness.scene.runState!));
+        // Step BACK ONTO the previously declined trial tile -> MUST RE-OPEN on BOTH (no auto-suppression after F5)!
+        reloadedHarness.scene.dispatch({ type: 'move', dir: adj!.stepBack });
+        const reopenBackRes = stepShadowWithSceneMirrors(
+          shadowAfterReload,
+          { type: 'move', dir: adj!.stepBack },
+          mirrorDeclined,
+        );
+        shadowAfterReload = reopenBackRes.nextState;
+        expect(reopenBackRes.autoSuppressedEliteTrial).toBe(false);
+        expect(shadowAfterReload.pendingEliteTrialId).toBe(trialId);
+        expect(reloadedHarness.scene.runState!.pendingEliteTrialId).toBe(trialId);
+        expect(stateHash(shadowAfterReload)).toBe(stateHash(reloadedHarness.scene.runState!));
       } finally {
         reloadedHarness.cleanup();
       }
@@ -27372,6 +27444,11 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           const idx = arr.indexOf(fn);
           if (idx >= 0) arr.splice(idx, 1);
         }
+        public dispatchEvent(ev: Record<string, unknown>): void {
+          for (const fn of [...(this._listeners.get(String(ev.type ?? '')) ?? [])]) {
+            fn({ target: this, currentTarget: this, preventDefault: () => {}, stopPropagation: () => {}, ...ev });
+          }
+        }
         public focus(): void {}
         public blur(): void {}
         public getContext(): null {
@@ -27480,13 +27557,27 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           matchMedia: () => ({ matches: false }),
           requestAnimationFrame: () => 1,
           cancelAnimationFrame: () => {},
-          getComputedStyle: (el: ParentLinkedDomNode) => ({
-            display: el?.style?.display || 'block',
-            visibility: el?.style?.visibility || 'visible',
-            opacity: el?.style?.opacity || '1',
-            overflowX: el?.style?.overflowX || 'visible',
-            overflowY: el?.style?.overflowY || 'visible',
-          }),
+          getComputedStyle: (el: ParentLinkedDomNode) => {
+            // Model REAL browser CSS `visibility` inheritance by walking ancestors!
+            let resolvedVisibility = 'visible';
+            let cur: ParentLinkedDomNode | null = el ?? null;
+            let depth = 0;
+            while (cur && depth < 32) {
+              if (cur.style?.visibility) {
+                resolvedVisibility = cur.style.visibility;
+                break;
+              }
+              cur = cur.parentElement;
+              depth += 1;
+            }
+            return {
+              display: el?.style?.display || 'block',
+              visibility: resolvedVisibility,
+              opacity: el?.style?.opacity || '1',
+              overflowX: el?.style?.overflowX || 'visible',
+              overflowY: el?.style?.overflowY || 'visible',
+            };
+          },
           HTMLElement: ParentLinkedDomNode,
           HTMLButtonElement: ParentLinkedDomNode,
           HTMLCanvasElement: ParentLinkedDomNode,
@@ -27514,49 +27605,68 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           onAttemptPact() {},
         });
         try {
-          hud.update(projectRunStateToViewModel(createShadowRun(42, 5), { content: CONTENT_PACK }));
+          // [R78-2]: Drive REAL `mountHud.update()` with an actual battle ViewModel (populated combat log)
+          // and toggle the real `[H]` battle-log button open -> closed so `mountHud` renders genuine
+          // `.nc-battle-log-group` + `.nc-battle-log-item` + `.nc-battle-log-count` DOM!
+          let battleSt = createShadowRun(42, 5);
+          const bm = new BattleUiMirror();
+          for (let stepIdx = 0; stepIdx < 80 && battleSt.phase !== 'battle'; stepIdx += 1) {
+            const pl = decideExploreAction(battleSt, {
+              stepsOnFloor: stepIdx,
+              battlesOnFloor: 0,
+              avoidEncounters: false,
+            });
+            battleSt = stepShadow(battleSt, pl.simInput);
+          }
+          expect(battleSt.phase).toBe('battle');
+          const turnPlan = decideBattleAction(battleSt, bm);
+          battleSt = stepShadow(battleSt, turnPlan.simInput);
+          expect(battleSt.phase).toBe('battle');
+          hud.update(projectRunStateToViewModel(battleSt, { content: CONTENT_PACK }));
+          const logToggleBtn = domRoot.querySelector('.nc-battle-log-btn')!;
+          expect(logToggleBtn).not.toBeNull();
+          logToggleBtn.dispatchEvent({ type: 'click' }); // open drawer -> renders real .nc-battle-log-group/.nc-battle-log-item!
           const bindingBar = domRoot.querySelector('.nc-binding-bar')!;
           const drawer = domRoot.querySelector('.nc-battle-log-drawer')!;
           const countEl = domRoot.querySelector('.nc-battle-log-drawer .nc-battle-log-count')!;
           const bodyEl = domRoot.querySelector('.nc-battle-log-drawer .nc-battle-log-body')!;
+          expect(drawer.hidden).toBe(false);
+          expect(bodyEl.querySelectorAll('.nc-battle-log-item').length).toBeGreaterThanOrEqual(1);
+          logToggleBtn.dispatchEvent({ type: 'click' }); // close drawer -> real closed in-battle drawer!
+          expect(drawer.hidden).toBe(true);
+          expect(bindingBar.hidden).toBe(false);
 
-          // Case 1A (0-FP): Active battle, drawer closed (`drawer.hidden = true`), REAL `.nc-battle-log-item`
-          // PLUS a pre-allocated hidden `.nc-battle-log-empty[hidden][style="display:none"]` inside `drawerBody`!
-          bindingBar.hidden = false;
-          bindingBar.style.display = 'flex';
-          drawer.hidden = true;
-          countEl.textContent = '最近 14/36 条 · [Esc] 关闭';
-          const itemEl = new ParentLinkedDomNode('div');
-          itemEl.className = 'nc-battle-log-item';
-          itemEl.textContent = 'T1 我方造成 12 伤害';
+          // Case 1A (0-FP): Real closed in-battle drawer populated by real `mountHud` -> MUST be 0-FP!
+          expect(
+            probe.readUiLayoutOverflows().filter((o) => o.kind === 'battle_log_drawer_stale_count'),
+            'Real mountHud closed in-battle drawer with real items must be 0-FP',
+          ).toEqual([]);
+
+          // Case 1B (0-FP): Real items + pre-allocated hidden `.nc-battle-log-empty[hidden]` -> MUST stay 0-FP!
           const hiddenEmptyEl = new ParentLinkedDomNode('div');
           hiddenEmptyEl.className = 'nc-battle-log-empty';
           hiddenEmptyEl.hidden = true;
           hiddenEmptyEl.style.display = 'none';
           hiddenEmptyEl.textContent = '暂无战斗记录';
-          bodyEl.replaceChildren(itemEl, hiddenEmptyEl);
+          bodyEl.appendChild(hiddenEmptyEl);
           expect(
             probe.readUiLayoutOverflows().filter((o) => o.kind === 'battle_log_drawer_stale_count'),
             'Closed in-battle drawer with real visible item + hidden empty placeholder must be 0-FP',
           ).toEqual([]);
 
-          // Case 1B (0-FP): Even if a visible unfiltered `.nc-battle-log-empty` exists alongside a real non-hidden
-          // `.nc-battle-log-item` inside a closed drawer, boundary-scoped `visibleEntryCount` MUST be > 0 (not 0)!
+          // Case 1C (True positive): If ALL real `.nc-battle-log-item` nodes are hidden inside `drawerBody`
+          // while `.nc-battle-log-empty` is visible and count says 14/36, stale count MUST be caught!
+          countEl.textContent = '最近 14/36 条 · [Esc] 关闭';
           hiddenEmptyEl.hidden = false;
           hiddenEmptyEl.style.display = 'block';
-          expect(
-            probe.readUiLayoutOverflows().filter((o) => o.kind === 'battle_log_drawer_stale_count'),
-            'Boundary-scoped visibleEntryCount must see real .nc-battle-log-item inside closed drawer',
-          ).toEqual([]);
-
-          // Case 1C (True positive): If the `.nc-battle-log-item` itself IS hidden inside `drawerBody` while
-          // `.nc-battle-log-empty` is visible and count says 14/36, stale count MUST still be detected!
-          itemEl.style.display = 'none';
+          for (const itEl of bodyEl.querySelectorAll('.nc-battle-log-item')) {
+            itEl.style.display = 'none';
+          }
           expect(
             probe
               .readUiLayoutOverflows()
               .some((o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 14),
-            'Hidden item + visible unfiltered empty placeholder + stale 14/36 must be caught',
+            'Hidden items (even inside visible .nc-battle-log-group) + visible empty placeholder + stale 14/36 must be caught',
           ).toBe(true);
         } finally {
           hud.destroy();
@@ -27896,5 +28006,554 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r69PlaytestMd, diskShotsR69, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #59 (R70): Red-Team Retro-Audit R78 all 6 closures ([R78-1..6]) + [R161-Play-2] battle_log_drawer_stale_count HARD promotion — CSS visibility inheritance & .nc-battle-log-group wrapper, startTimeMs/bootMaxMs>=50/partial-LT/reload-dropped/sparse-battleEntries/cross-seed perf fail-closed guards, Rule 6 quoted/backticked/comparator/case/heading/prose guards & PLAYTEST.md Batch 13J-13L full-truth sync', () => {
+    const cleanLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+
+    // 0. [R161-Play-2] HARD promotion after live Batch 13K (2458766e) R134-vis confirmed 160 -> 0 across all 128 checkpoints!
+    expect(isHardUiLayoutViolationKind('battle_log_drawer_stale_count')).toBe(true);
+
+    // 1. [R78-1][Class 1 · P1]: CSS `visibility: hidden` inheritance & visible `.nc-battle-log-group` wrapping hidden items!
+    {
+      const runCssInheritLogProbe = (mode: 'visibility-inherited-empty' | 'visible-group-hidden-item' | 'visibility-inherited-real-item') => {
+        interface MiniNode {
+          hidden: boolean;
+          style: { display?: string; visibility?: string };
+          parentElement: MiniNode | null;
+          children: MiniNode[];
+          textContent: string;
+          classes: string[];
+          classList: { contains: (c: string) => boolean };
+          closest: (sel: string) => MiniNode | null;
+          querySelector?: (sel: string) => MiniNode | null;
+          querySelectorAll?: (sel: string) => MiniNode[];
+        }
+        const mk = (
+          classes: string[],
+          opts?: { hidden?: boolean; display?: string; visibility?: string; text?: string },
+        ): MiniNode => {
+          const n: MiniNode = {
+            hidden: opts?.hidden ?? false,
+            style: {
+              ...(opts?.display ? { display: opts.display } : {}),
+              ...(opts?.visibility ? { visibility: opts.visibility } : {}),
+            },
+            parentElement: null,
+            children: [],
+            textContent: opts?.text ?? '',
+            classes,
+            classList: { contains: (c: string) => classes.includes(c) },
+            closest: (sel: string) => {
+              if (sel !== '[hidden]') return null;
+              let cur: MiniNode | null = n;
+              while (cur) {
+                if (cur.hidden) return cur;
+                cur = cur.parentElement;
+              }
+              return null;
+            },
+          };
+          return n;
+        };
+        const append = (p: MiniNode, c: MiniNode) => {
+          c.parentElement = p;
+          p.children.push(c);
+          return c;
+        };
+        const bindingBar = mk(['nc-binding-bar'], { display: 'flex' });
+        const drawer = mk(['nc-battle-log-drawer'], {
+          hidden: mode === 'visible-group-hidden-item',
+          visibility: mode === 'visible-group-hidden-item' ? undefined : 'hidden',
+        });
+        append(bindingBar, drawer);
+        const countEl = mk(['nc-battle-log-count'], { text: '最近 14/36 条 · [Esc] 关闭' });
+        const bodyEl = mk(['nc-battle-log-body']);
+        append(drawer, countEl);
+        append(drawer, bodyEl);
+
+        const items: MiniNode[] = [];
+        const groups: MiniNode[] = [];
+        const empties: MiniNode[] = [];
+        if (mode === 'visibility-inherited-empty') {
+          const empty = append(bodyEl, mk(['nc-battle-log-empty'], { text: '暂无战斗记录' }));
+          empties.push(empty);
+        } else if (mode === 'visible-group-hidden-item') {
+          const group = append(bodyEl, mk(['nc-battle-log-group'], { display: 'block' }));
+          const hiddenItem = append(group, mk(['nc-battle-log-item'], { hidden: true, text: 'T1' }));
+          const empty = append(bodyEl, mk(['nc-battle-log-empty'], { text: '暂无战斗记录' }));
+          groups.push(group);
+          items.push(hiddenItem);
+          empties.push(empty);
+        } else {
+          // visibility:hidden inherited from drawer onto real item + hidden empty -> MUST stay 0-FP!
+          const group = append(bodyEl, mk(['nc-battle-log-group'], { display: 'block' }));
+          const realItem = append(group, mk(['nc-battle-log-item'], { text: 'T1 我方造成 12 伤害' }));
+          const empty = append(bodyEl, mk(['nc-battle-log-empty'], { hidden: true, text: '暂无战斗记录' }));
+          groups.push(group);
+          items.push(realItem);
+          empties.push(empty);
+        }
+        bodyEl.querySelectorAll = (sel: string) => {
+          if (sel.includes('.nc-battle-log-empty')) return empties;
+          if (sel.includes('.nc-battle-log-item') && sel.includes('.nc-battle-log-group')) return [...items, ...groups];
+          if (sel.includes('.nc-battle-log-item')) return items;
+          return [];
+        };
+        drawer.querySelector = (sel: string) =>
+          sel === '.nc-battle-log-count' ? countEl : sel === '.nc-battle-log-body' ? bodyEl : null;
+
+        const mockDoc = {
+          documentElement: { getAttribute: () => null },
+          querySelector: (sel: string) => {
+            if (sel === '.nc-binding-bar') return bindingBar;
+            if (sel === '.nc-battle-log-drawer') return drawer;
+            if (sel === '.nc-battle-log-drawer .nc-battle-log-count') return countEl;
+            if (sel === '.nc-battle-log-drawer .nc-battle-log-body') return bodyEl;
+            return null;
+          },
+          querySelectorAll: () => [],
+        };
+        const mockWin: Record<string, unknown> = {
+          innerWidth: 1280,
+          innerHeight: 720,
+          matchMedia: () => ({ matches: false }),
+          requestAnimationFrame: () => 1,
+          cancelAnimationFrame: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          getComputedStyle: (el: MiniNode) => {
+            // Real browser CSS `visibility` inheritance!
+            let vis = 'visible';
+            let cur: MiniNode | null = el ?? null;
+            let depth = 0;
+            while (cur && depth < 32) {
+              if (cur.style?.visibility) {
+                vis = cur.style.visibility;
+                break;
+              }
+              cur = cur.parentElement;
+              depth += 1;
+            }
+            return {
+              display: el?.style?.display ?? 'block',
+              visibility: vis,
+              opacity: '1',
+              overflowX: 'visible',
+              overflowY: 'visible',
+            };
+          },
+          performance: { now: () => 1000 },
+          console: { error: () => {}, warn: () => {} },
+          document: mockDoc,
+        };
+        new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+          mockWin,
+          mockDoc,
+          mockWin.performance,
+          mockWin.console,
+        );
+        return (mockWin.__ncPlaytestProbe as { readUiLayoutOverflows: () => UiLayoutOverflowSample[] })
+          .readUiLayoutOverflows();
+      };
+      expect(
+        runCssInheritLogProbe('visibility-inherited-empty').some(
+          (o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 14,
+        ),
+        '[R78-1a] CSS visibility:hidden inherited onto .nc-battle-log-empty must still catch stale count',
+      ).toBe(true);
+      expect(
+        runCssInheritLogProbe('visible-group-hidden-item').some(
+          (o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 14,
+        ),
+        '[R78-1b] Visible .nc-battle-log-group wrapping only hidden .nc-battle-log-item must still catch stale count',
+      ).toBe(true);
+      expect(
+        runCssInheritLogProbe('visibility-inherited-real-item').filter(
+          (o) => o.kind === 'battle_log_drawer_stale_count',
+        ),
+        '[R78-1c] CSS visibility:hidden inherited onto real .nc-battle-log-item + hidden empty must stay 0-FP',
+      ).toEqual([]);
+    }
+
+    // 2. [R78-3][Class 3 · P1]: 5 perf validator & telemetry fail-open closures!
+    {
+      // 2a. Corrupt `startTimeMs: NaN` / `-1` MUST poison in `aggregateProbeTelemetry` AND fail closed in `validateRunPerfBudget`!
+      const seg24Raw: ProbeTelemetrySegment['rawFrames'] = {
+        gameplayFrameDeltas: [41.7, 41.7, 83.4],
+        bootFrameDeltas: [],
+      };
+      const seg24Fp: FramePacingSummary = {
+        totalFrames: 3,
+        medianMs: 41.7,
+        effectiveHz: 24,
+        p95Ms: 83.4,
+        p99Ms: 83.4,
+        maxFrameMs: 83.4,
+        over20ms: 3,
+        over33ms: 3,
+        over50ms: 1,
+        droppedFramesVsMedian: 1,
+        maxExcessOverMedianMs: 41.7,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+        slowFramesOver50ms: [
+          {
+            startTimeMs: Number.NaN,
+            deltaMs: 83.4,
+            floor: 1,
+            step: 1,
+            screen: 'explore',
+            lastKey: null,
+            msSinceLastKey: null,
+            whisper: null,
+          },
+        ],
+      };
+      const aggCorruptStart = aggregateProbeTelemetry([
+        {
+          errors: [],
+          warnings: [],
+          framePacing: seg24Fp,
+          longTasks: cleanLt,
+          battleEntries: [],
+          rawFrames: seg24Raw,
+          resumeTimeoutCount: 0,
+        },
+      ]);
+      expect(Number.isNaN(aggCorruptStart.framePacing.maxFrameMs)).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r78-nan-start-sf', framePacing: seg24Fp, longTasks: cleanLt },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+      ).toBe(true);
+      const nanStartLt: LongTaskSummary = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 1,
+        gameplayMaxMs: 55,
+        gameplayTotalMs: 55,
+        totalCount: 1,
+        maxDurationMs: 55,
+        gameplayEvents: [
+          {
+            startTimeMs: -5,
+            durationMs: 55,
+            name: 'self',
+            floor: 1,
+            step: 1,
+            screen: 'explore',
+            lastKey: null,
+            msSinceLastKey: null,
+            whisper: null,
+          },
+        ],
+      };
+      expect(
+        Number.isNaN(
+          aggregateProbeTelemetry([
+            {
+              errors: [],
+              warnings: [],
+              framePacing: { ...seg24Fp, slowFramesOver50ms: undefined },
+              longTasks: nanStartLt,
+              battleEntries: [],
+              rawFrames: seg24Raw,
+              resumeTimeoutCount: 0,
+            },
+          ]).longTasks.totalCount,
+        ),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r78-neg-start-lt', framePacing: { ...seg24Fp, slowFramesOver50ms: undefined }, longTasks: nanStartLt },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /invalid gameplay LongTask metrics/.test(e)),
+      ).toBe(true);
+
+      // 2b. `reloadSegments` `droppedFramesVsMedian` rollup mismatch (same 16.7ms median: pre=5 + post=0 !== fp=1) MUST fail!
+      const forgedReloadDropped = {
+        runLabel: 'r78-reload-dropped-mismatch',
+        framePacing: {
+          totalFrames: 1000,
+          medianMs: 16.7,
+          effectiveHz: 60,
+          p95Ms: 16.8,
+          p99Ms: 16.8,
+          maxFrameMs: 33.4,
+          over20ms: 1,
+          over33ms: 1,
+          over50ms: 0,
+          droppedFramesVsMedian: 1,
+          maxExcessOverMedianMs: 16.7,
+          bootFrames: 0,
+          bootMaxFrameMs: 0,
+        },
+        longTasks: cleanLt,
+        reloadSegments: {
+          preReload: {
+            frames: 500,
+            medianMs: 16.7,
+            effectiveHz: 60,
+            p95Ms: 16.8,
+            p99Ms: 16.8,
+            maxFrameMs: 33.4,
+            over50ms: 0,
+            droppedFramesVsMedian: 5,
+            bootMaxFrameMs: 0,
+            bootLongTasks: 0,
+            gameplayLongTasks: 0,
+            longTasksSupported: true,
+          },
+          postReload: {
+            frames: 500,
+            medianMs: 16.7,
+            effectiveHz: 60,
+            p95Ms: 16.8,
+            p99Ms: 16.8,
+            maxFrameMs: 16.8,
+            over50ms: 0,
+            droppedFramesVsMedian: 0,
+            bootMaxFrameMs: 0,
+            bootLongTasks: 0,
+            gameplayLongTasks: 0,
+            longTasksSupported: true,
+          },
+        },
+      } as Parameters<typeof validateRunPerfBudget>[0];
+      expect(
+        validateRunPerfBudget(forgedReloadDropped, undefined, { requireCanonical60Hz: true }).some(
+          (e) => /inconsistent reloadSegments rollup/.test(e),
+        ),
+      ).toBe(true);
+
+      // 2c. Impossible sub-50ms boot LongTask (`bootCount=1, bootMaxMs=10`) & impossible partial gameplayEvents (`count=2, max=60, total=120, events=[50]`) MUST fail!
+      const sub50BootLt: LongTaskSummary = {
+        supported: true,
+        bootCount: 1,
+        bootMaxMs: 10,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 1,
+        maxDurationMs: 10,
+      };
+      expect(
+        validateRunPerfBudget(
+          {
+            runLabel: 'r78-sub50-boot-lt',
+            framePacing: { ...forgedReloadDropped.framePacing, droppedFramesVsMedian: 1 },
+            longTasks: sub50BootLt,
+          },
+          undefined,
+          { requireCanonical60Hz: true },
+        ).some((e) => /invalid LongTask summary metrics/.test(e)),
+      ).toBe(true);
+      expect(
+        Number.isNaN(
+          aggregateProbeTelemetry([
+            {
+              errors: [],
+              warnings: [],
+              framePacing: { ...seg24Fp, slowFramesOver50ms: undefined },
+              longTasks: sub50BootLt,
+              battleEntries: [],
+              rawFrames: seg24Raw,
+              resumeTimeoutCount: 0,
+            },
+          ]).longTasks.totalCount,
+        ),
+      ).toBe(true);
+
+      const impossiblePartialLt: LongTaskSummary = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 2,
+        gameplayMaxMs: 60,
+        gameplayTotalMs: 120,
+        totalCount: 2,
+        maxDurationMs: 60,
+        gameplayEvents: [
+          {
+            startTimeMs: 100,
+            durationMs: 50,
+            name: 'self',
+            floor: 1,
+            step: 1,
+            screen: 'explore',
+            lastKey: null,
+            msSinceLastKey: null,
+            whisper: null,
+          },
+        ],
+      };
+      expect(
+        validateRunPerfBudget(
+          {
+            runLabel: 'r78-impossible-partial-lt',
+            framePacing: { ...seg24Fp, slowFramesOver50ms: undefined },
+            longTasks: impossiblePartialLt,
+          },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /invalid gameplay LongTask metrics/.test(e)),
+      ).toBe(true);
+      expect(
+        Number.isNaN(
+          aggregateProbeTelemetry([
+            {
+              errors: [],
+              warnings: [],
+              framePacing: { ...seg24Fp, slowFramesOver50ms: undefined },
+              longTasks: impossiblePartialLt,
+              battleEntries: [],
+              rawFrames: seg24Raw,
+              resumeTimeoutCount: 0,
+            },
+          ]).longTasks.totalCount,
+        ),
+      ).toBe(true);
+
+      // 2d. `validateBattleEntries` with `[null]` or sparse hole MUST fail closed (NOT throw TypeError)!
+      const sparseEntries = new Array(1);
+      const nullEntryRun = {
+        runLabel: 'r78-null-be',
+        motion: 'normal' as const,
+        battleEntries: [null],
+      } as unknown as Parameters<typeof validateBattleEntries>[0][number];
+      const sparseEntryRun = {
+        runLabel: 'r78-sparse-be',
+        motion: 'normal' as const,
+        battleEntries: sparseEntries,
+      } as unknown as Parameters<typeof validateBattleEntries>[0][number];
+      let nullBeErrs: readonly string[] = [];
+      let sparseBeErrs: readonly string[] = [];
+      expect(() => {
+        nullBeErrs = validateBattleEntries([nullEntryRun], 'normal', { requireCanonical60Hz: true });
+        sparseBeErrs = validateBattleEntries([sparseEntryRun], 'normal', { requireCanonical60Hz: true });
+      }).not.toThrow();
+      expect(nullBeErrs.some((e) => /invalid battleEntries\[0\]/.test(e))).toBe(true);
+      expect(sparseBeErrs.some((e) => /sparse battleEntries hole/.test(e))).toBe(true);
+
+      // 2e. Cross-seed silent bypass in `validateCampaignCrossMotionBattleEntries` / `validateBattleEntries(..., 'both')` MUST fail closed!
+      const mkBe = (dur: number, expected: number) => ({
+        battleIndex: 1,
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_ink',
+        expectedTotalMs: expected,
+        expectedInputUnlockMs: expected,
+        hudVisibleMs: 30,
+        entranceDurationMs: dur,
+        frameCount: 30,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        p95FrameMs: 16.8,
+        maxFrameMs: 33.4,
+        framesOver20ms: 1,
+        framesOver33ms: 1,
+        framesOver50ms: 0,
+        droppedFramesVsMedian: 1,
+        maxExcessOverMedianMs: 16.7,
+        longTasksCount: 0,
+        longTasksMaxMs: 0,
+      });
+      const crossSeedErrs = validateCampaignCrossMotionBattleEntries(
+        [
+          {
+            run1: {
+              seed: 20261128,
+              runLabel: 'normal-day1',
+              motion: 'normal',
+              battleEntries: [mkBe(850, 850)],
+            },
+            run2: null,
+          },
+          {
+            run1: {
+              seed: 20261129,
+              runLabel: 'ui-reduced-day2',
+              motion: 'ui-reduced',
+              battleEntries: [mkBe(420, 420)],
+            },
+            run2: null,
+          },
+        ],
+        'both',
+        { requireCanonical60Hz: true },
+      );
+      expect(
+        crossSeedErrs.some((e) => /missing paired motion preset/.test(e)),
+        `Mismatched seeds across motion=both must fail closed, got: ${JSON.stringify(crossSeedErrs)}`,
+      ).toBe(true);
+    }
+
+    // 3. [R78-4][Class 3 · P2]: Rule 6 JSON-quoted keys, backticked keys/values, comparison operators, uppercase SHOTS=ON, headings & Chinese prose!
+    const r78Rule6Bypasses = [
+      '- `shots=ON` (`r99-vis`): `{"maxFrameMs": 50.1, "over50ms": 1}`\n',
+      '- `shots=ON` (`r99-vis`): `maxFrameMs`: 50.1ms, `p99`: 16.8ms\n',
+      '- `shots=ON` (`r132-vis`): `bMax<=33.4ms`, `max<=50.0ms`, `p99<=16.8ms`\n',
+      '- `shots=ON` (`r132-vis`): max=`50.1ms`, p99=`16.8ms`\n',
+      '- `SHOTS=ON` (`r132`): `max=50.1ms`, `0 LT`\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] `shots=ON` 跑完后随后 `r132-vis` 录得 `max=50.1ms`\n',
+      '- `shots=ON` (`r99-vis`): 双夜 `6,869` 帧零 LongTask、零慢帧\n',
+      '### `shots=ON` `r132-vis` `max=50.1ms` `0 LT`\n',
+    ];
+    for (const bypassLine of r78Rule6Bypasses) {
+      expect(
+        auditPlaytestDocSyntax(bypassLine, []).some((e) =>
+          /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+        ),
+        `R78 Rule 6 bypass MUST fail: ${bypassLine.trim()}`,
+      ).toBe(true);
+    }
+    // Positive control: canonical heading with tag & no metrics stays clean, and ReDoS stays linear!
+    expect(auditPlaytestDocSyntax('### 4.2 `V1–V2`（`shots=ON`, `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`, `01ffb9d`）\n', [])).toEqual([]);
+    const r78RedosStart = performance.now();
+    expect(auditPlaytestDocSyntax(`- \`r134-vis\` maxFrameMs${' '.repeat(32000)}x\n`, [])).toEqual([]);
+    expect(performance.now() - r78RedosStart).toBeLessThan(250);
+
+    // 4. [R78-5][Class 4 · P1] & [R78-6][Class 4 · P2]: PLAYTEST.md full-truth Batch 13J (r133-clean/r133-vis) + Batch 13K (r134-vis EXIT=0 / 160->0 / Visual QA R134 / r134-clean / r134b-clean / r134-m2) + Batch 13L (d61f1394 / 909 tests) & wording accuracy!
+    const r70PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r70PlaytestMd).toContain('d61f1394');
+    expect(r70PlaytestMd).toContain('2458766e');
+    expect(r70PlaytestMd).toContain('3f0b6f0d');
+    expect(r70PlaytestMd).not.toContain('均值/极值校验');
+    expect(r70PlaytestMd).toContain('总和/极值校验');
+    expect(r70PlaytestMd).toContain('r133-clean');
+    expect(r70PlaytestMd).toContain('r133-vis');
+    expect(r70PlaytestMd).toContain('ca7c1a01ae275981');
+    expect(r70PlaytestMd).toContain('73befb2fb2784fe0');
+    expect(r70PlaytestMd).toContain('61,027');
+    expect(r70PlaytestMd).toContain('r134-vis');
+    expect(r70PlaytestMd).toContain('Visual QA Inspector R134');
+    expect(r70PlaytestMd).toContain('r134-clean');
+    expect(r70PlaytestMd).toContain('r134b-clean');
+    expect(r70PlaytestMd).toContain('r134-m2');
+    expect(r70PlaytestMd).toContain('71,397');
+    expect(r70PlaytestMd).toContain('#59');
+    const r70TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r70PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r70TestFileCount).toBeGreaterThanOrEqual(909);
+    const diskShotsR70 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r70PlaytestMd, diskShotsR70, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });
