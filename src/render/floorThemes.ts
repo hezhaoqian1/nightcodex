@@ -348,7 +348,7 @@ export const COURTYARD_SPECIAL_ROOM_PIGMENTS = Object.freeze({
  * clears `wallRimColor` >= 3.0:1 across Normal + Machado P/D/T.
  */
 export const COURTYARD_ARCHITECTURE_PIGMENTS = Object.freeze({
-  brazierBorder: '#3D2207', // L=0.02151<=0.022, warm bronze-charcoal, minCR=4.83(foeOchre[P])
+  brazierBorder: '#2A1704', // L=0.01114<=0.015, warm hearth-bronze, minCR=5.52(bare), 5.13(+amb@0.048), 4.55(+focal@0.115), core@0.1536 L=0.03723<wallCap
   mossBorder: '#132A26', // L=0.01934<=0.022, mossy drainage slate, minCR=4.63(foeOchre[P])
   causewayUnderbed: '#151D30', // L=0.01252, lifted slate underbed for V0/V1 slabs
   eaveTimber: '#54371B', // L=0.0470, ruined-eave cedar fascia, minCR(wallRim)=3.78 Normal+P/D/T
@@ -356,14 +356,16 @@ export const COURTYARD_ARCHITECTURE_PIGMENTS = Object.freeze({
 
 /**
  * Architectural pigments exclusively for 3F Imperial Seal Court static terrain
- * ([WORLD-VIS-3F-SEAL-COURT-DUAL-TONE-AND-CORRIDOR-SEPARATION]): raised 2x2 imperial sandstone
- * dais (`sandstoneSlab`), oxidized verdigris seal-channel & corridor fillet (`verdigrisInlay`),
- * sunken shadow-slate corridor shoulder lane (`corridorSlate`), and wall-cap v1 oxidized-verdigris
- * seal-tablet backplate (`wallVerdigris`). All walkable pigments stay strictly L <= 0.022 < L(wallCap)
- * and >= 4.5:1 across 19 FGs in Normal + Machado P/D/T; `wallVerdigris` clears `wallRimColor` >= 4.5:1.
+ * ([WORLD-VIS-3F-SEAL-COURT-DUAL-TONE-AND-CORRIDOR-SEPARATION], R55 [WORLD-AUD-55.3]): raised 2x2
+ * imperial sandstone dais (`sandstoneSlab`), oxidized verdigris seal-channel & corridor fillet
+ * (`verdigrisInlay`), sunken shadow-slate corridor shoulder lane (`corridorSlate`), and wall-cap v1
+ * oxidized-verdigris seal-tablet backplate (`wallVerdigris`). All walkable pigments stay strictly
+ * L <= 0.022 < L(wallCap) and >= 4.5:1 across 19 FGs in Normal + Machado P/D/T (with stacked static
+ * motifs & Pass 2a-seal embers also clearing >= 4.5:1 & zero wall/floor inversion); `wallVerdigris`
+ * clears `wallRimColor` >= 4.5:1.
  */
 export const SEAL_COURT_ARCHITECTURE_PIGMENTS = Object.freeze({
-  sandstoneSlab: '#382412', // L=0.02146<=0.022, warm imperial sandstone dais, minCR=4.76(foeOchre[P])
+  sandstoneSlab: '#2A1A0C', // L=0.01258<=0.016, warm imperial sandstone dais, minCR=5.38(bare), 5.08(+embF), 4.64(+bev28), 4.53(+seal32), 4.54(+brk12)
   verdigrisInlay: '#062A31', // L=0.01916<=0.022, oxidized verdigris seal-channel (162° opp), minCR=4.59
   corridorSlate: '#0B0F13', // L=0.00460<=0.022, cool sunken shadow-slate corridor shoulder, minCR=5.99
   wallVerdigris: '#1E4A4D', // L=0.05709, wall-cap v1 oxidized-verdigris seal-tablet backplate, minCR=4.54 vs wallRim
@@ -3704,10 +3706,15 @@ function drawSealCourtFloor(
     }
   }
 
+  // Raised sandstone dais (blockBias === 0) tightens ritual corner bracket alpha to 0.12 so
+  // sandstoneSlab + plinthBracket stays L = 0.02469 < L(wallCap) = 0.04277 with >= 4.5:1 AA+CVD
+  // across all 19 FGs ([WORLD-AUD-55.3]), while recessed abyssBg wells (blockBias === 1) keep 0.26.
+  const ritualBracketAlpha = blockBias === 0 ? 0.12 : 0.26;
+
   if (plinthVariant !== -1) {
     // Restrained antique bronze ritual corner brackets on alternating checkerboard ceremony stones.
     const tick = size * 0.1;
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, ritualBracketAlpha);
     ctx.lineWidth = bracketLW;
     ctx.beginPath();
     ctx.moveTo(innerX + tick, innerY);
@@ -3822,7 +3829,7 @@ function drawSealCourtFloor(
   // Restrained antique bronze ritual corner brackets on alternating checkerboard ceremony stones only.
   if (checker === 0) {
     const tick = size * 0.1;
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, ritualBracketAlpha);
     ctx.lineWidth = bracketLW;
     ctx.beginPath();
     ctx.moveTo(innerX + tick, innerY);

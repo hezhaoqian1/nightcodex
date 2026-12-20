@@ -1346,14 +1346,18 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
     const rim3Rgb = hexToRgb(p3.wallRimColor);
     expect(rim3Rgb.r, '3F wallRimColor must be warm parchment-pewter (R > G)').toBeGreaterThan(rim3Rgb.g);
     expect(rim3Rgb.g, '3F wallRimColor must be warm parchment-pewter (G > B)').toBeGreaterThan(rim3Rgb.b);
-    const f3Even = createRecordingCtx();
+    const f3EvenRaised = createRecordingCtx();
+    const f3EvenRecessed = createRecordingCtx();
     const f3Odd = createRecordingCtx();
-    drawThemedFloorSurface(f3Even.ctx, FLOOR_THEMES[3], 2, 2, 0, 0, 48);
+    drawThemedFloorSurface(f3EvenRaised.ctx, FLOOR_THEMES[3], 2, 2, 0, 0, 48);
+    drawThemedFloorSurface(f3EvenRecessed.ctx, FLOOR_THEMES[3], 0, 2, 0, 0, 48);
     drawThemedFloorSurface(f3Odd.ctx, FLOOR_THEMES[3], 2, 3, 0, 0, 48);
-    expect(f3Even.styles.includes(withAlpha(p3.wallTrimStrong, 0.26))).toBe(true);
+    expect(f3EvenRaised.styles.includes(withAlpha(p3.wallTrimStrong, 0.12))).toBe(true);
+    expect(f3EvenRecessed.styles.includes(withAlpha(p3.wallTrimStrong, 0.26))).toBe(true);
+    expect(f3Odd.styles.includes(withAlpha(p3.wallTrimStrong, 0.12))).toBe(false);
     expect(f3Odd.styles.includes(withAlpha(p3.wallTrimStrong, 0.26))).toBe(false);
     // No diagonal X miter segments from tile corners (0,0) -> (inset,inset)
-    expect(f3Even.ops.some((o) => o.geometry === 'moveTo(0.0,0.0)')).toBe(false);
+    expect(f3EvenRaised.ops.some((o) => o.geometry === 'moveTo(0.0,0.0)')).toBe(false);
 
     // 6. 4F aqueduct sparsifies recessed 3-bar iron grates to ~34% with zero orthogonal clumping,
     // balances non-grate broad slate horizontal vs vertical slab joints (~50/50), and tucks dampness on seams
@@ -7429,6 +7433,7 @@ describe('3F 镇碑古庭 (seal_court): room stonework richness, corridor ABAB b
     const inset = size * 0.16;
     const innerS = size - inset * 2;
 
+    const bracketRaisedStyle = withAlpha(p3.wallTrimStrong, 0.12);
     const bracketStyle = withAlpha(p3.wallTrimStrong, 0.26);
     const cartoucheBevelStyle = withAlpha(p3.wallTrimSubtle, 0.32);
     const cartoucheInkStyle = withAlpha(p3.crackInk, 0.54);
@@ -7541,13 +7546,20 @@ describe('3F 镇碑古庭 (seal_court): room stonework richness, corridor ABAB b
         expect(collarFillCount).toBeLessThanOrEqual(1);
         expect(pinFillCount).toBeLessThanOrEqual(1);
 
-        // Even-only antique-bronze corner brackets (wallTrimStrong@0.26).
+        // Even-only antique-bronze corner brackets (wallTrimStrong@0.12 on blockBias===0 raised sandstone, @0.26 on blockBias===1 recessed).
         const parity = (gx + gy) & 1;
-        const bracketSegs = segs.filter((s) => s.style === bracketStyle);
+        const blockBias = (((Math.floor(gx / 2) + Math.floor(gy / 2)) % 2) + 2) % 2;
+        const expectedBracketStyle = blockBias === 0 ? bracketRaisedStyle : bracketStyle;
+        const bracketSegs = segs.filter((s) => s.style === bracketRaisedStyle || s.style === bracketStyle);
         if (parity === 0) {
+          expect(
+            segs.filter((s) => s.style === expectedBracketStyle).length,
+            `3F even room (${gx},${gy}) must draw 4 corner L-brackets (${expectedBracketStyle})`,
+          ).toBe(8);
           expect(bracketSegs.length, `3F even room (${gx},${gy}) must draw 4 corner L-brackets`).toBe(8);
         } else {
-          expect(bracketSegs.length, `3F odd room (${gx},${gy}) must omit wallTrimStrong@0.26 brackets`).toBe(0);
+          expect(bracketSegs.length, `3F odd room (${gx},${gy}) must omit ritual brackets`).toBe(0);
+          expect(rec.styles.includes(bracketRaisedStyle)).toBe(false);
           expect(rec.styles.includes(bracketStyle)).toBe(false);
         }
 
