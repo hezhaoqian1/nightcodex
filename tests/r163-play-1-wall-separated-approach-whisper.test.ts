@@ -872,6 +872,13 @@ describe('[R163-Play-1] Wall-separated approach whispers are filtered while reac
 
   it('[d14ea029 P1-1 & P2-2] real step() 1F Hearth wall-separated chaser crossing directDist 9 -> 11 -> 13 stays filtered and never shatters held trap whisper', () => {
     const walls: Array<readonly [number, number]> = [];
+    // Outer stone borders + solid dividing wall at x=10 (y=1..13), leaving only doorway (10,14) -> walkDist = 31
+    for (let x = 0; x < 24; x += 1) {
+      walls.push([x, 0], [x, 15]);
+    }
+    for (let y = 1; y <= 14; y += 1) {
+      walls.push([0, y], [23, y]);
+    }
     for (let y = 1; y <= 13; y += 1) {
       walls.push([10, y]);
     }
@@ -923,24 +930,55 @@ describe('[R163-Play-1] Wall-separated approach whispers are filtered while reac
     const source = createLiveViewModelSource(() => currentState, { content: CONTENT_PACK });
     source.getSnapshot();
 
-    // Step 1: move right into (7,3) spike_plate while behind-wall elite moves at directDist ~9 (actual walkDist ~31)
+    // Step 1: move right into (7,3) spike_plate while behind-wall elite moves at directDist = 9 (actual walkDist = 31)
     currentState = step(currentState, { type: 'move', dir: 'right' }, CONTENT_PACK);
+    const ev1 = currentState.lastEvents.find((e) => e.type === 'encounter_moved');
+    expect(ev1?.type).toBe('encounter_moved');
+    if (ev1?.type === 'encounter_moved') {
+      const dist1 =
+        Math.abs(ev1.to.x - currentState.dungeon.playerPos.x) +
+        Math.abs(ev1.to.y - currentState.dungeon.playerPos.y);
+      expect(dist1).toBeLessThanOrEqual(10);
+    }
     const vmStep1 = source.getSnapshot();
     expect(vmStep1.latestEventLine).toContain('踏中断刃石板');
     expect(vmStep1.latestEventLine).not.toContain('逼近');
 
-    // Step 2: walk LEFT away from dividing wall to (6,3) -> directDist crosses 10 -> 11+ (still walkDist ~31!)
+    // Step 2: walk LEFT away from dividing wall to (6,3) -> directDist crosses 10 -> 11 (still walkDist = 31!)
     currentState = step(currentState, { type: 'move', dir: 'left' }, CONTENT_PACK);
+    const ev2 = currentState.lastEvents.find((e) => e.type === 'encounter_moved');
+    expect(ev2?.type).toBe('encounter_moved');
+    if (ev2?.type === 'encounter_moved') {
+      const dist2 =
+        Math.abs(ev2.to.x - currentState.dungeon.playerPos.x) +
+        Math.abs(ev2.to.y - currentState.dungeon.playerPos.y);
+      expect(dist2).toBeGreaterThanOrEqual(11);
+    }
     const vmStep2 = source.getSnapshot();
     expect(vmStep2.latestEventLine).toContain('踏中断刃石板');
     expect(vmStep2.latestEventLine).not.toContain('逼近');
+    expect(
+      projectRunStateToViewModel(currentState, { content: CONTENT_PACK }).latestEventLine ?? '',
+    ).not.toContain('逼近');
 
-    // Step 3: walk LEFT again to (5,3) -> directDist ~13 (still behind dividing wall!)
+    // Step 3: walk LEFT again to (5,3) -> directDist = 13 (still behind dividing wall!)
     currentState = step(currentState, { type: 'move', dir: 'left' }, CONTENT_PACK);
+    const ev3 = currentState.lastEvents.find((e) => e.type === 'encounter_moved');
+    expect(ev3?.type).toBe('encounter_moved');
+    if (ev3?.type === 'encounter_moved') {
+      const dist3 =
+        Math.abs(ev3.to.x - currentState.dungeon.playerPos.x) +
+        Math.abs(ev3.to.y - currentState.dungeon.playerPos.y);
+      expect(dist3).toBeGreaterThanOrEqual(13);
+    }
     const vmStep3 = source.getSnapshot();
+    expect(vmStep3.latestEventLine).toContain('踏中断刃石板');
     expect(vmStep3.latestEventLine).not.toContain('逼近');
+    expect(
+      projectRunStateToViewModel(currentState, { content: CONTENT_PACK }).latestEventLine ?? '',
+    ).not.toContain('逼近');
 
-    // Direct stateless projection at directDist = 11..13 behind solid dividing wall also returns null (not false approach)
+    // Direct stateless projection at directDist = 11+ behind solid dividing wall also returns null (not false approach)
     const directDist12Vm = projectRunStateToViewModel(
       {
         ...currentState,
