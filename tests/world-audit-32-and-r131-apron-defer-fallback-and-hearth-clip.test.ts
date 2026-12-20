@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { type FogState, type RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES } from '../src/render/floorThemes';
 import {
+  BELL_RESONANCE_CHIME_WAVE,
   COURTYARD_HEARTH_AMBER_WASH,
   COURTYARD_HEARTH_BRONZE_FILLET,
   STELE_MIST_FILAMENT_PIGMENT,
@@ -398,7 +399,7 @@ function summarizeMist(rec: RecordingCtxHandle): readonly string[] {
 }
 
 function summarizeBell(rec: RecordingCtxHandle): readonly string[] {
-  const accent = FLOOR_THEMES[5].palette.accentBright;
+  const accent = BELL_RESONANCE_CHIME_WAVE;
   const out: string[] = [];
   for (const s of rec.strokes) {
     if (s.style === accent && s.arcs.length > 0) {

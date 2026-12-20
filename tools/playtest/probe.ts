@@ -2747,26 +2747,73 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         false,
       );
     }
-    const codexFlatGridEl = document.querySelector('.nc-codex-modal .nc-codex-grid');
-    if (codexFlatGridEl) {
-      checkOverflowEl(
-        'codex_sections_overflow',
-        '.nc-codex-grid',
-        codexFlatGridEl,
-        'x',
-        codexFlatGridEl.textContent,
-        false,
-      );
+    const codexSectionEls = document.querySelectorAll('.nc-codex-modal .nc-codex-section');
+    for (let i = 0; i < codexSectionEls.length; i += 1) {
+      const secEl = codexSectionEls[i];
+      if (secEl) {
+        checkOverflowEl(
+          'codex_sections_overflow',
+          '.nc-codex-section',
+          secEl,
+          'x',
+          secEl.textContent,
+          false,
+        );
+      }
     }
-    // [R65] Informational cross-battle stale-count guard tracking @mon-core [R161-Play-2]
+    const codexGridEls = document.querySelectorAll('.nc-codex-modal .nc-codex-grid');
+    if (codexGridEls.length > 0) {
+      for (let i = 0; i < codexGridEls.length; i += 1) {
+        const gridEl = codexGridEls[i];
+        if (gridEl) {
+          checkOverflowEl(
+            'codex_sections_overflow',
+            '.nc-codex-grid',
+            gridEl,
+            'x',
+            gridEl.textContent,
+            false,
+          );
+        }
+      }
+    } else {
+      const codexFlatGridEl = document.querySelector('.nc-codex-modal .nc-codex-grid');
+      if (codexFlatGridEl) {
+        checkOverflowEl(
+          'codex_sections_overflow',
+          '.nc-codex-grid',
+          codexFlatGridEl,
+          'x',
+          codexFlatGridEl.textContent,
+          false,
+        );
+      }
+    }
+    // [R65][R67] Informational cross-battle stale-count guard tracking @mon-core [R161-Play-2]
     // (pure DOM visibility/text/children read; runs ONLY inside readUiLayoutOverflows).
+    const isElHiddenForLog = (el) => {
+      if (!el) return true;
+      if (
+        el.hidden ||
+        (typeof el.closest === 'function' && el.closest('[hidden]'))
+      ) {
+        return true;
+      }
+      if (typeof window.getComputedStyle === 'function') {
+        try {
+          const st = window.getComputedStyle(el);
+          if (st && (st.display === 'none' || st.visibility === 'hidden')) {
+            return true;
+          }
+        } catch {
+          // fall through
+        }
+      }
+      return false;
+    };
     const battleLogDrawerEl = document.querySelector('.nc-battle-log-drawer');
     if (battleLogDrawerEl) {
-      const drawerHidden = Boolean(
-        battleLogDrawerEl.hidden ||
-          (typeof battleLogDrawerEl.closest === 'function' &&
-            battleLogDrawerEl.closest('[hidden]')),
-      );
+      const drawerHidden = isElHiddenForLog(battleLogDrawerEl);
       if (drawerHidden) {
         const drawerCountEl =
           (typeof battleLogDrawerEl.querySelector === 'function'
@@ -2795,25 +2842,52 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             drawerBodyEl && drawerBodyEl.children && typeof drawerBodyEl.children.length === 'number'
               ? drawerBodyEl.children.length
               : 0;
+          const bodyEntryNodes =
+            drawerBodyEl && typeof drawerBodyEl.querySelectorAll === 'function'
+              ? Array.from(drawerBodyEl.querySelectorAll('.nc-battle-log-item, .nc-battle-log-group'))
+              : [];
+          let visibleEntryCount = 0;
+          for (let bi = 0; bi < bodyEntryNodes.length; bi += 1) {
+            if (!isElHiddenForLog(bodyEntryNodes[bi])) {
+              visibleEntryCount += 1;
+            }
+          }
+          const emptyNodes =
+            drawerBodyEl && typeof drawerBodyEl.querySelectorAll === 'function'
+              ? Array.from(drawerBodyEl.querySelectorAll('.nc-battle-log-empty'))
+              : [];
+          let hasEmptyPlaceholder = emptyNodes.length > 0;
+          if (!hasEmptyPlaceholder && drawerBodyEl && drawerBodyEl.children && bodyChildrenLen > 0) {
+            for (let ci = 0; ci < bodyChildrenLen; ci += 1) {
+              const ch = drawerBodyEl.children[ci];
+              if (
+                ch &&
+                ch.classList &&
+                typeof ch.classList.contains === 'function' &&
+                ch.classList.contains('nc-battle-log-empty')
+              ) {
+                hasEmptyPlaceholder = true;
+                break;
+              }
+            }
+          }
           const bodyEmpty = Boolean(
             drawerBodyEl &&
-              bodyChildrenLen === 0 &&
-              String(drawerBodyEl.textContent || '').trim().length === 0,
+              ((bodyChildrenLen === 0 &&
+                String(drawerBodyEl.textContent || '').trim().length === 0) ||
+                (visibleEntryCount === 0 &&
+                  hasEmptyPlaceholder &&
+                  Number.isFinite(parsedFirst) &&
+                  parsedFirst > 0)),
           );
           const bindingBarForLog = document.querySelector('.nc-binding-bar');
-          const outOfBattle =
-            !bindingBarForLog ||
-            Boolean(
-              bindingBarForLog.hidden ||
-                (typeof bindingBarForLog.closest === 'function' &&
-                  bindingBarForLog.closest('[hidden]')),
-            );
+          const outOfBattle = !bindingBarForLog || isElHiddenForLog(bindingBarForLog);
           if (bodyEmpty || outOfBattle) {
             uiLayoutOverflows.push({
               kind: 'battle_log_drawer_stale_count',
               selector: '.nc-battle-log-drawer .nc-battle-log-count',
               axis: 'y',
-              scrollPx: staleCount,
+              scrollPx: staleCount > 0 ? staleCount : 1,
               clientPx: 0,
               sampleText: countText.slice(0, 60),
             });
@@ -2884,19 +2958,23 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             cardRect.right > cardRect.left &&
             cardRect.bottom > cardRect.top
           ) {
+            const rawVpW = window.innerWidth;
+            const vpRight = typeof rawVpW === 'number' && Number.isFinite(rawVpW) && rawVpW > 0 ? rawVpW : 0;
+            const boundLeft = Math.max(shrineModalRect.left, 0);
+            const boundRight = vpRight > 0 ? Math.min(shrineModalRect.right, vpRight) : shrineModalRect.right;
+            const boundW = Math.max(1, boundRight - boundLeft);
             const overrunX = Math.max(
-              cardRect.right - shrineModalRect.right,
-              shrineModalRect.left - cardRect.left,
+              cardRect.right - boundRight,
+              boundLeft - cardRect.left,
               0,
             );
             if (overrunX > 2) {
-              const modalW = shrineModalRect.right - shrineModalRect.left;
               uiLayoutOverflows.push({
                 kind: 'shrine_card_overflow',
                 selector: '.nc-shrine-card',
                 axis: 'x',
-                scrollPx: Math.round(modalW + overrunX),
-                clientPx: Math.round(modalW),
+                scrollPx: Math.round(boundW + overrunX),
+                clientPx: Math.round(boundW),
                 sampleText: String(cardEl.textContent || '').trim().slice(0, 60),
               });
             }
@@ -3008,9 +3086,13 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
               effectRect.right > effectRect.left &&
               effectRect.bottom > effectRect.top
             ) {
-              const rawRects =
+              const clientRects =
                 typeof inlineEl.getClientRects === 'function'
                   ? Array.from(inlineEl.getClientRects())
+                  : [];
+              const rawRects =
+                clientRects.length > 0
+                  ? clientRects
                   : typeof inlineEl.getBoundingClientRect === 'function'
                     ? [inlineEl.getBoundingClientRect()]
                     : [];
@@ -4794,14 +4876,31 @@ export function aggregateProbeTelemetry(
     if (
       lt.gameplayCount === 0
         ? lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0
-        : lt.gameplayMaxMs <= 0 || lt.gameplayTotalMs < lt.gameplayMaxMs
+        : lt.gameplayMaxMs <= 0 ||
+          lt.gameplayTotalMs < lt.gameplayMaxMs - 0.05 ||
+          lt.gameplayTotalMs > lt.gameplayMaxMs * lt.gameplayCount + 0.05 * lt.gameplayCount
     ) {
       return false;
     }
     if (
       lt.totalCount === 0
         ? lt.maxDurationMs > 0
-        : lt.maxDurationMs <= 0 || lt.maxDurationMs < Math.max(lt.bootMaxMs, lt.gameplayMaxMs)
+        : lt.maxDurationMs <= 0 ||
+          Math.abs(lt.maxDurationMs - Math.max(lt.bootMaxMs, lt.gameplayMaxMs)) > 0.05
+    ) {
+      return false;
+    }
+    if (
+      lt.gameplayEvents !== undefined &&
+      (!Array.isArray(lt.gameplayEvents) ||
+        lt.gameplayEvents.length > lt.gameplayCount ||
+        lt.gameplayEvents.some(
+          (ev) =>
+            typeof ev !== 'object' ||
+            ev === null ||
+            !isNonNegFiniteMetric(ev.durationMs) ||
+            ev.durationMs > lt.gameplayMaxMs + 0.05,
+        ))
     ) {
       return false;
     }

@@ -2595,6 +2595,41 @@ function isNonNegInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isInteger(v) && v >= 0;
 }
 
+function minTailCountAtQuantile(n: number, q: number): number {
+  const idx = Math.min(n - 1, Math.max(0, Math.ceil(n * q) - 1));
+  return n - idx;
+}
+
+function hasInconsistentQuantileBuckets(params: {
+  readonly totalFrames: number;
+  readonly medianMs: number;
+  readonly quantiles: ReadonlyArray<readonly [number, number]>;
+  readonly over20ms?: number;
+  readonly over33ms?: number;
+  readonly over50ms: number;
+  readonly droppedFramesVsMedian: number;
+}): boolean {
+  const { totalFrames, medianMs, quantiles, over20ms, over33ms, over50ms, droppedFramesVsMedian } =
+    params;
+  const dropBound = medianMs * 1.5 + 0.15;
+  const dropFloor = medianMs * 1.5 - 0.15;
+  for (let i = 0; i < quantiles.length; i += 1) {
+    const [q, qVal] = quantiles[i]!;
+    const minTail = minTailCountAtQuantile(totalFrames, q);
+    // Lower bounds: qVal > T implies sorted[idx..n-1] are all > T (count >= minTail)
+    if (qVal > 50.06 && over50ms < minTail) return true;
+    if (over33ms !== undefined && qVal > 33.36 && over33ms < minTail) return true;
+    if (over20ms !== undefined && qVal > 20.06 && over20ms < minTail) return true;
+    if (qVal > dropBound && droppedFramesVsMedian < minTail) return true;
+    // Upper bounds (converse): count(>T) >= minTail implies sorted[idx] > T (qVal >= T - roundingTol)
+    if (over50ms >= minTail && qVal < 49.94) return true;
+    if (over33ms !== undefined && over33ms >= minTail && qVal < 33.24) return true;
+    if (over20ms !== undefined && over20ms >= minTail && qVal < 19.94) return true;
+    if (droppedFramesVsMedian >= minTail && qVal < dropFloor) return true;
+  }
+  return false;
+}
+
 export function validateRunPerfBudget(
   run: Pick<
     PlaythroughSummary,
@@ -2638,8 +2673,20 @@ export function validateRunPerfBudget(
     !isFiniteNonNeg(lt.gameplayMaxMs) ||
     !isFiniteNonNeg(lt.gameplayTotalMs) ||
     (lt.gameplayCount === 0 && (lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0)) ||
-    (lt.gameplayCount > 0 && (lt.gameplayMaxMs <= 0 || lt.gameplayTotalMs < lt.gameplayMaxMs)) ||
-    (Array.isArray(lt.gameplayEvents) && lt.gameplayEvents.length > lt.gameplayCount)
+    (lt.gameplayCount > 0 &&
+      (lt.gameplayMaxMs <= 0 ||
+        lt.gameplayTotalMs < lt.gameplayMaxMs - 0.05 ||
+        lt.gameplayTotalMs > lt.gameplayMaxMs * lt.gameplayCount + 0.05 * lt.gameplayCount)) ||
+    (lt.gameplayEvents !== undefined &&
+      (!Array.isArray(lt.gameplayEvents) ||
+        lt.gameplayEvents.length > lt.gameplayCount ||
+        lt.gameplayEvents.some(
+          (ev) =>
+            typeof ev !== 'object' ||
+            ev === null ||
+            !isFiniteNonNeg(ev.durationMs) ||
+            ev.durationMs > lt.gameplayMaxMs + 0.05,
+        )))
   ) {
     errors.push(
       `${run.runLabel}: invalid gameplay LongTask metrics (gameplayCount=${String(lt.gameplayCount)}, max=${String(lt.gameplayMaxMs)}ms, total=${String(lt.gameplayTotalMs)}ms, events=${String(lt.gameplayEvents?.length ?? 0)})`,
@@ -2659,7 +2706,8 @@ export function validateRunPerfBudget(
     (lt.totalCount === 0 && lt.maxDurationMs > 0) ||
     (lt.totalCount > 0 && lt.maxDurationMs <= 0) ||
     (isNonNegInt(lt.gameplayCount) && lt.totalCount !== lt.bootCount + lt.gameplayCount) ||
-    (isFiniteNonNeg(lt.gameplayMaxMs) && lt.maxDurationMs < Math.max(lt.bootMaxMs, lt.gameplayMaxMs))
+    (isFiniteNonNeg(lt.gameplayMaxMs) &&
+      Math.abs(lt.maxDurationMs - Math.max(lt.bootMaxMs, lt.gameplayMaxMs)) > 0.05)
   ) {
     errors.push(
       `${run.runLabel}: invalid LongTask summary metrics (bootCount=${String(lt.bootCount)}, bootMax=${String(lt.bootMaxMs)}ms, totalCount=${String(lt.totalCount)}, maxDuration=${String(lt.maxDurationMs)}ms, gameplayCount=${String(lt.gameplayCount)})`,
@@ -2723,6 +2771,19 @@ export function validateRunPerfBudget(
         (fp.maxFrameMs > 20.01 && fp.over20ms === 0) ||
         (fp.maxFrameMs > fp.medianMs * 1.5 + 0.05 && fp.droppedFramesVsMedian === 0) ||
         (fp.droppedFramesVsMedian > 0 && fp.maxFrameMs < fp.medianMs * 1.5 - 0.05) ||
+        hasInconsistentQuantileBuckets({
+          totalFrames: fp.totalFrames,
+          medianMs: fp.medianMs,
+          quantiles: [
+            [0.5, fp.medianMs],
+            [0.95, fp.p95Ms],
+            [0.99, fp.p99Ms],
+          ],
+          over20ms: fp.over20ms,
+          over33ms: fp.over33ms,
+          over50ms: fp.over50ms,
+          droppedFramesVsMedian: fp.droppedFramesVsMedian,
+        }) ||
         Math.abs(fp.maxExcessOverMedianMs - Math.max(0, fp.maxFrameMs - fp.medianMs)) > 0.1 ||
         (Array.isArray(fp.slowFramesOver50ms) && fp.slowFramesOver50ms.length > fp.over50ms))
     ) {
@@ -2827,7 +2888,18 @@ export function validateRunPerfBudget(
             (seg.over50ms > 0 && seg.maxFrameMs < 49.99) ||
             (seg.maxFrameMs > 50.01 && seg.over50ms === 0) ||
             (seg.maxFrameMs > seg.medianMs * 1.5 + 0.05 && seg.droppedFramesVsMedian === 0) ||
-            (seg.droppedFramesVsMedian > 0 && seg.maxFrameMs < seg.medianMs * 1.5 - 0.05))
+            (seg.droppedFramesVsMedian > 0 && seg.maxFrameMs < seg.medianMs * 1.5 - 0.05) ||
+            hasInconsistentQuantileBuckets({
+              totalFrames: seg.frames,
+              medianMs: seg.medianMs,
+              quantiles: [
+                [0.5, seg.medianMs],
+                [0.95, seg.p95Ms],
+                [0.99, seg.p99Ms],
+              ],
+              over50ms: seg.over50ms,
+              droppedFramesVsMedian: seg.droppedFramesVsMedian,
+            }))
         ) {
           errors.push(
             `${segLabel}: inconsistent reload segment quantiles/buckets (median=${seg.medianMs}ms, p95=${seg.p95Ms}ms, p99=${seg.p99Ms}ms, max=${seg.maxFrameMs}ms, over50=${seg.over50ms}, dropped=${seg.droppedFramesVsMedian}, frames=${seg.frames})`,
@@ -3123,6 +3195,18 @@ export function validateBattleEntries(
           (entry.maxFrameMs > 20.01 && entry.framesOver20ms === 0) ||
           (entry.maxFrameMs > entry.medianMs * 1.5 + 0.05 && entry.droppedFramesVsMedian === 0) ||
           (entry.droppedFramesVsMedian > 0 && entry.maxFrameMs < entry.medianMs * 1.5 - 0.05) ||
+          hasInconsistentQuantileBuckets({
+            totalFrames: entry.frameCount,
+            medianMs: entry.medianMs,
+            quantiles: [
+              [0.5, entry.medianMs],
+              [0.95, entry.p95FrameMs],
+            ],
+            over20ms: entry.framesOver20ms,
+            over33ms: entry.framesOver33ms,
+            over50ms: entry.framesOver50ms,
+            droppedFramesVsMedian: entry.droppedFramesVsMedian,
+          }) ||
           Math.abs(entry.maxExcessOverMedianMs - Math.max(0, entry.maxFrameMs - entry.medianMs)) > 0.1)
       ) {
         errors.push(

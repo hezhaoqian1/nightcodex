@@ -31,7 +31,7 @@ const MAX_SAFE_UNSAFE_KEY_NODES = 200_000 as const;
 const MAX_SAFE_META_SNAPSHOT_NODES = 200_000 as const;
 const MAX_SAFE_META_SNAPSHOT_STRING_LEN = 524_288 as const;
 
-export const DIFFICULTY_IDS = ['standard', 'ashen', 'abyssal'] as const;
+export const DIFFICULTY_IDS = Object.freeze(['standard', 'ashen', 'abyssal'] as const);
 export type DifficultyId = (typeof DIFFICULTY_IDS)[number];
 
 export type RunChronicleOutcome = 'victory' | 'defeat';
@@ -69,11 +69,11 @@ export interface DifficultyClearRecord {
 export type DifficultyRecordsMap = Readonly<Partial<Record<DifficultyId, DifficultyClearRecord>>>;
 
 const DIFFICULTY_ID_SET: ReadonlySet<string> = new Set(DIFFICULTY_IDS);
-const DIFFICULTY_RANK: Readonly<Record<DifficultyId, number>> = {
+const DIFFICULTY_RANK: Readonly<Record<DifficultyId, number>> = Object.freeze({
   standard: 0,
   ashen: 1,
   abyssal: 2,
-};
+});
 
 const VALID_CHRONICLE_ENTRY_KEYS: ReadonlySet<string> = new Set([
   'runNumber',

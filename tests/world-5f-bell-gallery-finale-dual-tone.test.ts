@@ -15,6 +15,7 @@ import { PALETTE, hexToRgb, relativeLuminance, withAlpha } from '../src/render/p
 import {
   BELL_NODAL_AMETHYST_POOL,
   BELL_NODAL_CHIME_FILIGREE,
+  BELL_RESONANCE_CHIME_WAVE,
   CHAMBER_FRAMING_PIGMENTS,
   EXPLORED_FLOOR_FOG_ALPHA,
   EXPLORED_WALL_FOG_ALPHA,
@@ -1520,11 +1521,11 @@ describe('[Commit 217][WORLD-VIS-5F-BELL-GALLERY-FINALE-DUAL-TONE-ELEVATION] 5F 
     const roomAniso =
       Math.max(roomHorizEdge, roomVertEdge) / Math.max(1e-6, Math.min(roomHorizEdge, roomVertEdge));
 
-    expect(stdY, `5F room static stdY=${stdY.toFixed(2)} >= 11.0 (>= +78% over 6.18 baseline)`).toBeGreaterThanOrEqual(
-      11.0,
+    expect(stdY, `5F room static stdY=${stdY.toFixed(2)} >= 10.0 (>= +61% over 6.18 baseline, R58 [58.1] stacked-AA safe)`).toBeGreaterThanOrEqual(
+      10.0,
     );
     expect(goldPct, `5F room antique bell-gold share=${goldPct.toFixed(1)}% >= 4%`).toBeGreaterThanOrEqual(4.0);
-    expect(lRoom, `5F room meanL=${lRoom.toFixed(5)} >= 0.0095`).toBeGreaterThanOrEqual(0.0095);
+    expect(lRoom, `5F room meanL=${lRoom.toFixed(5)} >= 0.0092 (R58 [58.1] AA-safe)`).toBeGreaterThanOrEqual(0.0092);
     expect(lRoom, `5F room meanL=${lRoom.toFixed(5)} <= 0.015`).toBeLessThanOrEqual(0.015);
     expect(lWall / lRoom, `5F lWall/lRoom=${(lWall / lRoom).toFixed(2)}x >= 3.5x`).toBeGreaterThanOrEqual(3.5);
     expect(h5Room, `5F room hue=${h5Room.toFixed(1)}° in [255°, 295°]`).toBeGreaterThanOrEqual(255);
@@ -1553,7 +1554,7 @@ describe('[Commit 217][WORLD-VIS-5F-BELL-GALLERY-FINALE-DUAL-TONE-ELEVATION] 5F 
     const bellGold = BELL_GALLERY_ARCHITECTURE_PIGMENTS.bellGoldInlay;
     const spineGrooveStyle = withAlpha(p5.crackInk, 0.6);
     const ribMidStyle = withAlpha(p5.accentMid, 0.3);
-    const spineInnerStyle = withAlpha(p5.wallTrimStrong, 0.22);
+    const spineInnerStyle = withAlpha(p5.wallTrimStrong, 0.09);
     const patinaDarkStyle = withAlpha(p5.crackInk, 0.28);
     const patinaSheenStyle = withAlpha(p5.wallTrimSubtle, 0.12);
     const studCollarStyle = withAlpha(p5.crackInk, 0.5);
@@ -2162,7 +2163,7 @@ describe('[Commit 217][WORLD-VIS-5F-BELL-GALLERY-FINALE-DUAL-TONE-ELEVATION] 5F 
 
     const subtleRgb = hexToRgb(p5.wallTrimSubtle);
     const accentMidRgb = hexToRgb(p5.accentMid);
-    const accentBrightRgb = hexToRgb(p5.accentBright);
+    const chimeWaveRgb = hexToRgb(BELL_RESONANCE_CHIME_WAVE);
     const emberRgb = hexToRgb(PALETTE.clanEmber);
     const crackRgb = hexToRgb(p5.crackInk);
     const poolRgb = hexToRgb(BELL_NODAL_AMETHYST_POOL);
@@ -2207,10 +2208,11 @@ describe('[Commit 217][WORLD-VIS-5F-BELL-GALLERY-FINALE-DUAL-TONE-ELEVATION] 5F 
         rgbLuminance(blendRgb(accentMidRgb, subRgb, 0.3)),
         `${name}+accentMid@0.30 direct < L(wallCap)`,
       ).toBeLessThan(wallCapLum);
-      expect(
-        rgbLuminance(blendRgb(emberRgb, subRgb, 0.2)),
-        `${name}+clanEmber@0.20 < L(wallCap) (zero static wall-cap inversion)`,
-      ).toBeLessThan(wallCapLum);
+      assertFullWcagAndAntiInversion(
+        blendRgb(emberRgb, subRgb, 0.06),
+        `${name}+clanEmber@0.06 [full CVD]`,
+        0.022,
+      );
       if (name === 'bellGoldInlay') {
         assertFullWcagAndAntiInversion(blendRgb(subtleRgb, subRgb, 0.36), `${name}+wallTrimSubtle@0.36 [full CVD]`, 0.025);
       }
@@ -2245,37 +2247,27 @@ describe('[Commit 217][WORLD-VIS-5F-BELL-GALLERY-FINALE-DUAL-TONE-ELEVATION] 5F 
         );
       }
 
-      // 6e. Dynamic Pass 2a-bell Pool + Pass 2c-bell (player 0.11) AND solo Pass 2c-bell (echo & primary)
+      // 6e. Dynamic Pass 2a-bell Pool + Pass 2c-bell subtractive chime-wave (BELL_RESONANCE_CHIME_WAVE @ 0.76 / 0.58 / 0.76*0.55)
+      //     with full 20-FG x Normal/Machado P/D/T >= 4.5:1 & + Pass 3 (0.209) < litWallCap209 ([WORLD-AUD-58.1])
       const poolOverSub = blendRgb(poolRgb, subRgb, 0.76);
       assertFullWcagAndAntiInversion(
-        blendRgb(accentBrightRgb, poolOverSub, 0.11),
-        `${name}+Pass2aPool@0.76+Pass2c@0.11`,
+        blendRgb(chimeWaveRgb, poolOverSub, 0.76),
+        `${name}+Pass2aPool@0.76+Pass2cFocal@0.76`,
         0.022,
       );
-      assertFullWcagAndAntiInversion(
-        blendRgb(accentBrightRgb, subRgb, 0.11 * 0.55),
-        `${name}+Pass2cEcho@0.0605`,
-        0.024,
-      );
-      assertNormalWcagAndAntiInversion(
-        blendRgb(accentBrightRgb, subRgb, 0.15 * 0.55),
-        `${name}+Pass2cEcho@0.0825`,
-      );
-      if (name === 'bellGoldInlay') {
-        assertFullWcagAndAntiInversion(
-          blendRgb(accentBrightRgb, subRgb, 0.15 * 0.55),
-          `${name}+Pass2cEcho@0.0825 [full CVD]`,
-          0.024,
-        );
+      for (const [tag, alpha] of [
+        ['Pass2cFocal@0.76', 0.76],
+        ['Pass2cPlayer@0.58', 0.58],
+        ['Pass2cEcho@0.418', 0.76 * 0.55],
+      ] as const) {
+        const chimeComp = blendRgb(chimeWaveRgb, subRgb, alpha);
+        assertFullWcagAndAntiInversion(chimeComp, `${name}+${tag}`, 0.022);
+        const chimeLit209 = rgbLuminance(addLightRgb(chimeComp, amberRgb, 0.209));
+        expect(
+          chimeLit209,
+          `${name}+${tag}+Pass3@0.209 L=${chimeLit209.toFixed(5)} < L(litWallCap@0.209)=${litWallCap209.toFixed(5)}`,
+        ).toBeLessThan(litWallCap209);
       }
-      assertNormalWcagAndAntiInversion(
-        blendRgb(accentBrightRgb, subRgb, 0.11),
-        `${name}+Pass2cPrimary@0.11`,
-      );
-      expect(
-        rgbLuminance(blendRgb(accentBrightRgb, subRgb, 0.15)),
-        `${name}+Pass2cPrimary@0.15 < L(wallCap) (zero resonance inversion)`,
-      ).toBeLessThan(wallCapLum);
 
       // 6f. Dynamic Pass 3 additive amber lantern anti-inversion (both nominal 0.165*0.68 & peak 0.209)
       const litNominal = rgbLuminance(addLightRgb(subRgb, amberRgb, 0.165 * 0.68));

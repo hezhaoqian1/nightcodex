@@ -121,7 +121,6 @@ import {
   loadStoredMotionMode,
   projectDomRectToCanvas,
   resolveBackRowSnipeTargetIndex,
-  resolveBattleFrontAllyIndex,
   resolveBossBattleTacticalHint,
   resolveEffectiveMotionMode,
   resolveExploreOnboardingHint,
@@ -604,10 +603,11 @@ type BackRowSnipeSkillLike = Pick<SkillSlotView, 'name' | 'rowTarget'> & {
 
 const BACK_ROW_SNIPE_KEYS_CACHE = new WeakMap<
   ReadonlyArray<BackRowSnipeSkillLike>,
-  readonly string[]
+  BackRowSnipeSnapshotEntry
 >();
 let lastBackRowSnipeSkillsRef: ReadonlyArray<BackRowSnipeSkillLike> | null = null;
 let lastBackRowSnipeKeysResult: readonly string[] = EMPTY_STRING_ARRAY;
+let lastBackRowSnipeSnap: BackRowSnipeSnapshotEntry | null = null;
 
 const MAX_BACK_ROW_SNIPE_SCAN = 64;
 
@@ -620,70 +620,30 @@ export function resolveBackRowSnipeKeys(
     if (!Array.isArray(activeSkills)) return EMPTY_STRING_ARRAY;
     rawLen = activeSkills.length;
   } catch {
+    if (activeSkills !== null && typeof activeSkills === 'object') {
+      evictBackRowSnipeCache(activeSkills);
+    }
     return EMPTY_STRING_ARRAY;
   }
   if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
     return EMPTY_STRING_ARRAY;
   }
   if (cacheResult) {
-    if (lastBackRowSnipeSkillsRef === activeSkills) {
-      return lastBackRowSnipeKeysResult;
-    }
-    const cached = BACK_ROW_SNIPE_KEYS_CACHE.get(activeSkills);
-    if (cached !== undefined) {
-      lastBackRowSnipeSkillsRef = activeSkills;
-      lastBackRowSnipeKeysResult = cached;
-      return cached;
-    }
-  }
-  const scanLen = rawLen > MAX_BACK_ROW_SNIPE_SCAN ? MAX_BACK_ROW_SNIPE_SCAN : Math.floor(rawLen);
-  const keys: string[] = [];
-  for (let i = 0; i < scanLen; i += 1) {
-    let rawItem: unknown;
-    try {
-      if (!Object.prototype.hasOwnProperty.call(activeSkills, i)) continue;
-      rawItem = activeSkills[i];
-    } catch {
-      return EMPTY_STRING_ARRAY;
-    }
-    if (rawItem === null || (typeof rawItem !== 'object' && typeof rawItem !== 'function')) {
-      continue;
-    }
-    let rawKey: string;
-    try {
-      const sk = rawItem as { rowTarget?: unknown; name?: unknown; keyHint?: unknown; key?: unknown };
-      if (sk.rowTarget !== 'back') {
-        const name = sk.name;
-        if (typeof name !== 'string' || !name.endsWith('·后')) continue;
+    if (lastBackRowSnipeSkillsRef === activeSkills && lastBackRowSnipeSnap !== null) {
+      if (isBackRowSnipeSnapshotValid(activeSkills, rawLen, lastBackRowSnipeSnap)) {
+        return lastBackRowSnipeKeysResult;
       }
-      const keyHint = sk.keyHint;
-      const trimmedHint = typeof keyHint === 'string' ? keyHint.trim() : '';
-      if (trimmedHint.length > 0) {
-        rawKey = trimmedHint;
-      } else {
-        const key = sk.key;
-        const trimmedKey = typeof key === 'string' ? key.trim() : '';
-        rawKey = trimmedKey.length > 0 ? trimmedKey : (DEFAULT_SKILL_SLOT_KEYS[i] ?? String(i + 1));
+    } else {
+      const cached = BACK_ROW_SNIPE_KEYS_CACHE.get(activeSkills);
+      if (cached !== undefined && isBackRowSnipeSnapshotValid(activeSkills, rawLen, cached)) {
+        lastBackRowSnipeSkillsRef = activeSkills;
+        lastBackRowSnipeKeysResult = cached.result;
+        lastBackRowSnipeSnap = cached;
+        return cached.result;
       }
-    } catch {
-      continue;
-    }
-    if (!keys.includes(rawKey)) {
-      keys.push(rawKey);
     }
   }
-  try {
-    if (!Array.isArray(activeSkills)) return EMPTY_STRING_ARRAY;
-  } catch {
-    return EMPTY_STRING_ARRAY;
-  }
-  const result = keys.length === 0 ? EMPTY_STRING_ARRAY : Object.freeze(keys);
-  if (cacheResult) {
-    BACK_ROW_SNIPE_KEYS_CACHE.set(activeSkills, result);
-    lastBackRowSnipeSkillsRef = activeSkills;
-    lastBackRowSnipeKeysResult = result;
-  }
-  return result;
+  return scanBackRowSnipeKeys(activeSkills, rawLen, cacheResult);
 }
 
 interface IntentVisualCacheEntry {
@@ -2095,6 +2055,7 @@ const MAX_STAGE_TEXT_WIDTH_CACHE = 256;
 
 let lastResolvedBattleRef: BattleView | null = null;
 let lastResolvedBattleUnits: ResolvedBattleUnits | null = null;
+let lastResolvedBattleSnap: BattleUnitsSnapshot | null = null;
 
 const BACKDROP_VIEWPORT_OPTS = Object.freeze({ skipPlayerToken: true });
 
@@ -2270,26 +2231,330 @@ function resetChaserBadgeScratch(): void {
   chaserBadgeScratch = null;
 }
 
-function isSafeBattleUnit(u: unknown): u is UnitView {
-  if (u == null || typeof u !== 'object') {
-    return false;
+interface BackRowSnipeSnapshotEntry {
+  readonly result: readonly string[];
+  readonly rawLen: number;
+  readonly scanLen: number;
+  readonly slots: readonly unknown[];
+}
+
+const SNIPE_SLOT_HOLE = Symbol('snipe_slot_hole');
+const SNIPE_UNREAD = Symbol('snipe_unread');
+const BATTLE_SLOT_HOLE = Symbol('battle_slot_hole');
+
+function scanBackRowSnipeKeys(
+  activeSkills: ReadonlyArray<BackRowSnipeSkillLike>,
+  rawLen: number,
+  cacheResult: boolean,
+): readonly string[] {
+  const scanLen = rawLen > MAX_BACK_ROW_SNIPE_SCAN ? MAX_BACK_ROW_SNIPE_SCAN : Math.floor(rawLen);
+  const slots: unknown[] | null = cacheResult ? new Array<unknown>(scanLen * 5) : null;
+  const keys: string[] = [];
+  let hadFault = false;
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn: boolean;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(activeSkills, i);
+    } catch {
+      evictBackRowSnipeCache(activeSkills);
+      return EMPTY_STRING_ARRAY;
+    }
+    const base = i * 5;
+    if (!hasOwn) {
+      if (slots !== null) {
+        slots[base] = SNIPE_SLOT_HOLE;
+      }
+      continue;
+    }
+    let rawItem: unknown;
+    try {
+      rawItem = activeSkills[i];
+    } catch {
+      hadFault = true;
+      continue;
+    }
+    if (slots !== null) {
+      slots[base] = rawItem;
+      slots[base + 1] = SNIPE_UNREAD;
+      slots[base + 2] = SNIPE_UNREAD;
+      slots[base + 3] = SNIPE_UNREAD;
+      slots[base + 4] = SNIPE_UNREAD;
+    }
+    if (rawItem === null || (typeof rawItem !== 'object' && typeof rawItem !== 'function')) {
+      continue;
+    }
+    let rawKey: string;
+    try {
+      const sk = rawItem as { rowTarget?: unknown; name?: unknown; keyHint?: unknown; key?: unknown };
+      const rowTarget = sk.rowTarget;
+      if (slots !== null) slots[base + 1] = rowTarget;
+      if (rowTarget !== 'back') {
+        const name = sk.name;
+        if (slots !== null) slots[base + 2] = name;
+        if (typeof name !== 'string' || !name.endsWith('·后')) continue;
+      }
+      const keyHint = sk.keyHint;
+      if (slots !== null) slots[base + 3] = keyHint;
+      const trimmedHint = typeof keyHint === 'string' ? keyHint.trim() : '';
+      if (trimmedHint.length > 0) {
+        rawKey = trimmedHint;
+      } else {
+        const key = sk.key;
+        if (slots !== null) slots[base + 4] = key;
+        const trimmedKey = typeof key === 'string' ? key.trim() : '';
+        rawKey = trimmedKey.length > 0 ? trimmedKey : (DEFAULT_SKILL_SLOT_KEYS[i] ?? String(i + 1));
+      }
+    } catch {
+      hadFault = true;
+      continue;
+    }
+    if (!keys.includes(rawKey)) {
+      keys.push(rawKey);
+    }
   }
   try {
-    return !Array.isArray(u);
+    if (!Array.isArray(activeSkills)) {
+      evictBackRowSnipeCache(activeSkills);
+      return EMPTY_STRING_ARRAY;
+    }
+  } catch {
+    evictBackRowSnipeCache(activeSkills);
+    return EMPTY_STRING_ARRAY;
+  }
+  const result = keys.length === 0 ? EMPTY_STRING_ARRAY : Object.freeze(keys);
+  if (cacheResult) {
+    if (hadFault) {
+      evictBackRowSnipeCache(activeSkills);
+    } else {
+      const snap: BackRowSnipeSnapshotEntry = { result, rawLen, scanLen, slots: slots! };
+      BACK_ROW_SNIPE_KEYS_CACHE.set(activeSkills, snap);
+      lastBackRowSnipeSkillsRef = activeSkills;
+      lastBackRowSnipeKeysResult = result;
+      lastBackRowSnipeSnap = snap;
+    }
+  }
+  return result;
+}
+
+interface BattleUnitsSnapshot {
+  readonly rawAlliesProp: unknown;
+  readonly alliesIsArray: boolean;
+  readonly alliesRawLen: number;
+  readonly alliesScanLen: number;
+  readonly allySlotVals: readonly unknown[];
+  readonly allyUnitMasks: readonly number[];
+  readonly rawFoesProp: unknown;
+  readonly foesIsArray: boolean;
+  readonly foesRawLen: number;
+  readonly foesScanLen: number;
+  readonly foeSlotVals: readonly unknown[];
+  readonly foeUnitMasks: readonly number[];
+}
+
+function evictBackRowSnipeCache(activeSkills: ReadonlyArray<BackRowSnipeSkillLike>): void {
+  BACK_ROW_SNIPE_KEYS_CACHE.delete(activeSkills);
+  if (lastBackRowSnipeSkillsRef === activeSkills) {
+    lastBackRowSnipeSkillsRef = null;
+    lastBackRowSnipeKeysResult = EMPTY_STRING_ARRAY;
+    lastBackRowSnipeSnap = null;
+  }
+}
+
+function isBackRowSnipeSnapshotValid(
+  activeSkills: ReadonlyArray<BackRowSnipeSkillLike>,
+  rawLen: number,
+  snap: BackRowSnipeSnapshotEntry,
+): boolean {
+  if (!Object.is(rawLen, snap.rawLen)) {
+    return false;
+  }
+  const slots = snap.slots;
+  const scanLen = snap.scanLen;
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn: boolean;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(activeSkills, i);
+    } catch {
+      return false;
+    }
+    const base = i * 5;
+    const expItem = slots[base];
+    if (!hasOwn) {
+      if (expItem !== SNIPE_SLOT_HOLE) return false;
+      continue;
+    }
+    if (expItem === SNIPE_SLOT_HOLE) return false;
+    let rawItem: unknown;
+    try {
+      rawItem = activeSkills[i];
+    } catch {
+      return false;
+    }
+    if (!Object.is(rawItem, expItem)) return false;
+    if (rawItem === null || (typeof rawItem !== 'object' && typeof rawItem !== 'function')) {
+      continue;
+    }
+    const sk = rawItem as { rowTarget?: unknown; name?: unknown; keyHint?: unknown; key?: unknown };
+    try {
+      const expRow = slots[base + 1];
+      if (expRow !== SNIPE_UNREAD && !Object.is(sk.rowTarget, expRow)) return false;
+      const expName = slots[base + 2];
+      if (expName !== SNIPE_UNREAD && !Object.is(sk.name, expName)) return false;
+      const expHint = slots[base + 3];
+      if (expHint !== SNIPE_UNREAD && !Object.is(sk.keyHint, expHint)) return false;
+      const expKey = slots[base + 4];
+      if (expKey !== SNIPE_UNREAD && !Object.is(sk.key, expKey)) return false;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    return Array.isArray(activeSkills);
   } catch {
     return false;
   }
 }
 
-function safeBoundedBattleLen(arr: readonly UnitView[]): number {
+function isBattleSideSnapshotValid(
+  rawSide: unknown,
+  expectedIsArray: boolean,
+  expectedRawLen: number,
+  scanLen: number,
+  slotVals: readonly unknown[],
+  unitMasks: readonly number[],
+  checkFoeRow: boolean,
+): boolean {
+  if (!expectedIsArray) {
+    if (rawSide !== null && typeof rawSide === 'object') {
+      try {
+        if (Array.isArray(rawSide)) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+  try {
+    if (!Array.isArray(rawSide) || !Object.is(rawSide.length, expectedRawLen)) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn: boolean;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(rawSide, i);
+    } catch {
+      return false;
+    }
+    const expVal = slotVals[i];
+    if (!hasOwn) {
+      if (expVal !== BATTLE_SLOT_HOLE) return false;
+      continue;
+    }
+    if (expVal === BATTLE_SLOT_HOLE) return false;
+    let curVal: unknown;
+    try {
+      curVal = rawSide[i];
+    } catch {
+      return false;
+    }
+    if (!Object.is(curVal, expVal)) return false;
+    if (curVal !== null && typeof curVal === 'object') {
+      try {
+        if (Array.isArray(curVal)) {
+          if (unitMasks[i] !== 0) return false;
+          continue;
+        }
+      } catch {
+        return false;
+      }
+      const mask = unitMasks[i]!;
+      if (mask !== 0) {
+        const rec = curVal as Record<string, unknown>;
+        try {
+          if ((mask & 1) !== 0 && (rec['isActive'] === true) !== ((mask & 2) !== 0)) {
+            return false;
+          }
+          if ((mask & 4) !== 0) {
+            const rawHp = rec['hp'];
+            const isLiving = typeof rawHp === 'number' && Number.isFinite(rawHp) && rawHp > 0;
+            if (isLiving !== ((mask & 8) !== 0)) {
+              return false;
+            }
+          }
+          if (checkFoeRow && (mask & 16) !== 0 && (rec['row'] === 'front') !== ((mask & 32) !== 0)) {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+    }
+  }
+  try {
+    return Array.isArray(rawSide);
+  } catch {
+    return false;
+  }
+}
+
+function isBattleUnitsSnapshotValid(battle: BattleView, snap: BattleUnitsSnapshot): boolean {
+  let curAllies: unknown;
+  let curFoes: unknown;
+  try {
+    const rec = battle as unknown as Record<string, unknown>;
+    curAllies = rec['allies'];
+    curFoes = rec['foes'];
+  } catch {
+    return false;
+  }
+  if (!Object.is(curAllies, snap.rawAlliesProp) || !Object.is(curFoes, snap.rawFoesProp)) {
+    return false;
+  }
+  if (
+    !isBattleSideSnapshotValid(
+      curAllies,
+      snap.alliesIsArray,
+      snap.alliesRawLen,
+      snap.alliesScanLen,
+      snap.allySlotVals,
+      snap.allyUnitMasks,
+      false,
+    ) ||
+    !isBattleSideSnapshotValid(
+      curFoes,
+      snap.foesIsArray,
+      snap.foesRawLen,
+      snap.foesScanLen,
+      snap.foeSlotVals,
+      snap.foeUnitMasks,
+      true,
+    )
+  ) {
+    return false;
+  }
+  try {
+    return !Array.isArray(battle);
+  } catch {
+    return false;
+  }
+}
+
+function safeBattleArrayInfo(arr: readonly UnitView[]): { rawLen: number; scanLen: number; fault: boolean } {
   try {
     const rawLen = arr.length;
     if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
-      return 0;
+      return { rawLen: typeof rawLen === 'number' ? rawLen : 0, scanLen: 0, fault: false };
     }
-    return rawLen > MAX_BATTLE_UNITS_SCAN ? MAX_BATTLE_UNITS_SCAN : Math.floor(rawLen);
+    return {
+      rawLen,
+      scanLen: rawLen > MAX_BATTLE_UNITS_SCAN ? MAX_BATTLE_UNITS_SCAN : Math.floor(rawLen),
+      fault: false,
+    };
   } catch {
-    return -1;
+    return { rawLen: 0, scanLen: 0, fault: true };
   }
 }
 
@@ -2305,66 +2570,153 @@ export function resolveBattleUnits(battle: BattleView, cacheResult = true): Reso
     if (lastResolvedBattleRef === battle) {
       lastResolvedBattleRef = null;
       lastResolvedBattleUnits = null;
+      lastResolvedBattleSnap = null;
     }
     return EMPTY_RESOLVED_BATTLE_UNITS;
   }
-  if (cacheResult && lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
+  if (
+    cacheResult &&
+    lastResolvedBattleRef === battle &&
+    lastResolvedBattleUnits !== null &&
+    lastResolvedBattleSnap !== null &&
+    isBattleUnitsSnapshotValid(battle, lastResolvedBattleSnap)
+  ) {
     return lastResolvedBattleUnits;
   }
 
   let hadFault = false;
+  let rawAlliesProp: unknown;
+  let alliesIsArray = false;
   let battleAllies: readonly UnitView[] = EMPTY_UNIT_VIEW_ARRAY;
   try {
-    const rawAllies = (battle as unknown as Record<string, unknown>)['allies'];
-    if (Array.isArray(rawAllies)) {
-      battleAllies = rawAllies as readonly UnitView[];
+    rawAlliesProp = (battle as unknown as Record<string, unknown>)['allies'];
+    if (Array.isArray(rawAlliesProp)) {
+      alliesIsArray = true;
+      battleAllies = rawAlliesProp as readonly UnitView[];
     }
   } catch {
     hadFault = true;
   }
 
+  let rawFoesProp: unknown;
+  let foesIsArray = false;
   let battleFoes: readonly UnitView[] = EMPTY_UNIT_VIEW_ARRAY;
   try {
-    const rawFoes = (battle as unknown as Record<string, unknown>)['foes'];
-    if (Array.isArray(rawFoes)) {
-      battleFoes = rawFoes as readonly UnitView[];
+    rawFoesProp = (battle as unknown as Record<string, unknown>)['foes'];
+    if (Array.isArray(rawFoesProp)) {
+      foesIsArray = true;
+      battleFoes = rawFoesProp as readonly UnitView[];
     }
   } catch {
     hadFault = true;
   }
 
-  const allyScanLen = safeBoundedBattleLen(battleAllies);
-  if (allyScanLen < 0) {
+  const allyInfo = alliesIsArray
+    ? safeBattleArrayInfo(battleAllies)
+    : { rawLen: 0, scanLen: 0, fault: false };
+  if (allyInfo.fault) {
     hadFault = true;
   }
+  const allyScanLen = allyInfo.scanLen;
+  const allySlotVals: unknown[] | null = cacheResult ? new Array<unknown>(allyScanLen) : null;
+  const allyUnitMasks: number[] | null = cacheResult ? new Array<number>(allyScanLen).fill(0) : null;
   const allyUnits: UnitView[] = [];
   const allySlots: number[] = [];
+  let activeAllyPos = -1;
+  let firstLivingAllyPos = -1;
+  let firstValidAllyPos = -1;
   for (let i = 0; i < allyScanLen; i += 1) {
     let hasOwn = false;
     try {
       hasOwn = Object.prototype.hasOwnProperty.call(battleAllies, i);
     } catch {
+      if (lastResolvedBattleRef === battle) {
+        lastResolvedBattleRef = null;
+        lastResolvedBattleUnits = null;
+        lastResolvedBattleSnap = null;
+      }
       return EMPTY_RESOLVED_BATTLE_UNITS;
     }
     if (!hasOwn) {
+      if (allySlotVals !== null) allySlotVals[i] = BATTLE_SLOT_HOLE;
       continue;
     }
     let rawUnit: unknown;
     try {
       rawUnit = battleAllies[i];
     } catch {
+      hadFault = true;
       continue;
     }
-    if (!isSafeBattleUnit(rawUnit)) {
+    if (allySlotVals !== null) allySlotVals[i] = rawUnit;
+    if (rawUnit == null || typeof rawUnit !== 'object') {
       continue;
     }
-    allyUnits.push(rawUnit);
+    try {
+      if (Array.isArray(rawUnit)) {
+        continue;
+      }
+    } catch {
+      hadFault = true;
+      continue;
+    }
+    const posIdx = allyUnits.length;
+    allyUnits.push(rawUnit as UnitView);
     allySlots.push(i);
+    if (activeAllyPos < 0) {
+      const rec = rawUnit as Record<string, unknown>;
+      let isActive = false;
+      try {
+        isActive = rec['isActive'] === true;
+      } catch {
+        hadFault = true;
+        continue;
+      }
+      let mask = 1 | (isActive ? 2 : 0);
+      if (isActive) {
+        activeAllyPos = posIdx;
+      } else {
+        if (firstValidAllyPos < 0) {
+          firstValidAllyPos = posIdx;
+        }
+        if (firstLivingAllyPos < 0) {
+          try {
+            const rawHp = rec['hp'];
+            const isLiving = typeof rawHp === 'number' && Number.isFinite(rawHp) && rawHp > 0;
+            mask |= 4 | (isLiving ? 8 : 0);
+            if (isLiving) {
+              firstLivingAllyPos = posIdx;
+            }
+          } catch {
+            hadFault = true;
+          }
+        }
+      }
+      if (allyUnitMasks !== null) allyUnitMasks[i] = mask;
+    }
+  }
+  if (alliesIsArray) {
+    let stillArr = false;
+    try {
+      stillArr = Array.isArray(battleAllies);
+    } catch {
+      stillArr = false;
+    }
+    if (!stillArr) {
+      hadFault = true;
+      allyUnits.length = 0;
+      allySlots.length = 0;
+    }
   }
 
   const allies: PositionedBattleUnit[] = [];
   if (allyUnits.length > 0) {
-    const frontAllyPos = resolveBattleFrontAllyIndex(allyUnits);
+    const frontAllyPos =
+      activeAllyPos >= 0
+        ? activeAllyPos
+        : firstLivingAllyPos >= 0
+          ? firstLivingAllyPos
+          : firstValidAllyPos;
     let allyBackIdx = 0;
     for (let k = 0; k < allyUnits.length; k += 1) {
       const unit = allyUnits[k]!;
@@ -2399,10 +2751,15 @@ export function resolveBattleUnits(battle: BattleView, cacheResult = true): Reso
     }
   }
 
-  const foeScanLen = safeBoundedBattleLen(battleFoes);
-  if (foeScanLen < 0) {
+  const foeInfo = foesIsArray
+    ? safeBattleArrayInfo(battleFoes)
+    : { rawLen: 0, scanLen: 0, fault: false };
+  if (foeInfo.fault) {
     hadFault = true;
   }
+  const foeScanLen = foeInfo.scanLen;
+  const foeSlotVals: unknown[] | null = cacheResult ? new Array<unknown>(foeScanLen) : null;
+  const foeUnitMasks: number[] | null = cacheResult ? new Array<number>(foeScanLen).fill(0) : null;
   const foeUnits: UnitView[] = [];
   const foeSlots: number[] = [];
   let activeLivingFoePos = -1;
@@ -2414,37 +2771,58 @@ export function resolveBattleUnits(battle: BattleView, cacheResult = true): Reso
     try {
       hasOwn = Object.prototype.hasOwnProperty.call(battleFoes, i);
     } catch {
+      if (lastResolvedBattleRef === battle) {
+        lastResolvedBattleRef = null;
+        lastResolvedBattleUnits = null;
+        lastResolvedBattleSnap = null;
+      }
       return EMPTY_RESOLVED_BATTLE_UNITS;
     }
     if (!hasOwn) {
+      if (foeSlotVals !== null) foeSlotVals[i] = BATTLE_SLOT_HOLE;
       continue;
     }
     let rawUnit: unknown;
     try {
       rawUnit = battleFoes[i];
     } catch {
+      hadFault = true;
       continue;
     }
-    if (!isSafeBattleUnit(rawUnit)) {
+    if (foeSlotVals !== null) foeSlotVals[i] = rawUnit;
+    if (rawUnit == null || typeof rawUnit !== 'object') {
+      continue;
+    }
+    try {
+      if (Array.isArray(rawUnit)) {
+        continue;
+      }
+    } catch {
+      hadFault = true;
       continue;
     }
     const posIdx = foeUnits.length;
-    foeUnits.push(rawUnit);
+    foeUnits.push(rawUnit as UnitView);
     foeSlots.push(i);
 
     if (activeLivingFoePos < 0) {
-      const rec = rawUnit as unknown as Record<string, unknown>;
+      const rec = rawUnit as Record<string, unknown>;
+      let mask = 0;
       let isActive = false;
       try {
         isActive = rec['isActive'] === true;
+        mask |= 1 | (isActive ? 2 : 0);
       } catch {
+        hadFault = true;
         isActive = false;
       }
       let isLiving = false;
       try {
         const rawHp = rec['hp'];
         isLiving = typeof rawHp === 'number' && Number.isFinite(rawHp) && rawHp > 0;
+        mask |= 4 | (isLiving ? 8 : 0);
       } catch {
+        hadFault = true;
         isLiving = false;
       }
       if (isActive && isLiving) {
@@ -2461,7 +2839,9 @@ export function resolveBattleUnits(battle: BattleView, cacheResult = true): Reso
             let isFrontRow = false;
             try {
               isFrontRow = rec['row'] === 'front';
+              mask |= 16 | (isFrontRow ? 32 : 0);
             } catch {
+              hadFault = true;
               isFrontRow = false;
             }
             if (isFrontRow) {
@@ -2470,6 +2850,20 @@ export function resolveBattleUnits(battle: BattleView, cacheResult = true): Reso
           }
         }
       }
+      if (foeUnitMasks !== null) foeUnitMasks[i] = mask;
+    }
+  }
+  if (foesIsArray) {
+    let stillArr = false;
+    try {
+      stillArr = Array.isArray(battleFoes);
+    } catch {
+      stillArr = false;
+    }
+    if (!stillArr) {
+      hadFault = true;
+      foeUnits.length = 0;
+      foeSlots.length = 0;
     }
   }
 
@@ -2526,6 +2920,11 @@ export function resolveBattleUnits(battle: BattleView, cacheResult = true): Reso
       return EMPTY_RESOLVED_BATTLE_UNITS;
     }
   } catch {
+    if (lastResolvedBattleRef === battle) {
+      lastResolvedBattleRef = null;
+      lastResolvedBattleUnits = null;
+      lastResolvedBattleSnap = null;
+    }
     return EMPTY_RESOLVED_BATTLE_UNITS;
   }
 
@@ -2537,9 +2936,31 @@ export function resolveBattleUnits(battle: BattleView, cacheResult = true): Reso
           foes: foes.length === 0 ? EMPTY_POSITIONED_BATTLE_UNITS : Object.freeze(foes),
           primaryFoe,
         });
-  if (cacheResult && !hadFault) {
-    lastResolvedBattleRef = battle;
-    lastResolvedBattleUnits = resolved;
+  if (cacheResult) {
+    if (hadFault) {
+      if (lastResolvedBattleRef === battle) {
+        lastResolvedBattleRef = null;
+        lastResolvedBattleUnits = null;
+        lastResolvedBattleSnap = null;
+      }
+    } else {
+      lastResolvedBattleRef = battle;
+      lastResolvedBattleUnits = resolved;
+      lastResolvedBattleSnap = {
+        rawAlliesProp,
+        alliesIsArray,
+        alliesRawLen: allyInfo.rawLen,
+        alliesScanLen: allyScanLen,
+        allySlotVals: allySlotVals!,
+        allyUnitMasks: allyUnitMasks!,
+        rawFoesProp,
+        foesIsArray,
+        foesRawLen: foeInfo.rawLen,
+        foesScanLen: foeScanLen,
+        foeSlotVals: foeSlotVals!,
+        foeUnitMasks: foeUnitMasks!,
+      };
+    }
   }
   return resolved;
 }
@@ -11689,6 +12110,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pendingBossPhasePrewarmCount = 0;
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
+    lastResolvedBattleSnap = null;
     this.clearTransientFloorAndBattleRefs();
     if (this.railSpriteCache != null) {
       try {
@@ -24210,8 +24632,10 @@ export class ExploreScene extends Phaser.Scene {
   private clearTransientFloorAndBattleRefs(): void {
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
+    lastResolvedBattleSnap = null;
     lastBackRowSnipeSkillsRef = null;
     lastBackRowSnipeKeysResult = EMPTY_STRING_ARRAY;
+    lastBackRowSnipeSnap = null;
     this.cachedFallbackTurnOrderBattle = null;
     this.cachedFallbackTurnOrder = [];
     this.cachedEncounterSpritesVm = null;

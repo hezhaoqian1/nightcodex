@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES } from '../src/render/floorThemes';
 import {
+  BELL_RESONANCE_CHIME_WAVE,
   STELE_MIST_FILAMENT_PIGMENT,
   STELE_MIST_RIBBON_PIGMENT,
   disposeTileCaches,
@@ -917,7 +918,7 @@ describe('[WORLD-AUD-25.4][P2] 5F「幽鸣钟廊」off-screen stash compaction p
       expect(rec72.counts.clip).toBe(1);
       expect(getAllClipRects(rec72)).toEqual([{ x: 0, y: 75 * ts, w: ts, h: ts }]);
       for (const s of rec72.strokes) {
-        expect(s.style).toBe(p5.accentBright);
+        expect(s.style).toBe(BELL_RESONANCE_CHIME_WAVE);
         expect(s.arcs.length).toBeGreaterThanOrEqual(1);
         for (const a of s.arcs) {
           expect(a.x).toBeCloseTo(-0.5 * ts, 4);

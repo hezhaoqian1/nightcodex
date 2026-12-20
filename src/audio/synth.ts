@@ -1762,25 +1762,32 @@ export class NightcodexAudio {
   private lastAmbienceNoteHz: number | null = null;
 
   constructor(options?: AudioEngineOptions) {
-    this.createContextFn = options?.createContext;
+    const rawCreateContext = readOwnOptionValue<unknown>(options, 'createContext');
+    this.createContextFn =
+      typeof rawCreateContext === 'function'
+        ? (rawCreateContext as () => AudioContext | null)
+        : undefined;
     this.rng = createPresentationRng(0x4e434155);
-    const initialVol = options?.masterVolume;
+    const initialVol = readOwnOptionValue<unknown>(options, 'masterVolume');
     this.masterVolume =
-      initialVol !== undefined && Number.isFinite(initialVol)
+      typeof initialVol === 'number' && Number.isFinite(initialVol)
         ? clampUnit(initialVol)
         : AUDIO_GAIN_DEFAULTS.master;
-    const initialSfxVol = options?.sfxVolume;
+    const initialSfxVol = readOwnOptionValue<unknown>(options, 'sfxVolume');
     this.sfxVolume =
-      initialSfxVol !== undefined && Number.isFinite(initialSfxVol)
+      typeof initialSfxVol === 'number' && Number.isFinite(initialSfxVol)
         ? clampUnit(initialSfxVol)
         : 1.0;
-    const initialAmbienceVol = options?.ambienceVolume;
+    const initialAmbienceVol = readOwnOptionValue<unknown>(options, 'ambienceVolume');
     this.ambienceVolume =
-      initialAmbienceVol !== undefined && Number.isFinite(initialAmbienceVol)
+      typeof initialAmbienceVol === 'number' && Number.isFinite(initialAmbienceVol)
         ? clampUnit(initialAmbienceVol)
         : 1.0;
-    this.muted = Boolean(options?.muted ?? false);
-    this.reducedStimulus = Boolean(options?.reducedStimulus ?? false);
+    const initialMuted = readOwnOptionValue<unknown>(options, 'muted');
+    this.muted = typeof initialMuted === 'boolean' ? initialMuted : false;
+    const initialReducedStimulus = readOwnOptionValue<unknown>(options, 'reducedStimulus');
+    this.reducedStimulus =
+      typeof initialReducedStimulus === 'boolean' ? initialReducedStimulus : false;
   }
 
   /**
