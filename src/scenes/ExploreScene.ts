@@ -280,9 +280,12 @@ import {
   drawHaloTextInPlace,
   drawOctagonalPlinth,
   exploreAutoWalkDirCodeToDirection,
+  filterSuppressedEliteTrialMoveEvents,
   findLastValidRelicId,
+  findResolvedEliteTrialChoiceEvent,
   formatBackSnipeKeyPrefix,
   formatPactConditionBlockedWhisper,
+  formatSuppressedEliteTrialWalkWhisper,
   getActiveHaloTextAtlas,
   getActiveHaloTextAtlasCtx,
   getCachedAffixIds,
@@ -291,7 +294,9 @@ import {
   getExploreEncounterDisengageGraceSteps,
   getFiniteGlobalAlpha,
   hasActiveBattleOutroState,
+  hasBlockingHigherPriorityExploreOffer,
   hasNewRelicsSafe,
+  hasUrgentExploreMoveEvent,
   hashExploreHoverSteps,
   isActiveBackSnipeSkillCastableNow,
   isBattleUnitObject,
@@ -306,13 +311,16 @@ import {
   normalizeExploreDisengageGraceSteps,
   normalizeMetaProgressCodexForPack,
   projectFallbackBattleRewardOffer,
+  recordDeclinedEliteTrialKey,
   resolveBootSaveNotice,
   resolveDuplicateAwarePactReplaceSlot,
+  resolveEliteTrialDeclineKeyAtPos,
   resolveExploreClickAction,
   resolveExploreCorrodeTideCurrentTurn,
   resolveExploreLatestEventLine,
   resolveExploreMoveKey,
   resolveMovedFootstepFloorTheme,
+  resolvePendingEliteTrialDeclineKey,
   resolveSwapBackRowPos,
   resolveSwapBeatActorId,
   safeInt,
@@ -515,6 +523,7 @@ import {
 import {
   createLiveViewModelSource,
   formatSecretRoomWhisperFromEvents,
+  projectRunStateToViewModel,
   projectSimBattleEvents,
   resolveVisualClanForSpecies,
 } from '../ui/liveAdapter';
@@ -2988,6 +2997,7 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
   private exploreLeadSwapWhisper: string | null = null;
+  private suppressedEliteTrialWalkWhisper: string | null = null;
   private battleTargetLockWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
   private readonly foeTrailHoldRemainingSecByUid = new Map<string, number>();
@@ -3146,6 +3156,7 @@ export class ExploreScene extends Phaser.Scene {
   private audioDisposed = false;
   private suppressNextEliteTrialLeaveClick = false;
   private suppressNextRewardSkipClick = false;
+  private readonly declinedEliteTrialKeys = new Set<string>();
   private readonly seenKeyDownEvents = new WeakSet<KeyboardEvent>();
   private readonly seenKeyUpEvents = new WeakSet<KeyboardEvent>();
 
@@ -5671,6 +5682,8 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private rehydrateStateForRecreate(): void {
+    this.declinedEliteTrialKeys?.clear?.();
+    this.suppressedEliteTrialWalkWhisper = null;
     if (this.isPreview && this.previewScenario != null) {
       this.runState = null;
       this.metaProgress = null;
@@ -9675,6 +9688,11 @@ export class ExploreScene extends Phaser.Scene {
     if (this.exploreLeadSwapWhisper !== null) {
       latestEventLine = this.exploreLeadSwapWhisper;
     } else if (
+      snapshot.phase === 'explore' &&
+      this.suppressedEliteTrialWalkWhisper !== null
+    ) {
+      latestEventLine = this.suppressedEliteTrialWalkWhisper;
+    } else if (
       snapshot.phase === 'battle' &&
       typeof this.battleTargetLockWhisper === 'string' &&
       this.battleTargetLockWhisper.length > 0
@@ -11583,7 +11601,9 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
+    this.suppressedEliteTrialWalkWhisper = null;
     this.battleTargetLockWhisper = null;
+    this.declinedEliteTrialKeys?.clear?.();
     this.activeBattleEncounterId = null;
     this.lastEncounterInitiatedBy = null;
     this.chasingTrails.clear();
@@ -13443,7 +13463,61 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const prevActiveBattleActorUid = this.getActiveLivingBattleActorUid(prevState);
-    const nextState = step(prevState, input, CONTENT_PACK);
+    const prevPendingEliteTrialKey =
+      input.type === 'choose_elite_trial' ? resolvePendingEliteTrialDeclineKey(prevState) : null;
+    const steppedState = step(prevState, input, CONTENT_PACK);
+    let nextState = steppedState;
+    let presentationState = steppedState;
+    let suppressedEliteTrialWalkEvents: readonly SimEvent[] | null = null;
+    const declinedSet = this.declinedEliteTrialKeys;
+    if (input.type === 'choose_elite_trial' && declinedSet instanceof Set) {
+      const resolvedTrial = findResolvedEliteTrialChoiceEvent(steppedState);
+      if (resolvedTrial !== null && resolvedTrial.choice === 'leave') {
+        const declineKey =
+          resolveEliteTrialDeclineKeyAtPos(steppedState, resolvedTrial.eliteTrialId) ??
+          prevPendingEliteTrialKey;
+        recordDeclinedEliteTrialKey(declinedSet, declineKey);
+      } else if (
+        input.choice === 'accept' &&
+        prevPendingEliteTrialKey !== null &&
+        resolvePendingEliteTrialDeclineKey(steppedState) === null
+      ) {
+        declinedSet.delete(prevPendingEliteTrialKey);
+      }
+    } else if (
+      input.type === 'move' &&
+      declinedSet instanceof Set &&
+      declinedSet.size > 0
+    ) {
+      const pendingKey = resolvePendingEliteTrialDeclineKey(steppedState);
+      if (
+        pendingKey !== null &&
+        declinedSet.has(pendingKey) &&
+        !hasBlockingHigherPriorityExploreOffer(steppedState)
+      ) {
+        const autoLeft = step(
+          steppedState,
+          { type: 'choose_elite_trial', choice: 'leave' },
+          CONTENT_PACK,
+        );
+        const autoLeftResolved = findResolvedEliteTrialChoiceEvent(autoLeft);
+        if (
+          autoLeft.phase === 'explore' &&
+          autoLeftResolved !== null &&
+          autoLeftResolved.choice === 'leave' &&
+          resolvePendingEliteTrialDeclineKey(autoLeft) === null
+        ) {
+          nextState = autoLeft;
+          suppressedEliteTrialWalkEvents = filterSuppressedEliteTrialMoveEvents(
+            steppedState.lastEvents,
+          );
+          presentationState = {
+            ...autoLeft,
+            lastEvents: suppressedEliteTrialWalkEvents,
+          };
+        }
+      }
+    }
     this.runState = nextState;
     if (
       nextState.phase !== 'battle' ||
@@ -13501,30 +13575,49 @@ export class ExploreScene extends Phaser.Scene {
         this.saveWriteFailed,
         this.saveNotice,
         prevState,
-        nextState,
+        presentationState,
       )
     ) {
       this.saveNotice = null;
     }
-    this.persistProgressAfterStep(prevState, nextState, input);
-    this.updatePresentationState(input, prevState, nextState, prevBattleView, glideCarryoverSec);
+    this.persistProgressAfterStep(
+      prevState,
+      nextState,
+      input,
+      suppressedEliteTrialWalkEvents,
+    );
+    this.updatePresentationState(
+      input,
+      prevState,
+      presentationState,
+      prevBattleView,
+      glideCarryoverSec,
+    );
+    if (suppressedEliteTrialWalkEvents !== null) {
+      this.suppressedEliteTrialWalkWhisper = hasUrgentExploreMoveEvent(
+        suppressedEliteTrialWalkEvents,
+      )
+        ? (projectRunStateToViewModel(presentationState, { content: CONTENT_PACK })
+            .latestEventLine ?? formatSuppressedEliteTrialWalkWhisper(nextState.tick))
+        : formatSuppressedEliteTrialWalkWhisper(nextState.tick);
+    }
     if (
       hadOutro &&
       nextState.phase === 'explore' &&
       nextState.floor === prevState.floor &&
-      !nextState.lastEvents.some((ev) => ev != null && ev.type === 'floor_descended')
+      !presentationState.lastEvents.some((ev) => ev != null && ev.type === 'floor_descended')
     ) {
       this.clearPendingBossCeremonies({ flushVictoryCeremonies: true });
     }
     this.refreshViewModel();
     this.observeFunnelStep(
       prevState,
-      nextState,
+      presentationState,
       input,
       nextState.phase === 'gameover' ? (this.currentVm?.settlement?.deathCauseName ?? null) : null,
     );
     if (this.currentVm != null) {
-      this.triggerFeedbackForStep(nextState, this.currentVm, prevBattleView);
+      this.triggerFeedbackForStep(presentationState, this.currentVm, prevBattleView);
     }
     this.syncAmbience();
     if (
@@ -13615,10 +13708,19 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void {
+  private persistProgressAfterStep(
+    prevState: RunState,
+    nextState: RunState,
+    input: Input,
+    effectiveEventsOverride?: readonly SimEvent[] | null,
+  ): void {
     const isTerminal = nextState.phase === 'victory' || nextState.phase === 'gameover';
     const wasTerminal = prevState.phase === 'victory' || prevState.phase === 'gameover';
-    const nextEvents = Array.isArray(nextState.lastEvents) ? nextState.lastEvents : null;
+    const nextEvents = Array.isArray(effectiveEventsOverride)
+      ? effectiveEventsOverride
+      : Array.isArray(nextState.lastEvents)
+        ? nextState.lastEvents
+        : null;
     const isNoOp =
       nextState.phase === prevState.phase &&
       nextState.floor === prevState.floor &&
@@ -13882,6 +13984,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
+    this.suppressedEliteTrialWalkWhisper = null;
     this.battleTargetLockWhisper = null;
     this.pendingNewChaseAlert = false;
     const nextEvents: readonly SimEvent[] = Array.isArray(nextState.lastEvents)
@@ -24120,6 +24223,8 @@ export class ExploreScene extends Phaser.Scene {
     this.clearExploreHoverPreview(false);
     this.suppressNextEliteTrialLeaveClick = false;
     this.suppressNextRewardSkipClick = false;
+    this.declinedEliteTrialKeys?.clear?.();
+    this.suppressedEliteTrialWalkWhisper = null;
   }
 
   private static measurePrimaryPlateWidth(
@@ -25937,12 +26042,14 @@ export class ExploreScene extends Phaser.Scene {
     this.stageSwitchLockRemainingSec = 0;
     this.suppressNextEliteTrialLeaveClick = false;
     this.suppressNextRewardSkipClick = false;
+    safeRun(() => this.declinedEliteTrialKeys?.clear?.());
     safeRun(() => this.encounterGlides?.clear?.());
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
+    this.suppressedEliteTrialWalkWhisper = null;
     this.battleTargetLockWhisper = null;
     const mql = this.reducedMotionMql;
     this.reducedMotionMql = null;
