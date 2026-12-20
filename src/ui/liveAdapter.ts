@@ -8891,12 +8891,12 @@ interface BenchTriggeredOnEnterRecord {
   readonly skippedEffectIndices?: ReadonlySet<number>;
 }
 
-interface BenchOnTurnEndStatusEntry {
+interface BenchTriggeredPassiveStatusEntry {
   readonly statusId: string;
   stacks: number;
 }
 
-interface BenchTriggeredOnTurnEndRecord {
+interface BenchTriggeredPassiveRecord {
   readonly skillId: string;
   readonly defTarget: unknown;
   readonly defRowTarget: unknown;
@@ -8913,8 +8913,10 @@ interface BenchTriggeredOnTurnEndRecord {
   hasDetonateWeakness: boolean;
   hadDetonate: boolean;
   anyDetonateFired: boolean;
-  statusEntries?: BenchOnTurnEndStatusEntry[];
+  statusEntries?: BenchTriggeredPassiveStatusEntry[];
 }
+
+type BenchTriggeredOnTurnEndRecord = BenchTriggeredPassiveRecord;
 
 interface PreparsedSimPassiveEffect {
   readonly origIdx: number;
@@ -9035,8 +9037,9 @@ interface SwitchIncomingSimResult {
   readonly onEnterCostSnapshots?: ReadonlyMap<string, SkillCostSnapshot | null | undefined>;
   readonly benchOnEnterSimulated?: boolean;
   readonly triggeredBenchOnEnter?: readonly BenchTriggeredOnEnterRecord[];
+  readonly triggeredBenchOnHit?: readonly BenchTriggeredPassiveRecord[];
   readonly benchOnTurnEndSimulated?: boolean;
-  readonly triggeredBenchOnTurnEnd?: readonly BenchTriggeredOnTurnEndRecord[];
+  readonly triggeredBenchOnTurnEnd?: readonly BenchTriggeredPassiveRecord[];
   readonly activePausedOnTurnEnd?: boolean;
   readonly pausedActiveContext?: PausedActiveOnTurnEndContext;
 }
@@ -9449,10 +9452,15 @@ function simulateUnitSwitchIncoming(
   let firstOnTurnEndCostSnap: SkillCostSnapshot | undefined;
   let firstOnTurnEndCostFailed = false;
   let onTurnEndCostSnapshots: Map<string, SkillCostSnapshot | null | undefined> | undefined;
+  let firstOnHitCostId = '';
+  let firstOnHitCostSnap: SkillCostSnapshot | undefined;
+  let firstOnHitCostFailed = false;
+  let onHitCostSnapshots: Map<string, SkillCostSnapshot | null | undefined> | undefined;
   let benchOnEnterSimulated = false;
   let triggeredBenchOnEnter: BenchTriggeredOnEnterRecord[] | undefined;
+  let triggeredBenchOnHit: BenchTriggeredPassiveRecord[] | undefined;
   let benchOnTurnEndSimulated = false;
-  let triggeredBenchOnTurnEnd: BenchTriggeredOnTurnEndRecord[] | undefined;
+  let triggeredBenchOnTurnEnd: BenchTriggeredPassiveRecord[] | undefined;
   let activePausedOnTurnEnd = false;
   let pausedActiveContext: PausedActiveOnTurnEndContext | undefined;
   let pausedActiveStatusesShared = false;
@@ -11023,7 +11031,7 @@ function simulateUnitSwitchIncoming(
       recordDetonateFired?: (effectIdx: number) => void,
       recordDetonateWeakness?: (effectIdx: number) => void,
       recordEffectSkipped?: (effectIdx: number) => void,
-      onTurnEndAcc?: BenchTriggeredOnTurnEndRecord,
+      passiveAcc?: BenchTriggeredPassiveRecord,
       precomputedEffectsScanLen?: number,
       preparsedSimEffects?: readonly PreparsedSimPassiveEffect[],
       firstValidEffectIdx = 0,
@@ -11245,14 +11253,14 @@ function simulateUnitSwitchIncoming(
                 simMemberShield[ownerIdx] = (simMemberShield[ownerIdx] ?? 0) + amount;
               }
               if (
-                onTurnEndAcc !== undefined &&
+                passiveAcc !== undefined &&
                 (rawPower === undefined ||
                   (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0))
               ) {
                 if (skillTarget === 'ally_all') {
-                  onTurnEndAcc.hasAllShield = true;
+                  passiveAcc.hasAllShield = true;
                 } else {
-                  onTurnEndAcc.hasSelfShield = true;
+                  passiveAcc.hasSelfShield = true;
                 }
               }
               break;
@@ -11282,11 +11290,11 @@ function simulateUnitSwitchIncoming(
                 }
               }
               if (
-                onTurnEndAcc !== undefined &&
+                passiveAcc !== undefined &&
                 (rawPower === undefined ||
                   (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0))
               ) {
-                onTurnEndAcc.hasHeal = true;
+                passiveAcc.hasHeal = true;
               }
               break;
             }
@@ -11331,8 +11339,8 @@ function simulateUnitSwitchIncoming(
               }
               if (!anyLivingTarget) {
                 recordEffectSkipped?.(effIdx);
-              } else if (onTurnEndAcc !== undefined) {
-                onTurnEndAcc.hasStripShield = true;
+              } else if (passiveAcc !== undefined) {
+                passiveAcc.hasStripShield = true;
               }
               break;
             }
@@ -11355,13 +11363,13 @@ function simulateUnitSwitchIncoming(
                 break;
               }
               if (
-                onTurnEndAcc !== undefined &&
+                passiveAcc !== undefined &&
                 (rawPower === undefined ||
                   (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0))
               ) {
-                onTurnEndAcc.hasDamage = true;
+                passiveAcc.hasDamage = true;
                 if (pierceShield) {
-                  onTurnEndAcc.hasPierceDamage = true;
+                  passiveAcc.hasPierceDamage = true;
                 }
               }
               const targetDivisor = Math.max(1, livingTargets.length);
@@ -11413,8 +11421,8 @@ function simulateUnitSwitchIncoming(
               break;
             }
             case 'detonate_status': {
-              if (onTurnEndAcc !== undefined) {
-                onTurnEndAcc.hadDetonate = true;
+              if (passiveAcc !== undefined) {
+                passiveAcc.hadDetonate = true;
               }
               const rawStatusId = eff.statusId;
               const rawPowerPerStack = eff.powerPerStack;
@@ -11543,18 +11551,18 @@ function simulateUnitSwitchIncoming(
                 }
               }
               if (
-                onTurnEndAcc !== undefined &&
+                passiveAcc !== undefined &&
                 didDetonate &&
                 (rawFrom === 'self' || rawFrom === 'target') &&
                 isSafeEnemyOnHitLabel(statusId)
               ) {
-                onTurnEndAcc.anyDetonateFired = true;
+                passiveAcc.anyDetonateFired = true;
                 if (bonus === 'shield') {
-                  onTurnEndAcc.hasSelfShield = true;
+                  passiveAcc.hasSelfShield = true;
                 } else {
-                  onTurnEndAcc.hasDamage = true;
+                  passiveAcc.hasDamage = true;
                   if (bonus === 'weakness' && didDetonateWeakness) {
-                    onTurnEndAcc.hasDetonateWeakness = true;
+                    passiveAcc.hasDetonateWeakness = true;
                   }
                 }
               }
@@ -11605,7 +11613,7 @@ function simulateUnitSwitchIncoming(
                 }
               }
               if (
-                onTurnEndAcc !== undefined &&
+                passiveAcc !== undefined &&
                 (rawTarget === undefined ||
                   rawTarget === 'self' ||
                   rawTarget === 'target' ||
@@ -11619,7 +11627,7 @@ function simulateUnitSwitchIncoming(
               ) {
                 const tagStacks = clampIntView(rawStacks + relicBonus, 1, maxStatusStacks, 1);
                 if (tagStacks > 0) {
-                  mergeBenchOnTurnEndStatus(onTurnEndAcc, statusId, tagStacks, maxStatusStacks);
+                  mergeBenchTriggeredPassiveStatus(passiveAcc, statusId, tagStacks, maxStatusStacks);
                 }
               }
               break;
@@ -11650,8 +11658,8 @@ function simulateUnitSwitchIncoming(
                     anyUnlockedAlly = true;
                   }
                 }
-                if (onTurnEndAcc !== undefined && anyUnlockedAlly && tagGain > 0) {
-                  onTurnEndAcc.hasAllChargeGain = true;
+                if (passiveAcc !== undefined && anyUnlockedAlly && tagGain > 0) {
+                  passiveAcc.hasAllChargeGain = true;
                 }
               } else if (
                 (simMemberHp[ownerIdx] ?? 0) > 0 &&
@@ -11662,10 +11670,10 @@ function simulateUnitSwitchIncoming(
                   (simMemberCharge[ownerIdx] ?? 0) + gain,
                 );
                 simMemberChargeValid[ownerIdx] = true;
-                if (onTurnEndAcc !== undefined && tagGain > 0) {
-                  onTurnEndAcc.selfChargeGainTotal = Math.min(
+                if (passiveAcc !== undefined && tagGain > 0) {
+                  passiveAcc.selfChargeGainTotal = Math.min(
                     10,
-                    onTurnEndAcc.selfChargeGainTotal + tagGain,
+                    passiveAcc.selfChargeGainTotal + tagGain,
                   );
                 }
               }
@@ -11693,10 +11701,10 @@ function simulateUnitSwitchIncoming(
               }
               if (!anyLivingRecipient) {
                 recordEffectSkipped?.(effIdx);
-              } else if (onTurnEndAcc !== undefined) {
-                onTurnEndAcc.calmHostilityTotal = Math.min(
+              } else if (passiveAcc !== undefined) {
+                passiveAcc.calmHostilityTotal = Math.min(
                   1000,
-                  onTurnEndAcc.calmHostilityTotal + reduction,
+                  passiveAcc.calmHostilityTotal + reduction,
                 );
               }
               break;
@@ -11781,11 +11789,26 @@ function simulateUnitSwitchIncoming(
         const pTargets = resolveSimEnemyTargetIndices(pTarget, pRowTarget, primaryEnemySlot);
         const primaryTarget = pTargets[0];
         const isBenchOnEnter = trigger === 'on_enter' && ownerIdx === benchIndex;
+        const isBenchOnHit = !isForcedSwitch && trigger === 'on_hit' && ownerIdx === benchIndex;
         const isBenchOnTurnEnd = trigger === 'on_turn_end' && ownerIdx === benchIndex;
         let parsedCostSnap: SkillCostSnapshot | undefined;
         let costReadFailed = false;
         if (isBenchOnEnter && onEnterCostSnapshots !== undefined && onEnterCostSnapshots.has(passiveId)) {
           const cached = onEnterCostSnapshots.get(passiveId);
+          if (cached === null) {
+            costReadFailed = true;
+          } else {
+            parsedCostSnap = cached;
+          }
+        } else if (isBenchOnHit && firstOnHitCostId === passiveId) {
+          costReadFailed = firstOnHitCostFailed;
+          parsedCostSnap = firstOnHitCostSnap;
+        } else if (
+          isBenchOnHit &&
+          onHitCostSnapshots !== undefined &&
+          onHitCostSnapshots.has(passiveId)
+        ) {
+          const cached = onHitCostSnapshots.get(passiveId);
           if (cached === null) {
             costReadFailed = true;
           } else {
@@ -11816,6 +11839,17 @@ function simulateUnitSwitchIncoming(
               onEnterCostSnapshots = new Map<string, SkillCostSnapshot | null | undefined>();
             }
             onEnterCostSnapshots.set(passiveId, costReadFailed ? null : parsedCostSnap);
+          } else if (isBenchOnHit) {
+            if (firstOnHitCostId.length === 0) {
+              firstOnHitCostId = passiveId;
+              firstOnHitCostSnap = parsedCostSnap;
+              firstOnHitCostFailed = costReadFailed;
+            } else {
+              if (onHitCostSnapshots === undefined) {
+                onHitCostSnapshots = new Map<string, SkillCostSnapshot | null | undefined>();
+              }
+              onHitCostSnapshots.set(passiveId, costReadFailed ? null : parsedCostSnap);
+            }
           } else if (isBenchOnTurnEnd && ownerSkillScanCount > 1) {
             if (firstOnTurnEndCostId.length === 0) {
               firstOnTurnEndCostId = passiveId;
@@ -11975,26 +12009,27 @@ function simulateUnitSwitchIncoming(
               skippedEffectIndices.add(effectIdx);
             }
           : undefined;
-        const onTurnEndAcc: BenchTriggeredOnTurnEndRecord | undefined = isBenchOnTurnEnd
-          ? {
-              skillId: passiveId,
-              defTarget: pTarget,
-              defRowTarget: pRowTarget,
-              rawName: pName,
-              hasStripShield: false,
-              hasPierceDamage: false,
-              hasDamage: false,
-              hasAllShield: false,
-              hasSelfShield: false,
-              hasHeal: false,
-              hasAllChargeGain: false,
-              selfChargeGainTotal: 0,
-              calmHostilityTotal: 0,
-              hasDetonateWeakness: false,
-              hadDetonate: false,
-              anyDetonateFired: false,
-            }
-          : undefined;
+        const passiveAcc: BenchTriggeredPassiveRecord | undefined =
+          isBenchOnTurnEnd || isBenchOnHit
+            ? {
+                skillId: passiveId,
+                defTarget: pTarget,
+                defRowTarget: pRowTarget,
+                rawName: pName,
+                hasStripShield: false,
+                hasPierceDamage: false,
+                hasDamage: false,
+                hasAllShield: false,
+                hasSelfShield: false,
+                hasHeal: false,
+                hasAllChargeGain: false,
+                selfChargeGainTotal: 0,
+                calmHostilityTotal: 0,
+                hasDetonateWeakness: false,
+                hadDetonate: false,
+                anyDetonateFired: false,
+              }
+            : undefined;
         executePlayerStructuredPassiveOnSim(
           ownerIdx,
           pDef,
@@ -12011,7 +12046,7 @@ function simulateUnitSwitchIncoming(
           recordDetonateFired,
           recordDetonateWeakness,
           recordEffectSkipped,
-          onTurnEndAcc,
+          passiveAcc,
           pEffectsScanLen,
           preparsedSimEffects,
           firstValidEffectIdx,
@@ -12076,19 +12111,27 @@ function simulateUnitSwitchIncoming(
               (simMemberCharge[ownerIdx] ?? 0) + gain,
             );
             simMemberChargeValid[ownerIdx] = true;
-            if (onTurnEndAcc !== undefined) {
-              onTurnEndAcc.selfChargeGainTotal = Math.min(
+            if (passiveAcc !== undefined) {
+              passiveAcc.selfChargeGainTotal = Math.min(
                 10,
-                onTurnEndAcc.selfChargeGainTotal + gain,
+                passiveAcc.selfChargeGainTotal + gain,
               );
             }
           }
         }
-        if (onTurnEndAcc !== undefined) {
-          if (triggeredBenchOnTurnEnd === undefined) {
-            triggeredBenchOnTurnEnd = [onTurnEndAcc];
-          } else {
-            triggeredBenchOnTurnEnd.push(onTurnEndAcc);
+        if (passiveAcc !== undefined) {
+          if (isBenchOnTurnEnd) {
+            if (triggeredBenchOnTurnEnd === undefined) {
+              triggeredBenchOnTurnEnd = [passiveAcc];
+            } else {
+              triggeredBenchOnTurnEnd.push(passiveAcc);
+            }
+          } else if (isBenchOnHit) {
+            if (triggeredBenchOnHit === undefined) {
+              triggeredBenchOnHit = [passiveAcc];
+            } else {
+              triggeredBenchOnHit.push(passiveAcc);
+            }
           }
         }
       }
@@ -14918,6 +14961,7 @@ function simulateUnitSwitchIncoming(
     onEnterCostSnapshots,
     benchOnEnterSimulated: benchOnEnterSimulated || undefined,
     triggeredBenchOnEnter,
+    triggeredBenchOnHit,
     benchOnTurnEndSimulated: benchOnTurnEndSimulated || undefined,
     triggeredBenchOnTurnEnd,
     activePausedOnTurnEnd: activePausedOnTurnEnd || undefined,
@@ -16545,8 +16589,8 @@ interface ParsedOnTurnEndEffectSnapshot {
   readonly rawDelta: unknown;
 }
 
-function mergeBenchOnTurnEndStatus(
-  rec: BenchTriggeredOnTurnEndRecord,
+function mergeBenchTriggeredPassiveStatus(
+  rec: BenchTriggeredPassiveRecord,
   statusId: string,
   stacks: number,
   maxCap: number,
@@ -16564,10 +16608,14 @@ function mergeBenchOnTurnEndStatus(
   rec.statusEntries.push({ statusId, stacks });
 }
 
-function formatOnTurnEndRecordToSummary(rec: BenchTriggeredOnTurnEndRecord): string {
+function formatTriggeredPassiveRecordToSummary(
+  rec: BenchTriggeredPassiveRecord,
+  prefixLabel: '回末' | '受击',
+): string {
+  const maxTags = prefixLabel === '受击' ? 4 : 3;
   const tags: string[] = [];
   const pushTag = (tag: string): void => {
-    if (tags.length >= 3 || tag.length === 0 || tags.includes(tag)) {
+    if (tags.length >= maxTags || tag.length === 0 || tags.includes(tag)) {
       return;
     }
     tags.push(tag);
@@ -16584,7 +16632,9 @@ function formatOnTurnEndRecordToSummary(rec: BenchTriggeredOnTurnEndRecord): str
         ? '群伤'
         : rec.defRowTarget === 'back'
           ? '越排伤'
-          : '回末伤',
+          : prefixLabel === '受击'
+            ? '反击伤'
+            : '回末伤',
     );
   }
 
@@ -16604,7 +16654,7 @@ function formatOnTurnEndRecordToSummary(rec: BenchTriggeredOnTurnEndRecord): str
 
   let hasWeaknessTag = false;
   if (rec.statusEntries !== undefined) {
-    for (let si = 0; si < rec.statusEntries.length && tags.length < 3; si += 1) {
+    for (let si = 0; si < rec.statusEntries.length && tags.length < maxTags; si += 1) {
       const entry = rec.statusEntries[si]!;
       if (entry.statusId === 'weakness') {
         hasWeaknessTag = true;
@@ -16631,12 +16681,54 @@ function formatOnTurnEndRecordToSummary(rec: BenchTriggeredOnTurnEndRecord): str
 
   const trimmedRawName = typeof rec.rawName === 'string' ? rec.rawName.trim() : '';
   const trimmedSkillId = rec.skillId.trim();
+  const fallbackName = prefixLabel === '受击' ? '受击被动' : '回末被动';
   const safeName = isSafeEnemyOnHitLabel(trimmedRawName)
     ? trimmedRawName
     : isSafeEnemyOnHitLabel(trimmedSkillId)
       ? trimmedSkillId
-      : '回末被动';
-  return tags.length > 0 ? `回末「${safeName}」(${tags.join('/')})` : `回末「${safeName}」`;
+      : fallbackName;
+  return tags.length > 0
+    ? `${prefixLabel}「${safeName}」(${tags.join('/')})`
+    : `${prefixLabel}「${safeName}」`;
+}
+
+function formatOnTurnEndRecordToSummary(rec: BenchTriggeredOnTurnEndRecord): string {
+  return formatTriggeredPassiveRecordToSummary(rec, '回末');
+}
+
+function formatBenchOnHitPassiveSummary(simResult: SwitchIncomingSimResult): string {
+  if (
+    simResult.isForcedSwitch ||
+    simResult.lethalRisk ||
+    (simResult.benchFoundInParty && simResult.benchFinalSimHp <= 0)
+  ) {
+    return '';
+  }
+  const triggeredList = simResult.triggeredBenchOnHit;
+  if (triggeredList === undefined || triggeredList.length === 0) {
+    return '';
+  }
+  if (triggeredList.length === 1) {
+    return formatTriggeredPassiveRecordToSummary(triggeredList[0]!, '受击');
+  }
+  let firstOut = '';
+  let extraOut: string[] | undefined;
+  for (let i = 0; i < triggeredList.length; i += 1) {
+    const formatted = formatTriggeredPassiveRecordToSummary(triggeredList[i]!, '受击');
+    if (formatted.length === 0) {
+      continue;
+    }
+    if (firstOut.length === 0) {
+      firstOut = formatted;
+    } else if (extraOut === undefined) {
+      if (formatted !== firstOut) {
+        extraOut = [firstOut, formatted];
+      }
+    } else if (!extraOut.includes(formatted)) {
+      extraOut.push(formatted);
+    }
+  }
+  return extraOut !== undefined ? extraOut.join('、') : firstOut;
 }
 
 function readSingleOnTurnEndEffectSnapshot(eff: unknown): ParsedOnTurnEndEffectSnapshot | null {
@@ -17585,7 +17677,7 @@ function formatBenchOnTurnEndPassiveSummary(
                   }
                   oppMap.set(statusId, Math.min(maxCap, (oppMap.get(statusId) ?? 0) + stacks));
                 }
-                mergeBenchOnTurnEndStatus(rec, statusId, stacks, maxCap);
+                mergeBenchTriggeredPassiveStatus(rec, statusId, stacks, maxCap);
               }
             }
           }
@@ -19023,6 +19115,7 @@ function computeUnitSwitchForecast(
     battle,
     simResult,
   );
+  const onHitSummary = isForcedSwitch ? '' : formatBenchOnHitPassiveSummary(simResult);
   const onTurnEndSummary = formatBenchOnTurnEndPassiveSummary(
     benchUnit,
     index,
@@ -19086,11 +19179,12 @@ function computeUnitSwitchForecast(
     }
     const activePauseClause = activePauseSummary.length > 0 ? ` · ${activePauseSummary}` : '';
     const onEnterClause = onEnterSummary.length > 0 ? ` · ${onEnterSummary}` : '';
+    const onHitClause = onHitSummary.length > 0 ? ` · ${onHitSummary}` : '';
     const onTurnEndClause = onTurnEndSummary.length > 0 ? ` · ${onTurnEndSummary}` : '';
     tooltip =
       skillsSummary.length > 0
-        ? `切入「${unitName}」：${matchupSummary} · ${damageClause}${activePauseClause}${onEnterClause}${onTurnEndClause} · ${skillsSummary}`
-        : `切入「${unitName}」：${matchupSummary} · ${damageClause}${activePauseClause}${onEnterClause}${onTurnEndClause}`;
+        ? `切入「${unitName}」：${matchupSummary} · ${damageClause}${activePauseClause}${onEnterClause}${onHitClause}${onTurnEndClause} · ${skillsSummary}`
+        : `切入「${unitName}」：${matchupSummary} · ${damageClause}${activePauseClause}${onEnterClause}${onHitClause}${onTurnEndClause}`;
   }
 
   const interruptsBossCharge =
