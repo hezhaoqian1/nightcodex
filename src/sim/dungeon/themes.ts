@@ -266,6 +266,162 @@ function tryReadProp(target: unknown, key: string): SafeReadResult {
 
 const MAX_THEME_GRID_CELLS = 1_000_000;
 const MAX_SNAPSHOT_ARRAY_LEN = 65_536;
+const MAX_ACTIVE_THEME_LIGHT_SOURCES = 64;
+const MAX_THEME_LIGHT_RADIUS = 32;
+
+const STELE_BRAZIER_PRESNAP_KEYS: Readonly<Record<string, true>> = Object.freeze({
+  id: true,
+  pos: true,
+  roomId: true,
+  state: true,
+  turnsRemaining: true,
+  lightRadius: true,
+  alertRadius: true,
+});
+
+const COURTYARD_HEARTH_PRESNAP_KEYS: Readonly<Record<string, true>> = Object.freeze({
+  id: true,
+  pos: true,
+  roomId: true,
+  state: true,
+  turnsRemaining: true,
+  kindledRadius: true,
+  emberRadius: true,
+});
+
+function validateExtraOwnEnumerablePropsSafe(
+  source: unknown,
+  presnapKeys: Readonly<Record<string, true>>,
+): boolean {
+  if (!isNonArrayObject(source)) {
+    return false;
+  }
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(source as object);
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (key === undefined) {
+      continue;
+    }
+    let isEnum = false;
+    try {
+      isEnum = Object.prototype.propertyIsEnumerable.call(source, key);
+    } catch {
+      return false;
+    }
+    if (!isEnum) {
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(presnapKeys, key)) {
+      continue;
+    }
+    const read = tryReadProp(source, key);
+    if (!read.ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Computes symmetric shadowcast FOV strictly within the `[ox - r .. ox + r] x
+ * [oy - r .. oy + r]` bounding box around `origin` (bit-for-bit identical to
+ * full-grid `computeVisible` since shadowcast scan rows only inspect tiles
+ * within Chebyshev distance `<= clampedRadius`) and merges illuminated non-secret
+ * tiles directly into `targetMask` in `O(r^2)` time and memory.
+ */
+function accumulateLocalVisibleIntoMask(
+  width: number,
+  height: number,
+  tiles: readonly TileKind[],
+  origin: Point,
+  radius: number,
+  targetMask: Uint8Array,
+  unrevealedSecretMask: Uint8Array | null,
+): void {
+  const ox = origin.x + 0;
+  const oy = origin.y + 0;
+  if (
+    !Number.isInteger(ox) ||
+    !Number.isInteger(oy) ||
+    ox < 0 ||
+    ox >= width ||
+    oy < 0 ||
+    oy >= height
+  ) {
+    return;
+  }
+  const clampedRadius =
+    typeof radius === 'number' && !Number.isNaN(radius)
+      ? Math.min(Math.max(0, Math.floor(radius)), width + height)
+      : 0;
+  if (clampedRadius === 0) {
+    const oIdx = oy * width + ox;
+    if (unrevealedSecretMask === null || unrevealedSecretMask[oIdx] !== 1) {
+      targetMask[oIdx] = 1;
+    }
+    return;
+  }
+
+  const minX = Math.max(0, ox - clampedRadius);
+  const maxX = Math.min(width - 1, ox + clampedRadius);
+  const minY = Math.max(0, oy - clampedRadius);
+  const maxY = Math.min(height - 1, oy + clampedRadius);
+  const subW = maxX - minX + 1;
+  const subH = maxY - minY + 1;
+
+  if (subW === width && subH === height) {
+    const lit = computeVisible(
+      width,
+      height,
+      tiles,
+      { x: ox, y: oy },
+      clampedRadius,
+    );
+    const total = width * height;
+    for (let i = 0; i < total; i++) {
+      if (
+        lit[i] === true &&
+        (unrevealedSecretMask === null || unrevealedSecretMask[i] !== 1)
+      ) {
+        targetMask[i] = 1;
+      }
+    }
+    return;
+  }
+
+  const subTiles = new Array<TileKind>(subW * subH);
+  for (let ly = 0; ly < subH; ly++) {
+    const srcRowOffset = (minY + ly) * width + minX;
+    const dstRowOffset = ly * subW;
+    for (let lx = 0; lx < subW; lx++) {
+      subTiles[dstRowOffset + lx] = tiles[srcRowOffset + lx] ?? 'wall';
+    }
+  }
+  const lit = computeVisible(
+    subW,
+    subH,
+    subTiles,
+    { x: ox - minX, y: oy - minY },
+    clampedRadius,
+  );
+  for (let ly = 0; ly < subH; ly++) {
+    const srcRowOffset = ly * subW;
+    const dstRowOffset = (minY + ly) * width + minX;
+    for (let lx = 0; lx < subW; lx++) {
+      if (lit[srcRowOffset + lx] === true) {
+        const gIdx = dstRowOffset + lx;
+        if (unrevealedSecretMask === null || unrevealedSecretMask[gIdx] !== 1) {
+          targetMask[gIdx] = 1;
+        }
+      }
+    }
+  }
+}
 
 function tryReadArrayLength(
   value: unknown,
@@ -3534,19 +3690,23 @@ export function applyPatrolLanternVisibility(
   );
   const visionRadius =
     typeof visionRadiusRead.value === 'number' ? visionRadiusRead.value : 0;
-  const playerVisible =
-    playerPosSnap.point !== null
-      ? computeVisible(
-          width,
-          height,
-          getSnapGrid().tiles,
-          playerPosSnap.point,
-          visionRadius,
-        )
-      : null;
+  let mergedLit: Uint8Array | null = null;
+  if (playerPosSnap.point !== null) {
+    mergedLit = new Uint8Array(total);
+    accumulateLocalVisibleIntoMask(
+      width,
+      height,
+      getSnapGrid().tiles,
+      playerPosSnap.point,
+      visionRadius,
+      mergedLit,
+      unrevealedSecretMask,
+    );
+  }
 
-  let mergedLanternLit: Uint8Array | null = null;
-  if (lanternsVisList !== null) {
+  if (lanternsVisList !== null && lanternsVisList.length > 0) {
+    const activeLanternsByTile = new Map<number, number>();
+    const effectiveGrid = getSnapGrid();
     for (let li = 0; li < lanternsVisList.length; li++) {
       const snap: SafePatrolLanternVisibilitySnapshot | undefined =
         lanternsVisList[li];
@@ -3554,8 +3714,6 @@ export function applyPatrolLanternVisibility(
         continue;
       }
       const pos: Point = snap.pos;
-      const lightRadius: number = snap.lightRadius;
-      const effectiveGrid = getSnapGrid();
       if (!isWalkableAt(floor, pos.x, pos.y, effectiveGrid)) {
         continue;
       }
@@ -3563,23 +3721,36 @@ export function applyPatrolLanternVisibility(
       if (unrevealedSecretMask !== null && unrevealedSecretMask[lIdx] === 1) {
         continue;
       }
-      const lit = computeVisible(
-        width,
-        height,
-        effectiveGrid.tiles,
-        pos,
-        lightRadius,
+      const effRadius = Math.min(
+        Math.floor(snap.lightRadius),
+        MAX_THEME_LIGHT_RADIUS,
       );
-      if (mergedLanternLit === null) {
-        mergedLanternLit = new Uint8Array(total);
+      if (effRadius <= 0) {
+        continue;
       }
-      for (let i = 0; i < total; i++) {
-        if (
-          lit[i] === true &&
-          (unrevealedSecretMask === null || unrevealedSecretMask[i] !== 1)
-        ) {
-          mergedLanternLit[i] = 1;
+      const prevRadius = activeLanternsByTile.get(lIdx);
+      if (prevRadius !== undefined) {
+        if (effRadius > prevRadius) {
+          activeLanternsByTile.set(lIdx, effRadius);
         }
+      } else if (activeLanternsByTile.size < MAX_ACTIVE_THEME_LIGHT_SOURCES) {
+        activeLanternsByTile.set(lIdx, effRadius);
+      }
+    }
+    if (activeLanternsByTile.size > 0) {
+      if (mergedLit === null) {
+        mergedLit = new Uint8Array(total);
+      }
+      for (const [lIdx, effRadius] of activeLanternsByTile) {
+        accumulateLocalVisibleIntoMask(
+          width,
+          height,
+          effectiveGrid.tiles,
+          { x: lIdx % width, y: Math.trunc(lIdx / width) },
+          effRadius,
+          mergedLit,
+          unrevealedSecretMask,
+        );
       }
     }
   }
@@ -3593,8 +3764,7 @@ export function applyPatrolLanternVisibility(
         unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
       const nextVis = maskedSecret
         ? false
-        : (playerVisible !== null && playerVisible[i] === true) ||
-          (mergedLanternLit !== null && mergedLanternLit[i] === 1);
+        : mergedLit !== null && mergedLit[i] === 1;
       const prevVisCode = prevVisCodes[i] ?? 2;
       const prevExpCode = prevExpCodes[i] ?? 2;
       const nextExp = prevExpCode === 1 || nextVis;
@@ -3619,8 +3789,7 @@ export function applyPatrolLanternVisibility(
       unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
     const vis = maskedSecret
       ? false
-      : (playerVisible !== null && playerVisible[i] === true) ||
-        (mergedLanternLit !== null && mergedLanternLit[i] === 1);
+      : mergedLit !== null && mergedLit[i] === 1;
     nextVisible[i] = vis;
     nextExplored[i] = (prevExpCodes !== null && prevExpCodes[i] === 1) || vis;
   }
@@ -7266,19 +7435,23 @@ function computeSteleBrazierVisibilityFromSnapshots(
     return snapGrid;
   };
 
-  const playerVisible =
-    playerPos !== null
-      ? computeVisible(
-          width,
-          height,
-          getSnapGrid().tiles,
-          playerPos,
-          visionRadius,
-        )
-      : null;
+  let mergedLit: Uint8Array | null = null;
+  if (playerPos !== null) {
+    mergedLit = new Uint8Array(total);
+    accumulateLocalVisibleIntoMask(
+      width,
+      height,
+      getSnapGrid().tiles,
+      playerPos,
+      visionRadius,
+      mergedLit,
+      unrevealedSecretMask,
+    );
+  }
 
-  let mergedBrazierLit: Uint8Array | null = null;
-  if (braziers !== null) {
+  if (braziers !== null && braziers.length > 0) {
+    const activeBraziersByTile = new Map<number, number>();
+    let effectiveGrid: ValidGridSnapshot | null = null;
     for (let bi = 0; bi < braziers.length; bi++) {
       const brazier: SafeSteleBrazierVisibilitySnapshot | undefined =
         braziers[bi];
@@ -7303,7 +7476,9 @@ function computeSteleBrazierVisibilityFromSnapshots(
       if (pos === null) {
         continue;
       }
-      const effectiveGrid = getSnapGrid();
+      if (effectiveGrid === null) {
+        effectiveGrid = getSnapGrid();
+      }
       if (!isWalkableAt(floor, pos.x, pos.y, effectiveGrid)) {
         continue;
       }
@@ -7315,23 +7490,36 @@ function computeSteleBrazierVisibilityFromSnapshots(
         continue;
       }
 
-      const lit = computeVisible(
-        width,
-        height,
-        effectiveGrid.tiles,
-        { x: bx, y: by },
-        brazier.lightRadius,
+      const effRadius = Math.min(
+        Math.floor(brazier.lightRadius),
+        MAX_THEME_LIGHT_RADIUS,
       );
-      if (mergedBrazierLit === null) {
-        mergedBrazierLit = new Uint8Array(total);
+      if (effRadius <= 0) {
+        continue;
       }
-      for (let i = 0; i < total; i++) {
-        if (
-          lit[i] === true &&
-          (unrevealedSecretMask === null || unrevealedSecretMask[i] !== 1)
-        ) {
-          mergedBrazierLit[i] = 1;
+      const prevRadius = activeBraziersByTile.get(bIdx);
+      if (prevRadius !== undefined) {
+        if (effRadius > prevRadius) {
+          activeBraziersByTile.set(bIdx, effRadius);
         }
+      } else if (activeBraziersByTile.size < MAX_ACTIVE_THEME_LIGHT_SOURCES) {
+        activeBraziersByTile.set(bIdx, effRadius);
+      }
+    }
+    if (activeBraziersByTile.size > 0 && effectiveGrid !== null) {
+      if (mergedLit === null) {
+        mergedLit = new Uint8Array(total);
+      }
+      for (const [bIdx, effRadius] of activeBraziersByTile) {
+        accumulateLocalVisibleIntoMask(
+          width,
+          height,
+          effectiveGrid.tiles,
+          { x: bIdx % width, y: Math.trunc(bIdx / width) },
+          effRadius,
+          mergedLit,
+          unrevealedSecretMask,
+        );
       }
     }
   }
@@ -7345,8 +7533,7 @@ function computeSteleBrazierVisibilityFromSnapshots(
         unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
       const nextVis = maskedSecret
         ? false
-        : (playerVisible !== null && playerVisible[i] === true) ||
-          (mergedBrazierLit !== null && mergedBrazierLit[i] === 1);
+        : mergedLit !== null && mergedLit[i] === 1;
       const prevVisCode = prevVisCodes[i] ?? 2;
       const prevExpCode = prevExpCodes[i] ?? 2;
       const nextExp = prevExpCode === 1 || nextVis;
@@ -7371,8 +7558,7 @@ function computeSteleBrazierVisibilityFromSnapshots(
       unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
     const vis = maskedSecret
       ? false
-      : (playerVisible !== null && playerVisible[i] === true) ||
-        (mergedBrazierLit !== null && mergedBrazierLit[i] === 1);
+      : mergedLit !== null && mergedLit[i] === 1;
     nextVisible[i] = vis;
     nextExplored[i] = (prevExpCodes !== null && prevExpCodes[i] === 1) || vis;
   }
@@ -7920,6 +8106,7 @@ export function igniteSteleBrazier(
 
   let matchedIdx = -1;
   let ignitedBrazier: SteleBrazierNode | null = null;
+  let ignitedVisSnapshot: SafeSteleBrazierVisibilitySnapshot | null = null;
   const brazierVisSnapshots: SafeSteleBrazierVisibilitySnapshot[] = [];
 
   // Single-pass scan over braziers: every sibling brazier's properties are read
@@ -8012,6 +8199,16 @@ export function igniteSteleBrazier(
       !Number.isFinite(alertRead.value) ||
       alertRead.value < 0
     ) {
+      // Mirror cloneObjectSafe's own-enumerable property enumeration on every
+      // same-pos 'unlit' candidate (whether malformed or trailing matchedIdx)
+      // so extra throwing getters / hostile ownKeys/descriptor Proxy traps fail
+      // closed independent of array order, while preserving <= 1x reads on all
+      // known fields and 0x non-pos reads on other-pos siblings.
+      if (
+        !validateExtraOwnEnumerablePropsSafe(b, STELE_BRAZIER_PRESNAP_KEYS)
+      ) {
+        return failClosed();
+      }
       continue;
     }
 
@@ -8030,17 +8227,27 @@ export function igniteSteleBrazier(
 
     matchedIdx = i;
     ignitedBrazier = clonedBrazier;
-    brazierVisSnapshots.push({
+    ignitedVisSnapshot = {
       state: 'lit',
       turnsRemaining: STELE_BRAZIER_DURATION_TURNS,
       lightRadius: lightRead.value,
       pos: { x: bPos.x, y: bPos.y },
-    });
+    };
   }
 
-  if (matchedIdx === -1 || ignitedBrazier === null) {
+  if (
+    matchedIdx === -1 ||
+    ignitedBrazier === null ||
+    ignitedVisSnapshot === null
+  ) {
     return failClosed();
   }
+  // Place the newly ignited brazier first so it is always illuminated even if
+  // > MAX_ACTIVE_THEME_LIGHT_SOURCES already-lit braziers precede it in input.
+  const orderedBrazierVisSnapshots: SafeSteleBrazierVisibilitySnapshot[] = [
+    ignitedVisSnapshot,
+    ...brazierVisSnapshots,
+  ];
 
   const playerPosSnap = snapshotOptionalPointProp(
     floor,
@@ -8111,7 +8318,7 @@ export function igniteSteleBrazier(
     unrevealedSecretMask,
     playerPosSnap.point,
     visionRadius,
-    brazierVisSnapshots,
+    orderedBrazierVisSnapshots,
     prevVisSnap.mask,
     prevExpSnap.mask,
   );
@@ -8281,7 +8488,7 @@ interface CourtyardHearthSubsetScore {
 interface SafeCourtyardHearthVisibilitySnapshot {
   readonly pos: Point;
   readonly radius: number;
-  readonly precomputedLit?: readonly boolean[];
+  readonly precomputedMask?: Uint8Array;
 }
 
 interface KindledSiblingSnapshot {
@@ -9200,19 +9407,21 @@ function computeCourtyardHearthVisibilityFromSnapshots(
     return snapGrid;
   };
 
-  const playerVisible =
-    playerPos !== null
-      ? computeVisible(
-          width,
-          height,
-          getSnapGrid().tiles,
-          playerPos,
-          visionRadius,
-        )
-      : null;
+  let mergedLit: Uint8Array | null = null;
+  if (playerPos !== null) {
+    mergedLit = new Uint8Array(total);
+    accumulateLocalVisibleIntoMask(
+      width,
+      height,
+      getSnapGrid().tiles,
+      playerPos,
+      visionRadius,
+      mergedLit,
+      unrevealedSecretMask,
+    );
+  }
 
-  let mergedHearthLit: Uint8Array | null = null;
-  if (hearths !== null) {
+  if (hearths !== null && hearths.length > 0) {
     for (let hi = 0; hi < hearths.length; hi++) {
       const hearth: SafeCourtyardHearthVisibilitySnapshot | undefined =
         hearths[hi];
@@ -9230,25 +9439,44 @@ function computeCourtyardHearthVisibilityFromSnapshots(
       if (unrevealedSecretMask !== null && unrevealedSecretMask[hIdx] === 1) {
         continue;
       }
-      const lit =
-        hearth.precomputedLit ??
-        computeVisible(
+      const effRadius = Math.min(
+        Math.floor(hearth.radius),
+        MAX_THEME_LIGHT_RADIUS,
+      );
+      if (effRadius <= 0) {
+        continue;
+      }
+      if (mergedLit === null) {
+        mergedLit = new Uint8Array(total);
+      }
+      if (hearth.precomputedMask !== undefined) {
+        const mask = hearth.precomputedMask;
+        const minX = Math.max(0, hx - effRadius);
+        const maxX = Math.min(width - 1, hx + effRadius);
+        const minY = Math.max(0, hy - effRadius);
+        const maxY = Math.min(height - 1, hy + effRadius);
+        for (let y = minY; y <= maxY; y++) {
+          const rowOff = y * width;
+          for (let x = minX; x <= maxX; x++) {
+            const idx = rowOff + x;
+            if (
+              mask[idx] === 1 &&
+              (unrevealedSecretMask === null || unrevealedSecretMask[idx] !== 1)
+            ) {
+              mergedLit[idx] = 1;
+            }
+          }
+        }
+      } else {
+        accumulateLocalVisibleIntoMask(
           width,
           height,
           effectiveGrid.tiles,
           { x: hx, y: hy },
-          hearth.radius,
+          effRadius,
+          mergedLit,
+          unrevealedSecretMask,
         );
-      if (mergedHearthLit === null) {
-        mergedHearthLit = new Uint8Array(total);
-      }
-      for (let i = 0; i < total; i++) {
-        if (
-          lit[i] === true &&
-          (unrevealedSecretMask === null || unrevealedSecretMask[i] !== 1)
-        ) {
-          mergedHearthLit[i] = 1;
-        }
       }
     }
   }
@@ -9262,8 +9490,7 @@ function computeCourtyardHearthVisibilityFromSnapshots(
         unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
       const nextVis = maskedSecret
         ? false
-        : (playerVisible !== null && playerVisible[i] === true) ||
-          (mergedHearthLit !== null && mergedHearthLit[i] === 1);
+        : mergedLit !== null && mergedLit[i] === 1;
       const prevVisCode = prevVisCodes[i] ?? 2;
       const prevExpCode = prevExpCodes[i] ?? 2;
       const nextExp = prevExpCode === 1 || nextVis;
@@ -9294,8 +9521,7 @@ function computeCourtyardHearthVisibilityFromSnapshots(
       unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
     const vis = maskedSecret
       ? false
-      : (playerVisible !== null && playerVisible[i] === true) ||
-        (mergedHearthLit !== null && mergedHearthLit[i] === 1);
+      : mergedLit !== null && mergedLit[i] === 1;
     const wasExplored = prevExpCodes !== null && prevExpCodes[i] === 1;
     const exp = wasExplored || vis;
     nextVisible[i] = vis;
@@ -9618,16 +9844,25 @@ export function kindleCourtyardHearth(
     ) {
       return failClosed();
     }
+    const effKindled = readPositiveSafeRadius(kindledRadiusRead.value);
+    const effEmber = readPositiveSafeRadius(emberRadiusRead.value);
     if (
       matchedIdx !== -1 ||
       typeof idRead.value !== 'string' ||
-      idRead.value.length === 0
+      idRead.value.length === 0 ||
+      effEmber < 1 ||
+      effKindled <= effEmber
     ) {
-      continue;
-    }
-    const effKindled = readPositiveSafeRadius(kindledRadiusRead.value);
-    const effEmber = readPositiveSafeRadius(emberRadiusRead.value);
-    if (effEmber < 1 || effKindled <= effEmber) {
+      // Mirror cloneObjectSafe's own-enumerable property enumeration on every
+      // same-pos 'dim' candidate (whether malformed or trailing matchedIdx) so
+      // extra throwing getters / hostile ownKeys/descriptor Proxy traps fail
+      // closed independent of array order, while preserving <= 1x reads on all
+      // known fields and 0x non-pos reads on other-pos siblings.
+      if (
+        !validateExtraOwnEnumerablePropsSafe(h, COURTYARD_HEARTH_PRESNAP_KEYS)
+      ) {
+        return failClosed();
+      }
       continue;
     }
 
@@ -9735,12 +9970,19 @@ export function kindleCourtyardHearth(
     targetTileRead ? targetTile : undefined,
   );
 
-  const kindledLit = computeVisible(
+  const clampedKindledRadius = Math.min(
+    kindledEffectiveRadius,
+    MAX_THEME_LIGHT_RADIUS,
+  );
+  const kindledLitMask = new Uint8Array(total);
+  accumulateLocalVisibleIntoMask(
     width,
     height,
     snapGrid.tiles,
     kindledPos,
-    kindledEffectiveRadius,
+    clampedKindledRadius,
+    kindledLitMask,
+    unrevealedSecretMask,
   );
 
   const revealedCrackedWallSet = new Set<string>();
@@ -9758,7 +10000,7 @@ export function kindleCourtyardHearth(
     const cwIdx = sr.crackedWallPos.y * width + sr.crackedWallPos.x;
     if (
       (unrevealedSecretMask === null || unrevealedSecretMask[cwIdx] !== 1) &&
-      kindledLit[cwIdx] === true
+      kindledLitMask[cwIdx] === 1
     ) {
       revealedCrackedWallSet.add(sr.id);
     }
@@ -9769,8 +10011,8 @@ export function kindleCourtyardHearth(
 
   otherHearthVisSnapshots.push({
     pos: kindledPos,
-    radius: kindledEffectiveRadius,
-    precomputedLit: kindledLit,
+    radius: clampedKindledRadius,
+    precomputedMask: kindledLitMask,
   });
 
   const visionRadius =

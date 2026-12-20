@@ -7,6 +7,8 @@ import {
   resolveBrowserRunModeFlags,
   type BrowserRunModeFlags,
 } from '../../src/save/browserModes';
+import { parseBootQuery } from '../../src/save/storage';
+import { buildSeedSyncedUrl } from '../../src/scenes/exploreSceneHelpers';
 import {
   resolveCampaignMeasuredHz,
   runBaseCampCampaign,
@@ -826,6 +828,169 @@ async function runWalkBurst(
   }
 }
 
+export interface QuickRestartSeedSyncResult {
+  readonly checked: boolean;
+  readonly passed: boolean;
+  readonly expectedNextSeed: number | null;
+  readonly observedUrl: string | null;
+  readonly sameDocumentNoReload: boolean;
+  readonly errors: readonly string[];
+}
+
+/**
+ * Verifies Core `[R148-Play-2]` (`src/scenes/exploreSceneHelpers.ts:syncBrowserSeedQueryParam`):
+ * after a seeded run finishes on settlement (strictly AFTER perf telemetry is frozen), pressing
+ * `[R]` MUST advance `?seed=S -> ?seed=S+1` via `history.replaceState` without reloading the
+ * document, so a subsequent F5 stays on the new seed. Clean query-free URLs are strict no-ops.
+ */
+export async function verifySeededQuickRestartUrlSync(
+  page: CdpPage,
+  bootUrl: string,
+  prevSeed: number,
+  options?: {
+    readonly timeoutMs?: number;
+    readonly pollIntervalMs?: number;
+    readonly label?: string;
+  },
+): Promise<QuickRestartSeedSyncResult> {
+  const prefix = options?.label ? `[${options.label}/quick-restart-seed-sync] ` : '[quick-restart-seed-sync] ';
+  if (!Number.isFinite(prevSeed)) {
+    return {
+      checked: false,
+      passed: true,
+      expectedNextSeed: null,
+      observedUrl: null,
+      sameDocumentNoReload: true,
+      errors: [],
+    };
+  }
+  const normalizedPrevSeed = (prevSeed | 0) >>> 0;
+  const expectedNextSeed = ((normalizedPrevSeed + 1) >>> 0) || 1;
+  const expectedUrl = buildSeedSyncedUrl(bootUrl, expectedNextSeed);
+  if (expectedUrl === null) {
+    return {
+      checked: false,
+      passed: true,
+      expectedNextSeed: null,
+      observedUrl: null,
+      sameDocumentNoReload: true,
+      errors: [],
+    };
+  }
+
+  const token = `nc_r55_seed_sync_${normalizedPrevSeed}_${expectedNextSeed}`;
+  try {
+    await page.evaluate(`(() => { window.__ncR55SeedSyncSentinel = ${JSON.stringify(token)}; return true; })()`);
+    await page.pressKey('KeyR');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      checked: true,
+      passed: false,
+      expectedNextSeed,
+      observedUrl: null,
+      sameDocumentNoReload: false,
+      errors: [`${prefix}failed to arm sentinel or dispatch [R] quick restart: ${msg}`],
+    };
+  }
+
+  const timeoutMs = options?.timeoutMs ?? 2000;
+  const pollIntervalMs = options?.pollIntervalMs ?? 25;
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  let observedAnySnapshot = false;
+  let observedHref = '';
+  let observedSearch = '';
+  let sentinelValue: unknown = null;
+  let remountedCleanly = false;
+  let lastPollError: string | null = null;
+
+  for (;;) {
+    try {
+      const snap = await page.evaluate<{
+        readonly href: string;
+        readonly search: string;
+        readonly sentinel: unknown;
+      }>(
+        `(() => ({
+          href: String(window.location.href || ''),
+          search: String(window.location.search || ''),
+          sentinel: window.__ncR55SeedSyncSentinel ?? null,
+        }))()`,
+      );
+      observedAnySnapshot = true;
+      lastPollError = null;
+      observedHref = typeof snap?.href === 'string' ? snap.href : '';
+      observedSearch = typeof snap?.search === 'string' ? snap.search : '';
+      sentinelValue = snap?.sentinel ?? null;
+      if (sentinelValue !== token) {
+        break;
+      }
+      const dom = await readDomSnapshot(page);
+      remountedCleanly = Boolean(dom.ready && !dom.settlementOpen && dom.floor === 1);
+      if (observedHref === expectedUrl && remountedCleanly) {
+        break;
+      }
+    } catch (err) {
+      // A real Chromium navigation/reload destroys the active CDP execution context mid-poll;
+      // retry until deadline so we either observe the reloaded document (sentinel === null)
+      // or fail closed with the CDP error instead of throwing uncaught out of the runner.
+      lastPollError = err instanceof Error ? err.message : String(err);
+    }
+    if (Date.now() >= deadline) {
+      break;
+    }
+    await sleep(pollIntervalMs);
+  }
+
+  if (!observedAnySnapshot && lastPollError !== null) {
+    return {
+      checked: true,
+      passed: false,
+      expectedNextSeed,
+      observedUrl: null,
+      sameDocumentNoReload: false,
+      errors: [
+        `${prefix}CDP evaluation failed after [R] restart (possible page reload / navigation): ${lastPollError}`,
+      ],
+    };
+  }
+
+  const errors: string[] = [];
+  const sameDocumentNoReload = sentinelValue === token;
+  if (!sameDocumentNoReload) {
+    errors.push(
+      `${prefix}pressing [R] reloaded page instead of history.replaceState (sentinel=${String(sentinelValue)})`,
+    );
+  }
+  if (observedHref !== expectedUrl) {
+    errors.push(
+      `${prefix}expected URL "${expectedUrl}" after [R] restart from seed=${normalizedPrevSeed}, got "${observedHref}"`,
+    );
+  }
+  const parsedBoot = parseBootQuery(observedSearch);
+  if (parsedBoot.explicitSeed !== expectedNextSeed) {
+    errors.push(
+      `${prefix}parseBootQuery("${observedSearch}").explicitSeed=${String(parsedBoot.explicitSeed)} !== expected ${expectedNextSeed}`,
+    );
+  }
+  if (sameDocumentNoReload && !remountedCleanly) {
+    errors.push(
+      `${prefix}Floor 1 run did not mount cleanly after [R] restart (settlement still open or not ready)`,
+    );
+  }
+  if (lastPollError !== null) {
+    errors.push(`${prefix}CDP evaluation interrupted before [R] restart settled: ${lastPollError}`);
+  }
+  return {
+    checked: true,
+    passed: errors.length === 0,
+    expectedNextSeed,
+    observedUrl: observedHref,
+    sameDocumentNoReload,
+    errors,
+  };
+}
+
 /**
  * Runs a full deterministic playthrough on a fresh browser page with real keyboard inputs,
  * lockstep shadow RunState verification, and passive telemetry capture.
@@ -857,7 +1022,7 @@ async function runPlaythrough(options: {
     const initialShadow = createShadowRun(options.seed, options.floors, {
       browserModes: resolvedModes,
     });
-    return await playRunOnPage({
+    const summary = await playRunOnPage({
       page,
       initialShadow,
       seed: options.seed,
@@ -870,6 +1035,22 @@ async function runPlaythrough(options: {
       maxSteps: options.maxSteps,
       screenshotsDir: options.screenshotsDir,
     });
+    if (
+      summary.errors.length === 0 &&
+      summary.desyncErrors.length === 0 &&
+      (summary.outcome === 'victory' || summary.outcome === 'gameover')
+    ) {
+      const seedSync = await verifySeededQuickRestartUrlSync(page, bootUrl, options.seed, {
+        label: options.runLabel,
+      });
+      if (!seedSync.passed) {
+        return {
+          ...summary,
+          desyncErrors: [...summary.desyncErrors, ...seedSync.errors],
+        };
+      }
+    }
+    return summary;
   } finally {
     await page.close();
   }

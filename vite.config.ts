@@ -19,10 +19,14 @@ const UI_TS_MODULE_RE = /[\\/]src[\\/]ui[\\/].*\.ts$/;
  *     <- render-fx (vfx / boss stage / battle entrance / status auras)
  *   game-data + sim-core
  *     <- save-layer
- *   game-data + render-stage + render-tiles + render-fx + save-layer + ui-adapter
- *     <- ui-core (hud, sceneHelpers, eliteTrialAndSynergyOverlay, exploreSceneHelpers)
+ *   game-data + render-stage + render-fx + save-layer
+ *     <- ui-adapter (liveAdapter, floorTelemetry)
+ *   game-data + render-stage
+ *     <- ui-core (hud.ts)
+ *   game-data + render-stage + render-fx + save-layer + ui-adapter
+ *     <- scene-helpers (sceneHelpers, eliteTrialAndSynergyOverlay, exploreSceneHelpers)
  *       <- ui-modals (static modals/overlays/previewAdapter; dynamic-only imports stay lazy)
- *         <- index entry (src/main.ts, src/scenes/index.ts, ExploreScene.ts)
+ *   index entry (src/main.ts, src/scenes/index.ts, ExploreScene.ts)
  */
 export const NIGHTCODEX_CODE_SPLITTING_GROUPS: CodeSplittingGroup[] = [
   {
@@ -81,8 +85,13 @@ export const NIGHTCODEX_CODE_SPLITTING_GROUPS: CodeSplittingGroup[] = [
     priority: 32,
   },
   {
+    name: 'scene-helpers',
+    test: /[\\/]src[\\/]scenes[\\/](sceneHelpers|eliteTrialAndSynergyOverlay|exploreSceneHelpers)\.ts$/,
+    priority: 31,
+  },
+  {
     name: 'ui-core',
-    test: /[\\/]src[\\/](ui[\\/]hud|scenes[\\/](sceneHelpers|eliteTrialAndSynergyOverlay|exploreSceneHelpers))\.ts$/,
+    test: /[\\/]src[\\/]ui[\\/]hud\.ts$/,
     priority: 30,
   },
   {
