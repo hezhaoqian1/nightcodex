@@ -13,6 +13,7 @@ import {
 } from '../src/scenes/sceneHelpers';
 import {
   createLiveViewModelSource,
+  evaluateRelicSynergiesReadOnly,
   projectRunStateToViewModel,
   resolveVisualClanForSpecies,
 } from '../src/ui/liveAdapter';
@@ -626,6 +627,289 @@ describe('R157 Combat Audit Closures ([R157-2], [R157-6c], liveAdapter Obs1/Obs2
     const vmGameover = p22Src.getSnapshot();
     expect(vmGameover.phase).toBe('gameover');
     expect(vmGameover.settlement).not.toBeNull();
+    // [P2-2] Stale boss_charge_interrupted from battleT0 MUST NOT leak into gameover postmortem
+    expect(vmGameover.settlement?.defeatPostmortem ?? '').not.toContain('已化解镇守');
+    // And reusing the same tick=10 after null reset MUST observe a fresh boss_charge_interrupted
+    const battleT0FreshInterrupt = {
+      ...battleT0,
+      tick: 10,
+      lastEvents: [{ type: 'boss_charge_interrupted' as const }],
+    } as unknown as RunState;
+    let p22Cur2: RunState = battleT0;
+    const p22Src2 = createLiveViewModelSource(() => p22Cur2, { content: CONTENT_PACK });
+    p22Src2.getSnapshot();
+    p22Cur2 = null as unknown as RunState;
+    p22Src2.getSnapshot();
+    p22Cur2 = battleT0FreshInterrupt;
+    p22Src2.getSnapshot();
+    p22Cur2 = gameoverAfterClean;
+    const vmGameover2 = p22Src2.getSnapshot();
+    expect(vmGameover2.settlement?.defeatPostmortem ?? '').toContain('已化解镇守');
+
+    // [P2-1] Throwing `seed` getter MUST NOT leak Symbol(safe_prop_read_failed) into seedLabel
+    const throwingSeedState = {
+      ...validState,
+      get seed(): number {
+        throw new Error('boom-seed');
+      },
+    } as unknown as RunState;
+    const vmBadSeed = projectRunStateToViewModel(throwingSeedState, { content: CONTENT_PACK });
+    expect(vmBadSeed.seedLabel).toBe('种子 · 0');
+    expect(vmBadSeed.seedLabel).not.toContain('Symbol');
+    expect(vmBadSeed.seedLabel).not.toContain('safe_prop_read_failed');
+  });
+
+  it('[1982ee7c-R2] closes P1-1..4: revoked relics in synergy/offers, bounded walkRelicsSnap/stele_mist, throwing state props, and frozen-Proxy VISUAL_CLAN_CACHE poisoning', () => {
+    const base = createRun(202610, {
+      starterParty: [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'seal_stele' },
+        { speciesId: 'ember_candle' },
+      ],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      relicSynergyMode: true,
+    });
+
+    // [P1-1] Revoked Proxy state.relics with relicSynergyMode: true & pending offers & evaluateRelicSynergiesReadOnly
+    const revRelics = Proxy.revocable([], {});
+    revRelics.revoke();
+    const synRevokedState = {
+      ...base,
+      relicSynergyMode: true,
+      relics: revRelics.proxy as unknown as RunState['relics'],
+    } as RunState;
+    expect(() =>
+      evaluateRelicSynergiesReadOnly(
+        revRelics.proxy as unknown as RunState['relics'],
+        CONTENT_PACK,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      projectRunStateToViewModel(synRevokedState, { content: CONTENT_PACK }),
+    ).not.toThrow();
+    const synSrc = createLiveViewModelSource(() => synRevokedState, { content: CONTENT_PACK });
+    expect(() => synSrc.getSnapshot()).not.toThrow();
+    expect(synSrc.getSnapshot().relics).toEqual([]);
+
+    const offerStates: RunState[] = [
+      {
+        ...synRevokedState,
+        vaultMode: true,
+        pendingVaultId: 'v_r157',
+        dungeon: {
+          ...base.dungeon,
+          vaults: [{ id: 'v_r157', pos: { x: 1, y: 1 }, opened: false, alertRadius: 4 }],
+        },
+      } as unknown as RunState,
+      {
+        ...synRevokedState,
+        altarMode: true,
+        pendingAltarId: 'a_r157',
+        dungeon: {
+          ...base.dungeon,
+          altars: [{ id: 'a_r157', pos: { x: 1, y: 1 }, used: false, kind: 'charge_pact', hpCostPct: 15 }],
+        },
+      } as unknown as RunState,
+      {
+        ...synRevokedState,
+        eliteTrialMode: true,
+        pendingEliteTrialId: 'e_r157',
+        dungeon: {
+          ...base.dungeon,
+          eliteTrials: [
+            {
+              id: 'e_r157',
+              pos: { x: 1, y: 1 },
+              resolved: false,
+              kind: 'iron_gauntlet',
+              rewardKind: 'rare_relic',
+            },
+          ],
+        },
+      } as unknown as RunState,
+    ];
+    for (const s of offerStates) {
+      expect(() => projectRunStateToViewModel(s, { content: CONTENT_PACK })).not.toThrow();
+    }
+
+    // [P1-2] 5M sparse relics in createLiveViewModelSource (< 25ms) & throwing relic element in source + stele_mist
+    const sparse5M = new Array(5_000_000);
+    sparse5M[130] = {
+      id: CONTENT_PACK.relics[0]!.id,
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    };
+    const sparseState = { ...base, relics: sparse5M as RunState['relics'] };
+    const sparseSrc = createLiveViewModelSource(() => sparseState, { content: CONTENT_PACK });
+    const t0 = performance.now();
+    const vmSparseSrc = sparseSrc.getSnapshot();
+    expect(performance.now() - t0).toBeLessThan(25);
+    expect(vmSparseSrc.relics).toHaveLength(1);
+
+    const throwingRelic = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('boom-relic-prop');
+        },
+      },
+    );
+    const throwingRelicState = {
+      ...base,
+      floorThemeMode: true,
+      floorTheme: { ruleId: 'stele_mist', turn: 1 },
+      dungeon: { ...base.dungeon, floorIndex: 1, visionRadius: 7 },
+      relics: [throwingRelic] as unknown as RunState['relics'],
+    } as unknown as RunState;
+    expect(() =>
+      projectRunStateToViewModel(throwingRelicState, { content: CONTENT_PACK }),
+    ).not.toThrow();
+    const throwRelicSrc = createLiveViewModelSource(() => throwingRelicState, {
+      content: CONTENT_PACK,
+    });
+    expect(() => throwRelicSrc.getSnapshot()).not.toThrow();
+
+    // [P1-3] Throwing Proxy state with valid phase:'explore' / 'battle' + revoked party.members / dungeon.tiles
+    for (const k of [
+      'dungeon',
+      'party',
+      'codex',
+      'relics',
+      'stats',
+      'maxFloors',
+      'floorHostility',
+      'relicSynergyMode',
+    ] as const) {
+      const hostileExplore = new Proxy(
+        { ...base, phase: 'explore' as const },
+        {
+          get(target, prop, receiver) {
+            if (prop === k) {
+              throw new Error(`boom-${k}`);
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      ) as unknown as RunState;
+      expect(() =>
+        projectRunStateToViewModel(hostileExplore, { content: CONTENT_PACK }),
+      ).not.toThrow();
+      const src = createLiveViewModelSource(() => hostileExplore, { content: CONTENT_PACK });
+      expect(() => src.getSnapshot()).not.toThrow();
+    }
+
+    const { state: battleBase } = makeBossChargeState();
+    for (const k of ['relics', 'relicSynergyMode'] as const) {
+      const hostileBattle = new Proxy(battleBase, {
+        get(target, prop, receiver) {
+          if (prop === k) {
+            throw new Error(`boom-battle-${k}`);
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      }) as unknown as RunState;
+      expect(() =>
+        projectRunStateToViewModel(hostileBattle, { content: CONTENT_PACK }),
+      ).not.toThrow();
+      const src = createLiveViewModelSource(() => hostileBattle, { content: CONTENT_PACK });
+      expect(() => src.getSnapshot()).not.toThrow();
+    }
+
+    const revMembers = Proxy.revocable([], {});
+    revMembers.revoke();
+    const revokedMembersState = {
+      ...base,
+      party: { ...base.party, members: revMembers.proxy },
+    } as unknown as RunState;
+    expect(() =>
+      createLiveViewModelSource(() => revokedMembersState, { content: CONTENT_PACK }).getSnapshot(),
+    ).not.toThrow();
+
+    const revTiles = Proxy.revocable([], {});
+    revTiles.revoke();
+    const revokedTilesState = {
+      ...base,
+      dungeon: { ...base.dungeon, tiles: revTiles.proxy },
+    } as unknown as RunState;
+    expect(() =>
+      projectRunStateToViewModel(revokedTilesState, { content: CONTENT_PACK }),
+    ).not.toThrow();
+    expect(() =>
+      createLiveViewModelSource(() => revokedTilesState, { content: CONTENT_PACK }).getSnapshot(),
+    ).not.toThrow();
+
+    // [P1-4] Frozen Proxy with transient throwing `get` trap MUST NOT permanently poison VISUAL_CLAN_CACHE
+    let clanReads = 0;
+    const frozenSpTarget = Object.freeze({
+      ...CONTENT_PACK.species[0]!,
+      id: 'proxy_poison_r157_sp',
+      clan: 'ember' as const,
+      element: 'fire' as const,
+    });
+    const transientProxySp = new Proxy(frozenSpTarget, {
+      get(target, prop, receiver) {
+        if (prop === 'clan') {
+          clanReads += 1;
+          if (clanReads === 1) {
+            throw new Error('transient-clan-boom');
+          }
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const frozenProxyPack = Object.freeze({
+      ...CONTENT_PACK,
+      species: Object.freeze([transientProxySp]),
+    }) as unknown as ContentPack;
+    expect(resolveVisualClanForSpecies('proxy_poison_r157_sp', frozenProxyPack)).toEqual({
+      clan: 'ember',
+      element: 'fire',
+    });
+    expect(resolveVisualClanForSpecies('proxy_poison_r157_sp', frozenProxyPack)).toEqual({
+      clan: 'ember',
+      element: 'fire',
+    });
+
+    // And in alreadyDeepImmutable branch (after projectRunStateToViewModel caches ContentIndex)
+    let arrReads = 0;
+    const deepSpTarget = Object.freeze({
+      ...CONTENT_PACK.species[0]!,
+      id: 'deep_proxy_poison_r157_sp',
+      clan: 'seal' as const,
+      element: 'earth' as const,
+    });
+    const deepArrProxy = new Proxy(Object.freeze([deepSpTarget]), {
+      get(target, prop, receiver) {
+        if (prop === '0') {
+          arrReads += 1;
+          if (arrReads === 2) {
+            throw new Error('transient-idx0-boom');
+          }
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const deepProxyPack = Object.freeze({
+      species: deepArrProxy,
+      skills: Object.freeze([]),
+      affixes: Object.freeze([]),
+      relics: Object.freeze([]),
+      encounters: Object.freeze([]),
+      bossEncounters: Object.freeze([]),
+      floorThemes: Object.freeze([]),
+    }) as unknown as ContentPack;
+    projectRunStateToViewModel(base, { content: deepProxyPack });
+    expect(resolveVisualClanForSpecies('deep_proxy_poison_r157_sp', deepProxyPack)).toEqual({
+      clan: 'seal',
+      element: 'earth',
+    });
+    expect(resolveVisualClanForSpecies('deep_proxy_poison_r157_sp', deepProxyPack)).toEqual({
+      clan: 'seal',
+      element: 'earth',
+    });
   });
 
   it('[Batch12W-Relics512] projectRelics & relic preview scans support all 120+ relics up to 512 while bounding 5M sparse arrays', () => {
