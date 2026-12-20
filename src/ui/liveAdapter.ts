@@ -960,6 +960,36 @@ const EXECUTABLE_STRUCTURED_TRIGGERS: ReadonlySet<string> = new Set([
   'on_break',
 ]);
 
+const MAX_SWITCH_PASSIVE_SCAN_LEN = 64;
+
+function readBoundedArrayScanLen(
+  raw: unknown,
+  maxLen: number = MAX_SWITCH_PASSIVE_SCAN_LEN,
+): number {
+  let isArr = false;
+  let rawLen: unknown;
+  try {
+    if (Array.isArray(raw)) {
+      isArr = true;
+      rawLen = raw.length;
+    }
+  } catch {
+    return 0;
+  }
+  if (!isArr || typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
+    return 0;
+  }
+  return rawLen > maxLen ? maxLen : rawLen;
+}
+
+function hasOwnIndexSafe(arr: readonly unknown[], idx: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, idx);
+  } catch {
+    return false;
+  }
+}
+
 function readTrimmedString(raw: unknown): string {
   return typeof raw === 'string' ? raw.trim() : '';
 }
@@ -1271,17 +1301,26 @@ function doesLivingPartyHaveCounterSkill(
       continue;
     }
     const rawMemberSkillIds = readPropSafe(member, 'skillIds');
-    const memberSkillScanCount = resolveBoundedSkillIdsScanCount(rawMemberSkillIds);
+    const memberSkillIdsFailed = rawMemberSkillIds === SAFE_PROP_READ_FAILED;
+    const memberSkillScanCount = memberSkillIdsFailed
+      ? 0
+      : resolveBoundedSkillIdsScanCount(rawMemberSkillIds);
     const rawSkillIds: readonly unknown[] =
       memberSkillScanCount > 0
         ? (rawMemberSkillIds as readonly unknown[])
-        : DEFAULT_UNIT_SKILL_IDS_VIEW;
+        : memberSkillIdsFailed
+          ? EMPTY_SKILL_IDS_VIEW
+          : DEFAULT_UNIT_SKILL_IDS_VIEW;
     const skillScanCount =
-      memberSkillScanCount > 0 ? memberSkillScanCount : DEFAULT_UNIT_SKILL_IDS_VIEW.length;
+      memberSkillScanCount > 0
+        ? memberSkillScanCount
+        : memberSkillIdsFailed
+          ? 0
+          : DEFAULT_UNIT_SKILL_IDS_VIEW.length;
     for (let sIdx = 0; sIdx < skillScanCount; sIdx += 1) {
       let rawId: unknown;
       try {
-        if (!Object.prototype.hasOwnProperty.call(rawSkillIds, sIdx)) {
+        if (memberSkillScanCount > 0 && !Object.prototype.hasOwnProperty.call(rawSkillIds, sIdx)) {
           continue;
         }
         rawId = rawSkillIds[sIdx];
@@ -1311,7 +1350,14 @@ function doesLivingPartyHaveCounterSkill(
       if (isSkillCostUnconditionallyImpossible(member, def.cost, index)) {
         continue;
       }
-      if (Array.isArray(def.effects) && def.effects.length > 0) {
+      let defEffectsRaw: unknown;
+      try {
+        defEffectsRaw = def.effects;
+      } catch {
+        continue;
+      }
+      const defEffectsScanLen = readBoundedArrayScanLen(defEffectsRaw);
+      if (defEffectsScanLen > 0) {
         if (
           def.trigger !== undefined &&
           (typeof def.trigger !== 'string' || !EXECUTABLE_STRUCTURED_TRIGGERS.has(def.trigger))
@@ -1322,8 +1368,17 @@ function doesLivingPartyHaveCounterSkill(
           // Sole living active member cannot switch out & back in to re-trigger on_enter.
           continue;
         }
-        for (let eIdx = 0; eIdx < def.effects.length; eIdx += 1) {
-          const eff = def.effects[eIdx];
+        const defEffectsArr = defEffectsRaw as readonly unknown[];
+        for (let eIdx = 0; eIdx < defEffectsScanLen; eIdx += 1) {
+          if (!hasOwnIndexSafe(defEffectsArr, eIdx)) {
+            continue;
+          }
+          let eff: unknown;
+          try {
+            eff = defEffectsArr[eIdx];
+          } catch {
+            continue;
+          }
           if (
             isRecord(eff) &&
             (eff.kind === 'damage' ||
@@ -1610,15 +1665,32 @@ function readUnitStatusStacks(
   if (statusId === 'weakness') {
     return Number.isFinite(unit.weakness) && unit.weakness > 0 ? Math.floor(unit.weakness) : 0;
   }
-  const statuses = unit.statuses;
-  if (!Array.isArray(statuses) || statuses.length === 0) {
+  let rawStatuses: unknown;
+  try {
+    rawStatuses = unit.statuses;
+  } catch {
     return 0;
   }
+  const scanLen = readBoundedArrayScanLen(rawStatuses);
+  if (scanLen === 0) {
+    return 0;
+  }
+  const statuses = rawStatuses as readonly unknown[];
   let total = 0;
-  for (let i = 0; i < statuses.length; i += 1) {
-    const st = statuses[i];
-    if (isRecord(st) && st.id === statusId && Number.isFinite(st.stacks) && st.stacks > 0) {
-      total += Math.floor(st.stacks);
+  for (let i = 0; i < scanLen; i += 1) {
+    if (!hasOwnIndexSafe(statuses, i)) {
+      continue;
+    }
+    try {
+      const st = statuses[i];
+      if (isRecord(st) && st.id === statusId) {
+        const rawStacks = st.stacks;
+        if (typeof rawStacks === 'number' && Number.isFinite(rawStacks) && rawStacks > 0) {
+          total += Math.floor(rawStacks);
+        }
+      }
+    } catch {
+      continue;
     }
   }
   return total;
@@ -1628,13 +1700,40 @@ function projectStatuses(
   statuses: readonly StatusEffectState[] | undefined,
 ): readonly StatusEffectView[] {
   const out: StatusEffectView[] = [];
-  const safeStatuses = Array.isArray(statuses) ? statuses : [];
-  for (const st of safeStatuses) {
-    if (!isRecord(st) || typeof st.id !== 'string') {
+  const scanLen = readBoundedArrayScanLen(statuses);
+  if (scanLen === 0) {
+    return out;
+  }
+  const safeStatuses = statuses as readonly unknown[];
+  for (let i = 0; i < scanLen; i += 1) {
+    if (!hasOwnIndexSafe(safeStatuses, i)) {
       continue;
     }
-    const id = st.id.trim();
-    const stacks = Number.isFinite(st.stacks) ? Math.floor(st.stacks) : 0;
+    let st: unknown;
+    try {
+      st = safeStatuses[i];
+    } catch {
+      continue;
+    }
+    if (!isRecord(st)) {
+      continue;
+    }
+    let rawId: unknown;
+    let rawStacks: unknown;
+    let rawDuration: unknown;
+    try {
+      rawId = st.id;
+      rawStacks = st.stacks;
+      rawDuration = st.duration;
+    } catch {
+      continue;
+    }
+    if (typeof rawId !== 'string') {
+      continue;
+    }
+    const id = rawId.trim();
+    const stacks =
+      typeof rawStacks === 'number' && Number.isFinite(rawStacks) ? Math.floor(rawStacks) : 0;
     if (id.length === 0 || id === 'weakness' || stacks <= 0) {
       continue;
     }
@@ -1643,7 +1742,10 @@ function projectStatuses(
       id,
       shortLabel: meta.shortLabel,
       stacks,
-      duration: Number.isFinite(st.duration) ? Math.max(0, Math.floor(st.duration)) : 0,
+      duration:
+        typeof rawDuration === 'number' && Number.isFinite(rawDuration)
+          ? Math.max(0, Math.floor(rawDuration))
+          : 0,
       tone: meta.tone,
     });
   }
@@ -1741,13 +1843,22 @@ function projectUnitSkills(
   const keyHints = SKILL_KEY_HINTS_VIEW;
   const bossChargeSnapshot = readSafeBossCharge(bossState);
   const rawUnitSkillIds = readPropSafe(unit, 'skillIds');
-  const unitSkillScanCount = resolveBoundedSkillIdsScanCount(rawUnitSkillIds);
+  const skillIdsReadFailed = rawUnitSkillIds === SAFE_PROP_READ_FAILED;
+  const unitSkillScanCount = skillIdsReadFailed
+    ? 0
+    : resolveBoundedSkillIdsScanCount(rawUnitSkillIds);
   const rawSkillIds: readonly unknown[] =
     unitSkillScanCount > 0
       ? (rawUnitSkillIds as readonly unknown[])
-      : DEFAULT_UNIT_SKILL_IDS_VIEW;
+      : skillIdsReadFailed
+        ? EMPTY_SKILL_IDS_VIEW
+        : DEFAULT_UNIT_SKILL_IDS_VIEW;
   const skillScanCount =
-    unitSkillScanCount > 0 ? unitSkillScanCount : DEFAULT_UNIT_SKILL_IDS_VIEW.length;
+    unitSkillScanCount > 0
+      ? unitSkillScanCount
+      : skillIdsReadFailed
+        ? 0
+        : DEFAULT_UNIT_SKILL_IDS_VIEW.length;
 
   const slots: SkillSlotView[] = [];
   for (let rawIndex = 0; rawIndex < skillScanCount; rawIndex += 1) {
@@ -1964,10 +2075,30 @@ function resolveEffectiveSpd(unit: CreatureInstance): number {
     return 0;
   }
   let sealStacks = 0;
-  const unitStatuses = Array.isArray(unit.statuses) ? unit.statuses : [];
-  for (const st of unitStatuses) {
-    if (isRecord(st) && st.id === 'seal' && Number.isFinite(st.stacks) && st.stacks > 0) {
-      sealStacks += Math.floor(st.stacks);
+  let rawUnitStatuses: unknown;
+  try {
+    rawUnitStatuses = unit.statuses;
+  } catch {
+    rawUnitStatuses = undefined;
+  }
+  const unitStatusesScanLen = readBoundedArrayScanLen(rawUnitStatuses);
+  if (unitStatusesScanLen > 0) {
+    const unitStatusesArr = rawUnitStatuses as readonly unknown[];
+    for (let i = 0; i < unitStatusesScanLen; i += 1) {
+      if (!hasOwnIndexSafe(unitStatusesArr, i)) {
+        continue;
+      }
+      try {
+        const st = unitStatusesArr[i];
+        if (isRecord(st) && st.id === 'seal') {
+          const rawStacks = st.stacks;
+          if (typeof rawStacks === 'number' && Number.isFinite(rawStacks) && rawStacks > 0) {
+            sealStacks += Math.floor(rawStacks);
+          }
+        }
+      } catch {
+        continue;
+      }
     }
   }
   const slow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
@@ -2792,19 +2923,40 @@ function consumePreviewStatusBonusCow(
 
 function buildPreviewStatusMap(unit: CreatureInstance): Map<string, number> {
   const map = new Map<string, number>();
-  const weak = clampIntView(unit.weakness, 0, 5, 0);
-  if (weak > 0) {
-    map.set('weakness', weak);
+  try {
+    const weak = clampIntView(unit.weakness, 0, 5, 0);
+    if (weak > 0) {
+      map.set('weakness', weak);
+    }
+  } catch {
+    // ignore hostile weakness getter
   }
-  const statuses = unit.statuses;
-  if (Array.isArray(statuses)) {
-    for (let i = 0; i < statuses.length; i += 1) {
-      const st = statuses[i];
-      if (!st || typeof st.id !== 'string' || st.id === 'weakness') continue;
-      const maxCap = st.id === 'pending_echo' ? MAX_PENDING_ECHO_STACKS_VIEW : 99;
-      const stacks = clampIntView(st.stacks, 0, maxCap, 0);
-      if (stacks > 0) {
-        map.set(st.id, Math.min(maxCap, (map.get(st.id) ?? 0) + stacks));
+  let rawStatuses: unknown;
+  try {
+    rawStatuses = unit.statuses;
+  } catch {
+    return map;
+  }
+  const scanLen = readBoundedArrayScanLen(rawStatuses);
+  if (scanLen > 0) {
+    const statuses = rawStatuses as readonly unknown[];
+    for (let i = 0; i < scanLen; i += 1) {
+      if (!hasOwnIndexSafe(statuses, i)) {
+        continue;
+      }
+      try {
+        const st = statuses[i];
+        if (!isRecord(st)) continue;
+        const stId = st.id;
+        if (typeof stId !== 'string' || stId === 'weakness') continue;
+        const rawStacks = st.stacks;
+        const maxCap = stId === 'pending_echo' ? MAX_PENDING_ECHO_STACKS_VIEW : 99;
+        const stacks = typeof rawStacks === 'number' ? clampIntView(rawStacks, 0, maxCap, 0) : 0;
+        if (stacks > 0) {
+          map.set(stId, Math.min(maxCap, (map.get(stId) ?? 0) + stacks));
+        }
+      } catch {
+        continue;
       }
     }
   }
@@ -2813,21 +2965,42 @@ function buildPreviewStatusMap(unit: CreatureInstance): Map<string, number> {
 
 function buildPreviewStatusMapOrEmpty(unit: CreatureInstance): Map<string, number> | null {
   let map: Map<string, number> | null = null;
-  const weak = clampIntView(unit.weakness, 0, 5, 0);
-  if (weak > 0) {
-    map = new Map<string, number>();
-    map.set('weakness', weak);
+  try {
+    const weak = clampIntView(unit.weakness, 0, 5, 0);
+    if (weak > 0) {
+      map = new Map<string, number>();
+      map.set('weakness', weak);
+    }
+  } catch {
+    // ignore hostile weakness getter
   }
-  const statuses = unit.statuses;
-  if (Array.isArray(statuses)) {
-    for (let i = 0; i < statuses.length; i += 1) {
-      const st = statuses[i];
-      if (!st || typeof st.id !== 'string' || st.id === 'weakness') continue;
-      const maxCap = st.id === 'pending_echo' ? MAX_PENDING_ECHO_STACKS_VIEW : 99;
-      const stacks = clampIntView(st.stacks, 0, maxCap, 0);
-      if (stacks > 0) {
-        if (map === null) map = new Map<string, number>();
-        map.set(st.id, Math.min(maxCap, (map.get(st.id) ?? 0) + stacks));
+  let rawStatuses: unknown;
+  try {
+    rawStatuses = unit.statuses;
+  } catch {
+    return map;
+  }
+  const scanLen = readBoundedArrayScanLen(rawStatuses);
+  if (scanLen > 0) {
+    const statuses = rawStatuses as readonly unknown[];
+    for (let i = 0; i < scanLen; i += 1) {
+      if (!hasOwnIndexSafe(statuses, i)) {
+        continue;
+      }
+      try {
+        const st = statuses[i];
+        if (!isRecord(st)) continue;
+        const stId = st.id;
+        if (typeof stId !== 'string' || stId === 'weakness') continue;
+        const rawStacks = st.stacks;
+        const maxCap = stId === 'pending_echo' ? MAX_PENDING_ECHO_STACKS_VIEW : 99;
+        const stacks = typeof rawStacks === 'number' ? clampIntView(rawStacks, 0, maxCap, 0) : 0;
+        if (stacks > 0) {
+          if (map === null) map = new Map<string, number>();
+          map.set(stId, Math.min(maxCap, (map.get(stId) ?? 0) + stacks));
+        }
+      } catch {
+        continue;
       }
     }
   }
@@ -2909,19 +3082,46 @@ function skillStacksConsumedByDetonateView(
   skillDef: SkillDef | undefined,
   costSnap?: SkillCostSnapshot,
   precomputedEffects?: readonly unknown[],
+  precomputedEffectsScanLen?: number,
 ): boolean {
-  const snap = costSnap !== undefined ? costSnap : parseSkillCostSnapshot(skillDef?.cost);
-  const effects = precomputedEffects !== undefined ? precomputedEffects : skillDef?.effects;
-  if (snap === undefined || !snap.isRealStackCost || !Array.isArray(effects)) {
+  let snap: SkillCostSnapshot | undefined;
+  let effects: unknown;
+  try {
+    snap = costSnap !== undefined ? costSnap : parseSkillCostSnapshot(skillDef?.cost);
+    effects = precomputedEffects !== undefined ? precomputedEffects : skillDef?.effects;
+  } catch {
     return false;
   }
-  return effects.some(
-    (eff) =>
-      isRecord(eff) &&
-      eff.kind === 'detonate_status' &&
-      readTrimmedString(eff.statusId) === snap.statusId &&
-      eff.from === snap.from,
-  );
+  if (snap === undefined || !snap.isRealStackCost) {
+    return false;
+  }
+  const scanLen =
+    precomputedEffectsScanLen !== undefined
+      ? precomputedEffectsScanLen
+      : readBoundedArrayScanLen(effects);
+  if (scanLen === 0) {
+    return false;
+  }
+  const effectsArr = effects as readonly unknown[];
+  for (let ei = 0; ei < scanLen; ei += 1) {
+    if (!hasOwnIndexSafe(effectsArr, ei)) {
+      continue;
+    }
+    try {
+      const eff = effectsArr[ei];
+      if (
+        isRecord(eff) &&
+        eff.kind === 'detonate_status' &&
+        readTrimmedString(eff.statusId) === snap.statusId &&
+        eff.from === snap.from
+      ) {
+        return true;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
 }
 
 function resolvePostCastChargeGainView(def: SkillDef | undefined): number {
@@ -5466,11 +5666,20 @@ function simulateSkillImpact(
       return totalDamage;
     };
 
-    for (let ei = 0; ei < activeEffects.length; ei += 1) {
+    const activeEffectsScanLen = readBoundedArrayScanLen(activeEffects);
+    for (let ei = 0; ei < activeEffectsScanLen; ei += 1) {
       if (!isCasterAlive()) {
         break;
       }
-      const eff = activeEffects[ei];
+      if (!hasOwnIndexSafe(activeEffects, ei)) {
+        continue;
+      }
+      let eff: SimSkillEffect | undefined;
+      try {
+        eff = activeEffects[ei];
+      } catch {
+        continue;
+      }
       if (!isRecord(eff)) {
         continue;
       }
@@ -7829,16 +8038,33 @@ function readClampedStatusStacks(
   if (!isRecord(unit) || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return 0;
   }
-  const statuses = unit.statuses;
-  if (!Array.isArray(statuses) || statuses.length === 0) {
+  let rawStatuses: unknown;
+  try {
+    rawStatuses = unit.statuses;
+  } catch {
     return 0;
   }
+  const scanLen = readBoundedArrayScanLen(rawStatuses);
+  if (scanLen === 0) {
+    return 0;
+  }
+  const statuses = rawStatuses as readonly unknown[];
   let total = 0;
-  for (let i = 0; i < statuses.length; i += 1) {
-    const st = statuses[i];
-    if (isRecord(st) && st.id === statusId && Number.isFinite(st.stacks) && st.stacks > 0) {
-      const clamped = Math.min(cap, Math.floor(st.stacks));
-      total = Math.min(cap, total + clamped);
+  for (let i = 0; i < scanLen; i += 1) {
+    if (!hasOwnIndexSafe(statuses, i)) {
+      continue;
+    }
+    try {
+      const st = statuses[i];
+      if (isRecord(st) && st.id === statusId) {
+        const rawStacks = st.stacks;
+        if (typeof rawStacks === 'number' && Number.isFinite(rawStacks) && rawStacks > 0) {
+          const clamped = Math.min(cap, Math.floor(rawStacks));
+          total = Math.min(cap, total + clamped);
+        }
+      }
+    } catch {
+      continue;
     }
   }
   return total;
@@ -8327,6 +8553,110 @@ interface BenchTriggeredOnEnterRecord {
   readonly skippedEffectIndices?: ReadonlySet<number>;
 }
 
+interface BenchOnTurnEndStatusEntry {
+  readonly statusId: string;
+  stacks: number;
+}
+
+interface BenchTriggeredOnTurnEndRecord {
+  readonly skillId: string;
+  readonly defTarget: unknown;
+  readonly defRowTarget: unknown;
+  readonly rawName: unknown;
+  hasStripShield: boolean;
+  hasPierceDamage: boolean;
+  hasDamage: boolean;
+  hasAllShield: boolean;
+  hasSelfShield: boolean;
+  hasHeal: boolean;
+  hasAllChargeGain: boolean;
+  selfChargeGainTotal: number;
+  calmHostilityTotal: number;
+  hasDetonateWeakness: boolean;
+  hadDetonate: boolean;
+  anyDetonateFired: boolean;
+  statusEntries?: BenchOnTurnEndStatusEntry[];
+}
+
+interface PreparsedSimPassiveEffect {
+  readonly origIdx: number;
+  readonly kind: string;
+  readonly power?: unknown;
+  readonly hits?: unknown;
+  readonly pierceShield?: unknown;
+  readonly echoRatioBp?: unknown;
+  readonly statusId?: unknown;
+  readonly powerPerStack?: unknown;
+  readonly bonusEffect?: unknown;
+  readonly from?: unknown;
+  readonly consumeAll?: unknown;
+  readonly target?: unknown;
+  readonly stacks?: unknown;
+  readonly amount?: unknown;
+  readonly delta?: unknown;
+}
+
+function readPreparsedSimPassiveEffect(
+  rawEff: unknown,
+  origIdx: number,
+): PreparsedSimPassiveEffect | null {
+  if (!isRecord(rawEff)) {
+    return null;
+  }
+  let kind: unknown;
+  try {
+    kind = rawEff.kind;
+  } catch {
+    return null;
+  }
+  if (typeof kind !== 'string') {
+    return null;
+  }
+  try {
+    switch (kind) {
+      case 'shield':
+      case 'heal':
+      case 'strip_shield':
+        return { origIdx, kind, power: rawEff.power };
+      case 'damage':
+        return {
+          origIdx,
+          kind,
+          hits: rawEff.hits,
+          power: rawEff.power,
+          pierceShield: rawEff.pierceShield,
+          echoRatioBp: rawEff.echoRatioBp,
+        };
+      case 'detonate_status':
+        return {
+          origIdx,
+          kind,
+          statusId: rawEff.statusId,
+          powerPerStack: rawEff.powerPerStack,
+          bonusEffect: rawEff.bonusEffect,
+          from: rawEff.from,
+          consumeAll: rawEff.consumeAll,
+        };
+      case 'apply_status':
+        return {
+          origIdx,
+          kind,
+          statusId: rawEff.statusId,
+          target: rawEff.target,
+          stacks: rawEff.stacks,
+        };
+      case 'gain_charge':
+        return { origIdx, kind, amount: rawEff.amount };
+      case 'calm_hostility':
+        return { origIdx, kind, delta: rawEff.delta };
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
 interface SwitchIncomingSimResult {
   readonly isForcedSwitch: boolean;
   readonly benchShield: number;
@@ -8365,6 +8695,9 @@ interface SwitchIncomingSimResult {
   readonly onEnterCostSnapshots?: ReadonlyMap<string, SkillCostSnapshot | null | undefined>;
   readonly benchOnEnterSimulated?: boolean;
   readonly triggeredBenchOnEnter?: readonly BenchTriggeredOnEnterRecord[];
+  readonly benchOnTurnEndSimulated?: boolean;
+  readonly triggeredBenchOnTurnEnd?: readonly BenchTriggeredOnTurnEndRecord[];
+  readonly activePausedOnTurnEnd?: boolean;
 }
 
 interface BossPhaseTransitionPreview {
@@ -8769,8 +9102,12 @@ function simulateUnitSwitchIncoming(
   let bossInterruptPreTurnEndSnapshot: SwitchIncomingSimResult['bossInterruptPreTurnEndSnapshot'];
   let forcedPostEnterSnapshot: ForcedPostEnterSnapshot | undefined;
   let onEnterCostSnapshots: Map<string, SkillCostSnapshot | null | undefined> | undefined;
+  let onTurnEndCostSnapshots: Map<string, SkillCostSnapshot | null | undefined> | undefined;
   let benchOnEnterSimulated = false;
   let triggeredBenchOnEnter: BenchTriggeredOnEnterRecord[] | undefined;
+  let benchOnTurnEndSimulated = false;
+  let triggeredBenchOnTurnEnd: BenchTriggeredOnTurnEndRecord[] | undefined;
+  let activePausedOnTurnEnd = false;
 
   const benchShield = safeNonNegInt(benchUnit.shield, 0);
   let benchPreTurnEndHp = benchHp;
@@ -10224,6 +10561,9 @@ function simulateUnitSwitchIncoming(
       recordDetonateFired?: (effectIdx: number) => void,
       recordDetonateWeakness?: (effectIdx: number) => void,
       recordEffectSkipped?: (effectIdx: number) => void,
+      onTurnEndAcc?: BenchTriggeredOnTurnEndRecord,
+      precomputedEffectsScanLen?: number,
+      preparsedSimEffects?: readonly PreparsedSimPassiveEffect[],
     ): void => {
       const owner = partyMembers[ownerIdx];
       let effects: unknown;
@@ -10242,15 +10582,22 @@ function simulateUnitSwitchIncoming(
       } catch {
         return;
       }
+      const effScanLen =
+        preparsedSimEffects !== undefined
+          ? preparsedSimEffects.length
+          : precomputedEffectsScanLen !== undefined
+            ? precomputedEffectsScanLen
+            : readBoundedArrayScanLen(effects);
       if (
         owner === undefined ||
         owner === null ||
         (simMemberHp[ownerIdx] ?? 0) <= 0 ||
-        !Array.isArray(effects) ||
-        effects.length === 0
+        effScanLen === 0
       ) {
         return;
       }
+      const effectsArr = (preparsedSimEffects === undefined ? effects : EMPTY_STRING_ARRAY_VIEW) as readonly unknown[];
+      const partyMembersScanLen = Math.min(partyMembers.length, MAX_SWITCH_PASSIVE_SCAN_LEN);
       const ownerStatuses = simMemberStatuses[ownerIdx]!;
       const mods = resolvePreviewAttackerMods(
         owner,
@@ -10377,215 +10724,260 @@ function simulateUnitSwitchIncoming(
         return hitDmg;
       };
 
-      for (let effIdx = 0; effIdx < effects.length; effIdx += 1) {
-        const eff = effects[effIdx];
-        if (!isRecord(eff)) {
-          continue;
+      for (let loopIdx = 0; loopIdx < effScanLen; loopIdx += 1) {
+        let effIdx: number;
+        let eff: Record<string, unknown>;
+        let effKind: unknown;
+        if (preparsedSimEffects !== undefined) {
+          const pre = preparsedSimEffects[loopIdx]!;
+          effIdx = pre.origIdx;
+          eff = pre as unknown as Record<string, unknown>;
+          effKind = pre.kind;
+        } else {
+          effIdx = loopIdx;
+          if (!hasOwnIndexSafe(effectsArr, effIdx)) {
+            continue;
+          }
+          let rawEff: unknown;
+          try {
+            rawEff = effectsArr[effIdx];
+          } catch {
+            continue;
+          }
+          if (!isRecord(rawEff)) {
+            continue;
+          }
+          eff = rawEff;
+          try {
+            effKind = eff.kind;
+          } catch {
+            continue;
+          }
         }
         if ((simMemberHp[ownerIdx] ?? 0) <= 0) {
           break;
         }
-        switch (eff.kind) {
-          case 'shield': {
-            const amount = scaleSupportAmountView(owner, eff.power);
-            if (skillTarget === 'ally_all') {
-              for (let i = 0; i < partyMembers.length; i += 1) {
-                if ((simMemberHp[i] ?? 0) > 0) {
-                  simMemberShield[i] = (simMemberShield[i] ?? 0) + amount;
-                }
-              }
-            } else {
-              simMemberShield[ownerIdx] = (simMemberShield[ownerIdx] ?? 0) + amount;
-            }
-            break;
-          }
-          case 'heal': {
-            const amount = scaleSupportAmountView(owner, eff.power);
-            const recipients =
-              skillTarget === 'ally_all'
-                ? partyMembers.reduce<number[]>((acc, m, idx) => {
-                    if (m !== undefined && m !== null && (simMemberHp[idx] ?? 0) > 0) acc.push(idx);
-                    return acc;
-                  }, [])
-                : [ownerIdx];
-            for (const idx of recipients) {
-              const m = partyMembers[idx];
-              if (m === undefined || m === null) continue;
-              const maxHp = safeNonNegInt(m.maxHp, 0);
-              const curHp = simMemberHp[idx] ?? 0;
-              if (curHp > 0 && curHp < maxHp) {
-                simMemberHp[idx] = Math.min(maxHp, curHp + amount);
-              }
-            }
-            break;
-          }
-          case 'strip_shield': {
-            if (eff.power !== undefined && !(Number.isFinite(eff.power) && eff.power > 0)) {
-              break;
-            }
-            let anyLivingTarget = false;
-            for (const targetEnemy of targetEnemies) {
-              if ((simMemberHp[ownerIdx] ?? 0) <= 0) break;
-              if (targetEnemy.hp <= 0) continue;
-              anyLivingTarget = true;
-              if (targetEnemy.shield <= 0) continue;
-              const stripAmt =
-                eff.power !== undefined
-                  ? scaleSupportAmountView(owner, eff.power)
-                  : targetEnemy.shield;
-              targetEnemy.shield = Math.max(0, targetEnemy.shield - stripAmt);
-              if (targetEnemy.shield === 0) {
-                if (
-                  simBossUid !== null &&
-                  isNonEmptyUid(targetEnemy.unit.uid) &&
-                  targetEnemy.unit.uid === simBossUid
-                ) {
-                  bossShieldBrokenSinceCheck = true;
-                }
-                if (mods.breakWeaknessEnemyStacks > 0) {
-                  addStatusToSimEnemy(targetEnemy, 'weakness', mods.breakWeaknessEnemyStacks);
-                }
-                if (mods.breakWeaknessSelfStacks > 0) {
-                  addStatusToMap(ownerStatuses, 'weakness', mods.breakWeaknessSelfStacks);
-                }
-                if (depth < 2) {
-                  triggerPlayerSimPassives(ownerIdx, 'on_break', targetEnemy.slotIndex, depth + 1);
-                }
-              }
-            }
-            if (!anyLivingTarget) {
-              recordEffectSkipped?.(effIdx);
-            }
-            break;
-          }
-          case 'damage': {
-            const hits = clampIntView(eff.hits ?? 1, 1, 10, 1);
-            const basePower = clampIntView(eff.power, 1, MAX_SAFE_STAT_VIEW, 1);
-            const pierceShield = eff.pierceShield === true;
-            const livingTargets = targetEnemies.filter((e) => e.hp > 0);
-            if (livingTargets.length === 0) {
-              recordEffectSkipped?.(effIdx);
-              break;
-            }
-            const targetDivisor = Math.max(1, livingTargets.length);
-            const baseEchoRatioBp =
-              eff.echoRatioBp !== undefined ? clampIntView(eff.echoRatioBp, 0, 100000, 0) : 0;
-            const echoRatioBp =
-              baseEchoRatioBp > 0
-                ? clampIntView(baseEchoRatioBp + mods.echoRatioDeltaBp, 0, 100000, 0)
-                : 0;
-            const waveHasLivingFront = simEnemies.some((e) => e.hp > 0 && e.row === 'front');
-            const waveRows = new Map<SimEnemyState, BattleRow>();
-            for (const e of livingTargets) {
-              waveRows.set(e, e.row);
-            }
-            for (const targetEnemy of livingTargets) {
-              if ((simMemberHp[ownerIdx] ?? 0) <= 0) break;
-              const preWaveRow = waveRows.get(targetEnemy) ?? targetEnemy.row;
-              let totalDealt = 0;
-              for (let h = 0; h < hits; h += 1) {
-                if ((simMemberHp[ownerIdx] ?? 0) <= 0 || targetEnemy.hp <= 0) break;
-                totalDealt += applyHitToSimEnemy(
-                  targetEnemy,
-                  basePower,
-                  pierceShield,
-                  false,
-                  waveHasLivingFront,
-                  preWaveRow,
-                );
-              }
-              if (echoRatioBp > 0 && totalDealt > 0 && (simMemberHp[ownerIdx] ?? 0) > 0) {
-                if (baseEchoRatioBp > 0) {
-                  for (const k of mods.echoRatioOnceKeys) {
-                    simConsumedOnce.add(k);
+        try {
+          switch (effKind) {
+            case 'shield': {
+              const rawPower = eff.power;
+              const amount = scaleSupportAmountView(
+                owner,
+                typeof rawPower === 'number' ? rawPower : 0,
+              );
+              if (skillTarget === 'ally_all') {
+                for (let i = 0; i < partyMembersScanLen; i += 1) {
+                  if ((simMemberHp[i] ?? 0) > 0) {
+                    simMemberShield[i] = (simMemberShield[i] ?? 0) + amount;
                   }
                 }
-                const denom = BP_UNIT_VIEW * targetDivisor;
-                const gain = Math.max(
-                  1,
-                  Math.floor((totalDealt * echoRatioBp + Math.floor(denom / 2)) / denom),
-                );
-                simMemberPendingEcho[ownerIdx] = Math.min(
-                  MAX_PENDING_ECHO_STACKS_VIEW,
-                  (simMemberPendingEcho[ownerIdx] ?? 0) + gain,
-                );
-              }
-            }
-            break;
-          }
-          case 'detonate_status': {
-            const statusId = typeof eff.statusId === 'string' ? eff.statusId.trim() : '';
-            if (statusId.length === 0) break;
-            const powerPerStack = clampIntView(eff.powerPerStack, 1, 10000, 1);
-            const bonus = eff.bonusEffect ?? 'damage';
-            const waveHasLivingFront = simEnemies.some((e) => e.hp > 0 && e.row === 'front');
-            const waveRows = new Map<SimEnemyState, BattleRow>();
-            for (const e of targetEnemies) {
-              waveRows.set(e, e.row);
-            }
-            if (eff.from === 'self') {
-              const stacks = ownerStatuses.get(statusId) ?? 0;
-              if (stacks <= 0) break;
-              if (bonus !== 'shield' && !targetEnemies.some((e) => e.hp > 0)) break;
-              recordDetonateFired?.(effIdx);
-              const rem = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
-              ownerStatuses.set(statusId, rem);
-              consumedByDetonate?.push({
-                from: 'self',
-                statusId,
-                consumed: stacks - rem,
-              });
-              const totalPower = clampIntView(stacks * powerPerStack, 1, MAX_SAFE_STAT_VIEW, 1);
-              if (bonus === 'shield') {
-                simMemberShield[ownerIdx] =
-                  (simMemberShield[ownerIdx] ?? 0) + scaleSupportAmountView(owner, totalPower);
               } else {
-                let detWeakBonus: number | undefined;
-                for (const targetEnemy of targetEnemies) {
-                  if ((simMemberHp[ownerIdx] ?? 0) <= 0 || targetEnemy.hp <= 0) continue;
-                  const dealt = applyHitToSimEnemy(
-                    targetEnemy,
-                    totalPower,
-                    false,
-                    true,
-                    waveHasLivingFront,
-                    waveRows.get(targetEnemy) ?? targetEnemy.row,
-                  );
-                  if (dealt > 0 && bonus === 'weakness' && targetEnemy.hp > 0) {
-                    recordDetonateWeakness?.(effIdx);
-                    if (detWeakBonus === undefined) {
-                      detWeakBonus = consumePreviewStatusBonus(
-                        mods.statusBonusEntries,
-                        'enemy',
-                        'weakness',
-                        simConsumedOnce,
-                      );
-                    }
-                    addStatusToSimEnemy(
-                      targetEnemy,
-                      'weakness',
-                      clampIntView(clampIntView(stacks, 1, 3, 1) + detWeakBonus, 1, 5, 1),
-                    );
-                  }
+                simMemberShield[ownerIdx] = (simMemberShield[ownerIdx] ?? 0) + amount;
+              }
+              if (
+                onTurnEndAcc !== undefined &&
+                (rawPower === undefined ||
+                  (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0))
+              ) {
+                if (skillTarget === 'ally_all') {
+                  onTurnEndAcc.hasAllShield = true;
+                } else {
+                  onTurnEndAcc.hasSelfShield = true;
                 }
               }
-            } else {
-              let detWeakBonus: number | undefined;
-              let targetDetonated = false;
+              break;
+            }
+            case 'heal': {
+              const rawPower = eff.power;
+              const amount = scaleSupportAmountView(
+                owner,
+                typeof rawPower === 'number' ? rawPower : 0,
+              );
+              if (skillTarget === 'ally_all') {
+                for (let idx = 0; idx < partyMembersScanLen; idx += 1) {
+                  if (!hasOwnIndexSafe(partyMembers, idx)) continue;
+                  const m = partyMembers[idx];
+                  if (m === undefined || m === null) continue;
+                  const maxHp = safeNonNegInt(m.maxHp, 0);
+                  const curHp = simMemberHp[idx] ?? 0;
+                  if (curHp > 0 && curHp < maxHp) {
+                    simMemberHp[idx] = Math.min(maxHp, curHp + amount);
+                  }
+                }
+              } else {
+                const maxHp = safeNonNegInt(owner.maxHp, 0);
+                const curHp = simMemberHp[ownerIdx] ?? 0;
+                if (curHp > 0 && curHp < maxHp) {
+                  simMemberHp[ownerIdx] = Math.min(maxHp, curHp + amount);
+                }
+              }
+              if (
+                onTurnEndAcc !== undefined &&
+                (rawPower === undefined ||
+                  (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0))
+              ) {
+                onTurnEndAcc.hasHeal = true;
+              }
+              break;
+            }
+            case 'strip_shield': {
+              const rawPower = eff.power;
+              if (
+                rawPower !== undefined &&
+                !(typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0)
+              ) {
+                break;
+              }
+              let anyLivingTarget = false;
               for (const targetEnemy of targetEnemies) {
                 if ((simMemberHp[ownerIdx] ?? 0) <= 0) break;
-                if (targetEnemy.hp <= 0 && bonus !== 'shield') continue;
-                const stacks = targetEnemy.statuses.get(statusId) ?? 0;
-                if (stacks <= 0) continue;
-                if (!targetDetonated) {
-                  targetDetonated = true;
-                  recordDetonateFired?.(effIdx);
+                if (targetEnemy.hp <= 0) continue;
+                anyLivingTarget = true;
+                if (targetEnemy.shield <= 0) continue;
+                const stripAmt =
+                  rawPower !== undefined
+                    ? scaleSupportAmountView(owner, rawPower)
+                    : targetEnemy.shield;
+                targetEnemy.shield = Math.max(0, targetEnemy.shield - stripAmt);
+                if (targetEnemy.shield === 0) {
+                  if (
+                    simBossUid !== null &&
+                    isNonEmptyUid(targetEnemy.unit.uid) &&
+                    targetEnemy.unit.uid === simBossUid
+                  ) {
+                    bossShieldBrokenSinceCheck = true;
+                  }
+                  if (mods.breakWeaknessEnemyStacks > 0) {
+                    addStatusToSimEnemy(targetEnemy, 'weakness', mods.breakWeaknessEnemyStacks);
+                  }
+                  if (mods.breakWeaknessSelfStacks > 0) {
+                    addStatusToMap(ownerStatuses, 'weakness', mods.breakWeaknessSelfStacks);
+                  }
+                  if (depth < 2) {
+                    triggerPlayerSimPassives(ownerIdx, 'on_break', targetEnemy.slotIndex, depth + 1);
+                  }
                 }
-                const rem = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
-                targetEnemy.statuses.set(statusId, rem);
+              }
+              if (!anyLivingTarget) {
+                recordEffectSkipped?.(effIdx);
+              } else if (onTurnEndAcc !== undefined) {
+                onTurnEndAcc.hasStripShield = true;
+              }
+              break;
+            }
+            case 'damage': {
+              const rawHits = eff.hits;
+              const rawPower = eff.power;
+              const rawPierce = eff.pierceShield;
+              const rawEchoRatioBp = eff.echoRatioBp;
+              const hits = clampIntView(typeof rawHits === 'number' ? rawHits : 1, 1, 10, 1);
+              const basePower = clampIntView(
+                typeof rawPower === 'number' ? rawPower : 1,
+                1,
+                MAX_SAFE_STAT_VIEW,
+                1,
+              );
+              const pierceShield = rawPierce === true;
+              const livingTargets = targetEnemies.filter((e) => e.hp > 0);
+              if (livingTargets.length === 0) {
+                recordEffectSkipped?.(effIdx);
+                break;
+              }
+              if (
+                onTurnEndAcc !== undefined &&
+                (rawPower === undefined ||
+                  (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0))
+              ) {
+                onTurnEndAcc.hasDamage = true;
+                if (pierceShield) {
+                  onTurnEndAcc.hasPierceDamage = true;
+                }
+              }
+              const targetDivisor = Math.max(1, livingTargets.length);
+              const baseEchoRatioBp =
+                typeof rawEchoRatioBp === 'number'
+                  ? clampIntView(rawEchoRatioBp, 0, 100000, 0)
+                  : 0;
+              const echoRatioBp =
+                baseEchoRatioBp > 0
+                  ? clampIntView(baseEchoRatioBp + mods.echoRatioDeltaBp, 0, 100000, 0)
+                  : 0;
+              const waveHasLivingFront = simEnemies.some((e) => e.hp > 0 && e.row === 'front');
+              const waveRows = new Map<SimEnemyState, BattleRow>();
+              for (const e of livingTargets) {
+                waveRows.set(e, e.row);
+              }
+              for (const targetEnemy of livingTargets) {
+                if ((simMemberHp[ownerIdx] ?? 0) <= 0) break;
+                const preWaveRow = waveRows.get(targetEnemy) ?? targetEnemy.row;
+                let totalDealt = 0;
+                for (let h = 0; h < hits; h += 1) {
+                  if ((simMemberHp[ownerIdx] ?? 0) <= 0 || targetEnemy.hp <= 0) break;
+                  totalDealt += applyHitToSimEnemy(
+                    targetEnemy,
+                    basePower,
+                    pierceShield,
+                    false,
+                    waveHasLivingFront,
+                    preWaveRow,
+                  );
+                }
+                if (echoRatioBp > 0 && totalDealt > 0 && (simMemberHp[ownerIdx] ?? 0) > 0) {
+                  if (baseEchoRatioBp > 0) {
+                    for (const k of mods.echoRatioOnceKeys) {
+                      simConsumedOnce.add(k);
+                    }
+                  }
+                  const denom = BP_UNIT_VIEW * targetDivisor;
+                  const gain = Math.max(
+                    1,
+                    Math.floor((totalDealt * echoRatioBp + Math.floor(denom / 2)) / denom),
+                  );
+                  simMemberPendingEcho[ownerIdx] = Math.min(
+                    MAX_PENDING_ECHO_STACKS_VIEW,
+                    (simMemberPendingEcho[ownerIdx] ?? 0) + gain,
+                  );
+                }
+              }
+              break;
+            }
+            case 'detonate_status': {
+              if (onTurnEndAcc !== undefined) {
+                onTurnEndAcc.hadDetonate = true;
+              }
+              const rawStatusId = eff.statusId;
+              const rawPowerPerStack = eff.powerPerStack;
+              const rawBonus = eff.bonusEffect;
+              const rawFrom = eff.from;
+              const rawConsumeAll = eff.consumeAll;
+              const statusId = typeof rawStatusId === 'string' ? rawStatusId.trim() : '';
+              if (statusId.length === 0) break;
+              const powerPerStack = clampIntView(
+                typeof rawPowerPerStack === 'number' ? rawPowerPerStack : 1,
+                1,
+                10000,
+                1,
+              );
+              const bonus =
+                rawBonus === 'shield' || rawBonus === 'weakness' ? rawBonus : 'damage';
+              const consumeAll = rawConsumeAll === true;
+              const waveHasLivingFront = simEnemies.some((e) => e.hp > 0 && e.row === 'front');
+              const waveRows = new Map<SimEnemyState, BattleRow>();
+              for (const e of targetEnemies) {
+                waveRows.set(e, e.row);
+              }
+              let didDetonate = false;
+              let didDetonateWeakness = false;
+              if (rawFrom === 'self') {
+                const stacks = ownerStatuses.get(statusId) ?? 0;
+                if (stacks <= 0) break;
+                if (bonus !== 'shield' && !targetEnemies.some((e) => e.hp > 0)) break;
+                didDetonate = true;
+                recordDetonateFired?.(effIdx);
+                const rem = consumeAll ? 0 : Math.max(0, stacks - 1);
+                ownerStatuses.set(statusId, rem);
                 consumedByDetonate?.push({
-                  from: 'target',
-                  targetIndex: targetEnemy.slotIndex,
+                  from: 'self',
                   statusId,
                   consumed: stacks - rem,
                 });
@@ -10594,125 +10986,254 @@ function simulateUnitSwitchIncoming(
                   simMemberShield[ownerIdx] =
                     (simMemberShield[ownerIdx] ?? 0) + scaleSupportAmountView(owner, totalPower);
                 } else {
-                  const dealt = applyHitToSimEnemy(
-                    targetEnemy,
-                    totalPower,
-                    false,
-                    true,
-                    waveHasLivingFront,
-                    waveRows.get(targetEnemy) ?? targetEnemy.row,
-                  );
-                  if (dealt > 0 && bonus === 'weakness' && targetEnemy.hp > 0) {
-                    recordDetonateWeakness?.(effIdx);
-                    if (detWeakBonus === undefined) {
-                      detWeakBonus = consumePreviewStatusBonus(
-                        mods.statusBonusEntries,
-                        'enemy',
+                  let detWeakBonus: number | undefined;
+                  for (const targetEnemy of targetEnemies) {
+                    if ((simMemberHp[ownerIdx] ?? 0) <= 0 || targetEnemy.hp <= 0) continue;
+                    const dealt = applyHitToSimEnemy(
+                      targetEnemy,
+                      totalPower,
+                      false,
+                      true,
+                      waveHasLivingFront,
+                      waveRows.get(targetEnemy) ?? targetEnemy.row,
+                    );
+                    if (dealt > 0 && bonus === 'weakness' && targetEnemy.hp > 0) {
+                      didDetonateWeakness = true;
+                      recordDetonateWeakness?.(effIdx);
+                      if (detWeakBonus === undefined) {
+                        detWeakBonus = consumePreviewStatusBonus(
+                          mods.statusBonusEntries,
+                          'enemy',
+                          'weakness',
+                          simConsumedOnce,
+                        );
+                      }
+                      addStatusToSimEnemy(
+                        targetEnemy,
                         'weakness',
-                        simConsumedOnce,
+                        clampIntView(clampIntView(stacks, 1, 3, 1) + detWeakBonus, 1, 5, 1),
                       );
                     }
-                    addStatusToSimEnemy(
+                  }
+                }
+              } else {
+                let detWeakBonus: number | undefined;
+                let targetDetonated = false;
+                for (const targetEnemy of targetEnemies) {
+                  if ((simMemberHp[ownerIdx] ?? 0) <= 0) break;
+                  if (targetEnemy.hp <= 0 && bonus !== 'shield') continue;
+                  const stacks = targetEnemy.statuses.get(statusId) ?? 0;
+                  if (stacks <= 0) continue;
+                  didDetonate = true;
+                  if (!targetDetonated) {
+                    targetDetonated = true;
+                    recordDetonateFired?.(effIdx);
+                  }
+                  const rem = consumeAll ? 0 : Math.max(0, stacks - 1);
+                  targetEnemy.statuses.set(statusId, rem);
+                  consumedByDetonate?.push({
+                    from: 'target',
+                    targetIndex: targetEnemy.slotIndex,
+                    statusId,
+                    consumed: stacks - rem,
+                  });
+                  const totalPower = clampIntView(stacks * powerPerStack, 1, MAX_SAFE_STAT_VIEW, 1);
+                  if (bonus === 'shield') {
+                    simMemberShield[ownerIdx] =
+                      (simMemberShield[ownerIdx] ?? 0) + scaleSupportAmountView(owner, totalPower);
+                  } else {
+                    const dealt = applyHitToSimEnemy(
                       targetEnemy,
-                      'weakness',
-                      clampIntView(clampIntView(stacks, 1, 3, 1) + detWeakBonus, 1, 5, 1),
+                      totalPower,
+                      false,
+                      true,
+                      waveHasLivingFront,
+                      waveRows.get(targetEnemy) ?? targetEnemy.row,
                     );
+                    if (dealt > 0 && bonus === 'weakness' && targetEnemy.hp > 0) {
+                      didDetonateWeakness = true;
+                      recordDetonateWeakness?.(effIdx);
+                      if (detWeakBonus === undefined) {
+                        detWeakBonus = consumePreviewStatusBonus(
+                          mods.statusBonusEntries,
+                          'enemy',
+                          'weakness',
+                          simConsumedOnce,
+                        );
+                      }
+                      addStatusToSimEnemy(
+                        targetEnemy,
+                        'weakness',
+                        clampIntView(clampIntView(stacks, 1, 3, 1) + detWeakBonus, 1, 5, 1),
+                      );
+                    }
                   }
                 }
               }
-            }
-            break;
-          }
-          case 'apply_status': {
-            const statusId = typeof eff.statusId === 'string' ? eff.statusId.trim() : '';
-            if (statusId.length === 0) break;
-            const statusSideKey: 'self' | 'enemy' =
-              eff.target === 'self' || eff.target === 'ally_all' ? 'self' : 'enemy';
-            const enemyRecipients =
-              statusSideKey === 'enemy'
-                ? (eff.target === 'enemy_all' ? simEnemies : targetEnemies).filter((e) => e.hp > 0)
-                : [];
-            if (statusSideKey === 'enemy' && enemyRecipients.length === 0) {
-              recordEffectSkipped?.(effIdx);
+              if (
+                onTurnEndAcc !== undefined &&
+                didDetonate &&
+                (rawFrom === 'self' || rawFrom === 'target') &&
+                isSafeEnemyOnHitLabel(statusId)
+              ) {
+                onTurnEndAcc.anyDetonateFired = true;
+                if (bonus === 'shield') {
+                  onTurnEndAcc.hasSelfShield = true;
+                } else {
+                  onTurnEndAcc.hasDamage = true;
+                  if (bonus === 'weakness' && didDetonateWeakness) {
+                    onTurnEndAcc.hasDetonateWeakness = true;
+                  }
+                }
+              }
               break;
             }
-            const relicBonus = consumePreviewStatusBonus(
-              mods.statusBonusEntries,
-              statusSideKey,
-              statusId,
-              simConsumedOnce,
-            );
-            if (relicBonus > 0 && recordStatusBonus !== undefined) {
-              recordStatusBonus(effIdx, relicBonus);
-            }
-            const maxStatusStacks = statusId === 'weakness' ? 5 : MAX_CORRODE_STACKS_VIEW;
-            const stacks = clampIntView(eff.stacks + relicBonus, 1, maxStatusStacks, 1);
-            if (eff.target === 'self') {
-              addStatusToMap(ownerStatuses, statusId, stacks);
-            } else if (eff.target === 'ally_all') {
-              for (let idx = 0; idx < partyMembers.length; idx += 1) {
-                if ((simMemberHp[idx] ?? 0) > 0 && simMemberStatuses[idx] !== undefined) {
-                  addStatusToMap(simMemberStatuses[idx]!, statusId, stacks);
-                }
+            case 'apply_status': {
+              const rawStatusId = eff.statusId;
+              const rawTarget = eff.target;
+              const rawStacks = eff.stacks;
+              const statusId = typeof rawStatusId === 'string' ? rawStatusId.trim() : '';
+              if (statusId.length === 0) break;
+              const statusSideKey: 'self' | 'enemy' =
+                rawTarget === 'self' || rawTarget === 'ally_all' ? 'self' : 'enemy';
+              const enemyRecipients =
+                statusSideKey === 'enemy'
+                  ? (rawTarget === 'enemy_all' ? simEnemies : targetEnemies).filter((e) => e.hp > 0)
+                  : [];
+              if (statusSideKey === 'enemy' && enemyRecipients.length === 0) {
+                recordEffectSkipped?.(effIdx);
+                break;
               }
-            } else {
-              for (const r of enemyRecipients) {
-                addStatusToSimEnemy(r, statusId, stacks);
-              }
-            }
-            break;
-          }
-          case 'gain_charge': {
-            const gain = clampIntView(eff.amount, 1, 10, 1);
-            if (skillTarget === 'ally_all') {
-              for (let idx = 0; idx < partyMembers.length; idx += 1) {
-                const member = partyMembers[idx];
-                if (
-                  member !== undefined &&
-                  member !== null &&
-                  (simMemberHp[idx] ?? 0) > 0 &&
-                  (simMemberStatuses[idx]?.get('charge_lock') ?? 0) === 0
-                ) {
-                  simMemberCharge[idx] = Math.min(
-                    safeRepairedUnitMaxCharge(member, index),
-                    (simMemberCharge[idx] ?? 0) + gain,
-                  );
-                  simMemberChargeValid[idx] = true;
-                }
-              }
-            } else if ((simMemberHp[ownerIdx] ?? 0) > 0 && (ownerStatuses.get('charge_lock') ?? 0) === 0) {
-              simMemberCharge[ownerIdx] = Math.min(
-                safeRepairedUnitMaxCharge(owner, index),
-                (simMemberCharge[ownerIdx] ?? 0) + gain,
+              const relicBonus = consumePreviewStatusBonus(
+                mods.statusBonusEntries,
+                statusSideKey,
+                statusId,
+                simConsumedOnce,
               );
-              simMemberChargeValid[ownerIdx] = true;
-            }
-            break;
-          }
-          case 'calm_hostility': {
-            if (!Number.isFinite(eff.delta)) {
-              break;
-            }
-            const reduction = clampIntView(Math.abs(eff.delta), 0, 1000, 0);
-            if (reduction <= 0) {
-              break;
-            }
-            const calmRecipients =
-              skillTarget === 'self' || skillTarget === 'ally_all'
-                ? simEnemies
-                : targetEnemies;
-            let anyCalmLiving = false;
-            for (const r of calmRecipients) {
-              if (r.hp > 0) {
-                anyCalmLiving = true;
-                r.hostility = Math.max(0, r.hostility - reduction);
+              if (relicBonus > 0 && recordStatusBonus !== undefined) {
+                recordStatusBonus(effIdx, relicBonus);
               }
+              const maxStatusStacks =
+                statusId === 'weakness'
+                  ? 5
+                  : statusId === 'pending_echo'
+                    ? MAX_PENDING_ECHO_STACKS_VIEW
+                    : MAX_CORRODE_STACKS_VIEW;
+              const numericStacks = typeof rawStacks === 'number' ? rawStacks : Number.NaN;
+              const stacks = clampIntView(numericStacks + relicBonus, 1, maxStatusStacks, 1);
+              if (rawTarget === 'self') {
+                addStatusToMap(ownerStatuses, statusId, stacks);
+              } else if (rawTarget === 'ally_all') {
+                for (let idx = 0; idx < partyMembersScanLen; idx += 1) {
+                  if ((simMemberHp[idx] ?? 0) > 0 && simMemberStatuses[idx] !== undefined) {
+                    addStatusToMap(simMemberStatuses[idx]!, statusId, stacks);
+                  }
+                }
+              } else {
+                for (const r of enemyRecipients) {
+                  addStatusToSimEnemy(r, statusId, stacks);
+                }
+              }
+              if (
+                onTurnEndAcc !== undefined &&
+                (rawTarget === undefined ||
+                  rawTarget === 'self' ||
+                  rawTarget === 'target' ||
+                  rawTarget === 'ally_all' ||
+                  rawTarget === 'enemy_all') &&
+                typeof rawStacks === 'number' &&
+                Number.isFinite(rawStacks) &&
+                rawStacks > 0 &&
+                isSafeEnemyOnHitLabel(statusId) &&
+                !isUnsafePreviewStatusKey(statusId)
+              ) {
+                const tagStacks = clampIntView(rawStacks + relicBonus, 0, maxStatusStacks, 0);
+                if (tagStacks > 0) {
+                  mergeBenchOnTurnEndStatus(onTurnEndAcc, statusId, tagStacks, maxStatusStacks);
+                }
+              }
+              break;
             }
-            if (!anyCalmLiving) {
-              recordEffectSkipped?.(effIdx);
+            case 'gain_charge': {
+              const rawAmount = eff.amount;
+              const gain = clampIntView(typeof rawAmount === 'number' ? rawAmount : 1, 1, 10, 1);
+              const tagGain =
+                typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount > 0
+                  ? clampIntView(rawAmount, 0, 10, 0)
+                  : 0;
+              if (skillTarget === 'ally_all') {
+                let anyUnlockedAlly = false;
+                for (let idx = 0; idx < partyMembersScanLen; idx += 1) {
+                  if (!hasOwnIndexSafe(partyMembers, idx)) continue;
+                  const member = partyMembers[idx];
+                  if (
+                    member !== undefined &&
+                    member !== null &&
+                    (simMemberHp[idx] ?? 0) > 0 &&
+                    (simMemberStatuses[idx]?.get('charge_lock') ?? 0) === 0
+                  ) {
+                    simMemberCharge[idx] = Math.min(
+                      safeRepairedUnitMaxCharge(member, index),
+                      (simMemberCharge[idx] ?? 0) + gain,
+                    );
+                    simMemberChargeValid[idx] = true;
+                    anyUnlockedAlly = true;
+                  }
+                }
+                if (onTurnEndAcc !== undefined && anyUnlockedAlly && tagGain > 0) {
+                  onTurnEndAcc.hasAllChargeGain = true;
+                }
+              } else if (
+                (simMemberHp[ownerIdx] ?? 0) > 0 &&
+                (ownerStatuses.get('charge_lock') ?? 0) === 0
+              ) {
+                simMemberCharge[ownerIdx] = Math.min(
+                  safeRepairedUnitMaxCharge(owner, index),
+                  (simMemberCharge[ownerIdx] ?? 0) + gain,
+                );
+                simMemberChargeValid[ownerIdx] = true;
+                if (onTurnEndAcc !== undefined && tagGain > 0) {
+                  onTurnEndAcc.selfChargeGainTotal = Math.min(
+                    10,
+                    onTurnEndAcc.selfChargeGainTotal + tagGain,
+                  );
+                }
+              }
+              break;
             }
-            break;
+            case 'calm_hostility': {
+              const rawDelta = eff.delta;
+              if (typeof rawDelta !== 'number' || !Number.isFinite(rawDelta)) {
+                break;
+              }
+              const reduction = clampIntView(Math.abs(rawDelta), 0, 1000, 0);
+              if (reduction <= 0) {
+                break;
+              }
+              const calmRecipients =
+                skillTarget === 'self' || skillTarget === 'ally_all'
+                  ? simEnemies
+                  : targetEnemies;
+              let anyLivingRecipient = false;
+              for (const r of calmRecipients) {
+                if (r.hp > 0) {
+                  r.hostility = Math.max(0, r.hostility - reduction);
+                  anyLivingRecipient = true;
+                }
+              }
+              if (!anyLivingRecipient) {
+                recordEffectSkipped?.(effIdx);
+              } else if (onTurnEndAcc !== undefined) {
+                onTurnEndAcc.calmHostilityTotal = Math.min(
+                  1000,
+                  onTurnEndAcc.calmHostilityTotal + reduction,
+                );
+              }
+              break;
+            }
           }
+        } catch {
+          continue;
         }
       }
     };
@@ -10738,7 +11259,10 @@ function simulateUnitSwitchIncoming(
       let triggered = false;
       const rawOwnerSkillIds = readPropSafe(owner, 'skillIds');
       const ownerSkillScanCount = resolveBoundedSkillIdsScanCount(rawOwnerSkillIds);
-      const ownerSkillArr = ownerSkillScanCount > 0 ? (rawOwnerSkillIds as readonly unknown[]) : EMPTY_SKILL_IDS_VIEW;
+      if (ownerSkillScanCount === 0) {
+        return false;
+      }
+      const ownerSkillArr = rawOwnerSkillIds as readonly unknown[];
       for (let si = 0; si < ownerSkillScanCount; si += 1) {
         if (
           (simMemberHp[ownerIdx] ?? 0) <= 0 ||
@@ -10748,7 +11272,7 @@ function simulateUnitSwitchIncoming(
           break;
         }
         const passiveId = readSkillIdAtSafe(ownerSkillArr, si);
-        if (passiveId === undefined) {
+        if (passiveId === undefined || passiveId.length === 0) {
           continue;
         }
         const pDef = index.skillsById.get(passiveId);
@@ -10757,6 +11281,7 @@ function simulateUnitSwitchIncoming(
         }
         let pTrigger: unknown;
         let pEffects: unknown;
+        let pEffectsScanLen = 0;
         let pTarget: SkillDef['target'];
         let pRowTarget: SkillDef['rowTarget'];
         let pName: unknown;
@@ -10769,7 +11294,8 @@ function simulateUnitSwitchIncoming(
             continue;
           }
           pEffects = pDef.effects;
-          if (!Array.isArray(pEffects) || pEffects.length === 0) {
+          pEffectsScanLen = readBoundedArrayScanLen(pEffects);
+          if (pEffectsScanLen === 0) {
             continue;
           }
           pTarget = pDef.target;
@@ -10781,13 +11307,26 @@ function simulateUnitSwitchIncoming(
         } catch {
           continue;
         }
+        const pEffectsArr = pEffects as readonly unknown[];
         const pTargets = resolveSimEnemyTargetIndices(pTarget, pRowTarget, primaryEnemySlot);
         const primaryTarget = pTargets[0];
         const isBenchOnEnter = trigger === 'on_enter' && ownerIdx === benchIndex;
+        const isBenchOnTurnEnd = trigger === 'on_turn_end' && ownerIdx === benchIndex;
         let parsedCostSnap: SkillCostSnapshot | undefined;
         let costReadFailed = false;
         if (isBenchOnEnter && onEnterCostSnapshots !== undefined && onEnterCostSnapshots.has(passiveId)) {
           const cached = onEnterCostSnapshots.get(passiveId);
+          if (cached === null) {
+            costReadFailed = true;
+          } else {
+            parsedCostSnap = cached;
+          }
+        } else if (
+          isBenchOnTurnEnd &&
+          onTurnEndCostSnapshots !== undefined &&
+          onTurnEndCostSnapshots.has(passiveId)
+        ) {
+          const cached = onTurnEndCostSnapshots.get(passiveId);
           if (cached === null) {
             costReadFailed = true;
           } else {
@@ -10804,6 +11343,11 @@ function simulateUnitSwitchIncoming(
               onEnterCostSnapshots = new Map<string, SkillCostSnapshot | null | undefined>();
             }
             onEnterCostSnapshots.set(passiveId, costReadFailed ? null : parsedCostSnap);
+          } else if (isBenchOnTurnEnd && ownerSkillScanCount > 1) {
+            if (onTurnEndCostSnapshots === undefined) {
+              onTurnEndCostSnapshots = new Map<string, SkillCostSnapshot | null | undefined>();
+            }
+            onTurnEndCostSnapshots.set(passiveId, costReadFailed ? null : parsedCostSnap);
           }
         }
         const costSnap = parsedCostSnap;
@@ -10829,9 +11373,35 @@ function simulateUnitSwitchIncoming(
           simMemberOnHitTriggered[ownerIdx] = true;
         }
         const realStackCost = costSnap !== undefined && costSnap.isRealStackCost;
-        const deferToDetonate =
-          realStackCost && simPassiveStacksConsumedByDetonate(pDef, costSnap, pEffects);
         const costStatusId = realStackCost ? costSnap.statusId : '';
+        let deferToDetonate = false;
+        let preparsedSimEffects: PreparsedSimPassiveEffect[] | undefined;
+        if (realStackCost) {
+          preparsedSimEffects = [];
+          for (let ei = 0; ei < pEffectsScanLen; ei += 1) {
+            if (!hasOwnIndexSafe(pEffectsArr, ei)) {
+              continue;
+            }
+            let rawEff: unknown;
+            try {
+              rawEff = pEffectsArr[ei];
+            } catch {
+              continue;
+            }
+            const parsedEff = readPreparsedSimPassiveEffect(rawEff, ei);
+            if (parsedEff !== null) {
+              preparsedSimEffects.push(parsedEff);
+              if (
+                !deferToDetonate &&
+                parsedEff.kind === 'detonate_status' &&
+                readTrimmedString(parsedEff.statusId) === costStatusId &&
+                parsedEff.from === costSnap.from
+              ) {
+                deferToDetonate = true;
+              }
+            }
+          }
+        }
         if (costSnap !== undefined && (costSnap.type === 'charge' || (costSnap.type === 'stacks' && !realStackCost))) {
           simMemberCharge[ownerIdx] = Math.max(
             0,
@@ -10897,13 +11467,33 @@ function simulateUnitSwitchIncoming(
               skippedEffectIndices.add(effectIdx);
             }
           : undefined;
+        const onTurnEndAcc: BenchTriggeredOnTurnEndRecord | undefined = isBenchOnTurnEnd
+          ? {
+              skillId: passiveId,
+              defTarget: pTarget,
+              defRowTarget: pRowTarget,
+              rawName: pName,
+              hasStripShield: false,
+              hasPierceDamage: false,
+              hasDamage: false,
+              hasAllShield: false,
+              hasSelfShield: false,
+              hasHeal: false,
+              hasAllChargeGain: false,
+              selfChargeGainTotal: 0,
+              calmHostilityTotal: 0,
+              hasDetonateWeakness: false,
+              hadDetonate: false,
+              anyDetonateFired: false,
+            }
+          : undefined;
         executePlayerStructuredPassiveOnSim(
           ownerIdx,
           pDef,
           pTargets,
           depth,
           consumedByDetonate,
-          pEffects,
+          pEffectsArr,
           pTarget,
           pRowTarget,
           recordStatusBonus,
@@ -10913,6 +11503,9 @@ function simulateUnitSwitchIncoming(
           recordDetonateFired,
           recordDetonateWeakness,
           recordEffectSkipped,
+          onTurnEndAcc,
+          pEffectsScanLen,
+          preparsedSimEffects,
         );
         if (isBenchOnEnter) {
           const rec: BenchTriggeredOnEnterRecord = {
@@ -10921,7 +11514,7 @@ function simulateUnitSwitchIncoming(
             defRowTarget: pRowTarget,
             rawName: pName,
             rawChargeGain: pChargeGain,
-            effects: pEffects,
+            effects: pEffectsArr,
             ...(effectStatusBonuses !== undefined ? { effectStatusBonuses } : {}),
             ...(detonatedEffectIndices !== undefined ? { detonatedEffectIndices } : {}),
             ...(detonateWeaknessEffectIndices !== undefined
@@ -10962,6 +11555,7 @@ function simulateUnitSwitchIncoming(
           typeof pChargeGain === 'number' &&
           Number.isFinite(pChargeGain) &&
           pChargeGain > 0 &&
+          (simMemberHp[ownerIdx] ?? 0) > 0 &&
           (simMemberStatuses[ownerIdx]?.get('charge_lock') ?? 0) === 0
         ) {
           const gain = clampIntView(pChargeGain, 0, 10, 0);
@@ -10971,6 +11565,19 @@ function simulateUnitSwitchIncoming(
               (simMemberCharge[ownerIdx] ?? 0) + gain,
             );
             simMemberChargeValid[ownerIdx] = true;
+            if (onTurnEndAcc !== undefined) {
+              onTurnEndAcc.selfChargeGainTotal = Math.min(
+                10,
+                onTurnEndAcc.selfChargeGainTotal + gain,
+              );
+            }
+          }
+        }
+        if (onTurnEndAcc !== undefined) {
+          if (triggeredBenchOnTurnEnd === undefined) {
+            triggeredBenchOnTurnEnd = [onTurnEndAcc];
+          } else {
+            triggeredBenchOnTurnEnd.push(onTurnEndAcc);
           }
         }
       }
@@ -13162,6 +13769,8 @@ function simulateUnitSwitchIncoming(
       benchEotEchoDamage = 0;
       benchEotPassiveDamage = 0;
     } else {
+      benchOnTurnEndSimulated = true;
+      let benchSwitchedIn = false;
       // 1. Pre-switch phase: enemies strictly faster than activeMember act before switch_active.
       for (const entry of fasterIntents) {
         if (!simEnemies.some((e) => e.hp > 0)) {
@@ -13190,6 +13799,7 @@ function simulateUnitSwitchIncoming(
         }
         if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
           simFrontIdx = benchIndex;
+          benchSwitchedIn = true;
           if (simEnemies.some((e) => e.hp > 0)) {
             triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
             promoteFrontIfFainted();
@@ -13502,6 +14112,13 @@ function simulateUnitSwitchIncoming(
 
     if (simEnemies.some((e) => e.hp > 0) && partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
       const initialEotFrontIdx = simFrontIdx;
+      if (
+        benchSwitchedIn &&
+        initialEotFrontIdx !== activeIndex &&
+        (simMemberHp[activeIndex] ?? 0) > 0
+      ) {
+        activePausedOnTurnEnd = true;
+      }
       if (initialEotFrontIdx >= 0) {
         applyEotCorrodeToMember(initialEotFrontIdx);
         if (
@@ -13732,6 +14349,9 @@ function simulateUnitSwitchIncoming(
     ...(onEnterCostSnapshots !== undefined ? { onEnterCostSnapshots } : {}),
     ...(benchOnEnterSimulated ? { benchOnEnterSimulated } : {}),
     ...(triggeredBenchOnEnter !== undefined ? { triggeredBenchOnEnter } : {}),
+    ...(benchOnTurnEndSimulated ? { benchOnTurnEndSimulated } : {}),
+    ...(triggeredBenchOnTurnEnd !== undefined ? { triggeredBenchOnTurnEnd } : {}),
+    ...(activePausedOnTurnEnd ? { activePausedOnTurnEnd } : {}),
   };
 }
 
@@ -14292,18 +14912,24 @@ function buildLocalOnEnterStatusMap(unit: CreatureInstance): Map<string, number>
     if (typeof rawWeak === 'number' && Number.isFinite(rawWeak) && rawWeak > 0) {
       map.set('weakness', clampIntView(rawWeak, 0, 5, 0));
     }
-    const rawStatuses = unit.statuses;
-    if (isSafeArray(rawStatuses)) {
-      const rawLen = rawStatuses.length;
-      const scanLen =
-        typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
-          ? Math.min(Math.floor(rawLen), MAX_ENEMY_ON_HIT_PARTY_SCAN)
-          : 0;
-      for (let si = 0; si < scanLen; si += 1) {
-        if (!Object.prototype.hasOwnProperty.call(rawStatuses, si)) {
-          continue;
-        }
-        const st = rawStatuses[si];
+  } catch {
+    // ignore hostile weakness getter
+  }
+  let rawStatuses: unknown;
+  try {
+    rawStatuses = unit.statuses;
+  } catch {
+    return map;
+  }
+  const scanLen = readBoundedArrayScanLen(rawStatuses, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  if (scanLen > 0) {
+    const statusesArr = rawStatuses as readonly unknown[];
+    for (let si = 0; si < scanLen; si += 1) {
+      if (!hasOwnIndexSafe(statusesArr, si)) {
+        continue;
+      }
+      try {
+        const st = statusesArr[si];
         if (!isRecord(st)) continue;
         const rawStId = st.id;
         // Mirror statuses.ts:69-75 & buildPreviewStatusMap: weakness is read strictly from unit.weakness.
@@ -14315,10 +14941,10 @@ function buildLocalOnEnterStatusMap(unit: CreatureInstance): Map<string, number>
           const maxCap = rawStId === 'pending_echo' ? MAX_PENDING_ECHO_STACKS_VIEW : 99;
           map.set(rawStId, Math.min(maxCap, (map.get(rawStId) ?? 0) + Math.floor(stStacks)));
         }
+      } catch {
+        continue;
       }
     }
-  } catch {
-    return map;
   }
   return map;
 }
@@ -14397,25 +15023,16 @@ function formatSingleOnEnterEntry(
     }
   }
 
-  let effectsScanLen = 0;
-  try {
-    const rawEffectsLen = effects.length;
-    if (typeof rawEffectsLen === 'number' && Number.isFinite(rawEffectsLen) && rawEffectsLen > 0) {
-      effectsScanLen = Math.min(Math.floor(rawEffectsLen), MAX_ENEMY_ON_HIT_EFFECTS_SCAN);
-    }
-  } catch {
-    effectsScanLen = 0;
-  }
-
+  const effectsScanLen = readBoundedArrayScanLen(effects, MAX_ENEMY_ON_HIT_EFFECTS_SCAN);
   for (let ei = 0; ei < effectsScanLen; ei += 1) {
     if (simSkippedEffectIndices !== undefined && simSkippedEffectIndices.has(ei)) {
       continue;
     }
+    if (!hasOwnIndexSafe(effects, ei)) {
+      continue;
+    }
     let eff: unknown;
     try {
-      if (!Object.prototype.hasOwnProperty.call(effects, ei)) {
-        continue;
-      }
       eff = effects[ei];
     } catch {
       continue;
@@ -15333,6 +15950,1139 @@ function formatBenchOnEnterPassiveSummary(
   return firstSummary;
 }
 
+interface ParsedOnTurnEndEffectSnapshot {
+  readonly kind: string;
+  readonly rawPower: unknown;
+  readonly rawPierce: unknown;
+  readonly rawFrom: unknown;
+  readonly rawStatusId: unknown;
+  readonly rawConsumeAll: unknown;
+  readonly rawBonus: unknown;
+  readonly rawAmount: unknown;
+  readonly rawStacks: unknown;
+  readonly rawTarget: unknown;
+  readonly rawDelta: unknown;
+}
+
+function mergeBenchOnTurnEndStatus(
+  rec: BenchTriggeredOnTurnEndRecord,
+  statusId: string,
+  stacks: number,
+  maxCap: number,
+): void {
+  if (rec.statusEntries === undefined) {
+    rec.statusEntries = [{ statusId, stacks }];
+    return;
+  }
+  for (let si = 0; si < rec.statusEntries.length; si += 1) {
+    if (rec.statusEntries[si]!.statusId === statusId) {
+      rec.statusEntries[si]!.stacks = Math.min(maxCap, rec.statusEntries[si]!.stacks + stacks);
+      return;
+    }
+  }
+  rec.statusEntries.push({ statusId, stacks });
+}
+
+function formatOnTurnEndRecordToSummary(rec: BenchTriggeredOnTurnEndRecord): string {
+  const tags: string[] = [];
+  const pushTag = (tag: string): void => {
+    if (tags.length >= 3 || tag.length === 0 || tags.includes(tag)) {
+      return;
+    }
+    tags.push(tag);
+  };
+
+  if (rec.hasStripShield) {
+    pushTag('破盾');
+  }
+  if (rec.hasPierceDamage) {
+    pushTag('穿盾伤');
+  } else if (rec.hasDamage) {
+    pushTag(
+      rec.defTarget === 'enemy_all'
+        ? '群伤'
+        : rec.defRowTarget === 'back'
+          ? '越排伤'
+          : '回末伤',
+    );
+  }
+
+  if (rec.hasAllShield) {
+    pushTag('全队护盾');
+  } else if (rec.hasSelfShield) {
+    pushTag('获盾');
+  }
+  if (rec.hasHeal) {
+    pushTag(rec.defTarget === 'ally_all' ? '全队回血' : '回血');
+  }
+  if (rec.hasAllChargeGain) {
+    pushTag('全队充能');
+  } else if (rec.selfChargeGainTotal > 0) {
+    pushTag(`+${rec.selfChargeGainTotal}充能`);
+  }
+
+  let hasWeaknessTag = false;
+  if (rec.statusEntries !== undefined) {
+    for (let si = 0; si < rec.statusEntries.length && tags.length < 3; si += 1) {
+      const entry = rec.statusEntries[si]!;
+      if (entry.statusId === 'weakness') {
+        hasWeaknessTag = true;
+      }
+      const shortLabel = resolveStatusDisplay(entry.statusId).shortLabel.trim();
+      if (isSafeEnemyOnHitLabel(shortLabel)) {
+        pushTag(`+${entry.stacks}${shortLabel}`);
+      }
+    }
+  }
+  if (rec.hasDetonateWeakness && !hasWeaknessTag) {
+    const weakLabel = resolveStatusDisplay('weakness').shortLabel.trim();
+    if (isSafeEnemyOnHitLabel(weakLabel)) {
+      pushTag(weakLabel);
+    }
+  }
+  if (rec.calmHostilityTotal > 0) {
+    pushTag(`降敌意${rec.calmHostilityTotal}`);
+  }
+
+  if (tags.length === 0 && rec.hadDetonate && !rec.anyDetonateFired) {
+    return '';
+  }
+
+  const trimmedRawName = typeof rec.rawName === 'string' ? rec.rawName.trim() : '';
+  const trimmedSkillId = rec.skillId.trim();
+  const safeName = isSafeEnemyOnHitLabel(trimmedRawName)
+    ? trimmedRawName
+    : isSafeEnemyOnHitLabel(trimmedSkillId)
+      ? trimmedSkillId
+      : '回末被动';
+  return tags.length > 0 ? `回末「${safeName}」(${tags.join('/')})` : `回末「${safeName}」`;
+}
+
+function readSingleOnTurnEndEffectSnapshot(eff: unknown): ParsedOnTurnEndEffectSnapshot | null {
+  if (!isRecord(eff)) {
+    return null;
+  }
+  let kind: unknown;
+  try {
+    kind = eff.kind;
+  } catch {
+    return null;
+  }
+  if (typeof kind !== 'string') {
+    return null;
+  }
+  try {
+    switch (kind) {
+      case 'strip_shield':
+      case 'shield':
+      case 'heal':
+        return {
+          kind,
+          rawPower: eff.power,
+          rawPierce: undefined,
+          rawFrom: undefined,
+          rawStatusId: undefined,
+          rawConsumeAll: undefined,
+          rawBonus: undefined,
+          rawAmount: undefined,
+          rawStacks: undefined,
+          rawTarget: undefined,
+          rawDelta: undefined,
+        };
+      case 'damage':
+        return {
+          kind,
+          rawPower: eff.power,
+          rawPierce: eff.pierceShield,
+          rawFrom: undefined,
+          rawStatusId: undefined,
+          rawConsumeAll: undefined,
+          rawBonus: undefined,
+          rawAmount: undefined,
+          rawStacks: undefined,
+          rawTarget: undefined,
+          rawDelta: undefined,
+        };
+      case 'detonate_status':
+        return {
+          kind,
+          rawPower: undefined,
+          rawPierce: undefined,
+          rawFrom: eff.from,
+          rawStatusId: eff.statusId,
+          rawConsumeAll: eff.consumeAll,
+          rawBonus: eff.bonusEffect,
+          rawAmount: undefined,
+          rawStacks: undefined,
+          rawTarget: undefined,
+          rawDelta: undefined,
+        };
+      case 'gain_charge':
+        return {
+          kind,
+          rawPower: undefined,
+          rawPierce: undefined,
+          rawFrom: undefined,
+          rawStatusId: undefined,
+          rawConsumeAll: undefined,
+          rawBonus: undefined,
+          rawAmount: eff.amount,
+          rawStacks: undefined,
+          rawTarget: undefined,
+          rawDelta: undefined,
+        };
+      case 'apply_status':
+        return {
+          kind,
+          rawPower: undefined,
+          rawPierce: undefined,
+          rawFrom: undefined,
+          rawStatusId: eff.statusId,
+          rawConsumeAll: undefined,
+          rawBonus: undefined,
+          rawAmount: undefined,
+          rawStacks: eff.stacks,
+          rawTarget: eff.target,
+          rawDelta: undefined,
+        };
+      case 'calm_hostility':
+        return {
+          kind,
+          rawPower: undefined,
+          rawPierce: undefined,
+          rawFrom: undefined,
+          rawStatusId: undefined,
+          rawConsumeAll: undefined,
+          rawBonus: undefined,
+          rawAmount: undefined,
+          rawStacks: undefined,
+          rawTarget: undefined,
+          rawDelta: eff.delta,
+        };
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function formatBenchOnTurnEndPassiveSummary(
+  benchUnit: CreatureInstance,
+  index: ContentIndex,
+  livingEnemies: readonly CreatureInstance[],
+  state: RunState,
+  battle: BattleState,
+  simResult: SwitchIncomingSimResult,
+): string {
+  if (simResult.benchOnTurnEndSimulated === true) {
+    if (simResult.lethalRisk) {
+      return '';
+    }
+    const triggeredList = simResult.triggeredBenchOnTurnEnd;
+    if (triggeredList === undefined || triggeredList.length === 0) {
+      return '';
+    }
+    if (triggeredList.length === 1) {
+      return formatOnTurnEndRecordToSummary(triggeredList[0]!);
+    }
+    let firstOut = '';
+    let extraOut: string[] | undefined;
+    for (let i = 0; i < triggeredList.length; i += 1) {
+      const formatted = formatOnTurnEndRecordToSummary(triggeredList[i]!);
+      if (formatted.length === 0) {
+        continue;
+      }
+      if (firstOut.length === 0) {
+        firstOut = formatted;
+      } else if (extraOut === undefined) {
+        extraOut = [firstOut, formatted];
+      } else {
+        extraOut.push(formatted);
+      }
+    }
+    return extraOut !== undefined ? extraOut.join('、') : firstOut;
+  }
+
+  const effectiveBenchUnit = simResult.forcedPostEnterSnapshot?.benchUnit ?? benchUnit;
+  const effectiveEnemies = simResult.forcedPostEnterSnapshot?.livingEnemies ?? livingEnemies;
+  const baseOnceKeys = simResult.forcedPostEnterSnapshot?.consumedOnceKeys ?? battle.triggeredOnceKeys;
+
+  const rawSkillIds = readPropSafe(effectiveBenchUnit, 'skillIds');
+  const skillIdsScanLen = resolveBoundedSkillIdsScanCount(rawSkillIds);
+  const enemiesScanLen = readBoundedArrayScanLen(effectiveEnemies);
+  if (skillIdsScanLen === 0 || enemiesScanLen === 0) {
+    return '';
+  }
+  const skillIdsArr = rawSkillIds as readonly unknown[];
+  const enemiesArr = effectiveEnemies as readonly unknown[];
+
+  let firstSummary = '';
+  let extraSummaries: string[] | undefined;
+  let cachedFirstEnemy: CreatureInstance | undefined;
+  let cachedFrontEnemy: CreatureInstance | undefined;
+  let cachedBackEnemy: CreatureInstance | undefined;
+  let rowsScanned = false;
+  let localCostCache: Map<string, SkillCostSnapshot | null | undefined> | undefined;
+  let seqStateInit = false;
+  let seqHp = 0;
+  let seqMaxHp = 0;
+  let seqCharge = 0;
+  let seqChargeFinite = false;
+  let seqSelfStatuses: Map<string, number> | undefined;
+  let seqEnemyStatuses: Map<CreatureInstance, Map<string, number>> | undefined;
+  let seqConsumedOnce: Set<string> | undefined;
+  let cachedOtherLivingUnlockedAlly: boolean | undefined;
+  let allAlliesChargeLockedByPassive = false;
+
+  for (let i = 0; i < skillIdsScanLen; i += 1) {
+    const skillId = readSkillIdAtSafe(skillIdsArr, i);
+    if (skillId === undefined || skillId.length === 0) {
+      continue;
+    }
+    const def = index.skillsById.get(skillId);
+    if (def === undefined) {
+      continue;
+    }
+
+    let trigger: unknown;
+    let effects: unknown;
+    let effectsScanLen = 0;
+    let defTarget: unknown;
+    let defRowTarget: unknown;
+    let rawName: unknown;
+    let rawChargeGain: unknown;
+    let defElement: Element;
+    try {
+      trigger = def.trigger;
+      if (trigger !== 'on_turn_end') {
+        continue;
+      }
+      effects = def.effects;
+      effectsScanLen = readBoundedArrayScanLen(effects);
+      if (effectsScanLen === 0) {
+        continue;
+      }
+      defTarget = def.target;
+      defRowTarget = def.rowTarget;
+      rawName = def.name;
+      rawChargeGain = def.chargeGain;
+      defElement = (def.element ?? effectiveBenchUnit.element) as Element;
+      // Validate def.clan eagerly so throwing clan getters abort identically to simulated switch
+      void def.clan;
+    } catch {
+      continue;
+    }
+    const effectsArr = effects as readonly unknown[];
+
+    if (!rowsScanned) {
+      rowsScanned = true;
+      for (let ei = 0; ei < enemiesScanLen; ei += 1) {
+        if (!hasOwnIndexSafe(enemiesArr, ei)) {
+          continue;
+        }
+        let foeRaw: unknown;
+        try {
+          foeRaw = enemiesArr[ei];
+        } catch {
+          continue;
+        }
+        if (!isRecord(foeRaw)) {
+          continue;
+        }
+        let foeHp: unknown;
+        let foeRow: unknown;
+        try {
+          foeHp = foeRaw.hp;
+          foeRow = foeRaw.row;
+        } catch {
+          continue;
+        }
+        if (typeof foeHp !== 'number' || !Number.isFinite(foeHp) || foeHp <= 0) {
+          continue;
+        }
+        const foe = foeRaw as unknown as CreatureInstance;
+        if (cachedFirstEnemy === undefined) {
+          cachedFirstEnemy = foe;
+        }
+        if (cachedFrontEnemy === undefined && foeRow === 'front') {
+          cachedFrontEnemy = foe;
+        }
+        if (cachedBackEnemy === undefined && foeRow === 'back') {
+          cachedBackEnemy = foe;
+        }
+        if (
+          cachedFirstEnemy !== undefined &&
+          cachedFrontEnemy !== undefined &&
+          cachedBackEnemy !== undefined
+        ) {
+          break;
+        }
+      }
+    }
+    if (cachedFirstEnemy === undefined) {
+      return '';
+    }
+
+    const firstLiving = cachedFirstEnemy;
+    const primaryOpp =
+      defTarget === 'enemy_all'
+        ? firstLiving
+        : defRowTarget === 'back'
+          ? (cachedBackEnemy ?? firstLiving)
+          : defRowTarget === 'front'
+            ? (cachedFrontEnemy ?? firstLiving)
+            : firstLiving;
+
+    let costSnap: SkillCostSnapshot | undefined;
+    let costFailed = false;
+    if (localCostCache !== undefined && localCostCache.has(skillId)) {
+      const cached = localCostCache.get(skillId);
+      if (cached === null) {
+        costFailed = true;
+      } else {
+        costSnap = cached;
+      }
+    } else {
+      try {
+        costSnap = parseSkillCostSnapshot(def.cost);
+      } catch {
+        costFailed = true;
+      }
+      if (skillIdsScanLen > 1) {
+        if (localCostCache === undefined) {
+          localCostCache = new Map<string, SkillCostSnapshot | null | undefined>();
+        }
+        localCostCache.set(skillId, costFailed ? null : costSnap);
+      }
+    }
+    if (costFailed) {
+      continue;
+    }
+
+    if (!seqStateInit) {
+      seqStateInit = true;
+      try {
+        const rawHp = effectiveBenchUnit.hp;
+        const rawMaxHp = effectiveBenchUnit.maxHp;
+        const rawCharge = effectiveBenchUnit.charge;
+        seqHp = typeof rawHp === 'number' && Number.isFinite(rawHp) ? rawHp : Number.NaN;
+        seqMaxHp = typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) ? rawMaxHp : Number.NaN;
+        seqChargeFinite = typeof rawCharge === 'number' && Number.isFinite(rawCharge);
+        seqCharge = seqChargeFinite ? rawCharge : Number.NaN;
+      } catch {
+        seqHp = Number.NaN;
+        seqMaxHp = Number.NaN;
+        seqCharge = Number.NaN;
+        seqChargeFinite = false;
+      }
+    }
+
+    let affordable = true;
+    if (costSnap !== undefined && costSnap.type !== 'none') {
+      if (costSnap.type === 'charge') {
+        affordable = seqChargeFinite && seqCharge >= Math.min(100, costSnap.amount);
+      } else if (costSnap.type === 'hp_pct') {
+        const bp = Math.min(BP_UNIT_VIEW, costSnap.amount);
+        if (bp > 0 && Number.isFinite(seqMaxHp) && seqMaxHp > 0) {
+          const hpCost = Math.max(1, Math.floor((Math.floor(seqMaxHp) * bp) / BP_UNIT_VIEW));
+          affordable = Number.isFinite(seqHp) && seqHp > hpCost;
+        }
+      } else if (costSnap.type === 'stacks') {
+        if (costSnap.isRealStackCost) {
+          const req = Math.min(99, costSnap.amount);
+          if (costSnap.from === 'self') {
+            if (seqSelfStatuses === undefined) {
+              seqSelfStatuses = buildLocalOnEnterStatusMap(effectiveBenchUnit);
+            }
+            affordable =
+              Number.isFinite(seqHp) &&
+              seqHp > 0 &&
+              (seqSelfStatuses.get(costSnap.statusId) ?? 0) >= req;
+          } else {
+            let oppHp: unknown;
+            try {
+              oppHp = primaryOpp?.hp;
+            } catch {
+              oppHp = 0;
+            }
+            if (
+              primaryOpp !== undefined &&
+              typeof oppHp === 'number' &&
+              Number.isFinite(oppHp) &&
+              oppHp > 0
+            ) {
+              if (seqEnemyStatuses === undefined) {
+                seqEnemyStatuses = new Map<CreatureInstance, Map<string, number>>();
+              }
+              let oppMap = seqEnemyStatuses.get(primaryOpp);
+              if (oppMap === undefined) {
+                oppMap = buildLocalOnEnterStatusMap(primaryOpp);
+                seqEnemyStatuses.set(primaryOpp, oppMap);
+              }
+              affordable = (oppMap.get(costSnap.statusId) ?? 0) >= req;
+            } else {
+              affordable = false;
+            }
+          }
+        } else {
+          affordable = seqChargeFinite && seqCharge >= Math.min(100, costSnap.amount);
+        }
+      }
+    }
+    if (!affordable) {
+      continue;
+    }
+
+    const hasMoreSkills = i + 1 < skillIdsScanLen;
+    const stackCostSnap =
+      costSnap !== undefined && costSnap.isRealStackCost ? costSnap : undefined;
+    const costStatusId = stackCostSnap !== undefined ? stackCostSnap.statusId : '';
+    let parsedSnapshots: ParsedOnTurnEndEffectSnapshot[] | undefined;
+    let deferToDetonate = false;
+    if (stackCostSnap !== undefined) {
+      parsedSnapshots = [];
+      for (let ei = 0; ei < effectsScanLen; ei += 1) {
+        if (!hasOwnIndexSafe(effectsArr, ei)) {
+          continue;
+        }
+        let rawEff: unknown;
+        try {
+          rawEff = effectsArr[ei];
+        } catch {
+          continue;
+        }
+        const snap = readSingleOnTurnEndEffectSnapshot(rawEff);
+        if (snap !== null) {
+          parsedSnapshots.push(snap);
+          if (
+            !deferToDetonate &&
+            snap.kind === 'detonate_status' &&
+            readTrimmedString(snap.rawStatusId) === costStatusId &&
+            snap.rawFrom === stackCostSnap.from
+          ) {
+            deferToDetonate = true;
+          }
+        }
+      }
+    }
+
+    if (costSnap !== undefined && costSnap.type !== 'none') {
+      if (
+        hasMoreSkills &&
+        (costSnap.type === 'charge' || (costSnap.type === 'stacks' && stackCostSnap === undefined))
+      ) {
+        const baseCharge = seqChargeFinite ? Math.max(0, Math.floor(seqCharge)) : 0;
+        seqCharge = Math.max(0, baseCharge - Math.min(100, costSnap.amount));
+        seqChargeFinite = true;
+      } else if (hasMoreSkills && costSnap.type === 'hp_pct') {
+        const bp = Math.min(BP_UNIT_VIEW, costSnap.amount);
+        if (bp > 0 && Number.isFinite(seqMaxHp) && seqMaxHp > 0 && Number.isFinite(seqHp)) {
+          const hpCost = Math.max(1, Math.floor((Math.floor(seqMaxHp) * bp) / BP_UNIT_VIEW));
+          seqHp = Math.max(1, Math.floor(seqHp) - hpCost);
+        }
+      } else if (stackCostSnap !== undefined && !deferToDetonate && costStatusId.length > 0) {
+        const amt = Math.min(99, stackCostSnap.amount);
+        if (stackCostSnap.from === 'self') {
+          if (seqSelfStatuses === undefined) {
+            seqSelfStatuses = buildLocalOnEnterStatusMap(effectiveBenchUnit);
+          }
+          seqSelfStatuses.set(
+            costStatusId,
+            Math.max(0, (seqSelfStatuses.get(costStatusId) ?? 0) - amt),
+          );
+        } else if (primaryOpp !== undefined) {
+          if (seqEnemyStatuses === undefined) {
+            seqEnemyStatuses = new Map<CreatureInstance, Map<string, number>>();
+          }
+          let oppMap = seqEnemyStatuses.get(primaryOpp);
+          if (oppMap === undefined) {
+            oppMap = buildLocalOnEnterStatusMap(primaryOpp);
+            seqEnemyStatuses.set(primaryOpp, oppMap);
+          }
+          oppMap.set(costStatusId, Math.max(0, (oppMap.get(costStatusId) ?? 0) - amt));
+        }
+      }
+    }
+
+    const rec: BenchTriggeredOnTurnEndRecord = {
+      skillId,
+      defTarget,
+      defRowTarget,
+      rawName,
+      hasStripShield: false,
+      hasPierceDamage: false,
+      hasDamage: false,
+      hasAllShield: false,
+      hasSelfShield: false,
+      hasHeal: false,
+      hasAllChargeGain: false,
+      selfChargeGainTotal: 0,
+      calmHostilityTotal: 0,
+      hasDetonateWeakness: false,
+      hadDetonate: false,
+      anyDetonateFired: false,
+    };
+
+    let resolvedMods: ReturnType<typeof resolvePreviewAttackerMods> | undefined;
+    let detonatedForCost = 0;
+    const maxChargeCap = hasMoreSkills ? safeRepairedUnitMaxCharge(effectiveBenchUnit, index) : 3;
+
+    const effCount = parsedSnapshots !== undefined ? parsedSnapshots.length : effectsScanLen;
+    for (let ei = 0; ei < effCount; ei += 1) {
+      let snap: ParsedOnTurnEndEffectSnapshot | null;
+      if (parsedSnapshots !== undefined) {
+        snap = parsedSnapshots[ei] ?? null;
+      } else {
+        if (!hasOwnIndexSafe(effectsArr, ei)) {
+          continue;
+        }
+        let rawEff: unknown;
+        try {
+          rawEff = effectsArr[ei];
+        } catch {
+          continue;
+        }
+        snap = readSingleOnTurnEndEffectSnapshot(rawEff);
+      }
+      if (snap === null) {
+        continue;
+      }
+      switch (snap.kind) {
+        case 'strip_shield': {
+          if (
+            snap.rawPower === undefined ||
+            (typeof snap.rawPower === 'number' && Number.isFinite(snap.rawPower) && snap.rawPower > 0)
+          ) {
+            rec.hasStripShield = true;
+          }
+          break;
+        }
+        case 'damage': {
+          if (
+            snap.rawPower === undefined ||
+            (typeof snap.rawPower === 'number' && Number.isFinite(snap.rawPower) && snap.rawPower > 0)
+          ) {
+            rec.hasDamage = true;
+            if (snap.rawPierce === true) {
+              rec.hasPierceDamage = true;
+            }
+          }
+          break;
+        }
+        case 'detonate_status': {
+          rec.hadDetonate = true;
+          if (snap.rawFrom !== 'self' && snap.rawFrom !== 'target') {
+            break;
+          }
+          if (typeof snap.rawStatusId !== 'string') {
+            break;
+          }
+          const stId = snap.rawStatusId.trim();
+          if (!isSafeEnemyOnHitLabel(stId)) {
+            break;
+          }
+          const consumeAll = snap.rawConsumeAll === true;
+          let didDetonate = false;
+          if (snap.rawFrom === 'self') {
+            if (seqSelfStatuses === undefined) {
+              seqSelfStatuses = buildLocalOnEnterStatusMap(effectiveBenchUnit);
+            }
+            const cur = seqSelfStatuses.get(stId) ?? 0;
+            if (cur > 0) {
+              didDetonate = true;
+              const rem = consumeAll ? 0 : Math.max(0, cur - 1);
+              seqSelfStatuses.set(stId, rem);
+              if (deferToDetonate && costSnap?.from === 'self' && stId === costStatusId) {
+                detonatedForCost += cur - rem;
+              }
+            }
+          } else if (defTarget === 'enemy_all') {
+            for (let foeIdx = 0; foeIdx < enemiesScanLen; foeIdx += 1) {
+              if (!hasOwnIndexSafe(enemiesArr, foeIdx)) {
+                continue;
+              }
+              let foeRaw: unknown;
+              try {
+                foeRaw = enemiesArr[foeIdx];
+              } catch {
+                continue;
+              }
+              if (!isRecord(foeRaw)) continue;
+              const foe = foeRaw as unknown as CreatureInstance;
+              if (seqEnemyStatuses === undefined) {
+                seqEnemyStatuses = new Map<CreatureInstance, Map<string, number>>();
+              }
+              let oppMap = seqEnemyStatuses.get(foe);
+              if (oppMap === undefined) {
+                oppMap = buildLocalOnEnterStatusMap(foe);
+                seqEnemyStatuses.set(foe, oppMap);
+              }
+              const cur = oppMap.get(stId) ?? 0;
+              if (cur > 0) {
+                didDetonate = true;
+                const rem = consumeAll ? 0 : Math.max(0, cur - 1);
+                oppMap.set(stId, rem);
+                if (
+                  deferToDetonate &&
+                  costSnap?.from === 'target' &&
+                  stId === costStatusId &&
+                  foe === primaryOpp
+                ) {
+                  detonatedForCost += cur - rem;
+                }
+              }
+            }
+          } else if (primaryOpp !== undefined) {
+            if (seqEnemyStatuses === undefined) {
+              seqEnemyStatuses = new Map<CreatureInstance, Map<string, number>>();
+            }
+            let oppMap = seqEnemyStatuses.get(primaryOpp);
+            if (oppMap === undefined) {
+              oppMap = buildLocalOnEnterStatusMap(primaryOpp);
+              seqEnemyStatuses.set(primaryOpp, oppMap);
+            }
+            const cur = oppMap.get(stId) ?? 0;
+            if (cur > 0) {
+              didDetonate = true;
+              const rem = consumeAll ? 0 : Math.max(0, cur - 1);
+              oppMap.set(stId, rem);
+              if (deferToDetonate && costSnap?.from === 'target' && stId === costStatusId) {
+                detonatedForCost += cur - rem;
+              }
+            }
+          }
+          if (didDetonate) {
+            rec.anyDetonateFired = true;
+            if (snap.rawBonus === 'shield') {
+              rec.hasSelfShield = true;
+            } else {
+              rec.hasDamage = true;
+              if (snap.rawBonus === 'weakness') {
+                rec.hasDetonateWeakness = true;
+              }
+            }
+          }
+          break;
+        }
+        case 'shield': {
+          if (
+            snap.rawPower === undefined ||
+            (typeof snap.rawPower === 'number' && Number.isFinite(snap.rawPower) && snap.rawPower > 0)
+          ) {
+            if (defTarget === 'ally_all') {
+              rec.hasAllShield = true;
+            } else {
+              rec.hasSelfShield = true;
+            }
+          }
+          break;
+        }
+        case 'heal': {
+          if (
+            snap.rawPower === undefined ||
+            (typeof snap.rawPower === 'number' && Number.isFinite(snap.rawPower) && snap.rawPower > 0)
+          ) {
+            rec.hasHeal = true;
+            if (
+              hasMoreSkills &&
+              Number.isFinite(seqHp) &&
+              Number.isFinite(seqMaxHp) &&
+              seqMaxHp > 0 &&
+              seqHp > 0 &&
+              seqHp < seqMaxHp
+            ) {
+              const amt = scaleSupportAmountView(
+                effectiveBenchUnit,
+                typeof snap.rawPower === 'number' ? snap.rawPower : 0,
+              );
+              seqHp = Math.min(seqMaxHp, seqHp + amt);
+            }
+          }
+          break;
+        }
+        case 'gain_charge': {
+          if (
+            typeof snap.rawAmount === 'number' &&
+            Number.isFinite(snap.rawAmount) &&
+            snap.rawAmount > 0
+          ) {
+            const amt = clampIntView(snap.rawAmount, 0, 10, 0);
+            if (amt > 0) {
+              if (seqSelfStatuses === undefined) {
+                seqSelfStatuses = buildLocalOnEnterStatusMap(effectiveBenchUnit);
+              }
+              const selfLocked =
+                allAlliesChargeLockedByPassive || (seqSelfStatuses.get('charge_lock') ?? 0) > 0;
+              if (defTarget === 'ally_all') {
+                let anyUnlocked = !selfLocked;
+                if (!anyUnlocked && !allAlliesChargeLockedByPassive) {
+                  if (cachedOtherLivingUnlockedAlly === undefined) {
+                    cachedOtherLivingUnlockedAlly = false;
+                    let rawMembers: unknown;
+                    let effectiveBenchUid = '';
+                    try {
+                      if (isRecord(state.party)) {
+                        rawMembers = state.party.members;
+                      }
+                    } catch {
+                      rawMembers = undefined;
+                    }
+                    try {
+                      const rawUid = effectiveBenchUnit.uid;
+                      if (typeof rawUid === 'string') {
+                        effectiveBenchUid = rawUid;
+                      }
+                    } catch {
+                      effectiveBenchUid = '';
+                    }
+                    const membersScanLen = readBoundedArrayScanLen(rawMembers);
+                    const membersArr = (
+                      membersScanLen > 0 ? rawMembers : EMPTY_STRING_ARRAY_VIEW
+                    ) as readonly unknown[];
+                    for (let mi = 0; mi < membersScanLen; mi += 1) {
+                      if (!hasOwnIndexSafe(membersArr, mi)) {
+                        continue;
+                      }
+                      let ally: unknown;
+                      try {
+                        ally = membersArr[mi];
+                      } catch {
+                        continue;
+                      }
+                      if (ally === benchUnit || ally === effectiveBenchUnit || !isRecord(ally)) {
+                        continue;
+                      }
+                      try {
+                        const allyUid = ally.uid;
+                        if (
+                          typeof allyUid === 'string' &&
+                          allyUid.length > 0 &&
+                          allyUid === effectiveBenchUid
+                        ) {
+                          continue;
+                        }
+                        const allyHp = ally.hp;
+                        if (typeof allyHp !== 'number' || !Number.isFinite(allyHp) || allyHp <= 0) {
+                          continue;
+                        }
+                        if (
+                          (buildLocalOnEnterStatusMap(ally as unknown as CreatureInstance).get(
+                            'charge_lock',
+                          ) ?? 0) === 0
+                        ) {
+                          cachedOtherLivingUnlockedAlly = true;
+                          break;
+                        }
+                      } catch {
+                        continue;
+                      }
+                    }
+                  }
+                  anyUnlocked = cachedOtherLivingUnlockedAlly;
+                }
+                if (anyUnlocked) {
+                  rec.hasAllChargeGain = true;
+                }
+              } else if (!selfLocked) {
+                rec.selfChargeGainTotal = Math.min(10, rec.selfChargeGainTotal + amt);
+              }
+              if (hasMoreSkills && !selfLocked) {
+                const baseCharge = seqChargeFinite ? Math.max(0, Math.floor(seqCharge)) : 0;
+                seqCharge = Math.min(maxChargeCap, baseCharge + amt);
+                seqChargeFinite = true;
+              }
+            }
+          }
+          break;
+        }
+        case 'apply_status': {
+          if (
+            snap.rawTarget !== undefined &&
+            snap.rawTarget !== 'self' &&
+            snap.rawTarget !== 'target' &&
+            snap.rawTarget !== 'ally_all' &&
+            snap.rawTarget !== 'enemy_all'
+          ) {
+            break;
+          }
+          if (
+            typeof snap.rawStatusId === 'string' &&
+            typeof snap.rawStacks === 'number' &&
+            Number.isFinite(snap.rawStacks) &&
+            snap.rawStacks > 0
+          ) {
+            const statusId = snap.rawStatusId.trim();
+            if (isSafeEnemyOnHitLabel(statusId) && !isUnsafePreviewStatusKey(statusId)) {
+              const side: 'self' | 'enemy' =
+                snap.rawTarget === 'self' || snap.rawTarget === 'ally_all' ? 'self' : 'enemy';
+              const maxCap =
+                statusId === 'weakness'
+                  ? 5
+                  : statusId === 'pending_echo'
+                    ? MAX_PENDING_ECHO_STACKS_VIEW
+                    : 99;
+              let bonus = 0;
+              try {
+                const hasRelics = readBoundedArrayScanLen(state.relics) > 0;
+                const hasAffixes = readBoundedArrayScanLen(effectiveBenchUnit.affixes) > 0;
+                if (hasRelics || hasAffixes) {
+                  if (seqConsumedOnce === undefined) {
+                    seqConsumedOnce = buildBoundedOnceKeysMutableSet(baseOnceKeys);
+                  }
+                  if (resolvedMods === undefined) {
+                    resolvedMods = resolvePreviewAttackerMods(
+                      effectiveBenchUnit,
+                      defElement,
+                      state.relics,
+                      seqConsumedOnce,
+                      index,
+                      state.relicSynergyMode,
+                    );
+                  }
+                  bonus = consumePreviewStatusBonus(
+                    resolvedMods.statusBonusEntries,
+                    side,
+                    statusId,
+                    seqConsumedOnce,
+                  );
+                }
+              } catch {
+                bonus = 0;
+              }
+              const stacks = clampIntView(snap.rawStacks + bonus, 0, maxCap, 0);
+              if (stacks > 0) {
+                if (snap.rawTarget === 'self' || snap.rawTarget === 'ally_all') {
+                  if (seqSelfStatuses === undefined) {
+                    seqSelfStatuses = buildLocalOnEnterStatusMap(effectiveBenchUnit);
+                  }
+                  seqSelfStatuses.set(
+                    statusId,
+                    Math.min(maxCap, (seqSelfStatuses.get(statusId) ?? 0) + stacks),
+                  );
+                  if (snap.rawTarget === 'ally_all' && statusId === 'charge_lock') {
+                    allAlliesChargeLockedByPassive = true;
+                  }
+                } else if (snap.rawTarget === 'enemy_all' || defTarget === 'enemy_all') {
+                  for (let foeIdx = 0; foeIdx < enemiesScanLen; foeIdx += 1) {
+                    if (!hasOwnIndexSafe(enemiesArr, foeIdx)) {
+                      continue;
+                    }
+                    let foeRaw: unknown;
+                    try {
+                      foeRaw = enemiesArr[foeIdx];
+                    } catch {
+                      continue;
+                    }
+                    if (!isRecord(foeRaw)) continue;
+                    const foe = foeRaw as unknown as CreatureInstance;
+                    if (seqEnemyStatuses === undefined) {
+                      seqEnemyStatuses = new Map<CreatureInstance, Map<string, number>>();
+                    }
+                    let oppMap = seqEnemyStatuses.get(foe);
+                    if (oppMap === undefined) {
+                      oppMap = buildLocalOnEnterStatusMap(foe);
+                      seqEnemyStatuses.set(foe, oppMap);
+                    }
+                    oppMap.set(statusId, Math.min(maxCap, (oppMap.get(statusId) ?? 0) + stacks));
+                  }
+                } else if (primaryOpp !== undefined) {
+                  if (seqEnemyStatuses === undefined) {
+                    seqEnemyStatuses = new Map<CreatureInstance, Map<string, number>>();
+                  }
+                  let oppMap = seqEnemyStatuses.get(primaryOpp);
+                  if (oppMap === undefined) {
+                    oppMap = buildLocalOnEnterStatusMap(primaryOpp);
+                    seqEnemyStatuses.set(primaryOpp, oppMap);
+                  }
+                  oppMap.set(statusId, Math.min(maxCap, (oppMap.get(statusId) ?? 0) + stacks));
+                }
+                mergeBenchOnTurnEndStatus(rec, statusId, stacks, maxCap);
+              }
+            }
+          }
+          break;
+        }
+        case 'calm_hostility': {
+          if (
+            typeof snap.rawDelta === 'number' &&
+            Number.isFinite(snap.rawDelta) &&
+            snap.rawDelta !== 0
+          ) {
+            const reduction = clampIntView(Math.abs(snap.rawDelta), 0, 1000, 0);
+            if (reduction > 0) {
+              rec.calmHostilityTotal = Math.min(1000, rec.calmHostilityTotal + reduction);
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    if (
+      hasMoreSkills &&
+      deferToDetonate &&
+      costStatusId.length > 0 &&
+      costSnap !== undefined &&
+      costSnap.from !== undefined
+    ) {
+      const req = Math.min(99, costSnap.amount);
+      const unpaid = Math.max(0, req - detonatedForCost);
+      if (unpaid > 0) {
+        if (costSnap.from === 'self') {
+          if (seqSelfStatuses === undefined) {
+            seqSelfStatuses = buildLocalOnEnterStatusMap(effectiveBenchUnit);
+          }
+          seqSelfStatuses.set(
+            costStatusId,
+            Math.max(0, (seqSelfStatuses.get(costStatusId) ?? 0) - unpaid),
+          );
+        } else if (primaryOpp !== undefined) {
+          if (seqEnemyStatuses === undefined) {
+            seqEnemyStatuses = new Map<CreatureInstance, Map<string, number>>();
+          }
+          let oppMap = seqEnemyStatuses.get(primaryOpp);
+          if (oppMap === undefined) {
+            oppMap = buildLocalOnEnterStatusMap(primaryOpp);
+            seqEnemyStatuses.set(primaryOpp, oppMap);
+          }
+          oppMap.set(costStatusId, Math.max(0, (oppMap.get(costStatusId) ?? 0) - unpaid));
+        }
+      }
+    }
+
+    if (typeof rawChargeGain === 'number' && Number.isFinite(rawChargeGain) && rawChargeGain > 0) {
+      const gain = clampIntView(rawChargeGain, 0, 10, 0);
+      if (gain > 0) {
+        if (seqSelfStatuses === undefined) {
+          seqSelfStatuses = buildLocalOnEnterStatusMap(effectiveBenchUnit);
+        }
+        const selfLocked =
+          allAlliesChargeLockedByPassive || (seqSelfStatuses.get('charge_lock') ?? 0) > 0;
+        if (!selfLocked) {
+          rec.selfChargeGainTotal = Math.min(10, rec.selfChargeGainTotal + gain);
+          if (hasMoreSkills) {
+            const baseCharge = seqChargeFinite ? Math.max(0, Math.floor(seqCharge)) : 0;
+            seqCharge = Math.min(maxChargeCap, baseCharge + gain);
+            seqChargeFinite = true;
+          }
+        }
+      }
+    }
+
+    const formatted = formatOnTurnEndRecordToSummary(rec);
+    if (formatted.length > 0) {
+      if (firstSummary.length === 0) {
+        firstSummary = formatted;
+      } else if (extraSummaries === undefined) {
+        extraSummaries = [firstSummary, formatted];
+      } else {
+        extraSummaries.push(formatted);
+      }
+    }
+  }
+
+  if (extraSummaries !== undefined) {
+    return extraSummaries.join('、');
+  }
+  return firstSummary;
+}
+
+function formatActiveOnTurnEndPauseSummary(
+  state: RunState,
+  index: ContentIndex,
+  simResult: SwitchIncomingSimResult,
+): string {
+  if (simResult.isForcedSwitch || simResult.activePausedOnTurnEnd !== true) {
+    return '';
+  }
+  let activeMember: unknown;
+  try {
+    const party = state.party;
+    if (!isRecord(party)) {
+      return '';
+    }
+    const rawMembers: unknown = party.members;
+    const rawActiveIdx: unknown = party.activeIndex;
+    const membersScanLen = readBoundedArrayScanLen(rawMembers);
+    if (
+      membersScanLen === 0 ||
+      typeof rawActiveIdx !== 'number' ||
+      !Number.isInteger(rawActiveIdx) ||
+      rawActiveIdx < 0 ||
+      rawActiveIdx >= membersScanLen
+    ) {
+      return '';
+    }
+    const membersArr = rawMembers as readonly unknown[];
+    if (!hasOwnIndexSafe(membersArr, rawActiveIdx)) {
+      return '';
+    }
+    activeMember = membersArr[rawActiveIdx];
+  } catch {
+    return '';
+  }
+  if (!isRecord(activeMember)) {
+    return '';
+  }
+  const rawSkillIds = readPropSafe(activeMember, 'skillIds');
+  const skillIdsScanLen = resolveBoundedSkillIdsScanCount(rawSkillIds);
+  if (skillIdsScanLen === 0) {
+    return '';
+  }
+  const skillIdsArr = rawSkillIds as readonly unknown[];
+
+  let firstName = '';
+  let extraNames: string[] | undefined;
+  for (let i = 0; i < skillIdsScanLen; i += 1) {
+    const skillId = readSkillIdAtSafe(skillIdsArr, i);
+    if (skillId === undefined || skillId.length === 0) {
+      continue;
+    }
+    const def = index.skillsById.get(skillId);
+    if (def === undefined) {
+      continue;
+    }
+    let trigger: unknown;
+    let effects: unknown;
+    let rawName: unknown;
+    try {
+      trigger = def.trigger;
+      if (trigger !== 'on_turn_end') {
+        continue;
+      }
+      effects = def.effects;
+      if (readBoundedArrayScanLen(effects) === 0) {
+        continue;
+      }
+      rawName = def.name;
+    } catch {
+      continue;
+    }
+    const trimmedRawName = typeof rawName === 'string' ? rawName.trim() : '';
+    const trimmedSkillId = skillId.trim();
+    const safeName = isSafeEnemyOnHitLabel(trimmedRawName)
+      ? trimmedRawName
+      : isSafeEnemyOnHitLabel(trimmedSkillId)
+        ? trimmedSkillId
+        : '回末被动';
+    if (firstName.length === 0) {
+      firstName = safeName;
+    } else if (firstName !== safeName) {
+      if (extraNames === undefined) {
+        extraNames = [firstName, safeName];
+      } else if (!extraNames.includes(safeName)) {
+        extraNames.push(safeName);
+      }
+    }
+  }
+
+  if (extraNames !== undefined) {
+    return `离阵停回末「${extraNames.join('、')}」`;
+  }
+  return firstName.length > 0 ? `离阵停回末「${firstName}」` : '';
+}
+
 function computeUnitSwitchForecast(
   benchUnit: CreatureInstance,
   state: RunState,
@@ -15663,6 +17413,15 @@ function computeUnitSwitchForecast(
     battle,
     simResult,
   );
+  const onTurnEndSummary = formatBenchOnTurnEndPassiveSummary(
+    benchUnit,
+    index,
+    livingEnemies,
+    state,
+    battle,
+    simResult,
+  );
+  const activePauseSummary = formatActiveOnTurnEndPauseSummary(state, index, simResult);
 
   let tooltip: string;
   if (isForcedSwitch) {
@@ -15674,6 +17433,9 @@ function computeUnitSwitchForecast(
     }
     if (onEnterSummary.length > 0) {
       parts.push(onEnterSummary);
+    }
+    if (onTurnEndSummary.length > 0) {
+      parts.push(onTurnEndSummary);
     }
     if (skillsSummary.length > 0) {
       parts.push(skillsSummary);
@@ -15712,11 +17474,13 @@ function computeUnitSwitchForecast(
     } else {
       damageClause = `换入耗1回合，预计承伤 ${estimatedIncomingDamage}${lethalRisk ? '（危·致死）' : ''}`;
     }
+    const activePauseClause = activePauseSummary.length > 0 ? ` · ${activePauseSummary}` : '';
     const onEnterClause = onEnterSummary.length > 0 ? ` · ${onEnterSummary}` : '';
+    const onTurnEndClause = onTurnEndSummary.length > 0 ? ` · ${onTurnEndSummary}` : '';
     tooltip =
       skillsSummary.length > 0
-        ? `切入「${unitName}」：${matchupSummary} · ${damageClause}${onEnterClause} · ${skillsSummary}`
-        : `切入「${unitName}」：${matchupSummary} · ${damageClause}${onEnterClause}`;
+        ? `切入「${unitName}」：${matchupSummary} · ${damageClause}${activePauseClause}${onEnterClause}${onTurnEndClause} · ${skillsSummary}`
+        : `切入「${unitName}」：${matchupSummary} · ${damageClause}${activePauseClause}${onEnterClause}${onTurnEndClause}`;
   }
 
   const interruptsBossCharge =
@@ -24762,15 +26526,27 @@ function findUnitStatusMaxDuration(
   statuses: CreatureInstance['statuses'] | undefined,
   statusId: string,
 ): number {
-  if (!Array.isArray(statuses) || statuses.length === 0) {
+  const scanLen = readBoundedArrayScanLen(statuses);
+  if (scanLen === 0) {
     return 0;
   }
+  const statusesArr = statuses as readonly unknown[];
   let maxD = 0;
-  for (let i = 0; i < statuses.length; i += 1) {
-    const st = statuses[i];
-    if (st && st.id === statusId && Number.isFinite(st.duration) && st.duration > 0) {
-      const d = Math.floor(st.duration);
-      if (d > maxD) maxD = d;
+  for (let i = 0; i < scanLen; i += 1) {
+    if (!hasOwnIndexSafe(statusesArr, i)) {
+      continue;
+    }
+    try {
+      const st = statusesArr[i];
+      if (isRecord(st) && st.id === statusId) {
+        const rawDur = st.duration;
+        if (typeof rawDur === 'number' && Number.isFinite(rawDur) && rawDur > 0) {
+          const d = Math.floor(rawDur);
+          if (d > maxD) maxD = d;
+        }
+      }
+    } catch {
+      continue;
     }
   }
   return maxD;
@@ -26019,8 +27795,7 @@ function simulateUnitPassivesForTrigger(
     if (
       def !== undefined &&
       def.trigger === trigger &&
-      Array.isArray(def.effects) &&
-      def.effects.length > 0
+      readBoundedArrayScanLen(def.effects) > 0
     ) {
       hasMatchingPassive = true;
       break;
@@ -26062,8 +27837,7 @@ function simulateUnitPassivesForTrigger(
     if (
       def === undefined ||
       def.trigger !== trigger ||
-      !Array.isArray(def.effects) ||
-      def.effects.length === 0
+      readBoundedArrayScanLen(def.effects) === 0
     ) {
       continue;
     }
@@ -27691,8 +29465,7 @@ function computePactSetupHint(
         isValidOnHit =
           pDef !== undefined &&
           pDef.trigger === 'on_hit' &&
-          Array.isArray(pDef.effects) &&
-          pDef.effects.length > 0;
+          readBoundedArrayScanLen(pDef.effects) > 0;
       } catch {
         isValidOnHit = false;
       }
