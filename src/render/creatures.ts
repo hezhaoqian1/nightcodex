@@ -441,9 +441,13 @@ function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
       return cached;
     }
   }
-  const seed = hashVisualSeed(safeSpeciesId);
+  // Core [R156-3][P1]: Truncate oversized speciesId before hashing so >128-char inputs stay O(1).
+  const hashKey = cacheableKey
+    ? safeSpeciesId
+    : safeSpeciesId.slice(0, MAX_SPECIES_CACHE_KEY_LEN);
+  const seed = hashVisualSeed(hashKey);
   const rng = createVisualRng(seed);
-  const archRng = createVisualRng(hashVisualSeed(`${safeSpeciesId}:arch`));
+  const archRng = createVisualRng(hashVisualSeed(`${hashKey}:arch`));
   const phase = rng() * Math.PI * 2;
   // Constrain base aspect shift to +/-9% so clan silhouettes stay anchored; bodyForm adds deliberate macro variety.
   const baseAspectX = 0.91 + rng() * 0.18;
@@ -5421,33 +5425,15 @@ function buildCreatureAffixKey(
   undiscovered: boolean,
   size: number,
 ): string {
-  if (undiscovered || size < 64 || !isSafeCreatureArray(affixes)) {
+  // R69-B9G ([R161-9]): Caller always passes clean snapshotted affixes (<= 2 validated strings).
+  if (undiscovered || size < 64 || affixes === undefined || affixes.length === 0) {
     return '0';
   }
-  const affixLimit = safeCreatureBoundedLength(affixes, MAX_CREATURE_AFFIXES);
-  if (affixLimit === 0) {
+  const first = affixes[0];
+  if (typeof first !== 'string') {
     return '0';
   }
-  let first: string | undefined;
-  let second: string | undefined;
-  for (let i = 0; i < affixLimit; i += 1) {
-    if (!safeCreatureHasIndex(affixes, i)) {
-      continue;
-    }
-    const item = safeCreatureProp<unknown>(affixes, String(i), undefined);
-    if (typeof item !== 'string') {
-      continue;
-    }
-    if (first === undefined) {
-      first = item;
-    } else {
-      second = item;
-      break;
-    }
-  }
-  if (first === undefined) {
-    return '0';
-  }
+  const second = affixes.length > 1 && typeof affixes[1] === 'string' ? affixes[1] : undefined;
   const meta1 = getAffixVisualMeta(first);
   const slot1 = `${meta1.role}:${meta1.hash % 17}`;
   if (second === undefined) {
@@ -6200,17 +6186,15 @@ function drawCreatureWithSnapshot(
     renderTime = (animBucket / CREATURE_ANIM_STEPS) * CREATURE_ANIM_HALF_PERIOD_SEC;
   }
 
-  const safeClan = resolveSafeClan(safeCreatureProp<CreatureRenderSpec['clan']>(spec, 'clan', 'corrode'));
-  const safeElement = resolveSafeElement(safeCreatureProp<CreatureRenderSpec['element']>(spec, 'element', 'metal'));
-  const isBoss = safeCreatureProp<unknown>(spec, 'isBoss', false) ? 1 : 0;
-  const isLeft = safeCreatureProp<unknown>(spec, 'facing', 'right') === 'left' ? 1 : 0;
-  const undiscovered = Boolean(safeCreatureProp<unknown>(spec, 'undiscovered', false));
+  // R69-B9G ([R161-9]): `spec` is already validated and snapshotted by drawCreature() into
+  // SCRATCH_DRAW_SPEC (or a fresh clean snapshot on re-entrancy), so read fields directly.
+  const safeClan = spec.clan;
+  const safeElement = spec.element;
+  const isBoss = spec.isBoss ? 1 : 0;
+  const isLeft = spec.facing === 'left' ? 1 : 0;
+  const undiscovered = Boolean(spec.undiscovered);
   const renderSizeKey = Math.round(renderSize * 2);
-  const affixKey = buildCreatureAffixKey(
-    safeCreatureProp<readonly string[] | undefined>(spec, 'affixes', undefined),
-    undiscovered,
-    renderSize,
-  );
+  const affixKey = buildCreatureAffixKey(spec.affixes, undiscovered, renderSize);
   const key = `${safeSpeciesId.length}:${safeSpeciesId}|${safeClan}|${safeElement}|${isBoss}|${isLeft}|${undiscovered ? 1 : 0}|${renderSizeKey}|${lodTier}|${animBucket}|${scaleFactor}|${affixKey}`;
 
   const cached = CREATURE_BITMAP_CACHE.get(key);

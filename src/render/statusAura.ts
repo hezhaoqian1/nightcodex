@@ -97,23 +97,23 @@ const CORRODE_DROP_STROKE_95_STYLE = withAlpha(PALETTE.inkDeep, 0.95);
 const CORRODE_DROP_SPEC_95_STYLE = withAlpha(PALETTE.jadeBright, 0.95);
 const CORRODE_DROP_CALM_FILL_STYLE = withAlpha(PALETTE.clanCorrode, 0.55);
 const CORRODE_DROP_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.92);
-const CORRODE_DROP_CALM_SPEC_STYLE = withAlpha(PALETTE.jadeBright, 0.55 * 0.95);
+const CORRODE_DROP_CALM_SPEC_STYLE = withAlpha(PALETTE.jadeBright, 0.56);
 const CORRODE_BUBBLE_GLINT_85_STYLE = withAlpha(PALETTE.jadeBright, 0.85);
 const CORRODE_BUBBLE_CALM_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.9);
 const CORRODE_BUBBLE_CALM_STROKE_STYLE = withAlpha(PALETTE.clanCorrode, 0.55);
-const CORRODE_BUBBLE_CALM_GLINT_STYLE = withAlpha(PALETTE.jadeBright, 0.55 * 0.85);
+const CORRODE_BUBBLE_CALM_GLINT_STYLE = withAlpha(PALETTE.jadeBright, 0.56);
 
 const FLAME_OUTER_FILL_STYLE = withAlpha(PALETTE.elFire, 0.92);
 const FLAME_OUTER_FILL_CALM_STYLE = withAlpha(PALETTE.elFire, 0.58);
 const FLAME_OUTER_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.92);
-const FLAME_OUTER_STROKE_CALM_STYLE = withAlpha(PALETTE.inkDeep, 0.9);
+const FLAME_OUTER_STROKE_CALM_STYLE = withAlpha(PALETTE.inkDeep, 0.95);
 const FLAME_INNER_FILL_STYLE = withAlpha(PALETTE.amberBright, 0.95);
 const FLAME_INNER_FILL_CALM_STYLE = withAlpha(PALETTE.amberBright, 0.58);
 
 const EMBER_CINDER_STROKE_78_STYLE = withAlpha(PALETTE.inkDeep, 0.78);
 const EMBER_CINDER_CALM_AMBER_STYLE = withAlpha(PALETTE.amberBright, 0.55);
 const EMBER_CINDER_CALM_CLAN_STYLE = withAlpha(PALETTE.amberPrimary, 0.55);
-const EMBER_CINDER_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.9);
+const EMBER_CINDER_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.95);
 
 const SEAL_TABLET_AMBER_CALM_DENSE_STYLE = withAlpha(PALETTE.amberBright, 0.8);
 const SEAL_TABLET_CLAN_CALM_DENSE_STYLE = withAlpha(PALETTE.clanSeal, 0.8);
@@ -158,11 +158,11 @@ const WEAKNESS_CROWN_CALM_DENSE_STYLES: readonly string[] = Object.freeze([
   withAlpha(PALETTE.weaknessViolet, 0.68 + 1.0 * 0.12),
 ]);
 const WEAKNESS_INNER_DASH_STYLES: readonly string[] = Object.freeze([
-  withAlpha(PALETTE.weaknessViolet, 0.56 + 0.2 * 0.22),
-  withAlpha(PALETTE.weaknessViolet, 0.56 + 0.4 * 0.22),
-  withAlpha(PALETTE.weaknessViolet, 0.56 + 0.6 * 0.22),
-  withAlpha(PALETTE.weaknessViolet, 0.56 + 0.8 * 0.22),
-  withAlpha(PALETTE.weaknessViolet, 0.56 + 1.0 * 0.22),
+  withAlpha(PALETTE.weaknessViolet, 0.62 + 0.2 * 0.22),
+  withAlpha(PALETTE.weaknessViolet, 0.62 + 0.4 * 0.22),
+  withAlpha(PALETTE.weaknessViolet, 0.62 + 0.6 * 0.22),
+  withAlpha(PALETTE.weaknessViolet, 0.62 + 0.8 * 0.22),
+  withAlpha(PALETTE.weaknessViolet, 0.62 + 1.0 * 0.22),
 ]);
 const WEAKNESS_CHEV_FILL_STYLES: readonly string[] = Object.freeze([
   withAlpha(PALETTE.weaknessViolet, 0.92 + 0.2 * 0.08),
@@ -921,13 +921,23 @@ function drawShieldBarrierUnderlay(
 
     // 3. Inner dashed hexagonal crystalline backing ring (constant PALETTE.jadeBright + globalAlpha)
     ctx.strokeStyle = PALETTE.jadeBright;
-    ctx.lineWidth = Math.max(0.6, (isFront ? 1.15 : 0.85) * sizeFactor);
+    ctx.lineWidth = Math.max(
+      sizeFactor >= 0.75 ? 1.25 : 0.6,
+      (isFront ? 1.5 : 1.25) * sizeFactor,
+    );
     if (baseAlpha !== null) {
       writeSafeGlobalAlpha(ctx, baseAlpha * innerAlpha);
     }
     safeSetLineDash(ctx, DASH_SHIELD_FACET);
     traceHexagon(ctx, cx, cy, innerR);
     ctx.stroke();
+    // R69-B9G ([R161-5]): Reinforce low-shield non-calm inner hex to >=0.54 effective alpha
+    // (>=3.26:1 across all 13 vision models on #222E4A) without mutating locked stroke #2 alpha.
+    if (!calmMotion && innerAlpha < 0.54 && baseAlpha !== null) {
+      const boostAlpha = (0.54 - innerAlpha) / (1 - innerAlpha);
+      writeSafeGlobalAlpha(ctx, baseAlpha * boostAlpha);
+      ctx.stroke();
+    }
   } finally {
     safeSetLineDash(ctx, DASH_EMPTY);
     if (baseAlpha !== null) {
@@ -1776,7 +1786,7 @@ function drawWeaknessCrown(
   // At >= 3 stacks, reinforce fracture severity with an inner dashed amethyst arc (trimmed in dense 3+ stacks)
   if (stacks >= 3 && !dense) {
     ctx.strokeStyle = WEAKNESS_INNER_DASH_STYLES[stackIdx] ?? WEAKNESS_INNER_DASH_STYLES[2]!;
-    ctx.lineWidth = Math.max(0.7, (isFront ? 1.35 : 1.0) * sizeFactor);
+    ctx.lineWidth = Math.max(sizeFactor >= 0.75 ? 1.25 : 0.7, (isFront ? 1.35 : 1.25) * sizeFactor);
     safeSetLineDash(ctx, DASH_WEAKNESS_CROWN);
     try {
       traceEllipseArc(

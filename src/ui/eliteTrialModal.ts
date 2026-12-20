@@ -1454,6 +1454,9 @@ export function mountEliteTrialModal(
     }
   };
 
+  leaveBtn.addEventListener('click', onLeaveClick);
+  container.appendChild(backdrop);
+
   let attachedWindow: Window | null = null;
   {
     const win = getWindowSafe();
@@ -1468,9 +1471,6 @@ export function mountEliteTrialModal(
       }
     }
   }
-
-  leaveBtn.addEventListener('click', onLeaveClick);
-  container.appendChild(backdrop);
 
   function bindOptionClick(
     btn: HTMLButtonElement,

@@ -485,9 +485,12 @@ const clampBannerCenterY = (pos: number, halfH: number, minTopY: number, maxBotY
 const resolveBannerSafeBottomY = (h: number, halfH: number): number =>
   Math.max(BOSS_HUD_SAFE_TOP_Y + halfH * 2, resolveBattleBannerBottomY(h));
 
+const MAX_BOSS_TEXT_CACHE_LEN = 128;
+
 function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fontPx: number): number {
   if (text.length === 0) return 0;
-  let cache = WIDTH_CACHE.get(ctx);
+  const cacheableText = text.length <= MAX_BOSS_TEXT_CACHE_LEN;
+  let cache = cacheableText ? WIDTH_CACHE.get(ctx) : undefined;
   if (cache !== undefined) {
     const fontMap = cache.byFont.get(font);
     if (fontMap !== undefined) {
@@ -528,6 +531,10 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     let u = 0; for (let i = 0; i < text.length; i += 1) u += text.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
     return Math.ceil(u * Math.max(VIEWPORT.minFontPx, fontPx));
   }
+  const ceiled = Math.ceil(width);
+  if (!cacheableText) {
+    return ceiled;
+  }
   if (cache === undefined) {
     cache = { byFont: new Map(), size: 0 };
     WIDTH_CACHE.set(ctx, cache);
@@ -547,7 +554,6 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     targetMap = new Map();
     cache.byFont.set(font, targetMap);
   }
-  const ceiled = Math.ceil(width);
   if (!targetMap.has(text)) {
     cache.size += 1;
   }
@@ -771,7 +777,8 @@ function truncateToWidthCached(
   if (!Number.isFinite(maxW) || maxW <= 0 || text.length === 0) return EMPTY_TRUNC;
   const limit = Math.floor(maxW);
   if (limit <= 0) return EMPTY_TRUNC;
-  let entry = TRUNC_CACHE.get(ctx);
+  const cacheableText = text.length <= MAX_BOSS_TEXT_CACHE_LEN;
+  let entry = cacheableText ? TRUNC_CACHE.get(ctx) : undefined;
   if (entry !== undefined && entry.font === font && entry.src === text && entry.maxW === limit) {
     return entry;
   }
@@ -782,8 +789,9 @@ function truncateToWidthCached(
   if (ellW <= limit) {
     bestText = ellipsis;
     bestW = ellW;
+    // Cap binary search prefix on oversized inputs so O(log N) never allocates huge slices.
     let lo = 0;
-    let hi = text.length - 1;
+    let hi = Math.min(text.length - 1, MAX_BOSS_TEXT_CACHE_LEN * 2);
     while (lo <= hi) {
       const origMid = (lo + hi) >> 1;
       let end = origMid;
@@ -801,6 +809,9 @@ function truncateToWidthCached(
         hi = origMid - 1;
       }
     }
+  }
+  if (!cacheableText) {
+    return { text: bestText, width: bestW };
   }
   if (entry === undefined) {
     entry = { font, src: text, maxW: limit, text: bestText, width: bestW };
