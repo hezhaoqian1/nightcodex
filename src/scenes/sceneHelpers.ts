@@ -9244,41 +9244,86 @@ export interface ExploreLeadSwapGuardContext {
   readonly members?: readonly { readonly hp: number }[];
 }
 
+const MAX_EXPLORE_LEAD_SWAP_MEMBERS = 64;
+
 /**
  * Pure guard determining whether explore-phase `[1]/[2]/[3]` or party-slot lead swaps
  * are permitted (strictly blocked whenever any overlay/modal, battle entrance, pending
  * shrine/sanctuary, or invalid/already-active/fainted target slot is selected).
  */
 export function canDispatchExploreLeadSwap(ctx: ExploreLeadSwapGuardContext): boolean {
-  if (
-    ctx.isPreview ||
-    ctx.phase !== 'explore' ||
-    ctx.codexOpen ||
-    ctx.shrineOfferOpen ||
-    ctx.sanctuaryOpen ||
-    ctx.pactReplaceOpen ||
-    ctx.settlementOpen ||
-    ctx.hasPendingShrineOffer ||
-    ctx.hasPendingSanctuary ||
-    ctx.battleEntranceActive === true
-  ) {
+  if (ctx == null || typeof ctx !== 'object') {
     return false;
   }
-  if (ctx.targetIndex !== undefined && ctx.members !== undefined) {
+  try {
+    const isPreview = ctx.isPreview;
+    const phase = ctx.phase;
+    const codexOpen = ctx.codexOpen;
+    const shrineOfferOpen = ctx.shrineOfferOpen;
+    const sanctuaryOpen = ctx.sanctuaryOpen;
+    const pactReplaceOpen = ctx.pactReplaceOpen;
+    const settlementOpen = ctx.settlementOpen;
+    const hasPendingShrineOffer = ctx.hasPendingShrineOffer;
+    const hasPendingSanctuary = ctx.hasPendingSanctuary;
+    const battleEntranceActive = ctx.battleEntranceActive;
     if (
-      !Number.isInteger(ctx.targetIndex) ||
-      ctx.targetIndex < 0 ||
-      ctx.targetIndex >= ctx.members.length ||
-      ctx.targetIndex === ctx.activeIndex
+      isPreview ||
+      phase !== 'explore' ||
+      codexOpen ||
+      shrineOfferOpen ||
+      sanctuaryOpen ||
+      pactReplaceOpen ||
+      settlementOpen ||
+      hasPendingShrineOffer ||
+      hasPendingSanctuary ||
+      battleEntranceActive === true
     ) {
       return false;
     }
-    const target = ctx.members[ctx.targetIndex];
-    if (target == null || !Number.isFinite(target.hp) || target.hp <= 0) {
+
+    const targetIndex = ctx.targetIndex;
+    const activeIndex = ctx.activeIndex;
+    const members = ctx.members;
+
+    if (members !== undefined && !Array.isArray(members)) {
       return false;
     }
+    if (targetIndex !== undefined) {
+      if (
+        typeof targetIndex !== 'number' ||
+        !Number.isInteger(targetIndex) ||
+        targetIndex < 0 ||
+        targetIndex >= MAX_EXPLORE_LEAD_SWAP_MEMBERS ||
+        targetIndex === activeIndex
+      ) {
+        return false;
+      }
+      if (members !== undefined) {
+        const rawLen = members.length;
+        const boundedLen =
+          typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+            ? Math.min(Math.floor(rawLen), MAX_EXPLORE_LEAD_SWAP_MEMBERS)
+            : 0;
+        if (
+          targetIndex >= boundedLen ||
+          !Object.prototype.hasOwnProperty.call(members, targetIndex)
+        ) {
+          return false;
+        }
+        const target = members[targetIndex];
+        if (target == null || typeof target !== 'object') {
+          return false;
+        }
+        const hp = target.hp;
+        if (typeof hp !== 'number' || !Number.isFinite(hp) || hp <= 0) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
 
 export type RoamerScoutTone = 'advantage' | 'danger' | 'neutral';
@@ -9344,24 +9389,89 @@ export interface NearbyRoamerScoutView {
 }
 
 const DEFAULT_ROAMER_SCOUT_MAX_RANGE = 6;
-const SPECIES_LOOKUP_CACHE = new WeakMap<ContentPack, ReadonlyMap<string, SpeciesDef>>();
+const MAX_ROAMER_SCOUT_ENCOUNTERS = 128;
+const MAX_ROAMER_SCOUT_PARTY_MEMBERS = 64;
+const MAX_ROAMER_SCOUT_CODEX_IDS = 512;
+const MAX_ROAMER_SCOUT_SPECIES_ENTRIES = 512;
+const SPECIES_LOOKUP_CACHE = new WeakMap<
+  readonly SpeciesDef[],
+  ReadonlyMap<string, SpeciesDef>
+>();
 
-function buildSpeciesLookup(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
-  if (!content || !Array.isArray(content.species)) {
+function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
+  if (content == null || (typeof content !== 'object' && typeof content !== 'function')) {
     return null;
   }
-  const cached = SPECIES_LOOKUP_CACHE.get(content);
+  const species = content.species;
+  if (!Array.isArray(species)) {
+    return null;
+  }
+  const cached = SPECIES_LOOKUP_CACHE.get(species);
   if (cached !== undefined) {
     return cached;
   }
   const map = new Map<string, SpeciesDef>();
-  for (const sp of content.species) {
-    if (sp != null && typeof sp.id === 'string' && sp.id.length > 0) {
-      map.set(sp.id, sp);
+  const rawLen = species.length;
+  const scanCap =
+    typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.min(Math.floor(rawLen), MAX_ROAMER_SCOUT_SPECIES_ENTRIES)
+      : 0;
+  let canCache =
+    typeof rawLen === 'number' &&
+    Number.isInteger(rawLen) &&
+    rawLen >= 0 &&
+    rawLen <= MAX_ROAMER_SCOUT_SPECIES_ENTRIES &&
+    Object.isFrozen(species);
+  for (let i = 0; i < scanCap; i += 1) {
+    if (canCache) {
+      const elemDesc = Object.getOwnPropertyDescriptor(species, i);
+      if (elemDesc === undefined) {
+        canCache = false;
+        continue;
+      }
+      if (!('value' in elemDesc) || elemDesc.writable || elemDesc.configurable) {
+        canCache = false;
+      }
+    } else if (!Object.prototype.hasOwnProperty.call(species, i)) {
+      continue;
+    }
+    const sp = species[i];
+    if (sp != null && typeof sp === 'object') {
+      if (canCache) {
+        if (!Object.isFrozen(sp)) {
+          canCache = false;
+        } else {
+          const idDesc = Object.getOwnPropertyDescriptor(sp, 'id');
+          if (
+            idDesc === undefined ||
+            !('value' in idDesc) ||
+            idDesc.writable ||
+            idDesc.configurable
+          ) {
+            canCache = false;
+          }
+        }
+      }
+      const id = sp.id;
+      if (typeof id === 'string' && id.length > 0) {
+        map.set(id, sp);
+      }
+    } else {
+      canCache = false;
     }
   }
-  SPECIES_LOOKUP_CACHE.set(content, map);
+  if (canCache) {
+    SPECIES_LOOKUP_CACHE.set(species, map);
+  }
   return map;
+}
+
+function buildSpeciesLookup(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
+  try {
+    return buildSpeciesLookupStrict(content);
+  } catch {
+    return null;
+  }
 }
 
 function fallbackElementForSpeciesId(speciesId: string): ElementId {
@@ -9372,36 +9482,42 @@ function fallbackElementForSpeciesId(speciesId: string): ElementId {
   return 'metal';
 }
 
-function isRoamerTileVisible(
-  pos: Point2D,
-  input: Pick<NearbyRoamerScoutInput, 'width' | 'height' | 'visible' | 'fog' | 'isTileVisible'>,
+function isRoamerTileVisibleSnapshot(
+  rawX: number,
+  rawY: number,
+  x: number,
+  y: number,
+  isTileVisibleFn: ((pos: Point2D) => boolean) | null,
+  gridWidth: number,
+  gridHeight: number,
+  fogGrid: readonly FogState[] | null,
+  fogGridLen: number,
+  visibleGrid: readonly boolean[] | null,
+  visibleGridLen: number,
 ): boolean {
-  if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+  if (isTileVisibleFn !== null) {
+    return isTileVisibleFn({ x: rawX, y: rawY }) === true;
+  }
+  if (x < 0 || y < 0 || x >= gridWidth || y >= gridHeight) {
     return false;
   }
-  if (typeof input.isTileVisible === 'function') {
-    return input.isTileVisible(pos) === true;
-  }
-  const x = Math.floor(pos.x);
-  const y = Math.floor(pos.y);
-  const width =
-    input.width !== undefined && Number.isFinite(input.width) ? Math.floor(input.width) : 0;
-  const gridLen = input.fog?.length ?? input.visible?.length ?? 0;
-  const height =
-    input.height !== undefined && Number.isFinite(input.height)
-      ? Math.floor(input.height)
-      : width > 0
-        ? Math.floor(gridLen / width)
-        : 0;
-  if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= width || y >= height) {
+  const idx = y * gridWidth + x;
+  if (!Number.isSafeInteger(idx) || idx < 0) {
     return false;
   }
-  const idx = y * width + x;
-  if (input.fog !== undefined) {
-    return input.fog[idx] === 'visible';
+  if (fogGrid !== null) {
+    return (
+      idx < fogGridLen &&
+      Object.prototype.hasOwnProperty.call(fogGrid, idx) &&
+      fogGrid[idx] === 'visible'
+    );
   }
-  if (input.visible !== undefined) {
-    return input.visible[idx] === true;
+  if (visibleGrid !== null) {
+    return (
+      idx < visibleGridLen &&
+      Object.prototype.hasOwnProperty.call(visibleGrid, idx) &&
+      visibleGrid[idx] === true
+    );
   }
   return false;
 }
@@ -9410,27 +9526,51 @@ function isSpeciesDiscoveredForScout(
   speciesId: string,
   codex: NearbyRoamerScoutCodexInput | undefined,
 ): boolean {
-  if (!codex || speciesId.length === 0) {
+  if (codex == null || typeof codex !== 'object' || speciesId.length === 0) {
     return false;
   }
   const ids = codex.discoveredSpeciesIds;
   if (ids !== undefined) {
     if (Array.isArray(ids)) {
-      return ids.includes(speciesId);
+      const rawLen = ids.length;
+      const scanCap =
+        typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+          ? Math.min(Math.floor(rawLen), MAX_ROAMER_SCOUT_CODEX_IDS)
+          : 0;
+      for (let i = 0; i < scanCap; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(ids, i)) {
+          continue;
+        }
+        if (ids[i] === speciesId) {
+          return true;
+        }
+      }
+      return false;
     }
-    if (typeof (ids as ReadonlySet<string>).has === 'function') {
-      return (ids as ReadonlySet<string>).has(speciesId);
+    if (ids !== null && typeof ids === 'object') {
+      const hasFn = (ids as ReadonlySet<string>).has;
+      if (typeof hasFn === 'function') {
+        return hasFn.call(ids, speciesId) === true;
+      }
     }
     return false;
   }
   const entries = codex.entries;
   if (
-    entries !== undefined &&
-    entries !== null &&
+    entries != null &&
+    typeof entries === 'object' &&
     Object.prototype.hasOwnProperty.call(entries, speciesId)
   ) {
     const entry = entries[speciesId];
-    return entry !== undefined && (entry.seenCount > 0 || entry.pactedCount > 0);
+    if (entry == null || typeof entry !== 'object') {
+      return false;
+    }
+    const seenCount = entry.seenCount;
+    const pactedCount = entry.pactedCount;
+    return (
+      (typeof seenCount === 'number' && Number.isFinite(seenCount) && seenCount > 0) ||
+      (typeof pactedCount === 'number' && Number.isFinite(pactedCount) && pactedCount > 0)
+    );
   }
   return false;
 }
@@ -9445,171 +9585,376 @@ function isSpeciesDiscoveredForScout(
 export function resolveNearbyRoamerScout(
   input: NearbyRoamerScoutInput,
 ): NearbyRoamerScoutView | null {
-  if (input.phase !== 'explore' || input.modalOpen === true) {
+  if (input == null || typeof input !== 'object') {
     return null;
   }
-  if (!Number.isFinite(input.playerPos.x) || !Number.isFinite(input.playerPos.y)) {
-    return null;
-  }
-  const members = input.party?.members;
-  if (!Array.isArray(members) || members.length === 0) {
-    return null;
-  }
-  let hasAnyLivingAlly = false;
-  for (let i = 0; i < members.length; i += 1) {
-    const m = members[i];
-    if (m != null && Number.isFinite(m.hp) && m.hp > 0) {
+  try {
+    const phase = input.phase;
+    const modalOpen = input.modalOpen;
+    if (phase !== 'explore' || modalOpen === true) {
+      return null;
+    }
+    const playerPos = input.playerPos;
+    if (playerPos == null || typeof playerPos !== 'object') {
+      return null;
+    }
+    const rawPx = playerPos.x;
+    const rawPy = playerPos.y;
+    if (
+      typeof rawPx !== 'number' ||
+      !Number.isFinite(rawPx) ||
+      typeof rawPy !== 'number' ||
+      !Number.isFinite(rawPy)
+    ) {
+      return null;
+    }
+
+    const party = input.party;
+    if (party == null || typeof party !== 'object') {
+      return null;
+    }
+    const members = party.members;
+    if (!Array.isArray(members)) {
+      return null;
+    }
+    const rawMembersLen = members.length;
+    const memberScanCap =
+      typeof rawMembersLen === 'number' && Number.isFinite(rawMembersLen) && rawMembersLen > 0
+        ? Math.min(Math.floor(rawMembersLen), MAX_ROAMER_SCOUT_PARTY_MEMBERS)
+        : 0;
+    if (memberScanCap === 0) {
+      return null;
+    }
+    const rawActiveIndex = party.activeIndex;
+    const safeActiveIndex =
+      typeof rawActiveIndex === 'number' &&
+      Number.isInteger(rawActiveIndex) &&
+      rawActiveIndex >= 0 &&
+      rawActiveIndex < memberScanCap
+        ? rawActiveIndex
+        : -1;
+
+    let hasAnyLivingAlly = false;
+    let activeLiving = false;
+    let activeLivingElement: ElementId | null = null;
+    let firstLivingSlotNumber: number | null = null;
+    let counterForMetal: number | null = null;
+    let counterForWood: number | null = null;
+    let counterForEarth: number | null = null;
+    let counterForWater: number | null = null;
+    let counterForFire: number | null = null;
+
+    for (let i = 0; i < memberScanCap; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(members, i)) {
+        continue;
+      }
+      const m = members[i];
+      if (m == null || typeof m !== 'object') {
+        continue;
+      }
+      const hp = m.hp;
+      if (typeof hp !== 'number' || !Number.isFinite(hp) || hp <= 0) {
+        continue;
+      }
       hasAnyLivingAlly = true;
-      break;
+      const rawEl: unknown = m.element;
+      const safeEl = isValidElementId(rawEl) ? rawEl : null;
+      if (i === safeActiveIndex) {
+        activeLiving = true;
+        activeLivingElement = safeEl;
+      } else {
+        const slotNum = i + 1;
+        if (firstLivingSlotNumber === null) {
+          firstLivingSlotNumber = slotNum;
+        }
+        if (safeEl !== null) {
+          const advTarget = WUXING_ADVANTAGE_TARGET[safeEl];
+          if (advTarget === 'metal' && counterForMetal === null) {
+            counterForMetal = slotNum;
+          } else if (advTarget === 'wood' && counterForWood === null) {
+            counterForWood = slotNum;
+          } else if (advTarget === 'earth' && counterForEarth === null) {
+            counterForEarth = slotNum;
+          } else if (advTarget === 'water' && counterForWater === null) {
+            counterForWater = slotNum;
+          } else if (advTarget === 'fire' && counterForFire === null) {
+            counterForFire = slotNum;
+          }
+        }
+      }
     }
-  }
-  if (!hasAnyLivingAlly) {
-    return null;
-  }
+    if (!hasAnyLivingAlly) {
+      return null;
+    }
 
-  const maxRange =
-    input.maxRange !== undefined && Number.isFinite(input.maxRange)
-      ? Math.max(0, Math.floor(input.maxRange))
-      : DEFAULT_ROAMER_SCOUT_MAX_RANGE;
-  const px = Math.floor(input.playerPos.x);
-  const py = Math.floor(input.playerPos.y);
+    const encounters = input.encounters;
+    if (!Array.isArray(encounters)) {
+      return null;
+    }
+    const rawEncLen = encounters.length;
+    const encScanCap =
+      typeof rawEncLen === 'number' && Number.isFinite(rawEncLen) && rawEncLen > 0
+        ? Math.min(Math.floor(rawEncLen), MAX_ROAMER_SCOUT_ENCOUNTERS)
+        : 0;
+    if (encScanCap === 0) {
+      return null;
+    }
 
-  let bestEnc: RoamerScoutEncounterCandidate | null = null;
-  let bestDist = Number.MAX_SAFE_INTEGER;
-  let bestChasing = false;
+    const rawMaxRange = input.maxRange;
+    const maxRange =
+      typeof rawMaxRange === 'number' && Number.isFinite(rawMaxRange)
+        ? Math.max(0, Math.floor(rawMaxRange))
+        : DEFAULT_ROAMER_SCOUT_MAX_RANGE;
+    const px = Math.floor(rawPx);
+    const py = Math.floor(rawPy);
 
-  const encounters = input.encounters;
-  for (let i = 0; i < encounters.length; i += 1) {
-    const enc = encounters[i];
-    if (!enc || enc.resolved === true) {
-      continue;
+    const rawIsTileVisible = input.isTileVisible;
+    const isTileVisibleFn = typeof rawIsTileVisible === 'function' ? rawIsTileVisible : null;
+    const rawWidth = input.width;
+    const rawHeight = input.height;
+    const rawFog = input.fog;
+    const rawVisible = input.visible;
+
+    let fogGrid: readonly FogState[] | null = null;
+    let fogGridLen = 0;
+    let visibleGrid: readonly boolean[] | null = null;
+    let visibleGridLen = 0;
+    let gridWidth = 0;
+    let gridHeight = 0;
+
+    if (isTileVisibleFn === null) {
+      if (rawFog !== undefined) {
+        if (!Array.isArray(rawFog)) {
+          return null;
+        }
+        fogGrid = rawFog;
+        const rawLen = rawFog.length;
+        fogGridLen =
+          typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+            ? Math.floor(rawLen)
+            : 0;
+      } else if (rawVisible !== undefined) {
+        if (!Array.isArray(rawVisible)) {
+          return null;
+        }
+        visibleGrid = rawVisible;
+        const rawLen = rawVisible.length;
+        visibleGridLen =
+          typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+            ? Math.floor(rawLen)
+            : 0;
+      } else {
+        return null;
+      }
+      gridWidth =
+        typeof rawWidth === 'number' && Number.isFinite(rawWidth) ? Math.floor(rawWidth) : 0;
+      const gridLen = fogGrid !== null ? fogGridLen : visibleGridLen;
+      gridHeight =
+        typeof rawHeight === 'number' && Number.isFinite(rawHeight)
+          ? Math.floor(rawHeight)
+          : gridWidth > 0
+            ? Math.floor(gridLen / gridWidth)
+            : 0;
+      if (gridWidth <= 0 || gridHeight <= 0) {
+        return null;
+      }
     }
-    if (!isRoamerTileVisible(enc.pos, input)) {
-      continue;
-    }
-    const dist = Math.abs(Math.floor(enc.pos.x) - px) + Math.abs(Math.floor(enc.pos.y) - py);
-    if (!Number.isFinite(dist) || dist > maxRange) {
-      continue;
-    }
-    const isChasing = enc.aiState === 'chasing' || enc.chasing === true;
-    const isBetter =
-      bestEnc === null ||
-      (isChasing && !bestChasing) ||
-      (isChasing === bestChasing && dist < bestDist);
-    if (isBetter) {
-      bestEnc = enc;
+
+    let hasBest = false;
+    let bestId = '';
+    let bestSpeciesId = '';
+    let bestRawX = 0;
+    let bestRawY = 0;
+    let bestTier: EncounterTier = 'common';
+    let bestElement: unknown = undefined;
+    let bestDist = Number.MAX_SAFE_INTEGER;
+    let bestChasing = false;
+
+    for (let i = 0; i < encScanCap; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(encounters, i)) {
+        continue;
+      }
+      const enc = encounters[i];
+      if (enc == null || typeof enc !== 'object') {
+        continue;
+      }
+      if (enc.resolved === true) {
+        continue;
+      }
+      const encPos = enc.pos;
+      if (encPos == null || typeof encPos !== 'object') {
+        continue;
+      }
+      const rawEx = encPos.x;
+      const rawEy = encPos.y;
+      if (
+        typeof rawEx !== 'number' ||
+        !Number.isFinite(rawEx) ||
+        typeof rawEy !== 'number' ||
+        !Number.isFinite(rawEy)
+      ) {
+        continue;
+      }
+      const ex = Math.floor(rawEx);
+      const ey = Math.floor(rawEy);
+      if (
+        !isRoamerTileVisibleSnapshot(
+          rawEx,
+          rawEy,
+          ex,
+          ey,
+          isTileVisibleFn,
+          gridWidth,
+          gridHeight,
+          fogGrid,
+          fogGridLen,
+          visibleGrid,
+          visibleGridLen,
+        )
+      ) {
+        continue;
+      }
+      const dist = Math.abs(ex - px) + Math.abs(ey - py);
+      if (!Number.isFinite(dist) || dist > maxRange) {
+        continue;
+      }
+      const aiState = enc.aiState;
+      const isChasing = aiState === 'chasing' || enc.chasing === true;
+      const isBetter =
+        !hasBest ||
+        (isChasing && !bestChasing) ||
+        (isChasing === bestChasing && dist < bestDist);
+      if (!isBetter) {
+        continue;
+      }
+      const rawId = enc.id;
+      const rawSpeciesId = enc.speciesId;
+      if (typeof rawId !== 'string' || typeof rawSpeciesId !== 'string') {
+        continue;
+      }
+      const rawTier = enc.tier;
+      const safeTier: EncounterTier =
+        rawTier === 'boss' || rawTier === 'elite' || rawTier === 'common' ? rawTier : 'common';
+      const rawElement = enc.element;
+
+      hasBest = true;
+      bestId = rawId;
+      bestSpeciesId = rawSpeciesId;
+      bestRawX = rawEx;
+      bestRawY = rawEy;
+      bestTier = safeTier;
+      bestElement = rawElement;
       bestDist = dist;
       bestChasing = isChasing;
     }
-  }
 
-  if (bestEnc === null) {
+    if (!hasBest) {
+      return null;
+    }
+
+    const content = input.content;
+    const codex = input.codex;
+    const speciesLookup = buildSpeciesLookupStrict(content);
+    const speciesDef = speciesLookup?.get(bestSpeciesId);
+    const rawSpeciesElement: unknown =
+      speciesDef != null && typeof speciesDef === 'object' ? speciesDef.element : undefined;
+    const roamerElement: ElementId = isValidElementId(rawSpeciesElement)
+      ? rawSpeciesElement
+      : isValidElementId(bestElement)
+        ? bestElement
+        : fallbackElementForSpeciesId(bestSpeciesId);
+    const discovered = isSpeciesDiscoveredForScout(bestSpeciesId, codex);
+    const rawSpeciesName: unknown =
+      discovered && speciesDef != null && typeof speciesDef === 'object'
+        ? speciesDef.name
+        : undefined;
+    const displayName = discovered
+      ? typeof rawSpeciesName === 'string' && rawSpeciesName.length > 0
+        ? rawSpeciesName
+        : bestSpeciesId.trim().length > 0
+          ? bestSpeciesId
+          : '未知异兽'
+      : '未知异兽';
+    const elementLabel = `${ELEMENT_LABELS[roamerElement]}行`;
+
+    const counterSlotNumber =
+      roamerElement === 'metal'
+        ? counterForMetal
+        : roamerElement === 'wood'
+          ? counterForWood
+          : roamerElement === 'earth'
+            ? counterForEarth
+            : roamerElement === 'water'
+              ? counterForWater
+              : counterForFire;
+
+    const leadCountersRoamer =
+      activeLiving &&
+      activeLivingElement !== null &&
+      WUXING_ADVANTAGE_TARGET[activeLivingElement] === roamerElement;
+    const roamerCountersLead =
+      activeLiving &&
+      activeLivingElement !== null &&
+      WUXING_ADVANTAGE_TARGET[roamerElement] === activeLivingElement;
+
+    let matchup: WuXingRelation;
+    let tone: RoamerScoutTone;
+    let matchupTag: string;
+
+    if (!activeLiving) {
+      matchup = 'neutral';
+      tone = 'danger';
+      matchupTag =
+        counterSlotNumber !== null
+          ? `领队倒下 · 按[${counterSlotNumber}]换克制`
+          : firstLivingSlotNumber !== null
+            ? `领队倒下 · 按[${firstLivingSlotNumber}]换首发`
+            : '领队倒下';
+    } else if (leadCountersRoamer) {
+      matchup = 'advantage';
+      tone = 'advantage';
+      matchupTag = '领队克敌 ▲';
+    } else if (roamerCountersLead) {
+      matchup = 'disadvantage';
+      tone = 'danger';
+      matchupTag =
+        counterSlotNumber !== null ? `遭克 · 按[${counterSlotNumber}]换克制` : '领队遭克 ▼';
+    } else {
+      matchup = 'neutral';
+      tone = 'neutral';
+      matchupTag =
+        counterSlotNumber !== null ? `可按[${counterSlotNumber}]切克制首发` : '五行平势';
+    }
+
+    const isBoss = bestTier === 'boss';
+    const label = isBoss
+      ? `镇守 · ${displayName} · ${elementLabel} · ${matchupTag}`
+      : `${displayName} · ${elementLabel} · ${matchupTag}`;
+
+    return {
+      encounterId: bestId,
+      speciesId: bestSpeciesId,
+      pos: {
+        x: bestRawX === 0 ? 0 : bestRawX,
+        y: bestRawY === 0 ? 0 : bestRawY,
+      },
+      distance: bestDist,
+      tier: bestTier,
+      isBoss,
+      isChasing: bestChasing,
+      discovered,
+      displayName,
+      element: roamerElement,
+      elementLabel,
+      matchup,
+      tone,
+      counterSlotNumber,
+      matchupTag,
+      label,
+    };
+  } catch {
     return null;
   }
-
-  const speciesLookup = buildSpeciesLookup(input.content);
-  const speciesDef = speciesLookup?.get(bestEnc.speciesId);
-  const roamerElement: ElementId =
-    speciesDef?.element ??
-    (getWuXingAdvantageTarget(bestEnc.element) !== undefined
-      ? bestEnc.element!
-      : fallbackElementForSpeciesId(bestEnc.speciesId));
-  const discovered = isSpeciesDiscoveredForScout(bestEnc.speciesId, input.codex);
-  const displayName = discovered
-    ? speciesDef?.name ?? (bestEnc.speciesId.trim().length > 0 ? bestEnc.speciesId : '未知异兽')
-    : '未知异兽';
-  const elementLabel = `${ELEMENT_LABELS[roamerElement]}行`;
-
-  const activeIndex = input.party.activeIndex;
-  const activeMember = members[activeIndex];
-  const activeLiving =
-    activeMember != null && Number.isFinite(activeMember.hp) && activeMember.hp > 0
-      ? activeMember
-      : null;
-
-  let counterSlotNumber: number | null = null;
-  for (let i = 0; i < members.length; i += 1) {
-    if (i === activeIndex) {
-      continue;
-    }
-    const bench = members[i];
-    if (!bench || !Number.isFinite(bench.hp) || bench.hp <= 0) {
-      continue;
-    }
-    if (getWuXingAdvantageTarget(bench.element) === roamerElement) {
-      counterSlotNumber = i + 1;
-      break;
-    }
-  }
-
-  const leadCountersRoamer =
-    activeLiving !== null && getWuXingAdvantageTarget(activeLiving.element) === roamerElement;
-  const roamerCountersLead =
-    activeLiving !== null && getWuXingAdvantageTarget(roamerElement) === activeLiving.element;
-
-  let matchup: WuXingRelation;
-  let tone: RoamerScoutTone;
-  let matchupTag: string;
-
-  if (activeLiving === null) {
-    let firstLivingSlotNumber: number | null = null;
-    for (let i = 0; i < members.length; i += 1) {
-      if (i === activeIndex) {
-        continue;
-      }
-      const bench = members[i];
-      if (bench != null && Number.isFinite(bench.hp) && bench.hp > 0) {
-        firstLivingSlotNumber = i + 1;
-        break;
-      }
-    }
-    matchup = 'neutral';
-    tone = 'danger';
-    matchupTag =
-      counterSlotNumber !== null
-        ? `领队倒下 · 按[${counterSlotNumber}]换克制`
-        : firstLivingSlotNumber !== null
-          ? `领队倒下 · 按[${firstLivingSlotNumber}]换首发`
-          : '领队倒下';
-  } else if (leadCountersRoamer) {
-    matchup = 'advantage';
-    tone = 'advantage';
-    matchupTag = '领队克敌 ▲';
-  } else if (roamerCountersLead) {
-    matchup = 'disadvantage';
-    tone = 'danger';
-    matchupTag =
-      counterSlotNumber !== null ? `遭克 · 按[${counterSlotNumber}]换克制` : '领队遭克 ▼';
-  } else {
-    matchup = 'neutral';
-    tone = 'neutral';
-    matchupTag =
-      counterSlotNumber !== null ? `可按[${counterSlotNumber}]切克制首发` : '五行平势';
-  }
-
-  const isBoss = bestEnc.tier === 'boss';
-  const label = isBoss
-    ? `镇守 · ${displayName} · ${elementLabel} · ${matchupTag}`
-    : `${displayName} · ${elementLabel} · ${matchupTag}`;
-
-  return {
-    encounterId: bestEnc.id,
-    speciesId: bestEnc.speciesId,
-    pos: bestEnc.pos,
-    distance: bestDist,
-    tier: bestEnc.tier,
-    isBoss,
-    isChasing: bestChasing,
-    discovered,
-    displayName,
-    element: roamerElement,
-    elementLabel,
-    matchup,
-    tone,
-    counterSlotNumber,
-    matchupTag,
-    label,
-  };
 }
 
 export interface RoamerScoutPillRectInput {

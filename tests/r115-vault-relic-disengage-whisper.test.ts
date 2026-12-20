@@ -860,8 +860,8 @@ describe('[R114-Play-1][P1] Shrine relic-gain whisper preserves concrete numbers
 // 4. [R115-Play-4][P2] Unified Chase Whisper Spacing Within 277px Width Budget
 // =============================================================================
 
-describe('[R115-Play-4][P2] Unified chase whisper coordinate & distance spacing across equal-width pursuers', () => {
-  it('uses unified spaced 追击至 (x, y) · 距 d 格 for 4-char unseen elite/boss and common pursuers while staying <= 277px', () => {
+describe('[R115-Play-4][P2] Unified chase whisper bearing & distance spacing across equal-width pursuers', () => {
+  it('uses unified spaced 自<方位>逼近 · 距 d 格 (zero raw coords) for 4-char unseen elite/boss and common pursuers while staying <= 277px', () => {
     const base = createExploreBase(16780);
     const width = 44;
     const height = 24;
@@ -881,6 +881,7 @@ describe('[R115-Play-4][P2] Unified chase whisper coordinate & distance spacing 
       readonly tier: 'common' | 'elite' | 'boss';
       readonly expectedName: string;
       readonly pos: { readonly x: number; readonly y: number };
+      readonly expectedBearing: string;
       readonly expectedDist: number;
     }> = [
       {
@@ -889,6 +890,7 @@ describe('[R115-Play-4][P2] Unified chase whisper coordinate & distance spacing 
         tier: 'common',
         expectedName: '未知夜兽',
         pos: { x: 32, y: 19 },
+        expectedBearing: '南侧',
         expectedDist: 5,
       },
       {
@@ -897,6 +899,7 @@ describe('[R115-Play-4][P2] Unified chase whisper coordinate & distance spacing 
         tier: 'elite',
         expectedName: '未知精锐',
         pos: { x: 38, y: 14 },
+        expectedBearing: '东侧',
         expectedDist: 6,
       },
       {
@@ -905,6 +908,7 @@ describe('[R115-Play-4][P2] Unified chase whisper coordinate & distance spacing 
         tier: 'boss',
         expectedName: '未知镇守',
         pos: { x: 38, y: 14 },
+        expectedBearing: '东侧',
         expectedDist: 6,
       },
     ];
@@ -954,8 +958,9 @@ describe('[R115-Play-4][P2] Unified chase whisper coordinate & distance spacing 
       );
       assertCleanCopy(vm.latestEventLine, tc.label);
       expect(vm.latestEventLine).toBe(
-        `#${tc.tick} ${tc.expectedName} 追击至 (${tc.pos.x}, ${tc.pos.y}) · 距 ${tc.expectedDist} 格`,
+        `#${tc.tick} ${tc.expectedName} 自${tc.expectedBearing}逼近 · 距 ${tc.expectedDist} 格`,
       );
+      expect(vm.latestEventLine).not.toMatch(/\(\s*\d+\s*,\s*\d+\s*\)/);
       expect(estimateMono12WidthPx(vm.latestEventLine!)).toBeLessThanOrEqual(277);
     }
 

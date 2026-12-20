@@ -2296,6 +2296,16 @@ export async function runBaseCampCampaign(
         );
       }
 
+      // [R148-Play-2] Clean query-free campaign URL MUST NOT gain a spurious `?seed=` param on embark.
+      if (!/[?&]seed=/i.test(bootUrl)) {
+        const embarkSearch = await page.evaluate<string>('String(window.location.search || "")');
+        if (/[?&]seed=/i.test(embarkSearch)) {
+          embarkErrors.push(
+            `[${label}/run2-embark] [R148-Play-2] clean query-free URL leaked ?seed= after embark: search="${embarkSearch}"`,
+          );
+        }
+      }
+
       if (embarkErrors.length > 0) {
         return {
           embarkRunSave: loadedSave,

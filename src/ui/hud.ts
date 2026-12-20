@@ -122,6 +122,7 @@ const MINIMAP_LEGEND_ALTAR = 4;
 const MINIMAP_LEGEND_ELITE = 8;
 const MINIMAP_LEGEND_SECRET = 16;
 const MINIMAP_LEGEND_HEARTH = 32;
+const MINIMAP_LEGEND_BRAZIER = 64;
 
 const MAX_MINIMAP_COURTYARD_HEARTHS = 64;
 // Flat numeric stride [hx, hy, stateCode(1=dim,2=kindled,3=embers), revealed(0|1)] for 0-alloc minimap hearth sync
@@ -131,6 +132,15 @@ const MINIMAP_HEARTH_STATE_KINDLED = 2;
 const MINIMAP_HEARTH_STATE_EMBERS = 3;
 const MINIMAP_HEARTH_DIM_STONE = '#C4D0E8';
 const MINIMAP_HEARTH_KINDLED_HALO = withAlpha(PALETTE.amberBright, 0.36);
+
+const MAX_MINIMAP_STELE_BRAZIERS = 64;
+// Flat numeric stride [bx, by, stateCode(1=unlit,2=lit,3=spent), revealed(0|1)] for 0-alloc minimap brazier sync
+const MINIMAP_BRAZIER_STRIDE = 4;
+const MINIMAP_BRAZIER_STATE_UNLIT = 1;
+const MINIMAP_BRAZIER_STATE_LIT = 2;
+const MINIMAP_BRAZIER_STATE_SPENT = 3;
+const MINIMAP_BRAZIER_UNLIT_STONE = '#C4D0E8';
+const MINIMAP_BRAZIER_LIT_HALO = withAlpha(PALETTE.amberBright, 0.36);
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
@@ -160,6 +170,8 @@ let minimapWalkableGridScratch = new Uint8Array(0);
 const minimapMarkedCellsScratch: MinimapCellView[] = [];
 const minimapHearthsHashScratch: number[] = [];
 const minimapHearthsRenderScratch: number[] = [];
+const minimapBraziersHashScratch: number[] = [];
+const minimapBraziersRenderScratch: number[] = [];
 
 const EMPTY_RELIC_COUNT_LABEL = '0 件 · 探古坛';
 const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可择一启封';
@@ -482,6 +494,28 @@ function formatBattleLogFallbackLabel(kind: unknown, value: unknown): string {
   }
 }
 
+const MAX_HUD_ACTIVE_SKILLS = 16;
+const MAX_HUD_BATTLE_UNITS = 16;
+const MAX_HUD_CODEX_ENTRIES = 512;
+const MAX_HUD_RELIC_SYNERGIES = 64;
+const MAX_HUD_RELICS = 256;
+const MAX_HUD_RELIC_TAGS = 16;
+const MAX_HUD_BONUS_DETAILS = 32;
+const MAX_HUD_BATTLE_LOG_EVENTS = 256;
+const MAX_HUD_UNIT_STATUSES = 32;
+const MAX_HUD_UNIT_AFFIXES = 16;
+
+function safeBoundedLength(arr: readonly unknown[], cap: number): number {
+  try {
+    const rawLen = arr.length;
+    return typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.min(cap, Math.floor(rawLen))
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function resolveBattleUnitName(battle: BattleView, unitId: unknown): string {
   if (typeof unitId !== 'string') {
     return '';
@@ -490,9 +524,14 @@ function resolveBattleUnitName(battle: BattleView, unitId: unknown): string {
   if (targetId.length === 0) {
     return '';
   }
-  if (Array.isArray(battle.allies)) {
-    for (let i = 0; i < battle.allies.length; i += 1) {
-      const unit = battle.allies[i];
+  const allies = battle.allies;
+  if (Array.isArray(allies)) {
+    const allyLimit = safeBoundedLength(allies, MAX_HUD_BATTLE_UNITS);
+    for (let i = 0; i < allyLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(allies, i)) {
+        continue;
+      }
+      const unit = allies[i];
       if (unit != null && unit.instanceId === targetId && typeof unit.name === 'string') {
         const trimmed = unit.name.trim();
         if (trimmed.length > 0) {
@@ -501,9 +540,14 @@ function resolveBattleUnitName(battle: BattleView, unitId: unknown): string {
       }
     }
   }
-  if (Array.isArray(battle.foes)) {
-    for (let i = 0; i < battle.foes.length; i += 1) {
-      const unit = battle.foes[i];
+  const foes = battle.foes;
+  if (Array.isArray(foes)) {
+    const foeLimit = safeBoundedLength(foes, MAX_HUD_BATTLE_UNITS);
+    for (let i = 0; i < foeLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+        continue;
+      }
+      const unit = foes[i];
       if (unit != null && unit.instanceId === targetId && typeof unit.name === 'string') {
         const trimmed = unit.name.trim();
         if (trimmed.length > 0) {
@@ -569,12 +613,19 @@ function collectLivingFoeEntries(battle: BattleView | null): readonly LivingFoeE
     return [];
   }
   const foes = battle.foes;
-  if (!Array.isArray(foes) || foes.length === 0) {
+  if (!Array.isArray(foes)) {
+    return [];
+  }
+  const foeLimit = safeBoundedLength(foes, MAX_HUD_BATTLE_UNITS);
+  if (foeLimit === 0) {
     return [];
   }
   const seenKeys = new Set<string>();
   const out: LivingFoeEntry[] = [];
-  for (let i = 0; i < foes.length; i += 1) {
+  for (let i = 0; i < foeLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+      continue;
+    }
     const foe = foes[i];
     if (foe == null || typeof foe !== 'object') {
       continue;
@@ -616,21 +667,31 @@ function findDefaultBackSnipeTarget(
   },
 ): UnitView | null {
   const lockedRow = opts?.lockedFoeRow !== undefined ? opts.lockedFoeRow : lockedFoe.row;
-  const foeCount = opts?.preReadFoes !== undefined ? opts.preReadFoes.length : foes.length;
-  if (lockedRow !== 'front' || foeCount < 2) {
+  const preReadFoes = opts?.preReadFoes;
+  const foeLimit =
+    preReadFoes !== undefined
+      ? safeBoundedLength(preReadFoes, MAX_HUD_BATTLE_UNITS)
+      : safeBoundedLength(foes, MAX_HUD_BATTLE_UNITS);
+  if (lockedRow !== 'front' || foeLimit < 2) {
     return null;
   }
   let firstBackFoe: UnitView | null = null;
-  if (opts?.preReadFoes !== undefined) {
-    for (let i = 0; i < opts.preReadFoes.length; i += 1) {
-      const entry = opts.preReadFoes[i]!;
-      if (entry.unit !== lockedFoe && entry.row === 'back') {
+  if (preReadFoes !== undefined) {
+    for (let i = 0; i < foeLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(preReadFoes, i)) {
+        continue;
+      }
+      const entry = preReadFoes[i];
+      if (entry !== undefined && entry.unit !== lockedFoe && entry.row === 'back') {
         firstBackFoe = entry.unit;
         break;
       }
     }
   } else {
-    for (let i = 0; i < foes.length; i += 1) {
+    for (let i = 0; i < foeLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+        continue;
+      }
       const u = foes[i];
       if (u == null || typeof u !== 'object' || u === lockedFoe) {
         continue;
@@ -653,8 +714,11 @@ function findDefaultBackSnipeTarget(
     return null;
   }
   const cachedSkills = opts?.cachedSkills;
-  const slotLimit = Math.min(3, activeSkills.length);
+  const slotLimit = safeBoundedLength(activeSkills, 3);
   for (let i = 0; i < slotLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(activeSkills, i)) {
+      continue;
+    }
     const sk = activeSkills[i];
     if (sk == null || typeof sk !== 'object') {
       continue;
@@ -699,7 +763,11 @@ function resolveCurrentTargetFoe(
     return null;
   }
   const foes = preRead?.foes !== undefined ? preRead.foes : battle.foes;
-  if (!Array.isArray(foes) || foes.length === 0) {
+  if (!Array.isArray(foes)) {
+    return null;
+  }
+  const foeLimit = safeBoundedLength(foes, MAX_HUD_BATTLE_UNITS);
+  if (foeLimit === 0) {
     return null;
   }
 
@@ -727,7 +795,10 @@ function resolveCurrentTargetFoe(
   let nameRowMatch: UnitView | null = null;
   let nameOnlyMatch: UnitView | null = null;
 
-  for (let i = 0; i < foes.length; i += 1) {
+  for (let i = 0; i < foeLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+      continue;
+    }
     const foe = foes[i];
     if (foe == null) {
       continue;
@@ -760,19 +831,23 @@ function readOptionalUnitCombatStat(unit: UnitView, key: 'atk' | 'def'): number 
 }
 
 function resolveTargetSpd(unit: UnitView, battle: BattleView): number | null {
-  if (typeof unit.spd === 'number' && Number.isFinite(unit.spd)) {
-    return safeInt(unit.spd, 0);
+  const rawSpd = unit.spd;
+  if (typeof rawSpd === 'number' && Number.isFinite(rawSpd)) {
+    return safeInt(rawSpd, 0);
   }
-  if (Array.isArray(battle.turnOrder)) {
-    for (let i = 0; i < battle.turnOrder.length; i += 1) {
-      const slot = battle.turnOrder[i];
-      if (
-        slot != null &&
-        slot.instanceId === unit.instanceId &&
-        typeof slot.spd === 'number' &&
-        Number.isFinite(slot.spd)
-      ) {
-        return safeInt(slot.spd, 0);
+  const turnOrder = battle.turnOrder;
+  if (Array.isArray(turnOrder)) {
+    const limit = safeBoundedLength(turnOrder, MAX_HUD_BATTLE_UNITS * 2);
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(turnOrder, i)) {
+        continue;
+      }
+      const slot = turnOrder[i];
+      if (slot != null && slot.instanceId === unit.instanceId) {
+        const slotSpd = slot.spd;
+        if (typeof slotSpd === 'number' && Number.isFinite(slotSpd)) {
+          return safeInt(slotSpd, 0);
+        }
       }
     }
   }
@@ -780,11 +855,16 @@ function resolveTargetSpd(unit: UnitView, battle: BattleView): number | null {
 }
 
 function resolveTargetIntent(unit: UnitView, battle: BattleView): EnemyIntentView | null {
-  if (!Array.isArray(battle.enemyIntents)) {
+  const enemyIntents = battle.enemyIntents;
+  if (!Array.isArray(enemyIntents)) {
     return null;
   }
-  for (let i = 0; i < battle.enemyIntents.length; i += 1) {
-    const intent = battle.enemyIntents[i];
+  const limit = safeBoundedLength(enemyIntents, MAX_HUD_BATTLE_UNITS * 2);
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(enemyIntents, i)) {
+      continue;
+    }
+    const intent = enemyIntents[i];
     if (intent != null && intent.actorUid === unit.instanceId) {
       return intent;
     }
@@ -1966,6 +2046,199 @@ function drawCourtyardHearthMinimapMarker(
   }
 }
 
+function collectMinimapBrazierSnapshots(
+  dungeon: DungeonView,
+  cols: number,
+  rows: number,
+  out: number[],
+  preResolvedFloor?: number,
+): void {
+  out.length = 0;
+  let resolvedFloor = 0;
+  try {
+    resolvedFloor =
+      preResolvedFloor !== undefined ? preResolvedFloor : resolveFloorNumber(dungeon.floor);
+  } catch {
+    return;
+  }
+  // Strict 2F-only gate matching 2F stele_mist rule (0 reads of dungeon.steleBraziers on 1F/3F..5F)
+  if (resolvedFloor !== 2) {
+    return;
+  }
+  let rawBraziers: DungeonView['steleBraziers'];
+  let isArr = false;
+  let rawLen = 0;
+  try {
+    rawBraziers = dungeon.steleBraziers;
+    if (Array.isArray(rawBraziers)) {
+      isArr = true;
+      rawLen = rawBraziers.length;
+    }
+  } catch {
+    return;
+  }
+  if (!isArr || !Number.isFinite(rawLen) || rawLen <= 0) {
+    return;
+  }
+  const limit = Math.min(Math.floor(rawLen), MAX_MINIMAP_STELE_BRAZIERS);
+  for (let i = 0; i < limit; i += 1) {
+    let rawX: unknown;
+    let rawY: unknown;
+    let rawState: unknown;
+    let stateCode = 0;
+    let coordsValid = false;
+    try {
+      const item = rawBraziers![i];
+      if (item == null || typeof item !== 'object') {
+        continue;
+      }
+      rawX = item.x;
+      rawY = item.y;
+      if (
+        typeof rawX !== 'number' ||
+        typeof rawY !== 'number' ||
+        !Number.isInteger(rawX) ||
+        !Number.isInteger(rawY) ||
+        rawX < 0 ||
+        rawX >= cols ||
+        rawY < 0 ||
+        rawY >= rows
+      ) {
+        continue;
+      }
+      coordsValid = true;
+      rawState = item.state;
+      if (rawState === 'unlit') {
+        stateCode = MINIMAP_BRAZIER_STATE_UNLIT;
+      } else if (rawState === 'spent') {
+        stateCode = MINIMAP_BRAZIER_STATE_SPENT;
+      } else if (rawState === 'lit') {
+        const rawTurns: unknown = item.turnsRemaining;
+        let turnsOk = false;
+        if (rawTurns === undefined) {
+          turnsOk = true;
+        } else if (typeof rawTurns === 'number' && Number.isFinite(rawTurns)) {
+          const floored = Math.floor(rawTurns);
+          turnsOk = floored > 0 && Number.isSafeInteger(floored);
+        }
+        stateCode = turnsOk ? MINIMAP_BRAZIER_STATE_LIT : MINIMAP_BRAZIER_STATE_SPENT;
+      }
+    } catch {
+      stateCode = 0;
+    }
+    if (!coordsValid) {
+      continue;
+    }
+    const bx = (rawX as number) + 0;
+    const by = (rawY as number) + 0;
+    let existingIdx = -1;
+    for (let j = 0; j < out.length; j += MINIMAP_BRAZIER_STRIDE) {
+      if (out[j] === bx && out[j + 1] === by) {
+        existingIdx = j;
+        break;
+      }
+    }
+    if (stateCode === 0) {
+      // Last-wins tombstone: invalid duplicate at same (bx, by) clears any earlier entry
+      if (existingIdx >= 0) {
+        const lastStart = out.length - MINIMAP_BRAZIER_STRIDE;
+        if (existingIdx !== lastStart) {
+          out[existingIdx] = out[lastStart]!;
+          out[existingIdx + 1] = out[lastStart + 1]!;
+          out[existingIdx + 2] = out[lastStart + 2]!;
+          out[existingIdx + 3] = out[lastStart + 3]!;
+        }
+        out.length = lastStart;
+      }
+      continue;
+    }
+    if (existingIdx >= 0) {
+      out[existingIdx + 2] = stateCode;
+      out[existingIdx + 3] = 0;
+    } else {
+      out.push(bx, by, stateCode, 0);
+    }
+  }
+}
+
+function drawSteleBrazierMinimapMarker(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  stateCode: number,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(size) || size <= 0) {
+    return;
+  }
+  const r = Math.max(2.6, size * 0.36);
+  ctx.save();
+  try {
+    if (stateCode === MINIMAP_BRAZIER_STATE_LIT) {
+      // Lit stele brazier: warm-amber radiant halo + #0B0F1A backing + bright amber diamond/flame + crisp parchment spire core
+      ctx.fillStyle = MINIMAP_BRAZIER_LIT_HALO;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(4.4, size * 0.62), 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.bgAbyss;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.amberBright;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 1.16);
+      ctx.lineTo(cx + r * 0.84, cy + r * 0.12);
+      ctx.lineTo(cx, cy + r * 0.96);
+      ctx.lineTo(cx - r * 0.84, cy + r * 0.12);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.textPrimary;
+      ctx.beginPath();
+      ctx.arc(cx, cy + r * 0.06, Math.max(1.2, r * 0.36), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stateCode === MINIMAP_BRAZIER_STATE_SPENT) {
+      // Spent stele brazier: #0B0F1A backing + #68C3B7 allyTeal ring (1.5px) + #C4D0E8 center ash pip
+      ctx.fillStyle = PALETTE.bgAbyss;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = PALETTE.allyTeal;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.86, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = MINIMAP_BRAZIER_UNLIT_STONE;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(1.2, r * 0.38), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Unlit stele brazier: #0B0F1A backing disc + hollow #C4D0E8 cool stone square frame (1.5px, empty center)
+      ctx.fillStyle = PALETTE.bgAbyss;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      const h = r * 0.82;
+      ctx.strokeStyle = MINIMAP_BRAZIER_UNLIT_STONE;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - h, cy - h);
+      ctx.lineTo(cx + h, cy - h);
+      ctx.lineTo(cx + h, cy + h);
+      ctx.lineTo(cx - h, cy + h);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  } finally {
+    ctx.restore();
+  }
+}
+
 function drawMinimapSurveyFrame(
   ctx: CanvasRenderingContext2D,
   minimapW: number,
@@ -2078,6 +2351,7 @@ function renderMinimap(
   canvas: HTMLCanvasElement,
   dungeon: DungeonView,
   preCollectedHearths?: readonly number[],
+  preCollectedBraziers?: readonly number[],
 ): void {
   const { w: minimapW, h: minimapH } = getMinimapCssSize();
   const ctx = prepareCanvas(canvas, minimapW, minimapH);
@@ -2437,6 +2711,34 @@ function renderMinimap(
       }
     }
 
+    // Pass 2b (2F): Stele Braziers (`unlit` / `lit` / `spent`), strictly walkable + FoW-gated on non-hidden floor cells & drawn under Player Diamond
+    let braziersList: readonly number[];
+    if (preCollectedBraziers !== undefined) {
+      braziersList = preCollectedBraziers;
+    } else {
+      collectMinimapBrazierSnapshots(dungeon, cols, rows, minimapBraziersRenderScratch, resolvedFloor);
+      braziersList = minimapBraziersRenderScratch;
+    }
+    if (braziersList.length > 0) {
+      const brazierMarkerSize = Math.min(Math.max(9, cellSize * 1.6), 14);
+      for (let i = 0; i < braziersList.length; i += MINIMAP_BRAZIER_STRIDE) {
+        const bx = braziersList[i]!;
+        const by = braziersList[i + 1]!;
+        const stateCode = braziersList[i + 2]!;
+        if (bx < 0 || bx >= cols || by < 0 || by >= rows) {
+          continue;
+        }
+        // Strict walkable + FoW gate matching tiles.ts:13030: draw ONLY on explicitly present walkable visible/explored floor cells
+        const fillKind = (cellGrid[by * cols + bx] ?? 0) & MINIMAP_FILL_KIND_MASK;
+        if (fillKind !== MINIMAP_FILL_FLOOR_EXPLORED && fillKind !== MINIMAP_FILL_FLOOR_VISIBLE) {
+          continue;
+        }
+        const bcx = offsetX + bx * cellSize + cellSize / 2;
+        const bcy = offsetY + by * cellSize + cellSize / 2;
+        drawSteleBrazierMinimapMarker(ctx, bcx, bcy, brazierMarkerSize, stateCode);
+      }
+    }
+
     // Pass 3: Player lantern diamond indicator (always crisp ON TOP of all markers)
     if (
       Number.isFinite(dungeon.playerX) &&
@@ -2453,6 +2755,7 @@ function renderMinimap(
   } finally {
     minimapMarkedCellsScratch.length = 0;
     minimapHearthsRenderScratch.length = 0;
+    minimapBraziersRenderScratch.length = 0;
   }
 }
 
@@ -2817,11 +3120,15 @@ function resolveBattleMatchupContext(
     return null;
   }
   const foes = Array.isArray(battle.foes) ? battle.foes : [];
+  const foeLimit = safeBoundedLength(foes, MAX_HUD_BATTLE_UNITS);
   let livingFoeElementsMask = 0;
   let frontFoeEl: ElementId | null = null;
   let firstLivingEl: ElementId | null = null;
   let firstLivingBackEl: ElementId | null = null;
-  for (let i = 0; i < foes.length; i += 1) {
+  for (let i = 0; i < foeLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+      continue;
+    }
     const f = foes[i];
     if (f == null || typeof f !== 'object' || safeInt(f.hp, 0) <= 0) {
       continue;
@@ -2853,10 +3160,19 @@ function resolveBattleMatchupContext(
     }
     const targetId =
       typeof rawTargetInstId === 'string' && rawTargetInstId.length > 0 ? rawTargetInstId : null;
-    const matched =
-      targetId !== null
-        ? foes.find((f) => f != null && typeof f === 'object' && f.instanceId === targetId)
-        : undefined;
+    let matched: UnitView | undefined;
+    if (targetId !== null) {
+      for (let i = 0; i < foeLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+          continue;
+        }
+        const f = foes[i];
+        if (f != null && typeof f === 'object' && f.instanceId === targetId) {
+          matched = f;
+          break;
+        }
+      }
+    }
     if (matched !== undefined) {
       const matchedEl = matched.element;
       if (safeInt(matched.hp, 0) > 0 && isValidElementId(matchedEl)) {
@@ -2913,6 +3229,8 @@ function resolveBattleMatchupContext(
   const primarySkillIsBack =
     !isExplicitTarget &&
     Array.isArray(activeSkills) &&
+    safeBoundedLength(activeSkills, 1) > 0 &&
+    Object.prototype.hasOwnProperty.call(activeSkills, 0) &&
     activeSkills[0]?.rowTarget === 'back';
   const primaryBackSnipeElement = primarySkillIsBack ? firstLivingBackEl : null;
 
@@ -3135,11 +3453,18 @@ function formatEotBadgeTooltip(eot: UnitEotWarningView, rawTooltip: string): str
 }
 
 function getSafeUnitAffixes(rawAffixes: unknown): readonly AffixView[] {
-  if (!Array.isArray(rawAffixes) || rawAffixes.length === 0) {
+  if (!Array.isArray(rawAffixes)) {
+    return [];
+  }
+  const limit = safeBoundedLength(rawAffixes, MAX_HUD_UNIT_AFFIXES);
+  if (limit === 0) {
     return [];
   }
   const safe: AffixView[] = [];
-  for (let i = 0; i < rawAffixes.length; i += 1) {
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawAffixes, i)) {
+      continue;
+    }
     const raw = rawAffixes[i];
     if (raw == null || typeof raw !== 'object') {
       continue;
@@ -3467,7 +3792,11 @@ function computePartySlotSignature(
   let affixSig = '';
   const rawAffixes: unknown = unit.affixes;
   if (Array.isArray(rawAffixes)) {
-    for (let i = 0; i < rawAffixes.length; i += 1) {
+    const affixLimit = safeBoundedLength(rawAffixes, MAX_HUD_UNIT_AFFIXES);
+    for (let i = 0; i < affixLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawAffixes, i)) {
+        continue;
+      }
       const raw: unknown = rawAffixes[i];
       if (raw == null || typeof raw !== 'object') {
         continue;
@@ -3502,10 +3831,14 @@ function computePartySlotSignature(
     : '';
 
   let statusSig = '';
-  const statuses = Array.isArray(unit.statuses) ? unit.statuses : undefined;
-  if (statuses !== undefined) {
-    for (let i = 0; i < statuses.length; i += 1) {
-      const st = statuses[i];
+  const rawStatuses: unknown = unit.statuses;
+  if (Array.isArray(rawStatuses)) {
+    const statusLimit = safeBoundedLength(rawStatuses, MAX_HUD_UNIT_STATUSES);
+    for (let i = 0; i < statusLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawStatuses, i)) {
+        continue;
+      }
+      const st = rawStatuses[i] as NonNullable<UnitView['statuses']>[number] | null | undefined;
       if (st == null || typeof st !== 'object') {
         continue;
       }
@@ -4104,16 +4437,28 @@ function updatePartySlot(
   const maxVisibleStatusChips = hasSwitchAndEot ? 1 : 2;
 
   // Compact clan/combat status pills (memoized, strictly single-row with live clan telemetry & explanatory tooltips)
-  const validStatuses = (Array.isArray(unit.statuses) ? unit.statuses : []).filter(
-    (st): st is NonNullable<UnitView['statuses']>[number] =>
-      st != null &&
-      typeof st === 'object' &&
-      typeof st.shortLabel === 'string' &&
-      st.shortLabel.trim().length > 0 &&
-      typeof st.stacks === 'number' &&
-      Number.isFinite(st.stacks) &&
-      Math.floor(st.stacks) > 0,
-  );
+  const validStatuses: NonNullable<UnitView['statuses']>[number][] = [];
+  const rawUnitStatuses = unit.statuses;
+  if (Array.isArray(rawUnitStatuses)) {
+    const statusLimit = safeBoundedLength(rawUnitStatuses, MAX_HUD_UNIT_STATUSES);
+    for (let i = 0; i < statusLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawUnitStatuses, i)) {
+        continue;
+      }
+      const st = rawUnitStatuses[i];
+      if (
+        st != null &&
+        typeof st === 'object' &&
+        typeof st.shortLabel === 'string' &&
+        st.shortLabel.trim().length > 0 &&
+        typeof st.stacks === 'number' &&
+        Number.isFinite(st.stacks) &&
+        Math.floor(st.stacks) > 0
+      ) {
+        validStatuses.push(st);
+      }
+    }
+  }
   const clanTelemetry = unit.clanTelemetry;
   const emberBonusPct =
     unit.clan === 'ember' &&
@@ -4282,13 +4627,14 @@ function updatePartySlot(
 
 interface LegendEntry {
   readonly label: string;
-  readonly marker: RoomMarker | 'player' | 'vault' | 'hearth';
+  readonly marker: RoomMarker | 'player' | 'vault' | 'hearth' | 'brazier';
   readonly conditionalVault?: boolean;
   readonly conditionalTrap?: boolean;
   readonly conditionalAltar?: boolean;
   readonly conditionalElite?: boolean;
   readonly conditionalSecret?: boolean;
   readonly conditionalHearth?: boolean;
+  readonly conditionalBrazier?: boolean;
 }
 
 export function encodeMinimapMarkerCode(marker: string | undefined): number {
@@ -4338,10 +4684,16 @@ export function encodeMinimapMarkerCode(marker: string | undefined): number {
 interface MinimapCellsScanScratch {
   hash: number;
   hearthsHash: number;
+  braziersHash: number;
   legendFlags: number;
 }
 
-const minimapCellsScanScratch: MinimapCellsScanScratch = { hash: 0, hearthsHash: 0, legendFlags: 0 };
+const minimapCellsScanScratch: MinimapCellsScanScratch = {
+  hash: 0,
+  hearthsHash: 0,
+  braziersHash: 0,
+  legendFlags: 0,
+};
 
 export function hashMinimapCells(
   cells: readonly DungeonView['cells'][number][],
@@ -4358,13 +4710,16 @@ function scanMinimapCellsInto(
   width?: number,
   height?: number,
   hearthScratch?: number[],
+  brazierScratch?: number[],
 ): void {
   let h = 0x811c9dc5;
   let legendFlags = 0;
   const hearthLen = hearthScratch !== undefined ? hearthScratch.length : 0;
+  const brazierLen = brazierScratch !== undefined ? brazierScratch.length : 0;
   if (!Array.isArray(cells)) {
     out.hash = h >>> 0;
     out.hearthsHash = 0x811c9dc5;
+    out.braziersHash = 0x811c9dc5;
     out.legendFlags = 0;
     return;
   }
@@ -4377,6 +4732,7 @@ function scanMinimapCellsInto(
     if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
       out.hash = h >>> 0;
       out.hearthsHash = 0x811c9dc5;
+      out.braziersHash = 0x811c9dc5;
       out.legendFlags = 0;
       return;
     }
@@ -4405,6 +4761,13 @@ function scanMinimapCellsInto(
       for (let k = 0; k < hearthLen; k += MINIMAP_HEARTH_STRIDE) {
         if (hearthScratch![k] === c.x && hearthScratch![k + 1] === c.y) {
           hearthScratch![k + 3] = fogCode !== 0 && c.walkable ? 1 : 0;
+        }
+      }
+    }
+    if (brazierLen > 0) {
+      for (let k = 0; k < brazierLen; k += MINIMAP_BRAZIER_STRIDE) {
+        if (brazierScratch![k] === c.x && brazierScratch![k + 1] === c.y) {
+          brazierScratch![k + 3] = fogCode !== 0 && c.walkable ? 1 : 0;
         }
       }
     }
@@ -4469,8 +4832,21 @@ function scanMinimapCellsInto(
       }
     }
   }
+  let bh = 0x811c9dc5;
+  if (brazierLen > 0) {
+    for (let k = 0; k < brazierLen; k += MINIMAP_BRAZIER_STRIDE) {
+      if (brazierScratch![k + 3] === 1) {
+        legendFlags |= MINIMAP_LEGEND_BRAZIER;
+        bh ^= ((brazierScratch![k]! << 16) | (brazierScratch![k + 1]! & 0xffff));
+        bh = Math.imul(bh, 0x01000193);
+        bh ^= brazierScratch![k + 2]!;
+        bh = Math.imul(bh, 0x01000193);
+      }
+    }
+  }
   out.hash = h >>> 0;
   out.hearthsHash = hh >>> 0;
+  out.braziersHash = bh >>> 0;
   out.legendFlags = legendFlags;
 }
 
@@ -4500,6 +4876,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '出口', marker: 'exit' },
   { label: '首领', marker: 'boss' },
   { label: '残炉', marker: 'hearth', conditionalHearth: true },
+  { label: '古炉', marker: 'brazier', conditionalBrazier: true },
   { label: '宝库', marker: 'vault', conditionalVault: true },
   { label: '机关', marker: 'trap', conditionalTrap: true },
   { label: '血契', marker: 'altar', conditionalAltar: true },
@@ -4576,6 +4953,7 @@ function buildMinimapLegend(): {
   readonly element: HTMLDivElement;
   readonly canvases: readonly HTMLCanvasElement[];
   readonly hearthItem: HTMLSpanElement | null;
+  readonly brazierItem: HTMLSpanElement | null;
   readonly vaultItem: HTMLSpanElement | null;
   readonly trapItem: HTMLSpanElement | null;
   readonly altarItem: HTMLSpanElement | null;
@@ -4590,6 +4968,7 @@ function buildMinimapLegend(): {
     readonly canvas: HTMLCanvasElement;
   }> = [];
   let hearthItem: HTMLSpanElement | null = null;
+  let brazierItem: HTMLSpanElement | null = null;
   let vaultItem: HTMLSpanElement | null = null;
   let trapItem: HTMLSpanElement | null = null;
   let altarItem: HTMLSpanElement | null = null;
@@ -4602,6 +4981,9 @@ function buildMinimapLegend(): {
     if (entry.conditionalHearth) {
       item.hidden = true;
       hearthItem = item;
+    } else if (entry.conditionalBrazier) {
+      item.hidden = true;
+      brazierItem = item;
     } else if (entry.conditionalVault) {
       item.hidden = true;
       vaultItem = item;
@@ -4638,6 +5020,8 @@ function buildMinimapLegend(): {
         drawPlayerDiamond(ctx, 6, 6, 4.5, false);
       } else if (pair.marker === 'hearth') {
         drawCourtyardHearthMinimapMarker(ctx, 6, 6, 9.5, MINIMAP_HEARTH_STATE_KINDLED);
+      } else if (pair.marker === 'brazier') {
+        drawSteleBrazierMinimapMarker(ctx, 6, 6, 9.5, MINIMAP_BRAZIER_STATE_LIT);
       } else if (pair.marker === 'vault') {
         drawVaultMarker(ctx, 6, 6, 11);
       } else {
@@ -4651,6 +5035,7 @@ function buildMinimapLegend(): {
     element: legend,
     canvases,
     hearthItem,
+    brazierItem,
     vaultItem,
     trapItem,
     altarItem,
@@ -4772,6 +5157,7 @@ export function mountHud(
   let lastMinimapStairsUnlocked = -1;
   let lastMinimapCellsHash = 0;
   let lastMinimapHearthsHash = 0;
+  let lastMinimapBraziersHash = 0;
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastFloorThemeRef: FloorThemeView | undefined;
@@ -4781,6 +5167,7 @@ export function mountHud(
   let lastMinimapDpr = 0;
   let lastRenderedDpr = getHiDpiRatio();
   let lastHearthLegendVisible = false;
+  let lastBrazierLegendVisible = false;
   let lastVaultLegendVisible = false;
   let lastTrapLegendVisible = false;
   let lastAltarLegendVisible = false;
@@ -6013,6 +6400,7 @@ export function mountHud(
     element: minimapLegend,
     canvases: legendCanvases,
     hearthItem: hearthLegendItem,
+    brazierItem: brazierLegendItem,
     vaultItem: vaultLegendItem,
     trapItem: trapLegendItem,
     altarItem: altarLegendItem,
@@ -6793,10 +7181,16 @@ export function mountHud(
   let lastCoachPulseMask = 0;
 
   function countInspectableActiveSkills(): number {
-    const limit = Math.min(currentActiveSkills.length, skillSlotRefs.length);
+    const limit = Math.min(
+      safeBoundedLength(currentActiveSkills, MAX_HUD_ACTIVE_SKILLS),
+      skillSlotRefs.length,
+    );
     let count = 0;
     for (let i = 0; i < limit; i += 1) {
-      if (currentActiveSkills[i] != null) {
+      if (
+        Object.prototype.hasOwnProperty.call(currentActiveSkills, i) &&
+        currentActiveSkills[i] != null
+      ) {
         count += 1;
       }
     }
@@ -6804,9 +7198,15 @@ export function mountHud(
   }
 
   function findNextInspectableSkillSlot(afterSlot: number): number | null {
-    const limit = Math.min(currentActiveSkills.length, skillSlotRefs.length);
+    const limit = Math.min(
+      safeBoundedLength(currentActiveSkills, MAX_HUD_ACTIVE_SKILLS),
+      skillSlotRefs.length,
+    );
     for (let i = Math.max(0, afterSlot); i < limit; i += 1) {
-      if (currentActiveSkills[i] != null) {
+      if (
+        Object.prototype.hasOwnProperty.call(currentActiveSkills, i) &&
+        currentActiveSkills[i] != null
+      ) {
         return i;
       }
     }
@@ -7153,7 +7553,9 @@ export function mountHud(
     const statuses: TargetPopoverStatusSnap[] = [];
     let statusSig = '';
     if (Array.isArray(rawStatuses)) {
-      for (let i = 0; i < rawStatuses.length; i += 1) {
+      const statusLimit = safeBoundedLength(rawStatuses, MAX_HUD_UNIT_STATUSES);
+      for (let i = 0; i < statusLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawStatuses, i)) continue;
         const st = rawStatuses[i];
         if (st == null) continue;
         const rawStId = st.id;
@@ -7188,7 +7590,9 @@ export function mountHud(
     const affixes: TargetPopoverAffixSnap[] = [];
     let affixSig = '';
     if (Array.isArray(rawAffixes)) {
-      for (let i = 0; i < rawAffixes.length; i += 1) {
+      const affixLimit = safeBoundedLength(rawAffixes, MAX_HUD_UNIT_AFFIXES);
+      for (let i = 0; i < affixLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawAffixes, i)) continue;
         const a = rawAffixes[i];
         if (a == null) continue;
         const safePol = getSafeAffixPolarity(a.polarity);
@@ -7308,7 +7712,10 @@ export function mountHud(
 
     // R69-B8V R2 ([R147-2][P1]): Single-pass living-foe snapshot + locked-target resolution so foe.hp/instanceId/name/row/isBoss are strictly read <= 1 time per syncTargetPopover call
     const rawBattleFoes = battle.foes;
-    if (!Array.isArray(rawBattleFoes) || rawBattleFoes.length === 0) {
+    const rawBattleFoesLimit = Array.isArray(rawBattleFoes)
+      ? safeBoundedLength(rawBattleFoes, MAX_HUD_BATTLE_UNITS)
+      : 0;
+    if (rawBattleFoesLimit === 0 || !Array.isArray(rawBattleFoes)) {
       closeTargetPopover();
       return;
     }
@@ -7333,7 +7740,10 @@ export function mountHud(
     let nameRowMatchSnap: TargetPopoverTabSnap | null = null;
     let nameOnlyMatchSnap: TargetPopoverTabSnap | null = null;
 
-    for (let i = 0; i < rawBattleFoes.length; i += 1) {
+    for (let i = 0; i < rawBattleFoesLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawBattleFoes, i)) {
+        continue;
+      }
       const foe = rawBattleFoes[i];
       if (foe == null || typeof foe !== 'object') {
         continue;
@@ -7859,15 +8269,19 @@ export function mountHud(
         bossChildren.push(bossPhaseEl);
 
         const rawThresholds = bossStage.phaseThresholdsBp;
-        if (
-          safePhase < safeMaxPhases &&
-          Array.isArray(rawThresholds) &&
-          rawThresholds.length > 0
-        ) {
-          const thresholds = rawThresholds
-            .slice(Math.max(0, safePhase - 1))
-            .filter((bp): bp is number => typeof bp === 'number' && Number.isFinite(bp) && bp > 0)
-            .map((bp) => `${Math.round(bp / 100)}%`);
+        if (safePhase < safeMaxPhases && Array.isArray(rawThresholds)) {
+          const thresholdLimit = safeBoundedLength(rawThresholds, 16);
+          const startIdx = Math.max(0, safePhase - 1);
+          const thresholds: string[] = [];
+          for (let i = startIdx; i < thresholdLimit; i += 1) {
+            if (!Object.prototype.hasOwnProperty.call(rawThresholds, i)) {
+              continue;
+            }
+            const bp = rawThresholds[i];
+            if (typeof bp === 'number' && Number.isFinite(bp) && bp > 0) {
+              thresholds.push(`${Math.round(bp / 100)}%`);
+            }
+          }
           if (thresholds.length > 0) {
             bossChildren.push(
               createEl(
@@ -8259,9 +8673,14 @@ export function mountHud(
     }
 
     const currentFoeIds: string[] = [];
-    if (Array.isArray(battle.foes)) {
-      for (let i = 0; i < battle.foes.length; i += 1) {
-        const foe = battle.foes[i];
+    const foes = battle.foes;
+    if (Array.isArray(foes)) {
+      const foeLimit = safeBoundedLength(foes, MAX_HUD_BATTLE_UNITS);
+      for (let i = 0; i < foeLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+          continue;
+        }
+        const foe = foes[i];
         if (foe != null && typeof foe.instanceId === 'string') {
           const id = foe.instanceId.trim();
           if (id.length > 0) {
@@ -8271,9 +8690,14 @@ export function mountHud(
       }
     }
     const currentAllyIds: string[] = [];
-    if (Array.isArray(battle.allies)) {
-      for (let i = 0; i < battle.allies.length; i += 1) {
-        const ally = battle.allies[i];
+    const allies = battle.allies;
+    if (Array.isArray(allies)) {
+      const allyLimit = safeBoundedLength(allies, MAX_HUD_BATTLE_UNITS);
+      for (let i = 0; i < allyLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(allies, i)) {
+          continue;
+        }
+        const ally = allies[i];
         if (ally != null && typeof ally.instanceId === 'string') {
           const id = ally.instanceId.trim();
           if (id.length > 0) {
@@ -8314,7 +8738,11 @@ export function mountHud(
     }
 
     let added = false;
-    for (let i = 0; i < logEvents.length; i += 1) {
+    const logLimit = safeBoundedLength(logEvents, MAX_HUD_BATTLE_LOG_EVENTS);
+    for (let i = 0; i < logLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(logEvents, i)) {
+        continue;
+      }
       const ev = logEvents[i];
       if (ev == null || typeof ev !== 'object') {
         continue;
@@ -8808,7 +9236,11 @@ export function mountHud(
     const rawBonusDetails = breakdown != null ? breakdown.relicAffixBonusDetails : undefined;
     const bonusDetails: string[] = [];
     if (Array.isArray(rawBonusDetails)) {
-      for (let i = 0; i < rawBonusDetails.length; i += 1) {
+      const bonusLimit = safeBoundedLength(rawBonusDetails, MAX_HUD_BONUS_DETAILS);
+      for (let i = 0; i < bonusLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawBonusDetails, i)) {
+          continue;
+        }
         const d = rawBonusDetails[i];
         if (typeof d === 'string') {
           const trimmed = d.trim();
@@ -9068,7 +9500,20 @@ export function mountHud(
   }
 
   function hasValidPartyAffixes(unit: UnitView | undefined): boolean {
-    return unit != null && Array.isArray(unit.affixes) && unit.affixes.some((a) => a != null);
+    if (unit == null) {
+      return false;
+    }
+    const affixes = unit.affixes;
+    if (!Array.isArray(affixes)) {
+      return false;
+    }
+    const limit = safeBoundedLength(affixes, MAX_HUD_UNIT_AFFIXES);
+    for (let i = 0; i < limit; i += 1) {
+      if (Object.prototype.hasOwnProperty.call(affixes, i) && affixes[i] != null) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function canInspectPartySlot(
@@ -10605,8 +11050,10 @@ export function mountHud(
     let pinnedFound = false;
     let hoveredFound = false;
     let nextSig = '';
-    if (Array.isArray(synergies) && synergies.length > 0) {
-      for (let i = 0; i < synergies.length; i += 1) {
+    if (Array.isArray(synergies)) {
+      const synergyLimit = safeBoundedLength(synergies, MAX_HUD_RELIC_SYNERGIES);
+      for (let i = 0; i < synergyLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(synergies, i)) continue;
         const badge = synergies[i];
         if (badge === undefined || badge === null) continue;
         const rawTier = badge.tier;
@@ -10662,6 +11109,9 @@ export function mountHud(
         }
         nextSig += `\u001e${rawTag}\u001f${safeLabel}\u001f${rawTier}\u001f${safeCount}\u001f${safePillLabel}\u001f${safeTooltip}\u001f${safeActiveBonus}\u001f${safeNextBonus ?? ''}`;
       }
+    }
+    if (scratchSynergySnaps.length > activeCount) {
+      scratchSynergySnaps.length = activeCount;
     }
 
     const hasSynergies = activeCount > 0;
@@ -10830,8 +11280,10 @@ export function mountHud(
     let itemsSig = '';
     let pinnedFound = false;
     let hoveredFound = false;
-    if (Array.isArray(relics) && relics.length > 0) {
-      for (let i = 0; i < relics.length; i += 1) {
+    if (Array.isArray(relics)) {
+      const relicLimit = safeBoundedLength(relics, MAX_HUD_RELICS);
+      for (let i = 0; i < relicLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(relics, i)) continue;
         const r = relics[i];
         if (r == null) continue;
         const rawId = r.id;
@@ -10878,8 +11330,10 @@ export function mountHud(
         let tagSig = '';
         let tagCount = 0;
         const rawTags = r.synergyTags;
-        if (Array.isArray(rawTags) && rawTags.length > 0) {
-          for (let j = 0; j < rawTags.length; j += 1) {
+        if (Array.isArray(rawTags)) {
+          const tagLimit = safeBoundedLength(rawTags, MAX_HUD_RELIC_TAGS);
+          for (let j = 0; j < tagLimit; j += 1) {
+            if (!Object.prototype.hasOwnProperty.call(rawTags, j)) continue;
             const t = rawTags[j];
             if (t != null) {
               const tTag = t.tag;
@@ -10898,6 +11352,9 @@ export function mountHud(
           }
         }
         slot.synergyTagCount = tagCount;
+        if (slot.synergyTags.length > tagCount) {
+          slot.synergyTags.length = tagCount;
+        }
         itemsSig += `|${safeId}:${String(rawCategory)}:${safeCharges ?? 'p'}:${isActive ? '1' : '0'}:${safeName}:${safeUpside}:${safeDownside}:${tagSig}`;
         if (pinnedRelicId !== null && safeId === pinnedRelicId) {
           pinnedFound = true;
@@ -10907,6 +11364,9 @@ export function mountHud(
         }
         count += 1;
       }
+    }
+    if (scratchRelicSnaps.length > count) {
+      scratchRelicSnaps.length = count;
     }
 
     if (pinnedRelicId && !pinnedFound) {
@@ -11434,6 +11894,11 @@ export function mountHud(
       }
       setBindingBarHidden(true);
       currentActiveSkills = EMPTY_SKILLS;
+      scratchSkillRowTargets.length = 0;
+      scratchSkillNames.length = 0;
+      scratchSkillKeyHints.length = 0;
+      scratchSkillCastables.length = 0;
+      scratchSkillBlockedReasons.length = 0;
       currentActiveAllyElement = null;
       currentBattleLivingFoeCount = 0;
       lastBattleTargetKey = '';
@@ -11562,31 +12027,53 @@ export function mountHud(
 
     setBindingBarHidden(false);
     const foesList = Array.isArray(battle.foes) ? battle.foes : [];
+    const foesLimit = safeBoundedLength(foesList, MAX_HUD_BATTLE_UNITS);
     const alliesList = Array.isArray(battle.allies) ? battle.allies : [];
+    const alliesLimit = safeBoundedLength(alliesList, MAX_HUD_BATTLE_UNITS);
     const activeSkillsList = Array.isArray(battle.activeSkills) ? battle.activeSkills : null;
-    currentActiveSkills = activeSkillsList ?? [];
-    const livingFoeCount =
-      battle.livingFoeCount ?? foesList.filter((f) => f != null && f.hp > 0).length;
-    currentBattleLivingFoeCount = livingFoeCount;
+    currentActiveSkills = activeSkillsList ?? EMPTY_SKILLS;
 
     // Compact in-battle target Codex status pill (✦ 新种 / ✓ 已入谱), memoized for 0 steady-frame writes
     const rawTargetSpeciesId = binding.targetSpeciesId;
     let resolvedTargetSpeciesId =
       typeof rawTargetSpeciesId === 'string' ? rawTargetSpeciesId.trim() : '';
-    if (resolvedTargetSpeciesId.length === 0) {
-      for (let i = 0; i < foesList.length; i += 1) {
-        const foe = foesList[i];
-        if (foe != null && foe.instanceId === bindingTargetInstanceId) {
-          const rawFoeSpecies = foe.speciesId;
-          resolvedTargetSpeciesId = typeof rawFoeSpecies === 'string' ? rawFoeSpecies.trim() : '';
-          break;
+    let matchedSpeciesFoe = resolvedTargetSpeciesId.length > 0;
+    let scannedLivingFoeCount = 0;
+    let hasLivingFrontFoe = false;
+    let firstLivingFoe: UnitView | undefined;
+    for (let i = 0; i < foesLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(foesList, i)) {
+        continue;
+      }
+      const foe = foesList[i];
+      if (foe == null || typeof foe !== 'object') {
+        continue;
+      }
+      if (!matchedSpeciesFoe && foe.instanceId === bindingTargetInstanceId) {
+        const rawFoeSpecies = foe.speciesId;
+        resolvedTargetSpeciesId = typeof rawFoeSpecies === 'string' ? rawFoeSpecies.trim() : '';
+        matchedSpeciesFoe = true;
+      }
+      if (foe.hp > 0) {
+        scannedLivingFoeCount += 1;
+        if (firstLivingFoe === undefined) {
+          firstLivingFoe = foe;
+        }
+        if (!hasLivingFrontFoe && foe.row === 'front') {
+          hasLivingFrontFoe = true;
         }
       }
     }
+    const livingFoeCount = battle.livingFoeCount ?? scannedLivingFoeCount;
+    currentBattleLivingFoeCount = livingFoeCount;
     let matchedCodexBoundCount = -1;
     const codexEntries = codex?.entries;
     if (resolvedTargetSpeciesId.length > 0 && Array.isArray(codexEntries)) {
-      for (let i = 0; i < codexEntries.length; i += 1) {
+      const codexEntriesLimit = safeBoundedLength(codexEntries, MAX_HUD_CODEX_ENTRIES);
+      for (let i = 0; i < codexEntriesLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(codexEntries, i)) {
+          continue;
+        }
         const entry = codexEntries[i];
         if (entry != null && entry.speciesId === resolvedTargetSpeciesId) {
           matchedCodexBoundCount = safeInt(entry.boundCount, 0);
@@ -11633,18 +12120,20 @@ export function mountHud(
     const metaHp = rawTargetHp !== undefined ? safeInt(rawTargetHp, 0) : undefined;
     const rawTargetMaxHp = binding.targetMaxHp;
     const metaMaxHp = rawTargetMaxHp !== undefined ? safeInt(rawTargetMaxHp, 1) : undefined;
-    const hasLivingFoe = foesList.some((f) => f != null && f.hp > 0);
-    const frontCleared =
-      hasLivingFoe && !foesList.some((f) => f != null && f.hp > 0 && f.row === 'front');
+    const hasLivingFoe = scannedLivingFoeCount > 0;
+    const frontCleared = hasLivingFoe && !hasLivingFrontFoe;
 
     // R69-B8V R2 ([R147-1/2][P1]): Reuse mount-scoped skill scratch arrays (0 per-frame array allocs, single-read rowTarget/name/keyHint/castable/blockedReason)
-    const activeSkillsCount = activeSkillsList !== null ? activeSkillsList.length : 0;
+    const activeSkillsCount =
+      activeSkillsList !== null ? safeBoundedLength(activeSkillsList, MAX_HUD_ACTIVE_SKILLS) : 0;
     let backSnipeCount = 0;
     let firstBackSnipeKey = '';
     let backSnipeKeysLabel = '';
     if (activeSkillsList !== null) {
       for (let i = 0; i < activeSkillsCount; i += 1) {
-        const sk = activeSkillsList[i];
+        const sk = Object.prototype.hasOwnProperty.call(activeSkillsList, i)
+          ? activeSkillsList[i]
+          : undefined;
         const skRowTarget = sk != null ? sk.rowTarget : undefined;
         const skName = sk != null ? sk.name : undefined;
         const skKeyHint = sk != null ? sk.keyHint : undefined;
@@ -11682,6 +12171,21 @@ export function mountHud(
           }
         }
       }
+    }
+    if (scratchSkillRowTargets.length > activeSkillsCount) {
+      scratchSkillRowTargets.length = activeSkillsCount;
+    }
+    if (scratchSkillNames.length > activeSkillsCount) {
+      scratchSkillNames.length = activeSkillsCount;
+    }
+    if (scratchSkillKeyHints.length > activeSkillsCount) {
+      scratchSkillKeyHints.length = activeSkillsCount;
+    }
+    if (scratchSkillCastables.length > activeSkillsCount) {
+      scratchSkillCastables.length = activeSkillsCount;
+    }
+    if (scratchSkillBlockedReasons.length > activeSkillsCount) {
+      scratchSkillBlockedReasons.length = activeSkillsCount;
     }
     const hasBackSnipe = backSnipeCount > 0;
     const backSnipePhrase = hasBackSnipe ? `${backSnipeKeysLabel} 越排满伤` : '';
@@ -11801,7 +12305,10 @@ export function mountHud(
 
     let validAllyCount = 0;
     let activeAllyUnit: UnitView | undefined;
-    for (let i = 0; i < alliesList.length; i += 1) {
+    for (let i = 0; i < alliesLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(alliesList, i)) {
+        continue;
+      }
       const ally = alliesList[i];
       if (ally != null) {
         validAllyCount += 1;
@@ -11983,7 +12490,11 @@ export function mountHud(
         : undefined;
     const bonusDetails: string[] = [];
     if (Array.isArray(rawBonusDetails)) {
-      for (let i = 0; i < rawBonusDetails.length; i += 1) {
+      const bonusDetailsLimit = safeBoundedLength(rawBonusDetails, MAX_HUD_BONUS_DETAILS);
+      for (let i = 0; i < bonusDetailsLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawBonusDetails, i)) {
+          continue;
+        }
         const entry = rawBonusDetails[i];
         if (typeof entry === 'string') {
           const trimmed = entry.trim();
@@ -12130,7 +12641,12 @@ export function mountHud(
         const slot = skillSlotRefs[i];
         if (!slot) continue;
         const { wrap, btn } = slot;
-        const sk = activeSkillsList !== null ? activeSkillsList[i] : undefined;
+        const sk =
+          activeSkillsList !== null &&
+          i < activeSkillsCount &&
+          Object.prototype.hasOwnProperty.call(activeSkillsList, i)
+            ? activeSkillsList[i]
+            : undefined;
         const fallback = hasExplicitSkills ? undefined : DEFAULT_SKILL_FALLBACKS[i];
         if (!sk && !fallback) {
           if (lastSkillSlotKeys[i] !== 'hidden') {
@@ -12336,7 +12852,7 @@ export function mountHud(
 
       const showTargetCycle = handlers?.onCycleTarget !== undefined && livingFoeCount >= 2;
       if (showTargetCycle) {
-        const fallbackFoe = foesList.find((f) => f != null && f.hp > 0);
+        const fallbackFoe = firstLivingFoe;
         const targetLabel = selectedTargetName ?? fallbackFoe?.name ?? '目标';
         const rowTag = (selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
         scratchBackSnipeCachedSkills.count = activeSkillsCount;
@@ -12492,8 +13008,15 @@ export function mountHud(
     syncSkillPopover();
     currentInspectedBattle = battle;
     lastResolvedHasLockedTarget = lockedTargetFoe !== null;
-    const lockedTargetIdx =
-      lockedTargetFoe !== null ? foesList.indexOf(lockedTargetFoe) : -1;
+    let lockedTargetIdx = -1;
+    if (lockedTargetFoe !== null) {
+      for (let i = 0; i < foesLimit; i += 1) {
+        if (Object.prototype.hasOwnProperty.call(foesList, i) && foesList[i] === lockedTargetFoe) {
+          lockedTargetIdx = i;
+          break;
+        }
+      }
+    }
     const rawLockedId = lockedTargetFoe !== null ? lockedTargetFoe.instanceId : '';
     const safeLockedId = typeof rawLockedId === 'string' ? rawLockedId : '';
     const nextLockedTargetSig =
@@ -14215,8 +14738,12 @@ export function mountHud(
     dungeon: DungeonView,
     cellsHash: number,
     hearthsHash: number,
+    braziersHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
+    preChasing?: number,
+    preExploredPct?: number | undefined,
+    hasPreExploredPct = false,
   ): boolean => {
     if (!hasRenderedMinimap) {
       return false;
@@ -14225,7 +14752,13 @@ export function mountHud(
     const safePlayerX = safeInt(dungeon.playerX, 0);
     const safePlayerY = safeInt(dungeon.playerY, 0);
     const safeChasing =
-      dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
+      preChasing !== undefined
+        ? preChasing
+        : (() => {
+            const raw = dungeon.chasingCount;
+            return raw !== undefined ? safeInt(raw, 0) : 0;
+          })();
+    const exploredPct = hasPreExploredPct ? preExploredPct : dungeon.exploredPct;
     const stairsFlag = dungeon.stairsUnlocked === false ? 0 : 1;
     return (
       safeFloor === lastMinimapFloor &&
@@ -14233,11 +14766,12 @@ export function mountHud(
       Object.is(dungeon.height, lastMinimapGridH) &&
       safePlayerX === lastMinimapPlayerX &&
       safePlayerY === lastMinimapPlayerY &&
-      Object.is(dungeon.exploredPct, lastMinimapExploredPct) &&
+      Object.is(exploredPct, lastMinimapExploredPct) &&
       safeChasing === lastMinimapChasing &&
       stairsFlag === lastMinimapStairsUnlocked &&
       cellsHash === lastMinimapCellsHash &&
       hearthsHash === lastMinimapHearthsHash &&
+      braziersHash === lastMinimapBraziersHash &&
       mmSize.w === lastMinimapW &&
       mmSize.h === lastMinimapH &&
       dpr === lastMinimapDpr
@@ -14248,8 +14782,12 @@ export function mountHud(
     dungeon: DungeonView,
     cellsHash: number,
     hearthsHash: number,
+    braziersHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
+    preChasing?: number,
+    preExploredPct?: number | undefined,
+    hasPreExploredPct = false,
   ): void => {
     hasRenderedMinimap = true;
     lastMinimapFloor = safeInt(dungeon.floor, 1);
@@ -14257,12 +14795,18 @@ export function mountHud(
     lastMinimapGridH = dungeon.height;
     lastMinimapPlayerX = safeInt(dungeon.playerX, 0);
     lastMinimapPlayerY = safeInt(dungeon.playerY, 0);
-    lastMinimapExploredPct = dungeon.exploredPct;
+    lastMinimapExploredPct = hasPreExploredPct ? preExploredPct : dungeon.exploredPct;
     lastMinimapChasing =
-      dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
+      preChasing !== undefined
+        ? preChasing
+        : (() => {
+            const raw = dungeon.chasingCount;
+            return raw !== undefined ? safeInt(raw, 0) : 0;
+          })();
     lastMinimapStairsUnlocked = dungeon.stairsUnlocked === false ? 0 : 1;
     lastMinimapCellsHash = cellsHash;
     lastMinimapHearthsHash = hearthsHash;
+    lastMinimapBraziersHash = braziersHash;
     lastMinimapW = mmSize.w;
     lastMinimapH = mmSize.h;
     lastMinimapDpr = dpr;
@@ -14401,23 +14945,37 @@ export function mountHud(
         resizeRows,
         minimapHearthsHashScratch,
       );
+      collectMinimapBrazierSnapshots(
+        lastDungeonView,
+        resizeCols,
+        resizeRows,
+        minimapBraziersHashScratch,
+      );
       scanMinimapCellsInto(
         lastDungeonView.cells,
         minimapCellsScanScratch,
         resizeCols,
         resizeRows,
         minimapHearthsHashScratch,
+        minimapBraziersHashScratch,
       );
       storeMinimapCache(
         lastDungeonView,
         minimapCellsScanScratch.hash,
         minimapCellsScanScratch.hearthsHash,
+        minimapCellsScanScratch.braziersHash,
         mmSize,
         dpr,
       );
-      renderMinimap(minimapCanvas, lastDungeonView, minimapHearthsHashScratch);
+      renderMinimap(
+        minimapCanvas,
+        lastDungeonView,
+        minimapHearthsHashScratch,
+        minimapBraziersHashScratch,
+      );
     } finally {
       minimapHearthsHashScratch.length = 0;
+      minimapBraziersHashScratch.length = 0;
     }
   };
 
@@ -14897,7 +15455,7 @@ export function mountHud(
   }
 
   function update(vm: UiViewModel, options?: HudUpdateOptions): void {
-    if (destroyed) {
+    if (destroyed || vm == null || typeof vm !== 'object') {
       return;
     }
 
@@ -14962,20 +15520,29 @@ export function mountHud(
       premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
     }
 
-    const safeFloor = safeInt(vm.dungeon.floor, 1);
-    const safeMaxFloor = safeInt(vm.dungeon.maxFloor, 1);
-    const safeTurn = safeInt(vm.dungeon.turn, 0);
-    const safePlayerX = safeInt(vm.dungeon.playerX, 0);
-    const safePlayerY = safeInt(vm.dungeon.playerY, 0);
-    const safeBoundCount = safeInt(vm.codex.boundSpeciesCount, 0);
-    const safeTotalSpecies = safeInt(vm.codex.totalSpecies, 0);
-    const safeCompletionPct = clampPct(safeInt(vm.codex.completionPct, 0));
+    const rawDungeon = vm.dungeon;
+    const dungeon =
+      rawDungeon != null && typeof rawDungeon === 'object' ? rawDungeon : null;
+    const rawCodex = vm.codex;
+    const codex =
+      rawCodex != null && typeof rawCodex === 'object' ? rawCodex : null;
+    const rawDungeonFloor = dungeon !== null ? dungeon.floor : 1;
+    const safeFloor = safeInt(rawDungeonFloor, 1);
+    const safeMaxFloor = dungeon !== null ? safeInt(dungeon.maxFloor, 1) : 1;
+    const safeTurn = dungeon !== null ? safeInt(dungeon.turn, 0) : 0;
+    const safePlayerX = dungeon !== null ? safeInt(dungeon.playerX, 0) : 0;
+    const safePlayerY = dungeon !== null ? safeInt(dungeon.playerY, 0) : 0;
+    const safeBoundCount = codex !== null ? safeInt(codex.boundSpeciesCount, 0) : 0;
+    const safeTotalSpecies = codex !== null ? safeInt(codex.totalSpecies, 0) : 0;
+    const safeCompletionPct = clampPct(
+      codex !== null ? safeInt(codex.completionPct, 0) : 0,
+    );
 
     // Top bar (memoized so identical steady frames incur 0 redundant DOM writes)
-    const safeHostility =
-      vm.dungeon.floorHostility !== undefined ? safeInt(vm.dungeon.floorHostility, 0) : null;
-    const safeChasing =
-      vm.dungeon.chasingCount !== undefined ? safeInt(vm.dungeon.chasingCount, 0) : 0;
+    const rawHostility = dungeon !== null ? dungeon.floorHostility : undefined;
+    const safeHostility = rawHostility !== undefined ? safeInt(rawHostility, 0) : null;
+    const rawChasing = dungeon !== null ? dungeon.chasingCount : undefined;
+    const safeChasing = rawChasing !== undefined ? safeInt(rawChasing, 0) : 0;
     const showChasing = vm.phase === 'explore' && safeChasing > 0;
     const isPreviewMode = options?.isPreview === true;
     const rawSaveLabel = typeof vm.saveStatusLabel === 'string' ? vm.saveStatusLabel : '';
@@ -15005,10 +15572,13 @@ export function mountHud(
       lastTopBarTurn = safeTurn;
       turnValue.textContent = String(safeTurn);
     }
+    const rawIsBossFloor = dungeon !== null ? dungeon.isBossFloor : undefined;
     const isBossFloorFlag =
-      typeof vm.dungeon.isBossFloor === 'boolean' ? vm.dungeon.isBossFloor : undefined;
+      typeof rawIsBossFloor === 'boolean' ? rawIsBossFloor : undefined;
+    const rawFloorTitle = dungeon !== null ? dungeon.floorTitle : undefined;
+    const safeFloorTitle = typeof rawFloorTitle === 'string' ? rawFloorTitle : '';
     const nextTopBarKey =
-      `${safeFloor}/${safeMaxFloor}/${isBossFloorFlag === true ? 1 : isBossFloorFlag === false ? 0 : 'u'}\u0000${vm.dungeon.floorTitle}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
+      `${safeFloor}/${safeMaxFloor}/${isBossFloorFlag === true ? 1 : isBossFloorFlag === false ? 0 : 'u'}\u0000${safeFloorTitle}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
       `\u0000${safeSeedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
       `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vm.audioMuted ? 1 : 0}`;
@@ -15028,7 +15598,7 @@ export function mountHud(
           ? `第 ${safeFloor}/${safeMaxFloor} 层（终层 · 镇渊首领）`
           : `第 ${safeFloor}/${safeMaxFloor} 层（终层）`
         : '';
-      floorTitle.textContent = vm.dungeon.floorTitle;
+      floorTitle.textContent = safeFloorTitle;
       if (safeHostility !== null) {
         const floorHostTip = formatFloorHostilityTooltip(safeHostility);
         hostilityPill.hidden = false;
@@ -15134,6 +15704,7 @@ export function mountHud(
     // stage breathes cleanly and defeat/victory mount never redraws an invisible minimap behind the backdrop.
     const isBattleLayout = vm.phase === 'battle' || options?.inBattleOutro === true;
     const hideMinimapPanel =
+      dungeon === null ||
       isBattleLayout ||
       vm.phase === 'gameover' ||
       vm.phase === 'victory' ||
@@ -15152,56 +15723,78 @@ export function mountHud(
       lastRelicToastVictory = isVictoryRelicToast;
       setElementClass(relicToastLayer, 'nc-relic-toast-layer--victory', isVictoryRelicToast);
     }
-    lastDungeonView = vm.dungeon;
-    if (hideMinimapPanel) {
+    lastDungeonView = dungeon;
+    if (dungeon === null) {
+      lastMinimapDungeonRef = null;
+    }
+    if (hideMinimapPanel || dungeon === null) {
       lastFloorTelemetryRef = undefined;
       lastFloorThemeRef = undefined;
     } else {
+      const rawFloorTelemetry = dungeon.floorTelemetry;
+      const rawExploredPct = rawFloorTelemetry === undefined ? dungeon.exploredPct : undefined;
       const nextCoordText =
-        vm.dungeon.floorTelemetry !== undefined
+        rawFloorTelemetry !== undefined
           ? `(${safePlayerX}, ${safePlayerY})`
-          : vm.dungeon.exploredPct !== undefined
-            ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
+          : rawExploredPct !== undefined
+            ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(rawExploredPct, 0))}%`
             : `(${safePlayerX}, ${safePlayerY})`;
       if (lastMinimapCoordText !== nextCoordText) {
         lastMinimapCoordText = nextCoordText;
         minimapCoord.textContent = nextCoordText;
       }
-      renderFloorTelemetry(vm.dungeon.floorTelemetry, vm.dungeon.floorTheme);
+      renderFloorTelemetry(rawFloorTelemetry, dungeon.floorTheme);
       const mmSize = getMinimapCssSize();
       const sameRefAndViewport =
-        vm.dungeon === lastMinimapDungeonRef &&
+        dungeon === lastMinimapDungeonRef &&
         mmSize.w === lastMinimapW &&
         mmSize.h === lastMinimapH &&
         dpr === lastMinimapDpr &&
         hasRenderedMinimap;
       if (!sameRefAndViewport) {
-        const mmCols = safeInt(vm.dungeon.width, 1);
-        const mmRows = safeInt(vm.dungeon.height, 1);
+        const mmCols = safeInt(dungeon.width, 1);
+        const mmRows = safeInt(dungeon.height, 1);
+        const resolvedMinimapFloor = resolveFloorNumber(rawDungeonFloor);
         try {
-          // Single pass computes 32-bit FNV-1a cells hash, revealed 1F hearth hash, AND all 6 conditional legend flags (0 extra dungeon.cells reads)
+          // Single pass computes 32-bit FNV-1a cells hash, revealed 1F hearth / 2F brazier hashes, AND all 7 conditional legend flags (0 extra dungeon.cells reads)
           collectMinimapHearthSnapshots(
-            vm.dungeon,
+            dungeon,
             mmCols,
             mmRows,
             minimapHearthsHashScratch,
-            safeFloor,
+            resolvedMinimapFloor,
+          );
+          collectMinimapBrazierSnapshots(
+            dungeon,
+            mmCols,
+            mmRows,
+            minimapBraziersHashScratch,
+            resolvedMinimapFloor,
           );
           scanMinimapCellsInto(
-            vm.dungeon.cells,
+            dungeon.cells,
             minimapCellsScanScratch,
             mmCols,
             mmRows,
             minimapHearthsHashScratch,
+            minimapBraziersHashScratch,
           );
           const cellsHash = minimapCellsScanScratch.hash;
           const hearthsHash = minimapCellsScanScratch.hearthsHash;
+          const braziersHash = minimapCellsScanScratch.braziersHash;
           const legendFlags = minimapCellsScanScratch.legendFlags;
           const hasHearth = (legendFlags & MINIMAP_LEGEND_HEARTH) !== 0;
           if (hasHearth !== lastHearthLegendVisible) {
             lastHearthLegendVisible = hasHearth;
             if (hearthLegendItem !== null) {
               hearthLegendItem.hidden = !hasHearth;
+            }
+          }
+          const hasBrazier = (legendFlags & MINIMAP_LEGEND_BRAZIER) !== 0;
+          if (hasBrazier !== lastBrazierLegendVisible) {
+            lastBrazierLegendVisible = hasBrazier;
+            if (brazierLegendItem !== null) {
+              brazierLegendItem.hidden = !hasBrazier;
             }
           }
           const hasVault = (legendFlags & MINIMAP_LEGEND_VAULT) !== 0;
@@ -15242,6 +15835,7 @@ export function mountHud(
           const visibleLegendCount =
             6 +
             (hasHearth ? 1 : 0) +
+            (hasBrazier ? 1 : 0) +
             (hasVault ? 1 : 0) +
             (hasTrap ? 1 : 0) +
             (hasAltar ? 1 : 0) +
@@ -15252,13 +15846,39 @@ export function mountHud(
             lastLegendDense = isDenseLegend;
             setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
           }
-          const minimapChanged = !matchesMinimapCache(vm.dungeon, cellsHash, hearthsHash, mmSize, dpr);
-          storeMinimapCache(vm.dungeon, cellsHash, hearthsHash, mmSize, dpr);
+          const minimapChanged = !matchesMinimapCache(
+            dungeon,
+            cellsHash,
+            hearthsHash,
+            braziersHash,
+            mmSize,
+            dpr,
+            safeChasing,
+            rawExploredPct,
+            rawFloorTelemetry === undefined,
+          );
+          storeMinimapCache(
+            dungeon,
+            cellsHash,
+            hearthsHash,
+            braziersHash,
+            mmSize,
+            dpr,
+            safeChasing,
+            rawExploredPct,
+            rawFloorTelemetry === undefined,
+          );
           if (minimapChanged) {
-            renderMinimap(minimapCanvas, vm.dungeon, minimapHearthsHashScratch);
+            renderMinimap(
+              minimapCanvas,
+              dungeon,
+              minimapHearthsHashScratch,
+              minimapBraziersHashScratch,
+            );
           }
         } finally {
           minimapHearthsHashScratch.length = 0;
+          minimapBraziersHashScratch.length = 0;
         }
       }
     }
@@ -15306,7 +15926,7 @@ export function mountHud(
       resetBattleLogCache();
       closeBattleLogDrawer();
     }
-    renderBinding(vm.battle ?? null, isBattleCoach, vm.codex, scratchBattleTargetPreRead);
+    renderBinding(vm.battle ?? null, isBattleCoach, codex, scratchBattleTargetPreRead);
 
     // Shrine relic acquisition toast (non-blocking top-center banner; suppressed while explore blocking modals are open; memoized)
     const rawRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
@@ -15721,6 +16341,7 @@ export function mountHud(
     lastMinimapStairsUnlocked = -1;
     lastMinimapCellsHash = 0;
     lastMinimapHearthsHash = 0;
+    lastMinimapBraziersHash = 0;
     lastBindingCleared = false;
     lastBindingHeaderKey = '';
     lastBindingCodexKey = 'hidden';
@@ -15757,10 +16378,13 @@ export function mountHud(
     lastMinimapDungeonRef = null;
     minimapHearthsHashScratch.length = 0;
     minimapHearthsRenderScratch.length = 0;
+    minimapBraziersHashScratch.length = 0;
+    minimapBraziersRenderScratch.length = 0;
     hasRenderedParty = false;
     lastPartyUnits = [];
     lastActiveMatchupCtx = null;
     lastHearthLegendVisible = false;
+    lastBrazierLegendVisible = false;
     lastVaultLegendVisible = false;
     lastTrapLegendVisible = false;
     lastAltarLegendVisible = false;

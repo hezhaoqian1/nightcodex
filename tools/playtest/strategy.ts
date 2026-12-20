@@ -970,11 +970,204 @@ function computeRelicAndAffixPactBonusBp(
 
 const MAX_BATTLE_ENEMIES_SNAPSHOT = 64;
 const MAX_PARTY_MEMBERS_SNAPSHOT = 64;
+const MAX_DUNGEON_DIM = 128;
+const MAX_DUNGEON_CELLS = 16_384;
 const COURTYARD_HEARTH_MAX_COUNT = 3;
 const COURTYARD_HEARTH_VIEW_SCAN_LIMIT = 16;
+const MINIMAP_MAX_SCAN_CELLS = 65_536;
 const COURTYARD_HEARTH_DEFAULT_EMBER_RADIUS = 2;
 const COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS = 5;
 const COURTYARD_HEARTH_MAX_SAFE_RADIUS = 1_000_000;
+
+export interface CourtyardHearthViewParitySummary {
+  readonly kindledCount: number;
+  readonly embersCount: number;
+  readonly maxKindledTurns: number;
+  readonly hasRevealedMinimapHearth: boolean;
+}
+
+/**
+ * Mirrors `src/ui/liveAdapter.ts:projectCourtyardHearths` + `projectFloorTheme` + `projectDungeon`
+ * (`MAX_DUNGEON_DIM = 128`, `MAX_DUNGEON_CELLS = 16384`) AND
+ * `src/ui/hud.ts:collectMinimapHearthSnapshots` + `scanMinimapCellsInto` (`R69-B8W R2`).
+ * Strictly 1F-only (`safeFloor === 1`), single-read & `try/catch`-hardened against throwing getters,
+ * revoked proxies, and sparse arrays (`COURTYARD_HEARTH_VIEW_SCAN_LIMIT = 16`).
+ */
+export function inspectCourtyardHearthsForView(
+  shadowFloor: unknown,
+  floorThemeMode: unknown,
+  floorTheme: RunState['floorTheme'] | null | undefined,
+  dungeon: RunState['dungeon'] | null | undefined,
+  preReadRuleId?: { readonly provided: true; readonly value: unknown },
+): CourtyardHearthViewParitySummary {
+  const empty: CourtyardHearthViewParitySummary = {
+    kindledCount: 0,
+    embersCount: 0,
+    maxKindledTurns: 0,
+    hasRevealedMinimapHearth: false,
+  };
+  const safeFloor =
+    typeof shadowFloor === 'number' && Number.isFinite(shadowFloor)
+      ? Math.max(1, Math.floor(shadowFloor))
+      : 1;
+  if (
+    safeFloor !== 1 ||
+    floorThemeMode !== true ||
+    floorTheme == null ||
+    typeof floorTheme !== 'object' ||
+    dungeon == null ||
+    typeof dungeon !== 'object'
+  ) {
+    return empty;
+  }
+  let ruleId: unknown;
+  let width: unknown;
+  let height: unknown;
+  let tiles: unknown;
+  let explored: unknown;
+  let visible: unknown;
+  let rawHearths: unknown;
+  let rawLen: unknown;
+  try {
+    if (Array.isArray(floorTheme) || Array.isArray(dungeon)) {
+      return empty;
+    }
+    ruleId = preReadRuleId?.provided ? preReadRuleId.value : floorTheme.ruleId;
+    if (ruleId !== 'standard_lantern') {
+      return empty;
+    }
+    width = dungeon.width;
+    height = dungeon.height;
+    if (
+      typeof width !== 'number' ||
+      typeof height !== 'number' ||
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      width <= 0 ||
+      height <= 0 ||
+      width > MAX_DUNGEON_DIM ||
+      height > MAX_DUNGEON_DIM
+    ) {
+      return empty;
+    }
+    const totalCells = width * height;
+    if (!Number.isSafeInteger(totalCells) || totalCells > MAX_DUNGEON_CELLS) {
+      return empty;
+    }
+    tiles = dungeon.tiles;
+    explored = dungeon.explored;
+    visible = dungeon.visible;
+    rawHearths = floorTheme.courtyardHearths;
+    if (!Array.isArray(rawHearths)) {
+      return empty;
+    }
+    rawLen = rawHearths.length;
+    if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
+      return empty;
+    }
+  } catch {
+    return empty;
+  }
+
+  const tilesArr = Array.isArray(tiles) ? tiles : null;
+  const exploredArr = Array.isArray(explored) ? explored : null;
+  const visibleArr = Array.isArray(visible) ? visible : null;
+  const hudCellLimitOk = width * height > 0 && width * height <= MINIMAP_MAX_SCAN_CELLS;
+  const scanLimit = Math.min(rawLen, COURTYARD_HEARTH_VIEW_SCAN_LIMIT);
+  let kindledCount = 0;
+  let embersCount = 0;
+  let maxKindledTurns = 0;
+  let hasRevealedMinimapHearth = false;
+
+  for (let i = 0; i < scanLimit; i += 1) {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(rawHearths, i)) {
+        continue;
+      }
+      const h = (rawHearths as readonly unknown[])[i];
+      if (h == null || typeof h !== 'object' || Array.isArray(h)) {
+        continue;
+      }
+      const rec = h as Record<string, unknown>;
+      const rawPos = rec.pos;
+      if (rawPos == null || typeof rawPos !== 'object' || Array.isArray(rawPos)) {
+        continue;
+      }
+      const posRec = rawPos as Record<string, unknown>;
+      const rawX = posRec.x;
+      const rawY = posRec.y;
+      if (
+        typeof rawX !== 'number' ||
+        typeof rawY !== 'number' ||
+        !Number.isInteger(rawX) ||
+        !Number.isInteger(rawY) ||
+        rawX < 0 ||
+        rawX >= width ||
+        rawY < 0 ||
+        rawY >= height
+      ) {
+        continue;
+      }
+      const rawState = rec.state;
+      if (rawState !== 'dim' && rawState !== 'kindled' && rawState !== 'embers') {
+        continue;
+      }
+      const rawId = rec.id;
+      if (typeof rawId === 'string') {
+        if (rawId.trim().length === 0) {
+          continue;
+        }
+      } else if (rawId !== undefined) {
+        continue;
+      }
+      // Mirror `liveAdapter.ts:13270-13283`: throwing getters on turnsRemaining/radii skip entry.
+      const rawTurns = rec.turnsRemaining;
+      void rec.kindledRadius;
+      void rec.emberRadius;
+
+      let effectiveState: 'dim' | 'kindled' | 'embers' = rawState;
+      let effectiveTurns = 0;
+      if (rawState === 'kindled') {
+        const flooredTurns =
+          typeof rawTurns === 'number' && Number.isFinite(rawTurns) ? Math.floor(rawTurns) : 0;
+        if (flooredTurns > 0 && Number.isSafeInteger(flooredTurns)) {
+          effectiveTurns = flooredTurns;
+        } else {
+          effectiveState = 'embers';
+        }
+      }
+      if (effectiveState === 'kindled' && effectiveTurns > 0) {
+        kindledCount += 1;
+        if (effectiveTurns > maxKindledTurns) {
+          maxKindledTurns = effectiveTurns;
+        }
+      } else if (effectiveState === 'embers') {
+        embersCount += 1;
+      }
+
+      if (!hasRevealedMinimapHearth && hudCellLimitOk) {
+        const idx = rawY * width + rawX;
+        const tile = tilesArr !== null ? tilesArr[idx] : undefined;
+        const walkable = (tile ?? 'wall') !== 'wall';
+        const revealed =
+          (visibleArr !== null && visibleArr[idx] === true) ||
+          (exploredArr !== null && exploredArr[idx] === true);
+        if (walkable && revealed) {
+          hasRevealedMinimapHearth = true;
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return {
+    kindledCount,
+    embersCount,
+    maxKindledTurns,
+    hasRevealedMinimapHearth,
+  };
+}
 
 function isLivingFiniteHp(raw: unknown): boolean {
   return typeof raw === 'number' && Number.isFinite(raw) && raw > 0;
@@ -5464,6 +5657,11 @@ export function verifyDomMatchesShadow(
   }
 
   if (shadow.phase === 'victory' || shadow.phase === 'gameover') {
+    if (dom.minimapHearthLegendVisible === true) {
+      errors.push(
+        `${prefix}unexpected .nc-legend-item[data-legend-marker="hearth"] visible during ${shadow.phase}`,
+      );
+    }
     if (!dom.settlementOpen) {
       errors.push(`${prefix}expected settlement overlay open for phase=${shadow.phase}, but DOM closed`);
     } else if (dom.settlementOutcome !== shadow.phase) {
@@ -5501,6 +5699,11 @@ export function verifyDomMatchesShadow(
     }
     if (!dom.minimapHidden) {
       errors.push(`${prefix}expected .nc-minimap-panel hidden during battle`);
+    }
+    if (dom.minimapHearthLegendVisible === true) {
+      errors.push(
+        `${prefix}unexpected .nc-legend-item[data-legend-marker="hearth"] visible during battle`,
+      );
     }
     if (dom.floorTelemetryVisible === true) {
       errors.push(`${prefix}unexpected .nc-floor-telemetry visible during battle`);
@@ -5750,9 +5953,58 @@ export function verifyDomMatchesShadow(
     }
     if (dom.minimapHidden) {
       errors.push(`${prefix}expected .nc-minimap-panel visible during explore`);
+      if (dom.minimapHearthLegendVisible === true) {
+        errors.push(
+          `${prefix}unexpected .nc-legend-item[data-legend-marker="hearth"] visible while minimap hidden`,
+        );
+      }
     } else {
+      const shadowDungeon = shadow.dungeon;
+      const needsFloorThemeSnap =
+        dom.minimapHearthLegendVisible !== undefined ||
+        (dom.floorTelemetryVisible === true && dom.floorThemeRuleId !== undefined);
+      let shadowFloorThemeMode = false;
+      let shadowFloorTheme: RunState['floorTheme'] | undefined;
+      let shadowFloorThemeRuleId: unknown = null;
+      if (needsFloorThemeSnap) {
+        try {
+          shadowFloorThemeMode = shadow.floorThemeMode === true;
+          if (shadowFloorThemeMode) {
+            const rawFt = shadow.floorTheme;
+            if (rawFt != null && typeof rawFt === 'object' && !Array.isArray(rawFt)) {
+              shadowFloorTheme = rawFt;
+              shadowFloorThemeRuleId = rawFt.ruleId ?? null;
+            }
+          }
+        } catch {
+          shadowFloorThemeMode = false;
+          shadowFloorTheme = undefined;
+          shadowFloorThemeRuleId = null;
+        }
+      }
+      let cachedHearthView: CourtyardHearthViewParitySummary | null = null;
+      const getHearthView = (): CourtyardHearthViewParitySummary => {
+        if (cachedHearthView === null) {
+          cachedHearthView = inspectCourtyardHearthsForView(
+            shadow.floor,
+            shadowFloorThemeMode,
+            shadowFloorTheme,
+            shadowDungeon,
+            { provided: true, value: shadowFloorThemeRuleId },
+          );
+        }
+        return cachedHearthView;
+      };
+      if (dom.minimapHearthLegendVisible !== undefined) {
+        const expectedHearthLegend = getHearthView().hasRevealedMinimapHearth;
+        if (dom.minimapHearthLegendVisible !== expectedHearthLegend) {
+          errors.push(
+            `${prefix}minimap 1F hearth legend (残炉) mismatch: DOM=${String(dom.minimapHearthLegendVisible)} vs shadow=${String(expectedHearthLegend)}`,
+          );
+        }
+      }
       if (options?.checkCoords !== false) {
-        const shadowPlayerPos = hasValidPoint(shadow.dungeon?.playerPos) ? shadow.dungeon.playerPos : null;
+        const shadowPlayerPos = hasValidPoint(shadowDungeon?.playerPos) ? shadowDungeon.playerPos : null;
         if (
           shadowPlayerPos === null ||
           dom.playerX !== shadowPlayerPos.x ||
@@ -5768,15 +6020,15 @@ export function verifyDomMatchesShadow(
           errors.push(`${prefix}expected .nc-floor-telemetry visible during explore`);
         } else {
           const width =
-            Number.isInteger(shadow.dungeon?.width) && (shadow.dungeon?.width ?? 0) > 0
-              ? shadow.dungeon.width
+            Number.isInteger(shadowDungeon?.width) && (shadowDungeon?.width ?? 0) > 0
+              ? shadowDungeon.width
               : 0;
           const height =
-            Number.isInteger(shadow.dungeon?.height) && (shadow.dungeon?.height ?? 0) > 0
-              ? shadow.dungeon.height
+            Number.isInteger(shadowDungeon?.height) && (shadowDungeon?.height ?? 0) > 0
+              ? shadowDungeon.height
               : 0;
-          const explored = Array.isArray(shadow.dungeon?.explored) ? shadow.dungeon.explored : [];
-          const visible = Array.isArray(shadow.dungeon?.visible) ? shadow.dungeon.visible : [];
+          const explored = Array.isArray(shadowDungeon?.explored) ? shadowDungeon.explored : [];
+          const visible = Array.isArray(shadowDungeon?.visible) ? shadowDungeon.visible : [];
           const isTileExplored = (p: Point | null | undefined): boolean =>
             p != null &&
             Number.isInteger(p.x) &&
@@ -5788,8 +6040,8 @@ export function verifyDomMatchesShadow(
             explored[p.y * width + p.x] === true;
           if (dom.floorTelemetryVaultCount !== undefined) {
             let expectedVaults = 0;
-            if (shadow.vaultMode === true && Array.isArray(shadow.dungeon?.vaults)) {
-              for (const v of shadow.dungeon.vaults) {
+            if (shadow.vaultMode === true && Array.isArray(shadowDungeon?.vaults)) {
+              for (const v of shadowDungeon.vaults) {
                 if (v != null && !v.opened && isTileExplored(v.pos)) {
                   expectedVaults += 1;
                 }
@@ -5803,8 +6055,8 @@ export function verifyDomMatchesShadow(
           }
           if (dom.floorTelemetryTrapCount !== undefined) {
             let expectedTraps = 0;
-            if (shadow.trapMode === true && Array.isArray(shadow.dungeon?.traps)) {
-              for (const t of shadow.dungeon.traps) {
+            if (shadow.trapMode === true && Array.isArray(shadowDungeon?.traps)) {
+              for (const t of shadowDungeon.traps) {
                 if (t != null && !t.triggered && !t.disarmed && t.visible !== false && isTileExplored(t.pos)) {
                   expectedTraps += 1;
                 }
@@ -5818,8 +6070,8 @@ export function verifyDomMatchesShadow(
           }
           if (dom.floorTelemetryAltarCount !== undefined) {
             let expectedAltars = 0;
-            if (shadow.altarMode === true && Array.isArray(shadow.dungeon?.altars)) {
-              for (const a of shadow.dungeon.altars) {
+            if (shadow.altarMode === true && Array.isArray(shadowDungeon?.altars)) {
+              for (const a of shadowDungeon.altars) {
                 if (a == null || a.used || !hasValidPoint(a.pos)) {
                   continue;
                 }
@@ -5845,8 +6097,8 @@ export function verifyDomMatchesShadow(
           }
           if (dom.floorTelemetryEliteTrialCount !== undefined) {
             let expectedEliteTrials = 0;
-            if (shadow.eliteTrialMode === true && Array.isArray(shadow.dungeon?.eliteTrials)) {
-              for (const t of shadow.dungeon.eliteTrials) {
+            if (shadow.eliteTrialMode === true && Array.isArray(shadowDungeon?.eliteTrials)) {
+              for (const t of shadowDungeon.eliteTrials) {
                 if (t == null || t.resolved || !hasValidPoint(t.pos)) {
                   continue;
                 }
@@ -5872,8 +6124,8 @@ export function verifyDomMatchesShadow(
           }
           if (dom.floorTelemetrySecretRoomCount !== undefined) {
             let expectedSecretRooms = 0;
-            if (shadow.secretRoomMode === true && Array.isArray(shadow.dungeon?.secretRooms)) {
-              for (const sr of shadow.dungeon.secretRooms) {
+            if (shadow.secretRoomMode === true && Array.isArray(shadowDungeon?.secretRooms)) {
+              for (const sr of shadowDungeon.secretRooms) {
                 if (sr == null || sr.claimed) {
                   continue;
                 }
@@ -5902,11 +6154,8 @@ export function verifyDomMatchesShadow(
             }
           }
           if (dom.floorThemeRuleId !== undefined) {
-            const shadowFloorTheme = shadow.floorTheme;
             const expectedRuleId =
-              shadow.floorThemeMode === true && shadowFloorTheme != null
-                ? (shadowFloorTheme.ruleId ?? null)
-                : null;
+              shadowFloorThemeMode && shadowFloorTheme !== undefined ? shadowFloorThemeRuleId : null;
             if (dom.floorThemeRuleId !== expectedRuleId) {
               errors.push(
                 `${prefix}floor telemetry theme ruleId mismatch: DOM=${String(dom.floorThemeRuleId)} vs shadow=${String(expectedRuleId)}`,
@@ -5926,70 +6175,15 @@ export function verifyDomMatchesShadow(
             }
             if (dom.floorThemeChipText !== undefined) {
               if (expectedRuleId === 'standard_lantern') {
-                // Mirror `src/ui/liveAdapter.ts:12593-12886,13384-13388` (`projectCourtyardHearths` +
+                // Mirror `src/ui/liveAdapter.ts:13189-13473` (`projectCourtyardHearths` +
                 // `projectFloorTheme` gated strictly on `safeFloor === 1`): verify exact
                 // `standard_lantern` HUD chip label (`夜灯` / `夜灯·炉燃<N>步` / `夜灯·余温<N>`).
-                let kindledCount = 0;
-                let embersCount = 0;
-                let maxKindledTurns = 0;
-                const rawHearths = shadow.floor === 1 ? shadowFloorTheme?.courtyardHearths : undefined;
-                if (Array.isArray(rawHearths)) {
-                  const scanLimit = Math.min(rawHearths.length, COURTYARD_HEARTH_VIEW_SCAN_LIMIT);
-                  for (let i = 0; i < scanLimit; i += 1) {
-                    if (!Object.prototype.hasOwnProperty.call(rawHearths, i)) {
-                      continue;
-                    }
-                    const h = rawHearths[i];
-                    if (h == null || typeof h !== 'object' || Array.isArray(h)) {
-                      continue;
-                    }
-                    const hPos = h.pos;
-                    if (
-                      !hasValidPoint(hPos) ||
-                      hPos.x < 0 ||
-                      hPos.y < 0 ||
-                      hPos.x >= width ||
-                      hPos.y >= height
-                    ) {
-                      continue;
-                    }
-                    const rawState = h.state;
-                    if (rawState !== 'dim' && rawState !== 'kindled' && rawState !== 'embers') {
-                      continue;
-                    }
-                    const rawId = h.id;
-                    if (rawId !== undefined && (typeof rawId !== 'string' || rawId.trim().length === 0)) {
-                      continue;
-                    }
-                    let effectiveState: 'dim' | 'kindled' | 'embers' = rawState;
-                    let effectiveTurns = 0;
-                    if (rawState === 'kindled') {
-                      const rawTurns = h.turnsRemaining;
-                      const flooredTurns =
-                        typeof rawTurns === 'number' && Number.isFinite(rawTurns)
-                          ? Math.floor(rawTurns)
-                          : 0;
-                      if (flooredTurns > 0 && Number.isSafeInteger(flooredTurns)) {
-                        effectiveTurns = flooredTurns;
-                      } else {
-                        effectiveState = 'embers';
-                      }
-                    }
-                    if (effectiveState === 'kindled' && effectiveTurns > 0) {
-                      kindledCount += 1;
-                      if (effectiveTurns > maxKindledTurns) {
-                        maxKindledTurns = effectiveTurns;
-                      }
-                    } else if (effectiveState === 'embers') {
-                      embersCount += 1;
-                    }
-                  }
-                }
+                const hv = getHearthView();
                 const expectedLanternChip =
-                  kindledCount > 0
-                    ? `夜灯·炉燃${maxKindledTurns}步`
-                    : embersCount > 0
-                      ? `夜灯·余温${embersCount}`
+                  hv.kindledCount > 0
+                    ? `夜灯·炉燃${hv.maxKindledTurns}步`
+                    : hv.embersCount > 0
+                      ? `夜灯·余温${hv.embersCount}`
                       : '夜灯';
                 if (dom.floorThemeChipText !== expectedLanternChip) {
                   errors.push(
@@ -5998,7 +6192,7 @@ export function verifyDomMatchesShadow(
                 }
               } else if (expectedRuleId !== null && (dom.floorThemeChipText === null || dom.floorThemeChipText.length === 0)) {
                 errors.push(
-                  `${prefix}expected non-empty .nc-floor-chip--theme label when floorThemeMode=true (${expectedRuleId})`,
+                  `${prefix}expected non-empty .nc-floor-chip--theme label when floorThemeMode=true (${String(expectedRuleId)})`,
                 );
               } else if (expectedRuleId === null && dom.floorThemeChipText !== null) {
                 errors.push(
