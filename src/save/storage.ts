@@ -16199,19 +16199,73 @@ export function computePreRunBaselineHash(
   runStateHash: string,
   preRunBaseline: RunPreRunBaseline,
 ): string {
-  const hasher = new Fnv1a64Hasher();
-  feedCanonicalMetaValue(
-    {
-      schemaVersion: SAVE_SCHEMA_VERSION,
-      stateHash: runStateHash,
-      bestFloor: preRunBaseline.bestFloor,
-      unlockedRelicIds: preRunBaseline.unlockedRelicIds,
-      unboundStarterIds: preRunBaseline.unboundStarterIds,
-    },
-    hasher,
-    new Set<object>(),
-  );
-  return hasher.digestHex();
+  if (
+    typeof runStateHash !== 'string' ||
+    preRunBaseline === null ||
+    preRunBaseline === undefined ||
+    typeof preRunBaseline !== 'object'
+  ) {
+    return '';
+  }
+  const bestFloorRead = safeReadOptionProp<unknown>(preRunBaseline, 'bestFloor');
+  const unlockedRelicsRead = safeReadOptionProp<unknown>(preRunBaseline, 'unlockedRelicIds');
+  const unboundStartersRead = safeReadOptionProp<unknown>(preRunBaseline, 'unboundStarterIds');
+  if (
+    !bestFloorRead.ok ||
+    !unlockedRelicsRead.ok ||
+    !unboundStartersRead.ok ||
+    typeof bestFloorRead.value !== 'number'
+  ) {
+    return '';
+  }
+
+  const copySafeStringArray = (raw: unknown): string[] | null => {
+    const len = readBoundedArrayLength(raw, MAX_SAFE_META_ARRAY_SCAN);
+    if (len === null) {
+      return null;
+    }
+    const arr = raw as readonly unknown[];
+    const out: string[] = [];
+    for (let i = 0; i < len; i += 1) {
+      try {
+        if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+          return null;
+        }
+        const item = arr[i];
+        if (typeof item !== 'string') {
+          return null;
+        }
+        out.push(item);
+      } catch {
+        return null;
+      }
+    }
+    return out;
+  };
+
+  const unlockedRelicIds = copySafeStringArray(unlockedRelicsRead.value);
+  const unboundStarterIds = copySafeStringArray(unboundStartersRead.value);
+  if (unlockedRelicIds === null || unboundStarterIds === null) {
+    return '';
+  }
+
+  try {
+    const hasher = new Fnv1a64Hasher();
+    feedCanonicalMetaValue(
+      {
+        schemaVersion: SAVE_SCHEMA_VERSION,
+        stateHash: runStateHash,
+        bestFloor: bestFloorRead.value,
+        unlockedRelicIds,
+        unboundStarterIds,
+      },
+      hasher,
+      new Set<object>(),
+    );
+    return hasher.digestHex();
+  } catch {
+    return '';
+  }
 }
 
 const VALID_PRE_RUN_BASELINE_KEYS = new Set([
@@ -16984,18 +17038,30 @@ function normalizeCodexTotal(
   codex: CodexSnapshot,
   authoritativeTotal: number | null,
 ): CodexSnapshot {
-  if (authoritativeTotal === null || codex.totalSpeciesCount === authoritativeTotal) {
+  if (authoritativeTotal === null || codex === null || codex === undefined || typeof codex !== 'object') {
     return codex;
   }
-  const pacted = isNonNegSafeInt(codex.pactedSpeciesCount) ? codex.pactedSpeciesCount : 0;
+  const totalRead = safeReadOptionProp<unknown>(codex, 'totalSpeciesCount');
+  if (!totalRead.ok || totalRead.value === authoritativeTotal) {
+    return codex;
+  }
+  const pactedRead = safeReadOptionProp<unknown>(codex, 'pactedSpeciesCount');
+  if (!pactedRead.ok) {
+    return codex;
+  }
+  const pacted = isNonNegSafeInt(pactedRead.value) ? pactedRead.value : 0;
   const totalSpeciesCount = Math.max(authoritativeTotal, pacted);
   const globalBonusBp =
     totalSpeciesCount > 0 ? Math.min(1000, Math.floor((pacted * 1000) / totalSpeciesCount)) : 0;
-  return {
-    ...codex,
-    totalSpeciesCount,
-    globalBonusBp,
-  };
+  try {
+    return {
+      ...codex,
+      totalSpeciesCount,
+      globalBonusBp,
+    };
+  } catch {
+    return codex;
+  }
 }
 
 export function mergeMetaFromRun(
@@ -17297,35 +17363,75 @@ export function parseBootQuery(search: string): BootQueryOptions {
   };
 }
 
-function isRunStateUnlockedByMeta(
-  state: RunState,
-  metaResult: LoadResult<MetaProgress>,
-  content?: ContentPack,
-): boolean {
-  const hasNonStandardDifficulty = state.difficultyId !== undefined;
-  const startingRelics = state.startingRelicIds;
-  const hasStartingRelics = Array.isArray(startingRelics) && startingRelics.length > 0;
-  if (!hasNonStandardDifficulty && !hasStartingRelics) {
-    return true;
-  }
-  const baselineMeta =
-    metaResult.status === 'ok' ? metaResult.data : createDefaultMetaProgress(content);
-  const evaluated = evaluateMetaProgress(baselineMeta, content);
-  if (
-    hasNonStandardDifficulty &&
-    !evaluated.unlockedDifficultyIds.includes(state.difficultyId!)
-  ) {
+function isSafeNonArrayRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || value === undefined || typeof value !== 'object') {
     return false;
   }
-  if (hasStartingRelics) {
-    const unlockedStartingRelicSet = new Set(evaluated.unlockedStartingRelicIds);
-    for (const relicId of startingRelics) {
-      if (!unlockedStartingRelicSet.has(relicId)) {
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isRunStateUnlockedByMeta(
+  difficultyId: unknown,
+  startingRelics: unknown,
+  metaDataForUnlock: MetaProgress | null,
+  content?: ContentPack,
+): boolean {
+  const hasNonStandardDifficulty = difficultyId !== undefined;
+  if (hasNonStandardDifficulty && typeof difficultyId !== 'string') {
+    return false;
+  }
+  let safeStartingRelics: string[] = [];
+  if (startingRelics !== undefined) {
+    const len = readBoundedArrayLength(startingRelics, MAX_SAFE_META_ARRAY_SCAN);
+    if (len === null) {
+      return false;
+    }
+    const arr = startingRelics as readonly unknown[];
+    safeStartingRelics = [];
+    for (let i = 0; i < len; i += 1) {
+      try {
+        if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+          return false;
+        }
+        const relicId = arr[i];
+        if (typeof relicId !== 'string') {
+          return false;
+        }
+        safeStartingRelics.push(relicId);
+      } catch {
         return false;
       }
     }
   }
-  return true;
+  const hasStartingRelics = safeStartingRelics.length > 0;
+  if (!hasNonStandardDifficulty && !hasStartingRelics) {
+    return true;
+  }
+  try {
+    const baselineMeta = metaDataForUnlock ?? createDefaultMetaProgress(content);
+    const evaluated = evaluateMetaProgress(baselineMeta, content);
+    if (
+      hasNonStandardDifficulty &&
+      !evaluated.unlockedDifficultyIds.includes(difficultyId as string)
+    ) {
+      return false;
+    }
+    if (hasStartingRelics) {
+      const unlockedStartingRelicSet = new Set(evaluated.unlockedStartingRelicIds);
+      for (const relicId of safeStartingRelics) {
+        if (!unlockedStartingRelicSet.has(relicId)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function resolveBootPlan(
@@ -17341,42 +17447,222 @@ export function resolveBootPlan(
   },
   storage?: StorageLike | null,
 ): BootPlan {
-  const effectiveStorage = storage !== undefined ? storage : defaults.storage;
-  const rawMetaData = !query.freshMeta && metaResult.status === 'ok' ? metaResult.data : null;
-  const authoritativeTotal =
-    defaults.authoritativeTotalSpecies !== undefined &&
-    isPositiveSafeInt(defaults.authoritativeTotalSpecies)
-      ? defaults.authoritativeTotalSpecies
-      : null;
-  const healedInitialCodex: CodexSnapshot | undefined =
-    rawMetaData === null ? undefined : normalizeCodexTotal(rawMetaData.codex, authoritativeTotal);
-  const healResumedRun = (state: RunState): RunState => {
-    const normalizedCodex = normalizeCodexTotal(state.codex, authoritativeTotal);
-    return normalizedCodex === state.codex ? state : { ...state, codex: normalizedCodex };
-  };
-  const metaData = rawMetaData;
-  const isSeedIsolated = query.explicitSeed !== null && !query.forceResume;
-  const isFreshIsolated = query.freshMeta && !query.forceResume;
-  const persistRun = !isSeedIsolated && !isFreshIsolated;
-  const metaAuthoritativelyVerified =
-    metaResult.status === 'ok' ||
-    (metaResult.status === 'empty' && metaResult.reason === 'not_found');
-  const metaUnreadable =
-    metaResult.status === 'version_mismatch' ||
-    metaResult.status === 'corrupted' ||
-    (metaResult.status === 'empty' && metaResult.reason === 'storage_unavailable');
-  const persistMeta = !isSeedIsolated && !query.freshMeta && !metaUnreadable;
+  const defaultsIsObj = isSafeNonArrayRecord(defaults);
+  const defaultSeedRead = defaultsIsObj
+    ? safeReadOptionProp<unknown>(defaults, 'defaultSeed')
+    : { ok: false as const };
+  const defaultFloorsRead = defaultsIsObj
+    ? safeReadOptionProp<unknown>(defaults, 'defaultFloors')
+    : { ok: false as const };
+  const authTotalRead = defaultsIsObj
+    ? safeReadOptionProp<unknown>(defaults, 'authoritativeTotalSpecies')
+    : { ok: false as const };
+  const contentRead = defaultsIsObj
+    ? safeReadOptionProp<unknown>(defaults, 'content')
+    : { ok: false as const };
+  const defaultsStorageRead = defaultsIsObj
+    ? safeReadOptionProp<StorageLike | null>(defaults, 'storage')
+    : { ok: false as const };
+  const defaultsOk =
+    defaultsIsObj &&
+    defaultSeedRead.ok &&
+    defaultFloorsRead.ok &&
+    authTotalRead.ok &&
+    contentRead.ok &&
+    defaultsStorageRead.ok;
 
-  let crossSlotRunDegraded = false;
-  let protectUnverifiedRun = false;
-  const tryResumeRun = (): BootPlan | null => {
-    if (runResult.status !== 'ok') {
+  const safeDefaultSeed =
+    defaultsOk && isSafeInt(defaultSeedRead.value) ? defaultSeedRead.value : 1;
+  const safeDefaultFloors =
+    defaultsOk && isPositiveSafeInt(defaultFloorsRead.value) ? defaultFloorsRead.value : 5;
+  const authoritativeTotal =
+    defaultsOk && isPositiveSafeInt(authTotalRead.value) ? authTotalRead.value : null;
+  const contentOpt =
+    defaultsOk && isSafeNonArrayRecord(contentRead.value)
+      ? (contentRead.value as unknown as ContentPack)
+      : undefined;
+  const effectiveStorage =
+    storage !== undefined ? storage : defaultsOk ? defaultsStorageRead.value : undefined;
+
+  const queryIsObj = isSafeNonArrayRecord(query);
+  const explicitSeedRead = queryIsObj
+    ? safeReadOptionProp<unknown>(query, 'explicitSeed')
+    : { ok: false as const };
+  const explicitFloorsRead = queryIsObj
+    ? safeReadOptionProp<unknown>(query, 'explicitFloors')
+    : { ok: false as const };
+  const forceResumeRead = queryIsObj
+    ? safeReadOptionProp<unknown>(query, 'forceResume')
+    : { ok: false as const };
+  const freshMetaRead = queryIsObj
+    ? safeReadOptionProp<unknown>(query, 'freshMeta')
+    : { ok: false as const };
+  const queryOk =
+    queryIsObj &&
+    explicitSeedRead.ok &&
+    explicitFloorsRead.ok &&
+    forceResumeRead.ok &&
+    freshMetaRead.ok;
+
+  const explicitSeed =
+    queryOk && isSafeInt(explicitSeedRead.value) ? explicitSeedRead.value : null;
+  const explicitFloors =
+    queryOk && isPositiveSafeInt(explicitFloorsRead.value) ? explicitFloorsRead.value : null;
+  const forceResume = queryOk && forceResumeRead.value === true;
+  const freshMeta = queryOk && freshMetaRead.value === true;
+
+  const metaIsObj = isSafeNonArrayRecord(metaResult);
+  const metaStatusRead = metaIsObj
+    ? safeReadOptionProp<unknown>(metaResult, 'status')
+    : { ok: false as const };
+  const metaReasonRead = metaIsObj
+    ? safeReadOptionProp<unknown>(metaResult, 'reason')
+    : { ok: false as const };
+  const metaDataRead = metaIsObj
+    ? safeReadOptionProp<unknown>(metaResult, 'data')
+    : { ok: false as const };
+  const metaReadsOk = metaIsObj && metaStatusRead.ok && metaReasonRead.ok && metaDataRead.ok;
+  const metaStatus = metaReadsOk && metaStatusRead.ok ? metaStatusRead.value : 'invalid';
+  const metaReason = metaReadsOk && metaReasonRead.ok ? metaReasonRead.value : undefined;
+  const metaDataCandidate = metaReadsOk && metaDataRead.ok ? metaDataRead.value : undefined;
+
+  let metaDataValid = false;
+  let metaDataForUnlock: MetaProgress | null = null;
+  let metaCodex: CodexSnapshot | null = null;
+  let metaUnlockedRelicIds: readonly string[] | undefined;
+  if (metaStatus === 'ok' && isSafeNonArrayRecord(metaDataCandidate)) {
+    const codexRead = safeReadOptionProp<unknown>(metaDataCandidate, 'codex');
+    const unlockedRelicsRead = safeReadOptionProp<unknown>(metaDataCandidate, 'unlockedRelicIds');
+    if (codexRead.ok && isSafeNonArrayRecord(codexRead.value) && unlockedRelicsRead.ok) {
+      let relicsValid = false;
+      if (unlockedRelicsRead.value === undefined) {
+        relicsValid = true;
+      } else {
+        try {
+          relicsValid = Array.isArray(unlockedRelicsRead.value);
+        } catch {
+          relicsValid = false;
+        }
+      }
+      if (relicsValid) {
+        metaDataValid = true;
+        metaDataForUnlock = metaDataCandidate as unknown as MetaProgress;
+        metaCodex = codexRead.value as unknown as CodexSnapshot;
+        metaUnlockedRelicIds = unlockedRelicsRead.value as readonly string[] | undefined;
+      }
+    }
+  }
+
+  const rawMetaData = !freshMeta && metaStatus === 'ok' && metaDataValid ? metaDataForUnlock : null;
+  const healedInitialCodex: CodexSnapshot | undefined =
+    rawMetaData === null || metaCodex === null
+      ? undefined
+      : normalizeCodexTotal(metaCodex, authoritativeTotal);
+  const healResumedRun = (state: RunState, stateCodex: CodexSnapshot): RunState | null => {
+    const normalizedCodex = normalizeCodexTotal(stateCodex, authoritativeTotal);
+    if (normalizedCodex === stateCodex) {
+      return state;
+    }
+    try {
+      return { ...state, codex: normalizedCodex };
+    } catch {
       return null;
     }
-    if (!isRunStateUnlockedByMeta(runResult.data.state, metaResult, defaults.content)) {
+  };
+  const metaData = rawMetaData;
+  const isSeedIsolated = explicitSeed !== null && !forceResume;
+  const isFreshIsolated = freshMeta && !forceResume;
+  const inputsHostile = !queryOk || !defaultsOk;
+  const persistRun = !inputsHostile && !isSeedIsolated && !isFreshIsolated;
+  const metaAuthoritativelyVerified =
+    (metaStatus === 'ok' && metaDataValid) ||
+    (metaStatus === 'empty' && metaReason === 'not_found');
+  const metaUnreadable =
+    !metaReadsOk ||
+    (metaStatus === 'ok' && !metaDataValid) ||
+    metaStatus === 'version_mismatch' ||
+    metaStatus === 'corrupted' ||
+    (metaStatus === 'empty' && metaReason === 'storage_unavailable') ||
+    (metaStatus !== 'ok' && metaStatus !== 'empty');
+  const persistMeta = !inputsHostile && !isSeedIsolated && !freshMeta && !metaUnreadable;
+
+  const runIsObj = isSafeNonArrayRecord(runResult);
+  const runStatusRead = runIsObj
+    ? safeReadOptionProp<unknown>(runResult, 'status')
+    : { ok: false as const };
+  const runDataRead = runIsObj
+    ? safeReadOptionProp<unknown>(runResult, 'data')
+    : { ok: false as const };
+  const runReadsOk = runIsObj && runStatusRead.ok && runDataRead.ok;
+  const runStatus = runReadsOk && runStatusRead.ok ? runStatusRead.value : 'invalid';
+  const runDataCandidate = runReadsOk && runDataRead.ok ? runDataRead.value : undefined;
+
+  let runStateValid = false;
+  let runStateObj: RunState | null = null;
+  let runStateSeed = safeDefaultSeed;
+  let runStateMaxFloors = safeDefaultFloors;
+  let runStateCodex: CodexSnapshot | null = null;
+  let runStateDifficultyId: unknown;
+  let runStateStartingRelics: unknown;
+
+  if (runStatus === 'ok' && isSafeNonArrayRecord(runDataCandidate)) {
+    const stateRead = safeReadOptionProp<unknown>(runDataCandidate, 'state');
+    if (stateRead.ok && isSafeNonArrayRecord(stateRead.value)) {
+      const seedRead = safeReadOptionProp<unknown>(stateRead.value, 'seed');
+      const maxFloorsRead = safeReadOptionProp<unknown>(stateRead.value, 'maxFloors');
+      const codexRead = safeReadOptionProp<unknown>(stateRead.value, 'codex');
+      const difficultyRead = safeReadOptionProp<unknown>(stateRead.value, 'difficultyId');
+      const startingRelicsRead = safeReadOptionProp<unknown>(stateRead.value, 'startingRelicIds');
+      if (
+        seedRead.ok &&
+        maxFloorsRead.ok &&
+        codexRead.ok &&
+        difficultyRead.ok &&
+        startingRelicsRead.ok &&
+        isSafeInt(seedRead.value) &&
+        isPositiveSafeInt(maxFloorsRead.value) &&
+        isSafeNonArrayRecord(codexRead.value)
+      ) {
+        runStateValid = true;
+        runStateObj = stateRead.value as unknown as RunState;
+        runStateSeed = seedRead.value;
+        runStateMaxFloors = maxFloorsRead.value;
+        runStateCodex = codexRead.value as unknown as CodexSnapshot;
+        runStateDifficultyId = difficultyRead.value;
+        runStateStartingRelics = startingRelicsRead.value;
+      }
+    }
+  }
+
+  const runHostile =
+    !runReadsOk ||
+    (runStatus === 'ok' && !runStateValid) ||
+    (runStatus !== 'ok' &&
+      runStatus !== 'empty' &&
+      runStatus !== 'corrupted' &&
+      runStatus !== 'version_mismatch');
+
+  let crossSlotRunDegraded = false;
+  let protectUnverifiedRun = runHostile;
+  const tryResumeRun = (): BootPlan | null => {
+    if (runStatus !== 'ok' || !runStateValid || runStateObj === null || runStateCodex === null) {
+      return null;
+    }
+    if (
+      !isRunStateUnlockedByMeta(
+        runStateDifficultyId,
+        runStateStartingRelics,
+        metaDataForUnlock,
+        contentOpt,
+      )
+    ) {
       if (metaAuthoritativelyVerified) {
         if (effectiveStorage !== undefined && effectiveStorage !== null) {
-          clearRunSave(effectiveStorage);
+          try {
+            clearRunSave(effectiveStorage);
+          } catch {
+            // ignore hostile storage
+          }
         }
       } else {
         protectUnverifiedRun = true;
@@ -17384,12 +17670,17 @@ export function resolveBootPlan(
       crossSlotRunDegraded = true;
       return null;
     }
-    const resumedState = healResumedRun(runResult.data.state);
+    const resumedState = healResumedRun(runStateObj, runStateCodex);
+    if (resumedState === null) {
+      protectUnverifiedRun = true;
+      crossSlotRunDegraded = true;
+      return null;
+    }
     return {
       mode: 'resume',
       resumedState,
-      seed: resumedState.seed,
-      maxFloors: resumedState.maxFloors,
+      seed: runStateSeed,
+      maxFloors: runStateMaxFloors,
       initialCodex: undefined,
       initialUnlockedRelicIds: undefined,
       metaLoaded: metaData !== null,
@@ -17400,7 +17691,7 @@ export function resolveBootPlan(
   };
 
   // Explicit `?resume=1` resumes any valid saved run (healing stale codex totals when authoritativeTotalSpecies is provided).
-  if (query.forceResume && runResult.status === 'ok') {
+  if (forceResume && runStatus === 'ok' && runStateValid) {
     const resumedPlan = tryResumeRun();
     if (resumedPlan !== null) {
       return resumedPlan;
@@ -17412,8 +17703,8 @@ export function resolveBootPlan(
     return {
       mode: 'fresh',
       resumedState: null,
-      seed: query.explicitSeed ?? defaults.defaultSeed,
-      maxFloors: query.explicitFloors ?? defaults.defaultFloors,
+      seed: explicitSeed ?? safeDefaultSeed,
+      maxFloors: explicitFloors ?? safeDefaultFloors,
       initialCodex: undefined,
       initialUnlockedRelicIds: undefined,
       metaLoaded: false,
@@ -17426,8 +17717,9 @@ export function resolveBootPlan(
   // Default URL (or matching `?floors=`): resume saved active run (healing stale codex totals when authoritativeTotalSpecies is provided).
   if (
     !crossSlotRunDegraded &&
-    runResult.status === 'ok' &&
-    (query.explicitFloors === null || runResult.data.state.maxFloors === query.explicitFloors)
+    runStatus === 'ok' &&
+    runStateValid &&
+    (explicitFloors === null || runStateMaxFloors === explicitFloors)
   ) {
     const resumedPlan = tryResumeRun();
     if (resumedPlan !== null) {
@@ -17437,8 +17729,9 @@ export function resolveBootPlan(
 
   const runDegraded =
     crossSlotRunDegraded ||
-    runResult.status === 'corrupted' ||
-    runResult.status === 'version_mismatch';
+    runHostile ||
+    runStatus === 'corrupted' ||
+    runStatus === 'version_mismatch';
   const notice: BootSaveNotice = runDegraded
     ? 'run_degraded'
     : metaData !== null
@@ -17448,10 +17741,10 @@ export function resolveBootPlan(
   return {
     mode: 'fresh',
     resumedState: null,
-    seed: query.explicitSeed ?? defaults.defaultSeed,
-    maxFloors: query.explicitFloors ?? defaults.defaultFloors,
+    seed: explicitSeed ?? safeDefaultSeed,
+    maxFloors: explicitFloors ?? safeDefaultFloors,
     initialCodex: healedInitialCodex,
-    initialUnlockedRelicIds: metaData?.unlockedRelicIds,
+    initialUnlockedRelicIds: rawMetaData !== null ? metaUnlockedRelicIds : undefined,
     metaLoaded: metaData !== null,
     persistRun: persistRun && !protectUnverifiedRun,
     persistMeta,

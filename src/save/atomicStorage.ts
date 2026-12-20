@@ -57,6 +57,27 @@ export interface AtomicStorageLike {
   removeItem(key: string): void;
 }
 
+const PROP_READ_FAILED = Symbol('atomic_prop_read_failed');
+
+function isNonArrayObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeReadProp(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return obj[key];
+  } catch {
+    return PROP_READ_FAILED;
+  }
+}
+
 function isAtomicStorageLike(candidate: unknown): candidate is AtomicStorageLike {
   try {
     return (
@@ -72,6 +93,9 @@ function isAtomicStorageLike(candidate: unknown): candidate is AtomicStorageLike
 }
 
 export function getBackupStorageKey(primaryKey: string): string {
+  if (typeof primaryKey !== 'string' || primaryKey.length === 0) {
+    return '';
+  }
   return `${primaryKey}${BACKUP_KEY_SUFFIX}`;
 }
 
@@ -317,15 +341,26 @@ export type AtomicWriteResult =
     };
 
 export function atomicWriteWithShadowBackup(options: AtomicWriteOptions): AtomicWriteResult {
-  if (options === null || options === undefined || typeof options !== 'object') {
+  if (!isNonArrayObject(options)) {
     return {
       ok: false,
       reason: 'unavailable',
       preservedExistingPrimary: false,
     };
   }
-  const { storage, primaryKey, nextPayload, validateExistingPrimary } = options;
+  const storage = safeReadProp(options, 'storage');
+  const primaryKey = safeReadProp(options, 'primaryKey');
+  const nextPayload = safeReadProp(options, 'nextPayload');
+  const validateExistingPrimaryRaw = safeReadProp(options, 'validateExistingPrimary');
+  const reclaimBackupOnQuotaRaw = safeReadProp(options, 'reclaimBackupOnQuota');
+
   if (
+    storage === PROP_READ_FAILED ||
+    primaryKey === PROP_READ_FAILED ||
+    nextPayload === PROP_READ_FAILED ||
+    validateExistingPrimaryRaw === PROP_READ_FAILED ||
+    reclaimBackupOnQuotaRaw === PROP_READ_FAILED ||
+    (validateExistingPrimaryRaw !== undefined && typeof validateExistingPrimaryRaw !== 'function') ||
     !isAtomicStorageLike(storage) ||
     !isValidStorageKey(primaryKey) ||
     typeof nextPayload !== 'string'
@@ -337,8 +372,9 @@ export function atomicWriteWithShadowBackup(options: AtomicWriteOptions): Atomic
     };
   }
 
+  const validateExistingPrimary = validateExistingPrimaryRaw as ((raw: string) => boolean) | undefined;
   const backupKey = getBackupStorageKey(primaryKey);
-  const reclaimBackupOnQuota = options.reclaimBackupOnQuota !== false;
+  const reclaimBackupOnQuota = reclaimBackupOnQuotaRaw !== false;
   const effectiveValidator = validateExistingPrimary ?? isBasicValidJsonObjectPayload;
 
   const existingRead = safeGetStorageItem(storage, primaryKey);
@@ -471,27 +507,34 @@ export function classifyStandardLoadResult(result: {
   readonly status: string;
   readonly reason?: string;
 }): ShadowBackupClassification {
-  if (result.status === 'ok') {
+  if (!isNonArrayObject(result)) {
+    return 'non_recoverable_corruption';
+  }
+  const status = safeReadProp(result, 'status');
+  if (status === 'ok') {
     return 'ok';
   }
-  if (result.status === 'version_mismatch') {
+  if (status === 'version_mismatch') {
     return 'version_mismatch';
   }
-  if (result.status === 'empty') {
-    if (result.reason === 'terminal_phase') {
+  if (status === 'empty') {
+    const reason = safeReadProp(result, 'reason');
+    if (reason === PROP_READ_FAILED) {
+      return 'non_recoverable_corruption';
+    }
+    if (reason === 'terminal_phase') {
       return 'terminal';
     }
-    if (result.reason === 'storage_unavailable') {
+    if (reason === 'storage_unavailable') {
       return 'non_recoverable_corruption';
     }
     return 'empty';
   }
-  if (
-    result.status === 'corrupted' &&
-    typeof result.reason === 'string' &&
-    RECOVERABLE_CORRUPTION_REASONS.has(result.reason)
-  ) {
-    return 'recoverable_corruption';
+  if (status === 'corrupted') {
+    const reason = safeReadProp(result, 'reason');
+    if (typeof reason === 'string' && RECOVERABLE_CORRUPTION_REASONS.has(reason)) {
+      return 'recoverable_corruption';
+    }
   }
   return 'non_recoverable_corruption';
 }
@@ -510,13 +553,11 @@ function extractReasonFromResult<TResult>(
       // Fall back to default structural extraction.
     }
   }
-  if (
-    typeof result === 'object' &&
-    result !== null &&
-    'reason' in result &&
-    typeof (result as { readonly reason?: unknown }).reason === 'string'
-  ) {
-    return (result as { readonly reason: string }).reason;
+  if (isNonArrayObject(result)) {
+    const reason = safeReadProp(result, 'reason');
+    if (typeof reason === 'string') {
+      return reason;
+    }
   }
   return undefined;
 }
@@ -524,23 +565,61 @@ function extractReasonFromResult<TResult>(
 export function loadWithShadowBackupFallback<TResult>(
   options: LoadWithShadowBackupOptions<TResult>,
 ): ShadowBackupLoadOutcome<TResult> {
-  const {
-    storage,
-    primaryKey,
-    parseAndValidate,
-    classifyResult,
-    extractCorruptionReason,
-    unavailableResult,
-    notFoundResult,
-    oversizedResult,
-    parseErrorResult,
-  } = options;
-  const healPrimaryOnRecovery = options.healPrimaryOnRecovery !== false;
+  const invalidOptionsOutcome = (): ShadowBackupLoadOutcome<TResult> => ({
+    result: { status: 'corrupted', reason: 'invalid_options' } as unknown as TResult,
+    recoveredFromBackup: false,
+    primaryHealed: false,
+    primaryClassification: 'storage_unavailable',
+  });
+
+  if (!isNonArrayObject(options)) {
+    return invalidOptionsOutcome();
+  }
+
+  const storage = safeReadProp(options, 'storage');
+  const primaryKey = safeReadProp(options, 'primaryKey');
+  const parseAndValidateRaw = safeReadProp(options, 'parseAndValidate');
+  const classifyResultRaw = safeReadProp(options, 'classifyResult');
+  const extractCorruptionReasonRaw = safeReadProp(options, 'extractCorruptionReason');
+  const unavailableResultRaw = safeReadProp(options, 'unavailableResult');
+  const notFoundResultRaw = safeReadProp(options, 'notFoundResult');
+  const oversizedResultRaw = safeReadProp(options, 'oversizedResult');
+  const parseErrorResultRaw = safeReadProp(options, 'parseErrorResult');
+  const maxPayloadCharsRaw = safeReadProp(options, 'maxPayloadChars');
+  const healPrimaryOnRecoveryRaw = safeReadProp(options, 'healPrimaryOnRecovery');
+
+  if (
+    storage === PROP_READ_FAILED ||
+    primaryKey === PROP_READ_FAILED ||
+    parseAndValidateRaw === PROP_READ_FAILED ||
+    classifyResultRaw === PROP_READ_FAILED ||
+    extractCorruptionReasonRaw === PROP_READ_FAILED ||
+    unavailableResultRaw === PROP_READ_FAILED ||
+    notFoundResultRaw === PROP_READ_FAILED ||
+    oversizedResultRaw === PROP_READ_FAILED ||
+    parseErrorResultRaw === PROP_READ_FAILED ||
+    maxPayloadCharsRaw === PROP_READ_FAILED ||
+    healPrimaryOnRecoveryRaw === PROP_READ_FAILED
+  ) {
+    return invalidOptionsOutcome();
+  }
+
+  const parseAndValidate = parseAndValidateRaw as ((raw: string) => TResult) | undefined;
+  const classifyResult = classifyResultRaw as
+    | ((result: TResult) => ShadowBackupClassification)
+    | undefined;
+  const extractCorruptionReason =
+    typeof extractCorruptionReasonRaw === 'function'
+      ? (extractCorruptionReasonRaw as (result: TResult) => string | undefined)
+      : undefined;
+  const unavailableResult = unavailableResultRaw as TResult | undefined;
+  const notFoundResult = notFoundResultRaw as TResult | undefined;
+  const oversizedResult = oversizedResultRaw as TResult | undefined;
+  const parseErrorResult = parseErrorResultRaw as TResult | undefined;
+  const healPrimaryOnRecovery = healPrimaryOnRecoveryRaw !== false;
   const effectiveMaxChars =
-    options.maxPayloadChars !== undefined &&
-    isSafeInt(options.maxPayloadChars) &&
-    options.maxPayloadChars > 0
-      ? options.maxPayloadChars
+    maxPayloadCharsRaw !== undefined && isSafeInt(maxPayloadCharsRaw) && maxPayloadCharsRaw > 0
+      ? maxPayloadCharsRaw
       : MAX_BASIC_JSON_OBJECT_CHARS;
 
   const resolveParseErrorResult = (): TResult =>
@@ -555,11 +634,14 @@ export function loadWithShadowBackupFallback<TResult>(
     if (notFoundResult !== undefined) {
       return notFoundResult;
     }
-    try {
-      return parseAndValidate('');
-    } catch {
-      return { status: 'corrupted', reason: fallbackReason } as unknown as TResult;
+    if (typeof parseAndValidate === 'function') {
+      try {
+        return parseAndValidate('');
+      } catch {
+        // fall through to structured corrupted result
+      }
     }
+    return { status: 'corrupted', reason: fallbackReason } as unknown as TResult;
   };
 
   if (!isAtomicStorageLike(storage) || !isValidStorageKey(primaryKey)) {
@@ -568,6 +650,15 @@ export function loadWithShadowBackupFallback<TResult>(
       recoveredFromBackup: false,
       primaryHealed: false,
       primaryClassification: 'storage_unavailable',
+    };
+  }
+
+  if (typeof parseAndValidate !== 'function' || typeof classifyResult !== 'function') {
+    return {
+      result: resolveParseErrorResult(),
+      recoveredFromBackup: false,
+      primaryHealed: false,
+      primaryClassification: 'non_recoverable_corruption',
     };
   }
 
@@ -729,8 +820,18 @@ export function removeSlotWithBackup(
   if (!isAtomicStorageLike(storage) || !isValidStorageKey(primaryKey)) {
     return { primaryRemoved: false, backupRemoved: false };
   }
+  let onlyIfPresent = true;
+  if (options !== undefined && options !== null) {
+    if (!isNonArrayObject(options)) {
+      return { primaryRemoved: false, backupRemoved: false };
+    }
+    const onlyIfPresentRaw = safeReadProp(options, 'onlyRemoveBackupIfPresent');
+    if (onlyIfPresentRaw === PROP_READ_FAILED) {
+      return { primaryRemoved: false, backupRemoved: false };
+    }
+    onlyIfPresent = onlyIfPresentRaw !== false;
+  }
   const backupKey = getBackupStorageKey(primaryKey);
-  const onlyIfPresent = options?.onlyRemoveBackupIfPresent !== false;
 
   // Crash-safe ordering: remove `.bak` BEFORE removing primary so a power loss or
   // failed `.bak` removal can NEVER leave `primary = null` alongside a lingering `.bak`
@@ -826,14 +927,33 @@ export interface SettlementFingerprintInput {
 }
 
 export function computeSettlementFingerprint(input: SettlementFingerprintInput): string {
+  if (!isNonArrayObject(input)) {
+    return '';
+  }
+  const runStateHash = safeReadProp(input, 'runStateHash');
+  const seed = safeReadProp(input, 'seed');
+  const floor = safeReadProp(input, 'floor');
+  const phase = safeReadProp(input, 'phase');
+  const tick = safeReadProp(input, 'tick');
+  const metaHashAfter = safeReadProp(input, 'metaHashAfter');
+  if (
+    runStateHash === PROP_READ_FAILED ||
+    seed === PROP_READ_FAILED ||
+    floor === PROP_READ_FAILED ||
+    phase === PROP_READ_FAILED ||
+    tick === PROP_READ_FAILED ||
+    metaHashAfter === PROP_READ_FAILED
+  ) {
+    return '';
+  }
   const hasher = new Fnv1a64Hasher();
   hasher.updateAscii('NC_SETTLEMENT_TXN_V1|');
-  hasher.feedString(typeof input.runStateHash === 'string' ? input.runStateHash : '');
-  hasher.feedNumber(input.seed);
-  hasher.feedNumber(input.floor);
-  hasher.feedString(typeof input.phase === 'string' ? input.phase : '');
-  hasher.feedNumber(input.tick);
-  hasher.feedString(typeof input.metaHashAfter === 'string' ? input.metaHashAfter : '');
+  hasher.feedString(typeof runStateHash === 'string' ? runStateHash : '');
+  hasher.feedNumber(typeof seed === 'number' ? seed : 0);
+  hasher.feedNumber(typeof floor === 'number' ? floor : 0);
+  hasher.feedString(typeof phase === 'string' ? phase : '');
+  hasher.feedNumber(typeof tick === 'number' ? tick : 0);
+  hasher.feedString(typeof metaHashAfter === 'string' ? metaHashAfter : '');
   return hasher.digestHex();
 }
 
@@ -1004,14 +1124,70 @@ export interface TransactionalSettlementResult<TMeta = undefined> {
 export function executeTransactionalSettlement<TMeta = undefined>(
   options: ExecuteTransactionalSettlementOptions<TMeta>,
 ): TransactionalSettlementResult<TMeta> {
-  const txnKey = options.txnKey ?? SETTLEMENT_TXN_STORAGE_KEY;
-  const metaProp = options.meta !== undefined ? { meta: options.meta } : {};
+  const failInvalidOptions = (): TransactionalSettlementResult<TMeta> => ({
+    ok: false,
+    reason: 'invalid_txn_input',
+    txnId: '',
+    txnWritten: false,
+    txnEmbeddedPayload: false,
+    metaWritten: false,
+    rotatedMetaBackup: false,
+    reclaimedBackupOnQuota: false,
+    clearedRunEarlyForQuota: false,
+    runCleared: false,
+    txnCleared: false,
+  });
+
+  if (!isNonArrayObject(options)) {
+    return failInvalidOptions();
+  }
+
+  const storage = safeReadProp(options, 'storage');
+  const metaKey = safeReadProp(options, 'metaKey');
+  const runKey = safeReadProp(options, 'runKey');
+  const txnKeyRaw = safeReadProp(options, 'txnKey');
+  const txnId = safeReadProp(options, 'txnId');
+  const runStateHash = safeReadProp(options, 'runStateHash');
+  const metaHashBefore = safeReadProp(options, 'metaHashBefore');
+  const metaHashAfter = safeReadProp(options, 'metaHashAfter');
+  const metaPayload = safeReadProp(options, 'metaPayload');
+  const createdAt = safeReadProp(options, 'createdAt');
+  const meta = safeReadProp(options, 'meta');
+  const validateExistingMetaRaw = safeReadProp(options, 'validateExistingMeta');
+  const validateNextMetaRaw = safeReadProp(options, 'validateNextMeta');
+  const embedPendingMetaPayloadRaw = safeReadProp(options, 'embedPendingMetaPayload');
+  const reclaimBackupOnQuotaRaw = safeReadProp(options, 'reclaimBackupOnQuota');
+  const allowRunEvictionOnQuotaRaw = safeReadProp(options, 'allowRunEvictionOnQuota');
+
+  if (
+    storage === PROP_READ_FAILED ||
+    metaKey === PROP_READ_FAILED ||
+    runKey === PROP_READ_FAILED ||
+    txnKeyRaw === PROP_READ_FAILED ||
+    txnId === PROP_READ_FAILED ||
+    runStateHash === PROP_READ_FAILED ||
+    metaHashBefore === PROP_READ_FAILED ||
+    metaHashAfter === PROP_READ_FAILED ||
+    metaPayload === PROP_READ_FAILED ||
+    createdAt === PROP_READ_FAILED ||
+    meta === PROP_READ_FAILED ||
+    validateExistingMetaRaw === PROP_READ_FAILED ||
+    validateNextMetaRaw === PROP_READ_FAILED ||
+    embedPendingMetaPayloadRaw === PROP_READ_FAILED ||
+    reclaimBackupOnQuotaRaw === PROP_READ_FAILED ||
+    allowRunEvictionOnQuotaRaw === PROP_READ_FAILED
+  ) {
+    return failInvalidOptions();
+  }
+
+  const txnKey = txnKeyRaw ?? SETTLEMENT_TXN_STORAGE_KEY;
+  const metaProp = meta !== undefined ? { meta: meta as TMeta } : {};
   const failEarly = (
     reason: TransactionalSettlementWriteReason,
   ): TransactionalSettlementResult<TMeta> => ({
     ok: false,
     reason,
-    txnId: typeof options.txnId === 'string' ? options.txnId : '',
+    txnId: typeof txnId === 'string' ? txnId : '',
     ...metaProp,
     txnWritten: false,
     txnEmbeddedPayload: false,
@@ -1023,57 +1199,70 @@ export function executeTransactionalSettlement<TMeta = undefined>(
     txnCleared: false,
   });
 
+  if (
+    (validateExistingMetaRaw !== undefined && typeof validateExistingMetaRaw !== 'function') ||
+    (validateNextMetaRaw !== undefined && typeof validateNextMetaRaw !== 'function')
+  ) {
+    return failEarly('invalid_txn_input');
+  }
+  const validateExistingMeta = validateExistingMetaRaw as ((raw: string) => boolean) | undefined;
+  const validateNextMeta = validateNextMetaRaw as ((raw: string) => boolean) | undefined;
+
   // Step 0: Strict pre-validation (ZERO storage mutations if anything is invalid).
   if (
-    !areSettlementKeysValidAndDistinct(options.metaKey, options.runKey, txnKey) ||
-    typeof options.txnId !== 'string' ||
-    !TXN_ID_HEX_REGEX.test(options.txnId) ||
-    !isValidHashToken(options.runStateHash) ||
-    (options.metaHashBefore !== null && !isValidHashToken(options.metaHashBefore)) ||
-    !isValidHashToken(options.metaHashAfter) ||
-    !isNonNegSafeInt(options.createdAt)
+    !areSettlementKeysValidAndDistinct(metaKey, runKey, txnKey) ||
+    typeof txnId !== 'string' ||
+    !TXN_ID_HEX_REGEX.test(txnId) ||
+    !isValidHashToken(runStateHash) ||
+    (metaHashBefore !== null && !isValidHashToken(metaHashBefore)) ||
+    !isValidHashToken(metaHashAfter) ||
+    !isNonNegSafeInt(createdAt)
   ) {
     return failEarly('invalid_txn_input');
   }
 
   if (
-    typeof options.metaPayload !== 'string' ||
-    options.metaPayload.length === 0 ||
-    options.metaPayload.length > MAX_PENDING_META_PAYLOAD_CHARS ||
-    options.metaPayload.trim().length === 0
+    typeof metaPayload !== 'string' ||
+    metaPayload.length === 0 ||
+    metaPayload.length > MAX_PENDING_META_PAYLOAD_CHARS ||
+    metaPayload.trim().length === 0
   ) {
     return failEarly('invalid_meta_payload');
   }
 
   const nextMetaValid =
-    options.validateNextMeta !== undefined
-      ? safeCallValidator(options.validateNextMeta, options.metaPayload)
-      : isBasicValidJsonObjectPayload(options.metaPayload, MAX_PENDING_META_PAYLOAD_CHARS);
+    validateNextMeta !== undefined
+      ? safeCallValidator(validateNextMeta, metaPayload)
+      : isBasicValidJsonObjectPayload(metaPayload, MAX_PENDING_META_PAYLOAD_CHARS);
   if (!nextMetaValid) {
     return failEarly('invalid_meta_payload');
   }
 
-  const { storage, metaKey, runKey, metaPayload } = options;
   if (!isAtomicStorageLike(storage)) {
     return failEarly('unavailable');
   }
 
-  const reclaimBackupOnQuota = options.reclaimBackupOnQuota !== false;
-  const allowRunEvictionOnQuota = options.allowRunEvictionOnQuota !== false;
-  const embedPendingMetaPayload = options.embedPendingMetaPayload !== false;
+  const validMetaKey = metaKey as string;
+  const validRunKey = runKey as string;
+  const validTxnKey = txnKey as string;
+  const validMetaHashBefore = metaHashBefore as string | null;
+
+  const reclaimBackupOnQuota = reclaimBackupOnQuotaRaw !== false;
+  const allowRunEvictionOnQuota = allowRunEvictionOnQuotaRaw !== false;
+  const embedPendingMetaPayload = embedPendingMetaPayloadRaw !== false;
 
   // Capture existing meta prior to writes so we can detect torn writes accurately.
-  const preExistingMetaRead = safeGetStorageItem(storage, metaKey);
+  const preExistingMetaRead = safeGetStorageItem(storage, validMetaKey);
   const preExistingMeta = preExistingMetaRead.ok ? preExistingMetaRead.value : null;
 
   const preparedCompactRecord: SettlementTxnRecordV1 = {
     schemaVersion: SETTLEMENT_TXN_SCHEMA_VERSION,
-    txnId: options.txnId,
-    runStateHash: options.runStateHash,
-    metaHashBefore: options.metaHashBefore,
-    metaHashAfter: options.metaHashAfter,
+    txnId,
+    runStateHash,
+    metaHashBefore: validMetaHashBefore,
+    metaHashAfter,
     phase: 'prepared',
-    createdAt: options.createdAt,
+    createdAt,
   };
   const preparedFullRecord: SettlementTxnRecordV1 = {
     ...preparedCompactRecord,
@@ -1093,12 +1282,12 @@ export function executeTransactionalSettlement<TMeta = undefined>(
   // Step 1: Best-effort write `txn` (`phase: 'prepared'`, full payload first, degrading to compact).
   let txnWritten = false;
   let txnEmbeddedPayload = false;
-  if (fullPreparedJson !== null && safeSetStorageItem(storage, txnKey, fullPreparedJson)) {
+  if (fullPreparedJson !== null && safeSetStorageItem(storage, validTxnKey, fullPreparedJson)) {
     txnWritten = true;
     txnEmbeddedPayload = true;
   } else if (
     compactPreparedJson !== null &&
-    safeSetStorageItem(storage, txnKey, compactPreparedJson)
+    safeSetStorageItem(storage, validTxnKey, compactPreparedJson)
   ) {
     txnWritten = true;
     txnEmbeddedPayload = false;
@@ -1108,9 +1297,9 @@ export function executeTransactionalSettlement<TMeta = undefined>(
   const attemptMetaWrite = (): AtomicWriteResult =>
     atomicWriteWithShadowBackup({
       storage,
-      primaryKey: metaKey,
+      primaryKey: validMetaKey,
       nextPayload: metaPayload,
-      validateExistingPrimary: options.validateExistingMeta,
+      validateExistingPrimary: validateExistingMeta,
       reclaimBackupOnQuota,
     });
 
@@ -1125,10 +1314,10 @@ export function executeTransactionalSettlement<TMeta = undefined>(
   const isPrimaryMetaTorn = (): boolean =>
     isPrimaryPayloadTorn(
       storage,
-      metaKey,
+      validMetaKey,
       preExistingMeta,
       metaPayload,
-      options.validateExistingMeta,
+      validateExistingMeta,
     );
 
   if (!metaWrite.ok && !isPrimaryMetaTorn()) {
@@ -1136,10 +1325,10 @@ export function executeTransactionalSettlement<TMeta = undefined>(
     if (txnWritten && txnEmbeddedPayload) {
       if (
         compactPreparedJson !== null &&
-        safeSetStorageItem(storage, txnKey, compactPreparedJson)
+        safeSetStorageItem(storage, validTxnKey, compactPreparedJson)
       ) {
         txnEmbeddedPayload = false;
-      } else if (safeRemoveStorageItem(storage, txnKey)) {
+      } else if (safeRemoveStorageItem(storage, validTxnKey)) {
         txnWritten = false;
         txnEmbeddedPayload = false;
       }
@@ -1157,14 +1346,14 @@ export function executeTransactionalSettlement<TMeta = undefined>(
         return probedStorageWritable;
       }
       probedStorageWritable =
-        existingRunRaw !== null && safeSetStorageItem(storage, runKey, existingRunRaw);
+        existingRunRaw !== null && safeSetStorageItem(storage, validRunKey, existingRunRaw);
       return probedStorageWritable;
     };
 
     if (!metaWrite.ok && !isPrimaryMetaTorn()) {
-      const existingRunRead2c = safeGetStorageItem(storage, runKey);
+      const existingRunRead2c = safeGetStorageItem(storage, validRunKey);
       const existingRunRaw2c = existingRunRead2c.ok ? existingRunRead2c.value : null;
-      const runBackupKey = getBackupStorageKey(runKey);
+      const runBackupKey = getBackupStorageKey(validRunKey);
       const runBackupRead = safeGetStorageItem(storage, runBackupKey);
       if (
         existingRunRaw2c !== null &&
@@ -1183,10 +1372,10 @@ export function executeTransactionalSettlement<TMeta = undefined>(
     // Stage 2d: Last resort — evict `runKey` ONLY when `allowRunEvictionOnQuota` is true
     // (keeping its raw value in memory to restore if the meta retry STILL fails!).
     if (!metaWrite.ok && !isPrimaryMetaTorn() && allowRunEvictionOnQuota) {
-      const existingRunRead = safeGetStorageItem(storage, runKey);
+      const existingRunRead = safeGetStorageItem(storage, validRunKey);
       const existingRunRaw = existingRunRead.ok ? existingRunRead.value : null;
       const storageAcceptsWrites = ensureStorageAcceptsWrites(existingRunRaw);
-      const metaBackupKey = getBackupStorageKey(metaKey);
+      const metaBackupKey = getBackupStorageKey(validMetaKey);
       const metaBackupBeforeStage2dRead = safeGetStorageItem(storage, metaBackupKey);
       const metaBackupBeforeStage2d: string | null | undefined = metaBackupBeforeStage2dRead.ok
         ? metaBackupBeforeStage2dRead.value
@@ -1195,13 +1384,13 @@ export function executeTransactionalSettlement<TMeta = undefined>(
       if (
         existingRunRaw !== null &&
         storageAcceptsWrites &&
-        safeRemoveStorageItem(storage, runKey)
+        safeRemoveStorageItem(storage, validRunKey)
       ) {
         metaWrite = attemptMetaWrite();
         if (!metaWrite.ok && !isPrimaryMetaTorn() && txnWritten) {
           // Even compact `txn` (~230B) may be pushing over an ultra-tight budget: drop `txn`
           // and retry once more while `existingRunRaw` is still buffered in memory.
-          if (safeRemoveStorageItem(storage, txnKey)) {
+          if (safeRemoveStorageItem(storage, validTxnKey)) {
             txnWritten = false;
             txnEmbeddedPayload = false;
             metaWrite = attemptMetaWrite();
@@ -1218,9 +1407,9 @@ export function executeTransactionalSettlement<TMeta = undefined>(
           // occupying quota while `metaKey` is still intact at `preExistingMeta`, restore
           // `metaKey.bak` to its pre-Stage-2d state (remove if previously absent, else write back
           // the smaller prior backup) and retry restoring `runKey`.
-          let runRestored = safeSetStorageItem(storage, runKey, existingRunRaw);
+          let runRestored = safeSetStorageItem(storage, validRunKey, existingRunRaw);
           if (!runRestored && metaBackupBeforeStage2d !== undefined && !isPrimaryMetaTorn()) {
-            const currentMetaRead = safeGetStorageItem(storage, metaKey);
+            const currentMetaRead = safeGetStorageItem(storage, validMetaKey);
             const metaStillIntact =
               currentMetaRead.ok && currentMetaRead.value === preExistingMeta;
             if (metaStillIntact) {
@@ -1229,7 +1418,7 @@ export function executeTransactionalSettlement<TMeta = undefined>(
                   ? safeRemoveStorageItem(storage, metaBackupKey)
                   : safeSetStorageItem(storage, metaBackupKey, metaBackupBeforeStage2d);
               if (restoredMetaBackup) {
-                runRestored = safeSetStorageItem(storage, runKey, existingRunRaw);
+                runRestored = safeSetStorageItem(storage, validRunKey, existingRunRaw);
               }
             }
           }
@@ -1246,12 +1435,12 @@ export function executeTransactionalSettlement<TMeta = undefined>(
     // On torn failure, PRESERVE `txn` (and `.bak`) for deterministic boot recovery!
     let txnCleared = false;
     if (txnWritten && !isPrimaryMetaTorn()) {
-      txnCleared = safeRemoveStorageItem(storage, txnKey);
+      txnCleared = safeRemoveStorageItem(storage, validTxnKey);
     }
     return {
       ok: false,
       reason: 'quota_or_write_error',
-      txnId: options.txnId,
+      txnId,
       ...metaProp,
       txnWritten,
       txnEmbeddedPayload,
@@ -1266,7 +1455,7 @@ export function executeTransactionalSettlement<TMeta = undefined>(
 
   // Step 3: Transition `txn` to compact `meta_committed` (only needed while `runKey` still exists).
   if (!clearedRunEarlyForQuota && committedJson !== null) {
-    if (safeSetStorageItem(storage, txnKey, committedJson)) {
+    if (safeSetStorageItem(storage, validTxnKey, committedJson)) {
       txnWritten = true;
       txnEmbeddedPayload = false;
     }
@@ -1277,9 +1466,9 @@ export function executeTransactionalSettlement<TMeta = undefined>(
   let runCleared = clearedRunEarlyForQuota;
   let runCleanupComplete = false;
   if (clearedRunEarlyForQuota) {
-    runCleanupComplete = ensureBackupKeyAbsent(storage, runKey);
+    runCleanupComplete = ensureBackupKeyAbsent(storage, validRunKey);
   } else {
-    const removal = removeSlotWithBackup(storage, runKey, { onlyRemoveBackupIfPresent: true });
+    const removal = removeSlotWithBackup(storage, validRunKey, { onlyRemoveBackupIfPresent: true });
     runCleared = removal.primaryRemoved;
     runCleanupComplete = removal.primaryRemoved;
   }
@@ -1288,17 +1477,17 @@ export function executeTransactionalSettlement<TMeta = undefined>(
   let txnCleared = false;
   if (runCleanupComplete) {
     if (txnWritten) {
-      txnCleared = safeRemoveStorageItem(storage, txnKey);
+      txnCleared = safeRemoveStorageItem(storage, validTxnKey);
     } else {
-      const lingeringTxn = safeGetStorageItem(storage, txnKey);
+      const lingeringTxn = safeGetStorageItem(storage, validTxnKey);
       if (lingeringTxn.ok && lingeringTxn.value !== null) {
-        txnCleared = safeRemoveStorageItem(storage, txnKey);
+        txnCleared = safeRemoveStorageItem(storage, validTxnKey);
       }
     }
   } else if (clearedRunEarlyForQuota && committedJson !== null) {
     // `runKey` was evicted early, but `runKey.bak` still lingers: persist a compact
     // `meta_committed` journal so next boot cleans up the orphaned `runKey.bak`.
-    if (safeSetStorageItem(storage, txnKey, committedJson)) {
+    if (safeSetStorageItem(storage, validTxnKey, committedJson)) {
       txnWritten = true;
       txnEmbeddedPayload = false;
     }
@@ -1306,7 +1495,7 @@ export function executeTransactionalSettlement<TMeta = undefined>(
 
   return {
     ok: true,
-    txnId: options.txnId,
+    txnId,
     ...metaProp,
     txnWritten,
     txnEmbeddedPayload,
@@ -1368,25 +1557,34 @@ export interface SettlementRecoveryResult {
 }
 
 function safeInspectMeta(
-  fn: (storage: AtomicStorageLike, metaKey: string) => MetaInspection,
+  fn: unknown,
   storage: AtomicStorageLike,
   metaKey: string,
 ): MetaInspection {
+  if (typeof fn !== 'function') {
+    return { status: 'unreadable' };
+  }
   try {
-    const res = fn(storage, metaKey);
-    if (
-      typeof res !== 'object' ||
-      res === null ||
-      (res.status !== 'ok' &&
-        res.status !== 'empty' &&
-        res.status !== 'version_mismatch' &&
-        res.status !== 'recoverable_corrupted' &&
-        res.status !== 'unreadable') ||
-      (res.status === 'ok' && typeof res.metaHash !== 'string')
-    ) {
+    const res = (fn as (storage: AtomicStorageLike, metaKey: string) => unknown)(storage, metaKey);
+    if (!isNonArrayObject(res)) {
       return { status: 'unreadable' };
     }
-    return res;
+    const status = safeReadProp(res, 'status');
+    if (status === 'ok') {
+      const metaHash = safeReadProp(res, 'metaHash');
+      return typeof metaHash === 'string'
+        ? { status: 'ok', metaHash }
+        : { status: 'unreadable' };
+    }
+    if (
+      status === 'empty' ||
+      status === 'version_mismatch' ||
+      status === 'recoverable_corrupted' ||
+      status === 'unreadable'
+    ) {
+      return { status };
+    }
+    return { status: 'unreadable' };
   } catch {
     return { status: 'unreadable' };
   }
@@ -1397,31 +1595,32 @@ interface InternalRunInspection extends RunInspection {
 }
 
 function safeInspectRun(
-  fn: (storage: AtomicStorageLike, runKey: string) => RunInspection,
+  fn: unknown,
   storage: AtomicStorageLike,
   runKey: string,
 ): InternalRunInspection {
+  if (typeof fn !== 'function') {
+    return { exists: false, stateHash: null, unreadable: true };
+  }
   try {
-    const res = fn(storage, runKey) as unknown;
-    if (typeof res !== 'object' || res === null) {
+    const res = (fn as (storage: AtomicStorageLike, runKey: string) => unknown)(storage, runKey);
+    if (!isNonArrayObject(res)) {
       return { exists: false, stateHash: null, unreadable: true };
     }
-    const rec = res as {
-      readonly exists?: unknown;
-      readonly stateHash?: unknown;
-      readonly isTerminal?: unknown;
-    };
+    const exists = safeReadProp(res, 'exists');
+    const stateHash = safeReadProp(res, 'stateHash');
+    const isTerminal = safeReadProp(res, 'isTerminal');
     if (
-      typeof rec.exists !== 'boolean' ||
-      (rec.stateHash !== null && typeof rec.stateHash !== 'string') ||
-      (rec.isTerminal !== undefined && typeof rec.isTerminal !== 'boolean')
+      typeof exists !== 'boolean' ||
+      (stateHash !== null && typeof stateHash !== 'string') ||
+      (isTerminal !== undefined && typeof isTerminal !== 'boolean')
     ) {
       return { exists: false, stateHash: null, unreadable: true };
     }
     return {
-      exists: rec.exists,
-      stateHash: rec.stateHash,
-      ...(rec.isTerminal !== undefined ? { isTerminal: rec.isTerminal } : {}),
+      exists,
+      stateHash,
+      ...(isTerminal !== undefined ? { isTerminal } : {}),
     };
   } catch {
     return { exists: false, stateHash: null, unreadable: true };
@@ -1429,17 +1628,21 @@ function safeInspectRun(
 }
 
 function safeValidatePendingMeta(
-  fn: (raw: string) => PendingMetaValidationResult,
+  fn: unknown,
   raw: string,
 ): PendingMetaValidationResult {
+  if (typeof fn !== 'function') {
+    return { ok: false };
+  }
   try {
-    const res = fn(raw) as unknown;
-    if (typeof res !== 'object' || res === null) {
+    const res = (fn as (raw: string) => unknown)(raw);
+    if (!isNonArrayObject(res)) {
       return { ok: false };
     }
-    const rec = res as { readonly ok?: unknown; readonly metaHash?: unknown };
-    if (rec.ok === true && typeof rec.metaHash === 'string' && rec.metaHash.length > 0) {
-      return { ok: true, metaHash: rec.metaHash };
+    const ok = safeReadProp(res, 'ok');
+    const metaHash = safeReadProp(res, 'metaHash');
+    if (ok === true && typeof metaHash === 'string' && metaHash.length > 0) {
+      return { ok: true, metaHash };
     }
     return { ok: false };
   } catch {
@@ -1518,17 +1721,56 @@ function persistMetaCommittedTxn(
 export function recoverPendingSettlementTxn(
   options: RecoverSettlementTxnOptions,
 ): SettlementRecoveryResult {
-  const txnKey = options.txnKey ?? SETTLEMENT_TXN_STORAGE_KEY;
-  const { storage, metaKey, runKey } = options;
+  if (!isNonArrayObject(options)) {
+    return { status: 'none', reason: 'invalid_options' };
+  }
+  const storage = safeReadProp(options, 'storage');
+  const metaKeyRaw = safeReadProp(options, 'metaKey');
+  const runKeyRaw = safeReadProp(options, 'runKey');
+  const txnKeyRaw = safeReadProp(options, 'txnKey');
+  const inspectCurrentMeta = safeReadProp(options, 'inspectCurrentMeta');
+  const inspectCurrentRun = safeReadProp(options, 'inspectCurrentRun');
+  const validatePendingMetaPayloadRaw = safeReadProp(options, 'validatePendingMetaPayload');
+  const validateExistingMetaRaw = safeReadProp(options, 'validateExistingMeta');
+
+  if (
+    storage === PROP_READ_FAILED ||
+    metaKeyRaw === PROP_READ_FAILED ||
+    runKeyRaw === PROP_READ_FAILED ||
+    txnKeyRaw === PROP_READ_FAILED ||
+    inspectCurrentMeta === PROP_READ_FAILED ||
+    inspectCurrentRun === PROP_READ_FAILED ||
+    validatePendingMetaPayloadRaw === PROP_READ_FAILED ||
+    validateExistingMetaRaw === PROP_READ_FAILED ||
+    (validatePendingMetaPayloadRaw !== undefined &&
+      typeof validatePendingMetaPayloadRaw !== 'function') ||
+    (validateExistingMetaRaw !== undefined && typeof validateExistingMetaRaw !== 'function')
+  ) {
+    return { status: 'none', reason: 'invalid_options' };
+  }
+
+  const txnKey = txnKeyRaw ?? SETTLEMENT_TXN_STORAGE_KEY;
 
   if (!isAtomicStorageLike(storage)) {
     return { status: 'none', reason: 'storage_unavailable' };
   }
-  if (!areSettlementKeysValidAndDistinct(metaKey, runKey, txnKey)) {
+  if (!areSettlementKeysValidAndDistinct(metaKeyRaw, runKeyRaw, txnKey)) {
     return { status: 'none', reason: 'invalid_keys' };
   }
 
-  const txnRead = safeGetStorageItem(storage, txnKey);
+  const metaKey = metaKeyRaw as string;
+  const runKey = runKeyRaw as string;
+  const validTxnKey = txnKey as string;
+  const validatePendingMetaPayload =
+    typeof validatePendingMetaPayloadRaw === 'function'
+      ? (validatePendingMetaPayloadRaw as (rawMetaPayload: string) => PendingMetaValidationResult)
+      : undefined;
+  const validateExistingMeta =
+    typeof validateExistingMetaRaw === 'function'
+      ? (validateExistingMetaRaw as (raw: string) => boolean)
+      : undefined;
+
+  const txnRead = safeGetStorageItem(storage, validTxnKey);
   if (!txnRead.ok) {
     return { status: 'none', reason: 'storage_unavailable' };
   }
@@ -1545,7 +1787,7 @@ export function recoverPendingSettlementTxn(
     return { status: 'none', reason: 'version_mismatch' };
   }
   if (parsedTxn.status === 'corrupted') {
-    const txnCleared = safeRemoveStorageItem(storage, txnKey);
+    const txnCleared = safeRemoveStorageItem(storage, validTxnKey);
     return {
       status: 'corrupted_cleared',
       metaWritten: false,
@@ -1556,8 +1798,8 @@ export function recoverPendingSettlementTxn(
   }
 
   const txn = parsedTxn.record;
-  const currentMeta = safeInspectMeta(options.inspectCurrentMeta, storage, metaKey);
-  const currentRun = safeInspectRun(options.inspectCurrentRun, storage, runKey);
+  const currentMeta = safeInspectMeta(inspectCurrentMeta, storage, metaKey);
+  const currentRun = safeInspectRun(inspectCurrentRun, storage, runKey);
 
   // Case A: Meta ALREADY reflects `txn.metaHashAfter` (either `meta_committed` or `prepared`
   // where crash happened right after writing meta). Complete lingering run + txn cleanup with
@@ -1567,9 +1809,9 @@ export function recoverPendingSettlementTxn(
     const cleanup = cleanupLingeringRunSlot(storage, runKey, currentRun, txn);
     let txnCleared = false;
     if (cleanup.cleanupComplete) {
-      txnCleared = safeRemoveStorageItem(storage, txnKey);
+      txnCleared = safeRemoveStorageItem(storage, validTxnKey);
     } else if (txn.phase === 'prepared') {
-      persistMetaCommittedTxn(storage, txnKey, txn);
+      persistMetaCommittedTxn(storage, validTxnKey, txn);
     }
     return {
       status: 'completed_cleanup',
@@ -1590,7 +1832,7 @@ export function recoverPendingSettlementTxn(
     currentMeta.metaHash !== txn.metaHashBefore
   ) {
     const cleanup = cleanupLingeringRunSlot(storage, runKey, currentRun, txn);
-    const txnCleared = cleanup.cleanupComplete ? safeRemoveStorageItem(storage, txnKey) : false;
+    const txnCleared = cleanup.cleanupComplete ? safeRemoveStorageItem(storage, validTxnKey) : false;
     return {
       status: 'completed_cleanup',
       txnId: txn.txnId,
@@ -1640,14 +1882,14 @@ export function recoverPendingSettlementTxn(
     metaEligibleForRollForward &&
     txn.pendingMetaPayload !== undefined
   ) {
-    if (options.validatePendingMetaPayload !== undefined) {
+    if (validatePendingMetaPayload !== undefined) {
       const validated = safeValidatePendingMeta(
-        options.validatePendingMetaPayload,
+        validatePendingMetaPayload,
         txn.pendingMetaPayload,
       );
       if (!validated.ok || validated.metaHash !== txn.metaHashAfter) {
         // Tampered or mismatched pending meta payload: fail closed, clear corrupt txn only.
-        const txnCleared = safeRemoveStorageItem(storage, txnKey);
+        const txnCleared = safeRemoveStorageItem(storage, validTxnKey);
         return {
           status: 'corrupted_cleared',
           txnId: txn.txnId,
@@ -1667,7 +1909,7 @@ export function recoverPendingSettlementTxn(
           metaKey,
           preExistingMeta,
           txn.pendingMetaPayload!,
-          options.validateExistingMeta,
+          validateExistingMeta,
         );
 
       // Roll forward: write validated `pendingMetaPayload` to `metaKey`, then clear run + txn.
@@ -1675,7 +1917,7 @@ export function recoverPendingSettlementTxn(
         storage,
         primaryKey: metaKey,
         nextPayload: txn.pendingMetaPayload,
-        validateExistingPrimary: options.validateExistingMeta,
+        validateExistingPrimary: validateExistingMeta,
         reclaimBackupOnQuota: true,
       });
 
@@ -1694,13 +1936,13 @@ export function recoverPendingSettlementTxn(
           phase: 'prepared',
           createdAt: txn.createdAt,
         });
-        if (compactJson !== null && safeSetStorageItem(storage, txnKey, compactJson)) {
+        if (compactJson !== null && safeSetStorageItem(storage, validTxnKey, compactJson)) {
           txnShrunkToCompact = true;
           metaWrite = atomicWriteWithShadowBackup({
             storage,
             primaryKey: metaKey,
             nextPayload: txn.pendingMetaPayload,
-            validateExistingPrimary: options.validateExistingMeta,
+            validateExistingPrimary: validateExistingMeta,
             reclaimBackupOnQuota: true,
           });
         }
@@ -1727,7 +1969,7 @@ export function recoverPendingSettlementTxn(
                 storage,
                 primaryKey: metaKey,
                 nextPayload: txn.pendingMetaPayload,
-                validateExistingPrimary: options.validateExistingMeta,
+                validateExistingPrimary: validateExistingMeta,
                 reclaimBackupOnQuota: true,
               });
             }
@@ -1741,7 +1983,7 @@ export function recoverPendingSettlementTxn(
                 storage,
                 primaryKey: metaKey,
                 nextPayload: txn.pendingMetaPayload,
-                validateExistingPrimary: options.validateExistingMeta,
+                validateExistingPrimary: validateExistingMeta,
                 reclaimBackupOnQuota: true,
               });
               if (metaWrite.ok) {
@@ -1763,11 +2005,11 @@ export function recoverPendingSettlementTxn(
           : cleanupLingeringRunSlot(storage, runKey, currentRun, txn);
         let txnCleared = false;
         if (cleanup.cleanupComplete) {
-          txnCleared = safeRemoveStorageItem(storage, txnKey);
+          txnCleared = safeRemoveStorageItem(storage, validTxnKey);
         } else {
           // Meta roll-forward succeeded, but run/run.bak cleanup failed: transition `txnKey` to
           // compact `meta_committed` instead of deleting it so next boot finishes cleanup!
-          persistMetaCommittedTxn(storage, txnKey, txn);
+          persistMetaCommittedTxn(storage, validTxnKey, txn);
         }
         return {
           status: 'rolled_forward',
@@ -1782,7 +2024,7 @@ export function recoverPendingSettlementTxn(
       // Roll-forward write failed: if we shrunk `txnKey` during retry, restore the original
       // full `txnRead.value` (with `pendingMetaPayload`) so the next boot can still roll forward!
       if (txnShrunkToCompact) {
-        safeSetStorageItem(storage, txnKey, txnRead.value);
+        safeSetStorageItem(storage, validTxnKey, txnRead.value);
       }
       return {
         status: 'rolled_back_stale',
@@ -1805,7 +2047,7 @@ export function recoverPendingSettlementTxn(
       ? 'meta_diverged'
       : 'no_pending_payload';
 
-  const txnCleared = safeRemoveStorageItem(storage, txnKey);
+  const txnCleared = safeRemoveStorageItem(storage, validTxnKey);
   return {
     status: 'rolled_back_stale',
     txnId: txn.txnId,
