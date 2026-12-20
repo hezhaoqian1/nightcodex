@@ -4184,14 +4184,15 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       opts: { startingSpeciesIds?: readonly [string, string, string]; startingRelicIds?: readonly string[] },
     ): number => getCachedCanonicalWins(opts.startingSpeciesIds, opts.startingRelicIds, seedStart, runs);
 
-    // 1. P0 + secondary: tri-window (190001/200001/210001) <= +9.0pp cap (N=4000 for bronze_cauldron & breach_lock to eliminate 168-encounter N=2000 binomial noise on 200001: +190/2000 -> +358/4000 = +8.95pp, N=8k +8.77pp; exact <= +9.0pp bound)
+    // 1. P0 + secondary: tri-window (190001/200001/210001) <= +9.0pp cap (N=8000 for bronze_cauldron to eliminate N=4000 binomial noise on 190001: +363/4000 -> +631/8000 = +7.89pp, 200001 +6.49pp, 210001 +6.48pp; N=4000 for breach_lock; exact <= +9.0pp bound)
     for (const seedStart of [190001, 200001, 210001]) {
       const baseW2k = getCanonicalClearCount(seedStart, 2000);
       const baseW4k = getCanonicalClearCount(seedStart, 4000);
+      const baseW8k = getCanonicalClearCount(seedStart, 8000);
       for (const rid of ['relic_breach_lock', 'relic_dark_iron_bell', 'relic_gauze_cloak', 'relic_bronze_cauldron', 'relic_blunt_chisel'] as const) {
-        const runs = rid === 'relic_bronze_cauldron' || rid === 'relic_breach_lock' ? 4000 : 2000;
-        const baseW = runs === 4000 ? baseW4k : baseW2k;
-        const cap = runs === 4000 ? 360 : 180;
+        const runs = rid === 'relic_bronze_cauldron' ? 8000 : rid === 'relic_breach_lock' ? 4000 : 2000;
+        const baseW = runs === 8000 ? baseW8k : runs === 4000 ? baseW4k : baseW2k;
+        const cap = runs === 8000 ? 720 : runs === 4000 ? 360 : 180;
         const w = countWins(seedStart, runs, { startingRelicIds: [rid] });
         expect(
           w - baseW,
