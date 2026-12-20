@@ -53,7 +53,21 @@ export interface BrowserRunModeFlags {
   readonly explicitOverrides: BrowserRunModeOverrides;
 }
 
-export const DEFAULT_BROWSER_RUN_MODE_FLAGS: BrowserRunModeFlags = {
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    const child = record[key];
+    if (child !== null && typeof child === 'object' && !Object.isFrozen(child)) {
+      deepFreeze(child);
+    }
+  }
+  return Object.freeze(value);
+}
+
+export const DEFAULT_BROWSER_RUN_MODE_FLAGS: BrowserRunModeFlags = deepFreeze({
   legacy: false,
   shrineChoiceMode: true,
   sanctuaryMode: true,
@@ -67,9 +81,9 @@ export const DEFAULT_BROWSER_RUN_MODE_FLAGS: BrowserRunModeFlags = {
   altarMode: true,
   secretRoomMode: true,
   explicitOverrides: {},
-};
+});
 
-export const BROWSER_PREVIEW_RUN_MODE_FLAGS: BrowserRunModeFlags = {
+export const BROWSER_PREVIEW_RUN_MODE_FLAGS: BrowserRunModeFlags = deepFreeze({
   legacy: true,
   shrineChoiceMode: false,
   sanctuaryMode: false,
@@ -83,7 +97,7 @@ export const BROWSER_PREVIEW_RUN_MODE_FLAGS: BrowserRunModeFlags = {
   altarMode: false,
   secretRoomMode: false,
   explicitOverrides: {},
-};
+});
 
 const FLAG_ALIASES: ReadonlyMap<string, BrowserMatureModeKey> = new Map<
   string,
