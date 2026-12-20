@@ -68,15 +68,18 @@ import {
 import { isBossPhaseLockedForPact } from '../../src/sim/boss';
 import { getBossArchetypeSpec } from '../../src/sim/boss/registry';
 import {
+  stateHash,
   step,
   type BossChargeState,
   type CreatureInstance,
+  type Input,
   type Rarity,
   type RelicDef,
   type RunState,
 } from '../../src/sim/index';
 import { mountHud } from '../../src/ui/hud';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
+import { mountShrineOfferModal } from '../../src/ui/shrineOfferModal';
 import type { BattleView } from '../../src/ui/viewModel';
 import {
   LOW_HZ_NON_COMPARABLE_TAG,
@@ -112,6 +115,7 @@ import {
   type UiLayoutOverflowSample,
 } from '../../tools/playtest/probe';
 import {
+  BattleSameActionCadenceTracker,
   LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS,
   LIVE_BATTLE_POPOVER_SELECTORS,
   REQUIRED_LIVE_BATTLE_POPOVER_SELECTORS,
@@ -126,6 +130,7 @@ import {
   inspectDeepLiveBattlePopovers,
   inspectLiveBattlePopovers,
   playRunOnPage,
+  resetSceneMirrorsOnReload,
   resolveBattleAutoScreenshotName,
   resolveBattleSameActionCadenceWaitMs,
   resolveBattleTargetPactUnlockState,
@@ -204,6 +209,7 @@ import {
   shouldAcceptBloodPactAltar,
   shouldAcceptEliteTrial,
   stepShadow,
+  stepShadowWithSceneMirrors,
   verifyDomMatchesShadow,
 } from '../../tools/playtest/strategy';
 
@@ -4841,6 +4847,13 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       undefined,
       { requireCanonical60Hz: false },
     );
+    const seg49Clean = {
+      ...seg20_0ms_49hz,
+      frames: 60,
+      maxFrameMs: 22.0,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+    };
     const segEdgeRelaxed = validateRunPerfBudget(
       {
         runLabel: 'r18-seg-49hz-edge',
@@ -4852,7 +4865,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           maxExcessOverMedianMs: 30.0,
         },
         longTasks: emptyLongTasks,
-        reloadSegments: { preReload: seg60, postReload: { ...seg20_0ms_49hz, maxFrameMs: 50.0 } },
+        reloadSegments: { preReload: seg49Clean, postReload: { ...seg20_0ms_49hz, maxFrameMs: 50.0 } },
       },
       undefined,
       { requireCanonical60Hz: false },
@@ -25593,7 +25606,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       bindingBarHidden?: boolean;
       bindingBarVisibility?: string;
       drawerCountText?: string;
-      drawerBodyMode?: 'empty-placeholder' | 'real-entries' | 'blank';
+      drawerBodyMode?: 'empty-placeholder' | 'empty-filtered-placeholder' | 'real-entries' | 'blank';
     }) => {
       const styleMap = new Map<unknown, { display: string; visibility: string }>();
       const bindingBarEl = {
@@ -25607,8 +25620,14 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       const emptyPlaceholderEl = {
         hidden: false,
         closest: () => null,
-        classList: { contains: (c: string) => c === 'nc-battle-log-empty' },
-        textContent: '暂无战斗记录',
+        classList: {
+          contains: (c: string) =>
+            c === 'nc-battle-log-empty' ||
+            (opts.drawerBodyMode === 'empty-filtered-placeholder' &&
+              c === 'nc-battle-log-empty--filtered'),
+        },
+        textContent:
+          opts.drawerBodyMode === 'empty-filtered-placeholder' ? '暂无关键战报' : '暂无战斗记录',
       };
       const realItemEl = {
         hidden: false,
@@ -25616,21 +25635,22 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         classList: { contains: (c: string) => c === 'nc-battle-log-item' },
         textContent: '回合 1 命中',
       };
+      const isEmptyMode =
+        opts.drawerBodyMode === 'empty-placeholder' ||
+        opts.drawerBodyMode === 'empty-filtered-placeholder';
       const drawerBodyEl = {
-        children:
-          opts.drawerBodyMode === 'empty-placeholder'
-            ? [emptyPlaceholderEl]
-            : opts.drawerBodyMode === 'real-entries'
-              ? [realItemEl]
-              : [],
-        textContent:
-          opts.drawerBodyMode === 'empty-placeholder'
-            ? '暂无战斗记录'
-            : opts.drawerBodyMode === 'real-entries'
-              ? '回合 1 命中'
-              : '',
+        children: isEmptyMode
+          ? [emptyPlaceholderEl]
+          : opts.drawerBodyMode === 'real-entries'
+            ? [realItemEl]
+            : [],
+        textContent: isEmptyMode
+          ? emptyPlaceholderEl.textContent
+          : opts.drawerBodyMode === 'real-entries'
+            ? '回合 1 命中'
+            : '',
         querySelectorAll: (sel: string) => {
-          if (opts.drawerBodyMode === 'empty-placeholder' && sel.includes('.nc-battle-log-empty')) {
+          if (isEmptyMode && sel.includes('.nc-battle-log-empty')) {
             return [emptyPlaceholderEl];
           }
           if (opts.drawerBodyMode === 'real-entries' && sel.includes('.nc-battle-log-item')) {
@@ -25808,12 +25828,12 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       drawerBodyMode: 'real-entries',
     });
     expect(realEntriesClean.filter((o) => o.kind === 'battle_log_drawer_stale_count')).toEqual([]);
-    // [R75-R2-1][P1]: In-battle legitimate '关键 0/14 条' / '关键 0/0 条' + .nc-battle-log-empty placeholder MUST NOT false-positive!
+    // [R75-R2-1][P1]: In-battle legitimate '关键 0/14 条' (+ .nc-battle-log-empty--filtered, hud.ts:9157) / '关键 0/0 条' (+ .nc-battle-log-empty, hud.ts:9127) MUST NOT false-positive!
     const validInBattleKeyFilterZero = runR75Probe({
       drawerHidden: true,
       bindingBarHidden: false,
       drawerCountText: '关键 0/14 条 · [Esc] 关闭',
-      drawerBodyMode: 'empty-placeholder',
+      drawerBodyMode: 'empty-filtered-placeholder',
     });
     expect(
       validInBattleKeyFilterZero.filter((o) => o.kind === 'battle_log_drawer_stale_count'),
@@ -25827,12 +25847,12 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(
       validInBattleKeyFilterZeroZero.filter((o) => o.kind === 'battle_log_drawer_stale_count'),
     ).toEqual([]);
-    // Yet in-battle '关键 3/14 条' (parsedFirst=3 > 0) + .nc-battle-log-empty placeholder MUST STILL be caught!
+    // Yet in-battle '关键 3/14 条' (parsedFirst=3 > 0) + .nc-battle-log-empty--filtered MUST STILL be caught!
     const staleInBattleKeyFilterNonZero = runR75Probe({
       drawerHidden: true,
       bindingBarHidden: false,
       drawerCountText: '关键 3/14 条 · [Esc] 关闭',
-      drawerBodyMode: 'empty-placeholder',
+      drawerBodyMode: 'empty-filtered-placeholder',
     });
     expect(
       staleInBattleKeyFilterNonZero.some(
@@ -25985,5 +26005,1896 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r67PlaytestMd, diskShotsR67, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #57 (R68): Red-Team Retro-Audit R76 all 5 closures ([R76-1..5]) + @mon-core [R164-5] — [R161-Play-2] declined Elite Trial bilateral shadow mirror (seed=77/20), droppedFramesVsMedian cross-bucket & slowFramesOver50ms & reloadSegments Hz-drift guards, ancestor CSS display:none & unfiltered .nc-battle-log-empty + real mountHud/mountShrineOfferModal probes, Rule 6 linear-time ReDoS/JSON-fields/connectors & PLAYTEST.md Batch 13H-13I sync', async () => {
+    const cleanLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+
+    // 0. [R76-1][P0] & [R77-3a][P1]: [R161-Play-2] declined Elite Trial anti-repop TRUE bilateral lockstep
+    // Directly executes REAL `ExploreScene.prototype.dispatch(plan.simInput)` against `stepShadowWithSceneMirrors`
+    // across `seed=77` pass-through, `seed=20` heal->intentional `[Enter]` re-entry, and all 10 canonical M4 seeds!
+    const createMinimalSceneHarness = (seed: number, existingStorage?: Map<string, string>) => {
+      const storageMap = existingStorage ?? new Map<string, string>();
+      const storage = {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storageMap.set(k, v);
+        },
+        removeItem: (k: string) => {
+          storageMap.delete(k);
+        },
+      };
+      class SceneFakeEl {
+        public readonly tagName: string;
+        public _className = '';
+        public hidden = false;
+        public disabled = false;
+        public title = '';
+        public type = '';
+        public value = '';
+        public tabIndex = -1;
+        public style: Record<string, string> = {};
+        public dataset: Record<string, string> = {};
+        public children: SceneFakeEl[] = [];
+        public parentNode: SceneFakeEl | null = null;
+        private _text = '';
+        private readonly attrs = new Map<string, string>();
+        private readonly listeners = new Map<string, Array<(ev?: unknown) => void>>();
+        constructor(tag: string) {
+          this.tagName = tag.toUpperCase();
+        }
+        get className(): string {
+          return this._className;
+        }
+        set className(val: string) {
+          this._className = val;
+        }
+        get parentElement(): SceneFakeEl | null {
+          return this.parentNode;
+        }
+        get isConnected(): boolean {
+          let cur: SceneFakeEl | null = this;
+          while (cur !== null) {
+            if (cur.tagName === 'BODY' || cur.tagName === 'HOST') return true;
+            cur = cur.parentNode;
+          }
+          return false;
+        }
+        get textContent(): string {
+          if (this.children.length === 0) return this._text;
+          return this._text + this.children.map((c) => c.textContent).join('');
+        }
+        set textContent(val: string) {
+          this._text = val;
+          for (const child of this.children) child.parentNode = null;
+          this.children = [];
+        }
+        public readonly classList = {
+          add: (...tokens: string[]) => {
+            const set = new Set(this._className.split(/\s+/).filter(Boolean));
+            for (const t of tokens) if (t) set.add(t);
+            this._className = [...set].join(' ');
+          },
+          remove: (...tokens: string[]) => {
+            const set = new Set(this._className.split(/\s+/).filter(Boolean));
+            for (const t of tokens) set.delete(t);
+            this._className = [...set].join(' ');
+          },
+          toggle: (token: string, force?: boolean) => {
+            const set = new Set(this._className.split(/\s+/).filter(Boolean));
+            const next = force ?? !set.has(token);
+            if (next) set.add(token);
+            else set.delete(token);
+            this._className = [...set].join(' ');
+            return next;
+          },
+          contains: (token: string) => this._className.split(/\s+/).filter(Boolean).includes(token),
+        };
+        appendChild(child: SceneFakeEl): SceneFakeEl {
+          child.parentNode = this;
+          this.children.push(child);
+          return child;
+        }
+        append(...nodes: Array<SceneFakeEl | string>): void {
+          for (const n of nodes) {
+            if (typeof n === 'string') this._text += n;
+            else this.appendChild(n);
+          }
+        }
+        removeChild(child: SceneFakeEl): SceneFakeEl {
+          const idx = this.children.indexOf(child);
+          if (idx >= 0) {
+            this.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        }
+        replaceChildren(...nodes: SceneFakeEl[]): void {
+          for (const c of this.children) c.parentNode = null;
+          this.children = [];
+          for (const n of nodes) this.appendChild(n);
+        }
+        remove(): void {
+          this.parentNode?.removeChild(this);
+        }
+        contains(target: unknown): boolean {
+          return target === this || this.children.some((c) => c.contains(target));
+        }
+        setAttribute(k: string, v: string): void {
+          this.attrs.set(k, String(v));
+        }
+        getAttribute(k: string): string | null {
+          return this.attrs.get(k) ?? null;
+        }
+        removeAttribute(k: string): void {
+          this.attrs.delete(k);
+        }
+        addEventListener(type: string, fn: (ev?: unknown) => void): void {
+          const list = this.listeners.get(type) ?? [];
+          list.push(fn);
+          this.listeners.set(type, list);
+        }
+        removeEventListener(type: string, fn: (ev?: unknown) => void): void {
+          const list = this.listeners.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        }
+        focus(): void {}
+        getBoundingClientRect() {
+          return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+        }
+        getContext(): null {
+          return null;
+        }
+      }
+      const prevWin = (globalThis as { window?: unknown }).window;
+      const prevDoc = (globalThis as { document?: unknown }).document;
+      const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+      const body = new SceneFakeEl('body');
+      const host = new SceneFakeEl('host');
+      body.appendChild(host);
+      const docObj = {
+        body,
+        documentElement: body,
+        activeElement: body as unknown,
+        createElement: (tag: string) => new SceneFakeEl(tag),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const winObj = {
+        location: { search: existingStorage ? `?seed=${seed}&floors=5` : `?new=1&seed=${seed}&floors=5` },
+        localStorage: storage,
+        document: docObj,
+        innerWidth: 1280,
+        innerHeight: 720,
+        devicePixelRatio: 1,
+        matchMedia: () => ({
+          matches: false,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+        }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+      };
+      Object.defineProperty(globalThis, 'window', { value: winObj, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'document', { value: docObj, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
+
+      const scene = new ExploreScene({
+        uiContainer: host as unknown as HTMLElement,
+      }) as unknown as {
+        runState: RunState | null;
+        declinedEliteTrialKeys: Set<string>;
+        create(): void;
+        dispose(): void;
+        dispatch(input: Input): void;
+      };
+      scene.create();
+      return {
+        scene,
+        storageMap,
+        cleanup: () => {
+          try {
+            scene.dispose();
+          } catch {
+            // best-effort teardown
+          }
+          if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+          else Object.defineProperty(globalThis, 'window', { value: prevWin, configurable: true, writable: true });
+          if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
+          else Object.defineProperty(globalThis, 'document', { value: prevDoc, configurable: true, writable: true });
+          if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+          else Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true, writable: true });
+        },
+      };
+    };
+
+    const simulateBilateralEliteTrialRun = (
+      seed: number,
+      useSceneMirrors: boolean,
+      maxSteps = 450,
+    ): {
+      declinedCount: number;
+      autoSuppressedCount: number;
+      reenteredViaInteractCount: number;
+      desyncSteps: number[];
+      finalShadow: RunState;
+      declinedKeys: Set<string>;
+      sceneDeclinedKeysSize: number;
+    } => {
+      const harness = createMinimalSceneHarness(seed);
+      try {
+        let shadowState = createShadowRun(seed, 5);
+        expect(stateHash(harness.scene.runState!)).toBe(stateHash(shadowState));
+        const shadowDeclined = new Set<string>();
+        const mirror = new BattleUiMirror();
+        const recentPos: string[] = [];
+        let stepsOnFloor = 0;
+        let battlesOnFloor = 0;
+        let declinedCount = 0;
+        let autoSuppressedCount = 0;
+        let reenteredViaInteractCount = 0;
+        const desyncSteps: number[] = [];
+
+        for (let act = 0; act < maxSteps; act += 1) {
+          if (shadowState.phase === 'victory' || shadowState.phase === 'gameover') {
+            break;
+          }
+          const curPosKey = `${shadowState.floor}:${shadowState.dungeon.playerPos.x},${shadowState.dungeon.playerPos.y}`;
+          const isOscillating = recentPos.filter((k) => k === curPosKey).length >= 2;
+          const plan =
+            shadowState.phase === 'battle'
+              ? decideBattleAction(shadowState, mirror)
+              : decideExploreAction(shadowState, {
+                  stepsOnFloor,
+                  battlesOnFloor,
+                  avoidEncounters: !isOscillating,
+                });
+          const prevFloor = shadowState.floor;
+          const prevPhase = shadowState.phase;
+          const prevPendingShadow = shadowState.pendingEliteTrialId ?? null;
+          if (plan.simInput.type === 'choose_elite_trial' && plan.simInput.choice === 'leave') {
+            declinedCount += 1;
+          }
+          if (plan.reason === 'interact_elite_trial') {
+            reenteredViaInteractCount += 1;
+          }
+          // TRUE bilateral oracle: execute REAL `ExploreScene.dispatch(plan.simInput)`!
+          harness.scene.dispatch(plan.simInput);
+          const sceneState = harness.scene.runState!;
+          if (useSceneMirrors) {
+            const shadowRes = stepShadowWithSceneMirrors(shadowState, plan.simInput, shadowDeclined);
+            shadowState = shadowRes.nextState;
+            if (shadowRes.autoSuppressedEliteTrial) {
+              autoSuppressedCount += 1;
+            }
+          } else {
+            shadowState = stepShadow(shadowState, plan.simInput);
+          }
+
+          if (
+            shadowState.phase !== sceneState.phase ||
+            shadowState.tick !== sceneState.tick ||
+            (shadowState.pendingEliteTrialId ?? null) !== (sceneState.pendingEliteTrialId ?? null) ||
+            shadowState.dungeon.playerPos.x !== sceneState.dungeon.playerPos.x ||
+            shadowState.dungeon.playerPos.y !== sceneState.dungeon.playerPos.y ||
+            stateHash(shadowState) !== stateHash(sceneState)
+          ) {
+            desyncSteps.push(act);
+            break;
+          }
+          if (prevPhase !== 'battle' && shadowState.phase === 'battle') {
+            battlesOnFloor += 1;
+            mirror.reset();
+          } else if (prevPhase === 'battle' && shadowState.phase === 'explore') {
+            mirror.reset();
+          }
+          if (shadowState.floor > prevFloor) {
+            stepsOnFloor = 0;
+            battlesOnFloor = 0;
+            recentPos.length = 0;
+          } else if (shadowState.phase === 'explore' && prevPendingShadow === null) {
+            stepsOnFloor += 1;
+            recentPos.push(`${shadowState.floor}:${shadowState.dungeon.playerPos.x},${shadowState.dungeon.playerPos.y}`);
+            if (recentPos.length > 8) recentPos.shift();
+          }
+        }
+        return {
+          declinedCount,
+          autoSuppressedCount,
+          reenteredViaInteractCount,
+          desyncSteps,
+          finalShadow: shadowState,
+          declinedKeys: shadowDeclined,
+          sceneDeclinedKeysSize: harness.scene.declinedEliteTrialKeys.size,
+        };
+      } finally {
+        harness.cleanup();
+      }
+    };
+
+    // Negative control: raw stepShadow DOES desync against REAL ExploreScene.dispatch on canonical seed=77 & seed=20!
+    expect(simulateBilateralEliteTrialRun(77, false).desyncSteps.length).toBeGreaterThan(0);
+    expect(simulateBilateralEliteTrialRun(20, false).desyncSteps.length).toBeGreaterThan(0);
+    // Fixed stepShadowWithSceneMirrors: 0 desyncs against REAL ExploreScene.dispatch on seed=77, seed=20 & ALL 10 M4 seeds!
+    const seed77Fixed = simulateBilateralEliteTrialRun(77, true);
+    expect(seed77Fixed.desyncSteps).toEqual([]);
+    expect(seed77Fixed.declinedCount).toBeGreaterThanOrEqual(1);
+    expect(seed77Fixed.autoSuppressedCount).toBeGreaterThanOrEqual(1);
+    const seed20Fixed = simulateBilateralEliteTrialRun(20, true);
+    expect(seed20Fixed.desyncSteps).toEqual([]);
+    expect(seed20Fixed.autoSuppressedCount).toBeGreaterThanOrEqual(1);
+    for (const m4Seed of [1, 42, 77, 101, 256, 512, 999, 1337, 2025, 4096]) {
+      expect(
+        simulateBilateralEliteTrialRun(m4Seed, true, 250).desyncSteps,
+        `M4 seed=${m4Seed} must have 0 Elite Trial desyncs vs real ExploreScene`,
+      ).toEqual([]);
+    }
+    // Deterministic intentional `[E]`/`Enter` (`interact`) re-entry + `accept` bilateral lockstep vs real ExploreScene!
+    // (Content-pack-proof: does not depend on seed=20 healing RNG across future affix/relic expansions.)
+    {
+      const reenterHarness = createMinimalSceneHarness(77);
+      try {
+        let shadowSt = createShadowRun(77, 5);
+        const shadowDeclined = new Set<string>();
+        const m = new BattleUiMirror();
+        const rpos: string[] = [];
+        let st = 0;
+        let bt = 0;
+        for (let i = 0; i < 60 && shadowDeclined.size === 0; i += 1) {
+          const pk = `${shadowSt.floor}:${shadowSt.dungeon.playerPos.x},${shadowSt.dungeon.playerPos.y}`;
+          const pl =
+            shadowSt.phase === 'battle'
+              ? decideBattleAction(shadowSt, m)
+              : decideExploreAction(shadowSt, {
+                  stepsOnFloor: st,
+                  battlesOnFloor: bt,
+                  avoidEncounters: rpos.filter((k) => k === pk).length < 2,
+                });
+          const pp = shadowSt.phase;
+          reenterHarness.scene.dispatch(pl.simInput);
+          shadowSt = stepShadowWithSceneMirrors(shadowSt, pl.simInput, shadowDeclined).nextState;
+          expect(stateHash(shadowSt)).toBe(stateHash(reenterHarness.scene.runState!));
+          if (pp !== 'battle' && shadowSt.phase === 'battle') { bt += 1; m.reset(); }
+          else if (pp === 'battle' && shadowSt.phase === 'explore') m.reset();
+          if (shadowSt.phase === 'explore') { st += 1; rpos.push(`${shadowSt.floor}:${shadowSt.dungeon.playerPos.x},${shadowSt.dungeon.playerPos.y}`); if (rpos.length > 8) rpos.shift(); }
+        }
+        expect(shadowDeclined.size).toBe(1);
+        expect(reenterHarness.scene.declinedEliteTrialKeys.size).toBe(1);
+        // Player is standing right on the declined Elite Trial tile -> intentional `interact` MUST re-open on BOTH!
+        reenterHarness.scene.dispatch({ type: 'interact' });
+        const reopenRes = stepShadowWithSceneMirrors(shadowSt, { type: 'interact' }, shadowDeclined);
+        shadowSt = reopenRes.nextState;
+        expect(reopenRes.autoSuppressedEliteTrial).toBe(false);
+        expect(shadowSt.pendingEliteTrialId).toBeTruthy();
+        expect(reenterHarness.scene.runState!.pendingEliteTrialId).toBe(shadowSt.pendingEliteTrialId);
+        expect(stateHash(shadowSt)).toBe(stateHash(reenterHarness.scene.runState!));
+        // Accepting the trial clears the decline key and enters battle identically on BOTH!
+        reenterHarness.scene.dispatch({ type: 'choose_elite_trial', choice: 'accept' });
+        shadowSt = stepShadowWithSceneMirrors(
+          shadowSt,
+          { type: 'choose_elite_trial', choice: 'accept' },
+          shadowDeclined,
+        ).nextState;
+        expect(shadowSt.phase).toBe('battle');
+        expect(shadowDeclined.size).toBe(0);
+        expect(reenterHarness.scene.declinedEliteTrialKeys.size).toBe(0);
+        expect(stateHash(shadowSt)).toBe(stateHash(reenterHarness.scene.runState!));
+      } finally {
+        reenterHarness.cleanup();
+      }
+    }
+    // [R77-3b] Non-vacuous F5 reload verification: real `resetSceneMirrorsOnReload` clears BOTH battleCadence
+    // AND declinedEliteTrialKeys, matching a freshly recreated real ExploreScene from saved localStorage!
+    {
+      const savedHarness = createMinimalSceneHarness(77);
+      let savedStorage: Map<string, string>;
+      try {
+        let s = savedHarness.scene.runState!;
+        const m = new BattleUiMirror();
+        const rpos: string[] = [];
+        let st = 0;
+        let bt = 0;
+        for (let i = 0; i < 60 && savedHarness.scene.declinedEliteTrialKeys.size === 0; i += 1) {
+          const pk = `${s.floor}:${s.dungeon.playerPos.x},${s.dungeon.playerPos.y}`;
+          const pl =
+            s.phase === 'battle'
+              ? decideBattleAction(s, m)
+              : decideExploreAction(s, { stepsOnFloor: st, battlesOnFloor: bt, avoidEncounters: rpos.filter((k) => k === pk).length < 2 });
+          const pp = s.phase;
+          savedHarness.scene.dispatch(pl.simInput);
+          s = savedHarness.scene.runState!;
+          if (pp !== 'battle' && s.phase === 'battle') { bt += 1; m.reset(); }
+          else if (pp === 'battle' && s.phase === 'explore') m.reset();
+          if (s.phase === 'explore') { st += 1; rpos.push(`${s.floor}:${s.dungeon.playerPos.x},${s.dungeon.playerPos.y}`); if (rpos.length > 8) rpos.shift(); }
+        }
+        expect(savedHarness.scene.declinedEliteTrialKeys.size).toBeGreaterThanOrEqual(1);
+        const cadence = new BattleSameActionCadenceTracker('normal');
+        const mirrorDeclined = new Set<string>(savedHarness.scene.declinedEliteTrialKeys);
+        const sampleAction = { actionSig: 'use_skill:0', primaryKey: 'KeyJ' };
+        cadence.recordCommitted(sampleAction, 1000, 10);
+        expect(cadence.computePreDispatchWaitMs(sampleAction, 1010)).toBeGreaterThan(0);
+        resetSceneMirrorsOnReload(cadence, mirrorDeclined);
+        expect(mirrorDeclined.size).toBe(0);
+        expect(cadence.computePreDispatchWaitMs(sampleAction, 1010)).toBe(0);
+        savedStorage = savedHarness.storageMap;
+      } finally {
+        savedHarness.cleanup();
+      }
+      const reloadedHarness = createMinimalSceneHarness(77, savedStorage);
+      try {
+        expect(reloadedHarness.scene.declinedEliteTrialKeys.size).toBe(0);
+      } finally {
+        reloadedHarness.cleanup();
+      }
+    }
+
+    // 1. [R76-2][P1]: 3 perf validator fail-open bypasses MUST fail closed!
+    // 1a. droppedFramesVsMedian cross-bucket inclusion vs over20ms / over33ms / over50ms
+    const droppedExceedsOver20Fp: FramePacingSummary = {
+      totalFrames: 1000,
+      medianMs: 16.7, // dropThreshold = 25.05ms > 20ms => dropped MUST be <= over20ms!
+      effectiveHz: 60,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      maxFrameMs: 49.9,
+      over20ms: 1,
+      over33ms: 1,
+      over50ms: 0,
+      droppedFramesVsMedian: 10,
+      maxExcessOverMedianMs: 33.2,
+      bootFrames: 0,
+      bootMaxFrameMs: 0,
+    };
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r76-drop-gt-over20', framePacing: droppedExceedsOver20Fp, longTasks: cleanLt },
+        undefined,
+        { requireCanonical60Hz: true },
+      ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+    ).toBe(true);
+    expect(
+      validateWalkBurstPerf(
+        { label: 'r76-wb-drop-gt-over20', framePacing: droppedExceedsOver20Fp, longTasks: cleanLt },
+        { requireCanonical60Hz: true },
+      ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+    ).toBe(true);
+
+    const over33ExceedsDroppedFp: FramePacingSummary = {
+      ...droppedExceedsOver20Fp,
+      over20ms: 10,
+      over33ms: 10, // at 60Hz (drop=25.05 < 33.3), every >33.3ms frame IS dropped => over33ms <= dropped!
+      droppedFramesVsMedian: 1,
+    };
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r76-over33-gt-drop', framePacing: over33ExceedsDroppedFp, longTasks: cleanLt },
+        undefined,
+        { requireCanonical60Hz: true },
+      ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+    ).toBe(true);
+
+    const lowHz24DropGtOver50Fp: FramePacingSummary = {
+      totalFrames: 1000,
+      medianMs: 41.7, // 24Hz -> dropThreshold = 62.55ms > 50ms => dropped <= over50ms!
+      effectiveHz: 24,
+      p95Ms: 41.8,
+      p99Ms: 41.8,
+      maxFrameMs: 70.0,
+      over20ms: 1000,
+      over33ms: 1000,
+      over50ms: 1,
+      droppedFramesVsMedian: 5,
+      maxExcessOverMedianMs: 28.3,
+      bootFrames: 0,
+      bootMaxFrameMs: 0,
+    };
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r76-24hz-drop-gt-over50', framePacing: lowHz24DropGtOver50Fp, longTasks: cleanLt },
+        undefined,
+        { requireCanonical60Hz: false },
+      ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+    ).toBe(true);
+
+    const forgedBeCrossBucket = {
+      runLabel: 'r76-be-cross-bucket',
+      motion: 'normal' as const,
+      battleEntries: [
+        {
+          battleIndex: 1,
+          floor: 1,
+          isBoss: false,
+          speciesId: 'echo_eave',
+          expectedTotalMs: 280,
+          expectedInputUnlockMs: 280,
+          hudVisibleMs: 40,
+          entranceDurationMs: 285,
+          frameCount: 100,
+          medianMs: 16.7,
+          effectiveHz: 60,
+          p95FrameMs: 16.8,
+          maxFrameMs: 45.0,
+          framesOver20ms: 1,
+          framesOver33ms: 1,
+          framesOver50ms: 0,
+          droppedFramesVsMedian: 4, // > framesOver20ms at 60Hz!
+          maxExcessOverMedianMs: 28.3,
+          longTasksCount: 0,
+          longTasksMaxMs: 0,
+        },
+      ],
+    } as unknown as Parameters<typeof validateBattleEntries>[0][number];
+    expect(
+      validateBattleEntries([forgedBeCrossBucket], 'normal', { requireCanonical60Hz: true }).some(
+        (e) => /inconsistent battle-entry quantiles\/buckets/.test(e),
+      ),
+    ).toBe(true);
+
+    // 1b. slowFramesOver50ms strict validation in validateRunPerfBudget & aggregateProbeTelemetry
+    const validCleanFp: FramePacingSummary = {
+      totalFrames: 100,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      maxFrameMs: 33.4,
+      over20ms: 1,
+      over33ms: 1,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      maxExcessOverMedianMs: 16.7,
+      bootFrames: 0,
+      bootMaxFrameMs: 0,
+    };
+    expect(
+      validateRunPerfBudget(
+        {
+          runLabel: 'r76-slow-nonarray',
+          framePacing: { ...validCleanFp, slowFramesOver50ms: 'corrupt' as unknown as AttributedSlowFrameEvent[] },
+          longTasks: cleanLt,
+        },
+        undefined,
+        { requireCanonical60Hz: true },
+      ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+    ).toBe(true);
+    const lowHzOverMaxSlowFp: FramePacingSummary = {
+      totalFrames: 100,
+      medianMs: 33.3,
+      effectiveHz: 30,
+      p95Ms: 33.4,
+      p99Ms: 60.0,
+      maxFrameMs: 60.0,
+      over20ms: 100,
+      over33ms: 100,
+      over50ms: 2,
+      droppedFramesVsMedian: 2,
+      maxExcessOverMedianMs: 26.7,
+      bootFrames: 0,
+      bootMaxFrameMs: 0,
+      slowFramesOver50ms: [
+        {
+          startTimeMs: 100,
+          deltaMs: 999, // > maxFrameMs (60)!
+          floor: 1,
+          step: 1,
+          screen: 'explore',
+          lastKey: null,
+          msSinceLastKey: null,
+          whisper: null,
+        },
+      ],
+    };
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r76-slow-over-max', framePacing: lowHzOverMaxSlowFp, longTasks: cleanLt },
+        undefined,
+        { requireCanonical60Hz: false },
+      ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+    ).toBe(true);
+    // aggregateProbeTelemetry single-segment non-array slowFramesOver50ms MUST poison (NOT silently strip!)
+    const segNonArraySlow: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: {
+        totalFrames: 2,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        p95Ms: 16.7,
+        p99Ms: 16.7,
+        maxFrameMs: 16.7,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+        slowFramesOver50ms: 'corrupt' as unknown as AttributedSlowFrameEvent[],
+      },
+      longTasks: cleanLt,
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [16.7, 16.7], bootFrameDeltas: [] },
+      resumeTimeoutCount: 0,
+    };
+    expect(Number.isNaN(aggregateProbeTelemetry([segNonArraySlow]).framePacing.maxFrameMs)).toBe(true);
+    // aggregateProbeTelemetry multi-segment forged slowFramesOver50ms in Seg 1 (over50=0 yet deltaMs=999) MUST poison!
+    const segForgedSlow1: ProbeTelemetrySegment = {
+      ...segNonArraySlow,
+      framePacing: {
+        ...segNonArraySlow.framePacing,
+        slowFramesOver50ms: [
+          {
+            startTimeMs: 10,
+            deltaMs: 999,
+            floor: 1,
+            step: 1,
+            screen: 'explore',
+            lastKey: null,
+            msSinceLastKey: null,
+            whisper: null,
+          },
+        ],
+      },
+    };
+    const segValidSlow2: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: {
+        totalFrames: 2,
+        medianMs: 33.3,
+        effectiveHz: 30,
+        p95Ms: 60,
+        p99Ms: 60,
+        maxFrameMs: 60,
+        over20ms: 2,
+        over33ms: 2,
+        over50ms: 1,
+        droppedFramesVsMedian: 1,
+        maxExcessOverMedianMs: 26.7,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      },
+      longTasks: cleanLt,
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [33.3, 60], bootFrameDeltas: [] },
+      resumeTimeoutCount: 0,
+    };
+    expect(
+      Number.isNaN(aggregateProbeTelemetry([segForgedSlow1, segValidSlow2]).framePacing.maxFrameMs),
+    ).toBe(true);
+
+    // 1c. Direct reloadSegments cross-segment Hz drift validation (60Hz vs 24Hz without segmentHzDriftWarning)
+    const crossHzReloadRun = {
+      runLabel: 'r76-reload-hz-drift',
+      framePacing: {
+        totalFrames: 1000,
+        medianMs: 41.7,
+        effectiveHz: 24,
+        p95Ms: 45.0,
+        p99Ms: 45.0,
+        maxFrameMs: 45.0,
+        over20ms: 501,
+        over33ms: 501,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 3.3,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      },
+      longTasks: cleanLt,
+      reloadSegments: {
+        preReload: {
+          frames: 499,
+          medianMs: 16.7,
+          effectiveHz: 60,
+          p95Ms: 16.8,
+          p99Ms: 16.8,
+          maxFrameMs: 16.8,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          bootMaxFrameMs: 0,
+          bootLongTasks: 0,
+          gameplayLongTasks: 0,
+          longTasksSupported: true,
+        },
+        postReload: {
+          frames: 501,
+          medianMs: 41.7,
+          effectiveHz: 24,
+          p95Ms: 45.0,
+          p99Ms: 45.0,
+          maxFrameMs: 45.0,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          bootMaxFrameMs: 0,
+          bootLongTasks: 0,
+          gameplayLongTasks: 0,
+          longTasksSupported: true,
+        },
+      },
+    } as Parameters<typeof validateRunPerfBudget>[0];
+    expect(
+      validateRunPerfBudget(crossHzReloadRun, undefined, { requireCanonical60Hz: false }).some((e) =>
+        /Cross-reload effectiveHz drifted/.test(e),
+      ),
+    ).toBe(true);
+
+    // 2. [R76-3][P1]: Ancestor CSS display:none walk + unfiltered .nc-battle-log-empty vs --filtered + real mountHud & mountShrineOfferModal
+    const runAncestorAndEmptyProbe = (opts: {
+      bindingBarDisplay: string;
+      drawerHidden: boolean;
+      countText: string;
+      emptyClasses: string[];
+    }) => {
+      const styleMap = new Map<unknown, { display: string; visibility: string }>();
+      const bindingBarEl: Record<string, unknown> = {
+        hidden: false,
+        closest: () => null,
+        parentElement: null,
+      };
+      styleMap.set(bindingBarEl, { display: opts.bindingBarDisplay, visibility: 'visible' });
+      const emptyNode = {
+        hidden: false,
+        closest: () => null,
+        parentElement: null as unknown,
+        classList: { contains: (c: string) => opts.emptyClasses.includes(c) },
+        textContent: '暂无战斗记录',
+      };
+      const drawerBodyEl: Record<string, unknown> = {
+        children: [emptyNode],
+        textContent: '暂无战斗记录',
+        querySelectorAll: (sel: string) => {
+          if (sel.includes('.nc-battle-log-empty')) return [emptyNode];
+          return [];
+        },
+      };
+      emptyNode.parentElement = drawerBodyEl;
+      const drawerCountEl = { textContent: opts.countText };
+      const drawerEl: Record<string, unknown> = {
+        hidden: opts.drawerHidden,
+        closest: () => null,
+        parentElement: bindingBarEl,
+        querySelector: (sel: string) =>
+          sel === '.nc-battle-log-count'
+            ? drawerCountEl
+            : sel === '.nc-battle-log-body'
+              ? drawerBodyEl
+              : null,
+      };
+      styleMap.set(drawerEl, { display: 'flex', visibility: 'visible' });
+      const mockDoc = {
+        documentElement: { getAttribute: () => null },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-binding-bar') return bindingBarEl;
+          if (sel === '.nc-battle-log-drawer') return drawerEl;
+          if (sel === '.nc-battle-log-drawer .nc-battle-log-count') return drawerCountEl;
+          if (sel === '.nc-battle-log-drawer .nc-battle-log-body') return drawerBodyEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const mockWin: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        getComputedStyle: (el: unknown) => {
+          const ov = styleMap.get(el);
+          return {
+            display: ov?.display ?? 'block',
+            visibility: ov?.visibility ?? 'visible',
+            opacity: '1',
+            overflowX: 'visible',
+            overflowY: 'visible',
+          };
+        },
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        document: mockDoc,
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        mockWin,
+        mockDoc,
+        mockWin.performance,
+        mockWin.console,
+      );
+      return (mockWin.__ncPlaytestProbe as { readUiLayoutOverflows: () => UiLayoutOverflowSample[] })
+        .readUiLayoutOverflows();
+    };
+    // Bug A: ancestor .nc-binding-bar display:none hides child .nc-battle-log-drawer (hidden=false, display:flex)
+    expect(
+      runAncestorAndEmptyProbe({
+        bindingBarDisplay: 'none',
+        drawerHidden: false,
+        countText: '最近 14/36 条 · [Esc] 关闭',
+        emptyClasses: ['nc-battle-log-empty'],
+      }).some((o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 14),
+    ).toBe(true);
+    // Bug B: in-battle unfiltered .nc-battle-log-empty + stale '关键 0/14 条' MUST be caught!
+    expect(
+      runAncestorAndEmptyProbe({
+        bindingBarDisplay: 'flex',
+        drawerHidden: true,
+        countText: '关键 0/14 条 · [Esc] 关闭',
+        emptyClasses: ['nc-battle-log-empty'],
+      }).some((o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 14),
+    ).toBe(true);
+    // Filtered .nc-battle-log-empty--filtered + '关键 0/14 条' in-battle MUST stay 0-FP!
+    expect(
+      runAncestorAndEmptyProbe({
+        bindingBarDisplay: 'flex',
+        drawerHidden: true,
+        countText: '关键 0/14 条 · [Esc] 关闭',
+        emptyClasses: ['nc-battle-log-empty', 'nc-battle-log-empty--filtered'],
+      }).filter((o) => o.kind === 'battle_log_drawer_stale_count'),
+    ).toEqual([]);
+    // Unfiltered .nc-battle-log-empty + '关键 0/0 条' in-battle MUST stay 0-FP (Turn-1 key filter)!
+    expect(
+      runAncestorAndEmptyProbe({
+        bindingBarDisplay: 'flex',
+        drawerHidden: true,
+        countText: '关键 0/0 条 · [Esc] 关闭',
+        emptyClasses: ['nc-battle-log-empty'],
+      }).filter((o) => o.kind === 'battle_log_drawer_stale_count'),
+    ).toEqual([]);
+
+    // 2b. [R76-3][P1] Real mountHud + real mountShrineOfferModal + real PASSIVE_PROBE_SCRIPT DOM integration!
+    const prevGlobal = globalThis as Record<string, unknown>;
+    const savedGlobals = {
+      document: prevGlobal.document,
+      window: prevGlobal.window,
+      HTMLElement: prevGlobal.HTMLElement,
+      HTMLButtonElement: prevGlobal.HTMLButtonElement,
+      HTMLCanvasElement: prevGlobal.HTMLCanvasElement,
+      requestAnimationFrame: prevGlobal.requestAnimationFrame,
+      cancelAnimationFrame: prevGlobal.cancelAnimationFrame,
+    };
+    class RealDomNode {
+      public readonly tagName: string;
+      public id = '';
+      public hidden = false;
+      public disabled = false;
+      public tabIndex = 0;
+      public title = '';
+      public type = '';
+      public style: Record<string, string> = {};
+      public dataset: Record<string, string> = {};
+      public parentNode: RealDomNode | null = null;
+      public get parentElement(): RealDomNode | null {
+        return this.parentNode;
+      }
+      public readonly children: RealDomNode[] = [];
+      public scrollWidth = 320;
+      public clientWidth = 320;
+      public scrollHeight = 200;
+      public clientHeight = 200;
+      public rectOverride: { left: number; right: number; top: number; bottom: number; width: number; height: number } | null = null;
+      public clientRectsOverride: Array<{ left: number; right: number; top: number; bottom: number; width: number; height: number }> | null = null;
+      private _ownText = '';
+      private readonly _classes = new Set<string>();
+      private readonly _attrs = new Map<string, string>();
+      private readonly _listeners = new Map<string, Array<(ev: Record<string, unknown>) => void>>();
+      public readonly classList = {
+        add: (...cs: string[]) => cs.forEach((c) => c && this._classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this._classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const on = force !== undefined ? force : !this._classes.has(c);
+          if (on) this._classes.add(c);
+          else this._classes.delete(c);
+          return on;
+        },
+        contains: (c: string) => this._classes.has(c),
+      };
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      public get textContent(): string {
+        if (this.children.length === 0) return this._ownText;
+        return this._ownText + this.children.map((c) => c.textContent).join('');
+      }
+      public set textContent(v: string) {
+        this._ownText = v == null ? '' : String(v);
+        this.children.length = 0;
+      }
+      public get className(): string {
+        return Array.from(this._classes).join(' ');
+      }
+      public set className(v: string) {
+        this._classes.clear();
+        for (const tok of String(v).split(/\s+/)) if (tok) this._classes.add(tok);
+      }
+      public appendChild(ch: RealDomNode): RealDomNode {
+        ch.parentNode = this;
+        this.children.push(ch);
+        return ch;
+      }
+      public replaceChildren(...nodes: RealDomNode[]): void {
+        this.children.length = 0;
+        for (const n of nodes) this.appendChild(n);
+      }
+      public remove(): void {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+      public setAttribute(k: string, v: string): void {
+        this._attrs.set(k, String(v));
+        if (k === 'id') this.id = String(v);
+        if (k === 'hidden') this.hidden = true;
+      }
+      public getAttribute(k: string): string | null {
+        if (k === 'hidden') return this.hidden ? '' : null;
+        return this._attrs.get(k) ?? null;
+      }
+      public removeAttribute(k: string): void {
+        this._attrs.delete(k);
+        if (k === 'hidden') this.hidden = false;
+      }
+      public addEventListener(ev: string, fn: (e: Record<string, unknown>) => void): void {
+        const arr = this._listeners.get(ev) ?? [];
+        arr.push(fn);
+        this._listeners.set(ev, arr);
+      }
+      public removeEventListener(ev: string, fn: (e: Record<string, unknown>) => void): void {
+        const arr = this._listeners.get(ev);
+        if (!arr) return;
+        const idx = arr.indexOf(fn);
+        if (idx >= 0) arr.splice(idx, 1);
+      }
+      public dispatchEvent(ev: Record<string, unknown>): void {
+        for (const fn of [...(this._listeners.get(String(ev.type ?? '')) ?? [])]) {
+          fn({ target: this, currentTarget: this, preventDefault: () => {}, stopPropagation: () => {}, ...ev });
+        }
+      }
+      public focus(): void {}
+      public blur(): void {}
+      public getContext(): null {
+        return null;
+      }
+      public getBoundingClientRect() {
+        return this.rectOverride ?? { left: 140, right: 460, top: 220, bottom: 520, width: 320, height: 300 };
+      }
+      public getClientRects() {
+        return this.clientRectsOverride ?? [this.getBoundingClientRect()];
+      }
+      public contains(other: unknown): boolean {
+        return other === this || this.children.some((c) => c.contains(other));
+      }
+      public matchesSimple(part: string): boolean {
+        let rest = part.trim();
+        if (!rest) return false;
+        rest = rest.replace(/:not\(([^)]+)\)/g, (_, inner: string) => (this.matches(inner) ? '__FAIL__' : ''));
+        if (rest.includes('__FAIL__')) return false;
+        const attrRe = /\[([^\]=*~^$|]+)(\*?=)?(?:["']?([^\]"']*)["']?)?\]/g;
+        let m: RegExpExecArray | null;
+        while ((m = attrRe.exec(rest)) !== null) {
+          const val = m[1] === 'class' ? this.className : this.getAttribute(m[1]!);
+          if (val === null) return false;
+          if (m[2] === '=' && val !== m[3]) return false;
+          if (m[2] === '*=' && !val.includes(m[3] ?? '')) return false;
+        }
+        rest = rest.replace(attrRe, '');
+        const classes: string[] = [];
+        rest = rest.replace(/\.([a-zA-Z0-9_-]+)/g, (_, c: string) => {
+          classes.push(c);
+          return '';
+        });
+        if (!classes.every((c) => this._classes.has(c))) return false;
+        if (rest && rest !== '*' && this.tagName !== rest.toUpperCase()) return false;
+        return true;
+      }
+      public matches(sel: string): boolean {
+        return sel.split(',').some((branch) => {
+          const parts = branch.trim().split(/\s+/).filter(Boolean);
+          if (parts.length === 0) return false;
+          if (!this.matchesSimple(parts[parts.length - 1]!)) return false;
+          let cur = this.parentNode;
+          for (let i = parts.length - 2; i >= 0; i -= 1) {
+            let ok = false;
+            while (cur) {
+              if (cur.matchesSimple(parts[i]!)) {
+                ok = true;
+                cur = cur.parentNode;
+                break;
+              }
+              cur = cur.parentNode;
+            }
+            if (!ok) return false;
+          }
+          return true;
+        });
+      }
+      public closest(sel: string): RealDomNode | null {
+        let cur: RealDomNode | null = this;
+        while (cur) {
+          if (cur.matches(sel)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      }
+      public querySelectorAll(sel: string): RealDomNode[] {
+        const out: RealDomNode[] = [];
+        const walk = (n: RealDomNode): void => {
+          for (const ch of n.children) {
+            if (ch.matches(sel)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      public querySelector(sel: string): RealDomNode | null {
+        return this.querySelectorAll(sel)[0] ?? null;
+      }
+    }
+    try {
+      const domDocEl = new RealDomNode('html');
+      const domBody = new RealDomNode('body');
+      const domRoot = new RealDomNode('div');
+      domDocEl.appendChild(domBody);
+      domBody.appendChild(domRoot);
+      const domDoc = {
+        body: domBody,
+        documentElement: domDocEl,
+        activeElement: domBody,
+        createElement: (tag: string) => new RealDomNode(tag),
+        querySelector: (sel: string) => domRoot.querySelector(sel),
+        querySelectorAll: (sel: string) => domRoot.querySelectorAll(sel),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const domWin: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: domDoc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        getComputedStyle: (el: RealDomNode) => ({
+          display: el?.style?.display || 'block',
+          visibility: el?.style?.visibility || 'visible',
+          opacity: el?.style?.opacity || '1',
+          overflowX: el?.style?.overflowX || 'visible',
+          overflowY: el?.style?.overflowY || 'visible',
+        }),
+        HTMLElement: RealDomNode,
+        HTMLButtonElement: RealDomNode,
+        HTMLCanvasElement: RealDomNode,
+      };
+      domWin.window = domWin;
+      prevGlobal.document = domDoc;
+      prevGlobal.window = domWin;
+      prevGlobal.HTMLElement = RealDomNode;
+      prevGlobal.HTMLButtonElement = RealDomNode;
+      prevGlobal.HTMLCanvasElement = RealDomNode;
+      prevGlobal.requestAnimationFrame = domWin.requestAnimationFrame;
+      prevGlobal.cancelAnimationFrame = domWin.cancelAnimationFrame;
+
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        domWin,
+        domDoc,
+        domWin.performance,
+        domWin.console,
+      );
+      const realProbe = domWin.__ncPlaytestProbe as {
+        readUiLayoutOverflows: () => UiLayoutOverflowSample[];
+      };
+      const realHud = mountHud(domRoot as unknown as HTMLElement, {
+        onUseSkill() {},
+        onAttemptPact() {},
+      });
+      const realShrine = mountShrineOfferModal(domRoot as unknown as HTMLElement, {
+        onPick() {},
+        onSkip() {},
+      });
+      try {
+        // Real mountHud: verify CSS ancestor .nc-binding-bar display:none catches real .nc-battle-log-drawer stale count
+        const hudRun = createShadowRun(42, 5);
+        realHud.update(projectRunStateToViewModel(hudRun, { content: CONTENT_PACK }));
+        const realBindingBar = domRoot.querySelector('.nc-binding-bar')!;
+        const realDrawer = domRoot.querySelector('.nc-battle-log-drawer')!;
+        const realCount = domRoot.querySelector('.nc-battle-log-drawer .nc-battle-log-count')!;
+        const realBody = domRoot.querySelector('.nc-battle-log-drawer .nc-battle-log-body')!;
+        expect(realBindingBar).not.toBeNull();
+        expect(realDrawer).not.toBeNull();
+        realBindingBar.hidden = false;
+        realBindingBar.style.display = 'none';
+        realDrawer.hidden = false;
+        realDrawer.style.display = 'flex';
+        realCount.textContent = '最近 14/36 条 · [Esc] 关闭';
+        realBody.replaceChildren();
+        expect(
+          realProbe
+            .readUiLayoutOverflows()
+            .some((o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 14),
+        ).toBe(true);
+        // Reset HUD drawer to clean state before testing real mountShrineOfferModal
+        realBindingBar.hidden = true;
+        realBindingBar.style.display = '';
+        realDrawer.hidden = true;
+        realCount.textContent = '0/36 条 · [Esc] 关闭';
+
+        // Real mountShrineOfferModal: verify BOTH .nc-shrine-num & .nc-shrine-effect-note overflow detection!
+        realShrine.update({
+          shrineId: 'shrine_test_r76',
+          source: 'shrine',
+          options: [
+            {
+              id: 'relic_test_r76',
+              name: '折光古灯',
+              category: 'combat',
+              upside: '普攻伤害 +200%（至多叠加 3 层）',
+              downside: '首回合承伤 +15%（仅首轮生效）',
+              charges: null,
+              active: true,
+            },
+          ],
+        });
+        const realModal = domRoot.querySelector('.nc-shrine-modal')!;
+        const realCard = domRoot.querySelector('.nc-shrine-card')!;
+        const realEffects = domRoot.querySelectorAll('.nc-shrine-effect');
+        const realInlines = domRoot.querySelectorAll('.nc-shrine-num, .nc-shrine-effect-note');
+        const realNum = domRoot.querySelector('.nc-shrine-num')!;
+        const realNote = domRoot.querySelector('.nc-shrine-effect-note')!;
+        expect(realModal).not.toBeNull();
+        expect(realEffects.length).toBeGreaterThanOrEqual(1);
+        expect(realNum).not.toBeNull();
+        expect(realNote).not.toBeNull();
+        realModal.rectOverride = { left: 120, right: 1159, top: 108, bottom: 611, width: 1039, height: 503 };
+        realCard.rectOverride = { left: 139, right: 465, top: 218, bottom: 555, width: 326, height: 337 };
+        for (const eff of realEffects) {
+          eff.rectOverride = { left: 150, right: 455, top: 345, bottom: 425, width: 305, height: 80 };
+        }
+        for (const inl of realInlines) {
+          inl.scrollWidth = 0;
+          inl.clientWidth = 0;
+          inl.rectOverride = { left: 210, right: 258, top: 360, bottom: 378, width: 48, height: 18 };
+          inl.clientRectsOverride = [{ left: 210, right: 258, top: 360, bottom: 378, width: 48, height: 18 }];
+        }
+        // Clean inside effectRect -> 0 shrine_card_overflow
+        expect(realProbe.readUiLayoutOverflows().filter((o) => o.kind === 'shrine_card_overflow')).toEqual([]);
+        // Overflow BOTH .nc-shrine-num (empty getClientRects -> fallback) AND .nc-shrine-effect-note (bottom overrun)
+        realNum.clientRectsOverride = [];
+        realNum.rectOverride = { left: 420, right: 492, top: 360, bottom: 378, width: 72, height: 18 };
+        realNote.clientRectsOverride = [{ left: 160, right: 450, top: 412, bottom: 440, width: 290, height: 28 }];
+        const realShrineHits = realProbe
+          .readUiLayoutOverflows()
+          .filter((o) => o.kind === 'shrine_card_overflow');
+        expect(realShrineHits.some((o) => o.selector === '.nc-shrine-num' && o.axis === 'x')).toBe(true);
+        expect(realShrineHits.some((o) => o.selector === '.nc-shrine-effect-note' && o.axis === 'y')).toBe(true);
+      } finally {
+        realShrine.destroy();
+        realHud.destroy();
+      }
+    } finally {
+      for (const [k, v] of Object.entries(savedGlobals)) {
+        if (v === undefined) delete prevGlobal[k];
+        else prevGlobal[k] = v;
+      }
+    }
+
+    // 3. [R76-4][P2], @mon-core [R164-5][P2] & [R77-3d][P1]: deterministic structural + linear-scaling ReDoS check (no brittle <80ms flake!)
+    const runTsSrcForR68 = fs.readFileSync(path.resolve(REPO_ROOT, 'tools/playtest/run.ts'), 'utf8');
+    const rule6LineMatch = /const shotsPerfMetricRe =\s*[\r\n]+\s*(\/[^\r\n]+\/);/.exec(runTsSrcForR68);
+    expect(rule6LineMatch).not.toBeNull();
+    expect(rule6LineMatch![1]).not.toMatch(/\\s\*\\`\?\\s\*/);
+    const t4kStart = performance.now();
+    expect(auditPlaytestDocSyntax(`- \`r126-vis\` 1${' '.repeat(4000)}x\n`, [])).toEqual([]);
+    const t4kMs = performance.now() - t4kStart;
+    const t32kStart = performance.now();
+    expect(auditPlaytestDocSyntax(`- \`r126-vis\` 1${' '.repeat(32000)}x\n`, [])).toEqual([]);
+    const t32kMs = performance.now() - t32kStart;
+    expect(t32kMs).toBeLessThan(250);
+    expect(t32kMs / Math.max(t4kMs, 1)).toBeLessThan(25);
+
+    const r76Rule6Bypasses = [
+      '- `r126-vis` `framesOver50ms=2` `longTasksCount=1` `gameplayMaxMs=56` `entranceDurationMs=285`\n',
+      '- `r126-vis` `hudVisibleMs=40` `p95FrameMs=33.4` `wallDurationMs=141301`\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 59 图 vs r125-vis max=50.1ms\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 59 图 + r125-vis max=50.1ms\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 59 图 → r125-vis max=50.1ms\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 59 图 较 r125-vis max=50.1ms\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON（59 图）& r125-vis max=50.1ms\n',
+    ];
+    for (const bypassLine of r76Rule6Bypasses) {
+      expect(
+        auditPlaytestDocSyntax(bypassLine, []).some((e) =>
+          /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+        ),
+        `R76 Rule 6 bypass MUST fail: ${bypassLine.trim()}`,
+      ).toBe(true);
+    }
+
+    // 4. [R76-5][P2]: docs/PLAYTEST.md Batch 13H (r131-clean 52ms LT / r131-vis EXIT=0 / Visual QA R131) & Batch 13I (f79b7a24 / 890 / r132-clean 55ms LT) full-truth sync
+    const r68PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r68PlaytestMd).toContain('f79b7a24');
+    expect(r68PlaytestMd).toContain('r131-clean');
+    expect(r68PlaytestMd).toContain('r131-vis');
+    expect(r68PlaytestMd).toContain('Visual QA Inspector R131');
+    expect(r68PlaytestMd).toContain('r132-clean');
+    expect(r68PlaytestMd).toContain('49,983');
+    expect(r68PlaytestMd).toContain('57,206');
+    expect(r68PlaytestMd).toContain('29,241');
+    expect(r68PlaytestMd).toContain('#57');
+    const r68TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r68PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r68TestFileCount).toBeGreaterThanOrEqual(890);
+    const diskShotsR68 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r68PlaytestMd, diskShotsR68, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #58 (R69): Red-Team Retro-Audit R77 all 6 closures ([R77-1..6]) — boundary-scoped isElHiddenWithin in real parent-linked mountHud drawer, declinedEliteTrialKeys clear on restart & floor_descended vs real ExploreScene + reload mirror reset, sparse/null crash-free & cross-field event-sum/max perf guards, Rule 6 extended JSON/colon/bare connectors & PLAYTEST.md Batch 13I-13J full-truth sync', () => {
+    const cleanLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+
+    // 1. [R77-1][Class 1 · P1] & [R77-3c][P1]: Parent-linked real mountHud closed drawer with real `.nc-battle-log-item`
+    //    AND hidden `.nc-battle-log-empty[hidden][style="display:none"]` inside `.nc-battle-log-body` MUST NOT false-positive!
+    //    Previously `isElHiddenForLog(bodyEntryNodes[bi])` climbed into hidden `.nc-battle-log-drawer`, making `visibleEntryCount === 0` ALWAYS,
+    //    while `collectEmptyNodes` never checked if `.nc-battle-log-empty` itself was hidden inside `drawerBodyEl`.
+    {
+      const prevGlobal = globalThis as Record<string, unknown>;
+      const savedGlobals = {
+        document: prevGlobal.document,
+        window: prevGlobal.window,
+        HTMLElement: prevGlobal.HTMLElement,
+        HTMLButtonElement: prevGlobal.HTMLButtonElement,
+        HTMLCanvasElement: prevGlobal.HTMLCanvasElement,
+        requestAnimationFrame: prevGlobal.requestAnimationFrame,
+        cancelAnimationFrame: prevGlobal.cancelAnimationFrame,
+      };
+      class ParentLinkedDomNode {
+        public readonly tagName: string;
+        public id = '';
+        public hidden = false;
+        public disabled = false;
+        public tabIndex = 0;
+        public title = '';
+        public type = '';
+        public style: Record<string, string> = {};
+        public dataset: Record<string, string> = {};
+        public parentNode: ParentLinkedDomNode | null = null;
+        public get parentElement(): ParentLinkedDomNode | null {
+          return this.parentNode;
+        }
+        public readonly children: ParentLinkedDomNode[] = [];
+        public scrollWidth = 320;
+        public clientWidth = 320;
+        public scrollHeight = 200;
+        public clientHeight = 200;
+        private _ownText = '';
+        private readonly _classes = new Set<string>();
+        private readonly _attrs = new Map<string, string>();
+        private readonly _listeners = new Map<string, Array<(ev: Record<string, unknown>) => void>>();
+        public readonly classList = {
+          add: (...cs: string[]) => cs.forEach((c) => c && this._classes.add(c)),
+          remove: (...cs: string[]) => cs.forEach((c) => this._classes.delete(c)),
+          toggle: (c: string, force?: boolean) => {
+            const on = force !== undefined ? force : !this._classes.has(c);
+            if (on) this._classes.add(c);
+            else this._classes.delete(c);
+            return on;
+          },
+          contains: (c: string) => this._classes.has(c),
+        };
+        constructor(tag: string) {
+          this.tagName = tag.toUpperCase();
+        }
+        public get textContent(): string {
+          if (this.children.length === 0) return this._ownText;
+          return this._ownText + this.children.map((c) => c.textContent).join('');
+        }
+        public set textContent(v: string) {
+          this._ownText = v == null ? '' : String(v);
+          this.children.length = 0;
+        }
+        public get className(): string {
+          return Array.from(this._classes).join(' ');
+        }
+        public set className(v: string) {
+          this._classes.clear();
+          for (const tok of String(v).split(/\s+/)) if (tok) this._classes.add(tok);
+        }
+        public appendChild(ch: ParentLinkedDomNode): ParentLinkedDomNode {
+          ch.parentNode = this;
+          this.children.push(ch);
+          return ch;
+        }
+        public replaceChildren(...nodes: ParentLinkedDomNode[]): void {
+          this.children.length = 0;
+          for (const n of nodes) this.appendChild(n);
+        }
+        public remove(): void {
+          if (!this.parentNode) return;
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        }
+        public setAttribute(k: string, v: string): void {
+          this._attrs.set(k, String(v));
+          if (k === 'id') this.id = String(v);
+          if (k === 'hidden') this.hidden = true;
+        }
+        public getAttribute(k: string): string | null {
+          if (k === 'hidden') return this.hidden ? '' : null;
+          return this._attrs.get(k) ?? null;
+        }
+        public removeAttribute(k: string): void {
+          this._attrs.delete(k);
+          if (k === 'hidden') this.hidden = false;
+        }
+        public addEventListener(ev: string, fn: (e: Record<string, unknown>) => void): void {
+          const arr = this._listeners.get(ev) ?? [];
+          arr.push(fn);
+          this._listeners.set(ev, arr);
+        }
+        public removeEventListener(ev: string, fn: (e: Record<string, unknown>) => void): void {
+          const arr = this._listeners.get(ev);
+          if (!arr) return;
+          const idx = arr.indexOf(fn);
+          if (idx >= 0) arr.splice(idx, 1);
+        }
+        public focus(): void {}
+        public blur(): void {}
+        public getContext(): null {
+          return null;
+        }
+        public getBoundingClientRect() {
+          return { left: 140, right: 460, top: 220, bottom: 520, width: 320, height: 300 };
+        }
+        public getClientRects() {
+          return [this.getBoundingClientRect()];
+        }
+        public contains(other: unknown): boolean {
+          return other === this || this.children.some((c) => c.contains(other));
+        }
+        public matchesSimple(part: string): boolean {
+          let rest = part.trim();
+          if (!rest) return false;
+          rest = rest.replace(/:not\(([^)]+)\)/g, (_, inner: string) => (this.matches(inner) ? '__FAIL__' : ''));
+          if (rest.includes('__FAIL__')) return false;
+          const attrRe = /\[([^\]=*~^$|]+)(\*?=)?(?:["']?([^\]"']*)["']?)?\]/g;
+          let m: RegExpExecArray | null;
+          while ((m = attrRe.exec(rest)) !== null) {
+            const val = m[1] === 'class' ? this.className : this.getAttribute(m[1]!);
+            if (val === null) return false;
+            if (m[2] === '=' && val !== m[3]) return false;
+            if (m[2] === '*=' && !val.includes(m[3] ?? '')) return false;
+          }
+          rest = rest.replace(attrRe, '');
+          const classes: string[] = [];
+          rest = rest.replace(/\.([a-zA-Z0-9_-]+)/g, (_, c: string) => {
+            classes.push(c);
+            return '';
+          });
+          if (!classes.every((c) => this._classes.has(c))) return false;
+          if (rest && rest !== '*' && this.tagName !== rest.toUpperCase()) return false;
+          return true;
+        }
+        public matches(sel: string): boolean {
+          return sel.split(',').some((branch) => {
+            const parts = branch.trim().split(/\s+/).filter(Boolean);
+            if (parts.length === 0) return false;
+            if (!this.matchesSimple(parts[parts.length - 1]!)) return false;
+            let cur = this.parentNode;
+            for (let i = parts.length - 2; i >= 0; i -= 1) {
+              let ok = false;
+              while (cur) {
+                if (cur.matchesSimple(parts[i]!)) {
+                  ok = true;
+                  cur = cur.parentNode;
+                  break;
+                }
+                cur = cur.parentNode;
+              }
+              if (!ok) return false;
+            }
+            return true;
+          });
+        }
+        public closest(sel: string): ParentLinkedDomNode | null {
+          let cur: ParentLinkedDomNode | null = this;
+          while (cur) {
+            if (cur.matches(sel)) return cur;
+            cur = cur.parentNode;
+          }
+          return null;
+        }
+        public querySelectorAll(sel: string): ParentLinkedDomNode[] {
+          const out: ParentLinkedDomNode[] = [];
+          const walk = (n: ParentLinkedDomNode): void => {
+            for (const ch of n.children) {
+              if (ch.matches(sel)) out.push(ch);
+              walk(ch);
+            }
+          };
+          walk(this);
+          return out;
+        }
+        public querySelector(sel: string): ParentLinkedDomNode | null {
+          return this.querySelectorAll(sel)[0] ?? null;
+        }
+      }
+      try {
+        const domDocEl = new ParentLinkedDomNode('html');
+        const domBody = new ParentLinkedDomNode('body');
+        const domRoot = new ParentLinkedDomNode('div');
+        domDocEl.appendChild(domBody);
+        domBody.appendChild(domRoot);
+        const domDoc = {
+          body: domBody,
+          documentElement: domDocEl,
+          activeElement: domBody,
+          createElement: (tag: string) => new ParentLinkedDomNode(tag),
+          querySelector: (sel: string) => domRoot.querySelector(sel),
+          querySelectorAll: (sel: string) => domRoot.querySelectorAll(sel),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        };
+        const domWin: Record<string, unknown> = {
+          innerWidth: 1280,
+          innerHeight: 720,
+          document: domDoc,
+          performance: { now: () => 1000 },
+          console: { error: () => {}, warn: () => {} },
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          matchMedia: () => ({ matches: false }),
+          requestAnimationFrame: () => 1,
+          cancelAnimationFrame: () => {},
+          getComputedStyle: (el: ParentLinkedDomNode) => ({
+            display: el?.style?.display || 'block',
+            visibility: el?.style?.visibility || 'visible',
+            opacity: el?.style?.opacity || '1',
+            overflowX: el?.style?.overflowX || 'visible',
+            overflowY: el?.style?.overflowY || 'visible',
+          }),
+          HTMLElement: ParentLinkedDomNode,
+          HTMLButtonElement: ParentLinkedDomNode,
+          HTMLCanvasElement: ParentLinkedDomNode,
+        };
+        domWin.window = domWin;
+        prevGlobal.document = domDoc;
+        prevGlobal.window = domWin;
+        prevGlobal.HTMLElement = ParentLinkedDomNode;
+        prevGlobal.HTMLButtonElement = ParentLinkedDomNode;
+        prevGlobal.HTMLCanvasElement = ParentLinkedDomNode;
+        prevGlobal.requestAnimationFrame = domWin.requestAnimationFrame;
+        prevGlobal.cancelAnimationFrame = domWin.cancelAnimationFrame;
+
+        new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+          domWin,
+          domDoc,
+          domWin.performance,
+          domWin.console,
+        );
+        const probe = domWin.__ncPlaytestProbe as {
+          readUiLayoutOverflows: () => UiLayoutOverflowSample[];
+        };
+        const hud = mountHud(domRoot as unknown as HTMLElement, {
+          onUseSkill() {},
+          onAttemptPact() {},
+        });
+        try {
+          hud.update(projectRunStateToViewModel(createShadowRun(42, 5), { content: CONTENT_PACK }));
+          const bindingBar = domRoot.querySelector('.nc-binding-bar')!;
+          const drawer = domRoot.querySelector('.nc-battle-log-drawer')!;
+          const countEl = domRoot.querySelector('.nc-battle-log-drawer .nc-battle-log-count')!;
+          const bodyEl = domRoot.querySelector('.nc-battle-log-drawer .nc-battle-log-body')!;
+
+          // Case 1A (0-FP): Active battle, drawer closed (`drawer.hidden = true`), REAL `.nc-battle-log-item`
+          // PLUS a pre-allocated hidden `.nc-battle-log-empty[hidden][style="display:none"]` inside `drawerBody`!
+          bindingBar.hidden = false;
+          bindingBar.style.display = 'flex';
+          drawer.hidden = true;
+          countEl.textContent = '最近 14/36 条 · [Esc] 关闭';
+          const itemEl = new ParentLinkedDomNode('div');
+          itemEl.className = 'nc-battle-log-item';
+          itemEl.textContent = 'T1 我方造成 12 伤害';
+          const hiddenEmptyEl = new ParentLinkedDomNode('div');
+          hiddenEmptyEl.className = 'nc-battle-log-empty';
+          hiddenEmptyEl.hidden = true;
+          hiddenEmptyEl.style.display = 'none';
+          hiddenEmptyEl.textContent = '暂无战斗记录';
+          bodyEl.replaceChildren(itemEl, hiddenEmptyEl);
+          expect(
+            probe.readUiLayoutOverflows().filter((o) => o.kind === 'battle_log_drawer_stale_count'),
+            'Closed in-battle drawer with real visible item + hidden empty placeholder must be 0-FP',
+          ).toEqual([]);
+
+          // Case 1B (0-FP): Even if a visible unfiltered `.nc-battle-log-empty` exists alongside a real non-hidden
+          // `.nc-battle-log-item` inside a closed drawer, boundary-scoped `visibleEntryCount` MUST be > 0 (not 0)!
+          hiddenEmptyEl.hidden = false;
+          hiddenEmptyEl.style.display = 'block';
+          expect(
+            probe.readUiLayoutOverflows().filter((o) => o.kind === 'battle_log_drawer_stale_count'),
+            'Boundary-scoped visibleEntryCount must see real .nc-battle-log-item inside closed drawer',
+          ).toEqual([]);
+
+          // Case 1C (True positive): If the `.nc-battle-log-item` itself IS hidden inside `drawerBody` while
+          // `.nc-battle-log-empty` is visible and count says 14/36, stale count MUST still be detected!
+          itemEl.style.display = 'none';
+          expect(
+            probe
+              .readUiLayoutOverflows()
+              .some((o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 14),
+            'Hidden item + visible unfiltered empty placeholder + stale 14/36 must be caught',
+          ).toBe(true);
+        } finally {
+          hud.destroy();
+        }
+      } finally {
+        for (const [k, v] of Object.entries(savedGlobals)) {
+          if (v === undefined) delete prevGlobal[k];
+          else prevGlobal[k] = v;
+        }
+      }
+    }
+
+    // 2. [R77-2][Class 1 · P1]: `stepShadowWithSceneMirrors` MUST clear `declinedEliteTrialKeys` on BOTH
+    //    `input.type === 'restart'` (matching ExploreScene.launchHubRun:12028) AND `floor_descended`
+    //    (matching ExploreScene.clearTransientFloorAndBattleRefs:24655)!
+    {
+      const declined = new Set<string>();
+      let st = createShadowRun(77, 5);
+      const m = new BattleUiMirror();
+      const recent: string[] = [];
+      let steps = 0;
+      let battles = 0;
+      for (let i = 0; i < 60 && declined.size === 0; i += 1) {
+        const pk = `${st.floor}:${st.dungeon.playerPos.x},${st.dungeon.playerPos.y}`;
+        const pl =
+          st.phase === 'battle'
+            ? decideBattleAction(st, m)
+            : decideExploreAction(st, {
+                stepsOnFloor: steps,
+                battlesOnFloor: battles,
+                avoidEncounters: recent.filter((k) => k === pk).length < 2,
+              });
+        const prevPhase = st.phase;
+        st = stepShadowWithSceneMirrors(st, pl.simInput, declined).nextState;
+        if (prevPhase !== 'battle' && st.phase === 'battle') { battles += 1; m.reset(); }
+        else if (prevPhase === 'battle' && st.phase === 'explore') m.reset();
+        if (st.phase === 'explore') { steps += 1; recent.push(`${st.floor}:${st.dungeon.playerPos.x},${st.dungeon.playerPos.y}`); if (recent.length > 8) recent.shift(); }
+      }
+      expect(declined.size).toBeGreaterThanOrEqual(1);
+      // 2a. Same-seed restart MUST clear `declined` so stepping onto the same 1F Elite Trial re-opens it (not auto-suppressed)!
+      const priorDeclinedKey = [...declined][0]!;
+      const restarted = stepShadowWithSceneMirrors(st, { type: 'restart', seed: 77 }, declined);
+      expect(declined.size, 'restart must clear declinedEliteTrialKeys').toBe(0);
+      expect(restarted.nextState.floor).toBe(1);
+      const restartedTrial = restarted.nextState.dungeon.eliteTrials?.[0];
+      expect(restartedTrial).toBeDefined();
+      expect(priorDeclinedKey).toContain(restartedTrial!.id);
+      const adjCandidates: ReadonlyArray<{ readonly dx: number; readonly dy: number; readonly dir: 'left' | 'right' | 'up' | 'down' }> = [
+        { dx: -1, dy: 0, dir: 'right' },
+        { dx: 1, dy: 0, dir: 'left' },
+        { dx: 0, dy: -1, dir: 'down' },
+        { dx: 0, dy: 1, dir: 'up' },
+      ];
+      const adjToTrial = adjCandidates.find((c) => {
+        const nx = restartedTrial!.pos.x + c.dx;
+        const ny = restartedTrial!.pos.y + c.dy;
+        const floor = restarted.nextState.dungeon;
+        if (nx < 0 || ny < 0 || nx >= floor.width || ny >= floor.height) return false;
+        const tile = floor.tiles[ny * floor.width + nx];
+        return tile !== undefined && tile !== 'wall';
+      });
+      expect(adjToTrial).toBeDefined();
+      const adjRestartedState: RunState = {
+        ...restarted.nextState,
+        dungeon: {
+          ...restarted.nextState.dungeon,
+          playerPos: {
+            x: restartedTrial!.pos.x + adjToTrial!.dx,
+            y: restartedTrial!.pos.y + adjToTrial!.dy,
+          },
+          encounters: [],
+        },
+      };
+      const stepOntoRestartedTrial = stepShadowWithSceneMirrors(
+        adjRestartedState,
+        { type: 'move', dir: adjToTrial!.dir },
+        declined,
+      );
+      expect(stepOntoRestartedTrial.autoSuppressedEliteTrial).toBe(false);
+      expect(stepOntoRestartedTrial.nextState.pendingEliteTrialId).toBe(restartedTrial!.id);
+
+      // 2b. `floor_descended` MUST clear `declinedEliteTrialKeys` (matching ExploreScene:14576 -> 24655)!
+      const floorDeclined = new Set<string>(['1:stale_trial:5,5']);
+      const baseFloorState = createShadowRun(42, 5);
+      const stairsPos = baseFloorState.dungeon.stairsPos;
+      const onStairsState: RunState = {
+        ...baseFloorState,
+        dungeon: {
+          ...baseFloorState.dungeon,
+          playerPos: { x: stairsPos.x, y: stairsPos.y },
+          encounters: [],
+        },
+      };
+      const descendedRes = stepShadowWithSceneMirrors(
+        onStairsState,
+        { type: 'interact' },
+        floorDeclined,
+      );
+      expect(descendedRes.nextState.floor).toBe(2);
+      expect(descendedRes.stepEvents.some((ev) => ev.type === 'floor_descended')).toBe(true);
+      expect(floorDeclined.size, 'floor_descended must clear declinedEliteTrialKeys').toBe(0);
+    }
+
+    // 3. [R77-4][Class 3 · P1]: Crash-free `[null]`/sparse `aggregateProbeTelemetry` + sparse-hole & cross-field event sum/max validation!
+    {
+      const baseRaw2: ProbeTelemetrySegment['rawFrames'] = {
+        gameplayFrameDeltas: [16.7, 60.0],
+        bootFrameDeltas: [],
+      };
+      const baseFp2: FramePacingSummary = {
+        totalFrames: 2,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        p95Ms: 60.0,
+        p99Ms: 60.0,
+        maxFrameMs: 60.0,
+        over20ms: 1,
+        over33ms: 1,
+        over50ms: 1,
+        droppedFramesVsMedian: 1,
+        maxExcessOverMedianMs: 43.3,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      };
+      // 3a. Single-segment `[null]` in slowFramesOver50ms & gameplayEvents MUST NOT throw TypeError, and MUST poison with NaN!
+      const nullSlowSeg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: { ...baseFp2, slowFramesOver50ms: [null] as unknown as AttributedSlowFrameEvent[] },
+        longTasks: cleanLt,
+        battleEntries: [],
+        rawFrames: baseRaw2,
+        resumeTimeoutCount: 0,
+      };
+      let nullSlowAgg: ReturnType<typeof aggregateProbeTelemetry> | null = null;
+      expect(() => {
+        nullSlowAgg = aggregateProbeTelemetry([nullSlowSeg]);
+      }).not.toThrow();
+      expect(Number.isNaN(nullSlowAgg!.framePacing.maxFrameMs)).toBe(true);
+
+      const nullLtSeg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: baseFp2,
+        longTasks: {
+          supported: true,
+          bootCount: 0,
+          bootMaxMs: 0,
+          gameplayCount: 1,
+          gameplayMaxMs: 55,
+          gameplayTotalMs: 55,
+          totalCount: 1,
+          maxDurationMs: 55,
+          gameplayEvents: [null] as unknown as AttributedLongTaskEvent[],
+        },
+        battleEntries: [],
+        rawFrames: baseRaw2,
+        resumeTimeoutCount: 0,
+      };
+      let nullLtAgg: ReturnType<typeof aggregateProbeTelemetry> | null = null;
+      expect(() => {
+        nullLtAgg = aggregateProbeTelemetry([nullLtSeg]);
+      }).not.toThrow();
+      expect(Number.isNaN(nullLtAgg!.longTasks.totalCount)).toBe(true);
+
+      // 3b. Sparse array holes (`new Array(1)` / `[ , ev ]`) MUST fail closed in BOTH aggregateProbeTelemetry & validateRunPerfBudget!
+      const sparseSlowArr = new Array<AttributedSlowFrameEvent>(1);
+      const sparseSlowSeg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: { ...baseFp2, slowFramesOver50ms: sparseSlowArr },
+        longTasks: cleanLt,
+        battleEntries: [],
+        rawFrames: baseRaw2,
+        resumeTimeoutCount: 0,
+      };
+      expect(Number.isNaN(aggregateProbeTelemetry([sparseSlowSeg]).framePacing.maxFrameMs)).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r77-sparse-slow', framePacing: { ...baseFp2, slowFramesOver50ms: sparseSlowArr }, longTasks: cleanLt },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+      ).toBe(true);
+
+      const sparseLtArr = new Array<AttributedLongTaskEvent>(1);
+      const sparseLtSummary: LongTaskSummary = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 1,
+        gameplayMaxMs: 55,
+        gameplayTotalMs: 55,
+        totalCount: 1,
+        maxDurationMs: 55,
+        gameplayEvents: sparseLtArr,
+      };
+      expect(
+        Number.isNaN(
+          aggregateProbeTelemetry([{ ...nullLtSeg, longTasks: sparseLtSummary }]).longTasks.totalCount,
+        ),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r77-sparse-lt', framePacing: baseFp2, longTasks: sparseLtSummary },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /invalid gameplay LongTask metrics/.test(e)),
+      ).toBe(true);
+
+      // 3c. Cross-field event sum/max/min-50ms forgery MUST fail closed in BOTH aggregateProbeTelemetry & validateRunPerfBudget!
+      const sub50Lt: LongTaskSummary = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 1,
+        gameplayMaxMs: 60,
+        gameplayTotalMs: 60,
+        totalCount: 1,
+        maxDurationMs: 60,
+        gameplayEvents: [
+          {
+            startTimeMs: 100,
+            durationMs: 10, // < 49.95ms AND != gameplayMaxMs(60)!
+            name: 'self',
+            floor: 1,
+            step: 1,
+            screen: 'explore',
+            lastKey: null,
+            msSinceLastKey: null,
+            whisper: null,
+          },
+        ],
+      };
+      expect(
+        Number.isNaN(aggregateProbeTelemetry([{ ...nullLtSeg, longTasks: sub50Lt }]).longTasks.totalCount),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r77-lt-sub50', framePacing: baseFp2, longTasks: sub50Lt },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /invalid gameplay LongTask metrics/.test(e)),
+      ).toBe(true);
+
+      // Forged gameplayEvents sum exceeding gameplayTotalMs (2 events of 60ms = 120ms > gameplayTotalMs 110ms)
+      const overSumLt: LongTaskSummary = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 2,
+        gameplayMaxMs: 60,
+        gameplayTotalMs: 110,
+        totalCount: 2,
+        maxDurationMs: 60,
+        gameplayEvents: [
+          { startTimeMs: 100, durationMs: 60, name: 'self', floor: 1, step: 1, screen: 'explore', lastKey: null, msSinceLastKey: null, whisper: null },
+          { startTimeMs: 200, durationMs: 60, name: 'self', floor: 1, step: 2, screen: 'explore', lastKey: null, msSinceLastKey: null, whisper: null },
+        ],
+      };
+      expect(
+        Number.isNaN(aggregateProbeTelemetry([{ ...nullLtSeg, longTasks: overSumLt }]).longTasks.totalCount),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r77-lt-oversum', framePacing: baseFp2, longTasks: overSumLt },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /invalid gameplay LongTask metrics/.test(e)),
+      ).toBe(true);
+
+      // Forged slowFramesOver50ms where length === over50ms (1) but max(deltaMs)=50.1 !== maxFrameMs(60.0)!
+      const mismatchMaxSlowFp: FramePacingSummary = {
+        ...baseFp2,
+        slowFramesOver50ms: [
+          {
+            startTimeMs: 100,
+            deltaMs: 50.1,
+            floor: 1,
+            step: 1,
+            screen: 'explore',
+            lastKey: null,
+            msSinceLastKey: null,
+            whisper: null,
+          },
+        ],
+      };
+      expect(
+        Number.isNaN(
+          aggregateProbeTelemetry([{ ...nullSlowSeg, framePacing: mismatchMaxSlowFp }]).framePacing.maxFrameMs,
+        ),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r77-sf-max-mismatch', framePacing: mismatchMaxSlowFp, longTasks: cleanLt },
+          undefined,
+          { requireCanonical60Hz: false },
+        ).some((e) => /inconsistent framePacing quantiles\/buckets/.test(e)),
+      ).toBe(true);
+    }
+
+    // 4. [R77-5][Class 3 · P2]: Rule 6 extended JSON keys, `:` colon syntax & bare Chinese/dash connectors!
+    const r77Rule6Bypasses = [
+      '- `r132-vis` `battleEntryMaxFrameMs=50.1` `battleEntryFramesOver50ms=1`\n',
+      '- `r132-vis` `bSteady=33.4` `screenshotPausedMs=1850` `bootMaxMs=120` `maxDurationMs=55`\n',
+      '- `r132-vis` maxFrameMs: 50.1, gameplayMaxMs: 55\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 59 图 —— r132-vis max=50.1ms\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 59 图 并 r132-vis max=50.1ms\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 59 图 复跑 r132-vis max=50.1ms\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 59 图 对比 r132-vis max=50.1ms\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 59 图 相比 r132-vis max=50.1ms\n',
+    ];
+    for (const bypassLine of r77Rule6Bypasses) {
+      expect(
+        auditPlaytestDocSyntax(bypassLine, []).some((e) =>
+          /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+        ),
+        `R77 Rule 6 bypass MUST fail: ${bypassLine.trim()}`,
+      ).toBe(true);
+    }
+
+    // 5. [R77-6][Class 4 · P1]: docs/PLAYTEST.md Batch 13I (r132-vis full-truth EXIT=1 / Visual QA R132 / R132-seed77-r68 / 38,228) & Batch 13J (9cde4cb0 / 144 affixes / 899 tests) sync!
+    const r69PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r69PlaytestMd).toContain('9cde4cb0');
+    expect(r69PlaytestMd).toContain('144` 词条');
+    expect(r69PlaytestMd).toContain('r132-vis');
+    expect(r69PlaytestMd).toContain('Visual QA Inspector R132');
+    expect(r69PlaytestMd).toContain('R132-seed77-r68');
+    expect(r69PlaytestMd).toContain('38,228');
+    expect(r69PlaytestMd).toContain('#58');
+    const r69TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r69PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r69TestFileCount).toBeGreaterThanOrEqual(899);
+    const diskShotsR69 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r69PlaytestMd, diskShotsR69, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });
