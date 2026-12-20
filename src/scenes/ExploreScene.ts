@@ -17179,7 +17179,7 @@ export class ExploreScene extends Phaser.Scene {
               if (phaseSnap.shieldGained > 0) details.push(`护盾 +${phaseSnap.shieldGained}`);
               if (phaseSnap.spdDelta > 0) details.push(`速度 +${phaseSnap.spdDelta}`);
               if (doesBossPhaseTransitionCleanseMinor(phaseSnap.archetypeId, phaseSnap.rawToPhase)) {
-                details.push('净异留弱');
+                details.push('净异留虚弱');
               }
               const basePhaseDelayMs = Math.max(
                 resolveBossCeremonyDelayMs(phaseSnap.bossUid),

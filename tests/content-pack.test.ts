@@ -557,12 +557,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_vermilion_cord')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1800 } }],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -2100 } },
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1700 } },
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2100 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1500, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1300, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
@@ -807,8 +807,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(f1Rust?.enemySlots?.[0]).toEqual({
       speciesId: 'corrode_rust',
       row: 'front',
-      levelScaleBp: 5800,
-      extraShield: 10,
+      levelScaleBp: 5600,
+      extraShield: 6,
     });
     expect(
       CONTENT_PACK.encounters.find(
@@ -3034,7 +3034,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 168 遭遇 count').toContain('168 遭遇');
     expect(unlocksDoc, 'docs/UNLOCKS.md must align 半谱里程碑 to 42').toContain('**42** 种（半谱里程碑）');
     expect(unlocksDoc, 'docs/UNLOCKS.md must not label 36 as 半谱里程碑').not.toContain('**36** 种（半谱里程碑）');
-    expect(unlocksDoc, 'docs/UNLOCKS.md must cite exact +26 hostility for relic_incense_censer').toContain('敌方入战初始敌意 +26');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must cite exact +24 hostility for relic_incense_censer').toContain('敌方入战初始敌意 +24');
     expect(unlocksDoc, 'docs/UNLOCKS.md must not retain stale +30 hostility for relic_incense_censer').not.toContain('初始敌意 +30');
     expect(unlocksDoc, 'docs/UNLOCKS.md must include full-36 pacing validation row').toContain('全 36 条现行实测');
     for (const stale of ['60 兽', '132 技', '102 遭遇', '每族 15 兽', '每族 18 兽', '48/60', '48/72', '12/15', '12/18', '四成入谱', '六成入谱', '七成入谱', '八成入谱', '三分之一入谱里程碑'] as const) {
@@ -3224,10 +3224,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 871a7590f2eb721c Part 1 hash').not.toContain('871a7590f2eb721c');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 531/531 Part 1 frame count').not.toContain('531/531');
     expect(parityDoc, 'docs/PARITY.md must not retain stale e22cb6521ba0d0e0 Part 1 hash').not.toContain('e22cb6521ba0d0e0');
-    expect(parityDoc, 'docs/PARITY.md must not retain stale 526/526 Part 1 frame count').not.toContain('526/526');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 20d8b34ef4c14b54 Part 1 hash').not.toContain('20d8b34ef4c14b54');
-    expect(parityDoc, 'docs/PARITY.md must cite current 527/527 Part 1 frame count').toContain('527/527');
-    expect(parityDoc, 'docs/PARITY.md must cite current 447e6baafb771710 Part 1 hash').toContain('447e6baafb771710');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 527/527 Part 1 frame count').not.toContain('527/527');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 447e6baafb771710 Part 1 hash').not.toContain('447e6baafb771710');
+    expect(parityDoc, 'docs/PARITY.md must cite current 526/526 Part 1 frame count').toContain('526/526');
+    expect(parityDoc, 'docs/PARITY.md must cite current 2dd67595d2af418f Part 1 hash').toContain('2dd67595d2af418f');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(

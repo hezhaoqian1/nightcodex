@@ -806,12 +806,12 @@ describe('[AUD-11G-2][P1] Chamber framing outerProbe single-read consolidation &
     expect(rec.getSaveDepth()).toBe(0);
     expect(
       visibleCenterFogReads,
-      'Step-0 visible center cell.fog read strictly 1x (never 9x via outerProbe)',
-    ).toBe(1);
+      'Step-0 visible center cell.fog read strictly 0x on cache hit (pre-snapped state)',
+    ).toBe(0);
     expect(
       visibleCenterWalkReads,
-      'Step-0 visible center cell.walkable read strictly 1x (never 9x via outerProbe)',
-    ).toBe(1);
+      'Step-0 visible center cell.walkable read strictly 0x on cache hit (pre-snapped state)',
+    ).toBe(0);
     expect(
       hiddenSecretFogReads,
       'external hidden secret cell.fog read <= 1x across all 8 neighbors (never 8x via outerProbe)',
@@ -1702,8 +1702,14 @@ describe('[WORLD-AUD-43.1][P1] drawLightPoolsForClip single-read try/catch & emp
     expect(recSingle.ops.filter((o) => o.compositeOp === 'lighter').length).toBeGreaterThanOrEqual(1);
     expect(lxReads, 'drawLightPoolsForClip reads lanternCell.x strictly 1x (was 2x)').toBe(1);
     expect(lyReads, 'drawLightPoolsForClip reads lanternCell.y strictly 1x (was 2x)').toBe(1);
-    expect(lWalkReads, 'drawLightPoolsForClip reads lanternCell.walkable strictly 1x (was 2x)').toBe(1);
-    expect(lMarkerReads, 'drawLightPoolsForClip reads lanternCell.marker strictly 1x').toBe(1);
+    expect(
+      lWalkReads,
+      'drawLightPoolsForClip reads lanternCell.walkable strictly 0x on cache hit (pre-snapped state)',
+    ).toBe(0);
+    expect(
+      lMarkerReads,
+      'drawLightPoolsForClip reads lanternCell.marker strictly 0x on cache hit (pre-snapped state)',
+    ).toBe(0);
   });
 
   it('6b. bails out early when emittedClipRects === 0 with 0 empty-path clips and 0 wasted lighter light-pool fills', () => {

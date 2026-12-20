@@ -133,7 +133,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     preferredRow: 'back',
     stats: { hp: 78, atk: 15, def: 9, spd: 16 },
     skillIds: ['echo_bell', 'echo_shatter', 'echo_wind'],
-    weaknessNote: '惧火行灼翼（1.35倍）；血薄甲脆且单段伤害偏低，面对厚盾重甲前排难破其防，极怕火行直击。',
+    weaknessNote: '惧火行灼翼（1.35倍）；血薄甲脆且低攻缺独立破盾技，久战易遭高攻前排与火行直击压溃。',
     weaknessTags: ['fire_weak', 'low_hp', 'low_atk', 'low_def', 'armor_walled'],
     baseBondRate: 0.46,
     baseHostility: 20,
@@ -923,7 +923,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '诞自荒关铜炬松明爆裂火星的疾影火兽，入阵刹那火屑迸击前阵，留下滚烫余响便悄然退隐阵后。',
     playstyleTip:
-      '速度 18 极速穿盾火鸣奇兵：首发或换入触「燃炬惊阵」打 6 穿盾火伤袭敌前排蓄 40% 余响并挂 2 鸣 2 易伤；趁易伤按 [J]「炽炬爆鸣」单体穿盾蓄 40% 余响叠 1 鸣，或 [K]「残火穿锋」穿盾续易伤，随后退阵避水行。',
+      '速度 18 极速穿盾火鸣奇兵：首发或换入触「燃炬惊阵」打 6 穿盾火伤袭敌前排蓄 35% 余响并挂 1 鸣 2 易伤；趁易伤按 [J]「炽炬爆鸣」单体穿盾蓄 40% 余响叠 1 鸣，或 [K]「残火穿锋」穿盾续易伤，随后退阵避水行。',
   },
 
   // --- 残薪族 Batch 4B (+3: metal C, earth U, wood R) ---

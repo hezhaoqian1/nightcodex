@@ -658,6 +658,20 @@ function drawShieldBar(ctx: CanvasRenderingContext2D, x: number, y: number, w: n
   } finally { ctx.restore(); }
 }
 
+const MAX_BOSS_STATUSES = 32;
+const MAX_BOSS_PHASE_THRESHOLDS = 16;
+
+function safeBoundedLength(arr: readonly unknown[], cap: number): number {
+  try {
+    const rawLen = arr.length;
+    return typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.min(cap, Math.floor(rawLen))
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
 const THRESHOLD_LABEL_SPANS = new Float64Array(8);
 const STATUS_DRAW_WIDTHS = new Int32Array(3);
 const STATUS_DRAW_IDS: string[] = ['', '', ''];
@@ -670,6 +684,25 @@ const STATUS_SNAP_IDS: string[] = [];
 const STATUS_SNAP_LABELS: string[] = [];
 const STATUS_SNAP_STACKS: number[] = [];
 const STATUS_SNAP_PRIORITY: number[] = [];
+
+function clearBossStatusSnapScratch(): void {
+  STATUS_SNAP_IDS.length = 0;
+  STATUS_SNAP_LABELS.length = 0;
+  STATUS_SNAP_STACKS.length = 0;
+  STATUS_SNAP_PRIORITY.length = 0;
+}
+
+function clearBossStatusDrawScratch(): void {
+  for (let i = 0; i < STATUS_DRAW_IDS.length; i += 1) {
+    STATUS_DRAW_IDS[i] = '';
+    STATUS_DRAW_BASE_LABELS[i] = '';
+    STATUS_DRAW_LABELS[i] = '';
+    STATUS_DRAW_TONES[i] = '';
+    STATUS_DRAW_STACKS[i] = 0;
+    STATUS_DRAW_WIDTHS[i] = 0;
+    STATUS_DRAW_DEBUFF[i] = 0;
+  }
+}
 
 function resolveStatusPillLabelFromRaw(rawLabel: unknown, normalizedId: string): string {
   const explicit = trimStr(rawLabel);
@@ -792,11 +825,14 @@ export function releaseBossStageContextCaches(ctx?: CanvasRenderingContext2D | n
     TRUNC_CACHE = new WeakMap<CanvasRenderingContext2D, TruncCacheEntry>();
     PREWARMED_CTX = new WeakSet<CanvasRenderingContext2D>();
     METRICS_PREWARMED_CTX = new WeakSet<CanvasRenderingContext2D>();
+    clearBossStatusSnapScratch();
+    clearBossStatusDrawScratch();
     return;
   }
   if (typeof ctx !== 'object' && typeof ctx !== 'function') {
     return;
   }
+  clearBossStatusSnapScratch();
   try {
     const widthCache = WIDTH_CACHE.get(ctx);
     if (widthCache !== undefined) {
@@ -980,63 +1016,74 @@ export function drawBossHudBar(
       }
       let statusOverflowed = false;
       const rawStatuses = view.statuses;
-      if (Array.isArray(rawStatuses) && rawStatuses.length > 0) {
+      const statusLimit = Array.isArray(rawStatuses)
+        ? safeBoundedLength(rawStatuses, MAX_BOSS_STATUSES)
+        : 0;
+      if (statusLimit > 0 && Array.isArray(rawStatuses)) {
         const baseLeftReserve = Math.min(184, Math.max(132, Math.min(nmW, 148) + (phW > 0 ? Math.min(phW, 48) + 6 : 0)));
         const narrowCap = Math.floor(Math.max(0, contentRight - leftX - counterW) * 0.62);
         const minStatusLeft = hasRegularIntent
           ? leftX + counterW + 12 + minIntentW + minLeftFloor + 5
           : leftX + counterW + Math.min(baseLeftReserve, narrowCap);
-        let snapCount = 0;
-        for (let i = 0; i < rawStatuses.length; i += 1) {
-          const st = rawStatuses[i];
-          if (!st || typeof st !== 'object') continue;
-          const rawStacks = st.stacks;
-          if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
-          const stacks = Math.floor(rawStacks);
-          if (stacks <= 0) continue;
-          const id = trimStr(st.id);
-          const label = resolveStatusPillLabelFromRaw(st.label, id);
-          if (label.length === 0) continue;
-          STATUS_SNAP_IDS[snapCount] = id;
-          STATUS_SNAP_LABELS[snapCount] = label;
-          STATUS_SNAP_STACKS[snapCount] = stacks;
-          STATUS_SNAP_PRIORITY[snapCount] = id === 'vulnerable' || id === 'charge_lock' ? 1 : 0;
-          snapCount += 1;
-        }
         let validCount = 0;
         let candCount = 0;
-        for (let pass = 0; pass < 2; pass += 1) {
-          const wantPriority = pass === 0 ? 1 : 0;
-          for (let i = 0; i < snapCount; i += 1) {
-            if (STATUS_SNAP_PRIORITY[i] !== wantPriority) continue;
-            const id = STATUS_SNAP_IDS[i]!;
-            const label = STATUS_SNAP_LABELS[i]!;
-            const stacks = STATUS_SNAP_STACKS[i]!;
-            if (candCount < 3) {
-              let text: string;
-              if (
-                STATUS_DRAW_BASE_LABELS[candCount] === label &&
-                STATUS_DRAW_STACKS[candCount] === stacks &&
-                STATUS_DRAW_LABELS[candCount]!.length > 0
-              ) {
-                text = STATUS_DRAW_LABELS[candCount]!;
-              } else {
-                text = `${label}×${stacks}`;
-                STATUS_DRAW_BASE_LABELS[candCount] = label;
-                STATUS_DRAW_STACKS[candCount] = stacks;
-                STATUS_DRAW_LABELS[candCount] = text;
-              }
-              if (STATUS_DRAW_IDS[candCount] !== id || STATUS_DRAW_TONES[candCount]!.length === 0) {
-                STATUS_DRAW_IDS[candCount] = id;
-                STATUS_DRAW_TONES[candCount] = resolveStatusPillTone(id);
-                STATUS_DRAW_DEBUFF[candCount] = isDebuffStatusId(id) ? 1 : 0;
-              }
-              const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
-              STATUS_DRAW_WIDTHS[candCount] = cw;
-              candCount += 1;
-            }
-            validCount += 1;
+        try {
+          let snapCount = 0;
+          for (let i = 0; i < statusLimit; i += 1) {
+            if (!Object.prototype.hasOwnProperty.call(rawStatuses, i)) continue;
+            const st = rawStatuses[i];
+            if (!st || typeof st !== 'object') continue;
+            const rawStacks = st.stacks;
+            if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
+            const stacks = Math.floor(rawStacks);
+            if (stacks <= 0) continue;
+            const id = trimStr(st.id);
+            const label = resolveStatusPillLabelFromRaw(st.label, id);
+            if (label.length === 0) continue;
+            STATUS_SNAP_IDS[snapCount] = id;
+            STATUS_SNAP_LABELS[snapCount] = label;
+            STATUS_SNAP_STACKS[snapCount] = stacks;
+            STATUS_SNAP_PRIORITY[snapCount] = id === 'vulnerable' || id === 'charge_lock' ? 1 : 0;
+            snapCount += 1;
           }
+          for (let pass = 0; pass < 2; pass += 1) {
+            const wantPriority = pass === 0 ? 1 : 0;
+            for (let i = 0; i < snapCount; i += 1) {
+              if (STATUS_SNAP_PRIORITY[i] !== wantPriority) continue;
+              const id = STATUS_SNAP_IDS[i]!;
+              const label = STATUS_SNAP_LABELS[i]!;
+              const stacks = STATUS_SNAP_STACKS[i]!;
+              if (candCount < 3) {
+                let text: string;
+                if (
+                  STATUS_DRAW_BASE_LABELS[candCount] === label &&
+                  STATUS_DRAW_STACKS[candCount] === stacks &&
+                  STATUS_DRAW_LABELS[candCount]!.length > 0
+                ) {
+                  text = STATUS_DRAW_LABELS[candCount]!;
+                } else {
+                  text = `${label}×${stacks}`;
+                  STATUS_DRAW_BASE_LABELS[candCount] = label;
+                  STATUS_DRAW_STACKS[candCount] = stacks;
+                  STATUS_DRAW_LABELS[candCount] = text;
+                }
+                if (STATUS_DRAW_IDS[candCount] !== id || STATUS_DRAW_TONES[candCount]!.length === 0) {
+                  STATUS_DRAW_IDS[candCount] = id;
+                  STATUS_DRAW_TONES[candCount] = resolveStatusPillTone(id);
+                  STATUS_DRAW_DEBUFF[candCount] = isDebuffStatusId(id) ? 1 : 0;
+                }
+                const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
+                STATUS_DRAW_WIDTHS[candCount] = cw;
+                candCount += 1;
+              }
+              validCount += 1;
+            }
+          }
+        } finally {
+          STATUS_SNAP_IDS.length = 0;
+          STATUS_SNAP_LABELS.length = 0;
+          STATUS_SNAP_STACKS.length = 0;
+          STATUS_SNAP_PRIORITY.length = 0;
         }
         if (validCount > 0) {
           let drawCount = 0;
@@ -1180,9 +1227,13 @@ export function drawBossHudBar(
     ctx.strokeStyle = isResolved ? (isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER) : isPhase3Climax ? PALETTE.amberBright : CHARGE_PILL_BORDER; ctx.lineWidth = 1.5; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
     const rawPhaseThresholds = view.phaseThresholdsBp;
-    if (Array.isArray(rawPhaseThresholds)) {
+    const thresholdLimit = Array.isArray(rawPhaseThresholds)
+      ? safeBoundedLength(rawPhaseThresholds, MAX_BOSS_PHASE_THRESHOLDS)
+      : 0;
+    if (thresholdLimit > 0 && Array.isArray(rawPhaseThresholds)) {
       let spanCount = 0;
-      for (let i = 0; i < rawPhaseThresholds.length; i += 1) {
+      for (let i = 0; i < thresholdLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawPhaseThresholds, i)) continue;
         const bp = rawPhaseThresholds[i];
         if (bp === undefined || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
         const nx = clamp(Math.round(barX + barW * (bp / 10000)) - 1, barX + 2, barX + barW - 4);
@@ -3623,9 +3674,14 @@ function prewarmBossHudViewMetrics(ctx: CanvasRenderingContext2D, view: BossStag
     if (enrage > 0) {
       measurePx(ctx, FONT_SANS_12_B, `激怒×${enrage}`, 12);
     }
-    if (Array.isArray(view.statuses)) {
-      for (let i = 0; i < view.statuses.length; i += 1) {
-        const st = view.statuses[i];
+    const rawPrewarmStatuses = view.statuses;
+    const prewarmStatusLimit = Array.isArray(rawPrewarmStatuses)
+      ? safeBoundedLength(rawPrewarmStatuses, MAX_BOSS_STATUSES)
+      : 0;
+    if (prewarmStatusLimit > 0 && Array.isArray(rawPrewarmStatuses)) {
+      for (let i = 0; i < prewarmStatusLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawPrewarmStatuses, i)) continue;
+        const st = rawPrewarmStatuses[i];
         if (!st || typeof st !== 'object') continue;
         const rawStacks = st.stacks;
         if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
@@ -3649,9 +3705,14 @@ function prewarmBossHudViewMetrics(ctx: CanvasRenderingContext2D, view: BossStag
   if (weak > 0) measurePx(ctx, FONT_MONO_12, `虚弱 ${weak}/5`, 12);
   if (!isResolved) measurePx(ctx, FONT_MONO_12, `敌意 ${host}`, 12);
 
-  if (Array.isArray(view.phaseThresholdsBp)) {
-    for (let i = 0; i < view.phaseThresholdsBp.length; i += 1) {
-      const bp = view.phaseThresholdsBp[i];
+  const rawPrewarmThresholds = view.phaseThresholdsBp;
+  const prewarmThresholdLimit = Array.isArray(rawPrewarmThresholds)
+    ? safeBoundedLength(rawPrewarmThresholds, MAX_BOSS_PHASE_THRESHOLDS)
+    : 0;
+  if (prewarmThresholdLimit > 0 && Array.isArray(rawPrewarmThresholds)) {
+    for (let i = 0; i < prewarmThresholdLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawPrewarmThresholds, i)) continue;
+      const bp = rawPrewarmThresholds[i];
       if (bp === undefined || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
       const pct = Math.round(bp / 100);
       const pctText = pct >= 0 && pct <= 100 ? PCT_LABELS[pct]! : `${pct}%`;

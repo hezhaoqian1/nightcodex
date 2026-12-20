@@ -166,7 +166,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 10 },
     title: '朱砂契绳',
     conditionLabel: '兽谱累计入谱 10 种夜兽',
-    detail: '开局遗物（普通·结契）：结契成功率 +18%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%），全队直接伤害降低 21%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25）。',
+    detail: '开局遗物（普通·结契）：结契成功率 +18%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%），全队直接伤害降低 17%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25）。',
   },
   {
     id: 'difficulty_ashen',
@@ -362,7 +362,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 42 },
     title: '沉香契炉',
     conditionLabel: '兽谱累计入谱 42 种夜兽（半谱里程碑）',
-    detail: '开局遗物（稀有·结契）：结契成功率提高 22%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%）且不折损攻防气血，入战敌方初始敌意 +26（未安抚时等效抵消 13% 结契率，净 +9%），宜配安抚敌意阵容。',
+    detail: '开局遗物（稀有·结契）：结契成功率提高 22%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%）且不折损攻防气血，入战敌方初始敌意 +24（未安抚时等效抵消 12% 结契率，净 +10%），宜配安抚敌意阵容。',
   },
   {
     id: 'starter_corrode_ruin',

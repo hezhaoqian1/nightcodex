@@ -100,6 +100,7 @@ describe('R5-A: Vite 8 / Rolldown bundle splitting & cold-load configuration', (
       'render-stage',
       'render-fx',
       'ui-adapter',
+      'scene-helpers',
       'ui-core',
       'ui-modals',
     ]);
@@ -213,7 +214,12 @@ describe('R5-A: Vite 8 / Rolldown bundle splitting & cold-load configuration', (
     expect(findGroupTest('render-tiles').test('D:\\repo\\src\\render\\tiles.ts')).toBe(true);
     expect(findGroupTest('render-tiles').test('D:/repo/src/render/palette.ts')).toBe(false);
     expect(findGroupTest('render-stage').test('D:\\repo\\src\\render\\palette.ts')).toBe(true);
-    expect(findGroupTest('ui-core').test('D:\\repo\\src\\scenes\\sceneHelpers.ts')).toBe(true);
+    expect(findGroupTest('scene-helpers').test('D:/repo/src/scenes/sceneHelpers.ts')).toBe(true);
+    expect(findGroupTest('scene-helpers').test('D:\\repo\\src\\scenes\\sceneHelpers.ts')).toBe(true);
+    expect(findGroupTest('scene-helpers').test('D:\\repo\\src\\scenes\\exploreSceneHelpers.ts')).toBe(true);
+    expect(findGroupTest('scene-helpers').test('D:/repo/src/scenes/ExploreScene.ts')).toBe(false);
+    expect(findGroupTest('ui-core').test('D:\\repo\\src\\ui\\hud.ts')).toBe(true);
+    expect(findGroupTest('ui-core').test('D:\\repo\\src\\scenes\\sceneHelpers.ts')).toBe(false);
     expect(findGroupTest('ui-modals').test('D:\\repo\\src\\ui\\codexModal.ts')).toBe(true);
   });
 
@@ -285,6 +291,7 @@ describe('R5-A: Vite 8 / Rolldown bundle splitting & cold-load configuration', (
       'render-stage',
       'render-fx',
       'ui-adapter',
+      'scene-helpers',
       'ui-core',
       'ui-modals',
     ]) {

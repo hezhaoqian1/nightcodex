@@ -46,12 +46,14 @@ vi.mock('phaser', () => ({
 
 import { CONTENT_PACK } from '../../src/data/content-pack';
 import { CODEX_DATASET } from '../../src/data/index';
+import { BossStageDirector } from '../../src/render/bossStage';
 import {
   BATTLE_TURN_CADENCE_REDUCED_SEC,
   BATTLE_TURN_CADENCE_SEC,
   BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_REDUCED_SEC,
   BATTLE_TURN_SAME_SKILL_BOUNCE_GUARD_SEC,
   ExploreScene,
+  doesBossPhaseTransitionCleanseMinor,
   resolveDuplicateAwarePactReplaceSlot,
 } from '../../src/scenes/ExploreScene';
 import { isBossPhaseLockedForPact } from '../../src/sim/boss';
@@ -162,6 +164,7 @@ import {
   parseCliArgs,
   validateCampaignCrossMotionBattleEntries,
   validateWalkBurstPerf,
+  verifySeededQuickRestartUrlSync,
 } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
@@ -173,6 +176,7 @@ import {
   decideExploreAction,
   findFloor1WalkCorridor,
   getActiveSkillSlots,
+  inspectCourtyardHearthsForView,
   hasAutoBackRowSnipeDivergence,
   resolveEngineExpectedPactReplaceSlot,
   shouldAcceptBloodPactAltar,
@@ -19105,5 +19109,813 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r54PlaytestMd).toContain('render-tiles');
     expect(r54PlaytestMd).toContain('802');
     expect(r54PlaytestMd).toContain('#43');
+  });
+
+  it('Case #44 (R55): R69-B8W 1F hearth minimap legend bilateral parity, Core [R148-Play-2] [R] quick-restart ?seed= URL sync guard, Wave R143/R144 live parity & PLAYTEST.md Batch 12B-12D sync', async () => {
+    const seedRun = createShadowRun(42, 5);
+    const validHearth = seedRun.floorTheme?.courtyardHearths?.[0]!;
+    expect(validHearth).toBeDefined();
+    const width = seedRun.dungeon.width;
+    const height = seedRun.dungeon.height;
+
+    // 1a. PASSIVE_PROBE_SCRIPT.readDom() MUST report minimapHearthLegendVisible accurately (zero reflow, fail-closed)
+    const runMinimapLegendProbe = (opts: {
+      readonly panelHidden: boolean;
+      readonly itemPresent: boolean;
+      readonly itemHidden: boolean;
+      readonly ancestorHidden?: boolean;
+    }) => {
+      const legendItem = opts.itemPresent
+        ? {
+            hidden: opts.itemHidden,
+            closest: (sel: string) => (sel === '[hidden]' && opts.ancestorHidden ? {} : null),
+          }
+        : null;
+      const minimapPanel = {
+        hidden: opts.panelHidden,
+        querySelector: (sel: string) =>
+          sel === '.nc-minimap-legend .nc-legend-item[data-legend-marker="hearth"]'
+            ? legendItem
+            : null,
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        body: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-minimap-panel') return minimapPanel;
+          if (sel === '.nc-minimap-legend .nc-legend-item[data-legend-marker="hearth"]') return legendItem;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (win.__ncPlaytestProbe as { readDom: () => DomSnapshot }).readDom();
+    };
+    expect(
+      runMinimapLegendProbe({ panelHidden: false, itemPresent: true, itemHidden: false })
+        .minimapHearthLegendVisible,
+    ).toBe(true);
+    expect(
+      runMinimapLegendProbe({ panelHidden: false, itemPresent: true, itemHidden: true })
+        .minimapHearthLegendVisible,
+    ).toBe(false);
+    expect(
+      runMinimapLegendProbe({
+        panelHidden: false,
+        itemPresent: true,
+        itemHidden: false,
+        ancestorHidden: true,
+      }).minimapHearthLegendVisible,
+    ).toBe(false);
+    expect(
+      runMinimapLegendProbe({ panelHidden: true, itemPresent: true, itemHidden: false })
+        .minimapHearthLegendVisible,
+    ).toBe(false);
+    expect(
+      runMinimapLegendProbe({ panelHidden: false, itemPresent: false, itemHidden: false })
+        .minimapHearthLegendVisible,
+    ).toBe(false);
+
+    // 1b. inspectCourtyardHearthsForView & verifyDomMatchesShadow 1:1 bilateral parity with liveAdapter + hud R69-B8W R2
+    const floorIdx = seedRun.dungeon.tiles.findIndex((t, idx) => t !== 'wall' && seedRun.dungeon.explored[idx] === true);
+    const wallIdx = seedRun.dungeon.tiles.findIndex((t) => t === 'wall');
+    expect(floorIdx).toBeGreaterThanOrEqual(0);
+    expect(wallIdx).toBeGreaterThanOrEqual(0);
+    const revealedFloorPos = { x: floorIdx % width, y: Math.floor(floorIdx / width) };
+    const wallPos = { x: wallIdx % width, y: Math.floor(wallIdx / width) };
+    const allFalseFog = Array.from({ length: width * height }, () => false);
+    const oneRevealedFog = allFalseFog.slice();
+    oneRevealedFog[floorIdx] = true;
+    oneRevealedFog[wallIdx] = true;
+
+    const makeBaseExploreDom = (floor: number, hearthLegendVisible: boolean, chipText: string | null): DomSnapshot => ({
+      ready: true,
+      floorBadgeText: `第 ${floor}/${seedRun.maxFloors} 层`,
+      floor,
+      maxFloors: seedRun.maxFloors,
+      stepCount: seedRun.stats.stepsTaken,
+      relicCount: seedRun.relics.length,
+      relicIds: seedRun.relics.map((r) => r.id),
+      codexPactedCount: seedRun.codex.pactedSpeciesCount,
+      minimapHidden: false,
+      minimapHearthLegendVisible: hearthLegendVisible,
+      floorTelemetryVisible: true,
+      floorThemeRuleId: 'standard_lantern',
+      floorThemeTidePhase: null,
+      floorThemeChipText: chipText,
+      playerX: seedRun.dungeon.playerPos.x,
+      playerY: seedRun.dungeon.playerPos.y,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: false,
+      bindingTargetName: '',
+      bindingChancePct: null,
+      conditionPillState: 'hidden',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: seedRun.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === seedRun.party.activeIndex,
+        name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: m.hp,
+        maxHp: m.maxHp,
+      })),
+    });
+
+    // (i) Revealed walkable 1F hearth -> true, hidden FoW -> false, wall tile -> false, blank id -> false
+    const revealedHearthRun: RunState = {
+      ...seedRun,
+      floor: 1,
+      floorThemeMode: true,
+      dungeon: { ...seedRun.dungeon, explored: oneRevealedFog, visible: oneRevealedFog },
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 1,
+        courtyardHearths: [{ ...validHearth, pos: revealedFloorPos, state: 'kindled', turnsRemaining: 7 }],
+      },
+    };
+    const revealedVm = projectRunStateToViewModel(revealedHearthRun, { content: CONTENT_PACK });
+    expect(revealedVm.dungeon?.courtyardHearths?.length).toBe(1);
+    expect(verifyDomMatchesShadow(makeBaseExploreDom(1, true, '夜灯·炉燃7步'), revealedHearthRun, { checkCoords: false })).toEqual([]);
+    expect(
+      verifyDomMatchesShadow(makeBaseExploreDom(1, false, '夜灯·炉燃7步'), revealedHearthRun, { checkCoords: false }).some((e) =>
+        /minimap 1F hearth legend \(残炉\) mismatch: DOM=false vs shadow=true/.test(e),
+      ),
+    ).toBe(true);
+
+    // Hidden FoW hearth -> MUST expect legend hidden (0 FoW leak!)
+    const hiddenHearthRun: RunState = {
+      ...revealedHearthRun,
+      dungeon: { ...seedRun.dungeon, explored: allFalseFog, visible: allFalseFog },
+    };
+    expect(inspectCourtyardHearthsForView(1, true, hiddenHearthRun.floorTheme, hiddenHearthRun.dungeon).hasRevealedMinimapHearth).toBe(false);
+    expect(
+      verifyDomMatchesShadow(makeBaseExploreDom(1, true, '夜灯·炉燃7步'), hiddenHearthRun, { checkCoords: false }).some((e) =>
+        /minimap 1F hearth legend \(残炉\) mismatch: DOM=true vs shadow=false/.test(e),
+      ),
+    ).toBe(true);
+
+    // Wall tile hearth & blank-id hearth -> false
+    expect(
+      inspectCourtyardHearthsForView(
+        1,
+        true,
+        { ruleId: 'standard_lantern', turn: 1, courtyardHearths: [{ ...validHearth, pos: wallPos, state: 'dim' }] },
+        revealedHearthRun.dungeon,
+      ).hasRevealedMinimapHearth,
+    ).toBe(false);
+    expect(
+      inspectCourtyardHearthsForView(
+        1,
+        true,
+        { ruleId: 'standard_lantern', turn: 1, courtyardHearths: [{ ...validHearth, id: '   ', pos: revealedFloorPos, state: 'dim' }] },
+        revealedHearthRun.dungeon,
+      ).hasRevealedMinimapHearth,
+    ).toBe(false);
+
+    // Index 15 vs Index 16 (COURTYARD_HEARTH_VIEW_SCAN_LIMIT = 16 parity with liveAdapter.ts:13164)
+    const padInvalid = Array.from({ length: 15 }, (_, i) => ({ ...validHearth, id: '', pos: wallPos, state: 'dim' as const, roomId: i }));
+    expect(
+      inspectCourtyardHearthsForView(
+        1,
+        true,
+        { ruleId: 'standard_lantern', turn: 1, courtyardHearths: [...padInvalid, { ...validHearth, id: 'h15', pos: revealedFloorPos, state: 'dim' }] },
+        revealedHearthRun.dungeon,
+      ).hasRevealedMinimapHearth,
+    ).toBe(true);
+    expect(
+      inspectCourtyardHearthsForView(
+        1,
+        true,
+        { ruleId: 'standard_lantern', turn: 1, courtyardHearths: [...padInvalid, { ...validHearth, id: '', pos: wallPos, state: 'dim' }, { ...validHearth, id: 'h16', pos: revealedFloorPos, state: 'dim' }] },
+        revealedHearthRun.dungeon,
+      ).hasRevealedMinimapHearth,
+    ).toBe(false);
+
+    // Throwing turnsRemaining getter skipped fail-closed (mirrors liveAdapter.ts:13270-13283)
+    const throwingHearth: Record<string, unknown> = { id: 'h-throw', pos: revealedFloorPos, state: 'dim' };
+    Object.defineProperty(throwingHearth, 'turnsRemaining', {
+      enumerable: true,
+      get() {
+        throw new Error('boom-turns');
+      },
+    });
+    expect(
+      inspectCourtyardHearthsForView(
+        1,
+        true,
+        { ruleId: 'standard_lantern', turn: 1, courtyardHearths: [throwingHearth as never] },
+        revealedHearthRun.dungeon,
+      ).hasRevealedMinimapHearth,
+    ).toBe(false);
+
+    // 2F strict 1F-only gate: 0 reads of courtyardHearths & legend hidden!
+    let f2HearthsReads = 0;
+    const f2Theme: Record<string, unknown> = { ruleId: 'standard_lantern', turn: 1 };
+    Object.defineProperty(f2Theme, 'courtyardHearths', {
+      enumerable: true,
+      get() {
+        f2HearthsReads += 1;
+        throw new Error('Must not read courtyardHearths on 2F');
+      },
+    });
+    expect(inspectCourtyardHearthsForView(2, true, f2Theme as never, revealedHearthRun.dungeon).hasRevealedMinimapHearth).toBe(false);
+    expect(f2HearthsReads).toBe(0);
+
+    // [R62-3][P1] MAX_DUNGEON_DIM=128 & MAX_DUNGEON_CELLS=16384 parity with liveAdapter.ts:13753-13795,14127-14130
+    for (const [overW, overH] of [
+      [129, 10],
+      [10, 129],
+      [200, 200],
+    ] as const) {
+      let overReads = 0;
+      const overTheme: Record<string, unknown> = { ruleId: 'standard_lantern', turn: 1 };
+      Object.defineProperty(overTheme, 'courtyardHearths', {
+        enumerable: true,
+        get() {
+          overReads += 1;
+          return [{ ...validHearth, pos: { x: 0, y: 0 }, state: 'kindled', turnsRemaining: 7 }];
+        },
+      });
+      const overDungeon = {
+        ...revealedHearthRun.dungeon,
+        width: overW,
+        height: overH,
+        tiles: ['floor' as const],
+        explored: [true],
+        visible: [true],
+      };
+      const overSummary = inspectCourtyardHearthsForView(1, true, overTheme as never, overDungeon);
+      expect(overSummary, `${overW}x${overH}`).toEqual({
+        kindledCount: 0,
+        embersCount: 0,
+        maxKindledTurns: 0,
+        hasRevealedMinimapHearth: false,
+      });
+      expect(overReads, `${overW}x${overH} must not read courtyardHearths`).toBe(0);
+      expect(
+        verifyDomMatchesShadow(
+          makeBaseExploreDom(1, false, '夜灯'),
+          { ...revealedHearthRun, dungeon: overDungeon, floorTheme: overTheme as never },
+          { checkCoords: false },
+        ),
+        `${overW}x${overH} verifyDomMatchesShadow`,
+      ).toEqual([]);
+    }
+    // Exact valid upper boundary 128x128 (16,384 cells) MUST still project revealed 1F hearth
+    const maxValidTiles = new Array<string>(128 * 128).fill('wall');
+    const maxValidFog = new Array<boolean>(128 * 128).fill(false);
+    maxValidTiles[0] = 'floor';
+    maxValidFog[0] = true;
+    expect(
+      inspectCourtyardHearthsForView(
+        1,
+        true,
+        {
+          ruleId: 'standard_lantern',
+          turn: 1,
+          courtyardHearths: [{ ...validHearth, pos: { x: 0, y: 0 }, state: 'kindled', turnsRemaining: 5 }],
+        },
+        { ...revealedHearthRun.dungeon, width: 128, height: 128, tiles: maxValidTiles as never, explored: maxValidFog, visible: maxValidFog },
+      ),
+    ).toEqual({
+      kindledCount: 1,
+      embersCount: 0,
+      maxKindledTurns: 5,
+      hasRevealedMinimapHearth: true,
+    });
+
+    // [R62-4][P2] Revoked proxies passed as floorTheme or dungeon MUST fail closed inside try/catch (no Array.isArray throw)
+    const revTheme = Proxy.revocable({}, {});
+    revTheme.revoke();
+    const revDungeon = Proxy.revocable({}, {});
+    revDungeon.revoke();
+    expect(inspectCourtyardHearthsForView(1, true, revTheme.proxy as never, revealedHearthRun.dungeon)).toEqual({
+      kindledCount: 0,
+      embersCount: 0,
+      maxKindledTurns: 0,
+      hasRevealedMinimapHearth: false,
+    });
+    expect(inspectCourtyardHearthsForView(1, true, revealedHearthRun.floorTheme, revDungeon.proxy as never)).toEqual({
+      kindledCount: 0,
+      embersCount: 0,
+      maxKindledTurns: 0,
+      hasRevealedMinimapHearth: false,
+    });
+
+    // [R62-4][P2] Strict single-read TOCTOU across floorThemeMode, floorTheme, ruleId, courtyardHearths & dungeon!
+    let toctouFtmReads = 0;
+    let toctouFtReads = 0;
+    let toctouRuleIdReads = 0;
+    let toctouHearthsReads = 0;
+    let toctouDungeonReads = 0;
+    const singleReadTheme: Record<string, unknown> = { turn: 1 };
+    Object.defineProperty(singleReadTheme, 'ruleId', {
+      enumerable: true,
+      get() {
+        toctouRuleIdReads += 1;
+        if (toctouRuleIdReads > 1) throw new TypeError(`TOCTOU ruleId re-read #${toctouRuleIdReads}`);
+        return 'standard_lantern';
+      },
+    });
+    Object.defineProperty(singleReadTheme, 'courtyardHearths', {
+      enumerable: true,
+      get() {
+        toctouHearthsReads += 1;
+        if (toctouHearthsReads > 1) throw new TypeError(`TOCTOU courtyardHearths re-read #${toctouHearthsReads}`);
+        return [{ ...validHearth, pos: revealedFloorPos, state: 'kindled', turnsRemaining: 7 }];
+      },
+    });
+    const singleReadState: Record<string, unknown> = {
+      ...revealedHearthRun,
+      vaultMode: true,
+      trapMode: true,
+      altarMode: true,
+      eliteTrialMode: true,
+      secretRoomMode: true,
+    };
+    Object.defineProperty(singleReadState, 'floorThemeMode', {
+      enumerable: true,
+      get() {
+        toctouFtmReads += 1;
+        if (toctouFtmReads > 1) throw new TypeError(`TOCTOU floorThemeMode re-read #${toctouFtmReads}`);
+        return true;
+      },
+    });
+    Object.defineProperty(singleReadState, 'floorTheme', {
+      enumerable: true,
+      get() {
+        toctouFtReads += 1;
+        if (toctouFtReads > 1) throw new TypeError(`TOCTOU floorTheme re-read #${toctouFtReads}`);
+        return singleReadTheme;
+      },
+    });
+    Object.defineProperty(singleReadState, 'dungeon', {
+      enumerable: true,
+      get() {
+        toctouDungeonReads += 1;
+        if (toctouDungeonReads > 1) throw new TypeError(`TOCTOU dungeon re-read #${toctouDungeonReads}`);
+        return {
+          ...revealedHearthRun.dungeon,
+          vaults: [],
+          traps: [],
+          altars: [],
+          eliteTrials: [],
+          secretRooms: [],
+        };
+      },
+    });
+    expect(
+      verifyDomMatchesShadow(
+        {
+          ...makeBaseExploreDom(1, true, '夜灯·炉燃7步'),
+          floorTelemetryVaultCount: 0,
+          floorTelemetryTrapCount: 0,
+          floorTelemetryAltarCount: 0,
+          floorTelemetryEliteTrialCount: 0,
+          floorTelemetrySecretRoomCount: 0,
+        },
+        singleReadState as unknown as RunState,
+        { checkCoords: false },
+      ),
+    ).toEqual([]);
+    expect(toctouFtmReads).toBe(1);
+    expect(toctouFtReads).toBe(1);
+    expect(toctouRuleIdReads).toBe(1);
+    expect(toctouHearthsReads).toBe(1);
+    expect(toctouDungeonReads).toBe(1);
+
+    // [R62-4][P2] When floorThemeMode === false, shadow.floorTheme MUST NOT be read at all (0 reads)
+    let disabledFtReads = 0;
+    const disabledFtState: Record<string, unknown> = {
+      ...revealedHearthRun,
+      floorThemeMode: false,
+    };
+    Object.defineProperty(disabledFtState, 'floorTheme', {
+      enumerable: true,
+      get() {
+        disabledFtReads += 1;
+        throw new Error('Must not read floorTheme when floorThemeMode=false');
+      },
+    });
+    expect(
+      verifyDomMatchesShadow(
+        {
+          ...makeBaseExploreDom(1, false, null),
+          floorThemeRuleId: null,
+        },
+        disabledFtState as unknown as RunState,
+        { checkCoords: false },
+      ),
+    ).toEqual([]);
+    expect(disabledFtReads).toBe(0);
+
+    // Outside explore (victory & battle): hearth legend MUST NOT be visible!
+    expect(
+      verifyDomMatchesShadow(
+        { ...makeBaseExploreDom(1, true, '夜灯'), settlementOpen: true, settlementOutcome: 'victory', minimapHidden: true },
+        { ...revealedHearthRun, phase: 'victory' },
+        { checkCoords: false },
+      ).some((e) => /unexpected \.nc-legend-item\[data-legend-marker="hearth"\] visible during victory/.test(e)),
+    ).toBe(true);
+    expect(
+      verifyDomMatchesShadow(
+        {
+          ...makeBaseExploreDom(1, true, '夜灯'),
+          minimapHidden: true,
+          bindingBarVisible: true,
+          floorTelemetryVisible: false,
+        },
+        { ...revealedHearthRun, phase: 'battle', battle: null },
+        { checkCoords: false },
+      ).some((e) => /unexpected \.nc-legend-item\[data-legend-marker="hearth"\] visible during battle/.test(e)),
+    ).toBe(true);
+
+    // 2. Core [R148-Play-2] verifySeededQuickRestartUrlSync (same-document replaceState, wraparound, reload & stale catches)
+    const makeMockRestartPage = (behavior: 'sync' | 'reload' | 'stale', startUrl: string, targetUrl: string) => {
+      let currentUrl = startUrl;
+      let sentinel: unknown = null;
+      let settlementOpen = true;
+      let keyPresses = 0;
+      const mockPage = {
+        evaluate: async <T>(expr: string): Promise<T> => {
+          if (expr.includes('__ncR55SeedSyncSentinel =')) {
+            const m = /__ncR55SeedSyncSentinel = ("[^"]+")/.exec(expr);
+            sentinel = m ? JSON.parse(m[1]!) : null;
+            return true as T;
+          }
+          if (expr.includes('window.location.href')) {
+            const qIdx = currentUrl.indexOf('?');
+            const hIdx = currentUrl.indexOf('#');
+            const search =
+              qIdx < 0 ? '' : hIdx >= 0 && hIdx > qIdx ? currentUrl.slice(qIdx, hIdx) : currentUrl.slice(qIdx);
+            return { href: currentUrl, search, sentinel } as T;
+          }
+          // readDomSnapshot call
+          return {
+            ...makeBaseExploreDom(1, false, '夜灯'),
+            settlementOpen,
+            settlementOutcome: settlementOpen ? 'gameover' : null,
+          } as T;
+        },
+        pressKey: async () => {
+          keyPresses += 1;
+          if (behavior === 'sync') {
+            currentUrl = targetUrl;
+            settlementOpen = false;
+          } else if (behavior === 'reload') {
+            currentUrl = targetUrl;
+            sentinel = null;
+            settlementOpen = false;
+          }
+        },
+      };
+      return { page: mockPage as unknown as CdpPage, getKeyPresses: () => keyPresses };
+    };
+
+    // (2a) Query-free URL -> strict no-op (0 key presses)
+    const cleanMock = makeMockRestartPage('sync', 'http://127.0.0.1:16788/', 'http://127.0.0.1:16788/');
+    const cleanRes = await verifySeededQuickRestartUrlSync(cleanMock.page, 'http://127.0.0.1:16788/', 42, {
+      timeoutMs: 20,
+      pollIntervalMs: 1,
+    });
+    expect(cleanRes).toEqual({
+      checked: false,
+      passed: true,
+      expectedNextSeed: null,
+      observedUrl: null,
+      sameDocumentNoReload: true,
+      errors: [],
+    });
+    expect(cleanMock.getKeyPresses()).toBe(0);
+
+    // (2b) Seeded ?seed=42&floors=5#frag -> ?seed=43&floors=5#frag via same-document replaceState
+    const syncMock = makeMockRestartPage(
+      'sync',
+      'http://127.0.0.1:16788/?seed=42&floors=5#frag',
+      'http://127.0.0.1:16788/?seed=43&floors=5#frag',
+    );
+    const syncRes = await verifySeededQuickRestartUrlSync(
+      syncMock.page,
+      'http://127.0.0.1:16788/?seed=42&floors=5#frag',
+      42,
+      { timeoutMs: 20, pollIntervalMs: 1, label: 'r55-sync' },
+    );
+    expect(syncRes.checked).toBe(true);
+    expect(syncRes.passed).toBe(true);
+    expect(syncRes.expectedNextSeed).toBe(43);
+    expect(syncRes.sameDocumentNoReload).toBe(true);
+    expect(syncRes.errors).toEqual([]);
+
+    // (2c) Uint32 wraparound 0xffffffff -> 1 AND [R62-1][P1] prevSeed=0 -> 1 (matches normalizeSeed(0)===0)
+    const wrapMock = makeMockRestartPage(
+      'sync',
+      'http://127.0.0.1:16788/?seed=4294967295&floors=5',
+      'http://127.0.0.1:16788/?seed=1&floors=5',
+    );
+    const wrapRes = await verifySeededQuickRestartUrlSync(
+      wrapMock.page,
+      'http://127.0.0.1:16788/?seed=4294967295&floors=5',
+      0xffffffff,
+      { timeoutMs: 20, pollIntervalMs: 1 },
+    );
+    expect(wrapRes.passed).toBe(true);
+    expect(wrapRes.expectedNextSeed).toBe(1);
+
+    const zeroSeedMock = makeMockRestartPage(
+      'sync',
+      'http://127.0.0.1:16788/?seed=0&floors=5',
+      'http://127.0.0.1:16788/?seed=1&floors=5',
+    );
+    const zeroSeedRes = await verifySeededQuickRestartUrlSync(
+      zeroSeedMock.page,
+      'http://127.0.0.1:16788/?seed=0&floors=5',
+      0,
+      { timeoutMs: 20, pollIntervalMs: 1 },
+    );
+    expect(zeroSeedRes.checked).toBe(true);
+    expect(zeroSeedRes.passed).toBe(true);
+    expect(zeroSeedRes.expectedNextSeed).toBe(1);
+    expect(zeroSeedRes.observedUrl).toBe('http://127.0.0.1:16788/?seed=1&floors=5');
+    expect(zeroSeedRes.errors).toEqual([]);
+
+    // (2d) Full page reload regression caught (both clean sentinel loss & CDP Execution context destroyed throws!)
+    const reloadMock = makeMockRestartPage(
+      'reload',
+      'http://127.0.0.1:16788/?seed=42&floors=5',
+      'http://127.0.0.1:16788/?seed=43&floors=5',
+    );
+    const reloadRes = await verifySeededQuickRestartUrlSync(
+      reloadMock.page,
+      'http://127.0.0.1:16788/?seed=42&floors=5',
+      42,
+      { timeoutMs: 20, pollIntervalMs: 1 },
+    );
+    expect(reloadRes.passed).toBe(false);
+    expect(reloadRes.sameDocumentNoReload).toBe(false);
+    expect(reloadRes.errors.some((e) => /reloaded page instead of history\.replaceState/.test(e))).toBe(true);
+
+    // [R62-2][P1] Transient CDP execution-context destruction during real Chromium reload -> retries & reports reload cleanly (never throws!)
+    let transientPollCalls = 0;
+    const transientReloadPage = {
+      evaluate: async <T>(expr: string): Promise<T> => {
+        if (expr.includes('__ncR55SeedSyncSentinel =')) return true as T;
+        if (expr.includes('window.location.href')) {
+          transientPollCalls += 1;
+          if (transientPollCalls === 1) {
+            throw new Error('Execution context was destroyed');
+          }
+          return {
+            href: 'http://127.0.0.1:16788/?seed=43&floors=5',
+            search: '?seed=43&floors=5',
+            sentinel: null,
+          } as T;
+        }
+        return makeBaseExploreDom(1, false, '夜灯') as unknown as T;
+      },
+      pressKey: async () => {},
+    } as unknown as CdpPage;
+    const transientReloadRes = await verifySeededQuickRestartUrlSync(
+      transientReloadPage,
+      'http://127.0.0.1:16788/?seed=42&floors=5',
+      42,
+      { timeoutMs: 30, pollIntervalMs: 1 },
+    );
+    expect(transientReloadRes.checked).toBe(true);
+    expect(transientReloadRes.passed).toBe(false);
+    expect(transientReloadRes.sameDocumentNoReload).toBe(false);
+    expect(transientReloadRes.observedUrl).toBe('http://127.0.0.1:16788/?seed=43&floors=5');
+    expect(
+      transientReloadRes.errors.some((e) => /reloaded page instead of history\.replaceState/.test(e)),
+    ).toBe(true);
+
+    // [R62-2][P1] Persistent CDP evaluate throw until deadline -> fails closed without uncaught throw
+    const persistentThrowPage = {
+      evaluate: async <T>(expr: string): Promise<T> => {
+        if (expr.includes('__ncR55SeedSyncSentinel =')) return true as T;
+        throw new Error('Execution context was destroyed');
+      },
+      pressKey: async () => {},
+    } as unknown as CdpPage;
+    const persistentThrowRes = await verifySeededQuickRestartUrlSync(
+      persistentThrowPage,
+      'http://127.0.0.1:16788/?seed=42&floors=5',
+      42,
+      { timeoutMs: 15, pollIntervalMs: 1 },
+    );
+    expect(persistentThrowRes.checked).toBe(true);
+    expect(persistentThrowRes.passed).toBe(false);
+    expect(persistentThrowRes.sameDocumentNoReload).toBe(false);
+    expect(persistentThrowRes.errors.some((e) => /Execution context was destroyed/.test(e))).toBe(true);
+
+    // [R62-2][P1] Setup evaluate/pressKey throw -> fails closed without uncaught throw
+    const setupThrowPage = {
+      evaluate: async () => {
+        throw new Error('CDP session closed during sentinel setup');
+      },
+      pressKey: async () => {},
+    } as unknown as CdpPage;
+    const setupThrowRes = await verifySeededQuickRestartUrlSync(
+      setupThrowPage,
+      'http://127.0.0.1:16788/?seed=42&floors=5',
+      42,
+      { timeoutMs: 15, pollIntervalMs: 1 },
+    );
+    expect(setupThrowRes.checked).toBe(true);
+    expect(setupThrowRes.passed).toBe(false);
+    expect(setupThrowRes.sameDocumentNoReload).toBe(false);
+    expect(setupThrowRes.errors.some((e) => /CDP session closed during sentinel setup/.test(e))).toBe(true);
+
+    // (2e) Stale ?seed=42 URL caught
+    const staleMock = makeMockRestartPage(
+      'stale',
+      'http://127.0.0.1:16788/?seed=42&floors=5',
+      'http://127.0.0.1:16788/?seed=43&floors=5',
+    );
+    const staleRes = await verifySeededQuickRestartUrlSync(
+      staleMock.page,
+      'http://127.0.0.1:16788/?seed=42&floors=5',
+      42,
+      { timeoutMs: 20, pollIntervalMs: 1 },
+    );
+    expect(staleRes.passed).toBe(false);
+    expect(staleRes.errors.some((e) => /expected URL ".*seed=43.*" after \[R\] restart/.test(e))).toBe(true);
+
+    // 3. Wave R143 (impactPreview enemy on_hit retaliation) & Wave R144 (Boss phase banner 净异留弱)
+    const mirrorSp = CONTENT_PACK.species.find((s) => s.id === 'seal_mirror')!;
+    const saltSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_salt')!;
+    expect(mirrorSp).toBeDefined();
+    expect(saltSp).toBeDefined();
+    const attacker = seedRun.party.members[seedRun.party.activeIndex]!;
+    const r143BattleRun = {
+      ...seedRun,
+      phase: 'battle' as const,
+      floor: 2,
+      party: {
+        ...seedRun.party,
+        members: seedRun.party.members.map((m, idx) =>
+          idx === seedRun.party.activeIndex ? { ...m, hp: m.maxHp, atk: 12, charge: 4, maxCharge: 4 } : m,
+        ),
+      },
+      battle: {
+        encounterId: 'r55-r143-on-hit',
+        turn: 1,
+        isBoss: false,
+        enemies: [
+          {
+            ...attacker,
+            uid: 'foe-mirror',
+            speciesId: mirrorSp.id,
+            name: mirrorSp.name,
+            clan: mirrorSp.clan,
+            element: mirrorSp.element,
+            row: 'front' as const,
+            hp: 120,
+            maxHp: 120,
+            def: 1,
+            shield: 0,
+            skillIds: mirrorSp.skillIds,
+            hostility: 2,
+            weakness: 0,
+            statuses: [],
+          },
+          {
+            ...attacker,
+            uid: 'foe-salt',
+            speciesId: saltSp.id,
+            name: saltSp.name,
+            clan: saltSp.clan,
+            element: saltSp.element,
+            row: 'back' as const,
+            hp: 120,
+            maxHp: 120,
+            def: 1,
+            shield: 0,
+            skillIds: saltSp.skillIds,
+            hostility: 2,
+            weakness: 0,
+            statuses: [],
+          },
+        ],
+        pactTargetUid: 'foe-mirror',
+        pactFactors: null,
+        log: [],
+      },
+    } as unknown as RunState;
+    const r143VmFront = projectRunStateToViewModel(r143BattleRun, { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    expect(
+      r143VmFront.battle?.activeSkills?.some((sk) => (sk.impactPreview?.effectSummary ?? '').includes('敌反「鉴影反印」')),
+    ).toBe(true);
+    const r143VmBack = projectRunStateToViewModel(r143BattleRun, { content: CONTENT_PACK, selectedTargetIndex: 1 });
+    expect(
+      r143VmBack.battle?.activeSkills?.some((sk) => (sk.impactPreview?.effectSummary ?? '').includes('敌反「颓垣返盾」')),
+    ).toBe(true);
+
+    // Wave R144: all 7 canonical boss phase transitions across 5 archetypes + coalesced BossStageDirector canvas text
+    for (const [arch, toPhase] of [
+      ['f3_abyss', 2],
+      ['f3_kiln', 2],
+      ['f3_fume', 2],
+      ['f5_warden_brazier', 2],
+      ['f5_warden_brazier', 3],
+      ['f5_abyss_fume', 2],
+      ['f5_abyss_fume', 3],
+    ] as const) {
+      expect(doesBossPhaseTransitionCleanseMinor(arch, toPhase), `${arch}->P${toPhase}`).toBe(true);
+    }
+    expect(doesBossPhaseTransitionCleanseMinor('__proto__', 2)).toBe(false);
+    expect(doesBossPhaseTransitionCleanseMinor('f3_abyss', 1)).toBe(false);
+
+    const director = new BossStageDirector({ reducedMotion: true });
+    director.triggerPhaseChange({
+      fromPhase: 1,
+      toPhase: 2,
+      phaseTitle: '焦瘴合围',
+      detailTag: '护盾 +30 · 速度 +1 · 净异留弱',
+    });
+    director.triggerPhaseChange({
+      fromPhase: 2,
+      toPhase: 3,
+      phaseTitle: '瘴渊覆潮',
+      detailTag: '护盾 +40 · 速度 +1 · 净异留弱',
+    });
+    director.update(180);
+    const drawnTexts: string[] = [];
+    const mockCtx = {
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      quadraticCurveTo: () => {},
+      arc: () => {},
+      fill: () => {},
+      stroke: () => {},
+      fillRect: () => {},
+      strokeRect: () => {},
+      clearRect: () => {},
+      clip: () => {},
+      translate: () => {},
+      scale: () => {},
+      rotate: () => {},
+      setLineDash: () => {},
+      createLinearGradient: () => ({ addColorStop: () => {} }),
+      createRadialGradient: () => ({ addColorStop: () => {} }),
+      measureText: (txt: string) => ({ width: txt.length * 8 }),
+      fillText: (txt: string) => {
+        drawnTexts.push(txt);
+      },
+      strokeText: () => {},
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      shadowColor: '',
+      shadowBlur: 0,
+    } as unknown as CanvasRenderingContext2D;
+    director.drawOverlay(mockCtx, 1280, 720);
+    const cleanseLines = drawnTexts.filter((t) => t.includes('净异留弱'));
+    expect(cleanseLines.length).toBeGreaterThanOrEqual(1);
+    expect(cleanseLines.every((t) => t.split('净异留弱').length - 1 === 1)).toBe(true);
+
+    // 4. docs/PLAYTEST.md synced through Batch 12B-12D (b177e517 / d10b76a7 / fa8668d6, 811 test files, R102-R105)
+    const r55PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r55PlaytestMd).toContain('b177e517');
+    expect(r55PlaytestMd).toContain('d10b76a7');
+    expect(r55PlaytestMd).toContain('fa8668d6');
+    expect(r55PlaytestMd).toContain('cf55dba7');
+    expect(r55PlaytestMd).toContain('811');
+    expect(r55PlaytestMd).toContain('#44');
   });
 });

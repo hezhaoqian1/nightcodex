@@ -1,7 +1,7 @@
 # 夜谱（Nightcodex）—— 平衡说明与数值验收文档（BALANCE）
 
 > **致玩家与后续维护者**：本文档前半部分用直白语言介绍《夜谱》的难度定位、四族构筑哲学、结契透明度与一键复现方式；后半部分完整保留全周期固定种子压测、红队反事实审计与逐帧锁步工程日志。  
-> **当前状态**：`dev-content` 在零冲突合入最新 `github/main` 与 **R58–R95 独立只读严审 RED-FIRST 收口**及 **Ship #7（Batch 8C 遭遇扩编 `150 → 168`）+ Batch Q1 + Batch Q2（R94 Part B + R95 全面质量闭环）**基础上，完成 **Ship #8 纯追加词条扩编**（`84` 兽 / `180` 技 / `120` 遗物 / `144` 词条 / `168` 遭遇，`120×120` 跨稀有/通配作用域零严格遗物支配、`144×144` 零严格词条支配与 `12×7` 状态均齐、`180×180` 技能零严格支配（含 `ally_all` 与 `enemy_back > enemy_front`）、`live-sim-bench N=1000` 达 **`84/84` 全夜兽实遇 & `120/120` 全遗物实拾**、`N=8,000` **`0` `[dominant_species]` / `0` 遗物告警 / `0` Batch 8B 告警**，详见 §11.50–§11.69）。
+> **当前状态**：`dev-content` 在零冲突合入最新 `github/main` 与 **R58–R100 独立只读严审 RED-FIRST 收口**及 **Ship #7（Batch 8C 遭遇扩编 `150 → 168`）+ Batch Q1 + Batch Q2（R94 Part B + R95 + R97 + R98 + R100 全面质量闭环）**基础上，完成 **Ship #8 纯追加词条扩编**（`84` 兽 / `180` 技 / `120` 遗物 / `144` 词条 / `168` 遭遇，`120×120` 跨稀有/通配作用域零严格遗物支配、`144×144` 零严格词条支配与 `12×7` 状态均齐、`180×180` 技能零严格支配（含 `ally_all` 与 `enemy_back > enemy_front`）、`live-sim-bench N=1000` 达 **`84/84` 全夜兽实遇 & `120/120` 全遗物实拾**、`N=8,000` **`0` `[dominant_species]` / `0` 遗物告警 / `0` Batch 8B 告警**，详见 §11.50–§11.69）。
 
 ---
 
@@ -1825,32 +1825,32 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
 
 ### 11.68 Batch Q2（R94 Part B + R95 正交五类严审 RED-FIRST 全面收口）
 
-在 Batch Q1（`88f8b8f3`）与最新 `github/main` 之上严格先红后绿闭环 `R94 Part B`（B1–B4, B6；`B5` 三枚受跨组/R60/R66 锁定的标签完整保留）与 `R95`（R95-1/2/3/5/6a/7/8a-c），零破坏全部跨组硬锁（含 `r141` `echo_spark_in` `+1鸣/+2易伤`、`[R74]` `relic_alkali_spike 0.97`、`[P0-2]` `corrode_fen` `shield:10/heal:5`、`vermilion_cord +1800 bp`、`cinnabar_casket -0.15`）：
+在 Batch Q1（`88f8b8f3`）与最新 `github/main` 之上严格先红后绿闭环 `R94 Part B`（B1–B4, B6；`B5` 三枚受跨组/R60/R66 锁定的标签完整保留）与 `R95`（R95-1/2/3/5/6a/7/8a-c），零破坏全部跨组硬锁（含 `r49` `relic_vermilion_cord +18% / 0.83 (-17%)`、`r62` `relic_cinnabar_casket +21%`、`battle-switch-preview` `enc_f1_elite_knell` 前排 `0.56`、`save-replay-determinism` `enc_f1_elite_rust 0.56/+6, 0.48/+0`、`r141` `echo_spark_in +1鸣/+2易伤`、`[R74]` `relic_alkali_spike 0.97`、`[P0-2]` `corrode_fen shield:10/heal:5`）：
 
 1. **`[R94-B1..B4, B6]` 遗物与词缀三档阶梯与去克隆闭环**：
    - 残薪虚弱三档：`relic_ember_cord` 承伤 `1.06 → 1.05`、`relic_ember_tassel` 气血 `0.96 → 0.94`，三队三窗 OOS `N=9,000` 达成 `hearth_sash < ember_tassel < ember_cord`；
-   - 结契三档：保留 `relic_vermilion_cord` 跨组锁定 `+18%` 与 `relic_cinnabar_casket -15%`，将 `relic_vermilion_cord` 直伤回调 `0.83 → 0.79`、`relic_spirit_ring` 气血回调 `0.87 → 0.86`（同步 `unlocks.ts`/`UNLOCKS.md`），随机 OOS `N=6k` 与结契队 OOS `N=9k` 及 `R16` `150001 N=4k` 全线达成 `vermilion_cord < spirit_ring < cinnabar_casket`；
-   - 护盾词条全 6 枚普通档防倒挂与去克隆：`affix_ruin_wall`（`hp:6/atk:-3/def:-2`）、`affix_eave_ward`（`def:1/atk:-3`）、`affix_ash_shell`（`hp:5/def:-3`）、`affix_stone_wall`（`hp:3/def:1/atk:-4`，与 `affix_stone_shell` L1 距离 `6 >= 6`）全数稳居罕见 `affix_crisp_chime` 之下（`96×96` 零支配）；
-   - 跨族封能：`relic_hush_pin`（`+2`，守 `-4%` 结契锁）与 `relic_pulse_bracelet`（`+3`，守 `+10` 敌意锁）在 3 支真实跨族封能队 × 3 窗 OOS `N=9,000` 翻正单调（`base 2448 < hush_pin 2572 < pulse_bracelet 2590`）。
-2. **`[R95-1/2/3/5/6a/7/8a-c]` 遭遇平滑、主动 `ally_all` 零支配与文案实机对齐**：
-   - F1 精锐均衡与零损耗普通房修复：`enc_f1_elite_knell` 削峰至 `0.58/+18, 0.60/+12`（总盾 `40 → 30 <= 30`、最高缩放 `<= 0.60`）并微抬 `enc_f1_elite_rust`（`0.58/+10, 0.50/+2`）拉齐 F1 精锐梯队；补强 F2/F3 零损耗普通房（`enc_f2_jade_vermilion 0.51/+6, 0.45/+2`、`enc_f2_shrine_phosphor 0.51/+8, 0.45/+5` 均守 `effHp <= 111 < 112`、`enc_f3_jade_tide 0.52/+22, 0.50/+12` 守 `<= 0.52`）及 F4 精锐 `enc_f4_elite_gate_anvil`（`0.59/+2, 0.51/+0`）；微调 `ember_beacon` 开场盾 `20 → 21` 稳守 `R16` 残薪队 `2318/8000 >= 2240`；
+   - 结契三档：完整保留 `relic_vermilion_cord` 跨组锁定 `+18% / -17% (0.83)` 与 `relic_cinnabar_casket +21%`，将 `relic_spirit_ring` 调至 `+19% / max_hp_mult 0.89 (-11%)`、`relic_cinnabar_casket` 过层休整调至 `-13%`（同步 `data-validate` 倒地复苏 `12%`）、`relic_incense_censer` 开场敌意调至 `+24`（同步 `unlocks.ts`/`UNLOCKS.md`）、`relic_breach_lock` 结契减成微调至 `-28%`（仍 `<= -25%`），随机 OOS `N=6k`、3 支直伤结契队 OOS `N=9k`、`R91` 安抚队与 `R16` `150001 N=4k` 全线达成 `vermilion_cord < spirit_ring < cinnabar_casket` 且 `incense_censer > spirit_ring`；
+   - 护盾词条全 7 枚普通档防倒挂与去克隆：`affix_ruin_wall`（`hp:7/atk:-3/def:-2`）、`affix_eave_ward`（`hp:-2/def:2/atk:-3`）、`affix_ash_shell`（`hp:5/def:-3`）、`affix_stone_wall`（`hp:3/def:1/atk:-4`，与 `affix_stone_shell` L1 距离 `9`，且全 7 枚普通护盾词条含 `affix_thorn_ward` 两两 L1 `>= 6`）全数稳居罕见 `affix_crisp_chime` 之下（`96×96` 零支配）；
+   - 跨族封能：`relic_hush_pin`（`+2`，守 `-4%` 结契锁）与 `relic_pulse_bracelet`（`+3`，守 `+10` 敌意锁）在 3 支真实跨族封能队 × 3 窗 OOS `N=9,000` 翻正单调（`base < hush_pin < pulse_bracelet`）。
+2. **`[R95-1/2/3/5/6a/7/8a-c + R97/R98]` 遭遇平滑、主动 `ally_all` 零支配与文案实机对齐**：
+   - F1 精锐削峰与零损耗普通房修复：`enc_f1_elite_knell` 保留跨组锁定的前排 `0.56` 并削峰至 `0.56/+18, 0.60/+12`（总盾 `40 → 30 <= 30`、最高缩放 `<= 0.60`），完整保留 `enc_f1_elite_rust` 跨组锁定 `0.56/+6, 0.48/+0`；补强 F2/F3 零损耗普通房与 F2 精锐（`enc_f2_jade_vermilion 0.51/+6, 0.45/+2`、`enc_f2_shrine_phosphor 0.51/+8, 0.45/+5` 均守 `effHp <= 111 < 112`、`enc_f2_elite_script 0.58/+6, 0.49/+0`、`enc_f3_jade_tide 0.52/+14, 0.50/+6` 守 `<= 0.52` 且 `effHp = 130 < 132` 严格低于 F3 全部精锐）及 F4 精锐 `enc_f4_elite_gate_anvil`（`0.59/+2, 0.51/+0`）；微调 `ember_beacon` 开场盾 `20 → 21` 稳守 `R16` 残薪队 `>= 2240`；
    - `corrode_fen` 保持 `[P0-2]` `shield:10/heal:5` 且零伤防误杀，将降敌意升至 `-12` 打破 `seal_charm_array`（`-8`）严格支配，全库主动 `ally_all` 零严格支配且 `corrode_mire` 双窗 `N=4,000` 保持零 `[dominant_species]`；
-   - `echo_spark_in` 在保留跨组 `r141` 锁定的 `+1鸣/+2易伤` 前提下抬升穿盾伤害 `4 → 6` 与余响 `30% → 35%`；
-   - 修正 `echo_flute` 与 `docs/CODEX.md §3.3` 双曲防御多段伤实机口径（附 `def=8/17/25/40` `3×5 >= 1×15` 引擎实证测试），补齐慢速 1 层封能 `playstyleTip` 先手门控、`enc_f34_*` F4 普通战 0 遗物与 `ember_pine` 实况说明。
+   - `echo_spark_in` 在保留跨组 `r141` 锁定的 `+1鸣/+2易伤` 前提下抬升穿盾伤害 `4 → 6` 与余响 `30% → 35%` 并同步 `echo_torch.playstyleTip`；
+   - 修正 `echo_flute`、`echo_eave` 与 `docs/CODEX.md §3.3` 双曲防御多段伤实机口径（附 `def=8/17/25/40` `3×5 >= 1×15` 引擎实证测试），补齐慢速 1 层封能 `playstyleTip` 先手门控、`enc_f34_*` F4 普通战 0 遗物与 `ember_pine` 实况说明。
 3. **Batch Q2 全量更新基线（原样 CLI 哈希与全零漂移验收）**：
-   - `parity-check.ts --strict`：Part 1 **`527/527 PASS`**（`447e6baafb771710`）+ Part 2 **`7/7 ZERO-DIFF`**（`253a4a01b3122e4e`），退出码 `0`；
-   - `live-sim-bench.ts N=200`（默认种子 **`5c85e4c1`**，`75/84` 兽 & `118/120` 遗物，`0` 超时）& `N=1000`（默认种子 **`38100dda`**，**`84/84` 全夜兽实遇 & `120/120` 遗物全实拾**，`0` 超时）；
-   - `sim.ts N=1000` 样本内 `10001`（**`f53d09c21bcbdde4`**）：F1–3 **`29.4%`** / 通关 **`20.4%`**；
-   - `sim.ts N=2000` 样本内 `10001`（**`09ede2d87d8dccfc`**）：F1–3 **`29.9%`** / 通关 **`19.9%`**（均层 `4.29` / 均回合 `5.58`）；
-   - `sim.ts N=2000` 样本外 `50001`（**`e5a52e3ece46adea`**）：F1–3 **`30.9%`** / 通关 **`19.4%`**；
-   - `sim.ts N=4000` 样本内 `10001`（**`a3c13d3e72b8941a`**）：F1–3 **`30.4%`** / 通关 **`19.3%`** / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`**；
-   - `sim.ts N=4000` 样本外 `50001`（**`57f531fb07f053ad`**）：F1–3 **`30.7%`** / 通关 **`19.6%`** / **`0` `corrode_mire`/`corrode_ruin`、`0` `[weak_relic]`**；
-   - `sim.ts N=8000` 大样本 `10001`（**`5eb1be10f1e8a960`**）：F1–3 **`29.8%`** / 通关 **`19.7%`** / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B 告警**（仅 **4** 条 `[weak_species]`：`echo_eave` / `ember_candle` / `seal_slip` / `ember_chain`）；
-   - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（**`67203ad79777ebb3`**）：F1–3 **`14.8%`** / 通关 **`41.1%`**。
+   - `parity-check.ts --strict`：Part 1 **`526/526 PASS`**（`2dd67595d2af418f`）+ Part 2 **`7/7 ZERO-DIFF`**（`253a4a01b3122e4e`），退出码 `0`；
+   - `live-sim-bench.ts N=200`（默认种子 **`a2098807`**，`79/84` 兽 & `118/120` 遗物，`0` 超时）& `N=1000`（默认种子 **`b202f583`**，**`84/84` 全夜兽实遇 & `120/120` 遗物全实拾**，`0` 超时）；
+   - `sim.ts N=1000` 样本内 `10001`（**`b6c5802d1f99c807`**）：F1–3 **`29.2%`** / 通关 **`20.6%`**；
+   - `sim.ts N=2000` 样本内 `10001`（**`e416ca30d81f8414`**）：F1–3 **`29.9%`** / 通关 **`20.0%`**（均层 `4.29` / 均回合 `5.58`）；
+   - `sim.ts N=2000` 样本外 `50001`（**`d6ea3c7bc561fd35`**）：F1–3 **`30.0%`** / 通关 **`19.7%`**；
+   - `sim.ts N=4000` 样本内 `10001`（**`c2e882567cb843c2`**）：F1–3 **`30.1%`** / 通关 **`19.6%`** / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`**；
+   - `sim.ts N=4000` 样本外 `50001`（**`32bf7656c980a9b4`**）：F1–3 **`30.0%`** / 通关 **`19.8%`** / **`0` `corrode_mire`/`corrode_ruin`**（2 条遗物统计提示：`relic_blood_wick_bowl -8.2pp` / `relic_bastion_mail +16.5pp`）；
+   - `sim.ts N=8000` 大样本 `10001`（**`2a824a846589bd72`**）：F1–3 **`29.4%`** / 通关 **`19.9%`** / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 8B 告警**（仅 4 条 `[weak_species]`：`echo_eave` / `seal_slip` / `ember_chain` / `seal_wax`）；
+   - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（**`326df1900c18e42e`**）：F1–3 **`14.3%`** / 通关 **`41.3%`**。
 
 ### 11.69 Ship #8 词条扩编（`96 → 144` 词条，+48 枚，12×7 状态均齐，叠合 Batch Q1 + Batch Q2 + 最新 `github/main`）
 
-在 Batch Q1 + Batch Q2（R94 Part B + R95 全部修复完整保留）与最新 `github/main` 之上追加 48 枚新词条（分 4 批各 12 枚：Batch 7B-Part1 / Batch 8A-Part2 / Batch 9C / Batch 10C；每批 `4C / 4U / 4R`，合计 `+16C / +16U / +16R`），并在仅微调 `slice(96, 144)` 新词条（`affix_soft_flame def:1→2`、`affix_stele_moss hp:8→7/def:4→5`、`affix_brine_vein hp:10→8/atk:-2→-3`、`affix_zinc_stride hp:-2→-4`、`affix_zephyr_shroud hp:13→11`）的前提下零破坏全部 Batch Q1/Q2 修复与跨组硬锁，全池达到 **84 兽 / 180 技 / 120 遗物 / 144 词条 / 168 遭遇**（`51` 普通 / `49` 罕见 / `44` 稀有，7 状态严格均齐 `12×7 = 84` 枚 + `60` 属性/护盾/结契）：
+在 Batch Q1 + Batch Q2（R94 Part B + R95 + R97 + R98 + R100 全部修复完整保留）与最新 `github/main` 之上追加 48 枚新词条（分 4 批各 12 枚：Batch 7B-Part1 / Batch 8A-Part2 / Batch 9C / Batch 10C；每批 `4C / 4U / 4R`，合计 `+16C / +16U / +16R`），并在仅微调 `slice(96, 144)` 新词条（`affix_soft_flame def:1→2`、`affix_stele_moss hp:8→7/def:4→5`、`affix_brine_vein hp:10→8/atk:-2→-3`、`affix_zinc_stride hp:-2→-4`、`affix_zephyr_shroud hp:13→11`）的前提下零破坏全部 Batch Q1/Q2 修复与跨组硬锁，全池达到 **84 兽 / 180 技 / 120 遗物 / 144 词条 / 168 遭遇**（`51` 普通 / `49` 罕见 / `44` 稀有，7 状态严格均齐 `12×7 = 84` 枚 + `60` 属性/护盾/结契）：
 
 1. **词条扩编、零漂移锁步与 R90/Q1/Q2 全量收口**：`144×144` 零全局支配、零原始+百分比+特质向量支配与零同稀有无触发状态支配（`[R38 #3]`）、零 `applyBp` 同稀有同机制单兽舍入支配（含 `affix_stone_glyph` vs `affix_zither_seal` `0/21` 刻印兽）、零 `>= 3` 字段近克隆、`12,096/12,096` 零整数舍入差异、全 48 枚新词条动态 `N=6,000` 联合 OOS（`200001+300001+400001`）严格满足 `全 16 普 > noop`、`max(新普) < min(新罕)`、`全 16 罕 > affix_heavy_claw`、`max(新罕) <= 20.5% < min(新稀)`、`全 16 稀 > affix_wither_dew`、`max(新稀) <= 32.0%`，`700001` 协同小队 `N=6,000` 全 4 枚新稀有易伤严格 `> affix_cold_thorn` 且全 4 枚新稀有虚弱严格 `> affix_wither_dew`，`docs/CODEX.md §22` 48/48 逐行同步、`parity-check --strict`（`527/527 447e6baafb771710` + `7/7 ZERO-DIFF 253a4a01b3122e4e`）100% 字节一致零漂移。
 2. **Ship #8（叠合 Batch Q1 + Batch Q2 + 最新 `github/main`）全量实测基线（原样 CLI 哈希与 Balance Flags 如实披露）**：
