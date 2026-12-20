@@ -606,16 +606,16 @@ export function resolveBackRowSnipeKeys(
   if (!Array.isArray(activeSkills) || activeSkills.length === 0) {
     return EMPTY_STRING_ARRAY;
   }
-  if (lastBackRowSnipeSkillsRef === activeSkills) {
-    return lastBackRowSnipeKeysResult;
-  }
-  const cached = BACK_ROW_SNIPE_KEYS_CACHE.get(activeSkills);
-  if (cached !== undefined) {
-    if (cacheResult) {
+  if (cacheResult) {
+    if (lastBackRowSnipeSkillsRef === activeSkills) {
+      return lastBackRowSnipeKeysResult;
+    }
+    const cached = BACK_ROW_SNIPE_KEYS_CACHE.get(activeSkills);
+    if (cached !== undefined) {
       lastBackRowSnipeSkillsRef = activeSkills;
       lastBackRowSnipeKeysResult = cached;
+      return cached;
     }
-    return cached;
   }
   const keys: string[] = [];
   for (let i = 0; i < activeSkills.length; i += 1) {
@@ -762,7 +762,7 @@ const SCRATCH_STATUS_AURA_OVERLAY: MutableStatusAuraInput = {
 
 
 const MAX_SAME_BEAT_HEAL_SFX = 2;
-const EMPTY_PARTY_MEMBERS: readonly never[] = [];
+const EMPTY_PARTY_MEMBERS: readonly never[] = Object.freeze([]);
 
 
 const SCRATCH_EXPLORE_PLAYER_POS: { x: number; y: number } = { x: 0, y: 0 };
@@ -2220,7 +2220,7 @@ function resetOffscreenBreaker(breaker: OffscreenBakeCircuitBreaker | null | und
 }
 
 function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBattleUnits {
-  if (lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
+  if (cacheResult && lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
     return lastResolvedBattleUnits;
   }
   const battleAllies = Array.isArray(battle.allies) ? battle.allies : EMPTY_UNIT_VIEW_ARRAY;
@@ -23046,7 +23046,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const { compactPlateText, ultraCompactPlateText, tacticalPlateText } =
       buildCompactIntentPlateTiers(plateText, kind);
-    const visual: IntentVisual = {
+    const visual: IntentVisual = Object.freeze({
       fill,
       border,
       textColor,
@@ -23055,7 +23055,7 @@ export class ExploreScene extends Phaser.Scene {
       ultraCompactPlateText,
       tacticalPlateText,
       miniText: miniText.trim(),
-    };
+    });
 
     if (entry === undefined) {
       entry = isEnraged ? { enraged: visual } : { normal: visual };

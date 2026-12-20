@@ -3846,14 +3846,15 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
       ids.push(a.id);
     }
   }
-  AFFIX_IDS_CACHE.set(affixes, ids);
-  return ids;
+  const result: readonly string[] = ids.length === 0 ? EMPTY_STRING_ARRAY : Object.freeze(ids);
+  AFFIX_IDS_CACHE.set(affixes, result);
+  return result;
 }
 
 export function getCachedPrimaryFoeStatusChips(
-  statuses: readonly StatusEffectView[] | undefined,
+  statuses: readonly StatusEffectView[] | null | undefined,
 ): readonly PrimaryFoeStatusChip[] {
-  if (statuses === undefined || statuses.length === 0) {
+  if (!Array.isArray(statuses) || statuses.length === 0) {
     return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
   }
   const cached = PRIMARY_FOE_STATUS_CHIPS_CACHE.get(statuses);
@@ -3863,7 +3864,7 @@ export function getCachedPrimaryFoeStatusChips(
   let chips: PrimaryFoeStatusChip[] | null = null;
   for (let i = 0; i < statuses.length; i += 1) {
     const st = statuses[i];
-    if (!st) continue;
+    if (!st || typeof st.shortLabel !== 'string') continue;
     const trimmed = st.shortLabel.trim();
     if (trimmed.length === 0 || !Number.isFinite(st.stacks)) continue;
     const stStacks = Math.floor(st.stacks);
@@ -3882,9 +3883,10 @@ export function getCachedPrimaryFoeStatusChips(
     if (chips === null) {
       chips = [];
     }
-    chips.push({ text, color });
+    chips.push(Object.freeze({ text, color }));
   }
-  const result = chips ?? EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+  const result: readonly PrimaryFoeStatusChip[] =
+    chips !== null ? Object.freeze(chips) : EMPTY_PRIMARY_FOE_STATUS_CHIPS;
   PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, result);
   return result;
 }
