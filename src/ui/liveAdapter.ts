@@ -164,7 +164,23 @@ interface PreviewTurnCache {
   activeSkillSims: Map<string, CachedActiveSkillSimEntry> | null;
   enemyOnHitDefCache: Map<string, EnemyOnHitDefSnapshot | null> | null;
   unitMaxChargeByRef: Map<CreatureInstance, number | null> | null;
+  bossPhaseSnapshots: Map<object, BossPhaseChangedSnapshot> | null;
 }
+
+interface BossPhaseChangedSnapshot {
+  readonly bossUid: string | null;
+  readonly archetypeId: string;
+  readonly fromPhase: 1 | 2;
+  readonly toPhase: 2 | 3;
+  readonly logToPhase: number;
+  readonly rawToPhase: unknown;
+  readonly shieldGained: number;
+  readonly spdDelta: number;
+  readonly cleanseMinor: boolean;
+  readonly hasCorruptedCoreFields: boolean;
+}
+
+const BOSS_PHASE_CLEANSE_LABEL = '净异留虚弱';
 
 const EMPTY_STRING_ARRAY_VIEW: readonly string[] = Object.freeze([]);
 const EMPTY_STRING_SET_VIEW: ReadonlySet<string> = new Set<string>();
@@ -16424,6 +16440,90 @@ function projectSingleSimBattleEvent(
   }
 }
 
+function readBossPhaseChangedSnapshot(
+  rawEv: unknown,
+  turnCache?: PreviewTurnCache,
+  fallbackCache?: Map<object, BossPhaseChangedSnapshot> | null,
+): BossPhaseChangedSnapshot {
+  const obj = typeof rawEv === 'object' && rawEv !== null ? rawEv : null;
+  if (obj !== null) {
+    const existing = turnCache?.bossPhaseSnapshots?.get(obj) ?? fallbackCache?.get(obj);
+    if (existing !== undefined) {
+      return existing;
+    }
+  }
+  const rawBossUid = obj !== null ? readPropSafe(obj, 'bossUid') : undefined;
+  const rawArch = obj !== null ? readPropSafe(obj, 'archetypeId') : undefined;
+  const rawFrom = obj !== null ? readPropSafe(obj, 'fromPhase') : undefined;
+  const rawTo = obj !== null ? readPropSafe(obj, 'toPhase') : undefined;
+  const rawShield = obj !== null ? readPropSafe(obj, 'shieldGained') : undefined;
+  const rawSpd = obj !== null ? readPropSafe(obj, 'spdDelta') : undefined;
+
+  const archetypeId = typeof rawArch === 'string' ? rawArch : '';
+  const fromPhase: 1 | 2 = rawFrom === 2 ? 2 : 1;
+  const toPhase: 2 | 3 = rawTo === 3 ? 3 : 2;
+  const logToPhase = Math.max(2, safeNonNegInt(typeof rawTo === 'number' ? rawTo : 2, 2));
+  const shieldGained =
+    typeof rawShield === 'number' && Number.isFinite(rawShield) && rawShield > 0
+      ? Math.floor(rawShield)
+      : 0;
+  const spdDelta =
+    typeof rawSpd === 'number' && Number.isFinite(rawSpd) && rawSpd > 0
+      ? Math.floor(rawSpd)
+      : 0;
+  const hasCorruptedCoreFields =
+    rawArch === SAFE_PROP_READ_FAILED ||
+    rawFrom === SAFE_PROP_READ_FAILED ||
+    rawTo === SAFE_PROP_READ_FAILED ||
+    rawShield === SAFE_PROP_READ_FAILED ||
+    rawSpd === SAFE_PROP_READ_FAILED;
+  const tr =
+    (rawTo === 2 || rawTo === 3) && archetypeId.length > 0
+      ? getBossPhaseTransitionPreview(archetypeId as BossArchetypeId, rawTo)
+      : undefined;
+  const snap: BossPhaseChangedSnapshot = {
+    bossUid: normalizeOptionalUnitId(rawBossUid),
+    archetypeId,
+    fromPhase,
+    toPhase,
+    logToPhase,
+    rawToPhase: rawTo,
+    shieldGained,
+    spdDelta,
+    cleanseMinor: tr?.cleanseDebuffs === true,
+    hasCorruptedCoreFields,
+  };
+  if (obj !== null) {
+    if (turnCache !== undefined) {
+      let cache = turnCache.bossPhaseSnapshots;
+      if (cache === null) {
+        cache = new Map();
+        turnCache.bossPhaseSnapshots = cache;
+      }
+      cache.set(obj, snap);
+    } else if (fallbackCache != null) {
+      fallbackCache.set(obj, snap);
+    }
+  }
+  return snap;
+}
+
+function estimateWhisperCjkEm(text: string): number {
+  let em = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      i += 1;
+      em += 1.0;
+    } else if (code <= 0x7f || code === 0x00b7) {
+      em += 0.55;
+    } else {
+      em += 1.0;
+    }
+  }
+  return Math.round(em * 100) / 100;
+}
+
 function projectSingleBossMilestoneLogEvent(
   rawEvent: SimEvent,
   id: string,
@@ -16459,40 +16559,25 @@ function projectSingleBossMilestoneLogEvent(
       };
     }
     case 'boss_phase_changed': {
-      const ev = rawEvent as Extract<SimEvent, { readonly type: 'boss_phase_changed' }>;
-      const safeToPhase = Math.max(2, safeNonNegInt(ev.toPhase, 2));
+      const snap = readBossPhaseChangedSnapshot(rawEvent, index.previewTurnCache);
+      const safeToPhase = snap.logToPhase;
       const phaseLabel =
         safeToPhase === 3 ? '三阶' : safeToPhase === 2 ? '二阶' : `第 ${safeToPhase} 阶`;
-      const safeShield = safeNonNegInt(ev.shieldGained, 0);
-      const safeSpd =
-        typeof ev.spdDelta === 'number' && Number.isFinite(ev.spdDelta) && ev.spdDelta > 0
-          ? Math.floor(ev.spdDelta)
-          : 0;
-      let rawArchetypeId: unknown;
-      try {
-        rawArchetypeId = ev.archetypeId;
-      } catch {
-        rawArchetypeId = undefined;
-      }
-      const tr =
-        (safeToPhase === 2 || safeToPhase === 3) && typeof rawArchetypeId === 'string'
-          ? getBossPhaseTransitionPreview(rawArchetypeId as BossArchetypeId, safeToPhase)
-          : undefined;
       const parts: string[] = ['转阶'];
-      if (safeShield > 0) {
-        parts.push(`护盾 +${safeShield}`);
+      if (snap.shieldGained > 0) {
+        parts.push(`护盾 +${snap.shieldGained}`);
       }
-      if (safeSpd > 0) {
-        parts.push(`速度 +${safeSpd}`);
+      if (snap.spdDelta > 0) {
+        parts.push(`速度 +${snap.spdDelta}`);
       }
-      if (tr?.cleanseDebuffs === true) {
-        parts.push('净异留虚弱');
+      if (snap.cleanseMinor) {
+        parts.push(BOSS_PHASE_CLEANSE_LABEL);
       }
       return {
         id,
         kind: 'boss_intro',
         sourceId: null,
-        targetId: normalizeOptionalUnitId(ev.bossUid),
+        targetId: snap.bossUid,
         value: safeToPhase,
         effectiveness: null,
         label: `进入${phaseLabel}（${parts.join(' · ')}）`,
@@ -18096,6 +18181,7 @@ function formatWhisperForEvent(
   preReadLastEventTypes?: readonly (string | undefined)[],
   preReadLastEventCount?: number,
   preReadLastEvents?: readonly (SimEvent | undefined)[],
+  phaseSnapCache?: Map<object, BossPhaseChangedSnapshot> | null,
 ): string | null {
   if (!isNonArrayObjectSafe(rawEvent)) {
     return null;
@@ -18201,13 +18287,14 @@ function formatWhisperForEvent(
       return `${prefix}第 ${ev.floor} 层镇守现身 · ${name}`;
     }
     case 'boss_phase_changed': {
-      const ev = rawEvent as Extract<SimEvent, { readonly type: 'boss_phase_changed' }>;
-      const meta = getBossPresentationMeta(ev.archetypeId, ev.toPhase);
+      const snap = readBossPhaseChangedSnapshot(rawEvent, index.previewTurnCache, phaseSnapCache);
+      const meta = getBossPresentationMeta(snap.archetypeId, snap.toPhase);
       const parts: string[] = [];
-      if (ev.shieldGained > 0) parts.push(`护盾 +${ev.shieldGained}`);
-      if (ev.spdDelta > 0) parts.push(`速度 +${ev.spdDelta}`);
+      if (snap.shieldGained > 0) parts.push(`护盾 +${snap.shieldGained}`);
+      if (snap.spdDelta > 0) parts.push(`速度 +${snap.spdDelta}`);
+      if (snap.cleanseMinor) parts.push(BOSS_PHASE_CLEANSE_LABEL);
       const suffix = parts.length > 0 ? `（${parts.join(' · ')}）` : '';
-      return `${prefix}镇守转入第 ${ev.toPhase} 阶「${meta.phaseTitle}」${suffix}`;
+      return `${prefix}镇守转入第 ${snap.toPhase} 阶「${meta.phaseTitle}」${suffix}`;
     }
     case 'boss_charge_started': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'boss_charge_started' }>;
@@ -19902,9 +19989,10 @@ function formatLatestWhisper(
         }
       }
     }
+    let localPhaseSnapCache: Map<object, BossPhaseChangedSnapshot> | null = null;
     if (state.phase !== 'gameover' && !hasBossDefeatedEvent && hasBossComboCandidate) {
       try {
-      const phaseEvs: Array<Extract<SimEvent, { readonly type: 'boss_phase_changed' }>> = [];
+      const phaseSnaps: BossPhaseChangedSnapshot[] = [];
       const shiftEvs: Array<Extract<SimEvent, { readonly type: 'boss_element_shifted' }>> = [];
       let interruptEv: Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }> | undefined;
       let interruptEvIdx = -1;
@@ -19930,12 +20018,22 @@ function formatLatestWhisper(
         if (evType === undefined) continue;
         const ev = lastEvents[i] as SimEvent;
         if (evType === 'boss_phase_changed') {
-          if (firstPhaseEvIdx === -1) {
-            firstPhaseEvIdx = i;
+          if (index.previewTurnCache === undefined && localPhaseSnapCache === null) {
+            localPhaseSnapCache = new Map();
           }
-          phaseEvs.push(ev as Extract<SimEvent, { readonly type: 'boss_phase_changed' }>);
-          lastPhaseEvIdx = i;
-          chargeStartedSinceLastPhase = false;
+          const phaseEntrySnap = readBossPhaseChangedSnapshot(
+            ev,
+            index.previewTurnCache,
+            localPhaseSnapCache,
+          );
+          if (!phaseEntrySnap.hasCorruptedCoreFields) {
+            if (firstPhaseEvIdx === -1) {
+              firstPhaseEvIdx = i;
+            }
+            phaseSnaps.push(phaseEntrySnap);
+            lastPhaseEvIdx = i;
+            chargeStartedSinceLastPhase = false;
+          }
         } else if (evType === 'boss_summoned') {
           summonEvs.push(ev as Extract<SimEvent, { readonly type: 'boss_summoned' }>);
         } else if (evType === 'boss_element_shifted') {
@@ -19943,38 +20041,40 @@ function formatLatestWhisper(
         } else if (evType === 'boss_charge_interrupted' && interruptEv === undefined) {
           interruptEv = ev as Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }>;
           interruptEvIdx = i;
-          interruptPrePhaseCount = phaseEvs.length;
+          interruptPrePhaseCount = phaseSnaps.length;
           interruptPreToPhase =
-            phaseEvs.length > 0 ? readComboPhase(phaseEvs[phaseEvs.length - 1], 'toPhase') : undefined;
+            phaseSnaps.length > 0 ? phaseSnaps[phaseSnaps.length - 1]!.toPhase : undefined;
           interruptChargeStartedSincePhase = chargeStartedSinceLastPhase;
         } else if (evType === 'boss_ultimate_unleashed') {
           ultEv = ev as Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }>;
           ultEvIdx = i;
           ultPhaseFallback =
-            phaseEvs.length > 0 ? readComboPhase(phaseEvs[phaseEvs.length - 1], 'toPhase') : undefined;
+            phaseSnaps.length > 0 ? phaseSnaps[phaseSnaps.length - 1]!.toPhase : undefined;
         } else if (evType === 'boss_charge_started') {
           chargeStartEv = ev as Extract<SimEvent, { readonly type: 'boss_charge_started' }>;
           chargeStartEvIdx = i;
-          if (phaseEvs.length > 0) {
+          if (phaseSnaps.length > 0) {
             chargeStartedSinceLastPhase = true;
           }
         }
       }
-    const firstPhaseEv = phaseEvs[0];
-    const phaseEv = phaseEvs.length > 0 ? phaseEvs[phaseEvs.length - 1] : undefined;
+    const firstPhaseSnap = phaseSnaps[0];
+    const phaseSnap = phaseSnaps.length > 0 ? phaseSnaps[phaseSnaps.length - 1] : undefined;
     const shiftEv = shiftEvs.length > 0 ? shiftEvs[shiftEvs.length - 1] : undefined;
     if (
-      phaseEv !== undefined &&
-      (phaseEvs.length > 1 ||
+      phaseSnap !== undefined &&
+      (phaseSnaps.length > 1 ||
         summonEvs.length > 0 ||
         shiftEv !== undefined ||
         chargeStartEv !== undefined ||
         interruptEv !== undefined ||
         ultEv !== undefined)
     ) {
-      const meta = getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase);
+      const meta = getBossPresentationMeta(phaseSnap.archetypeId, phaseSnap.toPhase);
       const isDoublePhase =
-        phaseEvs.length > 1 && firstPhaseEv !== undefined && firstPhaseEv.fromPhase < phaseEv.toPhase;
+        phaseSnaps.length > 1 &&
+        firstPhaseSnap !== undefined &&
+        firstPhaseSnap.fromPhase < phaseSnap.toPhase;
       const ultBeforeFirstPhase = ultEv !== undefined && ultEvIdx < firstPhaseEvIdx;
       const ultBetweenPhases =
         isDoublePhase &&
@@ -20001,7 +20101,7 @@ function formatLatestWhisper(
         isDoublePhase ||
         shiftEvs.length > 1 ||
         ((interruptEv !== undefined || ultEv !== undefined) &&
-          (shiftEv !== undefined || chargeStartEv !== undefined));
+          (shiftEv !== undefined || chargeStartEv !== undefined || summonEvs.length > 0));
       const isUltraDense =
         isDense && (interruptEv !== undefined || ultEv !== undefined || chargeStartEv !== undefined);
       const isMaxDense =
@@ -20010,44 +20110,52 @@ function formatLatestWhisper(
           (interruptEv !== undefined && ultEv !== undefined));
       const shortBossTitle = meta.bossTitle.replace(/\s*·.*$/, '');
       const displayBossTitle = isDense ? shortBossTitle : meta.bossTitle;
-      const phaseNum = phaseEv.toPhase === 3 ? '三' : '二';
+      const phaseNum = phaseSnap.toPhase === 3 ? '三' : '二';
       let totalShieldGained = 0;
       let totalSpdDelta = 0;
-      for (let i = 0; i < phaseEvs.length; i += 1) {
-        const pe = phaseEvs[i]!;
-        totalShieldGained += safeNonNegInt(pe.shieldGained, 0);
-        totalSpdDelta += safeNonNegInt(pe.spdDelta, 0);
+      let anyPhaseCleansesMinor = false;
+      for (let i = 0; i < phaseSnaps.length; i += 1) {
+        const pe = phaseSnaps[i]!;
+        totalShieldGained += pe.shieldGained;
+        totalSpdDelta += pe.spdDelta;
+        if (pe.cleanseMinor) {
+          anyPhaseCleansesMinor = true;
+        }
       }
       const compactNoPlus = isMaxDense && interruptBetweenPhases;
-      const parts: string[] = [];
-      if (compactNoPlus) {
-        if (totalShieldGained > 0) parts.push(`盾${totalShieldGained}`);
-        if (totalSpdDelta > 0) parts.push(`速${totalSpdDelta}`);
-      } else if (isUltraDense) {
-        if (totalShieldGained > 0) parts.push(`盾+${totalShieldGained}`);
-        if (totalSpdDelta > 0) parts.push(`速+${totalSpdDelta}`);
-      } else {
-        if (totalShieldGained > 0) parts.push(`护盾 +${totalShieldGained}`);
-        if (totalSpdDelta > 0) parts.push(`速度 +${totalSpdDelta}`);
-      }
-      const suffix =
-        parts.length === 0
-          ? ''
-          : isMaxDense
-            ? ultBetweenPhases || interruptBetweenPhases
-              ? `(${parts.join('')})`
-              : `(${parts.join('·')})`
-            : isUltraDense
-              ? `（${parts.join('·')}）`
-              : `（${parts.join(' · ')}）`;
+      const buildPhaseSuffix = (includeCleanse: boolean): string => {
+        const parts: string[] = [];
+        if (compactNoPlus) {
+          if (totalShieldGained > 0) parts.push(`盾${totalShieldGained}`);
+          if (totalSpdDelta > 0) parts.push(`速${totalSpdDelta}`);
+        } else if (isUltraDense) {
+          if (totalShieldGained > 0) parts.push(`盾+${totalShieldGained}`);
+          if (totalSpdDelta > 0) parts.push(`速+${totalSpdDelta}`);
+        } else {
+          if (totalShieldGained > 0) parts.push(`护盾 +${totalShieldGained}`);
+          if (totalSpdDelta > 0) parts.push(`速度 +${totalSpdDelta}`);
+        }
+        if (includeCleanse) {
+          parts.push(BOSS_PHASE_CLEANSE_LABEL);
+        }
+        if (parts.length === 0) {
+          return '';
+        }
+        if (isMaxDense) {
+          return ultBetweenPhases || interruptBetweenPhases
+            ? `(${parts.join('')})`
+            : `(${parts.join('·')})`;
+        }
+        return isUltraDense ? `（${parts.join('·')}）` : `（${parts.join(' · ')}）`;
+      };
       const summonNames = summonEvs
         .map((s) => `「${resolveNameWithIndex(s.speciesId, index)}」`)
         .join('、');
       const ultName =
         ultEv !== undefined
           ? getBossPresentationMeta(
-              phaseEv.archetypeId,
-              ultEv.phase ?? ultPhaseFallback ?? firstPhaseEv?.fromPhase ?? phaseEv.fromPhase,
+              phaseSnap.archetypeId,
+              ultEv.phase ?? ultPhaseFallback ?? firstPhaseSnap?.fromPhase ?? phaseSnap.fromPhase,
               ultEv.ultimateId,
               ultEv.element,
             ).ultimateName
@@ -20065,11 +20173,11 @@ function formatLatestWhisper(
       const interruptUltName =
         interruptEv !== undefined
           ? getBossPresentationMeta(
-              phaseEv.archetypeId,
+              phaseSnap.archetypeId,
               interruptEv.phase ??
                 interruptPhaseFallback ??
-                firstPhaseEv?.fromPhase ??
-                phaseEv.fromPhase,
+                firstPhaseSnap?.fromPhase ??
+                phaseSnap.fromPhase,
               interruptEv.ultimateId,
             ).ultimateName
           : '';
@@ -20086,8 +20194,8 @@ function formatLatestWhisper(
       const chargeUltName =
         chargeStartEv !== undefined
           ? getBossPresentationMeta(
-              phaseEv.archetypeId,
-              phaseEv.toPhase,
+              phaseSnap.archetypeId,
+              phaseSnap.toPhase,
               chargeStartEv.ultimateId,
               chargeStartEv.element,
             ).ultimateName
@@ -20100,43 +20208,43 @@ function formatLatestWhisper(
           ? `${clauseSep}蓄力「${chargeUltName}」${chargeRemTurns}回`
           : '';
       const midPhaseNumFor = (p: 1 | 2 | 3): string => (p === 3 ? '三' : p === 2 ? '二' : '一');
-      let phaseHeadline: string;
+      let phaseHeadlineHead: string;
       if (ultBetweenPhases && !interruptBetweenPhases) {
         const ultMidPhase =
-          ultEv?.phase ?? ultPhaseFallback ?? firstPhaseEv?.toPhase ?? 2;
+          ultEv?.phase ?? ultPhaseFallback ?? firstPhaseSnap?.toPhase ?? 2;
         const midNum = midPhaseNumFor(ultMidPhase);
-        phaseHeadline = isMaxDense
-          ? `${displayBossTitle}${midNum}阶「${ultName}」后·连破三阶${suffix}`
-          : `${displayBossTitle}入${midNum}阶释「${ultName}」后·连破三阶「${meta.phaseTitle}」${suffix}`;
+        phaseHeadlineHead = isMaxDense
+          ? `${displayBossTitle}${midNum}阶「${ultName}」后·连破三阶`
+          : `${displayBossTitle}入${midNum}阶释「${ultName}」后·连破三阶「${meta.phaseTitle}」`;
       } else if (interruptBetweenPhases && !ultBetweenPhases) {
         const intMidPhase =
-          interruptEv?.phase ?? interruptPhaseFallback ?? firstPhaseEv?.toPhase ?? 2;
+          interruptEv?.phase ?? interruptPhaseFallback ?? firstPhaseSnap?.toPhase ?? 2;
         const midNum = midPhaseNumFor(intMidPhase);
-        phaseHeadline = isMaxDense
-          ? `${displayBossTitle}${midNum}阶打断「${interruptUltName}」·连破三阶${suffix}`
-          : `${displayBossTitle}入${midNum}阶打断「${interruptUltName}」·连破三阶「${meta.phaseTitle}」${suffix}`;
+        phaseHeadlineHead = isMaxDense
+          ? `${displayBossTitle}${midNum}阶打断「${interruptUltName}」·连破三阶`
+          : `${displayBossTitle}入${midNum}阶打断「${interruptUltName}」·连破三阶「${meta.phaseTitle}」`;
       } else if (ultBetweenPhases && interruptBetweenPhases) {
         const midNum = midPhaseNumFor(
           interruptEv?.phase ??
             interruptPhaseFallback ??
             ultEv?.phase ??
             ultPhaseFallback ??
-            firstPhaseEv?.toPhase ??
+            firstPhaseSnap?.toPhase ??
             2,
         );
         const midInner =
           interruptEvIdx < ultEvIdx
             ? `打断「${interruptUltName}」·「${ultName}」后·`
             : `「${ultName}」后·打断「${interruptUltName}」·`;
-        phaseHeadline = `${displayBossTitle}${midNum}阶${midInner}连破三阶${suffix}`;
+        phaseHeadlineHead = `${displayBossTitle}${midNum}阶${midInner}连破三阶`;
       } else {
-        phaseHeadline = isMaxDense
-          ? `${displayBossTitle}连破三阶${suffix}`
+        phaseHeadlineHead = isMaxDense
+          ? `${displayBossTitle}连破三阶`
           : isDoublePhase
             ? isUltraDense
-              ? `${displayBossTitle}连破二/三阶「${meta.phaseTitle}」${suffix}`
-              : `${displayBossTitle}连破二/三阶段「${meta.phaseTitle}」${suffix}`
-            : `${displayBossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}`;
+              ? `${displayBossTitle}连破二/三阶「${meta.phaseTitle}」`
+              : `${displayBossTitle}连破二/三阶段「${meta.phaseTitle}」`
+            : `${displayBossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」`;
       }
       const leadingSpecials =
         ultBeforeFirstPhase && interruptBeforeFirstPhase && interruptEvIdx < ultEvIdx
@@ -20160,6 +20268,7 @@ function formatLatestWhisper(
           : isDense
             ? `召${summonNames}`
             : `并召唤${summonNames}入阵`;
+      let lineTail: string;
       if (shiftEv !== undefined) {
         const counterLabel = isValidElement(shiftEv.toElement)
           ? getElementCounterLabel(shiftEv.toElement)
@@ -20186,15 +20295,20 @@ function formatLatestWhisper(
               : `${toLabel}行`;
           const elemTail =
             !isUltraDense && summonEvs.length === 0 ? `，现${toLabel}行` : '';
-          return `${prefix}${leadingSpecials}${phaseHeadline}${summonClause}${clauseSep}转${chainText}（改${counterLabel}）${elemTail}${trailingSpecials}！`;
+          lineTail = `${summonClause}${clauseSep}转${chainText}（改${counterLabel}）${elemTail}${trailingSpecials}！`;
+        } else {
+          const shiftLead = isUltraDense ? `${clauseSep}转${toLabel}行` : `，五行转为${toLabel}行`;
+          lineTail = `${summonClause}${shiftLead}（改${counterLabel}）${trailingSpecials}！`;
         }
-        const shiftLead = isUltraDense ? `${clauseSep}转${toLabel}行` : `，五行转为${toLabel}行`;
-        return `${prefix}${leadingSpecials}${phaseHeadline}${summonClause}${shiftLead}（改${counterLabel}）${trailingSpecials}！`;
+      } else {
+        lineTail = `${summonClause}${trailingSpecials}！`;
       }
-      if (summonEvs.length > 0) {
-        return `${prefix}${leadingSpecials}${phaseHeadline}${summonClause}${trailingSpecials}！`;
+      const lineHead = `${prefix}${leadingSpecials}${phaseHeadlineHead}`;
+      const withCleanseLine = `${lineHead}${buildPhaseSuffix(anyPhaseCleansesMinor)}${lineTail}`;
+      if (anyPhaseCleansesMinor && isUltraDense && estimateWhisperCjkEm(withCleanseLine) > 55) {
+        return `${lineHead}${buildPhaseSuffix(false)}${lineTail}`;
       }
-      return `${prefix}${leadingSpecials}${phaseHeadline}${trailingSpecials}！`;
+      return withCleanseLine;
     }
     } catch {
       // Hostile boss-combo event field getter: fail closed to standard headline scan.
@@ -20468,6 +20582,7 @@ function formatLatestWhisper(
               evTypes,
               scanCount,
               lastEvents,
+              localPhaseSnapCache,
             ) !== null
           ) {
             bestCandidatePriority = priority;
@@ -20595,6 +20710,7 @@ function formatLatestWhisper(
       evTypes,
       scanCount,
       lastEvents,
+      localPhaseSnapCache,
     );
     if (line !== null) {
       bestHeadlinePriority = priority;
@@ -20658,6 +20774,7 @@ function formatLatestWhisper(
       evTypes,
       scanCount,
       lastEvents,
+      localPhaseSnapCache,
     );
     if (line !== null) return line;
   }
@@ -20704,6 +20821,7 @@ function formatLatestWhisper(
       evTypes,
       scanCount,
       lastEvents,
+      localPhaseSnapCache,
     );
     if (line !== null) return line;
   }
@@ -29122,6 +29240,7 @@ function projectWithIndex(
         activeSkillSims: null,
         enemyOnHitDefCache: null,
         unitMaxChargeByRef: null,
+        bossPhaseSnapshots: null,
       }
     : undefined;
   if (hasActiveSynergy || previewTurnCache !== undefined) {
