@@ -18,6 +18,7 @@ import type {
   RunState,
   SkillDef,
   SpeciesDef,
+  TileKind,
   WuXingRelation,
 } from '../sim/index';
 import type { OnboardingHintView, SkillSlotView, UiViewModel, UnitView } from '../ui/viewModel';
@@ -11408,6 +11409,7 @@ export interface NearbyRoamerScoutInput {
   readonly height?: number;
   readonly visible?: readonly boolean[];
   readonly fog?: readonly FogState[];
+  readonly tiles?: readonly TileKind[] | readonly unknown[];
   readonly isTileVisible?: (pos: Point2D) => boolean;
   readonly party: {
     readonly members: readonly RoamerScoutPartyMember[];
@@ -11442,6 +11444,180 @@ const MAX_ROAMER_SCOUT_ENCOUNTERS = 128;
 const MAX_ROAMER_SCOUT_PARTY_MEMBERS = 64;
 const MAX_ROAMER_SCOUT_CODEX_IDS = 512;
 const MAX_ROAMER_SCOUT_SPECIES_ENTRIES = 512;
+const ROAMER_BFS_DETOUR_TOLERANCE = 2;
+const MAX_ROAMER_BFS_DEPTH = 32;
+const MAX_ROAMER_BFS_BOX_CELLS = 2048;
+const MAX_ROAMER_BFS_GRID_CELLS = 4096;
+const ROAMER_BFS_WALL = 0xfffe;
+const ROAMER_BFS_BLOCKED = 0xffff;
+const ROAMER_BFS_VISITED = new Uint32Array(MAX_ROAMER_BFS_BOX_CELLS);
+const ROAMER_BFS_DIST = new Uint16Array(MAX_ROAMER_BFS_BOX_CELLS);
+const ROAMER_BFS_QUEUE_X = new Int32Array(MAX_ROAMER_BFS_BOX_CELLS);
+const ROAMER_BFS_QUEUE_Y = new Int32Array(MAX_ROAMER_BFS_BOX_CELLS);
+let roamerBfsVisitStamp = 0;
+let roamerBfsInUse = false;
+
+function isWalkableRoamerTileKind(tile: string): boolean {
+  return tile === 'floor' || tile === 'corridor' || tile === 'stairs_down';
+}
+
+function readOwnRoamerTileSafe(tiles: readonly unknown[], idx: number): string | null {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(tiles, idx)) {
+      return null;
+    }
+    const val = tiles[idx];
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Populates the zero-allocation single-source 4-neighbor walkable BFS distance grid
+ * from `(px, py)` up to `bfsMaxDepth` inside `[minX..maxX] x [minY..maxY]`.
+ * Caller MUST hold `roamerBfsInUse === true` and release it in `finally`.
+ *
+ * Returns a positive stamp on success, or `0` on malformed/throwing tile read or overflow.
+ */
+function populateRoamerSingleSourceBfs(
+  tiles: readonly unknown[],
+  width: number,
+  px: number,
+  py: number,
+  bfsMaxDepth: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  boxW: number,
+): number {
+  roamerBfsVisitStamp = (roamerBfsVisitStamp + 1) >>> 0;
+  if (roamerBfsVisitStamp === 0) {
+    ROAMER_BFS_VISITED.fill(0);
+    roamerBfsVisitStamp = 1;
+  }
+  const stamp = roamerBfsVisitStamp;
+  let head = 0;
+  let tail = 0;
+  const startLocalIdx = (py - minY) * boxW + (px - minX);
+  ROAMER_BFS_VISITED[startLocalIdx] = stamp;
+  ROAMER_BFS_DIST[startLocalIdx] = 0;
+  ROAMER_BFS_QUEUE_X[tail] = px;
+  ROAMER_BFS_QUEUE_Y[tail] = py;
+  tail += 1;
+
+  while (head < tail) {
+    const cx = ROAMER_BFS_QUEUE_X[head]!;
+    const cy = ROAMER_BFS_QUEUE_Y[head]!;
+    const cd = ROAMER_BFS_DIST[(cy - minY) * boxW + (cx - minX)]!;
+    head += 1;
+    const nextDist = cd + 1;
+    if (nextDist > bfsMaxDepth) {
+      continue;
+    }
+    for (let dir = 0; dir < 4; dir += 1) {
+      const nx = dir === 0 ? cx + 1 : dir === 1 ? cx - 1 : cx;
+      const ny = dir === 2 ? cy + 1 : dir === 3 ? cy - 1 : cy;
+      if (nx < minX || nx > maxX || ny < minY || ny > maxY) {
+        continue;
+      }
+      const nLocalIdx = (ny - minY) * boxW + (nx - minX);
+      if (ROAMER_BFS_VISITED[nLocalIdx] === stamp) {
+        continue;
+      }
+      const tile = readOwnRoamerTileSafe(tiles, ny * width + nx);
+      if (tile === null) {
+        return 0;
+      }
+      ROAMER_BFS_VISITED[nLocalIdx] = stamp;
+      if (!isWalkableRoamerTileKind(tile)) {
+        ROAMER_BFS_DIST[nLocalIdx] = tile === 'wall' ? ROAMER_BFS_WALL : ROAMER_BFS_BLOCKED;
+        continue;
+      }
+      if (tail >= MAX_ROAMER_BFS_BOX_CELLS) {
+        return 0;
+      }
+      ROAMER_BFS_DIST[nLocalIdx] = nextDist;
+      ROAMER_BFS_QUEUE_X[tail] = nx;
+      ROAMER_BFS_QUEUE_Y[tail] = ny;
+      tail += 1;
+    }
+  }
+  return stamp;
+}
+
+/**
+ * Looks up the bounded walkable step distance from `(px, py)` to `(ex, ey)` using the
+ * active single-source BFS stamp.
+ *
+ * Returns:
+ * - `>= 0`: honest walkable step distance within `min(directDist + 2, bfsMaxDepth)`.
+ * - `-1`: wall-separated, out-of-bounds, unknown non-walkable tile, or detour too long (skip).
+ * - `-2`: malformed/hole/throwing tile read at `(ex, ey)` (fail closed).
+ */
+function resolveRoamerBfsWalkDist(
+  tiles: readonly unknown[],
+  width: number,
+  height: number,
+  stamp: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  boxW: number,
+  ex: number,
+  ey: number,
+  directDist: number,
+  bfsMaxDepth: number,
+): number {
+  if (ex < 0 || ey < 0 || ex >= width || ey >= height) {
+    return -1;
+  }
+  if (ex < minX || ex > maxX || ey < minY || ey > maxY) {
+    return -1;
+  }
+  const maxAllowedWalkDist = Math.min(directDist + ROAMER_BFS_DETOUR_TOLERANCE, bfsMaxDepth);
+  const localIdx = (ey - minY) * boxW + (ex - minX);
+  if (ROAMER_BFS_VISITED[localIdx] === stamp) {
+    const cachedDist = ROAMER_BFS_DIST[localIdx]!;
+    if (cachedDist < ROAMER_BFS_WALL) {
+      return cachedDist <= maxAllowedWalkDist ? cachedDist : -1;
+    }
+    if (cachedDist === ROAMER_BFS_BLOCKED) {
+      return -1;
+    }
+    // `cachedDist === ROAMER_BFS_WALL`: real sim floors never place encounters on `'wall'`,
+    // but legacy synthetic ExploreScene tests can place a fixture directly on a room's
+    // reachable inner wall face. Allow ONLY when directly adjacent to a reachable walkable
+    // cell within detour tolerance (never across a dividing wall).
+    let minAdj = ROAMER_BFS_WALL;
+    for (let dir = 0; dir < 4; dir += 1) {
+      const ax = dir === 0 ? ex + 1 : dir === 1 ? ex - 1 : ex;
+      const ay = dir === 2 ? ey + 1 : dir === 3 ? ey - 1 : ey;
+      if (ax < minX || ax > maxX || ay < minY || ay > maxY) {
+        continue;
+      }
+      const adjLocalIdx = (ay - minY) * boxW + (ax - minX);
+      if (ROAMER_BFS_VISITED[adjLocalIdx] === stamp) {
+        const adjDist = ROAMER_BFS_DIST[adjLocalIdx]!;
+        if (adjDist < minAdj) {
+          minAdj = adjDist;
+        }
+      }
+    }
+    if (minAdj < ROAMER_BFS_WALL) {
+      const wallAdjDist = minAdj + 1;
+      return wallAdjDist <= maxAllowedWalkDist ? wallAdjDist : -1;
+    }
+    return -1;
+  }
+  const targetTile = readOwnRoamerTileSafe(tiles, ey * width + ex);
+  if (targetTile === null) {
+    return -2;
+  }
+  return -1;
+}
 interface CachedSpeciesLookupEntry {
   readonly map: ReadonlyMap<string, SpeciesDef>;
   readonly probeNodes: readonly object[];
@@ -11697,6 +11873,10 @@ function isSpeciesDiscoveredForScout(
  * take priority, then smallest distance, then deterministic index), enforces anti-spoiler
  * name masking for undiscovered species, and computes WuXing matchup + best living bench
  * counter slot `[1]/[2]/[3]`.
+ *
+ * When `tiles` is provided, runs at most one zero-allocation bounded 4-neighbor walkable
+ * BFS from `playerPos` (matching `[R163-Play-1]` `walkDist <= directDist + 2` parity),
+ * filtering out wall-separated roamers and reporting honest walkable step distance.
  */
 export function resolveNearbyRoamerScout(
   input: NearbyRoamerScoutInput,
@@ -11830,6 +12010,7 @@ export function resolveNearbyRoamerScout(
     const rawHeight = input.height;
     const rawFog = input.fog;
     const rawVisible = input.visible;
+    const rawTiles = input.tiles;
 
     let fogGrid: readonly FogState[] | null = null;
     let fogGridLen = 0;
@@ -11886,82 +12067,201 @@ export function resolveNearbyRoamerScout(
     let bestDist = Number.MAX_SAFE_INTEGER;
     let bestChasing = false;
 
-    for (let i = 0; i < encScanCap; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(encounters, i)) {
-        continue;
-      }
-      const enc = encounters[i];
-      if (enc == null || typeof enc !== 'object') {
-        continue;
-      }
-      if (enc.resolved === true) {
-        continue;
-      }
-      const encPos = enc.pos;
-      if (encPos == null || typeof encPos !== 'object') {
-        continue;
-      }
-      const rawEx = encPos.x;
-      const rawEy = encPos.y;
-      if (
-        typeof rawEx !== 'number' ||
-        !Number.isFinite(rawEx) ||
-        typeof rawEy !== 'number' ||
-        !Number.isFinite(rawEy)
-      ) {
-        continue;
-      }
-      const ex = Math.floor(rawEx);
-      const ey = Math.floor(rawEy);
-      if (
-        !isRoamerTileVisibleSnapshot(
-          rawEx,
-          rawEy,
-          ex,
-          ey,
-          isTileVisibleFn,
-          gridWidth,
-          gridHeight,
-          fogGrid,
-          fogGridLen,
-          visibleGrid,
-          visibleGridLen,
-        )
-      ) {
-        continue;
-      }
-      const dist = Math.abs(ex - px) + Math.abs(ey - py);
-      if (!Number.isFinite(dist) || dist > maxRange) {
-        continue;
-      }
-      const aiState = enc.aiState;
-      const isChasing = aiState === 'chasing' || enc.chasing === true;
-      const isBetter =
-        !hasBest ||
-        (isChasing && !bestChasing) ||
-        (isChasing === bestChasing && dist < bestDist);
-      if (!isBetter) {
-        continue;
-      }
-      const rawId = enc.id;
-      const rawSpeciesId = enc.speciesId;
-      if (typeof rawId !== 'string' || typeof rawSpeciesId !== 'string') {
-        continue;
-      }
-      const rawTier = enc.tier;
-      const safeTier: EncounterTier =
-        rawTier === 'boss' || rawTier === 'elite' || rawTier === 'common' ? rawTier : 'common';
-      const rawElement = enc.element;
+    let tilesGrid: readonly unknown[] | null = null;
+    let tileGridWidth = 0;
+    let tileGridHeight = 0;
+    let bfsMaxDepth = 0;
+    let bfsMinX = 0;
+    let bfsMaxX = 0;
+    let bfsMinY = 0;
+    let bfsMaxY = 0;
+    let bfsBoxW = 0;
+    let bfsStamp = 0;
+    let bfsLockHeld = false;
 
-      hasBest = true;
-      bestId = rawId;
-      bestSpeciesId = rawSpeciesId;
-      bestRawX = rawEx;
-      bestRawY = rawEy;
-      bestTier = safeTier;
-      bestElement = rawElement;
-      bestDist = dist;
-      bestChasing = isChasing;
+    try {
+      if (rawTiles !== undefined) {
+        if (roamerBfsInUse) {
+          return null;
+        }
+        roamerBfsInUse = true;
+        bfsLockHeld = true;
+        if (!Array.isArray(rawTiles)) {
+          return null;
+        }
+        tileGridWidth =
+          typeof rawWidth === 'number' && Number.isInteger(rawWidth) && rawWidth > 0 ? rawWidth : 0;
+        tileGridHeight =
+          typeof rawHeight === 'number' && Number.isInteger(rawHeight) && rawHeight > 0
+            ? rawHeight
+            : 0;
+        if (
+          tileGridWidth <= 0 ||
+          tileGridHeight <= 0 ||
+          tileGridWidth > MAX_ROAMER_BFS_GRID_CELLS ||
+          tileGridHeight > MAX_ROAMER_BFS_GRID_CELLS
+        ) {
+          return null;
+        }
+        const tileGridTotal = tileGridWidth * tileGridHeight;
+        if (!Number.isSafeInteger(tileGridTotal) || tileGridTotal > MAX_ROAMER_BFS_GRID_CELLS) {
+          return null;
+        }
+        const rawTilesLen = rawTiles.length;
+        if (
+          typeof rawTilesLen !== 'number' ||
+          !Number.isInteger(rawTilesLen) ||
+          rawTilesLen !== tileGridTotal
+        ) {
+          return null;
+        }
+        if (px < 0 || py < 0 || px >= tileGridWidth || py >= tileGridHeight) {
+          return null;
+        }
+        bfsMaxDepth =
+          maxRange === 0
+            ? 0
+            : Math.min(maxRange + ROAMER_BFS_DETOUR_TOLERANCE, MAX_ROAMER_BFS_DEPTH);
+        bfsMinX = Math.max(0, px - bfsMaxDepth);
+        bfsMaxX = Math.min(tileGridWidth - 1, px + bfsMaxDepth);
+        bfsMinY = Math.max(0, py - bfsMaxDepth);
+        bfsMaxY = Math.min(tileGridHeight - 1, py + bfsMaxDepth);
+        bfsBoxW = bfsMaxX - bfsMinX + 1;
+        const bfsBoxH = bfsMaxY - bfsMinY + 1;
+        const bfsBoxArea = bfsBoxW * bfsBoxH;
+        if (bfsBoxArea <= 0 || bfsBoxArea > MAX_ROAMER_BFS_BOX_CELLS) {
+          return null;
+        }
+        const startTile = readOwnRoamerTileSafe(rawTiles, py * tileGridWidth + px);
+        if (startTile === null || !isWalkableRoamerTileKind(startTile)) {
+          return null;
+        }
+        tilesGrid = rawTiles;
+      }
+
+      for (let i = 0; i < encScanCap; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(encounters, i)) {
+          continue;
+        }
+        const enc = encounters[i];
+        if (enc == null || typeof enc !== 'object') {
+          continue;
+        }
+        if (enc.resolved === true) {
+          continue;
+        }
+        const encPos = enc.pos;
+        if (encPos == null || typeof encPos !== 'object') {
+          continue;
+        }
+        const rawEx = encPos.x;
+        const rawEy = encPos.y;
+        if (
+          typeof rawEx !== 'number' ||
+          !Number.isFinite(rawEx) ||
+          typeof rawEy !== 'number' ||
+          !Number.isFinite(rawEy)
+        ) {
+          continue;
+        }
+        const ex = Math.floor(rawEx);
+        const ey = Math.floor(rawEy);
+        if (
+          !isRoamerTileVisibleSnapshot(
+            rawEx,
+            rawEy,
+            ex,
+            ey,
+            isTileVisibleFn,
+            gridWidth,
+            gridHeight,
+            fogGrid,
+            fogGridLen,
+            visibleGrid,
+            visibleGridLen,
+          )
+        ) {
+          continue;
+        }
+        const directDist = Math.abs(ex - px) + Math.abs(ey - py);
+        if (!Number.isFinite(directDist) || directDist > maxRange) {
+          continue;
+        }
+        let dist = directDist;
+        if (tilesGrid !== null) {
+          if (bfsStamp === 0) {
+            bfsStamp = populateRoamerSingleSourceBfs(
+              tilesGrid,
+              tileGridWidth,
+              px,
+              py,
+              bfsMaxDepth,
+              bfsMinX,
+              bfsMaxX,
+              bfsMinY,
+              bfsMaxY,
+              bfsBoxW,
+            );
+            if (bfsStamp === 0) {
+              return null;
+            }
+          }
+          const walkDist = resolveRoamerBfsWalkDist(
+            tilesGrid,
+            tileGridWidth,
+            tileGridHeight,
+            bfsStamp,
+            bfsMinX,
+            bfsMaxX,
+            bfsMinY,
+            bfsMaxY,
+            bfsBoxW,
+            ex,
+            ey,
+            directDist,
+            bfsMaxDepth,
+          );
+          if (walkDist === -2) {
+            return null;
+          }
+          if (walkDist < 0) {
+            continue;
+          }
+          dist = walkDist;
+        }
+        const aiState = enc.aiState;
+        const isChasing = aiState === 'chasing' || enc.chasing === true;
+        const isBetter =
+          !hasBest ||
+          (isChasing && !bestChasing) ||
+          (isChasing === bestChasing && dist < bestDist);
+        if (!isBetter) {
+          continue;
+        }
+        const rawId = enc.id;
+        const rawSpeciesId = enc.speciesId;
+        if (typeof rawId !== 'string' || typeof rawSpeciesId !== 'string') {
+          continue;
+        }
+        const rawTier = enc.tier;
+        const safeTier: EncounterTier =
+          rawTier === 'boss' || rawTier === 'elite' || rawTier === 'common' ? rawTier : 'common';
+        const rawElement = enc.element;
+
+        hasBest = true;
+        bestId = rawId;
+        bestSpeciesId = rawSpeciesId;
+        bestRawX = rawEx;
+        bestRawY = rawEy;
+        bestTier = safeTier;
+        bestElement = rawElement;
+        bestDist = dist;
+        bestChasing = isChasing;
+      }
+    } finally {
+      if (bfsLockHeld) {
+        roamerBfsInUse = false;
+      }
     }
 
     if (!hasBest) {

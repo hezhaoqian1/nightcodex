@@ -21612,6 +21612,7 @@ export class ExploreScene extends Phaser.Scene {
       width: this.runState.dungeon.width,
       height: this.runState.dungeon.height,
       visible: this.runState.dungeon.visible,
+      tiles: this.runState.dungeon.tiles,
       party: this.runState.party,
       codex: this.runState.codex,
       content: CONTENT_PACK,
