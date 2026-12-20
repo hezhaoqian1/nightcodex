@@ -1700,8 +1700,8 @@ describe('Commit 210B — 1F「残灯石炉」Courtyard Stone Hearth Procedural 
       expect(withHearthsRec.counts).toEqual(baseRec.counts);
     }
 
-    // 4j. R2 [P1-2] Isolated optional getter throws do NOT wipe valid hearths; throwing turnsRemaining
-    //     on 'kindled' downgrades cleanly to 'embers' without dropping the plinth!
+    // 4j. [WORLD-AUD-44.2] Unused optional getter throws do NOT wipe valid hearths, while throwing
+    //     active getters (turnsRemaining on 'kindled') fail closed and tombstone the hostile hearth!
     const makeThrowingPropHearth = (
       base: CourtyardHearthRenderItem,
       throwingProps: readonly string[],
@@ -1816,6 +1816,15 @@ describe('Commit 210B — 1F「残灯石炉」Courtyard Stone Hearth Procedural 
       refEmbersRec.ops,
     );
 
+    const refClean03Rec = createRecordingCtx();
+    drawDungeonViewport(
+      refClean03Rec.ctx,
+      build1FDungeonView({ floor: 1, courtyardHearths: [] }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.3,
+      { skipPlayerToken: true },
+    );
     const kindledThrowingTurnsRec = createRecordingCtx();
     drawDungeonViewport(
       kindledThrowingTurnsRec.ctx,
@@ -1832,8 +1841,8 @@ describe('Commit 210B — 1F「残灯石炉」Courtyard Stone Hearth Procedural 
     );
     expect(
       kindledThrowingTurnsRec.ops,
-      'throwing turnsRemaining on kindled fails closed to embers without wiping plinth',
-    ).toEqual(refEmbersRec.ops);
+      'throwing turnsRemaining on kindled fails closed and tombstones the hostile hearth',
+    ).toEqual(refClean03Rec.ops);
 
     // 4k. R2 [P1-3] Throwing sibling cell.x/cell.y inside drawCourtyardHearthFogPass clip loop
     //     survives cleanly with saveDepth === 0 and still renders valid hearths!

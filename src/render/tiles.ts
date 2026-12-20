@@ -3641,6 +3641,50 @@ function hasSafeGridCells(
   }
 }
 
+const MAX_SAFE_CELL_LIST_LENGTH = 1_000_000;
+
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readSafeBoundedArrayLength(
+  list: readonly unknown[] | null | undefined,
+  maxLength: number,
+): number {
+  if (!isSafeArray(list)) {
+    return 0;
+  }
+  try {
+    const len: unknown = list.length;
+    return typeof len === 'number' && Number.isInteger(len) && len > 0 && len <= maxLength
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readSafeDungeonCellsLength(rawCells: unknown): number {
+  if (!isSafeArray(rawCells)) {
+    return -1;
+  }
+  try {
+    const len: unknown = rawCells.length;
+    return typeof len === 'number' &&
+      Number.isInteger(len) &&
+      len >= 0 &&
+      len <= MAX_SAFE_CELL_LIST_LENGTH
+      ? len
+      : -1;
+  } catch {
+    return -1;
+  }
+}
+
 function readSafeCellListLength(
   cells: readonly unknown[] | null | undefined,
 ): number {
@@ -3649,7 +3693,12 @@ function readSafeCellListLength(
   }
   try {
     const len: unknown = cells.length;
-    return typeof len === 'number' && Number.isSafeInteger(len) && len > 0 ? len : 0;
+    return typeof len === 'number' &&
+      Number.isInteger(len) &&
+      len > 0 &&
+      len <= MAX_SAFE_CELL_LIST_LENGTH
+      ? len
+      : 0;
   } catch {
     return 0;
   }
@@ -6495,29 +6544,118 @@ function computeDungeonStaticSignature(
   dungeon: DungeonRenderView,
   hasValidPlayer: boolean,
   deferredSealMask: readonly boolean[] | null = null,
+  snappedFloor?: FloorNumber,
+  snappedGridWidth?: number,
+  snappedGridHeight?: number,
+  snappedPlayerX?: number,
+  snappedPlayerY?: number,
+  snappedCells?: readonly DungeonRenderCell[],
+  snappedCellsLen?: number,
 ): DungeonStaticSignature {
-  const cells =
-    dungeon.cells !== null &&
-    dungeon.cells !== undefined &&
-    typeof dungeon.cells.length === 'number'
-      ? dungeon.cells
-      : EMPTY_RENDER_CELLS;
-  const resolvedFloor = resolveFloorNumber(dungeon.floor);
+  let cells: readonly DungeonRenderCell[] = EMPTY_RENDER_CELLS;
+  let cellsLen = 0;
+  if (snappedCells !== undefined && snappedCellsLen !== undefined) {
+    cells = snappedCells;
+    cellsLen = snappedCellsLen;
+  } else {
+    let rawCells: unknown;
+    try {
+      rawCells = dungeon.cells;
+    } catch {
+      rawCells = undefined;
+    }
+    const safeLen = readSafeDungeonCellsLength(rawCells);
+    if (safeLen > 0) {
+      cells = rawCells as readonly DungeonRenderCell[];
+      cellsLen = safeLen;
+    }
+  }
+
+  let resolvedFloor: FloorNumber;
+  if (snappedFloor !== undefined) {
+    resolvedFloor = snappedFloor;
+  } else {
+    let rawFloor: unknown;
+    try {
+      rawFloor = dungeon.floor;
+    } catch {
+      rawFloor = undefined;
+    }
+    resolvedFloor = resolveFloorNumber(rawFloor as FloorNumber | undefined);
+  }
+
+  let gridWidth: number;
+  if (snappedGridWidth !== undefined) {
+    gridWidth = snappedGridWidth;
+  } else {
+    let rawW: unknown;
+    try {
+      rawW = dungeon.width;
+    } catch {
+      rawW = Number.NaN;
+    }
+    gridWidth = typeof rawW === 'number' ? rawW : Number.NaN;
+  }
+
+  let gridHeight: number;
+  if (snappedGridHeight !== undefined) {
+    gridHeight = snappedGridHeight;
+  } else {
+    let rawH: unknown;
+    try {
+      rawH = dungeon.height;
+    } catch {
+      rawH = Number.NaN;
+    }
+    gridHeight = typeof rawH === 'number' ? rawH : Number.NaN;
+  }
+
+  let playerX: number;
+  if (snappedPlayerX !== undefined) {
+    playerX = snappedPlayerX;
+  } else if (hasValidPlayer) {
+    let rawPx: unknown;
+    try {
+      rawPx = dungeon.playerX;
+    } catch {
+      rawPx = Number.NaN;
+    }
+    playerX = typeof rawPx === 'number' ? rawPx : Number.NaN;
+  } else {
+    playerX = Number.NaN;
+  }
+
+  let playerY: number;
+  if (snappedPlayerY !== undefined) {
+    playerY = snappedPlayerY;
+  } else if (hasValidPlayer) {
+    let rawPy: unknown;
+    try {
+      rawPy = dungeon.playerY;
+    } catch {
+      rawPy = Number.NaN;
+    }
+    playerY = typeof rawPy === 'number' ? rawPy : Number.NaN;
+  } else {
+    playerY = Number.NaN;
+  }
+
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
   h1 = Math.imul(h1 ^ resolvedFloor, 0x01000193);
   h2 = Math.imul(h2 ^ (resolvedFloor + 0x517cc1b7), 0x85ebca6b);
-  h1 = Math.imul(h1 ^ dungeon.width, 0x01000193);
-  h2 = Math.imul(h2 ^ (dungeon.width + 0x517cc1b7), 0x85ebca6b);
-  h1 = Math.imul(h1 ^ dungeon.height, 0x01000193);
-  h2 = Math.imul(h2 ^ (dungeon.height + 0x517cc1b7), 0x85ebca6b);
-  h1 = Math.imul(h1 ^ cells.length, 0x01000193);
-  h2 = Math.imul(h2 ^ (cells.length + 0x517cc1b7), 0x85ebca6b);
+  h1 = Math.imul(h1 ^ gridWidth, 0x01000193);
+  h2 = Math.imul(h2 ^ (gridWidth + 0x517cc1b7), 0x85ebca6b);
+  h1 = Math.imul(h1 ^ gridHeight, 0x01000193);
+  h2 = Math.imul(h2 ^ (gridHeight + 0x517cc1b7), 0x85ebca6b);
+  h1 = Math.imul(h1 ^ cellsLen, 0x01000193);
+  h2 = Math.imul(h2 ^ (cellsLen + 0x517cc1b7), 0x85ebca6b);
 
-  const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
-  const py = hasValidPlayer ? Math.round(dungeon.playerY) : -1;
+  const validPlayer = hasValidPlayer && Number.isFinite(playerX) && Number.isFinite(playerY);
+  const px = validPlayer ? Math.round(playerX) : -1;
+  const py = validPlayer ? Math.round(playerY) : -1;
   let playerFogHidden = false;
-  for (let i = 0; i < cells.length; i += 1) {
+  for (let i = 0; i < cellsLen; i += 1) {
     let cx = Number.NaN;
     let cy = Number.NaN;
     let walkable = false;
@@ -6531,8 +6669,13 @@ function computeDungeonStaticSignature(
       if (cell === undefined || cell === null || typeof cell !== 'object') {
         continue;
       }
-      cx = cell.x;
-      cy = cell.y;
+      const rawX: unknown = cell.x;
+      const rawY: unknown = cell.y;
+      if (typeof rawX !== 'number' || typeof rawY !== 'number') {
+        continue;
+      }
+      cx = rawX;
+      cy = rawY;
       walkable = Boolean(cell.walkable);
       fog = normalizeFogState(cell.fog);
       marker = cell.marker;
@@ -6549,8 +6692,8 @@ function computeDungeonStaticSignature(
       cx,
       cy,
       deferredSealMask,
-      dungeon.width,
-      dungeon.height,
+      gridWidth,
+      gridHeight,
     );
     const packed =
       (encodeFramingMarkerCode(framingMarker) << 29) |
@@ -6574,16 +6717,13 @@ function computeDungeonStaticSignature(
     ) {
       // Mix full IEEE-754 float64 coordinate bits + kind tag so negative, >511, fractional,
       // infinite, or NaN coordinates never collide under the 9-bit fast-path truncation.
-      const xKind =
-        typeof cx === 'number' ? (Number.isFinite(cx) ? 1 : Number.isNaN(cx) ? 2 : 3) : 4;
-      const yKind =
-        typeof cy === 'number' ? (Number.isFinite(cy) ? 1 : Number.isNaN(cy) ? 2 : 3) : 4;
+      const xKind = Number.isFinite(cx) ? 1 : Number.isNaN(cx) ? 2 : 3;
+      const yKind = Number.isFinite(cy) ? 1 : Number.isNaN(cy) ? 2 : 3;
       const extTag = 0x27d4eb2d ^ (xKind << 3) ^ yKind;
       h1 = Math.imul(h1 ^ extTag, 0x01000193);
       h2 = Math.imul(h2 ^ (extTag + 0x517cc1b7), 0x85ebca6b);
 
-      SCRATCH_COORD_F64[0] =
-        typeof cx === 'number' ? (Number.isNaN(cx) ? Number.NaN : cx === 0 ? 0 : cx) : Number.NaN;
+      SCRATCH_COORD_F64[0] = Number.isNaN(cx) ? Number.NaN : cx === 0 ? 0 : cx;
       const xLo = SCRATCH_COORD_U32[0] ?? 0;
       const xHi = SCRATCH_COORD_U32[1] ?? 0;
       h1 = Math.imul(h1 ^ xLo, 0x01000193);
@@ -6591,8 +6731,7 @@ function computeDungeonStaticSignature(
       h1 = Math.imul(h1 ^ xHi, 0x01000193);
       h2 = Math.imul(h2 ^ (xHi + 0x517cc1b7), 0x85ebca6b);
 
-      SCRATCH_COORD_F64[0] =
-        typeof cy === 'number' ? (Number.isNaN(cy) ? Number.NaN : cy === 0 ? 0 : cy) : Number.NaN;
+      SCRATCH_COORD_F64[0] = Number.isNaN(cy) ? Number.NaN : cy === 0 ? 0 : cy;
       const yLo = SCRATCH_COORD_U32[0] ?? 0;
       const yHi = SCRATCH_COORD_U32[1] ?? 0;
       h1 = Math.imul(h1 ^ yLo, 0x01000193);
@@ -6600,17 +6739,17 @@ function computeDungeonStaticSignature(
       h1 = Math.imul(h1 ^ yHi, 0x01000193);
       h2 = Math.imul(h2 ^ (yHi + 0x517cc1b7), 0x85ebca6b);
     }
-    if (hasValidPlayer && cx === px && cy === py) {
+    if (validPlayer && cx === px && cy === py) {
       playerFogHidden = !isRevealedFog(fog);
     }
   }
   SCRATCH_STATIC_SIGNATURE.floor = resolvedFloor;
   SCRATCH_STATIC_SIGNATURE.h1 = h1 >>> 0;
   SCRATCH_STATIC_SIGNATURE.h2 = h2 >>> 0;
-  SCRATCH_STATIC_SIGNATURE.width = dungeon.width;
-  SCRATCH_STATIC_SIGNATURE.height = dungeon.height;
-  SCRATCH_STATIC_SIGNATURE.cellCount = cells.length;
-  SCRATCH_STATIC_SIGNATURE.showPlayerLight = hasValidPlayer && !playerFogHidden;
+  SCRATCH_STATIC_SIGNATURE.width = gridWidth;
+  SCRATCH_STATIC_SIGNATURE.height = gridHeight;
+  SCRATCH_STATIC_SIGNATURE.cellCount = cellsLen;
+  SCRATCH_STATIC_SIGNATURE.showPlayerLight = validPlayer && !playerFogHidden;
   return SCRATCH_STATIC_SIGNATURE;
 }
 
@@ -9182,6 +9321,10 @@ function tryIncrementalStaticPatch(
   sigInfo: DungeonStaticSignature | null,
   corrodeTideMask: readonly boolean[] | null,
   sameContentRef: boolean,
+  snappedPlayerX: number,
+  snappedPlayerY: number,
+  cells: readonly DungeonRenderCell[],
+  cellsLen: number,
 ): IncrementalStaticPatchResult {
   const floor = prevCache.floor;
   const deferOverlayFloorSeals = shouldDeferFloorAmbientStaticSeals(floor);
@@ -9433,8 +9576,8 @@ function tryIncrementalStaticPatch(
         }
       }
 
-      const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
-      const py = hasValidPlayer ? Math.round(dungeon.playerY) : -1;
+      const px = hasValidPlayer ? Math.round(snappedPlayerX) : -1;
+      const py = hasValidPlayer ? Math.round(snappedPlayerY) : -1;
       let patchPlayerFogRevealed = true;
       if (hasValidPlayer && px >= 0 && px < gridWidth && py >= 0 && py < gridHeight) {
         const pState = prevStates[py * gridWidth + px] ?? 0;
@@ -9452,12 +9595,6 @@ function tryIncrementalStaticPatch(
     nextStates.fill(0);
 
     let onScreenNonHiddenCount = 0;
-    const cells =
-      dungeon.cells !== null &&
-      dungeon.cells !== undefined &&
-      typeof dungeon.cells.length === 'number'
-        ? dungeon.cells
-        : EMPTY_RENDER_CELLS;
 
     const computeSigInline = sigInfo === null;
     let h1 = 0x811c9dc5;
@@ -9469,16 +9606,16 @@ function tryIncrementalStaticPatch(
       h2 = Math.imul(h2 ^ (gridWidth + 0x517cc1b7), 0x85ebca6b);
       h1 = Math.imul(h1 ^ gridHeight, 0x01000193);
       h2 = Math.imul(h2 ^ (gridHeight + 0x517cc1b7), 0x85ebca6b);
-      h1 = Math.imul(h1 ^ cells.length, 0x01000193);
-      h2 = Math.imul(h2 ^ (cells.length + 0x517cc1b7), 0x85ebca6b);
+      h1 = Math.imul(h1 ^ cellsLen, 0x01000193);
+      h2 = Math.imul(h2 ^ (cellsLen + 0x517cc1b7), 0x85ebca6b);
     }
 
-    const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
-    const py = hasValidPlayer ? Math.round(dungeon.playerY) : -1;
+    const px = hasValidPlayer ? Math.round(snappedPlayerX) : -1;
+    const py = hasValidPlayer ? Math.round(snappedPlayerY) : -1;
     let playerFogHidden = false;
     let validCellCount = 0;
 
-    for (let i = 0; i < cells.length; i += 1) {
+    for (let i = 0; i < cellsLen; i += 1) {
       let cell: DungeonRenderCell | undefined;
       let cx = Number.NaN;
       let cy = Number.NaN;
@@ -9493,9 +9630,14 @@ function tryIncrementalStaticPatch(
         if (raw === undefined || raw === null || typeof raw !== 'object') {
           continue;
         }
+        const rawX: unknown = raw.x;
+        const rawY: unknown = raw.y;
+        if (typeof rawX !== 'number' || typeof rawY !== 'number') {
+          continue;
+        }
         cell = raw;
-        cx = raw.x;
-        cy = raw.y;
+        cx = rawX;
+        cy = rawY;
         walkable = Boolean(raw.walkable);
         fog = normalizeFogState(raw.fog);
         marker = raw.marker;
@@ -9663,7 +9805,7 @@ function tryIncrementalStaticPatch(
         prevCache.sigH2 = h2 >>> 0;
         prevCache.sigWidth = gridWidth;
         prevCache.sigHeight = gridHeight;
-        prevCache.sigCellCount = cells.length;
+        prevCache.sigCellCount = cellsLen;
       }
       prevCache.originX = effectiveOriginX;
       prevCache.originY = effectiveOriginY;
@@ -10305,7 +10447,7 @@ function tryIncrementalStaticPatch(
       prevCache.sigH2 = h2 >>> 0;
       prevCache.sigWidth = gridWidth;
       prevCache.sigHeight = gridHeight;
-      prevCache.sigCellCount = cells.length;
+      prevCache.sigCellCount = cellsLen;
     }
     prevCache.originX = effectiveOriginX;
     prevCache.originY = effectiveOriginY;
@@ -12439,10 +12581,12 @@ function collectVisiblePatrolLanterns(
   cellLookup: AnyCellLookup | null = null,
   playerGridX?: number,
   playerGridY?: number,
+  preSnappedAllCellsLen?: number,
 ): void {
   SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
-  const rawLanternsLen = readSafeCellListLength(rawLanterns);
-  const allCellsLen = readSafeCellListLength(allCells);
+  const rawLanternsLen = readSafeBoundedArrayLength(rawLanterns, MAX_PATROL_LANTERN_POOL);
+  const allCellsLen =
+    preSnappedAllCellsLen !== undefined ? preSnappedAllCellsLen : readSafeCellListLength(allCells);
   if (
     rawLanterns === undefined ||
     rawLanterns === null ||
@@ -12888,11 +13032,13 @@ function collectRenderSteleBraziers(
   viewportWidth: number,
   viewportHeight: number,
   cellLookup: AnyCellLookup | null = null,
+  preSnappedAllCellsLen?: number,
 ): void {
   SCRATCH_RENDER_STELE_BRAZIERS.length = 0;
   SCRATCH_LIT_BRAZIER_LIGHTS.length = 0;
-  const rawBraziersLen = readSafeCellListLength(rawBraziers);
-  const allCellsLen = readSafeCellListLength(allCells);
+  const rawBraziersLen = readSafeBoundedArrayLength(rawBraziers, MAX_STELE_BRAZIER_POOL);
+  const allCellsLen =
+    preSnappedAllCellsLen !== undefined ? preSnappedAllCellsLen : readSafeCellListLength(allCells);
   if (
     rawBraziers === undefined ||
     rawBraziers === null ||
@@ -14072,6 +14218,7 @@ function collectRenderCourtyardHearths(
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: Map<number | string, number> | null = null,
   preSnappedLookupMeta: readonly number[] | null = null,
+  preSnappedAllCellsLen?: number,
 ): void {
   SCRATCH_RENDER_COURTYARD_HEARTHS.length = 0;
   SCRATCH_ACTIVE_HEARTH_LIGHTS.length = 0;
@@ -14085,7 +14232,8 @@ function collectRenderCourtyardHearths(
     return;
   }
   const rawHearthsLen = readSafeCellListLength(rawHearths);
-  const allCellsLen = readSafeCellListLength(allCells);
+  const allCellsLen =
+    preSnappedAllCellsLen !== undefined ? preSnappedAllCellsLen : readSafeCellListLength(allCells);
   if (
     rawHearthsLen === 0 ||
     rawHearthsLen > MAX_COURTYARD_HEARTH_INPUT ||
@@ -14155,6 +14303,7 @@ function collectRenderCourtyardHearths(
 
     let effectiveState: CourtyardHearthRenderState = rawState;
     let activeLightRadius = 0;
+    let fieldReadFailed = false;
     if (rawState === 'kindled') {
       let turnsOk = false;
       try {
@@ -14166,45 +14315,59 @@ function collectRenderCourtyardHearths(
             Math.floor(rawTurnsRemaining) > 0 &&
             Number.isSafeInteger(Math.floor(rawTurnsRemaining)));
       } catch {
-        turnsOk = false;
+        fieldReadFailed = true;
       }
-      if (!turnsOk) {
-        effectiveState = 'embers';
-      }
-      if (effectiveState === 'kindled') {
-        let rawKindledRadius: unknown;
-        try {
-          rawKindledRadius = itemRef.kindledRadius;
-        } catch {
-          rawKindledRadius = undefined;
+      if (!fieldReadFailed) {
+        if (!turnsOk) {
+          effectiveState = 'embers';
         }
-        activeLightRadius =
-          typeof rawKindledRadius === 'number' && Number.isFinite(rawKindledRadius)
-            ? Math.max(1, Math.min(8, rawKindledRadius))
-            : 5;
-      } else {
-        let rawEmberRadius: unknown;
-        try {
-          rawEmberRadius = itemRef.emberRadius;
-        } catch {
-          rawEmberRadius = undefined;
+        if (effectiveState === 'kindled') {
+          let rawKindledRadius: unknown;
+          try {
+            rawKindledRadius = itemRef.kindledRadius;
+          } catch {
+            fieldReadFailed = true;
+          }
+          if (!fieldReadFailed) {
+            activeLightRadius =
+              typeof rawKindledRadius === 'number' && Number.isFinite(rawKindledRadius)
+                ? Math.max(1, Math.min(8, rawKindledRadius))
+                : 5;
+          }
+        } else {
+          let rawEmberRadius: unknown;
+          try {
+            rawEmberRadius = itemRef.emberRadius;
+          } catch {
+            fieldReadFailed = true;
+          }
+          if (!fieldReadFailed) {
+            activeLightRadius =
+              typeof rawEmberRadius === 'number' && Number.isFinite(rawEmberRadius)
+                ? Math.max(1, Math.min(4, rawEmberRadius))
+                : 2;
+          }
         }
-        activeLightRadius =
-          typeof rawEmberRadius === 'number' && Number.isFinite(rawEmberRadius)
-            ? Math.max(1, Math.min(4, rawEmberRadius))
-            : 2;
       }
     } else if (rawState === 'embers') {
       let rawEmberRadius: unknown;
       try {
         rawEmberRadius = itemRef.emberRadius;
       } catch {
-        rawEmberRadius = undefined;
+        fieldReadFailed = true;
       }
-      activeLightRadius =
-        typeof rawEmberRadius === 'number' && Number.isFinite(rawEmberRadius)
-          ? Math.max(1, Math.min(4, rawEmberRadius))
-          : 2;
+      if (!fieldReadFailed) {
+        activeLightRadius =
+          typeof rawEmberRadius === 'number' && Number.isFinite(rawEmberRadius)
+            ? Math.max(1, Math.min(4, rawEmberRadius))
+            : 2;
+      }
+    }
+    if (fieldReadFailed) {
+      // Fail-closed last-wins tombstone matching collectRenderSteleBraziers & itemRef.state.
+      removeCourtyardHearthByCoord(SCRATCH_RENDER_COURTYARD_HEARTHS, gx, gy);
+      removeCourtyardHearthByCoord(SCRATCH_ACTIVE_HEARTH_LIGHTS, gx, gy);
+      continue;
     }
 
     const onScreenBeacon =
@@ -15127,7 +15290,13 @@ function isTileDispelledByLitBrazier(
   steleBraziersLen?: number,
 ): boolean {
   const len =
-    steleBraziersLen !== undefined ? steleBraziersLen : readSafeCellListLength(steleBraziers);
+    steleBraziersLen !== undefined
+      ? Number.isInteger(steleBraziersLen) &&
+        steleBraziersLen > 0 &&
+        steleBraziersLen <= MAX_STELE_BRAZIER_POOL
+        ? steleBraziersLen
+        : 0
+      : readSafeBoundedArrayLength(steleBraziers, MAX_STELE_BRAZIER_POOL);
   if (steleBraziers === undefined || steleBraziers === null || len === 0) {
     return false;
   }
@@ -16467,7 +16636,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
   ) {
     return;
   }
-  const steleBraziersLen = readSafeCellListLength(steleBraziers);
+  const steleBraziersLen = readSafeBoundedArrayLength(steleBraziers, MAX_STELE_BRAZIER_POOL);
 
   const maxDriftX = tileSize * 0.42;
   const maxDriftY = tileSize * 0.08;
@@ -17663,7 +17832,7 @@ function collectSealCourtVisiblePatrolLanterns(
   playerGridY: number | undefined,
   visibleDedupXY: readonly number[] | null = null,
 ): void {
-  const patrolCount = readSafeCellListLength(patrolLanterns);
+  const patrolCount = readSafeBoundedArrayLength(patrolLanterns, MAX_PATROL_LANTERN_POOL);
   if (patrolCount === 0 || patrolLanterns === undefined || patrolLanterns === null) {
     return;
   }
@@ -24784,7 +24953,7 @@ function drawSealCourtCadenceOverlayInternal(
     return;
   }
   const activeLanternLen = readSafeCellListLength(activeLanternCells);
-  const patrolLen = readSafeCellListLength(patrolLanterns);
+  const patrolLen = readSafeBoundedArrayLength(patrolLanterns, MAX_PATROL_LANTERN_POOL);
 
   if (
     viewportWidth !== undefined &&
@@ -28337,15 +28506,58 @@ export function drawDungeonViewport(
     return;
   }
 
-  const cells =
-    dungeon.cells !== null &&
-    dungeon.cells !== undefined &&
-    typeof dungeon.cells.length === 'number'
-      ? dungeon.cells
-      : EMPTY_RENDER_CELLS;
+  let rawFloor: unknown;
+  try {
+    rawFloor = dungeon.floor;
+  } catch {
+    rawFloor = undefined;
+  }
+  const resolvedFloor = resolveFloorNumber(rawFloor as FloorNumber | undefined);
+
+  let rawGridWidth: unknown;
+  try {
+    rawGridWidth = dungeon.width;
+  } catch {
+    rawGridWidth = Number.NaN;
+  }
+  const gridWidth = typeof rawGridWidth === 'number' ? rawGridWidth : Number.NaN;
+
+  let rawGridHeight: unknown;
+  try {
+    rawGridHeight = dungeon.height;
+  } catch {
+    rawGridHeight = Number.NaN;
+  }
+  const gridHeight = typeof rawGridHeight === 'number' ? rawGridHeight : Number.NaN;
+
+  let rawPlayerX: unknown;
+  try {
+    rawPlayerX = dungeon.playerX;
+  } catch {
+    rawPlayerX = Number.NaN;
+  }
+  const playerX = typeof rawPlayerX === 'number' ? rawPlayerX : Number.NaN;
+
+  let rawPlayerY: unknown;
+  try {
+    rawPlayerY = dungeon.playerY;
+  } catch {
+    rawPlayerY = Number.NaN;
+  }
+  const playerY = typeof rawPlayerY === 'number' ? rawPlayerY : Number.NaN;
+
+  let rawCells: unknown;
+  try {
+    rawCells = dungeon.cells;
+  } catch {
+    rawCells = undefined;
+  }
+  const snappedCellsLen = readSafeDungeonCellsLength(rawCells);
+  const cells: readonly DungeonRenderCell[] =
+    snappedCellsLen > 0 ? (rawCells as readonly DungeonRenderCell[]) : EMPTY_RENDER_CELLS;
+  const cellsLen = snappedCellsLen > 0 ? snappedCellsLen : 0;
 
   const t = normalizeTime(timeSec);
-  const resolvedFloor = resolveFloorNumber(dungeon.floor);
   const deferOverlayFloorSeals = shouldDeferFloorAmbientStaticSeals(resolvedFloor);
   const theme = getFloorTheme(resolvedFloor);
 
@@ -28362,10 +28574,10 @@ export function drawDungeonViewport(
     }
 
     if (
-      !Number.isFinite(dungeon.width) ||
-      !Number.isFinite(dungeon.height) ||
-      dungeon.width <= 0 ||
-      dungeon.height <= 0
+      !Number.isFinite(gridWidth) ||
+      !Number.isFinite(gridHeight) ||
+      gridWidth <= 0 ||
+      gridHeight <= 0
     ) {
       ctx.fillStyle = theme.palette.abyssBg;
       ctx.fillRect(0, 0, width, height);
@@ -28374,23 +28586,23 @@ export function drawDungeonViewport(
     }
 
   const rawTileSize = Math.floor(
-    Math.min((width * 0.72) / dungeon.width, (height * 0.76) / dungeon.height),
+    Math.min((width * 0.72) / gridWidth, (height * 0.76) / gridHeight),
   );
   const tileSize = Math.max(48, Math.min(64, rawTileSize));
 
-  const hasValidPlayer = Number.isFinite(dungeon.playerX) && Number.isFinite(dungeon.playerY);
+  const hasValidPlayer = Number.isFinite(playerX) && Number.isFinite(playerY);
   const focusX =
     options?.cameraX !== undefined && Number.isFinite(options.cameraX)
       ? options.cameraX
       : hasValidPlayer
-        ? dungeon.playerX
-        : (dungeon.width - 1) * 0.5;
+        ? playerX
+        : (gridWidth - 1) * 0.5;
   const focusY =
     options?.cameraY !== undefined && Number.isFinite(options.cameraY)
       ? options.cameraY
       : hasValidPlayer
-        ? dungeon.playerY
-        : (dungeon.height - 1) * 0.5;
+        ? playerY
+        : (gridHeight - 1) * 0.5;
 
   const isRestingCamera =
     Math.abs(focusX - Math.round(focusX)) < 1e-4 && Math.abs(focusY - Math.round(focusY)) < 1e-4;
@@ -28407,11 +28619,11 @@ export function drawDungeonViewport(
   const rawPlayerTileX =
     options?.playerRenderX !== undefined && Number.isFinite(options.playerRenderX)
       ? options.playerRenderX
-      : dungeon.playerX;
+      : playerX;
   const rawPlayerTileY =
     options?.playerRenderY !== undefined && Number.isFinite(options.playerRenderY)
       ? options.playerRenderY
-      : dungeon.playerY;
+      : playerY;
   const playerCx = originX + (rawPlayerTileX + 0.5) * tileSize;
   const playerCy = originY + (rawPlayerTileY + 0.5) * tileSize;
   const hasFinitePlayerScreen = Number.isFinite(playerCx) && Number.isFinite(playerCy);
@@ -28432,8 +28644,8 @@ export function drawDungeonViewport(
 
   const hasActiveCorrodeTide = resolveActiveCorrodeTideSnapshot(
     dungeon,
-    dungeon.width,
-    dungeon.height,
+    gridWidth,
+    gridHeight,
   );
   const activeCorrodeTidePhase: CorrodeTidePhase | null = hasActiveCorrodeTide
     ? SCRATCH_ACTIVE_CORRODE_TIDE.phase
@@ -28466,8 +28678,6 @@ export function drawDungeonViewport(
     canUseStaticViewportCache(ctx) &&
     Number.isFinite(Math.round(rawOriginX) + tileSize * 2) &&
     Number.isFinite(Math.round(rawOriginY) + tileSize * 2);
-  const gridWidth = dungeon.width;
-  const gridHeight = dungeon.height;
   const totalGridCells = gridWidth * gridHeight;
   const isGridEligible =
     Number.isInteger(gridWidth) &&
@@ -28483,7 +28693,11 @@ export function drawDungeonViewport(
     cachedStaticDungeon !== null &&
     cachedStaticDungeon.dungeon === dungeon &&
     cachedStaticDungeon.floor === resolvedFloor &&
-    cachedStaticDungeon.corrodeTideMask === activeCorrodeTideMask;
+    cachedStaticDungeon.corrodeTideMask === activeCorrodeTideMask &&
+    cachedStaticDungeon.sigWidth === gridWidth &&
+    cachedStaticDungeon.sigHeight === gridHeight &&
+    cachedStaticDungeon.sigCellCount === cellsLen &&
+    snappedCellsLen >= 0;
 
   // Defer static signature hashing into tryIncrementalStaticPatch's single cell pass
   // whenever the existing valid-grid static cache is directly eligible for incremental diffing.
@@ -28517,7 +28731,18 @@ export function drawDungeonViewport(
     Math.abs(originY - cachedStaticDungeon.originY) <= cachedStaticDungeon.pad;
 
   const sigInfo = canMatchStaticCacheViaSig
-    ? computeDungeonStaticSignature(dungeon, hasValidPlayer, activeCorrodeTideMask)
+    ? computeDungeonStaticSignature(
+        dungeon,
+        hasValidPlayer,
+        activeCorrodeTideMask,
+        resolvedFloor,
+        gridWidth,
+        gridHeight,
+        playerX,
+        playerY,
+        cells,
+        cellsLen,
+      )
     : null;
   const sameStaticContent =
     sameDungeonRef ||
@@ -28587,7 +28812,32 @@ export function drawDungeonViewport(
       activeCellLookup = hitCache.hasValidGrid ? null : hitCache.cellLookup;
       activeGridStates = hitCache.hasValidGrid ? hitCache.prevCellStates : null;
       activeNonGridStates = hitCache.hasValidGrid ? null : hitCache.nonGridStates;
-      showPlayerLight = hitCache.showPlayerLight;
+      if (!hasValidPlayer) {
+        showPlayerLight = false;
+      } else if (sameDungeonRef) {
+        const px = Math.round(playerX);
+        const py = Math.round(playerY);
+        let playerFogRevealed = true;
+        if (hitCache.hasValidGrid) {
+          if (px >= 0 && px < hitCache.gridWidth && py >= 0 && py < hitCache.gridHeight) {
+            const pState = hitCache.prevCellStates[py * hitCache.gridWidth + px] ?? 0;
+            if ((pState & CELL_STATE_PRESENT) !== 0) {
+              playerFogRevealed = (pState & CELL_STATE_FOG_MASK) !== 0;
+            }
+          }
+        } else if (hitCache.nonGridStates !== null) {
+          const pState = hitCache.nonGridStates.get(packCellCoord(px, py));
+          if (pState !== undefined && (pState & CELL_STATE_PRESENT) !== 0) {
+            playerFogRevealed = (pState & CELL_STATE_FOG_MASK) !== 0;
+          }
+        }
+        showPlayerLight = playerFogRevealed;
+      } else {
+        showPlayerLight = hitCache.showPlayerLight;
+      }
+      if (sameDungeonRef) {
+        hitCache.showPlayerLight = showPlayerLight;
+      }
       renderedFromCache = true;
     } else {
       if (
@@ -28805,6 +29055,10 @@ export function drawDungeonViewport(
             sigInfo,
             activeCorrodeTideMask,
             sameDungeonRef,
+            playerX,
+            playerY,
+            cells,
+            cellsLen,
           );
         } catch (err) {
           releaseTileContextCaches(staticCtx);
@@ -28973,15 +29227,15 @@ export function drawDungeonViewport(
         h2 = Math.imul(h2 ^ (gridWidth + 0x517cc1b7), 0x85ebca6b);
         h1 = Math.imul(h1 ^ gridHeight, 0x01000193);
         h2 = Math.imul(h2 ^ (gridHeight + 0x517cc1b7), 0x85ebca6b);
-        h1 = Math.imul(h1 ^ cells.length, 0x01000193);
-        h2 = Math.imul(h2 ^ (cells.length + 0x517cc1b7), 0x85ebca6b);
+        h1 = Math.imul(h1 ^ cellsLen, 0x01000193);
+        h2 = Math.imul(h2 ^ (cellsLen + 0x517cc1b7), 0x85ebca6b);
       }
 
       const targetCtx = staticCtx ?? ctx;
       let committedOffscreenCache = false;
       let releasedOffscreenCache = false;
       try {
-        for (let i = 0; i < cells.length; i += 1) {
+        for (let i = 0; i < cellsLen; i += 1) {
           let cell: DungeonRenderCell | undefined;
           let cx = Number.NaN;
           let cy = Number.NaN;
@@ -28996,9 +29250,14 @@ export function drawDungeonViewport(
             if (raw === undefined || raw === null || typeof raw !== 'object') {
               continue;
             }
+            const rawX: unknown = raw.x;
+            const rawY: unknown = raw.y;
+            if (typeof rawX !== 'number' || typeof rawY !== 'number') {
+              continue;
+            }
             cell = raw;
-            cx = raw.x;
-            cy = raw.y;
+            cx = rawX;
+            cy = rawY;
             walkable = Boolean(raw.walkable);
             fog = normalizeFogState(raw.fog);
             marker = raw.marker;
@@ -29275,8 +29534,8 @@ export function drawDungeonViewport(
           }
         }
 
-        const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
-        const py = hasValidPlayer ? Math.round(dungeon.playerY) : -1;
+        const px = hasValidPlayer ? Math.round(playerX) : -1;
+        const py = hasValidPlayer ? Math.round(playerY) : -1;
         let playerFogRevealed = true;
         if (hasValidPlayer) {
           if (validGrid) {
@@ -29366,7 +29625,7 @@ export function drawDungeonViewport(
               sigH2: h2 >>> 0,
               sigWidth: gridWidth,
               sigHeight: gridHeight,
-              sigCellCount: cells.length,
+              sigCellCount: cellsLen,
               width,
               height,
               pad,
@@ -29556,8 +29815,8 @@ export function drawDungeonViewport(
       drawCorrodeTideOverlayInternal(
         ctx,
         null,
-        dungeon.width,
-        dungeon.height,
+        gridWidth,
+        gridHeight,
         visibleWalkableCells,
         originX,
         originY,
@@ -29629,8 +29888,13 @@ export function drawDungeonViewport(
                 ) {
                   continue;
                 }
-                cx = cell.x;
-                cy = cell.y;
+                const rawCx: unknown = cell.x;
+                const rawCy: unknown = cell.y;
+                if (typeof rawCx !== 'number' || typeof rawCy !== 'number') {
+                  continue;
+                }
+                cx = rawCx;
+                cy = rawCy;
                 walkable = Boolean(cell.walkable);
                 fog = cell.fog;
                 hasLantern = Boolean(cell.hasLantern);
@@ -29712,8 +29976,8 @@ export function drawDungeonViewport(
       tileSize,
       theme,
       t,
-      hasValidPlayer ? dungeon.playerX : undefined,
-      hasValidPlayer ? dungeon.playerY : undefined,
+      hasValidPlayer ? playerX : undefined,
+      hasValidPlayer ? playerY : undefined,
       width,
       height,
       safeSteleBraziers,
@@ -29820,8 +30084,13 @@ export function drawDungeonViewport(
       if (!walkable) {
         continue;
       }
-      cx = cell.x;
-      cy = cell.y;
+      const rawCx: unknown = cell.x;
+      const rawCy: unknown = cell.y;
+      if (typeof rawCx !== 'number' || typeof rawCy !== 'number') {
+        continue;
+      }
+      cx = rawCx;
+      cy = rawCy;
       fog = normalizeFogState(cell.fog);
       if (fog !== 'visible') {
         continue;
@@ -29871,8 +30140,13 @@ export function drawDungeonViewport(
     let marker: RoomMarker = 'none';
     let hasLantern = false;
     try {
-      cx = cell.x;
-      cy = cell.y;
+      const rawCx: unknown = cell.x;
+      const rawCy: unknown = cell.y;
+      if (typeof rawCx !== 'number' || typeof rawCy !== 'number') {
+        continue;
+      }
+      cx = rawCx;
+      cy = rawCy;
       walkable = Boolean(cell.walkable);
       fog = normalizeFogState(cell.fog);
       hasLantern = Boolean(cell.hasLantern);
@@ -29923,8 +30197,13 @@ export function drawDungeonViewport(
       if (walkable) {
         continue;
       }
-      cx = cell.x;
-      cy = cell.y;
+      const rawCx: unknown = cell.x;
+      const rawCy: unknown = cell.y;
+      if (typeof rawCx !== 'number' || typeof rawCy !== 'number') {
+        continue;
+      }
+      cx = rawCx;
+      cy = rawCy;
       fog = normalizeFogState(cell.fog);
       if (fog !== 'visible') {
         continue;
@@ -29963,8 +30242,8 @@ export function drawDungeonViewport(
   collectVisiblePatrolLanterns(
     safePatrolLanterns,
     activeGridCells,
-    dungeon.width,
-    dungeon.height,
+    gridWidth,
+    gridHeight,
     cells,
     originX,
     originY,
@@ -29974,6 +30253,7 @@ export function drawDungeonViewport(
     activeCellLookup,
     hasValidPlayer ? Math.round(rawPlayerTileX) : undefined,
     hasValidPlayer ? Math.round(rawPlayerTileY) : undefined,
+    cellsLen,
   );
   if (SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0 && visibleWalkableCells.length > 0) {
     // Beacon visual radius (bob + outer aura + bronze frame + compact bail ring) stays strictly
@@ -30163,8 +30443,8 @@ export function drawDungeonViewport(
   collectRenderSteleBraziers(
     safeSteleBraziers,
     activeGridCells,
-    dungeon.width,
-    dungeon.height,
+    gridWidth,
+    gridHeight,
     cells,
     originX,
     originY,
@@ -30172,6 +30452,7 @@ export function drawDungeonViewport(
     width,
     height,
     activeCellLookup,
+    cellsLen,
   );
   if (SCRATCH_RENDER_STELE_BRAZIERS.length > 0) {
     drawSteleBrazierFogPass(
@@ -30222,6 +30503,7 @@ export function drawDungeonViewport(
       activeNonGridStates,
       activeNonGridIndex,
       activeNonGridMeta,
+      cellsLen,
     );
     if (SCRATCH_RENDER_COURTYARD_HEARTHS.length > 0) {
       drawCourtyardHearthFogPass(
@@ -30261,8 +30543,8 @@ export function drawDungeonViewport(
       tileSize,
       theme,
       t,
-      hasValidPlayer ? dungeon.playerX : undefined,
-      hasValidPlayer ? dungeon.playerY : undefined,
+      hasValidPlayer ? playerX : undefined,
+      hasValidPlayer ? playerY : undefined,
       width,
       height,
       activeGridCells,
