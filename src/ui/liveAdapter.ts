@@ -470,6 +470,8 @@ function formatTenthsPct(tenths: number): string {
   return `${(clean / 10).toFixed(1)}%`;
 }
 
+const MAX_HABITAT_FLOOR_VIEW = 99;
+
 function buildContentIndex(content?: ContentPack): ContentIndex {
   if (!isRecord(content)) return EMPTY_CONTENT_INDEX;
   const speciesById = new Map<string, SpeciesDef>();
@@ -488,8 +490,8 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     if (id.length === 0 || !Number.isFinite(floorMin) || !Number.isFinite(floorMax)) {
       return;
     }
-    const minF = Math.max(1, Math.floor(floorMin));
-    const maxF = Math.max(minF, Math.floor(floorMax));
+    const minF = Math.min(MAX_HABITAT_FLOOR_VIEW, Math.max(1, Math.floor(floorMin)));
+    const maxF = Math.min(MAX_HABITAT_FLOOR_VIEW, Math.max(minF, Math.floor(floorMax)));
     let existing = mutableHabitat.get(id);
     if (existing === undefined) {
       existing = {
@@ -647,13 +649,16 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
 
   const habitatBySpecies = new Map<string, SpeciesHabitatInfo>();
   for (const [id, info] of mutableHabitat) {
-    const floors = Array.from(info.floorSet).sort((a, b) => a - b);
-    habitatBySpecies.set(id, {
-      minFloor: floors[0] ?? info.minFloor,
-      maxFloor: floors[floors.length - 1] ?? info.maxFloor,
-      floors,
-      hasBossEncounter: info.hasBossEncounter,
-    });
+    const floors = Object.freeze(Array.from(info.floorSet).sort((a, b) => a - b));
+    habitatBySpecies.set(
+      id,
+      Object.freeze({
+        minFloor: floors[0] ?? info.minFloor,
+        maxFloor: floors[floors.length - 1] ?? info.maxFloor,
+        floors,
+        hasBossEncounter: info.hasBossEncounter,
+      }),
+    );
   }
 
   return {
@@ -1304,10 +1309,21 @@ export function resolveSpeciesDisplayName(
   if (typeof speciesId !== 'string' || speciesId.trim().length === 0) {
     return '未知异兽';
   }
-  if (content && Array.isArray(content.species)) {
-    const found = content.species.find((s) => isRecord(s) && s.id === speciesId);
-    if (found && typeof found.name === 'string' && found.name.trim().length > 0) {
-      return found.name;
+  if (isNonArrayObjectSafe(content)) {
+    const rawSpecies = readPropSafe(content, 'species');
+    const scanLen = readBoundedArrayScanLen(rawSpecies, MAX_VISUAL_SPECIES_SCAN);
+    if (scanLen > 0) {
+      const speciesArr = rawSpecies as readonly unknown[];
+      for (let i = 0; i < scanLen; i += 1) {
+        const sp = readOwnArrayElemSafe(speciesArr, i);
+        if (isNonArrayObjectSafe(sp) && readPropSafe(sp, 'id') === speciesId) {
+          const rawName = readPropSafe(sp, 'name');
+          if (typeof rawName === 'string' && rawName.trim().length > 0) {
+            return rawName;
+          }
+          break;
+        }
+      }
     }
   }
   const fromDataset = SPECIES_BY_ID.get(speciesId);
@@ -1335,12 +1351,12 @@ const VISUAL_CLAN_CACHE = new WeakMap<ContentPack, CachedVisualClanEntry>();
 
 const FALLBACK_VISUAL_CLANS: Readonly<
   Record<Clan, { readonly clan: Clan; readonly element: Element }>
-> = {
-  corrode: { clan: 'corrode', element: 'water' },
-  seal: { clan: 'seal', element: 'earth' },
-  ember: { clan: 'ember', element: 'fire' },
-  echo: { clan: 'echo', element: 'metal' },
-};
+> = Object.freeze({
+  corrode: Object.freeze({ clan: 'corrode', element: 'water' }),
+  seal: Object.freeze({ clan: 'seal', element: 'earth' }),
+  ember: Object.freeze({ clan: 'ember', element: 'fire' }),
+  echo: Object.freeze({ clan: 'echo', element: 'metal' }),
+});
 
 function isValidClan(value: unknown): value is Clan {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, value);
@@ -1555,7 +1571,7 @@ export function resolveVisualClanForSpecies(
               break;
             }
             if (typeof spId === 'string' && isValidClan(spClan) && isValidElement(spElement)) {
-              map.set(spId, { clan: spClan, element: spElement });
+              map.set(spId, Object.freeze({ clan: spClan, element: spElement }));
             }
           }
           if (cacheSafe && (isTrustedPack || areProbeNodesAlive(probeNodes))) {
@@ -1582,7 +1598,7 @@ export function resolveVisualClanForSpecies(
               const spClan = readPropSafe(sp, 'clan');
               const spElement = readPropSafe(sp, 'element');
               if (isValidClan(spClan) && isValidElement(spElement)) {
-                return { clan: spClan, element: spElement };
+                return Object.freeze({ clan: spClan, element: spElement });
               }
             }
           }
@@ -1599,7 +1615,7 @@ export function resolveVisualClanForSpecies(
             const spClan = readPropSafe(sp, 'clan');
             const spElement = readPropSafe(sp, 'element');
             if (isValidClan(spClan) && isValidElement(spElement)) {
-              return { clan: spClan, element: spElement };
+              return Object.freeze({ clan: spClan, element: spElement });
             }
           }
         }
@@ -1620,7 +1636,7 @@ export function resolveVisualClanForSpecies(
             const spClan = readPropSafe(sp, 'clan');
             const spElement = readPropSafe(sp, 'element');
             if (isValidClan(spClan) && isValidElement(spElement)) {
-              return { clan: spClan, element: spElement };
+              return Object.freeze({ clan: spClan, element: spElement });
             }
           }
         }
@@ -1628,7 +1644,7 @@ export function resolveVisualClanForSpecies(
     }
   }
   const fromDataset = SPECIES_BY_ID.get(speciesId);
-  if (fromDataset) return { clan: fromDataset.clan, element: fromDataset.element };
+  if (fromDataset) return Object.freeze({ clan: fromDataset.clan, element: fromDataset.element });
 
   const lower = speciesId.toLowerCase();
   if (lower.includes('corrode')) return FALLBACK_VISUAL_CLANS.corrode;
@@ -23188,6 +23204,29 @@ function extractCodexNotes(rawDescription: string): {
   };
 }
 
+function projectCodexDiscoveredAffixes(
+  rec: unknown,
+  index: ContentIndex,
+): readonly AffixView[] {
+  if (!isNonArrayObjectSafe(rec)) {
+    return [];
+  }
+  const rawAffixes = readPropSafe(rec, 'discoveredAffixes');
+  const scanLen = readBoundedArrayScanLen(rawAffixes, MAX_SWITCH_PASSIVE_SCAN_LEN);
+  if (scanLen <= 0) {
+    return [];
+  }
+  const affixesArr = rawAffixes as readonly unknown[];
+  const out: AffixView[] = [];
+  for (let i = 0; i < scanLen; i += 1) {
+    const rawId = readOwnArrayElemSafe(affixesArr, i);
+    if (typeof rawId === 'string') {
+      out.push(projectAffix(rawId, index));
+    }
+  }
+  return out;
+}
+
 function projectCodex(state: RunState, index: ContentIndex): CodexView {
   const rawCodex = isRecord(state.codex) ? state.codex : null;
   const codexEntries =
@@ -23216,17 +23255,25 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       rawSpRarity === 'boss'
         ? rawSpRarity
         : 'common';
-    const rec = Object.prototype.hasOwnProperty.call(codexEntries, rawSpId)
-      ? codexEntries[rawSpId]
-      : undefined;
-    const discovered = isRecord(rec) && (rec.seenCount > 0 || rec.pactedCount > 0);
+    let hasOwnEntry = false;
+    try {
+      hasOwnEntry = Object.prototype.hasOwnProperty.call(codexEntries, rawSpId);
+    } catch {
+      hasOwnEntry = false;
+    }
+    const rec = hasOwnEntry ? readPropSafe(codexEntries, rawSpId) : undefined;
+    const recObj = isNonArrayObjectSafe(rec) ? rec : null;
+    const rawSeenCount = recObj !== null ? readPropSafe(recObj, 'seenCount') : undefined;
+    const rawPactedCount = recObj !== null ? readPropSafe(recObj, 'pactedCount') : undefined;
+    const discovered =
+      (typeof rawSeenCount === 'number' && Number.isFinite(rawSeenCount) && rawSeenCount > 0) ||
+      (typeof rawPactedCount === 'number' && Number.isFinite(rawPactedCount) && rawPactedCount > 0);
     const habitat = formatHabitat(index.habitatBySpecies.get(rawSpId));
     const speciesSkills = discovered
       ? projectCodexSpeciesSkills(readPropSafe(sp, 'skillIds'), index)
       : [];
     const notes = discovered ? extractCodexNotes(spDesc) : {};
-    const discoveredAffixes =
-      isRecord(rec) && Array.isArray(rec.discoveredAffixes) ? rec.discoveredAffixes : [];
+    const signatureAffixes = projectCodexDiscoveredAffixes(recObj, index);
     const rawBaseStats = discovered ? readPropSafe(sp, 'baseStats') : undefined;
     const safeBaseStats = isNonArrayObjectSafe(rawBaseStats) ? rawBaseStats : null;
     const rawMaxHp = safeBaseStats !== null ? readPropSafe(safeBaseStats, 'maxHp') : undefined;
@@ -23239,12 +23286,10 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       clan: sanitizeClan(rawSpClan, rawSpId, index),
       element: sanitizeElement(rawSpElement, rawSpId, index),
       discovered,
-      boundCount: isRecord(rec) ? safeNonNegInt(rec.pactedCount, 0) : 0,
+      boundCount: safeNonNegInt(rawPactedCount, 0),
       rarity: spRarity,
       lore: spDesc,
-      signatureAffixes: discoveredAffixes
-        .filter((id): id is string => typeof id === 'string')
-        .map((id) => projectAffix(id, index)),
+      signatureAffixes,
       bondHint: formatBondConditionLabel(
         isNonArrayObjectSafe(rawSpBondCond)
           ? (rawSpBondCond as unknown as PactConditionDef)
@@ -23267,24 +23312,38 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     addedIds.add(rawSpId);
   }
 
-  for (const [speciesId, rec] of Object.entries(codexEntries)) {
-    if (addedIds.has(speciesId) || !isRecord(rec)) continue;
+  let extraCodexKeys: string[] = [];
+  try {
+    extraCodexKeys = Object.keys(codexEntries);
+  } catch {
+    extraCodexKeys = [];
+  }
+  const extraCodexScanLen =
+    extraCodexKeys.length > MAX_VISUAL_SPECIES_SCAN
+      ? MAX_VISUAL_SPECIES_SCAN
+      : extraCodexKeys.length;
+  for (let k = 0; k < extraCodexScanLen; k += 1) {
+    const speciesId = extraCodexKeys[k]!;
+    if (addedIds.has(speciesId)) continue;
+    const rec = readPropSafe(codexEntries, speciesId);
+    if (!isNonArrayObjectSafe(rec)) continue;
     const visual = resolveVisualClanForSpecies(speciesId);
     const datasetEntry = SPECIES_BY_ID.get(speciesId);
     const habitat = formatHabitat(index.habitatBySpecies.get(speciesId));
-    const recAffixes = Array.isArray(rec.discoveredAffixes) ? rec.discoveredAffixes : [];
+    const rawSeenCount = readPropSafe(rec, 'seenCount');
+    const rawPactedCount = readPropSafe(rec, 'pactedCount');
     entries.push({
       speciesId,
       name: resolveNameWithIndex(speciesId, index),
       clan: sanitizeClan(datasetEntry?.clan ?? visual.clan, speciesId, index),
       element: sanitizeElement(datasetEntry?.element ?? visual.element, speciesId, index),
-      discovered: rec.seenCount > 0 || rec.pactedCount > 0,
-      boundCount: safeNonNegInt(rec.pactedCount, 0),
+      discovered:
+        (typeof rawSeenCount === 'number' && Number.isFinite(rawSeenCount) && rawSeenCount > 0) ||
+        (typeof rawPactedCount === 'number' && Number.isFinite(rawPactedCount) && rawPactedCount > 0),
+      boundCount: safeNonNegInt(rawPactedCount, 0),
       rarity: datasetEntry?.rarity ?? 'common',
       lore: datasetEntry?.lore ?? '夜谱已录兽影。',
-      signatureAffixes: recAffixes
-        .filter((id): id is string => typeof id === 'string')
-        .map((id) => projectAffix(id, index)),
+      signatureAffixes: projectCodexDiscoveredAffixes(rec, index),
       bondHint: datasetEntry?.bondCondition?.description ?? null,
       ...habitat,
     });
@@ -24928,19 +24987,12 @@ function resolveEncounterMoveWalkDist(
   if (typeof startTile !== 'string') {
     return -2;
   }
-  if (startTile === 'wall' || targetTile === 'wall') {
-    return directDist;
-  }
-  if (!isWalkableDungeonTileKind(startTile) || !isWalkableDungeonTileKind(targetTile)) {
+  if (
+    (!isWalkableDungeonTileKind(startTile) && startTile !== 'wall') ||
+    (!isWalkableDungeonTileKind(targetTile) && targetTile !== 'wall')
+  ) {
     return -1;
   }
-  if (directDist <= 1) {
-    return directDist;
-  }
-  if (wallBfsScratchInUse) {
-    return -2;
-  }
-  const maxWalkDist = directDist + WALL_BFS_DETOUR_TOLERANCE;
   const minX = Math.max(0, Math.min(px, toX) - 1);
   const maxX = Math.min(width - 1, Math.max(px, toX) + 1);
   const minY = Math.max(0, Math.min(py, toY) - 1);
@@ -24952,8 +25004,24 @@ function resolveEncounterMoveWalkDist(
     return -2;
   }
   if (boxArea > WALL_BFS_BOX_CAPACITY) {
+    return -1;
+  }
+  // Real sim runs never place playerPos or encounter_moved.to on a 'wall' tile
+  // (src/sim/dungeon/movement.ts strictly requires walkable tiles). Legacy synthetic
+  // tests on github/main (onboard-funnel-and-postmortem.test.ts:1968 and
+  // r111-explore-whisper-threat-and-settlement-honesty.test.ts:142,248) inject
+  // hardcoded move coordinates onto unpatched BSP dungeons where one endpoint lands
+  // on 'wall'; preserve their contract once tile validity and boxArea bounds pass.
+  if (startTile === 'wall' || targetTile === 'wall') {
     return directDist;
   }
+  if (directDist <= 1) {
+    return directDist;
+  }
+  if (wallBfsScratchInUse) {
+    return -2;
+  }
+  const maxWalkDist = directDist + WALL_BFS_DETOUR_TOLERANCE;
 
   wallBfsVisitStamp = (wallBfsVisitStamp + 1) >>> 0;
   if (wallBfsVisitStamp === 0) {
@@ -36535,49 +36603,55 @@ function detectFinalBattleAllowFlee(
     }
   }
   const rawContent = index.content;
-  const rawContentEncounters = isRecord(rawContent) ? readPropSafe(rawContent, 'encounters') : null;
-  const contentEncounters = isSafeArray(rawContentEncounters) ? rawContentEncounters : null;
-  const rawDungeon = state.dungeon;
-  const rawDungeonEncountersCandidate = isRecord(rawDungeon) ? readPropSafe(rawDungeon, 'encounters') : null;
-  const rawDungeonEncounters = isSafeArray(rawDungeonEncountersCandidate)
-    ? rawDungeonEncountersCandidate
+  const rawContentEncounters = isNonArrayObjectSafe(rawContent)
+    ? readPropSafe(rawContent, 'encounters')
     : null;
-  const rawPlayerPos = isRecord(rawDungeon) ? rawDungeon.playerPos : null;
-  const px = isRecord(rawPlayerPos) ? rawPlayerPos.x : NaN;
-  const py = isRecord(rawPlayerPos) ? rawPlayerPos.y : NaN;
+  const contentEncScanLen = readBoundedArrayScanLen(rawContentEncounters, MAX_VISUAL_SPECIES_SCAN);
+  const rawDungeon = readPropSafe(state, 'dungeon');
+  const rawDungeonEncountersCandidate = isNonArrayObjectSafe(rawDungeon)
+    ? readPropSafe(rawDungeon, 'encounters')
+    : null;
+  const encScanLen = readBoundedArrayScanLen(
+    rawDungeonEncountersCandidate,
+    MAX_DUNGEON_NODE_SCAN_VIEW,
+  );
+  const rawPlayerPos = isNonArrayObjectSafe(rawDungeon)
+    ? readPropSafe(rawDungeon, 'playerPos')
+    : null;
+  const px = isNonArrayObjectSafe(rawPlayerPos) ? readPropSafe(rawPlayerPos, 'x') : NaN;
+  const py = isNonArrayObjectSafe(rawPlayerPos) ? readPropSafe(rawPlayerPos, 'y') : NaN;
   if (
     hasBattleGameover &&
-    rawDungeonEncounters !== null &&
+    encScanLen > 0 &&
     typeof px === 'number' &&
     Number.isFinite(px) &&
     typeof py === 'number' &&
     Number.isFinite(py) &&
-    contentEncounters !== null &&
-    contentEncounters.length > 0
+    contentEncScanLen > 0
   ) {
-    const floor = Math.max(1, safeNonNegInt(state.floor, 1));
+    const floor = Math.max(1, safeNonNegInt(readPropSafe(state, 'floor'), 1));
     let adjacentCount = 0;
     let allAdjacentDisallowEvade = true;
-    const encScanLen = readBoundedArrayScanLen(rawDungeonEncounters, MAX_DUNGEON_NODE_SCAN_VIEW);
-    const encArr = rawDungeonEncounters as readonly unknown[];
+    const encArr = rawDungeonEncountersCandidate as readonly unknown[];
+    const contentEncArr = rawContentEncounters as readonly unknown[];
     for (let i = 0; i < encScanLen; i += 1) {
       const enc = readOwnArrayElemSafe(encArr, i);
-      if (!isRecord(enc)) {
+      if (!isNonArrayObjectSafe(enc)) {
         continue;
       }
-      const encSpeciesId = enc.speciesId;
-      const encTier = enc.tier;
-      const encPos = enc.pos;
+      const encSpeciesId = readPropSafe(enc, 'speciesId');
+      const encTier = readPropSafe(enc, 'tier');
+      const encPos = readPropSafe(enc, 'pos');
       if (
-        enc.resolved === true ||
+        readPropSafe(enc, 'resolved') === true ||
         encTier === 'boss' ||
         typeof encSpeciesId !== 'string' ||
-        !isRecord(encPos)
+        !isNonArrayObjectSafe(encPos)
       ) {
         continue;
       }
-      const ex = encPos.x;
-      const ey = encPos.y;
+      const ex = readPropSafe(encPos, 'x');
+      const ey = readPropSafe(encPos, 'y');
       if (
         typeof ex !== 'number' ||
         !Number.isFinite(ex) ||
@@ -36590,15 +36664,15 @@ function detectFinalBattleAllowFlee(
       adjacentCount += 1;
       let matchedAny = false;
       let encAllNoEvade = true;
-      for (let j = 0; j < contentEncounters.length; j += 1) {
-        const entry = contentEncounters[j];
-        if (!isRecord(entry)) {
+      for (let j = 0; j < contentEncScanLen; j += 1) {
+        const entry = readOwnArrayElemSafe(contentEncArr, j);
+        if (!isNonArrayObjectSafe(entry)) {
           continue;
         }
-        const entrySpeciesId = entry.speciesId;
-        const entryTier = entry.tier;
-        const rawFloorMin = entry.floorMin;
-        const rawFloorMax = entry.floorMax;
+        const entrySpeciesId = readPropSafe(entry, 'speciesId');
+        const entryTier = readPropSafe(entry, 'tier');
+        const rawFloorMin = readPropSafe(entry, 'floorMin');
+        const rawFloorMax = readPropSafe(entry, 'floorMax');
         if (
           entrySpeciesId !== encSpeciesId ||
           entryTier !== encTier ||
@@ -36612,7 +36686,7 @@ function detectFinalBattleAllowFlee(
           continue;
         }
         matchedAny = true;
-        const entryAllowEvade = entry.allowEvade;
+        const entryAllowEvade = readPropSafe(entry, 'allowEvade');
         if (entryAllowEvade !== false) {
           encAllNoEvade = false;
           break;
@@ -36704,8 +36778,8 @@ function detectFinalBattleTier(
     return lastBattleTier;
   }
 
-  const rawDungeon = state.dungeon;
-  const hasDungeonRecord = isRecord(rawDungeon);
+  const rawDungeon = readPropSafe(state, 'dungeon');
+  const hasDungeonRecord = isNonArrayObjectSafe(rawDungeon);
 
   interface EncounterTierSnap {
     readonly id: string;
@@ -36722,7 +36796,7 @@ function detectFinalBattleTier(
       return encSnaps;
     }
     encSnaps = [];
-    const rawEncountersCandidate = hasDungeonRecord ? rawDungeon.encounters : null;
+    const rawEncountersCandidate = hasDungeonRecord ? readPropSafe(rawDungeon, 'encounters') : null;
     const len = readBoundedArrayScanLen(rawEncountersCandidate, MAX_DUNGEON_NODE_SCAN_VIEW);
     if (len <= 0) {
       return encSnaps;
@@ -36730,22 +36804,22 @@ function detectFinalBattleTier(
     const encArr = rawEncountersCandidate as readonly unknown[];
     for (let i = 0; i < len; i += 1) {
       const enc = readOwnArrayElemSafe(encArr, i);
-      if (!isRecord(enc)) {
+      if (!isNonArrayObjectSafe(enc)) {
         continue;
       }
-      const rawId = enc.id;
-      const rawTier = enc.tier;
-      const rawResolved = enc.resolved;
-      const rawSpeciesId = enc.speciesId;
-      const rawPos = enc.pos;
+      const rawId = readPropSafe(enc, 'id');
+      const rawTier = readPropSafe(enc, 'tier');
+      const rawResolved = readPropSafe(enc, 'resolved');
+      const rawSpeciesId = readPropSafe(enc, 'speciesId');
+      const rawPos = readPropSafe(enc, 'pos');
       const mappedTier = mapEncounterTierToBattleTier(rawTier);
       if (mappedTier === null) {
         continue;
       }
       const id = typeof rawId === 'string' ? rawId.trim() : '';
       const speciesId = typeof rawSpeciesId === 'string' ? rawSpeciesId.trim() : '';
-      const x = isRecord(rawPos) ? rawPos.x : NaN;
-      const y = isRecord(rawPos) ? rawPos.y : NaN;
+      const x = isNonArrayObjectSafe(rawPos) ? readPropSafe(rawPos, 'x') : NaN;
+      const y = isNonArrayObjectSafe(rawPos) ? readPropSafe(rawPos, 'y') : NaN;
       const hasPos =
         typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y);
       encSnaps.push({
@@ -36855,9 +36929,9 @@ function detectFinalBattleTier(
   if (!hasBattleGameover || !hasDungeonRecord) {
     return null;
   }
-  const rawPlayerPos = rawDungeon.playerPos;
-  const px = isRecord(rawPlayerPos) ? rawPlayerPos.x : NaN;
-  const py = isRecord(rawPlayerPos) ? rawPlayerPos.y : NaN;
+  const rawPlayerPos = readPropSafe(rawDungeon, 'playerPos');
+  const px = isNonArrayObjectSafe(rawPlayerPos) ? readPropSafe(rawPlayerPos, 'x') : NaN;
+  const py = isNonArrayObjectSafe(rawPlayerPos) ? readPropSafe(rawPlayerPos, 'y') : NaN;
   if (
     typeof px !== 'number' ||
     !Number.isFinite(px) ||
@@ -36942,11 +37016,11 @@ function detectFinalBattleTier(
       const encArr = rawContentEncounters as readonly unknown[];
       for (let i = 0; i < contentLen; i += 1) {
         const entry = readOwnArrayElemSafe(encArr, i);
-        if (!isRecord(entry)) {
+        if (!isNonArrayObjectSafe(entry)) {
           continue;
         }
-        const rawFloorMin = entry.floorMin;
-        const rawFloorMax = entry.floorMax;
+        const rawFloorMin = readPropSafe(entry, 'floorMin');
+        const rawFloorMax = readPropSafe(entry, 'floorMax');
         if (
           typeof rawFloorMin !== 'number' ||
           !Number.isFinite(rawFloorMin) ||
@@ -36957,24 +37031,22 @@ function detectFinalBattleTier(
         ) {
           continue;
         }
-        const rawEntryTier = entry.tier;
+        const rawEntryTier = readPropSafe(entry, 'tier');
         const rawEntryKind =
-          rawEntryTier === undefined ? (entry as { readonly kind?: unknown }).kind : undefined;
+          rawEntryTier === undefined ? readPropSafe(entry, 'kind') : undefined;
         const entryTier = mapContentEncounterTier(rawEntryTier, rawEntryKind);
         if (entryTier === null) {
           continue;
         }
-        const rawEntrySpeciesId = entry.speciesId;
+        const rawEntrySpeciesId = readPropSafe(entry, 'speciesId');
         const entrySpeciesId =
           typeof rawEntrySpeciesId === 'string' ? rawEntrySpeciesId.trim() : '';
-        const rawPartnerSpeciesId = entry.partnerSpeciesId;
+        const rawPartnerSpeciesId = readPropSafe(entry, 'partnerSpeciesId');
         const partnerSpeciesId =
           typeof rawPartnerSpeciesId === 'string' ? rawPartnerSpeciesId.trim() : '';
-        const rawEnemySlots = entry.enemySlots;
+        const rawEnemySlots = readPropSafe(entry, 'enemySlots');
         const rawEntryEnemies =
-          rawEnemySlots === undefined
-            ? (entry as { readonly enemies?: unknown }).enemies
-            : undefined;
+          rawEnemySlots === undefined ? readPropSafe(entry, 'enemies') : undefined;
         const slotList = isSafeArray(rawEnemySlots)
           ? rawEnemySlots
           : isSafeArray(rawEntryEnemies)
@@ -36987,10 +37059,10 @@ function detectFinalBattleTier(
           const slotLen = readBoundedArrayScanLen(slotList, MAX_SWITCH_PASSIVE_SCAN_LEN);
           for (let k = 0; k < slotLen; k += 1) {
             const slot = readOwnArrayElemSafe(slotList, k);
-            if (!isRecord(slot)) {
+            if (!isNonArrayObjectSafe(slot)) {
               continue;
             }
-            const rawSlotSpeciesId = slot.speciesId;
+            const rawSlotSpeciesId = readPropSafe(slot, 'speciesId');
             if (typeof rawSlotSpeciesId !== 'string') {
               continue;
             }
