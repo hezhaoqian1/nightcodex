@@ -176,12 +176,26 @@ describe('[R165-1][P1] combat.ts battle tracking fields (triggeredOnceKeys, brok
   ];
 
   it('bounds 2e7 sparse arrays on triggeredOnceKeys and brokenEnemyUids (< 25ms) while preserving index-0 keys across all battle actions', () => {
-    // Warm up JIT + relic index and allocate ONE pair of 20M sparse arrays (~315 MB total in V8)
-    // outside the loop so V8 large-object GC pauses do not distort step() timings.
-    step(makeBattleRunState({ seed: 165100 }), { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    // Allocate ONE pair of 20M sparse arrays (~315 MB total in V8) and warm up JIT + large-object
+    // heap once so V8 GC pauses do not distort step() timings under host load.
     const sparseOnce = new Array<string>(20_000_000);
     sparseOnce[0] = 'relic:r165_once_keep:0';
     const sparseBroken = new Array<string>(20_000_000);
+    const warmup = makeBattleRunState({ seed: 165100 });
+    sparseBroken[0] = warmup.battle!.enemies[0]!.uid;
+    step(
+      {
+        ...warmup,
+        battle: {
+          ...warmup.battle!,
+          enemyShieldBroken: true,
+          triggeredOnceKeys: sparseOnce,
+          brokenEnemyUids: sparseBroken,
+        },
+      },
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
 
     for (const action of battleActions) {
       const baseState = makeBattleRunState({
@@ -1198,6 +1212,89 @@ describe('[R165 R2 Red-Team Regressions] P1-1..3 + P2-4', () => {
         undefined,
       );
       expect(factors.conditionMet, `shield_broken must reject unsafe uid ${unsafeUid}`).toBe(false);
+    }
+  });
+
+  it('[R3 P1] sanitizeStepOutput runs sanitizeBattleTrackingFieldsState BEFORE sanitizeBattleEnemiesState on non-sim-owned battles so throwing getters cannot re-open Turn-2 legacy bypass', () => {
+    // Fresh non-sim-owned battles (JSON round-trip, no prior step()) with throwing getters on
+    // brokenEnemyUids / enemyAdvantageHitsByUid across ignored switch_active(already_active) & blocked boss flee.
+    const scenarios: readonly {
+      readonly label: string;
+      readonly field: 'brokenEnemyUids' | 'enemyAdvantageHitsByUid';
+      readonly speciesId: string;
+      readonly isBoss?: boolean;
+      readonly input: Input;
+    }[] = [
+      {
+        label: 'shield_broken + ignored switch_active(already_active)',
+        field: 'brokenEnemyUids',
+        speciesId: shieldBrokenSpeciesId,
+        input: { type: 'switch_active', memberIndex: 0 },
+      },
+      {
+        label: 'boss shield_broken + blocked boss flee',
+        field: 'brokenEnemyUids',
+        speciesId: shieldBrokenSpeciesId,
+        isBoss: true,
+        input: { type: 'flee' },
+      },
+      {
+        label: 'advantage_hits + ignored switch_active(already_active)',
+        field: 'enemyAdvantageHitsByUid',
+        speciesId: advantageHitsSpeciesId,
+        input: { type: 'switch_active', memberIndex: 0 },
+      },
+      {
+        label: 'advantage_hits + blocked boss flee',
+        field: 'enemyAdvantageHitsByUid',
+        speciesId: advantageHitsSpeciesId,
+        isBoss: true,
+        input: { type: 'flee' },
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const fresh: RunState = JSON.parse(
+        JSON.stringify(
+          makeBattleRunState({
+            seed: 165401,
+            isBoss: sc.isBoss,
+            enemySpeciesId: sc.speciesId,
+          }),
+        ),
+      ) as RunState;
+      const throwingBattle: Record<string, unknown> = {
+        ...fresh.battle!,
+        ...(sc.field === 'brokenEnemyUids' ? { enemyShieldBroken: true } : { enemyAdvantageHits: 3 }),
+      };
+      Object.defineProperty(throwingBattle, sc.field, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error(`BOOM_R3_${sc.field}`);
+        },
+      });
+
+      const outTurn1 = step(
+        { ...fresh, battle: throwingBattle as unknown as BattleState },
+        sc.input,
+        CONTENT_PACK,
+      );
+      expect(() => stateHash(outTurn1), `${sc.label} Turn-1 stateHash`).not.toThrow();
+      expect(outTurn1.battle, `${sc.label} still in battle`).not.toBeNull();
+      expect(sc.field in outTurn1.battle!, `${sc.label} must retain sanitized ${sc.field}`).toBe(true);
+      expect(outTurn1.battle![sc.field], `${sc.label} empty tracker`).toEqual(
+        sc.field === 'brokenEnemyUids' ? [] : {},
+      );
+
+      // Turn 2: attempt_pact MUST remain blocked (no legacy fallback bypass!)
+      const outTurn2 = step(outTurn1, { type: 'attempt_pact', targetIndex: 0 }, CONTENT_PACK);
+      expect(
+        outTurn2.lastEvents.some(
+          (e) => e.type === 'action_ignored' && e.reason === 'pact_condition_not_met',
+        ),
+        `${sc.label} Turn-2 attempt_pact must be blocked with pact_condition_not_met`,
+      ).toBe(true);
     }
   });
 });

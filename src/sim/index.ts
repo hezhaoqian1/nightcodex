@@ -7272,11 +7272,11 @@ function sanitizeStepOutput(state: RunState, floorHostilitySanitized = false): R
     }
   }
   if (isValidBattleObjectSafe(next.battle)) {
-    next = sanitizeBattleEnemiesState(next, undefined, true).state;
-    const cleanBattle = sanitizeBattleTrackingFieldsState(next.battle!);
+    const cleanBattle = sanitizeBattleTrackingFieldsState(next.battle);
     if (cleanBattle !== next.battle) {
       next = cloneRunStateWithOverrides(next, { battle: cleanBattle });
     }
+    next = sanitizeBattleEnemiesState(next, undefined, true).state;
   }
   const sanitizedHostility = sanitizeFloorHostility(next.floorHostility);
   const outputHostilitySanitized = !Object.is(next.floorHostility, sanitizedHostility);
