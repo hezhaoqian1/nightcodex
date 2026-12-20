@@ -1169,9 +1169,9 @@ describe('[WORLD-AUD-35.5 & 36.5][P2] setLineDash([]) reset and save/restore iso
 
 describe('[WORLD-AUD-36.1][P1] 5F Nodal Pulse non-grid dedup, fractional screen placement, and marker precedence', () => {
   it('4a. Fix A: drawDungeonViewport enables last-wins dedup on non-grid 5F views (blocks boss-exclusion bypass & boss sconce bypass)', () => {
-    // Non-grid 5F view with duplicate fractional entries on the same integer tile (2, 2):
-    // cellLookup.packed keeps both distinct float keys (2.1,2) and (1.9,2), so without
-    // deduplicate = (activeGridCells === null), Pass 2a-bell processes vault before boss and leaks a nodal pool!
+    // [R62.1] Non-grid 5F view with exact duplicate fractional entries [vault@(2.1,2), boss@(2.1,2)]:
+    // deduplicate = (activeGridCells === null) coalesces exact coord last-wins to boss (0 nodal ops),
+    // while distinct fractional siblings [vault@(2.1,2), boss@(1.9,2)] preserve vault@(2.1,2)!
     const bossOverrideView: DungeonRenderView = {
       floor: 5,
       width: 6,
@@ -1180,7 +1180,7 @@ describe('[WORLD-AUD-36.1][P1] 5F Nodal Pulse non-grid dedup, fractional screen 
       playerY: 2,
       cells: [
         makeCell(2.1, 2, { marker: 'vault', hasLantern: true }),
-        makeCell(1.9, 2, { marker: 'boss', hasLantern: false }),
+        makeCell(2.1, 2, { marker: 'boss', hasLantern: false }),
       ],
     };
 
@@ -1197,8 +1197,36 @@ describe('[WORLD-AUD-36.1][P1] 5F Nodal Pulse non-grid dedup, fractional screen 
     );
     expect(
       nodalOps,
-      'Non-grid duplicate [vault@(2.1,2), boss@(1.9,2)] must emit 0 nodal pool/bezel ops on boss tile',
+      'Non-grid exact fractional duplicate [vault@(2.1,2), boss@(2.1,2)] must emit 0 nodal pool/bezel ops on boss tile',
     ).toHaveLength(0);
+
+    const siblingRec = createRecorder();
+    drawDungeonViewport(
+      siblingRec.ctx,
+      {
+        floor: 5,
+        width: 6,
+        height: 6,
+        playerX: 2,
+        playerY: 2,
+        cells: [
+          makeCell(2.1, 2, { marker: 'vault', hasLantern: true }),
+          makeCell(1.9, 2, { marker: 'boss', hasLantern: false }),
+        ],
+      },
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.6,
+      { skipPlayerToken: true },
+    );
+    expect(
+      siblingRec.ops.filter(
+        (o) =>
+          (o.op === 'fill' && o.style === BELL_NODAL_AMETHYST_POOL) ||
+          (o.op === 'stroke' && o.style === BELL_NODAL_CHIME_FILIGREE),
+      ).length,
+      'Non-grid distinct fractional siblings [vault@(2.1,2), boss@(1.9,2)] must preserve vault@(2.1,2)',
+    ).toBeGreaterThan(0);
 
     // Same bypass for wall sconces on non-grid views: [visible sconce@(3.1,1), visible boss sconce@(2.9,1)]
     // above a non-ambient floor tile must be suppressed by last-wins dedup
