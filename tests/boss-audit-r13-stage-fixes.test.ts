@@ -928,7 +928,7 @@ describe('R13 #5 [P2] & HOURLY_BRIEF §3.2: Defeat Clears elemShift + Single-Tur
       scene.bossStageDirector.drawOverlay(rec.ctx, 1280, 720);
       const drawn = rec.texts.map((t) => t.text);
       expect(drawn.some((t) => t.includes('连破二/三阶') && t.includes('终夜归瘴'))).toBe(true);
-      expect(drawn).toContain('护盾 +136 · 速度 +4');
+      expect(drawn).toContain('护盾 +136 · 速度 +4 · 净异留弱');
       expect(drawn).toContain('五行转相 · 火→水→木（改惧金）');
     } finally {
       scene.dispose();
