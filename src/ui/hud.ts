@@ -121,6 +121,16 @@ const MINIMAP_LEGEND_TRAP = 2;
 const MINIMAP_LEGEND_ALTAR = 4;
 const MINIMAP_LEGEND_ELITE = 8;
 const MINIMAP_LEGEND_SECRET = 16;
+const MINIMAP_LEGEND_HEARTH = 32;
+
+const MAX_MINIMAP_COURTYARD_HEARTHS = 64;
+// Flat numeric stride [hx, hy, stateCode(1=dim,2=kindled,3=embers), revealed(0|1)] for 0-alloc minimap hearth sync
+const MINIMAP_HEARTH_STRIDE = 4;
+const MINIMAP_HEARTH_STATE_DIM = 1;
+const MINIMAP_HEARTH_STATE_KINDLED = 2;
+const MINIMAP_HEARTH_STATE_EMBERS = 3;
+const MINIMAP_HEARTH_DIM_STONE = '#C4D0E8';
+const MINIMAP_HEARTH_KINDLED_HALO = withAlpha(PALETTE.amberBright, 0.36);
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
@@ -148,6 +158,8 @@ const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
 
 let minimapWalkableGridScratch = new Uint8Array(0);
 const minimapMarkedCellsScratch: MinimapCellView[] = [];
+const minimapHearthsHashScratch: number[] = [];
+const minimapHearthsRenderScratch: number[] = [];
 
 const EMPTY_RELIC_COUNT_LABEL = '0 件 · 探古坛';
 const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可择一启封';
@@ -1752,6 +1764,208 @@ function drawVaultMarker(
   }
 }
 
+function collectMinimapHearthSnapshots(
+  dungeon: DungeonView,
+  cols: number,
+  rows: number,
+  out: number[],
+  preResolvedFloor?: number,
+): void {
+  out.length = 0;
+  let resolvedFloor = 0;
+  try {
+    resolvedFloor =
+      preResolvedFloor !== undefined ? preResolvedFloor : resolveFloorNumber(dungeon.floor);
+  } catch {
+    return;
+  }
+  // Strict 1F-only gate matching tiles.ts:28452 & liveAdapter.ts:13384 (0 reads of courtyardHearths on 2F..5F)
+  if (resolvedFloor !== 1) {
+    return;
+  }
+  let rawHearths: DungeonView['courtyardHearths'];
+  let isArr = false;
+  let rawLen = 0;
+  try {
+    rawHearths = dungeon.courtyardHearths;
+    if (Array.isArray(rawHearths)) {
+      isArr = true;
+      rawLen = rawHearths.length;
+    }
+  } catch {
+    return;
+  }
+  if (!isArr || !Number.isFinite(rawLen) || rawLen <= 0) {
+    return;
+  }
+  const limit = Math.min(Math.floor(rawLen), MAX_MINIMAP_COURTYARD_HEARTHS);
+  for (let i = 0; i < limit; i += 1) {
+    let rawX: unknown;
+    let rawY: unknown;
+    let rawState: unknown;
+    let stateCode = 0;
+    let coordsValid = false;
+    try {
+      const item = rawHearths![i];
+      if (item == null || typeof item !== 'object') {
+        continue;
+      }
+      rawX = item.x;
+      rawY = item.y;
+      if (
+        typeof rawX !== 'number' ||
+        typeof rawY !== 'number' ||
+        !Number.isInteger(rawX) ||
+        !Number.isInteger(rawY) ||
+        rawX < 0 ||
+        rawX >= cols ||
+        rawY < 0 ||
+        rawY >= rows
+      ) {
+        continue;
+      }
+      coordsValid = true;
+      rawState = item.state;
+      if (rawState === 'dim') {
+        stateCode = MINIMAP_HEARTH_STATE_DIM;
+      } else if (rawState === 'embers') {
+        stateCode = MINIMAP_HEARTH_STATE_EMBERS;
+      } else if (rawState === 'kindled') {
+        let turnsOk = false;
+        try {
+          const rawTurns: unknown = item.turnsRemaining;
+          if (rawTurns === undefined) {
+            turnsOk = true;
+          } else if (typeof rawTurns === 'number' && Number.isFinite(rawTurns)) {
+            const floored = Math.floor(rawTurns);
+            turnsOk = floored > 0 && Number.isSafeInteger(floored);
+          }
+        } catch {
+          turnsOk = false;
+        }
+        stateCode = turnsOk ? MINIMAP_HEARTH_STATE_KINDLED : MINIMAP_HEARTH_STATE_EMBERS;
+      }
+    } catch {
+      stateCode = 0;
+    }
+    if (!coordsValid) {
+      continue;
+    }
+    const hx = rawX as number;
+    const hy = rawY as number;
+    let existingIdx = -1;
+    for (let j = 0; j < out.length; j += MINIMAP_HEARTH_STRIDE) {
+      if (out[j] === hx && out[j + 1] === hy) {
+        existingIdx = j;
+        break;
+      }
+    }
+    if (stateCode === 0) {
+      // Last-wins tombstone: invalid duplicate at same (hx, hy) clears any earlier entry
+      if (existingIdx >= 0) {
+        const lastStart = out.length - MINIMAP_HEARTH_STRIDE;
+        if (existingIdx !== lastStart) {
+          out[existingIdx] = out[lastStart]!;
+          out[existingIdx + 1] = out[lastStart + 1]!;
+          out[existingIdx + 2] = out[lastStart + 2]!;
+          out[existingIdx + 3] = out[lastStart + 3]!;
+        }
+        out.length = lastStart;
+      }
+      continue;
+    }
+    if (existingIdx >= 0) {
+      out[existingIdx + 2] = stateCode;
+      out[existingIdx + 3] = 0;
+    } else {
+      out.push(hx, hy, stateCode, 0);
+    }
+  }
+}
+
+function drawCourtyardHearthMinimapMarker(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  stateCode: number,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(size) || size <= 0) {
+    return;
+  }
+  const r = Math.max(2.6, size * 0.36);
+  ctx.save();
+  try {
+    if (stateCode === MINIMAP_HEARTH_STATE_KINDLED) {
+      // Warm radiant halo + dark ink backing + upright bright-amber flame diamond + hot cream core
+      ctx.fillStyle = MINIMAP_HEARTH_KINDLED_HALO;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(4.4, size * 0.62), 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.amberBright;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 1.12);
+      ctx.lineTo(cx + r * 0.82, cy + r * 0.14);
+      ctx.lineTo(cx, cy + r * 0.96);
+      ctx.lineTo(cx - r * 0.82, cy + r * 0.14);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = PALETTE.textPrimary;
+      ctx.beginPath();
+      ctx.arc(cx, cy + r * 0.08, Math.max(1.2, r * 0.36), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stateCode === MINIMAP_HEARTH_STATE_EMBERS) {
+      // Dark backing + warm amber-ochre ring + glowing amber center ember pip
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = PALETTE.amberPrimary;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.86, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = PALETTE.amberBright;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(1.2, r * 0.38), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Dim unlit stone hearth: dark backing + crisp hollow moonlight-slate stone octagon rim
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      const h = r * 0.84;
+      const cut = h * 0.42;
+      ctx.strokeStyle = MINIMAP_HEARTH_DIM_STONE;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - cut, cy - h);
+      ctx.lineTo(cx + cut, cy - h);
+      ctx.lineTo(cx + h, cy - cut);
+      ctx.lineTo(cx + h, cy + cut);
+      ctx.lineTo(cx + cut, cy + h);
+      ctx.lineTo(cx - cut, cy + h);
+      ctx.lineTo(cx - h, cy + cut);
+      ctx.lineTo(cx - h, cy - cut);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  } finally {
+    ctx.restore();
+  }
+}
+
 function drawMinimapSurveyFrame(
   ctx: CanvasRenderingContext2D,
   minimapW: number,
@@ -1860,7 +2074,11 @@ function drawMinimapSurveyFrame(
   }
 }
 
-function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
+function renderMinimap(
+  canvas: HTMLCanvasElement,
+  dungeon: DungeonView,
+  preCollectedHearths?: readonly number[],
+): void {
   const { w: minimapW, h: minimapH } = getMinimapCssSize();
   const ctx = prepareCanvas(canvas, minimapW, minimapH);
   if (!ctx) {
@@ -1943,8 +2161,9 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       }
       const idx = cy * cols + cx;
 
-      if (cell.fog === 'hidden') {
-        // Hidden cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
+      const cellFog = cell.fog;
+      if (cellFog !== 'visible' && cellFog !== 'explored') {
+        // Hidden/unknown cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
         cellGrid[idx] = (cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK;
         continue;
       }
@@ -1958,7 +2177,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
 
       if (!cell.walkable) {
         const fillKind =
-          cell.fog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
+          cellFog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
         cellGrid[idx] = ((cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK) | fillKind;
         presentFillMask |= 1 << fillKind;
         continue;
@@ -1969,7 +2188,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       if (cx < minWalkableCol) minWalkableCol = cx;
       if (cx > maxWalkableCol) maxWalkableCol = cx;
 
-      if (cell.fog === 'visible') {
+      if (cellFog === 'visible') {
         hasVisibleWalkable = true;
         let packed = MINIMAP_WALK_VISIBLE | MINIMAP_FILL_FLOOR_VISIBLE;
         presentFillMask |= 1 << MINIMAP_FILL_FLOOR_VISIBLE;
@@ -2190,6 +2409,34 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       }
     }
 
+    // Pass 2b: 1F Courtyard Hearths (`dim` / `kindled` / `embers`), strictly walkable + FoW-gated on non-hidden floor cells & drawn under Player Diamond
+    let hearthsList: readonly number[];
+    if (preCollectedHearths !== undefined) {
+      hearthsList = preCollectedHearths;
+    } else {
+      collectMinimapHearthSnapshots(dungeon, cols, rows, minimapHearthsRenderScratch, resolvedFloor);
+      hearthsList = minimapHearthsRenderScratch;
+    }
+    if (hearthsList.length > 0) {
+      const hearthMarkerSize = Math.min(Math.max(9, cellSize * 1.6), 14);
+      for (let i = 0; i < hearthsList.length; i += MINIMAP_HEARTH_STRIDE) {
+        const hx = hearthsList[i]!;
+        const hy = hearthsList[i + 1]!;
+        const stateCode = hearthsList[i + 2]!;
+        if (hx < 0 || hx >= cols || hy < 0 || hy >= rows) {
+          continue;
+        }
+        // Strict walkable + FoW gate matching tiles.ts:14308: draw ONLY on explicitly present walkable visible/explored floor cells
+        const fillKind = (cellGrid[hy * cols + hx] ?? 0) & MINIMAP_FILL_KIND_MASK;
+        if (fillKind !== MINIMAP_FILL_FLOOR_EXPLORED && fillKind !== MINIMAP_FILL_FLOOR_VISIBLE) {
+          continue;
+        }
+        const hcx = offsetX + hx * cellSize + cellSize / 2;
+        const hcy = offsetY + hy * cellSize + cellSize / 2;
+        drawCourtyardHearthMinimapMarker(ctx, hcx, hcy, hearthMarkerSize, stateCode);
+      }
+    }
+
     // Pass 3: Player lantern diamond indicator (always crisp ON TOP of all markers)
     if (
       Number.isFinite(dungeon.playerX) &&
@@ -2205,6 +2452,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     }
   } finally {
     minimapMarkedCellsScratch.length = 0;
+    minimapHearthsRenderScratch.length = 0;
   }
 }
 
@@ -4034,12 +4282,13 @@ function updatePartySlot(
 
 interface LegendEntry {
   readonly label: string;
-  readonly marker: RoomMarker | 'player' | 'vault';
+  readonly marker: RoomMarker | 'player' | 'vault' | 'hearth';
   readonly conditionalVault?: boolean;
   readonly conditionalTrap?: boolean;
   readonly conditionalAltar?: boolean;
   readonly conditionalElite?: boolean;
   readonly conditionalSecret?: boolean;
+  readonly conditionalHearth?: boolean;
 }
 
 export function encodeMinimapMarkerCode(marker: string | undefined): number {
@@ -4088,10 +4337,11 @@ export function encodeMinimapMarkerCode(marker: string | undefined): number {
 
 interface MinimapCellsScanScratch {
   hash: number;
+  hearthsHash: number;
   legendFlags: number;
 }
 
-const minimapCellsScanScratch: MinimapCellsScanScratch = { hash: 0, legendFlags: 0 };
+const minimapCellsScanScratch: MinimapCellsScanScratch = { hash: 0, hearthsHash: 0, legendFlags: 0 };
 
 export function hashMinimapCells(
   cells: readonly DungeonView['cells'][number][],
@@ -4107,11 +4357,14 @@ function scanMinimapCellsInto(
   out: MinimapCellsScanScratch,
   width?: number,
   height?: number,
+  hearthScratch?: number[],
 ): void {
   let h = 0x811c9dc5;
   let legendFlags = 0;
+  const hearthLen = hearthScratch !== undefined ? hearthScratch.length : 0;
   if (!Array.isArray(cells)) {
     out.hash = h >>> 0;
+    out.hearthsHash = 0x811c9dc5;
     out.legendFlags = 0;
     return;
   }
@@ -4123,6 +4376,7 @@ function scanMinimapCellsInto(
     const totalCells = cols * rows;
     if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
       out.hash = h >>> 0;
+      out.hearthsHash = 0x811c9dc5;
       out.legendFlags = 0;
       return;
     }
@@ -4147,6 +4401,13 @@ function scanMinimapCellsInto(
     }
     const fog = c.fog;
     const fogCode = fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
+    if (hearthLen > 0) {
+      for (let k = 0; k < hearthLen; k += MINIMAP_HEARTH_STRIDE) {
+        if (hearthScratch![k] === c.x && hearthScratch![k + 1] === c.y) {
+          hearthScratch![k + 3] = fogCode !== 0 && c.walkable ? 1 : 0;
+        }
+      }
+    }
     const marker: string | undefined = c.marker;
     const markerCode =
       marker === undefined || marker === 'none' || marker === ''
@@ -4196,7 +4457,20 @@ function scanMinimapCellsInto(
     h ^= flags;
     h = Math.imul(h, 0x01000193);
   }
+  let hh = 0x811c9dc5;
+  if (hearthLen > 0) {
+    for (let k = 0; k < hearthLen; k += MINIMAP_HEARTH_STRIDE) {
+      if (hearthScratch![k + 3] === 1) {
+        legendFlags |= MINIMAP_LEGEND_HEARTH;
+        hh ^= ((hearthScratch![k]! << 16) | (hearthScratch![k + 1]! & 0xffff));
+        hh = Math.imul(hh, 0x01000193);
+        hh ^= hearthScratch![k + 2]!;
+        hh = Math.imul(hh, 0x01000193);
+      }
+    }
+  }
   out.hash = h >>> 0;
+  out.hearthsHash = hh >>> 0;
   out.legendFlags = legendFlags;
 }
 
@@ -4225,6 +4499,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '憩息', marker: 'sanctuary' },
   { label: '出口', marker: 'exit' },
   { label: '首领', marker: 'boss' },
+  { label: '残炉', marker: 'hearth', conditionalHearth: true },
   { label: '宝库', marker: 'vault', conditionalVault: true },
   { label: '机关', marker: 'trap', conditionalTrap: true },
   { label: '血契', marker: 'altar', conditionalAltar: true },
@@ -4300,6 +4575,7 @@ function releaseCanvas(canvas: HTMLCanvasElement): void {
 function buildMinimapLegend(): {
   readonly element: HTMLDivElement;
   readonly canvases: readonly HTMLCanvasElement[];
+  readonly hearthItem: HTMLSpanElement | null;
   readonly vaultItem: HTMLSpanElement | null;
   readonly trapItem: HTMLSpanElement | null;
   readonly altarItem: HTMLSpanElement | null;
@@ -4313,6 +4589,7 @@ function buildMinimapLegend(): {
     readonly marker: LegendEntry['marker'];
     readonly canvas: HTMLCanvasElement;
   }> = [];
+  let hearthItem: HTMLSpanElement | null = null;
   let vaultItem: HTMLSpanElement | null = null;
   let trapItem: HTMLSpanElement | null = null;
   let altarItem: HTMLSpanElement | null = null;
@@ -4322,7 +4599,10 @@ function buildMinimapLegend(): {
   for (const entry of MINIMAP_LEGEND_ENTRIES) {
     const item = createEl('span', 'nc-legend-item');
     item.dataset.legendMarker = entry.marker;
-    if (entry.conditionalVault) {
+    if (entry.conditionalHearth) {
+      item.hidden = true;
+      hearthItem = item;
+    } else if (entry.conditionalVault) {
       item.hidden = true;
       vaultItem = item;
     } else if (entry.conditionalTrap) {
@@ -4356,6 +4636,8 @@ function buildMinimapLegend(): {
       }
       if (pair.marker === 'player') {
         drawPlayerDiamond(ctx, 6, 6, 4.5, false);
+      } else if (pair.marker === 'hearth') {
+        drawCourtyardHearthMinimapMarker(ctx, 6, 6, 9.5, MINIMAP_HEARTH_STATE_KINDLED);
       } else if (pair.marker === 'vault') {
         drawVaultMarker(ctx, 6, 6, 11);
       } else {
@@ -4368,6 +4650,7 @@ function buildMinimapLegend(): {
   return {
     element: legend,
     canvases,
+    hearthItem,
     vaultItem,
     trapItem,
     altarItem,
@@ -4488,6 +4771,7 @@ export function mountHud(
   let lastMinimapChasing = -1;
   let lastMinimapStairsUnlocked = -1;
   let lastMinimapCellsHash = 0;
+  let lastMinimapHearthsHash = 0;
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastFloorThemeRef: FloorThemeView | undefined;
@@ -4496,6 +4780,7 @@ export function mountHud(
   let lastMinimapH = 0;
   let lastMinimapDpr = 0;
   let lastRenderedDpr = getHiDpiRatio();
+  let lastHearthLegendVisible = false;
   let lastVaultLegendVisible = false;
   let lastTrapLegendVisible = false;
   let lastAltarLegendVisible = false;
@@ -5727,6 +6012,7 @@ export function mountHud(
   const {
     element: minimapLegend,
     canvases: legendCanvases,
+    hearthItem: hearthLegendItem,
     vaultItem: vaultLegendItem,
     trapItem: trapLegendItem,
     altarItem: altarLegendItem,
@@ -13928,6 +14214,7 @@ export function mountHud(
   const matchesMinimapCache = (
     dungeon: DungeonView,
     cellsHash: number,
+    hearthsHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
   ): boolean => {
@@ -13950,6 +14237,7 @@ export function mountHud(
       safeChasing === lastMinimapChasing &&
       stairsFlag === lastMinimapStairsUnlocked &&
       cellsHash === lastMinimapCellsHash &&
+      hearthsHash === lastMinimapHearthsHash &&
       mmSize.w === lastMinimapW &&
       mmSize.h === lastMinimapH &&
       dpr === lastMinimapDpr
@@ -13959,6 +14247,7 @@ export function mountHud(
   const storeMinimapCache = (
     dungeon: DungeonView,
     cellsHash: number,
+    hearthsHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
   ): void => {
@@ -13973,6 +14262,7 @@ export function mountHud(
       dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
     lastMinimapStairsUnlocked = dungeon.stairsUnlocked === false ? 0 : 1;
     lastMinimapCellsHash = cellsHash;
+    lastMinimapHearthsHash = hearthsHash;
     lastMinimapW = mmSize.w;
     lastMinimapH = mmSize.h;
     lastMinimapDpr = dpr;
@@ -14102,14 +14392,33 @@ export function mountHud(
       lastMinimapDungeonRef = null;
       return;
     }
-    scanMinimapCellsInto(
-      lastDungeonView.cells,
-      minimapCellsScanScratch,
-      safeInt(lastDungeonView.width, 1),
-      safeInt(lastDungeonView.height, 1),
-    );
-    storeMinimapCache(lastDungeonView, minimapCellsScanScratch.hash, mmSize, dpr);
-    renderMinimap(minimapCanvas, lastDungeonView);
+    const resizeCols = safeInt(lastDungeonView.width, 1);
+    const resizeRows = safeInt(lastDungeonView.height, 1);
+    try {
+      collectMinimapHearthSnapshots(
+        lastDungeonView,
+        resizeCols,
+        resizeRows,
+        minimapHearthsHashScratch,
+      );
+      scanMinimapCellsInto(
+        lastDungeonView.cells,
+        minimapCellsScanScratch,
+        resizeCols,
+        resizeRows,
+        minimapHearthsHashScratch,
+      );
+      storeMinimapCache(
+        lastDungeonView,
+        minimapCellsScanScratch.hash,
+        minimapCellsScanScratch.hearthsHash,
+        mmSize,
+        dpr,
+      );
+      renderMinimap(minimapCanvas, lastDungeonView, minimapHearthsHashScratch);
+    } finally {
+      minimapHearthsHashScratch.length = 0;
+    }
   };
 
   const onWindowResize = (): void => {
@@ -14867,66 +15176,89 @@ export function mountHud(
         dpr === lastMinimapDpr &&
         hasRenderedMinimap;
       if (!sameRefAndViewport) {
-        // Single pass computes both the 32-bit FNV-1a cells hash AND all 5 conditional legend flags
-        scanMinimapCellsInto(
-          vm.dungeon.cells,
-          minimapCellsScanScratch,
-          safeInt(vm.dungeon.width, 1),
-          safeInt(vm.dungeon.height, 1),
-        );
-        const cellsHash = minimapCellsScanScratch.hash;
-        const legendFlags = minimapCellsScanScratch.legendFlags;
-        const hasVault = (legendFlags & MINIMAP_LEGEND_VAULT) !== 0;
-        if (hasVault !== lastVaultLegendVisible) {
-          lastVaultLegendVisible = hasVault;
-          if (vaultLegendItem !== null) {
-            vaultLegendItem.hidden = !hasVault;
+        const mmCols = safeInt(vm.dungeon.width, 1);
+        const mmRows = safeInt(vm.dungeon.height, 1);
+        try {
+          // Single pass computes 32-bit FNV-1a cells hash, revealed 1F hearth hash, AND all 6 conditional legend flags (0 extra dungeon.cells reads)
+          collectMinimapHearthSnapshots(
+            vm.dungeon,
+            mmCols,
+            mmRows,
+            minimapHearthsHashScratch,
+            safeFloor,
+          );
+          scanMinimapCellsInto(
+            vm.dungeon.cells,
+            minimapCellsScanScratch,
+            mmCols,
+            mmRows,
+            minimapHearthsHashScratch,
+          );
+          const cellsHash = minimapCellsScanScratch.hash;
+          const hearthsHash = minimapCellsScanScratch.hearthsHash;
+          const legendFlags = minimapCellsScanScratch.legendFlags;
+          const hasHearth = (legendFlags & MINIMAP_LEGEND_HEARTH) !== 0;
+          if (hasHearth !== lastHearthLegendVisible) {
+            lastHearthLegendVisible = hasHearth;
+            if (hearthLegendItem !== null) {
+              hearthLegendItem.hidden = !hasHearth;
+            }
           }
-        }
-        const hasTrap = (legendFlags & MINIMAP_LEGEND_TRAP) !== 0;
-        if (hasTrap !== lastTrapLegendVisible) {
-          lastTrapLegendVisible = hasTrap;
-          if (trapLegendItem !== null) {
-            trapLegendItem.hidden = !hasTrap;
+          const hasVault = (legendFlags & MINIMAP_LEGEND_VAULT) !== 0;
+          if (hasVault !== lastVaultLegendVisible) {
+            lastVaultLegendVisible = hasVault;
+            if (vaultLegendItem !== null) {
+              vaultLegendItem.hidden = !hasVault;
+            }
           }
-        }
-        const hasAltar = (legendFlags & MINIMAP_LEGEND_ALTAR) !== 0;
-        if (hasAltar !== lastAltarLegendVisible) {
-          lastAltarLegendVisible = hasAltar;
-          if (altarLegendItem !== null) {
-            altarLegendItem.hidden = !hasAltar;
+          const hasTrap = (legendFlags & MINIMAP_LEGEND_TRAP) !== 0;
+          if (hasTrap !== lastTrapLegendVisible) {
+            lastTrapLegendVisible = hasTrap;
+            if (trapLegendItem !== null) {
+              trapLegendItem.hidden = !hasTrap;
+            }
           }
-        }
-        const hasElite = (legendFlags & MINIMAP_LEGEND_ELITE) !== 0;
-        if (hasElite !== lastEliteLegendVisible) {
-          lastEliteLegendVisible = hasElite;
-          if (eliteLegendItem !== null) {
-            eliteLegendItem.hidden = !hasElite;
+          const hasAltar = (legendFlags & MINIMAP_LEGEND_ALTAR) !== 0;
+          if (hasAltar !== lastAltarLegendVisible) {
+            lastAltarLegendVisible = hasAltar;
+            if (altarLegendItem !== null) {
+              altarLegendItem.hidden = !hasAltar;
+            }
           }
-        }
-        const hasSecret = (legendFlags & MINIMAP_LEGEND_SECRET) !== 0;
-        if (hasSecret !== lastSecretLegendVisible) {
-          lastSecretLegendVisible = hasSecret;
-          if (secretLegendItem !== null) {
-            secretLegendItem.hidden = !hasSecret;
+          const hasElite = (legendFlags & MINIMAP_LEGEND_ELITE) !== 0;
+          if (hasElite !== lastEliteLegendVisible) {
+            lastEliteLegendVisible = hasElite;
+            if (eliteLegendItem !== null) {
+              eliteLegendItem.hidden = !hasElite;
+            }
           }
-        }
-        const visibleLegendCount =
-          6 +
-          (hasVault ? 1 : 0) +
-          (hasTrap ? 1 : 0) +
-          (hasAltar ? 1 : 0) +
-          (hasElite ? 1 : 0) +
-          (hasSecret ? 1 : 0);
-        const isDenseLegend = visibleLegendCount > 6;
-        if (isDenseLegend !== lastLegendDense) {
-          lastLegendDense = isDenseLegend;
-          setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
-        }
-        const minimapChanged = !matchesMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
-        storeMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
-        if (minimapChanged) {
-          renderMinimap(minimapCanvas, vm.dungeon);
+          const hasSecret = (legendFlags & MINIMAP_LEGEND_SECRET) !== 0;
+          if (hasSecret !== lastSecretLegendVisible) {
+            lastSecretLegendVisible = hasSecret;
+            if (secretLegendItem !== null) {
+              secretLegendItem.hidden = !hasSecret;
+            }
+          }
+          const visibleLegendCount =
+            6 +
+            (hasHearth ? 1 : 0) +
+            (hasVault ? 1 : 0) +
+            (hasTrap ? 1 : 0) +
+            (hasAltar ? 1 : 0) +
+            (hasElite ? 1 : 0) +
+            (hasSecret ? 1 : 0);
+          const isDenseLegend = visibleLegendCount > 6;
+          if (isDenseLegend !== lastLegendDense) {
+            lastLegendDense = isDenseLegend;
+            setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
+          }
+          const minimapChanged = !matchesMinimapCache(vm.dungeon, cellsHash, hearthsHash, mmSize, dpr);
+          storeMinimapCache(vm.dungeon, cellsHash, hearthsHash, mmSize, dpr);
+          if (minimapChanged) {
+            renderMinimap(minimapCanvas, vm.dungeon, minimapHearthsHashScratch);
+          }
+        } finally {
+          minimapHearthsHashScratch.length = 0;
         }
       }
     }
@@ -15388,6 +15720,7 @@ export function mountHud(
     lastMinimapChasing = -1;
     lastMinimapStairsUnlocked = -1;
     lastMinimapCellsHash = 0;
+    lastMinimapHearthsHash = 0;
     lastBindingCleared = false;
     lastBindingHeaderKey = '';
     lastBindingCodexKey = 'hidden';
@@ -15422,9 +15755,12 @@ export function mountHud(
     lastBattleTargetKey = '';
     lastDungeonView = null;
     lastMinimapDungeonRef = null;
+    minimapHearthsHashScratch.length = 0;
+    minimapHearthsRenderScratch.length = 0;
     hasRenderedParty = false;
     lastPartyUnits = [];
     lastActiveMatchupCtx = null;
+    lastHearthLegendVisible = false;
     lastVaultLegendVisible = false;
     lastTrapLegendVisible = false;
     lastAltarLegendVisible = false;

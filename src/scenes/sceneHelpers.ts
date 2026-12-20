@@ -427,7 +427,7 @@ const WUXING_COUNTER_BY_DEFENDER: Readonly<Record<ElementId, ElementId>> = {
   earth: 'wood',
 };
 
-function getWuXingCounterLabelForDefender(element: ElementId): string {
+function getWuXingCounterLabelForDefender(element: ElementId | undefined): string {
   const counterEl: ElementId =
     typeof element === 'string' &&
     Object.prototype.hasOwnProperty.call(WUXING_COUNTER_BY_DEFENDER, element)
@@ -492,6 +492,7 @@ function getWuXingAdvantageTarget(element: unknown): ElementId | undefined {
 export function findCounteringLivingEnemyElement(
   battle: BattleState | null,
   defenderElement: ElementId,
+  coachCache?: CoachReadCache,
 ): ElementId | null {
   if (!battle || getWuXingAdvantageTarget(defenderElement) === undefined) {
     return null;
@@ -501,9 +502,14 @@ export function findCounteringLivingEnemyElement(
     if (!foe || !Number.isFinite(foe.hp) || foe.hp <= 0) {
       continue;
     }
-    const foeTarget = getWuXingAdvantageTarget(foe.element);
+    const rawFoeEl =
+      coachCache !== undefined ? coachCache.getUnitElement(foe) : readSafeUnitElement(foe);
+    if (rawFoeEl === undefined) {
+      continue;
+    }
+    const foeTarget = getWuXingAdvantageTarget(rawFoeEl);
     if (foeTarget !== undefined && foeTarget === defenderElement) {
-      return foe.element;
+      return rawFoeEl;
     }
   }
   return null;
@@ -522,6 +528,8 @@ interface ResolvedWeaknessSkill {
 }
 
 const ACTIVE_SKILL_KEY_HINTS = ['J', 'K', 'L'] as const;
+const MAX_COACH_RELICS_SCAN = 64;
+const MAX_COACH_SKILL_IDS_SCAN = 64;
 const DEFAULT_FALLBACK_SKILL_IDS = ['basic_strike', 'probe_weakness'] as const;
 const PROBE_WEAKNESS_DISPLAY_NAME = '压制破绽';
 const NON_WEAKNESS_DESC_SKILL_IDS: ReadonlySet<string> = new Set(['corrode_dissolve']);
@@ -601,12 +609,241 @@ function buildSkillLookup(content?: ContentPack): ReadonlyMap<string, SkillDef> 
   return map;
 }
 
-function getEffectiveSkillIds(unit: CreatureInstance): readonly string[] {
-  const rawSkillIds = unit.skillIds;
-  if (Array.isArray(rawSkillIds) && rawSkillIds.length > 0) {
-    return rawSkillIds;
+function readSafeUnitClan(unit: CreatureInstance): CreatureInstance['clan'] | undefined {
+  try {
+    const rawClan: unknown = unit.clan;
+    return typeof rawClan === 'string' ? (rawClan as CreatureInstance['clan']) : undefined;
+  } catch {
+    return undefined;
   }
-  return DEFAULT_FALLBACK_SKILL_IDS;
+}
+
+function readSafeUnitElement(unit: CreatureInstance): ElementId | undefined {
+  try {
+    const rawEl: unknown = unit.element;
+    return isValidElementId(rawEl) ? rawEl : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readBoundedOwnSkillIds(rawSkillIds: unknown): readonly string[] | null {
+  if (!Array.isArray(rawSkillIds)) {
+    return null;
+  }
+  let rawLen: unknown;
+  try {
+    rawLen = rawSkillIds.length;
+  } catch {
+    return [];
+  }
+  const len =
+    typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.floor(rawLen)
+      : 0;
+  if (len === 0) {
+    return null;
+  }
+  const maxScan = Math.min(len, MAX_COACH_SKILL_IDS_SCAN);
+  const out: string[] = [];
+  for (let i = 0; i < maxScan; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(rawSkillIds, i);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let rawSid: unknown;
+    try {
+      rawSid = rawSkillIds[i];
+    } catch {
+      continue;
+    }
+    if (typeof rawSid === 'string' && rawSid.trim().length > 0) {
+      out.push(rawSid);
+    }
+  }
+  return out;
+}
+
+function readUnitBoundedSkillIds(unit: CreatureInstance): readonly string[] | null {
+  let rawSkillIds: unknown;
+  try {
+    rawSkillIds = unit.skillIds;
+  } catch {
+    return [];
+  }
+  return readBoundedOwnSkillIds(rawSkillIds);
+}
+
+function getEffectiveSkillIds(unit: CreatureInstance): readonly string[] {
+  return readUnitBoundedSkillIds(unit) ?? DEFAULT_FALLBACK_SKILL_IDS;
+}
+
+function snapshotActiveRelicIdsForCoach(
+  relics: RunState['relics'] | undefined,
+): readonly string[] {
+  if (!Array.isArray(relics)) {
+    return [];
+  }
+  let rawLen: unknown;
+  try {
+    rawLen = relics.length;
+  } catch {
+    return [];
+  }
+  const len =
+    typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.floor(rawLen)
+      : 0;
+  if (len === 0) {
+    return [];
+  }
+  const maxRelics = Math.min(len, MAX_COACH_RELICS_SCAN);
+  const ids: string[] = [];
+  for (let rIdx = 0; rIdx < maxRelics; rIdx += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(relics, rIdx);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let relic: RunState['relics'][number] | null | undefined;
+    let rawActive: unknown;
+    let rawRelicId: unknown;
+    try {
+      relic = relics[rIdx];
+      if (relic == null) {
+        continue;
+      }
+      rawActive = relic.active;
+      if (rawActive !== true) {
+        continue;
+      }
+      rawRelicId = relic.id;
+    } catch {
+      continue;
+    }
+    if (typeof rawRelicId === 'string' && rawRelicId.length > 0) {
+      ids.push(rawRelicId);
+    }
+  }
+  return ids;
+}
+
+interface CoachReadCache {
+  readonly getUnitClan: (unit: CreatureInstance) => CreatureInstance['clan'] | undefined;
+  readonly getUnitElement: (unit: CreatureInstance) => ElementId | undefined;
+  readonly getUnitBoundedSkillIds: (unit: CreatureInstance) => readonly string[] | null;
+  readonly getUnitEffectiveSkillIds: (unit: CreatureInstance) => readonly string[];
+  readonly getActiveRelicIds: () => readonly string[];
+}
+
+function createCoachReadCache(
+  relics: RunState['relics'] | undefined,
+  activeMember?: CreatureInstance,
+): CoachReadCache {
+  let activeClanLoaded = false;
+  let activeClanSnap: CreatureInstance['clan'] | undefined;
+  let activeElementLoaded = false;
+  let activeElementSnap: ElementId | undefined;
+  let secondElementLoaded = false;
+  let secondElementUnit: CreatureInstance | undefined;
+  let secondElementSnap: ElementId | undefined;
+  let activeSkillIdsLoaded = false;
+  let activeSkillIdsSnap: readonly string[] | null = null;
+  let relicIdsSnap: readonly string[] | undefined;
+  let otherClanCache: Map<CreatureInstance, CreatureInstance['clan'] | undefined> | null = null;
+  let otherElementCache: Map<CreatureInstance, ElementId | undefined> | null = null;
+  let otherSkillIdsCache: Map<CreatureInstance, readonly string[] | null> | null = null;
+
+  const getUnitClan = (unit: CreatureInstance): CreatureInstance['clan'] | undefined => {
+    if (activeMember !== undefined && unit === activeMember) {
+      if (!activeClanLoaded) {
+        activeClanLoaded = true;
+        activeClanSnap = readSafeUnitClan(unit);
+      }
+      return activeClanSnap;
+    }
+    if (otherClanCache === null) {
+      otherClanCache = new Map<CreatureInstance, CreatureInstance['clan'] | undefined>();
+    } else if (otherClanCache.has(unit)) {
+      return otherClanCache.get(unit);
+    }
+    const snap = readSafeUnitClan(unit);
+    otherClanCache.set(unit, snap);
+    return snap;
+  };
+
+  const getUnitElement = (unit: CreatureInstance): ElementId | undefined => {
+    if (activeMember !== undefined && unit === activeMember) {
+      if (!activeElementLoaded) {
+        activeElementLoaded = true;
+        activeElementSnap = readSafeUnitElement(unit);
+      }
+      return activeElementSnap;
+    }
+    if (secondElementLoaded) {
+      if (unit === secondElementUnit) {
+        return secondElementSnap;
+      }
+    } else {
+      secondElementLoaded = true;
+      secondElementUnit = unit;
+      secondElementSnap = readSafeUnitElement(unit);
+      return secondElementSnap;
+    }
+    if (otherElementCache === null) {
+      otherElementCache = new Map<CreatureInstance, ElementId | undefined>();
+    } else if (otherElementCache.has(unit)) {
+      return otherElementCache.get(unit);
+    }
+    const snap = readSafeUnitElement(unit);
+    otherElementCache.set(unit, snap);
+    return snap;
+  };
+
+  const getUnitBoundedSkillIds = (unit: CreatureInstance): readonly string[] | null => {
+    if (activeMember !== undefined && unit === activeMember) {
+      if (!activeSkillIdsLoaded) {
+        activeSkillIdsLoaded = true;
+        activeSkillIdsSnap = readUnitBoundedSkillIds(unit);
+      }
+      return activeSkillIdsSnap;
+    }
+    if (otherSkillIdsCache === null) {
+      otherSkillIdsCache = new Map<CreatureInstance, readonly string[] | null>();
+    } else if (otherSkillIdsCache.has(unit)) {
+      return otherSkillIdsCache.get(unit) ?? null;
+    }
+    const snap = readUnitBoundedSkillIds(unit);
+    otherSkillIdsCache.set(unit, snap);
+    return snap;
+  };
+
+  const getUnitEffectiveSkillIds = (unit: CreatureInstance): readonly string[] =>
+    getUnitBoundedSkillIds(unit) ?? DEFAULT_FALLBACK_SKILL_IDS;
+
+  const getActiveRelicIds = (): readonly string[] => {
+    if (relicIdsSnap === undefined) {
+      relicIdsSnap = snapshotActiveRelicIdsForCoach(relics);
+    }
+    return relicIdsSnap;
+  };
+
+  return {
+    getUnitClan,
+    getUnitElement,
+    getUnitBoundedSkillIds,
+    getUnitEffectiveSkillIds,
+    getActiveRelicIds,
+  };
 }
 
 function readStatusStacks(unit: CreatureInstance | undefined, statusId: string): number {
@@ -654,8 +891,17 @@ function buildRelicLookup(content?: ContentPack): ReadonlyMap<string, RelicDef> 
   }
   const map = new Map<string, RelicDef>();
   for (const def of content.relics) {
-    if (def != null && typeof def.id === 'string' && def.id.length > 0 && !map.has(def.id)) {
-      map.set(def.id, def);
+    if (def == null) {
+      continue;
+    }
+    let rawId: unknown;
+    try {
+      rawId = def.id;
+    } catch {
+      continue;
+    }
+    if (typeof rawId === 'string' && rawId.length > 0 && !map.has(rawId)) {
+      map.set(rawId, def);
     }
   }
   RELIC_LOOKUP_CACHE.set(content, map);
@@ -697,39 +943,37 @@ function computeSelfHpCostDeltaBpForCoach(
   relics: RunState['relics'] | undefined,
   content: ContentPack | undefined,
   relicSynergyMode?: boolean,
+  knownUnitClan?: CreatureInstance['clan'] | undefined,
+  hasKnownUnitClan?: boolean,
+  knownActiveRelicIds?: readonly string[],
 ): number {
-  if (!Array.isArray(relics) || relics.length === 0) {
-    return 0;
-  }
   const relicById = buildRelicLookup(content);
   if (relicById === null) {
     return 0;
   }
+  const activeRelicIds =
+    knownActiveRelicIds !== undefined
+      ? knownActiveRelicIds
+      : snapshotActiveRelicIdsForCoach(relics);
+  if (activeRelicIds.length === 0) {
+    return 0;
+  }
   const safeTriggeredOnceKeys = Array.isArray(triggeredOnceKeys) ? triggeredOnceKeys : undefined;
-  const rawUnitClan: unknown = unit.clan;
-  const unitClan =
-    typeof rawUnitClan === 'string' ? (rawUnitClan as CreatureInstance['clan']) : undefined;
+  const unitClan = hasKnownUnitClan === true ? knownUnitClan : readSafeUnitClan(unit);
   let deltaBp = 0;
   let emberSynergyCount = 0;
   let emberId0: string | null = null;
   let emberId1: string | null = null;
-  for (const relic of relics) {
-    if (
-      relic == null ||
-      relic.active !== true ||
-      typeof relic.id !== 'string' ||
-      relic.id.length === 0
-    ) {
-      continue;
-    }
-    const def = relicById.get(relic.id);
+  for (let rIdx = 0; rIdx < activeRelicIds.length; rIdx += 1) {
+    const relicId = activeRelicIds[rIdx]!;
+    const def = relicById.get(relicId);
     if (!def) continue;
     const effects = Array.isArray(def.effects) ? def.effects : null;
     const effectCount = effects !== null ? effects.length : 0;
     if (effects !== null) {
       for (let trigIdx = 0; trigIdx < effectCount; trigIdx += 1) {
         deltaBp += evalSelfHpCostRelicTrigger(
-          relic.id,
+          relicId,
           effects[trigIdx],
           trigIdx,
           unitClan,
@@ -740,7 +984,7 @@ function computeSelfHpCostDeltaBpForCoach(
     }
     if (def.downside !== undefined) {
       deltaBp += evalSelfHpCostRelicTrigger(
-        relic.id,
+        relicId,
         def.downside,
         effectCount,
         unitClan,
@@ -755,13 +999,13 @@ function computeSelfHpCostDeltaBpForCoach(
       def.synergyTags.includes('ember')
     ) {
       if (emberId0 === null) {
-        emberId0 = relic.id;
+        emberId0 = relicId;
         emberSynergyCount = 1;
-      } else if (relic.id !== emberId0) {
+      } else if (relicId !== emberId0) {
         if (emberId1 === null) {
-          emberId1 = relic.id;
+          emberId1 = relicId;
           emberSynergyCount = 2;
-        } else if (relic.id !== emberId1) {
+        } else if (relicId !== emberId1) {
           emberSynergyCount = 3;
         }
       }
@@ -899,6 +1143,7 @@ function evaluateWeaknessSkillGate(
     readonly content?: ContentPack;
     readonly relicSynergyMode?: boolean;
     readonly requireWeaknessDetonate?: boolean;
+    readonly coachCache?: CoachReadCache;
   },
 ): {
   readonly castable: boolean;
@@ -965,13 +1210,22 @@ function evaluateWeaknessSkillGate(
         }
         const clampedBp = Math.min(10000, amount);
         const rawCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
+        const rawSkillEl: unknown = skill.element;
+        const resolvedSkillEl = isValidElementId(rawSkillEl)
+          ? rawSkillEl
+          : options.coachCache !== undefined
+            ? options.coachCache.getUnitElement(unit)
+            : readSafeUnitElement(unit);
         const deltaBp = computeSelfHpCostDeltaBpForCoach(
           unit,
-          skill.element ?? unit.element,
+          resolvedSkillEl,
           battle?.triggeredOnceKeys,
           options.relics,
           options.content,
           options.relicSynergyMode,
+          options.coachCache !== undefined ? options.coachCache.getUnitClan(unit) : undefined,
+          options.coachCache !== undefined,
+          options.coachCache?.getActiveRelicIds(),
         );
         const hpCost =
           deltaBp === 0
@@ -1055,12 +1309,17 @@ function evaluateWeaknessSkillGate(
 function slot0GainsCharge(
   unit: CreatureInstance | undefined,
   skillById: ReadonlyMap<string, SkillDef> | null,
+  coachCache?: CoachReadCache,
 ): boolean {
   if (!unit || !Number.isFinite(unit.hp) || unit.hp <= 0 || skillById === null) {
     return false;
   }
-  const skillIds = getEffectiveSkillIds(unit);
-  for (const skillId of skillIds) {
+  const skillIds =
+    coachCache !== undefined
+      ? coachCache.getUnitEffectiveSkillIds(unit)
+      : getEffectiveSkillIds(unit);
+  for (let i = 0; i < skillIds.length; i += 1) {
+    const skillId = skillIds[i]!;
     const def = skillById.get(skillId);
     if (def !== undefined && def.trigger !== 'active') {
       continue;
@@ -1182,6 +1441,7 @@ function resolveActiveWeaknessSkillsForUnit(
   content?: ContentPack,
   relicSynergyMode?: boolean,
   knownUnitHp?: number | null,
+  coachCache?: CoachReadCache,
 ): readonly ResolvedWeaknessSkill[] {
   if (!unit) {
     return [];
@@ -1190,6 +1450,7 @@ function resolveActiveWeaknessSkillsForUnit(
   if (typeof rawUnitHp !== 'number' || !Number.isFinite(rawUnitHp) || rawUnitHp <= 0) {
     return [];
   }
+  const effectiveCache = coachCache ?? createCoachReadCache(relics, unit);
 
   const rawUnitSkills = unitView?.skills;
   const unitSkills = Array.isArray(rawUnitSkills) ? rawUnitSkills : null;
@@ -1209,9 +1470,10 @@ function resolveActiveWeaknessSkillsForUnit(
 
   const resolved: ResolvedWeaknessSkill[] = [];
   if (skillById !== null) {
-    const skillIds = getEffectiveSkillIds(unit);
+    const skillIds = effectiveCache.getUnitEffectiveSkillIds(unit);
     let activeSlotIdx = 0;
-    for (const skillId of skillIds) {
+    for (let i = 0; i < skillIds.length; i += 1) {
+      const skillId = skillIds[i]!;
       const def = skillById.get(skillId);
       if (def !== undefined && def.trigger !== 'active') {
         continue;
@@ -1251,6 +1513,7 @@ function resolveActiveWeaknessSkillsForUnit(
               relics,
               content,
               relicSynergyMode,
+              coachCache: effectiveCache,
             })
           : { castable: slotView?.castable !== false, gate: null as WeaknessSkillGate };
       const missesFrontPrimaryFoe =
@@ -1324,7 +1587,9 @@ function resolveActiveWeaknessSkillsForUnit(
     return resolved;
   }
 
-  const effectiveSkillIds = getEffectiveSkillIds(unit).slice(0, ACTIVE_SKILL_KEY_HINTS.length);
+  const effectiveSkillIds = effectiveCache
+    .getUnitEffectiveSkillIds(unit)
+    .slice(0, ACTIVE_SKILL_KEY_HINTS.length);
   const probeIdx = effectiveSkillIds.indexOf('probe_weakness');
   if (probeIdx >= 0) {
     resolved.push({
@@ -1371,6 +1636,7 @@ interface FindWeaknessBenchAllyOptions {
   readonly primaryFoe?: CreatureInstance | undefined;
   readonly skillById?: ReadonlyMap<string, SkillDef> | null;
   readonly knownActiveAlive?: boolean;
+  readonly coachCache?: CoachReadCache;
 }
 
 function findWeaknessBenchAllyInternal(
@@ -1386,6 +1652,7 @@ function findWeaknessBenchAllyInternal(
 
   const activeIndex = state.party.activeIndex;
   const activeMember = members[activeIndex];
+  const effectiveCache = options?.coachCache ?? createCoachReadCache(state.relics, activeMember);
   const activeAlive =
     options?.knownActiveAlive !== undefined
       ? options.knownActiveAlive
@@ -1414,6 +1681,8 @@ function findWeaknessBenchAllyInternal(
       state.relics,
       content,
       state.relicSynergyMode,
+      undefined,
+      effectiveCache,
     );
     if (
       activeWeaknessSkills.some(
@@ -1450,6 +1719,8 @@ function findWeaknessBenchAllyInternal(
       state.relics,
       content,
       state.relicSynergyMode,
+      undefined,
+      effectiveCache,
     );
     const readySkill = benchWeaknessSkills.find(
       (sk) => sk.castable && (!skipBackRowForFrontFoe || sk.missesFrontPrimaryFoe !== true),
@@ -1459,7 +1730,11 @@ function findWeaknessBenchAllyInternal(
     }
 
     const displayName = resolveUnitDisplayName(member, memberView, content);
-    const counteredByEnemyElement = findCounteringLivingEnemyElement(state.battle, member.element);
+    const memberEl = effectiveCache.getUnitElement(member);
+    const counteredByEnemyElement =
+      memberEl !== undefined
+        ? findCounteringLivingEnemyElement(state.battle, memberEl, effectiveCache)
+        : null;
     const candidate: WeaknessBenchAllyRiskHint = {
       slotNumber: idx + 1,
       name: displayName,
@@ -1571,10 +1846,12 @@ function resolveActiveStripShieldSkillsForUnit(
   relics?: RunState['relics'],
   content?: ContentPack,
   relicSynergyMode?: boolean,
+  coachCache?: CoachReadCache,
 ): readonly ResolvedStripShieldSkill[] {
   if (!unit || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return [];
   }
+  const effectiveCache = coachCache ?? createCoachReadCache(relics, unit);
 
   const rawUnitSkills = unitView?.skills;
   const unitSkills = Array.isArray(rawUnitSkills) ? rawUnitSkills : null;
@@ -1594,9 +1871,10 @@ function resolveActiveStripShieldSkillsForUnit(
 
   const resolved: ResolvedStripShieldSkill[] = [];
   if (skillById !== null) {
-    const skillIds = getEffectiveSkillIds(unit);
+    const skillIds = effectiveCache.getUnitEffectiveSkillIds(unit);
     let activeSlotIdx = 0;
-    for (const skillId of skillIds) {
+    for (let i = 0; i < skillIds.length; i += 1) {
+      const skillId = skillIds[i]!;
       const def = skillById.get(skillId);
       if (def !== undefined && def.trigger !== 'active') {
         continue;
@@ -1622,6 +1900,7 @@ function resolveActiveStripShieldSkillsForUnit(
               content,
               relicSynergyMode,
               requireWeaknessDetonate: false,
+              coachCache: effectiveCache,
             })
           : { castable: slotView?.castable !== false, gate: null as WeaknessSkillGate };
       const isAoe = def?.target === 'enemy_all';
@@ -1727,6 +2006,7 @@ function findStripShieldBenchAllyWithRisk(
   preferAoe = false,
   manualTargetOnBoss = false,
   canManualTabLock = false,
+  coachCache?: CoachReadCache,
 ): StripShieldBenchAllyRiskHint | null {
   const members = state.party?.members;
   if (!Array.isArray(members) || members.length === 0) {
@@ -1734,6 +2014,7 @@ function findStripShieldBenchAllyWithRisk(
   }
 
   const activeIndex = state.party?.activeIndex ?? -1;
+  const effectiveCache = coachCache ?? createCoachReadCache(state.relics, members[activeIndex]);
   const skillById = buildSkillLookup(content);
   let firstUncounteredFallback: StripShieldBenchAllyRiskHint | null = null;
   let firstCounteredAoeFallback: StripShieldBenchAllyRiskHint | null = null;
@@ -1763,6 +2044,7 @@ function findStripShieldBenchAllyWithRisk(
       state.relics,
       content,
       state.relicSynergyMode,
+      effectiveCache,
     );
     const directSkill =
       (preferAoe
@@ -1783,7 +2065,11 @@ function findStripShieldBenchAllyWithRisk(
     }
 
     const displayName = resolveUnitDisplayName(member, memberView, content);
-    const counteredByEnemyElement = findCounteringLivingEnemyElement(state.battle, member.element);
+    const memberEl = effectiveCache.getUnitElement(member);
+    const counteredByEnemyElement =
+      memberEl !== undefined
+        ? findCounteringLivingEnemyElement(state.battle, memberEl, effectiveCache)
+        : null;
     const needsBackLock = directSkill === undefined && backLockSkill !== undefined;
     const candidate: StripShieldBenchAllyRiskHint = {
       slotNumber: idx + 1,
@@ -2017,6 +2303,11 @@ export function resolveBossBattleTacticalHint(
     }
     return activeMemberUidSnap;
   };
+  const coachCache = createCoachReadCache(state.relics, activeMember);
+  const getActiveMemberElement = (): ElementId | undefined =>
+    coachCache.getUnitElement(activeMember);
+  const getActiveMemberClan = (): CreatureInstance['clan'] | undefined =>
+    coachCache.getUnitClan(activeMember);
 
   const rawBossState: unknown = state.battle.bossState;
   const bossState =
@@ -2155,11 +2446,14 @@ export function resolveBossBattleTacticalHint(
       const rawDefEl: unknown = def.element;
       const deltaBp = computeSelfHpCostDeltaBpForCoach(
         benchMember,
-        isValidElementId(rawDefEl) ? rawDefEl : benchMember.element,
+        isValidElementId(rawDefEl) ? rawDefEl : coachCache.getUnitElement(benchMember),
         state.battle?.triggeredOnceKeys,
         state.relics,
         content,
         state.relicSynergyMode,
+        coachCache.getUnitClan(benchMember),
+        true,
+        coachCache.getActiveRelicIds(),
       );
       const hpCost =
         deltaBp === 0
@@ -2213,6 +2507,8 @@ export function resolveBossBattleTacticalHint(
     getPreSnapUid?: () => string | null,
     getPreSnapMaxHp?: () => number | null,
     getPreSnapCharge?: () => number | null,
+    getPreSnapClan?: () => CreatureInstance['clan'] | undefined,
+    getPreSnapElement?: () => ElementId | undefined,
   ): boolean => {
     if (def.trigger !== 'active') {
       return false;
@@ -2299,13 +2595,23 @@ export function resolveBossBattleTacticalHint(
         const clampedBp = Math.min(10000, costAmount);
         const rawCost = Math.max(1, Math.floor((rawMaxHp * clampedBp) / 10000));
         const rawDefEl: unknown = def.element;
+        const resolvedEl = isValidElementId(rawDefEl)
+          ? rawDefEl
+          : getPreSnapElement !== undefined
+            ? getPreSnapElement()
+            : coachCache.getUnitElement(actorUnit);
+        const resolvedClan =
+          getPreSnapClan !== undefined ? getPreSnapClan() : coachCache.getUnitClan(actorUnit);
         const deltaBp = computeSelfHpCostDeltaBpForCoach(
           actorUnit,
-          isValidElementId(rawDefEl) ? rawDefEl : actorUnit.element,
+          resolvedEl,
           state.battle?.triggeredOnceKeys,
           state.relics,
           content,
           state.relicSynergyMode,
+          resolvedClan,
+          true,
+          coachCache.getActiveRelicIds(),
         );
         const hpCost =
           deltaBp === 0
@@ -2355,8 +2661,8 @@ export function resolveBossBattleTacticalHint(
             return localActorUidSnap;
           };
     if (skillByIdGlobal !== null) {
-      const rawSkillIds = actorUnit.skillIds;
-      if (!Array.isArray(rawSkillIds)) {
+      const boundedSkillIds = coachCache.getUnitBoundedSkillIds(actorUnit);
+      if (boundedSkillIds === null || boundedSkillIds.length === 0) {
         return false;
       }
       let localActorMaxHpSnap: number | null | undefined;
@@ -2379,10 +2685,17 @@ export function resolveBossBattleTacticalHint(
         }
         return localActorChargeSnap;
       };
+      const getActorClan =
+        actorUnit === activeMember
+          ? getActiveMemberClan
+          : (): CreatureInstance['clan'] | undefined => coachCache.getUnitClan(actorUnit);
+      const getActorElement =
+        actorUnit === activeMember
+          ? getActiveMemberElement
+          : (): ElementId | undefined => coachCache.getUnitElement(actorUnit);
       let activeSlotIdx = 0;
-      for (let i = 0; i < rawSkillIds.length; i += 1) {
-        const sid = rawSkillIds[i];
-        if (typeof sid !== 'string' || sid.trim().length === 0) continue;
+      for (let i = 0; i < boundedSkillIds.length; i += 1) {
+        const sid = boundedSkillIds[i]!;
         const def = skillByIdGlobal.get(sid);
         if (def !== undefined && def.trigger !== 'active') {
           continue;
@@ -2404,6 +2717,8 @@ export function resolveBossBattleTacticalHint(
             getActorUid,
             getActorMaxHp,
             getActorCharge,
+            getActorClan,
+            getActorElement,
           )
         ) {
           return true;
@@ -2544,14 +2859,16 @@ export function resolveBossBattleTacticalHint(
   };
 
   if (activeFainted) {
-    const uncounteredLivingBenchIdx = members.findIndex(
-      (m, idx) =>
-        idx !== activePartyIndex &&
-        m != null &&
-        Number.isFinite(m.hp) &&
-        m.hp > 0 &&
-        findCounteringLivingEnemyElement(state.battle, m.element) === null,
-    );
+    const uncounteredLivingBenchIdx = members.findIndex((m, idx) => {
+      if (idx === activePartyIndex || m == null || !Number.isFinite(m.hp) || m.hp <= 0) {
+        return false;
+      }
+      const memberEl = coachCache.getUnitElement(m);
+      return (
+        memberEl === undefined ||
+        findCounteringLivingEnemyElement(state.battle, memberEl, coachCache) === null
+      );
+    });
     const firstLivingBenchIdx = members.findIndex(
       (m, idx) =>
         idx !== activePartyIndex &&
@@ -2572,6 +2889,9 @@ export function resolveBossBattleTacticalHint(
         false,
         content,
         targetingOtherFoeGlobal,
+        false,
+        false,
+        coachCache,
       );
       if (stripBench !== null) {
         const retargetClause = formatBenchStripRetargetClause(stripBench);
@@ -2792,7 +3112,8 @@ export function resolveBossBattleTacticalHint(
       }
       return def.effect === 'damage' && def.power > 0;
     };
-    const counterElemLabel = getWuXingCounterLabelForDefender(boss.element);
+    const safeBossElement = coachCache.getUnitElement(boss);
+    const counterElemLabel = getWuXingCounterLabelForDefender(safeBossElement);
     const pierceWarn = bossCharge.pierceShield ? '（无视护盾，叠盾无效）' : '';
     const bossWeakness = readStatusStacks(boss, 'weakness');
     const requiredWeakness =
@@ -2893,6 +3214,14 @@ export function resolveBossBattleTacticalHint(
       const activeSlots = Array.isArray(activeView?.skills)
         ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
         : [];
+      const activeElementCountersBoss = (): boolean => {
+        const el = getActiveMemberElement();
+        return (
+          safeBossElement !== undefined &&
+          el !== undefined &&
+          getWuXingAdvantageTarget(el) === safeBossElement
+        );
+      };
       const isCounterSlot = (
         slot: (typeof activeSlots)[number],
         allowElementFallback: boolean,
@@ -2905,7 +3234,13 @@ export function resolveBossBattleTacticalHint(
           if (!skillCanPressBoss(def, activeMember, false, true, allowManualBackRowLock)) {
             return false;
           }
-          return getWuXingAdvantageTarget(def.element ?? activeMember.element) === boss.element;
+          const rawDefEl: unknown = def.element;
+          const effEl = isValidElementId(rawDefEl) ? rawDefEl : getActiveMemberElement();
+          return (
+            safeBossElement !== undefined &&
+            effEl !== undefined &&
+            getWuXingAdvantageTarget(effEl) === safeBossElement
+          );
         }
         const needsManualBackLockNoDef =
           slot.rowTarget === 'back' &&
@@ -2927,10 +3262,7 @@ export function resolveBossBattleTacticalHint(
           ) {
             return false;
           }
-          return (
-            allowElementFallback &&
-            getWuXingAdvantageTarget(activeMember.element) === boss.element
-          );
+          return allowElementFallback && activeElementCountersBoss();
         }
         if (!targetingOtherFoe && slot.impactPreview !== undefined) {
           if (slot.impactPreview.matchupTone === 'advantage') {
@@ -2941,13 +3273,10 @@ export function resolveBossBattleTacticalHint(
           }
           return (
             slot.impactPreview.matchupTag === '克制/被克' &&
-            getWuXingAdvantageTarget(activeMember.element) === boss.element
+            activeElementCountersBoss()
           );
         }
-        return (
-          allowElementFallback &&
-          getWuXingAdvantageTarget(activeMember.element) === boss.element
-        );
+        return allowElementFallback && activeElementCountersBoss();
       };
       const counterSlot =
         (targetingOtherFoe
@@ -3016,6 +3345,7 @@ export function resolveBossBattleTacticalHint(
         state.relics,
         content,
         state.relicSynergyMode,
+        coachCache,
       );
       const activeCastableStrip = pickActiveCastableStripSkill(
         activeStripSkills,
@@ -3073,6 +3403,14 @@ export function resolveBossBattleTacticalHint(
       const activeSlots = Array.isArray(activeView?.skills)
         ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
         : [];
+      const activeElementCountersBossShield = (): boolean => {
+        const el = getActiveMemberElement();
+        return (
+          safeBossElement !== undefined &&
+          el !== undefined &&
+          getWuXingAdvantageTarget(el) === safeBossElement
+        );
+      };
       const isCounterShieldSlot = (
         slot: (typeof activeSlots)[number],
         allowElementFallback: boolean,
@@ -3085,7 +3423,13 @@ export function resolveBossBattleTacticalHint(
           if (!skillCanPressBoss(def, activeMember, true, false, allowManualBackRowLock)) {
             return false;
           }
-          return getWuXingAdvantageTarget(def.element ?? activeMember.element) === boss.element;
+          const rawDefEl: unknown = def.element;
+          const effEl = isValidElementId(rawDefEl) ? rawDefEl : getActiveMemberElement();
+          return (
+            safeBossElement !== undefined &&
+            effEl !== undefined &&
+            getWuXingAdvantageTarget(effEl) === safeBossElement
+          );
         }
         const needsManualBackLockNoDef =
           slot.rowTarget === 'back' &&
@@ -3111,10 +3455,7 @@ export function resolveBossBattleTacticalHint(
           ) {
             return false;
           }
-          return (
-            allowElementFallback &&
-            getWuXingAdvantageTarget(activeMember.element) === boss.element
-          );
+          return allowElementFallback && activeElementCountersBossShield();
         }
         if (!targetingOtherFoe && slot.impactPreview !== undefined) {
           if (slot.impactPreview.matchupTone === 'advantage') {
@@ -3125,13 +3466,10 @@ export function resolveBossBattleTacticalHint(
           }
           return (
             slot.impactPreview.matchupTag === '克制/被克' &&
-            getWuXingAdvantageTarget(activeMember.element) === boss.element
+            activeElementCountersBossShield()
           );
         }
-        return (
-          allowElementFallback &&
-          getWuXingAdvantageTarget(activeMember.element) === boss.element
-        );
+        return allowElementFallback && activeElementCountersBossShield();
       };
       const counterShieldSlot =
         (targetingOtherFoe
@@ -3628,10 +3966,11 @@ export function resolveBossBattleTacticalHint(
           }
           const unitView = findPartyUnitView(snapshot, member, idx);
           if (isPartyUnitSwitchLethal(snapshot, member, unitView)) continue;
-          const skillIds = getEffectiveSkillIds(member);
+          const skillIds = coachCache.getUnitEffectiveSkillIds(member);
           let activeCount = 0;
           let memberTabSkillName: string | null = null;
-          for (const sid of skillIds) {
+          for (let sIdx = 0; sIdx < skillIds.length; sIdx += 1) {
+            const sid = skillIds[sIdx]!;
             const def = skillById?.get(sid);
             if (def !== undefined && def.trigger !== 'active') {
               continue;
@@ -3640,10 +3979,17 @@ export function resolveBossBattleTacticalHint(
               break;
             }
             activeCount += 1;
+            if (def === undefined || !isBenchSkillReadyNextTurn(def, member)) {
+              continue;
+            }
+            const rawDefEl: unknown = def.element;
+            const effEl = isValidElementId(rawDefEl)
+              ? rawDefEl
+              : coachCache.getUnitElement(member);
             if (
-              def === undefined ||
-              !isBenchSkillReadyNextTurn(def, member) ||
-              getWuXingAdvantageTarget(def.element ?? member.element) !== boss.element
+              safeBossElement === undefined ||
+              effEl === undefined ||
+              getWuXingAdvantageTarget(effEl) !== safeBossElement
             ) {
               continue;
             }
@@ -3702,6 +4048,7 @@ export function resolveBossBattleTacticalHint(
           targetingOtherFoe,
           manualTargetOnBoss,
           bindingView !== null,
+          coachCache,
         );
         if (benchStrip !== null) {
           const benchStripHeadline = bossCharge.pierceShield
@@ -3739,9 +4086,10 @@ export function resolveBossBattleTacticalHint(
           }
           const memberView = findPartyUnitView(snapshot, member, idx);
           if (isPartyUnitSwitchLethal(snapshot, member, memberView)) continue;
-          const skillIds = getEffectiveSkillIds(member);
+          const skillIds = coachCache.getUnitEffectiveSkillIds(member);
           let activeCount = 0;
-          for (const sid of skillIds) {
+          for (let sIdx = 0; sIdx < skillIds.length; sIdx += 1) {
+            const sid = skillIds[sIdx]!;
             const def = skillById?.get(sid);
             if (def !== undefined && def.trigger !== 'active') {
               continue;
@@ -3875,7 +4223,9 @@ export function resolveBossBattleTacticalHint(
         const snipeAlly = members[snipeBenchIdx]!;
         const snipeAllyView = findPartyUnitView(snapshot, snipeAlly, snipeBenchIdx);
         const snipeAllyName = resolveUnitDisplayName(snipeAlly, snipeAllyView, content);
-        const weakToCharge = getWuXingAdvantageTarget(bossCharge.element) === snipeAlly.element;
+        const snipeAllyEl = coachCache.getUnitElement(snipeAlly);
+        const weakToCharge =
+          snipeAllyEl !== undefined && getWuXingAdvantageTarget(bossCharge.element) === snipeAllyEl;
         const snipeBenchLethal = isPartyUnitSwitchLethal(snapshot, snipeAlly, snipeAllyView);
         const snipeMethods: string[] = [];
         if (wantsClearAdds && livingAdd != null) {
@@ -4107,6 +4457,7 @@ export function resolveBossBattleTacticalHint(
       state.relics,
       content,
       state.relicSynergyMode,
+      coachCache,
     );
     const targetingOtherFoe =
       bindingView !== null && bindingView.targetInstanceId !== boss.uid;
@@ -4207,6 +4558,7 @@ export function resolveBossBattleTacticalHint(
       targetingOtherFoe,
       manualTargetOnBoss,
       bindingView !== null,
+      coachCache,
     );
     if (benchStrip !== null) {
       const retargetClause = formatBenchStripRetargetClause(benchStrip, manualTargetOnBoss);
@@ -4432,6 +4784,7 @@ export function resolveBossBattleTacticalHint(
       state.relics,
       content,
       state.relicSynergyMode,
+      coachCache,
     );
     const targetingOtherFoe =
       bindingView !== null && bindingView.targetInstanceId !== boss.uid;
@@ -4510,6 +4863,7 @@ export function resolveBossBattleTacticalHint(
       targetingOtherFoe,
       manualTargetOnBoss,
       bindingView !== null,
+      coachCache,
     );
     if (benchStrip !== null) {
       const retargetClause = formatBenchStripRetargetClause(benchStrip, manualTargetOnBoss);
@@ -4558,13 +4912,12 @@ export function resolveBossBattleTacticalHint(
     bossUid === boss.uid &&
     bossPhase >= 2
   ) {
-    const rawBossElement: unknown = boss.element;
+    const bossElement = coachCache.getUnitElement(boss);
     if (
-      isValidElementId(rawBossElement) &&
-      hasBossElementShiftedInPhase(rawBossElement, bossSpecies, bossState.archetypeId, bossPhase)
+      bossElement !== undefined &&
+      hasBossElementShiftedInPhase(bossElement, bossSpecies, bossState.archetypeId, bossPhase)
     ) {
-      const bossElement: ElementId = rawBossElement;
-      const rawActiveElement: unknown = activeMember.element;
+      const activeElement = getActiveMemberElement();
       const rawBindingChancePct: unknown = bindingView?.chancePct;
       const safeBindingChancePct =
         typeof rawBindingChancePct === 'number' && Number.isFinite(rawBindingChancePct)
@@ -4598,8 +4951,8 @@ export function resolveBossBattleTacticalHint(
 
       if (
         !readyToPactBoss &&
-        isValidElementId(rawActiveElement) &&
-        getWuXingAdvantageTarget(bossElement) === rawActiveElement
+        activeElement !== undefined &&
+        getWuXingAdvantageTarget(bossElement) === activeElement
       ) {
         const benchHasReadyCounterSkill = (
           member: CreatureInstance,
@@ -4608,11 +4961,11 @@ export function resolveBossBattleTacticalHint(
           if (skillByIdGlobal === null) {
             return false;
           }
-          const skillIds = getEffectiveSkillIds(member);
+          const skillIds = coachCache.getUnitEffectiveSkillIds(member);
           let activeCount = 0;
           for (let sIdx = 0; sIdx < skillIds.length; sIdx += 1) {
-            const sid = skillIds[sIdx];
-            if (typeof sid !== 'string' || sid.length === 0) {
+            const sid = skillIds[sIdx]!;
+            if (sid.length === 0) {
               continue;
             }
             const def = skillByIdGlobal.get(sid);
@@ -4724,21 +5077,21 @@ export function resolveBossBattleTacticalHint(
           if (typeof rawMemberHp !== 'number' || !Number.isFinite(rawMemberHp) || rawMemberHp <= 0) {
             continue;
           }
-          const rawMemberElement: unknown = member.element;
-          if (!isValidElementId(rawMemberElement)) {
+          const memberElement = coachCache.getUnitElement(member);
+          if (memberElement === undefined) {
             continue;
           }
-          if (getWuXingAdvantageTarget(bossElement) === rawMemberElement) {
+          if (getWuXingAdvantageTarget(bossElement) === memberElement) {
             continue;
           }
           const unitView = findPartyUnitView(snapshot, member, idx);
           if (isPartyUnitSwitchLethal(snapshot, member, unitView)) {
             continue;
           }
-          const selfResistsBoss = getWuXingAdvantageTarget(rawMemberElement) === bossElement;
+          const selfResistsBoss = getWuXingAdvantageTarget(memberElement) === bossElement;
           const countersBoss =
             skillByIdGlobal !== null
-              ? benchHasReadyCounterSkill(member, rawMemberElement)
+              ? benchHasReadyCounterSkill(member, memberElement)
               : selfResistsBoss;
           if (countersBoss) {
             counterBench = { idx, member, view: unitView };
@@ -5121,8 +5474,40 @@ function resolveFloor1ExploreOnboardingHint(
         highlightAction: null,
       };
     }
-    const hasAnyRelic =
-      Array.isArray(state.relics) && state.relics.some((relic) => relic != null);
+    const hasAnyRelic = (() => {
+      if (!Array.isArray(state.relics)) {
+        return false;
+      }
+      let rawLen: unknown;
+      try {
+        rawLen = state.relics.length;
+      } catch {
+        return false;
+      }
+      const maxRelics =
+        typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+          ? Math.min(Math.floor(rawLen), MAX_COACH_RELICS_SCAN)
+          : 0;
+      for (let rIdx = 0; rIdx < maxRelics; rIdx += 1) {
+        let hasOwn = false;
+        try {
+          hasOwn = Object.prototype.hasOwnProperty.call(state.relics, rIdx);
+        } catch {
+          continue;
+        }
+        if (!hasOwn) {
+          continue;
+        }
+        try {
+          if (state.relics[rIdx] != null) {
+            return true;
+          }
+        } catch {
+          continue;
+        }
+      }
+      return false;
+    })();
     if (stairsDiscoveredUnlocked && !hasAnyRelic && unclaimedRelics > 0) {
       return {
         mode: 'explore',
@@ -5188,7 +5573,7 @@ function resolveFloor1ExploreOnboardingHint(
     return {
       mode: 'explore',
       stepTag: '夜墟探路 · 1/4',
-      text: '按 WASD / 方向键或点击格子提灯沿廊前行，靠近游荡夜兽开战以尝试结契入谱！',
+      text: '按 WASD/方向键或点击格子前行，靠近游荡夜兽开战并结契入谱！',
       highlightAction: null,
     };
   }
@@ -5329,6 +5714,11 @@ export function resolveExploreOnboardingHint(
       }
       return activeMemberUidSnap;
     };
+    const coachCache = createCoachReadCache(state.relics, activeMember);
+    const getActiveMemberElement = (): ElementId | undefined =>
+      coachCache.getUnitElement(activeMember);
+    const getActiveMemberClan = (): CreatureInstance['clan'] | undefined =>
+      coachCache.getUnitClan(activeMember);
 
     const bindingView = snapshot?.battle?.binding ?? null;
     const bindingAttemptsRemaining =
@@ -5371,14 +5761,16 @@ export function resolveExploreOnboardingHint(
 
     // When active ally has fainted, combat.ts rejects skills & [P] (`no_active_creature`) until switched.
     if (activeFainted) {
-      const uncounteredLivingBenchIdx = members.findIndex(
-        (m, idx) =>
-          idx !== activePartyIndex &&
-          m != null &&
-          Number.isFinite(m.hp) &&
-          m.hp > 0 &&
-          findCounteringLivingEnemyElement(state.battle, m.element) === null,
-      );
+      const uncounteredLivingBenchIdx = members.findIndex((m, idx) => {
+        if (idx === activePartyIndex || m == null || !Number.isFinite(m.hp) || m.hp <= 0) {
+          return false;
+        }
+        const memberEl = coachCache.getUnitElement(m);
+        return (
+          memberEl === undefined ||
+          findCounteringLivingEnemyElement(state.battle, memberEl, coachCache) === null
+        );
+      });
       const firstLivingBenchIdx = members.findIndex(
         (m, idx) =>
           idx !== activePartyIndex &&
@@ -5400,6 +5792,7 @@ export function resolveExploreOnboardingHint(
           skipBackRowForFrontFoe: true,
           primaryFoe,
           knownActiveAlive: false,
+          coachCache,
         });
         if (bench !== null) {
           const counterWarn =
@@ -5458,6 +5851,7 @@ export function resolveExploreOnboardingHint(
           state.relics,
           content,
           state.relicSynergyMode,
+          coachCache,
         );
         const castableStrip = activeStripSkills.find(
           (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
@@ -5606,11 +6000,14 @@ export function resolveExploreOnboardingHint(
                     const rawDefEl: unknown = def.element;
                     const deltaBp = computeSelfHpCostDeltaBpForCoach(
                       activeMember,
-                      isValidElementId(rawDefEl) ? rawDefEl : activeMember.element,
+                      isValidElementId(rawDefEl) ? rawDefEl : getActiveMemberElement(),
                       state.battle?.triggeredOnceKeys,
                       state.relics,
                       content,
                       state.relicSynergyMode,
+                      getActiveMemberClan(),
+                      true,
+                      coachCache.getActiveRelicIds(),
                     );
                     const hpCost =
                       deltaBp === 0
@@ -5622,13 +6019,10 @@ export function resolveExploreOnboardingHint(
                     return true;
                 }
               };
-              const effectiveSkillIds = getEffectiveSkillIds(activeMember);
+              const effectiveSkillIds = coachCache.getUnitEffectiveSkillIds(activeMember);
               let activeSlotIdx = 0;
               for (let i = 0; i < effectiveSkillIds.length; i += 1) {
-                const sid = effectiveSkillIds[i];
-                if (typeof sid !== 'string' || sid.trim().length === 0) {
-                  continue;
-                }
+                const sid = effectiveSkillIds[i]!;
                 const def = skillById.get(sid);
                 if (def !== undefined && def.trigger !== undefined && def.trigger !== 'active') {
                   continue;
@@ -5651,6 +6045,7 @@ export function resolveExploreOnboardingHint(
                   if (slotIdx === 0) {
                     slot0BackSnipeCastable = true;
                   }
+                  break;
                 }
               }
             } else {
@@ -5719,6 +6114,7 @@ export function resolveExploreOnboardingHint(
         content,
         state.relicSynergyMode,
         activeHp,
+        coachCache,
       );
       const activeCastable = activeWeaknessSkills.find(
         (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
@@ -5732,6 +6128,7 @@ export function resolveExploreOnboardingHint(
               primaryFoe,
               skillById,
               knownActiveAlive: true,
+              coachCache,
             })
           : null;
 
@@ -5782,7 +6179,7 @@ export function resolveExploreOnboardingHint(
         let text: string;
         if (activeGated.gate === 'charge') {
           const isChargeLocked = readStatusStacks(activeMember, 'charge_lock') > 0;
-          const canGainChargeWithSlot0 = slot0GainsCharge(activeMember, skillById);
+          const canGainChargeWithSlot0 = slot0GainsCharge(activeMember, skillById, coachCache);
           if (isChargeLocked) {
             text = `当前处于封能状态暂无法蓄能：先出招周旋待封能解除后再施放「${activeGated.skillName}」，或借破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`;
           } else if (canGainChargeWithSlot0) {
@@ -5863,6 +6260,7 @@ export function resolveExploreOnboardingHint(
           content,
           state.relicSynergyMode,
           activeHp,
+          coachCache,
         );
         const activeCastable = activeWeaknessSkills.find(
           (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
@@ -5882,6 +6280,7 @@ export function resolveExploreOnboardingHint(
           primaryFoe,
           skillById,
           knownActiveAlive: true,
+          coachCache,
         });
         if (bench !== null) {
           const counterWarn =
@@ -6809,6 +7208,117 @@ export interface RoamerScoutPillRectInput {
   readonly hasTopBanner?: boolean;
   readonly hasRelicToast?: boolean;
   readonly hasBottomPromptPill?: boolean;
+  readonly avoidRects?: readonly StageBoxRect[];
+  readonly avoidRectCount?: number;
+}
+
+const MAX_ROAMER_SCOUT_AVOID_RECTS = 16;
+const ROAMER_SCOUT_AVOID_PAD_X = 2;
+const ROAMER_SCOUT_AVOID_PAD_Y = 4;
+const MAX_ROAMER_SCOUT_CAND_YS = MAX_ROAMER_SCOUT_AVOID_RECTS * 2 + 8;
+const SCRATCH_ROAMER_AVOID_COORDS = new Float64Array(MAX_ROAMER_SCOUT_AVOID_RECTS * 4);
+const SCRATCH_ROAMER_CAND_YS = new Float64Array(MAX_ROAMER_SCOUT_CAND_YS);
+const SCRATCH_ROAMER_OVERLAP_METRICS = new Float64Array(2);
+let scratchRoamerAvoidCoordsInUse = false;
+
+function resolveRoamerScoutClampedX(
+  roamerCenterX: number,
+  candidateY: number,
+  pillW: number,
+  minX: number,
+  vw: number,
+): number {
+  const rightLimit = candidateY < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
+  const clampedMaxX = Math.max(minX, rightLimit - pillW);
+  return Math.max(minX, Math.min(clampedMaxX, Math.round(roamerCenterX - pillW * 0.5)));
+}
+
+function roamerScoutOverlapsHud(
+  cx: number,
+  cy: number,
+  pillW: number,
+  pillH: number,
+  hasRelicToast: boolean,
+  toastLeft: number,
+  toastRight: number,
+  toastTop: number,
+  toastBottom: number,
+  hasBottomPromptPill: boolean,
+  promptLeft: number,
+  promptRight: number,
+  promptTop: number,
+  promptBottom: number,
+): boolean {
+  if (
+    hasRelicToast &&
+    cx < toastRight &&
+    cx + pillW > toastLeft &&
+    cy < toastBottom + 4 &&
+    cy + pillH > toastTop - 4
+  ) {
+    return true;
+  }
+  if (
+    hasBottomPromptPill &&
+    cx < promptRight &&
+    cx + pillW > promptLeft &&
+    cy < promptBottom + 4 &&
+    cy + pillH > promptTop - 4
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function computeRectIntersectionArea(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+): number {
+  const ox = Math.min(ax + aw, bx + bw) - Math.max(ax, bx);
+  const oy = Math.min(ay + ah, by + bh) - Math.max(ay, by);
+  return ox > 0 && oy > 0 ? ox * oy : 0;
+}
+
+function computeRoamerAvoidMetricsInto(
+  cx: number,
+  cy: number,
+  pillW: number,
+  pillH: number,
+  coords: Float64Array,
+  validCount: number,
+  outMetrics: Float64Array,
+): void {
+  let hard = 0;
+  let padded = 0;
+  for (let i = 0; i < validCount; i += 1) {
+    const b = i * 4;
+    const ax = coords[b]!;
+    const ay = coords[b + 1]!;
+    const aw = coords[b + 2]!;
+    const ah = coords[b + 3]!;
+    const ox = Math.min(cx + pillW, ax + aw) - Math.max(cx, ax);
+    const oy = Math.min(cy + pillH, ay + ah) - Math.max(cy, ay);
+    if (ox > 0 && oy > 0) {
+      hard += ox * oy;
+    }
+    const pox =
+      Math.min(cx + pillW, ax + aw + ROAMER_SCOUT_AVOID_PAD_X) -
+      Math.max(cx, ax - ROAMER_SCOUT_AVOID_PAD_X);
+    const poy =
+      Math.min(cy + pillH, ay + ah + ROAMER_SCOUT_AVOID_PAD_Y) -
+      Math.max(cy, ay - ROAMER_SCOUT_AVOID_PAD_Y);
+    if (pox > 0 && poy > 0) {
+      padded += pox * poy;
+    }
+  }
+  outMetrics[0] = hard;
+  outMetrics[1] = padded;
 }
 
 /**
@@ -6816,13 +7326,42 @@ export interface RoamerScoutPillRectInput {
  * scouted roamer while strictly clamping clear of the top HUD bar, whisper bar,
  * onboarding coach strip, opaque `.nc-relic-toast` banner, top-right minimap (including
  * `1024×640` compact projection), bottom party strip, contextual stairs/sanctuary prompt
- * pill, and flipped-above encounter status pills.
+ * pill, flipped-above encounter status pills, the scouted roamer's own sprite, and
+ * neighboring world-space encounter status pills (`avoidRects`).
  */
 export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): StageBoxRect {
-  const pillH = Math.max(22, Math.ceil(input.pillHeight ?? 24));
-  const pillW = Math.max(120, Math.ceil(input.pillWidth));
-  const vw = input.viewportWidth ?? VIEWPORT.width;
-  const vh = input.viewportHeight ?? VIEWPORT.height;
+  const pillH =
+    typeof input.pillHeight === 'number' && Number.isFinite(input.pillHeight)
+      ? Math.max(22, Math.ceil(input.pillHeight))
+      : 24;
+  const pillW =
+    typeof input.pillWidth === 'number' && Number.isFinite(input.pillWidth)
+      ? Math.max(120, Math.ceil(input.pillWidth))
+      : 120;
+  const vw =
+    typeof input.viewportWidth === 'number' &&
+    Number.isFinite(input.viewportWidth) &&
+    input.viewportWidth > 0
+      ? input.viewportWidth
+      : VIEWPORT.width;
+  const vh =
+    typeof input.viewportHeight === 'number' &&
+    Number.isFinite(input.viewportHeight) &&
+    input.viewportHeight > 0
+      ? input.viewportHeight
+      : VIEWPORT.height;
+  const safeTileSize =
+    typeof input.tileSize === 'number' && Number.isFinite(input.tileSize) && input.tileSize > 0
+      ? input.tileSize
+      : 52;
+  const safeCenterX =
+    typeof input.roamerCenterX === 'number' && Number.isFinite(input.roamerCenterX)
+      ? input.roamerCenterX
+      : vw * 0.5;
+  const safeCenterY =
+    typeof input.roamerCenterY === 'number' && Number.isFinite(input.roamerCenterY)
+      ? input.roamerCenterY
+      : vh * 0.5;
 
   const playerDirectlySouth =
     input.playerPos.y > input.roamerPos.y &&
@@ -6837,45 +7376,43 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
     : 0;
 
   const desiredY = Math.round(
-    input.roamerCenterY - input.tileSize * 0.5 - statusPillAboveOffset - pillH - 6,
+    safeCenterY - safeTileSize * 0.5 - statusPillAboveOffset - pillH - 6,
   );
   const minY = input.hasTopBanner ? 124 : 96;
   const maxY = Math.max(minY, vh - 166 - pillH);
   let y = Math.max(minY, Math.min(maxY, desiredY));
 
   const minX = VIEWPORT.safePadding;
-  let rightSafeLimit = y < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
-  let maxX = Math.max(minX, rightSafeLimit - pillW);
-  let x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+  let x = resolveRoamerScoutClampedX(safeCenterX, y, pillW, minX, vw);
 
-  if (input.hasRelicToast) {
-    const toastLeft = vw * 0.5 - 226;
-    const toastRight = vw * 0.5 + 226;
-    const toastTop = 56;
-    const toastBottom = 206;
+  const hasRelicToast = input.hasRelicToast === true;
+  const toastLeft = vw * 0.5 - 226;
+  const toastRight = vw * 0.5 + 226;
+  const toastTop = 56;
+  const toastBottom = 206;
+  if (hasRelicToast) {
     if (
       x < toastRight &&
       x + pillW > toastLeft &&
       y < toastBottom + 4 &&
       y + pillH > toastTop - 4
     ) {
-      const belowRoamerY = Math.round(input.roamerCenterY + input.tileSize * 0.5 + 6);
+      const belowRoamerY = Math.round(safeCenterY + safeTileSize * 0.5 + 6);
       const candidateY =
         !input.hasStatusPill && !playerDirectlySouth && belowRoamerY >= 210
           ? belowRoamerY
           : 210;
       y = Math.min(maxY, Math.max(210, candidateY));
-      rightSafeLimit = y < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
-      maxX = Math.max(minX, rightSafeLimit - pillW);
-      x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+      x = resolveRoamerScoutClampedX(safeCenterX, y, pillW, minX, vw);
     }
   }
 
-  if (input.hasBottomPromptPill) {
-    const promptTop = 471;
-    const promptBottom = 501;
-    const promptLeft = vw * 0.5 - 220;
-    const promptRight = vw * 0.5 + 220;
+  const hasBottomPromptPill = input.hasBottomPromptPill === true;
+  const promptTop = 471;
+  const promptBottom = 501;
+  const promptLeft = vw * 0.5 - 220;
+  const promptRight = vw * 0.5 + 220;
+  if (hasBottomPromptPill) {
     if (
       x < promptRight &&
       x + pillW > promptLeft &&
@@ -6883,8 +7420,394 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
       y + pillH > promptTop - 4
     ) {
       const promptSafeMinY =
-        input.hasRelicToast && x < vw * 0.5 + 226 && x + pillW > vw * 0.5 - 226 ? 210 : minY;
+        hasRelicToast && x < toastRight && x + pillW > toastLeft ? 210 : minY;
       y = Math.max(promptSafeMinY, promptTop - pillH - 6);
+      x = resolveRoamerScoutClampedX(safeCenterX, y, pillW, minX, vw);
+    }
+  }
+
+  // [QA-Vis-ExploreRoamerPillOverlap]: Shift clear of nearby world-space encounter status
+  // pills (`追击 · 距N` / `镇守`) without covering the scouted roamer's sprite or violating
+  // top/bottom/minimap/toast/prompt bounds, using zero inner closures or per-candidate objects.
+  const rawAvoidRects = input.avoidRects;
+  if (rawAvoidRects !== undefined && rawAvoidRects !== null) {
+    let rawLen: unknown = 0;
+    let isArr = false;
+    try {
+      if (Array.isArray(rawAvoidRects)) {
+        isArr = true;
+        rawLen = rawAvoidRects.length;
+      }
+    } catch {
+      isArr = false;
+    }
+    const safeArrLen =
+      isArr && typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+        ? Math.floor(rawLen)
+        : 0;
+    const rawLimit = input.avoidRectCount;
+    const requestedLen =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+        ? Math.max(0, Math.floor(rawLimit))
+        : safeArrLen;
+    const scanLimit = Math.min(safeArrLen, requestedLen, MAX_ROAMER_SCOUT_AVOID_RECTS);
+
+    if (scanLimit > 0) {
+      const useScratch = !scratchRoamerAvoidCoordsInUse;
+      const coords = useScratch
+        ? SCRATCH_ROAMER_AVOID_COORDS
+        : new Float64Array(scanLimit * 4);
+      const candYs = useScratch
+        ? SCRATCH_ROAMER_CAND_YS
+        : new Float64Array(MAX_ROAMER_SCOUT_CAND_YS);
+      const metricsBuf = useScratch
+        ? SCRATCH_ROAMER_OVERLAP_METRICS
+        : new Float64Array(2);
+      if (useScratch) {
+        scratchRoamerAvoidCoordsInUse = true;
+      }
+      try {
+        let validCount = 0;
+        let clusterMinY = Number.POSITIVE_INFINITY;
+        let clusterMaxY = Number.NEGATIVE_INFINITY;
+        for (let i = 0; i < scanLimit; i += 1) {
+          let hasOwn = false;
+          try {
+            hasOwn = Object.prototype.hasOwnProperty.call(rawAvoidRects, i);
+          } catch {
+            continue;
+          }
+          if (!hasOwn) {
+            continue;
+          }
+          let entry: unknown;
+          try {
+            entry = rawAvoidRects[i];
+          } catch {
+            continue;
+          }
+          if (entry === null || typeof entry !== 'object') {
+            continue;
+          }
+          let ax: unknown;
+          let ay: unknown;
+          let aw: unknown;
+          let ah: unknown;
+          try {
+            const r = entry as StageBoxRect;
+            ax = r.x;
+            ay = r.y;
+            aw = r.width;
+            ah = r.height;
+          } catch {
+            continue;
+          }
+          if (
+            typeof ax !== 'number' ||
+            typeof ay !== 'number' ||
+            typeof aw !== 'number' ||
+            typeof ah !== 'number' ||
+            !Number.isFinite(ax) ||
+            !Number.isFinite(ay) ||
+            !Number.isFinite(aw) ||
+            !Number.isFinite(ah) ||
+            aw <= 0 ||
+            ah <= 0
+          ) {
+            continue;
+          }
+          const baseIdx = validCount * 4;
+          coords[baseIdx] = ax;
+          coords[baseIdx + 1] = ay;
+          coords[baseIdx + 2] = aw;
+          coords[baseIdx + 3] = ah;
+          validCount += 1;
+          if (ay < clusterMinY) clusterMinY = ay;
+          if (ay + ah > clusterMaxY) clusterMaxY = ay + ah;
+        }
+
+        if (validCount > 0) {
+          computeRoamerAvoidMetricsInto(x, y, pillW, pillH, coords, validCount, metricsBuf);
+          const baseHard = metricsBuf[0]!;
+          const basePadded = metricsBuf[1]!;
+          if (basePadded > 0) {
+            const spriteX = safeCenterX - safeTileSize * 0.5;
+            const spriteY = safeCenterY - safeTileSize * 0.5;
+            const spriteH = playerDirectlySouth ? safeTileSize * 2 : safeTileSize;
+            const baseX = x;
+            const baseY = y;
+            let bestX = x;
+            let bestY = y;
+            let bestHudPenalty = roamerScoutOverlapsHud(
+              x,
+              y,
+              pillW,
+              pillH,
+              hasRelicToast,
+              toastLeft,
+              toastRight,
+              toastTop,
+              toastBottom,
+              hasBottomPromptPill,
+              promptLeft,
+              promptRight,
+              promptTop,
+              promptBottom,
+            )
+              ? 1
+              : 0;
+            let bestHard = baseHard;
+            let bestSpriteHard = computeRectIntersectionArea(
+              x,
+              y,
+              pillW,
+              pillH,
+              spriteX,
+              spriteY,
+              safeTileSize,
+              spriteH,
+            );
+            let bestPadded = basePadded;
+            let bestSpritePadded = computeRectIntersectionArea(
+              x,
+              y,
+              pillW,
+              pillH,
+              spriteX,
+              spriteY - ROAMER_SCOUT_AVOID_PAD_Y,
+              safeTileSize,
+              spriteH + ROAMER_SCOUT_AVOID_PAD_Y * 2,
+            );
+            let bestDist = 0;
+            const softOnlyBaseline = baseHard === 0 && bestSpriteHard === 0;
+
+            let candCount = 0;
+            for (let i = 0; i < validCount; i += 1) {
+              const b = i * 4;
+              const ay = coords[b + 1]!;
+              const ah = coords[b + 3]!;
+              candYs[candCount] = Math.floor(ay) - pillH - ROAMER_SCOUT_AVOID_PAD_Y;
+              candCount += 1;
+              candYs[candCount] = Math.ceil(ay + ah) + ROAMER_SCOUT_AVOID_PAD_Y;
+              candCount += 1;
+            }
+            candYs[candCount] = Math.floor(clusterMinY) - pillH - ROAMER_SCOUT_AVOID_PAD_Y;
+            candCount += 1;
+            candYs[candCount] = Math.ceil(clusterMaxY) + ROAMER_SCOUT_AVOID_PAD_Y;
+            candCount += 1;
+            candYs[candCount] = Math.round(safeCenterY + safeTileSize * 0.5 + 6);
+            candCount += 1;
+            if (hasRelicToast) {
+              candYs[candCount] = toastBottom + 4;
+              candCount += 1;
+            }
+            if (hasBottomPromptPill) {
+              candYs[candCount] = promptTop - pillH - 6;
+              candCount += 1;
+            }
+            if (!softOnlyBaseline) {
+              if (playerDirectlySouth) {
+                candYs[candCount] = Math.round(safeCenterY + safeTileSize * 1.5 + 6);
+                candCount += 1;
+              }
+              candYs[candCount] = minY;
+              candCount += 1;
+              candYs[candCount] = maxY;
+              candCount += 1;
+            }
+
+            for (let ci = 0; ci < candCount; ci += 1) {
+              const candY = Math.max(minY, Math.min(maxY, Math.round(candYs[ci]!)));
+              if (softOnlyBaseline && Math.abs(candY - baseY) > safeTileSize) {
+                continue;
+              }
+              const candX = resolveRoamerScoutClampedX(safeCenterX, candY, pillW, minX, vw);
+              const hudPenalty = roamerScoutOverlapsHud(
+                candX,
+                candY,
+                pillW,
+                pillH,
+                hasRelicToast,
+                toastLeft,
+                toastRight,
+                toastTop,
+                toastBottom,
+                hasBottomPromptPill,
+                promptLeft,
+                promptRight,
+                promptTop,
+                promptBottom,
+              )
+                ? 1
+                : 0;
+              if (hudPenalty > bestHudPenalty) {
+                continue;
+              }
+              computeRoamerAvoidMetricsInto(
+                candX,
+                candY,
+                pillW,
+                pillH,
+                coords,
+                validCount,
+                metricsBuf,
+              );
+              const candHard = metricsBuf[0]!;
+              const candPadded = metricsBuf[1]!;
+              const candSpriteHard = computeRectIntersectionArea(
+                candX,
+                candY,
+                pillW,
+                pillH,
+                spriteX,
+                spriteY,
+                safeTileSize,
+                spriteH,
+              );
+              const candSpritePadded = computeRectIntersectionArea(
+                candX,
+                candY,
+                pillW,
+                pillH,
+                spriteX,
+                spriteY - ROAMER_SCOUT_AVOID_PAD_Y,
+                safeTileSize,
+                spriteH + ROAMER_SCOUT_AVOID_PAD_Y * 2,
+              );
+              const candDist = Math.abs(candY - baseY) + Math.abs(candX - baseX);
+              let isBetter = false;
+              if (hudPenalty !== bestHudPenalty) {
+                isBetter = hudPenalty < bestHudPenalty;
+              } else if (candHard !== bestHard) {
+                isBetter = candHard < bestHard;
+              } else if (candSpriteHard !== bestSpriteHard) {
+                isBetter = candSpriteHard < bestSpriteHard;
+              } else if (candPadded !== bestPadded) {
+                isBetter = candPadded < bestPadded;
+              } else if (candSpritePadded !== bestSpritePadded) {
+                isBetter = candSpritePadded < bestSpritePadded;
+              } else if (candDist !== bestDist) {
+                isBetter = candDist < bestDist;
+              } else {
+                isBetter = candY < bestY;
+              }
+              if (isBetter) {
+                bestX = candX;
+                bestY = candY;
+                bestHudPenalty = hudPenalty;
+                bestHard = candHard;
+                bestSpriteHard = candSpriteHard;
+                bestPadded = candPadded;
+                bestSpritePadded = candSpritePadded;
+                bestDist = candDist;
+              }
+            }
+
+            // Bounded horizontal escape if all vertical candidates still hard-collide.
+            if (bestHard > 0 || bestSpriteHard > 0) {
+              const horizY = baseY;
+              const horizRightLimit = horizY < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
+              const horizMaxX = Math.max(minX, horizRightLimit - pillW);
+              for (let i = 0; i < validCount; i += 1) {
+                const b = i * 4;
+                const ax = coords[b]!;
+                const aw = coords[b + 2]!;
+                for (let side = 0; side < 2; side += 1) {
+                  const rawCandX =
+                    side === 0
+                      ? Math.ceil(ax + aw) + ROAMER_SCOUT_AVOID_PAD_X
+                      : Math.floor(ax) - pillW - ROAMER_SCOUT_AVOID_PAD_X;
+                  const candX = Math.max(minX, Math.min(horizMaxX, rawCandX));
+                  const hudPenalty = roamerScoutOverlapsHud(
+                    candX,
+                    horizY,
+                    pillW,
+                    pillH,
+                    hasRelicToast,
+                    toastLeft,
+                    toastRight,
+                    toastTop,
+                    toastBottom,
+                    hasBottomPromptPill,
+                    promptLeft,
+                    promptRight,
+                    promptTop,
+                    promptBottom,
+                  )
+                    ? 1
+                    : 0;
+                  if (hudPenalty > bestHudPenalty) {
+                    continue;
+                  }
+                  computeRoamerAvoidMetricsInto(
+                    candX,
+                    horizY,
+                    pillW,
+                    pillH,
+                    coords,
+                    validCount,
+                    metricsBuf,
+                  );
+                  const candHard = metricsBuf[0]!;
+                  const candPadded = metricsBuf[1]!;
+                  const candSpriteHard = computeRectIntersectionArea(
+                    candX,
+                    horizY,
+                    pillW,
+                    pillH,
+                    spriteX,
+                    spriteY,
+                    safeTileSize,
+                    spriteH,
+                  );
+                  const candSpritePadded = computeRectIntersectionArea(
+                    candX,
+                    horizY,
+                    pillW,
+                    pillH,
+                    spriteX,
+                    spriteY - ROAMER_SCOUT_AVOID_PAD_Y,
+                    safeTileSize,
+                    spriteH + ROAMER_SCOUT_AVOID_PAD_Y * 2,
+                  );
+                  const candDist = Math.abs(horizY - baseY) + Math.abs(candX - baseX);
+                  let isBetter = false;
+                  if (hudPenalty !== bestHudPenalty) {
+                    isBetter = hudPenalty < bestHudPenalty;
+                  } else if (candHard !== bestHard) {
+                    isBetter = candHard < bestHard;
+                  } else if (candSpriteHard !== bestSpriteHard) {
+                    isBetter = candSpriteHard < bestSpriteHard;
+                  } else if (candPadded !== bestPadded) {
+                    isBetter = candPadded < bestPadded;
+                  } else if (candSpritePadded !== bestSpritePadded) {
+                    isBetter = candSpritePadded < bestSpritePadded;
+                  } else if (candDist !== bestDist) {
+                    isBetter = candDist < bestDist;
+                  }
+                  if (isBetter) {
+                    bestX = candX;
+                    bestY = horizY;
+                    bestHudPenalty = hudPenalty;
+                    bestHard = candHard;
+                    bestSpriteHard = candSpriteHard;
+                    bestPadded = candPadded;
+                    bestSpritePadded = candSpritePadded;
+                    bestDist = candDist;
+                  }
+                }
+              }
+            }
+
+            x = bestX;
+            y = bestY;
+          }
+        }
+      } finally {
+        if (useScratch) {
+          scratchRoamerAvoidCoordsInUse = false;
+        }
+      }
     }
   }
 
