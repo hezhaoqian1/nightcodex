@@ -1328,8 +1328,8 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
       expect(rec.styles.includes(withAlpha(theme.palette.wallShadowInk, 0.72))).toBe(true);
     }
 
-    // 4. 2F stele epitaphs emit crisp wallTrimStrong@0.30 & abyssBg@0.76 carving strokes,
-    // broken-stele horizontal highlight lips (wallTrimStrong@0.16), and 3-tier moss clusters
+    // 4. 2F stele epitaphs emit calibrated wallTrimStrong@0.05 & abyssBg@0.76 carving strokes,
+    // broken-stele horizontal highlight lips (wallTrimStrong@0.02), and 3-tier moss clusters
     const f2Rec = createRecordingCtx();
     const p2 = FLOOR_THEMES[2].palette;
     for (let gy = 0; gy < 5; gy += 1) {
@@ -1337,9 +1337,9 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
         drawThemedFloorSurface(f2Rec.ctx, FLOOR_THEMES[2], gx, gy, gx * 48, gy * 48, 48);
       }
     }
-    expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.3))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.05))).toBe(true);
     expect(f2Rec.styles.includes(withAlpha(p2.abyssBg, 0.76))).toBe(true);
-    expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.16))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.02))).toBe(true);
     expect(f2Rec.styles.includes(withAlpha('#1C2C21', 0.12))).toBe(true);
     expect(f2Rec.styles.includes(withAlpha('#314939', 0.04))).toBe(true);
     expect(f2Rec.styles.includes(withAlpha('#506E5A', 0.04))).toBe(true);
@@ -4246,14 +4246,14 @@ describe('1F Courtyard & 2F Broken-Stele Cloister architectural paving, corridor
     let seenFracturePolygonWash = false;
     let seenMisalignedRectOnFracturedTile = false;
     const halfWashStyle = withAlpha(p2.floorWash, 0.28);
-    const fractureHighlightStyle = withAlpha(p2.wallTrimStrong, 0.42);
+    const fractureHighlightStyle = withAlpha(p2.wallTrimStrong, 0.06);
     const parsePathPoint = (geom: string): { readonly x: number; readonly y: number } | null => {
       const m = /^(?:moveTo|lineTo)\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(geom);
       if (m === null) return null;
       return { x: Number(m[1]), y: Number(m[2]) };
     };
     const grooveDarkStyle = withAlpha(p2.abyssBg, 0.76);
-    const grooveLightStyle = withAlpha(p2.wallTrimStrong, 0.3);
+    const grooveLightStyle = withAlpha(p2.wallTrimStrong, 0.05);
     let checked2FRoomTiles = 0;
     for (let i = 0; i < 6; i += 1) {
       const tileH = createRecordingCtx();
@@ -4363,16 +4363,16 @@ describe('1F Courtyard & 2F Broken-Stele Cloister architectural paving, corridor
     expect(seenFracturePolygonWash).toBe(true);
     expect(seenMisalignedRectOnFracturedTile).toBe(false);
 
-    // Runner rail catchlights (wallTrimStrong@0.40), inner cloister fillets (wallTrimSubtle@0.58),
-    // transverse broken-stele fractures (wallTrimStrong@0.42 + accentBright@0.24 + abyssBg@0.80),
-    // and carved double-notch tablet marks (wallTrimStrong@0.38 + abyssBg@0.78).
+    // Runner rail catchlights (wallTrimStrong@0.04), inner cloister fillets (wallTrimSubtle@0.09),
+    // transverse broken-stele fractures (wallTrimStrong@0.06 + mossBright@0.08 + abyssBg@0.80),
+    // and carved double-notch tablet marks (wallTrimStrong@0.08 + abyssBg@0.78).
     for (const patch of [f2HorizPatch, f2VertPatch]) {
-      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.4))).toBe(true);
-      expect(patch.styles.includes(withAlpha(p2.wallTrimSubtle, 0.58))).toBe(true);
-      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.42))).toBe(true);
-      expect(patch.styles.includes(withAlpha('#506E5A', 0.15))).toBe(true);
+      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.04))).toBe(true);
+      expect(patch.styles.includes(withAlpha(p2.wallTrimSubtle, 0.09))).toBe(true);
+      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.06))).toBe(true);
+      expect(patch.styles.includes(withAlpha('#506E5A', 0.08))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.abyssBg, 0.8))).toBe(true);
-      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.38))).toBe(true);
+      expect(patch.styles.includes(withAlpha(p2.wallTrimStrong, 0.08))).toBe(true);
       expect(patch.styles.includes(withAlpha(p2.abyssBg, 0.78))).toBe(true);
     }
 
@@ -4387,9 +4387,9 @@ describe('1F Courtyard & 2F Broken-Stele Cloister architectural paving, corridor
     expect(f2VertPatch.ops.some((o) => o.geometry === 'lineTo(9.1,48.0)')).toBe(true);
 
     // 2F rooms emit carved stele pedestal corner grooves (verified above from actual rendered ops
-    // to stay strictly clear of topJointX), plus fractured limestone catchlights (wallTrimStrong@0.24).
+    // to stay strictly clear of topJointX), plus fractured limestone catchlights (wallTrimStrong@0.03).
     expect(f2RoomPatch.ops.some((o) => o.geometry === 'lineTo(3.6,3.6)')).toBe(true);
-    expect(f2RoomPatch.styles.includes(withAlpha(p2.wallTrimStrong, 0.24))).toBe(true);
+    expect(f2RoomPatch.styles.includes(withAlpha(p2.wallTrimStrong, 0.03))).toBe(true);
     expect(f2RoomPatch.ops.map((o) => o.geometry).join('|')).not.toBe(
       f2HorizPatch.ops.map((o) => o.geometry).join('|'),
     );
@@ -11635,14 +11635,14 @@ describe('2F 残碑回廊 (stele_slab): recessed inlaid stele-tablet room anchor
     const gridW = 8;
     const gridH = 8;
 
-    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.26);
+    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.07);
     const mortisePitStyle = withAlpha(p2.abyssBg, 0.74);
     const mortiseBorderStyle = withAlpha(p2.crackInk, 0.78);
     const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
     const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
-    const plaqueBevelStyle = withAlpha(p2.wallTrimSubtle, 0.6);
+    const plaqueBevelStyle = withAlpha(p2.wallTrimSubtle, 0.16);
     const plaqueOutlineStyle = withAlpha(p2.abyssBg, 0.8);
-    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.32);
+    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.09);
     const plaqueInscribeDarkStyle = withAlpha(p2.abyssBg, 0.78);
 
     const hasPlaqueGrid: boolean[][] = Array.from({ length: gridH }, () => Array<boolean>(gridW).fill(false));
@@ -11839,15 +11839,15 @@ describe('2F 残碑回廊 (stele_slab): recessed inlaid stele-tablet room anchor
 
   it('bounds all 2F room painted strokes/fills strictly inside [x,x+size]x[y,y+size] across [6,8,10,12,16,24,40,48,64] with LOD size-gating and positive painted internal clearances', () => {
     const p2 = FLOOR_THEMES[2].palette;
-    const cornerLightStyle = withAlpha(p2.wallTrimStrong, 0.3);
+    const cornerLightStyle = withAlpha(p2.wallTrimStrong, 0.05);
     const cornerDarkStyle = withAlpha(p2.abyssBg, 0.76);
-    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.26);
+    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.07);
     const mortiseBorderStyle = withAlpha(p2.crackInk, 0.78);
     const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
     const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
-    const plaqueBevelStyle = withAlpha(p2.wallTrimSubtle, 0.6);
+    const plaqueBevelStyle = withAlpha(p2.wallTrimSubtle, 0.16);
     const plaqueOutlineStyle = withAlpha(p2.abyssBg, 0.8);
-    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.32);
+    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.09);
     const plaqueInscribeDarkStyle = withAlpha(p2.abyssBg, 0.78);
 
     // Find a concrete Variant A plaque tile, Variant B plaque tile, and plain tile at 48px.
@@ -12046,10 +12046,10 @@ describe('2F 残碑回廊 (stele_slab): recessed inlaid stele-tablet room anchor
     const p2 = FLOOR_THEMES[2].palette;
     const size = 48;
     const mortisePitStyle = withAlpha(p2.abyssBg, 0.74);
-    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.26);
+    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.07);
     const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
     const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
-    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.32);
+    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.09);
 
     // 1. All 5 floors remain mutually distinct in both pure geometry and color sets across a 6x6 room patch.
     const floorGeomSigs = new Set<string>();
@@ -17561,34 +17561,34 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     const p2 = FLOOR_THEMES[2].palette;
     const size = 48;
     const mortarStyle = withAlpha(p2.crackInk, 0.78);
-    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.4);
-    const innerFilletStyle = withAlpha(p2.wallTrimSubtle, 0.58);
+    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.04);
+    const innerFilletStyle = withAlpha(p2.wallTrimSubtle, 0.09);
     const innerGrooveStyle = withAlpha(p2.abyssBg, 0.76);
-    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.4);
+    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.17);
 
     // Layer A Variant tokens
     const v0HalfWashStyle = withAlpha(p2.floorWash, 0.28);
-    const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.42);
-    const v0FracVeinStyle = withAlpha('#506E5A', 0.15);
+    const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.06);
+    const v0FracVeinStyle = withAlpha('#506E5A', 0.08);
     const v0FracDarkStyle = withAlpha(p2.abyssBg, 0.8);
-    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.38);
+    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.18);
 
     const v1MidWashStyle = withAlpha(p2.floorWash, 0.78);
-    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.2);
-    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.38);
+    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.08);
+    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.18);
     const v1RegDarkStyle = withAlpha(p2.abyssBg, 0.72);
 
     const v2RunnerStyle = withAlpha(p2.floorWash, 0.62);
     const v2BedStyle = withAlpha(p2.crackInk, 0.42);
-    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.38);
-    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.38);
+    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.18);
+    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.08);
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
 
     // Layer C Weathering tokens
     const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
     const lichenMidStyle = withAlpha('#314939', 0.1);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
-    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.24);
+    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.15);
 
     for (const axis of ['horizontal', 'vertical'] as const) {
       const horiz = axis === 'horizontal';
@@ -17819,10 +17819,10 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
     ] as const;
     const roomPlaqueOnlyStyles = [
       withAlpha(p2.abyssBg, 0.74),
-      withAlpha(p2.wallTrimStrong, 0.26),
+      withAlpha(p2.wallTrimStrong, 0.07),
       withAlpha(p2.floorWash, 0.84),
       withAlpha(p2.floorWash, 0.64),
-      withAlpha(p2.wallTrimStrong, 0.32),
+      withAlpha(p2.wallTrimStrong, 0.09),
     ] as const;
     for (let gy = 0; gy < 6; gy += 1) {
       for (let gx = 0; gx < 6; gx += 1) {
@@ -17847,22 +17847,22 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
 
   it('enforces strict bounds across [1,4,6,8,10,12,15,16,24,40,48,64] & origins [0,0],[48,96],[-96,-144], polluted lineCap/lineJoin parity, clean <16px LOD, zero cross-size RNG drift, L<=0.022 & stacked deltaL<=0.022 < L(wallCap), Normal & Machado P/D/T CVD >=4.5:1, finite WITH_ALPHA_CACHE & zero-alloc hygiene', () => {
     const p2 = FLOOR_THEMES[2].palette;
-    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.4);
+    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.17);
     const v0HalfWashStyle = withAlpha(p2.floorWash, 0.28);
-    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.38);
+    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.18);
     const v1MidWashStyle = withAlpha(p2.floorWash, 0.78);
-    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.2);
-    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.38);
+    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.08);
+    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.18);
     const v1RegDarkStyle = withAlpha(p2.abyssBg, 0.72);
     const v2RunnerStyle = withAlpha(p2.floorWash, 0.62);
     const v2BedStyle = withAlpha(p2.crackInk, 0.42);
-    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.38);
-    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.38);
+    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.18);
+    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.08);
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
     const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
     const lichenMidStyle = withAlpha('#314939', 0.1);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
-    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.24);
+    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.15);
 
     let lichen2Coord: readonly [number, number] | null = null;
     let lichen3Coord: readonly [number, number] | null = null;
@@ -18212,27 +18212,27 @@ describe('Round 5.6 / Audit 6abb5136 Defect #2: 2F 残碑回廊 corridor 3-varia
   it('enforces exact IEEE-754 clearances for lichen [10..64], side joints & catchlights [10..64], track rail<groove & catchlight symmetry [8..64], V0 fracture/shoulder [10..64], V1 joints/bevels/registration [16..64], V2 cartouche & epitaphs [16..64], and V0/V1/V2 micro-cracks [16..64]', () => {
     const p2 = FLOOR_THEMES[2].palette;
     const mortarStyle = withAlpha(p2.crackInk, 0.78);
-    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.4);
-    const innerFilletStyle = withAlpha(p2.wallTrimSubtle, 0.58);
+    const railStrongStyle = withAlpha(p2.wallTrimStrong, 0.04);
+    const innerFilletStyle = withAlpha(p2.wallTrimSubtle, 0.09);
     const innerGrooveStyle = withAlpha(p2.abyssBg, 0.76);
-    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.4);
+    const sideCatchStyle = withAlpha(p2.wallTrimSubtle, 0.17);
     const v0HalfWashStyle = withAlpha(p2.floorWash, 0.28);
-    const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.42);
-    const v0FracVeinStyle = withAlpha('#506E5A', 0.15);
+    const v0FracLightStyle = withAlpha(p2.wallTrimStrong, 0.06);
+    const v0FracVeinStyle = withAlpha('#506E5A', 0.08);
     const v0FracDarkStyle = withAlpha(p2.abyssBg, 0.8);
-    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.38);
+    const v0ShoulderStyle = withAlpha(p2.wallTrimSubtle, 0.18);
     const v1MidWashStyle = withAlpha(p2.floorWash, 0.78);
-    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.2);
-    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.38);
+    const v1BevelStyle = withAlpha(p2.wallTrimStrong, 0.08);
+    const v1RegLightStyle = withAlpha(p2.wallTrimSubtle, 0.18);
     const v1RegDarkStyle = withAlpha(p2.abyssBg, 0.72);
     const v2RunnerStyle = withAlpha(p2.floorWash, 0.62);
-    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.38);
-    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.38);
+    const v2BevelStyle = withAlpha(p2.wallTrimSubtle, 0.18);
+    const v2EpiLightStyle = withAlpha(p2.wallTrimStrong, 0.08);
     const v2InkStyle = withAlpha(p2.abyssBg, 0.78);
     const lichenDarkStyle = withAlpha('#1C2C21', 0.18);
     const lichenMidStyle = withAlpha('#314939', 0.1);
     const crackInkStyle = withAlpha(p2.crackInk, 0.66);
-    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.24);
+    const crackLipStyle = withAlpha(p2.wallTrimSubtle, 0.15);
 
     for (const axis of ['horizontal', 'vertical'] as const) {
       const horiz = axis === 'horizontal';

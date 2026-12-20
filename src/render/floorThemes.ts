@@ -492,7 +492,26 @@ export const BELL_GALLERY_ARCHITECTURE_PIGMENTS = Object.freeze({
   belfryGoldCrest: '#5A4918', // L=0.07005, wall-cap v1 cast bell-gold medallion & cheek plaques, minCR=4.27 vs wallRim
 });
 
-// Pre-register every unique Floor 2-5 palette, minimap, and 1F/3F/4F/5F inlay/architecture pigment hex into Tier-1
+/**
+ * Architectural pigments exclusively for 2F Broken Stele Cloister static terrain
+ * ([WORLD-VIS-2F-CLOISTER-ELEVATION], [WORLD-AUD-61.1]): raised 2x2 weathered celadon
+ * stele-tablet bay stone (`steleBayCeladon`), aged nephrite-jade outer coping fillets
+ * (`steleJadeFillet`), deep sunken obsidian-jade rain-cloister bay & corridor gutter
+ * (`sunkenInkSlate`), and wall-cap v1 sculpted celadon pediment slab (`wallCeladonPlaque`)
+ * with inset dark obsidian broken-stele core (`wallObsidianCore`). Every pigment stays
+ * strictly H in [130°, 166°] (< 170°, zero frost-aqua bleed); all walkable pigments stay
+ * L <= 0.012 bare and L <= 0.022 / >= 4.5:1 across 20 FGs (Normal + Machado P/D/T) under
+ * mist, jade veil, special-room inlays, 8-stack lichen, and stroke crossings.
+ */
+export const STELE_CLOISTER_ARCHITECTURE_PIGMENTS = Object.freeze({
+  steleBayCeladon: '#131E15', // Y=27.01, L=0.01121, H=130.9°, S=36.7%, R-B=-2 (+ATMO3 maxL=0.02139, +Veil+ATMO3 maxL=0.02191 N/P/D/T)
+  steleJadeFillet: '#0F1D18', // Y=25.63, L=0.01036, H=158.6°, S=48.3%, R-B=-9 (+ATMO3 maxL=0.02082, +Veil+ATMO3 maxL=0.02181 N/P/D/T)
+  sunkenInkSlate: '#050A06', // Y=8.65, L=0.00262, H=132.0°, S=50.0%, R-B=-1 (> abyssBg #040603)
+  wallCeladonPlaque: '#135243', // Y=67.52, L=0.06578, H=165.7°, S=76.8%, R-B=-48, rimCR=4.85 Protan / 5.09 Normal
+  wallObsidianCore: '#0D352B', // Y=43.77, L=0.02806, H=165.0°, S=75.5%, R-B=-30, rimCR=7.36 Protan / 7.55 Normal
+});
+
+// Pre-register every unique Floor 2-5 palette, minimap, and 1F/2F/3F/4F/5F inlay/architecture pigment hex into Tier-1
 // PALETTE_ALPHA_TABLES before buildMinimapPalette/buildFloorSpecialRoomInlayStyles run so
 // all withAlpha() lookups bypass Tier-2 LRU churn.
 {
@@ -559,6 +578,13 @@ export const BELL_GALLERY_ARCHITECTURE_PIGMENTS = Object.freeze({
       uniqueThemeHexes.add(hex);
     }
   }
+  const steleCloisterArchHexes = Object.values(STELE_CLOISTER_ARCHITECTURE_PIGMENTS);
+  for (let i = 0; i < steleCloisterArchHexes.length; i += 1) {
+    const hex = steleCloisterArchHexes[i];
+    if (hex !== undefined) {
+      uniqueThemeHexes.add(hex);
+    }
+  }
   registerAlphaTableHexes(Array.from(uniqueThemeHexes));
 }
 
@@ -571,7 +597,7 @@ const STELE_MOSS_STYLES = Object.freeze({
   mid08: withAlpha(STELE_STONE_MOSS.mid, 0.08),
   mid10: withAlpha(STELE_STONE_MOSS.mid, 0.1),
   bright04: withAlpha(STELE_STONE_MOSS.bright, 0.04),
-  bright15: withAlpha(STELE_STONE_MOSS.bright, 0.15),
+  bright08: withAlpha(STELE_STONE_MOSS.bright, 0.08),
   pedimentWash: withAlpha(STELE_STONE_MOSS.dark, 0.38),
   pedimentMid: withAlpha(STELE_STONE_MOSS.mid, 0.34),
   pedimentBright: withAlpha(STELE_STONE_MOSS.bright, 0.28),
@@ -1037,6 +1063,63 @@ function drawSteleCloisterCorridor(
     } else {
       ctx.fillRect(x + runnerStart, y, runnerSpan, size);
     }
+  }
+
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  // 1a. Deepened flanking obsidian rain-gutters & sunken central cloister channel (size >= 24,
+  //     pure butt-capped strokes, 0 extra rgba tokens, 0 .xx5 centipixel ties across 48..64px).
+  if (size >= 24) {
+    const gutterW = size * 0.168;
+    const g0 = size * 0.084;
+    const g1 = size * 0.916;
+    ctx.strokeStyle = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.sunkenInkSlate;
+    ctx.lineWidth = gutterW;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + g0);
+      ctx.lineTo(x + size, y + g0);
+      ctx.moveTo(x, y + g1);
+      ctx.lineTo(x + size, y + g1);
+    } else {
+      ctx.moveTo(x + g0, y);
+      ctx.lineTo(x + g0, y + size);
+      ctx.moveTo(x + g1, y);
+      ctx.lineTo(x + g1, y + size);
+    }
+    ctx.stroke();
+
+    const midC = size * 0.5;
+    ctx.strokeStyle =
+      activeVariant === 1 ? p.floorBase : STELE_CLOISTER_ARCHITECTURE_PIGMENTS.sunkenInkSlate;
+    ctx.lineWidth = innerSpan;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + midC);
+      ctx.lineTo(x + size, y + midC);
+    } else {
+      ctx.moveTo(x + midC, y);
+      ctx.lineTo(x + midC, y + size);
+    }
+    ctx.stroke();
+
+    if (activeVariant === 1) {
+      ctx.strokeStyle = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.sunkenInkSlate;
+      ctx.lineWidth = size * 0.32;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x, y + midC);
+        ctx.lineTo(x + size, y + midC);
+      } else {
+        ctx.moveTo(x + midC, y);
+        ctx.lineTo(x + midC, y + size);
+      }
+      ctx.stroke();
+    }
+  }
+
+  if (activeVariant === 2) {
     ctx.fillStyle = withAlpha(p.crackInk, 0.42);
     traceSteleCorridorCartouche(ctx, horiz, x, y, tabA0, tabA1, tabC0, tabC1, tabNotchA, tabNotchC);
     ctx.fill();
@@ -1052,6 +1135,27 @@ function drawSteleCloisterCorridor(
   } else {
     ctx.fillRect(x + runnerStart, y, curbSpan, size);
     ctx.fillRect(x + innerB, y, runnerEnd - innerB, size);
+  }
+
+  // Raised pale-celadon curb caps strictly inset inside [0.172..0.240] & [0.760..0.828] (size >= 24).
+  if (size >= 24) {
+    const cap0 = size * 0.206;
+    const cap1 = size * 0.794;
+    ctx.strokeStyle = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.steleBayCeladon;
+    ctx.lineWidth = size * 0.068;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + cap0);
+      ctx.lineTo(x + size, y + cap0);
+      ctx.moveTo(x, y + cap1);
+      ctx.lineTo(x + size, y + cap1);
+    } else {
+      ctx.moveTo(x + cap0, y);
+      ctx.lineTo(x + cap0, y + size);
+      ctx.moveTo(x + cap1, y);
+      ctx.lineTo(x + cap1, y + size);
+    }
+    ctx.stroke();
   }
 
   if (size >= 16) {
@@ -1119,7 +1223,7 @@ function drawSteleCloisterCorridor(
   // 2. Continuous pale ash-limestone runner track rails & inner recessed cloister slab borders
   //    drawn unbroken 0..size across every corridor tile for seamless tile-to-tile connection.
   if (size >= 8) {
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.4);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.04);
     ctx.lineWidth = railStrongLW;
     ctx.beginPath();
     if (horiz) {
@@ -1136,7 +1240,7 @@ function drawSteleCloisterCorridor(
     ctx.stroke();
 
     // Inner recessed cloister slab framing fillet + paired dark incised channel.
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.58);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.09);
     ctx.lineWidth = filletLW;
     ctx.beginPath();
     if (horiz) {
@@ -1176,7 +1280,7 @@ function drawSteleCloisterCorridor(
     const side1C0 = runnerEnd + lipOff + railStrongLW * 0.5 + 0.25;
     const side1C1 = size - borderPad;
     if (side0C1 > side0C0 + 0.2 && side1C1 > side1C0 + 0.2) {
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.4);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.17);
       ctx.lineWidth = sideCatchLW;
       ctx.beginPath();
       const catchA = jointA + sideCatchOff;
@@ -1353,7 +1457,7 @@ function drawSteleCloisterCorridor(
 
   if (size >= 8 && activeVariant === 0) {
     // Variant 0: Asymmetric stepped broken-stele cleavage crack + verdigris mineral vein + obsidian cleft.
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.42);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.06);
     ctx.lineWidth = fracHiLW;
     ctx.beginPath();
     if (horiz) {
@@ -1369,7 +1473,7 @@ function drawSteleCloisterCorridor(
     }
     ctx.stroke();
 
-    ctx.strokeStyle = STELE_MOSS_STYLES.bright15;
+    ctx.strokeStyle = STELE_MOSS_STYLES.bright08;
     ctx.lineWidth = fracVeinLW;
     ctx.beginPath();
     if (horiz) {
@@ -1408,7 +1512,7 @@ function drawSteleCloisterCorridor(
       const shA0 = leftAvail >= rightAvail ? size * 0.18 : fracMaxA + 0.55;
       const shA1 = leftAvail >= rightAvail ? fracMinA - 0.55 : size * 0.82;
       if (shA1 > shA0 + 0.5) {
-        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.38);
+        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.18);
         ctx.lineWidth = shoulderLW;
         ctx.beginPath();
         if (horiz) {
@@ -1422,13 +1526,13 @@ function drawSteleCloisterCorridor(
       }
     }
   } else if (activeVariant === 1) {
-    // Variant 1 (size >= 16): Crisp chiseled transverse bevels (wallTrimStrong@0.20, deltaL <= 0.022)
+    // Variant 1 (size >= 16): Crisp chiseled transverse bevels (wallTrimStrong@0.08, L <= 0.022)
     // strictly clearing both inner cloister framing fillets & outer curb rails across 16..64px.
     const bevelCrossPad = Math.max(0.45, 0.75 * scale);
     const bevC0 = innerA + filletLW * 0.5 + bevelCrossPad;
     const bevC1 = innerB - filletLW * 0.5 - bevelCrossPad;
     if (bevC1 > bevC0 + 0.5) {
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.2);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.08);
       ctx.lineWidth = v1BevelLW;
       ctx.beginPath();
       if (horiz) {
@@ -1451,7 +1555,7 @@ function drawSteleCloisterCorridor(
     const regA1 = course2 - halfMortar - regPad;
     const midC = size * 0.5;
     if (regA1 > regA0 + 0.5) {
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.38);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.18);
       ctx.lineWidth = regLightLW;
       ctx.beginPath();
       if (horiz) {
@@ -1484,7 +1588,7 @@ function drawSteleCloisterCorridor(
     const rightC0 = tabC0 + tabNotchC + bevInset;
     const rightC1 = tabC1 - tabNotchC - bevInset;
     if (botA1 > botA0 + 0.5 && rightC1 > rightC0 + 0.5) {
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.38);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.18);
       ctx.lineWidth = tabBevelLW;
       ctx.beginPath();
       if (horiz) {
@@ -1519,7 +1623,7 @@ function drawSteleCloisterCorridor(
       const epiStep = (epiA1 - epiA0) / (tickCount + 1);
       for (let pass = 0; pass < 2; pass += 1) {
         const off = pass === 0 ? epiOff : 0;
-        ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.38) : withAlpha(p.abyssBg, 0.78);
+        ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.08) : withAlpha(p.abyssBg, 0.78);
         ctx.lineWidth = pass === 0 ? epiLightLW : epiDarkLW;
         ctx.beginPath();
         for (let i = 1; i <= tickCount; i += 1) {
@@ -1650,7 +1754,7 @@ function drawSteleCloisterCorridor(
       const kc0 = crackStepDir > 0 ? cMid - cStep : cMid + cStep;
       const kc1 = crackStepDir > 0 ? cMid + cStep : cMid - cStep;
 
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.24);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.15);
       ctx.lineWidth = crackLipLW;
       ctx.beginPath();
       if (horiz) {
@@ -1894,7 +1998,7 @@ function drawSteleInlaidPlaque(
   ctx.fillRect(bedX, bedY, bedW, bedH);
 
   // 2. +x/+y lower-right limestone catchlight along the recessed mortise rim.
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.07);
   ctx.lineWidth = rimLW;
   ctx.beginPath();
   ctx.moveTo(bedX + rimLip, bedY + bedH + rimLip);
@@ -1975,7 +2079,7 @@ function drawSteleInlaidPlaque(
 
     // Continuous mitered top-left limestone bevel + upward-facing right shoulder catchlight (size >= 16).
     if (size >= 16 && shX > bev * 1.9 && crH > bev * 1.9) {
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.6);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.16);
       ctx.lineWidth = bevelLW;
       ctx.beginPath();
       ctx.moveTo(tabX + bev, tabY + tabH - bev);
@@ -2012,7 +2116,7 @@ function drawSteleInlaidPlaque(
 
       for (let pass = 0; pass < 2; pass += 1) {
         const off = pass === 0 ? lip : 0;
-        ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.32) : withAlpha(p.abyssBg, 0.78);
+        ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.09) : withAlpha(p.abyssBg, 0.78);
         ctx.lineWidth = pass === 0 ? insLightLW : insDarkLW;
         ctx.beginPath();
         ctx.moveTo(lintelX0 + off, lintelY + off);
@@ -2050,7 +2154,7 @@ function drawSteleInlaidPlaque(
 
   // Raised top-left limestone bevel strictly inside the main cleaved slab (size >= 16).
   if (size >= 16) {
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.6);
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.16);
     ctx.lineWidth = bevelLW;
     ctx.beginPath();
     ctx.moveTo(tabX + bev, tabY + tabH - bev);
@@ -2074,7 +2178,7 @@ function drawSteleInlaidPlaque(
 
     for (let pass = 0; pass < 2; pass += 1) {
       const off = pass === 0 ? lip : 0;
-      ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.32) : withAlpha(p.abyssBg, 0.78);
+      ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.09) : withAlpha(p.abyssBg, 0.78);
       ctx.lineWidth = pass === 0 ? insLightLW : insDarkLW;
       ctx.beginPath();
       if (pass === 0 && size >= 16) {
@@ -2116,6 +2220,84 @@ function drawSteleInlaidPlaque(
       }
       ctx.stroke();
     }
+  }
+}
+
+/**
+ * 2F · 残碑回廊 2x2 dual-tone bay architectural base (gated `size >= 24`, pure butt-capped strokes,
+ * 0 fillRects, 0 extra rgba tokens, 0 .xx5 centipixel ties across 48..64px):
+ * - `blockBias === 0`: Raised weathered pale-celadon stele-tablet bay (`steleBayCeladon`)
+ *   framed by non-overlapping aged nephrite-jade outer coping fillets (`steleJadeFillet`).
+ * - `blockBias === 1`: Deep sunken obsidian-jade rain-cloister bay (`sunkenInkSlate`)
+ *   framed by stepped weathered-basalt outer terrace curb ribs (`p.floorBase`).
+ */
+function drawSteleCloisterRoomBayBase(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  x: number,
+  y: number,
+  size: number,
+  qx: number,
+  qy: number,
+  blockBias: number,
+): void {
+  if (size < 24) {
+    return;
+  }
+  const prevLineCap = ctx.lineCap;
+  const prevLineJoin = ctx.lineJoin;
+  const prevLineWidth = ctx.lineWidth;
+  const prevStrokeStyle = ctx.strokeStyle;
+  try {
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+
+    if (blockBias === 0) {
+      ctx.strokeStyle = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.steleBayCeladon;
+      ctx.lineWidth = size;
+      ctx.beginPath();
+      ctx.moveTo(x, y + size * 0.5);
+      ctx.lineTo(x + size, y + size * 0.5);
+      ctx.stroke();
+
+      const fH = qy === 0 ? y + size * 0.088 : y + size * 0.912;
+      const fV = qx === 0 ? x + size * 0.088 : x + size * 0.912;
+      const vY0 = qy === 0 ? y + size * 0.124 : y;
+      const vY1 = qy === 0 ? y + size : y + size * 0.876;
+      ctx.strokeStyle = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.steleJadeFillet;
+      ctx.lineWidth = size * 0.072;
+      ctx.beginPath();
+      ctx.moveTo(x, fH);
+      ctx.lineTo(x + size, fH);
+      ctx.moveTo(fV, vY0);
+      ctx.lineTo(fV, vY1);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.sunkenInkSlate;
+      ctx.lineWidth = size;
+      ctx.beginPath();
+      ctx.moveTo(x, y + size * 0.5);
+      ctx.lineTo(x + size, y + size * 0.5);
+      ctx.stroke();
+
+      const rH = qy === 0 ? y + size * 0.088 : y + size * 0.912;
+      const rV = qx === 0 ? x + size * 0.088 : x + size * 0.912;
+      const vY0 = qy === 0 ? y + size * 0.128 : y;
+      const vY1 = qy === 0 ? y + size : y + size * 0.872;
+      ctx.strokeStyle = p.floorBase;
+      ctx.lineWidth = size * 0.08;
+      ctx.beginPath();
+      ctx.moveTo(x, rH);
+      ctx.lineTo(x + size, rH);
+      ctx.moveTo(rV, vY0);
+      ctx.lineTo(rV, vY1);
+      ctx.stroke();
+    }
+  } finally {
+    ctx.lineCap = prevLineCap;
+    ctx.lineJoin = prevLineJoin;
+    ctx.lineWidth = prevLineWidth;
+    ctx.strokeStyle = prevStrokeStyle;
   }
 }
 
@@ -2224,10 +2406,12 @@ function drawSteleCloisterFloor(
   ctx.fillStyle = withAlpha(p.floorWash, parity === 0 ? midWashAlpha : highWashAlpha);
   ctx.fillRect(sideBandX, sideBandTop, sideBandW, sideBandH);
 
+  drawSteleCloisterRoomBayBase(ctx, p, x, y, size, qx, qy, blockBias);
+
   // Crisp weathered ash-limestone bevel hairlines ONLY along the grand 2x2 tablet border stones
   // (replaces 6 noisy per-tile brick boxes with clean architectural sanctuary framing).
   const bevelInset = Math.min(mortarW * 0.85, size * 0.14);
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.56);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.05);
   ctx.lineWidth = Math.max(0.85, 1.08 * scale);
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
@@ -2245,7 +2429,7 @@ function drawSteleCloisterFloor(
   if (size >= 8) {
     const seamLipOffset = Math.max(0.8, 0.95 * scale);
     if (qy === 0 || qx === 0) {
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.24);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.03);
       ctx.lineWidth = Math.max(0.75, 0.9 * scale);
       ctx.beginPath();
       if (qy === 0) {
@@ -2259,7 +2443,7 @@ function drawSteleCloisterFloor(
       ctx.stroke();
     }
 
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.16);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.02);
     ctx.lineWidth = Math.max(0.75, 0.9 * scale);
     ctx.beginPath();
     if (qy === 0) {
@@ -2324,7 +2508,7 @@ function drawSteleCloisterFloor(
     const lipOff = 0.75 * scale;
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.05);
     ctx.lineWidth = Math.max(0.8, 0.95 * scale);
     traceStelePedestalCornerGrooves(ctx, x, y, size, cornerPad, cornerArm, cornerStep, parity, lipOff, lipOff);
 
@@ -2370,7 +2554,7 @@ function drawSteleCloisterFloor(
       const bezelLipOff = Math.min(size * 0.016, (by1 - by0) * 0.25);
       ctx.lineCap = 'butt';
       ctx.lineJoin = 'miter';
-      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.22);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.1);
       ctx.lineWidth = Math.max(0.7, 0.85 * scale);
       ctx.beginPath();
       ctx.moveTo(bx0 + bezelLipOff, by1 + bezelLipOff);
@@ -2383,6 +2567,24 @@ function drawSteleCloisterFloor(
       ctx.beginPath();
       traceRectPath(ctx, bx0, by0, bx1 - bx0, by1 - by0);
       ctx.stroke();
+
+      if (size >= 24) {
+        const ix0 = qx === 0 ? x + size * 0.296 : x + size * 0.088;
+        const ix1 = qx === 0 ? x + size * 0.912 : x + size * 0.704;
+        const iy0 = qy === 0 ? y + size * 0.304 : y + size * 0.112;
+        const iy1 = qy === 0 ? y + size * 0.912 : y + size * 0.696;
+        ctx.fillStyle =
+          blockBias === 0
+            ? STELE_CLOISTER_ARCHITECTURE_PIGMENTS.steleBayCeladon
+            : STELE_CLOISTER_ARCHITECTURE_PIGMENTS.sunkenInkSlate;
+        ctx.beginPath();
+        ctx.moveTo(ix0, iy0);
+        ctx.lineTo(ix1, iy0);
+        ctx.lineTo(ix1, iy1);
+        ctx.lineTo(ix0, iy1);
+        closeSubpathOrLineTo(ctx, ix0, iy0);
+        ctx.fill();
+      }
     }
 
     const seamMossH = Math.min(Math.max(1.2, 2.0 * scale), size * 0.045);
@@ -2423,7 +2625,7 @@ function drawSteleCloisterFloor(
       const firstTickX = wideLeft + stepX;
       const lastTickX = wideLeft + stepX * tickCount;
 
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.05);
       ctx.lineWidth = Math.max(0.9, 1.15 * scale);
       ctx.beginPath();
       ctx.moveTo(firstTickX - stepX * 0.22 + 0.85 * scale, tickTop + 0.85 * scale);
@@ -2467,7 +2669,7 @@ function drawSteleCloisterFloor(
     ctx.lineJoin = 'miter';
 
     if (size >= 8) {
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.24);
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.03);
       ctx.lineWidth = Math.max(0.75, 0.9 * scale);
       ctx.beginPath();
       ctx.moveTo(startX + 0.8 * scale, startY + 0.8 * scale);
@@ -9316,6 +9518,43 @@ function drawSteleCloisterWallCapPedimentRelief(
     ctx.lineTo(x1, y1);
     closeSubpathOrLineTo(ctx, x0, y1);
     ctx.fill();
+
+    // 1b. Sculpted celadon-nephrite stepped pediment slab (solid hex: 0 extra rgba tokens,
+    //     H=165.7° < 170° zero frost-aqua, clears 2F wallRimColor >= 4.85:1 Normal + Machado P/D/T).
+    ctx.fillStyle = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.wallCeladonPlaque;
+    ctx.beginPath();
+    ctx.moveTo(x0, y1);
+    ctx.lineTo(x0, plinthY);
+    ctx.lineTo(earL, plinthY);
+    ctx.lineTo(earL, springY);
+    ctx.lineTo(cx - crownR, springY);
+    traceUpperSemiArch(ctx, cx, springY, crownR);
+    ctx.lineTo(earR - chipX, springY);
+    ctx.lineTo(earR, springY + chipY);
+    ctx.lineTo(earR, plinthY);
+    ctx.lineTo(x1, plinthY);
+    ctx.lineTo(x1, y1);
+    closeSubpathOrLineTo(ctx, x0, y1);
+    ctx.fill();
+
+    // 1c. Inset dark jade-obsidian broken-stele core plaque (5-vertex chipped tablet polygon).
+    const coreL = earL + innerW * 0.092;
+    const coreR = earR - innerW * 0.092;
+    const coreT = springY + innerH * 0.072;
+    const coreB = plinthY - innerH * 0.044;
+    if (coreR > coreL + 0.5 && coreB > coreT + 0.5) {
+      const coreSX = Math.min(coreR, cx + crownR * 0.64);
+      const coreSY = Math.max(coreT, Math.min(coreB, springY + chipY + innerH * 0.036));
+      ctx.fillStyle = STELE_CLOISTER_ARCHITECTURE_PIGMENTS.wallObsidianCore;
+      ctx.beginPath();
+      ctx.moveTo(coreL, coreB);
+      ctx.lineTo(coreL, coreT);
+      ctx.lineTo(coreSX, coreT);
+      ctx.lineTo(coreR, coreSY);
+      ctx.lineTo(coreR, coreB);
+      closeSubpathOrLineTo(ctx, coreL, coreB);
+      ctx.fill();
+    }
 
     // 2. Weathered moss-celadon patina wash nested inside the stepped pediment basin (dark@0.38).
     const washInset = halfS * 0.72;
