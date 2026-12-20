@@ -24840,7 +24840,16 @@ function resolveRelativeBearingLabel(dx: number, dy: number): RelativeBearingLab
   return dx > 0 ? '东南' : '西南';
 }
 
-const MAX_ENCOUNTERS_WHISPER_SCAN = 256;
+const MAX_ENCOUNTERS_WHISPER_SCAN = MAX_DUNGEON_NODE_SCAN_VIEW;
+const MAX_WALL_CHECK_DIRECT_DIST = 10;
+const WALL_BFS_DETOUR_TOLERANCE = 2;
+const WALL_BFS_BOX_CAPACITY = 256;
+const WALL_BFS_VISITED = new Uint32Array(WALL_BFS_BOX_CAPACITY);
+const WALL_BFS_QUEUE_X = new Int32Array(WALL_BFS_BOX_CAPACITY);
+const WALL_BFS_QUEUE_Y = new Int32Array(WALL_BFS_BOX_CAPACITY);
+const WALL_BFS_QUEUE_D = new Uint8Array(WALL_BFS_BOX_CAPACITY);
+let wallBfsVisitStamp = 0;
+let wallBfsScratchInUse = false;
 
 function resolveBoundedEncounterScanCount(arr: readonly unknown[]): number {
   let len: unknown;
@@ -24853,6 +24862,154 @@ function resolveBoundedEncounterScanCount(arr: readonly unknown[]): number {
     return 0;
   }
   return len < MAX_ENCOUNTERS_WHISPER_SCAN ? len : MAX_ENCOUNTERS_WHISPER_SCAN;
+}
+
+function validateEncounterMoveTiles(
+  rawDungeon: object,
+  width: number,
+  height: number,
+): readonly unknown[] | null {
+  if (
+    width > MAX_VAULT_BFS_GRID_CELLS ||
+    height > MAX_VAULT_BFS_GRID_CELLS ||
+    width * height > MAX_VAULT_BFS_GRID_CELLS
+  ) {
+    return null;
+  }
+  const total = width * height;
+  const rawTiles = readPropSafe(rawDungeon, 'tiles');
+  if (!isSafeArray(rawTiles)) {
+    return null;
+  }
+  let tilesLen: unknown;
+  try {
+    tilesLen = rawTiles.length;
+  } catch {
+    return null;
+  }
+  if (typeof tilesLen !== 'number' || !Number.isInteger(tilesLen) || tilesLen !== total) {
+    return null;
+  }
+  return rawTiles;
+}
+
+/**
+ * Computes bounded 4-neighbor walkable path distance from `playerPt` to `(toX, toY)`
+ * within `directDist + WALL_BFS_DETOUR_TOLERANCE`, using a zero-alloc scratch buffer
+ * bounded to `(MAX_WALL_CHECK_DIRECT_DIST + 3)^2 = 169 <= 256` cells.
+ *
+ * Returns:
+ * - `>= 0` (or `+Infinity` when `playerPt === null`): reachable / not wall-separated.
+ * - `-1`: wall-separated (`walkDist > directDist + 2` or unreachable behind stone walls).
+ * - `-2`: malformed/unreadable tile grid or re-entrant Proxy access (fail closed).
+ */
+function resolveEncounterMoveWalkDist(
+  rawTiles: readonly unknown[],
+  width: number,
+  height: number,
+  playerPt: IntPoint2D | null,
+  toX: number,
+  toY: number,
+  directDist: number,
+): number {
+  const targetTile = readOwnArrayElemSafe(rawTiles, toY * width + toX);
+  if (typeof targetTile !== 'string') {
+    return -2;
+  }
+  if (playerPt === null) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const px = playerPt.x;
+  const py = playerPt.y;
+  const startTile = readOwnArrayElemSafe(rawTiles, py * width + px);
+  if (typeof startTile !== 'string') {
+    return -2;
+  }
+  if (startTile === 'wall' || targetTile === 'wall') {
+    return directDist;
+  }
+  if (directDist <= 1 || directDist > MAX_WALL_CHECK_DIRECT_DIST) {
+    return directDist;
+  }
+  if (wallBfsScratchInUse) {
+    return -2;
+  }
+  const maxWalkDist = directDist + WALL_BFS_DETOUR_TOLERANCE;
+  const minX = Math.max(0, Math.min(px, toX) - 1);
+  const maxX = Math.min(width - 1, Math.max(px, toX) + 1);
+  const minY = Math.max(0, Math.min(py, toY) - 1);
+  const maxY = Math.min(height - 1, Math.max(py, toY) + 1);
+  const boxW = maxX - minX + 1;
+  const boxH = maxY - minY + 1;
+  const boxArea = boxW * boxH;
+  if (boxArea <= 0 || boxArea > WALL_BFS_BOX_CAPACITY) {
+    return -2;
+  }
+
+  wallBfsVisitStamp = (wallBfsVisitStamp + 1) >>> 0;
+  if (wallBfsVisitStamp === 0) {
+    WALL_BFS_VISITED.fill(0);
+    wallBfsVisitStamp = 1;
+  }
+  const stamp = wallBfsVisitStamp;
+  wallBfsScratchInUse = true;
+  try {
+    let head = 0;
+    let tail = 0;
+    WALL_BFS_VISITED[(py - minY) * boxW + (px - minX)] = stamp;
+    WALL_BFS_QUEUE_X[tail] = px;
+    WALL_BFS_QUEUE_Y[tail] = py;
+    WALL_BFS_QUEUE_D[tail] = 0;
+    tail += 1;
+
+    while (head < tail) {
+      const cx = WALL_BFS_QUEUE_X[head]!;
+      const cy = WALL_BFS_QUEUE_Y[head]!;
+      const cd = WALL_BFS_QUEUE_D[head]!;
+      head += 1;
+      const nextDist = cd + 1;
+      if (nextDist > maxWalkDist) {
+        continue;
+      }
+
+      for (let dir = 0; dir < 4; dir += 1) {
+        const nx = dir === 0 ? cx + 1 : dir === 1 ? cx - 1 : cx;
+        const ny = dir === 2 ? cy + 1 : dir === 3 ? cy - 1 : cy;
+        if (nx < minX || nx > maxX || ny < minY || ny > maxY) {
+          continue;
+        }
+        if (nx === toX && ny === toY) {
+          return nextDist;
+        }
+        const rem = Math.abs(toX - nx) + Math.abs(toY - ny);
+        if (nextDist + rem > maxWalkDist) {
+          continue;
+        }
+        const localIdx = (ny - minY) * boxW + (nx - minX);
+        if (WALL_BFS_VISITED[localIdx] === stamp) {
+          continue;
+        }
+        WALL_BFS_VISITED[localIdx] = stamp;
+        const tile = readOwnArrayElemSafe(rawTiles, ny * width + nx);
+        if (typeof tile !== 'string') {
+          return -2;
+        }
+        if (tile === 'wall') {
+          continue;
+        }
+        if (tail >= WALL_BFS_BOX_CAPACITY) {
+          return -2;
+        }
+        WALL_BFS_QUEUE_X[tail] = nx;
+        WALL_BFS_QUEUE_Y[tail] = ny;
+        WALL_BFS_QUEUE_D[tail] = nextDist;
+        tail += 1;
+      }
+    }
+    return -1;
+  } finally {
+    wallBfsScratchInUse = false;
+  }
 }
 
 interface ResolvedEncounterMoveCandidate {
@@ -24917,6 +25074,43 @@ function resolveEncounterMoveCandidate(
   if (!isTileVisible) {
     return null;
   }
+  const rawTiles = validateEncounterMoveTiles(rawDungeon, width, height);
+  if (rawTiles === null) {
+    return null;
+  }
+  const rawPlayerPt = readIntegerPointSafe(readPropSafe(rawDungeon, 'playerPos'));
+  const playerPt =
+    rawPlayerPt !== null &&
+    rawPlayerPt.x >= 0 &&
+    rawPlayerPt.x < width &&
+    rawPlayerPt.y >= 0 &&
+    rawPlayerPt.y < height
+      ? rawPlayerPt
+      : null;
+  const rawDx = playerPt !== null ? toX - playerPt.x : Number.NaN;
+  const rawDy = playerPt !== null ? toY - playerPt.y : Number.NaN;
+  const rawDirectDist =
+    Number.isSafeInteger(rawDx) && Number.isSafeInteger(rawDy)
+      ? Math.abs(rawDx) + Math.abs(rawDy)
+      : Number.POSITIVE_INFINITY;
+  const directDist = Number.isSafeInteger(rawDirectDist)
+    ? rawDirectDist
+    : Number.POSITIVE_INFINITY;
+  const walkDist = resolveEncounterMoveWalkDist(
+    rawTiles,
+    width,
+    height,
+    playerPt,
+    toX,
+    toY,
+    directDist,
+  );
+  if (walkDist < 0) {
+    return null;
+  }
+  const dist = Number.isSafeInteger(walkDist) ? walkDist : Number.POSITIVE_INFINITY;
+  const bearing: RelativeBearingLabel | null =
+    Number.isFinite(dist) ? resolveRelativeBearingLabel(rawDx, rawDy) : null;
   const rawEncounters = readPropSafe(rawDungeon, 'encounters');
   const encounters = isSafeArray(rawEncounters) ? rawEncounters : [];
   const rawEncounterId = readPropSafe(ev, 'encounterId');
@@ -24925,10 +25119,8 @@ function resolveEncounterMoveCandidate(
   if (encounterKey.length > 0) {
     const encLen = resolveBoundedEncounterScanCount(encounters);
     for (let i = 0; i < encLen; i += 1) {
-      let item: unknown;
-      try {
-        item = encounters[i];
-      } catch {
+      const item = readOwnArrayElemSafe(encounters, i);
+      if (item === SAFE_PROP_READ_FAILED) {
         continue;
       }
       if (isNonArrayObjectSafe(item) && readPropSafe(item, 'id') === encounterKey) {
@@ -24980,24 +25172,6 @@ function resolveEncounterMoveCandidate(
       displayName = formatSafeEncounterDisplayName(speciesKey, tier, index);
     }
   }
-  const rawPlayerPt = readIntegerPointSafe(readPropSafe(rawDungeon, 'playerPos'));
-  const playerPt =
-    rawPlayerPt !== null &&
-    rawPlayerPt.x >= 0 &&
-    rawPlayerPt.x < width &&
-    rawPlayerPt.y >= 0 &&
-    rawPlayerPt.y < height
-      ? rawPlayerPt
-      : null;
-  const rawDx = playerPt !== null ? toX - playerPt.x : Number.NaN;
-  const rawDy = playerPt !== null ? toY - playerPt.y : Number.NaN;
-  const rawDist =
-    Number.isSafeInteger(rawDx) && Number.isSafeInteger(rawDy)
-      ? Math.abs(rawDx) + Math.abs(rawDy)
-      : Number.POSITIVE_INFINITY;
-  const dist = Number.isSafeInteger(rawDist) ? rawDist : Number.POSITIVE_INFINITY;
-  const bearing: RelativeBearingLabel | null =
-    Number.isFinite(dist) ? resolveRelativeBearingLabel(rawDx, rawDy) : null;
   return {
     ev,
     toX,
@@ -38686,6 +38860,10 @@ function hasUrgentVisibleChaseAlert(
   ) {
     return false;
   }
+  const rawTiles = validateEncounterMoveTiles(rawDungeon, width, height);
+  if (rawTiles === null) {
+    return false;
+  }
   const rawEncounters = readPropSafe(rawDungeon, 'encounters');
   const encounters = isSafeArray(rawEncounters) ? rawEncounters : [];
   const rawPlayerPos = readIntegerPointSafe(readPropSafe(rawDungeon, 'playerPos'));
@@ -38717,6 +38895,22 @@ function hasUrgentVisibleChaseAlert(
     if (toPt === null) {
       continue;
     }
+    const directDist =
+      playerPos !== null
+        ? Math.abs(toPt.x - playerPos.x) + Math.abs(toPt.y - playerPos.y)
+        : Number.POSITIVE_INFINITY;
+    const walkDist = resolveEncounterMoveWalkDist(
+      rawTiles,
+      width,
+      height,
+      playerPos,
+      toPt.x,
+      toPt.y,
+      directDist,
+    );
+    if (walkDist < 0) {
+      continue;
+    }
     const rawEncId = readPropSafe(ev, 'encounterId');
     const encId = isNonEmptyUid(rawEncId) ? rawEncId : '';
     if (encId.length === 0) {
@@ -38729,10 +38923,8 @@ function hasUrgentVisibleChaseAlert(
       let matchedEnc: Record<string, unknown> | undefined;
       const encLen = resolveBoundedEncounterScanCount(encounters);
       for (let j = 0; j < encLen; j += 1) {
-        let item: unknown;
-        try {
-          item = encounters[j];
-        } catch {
+        const item = readOwnArrayElemSafe(encounters, j);
+        if (item === SAFE_PROP_READ_FAILED) {
           continue;
         }
         if (
@@ -38749,9 +38941,8 @@ function hasUrgentVisibleChaseAlert(
         (readPropSafe(matchedEnc, 'tier') === 'boss' ||
           readPropSafe(matchedEnc, 'isBoss') === true);
       if (isBossEnc) {
-        const dist = Math.abs(toPt.x - playerPos.x) + Math.abs(toPt.y - playerPos.y);
         const prevDist = knownChaserDistById.get(encId) ?? Number.POSITIVE_INFINITY;
-        if (dist <= 1 && prevDist > 1) {
+        if (walkDist <= 1 && prevDist > 1) {
           return true;
         }
       }
@@ -38788,6 +38979,10 @@ function syncExploreChaserSnapshot(
   ) {
     return;
   }
+  const rawTiles = validateEncounterMoveTiles(rawDungeon, width, height);
+  if (rawTiles === null) {
+    return;
+  }
   const rawPlayerPos = readIntegerPointSafe(readPropSafe(rawDungeon, 'playerPos'));
   const playerPos =
     rawPlayerPos !== null &&
@@ -38801,10 +38996,8 @@ function syncExploreChaserSnapshot(
   if (isSafeArray(rawEncounters)) {
     const encLen = resolveBoundedEncounterScanCount(rawEncounters);
     for (let i = 0; i < encLen; i += 1) {
-      let enc: unknown;
-      try {
-        enc = rawEncounters[i];
-      } catch {
+      const enc = readOwnArrayElemSafe(rawEncounters, i);
+      if (enc === SAFE_PROP_READ_FAILED) {
         continue;
       }
       if (
@@ -38822,12 +39015,25 @@ function syncExploreChaserSnapshot(
       if (encPt === null) {
         continue;
       }
+      const directDist =
+        playerPos !== null
+          ? Math.abs(encPt.x - playerPos.x) + Math.abs(encPt.y - playerPos.y)
+          : Number.POSITIVE_INFINITY;
+      const walkDist = resolveEncounterMoveWalkDist(
+        rawTiles,
+        width,
+        height,
+        playerPos,
+        encPt.x,
+        encPt.y,
+        directDist,
+      );
+      if (walkDist < 0) {
+        continue;
+      }
       knownChasingIds.add(encId);
       if (playerPos !== null) {
-        knownChaserDistById.set(
-          encId,
-          Math.abs(encPt.x - playerPos.x) + Math.abs(encPt.y - playerPos.y),
-        );
+        knownChaserDistById.set(encId, walkDist);
       }
     }
   }
@@ -38854,12 +39060,25 @@ function syncExploreChaserSnapshot(
     if (toPt === null) {
       continue;
     }
+    const directDist =
+      playerPos !== null
+        ? Math.abs(toPt.x - playerPos.x) + Math.abs(toPt.y - playerPos.y)
+        : Number.POSITIVE_INFINITY;
+    const walkDist = resolveEncounterMoveWalkDist(
+      rawTiles,
+      width,
+      height,
+      playerPos,
+      toPt.x,
+      toPt.y,
+      directDist,
+    );
+    if (walkDist < 0) {
+      continue;
+    }
     knownChasingIds.add(encId);
     if (playerPos !== null) {
-      knownChaserDistById.set(
-        encId,
-        Math.abs(toPt.x - playerPos.x) + Math.abs(toPt.y - playerPos.y),
-      );
+      knownChaserDistById.set(encId, walkDist);
     }
   }
 }
@@ -39047,15 +39266,21 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
         }
 
         const finalize = (result: string | null): string | null => {
-          syncExploreChaserSnapshot(
-            state,
-            lastEvents,
-            knownChasingIds,
-            knownChaserDistById,
-            evTypes,
-            scanCount,
-          );
-          hasSeededChasers = true;
+          if (held !== null) {
+            syncExploreChaserSnapshot(
+              state,
+              lastEvents,
+              knownChasingIds,
+              knownChaserDistById,
+              evTypes,
+              scanCount,
+            );
+            hasSeededChasers = true;
+          } else if (hasSeededChasers) {
+            hasSeededChasers = false;
+            knownChasingIds.clear();
+            knownChaserDistById.clear();
+          }
           if (trackedContext !== null) {
             trackedContext.lastObservedTick = currentTick;
             trackedContext.lastObservedStepsTaken = currentStepsTaken;
