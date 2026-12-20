@@ -3,6 +3,9 @@ import type { CreatureInstance } from '../types';
 export const MAX_HOSTILITY_RELIEF = 1000;
 export const MAX_SAFE_ENEMY_HOSTILITY = 100000000;
 const MAX_CANONICAL_ARRAY_INDEX = 4294967294;
+const MAX_BATTLE_ENEMIES_SCAN = 64;
+const MAX_HOSTILITY_RELIEF_ENTRIES = 128;
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 function parseCanonicalArrayIndex(key: string): number {
   const len = key.length;
@@ -29,36 +32,51 @@ function parseCanonicalArrayIndex(key: string): number {
  * non-index string keys in ascending UTF-16 code-unit order.
  */
 export function compareCanonicalObjectKeys(a: string, b: string): number {
+  if (typeof a !== 'string' || typeof b !== 'string') {
+    const sa = typeof a === 'string' ? a : '';
+    const sb = typeof b === 'string' ? b : '';
+    return sa === sb ? 0 : sa < sb ? -1 : 1;
+  }
   const aIdx = parseCanonicalArrayIndex(a);
   const bIdx = parseCanonicalArrayIndex(b);
-  if (aIdx !== -1 && bIdx !== -1) {
-    return aIdx - bIdx;
-  }
-  if (aIdx !== -1) {
-    return -1;
-  }
-  if (bIdx !== -1) {
-    return 1;
-  }
-  if (a < b) {
-    return -1;
-  }
-  if (a > b) {
-    return 1;
-  }
-  return 0;
+  if (aIdx !== -1) return bIdx !== -1 ? aIdx - bIdx : -1;
+  if (bIdx !== -1) return 1;
+  return a === b ? 0 : a < b ? -1 : 1;
 }
 
-function isUnsafeRecordKey(key: string): boolean {
-  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+function isValidReliefUid(key: unknown): key is string {
+  return (
+    typeof key === 'string' &&
+    key.length > 0 &&
+    key === key.trim() &&
+    key !== '__proto__' &&
+    key !== 'constructor' &&
+    key !== 'prototype'
+  );
 }
 
 function clampNonNegInt(value: unknown, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+  if (!Number.isFinite(value) || (value as number) <= 0) {
     return 0;
   }
-  const floored = Math.floor(value);
+  const floored = Math.floor(value as number);
   return floored > max ? max : floored;
+}
+
+function withUpdatedHostility(
+  enemy: CreatureInstance,
+  rawHostility: unknown,
+  nextHostility: number,
+): CreatureInstance {
+  const normalized = nextHostility === 0 ? 0 : nextHostility;
+  if (Object.is(rawHostility, normalized)) {
+    return enemy;
+  }
+  try {
+    return { ...enemy, hostility: normalized };
+  } catch {
+    return enemy;
+  }
 }
 
 /**
@@ -69,16 +87,26 @@ export function initHostilityReliefByUid(
   raw: Readonly<Record<string, number>> | undefined,
 ): Map<string, number> {
   const map = new Map<string, number>();
-  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (raw == null || typeof raw !== 'object') {
     return map;
   }
-  for (const key of Object.keys(raw)) {
-    if (key.length === 0 || key !== key.trim() || isUnsafeRecordKey(key)) {
-      continue;
-    }
-    const val = clampNonNegInt(raw[key], MAX_HOSTILITY_RELIEF);
-    if (val > 0) {
-      map.set(key, val);
+  let keys: string[];
+  try {
+    if (Array.isArray(raw)) return map;
+    keys = Object.keys(raw);
+  } catch {
+    return map;
+  }
+  const scanLen =
+    keys.length > MAX_HOSTILITY_RELIEF_ENTRIES ? MAX_HOSTILITY_RELIEF_ENTRIES : keys.length;
+  for (let i = 0; i < scanLen; i += 1) {
+    const key = keys[i]!;
+    if (!isValidReliefUid(key)) continue;
+    try {
+      const val = clampNonNegInt(raw[key], MAX_HOSTILITY_RELIEF);
+      if (val > 0) map.set(key, val);
+    } catch {
+      // skip throwing getter
     }
   }
   return map;
@@ -102,68 +130,100 @@ export function applyEnemyHostilityDelta(
   if (delta === 0) {
     return enemy;
   }
+  let rawHostility: unknown;
+  let rawUid: unknown;
+  try {
+    if (Array.isArray(enemy)) return enemy;
+    rawHostility = enemy.hostility;
+  } catch {
+    return enemy;
+  }
+  try {
+    rawUid = enemy.uid;
+  } catch {
+    rawUid = undefined;
+  }
   const safeMaxHostility =
     clampNonNegInt(maxHostility, MAX_SAFE_ENEMY_HOSTILITY) || MAX_SAFE_ENEMY_HOSTILITY;
-  const safeHostility = clampNonNegInt(enemy.hostility, safeMaxHostility);
-  const canTrackRelief =
-    reliefByUid !== undefined &&
-    typeof enemy.uid === 'string' &&
-    enemy.uid.length > 0 &&
-    enemy.uid === enemy.uid.trim() &&
-    !isUnsafeRecordKey(enemy.uid);
-  const existingRelief = canTrackRelief
-    ? clampNonNegInt(reliefByUid.get(enemy.uid), MAX_HOSTILITY_RELIEF)
-    : 0;
+  const safeHostility = clampNonNegInt(rawHostility, safeMaxHostility);
+  let canTrackRelief = false;
+  let existingRelief = 0;
+  const safeUid = isValidReliefUid(rawUid) ? rawUid : '';
+  if (reliefByUid != null && typeof reliefByUid === 'object' && safeUid.length > 0) {
+    try {
+      if (
+        typeof reliefByUid.get === 'function' &&
+        typeof reliefByUid.set === 'function' &&
+        typeof reliefByUid.delete === 'function'
+      ) {
+        existingRelief = clampNonNegInt(reliefByUid.get(safeUid), MAX_HOSTILITY_RELIEF);
+        canTrackRelief = true;
+      }
+    } catch {
+      canTrackRelief = false;
+    }
+  }
 
   if (delta < 0) {
     const reduction = clampNonNegInt(-delta, MAX_HOSTILITY_RELIEF);
-    if (reduction <= 0) {
-      return enemy;
-    }
+    if (reduction <= 0) return enemy;
     if (safeHostility >= reduction) {
-      const nextHostility = safeHostility - reduction;
-      const normalized = nextHostility === 0 ? 0 : nextHostility;
-      return Object.is(enemy.hostility, normalized)
-        ? enemy
-        : { ...enemy, hostility: normalized };
+      return withUpdatedHostility(enemy, rawHostility, safeHostility - reduction);
     }
-    const excessRelief = reduction - safeHostility;
-    if (canTrackRelief) {
-      const nextRelief = Math.min(MAX_HOSTILITY_RELIEF, existingRelief + excessRelief);
+    const updated = withUpdatedHostility(enemy, rawHostility, 0);
+    if (canTrackRelief && (updated !== enemy || Object.is(rawHostility, 0))) {
+      const nextRelief = Math.min(MAX_HOSTILITY_RELIEF, existingRelief + (reduction - safeHostility));
       if (nextRelief > 0) {
-        reliefByUid.set(enemy.uid, nextRelief);
+        try {
+          reliefByUid!.set(safeUid, nextRelief);
+        } catch {
+          // ignore hostile relief map
+        }
       }
     }
-    return Object.is(enemy.hostility, 0) ? enemy : { ...enemy, hostility: 0 };
+    return updated;
   }
 
   const gain = clampNonNegInt(delta, safeMaxHostility);
-  if (gain <= 0) {
-    return enemy;
-  }
+  if (gain <= 0) return enemy;
   if (existingRelief > 0 && canTrackRelief) {
     const absorbed = Math.min(existingRelief, gain);
     const remainingRelief = existingRelief - absorbed;
-    if (remainingRelief > 0) {
-      reliefByUid.set(enemy.uid, remainingRelief);
-    } else {
-      reliefByUid.delete(enemy.uid);
-    }
     const netGain = gain - absorbed;
-    if (netGain <= 0) {
-      const normalized = safeHostility === 0 ? 0 : safeHostility;
-      return Object.is(enemy.hostility, normalized)
-        ? enemy
-        : { ...enemy, hostility: normalized };
+    const targetHostility =
+      netGain <= 0 ? safeHostility : Math.min(safeMaxHostility, safeHostility + netGain);
+    const normalized = targetHostility === 0 ? 0 : targetHostility;
+    const updated = withUpdatedHostility(enemy, rawHostility, normalized);
+    if (updated !== enemy || Object.is(rawHostility, normalized)) {
+      try {
+        if (remainingRelief > 0) reliefByUid!.set(safeUid, remainingRelief);
+        else reliefByUid!.delete(safeUid);
+      } catch {
+        // ignore hostile relief map
+      }
     }
-    const nextHostility = Math.min(safeMaxHostility, safeHostility + netGain);
-    const normalized = nextHostility === 0 ? 0 : nextHostility;
-    return Object.is(enemy.hostility, normalized) ? enemy : { ...enemy, hostility: normalized };
+    return updated;
   }
 
-  const nextHostility = Math.min(safeMaxHostility, safeHostility + gain);
-  const normalized = nextHostility === 0 ? 0 : nextHostility;
-  return Object.is(enemy.hostility, normalized) ? enemy : { ...enemy, hostility: normalized };
+  return withUpdatedHostility(enemy, rawHostility, Math.min(safeMaxHostility, safeHostility + gain));
+}
+
+function addLivingZeroHostilityUid(set: Set<string>, enemy: unknown): void {
+  if (enemy == null || typeof enemy !== 'object' || Array.isArray(enemy)) return;
+  const e = enemy as CreatureInstance;
+  const uid: unknown = e.uid;
+  const hp: unknown = e.hp;
+  const hostility: unknown = e.hostility;
+  if (
+    typeof uid === 'string' &&
+    uid.length > 0 &&
+    Number.isFinite(hp) &&
+    (hp as number) > 0 &&
+    Number.isFinite(hostility) &&
+    (hostility as number) <= 0
+  ) {
+    set.add(uid);
+  }
 }
 
 /**
@@ -175,45 +235,71 @@ export function serializeHostilityReliefByUid(
   reliefByUid: ReadonlyMap<string, number> | undefined,
   enemies?: readonly CreatureInstance[],
 ): Readonly<Record<string, number>> | undefined {
-  if (reliefByUid === undefined || reliefByUid.size === 0) {
+  if (reliefByUid == null || typeof reliefByUid !== 'object') return undefined;
+  let rawSize: unknown;
+  try {
+    rawSize = reliefByUid.size;
+  } catch {
     return undefined;
   }
+  if (!Number.isFinite(rawSize) || (rawSize as number) <= 0) return undefined;
+
   let livingZeroHostilityUids: Set<string> | undefined;
-  if (Array.isArray(enemies)) {
-    livingZeroHostilityUids = new Set<string>();
-    for (const enemy of enemies) {
-      if (
-        enemy != null &&
-        typeof enemy.uid === 'string' &&
-        enemy.uid.length > 0 &&
-        Number.isFinite(enemy.hp) &&
-        enemy.hp > 0 &&
-        Number.isFinite(enemy.hostility) &&
-        enemy.hostility <= 0
-      ) {
-        livingZeroHostilityUids.add(enemy.uid);
+  if (enemies != null && typeof enemies === 'object') {
+    let isArr = false;
+    let rawLen: unknown;
+    try {
+      isArr = Array.isArray(enemies);
+      if (isArr) rawLen = enemies.length;
+    } catch {
+      return undefined;
+    }
+    if (isArr) {
+      if (!Number.isInteger(rawLen) || (rawLen as number) < 0) return undefined;
+      livingZeroHostilityUids = new Set<string>();
+      const scanLen =
+        (rawLen as number) > MAX_BATTLE_ENEMIES_SCAN ? MAX_BATTLE_ENEMIES_SCAN : (rawLen as number);
+      for (let i = 0; i < scanLen; i += 1) {
+        try {
+          addLivingZeroHostilityUid(livingZeroHostilityUids, enemies[i]);
+        } catch {
+          try {
+            if (!Array.isArray(enemies)) break;
+          } catch {
+            break;
+          }
+        }
       }
     }
   }
+
   const keys: string[] = [];
-  for (const [uid, rawVal] of reliefByUid.entries()) {
-    if (uid.length === 0 || uid !== uid.trim() || isUnsafeRecordKey(uid)) {
-      continue;
+  const valsByUid: Record<string, number> = Object.create(null) as Record<string, number>;
+  try {
+    if (typeof reliefByUid.entries !== 'function') return undefined;
+    let scanned = 0;
+    for (const entry of reliefByUid.entries()) {
+      if (scanned >= MAX_HOSTILITY_RELIEF_ENTRIES) break;
+      scanned += 1;
+      if (!Array.isArray(entry)) continue;
+      const uid: unknown = entry[0];
+      if (!isValidReliefUid(uid)) continue;
+      if (livingZeroHostilityUids !== undefined && !livingZeroHostilityUids.has(uid)) continue;
+      const val = clampNonNegInt(entry[1], MAX_HOSTILITY_RELIEF);
+      if (val > 0) {
+        if (!HAS_OWN.call(valsByUid, uid)) keys.push(uid);
+        valsByUid[uid] = val;
+      }
     }
-    if (livingZeroHostilityUids !== undefined && !livingZeroHostilityUids.has(uid)) {
-      continue;
-    }
-    if (clampNonNegInt(rawVal, MAX_HOSTILITY_RELIEF) > 0) {
-      keys.push(uid);
-    }
-  }
-  if (keys.length === 0) {
+  } catch {
     return undefined;
   }
+  if (keys.length === 0) return undefined;
   keys.sort(compareCanonicalObjectKeys);
   const out: Record<string, number> = {};
-  for (const uid of keys) {
-    out[uid] = clampNonNegInt(reliefByUid.get(uid), MAX_HOSTILITY_RELIEF);
+  for (let i = 0; i < keys.length; i += 1) {
+    const uid = keys[i]!;
+    out[uid] = valsByUid[uid]!;
   }
   return out;
 }

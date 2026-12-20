@@ -1697,8 +1697,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 6,
     enemies: [
-      { speciesId: 'ember_clay', row: 'front', levelScale: 0.5, extraShield: 4 },
-      { speciesId: 'echo_sheng', row: 'back', levelScale: 0.43 },
+      { speciesId: 'ember_clay', row: 'front', levelScale: 0.47 },
+      { speciesId: 'echo_sheng', row: 'back', levelScale: 0.35 },
     ],
     allowEvade: true,
     rewardRelicChoices: 1,

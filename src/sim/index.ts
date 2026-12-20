@@ -9506,6 +9506,47 @@ function isAliveNonArrayPlainObject(value: unknown): boolean {
   }
 }
 
+function buildSafePartyState(
+  rawParty: unknown,
+  rawMembers: unknown,
+  rawActiveIndex: unknown,
+  rawMaxSize: unknown,
+  partyShellIntact: boolean,
+): PartyState {
+  const safeActive =
+    typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
+      ? rawActiveIndex === 0
+        ? 0
+        : rawActiveIndex
+      : 0;
+  const tracker = { index: safeActive, droppedCount: 0 };
+  const safeMembers = sanitizeNonNullCreaturesInPlace(
+    rawMembers as readonly CreatureInstance[],
+    true,
+    true,
+    tracker,
+  );
+  const adjustedActive = safeMembers.length === 0 ? 0 : tracker.index;
+  if (
+    partyShellIntact &&
+    safeMembers === rawMembers &&
+    rawActiveIndex === adjustedActive &&
+    !Object.is(rawActiveIndex, -0) &&
+    rawMaxSize === 3
+  ) {
+    return rawParty as PartyState;
+  }
+  const finalMembers =
+    tracker.droppedCount > 0 && safeMembers.length > 0
+      ? markSimOwnedPlainRef(syncPartyRows(safeMembers, adjustedActive) as CreatureInstance[])
+      : safeMembers;
+  return markSimOwnedPlainRef<PartyState>({
+    members: finalMembers,
+    activeIndex: adjustedActive,
+    maxSize: 3,
+  });
+}
+
 function sanitizePartySnapshotAfterSideEffects(rawParty: unknown): PartyState {
   if (rawParty == null || typeof rawParty !== 'object') {
     return markSimOwnedPlainRef<PartyState>({
@@ -9547,32 +9588,18 @@ function sanitizePartySnapshotAfterSideEffects(rawParty: unknown): PartyState {
       maxSize: 3,
     });
   }
-  const safeMembers = sanitizeNonNullCreaturesInPlace(
-    rawMembers as readonly CreatureInstance[],
-    true,
-  );
-  const safeActive =
-    typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
-      ? rawActiveIndex
-      : 0;
-  if (
-    partyShellIntact &&
-    safeMembers === rawMembers &&
-    rawActiveIndex === safeActive &&
-    !Object.is(rawActiveIndex, -0) &&
-    rawMaxSize === 3
-  ) {
-    return rawParty as PartyState;
-  }
-  return markSimOwnedPlainRef<PartyState>({
-    members: safeMembers,
-    activeIndex: safeActive,
-    maxSize: 3,
-  });
+  return buildSafePartyState(rawParty, rawMembers, rawActiveIndex, rawMaxSize, partyShellIntact);
 }
 
-function reverifyClonedVolatileRefs(cloned: RunState): void {
+function reverifyClonedVolatileRefs(cloned: RunState, checkPartyMembers = false): void {
   const clonedRec = cloned as unknown as Record<string, unknown>;
+  if (checkPartyMembers) {
+    const clonedParty = clonedRec['party'];
+    const nextParty = sanitizePartySnapshotAfterSideEffects(clonedParty);
+    if (nextParty !== clonedParty) {
+      defineClonedOwnDataProp(clonedRec, 'party', nextParty);
+    }
+  }
   if (
     clonedRec['battle'] != null &&
     typeof clonedRec['battle'] === 'object' &&
@@ -9638,29 +9665,14 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
           const rawPbr = state.pendingBattleReward;
           const rawPso = state.pendingShrineOffer;
           const rawThemeTurn = rawTheme !== undefined ? rawTheme.turn : 0;
-          const safeMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true);
-          const safeActive =
-            typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
-              ? rawActiveIndex
-              : 0;
-          const partyClean =
-            safeMembers === rawMembers &&
-            rawActiveIndex === safeActive &&
-            !Object.is(rawActiveIndex, -0) &&
-            rawMaxSize === 3;
           const safeRelics = compactRelicList(rawRelics);
-          const relicsClean = safeRelics === rawRelics;
-          if (partyClean && relicsClean) {
+          const safeParty =
+            safeRelics === rawRelics
+              ? buildSafePartyState(rawParty, rawMembers, rawActiveIndex, rawMaxSize, true)
+              : sanitizePartySnapshotAfterSideEffects(rawParty);
+          if (safeRelics === rawRelics && safeParty === rawParty) {
             return state;
           }
-          const safeParty =
-            partyClean
-              ? sanitizePartySnapshotAfterSideEffects(rawParty)
-              : markSimOwnedPlainRef<PartyState>({
-                  members: safeMembers,
-                  activeIndex: safeActive,
-                  maxSize: 3,
-                });
           const dirtyOverrides: Record<string, unknown> = {
             party: safeParty,
             relics: safeRelics,
@@ -9698,7 +9710,7 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
           if (cloned === null) {
             return null;
           }
-          reverifyClonedVolatileRefs(cloned);
+          reverifyClonedVolatileRefs(cloned, true);
           return cloned;
         }
       }
@@ -9728,10 +9740,9 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
       );
       if (safeRelics !== shallowRelics) {
         shallow['relics'] = safeRelics;
-        const recheckedParty = sanitizePartySnapshotAfterSideEffects(shallow['party']);
-        if (recheckedParty !== shallow['party']) {
-          shallow['party'] = recheckedParty;
-        }
+      }
+      if (sanitizedParty !== shallowParty || safeRelics !== shallowRelics) {
+        reverifyClonedVolatileRefs(shallow as unknown as RunState, true);
       }
       return shallow as unknown as RunState;
     }
@@ -9893,28 +9904,15 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
         });
         needsClone = true;
       } else {
-        const safeMembers = sanitizeNonNullCreaturesInPlace(
-          rawMembers as readonly CreatureInstance[],
-          true,
+        const safeParty = buildSafePartyState(
+          rawParty,
+          rawMembers,
+          rawActiveIndex,
+          rawMaxSize,
+          partyShellIntact,
         );
-        const safeActive =
-          typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
-            ? rawActiveIndex
-            : 0;
-        const partyObjReusable =
-          partyShellIntact &&
-          safeMembers === rawMembers &&
-          rawActiveIndex === safeActive &&
-          !Object.is(rawActiveIndex, -0) &&
-          rawMaxSize === 3;
-        if (!partyObjReusable || partyIsNonEnum) {
-          overrides['party'] = partyObjReusable
-            ? rawParty
-            : markSimOwnedPlainRef({
-                members: safeMembers,
-                activeIndex: safeActive,
-                maxSize: 3,
-              });
+        if (safeParty !== rawParty || partyIsNonEnum) {
+          overrides['party'] = safeParty;
           needsClone = true;
         }
       }
@@ -10176,7 +10174,7 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
   }
 
   // 4. Post-clone liveness re-verification (guards against sibling getters revoking Proxies mid-clone)
-  reverifyClonedVolatileRefs(cloned);
+  reverifyClonedVolatileRefs(cloned, true);
 
   return cloned;
 }
