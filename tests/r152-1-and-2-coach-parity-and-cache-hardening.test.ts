@@ -2372,4 +2372,174 @@ describe('Round-2 Audit [P1-1]..[P1-7] & [P2-1]..[P2-4] closure (813b2b90 R1 fin
     const src = fs.readFileSync('src/scenes/sceneHelpers.ts', 'utf8');
     expect(src.includes('const seenSelfCorrodeOnceKeys: string[] = [];')).toBe(false);
   });
+
+  it('[R2-P1-1] legacy apply_status (power > 0), buff_atk, and buff_def (no effects array) set skillHitsLivingFoe=true matching combat.ts:2470-2726', () => {
+    const legacyApplyStatusHit: SkillDef = {
+      id: 'r152_r3_legacy_apply_status_p12',
+      name: '古法蚀击',
+      clan: 'corrode',
+      element: 'water',
+      trigger: 'active',
+      cost: { type: 'none', amount: 0 },
+      power: 12,
+      target: 'enemy_active',
+      effect: 'apply_status',
+      description: '古法带伤施加状态',
+    };
+    const legacyBuffAtk: SkillDef = {
+      id: 'r152_r3_legacy_buff_atk_p0',
+      name: '古法励刃',
+      clan: 'ember',
+      element: 'fire',
+      trigger: 'active',
+      cost: { type: 'none', amount: 0 },
+      power: 0,
+      target: 'enemy_active',
+      effect: 'buff_atk',
+      description: '古法励刃攻击',
+    };
+    const eotShieldPassive: SkillDef = {
+      id: 'r152_r3_eot_sh12',
+      name: '回末护壁三',
+      clan: 'seal',
+      element: 'earth',
+      trigger: 'on_turn_end',
+      cost: { type: 'charge', amount: 1 },
+      power: 0,
+      target: 'self',
+      effect: 'shield',
+      description: '耗1能获12盾',
+      effects: [{ kind: 'shield', power: 12 }],
+    };
+    const selfCorrodeRelic: RelicDef = {
+      id: 'r152_r3_self_corrode3',
+      name: '蚀反古契',
+      rarity: 'common',
+      category: 'combat',
+      synergyTags: [],
+      upsideSummary: '无',
+      downsideSummary: '命中自蚀3层',
+      description: '命中自蚀3层',
+      effects: [
+        {
+          hook: 'on_hit',
+          op: { op: 'apply_status', target: 'self', statusId: 'corrode', stacks: 3, duration: 3 },
+        },
+      ],
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, legacyApplyStatusHit, legacyBuffAtk, eotShieldPassive],
+      relics: [...CONTENT_PACK.relics, selfCorrodeRelic],
+    };
+
+    for (const sk of [legacyApplyStatusHit, legacyBuffAtk]) {
+      const unit = makeUnit(
+        'echo_well',
+        `ally_r2p11_${sk.id}`,
+        'front',
+        {
+          hp: 15,
+          maxHp: 120,
+          charge: 0,
+          maxCharge: 4,
+          skillIds: [sk.id, eotShieldPassive.id],
+        },
+        pack,
+      );
+      const fix = buildBossFixture({
+        bossShield: 0,
+        bossStatuses: [{ id: 'pending_echo', stacks: 22, duration: 2 }],
+        party: [unit],
+        relics: [
+          { id: selfCorrodeRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ],
+        content: pack,
+      });
+      const stepped = step(fix.state, { type: 'use_skill', skillIndex: 0 }, pack);
+      expect(stepped.party.members[0]!.hp).toBe(0);
+      const hint = resolveBossBattleTacticalHint(fix.state, fix.vm, pack);
+      expect(hint).not.toBeNull();
+      expect(hint!.highlightAction).toBeNull();
+    }
+  });
+
+  it('[R2-P2-1] explicit pDef.chargeGain uses getActiveMaxChargeSafe (statuses.ts:370 fallback 3) without clobbering curCharge on maxCharge <= 0 or NaN', () => {
+    const p1Need1Gain2: SkillDef = {
+      id: 'r152_r3_p1_need1_gain2',
+      name: '回末蓄能甲',
+      clan: 'echo',
+      element: 'water',
+      trigger: 'on_turn_end',
+      cost: { type: 'charge', amount: 1 },
+      chargeGain: 2,
+      power: 0,
+      target: 'enemy_active',
+      effect: 'damage',
+      description: '耗1能蓄2能',
+      effects: [{ kind: 'calm_hostility', delta: 2 }],
+    };
+    const p1FreeGain1: SkillDef = {
+      ...p1Need1Gain2,
+      id: 'r152_r3_p1_free_gain1',
+      cost: { type: 'none', amount: 0 },
+      chargeGain: 1,
+    };
+    const p2Need2Shield: SkillDef = {
+      id: 'r152_r3_p2_need2_sh12',
+      name: '回末护壁甲',
+      clan: 'seal',
+      element: 'earth',
+      trigger: 'on_turn_end',
+      cost: { type: 'charge', amount: 2 },
+      power: 0,
+      target: 'self',
+      effect: 'shield',
+      description: '耗2能获12盾',
+      effects: [{ kind: 'shield', power: 12 }],
+    };
+    const p2Need1Shield: SkillDef = {
+      ...p2Need2Shield,
+      id: 'r152_r3_p2_need1_sh12',
+      cost: { type: 'charge', amount: 1 },
+    };
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, p1Need1Gain2, p1FreeGain1, p2Need2Shield, p2Need1Shield],
+    };
+
+    // Case 1: charge=0, maxCharge=0 -> step() repairs maxCharge to 3 -> echo_bell unlocks p1 -> p2 -> survives at 5 HP
+    const u1 = makeUnit(
+      'echo_well',
+      'ally_r2p21_1',
+      'front',
+      { hp: 15, maxHp: 100, charge: 0, maxCharge: 0, skillIds: ['echo_bell', p1Need1Gain2.id, p2Need2Shield.id] },
+      pack,
+    );
+    const fix1 = buildBossFixture({
+      bossStatuses: [{ id: 'pending_echo', stacks: 22, duration: 2 }],
+      party: [u1],
+      content: pack,
+    });
+    expect(step(fix1.state, { type: 'use_skill', skillIndex: 0 }, pack).party.members[0]!.hp).toBe(5);
+    expect(resolveBossBattleTacticalHint(fix1.state, fix1.vm, pack)!.highlightAction).toBe('skill0');
+
+    // Case 2 & 3: charge=1, maxCharge=0 or NaN -> p1FreeGain1 must NOT clobber curCharge 1 -> 0 -> baseline alarm suppressed!
+    for (const badMax of [0, Number.NaN]) {
+      const u = makeUnit(
+        'echo_well',
+        `ally_r2p21_${String(badMax)}`,
+        'front',
+        { hp: 15, maxHp: 100, charge: 1, maxCharge: badMax, skillIds: ['echo_bell', p1FreeGain1.id, p2Need1Shield.id] },
+        pack,
+      );
+      const fix = buildBossFixture({
+        bossStatuses: [{ id: 'pending_echo', stacks: 22, duration: 2 }],
+        party: [u],
+        content: pack,
+      });
+      expect(step(fix.state, { type: 'use_skill', skillIndex: 0 }, pack).party.members[0]!.hp).toBe(5);
+      expect(resolveBossBattleTacticalHint(fix.state, fix.vm, pack)).toBeNull();
+    }
+  });
 });

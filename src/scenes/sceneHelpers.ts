@@ -7266,32 +7266,21 @@ export function resolveBossBattleTacticalHint(
           return cachedActiveCharge;
         };
         let cachedActiveMaxCharge: number | null | undefined;
-        let cachedActiveRawMaxChargeNonNeg: number | null | undefined;
         const getActiveMaxChargeSafe = (): number | null => {
           if (cachedActiveMaxCharge === undefined) {
             try {
               const rawMaxCharge: unknown = activeMember.maxCharge;
-              if (typeof rawMaxCharge === 'number' && Number.isFinite(rawMaxCharge)) {
-                cachedActiveRawMaxChargeNonNeg =
-                  rawMaxCharge > 0 ? clampCoachInt(rawMaxCharge, 1, MAX_COACH_SUPPORT_VALUE) : 0;
-                cachedActiveMaxCharge =
-                  rawMaxCharge > 0 ? cachedActiveRawMaxChargeNonNeg : 3;
-              } else {
-                cachedActiveRawMaxChargeNonNeg = 0;
-                cachedActiveMaxCharge = null;
-              }
+              cachedActiveMaxCharge =
+                typeof rawMaxCharge === 'number' &&
+                Number.isFinite(rawMaxCharge) &&
+                rawMaxCharge > 0
+                  ? clampCoachInt(rawMaxCharge, 1, MAX_COACH_SUPPORT_VALUE)
+                  : 3;
             } catch {
-              cachedActiveRawMaxChargeNonNeg = null;
               cachedActiveMaxCharge = null;
             }
           }
           return cachedActiveMaxCharge;
-        };
-        const getActiveRawMaxChargeNonNegSafe = (): number | null => {
-          if (cachedActiveRawMaxChargeNonNeg === undefined) {
-            getActiveMaxChargeSafe();
-          }
-          return cachedActiveRawMaxChargeNonNeg ?? null;
         };
         let cachedActiveShield: number | null | undefined;
         const getActiveShieldSafe = (): number | null => {
@@ -7645,10 +7634,10 @@ export function resolveBossBattleTacticalHint(
               curChargeLock === 0 &&
               curCharge !== null
             ) {
-              const rawMaxCh = getActiveRawMaxChargeNonNegSafe();
-              if (rawMaxCh !== null) {
+              const maxCh = getActiveMaxChargeSafe();
+              if (maxCh !== null) {
                 curCharge = Math.min(
-                  rawMaxCh,
+                  maxCh,
                   clampCoachInt(curCharge, 0, MAX_COACH_SUPPORT_VALUE) + explicitPChargeGain,
                 );
               }
@@ -8398,10 +8387,17 @@ export function resolveBossBattleTacticalHint(
               } catch {
                 continue;
               }
-              if (
-                (defEffect === 'damage' || defEffect === 'strip_shield') &&
-                livingEnemies.length > 0
-              ) {
+              const isLegacyNonHit =
+                defEffect === 'shield' ||
+                defEffect === 'heal' ||
+                defEffect === 'apply_weakness' ||
+                (defEffect === 'apply_status' &&
+                  !(
+                    typeof defPower === 'number' &&
+                    Number.isFinite(defPower) &&
+                    Math.floor(defPower) > 0
+                  ));
+              if (!isLegacyNonHit && livingEnemies.length > 0) {
                 skillHitsLivingFoe = true;
               } else if (
                 typeof defPower === 'number' &&
