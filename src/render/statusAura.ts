@@ -69,15 +69,16 @@ const ECHO_NODE_FILL_STYLE = withAlpha(PALETTE.jadeBright, 0.95);
 const ECHO_NODE_FILL_CALM_DENSE_STYLE = withAlpha(PALETTE.jadeBright, 0.8);
 const ECHO_NODE_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.88);
 const ECHO_NODE_STROKE_CALM_DENSE_STYLE = withAlpha(PALETTE.inkDeep, 0.76);
+// R69-B9E ([R159-4][P1]): Lift 3rd Echo ring alpha 0.52 -> 0.64 (and calm-dense >= 0.60) so all 3 resonance rings clear >= 3.0:1 WCAG SC 1.4.11 across all 13 vision models on #192238/#1C2438/#1F2B44/#222E4A
 const ECHO_RING_STYLES: readonly string[] = Object.freeze([
   withAlpha(PALETTE.clanEcho, 0.84),
   withAlpha(PALETTE.jadeBright, 0.68),
-  withAlpha(PALETTE.clanEcho, 0.52),
+  withAlpha(PALETTE.clanEcho, 0.64),
 ]);
 const ECHO_RING_CALM_DENSE_STYLES: readonly string[] = Object.freeze([
   withAlpha(PALETTE.clanEcho, 0.76),
-  withAlpha(PALETTE.jadeBright, 0.6),
-  withAlpha(PALETTE.clanEcho, 0.44),
+  withAlpha(PALETTE.jadeBright, 0.64),
+  withAlpha(PALETTE.clanEcho, 0.6),
 ]);
 
 const SHIELD_VERTEX_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.78);
@@ -779,7 +780,11 @@ function drawEchoAura(
   for (let i = 0; i < rings; i += 1) {
     const ringR = safeRadius(r * (ECHO_BASE_RADIUS_RATIO + i * 0.14) + pulse);
     const arcSpan = Math.PI * (0.25 - i * 0.025);
-    const lw = Math.max(0.7, (isFront ? 2.1 - i * 0.25 : 1.5 - i * 0.18) * sizeFactor);
+    // R69-B9E ([R159-4][P1]): Keep back-row echo ring strokes >= 1.5px at battle scale (sizeFactor >= 0.75, covering size=84 -> 84/86=0.977) for 1080p bilinear crispness
+    const lw = Math.max(
+      sizeFactor >= 0.75 ? 1.5 : 0.7,
+      (isFront ? 2.1 - i * 0.25 : Math.max(1.5, 1.86 - i * 0.18)) * sizeFactor,
+    );
 
     // Subtle dark ink halo on primary arc for instant legibility
     if (i === 0) {
