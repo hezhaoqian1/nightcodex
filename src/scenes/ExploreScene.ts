@@ -3116,10 +3116,12 @@ export class ExploreScene extends Phaser.Scene {
   private clearBufferedBattleEntranceAction(): void {
     this.bufferedBattleEntranceAction = null;
     this.battleEntranceSameFrameSkipMode = 'none';
+    this.pendingPostBattleExitMoveDir = null;
   }
 
   private clearBufferedAndArmBossSkipGuard(): void {
     this.bufferedBattleEntranceAction = null;
+    this.pendingPostBattleExitMoveDir = null;
     this.battleEntranceSameFrameSkipMode =
       !this.isPreview &&
       this.runState != null &&
@@ -3186,28 +3188,29 @@ export class ExploreScene extends Phaser.Scene {
   private bufferBattleEntranceAction(action: BufferedBattleEntranceAction): void {
     if (
       this.isPreview ||
-      this.runState === null ||
+      this.runState == null ||
       this.runState.phase !== 'battle' ||
-      this.runState.battle === null ||
+      this.runState.battle == null ||
       this.isAnyModalOrPendingChoiceOpen()
     ) {
       return;
     }
     this.bufferedBattleEntranceAction = action;
+    this.pendingPostBattleExitMoveDir = null;
   }
 
   private flushBufferedBattleEntranceAction(): void {
     const action = this.bufferedBattleEntranceAction;
-    if (action === null) {
+    if (action == null) {
       return;
     }
     // Clear the 1-slot buffer FIRST so nested dispatches or phase changes are re-entrancy safe.
     this.bufferedBattleEntranceAction = null;
     if (
       this.isPreview ||
-      this.runState === null ||
+      this.runState == null ||
       this.runState.phase !== 'battle' ||
-      this.runState.battle === null ||
+      this.runState.battle == null ||
       this.isAnyModalOrPendingChoiceOpen() ||
       this.isBattleEntranceInputLocked()
     ) {
@@ -3313,7 +3316,7 @@ export class ExploreScene extends Phaser.Scene {
     const currentKey = this.getBattleTurnCadenceStateKey();
     if (
       currentKey === null ||
-      (this.battleTurnCadenceStateKey !== null && currentKey !== this.battleTurnCadenceStateKey)
+      (this.battleTurnCadenceStateKey != null && currentKey !== this.battleTurnCadenceStateKey)
     ) {
       this.clearDeferredBattleTurnAction(true);
     }
@@ -3370,6 +3373,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private clearDeferredBattleTurnAction(resetCadence = false): void {
     this.deferredBattleTurnAction = null;
+    this.pendingPostBattleExitMoveDir = null;
     if (resetCadence) {
       this.battleTurnCadenceRemainingSec = 0;
       this.battleTurnCadenceArmedSec = 0;
@@ -3451,9 +3455,9 @@ export class ExploreScene extends Phaser.Scene {
   private dispatchOrDeferInteractiveBattleAction(action: DeferredBattleTurnAction): void {
     if (
       this.isPreview ||
-      this.runState === null ||
+      this.runState == null ||
       this.runState.phase !== 'battle' ||
-      this.runState.battle === null ||
+      this.runState.battle == null ||
       this.isAnyModalOrPendingChoiceOpen() ||
       this.isBattleEntranceInputLocked()
     ) {
@@ -3495,6 +3499,7 @@ export class ExploreScene extends Phaser.Scene {
       // 1-slot latest-wins cadence deferral: protects each turn's visual beat, damage floaters,
       // and whisper readability without ever dropping intentional distinct follow-up inputs.
       this.deferredBattleTurnAction = action;
+      this.pendingPostBattleExitMoveDir = null;
       return;
     }
     this.executeDeferredBattleTurnAction(action);
@@ -3502,7 +3507,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private flushDeferredBattleTurnAction(): void {
     const action = this.deferredBattleTurnAction;
-    if (action === null) {
+    if (action == null) {
       return;
     }
     // Clear the 1-slot buffer FIRST so nested dispatches or phase transitions are re-entrancy safe.
@@ -8056,12 +8061,20 @@ export class ExploreScene extends Phaser.Scene {
       this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const baseCampBlocking = this.isBaseCampBlocking();
     const hasHeldMoveDirs = Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0;
+    const battleEntranceLocked =
+      typeof this.isBattleEntranceInputLocked === 'function'
+        ? this.isBattleEntranceInputLocked()
+        : false;
+    const battleOutroActive =
+      typeof this.hasActiveBattleOutro === 'function'
+        ? this.hasActiveBattleOutro()
+        : hasActiveBattleOutroState(this.battleOutroRemainingSec, this.battleOutroView != null);
     if (
       hasHeldMoveDirs &&
       !this.isPreview &&
       this.runState?.phase === 'explore' &&
-      !this.isBattleEntranceInputLocked() &&
-      !hasActiveBattleOutroState(this.battleOutroRemainingSec, this.battleOutroView !== null) &&
+      !battleEntranceLocked &&
+      !battleOutroActive &&
       !baseCampBlocking &&
       !shrineOfferActive &&
       !sanctuaryActive &&
@@ -8085,6 +8098,8 @@ export class ExploreScene extends Phaser.Scene {
     } else if (
       hasHeldMoveDirs &&
       (this.runState?.phase !== 'explore' ||
+        battleEntranceLocked ||
+        battleOutroActive ||
         baseCampBlocking ||
         shrineOfferActive ||
         sanctuaryActive ||
@@ -8424,13 +8439,12 @@ export class ExploreScene extends Phaser.Scene {
       this.syncBattleTurnCadenceStateValidity();
       if (
         this.isPreview ||
-        this.runState === null ||
+        this.runState == null ||
         this.runState.phase !== 'battle' ||
-        this.runState.battle === null ||
+        this.runState.battle == null ||
         this.isAnyModalOrPendingChoiceOpen()
       ) {
         this.clearDeferredBattleTurnAction(true);
-        this.pendingPostBattleExitMoveDir = null;
       } else {
         if (this.battleTurnCadenceRemainingSec > 0) {
           const nextRemainingSec = this.battleTurnCadenceRemainingSec - dtSec;
@@ -8442,19 +8456,13 @@ export class ExploreScene extends Phaser.Scene {
           this.lastDispatchedBattleActorUid = null;
           this.lastDispatchedPactAttemptConsumed = false;
           if (
-            this.deferredBattleTurnAction !== null &&
+            this.deferredBattleTurnAction != null &&
             !this.isBattleEntranceInputLocked()
           ) {
             const prevPhase = this.runState.phase;
             const queuedExitMoveDir = this.pendingPostBattleExitMoveDir;
             this.pendingPostBattleExitMoveDir = null;
             this.flushDeferredBattleTurnAction();
-            if (
-              queuedExitMoveDir !== null &&
-              this.canDispatchQueuedPostBattleExitMove()
-            ) {
-              this.dispatch({ type: 'move', dir: queuedExitMoveDir }, false, 0);
-            }
             const postFlushState: RunState | null = this.runState;
             const nextPhase = postFlushState?.phase;
             const hasPendingReward =
@@ -8470,7 +8478,8 @@ export class ExploreScene extends Phaser.Scene {
             if ((prevPhase === 'battle' && nextPhase !== 'battle') || openedRewardModal) {
               splitDeferredBattleExitRedraw = true;
             }
-          } else if (this.deferredBattleTurnAction === null) {
+            this.dispatchQueuedPostBattleExitMove(queuedExitMoveDir);
+          } else if (this.deferredBattleTurnAction == null) {
             this.battleTurnCadenceStateKey = null;
           }
           this.syncBattleCadenceVisual();
@@ -8481,26 +8490,20 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.battleEntranceSameFrameSkipMode = 'none';
-    if (this.bufferedBattleEntranceAction !== null) {
+    if (this.bufferedBattleEntranceAction != null) {
       if (
         this.isPreview ||
-        this.runState === null ||
+        this.runState == null ||
         this.runState.phase !== 'battle' ||
-        this.runState.battle === null ||
+        this.runState.battle == null ||
         this.isAnyModalOrPendingChoiceOpen()
       ) {
-        this.bufferedBattleEntranceAction = null;
-        this.pendingPostBattleExitMoveDir = null;
+        this.clearBufferedBattleEntranceAction();
       } else if (!this.isBattleEntranceInputLocked()) {
         const queuedExitMoveDir = this.pendingPostBattleExitMoveDir;
         this.pendingPostBattleExitMoveDir = null;
         this.flushBufferedBattleEntranceAction();
-        if (
-          queuedExitMoveDir !== null &&
-          this.canDispatchQueuedPostBattleExitMove()
-        ) {
-          this.dispatch({ type: 'move', dir: queuedExitMoveDir }, false, 0);
-        }
+        this.dispatchQueuedPostBattleExitMove(queuedExitMoveDir);
       }
     }
 
@@ -12304,17 +12307,13 @@ export class ExploreScene extends Phaser.Scene {
 
     if (event.code === 'Escape' && !event.repeat) {
       event.preventDefault?.();
-      this.pendingPostBattleExitMoveDir = null;
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(false);
       this.hud?.clearSkillInspect?.();
       this.dismissActiveBattleEntranceOnAction();
       if (
         !this.isPreview &&
-        hasActiveBattleOutroState(
-          this.battleOutroRemainingSec,
-          this.battleOutroView !== null,
-        ) &&
+        this.hasActiveBattleOutro() &&
         this.runState?.phase === 'explore' &&
         !this.isAnyModalOrPendingChoiceOpen()
       ) {
@@ -12340,7 +12339,7 @@ export class ExploreScene extends Phaser.Scene {
     if (
       moveKey !== null &&
       canFastFinishBattleOutroForExploreMove({
-        isPreview: this.isPreview,
+        isPreview: Boolean(this.isPreview),
         phase: this.runState?.phase,
         isRepeat: false,
         isBattleEntranceLocked: this.isBattleEntranceInputLocked(),
@@ -12352,11 +12351,13 @@ export class ExploreScene extends Phaser.Scene {
       if (event.repeat) {
         return;
       }
-      const existingIdx = this.heldMoveDirs.findIndex((entry) => entry.code === moveKey.code);
-      if (existingIdx >= 0) {
-        this.heldMoveDirs.splice(existingIdx, 1);
+      if (Array.isArray(this.heldMoveDirs)) {
+        const existingIdx = this.heldMoveDirs.findIndex((entry) => entry.code === moveKey.code);
+        if (existingIdx >= 0) {
+          this.heldMoveDirs.splice(existingIdx, 1);
+        }
+        this.heldMoveDirs.push({ code: moveKey.code, dir: moveKey.dir });
       }
-      this.heldMoveDirs.push({ code: moveKey.code, dir: moveKey.dir });
       this.heldMoveCooldownSec = HOLD_MOVE_INTERVAL_SEC;
       this.dispatch({ type: 'move', dir: moveKey.dir }, false, 0);
       return;
@@ -12365,16 +12366,16 @@ export class ExploreScene extends Phaser.Scene {
     if (
       moveKey !== null &&
       canBufferPostBattleExitMove({
-        isPreview: this.isPreview,
+        isPreview: Boolean(this.isPreview),
         phase: this.runState?.phase,
-        hasActiveBattle: this.runState?.battle !== null,
+        hasActiveBattle: this.runState?.battle != null,
         isRepeat: event.repeat === true,
         isBattleEntranceLocked: this.isBattleEntranceInputLocked(),
         isAnyModalOrPendingChoiceOpen: this.isAnyModalOrPendingChoiceOpen(),
         hasQueuedBattleExitAction:
-          (this.deferredBattleTurnAction !== null &&
+          (this.deferredBattleTurnAction != null &&
             this.deferredBattleTurnAction.kind !== 'switch') ||
-          (this.bufferedBattleEntranceAction !== null &&
+          (this.bufferedBattleEntranceAction != null &&
             this.bufferedBattleEntranceAction.kind !== 'tab' &&
             this.bufferedBattleEntranceAction.kind !== 'switch'),
       })
@@ -12876,9 +12877,16 @@ export class ExploreScene extends Phaser.Scene {
     this.hasActiveFoeTrail = false;
   }
 
+  private hasActiveBattleOutro(): boolean {
+    return hasActiveBattleOutroState(
+      this.battleOutroRemainingSec,
+      this.battleOutroView != null,
+    );
+  }
+
   private canDispatchQueuedPostBattleExitMove(): boolean {
     return canFastFinishBattleOutroForExploreMove({
-      isPreview: this.isPreview,
+      isPreview: this.isPreview === true,
       phase: this.runState?.phase,
       isRepeat: false,
       isBattleEntranceLocked: this.isBattleEntranceInputLocked(),
@@ -12886,8 +12894,16 @@ export class ExploreScene extends Phaser.Scene {
     });
   }
 
+  private dispatchQueuedPostBattleExitMove(dir: Direction | null | undefined): void {
+    if (
+      (dir === 'up' || dir === 'down' || dir === 'left' || dir === 'right') &&
+      this.canDispatchQueuedPostBattleExitMove()
+    ) {
+      this.dispatch({ type: 'move', dir }, false, 0);
+    }
+  }
+
   private dispatch(input: Input, isRepeat = false, glideCarryoverSec = 0): void {
-    this.pendingPostBattleExitMoveDir = null;
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(false);
     if (this.isPreview || this.runState == null) {
@@ -12896,10 +12912,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const prevState = this.runState;
     const prevBattleView = this.currentVm?.battle ?? null;
-    const hadOutro = hasActiveBattleOutroState(
-      this.battleOutroRemainingSec,
-      this.battleOutroView !== null,
-    );
+    const hadOutro = this.hasActiveBattleOutro();
     if (hadOutro) {
       this.boundOutroUnitIds.clear();
       const preserveBossVictoryOutro =

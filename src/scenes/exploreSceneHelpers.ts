@@ -6868,11 +6868,11 @@ export function canFastFinishBattleOutroForExploreMove(
   }
   try {
     return (
-      ctx.isPreview !== true &&
+      ctx.isPreview === false &&
       ctx.phase === 'explore' &&
-      ctx.isRepeat !== true &&
-      ctx.isBattleEntranceLocked !== true &&
-      ctx.isAnyModalOrPendingChoiceOpen !== true
+      ctx.isRepeat === false &&
+      ctx.isBattleEntranceLocked === false &&
+      ctx.isAnyModalOrPendingChoiceOpen === false
     );
   } catch {
     return false;
@@ -6901,12 +6901,12 @@ export function canBufferPostBattleExitMove(ctx: PostBattleExitMoveBufferContext
   }
   try {
     return (
-      ctx.isPreview !== true &&
+      ctx.isPreview === false &&
       ctx.phase === 'battle' &&
       ctx.hasActiveBattle === true &&
-      ctx.isRepeat !== true &&
-      ctx.isBattleEntranceLocked !== true &&
-      ctx.isAnyModalOrPendingChoiceOpen !== true &&
+      ctx.isRepeat === false &&
+      ctx.isBattleEntranceLocked === false &&
+      ctx.isAnyModalOrPendingChoiceOpen === false &&
       ctx.hasQueuedBattleExitAction === true
     );
   } catch {

@@ -94,6 +94,12 @@ interface ExploreSceneR151Access {
   refreshViewModel(): void;
   canInteractWithExploreStage(): boolean;
   handleWindowBlur(ev?: Event): void;
+  clearBufferedBattleEntranceAction(): void;
+  clearBufferedAndArmBossSkipGuard(): void;
+  clearDeferredBattleTurnAction(resetCadence?: boolean): void;
+  bufferBattleEntranceAction(action: unknown): void;
+  dispatchOrDeferInteractiveBattleAction(action: unknown): void;
+  runUpdateTick(dtSec: number): void;
 }
 
 class FakeEl {
@@ -1368,5 +1374,343 @@ describe('[R150-Play-1] Static hygiene & all 14 protected ExploreScene anchors g
     expect(sceneSrc).toContain('chronicleModal?.destroy()');
     expect(sceneSrc.match(/(?<!\bslot)\.width = 0/g)).toHaveLength(1);
     expect(sceneSrc.match(/(?<!\bslot)\.height = 0/g)).toHaveLength(1);
+
+    // [P0-2 / P2-2d] Protected static-window anchors in ExploreScene.ts
+    const dispatchStart = sceneSrc.indexOf('private dispatch(');
+    expect(dispatchStart).toBeGreaterThan(-1);
+    const boundClearIdx = sceneSrc.indexOf('this.boundOutroUnitIds.clear();', dispatchStart);
+    expect(boundClearIdx).toBeGreaterThan(dispatchStart);
+    expect(boundClearIdx - dispatchStart).toBeLessThanOrEqual(470);
+    expect(sceneSrc.slice(dispatchStart, dispatchStart + 500)).toContain(
+      'this.boundOutroUnitIds.clear();',
+    );
+
+    const flushDeferredIdx = sceneSrc.indexOf('this.flushDeferredBattleTurnAction();');
+    expect(flushDeferredIdx).toBeGreaterThan(0);
+    const flushDeferredSlice = sceneSrc.slice(flushDeferredIdx, flushDeferredIdx + 700);
+    expect(flushDeferredSlice).toContain("typeof this.shrineOfferModal?.isOpen === 'function'");
+    expect(flushDeferredSlice).not.toContain('shrineOfferModal?.isOpen?.()');
+  });
+});
+
+// =============================================================================
+// 4. [R153] Red-Team R1 Regression Guards (2 P0 / 2 P1 / 2 P2)
+// =============================================================================
+
+describe('[R153][R150-Play-1] Red-Team R1 regression guards (bare stubs, fail-closed guards, lifecycle resets & stale heldMoveDirs)', () => {
+  it('[P0-1a] dispatch() stays safe on bare Object.create(ExploreScene.prototype) stubs when battleOutroView & boundOutroUnitIds are undefined', () => {
+    installTestEnv('?seed=15301');
+    const lethalBattle = makeLethalBattleState(15301);
+
+    const bareEmpty = Object.create(ExploreScene.prototype) as Record<string, unknown>;
+    expect(() =>
+      (bareEmpty['dispatch'] as (input: Input) => void)({ type: 'use_skill', skillIndex: 0 }),
+    ).not.toThrow();
+
+    const dispatchStub = Object.create(ExploreScene.prototype) as Record<string, unknown>;
+    dispatchStub['isPreview'] = false;
+    dispatchStub['runState'] = lethalBattle;
+    dispatchStub['currentVm'] = { phase: 'battle', battle: null };
+    dispatchStub['battleOutroRemainingSec'] = 0;
+    // Deliberately leave battleOutroView & boundOutroUnitIds undefined
+    dispatchStub['persistProgressAfterStep'] = vi.fn();
+    dispatchStub['updatePresentationState'] = vi.fn();
+    dispatchStub['refreshViewModel'] = vi.fn();
+    dispatchStub['observeFunnelStep'] = vi.fn();
+    dispatchStub['triggerFeedbackForStep'] = vi.fn();
+    dispatchStub['syncAmbience'] = vi.fn();
+    dispatchStub['redrawStage'] = vi.fn();
+    expect(() =>
+      (dispatchStub['dispatch'] as (input: Input) => void)({ type: 'use_skill', skillIndex: 0 }),
+    ).not.toThrow();
+    expect((dispatchStub['runState'] as RunState).tick).toBeGreaterThan(lethalBattle.tick);
+  });
+
+  it('[P0-1b] onKeyDown() stays safe on bare Object.create(ExploreScene.prototype) stubs for WASD in battle and Escape in explore', () => {
+    installTestEnv('?seed=15301');
+    const lethalBattle = makeLethalBattleState(15301);
+    const postKillExplore = step(lethalBattle, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(postKillExplore.phase).toBe('explore');
+
+    // WASD in battle with deferred/buffered actions & battleOutroView undefined
+    const keyBattleStub = Object.create(ExploreScene.prototype) as Record<string, unknown>;
+    keyBattleStub['runState'] = lethalBattle;
+    expect(() =>
+      (keyBattleStub['onKeyDown'] as (ev: KeyboardEvent) => void)(makeKey('KeyD').event),
+    ).not.toThrow();
+    expect(keyBattleStub['pendingPostBattleExitMoveDir']).toBeUndefined();
+
+    // Escape in explore with battleOutroView & vfx undefined
+    const keyExploreStub = Object.create(ExploreScene.prototype) as Record<string, unknown>;
+    keyExploreStub['runState'] = postKillExplore;
+    expect(() =>
+      (keyExploreStub['onKeyDown'] as (ev: KeyboardEvent) => void)(makeKey('Escape').event),
+    ).not.toThrow();
+  });
+
+  it('[P0-1c] runUpdateTick() deferred/buffered lethal flush on bare Object.create(ExploreScene.prototype) stubs never dispatches {type:"move",dir:undefined}', () => {
+    installTestEnv('?seed=15301');
+    const lethalBattle = makeLethalBattleState(15301);
+    const postKillExplore = step(lethalBattle, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(postKillExplore.phase).toBe('explore');
+
+    const makeBareUpdateStub = (state: RunState): {
+      readonly stub: Record<string, unknown>;
+      readonly dispatched: Input[];
+    } => {
+      const dispatched: Input[] = [];
+      const stub = Object.create(ExploreScene.prototype) as Record<string, unknown>;
+      stub['runState'] = state;
+      stub['currentVm'] = { phase: state.phase, battle: null };
+      stub['playerWallBump'] = null;
+      stub['shrineBurst'] = null;
+      stub['trapBurst'] = null;
+      stub['tideSurgeBurst'] = null;
+      stub['altarBurst'] = null;
+      stub['secretRevealBurst'] = null;
+      stub['encounterGlides'] = new Map();
+      stub['foeTrailHpByUid'] = new Map();
+      stub['foeTrailToneByUid'] = new Map();
+      stub['foeTrailHoldRemainingSecByUid'] = new Map();
+      stub['battleEntrance'] = {
+        isActive: () => false,
+        isInputLocked: () => false,
+        update: () => false,
+        getSnapshot: () => ({
+          active: false,
+          phase: 'idle',
+          inputLocked: false,
+          renderScene: 'battle',
+          hudAlpha: 1,
+          elapsedMs: 0,
+        }),
+      };
+      stub['vfx'] = {
+        getActiveEffectCount: () => 0,
+        getActiveParticleCount: () => 0,
+        update: () => {},
+        clear: () => {},
+      };
+      stub['bossStageDirector'] = { isActive: () => false, update: () => {} };
+      stub['pendingBossCeremonies'] = [];
+      stub['scratchIdleRedrawArgs'] = {};
+      stub['redrawStage'] = vi.fn();
+      // Deliberately leave pendingPostBattleExitMoveDir, isPreview, battleOutroView, battleOutroRemainingSec undefined
+      stub['dispatch'] = vi.fn((input: Input) => {
+        dispatched.push(input);
+        if (input.type === 'use_skill' || input.type === 'flee') {
+          stub['runState'] = postKillExplore;
+          stub['currentVm'] = { phase: 'explore', battle: null };
+        }
+      });
+      return { stub, dispatched };
+    };
+
+    const { stub: deferredStub, dispatched: deferredDispatched } = makeBareUpdateStub(lethalBattle);
+    deferredStub['battleTurnCadenceRemainingSec'] = 0.01;
+    deferredStub['deferredBattleTurnAction'] = { kind: 'skill', skillIndex: 0 };
+    expect(() =>
+      (deferredStub['runUpdateTick'] as (dtSec: number) => void)(0.05),
+    ).not.toThrow();
+    expect(deferredDispatched).toHaveLength(1);
+    expect(deferredDispatched[0]?.type).toBe('use_skill');
+    expect(
+      deferredDispatched.some(
+        (inp) => inp.type === 'move' && (inp as { dir?: unknown }).dir === undefined,
+      ),
+    ).toBe(false);
+
+    const { stub: bufferedStub, dispatched: bufferedDispatched } = makeBareUpdateStub(lethalBattle);
+    bufferedStub['bufferedBattleEntranceAction'] = { kind: 'flee' };
+    expect(() =>
+      (bufferedStub['runUpdateTick'] as (dtSec: number) => void)(0.016),
+    ).not.toThrow();
+    expect(bufferedDispatched).toHaveLength(1);
+    expect(bufferedDispatched[0]?.type).toBe('flee');
+    expect(
+      bufferedDispatched.some(
+        (inp) => inp.type === 'move' && (inp as { dir?: unknown }).dir === undefined,
+      ),
+    ).toBe(false);
+  });
+
+  it('[P1-2] canFastFinishBattleOutroForExploreMove & canBufferPostBattleExitMove strictly fail closed on omitted (undefined) and non-boolean (1, "yes", 0, "", null, {}) fields', () => {
+    const validOutro = {
+      isPreview: false,
+      phase: 'explore' as const,
+      isRepeat: false,
+      isBattleEntranceLocked: false,
+      isAnyModalOrPendingChoiceOpen: false,
+    };
+    expect(canFastFinishBattleOutroForExploreMove(validOutro)).toBe(true);
+
+    const validBuffer = {
+      isPreview: false,
+      phase: 'battle' as const,
+      hasActiveBattle: true,
+      isRepeat: false,
+      isBattleEntranceLocked: false,
+      isAnyModalOrPendingChoiceOpen: false,
+      hasQueuedBattleExitAction: true,
+    };
+    expect(canBufferPostBattleExitMove(validBuffer)).toBe(true);
+
+    const badValues: readonly unknown[] = [undefined, 1, 'yes', 0, '', null, {}];
+    const strictFalseFields = [
+      'isPreview',
+      'isRepeat',
+      'isBattleEntranceLocked',
+      'isAnyModalOrPendingChoiceOpen',
+    ] as const;
+
+    for (const field of strictFalseFields) {
+      for (const bad of badValues) {
+        const mutatedOutro: Record<string, unknown> = { ...validOutro };
+        if (bad === undefined) {
+          delete mutatedOutro[field];
+        } else {
+          mutatedOutro[field] = bad;
+        }
+        expect(
+          canFastFinishBattleOutroForExploreMove(
+            mutatedOutro as unknown as Parameters<typeof canFastFinishBattleOutroForExploreMove>[0],
+          ),
+          `canFastFinishBattleOutroForExploreMove must reject ${field}=${String(bad)}`,
+        ).toBe(false);
+
+        const mutatedBuffer: Record<string, unknown> = { ...validBuffer };
+        if (bad === undefined) {
+          delete mutatedBuffer[field];
+        } else {
+          mutatedBuffer[field] = bad;
+        }
+        expect(
+          canBufferPostBattleExitMove(
+            mutatedBuffer as unknown as Parameters<typeof canBufferPostBattleExitMove>[0],
+          ),
+          `canBufferPostBattleExitMove must reject ${field}=${String(bad)}`,
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('[P1-1] clears pendingPostBattleExitMoveDir across all 5 queued-action lifecycle paths (overwrite by switch/tab, clearDeferredBattleTurnAction, clearBufferedBattleEntranceAction, clearBufferedAndArmBossSkipGuard)', () => {
+    installTestEnv('?seed=15302');
+    const scene = new ExploreScene() as unknown as ExploreSceneR151Access;
+
+    try {
+      const battle3 = makeLethalBattleState(15302, { partyCount: 3 });
+      scene.runState = battle3;
+      scene.battleEntrance.reset();
+      scene.refreshViewModel();
+
+      // 1. Overwriting queued deferred skill with switch via dispatchOrDeferInteractiveBattleAction clears pendingPostBattleExitMoveDir
+      scene.battleTurnCadenceRemainingSec = 0.08;
+      scene.deferredBattleTurnAction = { kind: 'skill', skillIndex: 0 };
+      scene.onKeyDown(makeKey('KeyD').event);
+      expect(scene.pendingPostBattleExitMoveDir).toBe('right');
+      scene.dispatchOrDeferInteractiveBattleAction({ kind: 'switch', memberIndex: 1 });
+      expect(scene.deferredBattleTurnAction).toEqual({ kind: 'switch', memberIndex: 1 });
+      expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+
+      // 2. clearDeferredBattleTurnAction(false) and clearDeferredBattleTurnAction(true) both clear pendingPostBattleExitMoveDir
+      scene.battleTurnCadenceRemainingSec = 0.08;
+      scene.deferredBattleTurnAction = { kind: 'skill', skillIndex: 0 };
+      scene.onKeyDown(makeKey('KeyA').event);
+      expect(scene.pendingPostBattleExitMoveDir).toBe('left');
+      scene.clearDeferredBattleTurnAction(false);
+      expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+
+      scene.battleTurnCadenceRemainingSec = 0.08;
+      scene.deferredBattleTurnAction = { kind: 'skill', skillIndex: 0 };
+      scene.onKeyDown(makeKey('KeyW').event);
+      expect(scene.pendingPostBattleExitMoveDir).toBe('up');
+      scene.clearDeferredBattleTurnAction(true);
+      expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+
+      // 3. Overwriting bufferedBattleEntranceAction with switch or tab clears pendingPostBattleExitMoveDir
+      scene.bufferedBattleEntranceAction = { kind: 'flee' };
+      scene.onKeyDown(makeKey('KeyS').event);
+      expect(scene.pendingPostBattleExitMoveDir).toBe('down');
+      scene.bufferBattleEntranceAction({ kind: 'switch', memberIndex: 1 });
+      expect(scene.bufferedBattleEntranceAction).toEqual({ kind: 'switch', memberIndex: 1 });
+      expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+
+      scene.bufferedBattleEntranceAction = { kind: 'flee' };
+      scene.onKeyDown(makeKey('KeyD').event);
+      expect(scene.pendingPostBattleExitMoveDir).toBe('right');
+      scene.bufferBattleEntranceAction({ kind: 'tab' });
+      expect(scene.bufferedBattleEntranceAction).toEqual({ kind: 'tab' });
+      expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+
+      // 4. clearBufferedBattleEntranceAction() clears pendingPostBattleExitMoveDir
+      scene.bufferedBattleEntranceAction = { kind: 'flee' };
+      scene.onKeyDown(makeKey('KeyD').event);
+      expect(scene.pendingPostBattleExitMoveDir).toBe('right');
+      scene.clearBufferedBattleEntranceAction();
+      expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+
+      // 5. clearBufferedAndArmBossSkipGuard() clears pendingPostBattleExitMoveDir
+      scene.bufferedBattleEntranceAction = { kind: 'flee' };
+      scene.onKeyDown(makeKey('KeyD').event);
+      expect(scene.pendingPostBattleExitMoveDir).toBe('right');
+      scene.clearBufferedAndArmBossSkipGuard();
+      expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-1] clears stale heldMoveDirs during active battle outro and locked battleEntrance so they never survive outro expiry and auto-walk', () => {
+    installTestEnv('?seed=15303');
+    const scene = new ExploreScene() as unknown as ExploreSceneR151Access;
+
+    try {
+      // 1. Stale heldMoveDirs present during active battle outro must be cleared immediately and NOT auto-walk after outro expires
+      const lethalBattle = makeLethalBattleState(15303);
+      scene.runState = lethalBattle;
+      scene.battleEntrance.reset();
+      scene.refreshViewModel();
+      scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+      expect(scene.runState!.phase).toBe('explore');
+      expect(scene.battleOutroRemainingSec).toBeGreaterThan(0.5);
+
+      const dir = findWalkableDirection(scene.runState!);
+      const posAtKill = { ...scene.runState!.dungeon.playerPos };
+      const tickAtKill = scene.runState!.tick;
+
+      scene.heldMoveDirs.push({ code: DIR_TO_CODES[dir][0], dir });
+      scene.heldMoveCooldownSec = 0;
+
+      // Single tick while outro is active clears stale heldMoveDirs immediately
+      scene.update(1016, 16.67);
+      expect(scene.heldMoveDirs.length).toBe(0);
+      expect(scene.runState!.tick).toBe(tickAtKill);
+      expect(scene.runState!.dungeon.playerPos).toEqual(posAtKill);
+
+      // Tick past full outro expiry (~1.2s in 50ms steps) -> zero auto-walk after outro completes
+      for (let i = 1; i <= 30; i += 1) {
+        scene.update(1016 + i * 50, 50);
+      }
+      expect(scene.battleOutroRemainingSec).toBe(0);
+      expect(scene.battleOutroView).toBeNull();
+      expect(scene.runState!.tick).toBe(tickAtKill);
+      expect(scene.runState!.dungeon.playerPos).toEqual(posAtKill);
+
+      // 2. Stale heldMoveDirs present during locked battleEntrance is also cleared by update()
+      const { preState, triggerDir } = findEncounterApproach(15303);
+      scene.runState = preState;
+      scene.refreshViewModel();
+      scene.dispatch({ type: 'move', dir: triggerDir });
+      expect(scene.runState!.phase).toBe('battle');
+      expect(scene.battleEntrance.isInputLocked()).toBe(true);
+
+      scene.heldMoveDirs.push({ code: 'KeyD', dir: 'right' });
+      scene.heldMoveCooldownSec = 0;
+      scene.update(5016, 16.67);
+      expect(scene.heldMoveDirs.length).toBe(0);
+    } finally {
+      scene.dispose();
+    }
   });
 });
