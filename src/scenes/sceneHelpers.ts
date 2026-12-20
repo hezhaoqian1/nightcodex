@@ -10358,6 +10358,12 @@ const BATTLE_OUTRO_BLOCKED_KEY_CODES: ReadonlySet<string> = new Set([
   'KeyF',
   'Tab',
   'KeyQ',
+  'Digit1',
+  'Digit2',
+  'Digit3',
+  'Numpad1',
+  'Numpad2',
+  'Numpad3',
 ]);
 
 /**

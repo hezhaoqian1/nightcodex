@@ -5095,6 +5095,7 @@
   min-width: 0;
   overflow-y: auto;
   padding: 12px 14px;
+  contain: layout style;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-amber-primary) var(--nc-ink-deep);
   /* R69-B7M Top #2: Soft 18px bottom feather prevents hard row-clip while keeping scrolled-to-bottom last row (>20px above edge) 100% crisp */
@@ -5197,10 +5198,47 @@
   display: none;
 }
 
+/* R69-B9C (R140 Top #5): Smooth 22px Row-3 bottom fold veil strictly above the 24px cue band (z-index: 2 under z-index: 3 cue -> 100% unmasked WCAG >= 4.5:1 across all 13 vision models, zero blur/backdrop-filter, hidden unless --has-more-below) */
+.nc-codex-grid-wrap::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 10px;
+  bottom: 24px;
+  height: 22px;
+  z-index: 2;
+  pointer-events: none;
+  background-image: linear-gradient(
+    180deg,
+    rgba(11, 15, 26, 0) 0%,
+    rgba(11, 15, 26, 0.34) 45%,
+    rgba(11, 15, 26, 0.78) 82%,
+    rgba(11, 15, 26, 0.96) 100%
+  );
+  opacity: 0;
+  visibility: hidden;
+}
+
+.nc-codex-grid-wrap.nc-codex-grid-wrap--has-more-below::before {
+  opacity: 1;
+  visibility: visible;
+}
+
+.nc-codex-modal .nc-codex-grid-wrap.nc-codex-grid-wrap--has-more-below > .nc-codex-grid-scroll-cue {
+  background: linear-gradient(
+    to bottom,
+    rgba(11, 15, 26, 0) 0%,
+    rgba(11, 15, 26, 0.42) 22%,
+    rgba(11, 15, 26, 1) 42%,
+    rgba(11, 15, 26, 1) 100%
+  );
+}
+
 .nc-codex-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
   gap: 7px;
+  contain: layout style;
 }
 
 .nc-codex-empty {
@@ -6646,10 +6684,12 @@
   contain: layout style;
 }
 
-/* R69-B8G R2 (@mon-core [R124-Play-2][R125-Play-1][P1] / Audit R128-B8G P2-1): Skip offscreen style/layout across expanded 81-card undiscovered section (~17 rows @ 5 cols ≈ 2900px) without adding ghost height when collapsed */
+/* R69-B8G R2 (@mon-core [R124-Play-2][R125-Play-1][P1] / Audit R128-B8G P2-1 / Audit R158-#6): Skip offscreen style/layout across expanded 81-card undiscovered section (~17 rows @ 5 cols ≈ 2900px) without adding ghost height when collapsed; 4px padding/negative-margin gives descendant 4px :focus-visible outlines full clearance inside content-visibility paint boundary */
 .nc-codex-section--undiscovered:not(.nc-codex-section--collapsed) {
   content-visibility: auto;
   contain-intrinsic-size: auto 700px auto 2900px;
+  padding: 4px;
+  margin: -4px;
 }
 
 .nc-codex-section-head {

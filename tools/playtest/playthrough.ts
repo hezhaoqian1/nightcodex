@@ -44,10 +44,12 @@ import {
 } from './probe';
 import {
   BattleUiMirror,
+  countActiveLitSteleBraziersForView,
   decideBattleAction,
   decideExploreAction,
   hasActivePendingExploreOffer,
   hashShadow,
+  inspectCourtyardHearthsForView,
   resolveEngineExpectedPactReplaceSlot,
   stepShadow,
   verifyDomMatchesShadow,
@@ -752,56 +754,79 @@ export function shouldCaptureCourtyardHearthKindledShot(
   if (state.floor !== 1 || state.floorThemeMode !== true) {
     return false;
   }
-  // [R60-1] Single-read snapshot of `state.floorTheme` & bounded `hasOwnProperty` scan;
-  // matches `src/ui/liveAdapter.ts:12838` requiring `turnsRemaining > 0` for active kindled state.
-  const floorTheme = state.floorTheme;
-  if (floorTheme == null || floorTheme.ruleId !== 'standard_lantern') {
+  // [R60-1][R65-4] Single-read snapshot of `state.floorTheme` + delegation to
+  // `inspectCourtyardHearthsForView` for exact `liveAdapter.ts:projectCourtyardHearths` parity
+  // (safe integer `Math.floor(turnsRemaining) > 0`, non-blank id, in-bounds integer pos, try/catch).
+  let floorTheme: RunState['floorTheme'] | undefined;
+  let ruleId: unknown;
+  try {
+    floorTheme = state.floorTheme;
+    ruleId = floorTheme?.ruleId;
+  } catch {
+    return false;
+  }
+  if (floorTheme == null || ruleId !== 'standard_lantern') {
     return false;
   }
   if (kindledHearthThisStep) {
     return true;
   }
-  const hearths = floorTheme.courtyardHearths;
-  if (!Array.isArray(hearths)) {
-    return false;
-  }
-  const maxScan = Math.min(hearths.length, 16);
-  for (let i = 0; i < maxScan; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(hearths, i)) {
-      continue;
-    }
-    const h = hearths[i];
-    if (
-      h != null &&
-      h.state === 'kindled' &&
-      typeof h.turnsRemaining === 'number' &&
-      Number.isFinite(h.turnsRemaining) &&
-      h.turnsRemaining > 0
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return (
+    inspectCourtyardHearthsForView(state.floor, state.floorThemeMode, floorTheme, state.dungeon, {
+      provided: true,
+      value: ruleId,
+    }).kindledCount > 0
+  );
 }
 
 /**
  * Pure `shots=ON`-only predicate for capturing a 2F `stele_mist` lit-brazier frame (`lantern-lit`).
+ * Mirrors `liveAdapter.ts` / `hud.ts` (`[R65-4]`): strict 2F-only, modal-free DOM check,
+ * single-read `floorTheme`, and delegation to `inspectSteleBraziersForView` (`litCount > 0`).
  */
 export function shouldCaptureLanternLitShot(
   state: RunState,
   ignitedSteleBrazierThisStep: boolean,
+  dom?: DomSnapshot | null,
 ): boolean {
   if (state.phase !== 'explore' || hasActivePendingExploreOffer(state)) {
+    return false;
+  }
+  if (
+    dom != null &&
+    (dom.baseCampOpen ||
+      dom.shrineOpen ||
+      dom.sanctuaryOpen ||
+      dom.vaultOpen ||
+      dom.altarOpen === true ||
+      dom.eliteTrialOpen === true ||
+      dom.pactReplaceOpen ||
+      dom.settlementOpen)
+  ) {
+    return false;
+  }
+  if (state.floor !== 2 || state.floorThemeMode !== true) {
+    return false;
+  }
+  let floorTheme: RunState['floorTheme'] | undefined;
+  let ruleId: unknown;
+  try {
+    floorTheme = state.floorTheme;
+    ruleId = floorTheme?.ruleId;
+  } catch {
+    return false;
+  }
+  if (floorTheme == null || ruleId !== 'stele_mist') {
     return false;
   }
   if (ignitedSteleBrazierThisStep) {
     return true;
   }
   return (
-    state.floorThemeMode === true &&
-    state.floorTheme?.ruleId === 'stele_mist' &&
-    Array.isArray(state.floorTheme.steleBraziers) &&
-    state.floorTheme.steleBraziers.some((b) => b != null && b.state === 'lit')
+    countActiveLitSteleBraziersForView(state.floor, state.floorThemeMode, floorTheme, state.dungeon, {
+      provided: true,
+      value: ruleId,
+    }) > 0
   );
 }
 
@@ -2905,29 +2930,43 @@ export function validateBattleEntries(
         entry.segmentEffectiveHz > 0
           ? resolveEffectiveMeasuredHz({ effectiveHz: entry.segmentEffectiveHz })
           : 0;
+      const segHzDerivedMedianMs = segHzOnly > 0 ? 1000 / segHzOnly : 0;
       const hasPositiveEntryMedian = effectiveHzFromMedianMs(entry.medianMs) > 0;
       const hasOwnEntryMedian =
         hasPositiveEntryMedian && entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ;
+      // [R65-1] Place `segHzOnly` in segment-level precedence right after `hasSegmentMedian`
+      // so low-Hz `segHzOnly` entries scale both stall threshold and entrance wall budgets
+      // against segment pacing rather than falling back to 0ms or a 60Hz run median.
       const entryMedianMs = hasSegmentMedian
         ? entry.segmentMedianMs!
-        : hasRunMedian
-          ? runMedianMs
-          : hasOwnEntryMedian
-            ? entry.medianMs
-            : 0;
-      const baselineMedianMs = hasSegmentMedian ? entry.segmentMedianMs! : runMedianMs;
+        : segHzOnly > 0
+          ? segHzDerivedMedianMs
+          : hasRunMedian
+            ? runMedianMs
+            : hasOwnEntryMedian
+              ? entry.medianMs
+              : 0;
+      const baselineMedianMs = hasSegmentMedian
+        ? entry.segmentMedianMs!
+        : segHzOnly > 0
+          ? segHzDerivedMedianMs
+          : runMedianMs;
       const baselineReportedHz = hasSegmentMedian
         ? entry.segmentEffectiveHz
-        : hasRunMedian
-          ? run.framePacing?.effectiveHz
-          : undefined;
+        : segHzOnly > 0
+          ? entry.segmentEffectiveHz
+          : hasRunMedian
+            ? run.framePacing?.effectiveHz
+            : undefined;
       const entryReportedHz = hasSegmentMedian
         ? entry.segmentEffectiveHz
-        : hasRunMedian
-          ? run.framePacing?.effectiveHz
-          : hasOwnEntryMedian
-            ? entry.effectiveHz
-            : undefined;
+        : segHzOnly > 0
+          ? entry.segmentEffectiveHz
+          : hasRunMedian
+            ? run.framePacing?.effectiveHz
+            : hasOwnEntryMedian
+              ? entry.effectiveHz
+              : undefined;
       const rawEntryResolvedHz = resolveEffectiveMeasuredHz({
         medianMs: entryMedianMs,
         effectiveHz: entryReportedHz,
@@ -2938,6 +2977,9 @@ export function validateBattleEntries(
           : segHzOnly > 0
             ? segHzOnly
             : rawEntryResolvedHz;
+      const resolvedHzDerivedMedianMs = entryResolvedHz > 0 ? 1000 / entryResolvedHz : 0;
+      const effectiveEntryMedianMs =
+        entryMedianMs > 0 ? entryMedianMs : resolvedHzDerivedMedianMs;
       const ownReportedHz =
         entry.effectiveHz !== undefined
           ? entry.effectiveHz
@@ -2955,15 +2997,15 @@ export function validateBattleEntries(
         (!hasPositiveEntryMedian || entryResolvedHz <= 0 || (hasOwnEntryMedian && ownResolvedHz <= 0))
       ) {
         errors.push(
-          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had unmeasured 0Hz frame pacing (medianMs=${entry.medianMs}ms, baseline=${entryMedianMs}ms)`,
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had unmeasured 0Hz frame pacing (medianMs=${entry.medianMs}ms, baseline=${round2(effectiveEntryMedianMs)}ms)`,
         );
       }
       // For stall thresholding, use the faster (stricter) of battle-entry vs segment/run pacing
       // so a 60Hz battle stall (>50ms) can NEVER hide behind a later 24Hz segment degradation!
       const stallMedianMs =
-        hasOwnEntryMedian && entryMedianMs > 0
-          ? Math.min(entry.medianMs, entryMedianMs)
-          : entryMedianMs;
+        hasOwnEntryMedian && effectiveEntryMedianMs > 0
+          ? Math.min(entry.medianMs, effectiveEntryMedianMs)
+          : effectiveEntryMedianMs;
       const measuredLowHz =
         (entryResolvedHz > 0 && entryResolvedHz < CANONICAL_MIN_60HZ) ||
         isLowHzFramePacing({
@@ -3032,8 +3074,9 @@ export function validateBattleEntries(
       //   * At low-Hz (<50Hz, e.g. 24Hz --gpu 41.7ms), max(50, 2.5*median) (104.25ms) allows a single
       //     1-vsync compositor tick (83.4ms) with 0 LongTasks while still catching 3-vsync (125ms+) stalls;
       //     any main-thread LongTask >50ms still fails independently below.
-      const minWallScale = isLowHz && entryMedianMs > 50 ? entryMedianMs / 50 : 1;
-      const maxWallScale = isLowHz ? entryMedianMs / 16.67 : 1;
+      const minWallScale =
+        isLowHz && effectiveEntryMedianMs > 50 ? effectiveEntryMedianMs / 50 : 1;
+      const maxWallScale = isLowHz ? effectiveEntryMedianMs / 16.67 : 1;
       const stallThresholdMs = isLowHzForStall ? Math.max(50, stallMedianMs * 2.5) : 50;
 
       if (!isNonNegInt(entry.frameCount) || entry.frameCount <= 0) {
@@ -3043,7 +3086,7 @@ export function validateBattleEntries(
       }
       if (isLowHzForStall) {
         if (!Number.isFinite(entry.maxFrameMs) || entry.maxFrameMs < 0 || entry.maxFrameMs > stallThresholdMs) {
-          const medianLabel = hasSegmentMedian ? 'segmentMedian' : 'runMedian';
+          const medianLabel = hasSegmentMedian || segHzOnly > 0 ? 'segmentMedian' : 'runMedian';
           errors.push(
             `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) exceeded low-Hz stall threshold ${round2(stallThresholdMs)}ms (max=${entry.maxFrameMs}ms, ${medianLabel}=${round2(stallMedianMs)}ms)`,
           );
@@ -4892,7 +4935,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         }
         if (
           !capturedLanternLitShot &&
-          shouldCaptureLanternLitShot(shadow, ignitedSteleBrazierThisStep)
+          shouldCaptureLanternLitShot(shadow, ignitedSteleBrazierThisStep, stepSync.dom)
         ) {
           capturedLanternLitShot = true;
           await maybeShot('lantern-lit', 60);

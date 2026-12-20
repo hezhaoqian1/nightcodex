@@ -275,10 +275,16 @@ interface PackedCellLookup {
 
 type AnyCellLookup = ReadonlyMap<string, DungeonRenderCell> | PackedCellLookup;
 
+/** Stride-3 flat pre-snapped `[cx, cy, effectiveMarkerCode]` layout for 4F corrosive tide render buckets. */
+const FLOODED_SNAPSHOT_STRIDE = 3;
 /** Reusable scratch list of currently visible walkable tiles flooded by 4F corrosive tide. */
 const SCRATCH_FLOODED_VISIBLE_CELLS: DungeonRenderCell[] = [];
+/** Parallel stride-3 pre-snapped `[cx, cy, effectiveMarkerCode]` per flooded visible tile (zero post-collection cell reads). */
+const SCRATCH_FLOODED_VISIBLE_META: number[] = [];
 /** Reusable scratch list of mapped explored walkable tiles flooded by 4F corrosive tide. */
 const SCRATCH_FLOODED_EXPLORED_CELLS: DungeonRenderCell[] = [];
+/** Parallel stride-3 pre-snapped `[cx, cy, effectiveMarkerCode]` per flooded explored tile (zero post-collection cell reads). */
+const SCRATCH_FLOODED_EXPLORED_META: number[] = [];
 /** Parallel reusable scratch bitmask of active doorway threshold sill edges per flooded visible tile. */
 const SCRATCH_FLOODED_DOORWAY_MASKS: number[] = [];
 /** Parallel reusable scratch bitmask per flooded visible tile: bits 0..3 = orthogonal visible-flooded neighbors (DOORWAY_EDGE_*), bits 4..7 = concave inner corners (CORRODE_CONCAVE_CORNER_*). */
@@ -4732,7 +4738,7 @@ function resolveCoordDoorwayThresholdEdgesPreSnapped(
   gridHeight: number,
   cellLookup: AnyCellLookup | null,
   tileSize: number,
-  preSnappedGridStates: Uint16Array | null,
+  preSnappedGridStates: Uint32Array | null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null,
   preSnappedLookupMeta: ReadonlyArray<number> | null,
@@ -4847,10 +4853,12 @@ function resolveCellDoorwayThresholdEdges(
   gridHeight: number,
   cellLookup: AnyCellLookup | null,
   tileSize: number,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  snappedX?: number,
+  snappedY?: number,
 ): number {
   if (
     !Number.isFinite(tileSize) ||
@@ -4870,13 +4878,15 @@ function resolveCellDoorwayThresholdEdges(
     preSnappedNonGridStates !== null ||
     (preSnappedLookupIndex !== null && preSnappedLookupMeta !== null);
   if (hasPreSnappedState) {
-    let cx = Number.NaN;
-    let cy = Number.NaN;
-    try {
-      cx = cell.x;
-      cy = cell.y;
-    } catch {
-      return 0;
+    let cx = snappedX !== undefined ? snappedX : Number.NaN;
+    let cy = snappedY !== undefined ? snappedY : Number.NaN;
+    if (snappedX === undefined || snappedY === undefined) {
+      try {
+        cx = cell.x;
+        cy = cell.y;
+      } catch {
+        return 0;
+      }
     }
     return resolveCoordDoorwayThresholdEdgesPreSnapped(
       cx,
@@ -4892,12 +4902,14 @@ function resolveCellDoorwayThresholdEdges(
       preSnappedLookupMeta,
     );
   }
-  let cx = Number.NaN;
-  let cy = Number.NaN;
+  let cx = snappedX !== undefined ? snappedX : Number.NaN;
+  let cy = snappedY !== undefined ? snappedY : Number.NaN;
   let cellState = 0;
   try {
-    cx = cell.x;
-    cy = cell.y;
+    if (snappedX === undefined || snappedY === undefined) {
+      cx = cell.x;
+      cy = cell.y;
+    }
     cellState = readSafeNeighborPackedState(cell);
   } catch {
     return 0;
@@ -6213,9 +6225,11 @@ function fillLocalLinearGradientRect(
   }
 }
 
-// Packed per-cell static-cache state (2 bytes per grid cell in Uint16Array):
+// Packed per-cell static-cache state (4 bytes per grid cell in Uint32Array; upgraded from Uint16Array
+// to isolate non-exit non-framed framingMarker exclusions onto bit 16 without disturbing bits 15..0):
+//   bit 16 (0x10000): explicit non-exit non-framed framingMarker ('secret' | 'entrance' | 'encounter' | 'trap'; mutually exclusive with bits 14..12)
 //   bit 15 (0x8000): explicit corridorAxis ('horizontal' | 'vertical' -> 1, else 0)
-//   bits 14..12 (0x7000): explicit framingMarker code (0 = none/invalid, 1..6 FramedSpecialRoomMarker, 7 = other known RoomMarker exclusion)
+//   bits 14..12 (0x7000): explicit framingMarker code (0 = none/invalid/non-exit-other, 1..6 FramedSpecialRoomMarker, 7 = 'exit')
 //   bit 11 (0x800): deferred flooded static floor seal (active corrodeTide mask on visible static-marked tile)
 //   bits 10..9 (0x600): isCorridor tri-state (0 = undefined, 1 = false, 2 = true)
 //   bit 8 (0x100): cell present in dungeon.cells (1 = present, 0 = absent)
@@ -6223,10 +6237,14 @@ function fillLocalLinearGradientRect(
 //   bits 6..3 (0x078): marker code (0..15; 0..11 RoomMarker values, 15 fallback)
 //   bits 2..1 (0x006): fog code (0 = hidden, 1 = explored, 2 = visible)
 //   bit 0 (0x001): walkable (0 | 1)
+const CELL_STATE_FRAMING_NON_EXIT_OTHER_MASK = 0x10000;
 const CELL_STATE_CORRIDOR_AXIS_MASK = 0x8000;
 const CELL_STATE_FRAMING_SHIFT = 12;
 const CELL_STATE_FRAMING_MASK = 0x7000;
-const CELL_STATE_FRAMING_OTHER_CODE = 7;
+const CELL_STATE_ANY_FRAMING_MASK =
+  CELL_STATE_FRAMING_MASK | CELL_STATE_FRAMING_NON_EXIT_OTHER_MASK;
+const CELL_STATE_FRAMING_EXIT_CODE = 7;
+const CELL_STATE_FRAMING_NON_EXIT_OTHER_CODE = 8;
 const CELL_STATE_DEFERRED_TIDE_SEAL = 0x800;
 const CELL_STATE_CORRIDOR_SHIFT = 9;
 const CELL_STATE_CORRIDOR_MASK = 0x600;
@@ -6247,7 +6265,7 @@ const MAX_CACHED_GRID_CELLS = 65536;
 const INCREMENTAL_DIRTY_FLOOR_RATIO = 0.4;
 const INCREMENTAL_WALKABLE_DIFF_RATIO = 0.1;
 const EMPTY_UINT8 = new Uint8Array(0);
-const EMPTY_UINT16 = new Uint16Array(0);
+const EMPTY_UINT32 = new Uint32Array(0);
 
 function encodeCorridorCode(isCorridor: boolean | undefined): number {
   return isCorridor === true ? 2 : isCorridor === false ? 1 : 0;
@@ -6300,14 +6318,21 @@ function encodeFramingMarkerCode(framingMarker: unknown): number {
     case 'elite':
       return 6;
     case 'exit':
+      return CELL_STATE_FRAMING_EXIT_CODE;
     case 'secret':
     case 'entrance':
     case 'encounter':
     case 'trap':
-      return CELL_STATE_FRAMING_OTHER_CODE;
+      return CELL_STATE_FRAMING_NON_EXIT_OTHER_CODE;
     default:
       return 0;
   }
+}
+
+function encodeFramingStateBits(framingCode: number): number {
+  return framingCode === CELL_STATE_FRAMING_NON_EXIT_OTHER_CODE
+    ? CELL_STATE_FRAMING_NON_EXIT_OTHER_MASK
+    : (framingCode & 0x07) << CELL_STATE_FRAMING_SHIFT;
 }
 
 function readSafeCellIsCorridor(cell: DungeonRenderCell): boolean | undefined {
@@ -6363,7 +6388,7 @@ function isFramedSpecialRoomMarkerCode(markerCode: number): boolean {
 
 function resolveEffectiveFramingCodeFromState(state: number): number {
   const explicitCode = (state & CELL_STATE_FRAMING_MASK) >> CELL_STATE_FRAMING_SHIFT;
-  if (explicitCode !== 0 && explicitCode !== CELL_STATE_FRAMING_OTHER_CODE) {
+  if (explicitCode >= 1 && explicitCode <= 6) {
     return explicitCode;
   }
   const markerCode = (state & CELL_STATE_MARKER_MASK) >> CELL_STATE_MARKER_SHIFT;
@@ -6396,7 +6421,7 @@ function isSurroundingInlayCandidateState(state: number): boolean {
   return (
     isKnownWalkableState(state) &&
     (state & CELL_STATE_MARKER_MASK) === 0 &&
-    (state & CELL_STATE_FRAMING_MASK) === 0 &&
+    (state & CELL_STATE_ANY_FRAMING_MASK) === 0 &&
     (state & CELL_STATE_CORRIDOR_MASK) !== CELL_STATE_EXPLICIT_CORRIDOR_FLAG
   );
 }
@@ -6589,7 +6614,7 @@ function lookupPreSnappedCellState(
   gridWidth: number,
   gridHeight: number,
   hasSafeGrid: boolean,
-  preSnappedGridStates: Uint16Array | null,
+  preSnappedGridStates: Uint32Array | null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null,
   preSnappedLookupMeta: ReadonlyArray<number> | null,
@@ -6656,7 +6681,7 @@ function readSafeNeighborPackedState(cell: DungeonRenderCell | undefined): numbe
       framingMarker = readSafeRawFramingMarker(cell);
     }
     return (
-      (encodeFramingMarkerCode(framingMarker) << CELL_STATE_FRAMING_SHIFT) |
+      encodeFramingStateBits(encodeFramingMarkerCode(framingMarker)) |
       (encodeCorridorCode(isCorridor) << CELL_STATE_CORRIDOR_SHIFT) |
       CELL_STATE_PRESENT |
       ((encodeMarkerCode(marker) & 0x0f) << CELL_STATE_MARKER_SHIFT) |
@@ -6744,7 +6769,7 @@ function packCellStateFromFields(
 ): number {
   return (
     (corridorAxis !== undefined ? CELL_STATE_CORRIDOR_AXIS_MASK : 0) |
-    (encodeFramingMarkerCode(framingMarker) << CELL_STATE_FRAMING_SHIFT) |
+    encodeFramingStateBits(encodeFramingMarkerCode(framingMarker)) |
     (deferredTideSeal ? CELL_STATE_DEFERRED_TIDE_SEAL : 0) |
     (encodeCorridorCode(isCorridor) << CELL_STATE_CORRIDOR_SHIFT) |
     CELL_STATE_PRESENT |
@@ -6947,8 +6972,9 @@ function computeDungeonStaticSignature(
       gridWidth,
       gridHeight,
     );
+    const framingCode = encodeFramingMarkerCode(framingMarker);
     const packed =
-      (encodeFramingMarkerCode(framingMarker) << 29) |
+      ((framingCode & 0x07) << 29) |
       (encodeCorridorCode(isCorridor) << 27) |
       ((cx & 0x1ff) << 18) |
       ((cy & 0x1ff) << 9) |
@@ -6962,6 +6988,10 @@ function computeDungeonStaticSignature(
     if (hasCorridorAxis) {
       h1 = Math.imul(h1 ^ 0x5f356495, 0x01000193);
       h2 = Math.imul(h2 ^ 0x9e3779b9, 0x85ebca6b);
+    }
+    if ((framingCode & 0x08) !== 0) {
+      h1 = Math.imul(h1 ^ 0x2c1b3c6d, 0x01000193);
+      h2 = Math.imul(h2 ^ 0x6b43a9b5, 0x85ebca6b);
     }
     if (
       (cx | 0) !== cx ||
@@ -7032,8 +7062,8 @@ interface StaticDungeonCache {
   readonly gridWidth: number;
   readonly gridHeight: number;
   hasValidGrid: boolean;
-  prevCellStates: Uint16Array;
-  nextCellStates: Uint16Array;
+  prevCellStates: Uint32Array;
+  nextCellStates: Uint32Array;
   dirtyFlags: Uint8Array;
   gridCells: Array<DungeonRenderCell | undefined>;
   cellLookup: PackedCellLookup | null;
@@ -7079,7 +7109,7 @@ const SCRATCH_NONGRID_CELLS: DungeonRenderCell[] = [];
 const SCRATCH_NONGRID_META: number[] = [];
 const SCRATCH_NONGRID_DRAW_META: number[] = [];
 const SCRATCH_NONGRID_INDEX = new Map<number | string, number>();
-let activeStaticGridStates: Uint16Array | null = null;
+let activeStaticGridStates: Uint32Array | null = null;
 let activeStaticNonGridStates: ReadonlyMap<number | string, number> | null = null;
 let activeStaticLookupIndex: ReadonlyMap<number | string, number> | null = null;
 let activeStaticLookupMeta: readonly number[] | null = null;
@@ -7369,7 +7399,9 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_COURTYARD_HEARTH_POOL.length = 0;
   SCRATCH_BEACON_CLIP_CELLS.length = 0;
   SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+  SCRATCH_FLOODED_VISIBLE_META.length = 0;
   SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
+  SCRATCH_FLOODED_EXPLORED_META.length = 0;
   SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
   SCRATCH_FLOODED_CONNECTED_MASKS.length = 0;
   SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
@@ -9099,7 +9131,7 @@ function renderStaticTilesToContext(
   deferOverlayFloorSeals = false,
   singleTilePreClipped = false,
   cellsToDrawLen?: number,
-  preSnappedStates: Uint16Array | null = null,
+  preSnappedStates: Uint32Array | null = null,
   preSnappedDrawIndices: readonly number[] | null = null,
   preSnappedFlatDrawCells: readonly number[] | null = null,
   preSnappedLookupIndex: Map<number | string, number> | null = null,
@@ -9950,7 +9982,7 @@ function tryIncrementalStaticPatch(
       const lanternBit = hasLantern ? 1 : 0;
       const state =
         (hasCorridorAxis ? CELL_STATE_CORRIDOR_AXIS_MASK : 0) |
-        (framingCode << CELL_STATE_FRAMING_SHIFT) |
+        encodeFramingStateBits(framingCode) |
         (deferSeal ? CELL_STATE_DEFERRED_TIDE_SEAL : 0) |
         (corridorCode << CELL_STATE_CORRIDOR_SHIFT) |
         CELL_STATE_PRESENT |
@@ -9969,7 +10001,7 @@ function tryIncrementalStaticPatch(
 
       if (computeSigInline) {
         const packed =
-          (framingCode << 29) |
+          ((framingCode & 0x07) << 29) |
           (corridorCode << 27) |
           ((cx & 0x1ff) << 18) |
           ((cy & 0x1ff) << 9) |
@@ -9983,6 +10015,10 @@ function tryIncrementalStaticPatch(
         if (hasCorridorAxis) {
           h1 = Math.imul(h1 ^ 0x5f356495, 0x01000193);
           h2 = Math.imul(h2 ^ 0x9e3779b9, 0x85ebca6b);
+        }
+        if ((framingCode & 0x08) !== 0) {
+          h1 = Math.imul(h1 ^ 0x2c1b3c6d, 0x01000193);
+          h2 = Math.imul(h2 ^ 0x6b43a9b5, 0x85ebca6b);
         }
         if (cx > 0x1ff || cy > 0x1ff) {
           const extTag = 0x27d4eb2d ^ (1 << 3) ^ 1;
@@ -10707,7 +10743,7 @@ function tryIncrementalStaticPatch(
       }
     }
 
-    // Swap pre-allocated Uint16Array state snapshots in place (zero per-step allocations).
+    // Swap pre-allocated Uint32Array state snapshots in place (zero per-step allocations).
     prevCache.prevCellStates = nextStates;
     prevCache.nextCellStates = prevStates;
     prevCache.dungeon = dungeon;
@@ -11364,7 +11400,7 @@ function isPreSnappedVisibleFloodedNeighbor(
   gridWidth: number,
   gridHeight: number,
   hasSafeGrid: boolean,
-  preSnappedGridStates: Uint16Array | null,
+  preSnappedGridStates: Uint32Array | null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null,
   preSnappedLookupMeta: ReadonlyArray<number> | null,
@@ -11401,11 +11437,26 @@ function resolveConnectedVisibleFloodedMask(
   cellLookup: AnyCellLookup | null,
   cellEdgeMask: number,
   tileSize: number,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
+  snappedX?: number,
+  snappedY?: number,
 ): number {
+  let cx = snappedX !== undefined ? snappedX : Number.NaN;
+  let cy = snappedY !== undefined ? snappedY : Number.NaN;
+  if (snappedX === undefined || snappedY === undefined) {
+    try {
+      cx = cell.x;
+      cy = cell.y;
+    } catch {
+      return 0;
+    }
+  }
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    return 0;
+  }
   const hasSills = Number.isFinite(tileSize) && tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE;
   const hasSafeGrid =
     gridCells !== null &&
@@ -11420,8 +11471,6 @@ function resolveConnectedVisibleFloodedMask(
     preSnappedNonGridStates !== null ||
     (preSnappedLookupIndex !== null && preSnappedLookupMeta !== null);
   if (hasPreSnappedState) {
-    const cx = cell.x;
-    const cy = cell.y;
     const hasEast =
       !(hasSills && (cellEdgeMask & DOORWAY_EDGE_EAST) !== 0) &&
       isPreSnappedVisibleFloodedNeighbor(
@@ -11625,8 +11674,8 @@ function resolveConnectedVisibleFloodedMask(
     hasSills && (cellEdgeMask & DOORWAY_EDGE_EAST) !== 0
       ? undefined
       : lookupVisibleFloodedNeighbor(
-          cell.x + 1,
-          cell.y,
+          cx + 1,
+          cy,
           mask,
           gridCells,
           gridWidth,
@@ -11643,6 +11692,12 @@ function resolveConnectedVisibleFloodedMask(
         gridHeight,
         cellLookup,
         tileSize,
+        null,
+        null,
+        null,
+        null,
+        cx + 1,
+        cy,
       ) &
         DOORWAY_EDGE_WEST) ===
         0);
@@ -11650,8 +11705,8 @@ function resolveConnectedVisibleFloodedMask(
     hasSills && (cellEdgeMask & DOORWAY_EDGE_WEST) !== 0
       ? undefined
       : lookupVisibleFloodedNeighbor(
-          cell.x - 1,
-          cell.y,
+          cx - 1,
+          cy,
           mask,
           gridCells,
           gridWidth,
@@ -11668,6 +11723,12 @@ function resolveConnectedVisibleFloodedMask(
         gridHeight,
         cellLookup,
         tileSize,
+        null,
+        null,
+        null,
+        null,
+        cx - 1,
+        cy,
       ) &
         DOORWAY_EDGE_EAST) ===
         0);
@@ -11675,8 +11736,8 @@ function resolveConnectedVisibleFloodedMask(
     hasSills && (cellEdgeMask & DOORWAY_EDGE_NORTH) !== 0
       ? undefined
       : lookupVisibleFloodedNeighbor(
-          cell.x,
-          cell.y - 1,
+          cx,
+          cy - 1,
           mask,
           gridCells,
           gridWidth,
@@ -11693,6 +11754,12 @@ function resolveConnectedVisibleFloodedMask(
         gridHeight,
         cellLookup,
         tileSize,
+        null,
+        null,
+        null,
+        null,
+        cx,
+        cy - 1,
       ) &
         DOORWAY_EDGE_SOUTH) ===
         0);
@@ -11700,8 +11767,8 @@ function resolveConnectedVisibleFloodedMask(
     hasSills && (cellEdgeMask & DOORWAY_EDGE_SOUTH) !== 0
       ? undefined
       : lookupVisibleFloodedNeighbor(
-          cell.x,
-          cell.y + 1,
+          cx,
+          cy + 1,
           mask,
           gridCells,
           gridWidth,
@@ -11718,6 +11785,12 @@ function resolveConnectedVisibleFloodedMask(
         gridHeight,
         cellLookup,
         tileSize,
+        null,
+        null,
+        null,
+        null,
+        cx,
+        cy + 1,
       ) &
         DOORWAY_EDGE_NORTH) ===
         0);
@@ -11738,8 +11811,8 @@ function resolveConnectedVisibleFloodedMask(
     hasWest &&
     hasNorth &&
     lookupVisibleFloodedNeighbor(
-      cell.x - 1,
-      cell.y - 1,
+      cx - 1,
+      cy - 1,
       mask,
       gridCells,
       gridWidth,
@@ -11753,8 +11826,8 @@ function resolveConnectedVisibleFloodedMask(
     hasEast &&
     hasNorth &&
     lookupVisibleFloodedNeighbor(
-      cell.x + 1,
-      cell.y - 1,
+      cx + 1,
+      cy - 1,
       mask,
       gridCells,
       gridWidth,
@@ -11768,8 +11841,8 @@ function resolveConnectedVisibleFloodedMask(
     hasWest &&
     hasSouth &&
     lookupVisibleFloodedNeighbor(
-      cell.x - 1,
-      cell.y + 1,
+      cx - 1,
+      cy + 1,
       mask,
       gridCells,
       gridWidth,
@@ -11783,8 +11856,8 @@ function resolveConnectedVisibleFloodedMask(
     hasEast &&
     hasSouth &&
     lookupVisibleFloodedNeighbor(
-      cell.x + 1,
-      cell.y + 1,
+      cx + 1,
+      cy + 1,
       mask,
       gridCells,
       gridWidth,
@@ -12134,7 +12207,9 @@ export function drawCorrodeTideOverlay(
     );
   } finally {
     SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+    SCRATCH_FLOODED_VISIBLE_META.length = 0;
     SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
+    SCRATCH_FLOODED_EXPLORED_META.length = 0;
     SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
     SCRATCH_FLOODED_CONNECTED_MASKS.length = 0;
     SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
@@ -12161,7 +12236,7 @@ function drawCorrodeTideOverlayInternal(
   exploredWalkableCells: readonly DungeonRenderCell[] | null,
   preResolvedPhase: CorrodeTidePhase | null = null,
   preResolvedMask: readonly boolean[] | null = null,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -12170,7 +12245,9 @@ function drawCorrodeTideOverlayInternal(
     return;
   }
   SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+  SCRATCH_FLOODED_VISIBLE_META.length = 0;
   SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
+  SCRATCH_FLOODED_EXPLORED_META.length = 0;
   SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
   SCRATCH_FLOODED_CONNECTED_MASKS.length = 0;
   SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
@@ -12334,7 +12411,7 @@ function drawCorrodeTideOverlayInternal(
         if (safeGridCells === null && effectiveLookup === null) {
           effectiveLookup = SCRATCH_STANDALONE_TIDE_CELLS_VIEW;
         }
-        for (const cell of SCRATCH_STANDALONE_TIDE_CELLS.values()) {
+        for (const [coordKey, cell] of SCRATCH_STANDALONE_TIDE_CELLS) {
           let walkable = false;
           let fog: unknown;
           let cx = -1;
@@ -12342,8 +12419,14 @@ function drawCorrodeTideOverlayInternal(
           try {
             walkable = Boolean(cell.walkable);
             fog = cell.fog;
-            cx = cell.x;
-            cy = cell.y;
+            if (typeof coordKey === 'number') {
+              const yBiased = coordKey % PACKED_COORD_SPAN;
+              cy = yBiased - PACKED_COORD_BIAS;
+              cx = (coordKey - yBiased) / PACKED_COORD_SPAN - PACKED_COORD_BIAS;
+            } else {
+              cx = cell.x;
+              cy = cell.y;
+            }
           } catch {
             continue;
           }
@@ -12367,6 +12450,7 @@ function drawCorrodeTideOverlayInternal(
             ) {
               continue;
             }
+            const effMarkerCode = encodeMarkerCode(readSafeEffectiveOverlayMarker(cell));
             if (fog === 'visible') {
               const cellEdgeMask = resolveCellDoorwayThresholdEdges(
                 cell,
@@ -12375,8 +12459,15 @@ function drawCorrodeTideOverlayInternal(
                 gridHeight,
                 effectiveLookup,
                 tileSize,
+                null,
+                null,
+                null,
+                null,
+                cx,
+                cy,
               );
               SCRATCH_FLOODED_VISIBLE_CELLS.push(cell);
+              SCRATCH_FLOODED_VISIBLE_META.push(cx, cy, effMarkerCode);
               SCRATCH_FLOODED_DOORWAY_MASKS.push(cellEdgeMask);
               if (phase === 'surge') {
                 SCRATCH_FLOODED_CONNECTED_MASKS.push(
@@ -12389,11 +12480,18 @@ function drawCorrodeTideOverlayInternal(
                     effectiveLookup,
                     cellEdgeMask,
                     tileSize,
+                    null,
+                    null,
+                    null,
+                    null,
+                    cx,
+                    cy,
                   ),
                 );
               }
             } else if (fog === 'explored') {
               SCRATCH_FLOODED_EXPLORED_CELLS.push(cell);
+              SCRATCH_FLOODED_EXPLORED_META.push(cx, cy, effMarkerCode);
               SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
                 resolveCellDoorwayThresholdEdges(
                   cell,
@@ -12402,6 +12500,12 @@ function drawCorrodeTideOverlayInternal(
                   gridHeight,
                   effectiveLookup,
                   tileSize,
+                  null,
+                  null,
+                  null,
+                  null,
+                  cx,
+                  cy,
                 ),
               );
             }
@@ -12431,8 +12535,9 @@ function drawCorrodeTideOverlayInternal(
           } catch {
             continue;
           }
+          let snappedState = 0;
           if (hasPreSnappedState) {
-            const st = lookupPreSnappedCellState(
+            snappedState = lookupPreSnappedCellState(
               cx,
               cy,
               gridWidth,
@@ -12443,8 +12548,9 @@ function drawCorrodeTideOverlayInternal(
               preSnappedLookupIndex,
               preSnappedLookupMeta,
             );
-            walkable = (st & CELL_STATE_PRESENT_WALKABLE) === CELL_STATE_PRESENT_WALKABLE;
-            fog = decodeFogFromState(st);
+            walkable =
+              (snappedState & CELL_STATE_PRESENT_WALKABLE) === CELL_STATE_PRESENT_WALKABLE;
+            fog = decodeFogFromState(snappedState);
           }
           if (
             cell !== undefined &&
@@ -12468,6 +12574,11 @@ function drawCorrodeTideOverlayInternal(
             ) {
               continue;
             }
+            const effMarkerCode = encodeMarkerCode(
+              hasPreSnappedState
+                ? decodeEffectiveOverlayMarkerFromState(snappedState)
+                : readSafeEffectiveOverlayMarker(cell),
+            );
             const cellEdgeMask = resolveCellDoorwayThresholdEdges(
               cell,
               safeGridCells,
@@ -12479,8 +12590,11 @@ function drawCorrodeTideOverlayInternal(
               preSnappedNonGridStates,
               preSnappedLookupIndex,
               preSnappedLookupMeta,
+              cx,
+              cy,
             );
             SCRATCH_FLOODED_VISIBLE_CELLS.push(cell);
+            SCRATCH_FLOODED_VISIBLE_META.push(cx, cy, effMarkerCode);
             SCRATCH_FLOODED_DOORWAY_MASKS.push(cellEdgeMask);
             if (phase === 'surge') {
               SCRATCH_FLOODED_CONNECTED_MASKS.push(
@@ -12497,6 +12611,8 @@ function drawCorrodeTideOverlayInternal(
                   preSnappedNonGridStates,
                   preSnappedLookupIndex,
                   preSnappedLookupMeta,
+                  cx,
+                  cy,
                 ),
               );
             }
@@ -12525,8 +12641,9 @@ function drawCorrodeTideOverlayInternal(
           } catch {
             continue;
           }
+          let snappedState = 0;
           if (hasPreSnappedState) {
-            const st = lookupPreSnappedCellState(
+            snappedState = lookupPreSnappedCellState(
               cx,
               cy,
               gridWidth,
@@ -12537,8 +12654,9 @@ function drawCorrodeTideOverlayInternal(
               preSnappedLookupIndex,
               preSnappedLookupMeta,
             );
-            walkable = (st & CELL_STATE_PRESENT_WALKABLE) === CELL_STATE_PRESENT_WALKABLE;
-            fog = decodeFogFromState(st);
+            walkable =
+              (snappedState & CELL_STATE_PRESENT_WALKABLE) === CELL_STATE_PRESENT_WALKABLE;
+            fog = decodeFogFromState(snappedState);
           }
           if (
             cell !== undefined &&
@@ -12562,7 +12680,13 @@ function drawCorrodeTideOverlayInternal(
             ) {
               continue;
             }
+            const effMarkerCode = encodeMarkerCode(
+              hasPreSnappedState
+                ? decodeEffectiveOverlayMarkerFromState(snappedState)
+                : readSafeEffectiveOverlayMarker(cell),
+            );
             SCRATCH_FLOODED_EXPLORED_CELLS.push(cell);
+            SCRATCH_FLOODED_EXPLORED_META.push(cx, cy, effMarkerCode);
             SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
               resolveCellDoorwayThresholdEdges(
                 cell,
@@ -12575,6 +12699,8 @@ function drawCorrodeTideOverlayInternal(
                 preSnappedNonGridStates,
                 preSnappedLookupIndex,
                 preSnappedLookupMeta,
+                cx,
+                cy,
               ),
             );
           }
@@ -12619,26 +12745,15 @@ function drawCorrodeTideOverlayInternal(
       SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
       ctx.beginPath();
       for (let i = 0; i < exploredFloodedCount; i += 1) {
-        const cell = SCRATCH_FLOODED_EXPLORED_CELLS[i];
-        if (cell === undefined) continue;
-        const effectiveMarker = hasPreSnappedState
-          ? decodeEffectiveOverlayMarkerFromState(
-              lookupPreSnappedCellState(
-                cell.x,
-                cell.y,
-                gridWidth,
-                gridHeight,
-                hasPreSnappedGrid,
-                preSnappedGridStates,
-                preSnappedNonGridStates,
-                preSnappedLookupIndex,
-                preSnappedLookupMeta,
-              ),
-            )
-          : readSafeEffectiveOverlayMarker(cell);
+        const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+        const cellX = SCRATCH_FLOODED_EXPLORED_META[metaIdx];
+        const cellY = SCRATCH_FLOODED_EXPLORED_META[metaIdx + 1];
+        const effMarkerCode = SCRATCH_FLOODED_EXPLORED_META[metaIdx + 2];
+        if (cellX === undefined || cellY === undefined || effMarkerCode === undefined) continue;
+        const effectiveMarker = DECODED_ROOM_MARKERS[effMarkerCode] ?? 'none';
         const edgeMask = SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS[i] ?? 0;
-        const tx = originX + cell.x * tileSize;
-        const ty = originY + cell.y * tileSize;
+        const tx = originX + cellX * tileSize;
+        const ty = originY + cellY * tileSize;
         const x0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillInset : inset);
         const y0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillInset : inset);
         const x1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset);
@@ -12672,12 +12787,14 @@ function drawCorrodeTideOverlayInternal(
         ctx.beginPath();
         for (let k = 0; k < SCRATCH_CORRODE_FALLBACK_INDICES.length; k += 1) {
           const fbIdx = SCRATCH_CORRODE_FALLBACK_INDICES[k];
-          const fbCell = fbIdx !== undefined ? SCRATCH_FLOODED_EXPLORED_CELLS[fbIdx] : undefined;
-          if (fbCell === undefined) continue;
+          const fbBase = fbIdx !== undefined ? fbIdx * FLOODED_SNAPSHOT_STRIDE : -1;
+          const fbX = fbBase >= 0 ? SCRATCH_FLOODED_EXPLORED_META[fbBase] : undefined;
+          const fbY = fbBase >= 0 ? SCRATCH_FLOODED_EXPLORED_META[fbBase + 1] : undefined;
+          if (fbX === undefined || fbY === undefined) continue;
           traceCorrodeTideCornerFallbackWedges(
             ctx,
-            originX + fbCell.x * tileSize,
-            originY + fbCell.y * tileSize,
+            originX + fbX * tileSize,
+            originY + fbY * tileSize,
             tileSize,
           );
         }
@@ -12709,26 +12826,15 @@ function drawCorrodeTideOverlayInternal(
         SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
         ctx.beginPath();
         for (let i = 0; i < floodedCount; i += 1) {
-          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-          if (cell === undefined) continue;
-          const effectiveMarker = hasPreSnappedState
-            ? decodeEffectiveOverlayMarkerFromState(
-                lookupPreSnappedCellState(
-                  cell.x,
-                  cell.y,
-                  gridWidth,
-                  gridHeight,
-                  hasPreSnappedGrid,
-                  preSnappedGridStates,
-                  preSnappedNonGridStates,
-                  preSnappedLookupIndex,
-                  preSnappedLookupMeta,
-                ),
-              )
-            : readSafeEffectiveOverlayMarker(cell);
+          const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+          const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+          const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+          const effMarkerCode = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 2];
+          if (cellX === undefined || cellY === undefined || effMarkerCode === undefined) continue;
+          const effectiveMarker = DECODED_ROOM_MARKERS[effMarkerCode] ?? 'none';
           const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
-          const tx = originX + cell.x * tileSize;
-          const ty = originY + cell.y * tileSize;
+          const tx = originX + cellX * tileSize;
+          const ty = originY + cellY * tileSize;
           const x0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillInset : inset);
           const y0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillInset : inset);
           const x1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset);
@@ -12762,12 +12868,14 @@ function drawCorrodeTideOverlayInternal(
           ctx.beginPath();
           for (let k = 0; k < SCRATCH_CORRODE_FALLBACK_INDICES.length; k += 1) {
             const fbIdx = SCRATCH_CORRODE_FALLBACK_INDICES[k];
-            const fbCell = fbIdx !== undefined ? SCRATCH_FLOODED_VISIBLE_CELLS[fbIdx] : undefined;
-            if (fbCell === undefined) continue;
+            const fbBase = fbIdx !== undefined ? fbIdx * FLOODED_SNAPSHOT_STRIDE : -1;
+            const fbX = fbBase >= 0 ? SCRATCH_FLOODED_VISIBLE_META[fbBase] : undefined;
+            const fbY = fbBase >= 0 ? SCRATCH_FLOODED_VISIBLE_META[fbBase + 1] : undefined;
+            if (fbX === undefined || fbY === undefined) continue;
             traceCorrodeTideCornerFallbackWedges(
               ctx,
-              originX + fbCell.x * tileSize,
-              originY + fbCell.y * tileSize,
+              originX + fbX * tileSize,
+              originY + fbY * tileSize,
               tileSize,
             );
           }
@@ -12794,11 +12902,13 @@ function drawCorrodeTideOverlayInternal(
         ctx.fillStyle = accentMid;
         ctx.beginPath();
         for (let i = 0; i < floodedCount; i += 1) {
-          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-          if (cell === undefined) continue;
+          const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+          const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+          const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+          if (cellX === undefined || cellY === undefined) continue;
           const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
-          const tx = originX + cell.x * tileSize;
-          const ty = originY + cell.y * tileSize;
+          const tx = originX + cellX * tileSize;
+          const ty = originY + cellY * tileSize;
           if (edgeMask === 0) {
             traceRectOrFallbackEdges(ctx, tx + inset, ty + inset, innerSize, innerSize);
           } else {
@@ -12829,26 +12939,15 @@ function drawCorrodeTideOverlayInternal(
         SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
         ctx.beginPath();
         for (let i = 0; i < floodedCount; i += 1) {
-          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-          if (cell === undefined) continue;
-          const effectiveMarker = hasPreSnappedState
-            ? decodeEffectiveOverlayMarkerFromState(
-                lookupPreSnappedCellState(
-                  cell.x,
-                  cell.y,
-                  gridWidth,
-                  gridHeight,
-                  hasPreSnappedGrid,
-                  preSnappedGridStates,
-                  preSnappedNonGridStates,
-                  preSnappedLookupIndex,
-                  preSnappedLookupMeta,
-                ),
-              )
-            : readSafeEffectiveOverlayMarker(cell);
+          const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+          const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+          const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+          const effMarkerCode = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 2];
+          if (cellX === undefined || cellY === undefined || effMarkerCode === undefined) continue;
+          const effectiveMarker = DECODED_ROOM_MARKERS[effMarkerCode] ?? 'none';
           const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
-          const tx = originX + cell.x * tileSize;
-          const ty = originY + cell.y * tileSize;
+          const tx = originX + cellX * tileSize;
+          const ty = originY + cellY * tileSize;
           const bx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? bracketSillInset : bracketInset);
           const by0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? bracketSillInset : bracketInset);
           const bx1 =
@@ -12884,12 +12983,14 @@ function drawCorrodeTideOverlayInternal(
           ctx.beginPath();
           for (let k = 0; k < SCRATCH_CORRODE_FALLBACK_INDICES.length; k += 1) {
             const fbIdx = SCRATCH_CORRODE_FALLBACK_INDICES[k];
-            const fbCell = fbIdx !== undefined ? SCRATCH_FLOODED_VISIBLE_CELLS[fbIdx] : undefined;
-            if (fbCell === undefined) continue;
+            const fbBase = fbIdx !== undefined ? fbIdx * FLOODED_SNAPSHOT_STRIDE : -1;
+            const fbX = fbBase >= 0 ? SCRATCH_FLOODED_VISIBLE_META[fbBase] : undefined;
+            const fbY = fbBase >= 0 ? SCRATCH_FLOODED_VISIBLE_META[fbBase + 1] : undefined;
+            if (fbX === undefined || fbY === undefined) continue;
             traceCorrodeTideCornerFallbackWedges(
               ctx,
-              originX + fbCell.x * tileSize,
-              originY + fbCell.y * tileSize,
+              originX + fbX * tileSize,
+              originY + fbY * tileSize,
               tileSize,
             );
           }
@@ -12906,11 +13007,13 @@ function drawCorrodeTideOverlayInternal(
       ctx.fillStyle = withAlpha(accentMid, 0.2);
       ctx.beginPath();
       for (let i = 0; i < floodedCount; i += 1) {
-        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-        if (cell === undefined) continue;
+        const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+        const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+        const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+        if (cellX === undefined || cellY === undefined) continue;
         const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
-        const tx = originX + cell.x * tileSize;
-        const ty = originY + cell.y * tileSize;
+        const tx = originX + cellX * tileSize;
+        const ty = originY + cellY * tileSize;
         if (edgeMask === 0) {
           traceRectOrFallbackEdges(ctx, tx, ty, tileSize, tileSize);
         } else {
@@ -12935,11 +13038,13 @@ function drawCorrodeTideOverlayInternal(
         ctx.fillStyle = accentMid;
         ctx.beginPath();
         for (let i = 0; i < floodedCount; i += 1) {
-          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-          if (cell === undefined) continue;
+          const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+          const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+          const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+          if (cellX === undefined || cellY === undefined) continue;
           const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
-          const tx = originX + cell.x * tileSize;
-          const ty = originY + cell.y * tileSize;
+          const tx = originX + cellX * tileSize;
+          const ty = originY + cellY * tileSize;
           if (edgeMask === 0) {
             traceRectOrFallbackEdges(ctx, tx, ty, tileSize, tileSize);
           } else {
@@ -12971,29 +13076,18 @@ function drawCorrodeTideOverlayInternal(
       SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
       ctx.beginPath();
       for (let i = 0; i < floodedCount; i += 1) {
-        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-        if (cell === undefined) continue;
-        const effectiveMarker = hasPreSnappedState
-          ? decodeEffectiveOverlayMarkerFromState(
-              lookupPreSnappedCellState(
-                cell.x,
-                cell.y,
-                gridWidth,
-                gridHeight,
-                hasPreSnappedGrid,
-                preSnappedGridStates,
-                preSnappedNonGridStates,
-                preSnappedLookupIndex,
-                preSnappedLookupMeta,
-              ),
-            )
-          : readSafeEffectiveOverlayMarker(cell);
+        const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+        const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+        const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+        const effMarkerCode = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 2];
+        if (cellX === undefined || cellY === undefined || effMarkerCode === undefined) continue;
+        const effectiveMarker = DECODED_ROOM_MARKERS[effMarkerCode] ?? 'none';
         const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
         const packedConnected = SCRATCH_FLOODED_CONNECTED_MASKS[i] ?? 0;
         const connectedMask = packedConnected & 0x0f;
         const concaveMask = (packedConnected >> 4) & 0x0f;
-        const tx = originX + cell.x * tileSize;
-        const ty = originY + cell.y * tileSize;
+        const tx = originX + cellX * tileSize;
+        const ty = originY + cellY * tileSize;
         const rx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? rimSillInset : rimInset);
         const ry0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? rimSillInset : rimInset);
         const rx1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? rimSillInset : rimInset);
@@ -13035,12 +13129,14 @@ function drawCorrodeTideOverlayInternal(
         ctx.beginPath();
         for (let k = 0; k < SCRATCH_CORRODE_FALLBACK_INDICES.length; k += 1) {
           const fbIdx = SCRATCH_CORRODE_FALLBACK_INDICES[k];
-          const fbCell = fbIdx !== undefined ? SCRATCH_FLOODED_VISIBLE_CELLS[fbIdx] : undefined;
-          if (fbCell === undefined) continue;
+          const fbBase = fbIdx !== undefined ? fbIdx * FLOODED_SNAPSHOT_STRIDE : -1;
+          const fbX = fbBase >= 0 ? SCRATCH_FLOODED_VISIBLE_META[fbBase] : undefined;
+          const fbY = fbBase >= 0 ? SCRATCH_FLOODED_VISIBLE_META[fbBase + 1] : undefined;
+          if (fbX === undefined || fbY === undefined) continue;
           traceCorrodeTideCornerFallbackWedges(
             ctx,
-            originX + fbCell.x * tileSize,
-            originY + fbCell.y * tileSize,
+            originX + fbX * tileSize,
+            originY + fbY * tileSize,
             tileSize,
           );
         }
@@ -13071,11 +13167,14 @@ function drawCorrodeTideOverlayInternal(
           ctx.lineCap = 'round';
           ctx.beginPath();
           for (let i = 0; i < floodedCount; i += 1) {
-            const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-            if (cell === undefined) continue;
+            const metaIdx = i * FLOODED_SNAPSHOT_STRIDE;
+            const cellX = SCRATCH_FLOODED_VISIBLE_META[metaIdx];
+            const cellY = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 1];
+            const effMarkerCode = SCRATCH_FLOODED_VISIBLE_META[metaIdx + 2];
+            if (cellX === undefined || cellY === undefined || effMarkerCode === undefined) continue;
             const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
-            const tx = originX + cell.x * tileSize;
-            const ty = originY + cell.y * tileSize;
+            const tx = originX + cellX * tileSize;
+            const ty = originY + cellY * tileSize;
             const innerLeft =
               edgeMask === 0
                 ? tx + pad
@@ -13100,22 +13199,8 @@ function drawCorrodeTideOverlayInternal(
                   ? ty + tileSize - pad
                   : ty + tileSize
                 : ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? rippleSillPad : pad);
-            const tilePhase = cell.x * 0.9 + cell.y * 1.3;
-            const effectiveMarker = hasPreSnappedState
-              ? decodeEffectiveOverlayMarkerFromState(
-                  lookupPreSnappedCellState(
-                    cell.x,
-                    cell.y,
-                    gridWidth,
-                    gridHeight,
-                    hasPreSnappedGrid,
-                    preSnappedGridStates,
-                    preSnappedNonGridStates,
-                    preSnappedLookupIndex,
-                    preSnappedLookupMeta,
-                  ),
-                )
-              : readSafeEffectiveOverlayMarker(cell);
+            const tilePhase = cellX * 0.9 + cellY * 1.3;
+            const effectiveMarker = DECODED_ROOM_MARKERS[effMarkerCode] ?? 'none';
             const hasRoomSeal = hasKnownRoomMarkerStyle(effectiveMarker);
             const cellClearRadius =
               effectiveMarker === 'boss' ? visibleBossClearRadius : rippleClearRadius;
@@ -13202,6 +13287,9 @@ function drawCorrodeTideOverlayInternal(
       }
     }
   } finally {
+    SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
+    SCRATCH_FLOODED_EXPLORED_META.length = 0;
+    SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
     SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
     writeSafeGlobalAlpha(ctx, baseAlpha);
     ctx.restore();
@@ -13239,7 +13327,7 @@ function collectVisiblePatrolLanterns(
   cellLookup: AnyCellLookup | null = null,
   playerGridX?: number,
   playerGridY?: number,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -13727,7 +13815,7 @@ function collectRenderSteleBraziers(
   viewportWidth: number,
   viewportHeight: number,
   cellLookup: AnyCellLookup | null = null,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -14942,7 +15030,7 @@ function collectRenderCourtyardHearths(
   viewportWidth: number,
   viewportHeight: number,
   cellLookup: AnyCellLookup | null = null,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: Map<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -16325,7 +16413,7 @@ function compactReachableSteleMistOffscreenStash(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -16509,7 +16597,7 @@ function tryStashSteleMistOffscreenCandidate(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -16570,7 +16658,7 @@ function tryCollectSteleMistApronCoord(
   dedupXY: readonly number[] | null,
   gridWidth: number,
   gridHeight: number,
-  preSnappedGridStates: Uint16Array | null,
+  preSnappedGridStates: Uint32Array | null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null,
   preSnappedLookupMeta: ReadonlyArray<number> | null,
@@ -16681,7 +16769,7 @@ function tryCollectSteleMistApronCell(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -16829,7 +16917,7 @@ function scanSteleMistApronCells(
   allCellsLen: number,
   dedupXY: readonly number[] | null = null,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -17101,7 +17189,7 @@ function tryEmitSteleMistMatchedCell(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -17198,7 +17286,7 @@ function tryCollectSteleMistCoordCell(
   allCells: readonly DungeonRenderCell[] | null,
   allCellsLen: number,
   dedupXY: readonly number[] | null = null,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -17797,7 +17885,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
   cellLookup: AnyCellLookup | null,
   allCells: readonly DungeonRenderCell[] | null,
   fromViewport: boolean,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -19149,7 +19237,7 @@ function collectSealCourtVisiblePatrolLanterns(
   playerGridX: number | undefined,
   playerGridY: number | undefined,
   visibleDedupXY: readonly number[] | null = null,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -19507,7 +19595,7 @@ function precollectSealCourtPatrolNeighbors(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -19788,7 +19876,7 @@ function collectSealCourtLandmarkEmitters(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -19936,7 +20024,7 @@ function collectSealCourtPlayerEmitter(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -20073,7 +20161,7 @@ function collectSealCourtPlinthEmitters(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -20284,7 +20372,7 @@ function drawSealCourtAmbientOverlayInternal(
   hoverPlayerGridX?: number,
   hoverPlayerGridY?: number,
   fromViewport = false,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -21014,7 +21102,7 @@ function compactReachableBellOffscreenStash(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -21195,7 +21283,7 @@ function tryStashBellResonanceOffscreenCandidate(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -21248,7 +21336,7 @@ function tryCollectBellResonanceApronFocalCoord(
   dedupXY: readonly number[] | null,
   gridWidth: number,
   gridHeight: number,
-  preSnappedGridStates: Uint16Array | null,
+  preSnappedGridStates: Uint32Array | null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null,
   preSnappedLookupMeta: ReadonlyArray<number> | null,
@@ -21339,7 +21427,7 @@ function tryCollectBellResonanceApronFocalCell(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -21444,7 +21532,7 @@ function tryEmitBellResonanceMatchedCell(
   dedupXY: readonly number[] | null = null,
   gridWidth = 0,
   gridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -21532,7 +21620,7 @@ function tryCollectBellResonanceCoordCell(
   allCells: readonly DungeonRenderCell[] | null,
   allCellsLen: number,
   dedupXY: readonly number[] | null = null,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -22086,7 +22174,7 @@ function drawBellGalleryResonanceOverlayInternal(
   cellLookup: AnyCellLookup | null,
   allCells: readonly DungeonRenderCell[] | null,
   fromViewport: boolean,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -23250,7 +23338,7 @@ function drawCourtyardHearthGlowOverlayInternal(
   trustVisibleSnapshot = false,
   preSnappedGridWidth = 0,
   preSnappedGridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -24190,7 +24278,7 @@ function drawCourtyardLanternMotesOverlayInternal(
   trustVisibleSnapshot = false,
   preSnappedGridWidth = 0,
   preSnappedGridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -25229,7 +25317,7 @@ function drawLightPoolsForClip(
   preSnappedGridWidth = 0,
   preSnappedGridHeight = 0,
   hasPreSnappedGrid = false,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -25558,7 +25646,7 @@ function drawBellGalleryNodalResonanceOverlayInternal(
   deduplicate: boolean,
   preSnappedGridWidth = 0,
   preSnappedGridHeight = 0,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -26841,7 +26929,7 @@ function lookupSealCadenceNeighborState(
   useAllCellsMap: boolean,
   useStandaloneDedupMap: boolean,
   deduplicate: boolean,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -27065,7 +27153,7 @@ function isSealCadenceInferredCorridor(
   useAllCellsMap: boolean,
   useStandaloneDedupMap: boolean,
   deduplicate: boolean,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -27444,7 +27532,7 @@ function drawSealCourtCadenceOverlayInternal(
   cellLookup: AnyCellLookup | null,
   allCells: ReadonlyArray<DungeonRenderCell> | null,
   deduplicate: boolean,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -27668,7 +27756,7 @@ function drawSealCourtCadenceOverlayInternal(
             const rawMarker = decodeMarkerFromState(st);
             const rawFramingCode = (st & CELL_STATE_FRAMING_MASK) >> CELL_STATE_FRAMING_SHIFT;
             const rawFraming: unknown =
-              rawFramingCode === CELL_STATE_FRAMING_OTHER_CODE
+              rawFramingCode === CELL_STATE_FRAMING_EXIT_CODE
                 ? 'exit'
                 : (DECODED_FRAMING_MARKERS[rawFramingCode] ?? undefined);
             const effMarker = resolveSealCadenceOverlayMarker(rawMarker, rawFraming);
@@ -27691,7 +27779,7 @@ function drawSealCourtCadenceOverlayInternal(
               if (
                 effMarker === 'none' &&
                 rawMarkerCode === 0 &&
-                rawFramingCode === 0 &&
+                !(rawFramingCode >= 1 && rawFramingCode <= 6) &&
                 !isExplicitCorridor
               ) {
                 flags |= SEAL_CADENCE_FLAG_INLAY_ELIGIBLE;
@@ -28485,7 +28573,7 @@ function drawSealCourtCadenceOverlayInternal(
                 sm !== 'boss' &&
                 sf !== 'boss' &&
                 sm !== 'exit' &&
-                sfc !== CELL_STATE_FRAMING_OTHER_CODE
+                sfc !== CELL_STATE_FRAMING_EXIT_CODE
               ) {
                 isValidWallSconce = 1;
               }
@@ -28605,7 +28693,7 @@ function drawSealCourtCadenceOverlayInternal(
               sm === 'boss' ||
               sf === 'boss' ||
               sm === 'exit' ||
-              sfc === CELL_STATE_FRAMING_OTHER_CODE
+              sfc === CELL_STATE_FRAMING_EXIT_CODE
             ) {
               continue;
             }
@@ -29425,7 +29513,7 @@ function lookupChamberFramingNeighborState(
   useAllCellsMap: boolean,
   useStandaloneDedupMap: boolean,
   deduplicate: boolean,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -29643,7 +29731,7 @@ function isChamberFramingInferredCorridor(
   useAllCellsMap: boolean,
   useStandaloneDedupMap: boolean,
   deduplicate: boolean,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -30109,7 +30197,7 @@ function drawSpecialRoomChamberFramingOverlayInternal(
   corrodeTideMask: ReadonlyArray<boolean> | null,
   deduplicate: boolean,
   exploredWalkableCells: ReadonlyArray<DungeonRenderCell> | null = null,
-  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedGridStates: Uint32Array | null = null,
   preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
@@ -30346,7 +30434,7 @@ function drawSpecialRoomChamberFramingOverlayInternal(
                 corridorBits === CELL_STATE_EXPLICIT_CORRIDOR_FLAG ||
                 (st & CELL_STATE_CORRIDOR_AXIS_MASK) !== 0;
               const hasAnyOwnOrFramingMarker =
-                (st & CELL_STATE_MARKER_MASK) !== 0 || (st & CELL_STATE_FRAMING_MASK) !== 0;
+                (st & CELL_STATE_MARKER_MASK) !== 0 || (st & CELL_STATE_ANY_FRAMING_MASK) !== 0;
               if (!hasAnyOwnOrFramingMarker && !isExplicitCorridor) {
                 flags |= CHAMBER_FRAMING_FLAG_ELIGIBLE;
               }
@@ -30444,7 +30532,7 @@ function drawSpecialRoomChamberFramingOverlayInternal(
     let hasProbedExternal = false;
     if (!hasVisibleAnchor) {
       if (exploredWalkableCells !== null) {
-        // When valid-grid Uint16Array cache is active (`(useGridNbCache || hasPreSnappedGrid)` + `deduplicate === false`),
+        // When valid-grid Uint32Array cache is active (`(useGridNbCache || hasPreSnappedGrid)` + `deduplicate === false`),
         // proceed directly with 0 Map.prototype.set calls so border anchors outside the render pad
         // remain framed identically to Pass 1 static inlays.
         if (deduplicate || safeGridCells === null || (!useGridNbCache && !hasPreSnappedGrid)) {
@@ -31655,7 +31743,7 @@ export function drawDungeonViewport(
   let animatedLanternSconceCells: readonly DungeonRenderCell[] = EMPTY_RENDER_CELLS;
   let activeGridCells: readonly (DungeonRenderCell | undefined)[] | null = null;
   let activeCellLookup: AnyCellLookup | null = null;
-  let activeGridStates: Uint16Array | null = null;
+  let activeGridStates: Uint32Array | null = null;
   let activeNonGridStates: ReadonlyMap<number | string, number> | null = null;
   let activeNonGridIndex: Map<number | string, number> | null = null;
   let activeNonGridMeta: readonly number[] | null = null;
@@ -32170,14 +32258,14 @@ export function drawDungeonViewport(
       const prevCellStates = isGridEligible
         ? reuseSource !== null
           ? reuseSource.prevCellStates
-          : new Uint16Array(totalGridCells)
-        : EMPTY_UINT16;
+          : new Uint32Array(totalGridCells)
+        : EMPTY_UINT32;
       const nextCellStates =
         hasOffscreen && isGridEligible
           ? reuseSource !== null
             ? reuseSource.nextCellStates
-            : new Uint16Array(totalGridCells)
-          : EMPTY_UINT16;
+            : new Uint32Array(totalGridCells)
+          : EMPTY_UINT32;
       const dirtyFlags =
         hasOffscreen && isGridEligible
           ? reuseSource !== null
@@ -32308,7 +32396,7 @@ export function drawDungeonViewport(
           const lanternBit = hasLantern ? 1 : 0;
           const state =
             (hasCorridorAxis ? CELL_STATE_CORRIDOR_AXIS_MASK : 0) |
-            (framingCode << CELL_STATE_FRAMING_SHIFT) |
+            encodeFramingStateBits(framingCode) |
             (deferSeal ? CELL_STATE_DEFERRED_TIDE_SEAL : 0) |
             (corridorCode << CELL_STATE_CORRIDOR_SHIFT) |
             CELL_STATE_PRESENT |
@@ -32319,7 +32407,7 @@ export function drawDungeonViewport(
 
           if (hasOffscreen) {
             const packed =
-              (framingCode << 29) |
+              ((framingCode & 0x07) << 29) |
               (corridorCode << 27) |
               ((cx & 0x1ff) << 18) |
               ((cy & 0x1ff) << 9) |
@@ -32333,6 +32421,10 @@ export function drawDungeonViewport(
             if (hasCorridorAxis) {
               h1 = Math.imul(h1 ^ 0x5f356495, 0x01000193);
               h2 = Math.imul(h2 ^ 0x9e3779b9, 0x85ebca6b);
+            }
+            if ((framingCode & 0x08) !== 0) {
+              h1 = Math.imul(h1 ^ 0x2c1b3c6d, 0x01000193);
+              h2 = Math.imul(h2 ^ 0x6b43a9b5, 0x85ebca6b);
             }
             if (
               (cx | 0) !== cx ||
@@ -32896,17 +32988,10 @@ export function drawDungeonViewport(
           }
           let marker: unknown;
           if (hasPreSnappedState) {
-            let cx = Number.NaN;
-            let cy = Number.NaN;
-            try {
-              const rawCx: unknown = cell.x;
-              const rawCy: unknown = cell.y;
-              if (typeof rawCx !== 'number' || typeof rawCy !== 'number') {
-                continue;
-              }
-              cx = rawCx;
-              cy = rawCy;
-            } catch {
+            const metaBase = i * FLOODED_SNAPSHOT_STRIDE;
+            const cx = SCRATCH_FLOODED_VISIBLE_META[metaBase];
+            const cy = SCRATCH_FLOODED_VISIBLE_META[metaBase + 1];
+            if (cx === undefined || cy === undefined) {
               continue;
             }
             const st = lookupPreSnappedCellState(
@@ -32954,24 +33039,19 @@ export function drawDungeonViewport(
               if (cell === undefined || cell === null) {
                 continue;
               }
+              const metaBase = i * FLOODED_SNAPSHOT_STRIDE;
+              const snappedCx = SCRATCH_FLOODED_VISIBLE_META[metaBase];
+              const snappedCy = SCRATCH_FLOODED_VISIBLE_META[metaBase + 1];
+              if (snappedCx === undefined || snappedCy === undefined) {
+                continue;
+              }
               let marker: unknown;
-              let cx = Number.NaN;
-              let cy = Number.NaN;
+              const cx = snappedCx;
+              const cy = snappedCy;
               let walkable = false;
               let fog: FogState = 'visible';
               let hasLantern = false;
               if (hasPreSnappedState) {
-                try {
-                  const rawCx: unknown = cell.x;
-                  const rawCy: unknown = cell.y;
-                  if (typeof rawCx !== 'number' || typeof rawCy !== 'number') {
-                    continue;
-                  }
-                  cx = rawCx;
-                  cy = rawCy;
-                } catch {
-                  continue;
-                }
                 const st = lookupPreSnappedCellState(
                   cx,
                   cy,
@@ -33012,13 +33092,6 @@ export function drawDungeonViewport(
                   ) {
                     continue;
                   }
-                  const rawCx: unknown = cell.x;
-                  const rawCy: unknown = cell.y;
-                  if (typeof rawCx !== 'number' || typeof rawCy !== 'number') {
-                    continue;
-                  }
-                  cx = rawCx;
-                  cy = rawCy;
                   walkable = Boolean(cell.walkable);
                   fog = cell.fog;
                   hasLantern = Boolean(cell.hasLantern);
@@ -33057,7 +33130,9 @@ export function drawDungeonViewport(
       }
     } finally {
       SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+      SCRATCH_FLOODED_VISIBLE_META.length = 0;
       SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
+      SCRATCH_FLOODED_EXPLORED_META.length = 0;
       SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
       SCRATCH_FLOODED_CONNECTED_MASKS.length = 0;
       SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;

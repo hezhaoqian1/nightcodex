@@ -980,6 +980,25 @@ const MINIMAP_MAX_SCAN_CELLS = 65_536;
 const COURTYARD_HEARTH_DEFAULT_EMBER_RADIUS = 2;
 const COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS = 5;
 const COURTYARD_HEARTH_MAX_SAFE_RADIUS = 1_000_000;
+const RAW_GRID_COORD_RE = /[（(]\s*-?\d+\s*[,，]\s*-?\d+\s*[)）]/;
+const LEGACY_ENCOUNTER_MOVE_COORD_VERB_RE = /(?:追击至|游荡至)/;
+const ENCOUNTER_MOVE_WHISPER_RE = /(?:逼近|追近|游荡|股追兵)/;
+
+/**
+ * Core `[R149-Play-1]` explore whisper anti-coordinate-leak guard:
+ * `encounter_moved` whispers MUST use 8-direction relative bearings + distance and NEVER leak raw
+ * `(x, y)` grid coordinates (or legacy `追击至`/`游荡至`), while preserving legitimate player-tile
+ * movement (`向东行至 (11, 20)`) and POI-entry whispers (`步入宝库(12,8)`).
+ */
+export function hasEncounterMoveCoordLeak(whisperText: unknown): boolean {
+  if (typeof whisperText !== 'string' || whisperText.length === 0) {
+    return false;
+  }
+  if (LEGACY_ENCOUNTER_MOVE_COORD_VERB_RE.test(whisperText)) {
+    return true;
+  }
+  return ENCOUNTER_MOVE_WHISPER_RE.test(whisperText) && RAW_GRID_COORD_RE.test(whisperText);
+}
 
 export interface CourtyardHearthViewParitySummary {
   readonly kindledCount: number;
@@ -991,6 +1010,10 @@ export interface CourtyardHearthViewParitySummary {
 export interface SteleBrazierViewParitySummary {
   readonly hasRevealedMinimapBrazier: boolean;
   readonly projectedCount: number;
+}
+
+interface SteleBrazierViewInspection extends SteleBrazierViewParitySummary {
+  readonly litCount: number;
 }
 
 /**
@@ -1184,16 +1207,17 @@ export function inspectCourtyardHearthsForView(
  * `MAX_MINIMAP_STELE_BRAZIERS = 64` valid projected entries (`STELE_BRAZIER_RAW_SCAN_LIMIT = 256`
  * sparse-safe raw scan), single-read & `try/catch`-hardened against revoked proxies & throwing getters.
  */
-export function inspectSteleBraziersForView(
+function inspectSteleBraziersForViewInternal(
   shadowFloor: unknown,
   floorThemeMode: unknown,
   floorTheme: RunState['floorTheme'] | null | undefined,
   dungeon: RunState['dungeon'] | null | undefined,
   preReadRuleId?: { readonly provided: true; readonly value: unknown },
-): SteleBrazierViewParitySummary {
-  const empty: SteleBrazierViewParitySummary = {
+): SteleBrazierViewInspection {
+  const empty: SteleBrazierViewInspection = {
     hasRevealedMinimapBrazier: false,
     projectedCount: 0,
+    litCount: 0,
   };
   const safeFloor =
     typeof shadowFloor === 'number' && Number.isFinite(shadowFloor)
@@ -1264,6 +1288,7 @@ export function inspectSteleBraziersForView(
   const hudCellLimitOk = width * height > 0 && width * height <= MINIMAP_MAX_SCAN_CELLS;
   const scanLimit = Math.min(rawLen, STELE_BRAZIER_RAW_SCAN_LIMIT);
   let projectedCount = 0;
+  let litCount = 0;
   let hasRevealedMinimapBrazier = false;
 
   for (let i = 0; i < scanLimit && projectedCount < MAX_MINIMAP_STELE_BRAZIERS; i += 1) {
@@ -1299,12 +1324,22 @@ export function inspectSteleBraziersForView(
       if (rawState !== 'unlit' && rawState !== 'lit' && rawState !== 'spent') {
         continue;
       }
-      // Mirror `liveAdapter.ts:14161-14163` & `hud.ts:2043-2048`: read `turnsRemaining` ONLY when `state === 'lit'`.
+      // Mirror `liveAdapter.ts` & `hud.ts`: read `turnsRemaining` ONLY when `state === 'lit'`,
+      // and treat non-positive / fractional (<1) / unsafe integer turns as no longer actively lit.
+      let isActiveLit = false;
       if (rawState === 'lit') {
-        void rec.turnsRemaining;
+        const rawTurns = rec.turnsRemaining;
+        const flooredTurns =
+          typeof rawTurns === 'number' && Number.isFinite(rawTurns) ? Math.floor(rawTurns) : 0;
+        if (flooredTurns > 0 && Number.isSafeInteger(flooredTurns)) {
+          isActiveLit = true;
+        }
       }
       void rec.lightRadius;
       projectedCount += 1;
+      if (isActiveLit) {
+        litCount += 1;
+      }
 
       if (!hasRevealedMinimapBrazier && hudCellLimitOk) {
         const idx = rawY * width + rawX;
@@ -1325,7 +1360,46 @@ export function inspectSteleBraziersForView(
   return {
     hasRevealedMinimapBrazier,
     projectedCount,
+    litCount,
   };
+}
+
+export function inspectSteleBraziersForView(
+  shadowFloor: unknown,
+  floorThemeMode: unknown,
+  floorTheme: RunState['floorTheme'] | null | undefined,
+  dungeon: RunState['dungeon'] | null | undefined,
+  preReadRuleId?: { readonly provided: true; readonly value: unknown },
+): SteleBrazierViewParitySummary {
+  const { hasRevealedMinimapBrazier, projectedCount } = inspectSteleBraziersForViewInternal(
+    shadowFloor,
+    floorThemeMode,
+    floorTheme,
+    dungeon,
+    preReadRuleId,
+  );
+  return { hasRevealedMinimapBrazier, projectedCount };
+}
+
+/**
+ * Counts actively lit 2F `stele_mist` braziers (`state === 'lit'` with safe positive integer
+ * `Math.floor(turnsRemaining) > 0` and valid in-bounds coordinates) using the exact same
+ * single-read, bounded, `try/catch`-hardened projection as `inspectSteleBraziersForView`.
+ */
+export function countActiveLitSteleBraziersForView(
+  shadowFloor: unknown,
+  floorThemeMode: unknown,
+  floorTheme: RunState['floorTheme'] | null | undefined,
+  dungeon: RunState['dungeon'] | null | undefined,
+  preReadRuleId?: { readonly provided: true; readonly value: unknown },
+): number {
+  return inspectSteleBraziersForViewInternal(
+    shadowFloor,
+    floorThemeMode,
+    floorTheme,
+    dungeon,
+    preReadRuleId,
+  ).litCount;
 }
 
 function isLivingFiniteHp(raw: unknown): boolean {
@@ -6112,6 +6186,10 @@ export function verifyDomMatchesShadow(
     ) {
       errors.push(
         `${prefix}expected .nc-whisper-bar hidden while explore blocking modal is open (R49-B/R54)`,
+      );
+    } else if (dom.whisperBarVisible === true && hasEncounterMoveCoordLeak(dom.whisperText)) {
+      errors.push(
+        `${prefix}explore encounter movement whisper leaked raw coordinates ([R149-Play-1]): "${String(dom.whisperText)}"`,
       );
     }
     if (dom.pactReplaceOpen) {

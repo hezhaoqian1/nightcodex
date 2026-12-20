@@ -652,7 +652,7 @@ interface StageEffect {
   spanY?: number;
   cachedBadgeWidth?: number;
   cachedBadgeFont?: string;
-  cachedBadgeCtx?: CanvasRenderingContext2D;
+  cachedBadgeCtxToken?: number;
 }
 
 type CalloutTier = 'major' | 'minor';
@@ -703,7 +703,7 @@ interface FloatingCallout {
   cachedTextWidth?: number;
   cachedText?: string;
   cachedFont?: string;
-  cachedCtx?: CanvasRenderingContext2D;
+  cachedCtxToken?: number;
   cachedRimStroke?: string;
   cachedRimColor?: string;
   cachedRimAlpha?: number;
@@ -722,6 +722,7 @@ interface CalloutDrawBatch {
   activeFont: string | null;
   activeFontApplied: boolean;
   activeGlobalAlpha: number;
+  ctxToken: number;
 }
 
 interface CameraShake {
@@ -1327,10 +1328,30 @@ function writeBaseAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): void 
 
 const MAX_TEXT_WIDTH_CACHE = 256;
 let TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+let nextVfxContextToken = 1;
+let VFX_CTX_TOKEN = new WeakMap<CanvasRenderingContext2D, number>();
+
+function getVfxContextToken(ctx: CanvasRenderingContext2D): number {
+  if ((typeof ctx !== 'object' && typeof ctx !== 'function') || ctx === null) {
+    return 0;
+  }
+  try {
+    let token = VFX_CTX_TOKEN.get(ctx);
+    if (token === undefined) {
+      token = nextVfxContextToken;
+      nextVfxContextToken += 1;
+      VFX_CTX_TOKEN.set(ctx, token);
+    }
+    return token;
+  } catch {
+    return 0;
+  }
+}
 
 /**
- * Evicts per-context Canvas2D VFX caches (`impactFlashGradientCacheByCtx` and `TEXT_WIDTH_CACHE`)
- * on `contextrestored`, warmup canvas release, or scene teardown.
+ * Evicts per-context Canvas2D VFX caches (`impactFlashGradientCacheByCtx`, `TEXT_WIDTH_CACHE`,
+ * and `VFX_CTX_TOKEN` active-item metric generations) on `contextrestored`, warmup canvas
+ * release, or scene teardown.
  *
  * Passing `null` or `undefined` performs a global reset across all contexts; passing a specific
  * `CanvasRenderingContext2D` evicts only that context while preserving sibling contexts.
@@ -1342,6 +1363,7 @@ export function releaseVfxContextCaches(ctx?: CanvasRenderingContext2D | null): 
       ImpactFlashGradientCache
     >();
     TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+    VFX_CTX_TOKEN = new WeakMap<CanvasRenderingContext2D, number>();
     return;
   }
   if (typeof ctx !== 'object' && typeof ctx !== 'function') {
@@ -1363,6 +1385,11 @@ export function releaseVfxContextCaches(ctx?: CanvasRenderingContext2D | null): 
       widthCache.clear();
     }
     TEXT_WIDTH_CACHE.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
+  try {
+    VFX_CTX_TOKEN.delete(ctx);
   } catch {
     // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
   }
@@ -2139,6 +2166,7 @@ export class BattleVfxDirector {
     useTransformReset: false, baseA: 1, baseB: 0, baseC: 0, baseD: 1, baseE: 0, baseF: 0,
     baseAlpha: 1, baseLineCap: 'butt', baseMiterLimit: 10, drawnCount: 0,
     activeFont: null, activeFontApplied: false, activeGlobalAlpha: Number.NaN,
+    ctxToken: 0,
   };
   private readonly pendingBindClearTimers: PendingBindClear[] = [];
 
@@ -5093,6 +5121,7 @@ export class BattleVfxDirector {
     this.pendingBindClearTimers.length = 0;
     this.stageEffects.length = 0;
     this.callouts.length = 0;
+    this.calloutDrawBatch.ctxToken = 0;
     this.nextCalloutSeq = 0;
     this.calloutBudgetDirty = false;
     this.calloutSweepState.cachedCount = 0;
@@ -6222,6 +6251,7 @@ export class BattleVfxDirector {
           batch.activeFont = null;
           batch.activeFontApplied = false;
           batch.activeGlobalAlpha = Number.NaN;
+          batch.ctxToken = getVfxContextToken(ctx);
           if (useTransformReset) {
             const lc = ctx.lineCap;
             batch.baseLineCap = lc === 'butt' || lc === 'round' || lc === 'square' ? lc : 'butt';
@@ -6257,6 +6287,7 @@ export class BattleVfxDirector {
           } finally {
             batch.activeFont = null;
             batch.activeFontApplied = false;
+            batch.ctxToken = 0;
             writeBaseAlphaSafe(ctx, batch.baseAlpha);
             if (isolateBatchForBoss) ctx.restore();
           }
@@ -10975,6 +11006,7 @@ export class BattleVfxDirector {
           existing.ageMs = nextAge;
           existing.durationMs = Math.max(existing.durationMs, totalMs);
           existing.cachedTextWidth = undefined;
+          existing.cachedCtxToken = undefined;
           const nextPopScale = resolveCalloutPopScale(
             reducedStimulusNow,
             existing.tier,
@@ -11258,6 +11290,7 @@ export class BattleVfxDirector {
           existing.ageMs = mergedAge;
           existing.durationMs = mergedDurationMs;
           existing.cachedTextWidth = undefined;
+          existing.cachedCtxToken = undefined;
           const nextPopScale = resolveCalloutPopScale(
             reducedStimulusNow,
             existing.tier,
@@ -11329,6 +11362,7 @@ export class BattleVfxDirector {
           existing.ageMs = nextAge;
           existing.durationMs = Math.max(existing.durationMs, totalMs);
           existing.cachedTextWidth = undefined;
+          existing.cachedCtxToken = undefined;
           const nextPopScale = resolveCalloutPopScale(
             reducedStimulusNow,
             existing.tier,
@@ -11437,6 +11471,7 @@ export class BattleVfxDirector {
             existing.ageMs = nextAge;
             existing.durationMs = Math.max(existing.durationMs, totalMs);
             existing.cachedTextWidth = undefined;
+            existing.cachedCtxToken = undefined;
             const nextPopScale = resolveCalloutPopScale(
               reducedStimulusNow,
               existing.tier,
@@ -11589,6 +11624,7 @@ export class BattleVfxDirector {
           existing.ageMs = nextAge;
           existing.durationMs = Math.max(existing.durationMs, totalMs);
           existing.cachedTextWidth = undefined;
+          existing.cachedCtxToken = undefined;
           const nextPopScale = resolveCalloutPopScale(
             reducedStimulusNow,
             existing.tier,
@@ -16629,23 +16665,31 @@ export class BattleVfxDirector {
       const badgeFontApplied = applyFontSafe(ctx, badgeFont);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      const ctxToken = getVfxContextToken(ctx);
       let badgeTextW = effect.cachedBadgeWidth;
       if (
         badgeTextW === undefined ||
+        ctxToken === 0 ||
         effect.cachedBadgeFont !== badgeFont ||
-        effect.cachedBadgeCtx !== ctx
+        effect.cachedBadgeCtxToken !== ctxToken
       ) {
         const measuredBadgeW = badgeFontApplied ? measureTextWidthExact(ctx, badgeText, badgeFont) : null;
         if (measuredBadgeW !== null) {
           badgeTextW = measuredBadgeW;
-          effect.cachedBadgeWidth = measuredBadgeW;
-          effect.cachedBadgeFont = badgeFont;
-          effect.cachedBadgeCtx = ctx;
+          if (ctxToken !== 0) {
+            effect.cachedBadgeWidth = measuredBadgeW;
+            effect.cachedBadgeFont = badgeFont;
+            effect.cachedBadgeCtxToken = ctxToken;
+          } else {
+            effect.cachedBadgeWidth = undefined;
+            effect.cachedBadgeFont = undefined;
+            effect.cachedBadgeCtxToken = undefined;
+          }
         } else {
           badgeTextW = estimateTextWidthFallback(badgeText, badgeFontSize);
           effect.cachedBadgeWidth = undefined;
           effect.cachedBadgeFont = undefined;
-          effect.cachedBadgeCtx = undefined;
+          effect.cachedBadgeCtxToken = undefined;
         }
       }
       const badgeW = Math.max(82, Math.round(badgeTextW + 22));
@@ -16852,26 +16896,35 @@ export class BattleVfxDirector {
     }
     batch.drawnCount += 1;
 
+    const ctxToken = batch.ctxToken;
     let textW = callout.cachedTextWidth;
     if (
       textW === undefined ||
+      ctxToken === 0 ||
       callout.cachedText !== callout.text ||
       callout.cachedFont !== font ||
-      callout.cachedCtx !== ctx
+      callout.cachedCtxToken !== ctxToken
     ) {
       const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text, font) : null;
       if (measuredTextW !== null) {
         textW = measuredTextW;
-        callout.cachedTextWidth = measuredTextW;
-        callout.cachedText = callout.text;
-        callout.cachedFont = font;
-        callout.cachedCtx = ctx;
+        if (ctxToken !== 0) {
+          callout.cachedTextWidth = measuredTextW;
+          callout.cachedText = callout.text;
+          callout.cachedFont = font;
+          callout.cachedCtxToken = ctxToken;
+        } else {
+          callout.cachedTextWidth = undefined;
+          callout.cachedText = undefined;
+          callout.cachedFont = undefined;
+          callout.cachedCtxToken = undefined;
+        }
       } else {
         textW = estimateTextWidthFallback(callout.text, fontSize);
         callout.cachedTextWidth = undefined;
         callout.cachedText = undefined;
         callout.cachedFont = undefined;
-        callout.cachedCtx = undefined;
+        callout.cachedCtxToken = undefined;
       }
     }
     const padX = 18;
