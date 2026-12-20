@@ -701,10 +701,10 @@ describe('[R65-B1][P1 Perf] Codex first-open draws first 20 portraits synchronou
       persistSkipState: false,
     });
     try {
-      // Frame 0: open full Codex
+      // Frame 0: open full Codex (R69-B9C caps immediate sync DOM cards to 24, hydrating remaining 60 in rAF)
       modal.open(codexView);
       const cards = activeEnv.host.findAllByClass('nc-codex-card');
-      expect(cards).toHaveLength(codexView.entries.length);
+      expect(cards).toHaveLength(24);
 
       // First 20 visible cards MUST be drawn synchronously on Frame 0 (zero blank above-the-fold!)
       const drawnAtFrame0 = cards.filter((card) => {
@@ -717,7 +717,7 @@ describe('[R65-B1][P1 Perf] Codex first-open draws first 20 portraits synchronou
         expect(p.canvasSpy?.drawCount ?? 0, `Above-fold card ${i} must be drawn synchronously`).toBeGreaterThan(0);
         expect(p.width).toBeGreaterThan(0);
       }
-      // Cards beyond index 20 MUST NOT have been drawn on Frame 0 (eliminates 81-99ms LongTask!)
+      // Immediate cards beyond index 20 MUST NOT have been drawn on Frame 0 (eliminates 81-99ms LongTask!)
       for (let i = 20; i < cards.length; i += 1) {
         const p = getCardPortraitCanvas(cards[i]!)!;
         expect(p.canvasSpy?.drawCount ?? 0, `Offscreen card ${i} must defer portrait draw`).toBe(0);
@@ -725,10 +725,11 @@ describe('[R65-B1][P1 Perf] Codex first-open draws first 20 portraits synchronou
         expect(p.style.height).toBe('64px');
       }
 
-      // 1 rAF tick draws 10-12 cards (not all remaining at once!)
+      // 1 rAF tick draws 10-12 cards (4 deferred immediate portraits + 6 newly hydrated cards, not all at once!)
       expect(activeEnv.pendingRafs.size).toBeGreaterThanOrEqual(1);
       activeEnv.flushOneRafFrame();
-      const drawnAfterFrame1 = cards.filter((card) => (getCardPortraitCanvas(card)?.canvasSpy?.drawCount ?? 0) > 0);
+      const cardsAfterFrame1 = activeEnv.host.findAllByClass('nc-codex-card');
+      const drawnAfterFrame1 = cardsAfterFrame1.filter((card) => (getCardPortraitCanvas(card)?.canvasSpy?.drawCount ?? 0) > 0);
       const deltaFrame1 = drawnAfterFrame1.length - drawnAtFrame0.length;
       expect(deltaFrame1).toBeGreaterThanOrEqual(10);
       expect(deltaFrame1).toBeLessThanOrEqual(12);
@@ -736,9 +737,11 @@ describe('[R65-B1][P1 Perf] Codex first-open draws first 20 portraits synchronou
       // Closing mid-batch cancels pending portrait rAF cleanly (ZERO rAF leaks!)
       modal.close();
       expect(activeEnv.pendingRafs.size).toBe(0);
-      const drawnWhileClosed = cards.filter((card) => (getCardPortraitCanvas(card)?.canvasSpy?.drawCount ?? 0) > 0).length;
+      const drawnWhileClosed = activeEnv.host
+        .findAllByClass('nc-codex-card')
+        .filter((card) => (getCardPortraitCanvas(card)?.canvasSpy?.drawCount ?? 0) > 0).length;
 
-      // Reopening with identical signature preserves O(1) DOM cards AND resumes remaining undrawn portraits!
+      // Reopening with identical signature preserves O(1) DOM cards AND resumes remaining offscreen cards/portraits!
       modal.open(codexView);
       expect(activeEnv.host.findAllByClass('nc-codex-card')[0]).toBe(cards[0]);
       expect(activeEnv.pendingRafs.size).toBeGreaterThanOrEqual(1);
@@ -746,7 +749,9 @@ describe('[R65-B1][P1 Perf] Codex first-open draws first 20 portraits synchronou
       const framesToFinish = activeEnv.flushAllRafFrames();
       expect(framesToFinish).toBeGreaterThanOrEqual(3);
       expect(activeEnv.pendingRafs.size).toBe(0);
-      const drawnAfterFinish = cards.filter((card) => (getCardPortraitCanvas(card)?.canvasSpy?.drawCount ?? 0) > 0);
+      const allHydratedCards = activeEnv.host.findAllByClass('nc-codex-card');
+      expect(allHydratedCards).toHaveLength(codexView.entries.length);
+      const drawnAfterFinish = allHydratedCards.filter((card) => (getCardPortraitCanvas(card)?.canvasSpy?.drawCount ?? 0) > 0);
       expect(drawnAfterFinish.length).toBe(codexView.entries.length);
       expect(drawnAfterFinish.length).toBeGreaterThan(drawnWhileClosed);
 
