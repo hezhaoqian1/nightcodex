@@ -278,6 +278,43 @@ interface BurstEntry {
   readonly priority: CombatBurstPriority;
 }
 
+const FALLBACK_UNIT_RNG = (): number => 0.5;
+const DEFAULT_FALLBACK_ELEMENT: ElementId = 'earth';
+
+function readSafeProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (obj === null || typeof obj !== 'object') {
+    return undefined;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key] as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function isUsableVoiceCtx(ctx: unknown): ctx is AudioContext {
+  return (
+    typeof readSafeProp(ctx, 'createOscillator') === 'function' &&
+    typeof readSafeProp(ctx, 'createGain') === 'function' &&
+    typeof readSafeProp(ctx, 'createBiquadFilter') === 'function'
+  );
+}
+
+function isUsableDest(dest: unknown): dest is GainNode {
+  return typeof readSafeProp(dest, 'connect') === 'function';
+}
+
+function isUsableArray<T>(val: unknown): val is T[] {
+  if (val === null || typeof val !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(val) && typeof (val as T[]).push === 'function';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Pure, deterministic concurrency limiter for rapid elemental combat audio bursts.
  * Prevents muddying and clipping during AoE / multi-hit chains while prioritizing
@@ -293,21 +330,21 @@ export class CombatBurstLimiter {
   private lastSeenSec: number | null = null;
 
   constructor(config?: Partial<CombatBurstLimiterConfig>) {
-    const rawWindow = config?.windowSec;
+    const rawWindow = readSafeProp(config, 'windowSec');
     this.windowSec =
-      rawWindow !== undefined && Number.isFinite(rawWindow) && rawWindow > 0
+      typeof rawWindow === 'number' && Number.isFinite(rawWindow) && rawWindow > 0
         ? rawWindow
         : DEFAULT_COMBAT_BURST_LIMITER_CONFIG.windowSec;
 
-    const rawSame = config?.maxSameElementInWindow;
+    const rawSame = readSafeProp(config, 'maxSameElementInWindow');
     this.maxSameElementInWindow =
-      rawSame !== undefined && Number.isFinite(rawSame) && rawSame >= 1
+      typeof rawSame === 'number' && Number.isFinite(rawSame) && rawSame >= 1
         ? Math.floor(rawSame)
         : DEFAULT_COMBAT_BURST_LIMITER_CONFIG.maxSameElementInWindow;
 
-    const rawTotal = config?.maxTotalCombatInWindow;
+    const rawTotal = readSafeProp(config, 'maxTotalCombatInWindow');
     this.maxTotalCombatInWindow =
-      rawTotal !== undefined && Number.isFinite(rawTotal) && rawTotal >= 1
+      typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal >= 1
         ? Math.floor(rawTotal)
         : DEFAULT_COMBAT_BURST_LIMITER_CONFIG.maxTotalCombatInWindow;
   }
@@ -566,12 +603,13 @@ export class CombatBurstLimiter {
 }
 
 export function resolveCombatPriority(params: ElementalCombatSfxParams): CombatBurstPriority {
-  if (params == null || typeof params !== 'object') {
-    return 'normal';
-  }
-  const tier = sanitizeTier(params.tier);
-  const relation = sanitizeRelation(params.relation);
-  if (params.isCrit === true || tier === 'ultimate' || relation === 'advantage') {
+  const tier = sanitizeTier(readSafeProp<CombatAudioTier>(params, 'tier'));
+  const relation = sanitizeRelation(readSafeProp<CombatAudioRelation>(params, 'relation'));
+  if (
+    readSafeProp(params, 'isCrit') === true ||
+    tier === 'ultimate' ||
+    relation === 'advantage'
+  ) {
     return 'high';
   }
   return 'normal';
@@ -632,8 +670,16 @@ function detuneFreq(hz: number, pitchDetuneRatio: number, sampleRate: number): n
 }
 
 function safeUnitRandom(rng: () => number): number {
-  const value = rng();
-  if (!Number.isFinite(value) || value <= 0) {
+  if (typeof rng !== 'function') {
+    return 0.5;
+  }
+  let value: unknown;
+  try {
+    value = rng();
+  } catch {
+    return 0.5;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return 0;
   }
   if (value >= 1) {
@@ -690,10 +736,13 @@ function createTrackedOscillator(
 function readAcquireDynamicFilter(
   source: unknown,
 ): (() => BiquadFilterNode) | undefined {
-  if (typeof source !== 'object' || source === null || Array.isArray(source)) {
+  if (typeof source !== 'object' || source === null) {
     return undefined;
   }
   try {
+    if (Array.isArray(source)) {
+      return undefined;
+    }
     if (!Object.prototype.hasOwnProperty.call(source, 'acquireDynamicFilter')) {
       return undefined;
     }
@@ -772,13 +821,16 @@ function createBoundedNoiseSource(
   return { source, offset, duration };
 }
 
-function hasUsableBuffer(buffer: AudioBuffer | null): buffer is AudioBuffer {
+function hasUsableBuffer(buffer: AudioBuffer | null | undefined): buffer is AudioBuffer {
+  const dur = readSafeProp<number>(buffer, 'duration');
+  const len = readSafeProp<number>(buffer, 'length');
   return (
-    buffer !== null &&
-    Number.isFinite(buffer.duration) &&
-    buffer.duration > 0 &&
-    Number.isFinite(buffer.length) &&
-    buffer.length > 0
+    typeof dur === 'number' &&
+    Number.isFinite(dur) &&
+    dur > 0 &&
+    typeof len === 'number' &&
+    Number.isFinite(len) &&
+    len > 0
   );
 }
 
@@ -1921,23 +1973,41 @@ function appendAoeSweepLayer(
  * Every node is pushed immediately into `input.sources`/`input.nodes` for atomic tracking & rollback.
  */
 export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): void {
-  const tier = sanitizeTier(input.params.tier);
-  const relation = sanitizeRelation(input.params.relation);
-  const isCrit = input.params.isCrit === true;
-  const piercesShield = input.params.piercesShield === true;
-  const shieldAbsorbed = !piercesShield && input.params.shieldAbsorbed === true;
-  const gainScale = sanitizeGainScale(input.gainScale);
-  const basePitchDetuneRatio = sanitizePitchDetuneRatio(input.pitchDetuneRatio);
+  const ctx = readSafeProp(input, 'ctx');
+  const dest = readSafeProp(input, 'dest');
+  const sources = readSafeProp(input, 'sources');
+  const nodes = readSafeProp(input, 'nodes');
+  if (
+    !isUsableVoiceCtx(ctx) ||
+    !isUsableDest(dest) ||
+    !isUsableArray<AudioScheduledSourceNode>(sources) ||
+    !isUsableArray<AudioNode>(nodes)
+  ) {
+    return;
+  }
 
-  const rawMultiHitTotal = input.params.multiHitTotal;
+  const params = readSafeProp(input, 'params');
+  const tier = sanitizeTier(readSafeProp<CombatAudioTier>(params, 'tier'));
+  const relation = sanitizeRelation(readSafeProp<CombatAudioRelation>(params, 'relation'));
+  const isCrit = readSafeProp(params, 'isCrit') === true;
+  const piercesShield = readSafeProp(params, 'piercesShield') === true;
+  const shieldAbsorbed = !piercesShield && readSafeProp(params, 'shieldAbsorbed') === true;
+  const rawGainScale = readSafeProp(input, 'gainScale');
+  const gainScale = sanitizeGainScale(typeof rawGainScale === 'number' ? rawGainScale : undefined);
+  const rawDetune = readSafeProp(input, 'pitchDetuneRatio');
+  const basePitchDetuneRatio = sanitizePitchDetuneRatio(
+    typeof rawDetune === 'number' ? rawDetune : undefined,
+  );
+
+  const rawMultiHitTotal = readSafeProp(params, 'multiHitTotal');
   const multiHitTotal =
-    rawMultiHitTotal !== undefined && Number.isFinite(rawMultiHitTotal)
+    typeof rawMultiHitTotal === 'number' && Number.isFinite(rawMultiHitTotal)
       ? Math.floor(rawMultiHitTotal)
       : 1;
   const isMultiHit = multiHitTotal > 1;
-  const rawMultiHitIndex = input.params.multiHitIndex;
+  const rawMultiHitIndex = readSafeProp(params, 'multiHitIndex');
   const rawFloorIdx =
-    rawMultiHitIndex !== undefined && Number.isFinite(rawMultiHitIndex)
+    typeof rawMultiHitIndex === 'number' && Number.isFinite(rawMultiHitIndex)
       ? Math.floor(rawMultiHitIndex)
       : 0;
   const clampedIdx = Math.max(0, Math.min(3, rawFloorIdx));
@@ -1955,12 +2025,10 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     isMultiHit && clampedIdx > 0 ? multiHitPitchMult : basePitchDetuneRatio;
 
   const isFirstOrSingleHit = !isMultiHit || rawFloorIdx <= 0;
-  const shouldAddAoeSweep = input.params.isAoe === true && isFirstOrSingleHit;
+  const shouldAddAoeSweep = readSafeProp(params, 'isAoe') === true && isFirstOrSingleHit;
 
-  const element = input.params.element;
-  if (!isValidElementId(element)) {
-    throw new Error(`Unsupported element: ${String(element)}`);
-  }
+  const rawElement = readSafeProp(params, 'element');
+  const element: ElementId = isValidElementId(rawElement) ? rawElement : DEFAULT_FALLBACK_ELEMENT;
 
   const basePeak = isCrit
     ? CRIT_BASE_PEAK_TABLE[relation][tier]
@@ -1969,7 +2037,7 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const critPeak = resolveCritPeakBudget(relation, isCrit);
   const relMod = RELATION_MODIFIERS[relation];
   const isResisted = relation === 'disadvantage';
-  const reducedStimulus = input.reducedStimulus === true;
+  const reducedStimulus = readSafeProp(input, 'reducedStimulus') === true;
 
   const bodyScale =
     (shieldAbsorbed ? 0.86 : piercesShield ? 0.93 : 1.0) * relMod.bodyScale * multiHitBodyScale;
@@ -2003,11 +2071,16 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const decayMul = relMod.decayMul;
   const tierDecayMul = TIER_DECAY_MULTIPLIER[tier];
 
+  const rawStart = readSafeProp(input, 'startTimeSec');
+  const rawWhite = readSafeProp<AudioBuffer | null>(input, 'whiteNoiseBuffer');
+  const rawPink = readSafeProp<AudioBuffer | null>(input, 'pinkNoiseBuffer');
+  const rawRng = readSafeProp(input, 'rng');
+  const rawStaticFilter = readSafeProp(input, 'getStaticFilter');
   const acquireDynamicFilter = readAcquireDynamicFilter(input);
   const buildCtx: ElementBuildContext = {
-    ctx: input.ctx,
-    dest: input.dest,
-    t: sanitizeTime(input.startTimeSec),
+    ctx,
+    dest,
+    t: sanitizeTime(typeof rawStart === 'number' ? rawStart : 0),
     tier,
     relation,
     isCrit,
@@ -2020,12 +2093,14 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     postOnsetLpDampMul: relMod.postOnsetLpDampMul,
     reducedStimulus,
     pitchDetuneRatio,
-    whiteNoiseBuffer: input.whiteNoiseBuffer,
-    pinkNoiseBuffer: input.pinkNoiseBuffer,
-    rng: input.rng,
-    sources: input.sources,
-    nodes: input.nodes,
-    ...(input.getStaticFilter !== undefined ? { getStaticFilter: input.getStaticFilter } : {}),
+    whiteNoiseBuffer: hasUsableBuffer(rawWhite) ? rawWhite : null,
+    pinkNoiseBuffer: hasUsableBuffer(rawPink) ? rawPink : null,
+    rng: typeof rawRng === 'function' ? (rawRng as () => number) : FALLBACK_UNIT_RNG,
+    sources,
+    nodes,
+    ...(typeof rawStaticFilter === 'function'
+      ? { getStaticFilter: rawStaticFilter as NonNullable<ProceduralVoiceResources['getStaticFilter']> }
+      : {}),
     ...(acquireDynamicFilter !== undefined ? { acquireDynamicFilter } : {}),
   };
 
@@ -2089,12 +2164,32 @@ export function buildLevelUpVoice(
   input: LevelUpVoiceInput,
   options?: LevelUpVoiceOptions,
 ): void {
-  const { ctx, dest, whiteNoiseBuffer, rng, sources, nodes } = input;
-  const t = sanitizeTime(input.startTimeSec);
-  const isCalm = options?.reducedStimulus === true;
-  const gainScale = sanitizeGainScale(options?.gainScale) * (isCalm ? 0.78 : 1.0);
+  const ctx = readSafeProp(input, 'ctx');
+  const dest = readSafeProp(input, 'dest');
+  const sources = readSafeProp(input, 'sources');
+  const nodes = readSafeProp(input, 'nodes');
+  if (
+    !isUsableVoiceCtx(ctx) ||
+    !isUsableDest(dest) ||
+    !isUsableArray<AudioScheduledSourceNode>(sources) ||
+    !isUsableArray<AudioNode>(nodes)
+  ) {
+    return;
+  }
+  const rawStart = readSafeProp(input, 'startTimeSec');
+  const rawWhite = readSafeProp<AudioBuffer | null>(input, 'whiteNoiseBuffer');
+  const whiteNoiseBuffer = hasUsableBuffer(rawWhite) ? rawWhite : null;
+  const rawRng = readSafeProp(input, 'rng');
+  const rng = typeof rawRng === 'function' ? (rawRng as () => number) : FALLBACK_UNIT_RNG;
+  const t = sanitizeTime(typeof rawStart === 'number' ? rawStart : 0);
+  const isCalm = readSafeProp(options, 'reducedStimulus') === true;
+  const rawGainScale = readSafeProp(options, 'gainScale');
+  const gainScale =
+    sanitizeGainScale(typeof rawGainScale === 'number' ? rawGainScale : undefined) *
+    (isCalm ? 0.78 : 1.0);
   const filterCalmMul = isCalm ? 0.72 : 1.0;
-  const detuneRatio = sanitizePitchDetuneRatio(options?.detuneRatio);
+  const rawDetune = readSafeProp(options, 'detuneRatio');
+  const detuneRatio = sanitizePitchDetuneRatio(typeof rawDetune === 'number' ? rawDetune : undefined);
 
   const acquireDynamicFilter = readAcquireDynamicFilter(input);
   const fanfareLp = createTrackedFilter(

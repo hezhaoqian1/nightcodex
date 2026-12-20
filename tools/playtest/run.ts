@@ -1792,17 +1792,70 @@ export function auditPlaytestDocSyntax(
     }
   }
 
-  // (6) [R61-6][R65-6][R66-4][R67-4][R69-1][R70-1][R71-1][R160-8][R73-3][R74-2] Every `shots=ON`
-  //     performance-reporting clause MUST carry the canonical caliber isolation tag
+  // (6) [R61-6][R65-6][R66-4][R67-4][R69-1][R70-1][R71-1][R160-8][R73-3][R74-2][R75-2] Every
+  //     `shots=ON` performance-reporting clause MUST carry the canonical caliber isolation tag
   //     `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` in its immediate clause so screenshot-enabled
   //     runs are never silently mixed with Clean 60Hz numbers.
   const SHOTS_CALIBER_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
   const shotsPerfMetricRe =
-    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|maxFrameMs|med|median|medianMs|p50|p50Ms|p99|p99Ms|p95|p95Ms|bMax|bCold|coldB1|preMax|postMax|openWallMs|firstRaf|firstRafMs|over50ms|over33ms|over20ms|layoutCheckPausedMs|r2PauseMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*`?\s*(?:ms`?\s*)?(?:(?:局内|次|个|条)\s*)?`?(?:(?:LT|LongTask)\b|慢帧|长任务)|\b\d+\s*`?\s*帧\s*`?(?:>\s*(?:33(?:\.3)?|50)(?:ms)?|\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*ms)|\b\d+\s*`?\s*>\s*(?:33(?:\.3)?|50)(?:ms)?\b|>\s*(?:33(?:\.3)?|50)(?:ms)?=\d|\b\d+(?:\.\d+)?(?:ms)?\s*\/\s*\d+(?:\.\d+)?ms\b)/;
+    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|maxFrameMs|med|median|medianMs|p50|p50Ms|p99|p99Ms|p95|p95Ms|bMax|bCold|coldB1|preMax|postMax|openWallMs|firstRaf|firstRafMs|over(?:50|33|20)(?:ms)?|effectiveHz|dropped|droppedFramesVsMedian|bootMax|bootMaxFrameMs|gameplayWall|layoutCheckPausedMs|r2PauseMs|wall|lt|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*`?\s*(?:ms`?\s*)?(?:(?:局内|次|个|条)\s*)?`?(?:(?:LT|LongTask)\b|慢帧|长任务)|\b\d+\s*`?\s*帧\s*`?(?:>\s*(?:20|33(?:\.3)?|50)(?:ms)?|\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*ms)|\b\d+\s*`?\s*>\s*(?:20|33(?:\.3)?|50)(?:ms)?\b|>\s*(?:20|33(?:\.3)?|50)(?:ms)?=\d|\b\d+(?:\.\d+)?(?:ms)?\s*\/\s*\d+(?:\.\d+)?ms\b)/;
   const shotsTriggerRe =
     /`?shots=ON`?|`?screenshotsEnabled=true`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|,，]+)?|`?\b[rR]\d+[a-z]?(?:-[a-z0-9]+)*-vis\b`?/g;
   const newRunCommaBoundaryRe =
-    /[,，]\s*(?:`?Run\s*\d+|次轮|第\s*\d+\s*轮|复跑|另测|再跑|以及|另(?:一次|外|一轮)?|又|与|和|`?[rR]\d+[a-z]?(?:-[a-z0-9]+)*-vis\b)/i;
+    /[,，]\s*(?:`?Run\s*\d+|次轮|第\s*\d+\s*轮|复跑|另测|再跑|以及|另(?:一次|外|一轮)?|又|与|和)/i;
+  const disjunctiveBetweenRe =
+    /、|(?<!\d)\/(?!\d)|(?<![a-zA-Z0-9])(?:以及|及|与|和|另(?:一次|外|一轮)?)/;
+  const hasDisallowedCommaBetween = (
+    fullClause: string,
+    betweenStart: number,
+    betweenEnd: number,
+  ): boolean => {
+    const betweenText = fullClause.slice(betweenStart, betweenEnd);
+    if (!/[,，]/.test(betweenText)) {
+      return false;
+    }
+    const isPureComma = /^[，,]$/.test(betweenText.trim());
+    let depth = 0;
+    const commaDepths: Array<{ readonly idx: number; readonly depth: number }> = [];
+    for (let i = 0; i < betweenEnd; i += 1) {
+      const ch = fullClause[i]!;
+      if (ch === '(' || ch === '（') {
+        depth += 1;
+      } else if (ch === ')' || ch === '）') {
+        if (depth > 0) depth -= 1;
+      } else if (i >= betweenStart && (ch === ',' || ch === '，')) {
+        if (depth === 0) {
+          return true;
+        }
+        commaDepths.push({ idx: i, depth });
+      }
+    }
+    if (isPureComma) {
+      return false;
+    }
+    // Non-pure comma inside parentheses is only allowed if its enclosing parenthetical closes
+    // before `betweenEnd` (e.g. `shots=ON r66（1c833b38-dirty, 27 图）R66_VIS_EXIT=0`).
+    for (const cd of commaDepths) {
+      let curDepth = cd.depth;
+      let closedBeforeEnd = false;
+      for (let j = cd.idx + 1; j < betweenEnd; j += 1) {
+        const ch = fullClause[j]!;
+        if (ch === '(' || ch === '（') {
+          curDepth += 1;
+        } else if (ch === ')' || ch === '）') {
+          if (curDepth > 0) curDepth -= 1;
+          if (curDepth < cd.depth) {
+            closedBeforeEnd = true;
+            break;
+          }
+        }
+      }
+      if (!closedBeforeEnd) {
+        return true;
+      }
+    }
+    return false;
+  };
   const getShotsTriggerClass = (tok: string): 'shots' | 'vis_exit' | 'capture' | 'flag' | 'vis_run' => {
     if (/^`?(?:shots=ON|screenshotsEnabled=true)`?$/.test(tok)) return 'shots';
     if (/^VIS_(?:CAPTURE_)?EXIT=[01]$/.test(tok)) return 'vis_exit';
@@ -1882,6 +1935,8 @@ export function auditPlaytestDocSyntax(
             !shotsPerfMetricRe.test(prev.lastText) &&
             !shotsPerfMetricRe.test(between) &&
             !newRunCommaBoundaryRe.test(betweenAndCur) &&
+            !disjunctiveBetweenRe.test(between) &&
+            !hasDisallowedCommaBetween(clause, prev.end, mStart) &&
             !between.includes(SHOTS_CALIBER_TAG);
           if (canMergeSameRun) {
             prev.end = mEnd;

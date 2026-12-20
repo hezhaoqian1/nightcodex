@@ -1455,7 +1455,10 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
 
   it('QA-R9-10 [P0]: multi-phase boss Phase-1 pact lock (cdac3cb) stays 100% synced across real mountHud, verifyDomMatchesShadow (incl. [Tab] & kind=none), and decideBattleAction', () => {
     mountedEnv = installMountedUiEnv();
-    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement, {
+      onUseSkill() {},
+      onAttemptPact() {},
+    });
     activeHud = hud;
     const baseRaw = createShadowRun(42, 5);
     const base: RunState = {
@@ -2753,7 +2756,10 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     };
 
     mountedEnv = installMountedUiEnv();
-    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement, {
+      onUseSkill() {},
+      onAttemptPact() {},
+    });
     activeHud = hud;
 
     const vm = projectRunStateToViewModel(turn3Battle, { content: CONTENT_PACK });
@@ -2929,7 +2935,10 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     // (a) Real mountHud + verifyDomMatchesShadow 3-phase pact lock:
     // P1 (1/3) & P2 (2/3 even with 30% < hp < 50% where hp_below_pct(50) is met!) MUST stay 'unmet'; P3 (3/3) unlocks to 'met'.
     mountedEnv = installMountedUiEnv();
-    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement, {
+      onUseSkill() {},
+      onAttemptPact() {},
+    });
     activeHud = hud;
 
     const p1State = makeBrazierRun(1, { element: 'metal', hp: 180 }, null);
@@ -4104,7 +4113,10 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     // (4) Real mounted `mountHud` + `mountPactReplaceModal` + `PASSIVE_PROBE_SCRIPT.readDom()`:
     //     verifies `pactReplaceRecommendedSlot` (-1 and bench slot 1) AND passive DOM overflow detection!
     mountedEnv = installMountedUiEnv();
-    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement, {
+      onUseSkill() {},
+      onAttemptPact() {},
+    });
     activeHud = hud;
     const pactModal = mountPactReplaceModal(mountedEnv.root as unknown as HTMLElement, {
       onSelectSlot: () => {},

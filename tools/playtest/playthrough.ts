@@ -2600,7 +2600,7 @@ function minTailCountAtQuantile(n: number, q: number): number {
   return n - idx;
 }
 
-function hasInconsistentQuantileBucketLowerBounds(params: {
+function hasInconsistentQuantileBuckets(params: {
   readonly totalFrames: number;
   readonly medianMs: number;
   readonly quantiles: ReadonlyArray<readonly [number, number]>;
@@ -2612,13 +2612,20 @@ function hasInconsistentQuantileBucketLowerBounds(params: {
   const { totalFrames, medianMs, quantiles, over20ms, over33ms, over50ms, droppedFramesVsMedian } =
     params;
   const dropBound = medianMs * 1.5 + 0.15;
+  const dropFloor = medianMs * 1.5 - 0.15;
   for (let i = 0; i < quantiles.length; i += 1) {
     const [q, qVal] = quantiles[i]!;
     const minTail = minTailCountAtQuantile(totalFrames, q);
+    // Lower bounds: qVal > T implies sorted[idx..n-1] are all > T (count >= minTail)
     if (qVal > 50.06 && over50ms < minTail) return true;
     if (over33ms !== undefined && qVal > 33.36 && over33ms < minTail) return true;
     if (over20ms !== undefined && qVal > 20.06 && over20ms < minTail) return true;
     if (qVal > dropBound && droppedFramesVsMedian < minTail) return true;
+    // Upper bounds (converse): count(>T) >= minTail implies sorted[idx] > T (qVal >= T - roundingTol)
+    if (over50ms >= minTail && qVal < 49.94) return true;
+    if (over33ms !== undefined && over33ms >= minTail && qVal < 33.24) return true;
+    if (over20ms !== undefined && over20ms >= minTail && qVal < 19.94) return true;
+    if (droppedFramesVsMedian >= minTail && qVal < dropFloor) return true;
   }
   return false;
 }
@@ -2670,7 +2677,16 @@ export function validateRunPerfBudget(
       (lt.gameplayMaxMs <= 0 ||
         lt.gameplayTotalMs < lt.gameplayMaxMs - 0.05 ||
         lt.gameplayTotalMs > lt.gameplayMaxMs * lt.gameplayCount + 0.05 * lt.gameplayCount)) ||
-    (Array.isArray(lt.gameplayEvents) && lt.gameplayEvents.length > lt.gameplayCount)
+    (lt.gameplayEvents !== undefined &&
+      (!Array.isArray(lt.gameplayEvents) ||
+        lt.gameplayEvents.length > lt.gameplayCount ||
+        lt.gameplayEvents.some(
+          (ev) =>
+            typeof ev !== 'object' ||
+            ev === null ||
+            !isFiniteNonNeg(ev.durationMs) ||
+            ev.durationMs > lt.gameplayMaxMs + 0.05,
+        )))
   ) {
     errors.push(
       `${run.runLabel}: invalid gameplay LongTask metrics (gameplayCount=${String(lt.gameplayCount)}, max=${String(lt.gameplayMaxMs)}ms, total=${String(lt.gameplayTotalMs)}ms, events=${String(lt.gameplayEvents?.length ?? 0)})`,
@@ -2755,7 +2771,7 @@ export function validateRunPerfBudget(
         (fp.maxFrameMs > 20.01 && fp.over20ms === 0) ||
         (fp.maxFrameMs > fp.medianMs * 1.5 + 0.05 && fp.droppedFramesVsMedian === 0) ||
         (fp.droppedFramesVsMedian > 0 && fp.maxFrameMs < fp.medianMs * 1.5 - 0.05) ||
-        hasInconsistentQuantileBucketLowerBounds({
+        hasInconsistentQuantileBuckets({
           totalFrames: fp.totalFrames,
           medianMs: fp.medianMs,
           quantiles: [
@@ -2873,7 +2889,7 @@ export function validateRunPerfBudget(
             (seg.maxFrameMs > 50.01 && seg.over50ms === 0) ||
             (seg.maxFrameMs > seg.medianMs * 1.5 + 0.05 && seg.droppedFramesVsMedian === 0) ||
             (seg.droppedFramesVsMedian > 0 && seg.maxFrameMs < seg.medianMs * 1.5 - 0.05) ||
-            hasInconsistentQuantileBucketLowerBounds({
+            hasInconsistentQuantileBuckets({
               totalFrames: seg.frames,
               medianMs: seg.medianMs,
               quantiles: [
@@ -3179,7 +3195,7 @@ export function validateBattleEntries(
           (entry.maxFrameMs > 20.01 && entry.framesOver20ms === 0) ||
           (entry.maxFrameMs > entry.medianMs * 1.5 + 0.05 && entry.droppedFramesVsMedian === 0) ||
           (entry.droppedFramesVsMedian > 0 && entry.maxFrameMs < entry.medianMs * 1.5 - 0.05) ||
-          hasInconsistentQuantileBucketLowerBounds({
+          hasInconsistentQuantileBuckets({
             totalFrames: entry.frameCount,
             medianMs: entry.medianMs,
             quantiles: [

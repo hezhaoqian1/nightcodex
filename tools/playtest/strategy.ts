@@ -5889,6 +5889,12 @@ export function verifyDomMatchesShadow(
     }
   }
 
+  if (dom.battleOutroActive === true) {
+    errors.push(
+      `${prefix}unexpected lingering .nc-hud--battle-outro / data-battle-outro="true" during ${shadow.phase}`,
+    );
+  }
+
   if (shadow.phase === 'victory' || shadow.phase === 'gameover') {
     if (dom.battleActionsVisible === true) {
       errors.push(`${prefix}unexpected visible .nc-battle-actions during ${shadow.phase} ([R155-Play-4])`);
@@ -5990,6 +5996,11 @@ export function verifyDomMatchesShadow(
     if (livingEnemyCount <= 1 && dom.battleTargetBtnVisible === true) {
       errors.push(
         `${prefix}unexpected visible .nc-battle-action-btn--target ([Tab]) with livingEnemyCount=${String(livingEnemyCount)} ([R163-R2-2])`,
+      );
+    }
+    if (hasLivingEnemy && dom.battleActionsVisible === false) {
+      errors.push(
+        `${prefix}expected visible .nc-battle-actions during active battle with livingEnemyCount=${String(livingEnemyCount)}`,
       );
     }
     if (dom.bindingBarVisible && hasLivingEnemy && shadowBattle != null) {

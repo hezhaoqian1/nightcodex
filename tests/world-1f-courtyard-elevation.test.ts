@@ -1244,8 +1244,10 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
     expect(COURTYARD_ARCHITECTURE_PIGMENTS).toEqual({
       brazierBorder: '#2A1704',
       mossBorder: '#0B1C19',
-      causewayUnderbed: '#151D30',
-      eaveTimber: '#54371B',
+      causewayUnderbed: '#111829',
+      lanternStone: '#291802',
+      courtyardBasin: '#0C101C',
+      eaveTimber: '#6A3D08',
     });
     expect(p1.abyssBg).toBe(PALETTE.bgAbyss);
     expect(p1.floorBase).toBe(PALETTE.bgIndigo);
@@ -1528,7 +1530,9 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
       ['floorWash + amberMuted@0.07', blendRgb(hexToRgb(p1.lanternCoreMuted), hexToRgb(p1.floorWash), 0.07)],
       ['brazierBorder (#2A1704)', hexToRgb(COURTYARD_ARCHITECTURE_PIGMENTS.brazierBorder)],
       ['mossBorder (#0B1C19)', hexToRgb(COURTYARD_ARCHITECTURE_PIGMENTS.mossBorder)],
-      ['causewayUnderbed (#151D30)', hexToRgb(COURTYARD_ARCHITECTURE_PIGMENTS.causewayUnderbed)],
+      ['causewayUnderbed (#111829)', hexToRgb(COURTYARD_ARCHITECTURE_PIGMENTS.causewayUnderbed)],
+      ['lanternStone (#291802)', hexToRgb(COURTYARD_ARCHITECTURE_PIGMENTS.lanternStone)],
+      ['courtyardBasin (#0C101C)', hexToRgb(COURTYARD_ARCHITECTURE_PIGMENTS.courtyardBasin)],
     ];
     for (const [surfName, bgRgb] of walkableSurfaces) {
       const bgLum = rgbLuminance(bgRgb);
@@ -1904,7 +1908,7 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
     const corniceSegs48 = v1Rec.segs.filter((s) => s.mode === 'stroke' && s.style === corniceStyle);
     expect(corniceSegs48.length, '1F v1 emits 4 horizontal parapet eave cornice highlights').toBe(4);
     const fasciaPolys48 = v1Rec.polys.filter((pl) => pl.style === eaveTimberStyle);
-    expect(fasciaPolys48.length, '1F v1 emits twin cedar timber fascia pads').toBe(2);
+    expect(fasciaPolys48.length, '1F v1 emits 4 gilded lantern-cresset parapet plaques').toBe(4);
     const hearthPolys48 = v1Rec.polys.filter((pl) => pl.style === grooveStyle);
     expect(hearthPolys48.length, '1F v1 emits 1 deepened 6-vertex chamfered inner hearth recess').toBe(1);
     expect(hearthPolys48[0]?.points.length, 'inner hearth recess has 6 chamfered vertices').toBe(6);
@@ -2050,7 +2054,7 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
             const fPolys = rec.polys.filter((pl) => pl.style === eaveTimberStyle);
             if (fPolys.length > 0) {
               sawFasciaFuzz += 1;
-              expect(fPolys.length, `${tag} fascia emits twin pads`).toBe(2);
+              expect(fPolys.length, `${tag} fascia emits 4 symmetrical parapet plaques`).toBe(4);
               const fBoxes = fPolys.map((pl) => polyBox(pl.points));
               for (const fb of fBoxes) {
                 expect(fb.maxX - fb.minX, `${tag} fascia positive width`).toBeGreaterThan(0.4);
@@ -2063,10 +2067,15 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
                 }
                 expect(boxesOverlap(fb, nicheOuterBox), `${tag} fascia clears central niche`).toBe(false);
               }
-              const fb0 = fBoxes[0];
-              const fb1 = fBoxes[1];
-              if (fb0 !== undefined && fb1 !== undefined) {
-                expect(boxesOverlap(fb0, fb1), `${tag} twin fascia pads disjoint`).toBe(false);
+              for (let i = 0; i < fBoxes.length; i += 1) {
+                const a = fBoxes[i];
+                if (a === undefined) continue;
+                for (let j = i + 1; j < fBoxes.length; j += 1) {
+                  const b = fBoxes[j];
+                  if (b !== undefined) {
+                    expect(boxesOverlap(a, b), `${tag} fascia plaques (${i},${j}) disjoint`).toBe(false);
+                  }
+                }
               }
             }
 
@@ -2496,10 +2505,38 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
             assertZeroDriftPair(sb.x1, sb.y1, ss.x1, ss.y1, `1F room @${sz}px (${gx},${gy}) seg[${i}] end`);
           }
         }
+        const lanternStyle = COURTYARD_ARCHITECTURE_PIGMENTS.lanternStone;
+        const basinStyle = COURTYARD_ARCHITECTURE_PIGMENTS.courtyardBasin;
+        const bRoomPolys = base.polys.filter((pl) => pl.style === lanternStyle || pl.style === basinStyle);
+        const sRoomPolys = shifted.polys.filter((pl) => pl.style === lanternStyle || pl.style === basinStyle);
+        expect(bRoomPolys.length, `1F room @${sz}px (${gx},${gy}) emits lanternStone/courtyardBasin polys`).toBeGreaterThanOrEqual(2);
+        expect(sRoomPolys.length).toBe(bRoomPolys.length);
+        for (let i = 0; i < bRoomPolys.length; i += 1) {
+          const pb = bRoomPolys[i];
+          const ps = sRoomPolys[i];
+          if (pb !== undefined && ps !== undefined) {
+            expect(ps.style).toBe(pb.style);
+            expect(ps.points.length).toBe(pb.points.length);
+            for (let j = 0; j < pb.points.length; j += 1) {
+              const ptb = pb.points[j];
+              const pts = ps.points[j];
+              if (ptb !== undefined && pts !== undefined) {
+                assertZeroDriftPair(
+                  ptb[0],
+                  ptb[1],
+                  pts[0],
+                  pts[1],
+                  `1F room @${sz}px (${gx},${gy}) poly(${pb.style})[${i}][${j}]`,
+                );
+              }
+            }
+          }
+        }
       }
 
-      // Corridor runner fillets + mossBorder rim polys + abyssBg gutter polys + causewayUnderbed/floorWash underbed polys
+      // Corridor runner fillets + mossBorder rim polys + abyssBg gutter polys + causewayUnderbed/floorWash + courtyardBasin polys
       const underbedStyle = COURTYARD_ARCHITECTURE_PIGMENTS.causewayUnderbed;
+      const basinStyle = COURTYARD_ARCHITECTURE_PIGMENTS.courtyardBasin;
       let sawDriftUnderbed = 0;
       let sawDriftV2Wash = 0;
       for (const axis of ['horizontal', 'vertical'] as const) {
@@ -2528,11 +2565,13 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
             pl.style === mossStyle ||
             pl.style === p1.abyssBg ||
             pl.style === underbedStyle ||
-            pl.style === p1.floorWash;
+            pl.style === p1.floorWash ||
+            pl.style === basinStyle;
           const bPolys = base.polys.filter(isCorrElevPoly);
           const sPolys = shifted.polys.filter(isCorrElevPoly);
           expect(bPolys.filter((pl) => pl.style === mossStyle).length, `1F ${axis} @${sz}px 2 mossBorder polys`).toBe(2);
           expect(bPolys.filter((pl) => pl.style === p1.abyssBg).length, `1F ${axis} @${sz}px 2 abyssBg polys`).toBe(2);
+          expect(bPolys.filter((pl) => pl.style === basinStyle).length, `1F ${axis} @${sz}px 1 courtyardBasin poly`).toBe(1);
           const ubCount = bPolys.filter((pl) => pl.style === underbedStyle).length;
           const fwCount = bPolys.filter((pl) => pl.style === p1.floorWash).length;
           expect(ubCount + fwCount, `1F ${axis} @${sz}px 1 underbed poly`).toBe(1);

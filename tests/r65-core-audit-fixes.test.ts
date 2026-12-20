@@ -27,7 +27,11 @@ vi.mock('phaser', () => ({
 
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
-import { ExploreScene, resolveBackRowSnipeKeys } from '../src/scenes/ExploreScene';
+import {
+  ExploreScene,
+  resolveBackRowSnipeKeys,
+  resolveBattleUnits,
+} from '../src/scenes/ExploreScene';
 import * as simApi from '../src/sim/index';
 import {
   createRun,
@@ -837,6 +841,7 @@ describe('[R66-1][P1] Warmup renderBattleStage isolates backFoeMini caches and m
 
       // Render real battle to populate module-level lastResolvedBattleRef & lastBackRowSnipeSkillsRef
       scene.renderBattleStage(stageCtx, liveBattle, VIEWPORT.width, VIEWPORT.height, false, null, false);
+      const cachedLiveUnitsBeforeWarmup = resolveBattleUnits(liveBattle, true);
       const preWarmupLayoutCount = scene.backFoeMiniLayoutCache.size;
       expect(preWarmupLayoutCount).toBeGreaterThan(0);
 
@@ -865,19 +870,13 @@ describe('[R66-1][P1] Warmup renderBattleStage isolates backFoeMini caches and m
       expect(scene.backFoeDeadPlateCache.has(deadWarmupFoe)).toBe(false);
 
       // 4. Warmup MUST NOT overwrite module-level lastResolvedBattleRef (runtime proof):
-      // Mutating liveBattle.allies in-place after warmup: if lastResolvedBattleRef was preserved,
-      // hitTestStageBackAllyPartyIndex hits the cached resolved allies for liveBattle; if warmup
-      // overwrote lastResolvedBattleRef with previewBattle, it misses and recomputes empty allies.
-      const mutableAllies = liveBattle.allies as UnitView[];
-      const savedAllies = [...mutableAllies];
-      mutableAllies.length = 0;
-      try {
-        const backSlot = BATTLE_STAGE_SLOTS.allyBackSlots[0];
-        const hitIdx = scene.hitTestStageBackAllyPartyIndex(backSlot.x, backSlot.y, liveBattle);
-        expect(hitIdx).toBe(1);
-      } finally {
-        mutableAllies.push(...savedAllies);
-      }
+      // If warmup preserved lastResolvedBattleRef, resolveBattleUnits(liveBattle, true) returns
+      // the exact cached frozen snapshot reference (0 realloc); if warmup overwrote it with
+      // previewBattle, it misses and allocates a brand-new ResolvedBattleUnits object.
+      expect(resolveBattleUnits(liveBattle, true)).toBe(cachedLiveUnitsBeforeWarmup);
+      const backSlot = BATTLE_STAGE_SLOTS.allyBackSlots[0];
+      const hitIdx = scene.hitTestStageBackAllyPartyIndex(backSlot.x, backSlot.y, liveBattle);
+      expect(hitIdx).toBe(1);
 
       // 5. Warmup resolveBackRowSnipeKeys(skills, false) still computes accurate snipe keys
       // without polluting caches, and renderBattleStage passes !isWarmup to both resolvers

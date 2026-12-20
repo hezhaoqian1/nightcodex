@@ -379,6 +379,76 @@ function resolveEliteTrialKind(kind: EliteTrialVoiceKind | undefined): EliteTria
   return 'enter';
 }
 
+const FALLBACK_UNIT_RNG = (): number => 0.5;
+
+function readSafeProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (obj === null || typeof obj !== 'object') {
+    return undefined;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key] as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function isUsableVoiceCtx(ctx: unknown): ctx is AudioContext {
+  return (
+    typeof readSafeProp(ctx, 'createOscillator') === 'function' &&
+    typeof readSafeProp(ctx, 'createGain') === 'function' &&
+    typeof readSafeProp(ctx, 'createBiquadFilter') === 'function'
+  );
+}
+
+function isUsableDest(dest: unknown): dest is GainNode {
+  return typeof readSafeProp(dest, 'connect') === 'function';
+}
+
+function isUsableArray<T>(val: unknown): val is T[] {
+  if (val === null || typeof val !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(val) && typeof (val as T[]).push === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function extractSafeVoiceResources(raw: unknown): ProceduralVoiceResources | null {
+  const ctx = readSafeProp(raw, 'ctx');
+  const dest = readSafeProp(raw, 'dest');
+  const sources = readSafeProp(raw, 'sources');
+  const nodes = readSafeProp(raw, 'nodes');
+  if (
+    !isUsableVoiceCtx(ctx) ||
+    !isUsableDest(dest) ||
+    !isUsableArray<AudioScheduledSourceNode>(sources) ||
+    !isUsableArray<AudioNode>(nodes)
+  ) {
+    return null;
+  }
+  const rawStart = readSafeProp(raw, 'startTimeSec');
+  const startTimeSec = sanitizeTime(typeof rawStart === 'number' ? rawStart : 0);
+  const rawWhite = readSafeProp<AudioBuffer | null>(raw, 'whiteNoiseBuffer');
+  const rawPink = readSafeProp<AudioBuffer | null>(raw, 'pinkNoiseBuffer');
+  const rawRng = readSafeProp(raw, 'rng');
+  const rawStatic = readSafeProp(raw, 'getStaticFilter');
+  const acquireDynamicFilter = readAcquireDynamicFilter(raw);
+  return {
+    ctx,
+    dest,
+    startTimeSec,
+    whiteNoiseBuffer: hasUsableBuffer(rawWhite) ? rawWhite : null,
+    pinkNoiseBuffer: hasUsableBuffer(rawPink) ? rawPink : null,
+    rng: typeof rawRng === 'function' ? (rawRng as () => number) : FALLBACK_UNIT_RNG,
+    sources,
+    nodes,
+    ...(typeof rawStatic === 'function' ? { getStaticFilter: rawStatic as StaticFilterGetter } : {}),
+    ...(acquireDynamicFilter !== undefined ? { acquireDynamicFilter } : {}),
+  };
+}
+
 function isPlainOptionRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) {
     return false;
@@ -606,8 +676,16 @@ function sanitizeGainScale(gainScale: number | undefined): number {
 }
 
 function safeUnitRandom(rng: () => number): number {
-  const value = rng();
-  if (!Number.isFinite(value) || value <= 0) {
+  if (typeof rng !== 'function') {
+    return 0.5;
+  }
+  let value: unknown;
+  try {
+    value = rng();
+  } catch {
+    return 0.5;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return 0;
   }
   if (value >= 1) {
@@ -617,12 +695,15 @@ function safeUnitRandom(rng: () => number): number {
 }
 
 function hasUsableBuffer(buffer: AudioBuffer | null | undefined): buffer is AudioBuffer {
+  const dur = readSafeProp<number>(buffer, 'duration');
+  const len = readSafeProp<number>(buffer, 'length');
   return (
-    buffer != null &&
-    Number.isFinite(buffer.duration) &&
-    buffer.duration > 0 &&
-    Number.isFinite(buffer.length) &&
-    buffer.length > 0
+    typeof dur === 'number' &&
+    Number.isFinite(dur) &&
+    dur > 0 &&
+    typeof len === 'number' &&
+    Number.isFinite(len) &&
+    len > 0
   );
 }
 
@@ -919,6 +1000,15 @@ function resolveCalmEnvelope(
   };
 }
 
+function resolveCalmEnvelopeFromOpts(opts: unknown): ReturnType<typeof resolveCalmEnvelope> {
+  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
+  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
+  return resolveCalmEnvelope(
+    rawReduced,
+    typeof rawGainScale === 'number' ? rawGainScale : undefined,
+  );
+}
+
 // =============================================================================
 // 1. Victory Fanfare (`buildVictoryFanfareVoice`)
 // =============================================================================
@@ -936,11 +1026,16 @@ export function buildVictoryFanfareVoice(
   resources: ProceduralVoiceResources,
   opts?: VictoryFanfareVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const isFinalBoss = opts?.isFinalBoss === true;
+  const isFinalBoss = readOwnOption<unknown>(opts, 'isFinalBoss') === true;
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const strikeBuf = pickUsableBuffer(whiteNoiseBuffer, pinkNoiseBuffer);
   const shimmerBuf = pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer);
@@ -1147,10 +1242,15 @@ export function buildDefeatStingerVoice(
   resources: ProceduralVoiceResources,
   opts?: DefeatStingerVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const veilLp = createResourceTrackedFilter(
     resources,
@@ -1285,11 +1385,16 @@ export function buildShieldGainVoice(
   resources: ProceduralVoiceResources,
   opts?: ShieldGainVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const profile = resolveWuXingProfile(opts?.element);
+  const profile = resolveWuXingProfile(readOwnOption<ElementId>(opts, 'element'));
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const lpStartHz = Math.min(4200, 3000 * profile.filterBias) * filterMul;
   const wardLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.08, t);
@@ -1372,13 +1477,19 @@ export function buildBuffGainVoice(
   resources: ProceduralVoiceResources,
   opts?: BuffGainVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const hasExplicitElement = isValidElementId(opts?.element);
-  const profile = resolveWuXingProfile(opts?.element);
-  const isEmberBuff = opts?.statusId === 'ember';
+  const element = readOwnOption<ElementId>(opts, 'element');
+  const hasExplicitElement = isValidElementId(element);
+  const profile = resolveWuXingProfile(element);
+  const isEmberBuff = readOwnOption<unknown>(opts, 'statusId') === 'ember';
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const triad: readonly [number, number, number] =
     !hasExplicitElement && isEmberBuff
@@ -1472,11 +1583,16 @@ export function buildBossChargeVoice(
   resources: ProceduralVoiceResources,
   opts?: BossChargeVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const profile = resolveWuXingProfile(opts?.element);
+  const profile = resolveWuXingProfile(readOwnOption<ElementId>(opts, 'element'));
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const lpStartHz = 440 * profile.filterBias * filterMul;
   const lpPeakHz = Math.min(3200, 1960 * profile.filterBias) * filterMul;
@@ -1552,11 +1668,17 @@ export function buildBossElementShiftVoice(
   resources: ProceduralVoiceResources,
   opts?: BossElementShiftVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const profile = resolveWuXingProfile(opts?.toElement);
+  const toElement = readOwnOption<ElementId>(opts, 'toElement');
+  const profile = resolveWuXingProfile(toElement);
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const lpStartHz = Math.min(4400, 2900 * profile.filterBias) * filterMul;
   const shiftLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.85 : 1.05, t);
@@ -1566,7 +1688,7 @@ export function buildBossElementShiftVoice(
   let maxEnd = t;
 
   // Harmonic pivot glide from neutral A-minor center into target element's WuXing anchor
-  const pivotFromHz = opts?.toElement === 'earth' ? PENTA_A.G4 : PENTA_A.E4;
+  const pivotFromHz = toElement === 'earth' ? PENTA_A.G4 : PENTA_A.E4;
   maxEnd = Math.max(
     maxEnd,
     scheduleToneLayer(resources, {
@@ -1628,11 +1750,16 @@ export function buildBossInterruptPayoffVoice(
   resources: ProceduralVoiceResources,
   opts?: BossInterruptPayoffVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const profile = resolveWuXingProfile(opts?.element);
+  const profile = resolveWuXingProfile(readOwnOption<ElementId>(opts, 'element'));
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const lpStartHz = Math.min(4800, 3600 * profile.filterBias) * filterMul;
   const payoffLp = createResourceTrackedFilter(resources, 'lowpass', lpStartHz, isCalm ? 0.8 : 0.95, t);
@@ -1733,13 +1860,16 @@ export function buildBlockedThudVoice(
   resources: ProceduralVoiceResources,
   opts?: BlockedThudVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const isRejected = opts?.kind === 'rejected';
-  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, atkPad } = resolveCalmEnvelope(
-    opts?.reducedStimulus,
-    opts?.gainScale,
-  );
+  const isRejected = readOwnOption<unknown>(opts, 'kind') === 'rejected';
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, atkPad } =
+    resolveCalmEnvelopeFromOpts(opts);
 
   const thudBuf = pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer);
   const lpHz = (isRejected ? 460 : 380) * filterMul;
@@ -1862,13 +1992,19 @@ export function buildEncounterStartVoice(
   resources: ProceduralVoiceResources,
   opts?: EncounterStartVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
+  const rawTier = readOwnOption<unknown>(opts, 'tier');
   const tier: 'normal' | 'elite' | 'boss' =
-    opts?.tier === 'elite' || opts?.tier === 'boss' ? opts.tier : 'normal';
-  const isAmbush = opts?.initiatedBy === 'enemy';
+    rawTier === 'elite' || rawTier === 'boss' ? rawTier : 'normal';
+  const isAmbush = readOwnOption<unknown>(opts, 'initiatedBy') === 'enemy';
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const snapBuf = pickUsableBuffer(whiteNoiseBuffer, pinkNoiseBuffer);
   const ambushBright = isAmbush ? 1.12 : 1.0;
@@ -2085,11 +2221,16 @@ export function buildVaultAlarmVoice(
   resources: ProceduralVoiceResources,
   opts?: VaultAlarmVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const isChase = opts?.kind === 'chase';
+  const isChase = readOwnOption<unknown>(opts, 'kind') === 'chase';
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const clapperBuf = pickUsableBuffer(whiteNoiseBuffer, pinkNoiseBuffer);
   const lpStartHz = (isChase ? 3100 : 2600) * filterMul;
@@ -2222,10 +2363,15 @@ export function buildCorrodeTideSurgeVoice(
   resources: ProceduralVoiceResources,
   opts?: CorrodeTideSurgeVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const tideLp = createResourceTrackedFilter(
     resources,
@@ -2339,12 +2485,15 @@ export function buildWaitSettleVoice(
   resources: ProceduralVoiceResources,
   opts?: WaitSettleVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const { effGain, filterMul, noiseGainMul, noiseDurMul, atkPad } = resolveCalmEnvelope(
-    opts?.reducedStimulus,
-    opts?.gainScale,
-  );
+  const { effGain, filterMul, noiseGainMul, noiseDurMul, atkPad } =
+    resolveCalmEnvelopeFromOpts(opts);
 
   const settleLp = createResourceStaticOutputFilter(
     resources,
@@ -2408,11 +2557,16 @@ export function buildTrapTriggerVoice(
   resources: ProceduralVoiceResources,
   opts?: TrapTriggerVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const kind = resolveTrapTriggerKind(opts?.kind);
+  const kind = resolveTrapTriggerKind(readOwnOption<TrapTriggerKind>(opts, 'kind'));
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   let maxEnd = t;
 
@@ -2628,10 +2782,15 @@ export function buildEvadeWhooshVoice(
   resources: ProceduralVoiceResources,
   opts?: EvadeWhooshVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const elementBias = resolveEvadeElementBias(opts?.element);
-  const { isCalm, effGain } = resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+  const elementBias = resolveEvadeElementBias(readOwnOption<ElementId>(opts, 'element'));
+  const { isCalm, effGain } = resolveCalmEnvelopeFromOpts(opts);
 
   const lpStartHz = isCalm ? Math.min(645, 570 * elementBias) : 1600 * elementBias;
   const lpEndHz = isCalm ? Math.min(360, 320 * elementBias) : 720 * elementBias;
@@ -2742,11 +2901,16 @@ export function buildLandmarkRitualVoice(
   resources: ProceduralVoiceResources,
   opts?: LandmarkRitualVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const kind = resolveLandmarkRitualKind(opts?.kind);
+  const kind = resolveLandmarkRitualKind(readOwnOption<LandmarkRitualKind>(opts, 'kind'));
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   let maxEnd = t;
 
@@ -3237,10 +3401,15 @@ export function buildLoreVaultChimeVoice(
   resources: ProceduralVoiceResources,
   opts?: LoreVaultChimeVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const jadeLp = createResourceTrackedFilter(
     resources,
@@ -3336,11 +3505,16 @@ export function buildBossSummonVoice(
   resources: ProceduralVoiceResources,
   opts?: BossSummonVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const profile = resolveWuXingProfile(opts?.element);
+  const profile = resolveWuXingProfile(readOwnOption<ElementId>(opts, 'element'));
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const lpStartHz = Math.min(2400, 1520 * profile.filterBias) * filterMul;
   const lpEndHz = Math.min(1000, 620 * profile.filterBias) * filterMul;
@@ -3464,11 +3638,16 @@ export function buildSteleBrazierIgniteVoice(
   resources: ProceduralVoiceResources,
   opts?: SteleBrazierIgniteVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const alertedEnemies = opts?.alertedEnemies === true;
+  const alertedEnemies = readOwnOption<unknown>(opts, 'alertedEnemies') === true;
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const brazierLp = createResourceTrackedFilter(
     resources,
@@ -3664,17 +3843,19 @@ export function buildFloorDescendVoice(
   resources: ProceduralVoiceResources,
   opts?: FloorDescendVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
   const rawFloor = readOwnOption<unknown>(opts, 'floor');
   const floorLevel = resolveFloorDescendLevel(typeof rawFloor === 'number' ? rawFloor : undefined);
   const depthStep = floorLevel - 2;
   const isBossFloor = readOwnOption<unknown>(opts, 'isBossFloor') === true;
-  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
-  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
-  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(rawReduced, gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   const lpStartHz = (isBossFloor ? 1920 - depthStep * 110 : 2480 - depthStep * 140) * filterMul;
   const lpEndHz = (isBossFloor ? 820 - depthStep * 50 : 1160 - depthStep * 70) * filterMul;
@@ -3807,17 +3988,19 @@ export function buildEliteTrialVoice(
   resources: ProceduralVoiceResources,
   opts?: EliteTrialVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
   const rawKind = readOwnOption<unknown>(opts, 'kind');
   const kind = resolveEliteTrialKind(
     typeof rawKind === 'string' ? (rawKind as EliteTrialVoiceKind) : undefined,
   );
-  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
-  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
-  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(rawReduced, gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
 
   let maxEnd = t;
 
@@ -4098,17 +4281,17 @@ export function buildRelicSynergyVoice(
   startSec: number,
   opts?: RelicSynergyVoiceOptions,
 ): StandaloneEventVoiceResult {
+  if (!isUsableVoiceCtx(ctx) || !isUsableDest(dest)) {
+    return { endTimeSec: 0, sources: [], nodes: [] };
+  }
   const t = sanitizeTime(typeof startSec === 'number' ? startSec : 0);
   const tierKind = resolveRelicSynergyTier(readOwnOption<unknown>(opts, 'tier'));
   const isPeakTier = tierKind === 'peak';
-  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
-  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
-  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
   const getStaticFilter = readStaticFilterGetter(opts);
   const acquireDynamicFilter = readAcquireDynamicFilter(opts);
 
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(rawReduced, gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
   const durMul = isCalm ? 0.8 : 1.0;
   const staggerMul = isCalm ? 0.88 : 1.0;
   const safeNoiseBuf = pickUsableBuffer(noiseBuf);
@@ -4331,15 +4514,15 @@ export function buildRunRelightVoice(
   startSec: number,
   opts?: RunRelightVoiceOptions,
 ): StandaloneEventVoiceResult {
+  if (!isUsableVoiceCtx(ctx) || !isUsableDest(dest)) {
+    return { endTimeSec: 0, sources: [], nodes: [] };
+  }
   const t = sanitizeTime(typeof startSec === 'number' ? startSec : 0);
-  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
-  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
-  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
   const getStaticFilter = readStaticFilterGetter(opts);
   const acquireDynamicFilter = readAcquireDynamicFilter(opts);
 
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(rawReduced, gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
   const durMul = isCalm ? 0.78 : 1.0;
   const staggerMul = isCalm ? 0.88 : 1.0;
   const safeNoiseBuf = pickUsableBuffer(noiseBuf);
@@ -4493,19 +4676,21 @@ export function buildEncounterDispersedVoice(
   resources: ProceduralVoiceResources,
   opts?: EncounterDispersedVoiceOptions,
 ): EventVoiceResult {
+  const safeRes = extractSafeVoiceResources(resources);
+  if (safeRes === null) {
+    return { endTimeSec: 0 };
+  }
+  resources = safeRes;
   const { ctx, dest, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
   const count = resolveEncounterDispersedCount(readOwnOption<unknown>(opts, 'count'));
   const isLargeDispersal = count >= 3;
-  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
-  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
-  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
   const optAcquireDynamicFilter = readAcquireDynamicFilter(opts);
   const effectiveAcquireDynamicFilter =
     optAcquireDynamicFilter ?? readAcquireDynamicFilter(resources);
 
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(rawReduced, gainScale);
+    resolveCalmEnvelopeFromOpts(opts);
   const durMul = isCalm ? 0.8 : 1.0;
   const staggerMul = isCalm ? 0.88 : 1.0;
 
