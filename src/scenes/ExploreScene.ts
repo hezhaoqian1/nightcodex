@@ -10807,7 +10807,11 @@ export class ExploreScene extends Phaser.Scene {
         typeof this.eliteTrialModal.isOpen !== 'function' ||
         this.eliteTrialModal.isOpen())
     ) {
-      this.eliteTrialModal?.update(effectiveEliteOffer);
+      if (effectiveEliteOffer !== null) {
+        this.eliteTrialModal?.update(effectiveEliteOffer, { party: this.currentVm?.party });
+      } else {
+        this.eliteTrialModal?.update(null);
+      }
     }
     if (this.synergyHudCompatEl != null) {
       const synergies = this.currentVm?.relicSynergies;
