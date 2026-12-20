@@ -344,22 +344,370 @@ interface AdvanceEncounterSlot {
   aggroRadius: unknown;
 }
 
-function isTileOccupiedByOtherSlot(
+const ADVANCE_CROWD_ENCOUNTER_THRESHOLD = 64;
+const MAX_ADVANCE_CANONICAL_TRACE_STEPS = 131_072;
+const MAX_ADVANCE_DYNAMIC_BFS_EXPANSIONS = 131_072;
+const MAX_ADVANCE_CROWD_SINGLE_BFS_EXPANSIONS = 1_024;
+
+interface AdvanceEncounterOccupancy {
+  readonly occCount: Int32Array;
+  readonly duplicateIdSet: ReadonlySet<string> | null;
+  readonly dupIdTileCounts: Map<string, Map<number, number>> | null;
+}
+
+function buildAdvanceEncounterOccupancy(
   slots: readonly (AdvanceEncounterSlot | null)[],
-  selfId: string,
-  targetX: number,
-  targetY: number,
-): boolean {
-  for (let j = 0; j < slots.length; j++) {
-    const other = slots[j];
-    if (other === null || other === undefined || other.id === selfId) {
+  width: number,
+  total: number,
+): AdvanceEncounterOccupancy {
+  const occCount = new Int32Array(total);
+  const seenIds = new Set<string>();
+  let duplicateIdSet: Set<string> | null = null;
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    if (s === null || s === undefined) {
       continue;
     }
-    if (other.pos.x === targetX && other.pos.y === targetY) {
-      return true;
+    const idx = s.pos.y * width + s.pos.x;
+    occCount[idx] = (occCount[idx] ?? 0) + 1;
+    if (seenIds.has(s.id)) {
+      if (duplicateIdSet === null) {
+        duplicateIdSet = new Set<string>();
+      }
+      duplicateIdSet.add(s.id);
+    } else {
+      seenIds.add(s.id);
     }
   }
-  return false;
+
+  let dupIdTileCounts: Map<string, Map<number, number>> | null = null;
+  if (duplicateIdSet !== null) {
+    dupIdTileCounts = new Map<string, Map<number, number>>();
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (s === null || s === undefined || !duplicateIdSet.has(s.id)) {
+        continue;
+      }
+      const idx = s.pos.y * width + s.pos.x;
+      let idCounts = dupIdTileCounts.get(s.id);
+      if (idCounts === undefined) {
+        idCounts = new Map<number, number>();
+        dupIdTileCounts.set(s.id, idCounts);
+      }
+      idCounts.set(idx, (idCounts.get(idx) ?? 0) + 1);
+    }
+  }
+
+  return {
+    occCount,
+    duplicateIdSet,
+    dupIdTileCounts,
+  };
+}
+
+function isTileOccupiedByOtherInOccupancy(
+  occ: AdvanceEncounterOccupancy,
+  selfId: string,
+  selfIdx: number,
+  targetIdx: number,
+): boolean {
+  const count = occ.occCount[targetIdx] ?? 0;
+  if (count === 0) {
+    return false;
+  }
+  if (occ.duplicateIdSet === null || !occ.duplicateIdSet.has(selfId)) {
+    return targetIdx === selfIdx ? count > 1 : true;
+  }
+  const idCounts = occ.dupIdTileCounts?.get(selfId);
+  return count > (idCounts?.get(targetIdx) ?? 0);
+}
+
+function moveSlotInOccupancy(
+  occ: AdvanceEncounterOccupancy,
+  selfId: string,
+  fromIdx: number,
+  toIdx: number,
+): void {
+  occ.occCount[fromIdx] = (occ.occCount[fromIdx] ?? 1) - 1;
+  occ.occCount[toIdx] = (occ.occCount[toIdx] ?? 0) + 1;
+  const idCounts = occ.dupIdTileCounts?.get(selfId);
+  if (idCounts !== undefined) {
+    const prevFrom = idCounts.get(fromIdx) ?? 0;
+    if (prevFrom <= 1) {
+      idCounts.delete(fromIdx);
+    } else {
+      idCounts.set(fromIdx, prevFrom - 1);
+    }
+    idCounts.set(toIdx, (idCounts.get(toIdx) ?? 0) + 1);
+  }
+}
+
+/**
+ * Single shared reverse BFS from `goalIdx` (`playerPos`) avoiding walls,
+ * active traps, and active static POIs on intermediate tiles (while leaving
+ * endpoints passable, matching `findPathInternal`). Yields exact static
+ * shortest path lengths in `O(1)` for leash checks, reachability skips, and
+ * clockwise-optimal fallback first steps without per-encounter `O(W * H)` BFS.
+ */
+function computeReverseStaticDistancesToPlayer(
+  width: number,
+  height: number,
+  goalIdx: number,
+  walkCache: Uint8Array,
+  activeTrapMask: Uint8Array | null,
+  activeStaticPoiMask: Uint8Array | null,
+): Int32Array {
+  const total = width * height;
+  const dist = new Int32Array(total);
+  dist.fill(-1);
+  if (walkCache[goalIdx] !== 1) {
+    return dist;
+  }
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  dist[goalIdx] = 0;
+  queue[tail++] = goalIdx;
+
+  while (head < tail) {
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
+    const curDist = dist[cur] ?? -1;
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+
+    for (let dIdx = 0; dIdx < 4; dIdx++) {
+      const d = BFS_NEIGHBORS[dIdx];
+      if (d === undefined) {
+        continue;
+      }
+      const nx = cx + d.x;
+      const ny = cy + d.y;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (dist[nIdx] !== -1 || walkCache[nIdx] !== 1) {
+        continue;
+      }
+      dist[nIdx] = curDist + 1;
+      const blocked =
+        (activeTrapMask !== null && activeTrapMask[nIdx] === 1) ||
+        (activeStaticPoiMask !== null && activeStaticPoiMask[nIdx] === 1);
+      if (!blocked) {
+        queue[tail++] = nIdx;
+      }
+    }
+  }
+  return dist;
+}
+
+function pickCanonicalStaticStep(
+  curIdx: number,
+  curDist: number,
+  goalIdx: number,
+  width: number,
+  height: number,
+  walkCache: Uint8Array,
+  staticDistToPlayer: Int32Array,
+  activeTrapMask: Uint8Array | null,
+  activeStaticPoiMask: Uint8Array | null,
+): number {
+  const targetDist = curDist - 1;
+  const cx = curIdx % width;
+  const cy = Math.trunc(curIdx / width);
+  for (let dIdx = 0; dIdx < 4; dIdx++) {
+    const d = BFS_NEIGHBORS[dIdx];
+    if (d === undefined) {
+      continue;
+    }
+    const nx = cx + d.x;
+    const ny = cy + d.y;
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+      continue;
+    }
+    const nIdx = ny * width + nx;
+    if (nIdx === goalIdx && targetDist === 0) {
+      return nIdx;
+    }
+    if (walkCache[nIdx] !== 1 || staticDistToPlayer[nIdx] !== targetDist) {
+      continue;
+    }
+    if (
+      (activeTrapMask !== null && activeTrapMask[nIdx] === 1) ||
+      (activeStaticPoiMask !== null && activeStaticPoiMask[nIdx] === 1)
+    ) {
+      continue;
+    }
+    return nIdx;
+  }
+  return -1;
+}
+
+function pickUnoccupiedOptimalStaticStep(
+  startIdx: number,
+  startDist: number,
+  goalIdx: number,
+  width: number,
+  height: number,
+  walkCache: Uint8Array,
+  staticDistToPlayer: Int32Array,
+  activeTrapMask: Uint8Array | null,
+  activeStaticPoiMask: Uint8Array | null,
+  occ: AdvanceEncounterOccupancy,
+  selfId: string,
+): number {
+  const targetDist = startDist - 1;
+  const cx = startIdx % width;
+  const cy = Math.trunc(startIdx / width);
+  for (let dIdx = 0; dIdx < 4; dIdx++) {
+    const d = BFS_NEIGHBORS[dIdx];
+    if (d === undefined) {
+      continue;
+    }
+    const nx = cx + d.x;
+    const ny = cy + d.y;
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+      continue;
+    }
+    const nIdx = ny * width + nx;
+    if (nIdx === goalIdx) {
+      continue;
+    }
+    if (walkCache[nIdx] !== 1 || staticDistToPlayer[nIdx] !== targetDist) {
+      continue;
+    }
+    if (
+      (activeTrapMask !== null && activeTrapMask[nIdx] === 1) ||
+      (activeStaticPoiMask !== null && activeStaticPoiMask[nIdx] === 1) ||
+      isTileOccupiedByOtherInOccupancy(occ, selfId, startIdx, nIdx)
+    ) {
+      continue;
+    }
+    return nIdx;
+  }
+  return -1;
+}
+
+interface AdvanceBfsScratch {
+  readonly visitedStamp: Int32Array;
+  readonly parent: Int32Array;
+  readonly queue: Int32Array;
+  stamp: number;
+}
+
+interface DynamicStepResult {
+  readonly stepIdx: number;
+  readonly expansions: number;
+  readonly budgetExceeded: boolean;
+}
+
+function findFirstStepAvoidingEncounters(
+  startIdx: number,
+  goalIdx: number,
+  width: number,
+  height: number,
+  walkCache: Uint8Array,
+  activeTrapMask: Uint8Array | null,
+  activeStaticPoiMask: Uint8Array | null,
+  occ: AdvanceEncounterOccupancy,
+  selfId: string,
+  scratch: AdvanceBfsScratch,
+  maxExpansions: number,
+): DynamicStepResult {
+  if (maxExpansions <= 0) {
+    return { stepIdx: -1, expansions: 0, budgetExceeded: true };
+  }
+  if (scratch.stamp >= 0x7fffffff) {
+    scratch.visitedStamp.fill(0);
+    scratch.stamp = 1;
+  } else {
+    scratch.stamp += 1;
+  }
+  const stamp = scratch.stamp;
+  const { visitedStamp, parent, queue } = scratch;
+
+  let head = 0;
+  let tail = 0;
+  visitedStamp[startIdx] = stamp;
+  parent[startIdx] = -1;
+  queue[tail++] = startIdx;
+
+  let found = false;
+  let expansions = 0;
+  let budgetExceeded = false;
+
+  while (head < tail) {
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
+    if (cur === goalIdx) {
+      found = true;
+      break;
+    }
+    if (expansions >= maxExpansions) {
+      budgetExceeded = true;
+      break;
+    }
+    expansions += 1;
+
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+
+    for (let dIdx = 0; dIdx < 4; dIdx++) {
+      const d = BFS_NEIGHBORS[dIdx];
+      if (d === undefined) {
+        continue;
+      }
+      const nx = cx + d.x;
+      const ny = cy + d.y;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (visitedStamp[nIdx] === stamp || walkCache[nIdx] !== 1) {
+        continue;
+      }
+      if (nIdx !== goalIdx) {
+        if (
+          (activeTrapMask !== null && activeTrapMask[nIdx] === 1) ||
+          (activeStaticPoiMask !== null && activeStaticPoiMask[nIdx] === 1) ||
+          isTileOccupiedByOtherInOccupancy(occ, selfId, startIdx, nIdx)
+        ) {
+          continue;
+        }
+      }
+      visitedStamp[nIdx] = stamp;
+      parent[nIdx] = cur;
+      if (nIdx === goalIdx) {
+        found = true;
+        break;
+      }
+      queue[tail++] = nIdx;
+    }
+    if (found) {
+      break;
+    }
+  }
+
+  if (!found) {
+    return { stepIdx: -1, expansions, budgetExceeded };
+  }
+
+  let cursor = goalIdx;
+  let prev = parent[cursor] ?? -1;
+  while (prev !== -1 && prev !== startIdx) {
+    cursor = prev;
+    prev = parent[cursor] ?? -1;
+  }
+  return {
+    stepIdx: prev === startIdx ? cursor : -1,
+    expansions,
+    budgetExceeded: false,
+  };
 }
 
 function snapshotIntegerPointInBounds(
@@ -3012,6 +3360,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   >(encounterCount).fill(null);
   const rawItems: unknown[] = new Array<unknown>(encounterCount);
   let rawItemReadFailed = false;
+  let unresolvedEncounterCount = 0;
 
   const buildNextEncountersCopy = (scannedCount: number): EncounterNode[] | null => {
     if (rawItemReadFailed) {
@@ -3087,6 +3436,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         aggroRadiusState: 'unread',
         aggroRadius: undefined,
       };
+      unresolvedEncounterCount += 1;
       continue;
     }
 
@@ -3108,6 +3458,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
       aggroRadius: undefined,
     };
     slots[i] = slot;
+    unresolvedEncounterCount += 1;
 
     const dist = manhattan(encPos, playerPos);
     if (graceSteps > 0) {
@@ -3301,18 +3652,47 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     }
   };
 
-  const getStaticObstaclePathOptions = (): FindPathOptions | undefined => {
-    ensureObstacleMasks();
-    const avoidTraps = activeTrapMask !== null;
-    const avoidStaticPois = activeStaticPoiMask !== null;
-    if (!avoidTraps && !avoidStaticPois) {
-      return undefined;
+  const total = width * height;
+  let staticDistToPlayer: Int32Array | null = null;
+  const ensureStaticDistToPlayer = (): Int32Array => {
+    if (staticDistToPlayer === null) {
+      ensureObstacleMasks();
+      const tileSnap = ensureTilesSnapshot();
+      staticDistToPlayer = computeReverseStaticDistancesToPlayer(
+        width,
+        height,
+        playerIdx,
+        tileSnap.walkCache,
+        activeTrapMask,
+        activeStaticPoiMask,
+      );
     }
-    return {
-      ...(avoidTraps ? { avoidTraps: true } : {}),
-      ...(avoidStaticPois ? { avoidStaticPois: true } : {}),
-    };
+    return staticDistToPlayer;
   };
+
+  let encounterOccupancy: AdvanceEncounterOccupancy | null = null;
+  const ensureEncounterOccupancy = (): AdvanceEncounterOccupancy => {
+    if (encounterOccupancy === null) {
+      encounterOccupancy = buildAdvanceEncounterOccupancy(slots, width, total);
+    }
+    return encounterOccupancy;
+  };
+
+  let bfsScratch: AdvanceBfsScratch | null = null;
+  const ensureBfsScratch = (): AdvanceBfsScratch => {
+    if (bfsScratch === null) {
+      bfsScratch = {
+        visitedStamp: new Int32Array(total),
+        parent: new Int32Array(total),
+        queue: new Int32Array(total),
+        stamp: 0,
+      };
+    }
+    return bfsScratch;
+  };
+
+  let remainingCanonicalTraceSteps = MAX_ADVANCE_CANONICAL_TRACE_STEPS;
+  let remainingDynamicBfsExpansions = MAX_ADVANCE_DYNAMIC_BFS_EXPANSIONS;
 
   for (let i = 0; i < encounterCount; i++) {
     const slot = slots[i];
@@ -3364,7 +3744,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     let committedClone = false;
 
     if (aiState === 'chasing' && dist > 1) {
-      let precomputedFallbackPath: readonly Point[] | null = null;
+      const encIdx = slot.pos.y * width + slot.pos.x;
 
       // Distance & walk-path leash + LOS-loss de-aggro for already-chasing
       // non-boss encounters: once the player opens separation beyond
@@ -3398,21 +3778,11 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
                 width + height,
               );
             }
-            const encIdx = slot.pos.y * width + slot.pos.x;
             if (fullLos[encIdx] !== true) {
-              const leashPath = findPathInternal(
-                floor,
-                slot.pos,
-                playerPos,
-                getStaticObstaclePathOptions(),
-                tileSnap.grid,
-                undefined,
-                activeTrapMask,
-                activeStaticPoiMask,
-                tileSnap.walkCache,
-              );
+              const staticDistMap = ensureStaticDistToPlayer();
+              const staticDist = staticDistMap[encIdx] ?? -1;
               const walkLeash = leashRadius + WALK_LEASH_BUFFER;
-              if (leashPath === null || leashPath.length - 1 > walkLeash) {
+              if (staticDist < 0 || staticDist > walkLeash) {
                 const calmedEnc = cloneObjectSafe(
                   slot.raw,
                   { aiState: 'idle', pos: { x: slot.pos.x, y: slot.pos.y } },
@@ -3425,130 +3795,181 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
                 }
                 continue;
               }
-              precomputedFallbackPath = leashPath;
             }
           }
         }
       }
 
-      const fallbackOptions = getStaticObstaclePathOptions();
-      const primaryOptions: FindPathOptions = {
-        avoidEncounters: true,
-        ignoreEncounterId: slot.id,
-        allowGoalEncounter: true,
-        ...(fallbackOptions ?? {}),
-      };
-
-      const tileSnap = ensureTilesSnapshot();
-      let path: readonly Point[] | null;
-      if (precomputedFallbackPath !== null) {
-        // Reuse the static obstacle-safe path directly when no other unresolved
-        // encounter sits on an intermediate step (identical BFS result, zero
-        // extra BFS; goalIdx is allowed via allowGoalEncounter); otherwise try
-        // routing around other encounters first and fall back.
-        const lastStepIdx = precomputedFallbackPath.length - 1;
-        let blockedByOtherEncounter = false;
-        for (let stepIdx = 1; stepIdx < lastStepIdx; stepIdx++) {
-          const step = precomputedFallbackPath[stepIdx];
-          if (
-            step !== undefined &&
-            isTileOccupiedByOtherSlot(slots, slot.id, step.x, step.y)
-          ) {
-            blockedByOtherEncounter = true;
-            break;
-          }
-        }
-        path = blockedByOtherEncounter
-          ? (findPathInternal(
-              floor,
-              slot.pos,
-              playerPos,
-              primaryOptions,
-              tileSnap.grid,
-              slots,
-              activeTrapMask,
-              activeStaticPoiMask,
-              tileSnap.walkCache,
-            ) ?? precomputedFallbackPath)
-          : precomputedFallbackPath;
-      } else {
-        path =
-          findPathInternal(
-            floor,
-            slot.pos,
-            playerPos,
-            primaryOptions,
-            tileSnap.grid,
-            slots,
-            activeTrapMask,
-            activeStaticPoiMask,
-            tileSnap.walkCache,
-          ) ??
-          findPathInternal(
-            floor,
-            slot.pos,
-            playerPos,
-            fallbackOptions,
-            tileSnap.grid,
-            slots,
-            activeTrapMask,
-            activeStaticPoiMask,
-            tileSnap.walkCache,
-          );
-      }
-
-      const nextStep = path !== null && path.length >= 2 ? path[1] : undefined;
-      if (
-        nextStep !== undefined &&
-        (nextStep.x !== playerPos.x || nextStep.y !== playerPos.y)
-      ) {
-        const occupiedByOther = isTileOccupiedByOtherSlot(
-          slots,
-          slot.id,
-          nextStep.x,
-          nextStep.y,
-        );
-        const nextStepPos = snapshotIntegerPointInBounds(
-          nextStep,
+      const staticDistMap = ensureStaticDistToPlayer();
+      const staticDist = staticDistMap[encIdx] ?? -1;
+      if (staticDist >= 2) {
+        const occ = ensureEncounterOccupancy();
+        const walkCache = ensureTilesSnapshot().walkCache;
+        const staticFirstStepIdx = pickCanonicalStaticStep(
+          encIdx,
+          staticDist,
+          playerIdx,
           width,
           height,
+          walkCache,
+          staticDistMap,
+          activeTrapMask,
+          activeStaticPoiMask,
         );
-        const nextStepIdx =
-          nextStepPos !== null ? nextStepPos.y * width + nextStepPos.x : -1;
-        const occupiedByActiveTrap =
-          activeTrapMask !== null &&
-          nextStepIdx >= 0 &&
-          activeTrapMask[nextStepIdx] === 1;
-        const occupiedByActiveStaticPoi =
-          activeStaticPoiMask !== null &&
-          nextStepIdx >= 0 &&
-          activeStaticPoiMask[nextStepIdx] === 1;
-        if (
-          !occupiedByOther &&
-          !occupiedByActiveTrap &&
-          !occupiedByActiveStaticPoi
-        ) {
-          const from: Point = { x: slot.pos.x, y: slot.pos.y };
-          const to: Point = { x: nextStep.x, y: nextStep.y };
-          const steppedEnc = cloneObjectSafe(
-            slot.raw,
-            { aiState: 'chasing', pos: to },
-            buildSlotCachedValues(slot),
-            omitKeys,
-          );
-          if (steppedEnc === null) {
-            continue;
+
+        let blockedByOtherEncounter = staticFirstStepIdx === -1;
+        if (!blockedByOtherEncounter) {
+          if (
+            isTileOccupiedByOtherInOccupancy(
+              occ,
+              slot.id,
+              encIdx,
+              staticFirstStepIdx,
+            )
+          ) {
+            blockedByOtherEncounter = true;
+          } else if (staticDist - 1 <= remainingCanonicalTraceSteps) {
+            let traceCur = staticFirstStepIdx;
+            let traceDist = staticDist - 1;
+            while (traceDist > 1) {
+              remainingCanonicalTraceSteps -= 1;
+              const traceNext = pickCanonicalStaticStep(
+                traceCur,
+                traceDist,
+                playerIdx,
+                width,
+                height,
+                walkCache,
+                staticDistMap,
+                activeTrapMask,
+                activeStaticPoiMask,
+              );
+              if (
+                traceNext === -1 ||
+                isTileOccupiedByOtherInOccupancy(occ, slot.id, encIdx, traceNext)
+              ) {
+                blockedByOtherEncounter = true;
+                break;
+              }
+              traceCur = traceNext;
+              traceDist -= 1;
+            }
+          } else {
+            blockedByOtherEncounter = true;
           }
-          slot.pos = to;
-          nextEncounters[i] = steppedEnc;
-          changed = true;
-          committedClone = true;
-          movedEncounters.push({
-            encounterId: slot.id,
-            from,
-            to,
-            aiState: 'chasing',
-          });
+        }
+
+        let nextStepIdx: number;
+        if (!blockedByOtherEncounter) {
+          nextStepIdx = staticFirstStepIdx;
+        } else {
+          const singleCap =
+            remainingDynamicBfsExpansions <= 0
+              ? 0
+              : unresolvedEncounterCount > ADVANCE_CROWD_ENCOUNTER_THRESHOLD
+                ? Math.min(
+                    MAX_ADVANCE_CROWD_SINGLE_BFS_EXPANSIONS,
+                    remainingDynamicBfsExpansions,
+                  )
+                : remainingDynamicBfsExpansions;
+
+          if (singleCap > 0) {
+            const dyn = findFirstStepAvoidingEncounters(
+              encIdx,
+              playerIdx,
+              width,
+              height,
+              walkCache,
+              activeTrapMask,
+              activeStaticPoiMask,
+              occ,
+              slot.id,
+              ensureBfsScratch(),
+              singleCap,
+            );
+            remainingDynamicBfsExpansions = Math.max(
+              0,
+              remainingDynamicBfsExpansions - dyn.expansions,
+            );
+            if (dyn.stepIdx !== -1) {
+              nextStepIdx = dyn.stepIdx;
+            } else if (dyn.budgetExceeded) {
+              nextStepIdx = pickUnoccupiedOptimalStaticStep(
+                encIdx,
+                staticDist,
+                playerIdx,
+                width,
+                height,
+                walkCache,
+                staticDistMap,
+                activeTrapMask,
+                activeStaticPoiMask,
+                occ,
+                slot.id,
+              );
+            } else {
+              nextStepIdx = staticFirstStepIdx;
+            }
+          } else {
+            nextStepIdx = pickUnoccupiedOptimalStaticStep(
+              encIdx,
+              staticDist,
+              playerIdx,
+              width,
+              height,
+              walkCache,
+              staticDistMap,
+              activeTrapMask,
+              activeStaticPoiMask,
+              occ,
+              slot.id,
+            );
+          }
+        }
+
+        if (nextStepIdx !== -1 && nextStepIdx !== playerIdx) {
+          const occupiedByOther = isTileOccupiedByOtherInOccupancy(
+            occ,
+            slot.id,
+            encIdx,
+            nextStepIdx,
+          );
+          const occupiedByActiveTrap =
+            activeTrapMask !== null && activeTrapMask[nextStepIdx] === 1;
+          const occupiedByActiveStaticPoi =
+            activeStaticPoiMask !== null &&
+            activeStaticPoiMask[nextStepIdx] === 1;
+          if (
+            !occupiedByOther &&
+            !occupiedByActiveTrap &&
+            !occupiedByActiveStaticPoi
+          ) {
+            const from: Point = { x: slot.pos.x, y: slot.pos.y };
+            const to: Point = {
+              x: nextStepIdx % width,
+              y: Math.trunc(nextStepIdx / width),
+            };
+            const steppedEnc = cloneObjectSafe(
+              slot.raw,
+              { aiState: 'chasing', pos: to },
+              buildSlotCachedValues(slot),
+              omitKeys,
+            );
+            if (steppedEnc === null) {
+              continue;
+            }
+            moveSlotInOccupancy(occ, slot.id, encIdx, nextStepIdx);
+            slot.pos = to;
+            nextEncounters[i] = steppedEnc;
+            changed = true;
+            committedClone = true;
+            movedEncounters.push({
+              encounterId: slot.id,
+              from,
+              to,
+              aiState: 'chasing',
+            });
+          }
         }
       }
     }

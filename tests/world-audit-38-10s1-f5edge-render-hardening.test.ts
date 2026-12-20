@@ -1245,8 +1245,9 @@ describe('[WORLD-AUD-38.4][AUD-10S-1] single-read fog snapshots & hostile getter
       'Frame 1 positive control: Pass 2b emits non-drawImage ops clipped to wall secret+sconce tile (1,2)',
     ).toBeGreaterThan(0);
 
-    // Frame 2 (sameDungeonRef cache hit with fog flipped to 'hidden'):
-    // all 3 Pass 2b loops MUST poll .fog and skip drawing any Pass 2b ops clipped to (2,2) or (1,2)!
+    // Frame 2 (sameDungeonRef + same cells ref cache hit with hidePass2bTiles = true):
+    // Under [WORLD-AUD-45.2] + [AUD-12A-2] single-read snapshot contract, Pass 2b decodes from
+    // pre-snapped state with 0 live .fog re-reads on a coherent immutable-view cache hit!
     hidePass2bTiles = true;
     const f2Pass2bRec = createRecorder();
     drawDungeonViewport(f2Pass2bRec.ctx, sameDungeonView, VIEWPORT.width, VIEWPORT.height, 0.5, {
@@ -1255,19 +1256,40 @@ describe('[WORLD-AUD-38.4][AUD-10S-1] single-read fog snapshots & hostile getter
     expect(f2Pass2bRec.getSaveDepth()).toBe(0);
     expect(
       floorBossFogReads,
-      'Frame 2 cache hit polled walkable boss+sconce .fog in Pass 2b floor-seal & sconce loops',
-    ).toBeGreaterThanOrEqual(2);
+      'Frame 2 coherent cache hit incurs 0 live .fog re-reads on walkable boss+sconce tile (2,2)',
+    ).toBe(0);
     expect(
       wallSecretFogReads,
-      'Frame 2 cache hit polled wall secret+sconce .fog in Pass 2b wall-seal & sconce loops',
-    ).toBeGreaterThanOrEqual(2);
+      'Frame 2 coherent cache hit incurs 0 live .fog re-reads on wall secret+sconce tile (1,2)',
+    ).toBe(0);
+
+    // Frame 3 (swapped cells array / new view with hidePass2bTiles = true):
+    // Incremental dirty-tile patch reads each cell's .fog strictly 1x and removes both tiles from Pass 2b!
+    const f3Pass2bRec = createRecorder();
+    drawDungeonViewport(
+      f3Pass2bRec.ctx,
+      { ...sameDungeonView, cells: [...sameDungeonView.cells] },
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.6,
+      { skipPlayerToken: true },
+    );
+    expect(f3Pass2bRec.getSaveDepth()).toBe(0);
     expect(
-      f2Pass2bRec.ops.filter((o) => o.op !== 'drawImage' && isClippedToTile(o, 2, 2)),
-      'Frame 2 Pass 2b emits 0 floor-seal or sconce ops clipped to hidden-flipped (2,2)',
+      floorBossFogReads,
+      'Frame 3 incremental patch reads walkable boss+sconce .fog strictly 1x',
+    ).toBe(1);
+    expect(
+      wallSecretFogReads,
+      'Frame 3 incremental patch reads wall secret+sconce .fog strictly 1x',
+    ).toBe(1);
+    expect(
+      f3Pass2bRec.ops.filter((o) => o.op !== 'drawImage' && isClippedToTile(o, 2, 2)),
+      'Frame 3 Pass 2b emits 0 floor-seal or sconce ops clipped to hidden-flipped (2,2)',
     ).toHaveLength(0);
     expect(
-      f2Pass2bRec.ops.filter((o) => o.op !== 'drawImage' && isClippedToTile(o, 1, 2)),
-      'Frame 2 Pass 2b emits 0 wall-seal or sconce ops clipped to hidden-flipped (1,2)',
+      f3Pass2bRec.ops.filter((o) => o.op !== 'drawImage' && isClippedToTile(o, 1, 2)),
+      'Frame 3 Pass 2b emits 0 wall-seal or sconce ops clipped to hidden-flipped (1,2)',
     ).toHaveLength(0);
 
     // R2 [P2-1]: 3F Pass 2a-seal-cadence Step 0b skips cells already snapshotted in Step 0 (`allCells` shared cell read <= 1x)
