@@ -803,12 +803,40 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function isFinitePoint(point: Point2D | null | undefined): point is Point2D {
-  return (
-    point != null &&
-    typeof point === 'object' &&
-    Number.isFinite(point.x) &&
-    Number.isFinite(point.y)
-  );
+  if (point == null || (typeof point !== 'object' && typeof point !== 'function')) {
+    return false;
+  }
+  try {
+    return (
+      typeof point.x === 'number' &&
+      typeof point.y === 'number' &&
+      Number.isFinite(point.x) &&
+      Number.isFinite(point.y)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readFinitePointSafe(point: unknown): Point2D | undefined {
+  if (point == null || (typeof point !== 'object' && typeof point !== 'function')) {
+    return undefined;
+  }
+  try {
+    const x = (point as { readonly x?: unknown }).x;
+    const y = (point as { readonly y?: unknown }).y;
+    if (
+      typeof x === 'number' &&
+      typeof y === 'number' &&
+      Number.isFinite(x) &&
+      Number.isFinite(y)
+    ) {
+      return { x, y };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function easeOutCubic(t: number): number {
@@ -909,15 +937,42 @@ function extractPositiveInt(value: number | null): number | null {
   return rounded > 0 ? rounded : null;
 }
 
+const MAX_EVENT_LABEL_LENGTH = 96;
+const MAX_VISUAL_SEED_LENGTH = 128;
+const MAX_TEXT_WIDTH_CACHE_TEXT_LENGTH = 128;
+const MAX_TEXT_WIDTH_CACHE_FONT_LENGTH = 256;
+const MAX_TEXT_WIDTH_MEASURE_LENGTH = 256;
+const MAX_BOSS_VIGNETTE_DIMENSION = 4096;
+
+function hashVisualSeedBounded(input: string): number {
+  const safeInput =
+    input.length > MAX_VISUAL_SEED_LENGTH ? input.slice(0, MAX_VISUAL_SEED_LENGTH) : input;
+  return hashVisualSeed(safeInput);
+}
+
 function normalizeEventLabel(label: string | undefined): string {
-  return typeof label === 'string' ? label.trim() : '';
+  if (typeof label !== 'string' || label.length === 0) {
+    return '';
+  }
+  const bounded =
+    label.length > MAX_EVENT_LABEL_LENGTH * 2
+      ? label.slice(0, MAX_EVENT_LABEL_LENGTH * 2)
+      : label;
+  const trimmed = bounded.trim();
+  return trimmed.length > MAX_EVENT_LABEL_LENGTH
+    ? trimmed.slice(0, MAX_EVENT_LABEL_LENGTH)
+    : trimmed;
 }
 
 function extractLabelNumberSum(label: string | undefined): number | null {
   if (typeof label !== 'string' || label.length === 0) {
     return null;
   }
-  const matches = label.match(CALLOUT_POSITIVE_NUM_RE);
+  const bounded =
+    label.length > MAX_TEXT_WIDTH_MEASURE_LENGTH
+      ? label.slice(0, MAX_TEXT_WIDTH_MEASURE_LENGTH)
+      : label;
+  const matches = bounded.match(CALLOUT_POSITIVE_NUM_RE);
   if (!matches || matches.length === 0) {
     return null;
   }
@@ -1221,28 +1276,37 @@ function applyFontSafe(ctx: CanvasRenderingContext2D, targetFont: string): boole
 }
 
 function hasVfxPathOps(ctx: CanvasRenderingContext2D): boolean {
-  return (
-    typeof ctx.beginPath === 'function' &&
-    typeof ctx.moveTo === 'function' &&
-    typeof ctx.lineTo === 'function' &&
-    typeof ctx.closePath === 'function'
-  );
+  try {
+    return (
+      typeof ctx.beginPath === 'function' &&
+      typeof ctx.moveTo === 'function' &&
+      typeof ctx.lineTo === 'function' &&
+      typeof ctx.closePath === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasVfxBaseContext(
   ctx: CanvasRenderingContext2D | null | undefined,
 ): ctx is CanvasRenderingContext2D {
-  return (
-    ctx != null &&
-    typeof ctx === 'object' &&
-    typeof ctx.save === 'function' &&
-    typeof ctx.restore === 'function' &&
-    typeof ctx.translate === 'function' &&
-    typeof ctx.scale === 'function' &&
-    typeof ctx.rotate === 'function' &&
-    typeof ctx.stroke === 'function' &&
-    typeof ctx.fill === 'function'
-  );
+  if (ctx == null || (typeof ctx !== 'object' && typeof ctx !== 'function')) {
+    return false;
+  }
+  try {
+    return (
+      typeof ctx.save === 'function' &&
+      typeof ctx.restore === 'function' &&
+      typeof ctx.translate === 'function' &&
+      typeof ctx.scale === 'function' &&
+      typeof ctx.rotate === 'function' &&
+      typeof ctx.stroke === 'function' &&
+      typeof ctx.fill === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasVfxCanvasContext(
@@ -1252,15 +1316,19 @@ function hasVfxCanvasContext(
   if (!hasVfxBaseContext(ctx)) {
     return false;
   }
-  const hasWorldOps = hasVfxPathOps(ctx) && typeof ctx.arc === 'function';
-  const hasOverlayOps = typeof ctx.fillRect === 'function';
-  if (layer === 'world') {
-    return hasWorldOps;
+  try {
+    const hasWorldOps = hasVfxPathOps(ctx) && typeof ctx.arc === 'function';
+    const hasOverlayOps = typeof ctx.fillRect === 'function';
+    if (layer === 'world') {
+      return hasWorldOps;
+    }
+    if (layer === 'overlay') {
+      return hasOverlayOps;
+    }
+    return hasWorldOps && hasOverlayOps;
+  } catch {
+    return false;
   }
-  if (layer === 'overlay') {
-    return hasOverlayOps;
-  }
-  return hasWorldOps && hasOverlayOps;
 }
 
 function fillRectSafe(
@@ -1400,26 +1468,56 @@ function measureTextWidthExact(
   text: string,
   font?: string,
 ): number | null {
-  if (text.length === 0) {
+  if (typeof text !== 'string' || text.length === 0) {
     return 0;
   }
-  if (typeof ctx.measureText !== 'function') {
+  let fontKey = '';
+  try {
+    if (typeof ctx.measureText !== 'function') {
+      return null;
+    }
+    if (typeof font === 'string') {
+      fontKey = font;
+    } else {
+      const ctxFont = ctx.font;
+      fontKey = typeof ctxFont === 'string' ? ctxFont : '';
+    }
+  } catch {
     return null;
   }
-  const fontKey = font !== undefined ? font : typeof ctx.font === 'string' ? ctx.font : '';
-  const cacheKey = `${fontKey}\0${text}`;
-  let cache = TEXT_WIDTH_CACHE.get(ctx);
-  if (cache !== undefined) {
-    const cached = cache.get(cacheKey);
-    if (cached !== undefined) {
-      cache.delete(cacheKey);
-      cache.set(cacheKey, cached);
-      return cached;
+
+  const canCache =
+    text.length <= MAX_TEXT_WIDTH_CACHE_TEXT_LENGTH &&
+    fontKey.length <= MAX_TEXT_WIDTH_CACHE_FONT_LENGTH;
+  let cache: Map<string, number> | undefined;
+  let cacheKey = '';
+  if (canCache) {
+    cacheKey = `${fontKey}\0${text}`;
+    try {
+      cache = TEXT_WIDTH_CACHE.get(ctx);
+    } catch {
+      cache = undefined;
+    }
+    if (cache !== undefined) {
+      const cached = cache.get(cacheKey);
+      if (cached !== undefined) {
+        cache.delete(cacheKey);
+        cache.set(cacheKey, cached);
+        return cached;
+      }
     }
   }
+
+  const measureInput =
+    text.length > MAX_TEXT_WIDTH_MEASURE_LENGTH
+      ? text.slice(0, MAX_TEXT_WIDTH_MEASURE_LENGTH)
+      : text;
   let measured: number | null = null;
   try {
-    const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+    const metrics = ctx.measureText(measureInput) as
+      | { readonly width?: unknown }
+      | null
+      | undefined;
     if (
       metrics != null &&
       typeof metrics.width === 'number' &&
@@ -1434,22 +1532,32 @@ function measureTextWidthExact(
   if (measured === null) {
     return null;
   }
-  if (cache === undefined) {
-    cache = new Map<string, number>();
-    TEXT_WIDTH_CACHE.set(ctx, cache);
-  } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) {
-      cache.delete(oldest);
+  if (canCache) {
+    try {
+      if (cache === undefined) {
+        cache = new Map<string, number>();
+        TEXT_WIDTH_CACHE.set(ctx, cache);
+      } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) {
+          cache.delete(oldest);
+        }
+      }
+      cache.set(cacheKey, measured);
+    } catch {
+      // Degrade cleanly on hostile/revoked proxy keys.
     }
   }
-  cache.set(cacheKey, measured);
   return measured;
 }
 
 function estimateTextWidthFallback(text: string, fontSize: number): number {
+  if (typeof text !== 'string' || text.length === 0) {
+    return 0;
+  }
+  const limit = Math.min(text.length, MAX_TEXT_WIDTH_MEASURE_LENGTH);
   let units = 0;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = 0; i < limit; i++) {
     units += text.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
   }
   return units * fontSize;
@@ -1477,9 +1585,13 @@ function drawOutlinedText(
   strokeWidth: number,
   maxWidth?: number,
 ): void {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || typeof text !== 'string' || text.length === 0) {
     return;
   }
+  const safeText =
+    text.length > MAX_TEXT_WIDTH_MEASURE_LENGTH
+      ? text.slice(0, MAX_TEXT_WIDTH_MEASURE_LENGTH)
+      : text;
   const safeStrokeWidth = Number.isFinite(strokeWidth) && strokeWidth > 0 ? strokeWidth : 2;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -1488,17 +1600,17 @@ function drawOutlinedText(
   ctx.lineWidth = safeStrokeWidth;
   if (typeof ctx.strokeText === 'function') {
     if (maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0) {
-      ctx.strokeText(text, x, y, maxWidth);
+      ctx.strokeText(safeText, x, y, maxWidth);
     } else {
-      ctx.strokeText(text, x, y);
+      ctx.strokeText(safeText, x, y);
     }
   }
   ctx.fillStyle = fillColor;
   if (typeof ctx.fillText === 'function') {
     if (maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0) {
-      ctx.fillText(text, x, y, maxWidth);
+      ctx.fillText(safeText, x, y, maxWidth);
     } else {
-      ctx.fillText(text, x, y);
+      ctx.fillText(safeText, x, y);
     }
   }
 }
@@ -1657,8 +1769,9 @@ function resolveCalloutScaleAtAge(ageMs: number, peakScale: number): number {
 }
 
 function estimateCalloutTextUnits(txt: string): number {
+  const limit = Math.min(txt.length, MAX_TEXT_WIDTH_MEASURE_LENGTH);
   let units = 0;
-  for (let idx = 0; idx < txt.length; idx += 1) {
+  for (let idx = 0; idx < limit; idx += 1) {
     units += txt.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
   }
   return units;
@@ -1673,6 +1786,7 @@ function estimateCalloutHalfW(
   isMinor = false,
 ): number {
   const safeScale = Number.isFinite(popScale) && popScale > 1 ? popScale : 1;
+  const boundedLen = Math.min(txt.length, MAX_TEXT_WIDTH_MEASURE_LENGTH);
   const textW = estimateCalloutTextUnits(txt) * fs;
   const emblemSize = hasElement ? Math.max(16, Math.round(fs * 0.78)) : 0;
   const gap = hasElement ? 6 : 0;
@@ -1685,7 +1799,7 @@ function estimateCalloutHalfW(
     : pillInnerW + Math.max(strokeW, pillPadX * 2 + pillRimW);
   const actualHalfW = Math.ceil(contentW * 0.5 * safeScale);
   const legacyHalfW =
-    Math.max(28, Math.ceil(txt.length * fs * 0.48) + 6) +
+    Math.max(28, Math.ceil(boundedLen * fs * 0.48) + 6) +
     (hasElement ? Math.ceil(fs * 0.95) + 6 : 0) +
     (isBanner ? 20 : 0);
   return Math.max(legacyHalfW, actualHalfW);
@@ -3997,17 +4111,60 @@ export class BattleVfxDirector {
     }
   }
 
+  private static readonly VALID_EVENT_KINDS: ReadonlySet<string> = new Set<BattleEventKind>([
+    'hit',
+    'crit',
+    'miss',
+    'shield_break',
+    'weakness_add',
+    'corrode_tick',
+    'echo_discharge',
+    'ember_recoil',
+    'heal',
+    'bind_attempt',
+    'bind_success',
+    'bind_fail_rage',
+    'swap',
+    'boss_intro',
+    'faint',
+  ]);
+
   constructor(options?: VfxDirectorOptions) {
-    this.reducedMotion = options?.reducedMotion === true;
-    this.reducedStimulusExplicit = options?.reducedStimulus === true;
-    this.calloutClarity = options?.calloutClarity === true;
-    this.preserveEchoCallout = options?.preserveEchoCallout === true;
+    let reducedMotion = false;
+    let reducedStimulusExplicit = false;
+    let calloutClarity = false;
+    let preserveEchoCallout = false;
+    let requestedMaxVisible: number | undefined;
+    let requestedMaxParticles: number | undefined;
+    if (options != null && (typeof options === 'object' || typeof options === 'function')) {
+      try {
+        reducedMotion = options.reducedMotion === true;
+        reducedStimulusExplicit = options.reducedStimulus === true;
+        calloutClarity = options.calloutClarity === true;
+        preserveEchoCallout = options.preserveEchoCallout === true;
+        requestedMaxVisible =
+          typeof options.maxVisibleCallouts === 'number' ? options.maxVisibleCallouts : undefined;
+        requestedMaxParticles =
+          typeof options.maxParticles === 'number' ? options.maxParticles : undefined;
+      } catch {
+        reducedMotion = false;
+        reducedStimulusExplicit = false;
+        calloutClarity = false;
+        preserveEchoCallout = false;
+        requestedMaxVisible = undefined;
+        requestedMaxParticles = undefined;
+      }
+    }
+    this.reducedMotion = reducedMotion;
+    this.reducedStimulusExplicit = reducedStimulusExplicit;
+    this.calloutClarity = calloutClarity;
+    this.preserveEchoCallout = preserveEchoCallout;
     this.maxVisibleCallouts = resolveMaxVisibleCallouts(
       this.calloutClarity,
-      options?.maxVisibleCallouts,
+      requestedMaxVisible,
       BattleVfxDirector.MAX_CALLOUTS,
     );
-    this.particleCapacity = resolveParticleCapacity(options?.maxParticles);
+    this.particleCapacity = resolveParticleCapacity(requestedMaxParticles);
     this.particles = new Array<ParticleSlot>(this.particleCapacity);
     for (let i = 0; i < this.particleCapacity; i++) {
       this.particles[i] = createEmptyParticleSlot();
@@ -4570,69 +4727,156 @@ export class BattleVfxDirector {
   }
 
   public trigger(event: BattleEventView, ctx?: VfxTriggerContext): void {
-    if (event == null || typeof event !== 'object') {
+    if (event == null || (typeof event !== 'object' && typeof event !== 'function')) {
       return;
     }
-    const rng = createVisualRng(hashVisualSeed(typeof event.id === 'string' ? event.id : ''));
-    const kind: BattleEventKind = event.kind;
-    const sourcePos = isFinitePoint(ctx?.sourcePos)
-      ? ctx.sourcePos
-      : BATTLE_STAGE_SLOTS.allyFront;
+    let rawId: unknown;
+    let rawKind: unknown;
+    let rawSourceId: unknown;
+    let rawTargetId: unknown;
+    let rawValue: unknown;
+    let rawEffectiveness: unknown;
+    let rawLabel: unknown;
+    try {
+      rawId = event.id;
+      rawKind = event.kind;
+      rawSourceId = event.sourceId;
+      rawTargetId = event.targetId;
+      rawValue = event.value;
+      rawEffectiveness = event.effectiveness;
+      rawLabel = event.label;
+    } catch {
+      return;
+    }
+    if (typeof rawKind !== 'string' || !BattleVfxDirector.VALID_EVENT_KINDS.has(rawKind)) {
+      return;
+    }
+    const kind = rawKind as BattleEventKind;
+    const safeId =
+      typeof rawId === 'string'
+        ? rawId.length > MAX_VISUAL_SEED_LENGTH
+          ? rawId.slice(0, MAX_VISUAL_SEED_LENGTH)
+          : rawId
+        : '';
+    const safeEvent: BattleEventView = {
+      id: safeId,
+      kind,
+      sourceId: typeof rawSourceId === 'string' ? rawSourceId : null,
+      targetId: typeof rawTargetId === 'string' ? rawTargetId : null,
+      value: typeof rawValue === 'number' ? rawValue : null,
+      effectiveness:
+        rawEffectiveness === 'advantage' ||
+        rawEffectiveness === 'neutral' ||
+        rawEffectiveness === 'disadvantage'
+          ? rawEffectiveness
+          : null,
+      label: typeof rawLabel === 'string' ? normalizeEventLabel(rawLabel) : '',
+    };
+
+    let rawSourcePos: Point2D | undefined;
+    let rawTargetPos: Point2D | undefined;
+    let rawCodexPos: Point2D | undefined;
+    let rawElement: unknown;
+    let rawSkillTier: SkillVisualTier | undefined;
+    let rawIsAoe = false;
+    let rawIsDetonate = false;
+    let rawShieldAbsorbed: number | undefined;
+    let rawPiercesShield = false;
+    let rawDelayMs: number | undefined;
+    let rawMultiHitTotal: number | undefined;
+    let rawMultiHitIndex: number | undefined;
+    let rawTacticalHighlight: unknown;
+    let rawAoeTargetCount: number | undefined;
+    let rawAoeSpanPos: Point2D | undefined;
+    let rawBindChancePct: number | undefined;
+    if (ctx != null) {
+      if (typeof ctx !== 'object' && typeof ctx !== 'function') {
+        return;
+      }
+      try {
+        rawSourcePos = readFinitePointSafe(ctx.sourcePos);
+        rawTargetPos = readFinitePointSafe(ctx.targetPos);
+        rawCodexPos = readFinitePointSafe(ctx.codexButtonPos);
+        rawElement = ctx.element;
+        const candTier = ctx.skillTier;
+        rawSkillTier =
+          candTier === 'light' || candTier === 'heavy' || candTier === 'ultimate'
+            ? candTier
+            : undefined;
+        rawIsAoe = ctx.isAoe === true;
+        rawIsDetonate = ctx.isDetonate === true;
+        rawShieldAbsorbed =
+          typeof ctx.shieldAbsorbed === 'number' ? ctx.shieldAbsorbed : undefined;
+        rawPiercesShield = ctx.piercesShield === true;
+        rawDelayMs = typeof ctx.delayMs === 'number' ? ctx.delayMs : undefined;
+        rawMultiHitTotal =
+          typeof ctx.multiHitTotal === 'number' ? ctx.multiHitTotal : undefined;
+        rawMultiHitIndex =
+          typeof ctx.multiHitIndex === 'number' ? ctx.multiHitIndex : undefined;
+        rawTacticalHighlight = ctx.tacticalHighlight;
+        rawAoeTargetCount =
+          typeof ctx.aoeTargetCount === 'number' ? ctx.aoeTargetCount : undefined;
+        rawAoeSpanPos = readFinitePointSafe(ctx.aoeSpanPos);
+        rawBindChancePct =
+          typeof ctx.bindChancePct === 'number' ? ctx.bindChancePct : undefined;
+      } catch {
+        return;
+      }
+    }
+
+    const rng = createVisualRng(hashVisualSeedBounded(safeId));
+    const sourcePos = rawSourcePos ?? BATTLE_STAGE_SLOTS.allyFront;
     const defaultTargetPos =
       kind === 'swap'
         ? BATTLE_STAGE_SLOTS.allyBack
         : kind === 'heal'
           ? BATTLE_STAGE_SLOTS.allyFront
           : BATTLE_STAGE_SLOTS.foeFront;
-    const targetPos = isFinitePoint(ctx?.targetPos)
-      ? ctx.targetPos
-      : defaultTargetPos;
-    const codexPos = isFinitePoint(ctx?.codexButtonPos)
-      ? ctx.codexButtonPos
-      : DEFAULT_CODEX_BUTTON_POS;
-    const element: ElementId | null = isValidElementId(ctx?.element) ? ctx.element : null;
-    const skillTier = ctx?.skillTier;
-    const isAoe = ctx?.isAoe === true;
-    const isDetonate = ctx?.isDetonate === true;
+    const targetPos = rawTargetPos ?? defaultTargetPos;
+    const codexPos = rawCodexPos ?? DEFAULT_CODEX_BUTTON_POS;
+    const element: ElementId | null = isValidElementId(rawElement) ? rawElement : null;
+    const skillTier = rawSkillTier;
+    const isAoe = rawIsAoe;
+    const isDetonate = rawIsDetonate;
     const safeShieldAbsorbed =
-      ctx?.shieldAbsorbed !== undefined &&
-      Number.isFinite(ctx.shieldAbsorbed) &&
-      ctx.shieldAbsorbed > 0
-        ? ctx.shieldAbsorbed
+      rawShieldAbsorbed !== undefined &&
+      Number.isFinite(rawShieldAbsorbed) &&
+      rawShieldAbsorbed > 0
+        ? rawShieldAbsorbed
         : 0;
-    const piercesShield = ctx?.piercesShield === true;
+    const piercesShield = rawPiercesShield;
     const safeDelay =
-      ctx?.delayMs !== undefined && Number.isFinite(ctx.delayMs)
-        ? clamp(ctx.delayMs, 0, 800)
+      rawDelayMs !== undefined && Number.isFinite(rawDelayMs)
+        ? clamp(rawDelayMs, 0, 800)
         : 0;
     const safeMultiHitTotal =
-      ctx?.multiHitTotal !== undefined && Number.isFinite(ctx.multiHitTotal)
-        ? Math.max(0, Math.floor(ctx.multiHitTotal))
+      rawMultiHitTotal !== undefined && Number.isFinite(rawMultiHitTotal)
+        ? Math.max(0, Math.floor(rawMultiHitTotal))
         : 0;
     const safeMultiHitIndex =
       safeMultiHitTotal > 1 &&
-      ctx?.multiHitIndex !== undefined &&
-      Number.isFinite(ctx.multiHitIndex)
-        ? Math.max(0, Math.floor(ctx.multiHitIndex))
+      rawMultiHitIndex !== undefined &&
+      Number.isFinite(rawMultiHitIndex)
+        ? Math.max(0, Math.floor(rawMultiHitIndex))
         : 0;
     const calloutMultiHitIndex: number | undefined =
       safeMultiHitTotal > 1
         ? safeMultiHitIndex
-        : ctx?.multiHitTotal === undefined &&
-            ctx?.multiHitIndex !== undefined &&
-            Number.isFinite(ctx.multiHitIndex) &&
-            ctx.multiHitIndex >= 0
-          ? Math.floor(ctx.multiHitIndex)
+        : rawMultiHitTotal === undefined &&
+            rawMultiHitIndex !== undefined &&
+            Number.isFinite(rawMultiHitIndex) &&
+            rawMultiHitIndex >= 0
+          ? Math.floor(rawMultiHitIndex)
           : undefined;
     const tacticalHighlight: VfxTacticalHighlight | undefined =
-      ctx?.tacticalHighlight === 'detonate' || ctx?.tacticalHighlight === 'exploit'
-        ? ctx.tacticalHighlight
+      rawTacticalHighlight === 'detonate' || rawTacticalHighlight === 'exploit'
+        ? rawTacticalHighlight
         : undefined;
     const safeAoeTargetCount =
-      ctx?.aoeTargetCount !== undefined && Number.isFinite(ctx.aoeTargetCount)
-        ? Math.max(0, Math.floor(ctx.aoeTargetCount))
+      rawAoeTargetCount !== undefined && Number.isFinite(rawAoeTargetCount)
+        ? Math.max(0, Math.floor(rawAoeTargetCount))
         : 0;
-    const safeAoeSpanPos = isFinitePoint(ctx?.aoeSpanPos) ? ctx.aoeSpanPos : undefined;
+    const safeAoeSpanPos = rawAoeSpanPos;
     const isCalmMultiHitFollowUp =
       safeMultiHitIndex > 0 && (this.reducedMotion || this.isReducedStimulus());
     const dir = normalizeDirection(sourcePos.x, sourcePos.y, targetPos.x, targetPos.y);
@@ -4641,7 +4885,7 @@ export class BattleVfxDirector {
       case 'hit':
         if (tacticalHighlight !== undefined) {
           this.triggerCrit(
-            event,
+            safeEvent,
             sourcePos,
             targetPos,
             dir,
@@ -4660,7 +4904,7 @@ export class BattleVfxDirector {
           );
         } else {
           this.triggerHit(
-            event,
+            safeEvent,
             sourcePos,
             targetPos,
             dir,
@@ -4679,7 +4923,7 @@ export class BattleVfxDirector {
           );
         }
         this.triggerShieldImpactOverlay(
-          event,
+          safeEvent,
           sourcePos,
           targetPos,
           dir,
@@ -4693,7 +4937,7 @@ export class BattleVfxDirector {
         break;
       case 'crit':
         this.triggerCrit(
-          event,
+          safeEvent,
           sourcePos,
           targetPos,
           dir,
@@ -4711,7 +4955,7 @@ export class BattleVfxDirector {
           undefined,
         );
         this.triggerShieldImpactOverlay(
-          event,
+          safeEvent,
           sourcePos,
           targetPos,
           dir,
@@ -4724,18 +4968,18 @@ export class BattleVfxDirector {
         );
         break;
       case 'miss':
-        this.triggerMiss(event, targetPos, dir, rng, safeDelay);
+        this.triggerMiss(safeEvent, targetPos, dir, rng, safeDelay);
         break;
       case 'shield_break':
-        this.triggerShieldBreak(event, targetPos, dir, rng, safeDelay);
+        this.triggerShieldBreak(safeEvent, targetPos, dir, rng, safeDelay);
         break;
       case 'weakness_add':
-        this.triggerWeaknessAdd(event, targetPos, rng, safeDelay);
+        this.triggerWeaknessAdd(safeEvent, targetPos, rng, safeDelay);
         break;
       case 'corrode_tick':
-        this.triggerCorrodeTick(event, targetPos, rng, safeDelay);
+        this.triggerCorrodeTick(safeEvent, targetPos, rng, safeDelay);
         this.triggerShieldImpactOverlay(
-          event,
+          safeEvent,
           sourcePos,
           targetPos,
           dir,
@@ -4747,9 +4991,9 @@ export class BattleVfxDirector {
         );
         break;
       case 'echo_discharge':
-        this.triggerEchoDischarge(event, sourcePos, targetPos, dir, rng, safeDelay);
+        this.triggerEchoDischarge(safeEvent, sourcePos, targetPos, dir, rng, safeDelay);
         this.triggerShieldImpactOverlay(
-          event,
+          safeEvent,
           sourcePos,
           targetPos,
           dir,
@@ -4761,25 +5005,25 @@ export class BattleVfxDirector {
         );
         break;
       case 'ember_recoil':
-        this.triggerEmberRecoil(event, targetPos, rng, safeDelay);
+        this.triggerEmberRecoil(safeEvent, targetPos, rng, safeDelay);
         break;
       case 'heal':
-        this.triggerHeal(event, targetPos, rng, safeDelay);
+        this.triggerHeal(safeEvent, targetPos, rng, safeDelay);
         break;
       case 'swap':
-        this.triggerSwap(event, sourcePos, targetPos, rng, safeDelay, element);
+        this.triggerSwap(safeEvent, sourcePos, targetPos, rng, safeDelay, element);
         break;
       case 'bind_attempt':
-        this.triggerBindAttempt(event, targetPos, ctx?.bindChancePct, rng);
+        this.triggerBindAttempt(safeEvent, targetPos, rawBindChancePct, rng);
         break;
       case 'bind_success':
-        this.triggerBindSuccess(event, targetPos, codexPos, rng, safeDelay);
+        this.triggerBindSuccess(safeEvent, targetPos, codexPos, rng, safeDelay);
         break;
       case 'bind_fail_rage':
-        this.triggerBindFailRage(event, targetPos, rng, safeDelay);
+        this.triggerBindFailRage(safeEvent, targetPos, rng, safeDelay);
         break;
       case 'boss_intro':
-        this.triggerBossIntro(event, rng);
+        this.triggerBossIntro(safeEvent, rng);
         break;
       case 'faint':
         // Defeat fade VFX is driven directly by ExploreScene via triggerUnitDefeat.
@@ -5003,25 +5247,31 @@ export class BattleVfxDirector {
   }
 
   private ensureBossVignetteCache(width: number, height: number, latchOnFirstFailure = false): void {
-    if (
-      typeof document !== 'object' ||
-      document === null ||
-      typeof document.createElement !== 'function' ||
-      !Number.isFinite(width) ||
-      !Number.isFinite(height) ||
-      width <= 0 ||
-      height <= 0
-    ) {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
+    let factory: object;
+    try {
+      if (
+        typeof document !== 'object' ||
+        document === null ||
+        typeof document.createElement !== 'function'
+      ) {
+        return;
+      }
+      factory = document.createElement;
+    } catch {
+      return;
+    }
+    const clampedWidth = Math.min(MAX_BOSS_VIGNETTE_DIMENSION, Math.max(1, Math.floor(width)));
+    const clampedHeight = Math.min(MAX_BOSS_VIGNETTE_DIMENSION, Math.max(1, Math.floor(height)));
     if (
       this.bossVignetteCache !== null &&
-      this.bossVignetteCache.w === width &&
-      this.bossVignetteCache.h === height
+      this.bossVignetteCache.w === clampedWidth &&
+      this.bossVignetteCache.h === clampedHeight
     ) {
       return;
     }
-    const factory: object = document.createElement;
     if (this.vignetteOffscreenFactory !== factory) {
       this.vignetteOffscreenFactory = factory;
       this.vignetteOffscreenFailures = 0;
@@ -5055,8 +5305,8 @@ export class BattleVfxDirector {
     // Detach cache immediately BEFORE mutating canvas dimensions so any throw/failure never leaves stale metadata.
     this.bossVignetteCache = null;
     try {
-      off.width = width;
-      off.height = height;
+      off.width = clampedWidth;
+      off.height = clampedHeight;
     } catch {
       this.recordVignetteOffscreenFailure(latchOnFirstFailure);
       zeroCanvasSafe(off);
@@ -5074,9 +5324,9 @@ export class BattleVfxDirector {
       typeof offCtx.fillRect === 'function'
     ) {
       try {
-        const cx = width * 0.5;
-        const cy = height * 0.5;
-        const innerR = Math.min(width, height) * 0.24;
+        const cx = clampedWidth * 0.5;
+        const cy = clampedHeight * 0.5;
+        const innerR = Math.min(clampedWidth, clampedHeight) * 0.24;
         const outerR = Math.hypot(cx, cy);
         const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
           | CanvasGradient
@@ -5086,11 +5336,11 @@ export class BattleVfxDirector {
           grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
           grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
           if (typeof offCtx.clearRect === 'function') {
-            offCtx.clearRect(0, 0, width, height);
+            offCtx.clearRect(0, 0, clampedWidth, clampedHeight);
           }
           offCtx.fillStyle = grad;
-          offCtx.fillRect(0, 0, width, height);
-          this.bossVignetteCache = { canvas: off, w: width, h: height };
+          offCtx.fillRect(0, 0, clampedWidth, clampedHeight);
+          this.bossVignetteCache = { canvas: off, w: clampedWidth, h: clampedHeight };
           return;
         }
       } catch {
@@ -5480,7 +5730,7 @@ export class BattleVfxDirector {
     const isBoss = options?.isBoss === true;
     const element: ElementId | null = isValidElementId(options?.element) ? options.element : null;
     const posSeedX = isFinitePoint(pos) ? Math.round(pos.x) : 0;
-    const rng = createVisualRng(hashVisualSeed(`defeat:${unitId}:${posSeedX}`));
+    const rng = createVisualRng(hashVisualSeedBounded(`defeat:${unitId}:${posSeedX}`));
     this.pushUnitMotion({
       unitId,
       kind: 'defeat_fade',
@@ -5581,7 +5831,7 @@ export class BattleVfxDirector {
         ? String(Math.floor(options.seed))
         : '0';
     const rng = createVisualRng(
-      hashVisualSeed(
+      hashVisualSeedBounded(
         `boss_interrupt:${bossUid}:${Math.round(safePos.x)}:${Math.round(safePos.y)}:${seedTag}`,
       ),
     );
@@ -5772,7 +6022,7 @@ export class BattleVfxDirector {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const rng = createVisualRng(
-      hashVisualSeed(`level_up:${safeLevel}:${Math.round(safeAnchor.x)}:${Math.round(safeAnchor.y)}`),
+      hashVisualSeedBounded(`level_up:${safeLevel}:${Math.round(safeAnchor.x)}:${Math.round(safeAnchor.y)}`),
     );
 
     // Preserve <3Hz flash reservation for any replaced unshown delayed level_up
@@ -6145,12 +6395,20 @@ export class BattleVfxDirector {
     if (!hasVfxBaseContext(ctx)) {
       return;
     }
-    const hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
-    const hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
-    const hasOverlay = typeof ctx.fillRect === 'function';
-    const hasArcFreeOverlay =
-      hasOverlay &&
-      (typeof ctx.fillText === 'function' || typeof ctx.strokeText === 'function');
+    let hasFullLayerContext = false;
+    let hasArcFreeWorld = false;
+    let hasOverlay = false;
+    let hasArcFreeOverlay = false;
+    try {
+      hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
+      hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
+      hasOverlay = typeof ctx.fillRect === 'function';
+      hasArcFreeOverlay =
+        hasOverlay &&
+        (typeof ctx.fillText === 'function' || typeof ctx.strokeText === 'function');
+    } catch {
+      return;
+    }
 
     // Decouple arc-free world capability (ellipse + path ops) from overlay capability
     // (fillRect + text ops) so layer='all' on omitArc contexts keeps rendering active
@@ -10912,6 +11170,12 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
+    text =
+      typeof text === 'string'
+        ? text.length > MAX_TEXT_WIDTH_MEASURE_LENGTH
+          ? text.slice(0, MAX_TEXT_WIDTH_MEASURE_LENGTH)
+          : text
+        : '';
     const safeElement: ElementId | null = isValidElementId(element) ? element : null;
     const safeFs = safeFontSize(fontSize);
     const category: CalloutCategory =
@@ -16528,23 +16792,33 @@ export class BattleVfxDirector {
       ctx.save();
       try {
         let drewCached = false;
-        if (
-          typeof document === 'object' &&
-          document !== null &&
-          typeof document.createElement === 'function' &&
-          typeof ctx.drawImage === 'function'
-        ) {
-          this.ensureBossVignetteCache(width, height);
+        let canUseDocCanvas = false;
+        try {
+          canUseDocCanvas =
+            typeof document === 'object' &&
+            document !== null &&
+            typeof document.createElement === 'function' &&
+            typeof ctx.drawImage === 'function';
+        } catch {
+          canUseDocCanvas = false;
+        }
+        if (canUseDocCanvas) {
+          const vignetteW = Math.min(MAX_BOSS_VIGNETTE_DIMENSION, Math.max(1, Math.floor(width)));
+          const vignetteH = Math.min(MAX_BOSS_VIGNETTE_DIMENSION, Math.max(1, Math.floor(height)));
+          this.ensureBossVignetteCache(vignetteW, vignetteH);
           if (
             this.bossVignetteCache !== null &&
-            this.bossVignetteCache.w === width &&
-            this.bossVignetteCache.h === height &&
-            typeof ctx.drawImage === 'function'
+            this.bossVignetteCache.w === vignetteW &&
+            this.bossVignetteCache.h === vignetteH
           ) {
             const cachedVignette = this.bossVignetteCache;
             writeBaseAlphaSafe(ctx, vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1));
             try {
-              ctx.drawImage(cachedVignette.canvas, 0, 0);
+              if (vignetteW === width && vignetteH === height) {
+                ctx.drawImage(cachedVignette.canvas, 0, 0);
+              } else {
+                ctx.drawImage(cachedVignette.canvas, 0, 0, width, height);
+              }
               this.vignetteOffscreenFailures = 0;
               drewCached = true;
             } catch {
