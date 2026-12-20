@@ -1,0 +1,1523 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = {
+        exists: () => false,
+        remove: () => {},
+        createCanvas: () => null,
+      };
+      public readonly add = { image: () => null };
+      public readonly input = {
+        on: () => {},
+        off: () => {},
+        keyboard: { on: () => {}, off: () => {} },
+      };
+      public readonly events = {
+        off: () => {},
+        once: () => {},
+      };
+      public readonly game = { canvas: null };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import type { BattleEntranceDirector } from '../src/render/battleEntrance';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import {
+  BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC,
+  BATTLE_OUTRO_CONFIRM_GUARD_SEC,
+  advanceBattleOutroElapsedSec,
+  canFastFinishBattleOutroForExploreConfirm,
+  canFastFinishBattleOutroForPointerClick,
+  computeBaseBattleOutroDurationSec,
+  computeCalmBattleOutroClampSec,
+  resolveBattleOutroKeyDecision,
+  resolveBattleOutroKeyPress,
+  resolveExploreConfirmOutroAction,
+  resolveExploreInteractKey,
+  shouldPreserveBossVictoryOnOutroDismiss,
+} from '../src/scenes/exploreSceneHelpers';
+import { isBattleOutroBlockedKey } from '../src/scenes/sceneHelpers';
+import {
+  createRun,
+  stateHash,
+  step,
+  type Direction,
+  type Input,
+  type Point,
+  type RunState,
+  type StarterCreatureSpec,
+} from '../src/sim/index';
+import type { BattleView, UiViewModel } from '../src/ui/viewModel';
+
+interface ExploreSceneR166Access {
+  runState: RunState | null;
+  currentVm: UiViewModel;
+  isPreview: boolean;
+  baseCampOpen: boolean;
+  reducedMotion: boolean;
+  reducedStimulus: boolean;
+  battleEntrance: BattleEntranceDirector;
+  battleOutroView: BattleView | null;
+  battleOutroRemainingSec: number;
+  battleOutroElapsedSec: number;
+  boundOutroUnitIds: Set<string>;
+  battleTurnCadenceRemainingSec: number;
+  deferredBattleTurnAction: unknown;
+  bufferedBattleEntranceAction: unknown;
+  pendingPostBattleExitMoveDir: Direction | 'interact' | null;
+  pendingBossCeremonies: Array<{
+    readonly isVictoryCeremony?: boolean;
+    remainingSec: number;
+    run: () => void;
+  }>;
+  audio: { stopAllSfx?: () => void } | null;
+  bossStageDirector: { reset: () => void; isActive: () => boolean };
+  game: { canvas: unknown };
+  codexModal: { isOpen(): boolean } | null;
+  chronicleModal: { isOpen(): boolean } | null;
+  shrineOfferModal: { isOpen(): boolean } | null;
+  sanctuaryModal: { isOpen(): boolean } | null;
+  vaultOfferModal: { isOpen(): boolean } | null;
+  altarOfferModal: { isOpen(): boolean } | null;
+  eliteTrialModal: { isOpen(): boolean } | null;
+  settlementOverlay: { isOpen(): boolean } | null;
+  baseCampOverlay: { isOpen(): boolean } | null;
+  pactReplaceModal: { isOpen(): boolean } | null;
+  create(): void;
+  dispose(): void;
+  dispatch(input: Input, isRepeat?: boolean, glideCarryoverSec?: number): void;
+  onKeyDown(ev: KeyboardEvent): void;
+  onKeyUp(ev: KeyboardEvent): void;
+  handleStagePointerDown(pointer: unknown): void;
+  update(time: number, delta: number): void;
+  runUpdateTick(dtSec: number): void;
+  refreshViewModel(): void;
+  canInteractWithExploreStage(): boolean;
+  handleWindowBlur(ev?: Event): void;
+  clearBufferedBattleEntranceAction(): void;
+  clearBufferedAndArmBossSkipGuard(): void;
+  clearDeferredBattleTurnAction(resetCadence?: boolean): void;
+  bufferBattleEntranceAction(action: unknown): void;
+  dispatchOrDeferInteractiveBattleAction(action: unknown): void;
+}
+
+class FakeEl {
+  public readonly tagName: string;
+  public _className = '';
+  public hidden = false;
+  public disabled = false;
+  public title = '';
+  public type = '';
+  public value = '';
+  public tabIndex = -1;
+  public style: Record<string, string> = {};
+  public dataset: Record<string, string> = {};
+  public children: FakeEl[] = [];
+  public parentNode: FakeEl | null = null;
+  private _text = '';
+  private readonly attrs = new Map<string, string>();
+  private readonly listeners = new Map<string, Array<(ev?: unknown) => void>>();
+
+  constructor(tag: string) {
+    this.tagName = tag.toUpperCase();
+  }
+
+  public get className(): string {
+    return this._className;
+  }
+
+  public set className(val: string) {
+    this._className = val;
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) return this._text;
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }
+
+  public set textContent(val: string) {
+    this._text = val;
+    this.children = [];
+  }
+
+  public readonly classList = {
+    contains: (cls: string) => this._className.split(/\s+/).includes(cls),
+    add: (...classes: string[]) => {
+      const set = new Set(this._className.split(/\s+/).filter(Boolean));
+      for (const c of classes) set.add(c);
+      this._className = [...set].join(' ');
+    },
+    remove: (...classes: string[]) => {
+      const rem = new Set(classes);
+      this._className = this._className
+        .split(/\s+/)
+        .filter((c) => c && !rem.has(c))
+        .join(' ');
+    },
+    toggle: (cls: string, force?: boolean) => {
+      const has = this.classList.contains(cls);
+      const next = force ?? !has;
+      if (next) this.classList.add(cls);
+      else this.classList.remove(cls);
+      return next;
+    },
+  };
+
+  public getContext(): null {
+    return null;
+  }
+  public blur(): void {}
+  public focus(): void {}
+  public append(...nodes: FakeEl[]): void {
+    for (const n of nodes) this.appendChild(n);
+  }
+  public appendChild<T extends FakeEl>(node: T): T {
+    node.parentNode = this;
+    this.children.push(node);
+    return node;
+  }
+  public replaceChildren(...nodes: FakeEl[]): void {
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+    for (const n of nodes) this.appendChild(n);
+  }
+  public remove(): void {
+    if (this.parentNode) {
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+  }
+  public contains(target: unknown): boolean {
+    if (target === this) return true;
+    return this.children.some((c) => c.contains(target));
+  }
+  public setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value);
+    if (name === 'class') this._className = value;
+  }
+  public getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+  public removeAttribute(name: string): void {
+    this.attrs.delete(name);
+  }
+  public addEventListener(type: string, fn: (ev?: unknown) => void): void {
+    const arr = this.listeners.get(type) ?? [];
+    arr.push(fn);
+    this.listeners.set(type, arr);
+  }
+  public removeEventListener(type: string, fn: (ev?: unknown) => void): void {
+    const arr = this.listeners.get(type);
+    if (!arr) return;
+    const idx = arr.indexOf(fn);
+    if (idx >= 0) arr.splice(idx, 1);
+  }
+  public querySelectorAll(): FakeEl[] {
+    return [];
+  }
+  public getBoundingClientRect() {
+    return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  }
+  public findByClass(cls: string): FakeEl | null {
+    if (this.classList.contains(cls)) return this;
+    for (const child of this.children) {
+      const hit = child.findByClass(cls);
+      if (hit !== null) return hit;
+    }
+    return null;
+  }
+}
+
+interface InstalledTestEnv {
+  readonly restore: () => void;
+}
+
+let activeEnv: InstalledTestEnv | null = null;
+
+function installTestEnv(search = '?seed=16601'): InstalledTestEnv {
+  activeEnv?.restore();
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origDocument = (globalThis as { document?: unknown }).document;
+  const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const origNode = (globalThis as { Node?: unknown }).Node;
+  const origElement = (globalThis as { Element?: unknown }).Element;
+  const origHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+  const origHTMLButtonElement = (globalThis as { HTMLButtonElement?: unknown }).HTMLButtonElement;
+  const origHTMLCanvasElement = (globalThis as { HTMLCanvasElement?: unknown }).HTMLCanvasElement;
+
+  const storage = new Map<string, string>();
+  const localStorageMock = {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storage.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storage.delete(k);
+    },
+  };
+
+  (globalThis as { window?: unknown }).window = {
+    location: { search, href: `http://127.0.0.1:16780/${search}`, pathname: '/', hash: '' },
+    history: { state: null, replaceState: () => {} },
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    matchMedia: () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    localStorage: localStorageMock,
+  };
+  (globalThis as { document?: unknown }).document = {
+    createElement: (tag: string) => new FakeEl(tag),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    activeElement: null,
+    hidden: false,
+    visibilityState: 'visible',
+    body: new FakeEl('body'),
+  };
+  (globalThis as { localStorage?: unknown }).localStorage = localStorageMock;
+  (globalThis as { Node?: unknown }).Node = FakeEl;
+  (globalThis as { Element?: unknown }).Element = FakeEl;
+  (globalThis as { HTMLElement?: unknown }).HTMLElement = FakeEl;
+  (globalThis as { HTMLButtonElement?: unknown }).HTMLButtonElement = FakeEl;
+  (globalThis as { HTMLCanvasElement?: unknown }).HTMLCanvasElement = FakeEl;
+
+  const restore = (): void => {
+    (globalThis as { window?: unknown }).window = origWindow;
+    (globalThis as { document?: unknown }).document = origDocument;
+    (globalThis as { localStorage?: unknown }).localStorage = origLocalStorage;
+    (globalThis as { Node?: unknown }).Node = origNode;
+    (globalThis as { Element?: unknown }).Element = origElement;
+    (globalThis as { HTMLElement?: unknown }).HTMLElement = origHTMLElement;
+    (globalThis as { HTMLButtonElement?: unknown }).HTMLButtonElement = origHTMLButtonElement;
+    (globalThis as { HTMLCanvasElement?: unknown }).HTMLCanvasElement = origHTMLCanvasElement;
+    if (activeEnv?.restore === restore) {
+      activeEnv = null;
+    }
+  };
+  activeEnv = { restore };
+  return activeEnv;
+}
+
+afterEach(() => {
+  activeEnv?.restore();
+});
+
+const DIR_DELTAS: Readonly<Record<Direction, Point>> = {
+  up: { x: 0, y: -1 },
+  down: { x: 0, y: 1 },
+  left: { x: -1, y: 0 },
+  right: { x: 1, y: 0 },
+};
+
+function makeKey(
+  code: string,
+  opts?: { readonly repeat?: boolean; readonly key?: string; readonly shiftKey?: boolean },
+): { readonly event: KeyboardEvent; readonly isDefaultPrevented: () => boolean } {
+  let prevented = false;
+  const event = {
+    code,
+    key: opts?.key ?? code,
+    repeat: opts?.repeat ?? false,
+    shiftKey: opts?.shiftKey ?? false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    isComposing: false,
+    defaultPrevented: false,
+    target: null,
+    preventDefault() {
+      prevented = true;
+      (event as { defaultPrevented: boolean }).defaultPrevented = true;
+    },
+  } as unknown as KeyboardEvent;
+  return {
+    event,
+    isDefaultPrevented: () => prevented,
+  };
+}
+
+function findEncounterApproach(
+  seed: number,
+  opts?: { readonly isBoss?: boolean; readonly starterParty?: readonly StarterCreatureSpec[] },
+): { readonly preState: RunState; readonly triggerDir: Direction } {
+  const wantBoss = opts?.isBoss === true;
+  const baseRun = createRun(seed, {
+    starterParty: opts?.starterParty ?? [{ speciesId: 'ember_candle' }],
+    maxFloors: 5,
+    content: CONTENT_PACK,
+  });
+  const run: RunState = wantBoss
+    ? {
+        ...baseRun,
+        floor: 3,
+        dungeon: {
+          ...baseRun.dungeon,
+          floorIndex: 3,
+          isBossFloor: true,
+          encounters: baseRun.dungeon.encounters.map((e) =>
+            !e.resolved ? { ...e, tier: 'boss' as const, speciesId: 'corrode_abyss' } : e,
+          ),
+        },
+      }
+    : baseRun;
+  const { width, height, tiles, encounters } = run.dungeon;
+  const targetEnc = encounters.find(
+    (enc) => !enc.resolved && (wantBoss ? enc.tier === 'boss' : enc.tier === 'common'),
+  );
+  if (!targetEnc) {
+    throw new Error(`No ${wantBoss ? 'boss' : 'common'} encounter found for seed ${seed}`);
+  }
+  const dirs: readonly Direction[] = ['up', 'down', 'left', 'right'];
+  for (const dir of dirs) {
+    const d = DIR_DELTAS[dir];
+    const fromX = targetEnc.pos.x - d.x;
+    const fromY = targetEnc.pos.y - d.y;
+    if (fromX < 0 || fromY < 0 || fromX >= width || fromY >= height) continue;
+    if (tiles[fromY * width + fromX] === 'wall') continue;
+    const preState: RunState = {
+      ...run,
+      dungeon: {
+        ...run.dungeon,
+        playerPos: { x: fromX, y: fromY },
+      },
+    };
+    const next = step(preState, { type: 'move', dir }, CONTENT_PACK);
+    if (next.phase === 'battle' && next.battle !== null && next.battle.isBoss === wantBoss) {
+      return { preState, triggerDir: dir };
+    }
+  }
+  throw new Error(`Could not position adjacent to encounter at (${targetEnc.pos.x},${targetEnc.pos.y})`);
+}
+
+function makeLethalBattleState(
+  seed: number,
+  opts?: {
+    readonly partyCount?: number;
+    readonly withBattleReward?: boolean;
+    readonly onStairs?: boolean;
+  },
+): RunState {
+  const starterParty: readonly StarterCreatureSpec[] =
+    (opts?.partyCount ?? 1) >= 3
+      ? [
+          { speciesId: 'ember_candle' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'echo_eave' },
+        ]
+      : [{ speciesId: 'ember_candle' }];
+  const { preState, triggerDir } = findEncounterApproach(seed, {
+    isBoss: opts?.withBattleReward === true,
+    starterParty,
+  });
+  const battleBase = step(preState, { type: 'move', dir: triggerDir }, CONTENT_PACK);
+  if (battleBase.phase !== 'battle' || battleBase.battle === null) {
+    throw new Error('Expected battle state');
+  }
+  const boostedMembers = battleBase.party.members.map((m, idx) =>
+    idx === 0 ? { ...m, hp: 240, maxHp: 240, atk: 200, spd: 95 } : { ...m, hp: Math.max(40, m.hp) },
+  );
+  const enemy0 = battleBase.battle.enemies[0]!;
+  let dungeon = battleBase.dungeon;
+  if (opts?.onStairs === true) {
+    dungeon = {
+      ...dungeon,
+      playerPos: { ...dungeon.stairsPos },
+      stairsUnlocked: true,
+    };
+  }
+  return {
+    ...battleBase,
+    dungeon,
+    party: {
+      ...battleBase.party,
+      activeIndex: 0,
+      members: boostedMembers,
+    },
+    battle: {
+      ...battleBase.battle,
+      ...(opts?.withBattleReward === true && battleBase.battle.bossState !== undefined
+        ? {
+            bossState: {
+              ...battleBase.battle.bossState,
+              phase: battleBase.battle.bossState.maxPhases,
+            },
+          }
+        : {}),
+      enemies: [
+        {
+          ...enemy0,
+          hp: 1,
+          maxHp: Math.max(40, enemy0.maxHp),
+          shield: 0,
+          spd: 1,
+        },
+      ],
+    },
+  };
+}
+
+function advanceMs(scene: ExploreSceneR166Access, totalMs: number, startTimeMs = 1000): number {
+  let remaining = totalMs;
+  let now = startTimeMs;
+  while (remaining > 0) {
+    const stepMs = Math.min(50, remaining);
+    now += stepMs;
+    scene.update(now, stepMs);
+    remaining -= stepMs;
+  }
+  return now;
+}
+
+// =============================================================================
+// 1. Pure Helper Contract & Red-Team Hardening Tests (exploreSceneHelpers.ts)
+// =============================================================================
+
+describe('[R166-Play-OutroFeel] Pure battle-outro snappiness helpers', () => {
+  it('exports bounded impact-confirmation guard constants (0 < reduced < full <= 0.24)', () => {
+    expect(BATTLE_OUTRO_CONFIRM_GUARD_SEC).toBeCloseTo(0.22, 6);
+    expect(BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC).toBeCloseTo(0.14, 6);
+    expect(BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC).toBeGreaterThan(0);
+    expect(BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC).toBeLessThan(BATTLE_OUTRO_CONFIRM_GUARD_SEC);
+    expect(BATTLE_OUTRO_CONFIRM_GUARD_SEC).toBeLessThanOrEqual(0.24);
+  });
+
+  it('resolveExploreConfirmOutroAction & resolveExploreInteractKey handle canonical codes, empty-code fallbacks, and fail closed on battle-only/hostile keys', () => {
+    expect(resolveExploreConfirmOutroAction('Space')).toBe('wait');
+    expect(resolveExploreConfirmOutroAction('Enter')).toBe('interact');
+    expect(resolveExploreConfirmOutroAction('NumpadEnter')).toBe('interact');
+    expect(resolveExploreConfirmOutroAction('', ' ')).toBe('wait');
+    expect(resolveExploreConfirmOutroAction(undefined, 'Enter')).toBe('interact');
+    expect(resolveExploreConfirmOutroAction(null, ' ')).toBe('wait');
+
+    // Mismatched non-empty code must NOT fall back to key
+    expect(resolveExploreConfirmOutroAction('KeyJ', ' ')).toBeNull();
+    expect(resolveExploreConfirmOutroAction('KeyW', 'Enter')).toBeNull();
+    expect(resolveExploreConfirmOutroAction('KeyE', 'Enter')).toBeNull();
+    for (const battleOnly of [
+      'KeyJ',
+      'KeyK',
+      'KeyL',
+      'KeyP',
+      'KeyF',
+      'Tab',
+      'KeyQ',
+      'Digit1',
+      'Digit2',
+      'Digit3',
+      'Numpad1',
+      'Numpad2',
+      'Numpad3',
+      'KeyI',
+      '__proto__',
+      'constructor',
+      'toString',
+    ]) {
+      expect(resolveExploreConfirmOutroAction(battleOnly), `${battleOnly} -> null`).toBeNull();
+    }
+    expect(resolveExploreConfirmOutroAction(null, null)).toBeNull();
+    expect(resolveExploreConfirmOutroAction({}, {})).toBeNull();
+
+    // resolveExploreInteractKey
+    expect(resolveExploreInteractKey('KeyE')).toBe(true);
+    expect(resolveExploreInteractKey('', 'e')).toBe(true);
+    expect(resolveExploreInteractKey('', 'E')).toBe(true);
+    expect(resolveExploreInteractKey(undefined, 'e')).toBe(true);
+    expect(resolveExploreInteractKey(null, 'E')).toBe(true);
+    expect(resolveExploreInteractKey('KeyJ', 'e')).toBe(false);
+    expect(resolveExploreInteractKey('Enter', 'e')).toBe(false);
+    expect(resolveExploreInteractKey('Space', ' ')).toBe(false);
+    expect(resolveExploreInteractKey('__proto__', 'e')).toBe(false);
+    expect(resolveExploreInteractKey('', '__proto__')).toBe(false);
+    expect(resolveExploreInteractKey(null, null)).toBe(false);
+  });
+
+  it('canFastFinishBattleOutroForExploreConfirm enforces impact guard beat, battle-only blocking, strict booleans, throwing getters & revoked Proxy fail-closed', () => {
+    const baseCtx = {
+      isPreview: false,
+      phase: 'explore' as const,
+      isRepeat: false,
+      isBattleEntranceLocked: false,
+      isAnyModalOrPendingChoiceOpen: false,
+      hasActiveBattleOutro: true,
+      outroElapsedSec: BATTLE_OUTRO_CONFIRM_GUARD_SEC,
+      reducedMotion: false,
+      code: 'Enter',
+      key: 'Enter',
+    };
+
+    // Unlocks crisply at >= 0.22s full / >= 0.14s reduced
+    expect(canFastFinishBattleOutroForExploreConfirm(baseCtx)).toBe('interact');
+    expect(
+      canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, code: 'NumpadEnter', key: 'Enter' }),
+    ).toBe('interact');
+    expect(
+      canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, code: 'Space', key: ' ' }),
+    ).toBe('wait');
+    expect(
+      canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, code: '', key: ' ' }),
+    ).toBe('wait');
+    expect(
+      canFastFinishBattleOutroForExploreConfirm({
+        ...baseCtx,
+        reducedMotion: true,
+        outroElapsedSec: BATTLE_OUTRO_CONFIRM_GUARD_REDUCED_SEC,
+      }),
+    ).toBe('interact');
+
+    // Strictly blocked BEFORE impact beat elapses
+    for (const earlyFull of [0, 0.05, 0.14, 0.219]) {
+      expect(
+        canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, outroElapsedSec: earlyFull }),
+        `full elapsed=${earlyFull} must stay blocked`,
+      ).toBeNull();
+    }
+    for (const earlyReduced of [0, 0.05, 0.139]) {
+      expect(
+        canFastFinishBattleOutroForExploreConfirm({
+          ...baseCtx,
+          reducedMotion: true,
+          outroElapsedSec: earlyReduced,
+        }),
+        `reduced elapsed=${earlyReduced} must stay blocked`,
+      ).toBeNull();
+    }
+
+    // Battle-only keys remain blocked even well after impact beat
+    for (const battleKey of [
+      'KeyJ',
+      'KeyK',
+      'KeyL',
+      'KeyP',
+      'KeyF',
+      'Tab',
+      'KeyQ',
+      'Digit1',
+      'Digit2',
+      'Digit3',
+      'Numpad1',
+      'Numpad2',
+      'Numpad3',
+      'KeyI',
+    ]) {
+      expect(
+        canFastFinishBattleOutroForExploreConfirm({
+          ...baseCtx,
+          outroElapsedSec: 0.6,
+          code: battleKey,
+          key: battleKey,
+        }),
+      ).toBeNull();
+    }
+
+    // Non-finite / negative elapsed timers fail closed
+    for (const badElapsed of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0.5, '0.5']) {
+      expect(
+        canFastFinishBattleOutroForExploreConfirm({
+          ...baseCtx,
+          outroElapsedSec: badElapsed as unknown as number,
+        }),
+      ).toBeNull();
+    }
+
+    // Non-boolean coerced fields & wrong phase fail closed
+    const badValues: readonly unknown[] = [undefined, 1, 'yes', 0, '', null, {}];
+    for (const field of [
+      'isPreview',
+      'isRepeat',
+      'isBattleEntranceLocked',
+      'isAnyModalOrPendingChoiceOpen',
+      'hasActiveBattleOutro',
+      'reducedMotion',
+    ] as const) {
+      for (const bad of badValues) {
+        const mutated: Record<string, unknown> = { ...baseCtx, [field]: bad };
+        if (bad === undefined) delete mutated[field];
+        expect(
+          canFastFinishBattleOutroForExploreConfirm(
+            mutated as unknown as Parameters<typeof canFastFinishBattleOutroForExploreConfirm>[0],
+          ),
+          `confirm guard must reject ${field}=${String(bad)}`,
+        ).toBeNull();
+      }
+    }
+    expect(canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, phase: 'battle' })).toBeNull();
+    expect(canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, phase: 'victory' })).toBeNull();
+    expect(canFastFinishBattleOutroForExploreConfirm({ ...baseCtx, phase: 'gameover' })).toBeNull();
+
+    // Throwing getter & revoked Proxy fail closed
+    const hostile = Object.defineProperty({}, 'phase', {
+      get() {
+        throw new Error('hostile');
+      },
+    }) as unknown as Parameters<typeof canFastFinishBattleOutroForExploreConfirm>[0];
+    expect(canFastFinishBattleOutroForExploreConfirm(hostile)).toBeNull();
+
+    const rev = Proxy.revocable(baseCtx, {});
+    rev.revoke();
+    expect(canFastFinishBattleOutroForExploreConfirm(rev.proxy)).toBeNull();
+  });
+
+  it('canFastFinishBattleOutroForPointerClick enforces strict fail-closed guards including non-booleans, throwing getters & revoked Proxy', () => {
+    const valid = {
+      isPreview: false,
+      phase: 'explore' as const,
+      hasActiveBattleOutro: true,
+      isBattleEntranceLocked: false,
+      isAnyModalOrPendingChoiceOpen: false,
+    };
+    expect(canFastFinishBattleOutroForPointerClick(valid)).toBe(true);
+    expect(canFastFinishBattleOutroForPointerClick({ ...valid, isPreview: true })).toBe(false);
+    expect(canFastFinishBattleOutroForPointerClick({ ...valid, phase: 'battle' })).toBe(false);
+    expect(canFastFinishBattleOutroForPointerClick({ ...valid, phase: 'victory' })).toBe(false);
+    expect(canFastFinishBattleOutroForPointerClick({ ...valid, hasActiveBattleOutro: false })).toBe(false);
+    expect(canFastFinishBattleOutroForPointerClick({ ...valid, isBattleEntranceLocked: true })).toBe(false);
+    expect(canFastFinishBattleOutroForPointerClick({ ...valid, isAnyModalOrPendingChoiceOpen: true })).toBe(
+      false,
+    );
+
+    const badValues: readonly unknown[] = [undefined, 1, 'yes', 0, '', null, {}];
+    for (const field of [
+      'isPreview',
+      'hasActiveBattleOutro',
+      'isBattleEntranceLocked',
+      'isAnyModalOrPendingChoiceOpen',
+    ] as const) {
+      for (const bad of badValues) {
+        const mutated: Record<string, unknown> = { ...valid, [field]: bad };
+        if (bad === undefined) delete mutated[field];
+        expect(
+          canFastFinishBattleOutroForPointerClick(
+            mutated as unknown as Parameters<typeof canFastFinishBattleOutroForPointerClick>[0],
+          ),
+          `pointer guard must reject ${field}=${String(bad)}`,
+        ).toBe(false);
+      }
+    }
+
+    const rev = Proxy.revocable(valid, {});
+    rev.revoke();
+    expect(canFastFinishBattleOutroForPointerClick(rev.proxy)).toBe(false);
+  });
+});
+
+// =============================================================================
+// 2. End-to-End ExploreScene Battle-Victory Outro Snappiness & Feel Tests
+// =============================================================================
+
+describe('[R166-Play-OutroFeel] ExploreScene victory outro early-dismiss & input feel', () => {
+  it('blocks Space/Enter/NumpadEnter during the 220ms (140ms reduced) killing-blow anti-bleed beat, then cleanly fast-finishes & executes wait/interact while keeping battle-only keys & repeats strictly blocked', () => {
+    installTestEnv('?seed=16602');
+    const uiContainer = new FakeEl('div');
+    const scene = new ExploreScene({
+      uiContainer: uiContainer as unknown as HTMLElement,
+    }) as unknown as ExploreSceneR166Access;
+
+    try {
+      scene.create();
+      const lethal3 = makeLethalBattleState(16602, { partyCount: 3 });
+
+      // Part A: Full motion — blocked at 0ms & 150ms, unlocked at 250ms (>= 220ms) for Space / Enter / NumpadEnter / empty-code
+      const confirmCases: ReadonlyArray<{
+        readonly label: string;
+        readonly makeEv: () => ReturnType<typeof makeKey>;
+        readonly expectedAction: 'wait' | 'interact';
+      }> = [
+        { label: 'Space -> wait', makeEv: () => makeKey('Space', { key: ' ' }), expectedAction: 'wait' },
+        { label: 'empty-code Space -> wait', makeEv: () => makeKey('', { key: ' ' }), expectedAction: 'wait' },
+        { label: 'Enter -> interact', makeEv: () => makeKey('Enter', { key: 'Enter' }), expectedAction: 'interact' },
+        { label: 'NumpadEnter -> interact', makeEv: () => makeKey('NumpadEnter', { key: 'Enter' }), expectedAction: 'interact' },
+        { label: 'empty-code Enter -> interact', makeEv: () => makeKey('', { key: 'Enter' }), expectedAction: 'interact' },
+      ];
+
+      for (const tc of confirmCases) {
+        scene.reducedMotion = false;
+        scene.reducedStimulus = false;
+        scene.runState = lethal3;
+        scene.refreshViewModel();
+        scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+
+        expect(scene.runState!.phase).toBe('explore');
+        expect(scene.battleOutroRemainingSec).toBeCloseTo(0.74, 4);
+        expect(scene.battleOutroElapsedSec).toBe(0);
+        const tickAtKill = scene.runState!.tick;
+
+        // 1. At 0ms and 150ms (< 220ms): confirm key MUST stay blocked (anti-bleed)
+        const early0 = tc.makeEv();
+        scene.onKeyDown(early0.event);
+        expect(early0.isDefaultPrevented(), `${tc.label} @0ms preventDefault`).toBe(true);
+        expect(scene.battleOutroRemainingSec, `${tc.label} @0ms preserves outro`).toBeGreaterThan(0.5);
+        expect(scene.runState!.tick).toBe(tickAtKill);
+
+        const t150 = advanceMs(scene, 150, 1000);
+        expect(scene.battleOutroElapsedSec).toBeCloseTo(0.15, 4);
+        const early150 = tc.makeEv();
+        scene.onKeyDown(early150.event);
+        expect(early150.isDefaultPrevented(), `${tc.label} @150ms preventDefault`).toBe(true);
+        expect(scene.battleOutroRemainingSec, `${tc.label} @150ms preserves outro`).toBeGreaterThan(0.5);
+        expect(scene.runState!.tick).toBe(tickAtKill);
+
+        // 2. Advance +100ms -> elapsed = 250ms (>= 220ms):
+        advanceMs(scene, 100, t150);
+        expect(scene.battleOutroElapsedSec).toBeCloseTo(0.25, 4);
+        expect(scene.battleOutroRemainingSec).toBeCloseTo(0.49, 4);
+
+        // Repeat confirm key MUST STILL stay blocked even after 250ms
+        const rep = makeKey(tc.makeEv().event.code, {
+          key: tc.makeEv().event.key,
+          repeat: true,
+        });
+        scene.onKeyDown(rep.event);
+        expect(scene.battleOutroRemainingSec, `${tc.label} repeat stays blocked`).toBeGreaterThan(0.4);
+        expect(scene.runState!.tick).toBe(tickAtKill);
+
+        // Battle-only keys MUST STILL stay blocked even after 250ms
+        for (const battleCode of [
+          'KeyJ',
+          'KeyK',
+          'KeyL',
+          'KeyP',
+          'KeyF',
+          'Tab',
+          'KeyQ',
+          'Digit1',
+          'Digit2',
+          'Digit3',
+          'Numpad1',
+          'Numpad2',
+          'Numpad3',
+          'KeyI',
+        ]) {
+          scene.onKeyDown(makeKey(battleCode).event);
+          expect(scene.battleOutroRemainingSec, `${battleCode} stays blocked @250ms`).toBeGreaterThan(0.4);
+          expect(scene.runState!.party.activeIndex).toBe(0);
+          expect(scene.runState!.tick).toBe(tickAtKill);
+        }
+
+        // Fresh confirm key at 250ms cleanly fast-finishes outro, flushes boss victory ceremony, restores minimap, & executes!
+        let victoryFlushed = false;
+        scene.pendingBossCeremonies.push({
+          isVictoryCeremony: true,
+          remainingSec: 0.4,
+          run: () => {
+            victoryFlushed = true;
+          },
+        });
+        const minimapPanel = uiContainer.findByClass('nc-minimap-panel');
+        expect(minimapPanel?.hidden).toBe(true);
+
+        const dispatchSpy = vi.spyOn(scene, 'dispatch');
+        const fresh = tc.makeEv();
+        scene.onKeyDown(fresh.event);
+        expect(fresh.isDefaultPrevented(), `${tc.label} @250ms preventDefault`).toBe(true);
+        expect(dispatchSpy, `${tc.label} dispatches exact explore action`).toHaveBeenCalledWith(
+          { type: tc.expectedAction },
+          false,
+          0,
+        );
+        dispatchSpy.mockRestore();
+        expect(scene.battleOutroRemainingSec, `${tc.label} @250ms clears outro`).toBe(0);
+        expect(scene.battleOutroElapsedSec, `${tc.label} @250ms resets elapsed`).toBe(0);
+        expect(scene.battleOutroView, `${tc.label} @250ms clears outroView`).toBeNull();
+        expect(victoryFlushed, `${tc.label} @250ms flushes victory ceremony`).toBe(true);
+        expect(scene.canInteractWithExploreStage()).toBe(true);
+        expect(minimapPanel?.hidden).toBe(false);
+        expect(scene.runState!.tick).toBe(tickAtKill + 1);
+      }
+
+      // Part B: Standing on stairs — Enter at 0ms does NOT descend, Enter at 250ms fast-finishes outro AND descends floor!
+      {
+        const lethalOnStairs = makeLethalBattleState(16602, { onStairs: true });
+        scene.reducedMotion = false;
+        scene.runState = lethalOnStairs;
+        scene.refreshViewModel();
+        scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+        const floorAtKill = scene.runState!.floor;
+
+        scene.onKeyDown(makeKey('Enter', { key: 'Enter' }).event);
+        expect(scene.runState!.floor).toBe(floorAtKill);
+        expect(scene.battleOutroRemainingSec).toBeGreaterThan(0.5);
+
+        advanceMs(scene, 250, 2000);
+        scene.onKeyDown(makeKey('Enter', { key: 'Enter' }).event);
+        expect(scene.battleOutroRemainingSec).toBe(0);
+        expect(scene.runState!.floor).toBe(floorAtKill + 1);
+      }
+
+      // Part C: Reduced motion unlocks confirm fast-finish at 150ms (>= 140ms) while still blocking at 100ms
+      {
+        scene.reducedMotion = true;
+        scene.reducedStimulus = true;
+        scene.runState = lethal3;
+        scene.refreshViewModel();
+        scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+        expect(scene.battleOutroRemainingSec).toBeGreaterThanOrEqual(0.42);
+        expect(scene.battleOutroRemainingSec).toBeLessThanOrEqual(0.5);
+        const tickAtKill = scene.runState!.tick;
+
+        const t100 = advanceMs(scene, 100, 3000);
+        scene.onKeyDown(makeKey('Space', { key: ' ' }).event);
+        expect(scene.battleOutroRemainingSec).toBeGreaterThan(0.25);
+        expect(scene.runState!.tick).toBe(tickAtKill);
+
+        advanceMs(scene, 50, t100);
+        scene.onKeyDown(makeKey('Space', { key: ' ' }).event);
+        expect(scene.battleOutroRemainingSec).toBe(0);
+        expect(scene.battleOutroElapsedSec).toBe(0);
+        expect(scene.runState!.tick).toBe(tickAtKill + 1);
+      }
+
+      // Part D: Extended staged-pact outro (1.18s) also unlocks at 250ms and clears boundOutroUnitIds
+      {
+        scene.reducedMotion = false;
+        scene.reducedStimulus = false;
+        scene.runState = lethal3;
+        scene.refreshViewModel();
+        scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+        scene.battleOutroRemainingSec = 1.18;
+        scene.boundOutroUnitIds.add('foe_pacted_9');
+        const tickAtKill = scene.runState!.tick;
+
+        advanceMs(scene, 250, 4000);
+        scene.onKeyDown(makeKey('Space', { key: ' ' }).event);
+        expect(scene.battleOutroRemainingSec).toBe(0);
+        expect(scene.battleOutroView).toBeNull();
+        expect(scene.boundOutroUnitIds.size).toBe(0);
+        expect(scene.runState!.tick).toBe(tickAtKill + 1);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('primary stage canvas click cleanly fast-finishes active or orphaned battle outro in place (0 ticks, 0 blind movement, minimap restored, victory ceremony flushed) while strictly obeying modal/phase/button guards', () => {
+    installTestEnv('?seed=16603');
+    const uiContainer = new FakeEl('div');
+    const scene = new ExploreScene({
+      uiContainer: uiContainer as unknown as HTMLElement,
+    }) as unknown as ExploreSceneR166Access;
+
+    try {
+      scene.create();
+      const mockCanvas = { tagName: 'CANVAS' };
+      scene.game = { canvas: mockCanvas };
+      const stopSfxSpy = vi.fn();
+      scene.audio = { stopAllSfx: stopSfxSpy };
+
+      const lethal = makeLethalBattleState(16603);
+      scene.runState = lethal;
+      scene.refreshViewModel();
+      scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+
+      expect(scene.runState!.phase).toBe('explore');
+      expect(scene.battleOutroRemainingSec).toBeCloseTo(0.74, 4);
+      expect(scene.battleOutroView).not.toBeNull();
+      expect(scene.canInteractWithExploreStage()).toBe(false);
+
+      const minimapPanel = uiContainer.findByClass('nc-minimap-panel');
+      const hudRoot = uiContainer.findByClass('nc-hud');
+      expect(minimapPanel?.hidden).toBe(true);
+      expect(hudRoot?.dataset.battleOutro).toBe('true');
+
+      const posBefore = { ...scene.runState!.dungeon.playerPos };
+      const tickBefore = scene.runState!.tick;
+      const hashBefore = stateHash(scene.runState!);
+
+      // 1. Right-click and non-canvas DOM clicks must NOT dismiss outro
+      scene.handleStagePointerDown({ x: 640, y: 360, button: 2, event: { target: mockCanvas } });
+      expect(scene.battleOutroRemainingSec).toBeCloseTo(0.74, 4);
+
+      scene.handleStagePointerDown({ x: 640, y: 360, button: 0, event: { target: { tagName: 'BUTTON' } } });
+      expect(scene.battleOutroRemainingSec).toBeCloseTo(0.74, 4);
+
+      // 2. Primary canvas left-click immediately dismisses outro in place with 0 ticks / 0 movement
+      let nonBossStopCountBefore = stopSfxSpy.mock.calls.length;
+      scene.handleStagePointerDown({ x: 640, y: 360, button: 0, event: { target: mockCanvas } });
+      expect(scene.battleOutroRemainingSec).toBe(0);
+      expect(scene.battleOutroElapsedSec).toBe(0);
+      expect(scene.battleOutroView).toBeNull();
+      expect(scene.boundOutroUnitIds.size).toBe(0);
+      expect(scene.canInteractWithExploreStage()).toBe(true);
+      expect(minimapPanel?.hidden).toBe(false);
+      expect(hudRoot?.dataset.battleOutro).toBeUndefined();
+      expect(scene.runState!.dungeon.playerPos).toEqual(posBefore);
+      expect(scene.runState!.tick).toBe(tickBefore);
+      expect(stateHash(scene.runState!)).toBe(hashBefore);
+      expect(stopSfxSpy.mock.calls.length).toBeGreaterThan(nonBossStopCountBefore);
+
+      // 3. Boss victory ceremony is FLUSHED & boss audio/director preserved on stage-click dismiss
+      scene.runState = lethal;
+      scene.refreshViewModel();
+      scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+      let bossVictoryFlushed = false;
+      scene.pendingBossCeremonies.push({
+        isVictoryCeremony: true,
+        remainingSec: 0.4,
+        run: () => {
+          bossVictoryFlushed = true;
+        },
+      });
+      const resetSpy = vi.spyOn(scene.bossStageDirector, 'reset');
+      stopSfxSpy.mockClear();
+      scene.handleStagePointerDown({ x: 640, y: 360, button: 0, event: { target: mockCanvas } });
+      expect(bossVictoryFlushed).toBe(true);
+      expect(scene.battleOutroRemainingSec).toBe(0);
+      expect(resetSpy).not.toHaveBeenCalled();
+      expect(stopSfxSpy).not.toHaveBeenCalled();
+
+      // 4. Orphaned battleOutroView (remainingSec === 0) is also cleaned by canvas click
+      scene.battleOutroView = { turn: 1 } as unknown as BattleView;
+      scene.battleOutroRemainingSec = 0;
+      expect(scene.canInteractWithExploreStage()).toBe(false);
+      scene.handleStagePointerDown({ x: 640, y: 360, button: 0, event: { target: mockCanvas } });
+      expect(scene.battleOutroView).toBeNull();
+      expect(scene.canInteractWithExploreStage()).toBe(true);
+
+      // 5. Blocked whenever modal/pending offer/preview/non-explore is active
+      const cleanState = scene.runState!;
+      const cleanOutro = { turn: 1 } as unknown as BattleView;
+      const blockers: ReadonlyArray<{ readonly name: string; readonly setup: () => () => void }> = [
+        {
+          name: 'pendingBattleReward',
+          setup: () => {
+            scene.runState = {
+              ...cleanState,
+              battleRewardMode: true,
+              pendingBattleReward: {
+                encounterId: 'enc_b',
+                source: 'boss',
+                relicIds: [CONTENT_PACK.relics[0]!.id],
+              },
+            };
+            return () => {};
+          },
+        },
+        {
+          name: 'codexModal open',
+          setup: () => {
+            const orig = scene.codexModal;
+            scene.codexModal = { isOpen: () => true };
+            return () => {
+              scene.codexModal = orig;
+            };
+          },
+        },
+        {
+          name: 'isPreview === true',
+          setup: () => {
+            scene.isPreview = true;
+            return () => {
+              scene.isPreview = false;
+            };
+          },
+        },
+        {
+          name: 'phase === victory',
+          setup: () => {
+            scene.runState = { ...cleanState, phase: 'victory' };
+            return () => {};
+          },
+        },
+      ];
+      for (const b of blockers) {
+        scene.runState = cleanState;
+        scene.battleOutroView = cleanOutro;
+        scene.battleOutroRemainingSec = 0.6;
+        const undo = b.setup();
+        try {
+          scene.handleStagePointerDown({ x: 640, y: 360, button: 0, event: { target: mockCanvas } });
+          expect(scene.battleOutroRemainingSec, `${b.name} blocks canvas dismiss`).toBe(0.6);
+          expect(scene.battleOutroView, `${b.name} keeps outroView`).toBe(cleanOutro);
+        } finally {
+          undo();
+        }
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('KeyE & empty-code "e"/"E" fast-finish battle outro immediately and buffer cleanly behind queued killing blow / flee with latest-wins mutual exclusion and full lifecycle resets', () => {
+    installTestEnv('?seed=16604');
+    const uiContainer = new FakeEl('div');
+    const scene = new ExploreScene({
+      uiContainer: uiContainer as unknown as HTMLElement,
+    }) as unknown as ExploreSceneR166Access;
+
+    try {
+      scene.create();
+
+      // 1. Immediate KeyE & empty-code 'e'/'E' fast-finish outro at t=0ms and descend stairs
+      for (const evSpec of [
+        { label: 'KeyE', ev: () => makeKey('KeyE', { key: 'e' }) },
+        { label: 'empty-code e', ev: () => makeKey('', { key: 'e' }) },
+        { label: 'empty-code E', ev: () => makeKey('', { key: 'E' }) },
+      ]) {
+        const lethalOnStairs = makeLethalBattleState(16604, { onStairs: true });
+        scene.runState = lethalOnStairs;
+        scene.refreshViewModel();
+        scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+        expect(scene.battleOutroRemainingSec).toBeCloseTo(0.74, 4);
+        const floorBefore = scene.runState!.floor;
+
+        // repeat: true must NOT dismiss or interact
+        const rep = makeKey(evSpec.ev().event.code, { key: evSpec.ev().event.key, repeat: true });
+        scene.onKeyDown(rep.event);
+        expect(scene.battleOutroRemainingSec, `${evSpec.label} repeat stays blocked`).toBeGreaterThan(0.5);
+        expect(scene.runState!.floor).toBe(floorBefore);
+
+        const fresh = evSpec.ev();
+        scene.onKeyDown(fresh.event);
+        expect(fresh.isDefaultPrevented(), `${evSpec.label} preventDefault`).toBe(true);
+        expect(scene.battleOutroRemainingSec, `${evSpec.label} clears outro`).toBe(0);
+        expect(scene.runState!.floor, `${evSpec.label} descends stairs`).toBe(floorBefore + 1);
+      }
+
+      // 2. Queued killing blow during 180ms cadence + immediate KeyE -> cadence flush kills AND executes interact (descends stairs, 0 swallowed keys!)
+      {
+        const lethalOnStairs = makeLethalBattleState(16604, { onStairs: true });
+        const floorBefore = lethalOnStairs.floor;
+        scene.runState = lethalOnStairs;
+        scene.battleEntrance.reset();
+        scene.refreshViewModel();
+        scene.battleTurnCadenceRemainingSec = 0.08;
+        scene.deferredBattleTurnAction = { kind: 'skill', skillIndex: 0 };
+
+        const kE = makeKey('', { key: 'e' });
+        scene.onKeyDown(kE.event);
+        expect(kE.isDefaultPrevented()).toBe(true);
+        expect(scene.pendingPostBattleExitMoveDir).toBe('interact');
+
+        scene.update(2050, 50);
+        scene.update(2100, 50);
+        expect(scene.runState!.phase).toBe('explore');
+        expect(scene.battleOutroRemainingSec).toBe(0);
+        expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+        expect(scene.runState!.floor).toBe(floorBefore + 1);
+      }
+
+      // 3. Latest-wins mutual exclusion (KeyD -> KeyE -> KeyA) & all lifecycle resets
+      {
+        const battle3 = makeLethalBattleState(16604, { partyCount: 3 });
+        scene.runState = battle3;
+        scene.battleEntrance.reset();
+        scene.refreshViewModel();
+        scene.battleTurnCadenceRemainingSec = 0.08;
+        scene.deferredBattleTurnAction = { kind: 'skill', skillIndex: 0 };
+
+        scene.onKeyDown(makeKey('KeyD').event);
+        expect(scene.pendingPostBattleExitMoveDir).toBe('right');
+
+        scene.onKeyDown(makeKey('KeyE').event);
+        expect(scene.pendingPostBattleExitMoveDir).toBe('interact');
+
+        scene.onKeyDown(makeKey('KeyA').event);
+        expect(scene.pendingPostBattleExitMoveDir).toBe('left');
+
+        // Lifecycle clears: Escape, blur, switch overwrite, clearDeferred, clearBuffered, clearBufferedAndArmBossSkipGuard
+        scene.onKeyDown(makeKey('KeyE').event);
+        expect(scene.pendingPostBattleExitMoveDir).toBe('interact');
+        scene.onKeyDown(makeKey('Escape').event);
+        expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+
+        scene.battleTurnCadenceRemainingSec = 0.08;
+        scene.deferredBattleTurnAction = { kind: 'skill', skillIndex: 0 };
+        scene.onKeyDown(makeKey('KeyE').event);
+        expect(scene.pendingPostBattleExitMoveDir).toBe('interact');
+        scene.handleWindowBlur();
+        expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+
+        scene.battleTurnCadenceRemainingSec = 0.08;
+        scene.deferredBattleTurnAction = { kind: 'skill', skillIndex: 0 };
+        scene.onKeyDown(makeKey('KeyE').event);
+        scene.dispatchOrDeferInteractiveBattleAction({ kind: 'switch', memberIndex: 1 });
+        expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+
+        scene.bufferedBattleEntranceAction = { kind: 'flee' };
+        scene.onKeyDown(makeKey('KeyE').event);
+        expect(scene.pendingPostBattleExitMoveDir).toBe('interact');
+        scene.clearBufferedBattleEntranceAction();
+        expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+
+        scene.bufferedBattleEntranceAction = { kind: 'flee' };
+        scene.onKeyDown(makeKey('KeyE').event);
+        expect(scene.pendingPostBattleExitMoveDir).toBe('interact');
+        scene.clearBufferedAndArmBossSkipGuard();
+        expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+      }
+
+      // 4. Boss killing blow with pendingBattleReward discards buffered KeyE (reward modal blocks explore interact)
+      {
+        const bossLethal = makeLethalBattleState(16604, { withBattleReward: true, onStairs: true });
+        const floorBefore = bossLethal.floor;
+        scene.runState = { ...bossLethal, battleRewardMode: true };
+        scene.battleEntrance.reset();
+        scene.refreshViewModel();
+        scene.battleTurnCadenceRemainingSec = 0.08;
+        scene.deferredBattleTurnAction = { kind: 'skill', skillIndex: 0 };
+
+        scene.onKeyDown(makeKey('KeyE').event);
+        expect(scene.pendingPostBattleExitMoveDir).toBe('interact');
+        scene.update(4050, 50);
+        scene.update(4100, 50);
+        expect(scene.runState!.phase).toBe('explore');
+        expect(scene.runState!.pendingBattleReward).not.toBeNull();
+        expect(scene.runState!.floor).toBe(floorBefore);
+        expect(scene.pendingPostBattleExitMoveDir).toBeNull();
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('preserves bare prototype stub safety, zero NaN battleOutroElapsedSec, zero dtSec<=0 drift, and isBattleOutroBlockedKey contract', () => {
+    installTestEnv('?seed=16605');
+    // Existing isBattleOutroBlockedKey contract remains 100% intact
+    for (const blocked of ['Space', 'Enter', 'NumpadEnter', 'KeyJ', 'KeyK', 'KeyL', 'KeyP', 'KeyF', 'Tab', 'KeyQ', 'Digit1', 'Digit2', 'Digit3']) {
+      expect(isBattleOutroBlockedKey(blocked)).toBe(true);
+    }
+
+    // Bare Object.create(ExploreScene.prototype) stub safety
+    const lethal = makeLethalBattleState(16605);
+    const postKill = step(lethal, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const stub = Object.create(ExploreScene.prototype) as Record<string, unknown>;
+    stub['runState'] = postKill;
+    stub['battleOutroRemainingSec'] = 0.5;
+    // Deliberately leave battleOutroElapsedSec, vfx, audio, bossStageDirector undefined!
+    expect(() =>
+      (stub['onKeyDown'] as (ev: KeyboardEvent) => void)(makeKey('Space', { key: ' ' }).event),
+    ).not.toThrow();
+    expect(() =>
+      (stub['dismissActiveBattleOutroInPlace'] as () => void)(),
+    ).not.toThrow();
+    expect(Number.isNaN(stub['battleOutroElapsedSec'])).toBe(false);
+
+    // dtSec <= 0 must NOT advance battleOutroElapsedSec
+    const uiContainer = new FakeEl('div');
+    const scene = new ExploreScene({
+      uiContainer: uiContainer as unknown as HTMLElement,
+    }) as unknown as ExploreSceneR166Access;
+    try {
+      scene.create();
+      scene.runState = lethal;
+      scene.refreshViewModel();
+      scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+      expect(scene.battleOutroElapsedSec).toBe(0);
+      scene.update(1000, 0);
+      scene.update(1000, -16);
+      scene.update(1000, Number.NaN);
+      expect(scene.battleOutroElapsedSec).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 3. Static Hygiene & Protected ExploreScene Anchor Guard
+// =============================================================================
+
+describe('[R166-Play-OutroFeel] Static hygiene & protected anchor guard', () => {
+  it('maintains zero star chars, zero forbidden terms, zero redlines, and all ExploreScene protected static-window anchors', () => {
+    const helpersSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/scenes/exploreSceneHelpers.ts'),
+      'utf8',
+    );
+    const sceneSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+      'utf8',
+    );
+    const testSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'tests/r166-play-battle-outro-snappiness.test.ts'),
+      'utf8',
+    );
+
+    const literalStar = '\u2605';
+    for (const [name, src] of [
+      ['exploreSceneHelpers.ts', helpersSrc],
+      ['ExploreScene.ts', sceneSrc],
+      ['r166-play-battle-outro-snappiness.test.ts', testSrc],
+    ] as const) {
+      expect(src, `${name} zero star char`).not.toContain(literalStar);
+      expect(findForbiddenTerm(src), `${name} zero forbidden term`).toBeNull();
+    }
+
+    const dStart = sceneSrc.indexOf('private dispatch(');
+    const bClear = sceneSrc.indexOf('this.boundOutroUnitIds.clear();', dStart);
+    expect(dStart).toBeGreaterThan(-1);
+    expect(bClear - dStart).toBeLessThanOrEqual(470);
+
+    const fDef = sceneSrc.indexOf('this.flushDeferredBattleTurnAction();');
+    const fShr = sceneSrc.indexOf("typeof this.shrineOfferModal?.isOpen === 'function'", fDef);
+    expect(fDef).toBeGreaterThan(0);
+    expect(fShr - fDef).toBeLessThanOrEqual(700);
+
+    const rStart = sceneSrc.indexOf("if (input.type === 'restart' || descended)");
+    const rClear = sceneSrc.indexOf('this.railSpriteCache.clear();', rStart);
+    expect(rStart).toBeGreaterThan(0);
+    expect(rClear - rStart).toBeLessThanOrEqual(1400);
+  });
+});
+
+// =============================================================================
+// 4. [R166-Play-OutroFeel] R2 Red-Team Hardening Guards (692b0bb1 P1-1/P1-2/P2-3/P2-4)
+// =============================================================================
+
+describe('[R166-Play-OutroFeel] R2 Red-Team hardening (692b0bb1)', () => {
+  it('[P1-1] shouldPreserveBossVictoryOnOutroDismiss fails closed without throwing on revoked Proxies & sparse arrays across all 3 arguments', () => {
+    const revArr1 = Proxy.revocable([{ isVictoryCeremony: true }], {});
+    revArr1.revoke();
+    const revArr2 = Proxy.revocable([{ type: 'boss_defeated' }], {});
+    revArr2.revoke();
+    const revBoss = Proxy.revocable({ hp: 0, maxHp: 100 }, {});
+    revBoss.revoke();
+
+    expect(() =>
+      shouldPreserveBossVictoryOnOutroDismiss(revArr1.proxy, revArr2.proxy, revBoss.proxy),
+    ).not.toThrow();
+    expect(shouldPreserveBossVictoryOnOutroDismiss(revArr1.proxy, revArr2.proxy, revBoss.proxy)).toBe(
+      false,
+    );
+
+    // Individual revoked positions never crash and still allow valid remaining positions to return true
+    expect(shouldPreserveBossVictoryOnOutroDismiss(revArr1.proxy, [], null)).toBe(false);
+    expect(shouldPreserveBossVictoryOnOutroDismiss([], revArr2.proxy, null)).toBe(false);
+    expect(shouldPreserveBossVictoryOnOutroDismiss([], [], revBoss.proxy)).toBe(false);
+    expect(
+      shouldPreserveBossVictoryOnOutroDismiss(
+        revArr1.proxy,
+        [{ type: 'boss_defeated' }],
+        revBoss.proxy,
+      ),
+    ).toBe(true);
+
+    // Sparse huge array stays O(cap) and does not throw
+    const sparse = new Array(10_000_000);
+    expect(shouldPreserveBossVictoryOnOutroDismiss(sparse, sparse, null)).toBe(false);
+  });
+
+  it('[P1-2] resolveBattleOutroKeyDecision & resolveBattleOutroKeyPress read ctx fields strictly once (no TOCTOU), fail closed on isPreview/hasActiveBattleOutro/read-errors, and guard non-function/throwing isBlockedOutroKey', () => {
+    // 1. Single-read TOCTOU guard: code & key must each be read strictly ONCE
+    let codeReads = 0;
+    let keyReads = 0;
+    const toctouCtx = {
+      isPreview: false,
+      phase: 'explore' as const,
+      isRepeat: false,
+      isBattleEntranceLocked: false,
+      isAnyModalOrPendingChoiceOpen: false,
+      hasActiveBattleOutro: true,
+      outroElapsedSec: 0.3,
+      reducedMotion: false,
+      get code() {
+        codeReads += 1;
+        return codeReads === 1 ? 'KeyJ' : 'Space';
+      },
+      get key() {
+        keyReads += 1;
+        return keyReads === 1 ? 'j' : ' ';
+      },
+    };
+    const toctouRes = resolveBattleOutroKeyDecision(toctouCtx, isBattleOutroBlockedKey);
+    expect(toctouRes).toBe('block');
+    expect(codeReads).toBe(1);
+    expect(keyReads).toBe(1);
+
+    // 2. Fail closed (null) when isPreview !== false or hasActiveBattleOutro !== true
+    const baseCtx = {
+      isPreview: false,
+      phase: 'explore' as const,
+      isRepeat: false,
+      isBattleEntranceLocked: false,
+      isAnyModalOrPendingChoiceOpen: false,
+      hasActiveBattleOutro: true,
+      outroElapsedSec: 0.05,
+      reducedMotion: false,
+      code: 'Space',
+      key: ' ',
+    };
+    expect(
+      resolveBattleOutroKeyDecision({ ...baseCtx, hasActiveBattleOutro: false }, isBattleOutroBlockedKey),
+    ).toBeNull();
+    expect(
+      resolveBattleOutroKeyDecision({ ...baseCtx, isPreview: true }, isBattleOutroBlockedKey),
+    ).toBeNull();
+
+    // 3. Throwing code/key getter (SCENE_PROP_READ_FAILED) fails closed to null
+    const throwingCodeCtx = {
+      ...baseCtx,
+      get code(): string {
+        throw new Error('boom code');
+      },
+    };
+    expect(resolveBattleOutroKeyDecision(throwingCodeCtx, isBattleOutroBlockedKey)).toBeNull();
+
+    const throwingKeyCtx = {
+      ...baseCtx,
+      code: '',
+      get key(): string {
+        throw new Error('boom key');
+      },
+    };
+    expect(resolveBattleOutroKeyDecision(throwingKeyCtx, isBattleOutroBlockedKey)).toBeNull();
+
+    // 4. Null / non-function / throwing / non-boolean isBlockedOutroKey never throws
+    expect(() =>
+      resolveBattleOutroKeyDecision(
+        { ...baseCtx, code: 'KeyJ', key: 'j' },
+        null as unknown as (c: string) => boolean,
+      ),
+    ).not.toThrow();
+    expect(
+      resolveBattleOutroKeyDecision(
+        { ...baseCtx, code: 'KeyJ', key: 'j' },
+        null as unknown as (c: string) => boolean,
+      ),
+    ).toBeNull();
+    expect(
+      resolveBattleOutroKeyDecision(
+        { ...baseCtx, code: 'Space', key: ' ' },
+        null as unknown as (c: string) => boolean,
+      ),
+    ).toBe('block');
+    expect(
+      resolveBattleOutroKeyDecision({ ...baseCtx, code: 'KeyJ', key: 'j' }, () => {
+        throw new Error('predicate failed');
+      }),
+    ).toBeNull();
+    // Non-boolean truthy return from predicate must NOT coerce to block
+    expect(
+      resolveBattleOutroKeyDecision(
+        { ...baseCtx, code: 'KeyW', key: 'w' },
+        (() => 'yes') as unknown as (c: string) => boolean,
+      ),
+    ).toBeNull();
+
+    // 5. resolveBattleOutroKeyPress also guards null/throwing isBlockedOutroKey cleanly
+    expect(() =>
+      resolveBattleOutroKeyPress(
+        'explore',
+        false,
+        false,
+        false,
+        0.05,
+        false,
+        'KeyJ',
+        'j',
+        null as unknown as (c: string) => boolean,
+      ),
+    ).not.toThrow();
+    expect(
+      resolveBattleOutroKeyPress('explore', false, false, false, 0.05, false, 'KeyJ', 'j', () => {
+        throw new Error('boom');
+      }),
+    ).toBeNull();
+  });
+
+  it('[P2-3] empty-code Enter/Space on a focused interactive HUD <button> returns early without calling preventDefault() or dispatching to the map', () => {
+    installTestEnv('?seed=16606');
+    const uiContainer = new FakeEl('div');
+    const scene = new ExploreScene({
+      uiContainer: uiContainer as unknown as HTMLElement,
+    }) as unknown as ExploreSceneR166Access;
+
+    try {
+      scene.create();
+      const lethal = makeLethalBattleState(16606);
+      scene.runState = lethal;
+      scene.refreshViewModel();
+      scene.dispatch({ type: 'use_skill', skillIndex: 0 });
+      advanceMs(scene, 250, 1000);
+      expect(scene.battleOutroRemainingSec).toBeGreaterThan(0.3);
+
+      const focusedBtn = new FakeEl('button');
+      const tickBefore = scene.runState!.tick;
+      const outroBefore = scene.battleOutroRemainingSec;
+
+      for (const emptyKey of ['Enter', ' '] as const) {
+        const keySpec = makeKey('', { key: emptyKey });
+        (keySpec.event as unknown as { target: unknown }).target = focusedBtn;
+        scene.onKeyDown(keySpec.event);
+        expect(
+          keySpec.isDefaultPrevented(),
+          `focused button empty-code "${emptyKey}" must NOT preventDefault`,
+        ).toBe(false);
+        expect(scene.runState!.tick, `focused button "${emptyKey}" must NOT dispatch`).toBe(
+          tickBefore,
+        );
+        expect(
+          scene.battleOutroRemainingSec,
+          `focused button "${emptyKey}" must NOT cancel outro`,
+        ).toBeCloseTo(outroBefore, 4);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-4] advanceBattleOutroElapsedSec clamps finite overflow without returning Infinity, and duration helpers check strict === true on boolean flags', () => {
+    // Finite overflow must clamp to prev finite base instead of Infinity
+    const overflowed = advanceBattleOutroElapsedSec(Number.MAX_VALUE, Number.MAX_VALUE);
+    expect(Number.isFinite(overflowed)).toBe(true);
+    expect(overflowed).toBe(Number.MAX_VALUE);
+
+    const normal = advanceBattleOutroElapsedSec(0.1, 0.05);
+    expect(normal).toBeCloseTo(0.15, 6);
+
+    // Truthy non-boolean flags (e.g. 'false', 1, {}) must NOT coerce to true
+    expect(
+      computeBaseBattleOutroDurationSec(
+        'false' as unknown as boolean,
+        'false' as unknown as boolean,
+        'false' as unknown as boolean,
+        'false' as unknown as boolean,
+      ),
+    ).toBe(0.74);
+    expect(
+      computeBaseBattleOutroDurationSec(
+        true,
+        'false' as unknown as boolean,
+        1 as unknown as boolean,
+        {} as unknown as boolean,
+      ),
+    ).toBe(0.82);
+
+    expect(
+      computeCalmBattleOutroClampSec(
+        'false' as unknown as boolean,
+        'false' as unknown as boolean,
+        'false' as unknown as boolean,
+      ),
+    ).toBe(0.56);
+    expect(
+      computeCalmBattleOutroClampSec(
+        true,
+        'false' as unknown as boolean,
+        1 as unknown as boolean,
+      ),
+    ).toBe(0.42);
+  });
+});

@@ -1120,7 +1120,7 @@ describe('[WORLD-AUD-5.5][P2] globalAlpha read/write & finally restoration harde
             grid.lookup,
             grid.cells,
           ),
-        throwSpec: { op: 'stroke', matchAlpha: (a) => a >= callerAlpha * 0.35 && a <= callerAlpha * 0.6 },
+        throwSpec: { op: 'stroke', matchAlpha: (a) => a >= callerAlpha * 0.5 && a <= callerAlpha * 0.66 },
       },
     ];
 

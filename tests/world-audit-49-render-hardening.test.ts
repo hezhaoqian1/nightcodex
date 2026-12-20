@@ -1515,7 +1515,7 @@ describe('[WORLD-AUD-49.2][P1] 4F corrodeTide zero unguarded cell.x/cell.y re-re
           if (
             style.includes(tideAccentMid) ||
             style.includes(CORRODE_TIDE_ABYSS_FILL) ||
-            style.includes('rgba(0, 35, 54') ||
+            style.includes('rgba(0, 32, 72') ||
             style.includes(tideAccentBright) ||
             style.includes('rgba(208, 198, 107') ||
             style.includes('rgba(105, 114, 54')

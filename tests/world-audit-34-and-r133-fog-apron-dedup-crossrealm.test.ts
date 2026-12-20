@@ -1123,8 +1123,8 @@ describe('[WORLD-AUD-34.4][P1] Standalone 2F Mist, 3F Seal Court, and 5F Bell Re
       { label: 'focal [visible, wall]', cells: [focalCell, makeCell(2, 2, { walkable: false, fog: 'visible', marker: 'sanctuary' })] },
       { label: 'focal [visible, throwing fog]', cells: [focalCell, throwingFog] },
       { label: 'focal [visible sanctuary, visible plain non-lattice]', cells: [focalCell, makeCell(2, 2, { fog: 'visible', marker: 'none' })] },
-      { label: 'fractional [visible@2.2, hidden@1.9]', cells: [makeCell(2.2, 2, { marker: 'sanctuary' }), makeCell(1.9, 2, { fog: 'hidden' })] },
-      { label: 'fractional zombie [2.2 sanctuary -> 1.9 hidden -> 2.1 plain]', cells: [makeCell(2.2, 2, { marker: 'sanctuary' }), makeCell(1.9, 2, { fog: 'hidden' }), makeCell(2.1, 2, { marker: 'none' })] },
+      { label: 'exact fractional [visible@2.2, hidden@2.2]', cells: [makeCell(2.2, 2, { marker: 'sanctuary' }), makeCell(2.2, 2, { fog: 'hidden' })] },
+      { label: 'exact fractional zombie [2.2 sanctuary -> 2.2 hidden -> 2.2 plain]', cells: [makeCell(2.2, 2, { marker: 'sanctuary' }), makeCell(2.2, 2, { fog: 'hidden' }), makeCell(2.2, 2, { marker: 'none' })] },
       { label: '-0/+0 lattice [visible(-0,0), hidden(0,-0)]', cells: [makeCell(-0, 0, { fog: 'visible' }), makeCell(0, -0, { fog: 'hidden' })] },
       { label: 'player [visible, hidden]', cells: [makeCell(2, 2), makeCell(2, 2, { fog: 'hidden' })], px: 2, py: 2 },
       { label: 'unlit brazier [visible, hidden]', cells: [makeCell(2, 2), makeCell(2, 2, { fog: 'hidden' })], braziers: [{ x: 2, y: 2, state: 'unlit', turnsRemaining: 0 }] },
@@ -1136,6 +1136,12 @@ describe('[WORLD-AUD-34.4][P1] Standalone 2F Mist, 3F Seal Court, and 5F Bell Re
         `2F standalone ${tc.label} must emit 0 mist draws`,
       ).toBe(0);
     }
+
+    // [R62.1] Distinct fractional sibling [visible@2.2, hidden@1.9] must preserve (2.2, 2)
+    expect(
+      run2f([makeCell(2.2, 2, { marker: 'sanctuary' }), makeCell(1.9, 2, { fog: 'hidden' })]).totalDraws,
+      '2F standalone distinct fractional sibling [visible@2.2, hidden@1.9] must preserve (2.2, 2)',
+    ).toBeGreaterThan(0);
 
     // Reversed [hidden, visible] matches baseline
     expect(run2f([makeCell(2, 2, { fog: 'hidden', marker: 'sanctuary' }), focalCell]).totalDraws).toBe(
@@ -1216,8 +1222,8 @@ describe('[WORLD-AUD-34.4][P1] Standalone 2F Mist, 3F Seal Court, and 5F Bell Re
       { label: 'altar [visible, throwing fog]', cells: [altarCell, throwingFog3f] },
       { label: 'altar [visible altar, visible boss]', cells: [altarCell, makeCell(2, 1, { fog: 'visible', marker: 'boss' })] },
       { label: 'altar [visible altar, visible plain odd-parity]', cells: [altarCell, makeCell(2, 1, { fog: 'visible', marker: 'none' })] },
-      { label: 'fractional [visible@2.2, hidden@1.9]', cells: [makeCell(2.2, 1, { marker: 'altar' }), makeCell(1.9, 1, { fog: 'hidden' })] },
-      { label: 'fractional zombie [2.2 altar -> 1.9 hidden -> 2.1 boss]', cells: [makeCell(2.2, 1, { marker: 'altar' }), makeCell(1.9, 1, { fog: 'hidden' }), makeCell(2.1, 1, { marker: 'boss' })] },
+      { label: 'exact fractional [visible@2.2, hidden@2.2]', cells: [makeCell(2.2, 1, { marker: 'altar' }), makeCell(2.2, 1, { fog: 'hidden' })] },
+      { label: 'exact fractional zombie [2.2 altar -> 2.2 hidden -> 2.2 boss]', cells: [makeCell(2.2, 1, { marker: 'altar' }), makeCell(2.2, 1, { fog: 'hidden' }), makeCell(2.2, 1, { marker: 'boss' })] },
       { label: '-0/+0 [visible(-0,0) altar, hidden(0,-0)]', cells: [makeCell(-0, 0, { marker: 'altar' }), makeCell(0, -0, { fog: 'hidden' })] },
       { label: 'player [visible, hidden]', cells: [makeCell(2, 1), makeCell(2, 1, { fog: 'hidden' })], px: 2, py: 1 },
       {
@@ -1246,6 +1252,12 @@ describe('[WORLD-AUD-34.4][P1] Standalone 2F Mist, 3F Seal Court, and 5F Bell Re
         `3F standalone ${tc.label} must emit 0 draws`,
       ).toBe(0);
     }
+
+    // [R62.1] Distinct fractional sibling [visible@2.2, hidden@1.9] must preserve (2.2, 1)
+    expect(
+      run3f([makeCell(2.2, 1, { marker: 'altar' }), makeCell(1.9, 1, { fog: 'hidden' })]).totalDraws,
+      '3F standalone distinct fractional sibling [visible@2.2, hidden@1.9] must preserve (2.2, 1)',
+    ).toBeGreaterThan(0);
 
     // Verify control for patrol lantern host: when (2, 2) IS visible, flank (3, 2) DOES emit!
     expect(
@@ -1357,8 +1369,8 @@ describe('[WORLD-AUD-34.4][P1] Standalone 2F Mist, 3F Seal Court, and 5F Bell Re
       { label: 'boss [visible, wall]', cells: [bossCell, makeCell(2, 2, { walkable: false, fog: 'visible', marker: 'boss' })] },
       { label: 'boss [visible, throwing fog]', cells: [bossCell, throwingFog5f] },
       { label: 'boss [visible boss, visible plain]', cells: [bossCell, makeCell(2, 2, { fog: 'visible', marker: 'none' })] },
-      { label: 'fractional [visible@2.2, hidden@1.9]', cells: [makeCell(2.2, 2, { marker: 'boss' }), makeCell(1.9, 2, { fog: 'hidden' })] },
-      { label: 'fractional zombie [2.2 boss -> 1.9 hidden -> 2.1 plain]', cells: [makeCell(2.2, 2, { marker: 'boss' }), makeCell(1.9, 2, { fog: 'hidden' }), makeCell(2.1, 2, { marker: 'none' })] },
+      { label: 'exact fractional [visible@2.2, hidden@2.2]', cells: [makeCell(2.2, 2, { marker: 'boss' }), makeCell(2.2, 2, { fog: 'hidden' })] },
+      { label: 'exact fractional zombie [2.2 boss -> 2.2 hidden -> 2.2 plain]', cells: [makeCell(2.2, 2, { marker: 'boss' }), makeCell(2.2, 2, { fog: 'hidden' }), makeCell(2.2, 2, { marker: 'none' })] },
       { label: '-0/+0 [visible(-0,0) boss, hidden(0,-0)]', cells: [makeCell(-0, 0, { marker: 'boss' }), makeCell(0, -0, { fog: 'hidden' })] },
       { label: 'player [visible, hidden]', cells: [makeCell(2, 2), makeCell(2, 2, { fog: 'hidden' })], px: 2, py: 2 },
     ];
@@ -1369,6 +1381,12 @@ describe('[WORLD-AUD-34.4][P1] Standalone 2F Mist, 3F Seal Court, and 5F Bell Re
         `5F standalone ${tc.label} must emit 0 strokes`,
       ).toBe(0);
     }
+
+    // [R62.1] Distinct fractional sibling [visible@2.2, hidden@1.9] must preserve (2.2, 2)
+    expect(
+      run5f([makeCell(2.2, 2, { marker: 'boss' }), makeCell(1.9, 2, { fog: 'hidden' })]).strokes,
+      '5F standalone distinct fractional sibling [visible@2.2, hidden@1.9] must preserve (2.2, 2)',
+    ).toBeGreaterThan(0);
 
     // Reversed [hidden, visible] matches baseline
     expect(run5f([makeCell(2, 2, { fog: 'hidden', marker: 'boss' }), bossCell]).strokes).toBe(
