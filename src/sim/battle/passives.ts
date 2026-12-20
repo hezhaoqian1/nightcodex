@@ -79,13 +79,90 @@ function clampNonNegInt(value: number | undefined, max: number): number {
   return floored > max ? max : floored;
 }
 
+function isLivingUnit(unit: CreatureInstance | null | undefined): unit is CreatureInstance {
+  return (
+    unit != null &&
+    typeof unit === 'object' &&
+    typeof unit.hp === 'number' &&
+    Number.isFinite(unit.hp) &&
+    unit.hp > 0
+  );
+}
+
+function resolveStringSet(value: unknown): Set<string> | undefined {
+  return value != null &&
+    typeof value === 'object' &&
+    typeof (value as Set<string>).has === 'function' &&
+    typeof (value as Set<string>).add === 'function'
+    ? (value as Set<string>)
+    : undefined;
+}
+
+function resolveStringNumberMap(value: unknown): Map<string, number> | undefined {
+  return value != null &&
+    typeof value === 'object' &&
+    typeof (value as Map<string, number>).get === 'function' &&
+    typeof (value as Map<string, number>).set === 'function'
+    ? (value as Map<string, number>)
+    : undefined;
+}
+
+function hasCleanStatusArray(unit: CreatureInstance): boolean {
+  if (!Array.isArray(unit.statuses)) {
+    return false;
+  }
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    if (!(i in unit.statuses)) {
+      return false;
+    }
+    const st = unit.statuses[i];
+    if (
+      st == null ||
+      typeof st !== 'object' ||
+      typeof st.id !== 'string' ||
+      typeof st.stacks !== 'number' ||
+      !Number.isFinite(st.stacks)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sanitizeUnitStatusArray(unit: CreatureInstance): CreatureInstance {
+  if (hasCleanStatusArray(unit)) {
+    return unit;
+  }
+  if (!Array.isArray(unit.statuses)) {
+    return { ...unit, statuses: [] };
+  }
+  const cleaned = [];
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    if (!(i in unit.statuses)) {
+      continue;
+    }
+    const st = unit.statuses[i];
+    if (
+      st != null &&
+      typeof st === 'object' &&
+      typeof st.id === 'string' &&
+      st.id.length > 0 &&
+      typeof st.stacks === 'number' &&
+      Number.isFinite(st.stacks) &&
+      Math.floor(st.stacks) > 0
+    ) {
+      cleaned.push(st);
+    }
+  }
+  return { ...unit, statuses: cleaned };
+}
+
 function hasLivingUnit(units: readonly CreatureInstance[] | null | undefined): boolean {
   if (!Array.isArray(units)) {
     return false;
   }
   for (let i = 0; i < units.length; i += 1) {
-    const unit = units[i];
-    if (unit != null && Number.isFinite(unit.hp) && unit.hp > 0) {
+    if (isLivingUnit(units[i])) {
       return true;
     }
   }
@@ -93,7 +170,13 @@ function hasLivingUnit(units: readonly CreatureInstance[] | null | undefined): b
 }
 
 function computePassiveHpCost(unit: CreatureInstance, cost: SkillCost): number {
-  if (cost == null || cost.type !== 'hp_pct' || !Number.isFinite(unit.maxHp) || unit.maxHp <= 0) {
+  if (
+    cost == null ||
+    typeof cost !== 'object' ||
+    cost.type !== 'hp_pct' ||
+    !Number.isFinite(unit.maxHp) ||
+    unit.maxHp <= 0
+  ) {
     return 0;
   }
   const bp = clampNonNegInt(cost.amount, 10000);
@@ -109,7 +192,7 @@ function isPassiveAffordable(
   primaryOpponent: CreatureInstance | undefined,
 ): boolean {
   const cost = skillDef.cost;
-  if (cost == null || cost.type === 'none') {
+  if (cost == null || typeof cost !== 'object' || cost.type === 'none') {
     return true;
   }
   if (cost.type === 'charge') {
@@ -120,12 +203,10 @@ function isPassiveAffordable(
     return hpCost === 0 || (Number.isFinite(owner.hp) && owner.hp > hpCost);
   }
   if (cost.type === 'stacks') {
-    if (cost.statusId !== undefined && cost.from !== undefined) {
+    if (typeof cost.statusId === 'string' && cost.statusId.length > 0 && cost.from !== undefined) {
       const holder = cost.from === 'self' ? owner : primaryOpponent;
       return (
-        holder != null &&
-        Number.isFinite(holder.hp) &&
-        holder.hp > 0 &&
+        isLivingUnit(holder) &&
         getStatusStacks(holder, cost.statusId) >= clampNonNegInt(cost.amount, 99)
       );
     }
@@ -138,9 +219,11 @@ function passiveStacksConsumedByDetonate(skillDef: SkillDef): boolean {
   const cost = skillDef.cost;
   if (
     cost == null ||
+    typeof cost !== 'object' ||
     cost.type !== 'stacks' ||
     cost.from === undefined ||
-    cost.statusId === undefined ||
+    typeof cost.statusId !== 'string' ||
+    cost.statusId.length === 0 ||
     !Array.isArray(skillDef.effects)
   ) {
     return false;
@@ -160,13 +243,19 @@ function passiveStacksConsumedByDetonate(skillDef: SkillDef): boolean {
  * owned by a living unit, enforcing recursion depth <= 2 and once-per-turn `on_hit` guardrails.
  */
 export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecutionState {
+  if (params == null || typeof params !== 'object') {
+    return undefined as unknown as PassiveExecutionState;
+  }
   if (
+    (params.ownerSide !== 'player' && params.ownerSide !== 'enemy') ||
     !Number.isFinite(params.depth) ||
     params.depth < 0 ||
     params.depth > MAX_PASSIVE_DEPTH ||
     params.content == null ||
+    typeof params.content !== 'object' ||
     !Array.isArray(params.content.skills) ||
     params.state == null ||
+    typeof params.state !== 'object' ||
     !Array.isArray(params.state.partyMembers) ||
     !Array.isArray(params.state.enemies)
   ) {
@@ -174,6 +263,23 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
   }
 
   let cur = params.state;
+  const events: SimEvent[] = Array.isArray(cur.events) ? cur.events : [];
+  const onHitTriggeredUids = resolveStringSet(cur.onHitTriggeredUids) ?? new Set<string>();
+  const triggeredOnceKeys = resolveStringSet(cur.triggeredOnceKeys);
+  const brokenEnemyUids = resolveStringSet(cur.brokenEnemyUids);
+  const enemyAdvantageHitsByUid = resolveStringNumberMap(cur.enemyAdvantageHitsByUid);
+  const hostilityReliefByUid = resolveStringNumberMap(cur.hostilityReliefByUid);
+  const weaknessAttemptedUids = resolveStringSet(cur.weaknessAttemptedUids);
+  const weaknessAttemptedTargetUids = resolveStringSet(cur.weaknessAttemptedTargetUids);
+  const bossHpFloor =
+    cur.bossHpFloor != null &&
+    typeof cur.bossHpFloor === 'object' &&
+    typeof cur.bossHpFloor.uid === 'string' &&
+    typeof cur.bossHpFloor.minHp === 'number' &&
+    Number.isFinite(cur.bossHpFloor.minHp)
+      ? cur.bossHpFloor
+      : undefined;
+
   const getOwner = (): CreatureInstance | undefined => {
     const list = params.ownerSide === 'player' ? cur.partyMembers : cur.enemies;
     if (
@@ -189,15 +295,13 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
 
   const initialOwner = getOwner();
   if (
-    initialOwner == null ||
-    !Number.isFinite(initialOwner.hp) ||
-    initialOwner.hp <= 0 ||
+    !isLivingUnit(initialOwner) ||
     !Array.isArray(initialOwner.skillIds) ||
     initialOwner.skillIds.length === 0
   ) {
     return cur;
   }
-  if (params.trigger === 'on_hit' && cur.onHitTriggeredUids.has(initialOwner.uid)) {
+  if (params.trigger === 'on_hit' && onHitTriggeredUids.has(initialOwner.uid)) {
     return cur;
   }
 
@@ -206,16 +310,18 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       continue;
     }
     const owner = getOwner();
-    if (owner == null || !Number.isFinite(owner.hp) || owner.hp <= 0) {
+    if (!isLivingUnit(owner)) {
       break;
     }
-    if (params.trigger === 'on_hit' && cur.onHitTriggeredUids.has(owner.uid)) {
+    if (params.trigger === 'on_hit' && onHitTriggeredUids.has(owner.uid)) {
       break;
     }
     if (!hasLivingUnit(cur.partyMembers) || !hasLivingUnit(cur.enemies)) {
       break;
     }
-    const skillDef = params.content.skills.find((sk) => sk != null && sk.id === skillId);
+    const skillDef = params.content.skills.find(
+      (sk) => sk != null && typeof sk === 'object' && sk.id === skillId,
+    );
     if (
       skillDef == null ||
       skillDef.trigger !== params.trigger ||
@@ -246,16 +352,20 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
     }
 
     if (params.trigger === 'on_hit') {
-      cur.onHitTriggeredUids.add(owner.uid);
+      onHitTriggeredUids.add(owner.uid);
     }
 
     // Pay passive cost if any (usually 'none')
     let nextPartyMembers = cur.partyMembers;
     let nextEnemies = cur.enemies;
     let updatedOwner = owner;
-    const cost = skillDef.cost;
+    const cost = skillDef.cost != null && typeof skillDef.cost === 'object' ? skillDef.cost : undefined;
     const isRealStackCost =
-      cost != null && cost.type === 'stacks' && cost.statusId !== undefined && cost.from !== undefined;
+      cost != null &&
+      cost.type === 'stacks' &&
+      typeof cost.statusId === 'string' &&
+      cost.statusId.length > 0 &&
+      cost.from !== undefined;
     const deferToDetonate = isRealStackCost && passiveStacksConsumedByDetonate(skillDef);
     if (cost != null && (cost.type === 'charge' || (cost.type === 'stacks' && !isRealStackCost))) {
       const amt = clampNonNegInt(cost.amount, 100);
@@ -264,18 +374,19 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
     } else if (cost != null && cost.type === 'hp_pct') {
       const hpCost = computePassiveHpCost(updatedOwner, cost);
       if (hpCost > 0) {
+        const safeFloorMin = bossHpFloor !== undefined ? clampNonNegInt(bossHpFloor.minHp, 1000000) : 1;
         const recoilFloor =
           params.ownerSide === 'enemy' &&
-          cur.bossHpFloor !== undefined &&
-          cur.bossHpFloor.uid === updatedOwner.uid &&
-          updatedOwner.hp >= cur.bossHpFloor.minHp
-            ? cur.bossHpFloor.minHp
+          bossHpFloor !== undefined &&
+          bossHpFloor.uid === updatedOwner.uid &&
+          updatedOwner.hp >= safeFloorMin
+            ? safeFloorMin
             : 1;
         const nextHp = Math.max(1, recoilFloor, updatedOwner.hp - hpCost);
         const actualRecoil = updatedOwner.hp - nextHp;
         updatedOwner = { ...updatedOwner, hp: nextHp };
         if (actualRecoil > 0) {
-          cur.events.push({
+          events.push({
             type: 'status_damage',
             targetUid: updatedOwner.uid,
             statusId: 'ember_recoil',
@@ -290,17 +401,17 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       const amt = clampNonNegInt(cost.amount, 99);
       if (cost.from === 'self') {
         const rem = Math.max(0, getStatusStacks(updatedOwner, cost.statusId) - amt);
-        updatedOwner = setStatusStacks(updatedOwner, cost.statusId, rem);
-      } else if (targetIndices[0] !== undefined && primaryOpponent != null) {
+        updatedOwner = setStatusStacks(sanitizeUnitStatusArray(updatedOwner), cost.statusId, rem);
+      } else if (targetIndices[0] !== undefined && isLivingUnit(primaryOpponent)) {
         const rem = Math.max(0, getStatusStacks(primaryOpponent, cost.statusId) - amt);
         const tIdx = targetIndices[0];
         if (params.ownerSide === 'player') {
           nextEnemies = nextEnemies.map((e, idx) =>
-            idx === tIdx && e != null ? setStatusStacks(e, cost.statusId!, rem) : e,
+            idx === tIdx && e != null ? setStatusStacks(sanitizeUnitStatusArray(e), cost.statusId!, rem) : e,
           );
         } else {
           nextPartyMembers = nextPartyMembers.map((m, idx) =>
-            idx === tIdx && m != null ? setStatusStacks(m, cost.statusId!, rem) : m,
+            idx === tIdx && m != null ? setStatusStacks(sanitizeUnitStatusArray(m), cost.statusId!, rem) : m,
           );
         }
       }
@@ -330,7 +441,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             updatedOwner,
             skillDef.element,
             params.content,
-            cur.triggeredOnceKeys,
+            triggeredOnceKeys,
             cur.relicSynergyMode,
           )
         : undefined;
@@ -353,21 +464,15 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       damageDealt: cur.damageDealt,
       damageTaken: cur.damageTaken,
       creaturesLost: cur.creaturesLost,
-      events: cur.events,
-      ...(cur.brokenEnemyUids !== undefined ? { brokenEnemyUids: cur.brokenEnemyUids } : {}),
-      ...(cur.enemyAdvantageHitsByUid !== undefined
-        ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
+      events,
+      ...(brokenEnemyUids !== undefined ? { brokenEnemyUids } : {}),
+      ...(enemyAdvantageHitsByUid !== undefined ? { enemyAdvantageHitsByUid } : {}),
+      ...(hostilityReliefByUid !== undefined ? { hostilityReliefByUid } : {}),
+      ...(weaknessAttemptedUids !== undefined ? { weaknessAttemptedUids } : {}),
+      ...(params.ownerSide === 'player' && weaknessAttemptedTargetUids !== undefined
+        ? { weaknessAttemptedTargetUids }
         : {}),
-      ...(cur.hostilityReliefByUid !== undefined
-        ? { hostilityReliefByUid: cur.hostilityReliefByUid }
-        : {}),
-      ...(cur.weaknessAttemptedUids !== undefined
-        ? { weaknessAttemptedUids: cur.weaknessAttemptedUids }
-        : {}),
-      ...(params.ownerSide === 'player' && cur.weaknessAttemptedTargetUids !== undefined
-        ? { weaknessAttemptedTargetUids: cur.weaknessAttemptedTargetUids }
-        : {}),
-      ...(cur.bossHpFloor !== undefined ? { bossHpFloor: cur.bossHpFloor } : {}),
+      ...(bossHpFloor !== undefined ? { bossHpFloor } : {}),
       ...(passiveAttackerMod !== undefined
         ? {
             offenseBp: passiveAttackerMod.offenseBp,
@@ -384,9 +489,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             directDamageOnceEntries: passiveAttackerMod.directDamageOnceEntries,
             detonateDamageOnceEntries: passiveAttackerMod.detonateDamageOnceEntries,
             echoRatioOnceKeys: passiveAttackerMod.echoRatioOnceKeys,
-            ...(cur.triggeredOnceKeys !== undefined
-              ? { triggeredOnceKeys: cur.triggeredOnceKeys }
-              : {}),
+            ...(triggeredOnceKeys !== undefined ? { triggeredOnceKeys } : {}),
             breakWeaknessEnemyStacks: passiveRelicProfile.breakWeaknessEnemyStacks,
             breakWeaknessSelfStacks: passiveRelicProfile.breakWeaknessSelfStacks,
           }
@@ -405,27 +508,17 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             damageTaken: snap.damageTaken,
             creaturesLost: snap.creaturesLost,
             activeFainted: snap.activeFainted,
-            events: cur.events,
-            onHitTriggeredUids: cur.onHitTriggeredUids,
+            events,
+            onHitTriggeredUids,
             ...(cur.relics !== undefined ? { relics: cur.relics } : {}),
             ...(cur.battleTurn !== undefined ? { battleTurn: cur.battleTurn } : {}),
-            ...(cur.triggeredOnceKeys !== undefined
-              ? { triggeredOnceKeys: cur.triggeredOnceKeys }
-              : {}),
-            ...(cur.brokenEnemyUids !== undefined ? { brokenEnemyUids: cur.brokenEnemyUids } : {}),
-            ...(cur.enemyAdvantageHitsByUid !== undefined
-              ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
-              : {}),
-            ...(cur.hostilityReliefByUid !== undefined
-              ? { hostilityReliefByUid: cur.hostilityReliefByUid }
-              : {}),
-            ...(cur.weaknessAttemptedUids !== undefined
-              ? { weaknessAttemptedUids: cur.weaknessAttemptedUids }
-              : {}),
-            ...(cur.weaknessAttemptedTargetUids !== undefined
-              ? { weaknessAttemptedTargetUids: cur.weaknessAttemptedTargetUids }
-              : {}),
-            ...(cur.bossHpFloor !== undefined ? { bossHpFloor: cur.bossHpFloor } : {}),
+            ...(triggeredOnceKeys !== undefined ? { triggeredOnceKeys } : {}),
+            ...(brokenEnemyUids !== undefined ? { brokenEnemyUids } : {}),
+            ...(enemyAdvantageHitsByUid !== undefined ? { enemyAdvantageHitsByUid } : {}),
+            ...(hostilityReliefByUid !== undefined ? { hostilityReliefByUid } : {}),
+            ...(weaknessAttemptedUids !== undefined ? { weaknessAttemptedUids } : {}),
+            ...(weaknessAttemptedTargetUids !== undefined ? { weaknessAttemptedTargetUids } : {}),
+            ...(bossHpFloor !== undefined ? { bossHpFloor } : {}),
             ...(cur.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
           },
           attackerSide: params.ownerSide,
@@ -454,13 +547,21 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
           if (params.ownerSide === 'player') {
             postParty = postParty.map((m, idx) =>
               idx === params.ownerIndex && m != null
-                ? setStatusStacks(m, cost.statusId!, Math.max(0, getStatusStacks(m, cost.statusId!) - unpaid))
+                ? setStatusStacks(
+                    sanitizeUnitStatusArray(m),
+                    cost.statusId!,
+                    Math.max(0, getStatusStacks(m, cost.statusId!) - unpaid),
+                  )
                 : m,
             );
           } else {
             postEnemies = postEnemies.map((e, idx) =>
               idx === params.ownerIndex && e != null
-                ? setStatusStacks(e, cost.statusId!, Math.max(0, getStatusStacks(e, cost.statusId!) - unpaid))
+                ? setStatusStacks(
+                    sanitizeUnitStatusArray(e),
+                    cost.statusId!,
+                    Math.max(0, getStatusStacks(e, cost.statusId!) - unpaid),
+                  )
                 : e,
             );
           }
@@ -469,13 +570,21 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
           if (params.ownerSide === 'player') {
             postEnemies = postEnemies.map((e, idx) =>
               idx === tIdx && e != null
-                ? setStatusStacks(e, cost.statusId!, Math.max(0, getStatusStacks(e, cost.statusId!) - unpaid))
+                ? setStatusStacks(
+                    sanitizeUnitStatusArray(e),
+                    cost.statusId!,
+                    Math.max(0, getStatusStacks(e, cost.statusId!) - unpaid),
+                  )
                 : e,
             );
           } else {
             postParty = postParty.map((m, idx) =>
               idx === tIdx && m != null
-                ? setStatusStacks(m, cost.statusId!, Math.max(0, getStatusStacks(m, cost.statusId!) - unpaid))
+                ? setStatusStacks(
+                    sanitizeUnitStatusArray(m),
+                    cost.statusId!,
+                    Math.max(0, getStatusStacks(m, cost.statusId!) - unpaid),
+                  )
                 : m,
             );
           }
@@ -486,12 +595,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
     if (explicitChargeGain > 0) {
       if (params.ownerSide === 'player') {
         const afterOwner = Array.isArray(postParty) ? postParty[params.ownerIndex] : undefined;
-        if (
-          afterOwner != null &&
-          Number.isFinite(afterOwner.hp) &&
-          afterOwner.hp > 0 &&
-          getStatusStacks(afterOwner, STATUS_CHARGE_LOCK) === 0
-        ) {
+        if (isLivingUnit(afterOwner) && getStatusStacks(afterOwner, STATUS_CHARGE_LOCK) === 0) {
           postParty = postParty.map((m, idx) =>
             idx === params.ownerIndex && m != null
               ? {
@@ -507,12 +611,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
         }
       } else {
         const afterOwner = Array.isArray(postEnemies) ? postEnemies[params.ownerIndex] : undefined;
-        if (
-          afterOwner != null &&
-          Number.isFinite(afterOwner.hp) &&
-          afterOwner.hp > 0 &&
-          getStatusStacks(afterOwner, STATUS_CHARGE_LOCK) === 0
-        ) {
+        if (isLivingUnit(afterOwner) && getStatusStacks(afterOwner, STATUS_CHARGE_LOCK) === 0) {
           postEnemies = postEnemies.map((e, idx) =>
             idx === params.ownerIndex && e != null
               ? {
@@ -542,8 +641,12 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
     };
 
     if (res.brokenTargetIndices.length > 0 || res.damagedTargetIndices.length > 0) {
+      const cascadeState =
+        cur.onHitTriggeredUids === onHitTriggeredUids && cur.events === events
+          ? cur
+          : { ...cur, events, onHitTriggeredUids };
       cur = triggerHitAndBreakPassives({
-        state: cur,
+        state: cascadeState,
         attackerSide: params.ownerSide,
         attackerIndex: params.ownerIndex,
         brokenTargetIndices: res.brokenTargetIndices,
@@ -563,13 +666,19 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
 export function triggerHitAndBreakPassives(
   params: HitAndBreakCascadeParams,
 ): PassiveExecutionState {
+  if (params == null || typeof params !== 'object') {
+    return undefined as unknown as PassiveExecutionState;
+  }
   if (
+    (params.attackerSide !== 'player' && params.attackerSide !== 'enemy') ||
     !Number.isFinite(params.depth) ||
     params.depth < 0 ||
     params.depth > MAX_PASSIVE_DEPTH ||
     params.content == null ||
+    typeof params.content !== 'object' ||
     !Array.isArray(params.content.skills) ||
     params.state == null ||
+    typeof params.state !== 'object' ||
     !Array.isArray(params.state.partyMembers) ||
     !Array.isArray(params.state.enemies)
   ) {
@@ -577,13 +686,22 @@ export function triggerHitAndBreakPassives(
   }
 
   let cur = params.state;
+  const onHitTriggeredUids = resolveStringSet(cur.onHitTriggeredUids) ?? new Set<string>();
+  const events: SimEvent[] = Array.isArray(cur.events) ? cur.events : [];
+  if (cur.onHitTriggeredUids !== onHitTriggeredUids || cur.events !== events) {
+    cur = { ...cur, events, onHitTriggeredUids };
+  }
   const defenderSide: 'player' | 'enemy' =
     params.attackerSide === 'player' ? 'enemy' : 'player';
 
   const brokenTargets = Array.isArray(params.brokenTargetIndices)
     ? params.brokenTargetIndices
     : [];
-  for (const brokenIdx of brokenTargets) {
+  for (let i = 0; i < brokenTargets.length; i += 1) {
+    const brokenIdx = brokenTargets[i];
+    if (typeof brokenIdx !== 'number' || !Number.isInteger(brokenIdx) || brokenIdx < 0) {
+      continue;
+    }
     if (!hasLivingUnit(cur.partyMembers) || !hasLivingUnit(cur.enemies)) {
       break;
     }
@@ -601,24 +719,20 @@ export function triggerHitAndBreakPassives(
   const damagedTargets = Array.isArray(params.damagedTargetIndices)
     ? params.damagedTargetIndices
     : [];
-  for (const damagedIdx of damagedTargets) {
+  for (let i = 0; i < damagedTargets.length; i += 1) {
+    const damagedIdx = damagedTargets[i];
+    if (typeof damagedIdx !== 'number' || !Number.isInteger(damagedIdx) || damagedIdx < 0) {
+      continue;
+    }
     if (!hasLivingUnit(cur.partyMembers) || !hasLivingUnit(cur.enemies)) {
       break;
     }
     const defenders = defenderSide === 'player' ? cur.partyMembers : cur.enemies;
     const defender =
-      Array.isArray(defenders) &&
-      Number.isInteger(damagedIdx) &&
-      damagedIdx >= 0 &&
-      damagedIdx < defenders.length
+      Array.isArray(defenders) && damagedIdx < defenders.length
         ? defenders[damagedIdx]
         : undefined;
-    if (
-      defender == null ||
-      !Number.isFinite(defender.hp) ||
-      defender.hp <= 0 ||
-      cur.onHitTriggeredUids.has(defender.uid)
-    ) {
+    if (!isLivingUnit(defender) || onHitTriggeredUids.has(defender.uid)) {
       continue;
     }
     cur = triggerUnitPassives({

@@ -175,36 +175,35 @@ export function resolveRowTargetIndices(
     const all: number[] = [];
     for (let i = 0; i < opponents.length; i += 1) {
       const opp = opponents[i];
-      if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
+      if (isLivingUnit(opp)) {
         all.push(i);
       }
     }
     return all;
   }
-  if (explicitTargetIndex !== undefined && Number.isInteger(explicitTargetIndex)) {
+  if (
+    explicitTargetIndex !== undefined &&
+    Number.isInteger(explicitTargetIndex) &&
+    explicitTargetIndex >= 0 &&
+    explicitTargetIndex < opponents.length
+  ) {
     const explicit = opponents[explicitTargetIndex];
-    if (explicit != null && Number.isFinite(explicit.hp) && explicit.hp > 0) {
+    if (isLivingUnit(explicit)) {
       return [explicitTargetIndex];
     }
   }
   if (rowTarget === 'back') {
-    const backIdx = opponents.findIndex(
-      (opp) => opp != null && Number.isFinite(opp.hp) && opp.hp > 0 && opp.row === 'back',
-    );
+    const backIdx = opponents.findIndex((opp) => isLivingUnit(opp) && opp.row === 'back');
     if (backIdx !== -1) {
       return [backIdx];
     }
   } else if (rowTarget === 'front') {
-    const frontIdx = opponents.findIndex(
-      (opp) => opp != null && Number.isFinite(opp.hp) && opp.hp > 0 && opp.row === 'front',
-    );
+    const frontIdx = opponents.findIndex((opp) => isLivingUnit(opp) && opp.row === 'front');
     if (frontIdx !== -1) {
       return [frontIdx];
     }
   }
-  const firstLiving = opponents.findIndex(
-    (opp) => opp != null && Number.isFinite(opp.hp) && opp.hp > 0,
-  );
+  const firstLiving = opponents.findIndex((opp) => isLivingUnit(opp));
   return firstLiving !== -1 ? [firstLiving] : [];
 }
 
@@ -264,7 +263,10 @@ function applyRawDamageToUnit(
   const blockedByShield = pierceShield ? 0 : Math.min(safeShield, safeDmg);
   const nextShield = safeShield - blockedByShield;
   const minHp =
-    bossHpFloor !== undefined && target.uid === bossHpFloor.uid && safeHp > 0
+    bossHpFloor != null &&
+    typeof bossHpFloor === 'object' &&
+    target.uid === bossHpFloor.uid &&
+    safeHp > 0
       ? Math.min(safeHp, clampInt(bossHpFloor.minHp, 0, MAX_SAFE_EFFECT_VALUE))
       : 0;
   const maxHpDamage = Math.max(0, safeHp - minHp);
@@ -291,31 +293,39 @@ function applyStatusWithEvent(
   weaknessAttemptedUids?: Set<string>,
   weaknessAttemptedTargetUids?: Set<string>,
 ): CreatureInstance {
-  if (!Number.isFinite(unit.hp) || unit.hp <= 0 || !Number.isFinite(stacks) || Math.floor(stacks) <= 0) {
+  if (
+    !isLivingUnit(unit) ||
+    typeof statusId !== 'string' ||
+    statusId.length === 0 ||
+    !Number.isFinite(stacks) ||
+    Math.floor(stacks) <= 0
+  ) {
     return unit;
   }
   if (statusId === STATUS_WEAKNESS) {
-    weaknessAttemptedUids?.add(unit.uid);
-    weaknessAttemptedTargetUids?.add(unit.uid);
+    safeSetAdd(weaknessAttemptedUids, unit.uid);
+    safeSetAdd(weaknessAttemptedTargetUids, unit.uid);
   }
-  const mutation = addStatusStacks(unit, statusId, stacks);
+  const mutation = addStatusStacks(sanitizeUnitStatusArray(unit), statusId, stacks);
   if (mutation.addedStacks <= 0) {
     return unit;
   }
-  if (statusId === STATUS_WEAKNESS) {
-    events.push({
-      type: 'weakness_applied',
-      targetUid: unit.uid,
-      stacks: mutation.addedStacks,
-      totalWeakness: mutation.totalStacks,
-    });
-  } else {
-    events.push({
-      type: 'status_applied',
-      targetUid: unit.uid,
-      statusId,
-      stacks: mutation.addedStacks,
-    });
+  if (Array.isArray(events)) {
+    if (statusId === STATUS_WEAKNESS) {
+      events.push({
+        type: 'weakness_applied',
+        targetUid: unit.uid,
+        stacks: mutation.addedStacks,
+        totalWeakness: mutation.totalStacks,
+      });
+    } else {
+      events.push({
+        type: 'status_applied',
+        targetUid: unit.uid,
+        statusId,
+        stacks: mutation.addedStacks,
+      });
+    }
   }
   return mutation.updatedUnit;
 }
@@ -337,7 +347,7 @@ function resolveRowWeightBp(
   const hasLivingFront =
     hasLivingFrontOverride !== undefined
       ? hasLivingFrontOverride
-      : defenders.some((u) => u != null && Number.isFinite(u.hp) && u.hp > 0 && u.row === 'front');
+      : Array.isArray(defenders) && defenders.some((u) => isLivingUnit(u) && u.row === 'front');
   if (!hasLivingFront) {
     return FRONT_ROW_DAMAGE_BP;
   }
@@ -354,14 +364,24 @@ function resolveRowWeightBp(
 export function executeStructuredSkillEffects(
   params: StructuredSkillParams,
 ): StructuredSkillResult {
-  const allies = [...(params.casterSide === 'player' ? params.partyMembers : params.enemies)];
-  const opponents = [...(params.casterSide === 'player' ? params.enemies : params.partyMembers)];
+  if (params == null || typeof params !== 'object') {
+    return createEmptyStructuredSkillResult();
+  }
+  const safePartyMembers = Array.isArray(params.partyMembers) ? params.partyMembers : [];
+  const safeEnemies = Array.isArray(params.enemies) ? params.enemies : [];
+  if (params.casterSide !== 'player' && params.casterSide !== 'enemy') {
+    return createEmptyStructuredSkillResult(safePartyMembers, safeEnemies, params);
+  }
+  const allies = [...(params.casterSide === 'player' ? safePartyMembers : safeEnemies)];
+  const opponents = [...(params.casterSide === 'player' ? safeEnemies : safePartyMembers)];
+  const safeTargetIndices = normalizeTargetIndices(params.targetIndices);
+  const safeCasterIndex = Number.isInteger(params.casterIndex) ? params.casterIndex : -1;
   const initiallyLivingOpponents = new Set<number>();
   const castTargetRows = new Map<number, BattleRow>();
   let castHasLivingFront = false;
   for (let i = 0; i < opponents.length; i += 1) {
     const opp = opponents[i];
-    if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
+    if (isLivingUnit(opp)) {
       initiallyLivingOpponents.add(i);
       castTargetRows.set(i, opp.row);
       if (opp.row === 'front') {
@@ -369,20 +389,33 @@ export function executeStructuredSkillEffects(
       }
     }
   }
-  let currentActiveIndex = params.activeIndex;
-  let enemyShieldBroken = params.enemyShieldBroken;
-  let enemyAdvantageHits = params.enemyAdvantageHits;
-  let damageDealt = params.damageDealt;
-  let damageTaken = params.damageTaken;
-  let creaturesLost = params.creaturesLost;
+  let currentActiveIndex = Number.isInteger(params.activeIndex) ? params.activeIndex : -1;
+  let enemyShieldBroken = Boolean(params.enemyShieldBroken);
+  let enemyAdvantageHits = safeFiniteNumber(params.enemyAdvantageHits, 0);
+  let damageDealt = safeFiniteNumber(params.damageDealt, 0);
+  let damageTaken = safeFiniteNumber(params.damageTaken, 0);
+  let creaturesLost = safeFiniteNumber(params.creaturesLost, 0);
   let activeFainted = false;
   const brokenTargetIndices: number[] = [];
   const damagedTargetIndices: number[] = [];
   const hitTargetUids: string[] = [];
   const consumedByDetonate: DetonateConsumption[] = [];
-  const events = params.events;
+  const events: SimEvent[] = Array.isArray(params.events) ? params.events : [];
+  const triggeredOnceKeys = resolveStringSet(params.triggeredOnceKeys);
+  const brokenEnemyUids = resolveStringSet(params.brokenEnemyUids);
+  const weaknessAttemptedUids = resolveStringSet(params.weaknessAttemptedUids);
   const enemyWeaknessAttemptedTargetUids =
-    params.casterSide === 'player' ? params.weaknessAttemptedTargetUids : undefined;
+    params.casterSide === 'player'
+      ? resolveStringSet(params.weaknessAttemptedTargetUids)
+      : undefined;
+  const enemyAdvantageHitsByUid = resolveStringNumberMap(params.enemyAdvantageHitsByUid);
+  const hostilityReliefByUid = resolveStringNumberMap(params.hostilityReliefByUid);
+  const statusBonusByStatusId = resolvePlainRecord<number>(params.statusBonusByStatusId);
+  const statusBonusEntriesByStatusId = resolvePlainRecord<readonly RelicStatusBonusEntry[]>(
+    params.statusBonusEntriesByStatusId,
+  );
+  const onImmediateBreakOrHit =
+    typeof params.onImmediateBreakOrHit === 'function' ? params.onImmediateBreakOrHit : undefined;
   const breakEnemyWeaknessBonus = clampInt(params.breakWeaknessEnemyStacks ?? 0, 0, 5);
   const breakSelfWeaknessBonus = clampInt(params.breakWeaknessSelfStacks ?? 0, 0, 5);
 
@@ -392,9 +425,12 @@ export function executeStructuredSkillEffects(
     }
   };
 
-  const getCaster = (): CreatureInstance | undefined => allies[params.casterIndex];
+  const getCaster = (): CreatureInstance | undefined =>
+    safeCasterIndex >= 0 && safeCasterIndex < allies.length ? allies[safeCasterIndex] : undefined;
   const updateCaster = (next: CreatureInstance): void => {
-    allies[params.casterIndex] = next;
+    if (safeCasterIndex >= 0 && safeCasterIndex < allies.length) {
+      allies[safeCasterIndex] = next;
+    }
   };
 
   const applyImmediateCascade = (
@@ -402,12 +438,12 @@ export function executeStructuredSkillEffects(
     immediateDamaged: readonly number[],
   ): void => {
     if (
-      params.onImmediateBreakOrHit === undefined ||
+      onImmediateBreakOrHit === undefined ||
       (immediateBroken.length === 0 && immediateDamaged.length === 0)
     ) {
       return;
     }
-    const next = params.onImmediateBreakOrHit({
+    const next = onImmediateBreakOrHit({
       partyMembers: params.casterSide === 'player' ? [...allies] : [...opponents],
       activeIndex: currentActiveIndex,
       enemies: params.casterSide === 'player' ? [...opponents] : [...allies],
@@ -420,21 +456,26 @@ export function executeStructuredSkillEffects(
       brokenTargetIndices: immediateBroken,
       damagedTargetIndices: immediateDamaged,
     });
-    const nextAllies = params.casterSide === 'player' ? next.partyMembers : next.enemies;
-    const nextOpponents = params.casterSide === 'player' ? next.enemies : next.partyMembers;
+    if (next == null || typeof next !== 'object') {
+      return;
+    }
+    const nextParty = Array.isArray(next.partyMembers) ? next.partyMembers : [];
+    const nextEnemies = Array.isArray(next.enemies) ? next.enemies : [];
+    const nextAllies = params.casterSide === 'player' ? nextParty : nextEnemies;
+    const nextOpponents = params.casterSide === 'player' ? nextEnemies : nextParty;
     allies.splice(0, allies.length, ...nextAllies);
     opponents.splice(0, opponents.length, ...nextOpponents);
-    if (next.activeIndex !== undefined) {
+    if (next.activeIndex !== undefined && Number.isInteger(next.activeIndex)) {
       currentActiveIndex = next.activeIndex;
-      activeFainted = next.activeFainted;
+      activeFainted = Boolean(next.activeFainted);
     } else {
-      activeFainted = activeFainted || next.activeFainted;
+      activeFainted = activeFainted || Boolean(next.activeFainted);
     }
-    enemyShieldBroken = next.enemyShieldBroken;
-    enemyAdvantageHits = next.enemyAdvantageHits;
-    damageDealt = next.damageDealt;
-    damageTaken = next.damageTaken;
-    creaturesLost = next.creaturesLost;
+    enemyShieldBroken = Boolean(next.enemyShieldBroken);
+    enemyAdvantageHits = safeFiniteNumber(next.enemyAdvantageHits, enemyAdvantageHits);
+    damageDealt = safeFiniteNumber(next.damageDealt, damageDealt);
+    damageTaken = safeFiniteNumber(next.damageTaken, damageTaken);
+    creaturesLost = safeFiniteNumber(next.creaturesLost, creaturesLost);
   };
 
   let ownDirectDamageClaimed = false;
@@ -452,14 +493,7 @@ export function executeStructuredSkillEffects(
   ): number => {
     const caster = getCaster();
     const target = opponents[oppIdx];
-    if (
-      caster == null ||
-      !Number.isFinite(caster.hp) ||
-      caster.hp <= 0 ||
-      target == null ||
-      !Number.isFinite(target.hp) ||
-      target.hp <= 0
-    ) {
+    if (!isLivingUnit(caster) || !isLivingUnit(target)) {
       return 0;
     }
     const defenderSide: 'player' | 'enemy' = params.casterSide === 'player' ? 'enemy' : 'player';
@@ -472,10 +506,12 @@ export function executeStructuredSkillEffects(
       opponents,
       hasLivingFrontOverride,
     );
-    const hitOnceKeys = isDetonate ? params.detonateDamageOnceKeys : params.directDamageOnceKeys;
-    const hitOnceEntries = isDetonate
-      ? params.detonateDamageOnceEntries
-      : params.directDamageOnceEntries;
+    const hitOnceKeys = filterStringArray(
+      isDetonate ? params.detonateDamageOnceKeys : params.directDamageOnceKeys,
+    );
+    const hitOnceEntries = filterOnceEntries(
+      isDetonate ? params.detonateDamageOnceEntries : params.directDamageOnceEntries,
+    );
     const alreadyClaimedByOwnCast = isDetonate ? ownDetonateDamageClaimed : ownDirectDamageClaimed;
     let activeOffenseBp: number | undefined;
     if (alreadyClaimedByOwnCast) {
@@ -485,16 +521,14 @@ export function executeStructuredSkillEffects(
     } else if (
       hitOnceEntries !== undefined &&
       hitOnceEntries.length > 0 &&
-      params.triggeredOnceKeys !== undefined
+      triggeredOnceKeys !== undefined
     ) {
-      const anyPriorConsumed = hitOnceEntries.some((entry) =>
-        params.triggeredOnceKeys!.has(entry.key),
-      );
+      const anyPriorConsumed = hitOnceEntries.some((entry) => triggeredOnceKeys.has(entry.key));
       if (!anyPriorConsumed) {
         activeOffenseBp = isDetonate ? params.detonateOffenseBp : params.offenseBp;
         markOnceKeysConsumed(
           hitOnceEntries.map((entry) => entry.key),
-          params.triggeredOnceKeys,
+          triggeredOnceKeys,
         );
         if (isDetonate) {
           ownDetonateDamageClaimed = true;
@@ -514,11 +548,11 @@ export function executeStructuredSkillEffects(
         const live = resolveLiveOffenseBpForOnceEntries(
           permDeltaBp,
           hitOnceEntries,
-          params.triggeredOnceKeys,
+          triggeredOnceKeys,
         );
         activeOffenseBp = live.offenseBp;
         if (live.unconsumedKeys.length > 0) {
-          markOnceKeysConsumed(live.unconsumedKeys, params.triggeredOnceKeys);
+          markOnceKeysConsumed(live.unconsumedKeys, triggeredOnceKeys);
           if (isDetonate) {
             ownDetonateDamageClaimed = true;
             claimedDetonateOffenseBp = activeOffenseBp;
@@ -532,8 +566,8 @@ export function executeStructuredSkillEffects(
       const consumedByPriorCascade =
         hitOnceKeys !== undefined &&
         hitOnceKeys.length > 0 &&
-        params.triggeredOnceKeys !== undefined &&
-        hitOnceKeys.some((k) => params.triggeredOnceKeys!.has(k));
+        triggeredOnceKeys !== undefined &&
+        hitOnceKeys.some((k) => triggeredOnceKeys.has(k));
       activeOffenseBp = isDetonate
         ? consumedByPriorCascade
           ? (params.permanentDetonateOffenseBp ?? params.detonateOffenseBp)
@@ -542,7 +576,7 @@ export function executeStructuredSkillEffects(
           ? (params.permanentOffenseBp ?? params.offenseBp)
           : params.offenseBp;
       if (!consumedByPriorCascade && hitOnceKeys !== undefined && hitOnceKeys.length > 0) {
-        markOnceKeysConsumed(hitOnceKeys, params.triggeredOnceKeys);
+        markOnceKeysConsumed(hitOnceKeys, triggeredOnceKeys);
         if (isDetonate) {
           ownDetonateDamageClaimed = true;
           claimedDetonateOffenseBp = activeOffenseBp;
@@ -598,22 +632,22 @@ export function executeStructuredSkillEffects(
     if (dmg.shieldBroken) {
       if (defenderSide === 'enemy') {
         enemyShieldBroken = true;
-        params.brokenEnemyUids?.add(target.uid);
+        brokenEnemyUids?.add(target.uid);
       }
-      if (params.onImmediateBreakOrHit === undefined) {
+      if (onImmediateBreakOrHit === undefined) {
         brokenTargetIndices.push(oppIdx);
       }
       events.push({ type: 'shield_broken', targetUid: target.uid });
       if (defenderSide === 'enemy' && breakSelfWeaknessBonus > 0) {
         const casterNow = getCaster();
-        if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
+        if (isLivingUnit(casterNow)) {
           updateCaster(
             applyStatusWithEvent(
               casterNow,
               STATUS_WEAKNESS,
               breakSelfWeaknessBonus,
               events,
-              params.weaknessAttemptedUids,
+              weaknessAttemptedUids,
             ),
           );
         }
@@ -622,10 +656,10 @@ export function executeStructuredSkillEffects(
 
     if (defenderSide === 'enemy' && calc.relation === 'advantage') {
       enemyAdvantageHits += 1;
-      if (params.enemyAdvantageHitsByUid !== undefined) {
-        params.enemyAdvantageHitsByUid.set(
+      if (enemyAdvantageHitsByUid !== undefined) {
+        enemyAdvantageHitsByUid.set(
           target.uid,
-          (params.enemyAdvantageHitsByUid.get(target.uid) ?? 0) + 1,
+          (enemyAdvantageHitsByUid.get(target.uid) ?? 0) + 1,
         );
       }
     }
@@ -638,14 +672,14 @@ export function executeStructuredSkillEffects(
           STATUS_WEAKNESS,
           bonusWeakness,
           events,
-          params.weaknessAttemptedUids,
+          weaknessAttemptedUids,
           enemyWeaknessAttemptedTargetUids,
         );
       }
     }
 
     const survivedWithHpDamage = dmg.hpDamage > 0 && updatedTarget.hp > 0;
-    if (survivedWithHpDamage && params.onImmediateBreakOrHit === undefined) {
+    if (survivedWithHpDamage && onImmediateBreakOrHit === undefined) {
       damagedTargetIndices.push(oppIdx);
     }
 
@@ -665,7 +699,7 @@ export function executeStructuredSkillEffects(
       params.deferPlayerPostFaintCascade === true &&
       defenderSide === 'player' &&
       ((dmg.shieldBroken && dmg.fainted) || activeFainted);
-    if (params.onImmediateBreakOrHit !== undefined) {
+    if (onImmediateBreakOrHit !== undefined) {
       if (deferPlayerPostFaintCascade) {
         if (dmg.shieldBroken) {
           brokenTargetIndices.push(oppIdx);
@@ -689,7 +723,7 @@ export function executeStructuredSkillEffects(
       continue;
     }
     const caster = getCaster();
-    if (caster == null || !Number.isFinite(caster.hp) || caster.hp <= 0) {
+    if (!isLivingUnit(caster)) {
       break;
     }
 
@@ -698,10 +732,7 @@ export function executeStructuredSkillEffects(
         const hits = clampInt(eff.hits ?? 1, 1, 10);
         const basePower = clampInt(eff.power, 1, 1000000);
         const pierceShield = eff.pierceShield === true;
-        const livingTargetIndices = params.targetIndices.filter((idx) => {
-          const u = opponents[idx];
-          return u != null && Number.isFinite(u.hp) && u.hp > 0;
-        });
+        const livingTargetIndices = safeTargetIndices.filter((idx) => isLivingUnit(opponents[idx]));
         const targetDivisor = Math.max(1, livingTargetIndices.length);
         const baseEchoRatioBp =
           eff.echoRatioBp !== undefined ? clampInt(eff.echoRatioBp, 0, 100000) : 0;
@@ -715,13 +746,11 @@ export function executeStructuredSkillEffects(
         const useCastRowSnapshot = params.casterSide === 'enemy';
         const waveHasLivingFront = useCastRowSnapshot
           ? castHasLivingFront
-          : opponents.some(
-              (u) => u != null && Number.isFinite(u.hp) && u.hp > 0 && u.row === 'front',
-            );
+          : opponents.some((u) => isLivingUnit(u) && u.row === 'front');
         const waveTargetRows = new Map<number, BattleRow>();
         for (const idx of livingTargetIndices) {
           const u = opponents[idx];
-          if (u != null) {
+          if (u != null && typeof u === 'object') {
             waveTargetRows.set(
               idx,
               (useCastRowSnapshot ? castTargetRows.get(idx) : undefined) ?? u.row,
@@ -731,7 +760,7 @@ export function executeStructuredSkillEffects(
 
         for (const oppIdx of livingTargetIndices) {
           const outerCaster = getCaster();
-          if (outerCaster == null || !Number.isFinite(outerCaster.hp) || outerCaster.hp <= 0) {
+          if (!isLivingUnit(outerCaster)) {
             break;
           }
           const preWaveRow = waveTargetRows.get(oppIdx);
@@ -739,14 +768,7 @@ export function executeStructuredSkillEffects(
           for (let h = 0; h < hits; h += 1) {
             const innerCaster = getCaster();
             const currentOpp = opponents[oppIdx];
-            if (
-              innerCaster == null ||
-              !Number.isFinite(innerCaster.hp) ||
-              innerCaster.hp <= 0 ||
-              currentOpp == null ||
-              !Number.isFinite(currentOpp.hp) ||
-              currentOpp.hp <= 0
-            ) {
+            if (!isLivingUnit(innerCaster) || !isLivingUnit(currentOpp)) {
               break;
             }
             totalDealt += applyHitToOpponent(
@@ -759,14 +781,14 @@ export function executeStructuredSkillEffects(
           }
           if (echoRatioBp > 0 && totalDealt > 0) {
             const casterNow = getCaster();
-            if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
+            if (isLivingUnit(casterNow)) {
               const gain = computePendingEchoGain(totalDealt, echoRatioBp, targetDivisor);
               if (gain > 0) {
                 if (baseEchoRatioBp > 0) {
-                  markOnceKeysConsumed(params.echoRatioOnceKeys, params.triggeredOnceKeys);
+                  markOnceKeysConsumed(filterStringArray(params.echoRatioOnceKeys), triggeredOnceKeys);
                 }
                 const updatedCaster = addStatusStacks(
-                  casterNow,
+                  sanitizeUnitStatusArray(casterNow),
                   STATUS_PENDING_ECHO,
                   gain,
                   1,
@@ -784,7 +806,7 @@ export function executeStructuredSkillEffects(
         if (params.skillTarget === 'ally_all') {
           for (let i = 0; i < allies.length; i += 1) {
             const ally = allies[i];
-            if (ally != null && Number.isFinite(ally.hp) && ally.hp > 0) {
+            if (isLivingUnit(ally)) {
               allies[i] = { ...ally, shield: addSafeShield(ally.shield, amount) };
             }
           }
@@ -799,17 +821,15 @@ export function executeStructuredSkillEffects(
         const recipientIndices =
           params.skillTarget === 'ally_all'
             ? allies.reduce<number[]>((acc, u, idx) => {
-                if (u != null && Number.isFinite(u.hp) && u.hp > 0) acc.push(idx);
+                if (isLivingUnit(u)) acc.push(idx);
                 return acc;
               }, [])
-            : [params.casterIndex];
+            : [safeCasterIndex];
         for (const idx of recipientIndices) {
           const recipient = allies[idx];
           if (
-            recipient == null ||
-            !Number.isFinite(recipient.hp) ||
+            !isLivingUnit(recipient) ||
             !Number.isFinite(recipient.maxHp) ||
-            recipient.hp <= 0 ||
             recipient.maxHp <= 0
           ) {
             continue;
@@ -837,73 +857,73 @@ export function executeStructuredSkillEffects(
       }
 
       case 'apply_status': {
+        if (typeof eff.statusId !== 'string' || eff.statusId.length === 0) {
+          break;
+        }
         const statusSideKey: 'self' | 'enemy' =
           eff.target === 'self' || eff.target === 'ally_all' ? 'self' : 'enemy';
         const hasLivingRecipient =
           eff.target === 'self'
             ? caster.hp > 0
             : eff.target === 'ally_all'
-              ? allies.some((a) => a != null && Number.isFinite(a.hp) && a.hp > 0)
+              ? allies.some((a) => isLivingUnit(a))
               : eff.target === 'enemy_all'
-                ? opponents.some((o) => o != null && Number.isFinite(o.hp) && o.hp > 0)
-                : params.targetIndices.some((oppIdx) => {
-                    const o = opponents[oppIdx];
-                    return o != null && Number.isFinite(o.hp) && o.hp > 0;
-                  });
+                ? opponents.some((o) => isLivingUnit(o))
+                : safeTargetIndices.some((oppIdx) => isLivingUnit(opponents[oppIdx]));
         if (!hasLivingRecipient) {
           break;
         }
         const relicStatusBonus = consumeRelicStatusBonus(
-          params.statusBonusByStatusId,
-          params.statusBonusEntriesByStatusId,
+          statusBonusByStatusId,
+          statusBonusEntriesByStatusId,
           statusSideKey,
           eff.statusId,
-          params.triggeredOnceKeys,
+          triggeredOnceKeys,
         );
         const stacks = clampInt(eff.stacks + relicStatusBonus, 1, 99);
         if (eff.target === 'self') {
           if (caster.hp > 0) {
             updateCaster(
-              applyStatusWithEvent(caster, eff.statusId, stacks, events, params.weaknessAttemptedUids),
+              applyStatusWithEvent(caster, eff.statusId, stacks, events, weaknessAttemptedUids),
             );
           }
         } else if (eff.target === 'ally_all') {
           for (let i = 0; i < allies.length; i += 1) {
             const ally = allies[i];
-            if (ally != null && Number.isFinite(ally.hp) && ally.hp > 0) {
+            if (isLivingUnit(ally)) {
               allies[i] = applyStatusWithEvent(
                 ally,
                 eff.statusId,
                 stacks,
                 events,
-                params.weaknessAttemptedUids,
+                weaknessAttemptedUids,
               );
             }
           }
         } else if (eff.target === 'enemy_all') {
           for (let i = 0; i < opponents.length; i += 1) {
             const opp = opponents[i];
-            if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
+            if (isLivingUnit(opp)) {
               opponents[i] = applyStatusWithEvent(
                 opp,
                 eff.statusId,
                 stacks,
                 events,
-                params.weaknessAttemptedUids,
+                weaknessAttemptedUids,
                 enemyWeaknessAttemptedTargetUids,
               );
             }
           }
         } else {
-          for (const oppIdx of params.targetIndices) {
+          for (const oppIdx of safeTargetIndices) {
             const opp = opponents[oppIdx];
-            if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
+            if (isLivingUnit(opp)) {
               opponents[oppIdx] = applyStatusWithEvent(
                 opp,
                 eff.statusId,
                 stacks,
                 events,
-                params.weaknessAttemptedUids,
+                weaknessAttemptedUids,
                 enemyWeaknessAttemptedTargetUids,
               );
             }
@@ -913,19 +933,24 @@ export function executeStructuredSkillEffects(
       }
 
       case 'detonate_status': {
+        if (
+          typeof eff.statusId !== 'string' ||
+          eff.statusId.length === 0 ||
+          (eff.from !== 'self' && eff.from !== 'target')
+        ) {
+          break;
+        }
         const powerPerStack = clampInt(eff.powerPerStack, 1, 10000);
         const bonus = eff.bonusEffect ?? 'damage';
         // Snapshot front-line liveness & pre-wave rows once per wave so simultaneous AoE mitigation is order-independent.
         const useCastRowSnapshot = params.casterSide === 'enemy';
         const waveHasLivingFront = useCastRowSnapshot
           ? castHasLivingFront
-          : opponents.some(
-              (u) => u != null && Number.isFinite(u.hp) && u.hp > 0 && u.row === 'front',
-            );
+          : opponents.some((u) => isLivingUnit(u) && u.row === 'front');
         const waveTargetRows = new Map<number, BattleRow>();
-        for (const idx of params.targetIndices) {
+        for (const idx of safeTargetIndices) {
           const u = opponents[idx];
-          if (u != null) {
+          if (u != null && typeof u === 'object') {
             waveTargetRows.set(
               idx,
               (useCastRowSnapshot ? castTargetRows.get(idx) : undefined) ?? u.row,
@@ -939,15 +964,12 @@ export function executeStructuredSkillEffects(
           }
           if (
             bonus !== 'shield' &&
-            !params.targetIndices.some((idx) => {
-              const opp = opponents[idx];
-              return opp != null && Number.isFinite(opp.hp) && opp.hp > 0;
-            })
+            !safeTargetIndices.some((idx) => isLivingUnit(opponents[idx]))
           ) {
             break;
           }
           const remaining = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
-          updateCaster(setStatusStacks(caster, eff.statusId, remaining));
+          updateCaster(setStatusStacks(sanitizeUnitStatusArray(caster), eff.statusId, remaining));
           consumedByDetonate.push({
             from: 'self',
             statusId: eff.statusId,
@@ -956,19 +978,19 @@ export function executeStructuredSkillEffects(
           const totalPower = clampInt(stacks * powerPerStack, 1, MAX_SAFE_EFFECT_VALUE);
           if (bonus === 'shield') {
             const casterNow = getCaster();
-            if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
+            if (isLivingUnit(casterNow)) {
               const scaledShield = scaleSupportAmount(casterNow, totalPower);
               updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, scaledShield) });
             }
           } else {
             let selfDetonateWaveWeakBonus: number | undefined;
-            for (const oppIdx of params.targetIndices) {
+            for (const oppIdx of safeTargetIndices) {
               const detCaster = getCaster();
-              if (detCaster == null || !Number.isFinite(detCaster.hp) || detCaster.hp <= 0) {
+              if (!isLivingUnit(detCaster)) {
                 break;
               }
               const opp = opponents[oppIdx];
-              if (opp == null || !Number.isFinite(opp.hp) || opp.hp <= 0) {
+              if (!isLivingUnit(opp)) {
                 continue;
               }
               const dealt = applyHitToOpponent(
@@ -981,16 +1003,16 @@ export function executeStructuredSkillEffects(
               );
               if (dealt > 0 && bonus === 'weakness') {
                 const oppAfter = opponents[oppIdx];
-                if (oppAfter != null && Number.isFinite(oppAfter.hp) && oppAfter.hp > 0) {
+                if (isLivingUnit(oppAfter)) {
                   if (selfDetonateWaveWeakBonus === undefined) {
                     selfDetonateWaveWeakBonus =
                       params.casterSide === 'player'
                         ? consumeRelicStatusBonus(
-                            params.statusBonusByStatusId,
-                            params.statusBonusEntriesByStatusId,
+                            statusBonusByStatusId,
+                            statusBonusEntriesByStatusId,
                             'enemy',
                             STATUS_WEAKNESS,
-                            params.triggeredOnceKeys,
+                            triggeredOnceKeys,
                           )
                         : 0;
                   }
@@ -999,7 +1021,7 @@ export function executeStructuredSkillEffects(
                     STATUS_WEAKNESS,
                     clampInt(clampInt(stacks, 1, 3) + selfDetonateWaveWeakBonus, 1, 5),
                     events,
-                    params.weaknessAttemptedUids,
+                    weaknessAttemptedUids,
                     enemyWeaknessAttemptedTargetUids,
                   );
                 }
@@ -1010,9 +1032,9 @@ export function executeStructuredSkillEffects(
         }
 
         let targetDetonateWaveWeakBonus: number | undefined;
-        for (const oppIdx of params.targetIndices) {
+        for (const oppIdx of safeTargetIndices) {
           const detCaster = getCaster();
-          if (detCaster == null || !Number.isFinite(detCaster.hp) || detCaster.hp <= 0) {
+          if (!isLivingUnit(detCaster)) {
             break;
           }
           const opp = opponents[oppIdx];
@@ -1020,6 +1042,7 @@ export function executeStructuredSkillEffects(
           // when this skill cast began (KO'd by an earlier effect in the same cast), never pre-fainted corpses.
           if (
             opp == null ||
+            typeof opp !== 'object' ||
             !Number.isFinite(opp.hp) ||
             (opp.hp <= 0 && !(bonus === 'shield' && initiallyLivingOpponents.has(oppIdx)))
           ) {
@@ -1030,7 +1053,7 @@ export function executeStructuredSkillEffects(
             continue;
           }
           const remaining = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
-          opponents[oppIdx] = setStatusStacks(opp, eff.statusId, remaining);
+          opponents[oppIdx] = setStatusStacks(sanitizeUnitStatusArray(opp), eff.statusId, remaining);
           consumedByDetonate.push({
             from: 'target',
             targetIndex: oppIdx,
@@ -1040,7 +1063,7 @@ export function executeStructuredSkillEffects(
           const totalPower = clampInt(stacks * powerPerStack, 1, MAX_SAFE_EFFECT_VALUE);
           if (bonus === 'shield') {
             const casterNow = getCaster();
-            if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
+            if (isLivingUnit(casterNow)) {
               const scaledShield = scaleSupportAmount(casterNow, totalPower);
               updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, scaledShield) });
             }
@@ -1055,16 +1078,16 @@ export function executeStructuredSkillEffects(
             );
             if (dealt > 0 && bonus === 'weakness') {
               const oppAfter = opponents[oppIdx];
-              if (oppAfter != null && Number.isFinite(oppAfter.hp) && oppAfter.hp > 0) {
+              if (isLivingUnit(oppAfter)) {
                 if (targetDetonateWaveWeakBonus === undefined) {
                   targetDetonateWaveWeakBonus =
                     params.casterSide === 'player'
                       ? consumeRelicStatusBonus(
-                          params.statusBonusByStatusId,
-                          params.statusBonusEntriesByStatusId,
+                          statusBonusByStatusId,
+                          statusBonusEntriesByStatusId,
                           'enemy',
                           STATUS_WEAKNESS,
-                          params.triggeredOnceKeys,
+                          triggeredOnceKeys,
                         )
                       : 0;
                 }
@@ -1073,7 +1096,7 @@ export function executeStructuredSkillEffects(
                   STATUS_WEAKNESS,
                   clampInt(clampInt(stacks, 1, 3) + targetDetonateWaveWeakBonus, 1, 5),
                   events,
-                  params.weaknessAttemptedUids,
+                  weaknessAttemptedUids,
                   enemyWeaknessAttemptedTargetUids,
                 );
               }
@@ -1088,18 +1111,13 @@ export function executeStructuredSkillEffects(
         const recipientIndices =
           params.skillTarget === 'ally_all'
             ? allies.reduce<number[]>((acc, u, idx) => {
-                if (u != null && Number.isFinite(u.hp) && u.hp > 0) acc.push(idx);
+                if (isLivingUnit(u)) acc.push(idx);
                 return acc;
               }, [])
-            : [params.casterIndex];
+            : [safeCasterIndex];
         for (const idx of recipientIndices) {
           const recipient = allies[idx];
-          if (
-            recipient != null &&
-            Number.isFinite(recipient.hp) &&
-            recipient.hp > 0 &&
-            getStatusStacks(recipient, STATUS_CHARGE_LOCK) === 0
-          ) {
+          if (isLivingUnit(recipient) && getStatusStacks(recipient, STATUS_CHARGE_LOCK) === 0) {
             const safeMaxCharge = clampInt(recipient.maxCharge, 0, MAX_SAFE_EFFECT_VALUE);
             const safeCharge = clampInt(recipient.charge, 0, MAX_SAFE_EFFECT_VALUE);
             allies[idx] = {
@@ -1114,13 +1132,13 @@ export function executeStructuredSkillEffects(
       case 'strip_shield': {
         const defenderSide: 'player' | 'enemy' =
           params.casterSide === 'player' ? 'enemy' : 'player';
-        for (const oppIdx of params.targetIndices) {
+        for (const oppIdx of safeTargetIndices) {
           const stripCaster = getCaster();
-          if (stripCaster == null || !Number.isFinite(stripCaster.hp) || stripCaster.hp <= 0) {
+          if (!isLivingUnit(stripCaster)) {
             break;
           }
           const opp = opponents[oppIdx];
-          if (opp == null || !Number.isFinite(opp.hp) || opp.hp <= 0) {
+          if (!isLivingUnit(opp)) {
             continue;
           }
           const currentShield = normalizeShield(opp.shield);
@@ -1144,34 +1162,34 @@ export function executeStructuredSkillEffects(
             events.push({ type: 'shield_broken', targetUid: opp.uid });
             if (defenderSide === 'enemy') {
               enemyShieldBroken = true;
-              params.brokenEnemyUids?.add(opp.uid);
+              brokenEnemyUids?.add(opp.uid);
               if (breakEnemyWeaknessBonus > 0 && updatedOpp.hp > 0) {
                 updatedOpp = applyStatusWithEvent(
                   updatedOpp,
                   STATUS_WEAKNESS,
                   breakEnemyWeaknessBonus,
                   events,
-                  params.weaknessAttemptedUids,
+                  weaknessAttemptedUids,
                   enemyWeaknessAttemptedTargetUids,
                 );
               }
               if (breakSelfWeaknessBonus > 0) {
                 const casterNow = getCaster();
-                if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
+                if (isLivingUnit(casterNow)) {
                   updateCaster(
                     applyStatusWithEvent(
                       casterNow,
                       STATUS_WEAKNESS,
                       breakSelfWeaknessBonus,
                       events,
-                      params.weaknessAttemptedUids,
+                      weaknessAttemptedUids,
                     ),
                   );
                 }
               }
             }
             opponents[oppIdx] = updatedOpp;
-            if (params.onImmediateBreakOrHit !== undefined) {
+            if (onImmediateBreakOrHit !== undefined) {
               if (
                 params.deferPlayerPostFaintCascade === true &&
                 defenderSide === 'player' &&
@@ -1202,19 +1220,19 @@ export function executeStructuredSkillEffects(
         const calmIndices =
           params.skillTarget === 'self' || params.skillTarget === 'ally_all'
             ? opponents.reduce<number[]>((acc, u, idx) => {
-                if (u != null && Number.isFinite(u.hp) && u.hp > 0) acc.push(idx);
+                if (isLivingUnit(u)) acc.push(idx);
                 return acc;
               }, [])
-            : [...params.targetIndices];
+            : [...safeTargetIndices];
         for (const oppIdx of calmIndices) {
           const opp = opponents[oppIdx];
-          if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
+          if (isLivingUnit(opp)) {
             opponents[oppIdx] =
               params.casterSide === 'player'
                 ? applyEnemyHostilityDelta(
                     opp,
                     -reduction,
-                    params.hostilityReliefByUid,
+                    hostilityReliefByUid,
                     MAX_SAFE_ENEMY_HOSTILITY,
                   )
                 : {
@@ -1255,15 +1273,24 @@ export function countDetonatedStacksForCost(
   statusId: string,
   targetIndex?: number,
 ): number {
+  if (!Array.isArray(consumedByDetonate)) {
+    return 0;
+  }
   let total = 0;
-  for (const entry of consumedByDetonate) {
+  for (let i = 0; i < consumedByDetonate.length; i += 1) {
+    const entry = consumedByDetonate[i];
+    if (entry == null || typeof entry !== 'object') {
+      continue;
+    }
     if (entry.from !== from || entry.statusId !== statusId) {
       continue;
     }
     if (from === 'target' && targetIndex !== undefined && entry.targetIndex !== targetIndex) {
       continue;
     }
-    total += entry.consumed;
+    if (typeof entry.consumed === 'number' && Number.isFinite(entry.consumed) && entry.consumed > 0) {
+      total += Math.floor(entry.consumed);
+    }
   }
   return total;
 }
@@ -1273,17 +1300,48 @@ export function countDetonatedStacksForCost(
  * Triggered when an echo unit switches out or at end of turn.
  */
 export function dischargePendingEcho(params: EchoDischargeParams): EchoDischargeResult {
-  const allies = [...(params.sourceSide === 'player' ? params.partyMembers : params.enemies)];
-  const opponents = [...(params.sourceSide === 'player' ? params.enemies : params.partyMembers)];
-  const source = allies[params.sourceIndex];
-  if (source == null || !Number.isFinite(source.hp) || source.hp <= 0) {
+  if (params == null || typeof params !== 'object') {
+    return createEmptyEchoDischargeResult();
+  }
+  const safePartyMembers = Array.isArray(params.partyMembers) ? params.partyMembers : [];
+  const safeEnemies = Array.isArray(params.enemies) ? params.enemies : [];
+  const safeEnemyShieldBroken = Boolean(params.enemyShieldBroken);
+  const safeDamageDealt = safeFiniteNumber(params.damageDealt, 0);
+  const safeDamageTaken = safeFiniteNumber(params.damageTaken, 0);
+  const safeCreaturesLost = safeFiniteNumber(params.creaturesLost, 0);
+
+  if (params.sourceSide !== 'player' && params.sourceSide !== 'enemy') {
     return {
-      partyMembers: params.partyMembers,
-      enemies: params.enemies,
-      enemyShieldBroken: params.enemyShieldBroken,
-      damageDealt: params.damageDealt,
-      damageTaken: params.damageTaken,
-      creaturesLost: params.creaturesLost,
+      partyMembers: safePartyMembers,
+      enemies: safeEnemies,
+      enemyShieldBroken: safeEnemyShieldBroken,
+      damageDealt: safeDamageDealt,
+      damageTaken: safeDamageTaken,
+      creaturesLost: safeCreaturesLost,
+      activeFainted: false,
+      brokenTargetIndices: [],
+      discharged: false,
+    };
+  }
+
+  const allies = [...(params.sourceSide === 'player' ? safePartyMembers : safeEnemies)];
+  const opponents = [...(params.sourceSide === 'player' ? safeEnemies : safePartyMembers)];
+  const safeSourceIndex =
+    typeof params.sourceIndex === 'number' &&
+    Number.isInteger(params.sourceIndex) &&
+    params.sourceIndex >= 0 &&
+    params.sourceIndex < allies.length
+      ? params.sourceIndex
+      : -1;
+  const source = safeSourceIndex >= 0 ? allies[safeSourceIndex] : undefined;
+  if (!isLivingUnit(source)) {
+    return {
+      partyMembers: safePartyMembers,
+      enemies: safeEnemies,
+      enemyShieldBroken: safeEnemyShieldBroken,
+      damageDealt: safeDamageDealt,
+      damageTaken: safeDamageTaken,
+      creaturesLost: safeCreaturesLost,
       activeFainted: false,
       brokenTargetIndices: [],
       discharged: false,
@@ -1293,38 +1351,52 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
   const pending = getStatusStacks(source, STATUS_PENDING_ECHO);
   if (pending <= 0) {
     return {
-      partyMembers: params.partyMembers,
-      enemies: params.enemies,
-      enemyShieldBroken: params.enemyShieldBroken,
-      damageDealt: params.damageDealt,
-      damageTaken: params.damageTaken,
-      creaturesLost: params.creaturesLost,
+      partyMembers: safePartyMembers,
+      enemies: safeEnemies,
+      enemyShieldBroken: safeEnemyShieldBroken,
+      damageDealt: safeDamageDealt,
+      damageTaken: safeDamageTaken,
+      creaturesLost: safeCreaturesLost,
       activeFainted: false,
       brokenTargetIndices: [],
       discharged: false,
     };
   }
-
-  allies[params.sourceIndex] = setStatusStacks(source, STATUS_PENDING_ECHO, 0);
 
   const targetIdx =
     params.sourceSide === 'player'
-      ? opponents.findIndex((u) => u != null && Number.isFinite(u.hp) && u.hp > 0)
-      : params.activeIndex;
+      ? opponents.findIndex((u) => isLivingUnit(u))
+      : typeof params.activeIndex === 'number' &&
+          Number.isInteger(params.activeIndex) &&
+          params.activeIndex >= 0 &&
+          params.activeIndex < opponents.length
+        ? params.activeIndex
+        : -1;
   const target = targetIdx >= 0 ? opponents[targetIdx] : undefined;
-  if (target == null || !Number.isFinite(target.hp) || target.hp <= 0) {
+  if (!isLivingUnit(target)) {
     return {
-      partyMembers: params.sourceSide === 'player' ? allies : opponents,
-      enemies: params.sourceSide === 'player' ? opponents : allies,
-      enemyShieldBroken: params.enemyShieldBroken,
-      damageDealt: params.damageDealt,
-      damageTaken: params.damageTaken,
-      creaturesLost: params.creaturesLost,
+      partyMembers: safePartyMembers,
+      enemies: safeEnemies,
+      enemyShieldBroken: safeEnemyShieldBroken,
+      damageDealt: safeDamageDealt,
+      damageTaken: safeDamageTaken,
+      creaturesLost: safeCreaturesLost,
       activeFainted: false,
       brokenTargetIndices: [],
       discharged: false,
     };
   }
+
+  // Only clear pending_echo once a valid living target actually receives the discharge.
+  allies[safeSourceIndex] = setStatusStacks(sanitizeUnitStatusArray(source), STATUS_PENDING_ECHO, 0);
+
+  const events: SimEvent[] = Array.isArray(params.events) ? params.events : [];
+  const brokenEnemyUids = resolveStringSet(params.brokenEnemyUids);
+  const weaknessAttemptedUids = resolveStringSet(params.weaknessAttemptedUids);
+  const weaknessAttemptedTargetUids =
+    params.sourceSide === 'player'
+      ? resolveStringSet(params.weaknessAttemptedTargetUids)
+      : undefined;
 
   const defenderSide: 'player' | 'enemy' = params.sourceSide === 'player' ? 'enemy' : 'player';
   let effectivePending = pending;
@@ -1339,10 +1411,10 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
   const dmg = applyRawDamageToUnit(target, effectivePending, false, params.bossHpFloor);
   let updatedTarget = dmg.updatedTarget;
 
-  let enemyShieldBroken = params.enemyShieldBroken;
-  let damageDealt = params.damageDealt;
-  let damageTaken = params.damageTaken;
-  let creaturesLost = params.creaturesLost;
+  let enemyShieldBroken = safeEnemyShieldBroken;
+  let damageDealt = safeDamageDealt;
+  let damageTaken = safeDamageTaken;
+  let creaturesLost = safeCreaturesLost;
   let activeFainted = false;
   const brokenTargetIndices: number[] = [];
 
@@ -1352,7 +1424,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
     damageTaken += dmg.hpDamage;
   }
 
-  params.events.push({
+  events.push({
     type: 'attack_resolved',
     actorUid: source.uid,
     targetUid: target.uid,
@@ -1365,30 +1437,30 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
 
   if (dmg.shieldBroken) {
     brokenTargetIndices.push(targetIdx);
-    params.events.push({ type: 'shield_broken', targetUid: target.uid });
+    events.push({ type: 'shield_broken', targetUid: target.uid });
     if (defenderSide === 'enemy') {
       enemyShieldBroken = true;
-      params.brokenEnemyUids?.add(target.uid);
+      brokenEnemyUids?.add(target.uid);
       const enemyWeakBonus = clampInt(params.breakWeaknessEnemyStacks ?? 0, 0, 5, 0);
       if (enemyWeakBonus > 0 && !dmg.fainted && updatedTarget.hp > 0) {
         updatedTarget = applyStatusWithEvent(
           updatedTarget,
           STATUS_WEAKNESS,
           enemyWeakBonus,
-          params.events,
-          params.weaknessAttemptedUids,
-          params.sourceSide === 'player' ? params.weaknessAttemptedTargetUids : undefined,
+          events,
+          weaknessAttemptedUids,
+          weaknessAttemptedTargetUids,
         );
       }
       const selfWeakBonus = clampInt(params.breakWeaknessSelfStacks ?? 0, 0, 5, 0);
-      const srcAfter = allies[params.sourceIndex];
-      if (selfWeakBonus > 0 && srcAfter != null && Number.isFinite(srcAfter.hp) && srcAfter.hp > 0) {
-        allies[params.sourceIndex] = applyStatusWithEvent(
+      const srcAfter = allies[safeSourceIndex];
+      if (selfWeakBonus > 0 && isLivingUnit(srcAfter)) {
+        allies[safeSourceIndex] = applyStatusWithEvent(
           srcAfter,
           STATUS_WEAKNESS,
           selfWeakBonus,
-          params.events,
-          params.weaknessAttemptedUids,
+          events,
+          weaknessAttemptedUids,
         );
       }
     }
@@ -1402,7 +1474,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
         activeFainted = true;
       }
     }
-    params.events.push({ type: 'unit_fainted', uid: target.uid, side: defenderSide });
+    events.push({ type: 'unit_fainted', uid: target.uid, side: defenderSide });
   }
 
   return {
@@ -1415,5 +1487,183 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
     activeFainted,
     brokenTargetIndices,
     discharged: true,
+  };
+}
+
+function isLivingUnit(unit: CreatureInstance | null | undefined): unit is CreatureInstance {
+  return (
+    unit != null &&
+    typeof unit === 'object' &&
+    typeof unit.hp === 'number' &&
+    Number.isFinite(unit.hp) &&
+    unit.hp > 0
+  );
+}
+
+function safeFiniteNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function normalizeTargetIndices(raw: readonly number[] | null | undefined): readonly number[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: number[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const idx = raw[i];
+    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0) {
+      out.push(idx);
+    }
+  }
+  return out;
+}
+
+function resolveStringSet(value: unknown): Set<string> | undefined {
+  return value != null &&
+    typeof value === 'object' &&
+    typeof (value as Set<string>).has === 'function' &&
+    typeof (value as Set<string>).add === 'function'
+    ? (value as Set<string>)
+    : undefined;
+}
+
+function safeSetAdd(set: Set<string> | undefined, value: string): void {
+  if (
+    set != null &&
+    typeof set === 'object' &&
+    typeof set.add === 'function' &&
+    typeof value === 'string'
+  ) {
+    set.add(value);
+  }
+}
+
+function resolveStringNumberMap(value: unknown): Map<string, number> | undefined {
+  return value != null &&
+    typeof value === 'object' &&
+    typeof (value as Map<string, number>).get === 'function' &&
+    typeof (value as Map<string, number>).set === 'function'
+    ? (value as Map<string, number>)
+    : undefined;
+}
+
+function resolvePlainRecord<T>(value: unknown): Readonly<Record<string, T>> | undefined {
+  return value != null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Readonly<Record<string, T>>)
+    : undefined;
+}
+
+function filterStringArray(raw: readonly string[] | null | undefined): readonly string[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (typeof item === 'string') {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function filterOnceEntries(
+  raw: readonly RelicDamageOnceEntry[] | null | undefined,
+): readonly RelicDamageOnceEntry[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const out: RelicDamageOnceEntry[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i];
+    if (entry != null && typeof entry === 'object' && typeof entry.key === 'string') {
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
+function hasCleanStatusArray(unit: CreatureInstance): boolean {
+  if (!Array.isArray(unit.statuses)) {
+    return false;
+  }
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    if (!(i in unit.statuses)) {
+      return false;
+    }
+    const st = unit.statuses[i];
+    if (
+      st == null ||
+      typeof st !== 'object' ||
+      typeof st.id !== 'string' ||
+      typeof st.stacks !== 'number' ||
+      !Number.isFinite(st.stacks)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sanitizeUnitStatusArray(unit: CreatureInstance): CreatureInstance {
+  if (hasCleanStatusArray(unit)) {
+    return unit;
+  }
+  if (!Array.isArray(unit.statuses)) {
+    return { ...unit, statuses: [] };
+  }
+  const cleaned = [];
+  for (let i = 0; i < unit.statuses.length; i += 1) {
+    if (!(i in unit.statuses)) {
+      continue;
+    }
+    const st = unit.statuses[i];
+    if (
+      st != null &&
+      typeof st === 'object' &&
+      typeof st.id === 'string' &&
+      st.id.length > 0 &&
+      typeof st.stacks === 'number' &&
+      Number.isFinite(st.stacks) &&
+      Math.floor(st.stacks) > 0
+    ) {
+      cleaned.push(st);
+    }
+  }
+  return { ...unit, statuses: cleaned };
+}
+
+function createEmptyStructuredSkillResult(
+  partyMembers: readonly CreatureInstance[] = [],
+  enemies: readonly CreatureInstance[] = [],
+  params?: StructuredSkillParams,
+): StructuredSkillResult {
+  return {
+    partyMembers,
+    enemies,
+    enemyShieldBroken: params != null ? Boolean(params.enemyShieldBroken) : false,
+    enemyAdvantageHits: params != null ? safeFiniteNumber(params.enemyAdvantageHits, 0) : 0,
+    damageDealt: params != null ? safeFiniteNumber(params.damageDealt, 0) : 0,
+    damageTaken: params != null ? safeFiniteNumber(params.damageTaken, 0) : 0,
+    creaturesLost: params != null ? safeFiniteNumber(params.creaturesLost, 0) : 0,
+    activeFainted: false,
+    brokenTargetIndices: [],
+    damagedTargetIndices: [],
+    hitTargetUids: [],
+    consumedByDetonate: [],
+  };
+}
+
+function createEmptyEchoDischargeResult(): EchoDischargeResult {
+  return {
+    partyMembers: [],
+    enemies: [],
+    enemyShieldBroken: false,
+    damageDealt: 0,
+    damageTaken: 0,
+    creaturesLost: 0,
+    activeFainted: false,
+    brokenTargetIndices: [],
+    discharged: false,
   };
 }

@@ -1,0 +1,611 @@
+import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import {
+  countDetonatedStacksForCost,
+  dischargePendingEcho,
+  executeStructuredSkillEffects,
+  resolveRowTargetIndices,
+  type DetonateConsumption,
+  type EchoDischargeParams,
+  type StructuredSkillParams,
+} from '../src/sim/battle/effects';
+import {
+  triggerHitAndBreakPassives,
+  triggerUnitPassives,
+  type HitAndBreakCascadeParams,
+  type PassiveExecutionState,
+  type TriggerPassiveParams,
+} from '../src/sim/battle/passives';
+import {
+  STATUS_CORRODE,
+  STATUS_EMBER,
+  STATUS_PENDING_ECHO,
+  STATUS_VULNERABLE,
+  addStatusStacks,
+  getStatusStacks,
+} from '../src/sim/battle/statuses';
+import type {
+  ContentPack,
+  CreatureInstance,
+  SimEvent,
+  SkillDef,
+  StatusEffectState,
+} from '../src/sim/types';
+
+function makeUnit(overrides: Partial<CreatureInstance> = {}): CreatureInstance {
+  return {
+    uid: 'unit_1',
+    speciesId: 'corrode_silt',
+    element: 'water',
+    clan: 'corrode',
+    row: 'front',
+    level: 3,
+    hp: 60,
+    maxHp: 60,
+    shield: 10,
+    atk: 16,
+    def: 8,
+    spd: 12,
+    charge: 2,
+    maxCharge: 4,
+    weakness: 0,
+    hostility: 30,
+    skillIds: ['basic_strike'],
+    affixes: [],
+    statuses: [],
+    powerScaleBp: 10000,
+    ...overrides,
+  };
+}
+
+function makeStructuredParams(
+  overrides: Partial<StructuredSkillParams> = {},
+): StructuredSkillParams {
+  return {
+    casterSide: 'player',
+    casterIndex: 0,
+    skillId: 'test_skill',
+    skillElement: 'water',
+    skillTarget: 'enemy_active',
+    targetIndices: [0],
+    effects: [{ kind: 'damage', power: 25 }],
+    partyMembers: [makeUnit({ uid: 'p1', atk: 20 })],
+    activeIndex: 0,
+    enemies: [makeUnit({ uid: 'e1', hp: 60, maxHp: 60, shield: 5 })],
+    enemyShieldBroken: false,
+    enemyAdvantageHits: 0,
+    damageDealt: 0,
+    damageTaken: 0,
+    creaturesLost: 0,
+    events: [],
+    ...overrides,
+  };
+}
+
+function makeEchoParams(overrides: Partial<EchoDischargeParams> = {}): EchoDischargeParams {
+  const source = addStatusStacks(makeUnit({ uid: 'e_echo' }), STATUS_PENDING_ECHO, 20, 1).updatedUnit;
+  return {
+    sourceSide: 'enemy',
+    sourceIndex: 0,
+    partyMembers: [makeUnit({ uid: 'p1', hp: 60, maxHp: 60, shield: 5 })],
+    activeIndex: 0,
+    enemies: [source],
+    enemyShieldBroken: false,
+    damageDealt: 0,
+    damageTaken: 0,
+    creaturesLost: 0,
+    events: [],
+    ...overrides,
+  };
+}
+
+function makePassiveState(overrides: Partial<PassiveExecutionState> = {}): PassiveExecutionState {
+  return {
+    partyMembers: [makeUnit({ uid: 'p1', atk: 18 })],
+    activeIndex: 0,
+    enemies: [makeUnit({ uid: 'e1', hp: 80, maxHp: 80, shield: 0 })],
+    enemyShieldBroken: false,
+    enemyAdvantageHits: 0,
+    damageDealt: 0,
+    damageTaken: 0,
+    creaturesLost: 0,
+    activeFainted: false,
+    events: [],
+    onHitTriggeredUids: new Set<string>(),
+    ...overrides,
+  };
+}
+
+describe('[R151-6] effects.ts null/non-array/sparse guards & dischargePendingEcho stack preservation', () => {
+  it('1. executeStructuredSkillEffects fails closed on null/undefined/non-array partyMembers, enemies, and params', () => {
+    const badArrays: readonly unknown[] = [null, undefined, 'not_an_array', 42, {}];
+
+    for (const bad of badArrays) {
+      for (const casterSide of ['player', 'enemy'] as const) {
+        const resParty = executeStructuredSkillEffects(
+          makeStructuredParams({
+            casterSide,
+            partyMembers: bad as unknown as readonly CreatureInstance[],
+          }),
+        );
+        expect(Array.isArray(resParty.partyMembers)).toBe(true);
+        expect(Array.isArray(resParty.enemies)).toBe(true);
+        expect(resParty.damageDealt).toBe(0);
+        expect(resParty.damageTaken).toBe(0);
+
+        const resEnemies = executeStructuredSkillEffects(
+          makeStructuredParams({
+            casterSide,
+            enemies: bad as unknown as readonly CreatureInstance[],
+          }),
+        );
+        expect(Array.isArray(resEnemies.partyMembers)).toBe(true);
+        expect(Array.isArray(resEnemies.enemies)).toBe(true);
+        expect(resEnemies.damageDealt).toBe(0);
+        expect(resEnemies.damageTaken).toBe(0);
+      }
+    }
+
+    const nullRes = executeStructuredSkillEffects(null as unknown as StructuredSkillParams);
+    expect(nullRes.partyMembers).toEqual([]);
+    expect(nullRes.enemies).toEqual([]);
+    expect(nullRes.damageDealt).toBe(0);
+  });
+
+  it('2. executeStructuredSkillEffects guards null/undefined/non-array/sparse targetIndices across all targeting effect kinds', () => {
+    const selfEmber = addStatusStacks(makeUnit({ uid: 'p1', atk: 20 }), STATUS_EMBER, 2).updatedUnit;
+    const corrodedEnemy = addStatusStacks(
+      makeUnit({ uid: 'e1', hp: 80, maxHp: 80, shield: 10, hostility: 30 }),
+      STATUS_CORRODE,
+      2,
+    ).updatedUnit;
+
+    const allTargetingEffects: StructuredSkillParams['effects'] = [
+      { kind: 'damage', power: 20 },
+      { kind: 'apply_status', statusId: STATUS_VULNERABLE, stacks: 1, target: 'target' },
+      { kind: 'detonate_status', statusId: STATUS_EMBER, from: 'self', consumeAll: true, powerPerStack: 15 },
+      { kind: 'detonate_status', statusId: STATUS_CORRODE, from: 'target', consumeAll: true, powerPerStack: 15 },
+      { kind: 'strip_shield', power: 5 },
+      { kind: 'calm_hostility', delta: -10 },
+    ];
+
+    for (const badTargets of [null, undefined, '0', 123, {}]) {
+      const res = executeStructuredSkillEffects(
+        makeStructuredParams({
+          partyMembers: [selfEmber],
+          enemies: [corrodedEnemy],
+          targetIndices: badTargets as unknown as readonly number[],
+          effects: allTargetingEffects,
+        }),
+      );
+      expect(res.damageDealt).toBe(0);
+      expect(res.enemies[0]!.hp).toBe(80);
+      expect(res.enemies[0]!.shield).toBe(10);
+      expect(res.enemies[0]!.hostility).toBe(30);
+      expect(getStatusStacks(res.enemies[0]!, STATUS_VULNERABLE)).toBe(0);
+      expect(getStatusStacks(res.enemies[0]!, STATUS_CORRODE)).toBe(2);
+      expect(getStatusStacks(res.partyMembers[0]!, STATUS_EMBER)).toBe(2);
+    }
+
+    // Sparse + dirty targetIndices keeps ONLY valid non-negative integer index 0
+    const sparseTargets = new Array<number>(7);
+    sparseTargets[1] = null as unknown as number;
+    sparseTargets[2] = undefined as unknown as number;
+    sparseTargets[3] = -1;
+    sparseTargets[4] = 1.5;
+    sparseTargets[5] = '0' as unknown as number;
+    sparseTargets[6] = 0;
+
+    const sparseRes = executeStructuredSkillEffects(
+      makeStructuredParams({
+        partyMembers: [makeUnit({ uid: 'p1', atk: 20 })],
+        enemies: [makeUnit({ uid: 'e1', hp: 80, maxHp: 80, shield: 0 })],
+        targetIndices: sparseTargets,
+        effects: [{ kind: 'damage', power: 20 }],
+      }),
+    );
+    expect(sparseRes.damageDealt).toBeGreaterThan(0);
+    expect(sparseRes.hitTargetUids).toEqual(['e1']);
+    expect(sparseRes.enemies[0]!.hp).toBe(80 - sparseRes.damageDealt);
+  });
+
+  it('3. executeStructuredSkillEffects guards null/undefined/non-array events and malformed tracking Sets/Maps/callbacks', () => {
+    for (const badEvents of [null, undefined, {}, 'events', 99]) {
+      const dmgRes = executeStructuredSkillEffects(
+        makeStructuredParams({
+          partyMembers: [makeUnit({ uid: 'p1', hp: 30, maxHp: 60, atk: 30 })],
+          enemies: [makeUnit({ uid: 'e1', hp: 20, maxHp: 60, shield: 3 })],
+          effects: [
+            { kind: 'heal', power: 10 },
+            { kind: 'apply_status', statusId: STATUS_VULNERABLE, stacks: 1, target: 'target' },
+            { kind: 'strip_shield', power: 3 },
+            { kind: 'damage', power: 40 },
+          ],
+          events: badEvents as unknown as SimEvent[],
+          triggeredOnceKeys: null as unknown as Set<string>,
+          brokenEnemyUids: {} as unknown as Set<string>,
+          weaknessAttemptedUids: 'bad' as unknown as Set<string>,
+          weaknessAttemptedTargetUids: 123 as unknown as Set<string>,
+          enemyAdvantageHitsByUid: null as unknown as Map<string, number>,
+          hostilityReliefByUid: {} as unknown as Map<string, number>,
+          statusBonusByStatusId: null as unknown as Readonly<Record<string, number>>,
+          statusBonusEntriesByStatusId: null as unknown as StructuredSkillParams['statusBonusEntriesByStatusId'],
+          directDamageOnceKeys: [null, 'k1'] as unknown as readonly string[],
+          onImmediateBreakOrHit: null as unknown as StructuredSkillParams['onImmediateBreakOrHit'],
+        }),
+      );
+      expect(dmgRes.partyMembers[0]!.hp).toBe(40);
+      expect(dmgRes.enemyShieldBroken).toBe(true);
+      expect(dmgRes.enemies[0]!.hp).toBe(0);
+      expect(dmgRes.damageDealt).toBe(20);
+    }
+  });
+
+  it('4. executeStructuredSkillEffects guards null/non-array/sparse/toxic unit status arrays without TypeError', () => {
+    const toxicStatus = {
+      id: Object.create(null) as unknown as string,
+      stacks: 2,
+      duration: 0,
+    };
+    const sparseStatuses = new Array<StatusEffectState>(4);
+    sparseStatuses[1] = null as unknown as StatusEffectState;
+    sparseStatuses[2] = toxicStatus;
+    sparseStatuses[3] = { id: STATUS_CORRODE, stacks: 2, duration: 0 };
+
+    const nullStatusCaster = makeUnit({
+      uid: 'p_null_st',
+      atk: 20,
+      statuses: null as unknown as readonly StatusEffectState[],
+    });
+    const toxicStatusEnemy = makeUnit({
+      uid: 'e_toxic_st',
+      hp: 80,
+      maxHp: 80,
+      shield: 0,
+      statuses: sparseStatuses,
+    });
+
+    const res = executeStructuredSkillEffects(
+      makeStructuredParams({
+        partyMembers: [nullStatusCaster],
+        enemies: [toxicStatusEnemy],
+        effects: [
+          { kind: 'damage', power: 20, echoRatioBp: 5000 },
+          { kind: 'apply_status', statusId: STATUS_VULNERABLE, stacks: 1, target: 'target' },
+          { kind: 'detonate_status', statusId: STATUS_CORRODE, from: 'target', consumeAll: true, powerPerStack: 10 },
+        ],
+      }),
+    );
+    expect(res.damageDealt).toBeGreaterThan(0);
+    expect(getStatusStacks(res.partyMembers[0]!, STATUS_PENDING_ECHO)).toBeGreaterThan(0);
+    expect(getStatusStacks(res.enemies[0]!, STATUS_VULNERABLE)).toBe(1);
+    expect(getStatusStacks(res.enemies[0]!, STATUS_CORRODE)).toBe(0);
+  });
+
+  it('5. countDetonatedStacksForCost and resolveRowTargetIndices guard null/non-array/sparse/primitive entries', () => {
+    expect(countDetonatedStacksForCost(null as unknown as readonly DetonateConsumption[], 'self', STATUS_EMBER)).toBe(0);
+    expect(countDetonatedStacksForCost(undefined as unknown as readonly DetonateConsumption[], 'self', STATUS_EMBER)).toBe(0);
+    expect(countDetonatedStacksForCost('bad' as unknown as readonly DetonateConsumption[], 'self', STATUS_EMBER)).toBe(0);
+
+    const sparseConsumed = new Array<DetonateConsumption>(5);
+    sparseConsumed[1] = null as unknown as DetonateConsumption;
+    sparseConsumed[2] = { from: 'self', statusId: STATUS_EMBER, consumed: Number.NaN };
+    sparseConsumed[3] = { from: 'self', statusId: STATUS_EMBER, consumed: -3 };
+    sparseConsumed[4] = { from: 'self', statusId: STATUS_EMBER, consumed: 2 };
+    expect(countDetonatedStacksForCost(sparseConsumed, 'self', STATUS_EMBER)).toBe(2);
+
+    const dirtyOpponents = [null, 42, 'x', makeUnit({ uid: 'e_ok', hp: 30, row: 'back' })] as unknown as readonly CreatureInstance[];
+    expect(resolveRowTargetIndices(dirtyOpponents, 'enemy_active', 'back', -1)).toEqual([3]);
+    expect(resolveRowTargetIndices(dirtyOpponents, 'enemy_active', 'front', 99)).toEqual([3]);
+    expect(resolveRowTargetIndices(null as unknown as readonly CreatureInstance[], 'enemy_all')).toEqual([]);
+  });
+
+  it('6. dischargePendingEcho guards null/undefined/non-array params, partyMembers, enemies, events, and toxic statuses', () => {
+    const nullRes = dischargePendingEcho(null as unknown as EchoDischargeParams);
+    expect(nullRes.discharged).toBe(false);
+    expect(nullRes.partyMembers).toEqual([]);
+    expect(nullRes.enemies).toEqual([]);
+
+    for (const bad of [null, undefined, 'bad', 42, {}]) {
+      const resBadParty = dischargePendingEcho(
+        makeEchoParams({ partyMembers: bad as unknown as readonly CreatureInstance[] }),
+      );
+      expect(resBadParty.discharged).toBe(false);
+      expect(Array.isArray(resBadParty.partyMembers)).toBe(true);
+      expect(getStatusStacks(resBadParty.enemies[0]!, STATUS_PENDING_ECHO)).toBe(20);
+
+      const resBadEnemies = dischargePendingEcho(
+        makeEchoParams({ enemies: bad as unknown as readonly CreatureInstance[] }),
+      );
+      expect(resBadEnemies.discharged).toBe(false);
+      expect(Array.isArray(resBadEnemies.enemies)).toBe(true);
+    }
+
+    // Valid discharge with null/non-array events, non-Set tracking sets, and toxic extra status entry
+    const toxicStatuses = [
+      null,
+      { id: Object.create(null) as unknown as string, stacks: 1, duration: 0 },
+      { id: STATUS_PENDING_ECHO, stacks: 12, duration: 1 },
+    ] as unknown as readonly StatusEffectState[];
+    const sourceWithToxic = makeUnit({ uid: 'p_echo', statuses: toxicStatuses });
+    const resNullEvents = dischargePendingEcho({
+      sourceSide: 'player',
+      sourceIndex: 0,
+      partyMembers: [sourceWithToxic],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'e1', hp: 50, maxHp: 50, shield: 4 })],
+      enemyShieldBroken: false,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: null as unknown as SimEvent[],
+      brokenEnemyUids: {} as unknown as Set<string>,
+      weaknessAttemptedUids: null as unknown as Set<string>,
+      breakWeaknessEnemyStacks: 1,
+      breakWeaknessSelfStacks: 1,
+    });
+    expect(resNullEvents.discharged).toBe(true);
+    expect(resNullEvents.damageDealt).toBe(8);
+    expect(resNullEvents.enemyShieldBroken).toBe(true);
+    expect(resNullEvents.enemies[0]!.hp).toBe(42);
+    expect(getStatusStacks(resNullEvents.partyMembers[0]!, STATUS_PENDING_ECHO)).toBe(0);
+  });
+
+  it('7. dischargePendingEcho preserves pending_echo stacks (20 -> 20) when target is dead/missing and ONLY clears on actual discharge', () => {
+    // 7a. Enemy echo (20) vs dead active player (hp: 0) -> discharged: false, pending_echo PRESERVED at 20!
+    const deadTargetEvents: SimEvent[] = [];
+    const deadPlayerRes = dischargePendingEcho(
+      makeEchoParams({
+        partyMembers: [makeUnit({ uid: 'p_dead', hp: 0, maxHp: 60, shield: 0 })],
+        activeIndex: 0,
+        events: deadTargetEvents,
+      }),
+    );
+    expect(deadPlayerRes.discharged).toBe(false);
+    expect(deadPlayerRes.damageTaken).toBe(0);
+    expect(deadTargetEvents).toEqual([]);
+    expect(getStatusStacks(deadPlayerRes.enemies[0]!, STATUS_PENDING_ECHO)).toBe(20);
+
+    // 7b. Enemy echo (20) vs null/OOB/NaN activeIndex player -> discharged: false, pending_echo PRESERVED at 20!
+    for (const [partyMembers, activeIndex] of [
+      [[null as unknown as CreatureInstance], 0],
+      [[makeUnit({ uid: 'p1', hp: 60 })], 5],
+      [[makeUnit({ uid: 'p1', hp: 60 })], -1],
+      [[makeUnit({ uid: 'p1', hp: 60 })], Number.NaN],
+    ] as const) {
+      const missingRes = dischargePendingEcho(
+        makeEchoParams({
+          partyMembers,
+          activeIndex,
+          events: [],
+        }),
+      );
+      expect(missingRes.discharged).toBe(false);
+      expect(missingRes.damageTaken).toBe(0);
+      expect(getStatusStacks(missingRes.enemies[0]!, STATUS_PENDING_ECHO)).toBe(20);
+    }
+
+    // 7c. Player echo (20) vs all-dead / empty enemies -> discharged: false, pending_echo PRESERVED at 20!
+    const playerEchoUnit = addStatusStacks(
+      makeUnit({ uid: 'p_echo' }),
+      STATUS_PENDING_ECHO,
+      20,
+      1,
+    ).updatedUnit;
+    const deadEnemyRes = dischargePendingEcho({
+      sourceSide: 'player',
+      sourceIndex: 0,
+      partyMembers: [playerEchoUnit],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'e_dead', hp: 0, maxHp: 60, shield: 0 })],
+      enemyShieldBroken: false,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: [],
+    });
+    expect(deadEnemyRes.discharged).toBe(false);
+    expect(deadEnemyRes.damageDealt).toBe(0);
+    expect(getStatusStacks(deadEnemyRes.partyMembers[0]!, STATUS_PENDING_ECHO)).toBe(20);
+
+    // 7d. Valid living target (enemy -> active player AND player -> enemy): consumes 20 -> 0 and deals full damage
+    const enemyLiveEvents: SimEvent[] = [];
+    const enemyLiveRes = dischargePendingEcho(makeEchoParams({ events: enemyLiveEvents }));
+    expect(enemyLiveRes.discharged).toBe(true);
+    expect(enemyLiveRes.damageTaken).toBe(15);
+    expect(enemyLiveRes.partyMembers[0]!.shield).toBe(0);
+    expect(enemyLiveRes.partyMembers[0]!.hp).toBe(45);
+    expect(getStatusStacks(enemyLiveRes.enemies[0]!, STATUS_PENDING_ECHO)).toBe(0);
+    expect(enemyLiveEvents.some((e) => e.type === 'attack_resolved')).toBe(true);
+    expect(enemyLiveEvents.some((e) => e.type === 'shield_broken')).toBe(true);
+
+    const playerLiveEvents: SimEvent[] = [];
+    const playerLiveRes = dischargePendingEcho({
+      sourceSide: 'player',
+      sourceIndex: 0,
+      partyMembers: [playerEchoUnit],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'e_live', hp: 60, maxHp: 60, shield: 5 })],
+      enemyShieldBroken: false,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: playerLiveEvents,
+    });
+    expect(playerLiveRes.discharged).toBe(true);
+    expect(playerLiveRes.damageDealt).toBe(15);
+    expect(playerLiveRes.enemyShieldBroken).toBe(true);
+    expect(playerLiveRes.enemies[0]!.shield).toBe(0);
+    expect(playerLiveRes.enemies[0]!.hp).toBe(45);
+    expect(getStatusStacks(playerLiveRes.partyMembers[0]!, STATUS_PENDING_ECHO)).toBe(0);
+  });
+});
+
+describe('[R151-6] passives.ts null/non-Set/non-array/sparse input guards', () => {
+  const onHitCounterSkill: SkillDef = {
+    id: 'r151_6_test_on_hit_counter',
+    name: 'Test On Hit Counter',
+    description: 'Deals counter damage on hit.',
+    element: 'fire',
+    trigger: 'on_hit',
+    target: 'enemy_active',
+    effect: 'damage',
+    power: 20,
+    cost: { type: 'none', amount: 0 },
+    effects: [{ kind: 'damage', power: 20 }],
+  };
+
+  const onEnterHpCostSkill: SkillDef = {
+    id: 'r151_6_test_on_enter_recoil',
+    name: 'Test On Enter Recoil',
+    description: 'Pays hp_pct and damages enemy.',
+    element: 'fire',
+    trigger: 'on_enter',
+    target: 'enemy_active',
+    effect: 'damage',
+    power: 20,
+    cost: { type: 'hp_pct', amount: 1000 },
+    effects: [{ kind: 'damage', power: 20 }],
+  };
+
+  const onBreakSkill: SkillDef = {
+    id: 'r151_6_test_on_break',
+    name: 'Test On Break',
+    description: 'Deals bonus damage on shield break.',
+    element: 'metal',
+    trigger: 'on_break',
+    target: 'enemy_active',
+    effect: 'damage',
+    power: 25,
+    cost: { type: 'none', amount: 0 },
+    effects: [{ kind: 'damage', power: 25 }],
+  };
+
+  const customPack: ContentPack = {
+    ...CONTENT_PACK,
+    skills: [...CONTENT_PACK.skills, onHitCounterSkill, onEnterHpCostSkill, onBreakSkill],
+  };
+
+  it('8. triggerUnitPassives and triggerHitAndBreakPassives guard null/undefined/non-Set onHitTriggeredUids without TypeError', () => {
+    const owner = makeUnit({ uid: 'p_counter', atk: 18, skillIds: [onHitCounterSkill.id] });
+    const enemy = makeUnit({ uid: 'e1', hp: 80, maxHp: 80, shield: 0 });
+
+    for (const badSet of [null, undefined, {}, [], 'not_a_set']) {
+      // Direct triggerUnitPassives(on_hit) with malformed onHitTriggeredUids (passives.ts:200)
+      const directRes = triggerUnitPassives({
+        state: makePassiveState({
+          partyMembers: [owner],
+          enemies: [enemy],
+          onHitTriggeredUids: badSet as unknown as Set<string>,
+        }),
+        ownerSide: 'player',
+        ownerIndex: 0,
+        trigger: 'on_hit',
+        primaryOpponentIndex: 0,
+        depth: 0,
+        content: customPack,
+      });
+      expect(directRes.damageDealt).toBeGreaterThan(0);
+      expect(directRes.enemies[0]!.hp).toBe(80 - directRes.damageDealt);
+
+      // triggerHitAndBreakPassives(damagedTargetIndices: [0, 0]) must not throw AND must still fire on_hit at most once
+      const cascadeRes = triggerHitAndBreakPassives({
+        state: makePassiveState({
+          partyMembers: [owner],
+          enemies: [enemy],
+          onHitTriggeredUids: badSet as unknown as Set<string>,
+        }),
+        attackerSide: 'enemy',
+        attackerIndex: 0,
+        brokenTargetIndices: [],
+        damagedTargetIndices: [0, 0],
+        depth: 0,
+        content: customPack,
+      });
+      expect(cascadeRes.damageDealt).toBe(directRes.damageDealt);
+      expect(cascadeRes.enemies[0]!.hp).toBe(80 - directRes.damageDealt);
+    }
+  });
+
+  it('9. triggerUnitPassives guards null/non-array events, null/NaN bossHpFloor, and non-Set triggeredOnceKeys on hp_pct recoil passives', () => {
+    const recoilOwner = makeUnit({
+      uid: 'e_recoil',
+      hp: 80,
+      maxHp: 80,
+      atk: 16,
+      skillIds: [onEnterHpCostSkill.id],
+    });
+    const playerTarget = makeUnit({ uid: 'p1', hp: 80, maxHp: 80, shield: 0 });
+
+    for (const badEvents of [null, undefined, {}, 'events']) {
+      const resNullFloor = triggerUnitPassives({
+        state: makePassiveState({
+          partyMembers: [playerTarget],
+          enemies: [recoilOwner],
+          events: badEvents as unknown as SimEvent[],
+          bossHpFloor: null as unknown as PassiveExecutionState['bossHpFloor'],
+          triggeredOnceKeys: null as unknown as Set<string>,
+        }),
+        ownerSide: 'enemy',
+        ownerIndex: 0,
+        trigger: 'on_enter',
+        primaryOpponentIndex: 0,
+        depth: 0,
+        content: customPack,
+      });
+      expect(resNullFloor.enemies[0]!.hp).toBe(72); // 80 - floor(80 * 1000 / 10000) = 72
+      expect(resNullFloor.damageTaken).toBeGreaterThan(0);
+    }
+
+    const resNanFloor = triggerUnitPassives({
+      state: makePassiveState({
+        partyMembers: [playerTarget],
+        enemies: [recoilOwner],
+        bossHpFloor: { uid: 'e_recoil', minHp: Number.NaN },
+      }),
+      ownerSide: 'enemy',
+      ownerIndex: 0,
+      trigger: 'on_enter',
+      primaryOpponentIndex: 0,
+      depth: 0,
+      content: customPack,
+    });
+    expect(Number.isInteger(resNanFloor.enemies[0]!.hp)).toBe(true);
+    expect(resNanFloor.enemies[0]!.hp).toBe(72);
+  });
+
+  it('10. triggerUnitPassives and triggerHitAndBreakPassives fail closed on null params/state/arrays and skip sparse/invalid indices', () => {
+    expect(() => triggerUnitPassives(null as unknown as TriggerPassiveParams)).not.toThrow();
+    expect(() => triggerHitAndBreakPassives(null as unknown as HitAndBreakCascadeParams)).not.toThrow();
+
+    const attackerWithBreak = makeUnit({
+      uid: 'p_break',
+      atk: 20,
+      skillIds: [onBreakSkill.id],
+      statuses: null as unknown as readonly StatusEffectState[],
+    });
+    const enemy = makeUnit({ uid: 'e1', hp: 80, maxHp: 80, shield: 0 });
+
+    // Sparse / invalid brokenTargetIndices must NOT falsely fire on_break
+    const sparseBroken = new Array<number>(5);
+    sparseBroken[1] = null as unknown as number;
+    sparseBroken[2] = -1;
+    sparseBroken[3] = 1.5;
+    sparseBroken[4] = Number.NaN;
+
+    const noBreakRes = triggerHitAndBreakPassives({
+      state: makePassiveState({
+        partyMembers: [attackerWithBreak],
+        enemies: [enemy],
+      }),
+      attackerSide: 'player',
+      attackerIndex: 0,
+      brokenTargetIndices: sparseBroken,
+      damagedTargetIndices: sparseBroken,
+      depth: 0,
+      content: customPack,
+    });
+    expect(noBreakRes.damageDealt).toBe(0);
+    expect(noBreakRes.enemies[0]!.hp).toBe(80);
+  });
+});
