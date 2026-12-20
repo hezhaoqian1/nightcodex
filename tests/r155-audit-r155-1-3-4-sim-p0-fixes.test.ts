@@ -780,4 +780,176 @@ describe('[R155-4][P1] Invalid / undefined / prototype elements in wuxing.ts & d
     );
     expect(atkEvt?.relation).toBe('neutral');
   });
+
+  it('3d. [R2 P1-1] computeIntegerSkillDamage fails closed on revoked Proxy params, throwing getters, mid-call revocation, and enforces single-read TOCTOU', () => {
+    // 1. Revoked Proxy params fail closed with 0 throws
+    const { proxy: revokedParams, revoke } = Proxy.revocable(
+      {
+        attackerAtk: 20,
+        skillPower: 100,
+        basePower: 30,
+        attackElement: 'water' as Element,
+        defenderDef: 10,
+        defenderElement: 'fire' as Element,
+        defenderRow: 'front' as const,
+      },
+      {},
+    );
+    revoke();
+    expect(() =>
+      computeIntegerSkillDamage(revokedParams as Parameters<typeof computeIntegerSkillDamage>[0]),
+    ).not.toThrow();
+    expect(
+      computeIntegerSkillDamage(revokedParams as Parameters<typeof computeIntegerSkillDamage>[0]),
+    ).toEqual({
+      relation: 'neutral',
+      totalDamage: 1,
+    });
+
+    // 2. Non-object / array params fail closed
+    for (const bad of [null, undefined, 0, 'bad', true, []]) {
+      expect(
+        computeIntegerSkillDamage(bad as unknown as Parameters<typeof computeIntegerSkillDamage>[0]),
+      ).toEqual({
+        relation: 'neutral',
+        totalDamage: 1,
+      });
+    }
+
+    // 3. Throwing attackerAtk, attackElement, defenderElement getters fail closed without throwing
+    const throwingAtkParams = {
+      get attackerAtk() {
+        throw new Error('boom_atk');
+      },
+      skillPower: 100,
+      basePower: 30,
+      attackElement: 'water' as Element,
+      defenderDef: 10,
+      defenderElement: 'fire' as Element,
+      defenderRow: 'front' as const,
+    } as unknown as Parameters<typeof computeIntegerSkillDamage>[0];
+    let atkThrowRes: ReturnType<typeof computeIntegerSkillDamage> | undefined;
+    expect(() => {
+      atkThrowRes = computeIntegerSkillDamage(throwingAtkParams);
+    }).not.toThrow();
+    expect(atkThrowRes!.relation).toBe('advantage');
+    expect(Number.isSafeInteger(atkThrowRes!.totalDamage)).toBe(true);
+    expect(atkThrowRes!.totalDamage).toBeGreaterThanOrEqual(1);
+
+    const throwingAtkElParams = {
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 30,
+      get attackElement() {
+        throw new Error('boom_el');
+      },
+      defenderDef: 10,
+      defenderElement: 'fire' as Element,
+      defenderRow: 'front' as const,
+    } as unknown as Parameters<typeof computeIntegerSkillDamage>[0];
+    let elThrowRes: ReturnType<typeof computeIntegerSkillDamage> | undefined;
+    expect(() => {
+      elThrowRes = computeIntegerSkillDamage(throwingAtkElParams);
+    }).not.toThrow();
+    expect(elThrowRes!.relation).toBe('neutral');
+    expect(Number.isSafeInteger(elThrowRes!.totalDamage)).toBe(true);
+    expect(elThrowRes!.totalDamage).toBeGreaterThanOrEqual(1);
+
+    const throwingDefElParams = {
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 30,
+      attackElement: 'water' as Element,
+      defenderDef: 10,
+      get defenderElement() {
+        throw new Error('boom_def_el');
+      },
+      defenderRow: 'front' as const,
+    } as unknown as Parameters<typeof computeIntegerSkillDamage>[0];
+    let defElThrowRes: ReturnType<typeof computeIntegerSkillDamage> | undefined;
+    expect(() => {
+      defElThrowRes = computeIntegerSkillDamage(throwingDefElParams);
+    }).not.toThrow();
+    expect(defElThrowRes!.relation).toBe('neutral');
+    expect(Number.isSafeInteger(defElThrowRes!.totalDamage)).toBe(true);
+    expect(defElThrowRes!.totalDamage).toBeGreaterThanOrEqual(1);
+
+    // 4. Mid-call self-revoking Proxy fails closed without throwing
+    let selfRevoke: (() => void) | undefined;
+    const midRevoke = Proxy.revocable(
+      {
+        attackerAtk: 20,
+        skillPower: 100,
+        basePower: 30,
+        attackElement: 'water' as Element,
+        defenderDef: 10,
+        defenderElement: 'fire' as Element,
+        defenderRow: 'front' as const,
+      },
+      {
+        get(target, prop, receiver) {
+          const val = Reflect.get(target, prop, receiver);
+          if (prop === 'attackerAtk' && selfRevoke !== undefined) {
+            selfRevoke();
+          }
+          return val;
+        },
+      },
+    );
+    selfRevoke = midRevoke.revoke;
+    let midRes: ReturnType<typeof computeIntegerSkillDamage> | undefined;
+    expect(() => {
+      midRes = computeIntegerSkillDamage(
+        midRevoke.proxy as Parameters<typeof computeIntegerSkillDamage>[0],
+      );
+    }).not.toThrow();
+    expect(midRes!.relation).toBe('neutral');
+    expect(Number.isSafeInteger(midRes!.totalDamage)).toBe(true);
+    expect(midRes!.totalDamage).toBeGreaterThanOrEqual(1);
+
+    // 5. Flipping attackElement / defenderElement / attackerHp getters are read strictly ONCE (TOCTOU)
+    let atkElReads = 0;
+    let defElReads = 0;
+    let hpReads = 0;
+    const flippingParams = {
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 30,
+      get attackElement(): Element {
+        atkElReads += 1;
+        return atkElReads === 1 ? 'water' : 'fire';
+      },
+      defenderDef: 10,
+      get defenderElement(): Element {
+        defElReads += 1;
+        return defElReads === 1 ? 'fire' : 'wood';
+      },
+      defenderRow: 'front' as const,
+      attackerClan: 'ember' as const,
+      attackerMaxHp: 100,
+      get attackerHp(): number {
+        hpReads += 1;
+        return hpReads === 1 ? 10 : 100;
+      },
+      attackerEmberStacks: 2,
+    };
+    const flipRes = computeIntegerSkillDamage(flippingParams);
+    const expectedRes = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 30,
+      attackElement: 'water',
+      defenderDef: 10,
+      defenderElement: 'fire',
+      defenderRow: 'front',
+      attackerClan: 'ember',
+      attackerMaxHp: 100,
+      attackerHp: 10,
+      attackerEmberStacks: 2,
+    });
+    expect(atkElReads).toBe(1);
+    expect(defElReads).toBe(1);
+    expect(hpReads).toBe(1);
+    expect(flipRes).toEqual(expectedRes);
+  });
 });

@@ -59,6 +59,29 @@ export interface IntegerDamageParams {
   readonly defenseBp?: number;
 }
 
+function isReadableRecord(value: unknown): value is Record<string, unknown> {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    Object.getPrototypeOf(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeProp(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return obj[key];
+  } catch {
+    return undefined;
+  }
+}
+
 function clampNonNegInt(value: unknown, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return 0;
@@ -122,55 +145,68 @@ export function computeIntegerRawSkillDamageBp(
  * finishing with half-up integer rounding (`Math.max(1, Math.floor((scaled + 5000) / 10000))`).
  */
 export function computeIntegerSkillDamage(params: IntegerDamageParams): DamageCalculation {
-  if (params == null || typeof params !== 'object') {
+  if (!isReadableRecord(params)) {
     return { relation: 'neutral', totalDamage: 1 };
   }
-  const safeAtk = clampNonNegInt(params.attackerAtk, MAX_SAFE_STAT);
-  const safeBasePower = clampNonNegInt(params.basePower, MAX_SAFE_STAT);
+  const safeAtk = clampNonNegInt(safeProp(params, 'attackerAtk'), MAX_SAFE_STAT);
+  const safeBasePower = clampNonNegInt(safeProp(params, 'basePower'), MAX_SAFE_STAT);
   const rawSkillBp =
     safeBasePower > 0
-      ? computeIntegerRawSkillDamageBp(safeAtk, safeBasePower, params.powerScaleBp ?? BP_UNIT)
+      ? computeIntegerRawSkillDamageBp(
+          safeAtk,
+          safeBasePower,
+          (safeProp(params, 'powerScaleBp') as number | undefined) ?? BP_UNIT,
+        )
       : Math.min(
           MAX_SCALED_BP,
           Math.max(
             1,
-            Math.floor((safeAtk * Math.max(1, clampNonNegInt(params.skillPower, MAX_SAFE_BP))) / 100),
+            Math.floor(
+              (safeAtk * Math.max(1, clampNonNegInt(safeProp(params, 'skillPower'), MAX_SAFE_BP))) /
+                100,
+            ),
           ) * BP_UNIT,
         );
 
-  const effDef10 = effectiveDefTenths(params.defenderDef, params.defenderCorrodeStacks ?? 0);
+  const effDef10 = effectiveDefTenths(
+    safeProp(params, 'defenderDef') as number,
+    (safeProp(params, 'defenderCorrodeStacks') as number | undefined) ?? 0,
+  );
   let scaled = Math.floor(
     (rawSkillBp * DEF_FACTOR_NUMERATOR) / (DEF_FACTOR_NUMERATOR + effDef10),
   );
 
-  const attackElement: unknown = params.attackElement;
-  const defenderElement: unknown = params.defenderElement;
+  const attackElement: unknown = safeProp(params, 'attackElement');
+  const defenderElement: unknown = safeProp(params, 'defenderElement');
   const relation: WuXingRelation =
     isValidWuXingElement(attackElement) && isValidWuXingElement(defenderElement)
       ? resolveWuXingRelation(attackElement, defenderElement)
       : 'neutral';
   const wuxingBp = wuxingMultiplierBp(relation);
-  const explicitRowBp = clampNonNegInt(params.rowWeightBp, MAX_SAFE_BP);
-  const rowBp = explicitRowBp > 0 ? explicitRowBp : rowDamageWeightBp(params.defenderRow);
+  const explicitRowBp = clampNonNegInt(safeProp(params, 'rowWeightBp'), MAX_SAFE_BP);
+  const rowBp =
+    explicitRowBp > 0
+      ? explicitRowBp
+      : rowDamageWeightBp(safeProp(params, 'defenderRow') as BattleRow);
 
   scaled = scaleByBp(scaled, wuxingBp);
   scaled = scaleByBp(scaled, rowBp);
 
-  const vulnStacks = clampNonNegInt(params.defenderVulnerableStacks, MAX_SAFE_STAT);
+  const vulnStacks = clampNonNegInt(safeProp(params, 'defenderVulnerableStacks'), MAX_SAFE_STAT);
   if (vulnStacks > 0) {
     const vulnBp = BP_UNIT + Math.min(MAX_VULNERABLE_BP, vulnStacks * VULNERABLE_BP_PER_STACK);
     scaled = scaleByBp(scaled, vulnBp);
   }
 
-  const weakStacks = clampNonNegInt(params.attackerWeaknessStacks, MAX_SAFE_STAT);
+  const weakStacks = clampNonNegInt(safeProp(params, 'attackerWeaknessStacks'), MAX_SAFE_STAT);
   if (weakStacks > 0) {
     const weakBp = BP_UNIT - Math.min(MAX_WEAKNESS_BP, weakStacks * WEAKNESS_BP_PER_STACK);
     scaled = scaleByBp(scaled, weakBp);
   }
 
-  if (params.attackerClan === 'ember' || params.skillClan === 'ember') {
-    const maxHp = clampNonNegInt(params.attackerMaxHp, MAX_SAFE_STAT);
-    const rawAttackerHp: unknown = params.attackerHp;
+  if (safeProp(params, 'attackerClan') === 'ember' || safeProp(params, 'skillClan') === 'ember') {
+    const maxHp = clampNonNegInt(safeProp(params, 'attackerMaxHp'), MAX_SAFE_STAT);
+    const rawAttackerHp: unknown = safeProp(params, 'attackerHp');
     const hp =
       typeof rawAttackerHp === 'number' && Number.isFinite(rawAttackerHp)
         ? Math.max(0, Math.min(maxHp, Math.floor(rawAttackerHp)))
@@ -178,7 +214,7 @@ export function computeIntegerSkillDamage(params: IntegerDamageParams): DamageCa
     const missingHpBp = maxHp > 0 ? Math.floor(((maxHp - hp) * BP_UNIT) / maxHp) : 0;
     const emberStacks = Math.min(
       MAX_EMBER_DAMAGE_STACKS,
-      clampNonNegInt(params.attackerEmberStacks, MAX_EMBER_DAMAGE_STACKS),
+      clampNonNegInt(safeProp(params, 'attackerEmberStacks'), MAX_EMBER_DAMAGE_STACKS),
     );
     const emberBp =
       BP_UNIT +
@@ -189,11 +225,11 @@ export function computeIntegerSkillDamage(params: IntegerDamageParams): DamageCa
     }
   }
 
-  const offenseBp = clampNonNegInt(params.offenseBp, MAX_SAFE_BP);
+  const offenseBp = clampNonNegInt(safeProp(params, 'offenseBp'), MAX_SAFE_BP);
   if (offenseBp > 0 && offenseBp !== BP_UNIT) {
     scaled = scaleByBp(scaled, offenseBp);
   }
-  const defenseBp = clampNonNegInt(params.defenseBp, MAX_SAFE_BP);
+  const defenseBp = clampNonNegInt(safeProp(params, 'defenseBp'), MAX_SAFE_BP);
   if (defenseBp > 0 && defenseBp !== BP_UNIT) {
     scaled = scaleByBp(scaled, defenseBp);
   }
