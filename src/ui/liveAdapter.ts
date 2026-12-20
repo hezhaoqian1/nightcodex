@@ -898,21 +898,6 @@ function sanitizeElement(rawElement: unknown, speciesId: unknown, index?: Conten
 
 const MAX_VISUAL_SPECIES_SCAN = 4096;
 
-function isStaticFrozenDataProp(obj: object, prop: string): boolean {
-  try {
-    const desc = Object.getOwnPropertyDescriptor(obj, prop);
-    return (
-      desc !== undefined &&
-      desc.get === undefined &&
-      desc.set === undefined &&
-      desc.writable === false &&
-      desc.configurable === false
-    );
-  } catch {
-    return false;
-  }
-}
-
 function readStaticFrozenDataValue(obj: object, prop: string): unknown {
   try {
     const desc = Object.getOwnPropertyDescriptor(obj, prop);
@@ -32904,7 +32889,7 @@ function projectBattle(
     recentEvents,
     ...(combatLogEvents !== undefined ? { combatLogEvents } : {}),
     canFlee: !isBossBattle && !isEliteTrial && battle.allowEvade !== false,
-    fleeHostilityDelta: computeFleeHostilityDeltaView(state.relics, index),
+    fleeHostilityDelta: computeFleeHostilityDeltaView(safeBattleRelics, index),
     isBoss: isBossBattle,
     ...(isEliteTrial ? { isEliteTrial: true } : {}),
     enemyEnrageStacks: safeEnemyEnrageStacks,
@@ -37103,6 +37088,13 @@ export function createLiveViewModelSource(
         rawEliteTrialMode !== lastEliteTrialMode ||
         rawSecretRoomMode !== lastSecretRoomMode
       ) {
+        const nextDungeonView = projectDungeon(
+          state,
+          cachedDungeonView?.cells,
+          true,
+          floorThemeEnabled,
+          rawFloorTheme,
+        );
         lastDungeonRef = rawDungeon;
         lastDungeonVisionRadius = dungeonVisionRadius;
         lastFloor = rawFloor;
@@ -37117,13 +37109,7 @@ export function createLiveViewModelSource(
         lastAltarMode = rawAltarMode;
         lastEliteTrialMode = rawEliteTrialMode;
         lastSecretRoomMode = rawSecretRoomMode;
-        cachedDungeonView = projectDungeon(
-          state,
-          cachedDungeonView?.cells,
-          true,
-          floorThemeEnabled,
-          rawFloorTheme,
-        );
+        cachedDungeonView = nextDungeonView;
       }
 
       const rawCodexRead = readPropSafe(state, 'codex');

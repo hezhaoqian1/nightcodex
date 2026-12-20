@@ -910,6 +910,44 @@ describe('R157 Combat Audit Closures ([R157-2], [R157-6c], liveAdapter Obs1/Obs2
       clan: 'seal',
       element: 'earth',
     });
+
+    // [1982ee7c R2 P2-1] Transient projectDungeon throw MUST NOT corrupt cachedDungeonView keys on recovery
+    let encThrowOnce = true;
+    const flakyDungeon = new Proxy(base.dungeon, {
+      get(target, prop, receiver) {
+        if (prop === 'encounters' && encThrowOnce) {
+          encThrowOnce = false;
+          throw new Error('transient-encounters-boom');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const f1State = { ...base, floor: 1 };
+    const f2FlakyState = { ...base, floor: 2, dungeon: flakyDungeon } as RunState;
+    let curFloorState: RunState = f1State;
+    const dungeonRecoverySrc = createLiveViewModelSource(() => curFloorState, {
+      content: CONTENT_PACK,
+    });
+    expect(dungeonRecoverySrc.getSnapshot().dungeon.floor).toBe(1);
+    curFloorState = f2FlakyState;
+    expect(dungeonRecoverySrc.getSnapshot().dungeon.floor).toBe(1); // caught fallback
+    expect(dungeonRecoverySrc.getSnapshot().dungeon.floor).toBe(2); // recovered cleanly, not stale 1!
+
+    // [1982ee7c R2 P2-2] Throwing state.relics in battle preserves battle projection via safeBattleRelics
+    const battleThrowRelics = new Proxy(battleBase, {
+      get(target, prop, receiver) {
+        if (prop === 'relics') {
+          throw new Error('boom-battle-relics-only');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as unknown as RunState;
+    const vmBattleRelicFallback = projectRunStateToViewModel(battleThrowRelics, {
+      content: CONTENT_PACK,
+    });
+    expect(vmBattleRelicFallback.phase).toBe('battle');
+    expect(vmBattleRelicFallback.battle).not.toBeNull();
+    expect(vmBattleRelicFallback.relics).toEqual([]);
   });
 
   it('[Batch12W-Relics512] projectRelics & relic preview scans support all 120+ relics up to 512 while bounding 5M sparse arrays', () => {
