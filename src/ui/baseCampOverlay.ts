@@ -2754,7 +2754,23 @@ export function mountBaseCampOverlay(
         if (isSafeRecord(r)) {
           const rId = safeProp(r, 'id');
           if (typeof rId === 'string' && rId.length > 0) {
-            relics.push(r as unknown as NonNullable<BaseCampView['startingRelicOptions']>[number]);
+            const rName = safeProp(r, 'name');
+            const rUpside = safeProp(r, 'upside');
+            const rDownside = safeProp(r, 'downside');
+            const rUnlocked = Boolean(safeProp(r, 'unlocked'));
+            const rSelected = Boolean(safeProp(r, 'selected'));
+            const rCond = safeProp(r, 'conditionLabel');
+            const rProg = safeProp(r, 'progressLabel');
+            relics.push({
+              id: rId,
+              name: typeof rName === 'string' ? rName : '',
+              upside: typeof rUpside === 'string' ? rUpside : '',
+              downside: typeof rDownside === 'string' ? rDownside : '',
+              unlocked: rUnlocked,
+              selected: rSelected,
+              ...(typeof rCond === 'string' ? { conditionLabel: rCond } : {}),
+              ...(typeof rProg === 'string' ? { progressLabel: rProg } : {}),
+            } as NonNullable<BaseCampView['startingRelicOptions']>[number]);
           }
         }
       }
@@ -2776,7 +2792,23 @@ export function mountBaseCampOverlay(
         if (isSafeRecord(d)) {
           const dId = safeProp(d, 'id');
           if (typeof dId === 'string' && dId.length > 0) {
-            diffs.push(d as unknown as NonNullable<BaseCampView['difficultyOptions']>[number]);
+            const dName = safeProp(d, 'name');
+            const dDesc = safeProp(d, 'description');
+            const dBadge = safeProp(d, 'badgeLabel');
+            const dUnlocked = Boolean(safeProp(d, 'unlocked'));
+            const dSelected = Boolean(safeProp(d, 'selected'));
+            const dCond = safeProp(d, 'conditionLabel');
+            const dProg = safeProp(d, 'progressLabel');
+            diffs.push({
+              id: dId as NonNullable<BaseCampView['difficultyOptions']>[number]['id'],
+              name: typeof dName === 'string' ? dName : '',
+              description: typeof dDesc === 'string' ? dDesc : '',
+              ...(typeof dBadge === 'string' ? { badgeLabel: dBadge } : {}),
+              unlocked: dUnlocked,
+              selected: dSelected,
+              ...(typeof dCond === 'string' ? { conditionLabel: dCond } : {}),
+              ...(typeof dProg === 'string' ? { progressLabel: dProg } : {}),
+            } as NonNullable<BaseCampView['difficultyOptions']>[number]);
           }
         }
       }
@@ -2801,12 +2833,29 @@ export function mountBaseCampOverlay(
         if (isSafeRecord(item)) {
           const itemDiff = safeProp(item, 'difficulty');
           if (typeof itemDiff === 'string' && itemDiff.length > 0) {
-            masteryByDiff.set(itemDiff, item as unknown as DifficultyMasteryItem);
+            const rawFastest = safeProp(item, 'fastestVictoryTurns');
+            masteryByDiff.set(itemDiff, {
+              difficulty: itemDiff as DifficultyMasteryItem['difficulty'],
+              unlocked: Boolean(safeProp(item, 'unlocked')),
+              cleared: Boolean(safeProp(item, 'cleared')),
+              runs: safeInt(safeProp(item, 'runs') as number, 0),
+              victories: safeInt(safeProp(item, 'victories') as number, 0),
+              winRateBp: safeInt(safeProp(item, 'winRateBp') as number, 0),
+              currentStreak: safeInt(safeProp(item, 'currentStreak') as number, 0),
+              bestStreak: safeInt(safeProp(item, 'bestStreak') as number, 0),
+              bestFloor: safeInt(safeProp(item, 'bestFloor') as number, 0),
+              fastestVictoryTurns:
+                typeof rawFastest === 'number' && Number.isFinite(rawFastest) ? rawFastest : null,
+            });
           }
         }
       }
     }
-    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${view.selectedStartingRelicId ?? ''}${SIG_FIELD}${view.selectedDifficultyId ?? 'standard'}${SIG_GROUP}${relics.length}`;
+    const rawSelectedRelicId = safeProp(viewRec, 'selectedStartingRelicId');
+    const safeSelectedRelicId = typeof rawSelectedRelicId === 'string' ? rawSelectedRelicId : '';
+    const rawSelectedDiffId = safeProp(viewRec, 'selectedDifficultyId');
+    const safeSelectedDiffId = typeof rawSelectedDiffId === 'string' ? rawSelectedDiffId : 'standard';
+    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${safeSelectedRelicId}${SIG_FIELD}${safeSelectedDiffId}${SIG_GROUP}${relics.length}`;
     for (let i = 0; i < relics.length; i += 1) {
       const r = relics[i]!;
       sig +=
@@ -4452,6 +4501,9 @@ export function mountBaseCampOverlay(
         rosterScrollRafId === null &&
         !rosterScrollListenerAttached &&
         !lastRosterHasMoreBelow &&
+        squadCleanupFns.length === 0 &&
+        loadoutCleanupFns.length === 0 &&
+        rosterCardCache.size === 0 &&
         backdrop.hidden
       ) {
         previouslyFocused = null;
@@ -4701,6 +4753,54 @@ export function mountBaseCampOverlay(
         clearHarvestDom();
       } catch {
         // Ignore restricted stub harvest DOM cleanup errors on rollback.
+      }
+      try {
+        runCleanup(squadCleanupFns);
+      } catch {
+        squadCleanupFns.length = 0;
+      }
+      try {
+        runCleanup(loadoutCleanupFns);
+      } catch {
+        loadoutCleanupFns.length = 0;
+      }
+      try {
+        clearSquadCaches();
+      } catch {
+        // Ignore restricted stub squad cache cleanup errors on rollback.
+      }
+      try {
+        clearElementChildren(squadSlotsEl);
+      } catch {
+        // Ignore restricted stub squad DOM cleanup errors on rollback.
+      }
+      try {
+        clearLoadoutRelicRefs();
+      } catch {
+        // Ignore restricted stub loadout ref cleanup errors on rollback.
+      }
+      try {
+        clearElementChildren(loadoutSectionEl);
+        if (!loadoutSectionEl.hidden) {
+          loadoutSectionEl.hidden = true;
+        }
+      } catch {
+        // Ignore restricted stub loadout DOM cleanup errors on rollback.
+      }
+      try {
+        clearRosterCardCache();
+      } catch {
+        // Ignore restricted stub roster cache cleanup errors on rollback.
+      }
+      try {
+        clearElementChildren(rosterGridEl);
+      } catch {
+        // Ignore restricted stub roster DOM cleanup errors on rollback.
+      }
+      try {
+        setRosterHasMoreBelow(false);
+      } catch {
+        // Ignore restricted stub scroll cue cleanup errors on rollback.
       }
       try {
         if (!backdrop.hidden) {
