@@ -73,80 +73,116 @@ describe('[R165-4b][P2] exploreSceneHelpers exported singletons runtime immutabi
     ['DASH_EMPTY', DASH_EMPTY, []],
   ];
 
-  it('freezes all 6 exported ReadonlyMaps, rejects .set/.delete/.clear, and survives Map.prototype.clear/set/delete attacks', () => {
+  it('freezes all 6 exported ReadonlyMaps, rejects .set/.delete/.clear/.getOrInsert/.getOrInsertComputed and Map.prototype.* attacks', () => {
+    const mapProtoExt = Map.prototype as unknown as {
+      getOrInsert?: (this: Map<unknown, unknown>, k: unknown, v: unknown) => unknown;
+      getOrInsertComputed?: (this: Map<unknown, unknown>, k: unknown, cb: (k: unknown) => unknown) => unknown;
+    };
+
     for (const [name, mapObj, requireNonEmpty] of EXPORTED_MAPS) {
       const baseline = [...mapObj.entries()];
       if (requireNonEmpty) {
         expect(baseline.length, `${name} baseline must be non-empty`).toBeGreaterThan(0);
       }
       expect(mapObj instanceof Map, `${name} instanceof Map`).toBe(true);
+      expect(Object.prototype.toString.call(mapObj), `${name} toStringTag`).toBe('[object Map]');
       expect(Object.isFrozen(mapObj), `${name} must be frozen`).toBe(true);
 
       const sizeDesc = Object.getOwnPropertyDescriptor(mapObj, 'size');
       expect(sizeDesc?.configurable, `${name}.size must be non-configurable`).toBe(false);
       expect(sizeDesc?.enumerable, `${name}.size must be non-enumerable`).toBe(false);
-      const getDesc = Object.getOwnPropertyDescriptor(mapObj, 'get');
-      expect(getDesc?.writable, `${name}.get must be non-writable`).toBe(false);
-      expect(getDesc?.configurable, `${name}.get must be non-configurable`).toBe(false);
+      for (const propName of ['get', 'set', 'delete', 'clear', 'getOrInsert', 'getOrInsertComputed'] as const) {
+        const desc = Object.getOwnPropertyDescriptor(mapObj, propName);
+        expect(desc?.writable, `${name}.${propName} must be non-writable`).toBe(false);
+        expect(desc?.configurable, `${name}.${propName} must be non-configurable`).toBe(false);
+      }
 
       const sampleKey = baseline[0]?.[0] ?? '__missing_key__';
       const sampleVal = baseline[0]?.[1] ?? 1;
-      const mutable = mapObj as Map<string, unknown>;
+      const mutable = mapObj as Map<string, unknown> & {
+        getOrInsert: (k: string, v: unknown) => unknown;
+        getOrInsertComputed: (k: string, cb: (k: string) => unknown) => unknown;
+      };
 
-      try {
-        expect(() => mutable.set('__evil_key__', sampleVal), `${name}.set must throw`).toThrow(TypeError);
-        expect(() => mutable.delete(sampleKey), `${name}.delete must throw`).toThrow(TypeError);
-        expect(() => mutable.clear(), `${name}.clear must throw`).toThrow(TypeError);
-        expect(() => {
-          (mapObj as unknown as Record<string, unknown>)['get'] = () => undefined;
-        }, `${name} own-property overwrite must throw`).toThrow(TypeError);
-        expect(() => {
-          (mapObj as unknown as Record<string, unknown>)['__injected__'] = 1;
-        }, `${name} own-property addition must throw`).toThrow(TypeError);
+      expect(() => mutable.set('__evil_key__', sampleVal), `${name}.set must throw`).toThrow(TypeError);
+      expect(() => mutable.delete(sampleKey), `${name}.delete must throw`).toThrow(TypeError);
+      expect(() => mutable.clear(), `${name}.clear must throw`).toThrow(TypeError);
+      expect(() => mutable.getOrInsert('__evil_key__', sampleVal), `${name}.getOrInsert must throw`).toThrow(
+        TypeError,
+      );
+      let computedInvoked = false;
+      expect(
+        () =>
+          mutable.getOrInsertComputed('__evil_key__', () => {
+            computedInvoked = true;
+            return sampleVal;
+          }),
+        `${name}.getOrInsertComputed must throw`,
+      ).toThrow(TypeError);
+      expect(computedInvoked, `${name}.getOrInsertComputed must reject before invoking callback`).toBe(false);
 
-        // Prototype-level attacks MUST NOT poison reads, iteration, or size
-        Map.prototype.clear.call(mapObj);
-        expect(mapObj.size, `${name}.size intact after Map.prototype.clear.call`).toBe(baseline.length);
-        if (baseline.length > 0) {
-          expect(mapObj.has(sampleKey), `${name}.has intact after Map.prototype.clear.call`).toBe(true);
-          expect(mapObj.get(sampleKey), `${name}.get intact after Map.prototype.clear.call`).toBe(sampleVal);
-        }
-        expect([...mapObj], `${name} iteration intact after Map.prototype.clear.call`).toEqual(baseline);
-        expect([...mapObj.keys()], `${name}.keys() intact`).toEqual(baseline.map(([k]) => k));
-        expect([...mapObj.values()], `${name}.values() intact`).toEqual(baseline.map(([, v]) => v));
-        expect([...mapObj.entries()], `${name}.entries() intact`).toEqual(baseline);
+      expect(() => {
+        (mapObj as unknown as Record<string, unknown>)['get'] = () => undefined;
+      }, `${name} own-property overwrite must throw`).toThrow(TypeError);
+      expect(() => {
+        (mapObj as unknown as Record<string, unknown>)['__injected__'] = 1;
+      }, `${name} own-property addition must throw`).toThrow(TypeError);
 
-        Map.prototype.set.call(mapObj, '__proto_injected__', 'poison');
-        expect(mapObj.has('__proto_injected__'), `${name} ignores Map.prototype.set.call`).toBe(false);
-        expect(mapObj.get('__proto_injected__'), `${name}.get ignores Map.prototype.set.call`).toBeUndefined();
-        expect(mapObj.size, `${name}.size unchanged after Map.prototype.set.call`).toBe(baseline.length);
-
-        Map.prototype.delete.call(mapObj, sampleKey);
-        if (baseline.length > 0) {
-          expect(mapObj.has(sampleKey), `${name}.has intact after Map.prototype.delete.call`).toBe(true);
-          expect(mapObj.get(sampleKey), `${name}.get intact after Map.prototype.delete.call`).toBe(sampleVal);
-        }
-
-        // forEach passes exposed frozen Map (never private backing) and preserves thisArg
-        const thisMarker = { tag: name };
-        const collected: Array<[string, unknown]> = [];
-        mapObj.forEach(function (this: unknown, v, k, self) {
-          expect(this).toBe(thisMarker);
-          expect(self).toBe(mapObj);
-          if (collected.length === 0) {
-            expect(() => (self as Map<string, unknown>).clear()).toThrow(TypeError);
-          }
-          collected.push([k, v]);
-        }, thisMarker);
-        expect(collected).toEqual(baseline);
-      } finally {
-        if (mapObj.size !== baseline.length || (baseline.length > 0 && !mapObj.has(sampleKey))) {
-          Map.prototype.clear.call(mapObj);
-          for (const [k, v] of baseline) {
-            Map.prototype.set.call(mapObj, k, v);
-          }
-        }
+      // Slotless prototype-level attacks MUST throw TypeError and leave backing 100% intact
+      expect(() => Map.prototype.clear.call(mapObj), `${name} rejects Map.prototype.clear.call`).toThrow(
+        TypeError,
+      );
+      expect(
+        () => Map.prototype.set.call(mapObj, '__proto_injected__', 'poison'),
+        `${name} rejects Map.prototype.set.call`,
+      ).toThrow(TypeError);
+      expect(
+        () => Map.prototype.delete.call(mapObj, sampleKey),
+        `${name} rejects Map.prototype.delete.call`,
+      ).toThrow(TypeError);
+      if (typeof mapProtoExt.getOrInsert === 'function') {
+        expect(
+          () => mapProtoExt.getOrInsert!.call(mapObj as unknown as Map<unknown, unknown>, '__proto_injected__', 'poison'),
+          `${name} rejects Map.prototype.getOrInsert.call`,
+        ).toThrow(TypeError);
       }
+      if (typeof mapProtoExt.getOrInsertComputed === 'function') {
+        expect(
+          () =>
+            mapProtoExt.getOrInsertComputed!.call(
+              mapObj as unknown as Map<unknown, unknown>,
+              '__proto_injected__',
+              () => 'poison',
+            ),
+          `${name} rejects Map.prototype.getOrInsertComputed.call`,
+        ).toThrow(TypeError);
+      }
+
+      expect(mapObj.size, `${name}.size intact after rejected prototype attacks`).toBe(baseline.length);
+      if (baseline.length > 0) {
+        expect(mapObj.has(sampleKey), `${name}.has intact`).toBe(true);
+        expect(mapObj.get(sampleKey), `${name}.get intact`).toBe(sampleVal);
+      }
+      expect(mapObj.has('__evil_key__'), `${name} has no __evil_key__`).toBe(false);
+      expect(mapObj.has('__proto_injected__'), `${name} has no __proto_injected__`).toBe(false);
+      expect(mapObj.get('__proto_injected__'), `${name}.get ignores rejected set`).toBeUndefined();
+      expect([...mapObj], `${name} iteration intact`).toEqual(baseline);
+      expect([...mapObj.keys()], `${name}.keys() intact`).toEqual(baseline.map(([k]) => k));
+      expect([...mapObj.values()], `${name}.values() intact`).toEqual(baseline.map(([, v]) => v));
+      expect([...mapObj.entries()], `${name}.entries() intact`).toEqual(baseline);
+
+      // forEach passes exposed frozen Map (never private backing) and preserves thisArg
+      const thisMarker = { tag: name };
+      const collected: Array<[string, unknown]> = [];
+      mapObj.forEach(function (this: unknown, v, k, self) {
+        expect(this).toBe(thisMarker);
+        expect(self).toBe(mapObj);
+        if (collected.length === 0) {
+          expect(() => (self as Map<string, unknown>).clear()).toThrow(TypeError);
+        }
+        collected.push([k, v]);
+      }, thisMarker);
+      expect(collected).toEqual(baseline);
     }
   });
 
@@ -219,71 +255,155 @@ describe('[R165-4b][P2] exploreSceneHelpers exported singletons runtime immutabi
     }).toThrow(TypeError);
   });
 
-  it('freezes all 5 exported ReadonlySets, rejects .add/.delete/.clear, and survives Set.prototype.clear/add/delete attacks', () => {
+  it('freezes all 5 exported ReadonlySets, rejects .add/.delete/.clear & Set.prototype.* attacks, and keeps ES2025 Set algebra intact', () => {
+    type SetWithAlgebra = ReadonlySet<string> & {
+      union?: (other: ReadonlySet<string>) => Set<string>;
+      intersection?: (other: ReadonlySet<string>) => Set<string>;
+      difference?: (other: ReadonlySet<string>) => Set<string>;
+      symmetricDifference?: (other: ReadonlySet<string>) => Set<string>;
+      isSubsetOf?: (other: ReadonlySet<string>) => boolean;
+      isSupersetOf?: (other: ReadonlySet<string>) => boolean;
+      isDisjointFrom?: (other: ReadonlySet<string>) => boolean;
+    };
+
+    const assertSetAlgebraIntact = (
+      name: string,
+      setObj: SetWithAlgebra,
+      baseline: readonly string[],
+      firstItem: string,
+    ): void => {
+      const other = new Set<string>([firstItem, '__r165_extra__']);
+      const disjoint = new Set<string>(['__r165_disjoint__']);
+      const superset = new Set<string>([...baseline, '__r165_super__']);
+      const subset = new Set<string>([firstItem]);
+
+      const setProtoUnion = (Set.prototype as unknown as SetWithAlgebra).union;
+      if (typeof setProtoUnion === 'function') {
+        expect(
+          () => setProtoUnion.call(setObj, other),
+          `${name} rejects direct Set.prototype.union.call (slotless)`,
+        ).toThrow(TypeError);
+
+        const unionRes = setObj.union!(other);
+        expect([...unionRes], `${name}.union intact`).toEqual([...baseline, '__r165_extra__']);
+        // Mutating fresh algebra result must never mutate backing
+        unionRes.clear();
+        expect(setObj.size, `${name} unaffected by clearing union result`).toBe(baseline.length);
+
+        const interRes = setObj.intersection!(other);
+        expect([...interRes], `${name}.intersection intact`).toEqual([firstItem]);
+
+        const diffRes = setObj.difference!(other);
+        expect([...diffRes], `${name}.difference intact`).toEqual(baseline.slice(1));
+
+        const symRes = setObj.symmetricDifference!(other);
+        expect([...symRes], `${name}.symmetricDifference intact`).toEqual([
+          ...baseline.slice(1),
+          '__r165_extra__',
+        ]);
+
+        expect(setObj.isSubsetOf!(superset), `${name}.isSubsetOf(superset)`).toBe(true);
+        expect(setObj.isSubsetOf!(disjoint), `${name}.isSubsetOf(disjoint)`).toBe(false);
+        expect(setObj.isSupersetOf!(subset), `${name}.isSupersetOf(subset)`).toBe(true);
+        expect(setObj.isSupersetOf!(superset), `${name}.isSupersetOf(superset)`).toBe(false);
+        expect(setObj.isDisjointFrom!(disjoint), `${name}.isDisjointFrom(disjoint)`).toBe(true);
+        expect(setObj.isDisjointFrom!(other), `${name}.isDisjointFrom(other)`).toBe(false);
+
+        // Frozen ReadonlySet works as both receiver and `other` SetRecord argument
+        expect(setObj.isSubsetOf!(setObj), `${name}.isSubsetOf(self)`).toBe(true);
+        expect(setObj.isSupersetOf!(setObj), `${name}.isSupersetOf(self)`).toBe(true);
+        expect(
+          [...(other as unknown as SetWithAlgebra).intersection!(setObj)],
+          `native.intersection(${name})`,
+        ).toEqual([firstItem]);
+      }
+    };
+
     for (const [name, setObj] of EXPORTED_SETS) {
       const baseline = [...setObj];
       expect(baseline.length, `${name} baseline must be non-empty`).toBeGreaterThan(0);
       expect(setObj instanceof Set, `${name} instanceof Set`).toBe(true);
+      expect(Object.prototype.toString.call(setObj), `${name} toStringTag`).toBe('[object Set]');
       expect(Object.isFrozen(setObj), `${name} must be frozen`).toBe(true);
 
       const sizeDesc = Object.getOwnPropertyDescriptor(setObj, 'size');
       expect(sizeDesc?.configurable, `${name}.size must be non-configurable`).toBe(false);
       expect(sizeDesc?.enumerable, `${name}.size must be non-enumerable`).toBe(false);
-      const hasDesc = Object.getOwnPropertyDescriptor(setObj, 'has');
-      expect(hasDesc?.writable, `${name}.has must be non-writable`).toBe(false);
-      expect(hasDesc?.configurable, `${name}.has must be non-configurable`).toBe(false);
+      for (const propName of ['has', 'add', 'delete', 'clear'] as const) {
+        const desc = Object.getOwnPropertyDescriptor(setObj, propName);
+        expect(desc?.writable, `${name}.${propName} must be non-writable`).toBe(false);
+        expect(desc?.configurable, `${name}.${propName} must be non-configurable`).toBe(false);
+      }
+      for (const algebraName of [
+        'union',
+        'intersection',
+        'difference',
+        'symmetricDifference',
+        'isSubsetOf',
+        'isSupersetOf',
+        'isDisjointFrom',
+      ] as const) {
+        if (typeof (Set.prototype as unknown as Record<string, unknown>)[algebraName] === 'function') {
+          const desc = Object.getOwnPropertyDescriptor(setObj, algebraName);
+          expect(desc?.writable, `${name}.${algebraName} must be non-writable`).toBe(false);
+          expect(desc?.configurable, `${name}.${algebraName} must be non-configurable`).toBe(false);
+        }
+      }
 
       const firstItem = baseline[0]!;
       const mutable = setObj as Set<string>;
 
-      try {
-        expect(() => mutable.add('__evil_item__'), `${name}.add must throw`).toThrow(TypeError);
-        expect(() => mutable.delete(firstItem), `${name}.delete must throw`).toThrow(TypeError);
-        expect(() => mutable.clear(), `${name}.clear must throw`).toThrow(TypeError);
-        expect(() => {
-          (setObj as unknown as Record<string, unknown>)['has'] = () => false;
-        }, `${name} own-property overwrite must throw`).toThrow(TypeError);
-        expect(() => {
-          (setObj as unknown as Record<string, unknown>)['__injected__'] = 1;
-        }, `${name} own-property addition must throw`).toThrow(TypeError);
+      // Direct ES2025 Set algebra works before prototype attacks
+      assertSetAlgebraIntact(name, setObj as SetWithAlgebra, baseline, firstItem);
 
-        // Prototype-level attacks MUST NOT poison reads, iteration, or size
-        Set.prototype.clear.call(setObj);
-        expect(setObj.size, `${name}.size intact after Set.prototype.clear.call`).toBe(baseline.length);
-        expect(setObj.has(firstItem), `${name}.has intact after Set.prototype.clear.call`).toBe(true);
-        expect([...setObj], `${name} iteration intact after Set.prototype.clear.call`).toEqual(baseline);
-        expect([...setObj.keys()], `${name}.keys() intact`).toEqual(baseline);
-        expect([...setObj.values()], `${name}.values() intact`).toEqual(baseline);
-        expect([...setObj.entries()], `${name}.entries() intact`).toEqual(baseline.map((v) => [v, v]));
+      expect(() => mutable.add('__evil_item__'), `${name}.add must throw`).toThrow(TypeError);
+      expect(() => mutable.delete(firstItem), `${name}.delete must throw`).toThrow(TypeError);
+      expect(() => mutable.clear(), `${name}.clear must throw`).toThrow(TypeError);
+      expect(() => {
+        (setObj as unknown as Record<string, unknown>)['has'] = () => false;
+      }, `${name} own-property overwrite must throw`).toThrow(TypeError);
+      expect(() => {
+        (setObj as unknown as Record<string, unknown>)['__injected__'] = 1;
+      }, `${name} own-property addition must throw`).toThrow(TypeError);
 
-        Set.prototype.add.call(setObj, '__proto_injected__');
-        expect(setObj.has('__proto_injected__'), `${name} ignores Set.prototype.add.call`).toBe(false);
-        expect(setObj.size, `${name}.size unchanged after Set.prototype.add.call`).toBe(baseline.length);
+      // Slotless prototype-level attacks MUST throw TypeError and leave backing & algebra 100% intact
+      expect(() => Set.prototype.clear.call(setObj), `${name} rejects Set.prototype.clear.call`).toThrow(
+        TypeError,
+      );
+      expect(
+        () => Set.prototype.add.call(setObj, '__proto_injected__'),
+        `${name} rejects Set.prototype.add.call`,
+      ).toThrow(TypeError);
+      expect(
+        () => Set.prototype.delete.call(setObj, firstItem),
+        `${name} rejects Set.prototype.delete.call`,
+      ).toThrow(TypeError);
 
-        Set.prototype.delete.call(setObj, firstItem);
-        expect(setObj.has(firstItem), `${name}.has intact after Set.prototype.delete.call`).toBe(true);
+      expect(setObj.size, `${name}.size intact after rejected prototype attacks`).toBe(baseline.length);
+      expect(setObj.has(firstItem), `${name}.has intact`).toBe(true);
+      expect(setObj.has('__evil_item__'), `${name} has no __evil_item__`).toBe(false);
+      expect(setObj.has('__proto_injected__'), `${name} has no __proto_injected__`).toBe(false);
+      expect([...setObj], `${name} iteration intact`).toEqual(baseline);
+      expect([...setObj.keys()], `${name}.keys() intact`).toEqual(baseline);
+      expect([...setObj.values()], `${name}.values() intact`).toEqual(baseline);
+      expect([...setObj.entries()], `${name}.entries() intact`).toEqual(baseline.map((v) => [v, v]));
 
-        // forEach passes exposed frozen Set (never private backing) and preserves thisArg
-        const thisMarker = { tag: name };
-        const collected: string[] = [];
-        setObj.forEach(function (this: unknown, v, v2, self) {
-          expect(this).toBe(thisMarker);
-          expect(v2).toBe(v);
-          expect(self).toBe(setObj);
-          if (collected.length === 0) {
-            expect(() => (self as Set<string>).clear()).toThrow(TypeError);
-          }
-          collected.push(v);
-        }, thisMarker);
-        expect(collected).toEqual(baseline);
-      } finally {
-        if (setObj.size !== baseline.length || !setObj.has(firstItem)) {
-          Set.prototype.clear.call(setObj);
-          for (const item of baseline) {
-            Set.prototype.add.call(setObj, item);
-          }
+      // Direct ES2025 Set algebra remains 100% intact after rejected prototype attacks
+      assertSetAlgebraIntact(name, setObj as SetWithAlgebra, baseline, firstItem);
+
+      // forEach passes exposed frozen Set (never private backing) and preserves thisArg
+      const thisMarker = { tag: name };
+      const collected: string[] = [];
+      setObj.forEach(function (this: unknown, v, v2, self) {
+        expect(this).toBe(thisMarker);
+        expect(v2).toBe(v);
+        expect(self).toBe(setObj);
+        if (collected.length === 0) {
+          expect(() => (self as Set<string>).clear()).toThrow(TypeError);
         }
-      }
+        collected.push(v);
+      }, thisMarker);
+      expect(collected).toEqual(baseline);
     }
   });
 
@@ -364,13 +484,13 @@ describe('[R165-4b][P2] exploreSceneHelpers exported singletons runtime immutabi
     expect(recordedCalls).toEqual(EXPORTED_DASH_ARRAYS.map(([, , expected]) => [...expected]));
   });
 
-  it('keeps internal exploreSceneHelpers consumers intact after Map/Set prototype clear attacks', () => {
+  it('keeps internal exploreSceneHelpers consumers intact after rejected Map/Set prototype clear attacks', () => {
     const firstRelic = CONTENT_PACK.relics[0]!;
     const firstSpecies = CONTENT_PACK.species[0]!;
 
-    Map.prototype.clear.call(RELIC_DEF_BY_ID);
-    Map.prototype.clear.call(SPECIES_NAME_BY_ID);
-    Set.prototype.clear.call(UNSAFE_CODEX_KEYS);
+    expect(() => Map.prototype.clear.call(RELIC_DEF_BY_ID)).toThrow(TypeError);
+    expect(() => Map.prototype.clear.call(SPECIES_NAME_BY_ID)).toThrow(TypeError);
+    expect(() => Set.prototype.clear.call(UNSAFE_CODEX_KEYS)).toThrow(TypeError);
 
     // 1. projectFallbackBattleRewardOffer still resolves real relic metadata from RELIC_DEF_BY_ID
     const offer = projectFallbackBattleRewardOffer({

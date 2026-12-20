@@ -508,13 +508,32 @@ const rejectReadonlyMapMutation = (): never => {
   throw new TypeError('Cannot mutate readonly Map');
 };
 
+const NATIVE_SET_ALGEBRA_METHODS: ReadonlyArray<
+  readonly [string, (this: Set<unknown>, other: unknown) => unknown]
+> = (
+  [
+    'union',
+    'intersection',
+    'difference',
+    'symmetricDifference',
+    'isSubsetOf',
+    'isSupersetOf',
+    'isDisjointFrom',
+  ] as const
+).flatMap((name) => {
+  const fn = (Set.prototype as unknown as Record<string, unknown>)[name];
+  return typeof fn === 'function'
+    ? ([[name, fn as (this: Set<unknown>, other: unknown) => unknown]] as const)
+    : [];
+});
+
 function createImmutableReadonlySet<T>(values: Iterable<T>): ReadonlySet<T> {
   const backing = new Set<T>();
   for (const v of values) {
     backing.add(deepFreeze(v));
   }
-  const exposed = new Set<T>(backing);
-  Object.defineProperties(exposed, {
+  const exposed = Object.create(Set.prototype) as Set<T>;
+  const descriptors: PropertyDescriptorMap = {
     size: { get: () => backing.size },
     has: { value: (v: T) => backing.has(v) },
     values: { value: () => backing.values() },
@@ -529,7 +548,12 @@ function createImmutableReadonlySet<T>(values: Iterable<T>): ReadonlySet<T> {
     add: { value: rejectReadonlySetMutation },
     delete: { value: rejectReadonlySetMutation },
     clear: { value: rejectReadonlySetMutation },
-  });
+  };
+  for (let i = 0; i < NATIVE_SET_ALGEBRA_METHODS.length; i += 1) {
+    const [name, fn] = NATIVE_SET_ALGEBRA_METHODS[i]!;
+    descriptors[name] = { value: (other: unknown) => fn.call(backing as Set<unknown>, other) };
+  }
+  Object.defineProperties(exposed, descriptors);
   return Object.freeze(exposed);
 }
 
@@ -538,7 +562,7 @@ function createImmutableReadonlyMap<K, V>(entries: Iterable<readonly [K, V]>): R
   for (const [k, v] of entries) {
     backing.set(deepFreeze(k), deepFreeze(v));
   }
-  const exposed = new Map<K, V>(backing);
+  const exposed = Object.create(Map.prototype) as Map<K, V>;
   Object.defineProperties(exposed, {
     size: { get: () => backing.size },
     get: { value: (k: K) => backing.get(k) },
@@ -555,6 +579,8 @@ function createImmutableReadonlyMap<K, V>(entries: Iterable<readonly [K, V]>): R
     set: { value: rejectReadonlyMapMutation },
     delete: { value: rejectReadonlyMapMutation },
     clear: { value: rejectReadonlyMapMutation },
+    getOrInsert: { value: rejectReadonlyMapMutation },
+    getOrInsertComputed: { value: rejectReadonlyMapMutation },
   });
   return Object.freeze(exposed);
 }
