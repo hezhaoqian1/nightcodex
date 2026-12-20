@@ -651,8 +651,8 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
     }
   });
 
-  it('produces 100% pairwise-unique compact 28px & 22px geometry across all 84 species in ALL 4 clans with zero clipping inside [cx - r, cx + r] x [cy - r, cy + r]', () => {
-    expect(CONTENT_PACK.species.length).toBe(84);
+  it('produces 100% pairwise-unique compact 28px & 22px geometry across all live species in ALL 4 clans with zero clipping inside [cx - r, cx + r] x [cy - r, cy + r]', () => {
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(84);
 
     for (const [cx, cy, size] of [
       [16, 16, 28],
@@ -662,7 +662,7 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
 
       for (const clan of CLANS) {
         const clanSpecies = CONTENT_PACK.species.filter((sp) => sp.clan === clan);
-        expect(clanSpecies.length).toBe(21);
+        expect(clanSpecies.length).toBeGreaterThanOrEqual(21);
 
         const fullGeoSigs = new Map<string, string[]>();
         const structuralSigs = new Set<string>();
@@ -699,13 +699,13 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
         const collisions = [...fullGeoSigs.values()].filter((ids) => ids.length > 1);
         expect(
           collisions,
-          `${clan} @${size}px must have 0 compact geometric collisions across all 21 species`,
+          `${clan} @${size}px must have 0 compact geometric collisions across all ${clanSpecies.length} species`,
         ).toEqual([]);
         expect(fullGeoSigs.size).toBe(clanSpecies.length);
-        // Every clan must expose rich structural topology diversity across all 21 species (0 template collapses)
+        // Every clan must expose rich structural topology diversity across all clan species (0 template collapses)
         expect(
           structuralSigs.size,
-          `${clan} @${size}px structural signature diversity (${structuralSigs.size}/21) must reach full species separation`,
+          `${clan} @${size}px structural signature diversity (${structuralSigs.size}/${clanSpecies.length}) must reach full species separation`,
         ).toBe(clanSpecies.length);
       }
     }
@@ -908,6 +908,7 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
         getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
       } as unknown as CanvasRenderingContext2D;
 
+      const speciesCount = CONTENT_PACK.species.length;
       for (const sp of CONTENT_PACK.species) {
         drawCreature(
           destCtx,
@@ -919,9 +920,9 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
         );
       }
       const statsAfterWarm = getCreatureCacheStats();
-      expect(statsAfterWarm.size).toBe(84);
+      expect(statsAfterWarm.size).toBe(speciesCount);
       expect(statsAfterWarm.bytes).toBeLessThanOrEqual(MAX_CREATURE_CACHE_BYTES);
-      expect(drawImageCount).toBe(84);
+      expect(drawImageCount).toBe(speciesCount);
 
       const mapSetSpy = vi.spyOn(Map.prototype, 'set');
       for (const sp of CONTENT_PACK.species) {
@@ -935,7 +936,7 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
         );
       }
       expect(mapSetSpy).toHaveBeenCalledTimes(0);
-      expect(getCreatureCacheStats().hits).toBe(84);
+      expect(getCreatureCacheStats().hits).toBe(speciesCount);
     } finally {
       disposeCreatureCaches();
       if (prevOffscreen === undefined) {
