@@ -1135,10 +1135,20 @@ function computeRosterSignature(
   dpr: number,
   starters: readonly BaseCampStarterOptionView[],
   visibleSelectedIds: readonly string[],
+  preUnlockedCount?: number,
+  preLockedCount?: number,
 ): string {
+  const unlockedVal =
+    preUnlockedCount !== undefined
+      ? preUnlockedCount
+      : safeInt(safeProp(view as unknown as Record<string, unknown>, 'unlockedCount') as number, 0);
+  const lockedVal =
+    preLockedCount !== undefined
+      ? preLockedCount
+      : safeInt(safeProp(view as unknown as Record<string, unknown>, 'lockedCount') as number, 0);
   let out =
     `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${safeInt(view.maxPartySize, 1, 3)}` +
-    `${SIG_FIELD}${safeInt(view.unlockedCount, 0)}${SIG_FIELD}${safeInt(view.lockedCount, 0)}` +
+    `${SIG_FIELD}${unlockedVal}${SIG_FIELD}${lockedVal}` +
     `${SIG_GROUP}${visibleSelectedIds.length}`;
   for (let i = 0; i < visibleSelectedIds.length; i += 1) {
     out += `${SIG_FIELD}${visibleSelectedIds[i]!}`;
@@ -2027,7 +2037,12 @@ export function mountBaseCampOverlay(
     }
   }
 
-  function updateAvailabilityCounts(view: BaseCampView, startersCount: number): void {
+  function updateAvailabilityCounts(
+    view: BaseCampView,
+    startersCount: number,
+    preUnlockedCount?: number,
+    preLockedCount?: number,
+  ): void {
     const allBtn = availabilityButtons.get('all');
     const unlockedBtn = availabilityButtons.get('unlocked');
     const lockedBtn = availabilityButtons.get('locked');
@@ -2035,11 +2050,19 @@ export function mountBaseCampOverlay(
     if (allBtn && allBtn.textContent !== nextAllText) {
       allBtn.textContent = nextAllText;
     }
-    const nextUnlockedText = `可选 (${safeInt(view.unlockedCount, 0)})`;
+    const unlockedVal =
+      preUnlockedCount !== undefined
+        ? preUnlockedCount
+        : safeInt(safeProp(view as unknown as Record<string, unknown>, 'unlockedCount') as number, 0);
+    const lockedVal =
+      preLockedCount !== undefined
+        ? preLockedCount
+        : safeInt(safeProp(view as unknown as Record<string, unknown>, 'lockedCount') as number, 0);
+    const nextUnlockedText = `可选 (${unlockedVal})`;
     if (unlockedBtn && unlockedBtn.textContent !== nextUnlockedText) {
       unlockedBtn.textContent = nextUnlockedText;
     }
-    const nextLockedText = `未解锁 (${safeInt(view.lockedCount, 0)})`;
+    const nextLockedText = `未解锁 (${lockedVal})`;
     if (lockedBtn && lockedBtn.textContent !== nextLockedText) {
       lockedBtn.textContent = nextLockedText;
     }
@@ -2048,12 +2071,20 @@ export function mountBaseCampOverlay(
   function syncRosterSummaryAndFilterHints(
     view: BaseCampView,
     starters: readonly BaseCampStarterOptionView[],
+    preUnlockedCount?: number,
+    preLockedCount?: number,
   ): void {
     const globalTotal = starters.length;
-    const globalUnlocked = safeInt(view.unlockedCount, 0);
-    const globalLocked = safeInt(view.lockedCount, 0);
+    const globalUnlocked =
+      preUnlockedCount !== undefined
+        ? preUnlockedCount
+        : safeInt(safeProp(view as unknown as Record<string, unknown>, 'unlockedCount') as number, 0);
+    const globalLocked =
+      preLockedCount !== undefined
+        ? preLockedCount
+        : safeInt(safeProp(view as unknown as Record<string, unknown>, 'lockedCount') as number, 0);
 
-    updateAvailabilityCounts(view, globalTotal);
+    updateAvailabilityCounts(view, globalTotal, globalUnlocked, globalLocked);
 
     const allBtn = availabilityButtons.get('all');
     const unlockedBtn = availabilityButtons.get('unlocked');
@@ -3072,7 +3103,7 @@ export function mountBaseCampOverlay(
       loadoutRelicUnlockedCount = unlockedRelicCount;
       loadoutRelicTotalCount = totalRelicCount;
 
-      const noneSelected = (view.selectedStartingRelicId ?? null) === null;
+      const noneSelected = safeSelectedRelicId.length === 0;
       const noneBtn = createEl(
         'button',
         `nc-btn nc-basecamp-loadout-chip${noneSelected ? ' nc-basecamp-loadout-chip--selected' : ''}`,
@@ -3376,6 +3407,8 @@ export function mountBaseCampOverlay(
     precomputedStarters?: readonly BaseCampStarterOptionView[],
     precomputedVisibleSelectedIds?: readonly string[],
     deferScrollCue = false,
+    preUnlockedCount?: number,
+    preLockedCount?: number,
   ): boolean {
     const dpr = getHiDpiRatio();
     const starters = precomputedStarters ?? safeStarters(view);
@@ -3389,6 +3422,8 @@ export function mountBaseCampOverlay(
       dpr,
       starters,
       visibleSelectedIds,
+      preUnlockedCount,
+      preLockedCount,
     );
     if (nextSig === lastRosterSignature) {
       return false;
@@ -4626,8 +4661,14 @@ export function mountBaseCampOverlay(
       const hasSquad = visibleSelectedIds.length > 0;
       const nextStartDisabled = !hasSquad || isPreview || handlers?.onStartRun === undefined;
       const nextResetDisabled = isPreview || handlers?.onResetDefaultSquad === undefined;
-      const safeUnlockedCount = safeInt(view.unlockedCount, 0);
-      const safeLockedCount = safeInt(view.lockedCount, 0);
+      const safeUnlockedCount = safeInt(
+        safeProp(view as unknown as Record<string, unknown>, 'unlockedCount') as number,
+        0,
+      );
+      const safeLockedCount = safeInt(
+        safeProp(view as unknown as Record<string, unknown>, 'lockedCount') as number,
+        0,
+      );
       const headerSignature =
         `${runsAttempted}${SIG_FIELD}${runsCompleted}${SIG_FIELD}${bestFloor}` +
         `${SIG_FIELD}${boundCount}${SIG_FIELD}${totalSpecies}${SIG_FIELD}${bonusStr}${SIG_FIELD}${nextBonusSummary}` +
@@ -4684,8 +4725,8 @@ export function mountBaseCampOverlay(
         }
       }
 
-      // Roster summary & availability tab counts / clan-scoped hints
-      syncRosterSummaryAndFilterHints(view, starters);
+      // Roster summary & availability tab counts / clan-scoped hints (reuses single-read unlocked/locked counts)
+      syncRosterSummaryAndFilterHints(view, starters, safeUnlockedCount, safeLockedCount);
       syncFilterChipStates();
 
       // Render Harvest, First-Return Guide, Squad, Loadout (Difficulty & Starting Relic), and Roster
@@ -4710,7 +4751,15 @@ export function mountBaseCampOverlay(
         ) {
           loadoutRelicScrollHintDirty = true;
         }
-        rosterRendered = renderRoster(view, isPreview, starters, visibleSelectedIds, true);
+        rosterRendered = renderRoster(
+          view,
+          isPreview,
+          starters,
+          visibleSelectedIds,
+          true,
+          safeUnlockedCount,
+          safeLockedCount,
+        );
       } finally {
         activeUpdateFocusGuard = null;
       }

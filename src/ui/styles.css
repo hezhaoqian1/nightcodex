@@ -5136,6 +5136,7 @@
   -webkit-mask-image: none;
   mask-image: none;
   padding-bottom: 30px;
+  scroll-padding-block: 10px;
 }
 
 .nc-codex-grid-wrap::after {
@@ -5254,6 +5255,7 @@
   appearance: none;
   position: relative;
   padding: 8px 4px 9px;
+  scroll-margin-block: 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -10678,6 +10680,11 @@
     padding-bottom: 4px;
   }
 
+  /* R69-B9E ([R159-8][P2]): Match (0,4,0) specificity over (0,3,0) .nc-party-slot-wrap > .nc-party-slot .nc-slot-status-row so 720p battle 4px bottom clearance actually takes effect */
+  .nc-hud--battle .nc-party-slot-wrap > .nc-party-slot .nc-slot-status-row {
+    padding-bottom: 4px;
+  }
+
   .nc-hud--battle .nc-slot-status-row .nc-status-badge,
   .nc-hud--battle .nc-slot-status-row .nc-switch-badge,
   .nc-hud--battle .nc-slot-status-row .nc-eot-badge {
@@ -10751,6 +10758,11 @@
   /* R69-B9B (16781 R140 Top #2): Snap 720p [T] popover fold cleanly to the 122px inter-section gutter below Intent border (0px Row-4 sliced glyphs at scrollTop=0 while preserving base <=132px clearance & Push #44 unmasked 3px dashed amber border) */
   .nc-binding-bar > .nc-target-popover {
     max-height: 122px;
+  }
+
+  /* R69-B9E (16781 R142 Top #1): Multi-foe Boss [T] popover shows switcher + Boss phase/threshold (y_rel=124.4px -> -3.5px clip at 122px); step to 129px (still <=132px FOE_BACK_SLOTS[0] clearance, leaving +2.6px above client fold while keeping statuses below) */
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
+    max-height: 129px;
   }
 
   .nc-target-pop-head {
@@ -13398,6 +13410,12 @@
 
   .nc-hud--synergies-active .nc-binding-bar > .nc-target-popover {
     max-height: 216px;
+  }
+
+  /* R69-B9E (16781 R142 Top #1): Keep 1920x1080 synergy multi-foe Boss [T] popover strictly <=216px FOE_BACK_SLOTS[0] clearance while reclaiming ~6px vertical slack so 族系机制 clears the 214px fold cleanly with 0px glyph slice */
+  .nc-hud--synergies-active .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
+    padding: 4px 10px;
+    gap: 2px;
   }
 }
 
@@ -16541,6 +16559,11 @@
     max-height: 35px;
   }
 
+  /* R69-B9E ([R159-8][P2]): Match (0,4,0) specificity over (0,3,0) .nc-party-slot-wrap > .nc-party-slot .nc-slot-status-row so <=1120px/<=680px battle 2px bottom clearance takes effect */
+  .nc-hud--battle .nc-party-slot-wrap > .nc-party-slot .nc-slot-status-row {
+    padding-bottom: 2px;
+  }
+
   .nc-hud--battle .nc-slot-status-row .nc-status-badge,
   .nc-hud--battle .nc-slot-status-row .nc-switch-badge,
   .nc-hud--battle .nc-slot-status-row .nc-eot-badge {
@@ -16800,6 +16823,11 @@
 
   /* R69-B9B: Match (0,2,0) specificity of <=780px .nc-binding-bar > .nc-target-popover so <=680px strictly enforces 118px */
   .nc-binding-bar > .nc-target-popover {
+    max-height: 118px;
+  }
+
+  /* R69-B9E: Match (0,4,0) specificity of <=780px multi-foe Boss [T] popover rule so <=680px compact viewports strictly enforce 118px */
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
     max-height: 118px;
   }
 

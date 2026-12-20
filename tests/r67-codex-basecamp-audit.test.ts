@@ -763,7 +763,7 @@ describe('[R67-Finding #7] Codex lazy emblem <canvas> mount, detail-pane memoiza
       activeEnv = installFakeEnv({ omitInsertBefore });
       const codexView = buildFull84CodexView();
       const total = codexView.entries.length;
-      expect(total).toBe(84);
+      expect(total).toBe(CONTENT_PACK.species.length);
 
       const modal = mountCodexModal(activeEnv.host as unknown as HTMLElement, undefined, {
         persistSkipState: false,
