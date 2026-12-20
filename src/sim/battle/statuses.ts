@@ -512,7 +512,7 @@ function maxStacksForStatus(statusId: string): number {
 }
 
 export function getStatusStacks(unit: CreatureInstance, statusId: string): number {
-  if (unit == null) {
+  if (unit == null || typeof statusId !== 'string') {
     return 0;
   }
   if (statusId === STATUS_WEAKNESS) {
@@ -541,8 +541,12 @@ export function getStatusStacks(unit: CreatureInstance, statusId: string): numbe
       continue;
     }
     try {
+      if (Array.isArray(slot.value)) {
+        continue;
+      }
       const st = slot.value as StatusEffectState;
-      if (st.id === statusId) {
+      const id: unknown = st.id;
+      if (typeof id === 'string' && id === statusId) {
         total = Math.min(cap, total + clampInt(st.stacks, 0, cap));
       }
     } catch {
@@ -558,14 +562,16 @@ export function setStatusStacks(
   nextStacks: number,
   duration = 0,
 ): CreatureInstance {
-  if (unit == null) {
+  if (unit == null || typeof statusId !== 'string') {
     return unit;
   }
   const maxStacks = maxStacksForStatus(statusId);
   const clamped = clampInt(nextStacks, 0, maxStacks);
   if (statusId === STATUS_WEAKNESS) {
     try {
-      return clamped === unit.weakness ? unit : { ...unit, weakness: clamped };
+      return clamped === unit.weakness && !Object.is(unit.weakness, -0)
+        ? unit
+        : { ...unit, weakness: clamped };
     } catch {
       return unit;
     }
@@ -588,24 +594,52 @@ export function setStatusStacks(
         continue;
       }
       try {
-        const st = slot.value as StatusEffectState;
-        if (st.id !== statusId && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0) {
-          filtered.push(st);
+        if (Array.isArray(slot.value)) {
+          continue;
         }
+        const st = slot.value as StatusEffectState;
+        const id: unknown = st.id;
+        const rawStacks: unknown = st.stacks;
+        const rawDur: unknown = st.duration;
+        if (
+          typeof id !== 'string' ||
+          id === statusId ||
+          typeof rawStacks !== 'number' ||
+          !Number.isFinite(rawStacks)
+        ) {
+          continue;
+        }
+        const flooredStacks = Math.floor(rawStacks);
+        if (flooredStacks <= 0) {
+          continue;
+        }
+        const safeDur =
+          typeof rawDur === 'number' && Number.isFinite(rawDur) && rawDur > 0
+            ? Math.min(MAX_STATUS_STACKS, Math.floor(rawDur))
+            : 0;
+        filtered.push(
+          markSimOwnedPlainRef({
+            id,
+            stacks: flooredStacks,
+            duration: safeDur,
+          }),
+        );
       } catch {
         continue;
       }
     }
   }
   if (clamped > 0) {
-    filtered.push({ id: statusId, stacks: clamped, duration: safeDuration });
+    filtered.push(
+      markSimOwnedPlainRef({ id: statusId, stacks: clamped, duration: safeDuration }),
+    );
   }
   filtered.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   try {
     return {
       ...unit,
-      statuses: filtered,
+      statuses: markSimOwnedPlainRef(filtered),
     };
   } catch {
     return unit;
@@ -618,7 +652,7 @@ export function addStatusStacks(
   delta: number,
   duration = 0,
 ): StatusMutationResult {
-  if (unit == null) {
+  if (unit == null || typeof statusId !== 'string') {
     return { updatedUnit: unit, addedStacks: 0, totalStacks: 0 };
   }
   const safeDelta = clampInt(delta, 0, maxStacksForStatus(statusId));
@@ -707,7 +741,64 @@ export function applyCorrodeEndOfTurn(
       remainingCorrode: 0,
     };
   }
-  const stacks = getStatusStacks(unit, STATUS_CORRODE);
+  let rawStatuses: unknown;
+  try {
+    rawStatuses = unit.statuses;
+  } catch {
+    rawStatuses = undefined;
+  }
+  const meta = readSafeArrayMeta(rawStatuses, MAX_SAFE_STATUSES_SCAN);
+  const corrodeCap = maxStacksForStatus(STATUS_CORRODE);
+  let stacks = 0;
+  let otherStatuses: StatusEffectState[] | null = null;
+  if (meta.kind === 'array' && meta.scanLength > 0) {
+    const arr = rawStatuses as readonly unknown[];
+    for (let i = 0; i < meta.scanLength; i += 1) {
+      const slot = readSafeOwnElement(arr, i);
+      if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
+        continue;
+      }
+      try {
+        if (Array.isArray(slot.value)) {
+          continue;
+        }
+        const st = slot.value as StatusEffectState;
+        const id: unknown = st.id;
+        const rawStacks: unknown = st.stacks;
+        const rawDur: unknown = st.duration;
+        if (typeof id !== 'string') {
+          continue;
+        }
+        if (id === STATUS_CORRODE) {
+          stacks = Math.min(corrodeCap, stacks + clampInt(rawStacks as number, 0, corrodeCap));
+          continue;
+        }
+        if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) {
+          continue;
+        }
+        const flooredStacks = Math.floor(rawStacks);
+        if (flooredStacks <= 0) {
+          continue;
+        }
+        const safeDur =
+          typeof rawDur === 'number' && Number.isFinite(rawDur) && rawDur > 0
+            ? Math.min(MAX_STATUS_STACKS, Math.floor(rawDur))
+            : 0;
+        if (otherStatuses === null) {
+          otherStatuses = [];
+        }
+        otherStatuses.push(
+          markSimOwnedPlainRef({
+            id,
+            stacks: flooredStacks,
+            duration: safeDur,
+          }),
+        );
+      } catch {
+        continue;
+      }
+    }
+  }
   let rawHp: unknown;
   let rawShield: unknown;
   try {
@@ -728,9 +819,14 @@ export function applyCorrodeEndOfTurn(
   const safeHp = hasPositiveFiniteHp ? Math.floor(rawHp as number) : 0;
   if (safeHp <= 0 || stacks <= 0) {
     let nextUnit = unit;
-    if (hasPositiveFiniteHp && safeHp === 0) {
+    const needsHpNormalize =
+      typeof rawHp !== 'number' ||
+      !Number.isInteger(rawHp) ||
+      rawHp < 0 ||
+      Object.is(rawHp, -0);
+    if (needsHpNormalize) {
       try {
-        nextUnit = { ...unit, hp: 0 };
+        nextUnit = { ...unit, hp: safeHp === 0 ? 0 : safeHp };
       } catch {
         nextUnit = unit;
       }
@@ -755,12 +851,21 @@ export function applyCorrodeEndOfTurn(
   const fainted = safeHp > 0 && nextHp === 0;
   const remainingCorrode = Math.max(0, stacks - 1);
 
-  let afterDamage: CreatureInstance;
+  const nextStatuses: StatusEffectState[] = otherStatuses ?? [];
+  if (remainingCorrode > 0) {
+    nextStatuses.push(
+      markSimOwnedPlainRef({ id: STATUS_CORRODE, stacks: remainingCorrode, duration: 0 }),
+    );
+  }
+  nextStatuses.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  let updatedUnit: CreatureInstance;
   try {
-    afterDamage = {
+    updatedUnit = {
       ...unit,
       shield: nextShield === 0 ? 0 : nextShield,
       hp: nextHp === 0 ? 0 : nextHp,
+      statuses: markSimOwnedPlainRef(nextStatuses),
     };
   } catch {
     return {
@@ -773,7 +878,6 @@ export function applyCorrodeEndOfTurn(
       remainingCorrode: stacks,
     };
   }
-  const updatedUnit = setStatusStacks(afterDamage, STATUS_CORRODE, remainingCorrode);
 
   return {
     updatedUnit,

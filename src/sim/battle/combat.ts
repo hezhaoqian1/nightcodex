@@ -819,8 +819,8 @@ export function selectEnemySkill(
 ): SkillSpec {
   const safeSkillIds = readSafeSkillIdsForSelectEnemy(enemy);
   if (safeSkillIds === null || safeSkillIds.length === 0) { return createFallbackEnemyStrikeSafe(enemy); }
-  const safeEnemies = compactSparseEnemies(enemies).enemies;
-  const safePartyMembers = partyMembers !== undefined ? compactSparseParty(partyMembers, 0).members : undefined;
+  const safeEnemies = compactSparseEnemies(enemies, undefined, true).enemies;
+  const safePartyMembers = partyMembers !== undefined ? compactSparseParty(partyMembers, 0, undefined, true).members : undefined;
   const safeActivePlayer = readSafeActivePlayerForSelectEnemy(activePlayer);
   const safeCooldowns = readSafeCooldownsForSelectEnemy(skillCooldowns);
   const safeCharge = readSafeEnemyChargeForSelectEnemy(enemy);
@@ -1815,19 +1815,19 @@ function advanceSkillCooldownsBatch(
   cooldowns: Readonly<Record<string, number>>,
   newlyApplied: ReadonlyMap<string, number>,
 ): Readonly<Record<string, number>> {
-  const next: Record<string, number> = {};
-  for (const key of cooldowns != null && typeof cooldowns === 'object' && !Array.isArray(cooldowns) ? Object.keys(cooldowns) : []) {
+  const next: Record<string, number> = {}; const safeCooldowns = snapshotSafeCooldownsRecord(cooldowns);
+  for (const key of Object.keys(safeCooldowns)) {
     if (newlyApplied.has(key)) {
       continue;
     }
-    const raw = cooldowns[key];
+    const raw = safeCooldowns[key];
     const remaining = raw !== undefined && Number.isFinite(raw) ? Math.floor(raw) - 1 : 0;
     if (remaining > 0) {
       next[key] = remaining;
     }
   }
   for (const [key, turns] of newlyApplied.entries()) {
-    if (Number.isFinite(turns) && turns > 0) {
+    if (Number.isFinite(turns) && turns > 0 && !isUnsafeAffixKey(key)) {
       next[key] = Math.floor(turns);
     }
   }
@@ -1838,12 +1838,12 @@ function mergeActiveCooldowns(
   baseCooldowns: Readonly<Record<string, number>>,
   newlyApplied: ReadonlyMap<string, number>,
 ): Readonly<Record<string, number>> {
+  const merged: Record<string, number> = snapshotSafeCooldownsRecord(baseCooldowns);
   if (newlyApplied.size === 0) {
-    return baseCooldowns != null && typeof baseCooldowns === 'object' && !Array.isArray(baseCooldowns) ? baseCooldowns : {};
+    return merged;
   }
-  const merged: Record<string, number> = baseCooldowns != null && typeof baseCooldowns === 'object' && !Array.isArray(baseCooldowns) ? { ...baseCooldowns } : {};
   for (const [key, turns] of newlyApplied.entries()) {
-    if (Number.isFinite(turns) && turns > 0) {
+    if (Number.isFinite(turns) && turns > 0 && !isUnsafeAffixKey(key)) {
       merged[key] = Math.floor(turns);
     }
   }
@@ -1893,7 +1893,7 @@ export function createInitialBattleState(
       primaryEnemy,
       safeParty,
       safeHostility,
-      isBossTargetEnemy(isBoss, enemies, primaryEnemy, safeBossState?.bossUid, safeBossState !== undefined),
+      isBossTargetEnemy(isBoss, enemies, primaryEnemy, readSafeBossUid(safeBossState), safeBossState !== undefined),
       false,
       livingEnemies.length,
       content,
@@ -2905,7 +2905,7 @@ function resolveSpeedOrderedBattleTurn(
     const enemyBossSnap = captureTurnBossSnap();
 
     const livingPartyCount = partyMembers.filter((member) => member != null && member.hp > 0).length;
-    const effectiveCooldowns = mergeActiveCooldowns(battle.skillCooldowns, newlyAppliedCooldowns);
+    const effectiveCooldowns = mergeActiveCooldowns(readSafeBattleCooldowns(battle), newlyAppliedCooldowns);
     // R16 1.1: During `switch_active`, honor each enemy's turn-start telegraphed intent whenever
     // that skill is still owned and legal for the enemy against the current target; fall back to
     // `selectEnemySkill` only when the telegraphed intent is absent, unowned, or no longer legal.
@@ -3791,7 +3791,7 @@ function resolveSpeedOrderedBattleTurn(
       });
   }
 
-  const nextSkillCooldowns = pruneSkillCooldownsToParticipants(advanceSkillCooldownsBatch(battle.skillCooldowns, newlyAppliedCooldowns), nextParty.members, enemies);
+  const nextSkillCooldowns = pruneSkillCooldownsToParticipants(advanceSkillCooldownsBatch(readSafeBattleCooldowns(battle), newlyAppliedCooldowns), nextParty.members, enemies);
   enemies = syncEnemyRows(enemies);
   const livingEnemies = enemies.filter((enemy) => enemy.hp > 0);
   const primaryEnemy = livingEnemies[0] ?? null;
@@ -3818,7 +3818,7 @@ function resolveSpeedOrderedBattleTurn(
     enemyIntents: buildEnemyIntents(enemies, activePlayer, nextTurn, content, nextSkillCooldowns, nextLivingPartyCount, partyMembers, nextRelicProfile.defenseBp, bossState),
     enemyEnrageStacks, enemyShieldBroken, enemyAdvantageHits, skillCooldowns: nextSkillCooldowns,
     pactAttempts, maxPactAttempts: safeMaxPactAttempts, pactTargetUid: primaryEnemy?.uid ?? null,
-    pactFactors: computePactFactors(primaryEnemy, nextParty, floorHostility, isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy, bossState?.bossUid, isBossStateRecord(bossState)), enemyShieldBroken, livingEnemies.length, content, enemyAdvantageHits, nextRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle), serializedBrokenEnemyUids, serializedAdvantageHitsByUid, isBossPhaseLockedForPact(bossState, primaryEnemy)),
+    pactFactors: computePactFactors(primaryEnemy, nextParty, floorHostility, isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy, readSafeBossUid(bossState), isBossStateRecord(bossState)), enemyShieldBroken, livingEnemies.length, content, enemyAdvantageHits, nextRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle), serializedBrokenEnemyUids, serializedAdvantageHitsByUid, isBossPhaseLockedForPact(bossState, primaryEnemy)),
     awaitingAction: 'player',
     ...(serializedOnceKeys !== undefined ? { triggeredOnceKeys: serializedOnceKeys } : {}),
     ...(serializedBrokenEnemyUids !== undefined ? { brokenEnemyUids: serializedBrokenEnemyUids } : {}),
@@ -3907,7 +3907,7 @@ export function handleUseSkill(
   }
 
   // Enforce cooldown, charge, and hp_pct active skill costs before mutating state or advancing turns.
-  if (getSkillCooldownRemaining(battle.skillCooldowns, actor.uid, skillSpec.skillId) > 0) {
+  if (getSkillCooldownRemaining(readSafeBattleCooldowns(battle), actor.uid, skillSpec.skillId) > 0) {
     return ignoreAction(sanUse.state, nextTick, input, 'skill_on_cooldown');
   }
 
@@ -4320,12 +4320,13 @@ export function handleBattleSwitch(
       battle: {
         ...switchBattleBase, turn: safeSwitchTurn, enemyEnrageStacks: safeSwitchEnrage, pactAttempts: safeSwitchPactAttempts, maxPactAttempts: safeSwitchMaxPacts,
         enemies,
+        skillCooldowns: snapshotSafeCooldownsRecord(readSafeBattleCooldowns(state.battle)),
         enemyIntents: buildEnemyIntents(
           enemies,
           partyMembers[activeIndex],
           safeSwitchTurn,
           content,
-          state.battle.skillCooldowns,
+          readSafeBattleCooldowns(state.battle),
           livingPartyCount,
           partyMembers,
           switchRelicProfile.defenseBp,
@@ -4338,7 +4339,7 @@ export function handleBattleSwitch(
           primaryEnemy,
           nextParty,
           floorHostility,
-          isBossTargetEnemy(state.battle.isBoss, enemies, primaryEnemy, bossState?.bossUid, isBossStateRecord(bossState)),
+          isBossTargetEnemy(state.battle.isBoss, enemies, primaryEnemy, readSafeBossUid(bossState), isBossStateRecord(bossState)),
           enemyShieldBroken,
           livingEnemies.length,
           content,
@@ -4403,28 +4404,57 @@ function buildBossUltimateIntent(
   defenseBp: number,
   bossState: BossBattleState | undefined,
 ): EnemyIntent | null {
+  if (!isBossStateRecord(bossState) || enemy == null || enemy.hp <= 0) {
+    return null;
+  }
+  let bossUid: unknown;
+  let charge: BossBattleState['charge'] | undefined;
+  let remainingTurns: unknown;
+  let ultimateId: unknown;
+  let targetRow: unknown;
+  let basePower: unknown;
+  let element: unknown;
+  try {
+    bossUid = bossState.bossUid;
+    if (typeof bossUid !== 'string' || enemy.uid !== bossUid) {
+      return null;
+    }
+    charge = bossState.charge;
+    if (charge == null || typeof charge !== 'object' || Array.isArray(charge)) {
+      return null;
+    }
+    remainingTurns = charge.remainingTurns;
+    ultimateId = charge.ultimateId;
+    targetRow = charge.targetRow;
+    basePower = charge.basePower;
+    element = charge.element;
+  } catch {
+    return null;
+  }
   if (
-    bossState == null ||
-    enemy.uid !== bossState.bossUid ||
-    enemy.hp <= 0 ||
-    bossState.charge == null
+    typeof ultimateId !== 'string' ||
+    (targetRow !== 'front' && targetRow !== 'back' && targetRow !== 'all') ||
+    typeof remainingTurns !== 'number' ||
+    !Number.isFinite(remainingTurns) ||
+    typeof basePower !== 'number' ||
+    !Number.isFinite(basePower) ||
+    (element !== 'metal' && element !== 'wood' && element !== 'water' && element !== 'fire' && element !== 'earth')
   ) {
     return null;
   }
-  const charge = bossState.charge;
-  if (charge.remainingTurns > 1) {
+  if (remainingTurns > 1) {
     return {
       actorUid: enemy.uid,
-      skillId: charge.ultimateId,
+      skillId: ultimateId,
       targetSide: 'player',
-      targetRow: charge.targetRow,
+      targetRow,
       estimatedDamage: 0,
     };
   }
   let previewTarget: CreatureInstance | undefined;
-  if (charge.targetRow === 'back') {
+  if (targetRow === 'back') {
     previewTarget =
-      partyMembers?.find((member) => member.hp > 0 && member.row === 'back') ??
+      partyMembers?.find((member) => member != null && member.hp > 0 && member.row === 'back') ??
       (activePlayer !== undefined && activePlayer.hp > 0 ? activePlayer : undefined);
   } else {
     previewTarget =
@@ -4437,9 +4467,9 @@ function buildBossUltimateIntent(
       ? computeIntegerSkillDamage({
           attackerAtk: enemy.atk,
           skillPower: 100,
-          basePower: charge.basePower,
+          basePower,
           powerScaleBp: enemy.powerScaleBp ?? BP_UNIT,
-          attackElement: charge.element,
+          attackElement: element,
           defenderDef: previewTarget.def,
           defenderElement: previewTarget.element,
           defenderRow: previewTarget.row,
@@ -4453,12 +4483,12 @@ function buildBossUltimateIntent(
           attackerEmberStacks: getStatusStacks(enemy, STATUS_EMBER),
           defenseBp,
         }).totalDamage
-      : Math.max(1, charge.basePower);
+      : Math.max(1, basePower);
   return {
     actorUid: enemy.uid,
-    skillId: charge.ultimateId,
+    skillId: ultimateId,
     targetSide: 'player',
-    targetRow: charge.targetRow,
+    targetRow,
     estimatedDamage,
   };
 }
@@ -4885,6 +4915,351 @@ function resolveSkillSpecByIdSafe(
   }
 }
 
+const MAX_SAFE_COOLDOWN_KEYS = 256;
+
+function snapshotSafeCooldownsRecord(cooldowns: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (cooldowns == null || typeof cooldowns !== 'object') {
+    return out;
+  }
+  let keys: string[];
+  try {
+    if (Array.isArray(cooldowns)) {
+      return out;
+    }
+    keys = Object.keys(cooldowns);
+  } catch {
+    return out;
+  }
+  const scanLen = keys.length > MAX_SAFE_COOLDOWN_KEYS ? MAX_SAFE_COOLDOWN_KEYS : keys.length;
+  const rec = cooldowns as Record<string, unknown>;
+  for (let i = 0; i < scanLen; i += 1) {
+    const key = keys[i];
+    if (key === undefined || key.length === 0 || isUnsafeAffixKey(key)) {
+      continue;
+    }
+    let raw: unknown;
+    try {
+      raw = rec[key];
+    } catch {
+      continue;
+    }
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      const floored = Math.floor(raw);
+      if (floored > 0) {
+        out[key] = floored;
+      }
+    }
+  }
+  return out;
+}
+
+function readSafeBattleCooldowns(
+  battle: Pick<BattleState, 'skillCooldowns'> | null | undefined,
+): Readonly<Record<string, number>> {
+  if (battle == null || typeof battle !== 'object') {
+    return {};
+  }
+  try {
+    const raw = battle.skillCooldowns;
+    return raw != null && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function sanitizeBattleCooldownsIfDirty(
+  battle: BattleState,
+): { readonly changed: boolean; readonly cooldowns: Readonly<Record<string, number>> } {
+  let desc: PropertyDescriptor | undefined;
+  let descFailed = false;
+  try {
+    desc = Object.getOwnPropertyDescriptor(battle, 'skillCooldowns');
+  } catch {
+    descFailed = true;
+  }
+  if (descFailed) {
+    return { changed: true, cooldowns: {} };
+  }
+  const isAccessor = desc !== undefined && ('get' in desc || 'set' in desc);
+  const isNonEnum = desc !== undefined && desc.enumerable !== true;
+  let raw: unknown;
+  try {
+    raw = isAccessor ? battle.skillCooldowns : desc?.value;
+  } catch {
+    return { changed: true, cooldowns: {} };
+  }
+  if (raw == null || typeof raw !== 'object') {
+    return { changed: true, cooldowns: {} };
+  }
+  let keys: string[];
+  try {
+    if (Array.isArray(raw)) {
+      return { changed: true, cooldowns: {} };
+    }
+    const proto: unknown = Object.getPrototypeOf(raw);
+    if (proto !== Object.prototype && proto !== null) {
+      return { changed: true, cooldowns: snapshotSafeCooldownsRecord(raw) };
+    }
+    keys = Object.keys(raw);
+  } catch {
+    return { changed: true, cooldowns: {} };
+  }
+  if (keys.length > MAX_SAFE_COOLDOWN_KEYS) {
+    return { changed: true, cooldowns: snapshotSafeCooldownsRecord(raw) };
+  }
+  let dirty = isAccessor || isNonEnum;
+  if (!dirty) {
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (k === undefined || k.length === 0 || isUnsafeAffixKey(k)) {
+        dirty = true;
+        break;
+      }
+      let kDesc: PropertyDescriptor | undefined;
+      try {
+        kDesc = Object.getOwnPropertyDescriptor(raw, k);
+      } catch {
+        dirty = true;
+        break;
+      }
+      if (
+        kDesc === undefined ||
+        !('value' in kDesc) ||
+        kDesc.enumerable !== true ||
+        typeof kDesc.value !== 'number' ||
+        !Number.isInteger(kDesc.value) ||
+        kDesc.value < 0 ||
+        Object.is(kDesc.value, -0)
+      ) {
+        dirty = true;
+        break;
+      }
+    }
+  }
+  if (!dirty) {
+    return { changed: false, cooldowns: raw as Readonly<Record<string, number>> };
+  }
+  return { changed: true, cooldowns: snapshotSafeCooldownsRecord(raw) };
+}
+
+function cloneBattleWithOverrides(
+  battle: BattleState,
+  overrides: Readonly<Record<string, unknown>>,
+): BattleState {
+  const cloned: Record<string, unknown> = {};
+  let keys: string[] = [];
+  try {
+    keys = Object.keys(battle);
+  } catch {
+    keys = [];
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (key === undefined || isUnsafeAffixKey(key)) {
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+      cloned[key] = overrides[key];
+      continue;
+    }
+    try {
+      cloned[key] = (battle as unknown as Record<string, unknown>)[key];
+    } catch {
+      continue;
+    }
+  }
+  const overrideKeys = Object.keys(overrides);
+  for (let i = 0; i < overrideKeys.length; i += 1) {
+    const key = overrideKeys[i];
+    if (key !== undefined && !isUnsafeAffixKey(key) && !Object.prototype.hasOwnProperty.call(cloned, key)) {
+      cloned[key] = overrides[key];
+    }
+  }
+  return cloned as unknown as BattleState;
+}
+
+function readSafeBossUid(bossState: unknown): string | undefined {
+  if (!isBossStateRecord(bossState)) {
+    return undefined;
+  }
+  try {
+    const uid: unknown = bossState.bossUid;
+    return typeof uid === 'string' ? uid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function snapshotSafeBossChargeForInit(rawCharge: unknown): BossBattleState['charge'] {
+  if (rawCharge == null || typeof rawCharge !== 'object') {
+    return null;
+  }
+  try {
+    if (Array.isArray(rawCharge)) {
+      return null;
+    }
+    const c = rawCharge as Record<string, unknown>;
+    const ultimateId = c['ultimateId'];
+    const element = c['element'];
+    const targetRow = c['targetRow'];
+    const basePower = c['basePower'];
+    const pierceShield = c['pierceShield'];
+    const remainingTurns = c['remainingTurns'];
+    const totalTurns = c['totalTurns'];
+    const rawKinds = c['interruptKinds'];
+    const interruptMinWeakness = c['interruptMinWeakness'];
+    const backlashDamageBp = c['backlashDamageBp'];
+    const backlashWeakness = c['backlashWeakness'];
+    const backlashVulnerable = c['backlashVulnerable'];
+    const applyCorrode = c['applyCorrode'];
+    const applySeal = c['applySeal'];
+    const applyWeakness = c['applyWeakness'];
+    const applyVulnerable = c['applyVulnerable'];
+    const applySelfEmber = c['applySelfEmber'];
+    if (
+      typeof ultimateId !== 'string' ||
+      (element !== 'metal' && element !== 'wood' && element !== 'water' && element !== 'fire' && element !== 'earth') ||
+      (targetRow !== 'front' && targetRow !== 'back' && targetRow !== 'all') ||
+      typeof basePower !== 'number' ||
+      !Number.isFinite(basePower) ||
+      typeof remainingTurns !== 'number' ||
+      !Number.isFinite(remainingTurns) ||
+      typeof totalTurns !== 'number' ||
+      !Number.isFinite(totalTurns)
+    ) {
+      return null;
+    }
+    const kinds: NonNullable<BossBattleState['charge']>['interruptKinds'][number][] = [];
+    if (Array.isArray(rawKinds)) {
+      const kLen = rawKinds.length > 16 ? 16 : rawKinds.length;
+      for (let i = 0; i < kLen; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawKinds, i)) continue;
+        const k = rawKinds[i];
+        if (
+          k === 'shield_break' ||
+          k === 'counter_element' ||
+          k === 'min_weakness' ||
+          k === 'charge_lock' ||
+          k === 'clear_adds'
+        ) {
+          kinds.push(k);
+        }
+      }
+    }
+    const safeBasePower = Math.floor(basePower);
+    const safeRemainingTurns = Math.floor(remainingTurns);
+    const safeTotalTurns = Math.floor(totalTurns);
+    const safeBacklashDamageBp =
+      typeof backlashDamageBp === 'number' && Number.isFinite(backlashDamageBp)
+        ? Math.floor(backlashDamageBp)
+        : 0;
+    const safeBacklashWeakness =
+      typeof backlashWeakness === 'number' && Number.isFinite(backlashWeakness)
+        ? Math.floor(backlashWeakness)
+        : 0;
+    const safeBacklashVulnerable =
+      typeof backlashVulnerable === 'number' && Number.isFinite(backlashVulnerable)
+        ? Math.floor(backlashVulnerable)
+        : 0;
+    return {
+      ultimateId,
+      element,
+      targetRow,
+      basePower: safeBasePower === 0 ? 0 : safeBasePower,
+      pierceShield: pierceShield === true,
+      remainingTurns: safeRemainingTurns === 0 ? 0 : safeRemainingTurns,
+      totalTurns: safeTotalTurns === 0 ? 0 : safeTotalTurns,
+      interruptKinds: kinds,
+      ...(typeof interruptMinWeakness === 'number' && Number.isFinite(interruptMinWeakness)
+        ? { interruptMinWeakness: Math.floor(interruptMinWeakness) === 0 ? 0 : Math.floor(interruptMinWeakness) }
+        : {}),
+      backlashDamageBp: safeBacklashDamageBp === 0 ? 0 : safeBacklashDamageBp,
+      backlashWeakness: safeBacklashWeakness === 0 ? 0 : safeBacklashWeakness,
+      backlashVulnerable: safeBacklashVulnerable === 0 ? 0 : safeBacklashVulnerable,
+      ...(typeof applyCorrode === 'number' && Number.isFinite(applyCorrode)
+        ? { applyCorrode: Math.floor(applyCorrode) === 0 ? 0 : Math.floor(applyCorrode) }
+        : {}),
+      ...(typeof applySeal === 'number' && Number.isFinite(applySeal)
+        ? { applySeal: Math.floor(applySeal) === 0 ? 0 : Math.floor(applySeal) }
+        : {}),
+      ...(typeof applyWeakness === 'number' && Number.isFinite(applyWeakness)
+        ? { applyWeakness: Math.floor(applyWeakness) === 0 ? 0 : Math.floor(applyWeakness) }
+        : {}),
+      ...(typeof applyVulnerable === 'number' && Number.isFinite(applyVulnerable)
+        ? { applyVulnerable: Math.floor(applyVulnerable) === 0 ? 0 : Math.floor(applyVulnerable) }
+        : {}),
+      ...(typeof applySelfEmber === 'number' && Number.isFinite(applySelfEmber)
+        ? { applySelfEmber: Math.floor(applySelfEmber) === 0 ? 0 : Math.floor(applySelfEmber) }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function snapshotSafeBossStateForInit(bossState: unknown): BossBattleState | undefined {
+  if (!isBossStateRecord(bossState)) {
+    return undefined;
+  }
+  try {
+    const rec = bossState as unknown as Record<string, unknown>;
+    const archetypeId = rec['archetypeId'];
+    const rawBossUid = rec['bossUid'];
+    const phase = rec['phase'];
+    const maxPhases = rec['maxPhases'];
+    const rawThresholds = rec['phaseThresholdsBp'];
+    const turnsSinceCharge = rec['turnsSinceCharge'];
+    const summonCount = rec['summonCount'];
+    const rawCharge = rec['charge'];
+    const bossPacted = rec['bossPacted'];
+    if (typeof archetypeId !== 'string') {
+      return undefined;
+    }
+    const bossUid = typeof rawBossUid === 'string' ? rawBossUid : '';
+    const thresholds: number[] = [];
+    if (Array.isArray(rawThresholds)) {
+      const tLen = rawThresholds.length > 16 ? 16 : rawThresholds.length;
+      for (let i = 0; i < tLen; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawThresholds, i)) continue;
+        const val = rawThresholds[i];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          const floored = Math.floor(val);
+          thresholds.push(floored === 0 ? 0 : floored);
+        }
+      }
+    }
+    const safePhase: 1 | 2 | 3 =
+      phase === 1 || phase === 2 || phase === 3
+        ? phase
+        : typeof phase === 'number' && Number.isFinite(phase)
+          ? (Math.max(1, Math.min(3, Math.floor(phase))) as 1 | 2 | 3)
+          : 1;
+    const safeMaxPhases: 2 | 3 = maxPhases === 3 ? 3 : 2;
+    const safeTurnsSinceCharge =
+      typeof turnsSinceCharge === 'number' && Number.isFinite(turnsSinceCharge) && turnsSinceCharge > 0
+        ? Math.floor(turnsSinceCharge)
+        : 0;
+    const safeSummonCount =
+      typeof summonCount === 'number' && Number.isFinite(summonCount) && summonCount > 0
+        ? Math.floor(summonCount)
+        : 0;
+    return {
+      archetypeId: archetypeId as BossBattleState['archetypeId'],
+      bossUid,
+      phase: safePhase,
+      maxPhases: safeMaxPhases,
+      phaseThresholdsBp: thresholds,
+      turnsSinceCharge: safeTurnsSinceCharge,
+      summonCount: safeSummonCount,
+      charge: snapshotSafeBossChargeForInit(rawCharge),
+      ...(bossPacted === true ? { bossPacted: true as const } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 function prepareInitialBattleInputsSafe(
   encounter: EncounterNode,
   enemyOrEnemies: CreatureInstance | readonly CreatureInstance[],
@@ -4935,8 +5310,8 @@ function prepareInitialBattleInputsSafe(
     }
     if (isArrOk) {
       compactedEnemies = isArr
-        ? compactSparseEnemies(enemyOrEnemies as readonly CreatureInstance[]).enemies
-        : compactSparseEnemies([enemyOrEnemies as CreatureInstance]).enemies;
+        ? compactSparseEnemies(enemyOrEnemies as readonly CreatureInstance[], undefined, true).enemies
+        : compactSparseEnemies([enemyOrEnemies as CreatureInstance], undefined, true).enemies;
     }
   }
   const enemies = syncEnemyRows(compactedEnemies);
@@ -4989,7 +5364,7 @@ function prepareInitialBattleInputsSafe(
   const safeRelics = relics !== undefined ? compactRelicListSafe(relics) : [];
   const safeHostility = Number.isFinite(floorHostility) ? floorHostility : 0;
   const safeExtraPactBonusBp = Number.isFinite(extraPactBonusBp) ? extraPactBonusBp : 0;
-  const safeBossState = isBossStateRecord(bossState) ? bossState : undefined;
+  const safeBossState = snapshotSafeBossStateForInit(bossState);
 
   return {
     isBoss,
@@ -6072,16 +6447,17 @@ function pruneSkillCooldownsToParticipants(
   partyMembers: readonly CreatureInstance[],
   enemies: readonly CreatureInstance[],
 ): Readonly<Record<string, number>> {
-  if (cooldowns == null || typeof cooldowns !== 'object' || Array.isArray(cooldowns)) { return {}; } const keys = Object.keys(cooldowns);
+  const safeCooldowns = snapshotSafeCooldownsRecord(cooldowns);
+  const keys = Object.keys(safeCooldowns);
   if (keys.length === 0) {
-    return cooldowns;
+    return safeCooldowns;
   }
   const participantUids = new Set<string>();
   for (const member of partyMembers) {
-    if (member != null) participantUids.add(member.uid);
+    if (member != null && typeof member.uid === 'string') participantUids.add(member.uid);
   }
   for (const enemy of enemies) {
-    if (enemy != null) participantUids.add(enemy.uid);
+    if (enemy != null && typeof enemy.uid === 'string') participantUids.add(enemy.uid);
   }
   let hasOrphan = false;
   for (const key of keys) {
@@ -6093,14 +6469,14 @@ function pruneSkillCooldownsToParticipants(
     }
   }
   if (!hasOrphan) {
-    return cooldowns;
+    return safeCooldowns;
   }
   const pruned: Record<string, number> = {};
   for (const key of keys) {
     const sepIdx = key.indexOf(':');
     const actorUid = sepIdx > 0 ? key.slice(0, sepIdx) : '';
     if (participantUids.has(actorUid)) {
-      const value = cooldowns[key];
+      const value = safeCooldowns[key];
       if (value !== undefined) {
         pruned[key] = value;
       }
@@ -6808,23 +7184,25 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
       ? Math.max(0, Math.floor(b.enemyAdvantageHits))
       : 0;
     const enemyShieldBroken = b.enemyShieldBroken === true;
+    const safeCooldownCheck = sanitizeBattleCooldownsIfDirty(b);
     if (
       !Object.is(turn, b.turn) ||
       !Object.is(maxPactAttempts, b.maxPactAttempts) ||
       !Object.is(pactAttempts, b.pactAttempts) ||
       !Object.is(enemyEnrageStacks, b.enemyEnrageStacks) ||
       !Object.is(enemyAdvantageHits, b.enemyAdvantageHits) ||
-      enemyShieldBroken !== b.enemyShieldBroken
+      enemyShieldBroken !== b.enemyShieldBroken ||
+      safeCooldownCheck.changed
     ) {
-      nextBattle = {
-        ...b,
+      nextBattle = cloneBattleWithOverrides(b, {
         turn,
         maxPactAttempts,
         pactAttempts,
         enemyEnrageStacks,
         enemyAdvantageHits,
         enemyShieldBroken,
-      };
+        skillCooldowns: safeCooldownCheck.cooldowns,
+      });
     }
   }
 

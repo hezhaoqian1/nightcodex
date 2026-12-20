@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
+  buildEnemyIntents,
   createInitialBattleState,
   handleAttemptPact,
+  handleBattleSwitch,
   handleUseSkill,
   resolveBossVictoryRewards,
   resolveEliteTrialVictoryRewards,
@@ -10,6 +12,7 @@ import {
 } from '../src/sim/battle/combat';
 import {
   STATUS_CORRODE,
+  STATUS_EMBER,
   addStatusStacks,
   applyCorrodeEndOfTurn,
   compactSparseEnemies,
@@ -17,6 +20,7 @@ import {
   hasMalformedNonNullCreature,
   hasMalformedPartyMember,
   sanitizeNonNullCreaturesInPlace,
+  setStatusStacks,
 } from '../src/sim/battle/statuses';
 import {
   applyCourtyardHearthVisibility,
@@ -1544,6 +1548,486 @@ describe('[R154-1][P1] & [R152-3/4][P1] Combat FOW Preservation & Core Sim Harde
           CONTENT_PACK,
         ),
       ).not.toThrow();
+    });
+  });
+
+  describe('6. [R155 R2 Red-Team e5d93cb3] 3xP1 + 2xP2 hardening', () => {
+    it('[P1-1] setStatusStacks & applyCorrodeEndOfTurn guard Symbol statusId/st.id, Object.create(null) st.id, and TOCTOU throwing st.id getters during sort', () => {
+      const run = createThemedRun(15521);
+      const lead = run.party.members[0]!;
+
+      // 1. Symbol statusId -> returns unit without throwing (both on empty and populated statuses)
+      const symStatusId = Symbol('bad_status_id') as unknown as string;
+      expect(() => setStatusStacks(lead, symStatusId, 2)).not.toThrow();
+      expect(setStatusStacks(lead, symStatusId, 2)).toBe(lead);
+      const withEmber = setStatusStacks(lead, STATUS_EMBER, 2);
+      expect(() => setStatusStacks(withEmber, symStatusId, 2)).not.toThrow();
+      expect(setStatusStacks(withEmber, symStatusId, 2)).toBe(withEmber);
+
+      // 2. Hostile existing statuses: Symbol st.id, Object.create(null) st.id, and TOCTOU getter throwing on 2nd read inside .sort()
+      let idReads = 0;
+      const toctouStatus = { stacks: 2, duration: 1 } as unknown as CreatureInstance['statuses'][number];
+      Object.defineProperty(toctouStatus, 'id', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          idReads += 1;
+          if (idReads === 1) {
+            return STATUS_EMBER;
+          }
+          throw new Error('boom st.id 2nd read in sort');
+        },
+      });
+      const hostileStatuses: CreatureInstance['statuses'] = [
+        { id: Symbol('sym_id') as unknown as string, stacks: 2, duration: 0 },
+        { id: Object.create(null) as unknown as string, stacks: 3, duration: 0 },
+        toctouStatus,
+        { id: 'vulnerable', stacks: 1, duration: 0 },
+        { id: STATUS_CORRODE, stacks: 2, duration: 0 },
+      ];
+      const poisonedUnit: CreatureInstance = {
+        ...lead,
+        hp: 40,
+        maxHp: 60,
+        shield: 0,
+        statuses: hostileStatuses,
+      };
+
+      // Direct setStatusStacks: 0 throws, single-read TOCTOU status snapshotted as plain object, sorted cleanly
+      let afterSet!: CreatureInstance;
+      expect(() => {
+        afterSet = setStatusStacks(poisonedUnit, 'seal', 1);
+      }).not.toThrow();
+      expect(idReads).toBe(1);
+      expect(afterSet.statuses.map((s) => s.id)).toEqual([
+        STATUS_CORRODE,
+        STATUS_EMBER,
+        'seal',
+        'vulnerable',
+      ]);
+
+      // Cascading through applyCorrodeEndOfTurn with fresh TOCTOU getter
+      let corrodeIdReads = 0;
+      const toctouStatus2 = { stacks: 2, duration: 0 } as unknown as CreatureInstance['statuses'][number];
+      Object.defineProperty(toctouStatus2, 'id', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          corrodeIdReads += 1;
+          if (corrodeIdReads === 1) {
+            return STATUS_EMBER;
+          }
+          throw new Error('boom st.id 2nd read in applyCorrodeEndOfTurn');
+        },
+      });
+      const corrodedHostile: CreatureInstance = {
+        ...lead,
+        hp: 40,
+        maxHp: 60,
+        shield: 0,
+        statuses: [
+          { id: Symbol('sym2') as unknown as string, stacks: 2, duration: 0 },
+          { id: Object.create(null) as unknown as string, stacks: 1, duration: 0 },
+          toctouStatus2,
+          { id: STATUS_CORRODE, stacks: 2, duration: 0 },
+        ],
+      };
+      let corrodeRes!: ReturnType<typeof applyCorrodeEndOfTurn>;
+      expect(() => {
+        corrodeRes = applyCorrodeEndOfTurn(corrodedHostile, 'enemy');
+      }).not.toThrow();
+      expect(corrodeIdReads).toBe(1);
+      expect(corrodeRes.hpDamage).toBe(6);
+      expect(corrodeRes.updatedUnit.hp).toBe(34);
+      expect(corrodeRes.remainingCorrode).toBe(1);
+      expect(corrodeRes.updatedUnit.statuses.map((s) => s.id)).toEqual([
+        STATUS_CORRODE,
+        STATUS_EMBER,
+      ]);
+    });
+
+    it('[P1-2] guards advanceSkillCooldownsBatch, mergeActiveCooldowns, and pruneSkillCooldownsToParticipants against revoked Proxy and throwing-getter battle.skillCooldowns', () => {
+      const base = createThemedRun(15522);
+      const lead = base.party.members[0]!;
+      const ally = base.party.members[1]!;
+      const enc = base.dungeon.encounters[0]!;
+      // Find a real skill with cooldown > 0 so newlyAppliedCooldowns.size > 0 is also exercised
+      const cooldownSkill = CONTENT_PACK.skills.find(
+        (s) => s.trigger === 'active' && s.cost.type === 'cooldown' && s.cost.amount > 0,
+      );
+      expect(cooldownSkill).toBeDefined();
+      const basicSkillId = 'echo_chirp';
+      const cdSkillId = cooldownSkill!.id;
+
+      const sturdyEnemy: CreatureInstance = {
+        uid: 'enemy_r155_cd',
+        speciesId: 'corrode_moss',
+        element: 'wood',
+        clan: 'corrode',
+        row: 'front',
+        level: 1,
+        hp: 500,
+        maxHp: 500,
+        shield: 0,
+        atk: 4,
+        def: 2,
+        spd: 1,
+        charge: 0,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: 20,
+        skillIds: ['corrode_spores'],
+        affixes: [],
+        statuses: [],
+      };
+      const battleBase: RunState = {
+        ...base,
+        phase: 'battle',
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [
+            { ...lead, hp: 200, maxHp: 200, atk: 10, spd: 999, charge: 4, skillIds: [basicSkillId, cdSkillId] },
+            { ...ally, hp: 200, maxHp: 200 },
+          ],
+        },
+        battle: {
+          encounterId: enc.id,
+          turn: 1,
+          awaitingAction: 'player',
+          isBoss: false,
+          enemies: [sturdyEnemy],
+          pactTargetUid: sturdyEnemy.uid,
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          enemyEnrageStacks: 0,
+          enemyAdvantageHits: 0,
+          enemyShieldBroken: false,
+          enemyIntents: [
+            {
+              actorUid: sturdyEnemy.uid,
+              skillId: 'corrode_spores',
+              targetSide: 'player',
+              targetRow: 'front',
+              estimatedDamage: 2,
+            },
+          ],
+          skillCooldowns: {},
+          pactFactors: {
+            weakness: 0,
+            hostility: 20,
+            sameClanCount: 0,
+            chanceBp: 2500,
+            bondCondition: null,
+            conditionMet: true,
+            breakdown: {
+              baseBp: 2500,
+              weaknessBp: 0,
+              sameClanBp: 0,
+              hostilityPenaltyBp: 0,
+            },
+          },
+        },
+      };
+
+      // 1. Revoked Proxy battle.skillCooldowns across step(use_skill 0 & 1), direct handleUseSkill, and handleBattleSwitch
+      const revCd = Proxy.revocable<Record<string, number>>({}, {});
+      revCd.revoke();
+      const revokedBattleState: RunState = {
+        ...battleBase,
+        battle: { ...battleBase.battle!, skillCooldowns: revCd.proxy },
+      };
+
+      for (const skillIndex of [0, 1]) {
+        let afterStep!: RunState;
+        expect(() => {
+          afterStep = step(revokedBattleState, { type: 'use_skill', skillIndex, targetIndex: 0 }, CONTENT_PACK);
+        }, `step revoked skillCooldowns skillIndex=${skillIndex}`).not.toThrow();
+        expect(() => stateHash(afterStep)).not.toThrow();
+
+        let afterDirect!: RunState;
+        expect(() => {
+          afterDirect = handleUseSkill(
+            revokedBattleState,
+            { type: 'use_skill', skillIndex, targetIndex: 0 },
+            battleBase.tick + 1,
+            CONTENT_PACK,
+          );
+        }, `handleUseSkill revoked skillCooldowns skillIndex=${skillIndex}`).not.toThrow();
+        expect(() => stateHash(afterDirect)).not.toThrow();
+      }
+
+      let afterRevSwitch!: RunState;
+      expect(() => {
+        afterRevSwitch = handleBattleSwitch(revokedBattleState, 1, battleBase.tick + 1, CONTENT_PACK);
+      }).not.toThrow();
+      expect(() => stateHash(afterRevSwitch)).not.toThrow();
+
+      // 2. Plain object with throwing key getters on battle.skillCooldowns (both participant key and orphan key)
+      const throwingKeyCd: Record<string, number> = {
+        [`${sturdyEnemy.uid}:valid_skill`]: 2,
+      };
+      Object.defineProperty(throwingKeyCd, `${lead.uid}:boom_cd`, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('boom participant cooldown getter');
+        },
+      });
+      Object.defineProperty(throwingKeyCd, 'orphan:boom_cd', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('boom orphan cooldown getter');
+        },
+      });
+      const throwingKeyBattle: RunState = {
+        ...battleBase,
+        battle: { ...battleBase.battle!, skillCooldowns: throwingKeyCd },
+      };
+
+      for (const skillIndex of [0, 1]) {
+        let next!: RunState;
+        expect(() => {
+          next = handleUseSkill(
+            throwingKeyBattle,
+            { type: 'use_skill', skillIndex, targetIndex: 0 },
+            battleBase.tick + 1,
+            CONTENT_PACK,
+          );
+        }, `throwing key cooldowns skillIndex=${skillIndex}`).not.toThrow();
+        expect(next.battle?.skillCooldowns[`${sturdyEnemy.uid}:valid_skill`]).toBe(1);
+        expect(() => stateHash(next)).not.toThrow();
+      }
+
+      // 3. Throwing getter on battle.skillCooldowns property itself
+      const battleWithThrowingProp = { ...battleBase.battle! };
+      Object.defineProperty(battleWithThrowingProp, 'skillCooldowns', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('boom battle.skillCooldowns getter');
+        },
+      });
+      let afterThrowingProp!: RunState;
+      expect(() => {
+        afterThrowingProp = handleUseSkill(
+          { ...battleBase, battle: battleWithThrowingProp },
+          { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+          battleBase.tick + 1,
+          CONTENT_PACK,
+        );
+      }).not.toThrow();
+      expect(() => stateHash(afterThrowingProp)).not.toThrow();
+    });
+
+    it('[P1-3] createInitialBattleState & buildEnemyIntents harden flipping-getter enemies (materializeUntrusted=true) and throwing-getter bossState', () => {
+      const run = createThemedRun(15523);
+      const lead = run.party.members[0]!;
+      const enc = { ...run.dungeon.encounters[0]!, tier: 'boss' as const };
+
+      // 1. Flipping-getter enemy: 1st read of hp returns 50, 2nd read throws!
+      let enemyHpReads = 0;
+      const flippingEnemy = { ...lead, uid: 'flip_enemy_1', row: 'front' as const };
+      Object.defineProperty(flippingEnemy, 'hp', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          enemyHpReads += 1;
+          if (enemyHpReads === 1) {
+            return 50;
+          }
+          throw new Error('boom flipping enemy hp on 2nd read');
+        },
+      });
+      let initFromFlipping!: ReturnType<typeof createInitialBattleState>;
+      expect(() => {
+        initFromFlipping = createInitialBattleState(enc, [flippingEnemy], run.party, 10, CONTENT_PACK);
+      }).not.toThrow();
+      expect(enemyHpReads).toBe(1);
+      expect(initFromFlipping.enemies).toHaveLength(1);
+      expect(initFromFlipping.enemies[0]?.hp).toBe(50);
+
+      // 2. bossState with throwing bossUid getter, throwing charge getter, and revoked charge Proxy
+      const baseBoss: BossBattleState = {
+        archetypeId: 'f3_abyss',
+        bossUid: 'boss_r155_p13',
+        phase: 1,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        turnsSinceCharge: 0,
+        summonCount: 0,
+        charge: null,
+      };
+      const throwingBossUidState = { ...baseBoss };
+      Object.defineProperty(throwingBossUidState, 'bossUid', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('boom bossState.bossUid getter');
+        },
+      });
+      const throwingChargeState = { ...baseBoss };
+      Object.defineProperty(throwingChargeState, 'charge', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('boom bossState.charge getter');
+        },
+      });
+      const revCharge = Proxy.revocable<NonNullable<BossBattleState['charge']>>(
+        {
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          targetRow: 'front',
+          basePower: 140,
+          pierceShield: false,
+          remainingTurns: 1,
+          totalTurns: 2,
+          interruptKinds: ['shield_break'],
+          backlashDamageBp: 1500,
+          backlashWeakness: 1,
+          backlashVulnerable: 1,
+        },
+        {},
+      );
+      revCharge.revoke();
+      const revokedChargeState: BossBattleState = { ...baseBoss, charge: revCharge.proxy };
+
+      const bossEnemy: CreatureInstance = { ...lead, uid: baseBoss.bossUid, row: 'front' };
+      for (const badBoss of [throwingBossUidState, throwingChargeState, revokedChargeState]) {
+        let initRes!: ReturnType<typeof createInitialBattleState>;
+        expect(() => {
+          initRes = createInitialBattleState(
+            enc,
+            [bossEnemy],
+            run.party,
+            10,
+            CONTENT_PACK,
+            run.relics,
+            false,
+            0,
+            badBoss,
+          );
+        }).not.toThrow();
+        expect(initRes.enemies).toHaveLength(1);
+        expect(() => stateHash({ ...run, phase: 'battle', battle: initRes })).not.toThrow();
+
+        // Direct buildEnemyIntents with hostile bossState must also never throw
+        expect(() =>
+          buildEnemyIntents(
+            [bossEnemy],
+            lead,
+            1,
+            CONTENT_PACK,
+            {},
+            1,
+            run.party.members,
+            10000,
+            badBoss,
+          ),
+        ).not.toThrow();
+      }
+    });
+
+    it('[P2-1] buildBossUltimateIntent guards null slots in partyMembers on charge.targetRow === back', () => {
+      const run = createThemedRun(15524);
+      const frontAlly: CreatureInstance = { ...run.party.members[0]!, row: 'front', hp: 50, maxHp: 50 };
+      const backAlly: CreatureInstance = { ...run.party.members[1]!, row: 'back', hp: 50, maxHp: 50 };
+      const bossUid = 'boss_r155_back_ult';
+      const bossEnemy: CreatureInstance = {
+        ...run.party.members[2]!,
+        uid: bossUid,
+        row: 'front',
+        hp: 120,
+        maxHp: 120,
+      };
+      const chargingBackBoss: BossBattleState = {
+        archetypeId: 'f3_abyss',
+        bossUid,
+        phase: 2,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        turnsSinceCharge: 2,
+        summonCount: 0,
+        charge: {
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          targetRow: 'back',
+          basePower: 140,
+          pierceShield: false,
+          remainingTurns: 1,
+          totalTurns: 2,
+          interruptKinds: ['shield_break'],
+          backlashDamageBp: 1500,
+          backlashWeakness: 1,
+          backlashVulnerable: 1,
+        },
+      };
+
+      const denseIntents = buildEnemyIntents(
+        [bossEnemy],
+        frontAlly,
+        2,
+        CONTENT_PACK,
+        {},
+        2,
+        [frontAlly, backAlly],
+        10000,
+        chargingBackBoss,
+      );
+      let sparseNullIntents!: ReturnType<typeof buildEnemyIntents>;
+      expect(() => {
+        sparseNullIntents = buildEnemyIntents(
+          [bossEnemy],
+          frontAlly,
+          2,
+          CONTENT_PACK,
+          {},
+          2,
+          [null as unknown as CreatureInstance, frontAlly, backAlly],
+          10000,
+          chargingBackBoss,
+        );
+      }).not.toThrow();
+      expect(sparseNullIntents).toEqual(denseIntents);
+      expect(sparseNullIntents[0]?.targetRow).toBe('back');
+    });
+
+    it('[P2-2] applyCorrodeEndOfTurn normalizes -0 and NaN HP on early return while preserving zero-alloc fast path for clean +0 and living ints', () => {
+      const run = createThemedRun(15525);
+      const base = run.party.members[0]!;
+      const makeCorroded = (hp: number, stacks: number): CreatureInstance =>
+        stacks > 0
+          ? addStatusStacks({ ...base, hp, maxHp: 60, shield: 0 }, STATUS_CORRODE, stacks).updatedUnit
+          : { ...base, hp, maxHp: 60, shield: 0, statuses: [] };
+
+      // 1. hp = -0 (both stacks=2 and stacks=0) -> normalized to +0 (never leaks -0!)
+      for (const stacks of [2, 0]) {
+        const negZeroUnit = makeCorroded(-0, stacks);
+        expect(Object.is(negZeroUnit.hp, -0)).toBe(true);
+        const res = applyCorrodeEndOfTurn(negZeroUnit, 'enemy');
+        expect(res.hpDamage).toBe(0);
+        expect(res.fainted).toBe(false);
+        expect(Object.is(res.updatedUnit.hp, 0)).toBe(true);
+        expect(Object.is(res.updatedUnit.hp, -0)).toBe(false);
+      }
+
+      // 2. hp = NaN (both stacks=2 and stacks=0) -> normalized cleanly to integer 0 (never leaks NaN!)
+      for (const stacks of [2, 0]) {
+        const nanUnit = makeCorroded(Number.NaN, stacks);
+        const res = applyCorrodeEndOfTurn(nanUnit, 'enemy');
+        expect(res.hpDamage).toBe(0);
+        expect(res.fainted).toBe(false);
+        expect(res.updatedUnit.hp).toBe(0);
+        expect(Number.isInteger(res.updatedUnit.hp)).toBe(true);
+      }
+
+      // 3. Clean +0 HP (stacks=2) and clean living integer HP (stacks=0) preserve zero-allocation identity
+      const cleanZero = makeCorroded(0, 2);
+      expect(applyCorrodeEndOfTurn(cleanZero, 'enemy').updatedUnit).toBe(cleanZero);
+      const cleanLiving = makeCorroded(40, 0);
+      expect(applyCorrodeEndOfTurn(cleanLiving, 'enemy').updatedUnit).toBe(cleanLiving);
     });
   });
 });
