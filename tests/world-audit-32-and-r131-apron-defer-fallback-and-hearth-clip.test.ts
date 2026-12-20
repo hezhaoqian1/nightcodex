@@ -1557,16 +1557,16 @@ describe('[WORLD-AUD-32.3][P2] populateApronAllCellsLookup survives hostile elem
 });
 
 // =============================================================================
-// [WORLD-AUD-32.4][P2]
-// drawCourtyardHearthGlowOverlay Step 7 rounded clip rects align with emitters
+// [WORLD-AUD-32.4][P2] (aligned in [WORLD-AUD-59.3] to exact normCellX/normCellY)
+// drawCourtyardHearthGlowOverlay Step 7 exact-coord clip rects align with emitters
 // =============================================================================
 
-describe('[WORLD-AUD-32.4][P2] drawCourtyardHearthGlowOverlay Step 7 clip rects snap to rounded integer (gx, gy) matching emitter centers', () => {
+describe('[WORLD-AUD-32.4][P2] drawCourtyardHearthGlowOverlay Step 7 clip rects align with exact-coordinate emitter centers without FoW bleed', () => {
   const theme1 = FLOOR_THEMES[1];
   const TILE_SIZE = 48;
 
-  it('4a. aligns fractional-coord hearth clip rect with rounded emitter center without slicing, edge-dropping, or breaking horizontal run-merging', () => {
-    // Case A: Single fractional lantern floor cell at (3.4, 2.4) -> rounds to (3, 2) => tile [144, 96, 48, 48]
+  it('4a. aligns fractional-coord hearth clip rect with exact emitter center without slicing, FoW bleed, or breaking horizontal run-merging', () => {
+    // Case A: Single fractional lantern floor cell at (3.4, 2.4) -> exact tile [163.2, 115.2, 48, 48]
     const fracRec = createRecordingCtx();
     drawCourtyardHearthGlowOverlay(
       fracRec.ctx,
@@ -1585,14 +1585,18 @@ describe('[WORLD-AUD-32.4][P2] drawCourtyardHearthGlowOverlay Step 7 clip rects 
     expect(fracRec.nonFiniteCalls).toHaveLength(0);
     expect(fracRec.clips).toHaveLength(1);
     const clipRectsA = fracRec.clips[0];
-    expect(clipRectsA).toEqual([{ x: 144, y: 96, w: 48, h: 48 }]);
+    expect(clipRectsA).toHaveLength(1);
+    expect(clipRectsA?.[0]?.x).toBeCloseTo(3.4 * TILE_SIZE, 6);
+    expect(clipRectsA?.[0]?.y).toBeCloseTo(2.4 * TILE_SIZE, 6);
+    expect(clipRectsA?.[0]?.w).toBe(TILE_SIZE);
+    expect(clipRectsA?.[0]?.h).toBe(TILE_SIZE);
 
     const amberFills = fracRec.fills.filter((f) => f.style === COURTYARD_HEARTH_AMBER_WASH);
     const bronzeStrokes = fracRec.strokes.filter((s) => s.style === COURTYARD_HEARTH_BRONZE_FILLET);
     expect(amberFills).toHaveLength(1);
     expect(bronzeStrokes).toHaveLength(1);
 
-    // Every emitted vertex of Pass A and Pass B must lie strictly inside the rounded clip rect [144..192] x [96..144]
+    // Every emitted vertex of Pass A and Pass B must lie strictly inside the exact clip rect [163.2..211.2] x [115.2..163.2]
     const rectA = clipRectsA?.[0];
     expect(rectA).toBeDefined();
     if (rectA !== undefined) {
@@ -1607,12 +1611,11 @@ describe('[WORLD-AUD-32.4][P2] drawCourtyardHearthGlowOverlay Step 7 clip rects 
       }
     }
 
-    // Case B: Viewport right-edge fractional tile (0.49, 0) with vpW = 22
-    // Rounded gx = 0 => cx = 24, reach ~= 21.605 => cx - reach ~= 2.395 < 22 (visible).
-    // Old unrounded rx = 0.49 * 48 = 23.52 >= 22 dropped the entire hearth glow.
-    const edgeRec = createRecordingCtx();
+    // Case B: Viewport right-edge fractional tile (0.49, 0): exact rx = 0.49 * 48 = 23.52.
+    // Strictly off-screen at vpW = 22 (0 ops), and visible with exact aligned clip at vpW = 28 (cx - reach ~= 25.915 < 28).
+    const edgeOffRec = createRecordingCtx();
     drawCourtyardHearthGlowOverlay(
-      edgeRec.ctx,
+      edgeOffRec.ctx,
       [makeCell(0.49, 0, { hasLantern: true })],
       0,
       0,
@@ -1624,21 +1627,44 @@ describe('[WORLD-AUD-32.4][P2] drawCourtyardHearthGlowOverlay Step 7 clip rects 
       22,
       48,
     );
+    expect(edgeOffRec.getSaveDepth()).toBe(0);
+    expect(edgeOffRec.nonFiniteCalls).toHaveLength(0);
+    expect(edgeOffRec.fills.filter((f) => f.style === COURTYARD_HEARTH_AMBER_WASH)).toHaveLength(0);
+    expect(edgeOffRec.strokes.filter((s) => s.style === COURTYARD_HEARTH_BRONZE_FILLET)).toHaveLength(0);
+
+    const edgeRec = createRecordingCtx();
+    drawCourtyardHearthGlowOverlay(
+      edgeRec.ctx,
+      [makeCell(0.49, 0, { hasLantern: true })],
+      0,
+      0,
+      TILE_SIZE,
+      theme1,
+      1.1,
+      undefined,
+      undefined,
+      28,
+      48,
+    );
     expect(edgeRec.getSaveDepth()).toBe(0);
     expect(edgeRec.nonFiniteCalls).toHaveLength(0);
     expect(edgeRec.fills.filter((f) => f.style === COURTYARD_HEARTH_AMBER_WASH)).toHaveLength(1);
     expect(edgeRec.strokes.filter((s) => s.style === COURTYARD_HEARTH_BRONZE_FILLET)).toHaveLength(1);
-    expect(edgeRec.clips[0]).toEqual([{ x: 0, y: 0, w: 48, h: 48 }]);
+    expect(edgeRec.clips[0]).toHaveLength(1);
+    expect(edgeRec.clips[0]?.[0]?.x).toBeCloseTo(0.49 * TILE_SIZE, 6);
+    expect(edgeRec.clips[0]?.[0]?.y).toBe(0);
+    expect(edgeRec.clips[0]?.[0]?.w).toBe(TILE_SIZE);
+    expect(edgeRec.clips[0]?.[0]?.h).toBe(TILE_SIZE);
 
-    // Case C: Fractional tile (3.2, 2.0) + duplicate rounding (2.9, 2.0) adjacent to integer (2, 2) and (4, 2)
-    // must deduplicate (3, 2) and run-merge horizontally into a single 3-tile rect [96, 96, 144, 48]
+    // Case C: Adjacent exact-integer tiles (2, 2), (3, 2), (4, 2) with duplicate exact (3, 2)
+    // deduplicate and run-merge horizontally into a single 3-tile rect [96, 96, 144, 48]
     const mergeRec = createRecordingCtx();
     drawCourtyardHearthGlowOverlay(
       mergeRec.ctx,
       [
         makeCell(2, 2, { hasLantern: true }),
-        makeCell(2.9, 2.0, { hasLantern: false }),
-        makeCell(3.2, 2.0, { hasLantern: true }),
+        makeCell(3, 2, { hasLantern: false }),
+        makeCell(3, 2, { hasLantern: true }),
         makeCell(4, 2, { hasLantern: true }),
       ],
       0,
@@ -1656,7 +1682,7 @@ describe('[WORLD-AUD-32.4][P2] drawCourtyardHearthGlowOverlay Step 7 clip rects 
     expect(mergeRec.clips).toHaveLength(1);
     expect(mergeRec.clips[0]).toEqual([{ x: 96, y: 96, w: 144, h: 48 }]);
 
-    // Case D: Negative-zero rounding (-0.2, -0.2) + hostile element does not throw or emit non-finite/negative-zero
+    // Case D: Exact fractional (-0.2, -0.2) + negative-zero (-0, -0) + hostile element does not throw or emit non-finite/negative-zero
     const negZeroRec = createRecordingCtx();
     const throwingCell = {
       walkable: true,
@@ -1685,8 +1711,26 @@ describe('[WORLD-AUD-32.4][P2] drawCourtyardHearthGlowOverlay Step 7 clip rects 
     ).not.toThrow();
     expect(negZeroRec.getSaveDepth()).toBe(0);
     expect(negZeroRec.nonFiniteCalls).toHaveLength(0);
-    expect(negZeroRec.clips[0]).toEqual([{ x: 48, y: 48, w: 48, h: 48 }]);
-    expect(Object.is(negZeroRec.clips[0]?.[0]?.x, 48)).toBe(true);
+    expect(negZeroRec.clips[0]).toHaveLength(1);
+    expect(negZeroRec.clips[0]?.[0]?.x).toBeCloseTo(48 - 0.2 * TILE_SIZE, 6);
+    expect(negZeroRec.clips[0]?.[0]?.y).toBeCloseTo(48 - 0.2 * TILE_SIZE, 6);
+
+    const pureNegZeroRec = createRecordingCtx();
+    drawCourtyardHearthGlowOverlay(
+      pureNegZeroRec.ctx,
+      [makeCell(-0, -0, { hasLantern: true })],
+      0,
+      0,
+      TILE_SIZE,
+      theme1,
+      1.1,
+      undefined,
+      undefined,
+      480,
+      360,
+    );
+    expect(pureNegZeroRec.clips[0]).toEqual([{ x: 0, y: 0, w: 48, h: 48 }]);
+    expect(Object.is(pureNegZeroRec.clips[0]?.[0]?.x, 0)).toBe(true);
   });
 });
 

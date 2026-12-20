@@ -497,7 +497,7 @@ describe('[WORLD-AUD-35.4][P1] 1F Hearth Glow & 1F Lantern Motes single-snapshot
     ).toBeGreaterThan(0);
   });
 
-  it('1b. 1F Hearth Glow uses SCRATCH_COURTYARD_DEDUP_XY across all 5 loops, aligns rounded integer FoW clips with emitters, and snapshots standalone single cells', () => {
+  it('1b. 1F Hearth Glow uses SCRATCH_COURTYARD_DEDUP_XY across all 5 loops, aligns exact-coordinate FoW clips with emitters, and snapshots standalone single cells', () => {
     const theme1 = FLOOR_THEMES[1];
 
     // Multi-cell standalone with stateful x (1.1 on read #1 -> 2.0 on read #2)
@@ -537,16 +537,16 @@ describe('[WORLD-AUD-35.4][P1] 1F Hearth Glow & 1F Lantern Motes single-snapshot
     expect(hearthFills.length).toBe(1);
     const fillCenter = opCenter(hearthFills[0] as RecordedOp);
     expect(fillCenter).not.toBeNull();
-    // Rounded gx = round(1.1) = 1, gy = round(2.2) = 2 -> emitter center (72, 120) & clip rect (48, 96), NEVER shifted to x = 96!
-    expect(fillCenter?.x).toBeCloseTo(1.5 * TILE_SIZE, 3);
-    expect(fillCenter?.y).toBeCloseTo(2.5 * TILE_SIZE, 3);
+    // Exact snapshotted normX = 1.1, normY = 2.2 -> emitter center (1.6*48, 2.7*48) & clip rect (1.1*48, 2.2*48), NEVER shifted to x = 96!
+    expect(fillCenter?.x).toBeCloseTo(1.6 * TILE_SIZE, 3);
+    expect(fillCenter?.y).toBeCloseTo(2.7 * TILE_SIZE, 3);
     expect(
       multiRec.clipRects.some(
         (r) =>
-          Math.abs(r.x - 1 * TILE_SIZE) < 0.01 &&
-          Math.abs(r.y - 2 * TILE_SIZE) < 0.01,
+          Math.abs(r.x - 1.1 * TILE_SIZE) < 0.01 &&
+          Math.abs(r.y - 2.2 * TILE_SIZE) < 0.01,
       ),
-      '1F Hearth Glow FoW clip rect stays locked at snapshotted rounded tile (1, 2) = (48, 96)',
+      '1F Hearth Glow FoW clip rect stays locked at exact snapshotted tile (1.1, 2.2) = (52.8, 105.6)',
     ).toBe(true);
     expect(
       multiRec.clipRects.some((r) => Math.abs(r.x - 2 * TILE_SIZE) < 0.01),
@@ -582,8 +582,8 @@ describe('[WORLD-AUD-35.4][P1] 1F Hearth Glow & 1F Lantern Motes single-snapshot
     );
     expect(singleXReads, '1F Hearth Glow single-cell standalone snapshots cell.x once').toBe(1);
     expect(
-      singleRec.clipRects.some((r) => Math.abs(r.x - 1 * TILE_SIZE) < 0.01),
-      'Single-cell Hearth Glow FoW clip stays locked at rounded x = 48px (no TOCTOU shift to 96px)',
+      singleRec.clipRects.some((r) => Math.abs(r.x - 1.1 * TILE_SIZE) < 0.01),
+      'Single-cell Hearth Glow FoW clip stays locked at exact x = 52.8px (no TOCTOU shift to 96px)',
     ).toBe(true);
   });
 
