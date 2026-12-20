@@ -2621,5 +2621,103 @@ describe('Wave R143 — Skill Impact Preview Enemy on_hit Retaliation Warning', 
       );
       expect(afterBenchShield.battle!.enemies[0]!.shield).toBeGreaterThan(0);
     });
+
+    it('[F3] checks first living party member (not activeIndex > 0) for enemy_all on_hit stacks cost(from=target) matching passives.ts & step()', () => {
+      const aoeCostOnHit: SkillDef = {
+        id: 'test_r143_f3_aoe_stack_cost',
+        name: '众蚀反噬',
+        description: '需首位存活目标持蚀触发群体反伤',
+        element: 'water',
+        clan: 'corrode',
+        trigger: 'on_hit',
+        target: 'enemy_all',
+        effect: 'damage',
+        power: 16,
+        cost: { type: 'stacks', from: 'target', statusId: 'corrode', amount: 1 },
+        effects: [{ kind: 'damage', power: 16 }],
+      };
+      const pack = withSkills([PLAIN_HIT, aoeCostOnHit]);
+      const baseRun = makeBattleRun({
+        attacker: makeUnit({
+          uid: 'ally_f3_slot0',
+          speciesId: 'ember_candle',
+          row: 'back',
+          hp: 180,
+          maxHp: 180,
+          statuses: [],
+          skillIds: ['basic_strike'],
+        }),
+        bench: [
+          makeUnit({
+            uid: 'ally_f3_active1',
+            speciesId: 'corrode_moss',
+            row: 'front',
+            hp: 200,
+            maxHp: 200,
+            atk: 22,
+            spd: 30,
+            statuses: [],
+            skillIds: [PLAIN_HIT.id],
+          }),
+        ],
+        enemies: [
+          makeUnit({
+            uid: 'foe_f3_aoe_cost',
+            speciesId: 'corrode_loam',
+            hp: 240,
+            maxHp: 240,
+            spd: 5,
+            skillIds: ['basic_strike', aoeCostOnHit.id],
+          }),
+        ],
+        content: pack,
+      });
+
+      // Case 4A (False Negative before fix): activeIndex=1, slot0(bench)=2 corrode, slot1(active)=0 corrode -> MUST warn & step() fires!
+      const run4A: RunState = {
+        ...baseRun,
+        party: {
+          ...baseRun.party,
+          activeIndex: 1,
+          members: [
+            { ...baseRun.party.members[0]!, statuses: [{ id: 'corrode', stacks: 2, duration: 3 }] },
+            { ...baseRun.party.members[1]!, statuses: [] },
+          ],
+        },
+      };
+      const sum4A =
+        projectRunStateToViewModel(run4A, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sum4A).toContain('敌反「众蚀反噬」(群反伤)');
+      const after4A = step(run4A, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+      expect(
+        after4A.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.skillId === aoeCostOnHit.id && ev.damage > 0,
+        ),
+      ).toBe(true);
+
+      // Case 4B (False Positive before fix): activeIndex=1, slot0(bench)=0 corrode, slot1(active)=2 corrode -> MUST NOT warn & step() does NOT fire!
+      const run4B: RunState = {
+        ...baseRun,
+        party: {
+          ...baseRun.party,
+          activeIndex: 1,
+          members: [
+            { ...baseRun.party.members[0]!, statuses: [] },
+            { ...baseRun.party.members[1]!, statuses: [{ id: 'corrode', stacks: 2, duration: 3 }] },
+          ],
+        },
+      };
+      const sum4B =
+        projectRunStateToViewModel(run4B, { content: pack }).battle!.activeSkills![0]!
+          .impactPreview!.effectSummary;
+      expect(sum4B).not.toContain('敌反');
+      const after4B = step(run4B, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+      expect(
+        after4B.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.skillId === aoeCostOnHit.id && ev.damage > 0,
+        ),
+      ).toBe(false);
+    });
   });
 });

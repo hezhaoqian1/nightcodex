@@ -19529,6 +19529,7 @@ export class ExploreScene extends Phaser.Scene {
     const triggeredEnemyPos =
       entranceOpts !== undefined ? this.battleEntrance.getSnapshot().enemyWorldPos : null;
     let statusBadgeCount = 0;
+    try {
     for (let i = 0; i < visibleSprites.length; i += 1) {
       const enc = visibleSprites[i];
       if (enc == null || enc.pos == null) {
@@ -19667,23 +19668,55 @@ export class ExploreScene extends Phaser.Scene {
 
     if (statusBadgeCount === 1) {
       const only = this.encounterStatusBadgeScratch[0]!;
+      const safeViewportW =
+        Number.isFinite(width) && width > 0 ? width : VIEWPORT.width;
+      const safeViewportH =
+        Number.isFinite(height) && height > 0 ? height : VIEWPORT.height;
+      const maxPillY = Math.max(
+        ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
+        safeViewportH - ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN,
+      );
+      const hasSaveRestore =
+        typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+      let didSave = false;
+      if (hasSaveRestore) {
+        ctx.save();
+        didSave = true;
+      }
       try {
-        this.drawEncounterStatusPill(
-          ctx,
-          only.cx,
-          only.y,
-          only.label,
-          only.chasing,
-          width,
-          height,
-          only.disengaged,
+        this.setCtxFont(ctx, FONT_MONO_12);
+        const pillW = this.measureMono12CeilWidth(ctx, only.label) + 16;
+        const maxPillX = Math.max(
+          VIEWPORT.safePadding,
+          safeViewportW - VIEWPORT.safePadding - pillW,
+        );
+        only.width = pillW;
+        only.height = ENCOUNTER_STATUS_PILL_HEIGHT;
+        only.x = clamp(
+          Math.round(Number.isFinite(only.cx) ? only.cx - pillW * 0.5 : VIEWPORT.safePadding),
+          VIEWPORT.safePadding,
+          maxPillX,
+        );
+        only.y = clamp(
+          Math.round(Number.isFinite(only.y) ? only.y : ENCOUNTER_STATUS_PILL_TOP_SAFE_Y),
+          ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
+          maxPillY,
         );
       } finally {
-        only.id = '';
-        only.label = '';
-        only.chasing = false;
-        only.disengaged = false;
+        if (didSave) {
+          ctx.restore();
+        }
       }
+      this.drawEncounterStatusPill(
+        ctx,
+        only.cx,
+        only.y,
+        only.label,
+        only.chasing,
+        width,
+        height,
+        only.disengaged,
+      );
     } else if (statusBadgeCount > 1) {
       const safeViewportW =
         Number.isFinite(width) && width > 0 ? width : VIEWPORT.width;
@@ -19693,69 +19726,59 @@ export class ExploreScene extends Phaser.Scene {
         ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
         safeViewportH - ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN,
       );
+      const hasSaveRestore =
+        typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+      let didSave = false;
+      if (hasSaveRestore) {
+        ctx.save();
+        didSave = true;
+      }
       try {
-        const hasSaveRestore =
-          typeof ctx.save === 'function' && typeof ctx.restore === 'function';
-        let didSave = false;
-        if (hasSaveRestore) {
-          ctx.save();
-          didSave = true;
-        }
-        try {
-          ctx.font = FONT_MONO_12;
-          for (let i = 0; i < statusBadgeCount; i += 1) {
-            const slot = this.encounterStatusBadgeScratch[i]!;
-            const pillW = this.measureMono12CeilWidth(ctx, slot.label) + 16;
-            const maxPillX = Math.max(
-              VIEWPORT.safePadding,
-              safeViewportW - VIEWPORT.safePadding - pillW,
-            );
-            slot.width = pillW;
-            slot.height = ENCOUNTER_STATUS_PILL_HEIGHT;
-            slot.x = clamp(
-              Math.round(Number.isFinite(slot.cx) ? slot.cx - pillW * 0.5 : VIEWPORT.safePadding),
-              VIEWPORT.safePadding,
-              maxPillX,
-            );
-            slot.y = clamp(
-              Math.round(Number.isFinite(slot.y) ? slot.y : ENCOUNTER_STATUS_PILL_TOP_SAFE_Y),
-              ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
-              maxPillY,
-            );
-          }
-        } finally {
-          if (didSave) {
-            ctx.restore();
-          }
-        }
-        deoverlapChaserStatusBadges(
-          this.encounterStatusBadgeScratch,
-          statusBadgeCount,
-          ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
-          maxPillY,
-          ENCOUNTER_STATUS_PILL_VERTICAL_GAP,
-        );
+        this.setCtxFont(ctx, FONT_MONO_12);
         for (let i = 0; i < statusBadgeCount; i += 1) {
           const slot = this.encounterStatusBadgeScratch[i]!;
-          this.drawEncounterStatusPill(
-            ctx,
-            slot.cx,
-            slot.y,
-            slot.label,
-            slot.chasing,
-            width,
-            height,
-            slot.disengaged,
+          const pillW = this.measureMono12CeilWidth(ctx, slot.label) + 16;
+          const maxPillX = Math.max(
+            VIEWPORT.safePadding,
+            safeViewportW - VIEWPORT.safePadding - pillW,
+          );
+          slot.width = pillW;
+          slot.height = ENCOUNTER_STATUS_PILL_HEIGHT;
+          slot.x = clamp(
+            Math.round(Number.isFinite(slot.cx) ? slot.cx - pillW * 0.5 : VIEWPORT.safePadding),
+            VIEWPORT.safePadding,
+            maxPillX,
+          );
+          slot.y = clamp(
+            Math.round(Number.isFinite(slot.y) ? slot.y : ENCOUNTER_STATUS_PILL_TOP_SAFE_Y),
+            ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
+            maxPillY,
           );
         }
       } finally {
-        for (let i = 0; i < statusBadgeCount; i += 1) {
-          const slot = this.encounterStatusBadgeScratch[i]!;
-          slot.id = '';
-          slot.label = '';
-          slot.chasing = false;
-          slot.disengaged = false;
+        if (didSave) {
+          ctx.restore();
         }
+      }
+      deoverlapChaserStatusBadges(
+        this.encounterStatusBadgeScratch,
+        statusBadgeCount,
+        ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
+        maxPillY,
+        ENCOUNTER_STATUS_PILL_VERTICAL_GAP,
+      );
+      for (let i = 0; i < statusBadgeCount; i += 1) {
+        const slot = this.encounterStatusBadgeScratch[i]!;
+        this.drawEncounterStatusPill(
+          ctx,
+          slot.cx,
+          slot.y,
+          slot.label,
+          slot.chasing,
+          width,
+          height,
+          slot.disengaged,
+        );
       }
     }
 
@@ -20235,7 +20258,21 @@ export class ExploreScene extends Phaser.Scene {
           hasBottomPromptPill,
           vm.relicToast != null,
           scoutHasDisengagedStatusPill,
+          this.encounterStatusBadgeScratch,
+          statusBadgeCount,
         );
+      }
+    }
+    } finally {
+      for (let i = 0; i < statusBadgeCount; i += 1) {
+        const slot = this.encounterStatusBadgeScratch[i]!;
+        slot.id = '';
+        slot.label = '';
+        slot.chasing = false;
+        slot.disengaged = false;
+        slot.x = 0;
+        slot.y = 0;
+        slot.width = 0;
       }
     }
 
@@ -21134,6 +21171,8 @@ export class ExploreScene extends Phaser.Scene {
     hasBottomPromptPill: boolean,
     hasRelicToast = false,
     hasDisengagedStatusPill = false,
+    avoidRects?: readonly StageBoxRect[],
+    avoidRectCount?: number,
   ): void {
     ctx.save();
     try {
@@ -21154,6 +21193,8 @@ export class ExploreScene extends Phaser.Scene {
         hasRelicToast,
         hasDisengagedStatusPill,
         this.cachedRoamerScoutPillRect,
+        avoidRects,
+        avoidRectCount,
       );
     } finally {
       ctx.restore();

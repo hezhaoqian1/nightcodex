@@ -1139,5 +1139,119 @@ describe('Ticket [AUD-11R-1][P1] — benchUnit.maxCharge safety/single-read & de
         assertCleanPlayerCopy(tip, 'unsafe-labels');
       }
     });
+
+    it('[F4] propagates weakness applied by detonate_status(bonusEffect=weakness) into subsequent forced-switch detonate chains (matching voluntary & step())', () => {
+      const detCorrodeToWeak: SkillDef = {
+        id: 'test_r147_f4_det_corrode_weak',
+        name: '蚀裂致虚',
+        description: '引爆蚀层造成伤害并施加虚弱',
+        element: 'water',
+        clan: 'corrode',
+        trigger: 'on_enter',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'detonate_status',
+            from: 'target',
+            statusId: 'corrode',
+            powerPerStack: 10,
+            bonusEffect: 'weakness',
+            consumeAll: true,
+          },
+        ],
+      };
+      const detWeakToShield: SkillDef = {
+        id: 'test_r147_f4_det_weak_shield',
+        name: '噬虚凝盾',
+        description: '引爆目标虚弱为自身获盾',
+        element: 'earth',
+        clan: 'seal',
+        trigger: 'on_enter',
+        target: 'enemy_active',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'detonate_status',
+            from: 'target',
+            statusId: 'weakness',
+            powerPerStack: 15,
+            bonusEffect: 'shield',
+            consumeAll: true,
+          },
+        ],
+      };
+      const singleSkillChain: SkillDef = {
+        id: 'test_r147_f4_single_chain',
+        name: '连环引虚',
+        description: '先引爆蚀层致虚再引爆虚弱获盾',
+        element: 'water',
+        clan: 'corrode',
+        trigger: 'on_enter',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'detonate_status',
+            from: 'target',
+            statusId: 'corrode',
+            powerPerStack: 10,
+            bonusEffect: 'weakness',
+            consumeAll: true,
+          },
+          {
+            kind: 'detonate_status',
+            from: 'target',
+            statusId: 'weakness',
+            powerPerStack: 15,
+            bonusEffect: 'shield',
+            consumeAll: true,
+          },
+        ],
+      };
+      const f4Pack = makePackWithSkills([detCorrodeToWeak, detWeakToShield, singleSkillChain]);
+
+      // 1. Multi-skill chain: detCorrodeToWeak -> detWeakToShield
+      const multiVol = makeBattleState({
+        benchSkillIds: [detCorrodeToWeak.id, detWeakToShield.id],
+        enemyStatusesList: [[{ id: 'corrode', stacks: 2, duration: 3 }]],
+      });
+      const multiForced = makeForcedSwitchState(multiVol);
+      const afterMulti = step(multiForced, { type: 'switch_active', memberIndex: 1 }, f4Pack);
+      expect(afterMulti.party.members[1]!.shield).toBeGreaterThanOrEqual(20);
+      const multiVolTip =
+        projectRunStateToViewModel(multiVol, { content: f4Pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      const multiForcedTip =
+        projectRunStateToViewModel(multiForced, { content: f4Pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(multiVolTip).toContain('入场「蚀裂致虚」(入场伤/虚弱)');
+      expect(multiVolTip).toContain('入场「噬虚凝盾」(获盾)');
+      expect(multiForcedTip).toContain('入场「蚀裂致虚」(入场伤/虚弱)');
+      expect(multiForcedTip).toContain('入场「噬虚凝盾」(获盾)');
+
+      // 2. Single-skill chain: Effect 0 detonate(corrode->weakness) + Effect 1 detonate(weakness->shield)
+      const singleVol = makeBattleState({
+        benchSkillIds: [singleSkillChain.id],
+        enemyStatusesList: [[{ id: 'corrode', stacks: 2, duration: 3 }]],
+      });
+      const singleForced = makeForcedSwitchState(singleVol);
+      const afterSingle = step(singleForced, { type: 'switch_active', memberIndex: 1 }, f4Pack);
+      expect(afterSingle.party.members[1]!.shield).toBeGreaterThanOrEqual(20);
+      const singleVolTip =
+        projectRunStateToViewModel(singleVol, { content: f4Pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      const singleForcedTip =
+        projectRunStateToViewModel(singleForced, { content: f4Pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(singleVolTip).toContain('入场「连环引虚」(入场伤/获盾/虚弱)');
+      expect(singleForcedTip).toContain('入场「连环引虚」(入场伤/获盾/虚弱)');
+    });
   });
 });
