@@ -6386,7 +6386,10 @@ export function drawExploreRoamerScoutPill(
     ? SCRATCH_DRAW_SCOUT_AVOID_RECTS
     : [];
 
-  let rect: StageBoxRect;
+  let rectX = 0;
+  let rectY = 0;
+  let rectW = pillW;
+  let rectH = pillH;
   try {
     // Snapshot valid avoid rects once into slots (zero per-frame heap alloc when non-reentrant).
     let validAvoidCount = 0;
@@ -6470,7 +6473,6 @@ export function drawExploreRoamerScoutPill(
 
     let prevCachedRect: RoamerScoutPillRectCacheEntry | null = existingCachedRect;
     let cacheHit = false;
-    let cachedRectValue: StageBoxRect | undefined;
     if (prevCachedRect !== null) {
       try {
         let avoidMatchesCache = false;
@@ -6512,23 +6514,29 @@ export function drawExploreRoamerScoutPill(
           prevCachedRect.hasBottomPromptPill === safeBottomPrompt
         ) {
           const candidateRect = prevCachedRect.rect;
-          if (
-            candidateRect !== null &&
-            candidateRect !== undefined &&
-            typeof candidateRect === 'object' &&
-            typeof candidateRect.x === 'number' &&
-            Number.isFinite(candidateRect.x) &&
-            typeof candidateRect.y === 'number' &&
-            Number.isFinite(candidateRect.y) &&
-            typeof candidateRect.width === 'number' &&
-            Number.isFinite(candidateRect.width) &&
-            candidateRect.width > 0 &&
-            typeof candidateRect.height === 'number' &&
-            Number.isFinite(candidateRect.height) &&
-            candidateRect.height > 0
-          ) {
-            cachedRectValue = candidateRect;
-            cacheHit = true;
+          if (candidateRect !== null && candidateRect !== undefined && typeof candidateRect === 'object') {
+            const cx = candidateRect.x;
+            const cy = candidateRect.y;
+            const cw = candidateRect.width;
+            const ch = candidateRect.height;
+            if (
+              typeof cx === 'number' &&
+              Number.isFinite(cx) &&
+              typeof cy === 'number' &&
+              Number.isFinite(cy) &&
+              typeof cw === 'number' &&
+              Number.isFinite(cw) &&
+              cw > 0 &&
+              typeof ch === 'number' &&
+              Number.isFinite(ch) &&
+              ch > 0
+            ) {
+              rectX = cx;
+              rectY = cy;
+              rectW = cw;
+              rectH = ch;
+              cacheHit = true;
+            }
           }
         }
       } catch {
@@ -6538,9 +6546,8 @@ export function drawExploreRoamerScoutPill(
       }
     }
 
-    if (cacheHit && cachedRectValue !== undefined) {
-      rect = cachedRectValue;
-    } else {
+    if (!cacheHit) {
+      let computedRect: StageBoxRect;
       if (useScratch) {
         SCRATCH_SCOUT_ROAMER_POS.x = scoutPosX;
         SCRATCH_SCOUT_ROAMER_POS.y = scoutPosY;
@@ -6563,7 +6570,7 @@ export function drawExploreRoamerScoutPill(
           validAvoidCount > 0 ? avoidSlots : undefined;
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRectCount = validAvoidCount;
         try {
-          rect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
+          computedRect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
         } finally {
           SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = ZERO_POINT;
           SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = ZERO_POINT;
@@ -6571,7 +6578,7 @@ export function drawExploreRoamerScoutPill(
           SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRectCount = 0;
         }
       } else {
-        rect = computeRoamerScoutPillRect({
+        computedRect = computeRoamerScoutPillRect({
           roamerPos: { x: scoutPosX, y: scoutPosY },
           playerPos: { x: playerPosX, y: playerPosY },
           roamerCenterX,
@@ -6589,6 +6596,10 @@ export function drawExploreRoamerScoutPill(
           avoidRectCount: validAvoidCount,
         });
       }
+      rectX = computedRect.x;
+      rectY = computedRect.y;
+      rectW = computedRect.width;
+      rectH = computedRect.height;
       const makeFreshCacheEntry = (): RoamerScoutPillRectCacheEntry => {
         const avoidCoords = new Array<number>(validAvoidCount * 4);
         for (let i = 0; i < validAvoidCount; i += 1) {
@@ -6617,7 +6628,7 @@ export function drawExploreRoamerScoutPill(
           hasBottomPromptPill: safeBottomPrompt,
           avoidCount: validAvoidCount,
           avoidCoords,
-          rect,
+          rect: computedRect,
         };
       };
       if (prevCachedRect === null) {
@@ -6657,7 +6668,7 @@ export function drawExploreRoamerScoutPill(
             prevCoords[b + 2] = slot.width;
             prevCoords[b + 3] = slot.height;
           }
-          prevCachedRect.rect = rect;
+          prevCachedRect.rect = computedRect;
           nextCachedRect = prevCachedRect;
         } catch {
           nextCachedRect = makeFreshCacheEntry();
@@ -6690,7 +6701,7 @@ export function drawExploreRoamerScoutPill(
           : PALETTE.textPrimary;
 
   try {
-    traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 4);
+    traceRoundedRect(ctx, rectX, rectY, rectW, rectH, 4);
     ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
     ctx.fill();
     ctx.strokeStyle = borderColor;
@@ -6699,22 +6710,22 @@ export function drawExploreRoamerScoutPill(
 
     // Left semantic accent stripe
     ctx.fillStyle = borderColor;
-    ctx.fillRect(rect.x + 1, rect.y + 1, 3, rect.height - 2);
+    ctx.fillRect(rectX + 1, rectY + 1, 3, rectH - 2);
 
     // Colorblind-safe WuXing geometric emblem
-    const midY = rect.y + rect.height * 0.5;
-    drawElementEmblem(ctx, scoutElement, rect.x + 14, midY, 14);
+    const midY = rectY + rectH * 0.5;
+    drawElementEmblem(ctx, scoutElement, rectX + 14, midY, 14);
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     drawHaloTextInPlace(
       ctx,
       scoutLabel,
-      rect.x + emblemPadLeft,
+      rectX + emblemPadLeft,
       midY + 0.5,
       textColor,
       2.4,
-      rect.width - emblemPadLeft - padRight + 2,
+      rectW - emblemPadLeft - padRight + 2,
     );
   } catch {
     return null;

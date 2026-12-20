@@ -1576,3 +1576,744 @@ describe('[R151-3][P1] — drawExploreRoamerScoutPill null / malformed / throwin
     expect(afterFrozenMiss!.pillWidth).toBe(246);
   });
 });
+
+describe('Round-2 Audit [F1]-[F7] closure (4d0e8a3b R1 findings)', () => {
+  it('[F1] voluntary switch suppresses dead-target enemy status tags (real CONTENT_PACK echo_toll & custom detonate+apply_status)', () => {
+    // 1A: Real CONTENT_PACK echo_toll (`石磬沉响`: damage x2 then apply_status(enemy_all, echo, 1))
+    const activeLead = makeUnit({
+      uid: 'ally_f1_lead',
+      speciesId: 'corrode_moss',
+      element: 'wood',
+      hp: 150,
+      maxHp: 150,
+      spd: 20,
+      skillIds: ['basic_strike'],
+    });
+    const benchEchoToll = makeUnit({
+      uid: 'ally_f1_toll',
+      speciesId: 'echo_knell',
+      element: 'metal',
+      row: 'back',
+      hp: 150,
+      maxHp: 150,
+      atk: 30,
+      spd: 20,
+      skillIds: ['echo_toll', 'basic_strike'],
+    });
+    const foe1Hp = makeUnit({
+      uid: 'foe_f1_1hp',
+      speciesId: 'corrode_salt',
+      element: 'earth',
+      hp: 1,
+      maxHp: 100,
+      def: 10,
+      spd: 5,
+      shield: 0,
+      skillIds: ['basic_strike'],
+    });
+    const runToll = makeBattleRun({
+      members: [activeLead, benchEchoToll],
+      activeIndex: 0,
+      enemies: [foe1Hp],
+      content: CONTENT_PACK,
+    });
+    const afterToll = step(runToll, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterToll.lastEvents.filter((e) => e.type === 'status_applied').length).toBe(0);
+    const vmToll = projectRunStateToViewModel(runToll, { content: CONTENT_PACK });
+    const tollTooltip = vmToll.party[1]!.switchForecast!.tooltip;
+    expect(tollTooltip).toContain('入场「石磬沉响」(群伤)');
+    expect(tollTooltip).not.toContain('+1鸣');
+    assertCleanPlayerCopy(tollTooltip, 'F1-echo_toll');
+
+    // 1B: Custom detonate_status(target, corrode, 10) + apply_status(target, weakness, 2) on sole hp=1 enemy
+    const detAndWeak: SkillDef = {
+      id: 'test_r151_f1_det_weak',
+      name: '蚀爆补虚',
+      description: '入场引爆腐蚀并补挂虚弱',
+      element: 'water',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 10,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        {
+          kind: 'detonate_status',
+          from: 'target',
+          statusId: 'corrode',
+          consumeAll: true,
+          powerPerStack: 10,
+        },
+        { kind: 'apply_status', target: 'target', statusId: 'weakness', stacks: 2 },
+      ],
+    };
+    const pack1B = withSkills([detAndWeak]);
+    const benchDet = makeUnit({
+      uid: 'ally_f1b_det',
+      speciesId: 'corrode_moss',
+      element: 'water',
+      row: 'back',
+      hp: 150,
+      maxHp: 150,
+      atk: 25,
+      skillIds: [detAndWeak.id, 'basic_strike'],
+    });
+    const foeCorrode = makeUnit({
+      uid: 'foe_f1b_corrode',
+      speciesId: 'corrode_salt',
+      element: 'earth',
+      hp: 1,
+      maxHp: 100,
+      def: 10,
+      spd: 5,
+      statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+      skillIds: ['basic_strike'],
+    });
+    const run1B = makeBattleRun({
+      members: [activeLead, benchDet],
+      activeIndex: 0,
+      enemies: [foeCorrode],
+      content: pack1B,
+    });
+    const after1B = step(run1B, { type: 'switch_active', memberIndex: 1 }, pack1B);
+    expect(after1B.lastEvents.filter((e) => e.type === 'weakness_applied').length).toBe(0);
+    const vm1B = projectRunStateToViewModel(run1B, { content: pack1B });
+    const tip1B = vm1B.party[1]!.switchForecast!.tooltip;
+    expect(tip1B).toContain('入场「蚀爆补虚」(入场伤)');
+    expect(tip1B).not.toContain('+2虚弱');
+  });
+
+  it('[F2] forced-switch sole/last on_enter skill deducts self stacks & hp_pct costs and applies heal before detonate lethality & weakness', () => {
+    const deadLead = makeUnit({
+      uid: 'ally_f2_dead',
+      speciesId: 'echo_eave',
+      hp: 0,
+      maxHp: 120,
+      skillIds: ['basic_strike'],
+    });
+
+    // 2A: Self weakness stack cost (hasMoreSkills = false)
+    const shedWeakDet: SkillDef = {
+      id: 'test_r151_f2_shed_weak',
+      name: '卸虚蚀爆',
+      description: '耗自身2层虚弱引爆腐蚀并致虚',
+      element: 'water',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 10,
+      cost: { type: 'stacks', from: 'self', statusId: 'weakness', amount: 2 },
+      effects: [
+        {
+          kind: 'detonate_status',
+          from: 'target',
+          statusId: 'corrode',
+          consumeAll: true,
+          powerPerStack: 10,
+          bonusEffect: 'weakness',
+        },
+      ],
+    };
+    const pack2A = withSkills([shedWeakDet]);
+    const bench2A = makeUnit({
+      uid: 'ally_f2a_bench',
+      speciesId: 'corrode_moss',
+      element: 'water',
+      clan: 'corrode',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      atk: 20,
+      weakness: 2,
+      skillIds: [shedWeakDet.id],
+    });
+    const foe2A = makeUnit({
+      uid: 'foe_f2a',
+      speciesId: 'corrode_salt',
+      element: 'water',
+      hp: 25,
+      maxHp: 100,
+      def: 10,
+      spd: 5,
+      statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+      skillIds: ['basic_strike'],
+    });
+    const run2A = makeBattleRun({
+      members: [deadLead, bench2A],
+      activeIndex: 0,
+      enemies: [foe2A],
+      content: pack2A,
+    });
+    const after2A = step(run2A, { type: 'switch_active', memberIndex: 1 }, pack2A);
+    expect(after2A.lastEvents.some((e) => e.type === 'unit_fainted' && e.uid === foe2A.uid)).toBe(
+      true,
+    );
+    expect(after2A.lastEvents.some((e) => e.type === 'weakness_applied')).toBe(false);
+    const tip2A = projectRunStateToViewModel(run2A, { content: pack2A }).party[1]!.switchForecast!
+      .tooltip;
+    expect(tip2A).toContain('入场「卸虚蚀爆」(入场伤)');
+    expect(tip2A).not.toContain('入场伤/虚弱');
+
+    // 2B: hp_pct cost with ember clan (hasMoreSkills = false)
+    const emberHpCostDet: SkillDef = {
+      id: 'test_r151_f2_ember_hpcost',
+      name: '焚血蚀爆',
+      description: '耗半血以残烬引爆腐蚀致虚',
+      element: 'fire',
+      clan: 'ember',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 10,
+      cost: { type: 'hp_pct', amount: 5000 },
+      effects: [
+        {
+          kind: 'detonate_status',
+          from: 'target',
+          statusId: 'corrode',
+          consumeAll: true,
+          powerPerStack: 10,
+          bonusEffect: 'weakness',
+        },
+      ],
+    };
+    const pack2B = withSkills([emberHpCostDet]);
+    const bench2B = makeUnit({
+      uid: 'ally_f2b_bench',
+      speciesId: 'ember_candle',
+      element: 'fire',
+      clan: 'ember',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      atk: 20,
+      skillIds: [emberHpCostDet.id],
+    });
+    const foe2B = makeUnit({
+      uid: 'foe_f2b',
+      speciesId: 'corrode_salt',
+      element: 'fire',
+      hp: 29,
+      maxHp: 100,
+      def: 10,
+      spd: 5,
+      statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+      skillIds: ['basic_strike'],
+    });
+    const run2B = makeBattleRun({
+      members: [deadLead, bench2B],
+      activeIndex: 0,
+      enemies: [foe2B],
+      content: pack2B,
+    });
+    const after2B = step(run2B, { type: 'switch_active', memberIndex: 1 }, pack2B);
+    expect(after2B.lastEvents.some((e) => e.type === 'unit_fainted' && e.uid === foe2B.uid)).toBe(
+      true,
+    );
+    expect(after2B.lastEvents.some((e) => e.type === 'weakness_applied')).toBe(false);
+    const tip2B = projectRunStateToViewModel(run2B, { content: pack2B }).party[1]!.switchForecast!
+      .tooltip;
+    expect(tip2B).toContain('入场「焚血蚀爆」(入场伤)');
+    expect(tip2B).not.toContain('入场伤/虚弱');
+
+    // 2C: heal before detonate_status with ember clan (hasMoreSkills = false)
+    const healThenDet: SkillDef = {
+      id: 'test_r151_f2_heal_det',
+      name: '愈烬蚀爆',
+      description: '先回血再引爆腐蚀致虚',
+      element: 'fire',
+      clan: 'ember',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 10,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'heal', power: 60 },
+        {
+          kind: 'detonate_status',
+          from: 'target',
+          statusId: 'corrode',
+          consumeAll: true,
+          powerPerStack: 10,
+          bonusEffect: 'weakness',
+        },
+      ],
+    };
+    const pack2C = withSkills([healThenDet]);
+    const bench2C = makeUnit({
+      uid: 'ally_f2c_bench',
+      speciesId: 'ember_candle',
+      element: 'fire',
+      clan: 'ember',
+      row: 'back',
+      hp: 60,
+      maxHp: 120,
+      atk: 20,
+      skillIds: [healThenDet.id],
+    });
+    const foe2C = makeUnit({
+      uid: 'foe_f2c',
+      speciesId: 'corrode_salt',
+      element: 'fire',
+      hp: 28,
+      maxHp: 100,
+      def: 10,
+      spd: 5,
+      statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+      skillIds: ['basic_strike'],
+    });
+    const run2C = makeBattleRun({
+      members: [deadLead, bench2C],
+      activeIndex: 0,
+      enemies: [foe2C],
+      content: pack2C,
+    });
+    const after2C = step(run2C, { type: 'switch_active', memberIndex: 1 }, pack2C);
+    expect(after2C.lastEvents.some((e) => e.type === 'unit_fainted' && e.uid === foe2C.uid)).toBe(
+      false,
+    );
+    expect(after2C.lastEvents.some((e) => e.type === 'weakness_applied')).toBe(true);
+    const tip2C = projectRunStateToViewModel(run2C, { content: pack2C }).party[1]!.switchForecast!
+      .tooltip;
+    expect(tip2C).toContain('入场「愈烬蚀爆」(入场伤/回血/虚弱)');
+  });
+
+  it('[F3] forced-switch on_enter shield break applies breakWeaknessEnemyStacks from real relic_shatter_net', () => {
+    const deadLead = makeUnit({
+      uid: 'ally_f3_dead',
+      speciesId: 'echo_eave',
+      hp: 0,
+      maxHp: 120,
+      skillIds: ['basic_strike'],
+    });
+    const breakWave: SkillDef = {
+      id: 'test_r151_f3_break_wave',
+      name: '破甲浪',
+      description: '入场剥盾',
+      element: 'water',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 10,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'strip_shield' }],
+    };
+    const eatWeakShield: SkillDef = {
+      id: 'test_r151_f3_eat_weak',
+      name: '噬虚盾',
+      description: '入场引爆目标虚弱凝盾',
+      element: 'earth',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'shield',
+      power: 15,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        {
+          kind: 'detonate_status',
+          from: 'target',
+          statusId: 'weakness',
+          consumeAll: true,
+          powerPerStack: 15,
+          bonusEffect: 'shield',
+        },
+      ],
+    };
+    const pack = withSkills([breakWave, eatWeakShield]);
+    const bench = makeUnit({
+      uid: 'ally_f3_bench',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'back',
+      hp: 150,
+      maxHp: 150,
+      skillIds: [breakWave.id, eatWeakShield.id],
+    });
+    const foe = makeUnit({
+      uid: 'foe_f3_shielded',
+      speciesId: 'corrode_salt',
+      element: 'earth',
+      hp: 100,
+      maxHp: 100,
+      shield: 10,
+      weakness: 0,
+      spd: 5,
+      skillIds: ['basic_strike'],
+    });
+    const baseRun = makeBattleRun({
+      members: [deadLead, bench],
+      activeIndex: 0,
+      enemies: [foe],
+      content: pack,
+    });
+    const run: RunState = {
+      ...baseRun,
+      relics: [
+        {
+          id: 'relic_shatter_net',
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+    };
+    const after = step(run, { type: 'switch_active', memberIndex: 1 }, pack);
+    expect(after.party.members[1]!.shield).toBeGreaterThanOrEqual(30);
+    const tip = projectRunStateToViewModel(run, { content: pack }).party[1]!.switchForecast!
+      .tooltip;
+    expect(tip).toContain('入场「破甲浪」(破盾)');
+    expect(tip).toContain('入场「噬虚盾」(获盾)');
+  });
+
+  it('[F4] readSafeUnitStatusStacksBounded preserves pending_echo > 99 (up to 1,000,000) matching step()', () => {
+    const echoHarvest: SkillDef = {
+      id: 'test_r151_f4_echo_harvest',
+      name: '汲余凝盾',
+      description: '受击时引爆敌全阵余响凝盾',
+      element: 'earth',
+      trigger: 'on_hit',
+      target: 'enemy_all',
+      effect: 'shield',
+      power: 5,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        {
+          kind: 'detonate_status',
+          from: 'target',
+          statusId: 'pending_echo',
+          consumeAll: true,
+          powerPerStack: 1,
+          bonusEffect: 'shield',
+        },
+      ],
+    };
+    const twoHitBig: SkillDef = {
+      id: 'test_r151_f4_two_hit',
+      name: '双连重击',
+      description: '两段重击',
+      element: 'wood',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 20,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 20, hits: 2 }],
+    };
+    const pack = withSkills([echoHarvest, twoHitBig]);
+    const benchP0 = makeUnit({
+      uid: 'ally_f4_p0',
+      speciesId: 'echo_eave',
+      row: 'back',
+      hp: 150,
+      maxHp: 150,
+      statuses: [{ id: 'pending_echo', stacks: 150, duration: 3 }],
+    });
+    const activeP1 = makeUnit({
+      uid: 'ally_f4_p1',
+      speciesId: 'corrode_moss',
+      element: 'wood',
+      row: 'front',
+      hp: 150,
+      maxHp: 150,
+      atk: 200,
+      spd: 30,
+      skillIds: [twoHitBig.id],
+    });
+    const foe = makeUnit({
+      uid: 'foe_f4',
+      speciesId: 'seal_stele',
+      element: 'water',
+      hp: 500,
+      maxHp: 500,
+      def: 10,
+      spd: 5,
+      skillIds: [echoHarvest.id, 'basic_strike'],
+    });
+    const run = makeBattleRun({
+      members: [benchP0, activeP1],
+      activeIndex: 1,
+      enemies: [foe],
+      content: pack,
+    });
+    const after = step(run, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    const actualDmg = sumPlayerSkillHpDamage(after, activeP1.uid, foe.uid, twoHitBig.id);
+    const vm = projectRunStateToViewModel(run, { content: pack });
+    const previewDmg = parseSinglePreviewDamage(
+      vm.battle!.activeSkills![0]!.impactPreview!.effectSummary,
+    );
+    expect(previewDmg).toBe(actualDmg);
+  });
+
+  it('[F5] forced-switch formatBenchOnEnterPassiveSummary bounds 10M sparse benchUnit.skillIds, def.effects, and triggeredOnceKeys', () => {
+    const deadLead = makeUnit({
+      uid: 'ally_f5_dead',
+      speciesId: 'echo_eave',
+      hp: 0,
+      maxHp: 120,
+      skillIds: ['basic_strike'],
+    });
+    const sparseSkills = new Array<string>(10_000_000);
+    sparseSkills[0] = 'echo_toll';
+    const sparseOnce = new Array<string>(10_000_000);
+    sparseOnce[0] = 'once_key_0';
+
+    let skillCapReads = 0;
+    const skillProxy = new Proxy(sparseSkills, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop) && Number(prop) >= 64) {
+          skillCapReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+      has(target, prop) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop) && Number(prop) >= 64) {
+          skillCapReads += 1;
+        }
+        return Reflect.has(target, prop);
+      },
+    });
+    let onceCapReads = 0;
+    const onceProxy = new Proxy(sparseOnce, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop) && Number(prop) >= 256) {
+          onceCapReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+      has(target, prop) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop) && Number(prop) >= 256) {
+          onceCapReads += 1;
+        }
+        return Reflect.has(target, prop);
+      },
+    });
+
+    const bench = makeUnit({
+      uid: 'ally_f5_sparse',
+      speciesId: 'echo_knell',
+      row: 'back',
+      hp: 150,
+      maxHp: 150,
+      skillIds: skillProxy,
+    });
+    const foe = makeUnit({
+      uid: 'foe_f5',
+      speciesId: 'corrode_salt',
+      hp: 120,
+      maxHp: 120,
+      skillIds: ['basic_strike'],
+    });
+    const baseRun = makeBattleRun({
+      members: [deadLead, bench],
+      activeIndex: 0,
+      enemies: [foe],
+      content: CONTENT_PACK,
+    });
+    const run: RunState = {
+      ...baseRun,
+      relics: [
+        {
+          id: 'relic_shatter_net',
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+      battle: {
+        ...baseRun.battle!,
+        triggeredOnceKeys: onceProxy,
+      },
+    };
+    const t0 = performance.now();
+    const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+    expect(performance.now() - t0).toBeLessThan(80);
+    expect(skillCapReads).toBe(0);
+    expect(onceCapReads).toBe(0);
+    expect(vm.party[1]!.switchForecast!.tooltip).toContain('石磬沉响');
+  });
+
+  it('[F6] drawExploreRoamerScoutPill snapshots cachedRect.rect.{x,y,width,height} strictly once (no TOCTOU NaN draw)', () => {
+    const drawnXCoords: number[] = [];
+    const noop = (): void => {};
+    const spyCtx = {
+      font: '12px monospace',
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      save: noop,
+      restore: noop,
+      translate: noop,
+      scale: noop,
+      rotate: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: (x: number) => {
+        drawnXCoords.push(x);
+      },
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      arcTo: noop,
+      rect: noop,
+      fillRect: (x: number) => {
+        drawnXCoords.push(x);
+      },
+      strokeRect: noop,
+      clearRect: noop,
+      arc: noop,
+      ellipse: noop,
+      fill: noop,
+      stroke: noop,
+      strokeText: noop,
+      fillText: noop,
+      measureText: (t: string) => ({ width: t.length * 7 }),
+    } as unknown as CanvasRenderingContext2D;
+
+    let xReads = 0;
+    const toctouRect = {
+      y: 250,
+      width: 236,
+      height: 24,
+      get x(): number {
+        xReads += 1;
+        return xReads >= 2 ? Number.NaN : 600;
+      },
+    } as StageBoxRect;
+
+    const validScout: NearbyRoamerScoutView = {
+      encounterId: 'enc_f6',
+      speciesId: 'ember_candle',
+      pos: { x: 10, y: 7 },
+      distance: 2,
+      tier: 'common',
+      isBoss: false,
+      isChasing: true,
+      discovered: false,
+      displayName: '未知异兽',
+      element: 'fire',
+      elementLabel: '火行',
+      matchup: 'disadvantage',
+      tone: 'danger',
+      counterSlotNumber: 1,
+      matchupTag: '遭克 · 按[1]换克制',
+      label: '未知异兽 · 火行 · 遭克 · 按[1]换克制',
+    };
+    const cacheEntry: RoamerScoutPillRectCacheEntry = {
+      roamerX: 10,
+      roamerY: 7,
+      playerX: 8,
+      playerY: 7,
+      roamerCenterX: 735,
+      roamerCenterY: 353,
+      tileSize: 52,
+      hasStatusPill: true,
+      pillWidth: 236,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      hasTopBanner: false,
+      hasRelicToast: false,
+      hasBottomPromptPill: false,
+      avoidCount: 0,
+      avoidCoords: [],
+      rect: toctouRect,
+    };
+
+    const res = drawExploreRoamerScoutPill(
+      spyCtx,
+      validScout,
+      200,
+      { x: 8, y: 7 },
+      735,
+      353,
+      52,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      false,
+      false,
+      false,
+      false,
+      cacheEntry,
+    );
+    expect(res).not.toBeNull();
+    expect(xReads).toBe(1);
+    expect(drawnXCoords.length).toBeGreaterThan(0);
+    expect(drawnXCoords.every((x) => Number.isFinite(x))).toBe(true);
+  });
+
+  it('[F7] dead-enemy strip_shield does not overwrite 入场伤 with 破盾 and calm_hostility is suppressed after lethal hit (forced & voluntary)', () => {
+    const slashAndStrip: SkillDef = {
+      id: 'test_r151_f7_slash_strip_calm',
+      name: '斩盾抚灵',
+      description: '先击杀敌兽再尝试剥盾与降敌意',
+      element: 'metal',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 20,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'damage', power: 20 },
+        { kind: 'strip_shield' },
+        { kind: 'calm_hostility', delta: -12 },
+      ],
+    };
+    const pack = withSkills([slashAndStrip]);
+    const deadLead = makeUnit({
+      uid: 'ally_f7_dead',
+      speciesId: 'echo_eave',
+      hp: 0,
+      maxHp: 120,
+      skillIds: ['basic_strike'],
+    });
+    const livingLead = makeUnit({
+      uid: 'ally_f7_live',
+      speciesId: 'echo_eave',
+      hp: 120,
+      maxHp: 120,
+      skillIds: ['basic_strike'],
+    });
+    const bench = makeUnit({
+      uid: 'ally_f7_bench',
+      speciesId: 'seal_stele',
+      element: 'metal',
+      row: 'back',
+      hp: 150,
+      maxHp: 150,
+      atk: 30,
+      skillIds: [slashAndStrip.id, 'basic_strike'],
+    });
+    const foe1Hp = makeUnit({
+      uid: 'foe_f7_1hp',
+      speciesId: 'corrode_salt',
+      element: 'earth',
+      hp: 1,
+      maxHp: 100,
+      shield: 0,
+      spd: 5,
+      skillIds: ['basic_strike'],
+    });
+
+    for (const [label, lead] of [
+      ['forced', deadLead],
+      ['voluntary', livingLead],
+    ] as const) {
+      const run = makeBattleRun({
+        members: [lead, bench],
+        activeIndex: 0,
+        enemies: [foe1Hp],
+        content: pack,
+      });
+      const tip = projectRunStateToViewModel(run, { content: pack }).party[1]!.switchForecast!
+        .tooltip;
+      expect(tip, `${label}: must show 入场伤`).toContain('入场「斩盾抚灵」(入场伤)');
+      expect(tip, `${label}: must not show dead-enemy 破盾`).not.toContain('破盾');
+      expect(tip, `${label}: must not show dead-enemy 降敌意`).not.toContain('降敌意');
+    }
+  });
+});
