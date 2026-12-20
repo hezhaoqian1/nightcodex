@@ -6576,41 +6576,82 @@ const MAX_ROAMER_SCOUT_ENCOUNTERS = 128;
 const MAX_ROAMER_SCOUT_PARTY_MEMBERS = 64;
 const MAX_ROAMER_SCOUT_CODEX_IDS = 512;
 const MAX_ROAMER_SCOUT_SPECIES_ENTRIES = 512;
-const SPECIES_LOOKUP_CACHE = new WeakMap<ContentPack, ReadonlyMap<string, SpeciesDef>>();
+const SPECIES_LOOKUP_CACHE = new WeakMap<
+  readonly SpeciesDef[],
+  ReadonlyMap<string, SpeciesDef>
+>();
 
-function buildSpeciesLookup(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
-  if (content == null || typeof content !== 'object') {
+function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
+  if (content == null || (typeof content !== 'object' && typeof content !== 'function')) {
     return null;
   }
-  try {
-    const cached = SPECIES_LOOKUP_CACHE.get(content);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const species = content.species;
-    if (!Array.isArray(species)) {
-      return null;
-    }
-    const map = new Map<string, SpeciesDef>();
-    const rawLen = species.length;
-    const scanCap =
-      typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
-        ? Math.min(Math.floor(rawLen), MAX_ROAMER_SCOUT_SPECIES_ENTRIES)
-        : 0;
-    for (let i = 0; i < scanCap; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(species, i)) {
+  const species = content.species;
+  if (!Array.isArray(species)) {
+    return null;
+  }
+  const cached = SPECIES_LOOKUP_CACHE.get(species);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const map = new Map<string, SpeciesDef>();
+  const rawLen = species.length;
+  const scanCap =
+    typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.min(Math.floor(rawLen), MAX_ROAMER_SCOUT_SPECIES_ENTRIES)
+      : 0;
+  let canCache =
+    typeof rawLen === 'number' &&
+    Number.isInteger(rawLen) &&
+    rawLen >= 0 &&
+    rawLen <= MAX_ROAMER_SCOUT_SPECIES_ENTRIES &&
+    Object.isFrozen(species);
+  for (let i = 0; i < scanCap; i += 1) {
+    if (canCache) {
+      const elemDesc = Object.getOwnPropertyDescriptor(species, i);
+      if (elemDesc === undefined) {
+        canCache = false;
         continue;
       }
-      const sp = species[i];
-      if (sp != null && typeof sp === 'object') {
-        const id = sp.id;
-        if (typeof id === 'string' && id.length > 0) {
-          map.set(id, sp);
+      if (!('value' in elemDesc) || elemDesc.writable || elemDesc.configurable) {
+        canCache = false;
+      }
+    } else if (!Object.prototype.hasOwnProperty.call(species, i)) {
+      continue;
+    }
+    const sp = species[i];
+    if (sp != null && typeof sp === 'object') {
+      if (canCache) {
+        if (!Object.isFrozen(sp)) {
+          canCache = false;
+        } else {
+          const idDesc = Object.getOwnPropertyDescriptor(sp, 'id');
+          if (
+            idDesc === undefined ||
+            !('value' in idDesc) ||
+            idDesc.writable ||
+            idDesc.configurable
+          ) {
+            canCache = false;
+          }
         }
       }
+      const id = sp.id;
+      if (typeof id === 'string' && id.length > 0) {
+        map.set(id, sp);
+      }
+    } else {
+      canCache = false;
     }
-    SPECIES_LOOKUP_CACHE.set(content, map);
-    return map;
+  }
+  if (canCache) {
+    SPECIES_LOOKUP_CACHE.set(species, map);
+  }
+  return map;
+}
+
+function buildSpeciesLookup(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
+  try {
+    return buildSpeciesLookupStrict(content);
   } catch {
     return null;
   }
@@ -6996,7 +7037,7 @@ export function resolveNearbyRoamerScout(
 
     const content = input.content;
     const codex = input.codex;
-    const speciesLookup = buildSpeciesLookup(content);
+    const speciesLookup = buildSpeciesLookupStrict(content);
     const speciesDef = speciesLookup?.get(bestSpeciesId);
     const rawSpeciesElement: unknown =
       speciesDef != null && typeof speciesDef === 'object' ? speciesDef.element : undefined;
@@ -7076,7 +7117,10 @@ export function resolveNearbyRoamerScout(
     return {
       encounterId: bestId,
       speciesId: bestSpeciesId,
-      pos: { x: bestRawX, y: bestRawY },
+      pos: {
+        x: bestRawX === 0 ? 0 : bestRawX,
+        y: bestRawY === 0 ? 0 : bestRawY,
+      },
       distance: bestDist,
       tier: bestTier,
       isBoss,

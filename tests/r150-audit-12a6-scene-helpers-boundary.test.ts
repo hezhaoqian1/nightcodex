@@ -770,4 +770,438 @@ describe('[AUD-12A-6][P2] resolveNearbyRoamerScout boundary, sparse-array & TOCT
       expect(count, `Expected single read on ${key}`).toBe(1);
     }
   });
+
+  it('[R2 P1] never serves stale species lookup on mutated content.species (push, replace, reassign), mutable entries, frozen accessors, or dynamic Proxy', () => {
+    const baseKnell = CONTENT_PACK.species.find((s) => s.id === 'echo_knell')!;
+    const baseCandle = CONTENT_PACK.species.find((s) => s.id === 'ember_candle')!;
+
+    // 1. Mutable species array: push() after initial call must be immediately reflected
+    type SpeciesEntry = (typeof CONTENT_PACK.species)[number];
+    const mutableSpecies: SpeciesEntry[] = [
+      { ...baseKnell, id: 'custom_a', element: 'metal', name: '初铭兽' },
+    ];
+    const mutableContent = { ...CONTENT_PACK, species: mutableSpecies };
+    const beforePush = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'custom_b' })],
+        codex: { discoveredSpeciesIds: ['custom_b'] },
+        content: mutableContent,
+      }),
+    );
+    expect(beforePush).not.toBeNull();
+    expect(beforePush!.element).toBe('metal');
+    expect(beforePush!.displayName).toBe('custom_b');
+
+    mutableSpecies.push({ ...baseCandle, id: 'custom_b', element: 'fire' as const, name: '新烛兽' });
+    const afterPush = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'custom_b' })],
+        codex: { discoveredSpeciesIds: ['custom_b'] },
+        content: mutableContent,
+      }),
+    );
+    expect(afterPush).not.toBeNull();
+    expect(afterPush!.element).toBe('fire');
+    expect(afterPush!.displayName).toBe('新烛兽');
+
+    // 2. Mutable species array: in-place element replacement must be immediately reflected
+    mutableSpecies[0] = { ...baseKnell, id: 'custom_a', element: 'water' as const, name: '潮铭兽' };
+    const afterReplace = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'custom_a' })],
+        codex: { discoveredSpeciesIds: ['custom_a'] },
+        content: mutableContent,
+      }),
+    );
+    expect(afterReplace).not.toBeNull();
+    expect(afterReplace!.element).toBe('water');
+    expect(afterReplace!.displayName).toBe('潮铭兽');
+
+    // 3. Reassigning content.species to a new frozen array must miss the old cache
+    const frozenFirst = Object.freeze([
+      Object.freeze({ ...baseKnell, id: 'swap_sp', element: 'wood' as const, name: '初木兽' }),
+    ]);
+    const frozenSecond = Object.freeze([
+      Object.freeze({ ...baseKnell, id: 'swap_sp', element: 'earth' as const, name: '换土兽' }),
+    ]);
+    const reassignContent = { ...CONTENT_PACK, species: frozenFirst } as {
+      -readonly [K in keyof typeof CONTENT_PACK]: (typeof CONTENT_PACK)[K];
+    };
+    const firstReassign = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'swap_sp' })],
+        codex: { discoveredSpeciesIds: ['swap_sp'] },
+        content: reassignContent,
+      }),
+    );
+    expect(firstReassign!.element).toBe('wood');
+    expect(firstReassign!.displayName).toBe('初木兽');
+
+    reassignContent.species = frozenSecond;
+    const secondReassign = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'swap_sp' })],
+        codex: { discoveredSpeciesIds: ['swap_sp'] },
+        content: reassignContent,
+      }),
+    );
+    expect(secondReassign!.element).toBe('earth');
+    expect(secondReassign!.displayName).toBe('换土兽');
+
+    // 4. Frozen array containing a MUTABLE species entry must NOT cache stale id/element/name
+    const mutableEntry: { -readonly [K in keyof SpeciesEntry]: SpeciesEntry[K] } = {
+      ...baseKnell,
+      id: 'mut_id_1',
+      element: 'wood',
+      name: '旧名兽',
+    };
+    const frozenArrMutableEntry = Object.freeze([mutableEntry]);
+    const frozenArrContent = { ...CONTENT_PACK, species: frozenArrMutableEntry };
+    const beforeEntryMut = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'mut_id_1' })],
+        codex: { discoveredSpeciesIds: ['mut_id_1', 'mut_id_2'] },
+        content: frozenArrContent,
+      }),
+    );
+    expect(beforeEntryMut!.element).toBe('wood');
+    expect(beforeEntryMut!.displayName).toBe('旧名兽');
+
+    mutableEntry.id = 'mut_id_2';
+    mutableEntry.element = 'fire';
+    mutableEntry.name = '新名兽';
+    const afterEntryMut = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'mut_id_2' })],
+        codex: { discoveredSpeciesIds: ['mut_id_1', 'mut_id_2'] },
+        content: frozenArrContent,
+      }),
+    );
+    expect(afterEntryMut!.element).toBe('fire');
+    expect(afterEntryMut!.displayName).toBe('新名兽');
+
+    // 5. Frozen array with a non-configurable accessor getter on species[0] or sp.id must NOT cache stale data
+    let flip = false;
+    const accessorArr: (typeof CONTENT_PACK.species)[number][] = [];
+    Object.defineProperty(accessorArr, 0, {
+      enumerable: true,
+      configurable: false,
+      get() {
+        return flip
+          ? Object.freeze({ ...baseKnell, id: 'acc_sp', element: 'fire' as const, name: '火态兽' })
+          : Object.freeze({ ...baseKnell, id: 'acc_sp', element: 'water' as const, name: '水态兽' });
+      },
+    });
+    Object.freeze(accessorArr);
+    const accContent = { ...CONTENT_PACK, species: accessorArr };
+    const acc1 = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'acc_sp' })],
+        codex: { discoveredSpeciesIds: ['acc_sp'] },
+        content: accContent,
+      }),
+    );
+    expect(acc1!.element).toBe('water');
+    expect(acc1!.displayName).toBe('水态兽');
+    flip = true;
+    const acc2 = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'acc_sp' })],
+        codex: { discoveredSpeciesIds: ['acc_sp'] },
+        content: accContent,
+      }),
+    );
+    expect(acc2!.element).toBe('fire');
+    expect(acc2!.displayName).toBe('火态兽');
+
+    // 5b. Frozen array with a frozen sp whose sp.id is a non-configurable dynamic getter must NOT cache stale data
+    let idFlip = false;
+    const dynamicIdSp = { ...baseKnell, element: 'wood' as const, name: '变名木兽' };
+    Object.defineProperty(dynamicIdSp, 'id', {
+      enumerable: true,
+      configurable: false,
+      get() {
+        return idFlip ? 'dyn_id_b' : 'dyn_id_a';
+      },
+    });
+    Object.freeze(dynamicIdSp);
+    const frozenDynamicIdArr = Object.freeze([dynamicIdSp]);
+    const dynIdContent = { ...CONTENT_PACK, species: frozenDynamicIdArr };
+    const dynId1 = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'dyn_id_a' })],
+        codex: { discoveredSpeciesIds: ['dyn_id_a', 'dyn_id_b'] },
+        content: dynIdContent,
+      }),
+    );
+    expect(dynId1!.element).toBe('wood');
+    expect(dynId1!.displayName).toBe('变名木兽');
+    idFlip = true;
+    const dynId2 = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'dyn_id_b' })],
+        codex: { discoveredSpeciesIds: ['dyn_id_a', 'dyn_id_b'] },
+        content: dynIdContent,
+      }),
+    );
+    expect(dynId2!.element).toBe('wood');
+    expect(dynId2!.displayName).toBe('变名木兽');
+
+    // 6. Dynamic Proxy content returning different species lists across calls
+    let proxyVersion = 0;
+    const dynamicContentProxy = new Proxy(
+      { ...CONTENT_PACK },
+      {
+        get(target, prop, receiver) {
+          if (prop === 'species') {
+            return proxyVersion === 0 ? frozenFirst : frozenSecond;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    );
+    const dyn1 = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'swap_sp' })],
+        codex: { discoveredSpeciesIds: ['swap_sp'] },
+        content: dynamicContentProxy,
+      }),
+    );
+    expect(dyn1!.element).toBe('wood');
+    proxyVersion = 1;
+    const dyn2 = resolveNearbyRoamerScout(
+      makeScoutBase({
+        encounters: [makeValidEncounter({ speciesId: 'swap_sp' })],
+        codex: { discoveredSpeciesIds: ['swap_sp'] },
+        content: dynamicContentProxy,
+      }),
+    );
+    expect(dyn2!.element).toBe('earth');
+  });
+
+  it('[R2 P1/P2] fails closed (null) on uncached and post-hit revoked content/species/entry Proxies and throwing content getters', () => {
+    const baseKnell = CONTENT_PACK.species.find((s) => s.id === 'echo_knell')!;
+
+    // 1. Uncached revoked content Proxy -> must return null (NOT fallback to 'metal')
+    const uncachedRevocableContent = Proxy.revocable(CONTENT_PACK, {});
+    uncachedRevocableContent.revoke();
+    expect(
+      resolveNearbyRoamerScout(
+        makeScoutBase({
+          codex: { discoveredSpeciesIds: ['echo_knell'] },
+          content: uncachedRevocableContent.proxy,
+        }),
+      ),
+    ).toBeNull();
+
+    // 2. Post-hit revoked content Proxy -> 1st call succeeds, 2nd call AFTER revoke MUST return null (NOT stale cache!)
+    const postHitContent = Proxy.revocable(CONTENT_PACK, {});
+    const beforeContentRevoke = resolveNearbyRoamerScout(
+      makeScoutBase({
+        codex: { discoveredSpeciesIds: ['echo_knell'] },
+        content: postHitContent.proxy,
+      }),
+    );
+    expect(beforeContentRevoke).not.toBeNull();
+    expect(beforeContentRevoke!.displayName).toBe('钟鸣兽');
+    postHitContent.revoke();
+    expect(
+      resolveNearbyRoamerScout(
+        makeScoutBase({
+          codex: { discoveredSpeciesIds: ['echo_knell'] },
+          content: postHitContent.proxy,
+        }),
+      ),
+    ).toBeNull();
+
+    // 3. Uncached revoked content.species Proxy -> must return null
+    const uncachedRevocableSpecies = Proxy.revocable(CONTENT_PACK.species, {});
+    uncachedRevocableSpecies.revoke();
+    expect(
+      resolveNearbyRoamerScout(
+        makeScoutBase({
+          codex: { discoveredSpeciesIds: ['echo_knell'] },
+          content: { ...CONTENT_PACK, species: uncachedRevocableSpecies.proxy },
+        }),
+      ),
+    ).toBeNull();
+
+    // 4. Post-hit revoked content.species Proxy (wrapping deep-frozen CONTENT_PACK.species!) -> MUST return null after revoke!
+    const postHitSpecies = Proxy.revocable(CONTENT_PACK.species, {});
+    const wrappedSpeciesContent = { ...CONTENT_PACK, species: postHitSpecies.proxy };
+    const beforeSpeciesRevoke = resolveNearbyRoamerScout(
+      makeScoutBase({
+        codex: { discoveredSpeciesIds: ['echo_knell'] },
+        content: wrappedSpeciesContent,
+      }),
+    );
+    expect(beforeSpeciesRevoke).not.toBeNull();
+    expect(beforeSpeciesRevoke!.displayName).toBe('钟鸣兽');
+    postHitSpecies.revoke();
+    expect(
+      resolveNearbyRoamerScout(
+        makeScoutBase({
+          codex: { discoveredSpeciesIds: ['echo_knell'] },
+          content: wrappedSpeciesContent,
+        }),
+      ),
+    ).toBeNull();
+
+    // 5. Post-hit revoked speciesDef element Proxy inside frozen species array -> MUST return null after revoke
+    const revocableEntry = Proxy.revocable(Object.freeze({ ...baseKnell }), {});
+    const frozenWithRevocableEntry = Object.freeze([revocableEntry.proxy]);
+    const entryContent = { ...CONTENT_PACK, species: frozenWithRevocableEntry };
+    const beforeEntryRevoke = resolveNearbyRoamerScout(
+      makeScoutBase({
+        codex: { discoveredSpeciesIds: ['echo_knell'] },
+        content: entryContent,
+      }),
+    );
+    expect(beforeEntryRevoke).not.toBeNull();
+    expect(beforeEntryRevoke!.displayName).toBe('钟鸣兽');
+    revocableEntry.revoke();
+    expect(
+      resolveNearbyRoamerScout(
+        makeScoutBase({
+          codex: { discoveredSpeciesIds: ['echo_knell'] },
+          content: entryContent,
+        }),
+      ),
+    ).toBeNull();
+
+    // 6. Throwing content.species getter -> fail closed (null)
+    const throwingSpeciesContent = { ...CONTENT_PACK };
+    Object.defineProperty(throwingSpeciesContent, 'species', {
+      configurable: true,
+      get() {
+        throw new Error('boom:content.species');
+      },
+    });
+    expect(
+      resolveNearbyRoamerScout(
+        makeScoutBase({
+          codex: { discoveredSpeciesIds: ['echo_knell'] },
+          content: throwingSpeciesContent,
+        }),
+      ),
+    ).toBeNull();
+
+    // 7. Throwing species[0] getter -> fail closed (null)
+    const throwingElemSpecies: (typeof CONTENT_PACK.species)[number][] = [baseKnell];
+    Object.defineProperty(throwingElemSpecies, 0, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        throw new Error('boom:species[0]');
+      },
+    });
+    expect(
+      resolveNearbyRoamerScout(
+        makeScoutBase({
+          codex: { discoveredSpeciesIds: ['echo_knell'] },
+          content: { ...CONTENT_PACK, species: throwingElemSpecies },
+        }),
+      ),
+    ).toBeNull();
+
+    // 8. Throwing sp.id, sp.element, and sp.name (when discovered) getters -> all fail closed (null)
+    for (const badField of ['id', 'element', 'name'] as const) {
+      const badSp = { ...baseKnell };
+      Object.defineProperty(badSp, badField, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error(`boom:sp.${badField}`);
+        },
+      });
+      expect(
+        resolveNearbyRoamerScout(
+          makeScoutBase({
+            codex: { discoveredSpeciesIds: ['echo_knell'] },
+            content: { ...CONTENT_PACK, species: [badSp] },
+          }),
+        ),
+      ).toBeNull();
+    }
+  });
+
+  it('[R2] preserves deep-frozen CONTENT_PACK O(1) lookup parity, skips Object.isFrozen on 5e7 sparse species, and normalizes -0 pos coordinates', () => {
+    // 1. O(1) WeakMap cache-hit verification on frozen species array
+    let index0Reads = 0;
+    const frozenOne = Object.freeze([
+      Object.freeze({ ...CONTENT_PACK.species.find((s) => s.id === 'echo_knell')! }),
+    ]);
+    const countedFrozenSpecies = new Proxy(frozenOne, {
+      get(target, prop, receiver) {
+        if (prop === '0') {
+          index0Reads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const cachedContent = { ...CONTENT_PACK, species: countedFrozenSpecies };
+    const hit1 = resolveNearbyRoamerScout(
+      makeScoutBase({
+        codex: { discoveredSpeciesIds: ['echo_knell'] },
+        content: cachedContent,
+      }),
+    );
+    const hit2 = resolveNearbyRoamerScout(
+      makeScoutBase({
+        codex: { discoveredSpeciesIds: ['echo_knell'] },
+        content: cachedContent,
+      }),
+    );
+    expect(hit1!.displayName).toBe('钟鸣兽');
+    expect(hit2!.displayName).toBe('钟鸣兽');
+    expect(index0Reads).toBe(1);
+
+    // 2. Oversized 5e7 sparse species array MUST short-circuit length check BEFORE Object.isFrozen (0 ownKeys calls!)
+    let ownKeysCalls = 0;
+    const sparseBacking = new Array<(typeof CONTENT_PACK.species)[number]>(5e7);
+    sparseBacking[0] = CONTENT_PACK.species.find((s) => s.id === 'echo_knell')!;
+    const sparseNoFreezeProxy = new Proxy(sparseBacking, {
+      ownKeys(target) {
+        ownKeysCalls += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+    const tSparse = performance.now();
+    const sparseRes = resolveNearbyRoamerScout(
+      makeScoutBase({
+        codex: { discoveredSpeciesIds: ['echo_knell'] },
+        content: { ...CONTENT_PACK, species: sparseNoFreezeProxy },
+      }),
+    );
+    expect(performance.now() - tSparse).toBeLessThan(20);
+    expect(sparseRes!.displayName).toBe('钟鸣兽');
+    expect(ownKeysCalls).toBe(0);
+
+    // 3. Repeated lookups against deep-frozen CONTENT_PACK remain fast and consistent
+    const t0 = performance.now();
+    for (let i = 0; i < 200; i += 1) {
+      const res = resolveNearbyRoamerScout(
+        makeScoutBase({
+          codex: { discoveredSpeciesIds: ['echo_knell'] },
+          content: CONTENT_PACK,
+        }),
+      );
+      expect(res).not.toBeNull();
+      expect(res!.displayName).toBe('钟鸣兽');
+      expect(res!.element).toBe('metal');
+    }
+    expect(performance.now() - t0).toBeLessThan(100);
+
+    // 4. -0 coordinate normalization on returned pos
+    const negZero = resolveNearbyRoamerScout(
+      makeScoutBase({
+        playerPos: { x: 1, y: 0 },
+        fog: makeVisibleFog(16, 16, [[0, 0]]),
+        encounters: [makeValidEncounter({ pos: { x: -0, y: -0 } })],
+      }),
+    );
+    expect(negZero).not.toBeNull();
+    expect(Object.is(negZero!.pos.x, 0)).toBe(true);
+    expect(Object.is(negZero!.pos.y, 0)).toBe(true);
+  });
 });
