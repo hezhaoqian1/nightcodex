@@ -42,6 +42,7 @@ const RESIDUE_ONSET_DELAY_MS = 55;
 const MAX_PROJECTILE_ARC_CURVATURE = 46;
 const MAX_AOE_SWEEP_HALF_BAND = 23;
 const MAX_AOE_SWEEP_DOWN_BAND = 32;
+const MAX_COLOR_STRING_LEN = 64;
 
 export interface ElementalDrawOptions {
   readonly reducedMotion: boolean;
@@ -111,7 +112,187 @@ function clamp(value: number, min: number, max: number): number {
   return value;
 }
 
-function isValidTimedEffect(effect: ElementalEffectView): boolean {
+interface StagedElementalEffect {
+  ageMs: number;
+  durationMs: number;
+  x: number;
+  y: number;
+  sourceX: number;
+  sourceY: number;
+  color: string;
+  secondaryColor: string;
+  angle: number;
+  scale: number;
+  seedPhase: number;
+  isHeavy: boolean;
+  element: ElementId | null;
+  skillTier: SkillVisualTier | undefined;
+  isDetonate: boolean;
+  isBackRow: boolean | undefined;
+  isCrit: boolean;
+  isDisadvantage: boolean;
+  suppressCoreFlare: boolean;
+  arcCurvature: number;
+  strikeTiltOffsetRad: number;
+  spanX: number;
+  spanY: number;
+}
+
+const STAGED_EFFECT: StagedElementalEffect = {
+  ageMs: Number.NaN,
+  durationMs: Number.NaN,
+  x: Number.NaN,
+  y: Number.NaN,
+  sourceX: Number.NaN,
+  sourceY: Number.NaN,
+  color: '',
+  secondaryColor: '',
+  angle: 0,
+  scale: Number.NaN,
+  seedPhase: 0,
+  isHeavy: false,
+  element: null,
+  skillTier: undefined,
+  isDetonate: false,
+  isBackRow: undefined,
+  isCrit: false,
+  isDisadvantage: false,
+  suppressCoreFlare: false,
+  arcCurvature: 0,
+  strikeTiltOffsetRad: 0,
+  spanX: Number.NaN,
+  spanY: Number.NaN,
+};
+
+const STAGED_CTX_CAPS = {
+  hasBezier: false,
+  hasQuad: false,
+};
+
+function readElementalDrawOptions(opts: unknown): ElementalDrawOptions | null {
+  if (opts === OPTS_NORMAL) return OPTS_NORMAL;
+  if (opts === OPTS_STIMULUS) return OPTS_STIMULUS;
+  if (opts === OPTS_MOTION) return OPTS_MOTION;
+  if (opts === OPTS_BOTH) return OPTS_BOTH;
+  if (!opts || typeof opts !== 'object') {
+    return null;
+  }
+  let reducedMotion: unknown;
+  let reducedStimulus: unknown;
+  try {
+    reducedMotion = (opts as ElementalDrawOptions).reducedMotion;
+    reducedStimulus = (opts as ElementalDrawOptions).reducedStimulus;
+  } catch {
+    return null;
+  }
+  return getElementalDrawOptions(Boolean(reducedMotion), Boolean(reducedStimulus));
+}
+
+function stageElementalEffect(effect: unknown): boolean {
+  if (!effect || typeof effect !== 'object') {
+    return false;
+  }
+  const raw = effect as ElementalEffectView;
+  let rawAgeMs: unknown;
+  let rawDurationMs: unknown;
+  let rawX: unknown;
+  let rawY: unknown;
+  let rawSourceX: unknown;
+  let rawSourceY: unknown;
+  let rawColor: unknown;
+  let rawSecondaryColor: unknown;
+  let rawAngle: unknown;
+  let rawScale: unknown;
+  let rawSeedPhase: unknown;
+  let rawIsHeavy: unknown;
+  let rawElement: unknown;
+  let rawSkillTier: unknown;
+  let rawIsDetonate: unknown;
+  let rawIsBackRow: unknown;
+  let rawIsCrit: unknown;
+  let rawIsDisadvantage: unknown;
+  let rawSuppressCoreFlare: unknown;
+  let rawArcCurvature: unknown;
+  let rawStrikeTiltOffsetRad: unknown;
+  let rawSpanX: unknown;
+  let rawSpanY: unknown;
+  try {
+    rawAgeMs = raw.ageMs;
+    rawDurationMs = raw.durationMs;
+    rawX = raw.x;
+    rawY = raw.y;
+    rawSourceX = raw.sourceX;
+    rawSourceY = raw.sourceY;
+    rawColor = raw.color;
+    rawSecondaryColor = raw.secondaryColor;
+    rawAngle = raw.angle;
+    rawScale = raw.scale;
+    rawSeedPhase = raw.seedPhase;
+    rawIsHeavy = raw.isHeavy;
+    rawElement = raw.element;
+    rawSkillTier = raw.skillTier;
+    rawIsDetonate = raw.isDetonate;
+    rawIsBackRow = raw.isBackRow;
+    rawIsCrit = raw.isCrit;
+    rawIsDisadvantage = raw.isDisadvantage;
+    rawSuppressCoreFlare = raw.suppressCoreFlare;
+    rawArcCurvature = raw.arcCurvature;
+    rawStrikeTiltOffsetRad = raw.strikeTiltOffsetRad;
+    rawSpanX = raw.spanX;
+    rawSpanY = raw.spanY;
+  } catch {
+    return false;
+  }
+
+  STAGED_EFFECT.ageMs =
+    typeof rawAgeMs === 'number' && Number.isFinite(rawAgeMs) ? rawAgeMs : Number.NaN;
+  STAGED_EFFECT.durationMs =
+    typeof rawDurationMs === 'number' && Number.isFinite(rawDurationMs)
+      ? rawDurationMs
+      : Number.NaN;
+  STAGED_EFFECT.x = typeof rawX === 'number' && Number.isFinite(rawX) ? rawX : Number.NaN;
+  STAGED_EFFECT.y = typeof rawY === 'number' && Number.isFinite(rawY) ? rawY : Number.NaN;
+  STAGED_EFFECT.sourceX =
+    typeof rawSourceX === 'number' && Number.isFinite(rawSourceX) ? rawSourceX : Number.NaN;
+  STAGED_EFFECT.sourceY =
+    typeof rawSourceY === 'number' && Number.isFinite(rawSourceY) ? rawSourceY : Number.NaN;
+  STAGED_EFFECT.color =
+    typeof rawColor === 'string' && rawColor.length <= MAX_COLOR_STRING_LEN ? rawColor : '';
+  STAGED_EFFECT.secondaryColor =
+    typeof rawSecondaryColor === 'string' && rawSecondaryColor.length <= MAX_COLOR_STRING_LEN
+      ? rawSecondaryColor
+      : '';
+  STAGED_EFFECT.angle =
+    typeof rawAngle === 'number' && Number.isFinite(rawAngle) ? rawAngle : 0;
+  STAGED_EFFECT.scale =
+    typeof rawScale === 'number' && Number.isFinite(rawScale) ? rawScale : Number.NaN;
+  STAGED_EFFECT.seedPhase =
+    typeof rawSeedPhase === 'number' && Number.isFinite(rawSeedPhase) ? rawSeedPhase : 0;
+  STAGED_EFFECT.isHeavy = rawIsHeavy === true;
+  STAGED_EFFECT.element = isValidElementId(rawElement) ? rawElement : null;
+  STAGED_EFFECT.skillTier =
+    rawSkillTier === 'light' || rawSkillTier === 'heavy' || rawSkillTier === 'ultimate'
+      ? rawSkillTier
+      : undefined;
+  STAGED_EFFECT.isDetonate = rawIsDetonate === true;
+  STAGED_EFFECT.isBackRow = typeof rawIsBackRow === 'boolean' ? rawIsBackRow : undefined;
+  STAGED_EFFECT.isCrit = rawIsCrit === true;
+  STAGED_EFFECT.isDisadvantage = rawIsDisadvantage === true;
+  STAGED_EFFECT.suppressCoreFlare = rawSuppressCoreFlare === true;
+  STAGED_EFFECT.arcCurvature =
+    typeof rawArcCurvature === 'number' && Number.isFinite(rawArcCurvature) ? rawArcCurvature : 0;
+  STAGED_EFFECT.strikeTiltOffsetRad =
+    typeof rawStrikeTiltOffsetRad === 'number' && Number.isFinite(rawStrikeTiltOffsetRad)
+      ? rawStrikeTiltOffsetRad
+      : 0;
+  STAGED_EFFECT.spanX =
+    typeof rawSpanX === 'number' && Number.isFinite(rawSpanX) ? rawSpanX : Number.NaN;
+  STAGED_EFFECT.spanY =
+    typeof rawSpanY === 'number' && Number.isFinite(rawSpanY) ? rawSpanY : Number.NaN;
+  return true;
+}
+
+function isValidStagedTimedEffect(effect: StagedElementalEffect): boolean {
   return (
     Number.isFinite(effect.x) &&
     Number.isFinite(effect.y) &&
@@ -125,8 +306,8 @@ function isValidTimedEffect(effect: ElementalEffectView): boolean {
   );
 }
 
-function isValidStrikeInput(
-  effect: ElementalEffectView,
+function isValidStagedStrikeInput(
+  effect: StagedElementalEffect,
   t: number,
   e: number,
   alpha: number,
@@ -145,57 +326,71 @@ function isValidStrikeInput(
   );
 }
 
-function computeStrikeElevationTilt(effect: ElementalEffectView): number {
+function computeStrikeElevationTilt(
+  x: number,
+  y: number,
+  sourceX: number,
+  sourceY: number,
+  angle: number,
+): number {
   if (
-    Number.isFinite(effect.x) &&
-    Number.isFinite(effect.y) &&
-    Number.isFinite(effect.sourceX) &&
-    Number.isFinite(effect.sourceY)
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    Number.isFinite(sourceX) &&
+    Number.isFinite(sourceY)
   ) {
-    const dx = effect.x - effect.sourceX;
-    const dy = effect.y - effect.sourceY;
+    const dx = x - sourceX;
+    const dy = y - sourceY;
     if (Math.hypot(dx, dy) >= 1) {
       return Math.atan2(dy, Math.max(1, Math.abs(dx))) * 0.25;
     }
   }
-  const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+  const safeAngle = Number.isFinite(angle) ? angle : 0;
   const cosA = Math.cos(safeAngle);
   const sinA = Math.sin(safeAngle);
   return Math.atan2(sinA, Math.max(0.001, Math.abs(cosA))) * 0.25;
 }
 
 function resolveStrikeTiltOffset(
-  effect: ElementalEffectView,
+  strikeTiltOffsetRad: number,
   opts: ElementalDrawOptions,
 ): number {
   if (
     opts.reducedMotion ||
     opts.reducedStimulus ||
-    effect.strikeTiltOffsetRad === undefined ||
-    !Number.isFinite(effect.strikeTiltOffsetRad)
+    !Number.isFinite(strikeTiltOffsetRad) ||
+    strikeTiltOffsetRad === 0
   ) {
     return 0;
   }
-  return clamp(effect.strikeTiltOffsetRad, -Math.PI * 0.5, Math.PI * 0.5);
+  return clamp(strikeTiltOffsetRad, -Math.PI * 0.5, Math.PI * 0.5);
 }
 
 export function isResistedStrike(effect: ElementalEffectView): boolean {
   if (!effect || typeof effect !== 'object') {
     return false;
   }
-  return effect.isDisadvantage === true && effect.isCrit !== true;
+  try {
+    return effect.isDisadvantage === true && effect.isCrit !== true;
+  } catch {
+    return false;
+  }
 }
 
 export function isAdvantageStrike(effect: ElementalEffectView): boolean {
   if (!effect || typeof effect !== 'object') {
     return false;
   }
-  return (
-    effect.isHeavy === true &&
-    effect.isDisadvantage !== true &&
-    effect.isCrit !== true &&
-    effect.color === PALETTE.amberBright
-  );
+  try {
+    return (
+      effect.isHeavy === true &&
+      effect.isDisadvantage !== true &&
+      effect.isCrit !== true &&
+      effect.color === PALETTE.amberBright
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -209,27 +404,29 @@ export function isAdvantageStrike(effect: ElementalEffectView): boolean {
  */
 function drawResistedFractureAccent(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
+  resisted: boolean,
+  skillTier: SkillVisualTier | undefined,
+  isHeavy: boolean,
+  isDetonate: boolean,
+  backRow: boolean,
+  scale: number,
+  dirAngle: number,
   safeT: number,
   safeE: number,
   safeAlpha: number,
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !isResistedStrike(effect) ||
-    ((effect.skillTier === undefined || effect.skillTier === 'light') &&
-      !effect.isHeavy &&
-      effect.isDetonate !== true)
+    !resisted ||
+    ((skillTier === undefined || skillTier === 'light') && !isHeavy && !isDetonate)
   ) {
     return;
   }
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const geomT = calm ? 0.45 : safeT;
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-  const sClamp = Math.min(backRow ? 0.9 : 1.2, effect.scale);
+  const sClamp = Math.min(backRow ? 0.9 : 1.2, scale);
   const strokeMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
-  const dirAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
   const fx = Math.cos(dirAngle);
   const fy = Math.sin(dirAngle);
   const px = -fy;
@@ -275,22 +472,23 @@ function drawResistedFractureAccent(
  */
 function drawAdvantageBreakthroughAccent(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
+  isAdvantage: boolean,
+  backRow: boolean,
+  scale: number,
+  dirAngle: number,
   safeT: number,
   safeE: number,
   safeAlpha: number,
   opts: ElementalDrawOptions,
 ): void {
-  if (!isAdvantageStrike(effect)) {
+  if (!isAdvantage) {
     return;
   }
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const geomT = calm ? 0.45 : safeT;
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-  const sClamp = Math.min(backRow ? 0.9 : 1.2, effect.scale);
+  const sClamp = Math.min(backRow ? 0.9 : 1.2, scale);
   const strokeMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
-  const dirAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
   const fx = Math.cos(dirAngle);
   const fy = Math.sin(dirAngle);
   const px = -fy;
@@ -333,7 +531,8 @@ function drawAdvantageBreakthroughAccent(
  */
 function drawAdvantageResidueNotches(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
+  isAdvantageResidue: boolean,
+  dirAngle: number,
   backRow: boolean,
   s: number,
   e: number,
@@ -343,14 +542,9 @@ function drawAdvantageResidueNotches(
   rm: boolean,
   rmAlpha: number,
 ): void {
-  if (
-    effect.color !== PALETTE.amberBright ||
-    effect.isDisadvantage === true ||
-    effect.isCrit === true
-  ) {
+  if (!isAdvantageResidue) {
     return;
   }
-  const dirAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
   const fx = Math.cos(dirAngle);
   const fy = Math.sin(dirAngle);
   const px = -fy;
@@ -430,15 +624,28 @@ export function isBackRowX(x: number): boolean {
 }
 
 export function targetRowScale(pos: Point2D): number {
-  return isBackRowX(pos.x) ? 0.74 : 1;
+  if (!pos || typeof pos !== 'object') {
+    return 1;
+  }
+  let x: unknown;
+  try {
+    x = pos.x;
+  } catch {
+    return 1;
+  }
+  return isBackRowX(x as number) ? 0.74 : 1;
 }
 
 export function resolveIvoryAlpha(baseAlpha: number, opts: ElementalDrawOptions): number {
-  if (!Number.isFinite(baseAlpha) || baseAlpha <= 0 || opts.reducedMotion) {
+  if (!Number.isFinite(baseAlpha) || baseAlpha <= 0) {
+    return 0;
+  }
+  const safeOpts = readElementalDrawOptions(opts);
+  if (safeOpts === null || safeOpts.reducedMotion) {
     return 0;
   }
   const safeAlpha = clamp(baseAlpha, 0, 1);
-  return opts.reducedStimulus ? safeAlpha * REDUCED_STIMULUS_IVORY_FACTOR : safeAlpha;
+  return safeOpts.reducedStimulus ? safeAlpha * REDUCED_STIMULUS_IVORY_FACTOR : safeAlpha;
 }
 
 function hasVfxElementDrawContext(ctx: unknown): ctx is CanvasRenderingContext2D {
@@ -446,20 +653,33 @@ function hasVfxElementDrawContext(ctx: unknown): ctx is CanvasRenderingContext2D
     return false;
   }
   const c = ctx as Partial<CanvasRenderingContext2D>;
-  return (
-    typeof c.save === 'function' &&
-    typeof c.restore === 'function' &&
-    typeof c.translate === 'function' &&
-    typeof c.rotate === 'function' &&
-    typeof c.scale === 'function' &&
-    typeof c.beginPath === 'function' &&
-    typeof c.moveTo === 'function' &&
-    typeof c.lineTo === 'function' &&
-    typeof c.closePath === 'function' &&
-    typeof c.arc === 'function' &&
-    typeof c.stroke === 'function' &&
-    typeof c.fill === 'function'
-  );
+  try {
+    const ok =
+      typeof c.save === 'function' &&
+      typeof c.restore === 'function' &&
+      typeof c.translate === 'function' &&
+      typeof c.rotate === 'function' &&
+      typeof c.scale === 'function' &&
+      typeof c.beginPath === 'function' &&
+      typeof c.moveTo === 'function' &&
+      typeof c.lineTo === 'function' &&
+      typeof c.closePath === 'function' &&
+      typeof c.arc === 'function' &&
+      typeof c.stroke === 'function' &&
+      typeof c.fill === 'function';
+    if (!ok) {
+      return false;
+    }
+    const hasBezier = typeof c.bezierCurveTo === 'function';
+    const hasQuad = typeof c.quadraticCurveTo === 'function';
+    // Probe optional ellipse getter so hostile/revoked contexts fail closed before ctx.save()
+    void c.ellipse;
+    STAGED_CTX_CAPS.hasBezier = hasBezier;
+    STAGED_CTX_CAPS.hasQuad = hasQuad;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function traceDiamond(
@@ -472,9 +692,6 @@ export function traceDiamond(
   if (
     !ctx ||
     typeof ctx !== 'object' ||
-    typeof ctx.moveTo !== 'function' ||
-    typeof ctx.lineTo !== 'function' ||
-    typeof ctx.closePath !== 'function' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(halfW) ||
@@ -482,11 +699,40 @@ export function traceDiamond(
   ) {
     return;
   }
-  ctx.moveTo(cx, cy - halfH);
-  ctx.lineTo(cx + halfW, cy);
-  ctx.lineTo(cx, cy + halfH);
-  ctx.lineTo(cx - halfW, cy);
-  ctx.closePath();
+  const topY = cy - halfH;
+  const bottomY = cy + halfH;
+  const leftX = cx - halfW;
+  const rightX = cx + halfW;
+  if (
+    !Number.isFinite(topY) ||
+    !Number.isFinite(bottomY) ||
+    !Number.isFinite(leftX) ||
+    !Number.isFinite(rightX)
+  ) {
+    return;
+  }
+  let moveTo: unknown;
+  let lineTo: unknown;
+  let closePath: unknown;
+  try {
+    moveTo = ctx.moveTo;
+    lineTo = ctx.lineTo;
+    closePath = ctx.closePath;
+  } catch {
+    return;
+  }
+  if (
+    typeof moveTo !== 'function' ||
+    typeof lineTo !== 'function' ||
+    typeof closePath !== 'function'
+  ) {
+    return;
+  }
+  (moveTo as CanvasRenderingContext2D['moveTo']).call(ctx, cx, topY);
+  (lineTo as CanvasRenderingContext2D['lineTo']).call(ctx, rightX, cy);
+  (lineTo as CanvasRenderingContext2D['lineTo']).call(ctx, cx, bottomY);
+  (lineTo as CanvasRenderingContext2D['lineTo']).call(ctx, leftX, cy);
+  (closePath as CanvasRenderingContext2D['closePath']).call(ctx);
 }
 
 export function traceFourPointStar(
@@ -499,9 +745,6 @@ export function traceFourPointStar(
   if (
     !ctx ||
     typeof ctx !== 'object' ||
-    typeof ctx.moveTo !== 'function' ||
-    typeof ctx.lineTo !== 'function' ||
-    typeof ctx.closePath !== 'function' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(outerR) ||
@@ -509,15 +752,55 @@ export function traceFourPointStar(
   ) {
     return;
   }
-  ctx.moveTo(cx, cy - outerR);
-  ctx.lineTo(cx + innerR, cy - innerR);
-  ctx.lineTo(cx + outerR, cy);
-  ctx.lineTo(cx + innerR, cy + innerR);
-  ctx.lineTo(cx, cy + outerR);
-  ctx.lineTo(cx - innerR, cy + innerR);
-  ctx.lineTo(cx - outerR, cy);
-  ctx.lineTo(cx - innerR, cy - innerR);
-  ctx.closePath();
+  const topY = cy - outerR;
+  const bottomY = cy + outerR;
+  const leftX = cx - outerR;
+  const rightX = cx + outerR;
+  const inTopY = cy - innerR;
+  const inBottomY = cy + innerR;
+  const inLeftX = cx - innerR;
+  const inRightX = cx + innerR;
+  if (
+    !Number.isFinite(topY) ||
+    !Number.isFinite(bottomY) ||
+    !Number.isFinite(leftX) ||
+    !Number.isFinite(rightX) ||
+    !Number.isFinite(inTopY) ||
+    !Number.isFinite(inBottomY) ||
+    !Number.isFinite(inLeftX) ||
+    !Number.isFinite(inRightX)
+  ) {
+    return;
+  }
+  let moveTo: unknown;
+  let lineTo: unknown;
+  let closePath: unknown;
+  try {
+    moveTo = ctx.moveTo;
+    lineTo = ctx.lineTo;
+    closePath = ctx.closePath;
+  } catch {
+    return;
+  }
+  if (
+    typeof moveTo !== 'function' ||
+    typeof lineTo !== 'function' ||
+    typeof closePath !== 'function'
+  ) {
+    return;
+  }
+  const move = moveTo as CanvasRenderingContext2D['moveTo'];
+  const line = lineTo as CanvasRenderingContext2D['lineTo'];
+  const close = closePath as CanvasRenderingContext2D['closePath'];
+  move.call(ctx, cx, topY);
+  line.call(ctx, inRightX, inTopY);
+  line.call(ctx, rightX, cy);
+  line.call(ctx, inRightX, inBottomY);
+  line.call(ctx, cx, bottomY);
+  line.call(ctx, inLeftX, inBottomY);
+  line.call(ctx, leftX, cy);
+  line.call(ctx, inLeftX, inTopY);
+  close.call(ctx);
 }
 
 export function traceLeafShape(
@@ -530,28 +813,47 @@ export function traceLeafShape(
   if (
     !ctx ||
     typeof ctx !== 'object' ||
-    typeof ctx.moveTo !== 'function' ||
-    typeof ctx.closePath !== 'function' ||
     !Number.isFinite(halfLen) ||
     !Number.isFinite(curveHalfW) ||
     !Number.isFinite(fallbackHalfW)
   ) {
     return;
   }
-  const useQuad = hasQuad && typeof ctx.quadraticCurveTo === 'function';
-  if (!useQuad && typeof ctx.lineTo !== 'function') {
+  let moveTo: unknown;
+  let closePath: unknown;
+  let quadTo: unknown;
+  let lineTo: unknown;
+  try {
+    moveTo = ctx.moveTo;
+    closePath = ctx.closePath;
+    if (hasQuad) {
+      quadTo = ctx.quadraticCurveTo;
+    }
+    if (typeof quadTo !== 'function') {
+      lineTo = ctx.lineTo;
+    }
+  } catch {
     return;
   }
-  ctx.moveTo(-halfLen, 0);
-  if (useQuad) {
-    ctx.quadraticCurveTo(0, -curveHalfW, halfLen, 0);
-    ctx.quadraticCurveTo(0, curveHalfW, -halfLen, 0);
-  } else {
-    ctx.lineTo(0, -fallbackHalfW);
-    ctx.lineTo(halfLen, 0);
-    ctx.lineTo(0, fallbackHalfW);
+  if (typeof moveTo !== 'function' || typeof closePath !== 'function') {
+    return;
   }
-  ctx.closePath();
+  const useQuad = typeof quadTo === 'function';
+  if (!useQuad && typeof lineTo !== 'function') {
+    return;
+  }
+  (moveTo as CanvasRenderingContext2D['moveTo']).call(ctx, -halfLen, 0);
+  if (useQuad) {
+    const quad = quadTo as CanvasRenderingContext2D['quadraticCurveTo'];
+    quad.call(ctx, 0, -curveHalfW, halfLen, 0);
+    quad.call(ctx, 0, curveHalfW, -halfLen, 0);
+  } else {
+    const line = lineTo as CanvasRenderingContext2D['lineTo'];
+    line.call(ctx, 0, -fallbackHalfW);
+    line.call(ctx, halfLen, 0);
+    line.call(ctx, 0, fallbackHalfW);
+  }
+  (closePath as CanvasRenderingContext2D['closePath']).call(ctx);
 }
 
 export function traceWoodRibbon(
@@ -567,8 +869,6 @@ export function traceWoodRibbon(
   if (
     !ctx ||
     typeof ctx !== 'object' ||
-    typeof ctx.beginPath !== 'function' ||
-    typeof ctx.moveTo !== 'function' ||
     !Number.isFinite(tailX) ||
     !Number.isFinite(headX) ||
     !Number.isFinite(midX) ||
@@ -578,18 +878,39 @@ export function traceWoodRibbon(
   ) {
     return;
   }
-  const useQuad = hasQuad && typeof ctx.quadraticCurveTo === 'function';
-  if (!useQuad && typeof ctx.lineTo !== 'function') {
+  let beginPath: unknown;
+  let moveTo: unknown;
+  let quadTo: unknown;
+  let lineTo: unknown;
+  try {
+    beginPath = ctx.beginPath;
+    moveTo = ctx.moveTo;
+    if (hasQuad) {
+      quadTo = ctx.quadraticCurveTo;
+    }
+    if (typeof quadTo !== 'function') {
+      lineTo = ctx.lineTo;
+    }
+  } catch {
     return;
   }
-  ctx.beginPath();
-  ctx.moveTo(tailX, 0);
+  if (typeof beginPath !== 'function' || typeof moveTo !== 'function') {
+    return;
+  }
+  const useQuad = typeof quadTo === 'function';
+  if (!useQuad && typeof lineTo !== 'function') {
+    return;
+  }
+  (beginPath as CanvasRenderingContext2D['beginPath']).call(ctx);
+  (moveTo as CanvasRenderingContext2D['moveTo']).call(ctx, tailX, 0);
   if (useQuad) {
-    ctx.quadraticCurveTo(c1x, -amp, midX, 0);
-    ctx.quadraticCurveTo(c2x, amp, headX, 0);
+    const quad = quadTo as CanvasRenderingContext2D['quadraticCurveTo'];
+    quad.call(ctx, c1x, -amp, midX, 0);
+    quad.call(ctx, c2x, amp, headX, 0);
   } else {
-    ctx.lineTo(midX, -amp * 0.45);
-    ctx.lineTo(headX, 0);
+    const line = lineTo as CanvasRenderingContext2D['lineTo'];
+    line.call(ctx, midX, -amp * 0.45);
+    line.call(ctx, headX, 0);
   }
 }
 
@@ -610,8 +931,6 @@ export function traceWoodVine(
   if (
     !ctx ||
     typeof ctx !== 'object' ||
-    typeof ctx.beginPath !== 'function' ||
-    typeof ctx.moveTo !== 'function' ||
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
     !Number.isFinite(cpx1) ||
@@ -625,18 +944,39 @@ export function traceWoodVine(
   ) {
     return;
   }
-  const useQuad = hasQuad && typeof ctx.quadraticCurveTo === 'function';
-  if (!useQuad && typeof ctx.lineTo !== 'function') {
+  let beginPath: unknown;
+  let moveTo: unknown;
+  let quadTo: unknown;
+  let lineTo: unknown;
+  try {
+    beginPath = ctx.beginPath;
+    moveTo = ctx.moveTo;
+    if (hasQuad) {
+      quadTo = ctx.quadraticCurveTo;
+    }
+    if (typeof quadTo !== 'function') {
+      lineTo = ctx.lineTo;
+    }
+  } catch {
     return;
   }
-  ctx.beginPath();
-  ctx.moveTo(x0, y0);
+  if (typeof beginPath !== 'function' || typeof moveTo !== 'function') {
+    return;
+  }
+  const useQuad = typeof quadTo === 'function';
+  if (!useQuad && typeof lineTo !== 'function') {
+    return;
+  }
+  (beginPath as CanvasRenderingContext2D['beginPath']).call(ctx);
+  (moveTo as CanvasRenderingContext2D['moveTo']).call(ctx, x0, y0);
   if (useQuad) {
-    ctx.quadraticCurveTo(cpx1, cpy1, mx, my);
-    ctx.quadraticCurveTo(cpx2, cpy2, x2, y2);
+    const quad = quadTo as CanvasRenderingContext2D['quadraticCurveTo'];
+    quad.call(ctx, cpx1, cpy1, mx, my);
+    quad.call(ctx, cpx2, cpy2, x2, y2);
   } else {
-    ctx.lineTo(mx, my);
-    ctx.lineTo(x2, y2);
+    const line = lineTo as CanvasRenderingContext2D['lineTo'];
+    line.call(ctx, mx, my);
+    line.call(ctx, x2, y2);
   }
 }
 
@@ -659,26 +999,59 @@ export function traceEllipseSafe(
   }
   const safeRx = Math.max(0.001, rx);
   const safeRy = Math.max(0.001, ry);
-  if (typeof ctx.ellipse === 'function') {
-    ctx.ellipse(cx, cy, safeRx, safeRy, 0, 0, Math.PI * 2);
+  let ellipseFn: unknown;
+  try {
+    ellipseFn = ctx.ellipse;
+  } catch {
+    return;
+  }
+  if (typeof ellipseFn === 'function') {
+    (ellipseFn as CanvasRenderingContext2D['ellipse']).call(
+      ctx,
+      cx,
+      cy,
+      safeRx,
+      safeRy,
+      0,
+      0,
+      Math.PI * 2,
+    );
+    return;
+  }
+  const scaleY = safeRy / safeRx;
+  if (!Number.isFinite(scaleY)) {
+    return;
+  }
+  let saveFn: unknown;
+  let restoreFn: unknown;
+  let translateFn: unknown;
+  let scaleFn: unknown;
+  let arcFn: unknown;
+  try {
+    saveFn = ctx.save;
+    restoreFn = ctx.restore;
+    translateFn = ctx.translate;
+    scaleFn = ctx.scale;
+    arcFn = ctx.arc;
+  } catch {
     return;
   }
   if (
-    typeof ctx.save !== 'function' ||
-    typeof ctx.restore !== 'function' ||
-    typeof ctx.translate !== 'function' ||
-    typeof ctx.scale !== 'function' ||
-    typeof ctx.arc !== 'function'
+    typeof saveFn !== 'function' ||
+    typeof restoreFn !== 'function' ||
+    typeof translateFn !== 'function' ||
+    typeof scaleFn !== 'function' ||
+    typeof arcFn !== 'function'
   ) {
     return;
   }
-  ctx.save();
+  (saveFn as CanvasRenderingContext2D['save']).call(ctx);
   try {
-    ctx.translate(cx, cy);
-    ctx.scale(1, safeRy / safeRx);
-    ctx.arc(0, 0, safeRx, 0, Math.PI * 2);
+    (translateFn as CanvasRenderingContext2D['translate']).call(ctx, cx, cy);
+    (scaleFn as CanvasRenderingContext2D['scale']).call(ctx, 1, scaleY);
+    (arcFn as CanvasRenderingContext2D['arc']).call(ctx, 0, 0, safeRx, 0, Math.PI * 2);
   } finally {
-    ctx.restore();
+    (restoreFn as CanvasRenderingContext2D['restore']).call(ctx);
   }
 }
 
@@ -688,17 +1061,39 @@ export function traceEllipseSafe(
 
 export function drawCastSigil(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
-  opts: ElementalDrawOptions,
+  rawEffect: ElementalEffectView,
+  rawOpts: ElementalDrawOptions,
 ): void {
-  if (!hasVfxElementDrawContext(ctx) || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+  if (!ctx || typeof ctx !== 'object') {
     return;
   }
-  const element = effect.element;
-  if (!isValidElementId(element) || !isValidTimedEffect(effect)) {
+  const opts = readElementalDrawOptions(rawOpts);
+  if (opts === null || !stageElementalEffect(rawEffect)) {
     return;
   }
-  const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+  const element = STAGED_EFFECT.element;
+  if (element === null || !isValidStagedTimedEffect(STAGED_EFFECT)) {
+    return;
+  }
+  const x = STAGED_EFFECT.x;
+  const y = STAGED_EFFECT.y;
+  const ageMs = STAGED_EFFECT.ageMs;
+  const durationMs = STAGED_EFFECT.durationMs;
+  const scale = STAGED_EFFECT.scale;
+  const isBackRow = STAGED_EFFECT.isBackRow;
+  const angle = STAGED_EFFECT.angle;
+  const seedPhase = STAGED_EFFECT.seedPhase;
+  const skillTier = STAGED_EFFECT.skillTier;
+  const isDetonate = STAGED_EFFECT.isDetonate;
+  const suppressFlare = STAGED_EFFECT.suppressCoreFlare;
+
+  if (!hasVfxElementDrawContext(ctx)) {
+    return;
+  }
+  const hasBezier = STAGED_CTX_CAPS.hasBezier;
+  const hasQuad = STAGED_CTX_CAPS.hasQuad;
+
+  const t = clamp(ageMs / durationMs, 0, 1);
   const calm = opts.reducedMotion || opts.reducedStimulus;
   const e = calm ? 0.45 : easeOutCubic(t);
   const alpha =
@@ -707,23 +1102,18 @@ export function drawCastSigil(
       : 0.72 * (1 - easeOutCubic((t - 0.12) / 0.88));
   if (alpha <= 0.01) return;
 
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-  const s = Math.min(backRow ? 0.96 : 1.3, effect.scale);
-  const angle = Number.isFinite(effect.angle) ? effect.angle : 0;
-  const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
-  const isHeavyTier = effect.skillTier === 'heavy';
-  const isUlt = effect.skillTier === 'ultimate' || effect.isDetonate === true;
-  const hasBezier = typeof ctx.bezierCurveTo === 'function';
-  const hasQuad = typeof ctx.quadraticCurveTo === 'function';
+  const backRow = isBackRow ?? isBackRowX(x);
+  const s = Math.min(backRow ? 0.96 : 1.3, scale);
+  const isHeavyTier = skillTier === 'heavy';
+  const isUlt = skillTier === 'ultimate' || isDetonate;
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
   const fillMul = opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
   const strokeMul = opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
-  const suppressFlare = effect.suppressCoreFlare === true;
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();
   try {
-  ctx.translate(effect.x, effect.y);
+  ctx.translate(x, y);
 
   // Reduced motion: 5 pairwise-distinct static ink-backed stroke-only CVD emblems (0 fills, 0 rotations, alpha <= 0.34)
   if (opts.reducedMotion) {
@@ -1151,29 +1541,53 @@ export function drawCastSigil(
 
 export function drawElementProjectile(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
-  opts: ElementalDrawOptions,
+  rawEffect: ElementalEffectView,
+  rawOpts: ElementalDrawOptions,
 ): void {
-  if (!hasVfxElementDrawContext(ctx) || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+  if (!ctx || typeof ctx !== 'object') {
     return;
   }
-  const element = effect.element;
+  const opts = readElementalDrawOptions(rawOpts);
+  if (opts === null || !stageElementalEffect(rawEffect)) {
+    return;
+  }
+  const element = STAGED_EFFECT.element;
+  const x = STAGED_EFFECT.x;
+  const y = STAGED_EFFECT.y;
+  const sourceX = STAGED_EFFECT.sourceX;
+  const sourceY = STAGED_EFFECT.sourceY;
   if (
-    !isValidElementId(element) ||
-    !isValidTimedEffect(effect) ||
-    !Number.isFinite(effect.sourceX) ||
-    !Number.isFinite(effect.sourceY)
+    element === null ||
+    !isValidStagedTimedEffect(STAGED_EFFECT) ||
+    !Number.isFinite(sourceX) ||
+    !Number.isFinite(sourceY)
   ) {
     return;
   }
-  const dx = effect.x - effect.sourceX;
-  const dy = effect.y - effect.sourceY;
+  const ageMs = STAGED_EFFECT.ageMs;
+  const durationMs = STAGED_EFFECT.durationMs;
+  const scale = STAGED_EFFECT.scale;
+  const isBackRow = STAGED_EFFECT.isBackRow;
+  const seedPhase = STAGED_EFFECT.seedPhase;
+  const skillTier = STAGED_EFFECT.skillTier;
+  const isDetonate = STAGED_EFFECT.isDetonate;
+  const suppressFlare = STAGED_EFFECT.suppressCoreFlare;
+  const arcCurvature = STAGED_EFFECT.arcCurvature;
+
+  if (!hasVfxElementDrawContext(ctx)) {
+    return;
+  }
+  const hasBezier = STAGED_CTX_CAPS.hasBezier;
+  const hasQuad = STAGED_CTX_CAPS.hasQuad;
+
+  const dx = x - sourceX;
+  const dy = y - sourceY;
   const dist = Math.hypot(dx, dy);
   if (!Number.isFinite(dist) || dist < 4) {
     return;
   }
 
-  const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+  const t = clamp(ageMs / durationMs, 0, 1);
   const calm = opts.reducedMotion || opts.reducedStimulus;
   const e = calm ? 0.45 : easeOutCubic(t);
   const geomT = calm ? 0.45 : t;
@@ -1183,24 +1597,17 @@ export function drawElementProjectile(
       : 0.78 * (1 - easeOutCubic((t - 0.15) / 0.85));
   if (alpha <= 0.01) return;
 
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-  const s = Math.min(backRow ? 0.96 : 1.3, effect.scale);
-  const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
-  const isHeavyTier = effect.skillTier === 'heavy';
-  const isUlt = effect.skillTier === 'ultimate' || effect.isDetonate === true;
-  const hasBezier = typeof ctx.bezierCurveTo === 'function';
-  const hasQuad = typeof ctx.quadraticCurveTo === 'function';
+  const backRow = isBackRow ?? isBackRowX(x);
+  const s = Math.min(backRow ? 0.96 : 1.3, scale);
+  const isHeavyTier = skillTier === 'heavy';
+  const isUlt = skillTier === 'ultimate' || isDetonate;
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
   const fillMul = opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
   const strokeMul = opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
-  const suppressFlare = effect.suppressCoreFlare === true;
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
   const rawCurv =
-    !opts.reducedMotion &&
-    !opts.reducedStimulus &&
-    effect.arcCurvature !== undefined &&
-    Number.isFinite(effect.arcCurvature)
-      ? clamp(effect.arcCurvature, -MAX_PROJECTILE_ARC_CURVATURE, MAX_PROJECTILE_ARC_CURVATURE)
+    !opts.reducedMotion && !opts.reducedStimulus && arcCurvature !== 0
+      ? clamp(arcCurvature, -MAX_PROJECTILE_ARC_CURVATURE, MAX_PROJECTILE_ARC_CURVATURE)
       : 0;
   const hasCurvature = Math.abs(rawCurv) > 0.5;
 
@@ -1210,7 +1617,7 @@ export function drawElementProjectile(
     const padEnd = Math.min(10, dist * 0.2);
     ctx.save();
     try {
-      ctx.translate(effect.sourceX, effect.sourceY);
+      ctx.translate(sourceX, sourceY);
       ctx.rotate(Math.atan2(dy, dx));
       ctx.beginPath();
       ctx.moveTo(padStart, 0);
@@ -1230,8 +1637,8 @@ export function drawElementProjectile(
   if (element === 'earth') {
     const headFrac = clamp(0.68 + 0.32 * e, 0.12, 1);
     const startFrac = Math.min(0.08, 10 / dist);
-    const gyStart = isBackRowX(effect.sourceX) ? 22 : 28;
-    const gyEnd = (effect.isBackRow ?? isBackRowX(effect.x)) ? 22 : 28;
+    const gyStart = isBackRowX(sourceX) ? 22 : 28;
+    const gyEnd = backRow ? 22 : 28;
     const dirSign = dx < 0 ? -1 : 1;
     const nx = -dy / dist;
     const ny = dx / dist;
@@ -1242,7 +1649,7 @@ export function drawElementProjectile(
 
     ctx.save();
     try {
-    ctx.translate(effect.sourceX, effect.sourceY);
+    ctx.translate(sourceX, sourceY);
     ctx.lineJoin = 'miter';
     ctx.lineCap = 'butt';
 
@@ -1414,7 +1821,7 @@ export function drawElementProjectile(
 
   ctx.save();
   try {
-  ctx.translate(effect.sourceX, effect.sourceY);
+  ctx.translate(sourceX, sourceY);
   ctx.rotate(Math.atan2(dy, dx));
 
   const headFrac = clamp(0.68 + 0.32 * e, 0.1, 1);
@@ -2123,40 +2530,55 @@ export function drawElementProjectile(
 
 export function drawFireStrike(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
+  rawEffect: ElementalEffectView,
   t: number,
   e: number,
   alpha: number,
-  opts: ElementalDrawOptions,
+  rawOpts: ElementalDrawOptions,
 ): void {
-  if (
-    !hasVfxElementDrawContext(ctx) ||
-    !effect ||
-    typeof effect !== 'object' ||
-    !opts ||
-    typeof opts !== 'object' ||
-    !isValidStrikeInput(effect, t, e, alpha)
-  ) {
+  if (!ctx || typeof ctx !== 'object') {
     return;
   }
+  const opts = readElementalDrawOptions(rawOpts);
+  if (opts === null || !stageElementalEffect(rawEffect) || !isValidStagedStrikeInput(STAGED_EFFECT, t, e, alpha)) {
+    return;
+  }
+  const x = STAGED_EFFECT.x;
+  const s = STAGED_EFFECT.scale;
+  const isBackRow = STAGED_EFFECT.isBackRow;
+  const seedPhase = STAGED_EFFECT.seedPhase;
+  const angle = STAGED_EFFECT.angle;
+  const color = STAGED_EFFECT.color;
+  const isHeavy = STAGED_EFFECT.isHeavy;
+  const skillTier = STAGED_EFFECT.skillTier;
+  const isDetonate = STAGED_EFFECT.isDetonate;
+  const isCrit = STAGED_EFFECT.isCrit;
+  const isDisadvantage = STAGED_EFFECT.isDisadvantage;
+  const rawSuppressFlare = STAGED_EFFECT.suppressCoreFlare;
+  const strikeTiltOffsetRad = STAGED_EFFECT.strikeTiltOffsetRad;
+
+  if (!hasVfxElementDrawContext(ctx)) {
+    return;
+  }
+  const hasBezier = STAGED_CTX_CAPS.hasBezier;
+
   const safeT = clamp(t, 0, 1);
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
   const safeAlpha = clamp(alpha, 0, 1);
-  const s = effect.scale;
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+  const backRow = isBackRow ?? isBackRowX(x);
   const sClamp = Math.min(backRow ? 0.92 : 1.25, s);
   const sBaseClamp = Math.min(backRow ? 0.88 : 1.15, s);
   const sCurlClamp = Math.min(backRow ? 0.88 : 1.2, s);
-  const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
-  const resisted = isResistedStrike(effect);
+  const resisted = isDisadvantage && !isCrit;
+  const isAdvantage = isHeavy && !isDisadvantage && !isCrit && color === PALETTE.amberBright;
   const resistFillMul = resisted ? RESISTED_FILL_FACTOR : 1;
   const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
   const fillMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
   const strokeMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
-  const suppressFlare = effect.suppressCoreFlare === true || resisted;
+  const suppressFlare = rawSuppressFlare || resisted;
   const coronaR = Math.min(backRow ? 43 : 66, (26 + 20 * safeE) * s);
   const innerR = Math.min(backRow ? 34 : 54, (16 + 12 * safeE) * s);
 
@@ -2180,11 +2602,10 @@ export function drawFireStrike(
   ctx.stroke();
 
   // 2. Surging asymmetrical flame tongues capped to 3 / 4 / 5 (light / heavy / ultimate)
-  const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
-  const tongueCount = isUltimate ? 5 : effect.isHeavy || effect.skillTier === 'heavy' ? 4 : 3;
-  const hasBezier = typeof ctx.bezierCurveTo === 'function';
+  const isUltimate = skillTier === 'ultimate' || isDetonate;
+  const tongueCount = isUltimate ? 5 : isHeavy || skillTier === 'heavy' ? 4 : 3;
   const motionTime = calm ? 0 : safeT;
-  const tilt = resolveStrikeTiltOffset(effect, opts);
+  const tilt = resolveStrikeTiltOffset(strikeTiltOffsetRad, opts);
   const hasTilt = Math.abs(tilt) > 0.0001;
   if (hasTilt) {
     ctx.save();
@@ -2299,45 +2720,75 @@ export function drawFireStrike(
       ctx.restore();
     }
   }
-  drawResistedFractureAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
-  drawAdvantageBreakthroughAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
+  drawResistedFractureAccent(
+    ctx,
+    resisted,
+    skillTier,
+    isHeavy,
+    isDetonate,
+    backRow,
+    s,
+    angle,
+    safeT,
+    safeE,
+    safeAlpha,
+    opts,
+  );
+  drawAdvantageBreakthroughAccent(ctx, isAdvantage, backRow, s, angle, safeT, safeE, safeAlpha, opts);
 }
 
 export function drawWaterStrike(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
+  rawEffect: ElementalEffectView,
   t: number,
   e: number,
   alpha: number,
-  opts: ElementalDrawOptions,
+  rawOpts: ElementalDrawOptions,
 ): void {
-  if (
-    !hasVfxElementDrawContext(ctx) ||
-    !effect ||
-    typeof effect !== 'object' ||
-    !opts ||
-    typeof opts !== 'object' ||
-    !isValidStrikeInput(effect, t, e, alpha)
-  ) {
+  if (!ctx || typeof ctx !== 'object') {
     return;
   }
+  const opts = readElementalDrawOptions(rawOpts);
+  if (opts === null || !stageElementalEffect(rawEffect) || !isValidStagedStrikeInput(STAGED_EFFECT, t, e, alpha)) {
+    return;
+  }
+  const x = STAGED_EFFECT.x;
+  const y = STAGED_EFFECT.y;
+  const sourceX = STAGED_EFFECT.sourceX;
+  const sourceY = STAGED_EFFECT.sourceY;
+  const s = STAGED_EFFECT.scale;
+  const isBackRow = STAGED_EFFECT.isBackRow;
+  const angle = STAGED_EFFECT.angle;
+  const color = STAGED_EFFECT.color;
+  const isHeavy = STAGED_EFFECT.isHeavy;
+  const skillTier = STAGED_EFFECT.skillTier;
+  const isDetonate = STAGED_EFFECT.isDetonate;
+  const isCrit = STAGED_EFFECT.isCrit;
+  const isDisadvantage = STAGED_EFFECT.isDisadvantage;
+  const rawSuppressFlare = STAGED_EFFECT.suppressCoreFlare;
+  const strikeTiltOffsetRad = STAGED_EFFECT.strikeTiltOffsetRad;
+
+  if (!hasVfxElementDrawContext(ctx)) {
+    return;
+  }
+  const hasQuad = STAGED_CTX_CAPS.hasQuad;
+
   const safeT = clamp(t, 0, 1);
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
   const safeAlpha = clamp(alpha, 0, 1);
-  const s = effect.scale;
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+  const backRow = isBackRow ?? isBackRowX(x);
   const sClamp = Math.min(backRow ? 0.9 : 1.2, s);
   const sBaseClamp = Math.min(backRow ? 0.88 : 1.15, s);
-  const resisted = isResistedStrike(effect);
+  const resisted = isDisadvantage && !isCrit;
+  const isAdvantage = isHeavy && !isDisadvantage && !isCrit && color === PALETTE.amberBright;
   const resistFillMul = resisted ? RESISTED_FILL_FACTOR : 1;
   const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
   const fillMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
   const strokeMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
-  const suppressFlare = effect.suppressCoreFlare === true || resisted;
+  const suppressFlare = rawSuppressFlare || resisted;
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
-  const hasQuad = typeof ctx.quadraticCurveTo === 'function';
   const groundY = backRow ? 22 : 28;
 
   // 1. Twin expanding concentric water ripple ellipses at unscaled ground plane
@@ -2366,9 +2817,9 @@ export function drawWaterStrike(
   ctx.save();
   try {
   ctx.rotate(
-    computeStrikeElevationTilt(effect) -
+    computeStrikeElevationTilt(x, y, sourceX, sourceY, angle) -
       0.18 +
-      resolveStrikeTiltOffset(effect, opts) * (backRow ? 0.35 : 1),
+      resolveStrikeTiltOffset(strikeTiltOffsetRad, opts) * (backRow ? 0.35 : 1),
   );
   const span = Math.min(backRow ? 46 : 74, (40 + 18 * safeE) * s);
   const archH = Math.min(backRow ? 38 : 60, (30 + 12 * safeE) * s);
@@ -2421,7 +2872,7 @@ export function drawWaterStrike(
   ctx.lineWidth = counterWaveLw;
   ctx.stroke();
 
-  const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
+  const isUltimate = skillTier === 'ultimate' || isDetonate;
   if (isUltimate) {
     const ultArchH = Math.min(backRow ? 40 : 76, archH * 1.28);
     ctx.beginPath();
@@ -2445,7 +2896,7 @@ export function drawWaterStrike(
     }
   }
 
-  const dropCount = isUltimate ? 4 : effect.skillTier === 'heavy' ? 3 : 2;
+  const dropCount = isUltimate ? 4 : skillTier === 'heavy' ? 3 : 2;
   for (let k = 0; k < dropCount; k++) {
     const cx = backRow
       ? Math.min(34, span * (0.42 + k * 0.14))
@@ -2466,51 +2917,83 @@ export function drawWaterStrike(
   } finally {
     ctx.restore();
   }
-  drawResistedFractureAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
-  drawAdvantageBreakthroughAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
+  drawResistedFractureAccent(
+    ctx,
+    resisted,
+    skillTier,
+    isHeavy,
+    isDetonate,
+    backRow,
+    s,
+    angle,
+    safeT,
+    safeE,
+    safeAlpha,
+    opts,
+  );
+  drawAdvantageBreakthroughAccent(ctx, isAdvantage, backRow, s, angle, safeT, safeE, safeAlpha, opts);
 }
 
 export function drawWoodStrike(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
+  rawEffect: ElementalEffectView,
   t: number,
   e: number,
   alpha: number,
-  opts: ElementalDrawOptions,
+  rawOpts: ElementalDrawOptions,
 ): void {
-  if (
-    !hasVfxElementDrawContext(ctx) ||
-    !effect ||
-    typeof effect !== 'object' ||
-    !opts ||
-    typeof opts !== 'object' ||
-    !isValidStrikeInput(effect, t, e, alpha)
-  ) {
+  if (!ctx || typeof ctx !== 'object') {
     return;
   }
+  const opts = readElementalDrawOptions(rawOpts);
+  if (opts === null || !stageElementalEffect(rawEffect) || !isValidStagedStrikeInput(STAGED_EFFECT, t, e, alpha)) {
+    return;
+  }
+  const x = STAGED_EFFECT.x;
+  const y = STAGED_EFFECT.y;
+  const sourceX = STAGED_EFFECT.sourceX;
+  const sourceY = STAGED_EFFECT.sourceY;
+  const s = STAGED_EFFECT.scale;
+  const isBackRow = STAGED_EFFECT.isBackRow;
+  const seedPhase = STAGED_EFFECT.seedPhase;
+  const angle = STAGED_EFFECT.angle;
+  const color = STAGED_EFFECT.color;
+  const isHeavy = STAGED_EFFECT.isHeavy;
+  const skillTier = STAGED_EFFECT.skillTier;
+  const isDetonate = STAGED_EFFECT.isDetonate;
+  const isCrit = STAGED_EFFECT.isCrit;
+  const isDisadvantage = STAGED_EFFECT.isDisadvantage;
+  const strikeTiltOffsetRad = STAGED_EFFECT.strikeTiltOffsetRad;
+
+  if (!hasVfxElementDrawContext(ctx)) {
+    return;
+  }
+  const hasQuad = STAGED_CTX_CAPS.hasQuad;
+
   const safeT = clamp(t, 0, 1);
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
   const safeAlpha = clamp(alpha, 0, 1);
-  const s = effect.scale;
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+  const backRow = isBackRow ?? isBackRowX(x);
   const sClamp = Math.min(backRow ? 0.9 : 1.2, s);
-  const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
-  const resisted = isResistedStrike(effect);
+  const resisted = isDisadvantage && !isCrit;
+  const isAdvantage = isHeavy && !isDisadvantage && !isCrit && color === PALETTE.amberBright;
   const resistFillMul = resisted ? RESISTED_FILL_FACTOR : 1;
   const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
   const fillMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
   const strokeMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
-  const hasQuad = typeof ctx.quadraticCurveTo === 'function';
-  const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
-  const isHeavyTier = effect.skillTier === 'heavy';
-  const lashCount = effect.isHeavy || isUltimate ? 3 : 2;
+  const isUltimate = skillTier === 'ultimate' || isDetonate;
+  const isHeavyTier = skillTier === 'heavy';
+  const lashCount = isHeavy || isUltimate ? 3 : 2;
 
   ctx.save();
   try {
-  ctx.rotate(computeStrikeElevationTilt(effect) + resolveStrikeTiltOffset(effect, opts));
+  ctx.rotate(
+    computeStrikeElevationTilt(x, y, sourceX, sourceY, angle) +
+      resolveStrikeTiltOffset(strikeTiltOffsetRad, opts),
+  );
 
   for (let v = 0; v < lashCount; v++) {
     const yShift = (v - (lashCount - 1) * 0.5) * 18 * sClamp;
@@ -2530,7 +3013,7 @@ export function drawWoodStrike(
     ctx.lineCap = 'round';
     traceWoodVine(ctx, x0, y0, cpx1, cpy1, mx, my, cpx2, cpy2, x2, y2, hasQuad);
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 * resistStrokeMul : 0.86 * strokeMul));
-    ctx.lineWidth = Math.max(1.5, (effect.isHeavy ? 6.8 : 5.2) * sClamp * (1 - safeT * 0.4));
+    ctx.lineWidth = Math.max(1.5, (isHeavy ? 6.8 : 5.2) * sClamp * (1 - safeT * 0.4));
     ctx.stroke();
 
     traceWoodVine(ctx, x0, y0, cpx1, cpy1, mx, my, cpx2, cpy2, x2, y2, hasQuad);
@@ -2538,7 +3021,7 @@ export function drawWoodStrike(
       v % 2 === 0 ? PALETTE.elWood : PALETTE.jadeMid,
       safeAlpha * (rm ? 0.5 * resistStrokeMul : 0.94 * strokeMul),
     );
-    ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.5 : 2.6) * sClamp * (1 - safeT * 0.4));
+    ctx.lineWidth = Math.max(1, (isHeavy ? 3.5 : 2.6) * sClamp * (1 - safeT * 0.4));
     ctx.stroke();
 
     traceWoodVine(ctx, x0, y0, cpx1, cpy1, mx, my, cpx2, cpy2, x2, y2, hasQuad);
@@ -2546,7 +3029,7 @@ export function drawWoodStrike(
     ctx.lineWidth = Math.max(0.8, 1.3 * sClamp * (1 - safeT * 0.4));
     ctx.stroke();
 
-    const thornsPerLash = effect.isHeavy || isHeavyTier ? 4 : 3;
+    const thornsPerLash = isHeavy || isHeavyTier ? 4 : 3;
     for (let k = 0; k < thornsPerLash; k++) {
       const u = (k + 0.5) / thornsPerLash;
       const px = x0 + (x2 - x0) * u;
@@ -2593,50 +3076,76 @@ export function drawWoodStrike(
   } finally {
     ctx.restore();
   }
-  drawResistedFractureAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
-  drawAdvantageBreakthroughAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
+  drawResistedFractureAccent(
+    ctx,
+    resisted,
+    skillTier,
+    isHeavy,
+    isDetonate,
+    backRow,
+    s,
+    angle,
+    safeT,
+    safeE,
+    safeAlpha,
+    opts,
+  );
+  drawAdvantageBreakthroughAccent(ctx, isAdvantage, backRow, s, angle, safeT, safeE, safeAlpha, opts);
 }
 
 export function drawMetalStrike(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
+  rawEffect: ElementalEffectView,
   t: number,
   e: number,
   alpha: number,
-  opts: ElementalDrawOptions,
+  rawOpts: ElementalDrawOptions,
 ): void {
-  if (
-    !hasVfxElementDrawContext(ctx) ||
-    !effect ||
-    typeof effect !== 'object' ||
-    !opts ||
-    typeof opts !== 'object' ||
-    !isValidStrikeInput(effect, t, e, alpha)
-  ) {
+  if (!ctx || typeof ctx !== 'object') {
     return;
   }
+  const opts = readElementalDrawOptions(rawOpts);
+  if (opts === null || !stageElementalEffect(rawEffect) || !isValidStagedStrikeInput(STAGED_EFFECT, t, e, alpha)) {
+    return;
+  }
+  const x = STAGED_EFFECT.x;
+  const s = STAGED_EFFECT.scale;
+  const isBackRow = STAGED_EFFECT.isBackRow;
+  const rawAngle = STAGED_EFFECT.angle;
+  const color = STAGED_EFFECT.color;
+  const isHeavy = STAGED_EFFECT.isHeavy;
+  const skillTier = STAGED_EFFECT.skillTier;
+  const isDetonate = STAGED_EFFECT.isDetonate;
+  const isCrit = STAGED_EFFECT.isCrit;
+  const isDisadvantage = STAGED_EFFECT.isDisadvantage;
+  const rawSuppressFlare = STAGED_EFFECT.suppressCoreFlare;
+  const strikeTiltOffsetRad = STAGED_EFFECT.strikeTiltOffsetRad;
+
+  if (!hasVfxElementDrawContext(ctx)) {
+    return;
+  }
+
   const safeT = clamp(t, 0, 1);
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
   const safeAlpha = clamp(alpha, 0, 1);
-  const s = effect.scale;
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+  const backRow = isBackRow ?? isBackRowX(x);
   const sClamp = Math.min(backRow ? 0.9 : 1.2, s);
-  const angle =
-    (Number.isFinite(effect.angle) ? effect.angle : 0) + resolveStrikeTiltOffset(effect, opts);
-  const resisted = isResistedStrike(effect);
+  const angle = rawAngle + resolveStrikeTiltOffset(strikeTiltOffsetRad, opts);
+  const resisted = isDisadvantage && !isCrit;
+  const isAdvantage = isHeavy && !isDisadvantage && !isCrit && color === PALETTE.amberBright;
   const resistFillMul = resisted ? RESISTED_FILL_FACTOR : 1;
   const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
   const fillMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
   const strokeMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
-  const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
+  const isUltimate = skillTier === 'ultimate' || isDetonate;
   const bladeLen = Math.min(backRow ? 44 : 68, (48 + 22 * safeE) * s);
   const halfW =
     (6.2 + 2.0 * (1 - (calm ? 0.45 : safeT))) * sClamp * (1 - (calm ? 0.2 : safeT * 0.42));
 
   // 1. Twin (or triple on ultimate) razor-sharp metallic cross-slash sword beams (pure angular polygons, 0 beziers!)
-  const suppressFlare = effect.suppressCoreFlare === true || resisted;
+  const suppressFlare = rawSuppressFlare || resisted;
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
   const slashOffsets = isUltimate ? METAL_SLASH_OFFSETS_ULT : METAL_SLASH_OFFSETS_STD;
   for (let i = 0; i < slashOffsets.length; i++) {
@@ -2666,7 +3175,7 @@ export function drawMetalStrike(
       ctx.moveTo(-bladeLen * 0.94, 0);
       ctx.lineTo(bladeLen * 0.94, 0);
       ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, coreStrokeAlpha);
-      ctx.lineWidth = Math.max(1.1, (effect.isHeavy ? 2.8 : 2.0) * (1 - safeT * 0.4));
+      ctx.lineWidth = Math.max(1.1, (isHeavy ? 2.8 : 2.0) * (1 - safeT * 0.4));
       ctx.lineCap = 'butt';
       ctx.stroke();
     }
@@ -2682,7 +3191,7 @@ export function drawMetalStrike(
     ctx.lineWidth = 1.1;
     ctx.stroke();
 
-    if (effect.skillTier === 'heavy' || isUltimate) {
+    if (skillTier === 'heavy' || isUltimate) {
       const outerGleamAlpha = resolveIvoryAlpha(safeAlpha * 0.56 * coreFlareMul, opts);
       if (outerGleamAlpha > 0.005) {
         const outerY = offsetY * 1.45;
@@ -2733,46 +3242,82 @@ export function drawMetalStrike(
       ctx.stroke();
     }
   }
-  drawResistedFractureAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
-  drawAdvantageBreakthroughAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
+  drawResistedFractureAccent(
+    ctx,
+    resisted,
+    skillTier,
+    isHeavy,
+    isDetonate,
+    backRow,
+    s,
+    rawAngle,
+    safeT,
+    safeE,
+    safeAlpha,
+    opts,
+  );
+  drawAdvantageBreakthroughAccent(
+    ctx,
+    isAdvantage,
+    backRow,
+    s,
+    rawAngle,
+    safeT,
+    safeE,
+    safeAlpha,
+    opts,
+  );
 }
 
 export function drawEarthStrike(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
+  rawEffect: ElementalEffectView,
   t: number,
   e: number,
   alpha: number,
-  opts: ElementalDrawOptions,
+  rawOpts: ElementalDrawOptions,
 ): void {
-  if (
-    !hasVfxElementDrawContext(ctx) ||
-    !effect ||
-    typeof effect !== 'object' ||
-    !opts ||
-    typeof opts !== 'object' ||
-    !isValidStrikeInput(effect, t, e, alpha)
-  ) {
+  if (!ctx || typeof ctx !== 'object') {
     return;
   }
+  const opts = readElementalDrawOptions(rawOpts);
+  if (opts === null || !stageElementalEffect(rawEffect) || !isValidStagedStrikeInput(STAGED_EFFECT, t, e, alpha)) {
+    return;
+  }
+  const x = STAGED_EFFECT.x;
+  const s = STAGED_EFFECT.scale;
+  const isBackRow = STAGED_EFFECT.isBackRow;
+  const seedPhase = STAGED_EFFECT.seedPhase;
+  const angle = STAGED_EFFECT.angle;
+  const color = STAGED_EFFECT.color;
+  const isHeavy = STAGED_EFFECT.isHeavy;
+  const skillTier = STAGED_EFFECT.skillTier;
+  const isDetonate = STAGED_EFFECT.isDetonate;
+  const isCrit = STAGED_EFFECT.isCrit;
+  const isDisadvantage = STAGED_EFFECT.isDisadvantage;
+  const strikeTiltOffsetRad = STAGED_EFFECT.strikeTiltOffsetRad;
+
+  if (!hasVfxElementDrawContext(ctx)) {
+    return;
+  }
+
   const safeT = clamp(t, 0, 1);
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
   const geomT = calm ? 0.45 : safeT;
   const safeAlpha = clamp(alpha, 0, 1);
-  const s = effect.scale;
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+  const backRow = isBackRow ?? isBackRowX(x);
   const sClamp = Math.min(backRow ? 0.9 : 1.2, s);
   const sStrokeClamp = Math.min(backRow ? 0.92 : 1.25, s);
-  const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
-  const resisted = isResistedStrike(effect);
+  const resisted = isDisadvantage && !isCrit;
+  const isAdvantage = isHeavy && !isDisadvantage && !isCrit && color === PALETTE.amberBright;
   const resistFillMul = resisted ? RESISTED_FILL_FACTOR : 1;
   const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
   const fillMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
   const strokeMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
-  const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
-  const isHeavyTier = effect.skillTier === 'heavy';
+  const isUltimate = skillTier === 'ultimate' || isDetonate;
+  const isHeavyTier = skillTier === 'heavy';
   const groundY = backRow ? 22 : 28;
 
   // 1. Heavy downward seismic slam crush monolith plunging onto target (frozen under reducedMotion || reducedStimulus)
@@ -2782,7 +3327,7 @@ export function drawEarthStrike(
   const slamW = Math.min(backRow ? 32 : 44, (24 + 6 * (1 - geomT)) * s * monoMul);
   const slamH = Math.min(backRow ? 38 : 74, (40 + 10 * (1 - geomT)) * s * monoMul);
   const monoLw = Math.max(1.6, (isUltimate ? 3.2 : 2.6) * sStrokeClamp * (1 - geomT * 0.35));
-  const tilt = resolveStrikeTiltOffset(effect, opts);
+  const tilt = resolveStrikeTiltOffset(strikeTiltOffsetRad, opts);
   const hasTilt = Math.abs(tilt) > 0.0001;
   if (hasTilt) {
     ctx.save();
@@ -2879,7 +3424,7 @@ export function drawEarthStrike(
   }
 
   // 3. Heavy inkDeep-backed jagged radiating basalt ground fissure cracks
-  const crackCount = isUltimate ? 8 : effect.isHeavy || isHeavyTier ? 6 : 5;
+  const crackCount = isUltimate ? 8 : isHeavy || isHeavyTier ? 6 : 5;
   const crackLw = Math.max(1.3, (isUltimate ? 2.4 : 1.8) * sStrokeClamp * (1 - geomT * 0.35));
   for (let i = 0; i < crackCount; i++) {
     const ang = (i / crackCount) * Math.PI * 2 + seedPhase * 0.4;
@@ -2994,38 +3539,61 @@ export function drawEarthStrike(
       ctx.stroke();
     }
   }
-  drawResistedFractureAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
-  drawAdvantageBreakthroughAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
+  drawResistedFractureAccent(
+    ctx,
+    resisted,
+    skillTier,
+    isHeavy,
+    isDetonate,
+    backRow,
+    s,
+    angle,
+    safeT,
+    safeE,
+    safeAlpha,
+    opts,
+  );
+  drawAdvantageBreakthroughAccent(ctx, isAdvantage, backRow, s, angle, safeT, safeE, safeAlpha, opts);
 }
 
 export function drawUltimateSealRing(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
+  rawEffect: ElementalEffectView,
   t: number,
   e: number,
   alpha: number,
-  opts: ElementalDrawOptions,
+  rawOpts: ElementalDrawOptions,
 ): void {
-  if (
-    !hasVfxElementDrawContext(ctx) ||
-    !effect ||
-    typeof effect !== 'object' ||
-    !opts ||
-    typeof opts !== 'object' ||
-    !isValidStrikeInput(effect, t, e, alpha)
-  ) {
+  if (!ctx || typeof ctx !== 'object') {
     return;
   }
+  const opts = readElementalDrawOptions(rawOpts);
+  if (opts === null || !stageElementalEffect(rawEffect) || !isValidStagedStrikeInput(STAGED_EFFECT, t, e, alpha)) {
+    return;
+  }
+  const x = STAGED_EFFECT.x;
+  const scale = STAGED_EFFECT.scale;
+  const isBackRow = STAGED_EFFECT.isBackRow;
+  const seedPhase = STAGED_EFFECT.seedPhase;
+  const element = STAGED_EFFECT.element;
+  const secondaryColor = STAGED_EFFECT.secondaryColor;
+  const isDetonate = STAGED_EFFECT.isDetonate;
+  const isCrit = STAGED_EFFECT.isCrit;
+  const isDisadvantage = STAGED_EFFECT.isDisadvantage;
+
+  if (!hasVfxElementDrawContext(ctx)) {
+    return;
+  }
+
   const safeT = clamp(t, 0, 1);
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const geomT = calm ? 0.45 : safeT;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
   const safeAlpha = clamp(alpha, 0, 1);
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-  const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
-  const sealR = Math.min(backRow ? 44 : 68, (40 + 30 * safeE) * effect.scale);
-  const resisted = isResistedStrike(effect);
+  const backRow = isBackRow ?? isBackRowX(x);
+  const sealR = Math.min(backRow ? 44 : 68, (40 + 30 * safeE) * scale);
+  const resisted = isDisadvantage && !isCrit;
   const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
   const strokeMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
   const ringAlphaMul = rm ? 0.35 * resistStrokeMul : 0.82 * strokeMul;
@@ -3033,14 +3601,12 @@ export function drawUltimateSealRing(
   const detLw = Math.max(1, 1.8 * (1 - geomT * 0.45));
   const sealInkAlpha = safeAlpha * (rm ? 0.3 * resistStrokeMul : 0.78 * strokeMul);
   const outerRingColor =
-    resisted &&
-    typeof effect.secondaryColor === 'string' &&
-    effect.secondaryColor.trim().toUpperCase() === WARM_IVORY_GLOW
-      ? isValidElementId(effect.element)
-        ? ELEMENT_COLORS[effect.element]
+    resisted && secondaryColor.trim().toUpperCase() === WARM_IVORY_GLOW
+      ? element !== null
+        ? ELEMENT_COLORS[element]
         : PALETTE.textSecondary
-      : effect.secondaryColor;
-  if (effect.element === 'metal' || effect.element === 'earth') {
+      : secondaryColor;
+  if (element === 'metal' || element === 'earth') {
     // Pure angular octagonal seal (0 bezier curves!)
     ctx.beginPath();
     for (let v = 0; v < 8; v++) {
@@ -3058,7 +3624,7 @@ export function drawUltimateSealRing(
     ctx.lineWidth = sealLw;
     ctx.stroke();
 
-    if (effect.isDetonate === true) {
+    if (isDetonate) {
       const detR = sealR * 0.72;
       ctx.beginPath();
       for (let v = 0; v < 8; v++) {
@@ -3083,7 +3649,7 @@ export function drawUltimateSealRing(
     ctx.lineWidth = sealLw;
     ctx.stroke();
 
-    if (effect.isDetonate === true) {
+    if (isDetonate) {
       ctx.beginPath();
       ctx.arc(0, 0, sealR * 0.72, 0, Math.PI * 2);
       ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * ringAlphaMul);
@@ -3099,24 +3665,49 @@ export function drawUltimateSealRing(
 
 export function drawElementResidue(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
-  opts: ElementalDrawOptions,
+  rawEffect: ElementalEffectView,
+  rawOpts: ElementalDrawOptions,
 ): void {
-  if (!hasVfxElementDrawContext(ctx) || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+  if (!ctx || typeof ctx !== 'object') {
     return;
   }
-  const element = effect.element;
+  const opts = readElementalDrawOptions(rawOpts);
+  if (opts === null || !stageElementalEffect(rawEffect)) {
+    return;
+  }
+  const element = STAGED_EFFECT.element;
+  const ageMs = STAGED_EFFECT.ageMs;
+  const durationMs = STAGED_EFFECT.durationMs;
   if (
-    !isValidElementId(element) ||
-    !isValidTimedEffect(effect) ||
-    effect.ageMs < RESIDUE_ONSET_DELAY_MS ||
-    effect.ageMs >= effect.durationMs ||
-    effect.durationMs <= RESIDUE_ONSET_DELAY_MS
+    element === null ||
+    !isValidStagedTimedEffect(STAGED_EFFECT) ||
+    ageMs < RESIDUE_ONSET_DELAY_MS ||
+    ageMs >= durationMs ||
+    durationMs <= RESIDUE_ONSET_DELAY_MS
   ) {
     return;
   }
-  const activeDurationMs = Math.max(1, effect.durationMs - RESIDUE_ONSET_DELAY_MS);
-  const t = clamp((effect.ageMs - RESIDUE_ONSET_DELAY_MS) / activeDurationMs, 0, 1);
+  const x = STAGED_EFFECT.x;
+  const y = STAGED_EFFECT.y;
+  const scale = STAGED_EFFECT.scale;
+  const isBackRow = STAGED_EFFECT.isBackRow;
+  const angle = STAGED_EFFECT.angle;
+  const seedPhase = STAGED_EFFECT.seedPhase;
+  const skillTier = STAGED_EFFECT.skillTier;
+  const isDetonate = STAGED_EFFECT.isDetonate;
+  const isCrit = STAGED_EFFECT.isCrit;
+  const isDisadvantage = STAGED_EFFECT.isDisadvantage;
+  const color = STAGED_EFFECT.color;
+  const suppressFlare = STAGED_EFFECT.suppressCoreFlare;
+
+  if (!hasVfxElementDrawContext(ctx)) {
+    return;
+  }
+  const hasBezier = STAGED_CTX_CAPS.hasBezier;
+  const hasQuad = STAGED_CTX_CAPS.hasQuad;
+
+  const activeDurationMs = Math.max(1, durationMs - RESIDUE_ONSET_DELAY_MS);
+  const t = clamp((ageMs - RESIDUE_ONSET_DELAY_MS) / activeDurationMs, 0, 1);
   const calm = opts.reducedMotion || opts.reducedStimulus;
   const e = calm ? 0.45 : easeOutCubic(t);
   const geomT = calm ? 0.45 : t;
@@ -3127,28 +3718,24 @@ export function drawElementResidue(
       : 0.42 * (1 - easeInOutQuad((t - 0.22) / 0.78));
   if (alpha <= 0.01) return;
 
-  const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-  const s = Math.min(backRow ? 0.94 : 1.26, effect.scale);
-  const angle = Number.isFinite(effect.angle) ? effect.angle : 0;
-  const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
+  const backRow = isBackRow ?? isBackRowX(x);
+  const s = Math.min(backRow ? 0.94 : 1.26, scale);
   const gy = backRow ? 22 : 28;
-  const isHeavyTier = effect.skillTier === 'heavy';
-  const isUlt = effect.skillTier === 'ultimate' || effect.isDetonate === true;
-  const hasBezier = typeof ctx.bezierCurveTo === 'function';
-  const hasQuad = typeof ctx.quadraticCurveTo === 'function';
-  const resisted = isResistedStrike(effect);
+  const isHeavyTier = skillTier === 'heavy';
+  const isUlt = skillTier === 'ultimate' || isDetonate;
+  const resisted = isDisadvantage && !isCrit;
+  const isAdvantageResidue = color === PALETTE.amberBright && !isDisadvantage && !isCrit;
   const resistFillMul = resisted ? RESISTED_FILL_FACTOR : 1;
   const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
   const fillMul = (opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
   const strokeMul = (opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
-  const suppressFlare = effect.suppressCoreFlare === true;
   const suppressIvory = suppressFlare || resisted;
   const coreFlareMul = suppressIvory ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();
   try {
-  ctx.translate(effect.x, effect.y);
+  ctx.translate(x, y);
 
   // Reduced motion: 5 pairwise-distinct static ink-backed stroke-only CVD marks fading smoothly (0 fills, 0 rotations)
   if (opts.reducedMotion) {
@@ -3260,7 +3847,19 @@ export function drawElementResidue(
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
-    drawAdvantageResidueNotches(ctx, effect, backRow, s, e, geomT, alpha, strokeMul, true, rmAlpha);
+    drawAdvantageResidueNotches(
+      ctx,
+      isAdvantageResidue,
+      angle,
+      backRow,
+      s,
+      e,
+      geomT,
+      alpha,
+      strokeMul,
+      true,
+      rmAlpha,
+    );
     return;
   }
 
@@ -3505,7 +4104,19 @@ export function drawElementResidue(
     default:
       assertNever(element);
   }
-  drawAdvantageResidueNotches(ctx, effect, backRow, s, e, geomT, alpha, strokeMul, false, 0);
+  drawAdvantageResidueNotches(
+    ctx,
+    isAdvantageResidue,
+    angle,
+    backRow,
+    s,
+    e,
+    geomT,
+    alpha,
+    strokeMul,
+    false,
+    0,
+  );
   } finally {
     ctx.restore();
   }
@@ -3517,21 +4128,40 @@ export function drawElementResidue(
 
 export function drawAoeSweepEffect(
   ctx: CanvasRenderingContext2D,
-  effect: ElementalEffectView,
-  opts: ElementalDrawOptions,
+  rawEffect: ElementalEffectView,
+  rawOpts: ElementalDrawOptions,
 ): void {
-  if (
-    !hasVfxElementDrawContext(ctx) ||
-    !effect ||
-    typeof effect !== 'object' ||
-    !opts ||
-    typeof opts !== 'object' ||
-    !isValidTimedEffect(effect)
-  ) {
+  if (!ctx || typeof ctx !== 'object') {
     return;
   }
+  const opts = readElementalDrawOptions(rawOpts);
+  if (opts === null || !stageElementalEffect(rawEffect) || !isValidStagedTimedEffect(STAGED_EFFECT)) {
+    return;
+  }
+  const x = STAGED_EFFECT.x;
+  const y = STAGED_EFFECT.y;
+  const sourceX = STAGED_EFFECT.sourceX;
+  const sourceY = STAGED_EFFECT.sourceY;
+  const spanX = STAGED_EFFECT.spanX;
+  const spanY = STAGED_EFFECT.spanY;
+  const ageMs = STAGED_EFFECT.ageMs;
+  const durationMs = STAGED_EFFECT.durationMs;
+  const scale = STAGED_EFFECT.scale;
+  const safeAngle = STAGED_EFFECT.angle;
+  const element = STAGED_EFFECT.element;
+  const color = STAGED_EFFECT.color;
+  const isHeavy = STAGED_EFFECT.isHeavy;
+  const skillTier = STAGED_EFFECT.skillTier;
+  const isDetonate = STAGED_EFFECT.isDetonate;
+  const suppressFlare = STAGED_EFFECT.suppressCoreFlare;
 
-  const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+  if (!hasVfxElementDrawContext(ctx)) {
+    return;
+  }
+  const hasBezier = STAGED_CTX_CAPS.hasBezier;
+  const hasQuad = STAGED_CTX_CAPS.hasQuad;
+
+  const t = clamp(ageMs / durationMs, 0, 1);
   const rm = opts.reducedMotion;
   const rs = opts.reducedStimulus;
   const calm = rm || rs;
@@ -3541,40 +4171,36 @@ export function drawAoeSweepEffect(
     return;
   }
 
-  const s = Math.min(1.25, effect.scale);
-  const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
-  let startX = effect.x;
-  let startY = effect.y;
+  const s = Math.min(1.25, scale);
+  let startX = x;
+  let startY = y;
   let endX: number;
   let endY: number;
 
-  const hasExplicitSpan =
-    effect.spanX !== undefined &&
-    effect.spanY !== undefined &&
-    Number.isFinite(effect.spanX) &&
-    Number.isFinite(effect.spanY) &&
-    Math.hypot(effect.spanX - effect.x, effect.spanY - effect.y) >= 8;
+  const explicitSpanDist =
+    Number.isFinite(spanX) && Number.isFinite(spanY) ? Math.hypot(spanX - x, spanY - y) : 0;
+  const hasExplicitSpan = Number.isFinite(explicitSpanDist) && explicitSpanDist >= 8;
 
   if (hasExplicitSpan) {
-    endX = effect.spanX!;
-    endY = effect.spanY!;
+    endX = spanX;
+    endY = spanY;
   } else {
     let dirX = Math.cos(safeAngle);
     let dirY = Math.sin(safeAngle);
-    if (Number.isFinite(effect.sourceX) && Number.isFinite(effect.sourceY)) {
-      const sdx = effect.x - effect.sourceX;
-      const sdy = effect.y - effect.sourceY;
+    if (Number.isFinite(sourceX) && Number.isFinite(sourceY)) {
+      const sdx = x - sourceX;
+      const sdy = y - sourceY;
       const sDist = Math.hypot(sdx, sdy);
-      if (sDist >= 4) {
+      if (Number.isFinite(sDist) && sDist >= 4) {
         dirX = sdx / sDist;
         dirY = sdy / sDist;
       }
     }
     const halfFallback = Math.min(80, 66 * s);
-    startX = effect.x - dirX * halfFallback;
-    startY = effect.y - dirY * halfFallback;
-    endX = effect.x + dirX * halfFallback;
-    endY = effect.y + dirY * halfFallback;
+    startX = x - dirX * halfFallback;
+    startY = y - dirY * halfFallback;
+    endX = x + dirX * halfFallback;
+    endY = y + dirY * halfFallback;
   }
 
   const spanDx = endX - startX;
@@ -3586,13 +4212,9 @@ export function drawAoeSweepEffect(
 
   const sweepAngle = Math.atan2(spanDy, spanDx);
   const upY = spanDx < 0 ? 1 : -1;
-  const element: ElementId | null = isValidElementId(effect.element) ? effect.element : null;
-  const elemColor = element !== null ? ELEMENT_COLORS[element] : effect.color;
-  const isHeavyTier = effect.skillTier === 'heavy' || effect.isHeavy;
-  const isUlt = effect.skillTier === 'ultimate' || effect.isDetonate === true;
-  const hasBezier = typeof ctx.bezierCurveTo === 'function';
-  const hasQuad = typeof ctx.quadraticCurveTo === 'function';
-  const suppressFlare = effect.suppressCoreFlare === true;
+  const elemColor = element !== null ? ELEMENT_COLORS[element] : color;
+  const isHeavyTier = skillTier === 'heavy' || isHeavy;
+  const isUlt = skillTier === 'ultimate' || isDetonate;
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();
