@@ -1792,19 +1792,20 @@ export function auditPlaytestDocSyntax(
     }
   }
 
-  // (6) [R61-6][R65-6][R66-4][R67-4][R69-1] Every `shots=ON` performance-reporting clause MUST carry
-  //     the canonical caliber isolation tag `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` in its
+  // (6) [R61-6][R65-6][R66-4][R67-4][R69-1][R70-1] Every `shots=ON` performance-reporting clause MUST
+  //     carry the canonical caliber isolation tag `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` in its
   //     immediate clause so screenshot-enabled runs are never silently mixed with Clean 60Hz numbers.
   const SHOTS_CALIBER_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
   const shotsPerfMetricRe =
-    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|p99|p95|bMax|openWallMs|firstRafMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*(?:ms`?\s*)?LT\b|>\s*50(?:ms)?=\d|\d+\.\d+ms\s*\/\s*\d+\.\d+ms)/;
+    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|p99|p95|bMax|openWallMs|firstRafMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*(?:ms`?\s*)?(?:LT|LongTask)\b|>\s*50(?:ms)?=\d|\d+\.\d+ms\s*\/\s*\d+\.\d+ms)/;
   const shotsTriggerRe =
-    /`?shots=ON`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|]+)?/g;
-  const newRunCommaBoundaryRe = /[,，]\s*(?:Run\s*\d+|次轮|第\s*\d+\s*轮|\br\d+[a-z]?-vis\b)/i;
-  const getShotsTriggerClass = (tok: string): 'shots' | 'vis_exit' | 'capture' | 'flag' => {
+    /`?shots=ON`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|]+)?|`?\b[rR]\d+[a-z]?-vis\b`?/g;
+  const newRunCommaBoundaryRe = /[,，]\s*(?:Run\s*\d+|次轮|第\s*\d+\s*轮|\b[rR]\d+[a-z]?-vis\b)/i;
+  const getShotsTriggerClass = (tok: string): 'shots' | 'vis_exit' | 'capture' | 'flag' | 'vis_run' => {
     if (/^`?shots=ON`?$/.test(tok)) return 'shots';
     if (/^VIS_(?:CAPTURE_)?EXIT=[01]$/.test(tok)) return 'vis_exit';
     if (tok.startsWith('--screenshots')) return 'flag';
+    if (/^`?[rR]\d+[a-z]?-vis`?$/.test(tok)) return 'vis_run';
     return 'capture';
   };
   const docLines = docText.split(/\r?\n/);
@@ -1850,7 +1851,7 @@ export function auditPlaytestDocSyntax(
         start: number;
         end: number;
         lastText: string;
-        seenClasses: Set<'shots' | 'vis_exit' | 'capture' | 'flag'>;
+        seenClasses: Set<'shots' | 'vis_exit' | 'capture' | 'flag' | 'vis_run'>;
       }> = [];
       for (const m of triggerMatches) {
         const mStart = m.index ?? 0;
@@ -1859,11 +1860,16 @@ export function auditPlaytestDocSyntax(
         const prev = groups.length > 0 ? groups[groups.length - 1]! : null;
         if (prev !== null) {
           const prevGroupEnd = groups.length >= 2 ? groups[groups.length - 2]!.end : 0;
-          const beforePrev = clause.slice(prevGroupEnd, prev.start);
+          const rawBeforePrev = clause.slice(prevGroupEnd, prev.start);
+          const lastBeforeTagIdx = rawBeforePrev.lastIndexOf(SHOTS_CALIBER_TAG);
+          const beforePrevAfterTag =
+            lastBeforeTagIdx >= 0
+              ? rawBeforePrev.slice(lastBeforeTagIdx + SHOTS_CALIBER_TAG.length)
+              : rawBeforePrev;
           const between = clause.slice(prev.end, mStart);
           const canMergeSameRun =
             !prev.seenClasses.has(curClass) &&
-            !shotsPerfMetricRe.test(beforePrev) &&
+            !shotsPerfMetricRe.test(beforePrevAfterTag) &&
             !shotsPerfMetricRe.test(prev.lastText) &&
             !shotsPerfMetricRe.test(between) &&
             !newRunCommaBoundaryRe.test(between) &&

@@ -1770,7 +1770,7 @@ export interface MutableUiLayoutWarning {
 
 /**
  * Aggregates all `UiLayoutOverflowSample` entries (both hard violations and informational
- * diagnostics such as `codex_sections_overflow`) into a deduplicated warning map so Base Camp
+ * diagnostics such as `synergy_pill_clipped`) into a deduplicated warning map so Base Camp
  * and inter-phase checkpoints never silently drop informational diagnostics.
  */
 export function recordCampaignUiLayoutSamples(
