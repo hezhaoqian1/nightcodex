@@ -2898,6 +2898,13 @@ export function validateBattleEntries(
       const hasSegmentMedian =
         entry.segmentMedianMs !== undefined &&
         effectiveHzFromMedianMs(entry.segmentMedianMs) > 0;
+      const segHzOnly =
+        !hasSegmentMedian &&
+        typeof entry.segmentEffectiveHz === 'number' &&
+        Number.isFinite(entry.segmentEffectiveHz) &&
+        entry.segmentEffectiveHz > 0
+          ? resolveEffectiveMeasuredHz({ effectiveHz: entry.segmentEffectiveHz })
+          : 0;
       const hasPositiveEntryMedian = effectiveHzFromMedianMs(entry.medianMs) > 0;
       const hasOwnEntryMedian =
         hasPositiveEntryMedian && entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ;
@@ -2921,10 +2928,16 @@ export function validateBattleEntries(
           : hasOwnEntryMedian
             ? entry.effectiveHz
             : undefined;
-      const entryResolvedHz = resolveEffectiveMeasuredHz({
+      const rawEntryResolvedHz = resolveEffectiveMeasuredHz({
         medianMs: entryMedianMs,
         effectiveHz: entryReportedHz,
       });
+      const entryResolvedHz =
+        segHzOnly > 0 && rawEntryResolvedHz > 0
+          ? Math.min(rawEntryResolvedHz, segHzOnly)
+          : segHzOnly > 0
+            ? segHzOnly
+            : rawEntryResolvedHz;
       const ownReportedHz =
         entry.effectiveHz !== undefined
           ? entry.effectiveHz
@@ -2951,10 +2964,12 @@ export function validateBattleEntries(
         hasOwnEntryMedian && entryMedianMs > 0
           ? Math.min(entry.medianMs, entryMedianMs)
           : entryMedianMs;
-      const measuredLowHz = isLowHzFramePacing({
-        medianMs: entryMedianMs,
-        effectiveHz: entryReportedHz,
-      });
+      const measuredLowHz =
+        (entryResolvedHz > 0 && entryResolvedHz < CANONICAL_MIN_60HZ) ||
+        isLowHzFramePacing({
+          medianMs: entryMedianMs,
+          effectiveHz: entryReportedHz,
+        });
       const fastestStallHz = Math.max(ownResolvedHz, entryResolvedHz);
       const measuredLowHzForStall = fastestStallHz > 0 && fastestStallHz < CANONICAL_MIN_60HZ;
       if (requireCanonical60Hz) {
@@ -2965,7 +2980,11 @@ export function validateBattleEntries(
               ? ownResolvedHz
               : entryResolvedHz;
         if (canonicalWorstHz > 0 && canonicalWorstHz < CANONICAL_MIN_60HZ) {
-          const worstMedian = hasOwnEntryMedian ? Math.max(entry.medianMs, entryMedianMs) : entryMedianMs;
+          const worstMedian = Math.max(
+            hasOwnEntryMedian ? entry.medianMs : 0,
+            entryMedianMs,
+            segHzOnly > 0 ? 1000 / segHzOnly : 0,
+          );
           errors.push(
             `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) canonical 60Hz degraded to ${canonicalWorstHz}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${round2(worstMedian)}ms)`,
           );
@@ -2979,19 +2998,24 @@ export function validateBattleEntries(
       if (ownResolvedHz > 0) {
         runHzSamples.push(ownResolvedHz);
       }
-      if (hasOwnEntryMedian && Number.isFinite(baselineMedianMs) && baselineMedianMs > 0) {
+      const hasBaselineHzContext =
+        (Number.isFinite(baselineMedianMs) && baselineMedianMs > 0) || segHzOnly > 0;
+      if (hasOwnEntryMedian && hasBaselineHzContext) {
         const ownHz = ownResolvedHz;
-        const baselineHz = resolveEffectiveMeasuredHz({
-          medianMs: baselineMedianMs,
-          effectiveHz: baselineReportedHz,
-        });
+        const baselineHz =
+          segHzOnly > 0
+            ? segHzOnly
+            : resolveEffectiveMeasuredHz({
+                medianMs: baselineMedianMs,
+                effectiveHz: baselineReportedHz,
+              });
         if (ownHz > 0 && baselineHz > 0) {
           const maxPair = Math.max(ownHz, baselineHz);
           const minPair = Math.min(ownHz, baselineHz);
           const intraEntryDrift = round2(((maxPair - minPair) / maxPair) * 100);
           const crosses50 = minPair < CANONICAL_MIN_60HZ && maxPair >= CANONICAL_MIN_60HZ;
           if (intraEntryDrift >= 20 || crosses50) {
-            const baselineKind = hasSegmentMedian ? 'segment' : 'run';
+            const baselineKind = hasSegmentMedian || segHzOnly > 0 ? 'segment' : 'run';
             errors.push(
               `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) effectiveHz drifted vs ${baselineKind} (${ownHz}Hz vs ${baselineKind} ${baselineHz}Hz, drift=${intraEntryDrift}%)`,
             );

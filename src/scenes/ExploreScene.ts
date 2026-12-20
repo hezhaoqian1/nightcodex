@@ -2033,6 +2033,7 @@ interface ResolvedBattleUnits {
 
 interface BackFoeMiniLayout {
   readonly headerText: string;
+  readonly intentText: string;
   readonly pillW: number;
   readonly pillH: number;
   readonly emblemInOwnRow: boolean;
@@ -23713,7 +23714,10 @@ export class ExploreScene extends Phaser.Scene {
           : formatBackSnipeKeyPrefix(backSnipeKeyList)
         : '';
       const snipeSig = isBackSnipeActive ? (isPrimaryOnlyBackSnipe ? 'J' : backSnipeKeyPrefix) : '0';
-      const intentMiniText = intentVisual !== null ? intentVisual.miniText : '';
+      const intentMiniText =
+        intentVisual !== null && typeof intentVisual.miniText === 'string'
+          ? intentVisual.miniText
+          : '';
       const hostSig = isSelectedTarget && safeHostility !== null ? String(safeHostility) : '';
       const safeElementSig = typeof foe.element === 'string' ? foe.element : '';
       const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${safeElementSig}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${safeWeak}|${hostSig}|${bondSig}|${statusSig}`;
@@ -23798,10 +23802,56 @@ export class ExploreScene extends Phaser.Scene {
         }
 
         const hasIntent = intentVisual !== null;
-        const intentW =
-          intentVisual !== null
-            ? this.measureMono12CeilWidth(ctx, intentVisual.miniText)
-            : 0;
+        // R69-B8X R2 (16781 R139 Top #4 + [R149-P1-2/P2-1]): Compact overflowing back-foe mini-intent text in strict O(N)
+        // (1) condense 2-char status tokens first, (2) shorten trailing `· 先手` -> `·先` via O(N) reverse scan (0 regex backtracking, preserves actsFirst cue)
+        let intentDisplayText = intentMiniText;
+        let intentW = hasIntent ? this.measureMono12CeilWidth(ctx, intentDisplayText) : 0;
+        const maxNaturalIntentW = 178 - elemSlotPad;
+        if (hasIntent && intentW > maxNaturalIntentW) {
+          let compacted = intentDisplayText
+            .replace(/([+-]\d+)封能/g, '$1封')
+            .replace(/([+-]\d+)易伤/g, '$1易')
+            .replace(/([+-]\d+)侵蚀/g, '$1蚀')
+            .replace(/([+-]\d+)虚弱/g, '$1弱')
+            .replace(/([+-]\d+)灼烧/g, '$1灼')
+            .replace(/([+-]\d+)减速/g, '$1缓')
+            .replace(/([+-]\d+)护盾/g, '$1盾')
+            .replace(/([+-]\d+)回响/g, '$1响');
+          let compactedW =
+            compacted !== intentDisplayText
+              ? this.measureMono12CeilWidth(ctx, compacted)
+              : intentW;
+          if (compactedW > maxNaturalIntentW && compacted.endsWith('先手')) {
+            let tailIdx = compacted.length - 2;
+            while (tailIdx > 0 && compacted.charCodeAt(tailIdx - 1) <= 32) {
+              tailIdx -= 1;
+            }
+            if (tailIdx > 0) {
+              const sepCode = compacted.charCodeAt(tailIdx - 1);
+              if (sepCode === 0x00b7 || sepCode === 0x30fb) {
+                tailIdx -= 1;
+                while (tailIdx > 0 && compacted.charCodeAt(tailIdx - 1) <= 32) {
+                  tailIdx -= 1;
+                }
+                if (tailIdx > 0) {
+                  compacted = `${compacted.slice(0, tailIdx)}·先`;
+                  compactedW = this.measureMono12CeilWidth(ctx, compacted);
+                }
+              }
+            }
+          }
+          if (compactedW > maxNaturalIntentW) {
+            const tightSpaces = compacted
+              .replace(/^▲ /, '▲')
+              .replace(/伤 \+/g, '伤+');
+            if (tightSpaces !== compacted) {
+              compacted = tightSpaces;
+              compactedW = this.measureMono12CeilWidth(ctx, compacted);
+            }
+          }
+          intentDisplayText = compacted;
+          intentW = compactedW;
+        }
         const isStatusOnlyRow = !hasIntent && rawTokens.length > 0;
         const emblemInOwnRow =
           !hasIntent && rawTokens.length === 0 && hasOwnElemLabel && headerW > 150;
@@ -23851,6 +23901,7 @@ export class ExploreScene extends Phaser.Scene {
         const pillH = (hasIntent || emblemInOwnRow ? 42 : 24) + (hasStatuses ? 18 : 0);
         layout = {
           headerText,
+          intentText: intentDisplayText,
           pillW,
           pillH,
           emblemInOwnRow,
@@ -24006,7 +24057,7 @@ export class ExploreScene extends Phaser.Scene {
       const intentMaxW = pillW - elemSlotPad;
       drawHaloText(
         ctx,
-        intentVisual.miniText,
+        layout.intentText,
         pillX + elemSlotOffset + intentMaxW * 0.5,
         nextRowY + 10.5,
         intentVisual.textColor,

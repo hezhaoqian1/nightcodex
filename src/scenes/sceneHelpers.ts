@@ -7991,7 +7991,7 @@ function resolveFloor1ExploreOnboardingHint(
     return {
       mode: 'explore',
       stepTag: '夜墟探路 · 1/4',
-      text: '按 WASD / 方向键或点击格子提灯沿廊前行，靠近游荡夜兽开战以尝试结契入谱！',
+      text: '按 WASD/方向键或点击格子前行，靠近游荡夜兽开战并结契入谱！',
       highlightAction: null,
     };
   }

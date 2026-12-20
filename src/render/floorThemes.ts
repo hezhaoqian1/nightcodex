@@ -102,6 +102,24 @@ export interface FloorThemeSpec {
 const SLAB_WASH_ALPHAS = [0, 0.28, 0.56] as const;
 const STELE_ROOM_WASH_ALPHAS = [0, 0.56, 0.98] as const;
 /**
+ * Discrete 2F 2x2 moonlit sanctuary tablet superblock border band proportions
+ * (`topBandFrac ∈ [0.202, 0.238]`, `botBandFrac ∈ [0.762, 0.798]`, `sideBandFrac ∈ [0.202, 0.228]`).
+ * Calibrated to avoid `.xx5` centipixel scroll-shift ties across `48..64px` on every derived
+ * border seam, bevel, chamfer lip, and recessed sanctuary court edge.
+ */
+const STELE_TOP_BAND_FRACS: readonly number[] = Object.freeze([
+  0.202, 0.204, 0.206, 0.208, 0.212, 0.214, 0.216, 0.218,
+  0.222, 0.224, 0.226, 0.228, 0.232, 0.234, 0.236, 0.238,
+]);
+const STELE_BOT_BAND_FRACS: readonly number[] = Object.freeze([
+  0.762, 0.764, 0.766, 0.768, 0.772, 0.774, 0.776, 0.778,
+  0.782, 0.784, 0.786, 0.788, 0.792, 0.794, 0.796, 0.798,
+]);
+const STELE_SIDE_BAND_FRACS: readonly number[] = Object.freeze([
+  0.202, 0.204, 0.206, 0.208, 0.212, 0.214, 0.216, 0.218,
+  0.222, 0.224, 0.226, 0.228,
+]);
+/**
  * Subdued moss-celadon stone-lichen pigment ramp (H ≈ 139°–140°) dedicated to 2F static
  * stone terrain (corridor curbs/veins/lichen, room plaque/seam moss/veins/lichen, and
  * wall-cap pediment patina), isolating static 2F stone from the high-chroma frost-aqua
@@ -438,6 +456,7 @@ const SEED_PREFIX_COURTYARD_PLINTH = hashVisualSeed('floor:f1:plinth:');
 const SEED_PREFIX_COURTYARD_CORRIDOR = hashVisualSeed('floor:f1:corridor:');
 const SEED_PREFIX_STELE_PLAQUE = hashVisualSeed('floor:f2:plaque:');
 const SEED_PREFIX_STELE_CORRIDOR = hashVisualSeed('floor:f2:corridor:');
+const SEED_PREFIX_STELE_BLOCK = hashVisualSeed('floor:f2:block:');
 const SEED_PREFIX_SEAL_COURT_CORRIDOR = hashVisualSeed('floor:f3:corridor:');
 const SEED_PREFIX_SEAL_COURT_PLINTH = hashVisualSeed('floor:f3:plinth:');
 const SEED_PREFIX_AQUEDUCT_CORRIDOR = hashVisualSeed('floor:f4:corridor:');
@@ -1942,14 +1961,33 @@ function drawSteleCloisterFloor(
   // Monumental 2x2 Grand Moonlit Sanctuary Tablet paving (de-clutters repetitive small-brick
   // grid noise into serene 96x96px carved limestone tablets with raised outer coping borders,
   // crisp NW moonlit chamfer lips, and calm deep dark slate-olive inner sanctuary courts).
-  const qx = gridX & 1;
-  const qy = gridY & 1;
-  const parity = (gridX + gridY) & 1;
-  const blockBias = ((gridX >> 1) + (gridY >> 1)) & 1;
+  const gxInt = Math.floor(gridX);
+  const gyInt = Math.floor(gridY);
+  const qx = ((gxInt % 2) + 2) % 2;
+  const qy = ((gyInt % 2) + 2) % 2;
+  const bx = Math.floor(gxInt / 2);
+  const by = Math.floor(gyInt / 2);
+  const parity = (((gxInt + gyInt) % 2) + 2) % 2;
+  const blockBias = (((bx + by) % 2) + 2) % 2;
 
-  const topBandY = y + size * (0.20 + nextTileRng() * 0.04);
-  const botBandY = y + size * (0.76 + nextTileRng() * 0.04);
-  const sideBandW = size * (0.20 + nextTileRng() * 0.03);
+  // Derive 2x2 superblock border band proportions from a pure zero-alloc integer hash over (bx, by)
+  // so adjacent quadrants share identical internal midline seams (0.000px jump, zero .xx5 drift).
+  let blockHash = (hashGridSeed(SEED_PREFIX_STELE_BLOCK, 'floor:f2:block:', bx, by) + 0x6d2b79f5) >>> 0;
+  blockHash = Math.imul(blockHash ^ (blockHash >>> 15), 1 | blockHash);
+  blockHash = (blockHash + Math.imul(blockHash ^ (blockHash >>> 7), 61 | blockHash)) ^ blockHash;
+  blockHash = (blockHash ^ (blockHash >>> 14)) >>> 0;
+
+  // Preserve exact downstream nextTileRng() call count so topJointX/botJointX & plain-tile details stay bit-stable.
+  nextTileRng();
+  nextTileRng();
+  nextTileRng();
+
+  const topBandFrac = STELE_TOP_BAND_FRACS[blockHash & 15] ?? 0.222;
+  const botBandFrac = STELE_BOT_BAND_FRACS[(blockHash >>> 4) & 15] ?? 0.778;
+  const sideBandFrac = STELE_SIDE_BAND_FRACS[(blockHash >>> 8) % STELE_SIDE_BAND_FRACS.length] ?? 0.214;
+  const topBandY = y + size * topBandFrac;
+  const botBandY = y + size * botBandFrac;
+  const sideBandW = size * sideBandFrac;
   const topJointX = x + size * (parity === 0 ? 0.66 + nextTileRng() * 0.12 : 0.22 + nextTileRng() * 0.12);
   const botJointX = x + size * (parity === 0 ? 0.34 + nextTileRng() * 0.14 : 0.52 + nextTileRng() * 0.14);
 
@@ -2055,9 +2093,6 @@ function drawSteleCloisterFloor(
     ctx.moveTo(topJointX, y);
     ctx.lineTo(topJointX, topBandY);
   } else {
-    // Quiet interlocking notch along the shared 2x2 midline seam (clears recessed sanctuary center).
-    ctx.moveTo(topJointX, y);
-    ctx.lineTo(topJointX, y + size * 0.07);
     ctx.moveTo(x, botBandY);
     ctx.lineTo(x + size, botBandY);
     ctx.moveTo(botJointX, botBandY);
@@ -8539,8 +8574,6 @@ export function drawThemedWallCapRelief(
 
   const motif = safeTheme.motif;
   const p = safeTheme.palette;
-  const grooveW = Math.max(0.9, 1.05 * scale);
-  const offset = 0.8 * scale;
   const prevLineCap = ctx.lineCap;
   const prevLineJoin = ctx.lineJoin;
   const prevLineWidth = ctx.lineWidth;
@@ -8561,6 +8594,18 @@ export function drawThemedWallCapRelief(
       drawBellGalleryWallCapArchitraveRelief(ctx, p, rx, ry, rw, rh, scale);
       return;
     }
+
+    // Clamp grooveW and relief offset relative to padX/padY/rw/rh so extreme caller scales
+    // never push painted strokes (+-0.5*lineWidth square/miter caps) outside [x, x+size] x [y, y+capH],
+    // while leaving normal 12..64px (scale = size/48) & aspect-ratio baseline geometry 100% unchanged.
+    const padMin = Math.min(padX, padY);
+    const maxGrooveW = Math.min(padMin * 1.15, rw * 0.24, rh * 0.32);
+    const grooveW = Math.min(Math.max(0.9, 1.05 * scale), maxGrooveW);
+    const halfGrooveW = grooveW * 0.5;
+    // Account for both orthogonal +-0.5*lineWidth square/miter caps (padX) and rotated
+    // 67.5deg polyline arch-base square caps (<= 1.307*halfGrooveW along padY when ctx.arc is absent).
+    const maxOffset = Math.max(0, Math.min(padX * 0.9999 - halfGrooveW, padY * 0.9999 - halfGrooveW * 1.31));
+    const offset = Math.min(0.8 * scale, maxOffset);
 
     ctx.lineCap = 'square';
     ctx.lineJoin = 'miter';
