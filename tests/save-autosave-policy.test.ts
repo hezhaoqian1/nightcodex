@@ -1095,15 +1095,18 @@ describe('createAutosaveController — debounce, backstops, lifecycle, guards & 
     ];
 
     for (const event of events) {
-      const h = createHarness();
+      const hClean = createHarness();
       const expectedTrigger = `lifecycle_${event}` as AutosaveFlushTrigger;
 
       // Clean state -> skips redundant write
-      expect(h.controller.handleLifecycleEvent(event, BASE_RUN)).toBe(false);
-      expect(h.persisted).toHaveLength(0);
-      expect(h.controller.getSnapshot().lifecycleFlushes).toBe(0);
+      expect(hClean.controller.handleLifecycleEvent(event, BASE_RUN)).toBe(false);
+      expect(hClean.persisted).toHaveLength(0);
+      expect(hClean.controller.getSnapshot().lifecycleFlushes).toBe(0);
 
       // Dirty state with pending timer -> cancels timer & flushes synchronously
+      // (Use a fresh harness for `dispose` since `dispose` permanently latches the controller closed;
+      // non-dispose lifecycle events remain reusable on the same controller.)
+      const h = event === 'dispose' ? createHarness() : hClean;
       const s1 = makeExploreMovePair(0);
       h.controller.handleStep(s1.prev, s1.next, s1.input);
       expect(h.clock.activeTimerCount()).toBe(1);
