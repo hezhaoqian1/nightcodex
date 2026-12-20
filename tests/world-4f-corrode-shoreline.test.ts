@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { FLOOR_THEMES } from '../src/render/floorThemes';
 import { PALETTE, withAlpha } from '../src/render/palette';
 import {
+  CORRODE_TIDE_ABYSS_FILL,
   disposeTileCaches,
   drawCorrodeTideOverlay,
   drawDungeonViewport,
@@ -352,7 +353,7 @@ describe('[WORLD-VIS-4F] 4F corrode_tide surge contiguous outer shoreline & corr
   const theme4 = FLOOR_THEMES[4];
   const p4 = theme4.palette;
   const surgeRimStyle = withAlpha(p4.accentBright, 0.82);
-  const surgeWashStyle = withAlpha(p4.accentMid, 0.2);
+  const surgeWashStyle = withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58);
 
   it('stitches a 2x1 horizontal pair and 1x2 vertical pair into 6 seamless outer shoreline segments with 0 rects and 0 interior dividers', () => {
     const tileSize = 48;
@@ -1762,7 +1763,7 @@ describe('[WORLD-VIS-4F] 4F corrode_tide surge contiguous outer shoreline & corr
         observedLayer1Alpha = parseRgbaAlpha(layer1Fill.style) ?? 0;
       }
 
-      const layer1bFill = rec.paints.find((p) => p.op === 'fill' && p.style === p4.accentMid);
+      const layer1bFill = rec.paints.find((p) => p.op === 'fill' && p.style === CORRODE_TIDE_ABYSS_FILL);
       expect(layer1bFill, `surge at t=${t} must emit Layer 1b corrosive subsurface fill`).toBeDefined();
       if (layer1bFill !== undefined) {
         expect(layer1bFill.alpha).toBeGreaterThan(0);
@@ -1774,10 +1775,10 @@ describe('[WORLD-VIS-4F] 4F corrode_tide surge contiguous outer shoreline & corr
     const minSheen = Math.min(...observedSheenAlphas);
     const maxSheen = Math.max(...observedSheenAlphas);
     expect(maxSheen).toBeGreaterThan(minSheen + 0.005);
-    expect(observedLayer1Alpha).toBeCloseTo(0.2, 4);
+    expect(observedLayer1Alpha).toBeCloseTo(0.58, 4);
 
     // Compute ACTUAL peak composite luminance over 4F floorWash and floorBase and verify WCAG AA >= 4.5:1
-    const accentMidRgb = hexToRgb(p4.accentMid);
+    const abyssFillRgb = hexToRgb(CORRODE_TIDE_ABYSS_FILL);
     const requiredForegroundTokens: readonly (readonly [string, string])[] = [
       ['textPrimary', PALETTE.textPrimary],
       ['textSecondary', PALETTE.textSecondary],
@@ -1795,8 +1796,8 @@ describe('[WORLD-VIS-4F] 4F corrode_tide surge contiguous outer shoreline & corr
       ['floorBase', p4.floorBase],
     ] as const) {
       const baseRgb = hexToRgb(surfaceHex);
-      const afterL1 = blendRgb(accentMidRgb, baseRgb, observedLayer1Alpha);
-      const afterPeakL1b = blendRgb(accentMidRgb, afterL1, maxSheen);
+      const afterL1 = blendRgb(abyssFillRgb, baseRgb, observedLayer1Alpha);
+      const afterPeakL1b = blendRgb(abyssFillRgb, afterL1, maxSheen);
       const peakBgLum = rgbLuminance(afterPeakL1b);
 
       for (const [tokenName, tokenHex] of requiredForegroundTokens) {

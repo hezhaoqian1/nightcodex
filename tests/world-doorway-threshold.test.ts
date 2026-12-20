@@ -6,6 +6,7 @@ import { hexToRgb, relativeLuminance, withAlpha } from '../src/render/palette';
 import { computeVisible } from '../src/sim/dungeon/fov';
 import type { TileKind } from '../src/sim/dungeon/types';
 import {
+  CORRODE_TIDE_ABYSS_FILL,
   disposeTileCaches,
   drawCorridorDepthPass,
   drawCorrodeTideOverlay,
@@ -3341,9 +3342,9 @@ describe('Audit 6abb5136 Defect #4B [P1]: Opaque sill substrate under-bed & 4F c
     const p4 = FLOOR_THEMES[4].palette;
     const tideStyles = new Set<string>([
       withAlpha(p4.accentMid, 0.62),
-      withAlpha(p4.accentMid, 0.2),
+      withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58),
       withAlpha(p4.accentBright, 0.82),
-      p4.accentMid,
+      CORRODE_TIDE_ABYSS_FILL,
       p4.accentBright,
     ]);
 
