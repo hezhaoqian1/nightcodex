@@ -572,7 +572,7 @@ describe('[R149-Play-1] Explore encounter_moved whispers use relative 8-directio
     expect(twoVisibleChasersVm.latestEventLine).toBe('#12 未知精锐 等 2 股追兵 · 最近距 1 格');
   });
 
-  it('fails closed on hostile/malformed inputs (null/float/throwing playerPos, missing/throwing visible, throwing to.x/enc.pos.x, revoked Proxy, single-read ev.to)', () => {
+  it('fails closed on null playerPos, missing/throwing visible Proxy, and single-read ev.to/x/y', () => {
     const base = withCodexSeen(buildOpenGridBase(15004, 24, 20, { x: 10, y: 10 }), ['seal_tile']);
     const commonEnc: EncounterNode = {
       id: 'enc_safe',
@@ -906,5 +906,364 @@ describe('[R149-Play-1] Explore encounter_moved whispers use relative 8-directio
     expect(() => source.getSnapshot()).not.toThrow();
     const afterHostileLine = source.getSnapshot().latestEventLine;
     expect(afterHostileLine).toContain('#20 踏中断刃石板');
+  });
+
+  it('[R2 P1] guards revoked Proxy dungeon, throwing dungeon.width|height, and 1e7 sparse offer POI arrays in createExploreWhisperPriorityHold & hasActiveExploreOfferModal', () => {
+    const base = withCodexSeen(buildOpenGridBase(15006, 24, 20, { x: 10, y: 10 }), ['seal_tile']);
+    const commonEnc: EncounterNode = {
+      id: 'enc_r2',
+      speciesId: 'seal_tile',
+      tier: 'common',
+      pos: { x: 12, y: 10 },
+      aiState: 'chasing',
+      aggroRadius: 4,
+      resolved: false,
+    };
+
+    // 1. Revoked Proxy dungeon with all offer modes active (exercises resolve & hasActiveExploreOfferModal)
+    const revokedDungeon = Proxy.revocable(base.dungeon, {});
+    revokedDungeon.revoke();
+    const tracker = createExploreWhisperPriorityHold();
+    const revokedDungeonState: RunState = {
+      ...base,
+      trapMode: true,
+      sanctuaryMode: true,
+      vaultMode: true,
+      altarMode: true,
+      eliteTrialMode: true,
+      pendingSanctuaryId: 'sanc_1',
+      pendingVaultId: 'vault_1',
+      pendingAltarId: 'altar_1',
+      pendingEliteTrialId: 'trial_1',
+      tick: 30,
+      stats: { ...base.stats, stepsTaken: 30 },
+      dungeon: revokedDungeon.proxy,
+      lastEvents: [
+        {
+          type: 'trap_triggered',
+          trapId: 'trap_r2',
+          kind: 'spike_plate',
+          pos: { x: 10, y: 10 },
+          actorUid: base.party.members[0]!.uid,
+          damage: 4,
+          chargeGained: 0,
+          hostilityDelta: 0,
+        },
+      ],
+    };
+    expect(() => tracker.resolve(revokedDungeonState, '#30 踏中断刃石板 · 受 4 伤')).not.toThrow();
+
+    // 2. Throwing dungeon.width & dungeon.height getters (single-read guard)
+    const throwingDimDungeon: Record<string, unknown> = { ...base.dungeon };
+    Object.defineProperty(throwingDimDungeon, 'width', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile dungeon.width');
+      },
+    });
+    Object.defineProperty(throwingDimDungeon, 'height', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile dungeon.height');
+      },
+    });
+    const throwingDimState: RunState = {
+      ...base,
+      trapMode: true,
+      tick: 31,
+      stats: { ...base.stats, stepsTaken: 31 },
+      dungeon: throwingDimDungeon as unknown as RunState['dungeon'],
+      lastEvents: [
+        {
+          type: 'moved',
+          dir: 'right',
+          from: { x: 9, y: 10 },
+          to: { x: 10, y: 10 },
+          floor: 1,
+        },
+      ],
+    };
+    expect(() => tracker.resolve(throwingDimState, '#31 向东行至 (10, 10)')).not.toThrow();
+
+    // 3. 1e7 sparse visible, encounters, and offer POI arrays never hang/OOM in createExploreWhisperPriorityHold
+    const sparseVisible = new Array<boolean>(10_000_000);
+    sparseVisible[10 * 24 + 12] = true;
+    const sparseEncounters = new Array<EncounterNode>(10_000_000);
+    sparseEncounters[0] = commonEnc;
+    const sparseSanctuaries = new Array(10_000_000);
+    const sparseVaults = new Array(10_000_000);
+    const sparseAltars = new Array(10_000_000);
+    const sparseTrials = new Array(10_000_000);
+
+    const sparseTracker = createExploreWhisperPriorityHold();
+    const sparseHoldState: RunState = {
+      ...base,
+      sanctuaryMode: true,
+      vaultMode: true,
+      altarMode: true,
+      eliteTrialMode: true,
+      pendingSanctuaryId: 'sanc_missing',
+      pendingVaultId: 'vault_missing',
+      pendingAltarId: 'altar_missing',
+      pendingEliteTrialId: 'trial_missing',
+      dungeon: {
+        ...base.dungeon,
+        visible: sparseVisible,
+        encounters: sparseEncounters,
+        sanctuaries: sparseSanctuaries,
+        vaults: sparseVaults,
+        altars: sparseAltars,
+        eliteTrials: sparseTrials,
+      },
+      lastEvents: [
+        {
+          type: 'encounter_moved',
+          encounterId: 'enc_r2',
+          from: { x: 13, y: 10 },
+          to: { x: 12, y: 10 },
+          aiState: 'chasing',
+        },
+      ],
+    };
+    const t0 = performance.now();
+    const resolvedSparse = sparseTracker.resolve(sparseHoldState, '#12 瓦印兽 自东侧逼近 · 距 2 格');
+    const elapsedHoldMs = performance.now() - t0;
+    expect(resolvedSparse).toBe('#12 瓦印兽 自东侧逼近 · 距 2 格');
+    expect(elapsedHoldMs).toBeLessThan(150);
+  });
+
+  it('[R2 P2] rejects out-of-bounds/non-finite playerPos & ev.to, normalizes -0, drops ·距N格 on extreme-tick overflow, and handles 1e7 sparse visible', () => {
+    const base = withCodexSeen(buildOpenGridBase(15008, 24, 20, { x: 10, y: 10 }), ['seal_tile']);
+    const commonEnc: EncounterNode = {
+      id: 'enc_r2',
+      speciesId: 'seal_tile',
+      tier: 'common',
+      pos: { x: 12, y: 10 },
+      aiState: 'chasing',
+      aggroRadius: 4,
+      resolved: false,
+    };
+
+    // 1. Out-of-bounds integer playerPos (e.g. x: -1e15) must NOT emit multi-trillion distance overflowing 277px
+    const oobPlayerPositions: ReadonlyArray<{ readonly label: string; readonly pos: { x: number; y: number } }> = [
+      { label: 'huge negative x (-1e15)', pos: { x: -1e15, y: 10 } },
+      { label: 'huge positive y (1e15)', pos: { x: 10, y: 1e15 } },
+      { label: 'x === width', pos: { x: 24, y: 10 } },
+      { label: 'y === height', pos: { x: 10, y: 20 } },
+      { label: 'x === -1', pos: { x: -1, y: 10 } },
+    ];
+    for (const oob of oobPlayerPositions) {
+      for (const aiState of ['chasing', 'idle'] as const) {
+        const vm = projectRunStateToViewModel(
+          {
+            ...base,
+            dungeon: {
+              ...base.dungeon,
+              playerPos: oob.pos,
+              encounters: [{ ...commonEnc, aiState }],
+            },
+            lastEvents: [
+              {
+                type: 'encounter_moved',
+                encounterId: 'enc_r2',
+                from: { x: 13, y: 10 },
+                to: { x: 12, y: 10 },
+                aiState,
+              },
+            ],
+          },
+          { content: CONTENT_PACK },
+        );
+        assertCleanNoCoordWhisper(vm.latestEventLine, `oob playerPos ${oob.label} (${aiState})`);
+        expect(vm.latestEventLine).toBe(
+          aiState === 'chasing' ? '#12 瓦印兽 正在逼近' : '#12 瓦印兽 正在游荡',
+        );
+      }
+    }
+
+    // 3. [P2] Float / NaN / Infinity playerPos -> bearingless fallback; float / NaN / Infinity ev.to -> null; -0 normalized cleanly
+    const badPlayerPositions = [
+      { label: 'float playerPos', pos: { x: 10.5, y: 10.25 } },
+      { label: 'NaN playerPos', pos: { x: Number.NaN, y: 10 } },
+      { label: 'Infinity playerPos', pos: { x: Number.POSITIVE_INFINITY, y: 10 } },
+    ];
+    for (const bp of badPlayerPositions) {
+      const vm = projectRunStateToViewModel(
+        {
+          ...base,
+          dungeon: {
+            ...base.dungeon,
+            playerPos: bp.pos,
+            encounters: [commonEnc],
+          },
+          lastEvents: [
+            {
+              type: 'encounter_moved',
+              encounterId: 'enc_r2',
+              from: { x: 13, y: 10 },
+              to: { x: 12, y: 10 },
+              aiState: 'chasing',
+            },
+          ],
+        },
+        { content: CONTENT_PACK },
+      );
+      assertCleanNoCoordWhisper(vm.latestEventLine, bp.label);
+      expect(vm.latestEventLine).toBe('#12 瓦印兽 正在逼近');
+    }
+
+    for (const badTo of [
+      { x: 12.5, y: 10 },
+      { x: Number.NaN, y: 10 },
+      { x: Number.POSITIVE_INFINITY, y: 10 },
+    ]) {
+      const vm = projectRunStateToViewModel(
+        {
+          ...base,
+          dungeon: {
+            ...base.dungeon,
+            encounters: [commonEnc],
+          },
+          lastEvents: [
+            {
+              type: 'encounter_moved',
+              encounterId: 'enc_r2',
+              from: { x: 13, y: 10 },
+              to: badTo,
+              aiState: 'chasing',
+            },
+          ],
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vm.latestEventLine).toBeNull();
+    }
+
+    // -0 normalization on playerPos & ev.to
+    const negZeroSameVm = projectRunStateToViewModel(
+      {
+        ...base,
+        dungeon: {
+          ...base.dungeon,
+          playerPos: { x: -0, y: -0 },
+          encounters: [{ ...commonEnc, pos: { x: 0, y: 0 } }],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_moved',
+            encounterId: 'enc_r2',
+            from: { x: 1, y: 0 },
+            to: { x: -0, y: -0 },
+            aiState: 'chasing',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    assertCleanNoCoordWhisper(negZeroSameVm.latestEventLine, '-0 same tile');
+    expect(negZeroSameVm.latestEventLine).toBe('#12 瓦印兽 近身逼近');
+
+    const negZeroEastVm = projectRunStateToViewModel(
+      {
+        ...base,
+        dungeon: {
+          ...base.dungeon,
+          playerPos: { x: -0, y: -0 },
+          encounters: [{ ...commonEnc, pos: { x: 1, y: 0 } }],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_moved',
+            encounterId: 'enc_r2',
+            from: { x: 2, y: 0 },
+            to: { x: 1, y: -0 },
+            aiState: 'chasing',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    assertCleanNoCoordWhisper(negZeroEastVm.latestEventLine, '-0 east');
+    expect(negZeroEastVm.latestEventLine).toBe('#12 瓦印兽 自东侧逼近 · 距 1 格');
+
+    // 4. [P2] Extreme-tick compact overflow drops `·距N格` to stay <= 277px
+    const overlongPack = {
+      ...CONTENT_PACK,
+      species: [
+        ...CONTENT_PACK.species,
+        {
+          ...CONTENT_PACK.species[0]!,
+          id: 'custom_extreme_tick_beast',
+          name: '超长玄冥九幽镇岳夜兽',
+        },
+      ],
+    };
+    const extremeBase = withCodexSeen(buildOpenGridBase(15007, 44, 24, { x: 10, y: 10 }), [
+      'custom_extreme_tick_beast',
+    ]);
+    for (const aiState of ['chasing', 'idle'] as const) {
+      const extremeVm = projectRunStateToViewModel(
+        {
+          ...extremeBase,
+          tick: 100_000_000,
+          dungeon: {
+            ...extremeBase.dungeon,
+            encounters: [
+              {
+                id: 'enc_extreme_tick',
+                speciesId: 'custom_extreme_tick_beast',
+                tier: 'elite',
+                pos: { x: 25, y: 18 },
+                aiState,
+                aggroRadius: 6,
+                resolved: false,
+              },
+            ],
+          },
+          lastEvents: [
+            {
+              type: 'encounter_moved',
+              encounterId: 'enc_extreme_tick',
+              from: { x: 26, y: 18 },
+              to: { x: 25, y: 18 },
+              aiState,
+            },
+          ],
+        },
+        { content: overlongPack },
+      );
+      assertCleanNoCoordWhisper(extremeVm.latestEventLine, `extreme tick overflow ${aiState}`);
+      expect(extremeVm.latestEventLine).toBe(
+        aiState === 'chasing'
+          ? '#100000000 精锐·超长玄冥… 自东南逼近'
+          : '#100000000 精锐·超长玄冥… 于东南游荡',
+      );
+    }
+
+    // 4. 1e7 sparse visible array in resolveEncounterMoveCandidate
+    const sparseVisible = new Array<boolean>(10_000_000);
+    sparseVisible[10 * 24 + 12] = true;
+    const sparseResolveVm = projectRunStateToViewModel(
+      {
+        ...base,
+        dungeon: {
+          ...base.dungeon,
+          visible: sparseVisible,
+          encounters: [commonEnc],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_moved',
+            encounterId: 'enc_r2',
+            from: { x: 13, y: 10 },
+            to: { x: 12, y: 10 },
+            aiState: 'chasing',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    assertCleanNoCoordWhisper(sparseResolveVm.latestEventLine, '1e7 sparse visible');
+    expect(sparseResolveVm.latestEventLine).toBe('#12 瓦印兽 自东侧逼近 · 距 2 格');
   });
 });

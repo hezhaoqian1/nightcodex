@@ -16641,7 +16641,7 @@ function readIntegerPointSafe(p: unknown): IntPoint2D | null {
   if (typeof y !== 'number' || !Number.isInteger(y)) {
     return null;
   }
-  return { x, y };
+  return { x: x === 0 ? 0 : x, y: y === 0 ? 0 : y };
 }
 
 function isCodexOnlyPactResolved(
@@ -17361,7 +17361,15 @@ function resolveEncounterMoveCandidate(
       displayName = formatSafeEncounterDisplayName(speciesKey, tier, index);
     }
   }
-  const playerPt = readIntegerPointSafe(readPropSafe(rawDungeon, 'playerPos'));
+  const rawPlayerPt = readIntegerPointSafe(readPropSafe(rawDungeon, 'playerPos'));
+  const playerPt =
+    rawPlayerPt !== null &&
+    rawPlayerPt.x >= 0 &&
+    rawPlayerPt.x < width &&
+    rawPlayerPt.y >= 0 &&
+    rawPlayerPt.y < height
+      ? rawPlayerPt
+      : null;
   const rawDx = playerPt !== null ? toX - playerPt.x : Number.NaN;
   const rawDy = playerPt !== null ? toY - playerPt.y : Number.NaN;
   const rawDist =
@@ -17458,7 +17466,11 @@ function formatSingleEncounterMoveCandidate(
     if (estimateWhisperWidthTenths(spaced) <= WHISPER_SINGLE_LINE_MAX_WIDTH_TENTHS) {
       return spaced;
     }
-    return `${prefix}${candidate.displayName} 自${candidate.bearing}逼近·距${candidate.dist}格`;
+    const compact = `${prefix}${candidate.displayName} 自${candidate.bearing}逼近·距${candidate.dist}格`;
+    if (estimateWhisperWidthTenths(compact) <= WHISPER_SINGLE_LINE_MAX_WIDTH_TENTHS) {
+      return compact;
+    }
+    return `${prefix}${candidate.displayName} 自${candidate.bearing}逼近`;
   }
   if (candidate.bearing === null || !Number.isFinite(candidate.dist)) {
     return `${prefix}${candidate.displayName} 正在游荡`;
@@ -17470,7 +17482,11 @@ function formatSingleEncounterMoveCandidate(
   if (estimateWhisperWidthTenths(spaced) <= WHISPER_SINGLE_LINE_MAX_WIDTH_TENTHS) {
     return spaced;
   }
-  return `${prefix}${candidate.displayName} 于${candidate.bearing}游荡·距${candidate.dist}格`;
+  const compact = `${prefix}${candidate.displayName} 于${candidate.bearing}游荡·距${candidate.dist}格`;
+  if (estimateWhisperWidthTenths(compact) <= WHISPER_SINGLE_LINE_MAX_WIDTH_TENTHS) {
+    return compact;
+  }
+  return `${prefix}${candidate.displayName} 于${candidate.bearing}游荡`;
 }
 
 function pickPrimaryEncounterMoveCandidate(
@@ -29287,75 +29303,134 @@ const ROUTINE_EXPLORE_WHISPER_EVENT_TYPES: ReadonlySet<string> = new Set([
   'interacted',
 ]);
 
-function hasActiveExploreOfferModal(state: RunState): boolean {
-  if (!isRecord(state) || state.phase !== 'explore') {
+function hasMatchingActiveOfferPoi(
+  rawList: unknown,
+  targetId: string,
+  doneKey: 'used' | 'opened' | 'resolved',
+  strictTrueCheck: boolean,
+): boolean {
+  if (!isSafeArray(rawList)) {
     return false;
   }
-  if (
-    isRecord(state.pendingShrineOffer) &&
-    Array.isArray(state.pendingShrineOffer.relicIds) &&
-    state.pendingShrineOffer.relicIds.length > 0
-  ) {
-    return true;
+  const scanLen = resolveBoundedEncounterScanCount(rawList);
+  for (let i = 0; i < scanLen; i += 1) {
+    let item: unknown;
+    try {
+      item = rawList[i];
+    } catch {
+      continue;
+    }
+    if (!isNonArrayObjectSafe(item) || readPropSafe(item, 'id') !== targetId) {
+      continue;
+    }
+    const doneVal = readPropSafe(item, doneKey);
+    if (doneVal === SAFE_PROP_READ_FAILED) {
+      continue;
+    }
+    if (strictTrueCheck ? doneVal !== true : !doneVal) {
+      return true;
+    }
   }
-  if (
-    state.battleRewardMode === true &&
-    isRecord(state.pendingBattleReward) &&
-    typeof state.pendingBattleReward.encounterId === 'string' &&
-    state.pendingBattleReward.encounterId.trim().length > 0 &&
-    (state.pendingBattleReward.source === 'elite' || state.pendingBattleReward.source === 'boss') &&
-    Array.isArray(state.pendingBattleReward.relicIds) &&
-    state.pendingBattleReward.relicIds.some((id) => typeof id === 'string' && id.trim().length > 0)
-  ) {
-    return true;
+  return false;
+}
+
+function hasActiveExploreOfferModal(state: RunState): boolean {
+  if (!isNonArrayObjectSafe(state) || readPropSafe(state, 'phase') !== 'explore') {
+    return false;
   }
-  const dungeon = isRecord(state.dungeon) ? state.dungeon : null;
+  const rawPendingShrine = readPropSafe(state, 'pendingShrineOffer');
+  if (isNonArrayObjectSafe(rawPendingShrine)) {
+    const rawRelicIds = readPropSafe(rawPendingShrine, 'relicIds');
+    if (isSafeArray(rawRelicIds) && resolveBoundedEncounterScanCount(rawRelicIds) > 0) {
+      return true;
+    }
+  }
+  if (readPropSafe(state, 'battleRewardMode') === true) {
+    const rawReward = readPropSafe(state, 'pendingBattleReward');
+    if (isNonArrayObjectSafe(rawReward)) {
+      const rewardEncId = readPropSafe(rawReward, 'encounterId');
+      const rewardSource = readPropSafe(rawReward, 'source');
+      const rawRewardRelics = readPropSafe(rawReward, 'relicIds');
+      if (
+        typeof rewardEncId === 'string' &&
+        rewardEncId.trim().length > 0 &&
+        (rewardSource === 'elite' || rewardSource === 'boss') &&
+        isSafeArray(rawRewardRelics)
+      ) {
+        const relicLen = resolveBoundedEncounterScanCount(rawRewardRelics);
+        for (let i = 0; i < relicLen; i += 1) {
+          let id: unknown;
+          try {
+            id = rawRewardRelics[i];
+          } catch {
+            continue;
+          }
+          if (typeof id === 'string' && id.trim().length > 0) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  const rawDungeon = readPropSafe(state, 'dungeon');
+  const dungeon = isNonArrayObjectSafe(rawDungeon) ? rawDungeon : null;
+  if (dungeon === null) {
+    return false;
+  }
+  const rawPendingSanctuaryId = readPropSafe(state, 'pendingSanctuaryId');
   if (
-    state.sanctuaryMode === true &&
-    typeof state.pendingSanctuaryId === 'string' &&
-    state.pendingSanctuaryId.trim().length > 0 &&
-    dungeon !== null &&
-    Array.isArray(dungeon.sanctuaries) &&
-    dungeon.sanctuaries.some(
-      (s) => isRecord(s) && s.id === state.pendingSanctuaryId && !s.used,
+    readPropSafe(state, 'sanctuaryMode') === true &&
+    typeof rawPendingSanctuaryId === 'string' &&
+    rawPendingSanctuaryId.trim().length > 0 &&
+    hasMatchingActiveOfferPoi(
+      readPropSafe(dungeon, 'sanctuaries'),
+      rawPendingSanctuaryId,
+      'used',
+      false,
     )
   ) {
     return true;
   }
+  const rawPendingVaultId = readPropSafe(state, 'pendingVaultId');
   if (
-    state.vaultMode === true &&
-    typeof state.pendingVaultId === 'string' &&
-    state.pendingVaultId.trim().length > 0 &&
-    dungeon !== null &&
-    Array.isArray(dungeon.vaults) &&
-    dungeon.vaults.some(
-      (v) => isRecord(v) && v.id === state.pendingVaultId && !v.opened,
+    readPropSafe(state, 'vaultMode') === true &&
+    typeof rawPendingVaultId === 'string' &&
+    rawPendingVaultId.trim().length > 0 &&
+    hasMatchingActiveOfferPoi(
+      readPropSafe(dungeon, 'vaults'),
+      rawPendingVaultId,
+      'opened',
+      false,
     )
   ) {
     return true;
   }
+  const rawPendingAltarId = readPropSafe(state, 'pendingAltarId');
   const trimmedPendingAltarId =
-    typeof state.pendingAltarId === 'string' ? state.pendingAltarId.trim() : '';
+    typeof rawPendingAltarId === 'string' ? rawPendingAltarId.trim() : '';
   if (
-    state.altarMode === true &&
+    readPropSafe(state, 'altarMode') === true &&
     trimmedPendingAltarId.length > 0 &&
-    dungeon !== null &&
-    Array.isArray(dungeon.altars) &&
-    dungeon.altars.some(
-      (a) => isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true,
+    hasMatchingActiveOfferPoi(
+      readPropSafe(dungeon, 'altars'),
+      trimmedPendingAltarId,
+      'used',
+      true,
     )
   ) {
     return true;
   }
+  const rawPendingEliteTrialId = readPropSafe(state, 'pendingEliteTrialId');
   const trimmedPendingEliteTrialId =
-    typeof state.pendingEliteTrialId === 'string' ? state.pendingEliteTrialId.trim() : '';
+    typeof rawPendingEliteTrialId === 'string' ? rawPendingEliteTrialId.trim() : '';
   if (
-    state.eliteTrialMode === true &&
+    readPropSafe(state, 'eliteTrialMode') === true &&
     trimmedPendingEliteTrialId.length > 0 &&
-    dungeon !== null &&
-    Array.isArray(dungeon.eliteTrials) &&
-    dungeon.eliteTrials.some(
-      (t) => isRecord(t) && t.id === trimmedPendingEliteTrialId && t.resolved !== true,
+    hasMatchingActiveOfferPoi(
+      readPropSafe(dungeon, 'eliteTrials'),
+      trimmedPendingEliteTrialId,
+      'resolved',
+      true,
     )
   ) {
     return true;
@@ -29478,7 +29553,15 @@ function hasUrgentVisibleChaseAlert(
   }
   const rawEncounters = readPropSafe(rawDungeon, 'encounters');
   const encounters = isSafeArray(rawEncounters) ? rawEncounters : [];
-  const playerPos = readIntegerPointSafe(readPropSafe(rawDungeon, 'playerPos'));
+  const rawPlayerPos = readIntegerPointSafe(readPropSafe(rawDungeon, 'playerPos'));
+  const playerPos =
+    rawPlayerPos !== null &&
+    rawPlayerPos.x >= 0 &&
+    rawPlayerPos.x < width &&
+    rawPlayerPos.y >= 0 &&
+    rawPlayerPos.y < height
+      ? rawPlayerPos
+      : null;
 
   const scanCount =
     preReadScanCount !== undefined ? preReadScanCount : resolveBoundedEventScanCount(lastEvents);
@@ -29570,7 +29653,15 @@ function syncExploreChaserSnapshot(
   ) {
     return;
   }
-  const playerPos = readIntegerPointSafe(readPropSafe(rawDungeon, 'playerPos'));
+  const rawPlayerPos = readIntegerPointSafe(readPropSafe(rawDungeon, 'playerPos'));
+  const playerPos =
+    rawPlayerPos !== null &&
+    rawPlayerPos.x >= 0 &&
+    rawPlayerPos.x < width &&
+    rawPlayerPos.y >= 0 &&
+    rawPlayerPos.y < height
+      ? rawPlayerPos
+      : null;
   const rawEncounters = readPropSafe(rawDungeon, 'encounters');
   if (isSafeArray(rawEncounters)) {
     const encLen = resolveBoundedEncounterScanCount(rawEncounters);
@@ -29682,44 +29773,64 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
       preReadEvTypes?: readonly (string | undefined)[],
       preReadScanCount?: number,
     ): string | null {
-      if (!isRecord(state) || state.phase !== 'explore' || isRecord(state.battle)) {
+      if (
+        !isNonArrayObjectSafe(state) ||
+        readPropSafe(state, 'phase') !== 'explore' ||
+        isNonArrayObjectSafe(readPropSafe(state, 'battle'))
+      ) {
         reset();
         return rawWhisper;
       }
 
+      const rawSeed = readPropSafe(state, 'seed');
       const seedKey =
-        typeof state.seed === 'number' && Number.isFinite(state.seed) ? state.seed : null;
+        typeof rawSeed === 'number' && Number.isFinite(rawSeed) ? rawSeed : null;
+      const rawFloor = readPropSafe(state, 'floor');
       const floorKey =
-        typeof state.floor === 'number' && Number.isFinite(state.floor)
-          ? Math.floor(state.floor)
+        typeof rawFloor === 'number' && Number.isFinite(rawFloor)
+          ? Math.floor(rawFloor)
           : null;
+      const rawMaxFloors = readPropSafe(state, 'maxFloors');
       const maxFloorsKey =
-        typeof state.maxFloors === 'number' && Number.isFinite(state.maxFloors)
-          ? Math.floor(state.maxFloors)
+        typeof rawMaxFloors === 'number' && Number.isFinite(rawMaxFloors)
+          ? Math.floor(rawMaxFloors)
           : null;
-      const difficultyKey = typeof state.difficultyId === 'string' ? state.difficultyId : null;
-      const runIdKey = Object.prototype.hasOwnProperty.call(state, 'runId')
-        ? (state as { readonly runId?: unknown }).runId
-        : undefined;
-      const dungeonRec = isRecord(state.dungeon) ? state.dungeon : null;
+      const rawDifficultyId = readPropSafe(state, 'difficultyId');
+      const difficultyKey = typeof rawDifficultyId === 'string' ? rawDifficultyId : null;
+      let hasRunId = false;
+      try {
+        hasRunId = Object.prototype.hasOwnProperty.call(state, 'runId');
+      } catch {
+        hasRunId = false;
+      }
+      const runIdKey = hasRunId ? readPropSafe(state, 'runId') : undefined;
+      const rawDungeon = readPropSafe(state, 'dungeon');
+      const dungeonRec = isNonArrayObjectSafe(rawDungeon) ? rawDungeon : null;
+      const rawDungeonWidth = dungeonRec !== null ? readPropSafe(dungeonRec, 'width') : undefined;
       const dungeonWidth =
-        dungeonRec !== null &&
-        typeof dungeonRec.width === 'number' &&
-        Number.isInteger(dungeonRec.width) &&
-        dungeonRec.width > 0
-          ? dungeonRec.width
+        typeof rawDungeonWidth === 'number' &&
+        Number.isInteger(rawDungeonWidth) &&
+        rawDungeonWidth > 0
+          ? rawDungeonWidth
           : null;
+      const rawDungeonHeight =
+        dungeonRec !== null ? readPropSafe(dungeonRec, 'height') : undefined;
       const dungeonHeight =
-        dungeonRec !== null &&
-        typeof dungeonRec.height === 'number' &&
-        Number.isInteger(dungeonRec.height) &&
-        dungeonRec.height > 0
-          ? dungeonRec.height
+        typeof rawDungeonHeight === 'number' &&
+        Number.isInteger(rawDungeonHeight) &&
+        rawDungeonHeight > 0
+          ? rawDungeonHeight
           : null;
-      const currentTick = safeNonNegInt(state.tick, 0);
-      const currentStepsTaken = isRecord(state.stats)
-        ? safeNonNegInt(state.stats.stepsTaken, 0)
-        : 0;
+      const rawTick = readPropSafe(state, 'tick');
+      const currentTick = safeNonNegInt(typeof rawTick === 'number' ? rawTick : 0, 0);
+      const rawStats = readPropSafe(state, 'stats');
+      const rawStepsTaken = isNonArrayObjectSafe(rawStats)
+        ? readPropSafe(rawStats, 'stepsTaken')
+        : undefined;
+      const currentStepsTaken = safeNonNegInt(
+        typeof rawStepsTaken === 'number' ? rawStepsTaken : 0,
+        0,
+      );
       const hasDisplayableRawWhisper =
         typeof rawWhisper === 'string' && rawWhisper.trim().length > 0;
       const hasFullPreRead =
