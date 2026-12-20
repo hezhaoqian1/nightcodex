@@ -6826,41 +6826,86 @@ export interface ExploreLeadSwapGuardContext {
   readonly members?: readonly { readonly hp: number }[];
 }
 
+const MAX_EXPLORE_LEAD_SWAP_MEMBERS = 64;
+
 /**
  * Pure guard determining whether explore-phase `[1]/[2]/[3]` or party-slot lead swaps
  * are permitted (strictly blocked whenever any overlay/modal, battle entrance, pending
  * shrine/sanctuary, or invalid/already-active/fainted target slot is selected).
  */
 export function canDispatchExploreLeadSwap(ctx: ExploreLeadSwapGuardContext): boolean {
-  if (
-    ctx.isPreview ||
-    ctx.phase !== 'explore' ||
-    ctx.codexOpen ||
-    ctx.shrineOfferOpen ||
-    ctx.sanctuaryOpen ||
-    ctx.pactReplaceOpen ||
-    ctx.settlementOpen ||
-    ctx.hasPendingShrineOffer ||
-    ctx.hasPendingSanctuary ||
-    ctx.battleEntranceActive === true
-  ) {
+  if (ctx == null || typeof ctx !== 'object') {
     return false;
   }
-  if (ctx.targetIndex !== undefined && ctx.members !== undefined) {
+  try {
+    const isPreview = ctx.isPreview;
+    const phase = ctx.phase;
+    const codexOpen = ctx.codexOpen;
+    const shrineOfferOpen = ctx.shrineOfferOpen;
+    const sanctuaryOpen = ctx.sanctuaryOpen;
+    const pactReplaceOpen = ctx.pactReplaceOpen;
+    const settlementOpen = ctx.settlementOpen;
+    const hasPendingShrineOffer = ctx.hasPendingShrineOffer;
+    const hasPendingSanctuary = ctx.hasPendingSanctuary;
+    const battleEntranceActive = ctx.battleEntranceActive;
     if (
-      !Number.isInteger(ctx.targetIndex) ||
-      ctx.targetIndex < 0 ||
-      ctx.targetIndex >= ctx.members.length ||
-      ctx.targetIndex === ctx.activeIndex
+      isPreview ||
+      phase !== 'explore' ||
+      codexOpen ||
+      shrineOfferOpen ||
+      sanctuaryOpen ||
+      pactReplaceOpen ||
+      settlementOpen ||
+      hasPendingShrineOffer ||
+      hasPendingSanctuary ||
+      battleEntranceActive === true
     ) {
       return false;
     }
-    const target = ctx.members[ctx.targetIndex];
-    if (target == null || !Number.isFinite(target.hp) || target.hp <= 0) {
+
+    const targetIndex = ctx.targetIndex;
+    const activeIndex = ctx.activeIndex;
+    const members = ctx.members;
+
+    if (members !== undefined && !Array.isArray(members)) {
       return false;
     }
+    if (targetIndex !== undefined) {
+      if (
+        typeof targetIndex !== 'number' ||
+        !Number.isInteger(targetIndex) ||
+        targetIndex < 0 ||
+        targetIndex >= MAX_EXPLORE_LEAD_SWAP_MEMBERS ||
+        targetIndex === activeIndex
+      ) {
+        return false;
+      }
+      if (members !== undefined) {
+        const rawLen = members.length;
+        const boundedLen =
+          typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+            ? Math.min(Math.floor(rawLen), MAX_EXPLORE_LEAD_SWAP_MEMBERS)
+            : 0;
+        if (
+          targetIndex >= boundedLen ||
+          !Object.prototype.hasOwnProperty.call(members, targetIndex)
+        ) {
+          return false;
+        }
+        const target = members[targetIndex];
+        if (target == null || typeof target !== 'object') {
+          return false;
+        }
+        const hp = target.hp;
+        if (typeof hp !== 'number' || !Number.isFinite(hp) || hp <= 0) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
 
 export type RoamerScoutTone = 'advantage' | 'danger' | 'neutral';
@@ -6926,24 +6971,89 @@ export interface NearbyRoamerScoutView {
 }
 
 const DEFAULT_ROAMER_SCOUT_MAX_RANGE = 6;
-const SPECIES_LOOKUP_CACHE = new WeakMap<ContentPack, ReadonlyMap<string, SpeciesDef>>();
+const MAX_ROAMER_SCOUT_ENCOUNTERS = 128;
+const MAX_ROAMER_SCOUT_PARTY_MEMBERS = 64;
+const MAX_ROAMER_SCOUT_CODEX_IDS = 512;
+const MAX_ROAMER_SCOUT_SPECIES_ENTRIES = 512;
+const SPECIES_LOOKUP_CACHE = new WeakMap<
+  readonly SpeciesDef[],
+  ReadonlyMap<string, SpeciesDef>
+>();
 
-function buildSpeciesLookup(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
-  if (!content || !Array.isArray(content.species)) {
+function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
+  if (content == null || (typeof content !== 'object' && typeof content !== 'function')) {
     return null;
   }
-  const cached = SPECIES_LOOKUP_CACHE.get(content);
+  const species = content.species;
+  if (!Array.isArray(species)) {
+    return null;
+  }
+  const cached = SPECIES_LOOKUP_CACHE.get(species);
   if (cached !== undefined) {
     return cached;
   }
   const map = new Map<string, SpeciesDef>();
-  for (const sp of content.species) {
-    if (sp != null && typeof sp.id === 'string' && sp.id.length > 0) {
-      map.set(sp.id, sp);
+  const rawLen = species.length;
+  const scanCap =
+    typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.min(Math.floor(rawLen), MAX_ROAMER_SCOUT_SPECIES_ENTRIES)
+      : 0;
+  let canCache =
+    typeof rawLen === 'number' &&
+    Number.isInteger(rawLen) &&
+    rawLen >= 0 &&
+    rawLen <= MAX_ROAMER_SCOUT_SPECIES_ENTRIES &&
+    Object.isFrozen(species);
+  for (let i = 0; i < scanCap; i += 1) {
+    if (canCache) {
+      const elemDesc = Object.getOwnPropertyDescriptor(species, i);
+      if (elemDesc === undefined) {
+        canCache = false;
+        continue;
+      }
+      if (!('value' in elemDesc) || elemDesc.writable || elemDesc.configurable) {
+        canCache = false;
+      }
+    } else if (!Object.prototype.hasOwnProperty.call(species, i)) {
+      continue;
+    }
+    const sp = species[i];
+    if (sp != null && typeof sp === 'object') {
+      if (canCache) {
+        if (!Object.isFrozen(sp)) {
+          canCache = false;
+        } else {
+          const idDesc = Object.getOwnPropertyDescriptor(sp, 'id');
+          if (
+            idDesc === undefined ||
+            !('value' in idDesc) ||
+            idDesc.writable ||
+            idDesc.configurable
+          ) {
+            canCache = false;
+          }
+        }
+      }
+      const id = sp.id;
+      if (typeof id === 'string' && id.length > 0) {
+        map.set(id, sp);
+      }
+    } else {
+      canCache = false;
     }
   }
-  SPECIES_LOOKUP_CACHE.set(content, map);
+  if (canCache) {
+    SPECIES_LOOKUP_CACHE.set(species, map);
+  }
   return map;
+}
+
+function buildSpeciesLookup(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
+  try {
+    return buildSpeciesLookupStrict(content);
+  } catch {
+    return null;
+  }
 }
 
 function fallbackElementForSpeciesId(speciesId: string): ElementId {
@@ -6954,36 +7064,42 @@ function fallbackElementForSpeciesId(speciesId: string): ElementId {
   return 'metal';
 }
 
-function isRoamerTileVisible(
-  pos: Point2D,
-  input: Pick<NearbyRoamerScoutInput, 'width' | 'height' | 'visible' | 'fog' | 'isTileVisible'>,
+function isRoamerTileVisibleSnapshot(
+  rawX: number,
+  rawY: number,
+  x: number,
+  y: number,
+  isTileVisibleFn: ((pos: Point2D) => boolean) | null,
+  gridWidth: number,
+  gridHeight: number,
+  fogGrid: readonly FogState[] | null,
+  fogGridLen: number,
+  visibleGrid: readonly boolean[] | null,
+  visibleGridLen: number,
 ): boolean {
-  if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+  if (isTileVisibleFn !== null) {
+    return isTileVisibleFn({ x: rawX, y: rawY }) === true;
+  }
+  if (x < 0 || y < 0 || x >= gridWidth || y >= gridHeight) {
     return false;
   }
-  if (typeof input.isTileVisible === 'function') {
-    return input.isTileVisible(pos) === true;
-  }
-  const x = Math.floor(pos.x);
-  const y = Math.floor(pos.y);
-  const width =
-    input.width !== undefined && Number.isFinite(input.width) ? Math.floor(input.width) : 0;
-  const gridLen = input.fog?.length ?? input.visible?.length ?? 0;
-  const height =
-    input.height !== undefined && Number.isFinite(input.height)
-      ? Math.floor(input.height)
-      : width > 0
-        ? Math.floor(gridLen / width)
-        : 0;
-  if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= width || y >= height) {
+  const idx = y * gridWidth + x;
+  if (!Number.isSafeInteger(idx) || idx < 0) {
     return false;
   }
-  const idx = y * width + x;
-  if (input.fog !== undefined) {
-    return input.fog[idx] === 'visible';
+  if (fogGrid !== null) {
+    return (
+      idx < fogGridLen &&
+      Object.prototype.hasOwnProperty.call(fogGrid, idx) &&
+      fogGrid[idx] === 'visible'
+    );
   }
-  if (input.visible !== undefined) {
-    return input.visible[idx] === true;
+  if (visibleGrid !== null) {
+    return (
+      idx < visibleGridLen &&
+      Object.prototype.hasOwnProperty.call(visibleGrid, idx) &&
+      visibleGrid[idx] === true
+    );
   }
   return false;
 }
@@ -6992,27 +7108,51 @@ function isSpeciesDiscoveredForScout(
   speciesId: string,
   codex: NearbyRoamerScoutCodexInput | undefined,
 ): boolean {
-  if (!codex || speciesId.length === 0) {
+  if (codex == null || typeof codex !== 'object' || speciesId.length === 0) {
     return false;
   }
   const ids = codex.discoveredSpeciesIds;
   if (ids !== undefined) {
     if (Array.isArray(ids)) {
-      return ids.includes(speciesId);
+      const rawLen = ids.length;
+      const scanCap =
+        typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+          ? Math.min(Math.floor(rawLen), MAX_ROAMER_SCOUT_CODEX_IDS)
+          : 0;
+      for (let i = 0; i < scanCap; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(ids, i)) {
+          continue;
+        }
+        if (ids[i] === speciesId) {
+          return true;
+        }
+      }
+      return false;
     }
-    if (typeof (ids as ReadonlySet<string>).has === 'function') {
-      return (ids as ReadonlySet<string>).has(speciesId);
+    if (ids !== null && typeof ids === 'object') {
+      const hasFn = (ids as ReadonlySet<string>).has;
+      if (typeof hasFn === 'function') {
+        return hasFn.call(ids, speciesId) === true;
+      }
     }
     return false;
   }
   const entries = codex.entries;
   if (
-    entries !== undefined &&
-    entries !== null &&
+    entries != null &&
+    typeof entries === 'object' &&
     Object.prototype.hasOwnProperty.call(entries, speciesId)
   ) {
     const entry = entries[speciesId];
-    return entry !== undefined && (entry.seenCount > 0 || entry.pactedCount > 0);
+    if (entry == null || typeof entry !== 'object') {
+      return false;
+    }
+    const seenCount = entry.seenCount;
+    const pactedCount = entry.pactedCount;
+    return (
+      (typeof seenCount === 'number' && Number.isFinite(seenCount) && seenCount > 0) ||
+      (typeof pactedCount === 'number' && Number.isFinite(pactedCount) && pactedCount > 0)
+    );
   }
   return false;
 }
@@ -7027,171 +7167,376 @@ function isSpeciesDiscoveredForScout(
 export function resolveNearbyRoamerScout(
   input: NearbyRoamerScoutInput,
 ): NearbyRoamerScoutView | null {
-  if (input.phase !== 'explore' || input.modalOpen === true) {
+  if (input == null || typeof input !== 'object') {
     return null;
   }
-  if (!Number.isFinite(input.playerPos.x) || !Number.isFinite(input.playerPos.y)) {
-    return null;
-  }
-  const members = input.party?.members;
-  if (!Array.isArray(members) || members.length === 0) {
-    return null;
-  }
-  let hasAnyLivingAlly = false;
-  for (let i = 0; i < members.length; i += 1) {
-    const m = members[i];
-    if (m != null && Number.isFinite(m.hp) && m.hp > 0) {
+  try {
+    const phase = input.phase;
+    const modalOpen = input.modalOpen;
+    if (phase !== 'explore' || modalOpen === true) {
+      return null;
+    }
+    const playerPos = input.playerPos;
+    if (playerPos == null || typeof playerPos !== 'object') {
+      return null;
+    }
+    const rawPx = playerPos.x;
+    const rawPy = playerPos.y;
+    if (
+      typeof rawPx !== 'number' ||
+      !Number.isFinite(rawPx) ||
+      typeof rawPy !== 'number' ||
+      !Number.isFinite(rawPy)
+    ) {
+      return null;
+    }
+
+    const party = input.party;
+    if (party == null || typeof party !== 'object') {
+      return null;
+    }
+    const members = party.members;
+    if (!Array.isArray(members)) {
+      return null;
+    }
+    const rawMembersLen = members.length;
+    const memberScanCap =
+      typeof rawMembersLen === 'number' && Number.isFinite(rawMembersLen) && rawMembersLen > 0
+        ? Math.min(Math.floor(rawMembersLen), MAX_ROAMER_SCOUT_PARTY_MEMBERS)
+        : 0;
+    if (memberScanCap === 0) {
+      return null;
+    }
+    const rawActiveIndex = party.activeIndex;
+    const safeActiveIndex =
+      typeof rawActiveIndex === 'number' &&
+      Number.isInteger(rawActiveIndex) &&
+      rawActiveIndex >= 0 &&
+      rawActiveIndex < memberScanCap
+        ? rawActiveIndex
+        : -1;
+
+    let hasAnyLivingAlly = false;
+    let activeLiving = false;
+    let activeLivingElement: ElementId | null = null;
+    let firstLivingSlotNumber: number | null = null;
+    let counterForMetal: number | null = null;
+    let counterForWood: number | null = null;
+    let counterForEarth: number | null = null;
+    let counterForWater: number | null = null;
+    let counterForFire: number | null = null;
+
+    for (let i = 0; i < memberScanCap; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(members, i)) {
+        continue;
+      }
+      const m = members[i];
+      if (m == null || typeof m !== 'object') {
+        continue;
+      }
+      const hp = m.hp;
+      if (typeof hp !== 'number' || !Number.isFinite(hp) || hp <= 0) {
+        continue;
+      }
       hasAnyLivingAlly = true;
-      break;
+      const rawEl: unknown = m.element;
+      const safeEl = isValidElementId(rawEl) ? rawEl : null;
+      if (i === safeActiveIndex) {
+        activeLiving = true;
+        activeLivingElement = safeEl;
+      } else {
+        const slotNum = i + 1;
+        if (firstLivingSlotNumber === null) {
+          firstLivingSlotNumber = slotNum;
+        }
+        if (safeEl !== null) {
+          const advTarget = WUXING_ADVANTAGE_TARGET[safeEl];
+          if (advTarget === 'metal' && counterForMetal === null) {
+            counterForMetal = slotNum;
+          } else if (advTarget === 'wood' && counterForWood === null) {
+            counterForWood = slotNum;
+          } else if (advTarget === 'earth' && counterForEarth === null) {
+            counterForEarth = slotNum;
+          } else if (advTarget === 'water' && counterForWater === null) {
+            counterForWater = slotNum;
+          } else if (advTarget === 'fire' && counterForFire === null) {
+            counterForFire = slotNum;
+          }
+        }
+      }
     }
-  }
-  if (!hasAnyLivingAlly) {
-    return null;
-  }
+    if (!hasAnyLivingAlly) {
+      return null;
+    }
 
-  const maxRange =
-    input.maxRange !== undefined && Number.isFinite(input.maxRange)
-      ? Math.max(0, Math.floor(input.maxRange))
-      : DEFAULT_ROAMER_SCOUT_MAX_RANGE;
-  const px = Math.floor(input.playerPos.x);
-  const py = Math.floor(input.playerPos.y);
+    const encounters = input.encounters;
+    if (!Array.isArray(encounters)) {
+      return null;
+    }
+    const rawEncLen = encounters.length;
+    const encScanCap =
+      typeof rawEncLen === 'number' && Number.isFinite(rawEncLen) && rawEncLen > 0
+        ? Math.min(Math.floor(rawEncLen), MAX_ROAMER_SCOUT_ENCOUNTERS)
+        : 0;
+    if (encScanCap === 0) {
+      return null;
+    }
 
-  let bestEnc: RoamerScoutEncounterCandidate | null = null;
-  let bestDist = Number.MAX_SAFE_INTEGER;
-  let bestChasing = false;
+    const rawMaxRange = input.maxRange;
+    const maxRange =
+      typeof rawMaxRange === 'number' && Number.isFinite(rawMaxRange)
+        ? Math.max(0, Math.floor(rawMaxRange))
+        : DEFAULT_ROAMER_SCOUT_MAX_RANGE;
+    const px = Math.floor(rawPx);
+    const py = Math.floor(rawPy);
 
-  const encounters = input.encounters;
-  for (let i = 0; i < encounters.length; i += 1) {
-    const enc = encounters[i];
-    if (!enc || enc.resolved === true) {
-      continue;
+    const rawIsTileVisible = input.isTileVisible;
+    const isTileVisibleFn = typeof rawIsTileVisible === 'function' ? rawIsTileVisible : null;
+    const rawWidth = input.width;
+    const rawHeight = input.height;
+    const rawFog = input.fog;
+    const rawVisible = input.visible;
+
+    let fogGrid: readonly FogState[] | null = null;
+    let fogGridLen = 0;
+    let visibleGrid: readonly boolean[] | null = null;
+    let visibleGridLen = 0;
+    let gridWidth = 0;
+    let gridHeight = 0;
+
+    if (isTileVisibleFn === null) {
+      if (rawFog !== undefined) {
+        if (!Array.isArray(rawFog)) {
+          return null;
+        }
+        fogGrid = rawFog;
+        const rawLen = rawFog.length;
+        fogGridLen =
+          typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+            ? Math.floor(rawLen)
+            : 0;
+      } else if (rawVisible !== undefined) {
+        if (!Array.isArray(rawVisible)) {
+          return null;
+        }
+        visibleGrid = rawVisible;
+        const rawLen = rawVisible.length;
+        visibleGridLen =
+          typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+            ? Math.floor(rawLen)
+            : 0;
+      } else {
+        return null;
+      }
+      gridWidth =
+        typeof rawWidth === 'number' && Number.isFinite(rawWidth) ? Math.floor(rawWidth) : 0;
+      const gridLen = fogGrid !== null ? fogGridLen : visibleGridLen;
+      gridHeight =
+        typeof rawHeight === 'number' && Number.isFinite(rawHeight)
+          ? Math.floor(rawHeight)
+          : gridWidth > 0
+            ? Math.floor(gridLen / gridWidth)
+            : 0;
+      if (gridWidth <= 0 || gridHeight <= 0) {
+        return null;
+      }
     }
-    if (!isRoamerTileVisible(enc.pos, input)) {
-      continue;
-    }
-    const dist = Math.abs(Math.floor(enc.pos.x) - px) + Math.abs(Math.floor(enc.pos.y) - py);
-    if (!Number.isFinite(dist) || dist > maxRange) {
-      continue;
-    }
-    const isChasing = enc.aiState === 'chasing' || enc.chasing === true;
-    const isBetter =
-      bestEnc === null ||
-      (isChasing && !bestChasing) ||
-      (isChasing === bestChasing && dist < bestDist);
-    if (isBetter) {
-      bestEnc = enc;
+
+    let hasBest = false;
+    let bestId = '';
+    let bestSpeciesId = '';
+    let bestRawX = 0;
+    let bestRawY = 0;
+    let bestTier: EncounterTier = 'common';
+    let bestElement: unknown = undefined;
+    let bestDist = Number.MAX_SAFE_INTEGER;
+    let bestChasing = false;
+
+    for (let i = 0; i < encScanCap; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(encounters, i)) {
+        continue;
+      }
+      const enc = encounters[i];
+      if (enc == null || typeof enc !== 'object') {
+        continue;
+      }
+      if (enc.resolved === true) {
+        continue;
+      }
+      const encPos = enc.pos;
+      if (encPos == null || typeof encPos !== 'object') {
+        continue;
+      }
+      const rawEx = encPos.x;
+      const rawEy = encPos.y;
+      if (
+        typeof rawEx !== 'number' ||
+        !Number.isFinite(rawEx) ||
+        typeof rawEy !== 'number' ||
+        !Number.isFinite(rawEy)
+      ) {
+        continue;
+      }
+      const ex = Math.floor(rawEx);
+      const ey = Math.floor(rawEy);
+      if (
+        !isRoamerTileVisibleSnapshot(
+          rawEx,
+          rawEy,
+          ex,
+          ey,
+          isTileVisibleFn,
+          gridWidth,
+          gridHeight,
+          fogGrid,
+          fogGridLen,
+          visibleGrid,
+          visibleGridLen,
+        )
+      ) {
+        continue;
+      }
+      const dist = Math.abs(ex - px) + Math.abs(ey - py);
+      if (!Number.isFinite(dist) || dist > maxRange) {
+        continue;
+      }
+      const aiState = enc.aiState;
+      const isChasing = aiState === 'chasing' || enc.chasing === true;
+      const isBetter =
+        !hasBest ||
+        (isChasing && !bestChasing) ||
+        (isChasing === bestChasing && dist < bestDist);
+      if (!isBetter) {
+        continue;
+      }
+      const rawId = enc.id;
+      const rawSpeciesId = enc.speciesId;
+      if (typeof rawId !== 'string' || typeof rawSpeciesId !== 'string') {
+        continue;
+      }
+      const rawTier = enc.tier;
+      const safeTier: EncounterTier =
+        rawTier === 'boss' || rawTier === 'elite' || rawTier === 'common' ? rawTier : 'common';
+      const rawElement = enc.element;
+
+      hasBest = true;
+      bestId = rawId;
+      bestSpeciesId = rawSpeciesId;
+      bestRawX = rawEx;
+      bestRawY = rawEy;
+      bestTier = safeTier;
+      bestElement = rawElement;
       bestDist = dist;
       bestChasing = isChasing;
     }
-  }
 
-  if (bestEnc === null) {
+    if (!hasBest) {
+      return null;
+    }
+
+    const content = input.content;
+    const codex = input.codex;
+    const speciesLookup = buildSpeciesLookupStrict(content);
+    const speciesDef = speciesLookup?.get(bestSpeciesId);
+    const rawSpeciesElement: unknown =
+      speciesDef != null && typeof speciesDef === 'object' ? speciesDef.element : undefined;
+    const roamerElement: ElementId = isValidElementId(rawSpeciesElement)
+      ? rawSpeciesElement
+      : isValidElementId(bestElement)
+        ? bestElement
+        : fallbackElementForSpeciesId(bestSpeciesId);
+    const discovered = isSpeciesDiscoveredForScout(bestSpeciesId, codex);
+    const rawSpeciesName: unknown =
+      discovered && speciesDef != null && typeof speciesDef === 'object'
+        ? speciesDef.name
+        : undefined;
+    const displayName = discovered
+      ? typeof rawSpeciesName === 'string' && rawSpeciesName.length > 0
+        ? rawSpeciesName
+        : bestSpeciesId.trim().length > 0
+          ? bestSpeciesId
+          : '未知异兽'
+      : '未知异兽';
+    const elementLabel = `${ELEMENT_LABELS[roamerElement]}行`;
+
+    const counterSlotNumber =
+      roamerElement === 'metal'
+        ? counterForMetal
+        : roamerElement === 'wood'
+          ? counterForWood
+          : roamerElement === 'earth'
+            ? counterForEarth
+            : roamerElement === 'water'
+              ? counterForWater
+              : counterForFire;
+
+    const leadCountersRoamer =
+      activeLiving &&
+      activeLivingElement !== null &&
+      WUXING_ADVANTAGE_TARGET[activeLivingElement] === roamerElement;
+    const roamerCountersLead =
+      activeLiving &&
+      activeLivingElement !== null &&
+      WUXING_ADVANTAGE_TARGET[roamerElement] === activeLivingElement;
+
+    let matchup: WuXingRelation;
+    let tone: RoamerScoutTone;
+    let matchupTag: string;
+
+    if (!activeLiving) {
+      matchup = 'neutral';
+      tone = 'danger';
+      matchupTag =
+        counterSlotNumber !== null
+          ? `领队倒下 · 按[${counterSlotNumber}]换克制`
+          : firstLivingSlotNumber !== null
+            ? `领队倒下 · 按[${firstLivingSlotNumber}]换首发`
+            : '领队倒下';
+    } else if (leadCountersRoamer) {
+      matchup = 'advantage';
+      tone = 'advantage';
+      matchupTag = '领队克敌 ▲';
+    } else if (roamerCountersLead) {
+      matchup = 'disadvantage';
+      tone = 'danger';
+      matchupTag =
+        counterSlotNumber !== null ? `遭克 · 按[${counterSlotNumber}]换克制` : '领队遭克 ▼';
+    } else {
+      matchup = 'neutral';
+      tone = 'neutral';
+      matchupTag =
+        counterSlotNumber !== null ? `可按[${counterSlotNumber}]切克制首发` : '五行平势';
+    }
+
+    const isBoss = bestTier === 'boss';
+    const label = isBoss
+      ? `镇守 · ${displayName} · ${elementLabel} · ${matchupTag}`
+      : `${displayName} · ${elementLabel} · ${matchupTag}`;
+
+    return {
+      encounterId: bestId,
+      speciesId: bestSpeciesId,
+      pos: {
+        x: bestRawX === 0 ? 0 : bestRawX,
+        y: bestRawY === 0 ? 0 : bestRawY,
+      },
+      distance: bestDist,
+      tier: bestTier,
+      isBoss,
+      isChasing: bestChasing,
+      discovered,
+      displayName,
+      element: roamerElement,
+      elementLabel,
+      matchup,
+      tone,
+      counterSlotNumber,
+      matchupTag,
+      label,
+    };
+  } catch {
     return null;
   }
-
-  const speciesLookup = buildSpeciesLookup(input.content);
-  const speciesDef = speciesLookup?.get(bestEnc.speciesId);
-  const roamerElement: ElementId =
-    speciesDef?.element ??
-    (getWuXingAdvantageTarget(bestEnc.element) !== undefined
-      ? bestEnc.element!
-      : fallbackElementForSpeciesId(bestEnc.speciesId));
-  const discovered = isSpeciesDiscoveredForScout(bestEnc.speciesId, input.codex);
-  const displayName = discovered
-    ? speciesDef?.name ?? (bestEnc.speciesId.trim().length > 0 ? bestEnc.speciesId : '未知异兽')
-    : '未知异兽';
-  const elementLabel = `${ELEMENT_LABELS[roamerElement]}行`;
-
-  const activeIndex = input.party.activeIndex;
-  const activeMember = members[activeIndex];
-  const activeLiving =
-    activeMember != null && Number.isFinite(activeMember.hp) && activeMember.hp > 0
-      ? activeMember
-      : null;
-
-  let counterSlotNumber: number | null = null;
-  for (let i = 0; i < members.length; i += 1) {
-    if (i === activeIndex) {
-      continue;
-    }
-    const bench = members[i];
-    if (!bench || !Number.isFinite(bench.hp) || bench.hp <= 0) {
-      continue;
-    }
-    if (getWuXingAdvantageTarget(bench.element) === roamerElement) {
-      counterSlotNumber = i + 1;
-      break;
-    }
-  }
-
-  const leadCountersRoamer =
-    activeLiving !== null && getWuXingAdvantageTarget(activeLiving.element) === roamerElement;
-  const roamerCountersLead =
-    activeLiving !== null && getWuXingAdvantageTarget(roamerElement) === activeLiving.element;
-
-  let matchup: WuXingRelation;
-  let tone: RoamerScoutTone;
-  let matchupTag: string;
-
-  if (activeLiving === null) {
-    let firstLivingSlotNumber: number | null = null;
-    for (let i = 0; i < members.length; i += 1) {
-      if (i === activeIndex) {
-        continue;
-      }
-      const bench = members[i];
-      if (bench != null && Number.isFinite(bench.hp) && bench.hp > 0) {
-        firstLivingSlotNumber = i + 1;
-        break;
-      }
-    }
-    matchup = 'neutral';
-    tone = 'danger';
-    matchupTag =
-      counterSlotNumber !== null
-        ? `领队倒下 · 按[${counterSlotNumber}]换克制`
-        : firstLivingSlotNumber !== null
-          ? `领队倒下 · 按[${firstLivingSlotNumber}]换首发`
-          : '领队倒下';
-  } else if (leadCountersRoamer) {
-    matchup = 'advantage';
-    tone = 'advantage';
-    matchupTag = '领队克敌 ▲';
-  } else if (roamerCountersLead) {
-    matchup = 'disadvantage';
-    tone = 'danger';
-    matchupTag =
-      counterSlotNumber !== null ? `遭克 · 按[${counterSlotNumber}]换克制` : '领队遭克 ▼';
-  } else {
-    matchup = 'neutral';
-    tone = 'neutral';
-    matchupTag =
-      counterSlotNumber !== null ? `可按[${counterSlotNumber}]切克制首发` : '五行平势';
-  }
-
-  const isBoss = bestEnc.tier === 'boss';
-  const label = isBoss
-    ? `镇守 · ${displayName} · ${elementLabel} · ${matchupTag}`
-    : `${displayName} · ${elementLabel} · ${matchupTag}`;
-
-  return {
-    encounterId: bestEnc.id,
-    speciesId: bestEnc.speciesId,
-    pos: bestEnc.pos,
-    distance: bestDist,
-    tier: bestEnc.tier,
-    isBoss,
-    isChasing: bestChasing,
-    discovered,
-    displayName,
-    element: roamerElement,
-    elementLabel,
-    matchup,
-    tone,
-    counterSlotNumber,
-    matchupTag,
-    label,
-  };
 }
 
 export interface RoamerScoutPillRectInput {
@@ -7208,6 +7553,117 @@ export interface RoamerScoutPillRectInput {
   readonly hasTopBanner?: boolean;
   readonly hasRelicToast?: boolean;
   readonly hasBottomPromptPill?: boolean;
+  readonly avoidRects?: readonly StageBoxRect[];
+  readonly avoidRectCount?: number;
+}
+
+const MAX_ROAMER_SCOUT_AVOID_RECTS = 16;
+const ROAMER_SCOUT_AVOID_PAD_X = 2;
+const ROAMER_SCOUT_AVOID_PAD_Y = 4;
+const MAX_ROAMER_SCOUT_CAND_YS = MAX_ROAMER_SCOUT_AVOID_RECTS * 2 + 8;
+const SCRATCH_ROAMER_AVOID_COORDS = new Float64Array(MAX_ROAMER_SCOUT_AVOID_RECTS * 4);
+const SCRATCH_ROAMER_CAND_YS = new Float64Array(MAX_ROAMER_SCOUT_CAND_YS);
+const SCRATCH_ROAMER_OVERLAP_METRICS = new Float64Array(2);
+let scratchRoamerAvoidCoordsInUse = false;
+
+function resolveRoamerScoutClampedX(
+  roamerCenterX: number,
+  candidateY: number,
+  pillW: number,
+  minX: number,
+  vw: number,
+): number {
+  const rightLimit = candidateY < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
+  const clampedMaxX = Math.max(minX, rightLimit - pillW);
+  return Math.max(minX, Math.min(clampedMaxX, Math.round(roamerCenterX - pillW * 0.5)));
+}
+
+function roamerScoutOverlapsHud(
+  cx: number,
+  cy: number,
+  pillW: number,
+  pillH: number,
+  hasRelicToast: boolean,
+  toastLeft: number,
+  toastRight: number,
+  toastTop: number,
+  toastBottom: number,
+  hasBottomPromptPill: boolean,
+  promptLeft: number,
+  promptRight: number,
+  promptTop: number,
+  promptBottom: number,
+): boolean {
+  if (
+    hasRelicToast &&
+    cx < toastRight &&
+    cx + pillW > toastLeft &&
+    cy < toastBottom + 4 &&
+    cy + pillH > toastTop - 4
+  ) {
+    return true;
+  }
+  if (
+    hasBottomPromptPill &&
+    cx < promptRight &&
+    cx + pillW > promptLeft &&
+    cy < promptBottom + 4 &&
+    cy + pillH > promptTop - 4
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function computeRectIntersectionArea(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+): number {
+  const ox = Math.min(ax + aw, bx + bw) - Math.max(ax, bx);
+  const oy = Math.min(ay + ah, by + bh) - Math.max(ay, by);
+  return ox > 0 && oy > 0 ? ox * oy : 0;
+}
+
+function computeRoamerAvoidMetricsInto(
+  cx: number,
+  cy: number,
+  pillW: number,
+  pillH: number,
+  coords: Float64Array,
+  validCount: number,
+  outMetrics: Float64Array,
+): void {
+  let hard = 0;
+  let padded = 0;
+  for (let i = 0; i < validCount; i += 1) {
+    const b = i * 4;
+    const ax = coords[b]!;
+    const ay = coords[b + 1]!;
+    const aw = coords[b + 2]!;
+    const ah = coords[b + 3]!;
+    const ox = Math.min(cx + pillW, ax + aw) - Math.max(cx, ax);
+    const oy = Math.min(cy + pillH, ay + ah) - Math.max(cy, ay);
+    if (ox > 0 && oy > 0) {
+      hard += ox * oy;
+    }
+    const pox =
+      Math.min(cx + pillW, ax + aw + ROAMER_SCOUT_AVOID_PAD_X) -
+      Math.max(cx, ax - ROAMER_SCOUT_AVOID_PAD_X);
+    const poy =
+      Math.min(cy + pillH, ay + ah + ROAMER_SCOUT_AVOID_PAD_Y) -
+      Math.max(cy, ay - ROAMER_SCOUT_AVOID_PAD_Y);
+    if (pox > 0 && poy > 0) {
+      padded += pox * poy;
+    }
+  }
+  outMetrics[0] = hard;
+  outMetrics[1] = padded;
 }
 
 /**
@@ -7215,13 +7671,42 @@ export interface RoamerScoutPillRectInput {
  * scouted roamer while strictly clamping clear of the top HUD bar, whisper bar,
  * onboarding coach strip, opaque `.nc-relic-toast` banner, top-right minimap (including
  * `1024×640` compact projection), bottom party strip, contextual stairs/sanctuary prompt
- * pill, and flipped-above encounter status pills.
+ * pill, flipped-above encounter status pills, the scouted roamer's own sprite, and
+ * neighboring world-space encounter status pills (`avoidRects`).
  */
 export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): StageBoxRect {
-  const pillH = Math.max(22, Math.ceil(input.pillHeight ?? 24));
-  const pillW = Math.max(120, Math.ceil(input.pillWidth));
-  const vw = input.viewportWidth ?? VIEWPORT.width;
-  const vh = input.viewportHeight ?? VIEWPORT.height;
+  const pillH =
+    typeof input.pillHeight === 'number' && Number.isFinite(input.pillHeight)
+      ? Math.max(22, Math.ceil(input.pillHeight))
+      : 24;
+  const pillW =
+    typeof input.pillWidth === 'number' && Number.isFinite(input.pillWidth)
+      ? Math.max(120, Math.ceil(input.pillWidth))
+      : 120;
+  const vw =
+    typeof input.viewportWidth === 'number' &&
+    Number.isFinite(input.viewportWidth) &&
+    input.viewportWidth > 0
+      ? input.viewportWidth
+      : VIEWPORT.width;
+  const vh =
+    typeof input.viewportHeight === 'number' &&
+    Number.isFinite(input.viewportHeight) &&
+    input.viewportHeight > 0
+      ? input.viewportHeight
+      : VIEWPORT.height;
+  const safeTileSize =
+    typeof input.tileSize === 'number' && Number.isFinite(input.tileSize) && input.tileSize > 0
+      ? input.tileSize
+      : 52;
+  const safeCenterX =
+    typeof input.roamerCenterX === 'number' && Number.isFinite(input.roamerCenterX)
+      ? input.roamerCenterX
+      : vw * 0.5;
+  const safeCenterY =
+    typeof input.roamerCenterY === 'number' && Number.isFinite(input.roamerCenterY)
+      ? input.roamerCenterY
+      : vh * 0.5;
 
   const playerDirectlySouth =
     input.playerPos.y > input.roamerPos.y &&
@@ -7236,45 +7721,43 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
     : 0;
 
   const desiredY = Math.round(
-    input.roamerCenterY - input.tileSize * 0.5 - statusPillAboveOffset - pillH - 6,
+    safeCenterY - safeTileSize * 0.5 - statusPillAboveOffset - pillH - 6,
   );
   const minY = input.hasTopBanner ? 124 : 96;
   const maxY = Math.max(minY, vh - 166 - pillH);
   let y = Math.max(minY, Math.min(maxY, desiredY));
 
   const minX = VIEWPORT.safePadding;
-  let rightSafeLimit = y < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
-  let maxX = Math.max(minX, rightSafeLimit - pillW);
-  let x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+  let x = resolveRoamerScoutClampedX(safeCenterX, y, pillW, minX, vw);
 
-  if (input.hasRelicToast) {
-    const toastLeft = vw * 0.5 - 226;
-    const toastRight = vw * 0.5 + 226;
-    const toastTop = 56;
-    const toastBottom = 206;
+  const hasRelicToast = input.hasRelicToast === true;
+  const toastLeft = vw * 0.5 - 226;
+  const toastRight = vw * 0.5 + 226;
+  const toastTop = 56;
+  const toastBottom = 206;
+  if (hasRelicToast) {
     if (
       x < toastRight &&
       x + pillW > toastLeft &&
       y < toastBottom + 4 &&
       y + pillH > toastTop - 4
     ) {
-      const belowRoamerY = Math.round(input.roamerCenterY + input.tileSize * 0.5 + 6);
+      const belowRoamerY = Math.round(safeCenterY + safeTileSize * 0.5 + 6);
       const candidateY =
         !input.hasStatusPill && !playerDirectlySouth && belowRoamerY >= 210
           ? belowRoamerY
           : 210;
       y = Math.min(maxY, Math.max(210, candidateY));
-      rightSafeLimit = y < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
-      maxX = Math.max(minX, rightSafeLimit - pillW);
-      x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+      x = resolveRoamerScoutClampedX(safeCenterX, y, pillW, minX, vw);
     }
   }
 
-  if (input.hasBottomPromptPill) {
-    const promptTop = 471;
-    const promptBottom = 501;
-    const promptLeft = vw * 0.5 - 220;
-    const promptRight = vw * 0.5 + 220;
+  const hasBottomPromptPill = input.hasBottomPromptPill === true;
+  const promptTop = 471;
+  const promptBottom = 501;
+  const promptLeft = vw * 0.5 - 220;
+  const promptRight = vw * 0.5 + 220;
+  if (hasBottomPromptPill) {
     if (
       x < promptRight &&
       x + pillW > promptLeft &&
@@ -7282,8 +7765,394 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
       y + pillH > promptTop - 4
     ) {
       const promptSafeMinY =
-        input.hasRelicToast && x < vw * 0.5 + 226 && x + pillW > vw * 0.5 - 226 ? 210 : minY;
+        hasRelicToast && x < toastRight && x + pillW > toastLeft ? 210 : minY;
       y = Math.max(promptSafeMinY, promptTop - pillH - 6);
+      x = resolveRoamerScoutClampedX(safeCenterX, y, pillW, minX, vw);
+    }
+  }
+
+  // [QA-Vis-ExploreRoamerPillOverlap]: Shift clear of nearby world-space encounter status
+  // pills (`追击 · 距N` / `镇守`) without covering the scouted roamer's sprite or violating
+  // top/bottom/minimap/toast/prompt bounds, using zero inner closures or per-candidate objects.
+  const rawAvoidRects = input.avoidRects;
+  if (rawAvoidRects !== undefined && rawAvoidRects !== null) {
+    let rawLen: unknown = 0;
+    let isArr = false;
+    try {
+      if (Array.isArray(rawAvoidRects)) {
+        isArr = true;
+        rawLen = rawAvoidRects.length;
+      }
+    } catch {
+      isArr = false;
+    }
+    const safeArrLen =
+      isArr && typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+        ? Math.floor(rawLen)
+        : 0;
+    const rawLimit = input.avoidRectCount;
+    const requestedLen =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+        ? Math.max(0, Math.floor(rawLimit))
+        : safeArrLen;
+    const scanLimit = Math.min(safeArrLen, requestedLen, MAX_ROAMER_SCOUT_AVOID_RECTS);
+
+    if (scanLimit > 0) {
+      const useScratch = !scratchRoamerAvoidCoordsInUse;
+      const coords = useScratch
+        ? SCRATCH_ROAMER_AVOID_COORDS
+        : new Float64Array(scanLimit * 4);
+      const candYs = useScratch
+        ? SCRATCH_ROAMER_CAND_YS
+        : new Float64Array(MAX_ROAMER_SCOUT_CAND_YS);
+      const metricsBuf = useScratch
+        ? SCRATCH_ROAMER_OVERLAP_METRICS
+        : new Float64Array(2);
+      if (useScratch) {
+        scratchRoamerAvoidCoordsInUse = true;
+      }
+      try {
+        let validCount = 0;
+        let clusterMinY = Number.POSITIVE_INFINITY;
+        let clusterMaxY = Number.NEGATIVE_INFINITY;
+        for (let i = 0; i < scanLimit; i += 1) {
+          let hasOwn = false;
+          try {
+            hasOwn = Object.prototype.hasOwnProperty.call(rawAvoidRects, i);
+          } catch {
+            continue;
+          }
+          if (!hasOwn) {
+            continue;
+          }
+          let entry: unknown;
+          try {
+            entry = rawAvoidRects[i];
+          } catch {
+            continue;
+          }
+          if (entry === null || typeof entry !== 'object') {
+            continue;
+          }
+          let ax: unknown;
+          let ay: unknown;
+          let aw: unknown;
+          let ah: unknown;
+          try {
+            const r = entry as StageBoxRect;
+            ax = r.x;
+            ay = r.y;
+            aw = r.width;
+            ah = r.height;
+          } catch {
+            continue;
+          }
+          if (
+            typeof ax !== 'number' ||
+            typeof ay !== 'number' ||
+            typeof aw !== 'number' ||
+            typeof ah !== 'number' ||
+            !Number.isFinite(ax) ||
+            !Number.isFinite(ay) ||
+            !Number.isFinite(aw) ||
+            !Number.isFinite(ah) ||
+            aw <= 0 ||
+            ah <= 0
+          ) {
+            continue;
+          }
+          const baseIdx = validCount * 4;
+          coords[baseIdx] = ax;
+          coords[baseIdx + 1] = ay;
+          coords[baseIdx + 2] = aw;
+          coords[baseIdx + 3] = ah;
+          validCount += 1;
+          if (ay < clusterMinY) clusterMinY = ay;
+          if (ay + ah > clusterMaxY) clusterMaxY = ay + ah;
+        }
+
+        if (validCount > 0) {
+          computeRoamerAvoidMetricsInto(x, y, pillW, pillH, coords, validCount, metricsBuf);
+          const baseHard = metricsBuf[0]!;
+          const basePadded = metricsBuf[1]!;
+          if (basePadded > 0) {
+            const spriteX = safeCenterX - safeTileSize * 0.5;
+            const spriteY = safeCenterY - safeTileSize * 0.5;
+            const spriteH = playerDirectlySouth ? safeTileSize * 2 : safeTileSize;
+            const baseX = x;
+            const baseY = y;
+            let bestX = x;
+            let bestY = y;
+            let bestHudPenalty = roamerScoutOverlapsHud(
+              x,
+              y,
+              pillW,
+              pillH,
+              hasRelicToast,
+              toastLeft,
+              toastRight,
+              toastTop,
+              toastBottom,
+              hasBottomPromptPill,
+              promptLeft,
+              promptRight,
+              promptTop,
+              promptBottom,
+            )
+              ? 1
+              : 0;
+            let bestHard = baseHard;
+            let bestSpriteHard = computeRectIntersectionArea(
+              x,
+              y,
+              pillW,
+              pillH,
+              spriteX,
+              spriteY,
+              safeTileSize,
+              spriteH,
+            );
+            let bestPadded = basePadded;
+            let bestSpritePadded = computeRectIntersectionArea(
+              x,
+              y,
+              pillW,
+              pillH,
+              spriteX,
+              spriteY - ROAMER_SCOUT_AVOID_PAD_Y,
+              safeTileSize,
+              spriteH + ROAMER_SCOUT_AVOID_PAD_Y * 2,
+            );
+            let bestDist = 0;
+            const softOnlyBaseline = baseHard === 0 && bestSpriteHard === 0;
+
+            let candCount = 0;
+            for (let i = 0; i < validCount; i += 1) {
+              const b = i * 4;
+              const ay = coords[b + 1]!;
+              const ah = coords[b + 3]!;
+              candYs[candCount] = Math.floor(ay) - pillH - ROAMER_SCOUT_AVOID_PAD_Y;
+              candCount += 1;
+              candYs[candCount] = Math.ceil(ay + ah) + ROAMER_SCOUT_AVOID_PAD_Y;
+              candCount += 1;
+            }
+            candYs[candCount] = Math.floor(clusterMinY) - pillH - ROAMER_SCOUT_AVOID_PAD_Y;
+            candCount += 1;
+            candYs[candCount] = Math.ceil(clusterMaxY) + ROAMER_SCOUT_AVOID_PAD_Y;
+            candCount += 1;
+            candYs[candCount] = Math.round(safeCenterY + safeTileSize * 0.5 + 6);
+            candCount += 1;
+            if (hasRelicToast) {
+              candYs[candCount] = toastBottom + 4;
+              candCount += 1;
+            }
+            if (hasBottomPromptPill) {
+              candYs[candCount] = promptTop - pillH - 6;
+              candCount += 1;
+            }
+            if (!softOnlyBaseline) {
+              if (playerDirectlySouth) {
+                candYs[candCount] = Math.round(safeCenterY + safeTileSize * 1.5 + 6);
+                candCount += 1;
+              }
+              candYs[candCount] = minY;
+              candCount += 1;
+              candYs[candCount] = maxY;
+              candCount += 1;
+            }
+
+            for (let ci = 0; ci < candCount; ci += 1) {
+              const candY = Math.max(minY, Math.min(maxY, Math.round(candYs[ci]!)));
+              if (softOnlyBaseline && Math.abs(candY - baseY) > safeTileSize) {
+                continue;
+              }
+              const candX = resolveRoamerScoutClampedX(safeCenterX, candY, pillW, minX, vw);
+              const hudPenalty = roamerScoutOverlapsHud(
+                candX,
+                candY,
+                pillW,
+                pillH,
+                hasRelicToast,
+                toastLeft,
+                toastRight,
+                toastTop,
+                toastBottom,
+                hasBottomPromptPill,
+                promptLeft,
+                promptRight,
+                promptTop,
+                promptBottom,
+              )
+                ? 1
+                : 0;
+              if (hudPenalty > bestHudPenalty) {
+                continue;
+              }
+              computeRoamerAvoidMetricsInto(
+                candX,
+                candY,
+                pillW,
+                pillH,
+                coords,
+                validCount,
+                metricsBuf,
+              );
+              const candHard = metricsBuf[0]!;
+              const candPadded = metricsBuf[1]!;
+              const candSpriteHard = computeRectIntersectionArea(
+                candX,
+                candY,
+                pillW,
+                pillH,
+                spriteX,
+                spriteY,
+                safeTileSize,
+                spriteH,
+              );
+              const candSpritePadded = computeRectIntersectionArea(
+                candX,
+                candY,
+                pillW,
+                pillH,
+                spriteX,
+                spriteY - ROAMER_SCOUT_AVOID_PAD_Y,
+                safeTileSize,
+                spriteH + ROAMER_SCOUT_AVOID_PAD_Y * 2,
+              );
+              const candDist = Math.abs(candY - baseY) + Math.abs(candX - baseX);
+              let isBetter = false;
+              if (hudPenalty !== bestHudPenalty) {
+                isBetter = hudPenalty < bestHudPenalty;
+              } else if (candHard !== bestHard) {
+                isBetter = candHard < bestHard;
+              } else if (candSpriteHard !== bestSpriteHard) {
+                isBetter = candSpriteHard < bestSpriteHard;
+              } else if (candPadded !== bestPadded) {
+                isBetter = candPadded < bestPadded;
+              } else if (candSpritePadded !== bestSpritePadded) {
+                isBetter = candSpritePadded < bestSpritePadded;
+              } else if (candDist !== bestDist) {
+                isBetter = candDist < bestDist;
+              } else {
+                isBetter = candY < bestY;
+              }
+              if (isBetter) {
+                bestX = candX;
+                bestY = candY;
+                bestHudPenalty = hudPenalty;
+                bestHard = candHard;
+                bestSpriteHard = candSpriteHard;
+                bestPadded = candPadded;
+                bestSpritePadded = candSpritePadded;
+                bestDist = candDist;
+              }
+            }
+
+            // Bounded horizontal escape if all vertical candidates still hard-collide.
+            if (bestHard > 0 || bestSpriteHard > 0) {
+              const horizY = baseY;
+              const horizRightLimit = horizY < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
+              const horizMaxX = Math.max(minX, horizRightLimit - pillW);
+              for (let i = 0; i < validCount; i += 1) {
+                const b = i * 4;
+                const ax = coords[b]!;
+                const aw = coords[b + 2]!;
+                for (let side = 0; side < 2; side += 1) {
+                  const rawCandX =
+                    side === 0
+                      ? Math.ceil(ax + aw) + ROAMER_SCOUT_AVOID_PAD_X
+                      : Math.floor(ax) - pillW - ROAMER_SCOUT_AVOID_PAD_X;
+                  const candX = Math.max(minX, Math.min(horizMaxX, rawCandX));
+                  const hudPenalty = roamerScoutOverlapsHud(
+                    candX,
+                    horizY,
+                    pillW,
+                    pillH,
+                    hasRelicToast,
+                    toastLeft,
+                    toastRight,
+                    toastTop,
+                    toastBottom,
+                    hasBottomPromptPill,
+                    promptLeft,
+                    promptRight,
+                    promptTop,
+                    promptBottom,
+                  )
+                    ? 1
+                    : 0;
+                  if (hudPenalty > bestHudPenalty) {
+                    continue;
+                  }
+                  computeRoamerAvoidMetricsInto(
+                    candX,
+                    horizY,
+                    pillW,
+                    pillH,
+                    coords,
+                    validCount,
+                    metricsBuf,
+                  );
+                  const candHard = metricsBuf[0]!;
+                  const candPadded = metricsBuf[1]!;
+                  const candSpriteHard = computeRectIntersectionArea(
+                    candX,
+                    horizY,
+                    pillW,
+                    pillH,
+                    spriteX,
+                    spriteY,
+                    safeTileSize,
+                    spriteH,
+                  );
+                  const candSpritePadded = computeRectIntersectionArea(
+                    candX,
+                    horizY,
+                    pillW,
+                    pillH,
+                    spriteX,
+                    spriteY - ROAMER_SCOUT_AVOID_PAD_Y,
+                    safeTileSize,
+                    spriteH + ROAMER_SCOUT_AVOID_PAD_Y * 2,
+                  );
+                  const candDist = Math.abs(horizY - baseY) + Math.abs(candX - baseX);
+                  let isBetter = false;
+                  if (hudPenalty !== bestHudPenalty) {
+                    isBetter = hudPenalty < bestHudPenalty;
+                  } else if (candHard !== bestHard) {
+                    isBetter = candHard < bestHard;
+                  } else if (candSpriteHard !== bestSpriteHard) {
+                    isBetter = candSpriteHard < bestSpriteHard;
+                  } else if (candPadded !== bestPadded) {
+                    isBetter = candPadded < bestPadded;
+                  } else if (candSpritePadded !== bestSpritePadded) {
+                    isBetter = candSpritePadded < bestSpritePadded;
+                  } else if (candDist !== bestDist) {
+                    isBetter = candDist < bestDist;
+                  }
+                  if (isBetter) {
+                    bestX = candX;
+                    bestY = horizY;
+                    bestHudPenalty = hudPenalty;
+                    bestHard = candHard;
+                    bestSpriteHard = candSpriteHard;
+                    bestPadded = candPadded;
+                    bestSpritePadded = candSpritePadded;
+                    bestDist = candDist;
+                  }
+                }
+              }
+            }
+
+            x = bestX;
+            y = bestY;
+          }
+        }
+      } finally {
+        if (useScratch) {
+          scratchRoamerAvoidCoordsInUse = false;
+        }
+      }
     }
   }
 

@@ -17734,7 +17734,9 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(hpReads.e0Uid, `[${pathMode}] e0.uid`).toBeLessThanOrEqual(1);
     }
 
-    // Infinity enemy HP parity vs projectRunStateToViewModel
+    // Infinity enemy & party HP parity vs projectRunStateToViewModel (including live pactBonusBp affix on Infinity active ally!)
+    const pactBonusAffix = CONTENT_PACK.affixes.find((a) => (a.statMod?.pactBonusBp ?? 0) > 0);
+    expect(pactBonusAffix).toBeDefined();
     const infEnemyState = {
       ...seedRun,
       phase: 'battle' as const,
@@ -17742,7 +17744,9 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       party: {
         ...seedRun.party,
         members: seedRun.party.members.map((m, idx) =>
-          idx === 0 ? { ...m, clan: spB.clan, hp: Number.POSITIVE_INFINITY } : m,
+          idx === 0
+            ? { ...m, clan: spB.clan, hp: Number.POSITIVE_INFINITY, affixes: [pactBonusAffix!.id] }
+            : m,
         ),
       },
       battle: {
@@ -17751,9 +17755,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         isBoss: false,
         enemies: [
           { ...baseEnemy, uid: 'foe-inf', speciesId: spA.id, name: spA.name, hp: Number.POSITIVE_INFINITY },
+          { ...baseEnemy, uid: 'foe-front', speciesId: spA.id, name: spA.name, row: 'front' as const, hp: 50 },
           { ...baseEnemy, uid: 'foe-ok', speciesId: spB.id, name: spB.name, clan: spB.clan, element: spB.element, row: 'back' as const, hp: 50 },
         ],
-        pactTargetUid: '',
+        pactTargetUid: 'foe-front',
         pactFactors: {
           weakness: 1,
           sameClanCount: 0,
@@ -17766,9 +17771,13 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         log: [],
       },
     } as unknown as RunState;
-    const infVm = projectRunStateToViewModel(infEnemyState, { content: CONTENT_PACK });
+    const infVm = projectRunStateToViewModel(infEnemyState, { content: CONTENT_PACK, selectedTargetIndex: 2 });
+    const infVmBonusPct = infVm.battle?.binding?.breakdown.relicAffixBonusPct ?? 0;
+    expect(infVmBonusPct).toBe(0);
+    expect(infVm.battle?.binding?.chancePct).not.toBeNull();
     const infDom: DomSnapshot = {
       ...makeBaseDom(2, infVm.battle?.binding?.targetName ?? spB.name, infVm.battle?.binding?.chancePct ?? null, 'hidden'),
+      bindingBonusPct: infVmBonusPct !== 0 ? infVmBonusPct : null,
       partySlots: infEnemyState.party.members.map((m, idx) => ({
         index: idx,
         empty: false,
@@ -17780,7 +17789,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       })),
     };
     expect(
-      verifyDomMatchesShadow(infDom, infEnemyState, { checkCoords: false, checkBindingChance: true }),
+      verifyDomMatchesShadow(infDom, infEnemyState, { checkCoords: false, checkBindingChance: true, selectedTargetIndex: 2 }),
     ).toEqual([]);
 
     // 1b. [R59-1][P1] resolveBattleTargetPactUnlockState bilateral parity on untrimmed bossUid + sparse array cap
@@ -17867,34 +17876,32 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       longTasksMaxMs: 0,
       ...overrides,
     });
-    expect(
-      validateBattleEntries(
-        [
-          {
-            runLabel: 'r59-subms-both',
-            motion: 'normal',
-            framePacing: { medianMs: 16.67, effectiveHz: 60 },
-            battleEntries: [makeSubMsEntry({ segmentMedianMs: 0.25 }) as never],
-          },
-        ],
-        'normal',
-        { requireCanonical60Hz: true },
-      ).length,
-    ).toBeGreaterThan(0);
-    expect(
-      validateBattleEntries(
-        [
-          {
-            runLabel: 'r59-subms-own',
-            motion: 'normal',
-            framePacing: { medianMs: 16.67, effectiveHz: 60 },
-            battleEntries: [makeSubMsEntry({ segmentMedianMs: 16.67, segmentEffectiveHz: 60 }) as never],
-          },
-        ],
-        'normal',
-        { requireCanonical60Hz: true },
-      ).length,
-    ).toBeGreaterThan(0);
+    const subMsBothErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r59-subms-both',
+          motion: 'normal',
+          framePacing: { medianMs: 16.67, effectiveHz: 60 },
+          battleEntries: [makeSubMsEntry({ segmentMedianMs: 0.25 }) as never],
+        },
+      ],
+      'normal',
+      { requireCanonical60Hz: true },
+    );
+    expect(subMsBothErrs.some((e) => /invalid segmentMedianMs=0\.25/.test(e))).toBe(true);
+    const subMsOwnErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r59-subms-own',
+          motion: 'normal',
+          framePacing: { medianMs: 16.67, effectiveHz: 60 },
+          battleEntries: [makeSubMsEntry({ segmentMedianMs: 16.67, segmentEffectiveHz: 60 }) as never],
+        },
+      ],
+      'normal',
+      { requireCanonical60Hz: true },
+    );
+    expect(subMsOwnErrs.some((e) => /unmeasured 0Hz frame pacing/.test(e))).toBe(true);
     const aggSubMs = aggregateProbeTelemetry([
       {
         errors: [],
@@ -17931,20 +17938,21 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         battleEntries: [makeSubMsEntry({}) as never],
       },
     ]);
+    const aggSubMsErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r59-agg-subms',
+          motion: 'normal',
+          framePacing: aggSubMs.framePacing,
+          battleEntries: aggSubMs.battleEntries,
+        },
+      ],
+      'normal',
+      { requireCanonical60Hz: true },
+    );
     expect(
-      validateBattleEntries(
-        [
-          {
-            runLabel: 'r59-agg-subms',
-            motion: 'normal',
-            framePacing: aggSubMs.framePacing,
-            battleEntries: aggSubMs.battleEntries,
-          },
-        ],
-        'normal',
-        { requireCanonical60Hz: true },
-      ).length,
-    ).toBeGreaterThan(0);
+      aggSubMsErrs.some((e) => /invalid\/unmeasured run framePacing medianMs|invalid segmentMedianMs/.test(e)),
+    ).toBe(true);
 
     // 3. [R59-4][P2] 1F Courtyard Hearths: standing on a 'dim' 1F hearth MUST emit interact
     const f1Run = createShadowRun(42, 5);
@@ -18024,11 +18032,12 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       decideExploreAction(lockedStairsHearthRun, { stepsOnFloor: 1, battlesOnFloor: 0 }).reason,
     ).not.toBe('kindle_1f_courtyard_hearth');
 
-    // (1b) Standing on unkindlable dim hearths (empty id, emberRadius<1, kindledRadius<=emberRadius, index>=3)
+    // (1b) Standing on unkindlable dim hearths (empty id, kindledRadius<=emberRadius, index>=3)
+    //      cross-checked bilaterally against live `step(badRun, { type: 'interact' })`!
     const walkPos = { ...validHearthTemplate.pos };
     for (const badHearths of [
       [{ ...validHearthTemplate, id: '', pos: walkPos, state: 'dim' as const }],
-      [{ ...validHearthTemplate, emberRadius: 0, pos: walkPos, state: 'dim' as const }],
+      [{ ...validHearthTemplate, emberRadius: 5, kindledRadius: 2, pos: walkPos, state: 'dim' as const }],
       [{ ...validHearthTemplate, emberRadius: 3, kindledRadius: 3, pos: walkPos, state: 'dim' as const }],
       [
         { ...validHearthTemplate, id: 'h0', pos: { x: 1, y: 1 }, state: 'embers' as const },
@@ -18042,10 +18051,31 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         dungeon: { ...seedRun.dungeon, playerPos: { ...walkPos } },
         floorTheme: { ruleId: 'standard_lantern', turn: 1, courtyardHearths: badHearths },
       };
+      const engineAfterBad = stepShadow(badRun, { type: 'interact' });
+      expect(engineAfterBad.lastEvents.some((ev) => ev.type === 'courtyard_hearth_kindled')).toBe(false);
       expect(
         decideExploreAction(badRun, { stepsOnFloor: 1, battlesOnFloor: 0 }).reason,
       ).not.toBe('kindle_1f_courtyard_hearth');
     }
+    // Bilateral check with Batch 11Z 7602b54b `snapshotSafeCourtyardHearths`: `emberRadius: 0` defaults
+    // to 2 (< kindledRadius 5) so live `step()` DOES kindle it, and `decideExploreAction` agrees!
+    const defaultEmberRun: RunState = {
+      ...seedRun,
+      dungeon: { ...seedRun.dungeon, playerPos: { ...walkPos } },
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 1,
+        courtyardHearths: [{ ...validHearthTemplate, emberRadius: 0, kindledRadius: 5, pos: walkPos, state: 'dim' }],
+      },
+    };
+    expect(
+      stepShadow(defaultEmberRun, { type: 'interact' }).lastEvents.some(
+        (ev) => ev.type === 'courtyard_hearth_kindled',
+      ),
+    ).toBe(true);
+    expect(
+      decideExploreAction(defaultEmberRun, { stepsOnFloor: 1, battlesOnFloor: 0 }).reason,
+    ).toBe('kindle_1f_courtyard_hearth');
 
     // (1c) Single-read floorTheme getter & zero-turns kindled rejection in shouldCaptureCourtyardHearthKindledShot
     let ftReads = 0;
@@ -18526,7 +18556,16 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const corruptZeroSegWithBattle: ProbeTelemetrySegment = {
       ...healthySeg,
       rawFrames: { gameplayFrameDeltas: [], bootFrameDeltas: [] },
-      framePacing: { ...healthySeg.framePacing, totalFrames: 0, medianMs: 0, effectiveHz: 0 },
+      framePacing: {
+        ...healthySeg.framePacing,
+        totalFrames: 0,
+        medianMs: 0,
+        effectiveHz: 0,
+        maxFrameMs: 0,
+        p95Ms: 0,
+        p99Ms: 0,
+        maxExcessOverMedianMs: 0,
+      },
       battleEntries: [
         {
           battleIndex: 1, floor: 1, isBoss: false, speciesId: spA.id,
@@ -18539,68 +18578,64 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     };
     const mergedZeroSeg = aggregateProbeTelemetry([healthySeg, corruptZeroSegWithBattle]);
     expect(mergedZeroSeg.battleEntries[0]?.segmentEffectiveHz).toBe(0);
-    expect(
-      validateBattleEntries(
-        [{ runLabel: 'r60-zero-seg', motion: 'normal', framePacing: mergedZeroSeg.framePacing, battleEntries: mergedZeroSeg.battleEntries }],
-        'normal',
-        { requireCanonical60Hz: true },
-      ).length,
-    ).toBeGreaterThan(0);
-    expect(
-      validateBattleEntries(
-        [
-          {
-            runLabel: 'r60-subms-run-fp',
-            motion: 'normal',
-            framePacing: { medianMs: 0.25, effectiveHz: 60 },
-            battleEntries: [
-              {
-                ...corruptZeroSegWithBattle.battleEntries[0]!,
-                segmentMedianMs: 16.67,
-                segmentEffectiveHz: 60,
-              },
-            ],
-          },
-        ],
-        'normal',
-        { requireCanonical60Hz: true },
-      ).length,
-    ).toBeGreaterThan(0);
+    const zeroSegErrs = validateBattleEntries(
+      [{ runLabel: 'r60-zero-seg', motion: 'normal', framePacing: mergedZeroSeg.framePacing, battleEntries: mergedZeroSeg.battleEntries }],
+      'normal',
+      { requireCanonical60Hz: true },
+    );
+    expect(zeroSegErrs.some((e) => /invalid segmentEffectiveHz=0/.test(e))).toBe(true);
+    const subMsRunFpErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r60-subms-run-fp',
+          motion: 'normal',
+          framePacing: { medianMs: 0.25, effectiveHz: 60 },
+          battleEntries: [
+            {
+              ...corruptZeroSegWithBattle.battleEntries[0]!,
+              segmentMedianMs: 16.67,
+              segmentEffectiveHz: 60,
+            },
+          ],
+        },
+      ],
+      'normal',
+      { requireCanonical60Hz: true },
+    );
+    expect(subMsRunFpErrs.some((e) => /invalid\/unmeasured run framePacing medianMs=0\.25/.test(e))).toBe(true);
     // [R60-R2-3][P2] Explicit corrupt run.framePacing.effectiveHz <= 0 / NaN MUST fail closed
-    expect(
-      validateBattleEntries(
-        [
-          {
-            runLabel: 'r60-zero-run-hz',
-            motion: 'normal',
-            framePacing: { medianMs: 16.67, effectiveHz: 0 },
-            battleEntries: [
-              {
-                ...corruptZeroSegWithBattle.battleEntries[0]!,
-                segmentMedianMs: 16.67,
-                segmentEffectiveHz: 60,
-              },
-            ],
-          },
-        ],
-        'normal',
-        { requireCanonical60Hz: true },
-      ).length,
-    ).toBeGreaterThan(0);
-    expect(
-      validateBattleEntries(
-        [
-          {
-            runLabel: 'r60-zero-run-hz-noncanon',
-            motion: 'normal',
-            framePacing: { medianMs: 41.7, effectiveHz: 0 },
-            battleEntries: [],
-          },
-        ],
-        'normal',
-        { requireCanonical60Hz: false },
-      ).length,
-    ).toBeGreaterThan(0);
+    const zeroRunHzErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r60-zero-run-hz',
+          motion: 'normal',
+          framePacing: { medianMs: 16.67, effectiveHz: 0 },
+          battleEntries: [
+            {
+              ...corruptZeroSegWithBattle.battleEntries[0]!,
+              segmentMedianMs: 16.67,
+              segmentEffectiveHz: 60,
+            },
+          ],
+        },
+      ],
+      'normal',
+      { requireCanonical60Hz: true },
+    );
+    expect(zeroRunHzErrs.some((e) => /invalid run framePacing effectiveHz=0/.test(e))).toBe(true);
+    const zeroRunHzNonCanonErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r60-zero-run-hz-noncanon',
+          motion: 'normal',
+          framePacing: { medianMs: 41.7, effectiveHz: 0 },
+          battleEntries: [],
+        },
+      ],
+      'normal',
+      { requireCanonical60Hz: false },
+    );
+    expect(zeroRunHzNonCanonErrs.some((e) => /invalid run framePacing effectiveHz=0/.test(e))).toBe(true);
 
     // 5. [R60-6][P1] docs/PLAYTEST.md synced through Batch 11O-11V with live 1F hearth verification
     const r53PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
@@ -18610,5 +18645,465 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r53PlaytestMd).toContain('cc44ddf4');
     expect(r53PlaytestMd).toContain('courtyard-hearth-kindled');
     expect(r53PlaytestMd).toContain('#42');
+  });
+
+  it('Case #43 (R54): Red-Team R61 4-class closures ([R61-1] R69-B8V <=46px codex grid padding reserve, [R61-2] activeMember Infinity/missing activeIndex & sparse party cap, [R61-3] low-Hz segmentEffectiveHz without segmentMedianMs, [R61-4] forged 1-seg/multi-seg framePacing & boot-mask bypass, [R61-6] PLAYTEST.md Batch 11W-12A sync & shots=ON caliber guard)', () => {
+    const seedRun = createShadowRun(42, 5);
+    const spA = CONTENT_PACK.species[0]!;
+    const spB = CONTENT_PACK.species[1]!;
+
+    // 1. [R61-1][P1] codex_grid_overflow_cue_missing MUST match R69-B8V R2 (`codexModal.ts:1762-1791`)
+    //    <=46px permanent padding-bottom reserve gate using `firstElementChild` (both flat & sectioned)
+    const runCodexReserveProbe = (opts: {
+      readonly scrollHeight: number;
+      readonly clientHeight: number;
+      readonly scrollTop?: number;
+      readonly paneBottom: number;
+      readonly gridBottom: number;
+      readonly gridClassName?: string;
+      readonly hasMoreClass: boolean;
+      readonly cueHidden: boolean;
+    }) => {
+      const cueEl = {
+        hidden: opts.cueHidden,
+        textContent: '↓ 下滑浏览更多夜兽',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 120, right: 460, top: 470, bottom: 496, width: 340, height: 26 }),
+      };
+      const gridChild = {
+        className: opts.gridClassName ?? 'nc-codex-grid',
+        getBoundingClientRect: () => ({
+          left: 100,
+          right: 520,
+          top: 100,
+          bottom: opts.gridBottom,
+          width: 420,
+          height: Math.max(0, opts.gridBottom - 100),
+        }),
+      };
+      const paneEl = {
+        hidden: false,
+        clientHeight: opts.clientHeight,
+        scrollHeight: opts.scrollHeight,
+        scrollTop: opts.scrollTop ?? 0,
+        firstElementChild: gridChild,
+        closest: () => null,
+        querySelector: () => gridChild,
+        getBoundingClientRect: () => ({
+          left: 100,
+          right: 520,
+          top: 100,
+          bottom: opts.paneBottom,
+          width: 420,
+          height: opts.paneBottom - 100,
+        }),
+      };
+      const wrapEl = {
+        hidden: false,
+        classList: {
+          contains: (cls: string) =>
+            cls === 'nc-codex-grid-wrap--has-more-below' ? opts.hasMoreClass : false,
+        },
+        closest: () => null,
+        querySelector: (sel: string) => {
+          if (sel === '.nc-codex-grid-pane') return paneEl;
+          if (sel === '.nc-codex-grid-scroll-cue') return cueEl;
+          return null;
+        },
+        getBoundingClientRect: () => ({
+          left: 100,
+          right: 520,
+          top: 100,
+          bottom: opts.paneBottom,
+          width: 420,
+          height: opts.paneBottom - 100,
+        }),
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        body: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-codex-grid-wrap') return wrapEl;
+          if (sel === '.nc-codex-grid-pane') return paneEl;
+          if (sel === '.nc-codex-grid-scroll-cue') return cueEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', overflowX: 'visible' }),
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (win.__ncPlaytestProbe as { readUiLayoutOverflows: () => readonly { kind: string }[] }).readUiLayoutOverflows();
+    };
+    // Padding-only band (maxScroll = 30 <= 46, gridBottom=484 <= paneBottom+4=504): cue intentionally hidden -> 0 violations!
+    expect(
+      runCodexReserveProbe({
+        clientHeight: 400,
+        scrollHeight: 430,
+        paneBottom: 500,
+        gridBottom: 484,
+        hasMoreClass: false,
+        cueHidden: true,
+      }).some((s) => s.kind === 'codex_grid_overflow_cue_missing'),
+    ).toBe(false);
+    // Real content overflow inside <=46px band (sectioned mode `.nc-codex-sections`, gridBottom=520 > 504): missing cue -> MUST flag!
+    expect(
+      runCodexReserveProbe({
+        clientHeight: 400,
+        scrollHeight: 430,
+        paneBottom: 500,
+        gridBottom: 520,
+        gridClassName: 'nc-codex-sections',
+        hasMoreClass: false,
+        cueHidden: true,
+      }).some((s) => s.kind === 'codex_grid_overflow_cue_missing'),
+    ).toBe(true);
+
+    // 2. [R61-2][P1] verifyDomMatchesShadow sparse party.members cap (<=64), single-read member.hp,
+    //    and strict missing activeIndex (no `?? 0` fallback when member[0] holds pactBonusBp affix)
+    const pactAffix = CONTENT_PACK.affixes.find((a) => (a.statMod?.pactBonusBp ?? 0) > 0)!;
+    expect(pactAffix).toBeDefined();
+    let partyHpReads = 0;
+    const member0Rec: Record<string, unknown> = {
+      ...seedRun.party.members[0]!,
+      affixes: [pactAffix.id],
+    };
+    Object.defineProperty(member0Rec, 'hp', {
+      enumerable: true,
+      get() {
+        partyHpReads += 1;
+        if (partyHpReads > 1) throw new TypeError(`TOCTOU party member0.hp re-read #${partyHpReads}`);
+        return 60;
+      },
+    });
+    const sparsePartyArr: Array<unknown> = [];
+    sparsePartyArr.length = 1_000_000;
+    sparsePartyArr[0] = member0Rec;
+    const sparsePartyProxy = new Proxy(sparsePartyArr, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop) && Number(prop) >= 64) {
+          throw new TypeError(`Unbounded sparse party.members get @ ${prop}`);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop) && Number(prop) >= 64) {
+          throw new TypeError(`Unbounded sparse party.members hasOwn @ ${prop}`);
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
+    const foeFront = {
+      ...seedRun.party.members[0]!,
+      uid: 'r61-foe-0',
+      speciesId: spA.id,
+      clan: spA.clan,
+      element: spA.element,
+      row: 'front' as const,
+      hp: 50,
+      maxHp: 50,
+      hostility: 4,
+      weakness: 1,
+    };
+    const foeBack = {
+      ...seedRun.party.members[0]!,
+      uid: 'r61-foe-1',
+      speciesId: spB.id,
+      clan: spB.clan,
+      element: spB.element,
+      row: 'back' as const,
+      hp: 50,
+      maxHp: 50,
+      hostility: 4,
+      weakness: 1,
+    };
+    const missingActiveIdxRefState = {
+      ...seedRun,
+      phase: 'battle' as const,
+      floor: 2,
+      party: {
+        activeIndex: undefined,
+        members: [{ ...seedRun.party.members[0]!, hp: 60, affixes: [pactAffix.id] }],
+      },
+      battle: {
+        encounterId: 'r61-missing-active',
+        turn: 1,
+        isBoss: false,
+        enemies: [foeFront, foeBack],
+        pactTargetUid: 'r61-foe-0',
+        pactFactors: {
+          weakness: 1,
+          sameClanCount: 0,
+          hostility: 4,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        log: [],
+      },
+    } as unknown as RunState;
+    const missingActiveVm = projectRunStateToViewModel(missingActiveIdxRefState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(missingActiveVm.battle?.binding?.breakdown.relicAffixBonusPct ?? 0).toBe(0);
+    expect(missingActiveVm.battle?.binding?.chancePct).not.toBeNull();
+    const missingActiveDom: DomSnapshot = {
+      ready: true,
+      floorBadgeText: `第 2/${seedRun.maxFloors} 层`,
+      floor: 2,
+      maxFloors: seedRun.maxFloors,
+      stepCount: seedRun.stats.stepsTaken,
+      relicCount: seedRun.relics.length,
+      relicIds: seedRun.relics.map((r) => r.id),
+      codexPactedCount: seedRun.codex.pactedSpeciesCount,
+      minimapHidden: true,
+      playerX: seedRun.dungeon.playerPos.x,
+      playerY: seedRun.dungeon.playerPos.y,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: true,
+      bindingTargetName: missingActiveVm.battle?.binding?.targetName ?? spB.name,
+      bindingChancePct: missingActiveVm.battle?.binding?.chancePct ?? null,
+      bindingBonusPct: null,
+      conditionPillState:
+        missingActiveVm.battle?.binding?.bondConditionLabel == null
+          ? 'hidden'
+          : missingActiveVm.battle?.binding?.conditionMet
+            ? 'met'
+            : 'unmet',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: [
+        {
+          index: 0,
+          empty: false,
+          active: false,
+          name: CONTENT_PACK.species.find((s) => s.id === seedRun.party.members[0]!.speciesId)?.name ?? '',
+          hpText: `60/${seedRun.party.members[0]!.maxHp}`,
+          hp: 60,
+          maxHp: seedRun.party.members[0]!.maxHp,
+        },
+      ],
+    };
+    const sparsePartyState = {
+      ...missingActiveIdxRefState,
+      party: { activeIndex: undefined, members: sparsePartyProxy },
+    } as unknown as RunState;
+    expect(
+      verifyDomMatchesShadow(missingActiveDom, sparsePartyState, {
+        checkCoords: false,
+        checkBindingChance: true,
+        selectedTargetIndex: 1,
+      }),
+    ).toEqual([]);
+    expect(partyHpReads).toBe(1);
+
+    // 3. [R61-3][P1] validateBattleEntries MUST enforce explicit low-Hz segmentEffectiveHz even when segmentMedianMs is undefined
+    const healthyEntry60 = {
+      battleIndex: 1,
+      floor: 1,
+      isBoss: false,
+      speciesId: spA.id,
+      expectedTotalMs: 900,
+      expectedInputUnlockMs: 650,
+      hudVisibleMs: 655,
+      entranceDurationMs: 660,
+      frameCount: 40,
+      medianMs: 16.67,
+      effectiveHz: 60,
+      maxFrameMs: 16.8,
+      p95FrameMs: 16.8,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+    const segHzOnlyCanonErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r61-seg-hz-24-no-median',
+          motion: 'normal',
+          framePacing: { medianMs: 16.67, effectiveHz: 60 },
+          battleEntries: [{ ...healthyEntry60, segmentMedianMs: undefined, segmentEffectiveHz: 24 }],
+        },
+      ],
+      'normal',
+      { requireCanonical60Hz: true },
+    );
+    expect(segHzOnlyCanonErrs.some((e) => /canonical 60Hz degraded to 24Hz/.test(e))).toBe(true);
+    expect(segHzOnlyCanonErrs.some((e) => /effectiveHz drifted vs segment \(60Hz vs segment 24Hz/.test(e))).toBe(true);
+    const segHzOnlyCrossRunErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r61-60hz-run',
+          motion: 'normal',
+          framePacing: { medianMs: 16.67, effectiveHz: 60 },
+          battleEntries: [{ ...healthyEntry60 }],
+        },
+        {
+          runLabel: 'r61-24hz-seg-only',
+          motion: 'os-reduced',
+          framePacing: { medianMs: 16.67, effectiveHz: 60 },
+          battleEntries: [
+            {
+              ...healthyEntry60,
+              frameCount: 2,
+              segmentMedianMs: undefined,
+              segmentEffectiveHz: 24,
+            },
+          ],
+        },
+      ],
+      'both',
+      { requireCanonical60Hz: false },
+    );
+    expect(
+      segHzOnlyCrossRunErrs.some((e) =>
+        /motion=both: cross-preset effectiveHz mismatch.*24\.\.60Hz/.test(e),
+      ),
+    ).toBe(true);
+    expect(
+      segHzOnlyCrossRunErrs.some((e) =>
+        /motion=both: intra-preset effectiveHz spread in os-reduced \(24Hz\.\.60Hz/.test(e),
+      ),
+    ).toBe(true);
+
+    // 4. [R61-4][P1] aggregateProbeTelemetry MUST poison forged/mismatched medianMs & effectiveHz on
+    //    !isValidSegmentFramePacingAndRawFrames (1-seg, 1-seg+invalidBoot, and multi-seg!)
+    const forgedSegBase: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      rawFrames: {
+        gameplayFrameDeltas: Array.from({ length: 40 }, () => 41.7),
+        bootFrameDeltas: [],
+      },
+      framePacing: {
+        totalFrames: 40,
+        medianMs: 16.67,
+        effectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95Ms: 16.8,
+        p99Ms: 16.8,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0.1,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      },
+      longTasks: {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      },
+      battleEntries: [{ ...healthyEntry60 }],
+    };
+    const aggForged1Seg = aggregateProbeTelemetry([forgedSegBase]);
+    expect(Number.isNaN(aggForged1Seg.framePacing.medianMs)).toBe(true);
+    expect(Number.isNaN(aggForged1Seg.framePacing.effectiveHz)).toBe(true);
+    expect(Number.isNaN(aggForged1Seg.framePacing.maxFrameMs)).toBe(true);
+    expect(aggForged1Seg.segmentHzDriftWarning).toBeDefined();
+    expect(aggForged1Seg.battleEntries[0]?.segmentEffectiveHz).toBe(0);
+    expect(
+      validateBattleEntries(
+        [{ runLabel: 'r61-forged-1seg', motion: 'normal', framePacing: aggForged1Seg.framePacing, battleEntries: aggForged1Seg.battleEntries }],
+        'normal',
+        { requireCanonical60Hz: true },
+      ).some((e) => /invalid\/unmeasured run framePacing medianMs|invalid run framePacing effectiveHz|invalid segmentEffectiveHz/.test(e)),
+    ).toBe(true);
+
+    // Invalid bootFrameDeltas MUST NOT bypass !soleFpRawValid gameplay poisoning!
+    const aggForgedWithBadBoot = aggregateProbeTelemetry([
+      {
+        ...forgedSegBase,
+        rawFrames: {
+          gameplayFrameDeltas: forgedSegBase.rawFrames!.gameplayFrameDeltas,
+          bootFrameDeltas: [-1],
+        },
+      },
+    ]);
+    expect(Number.isNaN(aggForgedWithBadBoot.framePacing.maxFrameMs)).toBe(true);
+    expect(Number.isNaN(aggForgedWithBadBoot.framePacing.effectiveHz)).toBe(true);
+    expect(Number.isNaN(aggForgedWithBadBoot.framePacing.bootMaxFrameMs)).toBe(true);
+
+    // Multi-segment [healthy60, forgedSegBase] MUST poison merged medianMs/effectiveHz, warn, and stamp 0Hz!
+    const healthySegClean: ProbeTelemetrySegment = {
+      ...forgedSegBase,
+      rawFrames: { gameplayFrameDeltas: Array.from({ length: 40 }, () => 16.67), bootFrameDeltas: [] },
+      battleEntries: [],
+    };
+    const aggForgedMulti = aggregateProbeTelemetry([healthySegClean, forgedSegBase]);
+    expect(Number.isNaN(aggForgedMulti.framePacing.medianMs)).toBe(true);
+    expect(Number.isNaN(aggForgedMulti.framePacing.effectiveHz)).toBe(true);
+    expect(aggForgedMulti.segmentHzDriftWarning).toBeDefined();
+    expect(aggForgedMulti.battleEntries[0]?.segmentEffectiveHz).toBe(0);
+
+    // [R61-R2-1][P1] Multi-segment [healthy60, corruptRawSeg] with negative/NaN raw gameplay frames
+    // MUST still emit segmentHzDriftWarning and stamp NaN/0Hz onto battleEntries (not forged 60Hz)!
+    const corruptRawSeg: ProbeTelemetrySegment = {
+      ...healthySegClean,
+      rawFrames: { gameplayFrameDeltas: [16.67, -1], bootFrameDeltas: [] },
+      framePacing: { ...healthySegClean.framePacing, totalFrames: 2 },
+      battleEntries: [{ ...healthyEntry60 }],
+    };
+    const aggCorruptRawMulti = aggregateProbeTelemetry([healthySegClean, corruptRawSeg]);
+    expect(aggCorruptRawMulti.segmentHzDriftWarning).toBeDefined();
+    expect(aggCorruptRawMulti.segmentHzDriftWarning).toContain('seg#2');
+    expect(aggCorruptRawMulti.battleEntries[0]?.segmentEffectiveHz).toBe(0);
+    expect(Number.isNaN(aggCorruptRawMulti.battleEntries[0]?.segmentMedianMs ?? 0)).toBe(true);
+
+    // 5. [R61-6][P2] auditPlaytestDocSyntax MUST reject shots=ON perf entries lacking canonical caliber tag,
+    //    and docs/PLAYTEST.md MUST pass cleanly synced through Batch 11W-12A (802 test files, render-tiles)!
+    const untaggedShotsDoc = '- 独立口径 `shots=ON` `r99-vis` **`EXIT=0 (PASS)`**（`80.0s`, `max=33.4ms / 0 LT`）\n';
+    const untaggedShotsErrs = auditPlaytestDocSyntax(untaggedShotsDoc, []);
+    expect(untaggedShotsErrs.some((e) => /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e))).toBe(true);
+    const taggedShotsDoc = '- 独立口径 `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` `shots=ON` `r99-vis` **`EXIT=0 (PASS)`**（`80.0s`, `max=33.4ms / 0 LT`）\n';
+    expect(auditPlaytestDocSyntax(taggedShotsDoc, [])).toEqual([]);
+
+    const r54PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r54PlaytestMd).toContain('8bd7afa9');
+    expect(r54PlaytestMd).toContain('f1fb0d87');
+    expect(r54PlaytestMd).not.toContain('d6c132d6');
+    expect(r54PlaytestMd).toContain('ad9c7d81');
+    expect(r54PlaytestMd).toContain('8ecb8c0f');
+    expect(r54PlaytestMd).toContain('bac79140');
+    expect(r54PlaytestMd).toContain('render-tiles');
+    expect(r54PlaytestMd).toContain('802');
+    expect(r54PlaytestMd).toContain('#43');
   });
 });
