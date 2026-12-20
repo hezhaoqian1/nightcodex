@@ -1592,6 +1592,7 @@ export async function captureBaseCampCodexVisualShot(
     );
 
   interface CodexHydrationState {
+    readonly status: 'missing' | 'stub' | 'ready';
     readonly cards: number;
     readonly paintedEmblems: number | null;
   }
@@ -1600,17 +1601,31 @@ export async function captureBaseCampCodexVisualShot(
     const raw = await page.evaluate<unknown>(
       `(() => {
         const modal = document.querySelector('.nc-codex-modal');
-        if (!modal || typeof modal.querySelectorAll !== 'function') return -1;
+        if (!modal || modal.hidden || (typeof modal.closest === 'function' && modal.closest('[hidden]'))) {
+          return { status: 'missing' };
+        }
+        if (typeof modal.querySelectorAll !== 'function') {
+          return { status: 'stub' };
+        }
         const cards = modal.querySelectorAll('.nc-codex-card').length;
         const paintedEmblems = modal.querySelectorAll('.nc-codex-card .nc-emblem-tag .nc-canvas-icon').length;
-        return { cards, paintedEmblems };
+        return { status: 'ready', cards, paintedEmblems };
       })()`,
     );
-    if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0) {
-      return { cards: raw, paintedEmblems: null };
+    if (typeof raw === 'number' && Number.isInteger(raw)) {
+      if (raw >= 0) {
+        return { status: 'ready', cards: raw, paintedEmblems: null };
+      }
+      return { status: 'stub', cards: -1, paintedEmblems: null };
     }
     if (raw !== null && typeof raw === 'object') {
-      const rec = raw as { cards?: unknown; paintedEmblems?: unknown };
+      const rec = raw as { status?: unknown; cards?: unknown; paintedEmblems?: unknown };
+      if (rec.status === 'missing') {
+        return { status: 'missing', cards: -1, paintedEmblems: null };
+      }
+      if (rec.status === 'stub') {
+        return { status: 'stub', cards: -1, paintedEmblems: null };
+      }
       const cards =
         typeof rec.cards === 'number' && Number.isInteger(rec.cards) && rec.cards >= 0
           ? rec.cards
@@ -1621,13 +1636,17 @@ export async function captureBaseCampCodexVisualShot(
         rec.paintedEmblems >= 0
           ? rec.paintedEmblems
           : null;
-      return { cards, paintedEmblems };
+      return cards >= 0
+        ? { status: 'ready', cards, paintedEmblems }
+        : { status: 'missing', cards: -1, paintedEmblems: null };
     }
-    return { cards: -1, paintedEmblems: null };
+    return { status: 'missing', cards: -1, paintedEmblems: null };
   };
 
   const isFullyPainted = (st: CodexHydrationState): boolean =>
-    st.cards > 0 && (st.paintedEmblems === null || st.paintedEmblems >= st.cards * 2);
+    st.status === 'ready' &&
+    st.cards > 0 &&
+    (st.paintedEmblems === null || st.paintedEmblems >= st.cards * 2);
 
   const waitForCodexVisibility = async (wantVisible: boolean): Promise<boolean> => {
     const deadline = Date.now() + timeoutMs;
@@ -1664,14 +1683,20 @@ export async function captureBaseCampCodexVisualShot(
       return { captured, samples, errors };
     }
     let prevState = await readCodexHydrationState();
-    if (prevState.cards >= 0) {
+    if (prevState.status === 'missing') {
+      errors.push(
+        `[${label}/basecamp-codex-shot] .nc-codex-modal vanished before hydration`,
+      );
+      return { captured, samples, errors };
+    }
+    if (prevState.status === 'ready') {
       let stableStreak = 0;
       let stabilized = false;
       let lostCodexDom = false;
       for (let i = 1; i <= maxHydrateFrames; i += 1) {
         await page.waitAnimationFrame();
         const curState = await readCodexHydrationState();
-        if (curState.cards < 0) {
+        if (curState.status !== 'ready') {
           lostCodexDom = true;
           break;
         }
@@ -1851,6 +1876,20 @@ export function routeCampaignPhaseLayoutSamples(
     }
   }
   return hardFailures;
+}
+
+export function applySettlementLayoutFailures(
+  settlement: CampaignSettlementStorageCheck,
+  failures: readonly string[],
+): CampaignSettlementStorageCheck {
+  if (failures.length === 0) {
+    return settlement;
+  }
+  return {
+    ...settlement,
+    passed: false,
+    errors: [...settlement.errors, ...failures],
+  };
 }
 
 export function formatCampaignUiLayoutWarningsLine(
@@ -2101,28 +2140,41 @@ export async function runBaseCampCampaign(
     const checkInterPhaseLayout = async (
       checkpoint: string,
       bcErrorsTarget?: string[],
-    ): Promise<void> => {
+    ): Promise<readonly string[]> => {
       const isBaseCamp = checkpoint.startsWith('basecamp-');
-      const failures = await runInterPhaseLayoutCheck(
+      let capturedSamples: readonly UiLayoutOverflowSample[] | undefined;
+      const rawFailures = await runInterPhaseLayoutCheck(
         page,
         label,
         checkpoint,
         options.screenshotsDir !== null,
         (samples) => {
-          recordCampaignUiLayoutSamples(
-            isBaseCamp ? bcUiLayoutWarningMap : settlementUiLayoutWarningMap,
-            checkpoint,
-            samples,
-          );
+          capturedSamples = samples;
         },
       );
-      if (failures.length > 0) {
+      const localPhaseFailures: string[] = [];
+      const routedHardFailures = routeCampaignPhaseLayoutSamples(
+        {
+          settlementWarningMap: settlementUiLayoutWarningMap,
+          baseCampWarningMap: bcUiLayoutWarningMap,
+          baseCampErrors: isBaseCamp && bcErrorsTarget !== undefined ? bcErrorsTarget : localPhaseFailures,
+          failureReasons: localPhaseFailures,
+        },
+        label,
+        checkpoint,
+        capturedSamples,
+      );
+      const nonSampleFailures = rawFailures.filter((f) => !routedHardFailures.includes(f));
+      if (nonSampleFailures.length > 0) {
         if (isBaseCamp && bcErrorsTarget !== undefined) {
-          bcErrorsTarget.push(...failures);
+          bcErrorsTarget.push(...nonSampleFailures);
         } else {
-          failureReasons.push(...failures);
+          localPhaseFailures.push(...nonSampleFailures);
         }
       }
+      return isBaseCamp && bcErrorsTarget !== undefined
+        ? [...routedHardFailures, ...nonSampleFailures]
+        : localPhaseFailures;
     };
 
     // =========================================================================
@@ -2136,7 +2188,10 @@ export async function runBaseCampCampaign(
       `${label}/run1-settlement`,
     );
     await sleep(60);
-    await checkInterPhaseLayout('run1-settlement');
+    run1Settlement = applySettlementLayoutFailures(
+      run1Settlement,
+      await checkInterPhaseLayout('run1-settlement'),
+    );
     await captureShot('run1-settlement');
     if (!run1Settlement.passed) {
       failureReasons.push(...run1Settlement.errors);
@@ -3037,7 +3092,10 @@ export async function runBaseCampCampaign(
       `${label}/run2-settlement`,
     );
     await sleep(60);
-    await checkInterPhaseLayout('run2-settlement');
+    run2Settlement = applySettlementLayoutFailures(
+      run2Settlement,
+      await checkInterPhaseLayout('run2-settlement'),
+    );
     await captureShot('run2-settlement');
     if (!run2Settlement.passed) {
       failureReasons.push(...run2Settlement.errors);
