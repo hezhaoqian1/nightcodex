@@ -63,6 +63,8 @@ import {
   safeNonNegInt,
   sanitizeChronicleForMeta,
   sanitizeDifficultyRecordsForMeta,
+  snapshotPlainMetaValue,
+  snapshotValidSafeIdArray,
   type DifficultyId,
   type DifficultyRecordsMap,
   type RunChronicleEntry,
@@ -487,7 +489,11 @@ function isDenseArrayForPack(value: unknown): value is readonly unknown[] {
   }
   const list = value as readonly unknown[];
   for (let i = 0; i < len; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(list, i)) {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+        return false;
+      }
+    } catch {
       return false;
     }
   }
@@ -523,6 +529,14 @@ function isValidTriggeredEffectForPack(raw: unknown): boolean {
 }
 
 export function isValidCustomContentPackStructure(pack: unknown): pack is ContentPack {
+  try {
+    return isValidCustomContentPackStructureInner(pack);
+  } catch {
+    return false;
+  }
+}
+
+function isValidCustomContentPackStructureInner(pack: unknown): pack is ContentPack {
   if (!isPlainRecord(pack)) {
     return false;
   }
@@ -768,27 +782,43 @@ export function resolveEffectiveKnownSets(options?: ValidateMetaProgressOptions)
   readonly knownAffixIds: ReadonlySet<string>;
   readonly knownRelicIds: ReadonlySet<string>;
 } {
-  const pack = isSafePackContent(options?.content) ? options.content : CONTENT_PACK;
-  const hasCustomContent = pack !== CONTENT_PACK;
-  const knownSpeciesIds: ReadonlySet<string> | undefined =
-    options?.knownSpeciesIds !== undefined
-      ? options.knownSpeciesIds
-      : hasCustomContent
-        ? collectSafePackIds(pack.species)
-        : undefined;
-  const knownAffixIds: ReadonlySet<string> =
-    options?.knownAffixIds !== undefined
-      ? options.knownAffixIds
-      : hasCustomContent
-        ? collectSafePackIds(pack.affixes)
-        : KNOWN_AFFIX_IDS;
-  const knownRelicIds: ReadonlySet<string> =
-    options?.knownRelicIds !== undefined
-      ? options.knownRelicIds
-      : hasCustomContent
-        ? collectSafePackIds(pack.relics, true)
-        : KNOWN_RELIC_IDS;
-  return { pack, knownSpeciesIds, knownAffixIds, knownRelicIds };
+  try {
+    const rawContent = options !== undefined && options !== null ? options.content : undefined;
+    const pack = isSafePackContent(rawContent) ? rawContent : CONTENT_PACK;
+    const hasCustomContent = pack !== CONTENT_PACK;
+    const rawKnownSpecies =
+      options !== undefined && options !== null ? options.knownSpeciesIds : undefined;
+    const rawKnownAffixes =
+      options !== undefined && options !== null ? options.knownAffixIds : undefined;
+    const rawKnownRelics =
+      options !== undefined && options !== null ? options.knownRelicIds : undefined;
+    const knownSpeciesIds: ReadonlySet<string> | undefined =
+      rawKnownSpecies !== undefined
+        ? rawKnownSpecies
+        : hasCustomContent
+          ? collectSafePackIds(safeReadProp(pack, 'species'))
+          : undefined;
+    const knownAffixIds: ReadonlySet<string> =
+      rawKnownAffixes !== undefined
+        ? rawKnownAffixes
+        : hasCustomContent
+          ? collectSafePackIds(safeReadProp(pack, 'affixes'))
+          : KNOWN_AFFIX_IDS;
+    const knownRelicIds: ReadonlySet<string> =
+      rawKnownRelics !== undefined
+        ? rawKnownRelics
+        : hasCustomContent
+          ? collectSafePackIds(safeReadProp(pack, 'relics'), true)
+          : KNOWN_RELIC_IDS;
+    return { pack, knownSpeciesIds, knownAffixIds, knownRelicIds };
+  } catch {
+    return {
+      pack: CONTENT_PACK,
+      knownSpeciesIds: undefined,
+      knownAffixIds: KNOWN_AFFIX_IDS,
+      knownRelicIds: KNOWN_RELIC_IDS,
+    };
+  }
 }
 
 export function isValidCodexSnapshot(
@@ -801,125 +831,136 @@ export function isValidCodexSnapshot(
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_CODEX_KEYS)) {
     return false;
   }
-  const entries = value['entries'];
-  if (!isPlainRecord(entries)) {
-    return false;
-  }
-  const pactedSpeciesCount = value['pactedSpeciesCount'];
-  const totalSpeciesCount = value['totalSpeciesCount'];
-  const globalBonusBp = value['globalBonusBp'];
-  const minAllowedTotal =
-    knownSpeciesIds !== undefined
-      ? Math.max(1, Math.min(MIN_VALID_CODEX_TOTAL_SPECIES, knownSpeciesIds.size))
-      : MIN_VALID_CODEX_TOTAL_SPECIES;
-  if (
-    !isNonNegSafeInt(pactedSpeciesCount) ||
-    !isPositiveSafeInt(totalSpeciesCount) ||
-    totalSpeciesCount < minAllowedTotal ||
-    pactedSpeciesCount > totalSpeciesCount ||
-    !isNonNegSafeInt(globalBonusBp) ||
-    globalBonusBp > 1000
-  ) {
-    return false;
-  }
-
-  const entryKeys = Object.keys(entries);
-  if (entryKeys.length > MAX_CODEX_ENTRIES) {
-    return false;
-  }
-
-  const effectiveKnown = knownSpeciesIds ?? KNOWN_SPECIES_IDS;
-  const effectiveKnownAffixes = knownAffixIds ?? KNOWN_AFFIX_IDS;
-  let countedPacted = 0;
-  let knownPactedCount = 0;
-  let unknownEntryCount = 0;
-
-  for (let i = 0; i < entryKeys.length; i += 1) {
-    const key = entryKeys[i]!;
-    if (!isValidNonEmptyId(key)) {
+  try {
+    const entries = value['entries'];
+    if (!isPlainRecord(entries)) {
       return false;
     }
-    const entry = Object.prototype.hasOwnProperty.call(entries, key) ? entries[key] : undefined;
-    if (!isPlainRecord(entry) || !hasOnlyAllowedKeys(entry, VALID_CODEX_ENTRY_KEYS)) {
-      return false;
-    }
+    const pactedSpeciesCount = value['pactedSpeciesCount'];
+    const totalSpeciesCount = value['totalSpeciesCount'];
+    const globalBonusBp = value['globalBonusBp'];
+    const minAllowedTotal =
+      knownSpeciesIds !== undefined
+        ? Math.max(1, Math.min(MIN_VALID_CODEX_TOTAL_SPECIES, knownSpeciesIds.size))
+        : MIN_VALID_CODEX_TOTAL_SPECIES;
     if (
-      entry['speciesId'] !== key ||
-      !isBoundedNonNegInt(entry['seenCount']) ||
-      !isBoundedNonNegInt(entry['pactedCount']) ||
-      entry['pactedCount'] > entry['seenCount'] ||
-      !isValidSafeIdArray(entry['discoveredAffixes'], true) ||
-      !entry['discoveredAffixes'].every((affixId) => effectiveKnownAffixes.has(affixId))
+      !isNonNegSafeInt(pactedSpeciesCount) ||
+      !isPositiveSafeInt(totalSpeciesCount) ||
+      totalSpeciesCount < minAllowedTotal ||
+      pactedSpeciesCount > totalSpeciesCount ||
+      !isNonNegSafeInt(globalBonusBp) ||
+      globalBonusBp > 1000
     ) {
       return false;
     }
-    const isBaseKnown = effectiveKnown.has(key);
-    const isExtraAllowed =
-      extraAllowedSpeciesIds !== undefined && extraAllowedSpeciesIds.has(key);
-    const isExtraSeenOnly =
-      extraSeenOnlySpeciesIds !== undefined &&
-      extraSeenOnlySpeciesIds.has(key) &&
-      entry['pactedCount'] === 0;
-    if (!isBaseKnown && !isExtraAllowed && !isExtraSeenOnly) {
-      unknownEntryCount += 1;
+
+    const entryKeys = Object.keys(entries);
+    if (entryKeys.length > MAX_CODEX_ENTRIES) {
+      return false;
     }
-    if (entry['pactedCount'] > 0) {
-      countedPacted += 1;
-      if (isBaseKnown) {
-        knownPactedCount += 1;
+
+    const effectiveKnown = knownSpeciesIds ?? KNOWN_SPECIES_IDS;
+    const effectiveKnownAffixes = knownAffixIds ?? KNOWN_AFFIX_IDS;
+    let countedPacted = 0;
+    let knownPactedCount = 0;
+    let unknownEntryCount = 0;
+
+    for (let i = 0; i < entryKeys.length; i += 1) {
+      const key = entryKeys[i]!;
+      if (!isValidNonEmptyId(key)) {
+        return false;
+      }
+      const entry = Object.prototype.hasOwnProperty.call(entries, key) ? entries[key] : undefined;
+      if (!isPlainRecord(entry) || !hasOnlyAllowedKeys(entry, VALID_CODEX_ENTRY_KEYS)) {
+        return false;
+      }
+      const seenCount = entry['seenCount'];
+      const pactedCount = entry['pactedCount'];
+      const affixesSnap = snapshotValidSafeIdArray(entry['discoveredAffixes'], true);
+      if (
+        entry['speciesId'] !== key ||
+        !isBoundedNonNegInt(seenCount) ||
+        !isBoundedNonNegInt(pactedCount) ||
+        pactedCount > seenCount ||
+        affixesSnap === null ||
+        !affixesSnap.every((affixId) => effectiveKnownAffixes.has(affixId))
+      ) {
+        return false;
+      }
+      const isBaseKnown = effectiveKnown.has(key);
+      const isExtraAllowed =
+        extraAllowedSpeciesIds !== undefined && extraAllowedSpeciesIds.has(key);
+      const isExtraSeenOnly =
+        extraSeenOnlySpeciesIds !== undefined &&
+        extraSeenOnlySpeciesIds.has(key) &&
+        pactedCount === 0;
+      if (!isBaseKnown && !isExtraAllowed && !isExtraSeenOnly) {
+        unknownEntryCount += 1;
+      }
+      if (pactedCount > 0) {
+        countedPacted += 1;
+        if (isBaseKnown) {
+          knownPactedCount += 1;
+        }
       }
     }
-  }
 
-  if (unknownEntryCount > 0) {
-    if (knownSpeciesIds !== undefined) {
+    if (unknownEntryCount > 0) {
+      if (knownSpeciesIds !== undefined) {
+        return false;
+      }
+      // Only permit forward-compatible expanded-roster entries when the full base roster is already
+      // pacted (so unknown species can never inject unearned globalBonusBp stat bonuses).
+      if (
+        totalSpeciesCount <= KNOWN_SPECIES_IDS.size ||
+        unknownEntryCount > totalSpeciesCount - KNOWN_SPECIES_IDS.size ||
+        knownPactedCount < KNOWN_SPECIES_IDS.size
+      ) {
+        return false;
+      }
+    }
+    if (pactedSpeciesCount !== countedPacted) {
       return false;
     }
-    // Only permit forward-compatible expanded-roster entries when the full base roster is already
-    // pacted (so unknown species can never inject unearned globalBonusBp stat bonuses).
-    if (
-      totalSpeciesCount <= KNOWN_SPECIES_IDS.size ||
-      unknownEntryCount > totalSpeciesCount - KNOWN_SPECIES_IDS.size ||
-      knownPactedCount < KNOWN_SPECIES_IDS.size
-    ) {
-      return false;
-    }
-  }
-  if (pactedSpeciesCount !== countedPacted) {
+    const expectedBonusBp =
+      totalSpeciesCount > 0
+        ? Math.min(1000, Math.floor((countedPacted * 1000) / totalSpeciesCount))
+        : 0;
+    return globalBonusBp === expectedBonusBp;
+  } catch {
     return false;
   }
-  const expectedBonusBp =
-    totalSpeciesCount > 0
-      ? Math.min(1000, Math.floor((countedPacted * 1000) / totalSpeciesCount))
-      : 0;
-  return globalBonusBp === expectedBonusBp;
 }
 
 export function isValidHubLastRunSummary(value: unknown): value is HubLastRunSummary {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_LAST_RUN_SUMMARY_KEYS)) {
     return false;
   }
-  const outcome = value['outcome'];
-  const floorReached = value['floorReached'];
-  const maxFloors = value['maxFloors'];
-  const newlyPactedSpeciesIds = value['newlyPactedSpeciesIds'];
-  const battlesWon = value['battlesWon'];
-  const difficultyId = value['difficultyId'];
-  const deathCause = value['deathCause'];
-  const relicsCollected = value['relicsCollected'];
-  const codexBoundBefore = value['codexBoundBefore'];
-  return (
-    (outcome === 'victory' || outcome === 'gameover') &&
-    isBoundedPositiveInt(floorReached, MAX_BEST_FLOOR) &&
-    isBoundedPositiveInt(maxFloors, MAX_BEST_FLOOR) &&
-    floorReached <= maxFloors &&
-    isValidSafeIdArray(newlyPactedSpeciesIds, true) &&
-    isBoundedNonNegInt(battlesWon) &&
-    isValidNonEmptyId(difficultyId) &&
-    (deathCause === null || isValidBoundedId(deathCause, MAX_DEATH_CAUSE_LEN)) &&
-    (relicsCollected === undefined || isBoundedNonNegInt(relicsCollected, MAX_RELICS)) &&
-    (codexBoundBefore === undefined || isBoundedNonNegInt(codexBoundBefore, MAX_CODEX_ENTRIES))
-  );
+  try {
+    const outcome = value['outcome'];
+    const floorReached = value['floorReached'];
+    const maxFloors = value['maxFloors'];
+    const newlyPactedSpeciesIds = value['newlyPactedSpeciesIds'];
+    const battlesWon = value['battlesWon'];
+    const difficultyId = value['difficultyId'];
+    const deathCause = value['deathCause'];
+    const relicsCollected = value['relicsCollected'];
+    const codexBoundBefore = value['codexBoundBefore'];
+    return (
+      (outcome === 'victory' || outcome === 'gameover') &&
+      isBoundedPositiveInt(floorReached, MAX_BEST_FLOOR) &&
+      isBoundedPositiveInt(maxFloors, MAX_BEST_FLOOR) &&
+      floorReached <= maxFloors &&
+      isValidSafeIdArray(newlyPactedSpeciesIds, true) &&
+      isBoundedNonNegInt(battlesWon) &&
+      isValidNonEmptyId(difficultyId) &&
+      (deathCause === null || isValidBoundedId(deathCause, MAX_DEATH_CAUSE_LEN)) &&
+      (relicsCollected === undefined || isBoundedNonNegInt(relicsCollected, MAX_RELICS)) &&
+      (codexBoundBefore === undefined || isBoundedNonNegInt(codexBoundBefore, MAX_CODEX_ENTRIES))
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function isConsistentHubLastRunSummary(
@@ -930,72 +971,94 @@ export function isConsistentHubLastRunSummary(
   runsAttempted: number,
   authDifficultySet: ReadonlySet<string>,
 ): boolean {
-  if (runsAttempted < 1) {
+  if (!isPlainRecord(summary) || !isPlainRecord(codex)) {
     return false;
   }
-  if (summary.outcome === 'victory' && (runsCompleted < 1 || summary.deathCause !== null)) {
-    return false;
-  }
-  if (summary.floorReached > bestFloor) {
-    return false;
-  }
-  if (!authDifficultySet.has(summary.difficultyId)) {
-    return false;
-  }
-  const entries = codex?.entries;
-  if (!isPlainRecord(entries)) {
-    return false;
-  }
-  for (let i = 0; i < summary.newlyPactedSpeciesIds.length; i += 1) {
-    const speciesId = summary.newlyPactedSpeciesIds[i]!;
-    const entry = Object.prototype.hasOwnProperty.call(entries, speciesId)
-      ? entries[speciesId]
-      : undefined;
-    if (entry === undefined || !isPlainRecord(entry) || safeNonNegInt(entry['pactedCount']) < 1) {
+  try {
+    if (runsAttempted < 1) {
       return false;
     }
-  }
-  if (
-    summary.codexBoundBefore !== undefined &&
-    summary.codexBoundBefore >
-      Math.max(0, safeNonNegInt(codex.pactedSpeciesCount) - summary.newlyPactedSpeciesIds.length)
-  ) {
+    const outcome = summary['outcome'];
+    const deathCause = summary['deathCause'];
+    const floorReached = summary['floorReached'];
+    const difficultyId = summary['difficultyId'];
+    const codexBoundBefore = summary['codexBoundBefore'];
+    if (outcome === 'victory' && (runsCompleted < 1 || deathCause !== null)) {
+      return false;
+    }
+    if (typeof floorReached !== 'number' || !Number.isFinite(floorReached) || floorReached > bestFloor) {
+      return false;
+    }
+    if (typeof difficultyId !== 'string' || !authDifficultySet.has(difficultyId)) {
+      return false;
+    }
+    const entries = codex['entries'];
+    if (!isPlainRecord(entries)) {
+      return false;
+    }
+    const newlyPactedSnap = snapshotValidSafeIdArray(summary['newlyPactedSpeciesIds'], true);
+    if (newlyPactedSnap === null) {
+      return false;
+    }
+    for (let i = 0; i < newlyPactedSnap.length; i += 1) {
+      const speciesId = newlyPactedSnap[i]!;
+      const entry = Object.prototype.hasOwnProperty.call(entries, speciesId)
+        ? entries[speciesId]
+        : undefined;
+      if (entry === undefined || !isPlainRecord(entry) || safeNonNegInt(entry['pactedCount']) < 1) {
+        return false;
+      }
+    }
+    if (
+      codexBoundBefore !== undefined &&
+      (typeof codexBoundBefore !== 'number' ||
+        !Number.isFinite(codexBoundBefore) ||
+        codexBoundBefore >
+          Math.max(0, safeNonNegInt(codex['pactedSpeciesCount']) - newlyPactedSnap.length))
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
     return false;
   }
-  return true;
 }
 
 export function isValidMetaUnlockNotice(value: unknown): value is MetaUnlockNotice {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_META_UNLOCK_NOTICE_KEYS)) {
     return false;
   }
-  const id = value['id'];
-  const kind = value['kind'];
-  const title = value['title'];
-  const detail = value['detail'];
-  const speciesId = value['speciesId'];
-  const relicId = value['relicId'];
-  const difficultyId = value['difficultyId'];
+  try {
+    const id = value['id'];
+    const kind = value['kind'];
+    const title = value['title'];
+    const detail = value['detail'];
+    const speciesId = value['speciesId'];
+    const relicId = value['relicId'];
+    const difficultyId = value['difficultyId'];
 
-  if (
-    !isValidNonEmptyId(id) ||
-    (kind !== 'starter_species' && kind !== 'starting_relic' && kind !== 'difficulty') ||
-    typeof title !== 'string' ||
-    title.length === 0 ||
-    title.length > MAX_NOTICE_TITLE_LEN ||
-    typeof detail !== 'string' ||
-    detail.length === 0 ||
-    detail.length > MAX_NOTICE_DETAIL_LEN
-  ) {
+    if (
+      !isValidNonEmptyId(id) ||
+      (kind !== 'starter_species' && kind !== 'starting_relic' && kind !== 'difficulty') ||
+      typeof title !== 'string' ||
+      title.length === 0 ||
+      title.length > MAX_NOTICE_TITLE_LEN ||
+      typeof detail !== 'string' ||
+      detail.length === 0 ||
+      detail.length > MAX_NOTICE_DETAIL_LEN
+    ) {
+      return false;
+    }
+    if (kind === 'starter_species') {
+      return isValidNonEmptyId(speciesId) && relicId === undefined && difficultyId === undefined;
+    }
+    if (kind === 'starting_relic') {
+      return isValidNonEmptyId(relicId) && speciesId === undefined && difficultyId === undefined;
+    }
+    return isValidNonEmptyId(difficultyId) && speciesId === undefined && relicId === undefined;
+  } catch {
     return false;
   }
-  if (kind === 'starter_species') {
-    return isValidNonEmptyId(speciesId) && relicId === undefined && difficultyId === undefined;
-  }
-  if (kind === 'starting_relic') {
-    return isValidNonEmptyId(relicId) && speciesId === undefined && difficultyId === undefined;
-  }
-  return isValidNonEmptyId(difficultyId) && speciesId === undefined && relicId === undefined;
 }
 
 export function isValidMetaUnlockNotices(value: unknown): value is readonly MetaUnlockNotice[] {
@@ -1003,19 +1066,23 @@ export function isValidMetaUnlockNotices(value: unknown): value is readonly Meta
   if (len === null) {
     return false;
   }
-  const list = value as readonly unknown[];
-  const seenIds = new Set<string>();
-  for (let i = 0; i < len; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(list, i)) {
-      return false;
+  try {
+    const list = value as readonly unknown[];
+    const seenIds = new Set<string>();
+    for (let i = 0; i < len; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+        return false;
+      }
+      const item = list[i];
+      if (!isValidMetaUnlockNotice(item) || seenIds.has(item.id)) {
+        return false;
+      }
+      seenIds.add(item.id);
     }
-    const item = list[i];
-    if (!isValidMetaUnlockNotice(item) || seenIds.has(item.id)) {
-      return false;
-    }
-    seenIds.add(item.id);
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
 
 export function isConsistentMetaUnlockNotice(
@@ -1025,32 +1092,59 @@ export function isConsistentMetaUnlockNotice(
   authRelicSet: ReadonlySet<string>,
   authDifficultySet: ReadonlySet<string>,
 ): boolean {
-  const matchedRule = authRuleById.get(notice.id);
-  if (matchedRule === undefined || matchedRule.reward.kind !== notice.kind) {
+  if (!isPlainRecord(notice)) {
     return false;
   }
-  if (notice.kind === 'starter_species' && matchedRule.reward.kind === 'starter_species') {
-    return (
-      notice.speciesId === matchedRule.reward.speciesId && authStarterSet.has(notice.speciesId)
-    );
+  try {
+    const id = notice['id'];
+    const kind = notice['kind'];
+    if (typeof id !== 'string') {
+      return false;
+    }
+    const matchedRule = authRuleById.get(id);
+    if (matchedRule === undefined || matchedRule.reward.kind !== kind) {
+      return false;
+    }
+    if (kind === 'starter_species' && matchedRule.reward.kind === 'starter_species') {
+      const speciesId = notice['speciesId'];
+      return (
+        typeof speciesId === 'string' &&
+        speciesId === matchedRule.reward.speciesId &&
+        authStarterSet.has(speciesId)
+      );
+    }
+    if (kind === 'starting_relic' && matchedRule.reward.kind === 'starting_relic') {
+      const relicId = notice['relicId'];
+      return (
+        typeof relicId === 'string' &&
+        relicId === matchedRule.reward.relicId &&
+        authRelicSet.has(relicId)
+      );
+    }
+    if (kind === 'difficulty' && matchedRule.reward.kind === 'difficulty') {
+      const difficultyId = notice['difficultyId'];
+      return (
+        typeof difficultyId === 'string' &&
+        difficultyId === matchedRule.reward.difficultyId &&
+        authDifficultySet.has(difficultyId)
+      );
+    }
+    return false;
+  } catch {
+    return false;
   }
-  if (notice.kind === 'starting_relic' && matchedRule.reward.kind === 'starting_relic') {
-    return notice.relicId === matchedRule.reward.relicId && authRelicSet.has(notice.relicId);
-  }
-  if (notice.kind === 'difficulty' && matchedRule.reward.kind === 'difficulty') {
-    return (
-      notice.difficultyId === matchedRule.reward.difficultyId &&
-      authDifficultySet.has(notice.difficultyId)
-    );
-  }
-  return false;
 }
 
 export function isValidMetaProgress(
   value: unknown,
   options?: ValidateMetaProgressOptions,
 ): value is MetaProgress {
-  if (!isPlainRecord(value) || containsUnsafeOwnKey(value)) {
+  const snap = snapshotPlainMetaValue(value);
+  if (!snap.ok || !isPlainRecord(snap.value)) {
+    return false;
+  }
+  const target = snap.value;
+  if (containsUnsafeOwnKey(target)) {
     return false;
   }
   try {
@@ -1058,14 +1152,14 @@ export function isValidMetaProgress(
     const allowedKeys = allowSavePayloadWrapper
       ? VALID_META_SAVE_WRAPPER_KEYS
       : VALID_META_PROGRESS_KEYS;
-    if (!hasOnlyAllowedKeys(value, allowedKeys)) {
+    if (!hasOnlyAllowedKeys(target, allowedKeys)) {
       return false;
     }
     if (allowSavePayloadWrapper) {
-      const schemaVersion = value['schemaVersion'];
-      const savedAt = value['savedAt'];
-      const metaHash = value['metaHash'];
-      const migratedFromVersion = value['migratedFromVersion'];
+      const schemaVersion = target['schemaVersion'];
+      const savedAt = target['savedAt'];
+      const metaHash = target['metaHash'];
+      const migratedFromVersion = target['migratedFromVersion'];
       if (
         (schemaVersion !== undefined &&
           schemaVersion !== SAVE_SCHEMA_VERSION_SUPPORTED &&
@@ -1085,11 +1179,11 @@ export function isValidMetaProgress(
       return false;
     }
     const { pack, knownSpeciesIds, knownAffixIds, knownRelicIds } = resolvedKnown;
-    const codex = value['codex'];
-    const unlockedRelicIds = value['unlockedRelicIds'];
-    const bestFloor = value['bestFloor'];
-    const runsCompleted = value['runsCompleted'];
-    const runsAttempted = value['runsAttempted'];
+    const codex = target['codex'];
+    const unlockedRelicIds = target['unlockedRelicIds'];
+    const bestFloor = target['bestFloor'];
+    const runsCompleted = target['runsCompleted'];
+    const runsAttempted = target['runsAttempted'];
 
     if (
       !isValidCodexSnapshot(codex, knownSpeciesIds, knownAffixIds) ||
@@ -1117,7 +1211,7 @@ export function isValidMetaProgress(
     const authRuleSet = new Set(authoritative.unlockedRuleIds);
     const authRuleById = buildUnlockedRuleMap(authoritative);
 
-    const unlockedStarterIds = value['unlockedStarterIds'];
+    const unlockedStarterIds = target['unlockedStarterIds'];
     if (unlockedStarterIds !== undefined) {
       if (
         !isValidSafeIdArray(unlockedStarterIds, true) ||
@@ -1126,7 +1220,7 @@ export function isValidMetaProgress(
         return false;
       }
     }
-    const unlockedStartingRelicIds = value['unlockedStartingRelicIds'];
+    const unlockedStartingRelicIds = target['unlockedStartingRelicIds'];
     if (unlockedStartingRelicIds !== undefined) {
       if (
         !isValidSafeIdArray(unlockedStartingRelicIds, true) ||
@@ -1135,7 +1229,7 @@ export function isValidMetaProgress(
         return false;
       }
     }
-    const unlockedDifficultyIds = value['unlockedDifficultyIds'];
+    const unlockedDifficultyIds = target['unlockedDifficultyIds'];
     if (unlockedDifficultyIds !== undefined) {
       if (
         !isValidSafeIdArray(unlockedDifficultyIds, true) ||
@@ -1144,7 +1238,7 @@ export function isValidMetaProgress(
         return false;
       }
     }
-    const unlockedRuleIds = value['unlockedRuleIds'];
+    const unlockedRuleIds = target['unlockedRuleIds'];
     if (unlockedRuleIds !== undefined) {
       if (
         !isValidSafeIdArray(unlockedRuleIds, true) ||
@@ -1154,7 +1248,7 @@ export function isValidMetaProgress(
       }
     }
 
-    const selectedStarterIds = value['selectedStarterIds'];
+    const selectedStarterIds = target['selectedStarterIds'];
     if (selectedStarterIds !== undefined) {
       if (
         !isValidSafeIdArray(selectedStarterIds, true) ||
@@ -1165,7 +1259,7 @@ export function isValidMetaProgress(
         return false;
       }
     }
-    const selectedStartingRelicId = value['selectedStartingRelicId'];
+    const selectedStartingRelicId = target['selectedStartingRelicId'];
     if (selectedStartingRelicId !== undefined && selectedStartingRelicId !== null) {
       if (
         !isValidNonEmptyId(selectedStartingRelicId) ||
@@ -1174,14 +1268,14 @@ export function isValidMetaProgress(
         return false;
       }
     }
-    const selectedDifficultyId = value['selectedDifficultyId'];
+    const selectedDifficultyId = target['selectedDifficultyId'];
     if (selectedDifficultyId !== undefined) {
       if (!isValidNonEmptyId(selectedDifficultyId) || !authDifficultySet.has(selectedDifficultyId)) {
         return false;
       }
     }
 
-    const lastRunSummary = value['lastRunSummary'];
+    const lastRunSummary = target['lastRunSummary'];
     if (lastRunSummary !== undefined && lastRunSummary !== null) {
       if (
         !isValidHubLastRunSummary(lastRunSummary) ||
@@ -1198,7 +1292,7 @@ export function isValidMetaProgress(
       }
     }
 
-    const lastRunUnlocks = value['lastRunUnlocks'];
+    const lastRunUnlocks = target['lastRunUnlocks'];
     if (lastRunUnlocks !== undefined) {
       if (
         !isValidMetaUnlockNotices(lastRunUnlocks) ||
@@ -1217,7 +1311,7 @@ export function isValidMetaProgress(
       }
     }
 
-    const chronicle = value['chronicle'];
+    const chronicle = target['chronicle'];
     if (chronicle !== undefined) {
       if (
         !isValidRunChronicle(chronicle) ||
@@ -1233,7 +1327,7 @@ export function isValidMetaProgress(
       }
     }
 
-    const difficultyRecords = value['difficultyRecords'];
+    const difficultyRecords = target['difficultyRecords'];
     if (difficultyRecords !== undefined) {
       if (
         !isValidDifficultyRecords(difficultyRecords) ||
@@ -2153,15 +2247,20 @@ export function exportMetaBackupCode(
 ): MetaBackupExportResult {
   try {
     const contentOpt = options?.content;
+    const metaSnap = snapshotPlainMetaValue(meta);
+    if (!metaSnap.ok || !isPlainRecord(metaSnap.value)) {
+      return { ok: false, reason: 'invalid_meta' };
+    }
+    const frozenMeta = metaSnap.value as unknown as MetaProgress;
     if (
-      !isValidMetaProgress(meta, {
+      !isValidMetaProgress(frozenMeta, {
         content: contentOpt,
         allowSavePayloadWrapper: true,
       })
     ) {
       return { ok: false, reason: 'invalid_meta' };
     }
-    const clean = normalizeValidatedMetaProgress(meta, contentOpt);
+    const clean = normalizeValidatedMetaProgress(frozenMeta, contentOpt);
     if (
       !isValidMetaProgress(clean, {
         content: contentOpt,
@@ -2251,20 +2350,28 @@ export function importMetaBackupCode(
     return { ok: false, reason: 'invalid_payload' };
   }
 
+  let contentOpt: ContentPack | undefined;
+  let mode: MetaBackupImportMode;
+  try {
+    contentOpt = options !== undefined && options !== null ? options.content : undefined;
+    mode = options !== undefined && options !== null && options.mode === 'replace' ? 'replace' : 'merge';
+  } catch {
+    return { ok: false, reason: 'invalid_meta' };
+  }
+
   // Step 6: Strict `isValidMetaProgress` + key whitelist + anti-tamper semantic checks
   if (
     !isValidMetaProgress(parsed, {
-      content: options?.content,
+      content: contentOpt,
       allowSavePayloadWrapper: false,
     })
   ) {
     return { ok: false, reason: 'invalid_meta' };
   }
 
-  const mode: MetaBackupImportMode = options?.mode === 'replace' ? 'replace' : 'merge';
   let normalizedIncoming: MetaProgress;
   try {
-    normalizedIncoming = normalizeValidatedMetaProgress(parsed, options?.content);
+    normalizedIncoming = normalizeValidatedMetaProgress(parsed, contentOpt);
   } catch {
     return { ok: false, reason: 'invalid_meta' };
   }
@@ -2272,7 +2379,7 @@ export function importMetaBackupCode(
   if (mode === 'replace' || existingMeta === undefined) {
     if (
       !isValidMetaProgress(normalizedIncoming, {
-        content: options?.content,
+        content: contentOpt,
         allowSavePayloadWrapper: false,
       })
     ) {
@@ -2285,9 +2392,14 @@ export function importMetaBackupCode(
     };
   }
 
+  const existingSnap = snapshotPlainMetaValue(existingMeta);
+  if (!existingSnap.ok || !isPlainRecord(existingSnap.value)) {
+    return { ok: false, reason: 'invalid_meta' };
+  }
+  const frozenExisting = existingSnap.value as unknown as MetaProgress;
   if (
-    !isValidMetaProgress(existingMeta, {
-      content: options?.content,
+    !isValidMetaProgress(frozenExisting, {
+      content: contentOpt,
       allowSavePayloadWrapper: true,
     })
   ) {
@@ -2296,18 +2408,14 @@ export function importMetaBackupCode(
 
   let merged: MetaProgress;
   try {
-    const normalizedExisting = normalizeValidatedMetaProgress(existingMeta, options?.content);
-    merged = mergeMetaProgressMonotonic(
-      normalizedExisting,
-      normalizedIncoming,
-      options?.content,
-    );
+    const normalizedExisting = normalizeValidatedMetaProgress(frozenExisting, contentOpt);
+    merged = mergeMetaProgressMonotonic(normalizedExisting, normalizedIncoming, contentOpt);
   } catch {
     return { ok: false, reason: 'invalid_meta' };
   }
   if (
     !isValidMetaProgress(merged, {
-      content: options?.content,
+      content: contentOpt,
       allowSavePayloadWrapper: false,
     })
   ) {

@@ -26,6 +26,9 @@ export const MAX_SAFE_JSON_SCAN_DEPTH = 32 as const;
 export const MAX_SAFE_META_ARRAY_SCAN = 4096 as const;
 export const MAX_SAFE_ID_LIST_SCAN = 1024 as const;
 const MAX_SAFE_UNSAFE_KEY_ARRAY_LEN = 65536 as const;
+const MAX_SAFE_UNSAFE_KEY_NODES = 65536 as const;
+const MAX_SAFE_META_SNAPSHOT_NODES = 200_000 as const;
+const MAX_SAFE_META_SNAPSHOT_STRING_LEN = 524_288 as const;
 
 export const DIFFICULTY_IDS = ['standard', 'ashen', 'abyssal'] as const;
 export type DifficultyId = (typeof DIFFICULTY_IDS)[number];
@@ -241,76 +244,305 @@ export function readBoundedArrayLength(value: unknown, maxLen: number): number |
   }
 }
 
-export function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
+function scanUnsafeOwnKey(
+  value: unknown,
+  depth: number,
+  ancestors: Set<object>,
+  cleanSubtreeHeight: Map<object, number>,
+  budget: { nodes: number },
+): number {
   if (
     typeof depth !== 'number' ||
     !Number.isSafeInteger(depth) ||
     depth < 0 ||
     depth > MAX_SAFE_JSON_SCAN_DEPTH
   ) {
-    return true;
+    return -1;
   }
   if (typeof value !== 'object' || value === null) {
-    return false;
+    return 0;
+  }
+  const obj = value as object;
+  if (ancestors.has(obj)) {
+    return -1;
+  }
+  const cachedHeight = cleanSubtreeHeight.get(obj);
+  if (cachedHeight !== undefined) {
+    return depth + cachedHeight > MAX_SAFE_JSON_SCAN_DEPTH ? -1 : cachedHeight;
+  }
+  budget.nodes += 1;
+  if (budget.nodes > MAX_SAFE_UNSAFE_KEY_NODES) {
+    return -1;
   }
   let isArr: boolean;
   try {
     if (
-      Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-      Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-      Object.prototype.hasOwnProperty.call(value, 'prototype')
+      Object.prototype.hasOwnProperty.call(obj, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(obj, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(obj, 'prototype')
     ) {
-      return true;
+      return -1;
     }
-    Object.getPrototypeOf(value);
-    isArr = Array.isArray(value);
+    Object.getPrototypeOf(obj);
+    isArr = Array.isArray(obj);
   } catch {
-    return true;
+    return -1;
   }
   if (isArr) {
-    const len = readBoundedArrayLength(value, MAX_SAFE_UNSAFE_KEY_ARRAY_LEN);
+    const len = readBoundedArrayLength(obj, MAX_SAFE_UNSAFE_KEY_ARRAY_LEN);
     if (len === null) {
-      return true;
+      return -1;
     }
-    const list = value as readonly unknown[];
-    for (let i = 0; i < len; i += 1) {
-      let item: unknown;
-      try {
-        if (!Object.prototype.hasOwnProperty.call(list, i)) {
-          continue;
-        }
-        item = list[i];
-      } catch {
-        return true;
-      }
-      if (containsUnsafeOwnKey(item, depth + 1)) {
-        return true;
-      }
-    }
-    return false;
   }
-  let keys: string[];
+  let names: string[];
   try {
-    keys = Object.keys(value);
+    names = Object.getOwnPropertyNames(obj);
   } catch {
-    return true;
+    return -1;
   }
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i]!;
-    if (isUnsafeKey(key)) {
-      return true;
+  if (names.length > MAX_SAFE_UNSAFE_KEY_NODES) {
+    return -1;
+  }
+  ancestors.add(obj);
+  let maxChildHeight = 0;
+  try {
+    for (let i = 0; i < names.length; i += 1) {
+      const key = names[i]!;
+      if (isArr && key === 'length') {
+        continue;
+      }
+      if (isUnsafeKey(key)) {
+        return -1;
+      }
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(obj, key);
+      } catch {
+        return -1;
+      }
+      if (desc === undefined) {
+        continue;
+      }
+      if (desc.get !== undefined || desc.set !== undefined) {
+        return -1;
+      }
+      let propVal: unknown = desc.value;
+      if (desc.enumerable === true) {
+        try {
+          const liveVal = (obj as Record<string, unknown>)[key];
+          if (!Object.is(liveVal, desc.value)) {
+            return -1;
+          }
+          propVal = liveVal;
+        } catch {
+          return -1;
+        }
+      }
+      const childHeight = scanUnsafeOwnKey(
+        propVal,
+        depth + 1,
+        ancestors,
+        cleanSubtreeHeight,
+        budget,
+      );
+      if (childHeight < 0) {
+        return -1;
+      }
+      if (childHeight + 1 > maxChildHeight) {
+        maxChildHeight = childHeight + 1;
+      }
     }
-    let propVal: unknown;
+  } finally {
+    ancestors.delete(obj);
+  }
+  cleanSubtreeHeight.set(obj, maxChildHeight);
+  return maxChildHeight;
+}
+
+export function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
+  return (
+    scanUnsafeOwnKey(value, depth, new Set<object>(), new Map<object, number>(), { nodes: 0 }) < 0
+  );
+}
+
+const ARRAY_INDEX_KEY_RE = /^(0|[1-9]\d*)$/;
+
+function snapshotPlainMetaNode(
+  value: unknown,
+  depth: number,
+  ancestors: Set<object>,
+  budget: { nodes: number },
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (value === null || value === undefined) {
+    return { ok: true, value };
+  }
+  const t = typeof value;
+  if (t === 'boolean') {
+    return { ok: true, value };
+  }
+  if (t === 'number') {
+    return Number.isFinite(value) ? { ok: true, value } : { ok: false };
+  }
+  if (t === 'string') {
+    return (value as string).length <= MAX_SAFE_META_SNAPSHOT_STRING_LEN
+      ? { ok: true, value }
+      : { ok: false };
+  }
+  if (t !== 'object') {
+    return { ok: false };
+  }
+  if (depth > MAX_SAFE_JSON_SCAN_DEPTH) {
+    return { ok: false };
+  }
+  const obj = value as object;
+  if (ancestors.has(obj)) {
+    return { ok: false };
+  }
+  let isArr: boolean;
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(obj, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(obj, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(obj, 'prototype')
+    ) {
+      return { ok: false };
+    }
+    isArr = Array.isArray(obj);
+  } catch {
+    return { ok: false };
+  }
+
+  if (isArr) {
+    const len = readBoundedArrayLength(obj, MAX_SAFE_META_ARRAY_SCAN);
+    if (len === null) {
+      return { ok: false };
+    }
+    budget.nodes += len + 1;
+    if (budget.nodes > MAX_SAFE_META_SNAPSHOT_NODES) {
+      return { ok: false };
+    }
+    let ownNames: string[];
     try {
-      propVal = (value as Record<string, unknown>)[key];
+      ownNames = Object.getOwnPropertyNames(obj);
     } catch {
-      return true;
+      return { ok: false };
     }
-    if (containsUnsafeOwnKey(propVal, depth + 1)) {
-      return true;
+    // Dense arrays have exact own property names: '0'..'len-1' plus 'length'
+    if (ownNames.length !== len + 1) {
+      return { ok: false };
+    }
+    for (let i = 0; i < ownNames.length; i += 1) {
+      const k = ownNames[i]!;
+      if (k === 'length') {
+        continue;
+      }
+      if (!ARRAY_INDEX_KEY_RE.test(k)) {
+        return { ok: false };
+      }
+      const idx = Number(k);
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) {
+        return { ok: false };
+      }
+    }
+    ancestors.add(obj);
+    try {
+      const out = new Array<unknown>(len);
+      for (let i = 0; i < len; i += 1) {
+        let desc: PropertyDescriptor | undefined;
+        try {
+          desc = Object.getOwnPropertyDescriptor(obj, i);
+        } catch {
+          return { ok: false };
+        }
+        if (
+          desc === undefined ||
+          desc.get !== undefined ||
+          desc.set !== undefined ||
+          desc.enumerable !== true
+        ) {
+          return { ok: false };
+        }
+        let liveVal: unknown;
+        try {
+          liveVal = (obj as readonly unknown[])[i];
+        } catch {
+          return { ok: false };
+        }
+        if (!Object.is(liveVal, desc.value)) {
+          return { ok: false };
+        }
+        const child = snapshotPlainMetaNode(liveVal, depth + 1, ancestors, budget);
+        if (!child.ok) {
+          return { ok: false };
+        }
+        out[i] = child.value;
+      }
+      return { ok: true, value: out };
+    } finally {
+      ancestors.delete(obj);
     }
   }
-  return false;
+
+  if (!isPlainRecord(obj)) {
+    return { ok: false };
+  }
+  let names: string[];
+  try {
+    names = Object.getOwnPropertyNames(obj);
+  } catch {
+    return { ok: false };
+  }
+  budget.nodes += names.length + 1;
+  if (budget.nodes > MAX_SAFE_META_SNAPSHOT_NODES) {
+    return { ok: false };
+  }
+  ancestors.add(obj);
+  try {
+    const out: Record<string, unknown> = {};
+    for (let i = 0; i < names.length; i += 1) {
+      const key = names[i]!;
+      if (isUnsafeKey(key)) {
+        return { ok: false };
+      }
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(obj, key);
+      } catch {
+        return { ok: false };
+      }
+      if (
+        desc === undefined ||
+        desc.get !== undefined ||
+        desc.set !== undefined ||
+        desc.enumerable !== true
+      ) {
+        return { ok: false };
+      }
+      let liveVal: unknown;
+      try {
+        liveVal = (obj as Record<string, unknown>)[key];
+      } catch {
+        return { ok: false };
+      }
+      if (!Object.is(liveVal, desc.value)) {
+        return { ok: false };
+      }
+      const child = snapshotPlainMetaNode(liveVal, depth + 1, ancestors, budget);
+      if (!child.ok) {
+        return { ok: false };
+      }
+      out[key] = child.value;
+    }
+    return { ok: true, value: out };
+  } finally {
+    ancestors.delete(obj);
+  }
+}
+
+export function snapshotPlainMetaValue(
+  value: unknown,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  return snapshotPlainMetaNode(value, 0, new Set<object>(), { nodes: 0 });
 }
 
 export function isSafeInt(value: unknown): value is number {
@@ -353,31 +585,42 @@ export function isValidNonEmptyId(value: unknown): value is string {
   return isValidBoundedId(value, MAX_ID_LENGTH);
 }
 
+export function snapshotValidSafeIdArray(
+  value: unknown,
+  requireUnique = false,
+  maxItems: number = MAX_ID_ARRAY_LEN,
+  maxIdLen: number = MAX_ID_LENGTH,
+): readonly string[] | null {
+  const len = readBoundedArrayLength(value, maxItems);
+  if (len === null) {
+    return null;
+  }
+  const list = value as readonly unknown[];
+  const seen = requireUnique ? new Set<string>() : null;
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const item = safeReadOwnIndex(list, i);
+    if (item === READ_FAILED || !isValidBoundedId(item, maxIdLen)) {
+      return null;
+    }
+    if (seen !== null) {
+      if (seen.has(item)) {
+        return null;
+      }
+      seen.add(item);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
 export function isValidSafeIdArray(
   value: unknown,
   requireUnique = false,
   maxItems: number = MAX_ID_ARRAY_LEN,
   maxIdLen: number = MAX_ID_LENGTH,
 ): value is readonly string[] {
-  const len = readBoundedArrayLength(value, maxItems);
-  if (len === null) {
-    return false;
-  }
-  const list = value as readonly unknown[];
-  const seen = requireUnique ? new Set<string>() : null;
-  for (let i = 0; i < len; i += 1) {
-    const item = safeReadOwnIndex(list, i);
-    if (item === READ_FAILED || !isValidBoundedId(item, maxIdLen)) {
-      return false;
-    }
-    if (seen !== null) {
-      if (seen.has(item)) {
-        return false;
-      }
-      seen.add(item);
-    }
-  }
-  return true;
+  return snapshotValidSafeIdArray(value, requireUnique, maxItems, maxIdLen) !== null;
 }
 
 // ---------------------------------------------------------------------------
@@ -821,8 +1064,16 @@ export function sanitizeDifficultyRecordsForMeta(
     if (!isValidDifficultyClearRecord(raw)) {
       continue;
     }
-    if (authDifficultySet !== undefined && !authDifficultySet.has(diff)) {
-      continue;
+    if (authDifficultySet !== undefined) {
+      let diffAllowed = false;
+      try {
+        diffAllowed = authDifficultySet.has(diff) === true;
+      } catch {
+        diffAllowed = false;
+      }
+      if (!diffAllowed) {
+        continue;
+      }
     }
     try {
       const remainingRuns = Math.max(0, runsAttempted - usedRuns);

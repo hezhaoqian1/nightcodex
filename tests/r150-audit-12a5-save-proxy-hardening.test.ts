@@ -29,11 +29,15 @@ import {
 } from '../src/save/chronicleCore';
 import {
   buildHubRunLoadout,
+  buildUnlockedRuleMap,
   cloneHubLastRunSummary,
   cloneMetaUnlockNotices,
   createDefaultMetaProgress,
   evaluateMetaProgress,
   mergeCodexMonotonic,
+  resolveValidSelectedDifficultyId,
+  resolveValidSelectedStarterIds,
+  resolveValidSelectedStartingRelicId,
   settleRunToMeta,
   updateHubSelection,
   type HubLastRunSummary,
@@ -43,13 +47,30 @@ import {
 import {
   exportMetaBackupCode,
   importMetaBackupCode,
+  isConsistentHubLastRunSummary,
+  isConsistentMetaUnlockNotice,
+  isValidCodexSnapshot,
+  isValidCustomContentPackStructure,
   isValidHubLastRunSummary,
   isValidMetaProgress,
+  isValidMetaUnlockNotice,
+  isValidMetaUnlockNotices,
   mergeMetaProgressMonotonic,
   normalizeValidatedMetaProgress,
+  resolveEffectiveKnownSets,
   summarizeMetaChronicle,
 } from '../src/save/chronicle';
-import { mergeMetaFromRun } from '../src/save/storage';
+import {
+  META_STORAGE_KEY,
+  RUN_STORAGE_KEY,
+  commitSettledRunToStorage,
+  hasNewRelics,
+  loadMetaSave,
+  mergeMetaFromRun,
+  saveMetaProgress,
+  saveRunState,
+  type StorageLike,
+} from '../src/save/storage';
 import { createRun, type CodexSnapshot, type ContentPack, type RunState } from '../src/sim/index';
 
 const HUGE_SPARSE_LEN = 100_000_000;
@@ -1157,6 +1178,688 @@ describe('R150 Core Audit [AUD-12A-5][P1]: chronicleCore & progression revoked/t
           expect(imported.meta.chronicle?.length).toBe(1);
         }
       }
+    });
+  });
+
+  describe('6. R2 Red-Team Hardening ([P0-1], [P1-1..4], [P2-1])', () => {
+    class TrackingStorage implements StorageLike {
+      public readonly store = new Map<string, string>();
+      public setCalls = 0;
+      public removeCalls = 0;
+
+      public getItem(key: string): string | null {
+        return this.store.get(key) ?? null;
+      }
+
+      public setItem(key: string, value: string): void {
+        this.setCalls += 1;
+        this.store.set(key, value);
+      }
+
+      public removeItem(key: string): void {
+        this.removeCalls += 1;
+        this.store.delete(key);
+      }
+
+      public resetCounters(): void {
+        this.setCalls = 0;
+        this.removeCalls = 0;
+      }
+    }
+
+    it('[P0-1] commitSettledRunToStorage deep-snapshots prevMeta & terminalState and performs 0 storage mutations on self-revoking, read-#2-throwing, non-enumerable-hostile, or nested-hostile inputs', () => {
+      const storage = new TrackingStorage();
+      const richMeta = makeBaseMeta();
+      const activeRun = createRun(15099, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+      });
+      expect(saveMetaProgress(richMeta, storage, () => 1798000001000, { content: CONTENT_PACK })).toEqual({
+        ok: true,
+      });
+      expect(saveRunState(activeRun, storage, () => 1798000001000, { content: CONTENT_PACK })).toEqual({
+        ok: true,
+      });
+      const existingMetaRaw = storage.getItem(META_STORAGE_KEY);
+      const existingRunRaw = storage.getItem(RUN_STORAGE_KEY);
+      storage.resetCounters();
+
+      const validVictory = makeTerminalRunState('victory');
+
+      // (a) Self-revoking prevMeta that revokes itself during snapshot traversal (on 2nd property read) -> MUST fail closed with 0 writes
+      let prevGetCalls = 0;
+      const selfRevokingMidScanPrev = Proxy.revocable(richMeta, {
+        get(t, p, r) {
+          prevGetCalls += 1;
+          if (prevGetCalls >= 2) {
+            selfRevokingMidScanPrev.revoke();
+          }
+          return Reflect.get(t, p, r);
+        },
+      });
+      const r1a = commitSettledRunToStorage(
+        selfRevokingMidScanPrev.proxy,
+        validVictory,
+        CONTENT_PACK,
+        storage,
+        () => 1798000002000,
+      );
+      expect(r1a.metaWrite).toEqual({ ok: false, reason: 'invalid_meta_fields' });
+
+      // (a2) Self-revoking prevMeta that revokes itself on 1st getPrototypeOf -> MUST fail closed with 0 writes
+      const selfRevokingProtoPrev = Proxy.revocable(richMeta, {
+        getPrototypeOf(t) {
+          selfRevokingProtoPrev.revoke();
+          return Reflect.getPrototypeOf(t);
+        },
+      });
+      const r1b = commitSettledRunToStorage(
+        selfRevokingProtoPrev.proxy,
+        validVictory,
+        CONTENT_PACK,
+        storage,
+        () => 1798000002500,
+      );
+      expect(r1b.metaWrite).toEqual({ ok: false, reason: 'invalid_meta_fields' });
+
+      // (b) Read-#2-throwing prevMeta.bestFloor
+      let bestFloorReads = 0;
+      const read2ThrowingPrev: Record<string, unknown> = { ...richMeta };
+      Object.defineProperty(read2ThrowingPrev, 'bestFloor', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          bestFloorReads += 1;
+          if (bestFloorReads >= 2) {
+            throw new Error('read2_boom');
+          }
+          return 5;
+        },
+      });
+      const r2 = commitSettledRunToStorage(
+        read2ThrowingPrev as unknown as MetaProgress,
+        validVictory,
+        CONTENT_PACK,
+        storage,
+        () => 1798000003000,
+      );
+      expect(r2.metaWrite).toEqual({ ok: false, reason: 'invalid_meta_fields' });
+
+      // (c) Non-enumerable hostile property on prevMeta
+      const nonEnumHostilePrev: Record<string, unknown> = { ...richMeta };
+      Object.defineProperty(nonEnumHostilePrev, 'hidden', {
+        enumerable: false,
+        configurable: true,
+        value: JSON.parse('{"__proto__":{"polluted":true}}') as unknown,
+      });
+      const r3 = commitSettledRunToStorage(
+        nonEnumHostilePrev as unknown as MetaProgress,
+        validVictory,
+        CONTENT_PACK,
+        storage,
+        () => 1798000004000,
+      );
+      expect(r3.metaWrite).toEqual({ ok: false, reason: 'invalid_meta_fields' });
+
+      // (d) Nested hostile terminalState cases (nested revoked codex, throwing stats, 1e8 sparse relics, nested __proto__)
+      const hostileTerminals: readonly RunState[] = [
+        { ...validVictory, codex: makeRevokedProxy<CodexSnapshot>() },
+        { ...validVictory, stats: makeThrowingGetProxy(validVictory.stats) },
+        { ...validVictory, relics: makeHugeSparseArray() as unknown as RunState['relics'] },
+        {
+          ...validVictory,
+          stats: {
+            ...validVictory.stats,
+            extra: JSON.parse('{"__proto__":{"p":1}}') as unknown,
+          } as unknown as RunState['stats'],
+        },
+      ];
+      for (const badTerm of hostileTerminals) {
+        const res = commitSettledRunToStorage(
+          richMeta,
+          badTerm,
+          CONTENT_PACK,
+          storage,
+          () => 1798000005000,
+        );
+        expect(res.metaWrite).toEqual({ ok: false, reason: 'invalid_run_fields' });
+      }
+
+      // (e) Revoked options passed to commitSettledRunToStorage
+      const rOpt = commitSettledRunToStorage(
+        richMeta,
+        validVictory,
+        CONTENT_PACK,
+        storage,
+        () => 1798000006000,
+        makeRevokedProxy<{ readonly alreadyCountedAttempt?: boolean }>(),
+      );
+      expect(rOpt.metaWrite.ok).toBe(false);
+
+      // ZERO storage mutations across every single hostile commit attempt!
+      expect(storage.setCalls).toBe(0);
+      expect(storage.removeCalls).toBe(0);
+      expect(storage.getItem(META_STORAGE_KEY)).toBe(existingMetaRaw);
+      expect(storage.getItem(RUN_STORAGE_KEY)).toBe(existingRunRaw);
+      const loaded = loadMetaSave(storage, { content: CONTENT_PACK });
+      expect(loaded.status).toBe('ok');
+      if (loaded.status === 'ok') {
+        expect(loaded.data.runsAttempted).toBe(richMeta.runsAttempted);
+        expect(loaded.data.runsCompleted).toBe(richMeta.runsCompleted);
+      }
+    });
+
+    it('[P1-1] isValidMetaProgress & isValidCodexSnapshot defeat multi-read TOCTOU .length DoS (5M) and element-flip bypass', () => {
+      const validRelicId = CONTENT_PACK.relics[0]!.id;
+      const validAffixId = CONTENT_PACK.affixes[0]!.id;
+
+      // (a) Proxy array flipping .length to 5_000_000 on read #3 -> O(1) bounded, zero DoS
+      let lengthReads = 0;
+      let indexReads = 0;
+      const flipLenRelics = new Proxy([validRelicId], {
+        get(t, p, r) {
+          if (p === 'length') {
+            lengthReads += 1;
+            return lengthReads <= 2 ? 1 : 5_000_000;
+          }
+          if (typeof p === 'string' && /^\d+$/.test(p)) {
+            indexReads += 1;
+            if (indexReads > 1000) {
+              throw new Error('TOCTOU_DOS_UNBOUNDED_SCAN');
+            }
+          }
+          return Reflect.get(t, p, r);
+        },
+      });
+      const t0 = performance.now();
+      expect(() =>
+        isValidMetaProgress({ ...makeBaseMeta(), unlockedRelicIds: flipLenRelics }, { content: CONTENT_PACK }),
+      ).not.toThrow();
+      expect(performance.now() - t0).toBeLessThan(50);
+      expect(indexReads).toBeLessThanOrEqual(4);
+
+      // (b) Proxy array flipping [0] from validRelicId to FORGED_RELIC_ID after initial reads
+      let elem0Reads = 0;
+      const flipElemRelics = new Proxy([validRelicId], {
+        get(t, p, r) {
+          if (p === '0') {
+            elem0Reads += 1;
+            return elem0Reads <= 2 ? validRelicId : 'FORGED_RELIC_ID';
+          }
+          return Reflect.get(t, p, r);
+        },
+        getOwnPropertyDescriptor(t, p) {
+          if (p === '0') {
+            elem0Reads += 1;
+            return {
+              value: elem0Reads <= 2 ? validRelicId : 'FORGED_RELIC_ID',
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            };
+          }
+          return Reflect.getOwnPropertyDescriptor(t, p);
+        },
+      });
+      // Since snapshot is materialized in a single pass, elem0 is read strictly once (<= 1 or 2) and never changes between checks
+      const metaWithFlipRelic = { ...makeBaseMeta(), unlockedRelicIds: flipElemRelics };
+      const resFlipRelic = isValidMetaProgress(metaWithFlipRelic, { content: CONTENT_PACK });
+      expect(elem0Reads).toBeLessThanOrEqual(2);
+      // And if it flips on read #2 while direct isValidCodexSnapshot reads discoveredAffixes:
+      let affixLenReads = 0;
+      let affixIdxReads = 0;
+      const flipLenAffixes = new Proxy([validAffixId], {
+        get(t, p, r) {
+          if (p === 'length') {
+            affixLenReads += 1;
+            return affixLenReads <= 1 ? 1 : 5_000_000;
+          }
+          if (typeof p === 'string' && /^\d+$/.test(p)) {
+            affixIdxReads += 1;
+            if (affixIdxReads > 1000) {
+              throw new Error('TOCTOU_AFFIX_DOS');
+            }
+          }
+          return Reflect.get(t, p, r);
+        },
+      });
+      const baseCodex = makeBaseMeta().codex;
+      const flipCodex: CodexSnapshot = {
+        ...baseCodex,
+        entries: {
+          ...baseCodex.entries,
+          echo_eave: {
+            ...baseCodex.entries['echo_eave']!,
+            discoveredAffixes: flipLenAffixes,
+          },
+        },
+      };
+      const t1 = performance.now();
+      expect(() => isValidCodexSnapshot(flipCodex)).not.toThrow();
+      expect(performance.now() - t1).toBeLessThan(50);
+      expect(affixIdxReads).toBeLessThanOrEqual(4);
+      void resFlipRelic;
+    });
+
+    it('[P1-2] exportMetaBackupCode & importMetaBackupCode defeat self-revoking TOCTOU and NEVER export or merge wiped zeroes', () => {
+      const richMeta = makeBaseMeta();
+
+      // (a) Self-revoking meta in exportMetaBackupCode (revokes on 3rd getPrototypeOf)
+      let exportProtoCalls = 0;
+      const selfRevokingExport = Proxy.revocable(richMeta, {
+        getPrototypeOf(t) {
+          exportProtoCalls += 1;
+          if (exportProtoCalls >= 3) {
+            selfRevokingExport.revoke();
+          }
+          return Reflect.getPrototypeOf(t);
+        },
+      });
+      const expRes = exportMetaBackupCode(selfRevokingExport.proxy, { content: CONTENT_PACK });
+      if (expRes.ok) {
+        // If single-pass snapshotted before revocation, the exported backup MUST contain richMeta (NOT wiped zeroes!)
+        const decoded = importMetaBackupCode(expRes.code, undefined, { content: CONTENT_PACK });
+        expect(decoded.ok).toBe(true);
+        if (decoded.ok) {
+          expect(decoded.meta.runsAttempted).toBe(richMeta.runsAttempted);
+          expect(decoded.meta.runsCompleted).toBe(richMeta.runsCompleted);
+          expect(decoded.meta.bestFloor).toBe(richMeta.bestFloor);
+        }
+      } else {
+        expect(expRes).toEqual({ ok: false, reason: 'invalid_meta' });
+      }
+
+      // (b) Self-revoking meta that revokes itself during snapshot traversal (on 1st getPrototypeOf / 2nd get) MUST fail closed with invalid_meta
+      const selfRevokingExportProto = Proxy.revocable(richMeta, {
+        getPrototypeOf(t) {
+          selfRevokingExportProto.revoke();
+          return Reflect.getPrototypeOf(t);
+        },
+      });
+      expect(exportMetaBackupCode(selfRevokingExportProto.proxy, { content: CONTENT_PACK })).toEqual({
+        ok: false,
+        reason: 'invalid_meta',
+      });
+      let expGetCalls = 0;
+      const selfRevokingExportMid = Proxy.revocable(richMeta, {
+        get(t, p, r) {
+          expGetCalls += 1;
+          if (expGetCalls >= 2) {
+            selfRevokingExportMid.revoke();
+          }
+          return Reflect.get(t, p, r);
+        },
+      });
+      expect(exportMetaBackupCode(selfRevokingExportMid.proxy, { content: CONTENT_PACK })).toEqual({
+        ok: false,
+        reason: 'invalid_meta',
+      });
+
+      // (c) Self-revoking existingMeta in importMetaBackupCode(..., existingMeta, { mode: 'merge' })
+      const validExport = exportMetaBackupCode(createDefaultMetaProgress(CONTENT_PACK), {
+        content: CONTENT_PACK,
+      });
+      expect(validExport.ok).toBe(true);
+      if (validExport.ok) {
+        let mergeProtoCalls = 0;
+        const selfRevokingExisting = Proxy.revocable(richMeta, {
+          getPrototypeOf(t) {
+            mergeProtoCalls += 1;
+            if (mergeProtoCalls >= 3) {
+              selfRevokingExisting.revoke();
+            }
+            return Reflect.getPrototypeOf(t);
+          },
+        });
+        const impRes = importMetaBackupCode(validExport.code, selfRevokingExisting.proxy, {
+          mode: 'merge',
+          content: CONTENT_PACK,
+        });
+        if (impRes.ok) {
+          // MUST preserve richMeta, NEVER wipe existingMeta to zeroes!
+          expect(impRes.meta.runsAttempted).toBe(richMeta.runsAttempted);
+          expect(impRes.meta.runsCompleted).toBe(richMeta.runsCompleted);
+          expect(impRes.meta.bestFloor).toBe(richMeta.bestFloor);
+        } else {
+          expect(impRes).toEqual({ ok: false, reason: 'invalid_meta' });
+        }
+
+        // Revoking mid-snapshot MUST fail closed
+        let mergeGetCalls = 0;
+        const selfRevokingExistingMid = Proxy.revocable(richMeta, {
+          get(t, p, r) {
+            mergeGetCalls += 1;
+            if (mergeGetCalls >= 2) {
+              selfRevokingExistingMid.revoke();
+            }
+            return Reflect.get(t, p, r);
+          },
+        });
+        expect(
+          importMetaBackupCode(validExport.code, selfRevokingExistingMid.proxy, {
+            mode: 'merge',
+            content: CONTENT_PACK,
+          }),
+        ).toEqual({ ok: false, reason: 'invalid_meta' });
+      }
+    });
+
+    it('[P1-3] containsUnsafeOwnKey defeats depth-30 diamond DAG DoS (<50ms), detects cycles, non-enumerable nested __proto__/revoked Proxy, accessors, and array non-index props', () => {
+      // (a) Non-enumerable own prop containing nested __proto__ or revoked Proxy
+      const nonEnumProto = {};
+      Object.defineProperty(nonEnumProto, 'hidden', {
+        enumerable: false,
+        configurable: true,
+        value: JSON.parse('{"__proto__":{"polluted":true}}') as unknown,
+      });
+      expect(containsUnsafeOwnKey(nonEnumProto)).toBe(true);
+
+      const nonEnumRevoked = {};
+      Object.defineProperty(nonEnumRevoked, 'hidden', {
+        enumerable: false,
+        configurable: true,
+        value: makeRevokedProxy(),
+      });
+      expect(containsUnsafeOwnKey(nonEnumRevoked)).toBe(true);
+
+      // (b) Non-enumerable & enumerable accessors rejected WITHOUT invoking getter
+      let nonEnumGetterCalled = false;
+      const nonEnumAccessor = {};
+      Object.defineProperty(nonEnumAccessor, 'hidden', {
+        enumerable: false,
+        configurable: true,
+        get() {
+          nonEnumGetterCalled = true;
+          return 'ok';
+        },
+      });
+      expect(containsUnsafeOwnKey(nonEnumAccessor)).toBe(true);
+      expect(nonEnumGetterCalled).toBe(false);
+
+      let enumGetterCalled = false;
+      const enumAccessor = {};
+      Object.defineProperty(enumAccessor, 'lazy', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          enumGetterCalled = true;
+          return 'ok';
+        },
+      });
+      expect(containsUnsafeOwnKey(enumAccessor)).toBe(true);
+      expect(enumGetterCalled).toBe(false);
+
+      // (c) Array carrying non-index own property with nested __proto__ or revoked Proxy
+      const arrExtraProto: unknown[] = ['ok'];
+      Object.defineProperty(arrExtraProto, 'extra', {
+        enumerable: true,
+        configurable: true,
+        value: JSON.parse('{"__proto__":{"p":1}}') as unknown,
+      });
+      expect(containsUnsafeOwnKey(arrExtraProto)).toBe(true);
+
+      const arrNonEnumRevoked: unknown[] = ['ok'];
+      Object.defineProperty(arrNonEnumRevoked, 'hidden', {
+        enumerable: false,
+        configurable: true,
+        value: makeRevokedProxy(),
+      });
+      expect(containsUnsafeOwnKey(arrNonEnumRevoked)).toBe(true);
+
+      // (d) Direct cycle -> true (unsafe)
+      const cyclic: Record<string, unknown> = {};
+      cyclic['self'] = cyclic;
+      expect(containsUnsafeOwnKey(cyclic)).toBe(true);
+
+      // (e) Depth-30 diamond DAG (previously 2^30 visits!)
+      let dag30: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 30; i += 1) {
+        dag30 = { a: dag30, b: dag30 };
+      }
+      const t0 = performance.now();
+      expect(containsUnsafeOwnKey(dag30)).toBe(false);
+      expect(performance.now() - t0).toBeLessThan(50);
+
+      // (f) Depth-33 diamond DAG exceeds MAX_SAFE_JSON_SCAN_DEPTH=32 -> true (unsafe) in <50ms
+      let dag33: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 33; i += 1) {
+        dag33 = { a: dag33, b: dag33 };
+      }
+      const t1 = performance.now();
+      expect(containsUnsafeOwnKey(dag33)).toBe(true);
+      expect(performance.now() - t1).toBeLessThan(50);
+    });
+
+    it('[P1-4] all sibling exported predicates & helpers fail closed cleanly on revoked/throwing Proxies without throwing', () => {
+      const base = makeBaseMeta();
+      const validExport = exportMetaBackupCode(base, { content: CONTENT_PACK });
+      expect(validExport.ok).toBe(true);
+      const validCode = validExport.ok ? validExport.code : '';
+      const revokedSet = makeRevokedProxy<ReadonlySet<string>>(new Set());
+      const revokedMap = makeRevokedProxy<Parameters<typeof isConsistentMetaUnlockNotice>[1]>(
+        new Map(),
+      );
+
+      // importMetaBackupCode with revoked/throwing options
+      expect(
+        importMetaBackupCode(
+          validCode,
+          undefined,
+          makeRevokedProxy<NonNullable<Parameters<typeof importMetaBackupCode>[2]>>(),
+        ),
+      ).toEqual({ ok: false, reason: 'invalid_meta' });
+      expect(
+        importMetaBackupCode(
+          validCode,
+          undefined,
+          makeThrowingGetterObject('mode') as NonNullable<Parameters<typeof importMetaBackupCode>[2]>,
+        ),
+      ).toEqual({ ok: false, reason: 'invalid_meta' });
+      expect(
+        importMetaBackupCode(
+          validCode,
+          undefined,
+          makeThrowingGetterObject('content') as NonNullable<Parameters<typeof importMetaBackupCode>[2]>,
+        ),
+      ).toEqual({ ok: false, reason: 'invalid_meta' });
+
+      // isValidCodexSnapshot
+      expect(isValidCodexSnapshot(makeRevokedProxy())).toBe(false);
+      expect(
+        isValidCodexSnapshot({ ...base.codex, entries: makeThrowingOwnKeysProxy(base.codex.entries) }),
+      ).toBe(false);
+      expect(isValidCodexSnapshot(base.codex, revokedSet, revokedSet)).toBe(false);
+
+      // HubLastRunSummary & MetaUnlockNotice validators & consistency checks
+      const validSummary: HubLastRunSummary = {
+        outcome: 'victory',
+        floorReached: 3,
+        maxFloors: 5,
+        newlyPactedSpeciesIds: ['echo_eave'],
+        battlesWon: 4,
+        difficultyId: 'standard',
+        deathCause: null,
+      };
+      const validNotice: MetaUnlockNotice = {
+        id: 'default_starter_echo_eave',
+        kind: 'starter_species',
+        title: '檐鸣兽',
+        detail: '初始解锁',
+        speciesId: 'echo_eave',
+      };
+      expect(isValidHubLastRunSummary(makeRevokedProxy())).toBe(false);
+      expect(isValidHubLastRunSummary(withThrowingGetter(validSummary, 'outcome'))).toBe(false);
+      expect(
+        isConsistentHubLastRunSummary(
+          makeRevokedProxy<HubLastRunSummary>(),
+          base.codex,
+          5,
+          2,
+          4,
+          new Set(['standard']),
+        ),
+      ).toBe(false);
+      expect(
+        isConsistentHubLastRunSummary(
+          validSummary,
+          makeRevokedProxy<CodexSnapshot>(),
+          5,
+          2,
+          4,
+          revokedSet,
+        ),
+      ).toBe(false);
+      expect(
+        isConsistentHubLastRunSummary(
+          { ...validSummary, newlyPactedSpeciesIds: makeHugeSparseArray() },
+          base.codex,
+          5,
+          2,
+          4,
+          new Set(['standard']),
+        ),
+      ).toBe(false);
+      expect(isValidMetaUnlockNotice(makeRevokedProxy())).toBe(false);
+      expect(isValidMetaUnlockNotice(withThrowingGetter(validNotice, 'id'))).toBe(false);
+      expect(isValidMetaUnlockNotices(makeRevokedArrayProxy())).toBe(false);
+      expect(isValidMetaUnlockNotices(makeThrowingArrayElement(0))).toBe(false);
+      expect(
+        isConsistentMetaUnlockNotice(
+          makeRevokedProxy<MetaUnlockNotice>(),
+          revokedMap,
+          revokedSet,
+          revokedSet,
+          revokedSet,
+        ),
+      ).toBe(false);
+
+      // isValidCustomContentPackStructure & resolveEffectiveKnownSets
+      expect(isValidCustomContentPackStructure(makeRevokedProxy())).toBe(false);
+      expect(isValidCustomContentPackStructure(makeThrowingGetProxy(CONTENT_PACK))).toBe(false);
+      expect(() =>
+        resolveEffectiveKnownSets(
+          makeRevokedProxy<NonNullable<Parameters<typeof resolveEffectiveKnownSets>[0]>>(),
+        ),
+      ).not.toThrow();
+      expect(() =>
+        resolveEffectiveKnownSets({ content: makeRevokedProxy<ContentPack>() }),
+      ).not.toThrow();
+
+      // hasNewRelics
+      const run = makeTerminalRunState('victory');
+      expect(hasNewRelics(makeRevokedProxy<MetaProgress>(), makeRevokedProxy<RunState>())).toBe(false);
+      expect(
+        hasNewRelics(
+          { ...base, unlockedRelicIds: makeThrowingArrayElement(0) as unknown as readonly string[] },
+          { ...run, relics: makeThrowingArrayElement(0) as unknown as RunState['relics'] },
+        ),
+      ).toBe(false);
+      expect(hasNewRelics(makeThrowingGetProxy(base), makeThrowingGetProxy(run))).toBe(false);
+
+      // sanitizeDifficultyRecordsForMeta with revoked authDifficultySet
+      expect(
+        sanitizeDifficultyRecordsForMeta(
+          { standard: makeValidDifficultyRecord() },
+          5,
+          2,
+          4,
+          revokedSet,
+        ),
+      ).toEqual({});
+
+      // progression.ts selection helpers & buildUnlockedRuleMap
+      expect(
+        resolveValidSelectedStarterIds(['echo_eave'], revokedSet, ['echo_eave']),
+      ).toEqual(['echo_eave']);
+      expect(
+        resolveValidSelectedStarterIds(
+          makeRevokedArrayProxy<string>(),
+          revokedSet,
+          makeRevokedArrayProxy<string>(),
+        ),
+      ).toEqual([]);
+      expect(resolveValidSelectedStartingRelicId('relic_night_lantern', revokedSet)).toBeNull();
+      expect(resolveValidSelectedDifficultyId('ashen', revokedSet)).toBe('standard');
+      expect(
+        buildUnlockedRuleMap(makeRevokedProxy<ReturnType<typeof evaluateMetaProgress>>()).size,
+      ).toBe(0);
+    });
+
+    it('[P2-1] settleRunToMeta, updateHubSelection, buildHubRunLoadout, & mergeMetaFromRun never leak raw Proxies into returned MetaProgress/Loadout', () => {
+      const base = makeBaseMeta();
+      const nonTerminal = createRun(15098, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+
+      const validSummary: HubLastRunSummary = {
+        outcome: 'victory',
+        floorReached: 3,
+        maxFloors: 5,
+        newlyPactedSpeciesIds: ['echo_eave'],
+        battlesWon: 4,
+        difficultyId: 'standard',
+        deathCause: null,
+      };
+      const validNotice: MetaUnlockNotice = {
+        id: 'default_starter_echo_eave',
+        kind: 'starter_species',
+        title: '檐鸣兽',
+        detail: '初始解锁',
+        speciesId: 'echo_eave',
+      };
+
+      const revCodex = Proxy.revocable(base.codex, {});
+      const revSummary = Proxy.revocable(validSummary, {});
+      const revNotice = Proxy.revocable(validNotice, {});
+      const revExtra = Proxy.revocable({ poisoned: 1 }, {});
+      const metaWithProxies = {
+        ...base,
+        codex: revCodex.proxy,
+        lastRunSummary: revSummary.proxy,
+        lastRunUnlocks: [revNotice.proxy],
+        sneakyExtra: revExtra.proxy,
+      } as unknown as MetaProgress;
+
+      const settledNonTerm = settleRunToMeta(metaWithProxies, nonTerminal, CONTENT_PACK);
+      const updated = updateHubSelection(metaWithProxies, { starterIds: ['echo_eave'] }, CONTENT_PACK);
+      const loadout = buildHubRunLoadout(metaWithProxies, CONTENT_PACK);
+      const mergedFromRun = mergeMetaFromRun(
+        {
+          ...metaWithProxies,
+          selectedStarterIds: [123 as unknown as string, 'echo_eave'],
+          selectedStartingRelicId: { bad: 1 } as unknown as string,
+          selectedDifficultyId: { bad: 2 } as unknown as string,
+        },
+        nonTerminal,
+        { content: CONTENT_PACK },
+      );
+
+      // Now REVOKE every input Proxy — any leaked Proxy reference will IMMEDIATELY explode on JSON.stringify / validation!
+      revCodex.revoke();
+      revSummary.revoke();
+      revNotice.revoke();
+      revExtra.revoke();
+
+      expect(() => JSON.stringify(settledNonTerm)).not.toThrow();
+      expect(containsUnsafeOwnKey(settledNonTerm)).toBe(false);
+      expect(isValidMetaProgress(settledNonTerm, { content: CONTENT_PACK })).toBe(true);
+
+      expect(updated.ok).toBe(true);
+      if (updated.ok) {
+        expect(() => JSON.stringify(updated.meta)).not.toThrow();
+        expect(containsUnsafeOwnKey(updated.meta)).toBe(false);
+        expect(isValidMetaProgress(updated.meta, { content: CONTENT_PACK })).toBe(true);
+      }
+
+      expect(() => JSON.stringify(loadout.codex)).not.toThrow();
+      expect(containsUnsafeOwnKey(loadout.codex)).toBe(false);
+
+      expect(() => JSON.stringify(mergedFromRun)).not.toThrow();
+      expect(containsUnsafeOwnKey(mergedFromRun)).toBe(false);
+      expect(mergedFromRun.selectedStarterIds).toEqual(['echo_eave']);
+      expect(mergedFromRun.selectedStartingRelicId).toBeUndefined();
+      expect(mergedFromRun.selectedDifficultyId).toBeUndefined();
     });
   });
 });

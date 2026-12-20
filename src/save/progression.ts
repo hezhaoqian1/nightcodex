@@ -32,16 +32,22 @@ import {
   MAX_ID_ARRAY_LEN,
   MAX_ID_LENGTH,
   MAX_META_UNLOCK_NOTICES,
+  MAX_NOTICE_DETAIL_LEN,
+  MAX_NOTICE_TITLE_LEN,
   MAX_RELICS,
   MAX_SAFE_ID_LIST_SCAN,
   MAX_SAFE_META_ARRAY_SCAN,
   buildChronicleEntryFromRunState,
   compareCodeUnits,
+  isBoundedNonNegInt,
+  isBoundedPositiveInt,
   isNonNegSafeInt,
   isPositiveSafeInt,
   isUnsafeKey,
   isValidBoundedId,
   isValidDifficultyId,
+  isValidNonEmptyId,
+  isValidSafeIdArray,
   readBoundedArrayLength,
   recordRunChronicleEntry,
   safeNonNegInt,
@@ -990,6 +996,22 @@ export function createDefaultMetaProgress(content?: ContentPack): MetaProgress {
   };
 }
 
+function cloneSafeFallbackStarters(fallbackStarters: unknown): readonly string[] {
+  const len = readBoundedArrayLength(fallbackStarters, MAX_ID_ARRAY_LEN);
+  if (len === null) {
+    return [];
+  }
+  const list = fallbackStarters as readonly unknown[];
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const item = safeReadOwnIndex(list, i);
+    if (item !== INDEX_READ_FAILED && isValidTrimmedId(item)) {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 export function resolveValidSelectedStarterIds(
   candidate: readonly string[] | undefined,
   unlockedStarterSet: ReadonlySet<string>,
@@ -997,20 +1019,25 @@ export function resolveValidSelectedStarterIds(
 ): readonly string[] {
   const len = readBoundedArrayLength(candidate, 3);
   if (len === null || len < 1) {
-    return [...fallbackStarters];
+    return cloneSafeFallbackStarters(fallbackStarters);
   }
   const list = candidate as readonly unknown[];
   const seen = new Set<string>();
   const picked: string[] = [];
   for (let i = 0; i < len; i += 1) {
     const id = safeReadOwnIndex(list, i);
-    if (id === INDEX_READ_FAILED || !isValidTrimmedId(id) || seen.has(id) || !unlockedStarterSet.has(id)) {
-      return [...fallbackStarters];
+    if (
+      id === INDEX_READ_FAILED ||
+      !isValidTrimmedId(id) ||
+      seen.has(id) ||
+      !safeSetHas(unlockedStarterSet, id)
+    ) {
+      return cloneSafeFallbackStarters(fallbackStarters);
     }
     seen.add(id);
     picked.push(id);
   }
-  return picked.length > 0 ? picked : [...fallbackStarters];
+  return picked.length > 0 ? picked : cloneSafeFallbackStarters(fallbackStarters);
 }
 
 export function resolveValidSelectedStartingRelicId(
@@ -1020,7 +1047,7 @@ export function resolveValidSelectedStartingRelicId(
   if (candidate === null || candidate === undefined) {
     return null;
   }
-  if (!isValidTrimmedId(candidate) || !unlockedRelicSet.has(candidate)) {
+  if (!isValidTrimmedId(candidate) || !safeSetHas(unlockedRelicSet, candidate)) {
     return null;
   }
   return candidate;
@@ -1030,7 +1057,11 @@ export function resolveValidSelectedDifficultyId(
   candidate: string | undefined,
   unlockedDifficultySet: ReadonlySet<string>,
 ): string {
-  if (candidate === undefined || !isValidTrimmedId(candidate) || !unlockedDifficultySet.has(candidate)) {
+  if (
+    candidate === undefined ||
+    !isValidTrimmedId(candidate) ||
+    !safeSetHas(unlockedDifficultySet, candidate)
+  ) {
     return 'standard';
   }
   return candidate;
@@ -1039,12 +1070,42 @@ export function resolveValidSelectedDifficultyId(
 export function buildUnlockedRuleMap(
   evaluated: MetaEvaluationResult,
 ): ReadonlyMap<string, UnlockRuleDef> {
-  const unlockedIds = new Set(evaluated.unlockedRuleIds);
   const map = new Map<string, UnlockRuleDef>();
-  for (let i = 0; i < evaluated.rules.length; i += 1) {
-    const item = evaluated.rules[i]!;
-    if (item.unlocked && unlockedIds.has(item.rule.id)) {
-      map.set(item.rule.id, item.rule);
+  if (!isRecordObject(evaluated)) {
+    return map;
+  }
+  const rawUnlockedIds = safeReadProp(evaluated, 'unlockedRuleIds');
+  const unlockedIdsLen = readBoundedArrayLength(rawUnlockedIds, MAX_SAFE_META_ARRAY_SCAN);
+  if (unlockedIdsLen === null) {
+    return map;
+  }
+  const unlockedIds = new Set<string>();
+  const idList = rawUnlockedIds as readonly unknown[];
+  for (let i = 0; i < unlockedIdsLen; i += 1) {
+    const id = safeReadOwnIndex(idList, i);
+    if (id !== INDEX_READ_FAILED && typeof id === 'string') {
+      unlockedIds.add(id);
+    }
+  }
+  const rawRules = safeReadProp(evaluated, 'rules');
+  const rulesLen = readBoundedArrayLength(rawRules, MAX_SAFE_META_ARRAY_SCAN);
+  if (rulesLen === null) {
+    return map;
+  }
+  const rulesList = rawRules as readonly unknown[];
+  for (let i = 0; i < rulesLen; i += 1) {
+    const item = safeReadOwnIndex(rulesList, i);
+    if (item === INDEX_READ_FAILED || !isRecordObject(item)) {
+      continue;
+    }
+    const unlocked = safeReadProp(item, 'unlocked');
+    const rule = safeReadProp(item, 'rule');
+    if (unlocked !== true || !isRecordObject(rule)) {
+      continue;
+    }
+    const ruleId = safeReadProp(rule, 'id');
+    if (typeof ruleId === 'string' && unlockedIds.has(ruleId)) {
+      map.set(ruleId, rule as unknown as UnlockRuleDef);
     }
   }
   return map;
@@ -1138,37 +1199,105 @@ export function cloneMetaUnlockNotices(
   return out;
 }
 
+function isStructurallyValidClonedSummary(summary: HubLastRunSummary): boolean {
+  return (
+    (summary.outcome === 'victory' || summary.outcome === 'gameover') &&
+    isBoundedPositiveInt(summary.floorReached, MAX_BEST_FLOOR) &&
+    isBoundedPositiveInt(summary.maxFloors, MAX_BEST_FLOOR) &&
+    summary.floorReached <= summary.maxFloors &&
+    isValidSafeIdArray(summary.newlyPactedSpeciesIds, true) &&
+    isBoundedNonNegInt(summary.battlesWon) &&
+    isValidNonEmptyId(summary.difficultyId) &&
+    (summary.deathCause === null || isValidBoundedId(summary.deathCause, MAX_DEATH_CAUSE_LEN)) &&
+    (summary.relicsCollected === undefined ||
+      isBoundedNonNegInt(summary.relicsCollected, MAX_RELICS)) &&
+    (summary.codexBoundBefore === undefined ||
+      isBoundedNonNegInt(summary.codexBoundBefore, MAX_CODEX_ENTRIES))
+  );
+}
+
+function isStructurallyValidClonedNotice(notice: MetaUnlockNotice): boolean {
+  if (
+    !isValidNonEmptyId(notice.id) ||
+    (notice.kind !== 'starter_species' &&
+      notice.kind !== 'starting_relic' &&
+      notice.kind !== 'difficulty') ||
+    typeof notice.title !== 'string' ||
+    notice.title.length === 0 ||
+    notice.title.length > MAX_NOTICE_TITLE_LEN ||
+    typeof notice.detail !== 'string' ||
+    notice.detail.length === 0 ||
+    notice.detail.length > MAX_NOTICE_DETAIL_LEN
+  ) {
+    return false;
+  }
+  if (notice.kind === 'starter_species') {
+    return (
+      isValidNonEmptyId(notice.speciesId) &&
+      notice.relicId === undefined &&
+      notice.difficultyId === undefined
+    );
+  }
+  if (notice.kind === 'starting_relic') {
+    return (
+      isValidNonEmptyId(notice.relicId) &&
+      notice.speciesId === undefined &&
+      notice.difficultyId === undefined
+    );
+  }
+  return (
+    isValidNonEmptyId(notice.difficultyId) &&
+    notice.speciesId === undefined &&
+    notice.relicId === undefined
+  );
+}
+
+function sanitizeHubLastRunSummaryForProgression(
+  candidate: unknown,
+): HubLastRunSummary | null {
+  if (candidate === undefined || candidate === null || !isRecordObject(candidate)) {
+    return null;
+  }
+  const cloned = cloneHubLastRunSummary(candidate as unknown as HubLastRunSummary);
+  return isStructurallyValidClonedSummary(cloned) ? cloned : null;
+}
+
+function sanitizeMetaUnlockNoticesForProgression(
+  candidate: unknown,
+): readonly MetaUnlockNotice[] {
+  const cloned = cloneMetaUnlockNotices(candidate as readonly MetaUnlockNotice[]);
+  const out: MetaUnlockNotice[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < cloned.length; i += 1) {
+    const notice = cloned[i]!;
+    if (!isStructurallyValidClonedNotice(notice) || seen.has(notice.id)) {
+      continue;
+    }
+    seen.add(notice.id);
+    out.push(notice);
+  }
+  return out;
+}
+
 function normalizeCodexForPack(codex: CodexSnapshot | undefined, pack: ContentPack): CodexSnapshot {
   const packTotal = countSafePackSpecies(pack);
-  if (!isRecordObject(codex)) {
-    return {
-      entries: {},
-      pactedSpeciesCount: 0,
-      totalSpeciesCount: Math.max(1, packTotal),
-      globalBonusBp: 0,
-    };
-  }
-  const rawEntries = safeReadProp(codex, 'entries');
-  const rawPacted = safeReadProp(codex, 'pactedSpeciesCount');
-  const rawTotal = safeReadProp(codex, 'totalSpeciesCount');
-  const rawBonusBp = safeReadProp(codex, 'globalBonusBp');
-  if (!isPositiveSafeInt(packTotal)) {
-    return codex;
-  }
-  const pacted = isNonNegSafeInt(rawPacted) ? rawPacted : 0;
-  const prevTotal = isNonNegSafeInt(rawTotal) ? rawTotal : 0;
-  const effectiveTotal = Math.max(prevTotal, packTotal, pacted);
-  const expectedBp =
-    effectiveTotal > 0 ? Math.min(1000, Math.floor((pacted * 1000) / effectiveTotal)) : 0;
-  if (rawTotal === effectiveTotal && rawBonusBp === expectedBp && isRecordObject(rawEntries)) {
-    return codex;
-  }
-  return {
-    entries: isRecordObject(rawEntries) ? (rawEntries as Record<string, CodexEntry>) : {},
-    pactedSpeciesCount: pacted,
-    totalSpeciesCount: effectiveTotal,
-    globalBonusBp: expectedBp,
+  const emptyCodex: CodexSnapshot = {
+    entries: {},
+    pactedSpeciesCount: 0,
+    totalSpeciesCount: Math.max(1, packTotal),
+    globalBonusBp: 0,
   };
+  if (!isRecordObject(codex)) {
+    return emptyCodex;
+  }
+  const rawTotal = safeReadProp(codex, 'totalSpeciesCount');
+  const prevTotal = isNonNegSafeInt(rawTotal) ? rawTotal : 0;
+  const authoritativeTotal = isPositiveSafeInt(packTotal)
+    ? Math.max(prevTotal, packTotal)
+    : prevTotal > 0
+      ? prevTotal
+      : null;
+  return mergeCodexMonotonic(undefined, codex, authoritativeTotal);
 }
 
 export function updateHubSelection(
@@ -1179,10 +1308,10 @@ export function updateHubSelection(
   const pack = resolveSafePack(content);
   const safeMeta: MetaProgress = isRecordObject(meta) ? meta : createDefaultMetaProgress(pack);
   const safeSelection: HubSelectionInput = isRecordObject(selection) ? selection : {};
-  const evaluated = evaluateMetaProgress(safeMeta, pack);
-  const unlockedStarterSet = new Set(evaluated.unlockedStarterIds);
-  const unlockedRelicSet = new Set(evaluated.unlockedStartingRelicIds);
-  const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
+  const normalizedBase = normalizePrevMetaForNonTerminal(safeMeta, pack);
+  const unlockedStarterSet = new Set(normalizedBase.unlockedStarterIds ?? []);
+  const unlockedRelicSet = new Set(normalizedBase.unlockedStartingRelicIds ?? []);
+  const unlockedDifficultySet = new Set(normalizedBase.unlockedDifficultyIds ?? ['standard']);
   const fallbackStarters = resolveDefaultStarterSpeciesIds(pack);
 
   let nextStarterIds: readonly string[];
@@ -1212,7 +1341,7 @@ export function updateHubSelection(
     nextStarterIds = validated;
   } else {
     nextStarterIds = resolveValidSelectedStarterIds(
-      safeReadProp(safeMeta, 'selectedStarterIds') as readonly string[] | undefined,
+      normalizedBase.selectedStarterIds,
       unlockedStarterSet,
       fallbackStarters,
     );
@@ -1233,7 +1362,7 @@ export function updateHubSelection(
     }
   } else {
     nextStartingRelicId = resolveValidSelectedStartingRelicId(
-      safeReadProp(safeMeta, 'selectedStartingRelicId') as string | null | undefined,
+      normalizedBase.selectedStartingRelicId,
       unlockedRelicSet,
     );
   }
@@ -1253,47 +1382,18 @@ export function updateHubSelection(
     nextDifficultyId = rawSelectionDifficulty;
   } else {
     nextDifficultyId = resolveValidSelectedDifficultyId(
-      safeReadProp(safeMeta, 'selectedDifficultyId') as string | undefined,
+      normalizedBase.selectedDifficultyId,
       unlockedDifficultySet,
     );
   }
 
-  let spreadBase: MetaProgress;
-  try {
-    spreadBase = { ...safeMeta };
-  } catch {
-    spreadBase = normalizePrevMetaForNonTerminal(safeMeta, pack);
-  }
-  const rawLastRunSummary = safeReadProp(safeMeta, 'lastRunSummary');
-  const safeLastRunSummary =
-    rawLastRunSummary !== undefined &&
-    rawLastRunSummary !== null &&
-    isRecordObject(rawLastRunSummary)
-      ? (rawLastRunSummary as unknown as HubLastRunSummary)
-      : null;
-  const rawLastRunUnlocks = safeReadProp(safeMeta, 'lastRunUnlocks');
-  const safeLastRunUnlocks =
-    readBoundedArrayLength(rawLastRunUnlocks, MAX_SAFE_META_ARRAY_SCAN) !== null
-      ? (rawLastRunUnlocks as readonly MetaUnlockNotice[])
-      : [];
-
   return {
     ok: true,
     meta: {
-      ...spreadBase,
-      codex: normalizeCodexForPack(
-        safeReadProp(safeMeta, 'codex') as CodexSnapshot | undefined,
-        pack,
-      ),
-      unlockedStarterIds: evaluated.unlockedStarterIds,
-      unlockedStartingRelicIds: evaluated.unlockedStartingRelicIds,
-      unlockedDifficultyIds: evaluated.unlockedDifficultyIds,
-      unlockedRuleIds: evaluated.unlockedRuleIds,
+      ...normalizedBase,
       selectedStarterIds: nextStarterIds,
       selectedStartingRelicId: nextStartingRelicId,
       selectedDifficultyId: nextDifficultyId,
-      lastRunSummary: safeLastRunSummary,
-      lastRunUnlocks: safeLastRunUnlocks,
     },
   };
 }
@@ -1371,6 +1471,7 @@ export function buildHubRunLoadout(
   let safeUnlockedRelicIds: string[] | undefined;
   if (metaUnlockedRelicsLen !== null) {
     safeUnlockedRelicIds = [];
+    const seenRelics = new Set<string>();
     const list = rawMetaUnlockedRelics as readonly unknown[];
     for (let i = 0; i < metaUnlockedRelicsLen; i += 1) {
       if (safeUnlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
@@ -1380,7 +1481,11 @@ export function buildHubRunLoadout(
       if (relicId === INDEX_READ_FAILED || typeof relicId !== 'string') {
         continue;
       }
-      safeUnlockedRelicIds.push(relicId);
+      const trimmed = relicId.trim();
+      if (isValidBoundedId(trimmed, MAX_ID_LENGTH) && !seenRelics.has(trimmed)) {
+        seenRelics.add(trimmed);
+        safeUnlockedRelicIds.push(trimmed);
+      }
     }
   }
 
@@ -1512,18 +1617,20 @@ function normalizePrevMetaForNonTerminal(
     Math.max(runsCompleted, safeNonNegInt(safeReadProp(prevMeta, 'runsAttempted'))),
   );
   const packSpeciesCount = countSafePackSpecies(pack);
-  const authoritativeTotal = packSpeciesCount > 0 ? packSpeciesCount : null;
+  const rawPrevCodex = safeReadProp(prevMeta, 'codex') as CodexSnapshot | undefined;
+  const rawPrevTotal = isRecordObject(rawPrevCodex)
+    ? safeReadProp(rawPrevCodex, 'totalSpeciesCount')
+    : undefined;
+  const prevTotal = isNonNegSafeInt(rawPrevTotal) ? rawPrevTotal : 0;
+  const authoritativeTotal =
+    packSpeciesCount > 0 ? Math.max(packSpeciesCount, prevTotal) : prevTotal > 0 ? prevTotal : null;
   const emptyCodex: CodexSnapshot = {
     entries: {},
     pactedSpeciesCount: 0,
     totalSpeciesCount: Math.max(1, packSpeciesCount),
     globalBonusBp: 0,
   };
-  const sanitizedCodex = mergeCodexMonotonic(
-    safeReadProp(prevMeta, 'codex') as CodexSnapshot | undefined,
-    emptyCodex,
-    authoritativeTotal,
-  );
+  const sanitizedCodex = mergeCodexMonotonic(rawPrevCodex, emptyCodex, authoritativeTotal);
   const base: MetaProgress = {
     codex: sanitizedCodex,
     unlockedRelicIds,
@@ -1551,28 +1658,12 @@ function normalizePrevMetaForNonTerminal(
     unlockedDifficultySet,
   );
 
-  const preservedLastRunUnlocks: MetaUnlockNotice[] = [];
-  const rawPrevUnlocks = safeReadProp(prevMeta, 'lastRunUnlocks');
-  const prevUnlocksLen = readBoundedArrayLength(rawPrevUnlocks, MAX_SAFE_META_ARRAY_SCAN);
-  if (prevUnlocksLen !== null) {
-    const unlockList = rawPrevUnlocks as readonly unknown[];
-    const limit = Math.min(prevUnlocksLen, MAX_META_UNLOCK_NOTICES);
-    for (let i = 0; i < limit; i += 1) {
-      const item = safeReadOwnIndex(unlockList, i);
-      if (item === INDEX_READ_FAILED || !isRecordObject(item)) {
-        continue;
-      }
-      preservedLastRunUnlocks.push(item as unknown as MetaUnlockNotice);
-    }
-  }
-
-  const rawLastRunSummary = safeReadProp(prevMeta, 'lastRunSummary');
-  const safeLastRunSummary =
-    rawLastRunSummary !== undefined &&
-    rawLastRunSummary !== null &&
-    isRecordObject(rawLastRunSummary)
-      ? (rawLastRunSummary as unknown as HubLastRunSummary)
-      : null;
+  const preservedLastRunUnlocks = sanitizeMetaUnlockNoticesForProgression(
+    safeReadProp(prevMeta, 'lastRunUnlocks'),
+  );
+  const safeLastRunSummary = sanitizeHubLastRunSummaryForProgression(
+    safeReadProp(prevMeta, 'lastRunSummary'),
+  );
 
   return {
     ...base,
