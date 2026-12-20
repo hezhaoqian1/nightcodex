@@ -19,21 +19,21 @@
 import { VIEWPORT, createVisualRng, hashVisualSeed, type Point2D } from './coords';
 import { PALETTE, withAlpha } from './palette';
 
-export const BATTLE_ENTRANCE_MS = {
+export const BATTLE_ENTRANCE_MS = Object.freeze({
   normalTotal: 1020,
   bossTotal: 1560,
   reducedTotal: 840,
-} as const;
+} as const);
 
-export const BATTLE_ENTRANCE_FAST_NON_BOSS_MS = {
+export const BATTLE_ENTRANCE_FAST_NON_BOSS_MS = Object.freeze({
   totalMs: 420,
   unlockMs: 280,
-} as const;
+} as const);
 
-export const BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS = {
+export const BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS = Object.freeze({
   totalMs: 360,
   unlockMs: 200,
-} as const;
+} as const);
 
 export type BattleEntranceMode = 'normal' | 'boss' | 'reduced';
 export type BattleEntrancePhase = 'idle' | 'alert' | 'wipe' | 'arrive';

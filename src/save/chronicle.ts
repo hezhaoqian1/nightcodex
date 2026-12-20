@@ -191,21 +191,53 @@ export interface ValidateMetaProgressOptions {
 const SAVE_SCHEMA_VERSION_SUPPORTED = 1 as const;
 const META_SCHEMA_VERSION_SUPPORTED = 2 as const;
 
-export const VALID_CODEX_KEYS: ReadonlySet<string> = new Set([
+function createImmutableReadonlySetFromBacking(backing: ReadonlySet<string>): ReadonlySet<string> {
+  const exposed = new Set<string>(backing);
+  const rejectMutation = (): never => {
+    throw new TypeError('Cannot mutate readonly Set');
+  };
+  Object.defineProperties(exposed, {
+    size: { get: () => backing.size, enumerable: false, configurable: false },
+    has: { value: (v: string) => backing.has(v), writable: false, enumerable: false, configurable: false },
+    values: { value: () => backing.values(), writable: false, enumerable: false, configurable: false },
+    keys: { value: () => backing.keys(), writable: false, enumerable: false, configurable: false },
+    entries: { value: () => backing.entries(), writable: false, enumerable: false, configurable: false },
+    forEach: {
+      value: (cb: (v: string, v2: string, set: Set<string>) => void, thisArg?: unknown) => {
+        backing.forEach((v) => cb.call(thisArg, v, v, exposed));
+      },
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    [Symbol.iterator]: { value: () => backing.values(), writable: false, enumerable: false, configurable: false },
+    add: { value: rejectMutation, writable: false, enumerable: false, configurable: false },
+    delete: { value: rejectMutation, writable: false, enumerable: false, configurable: false },
+    clear: { value: rejectMutation, writable: false, enumerable: false, configurable: false },
+  });
+  return Object.freeze(exposed);
+}
+
+const INTERNAL_VALID_CODEX_KEYS: ReadonlySet<string> = new Set([
   'entries',
   'pactedSpeciesCount',
   'totalSpeciesCount',
   'globalBonusBp',
 ]);
+export const VALID_CODEX_KEYS: ReadonlySet<string> =
+  createImmutableReadonlySetFromBacking(INTERNAL_VALID_CODEX_KEYS);
 
-export const VALID_CODEX_ENTRY_KEYS: ReadonlySet<string> = new Set([
+const INTERNAL_VALID_CODEX_ENTRY_KEYS: ReadonlySet<string> = new Set([
   'speciesId',
   'seenCount',
   'pactedCount',
   'discoveredAffixes',
 ]);
+export const VALID_CODEX_ENTRY_KEYS: ReadonlySet<string> = createImmutableReadonlySetFromBacking(
+  INTERNAL_VALID_CODEX_ENTRY_KEYS,
+);
 
-export const VALID_LAST_RUN_SUMMARY_KEYS: ReadonlySet<string> = new Set([
+const INTERNAL_VALID_LAST_RUN_SUMMARY_KEYS: ReadonlySet<string> = new Set([
   'outcome',
   'floorReached',
   'maxFloors',
@@ -216,8 +248,10 @@ export const VALID_LAST_RUN_SUMMARY_KEYS: ReadonlySet<string> = new Set([
   'relicsCollected',
   'codexBoundBefore',
 ]);
+export const VALID_LAST_RUN_SUMMARY_KEYS: ReadonlySet<string> =
+  createImmutableReadonlySetFromBacking(INTERNAL_VALID_LAST_RUN_SUMMARY_KEYS);
 
-export const VALID_META_UNLOCK_NOTICE_KEYS: ReadonlySet<string> = new Set([
+const INTERNAL_VALID_META_UNLOCK_NOTICE_KEYS: ReadonlySet<string> = new Set([
   'id',
   'kind',
   'title',
@@ -226,8 +260,10 @@ export const VALID_META_UNLOCK_NOTICE_KEYS: ReadonlySet<string> = new Set([
   'relicId',
   'difficultyId',
 ]);
+export const VALID_META_UNLOCK_NOTICE_KEYS: ReadonlySet<string> =
+  createImmutableReadonlySetFromBacking(INTERNAL_VALID_META_UNLOCK_NOTICE_KEYS);
 
-export const VALID_META_PROGRESS_KEYS: ReadonlySet<string> = new Set([
+const INTERNAL_VALID_META_PROGRESS_KEYS: ReadonlySet<string> = new Set([
   'codex',
   'unlockedRelicIds',
   'bestFloor',
@@ -245,20 +281,34 @@ export const VALID_META_PROGRESS_KEYS: ReadonlySet<string> = new Set([
   'chronicle',
   'difficultyRecords',
 ]);
+export const VALID_META_PROGRESS_KEYS: ReadonlySet<string> = createImmutableReadonlySetFromBacking(
+  INTERNAL_VALID_META_PROGRESS_KEYS,
+);
 
 const VALID_META_SAVE_WRAPPER_KEYS: ReadonlySet<string> = new Set([
-  ...VALID_META_PROGRESS_KEYS,
+  ...INTERNAL_VALID_META_PROGRESS_KEYS,
   'schemaVersion',
   'savedAt',
   'metaHash',
   'migratedFromVersion',
 ]);
 
-export const KNOWN_SPECIES_IDS: ReadonlySet<string> = new Set(
+const INTERNAL_KNOWN_SPECIES_IDS: ReadonlySet<string> = new Set(
   CONTENT_PACK.species.map((sp) => sp.id),
 );
-export const KNOWN_RELIC_IDS: ReadonlySet<string> = new Set(CONTENT_PACK.relics.map((r) => r.id));
-export const KNOWN_AFFIX_IDS: ReadonlySet<string> = new Set(CONTENT_PACK.affixes.map((a) => a.id));
+const INTERNAL_KNOWN_RELIC_IDS: ReadonlySet<string> = new Set(
+  CONTENT_PACK.relics.map((r) => r.id),
+);
+const INTERNAL_KNOWN_AFFIX_IDS: ReadonlySet<string> = new Set(
+  CONTENT_PACK.affixes.map((a) => a.id),
+);
+
+export const KNOWN_SPECIES_IDS: ReadonlySet<string> =
+  createImmutableReadonlySetFromBacking(INTERNAL_KNOWN_SPECIES_IDS);
+export const KNOWN_RELIC_IDS: ReadonlySet<string> =
+  createImmutableReadonlySetFromBacking(INTERNAL_KNOWN_RELIC_IDS);
+export const KNOWN_AFFIX_IDS: ReadonlySet<string> =
+  createImmutableReadonlySetFromBacking(INTERNAL_KNOWN_AFFIX_IDS);
 
 export const META_HASH_HEX_REGEX = /^[0-9a-f]{16}$/;
 const BACKUP_PREFIX_REGEX = /^NC(\d+)$/;
@@ -829,7 +879,7 @@ export function isValidCodexSnapshot(
   extraAllowedSpeciesIds?: ReadonlySet<string>,
   extraSeenOnlySpeciesIds?: ReadonlySet<string>,
 ): value is CodexSnapshot {
-  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_CODEX_KEYS)) {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, INTERNAL_VALID_CODEX_KEYS)) {
     return false;
   }
   try {
@@ -860,8 +910,8 @@ export function isValidCodexSnapshot(
       return false;
     }
 
-    const effectiveKnown = knownSpeciesIds ?? KNOWN_SPECIES_IDS;
-    const effectiveKnownAffixes = knownAffixIds ?? KNOWN_AFFIX_IDS;
+    const effectiveKnown = knownSpeciesIds ?? INTERNAL_KNOWN_SPECIES_IDS;
+    const effectiveKnownAffixes = knownAffixIds ?? INTERNAL_KNOWN_AFFIX_IDS;
     let countedPacted = 0;
     let knownPactedCount = 0;
     let unknownEntryCount = 0;
@@ -872,7 +922,7 @@ export function isValidCodexSnapshot(
         return false;
       }
       const entry = Object.prototype.hasOwnProperty.call(entries, key) ? entries[key] : undefined;
-      if (!isPlainRecord(entry) || !hasOnlyAllowedKeys(entry, VALID_CODEX_ENTRY_KEYS)) {
+      if (!isPlainRecord(entry) || !hasOnlyAllowedKeys(entry, INTERNAL_VALID_CODEX_ENTRY_KEYS)) {
         return false;
       }
       const seenCount = entry['seenCount'];
@@ -913,9 +963,9 @@ export function isValidCodexSnapshot(
       // Only permit forward-compatible expanded-roster entries when the full base roster is already
       // pacted (so unknown species can never inject unearned globalBonusBp stat bonuses).
       if (
-        totalSpeciesCount <= KNOWN_SPECIES_IDS.size ||
-        unknownEntryCount > totalSpeciesCount - KNOWN_SPECIES_IDS.size ||
-        knownPactedCount < KNOWN_SPECIES_IDS.size
+        totalSpeciesCount <= INTERNAL_KNOWN_SPECIES_IDS.size ||
+        unknownEntryCount > totalSpeciesCount - INTERNAL_KNOWN_SPECIES_IDS.size ||
+        knownPactedCount < INTERNAL_KNOWN_SPECIES_IDS.size
       ) {
         return false;
       }
@@ -934,7 +984,7 @@ export function isValidCodexSnapshot(
 }
 
 export function isValidHubLastRunSummary(value: unknown): value is HubLastRunSummary {
-  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_LAST_RUN_SUMMARY_KEYS)) {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, INTERNAL_VALID_LAST_RUN_SUMMARY_KEYS)) {
     return false;
   }
   try {
@@ -1026,7 +1076,7 @@ export function isConsistentHubLastRunSummary(
 }
 
 export function isValidMetaUnlockNotice(value: unknown): value is MetaUnlockNotice {
-  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_META_UNLOCK_NOTICE_KEYS)) {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, INTERNAL_VALID_META_UNLOCK_NOTICE_KEYS)) {
     return false;
   }
   try {
@@ -1152,7 +1202,7 @@ export function isValidMetaProgress(
     const allowSavePayloadWrapper = options?.allowSavePayloadWrapper === true;
     const allowedKeys = allowSavePayloadWrapper
       ? VALID_META_SAVE_WRAPPER_KEYS
-      : VALID_META_PROGRESS_KEYS;
+      : INTERNAL_VALID_META_PROGRESS_KEYS;
     if (!hasOnlyAllowedKeys(target, allowedKeys)) {
       return false;
     }
@@ -1672,7 +1722,7 @@ export function mergeMetaProgressMonotonic(
   const { knownSpeciesIds, knownAffixIds, knownRelicIds } = resolveEffectiveKnownSets({
     content: pack,
   });
-  const effectiveKnownSpecies = knownSpeciesIds ?? KNOWN_SPECIES_IDS;
+  const effectiveKnownSpecies = knownSpeciesIds ?? INTERNAL_KNOWN_SPECIES_IDS;
   const allowForwardCompatUnknown = knownSpeciesIds === undefined;
 
   const existingCodex = safeReadProp(safeExisting, 'codex') as CodexSnapshot | undefined;

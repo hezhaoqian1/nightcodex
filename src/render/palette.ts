@@ -10,27 +10,29 @@ import type { Clan, Element } from '../sim/index';
 export type ElementId = Element;
 export type ClanId = Clan;
 
-export const ELEMENT_LABELS: Readonly<Record<ElementId, string>> = {
+export const ELEMENT_LABELS: Readonly<Record<ElementId, string>> = Object.freeze({
   metal: '金',
   wood: '木',
   water: '水',
   fire: '火',
   earth: '土',
-};
+});
 
-export const CLAN_LABELS: Readonly<Record<ClanId, { readonly name: string; readonly short: string; readonly motif: string }>> = {
-  corrode: { name: '蚀渊族', short: '蚀', motif: '裂缺双弧与侵蚀浮珠' },
-  seal: { name: '刻印族', short: '印', motif: '方印重框与悬矩玉符' },
-  echo: { name: '幽鸣族', short: '鸣', motif: '双弦月环与共鸣音片' },
-  ember: { name: '残薪族', short: '烬', motif: '三棱残炬与升腾火星' },
-};
+export const CLAN_LABELS: Readonly<
+  Record<ClanId, { readonly name: string; readonly short: string; readonly motif: string }>
+> = Object.freeze({
+  corrode: Object.freeze({ name: '蚀渊族', short: '蚀', motif: '裂缺双弧与侵蚀浮珠' }),
+  seal: Object.freeze({ name: '刻印族', short: '印', motif: '方印重框与悬矩玉符' }),
+  echo: Object.freeze({ name: '幽鸣族', short: '鸣', motif: '双弦月环与共鸣音片' }),
+  ember: Object.freeze({ name: '残薪族', short: '烬', motif: '三棱残炬与升腾火星' }),
+});
 
 /**
  * Every foreground text/label token below is verified >= 4.5:1 (WCAG AA)
  * against bgAbyss, bgIndigo, bgPanel, and bgElevated.
  * Structural borderStrong is verified >= 3.0:1 against all four dark surfaces.
  */
-export const PALETTE = {
+export const PALETTE = Object.freeze({
   // Deep indigo nocturnal surfaces
   bgAbyss: '#0B0F1A',
   bgIndigo: '#12192B',
@@ -74,24 +76,24 @@ export const PALETTE = {
   clanSeal: '#E2A44F',
   clanEcho: '#8CB4EC',
   clanEmber: '#E68C67',
-} as const;
+} as const);
 
 export type PaletteKey = keyof typeof PALETTE;
 
-export const ELEMENT_COLORS: Readonly<Record<ElementId, string>> = {
+export const ELEMENT_COLORS: Readonly<Record<ElementId, string>> = Object.freeze({
   metal: PALETTE.elMetal,
   wood: PALETTE.elWood,
   water: PALETTE.elWater,
   fire: PALETTE.elFire,
   earth: PALETTE.elEarth,
-};
+});
 
-export const CLAN_COLORS: Readonly<Record<ClanId, string>> = {
+export const CLAN_COLORS: Readonly<Record<ClanId, string>> = Object.freeze({
   corrode: PALETTE.clanCorrode,
   seal: PALETTE.clanSeal,
   echo: PALETTE.clanEcho,
   ember: PALETTE.clanEmber,
-};
+});
 
 export interface RgbTuple {
   readonly r: number;
@@ -436,7 +438,7 @@ export function contrastRatio(hexA: string, hexB: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-export const PALETTE_NUM: Readonly<Record<PaletteKey, number>> = {
+export const PALETTE_NUM: Readonly<Record<PaletteKey, number>> = Object.freeze({
   bgAbyss: hexToNumber(PALETTE.bgAbyss),
   bgIndigo: hexToNumber(PALETTE.bgIndigo),
   bgPanel: hexToNumber(PALETTE.bgPanel),
@@ -469,4 +471,4 @@ export const PALETTE_NUM: Readonly<Record<PaletteKey, number>> = {
   clanSeal: hexToNumber(PALETTE.clanSeal),
   clanEcho: hexToNumber(PALETTE.clanEcho),
   clanEmber: hexToNumber(PALETTE.clanEmber),
-};
+});

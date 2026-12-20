@@ -10,14 +10,14 @@
  * - Dungeon tile local space: top-left (0, 0) to (TILE_SIZE, TILE_SIZE), default TILE_SIZE = 48px.
  */
 
-export const VIEWPORT = {
+export const VIEWPORT = Object.freeze({
   width: 1280,
   height: 720,
   minFontPx: 12,
   safePadding: 16,
-} as const;
+} as const);
 
-export const HUD_BANDS = {
+export const HUD_BANDS = Object.freeze({
   topBarHeight: 48,
   bottomDockHeight: 112,
   minimapSize: 164,
@@ -25,31 +25,31 @@ export const HUD_BANDS = {
   partySlotHeight: 92,
   relicSlotSize: 44,
   /** Unobstructed central stage rectangle inside 1280x720. */
-  stageRect: {
+  stageRect: Object.freeze({
     x: 16,
     y: 60,
     width: 1248,
     height: 536,
-  },
-} as const;
+  } as const),
+} as const);
 
-export const TILE_METRICS = {
+export const TILE_METRICS = Object.freeze({
   size: 48,
   bevelHeight: 6,
   mortarWidth: 1.5,
   lanternRadiusTiles: 3.4,
-} as const;
+} as const);
 
-export const SPRITE_SIZES = {
+export const SPRITE_SIZES = Object.freeze({
   icon: 32,
   card: 64,
   portrait: 128,
   emblemSmall: 16,
   emblemMedium: 24,
   emblemLarge: 32,
-} as const;
+} as const);
 
-export const SPRITE_NORMALIZED = {
+export const SPRITE_NORMALIZED = Object.freeze({
   /** Margin factor so 32px strokes never clip against texture bounds. */
   radiusFactor: 0.44,
   /** Visual ground contact shadow baseline in normalized [-1, 1] Y coordinates. */
@@ -58,7 +58,7 @@ export const SPRITE_NORMALIZED = {
   bodyCenterY: 0.04,
   /** Maximum floating rune excursion in normalized units (kept compact for 32px legibility). */
   runeOrbitRadius: 0.86,
-} as const;
+} as const);
 
 export type FogState = 'hidden' | 'explored' | 'visible';
 export type RoomMarker =
@@ -116,12 +116,12 @@ export const BATTLE_STAGE_SLOTS: Readonly<{
  * (turn order rail, fixed foe status/intent plate, callout origin offset, and swap trajectory origin).
  * Every battle renders these four elements in the exact same coordinates so players never hunt.
  */
-export const BATTLE_FIXED_ANCHORS = {
-  turnOrderRail: { x: 640, y: 68 },
-  foePrimaryPlate: { cx: 780, y: 104, width: 268, height: 90 },
+export const BATTLE_FIXED_ANCHORS = Object.freeze({
+  turnOrderRail: Object.freeze({ x: 640, y: 68 } as const),
+  foePrimaryPlate: Object.freeze({ cx: 780, y: 104, width: 268, height: 90 } as const),
   calloutOffsetY: -52,
-  swapLanding: { x: 430, y: 312 },
-} as const;
+  swapLanding: Object.freeze({ x: 430, y: 312 } as const),
+} as const);
 
 /**
  * Pure presentation-only FNV-1a 32-bit hash for deterministic visual motifs
