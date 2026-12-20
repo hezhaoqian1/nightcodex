@@ -58,7 +58,7 @@ import {
   STATUS_VULNERABLE,
   STATUS_WEAKNESS,
   applyCorrodeEndOfTurn,
-  clearBattleStatuses, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
+  clearBattleStatuses, compactRelicListSafe, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, markSimOwnedPlainRef, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
   decayTransientStatuses,
   effectiveUnitSpd,
   getStatusStacks,
@@ -4843,7 +4843,6 @@ function healLivingPartyByBp(
   };
 }
 
-const MAX_SAFE_RELICS_SCAN = 256;
 const MAX_SAFE_PATROL_LANTERNS_FOR_VISION_RESIZE = 64;
 const MAX_SAFE_PATROL_LANTERN_ROUTE_LENGTH = 4096;
 
@@ -4873,6 +4872,19 @@ function cloneCombatRunStateWithOverrides(
       continue;
     }
     try {
+      const desc = Object.getOwnPropertyDescriptor(state as unknown as object, key);
+      if (desc !== undefined && 'value' in desc) {
+        Object.defineProperty(cloned, key, {
+          value: desc.value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        continue;
+      }
+      if (key === 'floor' || key === 'maxFloors') {
+        continue;
+      }
       const val = (state as unknown as Record<string, unknown>)[key];
       Object.defineProperty(cloned, key, {
         value: val,
@@ -5055,88 +5067,7 @@ function readSafePatrolLanternsForVisionResize(
 function compactRelicList(
   relics: readonly RelicInstance[] | null | undefined,
 ): readonly RelicInstance[] {
-  if (relics == null || typeof relics !== 'object') {
-    return [];
-  }
-  let rawLen: unknown;
-  try {
-    if (!Array.isArray(relics)) {
-      return [];
-    }
-    rawLen = relics.length;
-  } catch {
-    return [];
-  }
-  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
-    return [];
-  }
-  const scanLen = rawLen > MAX_SAFE_RELICS_SCAN ? MAX_SAFE_RELICS_SCAN : rawLen;
-  const compacted: RelicInstance[] = [];
-  const seen = new Set<string>();
-  for (let i = 0; i < scanLen; i += 1) {
-    let hasOwn = false;
-    try {
-      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
-    } catch {
-      break;
-    }
-    if (!hasOwn) {
-      continue;
-    }
-    try {
-      const entry = relics[i];
-      if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) {
-        continue;
-      }
-      const rawId: unknown = entry.id;
-      if (typeof rawId !== 'string') {
-        continue;
-      }
-      const trimmed = rawId.trim();
-      if (trimmed.length === 0 || isUnsafeAffixKey(trimmed) || seen.has(trimmed)) {
-        continue;
-      }
-      const rawActive: unknown = entry.active;
-      const rawCharges: unknown = entry.charges;
-      const rawMaxCharges: unknown = entry.maxCharges;
-      const rawTriggeredCount: unknown = entry.triggeredCount;
-      seen.add(trimmed);
-      const snap: Record<string, unknown> = {
-        id: trimmed,
-        active: rawActive === true,
-      };
-      if (rawCharges !== undefined) {
-        snap['charges'] =
-          typeof rawCharges === 'number' && Number.isFinite(rawCharges)
-            ? rawCharges === 0
-              ? 0
-              : rawCharges
-            : 0;
-      }
-      if (rawMaxCharges !== undefined) {
-        snap['maxCharges'] =
-          rawMaxCharges === null
-            ? null
-            : typeof rawMaxCharges === 'number' && Number.isFinite(rawMaxCharges)
-              ? rawMaxCharges === 0
-                ? 0
-                : rawMaxCharges
-              : null;
-      }
-      if (rawTriggeredCount !== undefined) {
-        snap['triggeredCount'] =
-          typeof rawTriggeredCount === 'number' && Number.isFinite(rawTriggeredCount)
-            ? rawTriggeredCount === 0
-              ? 0
-              : rawTriggeredCount
-            : 0;
-      }
-      compacted.push(snap as unknown as RelicInstance);
-    } catch {
-      continue;
-    }
-  }
-  return compacted;
+  return compactRelicListSafe(relics);
 }
 
 function sanitizeRelicContentPack(content?: ContentPack): ContentPack | undefined {
@@ -6117,14 +6048,14 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
       const rawMembers = rawParty.members;
       const safeMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true);
       if (safeMembers !== rawMembers) {
-        nextParty = {
+        nextParty = markSimOwnedPlainRef({
           members: safeMembers,
           activeIndex:
             typeof rawParty.activeIndex === 'number' && Number.isFinite(rawParty.activeIndex)
               ? rawParty.activeIndex
               : 0,
           maxSize: 3,
-        };
+        });
         partyChanged = true;
       } else {
         nextParty = rawParty;

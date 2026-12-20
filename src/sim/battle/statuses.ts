@@ -3,6 +3,7 @@ import type {
   CreatureInstance,
   EnemyIntent,
   PartyState,
+  RelicInstance,
   RunState,
   StatusEffectState,
 } from '../types';
@@ -26,6 +27,268 @@ const BP_UNIT = 10000;
 const MAX_SAFE_PARTY_SCAN = 64;
 const MAX_SAFE_ENEMIES_SCAN = 64;
 const MAX_SAFE_STATUSES_SCAN = 64;
+const MAX_SAFE_RELICS_SCAN = 256;
+
+/**
+ * Tracks plain objects/arrays created directly by `src/sim` (guaranteeing they
+ * are NOT external Proxies). NEVER skips validation or scanning: callers MUST
+ * still run full bounded own-descriptor verification on every pass, and may
+ * reuse a reference by identity ONLY after 100% of shell and element checks pass.
+ */
+const SIM_OWNED_PLAIN_REFS = new WeakSet<object>();
+
+const CREATURE_INSTANCE_KEYS = new Set<string>([
+  'uid',
+  'speciesId',
+  'element',
+  'clan',
+  'row',
+  'level',
+  'hp',
+  'maxHp',
+  'shield',
+  'atk',
+  'def',
+  'spd',
+  'charge',
+  'maxCharge',
+  'weakness',
+  'hostility',
+  'skillIds',
+  'affixes',
+  'statuses',
+  'powerScaleBp',
+]);
+
+const STATUS_EFFECT_KEYS = new Set<string>(['id', 'stacks', 'duration']);
+const ENEMY_INTENT_KEYS = new Set<string>([
+  'actorUid',
+  'skillId',
+  'targetSide',
+  'targetRow',
+  'estimatedDamage',
+]);
+const RELIC_INSTANCE_KEYS = new Set<string>([
+  'id',
+  'active',
+  'charges',
+  'maxCharges',
+  'triggeredCount',
+]);
+
+export function markSimOwnedPlainRef<T extends object>(value: T): T {
+  SIM_OWNED_PLAIN_REFS.add(value);
+  return value;
+}
+
+export function isSimOwnedPlainRef(value: unknown): boolean {
+  return value != null && typeof value === 'object' && SIM_OWNED_PLAIN_REFS.has(value);
+}
+
+export function isIntactSimOwnedArrayShell(value: unknown, expectedLen: number): boolean {
+  if (!isSimOwnedPlainRef(value)) {
+    return false;
+  }
+  try {
+    const obj = value as object;
+    if (Object.getPrototypeOf(obj) !== Array.prototype) {
+      return false;
+    }
+    if (Object.getOwnPropertySymbols(obj).length !== 0) {
+      return false;
+    }
+    const lenDesc = Object.getOwnPropertyDescriptor(obj, 'length');
+    if (
+      lenDesc === undefined ||
+      !('value' in lenDesc) ||
+      lenDesc.enumerable !== false ||
+      lenDesc.configurable !== false ||
+      lenDesc.value !== expectedLen
+    ) {
+      return false;
+    }
+    return Object.getOwnPropertyNames(obj).length === expectedLen + 1;
+  } catch {
+    return false;
+  }
+}
+
+export function isIntactSimOwnedPlainObjectShell(
+  value: unknown,
+  allowedKeys: ReadonlySet<string>,
+): boolean {
+  if (!isSimOwnedPlainRef(value)) {
+    return false;
+  }
+  try {
+    const obj = value as object;
+    if (Object.getPrototypeOf(obj) !== Object.prototype) {
+      return false;
+    }
+    if (Object.getOwnPropertySymbols(obj).length !== 0) {
+      return false;
+    }
+    const ownNames = Object.getOwnPropertyNames(obj);
+    for (let i = 0; i < ownNames.length; i += 1) {
+      const k = ownNames[i];
+      if (k === undefined || !allowedKeys.has(k)) {
+        return false;
+      }
+      const desc = Object.getOwnPropertyDescriptor(obj, k);
+      if (desc === undefined || !('value' in desc) || desc.enumerable !== true) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isUnsafePlainKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+/**
+ * Single-pass bounded relic list sanitizer (cap 256). Always scans every slot
+ * and relic field so post-step in-place mutations are caught; preserves the
+ * original array reference ONLY when it is an intact sim-owned plain array
+ * whose elements are all intact sim-owned plain RelicInstances with valid data.
+ */
+export function compactRelicListSafe(
+  relics: readonly RelicInstance[] | null | undefined,
+): readonly RelicInstance[] {
+  if (relics == null || typeof relics !== 'object') {
+    return markSimOwnedPlainRef([]);
+  }
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(relics)) {
+      return markSimOwnedPlainRef([]);
+    }
+    rawLen = relics.length;
+  } catch {
+    return markSimOwnedPlainRef([]);
+  }
+  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen < 0) {
+    return markSimOwnedPlainRef([]);
+  }
+  if (rawLen === 0) {
+    if (isIntactSimOwnedArrayShell(relics, 0)) {
+      return relics;
+    }
+    return markSimOwnedPlainRef([]);
+  }
+  const truncated = rawLen > MAX_SAFE_RELICS_SCAN;
+  const scanLen = truncated ? MAX_SAFE_RELICS_SCAN : rawLen;
+  const arrayShellIntact = !truncated && isIntactSimOwnedArrayShell(relics, scanLen);
+  let canReuseArray = arrayShellIntact;
+  const compacted: RelicInstance[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < scanLen; i += 1) {
+    const slot = readSafeOwnElement(relics, i, arrayShellIntact);
+    if (!slot.ok) {
+      canReuseArray = false;
+      break;
+    }
+    if (!slot.present) {
+      canReuseArray = false;
+      continue;
+    }
+    if (arrayShellIntact && !slot.isDataProp) {
+      canReuseArray = false;
+    }
+    try {
+      const entry = slot.value;
+      if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) {
+        canReuseArray = false;
+        continue;
+      }
+      const entryShellIntact =
+        arrayShellIntact && isIntactSimOwnedPlainObjectShell(entry, RELIC_INSTANCE_KEYS);
+      const r = entry as RelicInstance;
+      const rawId: unknown = r.id;
+      if (typeof rawId !== 'string') {
+        canReuseArray = false;
+        continue;
+      }
+      const trimmed = rawId.trim();
+      if (trimmed.length === 0 || isUnsafePlainKey(trimmed) || seen.has(trimmed)) {
+        canReuseArray = false;
+        continue;
+      }
+      const rawActive: unknown = r.active;
+      const rawCharges: unknown = r.charges;
+      const rawMaxCharges: unknown = r.maxCharges;
+      const rawTriggeredCount: unknown = r.triggeredCount;
+      seen.add(trimmed);
+      const chargesValid =
+        rawCharges === undefined ||
+        (typeof rawCharges === 'number' && Number.isFinite(rawCharges) && !Object.is(rawCharges, -0));
+      const maxChargesValid =
+        rawMaxCharges === undefined ||
+        rawMaxCharges === null ||
+        (typeof rawMaxCharges === 'number' &&
+          Number.isFinite(rawMaxCharges) &&
+          !Object.is(rawMaxCharges, -0));
+      const triggeredValid =
+        rawTriggeredCount === undefined ||
+        (typeof rawTriggeredCount === 'number' &&
+          Number.isFinite(rawTriggeredCount) &&
+          !Object.is(rawTriggeredCount, -0));
+      const entryClean =
+        entryShellIntact &&
+        rawId === trimmed &&
+        (rawActive === true || rawActive === false) &&
+        chargesValid &&
+        maxChargesValid &&
+        triggeredValid;
+      if (entryClean) {
+        compacted.push(r);
+        continue;
+      }
+      canReuseArray = false;
+      const snap: Record<string, unknown> = {
+        id: trimmed,
+        active: rawActive === true,
+      };
+      if (rawCharges !== undefined) {
+        snap['charges'] =
+          typeof rawCharges === 'number' && Number.isFinite(rawCharges)
+            ? rawCharges === 0
+              ? 0
+              : rawCharges
+            : 0;
+      }
+      if (rawMaxCharges !== undefined) {
+        snap['maxCharges'] =
+          rawMaxCharges === null
+            ? null
+            : typeof rawMaxCharges === 'number' && Number.isFinite(rawMaxCharges)
+              ? rawMaxCharges === 0
+                ? 0
+                : rawMaxCharges
+              : null;
+      }
+      if (rawTriggeredCount !== undefined) {
+        snap['triggeredCount'] =
+          typeof rawTriggeredCount === 'number' && Number.isFinite(rawTriggeredCount)
+            ? rawTriggeredCount === 0
+              ? 0
+              : rawTriggeredCount
+            : 0;
+      }
+      compacted.push(markSimOwnedPlainRef(snap) as unknown as RelicInstance);
+    } catch {
+      canReuseArray = false;
+      continue;
+    }
+  }
+  if (canReuseArray && compacted.length === scanLen) {
+    return relics;
+  }
+  return markSimOwnedPlainRef(compacted);
+}
 
 export function hasLivingPartyMemberSafe(party: PartyState | null | undefined): boolean {
   if (party == null || typeof party !== 'object') {
@@ -103,20 +366,45 @@ function readSafeArrayMeta(value: unknown, maxScan: number): SafeArrayMeta {
 function readSafeOwnElement(
   arr: readonly unknown[],
   index: number,
-): { readonly present: boolean; readonly ok: boolean; readonly value: unknown } {
+  checkDataDesc = false,
+): {
+  readonly present: boolean;
+  readonly ok: boolean;
+  readonly isDataProp: boolean;
+  readonly value: unknown;
+} {
+  if (checkDataDesc) {
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(arr, index);
+    } catch {
+      return { present: false, ok: false, isDataProp: false, value: undefined };
+    }
+    if (desc === undefined) {
+      return { present: false, ok: true, isDataProp: false, value: undefined };
+    }
+    if ('value' in desc && desc.enumerable === true) {
+      return { present: true, ok: true, isDataProp: true, value: desc.value };
+    }
+    try {
+      return { present: true, ok: true, isDataProp: false, value: arr[index] };
+    } catch {
+      return { present: true, ok: false, isDataProp: false, value: undefined };
+    }
+  }
   let hasOwn = false;
   try {
     hasOwn = Object.prototype.hasOwnProperty.call(arr, index);
   } catch {
-    return { present: false, ok: false, value: undefined };
+    return { present: false, ok: false, isDataProp: false, value: undefined };
   }
   if (!hasOwn) {
-    return { present: false, ok: true, value: undefined };
+    return { present: false, ok: true, isDataProp: false, value: undefined };
   }
   try {
-    return { present: true, ok: true, value: arr[index] };
+    return { present: true, ok: true, isDataProp: false, value: arr[index] };
   } catch {
-    return { present: true, ok: false, value: undefined };
+    return { present: true, ok: false, isDataProp: false, value: undefined };
   }
 }
 
@@ -399,47 +687,82 @@ export function clearBattleStatuses(unit: CreatureInstance): CreatureInstance {
 function snapshotValidStringArray(
   value: unknown,
   maxScan: number,
-): { readonly valid: boolean; readonly snapshot: readonly string[] } {
+  materializeUntrusted = false,
+): {
+  readonly valid: boolean;
+  readonly reusable: boolean;
+  readonly snapshot: readonly string[];
+} {
   const meta = readSafeArrayMeta(value, maxScan);
   if (meta.kind !== 'array') {
-    return { valid: false, snapshot: [] };
+    return { valid: false, reusable: false, snapshot: markSimOwnedPlainRef([]) };
   }
   const arr = value as readonly unknown[];
+  const shellIntact =
+    !meta.truncated && (!materializeUntrusted || isIntactSimOwnedArrayShell(arr, meta.scanLength));
+  const checkDesc = materializeUntrusted && shellIntact;
   const out: string[] = [];
   let allClean = !meta.truncated;
+  let allData = shellIntact;
   for (let i = 0; i < meta.scanLength; i += 1) {
-    const slot = readSafeOwnElement(arr, i);
+    const slot = readSafeOwnElement(arr, i, checkDesc);
     if (!slot.ok || !slot.present || typeof slot.value !== 'string') {
       allClean = false;
+      allData = false;
       continue;
+    }
+    if (checkDesc && !slot.isDataProp) {
+      allData = false;
     }
     out.push(slot.value);
   }
-  return { valid: allClean, snapshot: out };
+  const reusable = allClean && allData && out.length === meta.scanLength;
+  return {
+    valid: allClean,
+    reusable,
+    snapshot: reusable ? (arr as readonly string[]) : markSimOwnedPlainRef(out),
+  };
 }
 
 function snapshotValidStatusesArray(
   value: unknown,
   maxScan: number,
-): { readonly valid: boolean; readonly snapshot: readonly StatusEffectState[] } {
+  materializeUntrusted = false,
+): {
+  readonly valid: boolean;
+  readonly reusable: boolean;
+  readonly snapshot: readonly StatusEffectState[];
+} {
   const meta = readSafeArrayMeta(value, maxScan);
   if (meta.kind !== 'array') {
-    return { valid: false, snapshot: [] };
+    return { valid: false, reusable: false, snapshot: markSimOwnedPlainRef([]) };
   }
   const arr = value as readonly unknown[];
+  const shellIntact =
+    !meta.truncated && (!materializeUntrusted || isIntactSimOwnedArrayShell(arr, meta.scanLength));
+  const checkDesc = materializeUntrusted && shellIntact;
   const out: StatusEffectState[] = [];
   let allClean = !meta.truncated;
+  let allReusable = shellIntact;
   for (let i = 0; i < meta.scanLength; i += 1) {
-    const slot = readSafeOwnElement(arr, i);
+    const slot = readSafeOwnElement(arr, i, checkDesc);
     if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
       allClean = false;
+      allReusable = false;
       continue;
+    }
+    if (checkDesc && !slot.isDataProp) {
+      allReusable = false;
     }
     try {
       if (Array.isArray(slot.value)) {
         allClean = false;
+        allReusable = false;
         continue;
       }
+      const stShellIntact =
+        !materializeUntrusted ||
+        isIntactSimOwnedPlainObjectShell(slot.value, STATUS_EFFECT_KEYS);
       const st = slot.value as StatusEffectState;
       const id = st.id;
       const stacks = st.stacks;
@@ -452,25 +775,45 @@ function snapshotValidStatusesArray(
         !Number.isFinite(duration)
       ) {
         allClean = false;
+        allReusable = false;
         continue;
       }
-      out.push({
-        id,
-        stacks: stacks === 0 ? 0 : stacks,
-        duration: duration === 0 ? 0 : duration,
-      });
+      const itemReusable =
+        stShellIntact && !Object.is(stacks, -0) && !Object.is(duration, -0);
+      if (itemReusable) {
+        out.push(st);
+      } else {
+        allReusable = false;
+        out.push(
+          markSimOwnedPlainRef({
+            id,
+            stacks: stacks === 0 ? 0 : stacks,
+            duration: duration === 0 ? 0 : duration,
+          }),
+        );
+      }
     } catch {
       allClean = false;
+      allReusable = false;
       continue;
     }
   }
-  return { valid: allClean, snapshot: out };
+  const reusable = allClean && allReusable && out.length === meta.scanLength;
+  return {
+    valid: allClean,
+    reusable,
+    snapshot: reusable ? (arr as readonly StatusEffectState[]) : markSimOwnedPlainRef(out),
+  };
 }
 
 function snapshotOrInspectCreature(
   raw: unknown,
-  forceMaterialize: boolean,
-): { readonly wasClean: boolean; readonly creature: CreatureInstance } | null {
+  materializeUntrusted: boolean,
+): {
+  readonly wasClean: boolean;
+  readonly reusable: boolean;
+  readonly creature: CreatureInstance;
+} | null {
   if (raw == null || typeof raw !== 'object') {
     return null;
   }
@@ -478,6 +821,9 @@ function snapshotOrInspectCreature(
     if (Array.isArray(raw)) {
       return null;
     }
+    const shellIntact =
+      !materializeUntrusted ||
+      isIntactSimOwnedPlainObjectShell(raw, CREATURE_INSTANCE_KEYS);
     const m = raw as CreatureInstance;
     const rawUid: unknown = m.uid;
     const rawSpeciesId: unknown = m.speciesId;
@@ -500,9 +846,21 @@ function snapshotOrInspectCreature(
     const rawStatuses: unknown = m.statuses;
     const rawAffixes: unknown = m.affixes;
 
-    const skillIdsSnap = snapshotValidStringArray(rawSkillIds, MAX_SAFE_STATUSES_SCAN);
-    const statusesSnap = snapshotValidStatusesArray(rawStatuses, MAX_SAFE_STATUSES_SCAN);
-    const affixesSnap = snapshotValidStringArray(rawAffixes, MAX_SAFE_STATUSES_SCAN);
+    const skillIdsSnap = snapshotValidStringArray(
+      rawSkillIds,
+      MAX_SAFE_STATUSES_SCAN,
+      materializeUntrusted,
+    );
+    const statusesSnap = snapshotValidStatusesArray(
+      rawStatuses,
+      MAX_SAFE_STATUSES_SCAN,
+      materializeUntrusted,
+    );
+    const affixesSnap = snapshotValidStringArray(
+      rawAffixes,
+      MAX_SAFE_STATUSES_SCAN,
+      materializeUntrusted,
+    );
 
     const isClean =
       typeof rawLevel === 'number' &&
@@ -539,8 +897,29 @@ function snapshotOrInspectCreature(
       statusesSnap.valid &&
       affixesSnap.valid;
 
-    if (isClean && !forceMaterialize) {
-      return { wasClean: true, creature: m };
+    const canReuse =
+      isClean &&
+      shellIntact &&
+      (!materializeUntrusted ||
+        (typeof rawUid === 'string' &&
+          typeof rawSpeciesId === 'string' &&
+          (rawElement === undefined || typeof rawElement === 'string') &&
+          (rawClan === undefined || typeof rawClan === 'string') &&
+          (rawRow === undefined || typeof rawRow === 'string') &&
+          !Object.is(rawLevel, -0) &&
+          !Object.is(rawHp, -0) &&
+          !Object.is(rawAtk, -0) &&
+          !Object.is(rawDef, -0) &&
+          !Object.is(rawSpd, -0) &&
+          !Object.is(rawCharge, -0) &&
+          !Object.is(rawWeakness, -0) &&
+          !Object.is(rawHostility, -0) &&
+          skillIdsSnap.reusable &&
+          statusesSnap.reusable &&
+          affixesSnap.reusable));
+
+    if (canReuse) {
+      return { wasClean: true, reusable: true, creature: m };
     }
 
     const safeMaxHp =
@@ -614,8 +993,10 @@ function snapshotOrInspectCreature(
       affixes: affixesSnap.snapshot,
       ...(hasPowerScaleBp ? { powerScaleBp: safePowerScaleBp } : {}),
     };
+    markSimOwnedPlainRef(materialized);
     return {
       wasClean: isClean,
+      reusable: false,
       creature: materialized as unknown as CreatureInstance,
     };
   } catch {
@@ -715,23 +1096,33 @@ export function sanitizeNonNullCreaturesInPlace(
 ): readonly CreatureInstance[] {
   const meta = readSafeArrayMeta(members, MAX_SAFE_PARTY_SCAN);
   if (meta.kind === 'non_array') {
-    return materializeUntrusted ? [] : members;
+    return materializeUntrusted ? markSimOwnedPlainRef([]) : members;
   }
   if (meta.kind === 'throwing') {
-    return [];
+    return markSimOwnedPlainRef([]);
   }
+  const arrayShellIntact =
+    !meta.truncated &&
+    (!materializeUntrusted || isIntactSimOwnedArrayShell(members, meta.scanLength));
+  const checkDesc = materializeUntrusted && arrayShellIntact;
   const out: CreatureInstance[] = [];
-  let needsRebuild = meta.truncated || materializeUntrusted;
+  let needsRebuild = meta.truncated || !arrayShellIntact;
   for (let i = 0; i < meta.scanLength; i += 1) {
-    const slot = readSafeOwnElement(members, i);
+    const slot = readSafeOwnElement(members, i, checkDesc);
     if (!slot.ok) {
       needsRebuild = true;
       out.push(null as unknown as CreatureInstance);
       continue;
     }
     if (!slot.present) {
+      if (materializeUntrusted) {
+        needsRebuild = true;
+      }
       out.push(undefined as unknown as CreatureInstance);
       continue;
+    }
+    if (checkDesc && !slot.isDataProp) {
+      needsRebuild = true;
     }
     const m = slot.value;
     if (m == null) {
@@ -744,7 +1135,7 @@ export function sanitizeNonNullCreaturesInPlace(
       out.push(null as unknown as CreatureInstance);
       continue;
     }
-    if (!snap.wasClean) {
+    if (!snap.wasClean || !snap.reusable) {
       needsRebuild = true;
     }
     out.push(snap.creature);
@@ -752,7 +1143,7 @@ export function sanitizeNonNullCreaturesInPlace(
   if (!needsRebuild) {
     return members;
   }
-  return out;
+  return markSimOwnedPlainRef(out);
 }
 
 /**
@@ -773,27 +1164,34 @@ export function compactSparseParty(
   const meta = readSafeArrayMeta(members, MAX_SAFE_PARTY_SCAN);
   if (meta.kind !== 'array') {
     return {
-      members: [],
+      members: markSimOwnedPlainRef([]),
       activeIndex: 0,
       targetIndex: -1,
     };
   }
+  const arrayShellIntact =
+    !meta.truncated &&
+    (!materializeUntrusted || isIntactSimOwnedArrayShell(members, meta.scanLength));
+  const checkDesc = materializeUntrusted && arrayShellIntact;
   const compacted: CreatureInstance[] = [];
-  let needsRebuild = meta.truncated || materializeUntrusted;
+  let needsRebuild = meta.truncated || !arrayShellIntact;
   let nextActive = -1;
   let nextTarget = -1;
   for (let i = 0; i < meta.scanLength; i += 1) {
-    const slot = readSafeOwnElement(members, i);
+    const slot = readSafeOwnElement(members, i, checkDesc);
     if (!slot.ok || !slot.present || slot.value == null) {
       needsRebuild = true;
       continue;
+    }
+    if (checkDesc && !slot.isDataProp) {
+      needsRebuild = true;
     }
     const snap = snapshotOrInspectCreature(slot.value, materializeUntrusted);
     if (snap === null) {
       needsRebuild = true;
       continue;
     }
-    if (!snap.wasClean) {
+    if (!snap.wasClean || !snap.reusable) {
       needsRebuild = true;
     }
     if (i === activeIndex) {
@@ -816,7 +1214,7 @@ export function compactSparseParty(
     nextActive = firstLiving >= 0 ? firstLiving : 0;
   }
   return {
-    members: compacted,
+    members: markSimOwnedPlainRef(compacted),
     activeIndex: nextActive >= 0 ? nextActive : 0,
     targetIndex: nextTarget,
   };
@@ -836,23 +1234,30 @@ function compactSparseEnemiesInternal(
   const meta = readSafeArrayMeta(enemies, MAX_SAFE_ENEMIES_SCAN);
   if (meta.kind !== 'array') {
     return {
-      enemies: [],
+      enemies: markSimOwnedPlainRef([]),
       targetIndex: -1,
       rawEnemiesLength: 0,
       enemiesChanged: true,
       enemiesHadMalformed: true,
     };
   }
+  const arrayShellIntact =
+    !meta.truncated &&
+    (!materializeUntrusted || isIntactSimOwnedArrayShell(enemies, meta.scanLength));
+  const checkDesc = materializeUntrusted && arrayShellIntact;
   const compacted: CreatureInstance[] = [];
   let hadMalformed = meta.truncated;
-  let needsRebuild = meta.truncated || materializeUntrusted;
+  let needsRebuild = meta.truncated || !arrayShellIntact;
   let nextTarget = -1;
   for (let i = 0; i < meta.scanLength; i += 1) {
-    const slot = readSafeOwnElement(enemies, i);
+    const slot = readSafeOwnElement(enemies, i, checkDesc);
     if (!slot.ok || !slot.present || slot.value == null) {
       hadMalformed = true;
       needsRebuild = true;
       continue;
+    }
+    if (checkDesc && !slot.isDataProp) {
+      needsRebuild = true;
     }
     const snap = snapshotOrInspectCreature(slot.value, materializeUntrusted);
     if (snap === null) {
@@ -862,6 +1267,8 @@ function compactSparseEnemiesInternal(
     }
     if (!snap.wasClean) {
       hadMalformed = true;
+      needsRebuild = true;
+    } else if (!snap.reusable) {
       needsRebuild = true;
     }
     if (requestedTargetIndex !== undefined && i === requestedTargetIndex) {
@@ -879,7 +1286,7 @@ function compactSparseEnemiesInternal(
     };
   }
   return {
-    enemies: compacted,
+    enemies: markSimOwnedPlainRef(compacted),
     targetIndex: nextTarget,
     rawEnemiesLength: meta.scanLength,
     enemiesChanged: true,
@@ -963,7 +1370,7 @@ export function sanitizeBattleEnemiesState(
     : readSafeArrayMeta(rawIntents, MAX_SAFE_ENEMIES_SCAN);
   if (intentsMeta.kind !== 'array') {
     intentsChanged = true;
-    alignedIntents = [];
+    alignedIntents = markSimOwnedPlainRef([]);
   } else {
     const livingUids = new Set<string>();
     for (let i = 0; i < compacted.enemies.length; i += 1) {
@@ -973,20 +1380,29 @@ export function sanitizeBattleEnemiesState(
       }
     }
     const intentsArr = rawIntents as readonly unknown[];
+    const intentsShellIntact =
+      !intentsMeta.truncated &&
+      (!materializeUntrusted || isIntactSimOwnedArrayShell(intentsArr, intentsMeta.scanLength));
+    const checkIntentDesc = materializeUntrusted && intentsShellIntact;
     const rebuilt: EnemyIntent[] = [];
-    let needsIntentRebuild =
-      enemiesHadMalformed || intentsMeta.truncated || materializeUntrusted;
+    let needsIntentRebuild = enemiesHadMalformed || intentsMeta.truncated || !intentsShellIntact;
     for (let i = 0; i < intentsMeta.scanLength; i += 1) {
-      const slot = readSafeOwnElement(intentsArr, i);
+      const slot = readSafeOwnElement(intentsArr, i, checkIntentDesc);
       if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
         needsIntentRebuild = true;
         continue;
+      }
+      if (checkIntentDesc && !slot.isDataProp) {
+        needsIntentRebuild = true;
       }
       try {
         if (Array.isArray(slot.value)) {
           needsIntentRebuild = true;
           continue;
         }
+        const intentShellIntact =
+          !materializeUntrusted ||
+          isIntactSimOwnedPlainObjectShell(slot.value, ENEMY_INTENT_KEYS);
         const intent = slot.value as EnemyIntent;
         const actorUid: unknown = intent.actorUid;
         const skillId: unknown = intent.skillId;
@@ -1008,13 +1424,20 @@ export function sanitizeBattleEnemiesState(
           needsIntentRebuild = true;
           continue;
         }
-        rebuilt.push({
-          actorUid,
-          skillId,
-          targetSide,
-          targetRow,
-          estimatedDamage: estimatedDamage === 0 ? 0 : estimatedDamage,
-        });
+        if (intentShellIntact && !Object.is(estimatedDamage, -0)) {
+          rebuilt.push(intent);
+        } else {
+          needsIntentRebuild = true;
+          rebuilt.push(
+            markSimOwnedPlainRef({
+              actorUid,
+              skillId,
+              targetSide,
+              targetRow,
+              estimatedDamage: estimatedDamage === 0 ? 0 : estimatedDamage,
+            }),
+          );
+        }
       } catch {
         needsIntentRebuild = true;
         continue;
@@ -1024,7 +1447,7 @@ export function sanitizeBattleEnemiesState(
       alignedIntents = rawIntents as readonly EnemyIntent[];
     } else {
       intentsChanged = true;
-      alignedIntents = rebuilt;
+      alignedIntents = markSimOwnedPlainRef(rebuilt);
     }
   }
 
@@ -1079,6 +1502,19 @@ function clonePlainObjectWithOverrides<T extends object>(
       continue;
     }
     try {
+      const desc = Object.getOwnPropertyDescriptor(source, key);
+      if (desc !== undefined && 'value' in desc) {
+        Object.defineProperty(cloned, key, {
+          value: desc.value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        continue;
+      }
+      if (key === 'floor' || key === 'maxFloors') {
+        continue;
+      }
       const val = (source as Record<string, unknown>)[key];
       Object.defineProperty(cloned, key, {
         value: val,

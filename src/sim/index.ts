@@ -32,8 +32,8 @@ import {
   sumHealEventsSince,
 } from './battle/combat';
 import {
-  compactSparseParty,
-  hasLivingPartyMemberSafe,
+  compactRelicListSafe, compactSparseParty,
+  hasLivingPartyMemberSafe, isIntactSimOwnedPlainObjectShell, markSimOwnedPlainRef,
   sanitizeBattleEnemiesState,
   sanitizeNonNullCreaturesInPlace,
 } from './battle/statuses';
@@ -7166,17 +7166,17 @@ function sanitizeStepOutput(state: RunState, floorHostilitySanitized = false): R
   }
   if (partyReadFailed) {
     next = cloneRunStateWithOverrides(next, {
-      party: { members: [], activeIndex: 0, maxSize: 3 },
+      party: markSimOwnedPlainRef({ members: markSimOwnedPlainRef([]), activeIndex: 0, maxSize: 3 }),
     });
   } else if (rawMembers !== undefined) {
     const sanitizedMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true);
     if (sanitizedMembers !== rawMembers) {
       next = {
         ...next,
-        party: {
+        party: markSimOwnedPlainRef({
           ...next.party,
           members: sanitizedMembers,
-        },
+        }),
       };
     }
   }
@@ -7189,7 +7189,7 @@ function sanitizeStepOutput(state: RunState, floorHostilitySanitized = false): R
     relicsReadFailed = true;
   }
   if (relicsReadFailed) {
-    next = cloneRunStateWithOverrides(next, { relics: [] });
+    next = cloneRunStateWithOverrides(next, { relics: markSimOwnedPlainRef([]) });
   } else {
     const safeRelics = compactRelicList(rawRelics as readonly RelicInstance[] | null | undefined);
     if (safeRelics !== rawRelics) {
@@ -8805,6 +8805,14 @@ function cloneRunStateWithOverrides(
       continue;
     }
     try {
+      const desc = Object.getOwnPropertyDescriptor(state as unknown as object, key);
+      if (desc !== undefined && 'value' in desc) {
+        defineClonedOwnDataProp(cloned, key, desc.value);
+        continue;
+      }
+      if (key === 'floor' || key === 'maxFloors') {
+        continue;
+      }
       defineClonedOwnDataProp(cloned, key, (state as unknown as Record<string, unknown>)[key]);
     } catch {
       continue;
@@ -8968,88 +8976,7 @@ function snapshotValidRestartMember(member: unknown): CreatureInstance | null {
 function compactRelicList(
   relics: readonly RelicInstance[] | null | undefined,
 ): readonly RelicInstance[] {
-  if (relics == null || typeof relics !== 'object') {
-    return [];
-  }
-  let rawLen: unknown;
-  try {
-    if (!Array.isArray(relics)) {
-      return [];
-    }
-    rawLen = relics.length;
-  } catch {
-    return [];
-  }
-  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
-    return [];
-  }
-  const scanLen = rawLen > MAX_SAFE_RELICS_SCAN ? MAX_SAFE_RELICS_SCAN : rawLen;
-  const compacted: RelicInstance[] = [];
-  const seen = new Set<string>();
-  for (let i = 0; i < scanLen; i += 1) {
-    let hasOwn = false;
-    try {
-      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
-    } catch {
-      break;
-    }
-    if (!hasOwn) {
-      continue;
-    }
-    try {
-      const entry = relics[i];
-      if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) {
-        continue;
-      }
-      const rawId: unknown = entry.id;
-      if (typeof rawId !== 'string') {
-        continue;
-      }
-      const trimmed = rawId.trim();
-      if (trimmed.length === 0 || isUnsafeCodexKey(trimmed) || seen.has(trimmed)) {
-        continue;
-      }
-      const rawActive: unknown = entry.active;
-      const rawCharges: unknown = entry.charges;
-      const rawMaxCharges: unknown = entry.maxCharges;
-      const rawTriggeredCount: unknown = entry.triggeredCount;
-      seen.add(trimmed);
-      const snap: Record<string, unknown> = {
-        id: trimmed,
-        active: rawActive === true,
-      };
-      if (rawCharges !== undefined) {
-        snap['charges'] =
-          typeof rawCharges === 'number' && Number.isFinite(rawCharges)
-            ? rawCharges === 0
-              ? 0
-              : rawCharges
-            : 0;
-      }
-      if (rawMaxCharges !== undefined) {
-        snap['maxCharges'] =
-          rawMaxCharges === null
-            ? null
-            : typeof rawMaxCharges === 'number' && Number.isFinite(rawMaxCharges)
-              ? rawMaxCharges === 0
-                ? 0
-                : rawMaxCharges
-              : null;
-      }
-      if (rawTriggeredCount !== undefined) {
-        snap['triggeredCount'] =
-          typeof rawTriggeredCount === 'number' && Number.isFinite(rawTriggeredCount)
-            ? rawTriggeredCount === 0
-              ? 0
-              : rawTriggeredCount
-            : 0;
-      }
-      compacted.push(snap as unknown as RelicInstance);
-    } catch {
-      continue;
-    }
-  }
-  return compacted;
+  return compactRelicListSafe(relics);
 }
 
 function sanitizeStartingRelicIds(
@@ -9143,6 +9070,9 @@ function readSafeExpectedFloorTiles(state: RunState): number {
   }
 }
 
+const PARTY_STATE_KEYS = new Set<string>(['members', 'activeIndex', 'maxSize']);
+const BELL_ECHO_THEME_KEYS = new Set<string>(['ruleId', 'turn']);
+
 function snapshotFloorThemeValueOnce(
   rawTheme: FloorThemeRuntimeState,
   state: RunState,
@@ -9178,33 +9108,33 @@ function snapshotFloorThemeValueOnce(
     if (!isAlivePlainFloorThemeObject(rawTheme)) {
       return null;
     }
-    return {
+    return markSimOwnedPlainRef<FloorThemeRuntimeState>({
       ruleId: 'patrol_lantern',
       turn: safeTurn,
       ...(safeLanterns !== undefined ? { patrolLanterns: safeLanterns } : {}),
-    };
+    });
   }
   if (ruleId === 'stele_mist') {
     const safeBraziers = snapshotSafeSteleBraziers(rawTheme);
     if (!isAlivePlainFloorThemeObject(rawTheme)) {
       return null;
     }
-    return {
+    return markSimOwnedPlainRef<FloorThemeRuntimeState>({
       ruleId: 'stele_mist',
       turn: safeTurn,
       ...(safeBraziers !== undefined ? { steleBraziers: safeBraziers } : {}),
-    };
+    });
   }
   if (ruleId === 'standard_lantern') {
     const safeHearths = snapshotSafeCourtyardHearths(rawTheme);
     if (!isAlivePlainFloorThemeObject(rawTheme)) {
       return null;
     }
-    return {
+    return markSimOwnedPlainRef<FloorThemeRuntimeState>({
       ruleId: 'standard_lantern',
       turn: safeTurn,
       ...(safeHearths !== undefined ? { courtyardHearths: safeHearths } : {}),
-    };
+    });
   }
   if (ruleId === 'corrode_tide') {
     const expectedTiles = readSafeExpectedFloorTiles(state);
@@ -9213,19 +9143,31 @@ function snapshotFloorThemeValueOnce(
     if (!isAlivePlainFloorThemeObject(rawTheme)) {
       return null;
     }
-    return {
+    return markSimOwnedPlainRef<FloorThemeRuntimeState>({
       ruleId: 'corrode_tide',
       turn: safeTurn,
       ...(tideSnap !== null ? { corrodeTide: tideSnap.tide } : {}),
-    };
+    });
   }
   if (ruleId === 'bell_echo') {
-    return {
+    if (
+      rawTurn === safeTurn &&
+      !Object.is(rawTurn, -0) &&
+      isIntactSimOwnedPlainObjectShell(rawTheme, BELL_ECHO_THEME_KEYS)
+    ) {
+      return rawTheme;
+    }
+    return markSimOwnedPlainRef<FloorThemeRuntimeState>({
       ruleId: 'bell_echo',
       turn: safeTurn,
-    };
+    });
   }
-  return null;
+  // Plain non-throwing floorTheme with corrupted/unknown ruleId (e.g. NaN, null, Date, arbitrary string):
+  // normalize to clean hashable 'standard_lantern' preserving safeTurn so advanceFloorThemeStep advances turn cleanly.
+  return markSimOwnedPlainRef<FloorThemeRuntimeState>({
+    ruleId: 'standard_lantern',
+    turn: safeTurn,
+  });
 }
 
 function snapshotStateFloorThemeOnce(state: RunState): RunState {
@@ -9249,6 +9191,9 @@ function snapshotStateFloorThemeOnce(state: RunState): RunState {
     if (safeTheme === null) {
       return cloneRunStateWithOverrides(state, {}, undefined, 'floorTheme');
     }
+    if (safeTheme === rawVal) {
+      return state;
+    }
     return cloneRunStateWithOverrides(state, { floorTheme: safeTheme });
   }
   const rawTheme = readSafeFloorTheme(state);
@@ -9270,11 +9215,14 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
     return state;
   }
   const overrides: Record<string, unknown> = {};
+  let needsClone = false;
 
-  // 1. Party single-read + unconditional bounded materialization
+  // 1. Party single-read + always-verified bounded materialization (reuse only if sim-owned & 100% intact)
   let rawParty: unknown;
+  let partyIsGetter = false;
   let partyReadFailed = false;
   if (partyDesc !== undefined && ('get' in partyDesc || 'set' in partyDesc)) {
+    partyIsGetter = true;
     try {
       rawParty = state.party;
     } catch {
@@ -9284,11 +9232,12 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
     rawParty = partyDesc?.value;
   }
   if (partyReadFailed || rawParty == null || typeof rawParty !== 'object') {
-    overrides['party'] = {
-      members: [],
+    overrides['party'] = markSimOwnedPlainRef({
+      members: markSimOwnedPlainRef([]),
       activeIndex: 0,
       maxSize: 3,
-    };
+    });
+    needsClone = true;
   } else {
     let partyIsPlain = false;
     try {
@@ -9300,27 +9249,33 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
       partyIsPlain = false;
     }
     if (!partyIsPlain) {
-      overrides['party'] = {
-        members: [],
+      overrides['party'] = markSimOwnedPlainRef({
+        members: markSimOwnedPlainRef([]),
         activeIndex: 0,
         maxSize: 3,
-      };
+      });
+      needsClone = true;
     } else {
+      const partyShellIntact =
+        !partyIsGetter && isIntactSimOwnedPlainObjectShell(rawParty, PARTY_STATE_KEYS);
       let rawMembers: unknown;
       let rawActiveIndex: unknown;
+      let rawMaxSize: unknown;
       let partyFieldsOk = true;
       try {
         rawMembers = (rawParty as PartyState).members;
         rawActiveIndex = (rawParty as PartyState).activeIndex;
+        rawMaxSize = (rawParty as PartyState).maxSize;
       } catch {
         partyFieldsOk = false;
       }
       if (!partyFieldsOk) {
-        overrides['party'] = {
-          members: [],
+        overrides['party'] = markSimOwnedPlainRef({
+          members: markSimOwnedPlainRef([]),
           activeIndex: 0,
           maxSize: 3,
-        };
+        });
+        needsClone = true;
       } else {
         const safeMembers = sanitizeNonNullCreaturesInPlace(
           rawMembers as readonly CreatureInstance[],
@@ -9330,19 +9285,30 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
           typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
             ? rawActiveIndex
             : 0;
-        overrides['party'] = {
-          members: safeMembers,
-          activeIndex: safeActive,
-          maxSize: 3,
-        };
+        const canReuseParty =
+          partyShellIntact &&
+          safeMembers === rawMembers &&
+          rawActiveIndex === safeActive &&
+          !Object.is(rawActiveIndex, -0) &&
+          rawMaxSize === 3;
+        if (!canReuseParty) {
+          overrides['party'] = markSimOwnedPlainRef({
+            members: safeMembers,
+            activeIndex: safeActive,
+            maxSize: 3,
+          });
+          needsClone = true;
+        }
       }
     }
   }
 
-  // 2. Relics single-read + unconditional bounded materialization
+  // 2. Relics single-read + always-verified bounded materialization (reuse only if sim-owned & 100% intact)
   let rawRelics: unknown;
+  let relicsIsGetter = false;
   let relicsReadFailed = false;
   if (relicsDesc !== undefined && ('get' in relicsDesc || 'set' in relicsDesc)) {
+    relicsIsGetter = true;
     try {
       rawRelics = state.relics;
     } catch {
@@ -9351,10 +9317,20 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
   } else {
     rawRelics = relicsDesc?.value;
   }
-  overrides['relics'] = relicsReadFailed
-    ? []
-    : compactRelicList(rawRelics as readonly RelicInstance[] | null | undefined);
+  if (relicsReadFailed) {
+    overrides['relics'] = markSimOwnedPlainRef([]);
+    needsClone = true;
+  } else {
+    const safeRelics = compactRelicList(rawRelics as readonly RelicInstance[] | null | undefined);
+    if (relicsIsGetter || safeRelics !== rawRelics) {
+      overrides['relics'] = safeRelics;
+      needsClone = true;
+    }
+  }
 
+  if (!needsClone) {
+    return state;
+  }
   return cloneRunStateWithOverrides(state, overrides);
 }
 

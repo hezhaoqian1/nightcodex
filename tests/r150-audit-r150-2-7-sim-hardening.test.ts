@@ -1779,5 +1779,44 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
       expect(() => stateHash(afterSkill)).not.toThrow();
       expect(() => stateHash(afterSwitch)).not.toThrow();
     });
+
+    it('[R4] preserves verified sim-owned party/relics reference reuse while still catching in-place field/property mutations on reused objects', () => {
+      const base = createThemedRun(15036);
+      const withRelic: RunState = {
+        ...base,
+        relics: [
+          {
+            id: CONTENT_PACK.relics[0]!.id,
+            active: true,
+            charges: 0,
+            maxCharges: null,
+            triggeredCount: 0,
+          },
+        ],
+      };
+      // First step materializes sim-owned plain refs; subsequent clean steps verify and reuse by identity
+      const s1 = step(withRelic, { type: 'wait' }, CONTENT_PACK);
+      const s2 = step(s1, { type: 'wait' }, CONTENT_PACK);
+      expect(s2.relics).toBe(s1.relics);
+      expect(s2.party).toBe(s1.party);
+      expect(s2.party.members).toBe(s1.party.members);
+
+      // In-place mutation directly on the reused sim-owned CreatureInstance & RelicInstance & extra throwing getter
+      (s2.party.members[0] as unknown as { hp: number; element: unknown }).hp = Number.NaN;
+      (s2.party.members[0] as unknown as { element: unknown }).element = Number.NaN;
+      (s2.relics[0] as unknown as { charges: number }).charges = Number.NaN;
+      Object.defineProperty(s2.relics[0]!, 'evilGetter', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('injected throwing getter on sim-owned relic');
+        },
+      });
+      const s3 = step(s2, { type: 'wait' }, CONTENT_PACK);
+      expect(s3.party.members[0]?.hp).toBe(0);
+      expect(s3.relics[0]?.charges).toBe(0);
+      expect(Object.prototype.hasOwnProperty.call(s3.relics[0]!, 'evilGetter')).toBe(false);
+      expect(() => stateHash(s3)).not.toThrow();
+    });
   });
 });
