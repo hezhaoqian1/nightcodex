@@ -16,7 +16,7 @@ import type { Input, RunState } from '../sim/index';
 export const ONBOARDING_FUNNEL_STORAGE_KEY = 'nightcodex.onboarding.funnel.v1';
 export const ONBOARDING_FUNNEL_SCHEMA_VERSION = 1 as const;
 
-export const ONBOARDING_FUNNEL_STEPS = [
+export const ONBOARDING_FUNNEL_STEPS = Object.freeze([
   'run1_started',
   'first_move',
   'first_battle_entered',
@@ -31,26 +31,27 @@ export const ONBOARDING_FUNNEL_STEPS = [
   'first_run_ended',
   'first_basecamp_visited',
   'second_night_started',
-] as const;
+] as const);
 
 export type OnboardingFunnelStepId = (typeof ONBOARDING_FUNNEL_STEPS)[number];
 
-export const ONBOARDING_FUNNEL_STEP_LABELS: Readonly<Record<OnboardingFunnelStepId, string>> = {
-  run1_started: '首夜启程',
-  first_move: '首次移动探索',
-  first_battle_entered: '首次遭遇战斗',
-  first_skill_cast: '首次施放技能',
-  first_weakness_applied: '首次施加虚弱',
-  first_party_switch: '首次切阵换人',
-  first_pact_attempted: '首次尝试结契',
-  first_pact_succeeded: '首次结契成功',
-  first_relic_claimed: '首次拾取遗物',
-  first_floor_descended: '首次下探新层',
-  first_boss_encountered: '首次遭遇镇守',
-  first_run_ended: '首夜结算完成',
-  first_basecamp_visited: '首次返抵据点',
-  second_night_started: '次夜再度启程',
-};
+export const ONBOARDING_FUNNEL_STEP_LABELS: Readonly<Record<OnboardingFunnelStepId, string>> =
+  Object.freeze({
+    run1_started: '首夜启程',
+    first_move: '首次移动探索',
+    first_battle_entered: '首次遭遇战斗',
+    first_skill_cast: '首次施放技能',
+    first_weakness_applied: '首次施加虚弱',
+    first_party_switch: '首次切阵换人',
+    first_pact_attempted: '首次尝试结契',
+    first_pact_succeeded: '首次结契成功',
+    first_relic_claimed: '首次拾取遗物',
+    first_floor_descended: '首次下探新层',
+    first_boss_encountered: '首次遭遇镇守',
+    first_run_ended: '首夜结算完成',
+    first_basecamp_visited: '首次返抵据点',
+    second_night_started: '次夜再度启程',
+  });
 
 export interface OnboardingFunnelStorageLike {
   getItem(key: string): string | null;

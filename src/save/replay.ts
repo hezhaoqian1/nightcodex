@@ -352,9 +352,34 @@ export type BuildReplayFromLiveSimResult =
 // Internal Pure Helpers: Seed, Canonical Dual-Lane Hasher, UTF-8, Base64url
 // ---------------------------------------------------------------------------
 
+function safeDescribeValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value);
+  }
+  if (typeof value === 'string') {
+    return value.length <= 32 ? value : `${value.slice(0, 32)}...`;
+  }
+  return typeof value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function normalizeSeedUint32(seed: number): number {
   if (typeof seed !== 'number' || !Number.isFinite(seed)) {
-    throw new RangeError(`Replay seed must be a finite number, received: ${String(seed)}`);
+    throw new RangeError(
+      `Replay seed must be a finite number, received: ${safeDescribeValue(seed)}`,
+    );
   }
   return (seed | 0) >>> 0;
 }
@@ -369,7 +394,12 @@ type OwnDataPropResult =
   | { readonly ok: false };
 
 function readOwnDataProp(obj: object, key: PropertyKey): OwnDataPropResult {
-  const desc = Object.getOwnPropertyDescriptor(obj, key);
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(obj, key);
+  } catch {
+    return { ok: false };
+  }
   if (desc === undefined) {
     return { ok: true, present: false, value: undefined };
   }
@@ -383,7 +413,12 @@ function readOwnDataIndex(
   arr: readonly unknown[],
   index: number,
 ): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
-  const desc = Object.getOwnPropertyDescriptor(arr, index);
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(arr, index);
+  } catch {
+    return { ok: false };
+  }
   if (
     desc === undefined ||
     !('value' in desc) ||
@@ -396,10 +431,16 @@ function readOwnDataIndex(
 }
 
 function readPlainArrayLength(value: unknown, maxLen: number, minLen = 0): number | null {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return null;
   }
-  if (Object.getPrototypeOf(value) !== Array.prototype || hasOwnUnsafeKey(value)) {
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return null;
+  }
+  if (proto !== Array.prototype || hasOwnUnsafeKey(value)) {
     return null;
   }
   const lenProp = readOwnDataProp(value, 'length');
@@ -407,37 +448,51 @@ function readPlainArrayLength(value: unknown, maxLen: number, minLen = 0): numbe
     return null;
   }
   const len = lenProp.value;
-  if (value.length !== len || len < minLen || len > maxLen) {
+  let actualLen: unknown;
+  try {
+    actualLen = value.length;
+  } catch {
+    return null;
+  }
+  if (actualLen !== len || len < minLen || len > maxLen) {
     return null;
   }
   return len;
 }
 
 function hasOwnUnsafeKey(value: object): boolean {
-  return (
-    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(value, 'prototype')
-  );
+  try {
+    return (
+      Object.prototype.hasOwnProperty.call(value, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(value, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(value, 'prototype')
+    );
+  } catch {
+    return true;
+  }
 }
 
 function isNonPlainObject(value: object): boolean {
-  if (
-    value instanceof Map ||
-    value instanceof Set ||
-    value instanceof Date ||
-    value instanceof RegExp ||
-    value instanceof ArrayBuffer ||
-    ArrayBuffer.isView(value) ||
-    !isPlainRecord(value)
-  ) {
+  try {
+    if (
+      value instanceof Map ||
+      value instanceof Set ||
+      value instanceof Date ||
+      value instanceof RegExp ||
+      value instanceof ArrayBuffer ||
+      ArrayBuffer.isView(value) ||
+      !isPlainRecord(value)
+    ) {
+      return true;
+    }
+    const tagProp = readOwnDataProp(value, Symbol.toStringTag);
+    if (!tagProp.ok || tagProp.present) {
+      return true;
+    }
+    return Object.prototype.toString.call(value) !== '[object Object]';
+  } catch {
     return true;
   }
-  const tagProp = readOwnDataProp(value, Symbol.toStringTag);
-  if (!tagProp.ok || tagProp.present) {
-    return true;
-  }
-  return Object.prototype.toString.call(value) !== '[object Object]';
 }
 
 function parseSafeReplayIdArray(
@@ -477,7 +532,7 @@ function clampPeakFloor(state: RunState): number {
 }
 
 function isValidRecorderRunState(value: unknown): value is RunState {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
     return false;
   }
   const floorProp = readOwnDataProp(value, 'floor');
@@ -492,7 +547,7 @@ function isValidRecorderRunState(value: unknown): value is RunState {
     !VALID_RUN_PHASES.has(phaseProp.value) ||
     statsProp.value === null ||
     typeof statsProp.value !== 'object' ||
-    Array.isArray(statsProp.value)
+    safeIsArray(statsProp.value)
   ) {
     return false;
   }
@@ -507,14 +562,26 @@ function cloneDenseStringArray(
   maxLen: number = MAX_ID_ARRAY_LEN,
   maxItemLen: number = MAX_ID_LENGTH,
 ): string[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     throw new TypeError(`${label} must be a dense plain array of strings`);
   }
-  if (Object.getPrototypeOf(value) !== Array.prototype || hasOwnUnsafeKey(value)) {
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    throw new TypeError(`${label} must be a dense plain array of strings`);
+  }
+  if (proto !== Array.prototype || hasOwnUnsafeKey(value)) {
     throw new TypeError(`${label} must be a dense plain array of strings`);
   }
   const lenProp = readOwnDataProp(value, 'length');
-  if (!lenProp.ok || !lenProp.present || !isNonNegSafeInt(lenProp.value) || value.length !== lenProp.value) {
+  let actualLen: unknown;
+  try {
+    actualLen = value.length;
+  } catch {
+    throw new TypeError(`${label} must be a dense plain array of strings`);
+  }
+  if (!lenProp.ok || !lenProp.present || !isNonNegSafeInt(lenProp.value) || actualLen !== lenProp.value) {
     throw new TypeError(`${label} must be a dense plain array of strings`);
   }
   const len = lenProp.value;
@@ -573,7 +640,12 @@ function safeTimestampFromClock(now?: () => number): number | undefined {
   if (now === undefined) {
     return undefined;
   }
-  const raw = now();
+  let raw: unknown;
+  try {
+    raw = now();
+  } catch {
+    return 0;
+  }
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
     return 0;
   }
@@ -684,7 +756,7 @@ function feedCanonicalHashValue(
       if (ancestors.has(value)) {
         throw new TypeError('computeContentPackFingerprint encountered a circular reference');
       }
-      if (Array.isArray(value)) {
+      if (safeIsArray(value)) {
         const len = readPlainArrayLength(value, MAX_CONTENT_PACK_HASH_NODES, 0);
         if (len === null) {
           throw new TypeError('computeContentPackFingerprint encountered a non-plain array');
@@ -713,7 +785,12 @@ function feedCanonicalHashValue(
       }
       ancestors.add(value);
       try {
-        const rawKeys = Object.keys(value).sort(compareCodeUnits);
+        let rawKeys: string[];
+        try {
+          rawKeys = Object.keys(value).sort(compareCodeUnits);
+        } catch {
+          throw new TypeError('computeContentPackFingerprint encountered a non-plain object');
+        }
         const definedEntries: Array<readonly [string, unknown]> = [];
         for (let i = 0; i < rawKeys.length; i += 1) {
           const key = rawKeys[i]!;
@@ -1016,7 +1093,12 @@ function cloneCodexSnapshot(codex: CodexSnapshot): CodexSnapshot {
   if (!isPlainRecord(rawEntries)) {
     throw new TypeError('codex.entries must be a plain object');
   }
-  const rawKeys = Object.keys(rawEntries);
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(rawEntries);
+  } catch {
+    throw new TypeError('codex.entries must be a plain object');
+  }
   if (rawKeys.length > MAX_CODEX_ENTRIES) {
     throw new RangeError(`codex.entries exceeds maximum length (${String(MAX_CODEX_ENTRIES)})`);
   }
@@ -1160,7 +1242,7 @@ function readPlainDenseRecordArray(
       throw new TypeError(`ContentPack.${fieldName}[${String(i)}] must be a dense data element`);
     }
     const item = elem.value;
-    if (item === null || typeof item !== 'object' || Array.isArray(item) || isNonPlainObject(item)) {
+    if (item === null || typeof item !== 'object' || safeIsArray(item) || isNonPlainObject(item)) {
       throw new TypeError(`ContentPack.${fieldName}[${String(i)}] must be a plain record object`);
     }
     out.push(item as Record<string, unknown>);
@@ -1191,7 +1273,7 @@ function readPlainDenseStringArray(value: unknown, fieldName: string): string[] 
  */
 export function computeContentPackFingerprint(content?: ContentPack): string {
   const pack: unknown = content === undefined ? CONTENT_PACK : content;
-  if (pack === null || typeof pack !== 'object' || Array.isArray(pack) || isNonPlainObject(pack)) {
+  if (pack === null || typeof pack !== 'object' || safeIsArray(pack) || isNonPlainObject(pack)) {
     throw new TypeError('computeContentPackFingerprint requires a plain ContentPack object');
   }
 
@@ -1282,21 +1364,30 @@ export function snapshotReplayLoadout(loadout: Loadout): ReplayLoadoutSnapshot {
     throw new TypeError('loadout.starterParty must be a dense plain array');
   }
   const rawStarterParty = starterPartyProp.value;
-  if (!Array.isArray(rawStarterParty)) {
+  if (!safeIsArray(rawStarterParty)) {
     throw new TypeError('loadout.starterParty must be a dense plain array');
   }
-  if (
-    Object.getPrototypeOf(rawStarterParty) !== Array.prototype ||
-    hasOwnUnsafeKey(rawStarterParty)
-  ) {
+  let partyProto: unknown;
+  try {
+    partyProto = Object.getPrototypeOf(rawStarterParty);
+  } catch {
+    throw new TypeError('loadout.starterParty must be a dense plain array');
+  }
+  if (partyProto !== Array.prototype || hasOwnUnsafeKey(rawStarterParty)) {
     throw new TypeError('loadout.starterParty must be a dense plain array');
   }
   const partyLenProp = readOwnDataProp(rawStarterParty, 'length');
+  let actualPartyLen: unknown;
+  try {
+    actualPartyLen = rawStarterParty.length;
+  } catch {
+    throw new TypeError('loadout.starterParty must be a dense plain array');
+  }
   if (
     !partyLenProp.ok ||
     !partyLenProp.present ||
     !isNonNegSafeInt(partyLenProp.value) ||
-    rawStarterParty.length !== partyLenProp.value
+    actualPartyLen !== partyLenProp.value
   ) {
     throw new TypeError('loadout.starterParty must be a dense plain array');
   }
@@ -1471,7 +1562,7 @@ export function materializeReplayLoadout(
   if (
     content === null ||
     typeof content !== 'object' ||
-    Array.isArray(content) ||
+    safeIsArray(content) ||
     isNonPlainObject(content)
   ) {
     throw new TypeError('materializeReplayLoadout requires a plain ContentPack object');
@@ -1730,7 +1821,12 @@ function parseReplayCodexSnapshot(value: unknown): CodexSnapshot | null {
     return null;
   }
 
-  const rawEntryKeys = Object.keys(entries);
+  let rawEntryKeys: string[];
+  try {
+    rawEntryKeys = Object.keys(entries);
+  } catch {
+    return null;
+  }
   if (rawEntryKeys.length > MAX_CODEX_ENTRIES) {
     return null;
   }
@@ -2232,7 +2328,7 @@ export function createReplayRecorder(
   let optNow: (() => number) | undefined;
   let optLabel: unknown;
   if (options !== undefined) {
-    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    if (options === null || typeof options !== 'object' || safeIsArray(options)) {
       throw new TypeError('createReplayRecorder options must be an object when provided');
     }
     const contentProp = readOwnDataProp(options, 'content');
@@ -2255,10 +2351,10 @@ export function createReplayRecorder(
     optLabel = labelProp.value;
   }
 
-  const loadoutContentProp =
-    loadout !== null && typeof loadout === 'object' && !Array.isArray(loadout)
-      ? readOwnDataProp(loadout, 'content')
-      : ({ ok: true, present: false, value: undefined } as const);
+  if (!isPlainRecord(loadout)) {
+    throw new TypeError('createReplayRecorder requires a plain Loadout object');
+  }
+  const loadoutContentProp = readOwnDataProp(loadout, 'content');
   if (!loadoutContentProp.ok) {
     throw new TypeError('loadout.content must be a plain data property');
   }
@@ -2983,7 +3079,7 @@ export function buildReplayFromLiveSimResult(
   options?: BuildReplayFromLiveSimOptions,
 ): BuildReplayFromLiveSimResult {
   try {
-    if (simResult === null || typeof simResult !== 'object' || Array.isArray(simResult)) {
+    if (!isPlainRecord(simResult)) {
       return { ok: false, reason: 'invalid_sim_result' };
     }
 
