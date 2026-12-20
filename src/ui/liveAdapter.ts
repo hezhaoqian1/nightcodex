@@ -446,47 +446,51 @@ function isDeeplyImmutableGraph(root: object): boolean {
   }
   const visiting = new Set<object>();
   const stack: object[] = [root];
-  while (stack.length > 0) {
-    const obj = stack.pop()!;
-    if (DEEP_IMMUTABLE_OBJECTS.has(obj) || visiting.has(obj)) {
-      continue;
-    }
-    if (!Object.isFrozen(obj)) {
-      return false;
-    }
-    if (!Array.isArray(obj)) {
-      const proto: unknown = Object.getPrototypeOf(obj);
-      if (proto !== Object.prototype && proto !== null) {
+  try {
+    while (stack.length > 0) {
+      const obj = stack.pop()!;
+      if (DEEP_IMMUTABLE_OBJECTS.has(obj) || visiting.has(obj)) {
+        continue;
+      }
+      if (!Object.isFrozen(obj)) {
         return false;
       }
-    }
-    visiting.add(obj);
-    const keys = Reflect.ownKeys(obj);
-    for (let i = 0; i < keys.length; i += 1) {
-      const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
-      if (
-        desc === undefined ||
-        desc.get !== undefined ||
-        desc.set !== undefined ||
-        desc.writable ||
-        desc.configurable
-      ) {
-        return false;
-      }
-      const val: unknown = desc.value;
-      if (val !== null) {
-        const t = typeof val;
-        if (t === 'function') {
+      if (!Array.isArray(obj)) {
+        const proto: unknown = Object.getPrototypeOf(obj);
+        if (proto !== Object.prototype && proto !== null) {
           return false;
         }
-        if (t === 'object') {
-          const child = val as object;
-          if (!DEEP_IMMUTABLE_OBJECTS.has(child) && !visiting.has(child)) {
-            stack.push(child);
+      }
+      visiting.add(obj);
+      const keys = Reflect.ownKeys(obj);
+      for (let i = 0; i < keys.length; i += 1) {
+        const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
+        if (
+          desc === undefined ||
+          desc.get !== undefined ||
+          desc.set !== undefined ||
+          desc.writable ||
+          desc.configurable
+        ) {
+          return false;
+        }
+        const val: unknown = desc.value;
+        if (val !== null) {
+          const t = typeof val;
+          if (t === 'function') {
+            return false;
+          }
+          if (t === 'object') {
+            const child = val as object;
+            if (!DEEP_IMMUTABLE_OBJECTS.has(child) && !visiting.has(child)) {
+              stack.push(child);
+            }
           }
         }
       }
     }
+  } catch {
+    return false;
   }
   for (const verified of visiting) {
     DEEP_IMMUTABLE_OBJECTS.add(verified);
@@ -514,82 +518,84 @@ function captureDeepValueSnap(
     return { kind: 'prim', value };
   }
   const obj = value as object;
-  if (DEEP_IMMUTABLE_OBJECTS.has(obj) || (Object.isFrozen(obj) && isDeeplyImmutableGraph(obj))) {
+  if (DEEP_IMMUTABLE_OBJECTS.has(obj)) {
     return { kind: 'immutable', ref: obj };
+  }
+  try {
+    if (Object.isFrozen(obj) && isDeeplyImmutableGraph(obj)) {
+      return { kind: 'immutable', ref: obj };
+    }
+  } catch {
+    return null;
   }
   if (visiting.has(obj)) {
     return null;
   }
   visiting.add(obj);
-  if (Array.isArray(obj)) {
-    const len = obj.length;
-    if (!Number.isInteger(len) || len < 0 || len > budget.remaining) {
-      visiting.delete(obj);
-      return null;
-    }
-    const ownKeys = Reflect.ownKeys(obj);
-    if (ownKeys.length > len + 1) {
-      visiting.delete(obj);
-      return null;
-    }
-    const present = new Array<boolean>(len);
-    const items = new Array<DeepValueSnap>(len);
-    let indexKeyCount = 0;
-    for (let i = 0; i < len; i += 1) {
-      if (budget.remaining <= 0) {
-        visiting.delete(obj);
+  try {
+    if (Array.isArray(obj)) {
+      const len = obj.length;
+      if (!Number.isInteger(len) || len < 0 || len > budget.remaining) {
         return null;
       }
-      const desc = Object.getOwnPropertyDescriptor(obj, i);
-      if (desc === undefined) {
-        budget.remaining -= 1;
-        present[i] = false;
-        items[i] = { kind: 'prim', value: undefined };
-      } else {
-        if (desc.get !== undefined || desc.set !== undefined) {
-          visiting.delete(obj);
-          return null;
-        }
-        indexKeyCount += 1;
-        present[i] = true;
-        const childSnap = captureDeepValueSnap(desc.value, visiting, budget);
-        if (childSnap === null) {
-          visiting.delete(obj);
-          return null;
-        }
-        items[i] = childSnap;
+      const ownKeys = Reflect.ownKeys(obj);
+      if (ownKeys.length > len + 1) {
+        return null;
       }
+      const present = new Array<boolean>(len);
+      const items = new Array<DeepValueSnap>(len);
+      let indexKeyCount = 0;
+      for (let i = 0; i < len; i += 1) {
+        if (budget.remaining <= 0) {
+          return null;
+        }
+        const desc = Object.getOwnPropertyDescriptor(obj, i);
+        if (desc === undefined) {
+          budget.remaining -= 1;
+          present[i] = false;
+          items[i] = { kind: 'prim', value: undefined };
+        } else {
+          if (desc.get !== undefined || desc.set !== undefined) {
+            return null;
+          }
+          indexKeyCount += 1;
+          present[i] = true;
+          const childSnap = captureDeepValueSnap(desc.value, visiting, budget);
+          if (childSnap === null) {
+            return null;
+          }
+          items[i] = childSnap;
+        }
+      }
+      if (ownKeys.length !== indexKeyCount + 1) {
+        return null;
+      }
+      return { kind: 'array', ref: obj, present, items };
     }
-    if (ownKeys.length !== indexKeyCount + 1) {
-      visiting.delete(obj);
-      return null;
-    }
-    visiting.delete(obj);
-    return { kind: 'array', ref: obj, present, items };
-  }
 
-  const proto: unknown = Object.getPrototypeOf(obj);
-  if (proto !== Object.prototype && proto !== null) {
-    visiting.delete(obj);
+    const proto: unknown = Object.getPrototypeOf(obj);
+    if (proto !== Object.prototype && proto !== null) {
+      return null;
+    }
+    const keys = Reflect.ownKeys(obj);
+    const values = new Array<DeepValueSnap>(keys.length);
+    for (let i = 0; i < keys.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
+      if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+        return null;
+      }
+      const childSnap = captureDeepValueSnap(desc.value, visiting, budget);
+      if (childSnap === null) {
+        return null;
+      }
+      values[i] = childSnap;
+    }
+    return { kind: 'object', ref: obj, proto: proto as object | null, keys, values };
+  } catch {
     return null;
+  } finally {
+    visiting.delete(obj);
   }
-  const keys = Reflect.ownKeys(obj);
-  const values = new Array<DeepValueSnap>(keys.length);
-  for (let i = 0; i < keys.length; i += 1) {
-    const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
-    if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
-      visiting.delete(obj);
-      return null;
-    }
-    const childSnap = captureDeepValueSnap(desc.value, visiting, budget);
-    if (childSnap === null) {
-      visiting.delete(obj);
-      return null;
-    }
-    values[i] = childSnap;
-  }
-  visiting.delete(obj);
-  return { kind: 'object', ref: obj, proto: proto as object | null, keys, values };
 }
 
 function matchDeepValueSnap(value: unknown, snap: DeepValueSnap): boolean {
@@ -16415,23 +16421,35 @@ export function formatSecretRoomEventWhisper(
   prefix: string,
   resolveRelicName: (relicId: string) => string,
   resolveRelicCue?: (relicId: string) => string,
+  preReadEvType?: string,
 ): string {
-  if (ev.type === 'secret_room_revealed') {
+  const evObj = isNonArrayObjectSafe(ev) ? ev : null;
+  const evType =
+    preReadEvType !== undefined
+      ? preReadEvType
+      : evObj !== null
+        ? readPropSafe(evObj, 'type')
+        : undefined;
+  if (evType === 'secret_room_revealed') {
     return `${prefix}石壁裂痕豁然崩开，现出一处隐秘暗室！`;
   }
+  const rawKind = evObj !== null ? readPropSafe(evObj, 'kind') : undefined;
   const kindLabel =
-    ev.kind === 'relic_cache'
+    rawKind === 'relic_cache'
       ? '暗室藏器'
-      : ev.kind === 'shrine_alcove'
+      : rawKind === 'shrine_alcove'
         ? '隐秘神龛圣泉'
-        : ev.kind === 'lore_vault'
+        : rawKind === 'lore_vault'
           ? '古卷秘室暗阁'
           : '隐秘暗室';
-  const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
-  const healAmount = safeNonNegInt(ev.healAmount ?? 0, 0);
+  const rawRelicId = evObj !== null ? readPropSafe(evObj, 'relicId') : undefined;
+  const relicId = typeof rawRelicId === 'string' ? rawRelicId.trim() : '';
+  const rawHealAmount = evObj !== null ? readPropSafe(evObj, 'healAmount') : undefined;
+  const healAmount = safeNonNegInt(typeof rawHealAmount === 'number' ? rawHealAmount : 0, 0);
+  const rawHostility = evObj !== null ? readPropSafe(evObj, 'hostilityDelta') : undefined;
   const rawHostDelta =
-    typeof ev.hostilityDelta === 'number' && Number.isFinite(ev.hostilityDelta)
-      ? Math.trunc(ev.hostilityDelta)
+    typeof rawHostility === 'number' && Number.isFinite(rawHostility)
+      ? Math.trunc(rawHostility)
       : 0;
   const parts: string[] = [];
   if (relicId.length > 0) {
@@ -16446,7 +16464,7 @@ export function formatSecretRoomEventWhisper(
   } else if (rawHostDelta > 0) {
     parts.push(`本层敌意 +${rawHostDelta}`);
   }
-  if (ev.kind === 'shrine_alcove' || ev.kind === 'lore_vault' || relicId.length === 0) {
+  if (rawKind === 'shrine_alcove' || rawKind === 'lore_vault' || relicId.length === 0) {
     parts.push('充能 +1');
   }
   const suffix = parts.length > 0 ? ` · ${parts.join(' · ')}` : ' · 秘藏已收';
@@ -16483,7 +16501,12 @@ export function formatSecretRoomWhisperFromEvents(
     if (target === null) {
       return null;
     }
-    return formatSecretRoomEventWhisper(target, prefix, resolveRelicName);
+    const targetType = claimedEv !== null ? 'secret_room_claimed' : 'secret_room_revealed';
+    try {
+      return formatSecretRoomEventWhisper(target, prefix, resolveRelicName, undefined, targetType);
+    } catch {
+      return null;
+    }
   } finally {
     releaseBoundedLastEventsSnapshot(snap);
   }
@@ -16687,6 +16710,8 @@ function resolveSafeVaultRelicName(
 
 interface ResolvedEncounterMoveCandidate {
   readonly ev: Extract<SimEvent, { readonly type: 'encounter_moved' }>;
+  readonly toX: number;
+  readonly toY: number;
   readonly eventIndex: number;
   readonly encounterKey: string;
   readonly displayName: string;
@@ -16701,9 +16726,21 @@ function resolveEncounterMoveCandidate(
   index: ContentIndex,
   eventIndex: number,
 ): ResolvedEncounterMoveCandidate | null {
+  if (!isNonArrayObjectSafe(ev)) {
+    return null;
+  }
+  const rawTo = readPropSafe(ev, 'to');
+  if (!isNonArrayObjectSafe(rawTo)) {
+    return null;
+  }
+  const toX = readPropSafe(rawTo, 'x');
+  const toY = readPropSafe(rawTo, 'y');
   const { dungeon } = state;
   if (
-    !isFinitePoint(ev.to) ||
+    typeof toX !== 'number' ||
+    !Number.isInteger(toX) ||
+    typeof toY !== 'number' ||
+    !Number.isInteger(toY) ||
     !isRecord(dungeon) ||
     typeof dungeon.width !== 'number' ||
     !Number.isInteger(dungeon.width) ||
@@ -16711,22 +16748,21 @@ function resolveEncounterMoveCandidate(
     typeof dungeon.height !== 'number' ||
     !Number.isInteger(dungeon.height) ||
     dungeon.height <= 0 ||
-    !Number.isInteger(ev.to.x) ||
-    !Number.isInteger(ev.to.y) ||
-    ev.to.x < 0 ||
-    ev.to.x >= dungeon.width ||
-    ev.to.y < 0 ||
-    ev.to.y >= dungeon.height ||
+    toX < 0 ||
+    toX >= dungeon.width ||
+    toY < 0 ||
+    toY >= dungeon.height ||
     !Array.isArray(dungeon.visible)
   ) {
     return null;
   }
-  const toIdx = ev.to.y * dungeon.width + ev.to.x;
+  const toIdx = toY * dungeon.width + toX;
   if (toIdx < 0 || toIdx >= dungeon.visible.length || dungeon.visible[toIdx] !== true) {
     return null;
   }
   const encounters = Array.isArray(dungeon.encounters) ? dungeon.encounters : [];
-  const encounterKey = isNonEmptyUid(ev.encounterId) ? ev.encounterId : '';
+  const rawEncounterId = readPropSafe(ev, 'encounterId');
+  const encounterKey = isNonEmptyUid(rawEncounterId) ? rawEncounterId : '';
   const enc =
     encounterKey.length > 0
       ? encounters.find((e) => isRecord(e) && e.id === encounterKey)
@@ -16765,15 +16801,17 @@ function resolveEncounterMoveCandidate(
     isFinitePoint(dungeon.playerPos) &&
     Number.isInteger(dungeon.playerPos.x) &&
     Number.isInteger(dungeon.playerPos.y)
-      ? Math.abs(ev.to.x - dungeon.playerPos.x) + Math.abs(ev.to.y - dungeon.playerPos.y)
+      ? Math.abs(toX - dungeon.playerPos.x) + Math.abs(toY - dungeon.playerPos.y)
       : Number.POSITIVE_INFINITY;
   return {
     ev,
+    toX,
+    toY,
     eventIndex,
     encounterKey,
     displayName,
     tierRank,
-    isChasing: ev.aiState === 'chasing',
+    isChasing: readPropSafe(ev, 'aiState') === 'chasing',
     dist,
   };
 }
@@ -16842,9 +16880,9 @@ function formatSingleEncounterMoveCandidate(
 ): string {
   const spaced = candidate.isChasing
     ? Number.isFinite(candidate.dist)
-      ? `${prefix}${candidate.displayName} 追击至 (${candidate.ev.to.x}, ${candidate.ev.to.y}) · 距 ${candidate.dist} 格`
-      : `${prefix}${candidate.displayName} 追击至 (${candidate.ev.to.x}, ${candidate.ev.to.y})`
-    : `${prefix}${candidate.displayName} 游荡至 (${candidate.ev.to.x}, ${candidate.ev.to.y})`;
+      ? `${prefix}${candidate.displayName} 追击至 (${candidate.toX}, ${candidate.toY}) · 距 ${candidate.dist} 格`
+      : `${prefix}${candidate.displayName} 追击至 (${candidate.toX}, ${candidate.toY})`
+    : `${prefix}${candidate.displayName} 游荡至 (${candidate.toX}, ${candidate.toY})`;
   const useCompact =
     candidate.displayName.length > 4 ||
     estimateWhisperWidthTenths(spaced) > WHISPER_SINGLE_LINE_MAX_WIDTH_TENTHS;
@@ -16853,11 +16891,11 @@ function formatSingleEncounterMoveCandidate(
   }
   if (candidate.isChasing) {
     if (!Number.isFinite(candidate.dist)) {
-      return `${prefix}${candidate.displayName} 追击至(${candidate.ev.to.x},${candidate.ev.to.y})`;
+      return `${prefix}${candidate.displayName} 追击至(${candidate.toX},${candidate.toY})`;
     }
-    return `${prefix}${candidate.displayName} 追击至(${candidate.ev.to.x},${candidate.ev.to.y})·距${candidate.dist}格`;
+    return `${prefix}${candidate.displayName} 追击至(${candidate.toX},${candidate.toY})·距${candidate.dist}格`;
   }
-  return `${prefix}${candidate.displayName} 游荡至(${candidate.ev.to.x},${candidate.ev.to.y})`;
+  return `${prefix}${candidate.displayName} 游荡至(${candidate.toX},${candidate.toY})`;
 }
 
 function pickPrimaryEncounterMoveCandidate(
@@ -17082,12 +17120,17 @@ function formatCollapsedEncounterMovesWhisper(
     if (!isNonArrayObjectSafe(ev)) {
       continue;
     }
-    const candidate = resolveEncounterMoveCandidate(
-      ev as unknown as Extract<SimEvent, { readonly type: 'encounter_moved' }>,
-      state,
-      index,
-      i,
-    );
+    let candidate: ResolvedEncounterMoveCandidate | null;
+    try {
+      candidate = resolveEncounterMoveCandidate(
+        ev as unknown as Extract<SimEvent, { readonly type: 'encounter_moved' }>,
+        state,
+        index,
+        i,
+      );
+    } catch {
+      continue;
+    }
     if (candidate === null) {
       continue;
     }
@@ -17695,10 +17738,25 @@ function formatWhisperForEvent(
         }
       }
       const phaseChangedEv = phaseBeforeInterrupt ?? phaseAfterInterrupt;
+      const readSafeSiblingArchetype = (src: object | undefined): BossArchetypeId | undefined => {
+        if (src === undefined) return undefined;
+        const raw = readPropSafe(src, 'archetypeId');
+        return typeof raw === 'string' && KNOWN_BOSS_ARCHETYPE_IDS.has(raw)
+          ? (raw as BossArchetypeId)
+          : undefined;
+      };
+      const readSafeSiblingPhase = (
+        src: object | undefined,
+        key: string,
+      ): 1 | 2 | 3 | undefined => {
+        if (src === undefined) return undefined;
+        const raw = readPropSafe(src, key);
+        return raw === 1 || raw === 2 || raw === 3 ? raw : undefined;
+      };
       const archId =
         bossState?.archetypeId ??
-        phaseChangedEv?.archetypeId ??
-        (bossDefeatedEv !== undefined ? bossDefeatedEv.archetypeId : undefined) ??
+        readSafeSiblingArchetype(phaseChangedEv) ??
+        readSafeSiblingArchetype(bossDefeatedEv) ??
         (ev.ultimateId === 'abyss_fume_cataclysm'
           ? 'f5_abyss_fume'
           : ev.ultimateId === 'brazier_cataclysm'
@@ -17713,9 +17771,11 @@ function formatWhisperForEvent(
         (chargeStartedSincePrePhase || prePhaseCount >= 2 || phaseAfterInterrupt !== undefined);
       const phase =
         ev.phase ??
-        (interruptUsePreToPhase ? phaseBeforeInterrupt?.toPhase : phaseBeforeInterrupt?.fromPhase) ??
-        phaseAfterInterrupt?.fromPhase ??
-        (bossDefeatedEv !== undefined ? bossDefeatedEv.finalPhase : undefined) ??
+        (interruptUsePreToPhase
+          ? readSafeSiblingPhase(phaseBeforeInterrupt, 'toPhase')
+          : readSafeSiblingPhase(phaseBeforeInterrupt, 'fromPhase')) ??
+        readSafeSiblingPhase(phaseAfterInterrupt, 'fromPhase') ??
+        readSafeSiblingPhase(bossDefeatedEv, 'finalPhase') ??
         bossState?.phase ??
         1;
       const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
@@ -17742,9 +17802,21 @@ function formatWhisperForEvent(
           }
         }
       }
+      const rawSiblingUltArch =
+        phaseChangedEv !== undefined ? readPropSafe(phaseChangedEv, 'archetypeId') : undefined;
+      const siblingUltArch =
+        typeof rawSiblingUltArch === 'string' && KNOWN_BOSS_ARCHETYPE_IDS.has(rawSiblingUltArch)
+          ? (rawSiblingUltArch as BossArchetypeId)
+          : undefined;
+      const rawSiblingUltPhase =
+        phaseChangedEv !== undefined ? readPropSafe(phaseChangedEv, 'toPhase') : undefined;
+      const siblingUltPhase: 1 | 2 | 3 | undefined =
+        rawSiblingUltPhase === 1 || rawSiblingUltPhase === 2 || rawSiblingUltPhase === 3
+          ? rawSiblingUltPhase
+          : undefined;
       const archId =
         bossState?.archetypeId ??
-        phaseChangedEv?.archetypeId ??
+        siblingUltArch ??
         (ev.ultimateId === 'abyss_fume_cataclysm'
           ? 'f5_abyss_fume'
           : ev.ultimateId === 'brazier_cataclysm'
@@ -17757,7 +17829,7 @@ function formatWhisperForEvent(
       const phase =
         ev.phase ??
         bossState?.phase ??
-        phaseChangedEv?.toPhase ??
+        siblingUltPhase ??
         (ev.ultimateId === 'abyss_fume_cataclysm'
           ? ev.element === 'wood'
             ? 3
@@ -17799,9 +17871,13 @@ function formatWhisperForEvent(
           }
         }
       }
-      const shiftArchId =
-        bossState?.archetypeId ??
-        (phaseChangedEv !== undefined ? phaseChangedEv.archetypeId : undefined);
+      const rawSiblingShiftArch =
+        phaseChangedEv !== undefined ? readPropSafe(phaseChangedEv, 'archetypeId') : undefined;
+      const siblingShiftArch =
+        typeof rawSiblingShiftArch === 'string' && KNOWN_BOSS_ARCHETYPE_IDS.has(rawSiblingShiftArch)
+          ? (rawSiblingShiftArch as BossArchetypeId)
+          : undefined;
+      const shiftArchId = bossState?.archetypeId ?? siblingShiftArch;
       const bossTitle =
         shiftArchId !== undefined
           ? getBossPresentationMeta(shiftArchId, ev.phase).bossTitle
@@ -17889,10 +17965,11 @@ function formatWhisperForEvent(
     }
     case 'shield_broken': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'shield_broken' }>;
-      if (!isNonEmptyUid(ev.targetUid)) {
+      const rawTargetUid = readPropSafe(ev, 'targetUid');
+      if (!isNonEmptyUid(rawTargetUid)) {
         return `${prefix}护盾碎裂`;
       }
-      const targetUid = ev.targetUid;
+      const targetUid = rawTargetUid;
       const safeMembers =
         isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
       const brokenAlly = safeMembers.find(
@@ -17918,6 +17995,7 @@ function formatWhisperForEvent(
             eventIndex,
             bounded.evTypes,
             bounded.scanCount,
+            targetUid,
           )
         ) {
           return `${prefix}敌兽「${foeName}」薄盾蚀碎`;
@@ -18398,6 +18476,7 @@ function formatWhisperForEvent(
         prefix,
         (relicId) => index.relicsById.get(relicId)?.name ?? relicId,
         (relicId) => formatRelicUpsideDownsideCue(index.relicsById.get(relicId)),
+        evType,
       );
     }
     case 'trap_triggered': {
@@ -18665,11 +18744,18 @@ function isShieldBrokenOnFaintedBattleUnit(
   lastEvents: readonly (SimEvent | undefined)[],
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
+  preReadTargetUid?: unknown,
 ): boolean {
-  if (!isNonEmptyUid(ev.targetUid)) {
+  const rawTargetUid =
+    preReadTargetUid !== undefined
+      ? preReadTargetUid
+      : isNonArrayObjectSafe(ev)
+        ? readPropSafe(ev, 'targetUid')
+        : undefined;
+  if (!isNonEmptyUid(rawTargetUid)) {
     return false;
   }
-  const targetUid = ev.targetUid;
+  const targetUid = rawTargetUid;
   const scanCount =
     preReadScanCount !== undefined ? preReadScanCount : resolveBoundedEventScanCount(lastEvents);
   for (let i = 0; i < scanCount; i += 1) {
@@ -18715,11 +18801,21 @@ function isEotDotThinShieldBreak(
   eventIndex?: number,
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
+  preReadTargetUid?: unknown,
 ): boolean {
-  if (state.phase !== 'battle' || !isRecord(state.battle) || !isNonEmptyUid(ev.targetUid)) {
+  if (state.phase !== 'battle' || !isRecord(state.battle)) {
     return false;
   }
-  const targetUid = ev.targetUid;
+  const rawTargetUid =
+    preReadTargetUid !== undefined
+      ? preReadTargetUid
+      : isNonArrayObjectSafe(ev)
+        ? readPropSafe(ev, 'targetUid')
+        : undefined;
+  if (!isNonEmptyUid(rawTargetUid)) {
+    return false;
+  }
+  const targetUid = rawTargetUid;
   const safeEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
   const brokenFoe = safeEnemies.find(
     (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === targetUid,
@@ -19196,6 +19292,7 @@ function formatLatestWhisper(
       }
     }
     if (state.phase !== 'gameover' && !hasBossDefeatedEvent && hasBossComboCandidate) {
+      try {
       const phaseEvs: Array<Extract<SimEvent, { readonly type: 'boss_phase_changed' }>> = [];
       const shiftEvs: Array<Extract<SimEvent, { readonly type: 'boss_element_shifted' }>> = [];
       let interruptEv: Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }> | undefined;
@@ -19212,6 +19309,11 @@ function formatLatestWhisper(
       let chargeStartEv: Extract<SimEvent, { readonly type: 'boss_charge_started' }> | undefined;
       let chargeStartEvIdx = -1;
       const summonEvs: Array<Extract<SimEvent, { readonly type: 'boss_summoned' }>> = [];
+      const readComboPhase = (src: object | undefined, key: string): 1 | 2 | 3 | undefined => {
+        if (src === undefined) return undefined;
+        const raw = readPropSafe(src, key);
+        return raw === 1 || raw === 2 || raw === 3 ? raw : undefined;
+      };
       for (let i = 0; i < scanCount; i += 1) {
         const evType = evTypes[i];
         if (evType === undefined) continue;
@@ -19232,13 +19334,13 @@ function formatLatestWhisper(
           interruptEvIdx = i;
           interruptPrePhaseCount = phaseEvs.length;
           interruptPreToPhase =
-            phaseEvs.length > 0 ? phaseEvs[phaseEvs.length - 1]!.toPhase : undefined;
+            phaseEvs.length > 0 ? readComboPhase(phaseEvs[phaseEvs.length - 1], 'toPhase') : undefined;
           interruptChargeStartedSincePhase = chargeStartedSinceLastPhase;
         } else if (evType === 'boss_ultimate_unleashed') {
           ultEv = ev as Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }>;
           ultEvIdx = i;
           ultPhaseFallback =
-            phaseEvs.length > 0 ? phaseEvs[phaseEvs.length - 1]!.toPhase : undefined;
+            phaseEvs.length > 0 ? readComboPhase(phaseEvs[phaseEvs.length - 1], 'toPhase') : undefined;
         } else if (evType === 'boss_charge_started') {
           chargeStartEv = ev as Extract<SimEvent, { readonly type: 'boss_charge_started' }>;
           chargeStartEvIdx = i;
@@ -19483,6 +19585,9 @@ function formatLatestWhisper(
       }
       return `${prefix}${leadingSpecials}${phaseHeadline}${trailingSpecials}！`;
     }
+    } catch {
+      // Hostile boss-combo event field getter: fail closed to standard headline scan.
+    }
   }
   if (state.phase === 'gameover') {
     let latestInterruptEv:
@@ -19500,6 +19605,19 @@ function formatLatestWhisper(
       }
     }
     if (latestInterruptEv !== undefined) {
+      try {
+      const readSafeBossArch = (src: object | undefined): BossArchetypeId | undefined => {
+        if (src === undefined) return undefined;
+        const raw = readPropSafe(src, 'archetypeId');
+        return typeof raw === 'string' && KNOWN_BOSS_ARCHETYPE_IDS.has(raw)
+          ? (raw as BossArchetypeId)
+          : undefined;
+      };
+      const readSafePhaseField = (src: object | undefined, key: string): 1 | 2 | 3 | undefined => {
+        if (src === undefined) return undefined;
+        const raw = readPropSafe(src, key);
+        return raw === 1 || raw === 2 || raw === 3 ? raw : undefined;
+      };
       let phaseBeforeInterrupt:
         | Extract<SimEvent, { readonly type: 'boss_phase_changed' }>
         | undefined;
@@ -19531,29 +19649,34 @@ function formatLatestWhisper(
         }
       }
       const phaseEvForInterrupt = phaseBeforeInterrupt ?? phaseAfterInterrupt;
+      const rawLatestInterruptUltId = readPropSafe(latestInterruptEv, 'ultimateId');
+      const latestInterruptUltId =
+        typeof rawLatestInterruptUltId === 'string' ? rawLatestInterruptUltId : undefined;
       const interruptArchId: BossArchetypeId =
-        phaseEvForInterrupt?.archetypeId ??
-        (latestInterruptEv.ultimateId === 'abyss_fume_cataclysm'
+        readSafeBossArch(phaseEvForInterrupt) ??
+        (latestInterruptUltId === 'abyss_fume_cataclysm'
           ? 'f5_abyss_fume'
-          : latestInterruptEv.ultimateId === 'brazier_cataclysm'
+          : latestInterruptUltId === 'brazier_cataclysm'
             ? 'f5_warden_brazier'
-            : latestInterruptEv.ultimateId === 'fume_blight'
+            : latestInterruptUltId === 'fume_blight'
               ? 'f3_fume'
-              : latestInterruptEv.ultimateId === 'kiln_inferno'
+              : latestInterruptUltId === 'kiln_inferno'
                 ? 'f3_kiln'
                 : 'f3_abyss');
       const interruptUsePreToPhase =
         phaseBeforeInterrupt !== undefined &&
         (chargeStartedSincePrePhase || prePhaseCount >= 2 || phaseAfterInterrupt !== undefined);
       const interruptPhase: 1 | 2 | 3 =
-        latestInterruptEv.phase ??
-        (interruptUsePreToPhase ? phaseBeforeInterrupt?.toPhase : phaseBeforeInterrupt?.fromPhase) ??
-        phaseAfterInterrupt?.fromPhase ??
+        readSafePhaseField(latestInterruptEv, 'phase') ??
+        (interruptUsePreToPhase
+          ? readSafePhaseField(phaseBeforeInterrupt, 'toPhase')
+          : readSafePhaseField(phaseBeforeInterrupt, 'fromPhase')) ??
+        readSafePhaseField(phaseAfterInterrupt, 'fromPhase') ??
         1;
       const interruptedUltName = getBossPresentationMeta(
         interruptArchId,
         interruptPhase,
-        latestInterruptEv.ultimateId,
+        latestInterruptUltId,
       ).ultimateName;
 
       const partyUidSet = new Set<string>();
@@ -19592,75 +19715,92 @@ function formatLatestWhisper(
         if (evType === undefined) {
           continue;
         }
+        const rawTrailing = lastEvents[i];
+        if (rawTrailing === undefined || !isNonArrayObjectSafe(rawTrailing)) {
+          continue;
+        }
         if (evType === 'boss_ultimate_unleashed') {
-          const ev = lastEvents[i] as Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }>;
           const latestPhaseBeforeUlt = findLatestPhaseBefore(i);
+          const rawUltId = readPropSafe(rawTrailing, 'ultimateId');
+          const ultId = typeof rawUltId === 'string' ? rawUltId : undefined;
+          const rawUltEl = readPropSafe(rawTrailing, 'element');
+          const ultEl: Element | undefined = isValidElement(rawUltEl) ? rawUltEl : undefined;
+          const rawUltRow = readPropSafe(rawTrailing, 'targetRow');
+          const rawUltHits = readPropSafe(rawTrailing, 'targetsHit');
           const ultArchId: BossArchetypeId =
-            latestPhaseBeforeUlt?.archetypeId ??
-            phaseEvForInterrupt?.archetypeId ??
-            (ev.ultimateId === 'abyss_fume_cataclysm'
+            readSafeBossArch(latestPhaseBeforeUlt) ??
+            readSafeBossArch(phaseEvForInterrupt) ??
+            (ultId === 'abyss_fume_cataclysm'
               ? 'f5_abyss_fume'
-              : ev.ultimateId === 'brazier_cataclysm'
+              : ultId === 'brazier_cataclysm'
                 ? 'f5_warden_brazier'
-                : ev.ultimateId === 'fume_blight'
+                : ultId === 'fume_blight'
                   ? 'f3_fume'
-                  : ev.ultimateId === 'kiln_inferno'
+                  : ultId === 'kiln_inferno'
                     ? 'f3_kiln'
                     : 'f3_abyss');
           const ultPhase: 1 | 2 | 3 =
-            ev.phase ??
-            latestPhaseBeforeUlt?.toPhase ??
-            (ev.ultimateId === 'abyss_fume_cataclysm'
-              ? ev.element === 'wood'
+            readSafePhaseField(rawTrailing, 'phase') ??
+            readSafePhaseField(latestPhaseBeforeUlt, 'toPhase') ??
+            (ultId === 'abyss_fume_cataclysm'
+              ? ultEl === 'wood'
                 ? 3
-                : ev.element === 'water'
+                : ultEl === 'water'
                   ? 2
                   : 1
-              : ev.ultimateId === 'brazier_cataclysm'
-                ? ev.element === 'earth'
+              : ultId === 'brazier_cataclysm'
+                ? ultEl === 'earth'
                   ? 3
-                  : ev.element === 'fire'
+                  : ultEl === 'fire'
                     ? 2
                     : 1
-                : ev.ultimateId === 'fume_blight' && (ev.targetRow === 'all' || ev.targetsHit > 1)
+                : ultId === 'fume_blight' &&
+                    (rawUltRow === 'all' || (typeof rawUltHits === 'number' && rawUltHits > 1))
                   ? 2
                   : 1);
           const ultName = getBossPresentationMeta(
             ultArchId,
             ultPhase,
-            ev.ultimateId,
-            ev.element,
+            ultId,
+            ultEl,
           ).ultimateName;
-          const safeUltDmg = safeNonNegInt(ev.totalDamage, 0);
+          const rawUltDmg = readPropSafe(rawTrailing, 'totalDamage');
+          const safeUltDmg = safeNonNegInt(typeof rawUltDmg === 'number' ? rawUltDmg : 0, 0);
           return `${prefix}虽断「${interruptedUltName}」，终遭首领倾泻绝技「${ultName}」${safeUltDmg}伤 · 全队力竭`;
         }
         if (evType === 'attack_resolved') {
-          const ev = lastEvents[i] as Extract<SimEvent, { readonly type: 'attack_resolved' }>;
+          const rawAtkDmg = readPropSafe(rawTrailing, 'damage');
+          const safeDmg = safeNonNegInt(typeof rawAtkDmg === 'number' ? rawAtkDmg : 0, 0);
+          const atkTargetUid = readPropSafe(rawTrailing, 'targetUid');
           if (
-            safeNonNegInt(ev.damage, 0) > 0 &&
+            safeDmg > 0 &&
             partyUidSet.size > 0 &&
-            isNonEmptyUid(ev.targetUid) &&
-            partyUidSet.has(ev.targetUid)
+            isNonEmptyUid(atkTargetUid) &&
+            partyUidSet.has(atkTargetUid)
           ) {
-            const safeDmg = safeNonNegInt(ev.damage, 0);
             const latestPhaseBeforeAttack = findLatestPhaseBefore(i);
-            const attackBossPhase = latestPhaseBeforeAttack?.toPhase ?? interruptPhase;
+            const attackBossPhase =
+              readSafePhaseField(latestPhaseBeforeAttack, 'toPhase') ?? interruptPhase;
+            const rawAtkSkillId = readPropSafe(rawTrailing, 'skillId');
+            const atkSkillId = typeof rawAtkSkillId === 'string' ? rawAtkSkillId : '';
             const skillName =
-              resolveBossUltimateDisplayName(ev.skillId, attackBossPhase) ??
-              resolveSkillDisplayName(ev.skillId, index);
+              resolveBossUltimateDisplayName(atkSkillId, attackBossPhase) ??
+              resolveSkillDisplayName(atkSkillId, index);
             return `${prefix}虽断「${interruptedUltName}」，仍遭「${skillName}」${safeDmg}伤 · 全队力竭`;
           }
         }
         if (evType === 'status_damage') {
-          const ev = lastEvents[i] as Extract<SimEvent, { readonly type: 'status_damage' }>;
+          const rawDotDmg = readPropSafe(rawTrailing, 'damage');
+          const safeDmg = safeNonNegInt(typeof rawDotDmg === 'number' ? rawDotDmg : 0, 0);
+          const dotTargetUid = readPropSafe(rawTrailing, 'targetUid');
           if (
-            safeNonNegInt(ev.damage, 0) > 0 &&
+            safeDmg > 0 &&
             partyUidSet.size > 0 &&
-            isNonEmptyUid(ev.targetUid) &&
-            partyUidSet.has(ev.targetUid)
+            isNonEmptyUid(dotTargetUid) &&
+            partyUidSet.has(dotTargetUid)
           ) {
-            const safeDmg = safeNonNegInt(ev.damage, 0);
-            const dotLabel = ev.statusId === 'corrode' ? '蚀毒侵蚀' : '残薪燃血反噬';
+            const dotLabel =
+              readPropSafe(rawTrailing, 'statusId') === 'corrode' ? '蚀毒侵蚀' : '残薪燃血反噬';
             return `${prefix}虽断「${interruptedUltName}」，仍遭${dotLabel} ${safeDmg}伤 · 全队力竭`;
           }
         }
@@ -19679,6 +19819,9 @@ function formatLatestWhisper(
         return `${prefix}虽断「${interruptedUltName}」，终因${fallbackCause} · 全队力竭`;
       }
       return `${prefix}虽断「${interruptedUltName}」，难挽败局 · 全队力竭`;
+      } catch {
+        // Hostile gameover interrupt event field getter: fail closed to standard headline scan.
+      }
     } else {
       let hasBossUltimateUnleashed = false;
       for (let i = 0; i < scanCount; i += 1) {
@@ -19731,6 +19874,7 @@ function formatLatestWhisper(
             (bestCandidateType === 'pact_resolved' &&
               readPropSafe(bestCandidate, 'succeeded') !== true));
         if (wouldHijackWithNonLethalHeadline) {
+          try {
           const partyUidSet = new Set<string>();
           const partyMembers =
             isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
@@ -19764,36 +19908,53 @@ function formatLatestWhisper(
             if (evType === undefined) {
               continue;
             }
+            const rawEv = lastEvents[i];
+            if (rawEv === undefined || !isNonArrayObjectSafe(rawEv)) {
+              continue;
+            }
             if (evType === 'attack_resolved') {
-              const ev = lastEvents[i] as Extract<SimEvent, { readonly type: 'attack_resolved' }>;
+              const rawAtkDmg = readPropSafe(rawEv, 'damage');
+              const safeDmg = safeNonNegInt(typeof rawAtkDmg === 'number' ? rawAtkDmg : 0, 0);
+              const atkTargetUid = readPropSafe(rawEv, 'targetUid');
               if (
-                safeNonNegInt(ev.damage, 0) > 0 &&
+                safeDmg > 0 &&
                 partyUidSet.size > 0 &&
-                isNonEmptyUid(ev.targetUid) &&
-                partyUidSet.has(ev.targetUid)
+                isNonEmptyUid(atkTargetUid) &&
+                partyUidSet.has(atkTargetUid)
               ) {
-                const safeDmg = safeNonNegInt(ev.damage, 0);
                 const latestPhaseBeforeAttack = findLatestPhaseBefore(i);
-                const attackBossPhase = latestPhaseBeforeAttack?.toPhase;
+                const rawPhase =
+                  latestPhaseBeforeAttack !== undefined
+                    ? readPropSafe(latestPhaseBeforeAttack, 'toPhase')
+                    : undefined;
+                const attackBossPhase: 1 | 2 | 3 | undefined =
+                  rawPhase === 1 || rawPhase === 2 || rawPhase === 3 ? rawPhase : undefined;
+                const rawAtkSkillId = readPropSafe(rawEv, 'skillId');
+                const atkSkillId = typeof rawAtkSkillId === 'string' ? rawAtkSkillId : '';
                 const skillName =
-                  resolveBossUltimateDisplayName(ev.skillId, attackBossPhase) ??
-                  resolveSkillDisplayName(ev.skillId, index, attackBossPhase);
+                  resolveBossUltimateDisplayName(atkSkillId, attackBossPhase) ??
+                  resolveSkillDisplayName(atkSkillId, index, attackBossPhase);
                 return `${prefix}遭「${skillName}」${safeDmg}伤 · 全队力竭`;
               }
             }
             if (evType === 'status_damage') {
-              const ev = lastEvents[i] as Extract<SimEvent, { readonly type: 'status_damage' }>;
+              const rawDotDmg = readPropSafe(rawEv, 'damage');
+              const safeDmg = safeNonNegInt(typeof rawDotDmg === 'number' ? rawDotDmg : 0, 0);
+              const dotTargetUid = readPropSafe(rawEv, 'targetUid');
               if (
-                safeNonNegInt(ev.damage, 0) > 0 &&
+                safeDmg > 0 &&
                 partyUidSet.size > 0 &&
-                isNonEmptyUid(ev.targetUid) &&
-                partyUidSet.has(ev.targetUid)
+                isNonEmptyUid(dotTargetUid) &&
+                partyUidSet.has(dotTargetUid)
               ) {
-                const safeDmg = safeNonNegInt(ev.damage, 0);
-                const dotLabel = ev.statusId === 'corrode' ? '蚀毒侵蚀' : '残薪燃血反噬';
+                const dotLabel =
+                  readPropSafe(rawEv, 'statusId') === 'corrode' ? '蚀毒侵蚀' : '残薪燃血反噬';
                 return `${prefix}遭${dotLabel} ${safeDmg}伤 · 全队力竭`;
               }
             }
+          }
+          } catch {
+            // Hostile gameover hijack event field getter: fail closed to standard headline scan.
           }
         }
       }
@@ -19849,15 +20010,17 @@ function formatLatestWhisper(
       continue;
     }
     const simEv = lastEvents[i] as SimEvent;
-    if (
-      evType === 'shield_broken' &&
-      (!isNonEmptyUid(readPropSafe(simEv, 'targetUid')) ||
+    if (evType === 'shield_broken') {
+      const shieldTargetUid = readPropSafe(simEv, 'targetUid');
+      if (
+        !isNonEmptyUid(shieldTargetUid) ||
         isShieldBrokenOnFaintedBattleUnit(
           simEv as Extract<SimEvent, { readonly type: 'shield_broken' }>,
           state,
           lastEvents,
           evTypes,
           scanCount,
+          shieldTargetUid,
         ) ||
         isEotDotThinShieldBreak(
           simEv as Extract<SimEvent, { readonly type: 'shield_broken' }>,
@@ -19866,9 +20029,11 @@ function formatLatestWhisper(
           i,
           evTypes,
           scanCount,
-        ))
-    ) {
-      continue;
+          shieldTargetUid,
+        )
+      ) {
+        continue;
+      }
     }
     const line = formatWhisperForEvent(
       simEv,
@@ -21173,7 +21338,7 @@ function snapshotEnemyWithScalars(
     maxCharge: enemy.maxCharge,
     weakness,
     hostility,
-    skillIds: enemy.skillIds,
+    skillIds: snapshotBoundedSkillIds(readPropSafe(enemy, 'skillIds')),
     affixes: enemy.affixes,
     statuses: enemy.statuses,
     ...(powerScaleBp !== undefined ? { powerScaleBp } : {}),
@@ -21655,7 +21820,7 @@ function simulatePactHintBossPhaseTransitionIfNeeded(
     const nextSkillIds =
       transPreview.phaseSkillIds !== undefined && transPreview.phaseSkillIds.length > 0
         ? [...transPreview.phaseSkillIds]
-        : bossNow.skillIds;
+        : snapshotBoundedSkillIds(readPropSafe(bossNow, 'skillIds'));
 
     if (transPreview.selfEmberGain !== undefined && transPreview.selfEmberGain > 0) {
       const emberGain = clampIntView(transPreview.selfEmberGain, 0, 99, 0);

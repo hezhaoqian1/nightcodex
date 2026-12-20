@@ -12,6 +12,7 @@ import {
 } from '../src/sim/index';
 import {
   createLiveViewModelSource,
+  formatSecretRoomEventWhisper,
   formatSecretRoomWhisperFromEvents,
   projectRunStateToViewModel,
   projectSimBattleEvents,
@@ -1021,6 +1022,488 @@ describe('[AUD-11R-2] liveAdapter event-scan, single-read, and skillIds cap hard
       const pactKoVm = projectRunStateToViewModel(pactKoState, { content: CONTENT_PACK });
       expect(pactKoVm.latestEventLine).toContain('结契成功');
       expect(pactKoVm.latestEventLine).toContain('力竭退场');
+    });
+  });
+
+  describe('6. [R2 Audit Closures] P1-1, P1-2 (5 paths), P2-1, P2-2, and nested snapshot re-entrancy', () => {
+    it('[P1-1] formatSecretRoomEventWhisper & formatSecretRoomWhisperFromEvents single-read ev.type/kind and survive throwing getters', () => {
+      // 1. Flipping ev.type ('secret_room_revealed' -> 'secret_room_claimed') must NOT corrupt into claimed whisper
+      let revealTypeReads = 0;
+      const flippingReveal: Record<string, unknown> = { roomId: 'sr_flip', pos: { x: 2, y: 2 } };
+      Object.defineProperty(flippingReveal, 'type', {
+        enumerable: true,
+        get() {
+          revealTypeReads += 1;
+          if (revealTypeReads > 1) {
+            throw new Error(`secret_room ev.type read #${String(revealTypeReads)}`);
+          }
+          return 'secret_room_revealed';
+        },
+      });
+      const fromEventsLine = formatSecretRoomWhisperFromEvents(
+        [flippingReveal as unknown as SimEvent],
+        9,
+      );
+      expect(revealTypeReads).toBe(1);
+      expect(fromEventsLine).toContain('石壁裂痕豁然崩开');
+
+      // Also through projectRunStateToViewModel (formatWhisperForEvent -> formatSecretRoomEventWhisper)
+      let vmRevealTypeReads = 0;
+      const vmFlippingReveal: Record<string, unknown> = { roomId: 'sr_vm', pos: { x: 2, y: 2 } };
+      Object.defineProperty(vmFlippingReveal, 'type', {
+        enumerable: true,
+        get() {
+          vmRevealTypeReads += 1;
+          return vmRevealTypeReads === 1 ? 'secret_room_revealed' : 'secret_room_claimed';
+        },
+      });
+      const secretState: RunState = {
+        ...makeBaseRun(20261520),
+        secretRoomMode: true,
+        tick: 11,
+        lastEvents: [vmFlippingReveal as unknown as SimEvent],
+      };
+      const secretVm = projectRunStateToViewModel(secretState, { content: CONTENT_PACK });
+      expect(vmRevealTypeReads).toBe(1);
+      expect(secretVm.latestEventLine).toContain('石壁裂痕豁然崩开');
+
+      // 2. Single-read kind on secret_room_claimed (was up to 5x)
+      let kindReads = 0;
+      const claimedEv: Record<string, unknown> = {
+        type: 'secret_room_claimed',
+        roomId: 'sr_claim',
+        pos: { x: 2, y: 2 },
+        relicId: '',
+        healAmount: 10,
+        hostilityDelta: -2,
+      };
+      Object.defineProperty(claimedEv, 'kind', {
+        enumerable: true,
+        get() {
+          kindReads += 1;
+          return kindReads === 1 ? 'shrine_alcove' : 'relic_cache';
+        },
+      });
+      const claimedLine = formatSecretRoomEventWhisper(
+        claimedEv as unknown as Extract<
+          SimEvent,
+          { readonly type: 'secret_room_revealed' | 'secret_room_claimed' }
+        >,
+        '#4 ',
+        (id) => id,
+      );
+      expect(kindReads).toBe(1);
+      expect(claimedLine).toContain('隐秘神龛圣泉');
+      expect(claimedLine).toContain('充能 +1');
+
+      // 3. Throwing field getters on secret_room_claimed fail closed cleanly
+      const hostileClaim: Record<string, unknown> = { type: 'secret_room_claimed' };
+      Object.defineProperty(hostileClaim, 'kind', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile kind getter');
+        },
+      });
+      Object.defineProperty(hostileClaim, 'relicId', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile relicId getter');
+        },
+      });
+      expect(() =>
+        formatSecretRoomWhisperFromEvents([hostileClaim as unknown as SimEvent], 5),
+      ).not.toThrow();
+    });
+
+    it('[P1-2 paths 1-3] formatLatestWhisper boss-combo, gameover-interrupt, and gameover-hijack survive throwing event field getters', () => {
+      const battleBase = enterFirstBattle(20261521);
+      const ally0 = battleBase.party.members[0]!;
+      const foe = battleBase.battle!.enemies[0]!;
+
+      // Path 1: Boss combo branch (boss_phase_changed + boss_summoned with throwing toPhase/archetypeId/speciesId)
+      const throwingPhaseEv: Record<string, unknown> = { type: 'boss_phase_changed' };
+      Object.defineProperty(throwingPhaseEv, 'toPhase', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile toPhase');
+        },
+      });
+      Object.defineProperty(throwingPhaseEv, 'archetypeId', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile archetypeId');
+        },
+      });
+      const throwingSummonEv: Record<string, unknown> = { type: 'boss_summoned' };
+      Object.defineProperty(throwingSummonEv, 'speciesId', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile speciesId');
+        },
+      });
+      const comboState: RunState = {
+        ...battleBase,
+        tick: battleBase.tick + 1,
+        lastEvents: [
+          throwingPhaseEv as unknown as SimEvent,
+          throwingSummonEv as unknown as SimEvent,
+        ],
+      };
+      expect(() => projectRunStateToViewModel(comboState, { content: CONTENT_PACK })).not.toThrow();
+
+      // Path 2: Gameover boss_charge_interrupted branch with throwing ultimateId + throwing trailing attack damage
+      const throwingInterruptEv: Record<string, unknown> = { type: 'boss_charge_interrupted' };
+      Object.defineProperty(throwingInterruptEv, 'ultimateId', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile interrupt ultimateId');
+        },
+      });
+      const throwingTrailingAttack: Record<string, unknown> = {
+        type: 'attack_resolved',
+        actorUid: foe.uid,
+        targetUid: ally0.uid,
+        skillId: 'basic_strike',
+      };
+      Object.defineProperty(throwingTrailingAttack, 'damage', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile trailing attack damage');
+        },
+      });
+      const gameoverInterruptState: RunState = {
+        ...battleBase,
+        phase: 'gameover',
+        battle: null,
+        tick: battleBase.tick + 2,
+        lastEvents: [
+          throwingInterruptEv as unknown as SimEvent,
+          throwingTrailingAttack as unknown as SimEvent,
+        ],
+      };
+      expect(() =>
+        projectRunStateToViewModel(gameoverInterruptState, { content: CONTENT_PACK }),
+      ).not.toThrow();
+
+      // Path 3: Gameover non-lethal hijack branch (valid boss_phase_changed + throwing attack_resolved damage)
+      const validPhaseEv: SimEvent = {
+        type: 'boss_phase_changed',
+        bossUid: foe.uid,
+        archetypeId: 'f3_abyss',
+        fromPhase: 1,
+        toPhase: 2,
+        shieldGained: 10,
+        spdDelta: 2,
+      };
+      const gameoverHijackState: RunState = {
+        ...battleBase,
+        phase: 'gameover',
+        battle: null,
+        tick: battleBase.tick + 3,
+        lastEvents: [validPhaseEv, throwingTrailingAttack as unknown as SimEvent],
+      };
+      expect(() =>
+        projectRunStateToViewModel(gameoverHijackState, { content: CONTENT_PACK }),
+      ).not.toThrow();
+    });
+
+    it('[P1-2 paths 4-5] shield_broken targetUid single-read/throw guard and encounter_moved single-read/throw guard', () => {
+      const battleBase = enterFirstBattle(20261522);
+      const foe = battleBase.battle!.enemies[0]!;
+
+      // Path 4a: throwing targetUid on shield_broken must NOT crash in formatLatestWhisper (:19868 / :19896)
+      const throwingShieldEv: Record<string, unknown> = { type: 'shield_broken' };
+      Object.defineProperty(throwingShieldEv, 'targetUid', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile shield_broken targetUid');
+        },
+      });
+      const throwingShieldState: RunState = {
+        ...battleBase,
+        tick: battleBase.tick + 1,
+        lastEvents: [throwingShieldEv as unknown as SimEvent],
+      };
+      expect(() =>
+        projectRunStateToViewModel(throwingShieldState, { content: CONTENT_PACK }),
+      ).not.toThrow();
+
+      // Path 4b: shield_broken targetUid throwing on read #2 must NOT throw inside isShieldBrokenOnFaintedBattleUnit / isEotDotThinShieldBreak
+      let targetUidReads = 0;
+      const flippingShieldEv: Record<string, unknown> = { type: 'shield_broken' };
+      Object.defineProperty(flippingShieldEv, 'targetUid', {
+        enumerable: true,
+        get() {
+          targetUidReads += 1;
+          if (targetUidReads > 1) {
+            throw new Error(`shield_broken targetUid read #${String(targetUidReads)}`);
+          }
+          return foe.uid;
+        },
+      });
+      const flippingShieldState: RunState = {
+        ...battleBase,
+        tick: battleBase.tick + 2,
+        lastEvents: [flippingShieldEv as unknown as SimEvent],
+      };
+      expect(() =>
+        projectRunStateToViewModel(flippingShieldState, { content: CONTENT_PACK }),
+      ).not.toThrow();
+
+      // Path 5: encounter_moved with throwing ev.to alongside valid encounter_moved + single-read ev.to
+      const baseExplore = makeBaseRun(20261523);
+      const visPos = baseExplore.dungeon.playerPos;
+      const throwingMoveEv: Record<string, unknown> = {
+        type: 'encounter_moved',
+        encounterId: 'enc_bad',
+        aiState: 'chasing',
+      };
+      Object.defineProperty(throwingMoveEv, 'to', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile encounter_moved.to');
+        },
+      });
+
+      let toReads = 0;
+      const validMoveEv: Record<string, unknown> = {
+        type: 'encounter_moved',
+        encounterId: baseExplore.dungeon.encounters[0]?.id ?? 'enc_ok',
+        aiState: 'chasing',
+      };
+      Object.defineProperty(validMoveEv, 'to', {
+        enumerable: true,
+        get() {
+          toReads += 1;
+          if (toReads > 1) {
+            throw new Error(`encounter_moved.to read #${String(toReads)}`);
+          }
+          return { x: visPos.x, y: visPos.y };
+        },
+      });
+      const moveState: RunState = {
+        ...baseExplore,
+        tick: 5,
+        lastEvents: [
+          throwingMoveEv as unknown as SimEvent,
+          validMoveEv as unknown as SimEvent,
+        ],
+      };
+      const moveVm = projectRunStateToViewModel(moveState, { content: CONTENT_PACK });
+      expect(toReads).toBe(1);
+      expect(moveVm.latestEventLine).toBeTruthy();
+    });
+
+    it('[P2-1] captureDeepValueSnap survives hostile Proxy traps (getOwnPropertyDescriptor / ownKeys / length) in custom ContentPack', () => {
+      const base = makeBaseRun(20261524);
+      const makeHostileContent = (trap: 'desc' | 'ownKeys' | 'length') => {
+        const proxyArr = new Proxy(['basic_strike'], {
+          get(t, prop, receiver) {
+            if (trap === 'length' && prop === 'length') {
+              throw new Error('hostile length trap');
+            }
+            return Reflect.get(t, prop, receiver);
+          },
+          ownKeys(t) {
+            if (trap === 'ownKeys') {
+              throw new Error('hostile ownKeys trap');
+            }
+            return Reflect.ownKeys(t);
+          },
+          getOwnPropertyDescriptor(t, prop) {
+            if (trap === 'desc') {
+              throw new Error('hostile getOwnPropertyDescriptor trap');
+            }
+            return Reflect.getOwnPropertyDescriptor(t, prop);
+          },
+        });
+        return {
+          ...CONTENT_PACK,
+          species: CONTENT_PACK.species.map((sp, idx) =>
+            idx === 0 ? { ...sp, skillIds: proxyArr } : sp,
+          ),
+        };
+      };
+
+      for (const trap of ['desc', 'ownKeys', 'length'] as const) {
+        const customContent = makeHostileContent(trap);
+        expect(
+          () => projectRunStateToViewModel(base, { content: customContent }),
+          `trap=${trap}`,
+        ).not.toThrow();
+      }
+    });
+
+    it('[P2-2] throwing enemy.skillIds in battle & throwing sibling boss_phase_changed/boss_defeated fields fail closed without wiping target whisper', () => {
+      const battleBase = enterFirstBattle(20261525);
+      const foe0 = battleBase.battle!.enemies[0]!;
+
+      // 1. Throwing enemy.skillIds getter during battle projection (snapshotEnemyWithScalars)
+      const throwingEnemy = { ...foe0 } as Record<string, unknown>;
+      Object.defineProperty(throwingEnemy, 'skillIds', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile enemy.skillIds');
+        },
+      });
+      const hostileEnemyState: RunState = {
+        ...battleBase,
+        tick: battleBase.tick + 1,
+        battle: {
+          ...battleBase.battle!,
+          enemies: [
+            throwingEnemy as unknown as CreatureInstance,
+            ...battleBase.battle!.enemies.slice(1),
+          ],
+        },
+      };
+      expect(() =>
+        projectRunStateToViewModel(hostileEnemyState, { content: CONTENT_PACK }),
+      ).not.toThrow();
+
+      // 2. Throwing sibling boss_phase_changed & boss_defeated getters must NOT wipe valid target whispers
+      const makeHostilePhaseSibling = (): SimEvent => {
+        const sib: Record<string, unknown> = { type: 'boss_phase_changed' };
+        for (const prop of ['archetypeId', 'fromPhase', 'toPhase']) {
+          Object.defineProperty(sib, prop, {
+            enumerable: true,
+            get() {
+              throw new Error(`hostile sibling phase.${prop}`);
+            },
+          });
+        }
+        return sib as unknown as SimEvent;
+      };
+      const makeHostileDefeatedSibling = (): SimEvent => {
+        const sib: Record<string, unknown> = { type: 'boss_defeated' };
+        for (const prop of ['archetypeId', 'finalPhase']) {
+          Object.defineProperty(sib, prop, {
+            enumerable: true,
+            get() {
+              throw new Error(`hostile sibling defeated.${prop}`);
+            },
+          });
+        }
+        return sib as unknown as SimEvent;
+      };
+
+      const targets: readonly { readonly label: string; readonly events: readonly SimEvent[]; readonly expectContains: string }[] = [
+        {
+          label: 'boss_charge_interrupted + hostile siblings',
+          events: [
+            makeHostilePhaseSibling(),
+            makeHostileDefeatedSibling(),
+            {
+              type: 'boss_charge_interrupted',
+              bossUid: foe0.uid,
+              ultimateId: 'abyss_deluge',
+              reason: 'shield_break',
+              selfDamage: 20,
+              weaknessApplied: 1,
+              vulnerableApplied: 1,
+            },
+          ],
+          expectContains: '打断成功',
+        },
+        {
+          label: 'boss_ultimate_unleashed + hostile sibling phase',
+          events: [
+            makeHostilePhaseSibling(),
+            {
+              type: 'boss_ultimate_unleashed',
+              bossUid: foe0.uid,
+              ultimateId: 'abyss_deluge',
+              element: 'water',
+              targetRow: 'all',
+              targetsHit: 2,
+              totalDamage: 30,
+            },
+          ],
+          expectContains: '倾泻绝技',
+        },
+        {
+          label: 'boss_element_shifted + hostile sibling phase',
+          events: [
+            makeHostilePhaseSibling(),
+            {
+              type: 'boss_element_shifted',
+              bossUid: foe0.uid,
+              fromElement: 'water',
+              toElement: 'fire',
+              phase: 2,
+            },
+          ],
+          expectContains: '五行转相',
+        },
+      ];
+
+      for (const tc of targets) {
+        const st: RunState = {
+          ...battleBase,
+          tick: battleBase.tick + 5,
+          lastEvents: tc.events,
+        };
+        const vm = projectRunStateToViewModel(st, { content: CONTENT_PACK });
+        expect(vm.latestEventLine, tc.label).toContain(tc.expectContains);
+      }
+    });
+
+    it('nested re-entrancy inside lastEvents[i] and ev.type getters preserves outer snapshot integrity', () => {
+      const battleBase = enterFirstBattle(20261526);
+      const activeAlly = battleBase.party.members[battleBase.party.activeIndex]!;
+      const foe = battleBase.battle!.enemies[0]!;
+      const innerState: RunState = {
+        ...makeBaseRun(20261527),
+        tick: 88,
+        lastEvents: [{ type: 'waited', tick: 88 }],
+      };
+
+      let innerFromElemGetter: string | null = null;
+      let innerFromTypeGetter: string | null = null;
+      const reentrantEv: Record<string, unknown> = {
+        actorUid: activeAlly.uid,
+        targetUid: foe.uid,
+        skillId: 'basic_strike',
+        damage: 27,
+        blockedByShield: 0,
+        isCrit: false,
+        relation: 'neutral',
+      };
+      Object.defineProperty(reentrantEv, 'type', {
+        enumerable: true,
+        get() {
+          if (innerFromTypeGetter === null) {
+            innerFromTypeGetter =
+              projectRunStateToViewModel(innerState, { content: CONTENT_PACK }).latestEventLine ??
+              '';
+          }
+          return 'attack_resolved';
+        },
+      });
+
+      const reentrantArr: unknown[] = new Array(1);
+      Object.defineProperty(reentrantArr, '0', {
+        enumerable: true,
+        get() {
+          if (innerFromElemGetter === null) {
+            innerFromElemGetter =
+              projectRunStateToViewModel(innerState, { content: CONTENT_PACK }).latestEventLine ??
+              '';
+          }
+          return reentrantEv;
+        },
+      });
+
+      const outerState: RunState = {
+        ...battleBase,
+        tick: battleBase.tick + 1,
+        lastEvents: reentrantArr as unknown as readonly SimEvent[],
+      };
+      const outerVm = projectRunStateToViewModel(outerState, { content: CONTENT_PACK });
+      expect(innerFromElemGetter).toContain('原地敛息');
+      expect(innerFromTypeGetter).toContain('原地敛息');
+      expect(outerVm.latestEventLine).toContain('27');
+      expect(outerVm.battle?.recentEvents[0]?.value).toBe(27);
     });
   });
 });
