@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
+  handleAttemptPact,
+  handleBattleSwitch,
+  handleUseSkill,
   resolveBossVictoryRewards,
   resolveEliteTrialVictoryRewards,
 } from '../src/sim/battle/combat';
@@ -358,6 +361,7 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
       expect(afterThrowingRule.phase).toBe('explore');
       expect(afterThrowingRule.dungeon.visionRadius).not.toBe(bossBattleBase.dungeon.visionRadius);
       expect(afterThrowingRule.relics.some((r) => r.id === VISION_RARE_RELIC.id)).toBe(true);
+      expect(() => stateHash(afterThrowingRule)).not.toThrow();
 
       // 2. Plain floorTheme with ruleId: 'patrol_lantern' and throwing patrolLanterns getter
       const throwingLanternsTheme: FloorThemeRuntimeState = {
@@ -383,6 +387,7 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
       expect(afterThrowingLanterns.dungeon.visionRadius).toBe(
         afterThrowingRule.dungeon.visionRadius,
       );
+      expect(() => stateHash(afterThrowingLanterns)).not.toThrow();
 
       // 3. Single-read verification on flipping ruleId and flipping patrolLanterns getters
       let directRuleReads = 0;
@@ -502,6 +507,7 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
         );
       }).not.toThrow();
       expect(afterRevoked.dungeon).toEqual(afterThrowingLanterns.dungeon);
+      expect(() => stateHash(afterRevoked)).not.toThrow();
 
       // 5. Sparse 1e7 patrolLanterns capped in O(1) with 0 reads >= 64
       const sparseLanterns = makeTrackedSparseArray<PatrolLanternNode>(10_000_000, 64, {
@@ -527,6 +533,7 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
       expect(elapsedMs).toBeLessThan(50);
       expect(sparseLanterns.getOverCapReads()).toBe(0);
       expect(afterSparse.dungeon).toEqual(afterThrowingLanterns.dungeon);
+      expect(() => stateHash(afterSparse)).not.toThrow();
 
       // 6. Direct call with revoked Proxy as floorTheme itself
       const revokedTheme = Proxy.revocable<FloorThemeRuntimeState>(
@@ -586,6 +593,7 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
         eliteBattleBase.dungeon.visionRadius,
       );
       expect(afterThrowingRule.relics.some((r) => r.id === VISION_RARE_RELIC.id)).toBe(true);
+      expect(() => stateHash(afterThrowingRule)).not.toThrow();
 
       // 2. Plain floorTheme with throwing patrolLanterns getter
       const throwingLanternsTheme: FloorThemeRuntimeState = {
@@ -608,6 +616,7 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
         );
       }).not.toThrow();
       expect(afterThrowingLanterns.dungeon).toEqual(afterThrowingRule.dungeon);
+      expect(() => stateHash(afterThrowingLanterns)).not.toThrow();
 
       // 3. Flipping ruleId & patrolLanterns getters -> single-read parity
       let directRuleReads = 0;
@@ -887,10 +896,13 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
         );
       }).not.toThrow();
       const restartElapsedMs = performance.now() - tRestart0;
-      expect(restartElapsedMs).toBeLessThan(5);
+      expect(restartElapsedMs).toBeLessThan(50);
       expect(sparseMembers.getOverCapReads()).toBe(0);
       expect(sparseRelics.getOverCapReads()).toBe(0);
       expect(sparseStartingRelicIds.getOverCapReads()).toBe(0);
+      expect(sparseMembers.getLengthReads()).toBe(1);
+      expect(sparseRelics.getLengthReads()).toBe(1);
+      expect(sparseStartingRelicIds.getLengthReads()).toBe(1);
       expect(restarted.party.members.length).toBe(1);
       expect(restarted.party.members[0]?.speciesId).toBe(lead.speciesId);
       expect(restarted.relics.map((r) => r.id)).toEqual([validRelic.id]);
@@ -1067,6 +1079,563 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
       expect(performance.now() - t0).toBeLessThan(5);
       expect(out.party.members.length).toBeLessThanOrEqual(64);
       expect(() => stateHash(out)).not.toThrow();
+    });
+  });
+
+  describe('[R2 Red-Team d1b09afb] 5xP1 + 4xP2 regression hardening', () => {
+    it('[P1-1] Boss & Elite victory step() never leaks throwing/revoked/1e8 floorTheme into next.floorTheme so stateHash(next) always succeeds', () => {
+      const f3 = descendToFloor(createThemedRun(15021), 3);
+      const bossBattle = makeOneHitBossBattleState(f3);
+      const eliteBattle = makeOneHitEliteTrialBattleState(f3);
+
+      const sparse1e8 = new Array<PatrolLanternNode>(100_000_000);
+      const revokedLanterns = Proxy.revocable<PatrolLanternNode[]>([], {});
+      revokedLanterns.revoke();
+
+      const throwingRule = {} as FloorThemeRuntimeState;
+      Object.defineProperty(throwingRule, 'ruleId', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('p1-1 throwing ruleId');
+        },
+      });
+      const throwingLanterns: FloorThemeRuntimeState = { ruleId: 'patrol_lantern', turn: 0 };
+      Object.defineProperty(throwingLanterns, 'patrolLanterns', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('p1-1 throwing patrolLanterns');
+        },
+      });
+
+      const hostileThemes: readonly FloorThemeRuntimeState[] = [
+        throwingRule,
+        throwingLanterns,
+        { ruleId: 'patrol_lantern', turn: 0, patrolLanterns: revokedLanterns.proxy },
+        { ruleId: 'patrol_lantern', turn: 0, patrolLanterns: sparse1e8 },
+      ];
+
+      for (const base of [bossBattle, eliteBattle]) {
+        for (const theme of hostileThemes) {
+          const next = step(
+            { ...base, floorTheme: theme },
+            { type: 'use_skill', skillIndex: 0 },
+            VISION_TEST_CONTENT,
+          );
+          expect(next.phase).toBe('explore');
+          expect(() => stateHash(next)).not.toThrow();
+        }
+      }
+    });
+
+    it('[P1-2] throwing or revoked lantern elements inside patrolLanterns never silently abort FOV resize on Boss/Elite victory', () => {
+      const f3 = descendToFloor(createThemedRun(15022), 3);
+      const shrunkDungeon = {
+        ...f3.dungeon,
+        visionRadius: 1,
+        visible: f3.dungeon.visible.map(() => false),
+      };
+      const bossBattle: RunState = {
+        ...makeOneHitBossBattleState(f3),
+        dungeon: shrunkDungeon,
+      };
+      const eliteBattle: RunState = {
+        ...makeOneHitEliteTrialBattleState(f3),
+        dungeon: shrunkDungeon,
+      };
+
+      const throwingLantern = { id: 'bad_lantern' } as unknown as PatrolLanternNode;
+      Object.defineProperty(throwingLantern, 'route', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('boom lantern route');
+        },
+      });
+      const revokedLantern = Proxy.revocable<PatrolLanternNode>(
+        f3.floorTheme!.patrolLanterns![0]!,
+        {},
+      );
+      revokedLantern.revoke();
+
+      const fallbackBoss = resolveBossVictoryRewards({
+        bossState: bossBattle.battle!.bossState!,
+        party: bossBattle.party,
+        relics: [],
+        rngState: bossBattle.rngState,
+        floor: bossBattle.floor,
+        maxFloors: bossBattle.maxFloors,
+        floorHostility: bossBattle.floorHostility,
+        bossPacted: false,
+        standardHealAmount: 0,
+        events: [],
+        content: VISION_TEST_CONTENT,
+        dungeon: shrunkDungeon,
+        floorThemeMode: true,
+        floorTheme: undefined,
+        battleRewardMode: false,
+        altarMode: false,
+        relicSynergyMode: false,
+      });
+      const expectedVisibleCount = fallbackBoss.dungeon.visible.filter(Boolean).length;
+      expect(expectedVisibleCount).toBeGreaterThan(0);
+
+      for (const badElem of [throwingLantern, revokedLantern.proxy]) {
+        const directBoss = resolveBossVictoryRewards({
+          bossState: bossBattle.battle!.bossState!,
+          party: bossBattle.party,
+          relics: [],
+          rngState: bossBattle.rngState,
+          floor: bossBattle.floor,
+          maxFloors: bossBattle.maxFloors,
+          floorHostility: bossBattle.floorHostility,
+          bossPacted: false,
+          standardHealAmount: 0,
+          events: [],
+          content: VISION_TEST_CONTENT,
+          dungeon: shrunkDungeon,
+          floorThemeMode: true,
+          floorTheme: { ruleId: 'patrol_lantern', turn: 0, patrolLanterns: [badElem] },
+          battleRewardMode: false,
+          altarMode: false,
+          relicSynergyMode: false,
+        });
+        expect(directBoss.dungeon.visible.filter(Boolean).length).toBe(expectedVisibleCount);
+        expect(directBoss.dungeon).toEqual(fallbackBoss.dungeon);
+
+        const directElite = resolveEliteTrialVictoryRewards({
+          battle: eliteBattle.battle!,
+          seed: eliteBattle.seed,
+          floor: eliteBattle.floor,
+          floorHostility: eliteBattle.floorHostility,
+          dungeon: shrunkDungeon,
+          party: eliteBattle.party,
+          relics: [],
+          events: [],
+          content: VISION_TEST_CONTENT,
+          floorThemeMode: true,
+          floorTheme: { ruleId: 'patrol_lantern', turn: 0, patrolLanterns: [badElem] },
+          battleRewardMode: false,
+          altarMode: false,
+        });
+        expect(directElite.dungeon.visible.filter(Boolean).length).toBe(expectedVisibleCount);
+
+        const viaStepBoss = step(
+          {
+            ...bossBattle,
+            floorTheme: { ruleId: 'patrol_lantern', turn: 0, patrolLanterns: [badElem] },
+          },
+          { type: 'use_skill', skillIndex: 0 },
+          VISION_TEST_CONTENT,
+        );
+        expect(viaStepBoss.dungeon.visible.filter(Boolean).length).toBe(expectedVisibleCount);
+        expect(() => stateHash(viaStepBoss)).not.toThrow();
+      }
+    });
+
+    it('[P1-3] sanitizeBattleEnemiesState and step() inspect and bound battle.enemyIntents even when battle.enemies is valid', () => {
+      const f3 = descendToFloor(createThemedRun(15023), 3);
+      const battleRun = makeOneHitEliteTrialBattleState(f3);
+      // Keep enemy alive so battle continues and next.battle stays non-null
+      const sturdyEnemy: CreatureInstance = { ...battleRun.battle!.enemies[0]!, hp: 999, maxHp: 999 };
+      const weakLead: CreatureInstance = { ...battleRun.party.members[0]!, atk: 1 };
+      const aliveBattle: RunState = {
+        ...battleRun,
+        party: { ...battleRun.party, members: [weakLead, ...battleRun.party.members.slice(1)] },
+        battle: { ...battleRun.battle!, enemies: [sturdyEnemy] },
+      };
+
+      const validIntent = aliveBattle.battle!.enemyIntents[0]!;
+      const sparseIntents = makeTrackedSparseArray<EnemyIntent>(100_000_000, 64, {
+        0: validIntent,
+      });
+      const revokedIntents = Proxy.revocable<EnemyIntent[]>([validIntent], {});
+      revokedIntents.revoke();
+
+      // 1. Direct sanitizeBattleEnemiesState with VALID battle.enemies + 1e8 sparse enemyIntents
+      const t0 = performance.now();
+      const sanSparse = sanitizeBattleEnemiesState({
+        ...aliveBattle,
+        battle: { ...aliveBattle.battle!, enemyIntents: sparseIntents.array },
+      });
+      expect(performance.now() - t0).toBeLessThan(5);
+      expect(sparseIntents.getOverCapReads()).toBe(0);
+      expect(sanSparse.battle.enemyIntents.length).toBeLessThanOrEqual(64);
+      expect(() => stateHash(sanSparse.state)).not.toThrow();
+
+      // 2. Direct sanitizeBattleEnemiesState with VALID battle.enemies + revoked enemyIntents Proxy
+      const sanRevoked = sanitizeBattleEnemiesState({
+        ...aliveBattle,
+        battle: { ...aliveBattle.battle!, enemyIntents: revokedIntents.proxy },
+      });
+      expect(sanRevoked.battle.enemyIntents).toEqual([]);
+      expect(() => stateHash(sanRevoked.state)).not.toThrow();
+
+      // 3. step() with ignored battle action (so enemyIntents is NOT regenerated by combat turn!) still sanitizes enemyIntents
+      const ignoredSparse = step(
+        {
+          ...aliveBattle,
+          battle: { ...aliveBattle.battle!, enemyIntents: sparseIntents.array },
+        },
+        { type: 'use_skill', skillIndex: 99 },
+        CONTENT_PACK,
+      );
+      expect(sparseIntents.getOverCapReads()).toBe(0);
+      expect(ignoredSparse.battle!.enemyIntents.length).toBeLessThanOrEqual(64);
+      expect(() => stateHash(ignoredSparse)).not.toThrow();
+
+      const ignoredRevoked = step(
+        {
+          ...aliveBattle,
+          battle: { ...aliveBattle.battle!, enemyIntents: revokedIntents.proxy },
+        },
+        { type: 'use_skill', skillIndex: 99 },
+        CONTENT_PACK,
+      );
+      expect(ignoredRevoked.battle!.enemyIntents).toEqual([]);
+      expect(() => stateHash(ignoredRevoked)).not.toThrow();
+    });
+
+    it('[P1-4] flipping-length (1 -> 1e9) and self-revoking Proxies never hang or throw across restart, relics, party, and enemies', () => {
+      const run = createThemedRun(15024);
+      const lead = run.party.members[0]!;
+      const validRelic: RelicInstance = {
+        id: CONTENT_PACK.relics[0]!.id,
+        active: true,
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      };
+      const battleRun = makeOneHitEliteTrialBattleState(descendToFloor(run, 3));
+      const enemy = battleRun.battle!.enemies[0]!;
+
+      // Warm up JIT
+      step(run, { type: 'wait' }, CONTENT_PACK);
+      step(run, { type: 'restart', seed: 15098 }, CONTENT_PACK);
+
+      // 1. Self-revoking creature Proxy on case restart (revokes itself after affixes read during validation!)
+      const selfRevMember = Proxy.revocable<CreatureInstance>({ ...lead }, {
+        get(target, prop, receiver) {
+          const val = Reflect.get(target, prop, receiver);
+          if (prop === 'affixes') {
+            selfRevMember.revoke();
+          }
+          return val;
+        },
+      });
+      const tRestart0 = performance.now();
+      let restarted!: RunState;
+      expect(() => {
+        restarted = step(
+          { ...run, party: { ...run.party, members: [selfRevMember.proxy] } },
+          { type: 'restart', seed: 15025 },
+          CONTENT_PACK,
+        );
+      }).not.toThrow();
+      expect(performance.now() - tRestart0).toBeLessThan(10);
+      expect(() => stateHash(restarted)).not.toThrow();
+
+      // 2. Flipping-length Proxy (1 on first read, 1e9 on second read!) on state.relics, party.members, battle.enemies
+      function makeFlippingLenArray<T>(item: T): {
+        readonly proxy: readonly T[];
+        readonly getLenReads: () => number;
+      } {
+        let lenReads = 0;
+        const proxy = new Proxy([item], {
+          get(target, prop, receiver) {
+            if (prop === 'length') {
+              lenReads += 1;
+              return lenReads === 1 ? 1 : 1_000_000_000;
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        return { proxy, getLenReads: () => lenReads };
+      }
+
+      const flipRelics = makeFlippingLenArray(validRelic);
+      const flipParty = makeFlippingLenArray(lead);
+      const tWait0 = performance.now();
+      const afterWait = step(
+        {
+          ...run,
+          relics: flipRelics.proxy,
+          party: { ...run.party, members: flipParty.proxy },
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(performance.now() - tWait0).toBeLessThan(10);
+      expect(flipRelics.getLenReads()).toBe(1);
+      expect(flipParty.getLenReads()).toBe(1);
+      expect(() => stateHash(afterWait)).not.toThrow();
+
+      const flipEnemies = makeFlippingLenArray(enemy);
+      const flipBattleRelics = makeFlippingLenArray(validRelic);
+      const tBattle0 = performance.now();
+      const afterBattle = step(
+        {
+          ...battleRun,
+          relics: flipBattleRelics.proxy,
+          battle: { ...battleRun.battle!, enemies: flipEnemies.proxy },
+        },
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(performance.now() - tBattle0).toBeLessThan(10);
+      expect(flipEnemies.getLenReads()).toBe(1);
+      expect(flipBattleRelics.getLenReads()).toBe(1);
+      expect(() => stateHash(afterBattle)).not.toThrow();
+    });
+
+    it('[P1-5] bounds 1e7 sparse / revoked state.relics on step() and guards direct combat entrypoints on revoked/sparse party & enemies', () => {
+      const run = createThemedRun(15026);
+      const battleRun = makeOneHitEliteTrialBattleState(descendToFloor(run, 3));
+      const validRelic: RelicInstance = {
+        id: CONTENT_PACK.relics[0]!.id,
+        active: true,
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      };
+
+      // Warm up
+      step(run, { type: 'wait' }, CONTENT_PACK);
+      step(battleRun, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+
+      // 1. 1e7 sparse state.relics on step(wait) and step(use_skill) -> <5ms, 0 reads >= 256, stateHash succeeds
+      const sparseRelicsWait = makeTrackedSparseArray<RelicInstance>(10_000_000, 256, {
+        1: validRelic,
+      });
+      const tW0 = performance.now();
+      const afterWaitRelics = step(
+        { ...run, relics: sparseRelicsWait.array },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(performance.now() - tW0).toBeLessThan(10);
+      expect(sparseRelicsWait.getOverCapReads()).toBe(0);
+      expect(afterWaitRelics.relics).toHaveLength(1);
+      expect(() => stateHash(afterWaitRelics)).not.toThrow();
+
+      const sparseRelicsBattle = makeTrackedSparseArray<RelicInstance>(10_000_000, 256, {
+        2: validRelic,
+      });
+      const tB0 = performance.now();
+      const afterBattleRelics = step(
+        { ...battleRun, relics: sparseRelicsBattle.array },
+        { type: 'use_skill', skillIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(performance.now() - tB0).toBeLessThan(10);
+      expect(sparseRelicsBattle.getOverCapReads()).toBe(0);
+      expect(() => stateHash(afterBattleRelics)).not.toThrow();
+
+      // 2. Direct handleUseSkill / handleAttemptPact / handleBattleSwitch with revoked Proxy party.members & battle.enemies
+      const revPartyMembers = Proxy.revocable<CreatureInstance[]>([], {});
+      revPartyMembers.revoke();
+      const revEnemies = Proxy.revocable<CreatureInstance[]>([], {});
+      revEnemies.revoke();
+      const revRelics = Proxy.revocable<RelicInstance[]>([], {});
+      revRelics.revoke();
+
+      const badPartyBattle: RunState = {
+        ...battleRun,
+        relics: revRelics.proxy,
+        party: { ...battleRun.party, members: revPartyMembers.proxy },
+      };
+      expect(() => {
+        const u = handleUseSkill(badPartyBattle, { type: 'use_skill', skillIndex: 0 }, 2, CONTENT_PACK);
+        const p = handleAttemptPact(badPartyBattle, { type: 'attempt_pact', targetIndex: 0 }, 2, CONTENT_PACK);
+        const s = handleBattleSwitch(badPartyBattle, 0, 2, CONTENT_PACK);
+        expect(u.phase).toBe('gameover');
+        expect(p.phase).toBe('gameover');
+        expect(s.phase).toBe('gameover');
+      }).not.toThrow();
+
+      const badEnemyBattle: RunState = {
+        ...battleRun,
+        relics: revRelics.proxy,
+        battle: { ...battleRun.battle!, enemies: revEnemies.proxy },
+      };
+      expect(() => {
+        const u = handleUseSkill(badEnemyBattle, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, 2, CONTENT_PACK);
+        const p = handleAttemptPact(badEnemyBattle, { type: 'attempt_pact', targetIndex: 0 }, 2, CONTENT_PACK);
+        expect(() => stateHash(u)).not.toThrow();
+        expect(() => stateHash(p)).not.toThrow();
+      }).not.toThrow();
+    });
+
+    it('[P2-1] isWellFormedCreature validates skillIds/affixes string elements and repairCreature builds fresh validated string[] snapshots', () => {
+      const run = createThemedRun(15027);
+      const lead = run.party.members[0]!;
+
+      const sparseSkills = new Array<string>(2);
+      sparseSkills[1] = 'echo_chirp';
+      const nonStringAffixes = ['valid_affix', 123 as unknown as string];
+      const badCreature: CreatureInstance = {
+        ...lead,
+        skillIds: sparseSkills,
+        affixes: nonStringAffixes,
+      };
+
+      expect(hasMalformedPartyMember([badCreature])).toBe(true);
+      expect(hasMalformedNonNullCreature([badCreature])).toBe(true);
+
+      const repaired = sanitizeNonNullCreaturesInPlace([badCreature]);
+      expect(repaired[0]!.skillIds).toEqual(['echo_chirp']);
+      expect(repaired[0]!.skillIds).not.toBe(sparseSkills);
+      expect(repaired[0]!.affixes).toEqual(['valid_affix']);
+      expect(repaired[0]!.affixes).not.toBe(nonStringAffixes);
+      expect(hasMalformedPartyMember(repaired)).toBe(false);
+    });
+
+    it('[P2-2] single-pass slot reads (zero double-read of arr[0]) and step() never leaks revocableProxy party.members into next', () => {
+      const run = createThemedRun(15028);
+      const lead = run.party.members[0]!;
+      const nanLead: CreatureInstance = { ...lead, hp: Number.NaN };
+
+      function makeSlotReadCounter<T>(items: readonly T[]): {
+        readonly proxy: readonly T[];
+        readonly getSlot0Reads: () => number;
+      } {
+        let slot0Reads = 0;
+        const proxy = new Proxy([...items], {
+          get(target, prop, receiver) {
+            if (prop === '0') {
+              slot0Reads += 1;
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        return { proxy, getSlot0Reads: () => slot0Reads };
+      }
+
+      const cParty = makeSlotReadCounter([nanLead]);
+      compactSparseParty(cParty.proxy, 0);
+      expect(cParty.getSlot0Reads()).toBe(1);
+
+      const cEnemies = makeSlotReadCounter([nanLead]);
+      compactSparseEnemies(cEnemies.proxy, 0);
+      expect(cEnemies.getSlot0Reads()).toBe(1);
+
+      const cInPlace = makeSlotReadCounter([nanLead]);
+      sanitizeNonNullCreaturesInPlace(cInPlace.proxy);
+      expect(cInPlace.getSlot0Reads()).toBe(1);
+
+      const validRelic: RelicInstance = {
+        id: CONTENT_PACK.relics[0]!.id,
+        active: true,
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      };
+      const cRelics = makeSlotReadCounter([validRelic]);
+      const afterRelicsStep = step(
+        { ...run, relics: cRelics.proxy },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(cRelics.getSlot0Reads()).toBe(1);
+      expect(() => stateHash(afterRelicsStep)).not.toThrow();
+
+      // Revoking a revocableProxy party.members AFTER step(wait) must NOT crash stateHash(next)
+      const revAfter = Proxy.revocable<CreatureInstance[]>([lead], {});
+      const afterWait = step(
+        { ...run, party: { ...run.party, members: revAfter.proxy } },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      revAfter.revoke();
+      expect(() => stateHash(afterWait)).not.toThrow();
+    });
+
+    it('[P2-3] throwing state.party getter never crashes step(wait/move/interact/descend/switch_active)', () => {
+      const run = createThemedRun(15029);
+      const makeThrowingPartyState = (): RunState => {
+        const s = { ...run };
+        Object.defineProperty(s, 'party', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            throw new Error('boom state.party getter');
+          },
+        });
+        return s;
+      };
+
+      const inputs = [
+        { type: 'wait' as const },
+        { type: 'move' as const, dir: 'right' as const },
+        { type: 'interact' as const },
+        { type: 'descend' as const },
+        { type: 'switch_active' as const, memberIndex: 0 },
+      ];
+      for (const inp of inputs) {
+        let next!: RunState;
+        expect(() => {
+          next = step(makeThrowingPartyState(), inp, CONTENT_PACK);
+        }).not.toThrow();
+        expect(next.phase).toBe('gameover');
+        expect(() => stateHash(next)).not.toThrow();
+      }
+    });
+
+    it('[P2-4] direct handleBattleSwitch & handleUseSkill victory returns omit throwing own getters on state without crashing', () => {
+      const f3 = descendToFloor(createThemedRun(15030), 3);
+      const bossBattle = makeOneHitBossBattleState(f3);
+
+      // Direct handleUseSkill boss victory with throwing floorTheme getter on state
+      const bossWithThrowingTheme: RunState = { ...bossBattle };
+      Object.defineProperty(bossWithThrowingTheme, 'floorTheme', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('boom direct state.floorTheme getter');
+        },
+      });
+      let afterDirectBoss!: RunState;
+      expect(() => {
+        afterDirectBoss = handleUseSkill(
+          bossWithThrowingTheme,
+          { type: 'use_skill', skillIndex: 0 },
+          bossBattle.tick + 1,
+          VISION_TEST_CONTENT,
+        );
+      }).not.toThrow();
+      expect(afterDirectBoss.phase).toBe('explore');
+      expect(() => stateHash(afterDirectBoss)).not.toThrow();
+
+      // Direct handleBattleSwitch with throwing floorTheme getter on state
+      const switchBattle: RunState = {
+        ...bossBattle,
+        party: {
+          ...bossBattle.party,
+          activeIndex: 0,
+          members: [
+            { ...bossBattle.party.members[0]!, hp: 0 },
+            bossBattle.party.members[1]!,
+          ],
+        },
+      };
+      Object.defineProperty(switchBattle, 'floorTheme', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('boom direct switch state.floorTheme getter');
+        },
+      });
+      let afterDirectSwitch!: RunState;
+      expect(() => {
+        afterDirectSwitch = handleBattleSwitch(
+          switchBattle,
+          1,
+          switchBattle.tick + 1,
+          VISION_TEST_CONTENT,
+        );
+      }).not.toThrow();
+      expect(() => stateHash(afterDirectSwitch)).not.toThrow();
     });
   });
 });

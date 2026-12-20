@@ -2,6 +2,7 @@ import type {
   BattleState,
   CreatureInstance,
   EnemyIntent,
+  PartyState,
   RunState,
   StatusEffectState,
 } from '../types';
@@ -25,6 +26,66 @@ const BP_UNIT = 10000;
 const MAX_SAFE_PARTY_SCAN = 64;
 const MAX_SAFE_ENEMIES_SCAN = 64;
 const MAX_SAFE_STATUSES_SCAN = 64;
+
+const SIM_OWNED_DENSE_ARRAYS = new WeakSet<readonly unknown[]>();
+const SIM_OWNED_INPLACE_ARRAYS = new WeakSet<readonly unknown[]>();
+const SIM_OWNED_INTENT_ARRAYS = new WeakSet<readonly unknown[]>();
+const SIM_OWNED_RELIC_ARRAYS = new WeakSet<readonly unknown[]>();
+
+export function markSimOwnedDenseArray<T extends readonly unknown[]>(arr: T): T {
+  SIM_OWNED_DENSE_ARRAYS.add(arr);
+  SIM_OWNED_INPLACE_ARRAYS.add(arr);
+  return arr;
+}
+
+export function isSimOwnedDenseArray(value: unknown): boolean {
+  return value != null && typeof value === 'object' && SIM_OWNED_DENSE_ARRAYS.has(value as readonly unknown[]);
+}
+
+export function isSimOwnedInPlaceArray(value: unknown): boolean {
+  return value != null && typeof value === 'object' && SIM_OWNED_INPLACE_ARRAYS.has(value as readonly unknown[]);
+}
+
+export function markSimOwnedRelicArray<T extends readonly unknown[]>(arr: T): T {
+  SIM_OWNED_RELIC_ARRAYS.add(arr);
+  return arr;
+}
+
+export function isSimOwnedRelicArray(value: unknown): boolean {
+  return value != null && typeof value === 'object' && SIM_OWNED_RELIC_ARRAYS.has(value as readonly unknown[]);
+}
+
+export function hasLivingPartyMemberSafe(party: PartyState | null | undefined): boolean {
+  if (party == null || typeof party !== 'object') {
+    return false;
+  }
+  let members: unknown;
+  try {
+    members = party.members;
+  } catch {
+    return false;
+  }
+  const meta = readSafeArrayMeta(members, MAX_SAFE_PARTY_SCAN);
+  if (meta.kind !== 'array' || meta.scanLength <= 0) {
+    return false;
+  }
+  const arr = members as readonly unknown[];
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const slot = readSafeOwnElement(arr, i);
+    if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
+      continue;
+    }
+    try {
+      const hp = (slot.value as CreatureInstance).hp;
+      if (typeof hp === 'number' && Number.isFinite(hp) && hp > 0) {
+        return true;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
 
 type SafeArrayMeta =
   | { readonly kind: 'non_array' }
@@ -363,169 +424,81 @@ export function clearBattleStatuses(unit: CreatureInstance): CreatureInstance {
   return { ...unit, statuses: [], weakness: 0, shield: 0 };
 }
 
-function isWellFormedCreature(
-  m: CreatureInstance | null | undefined,
-): boolean {
-  if (m == null || typeof m !== 'object') {
-    return false;
+function snapshotValidStringArray(
+  value: unknown,
+  maxScan: number,
+): { readonly valid: boolean; readonly snapshot: readonly string[] } {
+  const meta = readSafeArrayMeta(value, maxScan);
+  if (meta.kind !== 'array') {
+    return { valid: false, snapshot: [] };
   }
-  try {
-    if (
-      Array.isArray(m) ||
-      typeof m.level !== 'number' ||
-      !Number.isFinite(m.level) ||
-      typeof m.hp !== 'number' ||
-      !Number.isFinite(m.hp) ||
-      typeof m.maxHp !== 'number' ||
-      !Number.isFinite(m.maxHp) ||
-      m.maxHp <= 0 ||
-      typeof m.atk !== 'number' ||
-      !Number.isFinite(m.atk) ||
-      typeof m.def !== 'number' ||
-      !Number.isFinite(m.def) ||
-      typeof m.spd !== 'number' ||
-      !Number.isFinite(m.spd) ||
-      typeof m.shield !== 'number' ||
-      !Number.isFinite(m.shield) ||
-      m.shield < 0 ||
-      m.shield > MAX_STATUS_SHIELD ||
-      !Number.isInteger(m.shield) ||
-      Object.is(m.shield, -0) ||
-      typeof m.charge !== 'number' ||
-      !Number.isFinite(m.charge) ||
-      typeof m.maxCharge !== 'number' ||
-      !Number.isFinite(m.maxCharge) ||
-      m.maxCharge <= 0 ||
-      typeof m.weakness !== 'number' ||
-      !Number.isFinite(m.weakness) ||
-      typeof m.hostility !== 'number' ||
-      !Number.isFinite(m.hostility) ||
-      (m.powerScaleBp !== undefined &&
-        (typeof m.powerScaleBp !== 'number' || !Number.isFinite(m.powerScaleBp)))
-    ) {
-      return false;
+  const arr = value as readonly unknown[];
+  const out: string[] = [];
+  let allClean = !meta.truncated;
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const slot = readSafeOwnElement(arr, i);
+    if (!slot.ok || !slot.present || typeof slot.value !== 'string') {
+      allClean = false;
+      continue;
     }
-    const skillIdsMeta = readSafeArrayMeta(m.skillIds, MAX_SAFE_STATUSES_SCAN);
-    const statusesMeta = readSafeArrayMeta(m.statuses, MAX_SAFE_STATUSES_SCAN);
-    const affixesMeta = readSafeArrayMeta(m.affixes, MAX_SAFE_STATUSES_SCAN);
-    if (
-      skillIdsMeta.kind !== 'array' ||
-      skillIdsMeta.truncated ||
-      statusesMeta.kind !== 'array' ||
-      statusesMeta.truncated ||
-      affixesMeta.kind !== 'array' ||
-      affixesMeta.truncated
-    ) {
-      return false;
+    out.push(slot.value);
+  }
+  return { valid: allClean, snapshot: out };
+}
+
+function snapshotValidStatusesArray(
+  value: unknown,
+  maxScan: number,
+): { readonly valid: boolean; readonly snapshot: readonly StatusEffectState[] } {
+  const meta = readSafeArrayMeta(value, maxScan);
+  if (meta.kind !== 'array') {
+    return { valid: false, snapshot: [] };
+  }
+  const arr = value as readonly unknown[];
+  const out: StatusEffectState[] = [];
+  let allClean = !meta.truncated;
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const slot = readSafeOwnElement(arr, i);
+    if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
+      allClean = false;
+      continue;
     }
-    for (let i = 0; i < statusesMeta.scanLength; i += 1) {
-      const slot = readSafeOwnElement(m.statuses, i);
-      if (!slot.ok || !slot.present) {
-        return false;
+    try {
+      if (Array.isArray(slot.value)) {
+        allClean = false;
+        continue;
       }
-      const st = slot.value as StatusEffectState | null | undefined;
+      const st = slot.value as StatusEffectState;
+      const id = st.id;
+      const stacks = st.stacks;
+      const duration = st.duration;
       if (
-        st == null ||
-        typeof st !== 'object' ||
-        typeof st.id !== 'string' ||
-        typeof st.stacks !== 'number' ||
-        !Number.isFinite(st.stacks) ||
-        typeof st.duration !== 'number' ||
-        !Number.isFinite(st.duration)
+        typeof id !== 'string' ||
+        typeof stacks !== 'number' ||
+        !Number.isFinite(stacks) ||
+        typeof duration !== 'number' ||
+        !Number.isFinite(duration)
       ) {
-        return false;
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function repairCreature(m: CreatureInstance): CreatureInstance {
-  if (isWellFormedCreature(m)) {
-    return m;
-  }
-  const safeMaxHp =
-    typeof m.maxHp === 'number' && Number.isFinite(m.maxHp) && m.maxHp > 0 ? m.maxHp : 1;
-  const safeHp =
-    typeof m.hp === 'number' && Number.isFinite(m.hp)
-      ? Math.min(safeMaxHp, Math.max(0, m.hp))
-      : 0;
-  const safeMaxCharge =
-    typeof m.maxCharge === 'number' && Number.isFinite(m.maxCharge) && m.maxCharge > 0
-      ? m.maxCharge
-      : 3;
-  const rawCharge = typeof m.charge === 'number' && Number.isFinite(m.charge) ? m.charge : 0;
-  const safeCharge = Math.min(safeMaxCharge, Math.max(0, rawCharge));
-  const safeShield = normalizeStatusShield(m.shield);
-  const rawWeakness = typeof m.weakness === 'number' && Number.isFinite(m.weakness) ? m.weakness : 0;
-  const safeWeakness = Math.min(MAX_WEAKNESS_STACKS_LOCAL, Math.max(0, rawWeakness));
-  const rawHostility =
-    typeof m.hostility === 'number' && Number.isFinite(m.hostility) ? m.hostility : 0;
-  const safeHostility = rawHostility > 0 ? rawHostility : 0;
-  const safeLevel =
-    typeof m.level === 'number' && Number.isFinite(m.level) && m.level > 0
-      ? Math.floor(m.level)
-      : 1;
-  const safeStatuses: StatusEffectState[] = [];
-  const statusesMeta = readSafeArrayMeta(m.statuses, MAX_SAFE_STATUSES_SCAN);
-  if (statusesMeta.kind === 'array') {
-    for (let i = 0; i < statusesMeta.scanLength; i += 1) {
-      const slot = readSafeOwnElement(m.statuses, i);
-      if (!slot.ok || !slot.present) {
+        allClean = false;
         continue;
       }
-      try {
-        const st = slot.value as StatusEffectState | null | undefined;
-        if (
-          st != null &&
-          typeof st === 'object' &&
-          typeof st.id === 'string' &&
-          typeof st.stacks === 'number' &&
-          Number.isFinite(st.stacks) &&
-          typeof st.duration === 'number' &&
-          Number.isFinite(st.duration)
-        ) {
-          safeStatuses.push(st);
-        }
-      } catch {
-        continue;
-      }
+      out.push({
+        id,
+        stacks: stacks === 0 ? 0 : stacks,
+        duration: duration === 0 ? 0 : duration,
+      });
+    } catch {
+      allClean = false;
+      continue;
     }
   }
-  const skillIdsMeta = readSafeArrayMeta(m.skillIds, MAX_SAFE_STATUSES_SCAN);
-  const safeSkillIds: readonly string[] =
-    skillIdsMeta.kind === 'array' && !skillIdsMeta.truncated ? m.skillIds : [];
-  const affixesMeta = readSafeArrayMeta(m.affixes, MAX_SAFE_STATUSES_SCAN);
-  const safeAffixes: readonly string[] =
-    affixesMeta.kind === 'array' && !affixesMeta.truncated ? m.affixes : [];
-  const needsPowerScaleRepair =
-    m.powerScaleBp !== undefined &&
-    (typeof m.powerScaleBp !== 'number' || !Number.isFinite(m.powerScaleBp));
-  return {
-    ...m,
-    uid: typeof m.uid === 'string' ? m.uid : '',
-    speciesId: typeof m.speciesId === 'string' ? m.speciesId : '',
-    level: safeLevel,
-    hp: safeHp === 0 ? 0 : safeHp,
-    maxHp: safeMaxHp,
-    atk: typeof m.atk === 'number' && Number.isFinite(m.atk) ? m.atk : 1,
-    def: typeof m.def === 'number' && Number.isFinite(m.def) ? (m.def === 0 ? 0 : m.def) : 0,
-    spd: typeof m.spd === 'number' && Number.isFinite(m.spd) ? m.spd : 1,
-    shield: safeShield === 0 ? 0 : safeShield,
-    charge: safeCharge === 0 ? 0 : safeCharge,
-    maxCharge: safeMaxCharge,
-    weakness: safeWeakness === 0 ? 0 : safeWeakness,
-    hostility: safeHostility === 0 ? 0 : safeHostility,
-    skillIds: safeSkillIds,
-    statuses: safeStatuses,
-    affixes: safeAffixes,
-    ...(needsPowerScaleRepair ? { powerScaleBp: BP_UNIT } : {}),
-  };
+  return { valid: allClean, snapshot: out };
 }
 
-function tryRepairCreature(raw: unknown): CreatureInstance | null {
+function snapshotOrInspectCreature(
+  raw: unknown,
+  forceMaterialize: boolean,
+): { readonly wasClean: boolean; readonly creature: CreatureInstance } | null {
   if (raw == null || typeof raw !== 'object') {
     return null;
   }
@@ -533,10 +506,156 @@ function tryRepairCreature(raw: unknown): CreatureInstance | null {
     if (Array.isArray(raw)) {
       return null;
     }
-    return repairCreature(raw as CreatureInstance);
+    const m = raw as CreatureInstance;
+    const rawUid: unknown = m.uid;
+    const rawSpeciesId: unknown = m.speciesId;
+    const rawElement: unknown = m.element;
+    const rawClan: unknown = m.clan;
+    const rawRow: unknown = m.row;
+    const rawLevel: unknown = m.level;
+    const rawHp: unknown = m.hp;
+    const rawMaxHp: unknown = m.maxHp;
+    const rawShield: unknown = m.shield;
+    const rawAtk: unknown = m.atk;
+    const rawDef: unknown = m.def;
+    const rawSpd: unknown = m.spd;
+    const rawCharge: unknown = m.charge;
+    const rawMaxCharge: unknown = m.maxCharge;
+    const rawWeakness: unknown = m.weakness;
+    const rawHostility: unknown = m.hostility;
+    const rawPowerScaleBp: unknown = m.powerScaleBp;
+    const rawSkillIds: unknown = m.skillIds;
+    const rawStatuses: unknown = m.statuses;
+    const rawAffixes: unknown = m.affixes;
+
+    const skillIdsSnap = snapshotValidStringArray(rawSkillIds, MAX_SAFE_STATUSES_SCAN);
+    const statusesSnap = snapshotValidStatusesArray(rawStatuses, MAX_SAFE_STATUSES_SCAN);
+    const affixesSnap = snapshotValidStringArray(rawAffixes, MAX_SAFE_STATUSES_SCAN);
+
+    const isClean =
+      typeof rawLevel === 'number' &&
+      Number.isFinite(rawLevel) &&
+      typeof rawHp === 'number' &&
+      Number.isFinite(rawHp) &&
+      typeof rawMaxHp === 'number' &&
+      Number.isFinite(rawMaxHp) &&
+      rawMaxHp > 0 &&
+      typeof rawAtk === 'number' &&
+      Number.isFinite(rawAtk) &&
+      typeof rawDef === 'number' &&
+      Number.isFinite(rawDef) &&
+      typeof rawSpd === 'number' &&
+      Number.isFinite(rawSpd) &&
+      typeof rawShield === 'number' &&
+      Number.isFinite(rawShield) &&
+      rawShield >= 0 &&
+      rawShield <= MAX_STATUS_SHIELD &&
+      Number.isInteger(rawShield) &&
+      !Object.is(rawShield, -0) &&
+      typeof rawCharge === 'number' &&
+      Number.isFinite(rawCharge) &&
+      typeof rawMaxCharge === 'number' &&
+      Number.isFinite(rawMaxCharge) &&
+      rawMaxCharge > 0 &&
+      typeof rawWeakness === 'number' &&
+      Number.isFinite(rawWeakness) &&
+      typeof rawHostility === 'number' &&
+      Number.isFinite(rawHostility) &&
+      (rawPowerScaleBp === undefined ||
+        (typeof rawPowerScaleBp === 'number' && Number.isFinite(rawPowerScaleBp))) &&
+      skillIdsSnap.valid &&
+      statusesSnap.valid &&
+      affixesSnap.valid;
+
+    if (isClean && !forceMaterialize) {
+      return { wasClean: true, creature: m };
+    }
+
+    const safeMaxHp =
+      typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) && rawMaxHp > 0 ? rawMaxHp : 1;
+    const safeHp = isClean
+      ? (rawHp as number)
+      : typeof rawHp === 'number' && Number.isFinite(rawHp)
+        ? Math.min(safeMaxHp, Math.max(0, rawHp))
+        : 0;
+    const safeMaxCharge =
+      typeof rawMaxCharge === 'number' && Number.isFinite(rawMaxCharge) && rawMaxCharge > 0
+        ? rawMaxCharge
+        : 3;
+    const safeCharge = isClean
+      ? (rawCharge as number)
+      : Math.min(
+          safeMaxCharge,
+          Math.max(0, typeof rawCharge === 'number' && Number.isFinite(rawCharge) ? rawCharge : 0),
+        );
+    const safeShield = isClean ? (rawShield as number) : normalizeStatusShield(rawShield as number);
+    const safeWeakness = isClean
+      ? (rawWeakness as number)
+      : Math.min(
+          MAX_WEAKNESS_STACKS_LOCAL,
+          Math.max(
+            0,
+            typeof rawWeakness === 'number' && Number.isFinite(rawWeakness) ? rawWeakness : 0,
+          ),
+        );
+    const safeHostility = isClean
+      ? (rawHostility as number)
+      : typeof rawHostility === 'number' && Number.isFinite(rawHostility) && rawHostility > 0
+        ? rawHostility
+        : 0;
+    const safeLevel = isClean
+      ? (rawLevel as number)
+      : typeof rawLevel === 'number' && Number.isFinite(rawLevel) && rawLevel > 0
+        ? Math.floor(rawLevel)
+        : 1;
+    const safeAtk = typeof rawAtk === 'number' && Number.isFinite(rawAtk) ? rawAtk : 1;
+    const safeDef =
+      typeof rawDef === 'number' && Number.isFinite(rawDef) ? (rawDef === 0 ? 0 : rawDef) : 0;
+    const safeSpd = typeof rawSpd === 'number' && Number.isFinite(rawSpd) ? rawSpd : 1;
+    const hasPowerScaleBp = rawPowerScaleBp !== undefined;
+    const safePowerScaleBp =
+      typeof rawPowerScaleBp === 'number' && Number.isFinite(rawPowerScaleBp)
+        ? rawPowerScaleBp === 0
+          ? 0
+          : rawPowerScaleBp
+        : BP_UNIT;
+
+    const materialized: Record<string, unknown> = {
+      uid: typeof rawUid === 'string' ? rawUid : '',
+      speciesId: typeof rawSpeciesId === 'string' ? rawSpeciesId : '',
+      ...(typeof rawElement === 'string' ? { element: rawElement } : {}),
+      ...(typeof rawClan === 'string' ? { clan: rawClan } : {}),
+      ...(typeof rawRow === 'string' ? { row: rawRow } : {}),
+      level: safeLevel === 0 ? 0 : safeLevel,
+      hp: safeHp === 0 ? 0 : safeHp,
+      maxHp: safeMaxHp,
+      atk: safeAtk === 0 ? 0 : safeAtk,
+      def: safeDef,
+      spd: safeSpd === 0 ? 0 : safeSpd,
+      shield: safeShield === 0 ? 0 : safeShield,
+      charge: safeCharge === 0 ? 0 : safeCharge,
+      maxCharge: safeMaxCharge,
+      weakness: safeWeakness === 0 ? 0 : safeWeakness,
+      hostility: safeHostility === 0 ? 0 : safeHostility,
+      skillIds: skillIdsSnap.snapshot,
+      statuses: statusesSnap.snapshot,
+      affixes: affixesSnap.snapshot,
+      ...(hasPowerScaleBp ? { powerScaleBp: safePowerScaleBp } : {}),
+    };
+    return {
+      wasClean: isClean,
+      creature: materialized as unknown as CreatureInstance,
+    };
   } catch {
     return null;
   }
+}
+
+function isWellFormedCreature(
+  m: CreatureInstance | null | undefined,
+): boolean {
+  const snap = snapshotOrInspectCreature(m, false);
+  return snap !== null && snap.wasClean;
 }
 
 function hasMalformedCreatureArrayWithMeta(
@@ -545,6 +664,9 @@ function hasMalformedCreatureArrayWithMeta(
 ): boolean {
   if (meta.truncated) {
     return true;
+  }
+  if (SIM_OWNED_DENSE_ARRAYS.has(members)) {
+    return false;
   }
   for (let i = 0; i < meta.scanLength; i += 1) {
     const slot = readSafeOwnElement(members, i);
@@ -564,6 +686,9 @@ function hasMalformedNonNullCreatureWithMeta(
 ): boolean {
   if (meta.truncated) {
     return true;
+  }
+  if (SIM_OWNED_INPLACE_ARRAYS.has(members)) {
+    return false;
   }
   for (let i = 0; i < meta.scanLength; i += 1) {
     const slot = readSafeOwnElement(members, i);
@@ -614,54 +739,80 @@ export function hasMalformedNonNullCreature(
 }
 
 /**
- * Repairs non-finite stats on non-null creature entries without compacting or shifting
- * sparse null slots within the bounded scan cap, with a zero-allocation fast path when
- * all entries are well-formed.
+ * Repairs non-finite stats on non-null creature entries in a single pass without compacting
+ * or shifting sparse null slots within the bounded scan cap, with a zero-allocation fast path
+ * when all entries are well-formed.
  */
 export function sanitizeNonNullCreaturesInPlace(
   members: readonly CreatureInstance[],
+  materializeUntrusted = false,
 ): readonly CreatureInstance[] {
   const meta = readSafeArrayMeta(members, MAX_SAFE_PARTY_SCAN);
   if (meta.kind === 'non_array') {
-    return members;
+    return materializeUntrusted ? markSimOwnedDenseArray([]) : members;
   }
   if (meta.kind === 'throwing') {
-    return [];
+    return markSimOwnedDenseArray([]);
   }
-  if (!hasMalformedNonNullCreatureWithMeta(members, meta)) {
+  if (!meta.truncated && SIM_OWNED_INPLACE_ARRAYS.has(members)) {
     return members;
   }
+  const forceMaterialize = materializeUntrusted && !SIM_OWNED_INPLACE_ARRAYS.has(members);
   const out: CreatureInstance[] = [];
+  let needsRebuild = meta.truncated || forceMaterialize;
+  let allDenseWellFormed = !meta.truncated;
   for (let i = 0; i < meta.scanLength; i += 1) {
     const slot = readSafeOwnElement(members, i);
     if (!slot.ok) {
+      needsRebuild = true;
+      allDenseWellFormed = false;
       out.push(null as unknown as CreatureInstance);
       continue;
     }
     if (!slot.present) {
+      allDenseWellFormed = false;
       out.push(undefined as unknown as CreatureInstance);
       continue;
     }
     const m = slot.value;
     if (m == null) {
+      allDenseWellFormed = false;
       out.push(m as unknown as CreatureInstance);
       continue;
     }
-    const repaired = tryRepairCreature(m);
-    out.push(repaired ?? (null as unknown as CreatureInstance));
+    const snap = snapshotOrInspectCreature(m, forceMaterialize);
+    if (snap === null) {
+      needsRebuild = true;
+      allDenseWellFormed = false;
+      out.push(null as unknown as CreatureInstance);
+      continue;
+    }
+    if (!snap.wasClean) {
+      needsRebuild = true;
+    }
+    out.push(snap.creature);
+  }
+  if (!needsRebuild) {
+    return members;
+  }
+  if (allDenseWellFormed) {
+    markSimOwnedDenseArray(out);
+  } else {
+    SIM_OWNED_INPLACE_ARRAYS.add(out);
   }
   return out;
 }
 
 /**
- * Compacts sparse/null-containing party arrays and repairs non-array creature lists
- * or non-finite numeric stats without allocating or altering indices when the party
- * is already well-formed.
+ * Compacts sparse/null-containing party arrays in a single bounded pass and repairs non-array
+ * creature lists or non-finite numeric stats without allocating or altering indices when the
+ * party is already well-formed.
  */
 export function compactSparseParty(
   members: readonly CreatureInstance[],
   activeIndex: number,
   targetIndex?: number,
+  materializeUntrusted = false,
 ): {
   readonly members: readonly CreatureInstance[];
   readonly activeIndex: number;
@@ -670,29 +821,36 @@ export function compactSparseParty(
   const meta = readSafeArrayMeta(members, MAX_SAFE_PARTY_SCAN);
   if (meta.kind !== 'array') {
     return {
-      members: [],
+      members: markSimOwnedDenseArray([]),
       activeIndex: 0,
       targetIndex: -1,
     };
   }
-  if (!hasMalformedCreatureArrayWithMeta(members, meta)) {
+  if (!meta.truncated && SIM_OWNED_DENSE_ARRAYS.has(members)) {
     return {
       members,
       activeIndex,
       targetIndex: targetIndex ?? -1,
     };
   }
+  const forceMaterialize = materializeUntrusted && !SIM_OWNED_DENSE_ARRAYS.has(members);
   const compacted: CreatureInstance[] = [];
+  let needsRebuild = meta.truncated || forceMaterialize;
   let nextActive = -1;
   let nextTarget = -1;
   for (let i = 0; i < meta.scanLength; i += 1) {
     const slot = readSafeOwnElement(members, i);
     if (!slot.ok || !slot.present || slot.value == null) {
+      needsRebuild = true;
       continue;
     }
-    const repaired = tryRepairCreature(slot.value);
-    if (repaired === null) {
+    const snap = snapshotOrInspectCreature(slot.value, forceMaterialize);
+    if (snap === null) {
+      needsRebuild = true;
       continue;
+    }
+    if (!snap.wasClean) {
+      needsRebuild = true;
     }
     if (i === activeIndex) {
       nextActive = compacted.length;
@@ -700,12 +858,20 @@ export function compactSparseParty(
     if (targetIndex !== undefined && i === targetIndex) {
       nextTarget = compacted.length;
     }
-    compacted.push(repaired);
+    compacted.push(snap.creature);
+  }
+  if (!needsRebuild) {
+    return {
+      members,
+      activeIndex,
+      targetIndex: targetIndex ?? -1,
+    };
   }
   if (nextActive === -1 && compacted.length > 0) {
     const firstLiving = compacted.findIndex((m) => Number.isFinite(m.hp) && m.hp > 0);
     nextActive = firstLiving >= 0 ? firstLiving : 0;
   }
+  markSimOwnedDenseArray(compacted);
   return {
     members: compacted,
     activeIndex: nextActive >= 0 ? nextActive : 0,
@@ -713,121 +879,292 @@ export function compactSparseParty(
   };
 }
 
-/**
- * Compacts sparse/null-containing battle enemy arrays and repairs non-finite numeric stats
- * with a zero-allocation fast path when enemies are already well-formed, remapping an optional
- * requested enemy target index to its compacted slot.
- */
-export function compactSparseEnemies(
+function compactSparseEnemiesInternal(
   enemies: readonly CreatureInstance[],
   requestedTargetIndex?: number,
+  materializeUntrusted = false,
 ): {
   readonly enemies: readonly CreatureInstance[];
   readonly targetIndex: number;
+  readonly rawEnemiesLength: number;
+  readonly enemiesChanged: boolean;
 } {
   const meta = readSafeArrayMeta(enemies, MAX_SAFE_ENEMIES_SCAN);
   if (meta.kind !== 'array') {
     return {
-      enemies: [],
+      enemies: markSimOwnedDenseArray([]),
       targetIndex: -1,
+      rawEnemiesLength: 0,
+      enemiesChanged: true,
     };
   }
-  if (!hasMalformedCreatureArrayWithMeta(enemies, meta)) {
+  if (!meta.truncated && SIM_OWNED_DENSE_ARRAYS.has(enemies)) {
     return {
       enemies,
       targetIndex: requestedTargetIndex ?? -1,
+      rawEnemiesLength: meta.scanLength,
+      enemiesChanged: false,
     };
   }
+  const forceMaterialize = materializeUntrusted && !SIM_OWNED_DENSE_ARRAYS.has(enemies);
   const compacted: CreatureInstance[] = [];
+  let needsRebuild = meta.truncated || forceMaterialize;
   let nextTarget = -1;
   for (let i = 0; i < meta.scanLength; i += 1) {
     const slot = readSafeOwnElement(enemies, i);
     if (!slot.ok || !slot.present || slot.value == null) {
+      needsRebuild = true;
       continue;
     }
-    const repaired = tryRepairCreature(slot.value);
-    if (repaired === null) {
+    const snap = snapshotOrInspectCreature(slot.value, forceMaterialize);
+    if (snap === null) {
+      needsRebuild = true;
       continue;
+    }
+    if (!snap.wasClean) {
+      needsRebuild = true;
     }
     if (requestedTargetIndex !== undefined && i === requestedTargetIndex) {
       nextTarget = compacted.length;
     }
-    compacted.push(repaired);
+    compacted.push(snap.creature);
   }
+  if (!needsRebuild) {
+    return {
+      enemies,
+      targetIndex: requestedTargetIndex ?? -1,
+      rawEnemiesLength: meta.scanLength,
+      enemiesChanged: false,
+    };
+  }
+  markSimOwnedDenseArray(compacted);
   return {
     enemies: compacted,
     targetIndex: nextTarget,
+    rawEnemiesLength: meta.scanLength,
+    enemiesChanged: true,
   };
 }
 
 /**
- * Zero-allocation fast-path sanitizer for battle.enemies and aligned battle.enemyIntents.
- * Only allocates when battle.enemies contains nullish entries or non-finite numeric fields.
+ * Compacts sparse/null-containing battle enemy arrays in a single bounded pass and repairs
+ * non-finite numeric stats with a zero-allocation fast path when enemies are already well-formed,
+ * remapping an optional requested enemy target index to its compacted slot.
+ */
+export function compactSparseEnemies(
+  enemies: readonly CreatureInstance[],
+  requestedTargetIndex?: number,
+  materializeUntrusted = false,
+): {
+  readonly enemies: readonly CreatureInstance[];
+  readonly targetIndex: number;
+} {
+  const res = compactSparseEnemiesInternal(enemies, requestedTargetIndex, materializeUntrusted);
+  return {
+    enemies: res.enemies,
+    targetIndex: res.targetIndex,
+  };
+}
+
+/**
+ * Single-pass bounded sanitizer for battle.enemies and aligned battle.enemyIntents.
+ * Always inspects battle.enemyIntents (even when battle.enemies is valid) so oversized,
+ * malformed, or revoked enemyIntents arrays never leak into battle state.
  */
 export function sanitizeBattleEnemiesState(
   state: RunState,
   requestedTargetIndex?: number,
+  materializeUntrusted = false,
 ): {
   readonly state: RunState;
   readonly battle: BattleState;
   readonly targetIndex: number;
+  readonly rawEnemiesLength: number;
 } {
   const battle = state.battle!;
-  const compacted = compactSparseEnemies(battle.enemies, requestedTargetIndex);
-  if (compacted.enemies === battle.enemies) {
-    return {
-      state,
-      battle,
-      targetIndex: compacted.targetIndex,
-    };
-  }
-  const livingUids = new Set<string>();
-  for (let i = 0; i < compacted.enemies.length; i += 1) {
-    const enemy = compacted.enemies[i];
-    if (enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0) {
-      livingUids.add(enemy.uid);
-    }
-  }
-  const alignedIntents: EnemyIntent[] = [];
+  const compacted = compactSparseEnemiesInternal(
+    battle.enemies,
+    requestedTargetIndex,
+    materializeUntrusted,
+  );
+  const enemiesChanged = compacted.enemiesChanged;
+
   let rawIntents: unknown;
+  let intentsReadFailed = false;
   try {
     rawIntents = battle.enemyIntents;
   } catch {
     rawIntents = undefined;
+    intentsReadFailed = true;
   }
-  const intentsMeta = readSafeArrayMeta(rawIntents, MAX_SAFE_ENEMIES_SCAN);
-  if (intentsMeta.kind === 'array') {
-    const intentsArr = rawIntents as readonly unknown[];
-    for (let i = 0; i < intentsMeta.scanLength; i += 1) {
-      const slot = readSafeOwnElement(intentsArr, i);
-      if (!slot.ok || !slot.present) {
-        continue;
-      }
-      try {
-        const intent = slot.value as EnemyIntent | null | undefined;
-        if (
-          intent != null &&
-          typeof intent === 'object' &&
-          typeof intent.actorUid === 'string' &&
-          livingUids.has(intent.actorUid) &&
-          typeof intent.estimatedDamage === 'number' &&
-          Number.isFinite(intent.estimatedDamage)
-        ) {
-          alignedIntents.push(intent);
+
+  let intentsChanged = false;
+  let alignedIntents: readonly EnemyIntent[] = [];
+  if (
+    !enemiesChanged &&
+    !intentsReadFailed &&
+    rawIntents != null &&
+    typeof rawIntents === 'object' &&
+    SIM_OWNED_INTENT_ARRAYS.has(rawIntents as readonly unknown[])
+  ) {
+    alignedIntents = rawIntents as readonly EnemyIntent[];
+  } else {
+    const intentsMeta = intentsReadFailed
+      ? ({ kind: 'throwing' } as const)
+      : readSafeArrayMeta(rawIntents, MAX_SAFE_ENEMIES_SCAN);
+    if (intentsMeta.kind !== 'array') {
+      intentsChanged = true;
+      alignedIntents = [];
+      SIM_OWNED_INTENT_ARRAYS.add(alignedIntents);
+    } else {
+      const livingUids = new Set<string>();
+      for (let i = 0; i < compacted.enemies.length; i += 1) {
+        const enemy = compacted.enemies[i];
+        if (enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0) {
+          livingUids.add(enemy.uid);
         }
-      } catch {
-        continue;
+      }
+      const forceIntentsMaterialize =
+        enemiesChanged ||
+        intentsMeta.truncated ||
+        (materializeUntrusted &&
+          !SIM_OWNED_INTENT_ARRAYS.has(rawIntents as readonly unknown[]));
+      const intentsArr = rawIntents as readonly unknown[];
+      const rebuilt: EnemyIntent[] = [];
+      let needsIntentRebuild = forceIntentsMaterialize;
+      for (let i = 0; i < intentsMeta.scanLength; i += 1) {
+        const slot = readSafeOwnElement(intentsArr, i);
+        if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
+          needsIntentRebuild = true;
+          continue;
+        }
+        try {
+          if (Array.isArray(slot.value)) {
+            needsIntentRebuild = true;
+            continue;
+          }
+          const intent = slot.value as EnemyIntent;
+          const actorUid: unknown = intent.actorUid;
+          const skillId: unknown = intent.skillId;
+          const targetSide: unknown = intent.targetSide;
+          const targetRow: unknown = intent.targetRow;
+          const estimatedDamage: unknown = intent.estimatedDamage;
+          if (
+            typeof actorUid !== 'string' ||
+            typeof skillId !== 'string' ||
+            (targetSide !== 'player' && targetSide !== 'enemy') ||
+            (targetRow !== 'front' && targetRow !== 'back' && targetRow !== 'all') ||
+            typeof estimatedDamage !== 'number' ||
+            !Number.isFinite(estimatedDamage)
+          ) {
+            needsIntentRebuild = true;
+            continue;
+          }
+          if (enemiesChanged && !livingUids.has(actorUid)) {
+            needsIntentRebuild = true;
+            continue;
+          }
+          rebuilt.push({
+            actorUid,
+            skillId,
+            targetSide,
+            targetRow,
+            estimatedDamage: estimatedDamage === 0 ? 0 : estimatedDamage,
+          });
+        } catch {
+          needsIntentRebuild = true;
+          continue;
+        }
+      }
+      if (!needsIntentRebuild) {
+        alignedIntents = rawIntents as readonly EnemyIntent[];
+      } else {
+        intentsChanged = true;
+        SIM_OWNED_INTENT_ARRAYS.add(rebuilt);
+        alignedIntents = rebuilt;
       }
     }
   }
-  const nextBattle: BattleState = {
-    ...battle,
+
+  if (!enemiesChanged && !intentsChanged) {
+    return {
+      state,
+      battle,
+      targetIndex: compacted.targetIndex,
+      rawEnemiesLength: compacted.rawEnemiesLength,
+    };
+  }
+  const nextBattle = clonePlainObjectWithOverrides(battle, {
     enemies: compacted.enemies,
     enemyIntents: alignedIntents,
-  };
+  });
   return {
-    state: { ...state, battle: nextBattle },
+    state: clonePlainObjectWithOverrides(state, { battle: nextBattle }),
     battle: nextBattle,
     targetIndex: compacted.targetIndex,
+    rawEnemiesLength: compacted.rawEnemiesLength,
   };
+}
+
+function clonePlainObjectWithOverrides<T extends object>(
+  source: T,
+  overrides: Readonly<Record<string, unknown>>,
+): T {
+  const cloned: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    return source;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (
+      key === undefined ||
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype'
+    ) {
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+      Object.defineProperty(cloned, key, {
+        value: overrides[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      continue;
+    }
+    try {
+      const val = (source as Record<string, unknown>)[key];
+      Object.defineProperty(cloned, key, {
+        value: val,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    } catch {
+      continue;
+    }
+  }
+  const overrideKeys = Object.keys(overrides);
+  for (let i = 0; i < overrideKeys.length; i += 1) {
+    const key = overrideKeys[i];
+    if (
+      key !== undefined &&
+      key !== '__proto__' &&
+      key !== 'constructor' &&
+      key !== 'prototype' &&
+      !Object.prototype.hasOwnProperty.call(cloned, key)
+    ) {
+      Object.defineProperty(cloned, key, {
+        value: overrides[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return cloned as T;
 }

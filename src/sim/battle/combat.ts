@@ -58,7 +58,7 @@ import {
   STATUS_VULNERABLE,
   STATUS_WEAKNESS,
   applyCorrodeEndOfTurn,
-  clearBattleStatuses, compactSparseEnemies, compactSparseParty, sanitizeBattleEnemiesState,
+  clearBattleStatuses, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, isSimOwnedRelicArray, markSimOwnedRelicArray, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
   decayTransientStatuses,
   effectiveUnitSpd,
   getStatusStacks,
@@ -196,11 +196,11 @@ function hashSpeciesId(speciesId: string): number {
 }
 
 function ignoreAction(state: RunState, nextTick: number, input: Input, reason: string): RunState {
-  return {
-    ...state,
-    tick: nextTick,
-    lastEvents: [{ type: 'action_ignored', inputType: input.type, reason }],
-  };
+  return cloneCombatRunStateWithOverrides(
+    state, {
+      tick: nextTick,
+      lastEvents: [{ type: 'action_ignored', inputType: input.type, reason }],
+    });
 }
 
 export function syncPartyRows(
@@ -1992,9 +1992,9 @@ function resolveSpeedOrderedBattleTurn(
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  const compactedTurn = compactSparseParty(state.party.members, state.party.activeIndex, playerAction.kind === 'switch_active' ? playerAction.toIndex : playerAction.kind === 'attempt_pact' && playerAction.replaceSlotIndex !== undefined && playerAction.replaceSlotIndex >= 0 ? playerAction.replaceSlotIndex : undefined);
+  const compactedTurn = compactSparseParty(state.party.members, state.party.activeIndex, playerAction.kind === 'switch_active' ? playerAction.toIndex : playerAction.kind === 'attempt_pact' && playerAction.replaceSlotIndex !== undefined && playerAction.replaceSlotIndex >= 0 ? playerAction.replaceSlotIndex : undefined, true);
   let partyMembers: readonly CreatureInstance[] = compactedTurn.members, activeIndex = compactedTurn.activeIndex;
-  const compactedEnemies = compactSparseEnemies(battle.enemies, playerAction.kind === 'switch_active' ? undefined : playerAction.targetIdx); let enemies: readonly CreatureInstance[] = compactedEnemies.enemies;
+  const compactedEnemies = compactSparseEnemies(battle.enemies, playerAction.kind === 'switch_active' ? undefined : playerAction.targetIdx, true); let enemies: readonly CreatureInstance[] = compactedEnemies.enemies;
   let rngState: RngState = state.rngState; const safeTurn = Number.isFinite(battle.turn) ? Math.max(1, Math.floor(battle.turn)) : 1; const safeMaxPactAttempts = Number.isFinite(battle.maxPactAttempts) ? Math.max(0, Math.floor(battle.maxPactAttempts)) : 0; const safeBattlesWon = Number.isFinite(state.stats.battlesWon) ? Math.max(0, Math.floor(state.stats.battlesWon)) : 0;
   let floorHostility = Number.isFinite(state.floorHostility) ? Math.min(1_000_000, Math.max(0, Math.floor(state.floorHostility))) : 0;
   let enemyEnrageStacks = Number.isFinite(battle.enemyEnrageStacks) ? Math.max(0, Math.floor(battle.enemyEnrageStacks)) : 0;
@@ -3766,29 +3766,29 @@ function resolveSpeedOrderedBattleTurn(
       rngState = bossWin.rngState; floorHostility = bossWin.floorHostility; resolvedDungeon = bossWin.dungeon;
     } else if (battle.eliteTrialId !== undefined) { const trialWin = resolveEliteTrialVictoryRewards({ battle, seed: state.seed, floor: state.floor, floorHostility, dungeon: resolvedDungeon, party: recoveredParty, relics: nextRelics, events, content, floorThemeMode: state.floorThemeMode === true, floorTheme: readSafeStateFloorTheme(state), battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true }); resolvedDungeon = trialWin.dungeon; recoveredParty = trialWin.party; nextRelics = trialWin.relics; floorHostility = trialWin.floorHostility; }
     events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
-    return {
-      ...state,
-      tick: nextTick,
-      rngState,
-      phase: 'explore',
-      floorHostility,
-      dungeon: resolvedDungeon,
-      party: recoveredParty,
-      relics: nextRelics,
-      codex,
-      battle: null,
-      stats: {
-        ...state.stats,
-        battlesWon: safeBattlesWon + 1,
-        pactsAttempted,
-        pactsSucceeded,
-        newlyPactedSpeciesIds,
-        damageDealt,
-        damageTaken,
-        creaturesLost,
-      },
-      lastEvents: events,
-    };
+    return cloneCombatRunStateWithOverrides(
+      state, {
+        tick: nextTick,
+        rngState,
+        phase: 'explore',
+        floorHostility,
+        dungeon: resolvedDungeon,
+        party: recoveredParty,
+        relics: nextRelics,
+        codex,
+        battle: null,
+        stats: {
+          ...state.stats,
+          battlesWon: safeBattlesWon + 1,
+          pactsAttempted,
+          pactsSucceeded,
+          newlyPactedSpeciesIds,
+          damageDealt,
+          damageTaken,
+          creaturesLost,
+        },
+        lastEvents: events,
+      });
   }
 
   const nextSkillCooldowns = pruneSkillCooldownsToParticipants(advanceSkillCooldownsBatch(battle.skillCooldowns, newlyAppliedCooldowns), nextParty.members, enemies);
@@ -3825,25 +3825,25 @@ function resolveSpeedOrderedBattleTurn(
     ...(serializedAdvantageHitsByUid !== undefined ? { enemyAdvantageHitsByUid: serializedAdvantageHitsByUid } : {}), ...(serializedHostilityReliefByUid !== undefined ? { hostilityReliefByUid: serializedHostilityReliefByUid } : {}),
     ...(bossState != null ? { bossState } : {}),
   };
-  return {
-    ...state, tick: nextTick, rngState, floorHostility, party: nextParty, codex, battle: nextBattle,
+  return cloneCombatRunStateWithOverrides(state, {
+    tick: nextTick, rngState, floorHostility, party: nextParty, codex, battle: nextBattle,
     stats: { ...state.stats, battlesWon: safeBattlesWon, pactsAttempted, pactsSucceeded, newlyPactedSpeciesIds, damageDealt, damageTaken, creaturesLost }, lastEvents: events,
-  };
+  });
 }
 
 function transitionBattleToPartyDefeated(rawState: RunState, nextTick: number): RunState {
-  const state = sanitizeBattleActionEntryState(rawState); return {
-    ...state,
-    tick: nextTick,
-    phase: 'gameover',
-    battle: null,
-    stats: {
-      ...state.stats,
-      deathFloor: Number.isFinite(state.floor) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(state.floor))) : 1,
-      deathCause: 'party_defeated',
-    },
-    lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
-  };
+  const state = sanitizeBattleActionEntryState(rawState); return cloneCombatRunStateWithOverrides(
+    state, {
+      tick: nextTick,
+      phase: 'gameover',
+      battle: null,
+      stats: {
+        ...state.stats,
+        deathFloor: Number.isFinite(state.floor) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(state.floor))) : 1,
+        deathCause: 'party_defeated',
+      },
+      lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
+    });
 }
 
 export function handleUseSkill(
@@ -3856,11 +3856,11 @@ export function handleUseSkill(
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
-  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && Number.isFinite(member.hp) && member.hp > 0)) {
+  if (!hasLivingPartyMemberSafe(state.party)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
-  const sanUse = sanitizeBattleEnemiesState(state, input.targetIndex); const battle = sanUse.battle;
+  const sanUse = sanitizeBattleEnemiesState(state, input.targetIndex, true); const battle = sanUse.battle;
   const activeIdx = state.party.activeIndex;
   const actor = state.party.members[activeIdx];
   if (actor == null || !Number.isFinite(actor.hp) || !(actor.hp > 0)) {
@@ -3890,7 +3890,7 @@ export function handleUseSkill(
     if (
       !Number.isInteger(input.targetIndex) ||
       input.targetIndex < 0 ||
-      !Array.isArray(state.battle.enemies) || input.targetIndex >= state.battle.enemies.length
+      sanUse.rawEnemiesLength <= 0 || input.targetIndex >= sanUse.rawEnemiesLength
     ) {
       return ignoreAction(sanUse.state, nextTick, input, 'target_index_out_of_bounds');
     }
@@ -3956,16 +3956,16 @@ export function handleAttemptPact(
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
-  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && Number.isFinite(member.hp) && member.hp > 0)) {
+  if (!hasLivingPartyMemberSafe(state.party)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
-  const sanPact = sanitizeBattleEnemiesState(state, input.targetIndex); const activeActor = state.party.members[state.party.activeIndex];
+  const sanPact = sanitizeBattleEnemiesState(state, input.targetIndex, true); const activeActor = state.party.members[state.party.activeIndex];
   if (activeActor == null || !Number.isFinite(activeActor.hp) || !(activeActor.hp > 0)) {
     return ignoreAction(sanPact.state, nextTick, input, 'no_active_creature');
   }
 
-  const rawBattle = sanPact.battle, safeMaxPactAttempts = Number.isFinite(rawBattle.maxPactAttempts) ? Math.max(0, Math.floor(rawBattle.maxPactAttempts)) : 0, safePactAttempts = Number.isFinite(rawBattle.pactAttempts) ? Math.max(0, Math.floor(rawBattle.pactAttempts)) : safeMaxPactAttempts, battle = safePactAttempts === rawBattle.pactAttempts && safeMaxPactAttempts === rawBattle.maxPactAttempts ? rawBattle : { ...rawBattle, pactAttempts: safePactAttempts, maxPactAttempts: safeMaxPactAttempts }, pactState = battle === rawBattle ? sanPact.state : { ...sanPact.state, battle };
+  const rawBattle = sanPact.battle, safeMaxPactAttempts = Number.isFinite(rawBattle.maxPactAttempts) ? Math.max(0, Math.floor(rawBattle.maxPactAttempts)) : 0, safePactAttempts = Number.isFinite(rawBattle.pactAttempts) ? Math.max(0, Math.floor(rawBattle.pactAttempts)) : safeMaxPactAttempts, battle = safePactAttempts === rawBattle.pactAttempts && safeMaxPactAttempts === rawBattle.maxPactAttempts ? rawBattle : { ...rawBattle, pactAttempts: safePactAttempts, maxPactAttempts: safeMaxPactAttempts }, pactState = battle === rawBattle ? sanPact.state : cloneCombatRunStateWithOverrides(sanPact.state, { battle });
   if (safePactAttempts >= safeMaxPactAttempts) {
     return ignoreAction(pactState, nextTick, input, 'pact_attempts_exhausted');
   }
@@ -3980,7 +3980,7 @@ export function handleAttemptPact(
     if (
       !Number.isInteger(input.targetIndex) ||
       input.targetIndex < 0 ||
-      !Array.isArray(state.battle.enemies) || input.targetIndex >= state.battle.enemies.length
+      sanPact.rawEnemiesLength <= 0 || input.targetIndex >= sanPact.rawEnemiesLength
     ) {
       return ignoreAction(pactState, nextTick, input, 'target_index_out_of_bounds');
     }
@@ -4041,15 +4041,14 @@ export function handleBattleSwitch(
     const fromIndex = state.party.activeIndex; const switchedParty: PartyState = {
       ...state.party, activeIndex: toIndex,
       members: syncPartyRows(state.party.members, toIndex), };
-    return {
-      ...state,
+    return cloneCombatRunStateWithOverrides(state, {
       tick: nextTick,
       party: switchedParty,
       lastEvents: Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length && fromIndex !== toIndex ? [{ type: 'active_switched', fromIndex, toIndex }] : [],
-    };
+    });
   }
 
-  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && Number.isFinite(member.hp) && member.hp > 0)) {
+  if (!hasLivingPartyMemberSafe(state.party)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
@@ -4058,9 +4057,9 @@ export function handleBattleSwitch(
     const rawFromIndex = state.party.activeIndex;
     const targetMember = state.party.members[toIndex];
     if (targetMember == null || !Number.isFinite(targetMember.hp) || !(targetMember.hp > 0)) {
-      return ignoreAction(sanitizeBattleEnemiesState(state).state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
+      return ignoreAction(sanitizeBattleEnemiesState(state, undefined, true).state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
     }
-    const compactedSwitch = compactSparseParty(state.party.members, toIndex, rawFromIndex);
+    const compactedSwitch = compactSparseParty(state.party.members, toIndex, rawFromIndex, true);
     let partyMembers = syncPartyRows(compactedSwitch.members, compactedSwitch.activeIndex);
     let activeIndex = compactedSwitch.activeIndex;
     const fromIndex = Number.isInteger(compactedSwitch.targetIndex) && compactedSwitch.targetIndex >= 0 && compactedSwitch.targetIndex < partyMembers.length ? compactedSwitch.targetIndex : (Number.isInteger(rawFromIndex) && rawFromIndex >= 0 && rawFromIndex < state.party.members.length ? Math.min(rawFromIndex, Math.max(0, partyMembers.length - 1)) : -1);
@@ -4072,7 +4071,7 @@ export function handleBattleSwitch(
     const switchAdvantageHitsByUid = initEnemyAdvantageHitsByUid(
       state.battle.enemyAdvantageHitsByUid,
     ); const switchHostilityReliefByUid = initHostilityReliefByUid(state.battle.hostilityReliefByUid);
-    let enemies = compactSparseEnemies(state.battle.enemies).enemies;
+    let enemies = compactSparseEnemies(state.battle.enemies, undefined, true).enemies;
     const safeSwitchPactsAttempted = Number.isFinite(state.stats.pactsAttempted) ? Math.max(0, Math.floor(state.stats.pactsAttempted)) : 0; const safeSwitchPactsSucceeded = Number.isFinite(state.stats.pactsSucceeded) ? Math.max(0, Math.floor(state.stats.pactsSucceeded)) : 0;
     const safeSwitchBattlesWon = Number.isFinite(state.stats.battlesWon) ? Math.max(0, Math.floor(state.stats.battlesWon)) : 0;
     let damageDealt = Number.isFinite(state.stats.damageDealt) ? Math.max(0, Math.floor(state.stats.damageDealt)) : 0;
@@ -4264,8 +4263,7 @@ export function handleBattleSwitch(
         resolvedDungeon = bossWin.dungeon;
       } else if (state.battle.eliteTrialId !== undefined) { const trialWin = resolveEliteTrialVictoryRewards({ battle: state.battle, seed: state.seed, floor: state.floor, floorHostility, dungeon: resolvedDungeon, party: recoveredParty, relics: nextRelics, events, content, floorThemeMode: state.floorThemeMode === true, floorTheme: readSafeStateFloorTheme(state), battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true }); resolvedDungeon = trialWin.dungeon; recoveredParty = trialWin.party; nextRelics = trialWin.relics; floorHostility = trialWin.floorHostility; }
       events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
-      return {
-        ...state,
+      return cloneCombatRunStateWithOverrides(state, {
         tick: nextTick,
         rngState,
         phase: 'explore',
@@ -4283,7 +4281,7 @@ export function handleBattleSwitch(
           creaturesLost,
         },
         lastEvents: events,
-      };
+      });
     }
 
     const livingEnemies = enemies.filter((e) => e != null && Number.isFinite(e.hp) && e.hp > 0);
@@ -4308,8 +4306,7 @@ export function handleBattleSwitch(
     const serializedSwitchAdvantageHits = preserveLegacySwitchAdvantageFallback
       ? undefined
       : serializeEnemyAdvantageHitsByUid(switchAdvantageHitsByUid); const serializedSwitchHostilityRelief = serializeHostilityReliefByUid(switchHostilityReliefByUid, enemies);
-    return {
-      ...state,
+    return cloneCombatRunStateWithOverrides(state, {
       tick: nextTick,
       rngState, floorHostility,
       party: nextParty,
@@ -4362,7 +4359,7 @@ export function handleBattleSwitch(
         creaturesLost,
       },
       lastEvents: events,
-    };
+    });
   }
 
   return resolveSpeedOrderedBattleTurn(
@@ -4841,6 +4838,63 @@ function healLivingPartyByBp(
 
 const MAX_SAFE_RELICS_SCAN = 256;
 const MAX_SAFE_PATROL_LANTERNS_FOR_VISION_RESIZE = 64;
+const MAX_SAFE_PATROL_LANTERN_ROUTE_LENGTH = 4096;
+
+function cloneCombatRunStateWithOverrides(
+  state: RunState,
+  overrides: Readonly<Record<string, unknown>>,
+): RunState {
+  const cloned: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(state as unknown as object);
+  } catch {
+    return state;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (key === undefined || isUnsafeAffixKey(key)) {
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+      Object.defineProperty(cloned, key, {
+        value: overrides[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      continue;
+    }
+    try {
+      const val = (state as unknown as Record<string, unknown>)[key];
+      Object.defineProperty(cloned, key, {
+        value: val,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    } catch {
+      continue;
+    }
+  }
+  const overrideKeys = Object.keys(overrides);
+  for (let i = 0; i < overrideKeys.length; i += 1) {
+    const key = overrideKeys[i];
+    if (
+      key !== undefined &&
+      !isUnsafeAffixKey(key) &&
+      !Object.prototype.hasOwnProperty.call(cloned, key)
+    ) {
+      Object.defineProperty(cloned, key, {
+        value: overrides[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return cloned as unknown as RunState;
+}
 
 function readSafeStateFloorTheme(state: RunState): FloorThemeRuntimeState | undefined {
   try {
@@ -4892,7 +4946,8 @@ function readSafePatrolLanternsForVisionResize(
   ) {
     return undefined;
   }
-  const snapshot: NonNullable<FloorThemeRuntimeState['patrolLanterns']>[number][] = [];
+  type LanternNode = NonNullable<FloorThemeRuntimeState['patrolLanterns']>[number];
+  const snapshot: LanternNode[] = [];
   for (let i = 0; i < len; i += 1) {
     let hasSlot = false;
     try {
@@ -4909,8 +4964,82 @@ function readSafePatrolLanternsForVisionResize(
     } catch {
       return undefined;
     }
-    if (item != null && typeof item === 'object') {
-      snapshot.push(item as NonNullable<FloorThemeRuntimeState['patrolLanterns']>[number]);
+    if (item == null || typeof item !== 'object') {
+      continue;
+    }
+    try {
+      if (Array.isArray(item)) {
+        return undefined;
+      }
+      const rec = item as Record<string, unknown>;
+      const id = rec['id'];
+      const rawLightRadius = rec['lightRadius'];
+      const rawRoute = rec['route'];
+      const rawRouteIndex = rec['routeIndex'];
+      if (
+        typeof id !== 'string' ||
+        id.length === 0 ||
+        typeof rawLightRadius !== 'number' ||
+        !Number.isFinite(rawLightRadius) ||
+        rawLightRadius < 1 ||
+        typeof rawRouteIndex !== 'number' ||
+        !Number.isFinite(rawRouteIndex) ||
+        rawRoute == null ||
+        typeof rawRoute !== 'object' ||
+        !Array.isArray(rawRoute)
+      ) {
+        return undefined;
+      }
+      const routeLen: unknown = rawRoute.length;
+      if (
+        typeof routeLen !== 'number' ||
+        !Number.isInteger(routeLen) ||
+        routeLen < 1 ||
+        routeLen > MAX_SAFE_PATROL_LANTERN_ROUTE_LENGTH
+      ) {
+        return undefined;
+      }
+      const safeRoute: { readonly x: number; readonly y: number }[] = [];
+      for (let j = 0; j < routeLen; j += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawRoute, j)) {
+          return undefined;
+        }
+        const pt: unknown = rawRoute[j];
+        if (pt == null || typeof pt !== 'object' || Array.isArray(pt)) {
+          return undefined;
+        }
+        const ptRec = pt as Record<string, unknown>;
+        const x = ptRec['x'];
+        const y = ptRec['y'];
+        if (
+          typeof x !== 'number' ||
+          !Number.isInteger(x) ||
+          !Number.isSafeInteger(x) ||
+          typeof y !== 'number' ||
+          !Number.isInteger(y) ||
+          !Number.isSafeInteger(y)
+        ) {
+          return undefined;
+        }
+        safeRoute.push({ x: x === 0 ? 0 : x, y: y === 0 ? 0 : y });
+      }
+      const flooredIdx = Math.floor(rawRouteIndex);
+      if (!Number.isSafeInteger(flooredIdx)) {
+        return undefined;
+      }
+      const modIdx = ((flooredIdx % routeLen) + routeLen) % routeLen;
+      const flooredLight = Math.floor(rawLightRadius);
+      if (!Number.isSafeInteger(flooredLight) || flooredLight < 1) {
+        return undefined;
+      }
+      snapshot.push({
+        id,
+        route: safeRoute,
+        routeIndex: modIdx === 0 ? 0 : modIdx,
+        lightRadius: Math.min(MAX_SAFE_RECRUIT_STAT, flooredLight),
+      });
+    } catch {
+      return undefined;
     }
   }
   return snapshot;
@@ -4920,77 +5049,24 @@ function compactRelicList(
   relics: readonly RelicInstance[] | null | undefined,
 ): readonly RelicInstance[] {
   if (relics == null || typeof relics !== 'object') {
-    return [];
+    return markSimOwnedRelicArray([]);
+  }
+  if (isSimOwnedRelicArray(relics)) {
+    return relics;
   }
   let rawLen: unknown;
   try {
     if (!Array.isArray(relics)) {
-      return [];
+      return markSimOwnedRelicArray([]);
     }
     rawLen = relics.length;
   } catch {
-    return [];
+    return markSimOwnedRelicArray([]);
   }
-  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen < 0) {
-    return [];
+  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
+    return markSimOwnedRelicArray([]);
   }
-  const truncated = rawLen > MAX_SAFE_RELICS_SCAN;
-  const scanLen = truncated ? MAX_SAFE_RELICS_SCAN : rawLen;
-  let needsCompact = truncated;
-  if (!needsCompact) {
-    const probeSeen = new Set<string>();
-    for (let i = 0; i < scanLen; i += 1) {
-      let hasOwn = false;
-      try {
-        hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
-      } catch {
-        needsCompact = true;
-        break;
-      }
-      if (!hasOwn) {
-        needsCompact = true;
-        break;
-      }
-      let entry: unknown;
-      try {
-        entry = relics[i];
-      } catch {
-        needsCompact = true;
-        break;
-      }
-      let isArrEntry = false;
-      let rawId: unknown;
-      try {
-        if (entry == null || typeof entry !== 'object') {
-          needsCompact = true;
-          break;
-        }
-        isArrEntry = Array.isArray(entry);
-        rawId = (entry as RelicInstance).id;
-      } catch {
-        needsCompact = true;
-        break;
-      }
-      if (isArrEntry || typeof rawId !== 'string') {
-        needsCompact = true;
-        break;
-      }
-      const trimmed = rawId.trim();
-      if (
-        trimmed.length === 0 ||
-        isUnsafeAffixKey(trimmed) ||
-        rawId !== trimmed ||
-        probeSeen.has(trimmed)
-      ) {
-        needsCompact = true;
-        break;
-      }
-      probeSeen.add(trimmed);
-    }
-  }
-  if (!needsCompact) {
-    return relics;
-  }
+  const scanLen = rawLen > MAX_SAFE_RELICS_SCAN ? MAX_SAFE_RELICS_SCAN : rawLen;
   const compacted: RelicInstance[] = [];
   const seen = new Set<string>();
   for (let i = 0; i < scanLen; i += 1) {
@@ -5005,23 +5081,58 @@ function compactRelicList(
     }
     try {
       const entry = relics[i];
-      if (
-        entry != null &&
-        typeof entry === 'object' &&
-        !Array.isArray(entry) &&
-        typeof entry.id === 'string'
-      ) {
-        const trimmed = entry.id.trim();
-        if (trimmed.length > 0 && !isUnsafeAffixKey(trimmed) && !seen.has(trimmed)) {
-          seen.add(trimmed);
-          compacted.push(entry.id === trimmed ? entry : { ...entry, id: trimmed });
-        }
+      if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) {
+        continue;
       }
+      const rawId: unknown = entry.id;
+      if (typeof rawId !== 'string') {
+        continue;
+      }
+      const trimmed = rawId.trim();
+      if (trimmed.length === 0 || isUnsafeAffixKey(trimmed) || seen.has(trimmed)) {
+        continue;
+      }
+      const rawActive: unknown = entry.active;
+      const rawCharges: unknown = entry.charges;
+      const rawMaxCharges: unknown = entry.maxCharges;
+      const rawTriggeredCount: unknown = entry.triggeredCount;
+      seen.add(trimmed);
+      const snap: Record<string, unknown> = {
+        id: trimmed,
+        active: rawActive === true,
+      };
+      if (rawCharges !== undefined) {
+        snap['charges'] =
+          typeof rawCharges === 'number' && Number.isFinite(rawCharges)
+            ? rawCharges === 0
+              ? 0
+              : rawCharges
+            : 0;
+      }
+      if (rawMaxCharges !== undefined) {
+        snap['maxCharges'] =
+          rawMaxCharges === null
+            ? null
+            : typeof rawMaxCharges === 'number' && Number.isFinite(rawMaxCharges)
+              ? rawMaxCharges === 0
+                ? 0
+                : rawMaxCharges
+              : null;
+      }
+      if (rawTriggeredCount !== undefined) {
+        snap['triggeredCount'] =
+          typeof rawTriggeredCount === 'number' && Number.isFinite(rawTriggeredCount)
+            ? rawTriggeredCount === 0
+              ? 0
+              : rawTriggeredCount
+            : 0;
+      }
+      compacted.push(snap as unknown as RelicInstance);
     } catch {
       continue;
     }
   }
-  return compacted;
+  return markSimOwnedRelicArray(compacted);
 }
 
 function sanitizeRelicContentPack(content?: ContentPack): ContentPack | undefined {
@@ -5980,14 +6091,62 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
     }
   }
 
-  if (!floorChanged && !hostilityChanged && nextStats === state.stats && nextBattle === state.battle) {
+  let nextRelics: readonly RelicInstance[];
+  let relicsChanged = false;
+  try {
+    const rawRelics = state.relics;
+    nextRelics = isSimOwnedRelicArray(rawRelics) ? rawRelics : compactRelicList(rawRelics);
+    relicsChanged = nextRelics !== rawRelics;
+  } catch {
+    nextRelics = markSimOwnedRelicArray([]);
+    relicsChanged = true;
+  }
+
+  let nextParty: PartyState;
+  let partyChanged = false;
+  try {
+    const rawParty = state.party;
+    if (rawParty == null || typeof rawParty !== 'object' || Array.isArray(rawParty)) {
+      nextParty = { members: [], activeIndex: 0, maxSize: 3 };
+      partyChanged = true;
+    } else {
+      const rawMembers = rawParty.members;
+      const safeMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true);
+      if (safeMembers !== rawMembers) {
+        nextParty = {
+          members: safeMembers,
+          activeIndex:
+            typeof rawParty.activeIndex === 'number' && Number.isFinite(rawParty.activeIndex)
+              ? rawParty.activeIndex
+              : 0,
+          maxSize: 3,
+        };
+        partyChanged = true;
+      } else {
+        nextParty = rawParty;
+      }
+    }
+  } catch {
+    nextParty = { members: [], activeIndex: 0, maxSize: 3 };
+    partyChanged = true;
+  }
+
+  if (
+    !floorChanged &&
+    !hostilityChanged &&
+    nextStats === state.stats &&
+    nextBattle === state.battle &&
+    !relicsChanged &&
+    !partyChanged
+  ) {
     return state;
   }
-  return {
-    ...state,
+  return cloneCombatRunStateWithOverrides(state, {
     floor: safeFloor,
     floorHostility: safeHostility,
     stats: nextStats,
     battle: nextBattle,
-  };
+    relics: nextRelics,
+    party: nextParty,
+  });
 }
