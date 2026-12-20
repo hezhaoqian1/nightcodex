@@ -557,7 +557,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_vermilion_cord')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1800 } }],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1700 } },
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -2100 } },
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
@@ -807,8 +807,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(f1Rust?.enemySlots?.[0]).toEqual({
       speciesId: 'corrode_rust',
       row: 'front',
-      levelScaleBp: 5600,
-      extraShield: 6,
+      levelScaleBp: 5800,
+      extraShield: 10,
     });
     expect(
       CONTENT_PACK.encounters.find(
@@ -3224,8 +3224,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 871a7590f2eb721c Part 1 hash').not.toContain('871a7590f2eb721c');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 531/531 Part 1 frame count').not.toContain('531/531');
     expect(parityDoc, 'docs/PARITY.md must not retain stale e22cb6521ba0d0e0 Part 1 hash').not.toContain('e22cb6521ba0d0e0');
-    expect(parityDoc, 'docs/PARITY.md must cite current 526/526 Part 1 frame count').toContain('526/526');
-    expect(parityDoc, 'docs/PARITY.md must cite current 20d8b34ef4c14b54 Part 1 hash').toContain('20d8b34ef4c14b54');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 526/526 Part 1 frame count').not.toContain('526/526');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 20d8b34ef4c14b54 Part 1 hash').not.toContain('20d8b34ef4c14b54');
+    expect(parityDoc, 'docs/PARITY.md must cite current 527/527 Part 1 frame count').toContain('527/527');
+    expect(parityDoc, 'docs/PARITY.md must cite current 447e6baafb771710 Part 1 hash').toContain('447e6baafb771710');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3686,8 +3688,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('7bc3746e');
-    expect(parityDoc).toContain('7bc3746e');
+    expect(balanceDoc).toContain('5c85e4c1');
+    expect(parityDoc).toContain('5c85e4c1');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3764,7 +3766,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/168-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['20d8b34ef4c14b54', '253a4a01b3122e4e', '7bc3746e', '92f4524f', '9b722c05c7ef6807', 'e8fbffee5de32f90', '0c6328eadfeb000c', '8830e29c0ffe0368'] as const) {
+    for (const hash of ['447e6baafb771710', '253a4a01b3122e4e', '5c85e4c1', '38100dda', '09ede2d87d8dccfc', 'e5a52e3ece46adea', 'a3c13d3e72b8941a', '57f531fb07f053ad'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3857,8 +3859,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('92f4524f');
-    expect(parityDoc).toContain('92f4524f');
+    expect(balanceDoc).toContain('38100dda');
+    expect(parityDoc).toContain('38100dda');
     expect(parityDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('168 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
