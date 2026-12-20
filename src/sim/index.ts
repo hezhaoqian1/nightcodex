@@ -9740,10 +9740,9 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
       );
       if (safeRelics !== shallowRelics) {
         shallow['relics'] = safeRelics;
-        const recheckedParty = sanitizePartySnapshotAfterSideEffects(shallow['party']);
-        if (recheckedParty !== shallow['party']) {
-          shallow['party'] = recheckedParty;
-        }
+      }
+      if (sanitizedParty !== shallowParty || safeRelics !== shallowRelics) {
+        reverifyClonedVolatileRefs(shallow as unknown as RunState, true);
       }
       return shallow as unknown as RunState;
     }

@@ -883,4 +883,41 @@ describe('[R161 R2 Red-Team Findings e155d920] 1 P0 + 2 P1 + 3 P2 regressions', 
     expect(events).toHaveLength(1);
     expect(events[0]?.type).toBe('heal_resolved');
   });
+
+  it('[P0-R2-1] themed F1-F4 fast path (floorThemeMode: true, clean relics) guards cross-slot members[1].hp getter poisoning members[0].hp on switch_active(0) & wait', () => {
+    for (const input of [
+      { type: 'switch_active', memberIndex: 0 } as const,
+      { type: 'wait' } as const,
+    ]) {
+      const s = step(createThemedRun(161501), { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      expect(s.floorTheme?.ruleId).toBeDefined();
+      expect(s.party.activeIndex).toBe(1);
+      const m0 = s.party.members[0]!;
+      const m1 = s.party.members[1]!;
+      Object.defineProperty(m1, 'hp', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          Object.defineProperty(m0, 'hp', {
+            enumerable: true,
+            configurable: true,
+            get() {
+              throw new Error('BOOM_THEMED_M0');
+            },
+          });
+          return 25;
+        },
+      });
+
+      let out!: RunState;
+      expect(() => {
+        out = step(s, input, CONTENT_PACK);
+      }, `themed cross-slot TOCTOU on ${input.type}`).not.toThrow();
+      expect(
+        out.party.members.every((m) => m != null),
+        `themed cross-slot TOCTOU on ${input.type} must leave 0 null members`,
+      ).toBe(true);
+      expect(() => stateHash(out), `stateHash after themed ${input.type}`).not.toThrow();
+    }
+  });
 });
