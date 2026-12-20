@@ -3,9 +3,7 @@ import type {
   ContentPack,
   EliteTrialChoice,
   EliteTrialKind,
-  EliteTrialNode,
   EliteTrialRewardKind,
-  RelicDef,
   RelicInstance,
   RelicSynergyTag,
   RelicSynergyTier,
@@ -36,6 +34,93 @@ const SYNERGY_TAG_ORDER: readonly RelicSynergyTag[] = [
 
 const SYNERGY_TAG_SET: ReadonlySet<string> = new Set<string>(SYNERGY_TAG_ORDER);
 const MAX_VISIBLE_SYNERGY_CHIPS = 4;
+const MAX_CONTENT_RELICS_SCAN = 2048;
+const MAX_OWNED_RELICS_SCAN = 512;
+const MAX_SYNERGY_TAGS_SCAN = 32;
+const MAX_ELITE_TRIALS_SCAN = 64;
+
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeReadProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null) {
+    return undefined;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeArrayScanLimit(arr: readonly unknown[], cap: number): number {
+  try {
+    const rawLen = arr.length;
+    if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+      return 0;
+    }
+    return Math.min(Math.floor(rawLen), cap);
+  } catch {
+    return 0;
+  }
+}
+
+function safeReadArrayElement(arr: readonly unknown[], index: number): unknown {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(arr, index)) {
+      return undefined;
+    }
+    return arr[index];
+  } catch {
+    return undefined;
+  }
+}
+
+function detachNodeSafely(
+  node: HTMLElement | null | undefined,
+  fallbackContainer?: HTMLElement | null,
+): void {
+  if (node == null) {
+    return;
+  }
+  let removed = false;
+  try {
+    const removeFn = (node as { readonly remove?: () => void }).remove;
+    if (typeof removeFn === 'function') {
+      removeFn.call(node);
+      const parentAfter: unknown = (node as { readonly parentNode?: unknown }).parentNode;
+      removed = parentAfter === null || parentAfter === undefined;
+    }
+  } catch {
+    // Fall through to parentNode / fallbackContainer removeChild.
+  }
+  if (!removed) {
+    let parent: unknown = null;
+    try {
+      parent = (node as { readonly parentNode?: unknown }).parentNode ?? null;
+    } catch {
+      parent = null;
+    }
+    const targetParent = (parent ?? fallbackContainer ?? null) as {
+      readonly removeChild?: (child: Node) => unknown;
+    } | null;
+    if (targetParent !== null && typeof targetParent.removeChild === 'function') {
+      try {
+        targetParent.removeChild(node);
+      } catch {
+        // Ignore restricted DOM teardown errors.
+      }
+    }
+  }
+}
 
 interface TrialKindCopy {
   readonly title: string;
@@ -147,24 +232,38 @@ export function collectActiveRelicSynergies(
   relics: readonly RelicInstance[],
   content?: ContentPack | null,
 ): readonly ActiveRelicSynergy[] {
-  if (
-    !Array.isArray(relics) ||
-    relics.length < 2 ||
-    content == null ||
-    !Array.isArray(content.relics) ||
-    content.relics.length === 0
-  ) {
+  if (!isSafeArray(relics)) {
+    return [];
+  }
+  const ownedLimit = safeArrayScanLimit(relics, MAX_OWNED_RELICS_SCAN);
+  if (ownedLimit < 2) {
+    return [];
+  }
+  const contentRelics = safeReadProp(content, 'relics');
+  if (!isSafeArray(contentRelics)) {
+    return [];
+  }
+  const contentLimit = safeArrayScanLimit(contentRelics, MAX_CONTENT_RELICS_SCAN);
+  if (contentLimit === 0) {
     return [];
   }
 
-  const defsById = new Map<string, RelicDef>();
-  for (let i = 0; i < content.relics.length; i += 1) {
-    const def = content.relics[i];
-    if (def != null && typeof def.id === 'string' && def.id.length > 0 && !defsById.has(def.id)) {
-      defsById.set(def.id, def);
+  const seenRelicIds = new Set<string>();
+  for (let i = 0; i < ownedLimit; i += 1) {
+    const relic = safeReadArrayElement(relics, i);
+    if (typeof relic !== 'object' || relic === null) {
+      continue;
     }
+    if (safeReadProp(relic, 'active') !== true) {
+      continue;
+    }
+    const relicId = safeReadProp(relic, 'id');
+    if (typeof relicId !== 'string' || relicId.length === 0 || seenRelicIds.has(relicId)) {
+      continue;
+    }
+    seenRelicIds.add(relicId);
   }
-  if (defsById.size === 0) {
+  if (seenRelicIds.size < 2) {
     return [];
   }
 
@@ -179,37 +278,37 @@ export function collectActiveRelicSynergies(
     burst: 0,
   };
 
-  const seenRelicIds = new Set<string>();
-  for (let i = 0; i < relics.length; i += 1) {
-    const relic = relics[i];
-    if (
-      relic == null ||
-      relic.active !== true ||
-      typeof relic.id !== 'string' ||
-      relic.id.length === 0 ||
-      seenRelicIds.has(relic.id)
-    ) {
+  const matchedIds = new Set<string>();
+  for (let i = 0; i < contentLimit; i += 1) {
+    const def = safeReadArrayElement(contentRelics, i);
+    if (typeof def !== 'object' || def === null) {
       continue;
     }
-    seenRelicIds.add(relic.id);
-
-    const def = defsById.get(relic.id);
-    if (def === undefined || !Array.isArray(def.synergyTags) || def.synergyTags.length === 0) {
+    const id = safeReadProp(def, 'id');
+    if (typeof id !== 'string' || id.length === 0 || !seenRelicIds.has(id) || matchedIds.has(id)) {
       continue;
     }
+    matchedIds.add(id);
 
-    const seenTagsOnRelic = new Set<string>();
-    for (let j = 0; j < def.synergyTags.length; j += 1) {
-      const rawTag = def.synergyTags[j];
-      if (
-        typeof rawTag !== 'string' ||
-        !SYNERGY_TAG_SET.has(rawTag) ||
-        seenTagsOnRelic.has(rawTag)
-      ) {
-        continue;
+    const rawTags = safeReadProp(def, 'synergyTags');
+    if (isSafeArray(rawTags)) {
+      const tagLimit = safeArrayScanLimit(rawTags, MAX_SYNERGY_TAGS_SCAN);
+      const seenTagsOnRelic = new Set<string>();
+      for (let j = 0; j < tagLimit; j += 1) {
+        const rawTag = safeReadArrayElement(rawTags, j);
+        if (
+          typeof rawTag !== 'string' ||
+          !SYNERGY_TAG_SET.has(rawTag) ||
+          seenTagsOnRelic.has(rawTag)
+        ) {
+          continue;
+        }
+        seenTagsOnRelic.add(rawTag);
+        counts[rawTag as RelicSynergyTag] += 1;
       }
-      seenTagsOnRelic.add(rawTag);
-      counts[rawTag as RelicSynergyTag] += 1;
+    }
+    if (matchedIds.size === seenRelicIds.size) {
+      break;
     }
   }
 
@@ -232,43 +331,74 @@ export function collectActiveRelicSynergies(
 }
 
 function resolveTrialKindCopy(kind: string): TrialKindCopy {
-  if (Object.prototype.hasOwnProperty.call(TRIAL_KIND_COPY, kind)) {
+  if (typeof kind === 'string' && Object.prototype.hasOwnProperty.call(TRIAL_KIND_COPY, kind)) {
     return TRIAL_KIND_COPY[kind as EliteTrialKind];
   }
   return TRIAL_KIND_COPY.iron_gauntlet;
 }
 
 function resolveRewardKindCopy(rewardKind: string): RewardKindCopy {
-  if (Object.prototype.hasOwnProperty.call(REWARD_KIND_COPY, rewardKind)) {
+  if (
+    typeof rewardKind === 'string' &&
+    Object.prototype.hasOwnProperty.call(REWARD_KIND_COPY, rewardKind)
+  ) {
     return REWARD_KIND_COPY[rewardKind as EliteTrialRewardKind];
   }
   return REWARD_KIND_COPY.rare_relic;
 }
 
 function resolveSynergyTagCopy(tag: string): SynergyTagCopy | null {
-  if (Object.prototype.hasOwnProperty.call(SYNERGY_TAG_COPY, tag)) {
+  if (typeof tag === 'string' && Object.prototype.hasOwnProperty.call(SYNERGY_TAG_COPY, tag)) {
     return SYNERGY_TAG_COPY[tag as RelicSynergyTag];
   }
   return null;
 }
 
-function resolvePendingEliteTrialNode(state: RunState | null | undefined): EliteTrialNode | null {
+interface ResolvedEliteTrialSnapshot {
+  readonly id: string;
+  readonly kind: string;
+  readonly rewardKind: string;
+}
+
+function resolvePendingEliteTrialNode(
+  state: RunState | null | undefined,
+): ResolvedEliteTrialSnapshot | null {
   if (
     state == null ||
-    state.phase !== 'explore' ||
-    state.eliteTrialMode !== true ||
-    typeof state.pendingEliteTrialId !== 'string'
+    safeReadProp(state, 'phase') !== 'explore' ||
+    safeReadProp(state, 'eliteTrialMode') !== true
   ) {
     return null;
   }
-  const id = state.pendingEliteTrialId.trim();
-  if (id.length === 0 || !Array.isArray(state.dungeon?.eliteTrials)) {
+  const rawPendingId = safeReadProp(state, 'pendingEliteTrialId');
+  if (typeof rawPendingId !== 'string') {
     return null;
   }
-  for (let i = 0; i < state.dungeon.eliteTrials.length; i += 1) {
-    const node = state.dungeon.eliteTrials[i];
-    if (node != null && node.id === id && node.resolved !== true) {
-      return node;
+  const id = rawPendingId.trim();
+  if (id.length === 0) {
+    return null;
+  }
+  const dungeon = safeReadProp(state, 'dungeon');
+  const eliteTrials = safeReadProp(dungeon, 'eliteTrials');
+  if (!isSafeArray(eliteTrials)) {
+    return null;
+  }
+  const limit = safeArrayScanLimit(eliteTrials, MAX_ELITE_TRIALS_SCAN);
+  for (let i = 0; i < limit; i += 1) {
+    const node = safeReadArrayElement(eliteTrials, i);
+    if (
+      typeof node === 'object' &&
+      node !== null &&
+      safeReadProp(node, 'id') === id &&
+      safeReadProp(node, 'resolved') !== true
+    ) {
+      const rawKind = safeReadProp(node, 'kind');
+      const rawRewardKind = safeReadProp(node, 'rewardKind');
+      return {
+        id,
+        kind: typeof rawKind === 'string' ? rawKind : 'iron_gauntlet',
+        rewardKind: typeof rawRewardKind === 'string' ? rawRewardKind : 'rare_relic',
+      };
     }
   }
   return null;
@@ -279,23 +409,36 @@ function buildRelicSig(
   content: ContentPack | null | undefined,
   hidden: boolean,
 ): string {
-  if (
-    hidden ||
-    state == null ||
-    content == null ||
-    state.relicSynergyMode !== true ||
-    state.phase === 'gameover' ||
-    state.phase === 'victory' ||
-    !Array.isArray(state.relics) ||
-    state.relics.length < 2
-  ) {
+  if (hidden || state == null || content == null) {
     return '';
   }
-  let sig = `${state.phase}:`;
-  for (let i = 0; i < state.relics.length; i += 1) {
-    const r = state.relics[i];
-    if (r != null && r.active === true && typeof r.id === 'string') {
-      sig += `${r.id},`;
+  if (safeReadProp(state, 'relicSynergyMode') !== true) {
+    return '';
+  }
+  const rawPhase = safeReadProp(state, 'phase');
+  if (typeof rawPhase !== 'string' || rawPhase === 'gameover' || rawPhase === 'victory') {
+    return '';
+  }
+  const relics = safeReadProp(state, 'relics');
+  if (!isSafeArray(relics)) {
+    return '';
+  }
+  const limit = safeArrayScanLimit(relics, MAX_OWNED_RELICS_SCAN);
+  if (limit < 2) {
+    return '';
+  }
+  let sig = `${rawPhase}:`;
+  for (let i = 0; i < limit; i += 1) {
+    const r = safeReadArrayElement(relics, i);
+    if (typeof r !== 'object' || r === null) {
+      continue;
+    }
+    if (safeReadProp(r, 'active') !== true) {
+      continue;
+    }
+    const id = safeReadProp(r, 'id');
+    if (typeof id === 'string') {
+      sig += `${id},`;
     }
   }
   return sig;
@@ -324,11 +467,14 @@ interface FocusableLike {
 }
 
 function isFocusableLike(value: unknown): value is FocusableLike {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    typeof (value as FocusableLike).focus === 'function'
-  );
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return typeof (value as FocusableLike).focus === 'function';
+  } catch {
+    return false;
+  }
 }
 
 function isDocumentRootElement(
@@ -338,14 +484,18 @@ function isDocumentRootElement(
   if (value === null || value === undefined) {
     return false;
   }
-  const docRef = ownerDoc ?? (typeof document !== 'undefined' ? document : null);
-  if (docRef === null) {
+  try {
+    const docRef = ownerDoc ?? (typeof document !== 'undefined' ? document : null);
+    if (docRef === null) {
+      return false;
+    }
+    return (
+      (docRef.body != null && value === docRef.body) ||
+      (docRef.documentElement != null && value === docRef.documentElement)
+    );
+  } catch {
     return false;
   }
-  return (
-    (docRef.body != null && value === docRef.body) ||
-    (docRef.documentElement != null && value === docRef.documentElement)
-  );
 }
 
 function isNodeInside(root: HTMLElement, target: unknown): boolean {
@@ -362,30 +512,55 @@ function isNodeInside(root: HTMLElement, target: unknown): boolean {
       // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
     }
   }
-  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let cur: unknown = safeReadProp(target, 'parentNode') ?? null;
   let depth = 0;
   while (cur !== null && cur !== undefined && depth < 64) {
     if (cur === root) {
       return true;
     }
-    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    cur = safeReadProp(cur, 'parentNode') ?? null;
     depth += 1;
   }
   return false;
+}
+
+function safeReadActiveElement(
+  ownerDoc: { readonly activeElement?: unknown } | null | undefined,
+): unknown {
+  if (ownerDoc == null) {
+    return null;
+  }
+  try {
+    return ownerDoc.activeElement ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function captureShouldRestoreFocusBeforeCloseHelper(
+  ownerDoc: { readonly activeElement?: unknown; readonly body?: unknown; readonly documentElement?: unknown },
+  backdrop: HTMLElement,
+): boolean {
+  const active = safeReadActiveElement(ownerDoc);
+  return active === null || isDocumentRootElement(active, ownerDoc) || isNodeInside(backdrop, active);
 }
 
 function focusElementSafely(
   target: unknown,
   ownerDoc?: { readonly activeElement?: unknown } | null,
 ): boolean {
-  if (!isFocusableLike(target) || typeof target.focus !== 'function') {
+  if (!isFocusableLike(target)) {
     return false;
   }
-  if (target.isConnected === false) {
-    return false;
-  }
-  const docRef = ownerDoc ?? (typeof document !== 'undefined' ? document : null);
-  if (docRef !== null && docRef.activeElement === target) {
+  try {
+    if (typeof target.focus !== 'function' || target.isConnected === false) {
+      return false;
+    }
+    const docRef = ownerDoc ?? (typeof document !== 'undefined' ? document : null);
+    if (docRef !== null && docRef.activeElement === target) {
+      return false;
+    }
+  } catch {
     return false;
   }
   try {
@@ -405,9 +580,16 @@ export function mountEliteTrialAndSynergyOverlay(
   container: HTMLElement,
   callbacks: EliteTrialAndSynergyOverlayCallbacks,
 ): EliteTrialAndSynergyOverlayController {
-  const doc = container.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
-  const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null);
-  if (doc === null || typeof doc.createElement !== 'function') {
+  let doc: Document | null = null;
+  let win: Window | null = null;
+  try {
+    doc = container?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+    win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+  } catch {
+    doc = null;
+    win = null;
+  }
+  if (container == null || doc === null || typeof doc.createElement !== 'function') {
     return {
       update: () => {},
       isEliteTrialOpen: () => false,
@@ -503,12 +685,11 @@ export function mountEliteTrialAndSynergyOverlay(
     'align-items:flex-end;pointer-events:none;max-width:340px;' +
     'font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;';
 
-  container.appendChild(backdrop);
-  container.appendChild(synergyHost);
-
   let openTrialSig = '';
   let synergySig = '';
   let keyListenerAttached = false;
+  let acceptListenerAttached = false;
+  let leaveListenerAttached = false;
   let previouslyFocused: FocusableLike | null = null;
   let destroyed = false;
 
@@ -522,10 +703,8 @@ export function mountEliteTrialAndSynergyOverlay(
     callbacks.onChooseEliteTrial(choice);
   };
 
-  const captureShouldRestoreFocusBeforeClose = (): boolean => {
-    const active: unknown = doc.activeElement ?? null;
-    return active === null || isDocumentRootElement(active, doc) || isNodeInside(backdrop, active);
-  };
+  const captureShouldRestoreFocusBeforeClose = (): boolean =>
+    captureShouldRestoreFocusBeforeCloseHelper(doc, backdrop);
 
   const restoreFocus = (shouldRestore: boolean): void => {
     const prev = previouslyFocused;
@@ -541,8 +720,54 @@ export function mountEliteTrialAndSynergyOverlay(
 
   const onAcceptClick = (): void => choose('accept');
   const onLeaveClick = (): void => choose('leave');
-  acceptBtn.addEventListener('click', onAcceptClick);
-  leaveBtn.addEventListener('click', onLeaveClick);
+
+  let backdropAppended = false;
+  let synergyHostAppended = false;
+  try {
+    container.appendChild(backdrop);
+    backdropAppended = true;
+    container.appendChild(synergyHost);
+    synergyHostAppended = true;
+    if (typeof acceptBtn.addEventListener === 'function') {
+      acceptBtn.addEventListener('click', onAcceptClick);
+      acceptListenerAttached = true;
+    }
+    if (typeof leaveBtn.addEventListener === 'function') {
+      leaveBtn.addEventListener('click', onLeaveClick);
+      leaveListenerAttached = true;
+    }
+  } catch (err) {
+    destroyed = true;
+    if (leaveListenerAttached) {
+      leaveListenerAttached = false;
+      try {
+        if (typeof leaveBtn.removeEventListener === 'function') {
+          leaveBtn.removeEventListener('click', onLeaveClick);
+        }
+      } catch {
+        // Continue rollback cleanup.
+      }
+    }
+    if (acceptListenerAttached) {
+      acceptListenerAttached = false;
+      try {
+        if (typeof acceptBtn.removeEventListener === 'function') {
+          acceptBtn.removeEventListener('click', onAcceptClick);
+        }
+      } catch {
+        // Continue rollback cleanup.
+      }
+    }
+    if (synergyHostAppended) {
+      synergyHostAppended = false;
+      detachNodeSafely(synergyHost, container);
+    }
+    if (backdropAppended) {
+      backdropAppended = false;
+      detachNodeSafely(backdrop, container);
+    }
+    throw err;
+  }
 
   const onKeyDown = (event: KeyboardEvent): void => {
     if (destroyed || openTrialSig.length === 0) {
@@ -572,7 +797,7 @@ export function mountEliteTrialAndSynergyOverlay(
     if (code === 'Tab' || key === 'tab') {
       consumeEvent();
       if (!event.repeat) {
-        const activeEl = doc.activeElement;
+        const activeEl = safeReadActiveElement(doc);
         if (event.shiftKey) {
           focusElementSafely(activeEl === acceptBtn ? leaveBtn : acceptBtn, doc);
         } else {
@@ -585,7 +810,7 @@ export function mountEliteTrialAndSynergyOverlay(
     if (code === 'Enter' || code === 'NumpadEnter' || key === 'enter') {
       consumeEvent();
       if (!event.repeat) {
-        const onLeave = doc.activeElement === leaveBtn || event.target === leaveBtn;
+        const onLeave = safeReadActiveElement(doc) === leaveBtn || event.target === leaveBtn;
         choose(onLeave ? 'leave' : 'accept');
       }
       return;
@@ -622,15 +847,23 @@ export function mountEliteTrialAndSynergyOverlay(
       return;
     }
     if (wantAttached) {
-      if (typeof win.addEventListener === 'function') {
-        win.addEventListener('keydown', onKeyDown, true);
-        keyListenerAttached = true;
+      try {
+        if (typeof win.addEventListener === 'function') {
+          win.addEventListener('keydown', onKeyDown, true);
+          keyListenerAttached = true;
+        }
+      } catch {
+        keyListenerAttached = false;
       }
     } else {
-      if (typeof win.removeEventListener === 'function') {
-        win.removeEventListener('keydown', onKeyDown, true);
-      }
       keyListenerAttached = false;
+      try {
+        if (typeof win.removeEventListener === 'function') {
+          win.removeEventListener('keydown', onKeyDown, true);
+        }
+      } catch {
+        // Ignore restricted window teardown errors.
+      }
     }
   };
 
@@ -642,9 +875,14 @@ export function mountEliteTrialAndSynergyOverlay(
 
       // A. Elite Trial choice modal
       const pendingNode = hidden ? null : resolvePendingEliteTrialNode(state);
+      const rawFloor = safeReadProp(state, 'floor');
+      const floorNum =
+        typeof rawFloor === 'number' && Number.isFinite(rawFloor)
+          ? Math.max(1, Math.floor(rawFloor))
+          : 1;
       const nextTrialSig =
         pendingNode !== null
-          ? `${state?.floor ?? 1}|${pendingNode.id}|${pendingNode.kind}|${pendingNode.rewardKind}`
+          ? `${floorNum}|${pendingNode.id}|${pendingNode.kind}|${pendingNode.rewardKind}`
           : '';
       if (nextTrialSig !== openTrialSig) {
         const wasOpen = openTrialSig.length > 0;
@@ -660,7 +898,7 @@ export function mountEliteTrialAndSynergyOverlay(
           }
         } else {
           if (!wasOpen) {
-            const activeEl: unknown = doc.activeElement ?? null;
+            const activeEl = safeReadActiveElement(doc);
             previouslyFocused =
               isFocusableLike(activeEl) &&
               !isDocumentRootElement(activeEl, doc) &&
@@ -672,11 +910,6 @@ export function mountEliteTrialAndSynergyOverlay(
           }
           const kindCopy = resolveTrialKindCopy(pendingNode.kind);
           const rewardCopy = resolveRewardKindCopy(pendingNode.rewardKind);
-          const rawFloor = state?.floor;
-          const floorNum =
-            typeof rawFloor === 'number' && Number.isFinite(rawFloor)
-              ? Math.max(1, Math.floor(rawFloor))
-              : 1;
           kicker.textContent = `第 ${floorNum} 层 · ${kindCopy.subtitle}`;
           kicker.style.borderColor = kindCopy.accentColor;
           card.style.borderColor = kindCopy.accentColor;
@@ -703,13 +936,17 @@ export function mountEliteTrialAndSynergyOverlay(
           synergyHost.setAttribute('data-relic-synergy-hud', 'empty');
           synergyHost.textContent = '';
         } else {
-          const activeTiers = collectActiveRelicSynergies(state.relics, content);
+          const rawRelics = safeReadProp(state, 'relics');
+          const activeTiers = collectActiveRelicSynergies(
+            rawRelics as readonly RelicInstance[],
+            content,
+          );
           if (activeTiers.length === 0) {
             synergyHost.style.display = 'none';
             synergyHost.setAttribute('data-relic-synergy-hud', 'empty');
             synergyHost.textContent = '';
           } else {
-            if (state.phase === 'battle') {
+            if (safeReadProp(state, 'phase') === 'battle') {
               synergyHost.style.top = '62px';
               synergyHost.style.bottom = 'auto';
             } else {
@@ -767,30 +1004,50 @@ export function mountEliteTrialAndSynergyOverlay(
         return;
       }
       const wasOpen = openTrialSig.length > 0;
-      const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
-      destroyed = true;
-      openTrialSig = '';
-      synergySig = '';
-      backdrop.hidden = true;
-      syncKeyListener(false);
-      if (typeof acceptBtn.removeEventListener === 'function') {
-        acceptBtn.removeEventListener('click', onAcceptClick);
-      }
-      if (typeof leaveBtn.removeEventListener === 'function') {
-        leaveBtn.removeEventListener('click', onLeaveClick);
-      }
-      if (typeof backdrop.remove === 'function') {
-        backdrop.remove();
-      } else if (backdrop.parentNode != null && typeof backdrop.parentNode.removeChild === 'function') {
-        backdrop.parentNode.removeChild(backdrop);
-      }
-      if (typeof synergyHost.remove === 'function') {
-        synergyHost.remove();
-      } else if (synergyHost.parentNode != null && typeof synergyHost.parentNode.removeChild === 'function') {
-        synergyHost.parentNode.removeChild(synergyHost);
+      let shouldRestore = false;
+      try {
+        shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
+      } catch {
+        shouldRestore = false;
+      } finally {
+        destroyed = true;
+        openTrialSig = '';
+        synergySig = '';
+        try {
+          backdrop.hidden = true;
+        } catch {
+          // Ignore throwing backdrop.hidden setter on restricted stubs.
+        }
+        syncKeyListener(false);
+        if (acceptListenerAttached) {
+          acceptListenerAttached = false;
+          try {
+            if (typeof acceptBtn.removeEventListener === 'function') {
+              acceptBtn.removeEventListener('click', onAcceptClick);
+            }
+          } catch {
+            // Continue detaching remaining listeners and nodes.
+          }
+        }
+        if (leaveListenerAttached) {
+          leaveListenerAttached = false;
+          try {
+            if (typeof leaveBtn.removeEventListener === 'function') {
+              leaveBtn.removeEventListener('click', onLeaveClick);
+            }
+          } catch {
+            // Continue detaching remaining nodes.
+          }
+        }
+        detachNodeSafely(backdrop, container);
+        detachNodeSafely(synergyHost, container);
       }
       if (wasOpen) {
-        restoreFocus(shouldRestore);
+        try {
+          restoreFocus(shouldRestore);
+        } catch {
+          previouslyFocused = null;
+        }
       } else {
         previouslyFocused = null;
       }
