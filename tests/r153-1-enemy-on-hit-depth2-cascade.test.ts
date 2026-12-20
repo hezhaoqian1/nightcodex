@@ -1582,3 +1582,615 @@ describe('[R153-1][P1] Boundary & hostile input hardening (dead bench, sparse 10
     expect(parseSinglePreviewDamage(summary)).toBeGreaterThan(0);
   });
 });
+
+describe('Round-2 Audit [P1-1]..[P1-4] & [P2-1] closure (e1cc40d2 R1 findings)', () => {
+  it('[P1-1] switch-out pending_echo depth-1 on_break blocks illegal depth-3 enemy on_break heal matching step()', () => {
+    const p0OnBreakDmg: SkillDef = {
+      id: 'test_r153_r2_p0_on_break',
+      name: '破盾震击',
+      description: '破盾后追加伤害',
+      element: 'water',
+      clan: 'echo',
+      trigger: 'on_break',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 30,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 30 }],
+    };
+    const p1WeakStrike: SkillDef = {
+      id: 'test_r153_r2_p1_weak_strike',
+      name: '弱击',
+      description: '伤害并施加2层虚弱',
+      element: 'water',
+      clan: 'corrode',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 50,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'damage', power: 50 },
+        { kind: 'apply_status', target: 'target', statusId: 'weakness', stacks: 2 },
+      ],
+    };
+    const enemyStripOnHit: SkillDef = {
+      id: 'test_r153_r2_e0_on_hit_strip',
+      name: '卸盾反制',
+      description: '受击时削减攻方护盾',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'strip_shield',
+      power: 30,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'strip_shield', power: 30 }],
+    };
+    const enemyHealOnBreak: SkillDef = {
+      id: 'test_r153_r2_e0_on_break_heal',
+      name: '破盾愈体',
+      description: '破盾后恢复80气血',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'on_break',
+      target: 'self',
+      effect: 'heal',
+      power: 80,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'heal', power: 80 }],
+    };
+    const enemyPassiveGuard: SkillDef = {
+      id: 'test_r153_r2_e0_guard',
+      name: '静守',
+      description: '仅获1点护盾',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'self',
+      effect: 'shield',
+      power: 1,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'shield', power: 1 }],
+    };
+    const pack = withSkills([
+      p0OnBreakDmg,
+      p1WeakStrike,
+      enemyStripOnHit,
+      enemyHealOnBreak,
+      enemyPassiveGuard,
+    ]);
+
+    const p0 = makeUnit({
+      uid: 'p0_r2_p11',
+      speciesId: 'echo_eave',
+      element: 'water',
+      clan: 'echo',
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      shield: 5,
+      atk: 26,
+      def: 10,
+      spd: 25,
+      statuses: [{ id: 'pending_echo', stacks: 20, duration: 2 }],
+      skillIds: [enemyPassiveGuard.id, p0OnBreakDmg.id],
+    });
+    const p1 = makeUnit({
+      uid: 'p1_r2_p11',
+      speciesId: 'corrode_moss',
+      element: 'water',
+      clan: 'corrode',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      atk: 26,
+      def: 10,
+      spd: 25,
+      skillIds: [p1WeakStrike.id],
+    });
+    const foe = makeUnit({
+      uid: 'e0_r2_p11',
+      speciesId: 'seal_stele',
+      element: 'water',
+      clan: 'seal',
+      row: 'front',
+      hp: 60,
+      maxHp: 200,
+      shield: 10,
+      atk: 16,
+      def: 10,
+      spd: 5,
+      skillIds: [enemyPassiveGuard.id, enemyStripOnHit.id, enemyHealOnBreak.id],
+    });
+    const run = makeBattleRun({
+      members: [p0, p1],
+      activeIndex: 0,
+      enemies: [foe],
+      content: pack,
+    });
+    // Ensure foe is not already pacted in codex so pactSetupHint evaluates switch candidate
+    const unpactedRun: RunState = {
+      ...run,
+      codex: { ...run.codex, entries: {} },
+    };
+
+    // Real step(): switch_active(1) discharges pending_echo -> breaks foe shield -> p0 on_break (depth 1)
+    // -> e0 on_hit strip_shield (depth 2) breaks p0 shield -> depth-3 e0 on_break heal BLOCKED!
+    // Then p1 casts 弱击 and kills foe -> phase returns to 'explore' (cannot set up pact!).
+    const afterSwitch = step(unpactedRun, { type: 'switch_active', memberIndex: 1 }, pack);
+    expect(afterSwitch.phase).toBe('battle');
+    expect(afterSwitch.battle!.enemies[0]!.hp).toBeLessThan(35);
+    const afterCast = step(afterSwitch, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    expect(afterCast.phase).toBe('explore');
+
+    const vm = projectRunStateToViewModel(unpactedRun, { content: pack });
+    expect(vm.battle!.binding!.pactSetupHint).toBeNull();
+  });
+
+  it('[P1-2] computePactSetupHint passes post-switch row-synced simParty (no dead outgoing ally or stale front-row on_hit false pactSetupHint)', () => {
+    const allyGuard: SkillDef = {
+      id: 'test_r153_r2_p12_guard',
+      name: '静守微壁',
+      description: '获1盾',
+      element: 'water',
+      clan: 'echo',
+      trigger: 'active',
+      target: 'self',
+      effect: 'shield',
+      power: 1,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'shield', power: 1 }],
+    };
+    const p0OnHitWeak3: SkillDef = {
+      id: 'test_r153_r2_p12_on_hit_weak3',
+      name: '受击施弱',
+      description: '受击时对敌施加3层虚弱',
+      element: 'water',
+      clan: 'echo',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'apply_status',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'apply_status', target: 'target', statusId: 'weakness', stacks: 3 }],
+    };
+    const p1FlatStrike: SkillDef = {
+      id: 'test_r153_r2_p12_flat',
+      name: '平击',
+      description: '普通攻击',
+      element: 'water',
+      clan: 'echo',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 20,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 20 }],
+    };
+    const enemyAoe8: SkillDef = {
+      id: 'test_r153_r2_p12_aoe8',
+      name: '全体震反',
+      description: '受击时全体反击',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'on_hit',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 8,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 8 }],
+    };
+    const enemyAoe16: SkillDef = {
+      ...enemyAoe8,
+      id: 'test_r153_r2_p12_aoe16',
+      element: 'water',
+      power: 16,
+      effects: [{ kind: 'damage', power: 16 }],
+    };
+    const pack = withSkills([allyGuard, p0OnHitWeak3, p1FlatStrike, enemyAoe8, enemyAoe16]);
+
+    // Repro 2A: outgoing p0 dies to corrode EOT during switch turn -> cannot counter-apply weakness on next turn!
+    const p0Dying = makeUnit({
+      uid: 'p0_r2_2a',
+      speciesId: 'corrode_moss',
+      element: 'water',
+      clan: 'corrode',
+      row: 'front',
+      hp: 20,
+      maxHp: 200,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 20,
+      statuses: [{ id: 'corrode', stacks: 10, duration: 3 }],
+      skillIds: [allyGuard.id, p0OnHitWeak3.id],
+    });
+    const p1A = makeUnit({
+      uid: 'p1_r2_2a',
+      speciesId: 'echo_eave',
+      element: 'water',
+      clan: 'echo',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 20,
+      skillIds: [p1FlatStrike.id],
+    });
+    const foeA = makeUnit({
+      uid: 'e0_r2_2a',
+      speciesId: 'seal_stele',
+      element: 'water',
+      clan: 'seal',
+      row: 'front',
+      hp: 300,
+      maxHp: 300,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 5,
+      skillIds: [allyGuard.id, enemyAoe8.id],
+    });
+    const base2A = makeBattleRun({ members: [p0Dying, p1A], activeIndex: 0, enemies: [foeA], content: pack });
+    const run2A: RunState = {
+      ...base2A,
+      codex: { ...base2A.codex, entries: {} },
+    };
+    const sw2A = step(run2A, { type: 'switch_active', memberIndex: 1 }, pack);
+    expect(sw2A.party.members[0]!.hp).toBe(0);
+    const cast2A = step(sw2A, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    expect(cast2A.battle!.enemies[0]!.weakness).toBe(0);
+    expect(projectRunStateToViewModel(run2A, { content: pack }).battle!.binding!.pactSetupHint).toBeNull();
+
+    // Repro 2B: outgoing p0 moves from 'front' -> 'back' (6000 bp mitigation), so shield=14 absorbs enemyAoe16 completely!
+    const p0BackShield = makeUnit({
+      uid: 'p0_r2_2b',
+      speciesId: 'corrode_moss',
+      element: 'water',
+      clan: 'corrode',
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      shield: 14,
+      atk: 20,
+      def: 10,
+      spd: 20,
+      skillIds: [allyGuard.id, p0OnHitWeak3.id],
+    });
+    const foeB = makeUnit({
+      uid: 'e0_r2_2b',
+      speciesId: 'seal_stele',
+      element: 'water',
+      clan: 'seal',
+      row: 'front',
+      hp: 300,
+      maxHp: 300,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 5,
+      skillIds: [allyGuard.id, enemyAoe16.id],
+    });
+    const base2B = makeBattleRun({ members: [p0BackShield, p1A], activeIndex: 0, enemies: [foeB], content: pack });
+    const run2B: RunState = {
+      ...base2B,
+      codex: { ...base2B.codex, entries: {} },
+    };
+    const sw2B = step(run2B, { type: 'switch_active', memberIndex: 1 }, pack);
+    expect(sw2B.party.members[0]!.row).toBe('back');
+    const cast2B = step(sw2B, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    expect(cast2B.battle!.enemies[0]!.weakness).toBe(0);
+    expect(projectRunStateToViewModel(run2B, { content: pack }).battle!.binding!.pactSetupHint).toBeNull();
+  });
+
+  it('[P1-3] simulateUnitPassivesForTrigger threads row-synced partyMembers so on_enter -> enemy enemy_all on_hit -> bench on_hit KO suppresses false pactSetupHint', () => {
+    const allyGuard: SkillDef = {
+      id: 'test_r153_r2_p13_guard',
+      name: '静守',
+      description: '获1盾',
+      element: 'water',
+      clan: 'ember',
+      trigger: 'active',
+      target: 'self',
+      effect: 'shield',
+      power: 1,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'shield', power: 1 }],
+    };
+    const p0MassiveOnHit: SkillDef = {
+      id: 'test_r153_r2_p13_p0_on_hit',
+      name: '烈焰绝反',
+      description: '受击时高额反击',
+      element: 'fire',
+      clan: 'ember',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 250,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 250 }],
+    };
+    const p1OnEnterDmg: SkillDef = {
+      id: 'test_r153_r2_p13_p1_on_enter',
+      name: '入场突袭',
+      description: '入场打击敌方',
+      element: 'water',
+      clan: 'corrode',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 25,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 25 }],
+    };
+    const p1ApplyWeak: SkillDef = {
+      id: 'test_r153_r2_p13_p1_weak',
+      name: '施弱',
+      description: '施加2层虚弱',
+      element: 'water',
+      clan: 'corrode',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'apply_status',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'apply_status', target: 'target', statusId: 'weakness', stacks: 2 }],
+    };
+    const enemyAoe18: SkillDef = {
+      id: 'test_r153_r2_p13_e0_aoe',
+      name: '全场反浪',
+      description: '受击时全体反击',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'on_hit',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 18,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 18 }],
+    };
+    const pack = withSkills([allyGuard, p0MassiveOnHit, p1OnEnterDmg, p1ApplyWeak, enemyAoe18]);
+
+    const p0 = makeUnit({
+      uid: 'p0_r2_p13',
+      speciesId: 'ember_candle',
+      element: 'fire',
+      clan: 'ember',
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      atk: 30,
+      def: 10,
+      spd: 20,
+      skillIds: [allyGuard.id, p0MassiveOnHit.id],
+    });
+    const p1 = makeUnit({
+      uid: 'p1_r2_p13',
+      speciesId: 'corrode_moss',
+      element: 'water',
+      clan: 'corrode',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      atk: 26,
+      def: 10,
+      spd: 20,
+      skillIds: [p1ApplyWeak.id, p1OnEnterDmg.id],
+    });
+    const foe = makeUnit({
+      uid: 'e0_r2_p13',
+      speciesId: 'seal_stele',
+      element: 'water',
+      clan: 'seal',
+      row: 'front',
+      hp: 150,
+      maxHp: 300,
+      shield: 0,
+      atk: 22,
+      def: 10,
+      spd: 5,
+      skillIds: [allyGuard.id, enemyAoe18.id],
+    });
+    const base13 = makeBattleRun({ members: [p0, p1], activeIndex: 0, enemies: [foe], content: pack });
+    const run: RunState = {
+      ...base13,
+      codex: { ...base13.codex, entries: {} },
+    };
+
+    // Real step(): switch_active(1) fires p1 on_enter -> e0 on_hit enemy_all -> bench p0 on_hit KOs e0!
+    const afterSwitch = step(run, { type: 'switch_active', memberIndex: 1 }, pack);
+    expect(afterSwitch.phase).toBe('explore');
+
+    const vm = projectRunStateToViewModel(run, { content: pack });
+    expect(vm.battle!.binding!.pactSetupHint).toBeNull();
+  });
+
+  it('[P1-4] survives throwing party.members.length Proxy and hostile bench on_hit SkillDef Proxy without crashing', () => {
+    const enemyAoe: SkillDef = {
+      id: 'test_r153_r2_p14_aoe',
+      name: '全反',
+      description: '全体反击',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'on_hit',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 16,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 16 }],
+    };
+    const activeStrike: SkillDef = {
+      id: 'test_r153_r2_p14_strike',
+      name: '正击',
+      description: '攻击',
+      element: 'water',
+      clan: 'corrode',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 30,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 30 }],
+    };
+    const hostileBenchSkill = new Proxy(
+      {
+        id: 'test_r153_r2_p14_hostile_bench_sk',
+        name: '坏损反技',
+        description: '测试',
+        element: 'water',
+        clan: 'corrode',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 30,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'damage', power: 30 }],
+      } as SkillDef,
+      {
+        get(target, prop, receiver) {
+          if (prop === 'effects' || prop === 'cost') {
+            throw new Error(`BOOM_${String(prop)}`);
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    );
+    const pack = withSkills([enemyAoe, activeStrike, hostileBenchSkill]);
+    const active = makeUnit({
+      uid: 'p0_r2_p14',
+      speciesId: 'corrode_moss',
+      hp: 200,
+      maxHp: 200,
+      skillIds: [activeStrike.id],
+    });
+    const bench = makeUnit({
+      uid: 'p1_r2_p14',
+      speciesId: 'echo_eave',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      skillIds: [hostileBenchSkill.id],
+    });
+    const foe = makeUnit({
+      uid: 'e0_r2_p14',
+      speciesId: 'seal_stele',
+      hp: 240,
+      maxHp: 240,
+      skillIds: ['basic_strike', enemyAoe.id],
+    });
+    const baseRun = makeBattleRun({ members: [active, bench], activeIndex: 0, enemies: [foe], content: pack });
+
+    // 4a. Throwing party.members.length Proxy MUST NOT crash projectRunStateToViewModel
+    const throwingLengthMembers = new Proxy([active, bench], {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          throw new Error('BOOM_LENGTH');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(() =>
+      projectRunStateToViewModel(
+        { ...baseRun, party: { ...baseRun.party, members: throwingLengthMembers } },
+        { content: pack },
+      ),
+    ).not.toThrow();
+
+    // 4b. Hostile bench on_hit SkillDef Proxy MUST NOT crash computePactSetupHint or triggerSimBenchPlayerOnHit
+    expect(() =>
+      projectRunStateToViewModel({ ...baseRun, codex: { ...baseRun.codex, entries: {} } }, { content: pack }),
+    ).not.toThrow();
+  });
+
+  it('[P2-1] getBenchMemberSimCharge does not clamp negative finite bench charge up to 0 for charge: 0 passive gates', () => {
+    const activeStrike: SkillDef = {
+      id: 'test_r153_r2_p21_strike',
+      name: '正击',
+      description: '攻击',
+      element: 'water',
+      clan: 'corrode',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 30,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 30 }],
+    };
+    const enemyAoe: SkillDef = {
+      id: 'test_r153_r2_p21_aoe',
+      name: '全反',
+      description: '全体反击',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'on_hit',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 16,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 16 }],
+    };
+    const benchCharge0Counter: SkillDef = {
+      id: 'test_r153_r2_p21_bench_ch0',
+      name: '零能反击',
+      description: '需0能触发高伤反击',
+      element: 'water',
+      clan: 'corrode',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 60,
+      cost: { type: 'charge', amount: 0 },
+      effects: [{ kind: 'damage', power: 60 }],
+    };
+    const pack = withSkills([activeStrike, enemyAoe, benchCharge0Counter]);
+    const active = makeUnit({
+      uid: 'p0_r2_p21',
+      speciesId: 'corrode_moss',
+      hp: 200,
+      maxHp: 200,
+      atk: 24,
+      def: 10,
+      skillIds: [activeStrike.id],
+    });
+    const benchZero = makeUnit({
+      uid: 'p1_r2_p21',
+      speciesId: 'echo_eave',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      atk: 24,
+      def: 10,
+      charge: 0,
+      skillIds: [benchCharge0Counter.id],
+    });
+    const benchNeg = { ...benchZero, charge: -5 };
+    const foe = makeUnit({
+      uid: 'e0_r2_p21',
+      speciesId: 'seal_stele',
+      hp: 300,
+      maxHp: 300,
+      atk: 20,
+      def: 10,
+      skillIds: ['basic_strike', enemyAoe.id],
+    });
+
+    const vmZero = projectRunStateToViewModel(
+      makeBattleRun({ members: [active, benchZero], activeIndex: 0, enemies: [foe], content: pack }),
+      { content: pack },
+    );
+    const vmNeg = projectRunStateToViewModel(
+      makeBattleRun({ members: [active, benchNeg], activeIndex: 0, enemies: [foe], content: pack }),
+      { content: pack },
+    );
+    const dmgZero = parseSinglePreviewDamage(vmZero.battle!.activeSkills![0]!.impactPreview!.effectSummary);
+    const dmgNeg = parseSinglePreviewDamage(vmNeg.battle!.activeSkills![0]!.impactPreview!.effectSummary);
+    // charge = 0 satisfies charge: 0 (fires 60-power counter); negative finite charge (-5) fails -5 >= 0 (no counter)
+    expect(dmgZero).toBeGreaterThan(dmgNeg);
+  });
+});

@@ -1100,6 +1100,36 @@ function isSkillCostUnconditionallyImpossible(
 const MAX_SKILL_IDS_SCAN = 64;
 const MAX_TRIGGERED_ONCE_KEYS_SCAN = 256;
 const EMPTY_SKILL_IDS_VIEW: readonly string[] = Object.freeze([]);
+const EMPTY_CREATURE_ARRAY_VIEW: readonly CreatureInstance[] = Object.freeze([]);
+
+function readBoundedPartyScanLen(raw: unknown): number {
+  if (!isSafeArray(raw)) {
+    return 0;
+  }
+  let rawLen: unknown;
+  try {
+    rawLen = raw.length;
+  } catch {
+    return 0;
+  }
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+    return 0;
+  }
+  const safeLen = Math.floor(rawLen);
+  return safeLen < MAX_ENEMY_ON_HIT_PARTY_SCAN ? safeLen : MAX_ENEMY_ON_HIT_PARTY_SCAN;
+}
+
+function readSafePartyMembersSlice(state: RunState): readonly CreatureInstance[] {
+  const rawParty = readPropSafe(state, 'party');
+  if (!isNonArrayObjectSafe(rawParty)) {
+    return EMPTY_CREATURE_ARRAY_VIEW;
+  }
+  const rawMembers = readPropSafe(rawParty, 'members');
+  if (readBoundedPartyScanLen(rawMembers) === 0) {
+    return EMPTY_CREATURE_ARRAY_VIEW;
+  }
+  return rawMembers as readonly CreatureInstance[];
+}
 
 function resolveBoundedOnceKeysScanCount(raw: unknown): number {
   if (!isSafeArray(raw)) {
@@ -3095,6 +3125,7 @@ function simulateSkillImpact(
   bossState?: BossBattleState,
   partyMembers?: readonly CreatureInstance[],
   preTriggeredEnemyOnHitUids?: ReadonlySet<string>,
+  initialDepth = 0,
 ): SimulatedSkillImpact | undefined {
   if (livingEnemies.length === 0 || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return undefined;
@@ -3256,26 +3287,7 @@ function simulateSkillImpact(
     casterStatusesMut.set(statusId, stacks);
   };
 
-  const readPartyMembersScanLen = (): number => {
-    if (partyMembers === undefined) {
-      return 0;
-    }
-    let isArr = false;
-    let rawLen: unknown;
-    try {
-      if (Array.isArray(partyMembers)) {
-        isArr = true;
-        rawLen = partyMembers.length;
-      }
-    } catch {
-      return 0;
-    }
-    const safeLen =
-      isArr && typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
-        ? Math.floor(rawLen)
-        : 0;
-    return safeLen < MAX_ENEMY_ON_HIT_PARTY_SCAN ? safeLen : MAX_ENEMY_ON_HIT_PARTY_SCAN;
-  };
+  const readPartyMembersScanLen = (): number => readBoundedPartyScanLen(partyMembers);
   const readPartyMemberAtSafe = (pi: number): Record<string, unknown> | undefined => {
     if (partyMembers === undefined) {
       return undefined;
@@ -3348,9 +3360,11 @@ function simulateSkillImpact(
     } catch {
       return -1;
     }
-    return typeof rawCharge === 'number' && Number.isFinite(rawCharge)
-      ? Math.max(0, Math.min(MAX_SAFE_STAT_VIEW, Math.floor(rawCharge)))
-      : -1;
+    if (typeof rawCharge !== 'number' || !Number.isFinite(rawCharge)) {
+      return -1;
+    }
+    const floored = Math.floor(rawCharge);
+    return floored < 0 ? -1 : Math.min(MAX_SAFE_STAT_VIEW, floored);
   };
   const setBenchMemberSimCharge = (member: Record<string, unknown>, nextCharge: number): void => {
     if (benchChargeOverrides === null) {
@@ -4095,16 +4109,31 @@ function simulateSkillImpact(
         continue;
       }
       const pDef = index.skillsById.get(pSid);
-      if (
-        pDef === undefined ||
-        pDef.trigger !== 'on_hit' ||
-        !Array.isArray(pDef.effects) ||
-        pDef.effects.length === 0
-      ) {
+      let pEffectsValid = false;
+      let pCost: ReturnType<typeof parseSkillCostSnapshot>;
+      let passiveTargets: readonly TargetPreviewSim[] = [];
+      let pDeferToDetonate = false;
+      try {
+        if (
+          pDef !== undefined &&
+          pDef.trigger === 'on_hit' &&
+          Array.isArray(pDef.effects) &&
+          pDef.effects.length > 0
+        ) {
+          pEffectsValid = true;
+          passiveTargets = resolvePassiveOnBreakTargetsView(allEnemySims, pDef, attackerEnemy);
+          pCost = parseSkillCostSnapshot(pDef.cost);
+          pDeferToDetonate =
+            pCost !== undefined &&
+            pCost.isRealStackCost &&
+            skillStacksConsumedByDetonateView(pDef, pCost);
+        }
+      } catch {
         continue;
       }
-      const passiveTargets = resolvePassiveOnBreakTargetsView(allEnemySims, pDef, attackerEnemy);
-      const pCost = parseSkillCostSnapshot(pDef.cost);
+      if (!pEffectsValid || pDef === undefined) {
+        continue;
+      }
       const pCostStatusId = pCost !== undefined && pCost.isRealStackCost ? pCost.statusId : '';
       const pIsRealStackCost = pCost !== undefined && pCost.isRealStackCost;
       let pHpCost = 0;
@@ -4136,7 +4165,6 @@ function simulateSkillImpact(
       }
 
       markBenchOnHitFired(benchMember, benchUid);
-      const pDeferToDetonate = pIsRealStackCost && skillStacksConsumedByDetonateView(pDef, pCost);
       if (
         pCost !== undefined &&
         (pCost.type === 'charge' || (pCost.type === 'stacks' && !pIsRealStackCost))
@@ -5931,7 +5959,7 @@ function simulateSkillImpact(
       targetSims,
       effects,
       attackerMods,
-      0,
+      initialDepth,
       true,
       topDetonateTracker,
     );
@@ -6127,7 +6155,7 @@ function simulateSkillImpact(
       }
       if (legacyBrokenTargets !== null) {
         for (let bi = 0; bi < legacyBrokenTargets.length; bi += 1) {
-          onSimShieldBreak(legacyBrokenTargets[bi]!, attackerMods, 0);
+          onSimShieldBreak(legacyBrokenTargets[bi]!, attackerMods, initialDepth);
         }
       }
       if (legacyAnyDamaged) {
@@ -6136,7 +6164,7 @@ function simulateSkillImpact(
           if (dt.onHitTriggerHp < 0) {
             dt.onHitTriggerHp = 0;
             if (dt.simHp > 0 && !dt.onHitFired) {
-              triggerSimEnemyOnHit(dt, 1);
+              triggerSimEnemyOnHit(dt, initialDepth + 1);
             }
           }
         }
@@ -18473,9 +18501,8 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   }
 
   // Ensure current party starters appear as bound entries in minimal M0 Codex even if codex.entries is empty.
-  const partyMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-  const codexPartyScanLen = Math.min(partyMembers.length, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const partyMembers = readSafePartyMembersSlice(state);
+  const codexPartyScanLen = readBoundedPartyScanLen(partyMembers);
   for (let pi = 0; pi < codexPartyScanLen; pi += 1) {
     let hasOwn = false;
     try {
@@ -24443,13 +24470,24 @@ function computeRelicAndAffixPactBonusBpView(
   index: ContentIndex,
   battle?: BattleState | null,
 ): number {
-  const safeMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const safeMembers = readSafePartyMembersSlice(state);
+  const safeMembersLen = readBoundedPartyScanLen(safeMembers);
   const activeIdx =
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
       ? state.party.activeIndex
       : -1;
-  const activeMember = safeMembers[activeIdx];
+  const activeMember =
+    Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < safeMembersLen
+      ? (() => {
+          try {
+            return Object.prototype.hasOwnProperty.call(safeMembers, activeIdx)
+              ? safeMembers[activeIdx]
+              : undefined;
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
   const synergyPactBonusBp = resolveActiveRelicSynergyBonuses(
     state.relics,
     index,
@@ -24572,17 +24610,24 @@ function collectRelicAndAffixPactBonusDetailsView(
     }
   }
 
-  const rawParty = state.party;
-  const rawMembers = isRecord(rawParty) ? rawParty.members : null;
-  const safeMembers = Array.isArray(rawMembers) ? rawMembers : null;
+  const safeMembers = readSafePartyMembersSlice(state);
+  const safeMembersLen = readBoundedPartyScanLen(safeMembers);
+  const rawParty = readPropSafe(state, 'party');
   const rawActiveIdx = isRecord(rawParty) ? rawParty.activeIndex : -1;
   const activeMember =
-    safeMembers !== null &&
     typeof rawActiveIdx === 'number' &&
     Number.isInteger(rawActiveIdx) &&
     rawActiveIdx >= 0 &&
-    rawActiveIdx < safeMembers.length
-      ? safeMembers[rawActiveIdx]
+    rawActiveIdx < safeMembersLen
+      ? (() => {
+          try {
+            return Object.prototype.hasOwnProperty.call(safeMembers, rawActiveIdx)
+              ? safeMembers[rawActiveIdx]
+              : undefined;
+          } catch {
+            return undefined;
+          }
+        })()
       : undefined;
   if (isRecord(activeMember)) {
     const rawHp = activeMember.hp;
@@ -25947,6 +25992,8 @@ function simulateUnitPassivesForTrigger(
   bossState?: BossBattleState,
   explicitTargetUid?: string,
   enemyOnHitTriggeredUids?: ReadonlySet<string>,
+  partyMembers?: readonly (CreatureInstance | null | undefined)[],
+  initialDepth = 0,
 ): PassiveTriggerSimResult {
   const rawCasterSkillIds = readPropSafe(caster, 'skillIds');
   const casterSkillScanCount = resolveBoundedSkillIdsScanCount(rawCasterSkillIds);
@@ -26064,8 +26111,9 @@ function simulateUnitPassivesForTrigger(
       curOnceKeys,
       relicSynergyMode,
       bossState,
-      undefined,
+      partyMembers as readonly CreatureInstance[] | undefined,
       curEnemyOnHitUids,
+      initialDepth,
     );
     if (sim === undefined) {
       continue;
@@ -26121,6 +26169,7 @@ function simulatePlayerPendingEchoDischarge(
   bossUid?: string,
   bossState?: BossBattleState,
   enemyOnHitTriggeredUids?: ReadonlySet<string>,
+  partyMembers?: readonly (CreatureInstance | null | undefined)[],
 ): {
   readonly caster: CreatureInstance;
   readonly livingEnemies: CreatureInstance[];
@@ -26267,8 +26316,9 @@ function simulatePlayerPendingEchoDischarge(
         curOnceKeys,
         relicSynergyMode,
         bossState,
-        undefined,
+        partyMembers as readonly CreatureInstance[] | undefined,
         curEnemyOnHitUids,
+        1,
       );
       if (breakSim === undefined) continue;
       if (breakSim.enemyOnHitFiredUids !== null) {
@@ -26310,6 +26360,7 @@ function simulateEndOfTurnOnEnemies(
   initialBattleEnemyCount?: number,
   initialBossSummonCount = 0,
   enemyOnHitTriggeredUids?: ReadonlySet<string>,
+  partyMembers?: readonly (CreatureInstance | null | undefined)[],
 ): {
   readonly caster: CreatureInstance;
   readonly livingEnemies: readonly CreatureInstance[];
@@ -26384,6 +26435,8 @@ function simulateEndOfTurnOnEnemies(
       curBossState,
       undefined,
       curEnemyOnHitUids,
+      partyMembers,
+      0,
     );
     curCaster = eotPassives.caster;
     curEnemies = eotPassives.livingEnemies;
@@ -26411,6 +26464,7 @@ function simulateEndOfTurnOnEnemies(
       bossUid,
       curBossState,
       curEnemyOnHitUids,
+      partyMembers,
     );
     curCaster = echoRes.caster;
     curEnemies = echoRes.livingEnemies;
@@ -26903,12 +26957,53 @@ function applyBossUltimateForPactHint(
 
 const EMPTY_NUMBER_SET_VIEW: ReadonlySet<number> = new Set<number>();
 
+function syncSimPartyRowsForPactHint(
+  party: readonly (CreatureInstance | null | undefined)[],
+  frontIdx: number,
+  index: ContentIndex,
+): readonly (CreatureInstance | null | undefined)[] {
+  let changed = false;
+  for (let i = 0; i < party.length; i += 1) {
+    const m = party[i];
+    if (!isNonArrayObjectSafe(m)) continue;
+    const expectedRow: BattleRow = i === frontIdx ? 'front' : 'back';
+    if (readPropSafe(m, 'row') !== expectedRow) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) {
+    return party;
+  }
+  return party.map((m, i) => {
+    if (!isNonArrayObjectSafe(m)) return m;
+    const expectedRow: BattleRow = i === frontIdx ? 'front' : 'back';
+    if (readPropSafe(m, 'row') === expectedRow) {
+      return m;
+    }
+    try {
+      return cloneCreatureWithSafeMaxCharge(
+        m as CreatureInstance,
+        index,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        expectedRow,
+      );
+    } catch {
+      return m;
+    }
+  });
+}
+
 function countLivingSameClanMembers(
   members: readonly (CreatureInstance | null | undefined)[],
   targetClan: Clan,
 ): number {
   let count = 0;
-  const scanLen = Math.min(members.length, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const scanLen = readBoundedPartyScanLen(members);
   for (let i = 0; i < scanLen; i += 1) {
     let hasOwn = false;
     try {
@@ -27330,6 +27425,8 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
       curBossState,
       params.bossUid,
       curEnemyOnHitUids,
+      curParty,
+      1,
     );
     curEnemies = onHitRes.livingEnemies;
     curOnceKeys = onHitRes.triggeredOnceKeys;
@@ -27541,17 +27638,27 @@ function computePactSetupHint(
     return null;
   }
 
-  const safePartyMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const safePartyMembers = readSafePartyMembersSlice(state);
   const activeIndex =
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
       ? state.party.activeIndex
       : -1;
-  const activeMember = activeIndex >= 0 ? safePartyMembers[activeIndex] : undefined;
+  const safePartyScanLen = readBoundedPartyScanLen(safePartyMembers);
+  const activeMember =
+    activeIndex >= 0 && activeIndex < safePartyScanLen
+      ? (() => {
+          try {
+            return Object.prototype.hasOwnProperty.call(safePartyMembers, activeIndex)
+              ? safePartyMembers[activeIndex]
+              : undefined;
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
   const activeAllyLiving =
-    isRecord(activeMember) && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
+    isNonArrayObjectSafe(activeMember) && isLivingHp(readPropSafe(activeMember, 'hp'));
   let partyHasOnHitPassive = false;
-  const safePartyScanLen = Math.min(safePartyMembers.length, MAX_ENEMY_ON_HIT_PARTY_SCAN);
   for (let i = 0; i < safePartyScanLen; i += 1) {
     let hasOwn = false;
     try {
@@ -27579,12 +27686,17 @@ function computePactSetupHint(
       const sid = readSkillIdAtSafe(pmSkillArr, si);
       if (sid === undefined) continue;
       const pDef = index.skillsById.get(sid);
-      if (
-        pDef !== undefined &&
-        pDef.trigger === 'on_hit' &&
-        Array.isArray(pDef.effects) &&
-        pDef.effects.length > 0
-      ) {
+      let isValidOnHit = false;
+      try {
+        isValidOnHit =
+          pDef !== undefined &&
+          pDef.trigger === 'on_hit' &&
+          Array.isArray(pDef.effects) &&
+          pDef.effects.length > 0;
+      } catch {
+        isValidOnHit = false;
+      }
+      if (isValidOnHit) {
         partyHasOnHitPassive = true;
         break;
       }
@@ -27727,6 +27839,8 @@ function computePactSetupHint(
         state.relicSynergyMode,
         bossUidForHint,
         battleBossState,
+        undefined,
+        safePartyMembers,
       );
       afterOutgoingSwitchEchoEnemies = switchOutEchoRes.livingEnemies;
       afterOutgoingSwitchOnceKeys = switchOutEchoRes.triggeredOnceKeys;
@@ -27847,20 +27961,35 @@ function computePactSetupHint(
     let simTriggeredOnceKeys: ReadonlySet<string> = turnAdvance
       ? afterOutgoingSwitchOnceKeys
       : baseTriggeredOnceKeys;
-    let simCaster: CreatureInstance = effectiveMember;
-    let simParty: readonly (CreatureInstance | null | undefined)[] =
-      safePartyMembers.length <= MAX_ENEMY_ON_HIT_PARTY_SCAN
-        ? safePartyMembers.map((m, idx) => (idx === memberIdx ? simCaster : m))
-        : Array.from({ length: safePartyScanLen }, (_, idx) => {
-            if (idx === memberIdx) return simCaster;
-            try {
-              return Object.prototype.hasOwnProperty.call(safePartyMembers, idx)
-                ? safePartyMembers[idx]
-                : undefined;
-            } catch {
-              return undefined;
-            }
-          });
+    let simCaster: CreatureInstance =
+      isBench && effectiveMember.row !== 'front'
+        ? cloneCreatureWithSafeMaxCharge(
+            effectiveMember,
+            index,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'front',
+          )
+        : effectiveMember;
+    let simParty: readonly (CreatureInstance | null | undefined)[] = Array.from(
+      { length: safePartyScanLen },
+      (_, idx) => {
+        if (idx === memberIdx) return simCaster;
+        try {
+          return Object.prototype.hasOwnProperty.call(safePartyMembers, idx)
+            ? safePartyMembers[idx]
+            : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+    );
+    if (isBench) {
+      simParty = syncSimPartyRowsForPactHint(simParty, memberIdx, index);
+    }
     let simBossState: BossBattleState | undefined = turnAdvance
       ? afterOutgoingSwitchBossState
       : battleBossState;
@@ -27896,6 +28025,8 @@ function computePactSetupHint(
         simBossState,
         undefined,
         switchTurnEnemyOnHitUids,
+        simParty,
+        0,
       );
       switchTurnEnemyOnHitUids = enterRes.enemyOnHitTriggeredUids;
       simCaster = enterRes.caster;
@@ -28132,6 +28263,7 @@ function computePactSetupHint(
           initialBattleEnemyCount,
           initialBossSummonCount,
           switchTurnEnemyOnHitUids,
+          simParty,
         );
         simCaster = switchEotRes.caster;
         if (
@@ -28166,8 +28298,10 @@ function computePactSetupHint(
           (!switchBossUnleashes || switchSimCoveredBossUlt) &&
           switchSim.postTurnPartySnapshots !== undefined
         ) {
-          simParty = switchSim.postTurnPartySnapshots.map((m, idx) =>
-            idx === memberIdx ? simCaster : m,
+          simParty = syncSimPartyRowsForPactHint(
+            switchSim.postTurnPartySnapshots.map((m, idx) => (idx === memberIdx ? simCaster : m)),
+            memberIdx,
+            index,
           );
         } else {
           simParty = applyAllyAllHealAndShieldToParty(
@@ -28179,7 +28313,11 @@ function computePactSetupHint(
             switchEotRes.eotAllyAllChargeGain,
             index,
           ).map((m, idx) => (idx === memberIdx ? simCaster : m));
-          simParty = applyBenchEotCorrodeAndDecayForPactHint(simParty, memberIdx, index);
+          simParty = syncSimPartyRowsForPactHint(
+            applyBenchEotCorrodeAndDecayForPactHint(simParty, memberIdx, index),
+            memberIdx,
+            index,
+          );
         }
 
         const bossDefeatedInBattle =
@@ -28328,7 +28466,7 @@ function computePactSetupHint(
           simTriggeredOnceKeys,
           state.relicSynergyMode,
           simBossState,
-          safePartyMembers,
+          isBench ? (simParty as readonly CreatureInstance[]) : safePartyMembers,
         );
       }
       if (sim === undefined) {
@@ -28597,6 +28735,7 @@ function computePactSetupHint(
         initialBattleEnemyCount,
         initialBossSummonCount,
         postUltEnemyOnHitUids,
+        postUltParty,
       );
       if (
         castBossUnleashes &&
@@ -28908,14 +29047,26 @@ function projectBattle(
     const baseBp = clampIntView(rawBasePactBp, 0, MAX_SAFE_BP_VIEW, 2500);
     const weakness = safeTargetWeakness;
     let sameClanCount = 0;
-    const safePartyMembers =
-      isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-    for (const member of safePartyMembers) {
+    const safePartyMembers = readSafePartyMembersSlice(state);
+    const sameClanScanLen = readBoundedPartyScanLen(safePartyMembers);
+    for (let pi = 0; pi < sameClanScanLen; pi += 1) {
+      let hasOwn = false;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(safePartyMembers, pi);
+      } catch {
+        continue;
+      }
+      if (!hasOwn) continue;
+      let member: unknown;
+      try {
+        member = safePartyMembers[pi];
+      } catch {
+        continue;
+      }
       if (
-        isRecord(member) &&
-        Number.isFinite(member.hp) &&
-        member.hp > 0 &&
-        member.clan === rawPactTarget.clan
+        isNonArrayObjectSafe(member) &&
+        isLivingHp(readPropSafe(member, 'hp')) &&
+        readPropSafe(member, 'clan') === rawPactTarget.clan
       ) {
         sameClanCount += 1;
       }
@@ -29203,8 +29354,7 @@ function projectBattle(
     }
   }
 
-  const safePartyMembersForBattle =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const safePartyMembersForBattle = readSafePartyMembersSlice(state);
   const enemyIntentDefenseBp = computePlayerDefenseBpView(
     Array.isArray(state.relics) ? state.relics : [],
     index,
@@ -31983,15 +32133,14 @@ function projectPartyUnits(
 
   const selectedEnemyForSwitch = hasExplicitTarget ? requestedEnemy : undefined;
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
-  const rawPartyMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawPartyMembers = readSafePartyMembersSlice(state);
   const activePartyIndex =
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
       ? state.party.activeIndex
       : -1;
 
   const party: UnitView[] = [];
-  const partyScanLen = Math.min(rawPartyMembers.length, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const partyScanLen = readBoundedPartyScanLen(rawPartyMembers);
   for (let idx = 0; idx < partyScanLen; idx += 1) {
     let hasOwn = false;
     try {
