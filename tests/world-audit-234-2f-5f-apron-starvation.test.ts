@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES } from '../src/render/floorThemes';
 import {
+  BELL_RESONANCE_CHIME_WAVE,
   STELE_MIST_FILAMENT_PIGMENT,
   STELE_MIST_RIBBON_PIGMENT,
   disposeTileCaches,
@@ -882,7 +883,7 @@ describe('[WORLD-AUD-23.4][P2] 5F「幽鸣钟廊」off-screen static-cache apron
     expect(rec.getSaveDepth()).toBe(0);
 
     const resonanceStrokes = rec.strokes.filter(
-      (s) => s.style === p5.accentBright && s.arcs.length >= 4,
+      (s) => s.style === BELL_RESONANCE_CHIME_WAVE && s.arcs.length >= 4,
     );
     expect(
       resonanceStrokes.length,

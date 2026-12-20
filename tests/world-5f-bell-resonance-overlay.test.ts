@@ -4,6 +4,7 @@ import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
 import { PALETTE, hexToRgb } from '../src/render/palette';
 import {
+  BELL_RESONANCE_CHIME_WAVE,
   disposeTileCaches,
   drawBellGalleryResonanceOverlay,
   drawDungeonViewport,
@@ -600,7 +601,7 @@ describe('[WORLD-VIS-5F] 5F「幽鸣钟廊」Live Acoustic Resonance Pulse Overl
     expect(rec5.counts.save).toBe(rec5.counts.restore);
     expect(rec5.strokes.length).toBeGreaterThanOrEqual(4);
     for (const s of rec5.strokes) {
-      expect(s.style).toBe(theme5.palette.accentBright);
+      expect(s.style).toBe(BELL_RESONANCE_CHIME_WAVE);
       expect(s.lineCap).toBe('round');
       expect(s.arcs.length).toBeGreaterThanOrEqual(4);
     }
@@ -690,7 +691,7 @@ describe('[WORLD-VIS-5F] 5F「幽鸣钟廊」Live Acoustic Resonance Pulse Overl
       });
       expect(vpRec.getSaveDepth()).toBe(0);
       const accentArcStrokes = vpRec.strokes.filter(
-        (s) => s.style === FLOOR_THEMES[floor].palette.accentBright && s.arcs.length > 0,
+        (s) => s.style === BELL_RESONANCE_CHIME_WAVE && s.arcs.length > 0,
       );
       if (floor === 5) {
         expect(
@@ -825,12 +826,13 @@ describe('[WORLD-VIS-5F] 5F「幽鸣钟廊」Live Acoustic Resonance Pulse Overl
     }
   });
 
-  it('3. satisfies WCAG 2.1 AA contrast (>= 4.5:1) & visual restraint (blended luminance <= 0.035 over 5F floorBase/floorWash, zero rgba churn)', () => {
+  it('3. satisfies WCAG 2.1 AA + Machado P/D/T contrast (>= 4.5:1) & subtractive restraint (blended luminance <= 0.022 over 5F floorBase/floorWash, + Pass 3 < 0.06160, zero rgba churn)', () => {
     const theme5 = FLOOR_THEMES[5];
     const p5 = theme5.palette;
-    const accentRgb = hexToRgb(p5.accentBright);
+    const chimeRgb = hexToRgb(BELL_RESONANCE_CHIME_WAVE);
     const floorBaseRgb = hexToRgb(p5.floorBase);
     const floorWashRgb = hexToRgb(p5.floorWash);
+    const amberRgb = hexToRgb(PALETTE.amberPrimary);
 
     const focalOnly: readonly DungeonRenderCell[] = [makeCell(3, 3, { marker: 'boss' })];
     const playerOnly: readonly DungeonRenderCell[] = [makeCell(3, 3, { marker: 'none' })];
@@ -846,7 +848,7 @@ describe('[WORLD-VIS-5F] 5F「幽鸣钟廊」Live Acoustic Resonance Pulse Overl
       drawBellGalleryResonanceOverlay(fRec.ctx, focalOnly, 0, 0, 48, theme5, t);
       expect(extractUniqueRgba(fRec.styles)).toEqual([]);
       for (const s of fRec.strokes) {
-        expect(s.style).toBe(p5.accentBright);
+        expect(s.style).toBe(BELL_RESONANCE_CHIME_WAVE);
         expect(s.lineWidth).toBeGreaterThanOrEqual(1.0);
         if (s.alpha > maxFocalAlpha) maxFocalAlpha = s.alpha;
       }
@@ -855,26 +857,55 @@ describe('[WORLD-VIS-5F] 5F「幽鸣钟廊」Live Acoustic Resonance Pulse Overl
       drawBellGalleryResonanceOverlay(pRec.ctx, playerOnly, 0, 0, 48, theme5, t, 3, 3);
       expect(extractUniqueRgba(pRec.styles)).toEqual([]);
       for (const s of pRec.strokes) {
-        expect(s.style).toBe(p5.accentBright);
+        expect(s.style).toBe(BELL_RESONANCE_CHIME_WAVE);
         if (s.alpha > maxPlayerAlpha) maxPlayerAlpha = s.alpha;
       }
     }
 
-    // Both focal and player emit genuinely visible yet restrained alphas, with focal stronger than player
-    expect(maxFocalAlpha).toBeGreaterThan(0.12);
-    expect(maxFocalAlpha).toBeLessThanOrEqual(0.16);
-    expect(maxPlayerAlpha).toBeGreaterThan(0.08);
+    // Both focal and player emit genuinely visible subtractive chime-wave alphas, with focal stronger than player
+    expect(maxFocalAlpha).toBeGreaterThan(0.7);
+    expect(maxFocalAlpha).toBeLessThanOrEqual(0.78);
+    expect(maxPlayerAlpha).toBeGreaterThan(0.5);
     expect(maxPlayerAlpha).toBeLessThan(maxFocalAlpha);
 
-    // Peak blended luminance over 5F floorBase & floorWash MUST stay <= 0.032 (and <= 0.035)
-    const blendedOverBase = blendRgb(accentRgb, floorBaseRgb, maxFocalAlpha);
-    const blendedOverWash = blendRgb(accentRgb, floorWashRgb, maxFocalAlpha);
+    // Peak blended luminance over 5F floorBase & floorWash MUST stay <= 0.022 and + Pass 3 (0.209) < 0.06160
+    const blendedOverBase = blendRgb(chimeRgb, floorBaseRgb, maxFocalAlpha);
+    const blendedOverWash = blendRgb(chimeRgb, floorWashRgb, maxFocalAlpha);
     const lumOverBase = rgbLuminance(blendedOverBase);
     const lumOverWash = rgbLuminance(blendedOverWash);
-    expect(lumOverBase).toBeLessThanOrEqual(0.032);
-    expect(lumOverWash).toBeLessThanOrEqual(0.035);
+    expect(lumOverBase).toBeLessThanOrEqual(0.022);
+    expect(lumOverWash).toBeLessThanOrEqual(0.022);
+    const addLight = (bg: Rgb, light: Rgb, a: number): Rgb => ({
+      r: Math.min(255, bg.r + light.r * a),
+      g: Math.min(255, bg.g + light.g * a),
+      b: Math.min(255, bg.b + light.b * a),
+    });
+    expect(rgbLuminance(addLight(blendedOverBase, amberRgb, 0.209))).toBeLessThan(0.0616);
+    expect(rgbLuminance(addLight(blendedOverWash, amberRgb, 0.209))).toBeLessThan(0.0616);
 
-    // All foreground HUD/creature/marker tokens MUST strictly clear >= 4.5:1 WCAG 2.1 AA
+    const machadoMatrices: readonly (readonly [
+      string,
+      readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]],
+    ])[] = [
+      ['Protanopia', [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]]],
+      ['Deuteranopia', [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]]],
+      ['Tritanopia', [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.3039]]],
+    ];
+    const cvdLum = (
+      rgb: Rgb,
+      m: readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]],
+    ): number => {
+      const lr = channelToLinear(rgb.r);
+      const lg = channelToLinear(rgb.g);
+      const lb = channelToLinear(rgb.b);
+      return (
+        0.2126 * Math.max(0, Math.min(1, m[0][0] * lr + m[0][1] * lg + m[0][2] * lb)) +
+        0.7152 * Math.max(0, Math.min(1, m[1][0] * lr + m[1][1] * lg + m[1][2] * lb)) +
+        0.0722 * Math.max(0, Math.min(1, m[2][0] * lr + m[2][1] * lg + m[2][2] * lb))
+      );
+    };
+
+    // All foreground HUD/creature/marker tokens MUST strictly clear >= 4.5:1 WCAG 2.1 AA + Machado P/D/T
     const fgTokens: readonly (readonly [string, string])[] = [
       ['textPrimary', PALETTE.textPrimary],
       ['textMuted', PALETTE.textMuted],
@@ -883,7 +914,8 @@ describe('[WORLD-VIS-5F] 5F「幽鸣钟廊」Live Acoustic Resonance Pulse Overl
       ['jadeBright', PALETTE.jadeBright],
     ];
     for (const [label, hex] of fgTokens) {
-      const fgLum = rgbLuminance(hexToRgb(hex));
+      const fgRgb = hexToRgb(hex);
+      const fgLum = rgbLuminance(fgRgb);
       expect(
         lumContrast(fgLum, lumOverBase),
         `${label} (${hex}) vs 5F floorBase + peak resonance must clear >= 4.5:1`,
@@ -892,6 +924,16 @@ describe('[WORLD-VIS-5F] 5F「幽鸣钟廊」Live Acoustic Resonance Pulse Overl
         lumContrast(fgLum, lumOverWash),
         `${label} (${hex}) vs 5F floorWash + peak resonance must clear >= 4.5:1`,
       ).toBeGreaterThanOrEqual(4.5);
+      for (const [mode, mat] of machadoMatrices) {
+        expect(
+          lumContrast(cvdLum(fgRgb, mat), cvdLum(blendedOverBase, mat)),
+          `${label} (${hex}) [${mode}] vs 5F floorBase + peak resonance >= 4.5:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          lumContrast(cvdLum(fgRgb, mat), cvdLum(blendedOverWash, mat)),
+          `${label} (${hex}) [${mode}] vs 5F floorWash + peak resonance >= 4.5:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 
@@ -932,7 +974,7 @@ describe('[WORLD-VIS-5F] 5F「幽鸣钟廊」Live Acoustic Resonance Pulse Overl
       expect(vignetteCanvas?.handle.counts.fillRect, `t=${t}: 0 vignette fillRects`).toBe(0);
 
       const resonanceStrokes = main.strokes.filter(
-        (s) => s.style === FLOOR_THEMES[5].palette.accentBright && s.arcs.length > 0,
+        (s) => s.style === BELL_RESONANCE_CHIME_WAVE && s.arcs.length > 0,
       );
       expect(resonanceStrokes.length, `t=${t}: live 5F resonance strokes emitted`).toBeGreaterThanOrEqual(4);
       radiusSnapshots.push(

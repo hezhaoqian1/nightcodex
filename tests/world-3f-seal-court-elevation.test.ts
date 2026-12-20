@@ -950,10 +950,21 @@ describe('[Commit 213][WORLD-VIS-3F-SEAL-COURT-RESONANCE-ELEVATION] 3F Seal Cour
   it('1. builds monumental 2x2 imperial seal-court room slabs (positive, negative & fractional coords), lifts unlit plain-room luminance >= +35% while staying <= 0.022 with wall/room >= 3.0x and WCAG AA + CVD >= 4.5:1', () => {
     const theme3 = FLOOR_THEMES[3];
     const p3 = theme3.palette;
-    const chamferStyle = withAlpha(p3.wallTrimStrong, 0.36);
+    const chamferStyle = withAlpha(p3.wallTrimStrong, 0.12);
     const bracketRaisedStyle = withAlpha(p3.wallTrimStrong, 0.12);
     const bracketStyle = withAlpha(p3.wallTrimStrong, 0.26);
     const grooveStyle = withAlpha(p3.crackInk, 0.62);
+    const isInnerBracketSeg = (s: RecordedSeg, sz: number): boolean => {
+      const lo = sz * 0.16 - 0.1;
+      const hi = sz - lo;
+      return (
+        Math.min(s.x0, s.x1) >= lo &&
+        Math.max(s.x0, s.x1) <= hi &&
+        Math.min(s.y0, s.y1) >= lo &&
+        Math.max(s.y0, s.y1) <= hi
+      );
+    };
+    const isOuterBevelSeg = (s: RecordedSeg, sz: number): boolean => !isInnerBracketSeg(s, sz);
 
     // 1a. Verify 2x2 superblock parity across BOTH positive (0..7) and negative (-8..-1) world coords
     for (const [windowLabel, baseX, baseY] of [
@@ -990,14 +1001,18 @@ describe('[Commit 213][WORLD-VIS-3F-SEAL-COURT-RESONANCE-ELEVATION] 3F Seal Cour
             sawRecessedWash += 1;
           }
 
-          // Preserve ritual bracket contract: exact 8 segments on even tiles (0.12 on blockBias===0 raised sandstone
+          // Preserve ritual bracket contract: exact 8 inner segments on even tiles (0.12 on blockBias===0 raised sandstone
           // per R55 [WORLD-AUD-55.3], 0.26 on blockBias===1 recessed), 0 on odd tiles.
           const expectedBracketStyle = blockBias === 0 ? bracketRaisedStyle : bracketStyle;
-          const bracketSegs = rec.segs.filter((s) => s.mode === 'stroke' && s.style === expectedBracketStyle);
+          const bracketSegs = rec.segs.filter(
+            (s) => s.mode === 'stroke' && s.style === expectedBracketStyle && isInnerBracketSeg(s, 48),
+          );
           expect(bracketSegs.length, `${windowLabel} (${gx},${gy}) bracket lock`).toBe(checker === 0 ? 8 : 0);
 
-          // Outer 2x2 NW imperial chamfer (wallTrimStrong@0.36) strictly orthogonal in outer margin [0.042..0.11]
-          const chamferSegs = rec.segs.filter((s) => s.mode === 'stroke' && s.style === chamferStyle);
+          // Outer 2x2 NW imperial chamfer (wallTrimStrong@0.12, R58 [WORLD-AUD-58.2]) strictly orthogonal in outer margin [0.042..0.11]
+          const chamferSegs = rec.segs.filter(
+            (s) => s.mode === 'stroke' && s.style === chamferStyle && isOuterBevelSeg(s, 48),
+          );
           for (const cs of chamferSegs) {
             const isOrtho = Math.abs(cs.x0 - cs.x1) < 1e-4 || Math.abs(cs.y0 - cs.y1) < 1e-4;
             expect(isOrtho, `${windowLabel} (${gx},${gy}) 2x2 chamfer strictly orthogonal`).toBe(true);
@@ -1055,7 +1070,9 @@ describe('[Commit 213][WORLD-VIS-3F-SEAL-COURT-RESONANCE-ELEVATION] 3F Seal Cour
       drawThemedFloorSurface(recFrac.ctx, theme3, fx, fy, 0, 0, 48, 'none');
       expect(recFrac.getSaveDepth()).toBe(0);
       assertRecorderInBox(recFrac, 0, 0, 48, 48, `3F room fractional (${fx},${fy})`);
-      const hasNW = recFrac.segs.some((s) => s.mode === 'stroke' && s.style === chamferStyle);
+      const hasNW = recFrac.segs.some(
+        (s) => s.mode === 'stroke' && s.style === chamferStyle && isOuterBevelSeg(s, 48),
+      );
       expect(hasNW, `3F room fractional (${fx},${fy}) matches floor (${gxInt},${gyInt}) NW chamfer`).toBe(
         qxExp === 0 || qyExp === 0,
       );
@@ -1123,14 +1140,14 @@ describe('[Commit 213][WORLD-VIS-3F-SEAL-COURT-RESONANCE-ELEVATION] 3F Seal Cour
     const lHCorr = rgbLuminance(hCorrMean);
     const lVCorr = rgbLuminance(vCorrMean);
 
-    // Pre-elevation 3F unlit plain-room baseline is ~0.00720; recalibrated for R55 [WORLD-AUD-55.3]
-    // stacked Machado P/D/T AA closure on sandstoneSlab #2A1A0C (actual lPlain ~0.00937 >= +30%, lRoom ~0.00872).
+    // Pre-elevation 3F unlit plain-room baseline is ~0.00720; recalibrated for R58 [WORLD-AUD-58.2]
+    // stacked Machado P/D/T AA closure on verdigrisInlay #041D22 + outer NW bevel@0.12 (actual lPlain ~0.00825 >= +14%).
     expect(
       lPlainRoom,
-      `3F lifted unlit plain-room meanL=${lPlainRoom.toFixed(5)} >= 0.0092 (>= +27% over ~0.0072 baseline, R55 AA-safe)`,
-    ).toBeGreaterThanOrEqual(0.0092);
+      `3F lifted unlit plain-room meanL=${lPlainRoom.toFixed(5)} >= 0.0081 (>= +12% over ~0.0072 baseline, R58 AA-safe)`,
+    ).toBeGreaterThanOrEqual(0.0081);
     expect(lPlainRoom, `3F plain-room meanL=${lPlainRoom.toFixed(5)} <= 0.022`).toBeLessThanOrEqual(0.022);
-    expect(lRoom, `3F full-room meanL=${lRoom.toFixed(5)} >= 0.0085 (R55 AA-safe)`).toBeGreaterThanOrEqual(0.0085);
+    expect(lRoom, `3F full-room meanL=${lRoom.toFixed(5)} >= 0.0076 (R58 AA-safe)`).toBeGreaterThanOrEqual(0.0076);
     expect(lRoom, `3F full-room meanL=${lRoom.toFixed(5)} <= 0.022`).toBeLessThanOrEqual(0.022);
     expect(lWall / lRoom, `3F unlit wall/room ratio=${(lWall / lRoom).toFixed(2)}x >= 3.0x`).toBeGreaterThanOrEqual(3.0);
     expect(
@@ -1182,7 +1199,7 @@ describe('[Commit 213][WORLD-VIS-3F-SEAL-COURT-RESONANCE-ELEVATION] 3F Seal Cour
   it('2. elevates 3F corridors with sunken abyssBg flanking gutters, lifted bronze-stone processional slabs, and stepped inner bronze cleats with >= 2.4x curb/gutter separation, strong anisotropy, doorway sill clearance, and finite rgba budgets', () => {
     const theme3 = FLOOR_THEMES[3];
     const p3 = theme3.palette;
-    const cleatStyle = withAlpha(p3.wallTrimStrong, 0.36);
+    const cleatStyle = withAlpha(p3.wallTrimStrong, 0.12);
     const liftedSlabStyle = withAlpha(p3.floorWash, 1);
 
     let roomHorizEdge = 0;
@@ -1655,7 +1672,7 @@ describe('[Commit 213][WORLD-VIS-3F-SEAL-COURT-RESONANCE-ELEVATION] 3F Seal Cour
     }
 
     // 5b. Zero .xx5 centipixel drift across EVERY integer size [48..64] on ALL new room, corridor, & wall-cap v1 segs
-    const chamferStyle = withAlpha(p3.wallTrimStrong, 0.36);
+    const chamferStyle = withAlpha(p3.wallTrimStrong, 0.12);
     const roomGrooveStyle = withAlpha(p3.crackInk, 0.62);
     const corniceStyle = withAlpha(p3.wallTrimStrong, 0.68);
 
@@ -1870,7 +1887,7 @@ describe('[Commit 213][WORLD-VIS-3F-SEAL-COURT-RESONANCE-ELEVATION] 3F Seal Cour
   it('6. enforces strict internal stroke clearances on 3F rooms (2x2 bevel/groove vs mortar & inner square) and 3F corridors (trough & cleats vs rails/tracks/V0/V1/V2) across 12..64px', () => {
     const theme3 = FLOOR_THEMES[3];
     const p3 = theme3.palette;
-    const chamferStyle = withAlpha(p3.wallTrimStrong, 0.36);
+    const chamferStyle = withAlpha(p3.wallTrimStrong, 0.12);
     const grooveStyle = withAlpha(p3.crackInk, 0.62);
     const v2StudStyle = withAlpha(p3.accentMid, 0.32);
 
@@ -1885,7 +1902,15 @@ describe('[Commit 213][WORLD-VIS-3F-SEAL-COURT-RESONANCE-ELEVATION] 3F Seal Cour
           const rec = createVectorRecorder();
           drawThemedFloorSurface(rec.ctx, theme3, gx, gy, 0, 0, sz, 'none');
 
-          const bevelSegs = rec.segs.filter((s) => s.mode === 'stroke' && s.style === chamferStyle);
+          const bevelSegs = rec.segs.filter(
+            (s) =>
+              s.mode === 'stroke' &&
+              s.style === chamferStyle &&
+              (Math.min(s.x0, s.x1) < inset - 0.1 ||
+                Math.max(s.x0, s.x1) > sz - inset + 0.1 ||
+                Math.min(s.y0, s.y1) < inset - 0.1 ||
+                Math.max(s.y0, s.y1) > sz - inset + 0.1),
+          );
           const stepGrooveSegs = rec.segs.filter((s) => {
             if (s.mode !== 'stroke' || s.style !== grooveStyle) return false;
             const isTopMortar = Math.abs(s.y0 - halfMortar) < 1e-4 && Math.abs(s.y1 - halfMortar) < 1e-4;

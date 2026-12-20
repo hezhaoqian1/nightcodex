@@ -364,6 +364,8 @@ const SCRATCH_STELE_MIST_WISPS: number[] = [];
 const SCRATCH_STELE_MIST_CLIP_CELLS: number[] = [];
 /** Reusable flat numeric scratch [bgx, bgy, ...] of seen integer brazier coords for reverse last-wins Step 1 dedup (<= 64 entries). */
 const SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS: number[] = [];
+/** Reusable flat numeric scratch [cx, cy, ...] of seen exact coords within a single rounded mist bucket (<= ~4 entries). */
+const SCRATCH_STELE_MIST_BUCKET_SEEN: number[] = [];
 /** Reusable flat numeric scratch [bgx, bgy, ...] of surviving non-lit brazier coords (emitted in original forward order). */
 const SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS: number[] = [];
 
@@ -524,9 +526,10 @@ const SCRATCH_BELL_RESONANCE_WAVES: number[] = [];
 const SCRATCH_BELL_RESONANCE_CLIP_CELLS: number[] = [];
 
 const BELL_RESONANCE_PERIOD_SEC = 3.6;
-/** Calibrated over 5F floorWash (#20172D) with accentBright (#8CB4EC) so blended luminance stays <= 0.032 and all foreground tokens clear >= 4.5:1 WCAG AA. */
-const BELL_RESONANCE_FOCAL_PEAK_ALPHA = 0.15;
-const BELL_RESONANCE_PLAYER_PEAK_ALPHA = 0.11;
+/** Deep royal chime-indigo subtractive wave pigment (L=0.01511, zero red bleed) so 5F Pass 2c clears 20-FG x N/P/D/T >= 4.5:1 & zero inversion over all 5F substrates ([WORLD-AUD-58.1]). */
+export const BELL_RESONANCE_CHIME_WAVE = '#001A5C';
+const BELL_RESONANCE_FOCAL_PEAK_ALPHA = 0.76;
+const BELL_RESONANCE_PLAYER_PEAK_ALPHA = 0.58;
 const BELL_RESONANCE_HARMONIC_RATIO = 0.78;
 const BELL_RESONANCE_HARMONIC_ALPHA_SCALE = 0.55;
 const PHASE_SEED_BELL_RESONANCE_STR = 'bell_res:f5:';
@@ -7913,6 +7916,7 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_STELE_MIST_WISPS.length = 0;
   SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
   SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length = 0;
+  SCRATCH_STELE_MIST_BUCKET_SEEN.length = 0;
   SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length = 0;
   SCRATCH_SEAL_COURT_EMITTERS.length = 0;
   SCRATCH_SEAL_COURT_RUNES.length = 0;
@@ -17194,12 +17198,17 @@ function resolveEffectiveSteleBrazierState(
 }
 
 function isTileDispelledByLitBrazier(
-  gx: number,
-  gy: number,
+  cellX: number,
+  cellY: number,
   steleBraziers: readonly SteleBrazierRenderItem[] | undefined,
   steleBraziersLen?: number,
   preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
 ): boolean {
+  if (!Number.isInteger(cellX) || !Number.isInteger(cellY)) {
+    return false;
+  }
+  const gx = cellX + 0;
+  const gy = cellY + 0;
   if (preCollectedLitBraziers !== null) {
     for (let i = 0; i < preCollectedLitBraziers.length; i += 1) {
       const lit = preCollectedLitBraziers[i];
@@ -17642,8 +17651,8 @@ function compactReachableSteleMistOffscreenStash(
       }
       if (
         isTileDispelledByLitBrazier(
-          Math.round(cellX),
-          Math.round(cellY),
+          cellX,
+          cellY,
           steleBraziers,
           steleBraziersLen,
           preCollectedLitBraziers,
@@ -17818,7 +17827,7 @@ function tryCollectSteleMistApronCoord(
   if (!requireFocalMarker && (((gx + gy * 2) % 5) + 5) % 5 !== 0) {
     return confirmedReachableOffscreen;
   }
-  if (isTileDispelledByLitBrazier(gx, gy, steleBraziers, steleBraziersLen, preCollectedLitBraziers)) {
+  if (isTileDispelledByLitBrazier(cellX, cellY, steleBraziers, steleBraziersLen, preCollectedLitBraziers)) {
     return confirmedReachableOffscreen;
   }
   const rx = originX + cellX * tileSize;
@@ -18420,6 +18429,196 @@ function tryEmitSteleMistMatchedCell(
   );
 }
 
+function tryCollectSteleMistFromCellList(
+  cellList: readonly DungeonRenderCell[],
+  listLen: number,
+  listDedupXY: readonly number[] | null,
+  targetGx: number,
+  targetGy: number,
+  midAlpha: number,
+  filAlpha: number,
+  visibleWalkableCells: readonly DungeonRenderCell[],
+  visLen: number,
+  originX: number,
+  originY: number,
+  tileSize: number,
+  hasViewportBounds: boolean,
+  vpW: number,
+  vpH: number,
+  reachX: number,
+  cullReachY: number,
+  reachY: number,
+  steleBraziers: readonly SteleBrazierRenderItem[] | undefined,
+  steleBraziersLen: number,
+  maxOffscreenStashLen: number,
+  confirmedReachableOffscreen: number,
+  dedupXY: readonly number[] | null,
+  preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null,
+  exactCoordOnly: boolean,
+  checkLitDispel: boolean,
+): number {
+  SCRATCH_STELE_MIST_BUCKET_SEEN.length = 0;
+  try {
+    let hasFallback = false;
+    let fallbackX = Number.NaN;
+    let fallbackY = Number.NaN;
+    for (let j = listLen - 1; j >= 0; j -= 1) {
+      let cell: DungeonRenderCell | undefined;
+      let rawX = Number.NaN;
+      let rawY = Number.NaN;
+      try {
+        cell = cellList[j];
+        if (cell === undefined || cell === null || typeof cell !== 'object') {
+          continue;
+        }
+        rawX = listDedupXY !== null ? (listDedupXY[j * 2] ?? Number.NaN) : cell.x;
+        rawY = listDedupXY !== null ? (listDedupXY[j * 2 + 1] ?? Number.NaN) : cell.y;
+      } catch {
+        continue;
+      }
+      if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) {
+        continue;
+      }
+      const cellX = rawX + 0;
+      const cellY = rawY + 0;
+      const isExact = cellX === targetGx && cellY === targetGy;
+      if (
+        exactCoordOnly
+          ? !isExact
+          : Math.round(cellX) !== targetGx || Math.round(cellY) !== targetGy
+      ) {
+        continue;
+      }
+      if (listDedupXY === null) {
+        let alreadySeen = false;
+        for (let s = 0; s < SCRATCH_STELE_MIST_BUCKET_SEEN.length; s += 2) {
+          if (
+            SCRATCH_STELE_MIST_BUCKET_SEEN[s] === cellX &&
+            SCRATCH_STELE_MIST_BUCKET_SEEN[s + 1] === cellY
+          ) {
+            alreadySeen = true;
+            break;
+          }
+        }
+        if (alreadySeen) {
+          continue;
+        }
+        SCRATCH_STELE_MIST_BUCKET_SEEN.push(cellX, cellY);
+      }
+      let isVisibleWalkable = false;
+      try {
+        isVisibleWalkable = Boolean(cell.walkable) && cell.fog === 'visible';
+      } catch {
+        isVisibleWalkable = false;
+      }
+      if (isExact) {
+        if (isVisibleWalkable) {
+          if (
+            checkLitDispel &&
+            isTileDispelledByLitBrazier(
+              targetGx,
+              targetGy,
+              steleBraziers,
+              steleBraziersLen,
+              preCollectedLitBraziers,
+            )
+          ) {
+            return confirmedReachableOffscreen;
+          }
+          return tryEmitSteleMistMatchedCell(
+            targetGx,
+            targetGy,
+            targetGx,
+            targetGy,
+            midAlpha,
+            filAlpha,
+            visibleWalkableCells,
+            visLen,
+            originX,
+            originY,
+            tileSize,
+            hasViewportBounds,
+            vpW,
+            vpH,
+            reachX,
+            cullReachY,
+            reachY,
+            steleBraziers,
+            steleBraziersLen,
+            maxOffscreenStashLen,
+            confirmedReachableOffscreen,
+            dedupXY,
+            0,
+            0,
+            null,
+            null,
+            null,
+            null,
+            preCollectedLitBraziers,
+          );
+        }
+        if (exactCoordOnly) {
+          return confirmedReachableOffscreen;
+        }
+        continue;
+      }
+      if (isVisibleWalkable && !hasFallback) {
+        hasFallback = true;
+        fallbackX = cellX;
+        fallbackY = cellY;
+      }
+    }
+    if (!hasFallback) {
+      return confirmedReachableOffscreen;
+    }
+    if (
+      checkLitDispel &&
+      isTileDispelledByLitBrazier(
+        fallbackX,
+        fallbackY,
+        steleBraziers,
+        steleBraziersLen,
+        preCollectedLitBraziers,
+      )
+    ) {
+      return confirmedReachableOffscreen;
+    }
+    return tryEmitSteleMistMatchedCell(
+      fallbackX,
+      fallbackY,
+      targetGx,
+      targetGy,
+      midAlpha,
+      filAlpha,
+      visibleWalkableCells,
+      visLen,
+      originX,
+      originY,
+      tileSize,
+      hasViewportBounds,
+      vpW,
+      vpH,
+      reachX,
+      cullReachY,
+      reachY,
+      steleBraziers,
+      steleBraziersLen,
+      maxOffscreenStashLen,
+      confirmedReachableOffscreen,
+      dedupXY,
+      0,
+      0,
+      null,
+      null,
+      null,
+      null,
+      preCollectedLitBraziers,
+    );
+  } finally {
+    SCRATCH_STELE_MIST_BUCKET_SEEN.length = 0;
+  }
+}
+
 function tryCollectSteleMistCoordCell(
   targetGx: number,
   targetGy: number,
@@ -18457,6 +18656,8 @@ function tryCollectSteleMistCoordCell(
   preSnappedLookupIndex: ReadonlyMap<number | string, number> | null = null,
   preSnappedLookupMeta: ReadonlyArray<number> | null = null,
   preCollectedLitBraziers: ReadonlyArray<ResolvedSteleBrazier> | null = null,
+  exactCoordOnly = false,
+  checkLitDispel = false,
 ): number {
   const hasPreSnappedGrid =
     useGridLookup &&
@@ -18484,44 +18685,58 @@ function tryCollectSteleMistCoordCell(
     );
     if ((directState & CELL_STATE_PRESENT) !== 0) {
       if (
-        (directState & CELL_STATE_WALKABLE_MASK) === 0 ||
-        decodeFogFromState(directState) !== 'visible'
+        (directState & CELL_STATE_WALKABLE_MASK) !== 0 &&
+        decodeFogFromState(directState) === 'visible'
       ) {
+        if (
+          checkLitDispel &&
+          isTileDispelledByLitBrazier(
+            targetGx,
+            targetGy,
+            steleBraziers,
+            steleBraziersLen,
+            preCollectedLitBraziers,
+          )
+        ) {
+          return confirmedReachableOffscreen;
+        }
+        return tryEmitSteleMistMatchedCell(
+          targetGx,
+          targetGy,
+          targetGx,
+          targetGy,
+          midAlpha,
+          filAlpha,
+          visibleWalkableCells,
+          visLen,
+          originX,
+          originY,
+          tileSize,
+          hasViewportBounds,
+          vpW,
+          vpH,
+          reachX,
+          cullReachY,
+          reachY,
+          steleBraziers,
+          steleBraziersLen,
+          maxOffscreenStashLen,
+          confirmedReachableOffscreen,
+          dedupXY,
+          gridWidth,
+          gridHeight,
+          preSnappedGridStates,
+          preSnappedNonGridStates,
+          preSnappedLookupIndex,
+          preSnappedLookupMeta,
+          preCollectedLitBraziers,
+        );
+      }
+      if (hasPreSnappedGrid || exactCoordOnly) {
         return confirmedReachableOffscreen;
       }
-      return tryEmitSteleMistMatchedCell(
-        targetGx,
-        targetGy,
-        targetGx,
-        targetGy,
-        midAlpha,
-        filAlpha,
-        visibleWalkableCells,
-        visLen,
-        originX,
-        originY,
-        tileSize,
-        hasViewportBounds,
-        vpW,
-        vpH,
-        reachX,
-        cullReachY,
-        reachY,
-        steleBraziers,
-        steleBraziersLen,
-        maxOffscreenStashLen,
-        confirmedReachableOffscreen,
-        dedupXY,
-        gridWidth,
-        gridHeight,
-        preSnappedGridStates,
-        preSnappedNonGridStates,
-        preSnappedLookupIndex,
-        preSnappedLookupMeta,
-        preCollectedLitBraziers,
-      );
     }
-    if (hasPreSnappedGrid) {
+    if (hasPreSnappedGrid || exactCoordOnly) {
       return confirmedReachableOffscreen;
     }
     if (preSnappedLookupMeta !== null) {
@@ -18539,7 +18754,9 @@ function tryCollectSteleMistCoordCell(
           Number.isFinite(mx) &&
           Number.isFinite(my) &&
           Math.round(mx) === targetGx &&
-          Math.round(my) === targetGy
+          Math.round(my) === targetGy &&
+          (mst & CELL_STATE_PRESENT_WALKABLE) === CELL_STATE_PRESENT_WALKABLE &&
+          decodeFogFromState(mst) === 'visible'
         ) {
           matchedX = mx;
           matchedY = my;
@@ -18549,6 +18766,18 @@ function tryCollectSteleMistCoordCell(
       if (
         (matchedState & CELL_STATE_PRESENT_WALKABLE) !== CELL_STATE_PRESENT_WALKABLE ||
         decodeFogFromState(matchedState) !== 'visible'
+      ) {
+        return confirmedReachableOffscreen;
+      }
+      if (
+        checkLitDispel &&
+        isTileDispelledByLitBrazier(
+          matchedX,
+          matchedY,
+          steleBraziers,
+          steleBraziersLen,
+          preCollectedLitBraziers,
+        )
       ) {
         return confirmedReachableOffscreen;
       }
@@ -18609,9 +18838,7 @@ function tryCollectSteleMistCoordCell(
               Math.round(candX) === targetGx &&
               Math.round(candY) === targetGy
             ) {
-              matchedX = candX;
-              matchedY = candY;
-              matchedState = lookupPreSnappedCellState(
+              const candState = lookupPreSnappedCellState(
                 candX,
                 candY,
                 0,
@@ -18622,6 +18849,14 @@ function tryCollectSteleMistCoordCell(
                 preSnappedLookupIndex,
                 preSnappedLookupMeta,
               );
+              if (
+                (candState & CELL_STATE_PRESENT_WALKABLE) === CELL_STATE_PRESENT_WALKABLE &&
+                decodeFogFromState(candState) === 'visible'
+              ) {
+                matchedX = candX;
+                matchedY = candY;
+                matchedState = candState;
+              }
             }
           }
         } catch {
@@ -18630,6 +18865,18 @@ function tryCollectSteleMistCoordCell(
         if (
           (matchedState & CELL_STATE_PRESENT_WALKABLE) !== CELL_STATE_PRESENT_WALKABLE ||
           decodeFogFromState(matchedState) !== 'visible'
+        ) {
+          return confirmedReachableOffscreen;
+        }
+        if (
+          checkLitDispel &&
+          isTileDispelledByLitBrazier(
+            matchedX,
+            matchedY,
+            steleBraziers,
+            steleBraziersLen,
+            preCollectedLitBraziers,
+          )
         ) {
           return confirmedReachableOffscreen;
         }
@@ -18669,63 +18916,34 @@ function tryCollectSteleMistCoordCell(
     return confirmedReachableOffscreen;
   }
   if (!useFullGridApron) {
-    for (let j = visLen - 1; j >= 0; j -= 1) {
-      let cell: DungeonRenderCell | undefined;
-      let cellX = Number.NaN;
-      let cellY = Number.NaN;
-      try {
-        cell = visibleWalkableCells[j];
-        if (cell === undefined || cell === null || typeof cell !== 'object') {
-          continue;
-        }
-        cellX = dedupXY !== null ? (dedupXY[j * 2] ?? Number.NaN) : cell.x;
-        cellY = dedupXY !== null ? (dedupXY[j * 2 + 1] ?? Number.NaN) : cell.y;
-      } catch {
-        continue;
-      }
-      if (
-        !Number.isFinite(cellX) ||
-        !Number.isFinite(cellY) ||
-        Math.round(cellX) !== targetGx ||
-        Math.round(cellY) !== targetGy
-      ) {
-        continue;
-      }
-      let isVisibleWalkable = false;
-      try {
-        isVisibleWalkable = Boolean(cell.walkable) && cell.fog === 'visible';
-      } catch {
-        isVisibleWalkable = false;
-      }
-      if (!isVisibleWalkable) {
-        return confirmedReachableOffscreen;
-      }
-      return tryEmitSteleMistMatchedCell(
-        cellX,
-        cellY,
-        targetGx,
-        targetGy,
-        midAlpha,
-        filAlpha,
-        visibleWalkableCells,
-        visLen,
-        originX,
-        originY,
-        tileSize,
-        hasViewportBounds,
-        vpW,
-        vpH,
-        reachX,
-        cullReachY,
-        reachY,
-        steleBraziers,
-        steleBraziersLen,
-        maxOffscreenStashLen,
-        confirmedReachableOffscreen,
-        dedupXY,
-      );
-    }
-    return confirmedReachableOffscreen;
+    return tryCollectSteleMistFromCellList(
+      visibleWalkableCells,
+      visLen,
+      dedupXY,
+      targetGx,
+      targetGy,
+      midAlpha,
+      filAlpha,
+      visibleWalkableCells,
+      visLen,
+      originX,
+      originY,
+      tileSize,
+      hasViewportBounds,
+      vpW,
+      vpH,
+      reachX,
+      cullReachY,
+      reachY,
+      steleBraziers,
+      steleBraziersLen,
+      maxOffscreenStashLen,
+      confirmedReachableOffscreen,
+      dedupXY,
+      preCollectedLitBraziers,
+      exactCoordOnly,
+      checkLitDispel,
+    );
   }
 
   let directCell: DungeonRenderCell | undefined;
@@ -18741,31 +18959,129 @@ function tryCollectSteleMistCoordCell(
     }
   } else if (useCellLookup && safeCellLookup !== null && safeLookupMap !== null) {
     directCell = getCellFromLookup(safeCellLookup, targetGx, targetGy);
+    let directWasPresent = false;
+    if (directCell !== undefined && directCell !== null && typeof directCell === 'object') {
+      directWasPresent = true;
+      let isDirectOk = false;
+      let directX = Number.NaN;
+      let directY = Number.NaN;
+      try {
+        isDirectOk = Boolean(directCell.walkable) && directCell.fog === 'visible';
+        if (isDirectOk) {
+          directX = directCell.x + 0;
+          directY = directCell.y + 0;
+        }
+      } catch {
+        isDirectOk = false;
+      }
+      if (
+        isDirectOk &&
+        Number.isFinite(directX) &&
+        Number.isFinite(directY) &&
+        (exactCoordOnly
+          ? directX === targetGx && directY === targetGy
+          : Math.round(directX) === targetGx && Math.round(directY) === targetGy)
+      ) {
+        if (
+          checkLitDispel &&
+          isTileDispelledByLitBrazier(
+            directX,
+            directY,
+            steleBraziers,
+            steleBraziersLen,
+            preCollectedLitBraziers,
+          )
+        ) {
+          return confirmedReachableOffscreen;
+        }
+        return tryEmitSteleMistMatchedCell(
+          directX,
+          directY,
+          targetGx,
+          targetGy,
+          midAlpha,
+          filAlpha,
+          visibleWalkableCells,
+          visLen,
+          originX,
+          originY,
+          tileSize,
+          hasViewportBounds,
+          vpW,
+          vpH,
+          reachX,
+          cullReachY,
+          reachY,
+          steleBraziers,
+          steleBraziersLen,
+          maxOffscreenStashLen,
+          confirmedReachableOffscreen,
+          dedupXY,
+          0,
+          0,
+          null,
+          null,
+          null,
+          null,
+          preCollectedLitBraziers,
+        );
+      }
+      if (exactCoordOnly) {
+        return confirmedReachableOffscreen;
+      }
+      directCell = undefined;
+    }
     if (directCell === undefined) {
       const iter = getSafeMapValuesIterable(safeLookupMap);
       if (iter !== null) {
         let matchedCandidate: DungeonRenderCell | undefined;
         let matchedX = Number.NaN;
         let matchedY = Number.NaN;
+        let matchedExact = false;
         try {
           for (const candidate of iter) {
             if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
               continue;
             }
-            let candX = Number.NaN;
-            let candY = Number.NaN;
+            let rawX = Number.NaN;
+            let rawY = Number.NaN;
             try {
-              candX = candidate.x;
-              candY = candidate.y;
+              rawX = candidate.x;
+              rawY = candidate.y;
             } catch {
               continue;
             }
+            if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) {
+              continue;
+            }
+            const candX = rawX + 0;
+            const candY = rawY + 0;
+            const isExact = candX === targetGx && candY === targetGy;
             if (
-              Number.isFinite(candX) &&
-              Number.isFinite(candY) &&
-              Math.round(candX) === targetGx &&
-              Math.round(candY) === targetGy
+              exactCoordOnly
+                ? !isExact
+                : Math.round(candX) !== targetGx || Math.round(candY) !== targetGy
             ) {
+              continue;
+            }
+            if (isExact && directWasPresent) {
+              continue;
+            }
+            let isCandVisibleWalkable = false;
+            try {
+              isCandVisibleWalkable = Boolean(candidate.walkable) && candidate.fog === 'visible';
+            } catch {
+              isCandVisibleWalkable = false;
+            }
+            if (!isCandVisibleWalkable) {
+              continue;
+            }
+            if (isExact) {
+              matchedCandidate = candidate;
+              matchedX = targetGx;
+              matchedY = targetGy;
+              matchedExact = true;
+            } else if (!matchedExact) {
               matchedCandidate = candidate;
               matchedX = candX;
               matchedY = candY;
@@ -18778,14 +19094,16 @@ function tryCollectSteleMistCoordCell(
           if (matchedCandidate === undefined) {
             return confirmedReachableOffscreen;
           }
-          let isVisibleWalkable = false;
-          try {
-            isVisibleWalkable =
-              Boolean(matchedCandidate.walkable) && matchedCandidate.fog === 'visible';
-          } catch {
-            isVisibleWalkable = false;
-          }
-          if (!isVisibleWalkable) {
+          if (
+            checkLitDispel &&
+            isTileDispelledByLitBrazier(
+              matchedX,
+              matchedY,
+              steleBraziers,
+              steleBraziersLen,
+              preCollectedLitBraziers,
+            )
+          ) {
             return confirmedReachableOffscreen;
           }
           return tryEmitSteleMistMatchedCell(
@@ -18811,6 +19129,13 @@ function tryCollectSteleMistCoordCell(
             maxOffscreenStashLen,
             confirmedReachableOffscreen,
             dedupXY,
+            0,
+            0,
+            null,
+            null,
+            null,
+            null,
+            preCollectedLitBraziers,
           );
         }
       } else {
@@ -18820,120 +19145,64 @@ function tryCollectSteleMistCoordCell(
   }
   if (!useGridLookup && directCell === undefined && (useAllCells || cellLookupFailed)) {
     if (allCells !== null && allCellsLen > 0) {
-      for (let j = allCellsLen - 1; j >= 0; j -= 1) {
-        let candidate: DungeonRenderCell | undefined;
-        let candX = Number.NaN;
-        let candY = Number.NaN;
-        try {
-          candidate = allCells[j];
-          if (candidate === undefined || candidate === null || typeof candidate !== 'object') {
-            continue;
-          }
-          candX = candidate.x;
-          candY = candidate.y;
-        } catch {
-          continue;
-        }
-        if (
-          Number.isFinite(candX) &&
-          Number.isFinite(candY) &&
-          Math.round(candX) === targetGx &&
-          Math.round(candY) === targetGy
-        ) {
-          let isVisibleWalkable = false;
-          try {
-            isVisibleWalkable = Boolean(candidate.walkable) && candidate.fog === 'visible';
-          } catch {
-            isVisibleWalkable = false;
-          }
-          if (!isVisibleWalkable) {
-            return confirmedReachableOffscreen;
-          }
-          return tryEmitSteleMistMatchedCell(
-            candX,
-            candY,
-            targetGx,
-            targetGy,
-            midAlpha,
-            filAlpha,
-            visibleWalkableCells,
-            visLen,
-            originX,
-            originY,
-            tileSize,
-            hasViewportBounds,
-            vpW,
-            vpH,
-            reachX,
-            cullReachY,
-            reachY,
-            steleBraziers,
-            steleBraziersLen,
-            maxOffscreenStashLen,
-            confirmedReachableOffscreen,
-            dedupXY,
-          );
-        }
-      }
-      return confirmedReachableOffscreen;
+      return tryCollectSteleMistFromCellList(
+        allCells,
+        allCellsLen,
+        null,
+        targetGx,
+        targetGy,
+        midAlpha,
+        filAlpha,
+        visibleWalkableCells,
+        visLen,
+        originX,
+        originY,
+        tileSize,
+        hasViewportBounds,
+        vpW,
+        vpH,
+        reachX,
+        cullReachY,
+        reachY,
+        steleBraziers,
+        steleBraziersLen,
+        maxOffscreenStashLen,
+        confirmedReachableOffscreen,
+        dedupXY,
+        preCollectedLitBraziers,
+        exactCoordOnly,
+        checkLitDispel,
+      );
     }
     if (cellLookupFailed) {
-      for (let j = visLen - 1; j >= 0; j -= 1) {
-        let cell: DungeonRenderCell | undefined;
-        let cellX = Number.NaN;
-        let cellY = Number.NaN;
-        try {
-          cell = visibleWalkableCells[j];
-          if (cell === undefined || cell === null || typeof cell !== 'object') {
-            continue;
-          }
-          cellX = dedupXY !== null ? (dedupXY[j * 2] ?? Number.NaN) : cell.x;
-          cellY = dedupXY !== null ? (dedupXY[j * 2 + 1] ?? Number.NaN) : cell.y;
-        } catch {
-          continue;
-        }
-        if (
-          Number.isFinite(cellX) &&
-          Number.isFinite(cellY) &&
-          Math.round(cellX) === targetGx &&
-          Math.round(cellY) === targetGy
-        ) {
-          let isVisibleWalkable = false;
-          try {
-            isVisibleWalkable = Boolean(cell.walkable) && cell.fog === 'visible';
-          } catch {
-            isVisibleWalkable = false;
-          }
-          if (!isVisibleWalkable) {
-            return confirmedReachableOffscreen;
-          }
-          return tryEmitSteleMistMatchedCell(
-            cellX,
-            cellY,
-            targetGx,
-            targetGy,
-            midAlpha,
-            filAlpha,
-            visibleWalkableCells,
-            visLen,
-            originX,
-            originY,
-            tileSize,
-            hasViewportBounds,
-            vpW,
-            vpH,
-            reachX,
-            cullReachY,
-            reachY,
-            steleBraziers,
-            steleBraziersLen,
-            maxOffscreenStashLen,
-            confirmedReachableOffscreen,
-            dedupXY,
-          );
-        }
-      }
-      return confirmedReachableOffscreen;
+      return tryCollectSteleMistFromCellList(
+        visibleWalkableCells,
+        visLen,
+        dedupXY,
+        targetGx,
+        targetGy,
+        midAlpha,
+        filAlpha,
+        visibleWalkableCells,
+        visLen,
+        originX,
+        originY,
+        tileSize,
+        hasViewportBounds,
+        vpW,
+        vpH,
+        reachX,
+        cullReachY,
+        reachY,
+        steleBraziers,
+        steleBraziersLen,
+        maxOffscreenStashLen,
+        confirmedReachableOffscreen,
+        dedupXY,
+        preCollectedLitBraziers,
+        exactCoordOnly,
+        checkLitDispel,
+      );
     }
   }
 
@@ -18956,8 +19225,21 @@ function tryCollectSteleMistCoordCell(
     !isDirectVisibleWalkable ||
     !Number.isFinite(cellX) ||
     !Number.isFinite(cellY) ||
-    Math.round(cellX) !== targetGx ||
-    Math.round(cellY) !== targetGy
+    (exactCoordOnly
+      ? cellX !== targetGx || cellY !== targetGy
+      : Math.round(cellX) !== targetGx || Math.round(cellY) !== targetGy)
+  ) {
+    return confirmedReachableOffscreen;
+  }
+  if (
+    checkLitDispel &&
+    isTileDispelledByLitBrazier(
+      cellX,
+      cellY,
+      steleBraziers,
+      steleBraziersLen,
+      preCollectedLitBraziers,
+    )
   ) {
     return confirmedReachableOffscreen;
   }
@@ -18984,6 +19266,13 @@ function tryCollectSteleMistCoordCell(
     maxOffscreenStashLen,
     confirmedReachableOffscreen,
     dedupXY,
+    0,
+    0,
+    null,
+    null,
+    null,
+    null,
+    preCollectedLitBraziers,
   );
 }
 
@@ -19781,6 +20070,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
   SCRATCH_STELE_MIST_WISPS.length = 0;
   SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
   SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length = 0;
+  SCRATCH_STELE_MIST_BUCKET_SEEN.length = 0;
   SCRATCH_STELE_MIST_VALID_BRAZIER_COORDS.length = 0;
 
   try {
@@ -19856,6 +20146,8 @@ function drawSteleCloisterMistDriftOverlayInternal(
           preSnappedLookupIndex,
           preSnappedLookupMeta,
           activeLitBraziers,
+          true,
+          false,
         );
       }
     } else if (steleBraziers !== undefined && steleBraziers !== null && steleBraziersLen > 0) {
@@ -19961,6 +20253,9 @@ function drawSteleCloisterMistDriftOverlayInternal(
           preSnappedNonGridStates,
           preSnappedLookupIndex,
           preSnappedLookupMeta,
+          null,
+          true,
+          false,
         );
       }
       SCRATCH_STELE_MIST_SEEN_BRAZIER_COORDS.length = 0;
@@ -20027,7 +20322,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
       }
       const gx = Math.round(cellX);
       const gy = Math.round(cellY);
-      if (isTileDispelledByLitBrazier(gx, gy, steleBraziers, steleBraziersLen, activeLitBraziers)) {
+      if (isTileDispelledByLitBrazier(cellX, cellY, steleBraziers, steleBraziersLen, activeLitBraziers)) {
         continue;
       }
       const rx = originX + cellX * tileSize;
@@ -20208,13 +20503,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
     ) {
       const pgx = Math.round(playerX);
       const pgy = Math.round(playerY);
-      let alreadyIncluded = isTileDispelledByLitBrazier(
-        pgx,
-        pgy,
-        steleBraziers,
-        steleBraziersLen,
-        activeLitBraziers,
-      );
+      let alreadyIncluded = false;
       for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
         if (
           SCRATCH_STELE_MIST_EMITTERS[k + 5] === pgx &&
@@ -20270,6 +20559,8 @@ function drawSteleCloisterMistDriftOverlayInternal(
           preSnappedLookupIndex,
           preSnappedLookupMeta,
           activeLitBraziers,
+          false,
+          true,
         );
       }
     }
@@ -20328,7 +20619,7 @@ function drawSteleCloisterMistDriftOverlayInternal(
           continue;
         }
         if (
-          isTileDispelledByLitBrazier(gx, gy, steleBraziers, steleBraziersLen, activeLitBraziers)
+          isTileDispelledByLitBrazier(cellX, cellY, steleBraziers, steleBraziersLen, activeLitBraziers)
         ) {
           continue;
         }
@@ -20810,8 +21101,8 @@ function drawSteleCloisterMistDriftOverlayInternal(
         }
         if (
           isTileDispelledByLitBrazier(
-            Math.round(cellX),
-            Math.round(cellY),
+            cellX,
+            cellY,
             steleBraziers,
             steleBraziersLen,
             activeLitBraziers,
@@ -24296,7 +24587,6 @@ function drawBellGalleryResonanceOverlayInternal(
     return;
   }
   let themeFloor: unknown;
-  let accentBright = '';
   try {
     themeFloor = theme.floor;
     const palette = theme.palette;
@@ -24307,7 +24597,6 @@ function drawBellGalleryResonanceOverlayInternal(
     if (typeof rawAccentBright !== 'string' || rawAccentBright.length === 0) {
       return;
     }
-    accentBright = rawAccentBright;
   } catch {
     return;
   }
@@ -25171,7 +25460,7 @@ function drawBellGalleryResonanceOverlayInternal(
       safeSetLineDash(ctx, EMPTY_LINE_DASH);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      ctx.strokeStyle = accentBright;
+      ctx.strokeStyle = BELL_RESONANCE_CHIME_WAVE;
 
       for (let w = 0; w < SCRATCH_BELL_RESONANCE_WAVES.length; w += BELL_RESONANCE_WAVE_STRIDE) {
         const cx = SCRATCH_BELL_RESONANCE_WAVES[w];

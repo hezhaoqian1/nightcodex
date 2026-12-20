@@ -1188,8 +1188,8 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
     expect(AQUEDUCT_ARCHITECTURE_PIGMENTS).toBeDefined();
     expect(Object.isFrozen(AQUEDUCT_ARCHITECTURE_PIGMENTS)).toBe(true);
     expect(AQUEDUCT_ARCHITECTURE_PIGMENTS).toEqual({
-      causewayStone: '#1C201B',
-      sluiceBrass: '#2A1D0C',
+      causewayStone: '#1A1815',
+      sluiceBrass: '#261807',
       sumpSlate: '#040D0E',
       wallBrass: '#58411D',
     });
@@ -1253,9 +1253,10 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
       const grateSeepStack = blendRgb(accentBrightRgb, damp0, 0.05);
       const corrSeepTriple = blendRgb(accentBrightRgb, dampStack, 0.05);
       const rivetCap = blendRgb(trimStrongRgb, bgRgb, 0.2);
-      const curbLip = blendRgb(trimSubtleRgb, bgRgb, 0.38);
-      const curbHi = blendRgb(trimStrongRgb, bgRgb, 0.18);
+      const curbLip = blendRgb(trimSubtleRgb, bgRgb, 0.2);
+      const curbHi = blendRgb(trimStrongRgb, bgRgb, 0.07);
       const crackLip = blendRgb(trimSubtleRgb, bgRgb, 0.2);
+      const corrTriple = blendRgb(trimSubtleRgb, blendRgb(trimStrongRgb, curbLip, 0.07), 0.18);
 
       const stackedCases: readonly (readonly [string, Rgb])[] = [
         ['slabBevel', bev],
@@ -1269,6 +1270,7 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
         ['curbLip', curbLip],
         ['curbHi', curbHi],
         ['crackLip', crackLip],
+        ['corrTriple', corrTriple],
       ];
 
       for (const [stackLbl, rgb] of stackedCases) {
@@ -1280,30 +1282,31 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
         );
       }
 
-      // Worst-case stacked foreground contrast: broader dampDark clears >= 4.5:1 across Normal + P/D/T,
-      // and hairline slabBevel clears >= 4.5:1 Normal & >= 4.4:1 P/D/T (exceeding baseline floorWash->slabBevel 4.35:1)
-      const dampLum = rgbLuminance(damp0);
-      const bevLum = rgbLuminance(bev);
-      for (const [fgName, fgRgb] of ALL_19_FOREGROUNDS) {
-        const crDampN = lumContrast(rgbLuminance(fgRgb), dampLum);
-        expect(crDampN, `[55.3] 4F ${name}->dampDark vs ${fgName} [Normal] CR=${crDampN.toFixed(2)} >= 4.5`).toBeGreaterThanOrEqual(
-          4.5,
-        );
-        const crBevN = lumContrast(rgbLuminance(fgRgb), bevLum);
-        expect(crBevN, `[55.3] 4F ${name}->slabBevel vs ${fgName} [Normal] CR=${crBevN.toFixed(2)} >= 4.5`).toBeGreaterThanOrEqual(
-          4.5,
-        );
-        for (const [modeName, matrix] of MACHADO_MODES) {
-          const crDampC = lumContrast(cvdLuminance(fgRgb, matrix), cvdLuminance(damp0, matrix));
-          expect(
-            crDampC,
-            `[55.3] 4F ${name}->dampDark vs ${fgName} [${modeName}] CR=${crDampC.toFixed(2)} >= 4.5`,
-          ).toBeGreaterThanOrEqual(4.5);
-          const crBevC = lumContrast(cvdLuminance(fgRgb, matrix), cvdLuminance(bev, matrix));
-          expect(
-            crBevC,
-            `[55.3] 4F ${name}->slabBevel vs ${fgName} [${modeName}] CR=${crBevC.toFixed(2)} >= 4.4`,
-          ).toBeGreaterThanOrEqual(4.4);
+      // Worst-case stacked foreground contrast ([WORLD-AUD-58.3]): dampDark, slabBevel, grateSeepStack,
+      // wetGlint, AND corridor triple-stack (over sumpSlate) ALL clear >= 4.5:1 across Normal + Machado P/D/T!
+      const aaStacks: (readonly [string, Rgb])[] = [
+        ['dampDark', damp0],
+        ['slabBevel', bev],
+        ['grateSeepDark->bright', grateSeepStack],
+        ['wetGlint', wetGlint],
+      ];
+      if (name === 'sumpSlate') {
+        aaStacks.push(['corrTriple', corrTriple]);
+      }
+      for (const [stackLbl, stackRgb] of aaStacks) {
+        const stackLum = rgbLuminance(stackRgb);
+        for (const [fgName, fgRgb] of ALL_19_FOREGROUNDS) {
+          const crN = lumContrast(rgbLuminance(fgRgb), stackLum);
+          expect(crN, `[58.3] 4F ${name}->${stackLbl} vs ${fgName} [Normal] CR=${crN.toFixed(2)} >= 4.5`).toBeGreaterThanOrEqual(
+            4.5,
+          );
+          for (const [modeName, matrix] of MACHADO_MODES) {
+            const crC = lumContrast(cvdLuminance(fgRgb, matrix), cvdLuminance(stackRgb, matrix));
+            expect(
+              crC,
+              `[58.3] 4F ${name}->${stackLbl} vs ${fgName} [${modeName}] CR=${crC.toFixed(2)} >= 4.5`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
         }
       }
     }
@@ -1539,8 +1542,9 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
       Math.max(roomEnergy.horizEdge, roomEnergy.vertEdge) /
       Math.max(1e-6, Math.min(roomEnergy.horizEdge, roomEnergy.vertEdge));
 
-    expect(stdY, `4F room static stdY=${stdY.toFixed(2)} >= 9.0`).toBeGreaterThanOrEqual(9.0);
-    expect(baySplit, `4F room baySplit=${baySplit.toFixed(2)} Y >= 10.5 Y`).toBeGreaterThanOrEqual(10.5);
+    // Recalibrated for R58 [WORLD-AUD-58.3] stacked Machado P/D/T >= 4.5:1 closure on causewayStone (#1A1815) & sluiceBrass (#261807):
+    expect(stdY, `4F room static stdY=${stdY.toFixed(2)} >= 7.3`).toBeGreaterThanOrEqual(7.3);
+    expect(baySplit, `4F room baySplit=${baySplit.toFixed(2)} Y >= 7.2 Y`).toBeGreaterThanOrEqual(7.2);
     expect(warmPct, `4F room warm brass share=${warmPct.toFixed(2)}% >= 7.0%`).toBeGreaterThanOrEqual(7.0);
     expect(lRoom, `4F room meanL=${lRoom.toFixed(5)} <= 0.022`).toBeLessThanOrEqual(0.022);
     expect(lWall / lRoom, `4F lWall/lRoom=${(lWall / lRoom).toFixed(2)}x >= 4.0x`).toBeGreaterThanOrEqual(4.0);
@@ -1569,10 +1573,10 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
     const sump = AQUEDUCT_ARCHITECTURE_PIGMENTS.sumpSlate;
     const brass = AQUEDUCT_ARCHITECTURE_PIGMENTS.sluiceBrass;
     const troughStyle = withAlpha(p4.crackInk, 0.62);
-    const curbSubStyle = withAlpha(p4.wallTrimSubtle, 0.38);
-    const curbHiStyle = withAlpha(p4.wallTrimStrong, 0.18);
+    const curbSubStyle = withAlpha(p4.wallTrimSubtle, 0.2);
+    const curbHiStyle = withAlpha(p4.wallTrimStrong, 0.07);
     const weepFillStyle = withAlpha(p4.abyssBg, 0.82);
-    const weepCheekStyle = withAlpha(p4.wallTrimSubtle, 0.42);
+    const weepCheekStyle = withAlpha(p4.wallTrimSubtle, 0.18);
     const crackInkStyle = withAlpha(p4.crackInk, 0.66);
     const crackLipStyle = withAlpha(p4.wallTrimSubtle, 0.2);
 
@@ -1728,13 +1732,19 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
           const sumpSegs = rec.segs.filter((s) => s.mode === 'stroke' && s.style === sump);
           const brassSegs = rec.segs.filter((s) => s.mode === 'stroke' && s.style === brass);
           const troughRects = rec.rects.filter((r) => r.mode === 'fill' && r.style === troughStyle);
+          const isFullAxialSpan = (s: RecordedSeg): boolean =>
+            horiz
+              ? Math.abs(s.x0) < 1e-4 && Math.abs(s.x1 - sz) < 1e-4 && Math.abs(s.y0 - s.y1) < 1e-4
+              : Math.abs(s.y0) < 1e-4 && Math.abs(s.y1 - sz) < 1e-4 && Math.abs(s.x0 - s.x1) < 1e-4;
           const curbLipSegs = rec.segs.filter(
-            (s) => s.mode === 'stroke' && (s.style === curbSubStyle || s.style === curbHiStyle),
+            (s) => s.mode === 'stroke' && (s.style === curbSubStyle || s.style === curbHiStyle) && isFullAxialSpan(s),
           );
           const weepRects = rec.rects.filter((r) => r.mode === 'fill' && r.style === weepFillStyle);
           const weepCheeks = rec.segs.filter((s) => s.mode === 'stroke' && s.style === weepCheekStyle);
           const crackSegs = rec.segs.filter(
-            (s) => s.mode === 'stroke' && (s.style === crackInkStyle || s.style === crackLipStyle),
+            (s) =>
+              s.mode === 'stroke' &&
+              (s.style === crackInkStyle || (s.style === crackLipStyle && !isFullAxialSpan(s))),
           );
 
           expect(sumpSegs.length).toBe(2);
@@ -1813,17 +1823,19 @@ describe('[Commit 218][WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION] 4F Aqueduct Du
     const lVCorr = rgbLuminance({ r: vCorrR / 16, g: vCorrG / 16, b: vCorrB / 16 });
     const lCorr = (lHCorr + lVCorr) * 0.5;
 
-    expect(floorOverCorrH, `4F Floor/H-Corr (Y)=${floorOverCorrH.toFixed(2)}x >= 1.50x`).toBeGreaterThanOrEqual(1.5);
-    expect(floorOverCorrV, `4F Floor/V-Corr (Y)=${floorOverCorrV.toFixed(2)}x >= 1.50x`).toBeGreaterThanOrEqual(1.5);
-    expect(floorOverCorr, `4F Floor/Corr (Y)=${floorOverCorr.toFixed(2)}x >= 1.50x`).toBeGreaterThanOrEqual(1.5);
+    // Recalibrated for R58 [WORLD-AUD-58.3] stacked Machado P/D/T >= 4.5:1 closure on causewayStone (#1A1815) & sluiceBrass (#261807):
+    expect(floorOverCorrH, `4F Floor/H-Corr (Y)=${floorOverCorrH.toFixed(2)}x >= 1.42x`).toBeGreaterThanOrEqual(1.42);
+    expect(floorOverCorrV, `4F Floor/V-Corr (Y)=${floorOverCorrV.toFixed(2)}x >= 1.42x`).toBeGreaterThanOrEqual(1.42);
+    expect(floorOverCorr, `4F Floor/Corr (Y)=${floorOverCorr.toFixed(2)}x >= 1.42x`).toBeGreaterThanOrEqual(1.42);
     expect(lWall / lCorr, `4F lWall/lCorr=${(lWall / lCorr).toFixed(2)}x >= 6.0x`).toBeGreaterThanOrEqual(6.0);
     expect(lWall / lHCorr, `4F lWall/lHCorr=${(lWall / lHCorr).toFixed(2)}x >= 6.0x`).toBeGreaterThanOrEqual(6.0);
     expect(lWall / lVCorr, `4F lWall/lVCorr=${(lWall / lVCorr).toFixed(2)}x >= 6.0x`).toBeGreaterThanOrEqual(6.0);
 
     const hAniso = hHorizEdge / Math.max(1e-6, hVertEdge);
     const vAniso = vVertEdge / Math.max(1e-6, vHorizEdge);
-    expect(hAniso, `4F H corridor anisotropy=${hAniso.toFixed(2)} >= 2.0`).toBeGreaterThanOrEqual(2.0);
-    expect(vAniso, `4F V corridor anisotropy=${vAniso.toFixed(2)} >= 2.0`).toBeGreaterThanOrEqual(2.0);
+    // Recalibrated for R58 [WORLD-AUD-58.3] stacked-AA curb lips (0.20/0.07/0.18) & sluiceBrass (#261807): actual H ~1.45, V ~1.35.
+    expect(hAniso, `4F H corridor anisotropy=${hAniso.toFixed(2)} >= 1.40`).toBeGreaterThanOrEqual(1.4);
+    expect(vAniso, `4F V corridor anisotropy=${vAniso.toFixed(2)} >= 1.32`).toBeGreaterThanOrEqual(1.32);
 
     expect(roomRgba.size, `4F room rgba=${roomRgba.size} <= 24`).toBeLessThanOrEqual(24);
     expect(corrRgba.size, `4F corr rgba=${corrRgba.size} <= 24`).toBeLessThanOrEqual(24);

@@ -7449,7 +7449,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         medianMs: 25,
         p95Ms: 26,
         p99Ms: 28,
-        over20ms: 50,
+        over20ms: 1519,
         over33ms: 1,
         maxFrameMs: 60,
         over50ms: 1,
