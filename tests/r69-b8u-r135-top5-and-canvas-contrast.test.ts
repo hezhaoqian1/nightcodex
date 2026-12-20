@@ -983,8 +983,9 @@ describe('[R69-B8U #2b] [R144-3][P2]: Single-read snapshots on pactReplaceModal 
         enumerable: true,
         get() {
           slotIdxReads += 1;
-          // Return valid 0 during open() and first keydown read, then flip to -1 if double-read!
-          return slotIdxReads <= 3 ? 0 : -1;
+          // R69-B9G ([R161-6]): Single-read frozen snapshot reads slotIndex strictly once in open()
+          // (0 re-reads on Digit1/confirmSlot), so flipping to -1 on read >=2 can never occur!
+          return slotIdxReads === 1 ? 0 : -1;
         },
       });
       modal.open({
@@ -998,7 +999,29 @@ describe('[R69-B8U #2b] [R144-3][P2]: Single-read snapshots on pactReplaceModal 
         recommendedSlotIndex: 0,
       });
       activeEnv.dispatchWindowKeyDown({ key: '1', code: 'Digit1' });
-      expect(selectedCalls.length).toBe(0); // confirmSlot re-reads snapshot which now flipped to -1 -> cleanly rejected, NEVER calls (-1) Codex-only!
+      expect(slotIdxReads).toBe(1);
+      expect(selectedCalls).toEqual([[0, 0]]); // NEVER calls (-1) Codex-only!
+
+      // Negative control: if slot.slotIndex returns -1 on initial read, Digit1 MUST reject cleanly (0 calls, never Codex-only -1)
+      selectedCalls.length = 0;
+      const negSlot: Record<string, unknown> = {
+        unit: vmSnap.party[0]!,
+        isLivingActive: false,
+        isRecommended: true,
+        slotIndex: -1,
+      };
+      modal.open({
+        targetIndex: 0,
+        targetName: '苔蚀兽',
+        targetSpeciesId: 'corrode_moss',
+        targetClan: 'corrode',
+        targetElement: 'wood',
+        chancePct: 60,
+        slots: [negSlot as unknown as PactReplaceRequest['slots'][number]],
+        recommendedSlotIndex: 0,
+      });
+      activeEnv.dispatchWindowKeyDown({ key: '1', code: 'Digit1' });
+      expect(selectedCalls.length).toBe(0);
     } finally {
       modal.destroy();
     }

@@ -1535,7 +1535,8 @@ export function mountPactReplaceModal(
 
   let destroyed = false;
   let openState = false;
-  let currentRequest: PactReplaceRequest | null = null;
+  let currentRequest: NormalizedPactRequest | null = null;
+  let currentRequestSource: PactReplaceRequest | null = null;
   let lastRenderSignature: string | null = null;
   let effectiveRecommendedSlot = -1;
   let previouslyFocused: FocusableLike | null = null;
@@ -1707,6 +1708,7 @@ export function mountPactReplaceModal(
     } finally {
       openState = false;
       currentRequest = null;
+      currentRequestSource = null;
       lastRenderSignature = null;
       effectiveRecommendedSlot = -1;
       autoFocusedDefaultBtn = null;
@@ -1754,13 +1756,13 @@ export function mountPactReplaceModal(
     if (destroyed || !openState || currentRequest === null) {
       return;
     }
-    const rawTargetIdx = readPropStrict(currentRequest, 'targetIndex');
-    if (rawTargetIdx === SAFE_PROP_THREW) {
+    // Preserve [R160-1]: fail closed if the caller revoked the passed request Proxy after open().
+    if (currentRequestSource !== null && !isSafeRecord(currentRequestSource)) {
       closeInternal();
       return;
     }
+    const targetIndex = currentRequest.targetIndex;
     if (slotIndex === -1) {
-      const targetIndex = resolveSafeTargetIndex(rawTargetIdx);
       closeInternal();
       handlers?.onUiSound?.('confirm');
       handlers?.onSelectSlot?.(targetIndex, -1);
@@ -1770,30 +1772,19 @@ export function mountPactReplaceModal(
       handlers?.onUiSound?.('focus');
       return;
     }
-    const rawSlots = readPropStrict(currentRequest, 'slots');
+    // R69-B9G ([R161-6]): Read directly from frozen NormalizedPactRequest snapshot (0 allocations / 0 re-reads).
     let matchedSnap: RenderableSlotSnapshot | null = null;
-    if (rawSlots !== SAFE_PROP_THREW && isSafeArray(rawSlots)) {
-      const slotLimit = safeBoundedLength(rawSlots, MAX_PACT_SLOTS);
-      for (let i = 0; i < slotLimit; i += 1) {
-        if (!safeHasIndex(rawSlots, i)) {
-          continue;
-        }
-        const rawSlot = readPropStrict(rawSlots, String(i));
-        if (rawSlot === SAFE_PROP_THREW) {
-          continue;
-        }
-        const snap = readRenderableSlotSnapshot(rawSlot, i);
-        if (snap !== null && snap.slotIndex === slotIndex) {
-          matchedSnap = snap;
-          break;
-        }
+    for (let i = 0; i < currentRequest.slots.length; i += 1) {
+      const snap = currentRequest.slots[i]!;
+      if (snap.slotIndex === slotIndex) {
+        matchedSnap = snap;
+        break;
       }
     }
     if (matchedSnap === null || matchedSnap.isLivingActive) {
       handlers?.onUiSound?.('focus');
       return;
     }
-    const targetIndex = resolveSafeTargetIndex(rawTargetIdx);
     closeInternal();
     handlers?.onUiSound?.('confirm');
     handlers?.onSelectSlot?.(targetIndex, slotIndex);
@@ -2699,20 +2690,10 @@ export function mountPactReplaceModal(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        const rawSlots = readPropStrict(currentRequest, 'slots');
-        if (
-          rawSlots !== SAFE_PROP_THREW &&
-          isSafeArray(rawSlots) &&
-          digitSlot < safeBoundedLength(rawSlots, MAX_PACT_SLOTS) &&
-          safeHasIndex(rawSlots, digitSlot)
-        ) {
-          const rawSlot = readPropStrict(rawSlots, String(digitSlot));
-          if (rawSlot !== SAFE_PROP_THREW) {
-            const targetSnap = readRenderableSlotSnapshot(rawSlot, digitSlot);
-            if (targetSnap !== null) {
-              confirmSlot(targetSnap.slotIndex);
-            }
-          }
+        // R69-B9G ([R161-R2-2]): Match rendered [1]/[2]/[3] card badge via displayIdx (never compacted array index).
+        const targetSnap = currentRequest.slots.find((slot) => slot.displayIdx === digitSlot);
+        if (targetSnap !== undefined) {
+          confirmSlot(targetSnap.slotIndex);
         }
       }
       return;
@@ -2871,14 +2852,19 @@ export function mountPactReplaceModal(
   codexOnlyBtn.addEventListener('click', onCodexOnlyClick);
   cancelBtn.addEventListener('click', onCancelClick);
   backdrop.addEventListener('click', onBackdropClick);
-  if (
-    typeof window !== 'undefined' &&
-    window !== null &&
-    typeof window.addEventListener === 'function'
-  ) {
-    window.addEventListener('keydown', onWindowKeyDown, true);
-  }
   container.appendChild(backdrop);
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window !== null &&
+      typeof window.addEventListener === 'function'
+    ) {
+      window.addEventListener('keydown', onWindowKeyDown, true);
+    }
+  } catch (err) {
+    try { backdrop.remove(); } catch { /* ignore */ }
+    throw err;
+  }
 
   function renderSlots(request: NormalizedPactRequest): void {
     const safeChance = request.chancePct;
@@ -3464,7 +3450,8 @@ export function mountPactReplaceModal(
     }
     const signature = buildPactRequestSignature(safeRequest);
     if (wasOpen && signature === lastRenderSignature) {
-      currentRequest = request;
+      currentRequest = safeRequest;
+      currentRequestSource = request;
       openState = true;
       const active: unknown = getActiveElement();
       const needsRefocus = active === null || isDocumentRootElement(active, ownerDoc);
@@ -3476,14 +3463,6 @@ export function mountPactReplaceModal(
         const initialBtn = resolveInitialFocusButton();
         autoFocusedDefaultBtn = initialBtn;
         focusElementSafely(initialBtn);
-      }
-      return;
-    }
-
-    const renderRequest = normalizePactReplaceRequest(request);
-    if (renderRequest === null) {
-      if (openState) {
-        closeInternal();
       }
       return;
     }
@@ -3507,13 +3486,14 @@ export function mountPactReplaceModal(
       wasOpen && !activeOwnedByExternal && hasHigherOpenDialog(true);
 
     try {
-      renderSlots(renderRequest);
+      renderSlots(safeRequest);
       if (backdrop.hidden) {
         backdrop.hidden = false;
       }
     } catch (err) {
       openState = false;
       currentRequest = null;
+      currentRequestSource = null;
       lastRenderSignature = null;
       previouslyFocused = null;
       effectiveRecommendedSlot = -1;
@@ -3533,8 +3513,9 @@ export function mountPactReplaceModal(
     if (!wasOpen) {
       previouslyFocused = nextPreviouslyFocused;
     }
-    currentRequest = request;
-    lastRenderSignature = buildPactRequestSignature(renderRequest);
+    currentRequest = safeRequest;
+    currentRequestSource = request;
+    lastRenderSignature = signature;
     openState = true;
 
     if (!wasOpen) {
@@ -3642,6 +3623,7 @@ export function mountPactReplaceModal(
         // Best-effort child listener teardown.
       }
       currentRequest = null;
+      currentRequestSource = null;
       lastRenderSignature = null;
       effectiveRecommendedSlot = -1;
       autoFocusedDefaultBtn = null;

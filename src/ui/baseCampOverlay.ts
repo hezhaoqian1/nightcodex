@@ -4502,16 +4502,26 @@ export function mountBaseCampOverlay(
     }
   };
 
+  container.appendChild(backdrop);
+
   const hasWindowListeners =
     typeof window !== 'undefined' &&
     window !== null &&
     typeof window.addEventListener === 'function';
   if (hasWindowListeners) {
-    window.addEventListener('keydown', onWindowKeyDown, true);
-    window.addEventListener('resize', onWindowResize);
+    let attachedKeyDown = false;
+    try {
+      window.addEventListener('keydown', onWindowKeyDown, true);
+      attachedKeyDown = true;
+      window.addEventListener('resize', onWindowResize);
+    } catch (err) {
+      if (attachedKeyDown) {
+        try { window.removeEventListener('keydown', onWindowKeyDown, true); } catch { /* ignore */ }
+      }
+      try { backdrop.remove(); } catch { /* ignore */ }
+      throw err;
+    }
   }
-
-  container.appendChild(backdrop);
 
   // =========================================================================
   // Controller API
