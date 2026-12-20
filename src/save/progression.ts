@@ -60,9 +60,25 @@ import {
   type RunChronicleEntry,
 } from './chronicleCore';
 
-export const DEFAULT_STARTER_SPECIES_IDS = ['echo_eave', 'corrode_moss', 'ember_candle'] as const;
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    if (child !== null && typeof child === 'object' && !Object.isFrozen(child)) {
+      deepFreeze(child);
+    }
+  }
+  return Object.freeze(value);
+}
 
-export const DEFAULT_DIFFICULTIES: readonly DifficultyDef[] = [
+export const DEFAULT_STARTER_SPECIES_IDS = deepFreeze([
+  'echo_eave',
+  'corrode_moss',
+  'ember_candle',
+] as const);
+
+export const DEFAULT_DIFFICULTIES: readonly DifficultyDef[] = deepFreeze([
   {
     id: 'standard',
     order: 1,
@@ -92,18 +108,18 @@ export const DEFAULT_DIFFICULTIES: readonly DifficultyDef[] = [
     floorHostilityStart: 10,
     badgeLabel: '敌强 +25%',
   },
-];
+]);
 
 const DEFAULT_ASHEN_UNLOCK_DETAIL =
   '解锁深夜试炼「灰烬深夜」：敌强 +12%、初始敌盾 +3、每层起始敌意 +5。';
 
-export const DEFAULT_UNLOCK_RULES: readonly UnlockRuleDef[] = SANCTUARY_UNLOCK_RULES.map((rule) =>
-  rule.id === 'difficulty_ashen'
-    ? {
-        ...rule,
-        detail: DEFAULT_ASHEN_UNLOCK_DETAIL,
-      }
-    : rule,
+export const DEFAULT_UNLOCK_RULES: readonly UnlockRuleDef[] = deepFreeze(
+  SANCTUARY_UNLOCK_RULES.map((rule) => ({
+    ...rule,
+    reward: { ...rule.reward },
+    condition: { ...rule.condition },
+    ...(rule.id === 'difficulty_ashen' ? { detail: DEFAULT_ASHEN_UNLOCK_DETAIL } : {}),
+  })),
 );
 
 export interface HubLastRunSummary {
