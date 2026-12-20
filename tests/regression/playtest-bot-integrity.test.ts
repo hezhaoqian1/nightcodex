@@ -2900,16 +2900,16 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           totalFrames: 40,
           medianMs: 41.7,
           effectiveHz: 24,
-          maxFrameMs: 45,
-          p95Ms: 44,
-          p99Ms: 45,
+          maxFrameMs: 41.7,
+          p95Ms: 41.7,
+          p99Ms: 41.7,
           over20ms: 40,
           over33ms: 40,
           over50ms: 0,
           droppedFramesVsMedian: 0,
-          maxExcessOverMedianMs: 3.3,
+          maxExcessOverMedianMs: 0,
           bootFrames: 5,
-          bootMaxFrameMs: 50,
+          bootMaxFrameMs: 45,
         },
         longTasks: {
           supported: true,
@@ -2923,8 +2923,8 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         },
         battleEntries: entries,
         rawFrames: {
-          gameplayFrameDeltas: [41.7, 41.7, 41.7],
-          bootFrameDeltas: [45],
+          gameplayFrameDeltas: Array.from({ length: 40 }, () => 41.7),
+          bootFrameDeltas: Array.from({ length: 5 }, () => 45),
         },
       });
 
@@ -3269,16 +3269,16 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           totalFrames: 60,
           medianMs,
           effectiveHz: hz,
-          maxFrameMs: medianMs + 2,
-          p95Ms: medianMs + 1,
-          p99Ms: medianMs + 2,
+          maxFrameMs: medianMs,
+          p95Ms: medianMs,
+          p99Ms: medianMs,
           over20ms: medianMs > 20 ? 60 : 0,
           over33ms: medianMs > 33 ? 60 : 0,
           over50ms: 0,
           droppedFramesVsMedian: 0,
-          maxExcessOverMedianMs: 2,
+          maxExcessOverMedianMs: 0,
           bootFrames: 5,
-          bootMaxFrameMs: medianMs + 5,
+          bootMaxFrameMs: medianMs,
         },
         longTasks: {
           supported: true,
@@ -3291,7 +3291,10 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           maxDurationMs: 0,
         },
         battleEntries: [],
-        rawFrames: { gameplayFrameDeltas: [medianMs, medianMs], bootFrameDeltas: [medianMs] },
+        rawFrames: {
+          gameplayFrameDeltas: Array.from({ length: 60 }, () => medianMs),
+          bootFrameDeltas: Array.from({ length: 5 }, () => medianMs),
+        },
       });
       const drifted = aggregateProbeTelemetry([makeHzSeg(60, 16.67), makeHzSeg(24, 41.7)]);
       expect(drifted.segmentHzDriftPct).toBe(60);

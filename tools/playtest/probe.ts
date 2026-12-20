@@ -182,20 +182,20 @@ export interface UiLayoutOverflowSample {
  *
  * `synergy_pill_clipped` (horizontal scroll via `overflow-x: auto` is intentional as long as
  * `.nc-synergy-overflow-cue` is active; missing/clipped cues are caught separately by
- * `synergy_overflow_cue_missing`), `coach_relic_flush_contact` (sub-2px gap warning without
- * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`), and
- * `whisper_bar_line_clamp_sliver` (`[QA-Vis-WhisperLineClampSliver][P2]` informational diagnostic
- * tracking the ~2px `padding-bottom` bleed beneath `-webkit-line-clamp` in `src/ui/styles.css:326`
- * pending `@mon-ui` Push #48) are informational. `pact_popover_overflow_uncued` (`[R135-Play-1]`
- * `.nc-pact-popover` >6px vertical overflow without a visible scroll cue) was promoted to a hard
- * violation after `@mon-ui R69-B8O` (`ac07d0f6`) closed `[R135-Play-1]`.
+ * `synergy_overflow_cue_missing`) and `coach_relic_flush_contact` (sub-2px gap warning without
+ * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`) are
+ * informational. `pact_popover_overflow_uncued` (`[R135-Play-1]`) was promoted to a hard violation
+ * after `@mon-ui R69-B8O` (`ac07d0f6`) closed `[R135-Play-1]`, and `whisper_bar_line_clamp_sliver`
+ * (`[QA-Vis-WhisperLineClampSliver][P2]`) was promoted to a hard violation in `R58` after
+ * `@mon-ui R69-B9B` (`5ae1d429`) closed the 3rd-line sliver (`R110-vis` `1 -> 0`, `Visual QA R110`
+ * `0 px`).
  */
 export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']): boolean {
   switch (kind) {
     case 'synergy_pill_clipped':
     case 'coach_relic_flush_contact':
-    case 'whisper_bar_line_clamp_sliver':
       return false;
+    case 'whisper_bar_line_clamp_sliver':
     case 'whisper_overflow':
     case 'synergy_strip_overflow':
     case 'synergy_overflow_cue_missing':
@@ -1623,9 +1623,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             const std = Number.parseInt(String(cs.lineClamp || ''), 10);
             return Number.isInteger(std) && std >= 1 ? std : Number.NaN;
           };
+          const outerStyle = window.getComputedStyle(whisperBarEl);
           let clampTarget = whisperBarEl;
-          let wStyle = window.getComputedStyle(clampTarget);
-          let clampN = parseLineClamp(wStyle);
+          let clampStyle = outerStyle;
+          let clampN = parseLineClamp(outerStyle);
           if (!(Number.isInteger(clampN) && clampN >= 1) && whisperBarEl.firstElementChild) {
             const childEl = whisperBarEl.firstElementChild;
             if (!childEl.hidden) {
@@ -1633,15 +1634,24 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
               const childClamp = parseLineClamp(childStyle);
               if (Number.isInteger(childClamp) && childClamp >= 1) {
                 clampTarget = childEl;
-                wStyle = childStyle;
+                clampStyle = childStyle;
                 clampN = childClamp;
               }
             }
           }
+          // [R65-5] Separate inner clampTarget from outer clipTarget when inner child does not
+          // self-clip so outer-clipped/inner-clamped wrappers still detect padding-bottom slivers.
+          const clampOvY = clampStyle ? String(clampStyle.overflowY || '') : '';
+          const clampSelfClips = clampOvY === 'hidden' || clampOvY === 'clip';
+          const clipTarget = clampSelfClips ? clampTarget : whisperBarEl;
+          const clipStyle = clampSelfClips ? clampStyle : outerStyle;
           const wText = String(clampTarget.textContent || whisperBarEl.textContent || '').trim();
-          const wClientH = Number(clampTarget.clientHeight || 0);
-          const wScrollH = Number(clampTarget.scrollHeight || 0);
-          const wOvY = wStyle ? String(wStyle.overflowY || '') : '';
+          const wClientH = Number(clipTarget.clientHeight || 0);
+          const wScrollH = Math.max(
+            Number(clampTarget.scrollHeight || 0),
+            Number(clipTarget.scrollHeight || 0),
+          );
+          const wOvY = clipStyle ? String(clipStyle.overflowY || '') : '';
           if (
             Number.isInteger(clampN) &&
             clampN >= 1 &&
@@ -1650,9 +1660,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             wScrollH > wClientH + 2 &&
             (wOvY === 'hidden' || wOvY === 'clip')
           ) {
-            const paddingBottom = Math.max(0, Number.parseFloat(String(wStyle.paddingBottom || '0')) || 0);
-            const borderBottom = Math.max(0, Number.parseFloat(String(wStyle.borderBottomWidth || '0')) || 0);
-            const lineH = Number.parseFloat(String(wStyle.lineHeight || '15')) || 15;
+            const paddingBottom = Math.max(0, Number.parseFloat(String(clipStyle.paddingBottom || '0')) || 0);
+            const borderBottom = Math.max(0, Number.parseFloat(String(clipStyle.borderBottomWidth || '0')) || 0);
+            const lineH = Number.parseFloat(String((clampStyle && clampStyle.lineHeight) || '15')) || 15;
             // CSS Overflow L3: overflow-clip-margin ONLY takes effect when overflow-y: clip
             // (completely inert under overflow-y: hidden). Supports @mon-ui R69-B9B
             // overflow: clip; overflow-clip-margin: content-box; without false positives.
@@ -1660,9 +1670,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             let clipOffsetPx = 0;
             if (wOvY === 'clip') {
               const rawClipProp =
-                String(wStyle.overflowClipMargin || '').trim() ||
-                (typeof wStyle.getPropertyValue === 'function'
-                  ? String(wStyle.getPropertyValue('overflow-clip-margin') || '').trim()
+                String(clipStyle.overflowClipMargin || '').trim() ||
+                (typeof clipStyle.getPropertyValue === 'function'
+                  ? String(clipStyle.getPropertyValue('overflow-clip-margin') || '').trim()
                   : '');
               if (rawClipProp.length > 0) {
                 const tokens = rawClipProp.toLowerCase().split(/\\s+/);
@@ -1688,9 +1698,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             let measuredByRange = false;
             if (
               typeof document.createRange === 'function' &&
-              typeof clampTarget.getBoundingClientRect === 'function'
+              typeof clipTarget.getBoundingClientRect === 'function'
             ) {
-              const elRect = clampTarget.getBoundingClientRect();
+              const elRect = clipTarget.getBoundingClientRect();
               if (elRect && Number.isFinite(elRect.bottom) && elRect.height > 0) {
                 const range = document.createRange();
                 if (
@@ -4406,9 +4416,13 @@ export function aggregateProbeTelemetry(
       return false;
     }
     if (raw.gameplayFrameDeltas.length === 0) {
-      return !Number.isFinite(fp.totalFrames) || fp.totalFrames <= 0;
+      return fp.totalFrames === 0 && fp.medianMs === 0 && fp.effectiveHz === 0;
     }
-    if (!isNonNegIntMetric(fp.totalFrames) || fp.totalFrames <= 0) {
+    if (
+      !isNonNegIntMetric(fp.totalFrames) ||
+      fp.totalFrames <= 0 ||
+      fp.totalFrames !== raw.gameplayFrameDeltas.length
+    ) {
       return false;
     }
     if (raw.gameplayFrameDeltas.some((d) => !Number.isFinite(d) || d < 0)) {
@@ -4565,7 +4579,10 @@ export function aggregateProbeTelemetry(
           }
         : {}),
     };
-    const segMedianMsValid = effectiveHzFromMedianMs(baseSoleFramePacing.medianMs) > 0;
+    const segMedianMsValid =
+      isNonNegIntMetric(baseSoleFramePacing.totalFrames) &&
+      baseSoleFramePacing.totalFrames > 0 &&
+      effectiveHzFromMedianMs(baseSoleFramePacing.medianMs) > 0;
     const segMedianMs = segMedianMsValid ? baseSoleFramePacing.medianMs : undefined;
     const segEffectiveHz =
       segMedianMsValid &&
@@ -4702,7 +4719,11 @@ export function aggregateProbeTelemetry(
         ? seg.framePacing.slowFramesOver50ms.map((ev) => ({ ...ev, segmentIndex }))
         : [],
     );
-    const segMedianValid = segHzUsable && effectiveHzFromMedianMs(seg.framePacing.medianMs) > 0;
+    const segMedianValid =
+      segHzUsable &&
+      isNonNegIntMetric(seg.framePacing.totalFrames) &&
+      seg.framePacing.totalFrames > 0 &&
+      effectiveHzFromMedianMs(seg.framePacing.medianMs) > 0;
     const segEffectiveValid =
       segMedianValid &&
       Number.isFinite(seg.framePacing.effectiveHz) &&
