@@ -1120,14 +1120,13 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
             ...baseVm.battle!,
             recentEvents: [
               {
-                id: 'r144_f1_hit',
+                id: `sim_${baseRun.tick}_1`,
                 kind: 'hit' as const,
                 sourceId: allyUid,
                 targetId: foeUid,
                 value: 25,
                 effectiveness: 'advantage' as const,
                 label: '25',
-                skillId: 'corrode_quell',
               },
             ],
           },
@@ -1141,7 +1140,14 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
             true,
           ),
         ).not.toThrow();
-        expect(counts.uidReads).toBe(1);
+        expect(counts).toEqual({
+          archReads: 1,
+          fromPhaseReads: 1,
+          toPhaseReads: 1,
+          shieldReads: 1,
+          spdReads: 1,
+          uidReads: 1,
+        });
         expect(() =>
           scene.triggerFeedbackForStep(
             { ...baseRun, lastEvents: [throwingEv, detAttackEv] },

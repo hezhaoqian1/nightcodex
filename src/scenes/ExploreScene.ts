@@ -15866,7 +15866,7 @@ export class ExploreScene extends Phaser.Scene {
                           }
                         }
                         if (simIdx > 0) {
-                          const scanEnd = Math.min(simIdx, state.lastEvents.length);
+                          const scanEnd = Math.min(simIdx, lastEvents.length);
                           let priorDetHitsByKey: Map<string, number> | null = null;
                           let priorSelfDetConsumedKeys: Set<string> | null = null;
                           let priorCastFirstHitIdxByKey: Map<string, number> | null = null;
