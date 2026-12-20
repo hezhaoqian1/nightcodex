@@ -1096,6 +1096,235 @@ describe('[R162-Play-1] Empty & spent-POI explore [E]/[Enter] interact whisper U
     expect(sparseRes).toBe('#5 此处无可交互地标 · 循小地图石阶可前往下层');
   });
 
+  it('[R2 Audit P1-1/P1-2/P2-1] hardens formatExploreEmptyInteractWhisper options, strict allowlist hasBareExploreInteractEvent, and fail-closed stairsPos', () => {
+    const {
+      formatExploreEmptyInteractWhisper,
+      resolveExploreEmptyInteractWhisper,
+    } = exploreSceneHelpers;
+    const base = buildControlledExploreRun(16404);
+    const interactedEv: SimEvent = {
+      type: 'interacted',
+      floor: 1,
+      pos: base.dungeon.playerPos,
+    };
+    const interactedNext: RunState = {
+      ...base,
+      tick: 7,
+      lastEvents: [interactedEv],
+    };
+
+    // [P1-1] formatExploreEmptyInteractWhisper guards null/undefined/array/revoked-Proxy/throwing getters & non-boolean strings
+    const defaultLockedEmpty = '此处无可交互地标，请移至古坛、宝库或石阶处按 [E]';
+    const revOpts = Proxy.revocable({ tick: 4, spentPoi: true, stairsUnlocked: true }, {});
+    revOpts.revoke();
+    const throwingOpts = {};
+    Object.defineProperties(throwingOpts, {
+      tick: {
+        enumerable: true,
+        get() {
+          throw new Error('boom tick');
+        },
+      },
+      spentPoi: {
+        enumerable: true,
+        get() {
+          throw new Error('boom spentPoi');
+        },
+      },
+      stairsUnlocked: {
+        enumerable: true,
+        get() {
+          throw new Error('boom stairsUnlocked');
+        },
+      },
+    });
+
+    expect(
+      formatExploreEmptyInteractWhisper(null as unknown as Parameters<typeof formatExploreEmptyInteractWhisper>[0]),
+    ).toBe(defaultLockedEmpty);
+    expect(
+      formatExploreEmptyInteractWhisper(undefined as unknown as Parameters<typeof formatExploreEmptyInteractWhisper>[0]),
+    ).toBe(defaultLockedEmpty);
+    expect(
+      formatExploreEmptyInteractWhisper([] as unknown as Parameters<typeof formatExploreEmptyInteractWhisper>[0]),
+    ).toBe(defaultLockedEmpty);
+    expect(formatExploreEmptyInteractWhisper(revOpts.proxy)).toBe(defaultLockedEmpty);
+    expect(
+      formatExploreEmptyInteractWhisper(
+        throwingOpts as unknown as Parameters<typeof formatExploreEmptyInteractWhisper>[0],
+      ),
+    ).toBe(defaultLockedEmpty);
+    // Truthy non-boolean strings like 'false' must NOT be coerced to true
+    expect(
+      formatExploreEmptyInteractWhisper({
+        tick: 7,
+        spentPoi: 'false' as unknown as boolean,
+        stairsUnlocked: 'false' as unknown as boolean,
+      }),
+    ).toBe(`#7 ${defaultLockedEmpty}`);
+    expect(
+      formatExploreEmptyInteractWhisper({
+        tick: 7,
+        spentPoi: 1 as unknown as boolean,
+        stairsUnlocked: 'yes' as unknown as boolean,
+      }),
+    ).toBe(`#7 ${defaultLockedEmpty}`);
+
+    // [P1-2] strict allowlist: ANY non-'interacted' own event (including unmapped/future events,
+    // malformed null/primitive own elements, or throwing index getter) fails closed to null
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: [
+          interactedEv,
+          { type: 'future_poi_activated', pos: base.dungeon.playerPos } as unknown as SimEvent,
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: [
+          interactedEv,
+          {
+            type: 'encounter_moved',
+            encounterId: 'enc_1',
+            from: { x: 1, y: 1 },
+            to: { x: 2, y: 1 },
+            aiState: 'chasing',
+          },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: [interactedEv, null as unknown as SimEvent],
+      }),
+    ).toBeNull();
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: [interactedEv, 'raw_string' as unknown as SimEvent],
+      }),
+    ).toBeNull();
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: [interactedEv, { type: 123 } as unknown as SimEvent],
+      }),
+    ).toBeNull();
+    const throwingElemEvents: unknown[] = [interactedEv];
+    Object.defineProperty(throwingElemEvents, 1, {
+      enumerable: true,
+      get() {
+        throw new Error('boom element getter');
+      },
+    });
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: throwingElemEvents as readonly SimEvent[],
+      }),
+    ).toBeNull();
+    const throwingHasOwnEvents = new Proxy([interactedEv], {
+      getOwnPropertyDescriptor(_target, prop) {
+        if (prop === '0') {
+          throw new Error('boom hasOwnProperty');
+        }
+        return Reflect.getOwnPropertyDescriptor(_target, prop);
+      },
+    });
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        lastEvents: throwingHasOwnEvents,
+      }),
+    ).toBeNull();
+
+    // [P2-1] stairsPos throwing getter, revoked Proxy, primitive, array, or invalid x/y fails closed to null
+    const throwingStairsGetterDungeon = { ...interactedNext.dungeon };
+    Object.defineProperty(throwingStairsGetterDungeon, 'stairsPos', {
+      enumerable: true,
+      get() {
+        throw new Error('boom stairsPos');
+      },
+    });
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: throwingStairsGetterDungeon as unknown as DungeonFloor,
+      }),
+    ).toBeNull();
+
+    const revStairsPos = Proxy.revocable({ x: 9, y: 3 }, {});
+    revStairsPos.revoke();
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          stairsPos: revStairsPos.proxy,
+        },
+      }),
+    ).toBeNull();
+
+    const throwingStairsCoord = { y: 3 };
+    Object.defineProperty(throwingStairsCoord, 'x', {
+      enumerable: true,
+      get() {
+        throw new Error('boom stairsPos.x');
+      },
+    });
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          stairsPos: throwingStairsCoord as unknown as Point,
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          stairsPos: [9, 3] as unknown as Point,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          stairsPos: '9,3' as unknown as Point,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          stairsPos: { x: Number.NaN, y: 3 },
+        },
+      }),
+    ).toBeNull();
+    // Legitimately absent stairsPos (null/undefined) still renders empty-interact whisper normally
+    expect(
+      resolveExploreEmptyInteractWhisper(base, {
+        ...interactedNext,
+        dungeon: {
+          ...interactedNext.dungeon,
+          stairsPos: undefined as unknown as Point,
+        },
+      }),
+    ).toBe('#7 此处无可交互地标 · 循小地图石阶可前往下层');
+  });
+
   it('preserves protected ExploreScene anchors, zero forbidden terms, zero star glyphs, and zero deep ../sim/* imports', () => {
     const sceneSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),

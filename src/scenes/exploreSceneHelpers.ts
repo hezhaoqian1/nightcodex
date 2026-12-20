@@ -7893,26 +7893,6 @@ export function formatSuppressedEliteTrialWalkWhisper(tick: unknown): string {
 const MAX_EMPTY_INTERACT_NODES_SCAN = 256;
 const MAX_EMPTY_INTERACT_EVENTS_SCAN = 64;
 
-const EXPLORE_INTERACT_SUPPRESSING_EVENTS: ReadonlySet<string> = new Set([
-  'action_ignored',
-  'shrine_claimed',
-  'sanctuary_entered',
-  'vault_entered',
-  'altar_entered',
-  'elite_trial_entered',
-  'secret_room_revealed',
-  'secret_room_claimed',
-  'stele_brazier_ignited',
-  'courtyard_hearth_kindled',
-  'floor_descended',
-  'encounter_triggered',
-  'trap_triggered',
-  'corrode_tide_surge',
-  'phase_changed',
-  'run_started',
-  'run_restarted',
-]);
-
 function hasBareExploreInteractEvent(rawEvents: unknown): boolean {
   const events = readSafeBoundedArray(rawEvents);
   if (events === null) {
@@ -7921,23 +7901,21 @@ function hasBareExploreInteractEvent(rawEvents: unknown): boolean {
   const scanCount = getSafeBoundedScanCount(events, MAX_EMPTY_INTERACT_EVENTS_SCAN);
   let hasInteracted = false;
   for (let i = 0; i < scanCount; i += 1) {
-    const ev = readOwnArrayElementSafe(events, i);
-    if (!isSafeNonArrayObject(ev)) {
-      continue;
-    }
-    const evType = readSafeSceneProp(ev, 'type');
-    if (evType === SCENE_PROP_READ_FAILED) {
+    let hasOwn = false;
+    let ev: unknown;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(events, i);
+      if (!hasOwn) {
+        continue;
+      }
+      ev = events[i];
+    } catch {
       return false;
     }
-    if (typeof evType !== 'string' || evType.length === 0) {
-      continue;
-    }
-    if (EXPLORE_INTERACT_SUPPRESSING_EVENTS.has(evType)) {
+    if (!isSafeNonArrayObject(ev) || readSafeSceneProp(ev, 'type') !== 'interacted') {
       return false;
     }
-    if (evType === 'interacted') {
-      hasInteracted = true;
-    }
+    hasInteracted = true;
   }
   return hasInteracted;
 }
@@ -8118,22 +8096,32 @@ export function hasSpentExploreLandmarkAtPos(
  * Formats a concise 1-line explore whisper when pressing `[E]` / `[Enter]` on an empty
  * explore tile or already-spent landmark.
  */
-export function formatExploreEmptyInteractWhisper(options: {
-  readonly tick?: unknown;
-  readonly spentPoi: boolean;
-  readonly stairsUnlocked: boolean;
-}): string {
-  const rawTick = options.tick;
+export function formatExploreEmptyInteractWhisper(
+  options:
+    | {
+        readonly tick?: unknown;
+        readonly spentPoi: boolean;
+        readonly stairsUnlocked: boolean;
+      }
+    | null
+    | undefined,
+): string {
+  const safeOptions = isSafeNonArrayObject(options) ? options : null;
+  const rawTick = safeOptions !== null ? readSafeSceneProp(safeOptions, 'tick') : undefined;
+  const spentPoi =
+    safeOptions !== null && readSafeSceneProp(safeOptions, 'spentPoi') === true;
+  const stairsUnlocked =
+    safeOptions !== null && readSafeSceneProp(safeOptions, 'stairsUnlocked') === true;
   const prefix =
     typeof rawTick === 'number' && Number.isFinite(rawTick) && Math.trunc(rawTick) > 0
       ? `#${Math.trunc(rawTick)} `
       : '';
-  if (options.spentPoi) {
-    return options.stairsUnlocked
+  if (spentPoi) {
+    return stairsUnlocked
       ? `${prefix}此处古迹已启闭 · 循小地图石阶可下潜`
       : `${prefix}此处古迹已启闭，无须再探`;
   }
-  return options.stairsUnlocked
+  return stairsUnlocked
     ? `${prefix}此处无可交互地标 · 循小地图石阶可前往下层`
     : `${prefix}此处无可交互地标，请移至古坛、宝库或石阶处按 [E]`;
 }
@@ -8179,9 +8167,18 @@ export function resolveExploreEmptyInteractWhisper(
   if (playerPos === null) {
     return null;
   }
-  const stairsPos = readSafePointCoords(readSafeSceneProp(dungeon, 'stairsPos'));
-  if (stairsPos !== null && stairsPos.x === playerPos.x && stairsPos.y === playerPos.y) {
+  const rawStairsPos = readSafeSceneProp(dungeon, 'stairsPos');
+  if (rawStairsPos === SCENE_PROP_READ_FAILED) {
     return null;
+  }
+  if (rawStairsPos != null) {
+    if (!isSafeNonArrayObject(rawStairsPos)) {
+      return null;
+    }
+    const stairsPos = readSafePointCoords(rawStairsPos);
+    if (stairsPos === null || (stairsPos.x === playerPos.x && stairsPos.y === playerPos.y)) {
+      return null;
+    }
   }
   const stairsUnlocked = readSafeSceneProp(dungeon, 'stairsUnlocked') === true;
   const spentPoi = hasSpentExploreLandmarkAtPos(nextState, playerPos.x, playerPos.y);
