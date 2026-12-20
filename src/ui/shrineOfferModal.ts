@@ -73,6 +73,18 @@ const OFFER_HEADER_COPY: Readonly<Record<ShrineOfferSource, ShrineOfferHeaderCop
 
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
+const MAX_SHRINE_SYNERGY_PREVIEWS = 32;
+
+function safeBoundedLength(arr: readonly unknown[], cap: number): number {
+  try {
+    const rawLen = arr.length;
+    return typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.min(cap, Math.floor(rawLen))
+      : 0;
+  } catch {
+    return 0;
+  }
+}
 
 const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
 
@@ -1263,15 +1275,18 @@ export function mountShrineOfferModal(
       return;
     }
     const wasOpen = openState;
-    const rawOptions =
-      offer != null && Array.isArray(offer.options) ? offer.options : null;
-    const rawLimit = rawOptions !== null ? Math.min(3, rawOptions.length) : 0;
+    const maybeOptions = offer != null ? offer.options : null;
+    const rawOptions = Array.isArray(maybeOptions) ? maybeOptions : null;
+    const rawLimit = rawOptions !== null ? safeBoundedLength(rawOptions, 3) : 0;
     const validOptions: Array<{
       readonly optionIndex: number;
       readonly relic: NonNullable<ShrineOfferView['options'][number]>;
     }> = [];
     if (rawOptions !== null) {
       for (let i = 0; i < rawLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawOptions, i)) {
+          continue;
+        }
         const opt = rawOptions[i];
         if (opt !== undefined && opt !== null && typeof opt === 'object') {
           validOptions.push({ optionIndex: i, relic: opt });
@@ -1281,6 +1296,9 @@ export function mountShrineOfferModal(
 
     if (offer == null || validOptions.length === 0) {
       if (!wasOpen && lastRenderSignature === null && backdrop.hidden) {
+        if (scratchShrineOptions.length > 0) {
+          scratchShrineOptions.length = 0;
+        }
         return;
       }
       let shouldRestore = false;
@@ -1290,6 +1308,7 @@ export function mountShrineOfferModal(
       } catch {
         shouldRestore = false;
       } finally {
+        scratchShrineOptions.length = 0;
         if (openState || lastRenderSignature !== null) {
           clearCardListeners();
           try {
@@ -1325,9 +1344,11 @@ export function mountShrineOfferModal(
       rawSource === 'elite' || rawSource === 'boss' ? rawSource : 'shrine';
 
     const validCount = validOptions.length;
-    const safeShrineId = typeof offer.shrineId === 'string' ? offer.shrineId : '';
+    const rawShrineId = offer.shrineId;
+    const safeShrineId = typeof rawShrineId === 'string' ? rawShrineId : '';
     let signature = `${safeShrineId}${SIG_FIELD}${source}${SIG_RECORD}${validCount}`;
-    for (let idx = 0; idx < validCount; idx += 1) {
+    try {
+      for (let idx = 0; idx < validCount; idx += 1) {
       const { optionIndex, relic: opt } = validOptions[idx]!;
       const rawSigId = opt.id;
       const sigId = typeof rawSigId === 'string' ? rawSigId : '';
@@ -1370,109 +1391,126 @@ export function mountShrineOfferModal(
       }
 
       const rawPreviews = opt.synergyPreviews;
-      const previews = Array.isArray(rawPreviews) ? rawPreviews : [];
-      signature += `${SIG_FIELD}${previews.length}`;
+      const previewsArr = Array.isArray(rawPreviews) ? rawPreviews : null;
+      const previewLimit =
+        previewsArr !== null ? safeBoundedLength(previewsArr, MAX_SHRINE_SYNERGY_PREVIEWS) : 0;
+      signature += `${SIG_FIELD}${previewLimit}`;
       let pCount = 0;
-      for (let j = 0; j < previews.length; j += 1) {
-        const preview = previews[j];
-        if (preview === undefined || preview === null || typeof preview !== 'object') {
-          continue;
-        }
-        const rawSigTag = preview.tag;
-        const sigTag = typeof rawSigTag === 'string' ? rawSigTag : '';
-        const rawSigTagLabel = preview.tagLabel;
-        const sigTagLabel = typeof rawSigTagLabel === 'string' ? rawSigTagLabel : '';
-        const trimmedTagLabel = sigTagLabel.trim();
-        const rawSigWillAct = preview.willActivateTier;
-        const sigWillAct =
-          typeof rawSigWillAct === 'number' && Number.isFinite(rawSigWillAct)
-            ? rawSigWillAct
-            : 0;
-        const activateTier: 0 | 1 | 2 = rawSigWillAct === 2 ? 2 : rawSigWillAct === 1 ? 1 : 0;
-        const rawSigCurTier = preview.currentTier;
-        const sigCurTier =
-          typeof rawSigCurTier === 'number' && Number.isFinite(rawSigCurTier)
-            ? String(rawSigCurTier)
-            : 'u';
-        const rawSigNextTier = preview.nextTier;
-        const sigNextTier =
-          typeof rawSigNextTier === 'number' && Number.isFinite(rawSigNextTier)
-            ? String(rawSigNextTier)
-            : 'u';
-        const rawSigCurCnt = preview.currentCount;
-        const sigCurCnt =
-          typeof rawSigCurCnt === 'number' && Number.isFinite(rawSigCurCnt)
-            ? rawSigCurCnt
-            : 0;
-        const safeCurCnt =
-          typeof rawSigCurCnt === 'number' && Number.isFinite(rawSigCurCnt)
-            ? Math.max(0, Math.floor(rawSigCurCnt))
-            : 0;
-        const rawSigNextCnt = preview.nextCount;
-        const sigNextCnt =
-          typeof rawSigNextCnt === 'number' && Number.isFinite(rawSigNextCnt)
-            ? rawSigNextCnt
-            : 0;
-        const safeNextCnt =
-          typeof rawSigNextCnt === 'number' && Number.isFinite(rawSigNextCnt)
-            ? Math.max(0, Math.floor(rawSigNextCnt))
-            : 0;
-        const rawSigThresh = preview.threshold;
-        const sigThresh =
-          typeof rawSigThresh === 'number' && Number.isFinite(rawSigThresh)
-            ? rawSigThresh
-            : 0;
-        const safeThresh =
-          typeof rawSigThresh === 'number' && Number.isFinite(rawSigThresh)
-            ? Math.max(0, Math.floor(rawSigThresh))
-            : 0;
-        const rawSigChip = preview.chipLabel;
-        const sigChip = typeof rawSigChip === 'string' ? rawSigChip.trim() : '';
-        const rawSigBonus = preview.bonusSummary;
-        const sigBonus = typeof rawSigBonus === 'string' ? rawSigBonus.trim() : '';
-        const rawSigTeaser = preview.teaserBonusSummary;
-        const sigTeaser =
-          typeof rawSigTeaser === 'string' ? rawSigTeaser.trim() : '';
-        signature += `${SIG_FIELD}${sigTag}:${sigTagLabel}:${sigWillAct}:${sigCurTier}:${sigNextTier}:${sigCurCnt}:${sigNextCnt}:${sigThresh}:${sigChip}:${sigBonus}:${sigTeaser}`;
+      if (previewsArr !== null) {
+        for (let j = 0; j < previewLimit; j += 1) {
+          if (!Object.prototype.hasOwnProperty.call(previewsArr, j)) {
+            continue;
+          }
+          const preview = previewsArr[j];
+          if (preview === undefined || preview === null || typeof preview !== 'object') {
+            continue;
+          }
+          const rawSigTag = preview.tag;
+          const sigTag = typeof rawSigTag === 'string' ? rawSigTag : '';
+          const rawSigTagLabel = preview.tagLabel;
+          const sigTagLabel = typeof rawSigTagLabel === 'string' ? rawSigTagLabel : '';
+          const trimmedTagLabel = sigTagLabel.trim();
+          const rawSigWillAct = preview.willActivateTier;
+          const sigWillAct =
+            typeof rawSigWillAct === 'number' && Number.isFinite(rawSigWillAct)
+              ? rawSigWillAct
+              : 0;
+          const activateTier: 0 | 1 | 2 = rawSigWillAct === 2 ? 2 : rawSigWillAct === 1 ? 1 : 0;
+          const rawSigCurTier = preview.currentTier;
+          const sigCurTier =
+            typeof rawSigCurTier === 'number' && Number.isFinite(rawSigCurTier)
+              ? String(rawSigCurTier)
+              : 'u';
+          const rawSigNextTier = preview.nextTier;
+          const sigNextTier =
+            typeof rawSigNextTier === 'number' && Number.isFinite(rawSigNextTier)
+              ? String(rawSigNextTier)
+              : 'u';
+          const rawSigCurCnt = preview.currentCount;
+          const sigCurCnt =
+            typeof rawSigCurCnt === 'number' && Number.isFinite(rawSigCurCnt)
+              ? rawSigCurCnt
+              : 0;
+          const safeCurCnt =
+            typeof rawSigCurCnt === 'number' && Number.isFinite(rawSigCurCnt)
+              ? Math.max(0, Math.floor(rawSigCurCnt))
+              : 0;
+          const rawSigNextCnt = preview.nextCount;
+          const sigNextCnt =
+            typeof rawSigNextCnt === 'number' && Number.isFinite(rawSigNextCnt)
+              ? rawSigNextCnt
+              : 0;
+          const safeNextCnt =
+            typeof rawSigNextCnt === 'number' && Number.isFinite(rawSigNextCnt)
+              ? Math.max(0, Math.floor(rawSigNextCnt))
+              : 0;
+          const rawSigThresh = preview.threshold;
+          const sigThresh =
+            typeof rawSigThresh === 'number' && Number.isFinite(rawSigThresh)
+              ? rawSigThresh
+              : 0;
+          const safeThresh =
+            typeof rawSigThresh === 'number' && Number.isFinite(rawSigThresh)
+              ? Math.max(0, Math.floor(rawSigThresh))
+              : 0;
+          const rawSigChip = preview.chipLabel;
+          const sigChip = typeof rawSigChip === 'string' ? rawSigChip.trim() : '';
+          const rawSigBonus = preview.bonusSummary;
+          const sigBonus = typeof rawSigBonus === 'string' ? rawSigBonus.trim() : '';
+          const rawSigTeaser = preview.teaserBonusSummary;
+          const sigTeaser =
+            typeof rawSigTeaser === 'string' ? rawSigTeaser.trim() : '';
+          signature += `${SIG_FIELD}${sigTag}:${sigTagLabel}:${sigWillAct}:${sigCurTier}:${sigNextTier}:${sigCurCnt}:${sigNextCnt}:${sigThresh}:${sigChip}:${sigBonus}:${sigTeaser}`;
 
-        let pSnap = optSnap.previews[pCount];
-        if (pSnap === undefined) {
-          pSnap = {
-            rawTag: rawSigTag,
-            safeTag: sigTag,
-            safeTagLabel: trimmedTagLabel,
-            willActivateTier: activateTier,
-            rawCurrentTier: rawSigCurTier,
-            rawNextTier: rawSigNextTier,
-            rawCurrentCount: rawSigCurCnt,
-            safeCurrentCount: safeCurCnt,
-            rawNextCount: rawSigNextCnt,
-            safeNextCount: safeNextCnt,
-            safeThreshold: safeThresh,
-            safeChipLabel: sigChip,
-            safeBonusSummary: sigBonus,
-            safeTeaserBonusSummary: sigTeaser,
-          };
-          optSnap.previews[pCount] = pSnap;
-        } else {
-          pSnap.rawTag = rawSigTag;
-          pSnap.safeTag = sigTag;
-          pSnap.safeTagLabel = trimmedTagLabel;
-          pSnap.willActivateTier = activateTier;
-          pSnap.rawCurrentTier = rawSigCurTier;
-          pSnap.rawNextTier = rawSigNextTier;
-          pSnap.rawCurrentCount = rawSigCurCnt;
-          pSnap.safeCurrentCount = safeCurCnt;
-          pSnap.rawNextCount = rawSigNextCnt;
-          pSnap.safeNextCount = safeNextCnt;
-          pSnap.safeThreshold = safeThresh;
-          pSnap.safeChipLabel = sigChip;
-          pSnap.safeBonusSummary = sigBonus;
-          pSnap.safeTeaserBonusSummary = sigTeaser;
+          let pSnap = optSnap.previews[pCount];
+          if (pSnap === undefined) {
+            pSnap = {
+              rawTag: rawSigTag,
+              safeTag: sigTag,
+              safeTagLabel: trimmedTagLabel,
+              willActivateTier: activateTier,
+              rawCurrentTier: rawSigCurTier,
+              rawNextTier: rawSigNextTier,
+              rawCurrentCount: rawSigCurCnt,
+              safeCurrentCount: safeCurCnt,
+              rawNextCount: rawSigNextCnt,
+              safeNextCount: safeNextCnt,
+              safeThreshold: safeThresh,
+              safeChipLabel: sigChip,
+              safeBonusSummary: sigBonus,
+              safeTeaserBonusSummary: sigTeaser,
+            };
+            optSnap.previews[pCount] = pSnap;
+          } else {
+            pSnap.rawTag = rawSigTag;
+            pSnap.safeTag = sigTag;
+            pSnap.safeTagLabel = trimmedTagLabel;
+            pSnap.willActivateTier = activateTier;
+            pSnap.rawCurrentTier = rawSigCurTier;
+            pSnap.rawNextTier = rawSigNextTier;
+            pSnap.rawCurrentCount = rawSigCurCnt;
+            pSnap.safeCurrentCount = safeCurCnt;
+            pSnap.rawNextCount = rawSigNextCnt;
+            pSnap.safeNextCount = safeNextCnt;
+            pSnap.safeThreshold = safeThresh;
+            pSnap.safeChipLabel = sigChip;
+            pSnap.safeBonusSummary = sigBonus;
+            pSnap.safeTeaserBonusSummary = sigTeaser;
+          }
+          pCount += 1;
         }
-        pCount += 1;
       }
       optSnap.previewCount = pCount;
+      if (optSnap.previews.length > pCount) {
+        optSnap.previews.length = pCount;
+      }
+      }
+      if (scratchShrineOptions.length > validCount) {
+        scratchShrineOptions.length = validCount;
+      }
+    } catch (err) {
+      scratchShrineOptions.length = 0;
+      throw err;
     }
 
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
@@ -1904,6 +1942,7 @@ export function mountShrineOfferModal(
       }
       if (!wasOpen || clearedPreviousListeners) {
         clearCardListeners();
+        scratchShrineOptions.length = 0;
         openState = false;
         lastRenderSignature = null;
         previouslyFocused = null;

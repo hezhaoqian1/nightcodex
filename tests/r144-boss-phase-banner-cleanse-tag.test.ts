@@ -360,8 +360,8 @@ const TEST_PACK: ContentPack = {
   skills: [...CONTENT_PACK.skills, PLAIN_WATER_STRIKE],
 };
 
-describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 clarity', () => {
-  it('1. matches BOSS_ARCHETYPE_REGISTRY ground truth across all 5 archetypes & all 7 real phase transitions (and omits 净异留弱 when no cleanse transition exists)', () => {
+describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留虚弱 clarity', () => {
+  it('1. matches BOSS_ARCHETYPE_REGISTRY ground truth across all 5 archetypes & all 7 real phase transitions (and omits 净异留虚弱 when no cleanse transition exists)', () => {
     const allSpecs = Object.values(BOSS_ARCHETYPE_REGISTRY).filter(
       (s): s is BossArchetypeSpec => s !== undefined,
     );
@@ -427,8 +427,8 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
           if (expectedCleanse) {
             expect(
               payload.detailTag,
-              `${spec.archetypeId} P${candidatePhase} should surface 净异留弱`,
-            ).toBe(`护盾 +${shieldGained} · 速度 +${spdDelta} · 净异留弱`);
+              `${spec.archetypeId} P${candidatePhase} should surface 净异留虚弱`,
+            ).toBe(`护盾 +${shieldGained} · 速度 +${spdDelta} · 净异留虚弱`);
 
             // Verify on-canvas drawOverlay renders detailTag cleanly at 1280x720 and 1024x640 without truncation/overflow
             scene.bossStageDirector.update(200);
@@ -457,18 +457,18 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
           } else {
             expect(
               payload.detailTag,
-              `${spec.archetypeId} P${candidatePhase} must NOT emit false 净异留弱`,
+              `${spec.archetypeId} P${candidatePhase} must NOT emit false 净异留虚弱`,
             ).toBe(`护盾 +${shieldGained} · 速度 +${spdDelta}`);
-            expect(payload.detailTag).not.toContain('净异留弱');
+            expect(payload.detailTag).not.toContain('净异留虚弱');
           }
         }
       }
 
       // Also verify zero-shield / zero-spd cleanse transitions format cleanly without dangling separators
       for (const variant of [
-        { shieldGained: 0, spdDelta: 0, expected: '净异留弱' },
-        { shieldGained: 22, spdDelta: 0, expected: '护盾 +22 · 净异留弱' },
-        { shieldGained: 0, spdDelta: 9, expected: '速度 +9 · 净异留弱' },
+        { shieldGained: 0, spdDelta: 0, expected: '净异留虚弱' },
+        { shieldGained: 22, spdDelta: 0, expected: '护盾 +22 · 净异留虚弱' },
+        { shieldGained: 0, spdDelta: 9, expected: '速度 +9 · 净异留虚弱' },
       ] as const) {
         scene.bossStageDirector.reset();
         phaseSpy.mockClear();
@@ -504,18 +504,18 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
     }
   });
 
-  it('2. coalesced P1->P2->P3 transitions (f5_warden_brazier & f5_abyss_fume) deduplicate 净异留弱 cleanly and sum shield/spd without clipping', () => {
+  it('2. coalesced P1->P2->P3 transitions (f5_warden_brazier & f5_abyss_fume) deduplicate 净异留虚弱 cleanly and sum shield/spd without clipping', () => {
     const cases: ReadonlyArray<{
       readonly archetypeId: 'f5_warden_brazier' | 'f5_abyss_fume';
       readonly expectedMergedDetail: string;
     }> = [
       {
         archetypeId: 'f5_warden_brazier',
-        expectedMergedDetail: '护盾 +76 · 速度 +9 · 净异留弱',
+        expectedMergedDetail: '护盾 +76 · 速度 +9 · 净异留虚弱',
       },
       {
         archetypeId: 'f5_abyss_fume',
-        expectedMergedDetail: '护盾 +64 · 速度 +4 · 净异留弱',
+        expectedMergedDetail: '护盾 +64 · 速度 +4 · 净异留虚弱',
       },
     ];
 
@@ -576,8 +576,8 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
           const detailDraw = canvas.texts.find((t) => t.text.includes('护盾'));
           expect(detailDraw, `${c.archetypeId} coalesced detail drawn at ${w}x${h}`).toBeDefined();
           expect(detailDraw!.text).toBe(c.expectedMergedDetail);
-          expect(detailDraw!.text.split('净异留弱').length - 1).toBe(1);
-          expect(detailDraw!.text).not.toContain('净异留弱 · 净异留弱');
+          expect(detailDraw!.text.split('净异留虚弱').length - 1).toBe(1);
+          expect(detailDraw!.text).not.toContain('净异留虚弱 · 净异留虚弱');
           assertCleanCopy(detailDraw!.text);
           expect(canvas.minX).toBeGreaterThanOrEqual(0);
           expect(canvas.maxX).toBeLessThanOrEqual(w);
@@ -595,7 +595,7 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
           fromPhase: 1,
           toPhase: 2,
           phaseTitle: getBossPresentationMeta(c.archetypeId, 2).phaseTitle,
-          detailTag: `护盾 +${t2.shieldGain} · 速度 +${t2.spdDelta} · 净异留弱`,
+          detailTag: `护盾 +${t2.shieldGain} · 速度 +${t2.spdDelta} · 净异留虚弱`,
           bossPos: BATTLE_STAGE_SLOTS.foeFront,
           viewportWidth: 1024,
           viewportHeight: 640,
@@ -605,7 +605,7 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
           fromPhase: 2,
           toPhase: 3,
           phaseTitle: getBossPresentationMeta(c.archetypeId, 3).phaseTitle,
-          detailTag: `护盾 +${t3.shieldGain} · 速度 +${t3.spdDelta} · 净异留弱`,
+          detailTag: `护盾 +${t3.shieldGain} · 速度 +${t3.spdDelta} · 净异留虚弱`,
           bossPos: BATTLE_STAGE_SLOTS.foeFront,
           viewportWidth: 1024,
           viewportHeight: 640,
@@ -617,14 +617,14 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
         const directDetail = directCanvas.texts.find((t) => t.text.includes('护盾'));
         expect(directDetail).toBeDefined();
         expect(directDetail!.text).toBe(c.expectedMergedDetail);
-        expect(directDetail!.text.split('净异留弱').length - 1).toBe(1);
+        expect(directDetail!.text.split('净异留虚弱').length - 1).toBe(1);
       }
     } finally {
       scene.dispose();
     }
   });
 
-  it('3. real step() parity: f3_kiln P1->P2 cleanses corrode while keeping weakness and surfaces 净异留弱 on the ceremony banner', () => {
+  it('3. real step() parity: f3_kiln P1->P2 cleanses corrode while keeping weakness and surfaces 净异留虚弱 on the ceremony banner', () => {
     const kiln = makeUnit({
       uid: 'boss_kiln_r144',
       speciesId: 'ember_kiln',
@@ -684,14 +684,14 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
       const payload = phaseSpy.mock.calls[0]![0];
       expect(payload.fromPhase).toBe(1);
       expect(payload.toPhase).toBe(2);
-      expect(payload.detailTag).toBe('护盾 +22 · 速度 +9 · 净异留弱');
+      expect(payload.detailTag).toBe('护盾 +22 · 速度 +9 · 净异留虚弱');
       assertCleanCopy(payload.detailTag);
     } finally {
       scene.dispose();
     }
   });
 
-  it('4. hardens against hostile/malformed archetypeId & phase values and TOCTOU flipping/throwing getters without throwing or emitting false 净异留弱', () => {
+  it('4. hardens against hostile/malformed archetypeId & phase values and TOCTOU flipping/throwing getters without throwing or emitting false 净异留虚弱', () => {
     const nullProtoObj = Object.create(null) as unknown;
     const hostileArchetypes: readonly unknown[] = [
       '__proto__',
@@ -769,11 +769,11 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
         expect(phaseSpy).toHaveBeenCalledTimes(1);
         const detail = phaseSpy.mock.calls[0]![0].detailTag;
         expect(detail).toBe('护盾 +40 · 速度 +2');
-        expect(detail).not.toContain('净异留弱');
+        expect(detail).not.toContain('净异留虚弱');
         assertCleanCopy(detail);
       }
 
-      // 4b. Hostile numeric fields (NaN, Infinity, -5, string) & hostile toPhase (NaN) -> zero throw, zero NaN, zero false 净异留弱
+      // 4b. Hostile numeric fields (NaN, Infinity, -5, string) & hostile toPhase (NaN) -> zero throw, zero NaN, zero false 净异留虚弱
       scene.bossStageDirector.reset();
       phaseSpy.mockClear();
       const malformedEv = {
@@ -858,10 +858,10 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
       expect(phaseSpy.mock.calls[0]![0].phaseTitle).toBe(
         getBossPresentationMeta('f3_kiln', 2).phaseTitle,
       );
-      expect(phaseSpy.mock.calls[0]![0].detailTag).toBe('护盾 +22 · 速度 +9 · 净异留弱');
+      expect(phaseSpy.mock.calls[0]![0].detailTag).toBe('护盾 +22 · 速度 +9 · 净异留虚弱');
       assertCleanCopy(phaseSpy.mock.calls[0]![0].detailTag);
 
-      // 4d. Always-throwing getters on read #1 never crash and never emit false 净异留弱
+      // 4d. Always-throwing getters on read #1 never crash and never emit false 净异留虚弱
       scene.bossStageDirector.reset();
       phaseSpy.mockClear();
       const throwingEv = {
@@ -895,7 +895,7 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
       ).not.toThrow();
       expect(phaseSpy).toHaveBeenCalledTimes(1);
       expect(phaseSpy.mock.calls[0]![0].detailTag).toBe('');
-      expect(phaseSpy.mock.calls[0]![0].detailTag).not.toContain('净异留弱');
+      expect(phaseSpy.mock.calls[0]![0].detailTag).not.toContain('净异留虚弱');
       assertCleanCopy(phaseSpy.mock.calls[0]![0].detailTag);
 
       // 4e. Audit R2 [F1]: companion boss_element_shifted, ally shield gain, boss_charge_interrupted,
@@ -1163,9 +1163,9 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
   });
 
   it('5. copy hygiene & static redlines in ExploreScene.ts (zero deep sim imports, zero any/@ts-ignore/Math.random, preserved structural invariants)', () => {
-    assertCleanCopy('净异留弱');
-    assertCleanCopy('护盾 +84 · 速度 +1 · 净异留弱');
-    assertCleanCopy('护盾 +76 · 速度 +9 · 净异留弱');
+    assertCleanCopy('净异留虚弱');
+    assertCleanCopy('护盾 +84 · 速度 +1 · 净异留虚弱');
+    assertCleanCopy('护盾 +76 · 速度 +9 · 净异留虚弱');
 
     const explorePath = path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts');
     const exploreSrc = fs.readFileSync(explorePath, 'utf8');

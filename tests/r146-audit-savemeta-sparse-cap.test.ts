@@ -1173,7 +1173,8 @@ describe('R146 Core Audit [AUD-11L-1][P1]: saveMetaProgress & sanitizeChronicleF
         { ...baseFloor2, chronicle: [flipMaxFloor as unknown as RunChronicleEntry] },
         { content: CONTENT_PACK },
       );
-      expect(mfReads).toBe(4);
+      // R150 [AUD-12A-5] single-pass snapshot rejects accessor descriptors up front without invoking getters (mfReads === 0).
+      expect(mfReads).toBe(0);
       expect(exportRes2).toEqual({ ok: false, reason: 'invalid_meta' });
     });
 

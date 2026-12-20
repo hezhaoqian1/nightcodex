@@ -83,33 +83,43 @@ function findChunkCycles(chunks: readonly EmittedChunk[]): string[] {
 }
 
 describe('R123: index entry chunk headroom, ui-core routing & helper parity', () => {
-  it('routes sceneHelpers, eliteTrialAndSynergyOverlay, and exploreSceneHelpers into ui-core across POSIX and Windows paths', () => {
+  it('routes sceneHelpers, eliteTrialAndSynergyOverlay, and exploreSceneHelpers into scene-helpers and hud into ui-core across POSIX and Windows paths', () => {
+    const sceneHelpersGroup = NIGHTCODEX_CODE_SPLITTING_GROUPS.find(
+      (g) => (typeof g.name === 'string' ? g.name : g.debugName) === 'scene-helpers',
+    );
     const uiCoreGroup = NIGHTCODEX_CODE_SPLITTING_GROUPS.find(
       (g) => (typeof g.name === 'string' ? g.name : g.debugName) === 'ui-core',
     );
+    expect(sceneHelpersGroup).toBeDefined();
+    expect(sceneHelpersGroup?.test).toBeInstanceOf(RegExp);
     expect(uiCoreGroup).toBeDefined();
     expect(uiCoreGroup?.test).toBeInstanceOf(RegExp);
-    const re = uiCoreGroup!.test as RegExp;
+    const sceneHelpersRe = sceneHelpersGroup!.test as RegExp;
+    const uiCoreRe = uiCoreGroup!.test as RegExp;
 
     for (const relPath of [
-      'src/ui/hud.ts',
       'src/scenes/sceneHelpers.ts',
       'src/scenes/eliteTrialAndSynergyOverlay.ts',
       'src/scenes/exploreSceneHelpers.ts',
     ]) {
-      expect(re.test(`D:/repo/${relPath}`), `POSIX path should match ui-core: ${relPath}`).toBe(true);
+      expect(sceneHelpersRe.test(`D:/repo/${relPath}`), `POSIX path should match scene-helpers: ${relPath}`).toBe(true);
       expect(
-        re.test(`D:\\repo\\${relPath.replace(/\//g, '\\')}`),
-        `Windows path should match ui-core: ${relPath}`,
+        sceneHelpersRe.test(`D:\\repo\\${relPath.replace(/\//g, '\\')}`),
+        `Windows path should match scene-helpers: ${relPath}`,
       ).toBe(true);
     }
 
+    expect(uiCoreRe.test('D:/repo/src/ui/hud.ts'), 'POSIX path should match ui-core: src/ui/hud.ts').toBe(true);
+    expect(uiCoreRe.test('D:\\repo\\src\\ui\\hud.ts'), 'Windows path should match ui-core: src/ui/hud.ts').toBe(true);
+
     // ExploreScene stays in the entry chunk
-    expect(re.test('D:/repo/src/scenes/ExploreScene.ts')).toBe(false);
-    expect(re.test('D:\\repo\\src\\scenes\\ExploreScene.ts')).toBe(false);
+    expect(sceneHelpersRe.test('D:/repo/src/scenes/ExploreScene.ts')).toBe(false);
+    expect(sceneHelpersRe.test('D:\\repo\\src\\scenes\\ExploreScene.ts')).toBe(false);
+    expect(uiCoreRe.test('D:/repo/src/scenes/ExploreScene.ts')).toBe(false);
+    expect(uiCoreRe.test('D:\\repo\\src\\scenes\\ExploreScene.ts')).toBe(false);
   });
 
-  it('keeps entry index chunk well below 430 kB with exploreSceneHelpers in ui-core, strict acyclic DAG, and zero build warnings', async () => {
+  it('keeps entry index chunk well below 430 kB with exploreSceneHelpers in scene-helpers, strict acyclic DAG, and zero build warnings', async () => {
     const warnings: string[] = [];
     const customLogger = createLogger('warn', { allowClearScreen: false });
     customLogger.warn = (msg) => {
@@ -156,13 +166,16 @@ describe('R123: index entry chunk headroom, ui-core routing & helper parity', ()
 
     const byName = new Map(chunks.map((c) => [c.name, c]));
     const indexChunk = byName.get('index');
+    const sceneHelpersChunk = byName.get('scene-helpers');
     const uiCoreChunk = byName.get('ui-core');
     expect(indexChunk).toBeDefined();
+    expect(sceneHelpersChunk).toBeDefined();
     expect(uiCoreChunk).toBeDefined();
 
     // Headroom cap: strictly < 430 kB (leaving >= 20 kB minimum and >= 55 kB target headroom under 450 kB)
     expect(indexChunk!.byteLength).toBeLessThan(430_000);
-    // ui-core stays well below 420 kB (and 500 kB global cap)
+    // scene-helpers & ui-core stay well below 420 kB (and 500 kB global cap)
+    expect(sceneHelpersChunk!.byteLength).toBeLessThan(420_000);
     expect(uiCoreChunk!.byteLength).toBeLessThan(420_000);
 
     for (const chunk of chunks) {
@@ -173,10 +186,13 @@ describe('R123: index entry chunk headroom, ui-core routing & helper parity', ()
       ).toBeLessThan(500_000);
     }
 
-    // exploreSceneHelpers.ts is emitted in ui-core, NOT in entry index
+    // exploreSceneHelpers.ts is emitted in scene-helpers, NOT in entry index or ui-core
+    expect(
+      sceneHelpersChunk!.moduleIds.some((id) => /[\\/]src[\\/]scenes[\\/]exploreSceneHelpers\.ts$/.test(id)),
+    ).toBe(true);
     expect(
       uiCoreChunk!.moduleIds.some((id) => /[\\/]src[\\/]scenes[\\/]exploreSceneHelpers\.ts$/.test(id)),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       indexChunk!.moduleIds.some((id) => /[\\/]src[\\/]scenes[\\/]exploreSceneHelpers\.ts$/.test(id)),
     ).toBe(false);

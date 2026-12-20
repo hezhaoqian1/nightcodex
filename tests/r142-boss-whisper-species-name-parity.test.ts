@@ -532,7 +532,7 @@ describe('Wave R142 [R143-Play-1]: 3F/5F Boss Defeat & Pact Whisper Species-Name
       { content: CONTENT_PACK },
     );
     expect(phaseComboVm.latestEventLine).toContain(
-      '古窑残主转入二阶段「开窑焚火」（护盾 +14 · 速度 +1），五行转为火行（改惧水）！',
+      '古窑残主转入二阶段「开窑焚火」（护盾 +14 · 速度 +1 · 净异留虚弱），五行转为火行（改惧水）！',
     );
   });
 
