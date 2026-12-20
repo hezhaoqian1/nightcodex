@@ -401,6 +401,58 @@ export function isLowHpCrisis(
   );
 }
 
+const MAX_STATUS_AURA_ENTRIES = 32;
+
+function isSafeAuraRecord(val: unknown): val is Record<string, unknown> {
+  if (val == null || typeof val !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(val);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeAuraArray(val: unknown): val is readonly unknown[] {
+  if (val == null || typeof val !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(val);
+  } catch {
+    return false;
+  }
+}
+
+function safeAuraBoundedLength(arr: readonly unknown[], cap: number): number {
+  try {
+    const len = arr.length;
+    if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) {
+      return 0;
+    }
+    return len > cap ? cap : Math.floor(len);
+  } catch {
+    return 0;
+  }
+}
+
+function safeAuraHasIndex(arr: readonly unknown[], idx: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, idx);
+  } catch {
+    return false;
+  }
+}
+
+function safeAuraProp<T>(obj: unknown, key: string, fallback: T): T {
+  try {
+    return (obj as Record<string, unknown>)[key] as T;
+  } catch {
+    return fallback;
+  }
+}
+
 /**
  * O(1) fast-path check allowing callers (e.g. ExploreScene) to skip units
  * that have zero active on-creature status visuals.
@@ -409,38 +461,45 @@ export function hasVisibleStatusAura(
   input: Pick<UnitStatusAuraInput, 'shield' | 'weakness' | 'statuses' | 'clanTelemetry' | 'hp'> &
     Partial<Pick<UnitStatusAuraInput, 'maxHp'>>,
 ): boolean {
-  if (!input) {
+  if (!isSafeAuraRecord(input)) {
     return false;
   }
   if (
-    safeNonNeg(input.shield) > 0 ||
-    safeNonNeg(input.weakness) > 0 ||
-    isLowHpCrisis(input.hp, input.maxHp)
+    safeNonNeg(safeAuraProp<number | undefined>(input, 'shield', 0)) > 0 ||
+    safeNonNeg(safeAuraProp<number | undefined>(input, 'weakness', 0)) > 0 ||
+    isLowHpCrisis(
+      safeAuraProp<number | undefined>(input, 'hp', undefined),
+      safeAuraProp<number | undefined>(input, 'maxHp', undefined),
+    )
   ) {
     return true;
   }
-  const t = input.clanTelemetry;
-  if (t != null) {
+  const t = safeAuraProp<unknown>(input, 'clanTelemetry', null);
+  if (isSafeAuraRecord(t)) {
     if (
-      safeNonNeg(t.corrodeStacks) > 0 ||
-      safeNonNeg(t.sealStacks) > 0 ||
-      safeNonNeg(t.sealSlow) > 0 ||
-      safeNonNeg(t.echoStacks) > 0 ||
-      safeNonNeg(t.pendingEcho) > 0 ||
-      safeNonNeg(t.emberStacks) > 0 ||
-      safeNonNeg(t.emberBonusPct) > 0
+      safeNonNeg(safeAuraProp<number | undefined>(t, 'corrodeStacks', 0)) > 0 ||
+      safeNonNeg(safeAuraProp<number | undefined>(t, 'sealStacks', 0)) > 0 ||
+      safeNonNeg(safeAuraProp<number | undefined>(t, 'sealSlow', 0)) > 0 ||
+      safeNonNeg(safeAuraProp<number | undefined>(t, 'echoStacks', 0)) > 0 ||
+      safeNonNeg(safeAuraProp<number | undefined>(t, 'pendingEcho', 0)) > 0 ||
+      safeNonNeg(safeAuraProp<number | undefined>(t, 'emberStacks', 0)) > 0 ||
+      safeNonNeg(safeAuraProp<number | undefined>(t, 'emberBonusPct', 0)) > 0
     ) {
       return true;
     }
   }
-  const statuses = input.statuses;
-  if (Array.isArray(statuses)) {
-    for (let i = 0; i < statuses.length; i += 1) {
-      const st = statuses[i];
-      if (st == null || safeNonNeg(st.stacks) <= 0) {
+  const statuses = safeAuraProp<unknown>(input, 'statuses', null);
+  if (isSafeAuraArray(statuses)) {
+    const limit = safeAuraBoundedLength(statuses, MAX_STATUS_AURA_ENTRIES);
+    for (let i = 0; i < limit; i += 1) {
+      if (!safeAuraHasIndex(statuses, i)) {
         continue;
       }
-      const id = st.id;
+      const st = safeAuraProp<unknown>(statuses, String(i), null);
+      if (!isSafeAuraRecord(st) || safeNonNeg(safeAuraProp<number | undefined>(st, 'stacks', 0)) <= 0) {
+        continue;
+      }
+      const id = safeAuraProp<unknown>(st, 'id', '');
       if (
         id === 'corrode' ||
         id === 'ember' ||
@@ -496,13 +555,15 @@ function drawEmberPlinthHalo(
       ctx.fill();
     }
 
-    // Warm front ember rim accent (raised trough >= 0.66 for WCAG 1.4.11 >= 3.0:1 across full pulse)
+    // Warm front ember rim accent (R69-B9D Audit R158-#7: trough >= 0.74 <= peak 0.80 & back-row lineWidth >= 1.5px for WCAG 1.4.11 >= 3.0:1 across all 13 vision models & 1080p bilinear sampling)
     ctx.strokeStyle = PALETTE.amberPrimary;
     if (baseAlpha !== null) {
-      writeSafeGlobalAlpha(ctx, baseAlpha * (0.66 + 0.14 * pulse));
+      writeSafeGlobalAlpha(ctx, baseAlpha * (0.74 + 0.06 * pulse));
     }
-    ctx.lineWidth = Math.max(0.6, (isFront ? 1.4 : 1.0) * sizeFactor);
-    traceEllipseArc(ctx, plinthX, plinthY, size * 0.46, size * 0.15 * ryScale, 0.18, Math.PI - 0.18);
+    ctx.lineWidth = Math.max(1.5, (isFront ? 1.8 : 1.5) * sizeFactor);
+    const rimRx = size * (isFront ? 0.46 : 0.44);
+    const rimRy = size * (isFront ? 0.15 : 0.135) * ryScale;
+    traceEllipseArc(ctx, plinthX, plinthY, rimRx, rimRy, 0.18, Math.PI - 0.18);
     ctx.stroke();
   } finally {
     if (baseAlpha !== null) {
@@ -1802,58 +1863,69 @@ export function drawUnitStatusAuras(
   ctx: CanvasRenderingContext2D,
   input: UnitStatusAuraInput,
 ): void {
-  if (!hasStatusAuraCanvasContext(ctx) || input == null || typeof input !== 'object') {
+  if (!hasStatusAuraCanvasContext(ctx) || !isSafeAuraRecord(input)) {
     return;
   }
-  const size = input.size;
+  const rawX = safeAuraProp<unknown>(input, 'x', Number.NaN);
+  const rawY = safeAuraProp<unknown>(input, 'y', Number.NaN);
+  const rawSize = safeAuraProp<unknown>(input, 'size', Number.NaN);
+  if (typeof rawX !== 'number' || typeof rawY !== 'number' || typeof rawSize !== 'number') {
+    return;
+  }
+  const size = rawSize;
   const reach = size * 2;
   if (
-    !Number.isFinite(input.x) ||
-    !Number.isFinite(input.y) ||
+    !Number.isFinite(rawX) ||
+    !Number.isFinite(rawY) ||
     !Number.isFinite(size) ||
     size <= 0 ||
     !Number.isFinite(reach) ||
-    !Number.isFinite(input.x + reach) ||
-    !Number.isFinite(input.x - reach) ||
-    !Number.isFinite(input.y + reach) ||
-    !Number.isFinite(input.y - reach)
+    !Number.isFinite(rawX + reach) ||
+    !Number.isFinite(rawX - reach) ||
+    !Number.isFinite(rawY + reach) ||
+    !Number.isFinite(rawY - reach)
   ) {
     return;
   }
 
   // Resolve all 8 status quantities into stack-local scalars (zero heap allocations).
-  const shield = safeNonNeg(input.shield);
-  const t = input.clanTelemetry;
+  const shield = safeNonNeg(safeAuraProp<number | undefined>(input, 'shield', 0));
+  const rawT = safeAuraProp<unknown>(input, 'clanTelemetry', null);
+  const t = isSafeAuraRecord(rawT) ? rawT : null;
 
-  let corrodeStacks = safeNonNeg(t?.corrodeStacks);
-  let sealStacks = safeNonNeg(t?.sealStacks);
-  const sealSlow = safeNonNeg(t?.sealSlow);
-  let echoStacks = safeNonNeg(t?.echoStacks);
-  let pendingEcho = safeNonNeg(t?.pendingEcho);
-  let emberStacks = safeNonNeg(t?.emberStacks);
-  const emberBonusPct = safeNonNeg(t?.emberBonusPct);
-  let weakness = safeNonNeg(input.weakness);
+  let corrodeStacks = t !== null ? safeNonNeg(safeAuraProp<number | undefined>(t, 'corrodeStacks', 0)) : 0;
+  let sealStacks = t !== null ? safeNonNeg(safeAuraProp<number | undefined>(t, 'sealStacks', 0)) : 0;
+  const sealSlow = t !== null ? safeNonNeg(safeAuraProp<number | undefined>(t, 'sealSlow', 0)) : 0;
+  let echoStacks = t !== null ? safeNonNeg(safeAuraProp<number | undefined>(t, 'echoStacks', 0)) : 0;
+  let pendingEcho = t !== null ? safeNonNeg(safeAuraProp<number | undefined>(t, 'pendingEcho', 0)) : 0;
+  let emberStacks = t !== null ? safeNonNeg(safeAuraProp<number | undefined>(t, 'emberStacks', 0)) : 0;
+  const emberBonusPct = t !== null ? safeNonNeg(safeAuraProp<number | undefined>(t, 'emberBonusPct', 0)) : 0;
+  let weakness = safeNonNeg(safeAuraProp<number | undefined>(input, 'weakness', 0));
   let vulnerableStacks = 0;
   let chargeLockStacks = 0;
 
-  const statuses = input.statuses;
-  if (Array.isArray(statuses)) {
+  const statuses = safeAuraProp<unknown>(input, 'statuses', null);
+  if (isSafeAuraArray(statuses)) {
+    const statusLimit = safeAuraBoundedLength(statuses, MAX_STATUS_AURA_ENTRIES);
     let stCorrode = 0;
     let stSeal = 0;
     let stEcho = 0;
     let stPendingEcho = 0;
     let stEmber = 0;
     let stWeakness = 0;
-    for (let i = 0; i < statuses.length; i += 1) {
-      const st = statuses[i];
-      if (st == null) {
+    for (let i = 0; i < statusLimit; i += 1) {
+      if (!safeAuraHasIndex(statuses, i)) {
         continue;
       }
-      const stacks = safeNonNeg(st.stacks);
+      const st = safeAuraProp<unknown>(statuses, String(i), null);
+      if (!isSafeAuraRecord(st)) {
+        continue;
+      }
+      const stacks = safeNonNeg(safeAuraProp<number | undefined>(st, 'stacks', 0));
       if (stacks <= 0) {
         continue;
       }
-      switch (st.id) {
+      switch (safeAuraProp<unknown>(st, 'id', '')) {
         case 'corrode':
           stCorrode = Math.min(1e9, stCorrode + stacks);
           break;
@@ -1898,7 +1970,11 @@ export function drawUnitStatusAuras(
   const hasWeakness = weakness > 0;
   const hasVulnerable = vulnerableStacks > 0;
   const hasChargeLock = chargeLockStacks > 0;
-  const hasLowHpCrisis = isLowHpCrisis(input.hp, input.maxHp);
+  const safeMaxHp = safeAuraProp<number | undefined>(input, 'maxHp', undefined);
+  const hasLowHpCrisis = isLowHpCrisis(
+    safeAuraProp<number | undefined>(input, 'hp', undefined),
+    safeMaxHp,
+  );
 
   const activeCount =
     (hasShield ? 1 : 0) +
@@ -1915,7 +1991,9 @@ export function drawUnitStatusAuras(
     return;
   }
 
-  const layer: StatusAuraLayer = input.layer ?? 'all';
+  const rawLayer = safeAuraProp<unknown>(input, 'layer', 'all');
+  const layer: StatusAuraLayer =
+    rawLayer === 'underlay' || rawLayer === 'overlay' ? rawLayer : 'all';
   const drawUnderlay = layer !== 'overlay';
   const drawOverlay = layer !== 'underlay';
   const hasUnderlayVisual =
@@ -1935,30 +2013,35 @@ export function drawUnitStatusAuras(
     return;
   }
 
-  const cx = input.x;
-  const cy = input.y;
+  const cx = rawX;
+  const cy = rawY;
   const bodyBaseY = cy + size * 0.37;
+  const rawPlinthX = safeAuraProp<unknown>(input, 'plinthX', Number.NaN);
   const plinthX =
-    Number.isFinite(input.plinthX) &&
-    Number.isFinite(input.plinthX + reach) &&
-    Number.isFinite(input.plinthX - reach)
-      ? input.plinthX
+    typeof rawPlinthX === 'number' &&
+    Number.isFinite(rawPlinthX) &&
+    Number.isFinite(rawPlinthX + reach) &&
+    Number.isFinite(rawPlinthX - reach)
+      ? rawPlinthX
       : cx;
+  const rawPlinthY = safeAuraProp<unknown>(input, 'plinthY', Number.NaN);
   const plinthY =
-    Number.isFinite(input.plinthY) &&
-    Number.isFinite(input.plinthY + reach) &&
-    Number.isFinite(input.plinthY - reach)
-      ? input.plinthY
+    typeof rawPlinthY === 'number' &&
+    Number.isFinite(rawPlinthY) &&
+    Number.isFinite(rawPlinthY + reach) &&
+    Number.isFinite(rawPlinthY - reach)
+      ? rawPlinthY
       : bodyBaseY;
-  const isFront = Boolean(input.isFront);
-  const reducedMotion = Boolean(input.reducedMotion);
-  const calmMotion = reducedMotion || Boolean(input.reducedStimulus);
+  const isFront = Boolean(safeAuraProp<unknown>(input, 'isFront', false));
+  const reducedMotion = Boolean(safeAuraProp<unknown>(input, 'reducedMotion', false));
+  const calmMotion = reducedMotion || Boolean(safeAuraProp<unknown>(input, 'reducedStimulus', false));
   const dense = activeCount >= 3;
   const veryDense = activeCount >= 4;
   const calmTrim = calmMotion && activeCount >= 2;
   const heavyCalmTrim = calmMotion && veryDense;
   const reducedVeryDense = reducedMotion && veryDense;
-  const rawAnim = Number.isFinite(input.animTimeSec) ? input.animTimeSec : 0;
+  const rawAnimVal = safeAuraProp<unknown>(input, 'animTimeSec', 0);
+  const rawAnim = typeof rawAnimVal === 'number' && Number.isFinite(rawAnimVal) ? rawAnimVal : 0;
   const animTime = Math.abs(rawAnim) > 1e6 ? rawAnim % 1e6 : rawAnim;
   const r = size * 0.46;
   const sizeFactor = clamp(size / (isFront ? 128 : 86), 0.35, 1.8);
@@ -2048,7 +2131,7 @@ export function drawUnitStatusAuras(
           sizeFactor,
           isFront,
           shield,
-          input.maxHp,
+          safeMaxHp ?? 0,
           animTime,
           calmMotion,
           dense,
@@ -2067,7 +2150,7 @@ export function drawUnitStatusAuras(
           sizeFactor,
           isFront,
           shield,
-          input.maxHp,
+          safeMaxHp ?? 0,
           animTime,
           calmMotion,
           dense,
