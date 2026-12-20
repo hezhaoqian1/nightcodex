@@ -25592,6 +25592,177 @@ function formatBossWhisperTitle(meta: {
   return title || name;
 }
 
+function resolveBattleUnitSpeciesLabelSafe(
+  rawSpeciesId: unknown,
+  index: ContentIndex,
+): string | null {
+  if (typeof rawSpeciesId !== 'string') {
+    return null;
+  }
+  const trimmedSpeciesId = rawSpeciesId.trim();
+  if (
+    trimmedSpeciesId.length === 0 ||
+    isUnsafeWhisperIdKey(trimmedSpeciesId) ||
+    UNSAFE_WHISPER_LITERAL_LABELS.has(trimmedSpeciesId)
+  ) {
+    return null;
+  }
+  const fromPack = index.speciesById.get(trimmedSpeciesId);
+  const rawPackName = isNonArrayObjectSafe(fromPack) ? readPropSafe(fromPack, 'name') : undefined;
+  let candidateName: string;
+  if (typeof rawPackName === 'string' && rawPackName.trim().length > 0) {
+    candidateName = rawPackName;
+  } else {
+    const resolved = resolveNameWithIndex(trimmedSpeciesId, index);
+    if (resolved === trimmedSpeciesId || resolved === '未知异兽') {
+      return null;
+    }
+    candidateName = resolved;
+  }
+  const sanitized = sanitizeWhisperDisplayLabel(candidateName);
+  if (
+    sanitized === null ||
+    UNSAFE_WHISPER_LITERAL_LABELS.has(sanitized) ||
+    findForbiddenTerm(sanitized) !== null
+  ) {
+    return null;
+  }
+  return sanitized;
+}
+
+function formatBattleUnitWhisperAttribution(
+  actorUid: string | null,
+  targetUid: string | null,
+  state: RunState,
+  hasPreReadBattle: boolean,
+  preReadBattle: unknown,
+  index: ContentIndex,
+  mode: 'status_subject' | 'attack_prefix',
+): string {
+  if (actorUid === null && targetUid === null) {
+    return '';
+  }
+  const needActor = actorUid !== null;
+  const sameUid = needActor && targetUid !== null && actorUid === targetUid;
+  const needTarget = targetUid !== null && !sameUid;
+  let actorDone = !needActor;
+  let targetDone = !needTarget;
+  let actorLabel: string | null = null;
+  let targetLabel: string | null = null;
+
+  const rawParty = readPropSafe(state, 'party');
+  if (isNonArrayObjectSafe(rawParty)) {
+    const rawMembers = readPropSafe(rawParty, 'members');
+    const membersScanLen = readBoundedArrayScanLen(rawMembers, MAX_SWITCH_PASSIVE_SCAN_LEN);
+    if (membersScanLen > 0) {
+      const membersArr = rawMembers as readonly unknown[];
+      const rawActiveIdx = readPropSafe(rawParty, 'activeIndex');
+      const activeIdx =
+        typeof rawActiveIdx === 'number' &&
+        Number.isInteger(rawActiveIdx) &&
+        rawActiveIdx >= 0 &&
+        rawActiveIdx < membersScanLen
+          ? rawActiveIdx
+          : -1;
+      for (let i = 0; i < membersScanLen; i += 1) {
+        const member = readOwnArrayElemSafe(membersArr, i);
+        if (!isNonArrayObjectSafe(member)) {
+          continue;
+        }
+        const memberUid = readPropSafe(member, 'uid');
+        if (!isNonEmptyUid(memberUid)) {
+          continue;
+        }
+        const matchesActor = !actorDone && memberUid === actorUid;
+        const matchesTarget = !targetDone && memberUid === targetUid;
+        if (!matchesActor && !matchesTarget) {
+          continue;
+        }
+        const allyName = resolveBattleUnitSpeciesLabelSafe(readPropSafe(member, 'speciesId'), index);
+        const label =
+          allyName !== null
+            ? activeIdx >= 0 && i !== activeIdx
+              ? `我方替补「${allyName}」`
+              : `我方「${allyName}」`
+            : null;
+        if (matchesActor) {
+          actorDone = true;
+          actorLabel = label;
+          if (sameUid) {
+            targetLabel = label;
+          }
+        }
+        if (matchesTarget) {
+          targetDone = true;
+          targetLabel = label;
+        }
+        if (actorDone && targetDone) {
+          break;
+        }
+      }
+    }
+  }
+
+  if (!actorDone || !targetDone) {
+    const rawBattle = hasPreReadBattle ? preReadBattle : readPropSafe(state, 'battle');
+    if (isNonArrayObjectSafe(rawBattle)) {
+      const rawEnemies = readPropSafe(rawBattle, 'enemies');
+      const enemiesScanLen = readBoundedArrayScanLen(rawEnemies, MAX_BATTLE_ENEMIES_SCAN_VIEW);
+      if (enemiesScanLen > 0) {
+        const enemiesArr = rawEnemies as readonly unknown[];
+        for (let i = 0; i < enemiesScanLen; i += 1) {
+          const enemy = readOwnArrayElemSafe(enemiesArr, i);
+          if (!isNonArrayObjectSafe(enemy)) {
+            continue;
+          }
+          const enemyUid = readPropSafe(enemy, 'uid');
+          if (!isNonEmptyUid(enemyUid)) {
+            continue;
+          }
+          const matchesActor = !actorDone && enemyUid === actorUid;
+          const matchesTarget = !targetDone && enemyUid === targetUid;
+          if (!matchesActor && !matchesTarget) {
+            continue;
+          }
+          const foeName = resolveBattleUnitSpeciesLabelSafe(
+            readPropSafe(enemy, 'speciesId'),
+            index,
+          );
+          const label = foeName !== null ? `敌兽「${foeName}」` : null;
+          if (matchesActor) {
+            actorDone = true;
+            actorLabel = label;
+            if (sameUid) {
+              targetLabel = label;
+            }
+          }
+          if (matchesTarget) {
+            targetDone = true;
+            targetLabel = label;
+          }
+          if (actorDone && targetDone) {
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (mode === 'status_subject') {
+    return targetLabel ?? '';
+  }
+  if (actorLabel !== null && targetLabel !== null) {
+    return `${actorLabel}→ ${targetLabel}：`;
+  }
+  if (actorLabel !== null) {
+    return `${actorLabel}：`;
+  }
+  if (targetLabel !== null) {
+    return `命中${targetLabel}：`;
+  }
+  return '';
+}
+
 function formatWhisperForEvent(
   rawEvent: SimEvent,
   state: RunState,
@@ -26151,25 +26322,50 @@ function formatWhisperForEvent(
     }
     case 'status_damage': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'status_damage' }>;
-      const safeDamage = safeNonNegInt(ev.damage, 0);
-      const safeBlocked = safeNonNegInt(ev.blockedByShield, 0);
-      const safeStacks = safeNonNegInt(ev.stacks, 0);
-      if (ev.statusId === 'corrode') {
+      const safeDamage = safeNonNegInt(readPropSafe(ev, 'damage'), 0);
+      const safeBlocked = safeNonNegInt(readPropSafe(ev, 'blockedByShield'), 0);
+      const safeStacks = safeNonNegInt(readPropSafe(ev, 'stacks'), 0);
+      const evStatusId = readPropSafe(ev, 'statusId');
+      if (evStatusId === 'corrode') {
         if (safeDamage + safeBlocked <= 0) {
           return null;
         }
+        const evTargetUid = readPropSafe(ev, 'targetUid');
+        const subjectPrefix = isNonEmptyUid(evTargetUid)
+          ? formatBattleUnitWhisperAttribution(
+              null,
+              evTargetUid,
+              state,
+              false,
+              undefined,
+              index,
+              'status_subject',
+            )
+          : '';
         if (safeDamage === 0 && safeBlocked > 0) {
-          return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 削减护盾 ${safeBlocked}`;
+          return `${prefix}${subjectPrefix}蚀渊侵蚀发作（${safeStacks} 层）· 削减护盾 ${safeBlocked}`;
         }
         if (safeBlocked > 0) {
-          return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 损血 ${safeDamage}（盾吸收 ${safeBlocked}）`;
+          return `${prefix}${subjectPrefix}蚀渊侵蚀发作（${safeStacks} 层）· 损血 ${safeDamage}（盾吸收 ${safeBlocked}）`;
         }
-        return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 持续损血 ${safeDamage}`;
+        return `${prefix}${subjectPrefix}蚀渊侵蚀发作（${safeStacks} 层）· 持续损血 ${safeDamage}`;
       }
       if (safeDamage <= 0) {
         return null;
       }
-      return `${prefix}残薪燃血消耗 -${safeDamage} 气血`;
+      const evTargetUid = readPropSafe(ev, 'targetUid');
+      const subjectPrefix = isNonEmptyUid(evTargetUid)
+        ? formatBattleUnitWhisperAttribution(
+            null,
+            evTargetUid,
+            state,
+            false,
+            undefined,
+            index,
+            'status_subject',
+          )
+        : '';
+      return `${prefix}${subjectPrefix}残薪燃血消耗 -${safeDamage} 气血`;
     }
     case 'attack_resolved': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'attack_resolved' }>;
@@ -26178,6 +26374,8 @@ function formatWhisperForEvent(
       const evSkillId = readPropSafe(ev, 'skillId');
       const evActorUid = readPropSafe(ev, 'actorUid');
       const hasEvActorUid = isNonEmptyUid(evActorUid);
+      const evTargetUid = readPropSafe(ev, 'targetUid');
+      const hasEvTargetUid = isNonEmptyUid(evTargetUid);
       let exactUltEv: Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }> | undefined;
       let fallbackUltEv: Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }> | undefined;
       for (let i = 0; i < safeScanCount; i += 1) {
@@ -26228,38 +26426,54 @@ function formatWhisperForEvent(
           }
         }
       }
-      const attackBossState =
-        isRecord(state.battle) && isRecord(state.battle.bossState)
-          ? state.battle.bossState
-          : undefined;
-      const attackBossUid = resolveBossUid(attackBossState);
+      const rawBattle = readPropSafe(state, 'battle');
+      const rawBossState = isNonArrayObjectSafe(rawBattle)
+        ? readPropSafe(rawBattle, 'bossState')
+        : undefined;
+      const rawBossUid = isNonArrayObjectSafe(rawBossState)
+        ? readPropSafe(rawBossState, 'bossUid')
+        : undefined;
+      const attackBossUid = isNonEmptyUid(rawBossUid) ? rawBossUid : null;
       const bossPhase: 1 | 2 | 3 | undefined =
         ultPhase ??
-        (attackBossState !== undefined &&
+        (isNonArrayObjectSafe(rawBossState) &&
         attackBossUid !== null &&
         hasEvActorUid &&
         evActorUid === attackBossUid
-          ? sanitizeBossPhase(attackBossState.phase)
+          ? sanitizeBossPhase(readPropSafe(rawBossState, 'phase'))
           : undefined);
       const skillName = resolveSkillDisplayName(
         typeof evSkillId === 'string' ? evSkillId : '',
         index,
         bossPhase,
       );
+      const subjectPrefix =
+        hasEvActorUid || hasEvTargetUid
+          ? formatBattleUnitWhisperAttribution(
+              hasEvActorUid ? evActorUid : null,
+              hasEvTargetUid ? evTargetUid : null,
+              state,
+              true,
+              rawBattle,
+              index,
+              'attack_prefix',
+            )
+          : '';
       const evRelation = readPropSafe(ev, 'relation');
       const relTag =
         evRelation === 'advantage' ? '（克制）' : evRelation === 'disadvantage' ? '（受阻）' : '';
       const evDamage = readPropSafe(ev, 'damage');
       const evBlocked = readPropSafe(ev, 'blockedByShield');
-      const safeEvDamage = typeof evDamage === 'number' ? evDamage : 0;
-      const safeEvBlocked = typeof evBlocked === 'number' ? evBlocked : 0;
+      const safeEvDamage = typeof evDamage === 'number' && Number.isFinite(evDamage) ? evDamage : 0;
+      const safeEvBlocked =
+        typeof evBlocked === 'number' && Number.isFinite(evBlocked) ? evBlocked : 0;
       if (safeEvDamage === 0 && safeEvBlocked > 0) {
-        return `${prefix}${skillName} 削减护盾 ${safeEvBlocked}${relTag}`;
+        return `${prefix}${subjectPrefix}${skillName} 削减护盾 ${safeEvBlocked}${relTag}`;
       }
       if (safeEvBlocked > 0) {
-        return `${prefix}${skillName} 造成 ${safeEvDamage} 伤（盾吸收 ${safeEvBlocked}）${relTag}`;
+        return `${prefix}${subjectPrefix}${skillName} 造成 ${safeEvDamage} 伤（盾吸收 ${safeEvBlocked}）${relTag}`;
       }
-      return `${prefix}${skillName} 造成 ${safeEvDamage} 伤${relTag}`;
+      return `${prefix}${subjectPrefix}${skillName} 造成 ${safeEvDamage} 伤${relTag}`;
     }
     case 'active_switched': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'active_switched' }>;
