@@ -30150,15 +30150,56 @@ function computeMemberAffixPactBonusBpSumView(
   return bonusBp;
 }
 
+const MIN_PACT_BP_VIEW = 500;
+const MAX_PACT_BP_VIEW = 9500;
 const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_VIEW = 1500;
+
+export function computeClampedPactBoostDeltaBp(rawBaseBp: number, rawDeltaBp: number): number {
+  if (
+    typeof rawBaseBp !== 'number' ||
+    !Number.isFinite(rawBaseBp) ||
+    typeof rawDeltaBp !== 'number' ||
+    !Number.isFinite(rawDeltaBp)
+  ) {
+    return 0;
+  }
+  const baseBp = Math.floor(rawBaseBp);
+  const deltaBp = Math.floor(rawDeltaBp);
+  const clampedBefore = clampIntView(baseBp, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, MIN_PACT_BP_VIEW);
+  const clampedAfter = clampIntView(
+    baseBp + deltaBp,
+    MIN_PACT_BP_VIEW,
+    MAX_PACT_BP_VIEW,
+    clampedBefore,
+  );
+  return clampedAfter - clampedBefore;
+}
+
+function clampNonNegSaturatingIntView(value: unknown, max: number): number {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return 0;
+  }
+  if (value === Infinity) {
+    return max;
+  }
+  if (value === -Infinity || value <= 0) {
+    return 0;
+  }
+  const floored = Math.floor(value);
+  return floored > max ? max : floored;
+}
 
 function computeEliteTrialPactBonusBpView(
   battle: Pick<BattleState, 'eliteTrialId' | 'eliteTrialRewardKind'> | null | undefined,
 ): number {
-  return isRecord(battle) &&
-    typeof battle.eliteTrialId === 'string' &&
-    battle.eliteTrialId.length > 0 &&
-    battle.eliteTrialRewardKind === 'high_bond_sigil'
+  if (!isRecord(battle)) {
+    return 0;
+  }
+  const rawTrialId = readPropSafe(battle, 'eliteTrialId');
+  const rawRewardKind = readPropSafe(battle, 'eliteTrialRewardKind');
+  return typeof rawTrialId === 'string' &&
+    rawTrialId.length > 0 &&
+    rawRewardKind === 'high_bond_sigil'
     ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_VIEW
     : 0;
 }
@@ -30255,6 +30296,15 @@ function collectRelicAndAffixPactBonusDetailsView(
   battle?: BattleState | null,
 ): readonly string[] {
   const details: string[] = [];
+  const trialBattleSource =
+    battle !== undefined
+      ? battle
+      : (readPropSafe(state, 'battle') as BattleState | null | undefined);
+  const eliteTrialBonusBp = computeEliteTrialPactBonusBpView(trialBattleSource);
+  if (eliteTrialBonusBp !== 0) {
+    details.push(`试炼法则·高契符印 ${formatSignedPactBonusPctView(eliteTrialBonusBp)}`);
+  }
+
   const rawRelics = readPropSafe(state, 'relics');
   const safeRelicsLen = readBoundedArrayScanLen(rawRelics, MAX_RUN_RELICS_SCAN_VIEW);
   const safeRelicsArr = (safeRelicsLen > 0 ? rawRelics : EMPTY_RELIC_INSTANCE_ARRAY_VIEW) as readonly unknown[];
@@ -30367,11 +30417,6 @@ function collectRelicAndAffixPactBonusDetailsView(
         }
       }
     }
-  }
-
-  const eliteTrialBonusBp = computeEliteTrialPactBonusBpView(battle ?? state.battle);
-  if (eliteTrialBonusBp !== 0) {
-    details.push(`试炼法则·高契符印 ${formatSignedPactBonusPctView(eliteTrialBonusBp)}`);
   }
 
   return details;
@@ -33477,10 +33522,9 @@ function computePactSetupHint(
     state.relicSynergyMode,
   ).pactBonusBp;
   const eliteTrialPactBonusBp = computeEliteTrialPactBonusBpView(battle);
+  const currentActiveAffixPactBonusBp = computeMemberAffixPactBonusBpSumView(activeMember, index);
   const currentProfilePactBonusBp = clampIntView(
-    relicPactBonusBpSum +
-      synergyPactBonusBp +
-      computeMemberAffixPactBonusBpSumView(activeMember, index),
+    relicPactBonusBpSum + synergyPactBonusBp + currentActiveAffixPactBonusBp,
     -MAX_PACT_BONUS_BP_VIEW,
     MAX_PACT_BONUS_BP_VIEW,
     0,
@@ -33491,18 +33535,71 @@ function computePactSetupHint(
     MAX_PACT_BONUS_BP_VIEW,
     0,
   );
-  const breakdown = effectivePactFactors.breakdown;
-  const rawBreakdownSum = isRecord(breakdown)
-    ? clampIntView(breakdown.baseBp, 0, MAX_SAFE_BP_VIEW, 0) +
-      clampIntView(breakdown.weaknessBp, 0, MAX_SAFE_BP_VIEW, 0) +
-      clampIntView(breakdown.sameClanBp, 0, MAX_SAFE_BP_VIEW, 0) -
-      clampIntView(breakdown.hostilityPenaltyBp, 0, MAX_SAFE_EFFECTIVE_HOSTILITY_VIEW * 50, 0) +
-      currentPactBonusBp
-    : currentChanceBp;
-  const unclampedBaseBp =
-    clampIntView(rawBreakdownSum, 500, 9500, currentChanceBp) === currentChanceBp
-      ? rawBreakdownSum
-      : currentChanceBp;
+  const rawBreakdownCandidate = readPropSafe(effectivePactFactors, 'breakdown');
+  const breakdown = isRecord(rawBreakdownCandidate) ? rawBreakdownCandidate : undefined;
+  let hasExplicitBreakdownBonusBp = false;
+  let effectiveBreakdownBonusBp = currentPactBonusBp;
+  let unclampedBaseBp = currentChanceBp;
+  if (breakdown !== undefined) {
+    const rawBaseBp = readPropSafe(breakdown, 'baseBp');
+    const rawWeaknessBp = readPropSafe(breakdown, 'weaknessBp');
+    const rawSameClanBp = readPropSafe(breakdown, 'sameClanBp');
+    const rawHostilityPenaltyBp = readPropSafe(breakdown, 'hostilityPenaltyBp');
+    const rawBreakdownBonusBp = readPropSafe(breakdown, 'bonusBp');
+    const coreInvalid =
+      rawBaseBp === SAFE_PROP_READ_FAILED ||
+      rawWeaknessBp === SAFE_PROP_READ_FAILED ||
+      rawSameClanBp === SAFE_PROP_READ_FAILED ||
+      rawHostilityPenaltyBp === SAFE_PROP_READ_FAILED ||
+      rawBreakdownBonusBp === SAFE_PROP_READ_FAILED ||
+      (typeof rawBaseBp === 'number' && Number.isNaN(rawBaseBp)) ||
+      (typeof rawWeaknessBp === 'number' && Number.isNaN(rawWeaknessBp)) ||
+      (typeof rawSameClanBp === 'number' && Number.isNaN(rawSameClanBp)) ||
+      (typeof rawHostilityPenaltyBp === 'number' && Number.isNaN(rawHostilityPenaltyBp)) ||
+      (typeof rawBreakdownBonusBp === 'number' && Number.isNaN(rawBreakdownBonusBp));
+    if (!coreInvalid) {
+      const coreBreakdownSum =
+        clampNonNegSaturatingIntView(rawBaseBp, MAX_SAFE_BP_VIEW) +
+        clampNonNegSaturatingIntView(rawWeaknessBp, MAX_SAFE_BP_VIEW) +
+        clampNonNegSaturatingIntView(rawSameClanBp, MAX_SAFE_BP_VIEW) -
+        clampNonNegSaturatingIntView(rawHostilityPenaltyBp, MAX_SAFE_EFFECTIVE_HOSTILITY_VIEW * 50);
+      if (typeof rawBreakdownBonusBp === 'number') {
+        hasExplicitBreakdownBonusBp = true;
+        effectiveBreakdownBonusBp =
+          rawBreakdownBonusBp === Infinity
+            ? MAX_PACT_BONUS_BP_VIEW
+            : rawBreakdownBonusBp === -Infinity
+              ? -MAX_PACT_BONUS_BP_VIEW
+              : clampIntView(
+                  rawBreakdownBonusBp,
+                  -MAX_PACT_BONUS_BP_VIEW,
+                  MAX_PACT_BONUS_BP_VIEW,
+                  0,
+                );
+        const rawSum = coreBreakdownSum + effectiveBreakdownBonusBp;
+        if (
+          clampIntView(rawSum, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
+          currentChanceBp
+        ) {
+          unclampedBaseBp = rawSum;
+        }
+      } else if (rawBreakdownBonusBp === undefined) {
+        const rawWithCurrent = coreBreakdownSum + currentPactBonusBp;
+        if (
+          clampIntView(rawWithCurrent, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
+          currentChanceBp
+        ) {
+          unclampedBaseBp = rawWithCurrent;
+        } else if (
+          clampIntView(coreBreakdownSum, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
+          currentChanceBp
+        ) {
+          effectiveBreakdownBonusBp = 0;
+          unclampedBaseBp = coreBreakdownSum;
+        }
+      }
+    }
+  }
 
   const turnCache = index.previewTurnCache;
   const baseTriggeredOnceKeys: ReadonlySet<string> =
@@ -33655,21 +33752,31 @@ function computePactSetupHint(
 
     let candidateUnclampedBaseBp = unclampedBaseBp;
     if (isBench) {
-      const candidateProfilePactBonusBp = clampIntView(
-        relicPactBonusBpSum +
-          synergyPactBonusBp +
-          computeMemberAffixPactBonusBpSumView(effectiveMember, index),
-        -MAX_PACT_BONUS_BP_VIEW,
-        MAX_PACT_BONUS_BP_VIEW,
-        0,
-      );
-      const candidatePactBonusBp = clampIntView(
-        candidateProfilePactBonusBp + eliteTrialPactBonusBp,
-        -MAX_PACT_BONUS_BP_VIEW,
-        MAX_PACT_BONUS_BP_VIEW,
-        0,
-      );
-      candidateUnclampedBaseBp = unclampedBaseBp + (candidatePactBonusBp - currentPactBonusBp);
+      const benchAffixPactBonusBp = computeMemberAffixPactBonusBpSumView(effectiveMember, index);
+      if (hasExplicitBreakdownBonusBp && effectiveBreakdownBonusBp !== currentPactBonusBp) {
+        const nextExplicitBonusBp = clampIntView(
+          effectiveBreakdownBonusBp + (benchAffixPactBonusBp - currentActiveAffixPactBonusBp),
+          -MAX_PACT_BONUS_BP_VIEW,
+          MAX_PACT_BONUS_BP_VIEW,
+          effectiveBreakdownBonusBp,
+        );
+        candidateUnclampedBaseBp =
+          unclampedBaseBp + (nextExplicitBonusBp - effectiveBreakdownBonusBp);
+      } else {
+        const candidateProfilePactBonusBp = clampIntView(
+          relicPactBonusBpSum + synergyPactBonusBp + benchAffixPactBonusBp,
+          -MAX_PACT_BONUS_BP_VIEW,
+          MAX_PACT_BONUS_BP_VIEW,
+          0,
+        );
+        const candidatePactBonusBp = clampIntView(
+          candidateProfilePactBonusBp + eliteTrialPactBonusBp,
+          -MAX_PACT_BONUS_BP_VIEW,
+          MAX_PACT_BONUS_BP_VIEW,
+          0,
+        );
+        candidateUnclampedBaseBp = unclampedBaseBp + (candidatePactBonusBp - currentPactBonusBp);
+      }
     }
 
     let simLivingEnemies: readonly CreatureInstance[] = turnAdvance
@@ -34508,12 +34615,13 @@ function computePactSetupHint(
 
       const projectedChanceBp = clampIntView(
         candidateUnclampedBaseBp + totalGainBp,
-        500,
-        9500,
+        MIN_PACT_BP_VIEW,
+        MAX_PACT_BP_VIEW,
         currentChanceBp,
       );
+      const actualNetGainBp = projectedChanceBp - currentChanceBp;
       const deltaPct = bpToDisplayPct(projectedChanceBp) - currentChancePct;
-      if (deltaPct <= 0) {
+      if (actualNetGainBp <= 0 || deltaPct <= 0) {
         continue;
       }
 
@@ -34888,11 +34996,15 @@ function projectBattle(
         )
       : null;
 
-  const rawBreakdown = isRecord(effectivePactFactors) ? effectivePactFactors.breakdown : undefined;
+  const rawBreakdown = isRecord(effectivePactFactors)
+    ? readPropSafe(effectivePactFactors, 'breakdown')
+    : undefined;
   const breakdown = isRecord(rawBreakdown) ? rawBreakdown : undefined;
+  const rawBreakdownBonusBpVal =
+    breakdown !== undefined ? readPropSafe(breakdown, 'bonusBp') : undefined;
   const rawBonusBp =
-    breakdown !== undefined
-      ? clampIntView(breakdown.bonusBp, -MAX_PACT_BONUS_BP_VIEW, MAX_PACT_BONUS_BP_VIEW, 0)
+    typeof rawBreakdownBonusBpVal === 'number'
+      ? clampIntView(rawBreakdownBonusBpVal, -MAX_PACT_BONUS_BP_VIEW, MAX_PACT_BONUS_BP_VIEW, 0)
       : 0;
   const relicAffixBonusPct =
     rawBonusBp > 0
@@ -34901,11 +35013,14 @@ function projectBattle(
         ? -bpToDisplayPct(-rawBonusBp)
         : 0;
   const relicAffixBonusDetails = collectRelicAndAffixPactBonusDetailsView(state, index, battle);
+  const eliteTrialPactBonusBpForBinding = computeEliteTrialPactBonusBpView(battle);
+  const eliteTrialPactBonusPctForBinding =
+    eliteTrialPactBonusBpForBinding > 0 ? bpToDisplayPct(eliteTrialPactBonusBpForBinding) : 0;
   const safeMaxPactAttempts = safeNonNegInt(battle.maxPactAttempts, 0);
   const safePactAttempts = safeNonNegInt(battle.pactAttempts, 0);
   const safeEnemyEnrageStacks = safeNonNegInt(battle.enemyEnrageStacks, 0);
   const attemptsRemaining = Math.max(0, safeMaxPactAttempts - safePactAttempts);
-  const pactSetupHint =
+  const rawPactSetupHint =
     pactTarget && isRecord(effectivePactFactors)
       ? computePactSetupHint(
           state,
@@ -34930,6 +35045,12 @@ function projectBattle(
           },
         )
       : null;
+  const pactSetupHint =
+    eliteTrialPactBonusPctForBinding > 0 && relicAffixBonusPct < 0
+      ? rawPactSetupHint !== null
+        ? `${rawPactSetupHint}（含试炼 +${eliteTrialPactBonusPctForBinding}%）`
+        : `契修 ${relicAffixBonusPct}%（含试炼 +${eliteTrialPactBonusPctForBinding}%）`
+      : rawPactSetupHint;
   const isPactTargetPhaseLocked = isEnemyPhaseLocked(rawPactTarget);
   const showPhaseLockLabel =
     isPactTargetPhaseLocked &&
@@ -34972,11 +35093,39 @@ function projectBattle(
           targetMaxHp: Math.max(1, safeNonNegInt(pactTarget.maxHp, 1)),
           chancePct: bpToDisplayPct(clampIntView(effectivePactFactors.chanceBp, 0, BP_UNIT_VIEW, 500)),
           breakdown: {
-            basePct: bpToDisplayPct(breakdown?.baseBp ?? 0),
-            weaknessBonusPct: bpToDisplayPct(breakdown?.weaknessBp ?? 0),
+            basePct: bpToDisplayPct(
+              breakdown !== undefined
+                ? (() => {
+                    const v = readPropSafe(breakdown, 'baseBp');
+                    return typeof v === 'number' ? v : 0;
+                  })()
+                : 0,
+            ),
+            weaknessBonusPct: bpToDisplayPct(
+              breakdown !== undefined
+                ? (() => {
+                    const v = readPropSafe(breakdown, 'weaknessBp');
+                    return typeof v === 'number' ? v : 0;
+                  })()
+                : 0,
+            ),
             sameClanCount: safeNonNegInt(effectivePactFactors.sameClanCount, 0),
-            sameClanBonusPct: bpToDisplayPct(breakdown?.sameClanBp ?? 0),
-            hostilityPenaltyPct: bpToDisplayPct(breakdown?.hostilityPenaltyBp ?? 0),
+            sameClanBonusPct: bpToDisplayPct(
+              breakdown !== undefined
+                ? (() => {
+                    const v = readPropSafe(breakdown, 'sameClanBp');
+                    return typeof v === 'number' ? v : 0;
+                  })()
+                : 0,
+            ),
+            hostilityPenaltyPct: bpToDisplayPct(
+              breakdown !== undefined
+                ? (() => {
+                    const v = readPropSafe(breakdown, 'hostilityPenaltyBp');
+                    return typeof v === 'number' ? v : 0;
+                  })()
+                : 0,
+            ),
             floorHostility: safeFloorHostilityForBinding,
             targetHostility: safeTargetHostilityForBinding,
             ...(relicAffixBonusPct !== 0 ? { relicAffixBonusPct } : {}),
@@ -36415,7 +36564,7 @@ function isEliteTrialBattleState(battle: unknown): boolean {
   if (!isRecord(battle)) {
     return false;
   }
-  const rawEliteTrialId = battle.eliteTrialId;
+  const rawEliteTrialId = readPropSafe(battle, 'eliteTrialId');
   return typeof rawEliteTrialId === 'string' && rawEliteTrialId.trim().length > 0;
 }
 
