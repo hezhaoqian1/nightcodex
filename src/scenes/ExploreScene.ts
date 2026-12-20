@@ -7105,91 +7105,112 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private enqueueUpcomingBossPhasePrewarmSpecs(state: RunState): void {
-    let battle: RunState['battle'] | undefined;
-    let battleIsBoss = false;
-    let rawEnemies: unknown;
     try {
-      battle = state?.battle;
-      battleIsBoss = battle?.isBoss === true;
-      rawEnemies = battle?.enemies;
+      let battle: RunState['battle'] | undefined;
+      let battleIsBoss = false;
+      let rawEnemies: unknown;
+      try {
+        battle = state?.battle;
+        battleIsBoss = battle?.isBoss === true;
+        rawEnemies = battle?.enemies;
+      } catch {
+        return;
+      }
+      if (battle == null || !battleIsBoss || this.safeBoundedPrewarmArrayLength(rawEnemies, 16) < 0) {
+        return;
+      }
+      let floor = 1;
+      try {
+        const rawFloor = state.floor;
+        if (typeof rawFloor === 'number' && Number.isFinite(rawFloor)) {
+          floor = Math.max(1, Math.floor(rawFloor));
+        }
+      } catch {
+        floor = 1;
+      }
+      let seed = 0;
+      try {
+        const rawSeed = state.seed;
+        if (typeof rawSeed === 'number' && Number.isFinite(rawSeed)) {
+          seed = rawSeed;
+        }
+      } catch {
+        seed = 0;
+      }
+      const bossOnlyState = {
+        floor,
+        seed,
+        battle,
+        party: { members: EMPTY_PARTY_MEMBERS },
+        dungeon: { encounters: [], eliteTrials: [] },
+      } as unknown as RunState;
+      const bossSpecs = collectFloorPrewarmCreatureSpecs(bossOnlyState, null, CONTENT_PACK);
+      if (bossSpecs.length === 0) {
+        this.pendingBossPhasePrewarmCount = 0;
+        return;
+      }
+
+      const hasStageKeys = this.prewarmedStageCreatureKeys instanceof Set;
+      const hasRailCache = this.railSpriteCache instanceof Map;
+      const railPrewarmUnavailable =
+        typeof document === 'undefined' ||
+        document === null ||
+        typeof document.createElement !== 'function' ||
+        !hasRailCache ||
+        this.railSpriteCache.size >= 32 ||
+        isOffscreenBreakerTripped(this.railSpriteBreaker, document.createElement);
+      const upcoming: CreatureRenderSpec[] = [];
+      const seen = new Set<string>();
+      for (let i = 0; i < bossSpecs.length; i += 1) {
+        const spec = bossSpecs[i];
+        if (!spec) {
+          continue;
+        }
+        const stageKey = this.buildStageCreaturePrewarmKey(spec);
+        if (seen.has(stageKey)) {
+          continue;
+        }
+        seen.add(stageKey);
+        const railFacing = spec.facing === 'right' ? 'right' : 'left';
+        const railKey = `${spec.speciesId}|${spec.clan}|${spec.element}|${railFacing}`;
+        const stageWarm =
+          this.stageCtx == null || (hasStageKeys && this.prewarmedStageCreatureKeys.has(stageKey));
+        const railWarm = railPrewarmUnavailable || this.railSpriteCache.has(railKey);
+        if (!stageWarm || !railWarm) {
+          upcoming.push(spec);
+        }
+      }
+      if (upcoming.length === 0) {
+        this.pendingBossPhasePrewarmCount = 0;
+        return;
+      }
+
+      // Prioritize upcoming boss phase variants ahead of any remaining undrained floor specs
+      // so Turn 1-2 frames warm them (1 spec/frame) before Turn 2-3 shifts/summons land.
+      const existingSpecs = Array.isArray(this.pendingFloorPrewarmSpecs)
+        ? this.pendingFloorPrewarmSpecs
+        : [];
+      const existingIdx = Number.isFinite(this.pendingFloorPrewarmIndex)
+        ? Math.max(0, Math.floor(this.pendingFloorPrewarmIndex))
+        : 0;
+      const merged: CreatureRenderSpec[] = [...upcoming];
+      for (let i = existingIdx; i < existingSpecs.length && merged.length < 32; i += 1) {
+        const prev = existingSpecs[i];
+        if (!prev) {
+          continue;
+        }
+        const key = this.buildStageCreaturePrewarmKey(prev);
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(prev);
+        }
+      }
+      this.pendingFloorPrewarmSpecs = merged;
+      this.pendingFloorPrewarmIndex = 0;
+      this.pendingBossPhasePrewarmCount = upcoming.length;
     } catch {
       return;
     }
-    if (battle == null || !battleIsBoss || this.safeBoundedPrewarmArrayLength(rawEnemies, 16) < 0) {
-      return;
-    }
-    const bossOnlyState: RunState = {
-      ...state,
-      party: state.party != null ? { ...state.party, members: EMPTY_PARTY_MEMBERS } : state.party,
-      dungeon:
-        state.dungeon != null
-          ? { ...state.dungeon, encounters: [], eliteTrials: [] }
-          : state.dungeon,
-    };
-    const bossSpecs = collectFloorPrewarmCreatureSpecs(bossOnlyState, null, CONTENT_PACK);
-    if (bossSpecs.length === 0) {
-      this.pendingBossPhasePrewarmCount = 0;
-      return;
-    }
-
-    const hasStageKeys = this.prewarmedStageCreatureKeys instanceof Set;
-    const hasRailCache = this.railSpriteCache instanceof Map;
-    const railPrewarmUnavailable =
-      typeof document === 'undefined' ||
-      document === null ||
-      typeof document.createElement !== 'function' ||
-      !hasRailCache ||
-      this.railSpriteCache.size >= 32 ||
-      isOffscreenBreakerTripped(this.railSpriteBreaker, document.createElement);
-    const upcoming: CreatureRenderSpec[] = [];
-    const seen = new Set<string>();
-    for (let i = 0; i < bossSpecs.length; i += 1) {
-      const spec = bossSpecs[i];
-      if (!spec) {
-        continue;
-      }
-      const stageKey = this.buildStageCreaturePrewarmKey(spec);
-      if (seen.has(stageKey)) {
-        continue;
-      }
-      seen.add(stageKey);
-      const railFacing = spec.facing === 'right' ? 'right' : 'left';
-      const railKey = `${spec.speciesId}|${spec.clan}|${spec.element}|${railFacing}`;
-      const stageWarm =
-        this.stageCtx == null || (hasStageKeys && this.prewarmedStageCreatureKeys.has(stageKey));
-      const railWarm = railPrewarmUnavailable || this.railSpriteCache.has(railKey);
-      if (!stageWarm || !railWarm) {
-        upcoming.push(spec);
-      }
-    }
-    if (upcoming.length === 0) {
-      this.pendingBossPhasePrewarmCount = 0;
-      return;
-    }
-
-    // Prioritize upcoming boss phase variants ahead of any remaining undrained floor specs
-    // so Turn 1-2 frames warm them (1 spec/frame) before Turn 2-3 shifts/summons land.
-    const existingSpecs = Array.isArray(this.pendingFloorPrewarmSpecs)
-      ? this.pendingFloorPrewarmSpecs
-      : [];
-    const existingIdx = Number.isFinite(this.pendingFloorPrewarmIndex)
-      ? Math.max(0, Math.floor(this.pendingFloorPrewarmIndex))
-      : 0;
-    const merged: CreatureRenderSpec[] = [...upcoming];
-    for (let i = existingIdx; i < existingSpecs.length && merged.length < 32; i += 1) {
-      const prev = existingSpecs[i];
-      if (!prev) {
-        continue;
-      }
-      const key = this.buildStageCreaturePrewarmKey(prev);
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(prev);
-      }
-    }
-    this.pendingFloorPrewarmSpecs = merged;
-    this.pendingFloorPrewarmIndex = 0;
-    this.pendingBossPhasePrewarmCount = upcoming.length;
   }
 
   private ensureBattleBackdropBackingPrewarm(): boolean {
