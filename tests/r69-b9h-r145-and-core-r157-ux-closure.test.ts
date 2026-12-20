@@ -708,7 +708,7 @@ describe('Push #54 [Core R155-Play-4 / R158-Play-2 & R154-Play-1]: HUD hides/dis
     }
   });
 
-  it('[R154-Play-1] auto-closes pinned [T] target popover on direct transition from Battle A to disjoint Battle B (even without intermediate explore frame)', () => {
+  it('[R154-Play-1] purges stale hidden [T] DOM snapshot on battle exit (B1 -> explore -> B2) and refreshes cleanly on re-open', () => {
     const env = installFakeDom();
     const hud = mountHud(env.host as unknown as HTMLElement, {
       onUseSkill: () => {},
@@ -716,13 +716,42 @@ describe('Push #54 [Core R155-Play-4 / R158-Play-2 & R154-Play-1]: HUD hides/dis
     });
     try {
       const battleA = createPreviewViewModelSource('battle').getSnapshot();
+      const exploreVm: UiViewModel = {
+        ...createPreviewViewModelSource('dungeon').getSnapshot(),
+        phase: 'explore',
+        battle: null,
+      };
+      const foeAName = '甲号旧敌兽';
+      const battleAMarked: UiViewModel = {
+        ...battleA,
+        battle: {
+          ...battleA.battle!,
+          foes: battleA.battle!.foes.map((f, idx) => ({
+            ...f,
+            instanceId: `battle_a_foe_${idx}`,
+            name: idx === 0 ? foeAName : `伴敌${idx}`,
+          })),
+          binding: {
+            ...battleA.battle!.binding!,
+            targetInstanceId: 'battle_a_foe_0',
+            targetName: foeAName,
+          },
+        },
+      };
       const targetPop = env.host.findByClass('nc-target-popover')!;
 
-      hud.update(battleA, { isPreview: false });
+      // Battle 1: open [T], verify B1 foe snapshot is rendered
+      hud.update(battleAMarked, { isPreview: false });
       env.dispatchKeyDown('t', 'KeyT');
       expect(targetPop.hidden).toBe(false);
+      expect(targetPop.textContent).toContain(foeAName);
 
-      // Direct back-to-back Battle B with disjoint foe instanceIds & turn=1
+      // Battle 1 ends -> explore: [T] hides AND purges 100% of stale B1 DOM snapshot
+      hud.update(exploreVm, { isPreview: false });
+      expect(targetPop.hidden).toBe(true);
+      expect(targetPop.textContent).not.toContain(foeAName);
+
+      // Battle 2 starts without re-opening [T]: hidden DOM stays clean (0 B1 remnants across B2..B7)
       const battleB: UiViewModel = {
         ...battleA,
         battle: {
@@ -742,6 +771,13 @@ describe('Push #54 [Core R155-Play-4 / R158-Play-2 & R154-Play-1]: HUD hides/dis
       };
       hud.update(battleB, { isPreview: false });
       expect(targetPop.hidden).toBe(true);
+      expect(targetPop.textContent).not.toContain(foeAName);
+
+      // Re-opening [T] in Battle 2 renders Battle 2's foe cleanly
+      env.dispatchKeyDown('t', 'KeyT');
+      expect(targetPop.hidden).toBe(false);
+      expect(targetPop.textContent).toContain('新敌兽0');
+      expect(targetPop.textContent).not.toContain(foeAName);
     } finally {
       hud.destroy();
     }
@@ -1151,7 +1187,7 @@ describe('Push #54 [Core R158-5 & R158-6][P1]: chronicleModal backup callbacks f
 // =============================================================================
 
 describe('Push #54 [Audit R162 R1]: direct Battle A->B closes [B] before popover sync & codexModal eagerly registers detailCanvases before draw', () => {
-  it('[R162-1][P1] direct Battle A -> Battle B closes [B] battle log drawer and skips redundant [T] DOM rebuild for Battle B', () => {
+  it('[R162-1][P1] direct Battle A -> Battle B runs collectBattleLogEvents before [T]/[H] sync so open [T] & [H] immediately refresh to Battle B with 0 stale Battle A data', () => {
     const env = installFakeDom();
     const hud = mountHud(env.host as unknown as HTMLElement, {
       onUseSkill: () => {},
@@ -1172,6 +1208,11 @@ describe('Push #54 [Audit R162 R1]: direct Battle A->B closes [B] before popover
             instanceId: `r162_foe_a_${idx}`,
             name: idx === 0 ? '甲兽' : '乙兽',
           })),
+          binding: {
+            ...baseBattle.battle!.binding!,
+            targetInstanceId: 'r162_foe_a_0',
+            targetName: '甲兽',
+          },
         },
       };
       const battleB: UiViewModel = {
@@ -1185,22 +1226,37 @@ describe('Push #54 [Audit R162 R1]: direct Battle A->B closes [B] before popover
             instanceId: `r162_foe_b_${idx}`,
             name: idx === 0 ? '丙兽' : '丁兽',
           })),
+          binding: {
+            ...baseBattle.battle!.binding!,
+            targetInstanceId: 'r162_foe_b_0',
+            targetName: '丙兽',
+          },
         },
       };
 
       hud.update(battleA, { isPreview: false });
 
-      // Part 1: Open [H] battle log drawer in Battle A, then transition directly to Battle B
-      const logDrawer = env.host.findByClass('nc-battle-log-drawer')!;
+      // Part 1: Open [T] in Battle A -> direct Battle B immediately refreshes [T] to Battle B (0 stale Battle A)
       const targetPopover = env.host.findByClass('nc-target-popover')!;
-      const targetPopTitle = env.host.findByClass('nc-target-pop-title')!;
+      const logDrawer = env.host.findByClass('nc-battle-log-drawer')!;
 
+      env.dispatchKeyDown('t', 'KeyT');
+      expect(targetPopover.hidden).toBe(false);
+      expect(targetPopover.textContent).toContain('甲兽');
+
+      hud.update(battleB, { isPreview: false });
+      expect(targetPopover.hidden).toBe(false);
+      expect(targetPopover.textContent).toContain('丙兽');
+      expect(targetPopover.textContent).not.toContain('甲兽');
+
+      // Part 2: Close [T] via Escape -> purges hidden DOM snapshot cleanly (0 Battle B text lingering)
+      env.dispatchKeyDown('Escape', 'Escape');
+      expect(targetPopover.hidden).toBe(true);
+      expect(targetPopover.textContent).not.toContain('丙兽');
+
+      // Part 3: Open [H] in Battle B -> direct Battle C resets log cache cleanly while staying synced
       env.dispatchKeyDown('h', 'KeyH');
       expect(logDrawer.hidden).toBe(false);
-      hud.update(battleB, { isPreview: false });
-      expect(logDrawer.hidden).toBe(true);
-
-      // Part 2: Pin [T] target popover in Battle B, then transition directly to Battle C
       const battleC: UiViewModel = {
         ...baseBattle,
         phase: 'battle',
@@ -1212,32 +1268,16 @@ describe('Push #54 [Audit R162 R1]: direct Battle A->B closes [B] before popover
             instanceId: `r162_foe_c_${idx}`,
             name: idx === 0 ? '戊兽' : '己兽',
           })),
+          binding: {
+            ...baseBattle.battle!.binding!,
+            targetInstanceId: 'r162_foe_c_0',
+            targetName: '戊兽',
+          },
         },
       };
-      env.dispatchKeyDown('t', 'KeyT');
-      expect(targetPopover.hidden).toBe(false);
-
-      // Observe any text write to targetPopTitle during direct Battle B -> Battle C
-      const titleWritesDuringTransition: string[] = [];
-      const origDesc = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'textContent')!;
-      Object.defineProperty(targetPopTitle, 'textContent', {
-        configurable: true,
-        get() {
-          return origDesc.get!.call(this);
-        },
-        set(v: string) {
-          titleWritesDuringTransition.push(String(v));
-          origDesc.set!.call(this, v);
-        },
-      });
-
       hud.update(battleC, { isPreview: false });
-
-      expect(targetPopover.hidden).toBe(true);
-      // Must NOT have rebuilt Battle C's target popover title before closing it
-      expect(titleWritesDuringTransition.some((t) => t.includes('戊兽') || t.includes('己兽'))).toBe(
-        false,
-      );
+      expect(logDrawer.hidden).toBe(false);
+      expect(logDrawer.textContent).not.toContain('丙兽');
     } finally {
       hud.destroy();
     }

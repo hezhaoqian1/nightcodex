@@ -7345,6 +7345,7 @@ export function mountHud(
   let lastTargetInspectBtnVisible = false;
   let lastTargetInspectBtnActive = false;
   let lastTargetPopoverKey = '';
+  let targetPopoverHasContent = false;
   let lastRenderedInspectedTargetKey = '';
   let lastTargetMemoBattleRef: BattleView | null = null;
   let lastTargetMemoOverrideKey: string | null = null;
@@ -7729,6 +7730,22 @@ export function mountHud(
       lastTargetPopoverKey = '';
       targetPopover.hidden = true;
       setElementClass(root, 'nc-hud--target-open', false);
+    }
+    // Core [R154-Play-1]: Purge stale hidden [T] DOM snapshot once on close/battle-exit so
+    // previous-battle foe text/badges/intents never linger inside the hidden popover across later battles.
+    if (targetPopoverHasContent) {
+      targetPopoverHasContent = false;
+      targetPopTitle.textContent = '';
+      targetPopBadges.replaceChildren();
+      targetPopStats.replaceChildren();
+      targetPopIntent.replaceChildren();
+      targetPopStatuses.replaceChildren();
+      targetPopBoss.hidden = true;
+      targetPopBoss.replaceChildren();
+      targetPopClan.hidden = true;
+      targetPopClan.replaceChildren();
+      targetPopAffixes.hidden = true;
+      targetPopAffixes.replaceChildren();
     }
     syncTargetInspectButtonState();
   }
@@ -8182,6 +8199,7 @@ export function mountHud(
       // 1. Header: Name + Role / Element / Clan / Row / Boss badges
       const safeTargetName = unitSnap.safeName;
       targetPopTitle.textContent = safeTargetName;
+      targetPopoverHasContent = true;
       const headBadges: HTMLSpanElement[] = [];
       if (tabSnaps.length >= 2) {
         if (!isInspectingLocked) {
@@ -8978,11 +8996,12 @@ export function mountHud(
       startedNewBattle = true;
     }
     if (startedNewBattle) {
-      // Core [R154-Play-1] / [R162-1]: Never carry a pinned [T]/[I]/[P]/[H] popover/drawer across distinct battles even without an explore frame.
-      closeTargetPopover();
-      closeSkillPopover();
-      closePactPopover();
-      closeBattleLogDrawer();
+      // Core [R154-Play-1]: Clear pinned target tab override & force immediate refresh on direct
+      // Battle A -> Battle B updates while preserving open [H]/[T] refresh contracts (m5/r123/r130).
+      inspectedTargetOverrideKey = null;
+      lastTargetPopoverKey = '';
+      lastTargetMemoBattleRef = null;
+      lastTargetMemoOverrideKey = null;
     }
 
     lastLoggedBattleTurn = safeTurn;
