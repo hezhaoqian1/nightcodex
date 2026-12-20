@@ -372,71 +372,129 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     }
   };
 
-  if (isRecord(content)) {
-    if (Array.isArray(content.species)) {
-      for (const sp of content.species) {
-        if (isRecord(sp) && typeof sp.id === 'string') speciesById.set(sp.id, sp);
+  if (isNonArrayObjectSafe(content)) {
+    const rawSpecies = readPropSafe(content, 'species');
+    const speciesLen = readBoundedArrayScanLen(rawSpecies, MAX_VISUAL_SPECIES_SCAN);
+    if (speciesLen > 0) {
+      const speciesArr = rawSpecies as readonly unknown[];
+      for (let i = 0; i < speciesLen; i += 1) {
+        const sp = readOwnArrayElemSafe(speciesArr, i);
+        if (isNonArrayObjectSafe(sp)) {
+          const spId = readPropSafe(sp, 'id');
+          if (typeof spId === 'string') speciesById.set(spId, sp as unknown as SpeciesDef);
+        }
       }
     }
-    if (Array.isArray(content.skills)) {
-      for (const sk of content.skills) {
-        if (isRecord(sk) && typeof sk.id === 'string') skillsById.set(sk.id, sk);
+    const rawSkills = readPropSafe(content, 'skills');
+    const skillsLen = readBoundedArrayScanLen(rawSkills, MAX_VISUAL_SPECIES_SCAN);
+    if (skillsLen > 0) {
+      const skillsArr = rawSkills as readonly unknown[];
+      for (let i = 0; i < skillsLen; i += 1) {
+        const sk = readOwnArrayElemSafe(skillsArr, i);
+        if (isNonArrayObjectSafe(sk)) {
+          const skId = readPropSafe(sk, 'id');
+          if (typeof skId === 'string') skillsById.set(skId, sk as unknown as SkillDef);
+        }
       }
     }
-    if (Array.isArray(content.affixes)) {
-      for (const afx of content.affixes) {
-        if (isRecord(afx) && typeof afx.id === 'string') affixesById.set(afx.id, afx);
+    const rawAffixes = readPropSafe(content, 'affixes');
+    const affixesLen = readBoundedArrayScanLen(rawAffixes, MAX_VISUAL_SPECIES_SCAN);
+    if (affixesLen > 0) {
+      const affixesArr = rawAffixes as readonly unknown[];
+      for (let i = 0; i < affixesLen; i += 1) {
+        const afx = readOwnArrayElemSafe(affixesArr, i);
+        if (isNonArrayObjectSafe(afx)) {
+          const afxId = readPropSafe(afx, 'id');
+          if (typeof afxId === 'string') affixesById.set(afxId, afx as unknown as AffixDef);
+        }
       }
     }
-    if (Array.isArray(content.relics)) {
-      for (const rel of content.relics) {
-        if (!isRecord(rel) || typeof rel.id !== 'string') continue;
-        relicsById.set(rel.id, rel);
-        const effs = rel.effects;
-        const effLen = Array.isArray(effs) ? effs.length : 0;
-        const hasDownside = isRecord(rel.downside) && isRecord(rel.downside.op);
+    const rawRelics = readPropSafe(content, 'relics');
+    const relicsLen = readBoundedArrayScanLen(rawRelics, MAX_VISUAL_SPECIES_SCAN);
+    if (relicsLen > 0) {
+      const relicsArr = rawRelics as readonly unknown[];
+      for (let i = 0; i < relicsLen; i += 1) {
+        const rel = readOwnArrayElemSafe(relicsArr, i);
+        if (!isNonArrayObjectSafe(rel)) continue;
+        const relId = readPropSafe(rel, 'id');
+        if (typeof relId !== 'string') continue;
+        const relDef = rel as unknown as RelicDef;
+        relicsById.set(relId, relDef);
+        const effs = readPropSafe(rel, 'effects');
+        const effLen = readBoundedArrayScanLen(effs, MAX_SWITCH_PASSIVE_SCAN_LEN);
+        const rawDownside = readPropSafe(rel, 'downside');
+        const hasDownside =
+          isNonArrayObjectSafe(rawDownside) && isNonArrayObjectSafe(readPropSafe(rawDownside, 'op'));
         if (effLen > 0 || hasDownside) {
           const pre: PreIndexedRelicTrigger[] = [];
-          if (Array.isArray(effs)) {
-            for (let ti = 0; ti < effs.length; ti += 1) {
-              const trig = effs[ti];
-              if (!isRecord(trig) || !isRecord(trig.op)) continue;
+          if (effLen > 0) {
+            const effArr = effs as readonly unknown[];
+            for (let ti = 0; ti < effLen; ti += 1) {
+              const trig = readOwnArrayElemSafe(effArr, ti);
+              if (!isNonArrayObjectSafe(trig) || !isNonArrayObjectSafe(readPropSafe(trig, 'op'))) {
+                continue;
+              }
               const compactIdx = pre.length;
               pre.push({
-                trig,
-                onceKey: trig.oncePerBattle === true ? `relic:${rel.id}:${compactIdx}` : undefined,
+                trig: trig as unknown as TriggeredEffect,
+                onceKey:
+                  readPropSafe(trig, 'oncePerBattle') === true
+                    ? `relic:${relId}:${compactIdx}`
+                    : undefined,
               });
             }
           }
-          if (hasDownside && isRecord(rel.downside) && isRecord(rel.downside.op)) {
-            const trig = rel.downside;
+          if (hasDownside && isNonArrayObjectSafe(rawDownside)) {
             const compactIdx = pre.length;
             pre.push({
-              trig,
-              onceKey: trig.oncePerBattle === true ? `relic:${rel.id}:${compactIdx}` : undefined,
+              trig: rawDownside as unknown as TriggeredEffect,
+              onceKey:
+                readPropSafe(rawDownside, 'oncePerBattle') === true
+                  ? `relic:${relId}:${compactIdx}`
+                  : undefined,
             });
           }
           if (pre.length > 0) {
-            relicTriggersById.set(rel.id, pre);
+            relicTriggersById.set(relId, pre);
           } else {
-            relicTriggersById.delete(rel.id);
+            relicTriggersById.delete(relId);
           }
         } else {
-          relicTriggersById.delete(rel.id);
+          relicTriggersById.delete(relId);
         }
-        if (rel.id.length > 0 && !synergyDefsById.has(rel.id)) synergyDefsById.set(rel.id, rel);
+        if (relId.length > 0 && !synergyDefsById.has(relId)) synergyDefsById.set(relId, relDef);
       }
     }
-    if (Array.isArray(content.encounters)) {
-      for (const enc of content.encounters) {
-        if (!isRecord(enc)) continue;
-        const isBoss = enc.tier === 'boss';
-        if (typeof enc.speciesId === 'string') recordHabitat(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
-        if (typeof enc.partnerSpeciesId === 'string') recordHabitat(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
-        if (Array.isArray(enc.enemySlots)) {
-          for (const slot of enc.enemySlots) {
-            if (isRecord(slot) && typeof slot.speciesId === 'string') {
-              recordHabitat(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+    const rawEncounters = readPropSafe(content, 'encounters');
+    const encLen = readBoundedArrayScanLen(rawEncounters, MAX_VISUAL_SPECIES_SCAN);
+    if (encLen > 0) {
+      const encArr = rawEncounters as readonly unknown[];
+      for (let i = 0; i < encLen; i += 1) {
+        const enc = readOwnArrayElemSafe(encArr, i);
+        if (!isNonArrayObjectSafe(enc)) continue;
+        const isBoss = readPropSafe(enc, 'tier') === 'boss';
+        const floorMin = readPropSafe(enc, 'floorMin');
+        const floorMax = readPropSafe(enc, 'floorMax');
+        if (typeof floorMin !== 'number' || typeof floorMax !== 'number') continue;
+        const encSp = readPropSafe(enc, 'speciesId');
+        if (typeof encSp === 'string') recordHabitat(encSp, floorMin, floorMax, isBoss);
+        const partnerSp = readPropSafe(enc, 'partnerSpeciesId');
+        if (typeof partnerSp === 'string') recordHabitat(partnerSp, floorMin, floorMax, false);
+        const rawSlots = readPropSafe(enc, 'enemySlots');
+        const slotsLen = readBoundedArrayScanLen(rawSlots, MAX_SWITCH_PASSIVE_SCAN_LEN);
+        if (slotsLen > 0) {
+          const slotsArr = rawSlots as readonly unknown[];
+          for (let si = 0; si < slotsLen; si += 1) {
+            const slot = readOwnArrayElemSafe(slotsArr, si);
+            if (!isNonArrayObjectSafe(slot)) continue;
+            const slotSp = readPropSafe(slot, 'speciesId');
+            if (typeof slotSp === 'string') {
+              recordHabitat(
+                slotSp,
+                floorMin,
+                floorMax,
+                isBoss && readPropSafe(slot, 'row') === 'front',
+              );
             }
           }
         }
@@ -14644,6 +14702,11 @@ function simulateUnitSwitchIncoming(
           resolveSimBossPostAction();
         }
       }
+      if (activePausedOnTurnEnd && activeIndex >= 0 && (simMemberHp[activeIndex] ?? 0) <= 0) {
+        activePausedOnTurnEnd = false;
+        pausedActiveContext = undefined;
+        pausedActiveStatusesShared = false;
+      }
       if (benchIndex >= 0 && simEnemies.some((e) => e.hp > 0)) {
         for (let idx = 0; idx < partyMembers.length; idx += 1) {
           if (!simEnemies.some((e) => e.hp > 0)) {
@@ -20320,22 +20383,41 @@ export function evaluateRelicSynergiesReadOnly(
   return evaluateRelicSynergiesWithDefs(relics!, defsById);
 }
 
-function evaluateRelicSynergiesWithIndex(relics: readonly RelicInstance[] | undefined, index: ContentIndex): RelicSynergyEvaluation {
+function evaluateRelicSynergiesWithIndex(
+  relics: readonly RelicInstance[] | undefined,
+  index: ContentIndex,
+  extraCandidateRelicId?: string,
+): RelicSynergyEvaluation {
+  const hasCandidate =
+    typeof extraCandidateRelicId === 'string' && extraCandidateRelicId.length > 0;
   if (
-    !isSafeArray(relics) ||
-    readBoundedArrayScanLen(relics, MAX_RUN_RELICS_SCAN_VIEW) === 0 ||
-    index.synergyDefsById.size === 0
+    index.synergyDefsById.size === 0 ||
+    (!hasCandidate &&
+      (!isSafeArray(relics) || readBoundedArrayScanLen(relics, MAX_RUN_RELICS_SCAN_VIEW) === 0))
   ) {
     return EMPTY_SYNERGY_EVALUATION_VIEW;
   }
-  return relics === index.activeSynergyRelics && index.activeSynergyEval !== undefined
-    ? index.activeSynergyEval
-    : evaluateRelicSynergiesWithDefs(relics, index.synergyDefsById);
+  if (!hasCandidate && relics === index.activeSynergyRelics && index.activeSynergyEval !== undefined) {
+    return index.activeSynergyEval;
+  }
+  return evaluateRelicSynergiesWithDefs(
+    isSafeArray(relics) ? relics : EMPTY_RELIC_INSTANCE_ARRAY_VIEW,
+    index.synergyDefsById,
+    extraCandidateRelicId,
+  );
 }
 
-function evaluateRelicSynergiesWithDefs(relics: readonly RelicInstance[], defsById: ReadonlyMap<string, RelicDef>): RelicSynergyEvaluation {
+function evaluateRelicSynergiesWithDefs(
+  relics: readonly RelicInstance[],
+  defsById: ReadonlyMap<string, RelicDef>,
+  extraCandidateRelicId?: string,
+): RelicSynergyEvaluation {
   const relicsLen = readBoundedArrayScanLen(relics, MAX_RUN_RELICS_SCAN_VIEW);
-  if (relicsLen === 0 || defsById.size === 0) return EMPTY_SYNERGY_EVALUATION_VIEW;
+  const hasCandidate =
+    typeof extraCandidateRelicId === 'string' && extraCandidateRelicId.length > 0;
+  if ((relicsLen === 0 && !hasCandidate) || defsById.size === 0) {
+    return EMPTY_SYNERGY_EVALUATION_VIEW;
+  }
 
   const counts: Record<RelicSynergyTag, number> = {
     corrode: 0,
@@ -20349,6 +20431,32 @@ function evaluateRelicSynergiesWithDefs(relics: readonly RelicInstance[], defsBy
   };
 
   const seenRelicIds = new Set<string>();
+  const recordRelicTags = (relicId: string): void => {
+    if (relicId.length === 0 || seenRelicIds.has(relicId)) {
+      return;
+    }
+    seenRelicIds.add(relicId);
+    const def = defsById.get(relicId);
+    if (!isNonArrayObjectSafe(def)) {
+      return;
+    }
+    const rawTags = readPropSafe(def, 'synergyTags');
+    const tagsLen = readBoundedArrayScanLen(rawTags, MAX_SWITCH_PASSIVE_SCAN_LEN);
+    if (tagsLen === 0) {
+      return;
+    }
+    const tagsArr = rawTags as readonly unknown[];
+    let seenTagMask = 0;
+    for (let j = 0; j < tagsLen; j += 1) {
+      const rawTag = readOwnArrayElemSafe(tagsArr, j);
+      if (typeof rawTag !== 'string' || !isCanonicalRelicSynergyTag(rawTag)) continue;
+      const bit = 1 << RELIC_SYNERGY_TAG_ORDER_INDEX[rawTag];
+      if ((seenTagMask & bit) !== 0) continue;
+      seenTagMask |= bit;
+      counts[rawTag] += 1;
+    }
+  };
+
   const relicsArr = relics as readonly unknown[];
   for (let i = 0; i < relicsLen; i += 1) {
     const relic = readOwnArrayElemSafe(relicsArr, i);
@@ -20362,25 +20470,10 @@ function evaluateRelicSynergiesWithDefs(relics: readonly RelicInstance[], defsBy
     if (typeof rawRelicId !== 'string' || rawRelicId.length === 0) {
       continue;
     }
-    if (seenRelicIds.has(rawRelicId)) {
-      continue;
-    }
-    seenRelicIds.add(rawRelicId);
-
-    const def = defsById.get(rawRelicId);
-    if (def === undefined || !Array.isArray(def.synergyTags) || def.synergyTags.length === 0) {
-      continue;
-    }
-
-    let seenTagMask = 0;
-    for (let j = 0; j < def.synergyTags.length; j += 1) {
-      const rawTag = def.synergyTags[j];
-      if (typeof rawTag !== 'string' || !isCanonicalRelicSynergyTag(rawTag)) continue;
-      const bit = 1 << RELIC_SYNERGY_TAG_ORDER_INDEX[rawTag];
-      if ((seenTagMask & bit) !== 0) continue;
-      seenTagMask |= bit;
-      counts[rawTag] += 1;
-    }
+    recordRelicTags(rawRelicId);
+  }
+  if (hasCandidate) {
+    recordRelicTags(extraCandidateRelicId!);
   }
 
   const activeTiers: ActiveRelicSynergy[] = [];
@@ -20661,14 +20754,7 @@ function buildOfferSynergyPreviews(
   if (canonicalTags.length === 0) {
     return [];
   }
-  const syntheticRelic: RelicInstance = {
-    id: candidateRelicId,
-    active: true,
-    charges: 0,
-    maxCharges: null,
-    triggeredCount: 0,
-  };
-  const nextEval = evaluateRelicSynergiesWithIndex([...currentRelics, syntheticRelic], index);
+  const nextEval = evaluateRelicSynergiesWithIndex(currentRelics, index, candidateRelicId);
   const previews: RelicOfferSynergyPreview[] = [];
 
   for (let i = 0; i < canonicalTags.length; i += 1) {
@@ -20742,7 +20828,10 @@ function projectOfferRelicOptions(
 ): readonly ShrineOfferOptionView[] {
   const options: ShrineOfferOptionView[] = [];
   const seen = new Set<string>();
-  for (const rawId of relicIds) {
+  const idsLen = readBoundedArrayScanLen(relicIds, MAX_RUN_RELICS_SCAN_VIEW);
+  const idsArr = relicIds as readonly unknown[];
+  for (let idx = 0; idx < idsLen; idx += 1) {
+    const rawId = readOwnArrayElemSafe(idsArr, idx);
     if (typeof rawId !== 'string') {
       continue;
     }
@@ -24719,13 +24808,24 @@ function formatWhisperForEvent(
       const rewards: string[] = [];
       if (ev.partyHealAmount > 0) rewards.push(`全队回血 +${ev.partyHealAmount}`);
       if (ev.relicRewardGranted) {
-        const latestRelic =
-          Array.isArray(state.relics) && state.relics.length > 0
-            ? state.relics[state.relics.length - 1]
-            : undefined;
-        const resolvedRelicId =
-          (typeof ev.relicId === 'string' && ev.relicId.length > 0 ? ev.relicId : undefined) ??
-          (isRecord(latestRelic) && typeof latestRelic.id === 'string' ? latestRelic.id : undefined);
+        const directRelicId =
+          typeof ev.relicId === 'string' && ev.relicId.length > 0 ? ev.relicId : undefined;
+        let resolvedRelicId = directRelicId;
+        if (resolvedRelicId === undefined) {
+          const rawBossRelics = readPropSafe(state, 'relics');
+          if (isSafeArray(rawBossRelics)) {
+            const rawLen = readPropSafe(rawBossRelics, 'length');
+            if (typeof rawLen === 'number' && Number.isInteger(rawLen) && rawLen > 0) {
+              const latestRelic = readOwnArrayElemSafe(rawBossRelics, rawLen - 1);
+              if (isNonArrayObjectSafe(latestRelic)) {
+                const latestId = readPropSafe(latestRelic, 'id');
+                if (typeof latestId === 'string') {
+                  resolvedRelicId = latestId;
+                }
+              }
+            }
+          }
+        }
         const relicDef =
           resolvedRelicId !== undefined ? index.relicsById.get(resolvedRelicId) : undefined;
         const relicCue = formatRelicUpsideDownsideCue(relicDef);
@@ -24958,14 +25058,22 @@ function formatWhisperForEvent(
     }
     case 'shrine_claimed': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'shrine_claimed' }>;
-      const latestRelic =
-        Array.isArray(state.relics) && state.relics.length > 0
-          ? state.relics[state.relics.length - 1]
-          : undefined;
+      let latestRelicId: string | undefined;
+      const rawShrineRelics = readPropSafe(state, 'relics');
+      if (isSafeArray(rawShrineRelics)) {
+        const rawLen = readPropSafe(rawShrineRelics, 'length');
+        if (typeof rawLen === 'number' && Number.isInteger(rawLen) && rawLen > 0) {
+          const latestRelic = readOwnArrayElemSafe(rawShrineRelics, rawLen - 1);
+          if (isNonArrayObjectSafe(latestRelic)) {
+            const rid = readPropSafe(latestRelic, 'id');
+            if (typeof rid === 'string') {
+              latestRelicId = rid;
+            }
+          }
+        }
+      }
       const relicDef =
-        isRecord(latestRelic) && typeof latestRelic.id === 'string'
-          ? index.relicsById.get(latestRelic.id)
-          : undefined;
+        latestRelicId !== undefined ? index.relicsById.get(latestRelicId) : undefined;
       if (relicDef) {
         const catShort =
           relicDef.category === 'combat'
@@ -31858,7 +31966,8 @@ function computePactSetupHint(
           cachedSimEntry.backRowTarget === rawSimBackRowTarget &&
           cachedSimEntry.hasExplicitTarget === hasExplicitTarget &&
           cachedSimEntry.relics === safeRelics &&
-          cachedSimEntry.relicSynergyMode === state.relicSynergyMode &&
+          (cachedSimEntry.relicSynergyMode === true) ===
+            (readPropSafe(state, 'relicSynergyMode') === true) &&
           cachedSimEntry.bossState === simBossState &&
           cachedSimEntry.partyMembers === safePartyMembers &&
           simTriggeredOnceKeys === baseTriggeredOnceKeys &&
@@ -35532,7 +35641,8 @@ function walkExplorePartySnap(members: readonly unknown[], prev: readonly unknow
   let k = 0;
   const emit = (v: unknown): boolean =>
     out !== null ? (out.push(v), true) : prev !== null && k < prev.length && Object.is(prev[k++], v);
-  const emitArr = (arr: unknown, maxLen?: number): boolean => {
+  const emitArr = (arr: unknown, maxLen: number): boolean => {
+    if (arr === SAFE_PROP_READ_FAILED) return false;
     if (!emit(arr)) return false;
     if (!isSafeArray(arr)) return true;
     let rawLen: unknown;
@@ -35544,7 +35654,7 @@ function walkExplorePartySnap(members: readonly unknown[], prev: readonly unknow
     if (!emit(rawLen)) return false;
     const scanLen =
       typeof rawLen === 'number' && Number.isInteger(rawLen) && rawLen > 0
-        ? maxLen !== undefined && rawLen > maxLen
+        ? rawLen > maxLen
           ? maxLen
           : rawLen
         : 0;
@@ -35559,26 +35669,100 @@ function walkExplorePartySnap(members: readonly unknown[], prev: readonly unknow
     }
     return true;
   };
-  if (!emit(members.length)) return false;
-  for (let i = 0; i < members.length; i += 1) {
-    const m = members[i];
+  if (!isSafeArray(members)) return false;
+  let rawMembersLen: unknown;
+  try {
+    rawMembersLen = members.length;
+  } catch {
+    return false;
+  }
+  if (!emit(rawMembersLen)) return false;
+  const membersScanLen =
+    typeof rawMembersLen === 'number' && Number.isInteger(rawMembersLen) && rawMembersLen > 0
+      ? rawMembersLen > MAX_ENEMY_ON_HIT_PARTY_SCAN
+        ? MAX_ENEMY_ON_HIT_PARTY_SCAN
+        : rawMembersLen
+      : 0;
+  for (let i = 0; i < membersScanLen; i += 1) {
+    let m: unknown = undefined;
+    try {
+      if (Object.prototype.hasOwnProperty.call(members, i)) {
+        m = members[i];
+      }
+    } catch {
+      return false;
+    }
     if (!emit(m)) return false;
-    if (!isRecord(m)) continue;
-    const rawMaxCharge = readPropSafe(m, 'maxCharge');
+    if (!isNonArrayObjectSafe(m)) continue;
+    const mUid = readPropSafe(m, 'uid');
+    const mSp = readPropSafe(m, 'speciesId');
+    const mClan = readPropSafe(m, 'clan');
+    const mEl = readPropSafe(m, 'element');
+    const mRow = readPropSafe(m, 'row');
+    const mHp = readPropSafe(m, 'hp');
+    const mMaxHp = readPropSafe(m, 'maxHp');
+    const mDef = readPropSafe(m, 'def');
+    const mShield = readPropSafe(m, 'shield');
+    const mWeak = readPropSafe(m, 'weakness');
+    const mHost = readPropSafe(m, 'hostility');
+    const mCharge = readPropSafe(m, 'charge');
+    const mMaxCharge = readPropSafe(m, 'maxCharge');
+    const mSpd = readPropSafe(m, 'spd');
+    const mStatuses = readPropSafe(m, 'statuses');
     if (
-      rawMaxCharge === SAFE_PROP_READ_FAILED ||
-      !emit(m.uid) || !emit(m.speciesId) || !emit(m.clan) || !emit(m.element) || !emit(m.row) ||
-      !emit(m.hp) || !emit(m.maxHp) || !emit(m.def) || !emit(m.shield) || !emit(m.weakness) ||
-      !emit(m.hostility) || !emit(m.charge) || !emit(rawMaxCharge) || !emit(m.spd) || !emit(m.statuses)
+      mUid === SAFE_PROP_READ_FAILED || mSp === SAFE_PROP_READ_FAILED ||
+      mClan === SAFE_PROP_READ_FAILED || mEl === SAFE_PROP_READ_FAILED ||
+      mRow === SAFE_PROP_READ_FAILED || mHp === SAFE_PROP_READ_FAILED ||
+      mMaxHp === SAFE_PROP_READ_FAILED || mDef === SAFE_PROP_READ_FAILED ||
+      mShield === SAFE_PROP_READ_FAILED || mWeak === SAFE_PROP_READ_FAILED ||
+      mHost === SAFE_PROP_READ_FAILED || mCharge === SAFE_PROP_READ_FAILED ||
+      mMaxCharge === SAFE_PROP_READ_FAILED || mSpd === SAFE_PROP_READ_FAILED ||
+      mStatuses === SAFE_PROP_READ_FAILED ||
+      !emit(mUid) || !emit(mSp) || !emit(mClan) || !emit(mEl) || !emit(mRow) ||
+      !emit(mHp) || !emit(mMaxHp) || !emit(mDef) || !emit(mShield) || !emit(mWeak) ||
+      !emit(mHost) || !emit(mCharge) || !emit(mMaxCharge) || !emit(mSpd) || !emit(mStatuses)
     ) return false;
-    if (Array.isArray(m.statuses)) {
-      if (!emit(m.statuses.length)) return false;
-      for (let j = 0; j < m.statuses.length; j += 1) {
-        const st = m.statuses[j];
-        if (!emit(st) || (isRecord(st) && (!emit(st.id) || !emit(st.stacks) || !emit(st.duration)))) return false;
+    if (isSafeArray(mStatuses)) {
+      let rawStLen: unknown;
+      try {
+        rawStLen = mStatuses.length;
+      } catch {
+        return false;
+      }
+      if (!emit(rawStLen)) return false;
+      const stScanLen =
+        typeof rawStLen === 'number' && Number.isInteger(rawStLen) && rawStLen > 0
+          ? rawStLen > MAX_ENEMY_ON_HIT_PARTY_SCAN
+            ? MAX_ENEMY_ON_HIT_PARTY_SCAN
+            : rawStLen
+          : 0;
+      for (let j = 0; j < stScanLen; j += 1) {
+        let st: unknown = undefined;
+        try {
+          if (Object.prototype.hasOwnProperty.call(mStatuses, j)) {
+            st = mStatuses[j];
+          }
+        } catch {
+          return false;
+        }
+        if (!emit(st)) return false;
+        if (isNonArrayObjectSafe(st)) {
+          const stId = readPropSafe(st, 'id');
+          const stStacks = readPropSafe(st, 'stacks');
+          const stDur = readPropSafe(st, 'duration');
+          if (
+            stId === SAFE_PROP_READ_FAILED ||
+            stStacks === SAFE_PROP_READ_FAILED ||
+            stDur === SAFE_PROP_READ_FAILED ||
+            !emit(stId) || !emit(stStacks) || !emit(stDur)
+          ) return false;
+        }
       }
     }
-    if (!emitArr(readPropSafe(m, 'affixes')) || !emitArr(readPropSafe(m, 'skillIds'), MAX_SKILL_IDS_SCAN)) return false;
+    if (
+      !emitArr(readPropSafe(m, 'affixes'), MAX_ENEMY_ON_HIT_PARTY_SCAN) ||
+      !emitArr(readPropSafe(m, 'skillIds'), MAX_SKILL_IDS_SCAN)
+    ) return false;
   }
   return out !== null || (prev !== null && k === prev.length);
 }
@@ -36842,6 +37026,21 @@ export function createLiveViewModelSource(
         return tickEventsSnap;
       };
       try {
+      let nextBattleRunSeed = lastBattleRunSeed;
+      let nextBattleFloor = lastBattleFloor;
+      let nextBattleEncounterId = lastBattleEncounterId;
+      let nextBattleObservedTurn = lastBattleObservedTurn;
+      let nextBattleEventObservedTick = lastBattleEventObservedTick;
+      let nextBattleEnemies = lastBattleEnemies;
+      let nextBattleWasBoss = lastBattleWasBoss;
+      let nextBattleWasEliteTrial = lastBattleWasEliteTrial;
+      let nextBattleAllowFlee = lastBattleAllowFlee;
+      let nextBattleBossArchetypeId = lastBattleBossArchetypeId;
+      let nextBattleEnrageStacks = lastBattleEnrageStacks;
+      let nextBattleBossUid = lastBattleBossUid;
+      let nextBattleBossChargesInterrupted = lastBattleBossChargesInterrupted;
+      let nextBattleBossUltimatesUnleashed = lastBattleBossUltimatesUnleashed;
+
       if (statePhase === 'battle' && hasBattleRecord && rawBattle !== null) {
         const rawEncounterId = rawBattle.encounterId;
         const nextEncounterId = typeof rawEncounterId === 'string' ? rawEncounterId : null;
@@ -36852,47 +37051,49 @@ export function createLiveViewModelSource(
           !Object.is(nextEncounterId, lastBattleEncounterId) ||
           nextTurn < lastBattleObservedTurn;
         if (isNewBattle) {
-          lastBattleBossChargesInterrupted = 0;
-          lastBattleBossUltimatesUnleashed = 0;
-          lastBattleEventObservedTick = -1;
+          nextBattleBossChargesInterrupted = 0;
+          nextBattleBossUltimatesUnleashed = 0;
+          nextBattleEventObservedTick = -1;
         }
-        lastBattleRunSeed = rawSeed;
-        lastBattleFloor = rawFloor;
-        lastBattleEncounterId = nextEncounterId;
-        lastBattleObservedTurn = nextTurn;
+        nextBattleRunSeed = rawSeed;
+        nextBattleFloor = rawFloor;
+        nextBattleEncounterId = nextEncounterId;
+        nextBattleObservedTurn = nextTurn;
         const rawBattleEnemies = rawBattle.enemies;
-        lastBattleEnemies = Array.isArray(rawBattleEnemies) ? rawBattleEnemies : undefined;
+        nextBattleEnemies = isSafeArray(rawBattleEnemies)
+          ? (rawBattleEnemies as readonly CreatureInstance[])
+          : undefined;
         const rawBossState = rawBattle.bossState;
         const hasBossStateRecord = isRecord(rawBossState);
-        const nextBattleWasBoss = rawBattle.isBoss === true || hasBossStateRecord;
-        const nextBattleWasEliteTrial = isEliteTrialBattleState(rawBattle);
-        lastBattleWasBoss = nextBattleWasBoss;
-        lastBattleWasEliteTrial = nextBattleWasEliteTrial;
-        lastBattleAllowFlee =
-          !nextBattleWasBoss && !nextBattleWasEliteTrial && rawBattle.allowEvade !== false;
+        const candBattleWasBoss = rawBattle.isBoss === true || hasBossStateRecord;
+        const candBattleWasEliteTrial = isEliteTrialBattleState(rawBattle);
+        nextBattleWasBoss = candBattleWasBoss;
+        nextBattleWasEliteTrial = candBattleWasEliteTrial;
+        nextBattleAllowFlee =
+          !candBattleWasBoss && !candBattleWasEliteTrial && rawBattle.allowEvade !== false;
         const rawBossArchetypeId = hasBossStateRecord ? rawBossState.archetypeId : undefined;
-        lastBattleBossArchetypeId =
+        nextBattleBossArchetypeId =
           typeof rawBossArchetypeId === 'string' &&
           KNOWN_BOSS_ARCHETYPE_IDS.has(rawBossArchetypeId)
             ? (rawBossArchetypeId as BossArchetypeId)
             : null;
         const rawBossUid = hasBossStateRecord ? rawBossState.bossUid : undefined;
-        lastBattleBossUid =
+        nextBattleBossUid =
           typeof rawBossUid === 'string' && rawBossUid.trim().length > 0
             ? rawBossUid.trim()
             : null;
-        lastBattleEnrageStacks = safeNonNegInt(rawBattle.enemyEnrageStacks, 0);
+        nextBattleEnrageStacks = safeNonNegInt(rawBattle.enemyEnrageStacks, 0);
         const rawTick = state.tick;
-        if (!Object.is(rawTick, lastBattleEventObservedTick)) {
+        if (!Object.is(rawTick, nextBattleEventObservedTick)) {
           const snap = ensureTickEventsSnapshot();
           if (snap.isValidArray) {
-            lastBattleEventObservedTick = rawTick;
+            nextBattleEventObservedTick = rawTick;
             for (let i = 0; i < snap.scanCount; i += 1) {
               const evType = snap.evTypes[i];
               if (evType === 'boss_charge_interrupted') {
-                lastBattleBossChargesInterrupted = (lastBattleBossChargesInterrupted ?? 0) + 1;
+                nextBattleBossChargesInterrupted = (nextBattleBossChargesInterrupted ?? 0) + 1;
               } else if (evType === 'boss_ultimate_unleashed') {
-                lastBattleBossUltimatesUnleashed = (lastBattleBossUltimatesUnleashed ?? 0) + 1;
+                nextBattleBossUltimatesUnleashed = (nextBattleBossUltimatesUnleashed ?? 0) + 1;
               }
             }
           }
@@ -36902,36 +37103,52 @@ export function createLiveViewModelSource(
         !Object.is(rawSeed, lastBattleRunSeed) ||
         !Object.is(rawFloor, lastBattleFloor)
       ) {
-        lastBattleRunSeed = null;
-        lastBattleFloor = -1;
-        lastBattleEncounterId = null;
-        lastBattleObservedTurn = -1;
-        lastBattleEventObservedTick = -1;
-        lastBattleEnemies = undefined;
-        lastBattleWasBoss = undefined;
-        lastBattleWasEliteTrial = undefined;
-        lastBattleAllowFlee = undefined;
-        lastBattleBossArchetypeId = undefined;
-        lastBattleEnrageStacks = undefined;
-        lastBattleBossUid = undefined;
-        lastBattleBossChargesInterrupted = undefined;
-        lastBattleBossUltimatesUnleashed = undefined;
+        nextBattleRunSeed = null;
+        nextBattleFloor = -1;
+        nextBattleEncounterId = null;
+        nextBattleObservedTurn = -1;
+        nextBattleEventObservedTick = -1;
+        nextBattleEnemies = undefined;
+        nextBattleWasBoss = undefined;
+        nextBattleWasEliteTrial = undefined;
+        nextBattleAllowFlee = undefined;
+        nextBattleBossArchetypeId = undefined;
+        nextBattleEnrageStacks = undefined;
+        nextBattleBossUid = undefined;
+        nextBattleBossChargesInterrupted = undefined;
+        nextBattleBossUltimatesUnleashed = undefined;
       }
-      const terminalBattleEnemies = isTerminalPhase ? lastBattleEnemies : undefined;
-      const terminalBattleWasBoss = isTerminalPhase ? lastBattleWasBoss : undefined;
-      const terminalBattleWasEliteTrial = isTerminalPhase ? lastBattleWasEliteTrial : undefined;
-      const terminalBattleAllowFlee = isTerminalPhase ? lastBattleAllowFlee : undefined;
-      const terminalBattleEncounterId = isTerminalPhase ? lastBattleEncounterId : undefined;
+      const commitBattleTracking = (): void => {
+        lastBattleRunSeed = nextBattleRunSeed;
+        lastBattleFloor = nextBattleFloor;
+        lastBattleEncounterId = nextBattleEncounterId;
+        lastBattleObservedTurn = nextBattleObservedTurn;
+        lastBattleEventObservedTick = nextBattleEventObservedTick;
+        lastBattleEnemies = nextBattleEnemies;
+        lastBattleWasBoss = nextBattleWasBoss;
+        lastBattleWasEliteTrial = nextBattleWasEliteTrial;
+        lastBattleAllowFlee = nextBattleAllowFlee;
+        lastBattleBossArchetypeId = nextBattleBossArchetypeId;
+        lastBattleEnrageStacks = nextBattleEnrageStacks;
+        lastBattleBossUid = nextBattleBossUid;
+        lastBattleBossChargesInterrupted = nextBattleBossChargesInterrupted;
+        lastBattleBossUltimatesUnleashed = nextBattleBossUltimatesUnleashed;
+      };
+      const terminalBattleEnemies = isTerminalPhase ? nextBattleEnemies : undefined;
+      const terminalBattleWasBoss = isTerminalPhase ? nextBattleWasBoss : undefined;
+      const terminalBattleWasEliteTrial = isTerminalPhase ? nextBattleWasEliteTrial : undefined;
+      const terminalBattleAllowFlee = isTerminalPhase ? nextBattleAllowFlee : undefined;
+      const terminalBattleEncounterId = isTerminalPhase ? nextBattleEncounterId : undefined;
       const terminalBattleBossArchetypeId = isTerminalPhase
-        ? lastBattleBossArchetypeId
+        ? nextBattleBossArchetypeId
         : undefined;
-      const terminalBattleEnrageStacks = isTerminalPhase ? lastBattleEnrageStacks : undefined;
-      const terminalBattleBossUid = isTerminalPhase ? lastBattleBossUid : undefined;
+      const terminalBattleEnrageStacks = isTerminalPhase ? nextBattleEnrageStacks : undefined;
+      const terminalBattleBossUid = isTerminalPhase ? nextBattleBossUid : undefined;
       const terminalBattleBossChargesInterrupted = isTerminalPhase
-        ? lastBattleBossChargesInterrupted
+        ? nextBattleBossChargesInterrupted
         : undefined;
       const terminalBattleBossUltimatesUnleashed = isTerminalPhase
-        ? lastBattleBossUltimatesUnleashed
+        ? nextBattleBossUltimatesUnleashed
         : undefined;
       const effectiveTargetIndex =
         statePhase === 'battle' && hasBattleRecord
@@ -36964,6 +37181,7 @@ export function createLiveViewModelSource(
             terminalBattleBossUltimatesUnleashed === lastVmBattleBossUltimatesUnleashed))
       ) {
         if (audioMuted === lastVmAudioMuted && sameAudioMixer) {
+          commitBattleTracking();
           return cachedViewModel;
         }
         const resolvedAudioMixer: AudioMixerView | undefined = sameAudioMixer
@@ -36997,6 +37215,7 @@ export function createLiveViewModelSource(
         cachedViewModel = nextVm;
         lastVmAudioMuted = audioMuted;
         lastVmAudioMixer = resolvedAudioMixer;
+        commitBattleTracking();
         return nextVm;
       }
 
@@ -37195,9 +37414,10 @@ export function createLiveViewModelSource(
         cachedSwitchSimByBenchUnit.clear();
       }
 
-      if (state !== lastVmStateRef) {
-        lastPactPartyUnchanged = computePartyUnchangedOnPact(lastVmStateRef, state);
-      }
+      const nextPactPartyUnchanged =
+        state !== lastVmStateRef
+          ? computePartyUnchangedOnPact(lastVmStateRef, state)
+          : lastPactPartyUnchanged;
 
       const audioMixer: AudioMixerView | undefined =
         sameAudioMixer && cachedViewModel !== null
@@ -37250,7 +37470,7 @@ export function createLiveViewModelSource(
         activeBattle !== null ? cachedSwitchSimByBenchUnit : undefined,
         currentMeta,
         terminalBattleEnemies,
-        lastPactPartyUnchanged,
+        nextPactPartyUnchanged,
         audioMixer,
         terminalBattleWasBoss,
         terminalBattleBossArchetypeId,
@@ -37290,6 +37510,8 @@ export function createLiveViewModelSource(
           explorePartyCache.indexRef = index;
         }
       }
+      commitBattleTracking();
+      lastPactPartyUnchanged = nextPactPartyUnchanged;
       lastVmStateRef = state;
       lastVmContentRef = currentContent;
       lastVmTargetIndex = effectiveTargetIndex;
@@ -37309,6 +37531,8 @@ export function createLiveViewModelSource(
       cachedViewModel = nextVm;
       return nextVm;
       } catch {
+        cachedSwitchSimByBenchUnit.clear();
+        lastSwitchSimBattleRef = null;
         return projectWithIndex(
           EMPTY_FALLBACK_RUN_STATE,
           index,

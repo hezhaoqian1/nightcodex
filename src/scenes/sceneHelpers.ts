@@ -2193,15 +2193,33 @@ function sanitizeLiveInterruptReason(raw: unknown): string {
     .replace(/^[✦\u2605\u2606•·\s]+/, '')
     .replace(/^可打断[:：·\-\s]*/, '');
   if (stripped.includes('可打断')) {
-    const stack: string[] = [];
-    for (let i = 0; i < stripped.length; i += 1) {
-      stack.push(stripped[i]!);
-      const n = stack.length;
-      if (n >= 3 && stack[n - 3] === '可' && stack[n - 2] === '打' && stack[n - 1] === '断') {
-        stack.length = n - 3;
+    const len = stripped.length;
+    const codes = new Uint16Array(len);
+    let top = 0;
+    for (let i = 0; i < len; i += 1) {
+      const code = stripped.charCodeAt(i);
+      codes[top] = code;
+      top += 1;
+      if (
+        top >= 3 &&
+        code === 0x65ad &&
+        codes[top - 2] === 0x6253 &&
+        codes[top - 3] === 0x53ef
+      ) {
+        top -= 3;
       }
     }
-    stripped = stack.join('');
+    if (top === 0) {
+      stripped = '';
+    } else if (top <= 4096) {
+      stripped = String.fromCharCode(...codes.subarray(0, top));
+    } else {
+      let out = '';
+      for (let off = 0; off < top; off += 4096) {
+        out += String.fromCharCode(...codes.subarray(off, Math.min(top, off + 4096)));
+      }
+      stripped = out;
+    }
   }
   stripped = stripped
     .replace(/^[✦\u2605\u2606•·:：\-]+/, '')
@@ -3788,7 +3806,16 @@ export function resolveBossBattleTacticalHint(
   content?: ContentPack,
   hasManualTargetSelection = false,
 ): OnboardingHintView | null {
-  if (state == null || state.phase !== 'battle' || state.battle == null || state.battle.isBoss !== true) {
+  try {
+    if (
+      state == null ||
+      state.phase !== 'battle' ||
+      state.battle == null ||
+      state.battle.isBoss !== true
+    ) {
+      return null;
+    }
+  } catch {
     return null;
   }
 
