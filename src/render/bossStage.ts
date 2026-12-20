@@ -953,10 +953,19 @@ function resetBossStrCache(): void {
 
 const COMPACT_ALREADY_WEAK_RE = /蓄力期再施弱即破[(（]已有(\d+)层[)）]/g;
 const ULTRA_COMPACT_ALREADY_WEAK_RE = /(?:蓄力期)?再施弱(?:即破|触发)[(（](?:已有\d+层|已\d+\/\d+)[)）]/g;
+// R69-B9K ([R165-2]): Cap boss interrupt labels <= 256 chars before caching/compaction & eliminate O(N^2) /\s*或\s*/ backtracking
+const MAX_BOSS_INTERRUPT_LABEL_LEN = 256;
+
+function boundInterruptLabel(raw: string): string {
+  return raw.length > MAX_BOSS_INTERRUPT_LABEL_LEN
+    ? raw.slice(0, MAX_BOSS_INTERRUPT_LABEL_LEN)
+    : raw;
+}
 
 function compactMultiRouteInterruptLabel(label: string): string {
-  if (!label.includes(' 或 ')) return label;
-  return label
+  const bounded = boundInterruptLabel(label);
+  if (!bounded.includes(' 或 ')) return bounded;
+  const shortened = bounded
     .replace(/^任一打断：/, '任一断：')
     .replace(/击破护盾\s*[（(]余\s*(\d+)[）)]/g, '破盾($1)')
     .replace(/击破护盾/g, '破盾')
@@ -966,8 +975,12 @@ function compactMultiRouteInterruptLabel(label: string): string {
     .replace(COMPACT_ALREADY_WEAK_RE, '再施弱即破(已有$1层)')
     .replace(/施弱至/g, '弱')
     .replace(/清除护卫/g, '清卫')
-    .replace(/清护卫/g, '清卫')
-    .replace(/\s*或\s*/g, '/');
+    .replace(/清护卫/g, '清卫');
+  const parts = shortened.split('或');
+  for (let i = 0; i < parts.length; i += 1) {
+    parts[i] = parts[i]!.trim();
+  }
+  return parts.join('/');
 }
 
 function stripDeadClearAddsClause(label: string): string {
@@ -1498,7 +1511,8 @@ function drawBossChargeStrip(
   const safeTargetSummary = typeof rawTargetSummary === 'string' ? rawTargetSummary : '';
   if (strCache.rawTgt !== safeTargetSummary) { strCache.rawTgt = safeTargetSummary; strCache.tgtT = trimStr(safeTargetSummary); }
   const rawInterruptLabel = safeBossProp<string>(charge, 'interruptLabel', '');
-  const safeInterruptLabel = typeof rawInterruptLabel === 'string' ? rawInterruptLabel : '';
+  const safeInterruptLabel =
+    typeof rawInterruptLabel === 'string' ? boundInterruptLabel(rawInterruptLabel) : '';
   if (strCache.rawInt !== safeInterruptLabel || strCache.intShield !== bossShield || strCache.intHasAdds !== hasLivingAdds) {
     strCache.rawInt = safeInterruptLabel; strCache.intShield = bossShield; strCache.intHasAdds = hasLivingAdds;
     const rawInt = trimStr(safeInterruptLabel) || '打断：按机制反制';
@@ -3945,7 +3959,7 @@ function prewarmBossHudViewMetrics(ctx: CanvasRenderingContext2D, view: BossStag
     const tgtT = trimStr(charge.targetSummary);
     if (tgtT.length > 0) measurePx(ctx, FONT_SANS_12_B, tgtT, 12);
 
-    const rawInt = trimStr(charge.interruptLabel) || '打断：按机制反制';
+    const rawInt = trimStr(boundInterruptLabel(typeof charge.interruptLabel === 'string' ? charge.interruptLabel : '')) || '打断：按机制反制';
     const baseInt = hasLivingAdds ? rawInt : stripDeadClearAddsClause(rawInt);
     const intT = shield > 0 && baseInt.includes('击破护盾') && !SHIELD_REM_RE.test(baseInt)
       ? baseInt.replace('击破护盾', `击破护盾（余 ${shield}）`)

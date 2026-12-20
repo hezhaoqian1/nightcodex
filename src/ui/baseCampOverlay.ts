@@ -2923,7 +2923,7 @@ export function mountBaseCampOverlay(
 
     interface LoadoutDetailLine {
       readonly text: string;
-      readonly tone?: 'summary' | 'upside' | 'downside';
+      readonly tone?: 'summary' | 'upside' | 'downside' | 'hint';
     }
     interface LoadoutDetailContent {
       readonly lines: readonly LoadoutDetailLine[];
@@ -2935,8 +2935,57 @@ export function mountBaseCampOverlay(
       tooltip: lines.map((line) => line.text).join('\n'),
     });
 
+    // R69-B9K (16781 R147 #5): Pure linear O(N) scanner softening verbose clamp-range parentheticals
+    // (>=16 chars or containing '钳制') into `.nc-basecamp-detail-note` while keeping 100% verbatim textContent.
+    const appendLoadoutDetailLineText = (
+      targetEl: HTMLElement,
+      text: string,
+      softenClampNotes: boolean,
+    ): void => {
+      if (!softenClampNotes || text.indexOf('（') < 0) {
+        targetEl.textContent = text;
+        return;
+      }
+      const openStack: number[] = [];
+      const intervals: Array<{ readonly start: number; readonly end: number }> = [];
+      for (let i = 0; i < text.length; i += 1) {
+        const ch = text.charCodeAt(i);
+        if (ch === 0xff08 /* （ */) {
+          openStack.push(i);
+        } else if (ch === 0xff09 /* ） */ && openStack.length > 0) {
+          const start = openStack.pop()!;
+          const clause = text.slice(start, i + 1);
+          if (start > 0 && (clause.length >= 16 || clause.includes('钳制'))) {
+            while (intervals.length > 0 && intervals[intervals.length - 1]!.start > start) {
+              intervals.pop();
+            }
+            intervals.push({ start, end: i });
+          }
+        }
+      }
+      if (intervals.length === 0) {
+        targetEl.textContent = text;
+        return;
+      }
+      let cursor = 0;
+      for (let i = 0; i < intervals.length; i += 1) {
+        const iv = intervals[i]!;
+        if (iv.start > cursor) {
+          targetEl.appendChild(createEl('span', undefined, text.slice(cursor, iv.start)));
+        }
+        targetEl.appendChild(
+          createEl('span', 'nc-basecamp-detail-note', text.slice(iv.start, iv.end + 1)),
+        );
+        cursor = iv.end + 1;
+      }
+      if (cursor < text.length) {
+        targetEl.appendChild(createEl('span', undefined, text.slice(cursor)));
+      }
+    };
+
     const selectedDiff = diffs.find((d) => d.selected) ?? diffs[0] ?? null;
     const selectedRelic = relics.find((r) => r.selected) ?? null;
+    const unlockedRelicCount = relics.reduce((acc, r) => acc + (r.unlocked ? 1 : 0), 0);
     const defaultDetail: LoadoutDetailContent = (() => {
       if (selectedRelic !== null) {
         const diffSummary =
@@ -2950,9 +2999,16 @@ export function mountBaseCampOverlay(
         ]);
       }
       if (selectedDiff !== null) {
-        return makeDetailContent([
+        const idleLines: LoadoutDetailLine[] = [
           { text: `${selectedDiff.name}：${selectedDiff.description}`, tone: 'summary' },
-        ]);
+        ];
+        if (relics.length > 0) {
+          idleLines.push({
+            text: `开局遗物：未携行（已解锁 ${unlockedRelicCount}/${relics.length}）· 悬停或点击下方词签可预览增益、代价与解锁进度`,
+            tone: 'hint',
+          });
+        }
+        return makeDetailContent(idleLines);
       }
       return makeDetailContent([{ text: '点击或聚焦难度与开局遗物，可查看效果与解锁条件' }]);
     })();
@@ -2974,7 +3030,13 @@ export function mountBaseCampOverlay(
           line.tone !== undefined
             ? `nc-basecamp-loadout-detail-line nc-basecamp-loadout-detail-line--${line.tone}`
             : 'nc-basecamp-loadout-detail-line';
-        detailEl.appendChild(createEl('span', lineClass, line.text));
+        const lineEl = createEl('span', lineClass);
+        appendLoadoutDetailLineText(
+          lineEl,
+          line.text,
+          line.tone === 'upside' || line.tone === 'downside',
+        );
+        detailEl.appendChild(lineEl);
       }
       detailEl.title = content.tooltip;
       toggleClass(detailEl, 'nc-basecamp-loadout-detail--locked', lockedTone);

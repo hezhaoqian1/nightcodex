@@ -152,6 +152,8 @@ const MINIMAP_WALL_VISIBLE_STROKE = PALETTE.textMuted;
 const MINIMAP_WALL_EXPLORED_STROKE = withAlpha(PALETTE.borderStrong, 1);
 const MINIMAP_LANTERN_TINT_FILL = withAlpha(PALETTE.amberPrimary, 0.06);
 const MINIMAP_CHASING_HALO_FILL = withAlpha(PALETTE.foeOchre, 0.28);
+const MINIMAP_STAIRS_UNLOCKED_HALO_FILL = withAlpha(PALETTE.jadeBright, 0.24);
+const MINIMAP_STAIRS_UNLOCKED_RING_STROKE = PALETTE.jadeBright;
 const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
   'encounter',
   'boss',
@@ -165,6 +167,8 @@ const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
   'elite_trial',
   'secret',
   'secret_room',
+  'exit',
+  'stairs',
 ]);
 
 let minimapWalkableGridScratch = new Uint8Array(0);
@@ -2793,6 +2797,9 @@ function renderMinimap(
     }
 
     const markerBackingFill = withAlpha(mm.bg, 0.88);
+    // R69-B9K ([Core R162-Play-1]): Read stairsUnlocked once so unlocked exit stairs paint a high-contrast
+    // PALETTE.jadeBright beacon halo + dark backing disc (visually distinct from amber vaults/hearths).
+    const stairsUnlocked = safeHudProp<unknown>(dungeon, 'stairsUnlocked', true) !== false;
     // Pass 2: Draw all collected room markers & chasing rings cleanly ON TOP of all terrain & wall rims (0 untrusted cell re-reads)
     const markedCount = minimapMarkedMarkerScratch.length;
     for (let i = 0; i < markedCount; i += 1) {
@@ -2819,6 +2826,17 @@ function renderMinimap(
           ctx.lineWidth = 1.25;
           ctx.beginPath();
           ctx.arc(cx, cy, Math.max(4.2, markerSize * 0.62), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (stairsUnlocked && (marker === 'exit' || (marker as string) === 'stairs')) {
+          ctx.fillStyle = MINIMAP_STAIRS_UNLOCKED_HALO_FILL;
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(4.6, markerSize * 0.68), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = MINIMAP_STAIRS_UNLOCKED_RING_STROKE;
+          ctx.lineWidth = 1.35;
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(4.4, markerSize * 0.62), 0, Math.PI * 2);
           ctx.stroke();
         }
         if (MINIMAP_BACKING_DISC_MARKERS.has(marker)) {
@@ -3713,14 +3731,14 @@ interface PartyPopoverTacticalRow {
 function buildPartySwitchForecastRow(
   forecast: UnitSwitchForecastView,
 ): PartyPopoverTacticalRow {
-  const lethalRisk = forecast.lethalRisk === true;
-  const highRisk = forecast.highRisk === true;
-  const interruptsBossCharge = forecast.interruptsBossCharge === true;
-  const isForcedSwitch = forecast.isForcedSwitch === true;
+  const lethalRisk = safeHudProp<unknown>(forecast, 'lethalRisk', false) === true;
+  const highRisk = safeHudProp<unknown>(forecast, 'highRisk', false) === true;
+  const interruptsBossCharge =
+    safeHudProp<unknown>(forecast, 'interruptsBossCharge', false) === true;
+  const isForcedSwitch = safeHudProp<unknown>(forecast, 'isForcedSwitch', false) === true;
+  const rawMatchup = safeHudProp<unknown>(forecast, 'matchup', undefined);
   const matchup =
-    forecast.matchup === 'advantage' || forecast.matchup === 'disadvantage'
-      ? forecast.matchup
-      : 'neutral';
+    rawMatchup === 'advantage' || rawMatchup === 'disadvantage' ? rawMatchup : 'neutral';
 
   const tone: SafeAffixPolarity = lethalRisk
     ? 'cursed'
@@ -3730,10 +3748,12 @@ function buildPartySwitchForecastRow(
         ? 'positive'
         : 'tradeoff';
 
-  const rawInterruptReason = sanitizePopoverCopy(forecast.interruptReason)
+  const rawInterruptReason = sanitizePopoverCopy(
+    safeHudProp<unknown>(forecast, 'interruptReason', undefined),
+  )
     .replace(/^✦\s*/, '')
     .trim();
-  const rawBadgeLabel = sanitizePopoverCopy(forecast.badgeLabel);
+  const rawBadgeLabel = sanitizePopoverCopy(safeHudProp<unknown>(forecast, 'badgeLabel', undefined));
   const matchupLabel =
     matchup === 'advantage' ? '克敌' : matchup === 'disadvantage' ? '遭克' : '五行持平';
 
@@ -3758,17 +3778,12 @@ function buildPartySwitchForecastRow(
     tag = parts.join(' · ');
   }
 
-  const inDmg =
-    typeof forecast.estimatedIncomingDamage === 'number' &&
-    Number.isFinite(forecast.estimatedIncomingDamage)
-      ? safeInt(forecast.estimatedIncomingDamage, 0)
-      : 0;
+  const rawInDmg = safeHudProp<unknown>(forecast, 'estimatedIncomingDamage', undefined);
+  const inDmg = typeof rawInDmg === 'number' && Number.isFinite(rawInDmg) ? safeInt(rawInDmg, 0) : 0;
+  const rawNetDmg = safeHudProp<unknown>(forecast, 'estimatedNetDamage', undefined);
   const netDmg =
-    typeof forecast.estimatedNetDamage === 'number' &&
-    Number.isFinite(forecast.estimatedNetDamage)
-      ? safeInt(forecast.estimatedNetDamage, 0)
-      : inDmg;
-  const rawTooltip = sanitizePopoverCopy(forecast.tooltip);
+    typeof rawNetDmg === 'number' && Number.isFinite(rawNetDmg) ? safeInt(rawNetDmg, 0) : inDmg;
+  const rawTooltip = sanitizePopoverCopy(safeHudProp<unknown>(forecast, 'tooltip', undefined));
 
   let desc: string;
   if (inDmg > 0) {
@@ -3810,35 +3825,33 @@ function buildPartySwitchForecastRow(
 }
 
 function buildPartyEotWarningRow(eot: UnitEotWarningView): PartyPopoverTacticalRow | null {
-  if (typeof eot.totalDamage !== 'number' || !Number.isFinite(eot.totalDamage)) {
+  const rawTotal = safeHudProp<unknown>(eot, 'totalDamage', undefined);
+  if (typeof rawTotal !== 'number' || !Number.isFinite(rawTotal)) {
     return null;
   }
-  const totalDmg = safeInt(eot.totalDamage, 0);
+  const totalDmg = safeInt(rawTotal, 0);
   if (totalDmg <= 0) {
     return null;
   }
 
-  const lethalRisk = eot.lethalRisk === true;
+  const lethalRisk = safeHudProp<unknown>(eot, 'lethalRisk', false) === true;
   const tone: SafeAffixPolarity = lethalRisk ? 'cursed' : 'tradeoff';
-  const rawBadgeLabel = sanitizePopoverCopy(eot.badgeLabel);
+  const rawBadgeLabel = sanitizePopoverCopy(safeHudProp<unknown>(eot, 'badgeLabel', undefined));
   const badgePart = rawBadgeLabel.length > 0 ? rawBadgeLabel : '蚀/鸣损血';
   const tag =
     lethalRisk && !badgePart.includes('致死')
       ? `◆ 回合末预警 · ${badgePart} · 致死`
       : `◆ 回合末预警 · ${badgePart}`;
 
+  const rawCorrode = safeHudProp<unknown>(eot, 'corrodeDamage', undefined);
   const corrodeDmg =
-    typeof eot.corrodeDamage === 'number' && Number.isFinite(eot.corrodeDamage)
-      ? safeInt(eot.corrodeDamage, 0)
-      : 0;
+    typeof rawCorrode === 'number' && Number.isFinite(rawCorrode) ? safeInt(rawCorrode, 0) : 0;
+  const rawEcho = safeHudProp<unknown>(eot, 'echoDamage', undefined);
   const echoDmg =
-    typeof eot.echoDamage === 'number' && Number.isFinite(eot.echoDamage)
-      ? safeInt(eot.echoDamage, 0)
-      : 0;
+    typeof rawEcho === 'number' && Number.isFinite(rawEcho) ? safeInt(rawEcho, 0) : 0;
+  const rawNet = safeHudProp<unknown>(eot, 'netHpDamage', undefined);
   const netHpDmg =
-    typeof eot.netHpDamage === 'number' && Number.isFinite(eot.netHpDamage)
-      ? safeInt(eot.netHpDamage, 0)
-      : totalDmg;
+    typeof rawNet === 'number' && Number.isFinite(rawNet) ? safeInt(rawNet, 0) : totalDmg;
 
   const sourceParts: string[] = [];
   if (corrodeDmg > 0) {
@@ -3850,7 +3863,7 @@ function buildPartyEotWarningRow(eot: UnitEotWarningView): PartyPopoverTacticalR
   const sourceClause = sourceParts.length > 0 ? `（${sourceParts.join(' + ')}）` : '';
   const breakdown = `预计受创 ${totalDmg}${sourceClause}，净损血 ${netHpDmg}`;
 
-  const rawTooltip = sanitizePopoverCopy(eot.tooltip);
+  const rawTooltip = sanitizePopoverCopy(safeHudProp<unknown>(eot, 'tooltip', undefined));
   let desc: string;
   if (rawTooltip.length === 0) {
     desc = breakdown;
@@ -4322,7 +4335,8 @@ function updatePartySlot(
     'aria-label',
     `${safeUnitName}，${unitIsActive ? '主战' : '替补'}，${safeUnitRow === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${activeMatchupAria}${forecastSummaryAria}${eotSummaryAria}`,
   );
-  slot.button.title = titleParts.join(' · ');
+  // R69-B9K ([Core R162-Play-2]): Join party slot native tooltip sections with newlines so 220+ char switch/affix tooltips stay readable instead of truncating on 1 line
+  slot.button.title = titleParts.join('\n');
   slot.wrap.className = isFainted
     ? 'nc-party-slot-wrap nc-party-slot-wrap--fainted'
     : 'nc-party-slot-wrap';
@@ -4639,16 +4653,28 @@ function updatePartySlot(
   }
 
   // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
+  // R69-B9K (@mon-core [R163-Play-2]): When shield absorbs 100% of EOT DoT (netHpDamage === 0, !lethalRisk),
+  // display neutral jade `盾抵N` (.nc-eot-badge--shielded) instead of misleading alarm `末-N`.
   if (hasValidEot && eotWarning !== undefined) {
     const isEotLethal = safeHudProp<unknown>(eotWarning, 'lethalRisk', false) === true;
-    const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${resolvedEotTip}`;
+    const rawEotNet = safeHudProp<unknown>(eotWarning, 'netHpDamage', undefined);
+    const eotTotalInt = safeInt(rawEotTotal as number, 0);
+    const eotNetInt =
+      typeof rawEotNet === 'number' && Number.isFinite(rawEotNet)
+        ? safeInt(rawEotNet, 0)
+        : eotTotalInt;
+    const isEotFullyShielded = !isEotLethal && eotTotalInt > 0 && eotNetInt === 0;
+    const displayEotLabel = isEotFullyShielded ? `盾抵${eotTotalInt}` : rawEotLabel;
+    const nextEotKey = `${isEotLethal ? '2' : isEotFullyShielded ? '1' : '0'}|${displayEotLabel}|${resolvedEotTip}`;
     if (slot.eotWarningKey !== nextEotKey) {
       slot.eotWarningKey = nextEotKey;
       slot.eotBadge.hidden = false;
       slot.eotBadge.className = isEotLethal
         ? 'nc-eot-badge nc-eot-badge--lethal nc-num'
-        : 'nc-eot-badge nc-num';
-      slot.eotBadge.textContent = rawEotLabel;
+        : isEotFullyShielded
+          ? 'nc-eot-badge nc-eot-badge--shielded nc-num'
+          : 'nc-eot-badge nc-num';
+      slot.eotBadge.textContent = displayEotLabel;
       slot.eotBadge.title = resolvedEotTip;
       slot.eotBadge.setAttribute('aria-label', resolvedEotTip);
     }
@@ -4728,14 +4754,14 @@ function updatePartySlot(
     slot.statusKey = nextStatusKey;
     const formatChipDisplay = (
       st: (typeof validStatuses)[number],
-    ): { readonly text: string; readonly decayArrow: boolean } => {
+    ): { readonly text: string; readonly decayArrow: boolean; readonly emberPctExt?: string } => {
       const label = st.shortLabel;
       const stacks = st.stacks;
       if (st.id === 'seal' && telSealSlow > 0) {
         return { text: `${label}${stacks}`, decayArrow: true };
       }
       if (st.id === 'ember' && emberBonusPct > 0) {
-        return { text: `${label}${stacks}+${emberBonusPct}%`, decayArrow: false };
+        return { text: `${label}${stacks}`, decayArrow: false, emberPctExt: `+${emberBonusPct}%` };
       }
       return { text: `${label}${stacks}`, decayArrow: false };
     };
@@ -4780,6 +4806,7 @@ function updatePartySlot(
       readonly tone: string;
       readonly text: string;
       readonly decayArrow: boolean;
+      readonly emberPctExt?: string;
       readonly title: string;
     }> = validStatuses.map((st) => {
       const formatted = formatChipDisplay(st);
@@ -4788,6 +4815,7 @@ function updatePartySlot(
         tone: st.tone,
         text: formatted.text,
         decayArrow: formatted.decayArrow,
+        emberPctExt: formatted.emberPctExt,
         title: describeStatus(st),
       };
     });
@@ -4822,6 +4850,10 @@ function updatePartySlot(
         if (item.decayArrow) {
           chip.appendChild(createEl('span', undefined, item.text));
           chip.appendChild(createEl('span', 'nc-status-decay-arrow', '↓'));
+        } else if (item.emberPctExt !== undefined) {
+          // R69-B9K (16781 R147 Top #3): Isolate `+N%` into `.nc-ember-pct-ext` so crowded 720p battle cards can visually collapse it to sr-only while preserving full textContent & tooltip
+          chip.appendChild(createEl('span', undefined, item.text));
+          chip.appendChild(createEl('span', 'nc-ember-pct-ext', item.emberPctExt));
         } else {
           chip.textContent = item.text;
         }
@@ -8836,7 +8868,21 @@ export function mountHud(
       setElementClass(skillPopover, 'nc-skill-popover--has-impact', false);
       setElementClass(skillPopover, 'nc-skill-popover--blocked', false);
       setElementClass(skillPopover, 'nc-skill-popover--impact-compact', false);
+      // R69-B9K ([R165-4]): Purge stale prior-battle DOM snapshot when hiding [I] skillPopover
+      skillPopTitle.textContent = '';
+      skillPopBadges.replaceChildren();
+      skillPopStatus.hidden = true;
+      skillPopStatus.textContent = '';
+      skillPopStatus.title = '';
       skillPopImpact.hidden = true;
+      skillPopImpactTarget.textContent = '';
+      skillPopImpactMatchup.hidden = true;
+      skillPopImpactMatchup.className = 'nc-skill-impact-matchup';
+      skillPopImpactMatchup.textContent = '';
+      skillPopImpactEffect.textContent = '';
+      skillPopImpactEffect.title = '';
+      skillPopDesc.textContent = '';
+      skillPopDesc.title = '';
       setElementClass(root, 'nc-hud--skill-open', false);
     }
     syncSkillInspectButtonState();
@@ -8847,30 +8893,67 @@ export function mountHud(
       closeSkillPopover();
       return;
     }
-    const sk = currentActiveSkills[inspectedSkillSlot];
-    if (!sk) {
+    const rawSk =
+      safeIsArray(currentActiveSkills) && safeHudHasIndex(currentActiveSkills, inspectedSkillSlot)
+        ? safeHudProp<unknown>(currentActiveSkills, String(inspectedSkillSlot), undefined)
+        : undefined;
+    if (!isSafeHudRecord(rawSk)) {
       closeSkillPopover();
       return;
     }
     const inspectableCount = countInspectableActiveSkills();
-    const impact = sk.impactPreview;
-    const skillEl = SKILL_ELEMENT_BY_ID.get(sk.id);
+    const rawSkillId = safeHudProp<unknown>(rawSk, 'id', '');
+    const safeSkillId = typeof rawSkillId === 'string' ? rawSkillId : safeHudPrimitiveStr(rawSkillId);
+    const rawKeyHint = safeHudProp<unknown>(rawSk, 'keyHint', '');
+    const safeKeyHint = typeof rawKeyHint === 'string' ? rawKeyHint : safeHudPrimitiveStr(rawKeyHint);
+    const rawSkillName = safeHudProp<unknown>(rawSk, 'name', '');
+    const safeSkillName = typeof rawSkillName === 'string' ? rawSkillName : '';
+    const rawRowTarget = safeHudProp<unknown>(rawSk, 'rowTarget', '');
+    const safeRowTarget = rawRowTarget === 'back' || rawRowTarget === 'front' ? rawRowTarget : '';
+    const rawCostTag = safeHudProp<unknown>(rawSk, 'costTag', '');
+    const safeCostTag = typeof rawCostTag === 'string' ? rawCostTag : '';
+    const safeCastable = safeHudProp<unknown>(rawSk, 'castable', true) !== false;
+    const rawBlockedReason = safeHudProp<unknown>(rawSk, 'blockedReason', '');
+    const safeBlockedReason = typeof rawBlockedReason === 'string' ? rawBlockedReason : '';
+    const rawDesc = safeHudProp<unknown>(rawSk, 'description', '');
+    const safeDesc = typeof rawDesc === 'string' ? rawDesc : '';
+    const interruptsBossCharge = safeHudProp<unknown>(rawSk, 'interruptsBossCharge', false) === true;
+    const rawIntReason = interruptsBossCharge
+      ? safeHudProp<unknown>(rawSk, 'interruptReason', '')
+      : '';
+    const rawInterruptReason = typeof rawIntReason === 'string' ? rawIntReason.trim() : '';
+
+    const rawImpact = safeHudProp<unknown>(rawSk, 'impactPreview', undefined);
+    const impactRecord = isSafeHudRecord(rawImpact) ? rawImpact : null;
+    const rawImpTarget =
+      impactRecord !== null ? safeHudProp<unknown>(impactRecord, 'targetSummary', '') : '';
+    const impTargetSummary = typeof rawImpTarget === 'string' ? rawImpTarget : '';
+    const rawImpMatchupTag =
+      impactRecord !== null ? safeHudProp<unknown>(impactRecord, 'matchupTag', '') : '';
+    const impMatchupTag = typeof rawImpMatchupTag === 'string' ? rawImpMatchupTag : '';
+    const rawImpTone =
+      impactRecord !== null ? safeHudProp<unknown>(impactRecord, 'matchupTone', '') : '';
+    const impMatchupTone =
+      rawImpTone === 'advantage' || rawImpTone === 'disadvantage' || rawImpTone === 'neutral'
+        ? rawImpTone
+        : 'neutral';
+    const rawImpEffect =
+      impactRecord !== null ? safeHudProp<unknown>(impactRecord, 'effectSummary', '') : '';
+    const impEffectSummary = typeof rawImpEffect === 'string' ? rawImpEffect : '';
+
+    const skillEl = typeof rawSkillId === 'string' ? SKILL_ELEMENT_BY_ID.get(rawSkillId) : undefined;
     const isCrossEl =
       skillEl !== undefined &&
-      SKILL_IS_OFFENSIVE_BY_ID.get(sk.id) === true &&
+      typeof rawSkillId === 'string' &&
+      SKILL_IS_OFFENSIVE_BY_ID.get(rawSkillId) === true &&
       currentActiveAllyElement !== null &&
       skillEl !== currentActiveAllyElement;
-    const interruptsBossCharge = sk.interruptsBossCharge === true;
-    const rawInterruptReason =
-      interruptsBossCharge && typeof sk.interruptReason === 'string'
-        ? sk.interruptReason.trim()
-        : '';
     const nextPopKey =
-      `${sk.id}|${sk.keyHint}|${sk.name}|${skillEl ?? ''}|${isCrossEl ? 1 : 0}|${currentActiveAllyElement ?? ''}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${interruptsBossCharge ? 1 : 0}|${rawInterruptReason}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|${inspectableCount > 1 ? 1 : 0}|` +
-      `${impact?.targetSummary ?? ''}|${impact?.matchupTag ?? ''}|${impact?.matchupTone ?? ''}|${impact?.effectSummary ?? ''}`;
+      `${safeSkillId}|${safeKeyHint}|${safeSkillName}|${skillEl ?? ''}|${isCrossEl ? 1 : 0}|${currentActiveAllyElement ?? ''}|${safeRowTarget}|${safeCostTag}|${safeCastable ? 1 : 0}|${safeBlockedReason}|${safeDesc}|${interruptsBossCharge ? 1 : 0}|${rawInterruptReason}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|${inspectableCount > 1 ? 1 : 0}|` +
+      `${impactRecord !== null ? '1' : '0'}|${impTargetSummary}|${impMatchupTag}|${impMatchupTone}|${impEffectSummary}`;
     if (lastSkillPopoverKey !== nextPopKey) {
       lastSkillPopoverKey = nextPopKey;
-      skillPopTitle.textContent = `[${sk.keyHint}] ${sk.name}`;
+      skillPopTitle.textContent = `[${safeKeyHint}] ${safeSkillName}`;
       skillPopBadges.replaceChildren();
       if (interruptsBossCharge) {
         const cleanedReason = rawInterruptReason.replace(/^✦\s*/, '').trim();
@@ -8902,8 +8985,8 @@ export function mountHud(
         }
         skillPopBadges.appendChild(elBadge);
       }
-      const hasCostTag = Boolean(sk.costTag && sk.costTag.trim().length > 0);
-      if (sk.rowTarget === 'back') {
+      const hasCostTag = safeCostTag.trim().length > 0;
+      if (safeRowTarget === 'back') {
         const backLabel =
           currentBattleLivingFoeCount >= 2
             ? skillEl !== undefined && (hasCostTag || interruptsBossCharge)
@@ -8918,9 +9001,9 @@ export function mountHud(
           ),
         );
       }
-      if (hasCostTag && sk.costTag) {
+      if (hasCostTag) {
         skillPopBadges.appendChild(
-          createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num', sk.costTag),
+          createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num', safeCostTag),
         );
       }
       if (inspectableCount > 1) {
@@ -8928,14 +9011,10 @@ export function mountHud(
         inspectKeyBadge.title = '按 [I] 切换招式预览，按 [Esc] 关闭';
         skillPopBadges.appendChild(inspectKeyBadge);
       }
-      const isBlockedSkill =
-        sk.castable === false &&
-        sk.blockedReason !== undefined &&
-        sk.blockedReason !== null &&
-        sk.blockedReason.trim().length > 0;
+      const isBlockedSkill = !safeCastable && safeBlockedReason.trim().length > 0;
       setElementClass(skillPopover, 'nc-skill-popover--blocked', isBlockedSkill);
-      if (isBlockedSkill && sk.blockedReason) {
-        const statusText = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
+      if (isBlockedSkill) {
+        const statusText = `✕ 当前不可施放：${safeBlockedReason.trim()}`;
         skillPopStatus.hidden = false;
         skillPopStatus.textContent = statusText;
         skillPopStatus.title = statusText;
@@ -8944,32 +9023,32 @@ export function mountHud(
         skillPopStatus.textContent = '';
         skillPopStatus.title = '';
       }
-      if (impact !== undefined) {
+      if (impactRecord !== null) {
         setElementClass(skillPopover, 'nc-skill-popover--has-impact', true);
         skillPopImpact.hidden = false;
-        skillPopImpactTarget.textContent = impact.targetSummary;
-        const rawMatchup = impact.matchupTag?.trim() ?? '';
+        skillPopImpactTarget.textContent = impTargetSummary;
+        const rawMatchup = impMatchupTag.trim();
         const impactTextLen =
-          `${impact.targetSummary}${rawMatchup}${impact.effectSummary}`.replace(/\s+/g, '').length;
+          `${impTargetSummary}${rawMatchup}${impEffectSummary}`.replace(/\s+/g, '').length;
         const impactCompact = impactTextLen <= 26;
         setElementClass(skillPopover, 'nc-skill-popover--impact-compact', impactCompact);
         if (rawMatchup.length > 0) {
           const matchupGlyph =
-            impact.matchupTone === 'advantage'
+            impMatchupTone === 'advantage'
               ? '▲'
-              : impact.matchupTone === 'disadvantage'
+              : impMatchupTone === 'disadvantage'
                 ? '▼'
                 : '◆';
           skillPopImpactMatchup.hidden = false;
-          skillPopImpactMatchup.className = `nc-skill-impact-matchup nc-skill-impact-matchup--${impact.matchupTone}`;
+          skillPopImpactMatchup.className = `nc-skill-impact-matchup nc-skill-impact-matchup--${impMatchupTone}`;
           skillPopImpactMatchup.textContent = `${matchupGlyph} ${rawMatchup}`;
         } else {
           skillPopImpactMatchup.hidden = true;
           skillPopImpactMatchup.className = 'nc-skill-impact-matchup';
           skillPopImpactMatchup.textContent = '';
         }
-        skillPopImpactEffect.textContent = impact.effectSummary;
-        skillPopImpactEffect.title = impact.effectSummary;
+        skillPopImpactEffect.textContent = impEffectSummary;
+        skillPopImpactEffect.title = impEffectSummary;
       } else {
         setElementClass(skillPopover, 'nc-skill-popover--has-impact', false);
         setElementClass(skillPopover, 'nc-skill-popover--impact-compact', false);
@@ -8981,11 +9060,11 @@ export function mountHud(
         skillPopImpactEffect.textContent = '';
         skillPopImpactEffect.title = '';
       }
-      const desc = sk.description?.trim() ?? '';
+      const desc = safeDesc.trim();
       const resolvedDesc =
         desc.length > 0
           ? desc
-          : sk.rowTarget === 'back'
+          : safeRowTarget === 'back'
             ? '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
             : '施放当前主战夜兽的主动技。';
       skillPopDesc.textContent = resolvedDesc;
@@ -9596,6 +9675,11 @@ export function mountHud(
     if (!pactPopover.hidden || lastPactPopoverKey !== '') {
       lastPactPopoverKey = '';
       pactPopover.hidden = true;
+      // R69-B9K ([R165-4]): Purge stale prior-battle header & body DOM when hiding [P] pactPopover
+      pactPopTitle.textContent = '';
+      pactPopChance.textContent = '';
+      pactPopAttempts.hidden = true;
+      pactPopAttempts.textContent = '';
       pactPopBody.replaceChildren();
       setElementClass(root, 'nc-hud--pact-open', false);
     }
@@ -9607,12 +9691,15 @@ export function mountHud(
       return;
     }
     const battle = currentInspectedBattle;
-    const binding = battle?.binding ?? null;
+    const rawBindingVal = isSafeHudRecord(battle) ? safeHudProp<unknown>(battle, 'binding', null) : null;
+    const binding = isSafeHudRecord(rawBindingVal)
+      ? (rawBindingVal as unknown as NonNullable<BattleView['binding']>)
+      : null;
     if (binding === null) {
       closePactPopover();
       return;
     }
-    const battleEnrage = battle?.enemyEnrageStacks;
+    const battleEnrage = safeHudProp<number | undefined>(battle, 'enemyEnrageStacks', undefined);
     if (
       !pactPopover.hidden &&
       lastPactPopoverKey !== '' &&
@@ -9625,26 +9712,26 @@ export function mountHud(
       return;
     }
 
-    const rawTargetName = binding.targetName;
+    const rawTargetName = safeHudProp<unknown>(binding, 'targetName', undefined);
     const trimmedTargetName = typeof rawTargetName === 'string' ? rawTargetName.trim() : '';
     const safeTargetName = trimmedTargetName.length > 0 ? trimmedTargetName : '未知目标';
-    const chance = clampPct(safeInt(binding.chancePct, 0));
-    const rawAttemptsRem = binding.attemptsRemaining;
-    const rawMaxAttempts = binding.maxAttempts;
-    const hasRem = rawAttemptsRem !== undefined && Number.isFinite(rawAttemptsRem);
+    const chance = clampPct(safeInt(safeHudProp<number>(binding, 'chancePct', 0), 0));
+    const rawAttemptsRem = safeHudProp<unknown>(binding, 'attemptsRemaining', undefined);
+    const rawMaxAttempts = safeHudProp<unknown>(binding, 'maxAttempts', undefined);
+    const hasRem = typeof rawAttemptsRem === 'number' && Number.isFinite(rawAttemptsRem);
     const hasMax =
-      rawMaxAttempts !== undefined &&
+      typeof rawMaxAttempts === 'number' &&
       Number.isFinite(rawMaxAttempts) &&
       rawMaxAttempts > 0;
     const safeRem = hasRem ? safeInt(rawAttemptsRem, 0) : null;
     const safeMax = hasRem && hasMax ? safeInt(rawMaxAttempts, 1) : null;
     const attemptsExhausted = safeRem !== null && safeRem <= 0;
-    const conditionMet = binding.conditionMet === true;
+    const conditionMet = safeHudProp<unknown>(binding, 'conditionMet', false) === true;
     const canPactNow = lastPactActiveAllyAlive && conditionMet && !attemptsExhausted;
 
-    const rawCondLabelVal = binding.bondConditionLabel;
+    const rawCondLabelVal = safeHudProp<unknown>(binding, 'bondConditionLabel', undefined);
     const rawCondLabel = typeof rawCondLabelVal === 'string' ? rawCondLabelVal.trim() : '';
-    const rawCondProgressVal = binding.bondConditionProgress;
+    const rawCondProgressVal = safeHudProp<unknown>(binding, 'bondConditionProgress', undefined);
     const rawCondProgress =
       typeof rawCondProgressVal === 'string' ? rawCondProgressVal.trim() : '';
     const progressSuffix =
@@ -9673,55 +9760,64 @@ export function mountHud(
       statusText = '✓ 可立即按 [P] 尝试结契';
     }
 
-    const breakdown = binding.breakdown;
-    const rawBasePct = breakdown != null ? breakdown.basePct : undefined;
+    const rawBreakdownVal = safeHudProp<unknown>(binding, 'breakdown', null);
+    const breakdown = isSafeHudRecord(rawBreakdownVal) ? rawBreakdownVal : null;
+    const rawBasePct = breakdown !== null ? safeHudProp<unknown>(breakdown, 'basePct', undefined) : undefined;
     const basePct =
       typeof rawBasePct === 'number' && Number.isFinite(rawBasePct)
         ? safeInt(rawBasePct, 0)
         : null;
-    const rawWeakBonus = breakdown != null ? breakdown.weaknessBonusPct : undefined;
+    const rawWeakBonus =
+      breakdown !== null ? safeHudProp<unknown>(breakdown, 'weaknessBonusPct', undefined) : undefined;
     const weakBonus =
       typeof rawWeakBonus === 'number' && Number.isFinite(rawWeakBonus)
         ? safeSignedInt(rawWeakBonus, 0)
         : 0;
-    const rawSameClanCount = breakdown != null ? breakdown.sameClanCount : undefined;
+    const rawSameClanCount =
+      breakdown !== null ? safeHudProp<unknown>(breakdown, 'sameClanCount', undefined) : undefined;
     const sameClanCount =
       typeof rawSameClanCount === 'number' && Number.isFinite(rawSameClanCount)
         ? safeInt(rawSameClanCount, 0)
         : 0;
-    const rawSameClanBonus = breakdown != null ? breakdown.sameClanBonusPct : undefined;
+    const rawSameClanBonus =
+      breakdown !== null ? safeHudProp<unknown>(breakdown, 'sameClanBonusPct', undefined) : undefined;
     const sameClanBonus =
       typeof rawSameClanBonus === 'number' && Number.isFinite(rawSameClanBonus)
         ? safeSignedInt(rawSameClanBonus, 0)
         : 0;
-    const rawHostilityPenalty = breakdown != null ? breakdown.hostilityPenaltyPct : undefined;
+    const rawHostilityPenalty =
+      breakdown !== null ? safeHudProp<unknown>(breakdown, 'hostilityPenaltyPct', undefined) : undefined;
     const hostilityPenalty =
       typeof rawHostilityPenalty === 'number' && Number.isFinite(rawHostilityPenalty)
         ? Math.abs(safeSignedInt(rawHostilityPenalty, 0))
         : 0;
-    const rawFloorH = breakdown != null ? breakdown.floorHostility : undefined;
+    const rawFloorH =
+      breakdown !== null ? safeHudProp<unknown>(breakdown, 'floorHostility', undefined) : undefined;
     const safeFloorH =
       typeof rawFloorH === 'number' && Number.isFinite(rawFloorH)
         ? safeInt(rawFloorH, 0)
         : null;
-    const rawTargetH = breakdown != null ? breakdown.targetHostility : undefined;
+    const rawTargetH =
+      breakdown !== null ? safeHudProp<unknown>(breakdown, 'targetHostility', undefined) : undefined;
     const safeTargetH =
       typeof rawTargetH === 'number' && Number.isFinite(rawTargetH)
         ? safeInt(rawTargetH, 0)
         : null;
-    const rawEnrage = battleEnrage ?? binding.enrageStacks;
+    const rawEnrage = battleEnrage ?? safeHudProp<unknown>(binding, 'enrageStacks', undefined);
     const safeEnrage =
       typeof rawEnrage === 'number' && Number.isFinite(rawEnrage)
         ? safeInt(rawEnrage, 0)
         : 0;
-    const rawBonusPct = breakdown != null ? breakdown.relicAffixBonusPct : undefined;
+    const rawBonusPct =
+      breakdown !== null ? safeHudProp<unknown>(breakdown, 'relicAffixBonusPct', undefined) : undefined;
     const bonusPct =
       typeof rawBonusPct === 'number' && Number.isFinite(rawBonusPct)
         ? safeSignedInt(rawBonusPct, 0)
         : 0;
-    const rawBonusDetails = isSafeHudRecord(breakdown)
-      ? safeHudProp<unknown>(breakdown, 'relicAffixBonusDetails', undefined)
-      : undefined;
+    const rawBonusDetails =
+      breakdown !== null
+        ? safeHudProp<unknown>(breakdown, 'relicAffixBonusDetails', undefined)
+        : undefined;
     const bonusDetails: string[] = [];
     if (safeIsArray(rawBonusDetails)) {
       const bonusLimit = safeBoundedLength(rawBonusDetails, MAX_HUD_BONUS_DETAILS);
@@ -9738,7 +9834,7 @@ export function mountHud(
         }
       }
     }
-    const rawHintVal = binding.pactSetupHint;
+    const rawHintVal = safeHudProp<unknown>(binding, 'pactSetupHint', undefined);
     const rawHint = typeof rawHintVal === 'string' ? rawHintVal.trim() : '';
     const showShiftPNote = lastPactHasInteractiveActions && lastPactIsPartyFull && canPactNow;
 
@@ -10307,14 +10403,23 @@ export function mountHud(
     }
   }
 
+  function readSafeLastPartyUnit(slotIdx: number): UnitView | undefined {
+    if (!safeIsArray(lastPartyUnits) || slotIdx < 0 || slotIdx >= PARTY_SLOT_COUNT) {
+      return undefined;
+    }
+    if (!safeHudHasIndex(lastPartyUnits, slotIdx)) {
+      return undefined;
+    }
+    const candidate = safeHudProp<unknown>(lastPartyUnits, String(slotIdx), undefined);
+    return isSafeHudRecord(candidate) ? (candidate as unknown as UnitView) : undefined;
+  }
+
   function syncPartyAffixPopover(premeasured?: PartyAffixAnchorMeasurement): void {
     if (inspectedPartySlot === null) {
       closePartyAffixPopover();
       return;
     }
-    const unit: UnitView | undefined = Array.isArray(lastPartyUnits)
-      ? lastPartyUnits[inspectedPartySlot]
-      : undefined;
+    const unit = readSafeLastPartyUnit(inspectedPartySlot);
     if (!unit) {
       closePartyAffixPopover();
       return;
@@ -10342,24 +10447,22 @@ export function mountHud(
       syncPartyAffixPinVisual();
       return;
     }
-    const safeAffixes = getSafeUnitAffixes(unit.affixes);
-    const isFainted = safeInt(unit.hp, 0) <= 0;
-    const showBattleTactical =
-      lastIsPartyBattlePhase && alphaReady && !isFainted;
+    const safeAffixes = getSafeUnitAffixes(safeHudProp<unknown>(unit, 'affixes', null));
+    const isFainted = safeInt(safeHudProp<number>(unit, 'hp', 0), 0) <= 0;
+    const unitIsActive = Boolean(safeHudProp<unknown>(unit, 'isActive', false));
+    const showBattleTactical = lastIsPartyBattlePhase && alphaReady && !isFainted;
 
-    const switchRow =
-      showBattleTactical &&
-      !unit.isActive &&
-      unit.switchForecast != null &&
-      typeof unit.switchForecast === 'object'
-        ? buildPartySwitchForecastRow(unit.switchForecast)
+    const rawForecastVal =
+      showBattleTactical && !unitIsActive
+        ? safeHudProp<unknown>(unit, 'switchForecast', null)
         : null;
-    const eotRow =
-      showBattleTactical &&
-      unit.eotWarning != null &&
-      typeof unit.eotWarning === 'object'
-        ? buildPartyEotWarningRow(unit.eotWarning)
-        : null;
+    const switchRow = isSafeHudRecord(rawForecastVal)
+      ? buildPartySwitchForecastRow(rawForecastVal as unknown as UnitSwitchForecastView)
+      : null;
+    const rawEotVal = showBattleTactical ? safeHudProp<unknown>(unit, 'eotWarning', null) : null;
+    const eotRow = isSafeHudRecord(rawEotVal)
+      ? buildPartyEotWarningRow(rawEotVal as unknown as UnitEotWarningView)
+      : null;
 
     const hasSwitchForecast = switchRow !== null;
     const hasEotWarning = eotRow !== null;
@@ -10381,13 +10484,15 @@ export function mountHud(
     const nextLeft = anchor.left;
 
     // Phase 2 (Batched Writes): apply popover content, visibility, slot highlight, and CSS var.
-    const safeUnitId = typeof unit.instanceId === 'string' ? unit.instanceId : '';
+    const rawUnitId = safeHudProp<unknown>(unit, 'instanceId', '');
+    const safeUnitId = typeof rawUnitId === 'string' ? rawUnitId : '';
+    const rawUnitName = safeHudProp<unknown>(unit, 'name', '');
     const safeUnitName =
-      typeof unit.name === 'string' && unit.name.trim().length > 0
-        ? unit.name.trim()
+      typeof rawUnitName === 'string' && rawUnitName.trim().length > 0
+        ? rawUnitName.trim()
         : `夜兽 ${inspectedPartySlot + 1}`;
     const nextPopKey =
-      `${inspectedPartySlot}\u0000${safeUnitId}\u0000${safeUnitName}\u0000${isFainted ? 1 : 0}\u0000${unit.isActive ? 1 : 0}\u0000${lastIsPartyBattlePhase ? 1 : 0}\u0000${alphaReady ? 1 : 0}\u0000` +
+      `${inspectedPartySlot}\u0000${safeUnitId}\u0000${safeUnitName}\u0000${isFainted ? 1 : 0}\u0000${unitIsActive ? 1 : 0}\u0000${lastIsPartyBattlePhase ? 1 : 0}\u0000${alphaReady ? 1 : 0}\u0000` +
       (switchRow !== null
         ? `sw:${switchRow.tone}\u001d${switchRow.tag}\u001d${switchRow.desc}`
         : '') +
@@ -12669,14 +12774,16 @@ export function mountHud(
           ? safeHudProp<unknown>(activeSkillsList, String(i), undefined)
           : undefined;
         const sk = isSafeHudRecord(rawSk) ? rawSk : null;
-        const skRowTarget =
-          sk !== null
-            ? safeHudProp<SkillSlotView['rowTarget']>(sk, 'rowTarget', undefined)
-            : undefined;
-        const skName =
-          sk !== null ? safeHudProp<string | undefined>(sk, 'name', undefined) : undefined;
-        const skKeyHint =
-          sk !== null ? safeHudProp<string | undefined>(sk, 'keyHint', undefined) : undefined;
+        const rawSkRowTarget =
+          sk !== null ? safeHudProp<unknown>(sk, 'rowTarget', undefined) : undefined;
+        const skRowTarget: SkillSlotView['rowTarget'] =
+          rawSkRowTarget === 'back' || rawSkRowTarget === 'front' ? rawSkRowTarget : undefined;
+        const rawSkName =
+          sk !== null ? safeHudProp<unknown>(sk, 'name', undefined) : undefined;
+        const skName = typeof rawSkName === 'string' ? rawSkName : undefined;
+        const rawSkKeyHint =
+          sk !== null ? safeHudProp<unknown>(sk, 'keyHint', undefined) : undefined;
+        const skKeyHint = typeof rawSkKeyHint === 'string' ? rawSkKeyHint : undefined;
         const skCastable =
           sk !== null ? safeHudProp<unknown>(sk, 'castable', true) !== false : true;
         const rawSkBlocked =
@@ -13646,19 +13753,26 @@ export function mountHud(
     currentInspectedBattle = battle;
     lastResolvedHasLockedTarget = lockedTargetFoe !== null;
     let lockedTargetIdx = -1;
-    if (lockedTargetFoe !== null) {
+    if (lockedTargetFoe !== null && safeIsArray(foesList)) {
       for (let i = 0; i < foesLimit; i += 1) {
-        if (Object.prototype.hasOwnProperty.call(foesList, i) && foesList[i] === lockedTargetFoe) {
+        if (
+          safeHudHasIndex(foesList, i) &&
+          safeHudProp<unknown>(foesList, String(i), undefined) === lockedTargetFoe
+        ) {
           lockedTargetIdx = i;
           break;
         }
       }
     }
-    const rawLockedId = lockedTargetFoe !== null ? lockedTargetFoe.instanceId : '';
+    const rawLockedId =
+      lockedTargetFoe !== null ? safeHudProp<unknown>(lockedTargetFoe, 'instanceId', '') : '';
     const safeLockedId = typeof rawLockedId === 'string' ? rawLockedId : '';
+    const rawLockedRow =
+      lockedTargetFoe !== null ? safeHudProp<unknown>(lockedTargetFoe, 'row', '') : '';
+    const safeLockedRow = safeHudPrimitiveStr(rawLockedRow);
     const nextLockedTargetSig =
       lockedTargetFoe !== null
-        ? `${lockedTargetIdx}\u001f${safeLockedId}\u001f${resolveSafeTargetName(lockedTargetFoe)}\u001f${lockedTargetFoe.row}\u001f${battleHasExplicitTarget ? 1 : 0}`
+        ? `${lockedTargetIdx}\u001f${safeLockedId}\u001f${resolveSafeTargetName(lockedTargetFoe)}\u001f${safeLockedRow}\u001f${battleHasExplicitTarget ? 1 : 0}`
         : '';
     if (nextLockedTargetSig !== lastTrackedLockedTargetSig) {
       lastTrackedLockedTargetSig = nextLockedTargetSig;
@@ -14022,7 +14136,7 @@ export function mountHud(
     if (slotIdx === null) {
       return;
     }
-    const unit = Array.isArray(lastPartyUnits) ? lastPartyUnits[slotIdx] : undefined;
+    const unit = readSafeLastPartyUnit(slotIdx);
     if (
       !canInspectPartySlot(unit, lastIsPartyBattlePhase, currentBattleHudAlpha >= 1) ||
       hasOtherVisibleDialog()
@@ -15503,9 +15617,7 @@ export function mountHud(
     // relic DOM writes so resize never causes Write -> Sync-Read forced synchronous layout.
     let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
     if (inspectedPartySlot !== null) {
-      const inspectedUnit = Array.isArray(lastPartyUnits)
-        ? lastPartyUnits[inspectedPartySlot]
-        : undefined;
+      const inspectedUnit = readSafeLastPartyUnit(inspectedPartySlot);
       if (canInspectPartySlot(inspectedUnit, lastIsPartyBattlePhase, currentBattleHudAlpha >= 1)) {
         premeasuredAffixAnchor = measurePartyAffixAnchor(
           inspectedPartySlot,
@@ -15910,9 +16022,7 @@ export function mountHud(
       (nextBindingHidden !== prevBindingHidden || nextAlphaReady !== prevAlphaReady) &&
       inspectedPartySlot !== null
     ) {
-      const inspectedUnit = Array.isArray(lastPartyUnits)
-        ? lastPartyUnits[inspectedPartySlot]
-        : undefined;
+      const inspectedUnit = readSafeLastPartyUnit(inspectedPartySlot);
       if (canInspectPartySlot(inspectedUnit, lastIsPartyBattlePhase, nextAlphaReady)) {
         premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
       }

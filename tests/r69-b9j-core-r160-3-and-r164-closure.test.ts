@@ -698,11 +698,12 @@ describe('Push #56 [Audit R164-2][P1]: statusAura calm corrode bubble, dense cha
 
     const bg = toRgb('#222E4A');
     const inkRgb = toRgb(PALETTE.inkDeep);
-    const calmBubbleRgb = toRgb(PALETTE.textPrimary);
+    const underRimRgb = toRgb(PALETTE.textPrimary);
+    const calmBubbleRgb = toRgb(PALETTE.clanCorrode);
     const denseCoralRgb = toRgb(PALETTE.amberBright);
     const coralRgb = toRgb(PALETTE.dangerCoral);
 
-    // 1. Calm corrode bubble stroke (reducedStimulus=true)
+    // 1. Calm corrode bubble stroke (reducedStimulus=true): parchment under-rim@0.50 + verdigris@0.55 over inkDeep@0.90
     drawUnitStatusAuras(ctx, {
       x: 420, y: 320, plinthX: 420, plinthY: 368, size: 128, isFront: true,
       shield: 0, hp: 90, maxHp: 100, weakness: 0,
@@ -713,15 +714,27 @@ describe('Push #56 [Audit R164-2][P1]: statusAura calm corrode bubble, dense cha
       },
       animTimeSec: 0.4, reducedMotion: false, reducedStimulus: true,
     });
+    const calmUnderRims = paints
+      .filter((p) => p.kind === 'stroke')
+      .map((p) => ({ parsed: parseRgba(p.style), ga: p.ga }))
+      .filter((x) => x.parsed && x.parsed.rgb[0] === underRimRgb[0] && x.parsed.rgb[1] === underRimRgb[1]);
     const calmBubbleStrokes = paints
       .filter((p) => p.kind === 'stroke')
       .map((p) => ({ parsed: parseRgba(p.style), ga: p.ga }))
-      .filter((x) => x.parsed && x.parsed.rgb[0] === calmBubbleRgb[0] && x.parsed.rgb[1] === calmBubbleRgb[1]);
+      .filter(
+        (x) =>
+          x.parsed &&
+          x.parsed.rgb[0] === calmBubbleRgb[0] &&
+          x.parsed.rgb[1] === calmBubbleRgb[1] &&
+          x.parsed.alpha <= 0.6,
+      );
+    expect(calmUnderRims.length).toBeGreaterThanOrEqual(1);
     expect(calmBubbleStrokes.length).toBeGreaterThanOrEqual(2);
     const bubbleInk = overRgb(inkRgb, 0.9, bg);
+    const bubbleBed = overRgb(underRimRgb, calmUnderRims[0]!.parsed!.alpha * calmUnderRims[0]!.ga, bubbleInk);
     for (const s of calmBubbleStrokes) {
       expect(s.parsed!.alpha).toBeLessThanOrEqual(0.55);
-      const comp = overRgb(s.parsed!.rgb, s.parsed!.alpha * s.ga, bubbleInk);
+      const comp = overRgb(s.parsed!.rgb, s.parsed!.alpha * s.ga, bubbleBed);
       expect(min13Contrast(comp, bg)).toBeGreaterThanOrEqual(3.0);
     }
 

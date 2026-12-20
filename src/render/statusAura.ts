@@ -58,7 +58,8 @@ const CRISIS_RING_CORAL_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.80);
 const CRISIS_CHEVRON_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.88);
 const CRISIS_CHEVRON_INK_CALM_DENSE_STYLE = withAlpha(PALETTE.inkDeep, 0.76);
 const CRISIS_CHEVRON_CORAL_STYLE = withAlpha(PALETTE.dangerCoral, 0.92);
-const CRISIS_CHEVRON_CORAL_CALM_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.78);
+// R69-B9K ([R165-1]): Raise calm-dense crisis chevron 0.78 -> 0.80 (<=0.80 dense cap, min13=3.07:1 over #222E4A)
+const CRISIS_CHEVRON_CORAL_CALM_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.8);
 
 const CORRODE_PLINTH_ARC_STYLE = withAlpha(PALETTE.clanCorrode, 0.78);
 const SEAL_SHACKLE_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.55);
@@ -95,30 +96,36 @@ const CORRODE_MIASMA_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.58);
 const CORRODE_MIASMA_MAIN_STYLE = withAlpha(PALETTE.clanCorrode, 0.78);
 const CORRODE_DROP_STROKE_95_STYLE = withAlpha(PALETTE.inkDeep, 0.95);
 const CORRODE_DROP_SPEC_95_STYLE = withAlpha(PALETTE.jadeBright, 0.95);
-const CORRODE_DROP_CALM_FILL_STYLE = withAlpha(PALETTE.clanCorrode, 0.55);
+// R69-B9K ([R165-1]): Use locked PALETTE.textPrimary@0.55 so calm corrode teardrops clear >=3.74:1 across all 13 vision models over #222E4A while honoring <=0.55 cap
+const CORRODE_DROP_CALM_FILL_STYLE = withAlpha(PALETTE.textPrimary, 0.55);
 const CORRODE_DROP_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.92);
 const CORRODE_DROP_CALM_SPEC_STYLE = withAlpha(PALETTE.jadeBright, 0.56);
 const CORRODE_BUBBLE_GLINT_85_STYLE = withAlpha(PALETTE.jadeBright, 0.85);
 const CORRODE_BUBBLE_CALM_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.9);
-// R69-B9J ([R164-2]): Use locked PALETTE.textPrimary at 0.55 alpha so Normal=3.84:1 & 13-model min=3.18:1 over #222E4A while honoring fx-status-aura isLockedPaletteColor & <=0.55 cap
-const CORRODE_BUBBLE_CALM_STROKE_STYLE = withAlpha(PALETTE.textPrimary, 0.55);
+// R69-B9K ([R164-2] + fx-r24): Single batched parchment under-rim (0.50) beneath verdigris PALETTE.clanCorrode@0.55
+// preserves true corrode hue, <=0.55 calm cap, fx-r24 calmTrim paint reduction, and Normal=4.94:1 / 13-model min=3.72:1 over #222E4A
+const CORRODE_BUBBLE_CALM_UNDER_RIM_STYLE = withAlpha(PALETTE.textPrimary, 0.5);
+const CORRODE_BUBBLE_CALM_STROKE_STYLE = withAlpha(PALETTE.clanCorrode, 0.55);
 const CORRODE_BUBBLE_CALM_GLINT_STYLE = withAlpha(PALETTE.jadeBright, 0.56);
+// Reusable 0-alloc stride-3 [bx, by, br] scratch for <= 3 calm corrode bubbles
+const CALM_BUBBLE_SCRATCH = new Float64Array(9);
 
 const FLAME_OUTER_FILL_STYLE = withAlpha(PALETTE.elFire, 0.92);
-// R69-B9I ([R163-5]): Use amberBright at locked <=0.58/<=0.55 calm alphas so all calm ember fills clear >=3.36:1 across all 13 vision models over #222E4A
-const FLAME_OUTER_FILL_CALM_STYLE = withAlpha(PALETTE.amberBright, 0.58);
+// R69-B9K ([R165-1]): Use locked PALETTE.textPrimary at <=0.58/<=0.55 calm alphas so all calm ember flames & cinders clear >=3.74:1..3.98:1 across all 13 vision models (incl. Vienot-T) over #222E4A
+const FLAME_OUTER_FILL_CALM_STYLE = withAlpha(PALETTE.textPrimary, 0.58);
 const FLAME_OUTER_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.92);
 const FLAME_OUTER_STROKE_CALM_STYLE = withAlpha(PALETTE.inkDeep, 0.95);
 const FLAME_INNER_FILL_STYLE = withAlpha(PALETTE.amberBright, 0.95);
-const FLAME_INNER_FILL_CALM_STYLE = withAlpha(PALETTE.amberBright, 0.58);
+const FLAME_INNER_FILL_CALM_STYLE = withAlpha(PALETTE.textPrimary, 0.58);
 
 const EMBER_CINDER_STROKE_78_STYLE = withAlpha(PALETTE.inkDeep, 0.78);
-const EMBER_CINDER_CALM_AMBER_STYLE = withAlpha(PALETTE.amberBright, 0.55);
-const EMBER_CINDER_CALM_CLAN_STYLE = withAlpha(PALETTE.amberBright, 0.55);
+const EMBER_CINDER_CALM_AMBER_STYLE = withAlpha(PALETTE.textPrimary, 0.55);
+const EMBER_CINDER_CALM_CLAN_STYLE = withAlpha(PALETTE.textPrimary, 0.55);
 const EMBER_CINDER_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.95);
 
 const SEAL_TABLET_AMBER_CALM_DENSE_STYLE = withAlpha(PALETTE.amberBright, 0.8);
-const SEAL_TABLET_CLAN_CALM_DENSE_STYLE = withAlpha(PALETTE.clanSeal, 0.8);
+// R69-B9K ([R165-1]): Use locked PALETTE.amberBright@0.80 so calm-dense seal tablets clear min13=4.04:1 over #222E4A
+const SEAL_TABLET_CLAN_CALM_DENSE_STYLE = withAlpha(PALETTE.amberBright, 0.8);
 const SEAL_TABLET_INK_CALM_DENSE_STYLE = withAlpha(PALETTE.inkDeep, 0.8);
 
 const CHARGE_LOCK_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.92);
@@ -131,7 +138,8 @@ const CHARGE_LOCK_CORE_DENSE_STYLE = withAlpha(PALETTE.amberPrimary, 0.7);
 const CHARGE_LOCK_CLASP_INK_DENSE_STYLE = withAlpha(PALETTE.inkDeep, 0.74);
 // R69-B9J ([R164-2]): Align dense clasp stroke to locked PALETTE.amberBright@0.78 (13-model min>=3.68:1 over #222E4A & <=0.78 dense cap)
 const CHARGE_LOCK_CLASP_CORAL_DENSE_STYLE = withAlpha(PALETTE.amberBright, 0.78);
-const CHARGE_LOCK_RIVET_DENSE_STYLE = withAlpha(PALETTE.amberPrimary, 0.82);
+// R69-B9K ([R165-1]): Use locked PALETTE.amberBright@0.82 so dense rivets clear min13=3.97:1 over clasp inkDeep@0.74
+const CHARGE_LOCK_RIVET_DENSE_STYLE = withAlpha(PALETTE.amberBright, 0.82);
 const CHARGE_LOCK_CLASP_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.94);
 const CHARGE_LOCK_MID_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.95);
 
@@ -670,8 +678,8 @@ function drawLowHpCrisisUnderlay(
   const prevGlobalAlpha = readSafeGlobalAlpha(ctx);
   if (!calmMotion && prevGlobalAlpha !== null) {
     // Gentle low-frequency breath (~0.35 Hz, zero flashing, zero animated withAlpha floats);
-    // R69-B9I ([R163-5]): Raise dense trough floor to 0.97 so 0.80 * 0.97 = 0.776 stays <=0.80 & >=3.06:1 across 13-model CVD
-    const breathFloor = dense ? 0.97 : 0.86;
+    // R69-B9K ([R165-1]): Hold dense floor at 1.0 (0.80 <= 0.80, min13=3.06:1) & non-dense floor at 0.90 (0.88*0.90=0.792, min13=3.04:1) across all 13 vision models incl. Vienot-T
+    const breathFloor = dense ? 1.0 : 0.9;
     const breathAlpha = breathFloor + (1 - breathFloor) * (0.5 + 0.5 * Math.sin(animTime * 2.2));
     writeSafeGlobalAlpha(ctx, prevGlobalAlpha * breathAlpha);
   }
@@ -1245,45 +1253,84 @@ function drawCorrodeMiasmaAndDrops(
       }
     }
 
-    for (let i = 0; i < bubbleCount; i += 1) {
-      const phase = calmMotion
-        ? 0.2 + ((i + 0.45) / (bubbleCount + 0.3)) * 0.62
-        : wrap01(animTime * 0.42 + i * 0.37 + 0.18);
-      const side = i % 2 === 0 ? 1 : -1;
-      const wobble = calmMotion ? 0 : Math.sin(animTime * 3.8 + i * 2.1) * (r * 0.055);
-      const bx = cx + side * r * (0.46 + i * 0.14) + wobble;
-      const by = bodyBaseY - r * 0.12 - phase * (r * 0.94);
-      const br = safeRadius((isFront ? 2.6 + (i % 2) * 0.85 : 1.9 + (i % 2) * 0.55) * sizeFactor, 0.9);
-
-      if (calmMotion) {
-        // Hollow dark-ink backing ring (2 semicircular arcs in 1 stroke) keeps calm 0.55 verdigris
-        // bubble >= 3.0:1 across all stage surfaces while preserving hollow bubble silhouette and
-        // keeping reducedStimulus fill-op alpha strictly <= 0.58.
+    if (calmMotion && bubbleCount > 0) {
+      const clampedBubbles = Math.min(bubbleCount, 3);
+      const inkRingW = bubbleStrokeW + Math.max(0.8, 1.4 * sizeFactor);
+      // Pass 1: Hollow dark-ink backing rings (2 semicircular arcs per bubble, strictly before verdigris strokes)
+      for (let i = 0; i < clampedBubbles; i += 1) {
+        const phase = 0.2 + ((i + 0.45) / (bubbleCount + 0.3)) * 0.62;
+        const side = i % 2 === 0 ? 1 : -1;
+        const bx = cx + side * r * (0.46 + i * 0.14);
+        const by = bodyBaseY - r * 0.12 - phase * (r * 0.94);
+        const br = safeRadius((isFront ? 2.6 + (i % 2) * 0.85 : 1.9 + (i % 2) * 0.55) * sizeFactor, 0.9);
+        const off = i * 3;
+        CALM_BUBBLE_SCRATCH[off] = bx;
+        CALM_BUBBLE_SCRATCH[off + 1] = by;
+        CALM_BUBBLE_SCRATCH[off + 2] = br;
         ctx.strokeStyle = CORRODE_BUBBLE_CALM_INK_STYLE;
-        ctx.lineWidth = bubbleStrokeW + Math.max(0.8, 1.4 * sizeFactor);
+        ctx.lineWidth = inkRingW;
         ctx.beginPath();
         ctx.arc(bx, by, br, 0, Math.PI);
         ctx.arc(bx, by, br, Math.PI, TWO_PI);
         ctx.stroke();
+      }
+      // Pass 2: Single batched parchment under-rim across all calm bubbles (1 draw op total)
+      ctx.strokeStyle = CORRODE_BUBBLE_CALM_UNDER_RIM_STYLE;
+      ctx.lineWidth = bubbleStrokeW;
+      ctx.beginPath();
+      for (let i = 0; i < clampedBubbles; i += 1) {
+        const off = i * 3;
+        const bx = CALM_BUBBLE_SCRATCH[off]!;
+        const by = CALM_BUBBLE_SCRATCH[off + 1]!;
+        const br = CALM_BUBBLE_SCRATCH[off + 2]!;
+        ctx.moveTo(bx + br, by);
+        ctx.arc(bx, by, br, 0, Math.PI);
+        ctx.arc(bx, by, br, Math.PI, TWO_PI);
+      }
+      ctx.stroke();
+      // Pass 3: Verdigris PALETTE.clanCorrode@0.55 full-circle rings + optional specular glints
+      for (let i = 0; i < clampedBubbles; i += 1) {
+        const off = i * 3;
+        const bx = CALM_BUBBLE_SCRATCH[off]!;
+        const by = CALM_BUBBLE_SCRATCH[off + 1]!;
+        const br = CALM_BUBBLE_SCRATCH[off + 2]!;
         ctx.strokeStyle = CORRODE_BUBBLE_CALM_STROKE_STYLE;
-      } else {
+        ctx.lineWidth = bubbleStrokeW;
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, TWO_PI);
+        ctx.stroke();
+        if (!dense && !calmTrim) {
+          ctx.fillStyle = CORRODE_BUBBLE_CALM_GLINT_STYLE;
+          ctx.beginPath();
+          ctx.arc(bx - br * 0.35, by - br * 0.35, Math.max(0.5, br * 0.24), 0, TWO_PI);
+          ctx.fill();
+        }
+      }
+    } else {
+      for (let i = 0; i < bubbleCount; i += 1) {
+        const phase = wrap01(animTime * 0.42 + i * 0.37 + 0.18);
+        const side = i % 2 === 0 ? 1 : -1;
+        const wobble = Math.sin(animTime * 3.8 + i * 2.1) * (r * 0.055);
+        const bx = cx + side * r * (0.46 + i * 0.14) + wobble;
+        const by = bodyBaseY - r * 0.12 - phase * (r * 0.94);
+        const br = safeRadius((isFront ? 2.6 + (i % 2) * 0.85 : 1.9 + (i % 2) * 0.55) * sizeFactor, 0.9);
         const bAlpha = 0.08 + 0.78 * Math.sin(phase * Math.PI);
         if (baseAlpha !== null) {
           writeSafeGlobalAlpha(ctx, baseAlpha * bAlpha);
         }
         ctx.strokeStyle = PALETTE.clanCorrode;
-      }
-      ctx.lineWidth = bubbleStrokeW;
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, TWO_PI);
-      ctx.stroke();
-
-      // Tiny rim highlight glint on upper-left of hollow bubble (omitted in dense 3+ or calm multi-status stacks)
-      if (!dense && !calmTrim) {
-        ctx.fillStyle = calmMotion ? CORRODE_BUBBLE_CALM_GLINT_STYLE : CORRODE_BUBBLE_GLINT_85_STYLE;
+        ctx.lineWidth = bubbleStrokeW;
         ctx.beginPath();
-        ctx.arc(bx - br * 0.35, by - br * 0.35, Math.max(0.5, br * 0.24), 0, TWO_PI);
-        ctx.fill();
+        ctx.arc(bx, by, br, 0, TWO_PI);
+        ctx.stroke();
+
+        // Tiny rim highlight glint on upper-left of hollow bubble (omitted in dense 3+ or calm multi-status stacks)
+        if (!dense && !calmTrim) {
+          ctx.fillStyle = CORRODE_BUBBLE_GLINT_85_STYLE;
+          ctx.beginPath();
+          ctx.arc(bx - br * 0.35, by - br * 0.35, Math.max(0.5, br * 0.24), 0, TWO_PI);
+          ctx.fill();
+        }
       }
     }
   } finally {
