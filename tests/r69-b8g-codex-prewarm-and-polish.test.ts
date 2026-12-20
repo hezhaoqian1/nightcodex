@@ -707,7 +707,8 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
     activeEnv = installFakeEnv();
     const { doc, host, pendingRafs, flushOneRaf, flushAllRafs } = activeEnv;
     const codex84 = buildFull84CodexView();
-    expect(codex84.entries.length).toBe(84);
+    const totalSpecies = CONTENT_PACK.species.length;
+    expect(codex84.entries.length).toBe(totalSpecies);
 
     const openerBtn = doc.createElement('button');
     doc.body.appendChild(openerBtn);
@@ -764,8 +765,8 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
 
       // Freshly prewarmed canvases MUST stay warm (NOT torn down by CODEX_CLOSED_RELEASE_DELAY_MS!)
       vi.advanceTimersByTime(5000);
-      expect(host.findAllByClass('nc-codex-card')).toHaveLength(84);
-      expect(host.querySelectorAll('canvas')).toHaveLength(84 * 3 + 3);
+      expect(host.findAllByClass('nc-codex-card')).toHaveLength(totalSpecies);
+      expect(host.querySelectorAll('canvas')).toHaveLength(totalSpecies * 3 + 3);
 
       // Idempotent post-completion prewarm with identical signature -> strict 0-work no-op
       const createsAfterPrewarm = doc.createElementCalls;
@@ -784,7 +785,7 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
       expect(modal.isOpen()).toBe(true);
       expect(backdrop.hidden).toBe(false);
       expect(doc.createElementCalls, 'First open() after prewarm must create 0 new DOM elements').toBe(createsBeforeOpen);
-      expect(host.findAllByClass('nc-codex-card')).toHaveLength(84);
+      expect(host.findAllByClass('nc-codex-card')).toHaveLength(totalSpecies);
       expect(host.findAllByClass('nc-codex-card')[0]).toBe(prewarmedCards[0]);
       expect(card0StageCanvas.drawCalls, 'Prewarmed portraits must NOT be redrawn on warm open()').toBe(card0DrawsBeforeOpen);
     } finally {
@@ -796,6 +797,7 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
     activeEnv = installFakeEnv();
     const { doc, host, pendingRafs, flushOneRaf, flushAllRafs } = activeEnv;
     const codex84 = buildFull84CodexView();
+    const totalSpecies = CONTENT_PACK.species.length;
 
     const modal = mountCodexModal(host as unknown as HTMLElement, undefined, {
       persistSkipState: false,
@@ -814,10 +816,10 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
       expect(host.findAllByClass('nc-codex-card').length).toBeLessThanOrEqual(24);
       flushAllRafs();
       const cards = host.findAllByClass('nc-codex-card');
-      expect(cards).toHaveLength(84);
+      expect(cards).toHaveLength(totalSpecies);
       const uniqueIds = new Set(cards.map((c) => c.dataset.speciesId));
-      expect(uniqueIds.size, 'Preempted open() must hydrate 84 unique cards with zero duplicates').toBe(84);
-      expect(host.querySelectorAll('canvas')).toHaveLength(84 * 3 + 3);
+      expect(uniqueIds.size, `Preempted open() must hydrate ${totalSpecies} unique cards with zero duplicates`).toBe(totalSpecies);
+      expect(host.querySelectorAll('canvas')).toHaveLength(totalSpecies * 3 + 3);
 
       // Calling prewarm() while open is a strict no-op
       const createsWhileOpen = doc.createElementCalls;
@@ -842,14 +844,14 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
       modal.prewarm!(mutatedCodex);
       flushAllRafs();
       const boundText = host.findByClass('nc-codex-counts')!.textContent;
-      expect(boundText).toContain('4/84');
+      expect(boundText).toContain(`4/${totalSpecies}`);
 
       // B2) [Audit R128-B8G P1-1]: Preempting an in-flight prewarm(codex2) started over an ALREADY-WARM codex1 cache
       // MUST invalidate lastCodexSignature so open(codex1) (or closed update(codex1) -> open(codex1)) never hits a stale
       // warm path with missing detached cards or 0x0 zeroed canvases!
       modal.prewarm!(codex84);
       flushAllRafs();
-      expect(host.findAllByClass('nc-codex-card')).toHaveLength(84);
+      expect(host.findAllByClass('nc-codex-card')).toHaveLength(totalSpecies);
       const changedSpeciesCodex: CodexView = {
         ...codex84,
         boundSpeciesCount: 4,
@@ -866,7 +868,7 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
       expect(host.findAllByClass('nc-codex-card').length).toBeLessThanOrEqual(24);
       flushAllRafs();
       const recoveredCards = host.findAllByClass('nc-codex-card');
-      expect(recoveredCards, 'Interrupted prewarm over warm cache must recover all 84 cards cleanly').toHaveLength(84);
+      expect(recoveredCards, `Interrupted prewarm over warm cache must recover all ${totalSpecies} cards cleanly`).toHaveLength(totalSpecies);
       const firstRecoveredStageCanvas = recoveredCards[0]!.findByClass('nc-codex-card-stage')!.querySelectorAll('canvas')[0]!;
       expect(firstRecoveredStageCanvas.width, 'Changed species canvas must be redrawn non-zero after preemption').toBeGreaterThan(0);
       expect(firstRecoveredStageCanvas.height).toBeGreaterThan(0);
@@ -920,7 +922,7 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
       expect(modal.isOpen()).toBe(true);
       expect(host.findAllByClass('nc-codex-card').length).toBeLessThanOrEqual(24);
       flushAllRafs();
-      expect(host.findAllByClass('nc-codex-card')).toHaveLength(84);
+      expect(host.findAllByClass('nc-codex-card')).toHaveLength(totalSpecies);
       modal.close();
       modal.releaseClosedCache?.();
 

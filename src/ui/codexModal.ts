@@ -1507,6 +1507,7 @@ export function mountCodexModal(
   }
   let prewarmRafId: number | null = null;
   let prewarmJob: PrewarmJob | null = null;
+  let prewarmSourceCodex: CodexView | null = null;
   const skippedSpeciesIds = persistSkipState ? loadSkippedSpecies() : new Set<string>();
 
   function releaseCanvases(canvases: readonly HTMLCanvasElement[]): void {
@@ -1608,6 +1609,14 @@ export function mountCodexModal(
       getParentNodeSafe(beforeNode) === targetGrid &&
       typeof targetGrid.insertBefore === 'function'
     ) {
+      const frag = cards.length > 1 ? createDocumentFragmentSafe() : null;
+      if (frag !== null) {
+        for (let i = 0; i < cards.length; i += 1) {
+          frag.appendChild(cards[i]!);
+        }
+        targetGrid.insertBefore(frag, beforeNode);
+        return;
+      }
       for (let i = 0; i < cards.length; i += 1) {
         targetGrid.insertBefore(cards[i]!, beforeNode);
       }
@@ -2619,6 +2628,7 @@ export function mountCodexModal(
             : 'nc-detail-portrait-frame',
     );
     const portraitCanvas = createEl('canvas', 'nc-canvas-icon');
+    detailCanvases.push(portraitCanvas);
     drawEntryCreature(portraitCanvas, entry, 96);
     portraitFrame.appendChild(portraitCanvas);
     hero.appendChild(portraitFrame);
@@ -2645,6 +2655,7 @@ export function mountCodexModal(
 
     const clanPill = createEl('span', 'nc-detail-pill');
     const clanCanvas = createEl('canvas', 'nc-canvas-icon');
+    detailCanvases.push(clanCanvas);
     const clanCtx = prepareCanvas(clanCanvas, SPRITE_SIZES.emblemSmall);
     if (clanCtx && safeClan !== null) {
       drawClanEmblem(
@@ -2661,6 +2672,7 @@ export function mountCodexModal(
 
     const elPill = createEl('span', 'nc-detail-pill');
     const elCanvas = createEl('canvas', 'nc-canvas-icon');
+    detailCanvases.push(elCanvas);
     const elCtx = prepareCanvas(elCanvas, SPRITE_SIZES.emblemSmall);
     if (elCtx && safeElement !== null) {
       drawElementEmblem(
@@ -2674,7 +2686,6 @@ export function mountCodexModal(
     }
     elPill.appendChild(elCanvas);
     elPill.appendChild(createEl('span', undefined, `五行 · ${elementText}`));
-    detailCanvases = [portraitCanvas, clanCanvas, elCanvas];
 
     const boundPill = createEl(
       'span',
@@ -4976,16 +4987,25 @@ export function mountCodexModal(
   guideLocateBtn.addEventListener('click', onGuideLocateClick);
   guideMissingBtn.addEventListener('click', onGuideMissingClick);
   detailPane.addEventListener('scroll', queueDetailScrollCue, { passive: true });
-  if (
-    typeof window !== 'undefined' &&
-    window !== null &&
-    typeof window.addEventListener === 'function'
-  ) {
-    window.addEventListener('resize', onWindowResize);
-    window.addEventListener('keydown', onWindowKeyDown, true);
-  }
-
   container.appendChild(backdrop);
+  let attachedWinResize = false;
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window !== null &&
+      typeof window.addEventListener === 'function'
+    ) {
+      window.addEventListener('resize', onWindowResize);
+      attachedWinResize = true;
+      window.addEventListener('keydown', onWindowKeyDown, true);
+    }
+  } catch (err) {
+    if (attachedWinResize) {
+      try { window.removeEventListener('resize', onWindowResize); } catch { /* ignore */ }
+    }
+    try { backdrop.remove(); } catch { /* ignore */ }
+    throw err;
+  }
 
   // =========================================================================
   // Controller API
@@ -5085,6 +5105,7 @@ export function mountCodexModal(
     const dirtyJob = prewarmJob !== null && prewarmJob.cursor > 0;
     prewarmRafId = null;
     prewarmJob = null;
+    prewarmSourceCodex = null;
     if (dirtyJob) {
       // Prewarm slices already detached cached buttons into an offscreen fragment
       // or zeroed changed species canvases; invalidate warm signature so next open()
@@ -5136,8 +5157,16 @@ export function mountCodexModal(
     if (lastGridHasMoreBelow) {
       setGridHasMoreBelow(false);
     }
-    clearChildrenSafe(detailPane);
-    clearChildrenSafe(gridContainer);
+    try {
+      clearChildrenSafe(detailPane);
+    } catch {
+      // Best-effort detail cleanup on closed resource release.
+    }
+    try {
+      clearChildrenSafe(gridContainer);
+    } catch {
+      // Best-effort grid cleanup on closed resource release.
+    }
     lastDetailRenderSignature = '';
     lastCodexSignature = '';
     currentCodex = null;
@@ -5207,6 +5236,7 @@ export function mountCodexModal(
       renderDetailPanel(job.selectedEntry, true);
       lastCodexSignature = job.signature;
       prewarmJob = null;
+      prewarmSourceCodex = null;
     } catch {
       rollbackPrewarmOnError();
     }
@@ -5311,6 +5341,7 @@ export function mountCodexModal(
         stagedCards: [],
         cursor: 0,
       };
+      prewarmSourceCodex = codex;
       schedulePrewarmSlice();
     } catch {
       rollbackPrewarmOnError();
@@ -5340,8 +5371,16 @@ export function mountCodexModal(
     if (lastGridHasMoreBelow) {
       setGridHasMoreBelow(false);
     }
-    clearChildrenSafe(detailPane);
-    clearChildrenSafe(gridContainer);
+    try {
+      clearChildrenSafe(detailPane);
+    } catch {
+      // Best-effort detail cleanup on closed resource release.
+    }
+    try {
+      clearChildrenSafe(gridContainer);
+    } catch {
+      // Best-effort grid cleanup on closed resource release.
+    }
     lastDetailRenderSignature = '';
     lastCodexSignature = '';
     currentCodex = null;
@@ -5473,17 +5512,38 @@ export function mountCodexModal(
       invalidateCardGeometryCache();
     }
     if (lastCodexSignature === '' || codexChanged) {
-      const prevSig = lastCodexSignature;
       lastCodexSignature = nextSig;
       try {
         renderCodexView();
       } catch (err) {
+        // R69-B9E ([R159-6][P1]): Never restore stale prevSig after partial DOM wipe; always invalidate signature & scrub half-built DOM
+        lastCodexSignature = '';
+        lastDetailRenderSignature = '';
+        cancelPortraitBatchRaf(true);
+        cancelDetailScrollRaf();
         if (wasClosed) {
           openState = false;
           previouslyFocused = null;
-          lastCodexSignature = prevSig;
-          cancelPortraitBatchRaf();
-          cancelDetailScrollRaf();
+          currentCodex = null;
+          renderedCardButtons = [];
+          invalidateCardGeometryCache();
+          // Core [R157-3][P1]: open() canceled the idle release timer before renderCodexView(), so a
+          // mid-render failure from closed state must immediately zero & release all cached/detail canvases.
+          try {
+            releaseClosedResources();
+          } catch {
+            // Best-effort closed canvas & DOM cleanup on open rollback.
+          }
+          try {
+            clearChildrenSafe(gridContainer);
+          } catch {
+            // Best-effort DOM cleanup on open rollback.
+          }
+          try {
+            clearChildrenSafe(detailPane);
+          } catch {
+            // Best-effort detail cleanup on open rollback.
+          }
           try {
             backdrop.hidden = true;
           } catch {
@@ -5523,6 +5583,11 @@ export function mountCodexModal(
       return;
     }
     if (!openState) {
+      // R69-B9G ([R161-10]): Same CodexView reference already queued for active prewarm
+      // short-circuits in O(1) without re-normalizing all entries every frame.
+      if (prewarmJob !== null && codex === prewarmSourceCodex) {
+        return;
+      }
       if (readPropStrict(codex, 'entries') === SAFE_PROP_THREW) {
         cancelPrewarm();
         cancelPortraitBatchRaf(true);
@@ -5561,7 +5626,15 @@ export function mountCodexModal(
     const nextSig = computeCodexSignature(safeCodex);
     if (pruned || nextSig !== lastCodexSignature) {
       lastCodexSignature = nextSig;
-      renderCodexView();
+      try {
+        renderCodexView();
+      } catch (err) {
+        lastCodexSignature = '';
+        lastDetailRenderSignature = '';
+        cancelPortraitBatchRaf(true);
+        cancelDetailScrollRaf();
+        throw err;
+      }
     }
   }
 

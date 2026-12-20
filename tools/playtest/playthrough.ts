@@ -2610,10 +2610,11 @@ export function validateRunPerfBudget(
     !isFiniteNonNeg(lt.gameplayMaxMs) ||
     !isFiniteNonNeg(lt.gameplayTotalMs) ||
     (lt.gameplayCount === 0 && (lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0)) ||
-    (lt.gameplayCount > 0 && (lt.gameplayMaxMs <= 0 || lt.gameplayTotalMs < lt.gameplayMaxMs))
+    (lt.gameplayCount > 0 && (lt.gameplayMaxMs <= 0 || lt.gameplayTotalMs < lt.gameplayMaxMs)) ||
+    (Array.isArray(lt.gameplayEvents) && lt.gameplayEvents.length > lt.gameplayCount)
   ) {
     errors.push(
-      `${run.runLabel}: invalid gameplay LongTask metrics (gameplayCount=${String(lt.gameplayCount)}, max=${String(lt.gameplayMaxMs)}ms, total=${String(lt.gameplayTotalMs)}ms)`,
+      `${run.runLabel}: invalid gameplay LongTask metrics (gameplayCount=${String(lt.gameplayCount)}, max=${String(lt.gameplayMaxMs)}ms, total=${String(lt.gameplayTotalMs)}ms, events=${String(lt.gameplayEvents?.length ?? 0)})`,
     );
   } else if (lt.gameplayCount > 0) {
     errors.push(
@@ -2667,6 +2668,29 @@ export function validateRunPerfBudget(
       errors.push(
         `${run.runLabel}: invalid framePacing metrics (p95=${String(fp.p95Ms)}ms, p99=${String(fp.p99Ms)}ms, over20=${String(fp.over20ms)}, over33=${String(fp.over33ms)}, over50=${String(fp.over50ms)}, dropped=${String(fp.droppedFramesVsMedian)}, excess=${String(fp.maxExcessOverMedianMs)}ms, bootFrames=${String(fp.bootFrames)}, bootMax=${String(fp.bootMaxFrameMs)}ms)`,
       );
+    } else if (
+      Number.isFinite(fp.maxFrameMs) &&
+      fp.maxFrameMs >= 0 &&
+      (fp.medianMs > fp.p95Ms + 0.05 ||
+        fp.p95Ms > fp.p99Ms + 0.05 ||
+        fp.p99Ms > fp.maxFrameMs + 0.05 ||
+        fp.over50ms > fp.over33ms ||
+        fp.over33ms > fp.over20ms ||
+        fp.over20ms > fp.totalFrames ||
+        fp.droppedFramesVsMedian > fp.totalFrames ||
+        (fp.over50ms > 0 && fp.maxFrameMs < 49.99) ||
+        (fp.maxFrameMs > 50.01 && fp.over50ms === 0) ||
+        (fp.over33ms > 0 && fp.maxFrameMs < 33.29) ||
+        (fp.maxFrameMs > 33.31 && fp.over33ms === 0) ||
+        (fp.over20ms > 0 && fp.maxFrameMs < 19.99) ||
+        (fp.maxFrameMs > 20.01 && fp.over20ms === 0) ||
+        (fp.maxFrameMs > fp.medianMs * 1.5 + 0.05 && fp.droppedFramesVsMedian === 0) ||
+        Math.abs(fp.maxExcessOverMedianMs - Math.max(0, fp.maxFrameMs - fp.medianMs)) > 0.1 ||
+        (Array.isArray(fp.slowFramesOver50ms) && fp.slowFramesOver50ms.length > fp.over50ms))
+    ) {
+      errors.push(
+        `${run.runLabel}: inconsistent framePacing quantiles/buckets (median=${fp.medianMs}ms, p95=${fp.p95Ms}ms, p99=${fp.p99Ms}ms, max=${fp.maxFrameMs}ms, excess=${fp.maxExcessOverMedianMs}ms, over20=${fp.over20ms}, over33=${fp.over33ms}, over50=${fp.over50ms}, slowEvents=${fp.slowFramesOver50ms?.length ?? 0}, dropped=${fp.droppedFramesVsMedian}, total=${fp.totalFrames})`,
+      );
     }
     const measuredLowHz = isLowHzFramePacing(fp);
     if (requireCanonical60Hz && measuredLowHz) {
@@ -2703,6 +2727,7 @@ export function validateRunPerfBudget(
       ['preReload', reloadSegments.preReload],
       ['postReload', reloadSegments.postReload],
     ];
+    let bothSegmentsMeasured = true;
     for (const [segName, seg] of segments) {
       const segLabel = `${run.runLabel}/${segName}`;
       const segResolvedHz = resolveEffectiveMeasuredHz(seg);
@@ -2715,6 +2740,7 @@ export function validateRunPerfBudget(
         seg.effectiveHz <= 0 ||
         segResolvedHz <= 0;
       if (unmeasured) {
+        bothSegmentsMeasured = false;
         errors.push(
           `${segLabel}: unmeasured reload segment (frames=${seg.frames}, medianMs=${seg.medianMs}ms, effectiveHz=${seg.effectiveHz}Hz)`,
         );
@@ -2742,6 +2768,21 @@ export function validateRunPerfBudget(
         ) {
           errors.push(
             `${segLabel}: invalid reload segment metrics (p95=${String(seg.p95Ms)}ms, p99=${String(seg.p99Ms)}ms, over50ms=${String(seg.over50ms)}, dropped=${String(seg.droppedFramesVsMedian)}, bootMax=${String(seg.bootMaxFrameMs)}ms, bootLT=${String(seg.bootLongTasks)})`,
+          );
+        } else if (
+          Number.isFinite(seg.maxFrameMs) &&
+          seg.maxFrameMs >= 0 &&
+          (seg.medianMs > seg.p95Ms + 0.05 ||
+            seg.p95Ms > seg.p99Ms + 0.05 ||
+            seg.p99Ms > seg.maxFrameMs + 0.05 ||
+            seg.over50ms > seg.frames ||
+            seg.droppedFramesVsMedian > seg.frames ||
+            (seg.over50ms > 0 && seg.maxFrameMs < 49.99) ||
+            (seg.maxFrameMs > 50.01 && seg.over50ms === 0) ||
+            (seg.maxFrameMs > seg.medianMs * 1.5 + 0.05 && seg.droppedFramesVsMedian === 0))
+        ) {
+          errors.push(
+            `${segLabel}: inconsistent reload segment quantiles/buckets (median=${seg.medianMs}ms, p95=${seg.p95Ms}ms, p99=${seg.p99Ms}ms, max=${seg.maxFrameMs}ms, over50=${seg.over50ms}, dropped=${seg.droppedFramesVsMedian}, frames=${seg.frames})`,
           );
         }
         const segBelowCanonical = isLowHzFramePacing(seg);
@@ -2773,6 +2814,35 @@ export function validateRunPerfBudget(
             `${segLabel}: had ${seg.over50ms} gameplay frame(s) > 50ms at ${segResolvedHz}Hz (max=${seg.maxFrameMs}ms)`,
           );
         }
+      }
+    }
+    if (!fpUnmeasured && bothSegmentsMeasured) {
+      const pre = reloadSegments.preReload;
+      const post = reloadSegments.postReload;
+      const segFramesSum = pre.frames + post.frames;
+      const segMax =
+        Number.isFinite(pre.maxFrameMs) && Number.isFinite(post.maxFrameMs)
+          ? Math.max(pre.maxFrameMs, post.maxFrameMs)
+          : Number.NaN;
+      const framesMismatch = segFramesSum !== fp.totalFrames;
+      const maxMismatch =
+        Number.isFinite(fp.maxFrameMs) &&
+        Number.isFinite(segMax) &&
+        Math.abs(segMax - fp.maxFrameMs) > 0.05;
+      const over50Mismatch =
+        isNonNegInt(fp.over50ms) &&
+        isNonNegInt(pre.over50ms) &&
+        isNonNegInt(post.over50ms) &&
+        pre.over50ms + post.over50ms !== fp.over50ms;
+      const ltMismatch =
+        isNonNegInt(lt.gameplayCount) &&
+        isNonNegInt(pre.gameplayLongTasks) &&
+        isNonNegInt(post.gameplayLongTasks) &&
+        pre.gameplayLongTasks + post.gameplayLongTasks !== lt.gameplayCount;
+      if (framesMismatch || maxMismatch || over50Mismatch || ltMismatch) {
+        errors.push(
+          `${run.runLabel}: inconsistent reloadSegments rollup vs framePacing/longTasks (pre+post frames=${segFramesSum} vs totalFrames=${fp.totalFrames}, segMax=${String(segMax)}ms vs fpMax=${String(fp.maxFrameMs)}ms, segOver50=${String(pre.over50ms + post.over50ms)} vs fpOver50=${String(fp.over50ms)}, segLT=${String(pre.gameplayLongTasks + post.gameplayLongTasks)} vs ltCount=${String(lt.gameplayCount)})`,
+        );
       }
     }
   }
@@ -2918,6 +2988,40 @@ export function validateBattleEntries(
       ) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid battle-entry metrics (hudVisibleMs=${String(entry.hudVisibleMs)}, p95=${String(entry.p95FrameMs)}, over20=${String(entry.framesOver20ms)}, over33=${String(entry.framesOver33ms)}, over50=${String(entry.framesOver50ms)}, dropped=${String(entry.droppedFramesVsMedian)}, excess=${String(entry.maxExcessOverMedianMs)}ms)`,
+        );
+      } else if (
+        isNonNegInt(entry.frameCount) &&
+        entry.frameCount > 0 &&
+        Number.isFinite(entry.medianMs) &&
+        entry.medianMs > 0 &&
+        Number.isFinite(entry.maxFrameMs) &&
+        entry.maxFrameMs >= 0 &&
+        (entry.medianMs > entry.p95FrameMs + 0.05 ||
+          entry.p95FrameMs > entry.maxFrameMs + 0.05 ||
+          entry.framesOver50ms > entry.framesOver33ms ||
+          entry.framesOver33ms > entry.framesOver20ms ||
+          entry.framesOver20ms > entry.frameCount ||
+          entry.droppedFramesVsMedian > entry.frameCount ||
+          (entry.framesOver50ms > 0 && entry.maxFrameMs < 49.99) ||
+          (entry.maxFrameMs > 50.01 && entry.framesOver50ms === 0) ||
+          (entry.framesOver33ms > 0 && entry.maxFrameMs < 33.29) ||
+          (entry.maxFrameMs > 33.31 && entry.framesOver33ms === 0) ||
+          (entry.framesOver20ms > 0 && entry.maxFrameMs < 19.99) ||
+          (entry.maxFrameMs > 20.01 && entry.framesOver20ms === 0) ||
+          (entry.maxFrameMs > entry.medianMs * 1.5 + 0.05 && entry.droppedFramesVsMedian === 0) ||
+          Math.abs(entry.maxExcessOverMedianMs - Math.max(0, entry.maxFrameMs - entry.medianMs)) > 0.1)
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had inconsistent battle-entry quantiles/buckets (median=${entry.medianMs}ms, p95=${entry.p95FrameMs}ms, max=${entry.maxFrameMs}ms, excess=${entry.maxExcessOverMedianMs}ms, over20=${entry.framesOver20ms}, over33=${entry.framesOver33ms}, over50=${entry.framesOver50ms}, dropped=${entry.droppedFramesVsMedian}, frames=${entry.frameCount})`,
+        );
+      }
+      if (
+        isFiniteNonNeg(entry.hudVisibleMs) &&
+        isFiniteNonNeg(entry.entranceDurationMs) &&
+        entry.hudVisibleMs > entry.entranceDurationMs + 0.05
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had hudVisibleMs=${entry.hudVisibleMs}ms > entranceDurationMs=${entry.entranceDurationMs}ms`,
         );
       }
       const hasSegmentMedian =

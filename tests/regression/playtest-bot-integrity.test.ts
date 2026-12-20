@@ -1466,7 +1466,11 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
                 expectedTotalMs: 1020,
                 entranceDurationMs: 2580,
                 medianMs: 42.3,
+                p95FrameMs: 44,
                 maxFrameMs: 46,
+                maxExcessOverMedianMs: 3.7,
+                framesOver20ms: 60,
+                framesOver33ms: 60,
                 framesOver50ms: 0,
               }),
               makeBattleEntry({
@@ -1474,7 +1478,11 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
                 expectedTotalMs: 1020,
                 entranceDurationMs: 1080,
                 medianMs: 42.3,
+                p95FrameMs: 42.8,
                 maxFrameMs: 43,
+                maxExcessOverMedianMs: 0.7,
+                framesOver20ms: 60,
+                framesOver33ms: 60,
                 framesOver50ms: 0,
               }),
             ],
@@ -2746,7 +2754,14 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
             runLabel: 'gpu-24hz-jitter',
             motion: 'normal',
             framePacing: { medianMs: 41.7 },
-            battleEntries: [makeEntry({ framesOver50ms: 1, maxFrameMs: 83.6 })],
+            battleEntries: [
+              makeEntry({
+                framesOver50ms: 1,
+                maxFrameMs: 83.6,
+                droppedFramesVsMedian: 1,
+                maxExcessOverMedianMs: 41.9,
+              }),
+            ],
           },
         ],
         'normal',
@@ -7429,10 +7444,17 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       };
       const pooledFp40: FramePacingSummary = {
         ...fp60,
+        totalFrames: 1519,
         effectiveHz: 40,
         medianMs: 25,
+        p95Ms: 26,
+        p99Ms: 28,
+        over20ms: 50,
+        over33ms: 1,
         maxFrameMs: 60,
         over50ms: 1,
+        droppedFramesVsMedian: 1,
+        maxExcessOverMedianMs: 35,
       };
       const pooledPassOnly = validateRunPerfBudget({
         runLabel: 'reload-pooled',

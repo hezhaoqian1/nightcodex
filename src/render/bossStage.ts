@@ -134,37 +134,49 @@ export function resolveBossHudLayout(viewportWidth: number = VIEWPORT.width): Bo
 function hasCanvasDrawCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   if (ctx == null || typeof ctx !== 'object') return false;
   const c = ctx as Record<string, unknown>;
-  return (
-    typeof c['save'] === 'function' &&
-    typeof c['restore'] === 'function' &&
-    typeof c['beginPath'] === 'function' &&
-    typeof c['moveTo'] === 'function' &&
-    typeof c['lineTo'] === 'function' &&
-    typeof c['closePath'] === 'function' &&
-    typeof c['fill'] === 'function' &&
-    typeof c['stroke'] === 'function' &&
-    typeof c['fillRect'] === 'function' &&
-    typeof c['strokeRect'] === 'function'
-  );
+  try {
+    return (
+      typeof c['save'] === 'function' &&
+      typeof c['restore'] === 'function' &&
+      typeof c['beginPath'] === 'function' &&
+      typeof c['moveTo'] === 'function' &&
+      typeof c['lineTo'] === 'function' &&
+      typeof c['closePath'] === 'function' &&
+      typeof c['fill'] === 'function' &&
+      typeof c['stroke'] === 'function' &&
+      typeof c['fillRect'] === 'function' &&
+      typeof c['strokeRect'] === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasCanvasMetricsCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   if (ctx == null || typeof ctx !== 'object') return false;
   const c = ctx as Record<string, unknown>;
-  return (
-    typeof c['save'] === 'function' &&
-    typeof c['restore'] === 'function' &&
-    typeof c['measureText'] === 'function'
-  );
+  try {
+    return (
+      typeof c['save'] === 'function' &&
+      typeof c['restore'] === 'function' &&
+      typeof c['measureText'] === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasEmblemCtx(ctx: CanvasRenderingContext2D): boolean {
-  return (
-    typeof ctx.translate === 'function' &&
-    typeof ctx.scale === 'function' &&
-    typeof ctx.rotate === 'function' &&
-    typeof ctx.arc === 'function'
-  );
+  try {
+    return (
+      typeof ctx.translate === 'function' &&
+      typeof ctx.scale === 'function' &&
+      typeof ctx.rotate === 'function' &&
+      typeof ctx.arc === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 const COUNTER_BY_DEFENDER: Readonly<Record<ElementId, ElementId>> = { metal: 'fire', wood: 'metal', water: 'earth', fire: 'water', earth: 'wood' };
@@ -280,14 +292,18 @@ export const getElementCounterLabel = (el: ElementId): string =>
   (isOwnElement(el) ? COUNTER_LABEL[el] : '惧水');
 export const formatChargeTargetSummary = (row: BattleRow | 'all'): string => (row === 'all' ? '全阵' : row === 'back' ? '后排' : '前排');
 
+const MAX_INTERRUPT_KINDS_SCAN = 16;
+
 export function formatInterruptInstruction(
   kinds: readonly BossInterruptKind[],
   currentElement: ElementId,
   minWeakness?: number,
   hasLivingAdds = true,
 ): string {
-  const safeKinds: readonly BossInterruptKind[] = Array.isArray(kinds) ? kinds : [];
-  if (safeKinds.length === 0) return '打断：按机制反制';
+  const safeKinds = isSafeBossArray(kinds) ? kinds : null;
+  if (safeKinds === null) return '打断：按机制反制';
+  const scanLimit = safeBoundedLength(safeKinds, MAX_INTERRUPT_KINDS_SCAN);
+  if (scanLimit === 0) return '打断：按机制反制';
   const weak = minWeakness !== undefined && Number.isFinite(minWeakness) ? Math.min(5, Math.max(1, Math.floor(minWeakness))) : 2;
   const labels: Readonly<Record<BossInterruptKind, string>> = {
     shield_break: '击破护盾', counter_element: `${safeElementLabel(getCounterElement(currentElement), '水')}行命中`,
@@ -297,17 +313,20 @@ export function formatInterruptInstruction(
     typeof k === 'string' && Object.prototype.hasOwnProperty.call(labels, k);
   let hasNonAddInterrupt = false;
   if (hasLivingAdds === false) {
-    for (let i = 0; i < safeKinds.length; i += 1) {
-      const k = safeKinds[i];
-      if (k !== 'clear_adds' && hasOwnLabel(k)) {
+    for (let i = 0; i < scanLimit; i += 1) {
+      if (!safeBossHasIndex(safeKinds, i)) continue;
+      const k = readBossPropStrict(safeKinds, String(i));
+      if (k !== BOSS_PROP_THREW && k !== 'clear_adds' && hasOwnLabel(k)) {
         hasNonAddInterrupt = true;
         break;
       }
     }
   }
   const clauses: string[] = [];
-  for (let i = 0; i < safeKinds.length; i += 1) {
-    const k = safeKinds[i];
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!safeBossHasIndex(safeKinds, i)) continue;
+    const k = readBossPropStrict(safeKinds, String(i));
+    if (k === BOSS_PROP_THREW) continue;
     if (k === 'clear_adds' && hasLivingAdds === false && hasNonAddInterrupt) continue;
     const t = hasOwnLabel(k) ? labels[k] : undefined;
     if (t !== undefined && !clauses.includes(t)) clauses.push(t);
@@ -419,8 +438,14 @@ const envelopeAlpha = (age: number, dur: number, inMs: number, outStart: number)
   const t = clamp((age - outStart) / Math.max(1, dur - outStart), 0, 1);
   return clamp(1 - (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 * 0.5), 0, 1);
 };
-const hasBasicCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D =>
-  hasCanvasDrawCtx(ctx) && typeof ctx.fillText === 'function';
+const hasBasicCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D => {
+  if (!hasCanvasDrawCtx(ctx)) return false;
+  try {
+    return typeof ctx.fillText === 'function';
+  } catch {
+    return false;
+  }
+};
 const hasOverlayCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D =>
   hasBasicCanvasContext(ctx) && hasEmblemCtx(ctx);
 function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
@@ -485,9 +510,12 @@ const clampBannerCenterY = (pos: number, halfH: number, minTopY: number, maxBotY
 const resolveBannerSafeBottomY = (h: number, halfH: number): number =>
   Math.max(BOSS_HUD_SAFE_TOP_Y + halfH * 2, resolveBattleBannerBottomY(h));
 
+const MAX_BOSS_TEXT_CACHE_LEN = 128;
+
 function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fontPx: number): number {
   if (text.length === 0) return 0;
-  let cache = WIDTH_CACHE.get(ctx);
+  const cacheableText = text.length <= MAX_BOSS_TEXT_CACHE_LEN;
+  let cache = cacheableText ? WIDTH_CACHE.get(ctx) : undefined;
   if (cache !== undefined) {
     const fontMap = cache.byFont.get(font);
     if (fontMap !== undefined) {
@@ -528,6 +556,10 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     let u = 0; for (let i = 0; i < text.length; i += 1) u += text.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
     return Math.ceil(u * Math.max(VIEWPORT.minFontPx, fontPx));
   }
+  const ceiled = Math.ceil(width);
+  if (!cacheableText) {
+    return ceiled;
+  }
   if (cache === undefined) {
     cache = { byFont: new Map(), size: 0 };
     WIDTH_CACHE.set(ctx, cache);
@@ -547,7 +579,6 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     targetMap = new Map();
     cache.byFont.set(font, targetMap);
   }
-  const ceiled = Math.ceil(width);
   if (!targetMap.has(text)) {
     cache.size += 1;
   }
@@ -771,7 +802,8 @@ function truncateToWidthCached(
   if (!Number.isFinite(maxW) || maxW <= 0 || text.length === 0) return EMPTY_TRUNC;
   const limit = Math.floor(maxW);
   if (limit <= 0) return EMPTY_TRUNC;
-  let entry = TRUNC_CACHE.get(ctx);
+  const cacheableText = text.length <= MAX_BOSS_TEXT_CACHE_LEN;
+  let entry = cacheableText ? TRUNC_CACHE.get(ctx) : undefined;
   if (entry !== undefined && entry.font === font && entry.src === text && entry.maxW === limit) {
     return entry;
   }
@@ -782,8 +814,9 @@ function truncateToWidthCached(
   if (ellW <= limit) {
     bestText = ellipsis;
     bestW = ellW;
+    // Cap binary search prefix on oversized inputs so O(log N) never allocates huge slices.
     let lo = 0;
-    let hi = text.length - 1;
+    let hi = Math.min(text.length - 1, MAX_BOSS_TEXT_CACHE_LEN * 2);
     while (lo <= hi) {
       const origMid = (lo + hi) >> 1;
       let end = origMid;
@@ -801,6 +834,9 @@ function truncateToWidthCached(
         hi = origMid - 1;
       }
     }
+  }
+  if (!cacheableText) {
+    return { text: bestText, width: bestW };
   }
   if (entry === undefined) {
     entry = { font, src: text, maxW: limit, text: bestText, width: bestW };
@@ -1042,10 +1078,11 @@ export function drawBossHudBar(
     drawText(ctx, FONT_SERIF_12, phaseSealText, sealX + PHASE_SEAL_SIZE * 0.5, sealY + PHASE_SEAL_SIZE * 0.5 + 0.5, isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.textSecondary) : PALETTE.textOnAmber, 'center', 0, PHASE_SEAL_SIZE - 4);
 
     const row1Y = y + 16; const leftBase = x + 56; const contentRight = x + w - 12;
-    const rawElement = view.element;
+    const rawElement = safeBossProp<BossStageHudView['element']>(view, 'element', 'water');
     const safeHudEl = normalizeElement(rawElement, 'water');
     if (hasEmblemCtx(ctx)) {
-      drawClanEmblem(ctx, normalizeClan(view.clan, 'corrode'), leftBase + 8, row1Y, 16);
+      const rawClan = safeBossProp<BossStageHudView['clan']>(view, 'clan', 'corrode');
+      drawClanEmblem(ctx, normalizeClan(rawClan, 'corrode'), leftBase + 8, row1Y, 16);
       drawElementEmblem(ctx, safeHudEl, leftBase + 30, row1Y, 18);
     }
     drawText(ctx, FONT_SANS_12_B, safeElementLabel(rawElement, '水'), leftBase + 43, row1Y + 0.5, isResolved ? PALETTE.textSecondary : safeElementColor(rawElement, PALETTE.textPrimary), 'left', 2.0, 18);
@@ -1086,12 +1123,22 @@ export function drawBossHudBar(
             const st = safeBossProp<unknown>(rawStatuses, String(i), null);
             if (!isSafeBossRecord(st)) continue;
             const stObj = st as unknown as NonNullable<BossStageHudView['statuses']>[number];
-            const rawStacks = stObj.stacks;
+            let rawStacks: unknown;
+            try {
+              rawStacks = stObj.stacks;
+            } catch (err) {
+              // R69-B9E ([R159-2]): Fail closed if st was revoked mid-read; rethrow live throwing getters to preserve AUD-12A-4 finally cleanup contract
+              if (!isSafeBossRecord(st)) continue;
+              throw err;
+            }
             if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
             const stacks = Math.floor(rawStacks);
             if (stacks <= 0) continue;
-            const id = trimStr(stObj.id);
-            const label = resolveStatusPillLabelFromRaw(stObj.label, id);
+            const id = trimStr(safeBossProp<string | undefined>(stObj, 'id', ''));
+            const label = resolveStatusPillLabelFromRaw(
+              safeBossProp<string | undefined>(stObj, 'label', undefined),
+              id,
+            );
             if (label.length === 0) continue;
             STATUS_SNAP_IDS[snapCount] = id;
             STATUS_SNAP_LABELS[snapCount] = label;
@@ -1245,10 +1292,14 @@ export function drawBossHudBar(
     ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(barX, barY, barW, barH);
 
     const hpPx = displayHp > 0 ? Math.max(1, Math.round(barW * clamp(displayHp / maxHp, 0, 1))) : 0;
-    if (!reducedMotion && !isPacted && trail != null && Number.isFinite(trail.hp) && trail.hp > displayHp && rawMaxHp > 0) {
-      const trailPx = Math.min(barW, Math.max(displayHp < maxHp ? hpPx + 1 : hpPx, Math.round(barW * clamp(trail.hp / maxHp, 0, 1))));
+    const safeTrail = isSafeBossRecord(trail) ? trail : null;
+    const rawTrailHp = safeTrail !== null ? safeBossProp<unknown>(safeTrail, 'hp', undefined) : undefined;
+    const safeTrailHp = typeof rawTrailHp === 'number' && Number.isFinite(rawTrailHp) ? rawTrailHp : null;
+    if (!reducedMotion && !isPacted && safeTrailHp !== null && safeTrailHp > displayHp && rawMaxHp > 0) {
+      const trailPx = Math.min(barW, Math.max(displayHp < maxHp ? hpPx + 1 : hpPx, Math.round(barW * clamp(safeTrailHp / maxHp, 0, 1))));
       if (trailPx > hpPx) {
-        ctx.fillStyle = trail.tone === 'corrode' ? PALETTE.jadeBright : PALETTE.textPrimary;
+        const safeTrailTone = safeBossProp<unknown>(safeTrail, 'tone', 'hit');
+        ctx.fillStyle = safeTrailTone === 'corrode' ? PALETTE.jadeBright : PALETTE.textPrimary;
         ctx.fillRect(barX + hpPx, barY, trailPx - hpPx, barH);
       }
     }
@@ -1431,9 +1482,9 @@ function drawBossChargeStrip(
 
     const maxPillW = Math.max(88, Math.min(280, Math.floor(sw * 0.45)));
     const rawIntW = measurePx(ctx, FONT_SANS_12_B, strCache.intT, 12);
-    const pierceW = charge.pierceShield === true ? measurePx(ctx, FONT_SANS_12_B, '穿盾', 12) + 12 : 0;
-    const backSnipeW = charge.targetRow === 'back' ? measurePx(ctx, FONT_SANS_12_B, '后排狙击', 12) + 12 : 0;
-    const suppressTgtPreview = charge.targetRow === 'back' && strCache.tgtT === '后排';
+    const pierceW = safeBossProp<unknown>(charge, 'pierceShield', false) === true ? measurePx(ctx, FONT_SANS_12_B, '穿盾', 12) + 12 : 0;
+    const backSnipeW = powTgtRow === 'back' ? measurePx(ctx, FONT_SANS_12_B, '后排狙击', 12) + 12 : 0;
+    const suppressTgtPreview = powTgtRow === 'back' && strCache.tgtT === '后排';
     const preTgtW = !suppressTgtPreview && strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
     const preChgW = measurePx(ctx, FONT_SANS_13_B, strCache.chgL, 13);
     const preLeftNeeded =
@@ -1466,7 +1517,7 @@ function drawBossChargeStrip(
     drawPill(ctx, pillX, sy + Math.round((sh - 20) * 0.5), pillW, 20, PALETTE.amberBright, PALETTE.inkDeep, intText, PALETTE.textOnAmber, FONT_SANS_12_B, false);
 
     const leftLimit = pillX - 8; let cx = sx + 14;
-    if (cx + 18 <= leftLimit) { if (hasEmblemCtx(ctx)) drawElementEmblem(ctx, normalizeElement(charge.element, 'water'), cx + 8, cy, 16); cx += 22; }
+    if (cx + 18 <= leftLimit) { if (hasEmblemCtx(ctx)) drawElementEmblem(ctx, normalizeElement(safeBossProp<BossStageHudView['element']>(charge, 'element', 'water'), 'water'), cx + 8, cy, 16); cx += 22; }
     if (pierceW > 0 && cx + pierceW + 6 + CHARGE_MIN_HEADLINE_RESERVE <= leftLimit) {
       drawPill(ctx, cx, cy - 9, pierceW, 18, PALETTE.dangerCoral, PALETTE.inkDeep, '穿盾', PALETTE.textOnAmber, FONT_SANS_12_B, false);
       cx += pierceW + 6;
@@ -3073,7 +3124,7 @@ function getBossCeremonyWarmupChunks(): readonly string[] {
     return cachedBossCeremonyWarmupChunks;
   }
   const parts: string[] = [
-    '五行转相改惧金木水火土阶段一二三连破召蓄力打断成功反噬自伤易伤绝技倾泻增援入阵镇守伏诛归契破晓归亭古庭解封穿盾后排狙击全阵气血护盾虚弱激怒敌意已结契已伏诛→·：（）',
+    '五行转相改惧金木水火土阶段一二三连破召蓄力打断成功反噬自伤易伤绝技倾泻增援入阵镇守伏诛归契破晓归亭古庭解封穿盾后排狙击全阵气血护盾虚弱激怒敌意已结契已伏诛净异→·：（）',
     '⚠「」剩余回合中本释放对主战预计伤前任击命中施加封能清除卫至≥或按机制已有层再触发期即◎ⅠⅡⅢ×…0123456789/%+-()蚀印鸣响烬苔淤烛速度队获赠遗物兽承领克',
     FALLBACK_ENTRY.bossName,
     FALLBACK_ENTRY.bossTitle,
@@ -3695,6 +3746,49 @@ const PREWARM_WIDTH_ENTRIES: readonly PrewarmWidthEntry[] = [
   { font: FONT_MONO_12, fontPx: 12, text: '30%' },
   { font: FONT_MONO_12, fontPx: 12, text: '70%' },
   { font: FONT_MONO_12, fontPx: 12, text: '45%' },
+  // All 5 bosses Phase 2/3 ceremony card titles, cleanse detail tags, summons, element shifts, interrupts & defeat headlines
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅱ · 浊渊唤潮' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅱ · 开窑焚火' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅱ · 焦瘴合围' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅱ · 赤炉焚渊' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅲ · 终夜融炉' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '连破二/三阶 · 终夜融炉' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅱ · 浊潮返噬' },
+  { font: FONT_SERIF_24, fontPx: 24, text: 'Ⅲ · 终夜归瘴' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '连破二/三阶 · 终夜归瘴' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '终夜伏诛 · 破晓归亭' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '终夜归契 · 破晓归亭' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '镇守伏诛 · 古庭解封' },
+  { font: FONT_SERIF_24, fontPx: 24, text: '镇守归契 · 古庭解封' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +84 · 速度 +1 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +22 · 速度 +9 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +58 · 速度 +1 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +40 · 速度 +7 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +36 · 速度 +2 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +76 · 速度 +9 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +40 · 速度 +2 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +24 · 速度 +2 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '护盾 +64 · 速度 +4 · 净异留虚弱' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '增援入阵 · 淤蚀兽' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '增援入阵 · 苔蚀兽' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '增援入阵 · 烛烬兽' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 土→火（改惧水）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 金→火（改惧水）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 火→土（改惧木）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 金→火→土（改惧木）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 火→水（改惧土）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 水→木（改惧金）' },
+  { font: FONT_SANS_14_B, fontPx: 14, text: '五行转相 · 火→水→木（改惧金）' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「渊潮覆坛」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「窑烬焚坛」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「赤瘴狙阵」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「焦瘴覆阵」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「熔铜镇压」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「焚渊赤炉」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「破晓熔灾」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「双瘴狙渊」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「冥渊覆潮」蓄力已破' },
+  { font: FONT_SANS_13_B, fontPx: 13, text: '「破晓毒渊」蓄力已破' },
 ];
 
 const PREWARM_SLICE0_HUD_INDICES: readonly number[] = [0, 8, 9];
@@ -3736,20 +3830,22 @@ function prewarmBossHudViewMetrics(ctx: CanvasRenderingContext2D, view: BossStag
       measurePx(ctx, FONT_SANS_12_B, `激怒×${enrage}`, 12);
     }
     const rawPrewarmStatuses = view.statuses;
-    const prewarmStatusLimit = Array.isArray(rawPrewarmStatuses)
+    const prewarmStatusLimit = isSafeBossArray(rawPrewarmStatuses)
       ? safeBoundedLength(rawPrewarmStatuses, MAX_BOSS_STATUSES)
       : 0;
-    if (prewarmStatusLimit > 0 && Array.isArray(rawPrewarmStatuses)) {
+    if (prewarmStatusLimit > 0 && isSafeBossArray(rawPrewarmStatuses)) {
       for (let i = 0; i < prewarmStatusLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(rawPrewarmStatuses, i)) continue;
-        const st = rawPrewarmStatuses[i];
-        if (!st || typeof st !== 'object') continue;
-        const rawStacks = st.stacks;
-        if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
+        if (!safeBossHasIndex(rawPrewarmStatuses, i)) continue;
+        const st = readBossPropStrict(rawPrewarmStatuses, String(i));
+        if (st === BOSS_PROP_THREW || !isSafeBossRecord(st)) continue;
+        const rawStacks = readBossPropStrict(st, 'stacks');
+        if (rawStacks === BOSS_PROP_THREW || typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
         const stacks = Math.floor(rawStacks);
         if (stacks <= 0) continue;
-        const id = trimStr(st.id);
-        const label = resolveStatusPillLabelFromRaw(st.label, id);
+        const rawId = readBossPropStrict(st, 'id');
+        const rawLabel = readBossPropStrict(st, 'label');
+        const id = trimStr(rawId === BOSS_PROP_THREW ? undefined : rawId);
+        const label = resolveStatusPillLabelFromRaw(rawLabel === BOSS_PROP_THREW ? undefined : rawLabel, id);
         if (label.length > 0) {
           measurePx(ctx, FONT_SANS_12_B, `${label}×${stacks}`, 12);
         }
@@ -3767,14 +3863,14 @@ function prewarmBossHudViewMetrics(ctx: CanvasRenderingContext2D, view: BossStag
   if (!isResolved) measurePx(ctx, FONT_MONO_12, `敌意 ${host}`, 12);
 
   const rawPrewarmThresholds = view.phaseThresholdsBp;
-  const prewarmThresholdLimit = Array.isArray(rawPrewarmThresholds)
+  const prewarmThresholdLimit = isSafeBossArray(rawPrewarmThresholds)
     ? safeBoundedLength(rawPrewarmThresholds, MAX_BOSS_PHASE_THRESHOLDS)
     : 0;
-  if (prewarmThresholdLimit > 0 && Array.isArray(rawPrewarmThresholds)) {
+  if (prewarmThresholdLimit > 0 && isSafeBossArray(rawPrewarmThresholds)) {
     for (let i = 0; i < prewarmThresholdLimit; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(rawPrewarmThresholds, i)) continue;
-      const bp = rawPrewarmThresholds[i];
-      if (bp === undefined || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
+      if (!safeBossHasIndex(rawPrewarmThresholds, i)) continue;
+      const bp = readBossPropStrict(rawPrewarmThresholds, String(i));
+      if (bp === BOSS_PROP_THREW || typeof bp !== 'number' || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
       const pct = Math.round(bp / 100);
       const pctText = pct >= 0 && pct <= 100 ? PCT_LABELS[pct]! : `${pct}%`;
       measurePx(ctx, FONT_MONO_12, pctText, 12);
@@ -3914,8 +4010,32 @@ const WARM_PHASE2_ARG = {
   viewportHeight: VIEWPORT.height as number,
   seed: 4,
 };
+const WARM_BRAZIER_PHASE2_ARG = {
+  fromPhase: 1 as const,
+  toPhase: 2 as const,
+  phaseTitle: '赤炉焚渊',
+  detailTag: '护盾 +40 · 速度 +7 · 净异留虚弱',
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  viewportWidth: VIEWPORT.width as number,
+  viewportHeight: VIEWPORT.height as number,
+  seed: 6,
+};
+const WARM_BRAZIER_PHASE3_ARG = {
+  fromPhase: 2 as const,
+  toPhase: 3 as const,
+  phaseTitle: '终夜融炉',
+  detailTag: '护盾 +36 · 速度 +2 · 净异留虚弱',
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  viewportWidth: VIEWPORT.width as number,
+  viewportHeight: VIEWPORT.height as number,
+  seed: 7,
+};
 const WARM_SUMMON_ARG = {
   speciesName: '苔蚀兽',
+  slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+} as const;
+const WARM_BRAZIER_SUMMON_ARG = {
+  speciesName: '烛烬兽',
   slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
 } as const;
 const WARM_SHIFT1_ARG = {
@@ -3930,6 +4050,18 @@ const WARM_SHIFT2_ARG = {
   bossPos: BATTLE_STAGE_SLOTS.foeFront,
   seed: 5,
 } as const;
+const WARM_BRAZIER_SHIFT1_ARG = {
+  fromElement: 'metal' as const,
+  toElement: 'fire' as const,
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  seed: 8,
+} as const;
+const WARM_BRAZIER_SHIFT2_ARG = {
+  fromElement: 'fire' as const,
+  toElement: 'earth' as const,
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  seed: 9,
+} as const;
 const WARM_INTERRUPT_ARG = {
   ultimateName: '破晓毒渊',
   selfDamage: 12,
@@ -3937,11 +4069,27 @@ const WARM_INTERRUPT_ARG = {
   bossPos: BATTLE_STAGE_SLOTS.foeFront,
   seed: 2,
 } as const;
+const WARM_BRAZIER_INTERRUPT_ARG = {
+  ultimateName: '熔铜镇压',
+  selfDamage: 14,
+  vulnerableApplied: 1,
+  bossPos: BATTLE_STAGE_SLOTS.foeFront,
+  seed: 10,
+} as const;
 const WARM_UNLEASH_ARG = {
   archetypeId: 'f5_abyss_fume' as const,
   ultimateId: 'abyss_fume_cataclysm' as const,
   element: 'wood' as const,
   totalDamage: 38,
+  targetsHit: 3,
+  targetRow: 'all' as const,
+} as const;
+const WARM_BRAZIER_UNLEASH_ARG = {
+  archetypeId: 'f5_warden_brazier' as const,
+  ultimateId: 'brazier_cataclysm' as const,
+  phase: 2 as const,
+  element: 'fire' as const,
+  totalDamage: 42,
   targetsHit: 3,
   targetRow: 'all' as const,
 } as const;
@@ -4036,7 +4184,7 @@ export function prewarmBossStageGraphics(
       }
       const warmBossDir = reusableWarmBossDir;
       try {
-        // Pass 1: phase plaque, coalesced phase, summon arrival, chained element shift, interrupt, unleash
+        // Pass 1a: f5_abyss_fume phase plaque, coalesced phase, summon arrival, chained fire->water->wood shift, interrupt, unleash
         WARM_PHASE1_ARG.viewportWidth = w;
         WARM_PHASE1_ARG.viewportHeight = h;
         WARM_PHASE2_ARG.viewportWidth = w;
@@ -4050,6 +4198,28 @@ export function prewarmBossStageGraphics(
         warmBossDir.triggerElementShift(WARM_SHIFT2_ARG);
         warmBossDir.triggerChargeInterrupt(WARM_INTERRUPT_ARG);
         warmBossDir.triggerUltimateUnleashed(WARM_UNLEASH_ARG);
+        warmBossDir.update(60);
+        warmBossDir.drawOverlay(ctx, w, h);
+
+        // Pass 1b: f5_warden_brazier Phase 2 & 3 ceremonies (赤炉焚渊 + 净异留虚弱 + 烛烬兽 + metal->fire / fire->earth + 熔铜镇压)
+        WARM_BRAZIER_PHASE2_ARG.viewportWidth = w;
+        WARM_BRAZIER_PHASE2_ARG.viewportHeight = h;
+        warmBossDir.reset();
+        warmBossDir.beginStep();
+        warmBossDir.triggerPhaseChange(WARM_BRAZIER_PHASE2_ARG);
+        warmBossDir.triggerSummonArrival(WARM_BRAZIER_SUMMON_ARG);
+        warmBossDir.triggerElementShift(WARM_BRAZIER_SHIFT1_ARG);
+        warmBossDir.triggerChargeInterrupt(WARM_BRAZIER_INTERRUPT_ARG);
+        warmBossDir.triggerUltimateUnleashed(WARM_BRAZIER_UNLEASH_ARG);
+        warmBossDir.update(60);
+        warmBossDir.drawOverlay(ctx, w, h);
+
+        WARM_BRAZIER_PHASE3_ARG.viewportWidth = w;
+        WARM_BRAZIER_PHASE3_ARG.viewportHeight = h;
+        warmBossDir.reset();
+        warmBossDir.beginStep();
+        warmBossDir.triggerPhaseChange(WARM_BRAZIER_PHASE3_ARG);
+        warmBossDir.triggerElementShift(WARM_BRAZIER_SHIFT2_ARG);
         warmBossDir.update(60);
         warmBossDir.drawOverlay(ctx, w, h);
 

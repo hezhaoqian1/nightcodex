@@ -2867,6 +2867,19 @@
   color: var(--nc-text-primary);
 }
 
+/* R69-B9G ([R161-1] & Core [R156-Play-1] / @mon-qa Commit R61): Wrap ultra-long >=32-char condition pills (e.g. element-unreachable warnings) onto a full-width readable row inside .nc-binding-bottom so zero critical warning text truncates or overflows (+78px -> 0px) while keeping all normal <=31-char pills single-row */
+.nc-binding-bar > .nc-binding-bottom:has(> .nc-condition-pill.nc-condition-pill--long:not([hidden])) {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+
+.nc-binding-bar > .nc-binding-bottom > .nc-condition-pill.nc-condition-pill--long:not([hidden]) {
+  flex: 1 1 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
 .nc-pact-hint-strip {
   display: block;
   min-width: 0;
@@ -5136,6 +5149,7 @@
   -webkit-mask-image: none;
   mask-image: none;
   padding-bottom: 30px;
+  scroll-padding-block: 10px;
 }
 
 .nc-codex-grid-wrap::after {
@@ -5165,6 +5179,11 @@
 /* R69-B8U (16781 R135 Top #3 / R136 Top #1): Crisp 42px solid-bottom curtain + explicit cue on Codex left species grid eliminating unknown-card bottom half-glyph hard-cut while preserving R69-B8G/B8J contracts */
 .nc-codex-modal .nc-codex-grid-wrap > .nc-codex-grid-pane {
   padding-bottom: 46px;
+}
+
+/* R69-B9G ([R161-7] & Core [R156-Play-1]): Compensate 4px padding on .nc-codex-sections (absorbing undiscovered section -4px outline margin) so both .nc-codex-sections & .nc-codex-grid-pane have 0px horizontal overflow and preserve exact 46px effective bottom clearance */
+.nc-codex-modal .nc-codex-grid-wrap > .nc-codex-grid-pane:has(> .nc-codex-sections) {
+  padding: 8px 10px 42px;
 }
 
 .nc-codex-grid-scroll-cue {
@@ -5254,6 +5273,7 @@
   appearance: none;
   position: relative;
   padding: 8px 4px 9px;
+  scroll-margin-block: 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -6675,6 +6695,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding: 4px;
 }
 
 .nc-codex-section {
@@ -7532,6 +7553,24 @@
 .nc-shrine-num {
   color: var(--nc-amber-bright);
   font-weight: 700;
+}
+
+/* R69-B9H (16781 R144/R145 07-shrine scanability): Soften trailing parenthetical mechanical notes & give upside/downside numeric anchors crisp scannable pill emphasis (WCAG AAA >=7.5:1) */
+.nc-shrine-effect-note {
+  color: var(--nc-text-secondary);
+}
+
+.nc-shrine-card .nc-shrine-effect--upside .nc-shrine-num {
+  padding: 0 3px;
+  border-radius: 2px;
+  background: rgba(242, 197, 124, 0.14);
+}
+
+.nc-shrine-card .nc-shrine-effect--downside .nc-shrine-num {
+  padding: 0 3px;
+  border-radius: 2px;
+  background: rgba(230, 141, 128, 0.18);
+  color: #FFD8D0;
 }
 
 .nc-shrine-card-cta {
@@ -9313,6 +9352,19 @@
   padding: 4px 7px;
 }
 
+/* R69-B9H (@mon-core [R155-Play-1]): High-contrast low-HP / fainted party warning strip on Elite Trial when retreat is locked (WCAG AAA >=10:1 across all 13 vision models) */
+.nc-elite-trial-party-warning {
+  margin: 0;
+  padding: 4px 7px;
+  border-radius: 2px;
+  background: rgba(68, 22, 32, 0.92);
+  border: 1px dashed #F08B7E;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: #FFD8D0;
+  line-height: 1.3;
+}
+
 .nc-elite-trial-options > .nc-elite-trial-option > .nc-elite-trial-downside > .nc-elite-trial-leave-note {
   border: none;
   border-top: 1px solid rgba(101, 123, 168, 0.92);
@@ -10510,6 +10562,20 @@
     padding: 1px 7px;
   }
 
+  /* R69-B9G ([R161-1]): Match (0,3,0) specificity to defeat base (0,2,0) .nc-binding-factors.nc-binding-factors--compact gap: 5px at 720p, reclaiming ~34px on Row 1 for condition pills */
+  .nc-binding-bottom > .nc-binding-factors.nc-binding-factors--compact {
+    gap: 3px;
+  }
+
+  .nc-binding-bottom > .nc-binding-factors.nc-binding-factors--compact > .nc-factor-chip {
+    padding: 1px 5px;
+    letter-spacing: 0;
+  }
+
+  .nc-binding-bottom > .nc-condition-pill {
+    padding: 1px 6px;
+  }
+
   .nc-hud--battle .nc-battle-actions {
     gap: 5px;
   }
@@ -10678,6 +10744,11 @@
     padding-bottom: 4px;
   }
 
+  /* R69-B9E ([R159-8][P2]): Match (0,4,0) specificity over (0,3,0) .nc-party-slot-wrap > .nc-party-slot .nc-slot-status-row so 720p battle 4px bottom clearance actually takes effect */
+  .nc-hud--battle .nc-party-slot-wrap > .nc-party-slot .nc-slot-status-row {
+    padding-bottom: 4px;
+  }
+
   .nc-hud--battle .nc-slot-status-row .nc-status-badge,
   .nc-hud--battle .nc-slot-status-row .nc-switch-badge,
   .nc-hud--battle .nc-slot-status-row .nc-eot-badge {
@@ -10751,6 +10822,23 @@
   /* R69-B9B (16781 R140 Top #2): Snap 720p [T] popover fold cleanly to the 122px inter-section gutter below Intent border (0px Row-4 sliced glyphs at scrollTop=0 while preserving base <=132px clearance & Push #44 unmasked 3px dashed amber border) */
   .nc-binding-bar > .nc-target-popover {
     max-height: 122px;
+  }
+
+  /* R69-B9E (16781 R142 Top #1) + R69-B9H (16781 R145 Top #5): Multi-foe Boss [T] popover keeps locked 129px max-height while tightening padding/gap so .nc-target-pop-boss clears 127px fold cleanly with +5px breathing room (0.0px outer box clip) */
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
+    max-height: 129px;
+    padding: 2px 8px 3px;
+    gap: 1px;
+  }
+
+  /* R69-B9G ([R161-2] & 16781 R144 Top #1): Multi-foe non-Boss [T] popover (04b, scrollH=128px) steps to 130px (clientH=128 === scrollH=128, 0px clip, still <=132px FOE_BACK_SLOTS[0] clearance) */
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss[hidden]) {
+    max-height: 130px;
+  }
+
+  /* R69-B9G ([R161-1]): Keep [T] popover safely clear of FOE_BACK_SLOTS[0] if an ultra-long >=32-char condition wraps .nc-binding-bottom to 2 rows at 720p */
+  .nc-binding-bar:has(> .nc-binding-bottom > .nc-condition-pill.nc-condition-pill--long:not([hidden])) > .nc-target-popover {
+    max-height: 108px;
   }
 
   .nc-target-pop-head {
@@ -10843,6 +10931,19 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  /* R69-B9H (16781 R145 Top #3): When an ultra-long >=32-char condition wraps .nc-binding-bottom to 2 rows (108px [T] cap), collapse --snipe hint to sr-only (+16px reclaimed) so enemy intent damage stays fully readable above the fold */
+  .nc-binding-bar:has(> .nc-binding-bottom > .nc-condition-pill.nc-condition-pill--long:not([hidden])) > .nc-target-popover .nc-target-pop-switch-hint--snipe {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .nc-target-pop-intent {
@@ -13399,6 +13500,30 @@
   .nc-hud--synergies-active .nc-binding-bar > .nc-target-popover {
     max-height: 216px;
   }
+
+  /* R69-B9E (16781 R142 Top #1): Keep 1920x1080 synergy multi-foe Boss [T] popover strictly <=216px FOE_BACK_SLOTS[0] clearance while reclaiming ~6px vertical slack so 族系机制 clears the 214px fold cleanly with 0px glyph slice */
+  .nc-hud--synergies-active .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
+    padding: 4px 10px;
+    gap: 2px;
+  }
+
+  /* R69-B9G ([R161-3] & 16781 R144 Top #2): Extend compact cadence to non-synergy 1080p multi-foe Boss [T] popovers, tighten status chips to keep 3-status Bosses on 1 row, and nudge Row-2+ clan line cleanly below the 214px fold (1.4px peek -> 0.0px) */
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
+    padding: 4px 10px;
+    gap: 2px;
+  }
+
+  .nc-binding-bar > .nc-target-popover > .nc-target-pop-statuses > .nc-target-pop-status-list {
+    gap: 2px 4px;
+  }
+
+  .nc-binding-bar > .nc-target-popover > .nc-target-pop-statuses > .nc-target-pop-status-list > .nc-target-pop-status-item {
+    padding: 0 4px;
+  }
+
+  .nc-hud--synergies-active .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) > .nc-target-pop-clan > .nc-target-pop-clan-line:nth-of-type(n + 2) {
+    margin-top: 3px;
+  }
 }
 
 /* R56-B Polish #2: 1920x1080 single-line explore onboarding strip clearing north corridor doorway */
@@ -15730,6 +15855,78 @@
   }
 }
 
+/* R69-B9G ([R161-4], @mon-qa [QA-Vis-BaseCampRelicDescBottomSliver][P2] & 16781 R144 Top #3): Stabilize BaseCamp loadout detail box height at 1080p (>=1121x900) and 720p (1121..1600 x 700..780, preserving 1121x681 r69-b8s floor) to eliminate +51..+83px hover jumps, Row 4-5 hover-shrink flicker loops, and 4px bottom text slivers */
+@media (min-width: 1121px) and (min-height: 900px) {
+  .nc-basecamp-shell > .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
+    min-height: 112px;
+    justify-content: center;
+  }
+
+  /* R69-B9H (16781 R145 Top #2): Raise 1080p BaseCamp loadout detail floor from 112px -> 126px so hovering 7-line 夜巡竹灯 (124.8px) produces strictly 0.0px vertical jump */
+  .nc-basecamp-backdrop > .nc-basecamp-shell > .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
+    min-height: 126px;
+  }
+}
+
+@media (min-width: 1121px) and (max-width: 1600px) and (min-height: 700px) and (max-height: 780px) {
+  /* R69-B9H (16781 R145 Top #1 / Ugliest #1): Reclaim +14px across squad-col/slots in 720p single-banner returning BaseCamp so all 5 relic chip rows fit full 110px (0px Row-5 clip, 0px scrollbar) above fixed 91px detail box */
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col {
+    padding-top: 2px;
+    gap: 2px;
+  }
+
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-squad-slots {
+    gap: 2px;
+  }
+
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-squad-slots > .nc-basecamp-slot--filled {
+    padding: 1px 8px;
+  }
+
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-embark-bar {
+    padding: 3px 0;
+  }
+
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
+    height: 91px;
+    min-height: 91px;
+    max-height: 91px;
+    flex: 0 0 91px;
+    margin-top: 0;
+    padding: 2px 6px;
+    line-height: 1.17;
+    gap: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 4px;
+  }
+
+  .nc-basecamp-shell > .nc-basecamp-harvest[hidden] ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
+    height: 92px;
+    min-height: 92px;
+    max-height: 92px;
+    flex: 0 0 92px;
+    padding: 2px 6px;
+    line-height: 1.17;
+    gap: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    justify-content: flex-start;
+  }
+
+  .nc-basecamp-shell > .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide:not([hidden]) ~ .nc-basecamp-body > .nc-basecamp-squad-col > .nc-basecamp-loadout-section > .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
+    height: 70px;
+    min-height: 70px;
+    max-height: 70px;
+    flex: 0 0 70px;
+    padding: 2px 6px;
+    line-height: 1.17;
+    gap: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
 /* Base Camp Responsive Proportions: 1024x640 Compact Viewport */
 @media (max-width: 1120px), (max-height: 680px) {
   .nc-basecamp-backdrop {
@@ -16445,6 +16642,11 @@
     letter-spacing: 0;
   }
 
+  /* R69-B9G ([R161-1]): Match (0,3,0) specificity at <=1120px/<=680px so compact factor gap stays 3px */
+  .nc-binding-bottom > .nc-binding-factors.nc-binding-factors--compact {
+    gap: 3px;
+  }
+
   .nc-battle-action-btn {
     min-height: 24px;
   }
@@ -16539,6 +16741,11 @@
     padding-bottom: 2px;
     line-height: 1.15;
     max-height: 35px;
+  }
+
+  /* R69-B9E ([R159-8][P2]): Match (0,4,0) specificity over (0,3,0) .nc-party-slot-wrap > .nc-party-slot .nc-slot-status-row so <=1120px/<=680px battle 2px bottom clearance takes effect */
+  .nc-hud--battle .nc-party-slot-wrap > .nc-party-slot .nc-slot-status-row {
+    padding-bottom: 2px;
   }
 
   .nc-hud--battle .nc-slot-status-row .nc-status-badge,
@@ -16801,6 +17008,20 @@
   /* R69-B9B: Match (0,2,0) specificity of <=780px .nc-binding-bar > .nc-target-popover so <=680px strictly enforces 118px */
   .nc-binding-bar > .nc-target-popover {
     max-height: 118px;
+  }
+
+  /* R69-B9E: Match (0,4,0) specificity of <=780px multi-foe Boss [T] popover rule so <=680px compact viewports strictly enforce 118px */
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
+    max-height: 118px;
+  }
+
+  /* R69-B9G ([R161-2] & [R161-1]): Match (0,4,0) multi-foe non-Boss & --long [T] popover guards at <=680px */
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss[hidden]) {
+    max-height: 118px;
+  }
+
+  .nc-binding-bar:has(> .nc-binding-bottom > .nc-condition-pill.nc-condition-pill--long:not([hidden])) > .nc-target-popover {
+    max-height: 96px;
   }
 
   .nc-battle-log-drawer {

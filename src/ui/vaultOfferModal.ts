@@ -234,11 +234,87 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-function safeInt(value: number, min = 0, fallback = min): number {
+const SAFE_PROP_THREW = Symbol('SAFE_PROP_THREW');
+
+function isSafeRecord(value: unknown): value is Record<string, unknown> {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readPropStrict(obj: unknown, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return SAFE_PROP_THREW;
+  }
+}
+
+function safeInt(value: unknown, min = 0, fallback = min): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
   return Math.max(min, Math.floor(value));
+}
+
+function normalizeVaultPrompt(raw: unknown): VaultPromptView | null {
+  if (raw == null || !isSafeRecord(raw)) {
+    return null;
+  }
+  const rawVaultId = readPropStrict(raw, 'vaultId');
+  const rawFloor = readPropStrict(raw, 'floor');
+  const rawFloorHostility = readPropStrict(raw, 'floorHostility');
+  const rawPlunderHostilityAfter = readPropStrict(raw, 'plunderHostilityAfter');
+  const rawAlertRadius = readPropStrict(raw, 'alertRadius');
+  const rawNearbyAlertableCount = readPropStrict(raw, 'nearbyAlertableCount');
+  const rawNearbyChasingCount = readPropStrict(raw, 'nearbyChasingCount');
+  const rawNearbyChasingHasBoss = readPropStrict(raw, 'nearbyChasingHasBoss');
+  const rawHasHighTier = readPropStrict(raw, 'hasUnownedHighTierRelic');
+  const rawHasUncommon = readPropStrict(raw, 'hasUnownedUncommonRelic');
+  const rawHasCommon = readPropStrict(raw, 'hasUnownedCommonRelic');
+  const rawPlunderFallbackHeal = readPropStrict(raw, 'plunderFallbackTotalHeal');
+  const rawSkimFallbackHeal = readPropStrict(raw, 'skimFallbackHeal');
+
+  if (
+    rawVaultId === SAFE_PROP_THREW ||
+    rawFloor === SAFE_PROP_THREW ||
+    rawFloorHostility === SAFE_PROP_THREW ||
+    rawPlunderHostilityAfter === SAFE_PROP_THREW ||
+    rawAlertRadius === SAFE_PROP_THREW ||
+    rawNearbyAlertableCount === SAFE_PROP_THREW ||
+    rawNearbyChasingCount === SAFE_PROP_THREW ||
+    rawNearbyChasingHasBoss === SAFE_PROP_THREW ||
+    rawHasHighTier === SAFE_PROP_THREW ||
+    rawHasUncommon === SAFE_PROP_THREW ||
+    rawHasCommon === SAFE_PROP_THREW ||
+    rawPlunderFallbackHeal === SAFE_PROP_THREW ||
+    rawSkimFallbackHeal === SAFE_PROP_THREW
+  ) {
+    return null;
+  }
+
+  const safeFloorHostility = safeInt(rawFloorHostility, 0, 0);
+  const safeChasingCount = safeInt(rawNearbyChasingCount, 0, 0);
+  return {
+    vaultId: typeof rawVaultId === 'string' ? rawVaultId : '',
+    floor: safeInt(rawFloor, 1, 1),
+    floorHostility: safeFloorHostility,
+    plunderHostilityAfter: safeInt(rawPlunderHostilityAfter, 0, safeFloorHostility),
+    alertRadius: safeInt(rawAlertRadius, 0, 0),
+    nearbyAlertableCount: safeInt(rawNearbyAlertableCount, 0, 0),
+    nearbyChasingCount: safeChasingCount,
+    nearbyChasingHasBoss: safeChasingCount > 0 && Boolean(rawNearbyChasingHasBoss),
+    hasUnownedHighTierRelic: Boolean(rawHasHighTier),
+    ...(rawHasUncommon !== undefined ? { hasUnownedUncommonRelic: Boolean(rawHasUncommon) } : {}),
+    hasUnownedCommonRelic: Boolean(rawHasCommon),
+    plunderFallbackTotalHeal: safeInt(rawPlunderFallbackHeal, 0, 0),
+    skimFallbackHeal: safeInt(rawSkimFallbackHeal, 0, 0),
+  };
 }
 
 function buildPromptSignature(prompt: VaultPromptView): string {
@@ -252,7 +328,7 @@ function buildPromptSignature(prompt: VaultPromptView): string {
   const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
   const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
   return [
-    String(prompt.vaultId ?? ''),
+    typeof prompt.vaultId === 'string' ? prompt.vaultId : '',
     String(safeFloor),
     String(safeFloorHostility),
     String(safePlunderHostilityAfter),
@@ -1264,6 +1340,9 @@ export function mountVaultOfferModal(
     }
   };
 
+  leaveBtn.addEventListener('click', onLeaveClick);
+  container.appendChild(backdrop);
+
   let attachedWindow: Window | null = null;
   {
     const win = getWindowSafe();
@@ -1278,9 +1357,6 @@ export function mountVaultOfferModal(
       }
     }
   }
-
-  leaveBtn.addEventListener('click', onLeaveClick);
-  container.appendChild(backdrop);
 
   function buildOptionButton(
     config: {
@@ -1383,7 +1459,8 @@ export function mountVaultOfferModal(
       return;
     }
     const wasOpen = openState;
-    if (prompt == null) {
+    const safePrompt = prompt == null ? null : normalizeVaultPrompt(prompt);
+    if (safePrompt == null) {
       if (!wasOpen && lastRenderSignature === null && backdrop.hidden) {
         return;
       }
@@ -1418,7 +1495,7 @@ export function mountVaultOfferModal(
       return;
     }
 
-    const signature = buildPromptSignature(prompt);
+    const signature = buildPromptSignature(safePrompt);
 
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
     let nextPreviouslyFocused = previouslyFocused;
@@ -1453,28 +1530,24 @@ export function mountVaultOfferModal(
     const higherOpenOnRefresh =
       wasOpen && !hadFocusOnLeave && !activeOwnedByExternal && hasHigherOpenDialog(true);
 
-    const safeFloor = safeInt(prompt.floor, 1, 1);
-    const safeAlertRadius = safeInt(prompt.alertRadius, 0, 0);
-    const safeFloorHostility = safeInt(prompt.floorHostility, 0, 0);
-    const safePlunderHostilityAfter = safeInt(
-      prompt.plunderHostilityAfter,
-      0,
-      safeFloorHostility,
-    );
+    const safeFloor = safePrompt.floor;
+    const safeAlertRadius = safePrompt.alertRadius;
+    const safeFloorHostility = safePrompt.floorHostility;
+    const safePlunderHostilityAfter = safePrompt.plunderHostilityAfter;
     const walkLimit = safeAlertRadius + 4;
     const actualHostilityDelta = Math.max(0, safePlunderHostilityAfter - safeFloorHostility);
-    const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
-    const safeChasingCount = safeInt(prompt.nearbyChasingCount ?? 0, 0, 0);
-    const hasChasingBoss = safeChasingCount > 0 && Boolean(prompt.nearbyChasingHasBoss);
+    const safeNearbyCount = safePrompt.nearbyAlertableCount;
+    const safeChasingCount = safePrompt.nearbyChasingCount ?? 0;
+    const hasChasingBoss = safeChasingCount > 0 && Boolean(safePrompt.nearbyChasingHasBoss);
     const chasingLabel = hasChasingBoss
       ? `${safeChasingCount} 股追兵（含镇守）`
       : `${safeChasingCount} 股追兵`;
-    const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
-    const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
-    const hasHighTier = Boolean(prompt.hasUnownedHighTierRelic);
-    const hasCommon = Boolean(prompt.hasUnownedCommonRelic);
+    const safePlunderHeal = safePrompt.plunderFallbackTotalHeal;
+    const safeSkimHeal = safePrompt.skimFallbackHeal;
+    const hasHighTier = safePrompt.hasUnownedHighTierRelic;
+    const hasCommon = safePrompt.hasUnownedCommonRelic;
     const hasSkimFallbackRelic = Boolean(
-      prompt.hasUnownedUncommonRelic ?? prompt.hasUnownedHighTierRelic,
+      safePrompt.hasUnownedUncommonRelic ?? safePrompt.hasUnownedHighTierRelic,
     );
 
     const plunderHealNote =
@@ -1600,8 +1673,9 @@ export function mountVaultOfferModal(
         nextCleanups,
       );
 
-      titleEl.textContent = `第 ${safeFloor} 层 · 藏器宝库`;
-      subtitleEl.textContent = buildVaultSubtitle({
+      const nextButtons = [plunderBtn, skimBtn];
+      const nextTitle = `第 ${safeFloor} 层 · 藏器宝库`;
+      const nextSubtitle = buildVaultSubtitle({
         hasHighTier,
         hasCommon,
         hasSkimFallbackRelic,
@@ -1609,7 +1683,7 @@ export function mountVaultOfferModal(
         chasingCount: safeChasingCount,
         hostilityDelta: actualHostilityDelta,
       });
-      metaEl.textContent =
+      const nextMeta =
         safeNearbyCount > 0 && safeChasingCount > 0
           ? `本层敌意 ${safeFloorHostility} · 近邻已有 ${chasingLabel} · 还将惊动直距 ${safeAlertRadius} 格内（步距上限 ${walkLimit} 格）非首领异兽 ${safeNearbyCount} 只`
           : safeNearbyCount > 0
@@ -1618,9 +1692,11 @@ export function mountVaultOfferModal(
               ? `本层敌意 ${safeFloorHostility} · 近邻已有 ${chasingLabel} · 开启亦须防范合围`
               : `本层敌意 ${safeFloorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
 
-      const nextButtons = [plunderBtn, skimBtn];
       clearedPreviousListeners = true;
       clearOptionListeners();
+      titleEl.textContent = nextTitle;
+      subtitleEl.textContent = nextSubtitle;
+      metaEl.textContent = nextMeta;
       replaceElementChildren(optionsWrap, nextButtons);
       optionListenerCleanups = nextCleanups;
       currentOptionButtons = nextButtons;
@@ -1640,6 +1716,11 @@ export function mountVaultOfferModal(
       }
       if (!wasOpen || clearedPreviousListeners) {
         clearOptionListeners();
+        try {
+          replaceElementChildren(optionsWrap, []);
+        } catch {
+          // Ignore restricted DOM teardown errors on rollback.
+        }
         openState = false;
         lastRenderSignature = null;
         previouslyFocused = null;

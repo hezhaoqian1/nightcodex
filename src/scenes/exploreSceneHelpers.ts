@@ -3831,60 +3831,148 @@ const PRIMARY_FOE_STATUS_CHIPS_CACHE = new WeakMap<
   readonly PrimaryFoeStatusChip[]
 >();
 
+const MAX_CACHED_SCENE_LIST_SCAN = 64;
+
 export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefined): readonly string[] {
-  if (!Array.isArray(affixes) || affixes.length === 0) {
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(affixes)) {
+      return EMPTY_STRING_ARRAY;
+    }
+    rawLen = affixes.length;
+  } catch {
+    return EMPTY_STRING_ARRAY;
+  }
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
     return EMPTY_STRING_ARRAY;
   }
   const cached = AFFIX_IDS_CACHE.get(affixes);
   if (cached !== undefined) {
     return cached;
   }
-  const ids: string[] = [];
-  for (let i = 0; i < affixes.length; i += 1) {
-    const a = affixes[i];
-    if (a != null && typeof a.id === 'string') {
-      ids.push(a.id);
+  const scanLen = rawLen > MAX_CACHED_SCENE_LIST_SCAN ? MAX_CACHED_SCENE_LIST_SCAN : Math.floor(rawLen);
+  let ids: string[] | null = null;
+  for (let i = 0; i < scanLen; i += 1) {
+    let rawItem: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(affixes, i)) {
+        continue;
+      }
+      rawItem = affixes[i];
+    } catch {
+      return EMPTY_STRING_ARRAY;
+    }
+    if (rawItem === null || (typeof rawItem !== 'object' && typeof rawItem !== 'function')) {
+      continue;
+    }
+    let id: unknown;
+    try {
+      id = (rawItem as { id?: unknown }).id;
+    } catch {
+      continue;
+    }
+    if (typeof id === 'string') {
+      if (ids === null) {
+        ids = [];
+      }
+      ids.push(id);
     }
   }
-  AFFIX_IDS_CACHE.set(affixes, ids);
-  return ids;
+  try {
+    if (!Array.isArray(affixes)) {
+      return EMPTY_STRING_ARRAY;
+    }
+  } catch {
+    return EMPTY_STRING_ARRAY;
+  }
+  const result: readonly string[] = ids !== null ? Object.freeze(ids) : EMPTY_STRING_ARRAY;
+  AFFIX_IDS_CACHE.set(affixes, result);
+  return result;
 }
 
 export function getCachedPrimaryFoeStatusChips(
-  statuses: readonly StatusEffectView[] | undefined,
+  statuses: readonly StatusEffectView[] | null | undefined,
 ): readonly PrimaryFoeStatusChip[] {
-  if (statuses === undefined || statuses.length === 0) {
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(statuses)) {
+      return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+    }
+    rawLen = statuses.length;
+  } catch {
+    return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+  }
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
     return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
   }
   const cached = PRIMARY_FOE_STATUS_CHIPS_CACHE.get(statuses);
   if (cached !== undefined) {
     return cached;
   }
+  const scanLen = rawLen > MAX_CACHED_SCENE_LIST_SCAN ? MAX_CACHED_SCENE_LIST_SCAN : Math.floor(rawLen);
   let chips: PrimaryFoeStatusChip[] | null = null;
-  for (let i = 0; i < statuses.length; i += 1) {
-    const st = statuses[i];
-    if (!st) continue;
-    const trimmed = st.shortLabel.trim();
-    if (trimmed.length === 0 || !Number.isFinite(st.stacks)) continue;
-    const stStacks = Math.floor(st.stacks);
+  for (let i = 0; i < scanLen; i += 1) {
+    let rawItem: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(statuses, i)) {
+        continue;
+      }
+      rawItem = statuses[i];
+    } catch {
+      return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+    }
+    if (rawItem === null || (typeof rawItem !== 'object' && typeof rawItem !== 'function')) {
+      continue;
+    }
+    let shortLabel: unknown;
+    let stacks: unknown;
+    let id: unknown;
+    let tone: unknown;
+    try {
+      const st = rawItem as {
+        shortLabel?: unknown;
+        stacks?: unknown;
+        id?: unknown;
+        tone?: unknown;
+      };
+      shortLabel = st.shortLabel;
+      if (typeof shortLabel !== 'string') continue;
+      stacks = st.stacks;
+      if (typeof stacks !== 'number' || !Number.isFinite(stacks)) continue;
+      id = st.id;
+      tone = st.tone;
+    } catch {
+      continue;
+    }
+    const trimmed = shortLabel.trim();
+    if (trimmed.length === 0) continue;
+    const stStacks = Math.floor(stacks);
     if (stStacks <= 0) continue;
-    const text = `${trimmed}${stStacks}${st.id === 'seal' && stStacks >= 3 ? '↓' : ''}`;
+    const text = `${trimmed}${stStacks}${id === 'seal' && stStacks >= 3 ? '↓' : ''}`;
     const color =
-      st.tone === 'corrode'
+      tone === 'corrode'
         ? PALETTE.clanCorrode
-        : st.tone === 'seal'
+        : tone === 'seal'
           ? PALETTE.amberBright
-          : st.tone === 'echo'
+          : tone === 'echo'
             ? PALETTE.clanEcho
-            : st.tone === 'ember'
+            : tone === 'ember'
               ? PALETTE.clanEmber
               : PALETTE.dangerCoral;
     if (chips === null) {
       chips = [];
     }
-    chips.push({ text, color });
+    chips.push(Object.freeze({ text, color }));
   }
-  const result = chips ?? EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+  try {
+    if (!Array.isArray(statuses)) {
+      return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+    }
+  } catch {
+    return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+  }
+  const result: readonly PrimaryFoeStatusChip[] =
+    chips !== null ? Object.freeze(chips) : EMPTY_PRIMARY_FOE_STATUS_CHIPS;
   PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, result);
   return result;
 }
@@ -4744,31 +4832,102 @@ function hashPrewarmEncounterSelectionUint32(
   return h >>> 0;
 }
 
+function safePrewarmReadProp(obj: unknown, key: string): unknown {
+  if (obj === null || obj === undefined || typeof obj !== 'object') {
+    return undefined;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safePrewarmReadString(obj: unknown, key: string): string {
+  const raw = safePrewarmReadProp(obj, key);
+  return typeof raw === 'string' ? raw : '';
+}
+
+function safePrewarmBoundedArrayLength(value: unknown, maxLen: number): number {
+  try {
+    if (!Array.isArray(value)) {
+      return -1;
+    }
+    const rawLen = value.length;
+    if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+      return 0;
+    }
+    return rawLen > maxLen ? maxLen : Math.floor(rawLen);
+  } catch {
+    return -1;
+  }
+}
+
+function safePrewarmReadArrayElement(arr: unknown, idx: number): unknown {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(arr, idx)) {
+      return undefined;
+    }
+    return (arr as readonly unknown[])[idx];
+  } catch {
+    return undefined;
+  }
+}
+
+const PREWARM_MAX_CONTENT_SPECIES = 512;
+const PREWARM_MAX_CONTENT_ENCOUNTERS = 1024;
+const PREWARM_MAX_DUNGEON_ENCOUNTERS = 64;
+const PREWARM_MAX_ELITE_TRIALS = 32;
+const PREWARM_MAX_COMBATANTS = 16;
+
 function resolvePrewarmEffectiveEncounterFloor(
   floorIndex: number,
-  content: ContentPack,
+  rawEncounters: unknown,
   tierFilter?: EncounterTier,
 ): number {
+  const encLen = safePrewarmBoundedArrayLength(rawEncounters, PREWARM_MAX_CONTENT_ENCOUNTERS);
   let maxEncounterFloor = -Infinity;
-  for (const entry of content.encounters) {
-    if (entry == null || (tierFilter !== undefined && entry.tier !== tierFilter)) {
+  for (let i = 0; i < encLen; i += 1) {
+    const entry = safePrewarmReadArrayElement(rawEncounters, i);
+    if (entry == null || typeof entry !== 'object') {
       continue;
     }
-    const speciesId = typeof entry.speciesId === 'string' ? entry.speciesId.trim() : '';
+    let tier: unknown;
+    let rawSpeciesId: unknown;
+    let weight: unknown;
+    let floorMin: unknown;
+    let floorMax: unknown;
+    try {
+      const rec = entry as FloorEncounterEntry;
+      tier = rec.tier;
+      rawSpeciesId = rec.speciesId;
+      weight = rec.weight;
+      floorMin = rec.floorMin;
+      floorMax = rec.floorMax;
+    } catch {
+      continue;
+    }
+    if (tierFilter !== undefined && tier !== tierFilter) {
+      continue;
+    }
+    const speciesId = typeof rawSpeciesId === 'string' ? rawSpeciesId.trim() : '';
     if (
       speciesId.length === 0 ||
-      !Number.isFinite(entry.weight) ||
-      entry.weight <= 0 ||
-      !Number.isFinite(entry.floorMin) ||
-      !Number.isFinite(entry.floorMax)
+      typeof weight !== 'number' ||
+      !Number.isFinite(weight) ||
+      weight <= 0 ||
+      typeof floorMin !== 'number' ||
+      !Number.isFinite(floorMin) ||
+      typeof floorMax !== 'number' ||
+      !Number.isFinite(floorMax)
     ) {
       continue;
     }
-    if (floorIndex >= entry.floorMin && floorIndex <= entry.floorMax) {
+    if (floorIndex >= floorMin && floorIndex <= floorMax) {
       return floorIndex;
     }
-    if (entry.floorMax > maxEncounterFloor) {
-      maxEncounterFloor = entry.floorMax;
+    if (floorMax > maxEncounterFloor) {
+      maxEncounterFloor = floorMax;
     }
   }
   return Number.isFinite(maxEncounterFloor)
@@ -4777,125 +4936,197 @@ function resolvePrewarmEffectiveEncounterFloor(
 }
 
 function resolveMatchedFloorEncounterDefsForPrewarm(
-  encounter: EncounterNode,
+  leadId: string,
+  encounterTier: unknown,
   floor: number,
   effectiveFloor: number,
-  content: ContentPack,
+  rawEncounters: unknown,
 ): readonly FloorEncounterEntry[] {
-  const leadId = encounter.speciesId.trim();
-  if (leadId.length === 0 || content.encounters.length === 0) {
+  const encLen = safePrewarmBoundedArrayLength(rawEncounters, PREWARM_MAX_CONTENT_ENCOUNTERS);
+  if (leadId.length === 0 || encLen <= 0) {
     return [];
   }
-  const onFloor: FloorEncounterEntry[] = [];
-  for (const entry of content.encounters) {
-    if (
-      entry == null ||
-      typeof entry.speciesId !== 'string' ||
-      !Number.isFinite(entry.weight) ||
-      entry.weight <= 0 ||
-      !Number.isFinite(entry.floorMin) ||
-      !Number.isFinite(entry.floorMax)
-    ) {
+  interface ValidatedFloorEncounterRef {
+    readonly entry: FloorEncounterEntry;
+    readonly tier: unknown;
+    readonly floorMin: number;
+    readonly floorMax: number;
+    readonly hasPartner: boolean;
+  }
+  const matchingLead: ValidatedFloorEncounterRef[] = [];
+  const onFloor: ValidatedFloorEncounterRef[] = [];
+  for (let i = 0; i < encLen; i += 1) {
+    const raw = safePrewarmReadArrayElement(rawEncounters, i);
+    if (raw == null || typeof raw !== 'object') {
+      continue;
+    }
+    let speciesId: unknown;
+    let weight: unknown;
+    let floorMin: unknown;
+    let floorMax: unknown;
+    let tier: unknown;
+    let partnerSpeciesId: unknown;
+    try {
+      const rec = raw as FloorEncounterEntry;
+      speciesId = rec.speciesId;
+      weight = rec.weight;
+      floorMin = rec.floorMin;
+      floorMax = rec.floorMax;
+      tier = rec.tier;
+      partnerSpeciesId = rec.partnerSpeciesId;
+    } catch {
       continue;
     }
     if (
-      entry.floorMin <= effectiveFloor &&
-      effectiveFloor <= entry.floorMax &&
-      entry.speciesId.trim() === leadId
+      typeof speciesId !== 'string' ||
+      speciesId.trim() !== leadId ||
+      typeof weight !== 'number' ||
+      !Number.isFinite(weight) ||
+      weight <= 0 ||
+      typeof floorMin !== 'number' ||
+      !Number.isFinite(floorMin) ||
+      typeof floorMax !== 'number' ||
+      !Number.isFinite(floorMax)
     ) {
-      onFloor.push(entry);
+      continue;
+    }
+    const ref: ValidatedFloorEncounterRef = {
+      entry: raw as FloorEncounterEntry,
+      tier,
+      floorMin,
+      floorMax,
+      hasPartner: typeof partnerSpeciesId === 'string' && partnerSpeciesId.trim().length > 0,
+    };
+    matchingLead.push(ref);
+    if (floorMin <= effectiveFloor && effectiveFloor <= floorMax) {
+      onFloor.push(ref);
     }
   }
 
-  const exact = onFloor.filter((entry) => entry.tier === encounter.tier);
+  const exact = onFloor.filter((entry) => entry.tier === encounterTier);
   if (exact.length > 0) {
-    return exact;
+    return exact.map((entry) => entry.entry);
   }
 
-  if (encounter.tier === 'boss') {
+  if (encounterTier === 'boss') {
     const eliteFallback = onFloor.filter((entry) => entry.tier === 'elite');
     if (eliteFallback.length > 0) {
-      return eliteFallback;
+      return eliteFallback.map((entry) => entry.entry);
     }
-    const clampedBossFloor = resolvePrewarmEffectiveEncounterFloor(floor, content, 'boss');
+    const clampedBossFloor = resolvePrewarmEffectiveEncounterFloor(floor, rawEncounters, 'boss');
     if (clampedBossFloor !== effectiveFloor) {
-      const clampedBossEntries = content.encounters.filter(
+      const clampedBossEntries = matchingLead.filter(
         (entry) =>
-          entry != null &&
           entry.tier === 'boss' &&
-          typeof entry.speciesId === 'string' &&
-          entry.speciesId.trim() === leadId &&
-          Number.isFinite(entry.weight) &&
-          entry.weight > 0 &&
           entry.floorMin <= clampedBossFloor &&
           clampedBossFloor <= entry.floorMax,
       );
       if (clampedBossEntries.length > 0) {
-        return clampedBossEntries;
+        return clampedBossEntries.map((entry) => entry.entry);
       }
     }
     const commonFallback = onFloor.filter((entry) => entry.tier === 'common');
     if (commonFallback.length > 0) {
-      return commonFallback;
+      return commonFallback.map((entry) => entry.entry);
     }
   }
 
-  return onFloor.filter(
-    (entry) =>
-      typeof entry.partnerSpeciesId === 'string' && entry.partnerSpeciesId.trim().length > 0,
-  );
+  return onFloor.filter((entry) => entry.hasPartner).map((entry) => entry.entry);
 }
 
 function resolvePrewarmEliteTrialEnemyPair(
-  trial: EliteTrialNode,
+  trialId: string,
+  trialKind: EliteTrialKind,
   floor: number,
   seed: number,
   effectiveFloor: number,
-  content: ContentPack,
+  rawSpecies: unknown,
+  rawEncounters: unknown,
 ): readonly [string, string] | null {
-  if (
-    trial == null ||
-    typeof trial.id !== 'string' ||
-    !isValidPrewarmEliteTrialKind(trial.kind)
-  ) {
-    return null;
-  }
-  if (content.species.length === 0 && content.encounters.length === 0) {
-    return PREWARM_ELITE_TRIAL_FALLBACK_PAIRS[trial.kind];
+  const speciesLen = safePrewarmBoundedArrayLength(rawSpecies, PREWARM_MAX_CONTENT_SPECIES);
+  const encLen = safePrewarmBoundedArrayLength(rawEncounters, PREWARM_MAX_CONTENT_ENCOUNTERS);
+  if (speciesLen <= 0 && encLen <= 0) {
+    return PREWARM_ELITE_TRIAL_FALLBACK_PAIRS[trialKind];
   }
 
+  const validSpecies: Array<{ readonly id: string; readonly sp: SpeciesDef }> = [];
+  for (let i = 0; i < speciesLen; i += 1) {
+    const raw = safePrewarmReadArrayElement(rawSpecies, i);
+    if (raw == null || typeof raw !== 'object') {
+      continue;
+    }
+    let id: unknown;
+    let clan: unknown;
+    let element: unknown;
+    let rarity: unknown;
+    try {
+      const rec = raw as SpeciesDef;
+      id = rec.id;
+      clan = rec.clan;
+      element = rec.element;
+      rarity = rec.rarity;
+    } catch {
+      continue;
+    }
+    if (typeof id !== 'string') {
+      continue;
+    }
+    const trimmed = id.trim();
+    if (trimmed.length === 0 || isUnsafePrewarmKey(trimmed)) {
+      continue;
+    }
+    validSpecies.push({
+      id: trimmed,
+      sp: { id: trimmed, clan, element, rarity } as SpeciesDef,
+    });
+  }
+  validSpecies.sort((a, b) => comparePrewarmCodeUnits(a.id, b.id));
   const speciesById = new Map<string, SpeciesDef>();
-  const sortedSpecies = [...content.species]
-    .filter(
-      (sp) =>
-        sp != null &&
-        typeof sp.id === 'string' &&
-        sp.id.trim().length > 0 &&
-        !isUnsafePrewarmKey(sp.id.trim()),
-    )
-    .sort((a, b) => comparePrewarmCodeUnits(a.id.trim(), b.id.trim()));
-  for (const sp of sortedSpecies) {
-    const trimmed = sp.id.trim();
-    if (!speciesById.has(trimmed)) {
-      speciesById.set(trimmed, sp);
+  for (let i = 0; i < validSpecies.length; i += 1) {
+    const item = validSpecies[i]!;
+    if (!speciesById.has(item.id)) {
+      speciesById.set(item.id, item.sp);
     }
   }
 
   const floorEliteSet = new Set<string>();
   const floorNonBossSet = new Set<string>();
-  for (const entry of content.encounters) {
+  for (let i = 0; i < encLen; i += 1) {
+    const raw = safePrewarmReadArrayElement(rawEncounters, i);
+    if (raw == null || typeof raw !== 'object') {
+      continue;
+    }
+    let tier: unknown;
+    let floorMin: unknown;
+    let floorMax: unknown;
+    let speciesId: unknown;
+    let weight: unknown;
+    try {
+      const rec = raw as FloorEncounterEntry;
+      tier = rec.tier;
+      floorMin = rec.floorMin;
+      floorMax = rec.floorMax;
+      speciesId = rec.speciesId;
+      weight = rec.weight;
+    } catch {
+      continue;
+    }
     if (
-      entry == null ||
-      entry.tier === 'boss' ||
-      effectiveFloor < entry.floorMin ||
-      effectiveFloor > entry.floorMax ||
-      typeof entry.speciesId !== 'string' ||
-      !Number.isFinite(entry.weight) ||
-      entry.weight <= 0
+      tier === 'boss' ||
+      typeof floorMin !== 'number' ||
+      typeof floorMax !== 'number' ||
+      !Number.isFinite(floorMin) ||
+      !Number.isFinite(floorMax) ||
+      effectiveFloor < floorMin ||
+      effectiveFloor > floorMax ||
+      typeof speciesId !== 'string' ||
+      typeof weight !== 'number' ||
+      !Number.isFinite(weight) ||
+      weight <= 0
     ) {
       continue;
     }
-    const id = entry.speciesId.trim();
+    const id = speciesId.trim();
     if (id.length === 0 || isUnsafePrewarmKey(id)) {
       continue;
     }
@@ -4904,7 +5135,7 @@ function resolvePrewarmEliteTrialEnemyPair(
       continue;
     }
     floorNonBossSet.add(id);
-    if (entry.tier === 'elite') {
+    if (tier === 'elite') {
       floorEliteSet.add(id);
     }
   }
@@ -4920,12 +5151,12 @@ function resolvePrewarmEliteTrialEnemyPair(
   const filterByPrimaryClan = (ids: readonly string[]): readonly string[] =>
     ids.filter((id) => {
       const sp = speciesById.get(id);
-      return sp !== undefined && matchesPrewarmEliteTrialPrimaryClan(sp, trial.kind);
+      return sp !== undefined && matchesPrewarmEliteTrialPrimaryClan(sp, trialKind);
     });
   const filterByAffinity = (ids: readonly string[]): readonly string[] =>
     ids.filter((id) => {
       const sp = speciesById.get(id);
-      return sp !== undefined && matchesPrewarmEliteTrialAffinity(sp, trial.kind);
+      return sp !== undefined && matchesPrewarmEliteTrialAffinity(sp, trialKind);
     });
 
   const prioritizedPools: readonly (readonly string[])[] = [
@@ -4944,13 +5175,13 @@ function resolvePrewarmEliteTrialEnemyPair(
   let leadSpeciesId: string | undefined;
   for (const pool of prioritizedPools) {
     if (pool.length > 0) {
-      const roll = hashPrewarmEncounterSelectionUint32(seed, floor, `${trial.id}:lead`, trial.kind);
+      const roll = hashPrewarmEncounterSelectionUint32(seed, floor, `${trialId}:lead`, trialKind);
       leadSpeciesId = pool[roll % pool.length];
       break;
     }
   }
   if (leadSpeciesId === undefined) {
-    return PREWARM_ELITE_TRIAL_FALLBACK_PAIRS[trial.kind];
+    return PREWARM_ELITE_TRIAL_FALLBACK_PAIRS[trialKind];
   }
 
   let partnerSpeciesId: string | undefined;
@@ -4960,8 +5191,8 @@ function resolvePrewarmEliteTrialEnemyPair(
       const roll = hashPrewarmEncounterSelectionUint32(
         seed,
         floor,
-        `${trial.id}:partner`,
-        trial.kind,
+        `${trialId}:partner`,
+        trialKind,
       );
       partnerSpeciesId = distinct[roll % distinct.length];
       break;
@@ -4983,6 +5214,49 @@ export function collectFloorPrewarmCreatureSpecs(
 ): CreatureRenderSpec[] {
   const specs: CreatureRenderSpec[] = [];
   const seenSpec = new Set<string>();
+  const isDefaultContent = content === CONTENT_PACK;
+  const rawContentSpecies = isDefaultContent
+    ? CONTENT_PACK.species
+    : safePrewarmReadProp(content, 'species');
+  const rawContentEncounters = isDefaultContent
+    ? CONTENT_PACK.encounters
+    : safePrewarmReadProp(content, 'encounters');
+  let resolvedVisualContent: ContentPack | undefined = isDefaultContent ? CONTENT_PACK : undefined;
+  let visualContentResolved = isDefaultContent;
+  const getSafeVisualContent = (): ContentPack | undefined => {
+    if (!visualContentResolved) {
+      visualContentResolved = true;
+      const spLen = safePrewarmBoundedArrayLength(rawContentSpecies, PREWARM_MAX_CONTENT_SPECIES);
+      if (spLen >= 0) {
+        const safeSpecies: Array<{
+          readonly id: string;
+          readonly clan: unknown;
+          readonly element: unknown;
+        }> = [];
+        for (let i = 0; i < spLen; i += 1) {
+          const item = safePrewarmReadArrayElement(rawContentSpecies, i);
+          if (item == null || typeof item !== 'object') {
+            continue;
+          }
+          try {
+            const rec = item as {
+              readonly id?: unknown;
+              readonly clan?: unknown;
+              readonly element?: unknown;
+            };
+            if (typeof rec.id === 'string') {
+              safeSpecies.push({ id: rec.id, clan: rec.clan, element: rec.element });
+            }
+          } catch {
+            continue;
+          }
+        }
+        resolvedVisualContent = { species: safeSpecies } as unknown as ContentPack;
+      }
+    }
+    return resolvedVisualContent;
+  };
+
   const addSpeciesSpec = (
     speciesId: unknown,
     facing: 'right' | 'left',
@@ -4996,7 +5270,7 @@ export function collectFloorPrewarmCreatureSpecs(
     if (trimmedId.length === 0) {
       return;
     }
-    const visual = resolveVisualClanForSpecies(trimmedId, content);
+    const visual = resolveVisualClanForSpecies(trimmedId, getSafeVisualContent());
     const resolvedElement: ElementId =
       typeof elementOverride === 'string' && isValidElementId(elementOverride)
         ? elementOverride
@@ -5019,166 +5293,242 @@ export function collectFloorPrewarmCreatureSpecs(
     if (bossSpec === undefined) {
       return;
     }
-    for (const summonSpeciesId of bossSpec.summonSpeciesIds) {
-      addSpeciesSpec(summonSpeciesId, 'left', false);
+    const summonLen = safePrewarmBoundedArrayLength(
+      bossSpec.summonSpeciesIds,
+      PREWARM_MAX_COMBATANTS,
+    );
+    for (let i = 0; i < summonLen; i += 1) {
+      const summonSpeciesId = bossSpec.summonSpeciesIds[i];
+      if (typeof summonSpeciesId === 'string') {
+        addSpeciesSpec(summonSpeciesId, 'left', false);
+      }
     }
-    for (const shiftElement of bossSpec.shiftElements) {
-      for (const leadSpeciesId of bossSpec.leadSpeciesIds) {
-        addSpeciesSpec(leadSpeciesId, 'left', true, shiftElement);
+    const shiftLen = safePrewarmBoundedArrayLength(bossSpec.shiftElements, PREWARM_MAX_COMBATANTS);
+    const leadLen = safePrewarmBoundedArrayLength(bossSpec.leadSpeciesIds, PREWARM_MAX_COMBATANTS);
+    if (shiftLen > 0 && leadLen > 0) {
+      for (let i = 0; i < shiftLen; i += 1) {
+        const shiftElement = bossSpec.shiftElements[i];
+        for (let j = 0; j < leadLen; j += 1) {
+          const leadSpeciesId = bossSpec.leadSpeciesIds[j];
+          if (typeof leadSpeciesId === 'string') {
+            addSpeciesSpec(leadSpeciesId, 'left', true, shiftElement);
+          }
+        }
       }
     }
   };
 
-  if (runState !== null) {
+  if (runState != null) {
+    const rawFloor = safePrewarmReadProp(runState, 'floor');
     const floor =
-      typeof runState.floor === 'number' && Number.isFinite(runState.floor)
-        ? Math.max(1, Math.floor(runState.floor))
+      typeof rawFloor === 'number' && Number.isFinite(rawFloor)
+        ? Math.max(1, Math.floor(rawFloor))
         : 1;
-    const seed =
-      typeof runState.seed === 'number' && Number.isFinite(runState.seed) ? runState.seed : 0;
-    const effectiveFloor = resolvePrewarmEffectiveEncounterFloor(floor, content);
+    const rawSeed = safePrewarmReadProp(runState, 'seed');
+    const seed = typeof rawSeed === 'number' && Number.isFinite(rawSeed) ? rawSeed : 0;
+    const effectiveFloor = resolvePrewarmEffectiveEncounterFloor(floor, rawContentEncounters);
 
     // Priority 1: Live party members
-    if (Array.isArray(runState.party?.members)) {
-      for (const member of runState.party.members) {
-        if (member == null || typeof member.speciesId !== 'string') {
-          continue;
-        }
-        addSpeciesSpec(member.speciesId, 'right', false);
+    const partyObj = safePrewarmReadProp(runState, 'party');
+    const partyMembers = safePrewarmReadProp(partyObj, 'members');
+    const partyMembersLen = safePrewarmBoundedArrayLength(partyMembers, PREWARM_MAX_COMBATANTS);
+    for (let idx = 0; idx < partyMembersLen; idx += 1) {
+      const member = safePrewarmReadArrayElement(partyMembers, idx);
+      const memberSpecies = safePrewarmReadString(member, 'speciesId');
+      if (memberSpecies.length === 0) {
+        continue;
       }
+      addSpeciesSpec(memberSpecies, 'right', false);
     }
 
     // Priority 2: Currently active battle enemies (mid-battle load/restore) + active boss summons
-    if (runState.battle != null && Array.isArray(runState.battle.enemies)) {
-      const battle = runState.battle;
+    const battle = safePrewarmReadProp(runState, 'battle');
+    const battleEnemies = safePrewarmReadProp(battle, 'enemies');
+    const battleEnemiesLen = safePrewarmBoundedArrayLength(battleEnemies, PREWARM_MAX_COMBATANTS);
+    if (battle != null && battleEnemiesLen >= 0) {
+      const battleIsBoss = safePrewarmReadProp(battle, 'isBoss') === true;
+      const bossState = safePrewarmReadProp(battle, 'bossState');
+      const rawBossUid = safePrewarmReadProp(bossState, 'bossUid');
       const battleBossUid =
-        typeof battle.bossState?.bossUid === 'string' ? battle.bossState.bossUid : null;
-      for (let idx = 0; idx < battle.enemies.length; idx += 1) {
-        const enemy = battle.enemies[idx];
-        if (enemy == null || typeof enemy.speciesId !== 'string') {
+        typeof rawBossUid === 'string' && rawBossUid.length > 0 ? rawBossUid : null;
+      let leadEnemySpecies = '';
+      let matchedBossSpecies = '';
+      for (let idx = 0; idx < battleEnemiesLen; idx += 1) {
+        const enemy = safePrewarmReadArrayElement(battleEnemies, idx);
+        const speciesId = safePrewarmReadString(enemy, 'speciesId');
+        if (speciesId.length === 0) {
           continue;
         }
-        const explicitIsBoss = Boolean((enemy as { isBoss?: unknown }).isBoss);
+        if (leadEnemySpecies.length === 0) {
+          leadEnemySpecies = speciesId;
+        }
+        const explicitIsBoss = safePrewarmReadProp(enemy, 'isBoss') === true;
+        const enemyUid = safePrewarmReadProp(enemy, 'uid');
+        const matchesBossUid = battleBossUid !== null && enemyUid === battleBossUid;
         const enemyIsBoss =
-          explicitIsBoss ||
-          (battle.isBoss === true &&
-            (battleBossUid !== null ? enemy.uid === battleBossUid : idx === 0));
+          explicitIsBoss || (battleIsBoss && (battleBossUid !== null ? matchesBossUid : idx === 0));
+        if (matchedBossSpecies.length === 0 && (explicitIsBoss || matchesBossUid)) {
+          matchedBossSpecies = speciesId;
+        }
+        const rawElement = safePrewarmReadProp(enemy, 'element');
         const liveElement =
-          typeof enemy.element === 'string' && isValidElementId(enemy.element)
-            ? enemy.element
-            : undefined;
-        addSpeciesSpec(enemy.speciesId, 'left', enemyIsBoss, liveElement);
+          typeof rawElement === 'string' && isValidElementId(rawElement) ? rawElement : undefined;
+        addSpeciesSpec(speciesId, 'left', enemyIsBoss, liveElement);
       }
-      if (battle.isBoss === true) {
-        let bossEnemy: (typeof battle.enemies)[number] | undefined;
-        for (let idx = 0; idx < battle.enemies.length; idx += 1) {
-          const enemy = battle.enemies[idx];
-          if (
-            enemy != null &&
-            ((enemy as { isBoss?: unknown }).isBoss === true ||
-              (battleBossUid !== null && enemy.uid === battleBossUid))
-          ) {
-            bossEnemy = enemy;
-            break;
-          }
-        }
-        if (bossEnemy === undefined) {
-          bossEnemy = battle.enemies[0];
-        }
-        const leadEnemySpecies =
-          typeof bossEnemy?.speciesId === 'string' ? bossEnemy.speciesId : '';
-        const battleEncounterId =
-          typeof battle.encounterId === 'string' ? battle.encounterId : '';
+      if (battleIsBoss) {
+        const resolvedLeadSpecies =
+          matchedBossSpecies.length > 0 ? matchedBossSpecies : leadEnemySpecies;
+        const battleEncounterId = safePrewarmReadString(battle, 'encounterId');
+        const bossArchetypeId = safePrewarmReadProp(bossState, 'archetypeId');
         addBossPhasePrewarm(
-          resolvePrewarmBossPhaseSpecByArchetypeId(battle.bossState?.archetypeId) ??
-            resolvePrewarmBossPhaseSpec(floor, battleEncounterId, leadEnemySpecies),
+          resolvePrewarmBossPhaseSpecByArchetypeId(bossArchetypeId) ??
+            resolvePrewarmBossPhaseSpec(floor, battleEncounterId, resolvedLeadSpecies),
         );
       }
     }
 
+    const dungeonObj = safePrewarmReadProp(runState, 'dungeon');
+
     // Priority 3: Actual unresolved floor encounters + matched partner/enemySlots + boss phase summons
-    const unresolvedEncounters: EncounterNode[] = [];
-    if (Array.isArray(runState.dungeon?.encounters)) {
-      for (const enc of runState.dungeon.encounters) {
-        if (enc == null || enc.resolved === true || typeof enc.speciesId !== 'string') {
-          continue;
-        }
-        unresolvedEncounters.push(enc);
-        addSpeciesSpec(enc.speciesId, 'left', enc.tier === 'boss');
+    interface SafePrewarmEncounterRef {
+      readonly id: string;
+      readonly speciesId: string;
+      readonly tier: unknown;
+    }
+    const unresolvedEncounters: SafePrewarmEncounterRef[] = [];
+    const dungeonEncounters = safePrewarmReadProp(dungeonObj, 'encounters');
+    const dungeonEncountersLen = safePrewarmBoundedArrayLength(
+      dungeonEncounters,
+      PREWARM_MAX_DUNGEON_ENCOUNTERS,
+    );
+    for (let idx = 0; idx < dungeonEncountersLen; idx += 1) {
+      const enc = safePrewarmReadArrayElement(dungeonEncounters, idx);
+      if (enc == null || typeof enc !== 'object') {
+        continue;
       }
+      let resolved: unknown;
+      try {
+        resolved = (enc as { readonly resolved?: unknown }).resolved;
+      } catch {
+        continue;
+      }
+      if (resolved === true) {
+        continue;
+      }
+      const encSpeciesId = safePrewarmReadProp(enc, 'speciesId');
+      if (typeof encSpeciesId !== 'string') {
+        continue;
+      }
+      const encTier = safePrewarmReadProp(enc, 'tier');
+      const encId = safePrewarmReadString(enc, 'id');
+      unresolvedEncounters.push({ id: encId, speciesId: encSpeciesId, tier: encTier });
+      addSpeciesSpec(encSpeciesId, 'left', encTier === 'boss');
     }
 
-    for (const enc of unresolvedEncounters) {
+    for (let idx = 0; idx < unresolvedEncounters.length; idx += 1) {
+      const enc = unresolvedEncounters[idx]!;
       const encIsBoss = enc.tier === 'boss';
       const leadId = enc.speciesId.trim();
       const matchedDefs = resolveMatchedFloorEncounterDefsForPrewarm(
-        enc,
+        leadId,
+        enc.tier,
         floor,
         effectiveFloor,
-        content,
+        rawContentEncounters,
       );
-      for (const encDef of matchedDefs) {
-        if (typeof encDef.partnerSpeciesId === 'string') {
-          addSpeciesSpec(encDef.partnerSpeciesId, 'left', false);
+      for (let d = 0; d < matchedDefs.length; d += 1) {
+        const encDef = matchedDefs[d]!;
+        const partnerSpeciesId = safePrewarmReadString(encDef, 'partnerSpeciesId');
+        if (partnerSpeciesId.length > 0) {
+          addSpeciesSpec(partnerSpeciesId, 'left', false);
         }
-        if (Array.isArray(encDef.enemySlots)) {
-          for (const slot of encDef.enemySlots) {
-            if (slot == null || typeof slot.speciesId !== 'string') {
-              continue;
-            }
-            const slotIsBoss = encIsBoss && slot.speciesId.trim() === leadId;
-            addSpeciesSpec(slot.speciesId, 'left', slotIsBoss);
+        const rawEnemySlots = safePrewarmReadProp(encDef, 'enemySlots');
+        const enemySlotsLen = safePrewarmBoundedArrayLength(rawEnemySlots, PREWARM_MAX_COMBATANTS);
+        for (let s = 0; s < enemySlotsLen; s += 1) {
+          const slot = safePrewarmReadArrayElement(rawEnemySlots, s);
+          const slotSpeciesId = safePrewarmReadString(slot, 'speciesId');
+          if (slotSpeciesId.length === 0) {
+            continue;
           }
+          const slotIsBoss = encIsBoss && slotSpeciesId.trim() === leadId;
+          addSpeciesSpec(slotSpeciesId, 'left', slotIsBoss);
         }
         if (encIsBoss) {
-          const defEncounterId =
-            typeof encDef.encounterId === 'string' ? encDef.encounterId : '';
+          const defEncounterId = safePrewarmReadString(encDef, 'encounterId');
           addBossPhasePrewarm(resolvePrewarmBossPhaseSpec(floor, defEncounterId, leadId));
         }
       }
       if (encIsBoss) {
-        const nodeId = typeof enc.id === 'string' ? enc.id : '';
-        addBossPhasePrewarm(resolvePrewarmBossPhaseSpec(floor, nodeId, leadId));
+        addBossPhasePrewarm(resolvePrewarmBossPhaseSpec(floor, enc.id, leadId));
         addBossPhasePrewarm(resolvePrewarmBossPhaseSpec(floor, '', leadId));
       }
     }
 
     // Priority 4: Unresolved elite trials (exact deterministic pair per trial)
-    if (Array.isArray(runState.dungeon?.eliteTrials)) {
-      for (const trial of runState.dungeon.eliteTrials) {
-        if (trial == null || trial.resolved === true) {
-          continue;
-        }
-        const pair = resolvePrewarmEliteTrialEnemyPair(
-          trial,
-          floor,
-          seed,
-          effectiveFloor,
-          content,
-        );
-        if (pair !== null) {
-          addSpeciesSpec(pair[0], 'left', false);
-          addSpeciesSpec(pair[1], 'left', false);
-        }
+    const dungeonEliteTrials = safePrewarmReadProp(dungeonObj, 'eliteTrials');
+    const dungeonEliteTrialsLen = safePrewarmBoundedArrayLength(
+      dungeonEliteTrials,
+      PREWARM_MAX_ELITE_TRIALS,
+    );
+    for (let idx = 0; idx < dungeonEliteTrialsLen; idx += 1) {
+      const trial = safePrewarmReadArrayElement(dungeonEliteTrials, idx);
+      if (trial == null || typeof trial !== 'object') {
+        continue;
+      }
+      let resolved: unknown;
+      try {
+        resolved = (trial as { readonly resolved?: unknown }).resolved;
+      } catch {
+        continue;
+      }
+      if (resolved === true) {
+        continue;
+      }
+      const trialId = safePrewarmReadProp(trial, 'id');
+      const trialKind = safePrewarmReadProp(trial, 'kind');
+      if (typeof trialId !== 'string' || !isValidPrewarmEliteTrialKind(trialKind)) {
+        continue;
+      }
+      const pair = resolvePrewarmEliteTrialEnemyPair(
+        trialId,
+        trialKind,
+        floor,
+        seed,
+        effectiveFloor,
+        rawContentSpecies,
+        rawContentEncounters,
+      );
+      if (pair !== null) {
+        addSpeciesSpec(pair[0], 'left', false);
+        addSpeciesSpec(pair[1], 'left', false);
       }
     }
-  } else if (fallbackBattleVm !== null) {
-    if (Array.isArray(fallbackBattleVm.allies)) {
-      for (const ally of fallbackBattleVm.allies) {
-        if (ally != null && typeof ally.speciesId === 'string') {
-          addSpeciesSpec(ally.speciesId, 'right', false);
-        }
+  } else if (fallbackBattleVm != null) {
+    const fallbackAllies = safePrewarmReadProp(fallbackBattleVm, 'allies');
+    const fallbackAlliesLen = safePrewarmBoundedArrayLength(
+      fallbackAllies,
+      PREWARM_MAX_COMBATANTS,
+    );
+    for (let idx = 0; idx < fallbackAlliesLen; idx += 1) {
+      const ally = safePrewarmReadArrayElement(fallbackAllies, idx);
+      const allySpecies = safePrewarmReadString(ally, 'speciesId');
+      if (allySpecies.length > 0) {
+        addSpeciesSpec(allySpecies, 'right', false);
       }
     }
-    if (Array.isArray(fallbackBattleVm.foes)) {
-      for (const foe of fallbackBattleVm.foes) {
-        if (foe != null && typeof foe.speciesId === 'string') {
-          const foeElement =
-            typeof foe.element === 'string' && isValidElementId(foe.element)
-              ? foe.element
-              : undefined;
-          addSpeciesSpec(foe.speciesId, 'left', Boolean(foe.isBoss), foeElement);
-        }
+    const fallbackFoes = safePrewarmReadProp(fallbackBattleVm, 'foes');
+    const fallbackFoesLen = safePrewarmBoundedArrayLength(fallbackFoes, PREWARM_MAX_COMBATANTS);
+    for (let idx = 0; idx < fallbackFoesLen; idx += 1) {
+      const foe = safePrewarmReadArrayElement(fallbackFoes, idx);
+      const foeSpecies = safePrewarmReadString(foe, 'speciesId');
+      if (foeSpecies.length > 0) {
+        const rawFoeElement = safePrewarmReadProp(foe, 'element');
+        const foeElement =
+          typeof rawFoeElement === 'string' && isValidElementId(rawFoeElement)
+            ? rawFoeElement
+            : undefined;
+        const foeIsBoss = Boolean(safePrewarmReadProp(foe, 'isBoss'));
+        addSpeciesSpec(foeSpecies, 'left', foeIsBoss, foeElement);
       }
     }
   }
@@ -6263,23 +6613,120 @@ export function drawExploreRoamerScoutPill(
   avoidRects?: readonly StageBoxRect[],
   avoidRectCount?: number,
 ): RoamerScoutPillRectCacheEntry | null {
-  const existingCachedRect = cachedRect ?? null;
-  let nextCachedRect = existingCachedRect;
+  if (
+    ctx === null ||
+    ctx === undefined ||
+    typeof ctx !== 'object' ||
+    scout === null ||
+    scout === undefined ||
+    typeof scout !== 'object' ||
+    playerPos === null ||
+    playerPos === undefined ||
+    typeof playerPos !== 'object' ||
+    typeof textW !== 'number' ||
+    !Number.isFinite(textW) ||
+    textW < 0 ||
+    typeof roamerCenterX !== 'number' ||
+    !Number.isFinite(roamerCenterX) ||
+    typeof roamerCenterY !== 'number' ||
+    !Number.isFinite(roamerCenterY) ||
+    typeof tileSize !== 'number' ||
+    !Number.isFinite(tileSize) ||
+    tileSize <= 0 ||
+    typeof viewportWidth !== 'number' ||
+    !Number.isFinite(viewportWidth) ||
+    viewportWidth <= VIEWPORT.safePadding * 2 ||
+    typeof viewportHeight !== 'number' ||
+    !Number.isFinite(viewportHeight) ||
+    viewportHeight <= 0
+  ) {
+    return null;
+  }
+
+  let hasCtxDrawMethods = false;
+  try {
+    hasCtxDrawMethods =
+      typeof ctx.beginPath === 'function' &&
+      typeof ctx.moveTo === 'function' &&
+      typeof ctx.lineTo === 'function' &&
+      typeof ctx.fill === 'function' &&
+      typeof ctx.stroke === 'function' &&
+      typeof ctx.fillRect === 'function';
+  } catch {
+    return null;
+  }
+  if (!hasCtxDrawMethods) {
+    return null;
+  }
+
+  // Read all scout/playerPos fields into locals BEFORE acquiring scratch buffers so a re-entrant,
+  // throwing, or revoked-Proxy getter can never corrupt in-flight scratch state or throw uncaught.
+  let scoutPosX: number;
+  let scoutPosY: number;
+  let playerPosX: number;
+  let playerPosY: number;
+  let hasStatusPill: boolean;
+  let scoutTone: NearbyRoamerScoutView['tone'];
+  let scoutCounterSlot: number | null;
+  let scoutElement: NearbyRoamerScoutView['element'];
+  let scoutLabel: string;
+  try {
+    const rawScoutPos = scout.pos;
+    if (rawScoutPos === null || rawScoutPos === undefined || typeof rawScoutPos !== 'object') {
+      return null;
+    }
+    const sx: unknown = rawScoutPos.x;
+    const sy: unknown = rawScoutPos.y;
+    const px: unknown = playerPos.x;
+    const py: unknown = playerPos.y;
+    if (
+      typeof sx !== 'number' ||
+      !Number.isFinite(sx) ||
+      typeof sy !== 'number' ||
+      !Number.isFinite(sy) ||
+      typeof px !== 'number' ||
+      !Number.isFinite(px) ||
+      typeof py !== 'number' ||
+      !Number.isFinite(py)
+    ) {
+      return null;
+    }
+    const rawLabel: unknown = scout.label;
+    if (typeof rawLabel !== 'string' || rawLabel.length === 0) {
+      return null;
+    }
+    scoutPosX = sx;
+    scoutPosY = sy;
+    playerPosX = px;
+    playerPosY = py;
+    hasStatusPill = Boolean(scout.isChasing) || Boolean(scout.isBoss) || Boolean(hasDisengagedStatusPill);
+    scoutTone = scout.tone;
+    scoutCounterSlot = scout.counterSlotNumber ?? null;
+    scoutElement = scout.element;
+    scoutLabel = rawLabel;
+  } catch {
+    return null;
+  }
+
   const emblemPadLeft = 26;
   const padRight = 10;
   const pillW = Math.min(
     viewportWidth - VIEWPORT.safePadding * 2,
     textW + emblemPadLeft + padRight,
   );
+  if (!Number.isFinite(pillW) || pillW <= 0) {
+    return null;
+  }
   const pillH = 24;
-  const hasStatusPill = scout.isChasing || scout.isBoss || hasDisengagedStatusPill;
+  const safeTopBanner = Boolean(hasTopBanner);
+  const safeBottomPrompt = Boolean(hasBottomPromptPill);
+  const safeRelicToast = Boolean(hasRelicToast);
 
-  // Read point coordinates into locals BEFORE acquiring scratch buffers so a re-entrant
-  // getter on `scout.pos` or `playerPos` can never corrupt in-flight scratch state.
-  const scoutPosX = scout.pos.x;
-  const scoutPosY = scout.pos.y;
-  const playerPosX = playerPos.x;
-  const playerPosY = playerPos.y;
+  let existingCachedRect: RoamerScoutPillRectCacheEntry | null = null;
+  if (cachedRect !== null && cachedRect !== undefined && typeof cachedRect === 'object') {
+    existingCachedRect = cachedRect;
+  }
+  let nextCachedRect: RoamerScoutPillRectCacheEntry | null = existingCachedRect;
 
   const useScratch = !scratchDrawScoutInUse;
   if (useScratch) {
@@ -6289,7 +6736,10 @@ export function drawExploreRoamerScoutPill(
     ? SCRATCH_DRAW_SCOUT_AVOID_RECTS
     : [];
 
-  let rect: StageBoxRect;
+  let rectX = 0;
+  let rectY = 0;
+  let rectW = pillW;
+  let rectH = pillH;
   try {
     // Snapshot valid avoid rects once into slots (zero per-frame heap alloc when non-reentrant).
     let validAvoidCount = 0;
@@ -6371,47 +6821,83 @@ export function drawExploreRoamerScoutPill(
       }
     }
 
-    const prevCachedRect = existingCachedRect;
-    let avoidMatchesCache = false;
-    if (prevCachedRect !== null && prevCachedRect.avoidCount === validAvoidCount) {
-      avoidMatchesCache = true;
-      const prevCoords = prevCachedRect.avoidCoords;
-      for (let i = 0; i < validAvoidCount; i += 1) {
-        const slot = avoidSlots[i]!;
-        const b = i * 4;
-        if (
-          prevCoords[b] !== slot.x ||
-          prevCoords[b + 1] !== slot.y ||
-          prevCoords[b + 2] !== slot.width ||
-          prevCoords[b + 3] !== slot.height
-        ) {
-          avoidMatchesCache = false;
-          break;
+    let prevCachedRect: RoamerScoutPillRectCacheEntry | null = existingCachedRect;
+    let cacheHit = false;
+    if (prevCachedRect !== null) {
+      try {
+        let avoidMatchesCache = false;
+        if (prevCachedRect.avoidCount === validAvoidCount) {
+          const prevCoords = prevCachedRect.avoidCoords;
+          if (Array.isArray(prevCoords) && prevCoords.length >= validAvoidCount * 4) {
+            avoidMatchesCache = true;
+            for (let i = 0; i < validAvoidCount; i += 1) {
+              const slot = avoidSlots[i]!;
+              const b = i * 4;
+              if (
+                prevCoords[b] !== slot.x ||
+                prevCoords[b + 1] !== slot.y ||
+                prevCoords[b + 2] !== slot.width ||
+                prevCoords[b + 3] !== slot.height
+              ) {
+                avoidMatchesCache = false;
+                break;
+              }
+            }
+          }
         }
+        if (
+          avoidMatchesCache &&
+          prevCachedRect.roamerX === scoutPosX &&
+          prevCachedRect.roamerY === scoutPosY &&
+          prevCachedRect.playerX === playerPosX &&
+          prevCachedRect.playerY === playerPosY &&
+          prevCachedRect.roamerCenterX === roamerCenterX &&
+          prevCachedRect.roamerCenterY === roamerCenterY &&
+          prevCachedRect.tileSize === tileSize &&
+          prevCachedRect.hasStatusPill === hasStatusPill &&
+          prevCachedRect.pillWidth === pillW &&
+          prevCachedRect.pillHeight === pillH &&
+          prevCachedRect.viewportWidth === viewportWidth &&
+          prevCachedRect.viewportHeight === viewportHeight &&
+          prevCachedRect.hasTopBanner === safeTopBanner &&
+          prevCachedRect.hasRelicToast === safeRelicToast &&
+          prevCachedRect.hasBottomPromptPill === safeBottomPrompt
+        ) {
+          const candidateRect = prevCachedRect.rect;
+          if (candidateRect !== null && candidateRect !== undefined && typeof candidateRect === 'object') {
+            const cx = candidateRect.x;
+            const cy = candidateRect.y;
+            const cw = candidateRect.width;
+            const ch = candidateRect.height;
+            if (
+              typeof cx === 'number' &&
+              Number.isFinite(cx) &&
+              typeof cy === 'number' &&
+              Number.isFinite(cy) &&
+              typeof cw === 'number' &&
+              Number.isFinite(cw) &&
+              cw > 0 &&
+              typeof ch === 'number' &&
+              Number.isFinite(ch) &&
+              ch > 0
+            ) {
+              rectX = cx;
+              rectY = cy;
+              rectW = cw;
+              rectH = ch;
+              cacheHit = true;
+            }
+          }
+        }
+      } catch {
+        prevCachedRect = null;
+        nextCachedRect = null;
+        cacheHit = false;
       }
     }
 
-    if (
-      prevCachedRect !== null &&
-      avoidMatchesCache &&
-      prevCachedRect.roamerX === scoutPosX &&
-      prevCachedRect.roamerY === scoutPosY &&
-      prevCachedRect.playerX === playerPosX &&
-      prevCachedRect.playerY === playerPosY &&
-      prevCachedRect.roamerCenterX === roamerCenterX &&
-      prevCachedRect.roamerCenterY === roamerCenterY &&
-      prevCachedRect.tileSize === tileSize &&
-      prevCachedRect.hasStatusPill === hasStatusPill &&
-      prevCachedRect.pillWidth === pillW &&
-      prevCachedRect.pillHeight === pillH &&
-      prevCachedRect.viewportWidth === viewportWidth &&
-      prevCachedRect.viewportHeight === viewportHeight &&
-      prevCachedRect.hasTopBanner === hasTopBanner &&
-      prevCachedRect.hasRelicToast === hasRelicToast &&
-      prevCachedRect.hasBottomPromptPill === hasBottomPromptPill
-    ) {
-      rect = prevCachedRect.rect;
-    } else {
+    if (!cacheHit) {
+      let computedRect: StageBoxRect;
       if (useScratch) {
         SCRATCH_SCOUT_ROAMER_POS.x = scoutPosX;
         SCRATCH_SCOUT_ROAMER_POS.y = scoutPosY;
@@ -6427,14 +6913,14 @@ export function drawExploreRoamerScoutPill(
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillHeight = pillH;
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportWidth = viewportWidth;
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportHeight = viewportHeight;
-        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = hasTopBanner;
-        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = hasRelicToast;
-        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = hasBottomPromptPill;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = safeTopBanner;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = safeRelicToast;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = safeBottomPrompt;
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRects =
           validAvoidCount > 0 ? avoidSlots : undefined;
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRectCount = validAvoidCount;
         try {
-          rect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
+          computedRect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
         } finally {
           SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = ZERO_POINT;
           SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = ZERO_POINT;
@@ -6442,7 +6928,7 @@ export function drawExploreRoamerScoutPill(
           SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRectCount = 0;
         }
       } else {
-        rect = computeRoamerScoutPillRect({
+        computedRect = computeRoamerScoutPillRect({
           roamerPos: { x: scoutPosX, y: scoutPosY },
           playerPos: { x: playerPosX, y: playerPosY },
           roamerCenterX,
@@ -6453,14 +6939,18 @@ export function drawExploreRoamerScoutPill(
           pillHeight: pillH,
           viewportWidth,
           viewportHeight,
-          hasTopBanner,
-          hasRelicToast,
-          hasBottomPromptPill,
+          hasTopBanner: safeTopBanner,
+          hasRelicToast: safeRelicToast,
+          hasBottomPromptPill: safeBottomPrompt,
           avoidRects: validAvoidCount > 0 ? avoidSlots : undefined,
           avoidRectCount: validAvoidCount,
         });
       }
-      if (prevCachedRect === null) {
+      rectX = computedRect.x;
+      rectY = computedRect.y;
+      rectW = computedRect.width;
+      rectH = computedRect.height;
+      const makeFreshCacheEntry = (): RoamerScoutPillRectCacheEntry => {
         const avoidCoords = new Array<number>(validAvoidCount * 4);
         for (let i = 0; i < validAvoidCount; i += 1) {
           const slot = avoidSlots[i]!;
@@ -6470,7 +6960,7 @@ export function drawExploreRoamerScoutPill(
           avoidCoords[b + 2] = slot.width;
           avoidCoords[b + 3] = slot.height;
         }
-        nextCachedRect = {
+        return {
           roamerX: scoutPosX,
           roamerY: scoutPosY,
           playerX: playerPosX,
@@ -6483,46 +6973,60 @@ export function drawExploreRoamerScoutPill(
           pillHeight: pillH,
           viewportWidth,
           viewportHeight,
-          hasTopBanner,
-          hasRelicToast,
-          hasBottomPromptPill,
+          hasTopBanner: safeTopBanner,
+          hasRelicToast: safeRelicToast,
+          hasBottomPromptPill: safeBottomPrompt,
           avoidCount: validAvoidCount,
           avoidCoords,
-          rect,
+          rect: computedRect,
         };
+      };
+      if (prevCachedRect === null) {
+        nextCachedRect = makeFreshCacheEntry();
       } else {
-        prevCachedRect.roamerX = scoutPosX;
-        prevCachedRect.roamerY = scoutPosY;
-        prevCachedRect.playerX = playerPosX;
-        prevCachedRect.playerY = playerPosY;
-        prevCachedRect.roamerCenterX = roamerCenterX;
-        prevCachedRect.roamerCenterY = roamerCenterY;
-        prevCachedRect.tileSize = tileSize;
-        prevCachedRect.hasStatusPill = hasStatusPill;
-        prevCachedRect.pillWidth = pillW;
-        prevCachedRect.pillHeight = pillH;
-        prevCachedRect.viewportWidth = viewportWidth;
-        prevCachedRect.viewportHeight = viewportHeight;
-        prevCachedRect.hasTopBanner = hasTopBanner;
-        prevCachedRect.hasRelicToast = hasRelicToast;
-        prevCachedRect.hasBottomPromptPill = hasBottomPromptPill;
-        prevCachedRect.avoidCount = validAvoidCount;
-        const prevCoords = prevCachedRect.avoidCoords;
-        const neededLen = validAvoidCount * 4;
-        if (prevCoords.length < neededLen) {
-          prevCoords.length = neededLen;
+        try {
+          prevCachedRect.roamerX = scoutPosX;
+          prevCachedRect.roamerY = scoutPosY;
+          prevCachedRect.playerX = playerPosX;
+          prevCachedRect.playerY = playerPosY;
+          prevCachedRect.roamerCenterX = roamerCenterX;
+          prevCachedRect.roamerCenterY = roamerCenterY;
+          prevCachedRect.tileSize = tileSize;
+          prevCachedRect.hasStatusPill = hasStatusPill;
+          prevCachedRect.pillWidth = pillW;
+          prevCachedRect.pillHeight = pillH;
+          prevCachedRect.viewportWidth = viewportWidth;
+          prevCachedRect.viewportHeight = viewportHeight;
+          prevCachedRect.hasTopBanner = safeTopBanner;
+          prevCachedRect.hasRelicToast = safeRelicToast;
+          prevCachedRect.hasBottomPromptPill = safeBottomPrompt;
+          prevCachedRect.avoidCount = validAvoidCount;
+          let prevCoords = prevCachedRect.avoidCoords;
+          if (!Array.isArray(prevCoords)) {
+            prevCoords = new Array<number>(validAvoidCount * 4);
+            prevCachedRect.avoidCoords = prevCoords;
+          }
+          const neededLen = validAvoidCount * 4;
+          if (prevCoords.length < neededLen) {
+            prevCoords.length = neededLen;
+          }
+          for (let i = 0; i < validAvoidCount; i += 1) {
+            const slot = avoidSlots[i]!;
+            const b = i * 4;
+            prevCoords[b] = slot.x;
+            prevCoords[b + 1] = slot.y;
+            prevCoords[b + 2] = slot.width;
+            prevCoords[b + 3] = slot.height;
+          }
+          prevCachedRect.rect = computedRect;
+          nextCachedRect = prevCachedRect;
+        } catch {
+          nextCachedRect = makeFreshCacheEntry();
         }
-        for (let i = 0; i < validAvoidCount; i += 1) {
-          const slot = avoidSlots[i]!;
-          const b = i * 4;
-          prevCoords[b] = slot.x;
-          prevCoords[b + 1] = slot.y;
-          prevCoords[b + 2] = slot.width;
-          prevCoords[b + 3] = slot.height;
-        }
-        prevCachedRect.rect = rect;
       }
     }
+  } catch {
+    return null;
   } finally {
     if (useScratch) {
       scratchDrawScoutInUse = false;
@@ -6530,23 +7034,26 @@ export function drawExploreRoamerScoutPill(
   }
 
   const borderColor =
-    scout.tone === 'advantage'
+    scoutTone === 'advantage'
       ? PALETTE.allyTeal
-      : scout.tone === 'danger'
+      : scoutTone === 'danger'
         ? PALETTE.dangerCoral
-        : scout.counterSlotNumber !== null
+        : scoutCounterSlot !== null
           ? PALETTE.amberPrimary
           : PALETTE.borderStrong;
   const textColor =
-    scout.tone === 'advantage'
+    scoutTone === 'advantage'
       ? PALETTE.jadeBright
-      : scout.tone === 'danger'
+      : scoutTone === 'danger'
         ? PALETTE.dangerCoral
-        : scout.counterSlotNumber !== null
+        : scoutCounterSlot !== null
           ? PALETTE.amberBright
           : PALETTE.textPrimary;
 
-  traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 4);
+  // All input validation, Proxy guards, and scratch-buffer geometry are complete above;
+  // draw operations run unswallowed so caller `ctx.save(); try { ... } finally { ctx.restore(); }`
+  // unwinds cleanly to `saveDepth === 0` on mid-draw canvas errors (`[83b670dd P2-1b]`).
+  traceRoundedRect(ctx, rectX, rectY, rectW, rectH, 4);
   ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
   ctx.fill();
   ctx.strokeStyle = borderColor;
@@ -6555,22 +7062,22 @@ export function drawExploreRoamerScoutPill(
 
   // Left semantic accent stripe
   ctx.fillStyle = borderColor;
-  ctx.fillRect(rect.x + 1, rect.y + 1, 3, rect.height - 2);
+  ctx.fillRect(rectX + 1, rectY + 1, 3, rectH - 2);
 
   // Colorblind-safe WuXing geometric emblem
-  const midY = rect.y + rect.height * 0.5;
-  drawElementEmblem(ctx, scout.element, rect.x + 14, midY, 14);
+  const midY = rectY + rectH * 0.5;
+  drawElementEmblem(ctx, scoutElement, rectX + 14, midY, 14);
 
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   drawHaloTextInPlace(
     ctx,
-    scout.label,
-    rect.x + emblemPadLeft,
+    scoutLabel,
+    rectX + emblemPadLeft,
     midY + 0.5,
     textColor,
     2.4,
-    rect.width - emblemPadLeft - padRight + 2,
+    rectW - emblemPadLeft - padRight + 2,
   );
   return nextCachedRect;
 }
