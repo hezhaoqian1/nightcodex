@@ -5025,10 +5025,58 @@ function simulateSkillImpact(
           );
           const stacks = clampIntView(eff.stacks + relicBonus, 1, 99, 1);
           if (statusSideKey === 'self') {
+            const cap = applyStatusKey === 'weakness' ? 5 : 99;
             setCasterStatus(
               applyStatusKey,
-              Math.min(99, (casterStatusesView.get(applyStatusKey) ?? 0) + stacks),
+              Math.min(cap, (casterStatusesView.get(applyStatusKey) ?? 0) + stacks),
             );
+            if (eff.target === 'ally_all' && partyMembers !== undefined) {
+              let isArr = false;
+              let rawLen: unknown;
+              try {
+                if (Array.isArray(partyMembers)) {
+                  isArr = true;
+                  rawLen = partyMembers.length;
+                }
+              } catch {
+                isArr = false;
+              }
+              const safeLen =
+                isArr && typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+                  ? Math.floor(rawLen)
+                  : 0;
+              const scanLen = Math.min(safeLen, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+              for (let pi = 0; pi < scanLen; pi += 1) {
+                let hasOwn = false;
+                try {
+                  hasOwn = Object.prototype.hasOwnProperty.call(partyMembers, pi);
+                } catch {
+                  continue;
+                }
+                if (!hasOwn) continue;
+                let member: unknown;
+                try {
+                  member = partyMembers[pi];
+                } catch {
+                  continue;
+                }
+                if (!isRecord(member) || isSamePartyMemberAsAttacker(member, unit)) continue;
+                let memberHp: unknown;
+                try {
+                  memberHp = member.hp;
+                } catch {
+                  continue;
+                }
+                if (isLivingHp(memberHp)) {
+                  const prevBench = getBenchMemberStatusStacks(member, applyStatusKey);
+                  setBenchMemberStatusStacks(
+                    member,
+                    applyStatusKey,
+                    Math.min(cap, prevBench + stacks),
+                  );
+                }
+              }
+            }
             recordSelfStatusApplied(applyStatusKey, stacks);
           } else if (recipientSource !== undefined) {
             for (let ri = 0; ri < recipientSource.length; ri += 1) {
@@ -6096,7 +6144,7 @@ function readSafeUnitStatusStacksBounded(
       return 0;
     }
     return typeof rawWeak === 'number' && Number.isFinite(rawWeak) && rawWeak > 0
-      ? Math.floor(rawWeak)
+      ? Math.min(5, Math.floor(rawWeak))
       : 0;
   }
   let rawStatuses: unknown;
@@ -6153,7 +6201,7 @@ function readSafeUnitStatusStacksBounded(
       continue;
     }
     if (stId === statusId && typeof stStacks === 'number' && Number.isFinite(stStacks) && stStacks > 0) {
-      total += Math.floor(stStacks);
+      total = Math.min(99, total + Math.floor(stStacks));
     }
   }
   return total;
@@ -7397,6 +7445,7 @@ interface BenchTriggeredOnEnterRecord {
   readonly effects: readonly unknown[];
   readonly effectStatusBonuses?: ReadonlyMap<number, number>;
   readonly detonatedEffectIndices?: ReadonlySet<number>;
+  readonly detonateWeaknessEffectIndices?: ReadonlySet<number>;
 }
 
 interface SwitchIncomingSimResult {
@@ -9296,6 +9345,7 @@ function simulateUnitSwitchIncoming(
       precomputedElement?: Element,
       precomputedClan?: Clan | undefined,
       recordDetonateFired?: (effectIdx: number) => void,
+      recordDetonateWeakness?: (effectIdx: number) => void,
     ): void => {
       const owner = partyMembers[ownerIdx];
       let effects: unknown;
@@ -9614,6 +9664,7 @@ function simulateUnitSwitchIncoming(
                     waveRows.get(targetEnemy) ?? targetEnemy.row,
                   );
                   if (dealt > 0 && bonus === 'weakness' && targetEnemy.hp > 0) {
+                    recordDetonateWeakness?.(effIdx);
                     if (detWeakBonus === undefined) {
                       detWeakBonus = consumePreviewStatusBonus(
                         mods.statusBonusEntries,
@@ -9664,6 +9715,7 @@ function simulateUnitSwitchIncoming(
                     waveRows.get(targetEnemy) ?? targetEnemy.row,
                   );
                   if (dealt > 0 && bonus === 'weakness' && targetEnemy.hp > 0) {
+                    recordDetonateWeakness?.(effIdx);
                     if (detWeakBonus === undefined) {
                       detWeakBonus = consumePreviewStatusBonus(
                         mods.statusBonusEntries,
@@ -9915,6 +9967,7 @@ function simulateUnitSwitchIncoming(
           : undefined;
         let effectStatusBonuses: Map<number, number> | undefined;
         let detonatedEffectIndices: Set<number> | undefined;
+        let detonateWeaknessEffectIndices: Set<number> | undefined;
         const recordStatusBonus = isBenchOnEnter
           ? (effectIdx: number, bonus: number): void => {
               if (effectStatusBonuses === undefined) {
@@ -9931,6 +9984,14 @@ function simulateUnitSwitchIncoming(
               detonatedEffectIndices.add(effectIdx);
             }
           : undefined;
+        const recordDetonateWeakness = isBenchOnEnter
+          ? (effectIdx: number): void => {
+              if (detonateWeaknessEffectIndices === undefined) {
+                detonateWeaknessEffectIndices = new Set<number>();
+              }
+              detonateWeaknessEffectIndices.add(effectIdx);
+            }
+          : undefined;
         executePlayerStructuredPassiveOnSim(
           ownerIdx,
           pDef,
@@ -9945,6 +10006,7 @@ function simulateUnitSwitchIncoming(
           pElement,
           pClan,
           recordDetonateFired,
+          recordDetonateWeakness,
         );
         if (isBenchOnEnter) {
           const rec: BenchTriggeredOnEnterRecord = {
@@ -9956,6 +10018,9 @@ function simulateUnitSwitchIncoming(
             effects: pEffects,
             ...(effectStatusBonuses !== undefined ? { effectStatusBonuses } : {}),
             ...(detonatedEffectIndices !== undefined ? { detonatedEffectIndices } : {}),
+            ...(detonateWeaknessEffectIndices !== undefined
+              ? { detonateWeaknessEffectIndices }
+              : {}),
           };
           if (triggeredBenchOnEnter === undefined) {
             triggeredBenchOnEnter = [rec];
@@ -12763,13 +12828,26 @@ function simulateUnitSwitchIncoming(
   };
 }
 
+const FORCED_DETONATE_FIRED_BIT = 1;
+const FORCED_DETONATE_WEAKNESS_BIT = 2;
+
 interface ForcedOnEnterDetonateState {
   readonly benchUnit: CreatureInstance;
   readonly livingEnemies: readonly CreatureInstance[];
+  readonly bossState: BossBattleState | undefined;
   defTarget: unknown;
+  defRowTarget: unknown;
+  defElement: Element;
+  defClan: Clan | undefined;
   primaryOpp: CreatureInstance | undefined;
+  casterHp: number;
+  casterMaxHp: number;
+  resolveOffenseBp: ((isDetonate: boolean) => number) | undefined;
   seqSelfStatuses: Map<string, number> | undefined;
   seqEnemyStatuses: Map<CreatureInstance, Map<string, number>> | undefined;
+  seqEnemyHp: Map<CreatureInstance, number> | undefined;
+  seqEnemyShield: Map<CreatureInstance, number> | undefined;
+  deadBeforeCurrentSkill: Set<CreatureInstance> | undefined;
   deferToDetonate: boolean;
   costFrom: 'self' | 'target' | undefined;
   costStatusId: string;
@@ -12782,9 +12860,10 @@ interface ForcedOnEnterSeqMutator {
     rawFrom: unknown,
     rawStatusId: unknown,
     rawConsumeAll: unknown,
+    rawPowerPerStack: unknown,
     rawBonus: unknown,
     effectIdx: number,
-  ) => boolean;
+  ) => number;
   readonly onGainCharge: (amt: number) => void;
   readonly onHeal: (rawPower: unknown) => void;
 }
@@ -12811,6 +12890,273 @@ function getForcedOnEnterEnemyStatusMap(
   return map;
 }
 
+function readForcedOnEnterSelfStatusStacks(
+  detState: ForcedOnEnterDetonateState,
+  statusId: string,
+): number {
+  if (detState.seqSelfStatuses !== undefined) {
+    return detState.seqSelfStatuses.get(statusId) ?? 0;
+  }
+  return readSafeUnitStatusStacksBounded(
+    detState.benchUnit as unknown as Record<string, unknown>,
+    statusId,
+  );
+}
+
+function readForcedOnEnterEnemyStatusStacks(
+  detState: ForcedOnEnterDetonateState,
+  enemy: CreatureInstance,
+  statusId: string,
+): number {
+  if (detState.seqEnemyStatuses !== undefined) {
+    const map = detState.seqEnemyStatuses.get(enemy);
+    if (map !== undefined) {
+      return map.get(statusId) ?? 0;
+    }
+  }
+  return readSafeUnitStatusStacksBounded(enemy as unknown as Record<string, unknown>, statusId);
+}
+
+function getForcedOnEnterEnemyHp(
+  detState: ForcedOnEnterDetonateState,
+  enemy: CreatureInstance,
+): number {
+  if (detState.seqEnemyHp !== undefined && detState.seqEnemyHp.has(enemy)) {
+    return detState.seqEnemyHp.get(enemy)!;
+  }
+  let rawHp: unknown;
+  try {
+    rawHp = enemy.hp;
+  } catch {
+    return 0;
+  }
+  return typeof rawHp === 'number' && Number.isFinite(rawHp) && rawHp > 0 ? Math.floor(rawHp) : 0;
+}
+
+function getForcedOnEnterEnemyShield(
+  detState: ForcedOnEnterDetonateState,
+  enemy: CreatureInstance,
+): number {
+  if (detState.seqEnemyShield !== undefined && detState.seqEnemyShield.has(enemy)) {
+    return detState.seqEnemyShield.get(enemy)!;
+  }
+  let rawShield: unknown;
+  try {
+    rawShield = enemy.shield;
+  } catch {
+    return 0;
+  }
+  return safeNonNegInt(typeof rawShield === 'number' ? rawShield : 0, 0);
+}
+
+function isForcedOnEnterEnemyAlive(
+  detState: ForcedOnEnterDetonateState,
+  enemy: CreatureInstance,
+): boolean {
+  return getForcedOnEnterEnemyHp(detState, enemy) > 0;
+}
+
+function hasAnyLivingForcedOnEnterEnemy(detState: ForcedOnEnterDetonateState): boolean {
+  for (let ei = 0; ei < detState.livingEnemies.length; ei += 1) {
+    const foe = detState.livingEnemies[ei];
+    if (foe !== undefined && foe !== null && isForcedOnEnterEnemyAlive(detState, foe)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasLivingFrontForcedOnEnterEnemy(detState: ForcedOnEnterDetonateState): boolean {
+  for (let ei = 0; ei < detState.livingEnemies.length; ei += 1) {
+    const foe = detState.livingEnemies[ei];
+    if (foe === undefined || foe === null || !isForcedOnEnterEnemyAlive(detState, foe)) {
+      continue;
+    }
+    let foeRow: unknown;
+    try {
+      foeRow = foe.row;
+    } catch {
+      continue;
+    }
+    if (foeRow === 'front') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function applyForcedOnEnterHitToEnemy(
+  detState: ForcedOnEnterDetonateState,
+  enemy: CreatureInstance,
+  basePower: number,
+  pierceShield: boolean,
+  isDetonate: boolean,
+  waveHasLivingFront: boolean,
+): number {
+  if (!Number.isFinite(detState.casterHp) || detState.casterHp <= 0) {
+    return 0;
+  }
+  const curHp = getForcedOnEnterEnemyHp(detState, enemy);
+  if (curHp <= 0) {
+    return 0;
+  }
+  let attackerAtk: number;
+  let attackerPowerScaleBp: number | undefined;
+  let attackerClan: Clan | undefined;
+  let enemyDef: number;
+  let enemyElement: Element;
+  let enemyRow: BattleRow;
+  let enemyUid: string;
+  let enemyMaxHp: number;
+  try {
+    attackerAtk = detState.benchUnit.atk;
+    attackerPowerScaleBp = detState.benchUnit.powerScaleBp;
+    attackerClan = detState.benchUnit.clan;
+    enemyDef = enemy.def;
+    enemyElement = enemy.element;
+    enemyRow = enemy.row === 'back' ? 'back' : 'front';
+    enemyUid = typeof enemy.uid === 'string' ? enemy.uid : '';
+    enemyMaxHp = typeof enemy.maxHp === 'number' && Number.isFinite(enemy.maxHp) ? enemy.maxHp : curHp;
+  } catch {
+    return 0;
+  }
+  const safeSkillTarget: SkillTarget =
+    detState.defTarget === 'enemy_all' ||
+    detState.defTarget === 'self' ||
+    detState.defTarget === 'ally_all'
+      ? detState.defTarget
+      : 'enemy_active';
+  const safeRowTarget: 'front' | 'back' | undefined =
+    detState.defRowTarget === 'front' || detState.defRowTarget === 'back'
+      ? detState.defRowTarget
+      : undefined;
+  const rowBp = resolvePreviewRowWeightBp(
+    enemyRow,
+    safeSkillTarget,
+    safeRowTarget,
+    waveHasLivingFront,
+  );
+  const relation = resolveWuXingRelationView(detState.defElement, enemyElement);
+  const offenseBp =
+    detState.resolveOffenseBp !== undefined
+      ? detState.resolveOffenseBp(isDetonate)
+      : BP_UNIT_VIEW;
+  const totalDamage = computePreviewSkillDamageTotalFlat(
+    attackerAtk,
+    100,
+    basePower,
+    attackerPowerScaleBp,
+    relation,
+    enemyDef,
+    enemyRow,
+    rowBp,
+    readForcedOnEnterEnemyStatusStacks(detState, enemy, 'corrode'),
+    readForcedOnEnterEnemyStatusStacks(detState, enemy, 'vulnerable'),
+    readForcedOnEnterSelfStatusStacks(detState, 'weakness'),
+    attackerClan,
+    detState.defClan,
+    detState.casterHp,
+    detState.casterMaxHp,
+    readForcedOnEnterSelfStatusStacks(detState, 'ember'),
+    offenseBp,
+    undefined,
+  );
+  if (totalDamage <= 0) {
+    return 0;
+  }
+  const curShield = getForcedOnEnterEnemyShield(detState, enemy);
+  const blocked = pierceShield ? 0 : Math.min(curShield, totalDamage);
+  if (blocked > 0) {
+    if (detState.seqEnemyShield === undefined) {
+      detState.seqEnemyShield = new Map<CreatureInstance, number>();
+    }
+    detState.seqEnemyShield.set(enemy, curShield - blocked);
+  }
+  const minHp = resolveSimBossPhaseFloorFromSnapshot(
+    enemyUid,
+    curHp,
+    enemyMaxHp,
+    detState.bossState,
+  );
+  const maxHpDmg = Math.max(0, curHp - minHp);
+  const hpDmg = Math.min(maxHpDmg, totalDamage - blocked);
+  if (hpDmg > 0) {
+    if (detState.seqEnemyHp === undefined) {
+      detState.seqEnemyHp = new Map<CreatureInstance, number>();
+    }
+    detState.seqEnemyHp.set(enemy, curHp - hpDmg);
+  }
+  return totalDamage;
+}
+
+function applyForcedOnEnterDamage(
+  detState: ForcedOnEnterDetonateState,
+  rawPower: unknown,
+  rawHits: unknown,
+  rawPierce: unknown,
+): boolean {
+  const hits = clampIntView(typeof rawHits === 'number' ? rawHits : 1, 1, 10, 1);
+  const basePower = clampIntView(typeof rawPower === 'number' ? rawPower : 1, 1, MAX_SAFE_STAT_VIEW, 1);
+  const pierceShield = rawPierce === true;
+  const waveHasLivingFront = hasLivingFrontForcedOnEnterEnemy(detState);
+  if (detState.defTarget === 'enemy_all') {
+    let anyHit = false;
+    for (let ei = 0; ei < detState.livingEnemies.length; ei += 1) {
+      const foe = detState.livingEnemies[ei];
+      if (foe === undefined || foe === null || !isForcedOnEnterEnemyAlive(detState, foe)) {
+        continue;
+      }
+      anyHit = true;
+      for (let h = 0; h < hits; h += 1) {
+        if (!isForcedOnEnterEnemyAlive(detState, foe)) break;
+        applyForcedOnEnterHitToEnemy(detState, foe, basePower, pierceShield, false, waveHasLivingFront);
+      }
+    }
+    return anyHit;
+  }
+  const primary = detState.primaryOpp;
+  if (primary === undefined || !isForcedOnEnterEnemyAlive(detState, primary)) {
+    return false;
+  }
+  for (let h = 0; h < hits; h += 1) {
+    if (!isForcedOnEnterEnemyAlive(detState, primary)) break;
+    applyForcedOnEnterHitToEnemy(detState, primary, basePower, pierceShield, false, waveHasLivingFront);
+  }
+  return true;
+}
+
+function applyForcedOnEnterStripShield(
+  detState: ForcedOnEnterDetonateState,
+  rawPower: unknown,
+): void {
+  const hasPower = typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0;
+  const stripOne = (foe: CreatureInstance): void => {
+    if (!isForcedOnEnterEnemyAlive(detState, foe)) return;
+    const curShield = getForcedOnEnterEnemyShield(detState, foe);
+    if (curShield <= 0) return;
+    const stripAmt = hasPower
+      ? scaleSupportAmountView(detState.benchUnit, rawPower as number)
+      : curShield;
+    const nextShield = Math.max(0, curShield - stripAmt);
+    if (nextShield !== curShield) {
+      if (detState.seqEnemyShield === undefined) {
+        detState.seqEnemyShield = new Map<CreatureInstance, number>();
+      }
+      detState.seqEnemyShield.set(foe, nextShield);
+    }
+  };
+  if (detState.defTarget === 'enemy_all') {
+    for (let ei = 0; ei < detState.livingEnemies.length; ei += 1) {
+      const foe = detState.livingEnemies[ei];
+      if (foe !== undefined && foe !== null) {
+        stripOne(foe);
+      }
+    }
+  } else if (detState.primaryOpp !== undefined) {
+    stripOne(detState.primaryOpp);
+  }
+}
+
 function applyForcedOnEnterStatus(
   detState: ForcedOnEnterDetonateState,
   rawTarget: unknown,
@@ -12824,12 +13170,15 @@ function applyForcedOnEnterStatus(
   } else if (rawTarget === 'enemy_all' || detState.defTarget === 'enemy_all') {
     for (let ei = 0; ei < detState.livingEnemies.length; ei += 1) {
       const foe = detState.livingEnemies[ei];
-      if (foe !== undefined && foe !== null) {
+      if (foe !== undefined && foe !== null && isForcedOnEnterEnemyAlive(detState, foe)) {
         const m = getForcedOnEnterEnemyStatusMap(detState, foe);
         m.set(statusId, Math.min(cap, (m.get(statusId) ?? 0) + stacks));
       }
     }
-  } else if (detState.primaryOpp !== undefined) {
+  } else if (
+    detState.primaryOpp !== undefined &&
+    isForcedOnEnterEnemyAlive(detState, detState.primaryOpp)
+  ) {
     const m = getForcedOnEnterEnemyStatusMap(detState, detState.primaryOpp);
     m.set(statusId, Math.min(cap, (m.get(statusId) ?? 0) + stacks));
   }
@@ -12840,18 +13189,28 @@ function consumeForcedOnEnterDetonate(
   rawFrom: unknown,
   rawStatusId: unknown,
   rawConsumeAll: unknown,
+  rawPowerPerStack?: unknown,
   rawBonus?: unknown,
   resolveStatusBonus?: (effectIdx: number, side: 'self' | 'enemy', statusId: string) => number,
   effectIdx = 0,
-): boolean {
-  if (typeof rawStatusId !== 'string') return false;
+): number {
+  if (typeof rawStatusId !== 'string') return 0;
   const stId = rawStatusId.trim();
-  if (stId.length === 0) return false;
+  if (stId.length === 0) return 0;
   const consumeAll = rawConsumeAll === true;
   const appliesWeakness = rawBonus === 'weakness';
+  const powerPerStack = clampIntView(
+    typeof rawPowerPerStack === 'number' ? rawPowerPerStack : 1,
+    1,
+    10000,
+    1,
+  );
   let detWeakBonus: number | undefined;
+  let appliedWeakness = false;
   const applyDetonateWeaknessToEnemy = (enemy: CreatureInstance, detonatedStacks: number): void => {
-    if (!appliesWeakness || detonatedStacks <= 0) return;
+    if (!appliesWeakness || detonatedStacks <= 0 || !isForcedOnEnterEnemyAlive(detState, enemy)) {
+      return;
+    }
     if (detWeakBonus === undefined) {
       detWeakBonus =
         resolveStatusBonus !== undefined ? resolveStatusBonus(effectIdx, 'enemy', 'weakness') : 0;
@@ -12859,6 +13218,7 @@ function consumeForcedOnEnterDetonate(
     const addWeak = clampIntView(clampIntView(detonatedStacks, 1, 3, 1) + detWeakBonus, 1, 5, 1);
     const enemyMap = getForcedOnEnterEnemyStatusMap(detState, enemy);
     enemyMap.set('weakness', Math.min(5, (enemyMap.get('weakness') ?? 0) + addWeak));
+    appliedWeakness = true;
   };
   if (rawFrom === 'self') {
     const m = getForcedOnEnterSelfStatusMap(detState);
@@ -12867,10 +13227,11 @@ function consumeForcedOnEnterDetonate(
       if (rawBonus !== 'shield') {
         const hasTarget =
           detState.defTarget === 'enemy_all'
-            ? detState.livingEnemies.length > 0
-            : detState.primaryOpp !== undefined;
+            ? hasAnyLivingForcedOnEnterEnemy(detState)
+            : detState.primaryOpp !== undefined &&
+              isForcedOnEnterEnemyAlive(detState, detState.primaryOpp);
         if (!hasTarget) {
-          return false;
+          return 0;
         }
       }
       const rem = consumeAll ? 0 : Math.max(0, cur - 1);
@@ -12878,49 +13239,106 @@ function consumeForcedOnEnterDetonate(
       if (detState.deferToDetonate && detState.costFrom === 'self' && stId === detState.costStatusId) {
         detState.detonatedForCost += cur - rem;
       }
-      if (appliesWeakness) {
+      if (rawBonus !== 'shield') {
+        const totalPower = clampIntView(cur * powerPerStack, 1, MAX_SAFE_STAT_VIEW, 1);
+        const waveHasLivingFront = hasLivingFrontForcedOnEnterEnemy(detState);
         if (detState.defTarget === 'enemy_all') {
           for (let ei = 0; ei < detState.livingEnemies.length; ei += 1) {
             const foe = detState.livingEnemies[ei];
-            if (foe !== undefined && foe !== null) {
-              applyDetonateWeaknessToEnemy(foe, cur);
+            if (foe !== undefined && foe !== null && isForcedOnEnterEnemyAlive(detState, foe)) {
+              const dealt = applyForcedOnEnterHitToEnemy(
+                detState,
+                foe,
+                totalPower,
+                false,
+                true,
+                waveHasLivingFront,
+              );
+              if (dealt > 0 && appliesWeakness && isForcedOnEnterEnemyAlive(detState, foe)) {
+                applyDetonateWeaknessToEnemy(foe, cur);
+              }
             }
           }
-        } else if (detState.primaryOpp !== undefined) {
-          applyDetonateWeaknessToEnemy(detState.primaryOpp, cur);
+        } else if (
+          detState.primaryOpp !== undefined &&
+          isForcedOnEnterEnemyAlive(detState, detState.primaryOpp)
+        ) {
+          const dealt = applyForcedOnEnterHitToEnemy(
+            detState,
+            detState.primaryOpp,
+            totalPower,
+            false,
+            true,
+            waveHasLivingFront,
+          );
+          if (dealt > 0 && appliesWeakness && isForcedOnEnterEnemyAlive(detState, detState.primaryOpp)) {
+            applyDetonateWeaknessToEnemy(detState.primaryOpp, cur);
+          }
         }
       }
-      return true;
+      return FORCED_DETONATE_FIRED_BIT | (appliedWeakness ? FORCED_DETONATE_WEAKNESS_BIT : 0);
     }
-    return false;
+    return 0;
   }
+  const waveHasLivingFront =
+    rawBonus !== 'shield' ? hasLivingFrontForcedOnEnterEnemy(detState) : false;
   if (detState.defTarget === 'enemy_all') {
     let anyDetonated = false;
     for (let ei = 0; ei < detState.livingEnemies.length; ei += 1) {
       const foe = detState.livingEnemies[ei];
-      if (foe !== undefined && foe !== null) {
-        const m = getForcedOnEnterEnemyStatusMap(detState, foe);
-        const cur = m.get(stId) ?? 0;
-        if (cur > 0) {
-          anyDetonated = true;
-          const rem = consumeAll ? 0 : Math.max(0, cur - 1);
-          m.set(stId, rem);
-          if (
-            detState.deferToDetonate &&
-            detState.costFrom === 'target' &&
-            stId === detState.costStatusId &&
-            foe === detState.primaryOpp
-          ) {
-            detState.detonatedForCost += cur - rem;
+      if (foe === undefined || foe === null) {
+        continue;
+      }
+      if (rawBonus === 'shield') {
+        if (detState.deadBeforeCurrentSkill?.has(foe) === true) {
+          continue;
+        }
+      } else if (!isForcedOnEnterEnemyAlive(detState, foe)) {
+        continue;
+      }
+      const m = getForcedOnEnterEnemyStatusMap(detState, foe);
+      const cur = m.get(stId) ?? 0;
+      if (cur > 0) {
+        anyDetonated = true;
+        const rem = consumeAll ? 0 : Math.max(0, cur - 1);
+        m.set(stId, rem);
+        if (
+          detState.deferToDetonate &&
+          detState.costFrom === 'target' &&
+          stId === detState.costStatusId &&
+          foe === detState.primaryOpp
+        ) {
+          detState.detonatedForCost += cur - rem;
+        }
+        if (rawBonus !== 'shield') {
+          const totalPower = clampIntView(cur * powerPerStack, 1, MAX_SAFE_STAT_VIEW, 1);
+          const dealt = applyForcedOnEnterHitToEnemy(
+            detState,
+            foe,
+            totalPower,
+            false,
+            true,
+            waveHasLivingFront,
+          );
+          if (dealt > 0 && appliesWeakness && isForcedOnEnterEnemyAlive(detState, foe)) {
+            applyDetonateWeaknessToEnemy(foe, cur);
           }
-          applyDetonateWeaknessToEnemy(foe, cur);
         }
       }
     }
-    return anyDetonated;
+    return (anyDetonated ? FORCED_DETONATE_FIRED_BIT : 0) |
+      (appliedWeakness ? FORCED_DETONATE_WEAKNESS_BIT : 0);
   }
   if (detState.primaryOpp !== undefined) {
-    const m = getForcedOnEnterEnemyStatusMap(detState, detState.primaryOpp);
+    const primary = detState.primaryOpp;
+    if (rawBonus === 'shield') {
+      if (detState.deadBeforeCurrentSkill?.has(primary) === true) {
+        return 0;
+      }
+    } else if (!isForcedOnEnterEnemyAlive(detState, primary)) {
+      return 0;
+    }
+    const m = getForcedOnEnterEnemyStatusMap(detState, primary);
     const cur = m.get(stId) ?? 0;
     if (cur > 0) {
       const rem = consumeAll ? 0 : Math.max(0, cur - 1);
@@ -12928,11 +13346,24 @@ function consumeForcedOnEnterDetonate(
       if (detState.deferToDetonate && detState.costFrom === 'target' && stId === detState.costStatusId) {
         detState.detonatedForCost += cur - rem;
       }
-      applyDetonateWeaknessToEnemy(detState.primaryOpp, cur);
-      return true;
+      if (rawBonus !== 'shield') {
+        const totalPower = clampIntView(cur * powerPerStack, 1, MAX_SAFE_STAT_VIEW, 1);
+        const dealt = applyForcedOnEnterHitToEnemy(
+          detState,
+          primary,
+          totalPower,
+          false,
+          true,
+          waveHasLivingFront,
+        );
+        if (dealt > 0 && appliesWeakness && isForcedOnEnterEnemyAlive(detState, primary)) {
+          applyDetonateWeaknessToEnemy(primary, cur);
+        }
+      }
+      return FORCED_DETONATE_FIRED_BIT | (appliedWeakness ? FORCED_DETONATE_WEAKNESS_BIT : 0);
     }
   }
-  return false;
+  return 0;
 }
 
 function buildLocalOnEnterStatusMap(unit: CreatureInstance): Map<string, number> {
@@ -12975,6 +13406,7 @@ function formatSingleOnEnterEntry(
   seqMutator?: ForcedOnEnterSeqMutator,
   simDetonatedIndices?: ReadonlySet<number>,
   forcedDetState?: ForcedOnEnterDetonateState,
+  simDetonateWeaknessIndices?: ReadonlySet<number>,
 ): string {
   let hasStripShield = false;
   let hasPierceDamage = false;
@@ -12997,6 +13429,37 @@ function formatSingleOnEnterEntry(
         pendingPrimaryEnemyStacks: number;
       }>
     | undefined;
+
+  const flushPendingForcedStatuses = (): void => {
+    if (forcedDetState === undefined || statusEntries === undefined) {
+      return;
+    }
+    for (let si = 0; si < statusEntries.length; si += 1) {
+      const entry = statusEntries[si]!;
+      if (entry.pendingSelfStacks > 0) {
+        applyForcedOnEnterStatus(forcedDetState, 'self', entry.statusId, entry.pendingSelfStacks);
+        entry.pendingSelfStacks = 0;
+      }
+      if (entry.pendingAllEnemyStacks > 0) {
+        applyForcedOnEnterStatus(
+          forcedDetState,
+          'enemy_all',
+          entry.statusId,
+          entry.pendingAllEnemyStacks,
+        );
+        entry.pendingAllEnemyStacks = 0;
+      }
+      if (entry.pendingPrimaryEnemyStacks > 0) {
+        applyForcedOnEnterStatus(
+          forcedDetState,
+          'target',
+          entry.statusId,
+          entry.pendingPrimaryEnemyStacks,
+        );
+        entry.pendingPrimaryEnemyStacks = 0;
+      }
+    }
+  };
 
   if (typeof rawChargeGain === 'number' && Number.isFinite(rawChargeGain) && rawChargeGain > 0) {
     const topGain = clampIntView(rawChargeGain, 0, 10, 0);
@@ -13032,6 +13495,9 @@ function formatSingleOnEnterEntry(
             rawPower === undefined ||
             (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0)
           ) {
+            if (forcedDetState !== undefined) {
+              applyForcedOnEnterStripShield(forcedDetState, rawPower);
+            }
             hasStripShield = true;
           }
           break;
@@ -13039,13 +13505,23 @@ function formatSingleOnEnterEntry(
         case 'damage': {
           const rawPierce = eff.pierceShield;
           const rawPower = eff.power;
+          const rawHits = eff.hits;
           if (
             rawPower === undefined ||
             (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0)
           ) {
-            hasDamage = true;
-            if (rawPierce === true) {
-              hasPierceDamage = true;
+            let didHitLiving = true;
+            if (forcedDetState !== undefined) {
+              if (seqMutator === undefined) {
+                flushPendingForcedStatuses();
+              }
+              didHitLiving = applyForcedOnEnterDamage(forcedDetState, rawPower, rawHits, rawPierce);
+            }
+            if (didHitLiving) {
+              hasDamage = true;
+              if (rawPierce === true) {
+                hasPierceDamage = true;
+              }
             }
           }
           break;
@@ -13056,54 +13532,40 @@ function formatSingleOnEnterEntry(
           const rawFrom = eff.from;
           const rawStatusId = eff.statusId;
           const rawConsumeAll = eff.consumeAll;
+          const rawPowerPerStack = eff.powerPerStack;
           let detonated = false;
+          let detonatedAppliedWeakness = false;
           if (simDetonatedIndices !== undefined) {
             detonated = simDetonatedIndices.has(ei);
+            detonatedAppliedWeakness =
+              simDetonateWeaknessIndices !== undefined
+                ? simDetonateWeaknessIndices.has(ei)
+                : detonated;
           } else if (seqMutator !== undefined) {
-            detonated = seqMutator.onDetonateStatus(
+            const detFlags = seqMutator.onDetonateStatus(
               rawFrom,
               rawStatusId,
               rawConsumeAll,
+              rawPowerPerStack,
               rawBonus,
               ei,
             );
+            detonated = (detFlags & FORCED_DETONATE_FIRED_BIT) !== 0;
+            detonatedAppliedWeakness = (detFlags & FORCED_DETONATE_WEAKNESS_BIT) !== 0;
           } else if (forcedDetState !== undefined) {
-            if (statusEntries !== undefined) {
-              for (let si = 0; si < statusEntries.length; si += 1) {
-                const entry = statusEntries[si]!;
-                if (entry.pendingSelfStacks > 0) {
-                  applyForcedOnEnterStatus(forcedDetState, 'self', entry.statusId, entry.pendingSelfStacks);
-                  entry.pendingSelfStacks = 0;
-                }
-                if (entry.pendingAllEnemyStacks > 0) {
-                  applyForcedOnEnterStatus(
-                    forcedDetState,
-                    'enemy_all',
-                    entry.statusId,
-                    entry.pendingAllEnemyStacks,
-                  );
-                  entry.pendingAllEnemyStacks = 0;
-                }
-                if (entry.pendingPrimaryEnemyStacks > 0) {
-                  applyForcedOnEnterStatus(
-                    forcedDetState,
-                    'target',
-                    entry.statusId,
-                    entry.pendingPrimaryEnemyStacks,
-                  );
-                  entry.pendingPrimaryEnemyStacks = 0;
-                }
-              }
-            }
-            detonated = consumeForcedOnEnterDetonate(
+            flushPendingForcedStatuses();
+            const detFlags = consumeForcedOnEnterDetonate(
               forcedDetState,
               rawFrom,
               rawStatusId,
               rawConsumeAll,
+              rawPowerPerStack,
               rawBonus,
               resolveStatusBonus,
               ei,
             );
+            detonated = (detFlags & FORCED_DETONATE_FIRED_BIT) !== 0;
+            detonatedAppliedWeakness = (detFlags & FORCED_DETONATE_WEAKNESS_BIT) !== 0;
           }
           if (detonated) {
             anyDetonateFired = true;
@@ -13112,7 +13574,7 @@ function formatSingleOnEnterEntry(
               hasSelfShield = true;
             } else {
               hasDamage = true;
-              if (rawBonus === 'weakness') {
+              if (rawBonus === 'weakness' && detonatedAppliedWeakness) {
                 hasDetonateWeakness = true;
               }
             }
@@ -13186,6 +13648,16 @@ function formatSingleOnEnterEntry(
             if (isSafeEnemyOnHitLabel(statusId) && !isUnsafePreviewStatusKey(statusId)) {
               const side: 'self' | 'enemy' =
                 rawTarget === 'self' || rawTarget === 'ally_all' ? 'self' : 'enemy';
+              if (forcedDetState !== undefined && side === 'enemy') {
+                const hasLivingEnemyTarget =
+                  rawTarget === 'enemy_all' || defTarget === 'enemy_all'
+                    ? hasAnyLivingForcedOnEnterEnemy(forcedDetState)
+                    : forcedDetState.primaryOpp !== undefined &&
+                      isForcedOnEnterEnemyAlive(forcedDetState, forcedDetState.primaryOpp);
+                if (!hasLivingEnemyTarget) {
+                  break;
+                }
+              }
               const maxCap = statusId === 'weakness' ? 5 : 99;
               const bonus = resolveStatusBonus(ei, side, statusId);
               const stacks = clampIntView(rawStacks + bonus, 0, maxCap, 0);
@@ -13372,6 +13844,8 @@ function formatBenchOnEnterPassiveSummary(
         (ei) => rec.effectStatusBonuses?.get(ei) ?? 0,
         undefined,
         rec.detonatedEffectIndices ?? EMPTY_NUMBER_SET_VIEW,
+        undefined,
+        rec.detonateWeaknessEffectIndices ?? EMPTY_NUMBER_SET_VIEW,
       );
     }
     const formattedList: string[] = [];
@@ -13387,6 +13861,8 @@ function formatBenchOnEnterPassiveSummary(
         (ei) => rec.effectStatusBonuses?.get(ei) ?? 0,
         undefined,
         rec.detonatedEffectIndices ?? EMPTY_NUMBER_SET_VIEW,
+        undefined,
+        rec.detonateWeaknessEffectIndices ?? EMPTY_NUMBER_SET_VIEW,
       );
       if (formatted.length > 0) {
         formattedList.push(formatted);
@@ -13441,6 +13917,7 @@ function formatBenchOnEnterPassiveSummary(
     let rawName: unknown;
     let rawChargeGain: unknown;
     let defElement: Element;
+    let defClan: Clan | undefined;
     try {
       trigger = def.trigger;
       if (trigger !== 'on_enter') {
@@ -13455,18 +13932,30 @@ function formatBenchOnEnterPassiveSummary(
       rawName = def.name;
       rawChargeGain = def.chargeGain;
       defElement = (def.element ?? benchUnit.element) as Element;
-      // Validate def.clan eagerly so throwing clan getters abort identically to simulated switch
-      void def.clan;
+      defClan = def.clan;
     } catch {
       continue;
     }
 
-    if (!rowsScanned) {
-      rowsScanned = true;
+    let firstLiving: CreatureInstance | undefined;
+    let frontLiving: CreatureInstance | undefined;
+    let backLiving: CreatureInstance | undefined;
+    if (detState !== undefined && detState.seqEnemyHp !== undefined) {
+      let deadSet: Set<CreatureInstance> | undefined;
       for (let ei = 0; ei < livingEnemies.length; ei += 1) {
         const foe = livingEnemies[ei];
         if (foe === undefined || foe === null) {
           continue;
+        }
+        if (!isForcedOnEnterEnemyAlive(detState, foe)) {
+          if (deadSet === undefined) {
+            deadSet = new Set<CreatureInstance>();
+          }
+          deadSet.add(foe);
+          continue;
+        }
+        if (firstLiving === undefined) {
+          firstLiving = foe;
         }
         let foeRow: unknown;
         try {
@@ -13474,26 +13963,54 @@ function formatBenchOnEnterPassiveSummary(
         } catch {
           continue;
         }
-        if (cachedFrontEnemy === undefined && foeRow === 'front') {
-          cachedFrontEnemy = foe;
+        if (frontLiving === undefined && foeRow === 'front') {
+          frontLiving = foe;
         }
-        if (cachedBackEnemy === undefined && foeRow === 'back') {
-          cachedBackEnemy = foe;
-        }
-        if (cachedFrontEnemy !== undefined && cachedBackEnemy !== undefined) {
-          break;
+        if (backLiving === undefined && foeRow === 'back') {
+          backLiving = foe;
         }
       }
+      detState.deadBeforeCurrentSkill = deadSet;
+      if (firstLiving === undefined) {
+        break;
+      }
+    } else {
+      if (!rowsScanned) {
+        rowsScanned = true;
+        for (let ei = 0; ei < livingEnemies.length; ei += 1) {
+          const foe = livingEnemies[ei];
+          if (foe === undefined || foe === null) {
+            continue;
+          }
+          let foeRow: unknown;
+          try {
+            foeRow = foe.row;
+          } catch {
+            continue;
+          }
+          if (cachedFrontEnemy === undefined && foeRow === 'front') {
+            cachedFrontEnemy = foe;
+          }
+          if (cachedBackEnemy === undefined && foeRow === 'back') {
+            cachedBackEnemy = foe;
+          }
+          if (cachedFrontEnemy !== undefined && cachedBackEnemy !== undefined) {
+            break;
+          }
+        }
+      }
+      firstLiving = livingEnemies[0];
+      frontLiving = cachedFrontEnemy;
+      backLiving = cachedBackEnemy;
     }
 
-    const firstLiving = livingEnemies[0];
     const primaryOpp =
       defTarget === 'enemy_all'
         ? firstLiving
         : defRowTarget === 'back'
-          ? (cachedBackEnemy ?? firstLiving)
+          ? (backLiving ?? firstLiving)
           : defRowTarget === 'front'
-            ? (cachedFrontEnemy ?? firstLiving)
+            ? (frontLiving ?? firstLiving)
             : firstLiving;
 
     let costSnap: SkillCostSnapshot | undefined;
@@ -13552,10 +14069,20 @@ function formatBenchOnEnterPassiveSummary(
       detState = {
         benchUnit,
         livingEnemies,
+        bossState: battle.bossState,
         defTarget,
+        defRowTarget,
+        defElement,
+        defClan,
         primaryOpp,
+        casterHp: seqHp,
+        casterMaxHp: seqMaxHp,
+        resolveOffenseBp: undefined,
         seqSelfStatuses: undefined,
         seqEnemyStatuses: undefined,
+        seqEnemyHp: undefined,
+        seqEnemyShield: undefined,
+        deadBeforeCurrentSkill: undefined,
         deferToDetonate: false,
         costFrom: undefined,
         costStatusId: '',
@@ -13563,7 +14090,13 @@ function formatBenchOnEnterPassiveSummary(
       };
     } else {
       detState.defTarget = defTarget;
+      detState.defRowTarget = defRowTarget;
+      detState.defElement = defElement;
+      detState.defClan = defClan;
       detState.primaryOpp = primaryOpp;
+      detState.casterHp = seqHp;
+      detState.casterMaxHp = seqMaxHp;
+      detState.resolveOffenseBp = undefined;
       detState.deferToDetonate = false;
       detState.costFrom = undefined;
       detState.costStatusId = '';
@@ -13588,25 +14121,12 @@ function formatBenchOnEnterPassiveSummary(
               Number.isFinite(seqHp) &&
               seqHp > 0 &&
               (getForcedOnEnterSelfStatusMap(detState).get(costSnap.statusId) ?? 0) >= req;
+          } else if (primaryOpp !== undefined && isForcedOnEnterEnemyAlive(detState, primaryOpp)) {
+            affordable =
+              (getForcedOnEnterEnemyStatusMap(detState, primaryOpp).get(costSnap.statusId) ?? 0) >=
+              req;
           } else {
-            let oppHp: unknown;
-            try {
-              oppHp = primaryOpp?.hp;
-            } catch {
-              oppHp = 0;
-            }
-            if (
-              primaryOpp !== undefined &&
-              typeof oppHp === 'number' &&
-              Number.isFinite(oppHp) &&
-              oppHp > 0
-            ) {
-              affordable =
-                (getForcedOnEnterEnemyStatusMap(detState, primaryOpp).get(costSnap.statusId) ?? 0) >=
-                req;
-            } else {
-              affordable = false;
-            }
+            affordable = false;
           }
         } else {
           affordable = seqChargeFinite && seqCharge >= Math.min(100, costSnap.amount);
@@ -13638,6 +14158,7 @@ function formatBenchOnEnterPassiveSummary(
         if (bp > 0 && Number.isFinite(seqMaxHp) && seqMaxHp > 0 && Number.isFinite(seqHp)) {
           const hpCost = Math.max(1, Math.floor((Math.floor(seqMaxHp) * bp) / BP_UNIT_VIEW));
           seqHp = Math.max(1, Math.floor(seqHp) - hpCost);
+          detState.casterHp = seqHp;
         }
       } else if (realStackCost && !deferToDetonate && costStatusId.length > 0) {
         const amt = Math.min(99, costSnap.amount);
@@ -13652,16 +14173,12 @@ function formatBenchOnEnterPassiveSummary(
     }
 
     let resolvedMods: ReturnType<typeof resolvePreviewAttackerMods> | undefined;
-    const resolveForcedStatusBonus = (
-      _effectIdx: number,
-      side: 'self' | 'enemy',
-      statusId: string,
-    ): number => {
+    const ensureForcedMods = (): ReturnType<typeof resolvePreviewAttackerMods> | undefined => {
       try {
         const hasRelics = Array.isArray(state.relics) && state.relics.length > 0;
         const hasAffixes = Array.isArray(benchUnit.affixes) && benchUnit.affixes.length > 0;
         if (!hasRelics && !hasAffixes) {
-          return 0;
+          return undefined;
         }
         if (seqConsumedOnce === undefined) {
           seqConsumedOnce = new Set<string>(
@@ -13678,15 +14195,52 @@ function formatBenchOnEnterPassiveSummary(
             state.relicSynergyMode,
           );
         }
-        return consumePreviewStatusBonus(
-          resolvedMods.statusBonusEntries,
-          side,
-          statusId,
-          seqConsumedOnce,
-        );
+        return resolvedMods;
       } catch {
+        return undefined;
+      }
+    };
+    const resolveForcedStatusBonus = (
+      _effectIdx: number,
+      side: 'self' | 'enemy',
+      statusId: string,
+    ): number => {
+      const mods = ensureForcedMods();
+      if (mods === undefined || seqConsumedOnce === undefined) {
         return 0;
       }
+      return consumePreviewStatusBonus(mods.statusBonusEntries, side, statusId, seqConsumedOnce);
+    };
+    let claimedDirectOffenseBp: number | null = null;
+    let claimedDetonateOffenseBp: number | null = null;
+    detState.resolveOffenseBp = (isDetonate: boolean): number => {
+      const alreadyClaimed = isDetonate ? claimedDetonateOffenseBp : claimedDirectOffenseBp;
+      if (alreadyClaimed !== null) {
+        return alreadyClaimed;
+      }
+      const mods = ensureForcedMods();
+      if (mods === undefined || seqConsumedOnce === undefined) {
+        if (isDetonate) {
+          claimedDetonateOffenseBp = BP_UNIT_VIEW;
+        } else {
+          claimedDirectOffenseBp = BP_UNIT_VIEW;
+        }
+        return BP_UNIT_VIEW;
+      }
+      const resolved = resolvePreviewLiveOffenseBp(
+        isDetonate ? mods.permanentDetonateOffenseDeltaBp : mods.permanentOffenseDeltaBp,
+        isDetonate ? mods.detonateDamageOnceEntries : mods.directDamageOnceEntries,
+        seqConsumedOnce,
+      );
+      for (let ki = 0; ki < resolved.activeKeys.length; ki += 1) {
+        seqConsumedOnce.add(resolved.activeKeys[ki]!);
+      }
+      if (isDetonate) {
+        claimedDetonateOffenseBp = resolved.offenseBp;
+      } else {
+        claimedDirectOffenseBp = resolved.offenseBp;
+      }
+      return resolved.offenseBp;
     };
 
     let seqMutator: ForcedOnEnterSeqMutator | undefined;
@@ -13696,12 +14250,20 @@ function formatBenchOnEnterPassiveSummary(
         onApplyStatus: (rawTarget, statusId, stacks): void => {
           applyForcedOnEnterStatus(curDetState, rawTarget, statusId, stacks);
         },
-        onDetonateStatus: (rawFrom, rawStatusId, rawConsumeAll, rawBonus, effectIdx): boolean =>
+        onDetonateStatus: (
+          rawFrom,
+          rawStatusId,
+          rawConsumeAll,
+          rawPowerPerStack,
+          rawBonus,
+          effectIdx,
+        ): number =>
           consumeForcedOnEnterDetonate(
             curDetState,
             rawFrom,
             rawStatusId,
             rawConsumeAll,
+            rawPowerPerStack,
             rawBonus,
             resolveForcedStatusBonus,
             effectIdx,
@@ -13718,6 +14280,7 @@ function formatBenchOnEnterPassiveSummary(
           if (Number.isFinite(seqHp) && Number.isFinite(seqMaxHp) && seqMaxHp > 0 && seqHp > 0 && seqHp < seqMaxHp) {
             const amt = scaleSupportAmountView(benchUnit, typeof rawPower === 'number' ? rawPower : 0);
             seqHp = Math.min(seqMaxHp, seqHp + amt);
+            curDetState.casterHp = seqHp;
           }
         },
       };

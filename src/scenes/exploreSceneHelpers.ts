@@ -6263,23 +6263,120 @@ export function drawExploreRoamerScoutPill(
   avoidRects?: readonly StageBoxRect[],
   avoidRectCount?: number,
 ): RoamerScoutPillRectCacheEntry | null {
-  const existingCachedRect = cachedRect ?? null;
-  let nextCachedRect = existingCachedRect;
+  if (
+    ctx === null ||
+    ctx === undefined ||
+    typeof ctx !== 'object' ||
+    scout === null ||
+    scout === undefined ||
+    typeof scout !== 'object' ||
+    playerPos === null ||
+    playerPos === undefined ||
+    typeof playerPos !== 'object' ||
+    typeof textW !== 'number' ||
+    !Number.isFinite(textW) ||
+    textW < 0 ||
+    typeof roamerCenterX !== 'number' ||
+    !Number.isFinite(roamerCenterX) ||
+    typeof roamerCenterY !== 'number' ||
+    !Number.isFinite(roamerCenterY) ||
+    typeof tileSize !== 'number' ||
+    !Number.isFinite(tileSize) ||
+    tileSize <= 0 ||
+    typeof viewportWidth !== 'number' ||
+    !Number.isFinite(viewportWidth) ||
+    viewportWidth <= VIEWPORT.safePadding * 2 ||
+    typeof viewportHeight !== 'number' ||
+    !Number.isFinite(viewportHeight) ||
+    viewportHeight <= 0
+  ) {
+    return null;
+  }
+
+  let hasCtxDrawMethods = false;
+  try {
+    hasCtxDrawMethods =
+      typeof ctx.beginPath === 'function' &&
+      typeof ctx.moveTo === 'function' &&
+      typeof ctx.lineTo === 'function' &&
+      typeof ctx.fill === 'function' &&
+      typeof ctx.stroke === 'function' &&
+      typeof ctx.fillRect === 'function';
+  } catch {
+    return null;
+  }
+  if (!hasCtxDrawMethods) {
+    return null;
+  }
+
+  // Read all scout/playerPos fields into locals BEFORE acquiring scratch buffers so a re-entrant,
+  // throwing, or revoked-Proxy getter can never corrupt in-flight scratch state or throw uncaught.
+  let scoutPosX: number;
+  let scoutPosY: number;
+  let playerPosX: number;
+  let playerPosY: number;
+  let hasStatusPill: boolean;
+  let scoutTone: NearbyRoamerScoutView['tone'];
+  let scoutCounterSlot: number | null;
+  let scoutElement: NearbyRoamerScoutView['element'];
+  let scoutLabel: string;
+  try {
+    const rawScoutPos = scout.pos;
+    if (rawScoutPos === null || rawScoutPos === undefined || typeof rawScoutPos !== 'object') {
+      return null;
+    }
+    const sx: unknown = rawScoutPos.x;
+    const sy: unknown = rawScoutPos.y;
+    const px: unknown = playerPos.x;
+    const py: unknown = playerPos.y;
+    if (
+      typeof sx !== 'number' ||
+      !Number.isFinite(sx) ||
+      typeof sy !== 'number' ||
+      !Number.isFinite(sy) ||
+      typeof px !== 'number' ||
+      !Number.isFinite(px) ||
+      typeof py !== 'number' ||
+      !Number.isFinite(py)
+    ) {
+      return null;
+    }
+    const rawLabel: unknown = scout.label;
+    if (typeof rawLabel !== 'string' || rawLabel.length === 0) {
+      return null;
+    }
+    scoutPosX = sx;
+    scoutPosY = sy;
+    playerPosX = px;
+    playerPosY = py;
+    hasStatusPill = Boolean(scout.isChasing) || Boolean(scout.isBoss) || Boolean(hasDisengagedStatusPill);
+    scoutTone = scout.tone;
+    scoutCounterSlot = scout.counterSlotNumber ?? null;
+    scoutElement = scout.element;
+    scoutLabel = rawLabel;
+  } catch {
+    return null;
+  }
+
   const emblemPadLeft = 26;
   const padRight = 10;
   const pillW = Math.min(
     viewportWidth - VIEWPORT.safePadding * 2,
     textW + emblemPadLeft + padRight,
   );
+  if (!Number.isFinite(pillW) || pillW <= 0) {
+    return null;
+  }
   const pillH = 24;
-  const hasStatusPill = scout.isChasing || scout.isBoss || hasDisengagedStatusPill;
+  const safeTopBanner = Boolean(hasTopBanner);
+  const safeBottomPrompt = Boolean(hasBottomPromptPill);
+  const safeRelicToast = Boolean(hasRelicToast);
 
-  // Read point coordinates into locals BEFORE acquiring scratch buffers so a re-entrant
-  // getter on `scout.pos` or `playerPos` can never corrupt in-flight scratch state.
-  const scoutPosX = scout.pos.x;
-  const scoutPosY = scout.pos.y;
-  const playerPosX = playerPos.x;
-  const playerPosY = playerPos.y;
+  let existingCachedRect: RoamerScoutPillRectCacheEntry | null = null;
+  if (cachedRect !== null && cachedRect !== undefined && typeof cachedRect === 'object') {
+    existingCachedRect = cachedRect;
+  }
+  let nextCachedRect: RoamerScoutPillRectCacheEntry | null = existingCachedRect;
 
   const useScratch = !scratchDrawScoutInUse;
   if (useScratch) {
@@ -6371,46 +6468,78 @@ export function drawExploreRoamerScoutPill(
       }
     }
 
-    const prevCachedRect = existingCachedRect;
-    let avoidMatchesCache = false;
-    if (prevCachedRect !== null && prevCachedRect.avoidCount === validAvoidCount) {
-      avoidMatchesCache = true;
-      const prevCoords = prevCachedRect.avoidCoords;
-      for (let i = 0; i < validAvoidCount; i += 1) {
-        const slot = avoidSlots[i]!;
-        const b = i * 4;
-        if (
-          prevCoords[b] !== slot.x ||
-          prevCoords[b + 1] !== slot.y ||
-          prevCoords[b + 2] !== slot.width ||
-          prevCoords[b + 3] !== slot.height
-        ) {
-          avoidMatchesCache = false;
-          break;
+    let prevCachedRect: RoamerScoutPillRectCacheEntry | null = existingCachedRect;
+    let cacheHit = false;
+    let cachedRectValue: StageBoxRect | undefined;
+    if (prevCachedRect !== null) {
+      try {
+        let avoidMatchesCache = false;
+        if (prevCachedRect.avoidCount === validAvoidCount) {
+          const prevCoords = prevCachedRect.avoidCoords;
+          if (Array.isArray(prevCoords) && prevCoords.length >= validAvoidCount * 4) {
+            avoidMatchesCache = true;
+            for (let i = 0; i < validAvoidCount; i += 1) {
+              const slot = avoidSlots[i]!;
+              const b = i * 4;
+              if (
+                prevCoords[b] !== slot.x ||
+                prevCoords[b + 1] !== slot.y ||
+                prevCoords[b + 2] !== slot.width ||
+                prevCoords[b + 3] !== slot.height
+              ) {
+                avoidMatchesCache = false;
+                break;
+              }
+            }
+          }
         }
+        if (
+          avoidMatchesCache &&
+          prevCachedRect.roamerX === scoutPosX &&
+          prevCachedRect.roamerY === scoutPosY &&
+          prevCachedRect.playerX === playerPosX &&
+          prevCachedRect.playerY === playerPosY &&
+          prevCachedRect.roamerCenterX === roamerCenterX &&
+          prevCachedRect.roamerCenterY === roamerCenterY &&
+          prevCachedRect.tileSize === tileSize &&
+          prevCachedRect.hasStatusPill === hasStatusPill &&
+          prevCachedRect.pillWidth === pillW &&
+          prevCachedRect.pillHeight === pillH &&
+          prevCachedRect.viewportWidth === viewportWidth &&
+          prevCachedRect.viewportHeight === viewportHeight &&
+          prevCachedRect.hasTopBanner === safeTopBanner &&
+          prevCachedRect.hasRelicToast === safeRelicToast &&
+          prevCachedRect.hasBottomPromptPill === safeBottomPrompt
+        ) {
+          const candidateRect = prevCachedRect.rect;
+          if (
+            candidateRect !== null &&
+            candidateRect !== undefined &&
+            typeof candidateRect === 'object' &&
+            typeof candidateRect.x === 'number' &&
+            Number.isFinite(candidateRect.x) &&
+            typeof candidateRect.y === 'number' &&
+            Number.isFinite(candidateRect.y) &&
+            typeof candidateRect.width === 'number' &&
+            Number.isFinite(candidateRect.width) &&
+            candidateRect.width > 0 &&
+            typeof candidateRect.height === 'number' &&
+            Number.isFinite(candidateRect.height) &&
+            candidateRect.height > 0
+          ) {
+            cachedRectValue = candidateRect;
+            cacheHit = true;
+          }
+        }
+      } catch {
+        prevCachedRect = null;
+        nextCachedRect = null;
+        cacheHit = false;
       }
     }
 
-    if (
-      prevCachedRect !== null &&
-      avoidMatchesCache &&
-      prevCachedRect.roamerX === scoutPosX &&
-      prevCachedRect.roamerY === scoutPosY &&
-      prevCachedRect.playerX === playerPosX &&
-      prevCachedRect.playerY === playerPosY &&
-      prevCachedRect.roamerCenterX === roamerCenterX &&
-      prevCachedRect.roamerCenterY === roamerCenterY &&
-      prevCachedRect.tileSize === tileSize &&
-      prevCachedRect.hasStatusPill === hasStatusPill &&
-      prevCachedRect.pillWidth === pillW &&
-      prevCachedRect.pillHeight === pillH &&
-      prevCachedRect.viewportWidth === viewportWidth &&
-      prevCachedRect.viewportHeight === viewportHeight &&
-      prevCachedRect.hasTopBanner === hasTopBanner &&
-      prevCachedRect.hasRelicToast === hasRelicToast &&
-      prevCachedRect.hasBottomPromptPill === hasBottomPromptPill
-    ) {
-      rect = prevCachedRect.rect;
+    if (cacheHit && cachedRectValue !== undefined) {
+      rect = cachedRectValue;
     } else {
       if (useScratch) {
         SCRATCH_SCOUT_ROAMER_POS.x = scoutPosX;
@@ -6427,9 +6556,9 @@ export function drawExploreRoamerScoutPill(
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillHeight = pillH;
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportWidth = viewportWidth;
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportHeight = viewportHeight;
-        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = hasTopBanner;
-        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = hasRelicToast;
-        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = hasBottomPromptPill;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = safeTopBanner;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = safeRelicToast;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = safeBottomPrompt;
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRects =
           validAvoidCount > 0 ? avoidSlots : undefined;
         SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRectCount = validAvoidCount;
@@ -6453,14 +6582,14 @@ export function drawExploreRoamerScoutPill(
           pillHeight: pillH,
           viewportWidth,
           viewportHeight,
-          hasTopBanner,
-          hasRelicToast,
-          hasBottomPromptPill,
+          hasTopBanner: safeTopBanner,
+          hasRelicToast: safeRelicToast,
+          hasBottomPromptPill: safeBottomPrompt,
           avoidRects: validAvoidCount > 0 ? avoidSlots : undefined,
           avoidRectCount: validAvoidCount,
         });
       }
-      if (prevCachedRect === null) {
+      const makeFreshCacheEntry = (): RoamerScoutPillRectCacheEntry => {
         const avoidCoords = new Array<number>(validAvoidCount * 4);
         for (let i = 0; i < validAvoidCount; i += 1) {
           const slot = avoidSlots[i]!;
@@ -6470,7 +6599,7 @@ export function drawExploreRoamerScoutPill(
           avoidCoords[b + 2] = slot.width;
           avoidCoords[b + 3] = slot.height;
         }
-        nextCachedRect = {
+        return {
           roamerX: scoutPosX,
           roamerY: scoutPosY,
           playerX: playerPosX,
@@ -6483,46 +6612,60 @@ export function drawExploreRoamerScoutPill(
           pillHeight: pillH,
           viewportWidth,
           viewportHeight,
-          hasTopBanner,
-          hasRelicToast,
-          hasBottomPromptPill,
+          hasTopBanner: safeTopBanner,
+          hasRelicToast: safeRelicToast,
+          hasBottomPromptPill: safeBottomPrompt,
           avoidCount: validAvoidCount,
           avoidCoords,
           rect,
         };
+      };
+      if (prevCachedRect === null) {
+        nextCachedRect = makeFreshCacheEntry();
       } else {
-        prevCachedRect.roamerX = scoutPosX;
-        prevCachedRect.roamerY = scoutPosY;
-        prevCachedRect.playerX = playerPosX;
-        prevCachedRect.playerY = playerPosY;
-        prevCachedRect.roamerCenterX = roamerCenterX;
-        prevCachedRect.roamerCenterY = roamerCenterY;
-        prevCachedRect.tileSize = tileSize;
-        prevCachedRect.hasStatusPill = hasStatusPill;
-        prevCachedRect.pillWidth = pillW;
-        prevCachedRect.pillHeight = pillH;
-        prevCachedRect.viewportWidth = viewportWidth;
-        prevCachedRect.viewportHeight = viewportHeight;
-        prevCachedRect.hasTopBanner = hasTopBanner;
-        prevCachedRect.hasRelicToast = hasRelicToast;
-        prevCachedRect.hasBottomPromptPill = hasBottomPromptPill;
-        prevCachedRect.avoidCount = validAvoidCount;
-        const prevCoords = prevCachedRect.avoidCoords;
-        const neededLen = validAvoidCount * 4;
-        if (prevCoords.length < neededLen) {
-          prevCoords.length = neededLen;
+        try {
+          prevCachedRect.roamerX = scoutPosX;
+          prevCachedRect.roamerY = scoutPosY;
+          prevCachedRect.playerX = playerPosX;
+          prevCachedRect.playerY = playerPosY;
+          prevCachedRect.roamerCenterX = roamerCenterX;
+          prevCachedRect.roamerCenterY = roamerCenterY;
+          prevCachedRect.tileSize = tileSize;
+          prevCachedRect.hasStatusPill = hasStatusPill;
+          prevCachedRect.pillWidth = pillW;
+          prevCachedRect.pillHeight = pillH;
+          prevCachedRect.viewportWidth = viewportWidth;
+          prevCachedRect.viewportHeight = viewportHeight;
+          prevCachedRect.hasTopBanner = safeTopBanner;
+          prevCachedRect.hasRelicToast = safeRelicToast;
+          prevCachedRect.hasBottomPromptPill = safeBottomPrompt;
+          prevCachedRect.avoidCount = validAvoidCount;
+          let prevCoords = prevCachedRect.avoidCoords;
+          if (!Array.isArray(prevCoords)) {
+            prevCoords = new Array<number>(validAvoidCount * 4);
+            prevCachedRect.avoidCoords = prevCoords;
+          }
+          const neededLen = validAvoidCount * 4;
+          if (prevCoords.length < neededLen) {
+            prevCoords.length = neededLen;
+          }
+          for (let i = 0; i < validAvoidCount; i += 1) {
+            const slot = avoidSlots[i]!;
+            const b = i * 4;
+            prevCoords[b] = slot.x;
+            prevCoords[b + 1] = slot.y;
+            prevCoords[b + 2] = slot.width;
+            prevCoords[b + 3] = slot.height;
+          }
+          prevCachedRect.rect = rect;
+          nextCachedRect = prevCachedRect;
+        } catch {
+          nextCachedRect = makeFreshCacheEntry();
         }
-        for (let i = 0; i < validAvoidCount; i += 1) {
-          const slot = avoidSlots[i]!;
-          const b = i * 4;
-          prevCoords[b] = slot.x;
-          prevCoords[b + 1] = slot.y;
-          prevCoords[b + 2] = slot.width;
-          prevCoords[b + 3] = slot.height;
-        }
-        prevCachedRect.rect = rect;
       }
     }
+  } catch {
+    return null;
   } finally {
     if (useScratch) {
       scratchDrawScoutInUse = false;
@@ -6530,48 +6673,52 @@ export function drawExploreRoamerScoutPill(
   }
 
   const borderColor =
-    scout.tone === 'advantage'
+    scoutTone === 'advantage'
       ? PALETTE.allyTeal
-      : scout.tone === 'danger'
+      : scoutTone === 'danger'
         ? PALETTE.dangerCoral
-        : scout.counterSlotNumber !== null
+        : scoutCounterSlot !== null
           ? PALETTE.amberPrimary
           : PALETTE.borderStrong;
   const textColor =
-    scout.tone === 'advantage'
+    scoutTone === 'advantage'
       ? PALETTE.jadeBright
-      : scout.tone === 'danger'
+      : scoutTone === 'danger'
         ? PALETTE.dangerCoral
-        : scout.counterSlotNumber !== null
+        : scoutCounterSlot !== null
           ? PALETTE.amberBright
           : PALETTE.textPrimary;
 
-  traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 4);
-  ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-  ctx.fill();
-  ctx.strokeStyle = borderColor;
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
+  try {
+    traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 4);
+    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
 
-  // Left semantic accent stripe
-  ctx.fillStyle = borderColor;
-  ctx.fillRect(rect.x + 1, rect.y + 1, 3, rect.height - 2);
+    // Left semantic accent stripe
+    ctx.fillStyle = borderColor;
+    ctx.fillRect(rect.x + 1, rect.y + 1, 3, rect.height - 2);
 
-  // Colorblind-safe WuXing geometric emblem
-  const midY = rect.y + rect.height * 0.5;
-  drawElementEmblem(ctx, scout.element, rect.x + 14, midY, 14);
+    // Colorblind-safe WuXing geometric emblem
+    const midY = rect.y + rect.height * 0.5;
+    drawElementEmblem(ctx, scoutElement, rect.x + 14, midY, 14);
 
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  drawHaloTextInPlace(
-    ctx,
-    scout.label,
-    rect.x + emblemPadLeft,
-    midY + 0.5,
-    textColor,
-    2.4,
-    rect.width - emblemPadLeft - padRight + 2,
-  );
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    drawHaloTextInPlace(
+      ctx,
+      scoutLabel,
+      rect.x + emblemPadLeft,
+      midY + 0.5,
+      textColor,
+      2.4,
+      rect.width - emblemPadLeft - padRight + 2,
+    );
+  } catch {
+    return null;
+  }
   return nextCachedRect;
 }
 
