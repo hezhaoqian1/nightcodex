@@ -34612,13 +34612,17 @@ function computePactSetupHint(
       if (!isBench && turnCache !== undefined && turnCache.activeSkillSims !== null) {
         const cachedSimEntry = turnCache.activeSkillSims.get(skillId);
         const rawBySafe = enemySnapshotMaps?.rawBySafe;
-        const rawSimPactTarget = rawBySafe?.get(simPactTarget) ?? simPactTarget;
-        const rawSimBackRowTarget = rawBySafe?.get(simBackRowTarget) ?? simBackRowTarget;
+        const matchesCachedTarget = (
+          cachedTarget: CreatureInstance | undefined,
+          currentSafeTarget: CreatureInstance,
+        ): boolean =>
+          cachedTarget === currentSafeTarget ||
+          (rawBySafe !== undefined && cachedTarget === rawBySafe.get(currentSafeTarget));
         if (
           cachedSimEntry !== undefined &&
           cachedSimEntry.unit === simCaster &&
-          cachedSimEntry.primaryTarget === rawSimPactTarget &&
-          cachedSimEntry.backRowTarget === rawSimBackRowTarget &&
+          matchesCachedTarget(cachedSimEntry.primaryTarget, simPactTarget) &&
+          matchesCachedTarget(cachedSimEntry.backRowTarget, simBackRowTarget) &&
           cachedSimEntry.hasExplicitTarget === hasExplicitTarget &&
           cachedSimEntry.relics === safeRelics &&
           (cachedSimEntry.relicSynergyMode === true) ===
@@ -34631,8 +34635,7 @@ function computePactSetupHint(
         ) {
           let sameList = true;
           for (let ei = 0; ei < simLivingEnemies.length; ei += 1) {
-            const rawLivingAt = rawBySafe?.get(simLivingEnemies[ei]!) ?? simLivingEnemies[ei];
-            if (cachedSimEntry.livingEnemies[ei] !== rawLivingAt) {
+            if (!matchesCachedTarget(cachedSimEntry.livingEnemies[ei], simLivingEnemies[ei]!)) {
               sameList = false;
               break;
             }
@@ -35033,6 +35036,75 @@ function computePactSetupHint(
   return `提契：切[${chosen.memberIndex + 1}]${chosen.memberName}→[${chosen.keyHint}]${chosen.skillName} (+${chosen.deltaPct}%)${chosen.isCountered ? ' · 遭克慎入' : ''}${trialNegNetSuffix}`;
 }
 
+interface SharedBattleEnemiesSnapshot {
+  readonly rawEnemies: readonly CreatureInstance[];
+  readonly safeEnemies: readonly CreatureInstance[];
+  readonly allSafeBySlot: readonly (CreatureInstance | undefined)[];
+  readonly foeRawHp: readonly number[];
+  readonly foeSafeUid: readonly string[];
+  readonly foeRawWeakness: readonly number[];
+  readonly foeRawHostility: readonly number[];
+  readonly rawBySafe: ReadonlyMap<CreatureInstance, CreatureInstance>;
+  readonly safeByRaw: ReadonlyMap<CreatureInstance, CreatureInstance>;
+}
+
+function snapshotBattleEnemiesOnce(
+  battleObj: Record<string, unknown>,
+  index: ContentIndex,
+): SharedBattleEnemiesSnapshot {
+  const rawBattleEnemies = readPropSafe(battleObj, 'enemies');
+  const scanLen = readBoundedArrayScanLen(rawBattleEnemies, MAX_BATTLE_ENEMIES_SCAN_VIEW);
+  const rawEnemies: CreatureInstance[] = [];
+  const safeEnemies: CreatureInstance[] = [];
+  const allSafeBySlot: (CreatureInstance | undefined)[] =
+    scanLen > 0 ? new Array<CreatureInstance | undefined>(scanLen) : [];
+  const foeRawHp: number[] = [];
+  const foeSafeUid: string[] = [];
+  const foeRawWeakness: number[] = [];
+  const foeRawHostility: number[] = [];
+  const rawBySafe = new Map<CreatureInstance, CreatureInstance>();
+  const safeByRaw = new Map<CreatureInstance, CreatureInstance>();
+  if (scanLen > 0) {
+    const enemiesArr = rawBattleEnemies as readonly unknown[];
+    for (let ei = 0; ei < scanLen; ei += 1) {
+      const elem = readOwnArrayElemSafe(enemiesArr, ei);
+      if (!isRecord(elem)) {
+        continue;
+      }
+      const enemy = elem as unknown as CreatureInstance;
+      const rawHp = readPropSafe(enemy, 'hp');
+      const hpVal = typeof rawHp === 'number' ? rawHp : Number.NaN;
+      const rawUid = readPropSafe(enemy, 'uid');
+      const safeUid = typeof rawUid === 'string' ? rawUid : '';
+      const rawWeakRead = readPropSafe(enemy, 'weakness');
+      const rawHostRead = readPropSafe(enemy, 'hostility');
+      const rawWeak = typeof rawWeakRead === 'number' ? rawWeakRead : 0;
+      const rawHost = typeof rawHostRead === 'number' ? rawHostRead : 0;
+      const safeEnemy = snapshotEnemyWithScalars(enemy, rawWeak, rawHost, hpVal, index);
+      rawEnemies.push(enemy);
+      safeEnemies.push(safeEnemy);
+      allSafeBySlot[ei] = safeEnemy;
+      foeRawHp.push(hpVal);
+      foeSafeUid.push(safeUid);
+      foeRawWeakness.push(rawWeak);
+      foeRawHostility.push(rawHost);
+      rawBySafe.set(safeEnemy, enemy);
+      safeByRaw.set(enemy, safeEnemy);
+    }
+  }
+  return {
+    rawEnemies,
+    safeEnemies,
+    allSafeBySlot,
+    foeRawHp,
+    foeSafeUid,
+    foeRawWeakness,
+    foeRawHostility,
+    rawBySafe,
+    safeByRaw,
+  };
+}
+
 function projectBattle(
   state: RunState,
   partyViews: readonly UnitView[],
@@ -35042,6 +35114,7 @@ function projectBattle(
   preReadLastEvents?: readonly (SimEvent | undefined)[],
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
+  sharedBattleEnemies?: SharedBattleEnemiesSnapshot,
 ): BattleView | null {
   const { battle } = state;
   if (state.phase !== 'battle' || !isRecord(battle)) {
@@ -35053,41 +35126,29 @@ function projectBattle(
   const isBossBattle = battle.isBoss === true;
   const rawPactTargetUid = battle.pactTargetUid;
 
-  const rawBattleEnemies = battle.enemies;
-  const rawEnemiesScanLen = readBoundedArrayScanLen(rawBattleEnemies, MAX_BATTLE_ENEMIES_SCAN_VIEW);
-  const rawEnemies: CreatureInstance[] = [];
-  let rawSelectedCandidate: unknown = undefined;
-  if (rawEnemiesScanLen > 0) {
-    const rawEnemiesArr = rawBattleEnemies as readonly unknown[];
-    for (let ei = 0; ei < rawEnemiesScanLen; ei += 1) {
-      const enemy = readOwnArrayElemSafe(rawEnemiesArr, ei);
-      if (ei === selectedTargetIndex) {
-        rawSelectedCandidate = enemy;
-      }
-      if (isRecord(enemy)) {
-        rawEnemies.push(enemy as unknown as CreatureInstance);
-      }
-    }
-  }
+  const enemySnap =
+    sharedBattleEnemies ??
+    snapshotBattleEnemiesOnce(battle as unknown as Record<string, unknown>, index);
+  const rawEnemies = enemySnap.rawEnemies;
+  const safeEnemies = enemySnap.safeEnemies;
+  const foeRawHp = enemySnap.foeRawHp;
+  const foeSafeUid = enemySnap.foeSafeUid;
+  const foeRawWeakness = enemySnap.foeRawWeakness;
+  const foeRawHostility = enemySnap.foeRawHostility;
+  const rawEnemyBySafeEnemy = enemySnap.rawBySafe;
+  const safeEnemyByRawEnemy = enemySnap.safeByRaw;
   const firstValidEnemy = rawEnemies[0] ?? null;
-  const foeRawHp: number[] = new Array<number>(rawEnemies.length);
-  const foeSafeUid: string[] = new Array<string>(rawEnemies.length);
   let livingEnemyCount = 0;
   let livingFrontIdx = -1;
   let firstLivingIdx = -1;
-  for (let i = 0; i < rawEnemies.length; i += 1) {
-    const enemy = rawEnemies[i]!;
-    const rawHp = readPropSafe(enemy, 'hp');
-    const hpVal = typeof rawHp === 'number' ? rawHp : Number.NaN;
-    foeRawHp[i] = hpVal;
-    const rawUid = readPropSafe(enemy, 'uid');
-    foeSafeUid[i] = typeof rawUid === 'string' ? rawUid : '';
+  for (let i = 0; i < safeEnemies.length; i += 1) {
+    const hpVal = foeRawHp[i]!;
     if (isLivingHp(hpVal)) {
       livingEnemyCount += 1;
       if (firstLivingIdx < 0) {
         firstLivingIdx = i;
       }
-      if (livingFrontIdx < 0 && readPropSafe(enemy, 'row') === 'front') {
+      if (livingFrontIdx < 0 && safeEnemies[i]!.row === 'front') {
         livingFrontIdx = i;
       }
     }
@@ -35109,16 +35170,20 @@ function projectBattle(
       (firstLivingIdx >= 0 ? rawEnemies[firstLivingIdx] : undefined) ?? rawEnemies[0] ?? null;
   }
 
-  const selectedCandidate = isRecord(rawSelectedCandidate)
-    ? (rawSelectedCandidate as unknown as CreatureInstance)
-    : undefined;
+  const selectedSafeCandidate =
+    selectedTargetIndex !== undefined &&
+    Number.isInteger(selectedTargetIndex) &&
+    selectedTargetIndex >= 0 &&
+    selectedTargetIndex < enemySnap.allSafeBySlot.length
+      ? enemySnap.allSafeBySlot[selectedTargetIndex]
+      : undefined;
   const selectedCandidateIdx =
-    selectedCandidate !== undefined ? rawEnemies.indexOf(selectedCandidate) : -1;
+    selectedSafeCandidate !== undefined ? safeEnemies.indexOf(selectedSafeCandidate) : -1;
   const selectedCandidateHp =
     selectedCandidateIdx >= 0 ? foeRawHp[selectedCandidateIdx] : undefined;
   const selectedLivingEnemy =
-    selectedCandidate !== undefined && isLivingHp(selectedCandidateHp)
-      ? selectedCandidate
+    selectedCandidateIdx >= 0 && isLivingHp(selectedCandidateHp)
+      ? rawEnemies[selectedCandidateIdx]!
       : null;
 
   const rawPactTarget = selectedLivingEnemy ?? defaultRawPactTarget;
@@ -35168,16 +35233,11 @@ function projectBattle(
 
   const pactFactors = battle.pactFactors;
 
-  const foeRawWeakness: number[] = [];
-  const foeRawHostility: number[] = [];
-  const safeEnemies: CreatureInstance[] = [];
-  const rawEnemyBySafeEnemy = new Map<CreatureInstance, CreatureInstance>();
-  const safeEnemyByRawEnemy = new Map<CreatureInstance, CreatureInstance>();
   const foes: UnitView[] = rawEnemies.map((enemy, idx) => {
+    const safeEnemy = safeEnemies[idx]!;
     const isBossUnit = isBossEnemy(enemy);
-    const rawEnemySpeciesId = readPropSafe(enemy, 'speciesId');
     const speciesDef =
-      typeof rawEnemySpeciesId === 'string' ? index.speciesById.get(rawEnemySpeciesId) : undefined;
+      safeEnemy.speciesId.length > 0 ? index.speciesById.get(safeEnemy.speciesId) : undefined;
     const rawSpBondCond = isNonArrayObjectSafe(speciesDef)
       ? readPropSafe(speciesDef, 'bondCondition')
       : undefined;
@@ -35193,23 +35253,7 @@ function projectBattle(
         : undefined) ??
       safeSpBondCond ??
       (isBossUnit ? { kind: 'shield_broken' } : undefined);
-    const rawWeakRead = readPropSafe(enemy, 'weakness');
-    const rawHostRead = readPropSafe(enemy, 'hostility');
-    const rawEnemyWeakness = typeof rawWeakRead === 'number' ? rawWeakRead : 0;
-    const rawEnemyHostility = typeof rawHostRead === 'number' ? rawHostRead : 0;
-    foeRawWeakness.push(rawEnemyWeakness);
-    foeRawHostility.push(rawEnemyHostility);
-    const safeEnemy = snapshotEnemyWithScalars(
-      enemy,
-      rawEnemyWeakness,
-      rawEnemyHostility,
-      foeRawHp[idx]!,
-      index,
-    );
-    safeEnemies.push(safeEnemy);
-    rawEnemyBySafeEnemy.set(safeEnemy, enemy);
-    safeEnemyByRawEnemy.set(enemy, safeEnemy);
-    const safeEnemyWeakness = clampIntView(rawEnemyWeakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
+    const safeEnemyWeakness = clampIntView(foeRawWeakness[idx]!, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
     const bondProgress = computeEnemyBondProgress(
       safeEnemy,
       speciesDef,
@@ -38703,47 +38747,39 @@ const SCRATCH_SHARED_ON_HIT_COST_CACHE: SharedOnHitCostCache = {
 function projectPartyUnits(
   state: RunState, index: ContentIndex, selectedTargetIndex?: number,
   switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
+  sharedBattleEnemies?: SharedBattleEnemiesSnapshot,
 ): readonly UnitView[] {
   const rawPhase = readPropSafe(state, 'phase');
   const rawBattleObj = readPropSafe(state, 'battle');
   const hasBattleObj = isNonArrayObjectSafe(rawBattleObj);
-  const rawBattleEnemies =
-    rawPhase === 'battle' && hasBattleObj ? readPropSafe(rawBattleObj, 'enemies') : undefined;
-  const battleEnemiesScanLen = readBoundedArrayScanLen(
-    rawBattleEnemies,
-    MAX_BATTLE_ENEMIES_SCAN_VIEW,
-  );
+  const enemySnap =
+    rawPhase === 'battle' && hasBattleObj
+      ? (sharedBattleEnemies ?? snapshotBattleEnemiesOnce(rawBattleObj, index))
+      : undefined;
   const livingBattleEnemies: CreatureInstance[] = [];
-  let allSafeBattleEnemies: (CreatureInstance | undefined)[] | undefined;
+  const allSafeBattleEnemies =
+    enemySnap !== undefined && enemySnap.allSafeBySlot.length > 0
+      ? enemySnap.allSafeBySlot
+      : undefined;
   let requestedEnemy: CreatureInstance | undefined;
   let requestedEnemyLiving = false;
   let backRowEnemyTarget: CreatureInstance | undefined;
-  if (battleEnemiesScanLen > 0) {
-    allSafeBattleEnemies = new Array<CreatureInstance | undefined>(battleEnemiesScanLen);
-    const enemiesArr = rawBattleEnemies as readonly unknown[];
-    for (let ei = 0; ei < battleEnemiesScanLen; ei += 1) {
-      const elem = readOwnArrayElemSafe(enemiesArr, ei);
-      if (!isRecord(elem)) {
-        continue;
+  if (enemySnap !== undefined) {
+    if (
+      selectedTargetIndex !== undefined &&
+      Number.isInteger(selectedTargetIndex) &&
+      selectedTargetIndex >= 0 &&
+      selectedTargetIndex < enemySnap.allSafeBySlot.length
+    ) {
+      const candidate = enemySnap.allSafeBySlot[selectedTargetIndex];
+      if (candidate !== undefined) {
+        requestedEnemy = candidate;
+        requestedEnemyLiving = isLivingHp(candidate.hp);
       }
-      const rawFoe = elem as unknown as CreatureInstance;
-      const foeHp = readPropSafe(rawFoe, 'hp');
-      const foeIsLiving = isLivingHp(foeHp);
-      const rawWeak = readPropSafe(rawFoe, 'weakness');
-      const rawHost = readPropSafe(rawFoe, 'hostility');
-      const safeFoe = snapshotEnemyWithScalars(
-        rawFoe,
-        typeof rawWeak === 'number' && Number.isFinite(rawWeak) ? rawWeak : 0,
-        typeof rawHost === 'number' && Number.isFinite(rawHost) ? rawHost : 0,
-        typeof foeHp === 'number' && Number.isFinite(foeHp) ? foeHp : 0,
-        index,
-      );
-      allSafeBattleEnemies[ei] = safeFoe;
-      if (ei === selectedTargetIndex) {
-        requestedEnemy = safeFoe;
-        requestedEnemyLiving = foeIsLiving;
-      }
-      if (foeIsLiving) {
+    }
+    for (let i = 0; i < enemySnap.safeEnemies.length; i += 1) {
+      const safeFoe = enemySnap.safeEnemies[i]!;
+      if (isLivingHp(enemySnap.foeRawHp[i]!)) {
         livingBattleEnemies.push(safeFoe);
         if (backRowEnemyTarget === undefined && safeFoe.row === 'back') {
           backRowEnemyTarget = safeFoe;
@@ -38955,9 +38991,18 @@ function projectWithIndex(
     (isBattleProjection
       ? new Map<CreatureInstance, SwitchIncomingSimResult>()
       : undefined);
+  const sharedBattleEnemies = isBattleProjection
+    ? snapshotBattleEnemiesOnce(battleObj, index)
+    : undefined;
   const party =
     precomputedSlices?.party ??
-    projectPartyUnits(state, index, selectedTargetIndex, effectiveSwitchSimCache);
+    projectPartyUnits(
+      state,
+      index,
+      selectedTargetIndex,
+      effectiveSwitchSimCache,
+      sharedBattleEnemies,
+    );
   const codex = precomputedCodex ?? projectCodex(state, index);
   const shrineOffer = projectShrineOffer(state, index);
   const sanctuaryPrompt = projectSanctuaryPrompt(state);
@@ -39014,6 +39059,7 @@ function projectWithIndex(
         resolvedLastEvents,
         resolvedEvTypes,
         resolvedScanCount,
+        sharedBattleEnemies,
       ),
       settlement: projectSettlement(
         state,

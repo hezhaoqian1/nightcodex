@@ -976,7 +976,8 @@ describe('[R166-6][P2] Guarded battle foe property reads prevent ViewModel colla
       expect(vmBoss.party.length, `boss throwing ${bossProp} partyLen`).toBe(expectedPartyLen);
     }
 
-    // [P2-1] gameover with corrode deathCause and flipping enemy.speciesId getter (valid read #1, throws read #2)
+    // [P2-1 & R2-P2-2] gameover with stats.deathCause='corrode' and flipping enemy.speciesId getter
+    // MUST actually invoke resolveKnownBattleEnemyName with single-read spReadCount === 1!
     let spReadCount = 0;
     const flippingEnemy: Record<string, unknown> = { ...foe0 };
     Object.defineProperty(flippingEnemy, 'speciesId', {
@@ -996,6 +997,10 @@ describe('[R166-6][P2] Guarded battle foe property reads prevent ViewModel colla
         phase: 'gameover',
         tick: 440,
         battle: null,
+        stats: {
+          ...baseBattle.stats,
+          deathCause: 'corrode',
+        },
         lastEvents: [
           {
             type: 'status_damage',
@@ -1021,6 +1026,61 @@ describe('[R166-6][P2] Guarded battle foe property reads prevent ViewModel colla
     expect(vmGameover.phase).toBe('gameover');
     expect(vmGameover.settlement).not.toBeNull();
     expect(vmGameover.party.length).toBe(expectedPartyLen);
+    expect(spReadCount).toBe(1);
+    expect(vmGameover.settlement?.deathCauseName).toContain('苔蚀兽');
+
+    // [R2-P2-1] Shared battle enemy snapshot preserves turnCache.activeSkillSims cache hits
+    // inside computePactSetupHint (zero duplicate simulateSkillImpact runs per active skill!)
+    const activeAlly = baseBattle.party.members[baseBattle.party.activeIndex]!;
+    const activeSkillId = activeAlly.skillIds.find((sid) => {
+      const s = CONTENT_PACK.skills.find((k) => k.id === sid);
+      return s !== undefined && s.trigger === 'active';
+    })!;
+    expect(activeSkillId).toBeTruthy();
+    const measureSkillEffectsReads = (enablePactHint: boolean): number => {
+      let reads = 0;
+      const baseSkill = CONTENT_PACK.skills.find((k) => k.id === activeSkillId)!;
+      const spiedSkill: Record<string, unknown> = { ...baseSkill };
+      Object.defineProperty(spiedSkill, 'effects', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          return baseSkill.effects;
+        },
+      });
+      const spiedPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: CONTENT_PACK.skills.map((k) =>
+          k.id === activeSkillId ? (spiedSkill as unknown as typeof k) : k,
+        ),
+      };
+      const hintState: RunState = {
+        ...baseBattle,
+        codex: { ...baseBattle.codex, entries: {} },
+        battle: {
+          ...baseBattle.battle!,
+          maxPactAttempts: 3,
+          pactAttempts: enablePactHint ? 0 : 3,
+          pactFactors: {
+            ...baseBattle.battle!.pactFactors,
+            chanceBp: 2500,
+            conditionMet: true,
+          },
+        },
+      };
+      // Warm up ContentIndex build once outside measurement, then measure single projection
+      projectRunStateToViewModel({ ...hintState, phase: 'explore', battle: null }, { content: spiedPack });
+      reads = 0;
+      projectRunStateToViewModel(hintState, { content: spiedPack });
+      return reads;
+    };
+    const readsWithoutPactHint = measureSkillEffectsReads(false);
+    const readsWithPactHint = measureSkillEffectsReads(true);
+    expect(readsWithoutPactHint).toBeGreaterThan(0);
+    // Cache hit means computePactSetupHint reuses the already-simulated active skill impact
+    // instead of running a full duplicate simulateSkillImpact (+0 extra effects reads)!
+    expect(readsWithPactHint).toBe(readsWithoutPactHint);
   });
 });
 
