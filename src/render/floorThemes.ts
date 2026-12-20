@@ -354,7 +354,22 @@ export const COURTYARD_ARCHITECTURE_PIGMENTS = Object.freeze({
   eaveTimber: '#54371B', // L=0.0470, ruined-eave cedar fascia, minCR(wallRim)=3.78 Normal+P/D/T
 });
 
-// Pre-register every unique Floor 2-5 palette, minimap, and 1F inlay/architecture pigment hex into Tier-1
+/**
+ * Architectural pigments exclusively for 3F Imperial Seal Court static terrain
+ * ([WORLD-VIS-3F-SEAL-COURT-DUAL-TONE-AND-CORRIDOR-SEPARATION]): raised 2x2 imperial sandstone
+ * dais (`sandstoneSlab`), oxidized verdigris seal-channel & corridor fillet (`verdigrisInlay`),
+ * sunken shadow-slate corridor shoulder lane (`corridorSlate`), and wall-cap v1 oxidized-verdigris
+ * seal-tablet backplate (`wallVerdigris`). All walkable pigments stay strictly L <= 0.022 < L(wallCap)
+ * and >= 4.5:1 across 19 FGs in Normal + Machado P/D/T; `wallVerdigris` clears `wallRimColor` >= 4.5:1.
+ */
+export const SEAL_COURT_ARCHITECTURE_PIGMENTS = Object.freeze({
+  sandstoneSlab: '#382412', // L=0.02146<=0.022, warm imperial sandstone dais, minCR=4.76(foeOchre[P])
+  verdigrisInlay: '#062A31', // L=0.01916<=0.022, oxidized verdigris seal-channel (162° opp), minCR=4.59
+  corridorSlate: '#0B0F13', // L=0.00460<=0.022, cool sunken shadow-slate corridor shoulder, minCR=5.99
+  wallVerdigris: '#1E4A4D', // L=0.05709, wall-cap v1 oxidized-verdigris seal-tablet backplate, minCR=4.54 vs wallRim
+});
+
+// Pre-register every unique Floor 2-5 palette, minimap, and 1F/3F inlay/architecture pigment hex into Tier-1
 // PALETTE_ALPHA_TABLES before buildMinimapPalette/buildFloorSpecialRoomInlayStyles run so
 // all withAlpha() lookups bypass Tier-2 LRU churn.
 {
@@ -387,6 +402,13 @@ export const COURTYARD_ARCHITECTURE_PIGMENTS = Object.freeze({
   const courtyardArchHexes = Object.values(COURTYARD_ARCHITECTURE_PIGMENTS);
   for (let i = 0; i < courtyardArchHexes.length; i += 1) {
     const hex = courtyardArchHexes[i];
+    if (hex !== undefined) {
+      uniqueThemeHexes.add(hex);
+    }
+  }
+  const sealCourtArchHexes = Object.values(SEAL_COURT_ARCHITECTURE_PIGMENTS);
+  for (let i = 0; i < sealCourtArchHexes.length; i += 1) {
+    const hex = sealCourtArchHexes[i];
     if (hex !== undefined) {
       uniqueThemeHexes.add(hex);
     }
@@ -2544,20 +2566,62 @@ function drawSealCourtCorridor(
       ctx.fillRect(x + runnerStart, y + course2, runnerSpan, size - course2);
     }
   } else {
-    // Variant 2: Raised bronze-basalt runner (0.28 base + full floorWash lift -> L = 0.01129) framing
-    // 3 strictly disjoint fillRects forming the recessed indented-corner seal-cartouche bed (0 ctx.fill()).
+    // Variant 2: Subdued bronze-basalt runner (0.28 base, no full floorWash lift) for tonal separation
+    // against rooms before stamping the recessed indented-corner seal-cartouche bed below.
     ctx.fillStyle = withAlpha(p.floorWash, 0.28);
     if (horiz) {
       ctx.fillRect(x, y + runnerStart, size, runnerSpan);
     } else {
       ctx.fillRect(x + runnerStart, y, runnerSpan, size);
     }
-    ctx.fillStyle = withAlpha(p.floorWash, 1);
+  }
+
+  // 2b. Sunken cool shadow-slate twin shoulder lanes [0.232..0.372] & [0.628..0.768] +
+  //     oxidized-verdigris hairline shoulder fillets [0.209..0.227] & [0.773..0.791] (full 0..size,
+  //     size >= 24, strictly butt-capped, clearing curb photometry, rail/track bevels, and cleats).
+  if (size >= 24) {
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+
+    const slate0 = size * 0.302;
+    const slate1 = size * 0.698;
+    ctx.strokeStyle = SEAL_COURT_ARCHITECTURE_PIGMENTS.corridorSlate;
+    ctx.lineWidth = size * 0.14;
+    ctx.beginPath();
     if (horiz) {
-      ctx.fillRect(x, y + runnerStart, size, runnerSpan);
+      ctx.moveTo(x, y + slate0);
+      ctx.lineTo(x + size, y + slate0);
+      ctx.moveTo(x, y + slate1);
+      ctx.lineTo(x + size, y + slate1);
     } else {
-      ctx.fillRect(x + runnerStart, y, runnerSpan, size);
+      ctx.moveTo(x + slate0, y);
+      ctx.lineTo(x + slate0, y + size);
+      ctx.moveTo(x + slate1, y);
+      ctx.lineTo(x + slate1, y + size);
     }
+    ctx.stroke();
+
+    const fillet0 = size * 0.218;
+    const fillet1 = size * 0.782;
+    ctx.strokeStyle = SEAL_COURT_ARCHITECTURE_PIGMENTS.verdigrisInlay;
+    ctx.lineWidth = size * 0.018;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + fillet0);
+      ctx.lineTo(x + size, y + fillet0);
+      ctx.moveTo(x, y + fillet1);
+      ctx.lineTo(x + size, y + fillet1);
+    } else {
+      ctx.moveTo(x + fillet0, y);
+      ctx.lineTo(x + fillet0, y + size);
+      ctx.moveTo(x + fillet1, y);
+      ctx.lineTo(x + fillet1, y + size);
+    }
+    ctx.stroke();
+  }
+
+  // 2c. Variant 2: 3 strictly disjoint fillRects forming the recessed indented-corner seal-cartouche bed (0 ctx.fill()).
+  if (activeVariant === 2) {
     const coreA0 = cartA0 + cartStep;
     const coreASpan = cartA1 - cartA0 - cartStep * 2;
     const wingCSpan = cartC1 - cartC0 - cartStep * 2;
@@ -3493,6 +3557,77 @@ function drawSealCourtFloor(
 
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
+
+  // Dual-tone 2x2 Imperial Sandstone Dais (blockBias === 0) vs Oxidized-Verdigris Seal-Well
+  // (blockBias === 1), rendered via pure butt-capped strokes (0 extra fillRects, 0 path fills,
+  // 0 extra rgba tokens, strict [x, x+size] x [y, y+size] bounds, 0 .xx5 centipixel ties).
+  if (size >= 24) {
+    const h0 = x + size * 0.186;
+    const h1 = x + size * 0.814;
+    if (blockBias === 0) {
+      const slabX0 = qx === 0 ? x + size * 0.112 : x;
+      const slabX1 = qx === 0 ? x + size : x + size * 0.888;
+      const slabMidY = y + size * (qy === 0 ? 0.556 : 0.444);
+      ctx.strokeStyle = SEAL_COURT_ARCHITECTURE_PIGMENTS.sandstoneSlab;
+      ctx.lineWidth = size * 0.888;
+      ctx.beginPath();
+      ctx.moveTo(slabX0, slabMidY);
+      ctx.lineTo(slabX1, slabMidY);
+      ctx.stroke();
+
+      const colLo = size * 0.212;
+      const colHi = size * 0.788;
+      const colV0 = y + size * 0.238;
+      const colV1 = y + size * 0.762;
+      ctx.strokeStyle = SEAL_COURT_ARCHITECTURE_PIGMENTS.verdigrisInlay;
+      ctx.lineWidth = size * 0.052;
+      ctx.beginPath();
+      ctx.moveTo(h0, y + colLo);
+      ctx.lineTo(h1, y + colLo);
+      ctx.moveTo(h0, y + colHi);
+      ctx.lineTo(h1, y + colHi);
+      ctx.moveTo(x + colLo, colV0);
+      ctx.lineTo(x + colLo, colV1);
+      ctx.moveTo(x + colHi, colV0);
+      ctx.lineTo(x + colHi, colV1);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = p.abyssBg;
+      ctx.lineWidth = size;
+      ctx.beginPath();
+      ctx.moveTo(x, y + size * 0.5);
+      ctx.lineTo(x + size, y + size * 0.5);
+      ctx.stroke();
+
+      const ringLo = size * 0.242;
+      const ringHi = size * 0.758;
+      const ringV0 = y + size * 0.298;
+      const ringV1 = y + size * 0.702;
+      ctx.strokeStyle = SEAL_COURT_ARCHITECTURE_PIGMENTS.verdigrisInlay;
+      ctx.lineWidth = size * 0.112;
+      ctx.beginPath();
+      ctx.moveTo(h0, y + ringLo);
+      ctx.lineTo(h1, y + ringLo);
+      ctx.moveTo(h0, y + ringHi);
+      ctx.lineTo(h1, y + ringHi);
+      ctx.moveTo(x + ringLo, ringV0);
+      ctx.lineTo(x + ringLo, ringV1);
+      ctx.moveTo(x + ringHi, ringV0);
+      ctx.lineTo(x + ringHi, ringV1);
+      ctx.stroke();
+
+      const rimY = qy === 0 ? y + size * 0.924 : y + size * 0.076;
+      const rimX = qx === 0 ? x + size * 0.924 : x + size * 0.076;
+      ctx.strokeStyle = p.floorWash;
+      ctx.lineWidth = size * 0.072;
+      ctx.beginPath();
+      ctx.moveTo(x, rimY);
+      ctx.lineTo(x + size, rimY);
+      ctx.moveTo(rimX, y);
+      ctx.lineTo(rimX, y + size);
+      ctx.stroke();
+    }
+  }
 
   const roomMortarW = Math.min(mortarW, inset * 2);
   const halfMortar = roomMortarW * 0.5;
@@ -6212,7 +6347,7 @@ function drawCourtyardFloor(
   }
 
   const pad = Math.min(halfMortar, size * 0.1);
-  const ch = Math.max(pad + 0.01, size * 0.235);
+  const ch = Math.min(size * 0.49, Math.max(pad + size * 0.01, size * 0.235));
   const bedLeg = Math.min(size * 0.5, ch + pad);
   const gxInt = Math.floor(gridX);
   const gyInt = Math.floor(gridY);
@@ -8799,8 +8934,8 @@ function drawSealCourtWallCapCofferRelief(
     const x1 = rx + rw - halfS;
     const y0 = ry + halfS;
     const y1 = ry + rh - halfS;
-    const innerW = x1 - x0;
-    const innerH = y1 - y0;
+    const innerW = rw - strokeW;
+    const innerH = rh - strokeW;
     if (innerW <= 1 || innerH <= 1) {
       return;
     }
@@ -8833,11 +8968,13 @@ function drawSealCourtWallCapCofferRelief(
 
     // 2. Nested aged-bronze inner seal field wash strictly inside the notched coffer (accentDark@0.38).
     const washInset = halfS * 0.74;
-    const fieldL = x0 + notchX + washInset;
-    const fieldR = x1 - notchX - washInset;
-    const fieldT = y0 + washInset;
-    const fieldB = y1 - washInset;
-    if (fieldR > fieldL + 0.5 && fieldB > fieldT + 0.5) {
+    const fieldSpanW = innerW - (notchX + washInset) * 2;
+    const fieldSpanH = innerH - washInset * 2;
+    if (fieldSpanW > 0.5 && fieldSpanH > 0.5) {
+      const fieldL = x0 + notchX + washInset;
+      const fieldR = x1 - notchX - washInset;
+      const fieldT = y0 + washInset;
+      const fieldB = y1 - washInset;
       ctx.fillStyle = withAlpha(p.accentDark, 0.38);
       ctx.beginPath();
       ctx.moveTo(fieldL, fieldT);
@@ -8846,6 +8983,20 @@ function drawSealCourtWallCapCofferRelief(
       ctx.lineTo(fieldL, fieldB);
       closeSubpathOrLineTo(ctx, fieldL, fieldT);
       ctx.fill();
+
+      // 2b. Oxidized-verdigris central imperial seal-tablet backplate strictly inside the inner seal field.
+      const tabHalfW = Math.min(innerW * 0.22, fieldSpanW * 0.44);
+      const tabHalfH = Math.min(innerH * 0.28, fieldSpanH * 0.44);
+      if (tabHalfW >= 0.4 && tabHalfH >= 0.4) {
+        ctx.fillStyle = SEAL_COURT_ARCHITECTURE_PIGMENTS.wallVerdigris;
+        ctx.beginPath();
+        ctx.moveTo(cx - tabHalfW, cy - tabHalfH);
+        ctx.lineTo(cx + tabHalfW, cy - tabHalfH);
+        ctx.lineTo(cx + tabHalfW, cy + tabHalfH);
+        ctx.lineTo(cx - tabHalfW, cy + tabHalfH);
+        closeSubpathOrLineTo(ctx, cx - tabHalfW, cy - tabHalfH);
+        ctx.fill();
+      }
     }
 
     // 3. Crisp stepped parchment-bronze cornice highlight (wallTrimStrong@0.68):
