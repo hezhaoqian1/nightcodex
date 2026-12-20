@@ -22,7 +22,14 @@ import {
   loadStoredMotionMode,
   resolveEffectiveMotionMode,
 } from '../scenes/sceneHelpers';
-import type { AffixView, CodexEntryView, CodexView } from './viewModel';
+import type {
+  AffixView,
+  CodexBaseStatsView,
+  CodexEntryView,
+  CodexNextTargetView,
+  CodexSkillSummaryView,
+  CodexView,
+} from './viewModel';
 
 export interface CodexModalController {
   open(codex: CodexView): void;
@@ -44,11 +51,252 @@ type FloorFilter = 'all' | '1' | '2' | '3' | '4' | '5';
 type StatusFilter = 'all' | 'bound' | 'unbound' | 'skipped';
 
 const SKIP_STORAGE_KEY = 'nightcodex.codex_skip.v1';
+const CODEX_OPEN_IMMEDIATE_CARDS = 24;
 const CODEX_SYNC_PORTRAIT_LIMIT = 20;
 const CODEX_DEFERRED_PORTRAIT_BATCH_SIZE = 10;
 const CODEX_PREWARM_BATCH_SIZE = 8;
 const CODEX_CLOSED_RELEASE_DELAY_MS = 1500;
+const MAX_CODEX_ENTRIES = 512;
+const MAX_CODEX_AFFIXES = 16;
+const MAX_CODEX_SKILLS = 16;
+const MAX_CODEX_FLOORS = 16;
+const MAX_SKIP_STORAGE_IDS = 512;
 const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
+const SAFE_PROP_THREW = Symbol('SAFE_PROP_THREW');
+
+function isSafeRecord(value: unknown): value is Record<string, unknown> {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeBoundedLength(arr: readonly unknown[], maxLen: number): number {
+  try {
+    const raw = arr.length;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return 0;
+    }
+    return raw > maxLen ? maxLen : Math.floor(raw);
+  } catch {
+    return 0;
+  }
+}
+
+function readPropStrict(obj: unknown, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return SAFE_PROP_THREW;
+  }
+}
+
+function safeProp<T>(obj: unknown, key: string, fallback: T): T {
+  const val = readPropStrict(obj, key);
+  return val === SAFE_PROP_THREW ? fallback : (val as T);
+}
+
+function safeFiniteNumberProp(obj: unknown, key: string, fallback: number): number {
+  const val = readPropStrict(obj, key);
+  return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+}
+
+function safeStringProp(obj: unknown, key: string, fallback: string): string {
+  const val = readPropStrict(obj, key);
+  return typeof val === 'string' ? val : fallback;
+}
+
+function safeHasIndex(arr: readonly unknown[], index: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, index);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeCodexSnapshot(raw: CodexView): CodexView | null {
+  if (!isSafeRecord(raw)) {
+    return null;
+  }
+  const rawEntriesProbe = readPropStrict(raw, 'entries');
+  if (rawEntriesProbe === SAFE_PROP_THREW) {
+    return null;
+  }
+  const entries: CodexEntryView[] = [];
+  if (isSafeArray(rawEntriesProbe)) {
+    const entryLimit = safeBoundedLength(rawEntriesProbe, MAX_CODEX_ENTRIES);
+    for (let i = 0; i < entryLimit; i += 1) {
+      if (!safeHasIndex(rawEntriesProbe, i)) {
+        continue;
+      }
+      const rawEntry = readPropStrict(rawEntriesProbe, String(i));
+      if (rawEntry === SAFE_PROP_THREW || !isSafeRecord(rawEntry)) {
+        continue;
+      }
+      const speciesId = safeProp<unknown>(rawEntry, 'speciesId', '');
+      if (typeof speciesId !== 'string' || speciesId.length === 0) {
+        continue;
+      }
+      const rawAffixes = safeProp<unknown>(rawEntry, 'signatureAffixes', undefined);
+      const signatureAffixes: AffixView[] = [];
+      if (isSafeArray(rawAffixes)) {
+        const affixLimit = safeBoundedLength(rawAffixes, MAX_CODEX_AFFIXES);
+        for (let j = 0; j < affixLimit; j += 1) {
+          if (!safeHasIndex(rawAffixes, j)) {
+            continue;
+          }
+          const rawAffix = readPropStrict(rawAffixes, String(j));
+          if (rawAffix === SAFE_PROP_THREW || !isSafeRecord(rawAffix)) {
+            continue;
+          }
+          const id = safeProp<unknown>(rawAffix, 'id', '');
+          const name = safeProp<unknown>(rawAffix, 'name', '');
+          const summary = safeProp<unknown>(rawAffix, 'summary', '');
+          const polarity = safeProp<unknown>(rawAffix, 'polarity', 'positive');
+          signatureAffixes.push({
+            id: typeof id === 'string' ? id : '',
+            name: typeof name === 'string' ? name : '',
+            summary: typeof summary === 'string' ? summary : '',
+            polarity:
+              polarity === 'positive' || polarity === 'tradeoff' || polarity === 'cursed'
+                ? polarity
+                : 'positive',
+          });
+        }
+      }
+      const rawSkills = safeProp<unknown>(rawEntry, 'skills', undefined);
+      let skills: CodexSkillSummaryView[] | undefined;
+      if (isSafeArray(rawSkills)) {
+        const list: CodexSkillSummaryView[] = [];
+        const skillLimit = safeBoundedLength(rawSkills, MAX_CODEX_SKILLS);
+        for (let j = 0; j < skillLimit; j += 1) {
+          if (!safeHasIndex(rawSkills, j)) {
+            continue;
+          }
+          const rawSkill = readPropStrict(rawSkills, String(j));
+          if (rawSkill === SAFE_PROP_THREW || !isSafeRecord(rawSkill)) {
+            continue;
+          }
+          const id = safeProp<unknown>(rawSkill, 'id', '');
+          const name = safeProp<unknown>(rawSkill, 'name', '');
+          const trigger = safeProp<unknown>(rawSkill, 'trigger', 'active');
+          const costTag = safeProp<unknown>(rawSkill, 'costTag', undefined);
+          const rowTarget = safeProp<unknown>(rawSkill, 'rowTarget', undefined);
+          const description = safeProp<unknown>(rawSkill, 'description', '');
+          list.push({
+            id: typeof id === 'string' ? id : '',
+            name: typeof name === 'string' ? name : '',
+            trigger: trigger === 'passive' ? 'passive' : 'active',
+            ...(typeof costTag === 'string' || costTag === null ? { costTag } : {}),
+            ...(rowTarget === 'front' || rowTarget === 'back' ? { rowTarget } : {}),
+            description: typeof description === 'string' ? description : '',
+          });
+        }
+        skills = list;
+      }
+      const rawFloors = safeProp<unknown>(rawEntry, 'floors', undefined);
+      let floors: number[] | undefined;
+      if (isSafeArray(rawFloors)) {
+        const list: number[] = [];
+        const floorLimit = safeBoundedLength(rawFloors, MAX_CODEX_FLOORS);
+        for (let j = 0; j < floorLimit; j += 1) {
+          if (!safeHasIndex(rawFloors, j)) {
+            continue;
+          }
+          const fVal = readPropStrict(rawFloors, String(j));
+          if (typeof fVal === 'number' && Number.isFinite(fVal)) {
+            list.push(fVal);
+          }
+        }
+        floors = list;
+      }
+      const rawStats = safeProp<unknown>(rawEntry, 'baseStats', undefined);
+      let baseStats: CodexBaseStatsView | undefined;
+      if (isSafeRecord(rawStats)) {
+        baseStats = {
+          maxHp: safeFiniteNumberProp(rawStats, 'maxHp', 0),
+          atk: safeFiniteNumberProp(rawStats, 'atk', 0),
+          def: safeFiniteNumberProp(rawStats, 'def', 0),
+          spd: safeFiniteNumberProp(rawStats, 'spd', 0),
+        };
+      }
+      const rawName = safeProp<unknown>(rawEntry, 'name', '');
+      const rawClan = safeStringProp(rawEntry, 'clan', '');
+      const rawElement = safeStringProp(rawEntry, 'element', '');
+      const rawRarity = safeStringProp(rawEntry, 'rarity', 'common');
+      const rawLore = safeProp<unknown>(rawEntry, 'lore', '');
+      const rawBondHint = safeProp<unknown>(rawEntry, 'bondHint', null);
+      const rawHabitat = safeProp<unknown>(rawEntry, 'habitatLabel', undefined);
+      const rawMinFloor = safeProp<unknown>(rawEntry, 'minFloor', undefined);
+      const rawPlaystyle = safeProp<unknown>(rawEntry, 'playstyleTip', undefined);
+      const rawWeakness = safeProp<unknown>(rawEntry, 'weaknessNote', undefined);
+      entries.push({
+        speciesId,
+        name: typeof rawName === 'string' ? rawName : '',
+        clan: rawClan as CodexEntryView['clan'],
+        element: rawElement as CodexEntryView['element'],
+        discovered: Boolean(safeProp<unknown>(rawEntry, 'discovered', false)),
+        boundCount: safeFiniteNumberProp(rawEntry, 'boundCount', 0),
+        rarity: rawRarity as CodexEntryView['rarity'],
+        lore: typeof rawLore === 'string' ? rawLore : '',
+        signatureAffixes,
+        bondHint: typeof rawBondHint === 'string' ? rawBondHint : null,
+        ...(typeof rawMinFloor === 'number' && Number.isFinite(rawMinFloor)
+          ? { minFloor: rawMinFloor }
+          : {}),
+        ...(floors !== undefined ? { floors } : {}),
+        ...(typeof rawHabitat === 'string' ? { habitatLabel: rawHabitat } : {}),
+        ...(baseStats !== undefined ? { baseStats } : {}),
+        ...(skills !== undefined ? { skills } : {}),
+        ...(typeof rawPlaystyle === 'string' ? { playstyleTip: rawPlaystyle } : {}),
+        ...(typeof rawWeakness === 'string' ? { weaknessNote: rawWeakness } : {}),
+      });
+    }
+  }
+  const rawNextTarget = safeProp<unknown>(raw, 'nextTarget', null);
+  let nextTarget: CodexNextTargetView | null = null;
+  if (isSafeRecord(rawNextTarget)) {
+    const ntSpeciesId = safeProp<unknown>(rawNextTarget, 'speciesId', '');
+    const ntFloorLabel = safeProp<unknown>(rawNextTarget, 'floorLabel', '');
+    const ntSummary = safeProp<unknown>(rawNextTarget, 'summary', '');
+    if (typeof ntSpeciesId === 'string' && ntSpeciesId.length > 0) {
+      nextTarget = {
+        speciesId: ntSpeciesId,
+        floorLabel: typeof ntFloorLabel === 'string' ? ntFloorLabel : '',
+        summary: typeof ntSummary === 'string' ? ntSummary : '',
+      };
+    }
+  }
+  const rawBonusSummary = safeProp<unknown>(raw, 'globalBonusSummary', '');
+  const rawBonusPct = safeProp<unknown>(raw, 'globalBonusPct', undefined);
+  return {
+    totalSpecies: safeFiniteNumberProp(raw, 'totalSpecies', entries.length),
+    discoveredCount: safeFiniteNumberProp(raw, 'discoveredCount', 0),
+    boundSpeciesCount: safeFiniteNumberProp(raw, 'boundSpeciesCount', 0),
+    completionPct: safeFiniteNumberProp(raw, 'completionPct', 0),
+    globalBonusSummary: typeof rawBonusSummary === 'string' ? rawBonusSummary : '',
+    ...(typeof rawBonusPct === 'number' && Number.isFinite(rawBonusPct)
+      ? { globalBonusPct: rawBonusPct }
+      : {}),
+    nextTarget,
+    entries,
+  };
+}
 
 const CLAN_TACTICAL_ROLES: Readonly<Record<ClanId, { readonly short: string; readonly full: string }>> = {
   corrode: { short: '侵蚀·削甲', full: '持续侵蚀损血并削弱护甲，适合拉长回合消耗' },
@@ -153,19 +401,29 @@ function getSafePolarityLabel(polarity: unknown): string {
 }
 
 function getSafeCodexEntries(codex: CodexView | null | undefined): readonly CodexEntryView[] {
-  if (codex == null || typeof codex !== 'object') {
+  if (!isSafeRecord(codex)) {
     return [];
   }
-  return Array.isArray(codex.entries)
-    ? codex.entries.filter(
-        (e): e is CodexEntryView =>
-          e != null &&
-          typeof e === 'object' &&
-          !Array.isArray(e) &&
-          typeof e.speciesId === 'string' &&
-          e.speciesId.length > 0,
-      )
-    : [];
+  const rawEntries = safeProp<unknown>(codex, 'entries', undefined);
+  if (!isSafeArray(rawEntries)) {
+    return [];
+  }
+  const out: CodexEntryView[] = [];
+  const limit = safeBoundedLength(rawEntries, MAX_CODEX_ENTRIES);
+  for (let i = 0; i < limit; i += 1) {
+    if (!safeHasIndex(rawEntries, i)) {
+      continue;
+    }
+    const e = readPropStrict(rawEntries, String(i));
+    if (e === SAFE_PROP_THREW || !isSafeRecord(e)) {
+      continue;
+    }
+    const spId = safeProp<unknown>(e, 'speciesId', '');
+    if (typeof spId === 'string' && spId.length > 0) {
+      out.push(e as unknown as CodexEntryView);
+    }
+  }
+  return out;
 }
 
 function entryHasWeaknessSkill(entry: CodexEntryView): boolean {
@@ -262,8 +520,17 @@ function loadSkippedSpecies(): Set<string> {
     const raw = window.localStorage.getItem(SKIP_STORAGE_KEY);
     if (!raw) return new Set<string>();
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set<string>();
-    return new Set(parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0));
+    if (!isSafeArray(parsed)) return new Set<string>();
+    const out = new Set<string>();
+    const limit = safeBoundedLength(parsed, MAX_SKIP_STORAGE_IDS);
+    for (let i = 0; i < limit; i += 1) {
+      if (!safeHasIndex(parsed, i)) continue;
+      const item = parsed[i];
+      if (typeof item === 'string' && item.trim().length > 0) {
+        out.add(item);
+      }
+    }
+    return out;
   } catch {
     return new Set<string>();
   }
@@ -1205,6 +1472,22 @@ export function mountCodexModal(
   let portraitBatchRafId: number | null = null;
   let pendingPortraitQueue: CachedCodexCard[] = [];
   let pendingPortraitCursor = 0;
+  interface OpenHydrationTask {
+    readonly targetGrid: HTMLElement;
+    readonly entry: CodexEntryView;
+    readonly orderIndex: number;
+    readonly beforeNode: HTMLButtonElement | null;
+  }
+  let pendingHydrationTasks: OpenHydrationTask[] = [];
+  let pendingHydrationCursor = 0;
+  let hydratedOrderSlots: Array<HTMLButtonElement | null> = [];
+  let pendingLocateScrollTarget: HTMLButtonElement | null = null;
+  let pendingLocateOrderIndex = -1;
+
+  function clearPendingLocateTarget(): void {
+    pendingLocateScrollTarget = null;
+    pendingLocateOrderIndex = -1;
+  }
   let closedReleaseTimerId: ReturnType<typeof setTimeout> | null = null;
   interface PrewarmCardTask {
     readonly targetGrid: HTMLElement | DocumentFragment | null;
@@ -1263,11 +1546,25 @@ export function mountCodexModal(
     );
   }
 
-  function cancelPortraitBatchRaf(): void {
+  function hasPendingHydrationCards(): boolean {
+    return pendingHydrationCursor < pendingHydrationTasks.length;
+  }
+
+  function clearPendingHydration(): void {
+    pendingHydrationTasks.length = 0;
+    pendingHydrationCursor = 0;
+    hydratedOrderSlots = [];
+    clearPendingLocateTarget();
+  }
+
+  function cancelPortraitBatchRaf(clearHydration = true): void {
     const rafId = portraitBatchRafId;
     portraitBatchRafId = null;
     pendingPortraitQueue.length = 0;
     pendingPortraitCursor = 0;
+    if (clearHydration) {
+      clearPendingHydration();
+    }
     if (rafId !== null) {
       try {
         if (
@@ -1280,6 +1577,160 @@ export function mountCodexModal(
       } catch {
         // Best-effort RAF teardown.
       }
+    }
+  }
+
+  function rebuildRenderedCardButtonsFromSlots(): void {
+    if (hydratedOrderSlots.length === 0) {
+      return;
+    }
+    const compacted: HTMLButtonElement[] = [];
+    for (let i = 0; i < hydratedOrderSlots.length; i += 1) {
+      const btn = hydratedOrderSlots[i];
+      if (btn !== null && btn !== undefined) {
+        compacted.push(btn);
+      }
+    }
+    renderedCardButtons = compacted;
+    invalidateCardGeometryCache();
+  }
+
+  function mountHydratedGroup(
+    targetGrid: HTMLElement,
+    cards: readonly HTMLButtonElement[],
+    beforeNode: HTMLButtonElement | null,
+  ): void {
+    if (cards.length === 0) {
+      return;
+    }
+    if (
+      beforeNode !== null &&
+      getParentNodeSafe(beforeNode) === targetGrid &&
+      typeof targetGrid.insertBefore === 'function'
+    ) {
+      for (let i = 0; i < cards.length; i += 1) {
+        targetGrid.insertBefore(cards[i]!, beforeNode);
+      }
+      return;
+    }
+    const frag = cards.length > 1 ? createDocumentFragmentSafe() : null;
+    if (frag !== null) {
+      for (let i = 0; i < cards.length; i += 1) {
+        frag.appendChild(cards[i]!);
+      }
+      targetGrid.appendChild(frag);
+      return;
+    }
+    for (let i = 0; i < cards.length; i += 1) {
+      targetGrid.appendChild(cards[i]!);
+    }
+  }
+
+  function hydratePendingCardsRange(
+    startIdx: number,
+    endIdx: number,
+    drawPortraitSync: boolean,
+  ): number {
+    const safeEnd = Math.min(endIdx, pendingHydrationTasks.length);
+    if (startIdx >= safeEnd) {
+      return 0;
+    }
+    let groupGrid: HTMLElement | null = null;
+    let groupBefore: HTMLButtonElement | null = null;
+    let groupCards: HTMLButtonElement[] = [];
+    let insertedBeforeLocateTarget = false;
+
+    const flushGroup = (): void => {
+      if (groupGrid !== null && groupCards.length > 0) {
+        mountHydratedGroup(groupGrid, groupCards, groupBefore);
+      }
+      groupCards = [];
+    };
+
+    for (let i = startIdx; i < safeEnd; i += 1) {
+      const task = pendingHydrationTasks[i]!;
+      if (
+        pendingLocateScrollTarget !== null &&
+        ((pendingLocateOrderIndex >= 0 && task.orderIndex < pendingLocateOrderIndex) ||
+          task.beforeNode === pendingLocateScrollTarget)
+      ) {
+        insertedBeforeLocateTarget = true;
+      }
+      const selectedForCard =
+        selectedSpeciesId !== null && task.entry.speciesId === selectedSpeciesId
+          ? task.entry
+          : null;
+      const card = buildCodexCard(task.entry, selectedForCard, drawPortraitSync);
+      if (task.orderIndex >= 0 && task.orderIndex < hydratedOrderSlots.length) {
+        hydratedOrderSlots[task.orderIndex] = card;
+      } else {
+        renderedCardButtons.push(card);
+      }
+      if (groupGrid !== task.targetGrid || groupBefore !== task.beforeNode) {
+        flushGroup();
+        groupGrid = task.targetGrid;
+        groupBefore = task.beforeNode;
+      }
+      groupCards.push(card);
+    }
+    flushGroup();
+
+    pendingHydrationCursor = safeEnd;
+    rebuildRenderedCardButtonsFromSlots();
+    if (insertedBeforeLocateTarget && pendingLocateScrollTarget !== null && openState && !destroyed) {
+      const locateCard = pendingLocateScrollTarget;
+      let stillHasPrecedingTasks = false;
+      for (let i = pendingHydrationCursor; i < pendingHydrationTasks.length; i += 1) {
+        const nextTask = pendingHydrationTasks[i]!;
+        if (
+          (pendingLocateOrderIndex >= 0 && nextTask.orderIndex < pendingLocateOrderIndex) ||
+          nextTask.beforeNode === locateCard
+        ) {
+          stillHasPrecedingTasks = true;
+          break;
+        }
+      }
+      locateCard.scrollIntoView?.({
+        block: 'nearest',
+        behavior: 'auto',
+      });
+      if (!stillHasPrecedingTasks) {
+        clearPendingLocateTarget();
+      }
+    }
+    if (!hasPendingHydrationCards()) {
+      clearPendingHydration();
+    }
+    queueGridScrollVeil();
+    return safeEnd - startIdx;
+  }
+
+  function flushAllPendingHydrationSync(): void {
+    if (!hasPendingHydrationCards()) {
+      return;
+    }
+    const rafId = portraitBatchRafId;
+    portraitBatchRafId = null;
+    if (rafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+      } catch {
+        // Best-effort RAF teardown.
+      }
+    }
+    hydratePendingCardsRange(
+      pendingHydrationCursor,
+      pendingHydrationTasks.length,
+      !canDeferCardPortraits(),
+    );
+    if (pendingPortraitCursor < pendingPortraitQueue.length) {
+      schedulePortraitBatch();
     }
   }
 
@@ -1332,10 +1783,10 @@ export function mountCodexModal(
       pendingPortraitCursor = 0;
       return;
     }
-    let drawnInBatch = 0;
+    let workInBatch = 0;
     while (
       pendingPortraitCursor < pendingPortraitQueue.length &&
-      drawnInBatch < CODEX_DEFERRED_PORTRAIT_BATCH_SIZE
+      workInBatch < CODEX_DEFERRED_PORTRAIT_BATCH_SIZE
     ) {
       const item = pendingPortraitQueue[pendingPortraitCursor]!;
       pendingPortraitCursor += 1;
@@ -1343,13 +1794,22 @@ export function mountCodexModal(
         continue;
       }
       paintCachedCardCanvases(item);
-      drawnInBatch += 1;
+      workInBatch += 1;
     }
-    if (pendingPortraitCursor < pendingPortraitQueue.length) {
-      schedulePortraitBatch();
-    } else {
+    if (pendingPortraitCursor >= pendingPortraitQueue.length) {
       pendingPortraitQueue.length = 0;
       pendingPortraitCursor = 0;
+    }
+    const remainingBudget = CODEX_DEFERRED_PORTRAIT_BATCH_SIZE - workInBatch;
+    if (remainingBudget > 0 && hasPendingHydrationCards()) {
+      hydratePendingCardsRange(
+        pendingHydrationCursor,
+        pendingHydrationCursor + remainingBudget,
+        true,
+      );
+    }
+    if (pendingPortraitCursor < pendingPortraitQueue.length || hasPendingHydrationCards()) {
+      schedulePortraitBatch();
     }
   }
 
@@ -1358,7 +1818,7 @@ export function mountCodexModal(
       destroyed ||
       !openState ||
       portraitBatchRafId !== null ||
-      pendingPortraitCursor >= pendingPortraitQueue.length
+      (pendingPortraitCursor >= pendingPortraitQueue.length && !hasPendingHydrationCards())
     ) {
       return;
     }
@@ -1372,6 +1832,9 @@ export function mountCodexModal(
       }
       pendingPortraitQueue.length = 0;
       pendingPortraitCursor = 0;
+      if (hasPendingHydrationCards()) {
+        hydratePendingCardsRange(pendingHydrationCursor, pendingHydrationTasks.length, true);
+      }
       return;
     }
     let completedSync = false;
@@ -1385,8 +1848,8 @@ export function mountCodexModal(
   }
 
   function resumePendingRenderedPortraits(): void {
-    cancelPortraitBatchRaf();
-    if (destroyed || !openState || renderedCardButtons.length === 0) {
+    cancelPortraitBatchRaf(false);
+    if (destroyed || !openState || (renderedCardButtons.length === 0 && !hasPendingHydrationCards())) {
       return;
     }
     const deferAllowed = canDeferCardPortraits();
@@ -1405,7 +1868,7 @@ export function mountCodexModal(
         pendingPortraitQueue.push(cached);
       }
     }
-    if (pendingPortraitQueue.length > 0) {
+    if (pendingPortraitQueue.length > 0 || hasPendingHydrationCards()) {
       schedulePortraitBatch();
     }
   }
@@ -1764,28 +2227,61 @@ export function mountCodexModal(
     const clientHeight = gridPane.clientHeight;
     const scrollTop = gridPane.scrollTop;
     const maxScroll = scrollHeight - clientHeight;
-    if (
-      !Number.isFinite(maxScroll) ||
-      maxScroll <= 4 ||
-      !Number.isFinite(scrollTop) ||
-      scrollTop >= maxScroll - 4
-    ) {
+    const realOverflow =
+      Number.isFinite(maxScroll) &&
+      maxScroll > 4 &&
+      Number.isFinite(scrollTop) &&
+      scrollTop < maxScroll - 4;
+    if (realOverflow) {
+      // R69-B8V R2 ([R146-2][P1] + [R147-3][P2]): .nc-codex-grid-pane reserves 46px permanent padding-bottom for the 42px bottom fade cue.
+      // When remaining scroll sits within that 46px reserve, verify real card content (gridRect.bottom) actually extends >4px below paneRect.bottom
+      // (0 layout reads when maxScroll - scrollTop > 46; headless 0-height stubs fall back cleanly).
+      if (maxScroll - scrollTop <= 46) {
+        const paneRect = readBoundingRectSafe(gridPane);
+        const gridRect = readBoundingRectSafe(gridContainer);
+        if (
+          paneRect !== null &&
+          gridRect !== null &&
+          paneRect.height > 0 &&
+          gridRect.height > 0
+        ) {
+          return gridRect.bottom - paneRect.bottom > 4;
+        }
+      }
+      return true;
+    }
+    if (!hasPendingHydrationCards()) {
       return false;
     }
-    // R69-B8V R2 ([R146-2][P1] + [R147-3][P2]): .nc-codex-grid-pane reserves 46px permanent padding-bottom for the 42px bottom fade cue.
-    // When remaining scroll sits within that 46px reserve, verify real card content (gridRect.bottom) actually extends >4px below paneRect.bottom
-    // (0 layout reads when maxScroll - scrollTop > 46; headless 0-height stubs fall back cleanly).
-    if (maxScroll - scrollTop <= 46) {
-      const paneRect = readBoundingRectSafe(gridPane);
-      const gridRect = readBoundingRectSafe(gridContainer);
-      if (
-        paneRect !== null &&
-        gridRect !== null &&
-        paneRect.height > 0 &&
-        gridRect.height > 0
-      ) {
-        return gridRect.bottom - paneRect.bottom > 4;
-      }
+    // R69-B9C Audit R158-#5c: Estimate extra rows from pending hydration cards instead of blindly
+    // flashing the bottom veil on short lists that fit cleanly inside the viewport.
+    const pendingCount = pendingHydrationTasks.length - pendingHydrationCursor;
+    const mountedCount = renderedCardButtons.length;
+    const rawClientWidth = gridPane.clientWidth;
+    const cols =
+      Number.isFinite(rawClientWidth) && rawClientWidth > 0
+        ? Math.max(1, Math.floor((rawClientWidth - 28 + 7) / (154 + 7)))
+        : 5;
+    const currentRows = Math.ceil(mountedCount / cols);
+    const totalRows = Math.ceil((mountedCount + pendingCount) / cols);
+    const extraRows = Math.max(0, totalRows - currentRows);
+    if (extraRows === 0) {
+      return false;
+    }
+    const estimatedExtraPx = extraRows * 183;
+    const paneRect = readBoundingRectSafe(gridPane);
+    const gridRect = readBoundingRectSafe(gridContainer);
+    if (
+      paneRect !== null &&
+      gridRect !== null &&
+      paneRect.height > 0 &&
+      gridRect.height > 0
+    ) {
+      return gridRect.bottom + estimatedExtraPx - paneRect.bottom > 4;
+    }
+    if (Number.isFinite(clientHeight) && clientHeight > 0 && Number.isFinite(scrollHeight)) {
+      const estMaxScroll = scrollHeight + estimatedExtraPx - clientHeight;
+      return estMaxScroll > 4 && (!Number.isFinite(scrollTop) || scrollTop < estMaxScroll - 4);
     }
     return true;
   }
@@ -2474,6 +2970,13 @@ export function mountCodexModal(
     if (!currentCodex) {
       return;
     }
+    if (
+      selectedSpeciesId !== null &&
+      hasPendingHydrationCards() &&
+      !renderedCardButtons.some((card) => card.dataset.speciesId === selectedSpeciesId)
+    ) {
+      flushAllPendingHydrationSync();
+    }
     const filtered = getFilteredEntries(getSafeCodexEntries(currentCodex));
     const renderedIds = new Set(
       renderedCardButtons
@@ -3015,18 +3518,101 @@ export function mountCodexModal(
 
     const deferOffscreenPortraits =
       canDeferCardPortraits() && partition.visibleEntries.length > CODEX_SYNC_PORTRAIT_LIMIT;
-    let cardRenderIndex = 0;
+    const deferOffscreenCards =
+      canDeferCardPortraits() && partition.visibleEntries.length > CODEX_OPEN_IMMEDIATE_CARDS;
+    const selectedVisibleIndex =
+      selectedEntry !== null
+        ? partition.visibleEntries.findIndex((e) => e.speciesId === selectedEntry.speciesId)
+        : -1;
+    const canAnchorInsert = typeof gridContainer.insertBefore === 'function';
+    const selectedNeedsAnchorInsert =
+      deferOffscreenCards &&
+      selectedEntry !== null &&
+      selectedVisibleIndex >= CODEX_OPEN_IMMEDIATE_CARDS &&
+      canAnchorInsert;
+    const immediatePrefixLimit = !deferOffscreenCards
+      ? Number.POSITIVE_INFINITY
+      : selectedNeedsAnchorInsert
+        ? CODEX_OPEN_IMMEDIATE_CARDS - 1
+        : selectedVisibleIndex >= CODEX_OPEN_IMMEDIATE_CARDS
+          ? selectedVisibleIndex + 1
+          : CODEX_OPEN_IMMEDIATE_CARDS;
+    const syncPortraitPrefixLimit = selectedNeedsAnchorInsert
+      ? CODEX_SYNC_PORTRAIT_LIMIT - 1
+      : CODEX_SYNC_PORTRAIT_LIMIT;
 
-    const appendCard = (targetGrid: HTMLElement, entry: CodexEntryView): void => {
-      const isSelectedCard = selectedEntry !== null && entry.speciesId === selectedEntry.speciesId;
-      const drawSync =
-        !deferOffscreenPortraits ||
-        isSelectedCard ||
-        cardRenderIndex < CODEX_SYNC_PORTRAIT_LIMIT;
-      cardRenderIndex += 1;
-      const card = buildCodexCard(entry, selectedEntry, drawSync);
-      targetGrid.appendChild(card);
-      renderedCardButtons.push(card);
+    if (deferOffscreenCards) {
+      hydratedOrderSlots = new Array<HTMLButtonElement | null>(partition.visibleEntries.length).fill(null);
+    }
+
+    let globalOrderIndex = 0;
+
+    const mountEntriesIntoGrid = (
+      targetGrid: HTMLElement,
+      entries: readonly CodexEntryView[],
+    ): void => {
+      const sliceStartIndex = globalOrderIndex;
+      const localSelectedIdx =
+        selectedNeedsAnchorInsert && selectedEntry !== null
+          ? entries.findIndex((e) => e.speciesId === selectedEntry.speciesId)
+          : -1;
+      const selectedGlobalIndex =
+        localSelectedIdx >= 0 ? sliceStartIndex + localSelectedIdx : -1;
+      let anchoredSelectedCard: HTMLButtonElement | null = null;
+      let anchorMounted = false;
+
+      const ensureAnchorMounted = (): void => {
+        if (anchorMounted || localSelectedIdx < 0 || selectedEntry === null) {
+          return;
+        }
+        anchorMounted = true;
+        const card = buildCodexCard(selectedEntry, selectedEntry, true);
+        targetGrid.appendChild(card);
+        anchoredSelectedCard = card;
+        if (selectedGlobalIndex >= 0 && selectedGlobalIndex < hydratedOrderSlots.length) {
+          hydratedOrderSlots[selectedGlobalIndex] = card;
+        } else {
+          renderedCardButtons.push(card);
+        }
+      };
+
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
+        const orderIndex = sliceStartIndex + i;
+        globalOrderIndex = orderIndex + 1;
+
+        if (orderIndex < immediatePrefixLimit) {
+          const isSelectedCard =
+            selectedEntry !== null && entry.speciesId === selectedEntry.speciesId;
+          const drawSync =
+            !deferOffscreenPortraits ||
+            isSelectedCard ||
+            orderIndex < syncPortraitPrefixLimit;
+          const card = buildCodexCard(entry, selectedEntry, drawSync);
+          targetGrid.appendChild(card);
+          if (deferOffscreenCards) {
+            hydratedOrderSlots[orderIndex] = card;
+          } else {
+            renderedCardButtons.push(card);
+          }
+          continue;
+        }
+
+        ensureAnchorMounted();
+        if (orderIndex === selectedGlobalIndex) {
+          continue;
+        }
+        pendingHydrationTasks.push({
+          targetGrid,
+          entry,
+          orderIndex,
+          beforeNode:
+            anchoredSelectedCard !== null && orderIndex < selectedGlobalIndex
+              ? anchoredSelectedCard
+              : null,
+        });
+      }
+      ensureAnchorMounted();
     };
 
     if (partition.useSectionedLayout) {
@@ -3042,16 +3628,19 @@ export function mountCodexModal(
           partition.hideUndiscoveredCards,
         );
         if (secGrid !== null) {
-          for (const entry of sec.entries) {
-            appendCard(secGrid, entry);
-          }
+          mountEntriesIntoGrid(secGrid, sec.entries);
         }
         gridContainer.appendChild(sectionEl);
       }
     } else {
       gridContainer.className = 'nc-codex-grid';
-      for (const entry of partition.orderedEntries) {
-        appendCard(gridContainer, entry);
+      mountEntriesIntoGrid(gridContainer, partition.orderedEntries);
+    }
+
+    if (deferOffscreenCards) {
+      rebuildRenderedCardButtonsFromSlots();
+      if (!hasPendingHydrationCards()) {
+        clearPendingHydration();
       }
     }
 
@@ -3062,7 +3651,7 @@ export function mountCodexModal(
       focusElementSafely(cardToRefocus);
     }
 
-    if (pendingPortraitQueue.length > 0) {
+    if (pendingPortraitQueue.length > 0 || hasPendingHydrationCards()) {
       schedulePortraitBatch();
     }
 
@@ -3233,6 +3822,7 @@ export function mountCodexModal(
     if (!speciesId || speciesId === selectedSpeciesId) {
       return;
     }
+    clearPendingLocateTarget();
     selectedSpeciesId = speciesId;
     syncSelectedCardInPlace();
     options?.onUiSound?.('focus');
@@ -3293,6 +3883,12 @@ export function mountCodexModal(
       block: 'nearest',
       behavior: reduced ? 'auto' : 'smooth',
     });
+    if (targetCard !== undefined && hasPendingHydrationCards()) {
+      pendingLocateScrollTarget = targetCard;
+      pendingLocateOrderIndex = hydratedOrderSlots.indexOf(targetCard);
+    } else {
+      clearPendingLocateTarget();
+    }
     options?.onUiSound?.('confirm');
   };
 
@@ -4255,10 +4851,41 @@ export function mountCodexModal(
       if (hasHigherOpenDialog(true)) {
         return;
       }
-      const curIdx = renderedCardButtons.findIndex(
+      clearPendingLocateTarget();
+      let curIdx = renderedCardButtons.findIndex(
         (btn) => btn.dataset.speciesId === selectedSpeciesId,
       );
-      const nextCard = resolveGridArrowTarget(renderedCardButtons, curIdx, key);
+      if (hasPendingHydrationCards()) {
+        const curCard = curIdx >= 0 ? renderedCardButtons[curIdx] : undefined;
+        const selectedHasUnhydratedGap =
+          curCard !== undefined &&
+          hydratedOrderSlots.length > 0 &&
+          hydratedOrderSlots.indexOf(curCard) !== curIdx;
+        const needsFlush =
+          key === 'End' ||
+          curIdx < 0 ||
+          (selectedHasUnhydratedGap && key !== 'Home') ||
+          (key === 'ArrowRight' && curIdx >= renderedCardButtons.length - 1) ||
+          (key === 'ArrowDown' && curIdx >= renderedCardButtons.length - 6);
+        if (needsFlush) {
+          flushAllPendingHydrationSync();
+          curIdx = renderedCardButtons.findIndex(
+            (btn) => btn.dataset.speciesId === selectedSpeciesId,
+          );
+        }
+      }
+      let nextCard = resolveGridArrowTarget(renderedCardButtons, curIdx, key);
+      if (
+        hasPendingHydrationCards() &&
+        (key === 'ArrowDown' || key === 'ArrowRight') &&
+        (nextCard === null || nextCard === renderedCardButtons[curIdx])
+      ) {
+        flushAllPendingHydrationSync();
+        curIdx = renderedCardButtons.findIndex(
+          (btn) => btn.dataset.speciesId === selectedSpeciesId,
+        );
+        nextCard = resolveGridArrowTarget(renderedCardButtons, curIdx, key);
+      }
       const nextId = nextCard?.dataset.speciesId ?? null;
       if (nextCard && nextId) {
         event.preventDefault();
@@ -4277,6 +4904,10 @@ export function mountCodexModal(
     if (key === 'Tab' || code === 'Tab') {
       if (hasHigherOpenDialog(true)) {
         return;
+      }
+      clearPendingLocateTarget();
+      if (hasPendingHydrationCards()) {
+        flushAllPendingHydrationSync();
       }
       const focusables = getFocusableElements(modal);
       if (focusables.length === 0) {
@@ -4421,7 +5052,9 @@ export function mountCodexModal(
     }
     let pruned = false;
     for (const e of getSafeCodexEntries(codex)) {
-      if (safeInt(e.boundCount, 0) > 0 && skippedSpeciesIds.delete(e.speciesId)) {
+      const boundCount = safeInt(safeFiniteNumberProp(e, 'boundCount', 0), 0);
+      const spId = safeStringProp(e, 'speciesId', '');
+      if (boundCount > 0 && spId.length > 0 && skippedSpeciesIds.delete(spId)) {
         pruned = true;
       }
     }
@@ -4603,23 +5236,27 @@ export function mountCodexModal(
     if (destroyed || openState || codex == null || typeof codex !== 'object') {
       return;
     }
+    const safeCodex = normalizeCodexSnapshot(codex);
+    if (safeCodex === null) {
+      return;
+    }
     try {
-      const pruned = pruneBoundFromSkipped(codex);
-      const nextSig = computeCodexSignature(codex);
+      const pruned = pruneBoundFromSkipped(safeCodex);
+      const nextSig = computeCodexSignature(safeCodex);
       if (!pruned && prewarmJob !== null && prewarmJob.signature === nextSig) {
         return;
       }
-      if (!pruned && prewarmJob === null && lastCodexSignature === nextSig) {
+      if (!pruned && prewarmJob === null && lastCodexSignature === nextSig && !hasPendingHydrationCards()) {
         return;
       }
       cancelClosedReleaseTimer();
       cancelPrewarmInternal(false);
-      cancelPortraitBatchRaf();
+      cancelPortraitBatchRaf(true);
       // Invalidate any prior warm signature before slicing begins so preemption by open()/update()
       // never unhides a live gridContainer whose cached buttons were detached or canvases zeroed.
       lastCodexSignature = '';
 
-      const safeEntries = getSafeCodexEntries(codex);
+      const safeEntries = getSafeCodexEntries(safeCodex);
       const partition = partitionCodexEntries(safeEntries);
       const fragment = createDocumentFragmentSafe();
       const fallbackRoots: HTMLElement[] = [];
@@ -4663,7 +5300,7 @@ export function mountCodexModal(
       }
 
       prewarmJob = {
-        codex,
+        codex: safeCodex,
         signature: nextSig,
         safeEntries,
         gridClassName,
@@ -4790,9 +5427,10 @@ export function mountCodexModal(
     }
     const shouldRestore = canRestorePreviousFocusBeforeClose();
     openState = false;
+    clearPendingLocateTarget();
     invalidateCardGeometryCache();
     cancelPrewarmInternal(false);
-    cancelPortraitBatchRaf();
+    cancelPortraitBatchRaf(false);
     cancelDetailScrollRaf();
     cachedComputedActiveExtraBottomPadPx = null;
     backdrop.hidden = true;
@@ -4804,14 +5442,18 @@ export function mountCodexModal(
     if (destroyed || codex == null || typeof codex !== 'object') {
       return;
     }
+    const safeCodex = normalizeCodexSnapshot(codex);
+    if (safeCodex === null) {
+      return;
+    }
     cancelClosedReleaseTimer();
     cancelPrewarmInternal(false);
     const wasClosed = !openState;
     const wasOpen = openState;
-    const pruned = pruneBoundFromSkipped(codex);
-    const nextSig = computeCodexSignature(codex);
+    const pruned = pruneBoundFromSkipped(safeCodex);
+    const nextSig = computeCodexSignature(safeCodex);
     const codexChanged = pruned || nextSig !== lastCodexSignature;
-    currentCodex = codex;
+    currentCodex = safeCodex;
 
     // Pre-write dialog stack check (0 Write->Read forced style recalc).
     const activeBeforeOpen = getActiveElement();
@@ -4872,25 +5514,51 @@ export function mountCodexModal(
     if (destroyed) {
       return;
     }
-    if (codex == null || typeof codex !== 'object') {
+    if (!isSafeRecord(codex)) {
       cancelPrewarm();
+      cancelPortraitBatchRaf(true);
       currentCodex = null;
       lastCodexSignature = '';
       hideSilently();
       return;
     }
-    const pruned = pruneBoundFromSkipped(codex);
     if (!openState) {
+      if (readPropStrict(codex, 'entries') === SAFE_PROP_THREW) {
+        cancelPrewarm();
+        cancelPortraitBatchRaf(true);
+        currentCodex = null;
+        lastCodexSignature = '';
+        return;
+      }
+      // Preserve R26-04 closed-modal O(1) fast path: never walk entry skills/affixes while closed
+      // unless an active prewarm job must be validated against an updated snapshot.
+      const pruned = pruneBoundFromSkipped(codex);
       if (pruned) {
         cancelPrewarm();
         lastCodexSignature = '';
-      } else if (prewarmJob !== null && computeCodexSignature(codex) !== prewarmJob.signature) {
-        cancelPrewarm();
+      } else if (prewarmJob !== null) {
+        const safePrewarmCheck = normalizeCodexSnapshot(codex);
+        if (
+          safePrewarmCheck === null ||
+          computeCodexSignature(safePrewarmCheck) !== prewarmJob.signature
+        ) {
+          cancelPrewarm();
+        }
       }
       return;
     }
-    currentCodex = codex;
-    const nextSig = computeCodexSignature(codex);
+    const safeCodex = normalizeCodexSnapshot(codex);
+    if (safeCodex === null) {
+      cancelPrewarm();
+      cancelPortraitBatchRaf(true);
+      currentCodex = null;
+      lastCodexSignature = '';
+      hideSilently();
+      return;
+    }
+    const pruned = pruneBoundFromSkipped(safeCodex);
+    currentCodex = safeCodex;
+    const nextSig = computeCodexSignature(safeCodex);
     if (pruned || nextSig !== lastCodexSignature) {
       lastCodexSignature = nextSig;
       renderCodexView();

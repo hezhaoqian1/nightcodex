@@ -771,21 +771,22 @@ describe('[R67-Finding #7] Codex lazy emblem <canvas> mount, detail-pane memoiza
       try {
         modal.open(codexView);
         const cards = activeEnv.host.findAllByClass('nc-codex-card');
-        expect(cards).toHaveLength(total);
+        // R69-B9C caps cold Frame-0 DOM build to 24 immediate cards (<= 24, remaining 60 hydrate via rAF).
+        expect(cards).toHaveLength(24);
 
-        // Frame 0: first 20 sync cards have 3 painted canvases each; 64 deferred cards have ONLY
+        // Frame 0: first 20 sync cards have 3 painted canvases each; 4 immediate deferred cards have ONLY
         // their 0x0 portraitCanvas placeholder (r65-b contract) and 0 emblem canvases!
-        // Total Frame-0 canvases = 20*3 + 64*1 + 3(detail) = 127 (saves 128 emblem canvases!)
+        // Total Frame-0 canvases = 20*3 + 4*1 + 3(detail) = 67 (down from 127 / 255!)
         const frame0Canvases = activeEnv.host.querySelectorAll('canvas');
-        expect(frame0Canvases).toHaveLength(20 * 3 + (total - 20) + 3);
-        expect(activeEnv.createdCanvases).toHaveLength(127);
+        expect(frame0Canvases).toHaveLength(20 * 3 + (cards.length - 20) + 3);
+        expect(activeEnv.createdCanvases).toHaveLength(67);
 
         for (let i = 0; i < 20; i += 1) {
           const metaCanvases = cards[i]!.findByClass('nc-codex-card-meta')!.querySelectorAll('canvas');
           expect(metaCanvases).toHaveLength(2);
           expect(metaCanvases.every((c) => c.width > 0 && c.height > 0)).toBe(true);
         }
-        for (let i = 20; i < total; i += 1) {
+        for (let i = 20; i < cards.length; i += 1) {
           const stageCanvas = cards[i]!.findByClass('nc-codex-card-stage')!.querySelectorAll('canvas')[0];
           expect(stageCanvas).toBeDefined();
           expect(stageCanvas!.width).toBe(0);
@@ -795,8 +796,8 @@ describe('[R67-Finding #7] Codex lazy emblem <canvas> mount, detail-pane memoiza
           expect(metaCanvases).toHaveLength(0);
         }
 
-        // Selecting a deferred card (index 50) BEFORE rAF reaches it lazily mounts & paints all 3 canvases in [CANVAS, SPAN] order
-        const deferredCard = cards[50]!;
+        // Selecting a deferred immediate card (index 22) BEFORE rAF reaches it lazily mounts & paints all 3 canvases in [CANVAS, SPAN] order
+        const deferredCard = cards[22]!;
         deferredCard.click();
         const deferredEmblemTags = deferredCard.findAllByClass('nc-emblem-tag');
         expect(deferredEmblemTags).toHaveLength(2);
@@ -807,12 +808,14 @@ describe('[R67-Finding #7] Codex lazy emblem <canvas> mount, detail-pane memoiza
           expect(tag.children[1]!.tagName).toBe('SPAN');
         }
 
-        // Flushing all rAF frames mounts & paints all remaining deferred emblem canvases -> full 255 canvases
+        // Flushing all rAF frames hydrates all 84 cards & paints all remaining emblem canvases -> full 255 canvases
         activeEnv.flushAllRafFrames();
+        const hydratedCards = activeEnv.host.findAllByClass('nc-codex-card');
+        expect(hydratedCards).toHaveLength(total);
         const allCanvases = activeEnv.host.querySelectorAll('canvas');
         expect(allCanvases).toHaveLength(total * 3 + 3);
         expect(allCanvases.every((c) => c.width > 0 && c.height > 0)).toBe(true);
-        for (const card of cards) {
+        for (const card of hydratedCards) {
           for (const tag of card.findAllByClass('nc-emblem-tag')) {
             expect(tag.children).toHaveLength(2);
             expect(tag.children[0]!.tagName).toBe('CANVAS');

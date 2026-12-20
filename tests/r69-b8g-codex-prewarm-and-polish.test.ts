@@ -803,7 +803,7 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
     const skeletonNodeCount = host.countSubtreeNodes();
 
     try {
-      // A) Mid-prewarm preemption by open(): cancel unfinished prewarm + render full 84/84 with 0 missing / 0 duplicates
+      // A) Mid-prewarm preemption by open(): cancel unfinished prewarm + mount <= 24 immediate cards then hydrate full 84/84 with 0 missing / 0 duplicates
       modal.prewarm!(codex84);
       flushOneRaf();
       flushOneRaf();
@@ -811,11 +811,12 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
 
       modal.open(codex84);
       expect(modal.isOpen()).toBe(true);
+      expect(host.findAllByClass('nc-codex-card').length).toBeLessThanOrEqual(24);
+      flushAllRafs();
       const cards = host.findAllByClass('nc-codex-card');
       expect(cards).toHaveLength(84);
       const uniqueIds = new Set(cards.map((c) => c.dataset.speciesId));
-      expect(uniqueIds.size, 'Preempted open() must mount 84 unique cards with zero duplicates').toBe(84);
-      flushAllRafs();
+      expect(uniqueIds.size, 'Preempted open() must hydrate 84 unique cards with zero duplicates').toBe(84);
       expect(host.querySelectorAll('canvas')).toHaveLength(84 * 3 + 3);
 
       // Calling prewarm() while open is a strict no-op
@@ -862,9 +863,10 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
       modal.update(codex84); // Closed update cancels prewarmJob
       modal.open(codex84);
       expect(modal.isOpen()).toBe(true);
+      expect(host.findAllByClass('nc-codex-card').length).toBeLessThanOrEqual(24);
+      flushAllRafs();
       const recoveredCards = host.findAllByClass('nc-codex-card');
       expect(recoveredCards, 'Interrupted prewarm over warm cache must recover all 84 cards cleanly').toHaveLength(84);
-      flushAllRafs();
       const firstRecoveredStageCanvas = recoveredCards[0]!.findByClass('nc-codex-card-stage')!.querySelectorAll('canvas')[0]!;
       expect(firstRecoveredStageCanvas.width, 'Changed species canvas must be redrawn non-zero after preemption').toBeGreaterThan(0);
       expect(firstRecoveredStageCanvas.height).toBeGreaterThan(0);
@@ -913,9 +915,11 @@ describe('[R69-B8G #1] Codex frame-sliced idle prewarm, preemption, rollback, Ex
       expect(host.findByClass('nc-codex-backdrop')!.hidden).toBe(true);
       expect(pendingRafs.size).toBe(0);
 
-      // Recovery via open() works 100% cleanly
+      // Recovery via open() works 100% cleanly (<= 24 immediate -> 84 hydrated)
       modal.open(codex84);
       expect(modal.isOpen()).toBe(true);
+      expect(host.findAllByClass('nc-codex-card').length).toBeLessThanOrEqual(24);
+      flushAllRafs();
       expect(host.findAllByClass('nc-codex-card')).toHaveLength(84);
       modal.close();
       modal.releaseClosedCache?.();
