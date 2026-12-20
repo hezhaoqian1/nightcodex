@@ -599,11 +599,20 @@ const BACK_ROW_SNIPE_KEYS_CACHE = new WeakMap<
 let lastBackRowSnipeSkillsRef: ReadonlyArray<BackRowSnipeSkillLike> | null = null;
 let lastBackRowSnipeKeysResult: readonly string[] = EMPTY_STRING_ARRAY;
 
+const MAX_BACK_ROW_SNIPE_SCAN = 64;
+
 export function resolveBackRowSnipeKeys(
   activeSkills: ReadonlyArray<BackRowSnipeSkillLike> | undefined,
   cacheResult = true,
 ): readonly string[] {
-  if (!Array.isArray(activeSkills) || activeSkills.length === 0) {
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(activeSkills)) return EMPTY_STRING_ARRAY;
+    rawLen = activeSkills.length;
+  } catch {
+    return EMPTY_STRING_ARRAY;
+  }
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
     return EMPTY_STRING_ARRAY;
   }
   if (cacheResult) {
@@ -617,24 +626,46 @@ export function resolveBackRowSnipeKeys(
       return cached;
     }
   }
+  const scanLen = rawLen > MAX_BACK_ROW_SNIPE_SCAN ? MAX_BACK_ROW_SNIPE_SCAN : Math.floor(rawLen);
   const keys: string[] = [];
-  for (let i = 0; i < activeSkills.length; i += 1) {
-    const sk = activeSkills[i];
-    if (
-      sk !== undefined &&
-      sk !== null &&
-      (sk.rowTarget === 'back' || (typeof sk.name === 'string' && sk.name.endsWith('·后')))
-    ) {
-      const rawKey =
-        typeof sk.keyHint === 'string' && sk.keyHint.trim().length > 0
-          ? sk.keyHint.trim()
-          : typeof sk.key === 'string' && sk.key.trim().length > 0
-            ? sk.key.trim()
-            : (DEFAULT_SKILL_SLOT_KEYS[i] ?? String(i + 1));
-      if (!keys.includes(rawKey)) {
-        keys.push(rawKey);
-      }
+  for (let i = 0; i < scanLen; i += 1) {
+    let rawItem: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(activeSkills, i)) continue;
+      rawItem = activeSkills[i];
+    } catch {
+      return EMPTY_STRING_ARRAY;
     }
+    if (rawItem === null || (typeof rawItem !== 'object' && typeof rawItem !== 'function')) {
+      continue;
+    }
+    let rawKey: string;
+    try {
+      const sk = rawItem as { rowTarget?: unknown; name?: unknown; keyHint?: unknown; key?: unknown };
+      if (sk.rowTarget !== 'back') {
+        const name = sk.name;
+        if (typeof name !== 'string' || !name.endsWith('·后')) continue;
+      }
+      const keyHint = sk.keyHint;
+      const trimmedHint = typeof keyHint === 'string' ? keyHint.trim() : '';
+      if (trimmedHint.length > 0) {
+        rawKey = trimmedHint;
+      } else {
+        const key = sk.key;
+        const trimmedKey = typeof key === 'string' ? key.trim() : '';
+        rawKey = trimmedKey.length > 0 ? trimmedKey : (DEFAULT_SKILL_SLOT_KEYS[i] ?? String(i + 1));
+      }
+    } catch {
+      continue;
+    }
+    if (!keys.includes(rawKey)) {
+      keys.push(rawKey);
+    }
+  }
+  try {
+    if (!Array.isArray(activeSkills)) return EMPTY_STRING_ARRAY;
+  } catch {
+    return EMPTY_STRING_ARRAY;
   }
   const result = keys.length === 0 ? EMPTY_STRING_ARRAY : Object.freeze(keys);
   if (cacheResult) {
@@ -1290,7 +1321,7 @@ export function deoverlapChaserStatusBadges(
   return validCount;
 }
 
-interface PositionedBattleUnit {
+export interface PositionedBattleUnit {
   readonly unit: UnitView;
   readonly slotIndex: number;
   readonly pos: Point2D;
@@ -2033,7 +2064,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 
-interface ResolvedBattleUnits {
+export interface ResolvedBattleUnits {
   readonly allies: readonly PositionedBattleUnit[];
   readonly foes: readonly PositionedBattleUnit[];
   readonly primaryFoe: UnitView | null;
@@ -2219,7 +2250,7 @@ function resetOffscreenBreaker(breaker: OffscreenBakeCircuitBreaker | null | und
   breaker.failures = 0;
 }
 
-function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBattleUnits {
+export function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBattleUnits {
   if (cacheResult && lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
     return lastResolvedBattleUnits;
   }
@@ -2235,26 +2266,30 @@ function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBat
       continue;
     }
     if (i === frontAllyIdx) {
-      allies.push({
-        unit,
-        slotIndex: i,
-        pos: BATTLE_STAGE_SLOTS.allyFront,
-        size: SPRITE_SIZES.portrait,
-        isFront: true,
-      });
+      allies.push(
+        Object.freeze({
+          unit,
+          slotIndex: i,
+          pos: BATTLE_STAGE_SLOTS.allyFront,
+          size: SPRITE_SIZES.portrait,
+          isFront: true,
+        }),
+      );
     } else {
       const slot =
         BATTLE_STAGE_SLOTS.allyBackSlots[allyBackIdx] ??
         BATTLE_STAGE_SLOTS.allyBackSlots[BATTLE_STAGE_SLOTS.allyBackSlots.length - 1];
       allyBackIdx += 1;
       if (slot !== undefined) {
-        allies.push({
-          unit,
-          slotIndex: i,
-          pos: slot,
-          size: BATTLE_BACK_SPRITE_SIZE,
-          isFront: false,
-        });
+        allies.push(
+          Object.freeze({
+            unit,
+            slotIndex: i,
+            pos: slot,
+            size: BATTLE_BACK_SPRITE_SIZE,
+            isFront: false,
+          }),
+        );
       }
     }
   }
@@ -2290,31 +2325,39 @@ function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBat
     }
     if (i === frontFoeIdx) {
       primaryFoe = unit;
-      foes.push({
-        unit,
-        slotIndex: i,
-        pos: BATTLE_STAGE_SLOTS.foeFront,
-        size: SPRITE_SIZES.portrait,
-        isFront: true,
-      });
+      foes.push(
+        Object.freeze({
+          unit,
+          slotIndex: i,
+          pos: BATTLE_STAGE_SLOTS.foeFront,
+          size: SPRITE_SIZES.portrait,
+          isFront: true,
+        }),
+      );
     } else {
       const slot =
         BATTLE_STAGE_SLOTS.foeBackSlots[foeBackIdx] ??
         BATTLE_STAGE_SLOTS.foeBackSlots[BATTLE_STAGE_SLOTS.foeBackSlots.length - 1];
       foeBackIdx += 1;
       if (slot !== undefined) {
-        foes.push({
-          unit,
-          slotIndex: i,
-          pos: slot,
-          size: BATTLE_BACK_SPRITE_SIZE,
-          isFront: false,
-        });
+        foes.push(
+          Object.freeze({
+            unit,
+            slotIndex: i,
+            pos: slot,
+            size: BATTLE_BACK_SPRITE_SIZE,
+            isFront: false,
+          }),
+        );
       }
     }
   }
 
-  const resolved: ResolvedBattleUnits = { allies, foes, primaryFoe };
+  const resolved: ResolvedBattleUnits = Object.freeze({
+    allies: Object.freeze(allies),
+    foes: Object.freeze(foes),
+    primaryFoe,
+  });
   if (cacheResult) {
     lastResolvedBattleRef = battle;
     lastResolvedBattleUnits = resolved;

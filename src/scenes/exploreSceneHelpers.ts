@@ -3831,22 +3831,61 @@ const PRIMARY_FOE_STATUS_CHIPS_CACHE = new WeakMap<
   readonly PrimaryFoeStatusChip[]
 >();
 
+const MAX_CACHED_SCENE_LIST_SCAN = 64;
+
 export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefined): readonly string[] {
-  if (!Array.isArray(affixes) || affixes.length === 0) {
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(affixes)) {
+      return EMPTY_STRING_ARRAY;
+    }
+    rawLen = affixes.length;
+  } catch {
+    return EMPTY_STRING_ARRAY;
+  }
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
     return EMPTY_STRING_ARRAY;
   }
   const cached = AFFIX_IDS_CACHE.get(affixes);
   if (cached !== undefined) {
     return cached;
   }
-  const ids: string[] = [];
-  for (let i = 0; i < affixes.length; i += 1) {
-    const a = affixes[i];
-    if (a != null && typeof a.id === 'string') {
-      ids.push(a.id);
+  const scanLen = rawLen > MAX_CACHED_SCENE_LIST_SCAN ? MAX_CACHED_SCENE_LIST_SCAN : Math.floor(rawLen);
+  let ids: string[] | null = null;
+  for (let i = 0; i < scanLen; i += 1) {
+    let rawItem: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(affixes, i)) {
+        continue;
+      }
+      rawItem = affixes[i];
+    } catch {
+      return EMPTY_STRING_ARRAY;
+    }
+    if (rawItem === null || (typeof rawItem !== 'object' && typeof rawItem !== 'function')) {
+      continue;
+    }
+    let id: unknown;
+    try {
+      id = (rawItem as { id?: unknown }).id;
+    } catch {
+      continue;
+    }
+    if (typeof id === 'string') {
+      if (ids === null) {
+        ids = [];
+      }
+      ids.push(id);
     }
   }
-  const result: readonly string[] = ids.length === 0 ? EMPTY_STRING_ARRAY : Object.freeze(ids);
+  try {
+    if (!Array.isArray(affixes)) {
+      return EMPTY_STRING_ARRAY;
+    }
+  } catch {
+    return EMPTY_STRING_ARRAY;
+  }
+  const result: readonly string[] = ids !== null ? Object.freeze(ids) : EMPTY_STRING_ARRAY;
   AFFIX_IDS_CACHE.set(affixes, result);
   return result;
 }
@@ -3854,36 +3893,83 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
 export function getCachedPrimaryFoeStatusChips(
   statuses: readonly StatusEffectView[] | null | undefined,
 ): readonly PrimaryFoeStatusChip[] {
-  if (!Array.isArray(statuses) || statuses.length === 0) {
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(statuses)) {
+      return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+    }
+    rawLen = statuses.length;
+  } catch {
+    return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+  }
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
     return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
   }
   const cached = PRIMARY_FOE_STATUS_CHIPS_CACHE.get(statuses);
   if (cached !== undefined) {
     return cached;
   }
+  const scanLen = rawLen > MAX_CACHED_SCENE_LIST_SCAN ? MAX_CACHED_SCENE_LIST_SCAN : Math.floor(rawLen);
   let chips: PrimaryFoeStatusChip[] | null = null;
-  for (let i = 0; i < statuses.length; i += 1) {
-    const st = statuses[i];
-    if (!st || typeof st.shortLabel !== 'string') continue;
-    const trimmed = st.shortLabel.trim();
-    if (trimmed.length === 0 || !Number.isFinite(st.stacks)) continue;
-    const stStacks = Math.floor(st.stacks);
+  for (let i = 0; i < scanLen; i += 1) {
+    let rawItem: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(statuses, i)) {
+        continue;
+      }
+      rawItem = statuses[i];
+    } catch {
+      return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+    }
+    if (rawItem === null || (typeof rawItem !== 'object' && typeof rawItem !== 'function')) {
+      continue;
+    }
+    let shortLabel: unknown;
+    let stacks: unknown;
+    let id: unknown;
+    let tone: unknown;
+    try {
+      const st = rawItem as {
+        shortLabel?: unknown;
+        stacks?: unknown;
+        id?: unknown;
+        tone?: unknown;
+      };
+      shortLabel = st.shortLabel;
+      if (typeof shortLabel !== 'string') continue;
+      stacks = st.stacks;
+      if (typeof stacks !== 'number' || !Number.isFinite(stacks)) continue;
+      id = st.id;
+      tone = st.tone;
+    } catch {
+      continue;
+    }
+    const trimmed = shortLabel.trim();
+    if (trimmed.length === 0) continue;
+    const stStacks = Math.floor(stacks);
     if (stStacks <= 0) continue;
-    const text = `${trimmed}${stStacks}${st.id === 'seal' && stStacks >= 3 ? '↓' : ''}`;
+    const text = `${trimmed}${stStacks}${id === 'seal' && stStacks >= 3 ? '↓' : ''}`;
     const color =
-      st.tone === 'corrode'
+      tone === 'corrode'
         ? PALETTE.clanCorrode
-        : st.tone === 'seal'
+        : tone === 'seal'
           ? PALETTE.amberBright
-          : st.tone === 'echo'
+          : tone === 'echo'
             ? PALETTE.clanEcho
-            : st.tone === 'ember'
+            : tone === 'ember'
               ? PALETTE.clanEmber
               : PALETTE.dangerCoral;
     if (chips === null) {
       chips = [];
     }
     chips.push(Object.freeze({ text, color }));
+  }
+  try {
+    if (!Array.isArray(statuses)) {
+      return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+    }
+  } catch {
+    return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
   }
   const result: readonly PrimaryFoeStatusChip[] =
     chips !== null ? Object.freeze(chips) : EMPTY_PRIMARY_FOE_STATUS_CHIPS;
