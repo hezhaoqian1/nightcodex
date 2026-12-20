@@ -1181,7 +1181,7 @@ function canonicalizeBossEncounterNodeSpecies(
 }
 
 function isValidBattleObject(battle: unknown): battle is NonNullable<RunState['battle']> {
-  return battle !== null && typeof battle === 'object' && !Array.isArray(battle);
+  try { return battle !== null && typeof battle === 'object' && !Array.isArray(battle); } catch { return false; }
 }
 
 function canonicalizeResolvedBossEncounter(
@@ -7099,102 +7099,106 @@ function reconcileBattlePactFactorsForHostility(
   state: RunState,
   sanitizedHostility: number,
 ): RunState {
-  if (state.phase !== 'battle' || !isValidBattleObjectSafe(state.battle)) {
-    return state;
-  }
-  const battle = state.battle;
-  const pactFactors = battle.pactFactors;
-  if (
-    pactFactors == null ||
-    typeof pactFactors !== 'object' ||
-    Array.isArray(pactFactors)
-  ) {
-    return state;
-  }
-  const breakdown = pactFactors.breakdown;
-  if (
-    breakdown == null ||
-    typeof breakdown !== 'object' ||
-    Array.isArray(breakdown)
-  ) {
-    return state;
-  }
+  try {
+    if (state.phase !== 'battle' || !isValidBattleObjectSafe(state.battle)) {
+      return state;
+    }
+    const battle = state.battle;
+    const pactFactors = battle.pactFactors;
+    if (
+      pactFactors == null ||
+      typeof pactFactors !== 'object' ||
+      Array.isArray(pactFactors)
+    ) {
+      return state;
+    }
+    const breakdown = pactFactors.breakdown;
+    if (
+      breakdown == null ||
+      typeof breakdown !== 'object' ||
+      Array.isArray(breakdown)
+    ) {
+      return state;
+    }
 
-  let pactTargetEnemy: CreatureInstance | null = null;
-  if (Array.isArray(battle.enemies)) {
-    const targetUid = typeof battle.pactTargetUid === 'string' ? battle.pactTargetUid : null;
-    let firstLiving: CreatureInstance | null = null;
-    for (let i = 0; i < battle.enemies.length; i += 1) {
-      const enemy = battle.enemies[i];
-      if (
-        enemy != null &&
-        typeof enemy === 'object' &&
-        typeof enemy.hp === 'number' &&
-        Number.isFinite(enemy.hp) &&
-        enemy.hp > 0
-      ) {
-        if (firstLiving === null) {
-          firstLiving = enemy;
-        }
-        if (targetUid !== null && enemy.uid === targetUid) {
-          pactTargetEnemy = enemy;
-          break;
+    let pactTargetEnemy: CreatureInstance | null = null;
+    if (Array.isArray(battle.enemies)) {
+      const targetUid = typeof battle.pactTargetUid === 'string' ? battle.pactTargetUid : null;
+      let firstLiving: CreatureInstance | null = null;
+      for (let i = 0; i < battle.enemies.length; i += 1) {
+        const enemy = battle.enemies[i];
+        if (
+          enemy != null &&
+          typeof enemy === 'object' &&
+          typeof enemy.hp === 'number' &&
+          Number.isFinite(enemy.hp) &&
+          enemy.hp > 0
+        ) {
+          if (firstLiving === null) {
+            firstLiving = enemy;
+          }
+          if (targetUid !== null && enemy.uid === targetUid) {
+            pactTargetEnemy = enemy;
+            break;
+          }
         }
       }
+      if (pactTargetEnemy === null) {
+        pactTargetEnemy = firstLiving;
+      }
     }
-    if (pactTargetEnemy === null) {
-      pactTargetEnemy = firstLiving;
+
+    const enemyHostility =
+      pactTargetEnemy !== null &&
+      typeof pactTargetEnemy.hostility === 'number' &&
+      Number.isFinite(pactTargetEnemy.hostility)
+        ? Math.min(PACT_MAX_ENEMY_HOSTILITY, Math.max(0, Math.floor(pactTargetEnemy.hostility)))
+        : 0;
+    const rawHostility = sanitizedHostility + enemyHostility;
+    const hostility = rawHostility <= 0 ? 0 : rawHostility;
+    const rawPenaltyBp = hostility * PACT_HOSTILITY_PENALTY_BP;
+    const hostilityPenaltyBp = rawPenaltyBp <= 0 ? 0 : rawPenaltyBp;
+    const baseBp = safeFiniteInt(breakdown.baseBp, 0, 10000);
+    const weaknessBp = safeFiniteInt(breakdown.weaknessBp, 0, 10000);
+    const sameClanBp = safeFiniteInt(breakdown.sameClanBp, 0, 10000);
+    const bonusBp =
+      typeof breakdown.bonusBp === 'number' && Number.isFinite(breakdown.bonusBp)
+        ? safeFiniteInt(breakdown.bonusBp, -PACT_MAX_BONUS_BP, PACT_MAX_BONUS_BP)
+        : 0;
+    const rawChanceBp = baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + bonusBp;
+    const chanceBp =
+      rawChanceBp < PACT_MIN_CHANCE_BP
+        ? PACT_MIN_CHANCE_BP
+        : rawChanceBp > PACT_MAX_CHANCE_BP
+          ? PACT_MAX_CHANCE_BP
+          : rawChanceBp;
+
+    if (
+      Object.is(pactFactors.hostility, hostility) &&
+      Object.is(breakdown.hostilityPenaltyBp, hostilityPenaltyBp) &&
+      Object.is(pactFactors.chanceBp, chanceBp)
+    ) {
+      return state;
     }
-  }
 
-  const enemyHostility =
-    pactTargetEnemy !== null &&
-    typeof pactTargetEnemy.hostility === 'number' &&
-    Number.isFinite(pactTargetEnemy.hostility)
-      ? Math.min(PACT_MAX_ENEMY_HOSTILITY, Math.max(0, Math.floor(pactTargetEnemy.hostility)))
-      : 0;
-  const rawHostility = sanitizedHostility + enemyHostility;
-  const hostility = rawHostility <= 0 ? 0 : rawHostility;
-  const rawPenaltyBp = hostility * PACT_HOSTILITY_PENALTY_BP;
-  const hostilityPenaltyBp = rawPenaltyBp <= 0 ? 0 : rawPenaltyBp;
-  const baseBp = safeFiniteInt(breakdown.baseBp, 0, 10000);
-  const weaknessBp = safeFiniteInt(breakdown.weaknessBp, 0, 10000);
-  const sameClanBp = safeFiniteInt(breakdown.sameClanBp, 0, 10000);
-  const bonusBp =
-    typeof breakdown.bonusBp === 'number' && Number.isFinite(breakdown.bonusBp)
-      ? safeFiniteInt(breakdown.bonusBp, -PACT_MAX_BONUS_BP, PACT_MAX_BONUS_BP)
-      : 0;
-  const rawChanceBp = baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + bonusBp;
-  const chanceBp =
-    rawChanceBp < PACT_MIN_CHANCE_BP
-      ? PACT_MIN_CHANCE_BP
-      : rawChanceBp > PACT_MAX_CHANCE_BP
-        ? PACT_MAX_CHANCE_BP
-        : rawChanceBp;
-
-  if (
-    Object.is(pactFactors.hostility, hostility) &&
-    Object.is(breakdown.hostilityPenaltyBp, hostilityPenaltyBp) &&
-    Object.is(pactFactors.chanceBp, chanceBp)
-  ) {
-    return state;
-  }
-
-  return {
-    ...state,
-    battle: {
-      ...battle,
-      pactFactors: {
-        ...pactFactors,
-        hostility,
-        chanceBp,
-        breakdown: {
-          ...breakdown,
-          hostilityPenaltyBp,
+    return {
+      ...state,
+      battle: {
+        ...battle,
+        pactFactors: {
+          ...pactFactors,
+          hostility,
+          chanceBp,
+          breakdown: {
+            ...breakdown,
+            hostilityPenaltyBp,
+          },
         },
       },
-    },
-  };
+    };
+  } catch {
+    return state;
+  }
 }
 
 function sanitizeStepOutput(state: RunState, floorHostilitySanitized = false): RunState {
@@ -8560,6 +8564,15 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         }
         const offer = state.pendingBattleReward;
         const idx = input.optionIndex;
+        let encounterId = '';
+        let source: 'boss' | 'elite' = 'elite';
+        try {
+          encounterId = typeof offer.encounterId === 'string' ? offer.encounterId : '';
+          source = offer.source === 'boss' ? 'boss' : 'elite';
+        } catch {
+          encounterId = '';
+          source = 'elite';
+        }
         if (idx === -1) {
           return {
             ...omitPendingBattleReward(state),
@@ -8567,23 +8580,33 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             lastEvents: [
               {
                 type: 'battle_reward_skipped',
-                encounterId: typeof offer.encounterId === 'string' ? offer.encounterId : '',
-                source: offer.source === 'boss' ? 'boss' : 'elite',
+                encounterId,
+                source,
               },
             ],
           };
         }
-        if (
-          typeof idx !== 'number' ||
-          !Number.isInteger(idx) ||
-          idx < 0 ||
-          !Array.isArray(offer.relicIds) ||
-          idx >= offer.relicIds.length
-        ) {
+        let rawRelicIds: unknown;
+        let relicIdsLen = -1;
+        let rawChosenId: unknown;
+        let offerReadOk = false;
+        try {
+          rawRelicIds = offer.relicIds;
+          if (Array.isArray(rawRelicIds)) {
+            relicIdsLen = rawRelicIds.length;
+            if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < relicIdsLen) {
+              const normalizedIdx = idx === 0 ? 0 : idx;
+              rawChosenId = rawRelicIds[normalizedIdx];
+              offerReadOk = true;
+            }
+          }
+        } catch {
+          offerReadOk = false;
+        }
+        if (!offerReadOk) {
           return withIgnored(state, nextTick, input, 'invalid_reward_option');
         }
         const normalizedIdx = idx === 0 ? 0 : idx;
-        const rawChosenId = offer.relicIds[normalizedIdx];
         const chosenId = typeof rawChosenId === 'string' ? rawChosenId.trim() : '';
         if (chosenId.length === 0 || isUnsafeCodexKey(chosenId)) {
           return withIgnored(state, nextTick, input, 'invalid_reward_option');
@@ -8599,8 +8622,8 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             { type: 'reward_chosen', optionIndex: normalizedIdx },
             {
               type: 'battle_reward_claimed',
-              encounterId: typeof offer.encounterId === 'string' ? offer.encounterId : '',
-              source: offer.source === 'boss' ? 'boss' : 'elite',
+              encounterId,
+              source,
               relicId: chosenId,
             },
           ],
@@ -8619,17 +8642,31 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             lastEvents: [{ type: 'reward_chosen', optionIndex: -1 }],
           };
         }
-        if (
-          typeof idx !== 'number' ||
-          !Number.isInteger(idx) ||
-          idx < 0 ||
-          !Array.isArray(offer.relicIds) ||
-          idx >= offer.relicIds.length
-        ) {
+        let shrineId = '';
+        let rawRelicIds: unknown;
+        let rawChosenId: unknown;
+        let offerReadOk = false;
+        try {
+          shrineId = typeof offer.shrineId === 'string' ? offer.shrineId : '';
+          rawRelicIds = offer.relicIds;
+          if (
+            Array.isArray(rawRelicIds) &&
+            typeof idx === 'number' &&
+            Number.isInteger(idx) &&
+            idx >= 0 &&
+            idx < rawRelicIds.length
+          ) {
+            const normalizedIdx = idx === 0 ? 0 : idx;
+            rawChosenId = rawRelicIds[normalizedIdx];
+            offerReadOk = true;
+          }
+        } catch {
+          offerReadOk = false;
+        }
+        if (!offerReadOk) {
           return withIgnored(state, nextTick, input, 'invalid_shrine_offer_index');
         }
         const normalizedIdx = idx === 0 ? 0 : idx;
-        const rawChosenId = offer.relicIds[normalizedIdx];
         const chosenId = typeof rawChosenId === 'string' ? rawChosenId.trim() : '';
         if (chosenId.length === 0 || isUnsafeCodexKey(chosenId)) {
           return withIgnored(state, nextTick, input, 'invalid_shrine_offer_index');
@@ -8645,7 +8682,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             { type: 'reward_chosen', optionIndex: normalizedIdx },
             {
               type: 'shrine_claimed',
-              shrineId: typeof offer.shrineId === 'string' ? offer.shrineId : '',
+              shrineId,
               pos: acquired.dungeon.playerPos,
             },
           ],
@@ -8971,7 +9008,7 @@ function cloneRunStateWithOverridesOrNull(
   state: RunState,
   overrides: Readonly<Record<string, unknown>>,
   presnapshotted?: Readonly<Record<string, unknown>>,
-  omitKey?: string,
+  omitKey?: string | ReadonlySet<string>,
 ): RunState | null {
   const cloned: Record<string, unknown> = {};
   let keys: string[];
@@ -8980,9 +9017,11 @@ function cloneRunStateWithOverridesOrNull(
   } catch {
     return null;
   }
+  const isOmitted = (k: string): boolean =>
+    omitKey !== undefined && (typeof omitKey === 'string' ? k === omitKey : omitKey.has(k));
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
-    if (key === undefined || key === omitKey || isUnsafeCodexKey(key)) {
+    if (key === undefined || isOmitted(key) || isUnsafeCodexKey(key)) {
       continue;
     }
     if (Object.prototype.hasOwnProperty.call(overrides, key)) {
@@ -9039,7 +9078,7 @@ function cloneRunStateWithOverridesOrNull(
       defineClonedOwnDataProp(cloned, key, overrides[key]);
     }
   }
-  if (omitKey !== 'floor' && !Object.prototype.hasOwnProperty.call(cloned, 'floor')) {
+  if (!isOmitted('floor') && !Object.prototype.hasOwnProperty.call(cloned, 'floor')) {
     let floorDesc: PropertyDescriptor | undefined;
     let floorDescFailed = false;
     try {
@@ -9055,7 +9094,7 @@ function cloneRunStateWithOverridesOrNull(
       );
     }
   }
-  if (omitKey !== 'maxFloors' && !Object.prototype.hasOwnProperty.call(cloned, 'maxFloors')) {
+  if (!isOmitted('maxFloors') && !Object.prototype.hasOwnProperty.call(cloned, 'maxFloors')) {
     let maxDesc: PropertyDescriptor | undefined;
     let maxDescFailed = false;
     try {
@@ -9423,6 +9462,31 @@ function snapshotFloorThemeValueOnce(
   });
 }
 
+function isAliveNonThrowingObject(value: unknown): boolean {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    Object.getPrototypeOf(value);
+    Array.isArray(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isAliveNonArrayPlainObject(value: unknown): boolean {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    Object.getPrototypeOf(value);
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
   try {
     Object.getPrototypeOf(state);
@@ -9436,6 +9500,8 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
   const overrides: Record<string, unknown> = {};
   let needsClone = false;
   let omitFloorTheme = false;
+  let floorThemeSnapCaptured = false;
+  let floorThemeSnapValue: unknown;
   let dungeonSnapCaptured = false;
   let dungeonSnapValue: unknown;
   const getDungeonOnce = (): unknown => {
@@ -9455,7 +9521,7 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
     return dungeonSnapValue;
   };
 
-  // 0. floorTheme single-read + enumerable-descriptor check
+  // 0. floorTheme single-read + enumerable-descriptor check (always recorded in omit or presnapshotted)
   let themeDesc: PropertyDescriptor | undefined;
   let themeDescFailed = false;
   try {
@@ -9466,14 +9532,16 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
   if (themeDescFailed) {
     omitFloorTheme = true;
     needsClone = true;
-  } else if (themeDesc !== undefined) {
+  } else if (themeDesc === undefined) {
+    omitFloorTheme = true;
+  } else {
     const themeIsAccessor = 'get' in themeDesc || 'set' in themeDesc;
     const themeIsNonEnum = themeDesc.enumerable !== true;
     if (!themeIsAccessor) {
       const rawVal = themeDesc.value;
       if (rawVal === undefined) {
+        omitFloorTheme = true;
         if (themeIsNonEnum) {
-          omitFloorTheme = true;
           needsClone = true;
         }
       } else {
@@ -9486,6 +9554,9 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
         } else if (safeTheme !== rawVal || themeIsNonEnum) {
           overrides['floorTheme'] = safeTheme;
           needsClone = true;
+        } else {
+          floorThemeSnapCaptured = true;
+          floorThemeSnapValue = safeTheme;
         }
       }
     } else {
@@ -9637,9 +9708,12 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
     }
   }
 
-  // 2b. Battle single-read + revoked-Proxy guard (0 allocs on normal battle/null)
+  // 2b. Battle single-read + revoked-Proxy guard (always presnapshotted if cloning, 0 allocs on clean path)
   let battleDesc: PropertyDescriptor | undefined;
   let battleDescFailed = false;
+  let battleSnapCaptured = false;
+  let battleSnapValue: unknown;
+  let omitBattle = false;
   try {
     battleDesc = Object.getOwnPropertyDescriptor(state, 'battle');
   } catch {
@@ -9648,7 +9722,9 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
   if (battleDescFailed) {
     overrides['battle'] = null;
     needsClone = true;
-  } else if (battleDesc !== undefined) {
+  } else if (battleDesc === undefined) {
+    omitBattle = true;
+  } else {
     const battleIsAccessor = 'get' in battleDesc || 'set' in battleDesc;
     let rawBattle: unknown;
     let battleReadFailed = false;
@@ -9665,23 +9741,131 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
       overrides['battle'] = null;
       needsClone = true;
     } else if (rawBattle != null && typeof rawBattle === 'object') {
-      let battleAlive = false;
-      try {
-        Object.getPrototypeOf(rawBattle);
-        battleAlive = true;
-      } catch {
-        battleAlive = false;
-      }
-      if (!battleAlive) {
+      if (!isAliveNonThrowingObject(rawBattle)) {
         overrides['battle'] = null;
         needsClone = true;
       } else if (battleIsAccessor || battleDesc.enumerable !== true) {
         overrides['battle'] = rawBattle;
         needsClone = true;
+      } else {
+        battleSnapCaptured = true;
+        battleSnapValue = rawBattle;
       }
     } else if (battleIsAccessor || battleDesc.enumerable !== true) {
       overrides['battle'] = rawBattle;
       needsClone = true;
+    } else {
+      battleSnapCaptured = true;
+      battleSnapValue = rawBattle;
+    }
+  }
+
+  // 2c. Pending offer objects (pendingBattleReward / pendingShrineOffer) single-read + revoked-Proxy guard
+  let omitPendingBattleReward = false;
+  let pendingBattleRewardSnapCaptured = false;
+  let pendingBattleRewardSnapValue: unknown;
+  let pbrDesc: PropertyDescriptor | undefined;
+  let pbrDescFailed = false;
+  try {
+    pbrDesc = Object.getOwnPropertyDescriptor(state, 'pendingBattleReward');
+  } catch {
+    pbrDescFailed = true;
+  }
+  if (pbrDescFailed) {
+    omitPendingBattleReward = true;
+    needsClone = true;
+  } else if (pbrDesc === undefined) {
+    omitPendingBattleReward = true;
+  } else {
+    const pbrIsAccessor = 'get' in pbrDesc || 'set' in pbrDesc;
+    const pbrIsNonEnum = pbrDesc.enumerable !== true;
+    let rawPbr: unknown;
+    let pbrReadFailed = false;
+    if (pbrIsAccessor) {
+      try {
+        rawPbr = state.pendingBattleReward;
+      } catch {
+        pbrReadFailed = true;
+      }
+    } else {
+      rawPbr = pbrDesc.value;
+    }
+    if (pbrReadFailed || rawPbr === undefined) {
+      omitPendingBattleReward = true;
+      if (pbrReadFailed || pbrIsAccessor || pbrIsNonEnum) {
+        needsClone = true;
+      }
+    } else if (rawPbr === null) {
+      if (pbrIsAccessor || pbrIsNonEnum) {
+        overrides['pendingBattleReward'] = null;
+        needsClone = true;
+      } else {
+        pendingBattleRewardSnapCaptured = true;
+        pendingBattleRewardSnapValue = null;
+      }
+    } else if (!isAliveNonArrayPlainObject(rawPbr)) {
+      omitPendingBattleReward = true;
+      needsClone = true;
+    } else if (pbrIsAccessor || pbrIsNonEnum) {
+      overrides['pendingBattleReward'] = rawPbr;
+      needsClone = true;
+    } else {
+      pendingBattleRewardSnapCaptured = true;
+      pendingBattleRewardSnapValue = rawPbr;
+    }
+  }
+
+  let omitPendingShrineOffer = false;
+  let pendingShrineOfferSnapCaptured = false;
+  let pendingShrineOfferSnapValue: unknown;
+  let psoDesc: PropertyDescriptor | undefined;
+  let psoDescFailed = false;
+  try {
+    psoDesc = Object.getOwnPropertyDescriptor(state, 'pendingShrineOffer');
+  } catch {
+    psoDescFailed = true;
+  }
+  if (psoDescFailed) {
+    omitPendingShrineOffer = true;
+    needsClone = true;
+  } else if (psoDesc === undefined) {
+    omitPendingShrineOffer = true;
+  } else {
+    const psoIsAccessor = 'get' in psoDesc || 'set' in psoDesc;
+    const psoIsNonEnum = psoDesc.enumerable !== true;
+    let rawPso: unknown;
+    let psoReadFailed = false;
+    if (psoIsAccessor) {
+      try {
+        rawPso = state.pendingShrineOffer;
+      } catch {
+        psoReadFailed = true;
+      }
+    } else {
+      rawPso = psoDesc.value;
+    }
+    if (psoReadFailed || rawPso === undefined) {
+      omitPendingShrineOffer = true;
+      if (psoReadFailed || psoIsAccessor || psoIsNonEnum) {
+        needsClone = true;
+      }
+    } else if (rawPso === null) {
+      if (psoIsAccessor || psoIsNonEnum) {
+        overrides['pendingShrineOffer'] = null;
+        needsClone = true;
+      } else {
+        pendingShrineOfferSnapCaptured = true;
+        pendingShrineOfferSnapValue = null;
+      }
+    } else if (!isAliveNonArrayPlainObject(rawPso)) {
+      omitPendingShrineOffer = true;
+      needsClone = true;
+    } else if (psoIsAccessor || psoIsNonEnum) {
+      overrides['pendingShrineOffer'] = rawPso;
+      needsClone = true;
+    } else {
+      pendingShrineOfferSnapCaptured = true;
+      pendingShrineOfferSnapValue = rawPso;
     }
   }
 
@@ -9694,12 +9878,93 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
   if (!needsClone) {
     return state;
   }
-  return cloneRunStateWithOverridesOrNull(
-    state,
-    overrides,
-    dungeonSnapCaptured ? { dungeon: dungeonSnapValue } : undefined,
-    omitFloorTheme ? 'floorTheme' : undefined,
-  );
+
+  let presnapshotted: Record<string, unknown> | undefined;
+  if (
+    dungeonSnapCaptured ||
+    floorThemeSnapCaptured ||
+    battleSnapCaptured ||
+    pendingBattleRewardSnapCaptured ||
+    pendingShrineOfferSnapCaptured
+  ) {
+    presnapshotted = {};
+    if (dungeonSnapCaptured) {
+      presnapshotted['dungeon'] = dungeonSnapValue;
+    }
+    if (floorThemeSnapCaptured) {
+      presnapshotted['floorTheme'] = floorThemeSnapValue;
+    }
+    if (battleSnapCaptured) {
+      presnapshotted['battle'] = battleSnapValue;
+    }
+    if (pendingBattleRewardSnapCaptured) {
+      presnapshotted['pendingBattleReward'] = pendingBattleRewardSnapValue;
+    }
+    if (pendingShrineOfferSnapCaptured) {
+      presnapshotted['pendingShrineOffer'] = pendingShrineOfferSnapValue;
+    }
+  }
+
+  let omitKeys: string | Set<string> | undefined;
+  const omitCount =
+    (omitFloorTheme ? 1 : 0) +
+    (omitBattle ? 1 : 0) +
+    (omitPendingBattleReward ? 1 : 0) +
+    (omitPendingShrineOffer ? 1 : 0);
+  if (omitCount === 1) {
+    omitKeys = omitFloorTheme
+      ? 'floorTheme'
+      : omitBattle
+        ? 'battle'
+        : omitPendingBattleReward
+          ? 'pendingBattleReward'
+          : 'pendingShrineOffer';
+  } else if (omitCount > 1) {
+    const omitSet = new Set<string>();
+    if (omitFloorTheme) omitSet.add('floorTheme');
+    if (omitBattle) omitSet.add('battle');
+    if (omitPendingBattleReward) omitSet.add('pendingBattleReward');
+    if (omitPendingShrineOffer) omitSet.add('pendingShrineOffer');
+    omitKeys = omitSet;
+  }
+
+  const cloned = cloneRunStateWithOverridesOrNull(state, overrides, presnapshotted, omitKeys);
+  if (cloned === null) {
+    return null;
+  }
+
+  // 4. Post-clone liveness re-verification (guards against sibling getters revoking Proxies mid-clone)
+  const clonedRec = cloned as unknown as Record<string, unknown>;
+  if (
+    clonedRec['battle'] != null &&
+    typeof clonedRec['battle'] === 'object' &&
+    !isAliveNonThrowingObject(clonedRec['battle'])
+  ) {
+    defineClonedOwnDataProp(clonedRec, 'battle', null);
+  }
+  if (
+    clonedRec['pendingBattleReward'] != null &&
+    typeof clonedRec['pendingBattleReward'] === 'object' &&
+    !isAliveNonArrayPlainObject(clonedRec['pendingBattleReward'])
+  ) {
+    delete clonedRec['pendingBattleReward'];
+  }
+  if (
+    clonedRec['pendingShrineOffer'] != null &&
+    typeof clonedRec['pendingShrineOffer'] === 'object' &&
+    !isAliveNonArrayPlainObject(clonedRec['pendingShrineOffer'])
+  ) {
+    delete clonedRec['pendingShrineOffer'];
+  }
+  if (
+    clonedRec['floorTheme'] != null &&
+    typeof clonedRec['floorTheme'] === 'object' &&
+    !isAlivePlainFloorThemeObject(clonedRec['floorTheme'])
+  ) {
+    delete clonedRec['floorTheme'];
+  }
+
+  return cloned;
 }
 
 function readSafeThemeRuleId(theme: FloorThemeRuntimeState): unknown {

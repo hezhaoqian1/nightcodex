@@ -34,6 +34,8 @@ interface HashContext {
   readonly ancestors: Set<object>;
   readonly seen: Map<object, SeenHashNode>;
   totalWork: number;
+  memoWork: number;
+  subHashDepth: number;
   sparseScanWork: number;
   lastHeight: number;
   lastWork: number;
@@ -107,7 +109,20 @@ function describeNonPlainObject(value: object): string {
   return typeof ctor?.name === 'string' && ctor.name.length > 0 ? ctor.name : 'Object';
 }
 
+function remainingWork(ctx: HashContext): number {
+  return MAX_HASH_NODES - (ctx.subHashDepth > 0 ? ctx.memoWork : ctx.totalWork);
+}
+
 function consumeWork(ctx: HashContext, amount: number): void {
+  if (ctx.subHashDepth > 0) {
+    ctx.memoWork += amount;
+    if (ctx.memoWork > MAX_HASH_NODES) {
+      throw new RangeError(
+        `stateHash total node count exceeds limit (${String(MAX_HASH_NODES)})`,
+      );
+    }
+    return;
+  }
   ctx.totalWork += amount;
   if (ctx.totalWork > MAX_HASH_NODES) {
     throw new RangeError(
@@ -139,16 +154,89 @@ function parseCanonicalArrayIndex(key: string, len: number): number {
   return value < len ? value : -1;
 }
 
-function isProbablySparseArray(arr: readonly unknown[], len: number): boolean {
-  return (
-    !HAS_OWN.call(arr, 0) ||
-    !HAS_OWN.call(arr, 1) ||
-    !HAS_OWN.call(arr, len - 1) ||
-    !HAS_OWN.call(arr, len - 2) ||
-    !HAS_OWN.call(arr, len >>> 1) ||
-    !HAS_OWN.call(arr, len >>> 2) ||
-    !HAS_OWN.call(arr, (len * 3) >>> 2)
-  );
+function feedLargeArrayCanonical(
+  value: readonly unknown[],
+  len: number,
+  hasher: QuadFnv1a32,
+  ctx: HashContext,
+  depth: number,
+): void {
+  const sparseHasher = new QuadFnv1a32();
+  sparseHasher.updateAscii(`AS${String(len)}[`);
+  let maxChildHeight = -1;
+
+  for (let i = 0; i < len; i += 1) {
+    if (HAS_OWN.call(value, i)) {
+      const elem = value[i];
+      if (elem !== undefined) {
+        sparseHasher.updateAscii(`${String(i)}:`);
+        feedCanonical(elem, sparseHasher, ctx, depth + 1);
+        sparseHasher.updateAscii(',');
+        if (ctx.lastHeight > maxChildHeight) {
+          maxChildHeight = ctx.lastHeight;
+        }
+      } else {
+        consumeWork(ctx, 1);
+      }
+      continue;
+    }
+
+    // First hole detected at index i: switch seamlessly to Reflect.ownKeys for idx > i
+    // while preserving the exact unified AS<len>[<idx>:<val>,...] wire format and single-read semantics.
+    ctx.sparseScanWork += len;
+    if (ctx.sparseScanWork > MAX_SPARSE_SCAN_BUDGET) {
+      throw new RangeError(
+        `stateHash sparse array scan budget exceeds limit (${String(MAX_SPARSE_SCAN_BUDGET)})`,
+      );
+    }
+    const rawKeys = Reflect.ownKeys(value);
+    if (rawKeys.length - i - 1 > remainingWork(ctx)) {
+      throw new RangeError(
+        `stateHash total node count exceeds limit (${String(MAX_HASH_NODES)})`,
+      );
+    }
+    const indicesAbove: number[] = [];
+    let nonIndexCount = 0;
+    for (let j = 0; j < rawKeys.length; j += 1) {
+      const rawKey = rawKeys[j];
+      if (typeof rawKey === 'string') {
+        const idx = parseCanonicalArrayIndex(rawKey, len);
+        if (idx > i) {
+          indicesAbove.push(idx);
+        } else if (idx < 0) {
+          nonIndexCount += 1;
+        }
+      } else {
+        nonIndexCount += 1;
+      }
+    }
+    if (nonIndexCount > 0) {
+      consumeWork(ctx, nonIndexCount);
+    }
+    indicesAbove.sort(compareNumbers);
+    for (let j = 0; j < indicesAbove.length; j += 1) {
+      const idx = indicesAbove[j]!;
+      const elem = value[idx];
+      if (elem !== undefined) {
+        sparseHasher.updateAscii(`${String(idx)}:`);
+        feedCanonical(elem, sparseHasher, ctx, depth + 1);
+        sparseHasher.updateAscii(',');
+        if (ctx.lastHeight > maxChildHeight) {
+          maxChildHeight = ctx.lastHeight;
+        }
+      } else {
+        consumeWork(ctx, 1);
+      }
+    }
+    break;
+  }
+
+  sparseHasher.updateAscii(']');
+  const sparseDigest = sparseHasher.digestHex();
+  hasher.updateAscii(`R${sparseDigest};`);
+  ctx.lastHeight = maxChildHeight + 1;
+  ctx.lastWork = MEMOIZED_REF_WORK;
+  ctx.lastSubHash = sparseDigest;
 }
 
 function feedObjectCanonical(
@@ -173,53 +261,8 @@ function feedObjectCanonical(
         );
       }
 
-      if (len > SPARSE_ARRAY_MIN_LENGTH && isProbablySparseArray(value, len)) {
-        ctx.sparseScanWork += len;
-        if (ctx.sparseScanWork > MAX_SPARSE_SCAN_BUDGET) {
-          throw new RangeError(
-            `stateHash sparse array scan budget exceeds limit (${String(MAX_SPARSE_SCAN_BUDGET)})`,
-          );
-        }
-        const rawKeys = Reflect.ownKeys(value);
-        if (ctx.totalWork + rawKeys.length > MAX_HASH_NODES) {
-          throw new RangeError(
-            `stateHash total node count exceeds limit (${String(MAX_HASH_NODES)})`,
-          );
-        }
-        const indices: number[] = [];
-        for (let i = 0; i < rawKeys.length; i += 1) {
-          const rawKey = rawKeys[i];
-          if (typeof rawKey === 'string') {
-            const idx = parseCanonicalArrayIndex(rawKey, len);
-            if (idx >= 0) {
-              indices.push(idx);
-            }
-          }
-        }
-        indices.sort(compareNumbers);
-        const sparseHasher = new QuadFnv1a32();
-        sparseHasher.updateAscii(`AS${String(len)}[`);
-        let maxChildHeight = -1;
-        for (let i = 0; i < indices.length; i += 1) {
-          const idx = indices[i]!;
-          const elem = value[idx];
-          if (elem !== undefined) {
-            sparseHasher.updateAscii(`${String(idx)}:`);
-            feedCanonical(elem, sparseHasher, ctx, depth + 1);
-            sparseHasher.updateAscii(',');
-            if (ctx.lastHeight > maxChildHeight) {
-              maxChildHeight = ctx.lastHeight;
-            }
-          } else {
-            consumeWork(ctx, 1);
-          }
-        }
-        sparseHasher.updateAscii(']');
-        const sparseDigest = sparseHasher.digestHex();
-        hasher.updateAscii(`R${sparseDigest};`);
-        ctx.lastHeight = maxChildHeight + 1;
-        ctx.lastWork = MEMOIZED_REF_WORK;
-        ctx.lastSubHash = sparseDigest;
+      if (len > SPARSE_ARRAY_MIN_LENGTH) {
+        feedLargeArrayCanonical(value, len, hasher, ctx, depth);
         return;
       }
 
@@ -245,12 +288,13 @@ function feedObjectCanonical(
     }
 
     const record = value as Record<string, unknown>;
-    const rawKeys = Object.keys(record).sort(compareCodeUnits);
-    if (ctx.totalWork + rawKeys.length > MAX_HASH_NODES) {
+    const rawKeys = Object.keys(record);
+    if (rawKeys.length > remainingWork(ctx)) {
       throw new RangeError(
         `stateHash total node count exceeds limit (${String(MAX_HASH_NODES)})`,
       );
     }
+    rawKeys.sort(compareCodeUnits);
     const entries: [string, unknown][] = [];
     for (const key of rawKeys) {
       const propValue = record[key];
@@ -386,9 +430,14 @@ function feedCanonical(
         }
         if (cached.subHash === null) {
           const subHasher = new QuadFnv1a32();
-          feedObjectCanonical(value, subHasher, ctx, depth);
-          cached.height = ctx.lastHeight;
-          cached.subHash = subHasher.digestHex();
+          ctx.subHashDepth += 1;
+          try {
+            feedObjectCanonical(value, subHasher, ctx, depth);
+            cached.height = ctx.lastHeight;
+            cached.subHash = subHasher.digestHex();
+          } finally {
+            ctx.subHashDepth -= 1;
+          }
         }
         consumeWork(ctx, 1);
         hasher.updateAscii(`R${cached.subHash};`);
@@ -417,6 +466,8 @@ export function stateHash(state: unknown): string {
     ancestors: new Set<object>(),
     seen: new Map<object, SeenHashNode>(),
     totalWork: 0,
+    memoWork: 0,
+    subHashDepth: 0,
     sparseScanWork: 0,
     lastHeight: -1,
     lastWork: 0,
