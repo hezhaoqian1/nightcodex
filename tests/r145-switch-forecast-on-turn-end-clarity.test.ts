@@ -4097,6 +4097,101 @@ describe('Wave R145 — Switch Forecast on_turn_end Passive Clarity & Active Pau
         projectRunStateToViewModel(state, { content: packR3P12 }).party[1]?.switchForecast
           ?.tooltip ?? '';
       expect(tip).not.toContain('离阵停回末');
+
+      // [R4-P2-1] sibling strip_shield breakWeaknessSelfStacks COW guard
+      const onHitStrip: SkillDef = {
+        id: 'test_r145_r4p21_onhit_strip',
+        name: '受击卸甲',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'strip_shield',
+        power: 10,
+        cost: { type: 'none', amount: 0 },
+        description: '受击破除敌方护盾。',
+        effects: [{ kind: 'strip_shield', power: 10 }],
+      };
+      const needWeakEot: SkillDef = {
+        id: 'test_r145_r4p21_need_weak',
+        name: '虚弱回末',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 15,
+        cost: { type: 'stacks', amount: 1, statusId: 'weakness', from: 'self' },
+        description: '耗1虚弱获15盾。',
+        effects: [{ kind: 'shield', power: 15 }],
+      };
+      const selfBreakWeakRelic = {
+        ...CONTENT_PACK.relics[0]!,
+        id: 'test_r145_r4p21_break_self_weak',
+        effects: [
+          {
+            hook: 'on_break' as const,
+            op: { op: 'apply_weakness' as const, target: 'self' as const, stacks: 1 },
+          },
+        ],
+      };
+      const packR4 = {
+        ...packR3P12,
+        skills: [...packR3P12.skills, onHitStrip, needWeakEot],
+        relics: [...packR3P12.relics, selfBreakWeakRelic],
+      };
+      const activeStrip = makeUnit('seal_stele', 'act_r4p21', 'front', {
+        hp: 120,
+        maxHp: 120,
+        shield: 0,
+        weakness: 0,
+        spd: 20,
+        statuses: [{ id: 'seal', stacks: 1, duration: -1 }],
+        skillIds: [calmAct.id, onHitStrip.id, needWeakEot.id],
+      });
+      const shieldedFoe = makeUnit('corrode_abyss', 'foe_r4p21', 'front', {
+        hp: 200,
+        maxHp: 200,
+        shield: 5,
+        spd: 1,
+        skillIds: [calmAct.id, enemyEotAoe.id],
+      });
+      const stateR4: RunState = {
+        ...state,
+        relics: [
+          {
+            id: selfBreakWeakRelic.id,
+            active: true,
+            charges: 0,
+            maxCharges: null,
+            triggeredCount: 0,
+          },
+        ],
+        party: {
+          ...state.party,
+          activeIndex: 0,
+          members: [activeStrip, base.party.members[1]!, base.party.members[2]!],
+        },
+        battle: {
+          ...state.battle!,
+          enemies: [shieldedFoe],
+          enemyIntents: [
+            {
+              actorUid: shieldedFoe.uid,
+              skillId: calmAct.id,
+              targetSide: 'enemy',
+              estimatedDamage: 0,
+              targetRow: 'front',
+            },
+          ],
+        },
+      };
+      const stayedR4 = step(stateR4, { type: 'use_skill', skillIndex: 0 }, packR4);
+      expect(stayedR4.party.members[0]!.shield).toBe(0);
+      const tipR4 =
+        projectRunStateToViewModel(stateR4, { content: packR4 }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(tipR4).not.toContain('离阵停回末');
     });
   });
 });

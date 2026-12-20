@@ -11088,6 +11088,7 @@ function simulateUnitSwitchIncoming(
                     addStatusToSimEnemy(targetEnemy, 'weakness', mods.breakWeaknessEnemyStacks);
                   }
                   if (mods.breakWeaknessSelfStacks > 0) {
+                    detachPausedActiveStatuses(ownerIdx);
                     addStatusToMap(ownerStatuses, 'weakness', mods.breakWeaknessSelfStacks);
                   }
                   if (depth < 2) {
