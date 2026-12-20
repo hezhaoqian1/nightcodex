@@ -498,13 +498,14 @@ describe('[R20 #4 P2] src/ui/baseCampView.ts resolveBaseCampCodexMetrics safeMet
     expect(fnEnd).toBeGreaterThan(fnStart);
     const body = src.slice(fnStart, fnEnd);
 
-    const safeMetaDecl = 'const safeMeta = isPlainObject(meta) ? meta : null;';
+    const safeMetaDecl = 'const safeMeta = isSafeRecord(meta) ? meta : null;';
     const declIdx = body.indexOf(safeMetaDecl);
     expect(declIdx).toBeGreaterThan(-1);
 
     const afterSafeMeta = body.slice(declIdx + safeMetaDecl.length);
-    expect(afterSafeMeta).toContain('safeMeta !== null && Array.isArray(safeMeta.boundSpeciesIds)');
-    expect(afterSafeMeta).toContain('for (const rawId of safeMeta.boundSpeciesIds)');
+    expect(afterSafeMeta).toContain("safeMeta !== null ? safeProp(safeMeta, 'boundSpeciesIds') : null");
+    expect(afterSafeMeta).toContain('isSafeArray(rawBoundIds)');
+    expect(afterSafeMeta).toContain('safeBoundedLength(rawBoundIds, MAX_BASECAMP_VIEW_SPECIES)');
     expect(afterSafeMeta).not.toMatch(/\bmeta\./);
   });
 
