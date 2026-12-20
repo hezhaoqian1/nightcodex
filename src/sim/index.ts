@@ -9506,6 +9506,47 @@ function isAliveNonArrayPlainObject(value: unknown): boolean {
   }
 }
 
+function buildSafePartyState(
+  rawParty: unknown,
+  rawMembers: unknown,
+  rawActiveIndex: unknown,
+  rawMaxSize: unknown,
+  partyShellIntact: boolean,
+): PartyState {
+  const safeActive =
+    typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
+      ? rawActiveIndex === 0
+        ? 0
+        : rawActiveIndex
+      : 0;
+  const tracker = { index: safeActive, droppedCount: 0 };
+  const safeMembers = sanitizeNonNullCreaturesInPlace(
+    rawMembers as readonly CreatureInstance[],
+    true,
+    true,
+    tracker,
+  );
+  const adjustedActive = safeMembers.length === 0 ? 0 : tracker.index;
+  if (
+    partyShellIntact &&
+    safeMembers === rawMembers &&
+    rawActiveIndex === adjustedActive &&
+    !Object.is(rawActiveIndex, -0) &&
+    rawMaxSize === 3
+  ) {
+    return rawParty as PartyState;
+  }
+  const finalMembers =
+    tracker.droppedCount > 0 && safeMembers.length > 0
+      ? markSimOwnedPlainRef(syncPartyRows(safeMembers, adjustedActive) as CreatureInstance[])
+      : safeMembers;
+  return markSimOwnedPlainRef<PartyState>({
+    members: finalMembers,
+    activeIndex: adjustedActive,
+    maxSize: 3,
+  });
+}
+
 function sanitizePartySnapshotAfterSideEffects(rawParty: unknown): PartyState {
   if (rawParty == null || typeof rawParty !== 'object') {
     return markSimOwnedPlainRef<PartyState>({
@@ -9547,69 +9588,16 @@ function sanitizePartySnapshotAfterSideEffects(rawParty: unknown): PartyState {
       maxSize: 3,
     });
   }
-  const safeActive =
-    typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
-      ? rawActiveIndex === 0
-        ? 0
-        : rawActiveIndex
-      : 0;
-  const safeMembers = sanitizeNonNullCreaturesInPlace(
-    rawMembers as readonly CreatureInstance[],
-    true,
-    true,
-  );
-  if (
-    partyShellIntact &&
-    safeMembers === rawMembers &&
-    rawActiveIndex === safeActive &&
-    !Object.is(rawActiveIndex, -0) &&
-    rawMaxSize === 3
-  ) {
-    return rawParty as PartyState;
-  }
-  const adjustedActive =
-    safeMembers.length > 0 && safeActive >= safeMembers.length ? 0 : safeActive;
-  return markSimOwnedPlainRef<PartyState>({
-    members: safeMembers,
-    activeIndex: adjustedActive,
-    maxSize: 3,
-  });
+  return buildSafePartyState(rawParty, rawMembers, rawActiveIndex, rawMaxSize, partyShellIntact);
 }
 
 function reverifyClonedVolatileRefs(cloned: RunState, checkPartyMembers = false): void {
   const clonedRec = cloned as unknown as Record<string, unknown>;
   if (checkPartyMembers) {
     const clonedParty = clonedRec['party'];
-    if (!isAliveNonArrayPlainObject(clonedParty)) {
-      defineClonedOwnDataProp(clonedRec, 'party', sanitizePartySnapshotAfterSideEffects(clonedParty));
-    } else {
-      let partyNeedsResanitize = false;
-      try {
-        const m = (clonedParty as PartyState).members;
-        if (!Array.isArray(m)) {
-          partyNeedsResanitize = true;
-        } else {
-          const scanLen = Math.min(m.length, 64);
-          for (let i = 0; i < scanLen; i += 1) {
-            if (Object.prototype.hasOwnProperty.call(m, i)) {
-              const elem: unknown = m[i];
-              if (elem != null && !isAliveNonArrayPlainObject(elem)) {
-                partyNeedsResanitize = true;
-                break;
-              }
-            }
-          }
-        }
-      } catch {
-        partyNeedsResanitize = true;
-      }
-      if (partyNeedsResanitize) {
-        defineClonedOwnDataProp(
-          clonedRec,
-          'party',
-          sanitizePartySnapshotAfterSideEffects(clonedParty),
-        );
-      }
+    const nextParty = sanitizePartySnapshotAfterSideEffects(clonedParty);
+    if (nextParty !== clonedParty) {
+      defineClonedOwnDataProp(clonedRec, 'party', nextParty);
     }
   }
   if (
@@ -9678,33 +9666,12 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
           const rawPso = state.pendingShrineOffer;
           const rawThemeTurn = rawTheme !== undefined ? rawTheme.turn : 0;
           const safeRelics = compactRelicList(rawRelics);
-          const relicsClean = safeRelics === rawRelics;
-          let safeParty: PartyState;
-          if (relicsClean) {
-            const safeMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true, true);
-            const safeActive =
-              typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
-                ? rawActiveIndex === 0
-                  ? 0
-                  : rawActiveIndex
-                : 0;
-            const partyClean =
-              safeMembers === rawMembers &&
-              rawActiveIndex === safeActive &&
-              !Object.is(rawActiveIndex, -0) &&
-              rawMaxSize === 3;
-            if (partyClean) {
-              return state;
-            }
-            const adjustedActive =
-              safeMembers.length > 0 && safeActive >= safeMembers.length ? 0 : safeActive;
-            safeParty = markSimOwnedPlainRef<PartyState>({
-              members: safeMembers,
-              activeIndex: adjustedActive,
-              maxSize: 3,
-            });
-          } else {
-            safeParty = sanitizePartySnapshotAfterSideEffects(rawParty);
+          const safeParty =
+            safeRelics === rawRelics
+              ? buildSafePartyState(rawParty, rawMembers, rawActiveIndex, rawMaxSize, true)
+              : sanitizePartySnapshotAfterSideEffects(rawParty);
+          if (safeRelics === rawRelics && safeParty === rawParty) {
+            return state;
           }
           const dirtyOverrides: Record<string, unknown> = {
             party: safeParty,
@@ -9743,7 +9710,7 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
           if (cloned === null) {
             return null;
           }
-          reverifyClonedVolatileRefs(cloned);
+          reverifyClonedVolatileRefs(cloned, true);
           return cloned;
         }
       }
@@ -9938,33 +9905,15 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
         });
         needsClone = true;
       } else {
-        const safeMembers = sanitizeNonNullCreaturesInPlace(
-          rawMembers as readonly CreatureInstance[],
-          true,
-          true,
+        const safeParty = buildSafePartyState(
+          rawParty,
+          rawMembers,
+          rawActiveIndex,
+          rawMaxSize,
+          partyShellIntact,
         );
-        const safeActive =
-          typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
-            ? rawActiveIndex === 0
-              ? 0
-              : rawActiveIndex
-            : 0;
-        const partyObjReusable =
-          partyShellIntact &&
-          safeMembers === rawMembers &&
-          rawActiveIndex === safeActive &&
-          !Object.is(rawActiveIndex, -0) &&
-          rawMaxSize === 3;
-        if (!partyObjReusable || partyIsNonEnum) {
-          const adjustedActive =
-            safeMembers.length > 0 && safeActive >= safeMembers.length ? 0 : safeActive;
-          overrides['party'] = partyObjReusable
-            ? rawParty
-            : markSimOwnedPlainRef({
-                members: safeMembers,
-                activeIndex: adjustedActive,
-                maxSize: 3,
-              });
+        if (safeParty !== rawParty || partyIsNonEnum) {
+          overrides['party'] = safeParty;
           needsClone = true;
         }
       }

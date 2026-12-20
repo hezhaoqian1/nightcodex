@@ -10,7 +10,11 @@ import {
   syncEnemyRows,
   syncPartyRows,
 } from '../src/sim/battle/combat';
-import { clearBattleStatuses } from '../src/sim/battle/statuses';
+import {
+  clearBattleStatuses,
+  decayTransientStatuses,
+  effectiveUnitSpd,
+} from '../src/sim/battle/statuses';
 import { stateHash as hashValue } from '../src/sim/hash';
 import * as simApi from '../src/sim/index';
 import {
@@ -638,5 +642,245 @@ describe('[R161-7][P2] Exported battle helpers hardened against revoked Proxies,
 
   it('9. preserves strict simApi exports [createRun, stateHash, step]', () => {
     expect(Object.keys(simApi).sort()).toEqual(['createRun', 'stateHash', 'step']);
+  });
+});
+
+describe('[R161 R2 Red-Team Findings e155d920] 1 P0 + 2 P1 + 3 P2 regressions', () => {
+  const baseRun = createUnthemedRun(161401);
+  const lead = baseRun.party.members[0]!;
+  const bench1 = baseRun.party.members[1]!;
+
+  it('[P0-1a] fast-path cross-slot getter (members[1].hp poisons members[0].hp) & slow-path sibling getter poisoning members[0].hp never crash step()', () => {
+    // 1. Fast path: sim-owned s where rawMembers[1].hp getter installs throwing getter on rawMembers[0].hp
+    {
+      const s = step(createUnthemedRun(161402), { type: 'wait' }, CONTENT_PACK);
+      const m0 = s.party.members[0]!;
+      const m1 = s.party.members[1]!;
+      Object.defineProperty(m1, 'hp', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          Object.defineProperty(m0, 'hp', {
+            enumerable: true,
+            configurable: true,
+            get() {
+              throw new Error('poisoned m0.hp');
+            },
+          });
+          return 25;
+        },
+      });
+      let out!: RunState;
+      expect(() => {
+        out = step(s, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      }).not.toThrow();
+      expect(out.party.members.every((m) => m != null)).toBe(true);
+      expect(() => stateHash(out)).not.toThrow();
+    }
+
+    // 2. Slow path: sibling getter on state poisons reused sim-owned party.members[0].hp with a throwing getter
+    {
+      const sim = step(createUnthemedRun(161403), { type: 'wait' }, CONTENT_PACK);
+      const m0 = sim.party.members[0]!;
+      const slowState: Record<string, unknown> = { ...sim };
+      Object.defineProperty(slowState, 'zzzPoison', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          Object.defineProperty(m0, 'hp', {
+            enumerable: true,
+            configurable: true,
+            get() {
+              throw new Error('sibling poisoned m0.hp');
+            },
+          });
+          return 1;
+        },
+      });
+      let out!: RunState;
+      expect(() => {
+        out = step(slowState as unknown as RunState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      }).not.toThrow();
+      expect(out.party.members.every((m) => m != null)).toBe(true);
+      expect(() => stateHash(out)).not.toThrow();
+    }
+  });
+
+  it('[P0-1b] clamps empty-party OOB activeIndex to 0 and decrements/syncs activeIndex when dropCorrupted removes slots < activeIndex', () => {
+    // 1. All members revoked with activeIndex=2 -> { members: [], activeIndex: 0 } (never OOB activeIndex: 2!)
+    {
+      const s = step(createUnthemedRun(161404), { type: 'wait' }, CONTENT_PACK);
+      const rev0 = makeRevokedProxy({ ...s.party.members[0]! });
+      const allRevoked: RunState = {
+        ...s,
+        party: { members: [rev0], activeIndex: 2, maxSize: 3 },
+      };
+      const out = step(allRevoked, { type: 'wait' }, CONTENT_PACK);
+      expect(out.party.members).toEqual([]);
+      expect(out.party.activeIndex).toBe(0);
+      expect(() => stateHash(out)).not.toThrow();
+    }
+
+    // 2. [revokedProxy, m1, m2] with activeIndex=2 (pointing at m2) -> drops slot 0, shifts activeIndex 2 -> 1 (still m2) and syncs row='front'
+    {
+      const s = step(createUnthemedRun(161405), { type: 'wait' }, CONTENT_PACK);
+      const m1 = s.party.members[1]!;
+      const m2 = s.party.members[2]!;
+      const rev0 = makeRevokedProxy({ ...s.party.members[0]! });
+      const shifted: RunState = {
+        ...s,
+        party: {
+          members: [rev0, { ...m1, row: 'back' }, { ...m2, row: 'back' }],
+          activeIndex: 2,
+          maxSize: 3,
+        },
+      };
+      const out = step(shifted, { type: 'wait' }, CONTENT_PACK);
+      expect(out.party.members.map((m) => m.uid)).toEqual([m1.uid, m2.uid]);
+      expect(out.party.activeIndex).toBe(1);
+      expect(out.party.members[1]!.row).toBe('front');
+      expect(out.party.members[0]!.row).toBe('back');
+      expect(() => stateHash(out)).not.toThrow();
+    }
+
+    // 3. [revokedProxy, m1, m2] with activeIndex=1 (pointing at m1) -> drops slot 0, shifts activeIndex 1 -> 0 (still m1) and syncs row='front'
+    {
+      const s = step(createUnthemedRun(161406), { type: 'wait' }, CONTENT_PACK);
+      const m1 = s.party.members[1]!;
+      const m2 = s.party.members[2]!;
+      const rev0 = makeRevokedProxy({ ...s.party.members[0]! });
+      const shifted: RunState = {
+        ...s,
+        party: {
+          members: [rev0, { ...m1, row: 'back' }, { ...m2, row: 'front' }],
+          activeIndex: 1,
+          maxSize: 3,
+        },
+      };
+      const out = step(shifted, { type: 'wait' }, CONTENT_PACK);
+      expect(out.party.members.map((m) => m.uid)).toEqual([m1.uid, m2.uid]);
+      expect(out.party.activeIndex).toBe(0);
+      expect(out.party.members[0]!.row).toBe('front');
+      expect(out.party.members[1]!.row).toBe('back');
+      expect(() => stateHash(out)).not.toThrow();
+    }
+  });
+
+  it('[P1-1] prevents recursive ByteBufferSink amplification DoS on 18-element array of 450-deep 100KB-leaf chain (< 50ms)', () => {
+    let n: Record<string, unknown> = { payload: 'a'.repeat(100_000) };
+    for (let i = 0; i < 450; i += 1) {
+      n = { next: n };
+    }
+    const bomb = new Array<unknown>(18).fill(n);
+
+    // Warm JIT
+    hashValue({ a: [1, 2], b: [1, 2] });
+
+    const t0 = performance.now();
+    const h = hashValue(bomb);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(50);
+    expect(h).toMatch(/^[0-9a-f]{32}$/);
+
+    // Deterministic repeat & overflow early-abort on 22-element chain (> 4 MiB total)
+    expect(hashValue(bomb)).toBe(h);
+    const bomb22 = new Array<unknown>(22).fill(n);
+    const t22 = performance.now();
+    const h22 = hashValue(bomb22);
+    expect(performance.now() - t22).toBeLessThan(50);
+    expect(h22).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it('[P2-1] guards effectiveUnitSpd, decayTransientStatuses, and clearBattleStatuses (-0 weakness) against revoked Proxies & throwing getters', () => {
+    const revUnit = makeRevokedProxy({ ...lead });
+    const throwingSpd = { ...lead };
+    Object.defineProperty(throwingSpd, 'spd', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom spd');
+      },
+    });
+    const throwingHp = { ...lead };
+    Object.defineProperty(throwingHp, 'hp', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom hp');
+      },
+    });
+    const revStatuses = makeRevokedProxy<CreatureInstance['statuses']>([]);
+
+    expect(() => effectiveUnitSpd(revUnit)).not.toThrow();
+    expect(effectiveUnitSpd(revUnit)).toBe(1);
+    expect(() => effectiveUnitSpd(throwingSpd)).not.toThrow();
+    expect(effectiveUnitSpd(throwingSpd)).toBe(1);
+
+    expect(() => decayTransientStatuses(revUnit)).not.toThrow();
+    expect(() => decayTransientStatuses(throwingHp)).not.toThrow();
+    expect(() => decayTransientStatuses({ ...lead, statuses: revStatuses })).not.toThrow();
+
+    // clearBattleStatuses normalizes -0 weakness to +0
+    const negZeroWeakness = clearBattleStatuses({ ...lead, statuses: [], shield: 0, weakness: -0 });
+    expect(Object.is(negZeroWeakness.weakness, -0)).toBe(false);
+    expect(Object.is(negZeroWeakness.weakness, 0)).toBe(true);
+  });
+
+  it('[P2-2] computePactFactors sanitizes NaN/Infinity weakness/hostility and guards Symbol livingEnemyCount', () => {
+    const nanTarget: CreatureInstance = {
+      ...lead,
+      weakness: Number.NaN,
+      hostility: Number.POSITIVE_INFINITY,
+    };
+    const res1 = computePactFactors(nanTarget, baseRun.party, Number.NaN, false, false, 1, CONTENT_PACK);
+    expect(Number.isFinite(res1.weakness)).toBe(true);
+    expect(Number.isFinite(res1.hostility)).toBe(true);
+    expect(Number.isFinite(res1.breakdown.weaknessBp)).toBe(true);
+    expect(Number.isFinite(res1.breakdown.hostilityPenaltyBp)).toBe(true);
+    expect(() => hashValue(res1)).not.toThrow();
+
+    // Symbol livingEnemyCount on clear_adds species must not throw TypeError
+    const clearAddsSpecies = CONTENT_PACK.species.find((s) => s.bondCondition?.kind === 'clear_adds');
+    const clearAddsTarget: CreatureInstance = {
+      ...lead,
+      speciesId: clearAddsSpecies?.id ?? lead.speciesId,
+    };
+    expect(() =>
+      computePactFactors(
+        clearAddsTarget,
+        baseRun.party,
+        0,
+        false,
+        false,
+        Symbol('enemyCount') as unknown as number,
+        CONTENT_PACK,
+      ),
+    ).not.toThrow();
+  });
+
+  it('[P2-3] applyPostBattleRecovery never duplicates heal_resolved events when a later member throws mid-loop', () => {
+    const damagedLead: CreatureInstance = {
+      ...lead,
+      hp: Math.max(1, lead.maxHp - 10),
+    };
+    const throwingSecond: CreatureInstance = {
+      ...bench1,
+      hp: Math.max(1, bench1.maxHp - 10),
+    };
+    Object.defineProperty(throwingSecond, 'uid', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom second uid');
+      },
+    });
+    const events: SimEvent[] = [];
+    const recovered = applyPostBattleRecovery(
+      { members: [damagedLead, throwingSecond], activeIndex: 0, maxSize: 3 },
+      events,
+    );
+    expect(recovered.members[0]!.hp).toBeGreaterThan(damagedLead.hp);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe('heal_resolved');
   });
 });

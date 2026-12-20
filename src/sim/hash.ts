@@ -17,17 +17,17 @@ const MAX_HASH_DEPTH = 512;
 const MAX_HASH_NODES = 250_000;
 const MAX_SPARSE_SCAN_BUDGET = 4_000_000;
 const SPARSE_ARRAY_MIN_LENGTH = 4096;
-const MAX_INLINE_REPLAY_BYTES = 4 * 1024 * 1024;
-const MAX_BYTE_CACHE_TOTAL = 4 * 1024 * 1024;
+const MAX_INLINE_REPLAY_BYTES = 1024 * 1024;
+const MAX_BYTE_CACHE_TOTAL = 1024 * 1024;
 const OVERFLOW_REF_WORK = MAX_HASH_NODES + 1;
 
 const HAS_OWN = Object.prototype.hasOwnProperty;
 
 interface HashSink {
+  overflowed?: boolean;
   updateAscii(text: string): void;
   updateUtf16(text: string): void;
   updateBytes(buf: Uint8Array): void;
-  markOverflow?(): void;
 }
 
 interface SeenHashNode {
@@ -44,6 +44,7 @@ interface HashContext {
   totalWork: number;
   memoWork: number;
   subHashDepth: number;
+  recordingDepth: number;
   sparseScanWork: number;
   replayedBytes: number;
   cachedBytesTotal: number;
@@ -68,46 +69,26 @@ class QuadFnv1a32 implements HashSink {
   private h2 = OFFSET_2;
   private h3 = OFFSET_3;
 
+  private updateByte(byte: number): void {
+    const b = byte & 0xff;
+    this.h0 = Math.imul(this.h0 ^ b, PRIME_0) >>> 0;
+    this.h1 = Math.imul(this.h1 ^ (b ^ SALT_1), PRIME_1) >>> 0;
+    this.h2 = Math.imul(this.h2 ^ (b ^ SALT_2), PRIME_2) >>> 0;
+    this.h3 = Math.imul(this.h3 ^ (b ^ SALT_3), PRIME_3) >>> 0;
+  }
+
   public updateAscii(text: string): void {
-    let h0 = this.h0;
-    let h1 = this.h1;
-    let h2 = this.h2;
-    let h3 = this.h3;
     for (let i = 0; i < text.length; i += 1) {
-      const b = text.charCodeAt(i) & 0xff;
-      h0 = Math.imul(h0 ^ b, PRIME_0) >>> 0;
-      h1 = Math.imul(h1 ^ (b ^ SALT_1), PRIME_1) >>> 0;
-      h2 = Math.imul(h2 ^ (b ^ SALT_2), PRIME_2) >>> 0;
-      h3 = Math.imul(h3 ^ (b ^ SALT_3), PRIME_3) >>> 0;
+      this.updateByte(text.charCodeAt(i));
     }
-    this.h0 = h0;
-    this.h1 = h1;
-    this.h2 = h2;
-    this.h3 = h3;
   }
 
   public updateUtf16(text: string): void {
-    let h0 = this.h0;
-    let h1 = this.h1;
-    let h2 = this.h2;
-    let h3 = this.h3;
     for (let i = 0; i < text.length; i += 1) {
       const code = text.charCodeAt(i);
-      const lo = code & 0xff;
-      h0 = Math.imul(h0 ^ lo, PRIME_0) >>> 0;
-      h1 = Math.imul(h1 ^ (lo ^ SALT_1), PRIME_1) >>> 0;
-      h2 = Math.imul(h2 ^ (lo ^ SALT_2), PRIME_2) >>> 0;
-      h3 = Math.imul(h3 ^ (lo ^ SALT_3), PRIME_3) >>> 0;
-      const hi = (code >>> 8) & 0xff;
-      h0 = Math.imul(h0 ^ hi, PRIME_0) >>> 0;
-      h1 = Math.imul(h1 ^ (hi ^ SALT_1), PRIME_1) >>> 0;
-      h2 = Math.imul(h2 ^ (hi ^ SALT_2), PRIME_2) >>> 0;
-      h3 = Math.imul(h3 ^ (hi ^ SALT_3), PRIME_3) >>> 0;
+      this.updateByte(code);
+      this.updateByte(code >>> 8);
     }
-    this.h0 = h0;
-    this.h1 = h1;
-    this.h2 = h2;
-    this.h3 = h3;
   }
 
   public updateBytes(buf: Uint8Array): void {
@@ -148,69 +129,42 @@ class ByteBufferSink implements HashSink {
     this.maxBytes = maxBytes;
   }
 
-  public markOverflow(): void {
-    this.overflowed = true;
-  }
-
   private ensure(extra: number): boolean {
-    if (this.overflowed) {
-      return false;
-    }
+    if (this.overflowed) return false;
     const needed = this.len + extra;
     if (needed > this.maxBytes) {
       this.overflowed = true;
       return false;
     }
-    if (needed <= this.buf.length) {
-      return true;
+    if (needed > this.buf.length) {
+      let cap = this.buf.length;
+      while (cap < needed) cap *= 2;
+      const next = new Uint8Array(cap > this.maxBytes ? this.maxBytes : cap);
+      next.set(this.buf.subarray(0, this.len));
+      this.buf = next;
     }
-    let cap = this.buf.length;
-    while (cap < needed) {
-      cap *= 2;
-    }
-    if (cap > this.maxBytes) {
-      cap = this.maxBytes;
-    }
-    const next = new Uint8Array(cap);
-    next.set(this.buf.subarray(0, this.len));
-    this.buf = next;
     return true;
   }
 
   public updateAscii(text: string): void {
     const n = text.length;
-    if (!this.ensure(n)) {
-      return;
-    }
-    const buf = this.buf;
-    let pos = this.len;
-    for (let i = 0; i < n; i += 1) {
-      buf[pos] = text.charCodeAt(i) & 0xff;
-      pos += 1;
-    }
-    this.len = pos;
+    if (!this.ensure(n)) return;
+    for (let i = 0; i < n; i += 1) this.buf[this.len + i] = text.charCodeAt(i) & 0xff;
+    this.len += n;
   }
 
   public updateUtf16(text: string): void {
     const n = text.length;
-    if (!this.ensure(n * 2)) {
-      return;
-    }
-    const buf = this.buf;
-    let pos = this.len;
+    if (!this.ensure(n * 2)) return;
     for (let i = 0; i < n; i += 1) {
-      const code = text.charCodeAt(i);
-      buf[pos] = code & 0xff;
-      buf[pos + 1] = (code >>> 8) & 0xff;
-      pos += 2;
+      const c = text.charCodeAt(i);
+      this.buf[this.len++] = c & 0xff;
+      this.buf[this.len++] = (c >>> 8) & 0xff;
     }
-    this.len = pos;
   }
 
   public updateBytes(src: Uint8Array): void {
-    if (!this.ensure(src.length)) {
-      return;
-    }
+    if (!this.ensure(src.length)) return;
     this.buf.set(src, this.len);
     this.len += src.length;
   }
@@ -400,15 +354,12 @@ function feedObjectCanonical(
       let maxChildHeight = -1;
       let work = 1;
       for (let i = 0; i < len; i += 1) {
+        if (hasher.overflowed) return;
         feedCanonical(value[i], hasher, ctx, depth + 1);
         hasher.updateAscii(',');
-        if (ctx.lastHeight > maxChildHeight) {
-          maxChildHeight = ctx.lastHeight;
-        }
+        if (ctx.lastHeight > maxChildHeight) maxChildHeight = ctx.lastHeight;
         work += ctx.lastWork;
-        if (work > MAX_HASH_NODES) {
-          work = OVERFLOW_REF_WORK;
-        }
+        if (work > MAX_HASH_NODES) work = OVERFLOW_REF_WORK;
       }
       hasher.updateAscii(']');
       ctx.lastHeight = maxChildHeight + 1;
@@ -439,18 +390,15 @@ function feedObjectCanonical(
     let maxChildHeight = -1;
     let work = 1 + (rawKeys.length - entries.length);
     for (const [key, propValue] of entries) {
+      if (hasher.overflowed) return;
       hasher.updateAscii(`K${String(key.length)}:`);
       hasher.updateUtf16(key);
       hasher.updateAscii('=');
       feedCanonical(propValue, hasher, ctx, depth + 1);
       hasher.updateAscii(',');
-      if (ctx.lastHeight > maxChildHeight) {
-        maxChildHeight = ctx.lastHeight;
-      }
+      if (ctx.lastHeight > maxChildHeight) maxChildHeight = ctx.lastHeight;
       work += ctx.lastWork;
-      if (work > MAX_HASH_NODES) {
-        work = OVERFLOW_REF_WORK;
-      }
+      if (work > MAX_HASH_NODES) work = OVERFLOW_REF_WORK;
     }
     hasher.updateAscii('}');
     ctx.lastHeight = maxChildHeight + 1;
@@ -547,12 +495,10 @@ function feedCanonical(
           );
         }
         if (ctx.subHashDepth === 0 && cached.subHash === null) {
+          const withinWork =
+            cached.work <= MAX_HASH_NODES && ctx.totalWork + cached.work <= MAX_HASH_NODES;
           if (cached.bytes !== null) {
-            if (
-              cached.work <= MAX_HASH_NODES &&
-              ctx.totalWork + cached.work <= MAX_HASH_NODES &&
-              ctx.replayedBytes + cached.bytes.length <= MAX_INLINE_REPLAY_BYTES
-            ) {
+            if (withinWork && ctx.replayedBytes + cached.bytes.length <= MAX_INLINE_REPLAY_BYTES) {
               consumeWork(ctx, cached.work);
               ctx.replayedBytes += cached.bytes.length;
               hasher.updateBytes(cached.bytes);
@@ -560,16 +506,27 @@ function feedCanonical(
               ctx.lastWork = cached.work;
               return;
             }
-          } else if (
-            cached.work <= MAX_HASH_NODES &&
-            ctx.totalWork + cached.work <= MAX_HASH_NODES &&
-            ctx.replayedBytes < MAX_INLINE_REPLAY_BYTES
-          ) {
+          } else if (ctx.recordingDepth > 0) {
+            if (hasher.overflowed) return;
+            if (withinWork) {
+              feedObjectCanonical(value, hasher, ctx, depth);
+              cached.height = ctx.lastHeight;
+              if (ctx.lastWork > cached.work) cached.work = ctx.lastWork;
+              return;
+            }
+            hasher.overflowed = true;
+            return;
+          } else if (withinWork && ctx.replayedBytes < MAX_INLINE_REPLAY_BYTES) {
             const savedTotalWork = ctx.totalWork;
             const savedReplayedBytes = ctx.replayedBytes;
             const savedSparseScanWork = ctx.sparseScanWork;
             const recorder = new ByteBufferSink(MAX_INLINE_REPLAY_BYTES - ctx.replayedBytes);
-            feedObjectCanonical(value, recorder, ctx, depth);
+            ctx.recordingDepth += 1;
+            try {
+              feedObjectCanonical(value, recorder, ctx, depth);
+            } finally {
+              ctx.recordingDepth -= 1;
+            }
             if (!recorder.overflowed) {
               const bytes = recorder.toBytes();
               if (ctx.cachedBytesTotal + bytes.length <= MAX_BYTE_CACHE_TOTAL) {
@@ -579,9 +536,7 @@ function feedCanonical(
               ctx.replayedBytes = savedReplayedBytes + bytes.length;
               hasher.updateBytes(bytes);
               cached.height = ctx.lastHeight;
-              if (ctx.lastWork > cached.work) {
-                cached.work = ctx.lastWork;
-              }
+              if (ctx.lastWork > cached.work) cached.work = ctx.lastWork;
               return;
             }
             ctx.totalWork = savedTotalWork;
@@ -590,26 +545,24 @@ function feedCanonical(
           }
         }
         if (cached.subHash === null) {
+          const subHasher = new QuadFnv1a32();
           if (cached.bytes !== null) {
-            const subHasher = new QuadFnv1a32();
             subHasher.updateBytes(cached.bytes);
-            cached.subHash = subHasher.digestHex();
           } else {
-            const subHasher = new QuadFnv1a32();
             ctx.subHashDepth += 1;
             try {
               feedObjectCanonical(value, subHasher, ctx, depth);
               cached.height = ctx.lastHeight;
-              cached.subHash = subHasher.digestHex();
             } finally {
               ctx.subHashDepth -= 1;
             }
           }
+          cached.subHash = subHasher.digestHex();
         }
         consumeWork(ctx, 1);
         hasher.updateAscii(`R${cached.subHash};`);
-        if (!cached.isLargeArray && hasher.markOverflow !== undefined) {
-          hasher.markOverflow();
+        if (!cached.isLargeArray && hasher.overflowed !== undefined) {
+          hasher.overflowed = true;
         }
         ctx.lastHeight = cached.height;
         ctx.lastWork = cached.isLargeArray ? 1 : OVERFLOW_REF_WORK;
@@ -639,6 +592,7 @@ export function stateHash(state: unknown): string {
     totalWork: 0,
     memoWork: 0,
     subHashDepth: 0,
+    recordingDepth: 0,
     sparseScanWork: 0,
     replayedBytes: 0,
     cachedBytesTotal: 0,
