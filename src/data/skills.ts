@@ -800,7 +800,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'multi_hit', 'echo', 'wood'],
-    description: '主动无耗、获 1 点充能：贯风竹鸣连袭 3 段每段 5 点木行伤害（附 35% 回声余响），并叠 2 层「回声」；遇厚甲单段易受减伤。',
+    description: '主动无耗、获 1 点充能：贯风竹鸣连袭 3 段每段 5 点木行伤害（附 35% 回声余响），并叠 2 层「回声」；总伤与 15 威单段等效且稳蓄余响。',
   },
   {
     id: 'echo_rustle',
@@ -1923,13 +1923,13 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'enemy_front',
     cost: { type: 'none' },
     effects: [
-      { kind: 'damage', power: 4, pierceShield: true, echoRatio: 0.3 },
+      { kind: 'damage', power: 6, pierceShield: true, echoRatio: 0.35 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['passive', 'on_enter', 'swap_synergy', 'pierce', 'echo', 'vulnerable', 'fire'],
     description:
-      '首发或换入触发（不耗行动）：火屑袭敌前排（空顺延后排），打 4 穿盾火伤（不剥盾）蓄 30% 余响（回合末/换阵释），挂 1 鸣 2 易伤（次轮留 1 层）。',
+      '首发或换入触发（不耗行动）：火屑袭敌前排（空顺延后排），打 6 穿盾火伤（不剥盾）蓄 35% 余响（回合末/换阵释），挂 1 鸣 2 易伤（次轮留 1 层）。',
   },
 
   // --- 残薪族 Batch 4B (ember) — 新增 6 技 ---
@@ -2142,11 +2142,11 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 10 },
       { kind: 'heal', power: 5 },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'enemy_all' } },
-      { kind: 'calm_hostility', hostilityDelta: -8 },
+      { kind: 'calm_hostility', hostilityDelta: -12 },
     ],
-    tags: ['support', 'shield', 'heal', 'weakness', 'calm', 'bond_setup', 'corrode', 'water'],
+    tags: ['support', 'shield', 'heal', 'weakness', 'calm', 'bond_setup', 'water'],
     description:
-      '耗 1 充能、零伤防误杀：升起寒泽水岚为己方全队（含待命位）各凝 10 盾并回 5 血，同时令敌全阵挂 1 层「虚弱」并降 8 点敌意。',
+      '耗 1 充能、零伤防误杀：为全队（含待命位）各凝 10 盾回 5 血，敌全阵挂 1 层「虚弱」并大幅降 12 点敌意，专精稳血安抚结契。',
   },
   {
     id: 'corrode_sap',
