@@ -2376,6 +2376,7 @@ describe('Wave R145 — Switch Forecast on_turn_end Passive Clarity & Active Pau
           tip = projectRunStateToViewModel(s, { content: pack }).party[1]?.switchForecast?.tooltip ?? '';
         }).not.toThrow();
         expect(tip).not.toContain('(获盾)');
+        expect(tip).not.toContain('稀效回末');
         expect(sparseEffectsEmpty.getNumericGetCount()).toBe(0);
         expect(sparseEffectsEmpty.getTotalNumericAccesses()).toBeLessThanOrEqual(64);
         expect(sparseEffectsEmpty.didTouchIndex(135)).toBe(false);
@@ -2439,6 +2440,7 @@ describe('Wave R145 — Switch Forecast on_turn_end Passive Clarity & Active Pau
           tip = projectRunStateToViewModel(s, { content: pack }).party[1]?.switchForecast?.tooltip ?? '';
         }).not.toThrow();
         expect(tip).not.toContain('(获盾)');
+        expect(tip).not.toContain('稀效燃烬');
         expect(sparseEffectsStackCost.getNumericGetCount()).toBe(0);
         expect(sparseEffectsStackCost.getTotalNumericAccesses()).toBeLessThanOrEqual(64);
         expect(sparseEffectsStackCost.didTouchIndex(135)).toBe(false);
@@ -2698,6 +2700,783 @@ describe('Wave R145 — Switch Forecast on_turn_end Passive Clarity & Active Pau
         expect(tip).not.toContain('抛长回末');
         assertCleanPlayerCopy(tip, 'throwing-length-proxy');
       }
+    });
+  });
+
+  describe('Round-2 Audit [P1-1]..[P1-4] & [P2-1]..[P2-3] strict step() parity & hostile Proxy closures', () => {
+    const createBaseBattleState = (): RunState =>
+      enterFirstBattle(14599, [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'seal_stele' },
+        { speciesId: 'ember_candle' },
+      ]);
+    const makeUnit = (
+      speciesId: string,
+      uid: string,
+      row: 'front' | 'back',
+      overrides: Partial<CreatureInstance> = {},
+    ): CreatureInstance => {
+      const sp = CONTENT_PACK.species.find((s) => s.id === speciesId) ?? CONTENT_PACK.species[0]!;
+      return {
+        uid,
+        speciesId: sp.id,
+        name: sp.name,
+        clan: sp.clan,
+        element: sp.element,
+        level: 1,
+        xp: 0,
+        hp: sp.baseHp,
+        maxHp: sp.baseHp,
+        atk: sp.baseAtk,
+        def: sp.baseDef,
+        spd: sp.baseSpd,
+        shield: 0,
+        charge: 0,
+        maxCharge: 3,
+        weakness: 0,
+        hostility: 0,
+        row,
+        skillIds: [...sp.skillIds],
+        affixes: [],
+        statuses: [],
+        ...overrides,
+      };
+    };
+    const createTrackedSparseArrayProxy = <T,>(
+      length: number,
+      entries: ReadonlyArray<readonly [number, T]>,
+    ): {
+      readonly proxy: T[];
+      getTotalNumericAccesses: () => number;
+    } => {
+      const map = new Map<number, T>(entries);
+      let totalNumericAccesses = 0;
+      const target = [] as T[];
+      const isIndexKey = (prop: string | symbol): number | null => {
+        if (typeof prop !== 'string') return null;
+        const n = Number(prop);
+        return Number.isInteger(n) && n >= 0 && String(n) === prop ? n : null;
+      };
+      const proxy = new Proxy(target, {
+        get(_t, prop, receiver) {
+          if (prop === 'length') return length;
+          const idx = isIndexKey(prop);
+          if (idx !== null) {
+            totalNumericAccesses += 1;
+            return map.get(idx);
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+        has(_t, prop) {
+          const idx = isIndexKey(prop);
+          if (idx !== null) {
+            totalNumericAccesses += 1;
+            return map.has(idx);
+          }
+          return Reflect.has(target, prop);
+        },
+        getOwnPropertyDescriptor(_t, prop) {
+          if (prop === 'length') {
+            return { value: length, writable: true, enumerable: false, configurable: false };
+          }
+          const idx = isIndexKey(prop);
+          if (idx !== null) {
+            totalNumericAccesses += 1;
+            if (!map.has(idx)) return undefined;
+            return { value: map.get(idx), writable: true, enumerable: true, configurable: true };
+          }
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+      });
+      return { proxy, getTotalNumericAccesses: () => totalNumericAccesses };
+    };
+
+    it('[P1-1] forced switch propagates post-on_enter state to formatBenchOnTurnEndPassiveSummary (oncePerBattle, battle-winning on_enter, lethal enemy on_hit counter, unlocked stacks)', () => {
+      const base = createBaseBattleState();
+      const slowFoe = makeUnit('seal_stele', 'foe_p11', 'front', {
+        hp: 160,
+        maxHp: 160,
+        shield: 0,
+        spd: 1,
+        statuses: [],
+      });
+
+      // (1) oncePerBattle affix_carved_vein consumed by seal_decree on_enter -> seal_rebound MUST show +1印 (not +2印!)
+      const benchOnce = makeUnit('seal_stele', 'bench_p11_once', 'back', {
+        hp: 140,
+        maxHp: 140,
+        spd: 20,
+        affixes: ['affix_carved_vein'],
+        skillIds: ['seal_decree', 'seal_rebound'],
+      });
+      const forcedOnceState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [{ ...base.party.members[0]!, hp: 0 }, benchOnce, base.party.members[2]!],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [slowFoe],
+          enemyIntents: [],
+        },
+      };
+      const steppedOnce = step(forcedOnceState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      expect(steppedOnce.battle?.triggeredOnceKeys?.some((k) => k.includes('affix_carved_vein'))).toBe(true);
+      const forcedOnceTip =
+        projectRunStateToViewModel(forcedOnceState, { content: CONTENT_PACK }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(forcedOnceTip).toContain('入场「敕令镇殿」(获盾/+3印/降敌意8)');
+      expect(forcedOnceTip).toContain('回末「碑纹余震」(获盾/+1印)');
+      expect(forcedOnceTip).not.toContain('回末「碑纹余震」(获盾/+2印)');
+
+      // (2) on_enter kills sole 1-HP enemy -> battle ends immediately, NO phantom 回末
+      const lethalEnterSkill: SkillDef = {
+        id: 'test_r145_p11_lethal_enter',
+        name: '入场斩敌',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'on_enter',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 50,
+        cost: { type: 'none', amount: 0 },
+        description: '入场造成高额伤害。',
+        effects: [{ kind: 'damage', power: 50 }],
+      };
+      const pack2: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, lethalEnterSkill],
+      };
+      const oneHpFoe = makeUnit('seal_stele', 'foe_p11_1hp', 'front', {
+        hp: 1,
+        maxHp: 100,
+        shield: 0,
+        spd: 1,
+        statuses: [],
+      });
+      const forcedWinState: RunState = {
+        ...forcedOnceState,
+        party: {
+          ...forcedOnceState.party,
+          members: [
+            { ...base.party.members[0]!, hp: 0 },
+            { ...benchOnce, affixes: [], skillIds: [lethalEnterSkill.id, 'seal_rebound'] },
+            base.party.members[2]!,
+          ],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [oneHpFoe],
+          enemyIntents: [],
+        },
+      };
+      const steppedWin = step(forcedWinState, { type: 'switch_active', memberIndex: 1 }, pack2);
+      expect(steppedWin.phase).toBe('explore');
+      const forcedWinTip =
+        projectRunStateToViewModel(forcedWinState, { content: pack2 }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(forcedWinTip).not.toContain('回末「碑纹余震」');
+
+      // (3) Bench dies to enemy on_hit counter during forced on_enter -> NO phantom 回末
+      const thornyCounter: SkillDef = {
+        id: 'test_r145_p11_thorns',
+        name: '反棘重击',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 200,
+        cost: { type: 'none', amount: 0 },
+        description: '受击时反击200伤害。',
+        effects: [{ kind: 'damage', power: 200 }],
+      };
+      const pack3: ContentPack = {
+        ...pack2,
+        skills: [...pack2.skills, thornyCounter],
+      };
+      const thornyFoe = makeUnit('seal_stele', 'foe_p11_thorny', 'front', {
+        hp: 200,
+        maxHp: 200,
+        shield: 0,
+        spd: 1,
+        skillIds: [thornyCounter.id],
+      });
+      const forcedDieState: RunState = {
+        ...forcedWinState,
+        party: {
+          ...forcedWinState.party,
+          members: [
+            { ...base.party.members[0]!, hp: 0 },
+            { ...benchOnce, hp: 1, shield: 0, affixes: [], skillIds: [lethalEnterSkill.id, 'seal_rebound'] },
+            base.party.members[2]!,
+          ],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [thornyFoe],
+          enemyIntents: [],
+        },
+      };
+      const steppedDie = step(forcedDieState, { type: 'switch_active', memberIndex: 1 }, pack3);
+      expect(steppedDie.party.members[1]!.hp).toBe(0);
+      const forcedDieTip =
+        projectRunStateToViewModel(forcedDieState, { content: pack3 }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(forcedDieTip).not.toContain('回末「碑纹余震」');
+
+      // (4) on_enter supplies 2 seal stacks unlocking on_turn_end stacks cost -> MUST surface 回末
+      const unlockByEnterSkill: SkillDef = {
+        id: 'test_r145_p11_unlock_seal2',
+        name: '回末引印',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 16,
+        cost: { type: 'stacks', amount: 2, statusId: 'seal', from: 'target' },
+        description: '耗敌2印记造成伤害。',
+        effects: [{ kind: 'damage', power: 16 }],
+      };
+      const pack4: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, unlockByEnterSkill],
+      };
+      const forcedUnlockState: RunState = {
+        ...forcedOnceState,
+        party: {
+          ...forcedOnceState.party,
+          members: [
+            { ...base.party.members[0]!, hp: 0 },
+            { ...benchOnce, affixes: [], skillIds: ['seal_decree', unlockByEnterSkill.id] },
+            base.party.members[2]!,
+          ],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [slowFoe],
+          enemyIntents: [],
+        },
+      };
+      const steppedUnlock = step(forcedUnlockState, { type: 'switch_active', memberIndex: 1 }, pack4);
+      expect(steppedUnlock.battle?.enemies[0]?.statuses.find((s) => s.id === 'seal')?.stacks).toBe(2);
+      const forcedUnlockTip =
+        projectRunStateToViewModel(forcedUnlockState, { content: pack4 }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(forcedUnlockTip).toContain('回末「回末引印」(回末伤)');
+    });
+
+    it('[P1-2] active 离阵停回末 suppresses on lethal active corrode, unaffordable/throwing cost, non-object/sparse-empty effects, and standalone 0-stack detonate_status', () => {
+      const base = createBaseBattleState();
+      const calmFoe = makeUnit('seal_stele', 'foe_p12_calm', 'front', {
+        hp: 180,
+        maxHp: 180,
+        spd: 1,
+        statuses: [],
+      });
+
+      // (1) Lethal active corrode (hp=4, shield=0, corrode=3 -> DoT=7 kills active BEFORE on_turn_end)
+      const lethalCorrodeActive = makeUnit('ember_brazier', 'act_p12_corrode', 'front', {
+        hp: 4,
+        maxHp: 120,
+        shield: 0,
+        spd: 20,
+        statuses: [{ id: 'corrode', stacks: 3, duration: 2 }],
+        skillIds: ['ember_stoke'],
+      });
+      const lethalCorrodeState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [lethalCorrodeActive, base.party.members[1]!, base.party.members[2]!],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [calmFoe],
+          enemyIntents: [],
+        },
+      };
+      const switchedLethal = step(lethalCorrodeState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      expect(switchedLethal.party.members[0]!.hp).toBe(0);
+      const lethalCorrodeTip =
+        projectRunStateToViewModel(lethalCorrodeState, { content: CONTENT_PACK }).party[1]
+          ?.switchForecast?.tooltip ?? '';
+      expect(lethalCorrodeTip).not.toContain('离阵停回末');
+
+      // (2) Unaffordable hp_pct / charge / throwing cost / empty [null] effects / standalone 0-stack detonate_status
+      const hpCostPauseSkill: SkillDef = {
+        id: 'test_r145_p12_hppct',
+        name: '燃血回末',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 10,
+        cost: { type: 'hp_pct', amount: 3000 },
+        description: '耗30%气血获盾。',
+        effects: [{ kind: 'shield', power: 10 }],
+      };
+      const chargeCostPauseSkill: SkillDef = {
+        id: 'test_r145_p12_chg3',
+        name: '满能回末',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 10,
+        cost: { type: 'charge', amount: 3 },
+        description: '耗3充能获盾。',
+        effects: [{ kind: 'shield', power: 10 }],
+      };
+      const throwCostPauseSkill: SkillDef = {
+        ...chargeCostPauseSkill,
+        id: 'test_r145_p12_throw_cost',
+        name: '抛耗回末',
+        get cost(): SkillDef['cost'] {
+          throw new Error('hostile pause cost');
+        },
+      };
+      const nullEffectsPauseSkill: SkillDef = {
+        ...chargeCostPauseSkill,
+        id: 'test_r145_p12_null_eff',
+        name: '空效回末',
+        cost: { type: 'none', amount: 0 },
+        effects: [null as unknown as NonNullable<SkillDef['effects']>[number]],
+      };
+      const zeroDetonatePauseSkill: SkillDef = {
+        ...chargeCostPauseSkill,
+        id: 'test_r145_p12_zero_det',
+        name: '空烬孤爆',
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          {
+            kind: 'detonate_status',
+            from: 'self',
+            statusId: 'ember',
+            powerPerStack: 8,
+            consumeAll: true,
+          },
+        ],
+      };
+      const packP12: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [
+          ...CONTENT_PACK.skills,
+          hpCostPauseSkill,
+          chargeCostPauseSkill,
+          throwCostPauseSkill,
+          nullEffectsPauseSkill,
+          zeroDetonatePauseSkill,
+        ],
+      };
+      const gatedActive = makeUnit('ember_brazier', 'act_p12_gated', 'front', {
+        hp: 20,
+        maxHp: 100,
+        charge: 0,
+        maxCharge: 2,
+        spd: 20,
+        statuses: [{ id: 'charge_lock', stacks: 2, duration: 2 }],
+        skillIds: [
+          hpCostPauseSkill.id,
+          chargeCostPauseSkill.id,
+          throwCostPauseSkill.id,
+          nullEffectsPauseSkill.id,
+          zeroDetonatePauseSkill.id,
+        ],
+      });
+      const gatedState: RunState = {
+        ...lethalCorrodeState,
+        party: {
+          ...lethalCorrodeState.party,
+          members: [gatedActive, base.party.members[1]!, base.party.members[2]!],
+        },
+      };
+      const gatedTip =
+        projectRunStateToViewModel(gatedState, { content: packP12 }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(gatedTip).not.toContain('离阵停回末');
+    });
+
+    it('[P1-3] non-object / all-hole sparse def.effects skips cost deduction, chargeGain, downstream unlock, and phantom 回末 (voluntary & forced)', () => {
+      const base = createBaseBattleState();
+      const calmFoe = makeUnit('seal_stele', 'foe_p13', 'front', {
+        hp: 180,
+        maxHp: 180,
+        spd: 1,
+      });
+      const nullEffChargeSkill: SkillDef = {
+        id: 'test_r145_p13_null_chg',
+        name: '空效蓄能',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'hp_pct', amount: 3000 },
+        chargeGain: 2,
+        description: '非对象效果不应触发。',
+        effects: [null as unknown as NonNullable<SkillDef['effects']>[number]],
+      };
+      const need2ShieldSkill: SkillDef = {
+        id: 'test_r145_p13_need2',
+        name: '二能回末',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 10,
+        cost: { type: 'charge', amount: 2 },
+        description: '耗2能获盾。',
+        effects: [{ kind: 'shield', power: 10 }],
+      };
+      const packP13: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, nullEffChargeSkill, need2ShieldSkill],
+      };
+      const benchP13 = makeUnit('seal_stele', 'bench_p13', 'back', {
+        hp: 100,
+        maxHp: 100,
+        charge: 0,
+        maxCharge: 4,
+        spd: 20,
+        skillIds: [nullEffChargeSkill.id, need2ShieldSkill.id],
+      });
+      const volState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [base.party.members[0]!, benchP13, base.party.members[2]!],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [calmFoe],
+          enemyIntents: [],
+        },
+      };
+      const stepped = step(volState, { type: 'switch_active', memberIndex: 1 }, packP13);
+      expect(stepped.party.members[1]!.hp).toBe(100);
+      expect(stepped.party.members[1]!.charge).toBe(0);
+      expect(stepped.party.members[1]!.shield).toBe(0);
+
+      for (const s of [volState, makeForcedSwitchState(volState)]) {
+        const tip =
+          projectRunStateToViewModel(s, { content: packP13 }).party[1]?.switchForecast?.tooltip ?? '';
+        expect(tip).not.toContain('空效蓄能');
+        expect(tip).not.toContain('二能回末');
+      }
+    });
+
+    it('[P1-4] revoked Proxy elements inside def.effects & unit.statuses never crash projectRunStateToViewModel or drop living bench units from vm.party', () => {
+      const base = createBaseBattleState();
+      const calmFoe = makeUnit('seal_stele', 'foe_p14', 'front', {
+        hp: 180,
+        maxHp: 180,
+        spd: 1,
+      });
+      const revEff = Proxy.revocable({ kind: 'damage', power: 10 }, {});
+      revEff.revoke();
+      const revStatus = Proxy.revocable({ id: 'ember', stacks: 2, duration: -1 }, {});
+      revStatus.revoke();
+      const revSkill: SkillDef = {
+        id: 'test_r145_p14_rev_eff',
+        name: '撤代回末',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'self',
+        effect: 'shield',
+        power: 8,
+        cost: { type: 'none', amount: 0 },
+        description: '首项撤销代理、次项获盾。',
+        effects: [
+          revEff.proxy as unknown as NonNullable<SkillDef['effects']>[number],
+          { kind: 'shield', power: 8 },
+        ],
+      };
+      const packP14: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, revSkill],
+      };
+      const benchP14 = makeUnit('seal_stele', 'bench_p14', 'back', {
+        hp: 120,
+        maxHp: 120,
+        spd: 20,
+        statuses: [revStatus.proxy as unknown as CreatureInstance['statuses'][number]],
+        skillIds: [revSkill.id],
+      });
+      const volState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [base.party.members[0]!, benchP14, base.party.members[2]!],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [calmFoe],
+          enemyIntents: [],
+        },
+      };
+      for (const s of [volState, makeForcedSwitchState(volState)]) {
+        const vm = projectRunStateToViewModel(s, { content: packP14 });
+        expect(vm.party.length).toBe(3);
+        expect(vm.party[1]?.switchForecast?.tooltip ?? '').toContain('回末「撤代回末」(获盾)');
+      }
+    });
+
+    it('[P2-1] invalid detonate_status.from is a no-op matching effects.ts:907 (never kills target enemy or drops downstream apply_status)', () => {
+      const base = createBaseBattleState();
+      const oneHpSealFoe = makeUnit('seal_stele', 'foe_p21', 'front', {
+        hp: 1,
+        maxHp: 100,
+        shield: 0,
+        spd: 1,
+        statuses: [{ id: 'seal', stacks: 2, duration: -1 }],
+      });
+      const badFromSkill: SkillDef = {
+        id: 'test_r145_p21_bad_from',
+        name: '错源引爆',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        description: '非法来源引爆应空过并继续施加印记。',
+        effects: [
+          {
+            kind: 'detonate_status',
+            from: 'invalid' as unknown as 'target',
+            statusId: 'seal',
+            powerPerStack: 50,
+            consumeAll: true,
+          },
+          { kind: 'apply_status', statusId: 'seal', stacks: 1, target: 'target' },
+        ],
+      };
+      const packP21: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, badFromSkill],
+      };
+      const benchP21 = makeUnit('seal_stele', 'bench_p21', 'back', {
+        hp: 120,
+        maxHp: 120,
+        spd: 20,
+        skillIds: [badFromSkill.id],
+      });
+      const volState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [base.party.members[0]!, benchP21, base.party.members[2]!],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [oneHpSealFoe],
+          enemyIntents: [],
+        },
+      };
+      const stepped = step(volState, { type: 'switch_active', memberIndex: 1 }, packP21);
+      expect(stepped.battle?.enemies[0]?.hp).toBe(1);
+      expect(stepped.battle?.enemies[0]?.statuses.find((s) => s.id === 'seal')?.stacks).toBe(3);
+
+      const tip =
+        projectRunStateToViewModel(volState, { content: packP21 }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(tip).toContain('回末「错源引爆」(+1印)');
+    });
+
+    it('[P2-2] apply_status pending_echo caps at 99 matching effects.ts:841 and positive fractional stacks/amount (0.5) clamp to 1 in tags', () => {
+      const base = createBaseBattleState();
+      const calmFoe = makeUnit('seal_stele', 'foe_p22', 'front', {
+        element: 'water',
+        def: 0,
+        hp: 200,
+        maxHp: 200,
+        shield: 1,
+        spd: 1,
+      });
+      const fracAndCapSkill: SkillDef = {
+        id: 'test_r145_p22_frac_cap',
+        name: '微叠余响',
+        clan: 'echo',
+        element: 'water',
+        trigger: 'on_turn_end',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        description: '小数层数归1，余响层数上限99。',
+        effects: [
+          { kind: 'apply_status', statusId: 'ember', stacks: 0.5, target: 'self' },
+          { kind: 'gain_charge', amount: 0.5 },
+          { kind: 'apply_status', statusId: 'pending_echo', stacks: 200, target: 'self' },
+        ],
+      };
+      const packP22: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, fracAndCapSkill],
+      };
+      const benchP22 = makeUnit('echo_well', 'bench_p22', 'back', {
+        hp: 120,
+        maxHp: 120,
+        charge: 0,
+        maxCharge: 4,
+        spd: 20,
+        skillIds: [fracAndCapSkill.id],
+      });
+      const volState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [base.party.members[0]!, benchP22, base.party.members[2]!],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [calmFoe],
+          enemyIntents: [],
+        },
+      };
+      const stepped = step(volState, { type: 'switch_active', memberIndex: 1 }, packP22);
+      expect(stepped.party.members[1]!.statuses.find((s) => s.id === 'ember')?.stacks).toBe(1);
+      expect(stepped.party.members[1]!.charge).toBe(1);
+      const echoAppliedEv = stepped.lastEvents.find(
+        (ev) => ev.type === 'status_applied' && ev.statusId === 'pending_echo',
+      );
+      expect(echoAppliedEv && 'stacks' in echoAppliedEv ? echoAppliedEv.stacks : undefined).toBe(99);
+
+      for (const s of [volState, makeForcedSwitchState(volState)]) {
+        const tip =
+          projectRunStateToViewModel(s, { content: packP22 }).party[1]?.switchForecast?.tooltip ?? '';
+        expect(tip).toContain('+1烬');
+        expect(tip).toContain('+1充能');
+        expect(tip).toContain('+99余响');
+        expect(tip).not.toContain('+200余响');
+      }
+    });
+
+    it('[P2-3] forced formatBenchOnTurnEndPassiveSummary single-reads & bounds 10M sparse affixes/relics and formatActiveOnTurnEndPauseSummary uses sim-snapshotted active unit', () => {
+      const base = createBaseBattleState();
+      const calmFoe = makeUnit('seal_stele', 'foe_p23', 'front', {
+        hp: 180,
+        maxHp: 180,
+        spd: 1,
+      });
+      const dualApplySkill: SkillDef = {
+        id: 'test_r145_p23_dual_apply',
+        name: '双叠印记',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'on_turn_end',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        description: '连续两次施加印记。',
+        effects: [
+          { kind: 'apply_status', statusId: 'seal', stacks: 1, target: 'target' },
+          { kind: 'apply_status', statusId: 'seal', stacks: 1, target: 'target' },
+        ],
+      };
+      const packP23: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, dualApplySkill],
+      };
+
+      // (1) Single-read TOCTOU + 10M sparse affixes DoS guard on forced switch
+      const sparseAffixes = createTrackedSparseArrayProxy<string>(10_000_000, [
+        [0, 'affix_carved_vein'],
+      ]);
+      let scopedAffixReads = 0;
+      const benchP23 = makeUnit('seal_stele', 'bench_p23', 'back', {
+        hp: 120,
+        maxHp: 120,
+        spd: 20,
+        skillIds: [dualApplySkill.id],
+      });
+      Object.defineProperty(benchP23, 'affixes', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          if ((new Error().stack ?? '').includes('formatBenchOnTurnEndPassiveSummary')) {
+            scopedAffixReads += 1;
+            return scopedAffixReads === 1 ? sparseAffixes.proxy : [];
+          }
+          return [];
+        },
+      });
+      const forcedSparseState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [{ ...base.party.members[0]!, hp: 0 }, benchP23, base.party.members[2]!],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [calmFoe],
+          enemyIntents: [],
+        },
+      };
+      const t0 = performance.now();
+      const sparseTip =
+        projectRunStateToViewModel(forcedSparseState, { content: packP23 }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      expect(performance.now() - t0).toBeLessThan(100);
+      expect(scopedAffixReads).toBe(1);
+      expect(sparseAffixes.getTotalNumericAccesses()).toBeLessThanOrEqual(66);
+      // 1st apply_status gets +1 from affix_carved_vein (once/battle) -> 2 + 1 = +3印
+      expect(sparseTip).toContain('回末「双叠印记」(+3印)');
+
+      // (2) formatActiveOnTurnEndPauseSummary uses sim-snapshotted active unit (0 re-reads of state.party.activeIndex)
+      let activeIdxReadsInPause = 0;
+      const activeWithEot = makeUnit('ember_brazier', 'act_p23_eot', 'front', {
+        hp: 120,
+        maxHp: 120,
+        spd: 20,
+        skillIds: ['ember_stoke'],
+      });
+      const partyWithFlippingActiveIdx = {
+        ...base.party,
+        members: [activeWithEot, base.party.members[1]!, base.party.members[2]!],
+      };
+      Object.defineProperty(partyWithFlippingActiveIdx, 'activeIndex', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          if ((new Error().stack ?? '').includes('formatActiveOnTurnEndPauseSummary')) {
+            activeIdxReadsInPause += 1;
+            return 2;
+          }
+          return 0;
+        },
+      });
+      const pauseSnapState: RunState = {
+        ...base,
+        party: partyWithFlippingActiveIdx as RunState['party'],
+        battle: {
+          ...base.battle!,
+          enemies: [calmFoe],
+          enemyIntents: [],
+        },
+      };
+      const pauseSnapTip =
+        projectRunStateToViewModel(pauseSnapState, { content: CONTENT_PACK }).party[1]
+          ?.switchForecast?.tooltip ?? '';
+      expect(activeIdxReadsInPause).toBe(0);
+      expect(pauseSnapTip).toContain('离阵停回末「鼓风炽铜」');
     });
   });
 });
