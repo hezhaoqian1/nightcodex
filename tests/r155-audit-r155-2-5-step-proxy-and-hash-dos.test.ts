@@ -1231,3 +1231,189 @@ describe('[R155 R2 Red-Team Findings] 2 P0 + 3 P1 + 2 P2 regressions', () => {
     expect(() => hashValue([arr130kA, arr130kB])).toThrow(RangeError);
   });
 });
+
+describe('[R155 R4 Red-Team Findings] R3 regression closure (2 P0 + 1 P1)', () => {
+  it('[R3-P0-1] never caches frozen accessor/revocable-Proxy ContentPack across Call 1 -> revoke/arm -> Call 2 (V-1a/c/d/e)', () => {
+    const s1 = step(createFullRun(155301), { type: 'wait' }, CONTENT_PACK);
+    const battleS1 = enterRealFloor1Battle(155302);
+
+    // V-1a: Frozen revocable Proxy ContentPack (valid on Call 1, revoked before Call 2)
+    const frozenPackTarget = Object.freeze({
+      ...CONTENT_PACK,
+      relics: Object.freeze(CONTENT_PACK.relics.map((r) => Object.freeze({ ...r }))),
+    });
+    const revPack = Proxy.revocable(frozenPackTarget, {});
+    expect(() => step(s1, { type: 'wait' }, revPack.proxy)).not.toThrow();
+    revPack.revoke();
+    expect(() => step(s1, { type: 'wait' }, revPack.proxy)).not.toThrow();
+    expect(() => step(battleS1, { type: 'use_skill', skillIndex: 0 }, revPack.proxy)).not.toThrow();
+
+    // V-1c: Frozen plain ContentPack with non-configurable throwing accessor getter on relics (armed after Call 1)
+    let armRelicsThrow = false;
+    const frozenRelics = Object.freeze(CONTENT_PACK.relics.map((r) => Object.freeze({ ...r })));
+    const accessorPack: Record<string, unknown> = { ...CONTENT_PACK };
+    delete accessorPack['relics'];
+    Object.defineProperty(accessorPack, 'relics', {
+      enumerable: true,
+      configurable: false,
+      get() {
+        if (armRelicsThrow) {
+          throw new Error('armed relics getter on call 2');
+        }
+        return frozenRelics;
+      },
+    });
+    Object.freeze(accessorPack);
+    expect(() => step(s1, { type: 'wait' }, accessorPack as unknown as ContentPack)).not.toThrow();
+    armRelicsThrow = true;
+    expect(() => step(s1, { type: 'wait' }, accessorPack as unknown as ContentPack)).not.toThrow();
+    expect(() =>
+      step(battleS1, { type: 'use_skill', skillIndex: 0 }, accessorPack as unknown as ContentPack),
+    ).not.toThrow();
+
+    // V-1d: Frozen revocable Proxy on content.relics array (revoked before Call 2)
+    const revRelicsArr = Proxy.revocable(
+      Object.freeze(CONTENT_PACK.relics.map((r) => Object.freeze({ ...r }))),
+      {},
+    );
+    const packWithRevRelics = Object.freeze({
+      ...CONTENT_PACK,
+      relics: revRelicsArr.proxy,
+    });
+    expect(() => step(s1, { type: 'wait' }, packWithRevRelics)).not.toThrow();
+    revRelicsArr.revoke();
+    expect(() => step(s1, { type: 'wait' }, packWithRevRelics)).not.toThrow();
+
+    // V-1e: Frozen revocable Proxy on content.relics[0] relic element (revoked before Call 2)
+    const revRelic0 = Proxy.revocable(Object.freeze({ ...CONTENT_PACK.relics[0]! }), {});
+    const packWithRevRelic0 = Object.freeze({
+      ...CONTENT_PACK,
+      relics: Object.freeze([
+        revRelic0.proxy,
+        ...CONTENT_PACK.relics.slice(1).map((r) => Object.freeze({ ...r })),
+      ]),
+    });
+    expect(() => step(s1, { type: 'wait' }, packWithRevRelic0)).not.toThrow();
+    revRelic0.revoke();
+    expect(() => step(s1, { type: 'wait' }, packWithRevRelic0)).not.toThrow();
+  });
+
+  it('[R3-P0-2] sim-owned fast path falls through safely when pendingBattleReward / pendingShrineOffer trap revokes battle or mutates party (F-1a/b/c)', () => {
+    const baseBattle = enterRealFloor1Battle(155303);
+
+    // F-1a: pendingBattleReward getPrototypeOf trap revokes s1.battle mid-snapshot
+    {
+      const s1 = step(baseBattle, { type: 'wait' }, CONTENT_PACK);
+      const revBattle = Proxy.revocable({ ...s1.battle! }, {});
+      (s1 as unknown as { battle: unknown }).battle = revBattle.proxy;
+      (s1 as unknown as { pendingBattleReward: unknown }).pendingBattleReward = new Proxy(
+        { encounterId: 'enc_f1a', source: 'elite', relicIds: [CONTENT_PACK.relics[0]!.id] },
+        {
+          getPrototypeOf(target) {
+            revBattle.revoke();
+            return Reflect.getPrototypeOf(target);
+          },
+        },
+      );
+      let out!: RunState;
+      expect(() => {
+        out = step(s1, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      }).not.toThrow();
+      expect(() => stateHash(out)).not.toThrow();
+    }
+
+    // F-1b: pendingBattleReward getPrototypeOf trap overwrites s1.party = null
+    {
+      const s1 = step(baseBattle, { type: 'wait' }, CONTENT_PACK);
+      (s1 as unknown as { pendingBattleReward: unknown }).pendingBattleReward = new Proxy(
+        { encounterId: 'enc_f1b', source: 'elite', relicIds: [CONTENT_PACK.relics[0]!.id] },
+        {
+          getPrototypeOf(target) {
+            (s1 as unknown as { party: unknown }).party = null;
+            return Reflect.getPrototypeOf(target);
+          },
+        },
+      );
+      let out!: RunState;
+      expect(() => {
+        out = step(s1, { type: 'wait' }, CONTENT_PACK);
+      }).not.toThrow();
+      expect(() => stateHash(out)).not.toThrow();
+    }
+
+    // F-1c: pendingShrineOffer getPrototypeOf trap overwrites s1.party = revokedProxy
+    {
+      const s1 = step(baseBattle, { type: 'wait' }, CONTENT_PACK);
+      const revParty = makeRevokedProxy({ ...s1.party });
+      (s1 as unknown as { pendingShrineOffer: unknown }).pendingShrineOffer = new Proxy(
+        { shrineId: 'shrine_f1c', relicIds: [CONTENT_PACK.relics[0]!.id] },
+        {
+          getPrototypeOf(target) {
+            (s1 as unknown as { party: unknown }).party = revParty;
+            return Reflect.getPrototypeOf(target);
+          },
+        },
+      );
+      let out!: RunState;
+      expect(() => {
+        out = step(s1, { type: 'wait' }, CONTENT_PACK);
+      }).not.toThrow();
+      expect(() => stateHash(out)).not.toThrow();
+    }
+  });
+
+  it('[R3-P1-1] re-entrant step() and hostile dungeon.playerPos getter mutating party.members[0].hp = NaN never bypass sanitizeStepOutput (R-1/S-1)', () => {
+    const cleanSim = step(createFullRun(155304), { type: 'wait' }, CONTENT_PACK);
+
+    // S-1: Hostile dungeon.playerPos getter mutates party.members[0].hp = NaN mid-step on sim-owned s1
+    {
+      const s1 = step(createFullRun(155305), { type: 'wait' }, CONTENT_PACK);
+      const origDungeon = s1.dungeon;
+      const poisonedDungeon = { ...origDungeon };
+      const origPos = origDungeon.playerPos;
+      Object.defineProperty(poisonedDungeon, 'playerPos', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          (s1.party.members[0] as unknown as { hp: number }).hp = Number.NaN;
+          return origPos;
+        },
+      });
+      (s1 as unknown as { dungeon: unknown }).dungeon = poisonedDungeon;
+      const out = step(s1, { type: 'move', dir: 'right' }, CONTENT_PACK);
+      expect(Number.isFinite(out.party.members[0]?.hp)).toBe(true);
+      expect(out.party.members[0]?.hp).toBe(0);
+      expect(() => stateHash(out)).not.toThrow();
+    }
+
+    // R-1: Re-entrant step(cleanSim, wait) inside a non-sim-owned state getter must not corrupt outer sanitizeStepOutput
+    {
+      const base = createFullRun(155306);
+      const outer: Record<string, unknown> = { ...base };
+      const origDungeon = base.dungeon;
+      const poisonedDungeon = { ...origDungeon };
+      const origPos = origDungeon.playerPos;
+      Object.defineProperty(poisonedDungeon, 'playerPos', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          (base.party.members[0] as unknown as { hp: number }).hp = Number.NaN;
+          return origPos;
+        },
+      });
+      outer['dungeon'] = poisonedDungeon;
+      Object.defineProperty(outer, 'reentrantTrigger', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          // Re-entrant call on a clean sim-owned state during outer snapshot!
+          step(cleanSim, { type: 'wait' }, CONTENT_PACK);
+          return 1;
+        },
+      });
+      const out = step(outer as unknown as RunState, { type: 'move', dir: 'right' }, CONTENT_PACK);
+      expect(Number.isFinite(out.party.members[0]?.hp)).toBe(true);
+      expect(() => stateHash(out)).not.toThrow();
+    }
+  });
+});
