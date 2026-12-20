@@ -372,8 +372,10 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     }
   };
 
+  let contentReadFailed = false;
   if (isNonArrayObjectSafe(content)) {
     const rawSpecies = readPropSafe(content, 'species');
+    if (rawSpecies === SAFE_PROP_READ_FAILED) contentReadFailed = true;
     const speciesLen = readBoundedArrayScanLen(rawSpecies, MAX_VISUAL_SPECIES_SCAN);
     if (speciesLen > 0) {
       const speciesArr = rawSpecies as readonly unknown[];
@@ -386,6 +388,7 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
       }
     }
     const rawSkills = readPropSafe(content, 'skills');
+    if (rawSkills === SAFE_PROP_READ_FAILED) contentReadFailed = true;
     const skillsLen = readBoundedArrayScanLen(rawSkills, MAX_VISUAL_SPECIES_SCAN);
     if (skillsLen > 0) {
       const skillsArr = rawSkills as readonly unknown[];
@@ -398,6 +401,7 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
       }
     }
     const rawAffixes = readPropSafe(content, 'affixes');
+    if (rawAffixes === SAFE_PROP_READ_FAILED) contentReadFailed = true;
     const affixesLen = readBoundedArrayScanLen(rawAffixes, MAX_VISUAL_SPECIES_SCAN);
     if (affixesLen > 0) {
       const affixesArr = rawAffixes as readonly unknown[];
@@ -410,6 +414,7 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
       }
     }
     const rawRelics = readPropSafe(content, 'relics');
+    if (rawRelics === SAFE_PROP_READ_FAILED) contentReadFailed = true;
     const relicsLen = readBoundedArrayScanLen(rawRelics, MAX_VISUAL_SPECIES_SCAN);
     if (relicsLen > 0) {
       const relicsArr = rawRelics as readonly unknown[];
@@ -466,6 +471,7 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
       }
     }
     const rawEncounters = readPropSafe(content, 'encounters');
+    if (rawEncounters === SAFE_PROP_READ_FAILED) contentReadFailed = true;
     const encLen = readBoundedArrayScanLen(rawEncounters, MAX_VISUAL_SPECIES_SCAN);
     if (encLen > 0) {
       const encArr = rawEncounters as readonly unknown[];
@@ -521,7 +527,7 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     relicTriggersById,
     synergyDefsById,
     habitatBySpecies,
-    ...(content !== undefined ? { content } : {}),
+    ...(!contentReadFailed && content !== undefined ? { content } : {}),
   };
 }
 
@@ -752,7 +758,13 @@ function getOrBuildContentIndex(content?: ContentPack): ContentIndex {
   if (!isRecord(content)) return EMPTY_CONTENT_INDEX;
   const immutableIndex = IMMUTABLE_CONTENT_INDEX_CACHE.get(content);
   if (immutableIndex !== undefined) return immutableIndex;
-  if (Object.isFrozen(content) && isDeeplyImmutableGraph(content)) {
+  let isFrozenContent = false;
+  try {
+    isFrozenContent = Object.isFrozen(content);
+  } catch {
+    isFrozenContent = false;
+  }
+  if (isFrozenContent && isDeeplyImmutableGraph(content)) {
     const index = buildContentIndex(content);
     IMMUTABLE_CONTENT_INDEX_CACHE.set(content, index);
     MUTABLE_CONTENT_INDEX_CACHE.delete(content);
@@ -35840,7 +35852,50 @@ function clampAudioMixerUnit(raw: unknown, fallback: number): number {
 }
 
 function readOwnAudioMixerField(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readOptionPropSafe(options: unknown, key: string): unknown {
+  if (options === undefined || options === null) {
+    return undefined;
+  }
+  const t = typeof options;
+  if (t !== 'object' && t !== 'function') {
+    return undefined;
+  }
+  try {
+    return (options as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function callOptionCallbackSafe(options: unknown, key: string): unknown {
+  if (options === undefined || options === null) {
+    return undefined;
+  }
+  const t = typeof options;
+  if (t !== 'object' && t !== 'function') {
+    return undefined;
+  }
+  try {
+    const fn = (options as Record<string, unknown>)[key];
+    if (typeof fn !== 'function') {
+      return undefined;
+    }
+    return (fn as (this: unknown) => unknown).call(options);
+  } catch {
+    return undefined;
+  }
+}
+
+function readContentOptionSafe(options: unknown): ContentPack | undefined {
+  const raw = readOptionPropSafe(options, 'content');
+  return isRecord(raw) ? (raw as unknown as ContentPack) : undefined;
 }
 
 function normalizeAudioMixer(mixer: AudioMixerView | undefined): AudioMixerView | undefined {
@@ -36378,33 +36433,92 @@ export function projectRunStateToViewModel(
     readonly lastBattleBossUltimatesUnleashed?: number;
   },
 ): UiViewModel {
-  const contentIndex = getOrBuildContentIndex(options?.content);
-  const audioMuted = Boolean(options?.audioMuted);
-  const normalizedAudioMixer = normalizeAudioMixer(options?.audioMixer);
+  const hasOptions = isRecord(options);
+  const contentIndex = hasOptions
+    ? getOrBuildContentIndex(readContentOptionSafe(options))
+    : EMPTY_CONTENT_INDEX;
+  const audioMuted = hasOptions ? Boolean(readOptionPropSafe(options, 'audioMuted')) : false;
+  const normalizedAudioMixer = hasOptions
+    ? normalizeAudioMixer(readOptionPropSafe(options, 'audioMixer') as AudioMixerView | undefined)
+    : undefined;
+  let selectedTargetIndex: number | undefined;
+  let meta: SettlementUnlockGoalMeta | null | undefined;
+  let lastBattleEnemies: readonly CreatureInstance[] | undefined;
+  let lastBattleWasBoss: boolean | undefined;
+  let lastBattleBossArchetypeId: BossArchetypeId | null | undefined;
+  let lastBattleEnrageStacks: number | undefined;
+  let lastBattleBossUid: string | null | undefined;
+  let lastBattleBossChargesInterrupted: number | undefined;
+  let lastBattleBossUltimatesUnleashed: number | undefined;
+  let lastBattleWasEliteTrial: boolean | undefined;
+  let lastBattleAllowFlee: boolean | undefined;
+  let lastBattleEncounterId: string | null | undefined;
+  let lastBattleTier: 'normal' | 'elite' | 'boss' | null | undefined;
+  if (hasOptions) {
+    const rawTarget = readOptionPropSafe(options, 'selectedTargetIndex');
+    if (typeof rawTarget === 'number') selectedTargetIndex = rawTarget;
+    const rawMeta = readOptionPropSafe(options, 'meta');
+    if (isRecord(rawMeta)) meta = rawMeta as unknown as SettlementUnlockGoalMeta;
+    const rawEnemies = readOptionPropSafe(options, 'lastBattleEnemies');
+    if (isSafeArray(rawEnemies)) lastBattleEnemies = rawEnemies as readonly CreatureInstance[];
+    const rawWasBoss = readOptionPropSafe(options, 'lastBattleWasBoss');
+    if (typeof rawWasBoss === 'boolean') lastBattleWasBoss = rawWasBoss;
+    const rawBossArch = readOptionPropSafe(options, 'lastBattleBossArchetypeId');
+    if (typeof rawBossArch === 'string') {
+      lastBattleBossArchetypeId = rawBossArch as BossArchetypeId;
+    } else if (rawBossArch === null) {
+      lastBattleBossArchetypeId = null;
+    }
+    const rawEnrage = readOptionPropSafe(options, 'lastBattleEnrageStacks');
+    if (typeof rawEnrage === 'number') lastBattleEnrageStacks = rawEnrage;
+    const rawBossUid = readOptionPropSafe(options, 'lastBattleBossUid');
+    if (typeof rawBossUid === 'string' || rawBossUid === null) lastBattleBossUid = rawBossUid;
+    const rawInterrupted = readOptionPropSafe(options, 'lastBattleBossChargesInterrupted');
+    if (typeof rawInterrupted === 'number') lastBattleBossChargesInterrupted = rawInterrupted;
+    const rawUnleashed = readOptionPropSafe(options, 'lastBattleBossUltimatesUnleashed');
+    if (typeof rawUnleashed === 'number') lastBattleBossUltimatesUnleashed = rawUnleashed;
+    const rawEliteTrial = readOptionPropSafe(options, 'lastBattleWasEliteTrial');
+    if (typeof rawEliteTrial === 'boolean') lastBattleWasEliteTrial = rawEliteTrial;
+    const rawAllowFlee = readOptionPropSafe(options, 'lastBattleAllowFlee');
+    if (typeof rawAllowFlee === 'boolean') lastBattleAllowFlee = rawAllowFlee;
+    const rawEncounterId = readOptionPropSafe(options, 'lastBattleEncounterId');
+    if (typeof rawEncounterId === 'string' || rawEncounterId === null) {
+      lastBattleEncounterId = rawEncounterId;
+    }
+    const rawTier = readOptionPropSafe(options, 'lastBattleTier');
+    if (
+      rawTier === 'normal' ||
+      rawTier === 'elite' ||
+      rawTier === 'boss' ||
+      rawTier === null
+    ) {
+      lastBattleTier = rawTier;
+    }
+  }
   try {
     return projectWithIndex(
       state,
       contentIndex,
       audioMuted,
-      options?.selectedTargetIndex,
+      selectedTargetIndex,
       undefined,
       undefined,
       undefined,
-      options?.meta,
-      options?.lastBattleEnemies,
+      meta,
+      lastBattleEnemies,
       false,
       normalizedAudioMixer,
-      options?.lastBattleWasBoss,
-      options?.lastBattleBossArchetypeId,
+      lastBattleWasBoss,
+      lastBattleBossArchetypeId,
       undefined,
-      options?.lastBattleEnrageStacks,
-      options?.lastBattleBossUid,
-      options?.lastBattleBossChargesInterrupted,
-      options?.lastBattleBossUltimatesUnleashed,
-      options?.lastBattleWasEliteTrial,
-      options?.lastBattleAllowFlee,
-      options?.lastBattleEncounterId,
-      options?.lastBattleTier,
+      lastBattleEnrageStacks,
+      lastBattleBossUid,
+      lastBattleBossChargesInterrupted,
+      lastBattleBossUltimatesUnleashed,
+      lastBattleWasEliteTrial,
+      lastBattleAllowFlee,
+      lastBattleEncounterId,
+      lastBattleTier,
     );
   } catch {
     return projectWithIndex(
@@ -37161,7 +37275,9 @@ export function createLiveViewModelSource(
   getState: () => RunState,
   options?: LiveAdapterOptions,
 ): UiViewModelSource {
-  let lastContentRef: ContentPack | undefined = options?.content;
+  let lastContentRef: ContentPack | undefined = isRecord(options)
+    ? readContentOptionSafe(options)
+    : undefined;
   let index = getOrBuildContentIndex(lastContentRef);
   let lastContentImmutable = isImmutableContentRef(lastContentRef);
   let lastDungeonRef: RunState['dungeon'] | null = null;
@@ -37245,17 +37361,25 @@ export function createLiveViewModelSource(
   return Object.freeze({
     mode: 'live' as const,
     getSnapshot(): UiViewModel {
-      const rawState = getState();
-      const rawPhaseRead = isNonArrayObjectSafe(rawState)
-        ? readPropSafe(rawState, 'phase')
-        : SAFE_PROP_READ_FAILED;
-      const state: RunState =
-        rawPhaseRead !== SAFE_PROP_READ_FAILED
-          ? (rawState as unknown as RunState)
-          : EMPTY_FALLBACK_RUN_STATE;
-      const currentContent = options?.content;
-      const audioMuted = Boolean(options?.getAudioMuted?.());
-      const rawAudioMixer = options?.getAudioMixer?.();
+      let rawState: unknown;
+      let getStateFailed = false;
+      if (typeof getState === 'function') {
+        try {
+          rawState = getState();
+        } catch {
+          getStateFailed = true;
+        }
+      } else {
+        getStateFailed = true;
+      }
+      const hasOptions = isRecord(options);
+      const currentContent = hasOptions ? readContentOptionSafe(options) : undefined;
+      const audioMuted = hasOptions
+        ? Boolean(callOptionCallbackSafe(options, 'getAudioMuted'))
+        : false;
+      const rawAudioMixer = hasOptions
+        ? callOptionCallbackSafe(options, 'getAudioMixer')
+        : undefined;
       const hasAudioMixer = isRecord(rawAudioMixer);
       const rawAudioMixerRec = hasAudioMixer
         ? (rawAudioMixer as unknown as Record<string, unknown>)
@@ -37281,17 +37405,48 @@ export function createLiveViewModelSource(
               DEFAULT_AUDIO_MIXER_AMBIENCE,
             )
           : 0;
+      const rawPhaseRead =
+        !getStateFailed && isNonArrayObjectSafe(rawState)
+          ? readPropSafe(rawState, 'phase')
+          : SAFE_PROP_READ_FAILED;
+      if (rawPhaseRead === SAFE_PROP_READ_FAILED) {
+        const fallbackIndex =
+          Object.is(currentContent, lastContentRef) && lastContentImmutable
+            ? index
+            : getOrBuildContentIndex(currentContent);
+        return projectWithIndex(
+          EMPTY_FALLBACK_RUN_STATE,
+          fallbackIndex,
+          audioMuted,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          hasAudioMixer
+            ? {
+                masterVolume: nextMasterVolume,
+                sfxVolume: nextSfxVolume,
+                ambienceVolume: nextAmbienceVolume,
+              }
+            : undefined,
+        );
+      }
+      const state: RunState = rawState as unknown as RunState;
       const sameAudioMixer = hasAudioMixer
         ? lastVmAudioMixer !== undefined &&
           Object.is(nextMasterVolume, lastVmAudioMixer.masterVolume) &&
           Object.is(nextSfxVolume, lastVmAudioMixer.sfxVolume) &&
           Object.is(nextAmbienceVolume, lastVmAudioMixer.ambienceVolume)
         : lastVmAudioMixer === undefined;
-      const rawSelectedTargetIndex = options?.getSelectedTargetIndex?.();
-      const statePhase: RunState['phase'] =
-        rawPhaseRead !== SAFE_PROP_READ_FAILED
-          ? (rawPhaseRead as RunState['phase'])
-          : EMPTY_FALLBACK_RUN_STATE.phase;
+      const rawSelectedTargetCandidate = hasOptions
+        ? callOptionCallbackSafe(options, 'getSelectedTargetIndex')
+        : undefined;
+      const rawSelectedTargetIndex =
+        typeof rawSelectedTargetCandidate === 'number' ? rawSelectedTargetCandidate : undefined;
+      const statePhase: RunState['phase'] = rawPhaseRead as RunState['phase'];
       const rawSeedRead = readPropSafe(state, 'seed');
       const rawSeed = rawSeedRead === SAFE_PROP_READ_FAILED ? 0 : (rawSeedRead as number);
       const rawFloorRead = readPropSafe(state, 'floor');
@@ -37300,7 +37455,11 @@ export function createLiveViewModelSource(
       const hasBattleRecord = isNonArrayObjectSafe(rawBattleRead);
       const rawBattle = hasBattleRecord ? (rawBattleRead as unknown as BattleState) : null;
       const isTerminalPhase = statePhase === 'gameover' || statePhase === 'victory';
-      const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
+      const rawMetaCandidate =
+        isTerminalPhase && hasOptions ? callOptionCallbackSafe(options, 'getMetaProgress') : null;
+      const currentMeta: SettlementUnlockGoalMeta | null = isRecord(rawMetaCandidate)
+        ? (rawMetaCandidate as unknown as SettlementUnlockGoalMeta)
+        : null;
       let tickEventsSnap: BoundedLastEventsSnapshot | null = null;
       const ensureTickEventsSnapshot = (): BoundedLastEventsSnapshot => {
         if (tickEventsSnap === null) {
