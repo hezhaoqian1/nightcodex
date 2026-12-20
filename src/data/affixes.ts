@@ -981,10 +981,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_soft_flame',
     name: '柔焰',
     rarity: 'common',
-    statMods: { hp: 2, atk: -2, def: 1, spd: 1 },
+    statMods: { hp: 2, atk: -2, def: 2, spd: 1 },
     bonusTag: 'bond',
     description:
-      '柔焰敛锋护甲轻灵，最大气血 +2、防御 +1、速度 +1，攻击 -2；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
+      '柔焰敛锋护甲轻灵，最大气血 +2、防御 +2、速度 +1，攻击 -2；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
   },
   {
     id: 'affix_deep_loam',
@@ -1022,12 +1022,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_stele_moss',
     name: '碑苔',
     rarity: 'uncommon',
-    statMods: { hp: 8, atk: -3, def: 4, spd: -1 },
+    statMods: { hp: 7, atk: -3, def: 5, spd: -1 },
     statPctMods: { hp: 0.06, atk: -0.06 },
     bonusStatus: 'seal',
     bonusTag: 'seal',
     description:
-      '残碑老苔重甲落印，最大气血 +8 且 +6%、防御 +4，攻击 -3 且 -6%、速度 -1；每战首次施加「印记」额外 +1 层。',
+      '残碑老苔重甲落印，最大气血 +7 且 +6%、防御 +5，攻击 -3 且 -6%、速度 -1；每战首次施加「印记」额外 +1 层。',
   },
   {
     id: 'affix_wind_chime',
@@ -1128,12 +1128,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_brine_vein',
     name: '卤脉',
     rarity: 'uncommon',
-    statMods: { hp: 10, atk: -2, def: 3, spd: -1 },
+    statMods: { hp: 8, atk: -3, def: 3, spd: -1 },
     statPctMods: { hp: 0.06, atk: -0.06 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
     description:
-      '苦卤凝脉厚血固防，最大气血 +10 且 +6%、防御 +3，攻击 -2 且 -6%、速度 -1；每战首次施加「腐蚀」额外 +1 层。',
+      '苦卤凝脉厚血固防，最大气血 +8 且 +6%、防御 +3，攻击 -3 且 -6%、速度 -1；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_rune_edge',
@@ -1376,10 +1376,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_zinc_stride',
     name: '铅步',
     rarity: 'common',
-    statMods: { hp: -2, atk: 3, def: 3, spd: -1 },
+    statMods: { hp: -4, atk: 3, def: 3, spd: -1 },
     bonusTag: 'bruiser',
     description:
-      '铅步沉身稳守强击，攻击 +3、防御 +3，最大气血 -2、速度 -1。',
+      '铅步沉身稳守强击，攻击 +3、防御 +3，最大气血 -4、速度 -1。',
   },
   {
     id: 'affix_zinc_brine',
@@ -1440,12 +1440,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_zephyr_shroud',
     name: '巽帷',
     rarity: 'rare',
-    statMods: { hp: 13, atk: -2, def: 4, spd: -2 },
+    statMods: { hp: 11, atk: -2, def: 4, spd: -2 },
     statPctMods: { hp: 0.06, def: 0.08, atk: -0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'warden',
     description:
-      '巽帷沉阵厚血铁御，最大气血 +13 且 +6%、防御 +4 且 +8%，攻击 -2 且 -6%、速度 -2；每战首次施加「虚弱」额外 +1 层。',
+      '巽帷沉阵厚血铁御，最大气血 +11 且 +6%、防御 +4 且 +8%，攻击 -2 且 -6%、速度 -2；每战首次施加「虚弱」额外 +1 层。',
   },
   {
     id: 'affix_zither_pin',
