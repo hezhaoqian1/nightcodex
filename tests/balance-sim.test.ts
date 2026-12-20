@@ -3550,7 +3550,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(brazierW, `Rare ember_brazier (${String(brazierW)}) must beat Uncommon ember_forge (${String(forgeW)})`).toBeGreaterThan(forgeW);
     expect(kilnW, `Rare ember_kiln (${String(kilnW)}) must beat Uncommon ember_forge (${String(forgeW)})`).toBeGreaterThan(forgeW);
 
-    // Ship #8 (144 affixes) shifts N=6000 PRNG stream on 80001; N=12000 preserves exact seedStart=80001 & strict >= (2533 >= 2518)
+    // Ship #8 (144 affixes) shifts N=6000 PRNG stream on 80001; N=12000 preserves exact seedStart=80001 & strict >=
     const scriptW = countRuns(['seal_script', 'seal_ink', 'seal_lacquer'], undefined, 80001, 12000);
     const inscribeW = countRuns(['seal_inscribe', 'seal_ink', 'seal_lacquer'], undefined, 80001, 12000);
     expect(scriptW, `Rare seal_script (${String(scriptW)}) must >= Uncommon seal_inscribe (${String(inscribeW)})`).toBeGreaterThanOrEqual(inscribeW);
@@ -5101,7 +5101,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       'R24 F3 relic_copper_gong must strictly beat baseline on 2-charge tank squad',
     ).toBeGreaterThan(cw(540001, 2000, { startingSpeciesIds: chargeTank24 }));
 
-    // Ship #8 (144 affixes) shifts single-window 430001 tail; pooled N=16000 (430001 + 500001) preserves strict >= (4057 >= 3911)
+    // Ship #8 (144 affixes) shifts single-window 430001 tail; pooled N=16000 (430001 + 500001) preserves strict >=
     const mirror43 = cw(430001, 8000, { startingRelicIds: ['relic_stone_mirror'] }) + cw(500001, 8000, { startingRelicIds: ['relic_stone_mirror'] });
     const gauze43 = cw(430001, 8000, { startingRelicIds: ['relic_gauze_cloak'] }) + cw(500001, 8000, { startingRelicIds: ['relic_gauze_cloak'] });
     expect(gauze43, `R23 P1-1 Uncommon gauze_cloak (${String(gauze43)}) >= Common stone_mirror (${String(mirror43)}) on pooled 430001+500001`).toBeGreaterThanOrEqual(mirror43);
@@ -5200,7 +5200,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         }
       }
 
-      // 3. Strict 4-clan rarity ladders (Common <= Uncommon < Rare) across all 12 Batch 7A species (N=4000 OOS 70001..74000; seal N=40000 denoises 144-affix stream while preserving exact seedStart & strict >=)
+      // 3. Strict 4-clan rarity ladders (Common <= Uncommon < Rare) across all 12 Batch 7A species (N=4000 OOS 70001..74000; seal N=16000 denoises 144-affix stream while preserving exact seedStart & strict >=)
       const cw = (sq: readonly [string, string, string], runs = 4000): number =>
         getCachedCanonicalWins(sq, undefined, 70001, runs);
       const ladders: readonly {
@@ -6929,6 +6929,44 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(evalAf('affix_zither_echo', 98001, 800, echoSq)).toBeGreaterThan(evalAf(null, 98001, 800, echoSq));
     }
   }, 240_000);
+
+  it('[R109 SHIP8-F1/F2] eliminates ember_clay basic-attack heal stall (enc_f23_clay_sheng F2/F3 timeout <= 2.5% on 160k OOS) and lifts Uncommon affix_pungent_fume > Common affix_heavy_claw on unseen 500001 & 910001 (N=10k each)', () => {
+    // 1. [R109 SHIP8-F1] Zero repeatable heal on 0-cost basic attack ember_knead & enc_f23_clay_sheng F2/F3 30-turn timeout <= 2.5% (reuses cached 160k 90001..250000)
+    const knead = CODEX_DATASET.skills.find((s) => s.id === 'ember_knead')!;
+    expect(
+      knead.effects.some((e) => e.kind === 'heal'),
+      '[R109 SHIP8-F1] 0-cost/0-CD basic attack ember_knead must not grant repeatable heal stall',
+    ).toBe(false);
+    const encStats = getSeed90001PrefixEncounterStats(160_000);
+    for (const f of [2, 3] as const) {
+      const st = encStats.get(`F${String(f)}:enc_f23_clay_sheng`);
+      expect(st, `[R109 SHIP8-F1] F${String(f)}:enc_f23_clay_sheng must be fought across 160k OOS`).toBeDefined();
+      expect(st!.losses, `[R109 SHIP8-F1] F${String(f)}:enc_f23_clay_sheng must remain non-freebie (>0 losses)`).toBeGreaterThan(0);
+      expect(
+        st!.to30 / st!.fights,
+        `[R109 SHIP8-F1] F${String(f)}:enc_f23_clay_sheng 30-turn timeout ${(st!.to30 / st!.fights * 100).toFixed(2)}% must stay <= 2.5%`,
+      ).toBeLessThanOrEqual(0.025);
+    }
+
+    // 2. [R109 SHIP8-F2] Uncommon affix_pungent_fume strictly beats Common affix_heavy_claw on BOTH unseen 500001 & 910001 (N=10,000 each)
+    const byId = new Map(CODEX_DATASET.affixes.map((a) => [a.id, a]));
+    const evalAf = (id: string, seedStart: number, runs: number): number => {
+      const ds = { ...CODEX_DATASET, affixes: [byId.get(id)!] };
+      let wins = 0;
+      for (let i = 0; i < runs; i += 1) {
+        if (simulateRun(ds, seedStart + i, { maxFloor: 5 }).cleared) wins += 1;
+      }
+      return wins;
+    };
+    for (const seedStart of [500001, 910001] as const) {
+      const hc = evalAf('affix_heavy_claw', seedStart, 10_000);
+      const pf = evalAf('affix_pungent_fume', seedStart, 10_000);
+      expect(
+        pf,
+        `[R109 SHIP8-F2] Uncommon affix_pungent_fume (${String(pf)}/10000) must beat Common affix_heavy_claw (${String(hc)}/10000) on unseen ${String(seedStart)}`,
+      ).toBeGreaterThan(hc);
+    }
+  }, 120_000);
 
   it('[R72 F1] proves Common relic_stone_girdle is strictly net-positive across 3 dedicated Seal charge_lock squads on OOS 500001 (N=18,000 pooled) while staying < Uncommon relic_calm_pendant', () => {
     const squads: readonly (readonly [string, string, string])[] = [

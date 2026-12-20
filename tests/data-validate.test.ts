@@ -2950,9 +2950,11 @@ describe('CodexDataset static validation', () => {
         const span = `${String(enc.floorMin)}..${String(enc.floorMax)}`;
         const expected = expectedNormalScale[span];
         expect(expected, `${enc.id} span ${span}`).toBeDefined();
-        if (expected !== undefined) {
-          expect(front.levelScale, `${enc.id} front scale`).toBe(expected[0]);
-          expect(back.levelScale, `${enc.id} back scale`).toBe(expected[1]);
+        // [R109 SHIP8-F1] enc_f23_clay_sheng trims dual shield+heal stall to 0.47/0.35 (preserving R10 F1<=F2 0.47 monotonic floor while capping 30-turn timeout <= 2.5%)
+        const expectedPair = enc.id === 'enc_f23_clay_sheng' ? ([0.47, 0.35] as const) : expected;
+        if (expectedPair !== undefined) {
+          expect(front.levelScale, `${enc.id} front scale`).toBe(expectedPair[0]);
+          expect(back.levelScale, `${enc.id} back scale`).toBe(expectedPair[1]);
         }
         expect(front.extraShield ?? 0, `${enc.id} front extraShield <= 4`).toBeLessThanOrEqual(4);
         expect(back.extraShield ?? 0, `${enc.id} back extraShield === 0`).toBe(0);

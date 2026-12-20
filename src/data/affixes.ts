@@ -1000,12 +1000,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_pungent_fume',
     name: '辛瘴',
     rarity: 'uncommon',
-    statMods: { hp: 2, atk: 1, def: -2, spd: 3 },
+    statMods: { hp: 5, atk: 1, def: -2, spd: 3 },
     statPctMods: { atk: 0.06 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
     description:
-      '辛烈毒瘴疾攻侵骨，最大气血 +2、攻击 +1 且 +6%、速度 +3，防御 -2；每战首次施加「腐蚀」额外 +1 层。',
+      '辛烈毒瘴疾攻侵骨，最大气血 +5、攻击 +1 且 +6%、速度 +3，防御 -2；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_kiln_ash',
@@ -1334,12 +1334,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_yoke_pin',
     name: '轭簪',
     rarity: 'rare',
-    statMods: { hp: 8, atk: -4, def: 5, spd: -1 },
+    statMods: { hp: 10, atk: -4, def: 5, spd: -1 },
     statPctMods: { hp: 0.08, def: 0.08 },
     bonusStatus: 'charge_lock',
     bonusTag: 'controller',
     description:
-      '轭簪锁窍厚血铁御，最大气血 +8 且 +8%、防御 +5 且 +8%，攻击 -4、速度 -1；每战首次施加「封能」额外 +1 层。',
+      '轭簪锁窍厚血铁御，最大气血 +10 且 +8%、防御 +5 且 +8%，攻击 -4、速度 -1；每战首次施加「封能」额外 +1 层。',
   },
 
   // =========================================================================
