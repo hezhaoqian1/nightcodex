@@ -1121,11 +1121,11 @@ function cloneBoundedSummarySpeciesIds(value: unknown): readonly string[] {
   const out: string[] = [];
   for (let i = 0; i < len; i += 1) {
     const item = safeReadOwnIndex(list, i);
-    if (item === INDEX_READ_FAILED) {
+    if (item === INDEX_READ_FAILED || typeof item !== 'string') {
       out.push('');
       continue;
     }
-    out.push(item as string);
+    out.push(item);
   }
   return out;
 }

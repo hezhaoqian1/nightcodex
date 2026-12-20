@@ -1385,7 +1385,8 @@ function cloneCodexSnapshotCanonical(
         for (let j = 0; j < affixLen; j += 1) {
           try {
             if (Object.prototype.hasOwnProperty.call(list, j)) {
-              copiedAffixes.push(list[j] as string);
+              const rawAffix = list[j];
+              copiedAffixes.push(typeof rawAffix === 'string' ? rawAffix : '');
             }
           } catch {
             copiedAffixes.push('');
@@ -1395,10 +1396,17 @@ function cloneCodexSnapshotCanonical(
         copiedAffixes.push('');
       }
       copiedAffixes.sort(compareCodeUnits);
+      const rawSpeciesId = safeReadProp(entry, 'speciesId');
+      const rawSeenCount = safeReadProp(entry, 'seenCount');
+      const rawPactedCount = safeReadProp(entry, 'pactedCount');
       const cleanEntry: CodexEntry = {
-        speciesId: safeReadProp(entry, 'speciesId') as string,
-        seenCount: safeReadProp(entry, 'seenCount') as number,
-        pactedCount: safeReadProp(entry, 'pactedCount') as number,
+        speciesId: typeof rawSpeciesId === 'string' ? rawSpeciesId : '',
+        seenCount:
+          typeof rawSeenCount === 'number' && Number.isFinite(rawSeenCount) ? rawSeenCount : -1,
+        pactedCount:
+          typeof rawPactedCount === 'number' && Number.isFinite(rawPactedCount)
+            ? rawPactedCount
+            : -1,
         discoveredAffixes: copiedAffixes,
       };
       entries[key] = cleanEntry;
@@ -1546,7 +1554,8 @@ export function normalizeValidatedMetaProgress(
     for (let i = 0; i < unlockedRelicsLen; i += 1) {
       try {
         if (Object.prototype.hasOwnProperty.call(list, i)) {
-          unlockedRelicIds.push(list[i] as string);
+          const rawRelic = list[i];
+          unlockedRelicIds.push(typeof rawRelic === 'string' ? rawRelic : '');
         }
       } catch {
         unlockedRelicIds.push('');

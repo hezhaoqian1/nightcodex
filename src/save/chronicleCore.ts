@@ -26,7 +26,8 @@ export const MAX_SAFE_JSON_SCAN_DEPTH = 32 as const;
 export const MAX_SAFE_META_ARRAY_SCAN = 4096 as const;
 export const MAX_SAFE_ID_LIST_SCAN = 1024 as const;
 const MAX_SAFE_UNSAFE_KEY_ARRAY_LEN = 65536 as const;
-const MAX_SAFE_UNSAFE_KEY_NODES = 65536 as const;
+const MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS = 8192 as const;
+const MAX_SAFE_UNSAFE_KEY_NODES = 200_000 as const;
 const MAX_SAFE_META_SNAPSHOT_NODES = 200_000 as const;
 const MAX_SAFE_META_SNAPSHOT_STRING_LEN = 524_288 as const;
 
@@ -283,8 +284,11 @@ function scanUnsafeOwnKey(
     ) {
       return -1;
     }
-    Object.getPrototypeOf(obj);
+    const proto: unknown = Object.getPrototypeOf(obj);
     isArr = Array.isArray(obj);
+    if (isArr && proto !== Array.prototype) {
+      return -1;
+    }
   } catch {
     return -1;
   }
@@ -300,7 +304,11 @@ function scanUnsafeOwnKey(
   } catch {
     return -1;
   }
-  if (names.length > MAX_SAFE_UNSAFE_KEY_NODES) {
+  if (!isArr && names.length > MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS) {
+    return -1;
+  }
+  budget.nodes += names.length;
+  if (budget.nodes > MAX_SAFE_UNSAFE_KEY_NODES) {
     return -1;
   }
   ancestors.add(obj);
@@ -408,6 +416,9 @@ function snapshotPlainMetaNode(
       return { ok: false };
     }
     isArr = Array.isArray(obj);
+    if (isArr && Object.getPrototypeOf(obj) !== Array.prototype) {
+      return { ok: false };
+    }
   } catch {
     return { ok: false };
   }
@@ -862,11 +873,11 @@ function cloneBoundedChronicleIdArray(value: unknown, maxLen: number): readonly 
   const out: string[] = [];
   for (let i = 0; i < len; i += 1) {
     const item = safeReadOwnIndex(list, i);
-    if (item === READ_FAILED) {
+    if (item === READ_FAILED || typeof item !== 'string') {
       out.push('');
       continue;
     }
-    out.push(item as string);
+    out.push(item);
   }
   return out;
 }

@@ -16300,6 +16300,9 @@ function snapshotPlainRunValue(
       return { ok: false };
     }
     isArr = Array.isArray(obj);
+    if (isArr && Object.getPrototypeOf(obj) !== Array.prototype) {
+      return { ok: false };
+    }
   } catch {
     return { ok: false };
   }
@@ -16338,13 +16341,27 @@ function snapshotPlainRunValue(
     try {
       const out = new Array<unknown>(len);
       for (let i = 0; i < len; i += 1) {
+        let desc: PropertyDescriptor | undefined;
+        try {
+          desc = Object.getOwnPropertyDescriptor(obj, i);
+        } catch {
+          return { ok: false };
+        }
+        if (
+          desc === undefined ||
+          desc.get !== undefined ||
+          desc.set !== undefined ||
+          desc.enumerable !== true
+        ) {
+          return { ok: false };
+        }
         let elem: unknown;
         try {
-          if (!Object.prototype.hasOwnProperty.call(obj, i)) {
-            return { ok: false };
-          }
           elem = (obj as readonly unknown[])[i];
         } catch {
+          return { ok: false };
+        }
+        if (!Object.is(elem, desc.value)) {
           return { ok: false };
         }
         const snap = snapshotPlainRunValue(elem, depth + 1, ancestors, budget);
@@ -16388,13 +16405,20 @@ function snapshotPlainRunValue(
       } catch {
         return { ok: false };
       }
-      if (desc === undefined || desc.enumerable !== true) {
+      if (
+        desc === undefined ||
+        desc.enumerable !== true ||
+        (desc.set !== undefined && desc.get === undefined)
+      ) {
         return { ok: false };
       }
       let propVal: unknown;
       try {
         propVal = (obj as Record<string, unknown>)[key];
       } catch {
+        return { ok: false };
+      }
+      if (desc.get === undefined && desc.set === undefined && !Object.is(propVal, desc.value)) {
         return { ok: false };
       }
       if (propVal === undefined) {
