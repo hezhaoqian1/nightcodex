@@ -14,6 +14,31 @@ const SALT_3 = 0x3c;
 
 const MAX_HASH_ARRAY_LENGTH = 1_000_000;
 const MAX_HASH_DEPTH = 512;
+const MAX_HASH_NODES = 250_000;
+const MAX_SPARSE_SCAN_BUDGET = 4_000_000;
+const SPARSE_ARRAY_MIN_LENGTH = 4096;
+const MAX_INLINE_REPLAY_WORK = 16;
+const MAX_INLINE_REPLAYS = 4;
+const MEMOIZED_REF_WORK = MAX_INLINE_REPLAY_WORK + 1;
+
+const HAS_OWN = Object.prototype.hasOwnProperty;
+
+interface SeenHashNode {
+  height: number;
+  work: number;
+  inlineReplays: number;
+  subHash: string | null;
+}
+
+interface HashContext {
+  readonly ancestors: Set<object>;
+  readonly seen: Map<object, SeenHashNode>;
+  totalWork: number;
+  sparseScanWork: number;
+  lastHeight: number;
+  lastWork: number;
+  lastSubHash: string | null;
+}
 
 function fmix32(value: number): number {
   let h = value >>> 0;
@@ -73,44 +98,246 @@ function compareCodeUnits(a: string, b: string): number {
   return 0;
 }
 
+function compareNumbers(a: number, b: number): number {
+  return a - b;
+}
+
 function describeNonPlainObject(value: object): string {
   const ctor = (value as { readonly constructor?: { readonly name?: unknown } }).constructor;
   return typeof ctor?.name === 'string' && ctor.name.length > 0 ? ctor.name : 'Object';
 }
 
+function consumeWork(ctx: HashContext, amount: number): void {
+  ctx.totalWork += amount;
+  if (ctx.totalWork > MAX_HASH_NODES) {
+    throw new RangeError(
+      `stateHash total node count exceeds limit (${String(MAX_HASH_NODES)})`,
+    );
+  }
+}
+
+function parseCanonicalArrayIndex(key: string, len: number): number {
+  const keyLen = key.length;
+  if (keyLen === 0 || keyLen > 10) {
+    return -1;
+  }
+  const first = key.charCodeAt(0);
+  if (first < 48 || first > 57) {
+    return -1;
+  }
+  if (keyLen > 1 && first === 48) {
+    return -1;
+  }
+  let value = first - 48;
+  for (let i = 1; i < keyLen; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return -1;
+    }
+    value = value * 10 + (code - 48);
+  }
+  return value < len ? value : -1;
+}
+
+function isProbablySparseArray(arr: readonly unknown[], len: number): boolean {
+  return (
+    !HAS_OWN.call(arr, 0) ||
+    !HAS_OWN.call(arr, 1) ||
+    !HAS_OWN.call(arr, len - 1) ||
+    !HAS_OWN.call(arr, len - 2) ||
+    !HAS_OWN.call(arr, len >>> 1) ||
+    !HAS_OWN.call(arr, len >>> 2) ||
+    !HAS_OWN.call(arr, (len * 3) >>> 2)
+  );
+}
+
+function feedObjectCanonical(
+  value: object,
+  hasher: QuadFnv1a32,
+  ctx: HashContext,
+  depth: number,
+): void {
+  consumeWork(ctx, 1);
+  ctx.ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const len: unknown = value.length;
+      if (
+        typeof len !== 'number' ||
+        !Number.isSafeInteger(len) ||
+        len < 0 ||
+        len > MAX_HASH_ARRAY_LENGTH
+      ) {
+        throw new RangeError(
+          `stateHash array length exceeds limit (${String(MAX_HASH_ARRAY_LENGTH)}): ${typeof len === 'number' ? String(len) : typeof len}`,
+        );
+      }
+
+      if (len > SPARSE_ARRAY_MIN_LENGTH && isProbablySparseArray(value, len)) {
+        ctx.sparseScanWork += len;
+        if (ctx.sparseScanWork > MAX_SPARSE_SCAN_BUDGET) {
+          throw new RangeError(
+            `stateHash sparse array scan budget exceeds limit (${String(MAX_SPARSE_SCAN_BUDGET)})`,
+          );
+        }
+        const rawKeys = Reflect.ownKeys(value);
+        if (ctx.totalWork + rawKeys.length > MAX_HASH_NODES) {
+          throw new RangeError(
+            `stateHash total node count exceeds limit (${String(MAX_HASH_NODES)})`,
+          );
+        }
+        const indices: number[] = [];
+        for (let i = 0; i < rawKeys.length; i += 1) {
+          const rawKey = rawKeys[i];
+          if (typeof rawKey === 'string') {
+            const idx = parseCanonicalArrayIndex(rawKey, len);
+            if (idx >= 0) {
+              indices.push(idx);
+            }
+          }
+        }
+        indices.sort(compareNumbers);
+        const sparseHasher = new QuadFnv1a32();
+        sparseHasher.updateAscii(`AS${String(len)}[`);
+        let maxChildHeight = -1;
+        for (let i = 0; i < indices.length; i += 1) {
+          const idx = indices[i]!;
+          const elem = value[idx];
+          if (elem !== undefined) {
+            sparseHasher.updateAscii(`${String(idx)}:`);
+            feedCanonical(elem, sparseHasher, ctx, depth + 1);
+            sparseHasher.updateAscii(',');
+            if (ctx.lastHeight > maxChildHeight) {
+              maxChildHeight = ctx.lastHeight;
+            }
+          } else {
+            consumeWork(ctx, 1);
+          }
+        }
+        sparseHasher.updateAscii(']');
+        const sparseDigest = sparseHasher.digestHex();
+        hasher.updateAscii(`R${sparseDigest};`);
+        ctx.lastHeight = maxChildHeight + 1;
+        ctx.lastWork = MEMOIZED_REF_WORK;
+        ctx.lastSubHash = sparseDigest;
+        return;
+      }
+
+      hasher.updateAscii(`A${String(len)}[`);
+      let maxChildHeight = -1;
+      let work = 1;
+      for (let i = 0; i < len; i += 1) {
+        feedCanonical(value[i], hasher, ctx, depth + 1);
+        hasher.updateAscii(',');
+        if (ctx.lastHeight > maxChildHeight) {
+          maxChildHeight = ctx.lastHeight;
+        }
+        work += ctx.lastWork;
+        if (work > MAX_HASH_NODES) {
+          work = MAX_HASH_NODES + 1;
+        }
+      }
+      hasher.updateAscii(']');
+      ctx.lastHeight = maxChildHeight + 1;
+      ctx.lastWork = work;
+      ctx.lastSubHash = null;
+      return;
+    }
+
+    const record = value as Record<string, unknown>;
+    const rawKeys = Object.keys(record).sort(compareCodeUnits);
+    if (ctx.totalWork + rawKeys.length > MAX_HASH_NODES) {
+      throw new RangeError(
+        `stateHash total node count exceeds limit (${String(MAX_HASH_NODES)})`,
+      );
+    }
+    const entries: [string, unknown][] = [];
+    for (const key of rawKeys) {
+      const propValue = record[key];
+      if (propValue !== undefined) {
+        entries.push([key, propValue]);
+      }
+    }
+    if (rawKeys.length > entries.length) {
+      consumeWork(ctx, rawKeys.length - entries.length);
+    }
+    hasher.updateAscii(`O${String(entries.length)}{`);
+    let maxChildHeight = -1;
+    let work = 1 + (rawKeys.length - entries.length);
+    for (const [key, propValue] of entries) {
+      hasher.updateAscii(`K${String(key.length)}:`);
+      hasher.updateUtf16(key);
+      hasher.updateAscii('=');
+      feedCanonical(propValue, hasher, ctx, depth + 1);
+      hasher.updateAscii(',');
+      if (ctx.lastHeight > maxChildHeight) {
+        maxChildHeight = ctx.lastHeight;
+      }
+      work += ctx.lastWork;
+      if (work > MAX_HASH_NODES) {
+        work = MAX_HASH_NODES + 1;
+      }
+    }
+    hasher.updateAscii('}');
+    ctx.lastHeight = maxChildHeight + 1;
+    ctx.lastWork = work;
+    ctx.lastSubHash = null;
+  } finally {
+    ctx.ancestors.delete(value);
+  }
+}
+
 function feedCanonical(
   value: unknown,
   hasher: QuadFnv1a32,
-  ancestors: Set<object>,
+  ctx: HashContext,
   depth: number,
 ): void {
   if (value === null) {
+    consumeWork(ctx, 1);
     hasher.updateAscii('N;');
+    ctx.lastHeight = -1;
+    ctx.lastWork = 1;
     return;
   }
 
   switch (typeof value) {
     case 'undefined':
+      consumeWork(ctx, 1);
       hasher.updateAscii('U;');
+      ctx.lastHeight = -1;
+      ctx.lastWork = 1;
       return;
     case 'boolean':
+      consumeWork(ctx, 1);
       hasher.updateAscii(value ? 'B1;' : 'B0;');
+      ctx.lastHeight = -1;
+      ctx.lastWork = 1;
       return;
     case 'number': {
+      consumeWork(ctx, 1);
       if (!Number.isFinite(value)) {
         throw new RangeError(`stateHash cannot hash non-finite number: ${String(value)}`);
       }
       const normalized = Object.is(value, -0) ? 0 : value;
       hasher.updateAscii(`D${String(normalized)};`);
+      ctx.lastHeight = -1;
+      ctx.lastWork = 1;
       return;
     }
     case 'bigint':
+      consumeWork(ctx, 1);
       hasher.updateAscii(`I${value.toString(10)};`);
+      ctx.lastHeight = -1;
+      ctx.lastWork = 1;
       return;
     case 'string':
+      consumeWork(ctx, 1);
       hasher.updateAscii(`S${String(value.length)}:`);
       hasher.updateUtf16(value);
       hasher.updateAscii(';');
+      ctx.lastHeight = -1;
+      ctx.lastWork = 1;
       return;
     case 'object': {
       if (!Array.isArray(value)) {
@@ -129,7 +356,7 @@ function feedCanonical(
           );
         }
       }
-      if (ancestors.has(value)) {
+      if (ctx.ancestors.has(value)) {
         throw new TypeError('stateHash encountered a circular reference');
       }
       if (depth >= MAX_HASH_DEPTH) {
@@ -137,51 +364,47 @@ function feedCanonical(
           `stateHash nesting depth exceeds limit (${String(MAX_HASH_DEPTH)})`,
         );
       }
-      ancestors.add(value);
-      try {
-        if (Array.isArray(value)) {
-          const len: unknown = value.length;
-          if (
-            typeof len !== 'number' ||
-            !Number.isSafeInteger(len) ||
-            len < 0 ||
-            len > MAX_HASH_ARRAY_LENGTH
-          ) {
-            throw new RangeError(
-              `stateHash array length exceeds limit (${String(MAX_HASH_ARRAY_LENGTH)}): ${typeof len === 'number' ? String(len) : typeof len}`,
-            );
+
+      const cached = ctx.seen.get(value);
+      if (cached !== undefined) {
+        if (depth + cached.height >= MAX_HASH_DEPTH) {
+          throw new RangeError(
+            `stateHash nesting depth exceeds limit (${String(MAX_HASH_DEPTH)})`,
+          );
+        }
+        if (
+          cached.subHash === null &&
+          cached.work <= MAX_INLINE_REPLAY_WORK &&
+          cached.inlineReplays < MAX_INLINE_REPLAYS
+        ) {
+          cached.inlineReplays += 1;
+          feedObjectCanonical(value, hasher, ctx, depth);
+          if (ctx.lastWork > cached.work) {
+            cached.work = ctx.lastWork;
           }
-          hasher.updateAscii(`A${String(len)}[`);
-          for (let i = 0; i < len; i += 1) {
-            feedCanonical(value[i], hasher, ancestors, depth + 1);
-            hasher.updateAscii(',');
-          }
-          hasher.updateAscii(']');
           return;
         }
-
-        const record = value as Record<string, unknown>;
-        const rawKeys = Object.keys(record).sort(compareCodeUnits);
-        const entries: [string, unknown][] = [];
-        for (const key of rawKeys) {
-          const propValue = record[key];
-          if (propValue !== undefined) {
-            entries.push([key, propValue]);
-          }
+        if (cached.subHash === null) {
+          const subHasher = new QuadFnv1a32();
+          feedObjectCanonical(value, subHasher, ctx, depth);
+          cached.height = ctx.lastHeight;
+          cached.subHash = subHasher.digestHex();
         }
-        hasher.updateAscii(`O${String(entries.length)}{`);
-        for (const [key, propValue] of entries) {
-          hasher.updateAscii(`K${String(key.length)}:`);
-          hasher.updateUtf16(key);
-          hasher.updateAscii('=');
-          feedCanonical(propValue, hasher, ancestors, depth + 1);
-          hasher.updateAscii(',');
-        }
-        hasher.updateAscii('}');
+        consumeWork(ctx, 1);
+        hasher.updateAscii(`R${cached.subHash};`);
+        ctx.lastHeight = cached.height;
+        ctx.lastWork = MEMOIZED_REF_WORK;
         return;
-      } finally {
-        ancestors.delete(value);
       }
+
+      feedObjectCanonical(value, hasher, ctx, depth);
+      ctx.seen.set(value, {
+        height: ctx.lastHeight,
+        work: ctx.lastWork,
+        inlineReplays: 0,
+        subHash: ctx.lastSubHash,
+      });
+      return;
     }
     default:
       throw new TypeError(`stateHash cannot hash value of type: ${typeof value}`);
@@ -190,6 +413,15 @@ function feedCanonical(
 
 export function stateHash(state: unknown): string {
   const hasher = new QuadFnv1a32();
-  feedCanonical(state, hasher, new Set<object>(), 0);
+  const ctx: HashContext = {
+    ancestors: new Set<object>(),
+    seen: new Map<object, SeenHashNode>(),
+    totalWork: 0,
+    sparseScanWork: 0,
+    lastHeight: -1,
+    lastWork: 0,
+    lastSubHash: null,
+  };
+  feedCanonical(state, hasher, ctx, 0);
   return hasher.digestHex();
 }
