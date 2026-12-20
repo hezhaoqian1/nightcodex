@@ -1008,7 +1008,9 @@ describe('ONB-AUD-9: baseCampView.ts safeMeta.boundSpeciesIds & rule.conditionLa
     const body = src.slice(fnStart, fnEnd);
 
     expect(body).not.toContain('meta.boundSpeciesIds');
-    expect(body).toContain('safeMeta !== null && Array.isArray(safeMeta.boundSpeciesIds)');
+    expect(body).toContain("safeMeta !== null ? safeProp(safeMeta, 'boundSpeciesIds') : null");
+    expect(body).toContain('isSafeArray(rawBoundIds)');
+    expect(body).toContain('safeBoundedLength(rawBoundIds, MAX_BASECAMP_VIEW_SPECIES)');
   });
 });
 
