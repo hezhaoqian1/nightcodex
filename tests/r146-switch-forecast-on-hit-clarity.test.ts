@@ -2041,4 +2041,223 @@ describe('Wave R146-UX — Switch Forecast Bench on_hit Counter-Passive Clarity'
       expect(idxEnter).toBeGreaterThan(idxHitPre);
     });
   });
+
+  describe('8. Audit R2 closures ([P1-1..2] & [P2-1])', () => {
+    it('[R2-P1-1] keeps 入场 before 受击 when fast foe KOs active and auto-promotes bench before 2nd fast foe or enemy on_hit counter', () => {
+      const enemyCounterSkill: SkillDef = {
+        id: 'test_r146_r2_foe_counter',
+        name: '针锋反刺',
+        description: '敌受击反伤',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 12,
+        basePower: 12,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'damage', power: 12 }],
+      };
+      const pack = makeTestPack([enemyCounterSkill]);
+      const { state: base } = buildSwitchHitBattleState({
+        benchSpeciesId: 'seal_gate',
+        enemySkillId: LIGHT_HIT_SKILL.id,
+        enemyAtk: 30,
+        enemySpd: 50,
+        pack,
+      });
+      const templateEnemy = base.battle!.enemies[0]!;
+      const fastFoe1: CreatureInstance = {
+        ...templateEnemy,
+        uid: 'r2_fast_foe_1',
+        row: 'front',
+        hp: 160,
+        maxHp: 160,
+        atk: 30,
+        spd: 50,
+        skillIds: [LIGHT_HIT_SKILL.id],
+      };
+      const fastFoe2: CreatureInstance = {
+        ...templateEnemy,
+        uid: 'r2_fast_foe_2',
+        row: 'front',
+        hp: 160,
+        maxHp: 160,
+        atk: 20,
+        spd: 40,
+        skillIds: [LIGHT_HIT_SKILL.id],
+      };
+
+      const twoFastState = withLiveIntents(
+        {
+          ...base,
+          party: {
+            ...base.party,
+            activeIndex: 0,
+            members: [
+              { ...base.party.members[0]!, hp: 1, maxHp: 100, shield: 0, spd: 5 },
+              {
+                ...base.party.members[1]!,
+                hp: 120,
+                maxHp: 120,
+                shield: 0,
+                spd: 10,
+                skillIds: ['ember_kindle', 'echo_toll', 'seal_arch_seal'],
+              },
+              base.party.members[2]!,
+            ],
+          },
+          battle: {
+            ...base.battle!,
+            enemies: [fastFoe1, fastFoe2],
+          },
+        },
+        pack,
+      );
+
+      const tipTwoFast =
+        projectRunStateToViewModel(twoFastState, { content: pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      assertCleanPlayerCopy(tipTwoFast, 'r2-p1-1:two-fast');
+      const idxEnterTwo = tipTwoFast.indexOf('入场「石磬沉响」');
+      const idxHitTwo = tipTwoFast.indexOf('受击「双阙合印」');
+      expect(idxEnterTwo).toBeGreaterThan(-1);
+      expect(idxHitTwo).toBeGreaterThan(idxEnterTwo);
+
+      const counterState = withLiveIntents(
+        {
+          ...twoFastState,
+          battle: {
+            ...twoFastState.battle!,
+            enemies: [{ ...fastFoe1, skillIds: [LIGHT_HIT_SKILL.id, enemyCounterSkill.id] }],
+          },
+        },
+        pack,
+      );
+      const tipCounter =
+        projectRunStateToViewModel(counterState, { content: pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      assertCleanPlayerCopy(tipCounter, 'r2-p1-1:on-enter-counter');
+      const idxEnterCounter = tipCounter.indexOf('入场「石磬沉响」');
+      const idxHitCounter = tipCounter.indexOf('受击「双阙合印」');
+      expect(idxEnterCounter).toBeGreaterThan(-1);
+      expect(idxHitCounter).toBeGreaterThan(idxEnterCounter);
+    });
+
+    it('[R2-P1-2] does not emit spurious bare 入场 for on_enter with effects: [[1]] and no chargeGain', () => {
+      const arrEnterNoCharge: SkillDef = {
+        id: 'test_r146_r2_arr_enter',
+        name: '数组入场',
+        description: 'array element inside on_enter effects',
+        element: 'earth',
+        trigger: 'on_enter',
+        target: 'self',
+        effect: 'shield',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [[1] as unknown as NonNullable<SkillDef['effects']>[number]],
+      };
+      const arrEnterWithCharge: SkillDef = {
+        id: 'test_r146_r2_arr_enter_charge',
+        name: '数组蓄能入场',
+        description: 'array element with chargeGain',
+        element: 'earth',
+        trigger: 'on_enter',
+        target: 'self',
+        effect: 'shield',
+        power: 0,
+        chargeGain: 1,
+        cost: { type: 'none', amount: 0 },
+        effects: [[1] as unknown as NonNullable<SkillDef['effects']>[number]],
+      };
+      const pack = makeTestPack([arrEnterNoCharge, arrEnterWithCharge]);
+      const { state: base } = buildSwitchHitBattleState({
+        benchSpeciesId: 'ember_candle',
+        enemySkillId: CALM_GUARD_SKILL.id,
+        pack,
+      });
+
+      const sNoCharge = withLiveIntents(
+        {
+          ...base,
+          party: {
+            ...base.party,
+            members: [
+              base.party.members[0]!,
+              { ...base.party.members[1]!, skillIds: ['ember_kindle', arrEnterNoCharge.id] },
+              base.party.members[2]!,
+            ],
+          },
+        },
+        pack,
+      );
+      const tipNoCharge =
+        projectRunStateToViewModel(sNoCharge, { content: pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      assertCleanPlayerCopy(tipNoCharge, 'r2-p1-2:no-charge');
+      expect(tipNoCharge).not.toContain('数组入场');
+
+      const sWithCharge = withLiveIntents(
+        {
+          ...base,
+          party: {
+            ...base.party,
+            members: [
+              base.party.members[0]!,
+              { ...base.party.members[1]!, charge: 0, skillIds: ['ember_kindle', arrEnterWithCharge.id] },
+              base.party.members[2]!,
+            ],
+          },
+        },
+        pack,
+      );
+      const tipWithCharge =
+        projectRunStateToViewModel(sWithCharge, { content: pack }).party[1]?.switchForecast
+          ?.tooltip ?? '';
+      assertCleanPlayerCopy(tipWithCharge, 'r2-p1-2:with-charge');
+      expect(tipWithCharge).toContain('入场「数组蓄能入场」(+1充能)');
+    });
+
+    it('[R2-P2-1] rejects prototype-key statusId (__proto__/constructor/prototype) in apply_status matching real step() no-op', () => {
+      const protoStatusSkill: SkillDef = {
+        id: 'test_r146_r2_proto_status',
+        name: '原型伪状',
+        description: 'unsafe prototype key statusId',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'apply_status',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'apply_status', statusId: '__proto__', stacks: 2, target: 'target' }],
+      };
+      const pack = makeTestPack([protoStatusSkill]);
+      const { state: base } = buildSwitchHitBattleState({
+        benchSpeciesId: 'ember_candle',
+        pack,
+      });
+
+      const s = withLiveIntents(
+        {
+          ...base,
+          party: {
+            ...base.party,
+            members: [
+              base.party.members[0]!,
+              { ...base.party.members[1]!, skillIds: ['ember_kindle', protoStatusSkill.id] },
+              base.party.members[2]!,
+            ],
+          },
+        },
+        pack,
+      );
+
+      const afterReal = step(s, { type: 'switch_active', memberIndex: 1 }, pack);
+      expect(afterReal.battle!.enemies[0]!.statuses).toEqual([]);
+
+      const tip =
+        projectRunStateToViewModel(s, { content: pack }).party[1]?.switchForecast?.tooltip ?? '';
+      assertCleanPlayerCopy(tip, 'r2-p2-1:proto-status');
+      expect(tip).not.toContain('原型伪状');
+    });
+  });
 });

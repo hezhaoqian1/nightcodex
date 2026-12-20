@@ -10167,6 +10167,9 @@ function simulateUnitSwitchIncoming(
           return;
         }
         simFrontIdx = nextIdx;
+        if (simFrontIdx === benchIndex && currentBenchOnHitPhase === 'pre_enter') {
+          currentBenchOnHitPhase = 'mid_turn';
+        }
         if (simEnemies.some((e) => e.hp > 0)) {
           triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
           if (partyMembers.some((m, idx) => isRecord(m) && (simMemberHp[idx] ?? 0) > 0)) {
@@ -11601,7 +11604,12 @@ function simulateUnitSwitchIncoming(
               const rawStacks = eff.stacks;
               const statusId = typeof rawStatusId === 'string' ? rawStatusId : '';
               const trimmedStatusId = statusId.trim();
-              if (trimmedStatusId.length === 0) break;
+              if (trimmedStatusId.length === 0 || isUnsafePreviewStatusKey(statusId)) {
+                if (passiveAcc !== undefined) {
+                  passiveAcc.hadBlockedOrSkippedEffect = true;
+                }
+                break;
+              }
               const statusSideKey: 'self' | 'enemy' =
                 rawTarget === 'self' || rawTarget === 'ally_all' ? 'self' : 'enemy';
               const enemyRecipients =
@@ -12150,27 +12158,6 @@ function simulateUnitSwitchIncoming(
         } else if (passiveAcc !== undefined) {
           passiveAcc.hadBlockedOrSkippedEffect = true;
         }
-        if (isBenchOnEnter) {
-          const rec: BenchTriggeredOnEnterRecord = {
-            skillId: passiveId,
-            defTarget: pTarget,
-            defRowTarget: pRowTarget,
-            rawName: pName,
-            rawChargeGain: pChargeGain,
-            effects: pEffectsArr,
-            ...(effectStatusBonuses !== undefined ? { effectStatusBonuses } : {}),
-            ...(detonatedEffectIndices !== undefined ? { detonatedEffectIndices } : {}),
-            ...(detonateWeaknessEffectIndices !== undefined
-              ? { detonateWeaknessEffectIndices }
-              : {}),
-            ...(skippedEffectIndices !== undefined ? { skippedEffectIndices } : {}),
-          };
-          if (triggeredBenchOnEnter === undefined) {
-            triggeredBenchOnEnter = [rec];
-          } else {
-            triggeredBenchOnEnter.push(rec);
-          }
-        }
         if (deferToDetonate && costStatusId.length > 0 && costSnap !== undefined && costSnap.from !== undefined) {
           const req = Math.min(99, costSnap.amount);
           const detonated = countSimDetonatedForCost(
@@ -12195,6 +12182,7 @@ function simulateUnitSwitchIncoming(
             }
           }
         }
+        let topLevelChargeGainApplied = false;
         if (typeof pChargeGain === 'number' && Number.isFinite(pChargeGain) && pChargeGain > 0) {
           const gain = clampIntView(pChargeGain, 0, 10, 0);
           if (gain > 0) {
@@ -12207,6 +12195,7 @@ function simulateUnitSwitchIncoming(
                 (simMemberCharge[ownerIdx] ?? 0) + gain,
               );
               simMemberChargeValid[ownerIdx] = true;
+              topLevelChargeGainApplied = true;
               if (passiveAcc !== undefined) {
                 passiveAcc.anyEffectApplied = true;
                 passiveAcc.selfChargeGainTotal = Math.min(
@@ -12217,6 +12206,27 @@ function simulateUnitSwitchIncoming(
             } else if (passiveAcc !== undefined) {
               passiveAcc.hadBlockedOrSkippedEffect = true;
             }
+          }
+        }
+        if (isBenchOnEnter && (hasValidEffectObj || topLevelChargeGainApplied)) {
+          const rec: BenchTriggeredOnEnterRecord = {
+            skillId: passiveId,
+            defTarget: pTarget,
+            defRowTarget: pRowTarget,
+            rawName: pName,
+            rawChargeGain: pChargeGain,
+            effects: pEffectsArr,
+            ...(effectStatusBonuses !== undefined ? { effectStatusBonuses } : {}),
+            ...(detonatedEffectIndices !== undefined ? { detonatedEffectIndices } : {}),
+            ...(detonateWeaknessEffectIndices !== undefined
+              ? { detonateWeaknessEffectIndices }
+              : {}),
+            ...(skippedEffectIndices !== undefined ? { skippedEffectIndices } : {}),
+          };
+          if (triggeredBenchOnEnter === undefined) {
+            triggeredBenchOnEnter = [rec];
+          } else {
+            triggeredBenchOnEnter.push(rec);
           }
         }
         if (passiveAcc !== undefined) {
