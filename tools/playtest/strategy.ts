@@ -5890,6 +5890,20 @@ export function verifyDomMatchesShadow(
   }
 
   if (shadow.phase === 'victory' || shadow.phase === 'gameover') {
+    if (dom.battleActionsVisible === true) {
+      errors.push(`${prefix}unexpected visible .nc-battle-actions during ${shadow.phase} ([R155-Play-4])`);
+    }
+    if (dom.battleTargetBtnVisible === true) {
+      errors.push(`${prefix}unexpected visible .nc-battle-action-btn--target during ${shadow.phase} ([R163-6])`);
+    }
+    if (dom.battleActionHintVisible === true) {
+      errors.push(`${prefix}unexpected visible .nc-battle-hint-pill during ${shadow.phase} ([R163-6])`);
+    }
+    if ((dom.battleVisibleEnabledActionBtnCount ?? 0) > 0) {
+      errors.push(
+        `${prefix}unexpected ${String(dom.battleVisibleEnabledActionBtnCount)} visible enabled .nc-battle-action-btn during ${shadow.phase}`,
+      );
+    }
     if (dom.minimapHearthLegendVisible === true) {
       errors.push(
         `${prefix}unexpected .nc-legend-item[data-legend-marker="hearth"] visible during ${shadow.phase}`,
@@ -5956,6 +5970,7 @@ export function verifyDomMatchesShadow(
     const shadowEnemyHps: number[] = new Array(shadowEnemies.length);
     const shadowEnemyLivingMask: boolean[] = new Array(shadowEnemies.length);
     let hasLivingEnemy = false;
+    let livingEnemyCount = 0;
     for (let i = 0; i < shadowEnemies.length; i += 1) {
       const e = shadowEnemies[i];
       if (e == null) {
@@ -5969,7 +5984,13 @@ export function verifyDomMatchesShadow(
       shadowEnemyLivingMask[i] = living;
       if (living) {
         hasLivingEnemy = true;
+        livingEnemyCount += 1;
       }
+    }
+    if (livingEnemyCount <= 1 && dom.battleTargetBtnVisible === true) {
+      errors.push(
+        `${prefix}unexpected visible .nc-battle-action-btn--target ([Tab]) with livingEnemyCount=${String(livingEnemyCount)} ([R163-R2-2])`,
+      );
     }
     if (dom.bindingBarVisible && hasLivingEnemy && shadowBattle != null) {
       const battle = shadowBattle;
@@ -6197,6 +6218,20 @@ export function verifyDomMatchesShadow(
     }
     if (dom.bindingBarVisible) {
       errors.push(`${prefix}unexpected .nc-binding-bar visible during explore`);
+    }
+    if (dom.battleActionsVisible === true) {
+      errors.push(`${prefix}unexpected visible .nc-battle-actions during explore ([R155-Play-4])`);
+    }
+    if (dom.battleTargetBtnVisible === true) {
+      errors.push(`${prefix}unexpected visible .nc-battle-action-btn--target during explore ([R163-6])`);
+    }
+    if (dom.battleActionHintVisible === true) {
+      errors.push(`${prefix}unexpected visible .nc-battle-hint-pill during explore ([R163-6])`);
+    }
+    if ((dom.battleVisibleEnabledActionBtnCount ?? 0) > 0) {
+      errors.push(
+        `${prefix}unexpected ${String(dom.battleVisibleEnabledActionBtnCount)} visible enabled .nc-battle-action-btn during explore`,
+      );
     }
     if (dom.minimapHidden) {
       errors.push(`${prefix}expected .nc-minimap-panel visible during explore`);

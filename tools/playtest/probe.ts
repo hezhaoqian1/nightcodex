@@ -168,6 +168,8 @@ export interface UiLayoutOverflowSample {
     | 'codex_grid_overflow_cue_missing'
     | 'codex_sections_overflow'
     | 'condition_pill_overflow'
+    | 'shrine_card_overflow'
+    | 'battle_log_drawer_stale_count'
     | 'whisper_bar_modal_bleed'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
@@ -193,15 +195,21 @@ export interface UiLayoutOverflowSample {
  * (`5ae1d429`) closed the 3rd-line sliver (`R110-vis` `1 -> 0`, `Visual QA R110` `0 px`); and
  * `condition_pill_overflow` (`[R156-Play-1]`) & `codex_sections_overflow` (`[R154-Play-1]`) were
  * promoted in `R63` after `@mon-ui R69-B9G` (`a7e4dc0f`, Batch 12W `05b262b7`) closed both to `0`
- * across all `184+8` live checkpoints (`R122-vis` + `Visual QA R122 3/3 PASS` + `@mon-core 16780`).
+ * across all `184+8` live checkpoints (`R122-vis` + `Visual QA R122 3/3 PASS` + `@mon-core 16780`);
+ * `shrine_card_overflow` (`07-shrine` 720p card/inline-pill bounds) was added as a hard gate in `R65`
+ * after `@mon-ui R69-B9H` (`4469ade9`) & `Visual QA R124` signed off 0px cross-card skew; and
+ * `battle_log_drawer_stale_count` (`@mon-core [R161-Play-2]`, `resetBattleLogCache()` at
+ * `src/ui/hud.ts:8911-8938` missing `.nc-battle-log-count` reset) stays informational until `@mon-ui` fixes and live `shots=ON` confirms 0.
  */
 export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']): boolean {
   switch (kind) {
     case 'synergy_pill_clipped':
     case 'coach_relic_flush_contact':
+    case 'battle_log_drawer_stale_count':
       return false;
     case 'condition_pill_overflow':
     case 'codex_sections_overflow':
+    case 'shrine_card_overflow':
     case 'whisper_bar_line_clamp_sliver':
     case 'whisper_overflow':
     case 'synergy_strip_overflow':
@@ -261,6 +269,11 @@ export interface DomSnapshot {
   readonly conditionPillState: 'hidden' | 'met' | 'unmet';
   readonly battleFleeDisabled?: boolean | null;
   readonly battleTurn?: number | null;
+  readonly battleOutroActive?: boolean;
+  readonly battleActionsVisible?: boolean;
+  readonly battleTargetBtnVisible?: boolean;
+  readonly battleActionHintVisible?: boolean;
+  readonly battleVisibleEnabledActionBtnCount?: number;
   readonly pactHintVisible?: boolean;
   readonly pactHintText?: string;
   readonly whisperBarVisible?: boolean;
@@ -2745,6 +2758,305 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         false,
       );
     }
+    // [R65] Informational cross-battle stale-count guard tracking @mon-core [R161-Play-2]
+    // (pure DOM visibility/text/children read; runs ONLY inside readUiLayoutOverflows).
+    const battleLogDrawerEl = document.querySelector('.nc-battle-log-drawer');
+    if (battleLogDrawerEl) {
+      const drawerHidden = Boolean(
+        battleLogDrawerEl.hidden ||
+          (typeof battleLogDrawerEl.closest === 'function' &&
+            battleLogDrawerEl.closest('[hidden]')),
+      );
+      if (drawerHidden) {
+        const drawerCountEl =
+          (typeof battleLogDrawerEl.querySelector === 'function'
+            ? battleLogDrawerEl.querySelector('.nc-battle-log-count')
+            : null) || document.querySelector('.nc-battle-log-drawer .nc-battle-log-count');
+        const countText = String(drawerCountEl?.textContent || '').trim();
+        const countMatch = /(最近|关键)?\\s*(\\d+)\\s*\\/\\s*(\\d+)\\s*条/.exec(countText);
+        const countPrefix = countMatch ? String(countMatch[1] || '') : '';
+        const parsedFirst = countMatch ? Number.parseInt(countMatch[2], 10) : 0;
+        const parsedSecond = countMatch ? Number.parseInt(countMatch[3], 10) : 0;
+        const staleCount =
+          countPrefix === '关键'
+            ? Math.max(
+                Number.isFinite(parsedFirst) ? parsedFirst : 0,
+                Number.isFinite(parsedSecond) ? parsedSecond : 0,
+              )
+            : Number.isFinite(parsedFirst)
+              ? parsedFirst
+              : 0;
+        if (staleCount > 0 || countPrefix === '关键') {
+          const drawerBodyEl =
+            (typeof battleLogDrawerEl.querySelector === 'function'
+              ? battleLogDrawerEl.querySelector('.nc-battle-log-body')
+              : null) || document.querySelector('.nc-battle-log-drawer .nc-battle-log-body');
+          const bodyChildrenLen =
+            drawerBodyEl && drawerBodyEl.children && typeof drawerBodyEl.children.length === 'number'
+              ? drawerBodyEl.children.length
+              : 0;
+          const bodyEmpty = Boolean(
+            drawerBodyEl &&
+              bodyChildrenLen === 0 &&
+              String(drawerBodyEl.textContent || '').trim().length === 0,
+          );
+          const bindingBarForLog = document.querySelector('.nc-binding-bar');
+          const outOfBattle =
+            !bindingBarForLog ||
+            Boolean(
+              bindingBarForLog.hidden ||
+                (typeof bindingBarForLog.closest === 'function' &&
+                  bindingBarForLog.closest('[hidden]')),
+            );
+          if (bodyEmpty || outOfBattle) {
+            uiLayoutOverflows.push({
+              kind: 'battle_log_drawer_stale_count',
+              selector: '.nc-battle-log-drawer .nc-battle-log-count',
+              axis: 'y',
+              scrollPx: staleCount,
+              clientPx: 0,
+              sampleText: countText.slice(0, 60),
+            });
+          }
+        }
+      }
+    }
+    // [R65] Hard 07-shrine 720p card & inline pill overflow guard (runs ONLY inside
+    // readUiLayoutOverflows, NEVER in readDom(false)). Uses getClientRects/getBoundingClientRect
+    // for display:inline .nc-shrine-num / .nc-shrine-effect-note where Blink clientWidth===0.
+    const shrineModalEl = document.querySelector('.nc-shrine-modal');
+    const shrineModalVisible = Boolean(
+      shrineModalEl &&
+        !shrineModalEl.hidden &&
+        !(typeof shrineModalEl.closest === 'function' && shrineModalEl.closest('[hidden]')),
+    );
+    if (shrineModalVisible && shrineModalEl) {
+      const shrineModalRect =
+        typeof shrineModalEl.getBoundingClientRect === 'function'
+          ? shrineModalEl.getBoundingClientRect()
+          : null;
+      const shrineCardsEl =
+        (typeof shrineModalEl.querySelector === 'function'
+          ? shrineModalEl.querySelector('.nc-shrine-cards')
+          : null) || document.querySelector('.nc-shrine-modal .nc-shrine-cards');
+      if (shrineCardsEl) {
+        checkOverflowEl(
+          'shrine_card_overflow',
+          '.nc-shrine-cards',
+          shrineCardsEl,
+          'x',
+          shrineCardsEl.textContent,
+          false,
+        );
+      }
+      const shrineCardEls =
+        typeof shrineModalEl.querySelectorAll === 'function'
+          ? shrineModalEl.querySelectorAll('.nc-shrine-card')
+          : document.querySelectorAll('.nc-shrine-modal .nc-shrine-card');
+      for (let ci = 0; ci < shrineCardEls.length; ci += 1) {
+        const cardEl = shrineCardEls[ci];
+        if (
+          !cardEl ||
+          cardEl.hidden ||
+          (typeof cardEl.closest === 'function' && cardEl.closest('[hidden]'))
+        ) {
+          continue;
+        }
+        checkOverflowEl('shrine_card_overflow', '.nc-shrine-card', cardEl, 'x', cardEl.textContent, false);
+        checkOverflowEl('shrine_card_overflow', '.nc-shrine-card', cardEl, 'y', cardEl.textContent, false);
+        if (
+          shrineModalRect &&
+          Number.isFinite(shrineModalRect.left) &&
+          Number.isFinite(shrineModalRect.right) &&
+          Number.isFinite(shrineModalRect.top) &&
+          Number.isFinite(shrineModalRect.bottom) &&
+          shrineModalRect.right > shrineModalRect.left &&
+          shrineModalRect.bottom > shrineModalRect.top &&
+          typeof cardEl.getBoundingClientRect === 'function'
+        ) {
+          const cardRect = cardEl.getBoundingClientRect();
+          if (
+            cardRect &&
+            Number.isFinite(cardRect.left) &&
+            Number.isFinite(cardRect.right) &&
+            Number.isFinite(cardRect.top) &&
+            Number.isFinite(cardRect.bottom) &&
+            cardRect.right > cardRect.left &&
+            cardRect.bottom > cardRect.top
+          ) {
+            const overrunX = Math.max(
+              cardRect.right - shrineModalRect.right,
+              shrineModalRect.left - cardRect.left,
+              0,
+            );
+            if (overrunX > 2) {
+              const modalW = shrineModalRect.right - shrineModalRect.left;
+              uiLayoutOverflows.push({
+                kind: 'shrine_card_overflow',
+                selector: '.nc-shrine-card',
+                axis: 'x',
+                scrollPx: Math.round(modalW + overrunX),
+                clientPx: Math.round(modalW),
+                sampleText: String(cardEl.textContent || '').trim().slice(0, 60),
+              });
+            }
+            const rawVpH = window.innerHeight;
+            const vpBottom = typeof rawVpH === 'number' && Number.isFinite(rawVpH) && rawVpH > 0 ? rawVpH : 0;
+            const boundTop = Math.max(shrineModalRect.top, 0);
+            const boundBottom = vpBottom > 0 ? Math.min(shrineModalRect.bottom, vpBottom) : shrineModalRect.bottom;
+            const boundH = Math.max(1, boundBottom - boundTop);
+            const overrunY = Math.max(
+              cardRect.bottom - boundBottom,
+              boundTop - cardRect.top,
+              0,
+            );
+            if (overrunY > 2) {
+              uiLayoutOverflows.push({
+                kind: 'shrine_card_overflow',
+                selector: '.nc-shrine-card',
+                axis: 'y',
+                scrollPx: Math.round(boundH + overrunY),
+                clientPx: Math.round(boundH),
+                sampleText: String(cardEl.textContent || '').trim().slice(0, 60),
+              });
+            }
+          }
+        }
+        const effectEls =
+          typeof cardEl.querySelectorAll === 'function' ? cardEl.querySelectorAll('.nc-shrine-effect') : [];
+        for (let ei = 0; ei < effectEls.length; ei += 1) {
+          const effectEl = effectEls[ei];
+          if (
+            !effectEl ||
+            effectEl.hidden ||
+            (typeof effectEl.closest === 'function' && effectEl.closest('[hidden]'))
+          ) {
+            continue;
+          }
+          checkOverflowEl('shrine_card_overflow', '.nc-shrine-effect', effectEl, 'x', effectEl.textContent, false);
+          checkOverflowEl('shrine_card_overflow', '.nc-shrine-effect', effectEl, 'y', effectEl.textContent, false);
+          const effectTextEls =
+            typeof effectEl.querySelectorAll === 'function'
+              ? effectEl.querySelectorAll('.nc-shrine-effect-text')
+              : [];
+          for (let ti = 0; ti < effectTextEls.length; ti += 1) {
+            const textEl = effectTextEls[ti];
+            if (
+              !textEl ||
+              textEl.hidden ||
+              (typeof textEl.closest === 'function' && textEl.closest('[hidden]'))
+            ) {
+              continue;
+            }
+            checkOverflowEl(
+              'shrine_card_overflow',
+              '.nc-shrine-effect-text',
+              textEl,
+              'x',
+              textEl.textContent,
+              false,
+            );
+            checkOverflowEl(
+              'shrine_card_overflow',
+              '.nc-shrine-effect-text',
+              textEl,
+              'y',
+              textEl.textContent,
+              false,
+            );
+          }
+          const effectRect =
+            typeof effectEl.getBoundingClientRect === 'function'
+              ? effectEl.getBoundingClientRect()
+              : null;
+          const inlineEls =
+            typeof effectEl.querySelectorAll === 'function'
+              ? effectEl.querySelectorAll('.nc-shrine-effect-note, .nc-shrine-num')
+              : [];
+          for (let ii = 0; ii < inlineEls.length; ii += 1) {
+            const inlineEl = inlineEls[ii];
+            if (
+              !inlineEl ||
+              inlineEl.hidden ||
+              (typeof inlineEl.closest === 'function' && inlineEl.closest('[hidden]'))
+            ) {
+              continue;
+            }
+            const inlineSel =
+              inlineEl.classList &&
+              typeof inlineEl.classList.contains === 'function' &&
+              inlineEl.classList.contains('nc-shrine-num')
+                ? '.nc-shrine-num'
+                : '.nc-shrine-effect-note';
+            const rawInlineCw = inlineEl.clientWidth;
+            if (typeof rawInlineCw === 'number' && Number.isFinite(rawInlineCw) && rawInlineCw > 0) {
+              checkOverflowEl(
+                'shrine_card_overflow',
+                inlineSel,
+                inlineEl,
+                'x',
+                inlineEl.textContent,
+                false,
+              );
+            }
+            if (
+              effectRect &&
+              Number.isFinite(effectRect.left) &&
+              Number.isFinite(effectRect.right) &&
+              Number.isFinite(effectRect.top) &&
+              Number.isFinite(effectRect.bottom) &&
+              effectRect.right > effectRect.left &&
+              effectRect.bottom > effectRect.top
+            ) {
+              const rawRects =
+                typeof inlineEl.getClientRects === 'function'
+                  ? Array.from(inlineEl.getClientRects())
+                  : typeof inlineEl.getBoundingClientRect === 'function'
+                    ? [inlineEl.getBoundingClientRect()]
+                    : [];
+              for (let ri = 0; ri < rawRects.length; ri += 1) {
+                const r = rawRects[ri];
+                if (
+                  !r ||
+                  !Number.isFinite(r.left) ||
+                  !Number.isFinite(r.right) ||
+                  !Number.isFinite(r.top) ||
+                  !Number.isFinite(r.bottom) ||
+                  r.right <= r.left ||
+                  r.bottom <= r.top
+                ) {
+                  continue;
+                }
+                if (r.right > effectRect.right + 2 || r.left < effectRect.left - 2) {
+                  const overrunX = Math.max(r.right - effectRect.right, effectRect.left - r.left, 0);
+                  uiLayoutOverflows.push({
+                    kind: 'shrine_card_overflow',
+                    selector: inlineSel,
+                    axis: 'x',
+                    scrollPx: Math.round(effectRect.right - effectRect.left + overrunX),
+                    clientPx: Math.round(effectRect.right - effectRect.left),
+                    sampleText: String(inlineEl.textContent || '').trim().slice(0, 60),
+                  });
+                  break;
+                }
+                if (r.bottom > effectRect.bottom + 2 || r.top < effectRect.top - 2) {
+                  const overrunY = Math.max(r.bottom - effectRect.bottom, effectRect.top - r.top, 0);
+                  uiLayoutOverflows.push({
+                    kind: 'shrine_card_overflow',
+                    selector: inlineSel,
+                    axis: 'y',
+                    scrollPx: Math.round(effectRect.bottom - effectRect.top + overrunY),
+                    clientPx: Math.round(effectRect.bottom - effectRect.top),
+                    sampleText: String(inlineEl.textContent || '').trim().slice(0, 60),
+                  });
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
     return uiLayoutOverflows;
   };
 
@@ -2955,6 +3267,35 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     );
     const pactHintText = pactHintVisible ? String(pactHintEl.textContent || '').trim() : '';
 
+    // [R65] Zero-reflow battle-outro / non-battle empty-shell & single-foe [Tab] DOM snapshot
+    // (strictly .hidden / closest('[hidden]') / .disabled / .classList / .getAttribute — 0 layout reads!).
+    const isDomElVisibleNoReflow = (el) =>
+      Boolean(el && !el.hidden && !(typeof el.closest === 'function' && el.closest('[hidden]')));
+    const hudRootEl = document.querySelector('.nc-hud');
+    const battleOutroActive = Boolean(
+      hudRootEl &&
+        ((hudRootEl.classList &&
+          typeof hudRootEl.classList.contains === 'function' &&
+          hudRootEl.classList.contains('nc-hud--battle-outro')) ||
+          (typeof hudRootEl.getAttribute === 'function' &&
+            hudRootEl.getAttribute('data-battle-outro') === 'true')),
+    );
+    const battleActionsVisible = isDomElVisibleNoReflow(document.querySelector('.nc-battle-actions'));
+    const battleTargetBtnVisible = isDomElVisibleNoReflow(
+      document.querySelector('.nc-battle-action-btn--target'),
+    );
+    const battleActionHintVisible = isDomElVisibleNoReflow(
+      document.querySelector('.nc-battle-hint-pill'),
+    );
+    const battleActionBtns = document.querySelectorAll('.nc-battle-actions .nc-battle-action-btn');
+    let battleVisibleEnabledActionBtnCount = 0;
+    for (let i = 0; i < battleActionBtns.length; i += 1) {
+      const ab = battleActionBtns[i];
+      if (isDomElVisibleNoReflow(ab) && !ab.disabled) {
+        battleVisibleEnabledActionBtnCount += 1;
+      }
+    }
+
     const whisperBarEl = document.querySelector('.nc-whisper-bar');
     const whisperBarVisible = Boolean(
       whisperBarEl &&
@@ -3117,6 +3458,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       conditionPillState,
       battleFleeDisabled,
       battleTurn,
+      battleOutroActive,
+      battleActionsVisible,
+      battleTargetBtnVisible,
+      battleActionHintVisible,
+      battleVisibleEnabledActionBtnCount,
       pactHintVisible,
       pactHintText,
       whisperBarVisible,
