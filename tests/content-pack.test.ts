@@ -5876,7 +5876,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(CONTENT_PACK.affixes).toHaveLength(144);
     const liveById = new Map(CONTENT_PACK.affixes.map((a) => [a.id, a]));
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
-    const sec22Start = codexDoc.indexOf('## 二十二、Ship #8 词条纯追加扩编名录');
+    const sec22Start = codexDoc.indexOf('## 二十二、Ship #8 词条扩编名录');
     expect(sec22Start, 'docs/CODEX.md must contain Ship #8 section §22').toBeGreaterThan(-1);
     const sec22 = codexDoc.slice(sec22Start);
     expect(sec22, 'docs/CODEX.md §22 must contain zero file:/// links').not.toContain('file:///');
