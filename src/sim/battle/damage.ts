@@ -1,5 +1,10 @@
 import type { BattleRow, Clan, Element, WuXingRelation } from '../types';
-import { resolveWuXingRelation, rowDamageWeightBp, wuxingMultiplierBp } from './wuxing';
+import {
+  isValidWuXingElement,
+  resolveWuXingRelation,
+  rowDamageWeightBp,
+  wuxingMultiplierBp,
+} from './wuxing';
 
 export const BP_UNIT = 10000;
 export const DEF_TENTHS_SCALE = 10;
@@ -54,8 +59,8 @@ export interface IntegerDamageParams {
   readonly defenseBp?: number;
 }
 
-function clampNonNegInt(value: number | undefined, max: number): number {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) {
+function clampNonNegInt(value: unknown, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return 0;
   }
   const floored = Math.floor(value);
@@ -117,6 +122,9 @@ export function computeIntegerRawSkillDamageBp(
  * finishing with half-up integer rounding (`Math.max(1, Math.floor((scaled + 5000) / 10000))`).
  */
 export function computeIntegerSkillDamage(params: IntegerDamageParams): DamageCalculation {
+  if (params == null || typeof params !== 'object') {
+    return { relation: 'neutral', totalDamage: 1 };
+  }
   const safeAtk = clampNonNegInt(params.attackerAtk, MAX_SAFE_STAT);
   const safeBasePower = clampNonNegInt(params.basePower, MAX_SAFE_STAT);
   const rawSkillBp =
@@ -135,7 +143,12 @@ export function computeIntegerSkillDamage(params: IntegerDamageParams): DamageCa
     (rawSkillBp * DEF_FACTOR_NUMERATOR) / (DEF_FACTOR_NUMERATOR + effDef10),
   );
 
-  const relation = resolveWuXingRelation(params.attackElement, params.defenderElement);
+  const attackElement: unknown = params.attackElement;
+  const defenderElement: unknown = params.defenderElement;
+  const relation: WuXingRelation =
+    isValidWuXingElement(attackElement) && isValidWuXingElement(defenderElement)
+      ? resolveWuXingRelation(attackElement, defenderElement)
+      : 'neutral';
   const wuxingBp = wuxingMultiplierBp(relation);
   const explicitRowBp = clampNonNegInt(params.rowWeightBp, MAX_SAFE_BP);
   const rowBp = explicitRowBp > 0 ? explicitRowBp : rowDamageWeightBp(params.defenderRow);
@@ -157,9 +170,10 @@ export function computeIntegerSkillDamage(params: IntegerDamageParams): DamageCa
 
   if (params.attackerClan === 'ember' || params.skillClan === 'ember') {
     const maxHp = clampNonNegInt(params.attackerMaxHp, MAX_SAFE_STAT);
+    const rawAttackerHp: unknown = params.attackerHp;
     const hp =
-      params.attackerHp !== undefined && Number.isFinite(params.attackerHp)
-        ? Math.max(0, Math.min(maxHp, Math.floor(params.attackerHp)))
+      typeof rawAttackerHp === 'number' && Number.isFinite(rawAttackerHp)
+        ? Math.max(0, Math.min(maxHp, Math.floor(rawAttackerHp)))
         : maxHp;
     const missingHpBp = maxHp > 0 ? Math.floor(((maxHp - hp) * BP_UNIT) / maxHp) : 0;
     const emberStacks = Math.min(

@@ -7,18 +7,34 @@ export const WUXING_DISADVANTAGE_BP = 7500;
 export const FRONT_ROW_DAMAGE_BP = 10000;
 export const BACK_ROW_DAMAGE_BP = 6000;
 
-const ADVANTAGE_TARGET: Readonly<Record<Element, Element>> = {
-  metal: 'wood',
-  wood: 'earth',
-  earth: 'water',
-  water: 'fire',
-  fire: 'metal',
-};
+export function isValidWuXingElement(value: unknown): value is Element {
+  return (
+    value === 'metal' ||
+    value === 'wood' ||
+    value === 'water' ||
+    value === 'fire' ||
+    value === 'earth'
+  );
+}
+
+const ADVANTAGE_TARGET: Readonly<Record<Element, Element>> = Object.assign(
+  Object.create(null) as Record<Element, Element>,
+  {
+    metal: 'wood',
+    wood: 'earth',
+    earth: 'water',
+    water: 'fire',
+    fire: 'metal',
+  },
+);
 
 export function resolveWuXingRelation(
   attackElement: Element,
   defenderElement: Element,
 ): WuXingRelation {
+  if (!isValidWuXingElement(attackElement) || !isValidWuXingElement(defenderElement)) {
+    return 'neutral';
+  }
   if (ADVANTAGE_TARGET[attackElement] === defenderElement) {
     return 'advantage';
   }
