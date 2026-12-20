@@ -1792,15 +1792,16 @@ export function auditPlaytestDocSyntax(
     }
   }
 
-  // (6) [R61-6][R65-6][R66-4][R67-4][R69-1][R70-1] Every `shots=ON` performance-reporting clause MUST
-  //     carry the canonical caliber isolation tag `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` in its
-  //     immediate clause so screenshot-enabled runs are never silently mixed with Clean 60Hz numbers.
+  // (6) [R61-6][R65-6][R66-4][R67-4][R69-1][R70-1][R71-1][R160-8] Every `shots=ON` performance-reporting
+  //     clause MUST carry the canonical caliber isolation tag `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`
+  //     in its immediate clause so screenshot-enabled runs are never silently mixed with Clean 60Hz numbers.
   const SHOTS_CALIBER_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
   const shotsPerfMetricRe =
-    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|p99|p95|bMax|openWallMs|firstRafMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*(?:ms`?\s*)?(?:LT|LongTask)\b|>\s*50(?:ms)?=\d|\d+\.\d+ms\s*\/\s*\d+\.\d+ms)/;
+    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|maxFrameMs|medianMs|p99|p99Ms|p95|p95Ms|bMax|bCold|preMax|postMax|openWallMs|firstRafMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*(?:ms`?\s*)?(?:(?:LT|LongTask)\b|慢帧|长任务)|>\s*(?:33(?:\.3)?|50)(?:ms)?=\d|\b\d+(?:\.\d+)?(?:ms)?\s*\/\s*\d+(?:\.\d+)?ms\b)/;
   const shotsTriggerRe =
-    /`?shots=ON`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|]+)?|`?\b[rR]\d+[a-z]?-vis\b`?/g;
-  const newRunCommaBoundaryRe = /[,，]\s*(?:Run\s*\d+|次轮|第\s*\d+\s*轮|\b[rR]\d+[a-z]?-vis\b)/i;
+    /`?shots=ON`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|,，]+)?|`?\b[rR]\d+[a-z]?-vis\b`?/g;
+  const newRunCommaBoundaryRe =
+    /[,，]\s*(?:`?Run\s*\d+|次轮|第\s*\d+\s*轮|复跑|另测|再跑|`?[rR]\d+[a-z]?-vis\b)/i;
   const getShotsTriggerClass = (tok: string): 'shots' | 'vis_exit' | 'capture' | 'flag' | 'vis_run' => {
     if (/^`?shots=ON`?$/.test(tok)) return 'shots';
     if (/^VIS_(?:CAPTURE_)?EXIT=[01]$/.test(tok)) return 'vis_exit';
@@ -1814,8 +1815,9 @@ export function auditPlaytestDocSyntax(
   for (let lineIdx = 0; lineIdx < docLines.length; lineIdx += 1) {
     const line = docLines[lineIdx]!;
     if (openFenceChar === null) {
-      const btOpen = /^\s*(`{3,})[^`]*$/.exec(line);
-      const tildeOpen = /^\s*(~{3,}).*$/.exec(line);
+      // CommonMark §4.5: fenced code blocks allow at most 0–3 leading spaces (4+ spaces is indented text).
+      const btOpen = /^ {0,3}(`{3,})[^`]*$/.exec(line);
+      const tildeOpen = /^ {0,3}(~{3,}).*$/.exec(line);
       if (btOpen !== null) {
         openFenceChar = '`';
         openFenceLen = btOpen[1]!.length;
@@ -1827,7 +1829,8 @@ export function auditPlaytestDocSyntax(
         continue;
       }
     } else {
-      const closeRe = openFenceChar === '`' ? /^\s*(`{3,})\s*$/ : /^\s*(~{3,})\s*$/;
+      const closeRe =
+        openFenceChar === '`' ? /^ {0,3}(`{3,})[ \t]*$/ : /^ {0,3}(~{3,})[ \t]*$/;
       const closeMatch = closeRe.exec(line);
       if (closeMatch !== null && closeMatch[1]!.length >= openFenceLen) {
         openFenceChar = null;
@@ -1867,12 +1870,17 @@ export function auditPlaytestDocSyntax(
               ? rawBeforePrev.slice(lastBeforeTagIdx + SHOTS_CALIBER_TAG.length)
               : rawBeforePrev;
           const between = clause.slice(prev.end, mStart);
+          const betweenAndCur = clause.slice(prev.end, mEnd);
+          const hasCommaBetween = /[,，]/.test(between);
+          const precedingMetricBlocksMerge =
+            shotsPerfMetricRe.test(beforePrevAfterTag) ||
+            (hasCommaBetween && shotsPerfMetricRe.test(rawBeforePrev));
           const canMergeSameRun =
             !prev.seenClasses.has(curClass) &&
-            !shotsPerfMetricRe.test(beforePrevAfterTag) &&
+            !precedingMetricBlocksMerge &&
             !shotsPerfMetricRe.test(prev.lastText) &&
             !shotsPerfMetricRe.test(between) &&
-            !newRunCommaBoundaryRe.test(between) &&
+            !newRunCommaBoundaryRe.test(betweenAndCur) &&
             !between.includes(SHOTS_CALIBER_TAG);
           if (canMergeSameRun) {
             prev.end = mEnd;

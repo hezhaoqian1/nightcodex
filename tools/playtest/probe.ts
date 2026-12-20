@@ -2712,6 +2712,17 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         false,
       );
     }
+    const codexGridPaneEl = document.querySelector('.nc-codex-modal .nc-codex-grid-pane');
+    if (codexGridPaneEl) {
+      checkOverflowEl(
+        'codex_sections_overflow',
+        '.nc-codex-grid-pane',
+        codexGridPaneEl,
+        'x',
+        codexGridPaneEl.textContent,
+        false,
+      );
+    }
     const codexSectionsEl = document.querySelector('.nc-codex-modal .nc-codex-sections');
     if (codexSectionsEl) {
       checkOverflowEl(
@@ -2720,6 +2731,17 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         codexSectionsEl,
         'x',
         codexSectionsEl.textContent,
+        false,
+      );
+    }
+    const codexFlatGridEl = document.querySelector('.nc-codex-modal .nc-codex-grid');
+    if (codexFlatGridEl) {
+      checkOverflowEl(
+        'codex_sections_overflow',
+        '.nc-codex-grid',
+        codexFlatGridEl,
+        'x',
+        codexFlatGridEl.textContent,
         false,
       );
     }
