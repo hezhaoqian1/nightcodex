@@ -3874,14 +3874,36 @@ export interface PrimaryFoeStatusChip {
   readonly color: string;
 }
 
-const AFFIX_IDS_CACHE = new WeakMap<readonly AffixView[], readonly string[]>();
+interface CachedAffixIdsEntry {
+  readonly result: readonly string[];
+  readonly items: readonly object[];
+}
+
+interface CachedPrimaryFoeStatusChipsEntry {
+  readonly result: readonly PrimaryFoeStatusChip[];
+  readonly items: readonly object[];
+}
+
+const EMPTY_CACHE_PROBE_ITEMS: readonly object[] = Object.freeze([]);
+const AFFIX_IDS_CACHE = new WeakMap<readonly AffixView[], CachedAffixIdsEntry>();
 const EMPTY_PRIMARY_FOE_STATUS_CHIPS: readonly PrimaryFoeStatusChip[] = Object.freeze([]);
 const PRIMARY_FOE_STATUS_CHIPS_CACHE = new WeakMap<
   readonly StatusEffectView[],
-  readonly PrimaryFoeStatusChip[]
+  CachedPrimaryFoeStatusChipsEntry
 >();
 
 const MAX_CACHED_SCENE_LIST_SCAN = 64;
+
+function areSceneCacheItemsAlive(items: readonly object[]): boolean {
+  try {
+    for (let i = 0; i < items.length; i += 1) {
+      Object.getPrototypeOf(items[i]!);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefined): readonly string[] {
   let rawLen: unknown;
@@ -3898,10 +3920,14 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
   }
   const cached = AFFIX_IDS_CACHE.get(affixes);
   if (cached !== undefined) {
-    return cached;
+    if (cached.items.length === 0 || areSceneCacheItemsAlive(cached.items)) {
+      return cached.result;
+    }
+    AFFIX_IDS_CACHE.delete(affixes);
   }
   const scanLen = rawLen > MAX_CACHED_SCENE_LIST_SCAN ? MAX_CACHED_SCENE_LIST_SCAN : Math.floor(rawLen);
   let ids: string[] | null = null;
+  let probeItems: object[] | null = null;
   for (let i = 0; i < scanLen; i += 1) {
     let rawItem: unknown;
     try {
@@ -3926,6 +3952,10 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
         ids = [];
       }
       ids.push(id);
+      if (probeItems === null) {
+        probeItems = [];
+      }
+      probeItems.push(rawItem as object);
     }
   }
   try {
@@ -3936,7 +3966,12 @@ export function getCachedAffixIds(affixes: readonly AffixView[] | null | undefin
     return EMPTY_STRING_ARRAY;
   }
   const result: readonly string[] = ids !== null ? Object.freeze(ids) : EMPTY_STRING_ARRAY;
-  AFFIX_IDS_CACHE.set(affixes, result);
+  if (probeItems === null || areSceneCacheItemsAlive(probeItems)) {
+    AFFIX_IDS_CACHE.set(affixes, {
+      result,
+      items: probeItems !== null ? probeItems : EMPTY_CACHE_PROBE_ITEMS,
+    });
+  }
   return result;
 }
 
@@ -3957,10 +3992,14 @@ export function getCachedPrimaryFoeStatusChips(
   }
   const cached = PRIMARY_FOE_STATUS_CHIPS_CACHE.get(statuses);
   if (cached !== undefined) {
-    return cached;
+    if (cached.items.length === 0 || areSceneCacheItemsAlive(cached.items)) {
+      return cached.result;
+    }
+    PRIMARY_FOE_STATUS_CHIPS_CACHE.delete(statuses);
   }
   const scanLen = rawLen > MAX_CACHED_SCENE_LIST_SCAN ? MAX_CACHED_SCENE_LIST_SCAN : Math.floor(rawLen);
   let chips: PrimaryFoeStatusChip[] | null = null;
+  let probeItems: object[] | null = null;
   for (let i = 0; i < scanLen; i += 1) {
     let rawItem: unknown;
     try {
@@ -4013,6 +4052,10 @@ export function getCachedPrimaryFoeStatusChips(
       chips = [];
     }
     chips.push(Object.freeze({ text, color }));
+    if (probeItems === null) {
+      probeItems = [];
+    }
+    probeItems.push(rawItem as object);
   }
   try {
     if (!Array.isArray(statuses)) {
@@ -4023,7 +4066,12 @@ export function getCachedPrimaryFoeStatusChips(
   }
   const result: readonly PrimaryFoeStatusChip[] =
     chips !== null ? Object.freeze(chips) : EMPTY_PRIMARY_FOE_STATUS_CHIPS;
-  PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, result);
+  if (probeItems === null || areSceneCacheItemsAlive(probeItems)) {
+    PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, {
+      result,
+      items: probeItems !== null ? probeItems : EMPTY_CACHE_PROBE_ITEMS,
+    });
+  }
   return result;
 }
 

@@ -14,6 +14,7 @@ import {
   type SkillDef,
 } from '../src/sim/index';
 import {
+  createLiveViewModelSource,
   formatBondConditionLabel,
   projectRunStateToViewModel,
 } from '../src/ui/liveAdapter';
@@ -1085,6 +1086,172 @@ describe('Spot-Check Audit 1f9e4bd8 liveAdapter Closures (P1-1..4)', () => {
       );
       expect(vmGameover.phase).toBe('gameover');
       expect(vmGameover.party.length).toBe(3);
+    });
+  });
+
+  describe('[R3-P1-1] & [R3-P2-1] Downstream sparse-1e7 dungeon prompt/whisper/settlement bounds & [] reset parity', () => {
+    it('6a. pending sanctuary/vault/altar/eliteTrial prompts, vault BFS, whisper, and gameover settlement bound 1e7 sparse arrays (< 40ms)', () => {
+      const explore = createRun(202695, {
+        starterParty: [
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+          { speciesId: 'echo_bell' },
+        ],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      projectRunStateToViewModel(explore, { content: CONTENT_PACK });
+
+      const sparse10M = <T>(first?: T): T[] => {
+        const a = new Array<T>(10_000_000);
+        if (first !== undefined) a[0] = first;
+        return a;
+      };
+      const pos = explore.dungeon.playerPos;
+
+      const sSanc: RunState = {
+        ...explore,
+        sanctuaryMode: true,
+        pendingSanctuaryId: 'missing_sanc',
+        dungeon: {
+          ...explore.dungeon,
+          sanctuaries: sparse10M() as RunState['dungeon']['sanctuaries'],
+        },
+      };
+      const tSanc = performance.now();
+      projectRunStateToViewModel(sSanc, { content: CONTENT_PACK });
+      expect(performance.now() - tSanc).toBeLessThan(40);
+
+      const sVaultMissing: RunState = {
+        ...explore,
+        vaultMode: true,
+        pendingVaultId: 'missing_vault',
+        dungeon: {
+          ...explore.dungeon,
+          vaults: sparse10M() as RunState['dungeon']['vaults'],
+        },
+      };
+      const tVaultMiss = performance.now();
+      projectRunStateToViewModel(sVaultMissing, { content: CONTENT_PACK });
+      expect(performance.now() - tVaultMiss).toBeLessThan(40);
+
+      const sVaultBfs: RunState = {
+        ...explore,
+        vaultMode: true,
+        pendingVaultId: 'v0',
+        dungeon: {
+          ...explore.dungeon,
+          vaults: [
+            { id: 'v0', pos, opened: false, alertRadius: 5 } as NonNullable<
+              RunState['dungeon']['vaults']
+            >[number],
+          ],
+          encounters: sparse10M({
+            id: 'e0',
+            speciesId: 'corrode_moss',
+            tier: 'normal',
+            pos: { x: Math.max(0, pos.x - 1), y: pos.y },
+            resolved: false,
+            aiState: 'idle',
+          } as unknown as RunState['dungeon']['encounters'][number]),
+          traps: sparse10M() as RunState['dungeon']['traps'],
+          eliteTrials: sparse10M() as RunState['dungeon']['eliteTrials'],
+          secretRooms: sparse10M() as RunState['dungeon']['secretRooms'],
+        },
+      };
+      const tVaultBfs = performance.now();
+      const vmVault = projectRunStateToViewModel(sVaultBfs, { content: CONTENT_PACK });
+      expect(performance.now() - tVaultBfs).toBeLessThan(40);
+      expect(vmVault.pendingVault?.vaultId).toBe('v0');
+
+      const sAltar: RunState = {
+        ...explore,
+        altarMode: true,
+        pendingAltarId: 'missing_altar',
+        dungeon: {
+          ...explore.dungeon,
+          altars: sparse10M() as RunState['dungeon']['altars'],
+        },
+      };
+      const tAltar = performance.now();
+      projectRunStateToViewModel(sAltar, { content: CONTENT_PACK });
+      expect(performance.now() - tAltar).toBeLessThan(40);
+
+      const sTrial: RunState = {
+        ...explore,
+        eliteTrialMode: true,
+        pendingEliteTrialId: 'missing_trial',
+        dungeon: {
+          ...explore.dungeon,
+          eliteTrials: sparse10M() as RunState['dungeon']['eliteTrials'],
+        },
+      };
+      const tTrial = performance.now();
+      projectRunStateToViewModel(sTrial, { content: CONTENT_PACK });
+      expect(performance.now() - tTrial).toBeLessThan(40);
+
+      const sSettlement: RunState = {
+        ...explore,
+        phase: 'gameover',
+        battle: null,
+        sanctuaryMode: true,
+        eliteTrialMode: true,
+        dungeon: {
+          ...explore.dungeon,
+          sanctuaries: sparse10M() as RunState['dungeon']['sanctuaries'],
+          eliteTrials: sparse10M() as RunState['dungeon']['eliteTrials'],
+        },
+      };
+      const tSettle = performance.now();
+      const vmSettle = projectRunStateToViewModel(sSettlement, { content: CONTENT_PACK });
+      expect(performance.now() - tSettle).toBeLessThan(40);
+      expect(vmSettle.phase).toBe('gameover');
+    });
+
+    it('6b. [R3-P2-1] createLiveViewModelSource resets lastBattle* symmetrically on battle -> [] -> battle', () => {
+      const bossBase = makeBattleState({
+        enemies: [makeEnemy({ uid: 'foe_boss', hp: 140, maxHp: 140 })],
+        isBoss: true,
+        bossState: {
+          archetypeId: 'f3_seal_warden',
+          bossUid: 'foe_boss',
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          summonCount: 0,
+          maxSummons: 2,
+          charge: null,
+        } as unknown as NonNullable<NonNullable<RunState['battle']>['bossState']>,
+      });
+      const battleWithInterrupt = {
+        ...bossBase,
+        tick: 10,
+        lastEvents: [{ type: 'boss_charge_interrupted' as const }],
+      } as unknown as RunState;
+      const battleClean = {
+        ...bossBase,
+        tick: 11,
+        lastEvents: [],
+      } as unknown as RunState;
+      const gameoverAfterClean = {
+        ...bossBase,
+        phase: 'gameover' as const,
+        battle: null,
+        tick: 12,
+        lastEvents: [],
+      } as unknown as RunState;
+
+      let cur: RunState = battleWithInterrupt;
+      const src = createLiveViewModelSource(() => cur, { content: CONTENT_PACK });
+      src.getSnapshot();
+      cur = [] as unknown as RunState;
+      src.getSnapshot();
+      cur = battleClean;
+      src.getSnapshot();
+      cur = gameoverAfterClean;
+      const vmGo = src.getSnapshot();
+      expect(vmGo.phase).toBe('gameover');
+      expect(vmGo.settlement?.defeatPostmortem ?? '').not.toContain('已化解镇守');
     });
   });
 

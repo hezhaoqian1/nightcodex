@@ -11,13 +11,17 @@ import {
   type RunState,
   type SkillDef,
 } from '../src/sim/index';
-import { isActiveBackSnipeSkillCastableNow } from '../src/scenes/exploreSceneHelpers';
+import {
+  getCachedAffixIds,
+  getCachedPrimaryFoeStatusChips,
+  isActiveBackSnipeSkillCastableNow,
+} from '../src/scenes/exploreSceneHelpers';
 import {
   resolveBossBattleTacticalHint,
   resolveExploreOnboardingHint,
 } from '../src/scenes/sceneHelpers';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
-import type { UiViewModel } from '../src/ui/viewModel';
+import type { AffixView, StatusEffectView, UiViewModel } from '../src/ui/viewModel';
 
 function makeRevokedProxy<T extends object>(target: T = {} as T): T {
   const { proxy, revoke } = Proxy.revocable(target, {});
@@ -712,6 +716,32 @@ describe('R160 Spot-Check Audit 1f9e4bd8 [P1-1] & [P1-2]: hp_pct parity & revoke
       expect(() =>
         resolveExploreOnboardingHint(normalBattle, vmNormalBattle, 0, false, revContent),
       ).not.toThrow();
+    });
+  });
+
+  describe('[R3-P2-2] getCachedAffixIds & getCachedPrimaryFoeStatusChips probe element Proxy liveness', () => {
+    it('invalidates cached affix IDs and status chips after element Proxy revocation without breaking frozen ref reuse', () => {
+      const revAffix = Proxy.revocable<AffixView>(
+        { id: 'afx_test', name: '试炼印', summary: '测试', polarity: 'positive' },
+        {},
+      );
+      const affixes = Object.freeze([revAffix.proxy]);
+      const firstAffixes = getCachedAffixIds(affixes);
+      expect(firstAffixes).toEqual(['afx_test']);
+      expect(getCachedAffixIds(affixes)).toBe(firstAffixes);
+      revAffix.revoke();
+      expect(getCachedAffixIds(affixes)).toEqual([]);
+
+      const revStatus = Proxy.revocable<StatusEffectView>(
+        { id: 'corrode', shortLabel: '蚀', stacks: 3, duration: 2, tone: 'corrode' },
+        {},
+      );
+      const statuses = Object.freeze([revStatus.proxy]);
+      const firstChips = getCachedPrimaryFoeStatusChips(statuses);
+      expect(firstChips.map((c) => c.text)).toEqual(['蚀3']);
+      expect(getCachedPrimaryFoeStatusChips(statuses)).toBe(firstChips);
+      revStatus.revoke();
+      expect(getCachedPrimaryFoeStatusChips(statuses)).toEqual([]);
     });
   });
 

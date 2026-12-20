@@ -208,6 +208,13 @@ type DeepValueSnap =
   | { readonly kind: 'prim'; readonly value: unknown }
   | { readonly kind: 'immutable'; readonly ref: object; readonly probeNodes: readonly object[] }
   | {
+      readonly kind: 'content_root';
+      readonly ref: object;
+      readonly proto: object | null;
+      readonly present: readonly boolean[];
+      readonly values: readonly DeepValueSnap[];
+    }
+  | {
       readonly kind: 'array';
       readonly ref: readonly unknown[];
       readonly present: readonly boolean[];
@@ -233,9 +240,62 @@ interface MutableContentPackSnap {
 }
 
 const EMPTY_OBJECT_ARRAY: readonly object[] = Object.freeze([]);
+const CONTENT_PACK_SCHEMA_KEYS: readonly string[] = [
+  'version',
+  'species',
+  'skills',
+  'affixes',
+  'relics',
+  'encounters',
+  'unlockRules',
+  'difficulties',
+  'defaultStarterSpeciesIds',
+];
+const FROZEN_RECORD_PROBE_KEYS: readonly string[] = [
+  'id',
+  'name',
+  'speciesId',
+  'partnerSpeciesId',
+  'enemySlots',
+  'trigger',
+  'op',
+  'kind',
+  'tier',
+  'floorMin',
+  'floorMax',
+  'row',
+  'effects',
+  'downside',
+  'clan',
+  'element',
+  'rarity',
+  'synergyTags',
+  'power',
+  'cost',
+  'target',
+  'effect',
+  'description',
+  'upsideSummary',
+  'downsideSummary',
+  'category',
+  'skillIds',
+  'baseStats',
+  'passiveIds',
+  'tags',
+  'oncePerBattle',
+  'condition',
+  'value',
+  'amount',
+  'status',
+  'stacks',
+  'duration',
+  'pierceShield',
+  'type',
+];
 const IMMUTABLE_CONTENT_INDEX_CACHE = new WeakMap<ContentPack, CachedImmutableContentEntry>();
 const MUTABLE_CONTENT_INDEX_CACHE = new WeakMap<ContentPack, MutableContentPackSnap>();
 const CONTENT_SNAP_NODE_BUDGET = 100_000;
+const CONTENT_IMMUTABLE_PROBE_BUDGET = 16_384;
 let defaultContentPackIndex: ContentIndex | null = null;
 let trustedContentPackObjects: WeakSet<object> | null = null;
 const EMPTY_CONTENT_INDEX: ContentIndex = Object.freeze({
@@ -282,7 +342,7 @@ function isRecord<T>(value: T): value is T & NarrowRecord<T> {
   }
 }
 
-function safeNonNegInt(value: number, fallback = 0): number {
+function safeNonNegInt(value: unknown, fallback = 0): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return typeof fallback === 'number' && Number.isFinite(fallback)
       ? Math.max(0, Math.floor(fallback))
@@ -584,7 +644,23 @@ function areProbeNodesAlive(nodes: readonly object[]): boolean {
   }
 }
 
-function collectImmutableGraphProbeNodes(root: object): readonly object[] | null {
+function hasVirtualProxyGetOnKeys(obj: object, keys: readonly string[]): boolean {
+  const rec = obj as Record<string, unknown>;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (desc === undefined && rec[key] !== undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectImmutableGraphProbeNodes(
+  root: object,
+  budget: { remaining: number },
+  isRootContentPack: boolean,
+): readonly object[] | null {
   const trusted = getTrustedContentPackObjects();
   if (trusted.has(root)) {
     return EMPTY_OBJECT_ARRAY;
@@ -594,6 +670,10 @@ function collectImmutableGraphProbeNodes(root: object): readonly object[] | null
   const stack: object[] = [root];
   try {
     while (stack.length > 0) {
+      if (budget.remaining <= 0) {
+        return null;
+      }
+      budget.remaining -= 1;
       const obj = stack.pop()!;
       if (trusted.has(obj) || visiting.has(obj)) {
         continue;
@@ -601,15 +681,104 @@ function collectImmutableGraphProbeNodes(root: object): readonly object[] | null
       if (!Object.isFrozen(obj)) {
         return null;
       }
-      const proto: unknown = Object.getPrototypeOf(obj);
-      if (!Array.isArray(obj) && proto !== Object.prototype && proto !== null) {
+      const isArr = Array.isArray(obj);
+      const isRoot = isRootContentPack && obj === root;
+      if (isRoot && isArr) {
         return null;
       }
       visiting.add(obj);
       probeNodes.push(obj);
+      if (isArr) {
+        const len = obj.length;
+        if (!Number.isInteger(len) || len < 0 || len > budget.remaining) {
+          return null;
+        }
+        budget.remaining -= len;
+        const ownKeys = Reflect.ownKeys(obj);
+        if (ownKeys.length !== len + 1) {
+          return null;
+        }
+        for (let i = 0; i < len; i += 1) {
+          const desc = Object.getOwnPropertyDescriptor(obj, i);
+          if (
+            desc === undefined ||
+            desc.get !== undefined ||
+            desc.set !== undefined ||
+            desc.writable ||
+            desc.configurable
+          ) {
+            return null;
+          }
+          const liveVal: unknown = obj[i];
+          if (!Object.is(liveVal, desc.value)) {
+            return null;
+          }
+          if (liveVal !== null) {
+            const t = typeof liveVal;
+            if (t === 'function') {
+              return null;
+            }
+            if (t === 'object') {
+              const child = liveVal as object;
+              if (!trusted.has(child) && !visiting.has(child)) {
+                stack.push(child);
+              }
+            }
+          }
+        }
+        continue;
+      }
+      const proto: unknown = Object.getPrototypeOf(obj);
+      if (proto !== Object.prototype && proto !== null) {
+        return null;
+      }
+      const rec = obj as Record<PropertyKey, unknown>;
+      if (isRoot) {
+        for (let i = 0; i < CONTENT_PACK_SCHEMA_KEYS.length; i += 1) {
+          const key = CONTENT_PACK_SCHEMA_KEYS[i]!;
+          const desc = Object.getOwnPropertyDescriptor(obj, key);
+          const liveVal: unknown = rec[key];
+          if (desc === undefined) {
+            if (liveVal !== undefined) {
+              return null;
+            }
+            continue;
+          }
+          if (
+            desc.get !== undefined ||
+            desc.set !== undefined ||
+            desc.writable ||
+            desc.configurable ||
+            !Object.is(liveVal, desc.value)
+          ) {
+            return null;
+          }
+          if (liveVal !== null) {
+            const t = typeof liveVal;
+            if (t === 'function') {
+              return null;
+            }
+            if (t === 'object') {
+              const child = liveVal as object;
+              if (!trusted.has(child) && !visiting.has(child)) {
+                stack.push(child);
+              }
+            }
+          }
+        }
+        continue;
+      }
       const keys = Reflect.ownKeys(obj);
+      if (keys.length > budget.remaining) {
+        return null;
+      }
+      budget.remaining -= keys.length;
+      if (hasVirtualProxyGetOnKeys(obj, FROZEN_RECORD_PROBE_KEYS)) {
+        return null;
+      }
       for (let i = 0; i < keys.length; i += 1) {
-        const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
+        const key = keys[i]!;
+        const desc = Object.getOwnPropertyDescriptor(obj, key);
         if (
           desc === undefined ||
           desc.get !== undefined ||
@@ -619,14 +788,17 @@ function collectImmutableGraphProbeNodes(root: object): readonly object[] | null
         ) {
           return null;
         }
-        const val: unknown = desc.value;
-        if (val !== null) {
-          const t = typeof val;
+        const liveVal: unknown = rec[key];
+        if (!Object.is(liveVal, desc.value)) {
+          return null;
+        }
+        if (liveVal !== null) {
+          const t = typeof liveVal;
           if (t === 'function') {
             return null;
           }
           if (t === 'object') {
-            const child = val as object;
+            const child = liveVal as object;
             if (!trusted.has(child) && !visiting.has(child)) {
               stack.push(child);
             }
@@ -665,8 +837,11 @@ function captureDeepValueSnap(
   }
   try {
     if (Object.isFrozen(obj)) {
-      const probeNodes = collectImmutableGraphProbeNodes(obj);
+      const probeBudget = { remaining: Math.min(budget.remaining, CONTENT_IMMUTABLE_PROBE_BUDGET) };
+      const probeNodes = collectImmutableGraphProbeNodes(obj, probeBudget, false);
       if (probeNodes !== null) {
+        budget.remaining -=
+          Math.min(budget.remaining, CONTENT_IMMUTABLE_PROBE_BUDGET) - probeBudget.remaining;
         return { kind: 'immutable', ref: obj, probeNodes };
       }
     }
@@ -695,12 +870,16 @@ function captureDeepValueSnap(
           return null;
         }
         const desc = Object.getOwnPropertyDescriptor(obj, i);
+        const liveVal: unknown = obj[i];
         if (desc === undefined) {
+          if (liveVal !== undefined) {
+            return null;
+          }
           budget.remaining -= 1;
           present[i] = false;
           items[i] = { kind: 'prim', value: undefined };
         } else {
-          if (desc.get !== undefined || desc.set !== undefined) {
+          if (desc.get !== undefined || desc.set !== undefined || !Object.is(liveVal, desc.value)) {
             return null;
           }
           indexKeyCount += 1;
@@ -723,10 +902,23 @@ function captureDeepValueSnap(
       return null;
     }
     const keys = Reflect.ownKeys(obj);
+    if (keys.length > budget.remaining) {
+      return null;
+    }
+    if (hasVirtualProxyGetOnKeys(obj, FROZEN_RECORD_PROBE_KEYS)) {
+      return null;
+    }
+    const rec = obj as Record<PropertyKey, unknown>;
     const values = new Array<DeepValueSnap>(keys.length);
     for (let i = 0; i < keys.length; i += 1) {
-      const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
-      if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+      const key = keys[i]!;
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      if (
+        desc === undefined ||
+        desc.get !== undefined ||
+        desc.set !== undefined ||
+        !Object.is(rec[key], desc.value)
+      ) {
         return null;
       }
       const childSnap = captureDeepValueSnap(desc.value, visiting, budget);
@@ -743,12 +935,91 @@ function captureDeepValueSnap(
   }
 }
 
+function captureContentPackRootSnap(
+  content: ContentPack,
+  visiting: Set<object>,
+  budget: { remaining: number },
+): DeepValueSnap | null {
+  if (typeof content !== 'object' || content === null || Array.isArray(content)) {
+    return null;
+  }
+  const obj = content as object;
+  visiting.add(obj);
+  try {
+    const proto: unknown = Object.getPrototypeOf(obj);
+    if (proto !== Object.prototype && proto !== null) {
+      return null;
+    }
+    const rec = obj as Record<string, unknown>;
+    const len = CONTENT_PACK_SCHEMA_KEYS.length;
+    const present = new Array<boolean>(len);
+    const values = new Array<DeepValueSnap>(len);
+    for (let i = 0; i < len; i += 1) {
+      const key = CONTENT_PACK_SCHEMA_KEYS[i]!;
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      const liveVal: unknown = rec[key];
+      if (desc === undefined) {
+        if (liveVal !== undefined) {
+          return null;
+        }
+        present[i] = false;
+        values[i] = { kind: 'prim', value: undefined };
+      } else {
+        if (desc.get !== undefined || desc.set !== undefined || !Object.is(liveVal, desc.value)) {
+          return null;
+        }
+        present[i] = true;
+        const childSnap = captureDeepValueSnap(desc.value, visiting, budget);
+        if (childSnap === null) {
+          return null;
+        }
+        values[i] = childSnap;
+      }
+    }
+    return { kind: 'content_root', ref: obj, proto: proto as object | null, present, values };
+  } catch {
+    return null;
+  } finally {
+    visiting.delete(obj);
+  }
+}
+
 function matchDeepValueSnap(value: unknown, snap: DeepValueSnap): boolean {
   switch (snap.kind) {
     case 'prim':
       return Object.is(value, snap.value);
     case 'immutable':
       return value === snap.ref && (snap.probeNodes.length === 0 || areProbeNodesAlive(snap.probeNodes));
+    case 'content_root': {
+      if (value !== snap.ref || typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return false;
+      }
+      if (Object.getPrototypeOf(value) !== snap.proto) {
+        return false;
+      }
+      const rec = value as Record<string, unknown>;
+      for (let i = 0; i < CONTENT_PACK_SCHEMA_KEYS.length; i += 1) {
+        const key = CONTENT_PACK_SCHEMA_KEYS[i]!;
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        const liveVal: unknown = rec[key];
+        if (snap.present[i]) {
+          if (
+            desc === undefined ||
+            desc.get !== undefined ||
+            desc.set !== undefined ||
+            !Object.is(liveVal, desc.value)
+          ) {
+            return false;
+          }
+          if (!matchDeepValueSnap(desc.value, snap.values[i]!)) {
+            return false;
+          }
+        } else if (desc !== undefined || liveVal !== undefined) {
+          return false;
+        }
+      }
+      return true;
+    }
     case 'array': {
       if (value !== snap.ref || !Array.isArray(value)) {
         return false;
@@ -760,15 +1031,21 @@ function matchDeepValueSnap(value: unknown, snap: DeepValueSnap): boolean {
       let indexKeyCount = 0;
       for (let i = 0; i < len; i += 1) {
         const desc = Object.getOwnPropertyDescriptor(value, i);
+        const liveVal: unknown = value[i];
         if (snap.present[i]) {
-          if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+          if (
+            desc === undefined ||
+            desc.get !== undefined ||
+            desc.set !== undefined ||
+            !Object.is(liveVal, desc.value)
+          ) {
             return false;
           }
           indexKeyCount += 1;
           if (!matchDeepValueSnap(desc.value, snap.items[i]!)) {
             return false;
           }
-        } else if (desc !== undefined) {
+        } else if (desc !== undefined || liveVal !== undefined) {
           return false;
         }
       }
@@ -786,13 +1063,22 @@ function matchDeepValueSnap(value: unknown, snap: DeepValueSnap): boolean {
       if (currKeys.length !== savedKeys.length) {
         return false;
       }
+      if (hasVirtualProxyGetOnKeys(value, FROZEN_RECORD_PROBE_KEYS)) {
+        return false;
+      }
+      const rec = value as Record<PropertyKey, unknown>;
       for (let i = 0; i < savedKeys.length; i += 1) {
         const key = savedKeys[i]!;
         if (currKeys[i] !== key) {
           return false;
         }
         const desc = Object.getOwnPropertyDescriptor(value, key);
-        if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+        if (
+          desc === undefined ||
+          desc.get !== undefined ||
+          desc.set !== undefined ||
+          !Object.is(rec[key], desc.value)
+        ) {
           return false;
         }
         if (!matchDeepValueSnap(desc.value, snap.values[i]!)) {
@@ -830,10 +1116,17 @@ function getOrBuildContentIndex(content?: ContentPack): ContentIndex {
     isFrozenContent = false;
   }
   if (isFrozenContent) {
-    const probeNodes = collectImmutableGraphProbeNodes(content);
+    const probeNodes = collectImmutableGraphProbeNodes(
+      content,
+      { remaining: CONTENT_IMMUTABLE_PROBE_BUDGET },
+      true,
+    );
     if (probeNodes !== null) {
       const index = buildContentIndex(content);
-      if (probeNodes.length === 0 || areProbeNodesAlive(probeNodes)) {
+      if (
+        index.content === content &&
+        (probeNodes.length === 0 || areProbeNodesAlive(probeNodes))
+      ) {
         IMMUTABLE_CONTENT_INDEX_CACHE.set(content, { index, probeNodes });
       }
       MUTABLE_CONTENT_INDEX_CACHE.delete(content);
@@ -855,14 +1148,20 @@ function getOrBuildContentIndex(content?: ContentPack): ContentIndex {
   }
   const index = buildContentIndex(content);
   let root: DeepValueSnap | null = null;
-  try {
-    root = captureDeepValueSnap(content, new Set<object>(), {
-      remaining: CONTENT_SNAP_NODE_BUDGET,
-    });
-  } catch {
-    root = null;
+  if (index.content === content) {
+    try {
+      root = captureContentPackRootSnap(content, new Set<object>(), {
+        remaining: CONTENT_SNAP_NODE_BUDGET,
+      });
+    } catch {
+      root = null;
+    }
   }
-  MUTABLE_CONTENT_INDEX_CACHE.set(content, { index, clean: root !== null, root });
+  if (root !== null) {
+    MUTABLE_CONTENT_INDEX_CACHE.set(content, { index, clean: true, root });
+  } else {
+    MUTABLE_CONTENT_INDEX_CACHE.delete(content);
+  }
   return index;
 }
 
@@ -21643,7 +21942,7 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
       : undefined;
   if (isRecord(offer)) {
     const shrineId = typeof offer.shrineId === 'string' ? offer.shrineId.trim() : '';
-    if (shrineId.length > 0 && Array.isArray(offer.relicIds)) {
+    if (shrineId.length > 0 && isSafeArray(offer.relicIds)) {
       const options = projectOfferRelicOptions(offer.relicIds, index, synergyContext);
       if (options.length > 0) {
         return {
@@ -21660,7 +21959,7 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
       battleReward.source === 'elite' || battleReward.source === 'boss'
         ? battleReward.source
         : null;
-    if (encounterId.length > 0 && source !== null && Array.isArray(battleReward.relicIds)) {
+    if (encounterId.length > 0 && source !== null && isSafeArray(battleReward.relicIds)) {
       const options = projectOfferRelicOptions(battleReward.relicIds, index, synergyContext);
       if (options.length > 0) {
         return {
@@ -21686,45 +21985,55 @@ function projectSanctuaryPrompt(state: RunState): SanctuaryPromptView | null {
   if (sanctuaryId.length === 0) {
     return null;
   }
-  const sanctuaries =
-    isRecord(state.dungeon) && isSafeArray(state.dungeon.sanctuaries)
-      ? state.dungeon.sanctuaries
-      : [];
-  const sanctuary = sanctuaries.find(
-    (s) => isRecord(s) && s.id === sanctuaryId && !s.used,
-  );
+  const rawSanctuaries = isRecord(state.dungeon) ? state.dungeon.sanctuaries : undefined;
+  const sanctuariesScanLen = readBoundedArrayScanLen(rawSanctuaries, MAX_DUNGEON_NODE_SCAN_VIEW);
+  let sanctuary: Record<string, unknown> | undefined;
+  if (sanctuariesScanLen > 0) {
+    const sanctuariesArr = rawSanctuaries as readonly unknown[];
+    for (let i = 0; i < sanctuariesScanLen; i += 1) {
+      const s = readOwnArrayElemSafe(sanctuariesArr, i);
+      if (isRecord(s) && s.id === sanctuaryId && !s.used) {
+        sanctuary = s;
+        break;
+      }
+    }
+  }
   if (sanctuary === undefined) {
     return null;
   }
 
   const floorHostility = safeNonNegInt(state.floorHostility, 0);
-  const rawMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawMembersVal = isRecord(state.party) ? state.party.members : undefined;
+  const membersScanLen = readBoundedArrayScanLen(rawMembersVal, MAX_SWITCH_PASSIVE_SCAN_LEN);
   let livingCount = 0;
   let faintedCount = 0;
   let partyCount = 0;
   let kindleTotalHeal = 0;
   let meditateTotalHeal = 0;
 
-  for (const member of rawMembers) {
-    if (!isRecord(member)) continue;
-    partyCount += 1;
-    const maxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
-    const hp = Math.min(maxHp, safeNonNegInt(member.hp, 0));
-    if (hp <= 0) {
-      faintedCount += 1;
-      kindleTotalHeal += Math.min(maxHp, Math.max(1, Math.floor((maxHp * 35) / 100)));
-    } else {
-      livingCount += 1;
-      if (hp < maxHp) {
-        kindleTotalHeal += Math.min(
-          maxHp - hp,
-          Math.max(1, Math.floor((maxHp * 45) / 100)),
-        );
-        meditateTotalHeal += Math.min(
-          maxHp - hp,
-          Math.max(1, Math.floor((maxHp * 15) / 100)),
-        );
+  if (membersScanLen > 0) {
+    const membersArr = rawMembersVal as readonly unknown[];
+    for (let i = 0; i < membersScanLen; i += 1) {
+      const member = readOwnArrayElemSafe(membersArr, i);
+      if (!isRecord(member)) continue;
+      partyCount += 1;
+      const maxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
+      const hp = Math.min(maxHp, safeNonNegInt(member.hp, 0));
+      if (hp <= 0) {
+        faintedCount += 1;
+        kindleTotalHeal += Math.min(maxHp, Math.max(1, Math.floor((maxHp * 35) / 100)));
+      } else {
+        livingCount += 1;
+        if (hp < maxHp) {
+          kindleTotalHeal += Math.min(
+            maxHp - hp,
+            Math.max(1, Math.floor((maxHp * 45) / 100)),
+          );
+          meditateTotalHeal += Math.min(
+            maxHp - hp,
+            Math.max(1, Math.floor((maxHp * 15) / 100)),
+          );
+        }
       }
     }
   }
@@ -21829,13 +22138,16 @@ function countAlertableEncountersNearVault(
   let chasingCount = 0;
   let chasingHasBoss = false;
 
-  for (let i = 0; i < encounters.length; i += 1) {
-    const enc = encounters[i];
+  const encountersScanLen = readBoundedArrayScanLen(encounters, MAX_DUNGEON_NODE_SCAN_VIEW);
+  for (let i = 0; i < encountersScanLen; i += 1) {
+    const enc = readOwnArrayElemSafe(encounters, i);
     if (
       !isRecord(enc) ||
       typeof enc.id !== 'string' ||
       enc.resolved !== false ||
       !isRecord(enc.pos) ||
+      typeof enc.pos.x !== 'number' ||
+      typeof enc.pos.y !== 'number' ||
       !Number.isInteger(enc.pos.x) ||
       !Number.isInteger(enc.pos.y)
     ) {
@@ -21897,9 +22209,11 @@ function countAlertableEncountersNearVault(
         }
         blocked[bIdx] = 1;
       };
-      if (isSafeArray(dungeon.traps)) {
-        for (let t = 0; t < dungeon.traps.length; t += 1) {
-          const trap = dungeon.traps[t];
+      const trapsScanLen = readBoundedArrayScanLen(dungeon.traps, MAX_DUNGEON_NODE_SCAN_VIEW);
+      if (trapsScanLen > 0) {
+        const trapsArr = dungeon.traps as readonly unknown[];
+        for (let t = 0; t < trapsScanLen; t += 1) {
+          const trap = readOwnArrayElemSafe(trapsArr, t);
           if (
             isRecord(trap) &&
             typeof trap.id === 'string' &&
@@ -21951,17 +22265,27 @@ function countAlertableEncountersNearVault(
           }
         }
       }
-      if (isSafeArray(dungeon.eliteTrials)) {
-        for (let et = 0; et < dungeon.eliteTrials.length; et += 1) {
-          const trial = dungeon.eliteTrials[et];
+      const eliteTrialsScanLen = readBoundedArrayScanLen(
+        dungeon.eliteTrials,
+        MAX_DUNGEON_NODE_SCAN_VIEW,
+      );
+      if (eliteTrialsScanLen > 0) {
+        const eliteTrialsArr = dungeon.eliteTrials as readonly unknown[];
+        for (let et = 0; et < eliteTrialsScanLen; et += 1) {
+          const trial = readOwnArrayElemSafe(eliteTrialsArr, et);
           if (isRecord(trial) && typeof trial.id === 'string' && trial.resolved === false) {
             markBlockedPoint(trial.pos);
           }
         }
       }
-      if (isSafeArray(dungeon.secretRooms)) {
-        for (let sr = 0; sr < dungeon.secretRooms.length; sr += 1) {
-          const secretRoom = dungeon.secretRooms[sr];
+      const secretRoomsScanLen = readBoundedArrayScanLen(
+        dungeon.secretRooms,
+        MAX_DUNGEON_NODE_SCAN_VIEW,
+      );
+      if (secretRoomsScanLen > 0) {
+        const secretRoomsArr = dungeon.secretRooms as readonly unknown[];
+        for (let sr = 0; sr < secretRoomsScanLen; sr += 1) {
+          const secretRoom = readOwnArrayElemSafe(secretRoomsArr, sr);
           if (
             isRecord(secretRoom) &&
             typeof secretRoom.id === 'string' &&
@@ -22035,9 +22359,19 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
   if (vaultId.length === 0) {
     return null;
   }
-  const vaults =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.vaults) ? state.dungeon.vaults : [];
-  const vault = vaults.find((v) => isRecord(v) && v.id === vaultId && !v.opened);
+  const rawVaults = isRecord(state.dungeon) ? state.dungeon.vaults : undefined;
+  const vaultsScanLen = readBoundedArrayScanLen(rawVaults, MAX_DUNGEON_NODE_SCAN_VIEW);
+  let vault: Record<string, unknown> | undefined;
+  if (vaultsScanLen > 0) {
+    const vaultsArr = rawVaults as readonly unknown[];
+    for (let i = 0; i < vaultsScanLen; i += 1) {
+      const v = readOwnArrayElemSafe(vaultsArr, i);
+      if (isRecord(v) && v.id === vaultId && !v.opened) {
+        vault = v;
+        break;
+      }
+    }
+  }
   if (vault === undefined) {
     return null;
   }
@@ -22047,7 +22381,11 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     floorHostility >= 100 ? floorHostility : Math.min(100, floorHostility + 8);
   const alertRadius = safeNonNegInt(vault.alertRadius, 0);
   const nearbySummary = isRecord(vault.pos)
-    ? countAlertableEncountersNearVault(state.dungeon, vault.pos, alertRadius)
+    ? countAlertableEncountersNearVault(
+        state.dungeon,
+        vault.pos as { readonly x: number; readonly y: number },
+        alertRadius,
+      )
     : EMPTY_VAULT_NEARBY_SUMMARY;
   const nearbyAlertableCount = nearbySummary.alertableCount;
   const nearbyChasingCount = nearbySummary.chasingCount;
@@ -22092,30 +22430,40 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     }
   }
 
-  const members =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawVaultMembers = isRecord(state.party) ? state.party.members : undefined;
+  const vaultMembersScanLen = readBoundedArrayScanLen(rawVaultMembers, MAX_SWITCH_PASSIVE_SCAN_LEN);
   let plunderFallbackTotalHeal = 0;
-  for (const member of members) {
-    if (!isRecord(member)) continue;
-    const maxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
-    const hp = Math.min(maxHp, safeNonNegInt(member.hp, 0));
-    if (hp > 0 && hp < maxHp) {
-      plunderFallbackTotalHeal += Math.min(
-        maxHp - hp,
-        Math.max(1, Math.floor((maxHp * 2500) / 10000)),
-      );
-    }
-  }
-
+  let firstLivingMember: Record<string, unknown> | undefined;
   const activeIdx =
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
       ? state.party.activeIndex
       : -1;
-  const activeMember = members[activeIdx];
-  const skimTarget =
-    isRecord(activeMember) && safeNonNegInt(activeMember.hp, 0) > 0
-      ? activeMember
-      : members.find((m) => isRecord(m) && safeNonNegInt(m.hp, 0) > 0);
+  let activeMember: Record<string, unknown> | undefined;
+  if (vaultMembersScanLen > 0) {
+    const membersArr = rawVaultMembers as readonly unknown[];
+    for (let i = 0; i < vaultMembersScanLen; i += 1) {
+      const member = readOwnArrayElemSafe(membersArr, i);
+      if (!isRecord(member)) continue;
+      const maxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
+      const hp = Math.min(maxHp, safeNonNegInt(member.hp, 0));
+      if (hp > 0) {
+        if (i === activeIdx) {
+          activeMember = member;
+        }
+        if (firstLivingMember === undefined) {
+          firstLivingMember = member;
+        }
+        if (hp < maxHp) {
+          plunderFallbackTotalHeal += Math.min(
+            maxHp - hp,
+            Math.max(1, Math.floor((maxHp * 2500) / 10000)),
+          );
+        }
+      }
+    }
+  }
+
+  const skimTarget = activeMember ?? firstLivingMember;
   let skimFallbackHeal = 0;
   if (skimTarget !== undefined) {
     const maxHp = Math.max(1, safeNonNegInt(skimTarget.maxHp, 1));
@@ -22155,8 +22503,20 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     return null;
   }
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
-  const altars = rawDungeon !== null && Array.isArray(rawDungeon.altars) ? rawDungeon.altars : [];
-  const altar = altars.find((a) => isRecord(a) && a.id === altarId && a.used !== true);
+  const rawAltars = rawDungeon !== null ? rawDungeon.altars : undefined;
+  const altarsFoundScanLen = readBoundedArrayScanLen(rawAltars, MAX_DUNGEON_NODE_SCAN_VIEW);
+  let altar: Record<string, unknown> | undefined;
+  if (altarsFoundScanLen > 0) {
+    const altarsArr = rawAltars as readonly unknown[];
+    for (let i = 0; i < altarsFoundScanLen; i += 1) {
+      const a = readOwnArrayElemSafe(altarsArr, i);
+      if (isRecord(a) && a.id === altarId && a.used !== true) {
+        altar = a;
+        break;
+      }
+    }
+  }
+  const altars: readonly unknown[] = isSafeArray(rawAltars) ? rawAltars : [];
   if (
     altar === undefined ||
     (altar.kind !== 'vitality_pact' &&
@@ -22172,8 +22532,11 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
       ? Math.max(10, Math.min(40, Math.floor(altar.hpCostPct)))
       : 10;
 
-  const members =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawAltarMembers = isRecord(state.party) ? state.party.members : undefined;
+  const altarMembersScanLen = readBoundedArrayScanLen(
+    rawAltarMembers,
+    MAX_SWITCH_PASSIVE_SCAN_LEN,
+  );
   const memberPreviews: AltarOfferMemberCostPreview[] = [];
   let totalDesiredLoss = 0;
   let totalHpSacrificed = 0;
@@ -22181,40 +22544,43 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
   let totalVitalityMaxHpGain = 0;
   let totalVitalityHealGain = 0;
 
-  for (let i = 0; i < members.length; i += 1) {
-    const member = members[i];
-    if (!isRecord(member)) continue;
-    const safeMaxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
-    const safeHp = safeNonNegInt(member.hp, 0);
-    if (safeHp <= 0) continue;
+  if (altarMembersScanLen > 0) {
+    const membersArr = rawAltarMembers as readonly unknown[];
+    for (let i = 0; i < altarMembersScanLen; i += 1) {
+      const member = readOwnArrayElemSafe(membersArr, i);
+      if (!isRecord(member)) continue;
+      const safeMaxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
+      const safeHp = safeNonNegInt(member.hp, 0);
+      if (safeHp <= 0) continue;
 
-    const rawLoss = Math.floor((safeMaxHp * hpCostPct) / 100);
-    const desiredLoss = Math.max(1, rawLoss);
-    totalDesiredLoss += desiredLoss;
-    const hpLoss = safeHp > 1 ? Math.min(safeHp - 1, desiredLoss) : 0;
-    const hpAfter = safeHp - hpLoss;
-    if (hpAfter === 1 && (safeHp === 1 || desiredLoss >= safeHp)) {
-      anyClampedToOneHp = true;
-    }
-    totalHpSacrificed += hpLoss;
-    const speciesId = typeof member.speciesId === 'string' ? member.speciesId : '';
-    const name = speciesId.length > 0 ? resolveNameWithIndex(speciesId, index) : `己方 #${i + 1}`;
-    memberPreviews.push({
-      name,
-      currentHp: safeHp,
-      maxHp: safeMaxHp,
-      hpLoss,
-      hpAfter,
-    });
+      const rawLoss = Math.floor((safeMaxHp * hpCostPct) / 100);
+      const desiredLoss = Math.max(1, rawLoss);
+      totalDesiredLoss += desiredLoss;
+      const hpLoss = safeHp > 1 ? Math.min(safeHp - 1, desiredLoss) : 0;
+      const hpAfter = safeHp - hpLoss;
+      if (hpAfter === 1 && (safeHp === 1 || desiredLoss >= safeHp)) {
+        anyClampedToOneHp = true;
+      }
+      totalHpSacrificed += hpLoss;
+      const speciesId = typeof member.speciesId === 'string' ? member.speciesId : '';
+      const name = speciesId.length > 0 ? resolveNameWithIndex(speciesId, index) : `己方 #${i + 1}`;
+      memberPreviews.push({
+        name,
+        currentHp: safeHp,
+        maxHp: safeMaxHp,
+        hpLoss,
+        hpAfter,
+      });
 
-    if (kind === 'vitality_pact') {
-      const rawBonus = Math.max(4, Math.floor((safeMaxHp * 15) / 100));
-      const nextMaxHp = Math.min(1_000_000, safeMaxHp + rawBonus);
-      const actualMaxHpBonus = Math.max(0, nextMaxHp - safeMaxHp);
-      const healBack = Math.floor(actualMaxHpBonus / 2);
-      const actualHeal = Math.max(0, Math.min(nextMaxHp, safeHp, hpAfter + healBack) - hpAfter);
-      totalVitalityMaxHpGain += actualMaxHpBonus;
-      totalVitalityHealGain += actualHeal;
+      if (kind === 'vitality_pact') {
+        const rawBonus = Math.max(4, Math.floor((safeMaxHp * 15) / 100));
+        const nextMaxHp = Math.min(1_000_000, safeMaxHp + rawBonus);
+        const actualMaxHpBonus = Math.max(0, nextMaxHp - safeMaxHp);
+        const healBack = Math.floor(actualMaxHpBonus / 2);
+        const actualHeal = Math.max(0, Math.min(nextMaxHp, safeHp, hpAfter + healBack) - hpAfter);
+        totalVitalityMaxHpGain += actualMaxHpBonus;
+        totalVitalityHealGain += actualHeal;
+      }
     }
   }
 
@@ -22301,15 +22667,17 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
         ? rawDungeon.height
         : 0;
     const explored =
-      rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
+      rawDungeon !== null && isSafeArray(rawDungeon.explored) ? rawDungeon.explored : [];
     const seenNodeIdx = new Set<number>();
 
     let hiddenTrapCount = 0;
     let unflaggedHiddenTrapCount = 0;
-    if (state.trapMode === true && rawDungeon !== null && Array.isArray(rawDungeon.traps)) {
-      const traps: readonly unknown[] = rawDungeon.traps;
-      for (let i = 0; i < traps.length; i += 1) {
-        const trap: unknown = traps[i];
+    const rawAltarTraps = state.trapMode === true && rawDungeon !== null ? rawDungeon.traps : undefined;
+    const altarTrapsScanLen = readBoundedArrayScanLen(rawAltarTraps, MAX_DUNGEON_NODE_SCAN_VIEW);
+    if (altarTrapsScanLen > 0) {
+      const traps: readonly unknown[] = rawAltarTraps as readonly unknown[];
+      for (let i = 0; i < altarTrapsScanLen; i += 1) {
+        const trap: unknown = readOwnArrayElemSafe(traps, i);
         if (!isRecord(trap) || trap.triggered === true || trap.disarmed === true) {
           continue;
         }
@@ -22521,11 +22889,19 @@ function projectEliteTrialOffer(
     return null;
   }
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
-  const trials =
-    rawDungeon !== null && Array.isArray(rawDungeon.eliteTrials) ? rawDungeon.eliteTrials : [];
-  const trial = trials.find(
-    (t) => isRecord(t) && t.id === eliteTrialId && t.resolved !== true,
-  );
+  const rawTrials = rawDungeon !== null ? rawDungeon.eliteTrials : undefined;
+  const trialsScanLen = readBoundedArrayScanLen(rawTrials, MAX_DUNGEON_NODE_SCAN_VIEW);
+  let trial: Record<string, unknown> | undefined;
+  if (trialsScanLen > 0) {
+    const trialsArr = rawTrials as readonly unknown[];
+    for (let i = 0; i < trialsScanLen; i += 1) {
+      const t = readOwnArrayElemSafe(trialsArr, i);
+      if (isRecord(t) && t.id === eliteTrialId && t.resolved !== true) {
+        trial = t;
+        break;
+      }
+    }
+  }
   if (
     trial === undefined ||
     (trial.kind !== 'iron_gauntlet' &&
@@ -22540,16 +22916,22 @@ function projectEliteTrialOffer(
   const rewardKind: EliteTrialRewardKind = trial.rewardKind;
   const kindMeta = ELITE_TRIAL_KIND_META[kind];
 
-  const members =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawTrialMembers = isRecord(state.party) ? state.party.members : undefined;
+  const trialMembersScanLen = readBoundedArrayScanLen(
+    rawTrialMembers,
+    MAX_SWITCH_PASSIVE_SCAN_LEN,
+  );
   let livingCount = 0;
   let partyCount = 0;
-  for (let i = 0; i < members.length; i += 1) {
-    const member = members[i];
-    if (!isRecord(member)) continue;
-    partyCount += 1;
-    if (safeNonNegInt(member.hp, 0) > 0) {
-      livingCount += 1;
+  if (trialMembersScanLen > 0) {
+    const membersArr = rawTrialMembers as readonly unknown[];
+    for (let i = 0; i < trialMembersScanLen; i += 1) {
+      const member = readOwnArrayElemSafe(membersArr, i);
+      if (!isRecord(member)) continue;
+      partyCount += 1;
+      if (safeNonNegInt(member.hp, 0) > 0) {
+        livingCount += 1;
+      }
     }
   }
 
@@ -26763,50 +27145,90 @@ function formatLatestWhisper(
     isRecord(state.pendingBattleReward) &&
     typeof state.pendingBattleReward.encounterId === 'string' &&
     state.pendingBattleReward.encounterId.trim().length > 0 &&
-    (state.pendingBattleReward.source === 'elite' || state.pendingBattleReward.source === 'boss') &&
-    Array.isArray(state.pendingBattleReward.relicIds) &&
-    state.pendingBattleReward.relicIds.some((id) => typeof id === 'string' && id.trim().length > 0)
+    (state.pendingBattleReward.source === 'elite' || state.pendingBattleReward.source === 'boss')
   ) {
-    return state.pendingBattleReward.source === 'boss'
-      ? '镇守战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过'
-      : '精锐战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
+    const rewardRelicsLen = readBoundedArrayScanLen(
+      state.pendingBattleReward.relicIds,
+      MAX_RUN_RELICS_SCAN_VIEW,
+    );
+    let hasValidRewardRelic = false;
+    if (rewardRelicsLen > 0) {
+      const rewardRelicsArr = state.pendingBattleReward.relicIds as readonly unknown[];
+      for (let i = 0; i < rewardRelicsLen; i += 1) {
+        const rid = readOwnArrayElemSafe(rewardRelicsArr, i);
+        if (typeof rid === 'string' && rid.trim().length > 0) {
+          hasValidRewardRelic = true;
+          break;
+        }
+      }
+    }
+    if (hasValidRewardRelic) {
+      return state.pendingBattleReward.source === 'boss'
+        ? '镇守战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过'
+        : '精锐战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
+    }
   }
-  const safeSanctuaries =
-    isRecord(state.dungeon) && isSafeArray(state.dungeon.sanctuaries)
-      ? state.dungeon.sanctuaries
-      : [];
   if (
     state.phase === 'explore' &&
     state.sanctuaryMode === true &&
     typeof state.pendingSanctuaryId === 'string' &&
     state.pendingSanctuaryId.trim().length > 0 &&
-    safeSanctuaries.some(
-      (s) => isRecord(s) && s.id === state.pendingSanctuaryId && !s.used,
-    ) === true
+    isRecord(state.dungeon)
   ) {
-    return '◎ 憩息火盆 · [1]燃灯 / [2]敛息 / [0]暂留';
+    const sancScanLen = readBoundedArrayScanLen(
+      state.dungeon.sanctuaries,
+      MAX_DUNGEON_NODE_SCAN_VIEW,
+    );
+    if (sancScanLen > 0) {
+      const sancArr = state.dungeon.sanctuaries as readonly unknown[];
+      for (let i = 0; i < sancScanLen; i += 1) {
+        const s = readOwnArrayElemSafe(sancArr, i);
+        if (isRecord(s) && s.id === state.pendingSanctuaryId && !s.used) {
+          return '◎ 憩息火盆 · [1]燃灯 / [2]敛息 / [0]暂留';
+        }
+      }
+    }
   }
-  const safeVaults =
-    isRecord(state.dungeon) && isSafeArray(state.dungeon.vaults) ? state.dungeon.vaults : [];
   if (
     state.phase === 'explore' &&
     state.vaultMode === true &&
     typeof state.pendingVaultId === 'string' &&
     state.pendingVaultId.trim().length > 0 &&
-    safeVaults.some((v) => isRecord(v) && v.id === state.pendingVaultId && !v.opened) === true
+    isRecord(state.dungeon)
   ) {
-    return '◆ 藏器宝库 · [1]夺珍/[2]慎启偏匣/[0]暂离';
+    const vaultScanLen = readBoundedArrayScanLen(state.dungeon.vaults, MAX_DUNGEON_NODE_SCAN_VIEW);
+    if (vaultScanLen > 0) {
+      const vaultArr = state.dungeon.vaults as readonly unknown[];
+      for (let i = 0; i < vaultScanLen; i += 1) {
+        const v = readOwnArrayElemSafe(vaultArr, i);
+        if (isRecord(v) && v.id === state.pendingVaultId && !v.opened) {
+          return '◆ 藏器宝库 · [1]夺珍/[2]慎启偏匣/[0]暂离';
+        }
+      }
+    }
   }
-  const safeAltars =
-    isRecord(state.dungeon) && isSafeArray(state.dungeon.altars) ? state.dungeon.altars : [];
   const trimmedPendingAltarId =
     typeof state.pendingAltarId === 'string' ? state.pendingAltarId.trim() : '';
+  let hasPendingUnusedAltar = false;
   if (
     state.phase === 'explore' &&
     state.altarMode === true &&
     trimmedPendingAltarId.length > 0 &&
-    safeAltars.some((a) => isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true) === true
+    isRecord(state.dungeon)
   ) {
+    const altarScanLen = readBoundedArrayScanLen(state.dungeon.altars, MAX_DUNGEON_NODE_SCAN_VIEW);
+    if (altarScanLen > 0) {
+      const altarArr = state.dungeon.altars as readonly unknown[];
+      for (let i = 0; i < altarScanLen; i += 1) {
+        const a = readOwnArrayElemSafe(altarArr, i);
+        if (isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true) {
+          hasPendingUnusedAltar = true;
+          break;
+        }
+      }
+    }
+  }
+  if (hasPendingUnusedAltar) {
     const hasAltarPreRead =
       preReadLastEvents !== undefined &&
       preReadEvTypes !== undefined &&
@@ -26868,21 +27290,27 @@ function formatLatestWhisper(
     }
     return '血契古坛 · [1]献血立契 / [2]暂离保留';
   }
-  const safeEliteTrials =
-    isRecord(state.dungeon) && isSafeArray(state.dungeon.eliteTrials)
-      ? state.dungeon.eliteTrials
-      : [];
   const trimmedPendingEliteTrialId =
     typeof state.pendingEliteTrialId === 'string' ? state.pendingEliteTrialId.trim() : '';
   if (
     state.phase === 'explore' &&
     state.eliteTrialMode === true &&
     trimmedPendingEliteTrialId.length > 0 &&
-    safeEliteTrials.some(
-      (t) => isRecord(t) && t.id === trimmedPendingEliteTrialId && t.resolved !== true,
-    ) === true
+    isRecord(state.dungeon)
   ) {
-    return '精锐试炼 · [1]迎战试炼 / [2]暂离保留';
+    const trialScanLen = readBoundedArrayScanLen(
+      state.dungeon.eliteTrials,
+      MAX_DUNGEON_NODE_SCAN_VIEW,
+    );
+    if (trialScanLen > 0) {
+      const trialArr = state.dungeon.eliteTrials as readonly unknown[];
+      for (let i = 0; i < trialScanLen; i += 1) {
+        const t = readOwnArrayElemSafe(trialArr, i);
+        if (isRecord(t) && t.id === trimmedPendingEliteTrialId && t.resolved !== true) {
+          return '精锐试炼 · [1]迎战试炼 / [2]暂离保留';
+        }
+      }
+    }
   }
   const hasFullPreRead =
     preReadLastEvents !== undefined &&
@@ -35079,16 +35507,20 @@ function detectWasEliteTrialDefeat(
   if (state.eliteTrialMode !== true || !isRecord(state.dungeon)) {
     return false;
   }
-  const rawTrials = isSafeArray(state.dungeon.eliteTrials) ? state.dungeon.eliteTrials : [];
-  if (rawTrials.length === 0) {
+  const rawTrialsLen = readBoundedArrayScanLen(
+    state.dungeon.eliteTrials,
+    MAX_DUNGEON_NODE_SCAN_VIEW,
+  );
+  if (rawTrialsLen === 0) {
     return false;
   }
+  const rawTrials = state.dungeon.eliteTrials as readonly unknown[];
   const px = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.x : null;
   const py = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.y : null;
   let unresolvedTrialIds: Set<string> | null = null;
   let hasUnresolvedTrialAtPlayerPos = false;
-  for (let i = 0; i < rawTrials.length; i += 1) {
-    const trial = rawTrials[i];
+  for (let i = 0; i < rawTrialsLen; i += 1) {
+    const trial = readOwnArrayElemSafe(rawTrials, i);
     if (
       !isRecord(trial) ||
       trial.resolved === true ||
@@ -35639,84 +36071,81 @@ function detectFinalBattleTier(
     }> = [];
     const rawContent = index.content;
     const rawContentEncounters = isRecord(rawContent) ? readPropSafe(rawContent, 'encounters') : null;
-    if (isSafeArray(rawContentEncounters)) {
-      const contentLen = rawContentEncounters.length;
-      if (Number.isSafeInteger(contentLen) && contentLen > 0) {
-        for (let i = 0; i < contentLen; i += 1) {
-          const entry = rawContentEncounters[i];
-          if (!isRecord(entry)) {
-            continue;
-          }
-          const rawFloorMin = entry.floorMin;
-          const rawFloorMax = entry.floorMax;
-          if (
-            typeof rawFloorMin !== 'number' ||
-            !Number.isFinite(rawFloorMin) ||
-            typeof rawFloorMax !== 'number' ||
-            !Number.isFinite(rawFloorMax) ||
-            safeFloor < rawFloorMin ||
-            safeFloor > rawFloorMax
-          ) {
-            continue;
-          }
-          const rawEntryTier = entry.tier;
-          const rawEntryKind =
-            rawEntryTier === undefined ? (entry as { readonly kind?: unknown }).kind : undefined;
-          const entryTier = mapContentEncounterTier(rawEntryTier, rawEntryKind);
-          if (entryTier === null) {
-            continue;
-          }
-          const rawEntrySpeciesId = entry.speciesId;
-          const entrySpeciesId =
-            typeof rawEntrySpeciesId === 'string' ? rawEntrySpeciesId.trim() : '';
-          const rawPartnerSpeciesId = entry.partnerSpeciesId;
-          const partnerSpeciesId =
-            typeof rawPartnerSpeciesId === 'string' ? rawPartnerSpeciesId.trim() : '';
-          const rawEnemySlots = entry.enemySlots;
-          const rawEntryEnemies =
-            rawEnemySlots === undefined
-              ? (entry as { readonly enemies?: unknown }).enemies
-              : undefined;
-          const slotList = Array.isArray(rawEnemySlots)
-            ? rawEnemySlots
-            : Array.isArray(rawEntryEnemies)
-              ? rawEntryEnemies
-              : null;
-          let hasCauseMember =
-            entrySpeciesId === rawDeathCause || partnerSpeciesId === rawDeathCause;
-          let firstSlotSpeciesId = '';
-          if (slotList !== null) {
-            const slotLen = slotList.length;
-            if (Number.isSafeInteger(slotLen) && slotLen > 0) {
-              for (let k = 0; k < slotLen; k += 1) {
-                const slot = slotList[k];
-                if (!isRecord(slot)) {
-                  continue;
-                }
-                const rawSlotSpeciesId = slot.speciesId;
-                if (typeof rawSlotSpeciesId !== 'string') {
-                  continue;
-                }
-                const slotSpeciesId = rawSlotSpeciesId.trim();
-                if (slotSpeciesId.length === 0) {
-                  continue;
-                }
-                if (firstSlotSpeciesId.length === 0) {
-                  firstSlotSpeciesId = slotSpeciesId;
-                }
-                if (slotSpeciesId === rawDeathCause) {
-                  hasCauseMember = true;
-                }
-              }
+    const contentLen = readBoundedArrayScanLen(rawContentEncounters, MAX_VISUAL_SPECIES_SCAN);
+    if (contentLen > 0) {
+      const encArr = rawContentEncounters as readonly unknown[];
+      for (let i = 0; i < contentLen; i += 1) {
+        const entry = readOwnArrayElemSafe(encArr, i);
+        if (!isRecord(entry)) {
+          continue;
+        }
+        const rawFloorMin = entry.floorMin;
+        const rawFloorMax = entry.floorMax;
+        if (
+          typeof rawFloorMin !== 'number' ||
+          !Number.isFinite(rawFloorMin) ||
+          typeof rawFloorMax !== 'number' ||
+          !Number.isFinite(rawFloorMax) ||
+          safeFloor < rawFloorMin ||
+          safeFloor > rawFloorMax
+        ) {
+          continue;
+        }
+        const rawEntryTier = entry.tier;
+        const rawEntryKind =
+          rawEntryTier === undefined ? (entry as { readonly kind?: unknown }).kind : undefined;
+        const entryTier = mapContentEncounterTier(rawEntryTier, rawEntryKind);
+        if (entryTier === null) {
+          continue;
+        }
+        const rawEntrySpeciesId = entry.speciesId;
+        const entrySpeciesId =
+          typeof rawEntrySpeciesId === 'string' ? rawEntrySpeciesId.trim() : '';
+        const rawPartnerSpeciesId = entry.partnerSpeciesId;
+        const partnerSpeciesId =
+          typeof rawPartnerSpeciesId === 'string' ? rawPartnerSpeciesId.trim() : '';
+        const rawEnemySlots = entry.enemySlots;
+        const rawEntryEnemies =
+          rawEnemySlots === undefined
+            ? (entry as { readonly enemies?: unknown }).enemies
+            : undefined;
+        const slotList = isSafeArray(rawEnemySlots)
+          ? rawEnemySlots
+          : isSafeArray(rawEntryEnemies)
+            ? rawEntryEnemies
+            : null;
+        let hasCauseMember =
+          entrySpeciesId === rawDeathCause || partnerSpeciesId === rawDeathCause;
+        let firstSlotSpeciesId = '';
+        if (slotList !== null) {
+          const slotLen = readBoundedArrayScanLen(slotList, MAX_SWITCH_PASSIVE_SCAN_LEN);
+          for (let k = 0; k < slotLen; k += 1) {
+            const slot = readOwnArrayElemSafe(slotList, k);
+            if (!isRecord(slot)) {
+              continue;
+            }
+            const rawSlotSpeciesId = slot.speciesId;
+            if (typeof rawSlotSpeciesId !== 'string') {
+              continue;
+            }
+            const slotSpeciesId = rawSlotSpeciesId.trim();
+            if (slotSpeciesId.length === 0) {
+              continue;
+            }
+            if (firstSlotSpeciesId.length === 0) {
+              firstSlotSpeciesId = slotSpeciesId;
+            }
+            if (slotSpeciesId === rawDeathCause) {
+              hasCauseMember = true;
             }
           }
-          if (!hasCauseMember) {
-            continue;
-          }
-          const leadSpeciesId = entrySpeciesId.length > 0 ? entrySpeciesId : firstSlotSpeciesId;
-          if (leadSpeciesId.length > 0) {
-            matchingLeadsByTier.push({ tier: entryTier, leadSpeciesId });
-          }
+        }
+        if (!hasCauseMember) {
+          continue;
+        }
+        const leadSpeciesId = entrySpeciesId.length > 0 ? entrySpeciesId : firstSlotSpeciesId;
+        if (leadSpeciesId.length > 0) {
+          matchingLeadsByTier.push({ tier: entryTier, leadSpeciesId });
         }
       }
     }
@@ -36291,8 +36720,9 @@ function projectSettlement(
     const hasValidTiles = isSafeArray(dTiles) && dTiles.length >= dWidth * dHeight;
     const seenSanctuaryCells = new Set<number>();
     const rawSanctuaries: readonly unknown[] = rawSettlementDungeon.sanctuaries;
-    for (let i = 0; i < rawSanctuaries.length; i += 1) {
-      const sanctuary = rawSanctuaries[i];
+    const sancScanLen = readBoundedArrayScanLen(rawSanctuaries, MAX_DUNGEON_NODE_SCAN_VIEW);
+    for (let i = 0; i < sancScanLen; i += 1) {
+      const sanctuary = readOwnArrayElemSafe(rawSanctuaries, i);
       if (
         !isRecord(sanctuary) ||
         typeof sanctuary.id !== 'string' ||
@@ -38138,7 +38568,10 @@ export function createLiveViewModelSource(
           : 0;
       const isExplicitNonObjectState =
         !getStateFailed &&
-        (rawState === null || rawState === undefined || typeof rawState !== 'object');
+        (rawState === null ||
+          rawState === undefined ||
+          typeof rawState !== 'object' ||
+          isSafeArray(rawState));
       const rawPhaseRead =
         !getStateFailed && isNonArrayObjectSafe(rawState)
           ? readPropSafe(rawState, 'phase')

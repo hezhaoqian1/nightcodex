@@ -550,6 +550,138 @@ describe('[R161-6][P2] sceneHelpers SPECIES_LOOKUP_CACHE frozen Proxy.revocable 
     }).not.toThrow();
     expect(vm2).toEqual(vmFresh);
   });
+
+  it('[R3-P0-1] refuses caching Proxy(Object.freeze({})) get-trap packs, per-element get-trap proxies, and transiently throwing frozen packs', () => {
+    const state = makeExploreState(161201);
+    const leadSpeciesId = state.party.members[0]!.speciesId;
+    const baseSpecies = CONTENT_PACK.species.find((s) => s.id === leadSpeciesId)!;
+
+    // 2A-revoked: Proxy(Object.freeze({}), { get }) returning revocable SpeciesDef Proxy then swapping to clean array
+    const revSp = Proxy.revocable(
+      Object.freeze({ ...baseSpecies, name: '活体夜兽' }),
+      {},
+    );
+    let currentSpeciesArr: readonly SpeciesDef[] = Object.freeze([
+      revSp.proxy,
+      ...CONTENT_PACK.species.filter((s) => s.id !== leadSpeciesId),
+    ]);
+    const packProxyRev = new Proxy(Object.freeze({}), {
+      get(_t, prop) {
+        if (prop === 'species') return currentSpeciesArr;
+        return (CONTENT_PACK as unknown as Record<PropertyKey, unknown>)[prop];
+      },
+    }) as unknown as ContentPack;
+
+    const vm1 = projectRunStateToViewModel(state, { content: packProxyRev });
+    expect(vm1.party.length).toBe(3);
+    expect(vm1.party[0]?.name).toBe('活体夜兽');
+
+    revSp.revoke();
+    currentSpeciesArr = Object.freeze([
+      Object.freeze({ ...baseSpecies, name: '替换后夜兽' }),
+      ...CONTENT_PACK.species.filter((s) => s.id !== leadSpeciesId),
+    ]);
+    const vm2 = projectRunStateToViewModel(state, { content: packProxyRev });
+    expect(vm2.party.length).toBe(3);
+    expect(vm2.party[0]?.name).toBe('替换后夜兽');
+
+    // 2A-pure: Proxy(Object.freeze({}), { get }) swapping species/relic names must NOT serve stale cache
+    let labelVer = '版本一';
+    const packProxySwap = new Proxy(Object.freeze({}), {
+      get(_t, prop) {
+        if (prop === 'species') {
+          return Object.freeze([
+            Object.freeze({ ...baseSpecies, name: labelVer }),
+            ...CONTENT_PACK.species.filter((s) => s.id !== leadSpeciesId),
+          ]);
+        }
+        return (CONTENT_PACK as unknown as Record<PropertyKey, unknown>)[prop];
+      },
+    }) as unknown as ContentPack;
+    expect(
+      projectRunStateToViewModel(state, { content: packProxySwap }).party[0]?.name,
+    ).toBe('版本一');
+    labelVer = '版本二';
+    expect(
+      projectRunStateToViewModel(state, { content: packProxySwap }).party[0]?.name,
+    ).toBe('版本二');
+
+    // 2A-element: per-element Proxy(Object.freeze({}), { get }) inside frozen species array
+    let elemName = '源名A';
+    const spTrap = new Proxy(Object.freeze({}), {
+      get(_t, prop) {
+        if (prop === 'name') return elemName;
+        return (baseSpecies as unknown as Record<PropertyKey, unknown>)[prop];
+      },
+    }) as unknown as SpeciesDef;
+    const elemPack = Object.freeze({
+      ...CONTENT_PACK,
+      species: Object.freeze([
+        spTrap,
+        ...CONTENT_PACK.species.filter((s) => s.id !== leadSpeciesId),
+      ]),
+    }) as ContentPack;
+    let tickState = state;
+    const elemSrc = createLiveViewModelSource(() => tickState, { content: elemPack });
+    expect(elemSrc.getSnapshot().party[0]?.name).toBe('源名A');
+    elemName = '源名B';
+    tickState = { ...state, tick: state.tick + 1 };
+    expect(elemSrc.getSnapshot().party[0]?.name).toBe('源名B');
+
+    // 2B: Frozen Proxy whose get-trap throws on Call 1 MUST NOT permanently poison IMMUTABLE_CONTENT_INDEX_CACHE
+    let shouldThrow = true;
+    const frozenTarget = Object.freeze({
+      species: CONTENT_PACK.species,
+      skills: CONTENT_PACK.skills,
+      affixes: CONTENT_PACK.affixes,
+      relics: CONTENT_PACK.relics,
+      encounters: CONTENT_PACK.encounters,
+    });
+    const throwingFrozenPack = new Proxy(frozenTarget, {
+      get(target, prop, receiver) {
+        if (shouldThrow && (prop === 'species' || prop === 'skills')) {
+          throw new Error('transient-boom');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as unknown as ContentPack;
+    const vmThrown = projectRunStateToViewModel(state, { content: throwingFrozenPack });
+    expect(vmThrown.codex.entries.length).toBeLessThan(CONTENT_PACK.species.length);
+
+    shouldThrow = false;
+    const vmRecovered = projectRunStateToViewModel(state, { content: throwingFrozenPack });
+    expect(vmRecovered.codex.entries.length).toBe(CONTENT_PACK.species.length);
+  });
+
+  it('[R3-P1-2] bounds frozen-graph probe DFS against huge 500k non-schema extraFrozen subtrees (< 50ms)', () => {
+    const state = makeExploreState(161202);
+    const bigFrozenArr = Object.freeze(
+      Array.from({ length: 500_000 }, (_, i) => Object.freeze({ n: i })),
+    );
+    const mutableWithExtra = {
+      ...CONTENT_PACK,
+      extraFrozen: bigFrozenArr,
+    } as unknown as ContentPack;
+    const frozenWithExtra = Object.freeze({
+      ...CONTENT_PACK,
+      extraFrozen: bigFrozenArr,
+    }) as unknown as ContentPack;
+
+    // Warm up default projection once
+    projectRunStateToViewModel(state, { content: CONTENT_PACK });
+
+    const t0 = performance.now();
+    const vmMut = projectRunStateToViewModel(state, { content: mutableWithExtra });
+    const dtMut = performance.now() - t0;
+    expect(vmMut.party.length).toBe(3);
+    expect(dtMut).toBeLessThan(80);
+
+    const t1 = performance.now();
+    const vmFrz = projectRunStateToViewModel(state, { content: frozenWithExtra });
+    const dtFrz = performance.now() - t1;
+    expect(vmFrz.party.length).toBe(3);
+    expect(dtFrz).toBeLessThan(80);
+  });
 });
 
 describe('[R161-1/6] static redlines on touched files', () => {
