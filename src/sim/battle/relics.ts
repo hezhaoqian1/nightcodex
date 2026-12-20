@@ -41,6 +41,16 @@ const MAX_ECHO_RATIO_DELTA_BP = 20000;
 const MAX_SELF_HP_COST_DELTA_BP = 10000;
 const MAX_EVADE_COST_DELTA_BP = 10000;
 const MAX_SAFE_UNIT_HP = 1000000;
+const MAX_CREATURE_AFFIXES_SCAN = 64;
+const MAX_CONTENT_AFFIXES_SCAN = 1024;
+const MAX_CONTENT_RELICS_SCAN = 2048;
+const MAX_EFFECTS_SCAN = 64;
+const MAX_ONCE_KEYS_SCAN = 256;
+const MAX_PARTY_SCAN = 64;
+const MAX_ENEMIES_SCAN = 64;
+const HAS_OWN = Object.prototype.hasOwnProperty;
+const EMPTY_ARR: readonly never[] = Object.freeze([]);
+const EMPTY_OBJ: Readonly<Record<string, never>> = Object.freeze({});
 
 export interface RelicStatusOp {
   readonly statusId: string;
@@ -125,7 +135,7 @@ export const EMPTY_RELIC_COMBAT_PROFILE: RelicCombatProfile = Object.freeze({
   pactBonusBp: 0,
   breakWeaknessEnemyStacks: 0,
   breakWeaknessSelfStacks: 0,
-  onHitStatusOps: [],
+  onHitStatusOps: EMPTY_ARR,
   onHitHealBp: 0,
   onHitDrainBp: 0,
   floorHealDeltaBp: 0,
@@ -136,8 +146,8 @@ export const EMPTY_RELIC_COMBAT_PROFILE: RelicCombatProfile = Object.freeze({
   battleStartHostilityDelta: 0,
   battleStartHealPartyBp: 0,
   battleStartDrainActiveBp: 0,
-  battleStartStatusesSelf: [],
-  battleStartStatusesEnemy: [],
+  battleStartStatusesSelf: EMPTY_ARR,
+  battleStartStatusesEnemy: EMPTY_ARR,
 });
 
 export const EMPTY_ATTACKER_RELIC_MODIFIERS: AttackerRelicModifiers = Object.freeze({
@@ -150,18 +160,18 @@ export const EMPTY_ATTACKER_RELIC_MODIFIERS: AttackerRelicModifiers = Object.fre
   echoRatioDeltaBp: 0,
   echoDamageBp: BP_UNIT,
   selfHpCostDeltaBp: 0,
-  statusBonusByStatusId: {},
-  statusBonusEntriesByStatusId: {},
-  directDamageOnceKeys: [],
-  detonateDamageOnceKeys: [],
-  directDamageOnceEntries: [],
-  detonateDamageOnceEntries: [],
-  selfHpCostOnceKeys: [],
-  echoRatioOnceKeys: [],
-  echoDamageOnceKeys: [],
-  onHitHealOnceKeys: [],
-  onHitDrainOnceKeys: [],
-  onHitStatusOps: [],
+  statusBonusByStatusId: EMPTY_OBJ,
+  statusBonusEntriesByStatusId: EMPTY_OBJ,
+  directDamageOnceKeys: EMPTY_ARR,
+  detonateDamageOnceKeys: EMPTY_ARR,
+  directDamageOnceEntries: EMPTY_ARR,
+  detonateDamageOnceEntries: EMPTY_ARR,
+  selfHpCostOnceKeys: EMPTY_ARR,
+  echoRatioOnceKeys: EMPTY_ARR,
+  echoDamageOnceKeys: EMPTY_ARR,
+  onHitHealOnceKeys: EMPTY_ARR,
+  onHitDrainOnceKeys: EMPTY_ARR,
+  onHitStatusOps: EMPTY_ARR,
   onHitHealBp: 0,
   onHitDrainBp: 0,
 });
@@ -171,19 +181,30 @@ export function resolveLiveOffenseBpForOnceEntries(
   entries: readonly RelicDamageOnceEntry[],
   triggeredOnceKeys?: ReadonlySet<string>,
 ): { readonly offenseBp: number; readonly unconsumedKeys: readonly string[] } {
-  const safePermDelta = Number.isFinite(permanentDeltaBp) ? Math.floor(permanentDeltaBp) : 0;
+  const safePermDelta =
+    typeof permanentDeltaBp === 'number' && Number.isFinite(permanentDeltaBp)
+      ? Math.floor(permanentDeltaBp)
+      : 0;
   let remainingDelta = 0;
   const unconsumedKeys: string[] = [];
-  if (Array.isArray(entries)) {
-    for (let i = 0; i < entries.length; i += 1) {
-      const entry = entries[i];
-      if (entry === undefined) continue;
-      if (triggeredOnceKeys !== undefined && triggeredOnceKeys.has(entry.key)) {
-        continue;
+  const rawLen = safeReadArrayLen(entries);
+  if (rawLen > 0) {
+    const scanLen = rawLen > MAX_ONCE_KEYS_SCAN ? MAX_ONCE_KEYS_SCAN : rawLen;
+    try {
+      for (let i = 0; i < scanLen; i += 1) {
+        const entry = entries[i];
+        if (entry == null || typeof entry !== 'object') continue;
+        const key: unknown = entry.key;
+        if (typeof key !== 'string' || (triggeredOnceKeys != null && safeSetHas(triggeredOnceKeys, key))) {
+          continue;
+        }
+        const deltaBp: unknown = entry.deltaBp;
+        if (typeof deltaBp !== 'number' || !Number.isFinite(deltaBp)) continue;
+        remainingDelta += clampInt(deltaBp, -7500, 20000, 0);
+        unconsumedKeys.push(key);
       }
-      if (!Number.isFinite(entry.deltaBp)) continue;
-      remainingDelta += clampInt(entry.deltaBp, -7500, 20000, 0);
-      unconsumedKeys.push(entry.key);
+    } catch {
+      // stop on hostile entries
     }
   }
   return {
@@ -192,26 +213,30 @@ export function resolveLiveOffenseBpForOnceEntries(
   };
 }
 
-function compareCodeUnits(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
-
-/**
- * Serializes a per-battle consumed `oncePerBattle` key set into a canonical sorted array,
- * returning `undefined` when empty so battles without consumed once-per-battle triggers keep clean state.
- */
 export function serializeTriggeredOnceKeys(
   keys: ReadonlySet<string> | undefined,
 ): readonly string[] | undefined {
-  if (keys === undefined || keys.size === 0) {
+  if (keys == null || typeof keys !== 'object') {
     return undefined;
   }
   const out: string[] = [];
-  for (const k of keys) {
-    if (typeof k === 'string' && k.length > 0 && !isUnsafeRecordKey(k)) {
-      out.push(k);
+  try {
+    const rawSize: unknown = (keys as { readonly size?: unknown }).size;
+    if (typeof rawSize !== 'number' || !Number.isFinite(rawSize) || rawSize <= 0) {
+      return undefined;
     }
+    let scanned = 0;
+    for (const k of keys) {
+      if (scanned >= MAX_ONCE_KEYS_SCAN) {
+        break;
+      }
+      scanned += 1;
+      if (typeof k === 'string' && k.length > 0 && !isUnsafeRecordKey(k)) {
+        out.push(k);
+      }
+    }
+  } catch {
+    return undefined;
   }
   if (out.length === 0) {
     return undefined;
@@ -227,13 +252,31 @@ export function markOnceKeysConsumed(
   keys: readonly string[] | undefined,
   triggeredOnceKeys: Set<string> | undefined,
 ): void {
-  if (keys === undefined || keys.length === 0 || triggeredOnceKeys === undefined) {
+  if (
+    keys == null ||
+    typeof keys !== 'object' ||
+    triggeredOnceKeys == null ||
+    typeof triggeredOnceKeys !== 'object'
+  ) {
     return;
   }
-  for (const key of keys) {
-    if (key.length > 0 && !isUnsafeRecordKey(key)) {
-      triggeredOnceKeys.add(key);
+  const rawLen = safeReadArrayLen(keys);
+  if (rawLen <= 0) {
+    return;
+  }
+  const scanLen = rawLen > MAX_ONCE_KEYS_SCAN ? MAX_ONCE_KEYS_SCAN : rawLen;
+  try {
+    if (typeof triggeredOnceKeys.add !== 'function') {
+      return;
     }
+    for (let i = 0; i < scanLen; i += 1) {
+      const key: unknown = keys[i];
+      if (typeof key === 'string' && key.length > 0 && !isUnsafeRecordKey(key)) {
+        triggeredOnceKeys.add(key);
+      }
+    }
+  } catch {
+    return;
   }
 }
 
@@ -248,215 +291,64 @@ export function consumeRelicStatusBonus(
   statusId: string,
   triggeredOnceKeys: Set<string> | undefined,
 ): number {
-  const scopedKey = `${side}:${statusId}`;
   if (
-    statusBonusEntriesByStatusId !== undefined &&
-    Object.prototype.hasOwnProperty.call(statusBonusEntriesByStatusId, scopedKey)
+    typeof side !== 'string' ||
+    typeof statusId !== 'string' ||
+    statusId.length === 0 ||
+    isUnsafeRecordKey(statusId)
   ) {
-    const entries = statusBonusEntriesByStatusId[scopedKey];
-    if (entries !== undefined && entries.length > 0) {
-      let total = 0;
-      for (const entry of entries) {
-        const stacks = clampInt(entry.stacks, 0, MAX_STATUS_BONUS, 0);
-        if (stacks <= 0) {
-          continue;
-        }
-        if (entry.onceKey !== undefined) {
-          if (triggeredOnceKeys !== undefined && triggeredOnceKeys.has(entry.onceKey)) {
-            continue;
-          }
-          if (entry.onceKey.length > 0 && !isUnsafeRecordKey(entry.onceKey)) {
-            triggeredOnceKeys?.add(entry.onceKey);
-          }
-        }
-        total += stacks;
-      }
-      return clampInt(total, 0, MAX_STATUS_BONUS, 0);
-    }
-  }
-  if (statusBonusByStatusId === undefined) {
     return 0;
   }
-  const raw = Object.prototype.hasOwnProperty.call(statusBonusByStatusId, scopedKey)
-    ? statusBonusByStatusId[scopedKey]
-    : Object.prototype.hasOwnProperty.call(statusBonusByStatusId, statusId)
-      ? statusBonusByStatusId[statusId]
-      : 0;
-  return clampInt(raw ?? 0, 0, MAX_STATUS_BONUS, 0);
-}
-
-function clampInt(value: number, min: number, max: number, fallback = 0): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    const safeFallback = fallback < min ? min : fallback > max ? max : fallback;
-    return safeFallback === 0 ? 0 : safeFallback;
-  }
-  const floored = Math.floor(value);
-  const clamped = floored < min ? min : floored > max ? max : floored;
-  return clamped === 0 ? 0 : clamped;
-}
-
-function isUnsafeRecordKey(key: string): boolean {
-  return key === '__proto__' || key === 'constructor' || key === 'prototype';
-}
-
-function isAliveUnit(unit: CreatureInstance | null | undefined): unit is CreatureInstance {
-  return unit != null && typeof unit.hp === 'number' && Number.isFinite(unit.hp) && unit.hp > 0;
-}
-
-function safePositiveHp(unit: CreatureInstance | null | undefined): number {
-  return unit == null ? 0 : clampInt(unit.hp, 0, MAX_SAFE_UNIT_HP, 0);
-}
-
-function safePositiveMaxHp(unit: CreatureInstance | null | undefined): number {
-  return unit == null ? 0 : clampInt(unit.maxHp, 0, MAX_SAFE_UNIT_HP, 0);
-}
-
-function emitStatusOrWeaknessEvent(
-  events: SimEvent[],
-  targetUid: string,
-  statusId: string,
-  addedStacks: number,
-  totalStacks: number,
-): void {
-  if (addedStacks <= 0) {
-    return;
-  }
-  if (statusId === STATUS_WEAKNESS) {
-    events.push({
-      type: 'weakness_applied',
-      targetUid,
-      stacks: addedStacks,
-      totalWeakness: totalStacks,
-    });
-  } else {
-    events.push({
-      type: 'status_applied',
-      targetUid,
-      statusId,
-      stacks: addedStacks,
-    });
-  }
-}
-
-function recordTriggeredStatusOp(
-  trig: TriggeredEffect,
-  statusBonusByStatusId: Record<string, number>,
-  statusBonusEntriesByStatusId: Record<string, RelicStatusBonusEntry[]>,
-  onHitStatusOps: RelicStatusOp[],
-  onceKey?: string,
-): void {
-  const op = trig.op;
-  const activeOnceKey = trig.oncePerBattle === true ? onceKey : undefined;
-  if (op.op === 'apply_status') {
-    const stacks = clampInt(op.stacks, 0, MAX_STATUS_BONUS);
-    const statusId = typeof op.statusId === 'string' ? op.statusId.trim() : '';
-    if (stacks > 0 && statusId.length > 0 && !isUnsafeRecordKey(statusId)) {
-      if (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length > 0) {
-        const rawKey = trig.triggerStatusId.trim();
-        if (!isUnsafeRecordKey(rawKey)) {
-          const scopedKey = `${op.target}:${rawKey}`;
-          statusBonusByStatusId[scopedKey] = clampInt(
-            (statusBonusByStatusId[scopedKey] ?? 0) + stacks,
-            0,
-            MAX_STATUS_BONUS,
-          );
-          const list = statusBonusEntriesByStatusId[scopedKey] ?? [];
-          list.push(activeOnceKey !== undefined ? { stacks, onceKey: activeOnceKey } : { stacks });
-          statusBonusEntriesByStatusId[scopedKey] = list;
+  const scopedKey = `${side}:${statusId}`;
+  if (statusBonusEntriesByStatusId != null && typeof statusBonusEntriesByStatusId === 'object') {
+    try {
+      if (HAS_OWN.call(statusBonusEntriesByStatusId, scopedKey)) {
+        const entries = statusBonusEntriesByStatusId[scopedKey];
+        const rawLen = safeReadArrayLen(entries);
+        if (rawLen > 0) {
+          const scanLen = rawLen > MAX_ONCE_KEYS_SCAN ? MAX_ONCE_KEYS_SCAN : rawLen;
+          let total = 0;
+          for (let i = 0; i < scanLen; i += 1) {
+            const entry = entries![i];
+            if (entry == null || typeof entry !== 'object') continue;
+            const stacks = clampInt(entry.stacks, 0, MAX_STATUS_BONUS, 0);
+            if (stacks <= 0) {
+              continue;
+            }
+            const onceKey: unknown = entry.onceKey;
+            if (onceKey !== undefined) {
+              if (typeof onceKey !== 'string') {
+                continue;
+              }
+              if (triggeredOnceKeys != null && safeSetHas(triggeredOnceKeys, onceKey)) {
+                continue;
+              }
+              if (onceKey.length > 0 && !isUnsafeRecordKey(onceKey)) {
+                safeSetAdd(triggeredOnceKeys, onceKey);
+              }
+            }
+            total += stacks;
+          }
+          return clampInt(total, 0, MAX_STATUS_BONUS, 0);
         }
-      } else {
-        onHitStatusOps.push({
-          statusId,
-          stacks,
-          duration: clampInt(op.duration, 0, 10),
-          target: op.target,
-          ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
-        });
       }
-    }
-  } else if (op.op === 'apply_weakness') {
-    const stacks = clampInt(op.stacks, 0, MAX_STATUS_BONUS);
-    if (stacks > 0) {
-      if (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length > 0) {
-        const rawKey = trig.triggerStatusId.trim();
-        if (!isUnsafeRecordKey(rawKey)) {
-          const scopedKey = `${op.target}:${rawKey}`;
-          statusBonusByStatusId[scopedKey] = clampInt(
-            (statusBonusByStatusId[scopedKey] ?? 0) + stacks,
-            0,
-            MAX_STATUS_BONUS,
-          );
-          const list = statusBonusEntriesByStatusId[scopedKey] ?? [];
-          list.push(activeOnceKey !== undefined ? { stacks, onceKey: activeOnceKey } : { stacks });
-          statusBonusEntriesByStatusId[scopedKey] = list;
-        }
-      } else {
-        onHitStatusOps.push({
-          statusId: STATUS_WEAKNESS,
-          stacks,
-          duration: 0,
-          target: op.target,
-          ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
-        });
-      }
+    } catch {
+      return 0;
     }
   }
-}
-
-function isValidTriggeredEffect(t: unknown): t is TriggeredEffect {
-  if (t == null || typeof t !== 'object' || Array.isArray(t)) {
-    return false;
+  if (statusBonusByStatusId == null || typeof statusBonusByStatusId !== 'object') {
+    return 0;
   }
-  const op = (t as { readonly op?: unknown }).op;
-  return op != null && typeof op === 'object' && !Array.isArray(op);
-}
-
-function collectRelicEffects(def: RelicDef): readonly TriggeredEffect[] {
-  const rawEffects = Array.isArray(def.effects) ? def.effects : [];
-  const validEffects: TriggeredEffect[] = [];
-  for (let i = 0; i < rawEffects.length; i += 1) {
-    const trig = rawEffects[i];
-    if (isValidTriggeredEffect(trig)) {
-      validEffects.push(trig);
-    }
+  try {
+    const raw = HAS_OWN.call(statusBonusByStatusId, scopedKey)
+      ? statusBonusByStatusId[scopedKey]
+      : HAS_OWN.call(statusBonusByStatusId, statusId)
+        ? statusBonusByStatusId[statusId]
+        : 0;
+    return clampInt(raw ?? 0, 0, MAX_STATUS_BONUS, 0);
+  } catch {
+    return 0;
   }
-  if (isValidTriggeredEffect(def.downside)) {
-    validEffects.push(def.downside);
-  }
-  return validEffects;
-}
-
-function addSafeShield(current: number, delta: number): number {
-  const safeCurrent = clampInt(current, 0, MAX_SAFE_UNIT_HP);
-  const safeDelta = clampInt(delta, 0, MAX_FLAT_SHIELD);
-  return Math.min(MAX_SAFE_UNIT_HP, safeCurrent + safeDelta);
-}
-
-function matchesTriggerScope(
-  trig: TriggeredEffect,
-  clan: Clan | undefined,
-  element: Element | undefined,
-  onceKey?: string,
-  triggeredOnceKeys?: ReadonlySet<string>,
-): boolean {
-  if (trig == null || typeof trig !== 'object') {
-    return false;
-  }
-  if (trig.clanFilter !== undefined && trig.clanFilter !== clan) {
-    return false;
-  }
-  if (trig.elementFilter !== undefined && trig.elementFilter !== element) {
-    return false;
-  }
-  if (
-    trig.oncePerBattle === true &&
-    onceKey !== undefined &&
-    triggeredOnceKeys !== undefined &&
-    triggeredOnceKeys.has(onceKey)
-  ) {
-    return false;
-  }
-  return true;
 }
 
 /**
@@ -473,43 +365,72 @@ export function computeRelicCombatProfile(
   if (content == null || typeof content !== 'object') {
     return EMPTY_RELIC_COMBAT_PROFILE;
   }
-  const contentAffixes = Array.isArray(content.affixes) ? content.affixes : [];
-  const contentRelics = Array.isArray(content.relics) ? content.relics : [];
+  let contentAffixes: readonly AffixDef[] = EMPTY_ARR;
+  let contentAffixesLen = 0;
+  let contentRelics: readonly RelicDef[] = EMPTY_ARR;
+  let contentRelicsLen = 0;
+  try {
+    if (Array.isArray(content)) return EMPTY_RELIC_COMBAT_PROFILE;
+    const ra = content.affixes;
+    if (Array.isArray(ra)) {
+      const len = ra.length;
+      if (typeof len === 'number' && Number.isInteger(len) && len > 0) {
+        contentAffixes = ra;
+        contentAffixesLen = len > MAX_CONTENT_AFFIXES_SCAN ? MAX_CONTENT_AFFIXES_SCAN : len;
+      }
+    }
+    const rr = content.relics;
+    if (Array.isArray(rr)) {
+      const len = rr.length;
+      if (typeof len === 'number' && Number.isInteger(len) && len > 0) {
+        contentRelics = rr;
+        contentRelicsLen = len > MAX_CONTENT_RELICS_SCAN ? MAX_CONTENT_RELICS_SCAN : len;
+      }
+    }
+  } catch {
+    return EMPTY_RELIC_COMBAT_PROFILE;
+  }
 
   let pactBonusBp = 0;
-  const activeMember =
-    party != null && typeof party === 'object' && Array.isArray(party.members)
-      ? party.members[party.activeIndex]
-      : undefined;
-  const activeAffixes = Array.isArray(activeMember?.affixes) ? activeMember.affixes : [];
-  if (
-    activeMember != null &&
-    Number.isFinite(activeMember.hp) &&
-    activeMember.hp > 0 &&
-    activeAffixes.length > 0 &&
-    contentAffixes.length > 0
-  ) {
-    for (const affixId of activeAffixes) {
-      const affixDef =
-        typeof affixId === 'string'
-          ? contentAffixes.find(
-              (a) =>
-                a != null &&
-                typeof a === 'object' &&
-                !Array.isArray(a) &&
-                typeof a.id === 'string' &&
-                a.id === affixId,
-            )
-          : undefined;
-      const bonus = affixDef?.statMod?.pactBonusBp;
-      if (bonus !== undefined && Number.isFinite(bonus)) {
-        pactBonusBp += clampInt(bonus, -MAX_PACT_BONUS_BP, MAX_PACT_BONUS_BP);
+  if (party != null && typeof party === 'object' && contentAffixesLen > 0) {
+    try {
+      const members = party.members;
+      const activeIdx = party.activeIndex;
+      if (
+        Array.isArray(members) &&
+        typeof activeIdx === 'number' &&
+        Number.isInteger(activeIdx) &&
+        activeIdx >= 0 &&
+        activeIdx < members.length &&
+        activeIdx < MAX_PARTY_SCAN
+      ) {
+        const activeMember = members[activeIdx];
+        if (isAliveUnit(activeMember)) {
+          const activeAffixes = activeMember.affixes;
+          if (Array.isArray(activeAffixes)) {
+            const rawLen = activeAffixes.length;
+            if (typeof rawLen === 'number' && Number.isInteger(rawLen) && rawLen > 0) {
+              const scanLen = rawLen > MAX_CREATURE_AFFIXES_SCAN ? MAX_CREATURE_AFFIXES_SCAN : rawLen;
+              for (let i = 0; i < scanLen; i += 1) {
+                const affixId: unknown = activeAffixes[i];
+                if (typeof affixId !== 'string' || affixId.length === 0) continue;
+                const affixDef = findDefById(contentAffixes, contentAffixesLen, affixId);
+                const bonus = affixDef?.statMod?.pactBonusBp;
+                if (typeof bonus === 'number' && Number.isFinite(bonus)) {
+                  pactBonusBp += clampInt(bonus, -MAX_PACT_BONUS_BP, MAX_PACT_BONUS_BP);
+                }
+              }
+            }
+          }
+        }
       }
+    } catch {
+      // ignore hostile party/affix getter
     }
   }
 
   const activeRelics = collectActiveRelics(relics);
-  if (activeRelics.length === 0 || contentRelics.length === 0) {
+  if (activeRelics.length === 0 || contentRelicsLen <= 0) {
     if (pactBonusBp === 0) {
       return EMPTY_RELIC_COMBAT_PROFILE;
     }
@@ -544,14 +465,7 @@ export function computeRelicCombatProfile(
   const battleStartStatusesEnemy: RelicStatusOp[] = [];
 
   for (const relic of activeRelics) {
-    const def = contentRelics.find(
-      (r) =>
-        r != null &&
-        typeof r === 'object' &&
-        !Array.isArray(r) &&
-        typeof r.id === 'string' &&
-        r.id === relic.id,
-    );
+    const def = findDefById(contentRelics, contentRelicsLen, relic.id);
     if (def === undefined) {
       continue;
     }
@@ -561,15 +475,20 @@ export function computeRelicCombatProfile(
       (t) => t.hook === 'on_battle_start' && t.op.op === 'modify_hostility',
     );
 
-    if (def.dungeonMod != null && typeof def.dungeonMod === 'object' && !Array.isArray(def.dungeonMod)) {
-      if (def.dungeonMod.visionRadiusDelta !== undefined) {
-        visionRadiusDelta += clampInt(def.dungeonMod.visionRadiusDelta, -3, 3);
+    try {
+      const dm = def.dungeonMod;
+      if (dm != null && typeof dm === 'object' && !Array.isArray(dm)) {
+        if (dm.visionRadiusDelta !== undefined) {
+          visionRadiusDelta += clampInt(dm.visionRadiusDelta, -3, 3);
+        }
+        // Avoid double-counting hostility when a v1.1 relic declares BOTH on_battle_start modify_hostility
+        // and dungeonMod.floorHostilityDelta from the same underlying hostility_delta modifier.
+        if (dm.floorHostilityDelta !== undefined && !hasBattleStartHostilityOp) {
+          floorHostilityDelta += clampInt(dm.floorHostilityDelta, -50, 50);
+        }
       }
-      // Avoid double-counting hostility when a v1.1 relic declares BOTH on_battle_start modify_hostility
-      // and dungeonMod.floorHostilityDelta from the same underlying hostility_delta modifier.
-      if (def.dungeonMod.floorHostilityDelta !== undefined && !hasBattleStartHostilityOp) {
-        floorHostilityDelta += clampInt(def.dungeonMod.floorHostilityDelta, -50, 50);
-      }
+    } catch {
+      // ignore hostile dungeonMod getter
     }
 
     for (const trig of effects) {
@@ -818,12 +737,51 @@ export function resolveAttackerRelicModifiers(
     return EMPTY_ATTACKER_RELIC_MODIFIERS;
   }
 
-  const contentAffixes = Array.isArray(content.affixes) ? content.affixes : [];
-  const contentRelics = Array.isArray(content.relics) ? content.relics : [];
+  let contentAffixes: readonly AffixDef[] = EMPTY_ARR;
+  let contentAffixesLen = 0;
+  let contentRelics: readonly RelicDef[] = EMPTY_ARR;
+  let contentRelicsLen = 0;
+  let attackerAffixes: readonly unknown[] = EMPTY_ARR;
+  let attackerAffixesLen = 0;
+  let attackerClan: Clan | undefined;
+  let safeAttackerUid = '';
+  try {
+    if (Array.isArray(content) || Array.isArray(attacker)) {
+      return EMPTY_ATTACKER_RELIC_MODIFIERS;
+    }
+    const ra = content.affixes;
+    if (Array.isArray(ra)) {
+      const len = ra.length;
+      if (typeof len === 'number' && Number.isInteger(len) && len > 0) {
+        contentAffixes = ra;
+        contentAffixesLen = len > MAX_CONTENT_AFFIXES_SCAN ? MAX_CONTENT_AFFIXES_SCAN : len;
+      }
+    }
+    const rr = content.relics;
+    if (Array.isArray(rr)) {
+      const len = rr.length;
+      if (typeof len === 'number' && Number.isInteger(len) && len > 0) {
+        contentRelics = rr;
+        contentRelicsLen = len > MAX_CONTENT_RELICS_SCAN ? MAX_CONTENT_RELICS_SCAN : len;
+      }
+    }
+    const aa = attacker.affixes;
+    if (Array.isArray(aa)) {
+      const len = aa.length;
+      if (typeof len === 'number' && Number.isInteger(len) && len > 0) {
+        attackerAffixes = aa;
+        attackerAffixesLen = len > MAX_CREATURE_AFFIXES_SCAN ? MAX_CREATURE_AFFIXES_SCAN : len;
+      }
+    }
+    attackerClan = attacker.clan;
+    safeAttackerUid = typeof attacker.uid === 'string' ? attacker.uid : '';
+  } catch {
+    return EMPTY_ATTACKER_RELIC_MODIFIERS;
+  }
+
   const activeRelics = collectActiveRelics(relics);
-  const attackerAffixes = Array.isArray(attacker.affixes) ? attacker.affixes : [];
-  const hasAffixes = attackerAffixes.length > 0 && contentAffixes.length > 0;
-  if ((activeRelics.length === 0 || contentRelics.length === 0) && !hasAffixes) {
+  const hasAffixes = attackerAffixesLen > 0 && contentAffixesLen > 0;
+  if ((activeRelics.length === 0 || contentRelicsLen <= 0) && !hasAffixes) {
     return EMPTY_ATTACKER_RELIC_MODIFIERS;
   }
 
@@ -854,16 +812,9 @@ export function resolveAttackerRelicModifiers(
   let onHitHealBp = 0;
   let onHitDrainBp = 0;
 
-  if (activeRelics.length > 0 && contentRelics.length > 0) {
+  if (activeRelics.length > 0 && contentRelicsLen > 0) {
     for (const relic of activeRelics) {
-      const def = contentRelics.find(
-        (r) =>
-          r != null &&
-          typeof r === 'object' &&
-          !Array.isArray(r) &&
-          typeof r.id === 'string' &&
-          r.id === relic.id,
-      );
+      const def = findDefById(contentRelics, contentRelicsLen, relic.id);
       if (def === undefined) {
         continue;
       }
@@ -874,7 +825,7 @@ export function resolveAttackerRelicModifiers(
           continue;
         }
         const onceKey = `relic:${relic.id}:${effectIdx}`;
-        if (!matchesTriggerScope(trig, attacker.clan, skillElement, onceKey, triggeredOnceKeys)) {
+        if (!matchesTriggerScope(trig, attackerClan, skillElement, onceKey, triggeredOnceKeys)) {
           continue;
         }
         const op = trig.op;
@@ -960,40 +911,36 @@ export function resolveAttackerRelicModifiers(
   }
 
   if (hasAffixes) {
-    for (const affixId of attackerAffixes) {
-      const def =
-        typeof affixId === 'string'
-          ? contentAffixes.find(
-              (a) =>
-                a != null &&
-                typeof a === 'object' &&
-                !Array.isArray(a) &&
-                typeof a.id === 'string' &&
-                a.id === affixId,
-            )
-          : undefined;
-      if (!Array.isArray(def?.effects)) {
-        continue;
-      }
-      for (let effectIdx = 0; effectIdx < def.effects.length; effectIdx += 1) {
-        const trig = def.effects[effectIdx];
-        if (!isValidTriggeredEffect(trig) || trig.hook !== 'on_hit') {
-          continue;
-        }
-        const onceKey = `${attacker.uid}:affix:${affixId}:${effectIdx}`;
-        if (!matchesTriggerScope(trig, attacker.clan, skillElement, onceKey, triggeredOnceKeys)) {
-          continue;
-        }
-        if (trig.op.op === 'apply_status' || trig.op.op === 'apply_weakness') {
-          recordTriggeredStatusOp(
-            trig,
-            statusBonusByStatusId,
-            statusBonusEntriesByStatusId,
-            onHitStatusOps,
-            onceKey,
-          );
+    try {
+      for (let i = 0; i < attackerAffixesLen; i += 1) {
+        const affixId: unknown = attackerAffixes[i];
+        if (typeof affixId !== 'string' || affixId.length === 0) continue;
+        const def = findDefById(contentAffixes, contentAffixesLen, affixId);
+        const effects = def?.effects;
+        if (!Array.isArray(effects)) continue;
+        const rawLen = effects.length;
+        if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) continue;
+        const effectsScanLen = rawLen > MAX_EFFECTS_SCAN ? MAX_EFFECTS_SCAN : rawLen;
+        for (let effectIdx = 0; effectIdx < effectsScanLen; effectIdx += 1) {
+          const trig = effects[effectIdx];
+          if (!isValidTriggeredEffect(trig) || trig.hook !== 'on_hit') continue;
+          const onceKey = `${safeAttackerUid}:affix:${affixId}:${effectIdx}`;
+          if (!matchesTriggerScope(trig, attackerClan, skillElement, onceKey, triggeredOnceKeys)) {
+            continue;
+          }
+          if (trig.op.op === 'apply_status' || trig.op.op === 'apply_weakness') {
+            recordTriggeredStatusOp(
+              trig,
+              statusBonusByStatusId,
+              statusBonusEntriesByStatusId,
+              onHitStatusOps,
+              onceKey,
+            );
+          }
         }
       }
+    } catch {
+      // ignore hostile affix array
     }
   }
 
@@ -1035,54 +982,89 @@ export function collectCreatureAffixOnHitOps(
   triggeredOnceKeys?: ReadonlySet<string>,
   skillElement?: Element,
 ): readonly RelicStatusOp[] {
-  const unitAffixes = Array.isArray(unit?.affixes) ? unit.affixes : [];
-  if (content == null || unitAffixes.length === 0 || !Array.isArray(content.affixes) || content.affixes.length === 0) {
+  if (
+    unit == null ||
+    typeof unit !== 'object' ||
+    content == null ||
+    typeof content !== 'object'
+  ) {
+    return [];
+  }
+  let unitAffixes: readonly unknown[];
+  let unitScanLen: number;
+  let contentAffixes: readonly AffixDef[];
+  let contentScanLen: number;
+  let safeUid: string;
+  let unitClan: Clan | undefined;
+  try {
+    if (Array.isArray(unit) || Array.isArray(content)) return [];
+    const ua = unit.affixes;
+    if (!Array.isArray(ua)) return [];
+    const uLen = ua.length;
+    if (typeof uLen !== 'number' || !Number.isInteger(uLen) || uLen <= 0) return [];
+    const ca = content.affixes;
+    if (!Array.isArray(ca)) return [];
+    const cLen = ca.length;
+    if (typeof cLen !== 'number' || !Number.isInteger(cLen) || cLen <= 0) return [];
+    unitAffixes = ua;
+    unitScanLen = uLen > MAX_CREATURE_AFFIXES_SCAN ? MAX_CREATURE_AFFIXES_SCAN : uLen;
+    contentAffixes = ca;
+    contentScanLen = cLen > MAX_CONTENT_AFFIXES_SCAN ? MAX_CONTENT_AFFIXES_SCAN : cLen;
+    safeUid = typeof unit.uid === 'string' ? unit.uid : '';
+    unitClan = unit.clan;
+  } catch {
     return [];
   }
   const ops: RelicStatusOp[] = [];
-  for (const affixId of unitAffixes) {
-    const def = typeof affixId === 'string' ? content.affixes.find((a) => a != null && typeof a === 'object' && !Array.isArray(a) && typeof a.id === 'string' && a.id === affixId) : undefined;
-    if (def == null || !Array.isArray(def.effects)) {
-      continue;
-    }
-    for (let effectIdx = 0; effectIdx < def.effects.length; effectIdx += 1) {
-      const trig = def.effects[effectIdx];
-      if (trig == null || typeof trig !== 'object' || Array.isArray(trig) || trig.op == null || typeof trig.op !== 'object' || Array.isArray(trig.op) || trig.hook !== 'on_hit') {
-        continue;
-      }
-      if (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length > 0) {
-        continue;
-      }
-      const onceKey = `${unit.uid}:affix:${affixId}:${effectIdx}`;
-      if (!matchesTriggerScope(trig, unit.clan, skillElement, onceKey, triggeredOnceKeys)) {
-        continue;
-      }
-      const activeOnceKey = trig.oncePerBattle === true ? onceKey : undefined;
-      if (trig.op.op === 'apply_status') {
-        const stacks = clampInt(trig.op.stacks, 0, MAX_STATUS_BONUS);
-        const statusId = typeof trig.op.statusId === 'string' ? trig.op.statusId.trim() : '';
-        if (stacks > 0 && statusId.length > 0 && !isUnsafeRecordKey(statusId)) {
-          ops.push({
-            statusId,
-            stacks,
-            duration: clampInt(trig.op.duration, 0, 10),
-            target: trig.op.target,
-            ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
-          });
+  try {
+    for (let i = 0; i < unitScanLen; i += 1) {
+      const affixId: unknown = unitAffixes[i];
+      if (typeof affixId !== 'string' || affixId.length === 0) continue;
+      const def = findDefById(contentAffixes, contentScanLen, affixId);
+      const effects = def?.effects;
+      if (!Array.isArray(effects)) continue;
+      const rawEffLen = effects.length;
+      if (typeof rawEffLen !== 'number' || !Number.isInteger(rawEffLen) || rawEffLen <= 0) continue;
+      const effectsScanLen = rawEffLen > MAX_EFFECTS_SCAN ? MAX_EFFECTS_SCAN : rawEffLen;
+      for (let effectIdx = 0; effectIdx < effectsScanLen; effectIdx += 1) {
+        const trig = effects[effectIdx];
+        if (!isValidTriggeredEffect(trig) || trig.hook !== 'on_hit') continue;
+        if (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length > 0) {
+          continue;
         }
-      } else if (trig.op.op === 'apply_weakness') {
-        const stacks = clampInt(trig.op.stacks, 0, MAX_STATUS_BONUS);
-        if (stacks > 0) {
-          ops.push({
-            statusId: STATUS_WEAKNESS,
-            stacks,
-            duration: 0,
-            target: trig.op.target,
-            ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
-          });
+        const onceKey = `${safeUid}:affix:${affixId}:${effectIdx}`;
+        if (!matchesTriggerScope(trig, unitClan, skillElement, onceKey, triggeredOnceKeys)) {
+          continue;
+        }
+        const activeOnceKey = trig.oncePerBattle === true ? onceKey : undefined;
+        if (trig.op.op === 'apply_status') {
+          const stacks = clampInt(trig.op.stacks, 0, MAX_STATUS_BONUS);
+          const statusId = typeof trig.op.statusId === 'string' ? trig.op.statusId.trim() : '';
+          if (stacks > 0 && statusId.length > 0 && !isUnsafeRecordKey(statusId)) {
+            ops.push({
+              statusId,
+              stacks,
+              duration: clampInt(trig.op.duration, 0, 10),
+              target: trig.op.target,
+              ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
+            });
+          }
+        } else if (trig.op.op === 'apply_weakness') {
+          const stacks = clampInt(trig.op.stacks, 0, MAX_STATUS_BONUS);
+          if (stacks > 0) {
+            ops.push({
+              statusId: STATUS_WEAKNESS,
+              stacks,
+              duration: 0,
+              target: trig.op.target,
+              ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
+            });
+          }
         }
       }
     }
+  } catch {
+    return ops;
   }
   return ops;
 }
@@ -1104,26 +1086,50 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
   readonly partyMembers: readonly CreatureInstance[];
   readonly enemies: readonly CreatureInstance[];
 } {
-  const { attackerMod, hitTargetUids, events, triggeredOnceKeys } = params;
-  if (
-    hitTargetUids.length === 0 ||
-    (attackerMod.onHitStatusOps.length === 0 &&
-      attackerMod.onHitHealBp <= 0 &&
-      attackerMod.onHitDrainBp <= 0)
-  ) {
-    return { partyMembers: params.partyMembers, enemies: params.enemies };
+  let partyMembers: readonly CreatureInstance[];
+  let activeIndex: number;
+  let enemies: readonly CreatureInstance[];
+  let hitTargetUids: readonly string[];
+  let attackerMod: AttackerRelicModifiers;
+  let events: SimEvent[];
+  let triggeredOnceKeys: Set<string> | undefined;
+  let weaknessAttemptedUids: Set<string> | undefined;
+  try {
+    if (params == null || typeof params !== 'object') {
+      return { partyMembers: [], enemies: [] };
+    }
+    partyMembers = Array.isArray(params.partyMembers) ? params.partyMembers : [];
+    activeIndex = params.activeIndex;
+    enemies = Array.isArray(params.enemies) ? params.enemies : [];
+    hitTargetUids = Array.isArray(params.hitTargetUids) ? params.hitTargetUids : [];
+    attackerMod = params.attackerMod;
+    events = Array.isArray(params.events) ? params.events : [];
+    triggeredOnceKeys = params.triggeredOnceKeys;
+    weaknessAttemptedUids = params.weaknessAttemptedUids;
+    if (
+      attackerMod == null ||
+      typeof attackerMod !== 'object' ||
+      hitTargetUids.length === 0 ||
+      (attackerMod.onHitStatusOps.length === 0 &&
+        attackerMod.onHitHealBp <= 0 &&
+        attackerMod.onHitDrainBp <= 0)
+    ) {
+      return { partyMembers, enemies };
+    }
+  } catch {
+    return { partyMembers: [], enemies: [] };
   }
 
-  const attacker = params.partyMembers[params.activeIndex];
+  const attacker = partyMembers[activeIndex];
   if (!isAliveUnit(attacker)) {
-    return { partyMembers: params.partyMembers, enemies: params.enemies };
+    return { partyMembers, enemies };
   }
 
   let updatedAttacker = attacker;
   let enemiesChanged = false;
   const hitUidSet = new Set(hitTargetUids);
   const consumedEnemyOpKeys: string[] = [];
-  const nextEnemies = params.enemies.map((enemy) => {
+  const nextEnemies = enemies.map((enemy) => {
     if (!isAliveUnit(enemy) || !hitUidSet.has(enemy.uid)) {
       return enemy;
     }
@@ -1132,12 +1138,12 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
       if (op.target !== 'enemy') {
         continue;
       }
-      if (op.onceKey !== undefined && triggeredOnceKeys?.has(op.onceKey)) {
+      if (op.onceKey !== undefined && safeSetHas(triggeredOnceKeys, op.onceKey)) {
         continue;
       }
       const isWeaknessAttempt = op.statusId === STATUS_WEAKNESS && op.stacks > 0;
       if (isWeaknessAttempt) {
-        params.weaknessAttemptedUids?.add(updatedEnemy.uid);
+        safeSetAdd(weaknessAttemptedUids, updatedEnemy.uid);
       }
       const res = addStatusStacks(updatedEnemy, op.statusId, op.stacks, op.duration);
       if (res.addedStacks > 0) {
@@ -1159,7 +1165,7 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
     if (op.target !== 'self') {
       continue;
     }
-    if (op.onceKey !== undefined && triggeredOnceKeys?.has(op.onceKey)) {
+    if (op.onceKey !== undefined && safeSetHas(triggeredOnceKeys, op.onceKey)) {
       continue;
     }
     const res = addStatusStacks(updatedAttacker, op.statusId, op.stacks, op.duration);
@@ -1187,7 +1193,7 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
     if (healAmt > 0) {
       const resultingHp = safeAttackerHp + healAmt;
       updatedAttacker = { ...updatedAttacker, hp: resultingHp };
-      events.push({
+      safePushEvent(events, {
         type: 'heal_resolved',
         actorUid: updatedAttacker.uid,
         targetUid: updatedAttacker.uid,
@@ -1213,12 +1219,12 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
 
   const nextPartyMembers =
     updatedAttacker !== attacker
-      ? params.partyMembers.map((m, idx) => (idx === params.activeIndex ? updatedAttacker : m))
-      : params.partyMembers;
+      ? partyMembers.map((m, idx) => (idx === activeIndex ? updatedAttacker : m))
+      : partyMembers;
 
   return {
     partyMembers: nextPartyMembers,
-    enemies: enemiesChanged ? nextEnemies : params.enemies,
+    enemies: enemiesChanged ? nextEnemies : enemies,
   };
 }
 
@@ -1246,7 +1252,7 @@ export function computeFleeHostilityDelta(
   content?: ContentPack,
 ): number {
   const safeBase = clampInt(baseDelta, 0, MAX_HOSTILITY_DELTA);
-  if (safeBase === 0 || content == null || !Array.isArray(relics) || relics.length === 0) {
+  if (safeBase === 0 || content == null || safeReadArrayLen(relics) <= 0) {
     return safeBase;
   }
   const profile = computeRelicCombatProfile(relics, undefined, content);
@@ -1268,42 +1274,45 @@ export function applyRelicPickupMaxHpMod(
   relicId: string,
   content?: ContentPack,
 ): PartyState {
-  if (party == null || typeof party !== 'object' || !Array.isArray(party.members)) {
-    return {
-      activeIndex:
-        party != null &&
-        typeof party === 'object' &&
-        Number.isInteger(party.activeIndex) &&
-        party.activeIndex >= 0
-          ? party.activeIndex
-          : 0,
-      maxSize:
-        party != null &&
-        typeof party === 'object' &&
-        Number.isInteger(party.maxSize) &&
-        party.maxSize > 0
-          ? party.maxSize
-          : 3,
-      members: [],
-    };
+  let rawMembers: unknown;
+  let membersRawLen = -1;
+  let safeActiveIndex = 0;
+  let safeMaxSize: PartyState['maxSize'] = 3;
+  try {
+    if (party != null && typeof party === 'object' && !Array.isArray(party)) {
+      const ai: unknown = party.activeIndex;
+      if (typeof ai === 'number' && Number.isInteger(ai) && ai >= 0) safeActiveIndex = ai;
+      const ms: unknown = party.maxSize;
+      if (typeof ms === 'number' && Number.isInteger(ms) && ms > 0) {
+        safeMaxSize = ms as PartyState['maxSize'];
+      }
+      rawMembers = party.members;
+      membersRawLen = safeReadArrayLen(rawMembers);
+    }
+  } catch {
+    membersRawLen = -1;
   }
-  if (
-    content == null ||
-    typeof content !== 'object' ||
-    !Array.isArray(content.relics) ||
-    content.relics.length === 0 ||
-    typeof relicId !== 'string'
-  ) {
+  if (membersRawLen < 0) {
+    return { activeIndex: safeActiveIndex, maxSize: safeMaxSize, members: [] };
+  }
+  let contentRelics: readonly RelicDef[] = EMPTY_ARR;
+  let contentRelicsLen = 0;
+  try {
+    if (content != null && typeof content === 'object' && !Array.isArray(content)) {
+      const rr = content.relics;
+      const len = safeReadArrayLen(rr);
+      if (len > 0) {
+        contentRelics = rr;
+        contentRelicsLen = len > MAX_CONTENT_RELICS_SCAN ? MAX_CONTENT_RELICS_SCAN : len;
+      }
+    }
+  } catch {
     return party;
   }
-  const def = content.relics.find(
-    (r) =>
-      r != null &&
-      typeof r === 'object' &&
-      !Array.isArray(r) &&
-      typeof r.id === 'string' &&
-      r.id === relicId,
-  );
+  if (contentRelicsLen <= 0 || typeof relicId !== 'string') {
+    return party;
+  }
+  const def = findDefById(contentRelics, contentRelicsLen, relicId);
   if (def === undefined) {
     return party;
   }
@@ -1317,10 +1326,21 @@ export function applyRelicPickupMaxHpMod(
   if (maxHpDeltaBp === 0) {
     return party;
   }
-  let changed = false;
-  const nextMembers = party.members.map((member) => {
-    if (member == null) {
-      return member;
+  const members = rawMembers as readonly CreatureInstance[];
+  const scanLen = membersRawLen > MAX_PARTY_SCAN ? MAX_PARTY_SCAN : membersRawLen;
+  let changed = membersRawLen > MAX_PARTY_SCAN;
+  const nextMembers: CreatureInstance[] = [];
+  for (let i = 0; i < scanLen; i += 1) {
+    let member: CreatureInstance;
+    try {
+      member = members[i]!;
+    } catch {
+      nextMembers.push(undefined as unknown as CreatureInstance);
+      continue;
+    }
+    if (member == null || typeof member !== 'object') {
+      nextMembers.push(member);
+      continue;
     }
     const safeMaxHp = Math.max(1, safePositiveMaxHp(member));
     const nextMaxHp = Math.max(
@@ -1328,9 +1348,9 @@ export function applyRelicPickupMaxHpMod(
       Math.min(MAX_SAFE_UNIT_HP, Math.floor((safeMaxHp * (BP_UNIT + maxHpDeltaBp) + 5000) / BP_UNIT)),
     );
     if (nextMaxHp === safeMaxHp) {
-      return member;
+      nextMembers.push(member);
+      continue;
     }
-    changed = true;
     const memberAlive = isAliveUnit(member);
     const safeHp = safePositiveHp(member);
     const nextHp = !memberAlive
@@ -1338,13 +1358,25 @@ export function applyRelicPickupMaxHpMod(
       : nextMaxHp > safeMaxHp
         ? Math.min(nextMaxHp, safeHp + (nextMaxHp - safeMaxHp))
         : Math.max(1, Math.min(nextMaxHp, safeHp));
-    return {
-      ...member,
-      maxHp: nextMaxHp,
-      hp: nextHp,
-    };
-  });
-  return changed ? { ...party, members: nextMembers } : party;
+    try {
+      nextMembers.push({
+        ...member,
+        maxHp: nextMaxHp,
+        hp: nextHp,
+      });
+      changed = true;
+    } catch {
+      nextMembers.push(member);
+    }
+  }
+  if (!changed) {
+    return party;
+  }
+  try {
+    return { ...party, members: nextMembers };
+  } catch {
+    return { activeIndex: safeActiveIndex, maxSize: safeMaxSize, members: nextMembers };
+  }
 }
 
 function affixRarityWeight(rarity: Rarity): number {
@@ -1380,25 +1412,40 @@ export function rollDeterministicAffixes(
   content: ContentPack | undefined,
   nextUint32: () => number,
 ): readonly string[] {
-  if (content == null || !Array.isArray(content.affixes) || content.affixes.length === 0) {
+  if (content == null || typeof content !== 'object' || typeof nextUint32 !== 'function') {
     return [];
   }
-
+  let affixesArr: readonly AffixDef[];
+  let scanLen: number;
+  try {
+    if (Array.isArray(content)) return [];
+    const ra = content.affixes;
+    const len = safeReadArrayLen(ra);
+    if (len <= 0) return [];
+    affixesArr = ra;
+    scanLen = len > MAX_CONTENT_AFFIXES_SCAN ? MAX_CONTENT_AFFIXES_SCAN : len;
+  } catch {
+    return [];
+  }
   const rawEntries: { readonly id: string; readonly rarity: Rarity }[] = [];
-  for (const affix of content.affixes as readonly AffixDef[]) {
-    if (
-      affix == null ||
-      typeof affix !== 'object' ||
-      Array.isArray(affix) ||
-      typeof affix.id !== 'string'
-    ) {
-      continue;
+  for (let i = 0; i < scanLen; i += 1) {
+    try {
+      const affix = affixesArr[i];
+      if (
+        affix == null ||
+        typeof affix !== 'object' ||
+        Array.isArray(affix) ||
+        typeof affix.id !== 'string'
+      ) {
+        continue;
+      }
+      const trimmed = affix.id.trim();
+      if (trimmed.length > 0 && !isUnsafeRecordKey(trimmed)) {
+        rawEntries.push({ id: trimmed, rarity: affix.rarity });
+      }
+    } catch {
+      if (!safeIsArray(affixesArr)) break;
     }
-    const trimmed = affix.id.trim();
-    if (trimmed.length === 0 || isUnsafeRecordKey(trimmed)) {
-      continue;
-    }
-    rawEntries.push({ id: trimmed, rarity: affix.rarity });
   }
   if (rawEntries.length === 0) {
     return [];
@@ -1467,7 +1514,19 @@ export function applyActiveRelicMaxHpMods(
   content?: ContentPack,
 ): number {
   let maxHp = clampInt(baseMaxHp, 1, MAX_SAFE_UNIT_HP, 1);
-  if (content == null || !Array.isArray(content.relics) || content.relics.length === 0) {
+  if (content == null || typeof content !== 'object') {
+    return maxHp;
+  }
+  let contentRelics: readonly RelicDef[];
+  let contentRelicsLen: number;
+  try {
+    if (Array.isArray(content)) return maxHp;
+    const rr = content.relics;
+    const len = safeReadArrayLen(rr);
+    if (len <= 0) return maxHp;
+    contentRelics = rr;
+    contentRelicsLen = len > MAX_CONTENT_RELICS_SCAN ? MAX_CONTENT_RELICS_SCAN : len;
+  } catch {
     return maxHp;
   }
   const activeRelics = collectActiveRelics(relics);
@@ -1475,14 +1534,7 @@ export function applyActiveRelicMaxHpMods(
     return maxHp;
   }
   for (const relic of activeRelics) {
-    const def = content.relics.find(
-      (r) =>
-        r != null &&
-        typeof r === 'object' &&
-        !Array.isArray(r) &&
-        typeof r.id === 'string' &&
-        r.id === relic.id,
-    );
+    const def = findDefById(contentRelics, contentRelicsLen, relic.id);
     if (def === undefined) {
       continue;
     }
@@ -1523,115 +1575,188 @@ export function applyBattleStartRelicAndAffixHooks(params: {
   if (params == null || typeof params !== 'object') {
     return { party: { activeIndex: 0, maxSize: 3, members: [] }, enemies: [] };
   }
+  let rawParty: PartyState | undefined;
+  let rawEnemies: readonly CreatureInstance[] | undefined;
+  let rawEvents: SimEvent[] | undefined;
+  let content: ContentPack | undefined;
+  let rawRelics: readonly RelicInstance[] | undefined;
+  let rawSynergyMode = false;
+  let rawReliefMap: Map<string, number> | undefined;
+  try {
+    if (Array.isArray(params)) {
+      return { party: { activeIndex: 0, maxSize: 3, members: [] }, enemies: [] };
+    }
+    rawParty = params.party;
+    rawEnemies = params.enemies;
+    rawEvents = params.events;
+    content = params.content;
+    rawRelics = params.relics;
+    rawSynergyMode = params.relicSynergyMode === true;
+    rawReliefMap = params.hostilityReliefByUid;
+  } catch {
+    return { party: { activeIndex: 0, maxSize: 3, members: [] }, enemies: [] };
+  }
+
+  let safeActiveIndex = 0;
+  let safeMaxSize: PartyState['maxSize'] = 3;
+  let membersRawLen = -1;
+  let rawMembers: unknown;
+  try {
+    if (rawParty != null && typeof rawParty === 'object' && !Array.isArray(rawParty)) {
+      const ai: unknown = rawParty.activeIndex;
+      if (typeof ai === 'number' && Number.isInteger(ai) && ai >= 0) safeActiveIndex = ai;
+      const ms: unknown = rawParty.maxSize;
+      if (typeof ms === 'number' && Number.isInteger(ms) && ms > 0) {
+        safeMaxSize = ms as PartyState['maxSize'];
+      }
+      rawMembers = rawParty.members;
+      membersRawLen = safeReadArrayLen(rawMembers);
+    }
+  } catch {
+    membersRawLen = -1;
+  }
   const safeParty: PartyState =
-    params.party != null && typeof params.party === 'object' && Array.isArray(params.party.members)
-      ? params.party
-      : {
-          activeIndex:
-            params.party != null &&
-            typeof params.party === 'object' &&
-            Number.isInteger(params.party.activeIndex) &&
-            params.party.activeIndex >= 0
-              ? params.party.activeIndex
-              : 0,
-          maxSize:
-            params.party != null &&
-            typeof params.party === 'object' &&
-            Number.isInteger(params.party.maxSize) &&
-            params.party.maxSize > 0
-              ? params.party.maxSize
-              : 3,
-          members: [],
-        };
-  const safeEnemies = Array.isArray(params.enemies) ? params.enemies : [];
-  const events = Array.isArray(params.events) ? params.events : [];
-  const content = params.content;
-  if (content == null || typeof content !== 'object') {
+    membersRawLen >= 0
+      ? (rawParty as PartyState)
+      : { activeIndex: safeActiveIndex, maxSize: safeMaxSize, members: [] };
+  const membersArr = membersRawLen > 0 ? (rawMembers as readonly CreatureInstance[]) : EMPTY_ARR;
+  const membersScanLen =
+    membersRawLen > MAX_PARTY_SCAN ? MAX_PARTY_SCAN : membersRawLen > 0 ? membersRawLen : 0;
+
+  const enemiesRawLen = safeReadArrayLen(rawEnemies);
+  const safeEnemies: readonly CreatureInstance[] =
+    enemiesRawLen >= 0 ? (rawEnemies as readonly CreatureInstance[]) : [];
+  const enemiesScanLen =
+    enemiesRawLen > MAX_ENEMIES_SCAN ? MAX_ENEMIES_SCAN : enemiesRawLen > 0 ? enemiesRawLen : 0;
+
+  const events: SimEvent[] = safeReadArrayLen(rawEvents) >= 0 ? (rawEvents as SimEvent[]) : [];
+  let contentAffixes: readonly AffixDef[] = EMPTY_ARR;
+  let contentAffixesLen = 0;
+  try {
+    if (content == null || typeof content !== 'object' || Array.isArray(content)) {
+      return { party: safeParty, enemies: safeEnemies };
+    }
+    const ca = content.affixes;
+    const caLen = safeReadArrayLen(ca);
+    if (caLen > 0) {
+      contentAffixes = ca;
+      contentAffixesLen = caLen > MAX_CONTENT_AFFIXES_SCAN ? MAX_CONTENT_AFFIXES_SCAN : caLen;
+    }
+  } catch {
     return { party: safeParty, enemies: safeEnemies };
   }
-  const contentAffixes = Array.isArray(content.affixes) ? content.affixes : [];
 
-  const profile = computeRelicCombatProfile(
-    params.relics,
-    safeParty,
-    content,
-    params.relicSynergyMode,
-  );
-  const hasAnyPartyAffix = safeParty.members.some(
-    (m) => m != null && Array.isArray(m.affixes) && m.affixes.length > 0,
-  );
+  const profile = computeRelicCombatProfile(rawRelics, safeParty, content, rawSynergyMode);
+
+  let hasAnyPartyAffix = false;
+  try {
+    for (let idx = 0; idx < membersScanLen; idx += 1) {
+      const m = membersArr[idx];
+      if (m != null && typeof m === 'object' && safeReadArrayLen(m.affixes) > 0) {
+        hasAnyPartyAffix = true;
+        break;
+      }
+    }
+  } catch {
+    hasAnyPartyAffix = true;
+  }
   if (!profile.hasActiveEffects && !hasAnyPartyAffix) {
     return { party: safeParty, enemies: safeEnemies };
   }
 
-  let partyChanged = false;
-  const nextMembers = safeParty.members.map((member, idx) => {
+  let partyChanged = membersRawLen > MAX_PARTY_SCAN;
+  const nextMembers: CreatureInstance[] = [];
+  for (let idx = 0; idx < membersScanLen; idx += 1) {
+    let member: CreatureInstance;
+    try {
+      member = membersArr[idx]!;
+    } catch {
+      nextMembers.push(undefined as unknown as CreatureInstance);
+      continue;
+    }
     if (member == null || !isAliveUnit(member)) {
-      return member;
+      nextMembers.push(member);
+      continue;
     }
     let updated = member;
 
     // 1. Creature affix battle-start shields (`on_battle_start` `add_shield`)
-    const updatedAffixes = Array.isArray(updated.affixes) ? updated.affixes : [];
-    if (updatedAffixes.length > 0 && contentAffixes.length > 0) {
-      let affixShield = 0;
-      for (const affixId of updatedAffixes) {
-        const affixDef =
-          typeof affixId === 'string'
-            ? contentAffixes.find(
-                (a) =>
-                  a != null &&
-                  typeof a === 'object' &&
-                  !Array.isArray(a) &&
-                  typeof a.id === 'string' &&
-                  a.id === affixId,
-              )
-            : undefined;
-        if (!Array.isArray(affixDef?.effects)) continue;
-        for (const trig of affixDef.effects) {
-          if (
-            isValidTriggeredEffect(trig) &&
-            trig.hook === 'on_battle_start' &&
-            trig.op.op === 'add_shield'
-          ) {
-            affixShield += clampInt(trig.op.amount, 0, MAX_FLAT_SHIELD);
+    if (contentAffixesLen > 0) {
+      try {
+        const ua = updated.affixes;
+        const uaRawLen = safeReadArrayLen(ua);
+        if (uaRawLen > 0) {
+          const affixScanLen =
+            uaRawLen > MAX_CREATURE_AFFIXES_SCAN ? MAX_CREATURE_AFFIXES_SCAN : uaRawLen;
+          let affixShield = 0;
+          for (let ai = 0; ai < affixScanLen; ai += 1) {
+            const affixId: unknown = ua[ai];
+            if (typeof affixId !== 'string' || affixId.length === 0) continue;
+            const affixDef = findDefById(contentAffixes, contentAffixesLen, affixId);
+            const effects = affixDef?.effects;
+            const effRawLen = safeReadArrayLen(effects);
+            if (effRawLen <= 0) continue;
+            const effScanLen = effRawLen > MAX_EFFECTS_SCAN ? MAX_EFFECTS_SCAN : effRawLen;
+            for (let ei = 0; ei < effScanLen; ei += 1) {
+              const trig = effects![ei];
+              if (
+                isValidTriggeredEffect(trig) &&
+                trig.hook === 'on_battle_start' &&
+                trig.op.op === 'add_shield'
+              ) {
+                affixShield += clampInt(trig.op.amount, 0, MAX_FLAT_SHIELD);
+              }
+            }
+          }
+          if (affixShield > 0) {
+            updated = { ...updated, shield: addSafeShield(updated.shield, affixShield) };
           }
         }
-      }
-      if (affixShield > 0) {
-        updated = { ...updated, shield: addSafeShield(updated.shield, affixShield) };
+      } catch {
+        // skip hostile member affixes
       }
     }
 
     // 2. Relic battle-start shield on active front ally
-    if (idx === safeParty.activeIndex && profile.battleStartShieldActive > 0) {
-      updated = {
-        ...updated,
-        shield: addSafeShield(updated.shield, profile.battleStartShieldActive),
-      };
+    if (idx === safeActiveIndex && profile.battleStartShieldActive > 0) {
+      try {
+        updated = {
+          ...updated,
+          shield: addSafeShield(updated.shield, profile.battleStartShieldActive),
+        };
+      } catch {
+        // skip hostile member spread
+      }
     }
 
     // 3. Relic battle-start statuses on active front ally (e.g. charge_lock / weakness)
-    if (idx === safeParty.activeIndex && profile.battleStartStatusesSelf.length > 0) {
+    if (idx === safeActiveIndex && profile.battleStartStatusesSelf.length > 0) {
       for (const st of profile.battleStartStatusesSelf) {
-        const res = addStatusStacks(updated, st.statusId, st.stacks, st.duration);
-        if (res.addedStacks > 0) {
-          updated = res.updatedUnit;
-          emitStatusOrWeaknessEvent(events, updated.uid, st.statusId, res.addedStacks, res.totalStacks);
+        try {
+          const res = addStatusStacks(updated, st.statusId, st.stacks, st.duration);
+          if (res.addedStacks > 0) {
+            updated = res.updatedUnit;
+            emitStatusOrWeaknessEvent(events, updated.uid, st.statusId, res.addedStacks, res.totalStacks);
+          }
+        } catch {
+          continue;
         }
       }
     }
 
     // 4. Relic battle-start charge gain across living party (respecting charge_lock)
-    if (
-      profile.battleStartChargeParty > 0 &&
-      getStatusStacks(updated, STATUS_CHARGE_LOCK) === 0
-    ) {
-      const safeCharge = clampInt(updated.charge, 0, MAX_FLAT_CHARGE, 0);
-      const safeMaxCharge = clampInt(updated.maxCharge, 0, MAX_FLAT_CHARGE, 0);
-      const nextCharge = Math.min(safeMaxCharge, safeCharge + profile.battleStartChargeParty);
-      if (nextCharge !== safeCharge) {
-        updated = { ...updated, charge: nextCharge };
+    if (profile.battleStartChargeParty > 0) {
+      try {
+        if (getStatusStacks(updated, STATUS_CHARGE_LOCK) === 0) {
+          const safeCharge = clampInt(updated.charge, 0, MAX_FLAT_CHARGE, 0);
+          const safeMaxCharge = clampInt(updated.maxCharge, 0, MAX_FLAT_CHARGE, 0);
+          const nextCharge = Math.min(safeMaxCharge, safeCharge + profile.battleStartChargeParty);
+          if (nextCharge !== safeCharge) {
+            updated = { ...updated, charge: nextCharge };
+          }
+        }
+      } catch {
+        // skip hostile member
       }
     }
 
@@ -1645,19 +1770,23 @@ export function applyBattleStartRelicAndAffixHooks(params: {
       );
       if (healAmt > 0) {
         const resultingHp = safeMemberHp + healAmt;
-        updated = { ...updated, hp: resultingHp };
-        events.push({
-          type: 'heal_resolved',
-          actorUid: updated.uid,
-          targetUid: updated.uid,
-          amount: healAmt,
-          resultingHp,
-        });
+        try {
+          updated = { ...updated, hp: resultingHp };
+          safePushEvent(events, {
+            type: 'heal_resolved',
+            actorUid: updated.uid,
+            targetUid: updated.uid,
+            amount: healAmt,
+            resultingHp,
+          });
+        } catch {
+          // skip hostile member
+        }
       }
     }
     const memberHpAfterHeal = safePositiveHp(updated);
     if (
-      idx === safeParty.activeIndex &&
+      idx === safeActiveIndex &&
       profile.battleStartDrainActiveBp > 0 &&
       safeMemberMaxHp > 0 &&
       memberHpAfterHeal > 1
@@ -1668,35 +1797,50 @@ export function applyBattleStartRelicAndAffixHooks(params: {
       );
       const nextHp = Math.max(1, memberHpAfterHeal - drainAmt);
       if (nextHp !== memberHpAfterHeal) {
-        updated = { ...updated, hp: nextHp };
+        try {
+          updated = { ...updated, hp: nextHp };
+        } catch {
+          // skip hostile member
+        }
       }
     }
 
     if (updated !== member) {
       partyChanged = true;
     }
-    return updated;
-  });
+    nextMembers.push(updated);
+  }
 
-  let enemiesChanged = false;
-  const reliefMap = params.hostilityReliefByUid ?? new Map<string, number>();
+  let enemiesChanged = enemiesRawLen > MAX_ENEMIES_SCAN;
+  const reliefMap = rawReliefMap ?? new Map<string, number>();
   const shouldMutateEnemies =
     profile.battleStartHostilityDelta !== 0 || profile.battleStartStatusesEnemy.length > 0;
-  const nextEnemies = shouldMutateEnemies
-    ? safeEnemies.map((enemy) => {
-        if (enemy == null || !isAliveUnit(enemy)) {
-          return enemy;
-        }
-        let updatedEnemy = enemy;
-        if (profile.battleStartHostilityDelta !== 0) {
-          updatedEnemy = applyEnemyHostilityDelta(
-            updatedEnemy,
-            profile.battleStartHostilityDelta,
-            reliefMap,
-            MAX_HOSTILITY_DELTA,
-          );
-        }
-        for (const st of profile.battleStartStatusesEnemy) {
+  let finalEnemies: readonly CreatureInstance[] = safeEnemies;
+  if (shouldMutateEnemies || enemiesRawLen > MAX_ENEMIES_SCAN) {
+    const nextEnemies: CreatureInstance[] = [];
+    for (let idx = 0; idx < enemiesScanLen; idx += 1) {
+      let enemy: CreatureInstance;
+      try {
+        enemy = safeEnemies[idx]!;
+      } catch {
+        nextEnemies.push(undefined as unknown as CreatureInstance);
+        continue;
+      }
+      if (enemy == null || !isAliveUnit(enemy)) {
+        nextEnemies.push(enemy);
+        continue;
+      }
+      let updatedEnemy = enemy;
+      if (profile.battleStartHostilityDelta !== 0) {
+        updatedEnemy = applyEnemyHostilityDelta(
+          updatedEnemy,
+          profile.battleStartHostilityDelta,
+          reliefMap,
+          MAX_HOSTILITY_DELTA,
+        );
+      }
+      for (const st of profile.battleStartStatusesEnemy) {
+        try {
           const res = addStatusStacks(updatedEnemy, st.statusId, st.stacks, st.duration);
           if (res.addedStacks > 0) {
             updatedEnemy = res.updatedUnit;
@@ -1708,81 +1852,407 @@ export function applyBattleStartRelicAndAffixHooks(params: {
               res.totalStacks,
             );
           }
+        } catch {
+          continue;
         }
-        if (updatedEnemy !== enemy) {
-          enemiesChanged = true;
-        }
-        return updatedEnemy;
-      })
-    : safeEnemies;
+      }
+      if (updatedEnemy !== enemy) {
+        enemiesChanged = true;
+      }
+      nextEnemies.push(updatedEnemy);
+    }
+    if (enemiesChanged) {
+      finalEnemies = nextEnemies;
+    }
+  }
 
-  const finalEnemies = enemiesChanged ? nextEnemies : safeEnemies;
   const serializedRelief = serializeHostilityReliefByUid(reliefMap, finalEnemies);
+  let nextParty: PartyState = safeParty;
+  if (partyChanged) {
+    try {
+      nextParty = { ...safeParty, members: nextMembers };
+    } catch {
+      nextParty = { activeIndex: safeActiveIndex, maxSize: safeMaxSize, members: nextMembers };
+    }
+  }
   return {
-    party: partyChanged ? { ...safeParty, members: nextMembers } : safeParty,
+    party: nextParty,
     enemies: finalEnemies,
     ...(serializedRelief !== undefined ? { hostilityReliefByUid: serializedRelief } : {}),
   };
+}
+
+function compareCodeUnits(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+function clampInt(value: number, min: number, max: number, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    const safeFallback = fallback < min ? min : fallback > max ? max : fallback;
+    return safeFallback === 0 ? 0 : safeFallback;
+  }
+  const floored = Math.floor(value);
+  const clamped = floored < min ? min : floored > max ? max : floored;
+  return clamped === 0 ? 0 : clamped;
+}
+
+function isUnsafeRecordKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+function recordTriggeredStatusOp(
+  trig: TriggeredEffect,
+  statusBonusByStatusId: Record<string, number>,
+  statusBonusEntriesByStatusId: Record<string, RelicStatusBonusEntry[]>,
+  onHitStatusOps: RelicStatusOp[],
+  onceKey?: string,
+): void {
+  const op = trig.op;
+  const activeOnceKey = trig.oncePerBattle === true ? onceKey : undefined;
+  if (op.op === 'apply_status') {
+    const stacks = clampInt(op.stacks, 0, MAX_STATUS_BONUS);
+    const statusId = typeof op.statusId === 'string' ? op.statusId.trim() : '';
+    if (stacks > 0 && statusId.length > 0 && !isUnsafeRecordKey(statusId)) {
+      if (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length > 0) {
+        const rawKey = trig.triggerStatusId.trim();
+        if (!isUnsafeRecordKey(rawKey)) {
+          const scopedKey = `${op.target}:${rawKey}`;
+          statusBonusByStatusId[scopedKey] = clampInt(
+            (statusBonusByStatusId[scopedKey] ?? 0) + stacks,
+            0,
+            MAX_STATUS_BONUS,
+          );
+          const list = statusBonusEntriesByStatusId[scopedKey] ?? [];
+          list.push(activeOnceKey !== undefined ? { stacks, onceKey: activeOnceKey } : { stacks });
+          statusBonusEntriesByStatusId[scopedKey] = list;
+        }
+      } else {
+        onHitStatusOps.push({
+          statusId,
+          stacks,
+          duration: clampInt(op.duration, 0, 10),
+          target: op.target,
+          ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
+        });
+      }
+    }
+  } else if (op.op === 'apply_weakness') {
+    const stacks = clampInt(op.stacks, 0, MAX_STATUS_BONUS);
+    if (stacks > 0) {
+      if (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length > 0) {
+        const rawKey = trig.triggerStatusId.trim();
+        if (!isUnsafeRecordKey(rawKey)) {
+          const scopedKey = `${op.target}:${rawKey}`;
+          statusBonusByStatusId[scopedKey] = clampInt(
+            (statusBonusByStatusId[scopedKey] ?? 0) + stacks,
+            0,
+            MAX_STATUS_BONUS,
+          );
+          const list = statusBonusEntriesByStatusId[scopedKey] ?? [];
+          list.push(activeOnceKey !== undefined ? { stacks, onceKey: activeOnceKey } : { stacks });
+          statusBonusEntriesByStatusId[scopedKey] = list;
+        }
+      } else {
+        onHitStatusOps.push({
+          statusId: STATUS_WEAKNESS,
+          stacks,
+          duration: 0,
+          target: op.target,
+          ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
+        });
+      }
+    }
+  }
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeReadArrayLen(value: unknown): number {
+  if (value == null || typeof value !== 'object') {
+    return -1;
+  }
+  try {
+    if (!Array.isArray(value)) {
+      return -1;
+    }
+    const rawLen: unknown = value.length;
+    return typeof rawLen === 'number' && Number.isInteger(rawLen) && rawLen >= 0 ? rawLen : -1;
+  } catch {
+    return -1;
+  }
+}
+
+function safeSetHas(set: ReadonlySet<string> | undefined, key: string): boolean {
+  if (set == null || typeof set !== 'object') {
+    return false;
+  }
+  try {
+    return typeof set.has === 'function' && set.has(key) === true;
+  } catch {
+    return false;
+  }
+}
+
+function safeSetAdd(set: Set<string> | undefined, key: string): void {
+  if (set == null || typeof set !== 'object') {
+    return;
+  }
+  try {
+    if (typeof set.add === 'function') {
+      set.add(key);
+    }
+  } catch {
+    // ignore hostile set
+  }
+}
+
+function safePushEvent(events: SimEvent[] | undefined, ev: SimEvent): void {
+  if (events == null || typeof events !== 'object') {
+    return;
+  }
+  try {
+    if (typeof events.push === 'function') {
+      events.push(ev);
+    }
+  } catch {
+    // ignore hostile/frozen events array
+  }
+}
+
+function findDefById<T extends { readonly id: string }>(
+  list: readonly T[],
+  scanLen: number,
+  id: string,
+): T | undefined {
+  let i = 0;
+  try {
+    for (; i < scanLen; i += 1) {
+      const item = list[i];
+      if (item != null && typeof item === 'object' && !Array.isArray(item) && item.id === id) {
+        return item;
+      }
+    }
+    return undefined;
+  } catch {
+    if (!safeIsArray(list)) return undefined;
+    for (i += 1; i < scanLen; i += 1) {
+      try {
+        if (!HAS_OWN.call(list, i)) continue;
+        const item = list[i];
+        if (item != null && typeof item === 'object' && !Array.isArray(item) && item.id === id) {
+          return item;
+        }
+      } catch {
+        if (!safeIsArray(list)) return undefined;
+      }
+    }
+    return undefined;
+  }
+}
+
+function isAliveUnit(unit: CreatureInstance | null | undefined): unit is CreatureInstance {
+  if (unit == null || typeof unit !== 'object') {
+    return false;
+  }
+  try {
+    return (
+      !Array.isArray(unit) &&
+      typeof unit.hp === 'number' &&
+      Number.isFinite(unit.hp) &&
+      unit.hp > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+function safePositiveHp(unit: CreatureInstance | null | undefined): number {
+  if (unit == null || typeof unit !== 'object') return 0;
+  try {
+    return clampInt(unit.hp, 0, MAX_SAFE_UNIT_HP, 0);
+  } catch {
+    return 0;
+  }
+}
+
+function safePositiveMaxHp(unit: CreatureInstance | null | undefined): number {
+  if (unit == null || typeof unit !== 'object') return 0;
+  try {
+    return clampInt(unit.maxHp, 0, MAX_SAFE_UNIT_HP, 0);
+  } catch {
+    return 0;
+  }
+}
+
+function emitStatusOrWeaknessEvent(
+  events: SimEvent[],
+  targetUid: string,
+  statusId: string,
+  addedStacks: number,
+  totalStacks: number,
+): void {
+  if (addedStacks <= 0) {
+    return;
+  }
+  if (statusId === STATUS_WEAKNESS) {
+    safePushEvent(events, {
+      type: 'weakness_applied',
+      targetUid,
+      stacks: addedStacks,
+      totalWeakness: totalStacks,
+    });
+  } else {
+    safePushEvent(events, {
+      type: 'status_applied',
+      targetUid,
+      statusId,
+      stacks: addedStacks,
+    });
+  }
+}
+
+function isValidTriggeredEffect(t: unknown): t is TriggeredEffect {
+  if (t == null || typeof t !== 'object') {
+    return false;
+  }
+  try {
+    if (Array.isArray(t)) return false;
+    const op = (t as { readonly op?: unknown }).op;
+    return op != null && typeof op === 'object' && !Array.isArray(op);
+  } catch {
+    return false;
+  }
+}
+
+function collectRelicEffects(def: RelicDef): readonly TriggeredEffect[] {
+  const validEffects: TriggeredEffect[] = [];
+  try {
+    const rawEffects = def.effects;
+    if (Array.isArray(rawEffects)) {
+      const rawLen = rawEffects.length;
+      if (typeof rawLen === 'number' && Number.isInteger(rawLen) && rawLen > 0) {
+        const scanLen = rawLen > MAX_EFFECTS_SCAN ? MAX_EFFECTS_SCAN : rawLen;
+        for (let i = 0; i < scanLen; i += 1) {
+          const trig = rawEffects[i];
+          if (isValidTriggeredEffect(trig)) {
+            validEffects.push(trig);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore hostile effects getter
+  }
+  try {
+    const downside = def.downside;
+    if (isValidTriggeredEffect(downside)) {
+      validEffects.push(downside);
+    }
+  } catch {
+    // ignore hostile downside getter
+  }
+  return validEffects;
+}
+
+function addSafeShield(current: number, delta: number): number {
+  const safeCurrent = clampInt(current, 0, MAX_SAFE_UNIT_HP);
+  const safeDelta = clampInt(delta, 0, MAX_FLAT_SHIELD);
+  return Math.min(MAX_SAFE_UNIT_HP, safeCurrent + safeDelta);
+}
+
+function matchesTriggerScope(
+  trig: TriggeredEffect,
+  clan: Clan | undefined,
+  element: Element | undefined,
+  onceKey?: string,
+  triggeredOnceKeys?: ReadonlySet<string>,
+): boolean {
+  if (trig == null || typeof trig !== 'object') {
+    return false;
+  }
+  try {
+    if (trig.clanFilter !== undefined && trig.clanFilter !== clan) {
+      return false;
+    }
+    if (trig.elementFilter !== undefined && trig.elementFilter !== element) {
+      return false;
+    }
+    if (
+      trig.oncePerBattle === true &&
+      onceKey !== undefined &&
+      safeSetHas(triggeredOnceKeys, onceKey)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function pushIfActiveRelic(active: RelicInstance[], raw: unknown): void {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return;
+  }
+  const r = raw as RelicInstance;
+  if (r.active === true && typeof r.id === 'string') {
+    active.push({
+      id: r.id,
+      active: true,
+      charges: typeof r.charges === 'number' && Number.isFinite(r.charges) ? r.charges : 0,
+      maxCharges:
+        r.maxCharges === null ||
+        (typeof r.maxCharges === 'number' && Number.isFinite(r.maxCharges))
+          ? r.maxCharges
+          : null,
+      triggeredCount:
+        typeof r.triggeredCount === 'number' && Number.isFinite(r.triggeredCount)
+          ? r.triggeredCount
+          : 0,
+    });
+  }
 }
 
 function collectActiveRelics(
   relics: readonly RelicInstance[] | undefined,
 ): readonly RelicInstance[] {
   const MAX_SAFE_ACTIVE_RELICS_SCAN = 256;
-  if (relics == null || typeof relics !== 'object') {
-    return [];
+  const rawLen = safeReadArrayLen(relics);
+  if (rawLen <= 0) {
+    return EMPTY_ARR;
   }
-  let rawLen: unknown;
-  try {
-    if (!Array.isArray(relics)) {
-      return [];
-    }
-    rawLen = relics.length;
-  } catch {
-    return [];
-  }
-  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
-    return [];
-  }
+  const arr = relics as readonly unknown[];
   const scanLen = rawLen > MAX_SAFE_ACTIVE_RELICS_SCAN ? MAX_SAFE_ACTIVE_RELICS_SCAN : rawLen;
   const active: RelicInstance[] = [];
-  for (let i = 0; i < scanLen; i += 1) {
-    let hasOwn = false;
-    try {
-      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
-    } catch {
-      break;
+  let i = 0;
+  try {
+    for (; i < scanLen; i += 1) {
+      pushIfActiveRelic(active, arr[i]);
     }
-    if (!hasOwn) {
-      continue;
+    return active;
+  } catch {
+    if (!safeIsArray(arr)) {
+      return active;
     }
-    try {
-      const r = relics[i];
-      if (
-        r != null &&
-        typeof r === 'object' &&
-        !Array.isArray(r) &&
-        r.active === true &&
-        typeof r.id === 'string'
-      ) {
-        active.push({
-          id: r.id,
-          active: true,
-          charges: typeof r.charges === 'number' && Number.isFinite(r.charges) ? r.charges : 0,
-          maxCharges:
-            r.maxCharges === null ||
-            (typeof r.maxCharges === 'number' && Number.isFinite(r.maxCharges))
-              ? r.maxCharges
-              : null,
-          triggeredCount:
-            typeof r.triggeredCount === 'number' && Number.isFinite(r.triggeredCount)
-              ? r.triggeredCount
-              : 0,
-        });
+    for (i += 1; i < scanLen; i += 1) {
+      try {
+        if (HAS_OWN.call(arr, i)) {
+          pushIfActiveRelic(active, arr[i]);
+        }
+      } catch {
+        if (!safeIsArray(arr)) break;
       }
-    } catch {
-      continue;
     }
+    return active;
   }
-  return active;
 }

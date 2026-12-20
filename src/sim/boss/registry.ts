@@ -411,22 +411,32 @@ const F5_ABYSS_FUME_SPEC: BossArchetypeSpec = {
   ],
 };
 
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const prop of Object.values(value as Record<string, unknown>)) {
+      deepFreeze(prop);
+    }
+  }
+  return value;
+}
+
 export const BOSS_ARCHETYPE_REGISTRY: Readonly<Partial<Record<BossArchetypeId, BossArchetypeSpec>>> =
-  {
+  deepFreeze({
     f3_abyss: F3_ABYSS_SPEC,
     f3_kiln: F3_KILN_SPEC,
     f3_fume: F3_FUME_SPEC,
     f5_warden_brazier: F5_WARDEN_BRAZIER_SPEC,
     f5_abyss_fume: F5_ABYSS_FUME_SPEC,
-  };
+  });
 
-const REGISTERED_ARCHETYPE_LIST: readonly BossArchetypeSpec[] = [
+const REGISTERED_ARCHETYPE_LIST: readonly BossArchetypeSpec[] = Object.freeze([
   F3_ABYSS_SPEC,
   F3_KILN_SPEC,
   F3_FUME_SPEC,
   F5_WARDEN_BRAZIER_SPEC,
   F5_ABYSS_FUME_SPEC,
-];
+]);
 
 function matchesBossFloor(spec: BossArchetypeSpec, floor: number): boolean {
   if (spec.minFloor !== undefined) {
@@ -438,6 +448,9 @@ function matchesBossFloor(spec: BossArchetypeSpec, floor: number): boolean {
 export function getBossArchetypeSpec(
   archetypeId: BossArchetypeId,
 ): BossArchetypeSpec | undefined {
+  if (typeof archetypeId !== 'string') {
+    return undefined;
+  }
   return Object.prototype.hasOwnProperty.call(BOSS_ARCHETYPE_REGISTRY, archetypeId)
     ? BOSS_ARCHETYPE_REGISTRY[archetypeId]
     : undefined;
