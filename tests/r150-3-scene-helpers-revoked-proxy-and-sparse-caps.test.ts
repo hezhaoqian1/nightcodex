@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
   buildBackFoeMiniTokens,
+  computeRoamerScoutPillRect,
   findCounteringLivingEnemyElement,
   findWeaknessBenchAlly,
   findWeaknessBenchAllyWithRisk,
@@ -21,8 +22,17 @@ import {
   type BattleBackAllyHitTarget,
   type PactReplaceSlotCandidate,
   type PactReplaceTriggerInput,
+  type RoamerScoutPillRectInput,
 } from '../src/scenes/sceneHelpers';
-import { createRun, type BattleState, type CreatureInstance, type RunState } from '../src/sim/index';
+import {
+  createRun,
+  type BattleState,
+  type ContentPack,
+  type CreatureInstance,
+  type RelicDef,
+  type RunState,
+  type SkillDef,
+} from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import type { StatusEffectView, UnitView } from '../src/ui/viewModel';
 
@@ -236,8 +246,71 @@ describe('[R150-3][P1] sceneHelpers revoked-Proxy & sparse-array boundary harden
     expect(() =>
       resolveExploreOnboardingHint(revokedExploreRun, battleVm, 0, false, CONTENT_PACK),
     ).not.toThrow();
-    expect(() => isStandingOnUnlockedStairs(revokedExploreRun, battleVm)).not.toThrow();
-    expect(() => isNearUnlockedStairs(revokedExploreRun, battleVm)).not.toThrow();
+    // [F1] Revoked dungeon.explored MUST fail CLOSED (return false), NEVER leak undiscovered stairs
+    const exploreBase = createRun(20261503, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const sx = exploreBase.dungeon.stairsPos.x;
+    const sy = exploreBase.dungeon.stairsPos.y;
+    const adjX = sx > 0 ? sx - 1 : sx + 1;
+    const hiddenExplored = new Array<boolean>(
+      exploreBase.dungeon.width * exploreBase.dungeon.height,
+    ).fill(false);
+    const unlockedStandingRun: RunState = {
+      ...exploreBase,
+      phase: 'explore',
+      dungeon: {
+        ...exploreBase.dungeon,
+        stairsUnlocked: true,
+        playerPos: { x: sx, y: sy },
+        explored: hiddenExplored,
+      },
+    };
+    const unlockedNearRun: RunState = {
+      ...unlockedStandingRun,
+      dungeon: {
+        ...unlockedStandingRun.dungeon,
+        playerPos: { x: adjX, y: sy },
+      },
+    };
+    const unlockedExploreVm = projectRunStateToViewModel(unlockedStandingRun, {
+      content: CONTENT_PACK,
+    });
+    const unlockedExploreVmWithStatus = {
+      ...unlockedExploreVm,
+      dungeon: {
+        ...unlockedExploreVm.dungeon!,
+        stairsUnlocked: true,
+        floorTelemetry: {
+          ...unlockedExploreVm.dungeon!.floorTelemetry!,
+          stairsStatus: 'unlocked' as const,
+        },
+      },
+    };
+    expect(isStandingOnUnlockedStairs(unlockedStandingRun, unlockedExploreVmWithStatus)).toBe(false);
+    expect(isNearUnlockedStairs(unlockedNearRun, unlockedExploreVmWithStatus)).toBe(false);
+    const revokedStandingRun: RunState = {
+      ...unlockedStandingRun,
+      dungeon: {
+        ...unlockedStandingRun.dungeon,
+        explored: makeRevokedArrayProxy<boolean>([]),
+      },
+    };
+    const revokedNearRun: RunState = {
+      ...unlockedNearRun,
+      dungeon: {
+        ...unlockedNearRun.dungeon,
+        explored: makeRevokedArrayProxy<boolean>([]),
+      },
+    };
+    expect(isStandingOnUnlockedStairs(revokedStandingRun, unlockedExploreVmWithStatus)).toBe(false);
+    expect(isNearUnlockedStairs(revokedNearRun, unlockedExploreVmWithStatus)).toBe(false);
   });
 
   it('guards findCounteringLivingEnemyElement against revoked battle/enemies Proxies and caps 1e7 sparse scans to <= 64', () => {
@@ -529,5 +602,228 @@ describe('[R150-3][P1] sceneHelpers revoked-Proxy & sparse-array boundary harden
     expect(shouldOpenPactReplaceModal(null as unknown as PactReplaceTriggerInput)).toBe(false);
     expect(() => shouldOpenPactReplaceModal(revokedPactInput)).not.toThrow();
     expect(shouldOpenPactReplaceModal(revokedPactInput)).toBe(false);
+  });
+
+  it('closes 5870b8e0 R1 [F2]/[F3]/[F5]/[F6]/[F7]/[F8]: battleHasLivingBackFoe, onboarding battle proxies, computeRoamerScoutPillRect hostile input, front ally throwing hp, sparse fitBackFoeMiniTokens, primitive unitHasWeaknessSkill & bounded skill/relic lookups', () => {
+    const battleRun = makeBaseBattleRun(false);
+    const battleVm = projectRunStateToViewModel(battleRun, { content: CONTENT_PACK });
+    const frontFoe = battleRun.battle!.enemies[0]!;
+    const revokedEnemy = makeRevokedObjectProxy(frontFoe);
+
+    // [F2] battleHasLivingBackFoeForFrontPrimary via findWeaknessBenchAllyWithRisk: revoked enemy & 5,000 sparse enemies
+    const runWithRevokedBackEnemy: RunState = {
+      ...battleRun,
+      battle: {
+        ...battleRun.battle!,
+        enemies: [frontFoe, revokedEnemy],
+      },
+    };
+    expect(() =>
+      findWeaknessBenchAllyWithRisk(runWithRevokedBackEnemy, battleVm, CONTENT_PACK),
+    ).not.toThrow();
+
+    const { array: sparseBattleEnemies, getReadsAtOrAboveCap: getBattleEnemyReads } =
+      createCappedSparseArrayProxy<CreatureInstance>(5_000, 64, [[0, frontFoe]]);
+    const runWithSparseEnemies: RunState = {
+      ...battleRun,
+      battle: {
+        ...battleRun.battle!,
+        enemies: sparseBattleEnemies,
+      },
+    };
+    expect(() =>
+      findWeaknessBenchAllyWithRisk(runWithSparseEnemies, battleVm, CONTENT_PACK),
+    ).not.toThrow();
+    expect(getBattleEnemyReads()).toBe(0);
+
+    // [F3] resolveExploreOnboardingHint battle path with revoked state/party/activeMember/enemies[i] and sparse vm.battle.foes
+    const onboardingBattleRun: RunState = {
+      ...battleRun,
+      floor: 1,
+      stats: { ...battleRun.stats, battlesWon: 0, pactsAttempted: 0, pactsSucceeded: 0 },
+      codex: { ...battleRun.codex, pactedSpeciesCount: 0 },
+    };
+    const revokedParty = makeRevokedObjectProxy(onboardingBattleRun.party);
+    expect(() =>
+      resolveExploreOnboardingHint(
+        { ...onboardingBattleRun, party: revokedParty },
+        battleVm,
+        0,
+        false,
+        CONTENT_PACK,
+      ),
+    ).not.toThrow();
+
+    const revokedActiveMember = makeRevokedObjectProxy(onboardingBattleRun.party.members[0]!);
+    expect(() =>
+      resolveExploreOnboardingHint(
+        {
+          ...onboardingBattleRun,
+          party: {
+            ...onboardingBattleRun.party,
+            activeIndex: 0,
+            members: [revokedActiveMember, ...onboardingBattleRun.party.members.slice(1)],
+          },
+        },
+        battleVm,
+        0,
+        false,
+        CONTENT_PACK,
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      resolveExploreOnboardingHint(
+        {
+          ...onboardingBattleRun,
+          battle: {
+            ...onboardingBattleRun.battle!,
+            enemies: [frontFoe, revokedEnemy],
+          },
+        },
+        battleVm,
+        0,
+        false,
+        CONTENT_PACK,
+      ),
+    ).not.toThrow();
+
+    const backSnipeMember: CreatureInstance = {
+      ...onboardingBattleRun.party.members[0]!,
+      skillIds: ['echo_needles', 'basic_strike'],
+    };
+    const backFoe: CreatureInstance = {
+      ...frontFoe,
+      uid: 'foe_f3_back',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+    };
+    const { array: sparseVmFoes, getReadsAtOrAboveCap: getSnapFoeReads } =
+      createCappedSparseArrayProxy<UnitView>(5_000, 64, [
+        [0, battleVm.battle!.foes[0]!],
+      ]);
+    const snipeOnboardingRun: RunState = {
+      ...onboardingBattleRun,
+      party: {
+        ...onboardingBattleRun.party,
+        activeIndex: 0,
+        members: [backSnipeMember, ...onboardingBattleRun.party.members.slice(1)],
+      },
+      battle: {
+        ...onboardingBattleRun.battle!,
+        enemies: [{ ...frontFoe, row: 'front' }, backFoe],
+      },
+    };
+    const snipeVm = {
+      ...battleVm,
+      battle: {
+        ...battleVm.battle!,
+        hasExplicitTarget: false,
+        foes: sparseVmFoes,
+      },
+    };
+    expect(() =>
+      resolveExploreOnboardingHint(snipeOnboardingRun, snipeVm, 0, false, CONTENT_PACK),
+    ).not.toThrow();
+    expect(getSnapFoeReads()).toBe(0);
+
+    // [F5] computeRoamerScoutPillRect hostile null / revoked input / null playerPos / throwing avoidRectCount
+    expect(() =>
+      computeRoamerScoutPillRect(null as unknown as RoamerScoutPillRectInput),
+    ).not.toThrow();
+    const validPillInput: RoamerScoutPillRectInput = {
+      roamerPos: { x: 10, y: 7 },
+      playerPos: { x: 8, y: 7 },
+      roamerCenterX: 736,
+      roamerCenterY: 359,
+      tileSize: 48,
+      hasStatusPill: true,
+      pillWidth: 272,
+      pillHeight: 24,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+    };
+    expect(() => computeRoamerScoutPillRect(makeRevokedObjectProxy(validPillInput))).not.toThrow();
+    expect(() =>
+      computeRoamerScoutPillRect({
+        ...validPillInput,
+        playerPos: null as unknown as { x: number; y: number },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      computeRoamerScoutPillRect({
+        ...validPillInput,
+        roamerPos: makeRevokedObjectProxy({ x: 10, y: 7 }),
+      }),
+    ).not.toThrow();
+    const throwingCountInput: RoamerScoutPillRectInput = {
+      ...validPillInput,
+      avoidRects: [{ x: 554, y: 291, width: 75, height: 20 }],
+      get avoidRectCount(): number {
+        throw new Error('hostile-avoidRectCount');
+      },
+    };
+    expect(() => computeRoamerScoutPillRect(throwingCountInput)).not.toThrow();
+
+    // [F6] resolveBattleFrontAllyIndex MUST return active ally even when its hp getter throws
+    const activeThrowingHp = {
+      isActive: true,
+      get hp(): number {
+        throw new Error('hostile-active-hp');
+      },
+    } as unknown as UnitView;
+    const benchLiving = { isActive: false, hp: 30 } as unknown as UnitView;
+    expect(resolveBattleFrontAllyIndex([activeThrowingHp, benchLiving])).toBe(0);
+
+    // [F7] fitBackFoeMiniTokens MUST NOT leak raw 1e7 sparse array or fabricate +63 from sparse holes
+    const sparseToks = new Array<BackFoeMiniToken>(1e7);
+    sparseToks[0] = { text: '弱1', color: '#E8A85A' };
+    sparseToks[1] = { text: '蚀2', color: '#87D1B7' };
+    const fittedWide = fitBackFoeMiniTokens(sparseToks, [20, 20], 500, 4);
+    expect(fittedWide.length).toBe(2);
+    expect(fittedWide).not.toBe(sparseToks);
+    const fittedTight = fitBackFoeMiniTokens(sparseToks, [20, 20], 40, 4);
+    expect(fittedTight.map((t) => t.text)).toEqual(['弱1', '+1']);
+
+    // [F8] unitHasWeaknessSkill primitive fail-closed & bounded buildSkillLookup / buildRelicLookup
+    expect(unitHasWeaknessSkill(42 as unknown as CreatureInstance, CONTENT_PACK)).toBe(false);
+    expect(unitHasWeaknessSkill('str' as unknown as CreatureInstance, CONTENT_PACK)).toBe(false);
+
+    const revokedSkill = makeRevokedObjectProxy(CONTENT_PACK.skills[0]!);
+    expect(() =>
+      unitHasWeaknessSkill(
+        { skillIds: ['corrode_sap'] } as unknown as CreatureInstance,
+        { skills: [revokedSkill] } as unknown as ContentPack,
+      ),
+    ).not.toThrow();
+
+    const { array: sparseSkills, getReadsAtOrAboveCap: getSkillReads } =
+      createCappedSparseArrayProxy<SkillDef>(5_000, 512, [[0, CONTENT_PACK.skills[0]!]]);
+    expect(() =>
+      unitHasWeaknessSkill(
+        { skillIds: ['corrode_sap'] } as unknown as CreatureInstance,
+        { skills: sparseSkills } as unknown as ContentPack,
+      ),
+    ).not.toThrow();
+    expect(getSkillReads()).toBe(0);
+
+    const { array: sparseRelics, getReadsAtOrAboveCap: getRelicReads } =
+      createCappedSparseArrayProxy<RelicDef>(5_000, 512, [[0, CONTENT_PACK.relics[0]!]]);
+    const customRelicPack = {
+      ...CONTENT_PACK,
+      relics: sparseRelics,
+    } as unknown as ContentPack;
+    expect(() =>
+      resolveBossBattleTacticalHint(
+        {
+          ...battleRun,
+          battle: { ...battleRun.battle!, isBoss: true },
+        },
+        battleVm,
+        customRelicPack,
+      ),
+    ).not.toThrow();
+    expect(getRelicReads()).toBe(0);
   });
 });
