@@ -664,9 +664,13 @@ const STATUS_DRAW_STACKS = new Float64Array(3);
 const STATUS_DRAW_LABELS: string[] = ['', '', ''];
 const STATUS_DRAW_TONES: string[] = ['', '', ''];
 const STATUS_DRAW_DEBUFF = new Uint8Array(3);
+const STATUS_SNAP_IDS: string[] = [];
+const STATUS_SNAP_LABELS: string[] = [];
+const STATUS_SNAP_STACKS: number[] = [];
+const STATUS_SNAP_PRIORITY: number[] = [];
 
-function resolveStatusPillLabel(st: BossStageStatusView, normalizedId: string): string {
-  const explicit = trimStr(st.label);
+function resolveStatusPillLabelFromRaw(rawLabel: unknown, normalizedId: string): string {
+  const explicit = trimStr(rawLabel);
   if (explicit.length > 0) return explicit;
   switch (normalizedId) {
     case 'vulnerable': return '易伤';
@@ -875,20 +879,24 @@ export function drawBossHudBar(
   const layout = computeBossHudLayoutInto(viewportWidth, HUD_LAYOUT_SCRATCH);
   const rawMaxHp = nonNegInt(view.maxHp, 0);
   const maxHp = Math.max(1, rawMaxHp || 1); const hp = clamp(nonNegInt(view.hp, 0), 0, maxHp);
-  const isResolved = hp <= 0 || view.resolvedOutcome !== undefined;
-  const isPacted = view.resolvedOutcome === 'pacted';
+  const resolvedOutcome = view.resolvedOutcome;
+  const isResolved = hp <= 0 || resolvedOutcome !== undefined;
+  const isPacted = resolvedOutcome === 'pacted';
   const resolvedBadgeText = isPacted ? '已结契' : '已伏诛';
   const displayHp = isResolved ? 0 : hp;
   const shield = isResolved ? 0 : nonNegInt(view.shield, 0);
   const weak = isResolved ? 0 : nonNegInt(view.weakness, 0);
   const enrage = isResolved ? 0 : nonNegInt(view.enrageStacks, 0);
   const host = nonNegInt(view.effectiveHostility, 0);
-  const maxPh: 2 | 3 = view.maxPhases === 3 ? 3 : 2; const rawPh = Number.isFinite(view.phase) ? Math.floor(view.phase) : 1;
+  const maxPh: 2 | 3 = view.maxPhases === 3 ? 3 : 2;
+  const rawPhaseVal = view.phase;
+  const rawPh = typeof rawPhaseVal === 'number' && Number.isFinite(rawPhaseVal) ? Math.floor(rawPhaseVal) : 1;
   const phase: 1 | 2 | 3 = rawPh <= 1 ? 1 : rawPh >= maxPh ? maxPh : 2;
   const isPhase3Climax = !isResolved && phase === 3;
   const sel = !isResolved && view.isSelectedTarget === true;
   const hasLivingAdds = view.hasLivingAdds !== false;
-  const hasCharge = !isResolved && view.charge != null;
+  const rawCharge = view.charge;
+  const hasCharge = !isResolved && rawCharge != null;
   const alert = !isResolved && (hasCharge || enrage > 0 || isPhase3Climax);
   const { x, y, width: w, barHeight: h } = layout;
 
@@ -897,14 +905,18 @@ export function drawBossHudBar(
   if (strCache.weak !== weak) { strCache.weak = weak; strCache.wkT = weak > 0 ? `虚弱 ${weak}/5` : ''; }
   if (strCache.host !== host) { strCache.host = host; strCache.hsT = `敌意 ${host}`; }
   if (strCache.enrage !== enrage) { strCache.enrage = enrage; strCache.enT = enrage > 0 ? `激怒×${enrage}` : ''; }
-  if (strCache.title !== view.bossTitle || strCache.name !== view.bossName || strCache.sel !== sel) {
-    strCache.title = view.bossTitle; strCache.name = view.bossName; strCache.sel = sel;
-    const t = trimStr(view.bossTitle); const n = trimStr(view.bossName);
+  const rawBossTitle = view.bossTitle;
+  const rawBossName = view.bossName;
+  if (strCache.title !== rawBossTitle || strCache.name !== rawBossName || strCache.sel !== sel) {
+    strCache.title = rawBossTitle; strCache.name = rawBossName; strCache.sel = sel;
+    const t = trimStr(rawBossTitle); const n = trimStr(rawBossName);
     const baseName = t.length > 0 && n.length > 0 && t !== n && !t.includes(n) ? `${t} · ${n}` : t || n;
     strCache.nmL = sel && baseName.length > 0 ? `◎ ${baseName}` : baseName;
   }
-  if (strCache.rawPh !== view.phaseTitle) { strCache.rawPh = view.phaseTitle; strCache.phT = trimStr(view.phaseTitle); }
-  if (strCache.rawIn !== view.intentSummary) { strCache.rawIn = view.intentSummary; strCache.inT = trimStr(view.intentSummary); }
+  const rawPhaseTitle = view.phaseTitle;
+  if (strCache.rawPh !== rawPhaseTitle) { strCache.rawPh = rawPhaseTitle; strCache.phT = trimStr(rawPhaseTitle); }
+  const rawIntentSummary = view.intentSummary;
+  if (strCache.rawIn !== rawIntentSummary) { strCache.rawIn = rawIntentSummary; strCache.inT = trimStr(rawIntentSummary); }
 
   ctx.save();
   try {
@@ -940,15 +952,16 @@ export function drawBossHudBar(
     drawText(ctx, FONT_SERIF_12, phaseSealText, sealX + PHASE_SEAL_SIZE * 0.5, sealY + PHASE_SEAL_SIZE * 0.5 + 0.5, isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.textSecondary) : PALETTE.textOnAmber, 'center', 0, PHASE_SEAL_SIZE - 4);
 
     const row1Y = y + 16; const leftBase = x + 56; const contentRight = x + w - 12;
-    const safeHudEl = normalizeElement(view.element, 'water');
+    const rawElement = view.element;
+    const safeHudEl = normalizeElement(rawElement, 'water');
     if (hasEmblemCtx(ctx)) {
       drawClanEmblem(ctx, normalizeClan(view.clan, 'corrode'), leftBase + 8, row1Y, 16);
       drawElementEmblem(ctx, safeHudEl, leftBase + 30, row1Y, 18);
     }
-    drawText(ctx, FONT_SANS_12_B, safeElementLabel(view.element, '水'), leftBase + 43, row1Y + 0.5, isResolved ? PALETTE.textSecondary : safeElementColor(view.element, PALETTE.textPrimary), 'left', 2.0, 18);
+    drawText(ctx, FONT_SANS_12_B, safeElementLabel(rawElement, '水'), leftBase + 43, row1Y + 0.5, isResolved ? PALETTE.textSecondary : safeElementColor(rawElement, PALETTE.textPrimary), 'left', 2.0, 18);
 
     let leftX = leftBase + 62; let rightX = contentRight;
-    const counterTag = isResolved ? '' : getElementCounterLabel(view.element);
+    const counterTag = isResolved ? '' : getElementCounterLabel(rawElement);
     const counterW = isResolved ? 0 : measurePx(ctx, FONT_SANS_12_B, counterTag, 12) + 12;
     const nmW = strCache.nmL.length > 0 ? measurePx(ctx, FONT_SERIF_14, strCache.nmL, 14) : 0;
     const phW = strCache.phT.length > 0 ? measurePx(ctx, FONT_SANS_12_M, strCache.phT, 12) : 0;
@@ -964,25 +977,39 @@ export function drawBossHudBar(
         drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, PALETTE.dangerCoral, null, strCache.enT, PALETTE.textOnAmber, FONT_SANS_12_B, false); rightX -= cw + 6;
       }
       let statusOverflowed = false;
-      if (Array.isArray(view.statuses) && view.statuses.length > 0) {
+      const rawStatuses = view.statuses;
+      if (Array.isArray(rawStatuses) && rawStatuses.length > 0) {
         const baseLeftReserve = Math.min(184, Math.max(132, Math.min(nmW, 148) + (phW > 0 ? Math.min(phW, 48) + 6 : 0)));
         const narrowCap = Math.floor(Math.max(0, contentRight - leftX - counterW) * 0.62);
         const minStatusLeft = hasRegularIntent
           ? leftX + counterW + 12 + minIntentW + minLeftFloor + 5
           : leftX + counterW + Math.min(baseLeftReserve, narrowCap);
+        let snapCount = 0;
+        for (let i = 0; i < rawStatuses.length; i += 1) {
+          const st = rawStatuses[i];
+          if (!st || typeof st !== 'object') continue;
+          const rawStacks = st.stacks;
+          if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
+          const stacks = Math.floor(rawStacks);
+          if (stacks <= 0) continue;
+          const id = trimStr(st.id);
+          const label = resolveStatusPillLabelFromRaw(st.label, id);
+          if (label.length === 0) continue;
+          STATUS_SNAP_IDS[snapCount] = id;
+          STATUS_SNAP_LABELS[snapCount] = label;
+          STATUS_SNAP_STACKS[snapCount] = stacks;
+          STATUS_SNAP_PRIORITY[snapCount] = id === 'vulnerable' || id === 'charge_lock' ? 1 : 0;
+          snapCount += 1;
+        }
         let validCount = 0;
         let candCount = 0;
         for (let pass = 0; pass < 2; pass += 1) {
-          for (let i = 0; i < view.statuses.length; i += 1) {
-            const st = view.statuses[i];
-            if (!st || typeof st !== 'object' || typeof st.stacks !== 'number' || !Number.isFinite(st.stacks)) continue;
-            const stacks = Math.floor(st.stacks);
-            if (stacks <= 0) continue;
-            const id = trimStr(st.id);
-            const isPriorityStatus = id === 'vulnerable' || id === 'charge_lock';
-            if (pass === 0 ? !isPriorityStatus : isPriorityStatus) continue;
-            const label = resolveStatusPillLabel(st, id);
-            if (label.length === 0) continue;
+          const wantPriority = pass === 0 ? 1 : 0;
+          for (let i = 0; i < snapCount; i += 1) {
+            if (STATUS_SNAP_PRIORITY[i] !== wantPriority) continue;
+            const id = STATUS_SNAP_IDS[i]!;
+            const label = STATUS_SNAP_LABELS[i]!;
+            const stacks = STATUS_SNAP_STACKS[i]!;
             if (candCount < 3) {
               let text: string;
               if (
@@ -1150,10 +1177,11 @@ export function drawBossHudBar(
     }
     ctx.strokeStyle = isResolved ? (isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER) : isPhase3Climax ? PALETTE.amberBright : CHARGE_PILL_BORDER; ctx.lineWidth = 1.5; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
-    if (Array.isArray(view.phaseThresholdsBp)) {
+    const rawPhaseThresholds = view.phaseThresholdsBp;
+    if (Array.isArray(rawPhaseThresholds)) {
       let spanCount = 0;
-      for (let i = 0; i < view.phaseThresholdsBp.length; i += 1) {
-        const bp = view.phaseThresholdsBp[i];
+      for (let i = 0; i < rawPhaseThresholds.length; i += 1) {
+        const bp = rawPhaseThresholds[i];
         if (bp === undefined || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
         const nx = clamp(Math.round(barX + barW * (bp / 10000)) - 1, barX + 2, barX + barW - 4);
         const crossed = isResolved || phase >= i + 2 || displayHp * 10000 <= maxHp * bp;
@@ -1222,7 +1250,7 @@ export function drawBossHudBar(
       drawText(ctx, FONT_MONO_12, strCache.hpT, statR, statY, PALETTE.textPrimary, 'right', 2.2, Math.min(hpTW, Math.max(48, statR - minStatX)));
     }
 
-    if (hasCharge && view.charge != null) drawBossChargeStrip(ctx, view.charge, layout, safeTime, reducedMotion === true, shield, hasLivingAdds);
+    if (hasCharge && rawCharge != null) drawBossChargeStrip(ctx, rawCharge, layout, safeTime, reducedMotion === true, shield, hasLivingAdds);
   } finally { ctx.restore(); }
 }
 
@@ -3596,11 +3624,13 @@ function prewarmBossHudViewMetrics(ctx: CanvasRenderingContext2D, view: BossStag
     if (Array.isArray(view.statuses)) {
       for (let i = 0; i < view.statuses.length; i += 1) {
         const st = view.statuses[i];
-        if (!st || typeof st !== 'object' || typeof st.stacks !== 'number' || !Number.isFinite(st.stacks)) continue;
-        const stacks = Math.floor(st.stacks);
+        if (!st || typeof st !== 'object') continue;
+        const rawStacks = st.stacks;
+        if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
+        const stacks = Math.floor(rawStacks);
         if (stacks <= 0) continue;
         const id = trimStr(st.id);
-        const label = resolveStatusPillLabel(st, id);
+        const label = resolveStatusPillLabelFromRaw(st.label, id);
         if (label.length > 0) {
           measurePx(ctx, FONT_SANS_12_B, `${label}×${stacks}`, 12);
         }
