@@ -11762,8 +11762,8 @@
     max-height: 222px;
   }
 
-  /* R69-B9I (16781 R145 Top #4): Push 720p Codex 兽谱纪要 section cleanly below 711px clipBottom (h4: 686->716px, p.nc-detail-lore: 704->734px, 0px visible sliver on both heading & body, 0px above-fold shift, strictly excluded from <=680px compact & >=781px viewports while preserving R69-B8E/B8G/B8L/B8M rules verbatim) */
-  .nc-codex-detail-wrap > .nc-codex-detail-pane > .nc-detail-section--skills + .nc-detail-section--lore {
+  /* R69-B9I (16781 R145 Top #4): Push 720p Codex 兽谱纪要 section cleanly below 711px clipBottom (h4: 686->716px, p.nc-detail-lore: 704->734px, 0px visible sliver on both heading & body, 0px above-fold shift, strictly excluded from <=680px compact & >=781px viewports while preserving R69-B7C/B8E/B8G/B8L/B8M rules verbatim) */
+  .nc-codex-modal .nc-codex-detail-pane > .nc-detail-section--skills + .nc-detail-section--lore {
     margin-top: 66px;
   }
 }

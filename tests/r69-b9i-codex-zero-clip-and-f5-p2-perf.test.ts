@@ -276,12 +276,12 @@ describe('[R69-B9I #1A] 16781 R145 Top #4: 06-codex 1280x720 detail pane zero ha
     const rule720 =
       extractExactRuleBlocks(
         body720Desktop,
-        '.nc-codex-detail-wrap > .nc-codex-detail-pane > .nc-detail-section--skills + .nc-detail-section--lore',
+        '.nc-codex-modal .nc-codex-detail-pane > .nc-detail-section--skills + .nc-detail-section--lore',
       ).at(-1) ?? '';
     const marginTopMatch = /margin-top:\s*(\d+)px/.exec(rule720);
     expect(
       marginTopMatch,
-      'Expected higher-specificity 720p desktop band margin-top on .nc-codex-detail-wrap > .nc-codex-detail-pane > .nc-detail-section--skills + .nc-detail-section--lore',
+      'Expected higher-specificity 720p desktop band margin-top on .nc-codex-modal .nc-codex-detail-pane > .nc-detail-section--skills + .nc-detail-section--lore',
     ).not.toBeNull();
     const marginTopPx = Number.parseInt(marginTopMatch![1]!, 10);
 
