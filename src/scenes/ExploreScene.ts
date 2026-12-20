@@ -317,6 +317,7 @@ import {
   resolveEliteTrialDeclineKeyAtPos,
   resolveExploreClickAction,
   resolveExploreCorrodeTideCurrentTurn,
+  resolveExploreEmptyInteractWhisper,
   resolveExploreLatestEventLine,
   resolveExploreMoveKey,
   resolveMovedFootstepFloorTheme,
@@ -6103,9 +6104,12 @@ export class ExploreScene extends Phaser.Scene {
     );
   }
 
+  private exploreEmptyInteractWhisper: string | null = null;
+
   private rehydrateStateForRecreate(): void {
     this.declinedEliteTrialKeys?.clear?.();
     this.suppressedEliteTrialWalkWhisper = null;
+    this.exploreEmptyInteractWhisper = null;
     if (this.isPreview && this.previewScenario != null) {
       this.runState = null;
       this.metaProgress = null;
@@ -10115,6 +10119,12 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       latestEventLine = this.suppressedEliteTrialWalkWhisper;
     } else if (
+      snapshot.phase === 'explore' &&
+      this.exploreEmptyInteractWhisper !== null &&
+      !hasPendingExploreOffer
+    ) {
+      latestEventLine = this.exploreEmptyInteractWhisper;
+    } else if (
       snapshot.phase === 'battle' &&
       typeof this.battleTargetLockWhisper === 'string' &&
       this.battleTargetLockWhisper.length > 0
@@ -10859,6 +10869,9 @@ export class ExploreScene extends Phaser.Scene {
       this.pactConditionBlockedTargetUid = null;
       this.pactFailedWhisperMode = 'none';
       this.battleTargetLockWhisper = null;
+    }
+    if (vm.phase !== 'explore') {
+      this.exploreEmptyInteractWhisper = null;
     }
     const nextFloorTheme =
       this.runState?.floorThemeMode === true ? this.runState.floorTheme : undefined;
@@ -12031,6 +12044,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
     this.suppressedEliteTrialWalkWhisper = null;
+    this.exploreEmptyInteractWhisper = null;
     this.battleTargetLockWhisper = null;
     this.declinedEliteTrialKeys?.clear?.();
     this.activeBattleEncounterId = null;
@@ -14419,6 +14433,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
     this.suppressedEliteTrialWalkWhisper = null;
+    this.exploreEmptyInteractWhisper = null;
     this.battleTargetLockWhisper = null;
     this.pendingNewChaseAlert = false;
     const nextEvents: readonly SimEvent[] = Array.isArray(nextState.lastEvents)
@@ -14521,6 +14536,12 @@ export class ExploreScene extends Phaser.Scene {
           );
         }
       }
+    }
+    if (input.type === 'interact') {
+      this.exploreEmptyInteractWhisper = resolveExploreEmptyInteractWhisper(
+        prevState,
+        nextState,
+      );
     }
     const descended = nextEvents.some((ev) => ev != null && ev.type === 'floor_descended');
     const nextHasPendingBattleReward =
@@ -24661,6 +24682,7 @@ export class ExploreScene extends Phaser.Scene {
     this.suppressNextRewardSkipClick = false;
     this.declinedEliteTrialKeys?.clear?.();
     this.suppressedEliteTrialWalkWhisper = null;
+    this.exploreEmptyInteractWhisper = null;
   }
 
   private static measurePrimaryPlateWidth(
@@ -26486,6 +26508,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
     this.suppressedEliteTrialWalkWhisper = null;
+    this.exploreEmptyInteractWhisper = null;
     this.battleTargetLockWhisper = null;
     const mql = this.reducedMotionMql;
     this.reducedMotionMql = null;
