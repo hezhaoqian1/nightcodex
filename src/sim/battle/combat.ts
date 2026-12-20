@@ -58,7 +58,7 @@ import {
   STATUS_VULNERABLE,
   STATUS_WEAKNESS,
   applyCorrodeEndOfTurn,
-  clearBattleStatuses, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, isSimOwnedRelicArray, markSimOwnedRelicArray, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
+  clearBattleStatuses, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
   decayTransientStatuses,
   effectiveUnitSpd,
   getStatusStacks,
@@ -4071,7 +4071,13 @@ export function handleBattleSwitch(
     const switchAdvantageHitsByUid = initEnemyAdvantageHitsByUid(
       state.battle.enemyAdvantageHitsByUid,
     ); const switchHostilityReliefByUid = initHostilityReliefByUid(state.battle.hostilityReliefByUid);
-    let enemies = compactSparseEnemies(state.battle.enemies, undefined, true).enemies;
+    let rawSwitchEnemies: unknown;
+    try {
+      rawSwitchEnemies = state.battle.enemies;
+    } catch {
+      rawSwitchEnemies = undefined;
+    }
+    let enemies = compactSparseEnemies(rawSwitchEnemies as readonly CreatureInstance[], undefined, true).enemies;
     const safeSwitchPactsAttempted = Number.isFinite(state.stats.pactsAttempted) ? Math.max(0, Math.floor(state.stats.pactsAttempted)) : 0; const safeSwitchPactsSucceeded = Number.isFinite(state.stats.pactsSucceeded) ? Math.max(0, Math.floor(state.stats.pactsSucceeded)) : 0;
     const safeSwitchBattlesWon = Number.isFinite(state.stats.battlesWon) ? Math.max(0, Math.floor(state.stats.battlesWon)) : 0;
     let damageDealt = Number.isFinite(state.stats.damageDealt) ? Math.max(0, Math.floor(state.stats.damageDealt)) : 0;
@@ -4362,9 +4368,10 @@ export function handleBattleSwitch(
     });
   }
 
+  const sanSwitch = sanitizeBattleEnemiesState(state, undefined, true);
   return resolveSpeedOrderedBattleTurn(
-    state,
-    state.battle,
+    sanSwitch.state,
+    sanSwitch.battle,
     { kind: 'switch_active', toIndex },
     nextTick,
     content,
@@ -5049,22 +5056,19 @@ function compactRelicList(
   relics: readonly RelicInstance[] | null | undefined,
 ): readonly RelicInstance[] {
   if (relics == null || typeof relics !== 'object') {
-    return markSimOwnedRelicArray([]);
-  }
-  if (isSimOwnedRelicArray(relics)) {
-    return relics;
+    return [];
   }
   let rawLen: unknown;
   try {
     if (!Array.isArray(relics)) {
-      return markSimOwnedRelicArray([]);
+      return [];
     }
     rawLen = relics.length;
   } catch {
-    return markSimOwnedRelicArray([]);
+    return [];
   }
   if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
-    return markSimOwnedRelicArray([]);
+    return [];
   }
   const scanLen = rawLen > MAX_SAFE_RELICS_SCAN ? MAX_SAFE_RELICS_SCAN : rawLen;
   const compacted: RelicInstance[] = [];
@@ -5132,7 +5136,7 @@ function compactRelicList(
       continue;
     }
   }
-  return markSimOwnedRelicArray(compacted);
+  return compacted;
 }
 
 function sanitizeRelicContentPack(content?: ContentPack): ContentPack | undefined {
@@ -6095,10 +6099,10 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
   let relicsChanged = false;
   try {
     const rawRelics = state.relics;
-    nextRelics = isSimOwnedRelicArray(rawRelics) ? rawRelics : compactRelicList(rawRelics);
+    nextRelics = compactRelicList(rawRelics);
     relicsChanged = nextRelics !== rawRelics;
   } catch {
-    nextRelics = markSimOwnedRelicArray([]);
+    nextRelics = [];
     relicsChanged = true;
   }
 

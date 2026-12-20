@@ -27,34 +27,6 @@ const MAX_SAFE_PARTY_SCAN = 64;
 const MAX_SAFE_ENEMIES_SCAN = 64;
 const MAX_SAFE_STATUSES_SCAN = 64;
 
-const SIM_OWNED_DENSE_ARRAYS = new WeakSet<readonly unknown[]>();
-const SIM_OWNED_INPLACE_ARRAYS = new WeakSet<readonly unknown[]>();
-const SIM_OWNED_INTENT_ARRAYS = new WeakSet<readonly unknown[]>();
-const SIM_OWNED_RELIC_ARRAYS = new WeakSet<readonly unknown[]>();
-
-export function markSimOwnedDenseArray<T extends readonly unknown[]>(arr: T): T {
-  SIM_OWNED_DENSE_ARRAYS.add(arr);
-  SIM_OWNED_INPLACE_ARRAYS.add(arr);
-  return arr;
-}
-
-export function isSimOwnedDenseArray(value: unknown): boolean {
-  return value != null && typeof value === 'object' && SIM_OWNED_DENSE_ARRAYS.has(value as readonly unknown[]);
-}
-
-export function isSimOwnedInPlaceArray(value: unknown): boolean {
-  return value != null && typeof value === 'object' && SIM_OWNED_INPLACE_ARRAYS.has(value as readonly unknown[]);
-}
-
-export function markSimOwnedRelicArray<T extends readonly unknown[]>(arr: T): T {
-  SIM_OWNED_RELIC_ARRAYS.add(arr);
-  return arr;
-}
-
-export function isSimOwnedRelicArray(value: unknown): boolean {
-  return value != null && typeof value === 'object' && SIM_OWNED_RELIC_ARRAYS.has(value as readonly unknown[]);
-}
-
 export function hasLivingPartyMemberSafe(party: PartyState | null | undefined): boolean {
   if (party == null || typeof party !== 'object') {
     return false;
@@ -665,9 +637,6 @@ function hasMalformedCreatureArrayWithMeta(
   if (meta.truncated) {
     return true;
   }
-  if (SIM_OWNED_DENSE_ARRAYS.has(members)) {
-    return false;
-  }
   for (let i = 0; i < meta.scanLength; i += 1) {
     const slot = readSafeOwnElement(members, i);
     if (!slot.ok || !slot.present) {
@@ -686,9 +655,6 @@ function hasMalformedNonNullCreatureWithMeta(
 ): boolean {
   if (meta.truncated) {
     return true;
-  }
-  if (SIM_OWNED_INPLACE_ARRAYS.has(members)) {
-    return false;
   }
   for (let i = 0; i < meta.scanLength; i += 1) {
     const slot = readSafeOwnElement(members, i);
@@ -749,41 +715,32 @@ export function sanitizeNonNullCreaturesInPlace(
 ): readonly CreatureInstance[] {
   const meta = readSafeArrayMeta(members, MAX_SAFE_PARTY_SCAN);
   if (meta.kind === 'non_array') {
-    return materializeUntrusted ? markSimOwnedDenseArray([]) : members;
+    return materializeUntrusted ? [] : members;
   }
   if (meta.kind === 'throwing') {
-    return markSimOwnedDenseArray([]);
+    return [];
   }
-  if (!meta.truncated && SIM_OWNED_INPLACE_ARRAYS.has(members)) {
-    return members;
-  }
-  const forceMaterialize = materializeUntrusted && !SIM_OWNED_INPLACE_ARRAYS.has(members);
   const out: CreatureInstance[] = [];
-  let needsRebuild = meta.truncated || forceMaterialize;
-  let allDenseWellFormed = !meta.truncated;
+  let needsRebuild = meta.truncated || materializeUntrusted;
   for (let i = 0; i < meta.scanLength; i += 1) {
     const slot = readSafeOwnElement(members, i);
     if (!slot.ok) {
       needsRebuild = true;
-      allDenseWellFormed = false;
       out.push(null as unknown as CreatureInstance);
       continue;
     }
     if (!slot.present) {
-      allDenseWellFormed = false;
       out.push(undefined as unknown as CreatureInstance);
       continue;
     }
     const m = slot.value;
     if (m == null) {
-      allDenseWellFormed = false;
       out.push(m as unknown as CreatureInstance);
       continue;
     }
-    const snap = snapshotOrInspectCreature(m, forceMaterialize);
+    const snap = snapshotOrInspectCreature(m, materializeUntrusted);
     if (snap === null) {
       needsRebuild = true;
-      allDenseWellFormed = false;
       out.push(null as unknown as CreatureInstance);
       continue;
     }
@@ -794,11 +751,6 @@ export function sanitizeNonNullCreaturesInPlace(
   }
   if (!needsRebuild) {
     return members;
-  }
-  if (allDenseWellFormed) {
-    markSimOwnedDenseArray(out);
-  } else {
-    SIM_OWNED_INPLACE_ARRAYS.add(out);
   }
   return out;
 }
@@ -821,21 +773,13 @@ export function compactSparseParty(
   const meta = readSafeArrayMeta(members, MAX_SAFE_PARTY_SCAN);
   if (meta.kind !== 'array') {
     return {
-      members: markSimOwnedDenseArray([]),
+      members: [],
       activeIndex: 0,
       targetIndex: -1,
     };
   }
-  if (!meta.truncated && SIM_OWNED_DENSE_ARRAYS.has(members)) {
-    return {
-      members,
-      activeIndex,
-      targetIndex: targetIndex ?? -1,
-    };
-  }
-  const forceMaterialize = materializeUntrusted && !SIM_OWNED_DENSE_ARRAYS.has(members);
   const compacted: CreatureInstance[] = [];
-  let needsRebuild = meta.truncated || forceMaterialize;
+  let needsRebuild = meta.truncated || materializeUntrusted;
   let nextActive = -1;
   let nextTarget = -1;
   for (let i = 0; i < meta.scanLength; i += 1) {
@@ -844,7 +788,7 @@ export function compactSparseParty(
       needsRebuild = true;
       continue;
     }
-    const snap = snapshotOrInspectCreature(slot.value, forceMaterialize);
+    const snap = snapshotOrInspectCreature(slot.value, materializeUntrusted);
     if (snap === null) {
       needsRebuild = true;
       continue;
@@ -871,7 +815,6 @@ export function compactSparseParty(
     const firstLiving = compacted.findIndex((m) => Number.isFinite(m.hp) && m.hp > 0);
     nextActive = firstLiving >= 0 ? firstLiving : 0;
   }
-  markSimOwnedDenseArray(compacted);
   return {
     members: compacted,
     activeIndex: nextActive >= 0 ? nextActive : 0,
@@ -888,40 +831,37 @@ function compactSparseEnemiesInternal(
   readonly targetIndex: number;
   readonly rawEnemiesLength: number;
   readonly enemiesChanged: boolean;
+  readonly enemiesHadMalformed: boolean;
 } {
   const meta = readSafeArrayMeta(enemies, MAX_SAFE_ENEMIES_SCAN);
   if (meta.kind !== 'array') {
     return {
-      enemies: markSimOwnedDenseArray([]),
+      enemies: [],
       targetIndex: -1,
       rawEnemiesLength: 0,
       enemiesChanged: true,
+      enemiesHadMalformed: true,
     };
   }
-  if (!meta.truncated && SIM_OWNED_DENSE_ARRAYS.has(enemies)) {
-    return {
-      enemies,
-      targetIndex: requestedTargetIndex ?? -1,
-      rawEnemiesLength: meta.scanLength,
-      enemiesChanged: false,
-    };
-  }
-  const forceMaterialize = materializeUntrusted && !SIM_OWNED_DENSE_ARRAYS.has(enemies);
   const compacted: CreatureInstance[] = [];
-  let needsRebuild = meta.truncated || forceMaterialize;
+  let hadMalformed = meta.truncated;
+  let needsRebuild = meta.truncated || materializeUntrusted;
   let nextTarget = -1;
   for (let i = 0; i < meta.scanLength; i += 1) {
     const slot = readSafeOwnElement(enemies, i);
     if (!slot.ok || !slot.present || slot.value == null) {
+      hadMalformed = true;
       needsRebuild = true;
       continue;
     }
-    const snap = snapshotOrInspectCreature(slot.value, forceMaterialize);
+    const snap = snapshotOrInspectCreature(slot.value, materializeUntrusted);
     if (snap === null) {
+      hadMalformed = true;
       needsRebuild = true;
       continue;
     }
     if (!snap.wasClean) {
+      hadMalformed = true;
       needsRebuild = true;
     }
     if (requestedTargetIndex !== undefined && i === requestedTargetIndex) {
@@ -935,14 +875,15 @@ function compactSparseEnemiesInternal(
       targetIndex: requestedTargetIndex ?? -1,
       rawEnemiesLength: meta.scanLength,
       enemiesChanged: false,
+      enemiesHadMalformed: false,
     };
   }
-  markSimOwnedDenseArray(compacted);
   return {
     enemies: compacted,
     targetIndex: nextTarget,
     rawEnemiesLength: meta.scanLength,
     enemiesChanged: true,
+    enemiesHadMalformed: hadMalformed,
   };
 }
 
@@ -982,12 +923,29 @@ export function sanitizeBattleEnemiesState(
   readonly rawEnemiesLength: number;
 } {
   const battle = state.battle!;
-  const compacted = compactSparseEnemiesInternal(
-    battle.enemies,
-    requestedTargetIndex,
-    materializeUntrusted,
-  );
+  let rawEnemies: unknown;
+  let enemiesReadFailed = false;
+  try {
+    rawEnemies = battle.enemies;
+  } catch {
+    rawEnemies = undefined;
+    enemiesReadFailed = true;
+  }
+  const compacted = enemiesReadFailed
+    ? {
+        enemies: [] as readonly CreatureInstance[],
+        targetIndex: -1,
+        rawEnemiesLength: 0,
+        enemiesChanged: true,
+        enemiesHadMalformed: true,
+      }
+    : compactSparseEnemiesInternal(
+        rawEnemies as readonly CreatureInstance[],
+        requestedTargetIndex,
+        materializeUntrusted,
+      );
   const enemiesChanged = compacted.enemiesChanged;
+  const enemiesHadMalformed = compacted.enemiesHadMalformed;
 
   let rawIntents: unknown;
   let intentsReadFailed = false;
@@ -1000,89 +958,73 @@ export function sanitizeBattleEnemiesState(
 
   let intentsChanged = false;
   let alignedIntents: readonly EnemyIntent[] = [];
-  if (
-    !enemiesChanged &&
-    !intentsReadFailed &&
-    rawIntents != null &&
-    typeof rawIntents === 'object' &&
-    SIM_OWNED_INTENT_ARRAYS.has(rawIntents as readonly unknown[])
-  ) {
-    alignedIntents = rawIntents as readonly EnemyIntent[];
+  const intentsMeta = intentsReadFailed
+    ? ({ kind: 'throwing' } as const)
+    : readSafeArrayMeta(rawIntents, MAX_SAFE_ENEMIES_SCAN);
+  if (intentsMeta.kind !== 'array') {
+    intentsChanged = true;
+    alignedIntents = [];
   } else {
-    const intentsMeta = intentsReadFailed
-      ? ({ kind: 'throwing' } as const)
-      : readSafeArrayMeta(rawIntents, MAX_SAFE_ENEMIES_SCAN);
-    if (intentsMeta.kind !== 'array') {
-      intentsChanged = true;
-      alignedIntents = [];
-      SIM_OWNED_INTENT_ARRAYS.add(alignedIntents);
+    const livingUids = new Set<string>();
+    for (let i = 0; i < compacted.enemies.length; i += 1) {
+      const enemy = compacted.enemies[i];
+      if (enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0) {
+        livingUids.add(enemy.uid);
+      }
+    }
+    const intentsArr = rawIntents as readonly unknown[];
+    const rebuilt: EnemyIntent[] = [];
+    let needsIntentRebuild =
+      enemiesHadMalformed || intentsMeta.truncated || materializeUntrusted;
+    for (let i = 0; i < intentsMeta.scanLength; i += 1) {
+      const slot = readSafeOwnElement(intentsArr, i);
+      if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
+        needsIntentRebuild = true;
+        continue;
+      }
+      try {
+        if (Array.isArray(slot.value)) {
+          needsIntentRebuild = true;
+          continue;
+        }
+        const intent = slot.value as EnemyIntent;
+        const actorUid: unknown = intent.actorUid;
+        const skillId: unknown = intent.skillId;
+        const targetSide: unknown = intent.targetSide;
+        const targetRow: unknown = intent.targetRow;
+        const estimatedDamage: unknown = intent.estimatedDamage;
+        if (
+          typeof actorUid !== 'string' ||
+          typeof skillId !== 'string' ||
+          (targetSide !== 'player' && targetSide !== 'enemy') ||
+          (targetRow !== 'front' && targetRow !== 'back' && targetRow !== 'all') ||
+          typeof estimatedDamage !== 'number' ||
+          !Number.isFinite(estimatedDamage)
+        ) {
+          needsIntentRebuild = true;
+          continue;
+        }
+        if (enemiesHadMalformed && !livingUids.has(actorUid)) {
+          needsIntentRebuild = true;
+          continue;
+        }
+        rebuilt.push({
+          actorUid,
+          skillId,
+          targetSide,
+          targetRow,
+          estimatedDamage: estimatedDamage === 0 ? 0 : estimatedDamage,
+        });
+      } catch {
+        needsIntentRebuild = true;
+        continue;
+      }
+    }
+    if (!needsIntentRebuild) {
+      alignedIntents = rawIntents as readonly EnemyIntent[];
     } else {
-      const livingUids = new Set<string>();
-      for (let i = 0; i < compacted.enemies.length; i += 1) {
-        const enemy = compacted.enemies[i];
-        if (enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0) {
-          livingUids.add(enemy.uid);
-        }
-      }
-      const forceIntentsMaterialize =
-        enemiesChanged ||
-        intentsMeta.truncated ||
-        (materializeUntrusted &&
-          !SIM_OWNED_INTENT_ARRAYS.has(rawIntents as readonly unknown[]));
-      const intentsArr = rawIntents as readonly unknown[];
-      const rebuilt: EnemyIntent[] = [];
-      let needsIntentRebuild = forceIntentsMaterialize;
-      for (let i = 0; i < intentsMeta.scanLength; i += 1) {
-        const slot = readSafeOwnElement(intentsArr, i);
-        if (!slot.ok || !slot.present || slot.value == null || typeof slot.value !== 'object') {
-          needsIntentRebuild = true;
-          continue;
-        }
-        try {
-          if (Array.isArray(slot.value)) {
-            needsIntentRebuild = true;
-            continue;
-          }
-          const intent = slot.value as EnemyIntent;
-          const actorUid: unknown = intent.actorUid;
-          const skillId: unknown = intent.skillId;
-          const targetSide: unknown = intent.targetSide;
-          const targetRow: unknown = intent.targetRow;
-          const estimatedDamage: unknown = intent.estimatedDamage;
-          if (
-            typeof actorUid !== 'string' ||
-            typeof skillId !== 'string' ||
-            (targetSide !== 'player' && targetSide !== 'enemy') ||
-            (targetRow !== 'front' && targetRow !== 'back' && targetRow !== 'all') ||
-            typeof estimatedDamage !== 'number' ||
-            !Number.isFinite(estimatedDamage)
-          ) {
-            needsIntentRebuild = true;
-            continue;
-          }
-          if (enemiesChanged && !livingUids.has(actorUid)) {
-            needsIntentRebuild = true;
-            continue;
-          }
-          rebuilt.push({
-            actorUid,
-            skillId,
-            targetSide,
-            targetRow,
-            estimatedDamage: estimatedDamage === 0 ? 0 : estimatedDamage,
-          });
-        } catch {
-          needsIntentRebuild = true;
-          continue;
-        }
-      }
-      if (!needsIntentRebuild) {
-        alignedIntents = rawIntents as readonly EnemyIntent[];
-      } else {
-        intentsChanged = true;
-        SIM_OWNED_INTENT_ARRAYS.add(rebuilt);
-        alignedIntents = rebuilt;
-      }
+      intentsChanged = true;
+      alignedIntents = rebuilt;
     }
   }
 

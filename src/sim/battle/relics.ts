@@ -403,62 +403,6 @@ function recordTriggeredStatusOp(
   }
 }
 
-const MAX_SAFE_ACTIVE_RELICS_SCAN = 256;
-
-function collectActiveRelics(
-  relics: readonly RelicInstance[] | undefined,
-): readonly RelicInstance[] {
-  if (relics == null || typeof relics !== 'object') {
-    return [];
-  }
-  let rawLen: unknown;
-  try {
-    if (!Array.isArray(relics)) {
-      return [];
-    }
-    rawLen = relics.length;
-  } catch {
-    return [];
-  }
-  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
-    return [];
-  }
-  const scanLen = rawLen > MAX_SAFE_ACTIVE_RELICS_SCAN ? MAX_SAFE_ACTIVE_RELICS_SCAN : rawLen;
-  const active: RelicInstance[] = [];
-  for (let i = 0; i < scanLen; i += 1) {
-    let hasOwn = false;
-    try {
-      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
-    } catch {
-      break;
-    }
-    if (!hasOwn) {
-      continue;
-    }
-    try {
-      const r = relics[i];
-      if (r != null && typeof r === 'object' && !Array.isArray(r) && r.active === true && typeof r.id === 'string') {
-        active.push({
-          id: r.id,
-          active: true,
-          charges: typeof r.charges === 'number' && Number.isFinite(r.charges) ? r.charges : 0,
-          maxCharges:
-            r.maxCharges === null || (typeof r.maxCharges === 'number' && Number.isFinite(r.maxCharges))
-              ? r.maxCharges
-              : null,
-          triggeredCount:
-            typeof r.triggeredCount === 'number' && Number.isFinite(r.triggeredCount)
-              ? r.triggeredCount
-              : 0,
-        });
-      }
-    } catch {
-      continue;
-    }
-  }
-  return active;
-}
-
 function isValidTriggeredEffect(t: unknown): t is TriggeredEffect {
   if (t == null || typeof t !== 'object' || Array.isArray(t)) {
     return false;
@@ -1779,4 +1723,66 @@ export function applyBattleStartRelicAndAffixHooks(params: {
     enemies: finalEnemies,
     ...(serializedRelief !== undefined ? { hostilityReliefByUid: serializedRelief } : {}),
   };
+}
+
+function collectActiveRelics(
+  relics: readonly RelicInstance[] | undefined,
+): readonly RelicInstance[] {
+  const MAX_SAFE_ACTIVE_RELICS_SCAN = 256;
+  if (relics == null || typeof relics !== 'object') {
+    return [];
+  }
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(relics)) {
+      return [];
+    }
+    rawLen = relics.length;
+  } catch {
+    return [];
+  }
+  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
+    return [];
+  }
+  const scanLen = rawLen > MAX_SAFE_ACTIVE_RELICS_SCAN ? MAX_SAFE_ACTIVE_RELICS_SCAN : rawLen;
+  const active: RelicInstance[] = [];
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
+    } catch {
+      break;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    try {
+      const r = relics[i];
+      if (
+        r != null &&
+        typeof r === 'object' &&
+        !Array.isArray(r) &&
+        r.active === true &&
+        typeof r.id === 'string'
+      ) {
+        active.push({
+          id: r.id,
+          active: true,
+          charges: typeof r.charges === 'number' && Number.isFinite(r.charges) ? r.charges : 0,
+          maxCharges:
+            r.maxCharges === null ||
+            (typeof r.maxCharges === 'number' && Number.isFinite(r.maxCharges))
+              ? r.maxCharges
+              : null,
+          triggeredCount:
+            typeof r.triggeredCount === 'number' && Number.isFinite(r.triggeredCount)
+              ? r.triggeredCount
+              : 0,
+        });
+      }
+    } catch {
+      continue;
+    }
+  }
+  return active;
 }

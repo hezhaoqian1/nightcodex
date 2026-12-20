@@ -34,10 +34,6 @@ import {
 import {
   compactSparseParty,
   hasLivingPartyMemberSafe,
-  isSimOwnedInPlaceArray,
-  isSimOwnedRelicArray,
-  markSimOwnedDenseArray,
-  markSimOwnedRelicArray,
   sanitizeBattleEnemiesState,
   sanitizeNonNullCreaturesInPlace,
 } from './battle/statuses';
@@ -633,122 +629,6 @@ function isBoundedRestartInt(value: unknown, min: number, max: number): value is
   );
 }
 
-const MAX_SAFE_PARTY_SCAN = 64;
-const MAX_SAFE_RELICS_SCAN = 256;
-
-function snapshotBoundedStringArray(value: unknown, maxLen: number): readonly string[] | null {
-  if (value == null || typeof value !== 'object') {
-    return null;
-  }
-  let len: unknown;
-  try {
-    if (!Array.isArray(value)) {
-      return null;
-    }
-    len = (value as readonly unknown[]).length;
-  } catch {
-    return null;
-  }
-  if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > maxLen) {
-    return null;
-  }
-  const arr = value as readonly unknown[];
-  const out: string[] = [];
-  for (let i = 0; i < len; i += 1) {
-    let hasOwn = false;
-    try {
-      hasOwn = Object.prototype.hasOwnProperty.call(arr, i);
-    } catch {
-      return null;
-    }
-    if (!hasOwn) {
-      return null;
-    }
-    try {
-      const item = arr[i];
-      if (typeof item !== 'string') {
-        return null;
-      }
-      out.push(item);
-    } catch {
-      return null;
-    }
-  }
-  return out;
-}
-
-function snapshotValidRestartMember(member: unknown): CreatureInstance | null {
-  if (member == null || typeof member !== 'object') {
-    return null;
-  }
-  try {
-    if (Array.isArray(member)) {
-      return null;
-    }
-    const c = member as Partial<CreatureInstance>;
-    const rawSpeciesId: unknown = c.speciesId;
-    if (typeof rawSpeciesId !== 'string') {
-      return null;
-    }
-    const trimmedId = rawSpeciesId.trim();
-    if (trimmedId.length === 0 || trimmedId !== rawSpeciesId || isUnsafeCodexKey(trimmedId)) {
-      return null;
-    }
-    const rawMaxHp: unknown = c.maxHp;
-    const rawAtk: unknown = c.atk;
-    const rawDef: unknown = c.def;
-    const rawSpd: unknown = c.spd;
-    const rawLevel: unknown = c.level;
-    const rawHostility: unknown = c.hostility;
-    const rawElement: unknown = c.element;
-    const rawClan: unknown = c.clan;
-    const rawSkillIds: unknown = c.skillIds;
-    const rawAffixes: unknown = c.affixes;
-    if (
-      !isBoundedRestartInt(rawMaxHp, 1, MAX_RESTART_UNIT_STAT) ||
-      !isBoundedRestartInt(rawAtk, 1, MAX_RESTART_UNIT_STAT) ||
-      !isBoundedRestartInt(rawDef, 0, MAX_RESTART_UNIT_STAT) ||
-      !isBoundedRestartInt(rawSpd, 1, MAX_RESTART_UNIT_STAT) ||
-      !isBoundedRestartInt(rawLevel, 1, MAX_RESTART_UNIT_STAT) ||
-      !isBoundedRestartInt(rawHostility, 0, MAX_RESTART_UNIT_STAT) ||
-      typeof rawElement !== 'string' ||
-      !VALID_RESTART_ELEMENTS.has(rawElement) ||
-      typeof rawClan !== 'string' ||
-      !VALID_RESTART_CLANS.has(rawClan)
-    ) {
-      return null;
-    }
-    const safeSkillIds = snapshotBoundedStringArray(rawSkillIds, MAX_SAFE_PARTY_SCAN);
-    const safeAffixes = snapshotBoundedStringArray(rawAffixes, MAX_SAFE_PARTY_SCAN);
-    if (safeSkillIds === null || safeAffixes === null) {
-      return null;
-    }
-    return {
-      uid: '',
-      speciesId: trimmedId,
-      element: rawElement as CreatureInstance['element'],
-      clan: rawClan as CreatureInstance['clan'],
-      row: 'front',
-      level: rawLevel,
-      hp: rawMaxHp,
-      maxHp: rawMaxHp,
-      shield: 0,
-      atk: rawAtk,
-      def: rawDef,
-      spd: rawSpd,
-      charge: 1,
-      maxCharge: DEFAULT_MAX_CHARGE,
-      weakness: 0,
-      hostility: rawHostility,
-      skillIds: safeSkillIds,
-      affixes: safeAffixes,
-      statuses: [],
-    };
-  } catch {
-    return null;
-  }
-}
-
 function isRebuiltFromBaseOnRestart(member: CreatureInstance, content?: ContentPack): boolean {
   if (content === undefined) {
     return false;
@@ -1016,96 +896,6 @@ function pickDeterministicRelicsFromBucket(
     }
   }
   return picked;
-}
-
-function compactRelicList(
-  relics: readonly RelicInstance[] | null | undefined,
-): readonly RelicInstance[] {
-  if (relics == null || typeof relics !== 'object') {
-    return markSimOwnedRelicArray([]);
-  }
-  if (isSimOwnedRelicArray(relics)) {
-    return relics;
-  }
-  let rawLen: unknown;
-  try {
-    if (!Array.isArray(relics)) {
-      return markSimOwnedRelicArray([]);
-    }
-    rawLen = relics.length;
-  } catch {
-    return markSimOwnedRelicArray([]);
-  }
-  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
-    return markSimOwnedRelicArray([]);
-  }
-  const scanLen = rawLen > MAX_SAFE_RELICS_SCAN ? MAX_SAFE_RELICS_SCAN : rawLen;
-  const compacted: RelicInstance[] = [];
-  const seen = new Set<string>();
-  for (let i = 0; i < scanLen; i += 1) {
-    let hasOwn = false;
-    try {
-      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
-    } catch {
-      break;
-    }
-    if (!hasOwn) {
-      continue;
-    }
-    try {
-      const entry = relics[i];
-      if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) {
-        continue;
-      }
-      const rawId: unknown = entry.id;
-      if (typeof rawId !== 'string') {
-        continue;
-      }
-      const trimmed = rawId.trim();
-      if (trimmed.length === 0 || isUnsafeCodexKey(trimmed) || seen.has(trimmed)) {
-        continue;
-      }
-      const rawActive: unknown = entry.active;
-      const rawCharges: unknown = entry.charges;
-      const rawMaxCharges: unknown = entry.maxCharges;
-      const rawTriggeredCount: unknown = entry.triggeredCount;
-      seen.add(trimmed);
-      const snap: Record<string, unknown> = {
-        id: trimmed,
-        active: rawActive === true,
-      };
-      if (rawCharges !== undefined) {
-        snap['charges'] =
-          typeof rawCharges === 'number' && Number.isFinite(rawCharges)
-            ? rawCharges === 0
-              ? 0
-              : rawCharges
-            : 0;
-      }
-      if (rawMaxCharges !== undefined) {
-        snap['maxCharges'] =
-          rawMaxCharges === null
-            ? null
-            : typeof rawMaxCharges === 'number' && Number.isFinite(rawMaxCharges)
-              ? rawMaxCharges === 0
-                ? 0
-                : rawMaxCharges
-              : null;
-      }
-      if (rawTriggeredCount !== undefined) {
-        snap['triggeredCount'] =
-          typeof rawTriggeredCount === 'number' && Number.isFinite(rawTriggeredCount)
-            ? rawTriggeredCount === 0
-              ? 0
-              : rawTriggeredCount
-            : 0;
-      }
-      compacted.push(snap as unknown as RelicInstance);
-    } catch {
-      continue;
-    }
-  }
-  return markSimOwnedRelicArray(compacted);
 }
 
 function sanitizeRelicContentPack(content?: ContentPack): ContentPack | undefined {
@@ -4837,72 +4627,6 @@ function resolvePartnerSelection(
   return { partnerSpeciesId: undefined, matchedEntry: undefined };
 }
 
-function sanitizeStartingRelicIds(
-  rawIds: readonly string[] | undefined,
-  content?: ContentPack,
-): readonly string[] {
-  if (rawIds == null || typeof rawIds !== 'object') {
-    return [];
-  }
-  let rawLen: unknown;
-  try {
-    if (!Array.isArray(rawIds)) {
-      return [];
-    }
-    rawLen = rawIds.length;
-  } catch {
-    return [];
-  }
-  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
-    return [];
-  }
-  const scanLen = rawLen > MAX_SAFE_RELICS_SCAN ? MAX_SAFE_RELICS_SCAN : rawLen;
-  const validIds =
-    content !== undefined && Array.isArray(content.relics)
-      ? new Set<string>(
-          content.relics
-            .filter((relic): relic is RelicDef => relic != null && typeof relic.id === 'string')
-            .map((relic) => relic.id.trim()),
-        )
-      : undefined;
-  const result: string[] = [];
-  for (let i = 0; i < scanLen; i += 1) {
-    let hasOwn = false;
-    try {
-      hasOwn = Object.prototype.hasOwnProperty.call(rawIds, i);
-    } catch {
-      break;
-    }
-    if (!hasOwn) {
-      continue;
-    }
-    let raw: unknown;
-    try {
-      raw = rawIds[i];
-    } catch {
-      continue;
-    }
-    if (typeof raw !== 'string') {
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (trimmed.length === 0 || isUnsafeCodexKey(trimmed)) {
-      continue;
-    }
-    if (validIds !== undefined && !validIds.has(trimmed)) {
-      continue;
-    }
-    if (result.includes(trimmed)) {
-      continue;
-    }
-    result.push(trimmed);
-    if (result.length >= MAX_STARTING_RELICS) {
-      break;
-    }
-  }
-  return result;
-}
-
 function createStartingRelicInstances(relicIds: readonly string[]): readonly RelicInstance[] {
   return relicIds.map((id) => ({
     id,
@@ -7442,7 +7166,7 @@ function sanitizeStepOutput(state: RunState, floorHostilitySanitized = false): R
   }
   if (partyReadFailed) {
     next = cloneRunStateWithOverrides(next, {
-      party: { members: markSimOwnedDenseArray([]), activeIndex: 0, maxSize: 3 },
+      party: { members: [], activeIndex: 0, maxSize: 3 },
     });
   } else if (rawMembers !== undefined) {
     const sanitizedMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true);
@@ -7465,8 +7189,8 @@ function sanitizeStepOutput(state: RunState, floorHostilitySanitized = false): R
     relicsReadFailed = true;
   }
   if (relicsReadFailed) {
-    next = cloneRunStateWithOverrides(next, { relics: markSimOwnedRelicArray([]) });
-  } else if (!isSimOwnedRelicArray(rawRelics)) {
+    next = cloneRunStateWithOverrides(next, { relics: [] });
+  } else {
     const safeRelics = compactRelicList(rawRelics as readonly RelicInstance[] | null | undefined);
     if (safeRelics !== rawRelics) {
       next = {
@@ -9125,11 +8849,273 @@ function readSafeFloorTheme(state: RunState): FloorThemeRuntimeState | null {
   return isAlivePlainFloorThemeObject(raw) ? raw : null;
 }
 
-const SIM_OWNED_FLOOR_THEMES = new WeakSet<FloorThemeRuntimeState>();
+const MAX_SAFE_PARTY_SCAN = 64;
+const MAX_SAFE_RELICS_SCAN = 256;
 
-function markSimOwnedFloorTheme(theme: FloorThemeRuntimeState): FloorThemeRuntimeState {
-  SIM_OWNED_FLOOR_THEMES.add(theme);
-  return theme;
+function snapshotBoundedStringArray(value: unknown, maxLen: number): readonly string[] | null {
+  if (value == null || typeof value !== 'object') {
+    return null;
+  }
+  let len: unknown;
+  try {
+    if (!Array.isArray(value)) {
+      return null;
+    }
+    len = (value as readonly unknown[]).length;
+  } catch {
+    return null;
+  }
+  if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > maxLen) {
+    return null;
+  }
+  const arr = value as readonly unknown[];
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(arr, i);
+    } catch {
+      return null;
+    }
+    if (!hasOwn) {
+      return null;
+    }
+    try {
+      const item = arr[i];
+      if (typeof item !== 'string') {
+        return null;
+      }
+      out.push(item);
+    } catch {
+      return null;
+    }
+  }
+  return out;
+}
+
+function snapshotValidRestartMember(member: unknown): CreatureInstance | null {
+  if (member == null || typeof member !== 'object') {
+    return null;
+  }
+  try {
+    if (Array.isArray(member)) {
+      return null;
+    }
+    const c = member as Partial<CreatureInstance>;
+    const rawSpeciesId: unknown = c.speciesId;
+    if (typeof rawSpeciesId !== 'string') {
+      return null;
+    }
+    const trimmedId = rawSpeciesId.trim();
+    if (trimmedId.length === 0 || trimmedId !== rawSpeciesId || isUnsafeCodexKey(trimmedId)) {
+      return null;
+    }
+    const rawMaxHp: unknown = c.maxHp;
+    const rawAtk: unknown = c.atk;
+    const rawDef: unknown = c.def;
+    const rawSpd: unknown = c.spd;
+    const rawLevel: unknown = c.level;
+    const rawHostility: unknown = c.hostility;
+    const rawElement: unknown = c.element;
+    const rawClan: unknown = c.clan;
+    const rawSkillIds: unknown = c.skillIds;
+    const rawAffixes: unknown = c.affixes;
+    if (
+      !isBoundedRestartInt(rawMaxHp, 1, MAX_RESTART_UNIT_STAT) ||
+      !isBoundedRestartInt(rawAtk, 1, MAX_RESTART_UNIT_STAT) ||
+      !isBoundedRestartInt(rawDef, 0, MAX_RESTART_UNIT_STAT) ||
+      !isBoundedRestartInt(rawSpd, 1, MAX_RESTART_UNIT_STAT) ||
+      !isBoundedRestartInt(rawLevel, 1, MAX_RESTART_UNIT_STAT) ||
+      !isBoundedRestartInt(rawHostility, 0, MAX_RESTART_UNIT_STAT) ||
+      typeof rawElement !== 'string' ||
+      !VALID_RESTART_ELEMENTS.has(rawElement) ||
+      typeof rawClan !== 'string' ||
+      !VALID_RESTART_CLANS.has(rawClan)
+    ) {
+      return null;
+    }
+    const safeSkillIds = snapshotBoundedStringArray(rawSkillIds, MAX_SAFE_PARTY_SCAN);
+    const safeAffixes = snapshotBoundedStringArray(rawAffixes, MAX_SAFE_PARTY_SCAN);
+    if (safeSkillIds === null || safeAffixes === null) {
+      return null;
+    }
+    return {
+      uid: '',
+      speciesId: trimmedId,
+      element: rawElement as CreatureInstance['element'],
+      clan: rawClan as CreatureInstance['clan'],
+      row: 'front',
+      level: rawLevel,
+      hp: rawMaxHp,
+      maxHp: rawMaxHp,
+      shield: 0,
+      atk: rawAtk,
+      def: rawDef,
+      spd: rawSpd,
+      charge: 1,
+      maxCharge: DEFAULT_MAX_CHARGE,
+      weakness: 0,
+      hostility: rawHostility,
+      skillIds: safeSkillIds,
+      affixes: safeAffixes,
+      statuses: [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function compactRelicList(
+  relics: readonly RelicInstance[] | null | undefined,
+): readonly RelicInstance[] {
+  if (relics == null || typeof relics !== 'object') {
+    return [];
+  }
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(relics)) {
+      return [];
+    }
+    rawLen = relics.length;
+  } catch {
+    return [];
+  }
+  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
+    return [];
+  }
+  const scanLen = rawLen > MAX_SAFE_RELICS_SCAN ? MAX_SAFE_RELICS_SCAN : rawLen;
+  const compacted: RelicInstance[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
+    } catch {
+      break;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    try {
+      const entry = relics[i];
+      if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) {
+        continue;
+      }
+      const rawId: unknown = entry.id;
+      if (typeof rawId !== 'string') {
+        continue;
+      }
+      const trimmed = rawId.trim();
+      if (trimmed.length === 0 || isUnsafeCodexKey(trimmed) || seen.has(trimmed)) {
+        continue;
+      }
+      const rawActive: unknown = entry.active;
+      const rawCharges: unknown = entry.charges;
+      const rawMaxCharges: unknown = entry.maxCharges;
+      const rawTriggeredCount: unknown = entry.triggeredCount;
+      seen.add(trimmed);
+      const snap: Record<string, unknown> = {
+        id: trimmed,
+        active: rawActive === true,
+      };
+      if (rawCharges !== undefined) {
+        snap['charges'] =
+          typeof rawCharges === 'number' && Number.isFinite(rawCharges)
+            ? rawCharges === 0
+              ? 0
+              : rawCharges
+            : 0;
+      }
+      if (rawMaxCharges !== undefined) {
+        snap['maxCharges'] =
+          rawMaxCharges === null
+            ? null
+            : typeof rawMaxCharges === 'number' && Number.isFinite(rawMaxCharges)
+              ? rawMaxCharges === 0
+                ? 0
+                : rawMaxCharges
+              : null;
+      }
+      if (rawTriggeredCount !== undefined) {
+        snap['triggeredCount'] =
+          typeof rawTriggeredCount === 'number' && Number.isFinite(rawTriggeredCount)
+            ? rawTriggeredCount === 0
+              ? 0
+              : rawTriggeredCount
+            : 0;
+      }
+      compacted.push(snap as unknown as RelicInstance);
+    } catch {
+      continue;
+    }
+  }
+  return compacted;
+}
+
+function sanitizeStartingRelicIds(
+  rawIds: readonly string[] | undefined,
+  content?: ContentPack,
+): readonly string[] {
+  if (rawIds == null || typeof rawIds !== 'object') {
+    return [];
+  }
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(rawIds)) {
+      return [];
+    }
+    rawLen = rawIds.length;
+  } catch {
+    return [];
+  }
+  if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
+    return [];
+  }
+  const scanLen = rawLen > MAX_SAFE_RELICS_SCAN ? MAX_SAFE_RELICS_SCAN : rawLen;
+  const validIds =
+    content !== undefined && Array.isArray(content.relics)
+      ? new Set<string>(
+          content.relics
+            .filter((relic): relic is RelicDef => relic != null && typeof relic.id === 'string')
+            .map((relic) => relic.id.trim()),
+        )
+      : undefined;
+  const result: string[] = [];
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(rawIds, i);
+    } catch {
+      break;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let raw: unknown;
+    try {
+      raw = rawIds[i];
+    } catch {
+      continue;
+    }
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || isUnsafeCodexKey(trimmed)) {
+      continue;
+    }
+    if (validIds !== undefined && !validIds.has(trimmed)) {
+      continue;
+    }
+    if (result.includes(trimmed)) {
+      continue;
+    }
+    result.push(trimmed);
+    if (result.length >= MAX_STARTING_RELICS) {
+      break;
+    }
+  }
+  return result;
 }
 
 function readSafeExpectedFloorTiles(state: RunState): number {
@@ -9164,9 +9150,6 @@ function snapshotFloorThemeValueOnce(
   if (!isAlivePlainFloorThemeObject(rawTheme)) {
     return null;
   }
-  if (SIM_OWNED_FLOOR_THEMES.has(rawTheme)) {
-    return rawTheme;
-  }
   let ruleId: unknown;
   try {
     ruleId = rawTheme.ruleId;
@@ -9195,33 +9178,33 @@ function snapshotFloorThemeValueOnce(
     if (!isAlivePlainFloorThemeObject(rawTheme)) {
       return null;
     }
-    return markSimOwnedFloorTheme({
+    return {
       ruleId: 'patrol_lantern',
       turn: safeTurn,
       ...(safeLanterns !== undefined ? { patrolLanterns: safeLanterns } : {}),
-    });
+    };
   }
   if (ruleId === 'stele_mist') {
     const safeBraziers = snapshotSafeSteleBraziers(rawTheme);
     if (!isAlivePlainFloorThemeObject(rawTheme)) {
       return null;
     }
-    return markSimOwnedFloorTheme({
+    return {
       ruleId: 'stele_mist',
       turn: safeTurn,
       ...(safeBraziers !== undefined ? { steleBraziers: safeBraziers } : {}),
-    });
+    };
   }
   if (ruleId === 'standard_lantern') {
     const safeHearths = snapshotSafeCourtyardHearths(rawTheme);
     if (!isAlivePlainFloorThemeObject(rawTheme)) {
       return null;
     }
-    return markSimOwnedFloorTheme({
+    return {
       ruleId: 'standard_lantern',
       turn: safeTurn,
       ...(safeHearths !== undefined ? { courtyardHearths: safeHearths } : {}),
-    });
+    };
   }
   if (ruleId === 'corrode_tide') {
     const expectedTiles = readSafeExpectedFloorTiles(state);
@@ -9230,17 +9213,17 @@ function snapshotFloorThemeValueOnce(
     if (!isAlivePlainFloorThemeObject(rawTheme)) {
       return null;
     }
-    return markSimOwnedFloorTheme({
+    return {
       ruleId: 'corrode_tide',
       turn: safeTurn,
       ...(tideSnap !== null ? { corrodeTide: tideSnap.tide } : {}),
-    });
+    };
   }
   if (ruleId === 'bell_echo') {
-    return markSimOwnedFloorTheme({
+    return {
       ruleId: 'bell_echo',
       turn: safeTurn,
-    });
+    };
   }
   return null;
 }
@@ -9258,13 +9241,6 @@ function snapshotStateFloorThemeOnce(state: RunState): RunState {
   if (!('get' in desc) && !('set' in desc)) {
     const rawVal = desc.value;
     if (rawVal === undefined) {
-      return state;
-    }
-    if (
-      rawVal !== null &&
-      typeof rawVal === 'object' &&
-      SIM_OWNED_FLOOR_THEMES.has(rawVal as FloorThemeRuntimeState)
-    ) {
       return state;
     }
     const safeTheme = isAlivePlainFloorThemeObject(rawVal)
@@ -9294,14 +9270,11 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
     return state;
   }
   const overrides: Record<string, unknown> = {};
-  let needsClone = false;
 
-  // 1. Party single-read + bounded materialization
+  // 1. Party single-read + unconditional bounded materialization
   let rawParty: unknown;
-  let partyIsGetter = false;
   let partyReadFailed = false;
   if (partyDesc !== undefined && ('get' in partyDesc || 'set' in partyDesc)) {
-    partyIsGetter = true;
     try {
       rawParty = state.party;
     } catch {
@@ -9312,11 +9285,10 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
   }
   if (partyReadFailed || rawParty == null || typeof rawParty !== 'object') {
     overrides['party'] = {
-      members: markSimOwnedDenseArray([]),
+      members: [],
       activeIndex: 0,
       maxSize: 3,
     };
-    needsClone = true;
   } else {
     let partyIsPlain = false;
     try {
@@ -9329,11 +9301,10 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
     }
     if (!partyIsPlain) {
       overrides['party'] = {
-        members: markSimOwnedDenseArray([]),
+        members: [],
         activeIndex: 0,
         maxSize: 3,
       };
-      needsClone = true;
     } else {
       let rawMembers: unknown;
       let rawActiveIndex: unknown;
@@ -9346,12 +9317,11 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
       }
       if (!partyFieldsOk) {
         overrides['party'] = {
-          members: markSimOwnedDenseArray([]),
+          members: [],
           activeIndex: 0,
           maxSize: 3,
         };
-        needsClone = true;
-      } else if (partyIsGetter || !isSimOwnedInPlaceArray(rawMembers)) {
+      } else {
         const safeMembers = sanitizeNonNullCreaturesInPlace(
           rawMembers as readonly CreatureInstance[],
           true,
@@ -9365,17 +9335,14 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
           activeIndex: safeActive,
           maxSize: 3,
         };
-        needsClone = true;
       }
     }
   }
 
-  // 2. Relics single-read + bounded materialization
+  // 2. Relics single-read + unconditional bounded materialization
   let rawRelics: unknown;
-  let relicsIsGetter = false;
   let relicsReadFailed = false;
   if (relicsDesc !== undefined && ('get' in relicsDesc || 'set' in relicsDesc)) {
-    relicsIsGetter = true;
     try {
       rawRelics = state.relics;
     } catch {
@@ -9384,18 +9351,10 @@ function snapshotStatePartyAndRelicsOnce(state: RunState): RunState {
   } else {
     rawRelics = relicsDesc?.value;
   }
-  if (relicsReadFailed) {
-    overrides['relics'] = markSimOwnedRelicArray([]);
-    needsClone = true;
-  } else if (relicsIsGetter || !isSimOwnedRelicArray(rawRelics)) {
-    const safeRelics = compactRelicList(rawRelics as readonly RelicInstance[] | null | undefined);
-    overrides['relics'] = safeRelics;
-    needsClone = true;
-  }
+  overrides['relics'] = relicsReadFailed
+    ? []
+    : compactRelicList(rawRelics as readonly RelicInstance[] | null | undefined);
 
-  if (!needsClone) {
-    return state;
-  }
   return cloneRunStateWithOverrides(state, overrides);
 }
 

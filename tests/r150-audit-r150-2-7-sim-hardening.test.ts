@@ -1638,4 +1638,146 @@ describe('[R150-2][P1] & [R150-7][P2] Core Sim Hardening', () => {
       expect(() => stateHash(afterDirectSwitch)).not.toThrow();
     });
   });
+
+  describe('[R3 Red-Team d1b09afb] stateless post-step mutation immunity & throwing battle.enemies getter', () => {
+    it('[R2-P1-2] catches post-step in-place mutations on sim-produced party.members, relics, battle.enemyIntents, and floorTheme.patrolLanterns', () => {
+      const f3 = descendToFloor(createThemedRun(15031), 3);
+      const s1 = step(f3, { type: 'wait' }, CONTENT_PACK);
+
+      // 1. In-place mutation of sim-produced party.members: slot 0 -> null, slot 1 hp -> NaN
+      const mutParty = s1.party.members as unknown as CreatureInstance[];
+      mutParty[0] = null as unknown as CreatureInstance;
+      mutParty[1] = { ...mutParty[1]!, hp: Number.NaN };
+      const afterMutParty = step(s1, { type: 'wait' }, CONTENT_PACK);
+      expect(afterMutParty.party.members[1]?.hp).toBe(0);
+      expect(Number.isFinite(afterMutParty.party.members[1]?.hp)).toBe(true);
+      expect(() => stateHash(afterMutParty)).not.toThrow();
+
+      // 2. In-place mutation of sim-produced relics.length = 1e8
+      const s2 = step(createThemedRun(15032), { type: 'wait' }, CONTENT_PACK);
+      (s2.relics as unknown as RelicInstance[]).length = 100_000_000;
+      const tRel0 = performance.now();
+      const afterMutRelics = step(s2, { type: 'wait' }, CONTENT_PACK);
+      expect(performance.now() - tRel0).toBeLessThan(50);
+      expect(afterMutRelics.relics.length).toBeLessThanOrEqual(256);
+      expect(() => stateHash(afterMutRelics)).not.toThrow();
+
+      // 3. In-place mutation of sim-produced floorTheme.patrolLanterns = new Array(1e8)
+      const s3 = step(descendToFloor(createThemedRun(15033), 3), { type: 'wait' }, CONTENT_PACK);
+      (s3.floorTheme as unknown as { patrolLanterns: unknown }).patrolLanterns = new Array(
+        100_000_000,
+      );
+      const bossFromS3: RunState = {
+        ...makeOneHitBossBattleState(s3),
+        floorTheme: s3.floorTheme,
+      };
+      const tFt0 = performance.now();
+      const afterMutTheme = step(
+        bossFromS3,
+        { type: 'use_skill', skillIndex: 0 },
+        VISION_TEST_CONTENT,
+      );
+      expect(performance.now() - tFt0).toBeLessThan(50);
+      expect(() => stateHash(afterMutTheme)).not.toThrow();
+
+      // 4. In-place mutation of sim-produced battle.enemyIntents.length = 1e8
+      const battleBase = makeOneHitEliteTrialBattleState(descendToFloor(createThemedRun(15034), 3));
+      const sturdyEnemy: CreatureInstance = {
+        ...battleBase.battle!.enemies[0]!,
+        hp: 999,
+        maxHp: 999,
+      };
+      const b1 = step(
+        {
+          ...battleBase,
+          battle: { ...battleBase.battle!, enemies: [sturdyEnemy] },
+        },
+        { type: 'use_skill', skillIndex: 99 },
+        CONTENT_PACK,
+      );
+      (b1.battle!.enemyIntents as unknown as EnemyIntent[]).length = 100_000_000;
+      const tInt0 = performance.now();
+      const afterMutIntents = step(b1, { type: 'use_skill', skillIndex: 99 }, CONTENT_PACK);
+      expect(performance.now() - tInt0).toBeLessThan(50);
+      expect(afterMutIntents.battle!.enemyIntents.length).toBeLessThanOrEqual(64);
+      expect(() => stateHash(afterMutIntents)).not.toThrow();
+    });
+
+    it('[R2-P2-1] throwing battle.enemies getter never crashes sanitizeBattleEnemiesState, step(), or handleBattleSwitch (fainted & living active)', () => {
+      const f3 = descendToFloor(createThemedRun(15035), 3);
+      const battleBase = makeOneHitEliteTrialBattleState(f3);
+
+      const makeThrowingEnemiesBattle = (faintedActive: boolean): RunState => {
+        const badBattle = { ...battleBase.battle! };
+        Object.defineProperty(badBattle, 'enemies', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            throw new Error('boom battle.enemies getter');
+          },
+        });
+        return {
+          ...battleBase,
+          party: faintedActive
+            ? {
+                ...battleBase.party,
+                activeIndex: 0,
+                members: [
+                  { ...battleBase.party.members[0]!, hp: 0 },
+                  battleBase.party.members[1]!,
+                ],
+              }
+            : battleBase.party,
+          battle: badBattle,
+        };
+      };
+
+      // 1. Direct sanitizeBattleEnemiesState
+      let sanRes!: ReturnType<typeof sanitizeBattleEnemiesState>;
+      expect(() => {
+        sanRes = sanitizeBattleEnemiesState(makeThrowingEnemiesBattle(false), 0, true);
+      }).not.toThrow();
+      expect(sanRes.battle.enemies).toEqual([]);
+      expect(sanRes.rawEnemiesLength).toBe(0);
+      expect(() => stateHash(sanRes.state)).not.toThrow();
+
+      // 2. Direct handleBattleSwitch (fainted active -> L4074 branch AND living active -> L4369 branch)
+      let swFainted!: RunState;
+      let swLiving!: RunState;
+      expect(() => {
+        swFainted = handleBattleSwitch(
+          makeThrowingEnemiesBattle(true),
+          1,
+          battleBase.tick + 1,
+          CONTENT_PACK,
+        );
+        swLiving = handleBattleSwitch(
+          makeThrowingEnemiesBattle(false),
+          1,
+          battleBase.tick + 1,
+          CONTENT_PACK,
+        );
+      }).not.toThrow();
+      expect(() => stateHash(swFainted)).not.toThrow();
+      expect(() => stateHash(swLiving)).not.toThrow();
+
+      // 3. step(use_skill) and step(switch_active) with throwing battle.enemies getter
+      let afterSkill!: RunState;
+      let afterSwitch!: RunState;
+      expect(() => {
+        afterSkill = step(
+          makeThrowingEnemiesBattle(false),
+          { type: 'use_skill', skillIndex: 0 },
+          CONTENT_PACK,
+        );
+        afterSwitch = step(
+          makeThrowingEnemiesBattle(true),
+          { type: 'switch_active', memberIndex: 1 },
+          CONTENT_PACK,
+        );
+      }).not.toThrow();
+      expect(() => stateHash(afterSkill)).not.toThrow();
+      expect(() => stateHash(afterSwitch)).not.toThrow();
+    });
+  });
 });
