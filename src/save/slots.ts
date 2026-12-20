@@ -108,6 +108,7 @@ export interface CopySaveSlotOptions {
 export type CopySaveSlotErrorReason =
   | 'invalid_slot'
   | 'same_slot'
+  | 'invalid_options'
   | 'storage_unavailable'
   | 'source_empty'
   | 'source_unreadable'
@@ -138,6 +139,7 @@ export interface DeleteSaveSlotOptions {
 
 export type DeleteSaveSlotErrorReason =
   | 'invalid_slot'
+  | 'invalid_options'
   | 'storage_unavailable'
   | 'quota_or_write_error';
 
@@ -252,6 +254,28 @@ function safeGetItem(
     return { ok: true, value: typeof raw === 'string' ? raw : null };
   } catch {
     return { ok: false, value: null };
+  }
+}
+
+const INVALID_CONTENT_SENTINEL = null as unknown as ContentPack;
+
+function safeReadOptionProp<T>(
+  options: unknown,
+  key: string,
+): { readonly ok: true; readonly value: T | undefined } | { readonly ok: false } {
+  if (options === undefined || options === null) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof options !== 'object') {
+    return { ok: false };
+  }
+  try {
+    if (Array.isArray(options)) {
+      return { ok: false };
+    }
+    return { ok: true, value: (options as Record<string, unknown>)[key] as T | undefined };
+  } catch {
+    return { ok: false };
   }
 }
 
@@ -619,7 +643,8 @@ export function listSaveSlots(
   options?: ListSaveSlotsOptions,
 ): readonly SaveSlotSummary[] {
   const target = resolveStorage(storage);
-  const content = options?.content;
+  const contentRead = safeReadOptionProp<ContentPack>(options, 'content');
+  const content = contentRead.ok ? contentRead.value : INVALID_CONTENT_SENTINEL;
   const defaultTotalSpecies = resolveDefaultTotalSpecies(content);
 
   if (target === null) {
@@ -734,6 +759,16 @@ export function copySaveSlot(
   if (sourceSlot === targetSlot) {
     return { ok: false, reason: 'same_slot' };
   }
+  const contentRead = safeReadOptionProp<ContentPack>(options, 'content');
+  if (!contentRead.ok) {
+    return { ok: false, reason: 'invalid_options' };
+  }
+  const overwriteRead = safeReadOptionProp<unknown>(options, 'overwrite');
+  if (!overwriteRead.ok) {
+    return { ok: false, reason: 'invalid_options' };
+  }
+  const content = contentRead.value;
+  const allowOverwrite = overwriteRead.value === true;
   const target = resolveStorage(storage);
   if (target === null) {
     return { ok: false, reason: 'storage_unavailable' };
@@ -764,7 +799,6 @@ export function copySaveSlot(
     return { ok: false, reason: 'source_unreadable' };
   }
 
-  const content = options?.content;
   const loadOpts = content !== undefined ? { content } : undefined;
   const snapshotProxy = createSlotSnapshotProxy(
     rawSourceMetaRes.value,
@@ -830,7 +864,7 @@ export function copySaveSlot(
     prevTargetRunBakRes.value !== null ||
     prevTargetTxnRes.value !== null;
 
-  if (targetHasData && options?.overwrite !== true) {
+  if (targetHasData && !allowOverwrite) {
     return { ok: false, reason: 'target_occupied' };
   }
 
@@ -934,6 +968,10 @@ export function deleteSaveSlot(
   if (!isValidSaveSlotId(slotId)) {
     return { ok: false, reason: 'invalid_slot' };
   }
+  const resetActiveRead = safeReadOptionProp<unknown>(options, 'resetActiveToDefault');
+  if (!resetActiveRead.ok) {
+    return { ok: false, reason: 'invalid_options' };
+  }
   const target = resolveStorage(storage);
   if (target === null) {
     return { ok: false, reason: 'storage_unavailable' };
@@ -969,7 +1007,7 @@ export function deleteSaveSlot(
 
   const currentActiveSlot = parseActiveSaveSlotRaw(activeRes.value);
   const shouldResetActive =
-    options?.resetActiveToDefault === true && currentActiveSlot === slotId && slotId !== 0;
+    resetActiveRead.value === true && currentActiveSlot === slotId && slotId !== 0;
 
   if (shouldResetActive) {
     try {

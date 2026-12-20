@@ -15285,6 +15285,73 @@ function safeTimestamp(now?: () => number): number {
   }
 }
 
+const SET_PROTOTYPE_HAS = Set.prototype.has;
+const SET_PROTOTYPE_SIZE_GET = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
+
+function safeReadOptionProp<T>(
+  options: unknown,
+  key: string,
+): { readonly ok: true; readonly value: T | undefined } | { readonly ok: false } {
+  if (options === undefined || options === null) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof options !== 'object') {
+    return { ok: false };
+  }
+  try {
+    if (Array.isArray(options)) {
+      return { ok: false };
+    }
+    return { ok: true, value: (options as Record<string, unknown>)[key] as T | undefined };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isSafeStringSet(value: unknown): value is ReadonlySet<string> {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    // Validate genuine [[SetData]] internal slot and intrinsic size without invoking arbitrary prototype getters/methods.
+    if (typeof SET_PROTOTYPE_HAS.call(value, '') !== 'boolean') {
+      return false;
+    }
+    if (SET_PROTOTYPE_SIZE_GET === undefined) {
+      return false;
+    }
+    const size = SET_PROTOTYPE_SIZE_GET.call(value);
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
+      return false;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(value, 'has') ||
+      Object.prototype.hasOwnProperty.call(value, 'size')
+    ) {
+      return false;
+    }
+    if (
+      Object.getPrototypeOf(value) !== Set.prototype ||
+      Object.getOwnPropertyDescriptor(Set.prototype, 'has')?.value !== SET_PROTOTYPE_HAS ||
+      Set.prototype.has !== SET_PROTOTYPE_HAS ||
+      Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get !== SET_PROTOTYPE_SIZE_GET
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeStringSetHas(set: ReadonlySet<string>, value: string): boolean {
+  try {
+    return SET_PROTOTYPE_HAS.call(set, value) === true;
+  } catch {
+    return false;
+  }
+}
+
 export function clearRunSave(storage?: StorageLike | null): void {
   const target = getStorage(storage);
   if (target === null) {
@@ -15738,17 +15805,32 @@ export function loadMetaSave(
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
 
-  const lookups = resolveContentLookupContext(options?.content);
+  const contentRead = safeReadOptionProp<ContentPack>(options, 'content');
+  const knownSpeciesRead = safeReadOptionProp<ReadonlySet<string>>(options, 'knownSpeciesIds');
+  const knownAffixRead = safeReadOptionProp<ReadonlySet<string>>(options, 'knownAffixIds');
+  const knownRelicRead = safeReadOptionProp<ReadonlySet<string>>(options, 'knownRelicIds');
+  if (!contentRead.ok || !knownSpeciesRead.ok || !knownAffixRead.ok || !knownRelicRead.ok) {
+    return { status: 'corrupted', reason: 'invalid_meta_fields' };
+  }
+  if (
+    (knownSpeciesRead.value !== undefined && !isSafeStringSet(knownSpeciesRead.value)) ||
+    (knownAffixRead.value !== undefined && !isSafeStringSet(knownAffixRead.value)) ||
+    (knownRelicRead.value !== undefined && !isSafeStringSet(knownRelicRead.value))
+  ) {
+    return { status: 'corrupted', reason: 'invalid_meta_fields' };
+  }
+
+  const lookups = resolveContentLookupContext(contentRead.value);
   if (lookups === null) {
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
   const pack = lookups.pack;
   const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined =
-    options?.knownSpeciesIds !== undefined ? options.knownSpeciesIds : lookups.knownSpeciesIds;
+    knownSpeciesRead.value !== undefined ? knownSpeciesRead.value : lookups.knownSpeciesIds;
   const effectiveKnownAffixIds: ReadonlySet<string> =
-    options?.knownAffixIds !== undefined ? options.knownAffixIds : lookups.knownAffixIds;
+    knownAffixRead.value !== undefined ? knownAffixRead.value : lookups.knownAffixIds;
   const effectiveKnownRelicIds: ReadonlySet<string> =
-    options?.knownRelicIds !== undefined ? options.knownRelicIds : lookups.knownRelicIds;
+    knownRelicRead.value !== undefined ? knownRelicRead.value : lookups.knownRelicIds;
 
   const savedAt = parsed['savedAt'];
   const codex = parsed['codex'];
@@ -15761,7 +15843,7 @@ export function loadMetaSave(
     !isNonNegSafeInt(savedAt) ||
     !isValidCodexSnapshot(codex, effectiveKnownSpeciesIds, effectiveKnownAffixIds) ||
     !isValidSafeIdArray(unlockedRelicIds, true) ||
-    !unlockedRelicIds.every((id) => effectiveKnownRelicIds.has(id)) ||
+    !unlockedRelicIds.every((id) => safeStringSetHas(effectiveKnownRelicIds, id)) ||
     !isBoundedNonNegInt(bestFloor) ||
     bestFloor > 1000 ||
     !isBoundedNonNegInt(runsCompleted) ||
@@ -16574,6 +16656,16 @@ export function loadRunSave(
   if (rawRes.value === null) {
     return { status: 'empty', reason: 'not_found' };
   }
+
+  const contentRead = safeReadOptionProp<ContentPack>(options, 'content');
+  if (!contentRead.ok) {
+    return { status: 'corrupted', reason: 'invalid_run_fields' };
+  }
+  const lookups = resolveContentLookupContext(contentRead.value);
+  if (lookups === null) {
+    return { status: 'corrupted', reason: 'invalid_run_fields' };
+  }
+
   if (rawRes.value.length > MAX_RUN_SAVE_CHARS) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'corrupted', reason: 'oversized_payload' };
@@ -16606,11 +16698,6 @@ export function loadRunSave(
 
   if (containsUnsafeOwnKey(parsed)) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
-    return { status: 'corrupted', reason: 'invalid_run_fields' };
-  }
-
-  const lookups = resolveContentLookupContext(options?.content);
-  if (lookups === null) {
     return { status: 'corrupted', reason: 'invalid_run_fields' };
   }
 
@@ -17398,13 +17485,21 @@ export function importMetaBackupToStorage(
   storage?: StorageLike | null,
   options?: MetaBackupStorageImportOptions,
 ): MetaBackupStorageImportResult {
-  if (options?.content !== undefined && resolveContentLookupContext(options.content) === null) {
+  const contentRead = safeReadOptionProp<ContentPack>(options, 'content');
+  const modeRead = safeReadOptionProp<unknown>(options, 'mode');
+  const nowRead = safeReadOptionProp<(() => number) | undefined>(options, 'now');
+  if (!contentRead.ok || !modeRead.ok || !nowRead.ok) {
+    return { ok: false, reason: 'invalid_meta' };
+  }
+  const contentOpt = contentRead.value;
+  const nowOpt = nowRead.value;
+  if (contentOpt !== undefined && resolveContentLookupContext(contentOpt) === null) {
     return { ok: false, reason: 'invalid_meta' };
   }
   // Pre-validate backup code before touching storage at all
   const precheck = importMetaBackupCode(code, undefined, {
     mode: 'replace',
-    content: options?.content,
+    content: contentOpt,
   });
   if (!precheck.ok) {
     return { ok: false, reason: precheck.reason };
@@ -17415,11 +17510,11 @@ export function importMetaBackupToStorage(
     return { ok: false, reason: 'storage_unavailable' };
   }
 
-  const mode: MetaBackupImportMode = options?.mode === 'replace' ? 'replace' : 'merge';
+  const mode: MetaBackupImportMode = modeRead.value === 'replace' ? 'replace' : 'merge';
   let existingMeta: MetaProgress | undefined;
 
   if (mode === 'merge') {
-    const loadedExisting = loadMetaSave(target, { content: options?.content });
+    const loadedExisting = loadMetaSave(target, { content: contentOpt });
     if (loadedExisting.status === 'ok') {
       existingMeta = loadedExisting.data;
     } else if (loadedExisting.status === 'empty') {
@@ -17433,7 +17528,7 @@ export function importMetaBackupToStorage(
 
   const imported = importMetaBackupCode(code, existingMeta, {
     mode,
-    content: options?.content,
+    content: contentOpt,
   });
   if (!imported.ok) {
     return { ok: false, reason: imported.reason };
@@ -17441,7 +17536,7 @@ export function importMetaBackupToStorage(
 
   let normalized: MetaProgress;
   try {
-    normalized = normalizeValidatedMetaProgress(imported.meta, options?.content);
+    normalized = normalizeValidatedMetaProgress(imported.meta, contentOpt);
   } catch {
     return { ok: false, reason: 'invalid_meta' };
   }
@@ -17450,7 +17545,7 @@ export function importMetaBackupToStorage(
   // guarantees a backup import can NEVER write an invalid `MetaProgress` into `localStorage`.
   if (
     !isValidMetaProgress(normalized, {
-      content: options?.content,
+      content: contentOpt,
       allowSavePayloadWrapper: false,
     })
   ) {
@@ -17483,7 +17578,7 @@ export function importMetaBackupToStorage(
     const metaHash = computeMetaHash(hashBody);
     const payload: MetaSavePayload = {
       schemaVersion: META_SCHEMA_VERSION,
-      savedAt: safeTimestamp(options?.now),
+      savedAt: safeTimestamp(nowOpt),
       metaHash,
       codex: hashBody.codex,
       unlockedRelicIds: hashBody.unlockedRelicIds,
