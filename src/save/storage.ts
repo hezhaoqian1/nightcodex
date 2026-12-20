@@ -95,6 +95,7 @@ import {
   isValidSafeIdArray,
   readBoundedArrayLength,
   safeNonNegInt,
+  snapshotPlainMetaValue,
 } from './chronicleCore';
 import {
   KNOWN_AFFIX_IDS,
@@ -16022,58 +16023,77 @@ export function commitSettledRunToStorage(
   now?: () => number,
   options?: { readonly alreadyCountedAttempt?: boolean },
 ): CommitSettledRunResult {
+  let prevMetaSnapshot: MetaProgress | null = null;
+  if (prevMeta !== null && prevMeta !== undefined) {
+    const prevSnap = snapshotPlainMetaValue(prevMeta);
+    if (!prevSnap.ok || !isPlainRecord(prevSnap.value)) {
+      return {
+        meta: createDefaultMetaProgress(CONTENT_PACK),
+        metaWrite: { ok: false, reason: 'invalid_meta_fields' },
+      };
+    }
+    prevMetaSnapshot = prevSnap.value as unknown as MetaProgress;
+  }
+
+  let safeOptions: { readonly alreadyCountedAttempt?: boolean } | undefined;
+  if (options !== undefined && options !== null) {
+    if (!isPlainRecord(options)) {
+      return {
+        meta: prevMetaSnapshot ?? createDefaultMetaProgress(CONTENT_PACK),
+        metaWrite: { ok: false, reason: 'invalid_meta_fields' },
+      };
+    }
+    try {
+      const alreadyCountedAttempt = options['alreadyCountedAttempt'];
+      if (alreadyCountedAttempt !== undefined && typeof alreadyCountedAttempt !== 'boolean') {
+        return {
+          meta: prevMetaSnapshot ?? createDefaultMetaProgress(CONTENT_PACK),
+          metaWrite: { ok: false, reason: 'invalid_meta_fields' },
+        };
+      }
+      safeOptions =
+        alreadyCountedAttempt !== undefined ? { alreadyCountedAttempt } : {};
+    } catch {
+      return {
+        meta: prevMetaSnapshot ?? createDefaultMetaProgress(CONTENT_PACK),
+        metaWrite: { ok: false, reason: 'invalid_meta_fields' },
+      };
+    }
+  }
+
   const safeFallbackPrevMeta = (): MetaProgress => {
     try {
-      return settleRunToMeta(prevMeta, null as unknown as RunState, content, options);
+      return settleRunToMeta(prevMetaSnapshot, null as unknown as RunState, content, safeOptions);
     } catch {
       return createDefaultMetaProgress(CONTENT_PACK);
     }
   };
-  let terminalSnapshot: RunState;
-  try {
-    if (!isPlainRecord(terminalState)) {
-      return {
-        meta: safeFallbackPrevMeta(),
-        metaWrite: { ok: false, reason: 'invalid_phase' },
-      };
-    }
-    const phase = terminalState['phase'];
-    if (phase !== 'victory' && phase !== 'gameover') {
-      return {
-        meta: safeFallbackPrevMeta(),
-        metaWrite: { ok: false, reason: 'invalid_phase' },
-      };
-    }
-    const copied: Record<string, unknown> = { phase };
-    const keys = Object.keys(terminalState);
-    for (let i = 0; i < keys.length; i += 1) {
-      const key = keys[i]!;
-      if (key === 'phase') {
-        continue;
-      }
-      if (isUnsafeKey(key)) {
-        return {
-          meta: safeFallbackPrevMeta(),
-          metaWrite: { ok: false, reason: 'invalid_run_fields' },
-        };
-      }
-      Object.defineProperty(copied, key, {
-        value: terminalState[key],
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
-    terminalSnapshot = copied as unknown as RunState;
-  } catch {
+
+  if (terminalState === null || terminalState === undefined) {
+    return {
+      meta: safeFallbackPrevMeta(),
+      metaWrite: { ok: false, reason: 'invalid_phase' },
+    };
+  }
+  const snappedTerminal = snapshotRunStateForSave(terminalState);
+  if (snappedTerminal === null) {
     return {
       meta: safeFallbackPrevMeta(),
       metaWrite: { ok: false, reason: 'invalid_run_fields' },
     };
   }
+  const phase = snappedTerminal['phase'];
+  if (phase !== 'victory' && phase !== 'gameover') {
+    return {
+      meta: safeFallbackPrevMeta(),
+      metaWrite: { ok: false, reason: 'invalid_phase' },
+    };
+  }
+  const terminalSnapshot = snappedTerminal as unknown as RunState;
+
   let settled: MetaProgress;
   try {
-    settled = settleRunToMeta(prevMeta, terminalSnapshot, content, options);
+    settled = settleRunToMeta(prevMetaSnapshot, terminalSnapshot, content, safeOptions);
   } catch {
     return {
       meta: safeFallbackPrevMeta(),
@@ -16270,23 +16290,80 @@ function snapshotPlainRunValue(
   if (ancestors.has(obj)) {
     return { ok: false };
   }
-  if (Array.isArray(obj)) {
-    const len = obj.length;
-    if (!Number.isInteger(len) || len < 0 || len > MAX_RUN_SNAPSHOT_NODES) {
+  let isArr: boolean;
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(obj, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(obj, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(obj, 'prototype')
+    ) {
+      return { ok: false };
+    }
+    isArr = Array.isArray(obj);
+    if (isArr && Object.getPrototypeOf(obj) !== Array.prototype) {
+      return { ok: false };
+    }
+  } catch {
+    return { ok: false };
+  }
+  if (isArr) {
+    const len = readBoundedArrayLength(obj, MAX_RUN_SNAPSHOT_NODES);
+    if (len === null) {
       return { ok: false };
     }
     budget.nodes += len + 1;
     if (budget.nodes > MAX_RUN_SNAPSHOT_NODES) {
       return { ok: false };
     }
+    let ownNames: string[];
+    try {
+      ownNames = Object.getOwnPropertyNames(obj);
+    } catch {
+      return { ok: false };
+    }
+    if (ownNames.length !== len + 1) {
+      return { ok: false };
+    }
+    for (let i = 0; i < ownNames.length; i += 1) {
+      const k = ownNames[i]!;
+      if (k === 'length') {
+        continue;
+      }
+      if (!/^(0|[1-9]\d*)$/.test(k)) {
+        return { ok: false };
+      }
+      const idx = Number(k);
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) {
+        return { ok: false };
+      }
+    }
     ancestors.add(obj);
     try {
       const out = new Array<unknown>(len);
       for (let i = 0; i < len; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(obj, i)) {
+        let desc: PropertyDescriptor | undefined;
+        try {
+          desc = Object.getOwnPropertyDescriptor(obj, i);
+        } catch {
           return { ok: false };
         }
-        const elem = (obj as readonly unknown[])[i];
+        if (
+          desc === undefined ||
+          desc.get !== undefined ||
+          desc.set !== undefined ||
+          desc.enumerable !== true
+        ) {
+          return { ok: false };
+        }
+        let elem: unknown;
+        try {
+          elem = (obj as readonly unknown[])[i];
+        } catch {
+          return { ok: false };
+        }
+        if (!Object.is(elem, desc.value)) {
+          return { ok: false };
+        }
         const snap = snapshotPlainRunValue(elem, depth + 1, ancestors, budget);
         if (!snap.ok) {
           return { ok: false };
@@ -16301,7 +16378,12 @@ function snapshotPlainRunValue(
   if (!isPlainRecord(obj)) {
     return { ok: false };
   }
-  const keys = Object.keys(obj);
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(obj);
+  } catch {
+    return { ok: false };
+  }
   if (keys.length > MAX_RUN_SNAPSHOT_NODES) {
     return { ok: false };
   }
@@ -16317,7 +16399,28 @@ function snapshotPlainRunValue(
       if (isUnsafeKey(key)) {
         return { ok: false };
       }
-      const propVal = obj[key];
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(obj, key);
+      } catch {
+        return { ok: false };
+      }
+      if (
+        desc === undefined ||
+        desc.enumerable !== true ||
+        (desc.set !== undefined && desc.get === undefined)
+      ) {
+        return { ok: false };
+      }
+      let propVal: unknown;
+      try {
+        propVal = (obj as Record<string, unknown>)[key];
+      } catch {
+        return { ok: false };
+      }
+      if (desc.get === undefined && desc.set === undefined && !Object.is(propVal, desc.value)) {
+        return { ok: false };
+      }
       if (propVal === undefined) {
         out[key] = undefined;
         continue;
@@ -16722,45 +16825,72 @@ export function hasNewRelics(meta: MetaProgress | null, state: RunState): boolea
   if (!isPlainRecord(state)) {
     return false;
   }
-  const rawStateRelics = state['relics'];
-  const stateRelicsLen = readBoundedArrayLength(rawStateRelics, MAX_SAFE_META_ARRAY_SCAN);
-  if (stateRelicsLen === null || stateRelicsLen === 0) {
-    return false;
-  }
-  const held = new Set<string>();
-  if (isPlainRecord(meta)) {
-    const rawUnlocked = meta['unlockedRelicIds'];
-    const unlockedLen = readBoundedArrayLength(rawUnlocked, MAX_SAFE_META_ARRAY_SCAN);
-    if (unlockedLen !== null) {
-      const unlockedList = rawUnlocked as readonly unknown[];
-      for (let i = 0; i < unlockedLen; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(unlockedList, i)) {
-          continue;
-        }
-        const raw = unlockedList[i];
-        if (typeof raw !== 'string') {
-          continue;
-        }
-        const trimmed = raw.trim();
-        if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
-          held.add(trimmed);
+  try {
+    const rawStateRelics = state['relics'];
+    const stateRelicsLen = readBoundedArrayLength(rawStateRelics, MAX_SAFE_META_ARRAY_SCAN);
+    if (stateRelicsLen === null || stateRelicsLen === 0) {
+      return false;
+    }
+    const held = new Set<string>();
+    if (isPlainRecord(meta)) {
+      let rawUnlocked: unknown;
+      try {
+        rawUnlocked = meta['unlockedRelicIds'];
+      } catch {
+        rawUnlocked = undefined;
+      }
+      const unlockedLen = readBoundedArrayLength(rawUnlocked, MAX_SAFE_META_ARRAY_SCAN);
+      if (unlockedLen !== null) {
+        const unlockedList = rawUnlocked as readonly unknown[];
+        for (let i = 0; i < unlockedLen; i += 1) {
+          let raw: unknown;
+          try {
+            if (!Object.prototype.hasOwnProperty.call(unlockedList, i)) {
+              continue;
+            }
+            raw = unlockedList[i];
+          } catch {
+            continue;
+          }
+          if (typeof raw !== 'string') {
+            continue;
+          }
+          const trimmed = raw.trim();
+          if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
+            held.add(trimmed);
+          }
         }
       }
     }
-  }
-  const stateRelicList = rawStateRelics as readonly unknown[];
-  for (let i = 0; i < stateRelicsLen; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(stateRelicList, i)) {
-      continue;
+    const stateRelicList = rawStateRelics as readonly unknown[];
+    for (let i = 0; i < stateRelicsLen; i += 1) {
+      let relic: unknown;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(stateRelicList, i)) {
+          continue;
+        }
+        relic = stateRelicList[i];
+      } catch {
+        continue;
+      }
+      if (!isPlainRecord(relic)) {
+        continue;
+      }
+      let rawId: unknown;
+      try {
+        rawId = relic['id'];
+      } catch {
+        continue;
+      }
+      const trimmed = typeof rawId === 'string' ? rawId.trim() : '';
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !held.has(trimmed)) {
+        return true;
+      }
     }
-    const relic = stateRelicList[i];
-    const trimmed =
-      isPlainRecord(relic) && typeof relic['id'] === 'string' ? relic['id'].trim() : '';
-    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !held.has(trimmed)) {
-      return true;
-    }
+    return false;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 function normalizeCodexTotal(
@@ -16791,9 +16921,30 @@ export function mergeMetaFromRun(
     readonly content?: ContentPack;
   },
 ): MetaProgress {
+  const safeProp = (obj: unknown, key: string): unknown => {
+    if (obj === null || typeof obj !== 'object') {
+      return undefined;
+    }
+    try {
+      return (obj as Record<string, unknown>)[key];
+    } catch {
+      return undefined;
+    }
+  };
+  const safeOwnIndex = (list: readonly unknown[], idx: number): { readonly ok: boolean; readonly val: unknown } => {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(list, idx)) {
+        return { ok: false, val: undefined };
+      }
+      return { ok: true, val: list[idx] };
+    } catch {
+      return { ok: false, val: undefined };
+    }
+  };
+
   const unlockedRelicIds: string[] = [];
   const seenUnlockedRelics = new Set<string>();
-  const rawPrevUnlocked = prev?.unlockedRelicIds;
+  const rawPrevUnlocked = safeProp(prev, 'unlockedRelicIds');
   const prevUnlockedLen = readBoundedArrayLength(rawPrevUnlocked, MAX_SAFE_META_ARRAY_SCAN);
   if (prevUnlockedLen !== null) {
     const relicList = rawPrevUnlocked as readonly unknown[];
@@ -16801,14 +16952,11 @@ export function mergeMetaFromRun(
       if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
         break;
       }
-      if (!Object.prototype.hasOwnProperty.call(relicList, i)) {
+      const elem = safeOwnIndex(relicList, i);
+      if (!elem.ok || typeof elem.val !== 'string') {
         continue;
       }
-      const raw = relicList[i];
-      if (typeof raw !== 'string') {
-        continue;
-      }
-      const trimmed = raw.trim();
+      const trimmed = elem.val.trim();
       if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !seenUnlockedRelics.has(trimmed)) {
         seenUnlockedRelics.add(trimmed);
         unlockedRelicIds.push(trimmed);
@@ -16816,7 +16964,7 @@ export function mergeMetaFromRun(
     }
   }
   const safeState = isPlainRecord(state) ? state : null;
-  const rawStateRelics = safeState !== null ? safeState['relics'] : undefined;
+  const rawStateRelics = safeState !== null ? safeProp(safeState, 'relics') : undefined;
   const stateRelicsLen = readBoundedArrayLength(rawStateRelics, MAX_SAFE_META_ARRAY_SCAN);
   if (stateRelicsLen !== null) {
     const stateRelicList = rawStateRelics as readonly unknown[];
@@ -16824,12 +16972,13 @@ export function mergeMetaFromRun(
       if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
         break;
       }
-      if (!Object.prototype.hasOwnProperty.call(stateRelicList, i)) {
+      const elem = safeOwnIndex(stateRelicList, i);
+      if (!elem.ok) {
         continue;
       }
-      const relic = stateRelicList[i];
-      const trimmed =
-        isPlainRecord(relic) && typeof relic['id'] === 'string' ? relic['id'].trim() : '';
+      const relic = elem.val;
+      const rawId = isPlainRecord(relic) ? safeProp(relic, 'id') : undefined;
+      const trimmed = typeof rawId === 'string' ? rawId.trim() : '';
       if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !seenUnlockedRelics.has(trimmed)) {
         seenUnlockedRelics.add(trimmed);
         unlockedRelicIds.push(trimmed);
@@ -16838,41 +16987,51 @@ export function mergeMetaFromRun(
   }
   unlockedRelicIds.sort(compareCodeUnits);
 
-  const authoritativeTotal =
-    options?.authoritativeTotalSpecies !== undefined &&
-    isPositiveSafeInt(options.authoritativeTotalSpecies)
-      ? options.authoritativeTotalSpecies
-      : null;
+  const rawAuthTotal = safeProp(options, 'authoritativeTotalSpecies');
+  const authoritativeTotal = isPositiveSafeInt(rawAuthTotal) ? rawAuthTotal : null;
+  const optIncrementCompleted = safeProp(options, 'incrementCompleted') === true;
+  const optIncrementAttempted = safeProp(options, 'incrementAttempted') === true;
+  const optContent = safeProp(options, 'content') as ContentPack | undefined;
 
-  const stateCodex: CodexSnapshot =
-    safeState !== null && isPlainRecord(safeState['codex'])
-      ? (safeState['codex'] as unknown as CodexSnapshot)
-      : {
-          entries: {},
-          pactedSpeciesCount: 0,
-          totalSpeciesCount: authoritativeTotal ?? 0,
-          globalBonusBp: 0,
-        };
-  const stateStats =
-    safeState !== null && isPlainRecord(safeState['stats']) ? safeState['stats'] : null;
-  const mergedCodex = mergeCodexMonotonic(prev?.codex, stateCodex, authoritativeTotal);
+  const rawStateCodex = safeState !== null ? safeProp(safeState, 'codex') : undefined;
+  const stateCodex: CodexSnapshot = isPlainRecord(rawStateCodex)
+    ? (rawStateCodex as unknown as CodexSnapshot)
+    : {
+        entries: {},
+        pactedSpeciesCount: 0,
+        totalSpeciesCount: authoritativeTotal ?? 0,
+        globalBonusBp: 0,
+      };
+  const rawStateStats = safeState !== null ? safeProp(safeState, 'stats') : undefined;
+  const stateStats = isPlainRecord(rawStateStats) ? rawStateStats : null;
+  const mergedCodex = mergeCodexMonotonic(
+    safeProp(prev, 'codex') as CodexSnapshot | undefined,
+    stateCodex,
+    authoritativeTotal,
+  );
   const nextBestFloor = Math.min(
     1000,
     Math.max(
-      safeNonNegInt(prev?.bestFloor ?? 0),
-      safeNonNegInt(stateStats !== null ? stateStats['maxFloorReached'] : 0),
-      safeNonNegInt(safeState !== null ? safeState['floor'] : 0),
+      safeNonNegInt(safeProp(prev, 'bestFloor') ?? 0),
+      safeNonNegInt(stateStats !== null ? safeProp(stateStats, 'maxFloorReached') : 0),
+      safeNonNegInt(safeState !== null ? safeProp(safeState, 'floor') : 0),
     ),
   );
-  const prevCompleted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(prev?.runsCompleted ?? 0));
-  const prevAttempted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(prev?.runsAttempted ?? 0));
+  const prevCompleted = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    safeNonNegInt(safeProp(prev, 'runsCompleted') ?? 0),
+  );
+  const prevAttempted = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    safeNonNegInt(safeProp(prev, 'runsAttempted') ?? 0),
+  );
   const nextRunsCompleted = Math.min(
     MAX_BOUNDED_RUN_INT,
-    prevCompleted + (options?.incrementCompleted ? 1 : 0),
+    prevCompleted + (optIncrementCompleted ? 1 : 0),
   );
   const nextRunsAttempted = Math.min(
     MAX_BOUNDED_RUN_INT,
-    Math.max(nextRunsCompleted, prevAttempted + (options?.incrementAttempted ? 1 : 0)),
+    Math.max(nextRunsCompleted, prevAttempted + (optIncrementAttempted ? 1 : 0)),
   );
 
   const mergedBase: MetaProgress = {
@@ -16884,13 +17043,13 @@ export function mergeMetaFromRun(
   };
 
   const hasV2UnlockFields =
-    prev?.unlockedStarterIds !== undefined ||
-    prev?.unlockedStartingRelicIds !== undefined ||
-    prev?.unlockedDifficultyIds !== undefined ||
-    prev?.unlockedRuleIds !== undefined;
-  const evaluated = hasV2UnlockFields ? evaluateMetaProgress(mergedBase, options?.content) : null;
+    safeProp(prev, 'unlockedStarterIds') !== undefined ||
+    safeProp(prev, 'unlockedStartingRelicIds') !== undefined ||
+    safeProp(prev, 'unlockedDifficultyIds') !== undefined ||
+    safeProp(prev, 'unlockedRuleIds') !== undefined;
+  const evaluated = hasV2UnlockFields ? evaluateMetaProgress(mergedBase, optContent) : null;
 
-  const rawPrevSelectedStarters = prev?.selectedStarterIds;
+  const rawPrevSelectedStarters = safeProp(prev, 'selectedStarterIds');
   const prevSelectedStartersLen = readBoundedArrayLength(
     rawPrevSelectedStarters,
     MAX_SAFE_META_ARRAY_SCAN,
@@ -16898,17 +17057,23 @@ export function mergeMetaFromRun(
   let preservedSelectedStarters: string[] | undefined;
   if (prevSelectedStartersLen !== null) {
     preservedSelectedStarters = [];
-    const list = rawPrevSelectedStarters as readonly string[];
+    const seenStarters = new Set<string>();
+    const list = rawPrevSelectedStarters as readonly unknown[];
     const limit = Math.min(prevSelectedStartersLen, MAX_ID_ARRAY_LEN);
     for (let i = 0; i < limit; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(list, i)) {
+      const elem = safeOwnIndex(list, i);
+      if (!elem.ok || typeof elem.val !== 'string') {
         continue;
       }
-      preservedSelectedStarters.push(list[i]!);
+      const trimmed = elem.val.trim();
+      if (isValidNonEmptyId(trimmed) && !seenStarters.has(trimmed)) {
+        seenStarters.add(trimmed);
+        preservedSelectedStarters.push(trimmed);
+      }
     }
   }
 
-  const rawPrevLastRunUnlocks = prev?.lastRunUnlocks;
+  const rawPrevLastRunUnlocks = safeProp(prev, 'lastRunUnlocks');
   const prevLastRunUnlocksLen = readBoundedArrayLength(
     rawPrevLastRunUnlocks,
     MAX_SAFE_META_ARRAY_SCAN,
@@ -16916,13 +17081,16 @@ export function mergeMetaFromRun(
   let preservedLastRunUnlocks: MetaUnlockNotice[] | undefined;
   if (prevLastRunUnlocksLen !== null) {
     preservedLastRunUnlocks = [];
-    const list = rawPrevLastRunUnlocks as readonly MetaUnlockNotice[];
-    const limit = Math.min(prevLastRunUnlocksLen, MAX_META_UNLOCK_NOTICES);
-    for (let i = 0; i < limit; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(list, i)) {
-        continue;
+    const seenNoticeIds = new Set<string>();
+    const clonedNotices = cloneMetaUnlockNotices(
+      rawPrevLastRunUnlocks as readonly MetaUnlockNotice[],
+    );
+    for (let i = 0; i < clonedNotices.length; i += 1) {
+      const notice = clonedNotices[i]!;
+      if (isValidMetaUnlockNotice(notice) && !seenNoticeIds.has(notice.id)) {
+        seenNoticeIds.add(notice.id);
+        preservedLastRunUnlocks.push(notice);
       }
-      preservedLastRunUnlocks.push(list[i]!);
     }
   }
 
@@ -16952,6 +17120,30 @@ export function mergeMetaFromRun(
     preservedDifficultyRecords = undefined;
   }
 
+  const rawPrevSelectedStartingRelicId = safeProp(prev, 'selectedStartingRelicId');
+  const prevSelectedStartingRelicId: string | null | undefined =
+    rawPrevSelectedStartingRelicId === null
+      ? null
+      : isValidNonEmptyId(rawPrevSelectedStartingRelicId)
+        ? rawPrevSelectedStartingRelicId
+        : undefined;
+  const rawPrevSelectedDifficultyId = safeProp(prev, 'selectedDifficultyId');
+  const prevSelectedDifficultyId: string | undefined = isValidNonEmptyId(
+    rawPrevSelectedDifficultyId,
+  )
+    ? rawPrevSelectedDifficultyId
+    : undefined;
+  const rawPrevLastRunSummary = safeProp(prev, 'lastRunSummary');
+  let prevLastRunSummary: HubLastRunSummary | null | undefined;
+  if (rawPrevLastRunSummary === null) {
+    prevLastRunSummary = null;
+  } else if (rawPrevLastRunSummary !== undefined) {
+    const clonedSummary = cloneHubLastRunSummary(
+      rawPrevLastRunSummary as unknown as HubLastRunSummary,
+    );
+    prevLastRunSummary = isValidHubLastRunSummary(clonedSummary) ? clonedSummary : null;
+  }
+
   return {
     ...mergedBase,
     ...(evaluated !== null
@@ -16965,13 +17157,13 @@ export function mergeMetaFromRun(
     ...(preservedSelectedStarters !== undefined
       ? { selectedStarterIds: preservedSelectedStarters }
       : {}),
-    ...(prev?.selectedStartingRelicId !== undefined
-      ? { selectedStartingRelicId: prev.selectedStartingRelicId }
+    ...(prevSelectedStartingRelicId !== undefined
+      ? { selectedStartingRelicId: prevSelectedStartingRelicId }
       : {}),
-    ...(prev?.selectedDifficultyId !== undefined
-      ? { selectedDifficultyId: prev.selectedDifficultyId }
+    ...(prevSelectedDifficultyId !== undefined
+      ? { selectedDifficultyId: prevSelectedDifficultyId }
       : {}),
-    ...(prev?.lastRunSummary !== undefined ? { lastRunSummary: prev.lastRunSummary } : {}),
+    ...(prevLastRunSummary !== undefined ? { lastRunSummary: prevLastRunSummary } : {}),
     ...(preservedLastRunUnlocks !== undefined ? { lastRunUnlocks: preservedLastRunUnlocks } : {}),
     ...(preservedChronicle !== undefined ? { chronicle: preservedChronicle } : {}),
     ...(preservedDifficultyRecords !== undefined

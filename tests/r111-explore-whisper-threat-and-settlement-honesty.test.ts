@@ -111,7 +111,7 @@ describe('[R111-Play-3] & [R109-Play-1] Explore encounter_moved threat tier & mu
       'seal_tile',
     ]);
 
-    // 1. Discovered elite chasing -> 精锐·铜蚀兽 (keeps single-event 追击至 format)
+    // 1. Discovered elite chasing -> 精锐·铜蚀兽 (single-event relative bearing format, zero raw (x, y))
     const eliteSeenState: RunState = {
       ...base,
       dungeon: {
@@ -141,8 +141,9 @@ describe('[R111-Play-3] & [R109-Play-1] Explore encounter_moved threat tier & mu
     const eliteSeenVm = projectRunStateToViewModel(eliteSeenState, { content: CONTENT_PACK });
     assertCleanCopy(eliteSeenVm.latestEventLine, 'discovered elite chasing');
     expect(eliteSeenVm.latestEventLine).toContain('精锐·铜蚀兽');
-    expect(eliteSeenVm.latestEventLine).toContain('追击至(6,4)');
-    expect(eliteSeenVm.latestEventLine).toContain('距2格');
+    expect(eliteSeenVm.latestEventLine).toContain('自东侧逼近');
+    expect(eliteSeenVm.latestEventLine).toContain('距 2 格');
+    expect(eliteSeenVm.latestEventLine).not.toMatch(/\(\s*\d+\s*,\s*\d+\s*\)/);
     expect(estimateMono12WidthPx(eliteSeenVm.latestEventLine!)).toBeLessThanOrEqual(277);
 
     // 2. Discovered boss chasing -> 镇守·瘴蚀兽
@@ -175,8 +176,9 @@ describe('[R111-Play-3] & [R109-Play-1] Explore encounter_moved threat tier & mu
     const bossSeenVm = projectRunStateToViewModel(bossSeenState, { content: CONTENT_PACK });
     assertCleanCopy(bossSeenVm.latestEventLine, 'discovered boss chasing');
     expect(bossSeenVm.latestEventLine).toContain('镇守·瘴蚀兽');
-    expect(bossSeenVm.latestEventLine).toContain('追击至(5,4)');
-    expect(bossSeenVm.latestEventLine).toContain('距1格');
+    expect(bossSeenVm.latestEventLine).toContain('自东侧逼近');
+    expect(bossSeenVm.latestEventLine).toContain('距 1 格');
+    expect(bossSeenVm.latestEventLine).not.toMatch(/\(\s*\d+\s*,\s*\d+\s*\)/);
     expect(estimateMono12WidthPx(bossSeenVm.latestEventLine!)).toBeLessThanOrEqual(277);
 
     // 3. Legacy/defensive isBoss: true node still identifies as 镇守 (both masked & discovered)
@@ -277,7 +279,7 @@ describe('[R111-Play-3] & [R109-Play-1] Explore encounter_moved threat tier & mu
     };
     const commonSeenVm = projectRunStateToViewModel(commonSeenState, { content: CONTENT_PACK });
     assertCleanCopy(commonSeenVm.latestEventLine, 'discovered common chasing');
-    expect(commonSeenVm.latestEventLine).toBe('#18 瓦印兽 追击至 (5, 4) · 距 1 格');
+    expect(commonSeenVm.latestEventLine).toBe('#18 瓦印兽 自东侧逼近 · 距 1 格');
 
     // 6. encounter_triggered also tags elite/boss clearly
     const eliteTriggeredVm = projectRunStateToViewModel(
@@ -476,7 +478,8 @@ describe('[R111-Play-3] & [R109-Play-1] Explore encounter_moved threat tier & mu
     );
     assertCleanCopy(oneChaseOneIdleVm.latestEventLine, '1 chase + 1 idle');
     expect(oneChaseOneIdleVm.latestEventLine).toContain('精锐·铜蚀兽');
-    expect(oneChaseOneIdleVm.latestEventLine).toContain('追击至(6,4)');
+    expect(oneChaseOneIdleVm.latestEventLine).toContain('自东侧逼近 · 距 2 格');
+    expect(oneChaseOneIdleVm.latestEventLine).not.toMatch(/\(\s*\d+\s*,\s*\d+\s*\)/);
     expect(oneChaseOneIdleVm.latestEventLine).not.toContain('游荡');
     expect(oneChaseOneIdleVm.latestEventLine).not.toContain('等 2 股追兵');
 
@@ -538,7 +541,8 @@ describe('[R111-Play-3] & [R109-Play-1] Explore encounter_moved threat tier & mu
       { content: CONTENT_PACK },
     );
     assertCleanCopy(fogDedupVm.latestEventLine, 'fog excluded + duplicate encounterId deduped');
-    expect(fogDedupVm.latestEventLine).toContain('瓦印兽 追击至 (5, 4) · 距 1 格');
+    expect(fogDedupVm.latestEventLine).toContain('瓦印兽 自东侧逼近 · 距 1 格');
+    expect(fogDedupVm.latestEventLine).not.toMatch(/\(\s*\d+\s*,\s*\d+\s*\)/);
     expect(fogDedupVm.latestEventLine).not.toContain('精锐');
     expect(fogDedupVm.latestEventLine).not.toContain('股追兵');
 
@@ -623,6 +627,7 @@ describe('[R111-Play-3] & [R109-Play-1] Explore encounter_moved threat tier & mu
       assertCleanCopy(vm.latestEventLine, `headline beats encounter_moved: ${hc.label}`);
       expect(vm.latestEventLine).toContain(hc.expectToken);
       expect(vm.latestEventLine).not.toContain('追击至');
+      expect(vm.latestEventLine).not.toContain('逼近');
     }
   });
 
@@ -686,7 +691,9 @@ describe('[R111-Play-3] & [R109-Play-1] Explore encounter_moved threat tier & mu
       const vm = projectRunStateToViewModel(stateWithSeen, { content: CONTENT_PACK });
       assertCleanCopy(vm.latestEventLine, `width check #${wc.tick} ${wc.expectedName}`);
       expect(vm.latestEventLine).toContain(wc.expectedName);
-      expect(vm.latestEventLine).toContain('(18,12)');
+      expect(vm.latestEventLine).toContain('自东侧逼近');
+      expect(vm.latestEventLine).toContain('距 12 格');
+      expect(vm.latestEventLine).not.toMatch(/\(\s*\d+\s*,\s*\d+\s*\)/);
       expect(estimateMono12WidthPx(vm.latestEventLine!)).toBeLessThanOrEqual(277);
     }
 

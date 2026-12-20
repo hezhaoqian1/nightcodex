@@ -567,7 +567,10 @@ describe('[R124-Play-3 / R125] Explore Whisper Priority Hold', () => {
     };
     // Verify stateless projection WOULD have emitted the chaser spam
     expect(projectRunStateToViewModel(current, { content: CONTENT_PACK }).latestEventLine).toContain(
-      '追击至 (3, 3) · 距 1 格',
+      '自西侧逼近 · 距 1 格',
+    );
+    expect(projectRunStateToViewModel(current, { content: CONTENT_PACK }).latestEventLine).not.toMatch(
+      /\(\s*\d+\s*,\s*\d+\s*\)/,
     );
     // Stateful live source MUST preserve the held trap whisper!
     expect(source.getSnapshot().latestEventLine).toBe(trapLine);
@@ -596,7 +599,8 @@ describe('[R124-Play-3 / R125] Explore Whisper Priority Hold', () => {
     const newAlertLine = source.getSnapshot().latestEventLine;
     assertCleanWhisper(newAlertLine, 'new visible elite chase alert');
     expect(newAlertLine).toContain('精锐·铜蚀兽');
-    expect(newAlertLine).toContain('追击至');
+    expect(newAlertLine).toContain('自东侧逼近');
+    expect(newAlertLine).not.toMatch(/\(\s*\d+\s*,\s*\d+\s*\)/);
 
     // Trigger a fresh trap at tick 12 while boss is chasing at distance 2 (pos (6, 2) vs player (5, 3))
     current = {
@@ -648,7 +652,9 @@ describe('[R124-Play-3 / R125] Explore Whisper Priority Hold', () => {
     const bossAdjacentLine = source.getSnapshot().latestEventLine;
     assertCleanWhisper(bossAdjacentLine, 'boss adjacent supersede');
     expect(bossAdjacentLine).toContain('镇守·瘴蚀兽');
-    expect(bossAdjacentLine).toContain('距1格');
+    expect(bossAdjacentLine).toContain('自北侧逼近');
+    expect(bossAdjacentLine).toContain('距 1 格');
+    expect(bossAdjacentLine).not.toMatch(/\(\s*\d+\s*,\s*\d+\s*\)/);
 
     // Fog-hidden new chaser MUST NOT supersede a held trap whisper
     const fogVisible = seededBase.dungeon.visible.slice();
@@ -741,8 +747,9 @@ describe('[R124-Play-3 / R125] Explore Whisper Priority Hold', () => {
     const emergedFromFogLine = source.getSnapshot().latestEventLine;
     assertCleanWhisper(emergedFromFogLine, 'fog mover emerges into visibility');
     expect(emergedFromFogLine).toContain('精锐·铜蚀兽');
-    expect(emergedFromFogLine).toContain('追击至');
-    expect(emergedFromFogLine).toContain('距1格');
+    expect(emergedFromFogLine).toContain('自东侧逼近');
+    expect(emergedFromFogLine).toContain('距 1 格');
+    expect(emergedFromFogLine).not.toMatch(/\(\s*\d+\s*,\s*\d+\s*\)/);
 
     // Direct tracker contract: EXPLORE_WHISPER_PRIORITY_HOLD_STEPS === 2 and reset() clears held state
     expect(EXPLORE_WHISPER_PRIORITY_HOLD_STEPS).toBe(2);
@@ -1300,8 +1307,9 @@ describe('[R124-Play-3 / R125] Explore Whisper Priority Hold', () => {
     assertCleanWhisper(firstSightingLine, 'vault fog elite first visible sighting');
     expect(firstSightingLine).not.toBe(vaultLine);
     expect(firstSightingLine).toContain('精锐·铜蚀兽');
-    expect(firstSightingLine).toContain('追击至');
-    expect(firstSightingLine).toContain('距1格');
+    expect(firstSightingLine).toContain('自东侧逼近');
+    expect(firstSightingLine).toContain('距 1 格');
+    expect(firstSightingLine).not.toMatch(/\(\s*\d+\s*,\s*\d+\s*\)/);
   });
 
   it('[R125-R2 P2] preserves held whisper without burning hold steps on silent action_ignored keypresses, while clearing held whisper on non-silent action_ignored errors', () => {
