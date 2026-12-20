@@ -254,6 +254,7 @@ interface ResolvedCourtyardHearth {
 
 /** Reusable scratch pool and active lists for 1F courtyard stone hearths (zero per-frame heap allocations). */
 const MAX_COURTYARD_HEARTH_POOL = 64;
+const MAX_COURTYARD_HEARTH_INPUT = MAX_COURTYARD_HEARTH_POOL;
 const SCRATCH_COURTYARD_HEARTH_POOL: ResolvedCourtyardHearth[] = [];
 const SCRATCH_RENDER_COURTYARD_HEARTHS: ResolvedCourtyardHearth[] = [];
 const SCRATCH_ACTIVE_HEARTH_LIGHTS: ResolvedCourtyardHearth[] = [];
@@ -899,6 +900,7 @@ const CHAMBER_FRAMING_FLAG_CORRIDOR_FALSE = 4;
 const CHAMBER_FRAMING_FLAG_REVEALED_WALKABLE = 8;
 const CHAMBER_FRAMING_FLAG_KNOWN_WALL = 16;
 const CHAMBER_FRAMING_FLAG_PRESENT_NON_WALL = 32;
+const CHAMBER_FRAMING_FLAG_GRID_IDENTITY = 64;
 
 const CHAMBER_FRAMING_NB_CODE_MASK = 7;
 const CHAMBER_FRAMING_NB_REVEALED_WALKABLE = 8;
@@ -5397,18 +5399,38 @@ function drawCorridorDepthPassInternal(
         cell = raw;
         cx = raw.x;
         cy = raw.y;
-        fog = normalizeFogState(raw.fog);
-        if (fog !== 'hidden') {
-          walkable = Boolean(raw.walkable);
-          if (walkable) {
-            isCorridor = raw.isCorridor;
-          }
-        }
       } catch {
         continue;
       }
       if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
         continue;
+      }
+      let coreReadOk = false;
+      try {
+        fog = normalizeFogState(cell.fog);
+        if (fog !== 'hidden') {
+          walkable = Boolean(cell.walkable);
+        }
+        coreReadOk = true;
+      } catch {
+        coreReadOk = false;
+      }
+      if (!coreReadOk) {
+        preseedStaticNeighborCache(
+          cx,
+          cy,
+          cell,
+          0,
+          safeGridCells,
+          gridWidth,
+          gridHeight,
+          useGridNbCache,
+          cellLookup,
+        );
+        continue;
+      }
+      if (fog !== 'hidden' && walkable) {
+        isCorridor = readSafeCellIsCorridor(cell);
       }
       const state =
         fog === 'hidden'
@@ -6073,6 +6095,16 @@ function encodeFramingMarkerCode(framingMarker: unknown): number {
   }
 }
 
+function readSafeCellIsCorridor(cell: DungeonRenderCell): boolean | undefined {
+  let raw: unknown;
+  try {
+    raw = cell.isCorridor;
+  } catch {
+    return undefined;
+  }
+  return typeof raw === 'boolean' ? raw : undefined;
+}
+
 function readSafeCellFramingMarker(cell: DungeonRenderCell): FramedSpecialRoomMarker | undefined {
   let raw: unknown;
   try {
@@ -6319,7 +6351,7 @@ function readSafeNeighborPackedState(cell: DungeonRenderCell | undefined): numbe
     let marker: RoomMarker = 'none';
     let framingMarker: FramedSpecialRoomMarker | undefined;
     if (walkable) {
-      isCorridor = cell.isCorridor;
+      isCorridor = readSafeCellIsCorridor(cell);
       try {
         marker = cell.marker;
       } catch {
@@ -6505,7 +6537,7 @@ function computeDungeonStaticSignature(
       fog = normalizeFogState(cell.fog);
       marker = cell.marker;
       hasLantern = Boolean(cell.hasLantern);
-      isCorridor = cell.isCorridor;
+      isCorridor = readSafeCellIsCorridor(cell);
       framingMarker = readSafeCellFramingMarker(cell);
     } catch {
       continue;
@@ -6609,6 +6641,7 @@ interface StaticDungeonCache {
   dirtyFlags: Uint8Array;
   gridCells: Array<DungeonRenderCell | undefined>;
   cellLookup: PackedCellLookup | null;
+  nonGridStates: Map<number | string, number> | null;
   readonly dirtyDrawCells: DungeonRenderCell[];
   readonly canvas: HTMLCanvasElement;
   readonly canvasCtx: CanvasRenderingContext2D | null;
@@ -6641,10 +6674,18 @@ let reusableStaticBacking: ReusableStaticCanvasBacking | null = null;
  */
 const STATIC_SNAPSHOT_STRIDE = 3;
 const SCRATCH_STATIC_DRAW_CELLS: number[] = [];
+const SCRATCH_STATIC_DRAW_INDICES: number[] = [];
 const SCRATCH_STATIC_GRID_NB_CACHE: number[] = [];
 const SCRATCH_STATIC_GRID_NB_TOUCHED: number[] = [];
 const SCRATCH_STATIC_GRID_ORDER: number[] = [];
 const SCRATCH_STATIC_LOOKUP_NB_CACHE = new Map<number | string, number>();
+const SCRATCH_NONGRID_CELLS: DungeonRenderCell[] = [];
+const SCRATCH_NONGRID_META: number[] = [];
+const SCRATCH_NONGRID_DRAW_META: number[] = [];
+const SCRATCH_NONGRID_INDEX = new Map<number | string, number>();
+let activeStaticGridStates: Uint16Array | null = null;
+let activeStaticLookupIndex: Map<number | string, number> | null = null;
+let activeStaticLookupMeta: readonly number[] | null = null;
 
 function resetStaticGridNeighborCache(): void {
   for (let i = 0; i < SCRATCH_STATIC_GRID_NB_TOUCHED.length; i += 1) {
@@ -6667,16 +6708,18 @@ function preseedStaticNeighborCache(
   useGridNbCache: boolean,
   cellLookup: AnyCellLookup | null,
 ): void {
+  const normCx = cx + 0;
+  const normCy = cy + 0;
   if (safeGridCells !== null) {
     if (
-      Number.isInteger(cx) &&
-      Number.isInteger(cy) &&
-      cx >= 0 &&
-      cx < gridWidth &&
-      cy >= 0 &&
-      cy < gridHeight
+      Number.isInteger(normCx) &&
+      Number.isInteger(normCy) &&
+      normCx >= 0 &&
+      normCx < gridWidth &&
+      normCy >= 0 &&
+      normCy < gridHeight
     ) {
-      const gridIdx = cy * gridWidth + cx;
+      const gridIdx = normCy * gridWidth + normCx;
       if (readSafeGridCell(safeGridCells, gridIdx) === cell) {
         if (useGridNbCache) {
           const prev = SCRATCH_STATIC_GRID_NB_CACHE[gridIdx];
@@ -6685,13 +6728,13 @@ function preseedStaticNeighborCache(
           }
           SCRATCH_STATIC_GRID_NB_CACHE[gridIdx] = state + 1;
         } else {
-          SCRATCH_STATIC_LOOKUP_NB_CACHE.set(packCellCoord(cx, cy), state);
+          SCRATCH_STATIC_LOOKUP_NB_CACHE.set(packCellCoord(normCx, normCy), state);
         }
       }
     }
   } else if (cellLookup !== null) {
-    if (getCellFromLookup(cellLookup, cx, cy) === cell) {
-      SCRATCH_STATIC_LOOKUP_NB_CACHE.set(packCellCoord(cx, cy), state);
+    if (getCellFromLookup(cellLookup, normCx, normCy) === cell) {
+      SCRATCH_STATIC_LOOKUP_NB_CACHE.set(packCellCoord(normCx, normCy), state);
     }
   }
 }
@@ -6723,6 +6766,9 @@ function lookupNeighborState(
     }
     const gridIdx = y * gridWidth + x;
     if (useSnapshotCache) {
+      if (activeStaticGridStates !== null) {
+        return activeStaticGridStates[gridIdx] ?? 0;
+      }
       if (useGridNbCache) {
         const cached = SCRATCH_STATIC_GRID_NB_CACHE[gridIdx];
         if (cached !== undefined && cached !== 0) {
@@ -6747,6 +6793,10 @@ function lookupNeighborState(
   if (cellLookup !== null) {
     if (useSnapshotCache) {
       const key = packCellCoord(x, y);
+      if (activeStaticLookupIndex !== null && activeStaticLookupMeta !== null) {
+        const slot = activeStaticLookupIndex.get(key);
+        return slot !== undefined ? (activeStaticLookupMeta[slot * 3 + 2] ?? 0) : 0;
+      }
       const cached = SCRATCH_STATIC_LOOKUP_NB_CACHE.get(key);
       if (cached !== undefined) {
         return cached;
@@ -6767,6 +6817,10 @@ function releaseStaticDungeonCache(cache: StaticDungeonCache): void {
   if (cache.cellLookup !== null) {
     cache.cellLookup.packed.clear();
     cache.cellLookup = null;
+  }
+  if (cache.nonGridStates !== null) {
+    cache.nonGridStates.clear();
+    cache.nonGridStates = null;
   }
   cache.dirtyDrawCells.length = 0;
   cache.visibleWalkableCells.length = 0;
@@ -6844,6 +6898,10 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
         prev.cellLookup.packed.clear();
         prev.cellLookup = null;
       }
+      if (prev.nonGridStates !== null) {
+        prev.nonGridStates.clear();
+        prev.nonGridStates = null;
+      }
       prev.dirtyDrawCells.length = 0;
       prev.visibleWalkableCells.length = 0;
       prev.exploredWalkableCells.length = 0;
@@ -6920,10 +6978,18 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_CHANGED_INDICES.length = 0;
   SCRATCH_DIRTY_CLIP_XY.length = 0;
   SCRATCH_STATIC_DRAW_CELLS.length = 0;
+  SCRATCH_STATIC_DRAW_INDICES.length = 0;
   SCRATCH_STATIC_GRID_NB_CACHE.length = 0;
   SCRATCH_STATIC_GRID_NB_TOUCHED.length = 0;
   SCRATCH_STATIC_GRID_ORDER.length = 0;
   SCRATCH_STATIC_LOOKUP_NB_CACHE.clear();
+  SCRATCH_NONGRID_CELLS.length = 0;
+  SCRATCH_NONGRID_META.length = 0;
+  SCRATCH_NONGRID_DRAW_META.length = 0;
+  SCRATCH_NONGRID_INDEX.clear();
+  activeStaticGridStates = null;
+  activeStaticLookupIndex = null;
+  activeStaticLookupMeta = null;
   SCRATCH_STELE_MIST_EMITTERS.length = 0;
   SCRATCH_STELE_MIST_WISPS.length = 0;
   SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
@@ -8629,24 +8695,47 @@ function renderStaticTilesToContext(
   deferOverlayFloorSeals = false,
   singleTilePreClipped = false,
   cellsToDrawLen?: number,
+  preSnappedStates: Uint16Array | null = null,
+  preSnappedDrawIndices: readonly number[] | null = null,
+  preSnappedFlatDrawCells: readonly number[] | null = null,
+  preSnappedLookupIndex: Map<number | string, number> | null = null,
+  preSnappedLookupMeta: readonly number[] | null = null,
 ): void {
-  const cellsLen =
-    cellsToDrawLen !== undefined ? cellsToDrawLen : readSafeCellListLength(cellsToDraw);
+  const safeGridCells = hasSafeGridCells(gridCells, gridWidth, gridHeight) ? gridCells : null;
+  const hasPreSnappedGrid =
+    preSnappedStates !== null &&
+    preSnappedDrawIndices !== null &&
+    safeGridCells !== null &&
+    preSnappedStates.length >= gridWidth * gridHeight;
+  const hasPreSnappedNonGrid =
+    !hasPreSnappedGrid &&
+    preSnappedFlatDrawCells !== null &&
+    preSnappedLookupIndex !== null &&
+    preSnappedLookupMeta !== null &&
+    cellLookup !== null;
+  const cellsLen = hasPreSnappedGrid
+    ? preSnappedDrawIndices.length
+    : hasPreSnappedNonGrid
+      ? Math.trunc(preSnappedFlatDrawCells.length / STATIC_SNAPSHOT_STRIDE)
+      : cellsToDrawLen !== undefined
+        ? cellsToDrawLen
+        : readSafeCellListLength(cellsToDraw);
   if (cellsLen === 0) {
     return;
   }
-  const safeGridCells = hasSafeGridCells(gridCells, gridWidth, gridHeight) ? gridCells : null;
   const useGridNbCache =
     safeGridCells !== null && gridWidth * gridHeight <= MAX_CACHED_GRID_CELLS;
   const useLookupNbCache =
     cellLookup !== null || (safeGridCells !== null && !useGridNbCache);
 
   SCRATCH_STATIC_DRAW_CELLS.length = 0;
-  if (SCRATCH_STATIC_GRID_NB_TOUCHED.length > 0) {
-    resetStaticGridNeighborCache();
-  }
-  if (useLookupNbCache) {
-    SCRATCH_STATIC_LOOKUP_NB_CACHE.clear();
+  if (!hasPreSnappedGrid && !hasPreSnappedNonGrid) {
+    if (SCRATCH_STATIC_GRID_NB_TOUCHED.length > 0) {
+      resetStaticGridNeighborCache();
+    }
+    if (useLookupNbCache) {
+      SCRATCH_STATIC_LOOKUP_NB_CACHE.clear();
+    }
   }
 
   // Pass 1: Render static terrain & explored sconces (hidden tiles already backed by floor abyssBg).
@@ -8660,88 +8749,162 @@ function renderStaticTilesToContext(
   try {
     // Step 0: Single-read TOCTOU-safe snapshot of cellsToDraw into SCRATCH_STATIC_DRAW_CELLS
     //         and exact-ref neighbor cache pre-seeding (strictly <= 1 read per cell across all passes).
-    for (let i = 0; i < cellsLen; i += 1) {
-      let cell: DungeonRenderCell | undefined;
-      let cx = Number.NaN;
-      let cy = Number.NaN;
-      let walkable = false;
-      let fog: FogState = 'hidden';
-      let marker: RoomMarker = 'none';
-      let hasLantern = false;
-      let isCorridor: boolean | undefined;
-      let framingMarker: FramedSpecialRoomMarker | undefined;
-      try {
-        const raw = cellsToDraw[i];
-        if (raw === undefined || raw === null || typeof raw !== 'object') {
+    //         When caller forwards already-snapshotted grid or non-grid states, reuse them directly
+    //         with 0 live property re-reads so baked pixels never diverge from cache state arrays.
+    if (hasPreSnappedGrid) {
+      activeStaticGridStates = preSnappedStates;
+      const totalGrid = gridWidth * gridHeight;
+      for (let i = 0; i < preSnappedDrawIndices.length; i += 1) {
+        const idx = preSnappedDrawIndices[i];
+        if (idx === undefined || idx < 0 || idx >= totalGrid) {
           continue;
         }
-        cell = raw;
-        cx = raw.x;
-        cy = raw.y;
-        fog = normalizeFogState(raw.fog);
-        if (fog !== 'hidden') {
-          walkable = Boolean(raw.walkable);
-          marker = raw.marker;
-          hasLantern = Boolean(raw.hasLantern);
-          isCorridor = raw.isCorridor;
-          framingMarker = readSafeCellFramingMarker(raw);
+        const state = preSnappedStates[idx];
+        if (
+          state === undefined ||
+          (state & CELL_STATE_PRESENT) === 0 ||
+          (state & CELL_STATE_FOG_MASK) === 0
+        ) {
+          continue;
         }
-      } catch {
-        continue;
+        const cy = Math.trunc(idx / gridWidth);
+        const cx = idx - cy * gridWidth;
+        const tx = drawOriginX + cx * tileSize;
+        const ty = drawOriginY + cy * tileSize;
+        if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+          continue;
+        }
+        SCRATCH_STATIC_DRAW_CELLS.push(cx, cy, state);
       }
-      if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
-        continue;
+    } else if (hasPreSnappedNonGrid) {
+      activeStaticLookupIndex = preSnappedLookupIndex;
+      activeStaticLookupMeta = preSnappedLookupMeta;
+      for (let i = 0; i + 2 < preSnappedFlatDrawCells.length; i += STATIC_SNAPSHOT_STRIDE) {
+        const cx = preSnappedFlatDrawCells[i];
+        const cy = preSnappedFlatDrawCells[i + 1];
+        const state = preSnappedFlatDrawCells[i + 2];
+        if (
+          cx === undefined ||
+          cy === undefined ||
+          state === undefined ||
+          !Number.isFinite(cx) ||
+          !Number.isFinite(cy) ||
+          (state & CELL_STATE_PRESENT) === 0 ||
+          (state & CELL_STATE_FOG_MASK) === 0
+        ) {
+          continue;
+        }
+        const tx = drawOriginX + cx * tileSize;
+        const ty = drawOriginY + cy * tileSize;
+        if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+          continue;
+        }
+        SCRATCH_STATIC_DRAW_CELLS.push(cx, cy, state);
       }
-      if (fog === 'hidden') {
+    } else {
+      for (let i = 0; i < cellsLen; i += 1) {
+        let cell: DungeonRenderCell | undefined;
+        let cx = Number.NaN;
+        let cy = Number.NaN;
+        let walkable = false;
+        let fog: FogState = 'hidden';
+        let marker: RoomMarker = 'none';
+        let hasLantern = false;
+        let isCorridor: boolean | undefined;
+        let framingMarker: FramedSpecialRoomMarker | undefined;
+        try {
+          const raw = cellsToDraw[i];
+          if (raw === undefined || raw === null || typeof raw !== 'object') {
+            continue;
+          }
+          cell = raw;
+          cx = raw.x;
+          cy = raw.y;
+        } catch {
+          continue;
+        }
+        if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+          continue;
+        }
+        let coreReadOk = false;
+        try {
+          fog = normalizeFogState(cell.fog);
+          if (fog !== 'hidden') {
+            walkable = Boolean(cell.walkable);
+            marker = cell.marker;
+            hasLantern = Boolean(cell.hasLantern);
+          }
+          coreReadOk = true;
+        } catch {
+          coreReadOk = false;
+        }
+        if (!coreReadOk) {
+          preseedStaticNeighborCache(
+            cx,
+            cy,
+            cell,
+            0,
+            safeGridCells,
+            gridWidth,
+            gridHeight,
+            useGridNbCache,
+            cellLookup,
+          );
+          continue;
+        }
+        if (fog === 'hidden') {
+          preseedStaticNeighborCache(
+            cx,
+            cy,
+            cell,
+            CELL_STATE_PRESENT,
+            safeGridCells,
+            gridWidth,
+            gridHeight,
+            useGridNbCache,
+            cellLookup,
+          );
+          continue;
+        }
+        isCorridor = readSafeCellIsCorridor(cell);
+        framingMarker = readSafeCellFramingMarker(cell);
+        const deferSeal = shouldDeferFloodedFloorSealFromFields(
+          walkable,
+          fog,
+          marker,
+          cx,
+          cy,
+          corrodeTideMask,
+          gridWidth,
+          gridHeight,
+        );
+        const state = packCellStateFromFields(
+          walkable,
+          fog,
+          marker,
+          hasLantern,
+          isCorridor,
+          framingMarker,
+          deferSeal,
+        );
         preseedStaticNeighborCache(
           cx,
           cy,
           cell,
-          CELL_STATE_PRESENT,
+          state,
           safeGridCells,
           gridWidth,
           gridHeight,
           useGridNbCache,
           cellLookup,
         );
-        continue;
+        const tx = drawOriginX + cx * tileSize;
+        const ty = drawOriginY + cy * tileSize;
+        if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
+          continue;
+        }
+        SCRATCH_STATIC_DRAW_CELLS.push(cx, cy, state);
       }
-      const deferSeal = shouldDeferFloodedFloorSealFromFields(
-        walkable,
-        fog,
-        marker,
-        cx,
-        cy,
-        corrodeTideMask,
-        gridWidth,
-        gridHeight,
-      );
-      const state = packCellStateFromFields(
-        walkable,
-        fog,
-        marker,
-        hasLantern,
-        isCorridor,
-        framingMarker,
-        deferSeal,
-      );
-      preseedStaticNeighborCache(
-        cx,
-        cy,
-        cell,
-        state,
-        safeGridCells,
-        gridWidth,
-        gridHeight,
-        useGridNbCache,
-        cellLookup,
-      );
-      const tx = drawOriginX + cx * tileSize;
-      const ty = drawOriginY + cy * tileSize;
-      if (!hasSafeFiniteTileRect(tx, ty, tileSize)) {
-        continue;
-      }
-      SCRATCH_STATIC_DRAW_CELLS.push(cx, cy, state);
     }
 
     const snapLen = SCRATCH_STATIC_DRAW_CELLS.length;
@@ -8968,6 +9131,9 @@ function renderStaticTilesToContext(
       }
     }
   } finally {
+    activeStaticGridStates = null;
+    activeStaticLookupIndex = null;
+    activeStaticLookupMeta = null;
     SCRATCH_STATIC_DRAW_CELLS.length = 0;
     if (SCRATCH_STATIC_GRID_NB_TOUCHED.length > 0) {
       resetStaticGridNeighborCache();
@@ -9052,6 +9218,7 @@ function tryIncrementalStaticPatch(
 
   const dirtyDrawCells = prevCache.dirtyDrawCells;
   dirtyDrawCells.length = 0;
+  SCRATCH_STATIC_DRAW_INDICES.length = 0;
   SCRATCH_CHANGED_INDICES.length = 0;
   SCRATCH_DIRTY_CLIP_XY.length = 0;
 
@@ -9091,24 +9258,20 @@ function tryIncrementalStaticPatch(
         const inLightY = ty + tileSize + lightCullMargin > 0 && ty - lightCullMargin < bufH;
 
         for (let gx = minLightGx; gx <= maxLightGx; gx += 1) {
-          const cell = gridCells[rowOffset + gx];
+          const idx = rowOffset + gx;
+          const cell = gridCells[idx];
           if (cell === undefined || cell === null) {
             continue;
           }
-          let fog: FogState = 'hidden';
-          let walkable = false;
-          let hasLantern = false;
-          let marker: RoomMarker = 'none';
-          try {
-            fog = normalizeFogState(cell.fog);
-            if (fog !== 'hidden') {
-              walkable = Boolean(cell.walkable);
-              hasLantern = Boolean(cell.hasLantern);
-              marker = cell.marker;
-            }
-          } catch {
+          const state = prevStates[idx] ?? 0;
+          if ((state & CELL_STATE_PRESENT) === 0) {
             continue;
           }
+          const fogCode = (state & CELL_STATE_FOG_MASK) >> 1;
+          const fog: FogState = fogCode === 2 ? 'visible' : fogCode === 1 ? 'explored' : 'hidden';
+          const walkable = (state & CELL_STATE_WALKABLE_MASK) !== 0;
+          const hasLantern = (state & CELL_STATE_LANTERN_MASK) !== 0;
+          const marker = decodeMarkerFromState(state);
           const tx = effDrawOriginX + gx * tileSize;
           const inBuffer = inBufY && tx + tileSize > 0 && tx < bufW;
           if (inBuffer) {
@@ -9128,6 +9291,7 @@ function tryIncrementalStaticPatch(
                 if (visY1 > dirtyMaxY) dirtyMaxY = visY1;
                 SCRATCH_DIRTY_CLIP_XY.push(tx, ty);
                 dirtyDrawCells.push(cell);
+                SCRATCH_STATIC_DRAW_INDICES.push(idx);
               }
             }
             if (fog === 'visible') {
@@ -9259,6 +9423,9 @@ function tryIncrementalStaticPatch(
               corrodeTideMask,
               deferOverlayFloorSeals,
               didApplyDirtyClip && dirtyClipCount === 1 && dirtyDrawCells.length === 1,
+              undefined,
+              prevStates,
+              SCRATCH_STATIC_DRAW_INDICES,
             );
           }
         } finally {
@@ -9333,7 +9500,7 @@ function tryIncrementalStaticPatch(
         fog = normalizeFogState(raw.fog);
         marker = raw.marker;
         hasLantern = Boolean(raw.hasLantern);
-        isCorridor = raw.isCorridor;
+        isCorridor = readSafeCellIsCorridor(raw);
         framingMarker = readSafeCellFramingMarker(raw);
       } catch {
         continue;
@@ -10014,6 +10181,7 @@ function tryIncrementalStaticPatch(
           SCRATCH_DIRTY_CLIP_XY.push(tx, ty);
           if (isNowNonHidden) {
             dirtyDrawCells.push(cell);
+            SCRATCH_STATIC_DRAW_INDICES.push(idx);
           }
         }
       }
@@ -10111,6 +10279,9 @@ function tryIncrementalStaticPatch(
             corrodeTideMask,
             deferOverlayFloorSeals,
             didApplyDirtyClip && dirtyClipCount === 1 && dirtyDrawCells.length === 1,
+            undefined,
+            nextStates,
+            SCRATCH_STATIC_DRAW_INDICES,
           );
         }
       } finally {
@@ -10142,6 +10313,7 @@ function tryIncrementalStaticPatch(
     return 'patched';
   } finally {
     dirtyDrawCells.length = 0;
+    SCRATCH_STATIC_DRAW_INDICES.length = 0;
     SCRATCH_CHANGED_INDICES.length = 0;
     SCRATCH_DIRTY_CLIP_XY.length = 0;
   }
@@ -13896,16 +14068,27 @@ function collectRenderCourtyardHearths(
   viewportWidth: number,
   viewportHeight: number,
   cellLookup: AnyCellLookup | null = null,
+  preSnappedGridStates: Uint16Array | null = null,
+  preSnappedNonGridStates: ReadonlyMap<number | string, number> | null = null,
+  preSnappedLookupIndex: Map<number | string, number> | null = null,
+  preSnappedLookupMeta: readonly number[] | null = null,
 ): void {
   SCRATCH_RENDER_COURTYARD_HEARTHS.length = 0;
   SCRATCH_ACTIVE_HEARTH_LIGHTS.length = 0;
+  let isArrayHearths = false;
+  try {
+    isArrayHearths = Array.isArray(rawHearths);
+  } catch {
+    isArrayHearths = false;
+  }
+  if (!isArrayHearths || rawHearths === undefined || rawHearths === null) {
+    return;
+  }
   const rawHearthsLen = readSafeCellListLength(rawHearths);
   const allCellsLen = readSafeCellListLength(allCells);
   if (
-    rawHearths === undefined ||
-    rawHearths === null ||
     rawHearthsLen === 0 ||
-    rawHearthsLen > 0xffffffff ||
+    rawHearthsLen > MAX_COURTYARD_HEARTH_INPUT ||
     allCells === null ||
     allCells === undefined ||
     allCellsLen === 0
@@ -14044,45 +14227,82 @@ function collectRenderCourtyardHearths(
       continue;
     }
 
-    let cell: DungeonRenderCell | undefined;
-    if (safeGridCells !== null) {
-      if (gx >= 0 && gx < gridWidth && gy >= 0 && gy < gridHeight) {
-        cell = readSafeGridCell(safeGridCells, gy * gridWidth + gx);
-      }
-    } else if (cellLookup !== null) {
-      cell = getCellFromLookup(cellLookup, gx, gy);
-    } else {
-      for (let j = allCellsLen - 1; j >= 0; j -= 1) {
-        try {
-          const candidate = allCells[j];
-          if (
-            candidate !== undefined &&
-            candidate !== null &&
-            typeof candidate === 'object' &&
-            candidate.x === gx &&
-            candidate.y === gy
-          ) {
-            cell = candidate;
-            break;
-          }
-        } catch {
-          continue;
-        }
-      }
-    }
-
     let cellWalkable = false;
     let cellFog: FogState | null = null;
-    if (cell !== undefined && cell !== null && typeof cell === 'object') {
-      try {
-        cellWalkable = Boolean(cell.walkable);
-        const f: unknown = cell.fog;
-        if (f === 'visible' || f === 'explored') {
-          cellFog = f;
+    if (
+      preSnappedGridStates !== null &&
+      safeGridCells !== null &&
+      preSnappedGridStates.length >= gridWidth * gridHeight
+    ) {
+      if (gx >= 0 && gx < gridWidth && gy >= 0 && gy < gridHeight) {
+        const snappedState = preSnappedGridStates[gy * gridWidth + gx] ?? 0;
+        if ((snappedState & CELL_STATE_PRESENT) !== 0) {
+          cellWalkable = (snappedState & CELL_STATE_WALKABLE_MASK) !== 0;
+          const snappedFog = decodeFogFromState(snappedState);
+          if (snappedFog === 'visible' || snappedFog === 'explored') {
+            cellFog = snappedFog;
+          }
         }
-      } catch {
-        cellWalkable = false;
-        cellFog = null;
+      }
+    } else if (preSnappedNonGridStates !== null) {
+      const snappedState = preSnappedNonGridStates.get(packCellCoord(gx, gy));
+      if (snappedState !== undefined && (snappedState & CELL_STATE_PRESENT) !== 0) {
+        cellWalkable = (snappedState & CELL_STATE_WALKABLE_MASK) !== 0;
+        const snappedFog = decodeFogFromState(snappedState);
+        if (snappedFog === 'visible' || snappedFog === 'explored') {
+          cellFog = snappedFog;
+        }
+      }
+    } else if (preSnappedLookupIndex !== null && preSnappedLookupMeta !== null) {
+      const slotIdx = preSnappedLookupIndex.get(packCellCoord(gx, gy));
+      if (slotIdx !== undefined) {
+        const snappedState = preSnappedLookupMeta[slotIdx * STATIC_SNAPSHOT_STRIDE + 2] ?? 0;
+        if ((snappedState & CELL_STATE_PRESENT) !== 0) {
+          cellWalkable = (snappedState & CELL_STATE_WALKABLE_MASK) !== 0;
+          const snappedFog = decodeFogFromState(snappedState);
+          if (snappedFog === 'visible' || snappedFog === 'explored') {
+            cellFog = snappedFog;
+          }
+        }
+      }
+    } else {
+      let cell: DungeonRenderCell | undefined;
+      if (safeGridCells !== null) {
+        if (gx >= 0 && gx < gridWidth && gy >= 0 && gy < gridHeight) {
+          cell = readSafeGridCell(safeGridCells, gy * gridWidth + gx);
+        }
+      } else if (cellLookup !== null) {
+        cell = getCellFromLookup(cellLookup, gx, gy);
+      } else {
+        for (let j = allCellsLen - 1; j >= 0; j -= 1) {
+          try {
+            const candidate = allCells[j];
+            if (
+              candidate !== undefined &&
+              candidate !== null &&
+              typeof candidate === 'object' &&
+              candidate.x === gx &&
+              candidate.y === gy
+            ) {
+              cell = candidate;
+              break;
+            }
+          } catch {
+            continue;
+          }
+        }
+      }
+      if (cell !== undefined && cell !== null && typeof cell === 'object') {
+        try {
+          cellWalkable = Boolean(cell.walkable);
+          const f: unknown = cell.fog;
+          if (f === 'visible' || f === 'explored') {
+            cellFog = f;
+          }
+        } catch {
+          cellWalkable = false;
+          cellFog = null;
+        }
       }
     }
     if (!cellWalkable || cellFog === null) {
@@ -14103,10 +14323,10 @@ function collectRenderCourtyardHearths(
     const existingLight = findCourtyardHearthByCoord(SCRATCH_ACTIVE_HEARTH_LIGHTS, gx, gy);
     let slot = existingRender ?? existingLight;
     if (slot === undefined) {
-      slot =
-        poolCursor < MAX_COURTYARD_HEARTH_POOL
-          ? SCRATCH_COURTYARD_HEARTH_POOL[poolCursor]
-          : undefined;
+      if (poolCursor >= MAX_COURTYARD_HEARTH_POOL) {
+        continue;
+      }
+      slot = SCRATCH_COURTYARD_HEARTH_POOL[poolCursor];
       if (slot === undefined) {
         slot = {
           x: 0,
@@ -14116,9 +14336,7 @@ function collectRenderCourtyardHearths(
           lightRadius: 0,
           phaseIndex: 0,
         };
-        if (poolCursor < MAX_COURTYARD_HEARTH_POOL) {
-          SCRATCH_COURTYARD_HEARTH_POOL.push(slot);
-        }
+        SCRATCH_COURTYARD_HEARTH_POOL.push(slot);
       }
       poolCursor += 1;
     }
@@ -20807,6 +21025,7 @@ function drawCourtyardHearthGlowOverlayInternal(
   viewportHeight: number | undefined,
   activeLanternCells: ReadonlyArray<DungeonRenderCell> | undefined,
   fromViewport: boolean,
+  trustVisibleSnapshot = false,
 ): void {
   let hasRequiredCtx = false;
   try {
@@ -20919,6 +21138,7 @@ function drawCourtyardHearthGlowOverlayInternal(
 
   try {
     const needsVisibleDedup = !fromViewport && visibleLen > 0;
+    const checkVisibleFields = !needsVisibleDedup && !trustVisibleSnapshot;
     const effectiveCells: ReadonlyArray<DungeonRenderCell> = needsVisibleDedup
       ? SCRATCH_COURTYARD_DEDUP_CELLS
       : visibleWalkableCells;
@@ -20945,7 +21165,7 @@ function drawCourtyardHearthGlowOverlayInternal(
           cell === undefined ||
           cell === null ||
           typeof cell !== 'object' ||
-          (!needsVisibleDedup && (!cell.walkable || cell.fog !== 'visible'))
+          (checkVisibleFields && (!cell.walkable || cell.fog !== 'visible'))
         ) {
           continue;
         }
@@ -21042,8 +21262,7 @@ function drawCourtyardHearthGlowOverlayInternal(
             sconce === null ||
             typeof sconce !== 'object' ||
             sconce.walkable !== false ||
-            sconce.hasLantern !== true ||
-            sconce.fog !== 'visible'
+            (!trustVisibleSnapshot && (sconce.hasLantern !== true || sconce.fog !== 'visible'))
           ) {
             continue;
           }
@@ -21102,8 +21321,7 @@ function drawCourtyardHearthGlowOverlayInternal(
                 candidate === undefined ||
                 candidate === null ||
                 typeof candidate !== 'object' ||
-                !candidate.walkable ||
-                candidate.fog !== 'visible'
+                (checkVisibleFields && (!candidate.walkable || candidate.fog !== 'visible'))
               ) {
                 continue;
               }
@@ -21206,8 +21424,7 @@ function drawCourtyardHearthGlowOverlayInternal(
               cell === undefined ||
               cell === null ||
               typeof cell !== 'object' ||
-              !cell.walkable ||
-              cell.fog !== 'visible'
+              (checkVisibleFields && (!cell.walkable || cell.fog !== 'visible'))
             ) {
               continue;
             }
@@ -21262,7 +21479,7 @@ function drawCourtyardHearthGlowOverlayInternal(
           cell === undefined ||
           cell === null ||
           typeof cell !== 'object' ||
-          (!needsVisibleDedup && (!cell.walkable || cell.fog !== 'visible')) ||
+          (checkVisibleFields && (!cell.walkable || cell.fog !== 'visible')) ||
           cell.isCorridor === true ||
           cell.hasLantern === true
         ) {
@@ -21448,8 +21665,7 @@ function drawCourtyardHearthGlowOverlayInternal(
               cell === undefined ||
               cell === null ||
               typeof cell !== 'object' ||
-              !cell.walkable ||
-              cell.fog !== 'visible'
+              (checkVisibleFields && (!cell.walkable || cell.fog !== 'visible'))
             ) {
               continue;
             }
@@ -21658,6 +21874,7 @@ function drawCourtyardLanternMotesOverlayInternal(
   viewportHeight: number | undefined,
   activeLanternCells: readonly DungeonRenderCell[] | undefined,
   fromViewport: boolean,
+  trustVisibleSnapshot = false,
 ): void {
   let hasRequiredCtx = false;
   try {
@@ -21772,6 +21989,7 @@ function drawCourtyardLanternMotesOverlayInternal(
 
   try {
     const needsVisibleDedup = !fromViewport && visLen > 0;
+    const checkVisibleFields = !needsVisibleDedup && !trustVisibleSnapshot;
     const effectiveCells: ReadonlyArray<DungeonRenderCell> = needsVisibleDedup
       ? SCRATCH_COURTYARD_DEDUP_CELLS
       : visibleWalkableCells;
@@ -21796,7 +22014,7 @@ function drawCourtyardLanternMotesOverlayInternal(
           cell === undefined ||
           cell === null ||
           typeof cell !== 'object' ||
-          (!needsVisibleDedup && (!cell.walkable || cell.fog !== 'visible'))
+          (checkVisibleFields && (!cell.walkable || cell.fog !== 'visible'))
         ) {
           continue;
         }
@@ -21903,8 +22121,7 @@ function drawCourtyardLanternMotesOverlayInternal(
             sconce === undefined ||
             sconce === null ||
             typeof sconce !== 'object' ||
-            sconce.hasLantern !== true ||
-            sconce.fog !== 'visible'
+            (!trustVisibleSnapshot && (sconce.hasLantern !== true || sconce.fog !== 'visible'))
           ) {
             continue;
           }
@@ -21987,8 +22204,7 @@ function drawCourtyardLanternMotesOverlayInternal(
                 candidate === undefined ||
                 candidate === null ||
                 typeof candidate !== 'object' ||
-                !candidate.walkable ||
-                candidate.fog !== 'visible'
+                (checkVisibleFields && (!candidate.walkable || candidate.fog !== 'visible'))
               ) {
                 continue;
               }
@@ -22108,8 +22324,7 @@ function drawCourtyardLanternMotesOverlayInternal(
                 cell === undefined ||
                 cell === null ||
                 typeof cell !== 'object' ||
-                !cell.walkable ||
-                cell.fog !== 'visible'
+                (checkVisibleFields && (!cell.walkable || cell.fog !== 'visible'))
               ) {
                 continue;
               }
@@ -22174,7 +22389,7 @@ function drawCourtyardLanternMotesOverlayInternal(
           cell === undefined ||
           cell === null ||
           typeof cell !== 'object' ||
-          (!needsVisibleDedup && (!cell.walkable || cell.fog !== 'visible')) ||
+          (checkVisibleFields && (!cell.walkable || cell.fog !== 'visible')) ||
           cell.hasLantern === true
         ) {
           continue;
@@ -22458,8 +22673,7 @@ function drawCourtyardLanternMotesOverlayInternal(
               cell === undefined ||
               cell === null ||
               typeof cell !== 'object' ||
-              !cell.walkable ||
-              cell.fog !== 'visible'
+              (checkVisibleFields && (!cell.walkable || cell.fog !== 'visible'))
             ) {
               continue;
             }
@@ -22612,152 +22826,187 @@ function drawLightPoolsForClip(
 ): void {
   if (cells.length === 0) return;
   const safeT = normalizeTime(t);
-  const prevCompositeOp = ctx.globalCompositeOperation;
-  ctx.save();
+  const canClip = typeof ctx.rect === 'function' && typeof ctx.clip === 'function';
+  SCRATCH_BEACON_CLIP_CELLS.length = 0;
   try {
-    if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
-      ctx.beginPath();
-      let hasRun = false;
-      let runY = 0;
-      let runStartX = 0;
-      let runEndX = 0;
-      for (let i = 0; i < cells.length; i += 1) {
+    let hasRun = false;
+    let runY = 0;
+    let runStartX = 0;
+    let runEndX = 0;
+    for (let i = 0; i < cells.length; i += 1) {
+      let cx = Number.NaN;
+      let cy = Number.NaN;
+      try {
         const cell = cells[i];
         if (cell === undefined || cell === null || typeof cell !== 'object') {
           continue;
         }
-        let cx = Number.NaN;
-        let cy = Number.NaN;
+        cx = cell.x;
+        cy = cell.y;
+      } catch {
+        continue;
+      }
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+        continue;
+      }
+      const cellRx = originX + cx * tileSize;
+      const cellRy = originY + cy * tileSize;
+      if (!Number.isFinite(cellRx) || !Number.isFinite(cellRy)) {
+        continue;
+      }
+      if (hasRun && cy === runY && cx === runEndX) {
+        runEndX = cx + 1;
+      } else {
+        if (hasRun) {
+          const rx = originX + runStartX * tileSize;
+          const ry = originY + runY * tileSize;
+          const rw = (runEndX - runStartX) * tileSize;
+          if (Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rw) && rw > 0) {
+            SCRATCH_BEACON_CLIP_CELLS.push(rx, ry, rw);
+          }
+        }
+        hasRun = true;
+        runY = cy;
+        runStartX = cx;
+        runEndX = cx + 1;
+      }
+    }
+    if (hasRun) {
+      const rx = originX + runStartX * tileSize;
+      const ry = originY + runY * tileSize;
+      const rw = (runEndX - runStartX) * tileSize;
+      if (Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rw) && rw > 0) {
+        SCRATCH_BEACON_CLIP_CELLS.push(rx, ry, rw);
+      }
+    }
+
+    const emittedClipRects = SCRATCH_BEACON_CLIP_CELLS.length / 3;
+    if (emittedClipRects === 0) {
+      return;
+    }
+
+    const prevCompositeOp = ctx.globalCompositeOperation;
+    ctx.save();
+    try {
+      if (canClip) {
+        ctx.beginPath();
+        for (let i = 0; i + 2 < SCRATCH_BEACON_CLIP_CELLS.length; i += 3) {
+          const rx = SCRATCH_BEACON_CLIP_CELLS[i];
+          const ry = SCRATCH_BEACON_CLIP_CELLS[i + 1];
+          const rw = SCRATCH_BEACON_CLIP_CELLS[i + 2];
+          if (rx !== undefined && ry !== undefined && rw !== undefined) {
+            ctx.rect(rx, ry, rw, tileSize);
+          }
+        }
+        ctx.clip();
+      }
+      ctx.globalCompositeOperation = 'lighter';
+      const isWalkableClipPass = intensityScale >= 0.99;
+
+      for (let i = 0; i < activeLanternCells.length; i += 1) {
+        let lx = Number.NaN;
+        let ly = Number.NaN;
+        let lWalkable = false;
+        let lMarker: RoomMarker = 'none';
         try {
-          cx = cell.x;
-          cy = cell.y;
+          const lanternCell = activeLanternCells[i];
+          if (lanternCell === undefined || lanternCell === null || typeof lanternCell !== 'object') {
+            continue;
+          }
+          lx = lanternCell.x;
+          ly = lanternCell.y;
+          lWalkable = Boolean(lanternCell.walkable);
+          lMarker = lanternCell.marker;
         } catch {
           continue;
         }
-        if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+        if (!Number.isFinite(lx) || !Number.isFinite(ly)) continue;
+        const tx = originX + lx * tileSize;
+        const ty = originY + ly * tileSize;
+        if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+        const anchor = getLanternAnchor(
+          lWalkable,
+          tx,
+          ty,
+          tileSize,
+          hasKnownRoomMarkerStyle(lMarker),
+        );
+        const phase = getVisualPhase('lantern', lx, ly);
+        const breath = Math.sin(safeT * 2.4 + phase);
+        const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
+        const isWallSconce = !lWalkable;
+        const poolCy =
+          isWallSconce && isWalkableClipPass ? anchor.y + tileSize * 0.24 : anchor.y;
+        const basePeakAlpha = isWallSconce ? 0.182 : 0.165;
+        const peakAlpha = (basePeakAlpha + 0.024 * breath) * intensityScale;
+        drawLanternLightPool(ctx, anchor.x, poolCy, radius, peakAlpha);
+      }
+
+      for (let i = 0; i < visiblePatrolLanterns.length; i += 1) {
+        const lantern = visiblePatrolLanterns[i];
+        if (lantern === undefined) {
           continue;
         }
-        const cellRx = originX + cx * tileSize;
-        const cellRy = originY + cy * tileSize;
-        if (!Number.isFinite(cellRx) || !Number.isFinite(cellRy)) {
+        const lcx = originX + lantern.renderX * tileSize;
+        const lcy = originY + lantern.renderY * tileSize;
+        if (!Number.isFinite(lcx) || !Number.isFinite(lcy)) continue;
+        const breath = Math.sin(safeT * 2.4 + lantern.phaseIndex * 1.9);
+        const radius = tileSize * (lantern.lightRadius * 0.72) * (0.96 + 0.04 * breath);
+        const peakAlpha = (0.155 + 0.024 * breath) * intensityScale;
+        drawLanternLightPool(ctx, lcx, lcy, radius, peakAlpha);
+      }
+
+      for (let i = 0; i < litSteleBraziers.length; i += 1) {
+        const brazier = litSteleBraziers[i];
+        if (brazier === undefined) {
           continue;
         }
-        if (hasRun && cy === runY && cx === runEndX) {
-          runEndX = cx + 1;
-        } else {
-          if (hasRun) {
-            const rx = originX + runStartX * tileSize;
-            const ry = originY + runY * tileSize;
-            const rw = (runEndX - runStartX) * tileSize;
-            if (Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rw)) {
-              ctx.rect(rx, ry, rw, tileSize);
-            }
-          }
-          hasRun = true;
-          runY = cy;
-          runStartX = cx;
-          runEndX = cx + 1;
+        const bcx = originX + (brazier.x + 0.5) * tileSize;
+        const bcy = originY + (brazier.y + 0.5) * tileSize;
+        if (!Number.isFinite(bcx) || !Number.isFinite(bcy)) continue;
+        const breath = Math.sin(safeT * 2.4 + brazier.phaseIndex * 1.73);
+        const radius = tileSize * (brazier.lightRadius * 0.72) * (0.96 + 0.04 * breath);
+        const peakAlpha = (0.175 + 0.024 * breath) * intensityScale;
+        drawLanternLightPool(ctx, bcx, bcy, radius, peakAlpha);
+      }
+
+      for (let i = 0; i < activeCourtyardHearths.length; i += 1) {
+        const hearth = activeCourtyardHearths[i];
+        if (hearth === undefined) {
+          continue;
+        }
+        const hcx = originX + (hearth.x + 0.5) * tileSize;
+        const hcy = originY + (hearth.y + 0.5) * tileSize;
+        if (!Number.isFinite(hcx) || !Number.isFinite(hcy)) continue;
+        if (hearth.state === 'kindled') {
+          const breath = Math.sin(safeT * 2.2 + hearth.phaseIndex * 1.61);
+          const radius = tileSize * (hearth.lightRadius * 0.72) * (0.96 + 0.04 * breath);
+          const peakAlpha = (0.168 + 0.022 * breath) * intensityScale;
+          drawLanternLightPool(ctx, hcx, hcy, radius, peakAlpha);
+        } else if (hearth.state === 'embers') {
+          const breath = Math.sin(safeT * 1.45 + hearth.phaseIndex * 1.97);
+          const radius = tileSize * (hearth.lightRadius * 0.72) * (0.97 + 0.03 * breath);
+          const peakAlpha = (0.115 + 0.012 * breath) * intensityScale;
+          drawLanternLightPool(ctx, hcx, hcy, radius, peakAlpha);
         }
       }
-      if (hasRun) {
-        const rx = originX + runStartX * tileSize;
-        const ry = originY + runY * tileSize;
-        const rw = (runEndX - runStartX) * tileSize;
-        if (Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rw)) {
-          ctx.rect(rx, ry, rw, tileSize);
+
+      if (showPlayerLight && Number.isFinite(playerCx) && Number.isFinite(playerCy)) {
+        const playerBreath = Math.sin(safeT * 2.4);
+        const playerLightR =
+          tileSize * (TILE_METRICS.lanternRadiusTiles * 1.04) * (0.96 + 0.04 * playerBreath);
+        if (Number.isFinite(playerLightR)) {
+          const playerPeakAlpha = (0.185 + 0.024 * playerBreath) * intensityScale;
+          drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
         }
       }
-      ctx.clip();
-    }
-    ctx.globalCompositeOperation = 'lighter';
-    const isWalkableClipPass = intensityScale >= 0.99;
-
-    for (let i = 0; i < activeLanternCells.length; i += 1) {
-      const lanternCell = activeLanternCells[i];
-      if (lanternCell === undefined || lanternCell === null) continue;
-      const tx = originX + lanternCell.x * tileSize;
-      const ty = originY + lanternCell.y * tileSize;
-      if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
-      const anchor = getLanternAnchor(
-        lanternCell.walkable,
-        tx,
-        ty,
-        tileSize,
-        hasKnownRoomMarkerStyle(lanternCell.marker),
-      );
-      const phase = getVisualPhase('lantern', lanternCell.x, lanternCell.y);
-      const breath = Math.sin(safeT * 2.4 + phase);
-      const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
-      const isWallSconce = !lanternCell.walkable;
-      const poolCy =
-        isWallSconce && isWalkableClipPass ? anchor.y + tileSize * 0.24 : anchor.y;
-      const basePeakAlpha = isWallSconce ? 0.182 : 0.165;
-      const peakAlpha = (basePeakAlpha + 0.024 * breath) * intensityScale;
-      drawLanternLightPool(ctx, anchor.x, poolCy, radius, peakAlpha);
-    }
-
-    for (let i = 0; i < visiblePatrolLanterns.length; i += 1) {
-      const lantern = visiblePatrolLanterns[i];
-      if (lantern === undefined) {
-        continue;
-      }
-      const lcx = originX + lantern.renderX * tileSize;
-      const lcy = originY + lantern.renderY * tileSize;
-      if (!Number.isFinite(lcx) || !Number.isFinite(lcy)) continue;
-      const breath = Math.sin(safeT * 2.4 + lantern.phaseIndex * 1.9);
-      const radius = tileSize * (lantern.lightRadius * 0.72) * (0.96 + 0.04 * breath);
-      const peakAlpha = (0.155 + 0.024 * breath) * intensityScale;
-      drawLanternLightPool(ctx, lcx, lcy, radius, peakAlpha);
-    }
-
-    for (let i = 0; i < litSteleBraziers.length; i += 1) {
-      const brazier = litSteleBraziers[i];
-      if (brazier === undefined) {
-        continue;
-      }
-      const bcx = originX + (brazier.x + 0.5) * tileSize;
-      const bcy = originY + (brazier.y + 0.5) * tileSize;
-      if (!Number.isFinite(bcx) || !Number.isFinite(bcy)) continue;
-      const breath = Math.sin(safeT * 2.4 + brazier.phaseIndex * 1.73);
-      const radius = tileSize * (brazier.lightRadius * 0.72) * (0.96 + 0.04 * breath);
-      const peakAlpha = (0.175 + 0.024 * breath) * intensityScale;
-      drawLanternLightPool(ctx, bcx, bcy, radius, peakAlpha);
-    }
-
-    for (let i = 0; i < activeCourtyardHearths.length; i += 1) {
-      const hearth = activeCourtyardHearths[i];
-      if (hearth === undefined) {
-        continue;
-      }
-      const hcx = originX + (hearth.x + 0.5) * tileSize;
-      const hcy = originY + (hearth.y + 0.5) * tileSize;
-      if (!Number.isFinite(hcx) || !Number.isFinite(hcy)) continue;
-      if (hearth.state === 'kindled') {
-        const breath = Math.sin(safeT * 2.2 + hearth.phaseIndex * 1.61);
-        const radius = tileSize * (hearth.lightRadius * 0.72) * (0.96 + 0.04 * breath);
-        const peakAlpha = (0.168 + 0.022 * breath) * intensityScale;
-        drawLanternLightPool(ctx, hcx, hcy, radius, peakAlpha);
-      } else if (hearth.state === 'embers') {
-        const breath = Math.sin(safeT * 1.45 + hearth.phaseIndex * 1.97);
-        const radius = tileSize * (hearth.lightRadius * 0.72) * (0.97 + 0.03 * breath);
-        const peakAlpha = (0.115 + 0.012 * breath) * intensityScale;
-        drawLanternLightPool(ctx, hcx, hcy, radius, peakAlpha);
-      }
-    }
-
-    if (showPlayerLight && Number.isFinite(playerCx) && Number.isFinite(playerCy)) {
-      const playerBreath = Math.sin(safeT * 2.4);
-      const playerLightR =
-        tileSize * (TILE_METRICS.lanternRadiusTiles * 1.04) * (0.96 + 0.04 * playerBreath);
-      if (Number.isFinite(playerLightR)) {
-        const playerPeakAlpha = (0.185 + 0.024 * playerBreath) * intensityScale;
-        drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
-      }
+    } finally {
+      ctx.globalCompositeOperation =
+        typeof prevCompositeOp === 'string' ? prevCompositeOp : 'source-over';
+      ctx.restore();
     }
   } finally {
-    ctx.globalCompositeOperation =
-      typeof prevCompositeOp === 'string' ? prevCompositeOp : 'source-over';
-    ctx.restore();
+    SCRATCH_BEACON_CLIP_CELLS.length = 0;
   }
 }
 
@@ -24744,24 +24993,38 @@ function drawSealCourtCadenceOverlayInternal(
         framingCode = SEAL_CADENCE_INLAY_CODE_NONE;
       }
 
-      if (safeGridCells !== null && gx >= 0 && gx < gridWidth && gy >= 0 && gy < gridHeight) {
-        const nbPacked = packSealCadenceSnapshotFlags(flags, framingCode);
+      if (
+        safeGridCells !== null &&
+        Number.isInteger(cellX) &&
+        Number.isInteger(cellY) &&
+        gx >= 0 &&
+        gx < gridWidth &&
+        gy >= 0 &&
+        gy < gridHeight
+      ) {
+        const gridIdx = gy * gridWidth + gx;
+        const matchesGridSlot = readSafeGridCell(safeGridCells, gridIdx) === cell;
         if (useGridNbCache) {
-          const gridIdx = gy * gridWidth + gx;
           const prevCached = SCRATCH_SEAL_CADENCE_GRID_NB_CACHE[gridIdx];
-          if (prevCached === undefined || prevCached === 0) {
-            SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED.push(gridIdx);
+          if (matchesGridSlot || (deduplicate && prevCached !== undefined && prevCached !== 0)) {
+            const nbPacked = packSealCadenceSnapshotFlags(flags, framingCode);
+            if (prevCached === undefined || prevCached === 0) {
+              SCRATCH_SEAL_CADENCE_GRID_NB_TOUCHED.push(gridIdx);
+            }
+            SCRATCH_SEAL_CADENCE_GRID_NB_CACHE[gridIdx] = nbPacked + 1;
           }
-          SCRATCH_SEAL_CADENCE_GRID_NB_CACHE[gridIdx] = nbPacked + 1;
         } else {
           const nbKey = packCellCoord(gx, gy);
           const prevSlot = SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.get(nbKey);
-          if (prevSlot !== undefined) {
-            SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS[prevSlot] = nbPacked;
-          } else {
-            const nbSlotIdx = SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.length;
-            SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.set(nbKey, nbSlotIdx);
-            SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.push(nbPacked);
+          if (matchesGridSlot || (deduplicate && prevSlot !== undefined)) {
+            const nbPacked = packSealCadenceSnapshotFlags(flags, framingCode);
+            if (prevSlot !== undefined) {
+              SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS[prevSlot] = nbPacked;
+            } else {
+              const nbSlotIdx = SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.length;
+              SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.set(nbKey, nbSlotIdx);
+              SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.push(nbPacked);
+            }
           }
         }
       }
@@ -26271,7 +26534,9 @@ function lookupChamberFramingNeighborState(
         if (
           dFlags !== undefined &&
           dFraming !== undefined &&
-          ((hasFiniteExact && dCellX === fx && dCellY === fy) || (fx === nx && fy === ny))
+          hasFiniteExact &&
+          dCellX === fx &&
+          dCellY === fy
         ) {
           return packChamberFramingSnapshotFlags(dFlags, dFraming);
         }
@@ -26291,9 +26556,16 @@ function lookupChamberFramingNeighborState(
       if (deduplicate) {
         const intDedupSlot = SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.get(intKey);
         if (intDedupSlot !== undefined) {
+          const dCellX = SCRATCH_CHAMBER_FRAMING_CELLS[intDedupSlot + 2];
+          const dCellY = SCRATCH_CHAMBER_FRAMING_CELLS[intDedupSlot + 3];
           const dFlags = SCRATCH_CHAMBER_FRAMING_CELLS[intDedupSlot + 4];
           const dFraming = SCRATCH_CHAMBER_FRAMING_CELLS[intDedupSlot + 5];
-          if (dFlags !== undefined && dFraming !== undefined) {
+          if (
+            dFlags !== undefined &&
+            dFraming !== undefined &&
+            dCellX === nx &&
+            dCellY === ny
+          ) {
             const dPacked = packChamberFramingSnapshotFlags(dFlags, dFraming);
             const fSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
             SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(cacheKey, fSlot);
@@ -27036,19 +27308,28 @@ function drawSpecialRoomChamberFramingOverlayInternal(
 
       if (
         safeGridCells !== null &&
-        useGridNbCache &&
+        Number.isInteger(cellX) &&
+        Number.isInteger(cellY) &&
         gx >= 0 &&
         gx < gridWidth &&
         gy >= 0 &&
         gy < gridHeight
       ) {
-        const nbPacked = packChamberFramingSnapshotFlags(flags, framingCode);
         const gridIdx = gy * gridWidth + gx;
-        const prevCached = SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[gridIdx];
-        if (prevCached === undefined || prevCached === 0) {
-          SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED.push(gridIdx);
+        const matchesGridSlot = readSafeGridCell(safeGridCells, gridIdx) === cell;
+        if (matchesGridSlot) {
+          flags |= CHAMBER_FRAMING_FLAG_GRID_IDENTITY;
         }
-        SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[gridIdx] = nbPacked + 1;
+        if (useGridNbCache) {
+          const prevCached = SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[gridIdx];
+          if (matchesGridSlot || (deduplicate && prevCached !== undefined && prevCached !== 0)) {
+            const nbPacked = packChamberFramingSnapshotFlags(flags, framingCode);
+            if (prevCached === undefined || prevCached === 0) {
+              SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED.push(gridIdx);
+            }
+            SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[gridIdx] = nbPacked + 1;
+          }
+        }
       }
 
       if (deduplicate || (flags & CHAMBER_FRAMING_FLAG_VISIBLE_WALKABLE) !== 0) {
@@ -27061,50 +27342,23 @@ function drawSpecialRoomChamberFramingOverlayInternal(
       return;
     }
 
+    let hasProbedExternal = false;
     if (!hasVisibleAnchor) {
       if (exploredWalkableCells !== null) {
         // When valid-grid Uint16Array cache is active (`useGridNbCache` + `deduplicate === false`),
         // proceed directly with 0 Map.prototype.set calls so border anchors outside the render pad
         // remain framed identically to Pass 1 static inlays.
         if (deduplicate || safeGridCells === null || !useGridNbCache) {
-          const expLen = readSafeCellListLength(exploredWalkableCells);
-          let hasBackingAnchor = false;
-          for (let i = 0; i < expLen; i += 1) {
-            try {
-              const rawExp = exploredWalkableCells[i];
-              if (rawExp === undefined || rawExp === null || typeof rawExp !== 'object') {
-                continue;
-              }
-              if (
-                resolveChamberFramingCode(rawExp.marker, rawExp.framingMarker) !==
-                CHAMBER_FRAMING_CODE_NONE
-              ) {
-                hasBackingAnchor = true;
-                break;
-              }
-            } catch {
-              continue;
-            }
-          }
-          // Also probe immediate 8-neighbors in safeGridCells / validCellLookup / allCells (0 Map.set, 0 allocs)
-          // so revealed walkable anchors lying 1 tile outside bufW/bufH (e.g. pad=0 direct fallback or scroll edge)
-          // are never dropped by the fast-bail.
-          if (!hasBackingAnchor && (safeGridCells !== null || validCellLookup !== null)) {
-            outerProbe: for (let i = 0; i < rawCellsLen; i += 6) {
+          if (safeGridCells !== null && useGridNbCache) {
+            let hasBackingAnchor = false;
+            gridProbe: for (let i = 0; i < rawCellsLen; i += CHAMBER_FRAMING_CELL_STRIDE) {
               const pFlags = SCRATCH_CHAMBER_FRAMING_CELLS[i + 4];
               if (pFlags === undefined || (pFlags & CHAMBER_FRAMING_FLAG_ELIGIBLE) === 0) {
                 continue;
               }
               const pGx = SCRATCH_CHAMBER_FRAMING_CELLS[i];
               const pGy = SCRATCH_CHAMBER_FRAMING_CELLS[i + 1];
-              const pCx = SCRATCH_CHAMBER_FRAMING_CELLS[i + 2];
-              const pCy = SCRATCH_CHAMBER_FRAMING_CELLS[i + 3];
-              if (
-                pGx === undefined ||
-                pGy === undefined ||
-                pCx === undefined ||
-                pCy === undefined
-              ) {
+              if (pGx === undefined || pGy === undefined) {
                 continue;
               }
               for (let dy = -1; dy <= 1; dy += 1) {
@@ -27114,70 +27368,142 @@ function drawSpecialRoomChamberFramingOverlayInternal(
                   }
                   const nx = pGx + dx;
                   const ny = pGy + dy;
-                  let nb: DungeonRenderCell | undefined;
+                  if (nx < 0 || nx >= gridWidth || ny < 0 || ny >= gridHeight) {
+                    continue;
+                  }
+                  const gridIdx = ny * gridWidth + nx;
+                  const cached = SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[gridIdx];
+                  let packed = 0;
+                  if (cached !== undefined && cached !== 0) {
+                    packed = cached - 1;
+                  } else {
+                    packed = packChamberFramingRawNeighborState(
+                      readSafeGridCell(safeGridCells, gridIdx),
+                    );
+                    SCRATCH_CHAMBER_FRAMING_GRID_NB_CACHE[gridIdx] = packed + 1;
+                    SCRATCH_CHAMBER_FRAMING_GRID_NB_TOUCHED.push(gridIdx);
+                  }
+                  if (
+                    (packed & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+                    (packed & CHAMBER_FRAMING_NB_CODE_MASK) !== 0
+                  ) {
+                    hasBackingAnchor = true;
+                    break gridProbe;
+                  }
+                }
+              }
+            }
+            if (!hasBackingAnchor) {
+              return;
+            }
+          } else if (safeGridCells !== null || validCellLookup !== null) {
+            // Single-read deduplicated external neighbor probe using flat scratch arrays
+            // (0 Map.prototype.set on anchorless frames, <= 1 read per cell across Step 0..Step 1).
+            SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.length = 0;
+            SCRATCH_CHAMBER_FRAMING_DRAWS.length = 0;
+            for (let i = 0; i < rawCellsLen; i += CHAMBER_FRAMING_CELL_STRIDE) {
+              const pGx = SCRATCH_CHAMBER_FRAMING_CELLS[i];
+              const pGy = SCRATCH_CHAMBER_FRAMING_CELLS[i + 1];
+              const pCx = SCRATCH_CHAMBER_FRAMING_CELLS[i + 2];
+              const pCy = SCRATCH_CHAMBER_FRAMING_CELLS[i + 3];
+              const pFlags = SCRATCH_CHAMBER_FRAMING_CELLS[i + 4];
+              if (
+                pGx === undefined ||
+                pGy === undefined ||
+                pCx === undefined ||
+                pCy === undefined ||
+                pFlags === undefined
+              ) {
+                continue;
+              }
+              if (safeGridCells !== null) {
+                if ((pFlags & CHAMBER_FRAMING_FLAG_GRID_IDENTITY) !== 0) {
+                  SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.push(pGy, pGx, 0, 0);
+                }
+              } else {
+                SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.push(pCy + 0, pCx + 0, 0, 0);
+              }
+              if ((pFlags & CHAMBER_FRAMING_FLAG_ELIGIBLE) === 0) {
+                continue;
+              }
+              for (let dy = -1; dy <= 1; dy += 1) {
+                for (let dx = -1; dx <= 1; dx += 1) {
+                  if (dx === 0 && dy === 0) {
+                    continue;
+                  }
+                  const nx = pGx + dx;
+                  const ny = pGy + dy;
                   if (safeGridCells !== null) {
                     if (nx >= 0 && nx < gridWidth && ny >= 0 && ny < gridHeight) {
-                      try {
-                        nb = safeGridCells[ny * gridWidth + nx];
-                      } catch {
-                        nb = undefined;
-                      }
+                      SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.push(ny, nx, 1, 0);
                     }
                   } else if (validCellLookup !== null) {
                     const fx = pCx + dx;
                     const fy = pCy + dy;
                     if (Number.isFinite(fx) && Number.isFinite(fy)) {
-                      nb = getCellFromLookup(validCellLookup, fx, fy);
+                      if (
+                        (pCx !== pGx || pCy !== pGy) &&
+                        getCellFromLookup(validCellLookup, fx, fy) !== undefined
+                      ) {
+                        SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.push(fy + 0, fx + 0, 1, 0);
+                      } else {
+                        SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.push(ny, nx, 1, 0);
+                      }
                     }
-                    if (nb === undefined && (pCx !== pGx || pCy !== pGy)) {
-                      nb = getCellFromLookup(validCellLookup, nx, ny);
-                    }
-                  }
-                  if (nb === undefined || nb === null || typeof nb !== 'object') {
-                    continue;
-                  }
-                  try {
-                    const nbWalk: unknown = nb.walkable;
-                    const nbFog: unknown = nb.fog;
-                    if (
-                      nbWalk === true &&
-                      (nbFog === 'visible' || nbFog === 'explored') &&
-                      resolveChamberFramingCode(nb.marker, nb.framingMarker) !==
-                        CHAMBER_FRAMING_CODE_NONE
-                    ) {
-                      hasBackingAnchor = true;
-                      break outerProbe;
-                    }
-                  } catch {
-                    continue;
                   }
                 }
               }
             }
-          } else if (!hasBackingAnchor && useAllCellsMap && allCells !== null) {
-            for (let i = 0; i < allCellsLen; i += 1) {
-              try {
-                const rawNb = allCells[i];
-                if (rawNb === undefined || rawNb === null || typeof rawNb !== 'object') {
-                  continue;
-                }
-                const nbWalk: unknown = rawNb.walkable;
-                const nbFog: unknown = rawNb.fog;
-                if (
-                  nbWalk === true &&
-                  (nbFog === 'visible' || nbFog === 'explored') &&
-                  resolveChamberFramingCode(rawNb.marker, rawNb.framingMarker) !==
-                    CHAMBER_FRAMING_CODE_NONE
-                ) {
-                  hasBackingAnchor = true;
-                  break;
-                }
-              } catch {
+            sortFlatClipCells4(SCRATCH_CHAMBER_FRAMING_CLIP_CELLS);
+            let hasBackingAnchor = false;
+            const probeLen = SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.length;
+            let p = 0;
+            while (p < probeLen) {
+              const py = SCRATCH_CHAMBER_FRAMING_CLIP_CELLS[p];
+              const px = SCRATCH_CHAMBER_FRAMING_CLIP_CELLS[p + 1];
+              if (py === undefined || px === undefined) {
+                p += FLAT_CLIP_CELL_STRIDE;
                 continue;
               }
+              let alreadySnapshotted = SCRATCH_CHAMBER_FRAMING_CLIP_CELLS[p + 2] === 0;
+              let nextP = p + FLAT_CLIP_CELL_STRIDE;
+              while (
+                nextP < probeLen &&
+                SCRATCH_CHAMBER_FRAMING_CLIP_CELLS[nextP] === py &&
+                SCRATCH_CHAMBER_FRAMING_CLIP_CELLS[nextP + 1] === px
+              ) {
+                if (SCRATCH_CHAMBER_FRAMING_CLIP_CELLS[nextP + 2] === 0) {
+                  alreadySnapshotted = true;
+                }
+                nextP += FLAT_CLIP_CELL_STRIDE;
+              }
+              p = nextP;
+              if (alreadySnapshotted) {
+                continue;
+              }
+              let nb: DungeonRenderCell | undefined;
+              if (safeGridCells !== null) {
+                nb = readSafeGridCell(safeGridCells, py * gridWidth + px);
+              } else if (validCellLookup !== null) {
+                nb = getCellFromLookup(validCellLookup, px, py);
+              }
+              const packed = packChamberFramingRawNeighborState(nb);
+              SCRATCH_CHAMBER_FRAMING_DRAWS.push(px, py, packed);
+              if (
+                (packed & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+                (packed & CHAMBER_FRAMING_NB_CODE_MASK) !== 0
+              ) {
+                hasBackingAnchor = true;
+                break;
+              }
             }
-          }
-          if (!hasBackingAnchor) {
+            SCRATCH_CHAMBER_FRAMING_CLIP_CELLS.length = 0;
+            if (!hasBackingAnchor) {
+              SCRATCH_CHAMBER_FRAMING_DRAWS.length = 0;
+              return;
+            }
+            hasProbedExternal = true;
+          } else if (!useAllCellsMap) {
             return;
           }
         }
@@ -27187,29 +27513,45 @@ function drawSpecialRoomChamberFramingOverlayInternal(
     }
 
     if (safeGridCells !== null && !useGridNbCache) {
-      for (let i = 0; i < rawCellsLen; i += 6) {
+      for (let i = 0; i < rawCellsLen; i += CHAMBER_FRAMING_CELL_STRIDE) {
         const sGx = SCRATCH_CHAMBER_FRAMING_CELLS[i];
         const sGy = SCRATCH_CHAMBER_FRAMING_CELLS[i + 1];
+        const sCellX = SCRATCH_CHAMBER_FRAMING_CELLS[i + 2];
+        const sCellY = SCRATCH_CHAMBER_FRAMING_CELLS[i + 3];
         const sFlags = SCRATCH_CHAMBER_FRAMING_CELLS[i + 4];
         const sCode = SCRATCH_CHAMBER_FRAMING_CELLS[i + 5];
         if (
           sGx === undefined ||
           sGy === undefined ||
+          sCellX === undefined ||
+          sCellY === undefined ||
           sFlags === undefined ||
           sCode === undefined
         ) {
           continue;
         }
-        if (sGx >= 0 && sGx < gridWidth && sGy >= 0 && sGy < gridHeight) {
-          const nbPacked = packChamberFramingSnapshotFlags(sFlags, sCode);
+        if (
+          Number.isInteger(sCellX) &&
+          Number.isInteger(sCellY) &&
+          sGx >= 0 &&
+          sGx < gridWidth &&
+          sGy >= 0 &&
+          sGy < gridHeight
+        ) {
           const nbKey = packCellCoord(sGx, sGy);
           const prevSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(nbKey);
-          if (prevSlot !== undefined) {
-            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[prevSlot] = nbPacked;
-          } else {
-            const nbSlotIdx = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
-            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(nbKey, nbSlotIdx);
-            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(nbPacked);
+          if (
+            (sFlags & CHAMBER_FRAMING_FLAG_GRID_IDENTITY) !== 0 ||
+            (deduplicate && prevSlot !== undefined)
+          ) {
+            const nbPacked = packChamberFramingSnapshotFlags(sFlags, sCode);
+            if (prevSlot !== undefined) {
+              SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[prevSlot] = nbPacked;
+            } else {
+              const nbSlotIdx = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
+              SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(nbKey, nbSlotIdx);
+              SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(nbPacked);
+            }
           }
         }
       }
@@ -27235,6 +27577,17 @@ function drawSpecialRoomChamberFramingOverlayInternal(
           continue;
         }
         const coordKey = packCellCoord(rGx, rGy);
+        if (safeGridCells === null && validCellLookup !== null && rCellX === rGx && rCellY === rGy) {
+          const exactPacked = packChamberFramingSnapshotFlags(rFlags, rFramingCode);
+          const prevExactSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(coordKey);
+          if (prevExactSlot !== undefined) {
+            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[prevExactSlot] = exactPacked;
+          } else {
+            const exactSlotIdx = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
+            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(coordKey, exactSlotIdx);
+            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(exactPacked);
+          }
+        }
         const existingIdx = SCRATCH_CHAMBER_FRAMING_DEDUP_INDEX.get(coordKey);
         if (existingIdx !== undefined) {
           SCRATCH_CHAMBER_FRAMING_CELLS[existingIdx] = rGx;
@@ -27259,13 +27612,32 @@ function drawSpecialRoomChamberFramingOverlayInternal(
       SCRATCH_CHAMBER_FRAMING_CELLS.length = writeIdx;
     }
 
+    if (hasProbedExternal) {
+      for (let d = 0; d + 2 < SCRATCH_CHAMBER_FRAMING_DRAWS.length; d += 3) {
+        const px = SCRATCH_CHAMBER_FRAMING_DRAWS[d];
+        const py = SCRATCH_CHAMBER_FRAMING_DRAWS[d + 1];
+        const packed = SCRATCH_CHAMBER_FRAMING_DRAWS[d + 2];
+        if (px === undefined || py === undefined || packed === undefined) {
+          continue;
+        }
+        const probeKey = packCellCoord(px, py);
+        if (!SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.has(probeKey)) {
+          const slotIdx = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
+          SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(probeKey, slotIdx);
+          SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(packed);
+        }
+      }
+      SCRATCH_CHAMBER_FRAMING_DRAWS.length = 0;
+    }
+
     const cellsLen = SCRATCH_CHAMBER_FRAMING_CELLS.length;
     if (cellsLen === 0) {
       return;
     }
 
-    // 0b. Snapshot standalone `allCells` last-wins when neither `gridCells` nor `cellLookup` was supplied.
+    // 0b. Snapshot standalone `allCells` last-wins in a single pass when neither `gridCells` nor `cellLookup` was supplied.
     if (useAllCellsMap && allCells !== null) {
+      let hasAllCellsAnchor = false;
       for (let i = 0; i < allCellsLen; i += 1) {
         let nbCell: DungeonRenderCell | undefined;
         let nx = Number.NaN;
@@ -27294,6 +27666,12 @@ function drawSpecialRoomChamberFramingOverlayInternal(
           continue;
         }
         const packed = packChamberFramingRawNeighborState(nbCell);
+        if (
+          (packed & CHAMBER_FRAMING_NB_REVEALED_WALKABLE) !== 0 &&
+          (packed & CHAMBER_FRAMING_NB_CODE_MASK) !== 0
+        ) {
+          hasAllCellsAnchor = true;
+        }
         const existingSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(nbKey);
         if (existingSlot !== undefined) {
           SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[existingSlot] = packed;
@@ -27302,6 +27680,9 @@ function drawSpecialRoomChamberFramingOverlayInternal(
           SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(nbKey, slotIdx);
           SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(packed);
         }
+      }
+      if (!hasVisibleAnchor && !hasAllCellsAnchor) {
+        return;
       }
     }
 
@@ -27900,7 +28281,9 @@ function pushCellToRenderBucketsFromFields(
 
   const inBuffer = tx + tileSize > 0 && tx < bufW && ty + tileSize > 0 && ty < bufH;
   if (inBuffer) {
-    onScreenCells.push(cell);
+    if (fog !== 'hidden') {
+      onScreenCells.push(cell);
+    }
     if (fog === 'visible') {
       if (walkable) {
         visWalk.push(cell);
@@ -28041,6 +28424,10 @@ export function drawDungeonViewport(
   let animatedLanternSconceCells: readonly DungeonRenderCell[] = EMPTY_RENDER_CELLS;
   let activeGridCells: readonly (DungeonRenderCell | undefined)[] | null = null;
   let activeCellLookup: AnyCellLookup | null = null;
+  let activeGridStates: Uint16Array | null = null;
+  let activeNonGridStates: ReadonlyMap<number | string, number> | null = null;
+  let activeNonGridIndex: Map<number | string, number> | null = null;
+  let activeNonGridMeta: readonly number[] | null = null;
   let showPlayerLight = false;
 
   const hasActiveCorrodeTide = resolveActiveCorrodeTideSnapshot(
@@ -28117,10 +28504,21 @@ export function drawDungeonViewport(
     cachedStaticDungeon.gridHeight === gridHeight &&
     cachedStaticDungeon.prevCellStates.length === totalGridCells;
 
-  const sigInfo =
-    allowStaticCache && !sameDungeonRef && !canDeferSignatureToPatch
-      ? computeDungeonStaticSignature(dungeon, hasValidPlayer, activeCorrodeTideMask)
-      : null;
+  const canMatchStaticCacheViaSig =
+    allowStaticCache &&
+    !sameDungeonRef &&
+    !canDeferSignatureToPatch &&
+    cachedStaticDungeon !== null &&
+    cachedStaticDungeon.floor === resolvedFloor &&
+    cachedStaticDungeon.width === width &&
+    cachedStaticDungeon.height === height &&
+    cachedStaticDungeon.tileSize === tileSize &&
+    Math.abs(originX - cachedStaticDungeon.originX) <= cachedStaticDungeon.pad &&
+    Math.abs(originY - cachedStaticDungeon.originY) <= cachedStaticDungeon.pad;
+
+  const sigInfo = canMatchStaticCacheViaSig
+    ? computeDungeonStaticSignature(dungeon, hasValidPlayer, activeCorrodeTideMask)
+    : null;
   const sameStaticContent =
     sameDungeonRef ||
     (allowStaticCache &&
@@ -28187,6 +28585,8 @@ export function drawDungeonViewport(
       animatedLanternSconceCells = hitCache.animatedLanternSconceCells;
       activeGridCells = hitCache.hasValidGrid ? hitCache.gridCells : null;
       activeCellLookup = hitCache.hasValidGrid ? null : hitCache.cellLookup;
+      activeGridStates = hitCache.hasValidGrid ? hitCache.prevCellStates : null;
+      activeNonGridStates = hitCache.hasValidGrid ? null : hitCache.nonGridStates;
       showPlayerLight = hitCache.showPlayerLight;
       renderedFromCache = true;
     } else {
@@ -28457,6 +28857,7 @@ export function drawDungeonViewport(
         animatedLanternSconceCells = patchedCache.animatedLanternSconceCells;
         activeGridCells = patchedCache.hasValidGrid ? patchedCache.gridCells : null;
         activeCellLookup = patchedCache.hasValidGrid ? null : patchedCache.cellLookup;
+        activeGridStates = patchedCache.hasValidGrid ? patchedCache.prevCellStates : null;
         showPlayerLight = patchedCache.showPlayerLight;
       } else {
         if (staticCreateElement !== null) {
@@ -28529,6 +28930,13 @@ export function drawDungeonViewport(
       if (reusableCellLookup !== null) {
         reusableCellLookup.packed.clear();
       }
+      const reusableNonGridStates =
+        hasOffscreen && prevCache !== null && prevCache.nonGridStates !== null
+          ? prevCache.nonGridStates
+          : null;
+      if (reusableNonGridStates !== null) {
+        reusableNonGridStates.clear();
+      }
       let cellLookup: PackedCellLookup | null = validGrid
         ? null
         : reusableCellLookup ?? {
@@ -28550,99 +28958,290 @@ export function drawDungeonViewport(
       animSconces.length = 0;
       const lightCullMargin = tileSize * (TILE_METRICS.lanternRadiusTiles + 1) + pad;
       SCRATCH_STATIC_GRID_ORDER.length = 0;
+      SCRATCH_STATIC_DRAW_INDICES.length = 0;
+      SCRATCH_NONGRID_CELLS.length = 0;
+      SCRATCH_NONGRID_META.length = 0;
+      SCRATCH_NONGRID_DRAW_META.length = 0;
+      SCRATCH_NONGRID_INDEX.clear();
 
-      for (let i = 0; i < cells.length; i += 1) {
-        let cell: DungeonRenderCell | undefined;
-        let cx = Number.NaN;
-        let cy = Number.NaN;
-        let walkable = false;
-        let fog: FogState = 'hidden';
-        let marker: RoomMarker = 'none';
-        let hasLantern = false;
-        let isCorridor: boolean | undefined;
-        let framingMarker: FramedSpecialRoomMarker | undefined;
-        try {
-          const raw = cells[i];
-          if (raw === undefined || raw === null || typeof raw !== 'object') {
+      let h1 = 0x811c9dc5;
+      let h2 = 0x9e3779b9;
+      if (hasOffscreen) {
+        h1 = Math.imul(h1 ^ resolvedFloor, 0x01000193);
+        h2 = Math.imul(h2 ^ (resolvedFloor + 0x517cc1b7), 0x85ebca6b);
+        h1 = Math.imul(h1 ^ gridWidth, 0x01000193);
+        h2 = Math.imul(h2 ^ (gridWidth + 0x517cc1b7), 0x85ebca6b);
+        h1 = Math.imul(h1 ^ gridHeight, 0x01000193);
+        h2 = Math.imul(h2 ^ (gridHeight + 0x517cc1b7), 0x85ebca6b);
+        h1 = Math.imul(h1 ^ cells.length, 0x01000193);
+        h2 = Math.imul(h2 ^ (cells.length + 0x517cc1b7), 0x85ebca6b);
+      }
+
+      const targetCtx = staticCtx ?? ctx;
+      let committedOffscreenCache = false;
+      let releasedOffscreenCache = false;
+      try {
+        for (let i = 0; i < cells.length; i += 1) {
+          let cell: DungeonRenderCell | undefined;
+          let cx = Number.NaN;
+          let cy = Number.NaN;
+          let walkable = false;
+          let fog: FogState = 'hidden';
+          let marker: RoomMarker = 'none';
+          let hasLantern = false;
+          let isCorridor: boolean | undefined;
+          let framingMarker: FramedSpecialRoomMarker | undefined;
+          try {
+            const raw = cells[i];
+            if (raw === undefined || raw === null || typeof raw !== 'object') {
+              continue;
+            }
+            cell = raw;
+            cx = raw.x;
+            cy = raw.y;
+            walkable = Boolean(raw.walkable);
+            fog = normalizeFogState(raw.fog);
+            marker = raw.marker;
+            hasLantern = Boolean(raw.hasLantern);
+            isCorridor = readSafeCellIsCorridor(raw);
+            framingMarker = readSafeCellFramingMarker(raw);
+          } catch {
             continue;
           }
-          cell = raw;
-          cx = raw.x;
-          cy = raw.y;
-          walkable = Boolean(raw.walkable);
-          fog = normalizeFogState(raw.fog);
-          marker = raw.marker;
-          hasLantern = Boolean(raw.hasLantern);
-          isCorridor = raw.isCorridor;
-          framingMarker = readSafeCellFramingMarker(raw);
-        } catch {
-          continue;
-        }
-        if (validGrid) {
-          if (
-            !Number.isInteger(cx) ||
-            !Number.isInteger(cy) ||
-            cx < 0 ||
-            cx >= gridWidth ||
-            cy < 0 ||
-            cy >= gridHeight
-          ) {
-            validGrid = false;
-          } else {
-            const idx = cy * gridWidth + cx;
-            if (prevCellStates[idx] !== 0) {
-              validGrid = false;
-            } else {
-              prevCellStates[idx] = packCellStateFromFields(
-                walkable,
-                fog,
-                marker,
-                hasLantern,
-                isCorridor,
-                framingMarker,
-                shouldDeferFloodedFloorSealFromFields(
-                  walkable,
-                  fog,
-                  marker,
-                  cx,
-                  cy,
-                  activeCorrodeTideMask,
-                  gridWidth,
-                  gridHeight,
-                ),
-              );
-              gridCells[idx] = cell;
-              SCRATCH_STATIC_GRID_ORDER.push(idx);
+          const deferSeal = shouldDeferFloodedFloorSealFromFields(
+            walkable,
+            fog,
+            marker,
+            cx,
+            cy,
+            activeCorrodeTideMask,
+            gridWidth,
+            gridHeight,
+          );
+          const framingCode = encodeFramingMarkerCode(framingMarker);
+          const corridorCode = encodeCorridorCode(isCorridor);
+          const fogCode = encodeFogCode(fog);
+          const markerCode = encodeMarkerCode(marker) & 0x0f;
+          const walkableBit = walkable ? CELL_STATE_WALKABLE_MASK : 0;
+          const lanternBit = hasLantern ? 1 : 0;
+          const state =
+            (framingCode << CELL_STATE_FRAMING_SHIFT) |
+            (deferSeal ? CELL_STATE_DEFERRED_TIDE_SEAL : 0) |
+            (corridorCode << CELL_STATE_CORRIDOR_SHIFT) |
+            CELL_STATE_PRESENT |
+            (lanternBit !== 0 ? CELL_STATE_LANTERN_MASK : 0) |
+            (markerCode << 3) |
+            (fogCode << 1) |
+            walkableBit;
+
+          if (hasOffscreen) {
+            const packed =
+              (framingCode << 29) |
+              (corridorCode << 27) |
+              ((cx & 0x1ff) << 18) |
+              ((cy & 0x1ff) << 9) |
+              (walkableBit << 8) |
+              (fogCode << 6) |
+              (markerCode << 2) |
+              (deferSeal ? 2 : 0) |
+              lanternBit;
+            h1 = Math.imul(h1 ^ packed, 0x01000193);
+            h2 = Math.imul(h2 ^ (packed + 0x517cc1b7), 0x85ebca6b);
+            if (
+              (cx | 0) !== cx ||
+              (cy | 0) !== cy ||
+              cx < 0 ||
+              cx > 0x1ff ||
+              cy < 0 ||
+              cy > 0x1ff
+            ) {
+              const xKind =
+                typeof cx === 'number'
+                  ? Number.isFinite(cx)
+                    ? 1
+                    : Number.isNaN(cx)
+                      ? 2
+                      : 3
+                  : 4;
+              const yKind =
+                typeof cy === 'number'
+                  ? Number.isFinite(cy)
+                    ? 1
+                    : Number.isNaN(cy)
+                      ? 2
+                      : 3
+                  : 4;
+              const extTag = 0x27d4eb2d ^ (xKind << 3) ^ yKind;
+              h1 = Math.imul(h1 ^ extTag, 0x01000193);
+              h2 = Math.imul(h2 ^ (extTag + 0x517cc1b7), 0x85ebca6b);
+
+              SCRATCH_COORD_F64[0] =
+                typeof cx === 'number'
+                  ? Number.isNaN(cx)
+                    ? Number.NaN
+                    : cx === 0
+                      ? 0
+                      : cx
+                  : Number.NaN;
+              const xLo = SCRATCH_COORD_U32[0] ?? 0;
+              const xHi = SCRATCH_COORD_U32[1] ?? 0;
+              h1 = Math.imul(h1 ^ xLo, 0x01000193);
+              h2 = Math.imul(h2 ^ (xLo + 0x517cc1b7), 0x85ebca6b);
+              h1 = Math.imul(h1 ^ xHi, 0x01000193);
+              h2 = Math.imul(h2 ^ (xHi + 0x517cc1b7), 0x85ebca6b);
+
+              SCRATCH_COORD_F64[0] =
+                typeof cy === 'number'
+                  ? Number.isNaN(cy)
+                    ? Number.NaN
+                    : cy === 0
+                      ? 0
+                      : cy
+                  : Number.NaN;
+              const yLo = SCRATCH_COORD_U32[0] ?? 0;
+              const yHi = SCRATCH_COORD_U32[1] ?? 0;
+              h1 = Math.imul(h1 ^ yLo, 0x01000193);
+              h2 = Math.imul(h2 ^ (yLo + 0x517cc1b7), 0x85ebca6b);
+              h1 = Math.imul(h1 ^ yHi, 0x01000193);
+              h2 = Math.imul(h2 ^ (yHi + 0x517cc1b7), 0x85ebca6b);
             }
           }
-          if (!validGrid) {
-            onScreenCells.length = 0;
-            visWalk.length = 0;
-            expWalk.length = 0;
-            visWall.length = 0;
-            actLantern.length = 0;
-            animSeals.length = 0;
-            animSconces.length = 0;
-            cellLookup =
-              reusableCellLookup ?? {
-                [PACKED_CELL_LOOKUP_BRAND]: true,
-                packed: new Map<number | string, DungeonRenderCell>(),
-              };
-            for (let k = 0; k < SCRATCH_STATIC_GRID_ORDER.length; k += 1) {
-              const gIdx = SCRATCH_STATIC_GRID_ORDER[k];
-              if (gIdx === undefined) {
-                continue;
-              }
-              const prevCell = gridCells[gIdx];
-              if (prevCell !== undefined) {
-                const pGx = gIdx % gridWidth;
-                const pGy = (gIdx - pGx) / gridWidth;
-                cellLookup.packed.set(packCellCoord(pGx, pGy), prevCell);
+
+          if (validGrid) {
+            let cellIdx = -1;
+            if (
+              !Number.isInteger(cx) ||
+              !Number.isInteger(cy) ||
+              cx < 0 ||
+              cx >= gridWidth ||
+              cy < 0 ||
+              cy >= gridHeight
+            ) {
+              validGrid = false;
+            } else {
+              cellIdx = cy * gridWidth + cx;
+              if (prevCellStates[cellIdx] !== 0) {
+                validGrid = false;
+              } else {
+                prevCellStates[cellIdx] = state;
+                gridCells[cellIdx] = cell;
+                SCRATCH_STATIC_GRID_ORDER.push(cellIdx);
               }
             }
-            SCRATCH_STATIC_GRID_ORDER.length = 0;
-            cellLookup.packed.set(packCellCoord(cx, cy), cell);
-          } else {
+            if (!validGrid) {
+              onScreenCells.length = 0;
+              SCRATCH_STATIC_DRAW_INDICES.length = 0;
+              visWalk.length = 0;
+              expWalk.length = 0;
+              visWall.length = 0;
+              actLantern.length = 0;
+              animSeals.length = 0;
+              animSconces.length = 0;
+              cellLookup =
+                reusableCellLookup ?? {
+                  [PACKED_CELL_LOOKUP_BRAND]: true,
+                  packed: new Map<number | string, DungeonRenderCell>(),
+                };
+              for (let k = 0; k < SCRATCH_STATIC_GRID_ORDER.length; k += 1) {
+                const gIdx = SCRATCH_STATIC_GRID_ORDER[k];
+                if (gIdx === undefined) {
+                  continue;
+                }
+                const prevCell = gridCells[gIdx];
+                const prevState = prevCellStates[gIdx];
+                if (prevCell !== undefined && prevState !== undefined) {
+                  const pGx = gIdx % gridWidth;
+                  const pGy = (gIdx - pGx) / gridWidth;
+                  const pKey = packCellCoord(pGx, pGy);
+                  cellLookup.packed.set(pKey, prevCell);
+                  const pSlot = SCRATCH_NONGRID_CELLS.length;
+                  SCRATCH_NONGRID_INDEX.set(pKey, pSlot);
+                  SCRATCH_NONGRID_CELLS.push(prevCell);
+                  SCRATCH_NONGRID_META.push(pGx, pGy, prevState);
+                }
+              }
+              SCRATCH_STATIC_GRID_ORDER.length = 0;
+              const coordKey = packCellCoord(cx, cy);
+              cellLookup.packed.set(coordKey, cell);
+              const existingSlot = SCRATCH_NONGRID_INDEX.get(coordKey);
+              if (existingSlot !== undefined) {
+                SCRATCH_NONGRID_CELLS[existingSlot] = cell;
+                const m = existingSlot * STATIC_SNAPSHOT_STRIDE;
+                SCRATCH_NONGRID_META[m] = cx;
+                SCRATCH_NONGRID_META[m + 1] = cy;
+                SCRATCH_NONGRID_META[m + 2] = state;
+              } else {
+                const slot = SCRATCH_NONGRID_CELLS.length;
+                SCRATCH_NONGRID_INDEX.set(coordKey, slot);
+                SCRATCH_NONGRID_CELLS.push(cell);
+                SCRATCH_NONGRID_META.push(cx, cy, state);
+              }
+            } else {
+              pushCellToRenderBucketsFromFields(
+                cell,
+                cx,
+                cy,
+                fog,
+                walkable,
+                marker,
+                hasLantern,
+                drawOriginX,
+                drawOriginY,
+                tileSize,
+                bufW,
+                bufH,
+                lightCullMargin,
+                onScreenCells,
+                visWalk,
+                expWalk,
+                visWall,
+                actLantern,
+                animSeals,
+                animSconces,
+                deferOverlayFloorSeals,
+              );
+              if (fog !== 'hidden' && cellIdx >= 0) {
+                const tx = drawOriginX + cx * tileSize;
+                const ty = drawOriginY + cy * tileSize;
+                if (tx + tileSize > 0 && tx < bufW && ty + tileSize > 0 && ty < bufH) {
+                  SCRATCH_STATIC_DRAW_INDICES.push(cellIdx);
+                }
+              }
+            }
+          } else if (cellLookup !== null) {
+            const coordKey = packCellCoord(cx, cy);
+            cellLookup.packed.set(coordKey, cell);
+            const existingSlot = SCRATCH_NONGRID_INDEX.get(coordKey);
+            if (existingSlot !== undefined) {
+              SCRATCH_NONGRID_CELLS[existingSlot] = cell;
+              const m = existingSlot * STATIC_SNAPSHOT_STRIDE;
+              SCRATCH_NONGRID_META[m] = cx;
+              SCRATCH_NONGRID_META[m + 1] = cy;
+              SCRATCH_NONGRID_META[m + 2] = state;
+            } else {
+              const slot = SCRATCH_NONGRID_CELLS.length;
+              SCRATCH_NONGRID_INDEX.set(coordKey, slot);
+              SCRATCH_NONGRID_CELLS.push(cell);
+              SCRATCH_NONGRID_META.push(cx, cy, state);
+            }
+          }
+        }
+        SCRATCH_STATIC_GRID_ORDER.length = 0;
+
+        if (!validGrid && cellLookup !== null) {
+          for (let s = 0; s < SCRATCH_NONGRID_CELLS.length; s += 1) {
+            const cell = SCRATCH_NONGRID_CELLS[s];
+            const m = s * STATIC_SNAPSHOT_STRIDE;
+            const cx = SCRATCH_NONGRID_META[m];
+            const cy = SCRATCH_NONGRID_META[m + 1];
+            const state = SCRATCH_NONGRID_META[m + 2];
+            if (cell === undefined || cx === undefined || cy === undefined || state === undefined) {
+              continue;
+            }
+            const fog = decodeFogFromState(state) ?? 'hidden';
+            const walkable = (state & CELL_STATE_WALKABLE_MASK) !== 0;
+            const marker = decodeMarkerFromState(state);
+            const hasLantern = (state & CELL_STATE_LANTERN_MASK) !== 0;
             pushCellToRenderBucketsFromFields(
               cell,
               cx,
@@ -28666,57 +29265,39 @@ export function drawDungeonViewport(
               animSconces,
               deferOverlayFloorSeals,
             );
+            if (fog !== 'hidden') {
+              const tx = drawOriginX + cx * tileSize;
+              const ty = drawOriginY + cy * tileSize;
+              if (tx + tileSize > 0 && tx < bufW && ty + tileSize > 0 && ty < bufH) {
+                SCRATCH_NONGRID_DRAW_META.push(cx, cy, state);
+              }
+            }
           }
-        } else if (cellLookup !== null) {
-          cellLookup.packed.set(packCellCoord(cx, cy), cell);
         }
-      }
-      SCRATCH_STATIC_GRID_ORDER.length = 0;
 
-      if (!validGrid && cellLookup !== null) {
-        for (const cell of cellLookup.packed.values()) {
-          pushCellToRenderBuckets(
-            cell,
-            drawOriginX,
-            drawOriginY,
-            tileSize,
-            bufW,
-            bufH,
-            lightCullMargin,
-            onScreenCells,
-            visWalk,
-            expWalk,
-            visWall,
-            actLantern,
-            animSeals,
-            animSconces,
-            deferOverlayFloorSeals,
-          );
+        const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
+        const py = hasValidPlayer ? Math.round(dungeon.playerY) : -1;
+        let playerFogRevealed = true;
+        if (hasValidPlayer) {
+          if (validGrid) {
+            if (px >= 0 && px < gridWidth && py >= 0 && py < gridHeight) {
+              const pState = prevCellStates[py * gridWidth + px] ?? 0;
+              if ((pState & CELL_STATE_PRESENT) !== 0) {
+                playerFogRevealed = (pState & CELL_STATE_FOG_MASK) !== 0;
+              }
+            }
+          } else {
+            const pSlot = SCRATCH_NONGRID_INDEX.get(packCellCoord(px, py));
+            if (pSlot !== undefined) {
+              const pState = SCRATCH_NONGRID_META[pSlot * STATIC_SNAPSHOT_STRIDE + 2] ?? 0;
+              if ((pState & CELL_STATE_PRESENT) !== 0) {
+                playerFogRevealed = (pState & CELL_STATE_FOG_MASK) !== 0;
+              }
+            }
+          }
         }
-      }
+        showPlayerLight = hasValidPlayer && playerFogRevealed;
 
-      const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
-      const py = hasValidPlayer ? Math.round(dungeon.playerY) : -1;
-      const playerCell = !hasValidPlayer
-        ? undefined
-        : validGrid
-          ? px >= 0 && px < gridWidth && py >= 0 && py < gridHeight
-            ? gridCells[py * gridWidth + px]
-            : undefined
-          : cellLookup !== null
-            ? getCellFromLookup(cellLookup, px, py)
-            : undefined;
-      let playerFogRevealed = true;
-      if (playerCell !== undefined && playerCell !== null) {
-        const pFog = tryReadCellFog(playerCell);
-        playerFogRevealed = pFog !== null && isRevealedFog(pFog);
-      }
-      showPlayerLight = hasValidPlayer && playerFogRevealed;
-
-      const targetCtx = staticCtx ?? ctx;
-      let committedOffscreenCache = false;
-      let releasedOffscreenCache = false;
-      try {
         targetCtx.save();
         try {
           safeSetLineDash(targetCtx, EMPTY_LINE_DASH);
@@ -28736,6 +29317,13 @@ export function drawDungeonViewport(
             resolvedFloor,
             activeCorrodeTideMask,
             deferOverlayFloorSeals,
+            false,
+            undefined,
+            validGrid ? prevCellStates : null,
+            validGrid ? SCRATCH_STATIC_DRAW_INDICES : null,
+            validGrid ? null : SCRATCH_NONGRID_DRAW_META,
+            validGrid ? null : SCRATCH_NONGRID_INDEX,
+            validGrid ? null : SCRATCH_NONGRID_META,
           );
         } finally {
           targetCtx.restore();
@@ -28753,18 +29341,32 @@ export function drawDungeonViewport(
             if (staticCreateElement !== null) {
               resetTileOffscreenFailure(staticDungeonOffscreenFailures, staticCreateElement);
             }
-            const sig =
-              sigInfo ??
-              computeDungeonStaticSignature(dungeon, hasValidPlayer, activeCorrodeTideMask);
+            let committedNonGridStates: Map<number | string, number> | null = null;
+            if (!validGrid) {
+              committedNonGridStates =
+                reusableNonGridStates ?? new Map<number | string, number>();
+              for (
+                let m = 0;
+                m + 2 < SCRATCH_NONGRID_META.length;
+                m += STATIC_SNAPSHOT_STRIDE
+              ) {
+                const mCx = SCRATCH_NONGRID_META[m];
+                const mCy = SCRATCH_NONGRID_META[m + 1];
+                const mState = SCRATCH_NONGRID_META[m + 2];
+                if (mCx !== undefined && mCy !== undefined && mState !== undefined) {
+                  committedNonGridStates.set(packCellCoord(mCx, mCy), mState);
+                }
+              }
+            }
             cachedStaticDungeon = {
               dungeon,
               floor: resolvedFloor,
               corrodeTideMask: activeCorrodeTideMask,
-              sigH1: sig.h1,
-              sigH2: sig.h2,
-              sigWidth: sig.width,
-              sigHeight: sig.height,
-              sigCellCount: sig.cellCount,
+              sigH1: h1 >>> 0,
+              sigH2: h2 >>> 0,
+              sigWidth: gridWidth,
+              sigHeight: gridHeight,
+              sigCellCount: cells.length,
               width,
               height,
               pad,
@@ -28783,6 +29385,7 @@ export function drawDungeonViewport(
               dirtyFlags,
               gridCells,
               cellLookup: validGrid ? null : cellLookup,
+              nonGridStates: committedNonGridStates,
               dirtyDrawCells,
               canvas: staticCanvas,
               canvasCtx: staticCtx,
@@ -28804,28 +29407,50 @@ export function drawDungeonViewport(
               if (prevCache.cellLookup === cellLookup) {
                 prevCache.cellLookup = null;
               }
+              if (prevCache.nonGridStates === reusableNonGridStates) {
+                prevCache.nonGridStates = null;
+              }
               releaseStaticDungeonCache(prevCache);
             }
             releaseTileContextCaches(staticCtx);
             releaseCanvasBacking(staticCanvas);
             releasedOffscreenCache = true;
-            const directCells: DungeonRenderCell[] = [];
-            for (let i = 0; i < onScreenCells.length; i += 1) {
-              const cell = onScreenCells[i];
-              if (cell === undefined || cell === null) continue;
-              let cx = Number.NaN;
-              let cy = Number.NaN;
-              try {
-                cx = cell.x;
-                cy = cell.y;
-              } catch {
-                continue;
+            if (validGrid) {
+              let writeIdx = 0;
+              for (let i = 0; i < SCRATCH_STATIC_DRAW_INDICES.length; i += 1) {
+                const idx = SCRATCH_STATIC_DRAW_INDICES[i];
+                if (idx === undefined) continue;
+                const cy = Math.trunc(idx / gridWidth);
+                const cx = idx - cy * gridWidth;
+                const tx = originX + cx * tileSize;
+                const ty = originY + cy * tileSize;
+                if (tx + tileSize > 0 && tx < width && ty + tileSize > 0 && ty < height) {
+                  SCRATCH_STATIC_DRAW_INDICES[writeIdx] = idx;
+                  writeIdx += 1;
+                }
               }
-              const tx = originX + cx * tileSize;
-              const ty = originY + cy * tileSize;
-              if (tx + tileSize > 0 && tx < width && ty + tileSize > 0 && ty < height) {
-                directCells.push(cell);
+              SCRATCH_STATIC_DRAW_INDICES.length = writeIdx;
+            } else {
+              let writeIdx = 0;
+              for (
+                let i = 0;
+                i + 2 < SCRATCH_NONGRID_DRAW_META.length;
+                i += STATIC_SNAPSHOT_STRIDE
+              ) {
+                const cx = SCRATCH_NONGRID_DRAW_META[i];
+                const cy = SCRATCH_NONGRID_DRAW_META[i + 1];
+                const st = SCRATCH_NONGRID_DRAW_META[i + 2];
+                if (cx === undefined || cy === undefined || st === undefined) continue;
+                const tx = originX + cx * tileSize;
+                const ty = originY + cy * tileSize;
+                if (tx + tileSize > 0 && tx < width && ty + tileSize > 0 && ty < height) {
+                  SCRATCH_NONGRID_DRAW_META[writeIdx] = cx;
+                  SCRATCH_NONGRID_DRAW_META[writeIdx + 1] = cy;
+                  SCRATCH_NONGRID_DRAW_META[writeIdx + 2] = st;
+                  writeIdx += STATIC_SNAPSHOT_STRIDE;
+                }
               }
+              SCRATCH_NONGRID_DRAW_META.length = writeIdx;
             }
             ctx.save();
             try {
@@ -28834,7 +29459,7 @@ export function drawDungeonViewport(
               ctx.fillRect(0, 0, width, height);
               renderStaticTilesToContext(
                 ctx,
-                directCells,
+                EMPTY_RENDER_CELLS,
                 validGrid ? gridCells : null,
                 gridWidth,
                 gridHeight,
@@ -28845,6 +29470,13 @@ export function drawDungeonViewport(
                 resolvedFloor,
                 activeCorrodeTideMask,
                 deferOverlayFloorSeals,
+                false,
+                undefined,
+                validGrid ? prevCellStates : null,
+                validGrid ? SCRATCH_STATIC_DRAW_INDICES : null,
+                validGrid ? null : SCRATCH_NONGRID_DRAW_META,
+                validGrid ? null : SCRATCH_NONGRID_INDEX,
+                validGrid ? null : SCRATCH_NONGRID_META,
               );
             } finally {
               ctx.restore();
@@ -28852,6 +29484,14 @@ export function drawDungeonViewport(
           }
         }
       } finally {
+        SCRATCH_STATIC_GRID_ORDER.length = 0;
+        SCRATCH_STATIC_DRAW_INDICES.length = 0;
+        SCRATCH_NONGRID_CELLS.length = 0;
+        SCRATCH_NONGRID_DRAW_META.length = 0;
+        if (validGrid) {
+          SCRATCH_NONGRID_META.length = 0;
+          SCRATCH_NONGRID_INDEX.clear();
+        }
         if (
           !committedOffscreenCache &&
           !releasedOffscreenCache &&
@@ -28871,6 +29511,9 @@ export function drawDungeonViewport(
       animatedLanternSconceCells = animSconces;
       activeGridCells = validGrid ? gridCells : null;
       activeCellLookup = validGrid ? null : cellLookup;
+      activeGridStates = validGrid ? prevCellStates : null;
+      activeNonGridIndex = validGrid ? null : SCRATCH_NONGRID_INDEX;
+      activeNonGridMeta = validGrid ? null : SCRATCH_NONGRID_META;
     }
   }
 
@@ -29053,6 +29696,7 @@ export function drawDungeonViewport(
       height,
       activeLanternCells,
       true,
+      !renderedFromCache,
     );
   }
 
@@ -29574,6 +30218,10 @@ export function drawDungeonViewport(
       width,
       height,
       activeCellLookup,
+      activeGridStates,
+      activeNonGridStates,
+      activeNonGridIndex,
+      activeNonGridMeta,
     );
     if (SCRATCH_RENDER_COURTYARD_HEARTHS.length > 0) {
       drawCourtyardHearthFogPass(
@@ -29642,6 +30290,7 @@ export function drawDungeonViewport(
       height,
       activeLanternCells,
       true,
+      !renderedFromCache,
     );
   }
 
@@ -29703,6 +30352,8 @@ export function drawDungeonViewport(
     SCRATCH_RENDER_COURTYARD_HEARTHS.length = 0;
     SCRATCH_ACTIVE_HEARTH_LIGHTS.length = 0;
     SCRATCH_BEACON_CLIP_CELLS.length = 0;
+    SCRATCH_NONGRID_META.length = 0;
+    SCRATCH_NONGRID_INDEX.clear();
     ctx.restore();
   }
 }

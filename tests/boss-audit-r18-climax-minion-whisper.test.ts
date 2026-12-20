@@ -380,7 +380,7 @@ describe('R18 #4 [P2]: Floor-5 climax boss-slain & boss-pacted living-minion whi
     };
     const f3Line =
       projectRunStateToViewModel(f3State, { content: CONTENT_PACK }).latestEventLine ?? '';
-    expect(f3Line).toContain('镇守「渊蚀守坛」主身伏诛！');
+    expect(f3Line).toContain('镇守「渊蚀守坛 · 渊蚀兽」主身伏诛！');
     expect(f3Line).toContain('余孽尚余 1 只');
     expect(f3Line).toContain('清空或结契即可解封石阶·护卫护盾碎裂');
     expect(f3Line).not.toContain('破晓告捷');
@@ -451,7 +451,7 @@ describe('R18 #4 [P2]: Floor-5 climax boss-slain & boss-pacted living-minion whi
     };
     const f3PactLine =
       projectRunStateToViewModel(f3PactedState, { content: CONTENT_PACK }).latestEventLine ?? '';
-    expect(f3PactLine).toContain('镇守「渊蚀守坛」结契成功！');
+    expect(f3PactLine).toContain('镇守「渊蚀守坛 · 渊蚀兽」结契成功！');
     expect(f3PactLine).toContain('余孽尚余 1 只');
     expect(f3PactLine).toContain('清空或结契即可解封石阶·护卫护盾碎裂');
     expect(f3PactLine).not.toContain('破晓告捷');

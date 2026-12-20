@@ -1533,6 +1533,38 @@ export async function runInterPhaseLayoutCheck(
   return failures;
 }
 
+export function collectCampaignRunHzSamples(
+  run: Pick<PlaythroughSummary, 'runLabel' | 'battleEntries'>,
+): readonly MeasuredHzSample[] {
+  const out: MeasuredHzSample[] = [];
+  for (const entry of run.battleEntries) {
+    if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
+      const ownHz =
+        effectiveHzFromMedianMs(entry.medianMs) > 0
+          ? resolveEffectiveMeasuredHz({
+              medianMs: entry.medianMs,
+              effectiveHz: entry.effectiveHz,
+            })
+          : 0;
+      out.push({
+        label: `${run.runLabel}/battle#${entry.battleIndex}`,
+        effectiveHz: ownHz,
+      });
+    }
+    if (entry.segmentMedianMs !== undefined || entry.segmentEffectiveHz !== undefined) {
+      const segHz = resolveEffectiveMeasuredHz({
+        medianMs: entry.segmentMedianMs,
+        effectiveHz: entry.segmentEffectiveHz,
+      });
+      out.push({
+        label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
+        effectiveHz: segHz,
+      });
+    }
+  }
+  return out;
+}
+
 export async function runBaseCampCampaign(
   options: RunBaseCampCampaignOptions,
 ): Promise<CampaignReport> {
@@ -2535,31 +2567,7 @@ export async function runBaseCampCampaign(
     );
     const campaignHzSamples: MeasuredHzSample[] = [];
     const pushBattleEntryHzSamples = (run: PlaythroughSummary): void => {
-      for (const entry of run.battleEntries) {
-        if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
-          const ownHz =
-            Number.isFinite(entry.medianMs) && entry.medianMs > 0
-              ? resolveEffectiveMeasuredHz({
-                  medianMs: entry.medianMs,
-                  effectiveHz: entry.effectiveHz,
-                })
-              : 0;
-          campaignHzSamples.push({
-            label: `${run.runLabel}/battle#${entry.battleIndex}`,
-            effectiveHz: ownHz,
-          });
-        }
-        if (entry.segmentMedianMs !== undefined || entry.segmentEffectiveHz !== undefined) {
-          const segHz = resolveEffectiveMeasuredHz({
-            medianMs: entry.segmentMedianMs,
-            effectiveHz: entry.segmentEffectiveHz,
-          });
-          campaignHzSamples.push({
-            label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
-            effectiveHz: segHz,
-          });
-        }
-      }
+      campaignHzSamples.push(...collectCampaignRunHzSamples(run));
     };
     if (run1 !== null) {
       campaignHzSamples.push({

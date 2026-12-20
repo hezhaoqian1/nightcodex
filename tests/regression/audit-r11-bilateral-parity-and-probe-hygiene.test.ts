@@ -45,6 +45,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../../src/data/content-pack';
+import { CODEX_DATASET } from '../../src/data/index';
 import {
   BATTLE_TURN_CADENCE_REDUCED_SEC,
   BATTLE_TURN_CADENCE_SEC,
@@ -69,6 +70,7 @@ import {
   LOW_HZ_NON_COMPARABLE_TAG,
   SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
+  buildManagedChromeSpawnOptions,
   effectiveHzFromMedianMs,
   isLowHzFramePacing,
   isLowHzMedianMs,
@@ -119,6 +121,7 @@ import {
   resolveReloadPausedMs,
   serializeBattleTurnActionSignature,
   settlePreGameplayReady,
+  shouldCaptureCourtyardHearthKindledShot,
   shouldCaptureFloor3SpecialRoomApproachShot,
   shouldCaptureRevealedSecretRoomInlayApproachShot,
   shouldCaptureSpecialRoomInlayApproachShot,
@@ -133,6 +136,7 @@ import {
 } from '../../tools/playtest/playthrough';
 import {
   BASECAMP_SUBMODAL_SPECS,
+  collectCampaignRunHzSamples,
   inspectBaseCampSubModals,
   parseBaseCampSubModalPerfSample,
   readPreReloadSaveForMidRunF5,
@@ -16820,7 +16824,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         get() {
           counts.bossUid += 1;
           if (counts.bossUid > 1) throw new TypeError('TOCTOU bossState.bossUid re-read');
-          return ' boss-locked ';
+          return 'boss-locked';
         },
       },
       phase: {
@@ -17358,17 +17362,18 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(
       validateCrossRunHzComparability(corruptSuiteSamples, 'r58-corrupt-suite', { requireCanonical60Hz: true }).length,
     ).toBeGreaterThan(0);
-    // Also verify campaign.ts mirrors the exact fail-closed battle#N/seg condition (no > 0 silent drop)
-    const campaignSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'tools/playtest/campaign.ts'), 'utf8');
-    expect(campaignSrc).toContain('if (entry.segmentMedianMs !== undefined || entry.segmentEffectiveHz !== undefined)');
+    // Runtime check via exported collectCampaignRunHzSamples (no brittle source-string grep)
+    const corruptCampaignSamples = collectCampaignRunHzSamples(
+      corruptSegRun as unknown as Parameters<typeof collectCampaignRunHzSamples>[0],
+    );
+    expect(corruptCampaignSamples).toContainEqual({ label: 'r58-corrupt-seg/battle#1/seg', effectiveHz: 0 });
+    expect(corruptCampaignSamples).toContainEqual({ label: 'r58-corrupt-seg/battle#2/seg', effectiveHz: 0 });
+    expect(corruptCampaignSamples.some((s) => s.label === 'r58-corrupt-seg/battle#3/seg')).toBe(false);
 
     // 4. [QA-R58-2][P1] launchManagedChrome MUST NOT leave child.stdout piped & unconsumed (Windows 4KB pipe deadlock)
-    const cdpSource = fs.readFileSync(path.resolve(REPO_ROOT, 'tools/playtest/cdp.ts'), 'utf8');
-    const launchBlockIdx = cdpSource.indexOf('export async function launchManagedChrome');
-    expect(launchBlockIdx).toBeGreaterThan(-1);
-    const launchSlice = cdpSource.slice(launchBlockIdx);
-    expect(launchSlice).toContain("stdio: ['ignore', 'ignore', 'pipe']");
-    expect(launchSlice).not.toContain("stdio: ['ignore', 'pipe', 'pipe']");
+    const chromeSpawnOpts = buildManagedChromeSpawnOptions();
+    expect(chromeSpawnOpts.stdio).toEqual(['ignore', 'ignore', 'pipe']);
+    expect(chromeSpawnOpts.windowsHide).toBe(true);
 
     // 5. [QA-R58-3][P2] Strict parseIntArg (reject non-integer suffixes) & reject --seed + --seeds conflict
     for (const badArgv of [
@@ -17549,5 +17554,417 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r51PlaytestMd).toContain('0fd4edf5');
     expect(r51PlaytestMd).toContain('R77-F5-P2-1');
     expect(r51PlaytestMd).toContain('#40');
+  });
+
+  it('Case #41 (R52): Red-Team R59 4-axis audit closures ([R59-1] hp TOCTOU/Infinity & untrimmed bossUid/sparse cap, [R59-2] sub-0.5ms battle-entry/probe fail-closed, [R59-4] 1F courtyard hearth interact/capture, [R59-5] runtime checks, [R59-6] PLAYTEST.md live CONTENT_PACK count guard)', () => {
+    const seedRun = createShadowRun(42, 5);
+    const spA = CONTENT_PACK.species[0]!;
+    const spB = CONTENT_PACK.species[1]!;
+    const baseEnemy: CreatureInstance = {
+      ...seedRun.party.members[0]!,
+      uid: 'r59-foe-0',
+      speciesId: spA.id,
+      clan: spA.clan,
+      element: spA.element,
+      row: 'front',
+      hp: 50,
+      maxHp: 50,
+      atk: 10,
+      def: 5,
+      spd: 10,
+      shield: 0,
+      charge: 0,
+      maxCharge: 4,
+      statuses: [],
+      hostility: 4,
+      weakness: 1,
+    };
+    const makeBaseDom = (
+      floor: number,
+      targetName: string,
+      chancePct: number | null,
+      conditionPillState: 'hidden' | 'met' | 'unmet' = 'hidden',
+    ): DomSnapshot => ({
+      ready: true,
+      floorBadgeText: `第 ${floor}/${seedRun.maxFloors} 层`,
+      floor,
+      maxFloors: seedRun.maxFloors,
+      stepCount: seedRun.stats.stepsTaken,
+      relicCount: seedRun.relics.length,
+      relicIds: seedRun.relics.map((r) => r.id),
+      codexPactedCount: seedRun.codex.pactedSpeciesCount,
+      minimapHidden: true,
+      playerX: seedRun.dungeon.playerPos.x,
+      playerY: seedRun.dungeon.playerPos.y,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: true,
+      bindingTargetName: targetName,
+      bindingChancePct: chancePct,
+      conditionPillState,
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: seedRun.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === seedRun.party.activeIndex,
+        name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: m.hp,
+        maxHp: m.maxHp,
+      })),
+    });
+
+    // 1a. [R59-1][P1] verifyDomMatchesShadow MUST read enemy.hp at most once across default,
+    //     selectedTargetIndex, and clear_adds paths, AND match liveAdapter on Infinity enemy/party HP
+    //     + R58 R3 stale pactTargetUid fallback single-read on firstLiving.uid!
+    for (const pathMode of ['default', 'selected', 'stale-uid-fallback'] as const) {
+      const hpReads = { e0: 0, e1: 0, e0Uid: 0 };
+      const e0: Record<string, unknown> = { ...baseEnemy, uid: undefined };
+      Object.defineProperty(e0, 'hp', {
+        enumerable: true,
+        get() {
+          hpReads.e0 += 1;
+          if (hpReads.e0 > 1) throw new TypeError(`TOCTOU [${pathMode}] e0.hp re-read #${hpReads.e0}`);
+          return 50;
+        },
+      });
+      Object.defineProperty(e0, 'uid', {
+        enumerable: true,
+        get() {
+          hpReads.e0Uid += 1;
+          if (hpReads.e0Uid > 1) throw new TypeError(`TOCTOU [${pathMode}] e0.uid re-read #${hpReads.e0Uid}`);
+          return 'r59-e0';
+        },
+      });
+      const e1: Record<string, unknown> = {
+        ...baseEnemy,
+        uid: 'r59-e1',
+        speciesId: spB.id,
+        name: spB.name,
+        clan: spB.clan,
+        element: spB.element,
+        row: 'back',
+      };
+      Object.defineProperty(e1, 'hp', {
+        enumerable: true,
+        get() {
+          hpReads.e1 += 1;
+          if (hpReads.e1 > 1) throw new TypeError(`TOCTOU [${pathMode}] e1.hp re-read #${hpReads.e1}`);
+          return 45;
+        },
+      });
+      const refPlain = {
+        ...seedRun,
+        phase: 'battle' as const,
+        floor: 2,
+        battle: {
+          encounterId: `r59-${pathMode}`,
+          turn: 1,
+          isBoss: false,
+          enemies: [
+            { ...baseEnemy, uid: 'r59-e0', hp: 50 },
+            { ...baseEnemy, uid: 'r59-e1', speciesId: spB.id, name: spB.name, clan: spB.clan, element: spB.element, row: 'back' as const, hp: 45 },
+          ],
+          pactTargetUid: pathMode === 'stale-uid-fallback' ? 'stale-missing-uid' : 'r59-e0',
+          pactFactors: {
+            weakness: 1,
+            sameClanCount: 0,
+            hostility: 4,
+            chanceBp: 3100,
+            breakdown: { baseBp: 2500, weaknessBp: 800, sameClanBp: 0, hostilityPenaltyBp: 200 },
+            bondCondition: { kind: 'clear_adds' as const },
+            conditionMet: false,
+          },
+          log: [],
+        },
+      } as unknown as RunState;
+      const selIdx = pathMode === 'selected' ? 1 : undefined;
+      const vmRefPlain =
+        pathMode === 'stale-uid-fallback'
+          ? ({
+              ...refPlain,
+              battle: { ...refPlain.battle, pactTargetUid: 'r59-e1' },
+            } as unknown as RunState)
+          : refPlain;
+      const vmSelIdx = pathMode === 'selected' ? 1 : pathMode === 'stale-uid-fallback' ? 0 : undefined;
+      const refVm = projectRunStateToViewModel(vmRefPlain, {
+        content: CONTENT_PACK,
+        ...(vmSelIdx !== undefined ? { selectedTargetIndex: vmSelIdx } : {}),
+      });
+      const toctouRun = {
+        ...refPlain,
+        battle: {
+          ...refPlain.battle,
+          enemies: [e0, e1],
+        },
+      } as unknown as RunState;
+      const expectedCondState: 'hidden' | 'met' | 'unmet' =
+        refVm.battle?.binding?.bondConditionLabel == null
+          ? 'hidden'
+          : refVm.battle?.binding?.conditionMet
+            ? 'met'
+            : 'unmet';
+      const dom = makeBaseDom(
+        2,
+        refVm.battle?.binding?.targetName ?? spA.name,
+        refVm.battle?.binding?.chancePct ?? null,
+        expectedCondState,
+      );
+      expect(
+        verifyDomMatchesShadow(dom, toctouRun, {
+          checkCoords: false,
+          checkBindingChance: true,
+          ...(selIdx !== undefined ? { selectedTargetIndex: selIdx } : {}),
+        }),
+        `[${pathMode}] expected 0 DOM mismatches`,
+      ).toEqual([]);
+      expect(hpReads.e0, `[${pathMode}] e0.hp`).toBeLessThanOrEqual(1);
+      expect(hpReads.e1, `[${pathMode}] e1.hp`).toBeLessThanOrEqual(1);
+      expect(hpReads.e0Uid, `[${pathMode}] e0.uid`).toBeLessThanOrEqual(1);
+    }
+
+    // Infinity enemy HP parity vs projectRunStateToViewModel
+    const infEnemyState = {
+      ...seedRun,
+      phase: 'battle' as const,
+      floor: 2,
+      party: {
+        ...seedRun.party,
+        members: seedRun.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, clan: spB.clan, hp: Number.POSITIVE_INFINITY } : m,
+        ),
+      },
+      battle: {
+        encounterId: 'r59-inf-hp',
+        turn: 1,
+        isBoss: false,
+        enemies: [
+          { ...baseEnemy, uid: 'foe-inf', speciesId: spA.id, name: spA.name, hp: Number.POSITIVE_INFINITY },
+          { ...baseEnemy, uid: 'foe-ok', speciesId: spB.id, name: spB.name, clan: spB.clan, element: spB.element, row: 'back' as const, hp: 50 },
+        ],
+        pactTargetUid: '',
+        pactFactors: {
+          weakness: 1,
+          sameClanCount: 0,
+          hostility: 4,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        log: [],
+      },
+    } as unknown as RunState;
+    const infVm = projectRunStateToViewModel(infEnemyState, { content: CONTENT_PACK });
+    const infDom: DomSnapshot = {
+      ...makeBaseDom(2, infVm.battle?.binding?.targetName ?? spB.name, infVm.battle?.binding?.chancePct ?? null, 'hidden'),
+      partySlots: infEnemyState.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === infEnemyState.party.activeIndex,
+        name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: Number.isFinite(m.hp) ? m.hp : 0,
+        maxHp: m.maxHp,
+      })),
+    };
+    expect(
+      verifyDomMatchesShadow(infDom, infEnemyState, { checkCoords: false, checkBindingChance: true }).filter(
+        (e) => !e.includes('party slot'),
+      ),
+    ).toEqual([]);
+
+    // 1b. [R59-1][P1] resolveBattleTargetPactUnlockState bilateral parity on untrimmed bossUid + sparse array cap
+    const paddedBossTarget: CreatureInstance = { ...baseEnemy, uid: 'boss-locked', hp: 100 };
+    const paddedBattle = {
+      encounterId: 'r59-padded-boss',
+      turn: 1,
+      isBoss: true,
+      enemies: [paddedBossTarget],
+      pactTargetUid: 'boss-locked',
+      bossState: { bossUid: ' boss-locked ', phase: 1, maxPhases: 3 },
+      log: [],
+    } as unknown as NonNullable<RunState['battle']>;
+    const enginePaddedLocked = isBossPhaseLockedForPact(paddedBattle.bossState, paddedBossTarget);
+    expect(enginePaddedLocked).toBe(false);
+    expect(resolveBattleTargetPactUnlockState(paddedBattle)).toEqual({
+      unlocked: !enginePaddedLocked,
+      targetUid: 'boss-locked',
+    });
+    // Also verify exact untrimmed match locks bilaterally in BOTH engine and helper
+    const exactLockedBossState = { bossUid: 'boss-locked', phase: 1, maxPhases: 3 } as unknown as NonNullable<RunState['battle']>['bossState'];
+    expect(isBossPhaseLockedForPact(exactLockedBossState, paddedBossTarget)).toBe(true);
+    expect(
+      resolveBattleTargetPactUnlockState({
+        ...paddedBattle,
+        bossState: exactLockedBossState,
+      } as unknown as RunState['battle']),
+    ).toEqual({ unlocked: false, targetUid: 'boss-locked' });
+    // Sparse huge array MUST be capped (zero OOM / zero million-slot hang)
+    const sparseHugeEnemies: Array<CreatureInstance | undefined> = [];
+    sparseHugeEnemies.length = 1_000_000;
+    sparseHugeEnemies[0] = paddedBossTarget;
+    const tSparse0 = Date.now();
+    const sparseRes = resolveBattleTargetPactUnlockState({
+      enemies: sparseHugeEnemies,
+      pactTargetUid: 'boss-locked',
+      bossState: { bossUid: 'boss-locked', phase: 1, maxPhases: 3 },
+    } as unknown as RunState['battle']);
+    expect(sparseRes).toEqual({ unlocked: false, targetUid: 'boss-locked' });
+    expect(Date.now() - tSparse0).toBeLessThan(200);
+
+    // 2. [R59-2][P1] validateBattleEntries & aggregateProbeTelemetry MUST fail closed on sub-0.5ms medians
+    const makeSubMsEntry = (overrides: Record<string, unknown>) => ({
+      battleIndex: 1,
+      floor: 1,
+      isBoss: false,
+      speciesId: spA.id,
+      expectedTotalMs: 900,
+      expectedInputUnlockMs: 650,
+      hudVisibleMs: 655,
+      entranceDurationMs: 660,
+      frameCount: 40,
+      medianMs: 0.25,
+      maxFrameMs: 16.8,
+      p95FrameMs: 16.8,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+      ...overrides,
+    });
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r59-subms-both',
+            motion: 'normal',
+            framePacing: { medianMs: 16.67, effectiveHz: 60 },
+            battleEntries: [makeSubMsEntry({ segmentMedianMs: 0.25 }) as never],
+          },
+        ],
+        'normal',
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r59-subms-own',
+            motion: 'normal',
+            framePacing: { medianMs: 16.67, effectiveHz: 60 },
+            battleEntries: [makeSubMsEntry({ segmentMedianMs: 16.67, segmentEffectiveHz: 60 }) as never],
+          },
+        ],
+        'normal',
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+    const aggSubMs = aggregateProbeTelemetry([
+      {
+        errors: [],
+        warnings: [],
+        rawFrames: {
+          gameplayFrameDeltas: Array.from({ length: 40 }, () => 0.25),
+          bootFrameDeltas: [],
+        },
+        framePacing: {
+          totalFrames: 40,
+          medianMs: 0.25,
+          effectiveHz: 0,
+          maxFrameMs: 16.8,
+          p95Ms: 16.8,
+          p99Ms: 16.8,
+          over20ms: 0,
+          over33ms: 0,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxExcessOverMedianMs: 0,
+          bootFrames: 0,
+          bootMaxFrameMs: 0,
+        },
+        longTasks: {
+          supported: true,
+          bootCount: 0,
+          bootMaxMs: 0,
+          gameplayCount: 0,
+          gameplayMaxMs: 0,
+          gameplayTotalMs: 0,
+          totalCount: 0,
+          maxDurationMs: 0,
+        },
+        battleEntries: [makeSubMsEntry({}) as never],
+      },
+    ]);
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r59-agg-subms',
+            motion: 'normal',
+            framePacing: aggSubMs.framePacing,
+            battleEntries: aggSubMs.battleEntries,
+          },
+        ],
+        'normal',
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // 3. [R59-4][P2] 1F Courtyard Hearths: standing on a 'dim' 1F hearth MUST emit interact
+    const f1Run = createShadowRun(42, 5);
+    const firstDimHearth = f1Run.floorTheme?.courtyardHearths?.find((h) => h.state === 'dim');
+    expect(firstDimHearth).toBeDefined();
+    const standingOnHearth: RunState = {
+      ...f1Run,
+      dungeon: {
+        ...f1Run.dungeon,
+        playerPos: { x: firstDimHearth!.pos.x, y: firstDimHearth!.pos.y },
+      },
+    };
+    const hearthPlan = decideExploreAction(standingOnHearth, { stepsOnFloor: 1, battlesOnFloor: 0 });
+    expect(hearthPlan.simInput).toEqual({ type: 'interact' });
+    expect(hearthPlan.keys).toEqual(['Enter']);
+    expect(hearthPlan.reason).toBe('kindle_1f_courtyard_hearth');
+    const kindledStepState = stepShadow(standingOnHearth, hearthPlan.simInput);
+    expect(kindledStepState.lastEvents.some((e) => e.type === 'courtyard_hearth_kindled')).toBe(true);
+    const exploreDomClean = makeBaseDom(1, '', null);
+    expect(shouldCaptureCourtyardHearthKindledShot(standingOnHearth, exploreDomClean, false)).toBe(false);
+    expect(shouldCaptureCourtyardHearthKindledShot(kindledStepState, exploreDomClean, true)).toBe(true);
+    expect(shouldCaptureCourtyardHearthKindledShot(kindledStepState, exploreDomClean, false)).toBe(true);
+    expect(
+      shouldCaptureCourtyardHearthKindledShot(kindledStepState, { ...exploreDomClean, vaultOpen: true }, true),
+    ).toBe(false);
+    expect(
+      shouldCaptureCourtyardHearthKindledShot({ ...kindledStepState, floor: 2 }, exploreDomClean, true),
+    ).toBe(false);
+    expect(
+      shouldCaptureCourtyardHearthKindledShot({ ...kindledStepState, floorThemeMode: false }, exploreDomClean, true),
+    ).toBe(false);
+
+    // 4. [R59-6][P2] auditPlaytestDocSyntax MUST reject stale CODEX_DATASET counts (e.g. 150 vs 168 encounters)
+    const stalePackDoc = `> **测试环境**：内容包 **\`${CODEX_DATASET.species.length}\` 兽 / \`${CODEX_DATASET.skills.length}\` 技 / \`${CODEX_DATASET.relics.length}\` 遗物 / \`${CODEX_DATASET.affixes.length}\` 词条 / \`150\` 遭遇**\n`;
+    const stalePackErrors = auditPlaytestDocSyntax(stalePackDoc, [], { repoRoot: REPO_ROOT });
+    expect(stalePackErrors.some((e) => e.includes('encounters') || e.includes('遭遇'))).toBe(true);
+    const livePlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(livePlaytestMd).toContain('67fa5650');
+    expect(livePlaytestMd).toContain(`\`${CODEX_DATASET.encounters.length}\` 遭遇`);
+    expect(livePlaytestMd).toContain('526/526 PASS 20d8b34ef4c14b54');
+    expect(livePlaytestMd).toContain('#41');
   });
 });
