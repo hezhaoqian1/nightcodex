@@ -2398,7 +2398,11 @@ function isBackRowSnipeSnapshotValid(
       return false;
     }
   }
-  return true;
+  try {
+    return Array.isArray(activeSkills);
+  } catch {
+    return false;
+  }
 }
 
 function isBattleSideSnapshotValid(
@@ -2411,6 +2415,13 @@ function isBattleSideSnapshotValid(
   checkFoeRow: boolean,
 ): boolean {
   if (!expectedIsArray) {
+    if (rawSide !== null && typeof rawSide === 'object') {
+      try {
+        if (Array.isArray(rawSide)) return false;
+      } catch {
+        return false;
+      }
+    }
     return true;
   }
   try {
@@ -2472,7 +2483,11 @@ function isBattleSideSnapshotValid(
       }
     }
   }
-  return true;
+  try {
+    return Array.isArray(rawSide);
+  } catch {
+    return false;
+  }
 }
 
 function isBattleUnitsSnapshotValid(battle: BattleView, snap: BattleUnitsSnapshot): boolean {
@@ -2488,8 +2503,8 @@ function isBattleUnitsSnapshotValid(battle: BattleView, snap: BattleUnitsSnapsho
   if (!Object.is(curAllies, snap.rawAlliesProp) || !Object.is(curFoes, snap.rawFoesProp)) {
     return false;
   }
-  return (
-    isBattleSideSnapshotValid(
+  if (
+    !isBattleSideSnapshotValid(
       curAllies,
       snap.alliesIsArray,
       snap.alliesRawLen,
@@ -2497,8 +2512,8 @@ function isBattleUnitsSnapshotValid(battle: BattleView, snap: BattleUnitsSnapsho
       snap.allySlotVals,
       snap.allyUnitMasks,
       false,
-    ) &&
-    isBattleSideSnapshotValid(
+    ) ||
+    !isBattleSideSnapshotValid(
       curFoes,
       snap.foesIsArray,
       snap.foesRawLen,
@@ -2507,7 +2522,14 @@ function isBattleUnitsSnapshotValid(battle: BattleView, snap: BattleUnitsSnapsho
       snap.foeUnitMasks,
       true,
     )
-  );
+  ) {
+    return false;
+  }
+  try {
+    return !Array.isArray(battle);
+  } catch {
+    return false;
+  }
 }
 
 function safeBattleArrayInfo(arr: readonly UnitView[]): { rawLen: number; scanLen: number; fault: boolean } {
@@ -2663,6 +2685,19 @@ export function resolveBattleUnits(battle: BattleView, cacheResult = true): Reso
       if (allyUnitMasks !== null) allyUnitMasks[i] = mask;
     }
   }
+  if (alliesIsArray) {
+    let stillArr = false;
+    try {
+      stillArr = Array.isArray(battleAllies);
+    } catch {
+      stillArr = false;
+    }
+    if (!stillArr) {
+      hadFault = true;
+      allyUnits.length = 0;
+      allySlots.length = 0;
+    }
+  }
 
   const allies: PositionedBattleUnit[] = [];
   if (allyUnits.length > 0) {
@@ -2806,6 +2841,19 @@ export function resolveBattleUnits(battle: BattleView, cacheResult = true): Reso
         }
       }
       if (foeUnitMasks !== null) foeUnitMasks[i] = mask;
+    }
+  }
+  if (foesIsArray) {
+    let stillArr = false;
+    try {
+      stillArr = Array.isArray(battleFoes);
+    } catch {
+      stillArr = false;
+    }
+    if (!stillArr) {
+      hadFault = true;
+      foeUnits.length = 0;
+      foeSlots.length = 0;
     }
   }
 

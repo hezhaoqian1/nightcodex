@@ -705,6 +705,337 @@ describe('[R162-3b][P1] Sparse 5e6 DoS caps & Proxy/getter hardening in exploreS
   });
 });
 
+describe('[R162-R2] Red-Team Audit Closure ([P1-1] patrol route.length, [P1-2] mid-validation/last-elem Proxy revocation, [P2-1] post-loop isStillArray & hearth hasOwn)', () => {
+  it('[P1-1] resolvePatrolLanternRenderItems guards non-number/Symbol/throwing-valueOf/fractional route.length Proxies without throwing', () => {
+    const baseCell: MinimapCellView = {
+      x: 1,
+      y: 1,
+      walkable: true,
+      fog: 'visible',
+      marker: 'none',
+      hasLantern: false,
+    };
+    const makeBadLenRoute = (lenValue: unknown): unknown =>
+      new Proxy([{ x: 2, y: 2 }], {
+        get(target, prop, receiver) {
+          if (prop === 'length') return lenValue;
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+    const symbolLenRoute = makeBadLenRoute(Symbol('boom'));
+    const throwingValueOfRoute = makeBadLenRoute({
+      valueOf() {
+        throw new Error('valueOf boom');
+      },
+    });
+    const fractionalLenRoute = makeBadLenRoute(1.5);
+    const validLantern = { route: [{ x: 3, y: 2 }], routeIndex: 0, lightRadius: 3 };
+
+    const stage = buildStageDungeonView(makeBaseDungeon([baseCell]), {
+      ruleId: 'patrol_lantern',
+      patrolLanterns: [
+        { route: symbolLenRoute, routeIndex: 0, lightRadius: 3 },
+        { route: throwingValueOfRoute, routeIndex: 0, lightRadius: 3 },
+        { route: fractionalLenRoute, routeIndex: -1, lightRadius: 3 },
+        validLantern,
+      ],
+    } as unknown as FloorThemeRuntimeState);
+
+    expect(stage.patrolLanterns).toEqual([{ x: 3, y: 2, lightRadius: 3 }]);
+  });
+
+  it('[P1-2] fails closed on 1-element mid-validation and Call-1 last-element Proxy revocations in resolveBackRowSnipeKeys and resolveBattleUnits', () => {
+    // 1. resolveBackRowSnipeKeys: 1-element array Proxy revoked inside keyHint getter during Call-2 validation
+    let revokeSnipeOnCall2 = false;
+    let revokeSnipeFn: (() => void) | null = null;
+    const snipeRev = Proxy.revocable<MutableSnipeSkill[]>(
+      [
+        {
+          name: '穿影·后',
+          rowTarget: 'back',
+          get keyHint() {
+            if (revokeSnipeOnCall2) revokeSnipeFn?.();
+            return 'K';
+          },
+        },
+      ],
+      {},
+    );
+    revokeSnipeFn = snipeRev.revoke;
+    expect(resolveBackRowSnipeKeys(snipeRev.proxy, true)).toEqual(['K']);
+    revokeSnipeOnCall2 = true;
+    expect(resolveBackRowSnipeKeys(snipeRev.proxy, true)).toEqual([]);
+
+    // 2. resolveBattleUnits: Call-1 last-element revocation of battle.allies & battle.foes Proxies
+    let revokeAlliesCall1: (() => void) | null = null;
+    const allyRevTarget: UnitView[] = [
+      {
+        ...makeUnit('a_last', 'ally', 'front', 80, true),
+        get isActive() {
+          revokeAlliesCall1?.();
+          return true;
+        },
+      } as unknown as UnitView,
+    ];
+    const alliesRev1 = Proxy.revocable(allyRevTarget, {});
+    revokeAlliesCall1 = alliesRev1.revoke;
+
+    let revokeFoesCall1: (() => void) | null = null;
+    const foeRevTarget: UnitView[] = [
+      {
+        ...makeUnit('f_last', 'foe', 'front', 90, true),
+        get hp() {
+          revokeFoesCall1?.();
+          return 90;
+        },
+      } as unknown as UnitView,
+    ];
+    const foesRev1 = Proxy.revocable(foeRevTarget, {});
+    revokeFoesCall1 = foesRev1.revoke;
+
+    const call1RevRes = resolveBattleUnits(makeBattleView(alliesRev1.proxy, foesRev1.proxy), true);
+    expect(call1RevRes.allies).toEqual([]);
+    expect(call1RevRes.foes).toEqual([]);
+    expect(call1RevRes.primaryFoe).toBeNull();
+
+    // 3. resolveBattleUnits: 1-element battle.foes Proxy revoked during Call-2 validation
+    let revokeFoesOnCall2 = false;
+    let revokeFoesFn2: (() => void) | null = null;
+    const foesRev2 = Proxy.revocable<UnitView[]>(
+      [
+        {
+          ...makeUnit('f_val_rev', 'foe', 'front', 90, true),
+          get hp() {
+            if (revokeFoesOnCall2) revokeFoesFn2?.();
+            return 90;
+          },
+        } as unknown as UnitView,
+      ],
+      {},
+    );
+    revokeFoesFn2 = foesRev2.revoke;
+    const battleFoeVal = makeBattleView([makeUnit('a_ok', 'ally', 'front', 80, true)], foesRev2.proxy);
+    expect(resolveBattleUnits(battleFoeVal, true).foes).toHaveLength(1);
+    revokeFoesOnCall2 = true;
+    const afterFoeValRev = resolveBattleUnits(battleFoeVal, true);
+    expect(afterFoeValRev.foes).toEqual([]);
+    expect(afterFoeValRev.primaryFoe).toBeNull();
+
+    // 4. resolveBattleUnits: battle Proxy revoked inside foe getter during Call-2 validation
+    let revokeBattleOnCall2 = false;
+    let revokeBattleFn: (() => void) | null = null;
+    const battleRev = Proxy.revocable(
+      makeBattleView(
+        [makeUnit('a_b', 'ally', 'front', 80, true)],
+        [
+          {
+            ...makeUnit('f_b', 'foe', 'front', 90, true),
+            get hp() {
+              if (revokeBattleOnCall2) revokeBattleFn?.();
+              return 90;
+            },
+          } as unknown as UnitView,
+        ],
+      ),
+      {},
+    );
+    revokeBattleFn = battleRev.revoke;
+    expect(resolveBattleUnits(battleRev.proxy, true).foes).toHaveLength(1);
+    revokeBattleOnCall2 = true;
+    const afterBattleValRev = resolveBattleUnits(battleRev.proxy, true);
+    expect(afterBattleValRev.allies).toEqual([]);
+    expect(afterBattleValRev.foes).toEqual([]);
+    expect(afterBattleValRev.primaryFoe).toBeNull();
+
+    // 5. resolveBattleUnits: non-array revocable Proxy on battle.allies revoked between Call 1 and Call 2
+    const nonArrAlliesRev = Proxy.revocable({}, {});
+    let foeCheckCount = 0;
+    const spyFoe = {
+      ...makeUnit('f_nonarr', 'foe', 'front', 90, true),
+      get hp() {
+        foeCheckCount += 1;
+        return 90;
+      },
+    } as unknown as UnitView;
+    const nonArrBattle = makeBattleView(nonArrAlliesRev.proxy as unknown as UnitView[], [spyFoe]);
+    const resBeforeRevNonArr = resolveBattleUnits(nonArrBattle, true);
+    expect(resBeforeRevNonArr.foes).toHaveLength(1);
+    const readsAfterCall1 = foeCheckCount;
+    nonArrAlliesRev.revoke();
+    // Call 2 must detect revoked non-array allies Proxy in validation (not return stale cached ref)
+    const resAfterRevNonArr = resolveBattleUnits(nonArrBattle, true);
+    expect(resAfterRevNonArr).not.toBe(resBeforeRevNonArr);
+    expect(foeCheckCount).toBeGreaterThan(readsAfterCall1);
+  });
+
+  it('[P2-1] clears partial outputs on 1-element mid-loop Proxy revocations across cells/secretRooms/patrolLanterns/steleBraziers/courtyardHearths and skips sparse hearth holes', () => {
+    const baseCell: MinimapCellView = {
+      x: 2,
+      y: 1,
+      walkable: false,
+      fog: 'visible',
+      marker: 'none',
+      hasLantern: false,
+    };
+
+    // 1. 1-element cells Proxy revoked inside its single cell getter -> cells must fail closed to []
+    let revokeCellsFn: (() => void) | null = null;
+    const cellsRev = Proxy.revocable<MinimapCellView[]>(
+      [
+        {
+          ...baseCell,
+          get isCorridor() {
+            revokeCellsFn?.();
+            return false;
+          },
+        },
+      ],
+      {},
+    );
+    revokeCellsFn = cellsRev.revoke;
+    expect(buildStageDungeonView(makeBaseDungeon(cellsRev.proxy)).cells).toEqual([]);
+
+    // 2. 1-element secretRooms Proxy revoked inside its single entry getter -> secret override cleared
+    let revokeSecretsFn: (() => void) | null = null;
+    const secretsRev = Proxy.revocable<SecretRoomNode[]>(
+      [
+        {
+          id: 'sr_mid',
+          kind: 'relic_cache',
+          pos: { x: 3, y: 1 },
+          crackedWallPos: {
+            x: 2,
+            get y() {
+              revokeSecretsFn?.();
+              return 1;
+            },
+          },
+          chamberTiles: [{ x: 3, y: 1 }],
+          revealed: false,
+          claimed: false,
+        },
+      ],
+      {},
+    );
+    revokeSecretsFn = secretsRev.revoke;
+    const secretStage = buildStageDungeonView(makeBaseDungeon([baseCell]), undefined, secretsRev.proxy);
+    expect(secretStage.cells[0]!.marker).toBe('none');
+
+    // 3. 1-element patrolLanterns Proxy revoked inside its single lantern getter -> undefined
+    let revokeLanternsFn: (() => void) | null = null;
+    const lanternsRev = Proxy.revocable(
+      [
+        {
+          route: [{ x: 2, y: 2 }],
+          routeIndex: 0,
+          get lightRadius() {
+            revokeLanternsFn?.();
+            return 3;
+          },
+        },
+      ],
+      {},
+    );
+    revokeLanternsFn = lanternsRev.revoke;
+    const lanternStage = buildStageDungeonView(makeBaseDungeon([baseCell]), {
+      ruleId: 'patrol_lantern',
+      patrolLanterns: lanternsRev.proxy,
+    } as unknown as FloorThemeRuntimeState);
+    expect(lanternStage.patrolLanterns).toBeUndefined();
+
+    // 4. 1-element steleBraziers Proxy revoked mid-loop (both floorTheme & fallback paths) -> undefined
+    let revokeBraziersThemeFn: (() => void) | null = null;
+    const braziersThemeRev = Proxy.revocable(
+      [
+        {
+          pos: { x: 2, y: 2 },
+          state: 'lit',
+          turnsRemaining: 2,
+          get lightRadius() {
+            revokeBraziersThemeFn?.();
+            return 4;
+          },
+        },
+      ],
+      {},
+    );
+    revokeBraziersThemeFn = braziersThemeRev.revoke;
+    const brazierThemeStage = buildStageDungeonView(makeBaseDungeon([baseCell]), {
+      ruleId: 'stele_mist',
+      steleBraziers: braziersThemeRev.proxy,
+    } as unknown as FloorThemeRuntimeState);
+    expect(brazierThemeStage.steleBraziers).toBeUndefined();
+
+    let revokeBraziersFallbackFn: (() => void) | null = null;
+    const braziersFallbackRev = Proxy.revocable(
+      [
+        {
+          x: 2,
+          y: 2,
+          state: 'lit',
+          turnsRemaining: 2,
+          get lightRadius() {
+            revokeBraziersFallbackFn?.();
+            return 4;
+          },
+        },
+      ],
+      {},
+    );
+    revokeBraziersFallbackFn = braziersFallbackRev.revoke;
+    const brazierFallbackStage = buildStageDungeonView({
+      ...makeBaseDungeon([baseCell]),
+      steleBraziers: braziersFallbackRev.proxy as unknown as DungeonView['steleBraziers'],
+    });
+    expect(brazierFallbackStage.steleBraziers).toBeUndefined();
+
+    // 5. 1-element courtyardHearths Proxy revoked mid-loop -> undefined, AND sparse holes skipped via hasOwnProperty
+    let revokeHearthsFn: (() => void) | null = null;
+    const hearthsRev = Proxy.revocable(
+      [
+        {
+          pos: { x: 2, y: 1 },
+          state: 'kindled',
+          turnsRemaining: 3,
+          kindledRadius: 5,
+          get emberRadius() {
+            revokeHearthsFn?.();
+            return 2;
+          },
+        },
+      ],
+      {},
+    );
+    revokeHearthsFn = hearthsRev.revoke;
+    const hearthRevStage = buildStageDungeonView(makeBaseDungeon([baseCell]), {
+      ruleId: 'standard_lantern',
+      courtyardHearths: hearthsRev.proxy,
+    } as unknown as FloorThemeRuntimeState);
+    expect(hearthRevStage.courtyardHearths).toBeUndefined();
+
+    // Sparse hearth array must skip holes via hasOwnProperty (never read hole index getter on prototype/proxy)
+    const sparseHearths = new Array(8);
+    sparseHearths[3] = { pos: { x: 2, y: 1 }, state: 'dim', turnsRemaining: 0 };
+    let holeGetCalls = 0;
+    const sparseHearthsProxy = new Proxy(sparseHearths, {
+      get(target, prop, receiver) {
+        if (prop === '0' || prop === '1' || prop === '2') {
+          holeGetCalls += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const sparseHearthStage = buildStageDungeonView(makeBaseDungeon([baseCell]), {
+      ruleId: 'standard_lantern',
+      courtyardHearths: sparseHearthsProxy,
+    } as unknown as FloorThemeRuntimeState);
+    expect(holeGetCalls).toBe(0);
+    expect(sparseHearthStage.courtyardHearths).toHaveLength(1);
+    expect(sparseHearthStage.courtyardHearths![0]).toMatchObject({ x: 2, y: 1, state: 'dim' });
+  });
+});
+
 describe('[R162] Protected anchors, zero global leaks, zero stars, and forbidden-term hygiene', () => {
   it('preserves all ExploreScene protected anchors, zero literal stars, zero forbidden terms, and zero global leaks', () => {
     const root = process.cwd();

@@ -2910,6 +2910,14 @@ const MAX_STAGE_DUNGEON_CELLS = 16384;
 const MAX_STAGE_SECRET_ROOMS = 64;
 const MAX_STAGE_THEME_ITEMS = 64;
 
+function isStillArray(value: unknown): boolean {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function safeBoundedSceneArrayLen(arr: unknown, cap: number): number {
   try {
     if (!Array.isArray(arr)) return 0;
@@ -2951,7 +2959,7 @@ function resolvePatrolLanternRenderItems(
     }
     const route = readSafeSceneProp(lantern, 'route');
     const routeIndex = readSafeSceneProp(lantern, 'routeIndex');
-    let len = 0;
+    let len: unknown = 0;
     try {
       if (!Array.isArray(route)) continue;
       len = route.length;
@@ -2959,8 +2967,9 @@ function resolvePatrolLanternRenderItems(
       continue;
     }
     if (
+      typeof len !== 'number' ||
+      !Number.isInteger(len) ||
       len <= 0 ||
-      !Number.isFinite(len) ||
       typeof routeIndex !== 'number' ||
       !Number.isFinite(routeIndex)
     ) {
@@ -2995,6 +3004,9 @@ function resolvePatrolLanternRenderItems(
     items.push(
       hasValidRadius ? { x: ptX, y: ptY, lightRadius } : { x: ptX, y: ptY },
     );
+  }
+  if (!isStillArray(src)) {
+    return undefined;
   }
   return items.length > 0 ? items : undefined;
 }
@@ -3064,6 +3076,9 @@ function resolveSteleBrazierRenderItems(
         ...(hasValidRadius ? { lightRadius: rawRadius } : {}),
       });
     }
+    if (!isStillArray(src)) {
+      return undefined;
+    }
     return items.length > 0 ? items : undefined;
   }
 
@@ -3119,6 +3134,9 @@ function resolveSteleBrazierRenderItems(
       turnsRemaining: itemState === 'lit' ? turnsRemaining : 0,
       ...(hasValidRadius ? { lightRadius: rawRadius } : {}),
     });
+  }
+  if (!isStillArray(src)) {
+    return undefined;
   }
   return items.length > 0 ? items : undefined;
 }
@@ -3190,6 +3208,13 @@ function resolveCourtyardHearthRenderItems(
   let items: CourtyardHearthRenderItem[] | undefined;
 
   for (let i = 0; i < scanLimit; i += 1) {
+    let hasOwn: boolean;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(source, i);
+    } catch {
+      return undefined;
+    }
+    if (!hasOwn) continue;
     let entry: unknown;
     try {
       entry = (source as readonly unknown[])[i];
@@ -3275,6 +3300,9 @@ function resolveCourtyardHearthRenderItems(
       kindledRadius,
       emberRadius,
     });
+  }
+  if (!isStillArray(source)) {
+    return undefined;
   }
   return items;
 }
@@ -3450,6 +3478,10 @@ export function buildStageDungeonView(
         }
       }
     }
+    if (!isStillArray(srcSecrets)) {
+      secretOverrides = null;
+      claimedSecretClear = null;
+    }
   }
 
   const rawCellsProp = readSafeSceneProp(dungeon, 'cells');
@@ -3543,6 +3575,9 @@ export function buildStageDungeonView(
           ? { framingMarker: cellMarker }
           : {}),
       });
+    }
+    if (!isStillArray(rawCells)) {
+      cells.length = 0;
     }
   }
 
