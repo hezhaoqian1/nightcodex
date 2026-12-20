@@ -1267,6 +1267,9 @@ export function mountSanctuaryModal(
     }
   };
 
+  leaveBtn.addEventListener('click', onLeaveClick);
+  container.appendChild(backdrop);
+
   let attachedWindow: Window | null = null;
   {
     const win = getWindowSafe();
@@ -1281,9 +1284,6 @@ export function mountSanctuaryModal(
       }
     }
   }
-
-  leaveBtn.addEventListener('click', onLeaveClick);
-  container.appendChild(backdrop);
 
   function buildOptionCard(
     config: {

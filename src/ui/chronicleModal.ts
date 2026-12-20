@@ -1908,18 +1908,23 @@ export function mountChronicleModal(
     }
   };
 
-  const hasWindowListeners =
-    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
-  if (hasWindowListeners) {
-    window.addEventListener('keydown', onWindowKeyDown, true);
-  }
-
   closeBtn.addEventListener('click', onCloseBtnClick);
   backdrop.addEventListener('click', onBackdropClick);
   exportBtn.addEventListener('click', handleExportClick);
   importMergeBtn.addEventListener('click', onImportMergeClick);
   importReplaceBtn.addEventListener('click', onImportReplaceClick);
   container.appendChild(backdrop);
+
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowListeners) {
+    try {
+      window.addEventListener('keydown', onWindowKeyDown, true);
+    } catch (err) {
+      try { backdrop.remove(); } catch { /* ignore */ }
+      throw err;
+    }
+  }
 
   // =========================================================================
   // Controller API
@@ -2059,6 +2064,14 @@ export function mountChronicleModal(
     const nextSpeciesNameById = parsedOpts.hasSpeciesMap
       ? parsedOpts.speciesNameById
       : currentSpeciesNameById;
+    // R69-B9G ([R161-10]): Skip full summary normalization while chronicle modal is closed.
+    if (!openState) {
+      currentSummary = null;
+      lastRenderSignature = null;
+      currentIsPreview = nextIsPreview;
+      currentSpeciesNameById = nextSpeciesNameById;
+      return;
+    }
     const safeSummary = normalizeChronicleSummary(summary, nextSpeciesNameById);
     if (safeSummary === null) {
       currentSummary = null;
@@ -2069,9 +2082,6 @@ export function mountChronicleModal(
     currentSummary = safeSummary;
     currentIsPreview = nextIsPreview;
     currentSpeciesNameById = nextSpeciesNameById;
-    if (!openState) {
-      return;
-    }
     try {
       if (prevIsPreview !== currentIsPreview) {
         if (!prevIsPreview && currentIsPreview) {

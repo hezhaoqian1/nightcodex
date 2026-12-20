@@ -1150,12 +1150,14 @@ describe('R69-B7R Fix 2 [R102 P1-3]: CodexModal short idle release window avoids
 
     try {
       // Cold open preserves R65-B/R67/R69-B9C 24-immediate-card / 20-sync-portrait / 67-canvas Frame-0 lock (tightening 127 -> 67)
+      const totalSpeciesCount = CONTENT_PACK.species.length;
+      const expectedTotalCanvases = totalSpeciesCount * 3 + 3;
       modal.open(codexView);
       expect(env.host.findAllByClass('nc-codex-card')).toHaveLength(24);
       expect(env.createdCanvases).toHaveLength(67);
       env.flushAllRafFrames();
-      expect(env.host.findAllByClass('nc-codex-card')).toHaveLength(84);
-      expect(env.host.querySelectorAll('canvas')).toHaveLength(255);
+      expect(env.host.findAllByClass('nc-codex-card')).toHaveLength(totalSpeciesCount);
+      expect(env.host.querySelectorAll('canvas')).toHaveLength(expectedTotalCanvases);
 
       const firstCardBeforeClose = env.host.findAllByClass('nc-codex-card')[0]!;
       const createdBeforeClose = env.createdCanvases.length;
@@ -1163,7 +1165,7 @@ describe('R69-B7R Fix 2 [R102 P1-3]: CodexModal short idle release window avoids
       // Close and wait 500ms (short quick-toggle window < 1500ms) -> cache MUST remain warm!
       modal.close();
       vi.advanceTimersByTime(500);
-      expect(env.host.querySelectorAll('canvas')).toHaveLength(255);
+      expect(env.host.querySelectorAll('canvas')).toHaveLength(expectedTotalCanvases);
 
       // Reopen at t=500ms -> cancels pending release timer, 0 new canvases, 0 getContext('2d'), exact same card node!
       env.getContextCounter.count = 0;
@@ -1176,7 +1178,7 @@ describe('R69-B7R Fix 2 [R102 P1-3]: CodexModal short idle release window avoids
       // Close and stay idle past 1500ms -> full zero-canvas & skeleton-node reclamation!
       modal.close();
       vi.advanceTimersByTime(1499);
-      expect(env.host.querySelectorAll('canvas')).toHaveLength(255);
+      expect(env.host.querySelectorAll('canvas')).toHaveLength(expectedTotalCanvases);
       vi.advanceTimersByTime(1);
       expect(env.host.querySelectorAll('canvas')).toHaveLength(0);
       expect(env.host.countSubtreeNodes()).toBe(skeletonNodes);

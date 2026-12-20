@@ -1072,16 +1072,21 @@ export function mountSettlementOverlay(
     }
   };
 
-  const hasWindowListeners =
-    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
-  if (hasWindowListeners) {
-    window.addEventListener('keydown', onWindowKeyDown, true);
-  }
-
   baseCampBtn.addEventListener('click', onBaseCampClick);
   restartBtn.addEventListener('click', onRestartClick);
   codexBtn.addEventListener('click', onCodexClick);
   container.appendChild(backdrop);
+
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowListeners) {
+    try {
+      window.addEventListener('keydown', onWindowKeyDown, true);
+    } catch (err) {
+      try { backdrop.remove(); } catch { /* ignore */ }
+      throw err;
+    }
+  }
 
   const boundCanvases: HTMLCanvasElement[] = [];
 

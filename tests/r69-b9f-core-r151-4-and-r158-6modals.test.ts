@@ -1682,7 +1682,7 @@ describe('[R69-B9F Audit R160] Closure of [R160-1..5] across pactReplace, vault,
     }
   });
 
-  it('[R160-2][P1] pactReplace open() caches rendered signature (not read-#1 TOCTOU signature) so subsequent open recovers cleanly', () => {
+  it('[R160-2 / R161-6][P1] pactReplace open() normalizes single-read and caches matching rendered signature so subsequent opens recover cleanly', () => {
     activeEnv = installFakeDom();
     const modal = mountPactReplaceModal(activeEnv.host as unknown as HTMLElement, {
       onSelectSlot: () => {},
@@ -1700,9 +1700,13 @@ describe('[R69-B9F Audit R160] Closure of [R160-1..5] across pactReplace, vault,
       });
       modal.open(toctouReq);
       const titleEl = activeEnv.host.findByClass('nc-pact-replace-title')!;
-      expect(titleEl.textContent).toContain('寒鸦');
+      // Single-read eliminates read-#1 vs read-#2 TOCTOU completely!
+      expect(nameReads).toBe(1);
+      expect(titleEl.textContent).toContain('炎雀');
 
-      // Re-opening with targetName='炎雀' must NOT falsely match cached read-#1 signature!
+      // Subsequent updates to 寒鸦 and back to 炎雀 both match exact rendered signatures cleanly!
+      modal.open(makeValidPactRequest({ targetName: '寒鸦' }));
+      expect(titleEl.textContent).toContain('寒鸦');
       modal.open(makeValidPactRequest({ targetName: '炎雀' }));
       expect(titleEl.textContent).toContain('炎雀');
     } finally {
@@ -1828,9 +1832,9 @@ describe('[R69-B9F Audit R160] Closure of [R160-1..5] across pactReplace, vault,
         get(target, prop, receiver) {
           if (prop === 'hp') {
             hpReads += 1;
-            if (hpReads === 2) {
+            if (hpReads === 1) {
               revUnit.revoke();
-              throw new TypeError('mid-read revoked unit on render pass');
+              throw new TypeError('mid-read revoked unit on single-pass snapshot');
             }
           }
           return Reflect.get(target, prop, receiver);
