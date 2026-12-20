@@ -897,6 +897,260 @@ describe('Wave R144: Boss phase-change on-canvas ceremony banner 净异留弱 cl
       expect(phaseSpy.mock.calls[0]![0].detailTag).toBe('');
       expect(phaseSpy.mock.calls[0]![0].detailTag).not.toContain('净异留弱');
       assertCleanCopy(phaseSpy.mock.calls[0]![0].detailTag);
+
+      // 4e. Audit R2 [F1]: companion boss_element_shifted, ally shield gain, boss_charge_interrupted,
+      // and boss_ultimate_unleashed all share getBossPhaseChangedSnapshot (strictly 1 read per getter, 0 throws)
+      const makeToctouPhaseEv = () => {
+        const counts = {
+          archReads: 0,
+          fromPhaseReads: 0,
+          toPhaseReads: 0,
+          shieldReads: 0,
+          spdReads: 0,
+          uidReads: 0,
+        };
+        const ev = {
+          type: 'boss_phase_changed',
+          get bossUid() {
+            counts.uidReads += 1;
+            if (counts.uidReads === 1) return 'boss_hostile';
+            throw new Error('TOCTOU bossUid read #2');
+          },
+          get archetypeId() {
+            counts.archReads += 1;
+            if (counts.archReads === 1) return 'f3_kiln';
+            throw new Error('TOCTOU archetypeId read #2');
+          },
+          get fromPhase() {
+            counts.fromPhaseReads += 1;
+            if (counts.fromPhaseReads === 1) return 1;
+            throw new Error('TOCTOU fromPhase read #2');
+          },
+          get toPhase() {
+            counts.toPhaseReads += 1;
+            if (counts.toPhaseReads === 1) return 2;
+            throw new Error('TOCTOU toPhase read #2');
+          },
+          get shieldGained() {
+            counts.shieldReads += 1;
+            if (counts.shieldReads === 1) return 22;
+            throw new Error('TOCTOU shieldGained read #2');
+          },
+          get spdDelta() {
+            counts.spdReads += 1;
+            if (counts.spdReads === 1) return 9;
+            throw new Error('TOCTOU spdDelta read #2');
+          },
+        } as unknown as SimEvent;
+        return { ev, counts };
+      };
+
+      const companionShiftEv: SimEvent = {
+        type: 'boss_element_shifted',
+        bossUid: 'boss_hostile',
+        fromElement: 'earth',
+        toElement: 'fire',
+        phase: 2,
+      };
+      const companionInterruptEv = {
+        type: 'boss_charge_interrupted',
+        bossUid: 'boss_hostile',
+        ultimateId: 'kiln_inferno',
+        reason: 'shield_broken',
+        selfDamage: 24,
+        vulnerableApplied: 2,
+      } as unknown as SimEvent;
+      const companionUltEv = {
+        type: 'boss_ultimate_unleashed',
+        bossUid: 'boss_hostile',
+        ultimateId: 'kiln_inferno',
+        element: 'fire',
+        totalDamage: 30,
+        targetsHit: 1,
+      } as unknown as SimEvent;
+
+      // 4e-1: [toctouEv, boss_element_shifted] & [throwingEv, boss_element_shifted]
+      {
+        scene.bossStageDirector.reset();
+        phaseSpy.mockClear();
+        const { ev, counts } = makeToctouPhaseEv();
+        expect(() =>
+          scene.triggerFeedbackForStep(
+            { ...baseRun, lastEvents: [ev, companionShiftEv] },
+            baseVm,
+            baseVm.battle,
+            true,
+          ),
+        ).not.toThrow();
+        expect(counts).toEqual({
+          archReads: 1,
+          fromPhaseReads: 1,
+          toPhaseReads: 1,
+          shieldReads: 1,
+          spdReads: 1,
+          uidReads: 1,
+        });
+        expect(() =>
+          scene.triggerFeedbackForStep(
+            { ...baseRun, lastEvents: [throwingEv, companionShiftEv] },
+            baseVm,
+            baseVm.battle,
+            true,
+          ),
+        ).not.toThrow();
+      }
+
+      // 4e-2: Same-turn ally shield gain + boss shield gain with [toctouEv] and [throwingEv]
+      {
+        scene.bossStageDirector.reset();
+        const prevBattleWithZeroShield = {
+          ...baseVm.battle!,
+          allies: baseVm.battle!.allies.map((u, idx) => (idx === 0 ? { ...u, shield: 0 } : u)),
+          foes: baseVm.battle!.foes.map((u, idx) =>
+            idx === 0 ? { ...u, instanceId: 'boss_hostile', shield: 0 } : u,
+          ),
+        };
+        const nextBattleWithShieldGain = {
+          ...baseVm.battle!,
+          allies: baseVm.battle!.allies.map((u, idx) => (idx === 0 ? { ...u, shield: 10 } : u)),
+          foes: baseVm.battle!.foes.map((u, idx) =>
+            idx === 0 ? { ...u, instanceId: 'boss_hostile', shield: 22 } : u,
+          ),
+        };
+        const nextVmWithShield = { ...baseVm, battle: nextBattleWithShieldGain };
+        const { ev, counts } = makeToctouPhaseEv();
+        expect(() =>
+          scene.triggerFeedbackForStep(
+            { ...baseRun, lastEvents: [ev] },
+            nextVmWithShield,
+            prevBattleWithZeroShield,
+            true,
+          ),
+        ).not.toThrow();
+        expect(counts.uidReads).toBe(1);
+        expect(counts.shieldReads).toBe(1);
+        expect(() =>
+          scene.triggerFeedbackForStep(
+            { ...baseRun, lastEvents: [throwingEv] },
+            nextVmWithShield,
+            prevBattleWithZeroShield,
+            true,
+          ),
+        ).not.toThrow();
+      }
+
+      // 4e-3: [toctouEv, boss_charge_interrupted] (phase omitted, state.battle: null)
+      {
+        scene.bossStageDirector.reset();
+        const { ev, counts } = makeToctouPhaseEv();
+        expect(() =>
+          scene.triggerFeedbackForStep(
+            { ...baseRun, battle: null, lastEvents: [ev, companionInterruptEv] },
+            baseVm,
+            baseVm.battle,
+            true,
+          ),
+        ).not.toThrow();
+        expect(counts).toEqual({
+          archReads: 1,
+          fromPhaseReads: 1,
+          toPhaseReads: 1,
+          shieldReads: 1,
+          spdReads: 1,
+          uidReads: 1,
+        });
+        expect(() =>
+          scene.triggerFeedbackForStep(
+            { ...baseRun, battle: null, lastEvents: [throwingEv, companionInterruptEv] },
+            baseVm,
+            baseVm.battle,
+            true,
+          ),
+        ).not.toThrow();
+      }
+
+      // 4e-4: [toctouEv, boss_ultimate_unleashed] (phase & targetRow omitted, state.battle: null)
+      {
+        scene.bossStageDirector.reset();
+        const { ev, counts } = makeToctouPhaseEv();
+        expect(() =>
+          scene.triggerFeedbackForStep(
+            { ...baseRun, battle: null, lastEvents: [ev, companionUltEv] },
+            baseVm,
+            baseVm.battle,
+            true,
+          ),
+        ).not.toThrow();
+        expect(counts).toEqual({
+          archReads: 1,
+          fromPhaseReads: 1,
+          toPhaseReads: 1,
+          shieldReads: 1,
+          spdReads: 1,
+          uidReads: 1,
+        });
+        expect(() =>
+          scene.triggerFeedbackForStep(
+            { ...baseRun, battle: null, lastEvents: [throwingEv, companionUltEv] },
+            baseVm,
+            baseVm.battle,
+            true,
+          ),
+        ).not.toThrow();
+      }
+
+      // 4e-5: detonate & advantage-vulnerable highlight scans on [toctouEv, attack_resolved] and [throwingEv, attack_resolved]
+      {
+        scene.bossStageDirector.reset();
+        const foeUid = baseVm.battle!.foes[0]!.instanceId;
+        const allyUid = baseVm.battle!.allies[0]!.instanceId;
+        const detAttackEv: SimEvent = {
+          type: 'attack_resolved',
+          actorUid: allyUid,
+          targetUid: foeUid,
+          skillId: 'corrode_quell',
+          damage: 25,
+          relation: 'advantage',
+          isCrit: false,
+          blockedByShield: 0,
+        };
+        const vmWithHit = {
+          ...baseVm,
+          battle: {
+            ...baseVm.battle!,
+            recentEvents: [
+              {
+                id: 'r144_f1_hit',
+                kind: 'hit' as const,
+                sourceId: allyUid,
+                targetId: foeUid,
+                value: 25,
+                effectiveness: 'advantage' as const,
+                label: '25',
+                skillId: 'corrode_quell',
+              },
+            ],
+          },
+        };
+        const { ev, counts } = makeToctouPhaseEv();
+        expect(() =>
+          scene.triggerFeedbackForStep(
+            { ...baseRun, lastEvents: [ev, detAttackEv] },
+            vmWithHit,
+            baseVm.battle,
+            true,
+          ),
+        ).not.toThrow();
+        expect(counts.uidReads).toBe(1);
+        expect(() =>
+          scene.triggerFeedbackForStep(
+            { ...baseRun, lastEvents: [throwingEv, detAttackEv] },
+            vmWithHit,
+            baseVm.battle,
+            true,
+          ),
+        ).not.toThrow();
+      }
     } finally {
       scene.dispose();
     }
