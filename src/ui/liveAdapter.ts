@@ -24841,15 +24841,18 @@ function resolveRelativeBearingLabel(dx: number, dy: number): RelativeBearingLab
 }
 
 const MAX_ENCOUNTERS_WHISPER_SCAN = MAX_DUNGEON_NODE_SCAN_VIEW;
-const MAX_WALL_CHECK_DIRECT_DIST = 10;
 const WALL_BFS_DETOUR_TOLERANCE = 2;
-const WALL_BFS_BOX_CAPACITY = 256;
+const WALL_BFS_BOX_CAPACITY = 2048;
 const WALL_BFS_VISITED = new Uint32Array(WALL_BFS_BOX_CAPACITY);
 const WALL_BFS_QUEUE_X = new Int32Array(WALL_BFS_BOX_CAPACITY);
 const WALL_BFS_QUEUE_Y = new Int32Array(WALL_BFS_BOX_CAPACITY);
-const WALL_BFS_QUEUE_D = new Uint8Array(WALL_BFS_BOX_CAPACITY);
+const WALL_BFS_QUEUE_D = new Uint16Array(WALL_BFS_BOX_CAPACITY);
 let wallBfsVisitStamp = 0;
 let wallBfsScratchInUse = false;
+
+function isWalkableDungeonTileKind(tile: string): boolean {
+  return tile === 'floor' || tile === 'corridor' || tile === 'stairs_down';
+}
 
 function resolveBoundedEncounterScanCount(arr: readonly unknown[]): number {
   let len: unknown;
@@ -24896,7 +24899,7 @@ function validateEncounterMoveTiles(
 /**
  * Computes bounded 4-neighbor walkable path distance from `playerPt` to `(toX, toY)`
  * within `directDist + WALL_BFS_DETOUR_TOLERANCE`, using a zero-alloc scratch buffer
- * bounded to `(MAX_WALL_CHECK_DIRECT_DIST + 3)^2 = 169 <= 256` cells.
+ * (`WALL_BFS_BOX_CAPACITY = 2048`, covering every `directDist <= 84` and full dungeon diagonals).
  *
  * Returns:
  * - `>= 0` (or `+Infinity` when `playerPt === null`): reachable / not wall-separated.
@@ -24928,7 +24931,10 @@ function resolveEncounterMoveWalkDist(
   if (startTile === 'wall' || targetTile === 'wall') {
     return directDist;
   }
-  if (directDist <= 1 || directDist > MAX_WALL_CHECK_DIRECT_DIST) {
+  if (!isWalkableDungeonTileKind(startTile) || !isWalkableDungeonTileKind(targetTile)) {
+    return -1;
+  }
+  if (directDist <= 1) {
     return directDist;
   }
   if (wallBfsScratchInUse) {
@@ -24942,8 +24948,11 @@ function resolveEncounterMoveWalkDist(
   const boxW = maxX - minX + 1;
   const boxH = maxY - minY + 1;
   const boxArea = boxW * boxH;
-  if (boxArea <= 0 || boxArea > WALL_BFS_BOX_CAPACITY) {
+  if (boxArea <= 0) {
     return -2;
+  }
+  if (boxArea > WALL_BFS_BOX_CAPACITY) {
+    return directDist;
   }
 
   wallBfsVisitStamp = (wallBfsVisitStamp + 1) >>> 0;
@@ -24994,7 +25003,7 @@ function resolveEncounterMoveWalkDist(
         if (typeof tile !== 'string') {
           return -2;
         }
-        if (tile === 'wall') {
+        if (!isWalkableDungeonTileKind(tile)) {
           continue;
         }
         if (tail >= WALL_BFS_BOX_CAPACITY) {
