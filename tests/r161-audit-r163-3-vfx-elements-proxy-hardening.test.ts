@@ -143,6 +143,7 @@ interface MockCanvasHandle {
 
 function createRecordingCanvas(options?: {
   readonly omitEllipse?: boolean;
+  readonly omitQuadraticCurveTo?: boolean;
   readonly onStroke?: () => void;
 }): MockCanvasHandle {
   const ops: string[] = [];
@@ -207,10 +208,6 @@ function createRecordingCanvas(options?: {
       checkFinite('arc', [x, y, r, sa, ea]);
       ops.push('arc');
     },
-    quadraticCurveTo(cpx: number, cpy: number, x: number, y: number) {
-      checkFinite('quadraticCurveTo', [cpx, cpy, x, y]);
-      ops.push('quadraticCurveTo');
-    },
     bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number) {
       checkFinite('bezierCurveTo', [cp1x, cp1y, cp2x, cp2y, x, y]);
       ops.push('bezierCurveTo');
@@ -225,6 +222,13 @@ function createRecordingCanvas(options?: {
       drawOps.push('fill');
     },
   };
+
+  if (!options?.omitQuadraticCurveTo) {
+    raw['quadraticCurveTo'] = (cpx: number, cpy: number, x: number, y: number) => {
+      checkFinite('quadraticCurveTo', [cpx, cpy, x, y]);
+      ops.push('quadraticCurveTo');
+    };
+  }
 
   if (!options?.omitEllipse) {
     raw['ellipse'] = (
@@ -911,6 +915,55 @@ describe('[R163-3][P1] vfxElements.ts revoked Proxy, throwing getter, NaN/Infini
       expect(a.drawOps.length).toBeGreaterThan(0);
       expect(a.saveDepth()).toBe(0);
       expect(a.nonFinite).toEqual([]);
+    }
+  });
+
+  it('[R2 P2] prevents midpoint overflow (tailX + headX > MAX_VALUE) in drawElementProjectile at 1.5e308 along X and Y with and without quadraticCurveTo', () => {
+    const extremeAnchors: ReadonlyArray<{
+      readonly label: string;
+      readonly x: number;
+      readonly y: number;
+      readonly sourceX: number;
+      readonly sourceY: number;
+    }> = [
+      { label: 'x=1.5e308', x: 1.5e308, y: 0, sourceX: 0, sourceY: 0 },
+      { label: 'y=1.5e308', x: 0, y: 1.5e308, sourceX: 0, sourceY: 0 },
+    ];
+
+    for (const omitQuad of [false, true]) {
+      const rec = createRecordingCanvas({ omitQuadraticCurveTo: omitQuad });
+      for (const anchor of extremeAnchors) {
+        for (const element of ['wood', 'water', 'fire', 'metal', 'earth'] as const) {
+          for (const ageMs of [140, 260] as const) {
+            for (const arcCurvature of [18, 0] as const) {
+              rec.reset();
+              const eff = makeEffect(element, {
+                x: anchor.x,
+                y: anchor.y,
+                sourceX: anchor.sourceX,
+                sourceY: anchor.sourceY,
+                ageMs,
+                durationMs: 420,
+                arcCurvature,
+              });
+              expect(
+                () => drawElementProjectile(rec.ctx, eff, NORMAL_OPTS),
+                `drawElementProjectile(${element}, ${anchor.label}, age=${ageMs}, curv=${arcCurvature}, omitQuad=${String(omitQuad)})`,
+              ).not.toThrow();
+              expect(
+                rec.drawOps.length,
+                `drawElementProjectile(${element}, ${anchor.label}, age=${ageMs}, curv=${arcCurvature}, omitQuad=${String(omitQuad)}) must be non-vacuous`,
+              ).toBeGreaterThan(0);
+              expect(
+                rec.nonFinite,
+                `drawElementProjectile(${element}, ${anchor.label}, age=${ageMs}, curv=${arcCurvature}, omitQuad=${String(omitQuad)}) nonFinite`,
+              ).toEqual([]);
+              expect(rec.saveDepth()).toBe(0);
+              expect(rec.saveCount()).toBe(rec.restoreCount());
+            }
+          }
+        }
+      }
     }
   });
 });

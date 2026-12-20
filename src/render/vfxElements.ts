@@ -1832,7 +1832,7 @@ export function drawElementProjectile(
   // When shooting right-to-left (dx < 0), rotation by ~PI flips local Y; upY keeps arches skyward.
   const upY = dx < 0 ? 1 : -1;
   const uMid = (tailFrac + headFrac) * 0.5;
-  const midArcX = (tailX + headX) * 0.5;
+  const midArcX = tailX + (headX - tailX) * 0.5;
   const arcY0 = hasCurvature ? 2 * tailFrac * (1 - tailFrac) * rawCurv : 0;
   const arcY2 = hasCurvature ? 2 * headFrac * (1 - headFrac) * rawCurv : 0;
   const arcCtrlY = hasCurvature ? (tailFrac + headFrac - 2 * tailFrac * headFrac) * rawCurv : 0;
@@ -2275,7 +2275,7 @@ export function drawElementProjectile(
         const heartY0 = 2 * heartTailFrac * (1 - heartTailFrac) * rawCurv;
         const heartY2 = 2 * heartHeadFrac * (1 - heartHeadFrac) * rawCurv;
         const heartCtrlY = (heartTailFrac + heartHeadFrac - 2 * heartTailFrac * heartHeadFrac) * rawCurv;
-        const heartMidX = (heartTailX + heartHeadX) * 0.5;
+        const heartMidX = heartTailX + (heartHeadX - heartTailX) * 0.5;
         const heartUMid = (heartTailFrac + heartHeadFrac) * 0.5;
         const heartMidY = 2 * heartUMid * (1 - heartUMid) * rawCurv;
         ctx.beginPath();
