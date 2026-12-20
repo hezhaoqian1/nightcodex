@@ -1840,14 +1840,31 @@
   outline-offset: 2px;
 }
 
-/* R69-B8H R2 (16781 R125 Top-1 / Audit R127-B8H): Zero-occlusion bottom dashed border + top-bar inline overflow cue */
+/* R69-B8H R2 + R69-B8X R2 ([R149-P1-1]): Keep bottom 3px dashed amber border + inset cue 100% unmasked (11.89:1) & confine subtle 3px edge feather strictly to padding band (calc(100% - 6px) -> calc(100% - 3px) at >=0.86 alpha) so visible above-fold text & border stay >=4.5:1 / >=11.89:1 across all 13 vision models */
 .nc-target-popover--overflow {
   border-bottom-style: dashed;
   border-bottom-color: var(--nc-amber-bright);
+  scroll-padding-bottom: 12px;
   box-shadow:
     inset 0 0 0 1px var(--nc-border-subtle),
     inset 0 -2px 0 rgba(242, 197, 124, 0.55),
     0 10px 26px rgba(11, 15, 26, 0.76);
+  mask-image: linear-gradient(
+    to bottom,
+    rgba(14, 20, 34, 1) 0%,
+    rgba(14, 20, 34, 1) calc(100% - 6px),
+    rgba(14, 20, 34, 0.86) calc(100% - 3px),
+    rgba(14, 20, 34, 1) calc(100% - 3px),
+    rgba(14, 20, 34, 1) 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    rgba(14, 20, 34, 1) 0%,
+    rgba(14, 20, 34, 1) calc(100% - 6px),
+    rgba(14, 20, 34, 0.86) calc(100% - 3px),
+    rgba(14, 20, 34, 1) calc(100% - 3px),
+    rgba(14, 20, 34, 1) 100%
+  );
 }
 
 .nc-target-pop-title-group {
@@ -10945,6 +10962,15 @@
     line-height: 1.18;
     -webkit-line-clamp: 3;
     line-clamp: 3;
+  }
+
+  /* R69-B8X (16781 R139 Top #2): Eliminate 1-2px CJK descender clipping on 720p blocked skill popover status & 3-line description while preserving r33/r46 base rules */
+  .nc-binding-bar > .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-status {
+    line-height: 1.32;
+  }
+
+  .nc-binding-bar > .nc-skill-popover--has-impact.nc-skill-popover--blocked.nc-skill-popover--impact-compact .nc-skill-pop-desc {
+    line-height: 1.32;
   }
 
   /* R67-A Finding #5: Relax 1280x720 impact skill popover cap (122px -> 152px) & 3-line desc clamp

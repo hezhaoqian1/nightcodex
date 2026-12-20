@@ -4997,6 +4997,80 @@ function readSafeUnitStatusStacksBounded(
   return total;
 }
 
+function findFirstLivingPartyMember(
+  partyMembers: readonly CreatureInstance[] | undefined,
+): Record<string, unknown> | undefined {
+  let isArr = false;
+  let rawLen: unknown;
+  try {
+    if (Array.isArray(partyMembers)) {
+      isArr = true;
+      rawLen = partyMembers.length;
+    }
+  } catch {
+    return undefined;
+  }
+  const safeLen =
+    isArr && typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.floor(rawLen)
+      : 0;
+  if (safeLen === 0 || partyMembers === undefined) {
+    return undefined;
+  }
+  const scanLen = Math.min(safeLen, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(partyMembers, i);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let member: unknown;
+    try {
+      member = partyMembers[i];
+    } catch {
+      continue;
+    }
+    if (!isRecord(member)) {
+      continue;
+    }
+    let memberHp: unknown;
+    try {
+      memberHp = member.hp;
+    } catch {
+      continue;
+    }
+    if (isLivingHp(memberHp)) {
+      return member;
+    }
+  }
+  return undefined;
+}
+
+function isSamePartyMemberAsAttacker(
+  member: Record<string, unknown>,
+  attackerUnit: CreatureInstance | undefined,
+): boolean {
+  if (attackerUnit === undefined) {
+    return false;
+  }
+  if (Object.is(member, attackerUnit)) {
+    return true;
+  }
+  let attackerUid: unknown;
+  let memberUid: unknown;
+  try {
+    attackerUid = attackerUnit.uid;
+    memberUid = member.uid;
+  } catch {
+    return false;
+  }
+  return typeof attackerUid === 'string' && attackerUid.length > 0 && memberUid === attackerUid;
+}
+
 function hasOtherLivingPartyMemberWithStatus(
   partyMembers: readonly CreatureInstance[] | undefined,
   attackerUnit: CreatureInstance | undefined,
@@ -5253,6 +5327,21 @@ function resolveEnemyOnHitPreviewTag(
           const req = Math.min(99, costSnap.amount);
           if (costSnap.from === 'self') {
             if ((enemyTriggerStatuses.get(costSnap.statusId) ?? 0) < req) {
+              continue;
+            }
+          } else if (snap.defTarget === 'enemy_all' && partyMembers !== undefined) {
+            const firstLiving = findFirstLivingPartyMember(partyMembers);
+            if (firstLiving === undefined) {
+              continue;
+            }
+            if (isSamePartyMemberAsAttacker(firstLiving, attackerUnit)) {
+              if (
+                sim.simCasterHp <= 0 ||
+                (casterTriggerStatuses.get(costSnap.statusId) ?? 0) < req
+              ) {
+                continue;
+              }
+            } else if (readSafeUnitStatusStacksBounded(firstLiving, costSnap.statusId) < req) {
               continue;
             }
           } else if (
@@ -11671,6 +11760,8 @@ interface ForcedOnEnterSeqMutator {
     rawFrom: unknown,
     rawStatusId: unknown,
     rawConsumeAll: unknown,
+    rawBonus: unknown,
+    effectIdx: number,
   ) => boolean;
   readonly onGainCharge: (amt: number) => void;
   readonly onHeal: (rawPower: unknown) => void;
@@ -11727,19 +11818,55 @@ function consumeForcedOnEnterDetonate(
   rawFrom: unknown,
   rawStatusId: unknown,
   rawConsumeAll: unknown,
+  rawBonus?: unknown,
+  resolveStatusBonus?: (effectIdx: number, side: 'self' | 'enemy', statusId: string) => number,
+  effectIdx = 0,
 ): boolean {
   if (typeof rawStatusId !== 'string') return false;
   const stId = rawStatusId.trim();
   if (stId.length === 0) return false;
   const consumeAll = rawConsumeAll === true;
+  const appliesWeakness = rawBonus === 'weakness';
+  let detWeakBonus: number | undefined;
+  const applyDetonateWeaknessToEnemy = (enemy: CreatureInstance, detonatedStacks: number): void => {
+    if (!appliesWeakness || detonatedStacks <= 0) return;
+    if (detWeakBonus === undefined) {
+      detWeakBonus =
+        resolveStatusBonus !== undefined ? resolveStatusBonus(effectIdx, 'enemy', 'weakness') : 0;
+    }
+    const addWeak = clampIntView(clampIntView(detonatedStacks, 1, 3, 1) + detWeakBonus, 1, 5, 1);
+    const enemyMap = getForcedOnEnterEnemyStatusMap(detState, enemy);
+    enemyMap.set('weakness', Math.min(5, (enemyMap.get('weakness') ?? 0) + addWeak));
+  };
   if (rawFrom === 'self') {
     const m = getForcedOnEnterSelfStatusMap(detState);
     const cur = m.get(stId) ?? 0;
     if (cur > 0) {
+      if (rawBonus !== 'shield') {
+        const hasTarget =
+          detState.defTarget === 'enemy_all'
+            ? detState.livingEnemies.length > 0
+            : detState.primaryOpp !== undefined;
+        if (!hasTarget) {
+          return false;
+        }
+      }
       const rem = consumeAll ? 0 : Math.max(0, cur - 1);
       m.set(stId, rem);
       if (detState.deferToDetonate && detState.costFrom === 'self' && stId === detState.costStatusId) {
         detState.detonatedForCost += cur - rem;
+      }
+      if (appliesWeakness) {
+        if (detState.defTarget === 'enemy_all') {
+          for (let ei = 0; ei < detState.livingEnemies.length; ei += 1) {
+            const foe = detState.livingEnemies[ei];
+            if (foe !== undefined && foe !== null) {
+              applyDetonateWeaknessToEnemy(foe, cur);
+            }
+          }
+        } else if (detState.primaryOpp !== undefined) {
+          applyDetonateWeaknessToEnemy(detState.primaryOpp, cur);
+        }
       }
       return true;
     }
@@ -11764,6 +11891,7 @@ function consumeForcedOnEnterDetonate(
           ) {
             detState.detonatedForCost += cur - rem;
           }
+          applyDetonateWeaknessToEnemy(foe, cur);
         }
       }
     }
@@ -11778,6 +11906,7 @@ function consumeForcedOnEnterDetonate(
       if (detState.deferToDetonate && detState.costFrom === 'target' && stId === detState.costStatusId) {
         detState.detonatedForCost += cur - rem;
       }
+      applyDetonateWeaknessToEnemy(detState.primaryOpp, cur);
       return true;
     }
   }
@@ -11909,7 +12038,13 @@ function formatSingleOnEnterEntry(
           if (simDetonatedIndices !== undefined) {
             detonated = simDetonatedIndices.has(ei);
           } else if (seqMutator !== undefined) {
-            detonated = seqMutator.onDetonateStatus(rawFrom, rawStatusId, rawConsumeAll);
+            detonated = seqMutator.onDetonateStatus(
+              rawFrom,
+              rawStatusId,
+              rawConsumeAll,
+              rawBonus,
+              ei,
+            );
           } else if (forcedDetState !== undefined) {
             if (statusEntries !== undefined) {
               for (let si = 0; si < statusEntries.length; si += 1) {
@@ -11943,6 +12078,9 @@ function formatSingleOnEnterEntry(
               rawFrom,
               rawStatusId,
               rawConsumeAll,
+              rawBonus,
+              resolveStatusBonus,
+              ei,
             );
           }
           if (detonated) {
@@ -12536,8 +12674,16 @@ function formatBenchOnEnterPassiveSummary(
         onApplyStatus: (rawTarget, statusId, stacks): void => {
           applyForcedOnEnterStatus(curDetState, rawTarget, statusId, stacks);
         },
-        onDetonateStatus: (rawFrom, rawStatusId, rawConsumeAll): boolean =>
-          consumeForcedOnEnterDetonate(curDetState, rawFrom, rawStatusId, rawConsumeAll),
+        onDetonateStatus: (rawFrom, rawStatusId, rawConsumeAll, rawBonus, effectIdx): boolean =>
+          consumeForcedOnEnterDetonate(
+            curDetState,
+            rawFrom,
+            rawStatusId,
+            rawConsumeAll,
+            rawBonus,
+            resolveForcedStatusBonus,
+            effectIdx,
+          ),
         onGainCharge: (amt): void => {
           if ((getForcedOnEnterSelfStatusMap(curDetState).get('charge_lock') ?? 0) === 0) {
             const maxChargeCap = safeRepairedUnitMaxCharge(benchUnit, index);
