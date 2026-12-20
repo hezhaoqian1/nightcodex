@@ -1049,13 +1049,20 @@ describe('[R69-B8T #4] R134 Ugliest #1 (drawPill 1.5px #8CA4D4 on counter/target
     };
     const runCharging = makeCtx();
     drawBossHudBar(runCharging.ctxObj as unknown as CanvasRenderingContext2D, chargingBoss, 1.0, false, 1280);
-    // [惧水] counter + [全阵] target => >= 2 bright #8CA4D4 pills at >= 1.5px
-    const brightPills = runCharging.strokes.filter(
+    // [惧水] counter uses #8CA4D4 (>= 1.5px); [全阵] charge-strip target pill upgraded in R69-B8W to #BACFF2 (>= 2.0px) for >=4.96:1 13-model 1.5x bilinear contrast
+    const counterPills = runCharging.strokes.filter(
       (s) => s.strokeStyle.toUpperCase() === '#8CA4D4' && s.pts.length === 8,
     );
-    expect(brightPills.length).toBeGreaterThanOrEqual(2);
-    for (const s of brightPills) {
+    expect(counterPills.length).toBeGreaterThanOrEqual(1);
+    for (const s of counterPills) {
       expect(s.lineWidth).toBeGreaterThanOrEqual(1.5);
+    }
+    const targetPills = runCharging.strokes.filter(
+      (s) => s.strokeStyle.toUpperCase() === '#BACFF2' && s.pts.length === 8,
+    );
+    expect(targetPills.length).toBeGreaterThanOrEqual(1);
+    for (const s of targetPills) {
+      expect(s.lineWidth).toBeGreaterThanOrEqual(2.0);
     }
 
     // Overflow +1 status pill preserves PALETTE.borderStrong (r69-b7a contract) at >= 2.5px (0.9167 bilinear -> >=3.0:1 across all 13 models!)
