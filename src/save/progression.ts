@@ -232,6 +232,12 @@ export function mergeCodexMonotonic(
     readonly knownAffixIds?: ReadonlySet<string>;
   },
 ): CodexSnapshot {
+  const safeAuthoritativeTotal: number | null = isBoundedNonNegInt(
+    authoritativeTotal,
+    MAX_BOUNDED_RUN_INT,
+  )
+    ? authoritativeTotal
+    : null;
   const rawKnownSpeciesIds = safeReadProp(filter, 'knownSpeciesIds');
   const rawKnownAffixIds = safeReadProp(filter, 'knownAffixIds');
   const knownSpeciesIds =
@@ -292,10 +298,10 @@ export function mergeCodexMonotonic(
     const rawIncomingTotal =
       incomingObj !== null ? safeReadProp(incomingObj, 'totalSpeciesCount') : undefined;
     const rawTotal =
-      authoritativeTotal !== null
-        ? authoritativeTotal
+      safeAuthoritativeTotal !== null
+        ? safeAuthoritativeTotal
         : isNonNegSafeInt(rawIncomingTotal)
-          ? rawIncomingTotal
+          ? Math.min(MAX_BOUNDED_RUN_INT, rawIncomingTotal)
           : 0;
     const totalSpeciesCount = Math.max(rawTotal, pactedSpeciesCount);
     const globalBonusBp =
@@ -409,12 +415,16 @@ export function mergeCodexMonotonic(
   );
   const rawIncomingTotal =
     incomingObj !== null ? safeReadProp(incomingObj, 'totalSpeciesCount') : undefined;
-  const incomingTotal = isPositiveSafeInt(rawIncomingTotal) ? rawIncomingTotal : 0;
+  const incomingTotal = isPositiveSafeInt(rawIncomingTotal)
+    ? Math.min(MAX_BOUNDED_RUN_INT, rawIncomingTotal)
+    : 0;
   const rawPrevTotal = safeReadProp(prev, 'totalSpeciesCount');
-  const prevTotal = isPositiveSafeInt(rawPrevTotal) ? rawPrevTotal : 0;
+  const prevTotal = isPositiveSafeInt(rawPrevTotal)
+    ? Math.min(MAX_BOUNDED_RUN_INT, rawPrevTotal)
+    : 0;
   const baseTotal =
-    authoritativeTotal !== null
-      ? authoritativeTotal
+    safeAuthoritativeTotal !== null
+      ? safeAuthoritativeTotal
       : incomingTotal > 0
         ? incomingTotal
         : prevTotal;
