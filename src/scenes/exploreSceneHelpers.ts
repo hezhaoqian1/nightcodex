@@ -5015,16 +5015,39 @@ export function collectFloorPrewarmCreatureSpecs(
     });
   };
 
+  const safeReadProp = (obj: unknown, key: string): unknown => {
+    if (obj === null || obj === undefined || typeof obj !== 'object') {
+      return undefined;
+    }
+    try {
+      return (obj as Record<string, unknown>)[key];
+    } catch {
+      return undefined;
+    }
+  };
+  const safeReadString = (obj: unknown, key: string): string => {
+    const raw = safeReadProp(obj, key);
+    return typeof raw === 'string' ? raw : '';
+  };
+
   const addBossPhasePrewarm = (bossSpec: PrewarmBossPhaseSpec | undefined): void => {
     if (bossSpec === undefined) {
       return;
     }
-    for (const summonSpeciesId of bossSpec.summonSpeciesIds) {
-      addSpeciesSpec(summonSpeciesId, 'left', false);
+    if (Array.isArray(bossSpec.summonSpeciesIds)) {
+      for (const summonSpeciesId of bossSpec.summonSpeciesIds) {
+        if (typeof summonSpeciesId === 'string') {
+          addSpeciesSpec(summonSpeciesId, 'left', false);
+        }
+      }
     }
-    for (const shiftElement of bossSpec.shiftElements) {
-      for (const leadSpeciesId of bossSpec.leadSpeciesIds) {
-        addSpeciesSpec(leadSpeciesId, 'left', true, shiftElement);
+    if (Array.isArray(bossSpec.shiftElements) && Array.isArray(bossSpec.leadSpeciesIds)) {
+      for (const shiftElement of bossSpec.shiftElements) {
+        for (const leadSpeciesId of bossSpec.leadSpeciesIds) {
+          if (typeof leadSpeciesId === 'string') {
+            addSpeciesSpec(leadSpeciesId, 'left', true, shiftElement);
+          }
+        }
       }
     }
   };
@@ -5041,57 +5064,74 @@ export function collectFloorPrewarmCreatureSpecs(
     // Priority 1: Live party members
     if (Array.isArray(runState.party?.members)) {
       for (const member of runState.party.members) {
-        if (member == null || typeof member.speciesId !== 'string') {
+        const memberSpecies = safeReadString(member, 'speciesId');
+        if (memberSpecies.length === 0) {
           continue;
         }
-        addSpeciesSpec(member.speciesId, 'right', false);
+        addSpeciesSpec(memberSpecies, 'right', false);
       }
     }
 
     // Priority 2: Currently active battle enemies (mid-battle load/restore) + active boss summons
-    if (runState.battle != null && Array.isArray(runState.battle.enemies)) {
-      const battle = runState.battle;
-      const battleBossUid =
-        typeof battle.bossState?.bossUid === 'string' ? battle.bossState.bossUid : null;
-      for (let idx = 0; idx < battle.enemies.length; idx += 1) {
-        const enemy = battle.enemies[idx];
-        if (enemy == null || typeof enemy.speciesId !== 'string') {
+    const battle = safeReadProp(runState, 'battle');
+    const battleEnemies = safeReadProp(battle, 'enemies');
+    let battleEnemiesLen = 0;
+    if (Array.isArray(battleEnemies)) {
+      try {
+        const rawLen = battleEnemies.length;
+        battleEnemiesLen =
+          typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+            ? Math.min(16, Math.floor(rawLen))
+            : 0;
+      } catch {
+        battleEnemiesLen = 0;
+      }
+    }
+    if (battle != null && Array.isArray(battleEnemies)) {
+      const battleIsBoss = safeReadProp(battle, 'isBoss') === true;
+      const bossState = safeReadProp(battle, 'bossState');
+      const rawBossUid = safeReadProp(bossState, 'bossUid');
+      const battleBossUid = typeof rawBossUid === 'string' && rawBossUid.length > 0 ? rawBossUid : null;
+      let leadEnemySpecies = '';
+      let matchedBossSpecies = '';
+      for (let idx = 0; idx < battleEnemiesLen; idx += 1) {
+        let enemy: unknown;
+        try {
+          if (!Object.prototype.hasOwnProperty.call(battleEnemies, idx)) {
+            continue;
+          }
+          enemy = battleEnemies[idx];
+        } catch {
           continue;
         }
-        const explicitIsBoss = Boolean((enemy as { isBoss?: unknown }).isBoss);
+        const speciesId = safeReadString(enemy, 'speciesId');
+        if (speciesId.length === 0) {
+          continue;
+        }
+        if (leadEnemySpecies.length === 0) {
+          leadEnemySpecies = speciesId;
+        }
+        const explicitIsBoss = safeReadProp(enemy, 'isBoss') === true;
+        const enemyUid = safeReadProp(enemy, 'uid');
+        const matchesBossUid = battleBossUid !== null && enemyUid === battleBossUid;
         const enemyIsBoss =
-          explicitIsBoss ||
-          (battle.isBoss === true &&
-            (battleBossUid !== null ? enemy.uid === battleBossUid : idx === 0));
+          explicitIsBoss || (battleIsBoss && (battleBossUid !== null ? matchesBossUid : idx === 0));
+        if (matchedBossSpecies.length === 0 && (explicitIsBoss || matchesBossUid)) {
+          matchedBossSpecies = speciesId;
+        }
+        const rawElement = safeReadProp(enemy, 'element');
         const liveElement =
-          typeof enemy.element === 'string' && isValidElementId(enemy.element)
-            ? enemy.element
-            : undefined;
-        addSpeciesSpec(enemy.speciesId, 'left', enemyIsBoss, liveElement);
+          typeof rawElement === 'string' && isValidElementId(rawElement) ? rawElement : undefined;
+        addSpeciesSpec(speciesId, 'left', enemyIsBoss, liveElement);
       }
-      if (battle.isBoss === true) {
-        let bossEnemy: (typeof battle.enemies)[number] | undefined;
-        for (let idx = 0; idx < battle.enemies.length; idx += 1) {
-          const enemy = battle.enemies[idx];
-          if (
-            enemy != null &&
-            ((enemy as { isBoss?: unknown }).isBoss === true ||
-              (battleBossUid !== null && enemy.uid === battleBossUid))
-          ) {
-            bossEnemy = enemy;
-            break;
-          }
-        }
-        if (bossEnemy === undefined) {
-          bossEnemy = battle.enemies[0];
-        }
-        const leadEnemySpecies =
-          typeof bossEnemy?.speciesId === 'string' ? bossEnemy.speciesId : '';
-        const battleEncounterId =
-          typeof battle.encounterId === 'string' ? battle.encounterId : '';
+      if (battleIsBoss) {
+        const resolvedLeadSpecies =
+          matchedBossSpecies.length > 0 ? matchedBossSpecies : leadEnemySpecies;
+        const battleEncounterId = safeReadString(battle, 'encounterId');
+        const bossArchetypeId = safeReadProp(bossState, 'archetypeId');
         addBossPhasePrewarm(
-          resolvePrewarmBossPhaseSpecByArchetypeId(battle.bossState?.archetypeId) ??
-            resolvePrewarmBossPhaseSpec(floor, battleEncounterId, leadEnemySpecies),
+          resolvePrewarmBossPhaseSpecByArchetypeId(bossArchetypeId) ??
+            resolvePrewarmBossPhaseSpec(floor, battleEncounterId, resolvedLeadSpecies),
         );
       }
     }

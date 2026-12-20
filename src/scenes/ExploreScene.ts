@@ -2742,6 +2742,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly prewarmedStageCreatureKeys = new Set<string>();
   private pendingFloorPrewarmSpecs: CreatureRenderSpec[] = [];
   private pendingFloorPrewarmIndex = 0;
+  private pendingBossPhasePrewarmCount = 0;
   private inUpdateTick = false;
   private modalsInitialSynced = false;
   private pactReplacedMemberName: string | null = null;
@@ -5544,6 +5545,7 @@ export class ExploreScene extends Phaser.Scene {
     this.modalsInitialSynced = false;
     this.pendingFloorPrewarmSpecs = [];
     this.pendingFloorPrewarmIndex = 0;
+    this.pendingBossPhasePrewarmCount = 0;
     this.pendingGpuWarmupStage = 0;
     this.gpuWarmupBlitCompleted = false;
     this.battleVfxPrewarmed = false;
@@ -6800,11 +6802,17 @@ export class ExploreScene extends Phaser.Scene {
     const hasStageKeys = this.prewarmedStageCreatureKeys instanceof Set;
     const uncachedForCtx: CreatureRenderSpec[] = [];
     let processed = 0;
+    let remainingBossSpecs = Number.isFinite(this.pendingBossPhasePrewarmCount)
+      ? Math.max(0, Math.floor(this.pendingBossPhasePrewarmCount))
+      : 0;
     while (index < total && processed < maxSpecs) {
       const spec = specs[index];
       index += 1;
       if (!spec) {
         continue;
+      }
+      if (remainingBossSpecs > 0) {
+        remainingBossSpecs -= 1;
       }
       processed += 1;
       const key = this.buildStageCreaturePrewarmKey(spec);
@@ -6814,6 +6822,7 @@ export class ExploreScene extends Phaser.Scene {
       this.prewarmSingleRailSprite(spec);
     }
     this.pendingFloorPrewarmIndex = index;
+    this.pendingBossPhasePrewarmCount = remainingBossSpecs;
     if (uncachedForCtx.length > 0) {
       prewarmCreatureRenderer(uncachedForCtx, [42, 64, 84, 128], this.stageCtx ?? undefined);
       this.recordPrewarmedStageCreatureKeys(uncachedForCtx);
@@ -6821,6 +6830,7 @@ export class ExploreScene extends Phaser.Scene {
     if (index >= total) {
       this.pendingFloorPrewarmSpecs = [];
       this.pendingFloorPrewarmIndex = 0;
+      this.pendingBossPhasePrewarmCount = 0;
     }
     return processed;
   }
@@ -6834,29 +6844,52 @@ export class ExploreScene extends Phaser.Scene {
     if (Array.isArray(state.party?.members)) {
       const members = state.party.members;
       for (let i = 0; i < members.length; i += 1) {
-        const member = members[i];
-        if (member != null && typeof member.speciesId === 'string') {
-          sig += member.speciesId;
+        try {
+          if (!Object.prototype.hasOwnProperty.call(members, i)) {
+            sig += ',';
+            continue;
+          }
+          const member = members[i];
+          if (member != null && typeof member.speciesId === 'string') {
+            sig += member.speciesId;
+          }
+        } catch {
+          // Ignore hostile member proxy
         }
         sig += ',';
       }
     }
     sig += '|';
-    const bossUid =
-      typeof battle.bossState?.bossUid === 'string' ? battle.bossState.bossUid : null;
+    let bossUid: string | null = null;
+    try {
+      const rawUid = battle.bossState?.bossUid;
+      if (typeof rawUid === 'string') {
+        bossUid = rawUid;
+      }
+    } catch {
+      bossUid = null;
+    }
     const enemies = battle.enemies;
     for (let i = 0; i < enemies.length; i += 1) {
-      const enemy = enemies[i];
-      if (enemy != null) {
-        const sp = typeof enemy.speciesId === 'string' ? enemy.speciesId : '';
-        const el =
-          typeof enemy.element === 'string' && isValidElementId(enemy.element)
-            ? enemy.element
-            : '';
-        const isBoss =
-          Boolean((enemy as { isBoss?: unknown }).isBoss) ||
-          (battle.isBoss === true && (bossUid !== null ? enemy.uid === bossUid : i === 0));
-        sig += `${sp}@${el}:${isBoss ? 1 : 0}`;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(enemies, i)) {
+          sig += ',';
+          continue;
+        }
+        const enemy = enemies[i];
+        if (enemy != null) {
+          const sp = typeof enemy.speciesId === 'string' ? enemy.speciesId : '';
+          const el =
+            typeof enemy.element === 'string' && isValidElementId(enemy.element)
+              ? enemy.element
+              : '';
+          const isBoss =
+            Boolean((enemy as { isBoss?: unknown }).isBoss) ||
+            (battle.isBoss === true && (bossUid !== null ? enemy.uid === bossUid : i === 0));
+          sig += `${sp}@${el}:${isBoss ? 1 : 0}`;
+        }
+      } catch {
+        // Ignore hostile enemy proxy
       }
       sig += ',';
     }
@@ -6932,20 +6965,39 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     const battle = state.battle;
-    const bossUid = typeof battle.bossState?.bossUid === 'string' ? battle.bossState.bossUid : null;
+    let bossUid: string | null = null;
+    try {
+      const rawUid = battle.bossState?.bossUid;
+      if (typeof rawUid === 'string') {
+        bossUid = rawUid;
+      }
+    } catch {
+      bossUid = null;
+    }
     for (let i = 0; i < battle.enemies.length; i += 1) {
-      const enemy = battle.enemies[i];
-      if (enemy == null) {
+      let isBoss = false;
+      let el: ElementId | undefined;
+      let sp: unknown;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(battle.enemies, i)) {
+          continue;
+        }
+        const enemy = battle.enemies[i];
+        if (enemy == null) {
+          continue;
+        }
+        isBoss =
+          Boolean((enemy as { isBoss?: unknown }).isBoss) ||
+          (battle.isBoss === true && (bossUid !== null ? enemy.uid === bossUid : i === 0));
+        el =
+          typeof enemy.element === 'string' && isValidElementId(enemy.element)
+            ? enemy.element
+            : undefined;
+        sp = enemy.speciesId;
+      } catch {
         continue;
       }
-      const isBoss =
-        Boolean((enemy as { isBoss?: unknown }).isBoss) ||
-        (battle.isBoss === true && (bossUid !== null ? enemy.uid === bossUid : i === 0));
-      const el =
-        typeof enemy.element === 'string' && isValidElementId(enemy.element)
-          ? enemy.element
-          : undefined;
-      addUrgent(enemy.speciesId, 'left', isBoss, el);
+      addUrgent(sp, 'left', isBoss, el);
     }
     this.syncPrewarmStageCtxCache();
     if (urgentSpecs.length === 0) {
@@ -7026,7 +7078,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Prioritize upcoming boss phase variants ahead of any remaining undrained floor specs
-    // so idle Turn 1-2 frames warm them before Turn 2-3 shifts/summons land.
+    // so Turn 1-2 frames warm them (1 spec/frame) before Turn 2-3 shifts/summons land.
     const existingSpecs = Array.isArray(this.pendingFloorPrewarmSpecs)
       ? this.pendingFloorPrewarmSpecs
       : [];
@@ -7047,6 +7099,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.pendingFloorPrewarmSpecs = merged;
     this.pendingFloorPrewarmIndex = 0;
+    this.pendingBossPhasePrewarmCount = upcoming.length;
   }
 
   private ensureBattleBackdropBackingPrewarm(): boolean {
@@ -7509,6 +7562,11 @@ export class ExploreScene extends Phaser.Scene {
             { id: 'warm-brk', kind: 'shield_break', sourceId: 'a0', targetId: 'f0', value: 0, effectiveness: 'neutral', label: '破盾' },
             { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
           );
+          warmVfx.triggerBossChargeInterrupt('f0', BATTLE_STAGE_SLOTS.foeFront, 0, {
+            element: 'metal',
+            selfDamage: 12,
+            seed: 17,
+          });
           warmVfx.triggerUnitDefeat('f1', BATTLE_STAGE_SLOTS.foeBack, 0);
           warmVfx.update(0.11);
           warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'world');
@@ -7866,6 +7924,7 @@ export class ExploreScene extends Phaser.Scene {
       // keydown handler for 50+ ms in one LongTask.
       this.pendingFloorPrewarmSpecs = specs;
       this.pendingFloorPrewarmIndex = 0;
+      this.pendingBossPhasePrewarmCount = 0;
       if (!this.fontAtlasPrewarmed && this.pendingGpuWarmupStage === 0) {
         this.pendingGpuWarmupStage = 1;
       }
@@ -7886,6 +7945,7 @@ export class ExploreScene extends Phaser.Scene {
       // idle update() ticks (and flush urgently on early battle entry) so cold boot stays < 50ms.
       this.pendingFloorPrewarmSpecs = specs;
       this.pendingFloorPrewarmIndex = 0;
+      this.pendingBossPhasePrewarmCount = 0;
       if (!this.fontAtlasPrewarmed && this.pendingGpuWarmupStage === 0) {
         this.pendingGpuWarmupStage = 1;
       }
@@ -7894,6 +7954,7 @@ export class ExploreScene extends Phaser.Scene {
 
     this.pendingFloorPrewarmSpecs = [];
     this.pendingFloorPrewarmIndex = 0;
+    this.pendingBossPhasePrewarmCount = 0;
 
     // Pre-populate turn-order rail sprite badges (28x28) so battle entry allocates 0 canvases
     for (const spec of specs) {
@@ -8769,10 +8830,19 @@ export class ExploreScene extends Phaser.Scene {
       ? Math.max(0, Math.floor(this.pendingFloorPrewarmIndex))
       : 0;
     const hasPendingRailSpecs = Array.isArray(pendingSpecs) && pendingIdx < pendingSpecs.length;
+    const pendingBossSpecs = Number.isFinite(this.pendingBossPhasePrewarmCount)
+      ? Math.max(0, Math.floor(this.pendingBossPhasePrewarmCount))
+      : 0;
+    const hasPendingBossPhaseSpecs =
+      hasPendingRailSpecs &&
+      pendingBossSpecs > 0 &&
+      this.runState?.phase === 'battle' &&
+      this.runState?.battle?.isBoss === true;
     const hasPendingWarmup = pendingGpuStage > 0 || hasPendingRailSpecs;
 
     if (!hasPendingWarmup) {
       this.deferredWarmupStarveTicks = 0;
+      this.pendingBossPhasePrewarmCount = 0;
       const rawPauseFrames = this.deferredWarmupPauseFrames;
       if (typeof rawPauseFrames === 'number' && Number.isFinite(rawPauseFrames) && rawPauseFrames > 0) {
         this.deferredWarmupPauseFrames = Math.max(0, Math.floor(rawPauseFrames) - 1);
@@ -8784,12 +8854,35 @@ export class ExploreScene extends Phaser.Scene {
 
     if (this.shouldPauseDeferredWarmup(wasStageDirty, hasActiveVfx, entranceUpdated)) {
       this.deferredWarmupStarveTicks = 0;
+      // Anti-starvation: active boss battles stay in entrance/cadence/VFX continuously across
+      // Turns 1-2. Once entry pause frames & backdrop prebake settle (and Base Camp is closed),
+      // budget strictly 1 upcoming Boss Phase 2/3 spec per tick so shifted elements & summons are
+      // always warm before Turn 2-3 transitions without causing a cold Turn-3 sync burst.
+      if (
+        hasPendingBossPhaseSpecs &&
+        this.baseCampOpen !== true &&
+        this.pendingBattleBackdropPrebake !== true &&
+        this.battleOutroRemainingSec <= 0
+      ) {
+        const rawPause = this.deferredWarmupPauseFrames;
+        const activePause =
+          typeof rawPause === 'number' && Number.isFinite(rawPause) && rawPause > 0
+            ? Math.floor(rawPause)
+            : 0;
+        if (activePause > 0) {
+          this.deferredWarmupPauseFrames = activePause - 1;
+        } else if (!wasStageDirty) {
+          this.drainPendingFloorPrewarm(1);
+        }
+      }
       return;
     }
 
     if (!didRedraw) {
       this.deferredWarmupStarveTicks = 0;
-      if (pendingGpuStage > 0) {
+      if (hasPendingBossPhaseSpecs) {
+        this.drainPendingFloorPrewarm(1);
+      } else if (pendingGpuStage > 0) {
         this.advanceDeferredGpuWarmup();
       } else {
         this.drainPendingFloorPrewarm(2);
@@ -8801,7 +8894,9 @@ export class ExploreScene extends Phaser.Scene {
       const nextStarve = prevStarve + 1;
       if (nextStarve >= 2) {
         this.deferredWarmupStarveTicks = 0;
-        if (pendingGpuStage > 0) {
+        if (hasPendingBossPhaseSpecs) {
+          this.drainPendingFloorPrewarm(1);
+        } else if (pendingGpuStage > 0) {
           this.advanceDeferredGpuWarmup();
         } else {
           this.drainPendingFloorPrewarm(1);
@@ -10818,6 +10913,7 @@ export class ExploreScene extends Phaser.Scene {
     this.cancelDeferredFloorPrewarm();
     this.pendingFloorPrewarmSpecs = [];
     this.pendingFloorPrewarmIndex = 0;
+    this.pendingBossPhasePrewarmCount = 0;
     this.clearBattleBackdropCache();
     this.pendingBattleBackdropPrebake = false;
     this.pendingBattleEntranceHudReveal = false;
@@ -11221,6 +11317,7 @@ export class ExploreScene extends Phaser.Scene {
     this.cancelDeferredFloorPrewarm();
     this.pendingFloorPrewarmSpecs = [];
     this.pendingFloorPrewarmIndex = 0;
+    this.pendingBossPhasePrewarmCount = 0;
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
     this.clearTransientFloorAndBattleRefs();
@@ -13590,6 +13687,7 @@ export class ExploreScene extends Phaser.Scene {
       this.cancelDeferredFloorPrewarm();
       this.pendingFloorPrewarmSpecs = [];
       this.pendingFloorPrewarmIndex = 0;
+      this.pendingBossPhasePrewarmCount = 0;
       this.lastFlushedBattleCombatantSig = '';
       this.armDeferredWarmupPauseFrames(2);
       this.releaseFloorTransitionCaches(nextState.floor);
@@ -14260,6 +14358,7 @@ export class ExploreScene extends Phaser.Scene {
       this.cancelDeferredFloorPrewarm();
       this.pendingFloorPrewarmSpecs = [];
       this.pendingFloorPrewarmIndex = 0;
+      this.pendingBossPhasePrewarmCount = 0;
     }
 
     if (
@@ -25563,6 +25662,7 @@ export class ExploreScene extends Phaser.Scene {
     this.prewarmedStageCreatureCtx = null;
     this.pendingFloorPrewarmSpecs = [];
     this.pendingFloorPrewarmIndex = 0;
+    this.pendingBossPhasePrewarmCount = 0;
     this.pendingGpuWarmupStage = 0;
     this.gpuWarmupBlitCompleted = false;
     this.battleVfxPrewarmed = false;
