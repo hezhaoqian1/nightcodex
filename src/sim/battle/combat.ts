@@ -58,7 +58,7 @@ import {
   STATUS_VULNERABLE,
   STATUS_WEAKNESS,
   applyCorrodeEndOfTurn,
-  clearBattleStatuses, compactRelicListSafe, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, markSimOwnedPlainRef, resolveSafeFloorForCloneFallback, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
+  clearBattleStatuses, compactRelicListSafe, compactSparseEnemies, compactSparseParty, hasLivingPartyMemberSafe, markSimOwnedPlainRef, readSafeArrayMeta, readSafeOwnElement, resolveSafeFloorForCloneFallback, sanitizeBattleEnemiesState, sanitizeNonNullCreaturesInPlace,
   decayTransientStatuses,
   effectiveUnitSpd,
   getStatusStacks,
@@ -207,26 +207,26 @@ export function syncPartyRows(
   members: readonly CreatureInstance[],
   activeIndex: number,
 ): readonly CreatureInstance[] {
-  return members.map((member, index) => {
-    const nextRow: BattleRow = index === activeIndex ? 'front' : 'back';
-    return member == null || member.row === nextRow ? member : { ...member, row: nextRow };
-  });
+  // Delegated to bounded safe helper (guards revoked Proxies, throwing getters, and 1e7 sparse arrays)
+  return syncPartyRowsSafe(
+    members,
+    activeIndex,
+  );
 }
 
 export function syncEnemyRows(
   enemies: readonly CreatureInstance[],
 ): readonly CreatureInstance[] {
-  if (enemies.some((enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0 && enemy.row === 'front')) {
-    return enemies;
-  }
-  const firstLivingIdx = enemies.findIndex((enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0);
-  if (firstLivingIdx === -1) {
-    return enemies;
-  }
-  return enemies.map((enemy, idx) =>
-    idx === firstLivingIdx && enemy != null && enemy.row !== 'front' ? { ...enemy, row: 'front' as const } : enemy,
+  // Delegated to bounded safe helper (guards revoked Proxies, throwing getters, and 1e7 sparse arrays;
+  // preserves reference identity on valid bounded arrays with an active front-row living enemy)
+  return syncEnemyRowsSafe(
+    enemies,
   );
 }
+
+
+
+
 
 export function calculateAttackDamage(
   attackerAtk: number,
@@ -861,37 +861,46 @@ export function selectEnemySkill(
 }
 
 export function applyPostBattleRecovery(party: PartyState, events: SimEvent[]): PartyState {
-  let changed = false;
-  const members = party.members.map((member) => {
-    const cleaned = clearBattleStatuses(member);
-    if (cleaned !== member) {
+  const empty: PartyState = { members: [], activeIndex: 0, maxSize: 3 };
+  let rawMembers: unknown;
+  try { rawMembers = party?.members; } catch { return empty; }
+  const meta = readSafeArrayMeta(rawMembers, MAX_SAFE_COMBAT_UNIT_SCAN);
+  if (meta.kind !== 'array') {
+    try { return party != null && typeof party === 'object' ? { ...party, members: [] } : empty; } catch { return empty; }
+  }
+  const canPush = readSafeArrayMeta(events, 1).kind === 'array';
+  let changed = meta.truncated;
+  const members: CreatureInstance[] = new Array<CreatureInstance>(meta.scanLength);
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const slot = readSafeOwnElement(rawMembers as readonly unknown[], i);
+    if (!slot.ok) {
       changed = true;
+      members[i] = null as unknown as CreatureInstance;
+      continue;
     }
-    if (cleaned == null || !Number.isFinite(cleaned.hp) || !Number.isFinite(cleaned.maxHp) || !(cleaned.hp > 0) || cleaned.hp >= cleaned.maxHp) {
-      return cleaned;
-    }
-    const healAmount = Math.min(
-      cleaned.maxHp - cleaned.hp,
-      Math.max(1, Math.floor((cleaned.maxHp * POST_BATTLE_HEAL_BP) / 10000)),
-    );
-    if (healAmount <= 0) {
-      return cleaned;
-    }
-    changed = true;
-    const resultingHp = cleaned.hp + healAmount;
-    events.push({
-      type: 'heal_resolved',
-      actorUid: cleaned.uid,
-      targetUid: cleaned.uid,
-      amount: healAmount,
-      resultingHp,
-    });
-    return {
-      ...cleaned,
-      hp: resultingHp,
-    };
-  });
-  return changed ? { ...party, members } : party;
+    if (!slot.present) {
+      members[i] = undefined as unknown as CreatureInstance; continue; }
+    try {
+      const member = slot.value as CreatureInstance;
+      const cleaned = clearBattleStatuses(member);
+      if (cleaned !== member) changed = true;
+      if (cleaned == null || !Number.isFinite(cleaned.hp) || !Number.isFinite(cleaned.maxHp) || !(cleaned.hp > 0) || cleaned.hp >= cleaned.maxHp) {
+        members[i] = cleaned;
+        continue;
+      }
+      const healAmount = Math.min(
+        cleaned.maxHp - cleaned.hp,
+        Math.max(1, Math.floor((cleaned.maxHp * POST_BATTLE_HEAL_BP) / 10000)),
+      );
+      if (healAmount <= 0) { members[i] = cleaned; continue; }
+      const uid = cleaned.uid; const resultingHp = cleaned.hp + healAmount; const updated = { ...cleaned, hp: resultingHp };
+      changed = true;
+      if (canPush) { try { events.push({ type: 'heal_resolved', actorUid: uid, targetUid: uid, amount: healAmount, resultingHp }); } catch { /* ignore */ } }
+      members[i] = updated;
+    } catch { changed = true; members[i] = null as unknown as CreatureInstance; }
+  }
+  if (!changed) return party;
+  try { return { ...party, members }; } catch { return { members, activeIndex: 0, maxSize: 3 }; }
 }
 
 function compareCodeUnits(a: string, b: string): number {
@@ -964,11 +973,11 @@ function applyRecruitBp(base: number, bp: number, minValue: number): number {
 }
 
 function resolveSpeciesRarityRank(speciesId: string, content?: ContentPack): number {
-  const rarity = content?.species.find((s) => s.id === speciesId)?.rarity;
-  if (rarity === 'boss') return 4;
-  if (rarity === 'rare') return 3;
-  if (rarity === 'uncommon') return 2;
-  return 1;
+  const sp = findSafeSpeciesDef(speciesId, content);
+  try {
+    const r = sp?.rarity;
+    return r === 'boss' ? 4 : r === 'rare' ? 3 : r === 'uncommon' ? 2 : 1;
+  } catch { return 1; }
 }
 
 export function selectFullPartyReplacementSlot(
@@ -979,61 +988,52 @@ export function selectFullPartyReplacementSlot(
   content?: ContentPack,
 ): number {
   if (replaceSlotIndex === -1) return -1;
-  if (
-    replaceSlotIndex !== undefined &&
-    Number.isInteger(replaceSlotIndex) &&
-    replaceSlotIndex >= 0 && replaceSlotIndex < partyMembers.length
-  ) {
-    const activeMember = partyMembers[activeIndex];
-    if (replaceSlotIndex !== activeIndex || (activeMember != null && !(activeMember.hp > 0))) {
-      return replaceSlotIndex;
-    }
+  const meta = readSafeArrayMeta(partyMembers, MAX_SAFE_COMBAT_UNIT_SCAN);
+  if (meta.kind !== 'array' || meta.scanLength === 0) return -1;
+  const scanLen = meta.scanLength;
+  if (replaceSlotIndex !== undefined && Number.isInteger(replaceSlotIndex) && replaceSlotIndex >= 0 && replaceSlotIndex < scanLen) {
+    if (replaceSlotIndex !== activeIndex) return replaceSlotIndex;
+    const active = readSafeNonNullSlot<CreatureInstance>(partyMembers, activeIndex);
+    try { if (active !== null && !(active.hp > 0)) return replaceSlotIndex; } catch { /* ignore */ }
   }
-
-  const firstFaintedIdx = partyMembers.findIndex((member) => member != null && !(member.hp > 0));
-  if (firstFaintedIdx !== -1) {
-    return firstFaintedIdx;
+  for (let idx = 0; idx < scanLen; idx += 1) {
+    const m = readSafeNonNullSlot<CreatureInstance>(partyMembers, idx);
+    if (m === null) continue;
+    try { if (!(m.hp > 0)) return idx; } catch { continue; }
   }
-
   let weakestBenchIdx = -1;
   let weakestRank = Number.MAX_SAFE_INTEGER;
   let weakestHp = 1n;
   let weakestMaxHp = 1n;
-  for (let idx = 0; idx < partyMembers.length; idx += 1) {
-    if (idx === activeIndex) {
-      continue;
-    }
-    const member = partyMembers[idx];
-    if (member == null) {
-      continue;
-    }
-    const rank = resolveSpeciesRarityRank(member.speciesId, content);
-    const safeMaxHp = Number.isFinite(member.maxHp) ? Math.max(1, Math.floor(member.maxHp)) : 1;
-    const safeHp = Number.isFinite(member.hp) ? Math.max(0, Math.floor(member.hp)) : (member.hp === Number.POSITIVE_INFINITY ? safeMaxHp : 0);
-    const hpBig = BigInt(safeHp);
-    const maxHpBig = BigInt(safeMaxHp);
-    const ratioCmp = weakestBenchIdx === -1 ? -1n : hpBig * weakestMaxHp - weakestHp * maxHpBig;
-    const isLowerPriority =
-      weakestBenchIdx === -1 ||
-      rank < weakestRank ||
-      (rank === weakestRank && ratioCmp < 0n) ||
-      (rank === weakestRank && ratioCmp === 0n && idx > weakestBenchIdx);
-    if (isLowerPriority) {
-      weakestBenchIdx = idx;
-      weakestRank = rank;
-      weakestHp = hpBig;
-      weakestMaxHp = maxHpBig;
-    }
+  for (let idx = 0; idx < scanLen; idx += 1) {
+    if (idx === activeIndex) continue;
+    const member = readSafeNonNullSlot<CreatureInstance>(partyMembers, idx);
+    if (member === null) continue;
+    try {
+      if (typeof member.speciesId !== 'string') continue;
+      const rank = resolveSpeciesRarityRank(member.speciesId, content);
+      const safeMaxHp = Number.isFinite(member.maxHp) ? Math.max(1, Math.floor(member.maxHp)) : 1;
+      const safeHp = Number.isFinite(member.hp) ? Math.max(0, Math.floor(member.hp)) : (member.hp === Number.POSITIVE_INFINITY ? safeMaxHp : 0);
+      const hpBig = BigInt(safeHp);
+      const maxHpBig = BigInt(safeMaxHp);
+      const ratioCmp = weakestBenchIdx === -1 ? -1n : hpBig * weakestMaxHp - weakestHp * maxHpBig;
+      if (weakestBenchIdx === -1 || rank < weakestRank || (rank === weakestRank && ratioCmp < 0n) || (rank === weakestRank && ratioCmp === 0n && idx > weakestBenchIdx)) {
+        weakestBenchIdx = idx; weakestRank = rank; weakestHp = hpBig; weakestMaxHp = maxHpBig;
+      }
+    } catch { continue; }
   }
-  if (weakestBenchIdx === -1) {
-    return -1;
+  if (weakestBenchIdx === -1) return -1;
+  let targetSpeciesId: unknown;
+  try { targetSpeciesId = target?.speciesId; } catch { return -1; }
+  if (typeof targetSpeciesId !== 'string') return -1;
+  const targetRank = resolveSpeciesRarityRank(targetSpeciesId, content);
+  let alreadyOwned = false;
+  for (let idx = 0; idx < scanLen; idx += 1) {
+    const m = readSafeNonNullSlot<CreatureInstance>(partyMembers, idx);
+    if (m === null) continue;
+    try { if (m.speciesId === targetSpeciesId) { alreadyOwned = true; break; } } catch { continue; }
   }
-  const targetRank = resolveSpeciesRarityRank(target.speciesId, content);
-  const alreadyOwned = partyMembers.some((member) => member != null && member.speciesId === target.speciesId);
-  if (targetRank > weakestRank || (targetRank === weakestRank && !alreadyOwned)) {
-    return weakestBenchIdx;
-  }
-  return -1;
+  return targetRank > weakestRank || (targetRank === weakestRank && !alreadyOwned) ? weakestBenchIdx : -1;
 }
 
 function recordSpeciesPacted(
@@ -1464,103 +1464,104 @@ export function buildEnemyIntents(
   partyMembers?: readonly CreatureInstance[],
   defenseBp = BP_UNIT, bossState?: BossBattleState,
 ): readonly EnemyIntent[] {
-  const cadenceTargetRow = resolveEnemyTargetRow(turn);
+  const eMeta = readSafeArrayMeta(enemies, MAX_SAFE_COMBAT_UNIT_SCAN);
+  if (eMeta.kind !== 'array' || eMeta.scanLength === 0) return [];
+  const safeEnemies = eMeta.truncated ? compactSparseEnemies(enemies, undefined, true).enemies : enemies;
+  const pMeta = partyMembers !== undefined ? readSafeArrayMeta(partyMembers, MAX_SAFE_COMBAT_UNIT_SCAN) : null;
+  const safeParty =
+    partyMembers === undefined
+      ? undefined
+      : pMeta!.kind !== 'array' || pMeta!.truncated
+        ? compactSparseParty(partyMembers, 0, undefined, true).members
+        : partyMembers;
+  const safeActive = readSafeActivePlayerForSelectEnemy(activePlayer);
+  const safeCooldowns = readSafeCooldownsForSelectEnemy(skillCooldowns);
+  const cadenceTargetRow = resolveEnemyTargetRow(finiteOrZero(turn) || 1);
   const intents: EnemyIntent[] = [];
-  for (const enemy of enemies) {
-    if (enemy == null || !Number.isFinite(enemy.hp) || enemy.hp <= 0) continue;
-    const bossUltIntent = buildBossUltimateIntent(enemy, enemies, activePlayer, partyMembers, defenseBp, bossState);
-    if (bossUltIntent !== null) { intents.push(bossUltIntent); continue; }
-    const spec = selectEnemySkill(
-      enemy,
-      enemies,
-      activePlayer,
-      livingPartyCount,
-      skillCooldowns,
-      content,
-      partyMembers,
-      defenseBp,
-    );
-    if (spec.effects !== undefined && spec.effects.length > 0) {
-      const hasOffensiveEffect = spec.effects.some(
-        (eff) => eff != null && typeof eff === 'object' && (
-          eff.kind === 'damage' ||
-          eff.kind === 'strip_shield' ||
-          (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield')),
+  for (let i = 0; i < safeEnemies.length; i += 1) {
+    const enemy = readSafeNonNullSlot<CreatureInstance>(safeEnemies, i);
+    if (enemy === null) continue;
+    try {
+      if (!Number.isFinite(enemy.hp) || enemy.hp <= 0) continue;
+      const bossUltIntent = buildBossUltimateIntent(
+        enemy,
+        safeEnemies,
+        safeActive,
+        safeParty,
+        defenseBp,
+        bossState,
       );
-      const hasHostileUtility = spec.effects.some(
-        (eff) => eff != null && typeof eff === 'object' && (
-          (eff.kind === 'apply_status' && (eff.target === 'target' || eff.target === 'enemy_all')) ||
-          eff.kind === 'calm_hostility'),
+      if (bossUltIntent !== null) {
+        intents.push(bossUltIntent); continue; }
+      const spec = selectEnemySkill(
+        enemy,
+        safeEnemies,
+        safeActive,
+        livingPartyCount,
+        safeCooldowns,
+        content,
+        safeParty,
+        defenseBp,
       );
-      if (!hasOffensiveEffect && !hasHostileUtility) {
-        intents.push({
-          actorUid: enemy.uid,
-          skillId: spec.skillId,
-          targetSide: 'enemy',
-          targetRow: spec.target === 'ally_all' ? 'all' : enemy.row,
-          estimatedDamage: 0,
-        });
+      const pushIntent = (targetSide: 'player' | 'enemy', targetRow: BattleRow | 'all', estimatedDamage: number): void => {
+        intents.push({ actorUid: enemy.uid, skillId: spec.skillId, targetSide, targetRow, estimatedDamage });
+      };
+      const effMeta = readSafeArrayMeta(spec.effects, MAX_SAFE_EFFECTS_SCAN);
+      if (effMeta.kind === 'array' && effMeta.scanLength > 0) {
+        let hasOffensiveEffect = false;
+        let hasHostileUtility = false;
+        for (let eIdx = 0; eIdx < effMeta.scanLength; eIdx += 1) {
+          const eff = readSafeNonNullSlot<NonNullable<SkillSpec['effects']>[number]>(spec.effects!, eIdx);
+          if (eff === null || typeof eff !== 'object') continue;
+          if (eff.kind === 'damage' || eff.kind === 'strip_shield' || (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield')) {
+            hasOffensiveEffect = true;
+          }
+          if ((eff.kind === 'apply_status' && (eff.target === 'target' || eff.target === 'enemy_all')) || eff.kind === 'calm_hostility') {
+            hasHostileUtility = true;
+          }
+        }
+        if (!hasOffensiveEffect && !hasHostileUtility) {
+          pushIntent('enemy', spec.target === 'ally_all' ? 'all' : enemy.row, 0);
+          continue;
+        }
+        const previewTarget = resolveEnemyPrimaryTargetForSpec(safeParty, safeActive, spec).target;
+        const estimatedDamage = hasOffensiveEffect
+          ? estimateStructuredSkillDamage(enemy, spec, previewTarget, defenseBp)
+          : 0;
+        const targetRow: BattleRow | 'all' =
+          spec.target === 'enemy_all' ? 'all' : spec.rowTarget === 'back' ? 'back' : 'front';
+        pushIntent('player', targetRow, estimatedDamage);
         continue;
       }
-      const previewTarget = resolveEnemyPrimaryTargetForSpec(partyMembers, activePlayer, spec).target;
-      const estimatedDamage = hasOffensiveEffect
-        ? estimateStructuredSkillDamage(enemy, spec, previewTarget, defenseBp)
-        : 0;
+      if (spec.effect === 'shield' || spec.effect === 'heal') {
+        pushIntent('enemy', spec.target === 'ally_all' ? 'all' : enemy.row, 0);
+        continue;
+      }
+      if (spec.effect === 'apply_weakness' || (spec.effect === 'apply_status' && spec.power <= 0)) {
+        pushIntent('player', spec.target === 'enemy_all' ? 'all' : 'front', 0);
+        continue;
+      }
+      const effPower = spec.power > 0 ? spec.power : DEFAULT_SKILL_POWER;
+      const usesEvenTurnSweep = enemy.row === 'front' && cadenceTargetRow === 'all';
       const targetRow: BattleRow | 'all' =
-        spec.target === 'enemy_all' ? 'all' : spec.rowTarget === 'back' ? 'back' : 'front';
-      intents.push({
-        actorUid: enemy.uid,
-        skillId: spec.skillId,
-        targetSide: 'player',
-        targetRow,
-        estimatedDamage,
-      });
+        spec.target === 'enemy_all' || usesEvenTurnSweep ? 'all' : 'front';
+      const estimatedDamage =
+        safeActive !== undefined
+          ? calculateAttackDamage(
+              enemy.atk,
+              effPower,
+              spec.element,
+              safeActive.def,
+              safeActive.element,
+              safeActive.row,
+              BP_UNIT,
+              defenseBp,
+            ).totalDamage
+          : Math.max(1, enemy.atk);
+      pushIntent('player', targetRow, estimatedDamage);
+    } catch {
       continue;
     }
-    if (spec.effect === 'shield' || spec.effect === 'heal') {
-      intents.push({
-        actorUid: enemy.uid,
-        skillId: spec.skillId,
-        targetSide: 'enemy',
-        targetRow: spec.target === 'ally_all' ? 'all' : enemy.row,
-        estimatedDamage: 0,
-      });
-      continue;
-    }
-    if (spec.effect === 'apply_weakness' || (spec.effect === 'apply_status' && spec.power <= 0)) {
-      intents.push({
-        actorUid: enemy.uid,
-        skillId: spec.skillId,
-        targetSide: 'player',
-        targetRow: spec.target === 'enemy_all' ? 'all' : 'front',
-        estimatedDamage: 0,
-      });
-      continue;
-    }
-    const effPower = spec.power > 0 ? spec.power : DEFAULT_SKILL_POWER;
-    const usesEvenTurnSweep = enemy.row === 'front' && cadenceTargetRow === 'all';
-    const targetRow: BattleRow | 'all' =
-      spec.target === 'enemy_all' || usesEvenTurnSweep ? 'all' : 'front';
-    const estimatedDamage =
-      activePlayer !== undefined
-        ? calculateAttackDamage(
-            enemy.atk,
-            effPower,
-            spec.element,
-            activePlayer.def,
-            activePlayer.element,
-            activePlayer.row,
-            BP_UNIT,
-            defenseBp,
-          ).totalDamage
-        : Math.max(1, enemy.atk);
-    intents.push({
-      actorUid: enemy.uid,
-      skillId: spec.skillId,
-      targetSide: 'player',
-      targetRow,
-      estimatedDamage,
-    });
   }
   return intents;
 }
@@ -1662,52 +1663,51 @@ function evaluateBondCondition(
   brokenEnemyUids?: readonly string[],
   enemyAdvantageHitsByUid?: Readonly<Record<string, number>>,
 ): boolean {
-  if (condition === null || condition.kind === 'none') {
-    return true;
-  }
+  if (condition === null || condition.kind === 'none') return true;
   if (condition.kind === 'shield_broken') {
-    if (Array.isArray(brokenEnemyUids)) {
-      return targetEnemy !== null && brokenEnemyUids.includes(targetEnemy.uid);
+    const meta = readSafeArrayMeta(brokenEnemyUids, MAX_SAFE_BROKEN_UIDS_SCAN);
+    if (meta.kind === 'array') {
+      if (targetEnemy === null) return false;
+      let targetUid: unknown;
+      try { targetUid = targetEnemy.uid; } catch { return false; }
+      for (let i = 0; i < meta.scanLength; i += 1) {
+        const slot = readSafeOwnElement(brokenEnemyUids as readonly unknown[], i);
+        if (slot.ok && slot.present && slot.value === targetUid) return true;
+      }
+      return false;
     }
     return enemyShieldBroken;
   }
   if (condition.kind === 'min_weakness') {
-    return (targetEnemy?.weakness ?? 0) >= Math.max(1, Math.floor(condition.value ?? 1));
+    const req = Math.max(1, Math.floor(finiteOrZero(condition.value) || 1));
+    let w: unknown = 0;
+    try { w = targetEnemy?.weakness; } catch { return false; }
+    return finiteOrZero(w) >= req;
   }
   if (condition.kind === 'clear_adds') {
-    return livingEnemyCount <= 1;
+    return typeof livingEnemyCount === 'number' && Number.isFinite(livingEnemyCount) && livingEnemyCount <= 1;
   }
   if (condition.kind === 'advantage_hits') {
-    if (targetEnemy === null) {
-      return false;
+    if (targetEnemy === null) return false;
+    const required = Math.max(1, Math.floor(finiteOrZero(condition.value) || 1));
+    if (enemyAdvantageHitsByUid != null && typeof enemyAdvantageHitsByUid === 'object') {
+      try {
+        if (!Array.isArray(enemyAdvantageHitsByUid)) {
+          const uid = targetEnemy.uid;
+          const rawPer = HAS_OWN_COMBAT.call(enemyAdvantageHitsByUid, uid) ? enemyAdvantageHitsByUid[uid] : 0;
+          return Math.max(0, Math.floor(finiteOrZero(rawPer))) >= required;
+        }
+      } catch { return false; }
     }
-    const required =
-      condition.value !== undefined && Number.isFinite(condition.value)
-        ? Math.max(1, Math.floor(condition.value))
-        : 1;
-    if (enemyAdvantageHitsByUid !== undefined && enemyAdvantageHitsByUid !== null && typeof enemyAdvantageHitsByUid === 'object' && !Array.isArray(enemyAdvantageHitsByUid)) {
-      const rawPerEnemy = Object.prototype.hasOwnProperty.call(
-        enemyAdvantageHitsByUid,
-        targetEnemy.uid,
-      )
-        ? enemyAdvantageHitsByUid[targetEnemy.uid]
-        : 0;
-      const safePerEnemy =
-        typeof rawPerEnemy === 'number' && Number.isFinite(rawPerEnemy)
-          ? Math.max(0, Math.floor(rawPerEnemy))
-          : 0;
-      return safePerEnemy >= required;
-    }
-    const safeAdvantageHits = Number.isFinite(enemyAdvantageHits)
-      ? Math.max(0, Math.floor(enemyAdvantageHits))
-      : 0;
-    return safeAdvantageHits >= required;
+    return Math.max(0, Math.floor(finiteOrZero(enemyAdvantageHits))) >= required;
   }
   if (condition.kind === 'hp_below_pct') {
-    if (targetEnemy === null || targetEnemy.maxHp <= 0) {
-      return false;
-    }
-    return targetEnemy.hp * 100 < targetEnemy.maxHp * (condition.value ?? 50);
+    if (targetEnemy === null) return false;
+    let hp: unknown; let maxHp: unknown;
+    try { hp = targetEnemy.hp; maxHp = targetEnemy.maxHp; } catch { return false; }
+    if (typeof hp !== 'number' || !Number.isFinite(hp) || typeof maxHp !== 'number' || !Number.isFinite(maxHp) || maxHp <= 0) return false;
+    const pct = typeof condition.value === 'number' && Number.isFinite(condition.value) ? condition.value : 50;
+    return hp * 100 < maxHp * pct;
   }
   return false;
 }
@@ -1733,56 +1733,56 @@ export function computePactFactors(
   brokenEnemyUids?: readonly string[],
   enemyAdvantageHitsByUid?: Readonly<Record<string, number>>, bossPhaseLockedForPact = false,
 ): PactFactors {
+  let safeTarget: CreatureInstance | null = null;
+  let targetClan: CreatureInstance['clan'] | undefined;
+  let targetSpeciesId: string | undefined;
+  let weakness = 0;
+  let targetHostility = 0;
+  if (targetEnemy != null && typeof targetEnemy === 'object') {
+    try {
+      const rUid: unknown = targetEnemy.uid; const rClan: unknown = targetEnemy.clan; const rSp: unknown = targetEnemy.speciesId;
+      const rWk: unknown = targetEnemy.weakness; const rHo: unknown = targetEnemy.hostility; const rHp: unknown = targetEnemy.hp; const rMax: unknown = targetEnemy.maxHp;
+      targetClan = typeof rClan === 'string' ? (rClan as CreatureInstance['clan']) : undefined;
+      targetSpeciesId = typeof rSp === 'string' ? rSp : undefined;
+      weakness = finiteOrZero(rWk);
+      targetHostility = finiteOrZero(rHo);
+      safeTarget = { uid: typeof rUid === 'string' ? rUid : '', weakness, hp: finiteOrZero(rHp), maxHp: finiteOrZero(rMax) } as unknown as CreatureInstance;
+    } catch { /* fallback defaults */ }
+  }
   let sameClanCount = 0;
-  if (targetEnemy != null && Array.isArray(party?.members)) {
-    for (const member of party.members) {
-      if (member != null && Number.isFinite(member.hp) && member.hp > 0 && member.clan === targetEnemy.clan) {
-        sameClanCount += 1;
+  if (safeTarget !== null && targetClan !== undefined && party != null && typeof party === 'object') {
+    let rawMembers: unknown;
+    try { rawMembers = party.members; } catch { rawMembers = undefined; }
+    const mMeta = readSafeArrayMeta(rawMembers, MAX_SAFE_COMBAT_UNIT_SCAN);
+    if (mMeta.kind === 'array') {
+      for (let i = 0; i < mMeta.scanLength; i += 1) {
+        const member = readSafeNonNullSlot<CreatureInstance>(rawMembers as readonly unknown[], i);
+        if (member === null) continue;
+        try { if (Number.isFinite(member.hp) && member.hp > 0 && member.clan === targetClan) sameClanCount += 1; } catch { continue; }
       }
     }
   }
-
-  const speciesDef =
-    targetEnemy != null
-      ? content?.species.find((s) => s.id === targetEnemy.speciesId)
-      : undefined;
-  const baseBp =
-    speciesDef?.basePactBp !== undefined && Number.isFinite(speciesDef.basePactBp)
-      ? Math.max(0, Math.floor(speciesDef.basePactBp))
-      : DEFAULT_BASE_PACT_BP;
-
-  const weakness = targetEnemy?.weakness ?? 0;
-  const hostility = Math.max(0, floorHostility + (targetEnemy?.hostility ?? 0));
+  const speciesDef = targetSpeciesId !== undefined ? findSafeSpeciesDef(targetSpeciesId, content) : undefined;
+  let baseBp = DEFAULT_BASE_PACT_BP;
+  let bondCondition: PactConditionDef | null = isBoss ? { kind: 'shield_broken' } : null;
+  if (speciesDef !== undefined) {
+    try {
+      if (speciesDef.basePactBp !== undefined && Number.isFinite(speciesDef.basePactBp)) baseBp = Math.max(0, Math.floor(speciesDef.basePactBp));
+      if (speciesDef.bondCondition !== undefined) bondCondition = cloneBondCondition(speciesDef.bondCondition);
+    } catch { /* fallback defaults */ }
+  }
+  const hostility = Math.max(0, finiteOrZero(floorHostility) + targetHostility);
   const weaknessBp = weakness * WEAKNESS_PACT_BP;
   const sameClanBp = sameClanCount * SAME_CLAN_PACT_BP;
   const hostilityPenaltyBp = hostility * HOSTILITY_PENALTY_BP;
   const safePactBonusBp = clampInt(pactBonusBp, -5000, 5000, 0);
-  const chanceBp = clampInt(
-    baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + safePactBonusBp,
-    MIN_PACT_BP,
-    MAX_PACT_BP,
-  );
-  const bondCondition: PactConditionDef | null =
-    speciesDef?.bondCondition !== undefined
-      ? cloneBondCondition(speciesDef.bondCondition)
-      : isBoss
-        ? { kind: 'shield_broken' }
-        : null;
+  const chanceBp = clampInt(baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + safePactBonusBp, MIN_PACT_BP, MAX_PACT_BP);
   const conditionMet = !bossPhaseLockedForPact && evaluateBondCondition(
-    bondCondition,
-    targetEnemy ?? null,
-    enemyShieldBroken,
-    livingEnemyCount,
-    enemyAdvantageHits,
-    brokenEnemyUids,
-    enemyAdvantageHitsByUid,
+    bondCondition, safeTarget, enemyShieldBroken, livingEnemyCount, enemyAdvantageHits, brokenEnemyUids, enemyAdvantageHitsByUid,
   );
-
   return {
-    weakness,
-    sameClanCount,
-    hostility,
-    chanceBp,
+    weakness, sameClanCount,
+    hostility, chanceBp,
     breakdown: {
       baseBp, weaknessBp,
       sameClanBp,
@@ -5646,12 +5646,14 @@ function applyEnemyCorrodeWithBossClamp(
 }
 
 export function sumHealEventsSince(events: readonly SimEvent[], startIdx: number): number {
+  const safeStart = Math.max(0, Math.floor(finiteOrZero(startIdx)));
+  const meta = readSafeArrayMeta(events, safeStart + MAX_SAFE_HEAL_EVENTS_SCAN);
+  if (meta.kind !== 'array' || safeStart >= meta.scanLength) return 0;
   let total = 0;
-  for (let i = startIdx; i < events.length; i += 1) {
-    const ev = events[i];
-    if (ev?.type === 'heal_resolved') {
-      total += ev.amount;
-    }
+  for (let i = safeStart; i < meta.scanLength; i += 1) {
+    const ev = readSafeNonNullSlot<SimEvent>(events, i);
+    if (ev === null || typeof ev !== 'object') continue;
+    try { if (ev.type === 'heal_resolved') total += finiteOrZero(ev.amount); } catch { continue; }
   }
   return total;
 }
@@ -7266,4 +7268,95 @@ function sanitizeBattleActionEntryState(state: RunState): RunState {
     relics: nextRelics,
     party: nextParty,
   });
+}
+
+const HAS_OWN_COMBAT = Object.prototype.hasOwnProperty;
+const MAX_SAFE_COMBAT_UNIT_SCAN = 64;
+const MAX_SAFE_SPECIES_SCAN = 512;
+const MAX_SAFE_BROKEN_UIDS_SCAN = 256;
+const MAX_SAFE_EFFECTS_SCAN = 64;
+const MAX_SAFE_HEAL_EVENTS_SCAN = 4096;
+
+function finiteOrZero(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? (v === 0 ? 0 : v) : 0;
+}
+
+function readSafeNonNullSlot<T>(arr: readonly unknown[], index: number): T | null {
+  const slot = readSafeOwnElement(arr, index);
+  return slot.ok && slot.present && slot.value != null ? (slot.value as T) : null;
+}
+
+function syncPartyRowsSafe(
+  members: readonly CreatureInstance[],
+  activeIndex: number,
+): readonly CreatureInstance[] {
+  const meta = readSafeArrayMeta(members, MAX_SAFE_COMBAT_UNIT_SCAN);
+  if (meta.kind !== 'array' || meta.scanLength === 0) return [];
+  const out: CreatureInstance[] = new Array<CreatureInstance>(meta.scanLength);
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const nextRow: BattleRow = i === activeIndex ? 'front' : 'back';
+    const slot = readSafeOwnElement(members, i);
+    if (!slot.ok) { out[i] = null as unknown as CreatureInstance; continue; }
+    if (!slot.present || slot.value == null) { out[i] = slot.value as CreatureInstance; continue; }
+    try {
+      const m = slot.value as CreatureInstance;
+      out[i] = m.row === nextRow ? m : { ...m, row: nextRow };
+    } catch { out[i] = null as unknown as CreatureInstance; }
+  }
+  return out;
+}
+
+function syncEnemyRowsSafe(
+  enemies: readonly CreatureInstance[],
+): readonly CreatureInstance[] {
+  const meta = readSafeArrayMeta(enemies, MAX_SAFE_COMBAT_UNIT_SCAN);
+  if (meta.kind !== 'array' || meta.scanLength === 0) return [];
+  let hasFrontLiving = false;
+  let firstLivingIdx = -1;
+  let hadInvalid = meta.truncated;
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const slot = readSafeOwnElement(enemies, i);
+    if (!slot.ok) { hadInvalid = true; continue; }
+    if (!slot.present || slot.value == null) continue;
+    try {
+      const e = slot.value as CreatureInstance;
+      const hp = e.hp;
+      const row = e.row;
+      if (typeof hp === 'number' && Number.isFinite(hp) && hp > 0) {
+        if (firstLivingIdx === -1) firstLivingIdx = i;
+        if (row === 'front') hasFrontLiving = true;
+      }
+    } catch { hadInvalid = true; }
+  }
+  if (!hadInvalid && (hasFrontLiving || firstLivingIdx === -1)) return enemies;
+  const out: CreatureInstance[] = new Array<CreatureInstance>(meta.scanLength);
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const slot = readSafeOwnElement(enemies, i);
+    if (!slot.ok) { out[i] = null as unknown as CreatureInstance; continue; }
+    if (!slot.present || slot.value == null) { out[i] = slot.value as CreatureInstance; continue; }
+    try {
+      const e = slot.value as CreatureInstance;
+      out[i] = !hasFrontLiving && i === firstLivingIdx && e.row !== 'front'
+        ? { ...e, row: 'front' as const }
+        : (void e.hp, e);
+    } catch { out[i] = null as unknown as CreatureInstance; }
+  }
+  return out;
+}
+
+function findSafeSpeciesDef(
+  speciesId: string,
+  content?: ContentPack,
+): ContentPack['species'][number] | undefined {
+  if (content == null || typeof content !== 'object') return undefined;
+  let rawSpecies: unknown;
+  try { rawSpecies = content.species; } catch { return undefined; }
+  const meta = readSafeArrayMeta(rawSpecies, MAX_SAFE_SPECIES_SCAN);
+  if (meta.kind !== 'array') return undefined;
+  for (let i = 0; i < meta.scanLength; i += 1) {
+    const sp = readSafeNonNullSlot<ContentPack['species'][number]>(rawSpecies as readonly unknown[], i);
+    if (sp === null || typeof sp !== 'object') continue;
+    try { if (sp.id === speciesId) return sp; } catch { continue; }
+  }
+  return undefined;
 }

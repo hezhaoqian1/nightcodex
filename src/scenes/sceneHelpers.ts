@@ -3,6 +3,7 @@
  * Strictly read-only presentation logic: zero gameplay math, RNG, or state mutation.
  */
 
+import { CONTENT_PACK } from '../data/content-pack';
 import type { BattleEntrancePhase } from '../render/battleEntrance';
 import { BATTLE_STAGE_SLOTS, VIEWPORT, type FogState, type Point2D } from '../render/coords';
 import { ELEMENT_LABELS, PALETTE, type ElementId } from '../render/palette';
@@ -3807,6 +3808,19 @@ export function resolveBossBattleTacticalHint(
   hasManualTargetSelection = false,
 ): OnboardingHintView | null {
   try {
+    return resolveBossBattleTacticalHintImpl(state, snapshot, content, hasManualTargetSelection);
+  } catch {
+    return null;
+  }
+}
+
+function resolveBossBattleTacticalHintImpl(
+  state: RunState,
+  snapshot: UiViewModel,
+  content?: ContentPack,
+  hasManualTargetSelection = false,
+): OnboardingHintView | null {
+  try {
     if (
       state == null ||
       state.phase !== 'battle' ||
@@ -4093,11 +4107,45 @@ export function resolveBossBattleTacticalHint(
     bossSpecies?.bondCondition ?? rawStateBondCondition ?? { kind: 'shield_broken' as const };
   const bossPactRequiresShieldBreak = bossBondCondition.kind === 'shield_broken';
 
-  const bindingView = snapshot?.battle?.binding ?? null;
-  const targetingOtherFoeGlobal =
-    bossResolvedUid !== undefined &&
-    bindingView !== null &&
-    bindingView.targetInstanceId !== bossResolvedUid;
+  let snapshotBattle: NonNullable<UiViewModel['battle']> | null = null;
+  try {
+    const rawSnapBattle: unknown = snapshot?.battle;
+    if (isSafePlainObject(rawSnapBattle)) {
+      snapshotBattle = rawSnapBattle as unknown as NonNullable<UiViewModel['battle']>;
+    }
+  } catch {
+    snapshotBattle = null;
+  }
+  const readSnapshotBattleActiveSkills = (): readonly SkillSlotView[] => {
+    if (snapshotBattle === null) {
+      return [];
+    }
+    try {
+      const rawSkills: unknown = snapshotBattle.activeSkills;
+      return isSafeArray(rawSkills) ? (rawSkills as readonly SkillSlotView[]) : [];
+    } catch {
+      return [];
+    }
+  };
+  let bindingView: NonNullable<UiViewModel['battle']>['binding'] | null = null;
+  let targetingOtherFoeGlobal = false;
+  if (snapshotBattle !== null) {
+    try {
+      const rawBinding: unknown = snapshotBattle.binding;
+      if (isSafePlainObject(rawBinding)) {
+        const candidate = rawBinding as unknown as NonNullable<
+          NonNullable<UiViewModel['battle']>['binding']
+        >;
+        const targetInstanceId = candidate.targetInstanceId;
+        bindingView = candidate;
+        targetingOtherFoeGlobal =
+          bossResolvedUid !== undefined && targetInstanceId !== bossResolvedUid;
+      }
+    } catch {
+      bindingView = null;
+      targetingOtherFoeGlobal = false;
+    }
+  }
   const skillByIdGlobal = buildSkillLookup(content);
   const activeViewGlobal = findPartyUnitView(
     snapshot,
@@ -4497,8 +4545,8 @@ export function resolveBossBattleTacticalHint(
     const fallbackSlots =
       isSafeArray(actorView?.skills) && actorView.skills.length > 0
         ? actorView.skills
-        : actorUnit === activeMember && isSafeArray(snapshot?.battle?.activeSkills)
-          ? snapshot.battle.activeSkills
+        : actorUnit === activeMember
+          ? readSnapshotBattleActiveSkills()
           : [];
     const fallbackCooldowns = state.battle?.skillCooldowns;
     const fallbackActorUid =
@@ -4709,7 +4757,17 @@ export function resolveBossBattleTacticalHint(
     };
   }
 
-  const snapshotFoes = isSafeArray(snapshot?.battle?.foes) ? snapshot.battle.foes : [];
+  let snapshotFoes: readonly UnitView[] = [];
+  if (snapshotBattle !== null) {
+    try {
+      const rawFoes: unknown = snapshotBattle.foes;
+      if (isSafeArray(rawFoes)) {
+        snapshotFoes = rawFoes as readonly UnitView[];
+      }
+    } catch {
+      snapshotFoes = [];
+    }
+  }
   let exactBossViewGlobal: UnitView | undefined;
   let bossView: UnitView | undefined;
   if (boss != null) {
@@ -4975,9 +5033,7 @@ export function resolveBossBattleTacticalHint(
     const rawActiveSkillSlots =
       isSafeArray(activeView?.skills) && activeView.skills.length > 0
         ? activeView.skills
-        : isSafeArray(snapshot?.battle?.activeSkills)
-          ? snapshot.battle.activeSkills
-          : [];
+        : readSnapshotBattleActiveSkills();
     const activeSkillSlots = rawActiveSkillSlots.slice(0, ACTIVE_SKILL_KEY_HINTS.length);
     const isStaleBackRowLiveInterrupt = (slot: SkillSlotView): boolean => {
       if (!hasLivingBackFoe || boss.row !== 'front') {
@@ -9540,6 +9596,26 @@ export function resolveExploreOnboardingHint(
   dismissed: boolean,
   content?: ContentPack,
 ): OnboardingHintView | null {
+  try {
+    return resolveExploreOnboardingHintImpl(
+      state,
+      snapshot,
+      metaRunsAttempted,
+      dismissed,
+      content,
+    );
+  } catch {
+    return null;
+  }
+}
+
+function resolveExploreOnboardingHintImpl(
+  state: RunState,
+  snapshot: UiViewModel,
+  metaRunsAttempted: number,
+  dismissed: boolean,
+  content?: ContentPack,
+): OnboardingHintView | null {
   if (dismissed || state == null || typeof state !== 'object') {
     return null;
   }
@@ -11217,22 +11293,84 @@ const MAX_ROAMER_SCOUT_ENCOUNTERS = 128;
 const MAX_ROAMER_SCOUT_PARTY_MEMBERS = 64;
 const MAX_ROAMER_SCOUT_CODEX_IDS = 512;
 const MAX_ROAMER_SCOUT_SPECIES_ENTRIES = 512;
+interface CachedSpeciesLookupEntry {
+  readonly map: ReadonlyMap<string, SpeciesDef>;
+  readonly probeNodes: readonly object[];
+}
+
 const SPECIES_LOOKUP_CACHE = new WeakMap<
   readonly SpeciesDef[],
-  ReadonlyMap<string, SpeciesDef>
+  CachedSpeciesLookupEntry
 >();
 
+let defaultSpeciesLookupMap: ReadonlyMap<string, SpeciesDef> | null = null;
+let trustedContentPackSpeciesSet: WeakSet<object> | null = null;
+
+function getDefaultSpeciesLookupMap(): ReadonlyMap<string, SpeciesDef> {
+  if (defaultSpeciesLookupMap !== null) {
+    return defaultSpeciesLookupMap;
+  }
+  const map = new Map<string, SpeciesDef>();
+  const species = CONTENT_PACK.species;
+  const cap = Math.min(species.length, MAX_ROAMER_SCOUT_SPECIES_ENTRIES);
+  for (let i = 0; i < cap; i += 1) {
+    const sp = species[i];
+    if (sp !== undefined && typeof sp.id === 'string' && sp.id.length > 0) {
+      map.set(sp.id, sp);
+    }
+  }
+  defaultSpeciesLookupMap = map;
+  return map;
+}
+
+function getTrustedContentPackSpeciesSet(): WeakSet<object> {
+  if (trustedContentPackSpeciesSet !== null) {
+    return trustedContentPackSpeciesSet;
+  }
+  const set = new WeakSet<object>();
+  set.add(CONTENT_PACK.species);
+  for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
+    const sp = CONTENT_PACK.species[i];
+    if (sp != null && typeof sp === 'object') {
+      set.add(sp);
+    }
+  }
+  trustedContentPackSpeciesSet = set;
+  return set;
+}
+
+function assertSpeciesLookupNodesAlive(nodes: readonly object[]): void {
+  for (let i = 0; i < nodes.length; i += 1) {
+    Object.getPrototypeOf(nodes[i]!);
+  }
+}
+
 function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
+  if (content === CONTENT_PACK) {
+    return getDefaultSpeciesLookupMap();
+  }
   if (content == null || (typeof content !== 'object' && typeof content !== 'function')) {
     return null;
   }
+  Object.getPrototypeOf(content);
   const species = content.species;
+  if (species === CONTENT_PACK.species) {
+    return getDefaultSpeciesLookupMap();
+  }
   if (!Array.isArray(species)) {
     return null;
   }
   const cached = SPECIES_LOOKUP_CACHE.get(species);
   if (cached !== undefined) {
-    return cached;
+    if (cached.probeNodes.length > 0) {
+      try {
+        assertSpeciesLookupNodesAlive(cached.probeNodes);
+      } catch (err) {
+        SPECIES_LOOKUP_CACHE.delete(species);
+        throw err;
+      }
+    }
+    return cached.map;
   }
   const map = new Map<string, SpeciesDef>();
   const rawLen = species.length;
@@ -11246,6 +11384,8 @@ function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, Sp
     rawLen >= 0 &&
     rawLen <= MAX_ROAMER_SCOUT_SPECIES_ENTRIES &&
     Object.isFrozen(species);
+  const trustedSpecies = canCache ? getTrustedContentPackSpeciesSet() : null;
+  const probeNodes: object[] = canCache ? [species] : [];
   for (let i = 0; i < scanCap; i += 1) {
     if (canCache) {
       const elemDesc = Object.getOwnPropertyDescriptor(species, i);
@@ -11273,6 +11413,8 @@ function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, Sp
             idDesc.configurable
           ) {
             canCache = false;
+          } else if (trustedSpecies !== null && !trustedSpecies.has(sp)) {
+            probeNodes.push(sp);
           }
         }
       }
@@ -11285,7 +11427,8 @@ function buildSpeciesLookupStrict(content?: ContentPack): ReadonlyMap<string, Sp
     }
   }
   if (canCache) {
-    SPECIES_LOOKUP_CACHE.set(species, map);
+    assertSpeciesLookupNodesAlive(probeNodes);
+    SPECIES_LOOKUP_CACHE.set(species, { map, probeNodes });
   }
   return map;
 }

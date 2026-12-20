@@ -392,7 +392,7 @@ type SafeArrayMeta =
       readonly truncated: boolean;
     };
 
-function readSafeArrayMeta(value: unknown, maxScan: number): SafeArrayMeta {
+export function readSafeArrayMeta(value: unknown, maxScan: number): SafeArrayMeta {
   if (value == null || typeof value !== 'object') {
     return { kind: 'non_array' };
   }
@@ -423,7 +423,7 @@ function readSafeArrayMeta(value: unknown, maxScan: number): SafeArrayMeta {
   };
 }
 
-function readSafeOwnElement(
+export function readSafeOwnElement(
   arr: readonly unknown[],
   index: number,
   checkDataDesc = false,
@@ -678,10 +678,16 @@ export function addStatusStacks(
  * `seal >= 3` reduces SPD by `min(4, seal - 2)`, floored at `1`.
  */
 export function effectiveUnitSpd(unit: CreatureInstance): number {
-  if (unit == null) {
+  if (unit == null || typeof unit !== 'object') {
     return 1;
   }
-  const baseSpd = clampInt(unit.spd, 1, 1000000);
+  let rawSpd: number;
+  try {
+    rawSpd = unit.spd;
+  } catch {
+    return 1;
+  }
+  const baseSpd = clampInt(rawSpd, 1, 1000000);
   const sealStacks = getStatusStacks(unit, STATUS_SEAL);
   const slow = sealStacks >= SEAL_SLOW_THRESHOLD ? Math.min(MAX_SEAL_SLOW, sealStacks - 2) : 0;
   return Math.max(1, baseSpd - slow);
@@ -894,23 +900,19 @@ export function applyCorrodeEndOfTurn(
  * Decays transient end-of-turn debuffs (`vulnerable` and `charge_lock`) by 1 stack.
  */
 export function decayTransientStatuses(unit: CreatureInstance): CreatureInstance {
-  if (
-    unit == null ||
-    !Number.isFinite(unit.hp) ||
-    unit.hp <= 0 ||
-    !Array.isArray(unit.statuses) ||
-    unit.statuses.length === 0
-  ) {
-    return unit;
-  }
+  if (unit == null || typeof unit !== 'object') return unit;
   let next = unit;
-  const vuln = getStatusStacks(next, STATUS_VULNERABLE);
-  if (vuln > 0) {
-    next = setStatusStacks(next, STATUS_VULNERABLE, vuln - 1);
-  }
-  const lock = getStatusStacks(next, STATUS_CHARGE_LOCK);
-  if (lock > 0) {
-    next = setStatusStacks(next, STATUS_CHARGE_LOCK, lock - 1);
+  try {
+    const hp = unit.hp;
+    if (typeof hp !== 'number' || !Number.isFinite(hp) || hp <= 0) return unit;
+    const meta = readSafeArrayMeta(unit.statuses, MAX_SAFE_STATUSES_SCAN);
+    if (meta.kind !== 'array' || meta.scanLength === 0) return unit;
+    const vuln = getStatusStacks(next, STATUS_VULNERABLE);
+    if (vuln > 0) next = setStatusStacks(next, STATUS_VULNERABLE, vuln - 1);
+    const lock = getStatusStacks(next, STATUS_CHARGE_LOCK);
+    if (lock > 0) next = setStatusStacks(next, STATUS_CHARGE_LOCK, lock - 1);
+  } catch {
+    return next;
   }
   return next;
 }
@@ -919,19 +921,35 @@ export function decayTransientStatuses(unit: CreatureInstance): CreatureInstance
  * Clears all transient in-battle statuses (including `weakness`) and shields when returning to exploration.
  */
 export function clearBattleStatuses(unit: CreatureInstance): CreatureInstance {
-  if (unit == null) {
+  if (unit == null || typeof unit !== 'object') {
     return unit;
   }
-  if (
-    Array.isArray(unit.statuses) &&
-    unit.statuses.length === 0 &&
-    unit.weakness === 0 &&
-    unit.shield === 0 &&
-    !Object.is(unit.shield, -0)
-  ) {
-    return unit;
+  try {
+    if (
+      Array.isArray(unit.statuses) &&
+      unit.statuses.length === 0 &&
+      unit.weakness === 0 &&
+      !Object.is(unit.weakness, -0) &&
+      unit.shield === 0 &&
+      !Object.is(unit.shield, -0)
+    ) {
+      return unit;
+    }
+    return { ...unit, statuses: [], weakness: 0, shield: 0 };
+  } catch {
+    let keys: string[];
+    try { keys = Object.keys(unit as unknown as object); } catch { return null as unknown as CreatureInstance; }
+    const copy: Record<string, unknown> = { statuses: [], weakness: 0, shield: 0 };
+    const rec = unit as unknown as Record<string, unknown>;
+    const cap = keys.length > 64 ? 64 : keys.length;
+    for (let i = 0; i < cap; i += 1) {
+      const k = keys[i]!;
+      if (k !== 'statuses' && k !== 'weakness' && k !== 'shield' && !isUnsafePlainKey(k)) {
+        try { copy[k] = rec[k]; } catch { /* skip throwing prop */ }
+      }
+    }
+    return copy as unknown as CreatureInstance;
   }
-  return { ...unit, statuses: [], weakness: 0, shield: 0 };
 }
 
 function snapshotValidStringArray(
@@ -1358,55 +1376,68 @@ export function hasMalformedNonNullCreature(
 export function sanitizeNonNullCreaturesInPlace(
   members: readonly CreatureInstance[],
   materializeUntrusted = false,
+  dropCorrupted = false,
+  activeTracker?: { index: number; droppedCount: number },
 ): readonly CreatureInstance[] {
   const meta = readSafeArrayMeta(members, MAX_SAFE_PARTY_SCAN);
-  if (meta.kind === 'non_array') {
-    return materializeUntrusted ? markSimOwnedPlainRef([]) : members;
-  }
-  if (meta.kind === 'throwing') {
-    return markSimOwnedPlainRef([]);
+  if (meta.kind !== 'array') {
+    if (activeTracker !== undefined) {
+      activeTracker.index = 0;
+      activeTracker.droppedCount = 1;
+    }
+    return meta.kind === 'throwing' || materializeUntrusted ? markSimOwnedPlainRef([]) : members;
   }
   const arrayShellIntact =
     !meta.truncated &&
     (!materializeUntrusted || isIntactSimOwnedArrayShell(members, meta.scanLength));
   const checkDesc = materializeUntrusted && arrayShellIntact;
+  const origActive = activeTracker !== undefined ? activeTracker.index : -1;
+  let droppedCount = 0;
+  let droppedBefore = 0;
+  let activeDropped = false;
   const out: CreatureInstance[] = [];
   let needsRebuild = meta.truncated || !arrayShellIntact;
   for (let i = 0; i < meta.scanLength; i += 1) {
     const slot = readSafeOwnElement(members, i, checkDesc);
-    if (!slot.ok) {
-      needsRebuild = true;
-      out.push(null as unknown as CreatureInstance);
-      continue;
-    }
-    if (!slot.present) {
-      if (materializeUntrusted) {
-        needsRebuild = true;
+    let snap: { readonly creature: CreatureInstance; readonly wasClean: boolean; readonly reusable: boolean } | null = null;
+    if (slot.ok) {
+      if (!slot.present) {
+        if (materializeUntrusted) needsRebuild = true;
+        out.push(undefined as unknown as CreatureInstance);
+        continue;
       }
-      out.push(undefined as unknown as CreatureInstance);
-      continue;
-    }
-    if (checkDesc && !slot.isDataProp) {
-      needsRebuild = true;
-    }
-    const m = slot.value;
-    if (m == null) {
-      if (materializeUntrusted) {
-        needsRebuild = true;
+      if (checkDesc && !slot.isDataProp) needsRebuild = true;
+      const m = slot.value;
+      if (m == null) {
+        if (materializeUntrusted) needsRebuild = true;
+        out.push(m as unknown as CreatureInstance);
+        continue;
       }
-      out.push(m as unknown as CreatureInstance);
-      continue;
+      snap = snapshotOrInspectCreature(m, materializeUntrusted);
     }
-    const snap = snapshotOrInspectCreature(m, materializeUntrusted);
     if (snap === null) {
       needsRebuild = true;
-      out.push(null as unknown as CreatureInstance);
+      if (dropCorrupted) {
+        droppedCount += 1;
+        if (i < origActive) droppedBefore += 1;
+        else if (i === origActive) activeDropped = true;
+      } else {
+        out.push(null as unknown as CreatureInstance);
+      }
       continue;
     }
-    if (!snap.wasClean || !snap.reusable) {
-      needsRebuild = true;
-    }
+    if (!snap.wasClean || !snap.reusable) needsRebuild = true;
     out.push(snap.creature);
+  }
+  if (activeTracker !== undefined) {
+    activeTracker.droppedCount = droppedCount;
+    if (out.length === 0) {
+      activeTracker.index = 0;
+    } else if (droppedCount > 0) {
+      const shifted = activeDropped ? 0 : origActive - droppedBefore;
+      activeTracker.index =
+        Number.isInteger(shifted) && shifted >= 0 && shifted < out.length ? shifted : 0;
+    }
   }
   if (!needsRebuild) {
     return members;
