@@ -589,7 +589,12 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
       expect(brazierLegend!.hidden, 'hidden brazier must NOT reveal 古炉 legend').toBe(true);
       expect(legendEl.classList.contains('nc-minimap-legend--dense')).toBe(false);
       expect(
-        mmCtx.ops.some((op) => op.style.toUpperCase() === '#C4D0E8' || op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase()),
+        mmCtx.ops.some(
+          (op) =>
+            op.style.toUpperCase() === '#C4D0E8' ||
+            op.style.toUpperCase() === '#A8B8D4' ||
+            op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase(),
+        ),
         'hidden brazier must NOT draw unlit or spent strokes',
       ).toBe(false);
 
@@ -639,8 +644,12 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
         'unlit brazier must keep center hollow (no #C4D0E8 fill)',
       ).toBe(false);
       expect(
-        mmCtx.ops.some((op) => op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase()),
-        'unlit brazier must NOT draw spent allyTeal ring',
+        mmCtx.ops.some(
+          (op) =>
+            op.style.toUpperCase() === '#A8B8D4' ||
+            op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase(),
+        ),
+        'unlit brazier must NOT draw spent #A8B8D4 stone square or Sanctuary allyTeal ring',
       ).toBe(false);
 
       // C. Transition same brazier (3,3) unlit -> lit (unchanged cells!) invalidates minimap cache & draws radiant halo + #0B0F1A backing + #F2C57C flame + bright core
@@ -696,7 +705,7 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
         'lit brazier with omitted turnsRemaining must remain lit',
       ).toBe(true);
 
-      // D. Explicit SPENT brazier draws #0B0F1A backing + #68C3B7 ring (1.5px) + #C4D0E8 center ash pip (no radiant halo)
+      // D. Explicit SPENT brazier draws #0B0F1A backing + hollow #A8B8D4 muted-slate stone square frame (1.5px) + #E2A44F warm ash-ember square pip (no radiant halo, no Sanctuary #68C3B7 teal ring)
       mmCtx.clearOps();
       hud.update(
         {
@@ -711,16 +720,25 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
         mmCtx.ops.some(
           (op) =>
             op.kind === 'stroke' &&
-            op.shape === 'arc' &&
-            op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase() &&
+            op.shape === 'poly' &&
+            op.style.toUpperCase() === '#A8B8D4' &&
             op.lineWidth === 1.5,
         ),
-        'spent brazier must stroke #68C3B7 allyTeal ring at 1.5px',
+        'spent brazier must stroke hollow #A8B8D4 stone square frame at 1.5px',
       ).toBe(true);
       expect(
-        mmCtx.ops.some((op) => op.kind === 'fill' && op.shape === 'arc' && op.style.toUpperCase() === '#C4D0E8'),
-        'spent brazier must fill #C4D0E8 center ash pip',
+        mmCtx.ops.some(
+          (op) =>
+            op.kind === 'fillRect' &&
+            op.shape === 'rect' &&
+            op.style.toUpperCase() === PALETTE.amberPrimary.toUpperCase(),
+        ),
+        'spent brazier must fill #E2A44F warm ash-ember center square pip',
       ).toBe(true);
+      expect(
+        mmCtx.ops.some((op) => op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase()),
+        'spent brazier must NOT draw Sanctuary #68C3B7 allyTeal',
+      ).toBe(false);
       expect(
         mmCtx.ops.some((op) => op.kind === 'fill' && op.style.toUpperCase() === litHaloStyle),
         'spent brazier must NOT draw lit radiant halo',
@@ -754,9 +772,18 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
           mmCtx.ops.some(
             (op) =>
               op.kind === 'stroke' &&
-              op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase(),
+              op.shape === 'poly' &&
+              op.style.toUpperCase() === '#A8B8D4',
           ),
-          `lit(turnsRemaining=${String(badTurns)}) must degrade to spent #68C3B7 ring`,
+          `lit(turnsRemaining=${String(badTurns)}) must degrade to spent #A8B8D4 square stone frame`,
+        ).toBe(true);
+        expect(
+          mmCtx.ops.some(
+            (op) =>
+              op.kind === 'fillRect' &&
+              op.style.toUpperCase() === PALETTE.amberPrimary.toUpperCase(),
+          ),
+          `lit(turnsRemaining=${String(badTurns)}) must degrade to spent #E2A44F ash-ember square pip`,
         ).toBe(true);
         expect(
           mmCtx.ops.some((op) => op.kind === 'fill' && op.style.toUpperCase() === litHaloStyle),
@@ -816,7 +843,11 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
       );
       expect(brazierLegend!.hidden, 'last-wins hidden cell overwrite must keep 古炉 legend hidden').toBe(true);
       expect(
-        mmCtx.ops.some((op) => op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase()),
+        mmCtx.ops.some(
+          (op) =>
+            op.style.toUpperCase() === '#A8B8D4' ||
+            op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase(),
+        ),
         'last-wins hidden cell overwrite must NOT draw spent brazier',
       ).toBe(false);
 
@@ -835,8 +866,8 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
         },
         { isPreview: false },
       );
-      const spentRingIdx = mmCtx.ops.findIndex(
-        (op) => op.kind === 'stroke' && op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase(),
+      const spentFrameIdx = mmCtx.ops.findIndex(
+        (op) => op.kind === 'stroke' && op.shape === 'poly' && op.style.toUpperCase() === '#A8B8D4',
       );
       let lastPlayerHaloIdx = -1;
       const playerHaloStyle = withAlpha(PALETTE.amberPrimary, 0.28).toUpperCase();
@@ -845,11 +876,11 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
           lastPlayerHaloIdx = idx;
         }
       }
-      expect(spentRingIdx, 'spent brazier ring must be drawn in Pass 2b').toBeGreaterThan(-1);
+      expect(spentFrameIdx, 'spent brazier square frame must be drawn in Pass 2b').toBeGreaterThan(-1);
       expect(
         lastPlayerHaloIdx,
         'Pass 3 Player Diamond must be drawn AFTER Pass 2b stele brazier marker',
-      ).toBeGreaterThan(spentRingIdx);
+      ).toBeGreaterThan(spentFrameIdx);
 
       // I. Clearing braziers hides 古炉 legend & disables --dense; resize on 2F repaints cleanly
       hud.update(
@@ -866,7 +897,9 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
       activeDom.setViewport(1920, 1080, 2);
       activeDom.dispatchResize();
       expect(
-        mmCtx.ops.some((op) => op.kind === 'stroke' && op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase()),
+        mmCtx.ops.some(
+          (op) => op.kind === 'stroke' && op.shape === 'poly' && op.style.toUpperCase() === '#A8B8D4',
+        ),
         'viewport resize on 2F must repaint revealed brazier marker',
       ).toBe(true);
 
@@ -962,7 +995,8 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
         mmCtx.ops.some(
           (op) =>
             op.kind === 'stroke' &&
-            (op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase() ||
+            (op.style.toUpperCase() === '#A8B8D4' ||
+              op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase() ||
               op.style.toUpperCase() === '#C4D0E8'),
         ),
         'standalone throwing turnsRemaining getter must not draw spent or unlit brazier strokes',
@@ -993,7 +1027,8 @@ describe('[R69-B8Y #1] 2F Stele Braziers 3-state minimap markers, strict FoW/wal
         mmCtx.ops.some(
           (op) =>
             op.kind === 'stroke' &&
-            (op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase() ||
+            (op.style.toUpperCase() === '#A8B8D4' ||
+              op.style.toUpperCase() === PALETTE.allyTeal.toUpperCase() ||
               op.style.toUpperCase() === '#C4D0E8'),
         ),
         'duplicate coord tombstoned by throwing turnsRemaining must draw 0 brazier strokes',
@@ -1210,10 +1245,11 @@ describe('[R69-B8Y #3] True 13-model WCAG contrast & global hard redlines', () =
     const f2LiveExplored = parseHexRgb(f2Live.floorExplored);
 
     const pigments: ReadonlyArray<readonly [string, Rgb]> = [
-      ['unlit/ash (#C4D0E8)', parseHexRgb('#C4D0E8')],
+      ['unlit stone (#C4D0E8)', parseHexRgb('#C4D0E8')],
       ['lit flame (#F2C57C)', parseHexRgb(PALETTE.amberBright)],
       ['lit spire core (#EDE6D6)', parseHexRgb(PALETTE.textPrimary)],
-      ['spent ring (#68C3B7)', parseHexRgb(PALETTE.allyTeal)],
+      ['spent stone square (#A8B8D4)', parseHexRgb('#A8B8D4')],
+      ['spent ash-ember pip (#E2A44F)', parseHexRgb(PALETTE.amberPrimary)],
     ];
 
     for (const [label, col] of pigments) {

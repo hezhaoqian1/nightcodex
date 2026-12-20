@@ -153,9 +153,10 @@ describe('[R69-B8X #1 & #2] Target popover overflow bottom feathering & 720p blo
         block780,
       );
     expect(descMatch, 'Missing higher-specificity 720p blocked compact .nc-skill-pop-desc override').not.toBeNull();
-    const descLh = /line-height:\s*([0-9.]+)/.exec(descMatch![1]!);
+    const descLh = /line-height:\s*([0-9.]+)(px)?/.exec(descMatch![1]!);
     expect(descLh).not.toBeNull();
-    expect(Number(descLh![1])).toBeGreaterThanOrEqual(1.3);
+    const descLhRatio = descLh![2] === 'px' ? Number(descLh![1]) / 12 : Number(descLh![1]);
+    expect(descLhRatio).toBeGreaterThanOrEqual(1.3);
   });
 });
 

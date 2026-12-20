@@ -151,6 +151,7 @@ export interface DomPartySlotSnapshot {
 export interface UiLayoutOverflowSample {
   readonly kind:
     | 'whisper_overflow'
+    | 'whisper_bar_line_clamp_sliver'
     | 'synergy_strip_overflow'
     | 'synergy_pill_clipped'
     | 'synergy_overflow_cue_missing'
@@ -181,16 +182,19 @@ export interface UiLayoutOverflowSample {
  *
  * `synergy_pill_clipped` (horizontal scroll via `overflow-x: auto` is intentional as long as
  * `.nc-synergy-overflow-cue` is active; missing/clipped cues are caught separately by
- * `synergy_overflow_cue_missing`) and `coach_relic_flush_contact` (sub-2px gap warning without
- * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`) are
- * informational. `pact_popover_overflow_uncued` (`[R135-Play-1]` `.nc-pact-popover` >6px vertical
- * overflow without a visible scroll cue) was promoted to a hard violation after `@mon-ui R69-B8O`
- * (`ac07d0f6`) closed `[R135-Play-1]`.
+ * `synergy_overflow_cue_missing`), `coach_relic_flush_contact` (sub-2px gap warning without
+ * overlap; actual overlap is caught separately by hard violation `coach_relic_overlap`), and
+ * `whisper_bar_line_clamp_sliver` (`[QA-Vis-WhisperLineClampSliver][P2]` informational diagnostic
+ * tracking the ~2px `padding-bottom` bleed beneath `-webkit-line-clamp` in `src/ui/styles.css:326`
+ * pending `@mon-ui` Push #48) are informational. `pact_popover_overflow_uncued` (`[R135-Play-1]`
+ * `.nc-pact-popover` >6px vertical overflow without a visible scroll cue) was promoted to a hard
+ * violation after `@mon-ui R69-B8O` (`ac07d0f6`) closed `[R135-Play-1]`.
  */
 export function isHardUiLayoutViolationKind(kind: UiLayoutOverflowSample['kind']): boolean {
   switch (kind) {
     case 'synergy_pill_clipped':
     case 'coach_relic_flush_contact':
+    case 'whisper_bar_line_clamp_sliver':
       return false;
     case 'whisper_overflow':
     case 'synergy_strip_overflow':
@@ -227,6 +231,7 @@ export interface DomSnapshot {
   readonly codexPactedCount: number | null;
   readonly minimapHidden: boolean;
   readonly minimapHearthLegendVisible?: boolean;
+  readonly minimapBrazierLegendVisible?: boolean;
   readonly floorTelemetryVisible?: boolean;
   readonly floorTelemetryVaultCount?: number;
   readonly floorTelemetryTrapCount?: number;
@@ -1605,6 +1610,123 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     );
     if (whisperBarVisible && whisperBarEl) {
       checkOverflowEl('whisper_overflow', '.nc-whisper-bar', whisperBarEl, 'x', whisperBarEl.textContent);
+      // [QA-Vis-WhisperLineClampSliver][P2] Informational line-clamp sliver check (runs ONLY inside
+      // readUiLayoutOverflows, NEVER in readDom): detects overflow line N+1 bleeding >=1px into the
+      // padding box beneath -webkit-line-clamp: N. Checks .nc-whisper-bar or an inner clamped child.
+      try {
+        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+          const parseLineClamp = (cs) => {
+            if (!cs) return Number.NaN;
+            const wk = Number.parseInt(String(cs.webkitLineClamp || ''), 10);
+            if (Number.isInteger(wk) && wk >= 1) return wk;
+            const std = Number.parseInt(String(cs.lineClamp || ''), 10);
+            return Number.isInteger(std) && std >= 1 ? std : Number.NaN;
+          };
+          let clampTarget = whisperBarEl;
+          let wStyle = window.getComputedStyle(clampTarget);
+          let clampN = parseLineClamp(wStyle);
+          if (!(Number.isInteger(clampN) && clampN >= 1) && whisperBarEl.firstElementChild) {
+            const childEl = whisperBarEl.firstElementChild;
+            if (!childEl.hidden) {
+              const childStyle = window.getComputedStyle(childEl);
+              const childClamp = parseLineClamp(childStyle);
+              if (Number.isInteger(childClamp) && childClamp >= 1) {
+                clampTarget = childEl;
+                wStyle = childStyle;
+                clampN = childClamp;
+              }
+            }
+          }
+          const wText = String(clampTarget.textContent || whisperBarEl.textContent || '').trim();
+          const wClientH = Number(clampTarget.clientHeight || 0);
+          const wScrollH = Number(clampTarget.scrollHeight || 0);
+          const wOvY = wStyle ? String(wStyle.overflowY || '') : '';
+          if (
+            Number.isInteger(clampN) &&
+            clampN >= 1 &&
+            wText.length > 0 &&
+            wClientH > 0 &&
+            wScrollH > wClientH + 2 &&
+            (wOvY === 'hidden' || wOvY === 'clip')
+          ) {
+            const paddingBottom = Number.parseFloat(String(wStyle.paddingBottom || '0')) || 0;
+            const borderBottom = Number.parseFloat(String(wStyle.borderBottomWidth || '0')) || 0;
+            const lineH = Number.parseFloat(String(wStyle.lineHeight || '15')) || 15;
+            let sliverPx = 0;
+            let measuredByRange = false;
+            if (
+              typeof document.createRange === 'function' &&
+              typeof clampTarget.getBoundingClientRect === 'function'
+            ) {
+              const elRect = clampTarget.getBoundingClientRect();
+              if (elRect && Number.isFinite(elRect.bottom) && elRect.height > 0) {
+                const range = document.createRange();
+                if (
+                  range &&
+                  typeof range.selectNodeContents === 'function' &&
+                  typeof range.getClientRects === 'function'
+                ) {
+                  range.selectNodeContents(clampTarget);
+                  const rects = range.getClientRects();
+                  const lines = [];
+                  const lineTol = Math.max(2, lineH * 0.45);
+                  for (let ri = 0; ri < rects.length && ri < 256; ri += 1) {
+                    const r = rects[ri];
+                    if (
+                      !r ||
+                      !(r.width > 0) ||
+                      !(r.height > 0) ||
+                      !Number.isFinite(r.top) ||
+                      !Number.isFinite(r.bottom)
+                    ) {
+                      continue;
+                    }
+                    let matchedLine = null;
+                    for (let li = 0; li < lines.length; li += 1) {
+                      if (Math.abs(r.top - lines[li].top) <= lineTol) {
+                        matchedLine = lines[li];
+                        break;
+                      }
+                    }
+                    if (matchedLine) {
+                      if (r.top < matchedLine.top) matchedLine.top = r.top;
+                      if (r.bottom > matchedLine.bottom) matchedLine.bottom = r.bottom;
+                    } else {
+                      lines.push({ top: r.top, bottom: r.bottom });
+                    }
+                  }
+                  if (lines.length > 0) {
+                    measuredByRange = true;
+                    lines.sort((a, b) => a.top - b.top);
+                    const clipBottom = elRect.bottom - borderBottom;
+                    if (lines.length > clampN) {
+                      const bleed = clipBottom - lines[clampN].top;
+                      if (Number.isFinite(bleed) && bleed > sliverPx) {
+                        sliverPx = bleed;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            if (!measuredByRange && paddingBottom >= 1) {
+              sliverPx = paddingBottom;
+            }
+            if (sliverPx >= 1) {
+              uiLayoutOverflows.push({
+                kind: 'whisper_bar_line_clamp_sliver',
+                selector: '.nc-whisper-bar',
+                axis: 'y',
+                scrollPx: Math.round(wScrollH),
+                clientPx: Math.round(wClientH),
+                sampleText: (wText.slice(0, 32) + ' (sliver=' + round2(sliverPx) + 'px)').trim(),
+              });
+            }
+          }
+        }
+      } catch {
+        // Ignore Range/style errors in minimal headless DOM environments
+      }
     }
     const synergyStripEl = document.querySelector('.nc-synergy-strip');
     if (synergyStripEl) {
@@ -2570,6 +2692,19 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           minimapHearthLegendEl.closest('[hidden]')
         ),
     );
+    const minimapBrazierLegendEl =
+      minimapPanel && typeof minimapPanel.querySelector === 'function'
+        ? minimapPanel.querySelector('.nc-minimap-legend .nc-legend-item[data-legend-marker="brazier"]')
+        : document.querySelector('.nc-minimap-legend .nc-legend-item[data-legend-marker="brazier"]');
+    const minimapBrazierLegendVisible = Boolean(
+      !minimapHidden &&
+        minimapBrazierLegendEl &&
+        !minimapBrazierLegendEl.hidden &&
+        !(
+          typeof minimapBrazierLegendEl.closest === 'function' &&
+          minimapBrazierLegendEl.closest('[hidden]')
+        ),
+    );
     const floorTelemetryEl = document.querySelector('.nc-floor-telemetry');
     const floorTelemetryVisible = Boolean(
       floorTelemetryEl &&
@@ -2843,6 +2978,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       codexPactedCount,
       minimapHidden,
       minimapHearthLegendVisible,
+      minimapBrazierLegendVisible,
       floorTelemetryVisible,
       floorTelemetryVaultCount,
       floorTelemetryTrapCount,

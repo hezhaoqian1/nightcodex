@@ -56,6 +56,7 @@ import {
   doesBossPhaseTransitionCleanseMinor,
   resolveDuplicateAwarePactReplaceSlot,
 } from '../../src/scenes/ExploreScene';
+import { resolveBossBattleTacticalHint } from '../../src/scenes/sceneHelpers';
 import { isBossPhaseLockedForPact } from '../../src/sim/boss';
 import { getBossArchetypeSpec } from '../../src/sim/boss/registry';
 import {
@@ -177,6 +178,7 @@ import {
   findFloor1WalkCorridor,
   getActiveSkillSlots,
   inspectCourtyardHearthsForView,
+  inspectSteleBraziersForView,
   hasAutoBackRowSnipeDivergence,
   resolveEngineExpectedPactReplaceSlot,
   shouldAcceptBloodPactAltar,
@@ -19917,5 +19919,799 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r55PlaytestMd).toContain('cf55dba7');
     expect(r55PlaytestMd).toContain('811');
     expect(r55PlaytestMd).toContain('#44');
+  });
+
+  it('Case #45 (R56): R69-B8Y 2F stele brazier minimap legend (古炉) bilateral parity, .nc-whisper-bar line-clamp sliver diagnostic, Wave R146 Boss EoT lethal coach & PLAYTEST.md Batch 12E-12F sync', () => {
+    const seedRun = createShadowRun(42, 5);
+    const width = seedRun.dungeon.width;
+    const height = seedRun.dungeon.height;
+    const floorIdx = seedRun.dungeon.tiles.findIndex((t, idx) => t !== 'wall' && seedRun.dungeon.explored[idx] === true);
+    const wallIdx = seedRun.dungeon.tiles.findIndex((t) => t === 'wall');
+    expect(floorIdx).toBeGreaterThanOrEqual(0);
+    expect(wallIdx).toBeGreaterThanOrEqual(0);
+    const revealedFloorPos = { x: floorIdx % width, y: Math.floor(floorIdx / width) };
+    const wallPos = { x: wallIdx % width, y: Math.floor(wallIdx / width) };
+    const allFalseFog = Array.from({ length: width * height }, () => false);
+    const oneRevealedFog = allFalseFog.slice();
+    oneRevealedFog[floorIdx] = true;
+    oneRevealedFog[wallIdx] = true;
+
+    // 1a. PASSIVE_PROBE_SCRIPT.readDom() MUST report minimapBrazierLegendVisible accurately (zero reflow, fail-closed)
+    const runBrazierLegendProbe = (opts: {
+      readonly panelHidden: boolean;
+      readonly itemPresent: boolean;
+      readonly itemHidden: boolean;
+      readonly ancestorHidden?: boolean;
+    }) => {
+      let layoutReads = 0;
+      const legendItem = opts.itemPresent
+        ? {
+            hidden: opts.itemHidden,
+            closest: (sel: string) => (sel === '[hidden]' && opts.ancestorHidden ? {} : null),
+            get clientHeight() {
+              layoutReads += 1;
+              return 14;
+            },
+            get scrollHeight() {
+              layoutReads += 1;
+              return 14;
+            },
+          }
+        : null;
+      const minimapPanel = {
+        hidden: opts.panelHidden,
+        querySelector: (sel: string) =>
+          sel === '.nc-minimap-legend .nc-legend-item[data-legend-marker="brazier"]'
+            ? legendItem
+            : null,
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        body: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-minimap-panel') return minimapPanel;
+          if (sel === '.nc-minimap-legend .nc-legend-item[data-legend-marker="brazier"]') return legendItem;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      const dom = (win.__ncPlaytestProbe as { readDom: () => Record<string, unknown> }).readDom();
+      return { visible: dom.minimapBrazierLegendVisible, layoutReads };
+    };
+    expect(runBrazierLegendProbe({ panelHidden: false, itemPresent: true, itemHidden: false })).toEqual({
+      visible: true,
+      layoutReads: 0,
+    });
+    expect(runBrazierLegendProbe({ panelHidden: false, itemPresent: true, itemHidden: true })).toEqual({
+      visible: false,
+      layoutReads: 0,
+    });
+    expect(
+      runBrazierLegendProbe({ panelHidden: false, itemPresent: true, itemHidden: false, ancestorHidden: true }),
+    ).toEqual({ visible: false, layoutReads: 0 });
+    expect(runBrazierLegendProbe({ panelHidden: true, itemPresent: true, itemHidden: false })).toEqual({
+      visible: false,
+      layoutReads: 0,
+    });
+    expect(runBrazierLegendProbe({ panelHidden: false, itemPresent: false, itemHidden: false })).toEqual({
+      visible: false,
+      layoutReads: 0,
+    });
+
+    // 1b. verifyDomMatchesShadow 2F stele brazier minimap legend (古炉) bilateral parity
+    const makeBaseExploreDom = (floor: number, brazierLegendVisible: boolean): DomSnapshot =>
+      ({
+        ready: true,
+        floorBadgeText: `第 ${floor}/${seedRun.maxFloors} 层`,
+        floor,
+        maxFloors: seedRun.maxFloors,
+        stepCount: seedRun.stats.stepsTaken,
+        relicCount: seedRun.relics.length,
+        relicIds: seedRun.relics.map((r) => r.id),
+        codexPactedCount: seedRun.codex.pactedSpeciesCount,
+        minimapHidden: false,
+        minimapHearthLegendVisible: false,
+        minimapBrazierLegendVisible: brazierLegendVisible,
+        floorTelemetryVisible: true,
+        floorThemeRuleId: 'stele_mist',
+        floorThemeTidePhase: null,
+        floorThemeChipText: '碑雾·视野5·灯1',
+        playerX: seedRun.dungeon.playerPos.x,
+        playerY: seedRun.dungeon.playerPos.y,
+        motionBtnText: '动画：完整',
+        motionBtnTitle: '',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        bindingBarVisible: false,
+        bindingTargetName: '',
+        bindingChancePct: null,
+        conditionPillState: 'hidden',
+        battleChasePillVisible: false,
+        baseCampOpen: false,
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        altarOpen: false,
+        eliteTrialOpen: false,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        settlementOutcome: null,
+        partySlots: seedRun.party.members.map((m, idx) => ({
+          index: idx,
+          empty: false,
+          active: idx === seedRun.party.activeIndex,
+          name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+          hpText: `${m.hp}/${m.maxHp}`,
+          hp: m.hp,
+          maxHp: m.maxHp,
+        })),
+      }) as DomSnapshot;
+
+    const revealedBrazierRun: RunState = {
+      ...seedRun,
+      floor: 2,
+      floorThemeMode: true,
+      dungeon: { ...seedRun.dungeon, explored: oneRevealedFog, visible: oneRevealedFog },
+      floorTheme: {
+        ruleId: 'stele_mist',
+        turn: 1,
+        steleBraziers: [
+          { id: 'b0', roomId: 0, pos: revealedFloorPos, state: 'unlit', turnsRemaining: 0, lightRadius: 6, alertRadius: 4 },
+        ],
+      },
+    };
+    const revealedVm = projectRunStateToViewModel(revealedBrazierRun, { content: CONTENT_PACK });
+    expect(revealedVm.dungeon?.steleBraziers?.length).toBe(1);
+    expect(verifyDomMatchesShadow(makeBaseExploreDom(2, true), revealedBrazierRun, { checkCoords: false })).toEqual([]);
+    expect(
+      verifyDomMatchesShadow(makeBaseExploreDom(2, false), revealedBrazierRun, { checkCoords: false }).some((e) =>
+        /minimap 2F brazier legend \(古炉\) mismatch: DOM=false vs shadow=true/.test(e),
+      ),
+    ).toBe(true);
+
+    // Hidden FoW brazier -> MUST expect 古炉 legend hidden (0 FoW leak!)
+    const hiddenBrazierRun: RunState = {
+      ...revealedBrazierRun,
+      dungeon: { ...seedRun.dungeon, explored: allFalseFog, visible: allFalseFog },
+    };
+    expect(
+      verifyDomMatchesShadow(makeBaseExploreDom(2, true), hiddenBrazierRun, { checkCoords: false }).some((e) =>
+        /minimap 2F brazier legend \(古炉\) mismatch: DOM=true vs shadow=false/.test(e),
+      ),
+    ).toBe(true);
+
+    // Non-2F strict gate (1F/3F): 0 reads of steleBraziers & 古炉 legend hidden!
+    let f3BrazierReads = 0;
+    const f3Theme: Record<string, unknown> = { ruleId: 'stele_mist', turn: 1 };
+    Object.defineProperty(f3Theme, 'steleBraziers', {
+      enumerable: true,
+      get() {
+        f3BrazierReads += 1;
+        throw new Error('Must not read steleBraziers on non-2F');
+      },
+    });
+    expect(
+      verifyDomMatchesShadow(
+        makeBaseExploreDom(3, false),
+        { ...revealedBrazierRun, floor: 3, floorTheme: f3Theme as never },
+        { checkCoords: false },
+      ),
+    ).toEqual([]);
+    expect(f3BrazierReads).toBe(0);
+
+    // Wall tile, invalid state, throwing turnsRemaining getter -> skipped fail-closed
+    expect(
+      inspectSteleBraziersForView(
+        2,
+        true,
+        { ruleId: 'stele_mist', turn: 1, steleBraziers: [{ pos: wallPos, state: 'unlit' }] } as never,
+        revealedBrazierRun.dungeon,
+      ).hasRevealedMinimapBrazier,
+    ).toBe(false);
+    expect(
+      inspectSteleBraziersForView(
+        2,
+        true,
+        { ruleId: 'stele_mist', turn: 1, steleBraziers: [{ pos: revealedFloorPos, state: 'bogus' }] } as never,
+        revealedBrazierRun.dungeon,
+      ).hasRevealedMinimapBrazier,
+    ).toBe(false);
+    const throwingBrazier: Record<string, unknown> = { pos: revealedFloorPos, state: 'lit' };
+    Object.defineProperty(throwingBrazier, 'turnsRemaining', {
+      enumerable: true,
+      get() {
+        throw new Error('boom-brazier-turns');
+      },
+    });
+    expect(
+      inspectSteleBraziersForView(
+        2,
+        true,
+        { ruleId: 'stele_mist', turn: 1, steleBraziers: [throwingBrazier] } as never,
+        revealedBrazierRun.dungeon,
+      ),
+    ).toEqual({ hasRevealedMinimapBrazier: false, projectedCount: 0 });
+
+    // [R63-3][P2] Non-'lit' ('unlit'/'spent') braziers MUST NOT read turnsRemaining (matches liveAdapter.ts:14161 & hud.ts:2043-2048)
+    for (const nonLitState of ['unlit', 'spent'] as const) {
+      let nonLitTurnsReads = 0;
+      const nonLitBrazier: Record<string, unknown> = { pos: revealedFloorPos, state: nonLitState };
+      Object.defineProperty(nonLitBrazier, 'turnsRemaining', {
+        enumerable: true,
+        get() {
+          nonLitTurnsReads += 1;
+          throw new Error(`Must not read turnsRemaining for ${nonLitState}`);
+        },
+      });
+      expect(
+        inspectSteleBraziersForView(
+          2,
+          true,
+          { ruleId: 'stele_mist', turn: 1, steleBraziers: [nonLitBrazier] } as never,
+          revealedBrazierRun.dungeon,
+        ),
+        `nonLitState=${nonLitState}`,
+      ).toEqual({ hasRevealedMinimapBrazier: true, projectedCount: 1 });
+      expect(nonLitTurnsReads, `nonLitState=${nonLitState} 0 turnsRemaining reads`).toBe(0);
+    }
+
+    // MAX_DUNGEON_DIM=128 & MAX_DUNGEON_CELLS=16384 parity (0 reads on oversized; 128x128 valid)
+    for (const [overW, overH] of [
+      [129, 10],
+      [10, 129],
+      [200, 200],
+    ] as const) {
+      let overBrazierReads = 0;
+      const overTheme: Record<string, unknown> = { ruleId: 'stele_mist', turn: 1 };
+      Object.defineProperty(overTheme, 'steleBraziers', {
+        enumerable: true,
+        get() {
+          overBrazierReads += 1;
+          return [{ pos: { x: 0, y: 0 }, state: 'lit', turnsRemaining: 4 }];
+        },
+      });
+      expect(
+        inspectSteleBraziersForView(
+          2,
+          true,
+          overTheme as never,
+          { ...revealedBrazierRun.dungeon, width: overW, height: overH, tiles: ['floor' as const], explored: [true], visible: [true] },
+        ),
+        `${overW}x${overH}`,
+      ).toEqual({ hasRevealedMinimapBrazier: false, projectedCount: 0 });
+      expect(overBrazierReads, `${overW}x${overH} 0 reads`).toBe(0);
+    }
+    const maxBrazierTiles = new Array<string>(128 * 128).fill('wall');
+    const maxBrazierFog = new Array<boolean>(128 * 128).fill(false);
+    maxBrazierTiles[0] = 'floor';
+    maxBrazierFog[0] = true;
+    expect(
+      inspectSteleBraziersForView(
+        2,
+        true,
+        { ruleId: 'stele_mist', turn: 1, steleBraziers: [{ pos: { x: 0, y: 0 }, state: 'spent', turnsRemaining: 0 }] } as never,
+        { ...revealedBrazierRun.dungeon, width: 128, height: 128, tiles: maxBrazierTiles as never, explored: maxBrazierFog, visible: maxBrazierFog },
+      ),
+    ).toEqual({ hasRevealedMinimapBrazier: true, projectedCount: 1 });
+
+    // MAX_MINIMAP_STELE_BRAZIERS=64 cap parity (matching hud.ts:2015) + 1e8 sparse DoS guard
+    const hiddenPos = { x: wallPos.x, y: wallPos.y };
+    const unrevealedWalkableIdx = seedRun.dungeon.tiles.findIndex((t, idx) => t !== 'wall' && idx !== floorIdx);
+    const unrevealedWalkablePos =
+      unrevealedWalkableIdx >= 0
+        ? { x: unrevealedWalkableIdx % width, y: Math.floor(unrevealedWalkableIdx / width) }
+        : hiddenPos;
+    const sixtyFourHidden = Array.from({ length: 64 }, () => ({ pos: unrevealedWalkablePos, state: 'unlit' }));
+    expect(
+      inspectSteleBraziersForView(
+        2,
+        true,
+        {
+          ruleId: 'stele_mist',
+          turn: 1,
+          steleBraziers: [...sixtyFourHidden, { pos: revealedFloorPos, state: 'lit', turnsRemaining: 5 }],
+        } as never,
+        revealedBrazierRun.dungeon,
+      ),
+    ).toEqual({ hasRevealedMinimapBrazier: false, projectedCount: 64 });
+    const sparseBraziers = new Array(100_000_000);
+    sparseBraziers[0] = { pos: revealedFloorPos, state: 'unlit' };
+    expect(
+      inspectSteleBraziersForView(
+        2,
+        true,
+        { ruleId: 'stele_mist', turn: 1, steleBraziers: sparseBraziers } as never,
+        revealedBrazierRun.dungeon,
+      ),
+    ).toEqual({ hasRevealedMinimapBrazier: true, projectedCount: 1 });
+
+    // Revoked proxy safety (including dungeon.tiles/explored/visible [R63-2][P2]!) + strict single-read TOCTOU
+    const revBrazierTheme = Proxy.revocable({}, {});
+    revBrazierTheme.revoke();
+    expect(inspectSteleBraziersForView(2, true, revBrazierTheme.proxy as never, revealedBrazierRun.dungeon)).toEqual({
+      hasRevealedMinimapBrazier: false,
+      projectedCount: 0,
+    });
+    const revArr = Proxy.revocable([], {});
+    revArr.revoke();
+    for (const field of ['tiles', 'explored', 'visible'] as const) {
+      const revGridDungeon = { ...revealedBrazierRun.dungeon, [field]: revArr.proxy };
+      expect(
+        inspectSteleBraziersForView(2, true, revealedBrazierRun.floorTheme, revGridDungeon as never),
+        `steleBraziers revoked dungeon.${field}`,
+      ).toEqual({ hasRevealedMinimapBrazier: false, projectedCount: 0 });
+      expect(
+        inspectCourtyardHearthsForView(
+          1,
+          true,
+          { ruleId: 'standard_lantern', turn: 1, courtyardHearths: [{ id: 'h0', roomId: 0, pos: revealedFloorPos, state: 'dim', turnsRemaining: 0, emberRadius: 2, kindledRadius: 5 }] },
+          revGridDungeon as never,
+        ),
+        `courtyardHearths revoked dungeon.${field}`,
+      ).toEqual({ kindledCount: 0, embersCount: 0, maxKindledTurns: 0, hasRevealedMinimapHearth: false });
+    }
+    let bFtmReads = 0;
+    let bFtReads = 0;
+    let bRuleReads = 0;
+    let bListReads = 0;
+    let bDungeonReads = 0;
+    const singleBrazierTheme: Record<string, unknown> = { turn: 1 };
+    Object.defineProperty(singleBrazierTheme, 'ruleId', {
+      enumerable: true,
+      get() {
+        bRuleReads += 1;
+        if (bRuleReads > 1) throw new TypeError(`TOCTOU ruleId re-read #${bRuleReads}`);
+        return 'stele_mist';
+      },
+    });
+    Object.defineProperty(singleBrazierTheme, 'steleBraziers', {
+      enumerable: true,
+      get() {
+        bListReads += 1;
+        if (bListReads > 1) throw new TypeError(`TOCTOU steleBraziers re-read #${bListReads}`);
+        return [{ pos: revealedFloorPos, state: 'lit', turnsRemaining: 5 }];
+      },
+    });
+    const singleBrazierState: Record<string, unknown> = { ...revealedBrazierRun };
+    Object.defineProperty(singleBrazierState, 'floorThemeMode', {
+      enumerable: true,
+      get() {
+        bFtmReads += 1;
+        if (bFtmReads > 1) throw new TypeError(`TOCTOU floorThemeMode re-read #${bFtmReads}`);
+        return true;
+      },
+    });
+    Object.defineProperty(singleBrazierState, 'floorTheme', {
+      enumerable: true,
+      get() {
+        bFtReads += 1;
+        if (bFtReads > 1) throw new TypeError(`TOCTOU floorTheme re-read #${bFtReads}`);
+        return singleBrazierTheme;
+      },
+    });
+    Object.defineProperty(singleBrazierState, 'dungeon', {
+      enumerable: true,
+      get() {
+        bDungeonReads += 1;
+        if (bDungeonReads > 1) throw new TypeError(`TOCTOU dungeon re-read #${bDungeonReads}`);
+        return revealedBrazierRun.dungeon;
+      },
+    });
+    expect(verifyDomMatchesShadow(makeBaseExploreDom(2, true), singleBrazierState as unknown as RunState, { checkCoords: false })).toEqual([]);
+    expect([bFtmReads, bFtReads, bRuleReads, bListReads, bDungeonReads]).toEqual([1, 1, 1, 1, 1]);
+
+    // floorThemeMode=false -> 0 reads of floorTheme
+    let bDisabledFtReads = 0;
+    const bDisabledState: Record<string, unknown> = { ...revealedBrazierRun, floorThemeMode: false };
+    Object.defineProperty(bDisabledState, 'floorTheme', {
+      enumerable: true,
+      get() {
+        bDisabledFtReads += 1;
+        throw new Error('Must not read floorTheme when floorThemeMode=false');
+      },
+    });
+    expect(
+      verifyDomMatchesShadow(
+        { ...makeBaseExploreDom(2, false), floorThemeRuleId: null, floorThemeChipText: null },
+        bDisabledState as unknown as RunState,
+        { checkCoords: false },
+      ),
+    ).toEqual([]);
+    expect(bDisabledFtReads).toBe(0);
+
+    // Non-explore (victory & battle) rejects minimapBrazierLegendVisible=true
+    expect(
+      verifyDomMatchesShadow(
+        { ...makeBaseExploreDom(2, true), settlementOpen: true, settlementOutcome: 'victory', minimapHidden: true },
+        { ...revealedBrazierRun, phase: 'victory' },
+        { checkCoords: false },
+      ).some((e) => /unexpected \.nc-legend-item\[data-legend-marker="brazier"\] visible during victory/.test(e)),
+    ).toBe(true);
+    expect(
+      verifyDomMatchesShadow(
+        { ...makeBaseExploreDom(2, true), minimapHidden: true, bindingBarVisible: true, floorTelemetryVisible: false },
+        { ...revealedBrazierRun, phase: 'battle', battle: null },
+        { checkCoords: false },
+      ).some((e) => /unexpected \.nc-legend-item\[data-legend-marker="brazier"\] visible during battle/.test(e)),
+    ).toBe(true);
+
+    // 2. .nc-whisper-bar 2-line clamp sliver informational diagnostic (`whisper_bar_line_clamp_sliver`)
+    const runWhisperSliverProbe = (opts: {
+      readonly scrollHeight: number;
+      readonly clientHeight: number;
+      readonly paddingBottom: string;
+      readonly webkitLineClamp: string;
+      readonly lineClamp?: string;
+      readonly rangeLineTops?: readonly number[];
+      readonly elBottom?: number;
+      readonly childClamp?: {
+        readonly scrollHeight: number;
+        readonly clientHeight: number;
+        readonly paddingBottom: string;
+        readonly webkitLineClamp: string;
+        readonly lineClamp?: string;
+        readonly rangeLineTops: readonly number[];
+        readonly elBottom: number;
+      };
+    }): readonly UiLayoutOverflowSample[] => {
+      const childEl = opts.childClamp
+        ? {
+            hidden: false,
+            textContent: '#702 首领蓄力长文测试超两行文本溢出测试内容',
+            clientWidth: 320,
+            scrollWidth: 320,
+            clientHeight: opts.childClamp.clientHeight,
+            scrollHeight: opts.childClamp.scrollHeight,
+            getBoundingClientRect: () => ({
+              top: 52,
+              bottom: opts.childClamp!.elBottom,
+              left: 20,
+              right: 340,
+              width: 320,
+              height: opts.childClamp!.elBottom - 52,
+            }),
+            _style: {
+              overflowX: 'hidden',
+              overflowY: 'hidden',
+              webkitLineClamp: opts.childClamp.webkitLineClamp,
+              lineClamp: opts.childClamp.lineClamp ?? opts.childClamp.webkitLineClamp,
+              paddingBottom: opts.childClamp.paddingBottom,
+              borderBottomWidth: '0px',
+              lineHeight: '15px',
+            },
+            _lineTops: opts.childClamp.rangeLineTops,
+          }
+        : null;
+      const whisperEl = {
+        hidden: false,
+        textContent: '#702 首领蓄力长文测试超两行文本溢出测试内容',
+        clientWidth: 320,
+        scrollWidth: 320,
+        clientHeight: opts.clientHeight,
+        scrollHeight: opts.scrollHeight,
+        firstElementChild: childEl,
+        closest: () => null,
+        getBoundingClientRect: () => ({
+          top: 50,
+          bottom: opts.elBottom ?? 84,
+          left: 20,
+          right: 340,
+          width: 320,
+          height: (opts.elBottom ?? 84) - 50,
+        }),
+        _style: {
+          overflowX: 'hidden',
+          overflowY: 'hidden',
+          webkitLineClamp: opts.webkitLineClamp,
+          lineClamp: opts.lineClamp ?? opts.webkitLineClamp,
+          paddingBottom: opts.paddingBottom,
+          borderBottomWidth: '0px',
+          lineHeight: '15px',
+        },
+        _lineTops: opts.rangeLineTops,
+      };
+      let selectedNode: { _lineTops?: readonly number[] } | null = null;
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        body: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        querySelector: (sel: string) => (sel === '.nc-whisper-bar' ? whisperEl : null),
+        querySelectorAll: () => [],
+        createRange: () => ({
+          selectNodeContents: (node: { _lineTops?: readonly number[] }) => {
+            selectedNode = node;
+          },
+          getClientRects: () =>
+            (selectedNode?._lineTops ?? []).map((top) => ({
+              top,
+              bottom: top + 15,
+              left: 20,
+              right: 320,
+              width: 300,
+              height: 15,
+            })),
+        }),
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        getComputedStyle: (el: { _style?: Record<string, string> }) => el._style ?? {},
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (win.__ncPlaytestProbe as { readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[] })
+        .readUiLayoutOverflows();
+    };
+    // Range-measured 2px sliver on 3rd line -> detected as informational (non-hard) diagnostic
+    expect(isHardUiLayoutViolationKind('whisper_bar_line_clamp_sliver')).toBe(false);
+    const sliverSamples = runWhisperSliverProbe({
+      scrollHeight: 49,
+      clientHeight: 34,
+      paddingBottom: '2px',
+      webkitLineClamp: '2',
+      rangeLineTops: [52, 67, 82],
+      elBottom: 84,
+    });
+    expect(sliverSamples.some((s) => s.kind === 'whisper_bar_line_clamp_sliver')).toBe(true);
+    expect(sliverSamples.find((s) => s.kind === 'whisper_bar_line_clamp_sliver')?.sampleText).toContain('sliver=2px');
+    // [R63-1][P2] Real browser returns truthy 'none' for unset webkitLineClamp -> MUST fall back to standard lineClamp!
+    const stdLineClampSamples = runWhisperSliverProbe({
+      scrollHeight: 49,
+      clientHeight: 34,
+      paddingBottom: '2px',
+      webkitLineClamp: 'none',
+      lineClamp: '2',
+      rangeLineTops: [52, 67, 82],
+      elBottom: 84,
+    });
+    expect(stdLineClampSamples.some((s) => s.kind === 'whisper_bar_line_clamp_sliver')).toBe(true);
+    expect(stdLineClampSamples.find((s) => s.kind === 'whisper_bar_line_clamp_sliver')?.sampleText).toContain('sliver=2px');
+    // Fallback when Range returns empty rects -> paddingBottom=2px still caught
+    const fallbackSamples = runWhisperSliverProbe({
+      scrollHeight: 49,
+      clientHeight: 34,
+      paddingBottom: '2px',
+      webkitLineClamp: '2',
+      rangeLineTops: [],
+      elBottom: 84,
+    });
+    expect(fallbackSamples.some((s) => s.kind === 'whisper_bar_line_clamp_sliver')).toBe(true);
+    // Zero false positives: unclamped 2-line text, paddingBottom=0 fixed box, OR inner clamped child span
+    expect(
+      runWhisperSliverProbe({
+        scrollHeight: 34,
+        clientHeight: 34,
+        paddingBottom: '2px',
+        webkitLineClamp: '2',
+        rangeLineTops: [52, 67],
+        elBottom: 84,
+      }).some((s) => s.kind === 'whisper_bar_line_clamp_sliver'),
+    ).toBe(false);
+    expect(
+      runWhisperSliverProbe({
+        scrollHeight: 47,
+        clientHeight: 32,
+        paddingBottom: '0px',
+        webkitLineClamp: '2',
+        rangeLineTops: [52, 67, 82],
+        elBottom: 82,
+      }).some((s) => s.kind === 'whisper_bar_line_clamp_sliver'),
+    ).toBe(false);
+    expect(
+      runWhisperSliverProbe({
+        scrollHeight: 34,
+        clientHeight: 34,
+        paddingBottom: '2px',
+        webkitLineClamp: 'none',
+        childClamp: {
+          scrollHeight: 45,
+          clientHeight: 30,
+          paddingBottom: '0px',
+          webkitLineClamp: '2',
+          rangeLineTops: [52, 67, 82],
+          elBottom: 82,
+        },
+      }).some((s) => s.kind === 'whisper_bar_line_clamp_sliver'),
+    ).toBe(false);
+
+    // 3. @mon-combat Wave R146 (6ab58e7c / 4a83ae30) Priority 6 Boss EoT lethal survival coach guard
+    const makeWaveR146Unit = (speciesId: string, uid: string, overrides?: Partial<CreatureInstance>): CreatureInstance => {
+      const sp = CONTENT_PACK.species.find((s) => s.id === speciesId)!;
+      return {
+        uid,
+        speciesId: sp.id,
+        element: sp.element,
+        clan: sp.clan,
+        row: 'front',
+        level: 5,
+        hp: sp.baseStats.maxHp,
+        maxHp: sp.baseStats.maxHp,
+        shield: 0,
+        atk: sp.baseStats.atk,
+        def: sp.baseStats.def,
+        spd: sp.baseStats.spd,
+        charge: 4,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: sp.baseHostility,
+        skillIds: [...sp.skillIds],
+        affixes: [],
+        statuses: [],
+        powerScaleBp: 10000,
+        ...overrides,
+      };
+    };
+    const buildR146State = (
+      party: readonly CreatureInstance[],
+      bossStatuses: CreatureInstance['statuses'] = [],
+    ): RunState => {
+      const bossSp = CONTENT_PACK.species.find((s) => s.id === 'ember_kiln')!;
+      const bossUnit = makeWaveR146Unit(bossSp.id, 'boss_r146_qa', {
+        hp: 100,
+        maxHp: 200,
+        shield: 0,
+        atk: 20,
+        def: 12,
+        statuses: [...bossStatuses],
+      });
+      return {
+        ...seedRun,
+        floor: 3,
+        phase: 'battle',
+        party: { ...seedRun.party, activeIndex: 0, members: [...party] },
+        battle: {
+          encounterId: 'enc_f3_kiln',
+          isBoss: true,
+          turn: 4,
+          awaitingAction: 'player',
+          enemies: [bossUnit],
+          enemyIntents: [
+            { actorUid: 'boss_r146_qa', skillId: bossUnit.skillIds[0]!, targetSide: 'player', targetRow: 'front', estimatedDamage: 16 },
+          ],
+          enemyShieldBroken: true,
+          brokenEnemyUids: ['boss_r146_qa'],
+          enemyAdvantageHits: 0,
+          enemyEnrageStacks: 0,
+          skillCooldowns: {},
+          pactAttempts: 2,
+          maxPactAttempts: 2,
+          pactTargetUid: 'boss_r146_qa',
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 44,
+            chanceBp: 2200,
+            breakdown: { baseBp: 2200, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: bossSp.bondCondition ?? null,
+            conditionMet: false,
+          },
+          bossState: {
+            archetypeId: 'f3_kiln',
+            bossUid: 'boss_r146_qa',
+            phase: 1,
+            maxPhases: 2,
+            phaseThresholdsBp: [5000],
+            turnsSinceCharge: 0,
+            summonCount: 0,
+            charge: null,
+          },
+        },
+      };
+    };
+    // (3a) Survival skill branch: Boss pending_echo=24 lethal EoT on echo_well (has real heal/shield skills -> highlights survival skill!)
+    const r146HealState = buildR146State(
+      [
+        makeWaveR146Unit('echo_well', 'p0', { hp: 16, maxHp: 90, shield: 0 }),
+        makeWaveR146Unit('corrode_moss', 'p1', { hp: 120, maxHp: 120 }),
+      ],
+      [{ id: 'pending_echo', stacks: 24, duration: 1 }],
+    );
+    const r146HealVm = projectRunStateToViewModel(r146HealState, { content: CONTENT_PACK });
+    expect(r146HealVm.battle?.allies[0]?.eotWarning?.lethalRisk).toBe(true);
+    const r146HealHint = resolveBossBattleTacticalHint(r146HealState, r146HealVm, CONTENT_PACK);
+    expect(r146HealHint?.stepTag).toBe('回末危急');
+    expect(r146HealHint?.mode).toBe('battle_attack');
+    expect(r146HealHint?.text).toContain('余响');
+    expect(r146HealHint?.highlightAction).not.toBeNull();
+
+    // (3b) Safe bench switch branch (1-corrode low-HP lethal -> bypasses Priority 2, recommends [2] bench switch)
+    const r146BenchState = buildR146State([
+      makeWaveR146Unit('echo_eave', 'p0', {
+        hp: 2,
+        maxHp: 100,
+        skillIds: ['echo_bell'],
+        statuses: [{ id: 'corrode', stacks: 1, duration: 2 }],
+      }),
+      makeWaveR146Unit('corrode_moss', 'p1', { hp: 140, maxHp: 140 }),
+    ]);
+    const r146BenchVm = projectRunStateToViewModel(r146BenchState, { content: CONTENT_PACK });
+    const r146BenchHint = resolveBossBattleTacticalHint(r146BenchState, r146BenchVm, CONTENT_PACK);
+    expect(r146BenchHint?.stepTag).toBe('回末危急');
+    expect(r146BenchHint?.text).toContain('腐蚀');
+    expect(r146BenchHint?.text).toContain('[2]');
+
+    // (3c) Sole-survivor fallback (no heal/shield skill, no living bench) -> strictly omits 换阵
+    const r146SoleState = buildR146State([
+      makeWaveR146Unit('echo_eave', 'p0', {
+        hp: 2,
+        maxHp: 100,
+        charge: 0,
+        skillIds: ['echo_bell'],
+        statuses: [{ id: 'corrode', stacks: 1, duration: 2 }],
+      }),
+    ]);
+    const r146SoleVm = projectRunStateToViewModel(r146SoleState, { content: CONTENT_PACK });
+    const r146SoleHint = resolveBossBattleTacticalHint(r146SoleState, r146SoleVm, CONTENT_PACK);
+    expect(r146SoleHint?.stepTag).toBe('回末危急');
+    expect(r146SoleHint?.text).not.toContain('换阵');
+
+    // (3d) R2 F1 fail-closed: Infinity eotWarning damage MUST degrade to 致死风险 & refuse false skill survival
+    const r146InfVm = {
+      ...r146HealVm,
+      battle: r146HealVm.battle
+        ? {
+            ...r146HealVm.battle,
+            allies: r146HealVm.battle.allies.map((a, idx) =>
+              idx === 0
+                ? {
+                    ...a,
+                    eotWarning: {
+                      lethalRisk: true,
+                      corrodeDamage: 0,
+                      echoDamage: Number.POSITIVE_INFINITY,
+                      totalDamage: Number.POSITIVE_INFINITY,
+                      netHpDamage: Number.POSITIVE_INFINITY,
+                      turns: 1,
+                      badgeLabel: '回末致死',
+                      tooltip: '回末致死',
+                    },
+                  }
+                : a,
+            ),
+          }
+        : null,
+    };
+    const r146InfHint = resolveBossBattleTacticalHint(r146HealState, r146InfVm, CONTENT_PACK);
+    expect(r146InfHint?.stepTag).toBe('回末危急');
+    expect(r146InfHint?.text).toContain('致死风险');
+    expect(r146InfHint?.highlightAction).toBeNull();
+
+    // 4. docs/PLAYTEST.md synced through Batch 12E-12F (00a13094 / 279bfb8e / 0a023656, 814 test files, R106-R107 & M2)
+    const r56PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r56PlaytestMd).toContain('00a13094');
+    expect(r56PlaytestMd).toContain('279bfb8e');
+    expect(r56PlaytestMd).toContain('0a023656');
+    expect(r56PlaytestMd).toContain('814');
+    expect(r56PlaytestMd).toContain('#45');
+    expect(r56PlaytestMd).toContain('Visual QA Inspector R107');
+    const diskShots = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r56PlaytestMd, diskShots, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });
