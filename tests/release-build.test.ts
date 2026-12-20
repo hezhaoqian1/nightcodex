@@ -18,6 +18,7 @@ import {
   createRetryableSingletonLoader,
   decodeHtmlCharReferences,
   evaluateBuildBudgets,
+  evaluateBudgetUtilizationCeiling,
   extractChunkNameFromPath,
   findForbiddenSymlinkAncestor,
   formatHumanReport,
@@ -5429,5 +5430,75 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       maxRawBytes: 420_000,
       maxGzipBytes: 120_000,
     });
+
+    // Post-C25 Audit P1-3: evaluateBudgetUtilizationCeiling must not overflow finite 1e307/100 to null (∞%)
+    // and must not emit contradictory "80.00% ... exceeds --max-budget-pct 80%" on 1-byte sub-0.01% overages
+    const extremeCeilingBudgets: ReleaseBudgetConfig = {
+      maxTotalJsRawBytes: 100,
+      maxTotalJsGzipBytes: 1_000_000,
+      maxTotalCssRawBytes: 1_000_000,
+      maxTotalCssGzipBytes: 1_000_000,
+      maxUnknownJsChunkRawBytes: 1_000_000,
+      maxUnknownJsChunkGzipBytes: 1_000_000,
+      requiredChunks: [],
+      chunkBudgets: {},
+    };
+    const extremeCeilingManifest: BuildManifest = {
+      schemaVersion: 1,
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      base: './',
+      phaserVersion: '3.90.0',
+      viteVersion: '8.4.0',
+      entry: { html: 'index.html', scripts: ['./assets/index-11111111.js'], stylesheets: [] },
+      totals: {
+        fileCount: 0,
+        rawBytes: 1e307,
+        decimalKb: bytesToDecimalKb(1e307),
+        gzipBytes: 10,
+        gzipDecimalKb: 0.01,
+        jsRawBytes: 1e307,
+        jsGzipBytes: 10,
+        cssRawBytes: 0,
+        cssGzipBytes: 0,
+        htmlRawBytes: 0,
+        htmlGzipBytes: 0,
+      },
+      files: [],
+      aggregateSha256: '0'.repeat(64),
+    };
+    const extremeEval = evaluateBudgetUtilizationCeiling(
+      extremeCeilingManifest,
+      80,
+      extremeCeilingBudgets,
+    );
+    expect(extremeEval.ok).toBe(false);
+    expect(extremeEval.peakUtilizationPct).toBe(1e307);
+    expect(extremeEval.violations[0]?.message).not.toContain('∞%');
+
+    const oneByteOverBudgets: ReleaseBudgetConfig = {
+      ...extremeCeilingBudgets,
+      maxTotalJsRawBytes: 1_000_000,
+    };
+    const oneByteOverManifest: BuildManifest = {
+      ...extremeCeilingManifest,
+      totals: {
+        ...extremeCeilingManifest.totals,
+        rawBytes: 800_001,
+        decimalKb: bytesToDecimalKb(800_001),
+        jsRawBytes: 800_001,
+      },
+    };
+    const oneByteOverEval = evaluateBudgetUtilizationCeiling(
+      oneByteOverManifest,
+      80,
+      oneByteOverBudgets,
+    );
+    expect(oneByteOverEval.ok).toBe(false);
+    expect(oneByteOverEval.peakUtilizationPct).not.toBeNull();
+    expect(oneByteOverEval.peakUtilizationPct!).toBeGreaterThan(80);
+    expect(oneByteOverEval.violations[0]?.message).not.toContain(' 80.00% ');
+    expect(oneByteOverEval.violations[0]?.message).toContain('80.0001%');
+    expect(oneByteOverEval.violations[0]?.message).toContain('800.001 / 1000.00 kB');
   });
 });

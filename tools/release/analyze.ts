@@ -1798,6 +1798,57 @@ export function analyzeRolldownSnapshot(
     totalJsGzipBytes = safeAddByteCount(totalJsGzipBytes, gzipBytes, 'totalJsGzipBytes');
   }
 
+  // Promote any emitted JS assets into computedChunks so totals, report.chunks,
+  // scopedJsRawBytes, --chunk filtering, and budget headroom stay 100% reconciled.
+  const nonJsAssets: Array<(typeof validatedSnapshot.assets)[number]> = [];
+  for (const asset of validatedSnapshot.assets) {
+    const kind = classifyArtifactKind(asset.fileName);
+    if (kind !== 'js') {
+      nonJsAssets.push(asset);
+      continue;
+    }
+    const extracted = extractChunkNameFromPathWithSortedKnown(asset.fileName, sortedKnownChunks);
+    const chunkName = extracted ?? asset.fileName;
+    computedChunks.push({
+      fileName: asset.fileName,
+      chunkName,
+      extractedChunkName: extracted,
+      isEntry: false,
+      isDynamicEntry: false,
+      rawBytes: asset.rawBytes,
+      gzipBytes: asset.gzipBytes,
+      imports: [],
+      dynamicImports: [],
+      modules: [],
+      renderedBytesSum: 0,
+    });
+    fileNameToChunkName.set(asset.fileName, chunkName);
+    chunkNameCounts.set(chunkName, (chunkNameCounts.get(chunkName) ?? 0) + 1);
+    if (!chunkNameToFirstFileName.has(chunkName)) {
+      chunkNameToFirstFileName.set(chunkName, asset.fileName);
+    }
+    if (extracted !== null) {
+      logicalChunkRawTotals.set(
+        extracted,
+        safeAddByteCount(
+          logicalChunkRawTotals.get(extracted) ?? 0,
+          asset.rawBytes,
+          `chunk "${extracted}" rawBytes`,
+        ),
+      );
+      logicalChunkGzipTotals.set(
+        extracted,
+        safeAddByteCount(
+          logicalChunkGzipTotals.get(extracted) ?? 0,
+          asset.gzipBytes,
+          `chunk "${extracted}" gzipBytes`,
+        ),
+      );
+    }
+    totalJsRawBytes = safeAddByteCount(totalJsRawBytes, asset.rawBytes, 'totalJsRawBytes');
+    totalJsGzipBytes = safeAddByteCount(totalJsGzipBytes, asset.gzipBytes, 'totalJsGzipBytes');
+  }
+
   const availableChunkNames = Array.from(chunkNameCounts.keys()).sort(compareAscii);
   if (ctrl.chunk !== null && !chunkNameCounts.has(ctrl.chunk)) {
     const availText =
@@ -1827,7 +1878,7 @@ export function analyzeRolldownSnapshot(
       sha256: '0'.repeat(64),
     });
   }
-  for (const asset of validatedSnapshot.assets) {
+  for (const asset of nonJsAssets) {
     const kind = classifyArtifactKind(asset.fileName);
     manifestFiles.push({
       path: asset.fileName,
@@ -1846,31 +1897,6 @@ export function analyzeRolldownSnapshot(
     } else if (kind === 'html') {
       totalHtmlRawBytes = safeAddByteCount(totalHtmlRawBytes, asset.rawBytes, 'totalHtmlRawBytes');
       totalHtmlGzipBytes = safeAddByteCount(totalHtmlGzipBytes, asset.gzipBytes, 'totalHtmlGzipBytes');
-    } else if (kind === 'js') {
-      totalJsRawBytes = safeAddByteCount(totalJsRawBytes, asset.rawBytes, 'totalJsRawBytes');
-      totalJsGzipBytes = safeAddByteCount(totalJsGzipBytes, asset.gzipBytes, 'totalJsGzipBytes');
-      const extractedAssetChunk = extractChunkNameFromPathWithSortedKnown(
-        asset.fileName,
-        sortedKnownChunks,
-      );
-      if (extractedAssetChunk !== null) {
-        logicalChunkRawTotals.set(
-          extractedAssetChunk,
-          safeAddByteCount(
-            logicalChunkRawTotals.get(extractedAssetChunk) ?? 0,
-            asset.rawBytes,
-            `chunk "${extractedAssetChunk}" rawBytes`,
-          ),
-        );
-        logicalChunkGzipTotals.set(
-          extractedAssetChunk,
-          safeAddByteCount(
-            logicalChunkGzipTotals.get(extractedAssetChunk) ?? 0,
-            asset.gzipBytes,
-            `chunk "${extractedAssetChunk}" gzipBytes`,
-          ),
-        );
-      }
     }
   }
   manifestFiles.sort((a, b) => compareAscii(a.path, b.path));
@@ -2259,12 +2285,20 @@ export function analyzeRolldownSnapshot(
     const maxObservedKb = maxObservedBytes / 1000;
     const ok = offendingCount === 0;
     const scopeLabel = ctrl.chunk !== null ? `chunk "${ctrl.chunk}"` : 'all JS chunks';
+    const limitFitsTwoDecimals = Number(ctrl.maxModuleKb.toFixed(2)) === ctrl.maxModuleKb;
     const limitLabel =
-      ctrl.maxModuleKb < 0.01 ? String(ctrl.maxModuleKb) : ctrl.maxModuleKb.toFixed(2);
+      ctrl.maxModuleKb >= 0.01 && limitFitsTwoDecimals
+        ? ctrl.maxModuleKb.toFixed(2)
+        : String(ctrl.maxModuleKb);
     const observedLabel =
       maxObservedBytes > 0 && maxObservedKb < 0.01
         ? String(maxObservedKb)
-        : maxObservedBytes % 10 !== 0 && !ok && maxObservedKb - ctrl.maxModuleKb < 0.01
+        : maxObservedBytes % 10 !== 0 &&
+            (!limitFitsTwoDecimals ||
+              (ok && Number(maxObservedKb.toFixed(2)) > ctrl.maxModuleKb) ||
+              (!ok &&
+                (Number(maxObservedKb.toFixed(2)) <= ctrl.maxModuleKb ||
+                  maxObservedKb - ctrl.maxModuleKb < 0.01)))
           ? maxObservedKb.toFixed(3)
           : maxObservedKb.toFixed(2);
     const message = ok
@@ -2302,7 +2336,7 @@ export function analyzeRolldownSnapshot(
     },
     totals: {
       jsChunkCount: analyzedChunks.length,
-      assetCount: validatedSnapshot.assets.length,
+      assetCount: nonJsAssets.length,
       moduleCount: allModules.length,
       scopedModuleCount: scopedModules.length,
       jsRawBytes: totalJsRawBytes,
@@ -3704,27 +3738,54 @@ export function formatAnalyzeMarkdownReport(
   }
 
   if (snap.gates.checks.length > 0) {
+    const formatGateKbCell = (
+      val: number,
+      otherVal: number,
+      ok: boolean,
+      isLimit: boolean,
+    ): string => {
+      if (!Number.isFinite(val)) {
+        return 'n/a';
+      }
+      const norm = normalizeZero(val);
+      if (norm === 0) {
+        return '0.00 kB';
+      }
+      if (norm > 0 && norm < 0.01) {
+        return `${String(norm)} kB`;
+      }
+      const fitsTwo = Number(norm.toFixed(2)) === norm;
+      if (isLimit) {
+        return `${fitsTwo ? norm.toFixed(2) : String(norm)} kB`;
+      }
+      const otherFitsTwo = Number.isFinite(otherVal) && Number(otherVal.toFixed(2)) === otherVal;
+      const roundedTwo = Number(norm.toFixed(2));
+      if (
+        !fitsTwo &&
+        (!otherFitsTwo ||
+          (Number.isFinite(otherVal) &&
+            ((ok && roundedTwo > otherVal) ||
+              (!ok && (roundedTwo <= otherVal || norm - otherVal < 0.01)))))
+      ) {
+        return `${norm.toFixed(3)} kB`;
+      }
+      return `${norm.toFixed(2)} kB`;
+    };
     lines.push('');
     lines.push('## Gates');
     lines.push('');
     lines.push('| Gate | Status | Actual | Limit | Message |');
     lines.push('| --- | --- | ---: | ---: | --- |');
     for (const g of snap.gates.checks) {
-      const actualFixed = g.unit === 'kB' ? formatFixed(g.actual, 2) : null;
-      const limitFixed = g.unit === 'kB' ? formatFixed(g.limit, 2) : null;
       const actualStr =
-        actualFixed !== null
-          ? actualFixed === 'n/a'
-            ? 'n/a'
-            : `${actualFixed} kB`
+        g.unit === 'kB'
+          ? formatGateKbCell(g.actual, g.limit, g.ok, false)
           : Number.isFinite(g.actual)
             ? String(g.actual)
             : 'n/a';
       const limitStr =
-        limitFixed !== null
-          ? limitFixed === 'n/a'
-            ? 'n/a'
-            : `${limitFixed} kB`
+        g.unit === 'kB'
+          ? formatGateKbCell(g.limit, g.actual, g.ok, true)
           : Number.isFinite(g.limit)
             ? String(g.limit)
             : 'n/a';

@@ -349,11 +349,17 @@ function computeUtilizationPct(actual: number, limit: number): number | null {
   if (limit <= 0) {
     return actual === 0 ? 0 : null;
   }
-  const scaled = Math.round((actual / limit) * 10_000) / 100;
-  if (!Number.isFinite(scaled)) {
+  const ratio = actual / limit;
+  if (!Number.isFinite(ratio)) {
     return null;
   }
-  return normalizeZero(scaled);
+  const pct = ratio * 100;
+  if (!Number.isFinite(pct)) {
+    return null;
+  }
+  const scaled = Math.round(pct * 100) / 100;
+  const result = Number.isFinite(scaled) ? scaled : pct;
+  return normalizeZero(result);
 }
 
 function exactUtilizationRatio(actual: number, limit: number): number {
@@ -1579,25 +1585,97 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
         { label: 'total CSS raw', metric: totals.budgets.cssRaw },
         { label: 'total CSS gzip9', metric: totals.budgets.cssGzip },
       ];
+      const formatExceededInspectPct = (
+        actualBytes: number,
+        limitBytes: number,
+        roundedPct: number | null,
+      ): string => {
+        if (roundedPct === null) {
+          return '∞%';
+        }
+        if (roundedPct > maxBudgetPct) {
+          return `${roundedPct.toFixed(2)}%`;
+        }
+        const exactPct = limitBytes > 0 ? (actualBytes / limitBytes) * 100 : Number.POSITIVE_INFINITY;
+        if (Number.isFinite(exactPct) && exactPct > maxBudgetPct) {
+          for (let d = 3; d <= 6; d += 1) {
+            if (Number(exactPct.toFixed(d)) > maxBudgetPct) {
+              return `${exactPct.toFixed(d)}%`;
+            }
+          }
+        }
+        return `>${maxBudgetPct}%`;
+      };
+      const formatExceededInspectKbPair = (
+        actualBytes: number,
+        actualDecimalKb: number,
+        limitBytes: number,
+        limitDecimalKb: number,
+        roundedPct: number | null,
+      ): string => {
+        const needsExtraPrecision = roundedPct !== null && roundedPct <= maxBudgetPct;
+        const actualStr =
+          needsExtraPrecision && actualBytes % 10 !== 0
+            ? (actualBytes / 1000).toFixed(3)
+            : actualDecimalKb.toFixed(2);
+        const limitStr =
+          needsExtraPrecision && limitBytes % 10 !== 0
+            ? (limitBytes / 1000).toFixed(3)
+            : limitDecimalKb.toFixed(2);
+        return `${actualStr}/${limitStr} kB`;
+      };
       for (const tc of totalChecks) {
         if (exceedsBudgetPct(tc.metric.headBytes, tc.metric.limitBytes, maxBudgetPct)) {
-          const pctStr = tc.metric.utilizationPct !== null ? `${tc.metric.utilizationPct.toFixed(2)}%` : '∞';
+          const pctStr = formatExceededInspectPct(
+            tc.metric.headBytes,
+            tc.metric.limitBytes,
+            tc.metric.utilizationPct,
+          );
+          const kbPair = formatExceededInspectKbPair(
+            tc.metric.headBytes,
+            tc.metric.headDecimalKb,
+            tc.metric.limitBytes,
+            tc.metric.limitDecimalKb,
+            tc.metric.utilizationPct,
+          );
           pctViolations.push(
-            `${tc.label} is at ${pctStr} (${tc.metric.headDecimalKb.toFixed(2)}/${tc.metric.limitDecimalKb.toFixed(2)} kB), exceeding --max-budget-pct=${maxBudgetPct}%.`,
+            `${tc.label} is at ${pctStr} (${kbPair}), exceeding --max-budget-pct=${maxBudgetPct}%.`,
           );
         }
       }
       for (const ch of chunks) {
         if (exceedsBudgetPct(ch.rawBytes, ch.maxRawBytes, maxBudgetPct)) {
-          const pctStr = ch.rawUtilizationPct !== null ? `${ch.rawUtilizationPct.toFixed(2)}%` : '∞';
+          const pctStr = formatExceededInspectPct(
+            ch.rawBytes,
+            ch.maxRawBytes,
+            ch.rawUtilizationPct,
+          );
+          const kbPair = formatExceededInspectKbPair(
+            ch.rawBytes,
+            ch.rawDecimalKb,
+            ch.maxRawBytes,
+            ch.maxRawDecimalKb,
+            ch.rawUtilizationPct,
+          );
           pctViolations.push(
-            `chunk "${ch.chunkName}" raw is at ${pctStr} (${ch.rawDecimalKb.toFixed(2)}/${ch.maxRawDecimalKb.toFixed(2)} kB), exceeding --max-budget-pct=${maxBudgetPct}%.`,
+            `chunk "${ch.chunkName}" raw is at ${pctStr} (${kbPair}), exceeding --max-budget-pct=${maxBudgetPct}%.`,
           );
         }
         if (exceedsBudgetPct(ch.gzipBytes, ch.maxGzipBytes, maxBudgetPct)) {
-          const pctStr = ch.gzipUtilizationPct !== null ? `${ch.gzipUtilizationPct.toFixed(2)}%` : '∞';
+          const pctStr = formatExceededInspectPct(
+            ch.gzipBytes,
+            ch.maxGzipBytes,
+            ch.gzipUtilizationPct,
+          );
+          const kbPair = formatExceededInspectKbPair(
+            ch.gzipBytes,
+            ch.gzipDecimalKb,
+            ch.maxGzipBytes,
+            ch.maxGzipDecimalKb,
+            ch.gzipUtilizationPct,
+          );
           pctViolations.push(
-            `chunk "${ch.chunkName}" gzip9 is at ${pctStr} (${ch.gzipDecimalKb.toFixed(2)}/${ch.maxGzipDecimalKb.toFixed(2)} kB), exceeding --max-budget-pct=${maxBudgetPct}%.`,
+            `chunk "${ch.chunkName}" gzip9 is at ${pctStr} (${kbPair}), exceeding --max-budget-pct=${maxBudgetPct}%.`,
           );
         }
       }

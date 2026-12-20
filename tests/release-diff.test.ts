@@ -4158,6 +4158,50 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
           throw err;
         }
       }).toThrow(/Invalid load options/i);
+
+      // Post-C25 Audit P2-3: formatDiffHumanReport must never emit "+n/a" or "n/a%" on non-finite metrics
+      const validDiffRep = runReleaseDiff({ basePath: validHandoff.bundleDir, headPath: validHandoff.bundleDir });
+      const nonFiniteDiffHuman = formatDiffHumanReport({
+        ...validDiffRep,
+        totalsDiff: {
+          ...validDiffRep.totalsDiff,
+          jsRawBytes: {
+            ...validDiffRep.totalsDiff.jsRawBytes,
+            deltaDecimalKb: Number.POSITIVE_INFINITY,
+            deltaPct: Number.POSITIVE_INFINITY,
+          },
+          budgets: {
+            ...validDiffRep.totalsDiff.budgets,
+            jsRaw: {
+              ...validDiffRep.totalsDiff.budgets.jsRaw,
+              utilizationPct: Number.NaN,
+            },
+          },
+        },
+      });
+      expect(nonFiniteDiffHuman).not.toContain('+n/a');
+      expect(nonFiniteDiffHuman).not.toContain('n/a%');
+
+      // R4 #5 (P2): forged/unbound preVerifiedHeadArchive MUST fall back cleanly to disk (never accept forged manifest!)
+      const handoffArchPath = path.join(validHandoff.bundleDir, 'nightcodex-0.1.0.tar.gz');
+      const handoffArchSha = sha256Hex(fs.readFileSync(handoffArchPath));
+      const forgedHeadManifest = {
+        ...validManifest24c,
+        phaserVersion: '9.9.9-forged-diff',
+      };
+      const forgedHeadDiff = runReleaseDiff({
+        basePath: validHandoff.bundleDir,
+        headPath: handoffArchPath,
+        preVerifiedHeadArchive: {
+          archiveSha256: handoffArchSha,
+          verifiedManifest: {
+            manifest: forgedHeadManifest,
+            manifestRawBytes: 1234,
+          },
+        },
+      });
+      expect(forgedHeadDiff.ok).toBe(true);
+      expect(forgedHeadDiff.head.phaserVersion).toBe(validManifest24c.phaserVersion);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

@@ -1258,4 +1258,117 @@ describe('analyzeReleaseBundle security, formatters, and real Vite write:false i
     expect(extremeRep.buildDurationMs).toBe(1e308);
     expect(formatAnalyzeHumanReport(extremeRep)).not.toContain('n/a ms');
   });
+
+  it('Post-C25 Audit P1-2 & P2-1: reconciles JS assets into report.chunks/scope shares and formats --max-module-kb limits without rounding contradictions', () => {
+    const base = makeSyntheticSnapshot();
+    const customBudgets = {
+      maxTotalJsRawBytes: 10_000_000,
+      maxTotalJsGzipBytes: 10_000_000,
+      maxTotalCssRawBytes: 10_000_000,
+      maxTotalCssGzipBytes: 10_000_000,
+      maxUnknownJsChunkRawBytes: 300_000,
+      maxUnknownJsChunkGzipBytes: 90_000,
+      requiredChunks: [],
+      chunkBudgets: {
+        'sim-core': { maxRawBytes: 10_000, maxGzipBytes: 10_000 },
+      },
+    };
+    const jsAssetsSnapshot = {
+      ...base,
+      chunks: [
+        {
+          fileName: 'assets/sim-core-11111111.js',
+          name: 'sim-core',
+          isEntry: true,
+          code: 's'.repeat(4000),
+          imports: [],
+          dynamicImports: [],
+          modules: [
+            {
+              id: '/secret/host/repo/src/sim/core.ts',
+              renderedLength: 4000,
+              code: 's'.repeat(4000),
+            },
+          ],
+        },
+      ],
+      assets: [
+        { fileName: 'assets/sim-core-99999999.js', rawBytes: 8000, gzipBytes: 2000 },
+        { fileName: 'assets/worker-22222222.js', rawBytes: 350_000, gzipBytes: 50_000 },
+        { fileName: 'assets/index-99999999.css', rawBytes: 2000, gzipBytes: 600 },
+      ],
+      moduleInfos: [],
+    };
+    const rep = analyzeRolldownSnapshot(jsAssetsSnapshot, {
+      budgets: customBudgets,
+      failOnBudget: true,
+    });
+    // Standalone JS asset 'worker' is visible in report.chunks and marked overBudget
+    const workerChunk = rep.chunks.find((c) => c.chunkName === 'worker');
+    expect(workerChunk).toBeDefined();
+    expect(workerChunk?.rawBytes).toBe(350_000);
+    expect(workerChunk?.rawHeadroomBytes).toBe(-50_000);
+    expect(workerChunk?.overBudget).toBe(true);
+    // Sibling JS asset 'assets/sim-core-99999999.js' is also in report.chunks so sum(chunks.rawBytes) === totals.jsRawBytes
+    const simCoreChunks = rep.chunks.filter((c) => c.chunkName === 'sim-core');
+    expect(simCoreChunks.length).toBe(2);
+    expect(simCoreChunks.reduce((s, c) => s + c.rawBytes, 0)).toBe(12_000);
+    expect(rep.chunks.reduce((s, c) => s + c.rawBytes, 0)).toBe(rep.totals.jsRawBytes);
+    expect(rep.totals.jsChunkCount).toBe(rep.chunks.length);
+    expect(rep.totals.assetCount).toBe(1); // Only non-JS asset (CSS)
+    // Unscoped subtree shareOfScopePct MUST match modules[0].shareOfTotalJsPct (same denominator totalJsRawBytes)
+    expect(rep.subtrees[0]?.shareOfScopePct).toBe(rep.modules[0]?.shareOfTotalJsPct);
+    // --chunk worker MUST be accepted
+    const workerScoped = analyzeRolldownSnapshot(jsAssetsSnapshot, {
+      budgets: customBudgets,
+      chunk: 'worker',
+    });
+    expect(workerScoped.filters.chunk).toBe('worker');
+
+    // P2-1: maxModuleKb=1.006 must NOT round limitLabel up to 1.01 in failure message
+    const makeSingleModSnap = (bytes: number) => ({
+      ...base,
+      chunks: [
+        {
+          fileName: 'assets/sim-core-11111111.js',
+          name: 'sim-core',
+          isEntry: true,
+          code: 'x'.repeat(bytes),
+          imports: [],
+          dynamicImports: [],
+          modules: [{ id: '/secret/host/repo/src/sim/a.ts', renderedLength: bytes, code: 'x'.repeat(bytes) }],
+        },
+      ],
+      assets: [],
+      moduleInfos: [],
+    });
+    const over1007 = analyzeRolldownSnapshot(makeSingleModSnap(1007), { maxModuleKb: 1.006 });
+    expect(over1007.ok).toBe(false);
+    const msg1007 = over1007.gates.checks.find((c) => c.id === 'max-module-kb')?.message ?? '';
+    expect(msg1007).toContain('exceed 1.006 kB');
+    expect(msg1007).toContain('at 1.007 kB');
+
+    const over1010 = analyzeRolldownSnapshot(makeSingleModSnap(1010), { maxModuleKb: 1.006 });
+    expect(over1010.ok).toBe(false);
+    const msg1010 = over1010.gates.checks.find((c) => c.id === 'max-module-kb')?.message ?? '';
+    expect(msg1010).toContain('exceed 1.006 kB');
+
+    // R2 P2-1: passing path at exact 3-decimal boundary (1006 B <= 1.006 kB) must NOT emit "max: 1.01 kB"
+    const pass1006 = analyzeRolldownSnapshot(makeSingleModSnap(1006), { maxModuleKb: 1.006 });
+    expect(pass1006.ok).toBe(true);
+    const msg1006 = pass1006.gates.checks.find((c) => c.id === 'max-module-kb')?.message ?? '';
+    expect(msg1006).toContain('<= 1.006 kB');
+    expect(msg1006).toContain('max: 1.006 kB');
+    expect(msg1006).not.toContain('max: 1.01 kB');
+
+    // R4 #3 (P2): formatAnalyzeMarkdownReport Gates table preserves 3-decimal & sub-0.01 kB precision (no 1.01 vs 1.01 or 0.00 vs 0.00 contradiction)
+    const mdOver1007 = formatAnalyzeMarkdownReport(over1007);
+    expect(mdOver1007).toContain('| 1.007 kB | 1.006 kB |');
+    const mdPass1006 = formatAnalyzeMarkdownReport(pass1006);
+    expect(mdPass1006).toContain('| 1.006 kB | 1.006 kB |');
+    const over4B = analyzeRolldownSnapshot(makeSingleModSnap(4), { maxModuleKb: 0.001 });
+    expect(over4B.ok).toBe(false);
+    const mdOver4B = formatAnalyzeMarkdownReport(over4B);
+    expect(mdOver4B).toContain('| 0.004 kB | 0.001 kB |');
+  });
 });

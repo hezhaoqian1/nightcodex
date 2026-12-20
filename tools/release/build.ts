@@ -4820,11 +4820,42 @@ function computeBudgetUtilPct(actual: number, limit: number): number | null {
   if (limit <= 0) {
     return actual === 0 ? 0 : null;
   }
-  const scaled = Math.round((actual / limit) * 10_000) / 100;
-  if (!Number.isFinite(scaled)) {
+  const ratio = actual / limit;
+  if (!Number.isFinite(ratio)) {
     return null;
   }
-  return Object.is(scaled, -0) ? 0 : scaled;
+  const pct = ratio * 100;
+  if (!Number.isFinite(pct)) {
+    return null;
+  }
+  const scaled = Math.round(pct * 100) / 100;
+  const result = Number.isFinite(scaled) ? scaled : pct;
+  return Object.is(result, -0) ? 0 : result;
+}
+
+function formatExceededBudgetUtilPct(
+  actual: number,
+  limit: number,
+  roundedPct: number | null,
+  thresholdPct: number,
+): { readonly numericPct: number | null; readonly label: string } {
+  if (roundedPct === null) {
+    return { numericPct: null, label: '∞%' };
+  }
+  if (roundedPct > thresholdPct) {
+    return { numericPct: roundedPct, label: `${roundedPct.toFixed(2)}%` };
+  }
+  const exactPct = limit > 0 ? (actual / limit) * 100 : Number.POSITIVE_INFINITY;
+  if (Number.isFinite(exactPct) && exactPct > thresholdPct) {
+    for (let digits = 3; digits <= 6; digits += 1) {
+      const candidate = Number(exactPct.toFixed(digits));
+      if (candidate > thresholdPct) {
+        return { numericPct: candidate, label: `${exactPct.toFixed(digits)}%` };
+      }
+    }
+    return { numericPct: exactPct, label: `>${thresholdPct}%` };
+  }
+  return { numericPct: roundedPct, label: `>${thresholdPct}%` };
 }
 
 export function evaluateBudgetUtilizationCeiling(
@@ -4973,27 +5004,43 @@ export function evaluateBudgetUtilizationCeiling(
     limitBytes: number,
   ): void => {
     evaluatedEntryCount += 1;
-    const utilPct = computeBudgetUtilPct(actualBytes, limitBytes);
-    if (utilPct === null) {
+    const baseUtilPct = computeBudgetUtilPct(actualBytes, limitBytes);
+    const exceeded = exceedsBudgetPct(actualBytes, limitBytes, validatedPct);
+    const exceededFmt = exceeded
+      ? formatExceededBudgetUtilPct(actualBytes, limitBytes, baseUtilPct, validatedPct)
+      : null;
+    const reportedUtilPct = exceededFmt !== null ? exceededFmt.numericPct : baseUtilPct;
+
+    if (reportedUtilPct === null) {
       sawUnboundedRatio = true;
       peakUtilizationPct = null;
     } else if (!sawUnboundedRatio) {
       const ratio = limitBytes > 0 ? actualBytes / limitBytes : 0;
-      if (ratio > peakRatio || (ratio === peakRatio && peakUtilizationPct !== null && utilPct > peakUtilizationPct)) {
+      if (
+        ratio > peakRatio ||
+        (ratio === peakRatio && peakUtilizationPct !== null && reportedUtilPct > peakUtilizationPct)
+      ) {
         peakRatio = ratio;
-        peakUtilizationPct = utilPct;
+        peakUtilizationPct = reportedUtilPct;
       }
     }
-    if (exceedsBudgetPct(actualBytes, limitBytes, validatedPct)) {
-      const utilLabel = utilPct !== null ? `${utilPct.toFixed(2)}%` : '∞%';
+    if (exceeded && exceededFmt !== null) {
+      const actualKbLabel =
+        baseUtilPct !== null && baseUtilPct <= validatedPct && actualBytes % 10 !== 0
+          ? (actualBytes / 1000).toFixed(3)
+          : bytesToDecimalKb(actualBytes).toFixed(2);
+      const limitKbLabel =
+        limitBytes % 10 !== 0 && baseUtilPct !== null && baseUtilPct <= validatedPct
+          ? (limitBytes / 1000).toFixed(3)
+          : bytesToDecimalKb(limitBytes).toFixed(2);
       violations.push({
         scope,
         target,
         metric,
         actualBytes,
         limitBytes,
-        utilizationPct: utilPct,
-        message: `${scope === 'total' ? `Total ${target}` : `Chunk "${target}"`} ${metric} utilization ${utilLabel} (${bytesToDecimalKb(actualBytes).toFixed(2)} / ${bytesToDecimalKb(limitBytes).toFixed(2)} kB) exceeds --max-budget-pct ${validatedPct}%.`,
+        utilizationPct: reportedUtilPct,
+        message: `${scope === 'total' ? `Total ${target}` : `Chunk "${target}"`} ${metric} utilization ${exceededFmt.label} (${actualKbLabel} / ${limitKbLabel} kB) exceeds --max-budget-pct ${validatedPct}%.`,
       });
     }
   };

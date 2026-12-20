@@ -9,9 +9,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { runReleaseBuild, type BuildManifest } from '../tools/release/build';
 import {
   buildDeterministicTarGz,
+  createDerivedVerifiedArchiveReport,
   formatPackHumanReport,
   formatPackUsage,
   formatSha256FileLine,
+  lookupVerifiedArchiveBinding,
   packReleaseArchive,
   parseAndValidateDeterministicTarGz,
   parsePackCliArgs,
@@ -3541,6 +3543,89 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
           throw err;
         }
       }).toThrow(/Invalid gzip archive buffer/i);
+    }
+
+    // Commit 25b R2 P2-1: lookupVerifiedArchiveBinding & createDerivedVerifiedArchiveReport
+    // must snapshot properties once inside try/catch (zero TypeError on null/revoked Proxy/throwing getters)
+    // and enforce mutual provenance consistency when BOTH archiveVerify and verifiedManifest are provided.
+    const revokedSource = Proxy.revocable({}, {});
+    revokedSource.revoke();
+    const throwingManifestSource = Object.defineProperty({}, 'verifiedManifest', {
+      enumerable: true,
+      get() {
+        throw new TypeError('lookup-manifest-getter-boom');
+      },
+    });
+    const throwingVerifySource = Object.defineProperty({}, 'archiveVerify', {
+      enumerable: true,
+      get() {
+        throw new TypeError('lookup-verify-getter-boom');
+      },
+    });
+    const dummySha = 'a'.repeat(64);
+    expect(lookupVerifiedArchiveBinding(revokedSource.proxy as never, dummySha, 1024 * 1024)).toBeNull();
+    expect(lookupVerifiedArchiveBinding(throwingManifestSource as never, dummySha, 1024 * 1024)).toBeNull();
+    expect(lookupVerifiedArchiveBinding(throwingVerifySource as never, dummySha, 1024 * 1024)).toBeNull();
+
+    expect(createDerivedVerifiedArchiveReport(null as never)).toBeNull();
+    expect(createDerivedVerifiedArchiveReport(revokedSource.proxy as never)).toBeNull();
+    expect(
+      createDerivedVerifiedArchiveReport(
+        Object.defineProperty({}, 'sourceVerify', {
+          enumerable: true,
+          get() {
+            throw new TypeError('derived-getter-boom');
+          },
+        }) as never,
+      ),
+    ).toBeNull();
+
+    const tmpMutual = makeTempDir('nightcodex-pack-c25b-mutual-');
+    try {
+      const archA = writeArchiveWithSha256(
+        tmpMutual,
+        'a.tar.gz',
+        buildDeterministicTarGz(createSyntheticReleaseFiles()),
+      );
+      const readA = verifyAndReadReleaseArchive(archA);
+      expect(readA.report.ok).toBe(true);
+      expect(readA.verifiedManifest).not.toBeNull();
+
+      // Authentic pair succeeds
+      expect(
+        lookupVerifiedArchiveBinding(
+          { archiveVerify: readA.report, verifiedManifest: readA.verifiedManifest! },
+          readA.report.archiveSha256,
+          64 * 1024 * 1024,
+        ),
+      ).not.toBeNull();
+
+      // Forged/unbound archiveVerify paired with authentic verifiedManifest MUST return null!
+      expect(
+        lookupVerifiedArchiveBinding(
+          {
+            archiveVerify: { ...readA.report },
+            verifiedManifest: readA.verifiedManifest!,
+          },
+          readA.report.archiveSha256,
+          64 * 1024 * 1024,
+        ),
+      ).toBeNull();
+
+      // Non-finite durationMs in createDerivedVerifiedArchiveReport MUST return null!
+      expect(
+        createDerivedVerifiedArchiveReport({
+          sourceVerify: readA.report,
+          sourceManifest: readA.verifiedManifest!,
+          expectedArchiveSha256: readA.report.archiveSha256,
+          maxUncompressedBytes: 64 * 1024 * 1024,
+          archivePath: archA.archivePath,
+          sha256FilePath: archA.sha256FilePath,
+          durationMs: Number.NaN,
+        }),
+      ).toBeNull();
+    } finally {
+      fs.rmSync(tmpMutual, { recursive: true, force: true });
     }
   });
 });

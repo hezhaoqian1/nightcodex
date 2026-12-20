@@ -28,7 +28,7 @@ import {
   type ReleaseCutRunners,
   type RunReleaseCutOptions,
 } from '../tools/release/cut';
-import { diffReleaseManifests, type ReleaseDiffReport } from '../tools/release/diff';
+import { diffReleaseManifests, runReleaseDiff, type ReleaseDiffReport } from '../tools/release/diff';
 import { runReleaseDoctor } from '../tools/release/doctor';
 import {
   auditOriginalityRedline,
@@ -9417,11 +9417,22 @@ describe('Commit 20: --summary-out & formatCutMarkdownReport', () => {
               smokePort: null,
               chromePath: null,
               wallDurationMs: 10,
-              passedCount: 5,
+              passedCount: 1,
               warnedCount: 0,
               failedCount: 0,
-              skippedCount: 1,
-              checks: [],
+              skippedCount: 0,
+              checks: [
+                {
+                  id: 'git-worktree',
+                  label: 'Git worktree',
+                  status: 'passed',
+                  ok: true,
+                  durationMs: 2,
+                  summary: 'PASS',
+                  details: [],
+                  remediation: [],
+                },
+              ],
               failureReasons: [],
               warnings: [],
             }),
@@ -10037,6 +10048,201 @@ describe('Commit 20: --summary-out & formatCutMarkdownReport', () => {
         );
         expect(badEmptyShaRes.ok).toBe(false);
         expect(badEmptyShaRes.failureReasons.join('\n')).toMatch(/max-budget-pct|manifest/i);
+      }
+
+      // Post-C25 Audit P1-1: Stage 3 custom runners.verifyArchive fallback MUST fail closed when
+      // preflightReport.buildSummary.manifestSha256 is null (cannot accept forged minimal dist/build-manifest.json)
+      const p11Dist = path.join(tmp, 'p11-forged-dist');
+      fs.cpSync(liveDist, p11Dist, { recursive: true });
+      const p11ArchivePath = path.join(liveReleaseDir, 'p11-forged-manifest.tar.gz');
+      const p11Res = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: p11Dist,
+          outFile: p11ArchivePath,
+          maxBudgetPct: 50,
+          runners: {
+            runPreflight: async () => {
+              const stub = makeStubPreflight();
+              return {
+                ...stub,
+                outDir: p11Dist,
+                buildSummary: {
+                  ...stub.buildSummary!,
+                  manifestSha256: null,
+                },
+              };
+            },
+            verifyArchive: (opts) => {
+              // Simulate a tampered dist/build-manifest.json with valid aggregateSha256 but empty files[] & zeroed totals
+              fs.writeFileSync(
+                path.join(p11Dist, 'build-manifest.json'),
+                JSON.stringify({
+                  aggregateSha256: buildRes.pass1.manifest.aggregateSha256,
+                  files: [],
+                  totals: { jsRawBytes: 0, jsGzipBytes: 0, cssRawBytes: 0, cssGzipBytes: 0 },
+                }),
+                'utf8',
+              );
+              return {
+                ok: true,
+                mode: 'verify',
+                archivePath: opts.archivePath,
+                sha256FilePath: opts.sha256FilePath ?? `${opts.archivePath}.sha256`,
+                archiveBytes: fs.statSync(opts.archivePath).size,
+                archiveSha256: crypto.createHash('sha256').update(fs.readFileSync(opts.archivePath)).digest('hex'),
+                packageName: buildRes.pass1.manifest.packageName,
+                packageVersion: buildRes.pass1.manifest.packageVersion,
+                fileCount: buildRes.pass1.manifest.totals.fileCount + 1,
+                aggregateSha256: buildRes.pass1.manifest.aggregateSha256,
+                budgetsOk: true,
+                durationMs: 1,
+                errors: [],
+              };
+            },
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(p11Res.ok).toBe(false);
+      expect(p11Res.budgetCeiling).toBeNull();
+      expect(p11Res.failureReasons.join('\n')).toMatch(/max-budget-pct|manifest/i);
+
+      // Post-C25 Audit P2-2: Stage 0b MUST reject ok=true with empty checks[] or count mismatch, and reject non-finite smokePort
+      const emptyChecksDocRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          doctor: true,
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'p22-empty-checks.tar.gz'),
+          runners: {
+            runDoctor: async () => ({
+              ok: true,
+              repoRoot: REPO_ROOT,
+              nodeVersion: process.version,
+              platform: process.platform,
+              requireCleanGit: false,
+              checkSmoke: false,
+              smokePort: null,
+              chromePath: null,
+              wallDurationMs: 5,
+              passedCount: 5,
+              warnedCount: 0,
+              failedCount: 0,
+              skippedCount: 0,
+              checks: [],
+              failureReasons: [],
+              warnings: [],
+            }),
+            runPreflight: async () => makeStubPreflight(),
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(emptyChecksDocRes.ok).toBe(false);
+      expect(emptyChecksDocRes.failureReasons.join('\n')).toMatch(/checks/i);
+
+      const nanPortDocRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          doctor: true,
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'p22-nan-port.tar.gz'),
+          runners: {
+            runDoctor: async () => ({
+              ok: false,
+              repoRoot: REPO_ROOT,
+              nodeVersion: process.version,
+              platform: process.platform,
+              requireCleanGit: false,
+              checkSmoke: true,
+              smokePort: Number.NaN,
+              chromePath: null,
+              wallDurationMs: 5,
+              passedCount: 4,
+              warnedCount: 0,
+              failedCount: 1,
+              skippedCount: 0,
+              checks: [],
+              failureReasons: ['bad port'],
+              warnings: [],
+            }),
+            runPreflight: async () => makeStubPreflight(),
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(nanPortDocRes.ok).toBe(false);
+      expect(nanPortDocRes.doctor).toBeNull();
+
+      // Post-C25 Audit P2-3: Stage 4 diff summary MUST NOT emit "+n/a kB" or "n/a kB" on non-finite deltaDecimalKb
+      const realDiffForP23 = runReleaseDiff({ basePath: c24BundleDir, headPath: liveDist }, REPO_ROOT);
+      const nonFiniteDiffRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'p23-nonfinite-diff.tar.gz'),
+          diffBase: c24BundleDir,
+          runners: {
+            runPreflight: async () => makeStubPreflight(),
+            runDiff: () => ({
+              ...realDiffForP23,
+              head: {
+                ...realDiffForP23.head,
+                aggregateSha256: buildRes.pass1.manifest.aggregateSha256,
+              },
+              totalsDiff: {
+                ...realDiffForP23.totalsDiff,
+                jsRawBytes: {
+                  ...realDiffForP23.totalsDiff.jsRawBytes,
+                  deltaDecimalKb: Number.POSITIVE_INFINITY,
+                },
+                jsGzipBytes: {
+                  ...realDiffForP23.totalsDiff.jsGzipBytes,
+                  deltaDecimalKb: Number.NaN,
+                },
+              },
+            }),
+          },
+        },
+        REPO_ROOT,
+      );
+      const diffStepSummary = nonFiniteDiffRes.steps.find((s) => s.id === 'diff')?.summary ?? '';
+      expect(diffStepSummary).not.toContain('+n/a');
+      expect(diffStepSummary).not.toContain('n/a kB');
+      expect(diffStepSummary).toContain('jsRaw=n/a');
+      expect(diffStepSummary).toContain('jsGzip=n/a');
+
+      // R4 #5 (P2): release:cut --diff-base --max-budget-pct --report-out --verify-receipt --bundle-out
+      // MUST NOT re-inflate the already-verified head archive in Stage 4 diff (still strictly 2x inflate total!)
+      const r4DiffBaseDist = path.join(tmp, 'r4-diff-base-dist');
+      fs.cpSync(liveDist, r4DiffBaseDist, { recursive: true });
+      const r4InflateSpy = vi.spyOn(zlib, 'inflateRawSync');
+      try {
+        const r4DiffCut = await runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: liveDist,
+            outFile: path.join(liveReleaseDir, 'r4-zero-extra-inflate.tar.gz'),
+            diffBase: r4DiffBaseDist,
+            maxBudgetPct: 95,
+            reportOut: path.join(liveReleaseDir, 'r4-zero-extra-inflate-receipt.json'),
+            verifyReceipt: true,
+            bundleOut: path.join(liveReleaseDir, 'r4-zero-extra-inflate-bundle'),
+            runners: {
+              runPreflight: async () => makeStubPreflight(),
+            },
+          },
+          REPO_ROOT,
+        );
+        expect(r4DiffCut.ok, r4DiffCut.failureReasons.join('\n')).toBe(true);
+        expect(r4DiffCut.diff?.ok).toBe(true);
+        expect(r4DiffCut.diff?.head.inputKind).toBe('tar-gz');
+        expect(r4DiffCut.diff?.head.aggregateSha256).toBe(buildRes.pass1.manifest.aggregateSha256);
+        // 1x Stage 2 pack pre-write check + 1x Stage 3 verify-archive; 0x in Stage 4 diff, Stage 6, Stage 7a/7b!
+        expect(r4InflateSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        r4InflateSpy.mockRestore();
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

@@ -6,7 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
-import { evaluateBudgetUtilizationCeiling, type BuildManifest } from '../tools/release/build';
+import {
+  bytesToDecimalKb,
+  evaluateBudgetUtilizationCeiling,
+  type BuildManifest,
+} from '../tools/release/build';
 import { runReleaseCut } from '../tools/release/cut';
 import {
   buildDeterministicTarGz,
@@ -2647,7 +2651,14 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
           warnedCount: 0,
           failedCount: 0,
           skippedCount: 1,
-          checks: [],
+          checks: [
+            { id: 'node-runtime', label: 'Node', status: 'passed', ok: true, durationMs: 1, summary: 'PASS', details: [], remediation: [] },
+            { id: 'manifest-lock-sync', label: 'Lock', status: 'passed', ok: true, durationMs: 1, summary: 'PASS', details: [], remediation: [] },
+            { id: 'installed-toolchain', label: 'Toolchain', status: 'passed', ok: true, durationMs: 1, summary: 'PASS', details: [], remediation: [] },
+            { id: 'host-env', label: 'Env', status: 'passed', ok: true, durationMs: 1, summary: 'PASS', details: [], remediation: [] },
+            { id: 'git-worktree', label: 'Git', status: 'passed', ok: true, durationMs: 1, summary: 'PASS', details: [], remediation: [] },
+            { id: 'smoke-readiness', label: 'Smoke', status: 'skipped', ok: true, durationMs: 0, summary: 'SKIP', details: [], remediation: [] },
+          ],
           failureReasons: [],
           warnings: [],
         };
@@ -2943,6 +2954,223 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
           if (!pngRes.ok) {
             expect(pngRes.error).toMatch(/Invalid PNG buffer/i);
           }
+        }
+
+        // Post-C25 Audit P0-1: forged verifiedManifest keeping aggregateSha256 intact (forged gzipBytes=1,
+        // forged totals.*Gzip*, phaserVersion, empty entry.scripts) MUST NOT bypass --max-budget-pct
+        // or be returned by verifyReleaseReceiptWithManifest()!
+        const realMan = synthArchiveRead.verifiedManifest!.manifest;
+        const forgedFiles = realMan.files.map((f) => ({
+          ...f,
+          gzipBytes: 1,
+          gzipDecimalKb: bytesToDecimalKb(1),
+        }));
+        const jsFileCount = forgedFiles.filter((f) => f.kind === 'js').length;
+        const cssFileCount = forgedFiles.filter((f) => f.kind === 'css').length;
+        const htmlFileCount = forgedFiles.filter((f) => f.kind === 'html').length;
+        const forgedGzipManifest: BuildManifest = {
+          ...realMan,
+          phaserVersion: '9.9.9-forged',
+          entry: { html: 'index.html', scripts: [], stylesheets: [] },
+          totals: {
+            ...realMan.totals,
+            gzipBytes: forgedFiles.length,
+            gzipDecimalKb: bytesToDecimalKb(forgedFiles.length),
+            jsGzipBytes: jsFileCount,
+            cssGzipBytes: cssFileCount,
+            htmlGzipBytes: htmlFileCount,
+          },
+          files: forgedFiles,
+        };
+        expect(forgedGzipManifest.aggregateSha256).toBe(realMan.aggregateSha256);
+
+        const forgedGzipCeilingEval = evaluateBudgetUtilizationCeiling(forgedGzipManifest, 95);
+        const realGzipCeilingEval = evaluateBudgetUtilizationCeiling(realMan, 95);
+        // Verify forged manifest returns a DIFFERENT peakUtilizationPct or phaserVersion vs real manifest
+        const forgedWithMan = verifyReleaseReceiptWithManifest({
+          receiptPath: legacyPath,
+          preVerifiedArchive: {
+            archiveSha256: archive.archiveSha256,
+            archiveVerify: synthArchiveRead.report,
+            verifiedManifest: {
+              manifest: forgedGzipManifest,
+              manifestRawBytes: synthArchiveRead.verifiedManifest!.manifestRawBytes,
+            },
+          },
+        });
+        expect(forgedWithMan.report.ok, forgedWithMan.report.errors.join('\n')).toBe(true);
+        expect(forgedWithMan.verifiedArchiveManifest?.manifest.phaserVersion).toBe(realMan.phaserVersion);
+        expect(forgedWithMan.verifiedArchiveManifest?.manifest.entry.scripts.length).toBeGreaterThan(0);
+        expect(forgedWithMan.verifiedArchiveManifest?.manifest.totals.jsGzipBytes).toBe(
+          realMan.totals.jsGzipBytes,
+        );
+
+        // Forged tight ceiling claiming forgedGzipManifest's lowered peakUtilizationPct MUST FAIL even with forged hint!
+        // R4 #6 (P2): unconditional assertion (never conditionally skip the bypass check)
+        expect(forgedGzipCeilingEval.peakUtilizationPct).not.toBe(
+          realGzipCeilingEval.peakUtilizationPct,
+        );
+        const forgedLowerPeakReceipt = writeReceipt(
+          path.join(c24Base, 'forged-gzip-lower-peak.json'),
+          {
+            ...validLegacyReceipt,
+            maxBudgetPct: 95,
+            budgetCeiling: {
+              ok: true,
+              maxBudgetPct: 95,
+              evaluatedEntryCount: forgedGzipCeilingEval.evaluatedEntryCount,
+              peakUtilizationPct: forgedGzipCeilingEval.peakUtilizationPct,
+              violations: [],
+            },
+          },
+        );
+        const forgedBypassRes = verifyReleaseReceipt({
+          receiptPath: forgedLowerPeakReceipt,
+          preVerifiedArchive: {
+            archiveSha256: archive.archiveSha256,
+            archiveVerify: synthArchiveRead.report,
+            verifiedManifest: {
+              manifest: forgedGzipManifest,
+              manifestRawBytes: synthArchiveRead.verifiedManifest!.manifestRawBytes,
+            },
+          },
+        });
+        expect(forgedBypassRes.ok).toBe(false);
+        expect(forgedBypassRes.errors.join('\n')).toMatch(/peakUtilizationPct/i);
+
+        // Combined uncompressed cap bypass check: authentic hint MUST NOT bypass maxArchiveUncompressedBytes
+        // when cap < actual uncompressed tar stream bytes (both WITH and WITHOUT verifiedManifest!)
+        const tightCap = Math.max(
+          archive.archiveBytes + 1,
+          synthArchiveRead.verifiedManifest!.manifestRawBytes + 1,
+          realMan.totals.rawBytes - 1,
+        );
+        const tightCapRes = verifyReleaseReceipt({
+          receiptPath: withDoctorAndCeiling,
+          maxArchiveUncompressedBytes: tightCap,
+          preVerifiedArchive: {
+            archiveSha256: archive.archiveSha256,
+            archiveVerify: synthArchiveRead.report,
+            verifiedMaxUncompressedBytes: tightCap,
+            verifiedManifest: synthArchiveRead.verifiedManifest!,
+          },
+        });
+        expect(tightCapRes.ok).toBe(false);
+        expect(tightCapRes.errors.join('\n')).toMatch(/inflate|cap|uncompressed/i);
+
+        // R4 #1 (P0) trigger 1: tightCap MUST ALSO fail when verifiedManifest is omitted on legacyPath!
+        const tightCapNoManifestRes = verifyReleaseReceipt({
+          receiptPath: legacyPath,
+          maxArchiveUncompressedBytes: tightCap,
+          preVerifiedArchive: {
+            archiveSha256: archive.archiveSha256,
+            archiveVerify: synthArchiveRead.report,
+            verifiedMaxUncompressedBytes: tightCap,
+          },
+        });
+        expect(tightCapNoManifestRes.ok).toBe(false);
+        expect(tightCapNoManifestRes.errors.join('\n')).toMatch(/inflate|cap|uncompressed/i);
+
+        // R4 #1 (P0) trigger 2: completely forged unbound archiveVerify (without verifiedManifest)
+        // MUST NOT bypass verification of a corrupt non-gzip archive on disk!
+        const corruptDir = path.join(c24Base, 'r4-corrupt');
+        fs.mkdirSync(corruptDir, { recursive: true });
+        const corruptArchPath = path.join(corruptDir, 'nightcodex-0.1.0.tar.gz');
+        const corruptBuf = Buffer.from('CORRUPT-NOT-A-GZIP-ARCHIVE', 'utf8');
+        fs.writeFileSync(corruptArchPath, corruptBuf);
+        const corruptSha = crypto.createHash('sha256').update(corruptBuf).digest('hex');
+        const corruptShaPath = `${corruptArchPath}.sha256`;
+        fs.writeFileSync(
+          corruptShaPath,
+          formatSha256FileLine(corruptSha, path.basename(corruptArchPath)),
+          'utf8',
+        );
+        const forgedAggSha = 'a'.repeat(64);
+        const corruptReceiptPath = writeReceipt(path.join(corruptDir, 'receipt.json'), {
+          ...validLegacyReceipt,
+          archivePath: corruptArchPath,
+          sha256FilePath: corruptShaPath,
+          archiveSha256: corruptSha,
+          aggregateSha256: forgedAggSha,
+          pack: {
+            ...(validLegacyReceipt['pack'] as Record<string, unknown>),
+            archivePath: corruptArchPath,
+            sha256FilePath: corruptShaPath,
+            archiveSha256: corruptSha,
+            aggregateSha256: forgedAggSha,
+            archiveBytes: corruptBuf.byteLength,
+          },
+          verifyArchive: {
+            ...(validLegacyReceipt['verifyArchive'] as Record<string, unknown>),
+            archivePath: corruptArchPath,
+            sha256FilePath: corruptShaPath,
+            archiveSha256: corruptSha,
+            aggregateSha256: forgedAggSha,
+            archiveBytes: corruptBuf.byteLength,
+          },
+        });
+        const forgedUnboundVerifyRes = verifyReleaseReceipt({
+          receiptPath: corruptReceiptPath,
+          preVerifiedArchive: {
+            archiveSha256: corruptSha,
+            archiveVerify: {
+              ok: true,
+              mode: 'verify',
+              archivePath: corruptArchPath,
+              sha256FilePath: corruptShaPath,
+              archiveBytes: corruptBuf.byteLength,
+              archiveSha256: corruptSha,
+              packageName: 'nightcodex',
+              packageVersion: '0.1.0',
+              fileCount: archive.fileCount,
+              aggregateSha256: forgedAggSha,
+              budgetsOk: true,
+              durationMs: 1,
+              errors: [],
+            },
+          },
+        });
+        expect(forgedUnboundVerifyRes.ok).toBe(false);
+        expect(forgedUnboundVerifyRes.errors.join('\n')).toMatch(/gzip|magic|invalid|corrupt/i);
+
+        // Post-C25 Audit P2-2: omitting doctor.checkSmoke when smoke passed MUST FAIL
+        const omittedCheckSmokeDoc = { ...validDoctorPayload };
+        delete (omittedCheckSmokeDoc as Record<string, unknown>)['checkSmoke'];
+        const omittedCheckSmokePath = writeReceipt(
+          path.join(c24Base, 'omitted-doc-checksmoke.json'),
+          {
+            ...validLegacyReceipt,
+            steps: [
+              doctorStep,
+              ...(validLegacyReceipt['steps'] as ReadonlyArray<Record<string, unknown>>).map((s) =>
+                s['id'] === 'smoke' ? { ...s, status: 'passed', ok: true, errors: [] } : s,
+              ),
+            ],
+            doctor: omittedCheckSmokeDoc,
+          },
+        );
+        const omittedCheckSmokeRes = verifyReleaseReceipt({ receiptPath: omittedCheckSmokePath });
+        expect(omittedCheckSmokeRes.ok).toBe(false);
+        expect(omittedCheckSmokeRes.errors.join('\n')).toMatch(/doctor\.checkSmoke/i);
+
+        // R4 #2 (P1): verify-receipt doctor schema parity with cut.ts Stage 0b:
+        // reject empty checks[], count mismatch, bogus requireCleanGit, invalid smokePort, and checkSmoke/smokePort mismatch
+        for (const [label, mutatedDoctor, expectedRe] of [
+          ['empty-checks', { ...validDoctorPayload, checks: [] }, /doctor\.checks.*non-empty/i],
+          ['count-mismatch', { ...validDoctorPayload, passedCount: 99 }, /doctor.*count.*mismatch/i],
+          ['bad-requireCleanGit', { ...validDoctorPayload, requireCleanGit: 'bogus' }, /doctor\.requireCleanGit/i],
+          ['bad-smokePort', { ...validDoctorPayload, smokePort: -1 }, /doctor\.smokePort/i],
+          ['smokePort-checkSmoke-mismatch', { ...validDoctorPayload, checkSmoke: false, smokePort: 16780 }, /doctor\.smokePort/i],
+          ['checkSmoke-true-null-port', { ...validDoctorPayload, checkSmoke: true, smokePort: null }, /doctor\.smokePort/i],
+        ] as const) {
+          const badDocPath = writeReceipt(path.join(c24Base, `r4-doc-${label}.json`), {
+            ...validLegacyReceipt,
+            steps: [doctorStep, ...(validLegacyReceipt['steps'] as readonly unknown[])],
+            doctor: mutatedDoctor,
+          });
+          const badDocRes = verifyReleaseReceipt({ receiptPath: badDocPath });
+          expect(badDocRes.ok, `doctor case "${label}" must fail`).toBe(false);
+          expect(badDocRes.errors.join('\n'), `doctor case "${label}"`).toMatch(expectedRe);
         }
       } finally {
         fs.rmSync(c24Base, { recursive: true, force: true });

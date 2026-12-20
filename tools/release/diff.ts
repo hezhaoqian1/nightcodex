@@ -38,6 +38,7 @@ import {
   verifyReleaseBundleWithManifest,
 } from './bundle';
 import {
+  lookupVerifiedArchiveBinding,
   parseAndValidateDeterministicTarGz,
   type VerifiedArchiveManifestInfo,
 } from './pack';
@@ -259,6 +260,11 @@ export interface DiffCliOptions {
   readonly help: boolean;
 }
 
+export interface PreVerifiedHeadArchiveHint {
+  readonly archiveSha256: string;
+  readonly verifiedManifest: VerifiedArchiveManifestInfo;
+}
+
 export interface RunReleaseDiffOptions {
   readonly basePath: string | null;
   readonly headPath?: string;
@@ -269,6 +275,7 @@ export interface RunReleaseDiffOptions {
   readonly maxManifestBytes?: number;
   readonly maxArchiveBytes?: number;
   readonly maxReceiptBytes?: number;
+  readonly preVerifiedHeadArchive?: PreVerifiedHeadArchiveHint;
 }
 
 interface AggregatedJsChunk {
@@ -2346,6 +2353,107 @@ export function parseDiffCliArgs(
   };
 }
 
+function tryLoadPreVerifiedHeadArchive(
+  resolvedHeadPath: string,
+  rawHint: unknown,
+  maxManifestBytes: number,
+  maxArchiveBytes: number,
+): LoadedReleaseInput | null {
+  if (!isPlainObject(rawHint) || !resolvedHeadPath.toLowerCase().endsWith('.tar.gz')) {
+    return null;
+  }
+  let hintSha: unknown;
+  let hintManifest: unknown;
+  try {
+    hintSha = safeReadProp(rawHint, 'archiveSha256', 'preVerifiedHeadArchive.archiveSha256');
+    hintManifest = safeReadProp(
+      rawHint,
+      'verifiedManifest',
+      'preVerifiedHeadArchive.verifiedManifest',
+    );
+  } catch {
+    return null;
+  }
+  if (typeof hintSha !== 'string' || !SHA256_HEX_RE.test(hintSha)) {
+    return null;
+  }
+  const bound = lookupVerifiedArchiveBinding(
+    { verifiedManifest: hintManifest },
+    hintSha,
+    maxArchiveBytes,
+  );
+  if (bound === null || bound.frozenManifest.manifestRawBytes > maxManifestBytes) {
+    return null;
+  }
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolvedHeadPath);
+  if (ancestorCheck.kind !== 'ok') {
+    return null;
+  }
+  let lstat: fs.BigIntStats;
+  let canonicalPath: string;
+  try {
+    lstat = fs.lstatSync(resolvedHeadPath, { bigint: true });
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return null;
+    }
+    canonicalPath = resolveStrictRealpath(resolvedHeadPath);
+  } catch {
+    return null;
+  }
+  if (path.basename(canonicalPath) !== path.basename(resolvedHeadPath)) {
+    return null;
+  }
+  const openFlags =
+    fs.constants.O_RDONLY |
+    (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(canonicalPath, openFlags);
+    const fstat = fs.fstatSync(fd, { bigint: true });
+    if (
+      !fstat.isFile() ||
+      fstat.dev !== lstat.dev ||
+      fstat.ino !== lstat.ino ||
+      Number(fstat.size) !== bound.archiveBytes
+    ) {
+      return null;
+    }
+    const hash = crypto.createHash('sha256');
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, bound.archiveBytes + 1));
+    let totalRead = 0;
+    for (;;) {
+      const n = fs.readSync(fd, chunk, 0, chunk.byteLength, null);
+      if (n === 0) {
+        break;
+      }
+      totalRead += n;
+      if (totalRead > bound.archiveBytes) {
+        return null;
+      }
+      hash.update(chunk.subarray(0, n));
+    }
+    if (totalRead !== bound.archiveBytes || hash.digest('hex') !== bound.archiveSha256) {
+      return null;
+    }
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close.
+      }
+    }
+  }
+  return {
+    inputPath: resolvedHeadPath,
+    resolvedPath: canonicalPath,
+    inputKind: 'tar-gz',
+    manifest: bound.frozenManifest.manifest,
+  };
+}
+
 export function runReleaseDiff(
   options: RunReleaseDiffOptions | DiffCliOptions,
   repoRoot: string = REPO_ROOT,
@@ -2452,8 +2560,30 @@ export function runReleaseDiff(
     | number
     | null;
 
+  const rawPreVerifiedHead: unknown = safeReadProp(
+    rawOptions,
+    'preVerifiedHeadArchive',
+    'release diff options.preVerifiedHeadArchive',
+  );
+  const effectiveMaxManifest =
+    maxManifestBytes !== undefined ? maxManifestBytes : MAX_MANIFEST_FILE_BYTES;
+  const effectiveMaxArchive =
+    maxArchiveBytes !== undefined ? maxArchiveBytes : MAX_ARCHIVE_FILE_BYTES;
+
   const baseLoaded = loadManifestFromReleaseInput(resolvedBasePath, loadOpts);
-  const headLoaded = loadManifestFromReleaseInput(resolvedHeadPath, loadOpts);
+  const headLoaded =
+    (rawPreVerifiedHead !== undefined &&
+    Number.isSafeInteger(effectiveMaxManifest) &&
+    effectiveMaxManifest > 0 &&
+    Number.isSafeInteger(effectiveMaxArchive) &&
+    effectiveMaxArchive > 0
+      ? tryLoadPreVerifiedHeadArchive(
+          resolvedHeadPath,
+          rawPreVerifiedHead,
+          effectiveMaxManifest,
+          effectiveMaxArchive,
+        )
+      : null) ?? loadManifestFromReleaseInput(resolvedHeadPath, loadOpts);
 
   return diffReleaseManifests(baseLoaded.manifest, headLoaded.manifest, {
     budgets,
@@ -2482,6 +2612,9 @@ function formatSignedBytes(bytes: number): string {
 
 function formatSignedDecimalKb(kb: number): string {
   const fixed = formatFiniteFixedNoNegZero(kb, 2);
+  if (fixed === 'n/a') {
+    return 'n/a';
+  }
   if (kb > 0 && !/^0(?:\.0+)?$/.test(fixed)) {
     return `+${fixed}`;
   }
@@ -2498,6 +2631,9 @@ function formatSignedPct(pct: number | null): string {
     return 'n/a';
   }
   const fixed = formatFiniteFixedNoNegZero(pct, 2);
+  if (fixed === 'n/a') {
+    return 'n/a';
+  }
   if (pct > 0 && !/^0(?:\.0+)?$/.test(fixed)) {
     return `+${fixed}%`;
   }
@@ -2512,7 +2648,11 @@ function formatSignedCount(delta: number): string {
 }
 
 function formatUtilizationPct(pct: number | null): string {
-  return pct === null ? 'n/a' : `${formatFiniteFixedNoNegZero(pct, 2)}%`;
+  if (pct === null) {
+    return 'n/a';
+  }
+  const fixed = formatFiniteFixedNoNegZero(pct, 2);
+  return fixed === 'n/a' ? 'n/a' : `${fixed}%`;
 }
 
 export function formatDiffUsage(): string {

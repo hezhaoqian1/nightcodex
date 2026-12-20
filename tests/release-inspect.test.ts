@@ -1075,14 +1075,101 @@ describe('formatInspectUsage, formatInspectHumanReport & formatInspectMarkdownRe
     );
     fs.writeFileSync(sumsPath, updatedSums, 'utf8');
 
+    // R4 #6 (P2): keep maxArchiveBytes above the synthetic archive size so this specifically isolates the RELEASE_NOTES.md cap
     const tightCapRes = inspectReleaseArtifact({
       targetPath: bloatedBundle,
       repoRoot: synth.fakeRepo,
-      maxArchiveBytes: 2048,
+      maxArchiveBytes: 2 * 1024 * 1024,
       maxReceiptBytes: 2048,
     });
     expect(tightCapRes.ok).toBe(false);
-    expect(tightCapRes.errors.join('\n')).toMatch(/RELEASE_NOTES\.md.*2048|size.*bounds|exceeds/i);
+    expect(
+      tightCapRes.errors.some(
+        (e) => /RELEASE_NOTES\.md/i.test(e) && /2048|bounds|exceeds/i.test(e),
+      ),
+      tightCapRes.errors.join('\n'),
+    ).toBe(true);
+
+    // R4 #4 (P2): inspect.ts --max-budget-pct violation formatting matches build.ts (3-decimal kB on 1-byte overage & '∞%' on zero ceiling)
+    const oneByteOverManifestPath = path.join(makeTempDir('nc-inspect-r4-'), 'build-manifest.json');
+    const oneByteJsFile = 'assets/index-11111111.js';
+    const oneByteSha = '1'.repeat(64);
+    const oneByteAgg = crypto
+      .createHash('sha256')
+      .update(`${oneByteJsFile}\x00800001\x00${oneByteSha}\n`, 'utf8')
+      .digest('hex');
+    fs.writeFileSync(
+      oneByteOverManifestPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        packageName: 'nightcodex',
+        packageVersion: '0.1.0',
+        base: './',
+        phaserVersion: '3.90.0',
+        viteVersion: '8.4.0',
+        entry: { html: 'index.html', scripts: [`./${oneByteJsFile}`], stylesheets: [] },
+        totals: {
+          fileCount: 1,
+          rawBytes: 800_001,
+          decimalKb: 800,
+          gzipBytes: 100,
+          gzipDecimalKb: 0.1,
+          jsRawBytes: 800_001,
+          jsGzipBytes: 100,
+          cssRawBytes: 0,
+          cssGzipBytes: 0,
+          htmlRawBytes: 0,
+          htmlGzipBytes: 0,
+        },
+        files: [
+          {
+            path: oneByteJsFile,
+            kind: 'js',
+            rawBytes: 800_001,
+            decimalKb: 800,
+            gzipBytes: 100,
+            gzipDecimalKb: 0.1,
+            sha256: oneByteSha,
+          },
+        ],
+        aggregateSha256: oneByteAgg,
+      }),
+      'utf8',
+    );
+    const r4OneByteInsp = inspectReleaseArtifact({
+      targetPath: oneByteOverManifestPath,
+      repoRoot: synth.fakeRepo,
+      maxBudgetPct: 80,
+      budgets: {
+        maxTotalJsRawBytes: 1_000_000,
+        maxTotalJsGzipBytes: 1_000_000,
+        maxTotalCssRawBytes: 1_000_000,
+        maxTotalCssGzipBytes: 1_000_000,
+        maxUnknownJsChunkRawBytes: 1_000_000,
+        maxUnknownJsChunkGzipBytes: 1_000_000,
+        requiredChunks: [],
+        chunkBudgets: { index: { maxRawBytes: 1_000_000, maxGzipBytes: 1_000_000 } },
+      },
+    });
+    expect(r4OneByteInsp.ok).toBe(false);
+    expect(r4OneByteInsp.errors.join('\n')).toContain('80.0001% (800.001/1000.00 kB)');
+    const r4ZeroLimitInsp = inspectReleaseArtifact({
+      targetPath: oneByteOverManifestPath,
+      repoRoot: synth.fakeRepo,
+      maxBudgetPct: 80,
+      budgets: {
+        maxTotalJsRawBytes: 0,
+        maxTotalJsGzipBytes: 1_000_000,
+        maxTotalCssRawBytes: 1_000_000,
+        maxTotalCssGzipBytes: 1_000_000,
+        maxUnknownJsChunkRawBytes: 1_000_000,
+        maxUnknownJsChunkGzipBytes: 1_000_000,
+        requiredChunks: [],
+        chunkBudgets: { index: { maxRawBytes: 1_000_000, maxGzipBytes: 1_000_000 } },
+      },
+    });
+    expect(r4ZeroLimitInsp.ok).toBe(false);
+    expect(r4ZeroLimitInsp.errors.join('\n')).toContain('at ∞%');
 
     // Known #5 Sibling (P1): huge MAX_SAFE_INTEGER array Proxy in formatInspectHumanReport/Markdown throws domain Error immediately
     const hugeLenArr = new Proxy([], {

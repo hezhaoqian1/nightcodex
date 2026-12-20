@@ -63,6 +63,7 @@ const ARCHIVE_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
 ]);
 
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const OPEN_READONLY_NOFOLLOW =
   fs.constants.O_RDONLY |
   (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
@@ -70,6 +71,261 @@ const OPEN_READONLY_NOFOLLOW =
 export interface VerifiedArchiveManifestInfo {
   readonly manifest: BuildManifest;
   readonly manifestRawBytes: number;
+}
+
+export interface VerifiedArchiveBindingView {
+  readonly archiveSha256: string;
+  readonly archiveBytes: number;
+  readonly fileCount: number;
+  readonly aggregateSha256: string;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly uncompressedTarBytes: number;
+  readonly frozenManifest: VerifiedArchiveManifestInfo;
+}
+
+// Module-private unforgeable provenance tables: only manifests and reports parsed and verified by
+// verifyAndReadReleaseArchive() inside this module can be registered here.
+const VERIFIED_ARCHIVE_MANIFEST_BINDINGS = new WeakMap<
+  VerifiedArchiveManifestInfo,
+  VerifiedArchiveBindingView
+>();
+const VERIFIED_ARCHIVE_REPORT_BINDINGS = new WeakMap<
+  ReleaseVerifyReport,
+  VerifiedArchiveBindingView
+>();
+
+function freezeVerifiedArchiveManifest(
+  info: VerifiedArchiveManifestInfo,
+): VerifiedArchiveManifestInfo {
+  const m = info.manifest;
+  const frozenFiles = Object.freeze(
+    m.files.map((f) =>
+      Object.freeze({
+        path: f.path,
+        kind: f.kind,
+        rawBytes: f.rawBytes,
+        decimalKb: f.decimalKb,
+        gzipBytes: f.gzipBytes,
+        gzipDecimalKb: f.gzipDecimalKb,
+        sha256: f.sha256,
+      }),
+    ),
+  );
+  const frozenManifest: BuildManifest = Object.freeze({
+    schemaVersion: m.schemaVersion,
+    packageName: m.packageName,
+    packageVersion: m.packageVersion,
+    base: m.base,
+    phaserVersion: m.phaserVersion,
+    viteVersion: m.viteVersion,
+    entry: Object.freeze({
+      html: m.entry.html,
+      scripts: Object.freeze([...m.entry.scripts]),
+      stylesheets: Object.freeze([...m.entry.stylesheets]),
+    }),
+    totals: Object.freeze({
+      fileCount: m.totals.fileCount,
+      rawBytes: m.totals.rawBytes,
+      decimalKb: m.totals.decimalKb,
+      gzipBytes: m.totals.gzipBytes,
+      gzipDecimalKb: m.totals.gzipDecimalKb,
+      jsRawBytes: m.totals.jsRawBytes,
+      jsGzipBytes: m.totals.jsGzipBytes,
+      cssRawBytes: m.totals.cssRawBytes,
+      cssGzipBytes: m.totals.cssGzipBytes,
+      htmlRawBytes: m.totals.htmlRawBytes,
+      htmlGzipBytes: m.totals.htmlGzipBytes,
+    }),
+    files: frozenFiles,
+    aggregateSha256: m.aggregateSha256,
+  });
+  return Object.freeze({
+    manifest: frozenManifest,
+    manifestRawBytes: info.manifestRawBytes,
+  });
+}
+
+export function lookupVerifiedArchiveBinding(
+  source: {
+    readonly archiveVerify?: unknown;
+    readonly verifiedManifest?: unknown;
+  },
+  expectedArchiveSha256: string,
+  maxUncompressedBytes: number,
+): VerifiedArchiveBindingView | null {
+  if (
+    typeof expectedArchiveSha256 !== 'string' ||
+    !SHA256_HEX_RE.test(expectedArchiveSha256) ||
+    typeof maxUncompressedBytes !== 'number' ||
+    !Number.isSafeInteger(maxUncompressedBytes) ||
+    maxUncompressedBytes <= 0 ||
+    source === null ||
+    typeof source !== 'object'
+  ) {
+    return null;
+  }
+  let rawManifest: unknown;
+  let rawVerify: unknown;
+  try {
+    rawManifest = source.verifiedManifest;
+    rawVerify = source.archiveVerify;
+  } catch {
+    return null;
+  }
+  const hasManifestArg = rawManifest !== undefined && rawManifest !== null;
+  const hasVerifyArg = rawVerify !== undefined && rawVerify !== null;
+  if (!hasManifestArg && !hasVerifyArg) {
+    return null;
+  }
+
+  let manifestBinding: VerifiedArchiveBindingView | undefined;
+  if (hasManifestArg) {
+    if (typeof rawManifest !== 'object') {
+      return null;
+    }
+    try {
+      manifestBinding = VERIFIED_ARCHIVE_MANIFEST_BINDINGS.get(
+        rawManifest as VerifiedArchiveManifestInfo,
+      );
+    } catch {
+      return null;
+    }
+    if (manifestBinding === undefined) {
+      return null;
+    }
+  }
+
+  let verifyBinding: VerifiedArchiveBindingView | undefined;
+  if (hasVerifyArg) {
+    if (typeof rawVerify !== 'object') {
+      return null;
+    }
+    try {
+      verifyBinding = VERIFIED_ARCHIVE_REPORT_BINDINGS.get(rawVerify as ReleaseVerifyReport);
+    } catch {
+      return null;
+    }
+    if (verifyBinding === undefined) {
+      return null;
+    }
+  }
+
+  if (manifestBinding !== undefined && verifyBinding !== undefined) {
+    if (
+      verifyBinding.archiveSha256 !== manifestBinding.archiveSha256 ||
+      verifyBinding.archiveBytes !== manifestBinding.archiveBytes ||
+      verifyBinding.fileCount !== manifestBinding.fileCount ||
+      verifyBinding.uncompressedTarBytes !== manifestBinding.uncompressedTarBytes ||
+      verifyBinding.aggregateSha256 !== manifestBinding.aggregateSha256 ||
+      verifyBinding.packageName !== manifestBinding.packageName ||
+      verifyBinding.packageVersion !== manifestBinding.packageVersion
+    ) {
+      return null;
+    }
+  }
+
+  const binding = manifestBinding ?? verifyBinding;
+  if (
+    binding === undefined ||
+    binding.archiveSha256 !== expectedArchiveSha256 ||
+    binding.uncompressedTarBytes > maxUncompressedBytes
+  ) {
+    return null;
+  }
+  return binding;
+}
+
+export function lookupVerifiedArchiveManifestBinding(
+  verifiedManifest: unknown,
+  expectedArchiveSha256: string,
+  maxUncompressedBytes: number,
+): VerifiedArchiveManifestInfo | null {
+  if (verifiedManifest === undefined || verifiedManifest === null) {
+    return null;
+  }
+  const binding = lookupVerifiedArchiveBinding(
+    { verifiedManifest },
+    expectedArchiveSha256,
+    maxUncompressedBytes,
+  );
+  return binding !== null ? binding.frozenManifest : null;
+}
+
+export function createDerivedVerifiedArchiveReport(params: {
+  readonly sourceVerify?: unknown;
+  readonly sourceManifest?: unknown;
+  readonly expectedArchiveSha256: string;
+  readonly maxUncompressedBytes: number;
+  readonly archivePath: string;
+  readonly sha256FilePath: string;
+  readonly durationMs: number;
+}): {
+  readonly report: ReleaseVerifyReport;
+  readonly verifiedManifest: VerifiedArchiveManifestInfo;
+} | null {
+  if (params === null || typeof params !== 'object') {
+    return null;
+  }
+  let sourceVerify: unknown;
+  let sourceManifest: unknown;
+  let expectedArchiveSha256: unknown;
+  let maxUncompressedBytes: unknown;
+  let archivePath: unknown;
+  let sha256FilePath: unknown;
+  let durationMs: unknown;
+  try {
+    sourceVerify = params.sourceVerify;
+    sourceManifest = params.sourceManifest;
+    expectedArchiveSha256 = params.expectedArchiveSha256;
+    maxUncompressedBytes = params.maxUncompressedBytes;
+    archivePath = params.archivePath;
+    sha256FilePath = params.sha256FilePath;
+    durationMs = params.durationMs;
+  } catch {
+    return null;
+  }
+  if (
+    typeof expectedArchiveSha256 !== 'string' ||
+    typeof maxUncompressedBytes !== 'number' ||
+    typeof archivePath !== 'string' ||
+    typeof sha256FilePath !== 'string' ||
+    typeof durationMs !== 'number' ||
+    !Number.isFinite(durationMs)
+  ) {
+    return null;
+  }
+  const binding = lookupVerifiedArchiveBinding(
+    {
+      archiveVerify: sourceVerify,
+      verifiedManifest: sourceManifest,
+    },
+    expectedArchiveSha256,
+    maxUncompressedBytes,
+  );
+  if (binding === null) {
+    return null;
+  }
+  const derivedReport: ReleaseVerifyReport = {
+    ok: true,
+    mode: 'verify',
+    archivePath,
+    sha256FilePath,
+    archiveBytes: binding.archiveBytes,
+    archiveSha256: binding.archiveSha256,
+    packageName: binding.packageName,
+    packageVersion: binding.packageVersion,
+    fileCount: binding.fileCount,
+    aggregateSha256: binding.aggregateSha256,
+    budgetsOk: true,
+    durationMs,
+    errors: [],
+  };
+  VERIFIED_ARCHIVE_REPORT_BINDINGS.set(derivedReport, binding);
+  return {
+    report: derivedReport,
+    verifiedManifest: binding.frozenManifest,
+  };
 }
 
 function decodeStrictUtf8(buf: Buffer, label: string): string {
@@ -726,10 +982,10 @@ function assertAllZeroSlice(buf: Buffer, offset: number, length: number, label: 
   }
 }
 
-export function parseAndValidateDeterministicTarGz(
+function parseAndValidateDeterministicTarGzInternal(
   gzBuffer: Buffer,
   maxUncompressedBytes: number = DEFAULT_MAX_UNCOMPRESSED_BYTES,
-): ParsedDeterministicArchive {
+): { readonly parsed: ParsedDeterministicArchive; readonly uncompressedTarBytes: number } {
   if (!Number.isSafeInteger(maxUncompressedBytes) || maxUncompressedBytes <= 0) {
     throw new Error(`Invalid maxUncompressedBytes "${formatUntrustedValue(maxUncompressedBytes)}" (expected positive safe integer).`);
   }
@@ -981,7 +1237,14 @@ export function parseAndValidateDeterministicTarGz(
     );
   }
 
-  return { directories, files };
+  return { parsed: { directories, files }, uncompressedTarBytes: tarBuf.byteLength };
+}
+
+export function parseAndValidateDeterministicTarGz(
+  gzBuffer: Buffer,
+  maxUncompressedBytes: number = DEFAULT_MAX_UNCOMPRESSED_BYTES,
+): ParsedDeterministicArchive {
+  return parseAndValidateDeterministicTarGzInternal(gzBuffer, maxUncompressedBytes).parsed;
 }
 
 function assertNonNegSafeInt(value: unknown, label: string): number {
@@ -2606,6 +2869,7 @@ export function verifyAndReadReleaseArchive(options: {
   let budgetsOk = false;
   let parsedArchive: ParsedDeterministicArchive | null = null;
   let verifiedManifest: VerifiedArchiveManifestInfo | null = null;
+  let verifiedUncompressedTarBytes: number | null = null;
 
   let archiveBuf: Buffer | null = null;
   let canonicalArchiveBasename: string | null = null;
@@ -2702,8 +2966,13 @@ export function verifyAndReadReleaseArchive(options: {
 
   if (archiveBuf !== null) {
     try {
-      const parsed = parseAndValidateDeterministicTarGz(archiveBuf, maxUncompressedBytes);
+      const parsedWithSize = parseAndValidateDeterministicTarGzInternal(
+        archiveBuf,
+        maxUncompressedBytes,
+      );
+      const parsed = parsedWithSize.parsed;
       parsedArchive = parsed;
+      verifiedUncompressedTarBytes = parsedWithSize.uncompressedTarBytes;
       fileCount = parsed.files.length;
 
       const byPath = new Map<string, ParsedTarFileEntry>();
@@ -2796,10 +3065,36 @@ export function verifyAndReadReleaseArchive(options: {
     errors,
   };
 
+  let boundVerifiedManifest: VerifiedArchiveManifestInfo | null = null;
+  if (
+    report.ok &&
+    verifiedManifest !== null &&
+    verifiedUncompressedTarBytes !== null &&
+    SHA256_HEX_RE.test(archiveSha256) &&
+    packageName !== null &&
+    packageVersion !== null &&
+    aggregateSha256 !== null
+  ) {
+    const frozen = freezeVerifiedArchiveManifest(verifiedManifest);
+    const binding: VerifiedArchiveBindingView = Object.freeze({
+      archiveSha256,
+      archiveBytes,
+      fileCount,
+      aggregateSha256,
+      packageName,
+      packageVersion,
+      uncompressedTarBytes: verifiedUncompressedTarBytes,
+      frozenManifest: frozen,
+    });
+    VERIFIED_ARCHIVE_MANIFEST_BINDINGS.set(frozen, binding);
+    VERIFIED_ARCHIVE_REPORT_BINDINGS.set(report, binding);
+    boundVerifiedManifest = frozen;
+  }
+
   return {
     report,
     parsedArchive: report.ok ? parsedArchive : null,
-    verifiedManifest: report.ok ? verifiedManifest : null,
+    verifiedManifest: boundVerifiedManifest,
   };
 }
 

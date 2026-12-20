@@ -320,11 +320,18 @@ describe('Vite config reproducibility invariants', () => {
         posixSample: '/repo/node_modules/phaser/src/core/Game.js',
         winSample: 'D:\\repo\\node_modules\\eventemitter3\\index.js',
         extraMatchedSamples: [
+          'node_modules/phaser/src/core/Game.js',
+          'tools/release/phaser-slim.cjs',
+          'tools\\release\\phaser-slim.cjs',
           '/repo/tools/release/phaser-slim.cjs',
           'D:\\repo\\tools\\release\\phaser-slim.cjs',
           '/repo/tools/release/phaser-slim.cjs?commonjs-es-import',
         ],
-        rejectedSamples: ['/repo/tools/release/build.ts'],
+        rejectedSamples: [
+          '/repo/tools/release/build.ts',
+          '/repo/node_modules/evil/tools/release/phaser-slim.cjs',
+          'node_modules/evil/tools/release/phaser-slim.cjs',
+        ],
       },
       {
         name: 'data-codex',

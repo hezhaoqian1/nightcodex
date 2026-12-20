@@ -3743,7 +3743,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       expect(smokeSrc).toMatch(/wallDurationMs:\s*roundMs\(performance\.now\(\) - wallStart\)/);
       expect(smokeSrc).not.toMatch(/Date\.now\(\)\s*\+\s*timeoutMs/);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -3952,7 +3952,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       expect(hostileParity.passed).toBe(false);
       expect(hostileParity.diffs.some((d) => /finalStateHash: abc !== \[Object\]/.test(d))).toBe(true);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -4044,7 +4044,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       }
       expect(fs.existsSync(outDir)).toBe(false);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -4144,7 +4144,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
         lstatSpy2.mockRestore();
       }
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -4375,7 +4375,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
         swapSpy.mockRestore();
       }
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -4425,7 +4425,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       } else {
         process.env['PLAYTEST_TMP_ROOT'] = prevPlaytestTmpRoot;
       }
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -4587,7 +4587,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
         await extracted.cleanup();
       }
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -4634,7 +4634,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       expect(result.failureReasons).toEqual([]);
       expect(result.files).toHaveLength(3);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -4818,7 +4818,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       expect(skipDevReads).toBe(1);
       expect(jsonReads).toBe(1);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -4842,7 +4842,7 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       ).rejects.toThrow(/explicit-missing-c19f\.sha256/i);
       expect(sha256Reads).toBe(1);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 

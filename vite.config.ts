@@ -54,7 +54,7 @@ export default defineConfig(({ command }) => {
               {
                 name: 'vendor-phaser',
                 priority: 100,
-                test: /(?:[\\/]node_modules[\\/](?:phaser|eventemitter3)[\\/]|[\\/]tools[\\/]release[\\/]phaser-slim\.cjs(?:$|\?))/,
+                test: /(?:(?:^|[\\/])node_modules[\\/](?:phaser|eventemitter3)[\\/]|^(?!.*(?:^|[\\/])node_modules[\\/])(?:.*[\\/])?tools[\\/]release[\\/]phaser-slim\.cjs(?:$|\?))/,
               },
               {
                 name: 'data-codex',

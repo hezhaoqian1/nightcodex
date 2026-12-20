@@ -8,6 +8,7 @@ import {
   assertOptionalAbortSignal,
   assertSafeOutDir,
   createMarkdownHostPathRedactor,
+  evaluateBuildBudgets,
   evaluateBudgetUtilizationCeiling,
   findForbiddenSymlinkAncestor,
   formatFiniteFixedNoNegZero,
@@ -32,6 +33,7 @@ import {
 import {
   formatDiffMarkdownReport,
   runReleaseDiff,
+  validateBuildManifest,
   type ReleaseDiffReport,
 } from './diff';
 import {
@@ -1641,6 +1643,9 @@ export function parseCutCliArgs(
 
 function formatSignedKb(kb: number): string {
   const fixed = formatFiniteFixedNoNegZero(kb, 2);
+  if (fixed === 'n/a') {
+    return 'n/a';
+  }
   return kb > 0 && !/^0(?:\.0+)?$/.test(fixed) ? `+${fixed} kB` : `${fixed} kB`;
 }
 
@@ -3975,7 +3980,11 @@ export async function runReleaseCut(
             typeof dPlatform === 'string' &&
             typeof dReqClean === 'boolean' &&
             typeof dCheckSmoke === 'boolean' &&
-            (dSmokePort === null || typeof dSmokePort === 'number') &&
+            (dSmokePort === null ||
+              (typeof dSmokePort === 'number' &&
+                Number.isSafeInteger(dSmokePort) &&
+                dSmokePort >= 1024 &&
+                dSmokePort <= 65535)) &&
             (dChromePath === null || typeof dChromePath === 'string') &&
             typeof dWallMs === 'number' &&
             Number.isFinite(dWallMs) &&
@@ -4099,10 +4108,39 @@ export async function runReleaseCut(
                     `Release doctor reported ok=true with failedCount=${formatUntrustedValue(dFailed)}.`,
                   );
                 }
-                for (const chk of clonedChecks) {
-                  if (!chk.ok || chk.status === 'failed') {
+                if (clonedChecks.length === 0) {
+                  doctorConsistencyErrors.push(
+                    'Release doctor reported ok=true with empty checks[].',
+                  );
+                } else {
+                  let actualPassed = 0;
+                  let actualWarned = 0;
+                  let actualFailed = 0;
+                  let actualSkipped = 0;
+                  for (const chk of clonedChecks) {
+                    if (chk.status === 'passed') {
+                      actualPassed += 1;
+                    } else if (chk.status === 'warned') {
+                      actualWarned += 1;
+                    } else if (chk.status === 'failed') {
+                      actualFailed += 1;
+                    } else if (chk.status === 'skipped') {
+                      actualSkipped += 1;
+                    }
+                    if (!chk.ok || chk.status === 'failed') {
+                      doctorConsistencyErrors.push(
+                        `Release doctor reported ok=true but check "${chk.id}" has ok=${String(chk.ok)}, status="${chk.status}".`,
+                      );
+                    }
+                  }
+                  if (
+                    dPassed !== actualPassed ||
+                    dWarned !== actualWarned ||
+                    dFailed !== actualFailed ||
+                    dSkipped !== actualSkipped
+                  ) {
                     doctorConsistencyErrors.push(
-                      `Release doctor reported ok=true but check "${chk.id}" has ok=${String(chk.ok)}, status="${chk.status}".`,
+                      `Release doctor check count mismatch: reported (passed=${dPassed}, warned=${dWarned}, failed=${dFailed}, skipped=${dSkipped}) vs checks[] (passed=${actualPassed}, warned=${actualWarned}, failed=${actualFailed}, skipped=${actualSkipped}).`,
                     );
                   }
                 }
@@ -4586,21 +4624,23 @@ export async function runReleaseCut(
                 .update(manifestRead.buffer)
                 .digest('hex');
               const manifestShaOk =
-                rawExpectedManifestSha === undefined || rawExpectedManifestSha === null
-                  ? true
-                  : typeof rawExpectedManifestSha === 'string' &&
-                    SHA256_HEX_RE.test(rawExpectedManifestSha) &&
-                    manifestBytesSha === rawExpectedManifestSha;
+                typeof rawExpectedManifestSha === 'string' &&
+                SHA256_HEX_RE.test(rawExpectedManifestSha) &&
+                manifestBytesSha === rawExpectedManifestSha;
               if (manifestShaOk) {
                 try {
                   const parsedManifest: unknown = JSON.parse(
                     STRICT_UTF8_DECODER.decode(manifestRead.buffer),
                   );
+                  const validated = validateBuildManifest(parsedManifest, fallbackManifestPath);
                   if (
-                    isPlainObject(parsedManifest) &&
-                    parsedManifest['aggregateSha256'] === packReport.aggregateSha256
+                    validated.aggregateSha256 === packReport.aggregateSha256 &&
+                    validated.packageName === packReport.packageName &&
+                    validated.packageVersion === packReport.packageVersion &&
+                    validated.files.length + 1 === packReport.fileCount &&
+                    evaluateBuildBudgets(validated).ok
                   ) {
-                    verifiedManifestObj = parsedManifest as unknown as BuildManifest;
+                    verifiedManifestObj = validated;
                   }
                 } catch {
                   verifiedManifestObj = null;
@@ -4681,6 +4721,16 @@ export async function runReleaseCut(
     const diffStart = performance.now();
     try {
       const runDiffFn = runners.runDiff ?? runReleaseDiff;
+      const preVerifiedHeadArchive =
+        runners.runDiff === undefined &&
+        verifyReport !== null &&
+        verifyReport.ok &&
+        stage3VerifiedManifest !== null
+          ? {
+              archiveSha256: verifyReport.archiveSha256,
+              verifiedManifest: stage3VerifiedManifest,
+            }
+          : undefined;
       diffReport = runDiffFn(
         {
           basePath: resolvedDiffBase,
@@ -4688,6 +4738,7 @@ export async function runReleaseCut(
           failOnBudget,
           maxJsRawDeltaKb,
           maxJsGzipDeltaKb,
+          ...(preVerifiedHeadArchive !== undefined ? { preVerifiedHeadArchive } : {}),
         },
         resolvedRepoRoot,
       );
