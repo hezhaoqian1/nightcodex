@@ -522,14 +522,27 @@ function captureDeepValueSnap(
   }
   visiting.add(obj);
   if (Array.isArray(obj)) {
-    const ownKeys = Reflect.ownKeys(obj);
     const len = obj.length;
+    if (!Number.isInteger(len) || len < 0 || len > budget.remaining) {
+      visiting.delete(obj);
+      return null;
+    }
+    const ownKeys = Reflect.ownKeys(obj);
+    if (ownKeys.length > len + 1) {
+      visiting.delete(obj);
+      return null;
+    }
     const present = new Array<boolean>(len);
     const items = new Array<DeepValueSnap>(len);
     let indexKeyCount = 0;
     for (let i = 0; i < len; i += 1) {
+      if (budget.remaining <= 0) {
+        visiting.delete(obj);
+        return null;
+      }
       const desc = Object.getOwnPropertyDescriptor(obj, i);
       if (desc === undefined) {
+        budget.remaining -= 1;
         present[i] = false;
         items[i] = { kind: 'prim', value: undefined };
       } else {
@@ -976,6 +989,68 @@ function isSkillCostUnconditionallyImpossible(
   return false;
 }
 
+const MAX_SKILL_IDS_SCAN = 64;
+const EMPTY_SKILL_IDS_VIEW: readonly string[] = Object.freeze([]);
+
+function resolveBoundedSkillIdsScanCount(raw: unknown): number {
+  if (!isSafeArray(raw)) {
+    return 0;
+  }
+  let len: unknown;
+  try {
+    len = raw.length;
+  } catch {
+    return 0;
+  }
+  if (typeof len !== 'number' || !Number.isInteger(len) || len <= 0) {
+    return 0;
+  }
+  return len < MAX_SKILL_IDS_SCAN ? len : MAX_SKILL_IDS_SCAN;
+}
+
+function readSkillIdAtSafe(arr: readonly unknown[], index: number): string | undefined {
+  let raw: unknown;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(arr, index)) {
+      return undefined;
+    }
+    raw = arr[index];
+  } catch {
+    return undefined;
+  }
+  return typeof raw === 'string' ? raw : undefined;
+}
+
+function boundedSkillIdsIncludes(raw: unknown, targetId: string): boolean {
+  const scanCount = resolveBoundedSkillIdsScanCount(raw);
+  if (scanCount === 0) {
+    return false;
+  }
+  const arr = raw as readonly unknown[];
+  for (let i = 0; i < scanCount; i += 1) {
+    if (readSkillIdAtSafe(arr, i) === targetId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function snapshotBoundedSkillIds(raw: unknown): readonly string[] {
+  const scanCount = resolveBoundedSkillIdsScanCount(raw);
+  if (scanCount === 0) {
+    return EMPTY_SKILL_IDS_VIEW;
+  }
+  const arr = raw as readonly unknown[];
+  const out: string[] = [];
+  for (let i = 0; i < scanCount; i += 1) {
+    const id = readSkillIdAtSafe(arr, i);
+    if (id !== undefined) {
+      out.push(id);
+    }
+  }
+  return out;
+}
+
 function doesLivingPartyHaveCounterSkill(
   partyMembers: readonly CreatureInstance[] | undefined,
   activeIndex: number,
@@ -1000,12 +1075,24 @@ function doesLivingPartyHaveCounterSkill(
     if (!isRecord(member) || !Number.isFinite(member.hp) || member.hp <= 0) {
       continue;
     }
-    const rawSkillIds =
-      Array.isArray(member.skillIds) && member.skillIds.length > 0
-        ? member.skillIds
+    const rawMemberSkillIds = readPropSafe(member, 'skillIds');
+    const memberSkillScanCount = resolveBoundedSkillIdsScanCount(rawMemberSkillIds);
+    const rawSkillIds: readonly unknown[] =
+      memberSkillScanCount > 0
+        ? (rawMemberSkillIds as readonly unknown[])
         : DEFAULT_UNIT_SKILL_IDS_VIEW;
-    for (let sIdx = 0; sIdx < rawSkillIds.length; sIdx += 1) {
-      const rawId = rawSkillIds[sIdx];
+    const skillScanCount =
+      memberSkillScanCount > 0 ? memberSkillScanCount : DEFAULT_UNIT_SKILL_IDS_VIEW.length;
+    for (let sIdx = 0; sIdx < skillScanCount; sIdx += 1) {
+      let rawId: unknown;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(rawSkillIds, sIdx)) {
+          continue;
+        }
+        rawId = rawSkillIds[sIdx];
+      } catch {
+        continue;
+      }
       // Mirror combat.ts:386, 483: strict string match without coercion (never throws on Object.create(null));
       // nullish falls back to 'basic_strike', non-string/unknown falls back to active damage of member.element.
       const def =
@@ -1457,15 +1544,19 @@ function projectUnitSkills(
 ): readonly SkillSlotView[] {
   const keyHints = SKILL_KEY_HINTS_VIEW;
   const bossChargeSnapshot = readSafeBossCharge(bossState);
-  const rawSkillIds: readonly string[] =
-    Array.isArray(unit.skillIds) && unit.skillIds.length > 0
-      ? unit.skillIds
+  const rawUnitSkillIds = readPropSafe(unit, 'skillIds');
+  const unitSkillScanCount = resolveBoundedSkillIdsScanCount(rawUnitSkillIds);
+  const rawSkillIds: readonly unknown[] =
+    unitSkillScanCount > 0
+      ? (rawUnitSkillIds as readonly unknown[])
       : DEFAULT_UNIT_SKILL_IDS_VIEW;
+  const skillScanCount =
+    unitSkillScanCount > 0 ? unitSkillScanCount : DEFAULT_UNIT_SKILL_IDS_VIEW.length;
 
   const slots: SkillSlotView[] = [];
-  for (let rawIndex = 0; rawIndex < rawSkillIds.length; rawIndex += 1) {
-    const skillId = rawSkillIds[rawIndex];
-    if (typeof skillId !== 'string' || skillId.trim().length === 0) {
+  for (let rawIndex = 0; rawIndex < skillScanCount; rawIndex += 1) {
+    const skillId = readSkillIdAtSafe(rawSkillIds, rawIndex);
+    if (skillId === undefined || skillId.trim().length === 0) {
       continue;
     }
     const def = index.skillsById.get(skillId);
@@ -2972,25 +3063,16 @@ function simulateSkillImpact(
       }
     }
     t.onHitAnyOtherEnemyUnlocked = anyOtherUnlocked;
-    let rawSkillIds: unknown;
-    try {
-      rawSkillIds = t.unit.skillIds;
-    } catch {
+    const rawSkillIds = readPropSafe(t.unit, 'skillIds');
+    const onHitSkillScanCount = resolveBoundedSkillIdsScanCount(rawSkillIds);
+    if (onHitSkillScanCount === 0) {
       t.onHitFirstIndex = -1;
       return;
     }
-    if (!Array.isArray(rawSkillIds) || rawSkillIds.length === 0) {
-      t.onHitFirstIndex = -1;
-      return;
-    }
-    for (let si = 0; si < rawSkillIds.length; si += 1) {
-      let skillId: unknown;
-      try {
-        skillId = rawSkillIds[si];
-      } catch {
-        continue;
-      }
-      if (typeof skillId !== 'string' || skillId.length === 0) {
+    const rawSkillIdsArr = rawSkillIds as readonly unknown[];
+    for (let si = 0; si < onHitSkillScanCount; si += 1) {
+      const skillId = readSkillIdAtSafe(rawSkillIdsArr, si);
+      if (skillId === undefined || skillId.length === 0) {
         continue;
       }
       const snap = readEnemyOnHitDefSnapshot(
@@ -3004,7 +3086,7 @@ function simulateSkillImpact(
         t.onHitHasPassive = true;
         t.onHitFirstIndex = si;
         t.onHitFirstSkillId = skillId;
-        t.onHitSkillIds = rawSkillIds;
+        t.onHitSkillIds = rawSkillIdsArr;
         anyTriggeredEnemyWithOnHit = true;
         return;
       }
@@ -3156,10 +3238,16 @@ function simulateSkillImpact(
   }
 
   let onBreakPassives: SkillDef[] | null = null;
-  const unitSkillIds = Array.isArray(unit.skillIds) ? unit.skillIds : undefined;
-  if (unitSkillIds !== undefined) {
-    for (let i = 0; i < unitSkillIds.length; i += 1) {
-      const pDef = index.skillsById.get(unitSkillIds[i]!);
+  const unitSkillIds = readPropSafe(unit, 'skillIds');
+  const unitBreakSkillScanCount = resolveBoundedSkillIdsScanCount(unitSkillIds);
+  if (unitBreakSkillScanCount > 0) {
+    const unitSkillArr = unitSkillIds as readonly unknown[];
+    for (let i = 0; i < unitBreakSkillScanCount; i += 1) {
+      const sid = readSkillIdAtSafe(unitSkillArr, i);
+      if (sid === undefined) {
+        continue;
+      }
+      const pDef = index.skillsById.get(sid);
       if (
         pDef !== undefined &&
         pDef.trigger === 'on_break' &&
@@ -4847,29 +4935,24 @@ function resolveEnemyOnHitPreviewTag(
       continue;
     }
     const rawSkillIds = t.onHitSkillIds;
-    if (rawSkillIds === null) {
+    const onHitScanCount = resolveBoundedSkillIdsScanCount(rawSkillIds);
+    if (rawSkillIds === null || onHitScanCount === 0) {
       continue;
     }
     const enemyTriggerStatuses = t.onHitEnemyStatuses ?? t.statuses;
     const casterTriggerStatuses = t.onHitCasterStatuses ?? sim.casterStatuses;
 
-    for (let si = t.onHitFirstIndex; si < rawSkillIds.length; si += 1) {
-      let skillId: unknown;
-      if (si === t.onHitFirstIndex && t.onHitFirstSkillId !== null) {
-        skillId = t.onHitFirstSkillId;
-      } else {
-        try {
-          skillId = rawSkillIds[si];
-        } catch {
-          continue;
-        }
-      }
-      if (typeof skillId !== 'string' || skillId.length === 0) {
+    for (let si = t.onHitFirstIndex; si < onHitScanCount; si += 1) {
+      const skillId =
+        si === t.onHitFirstIndex && t.onHitFirstSkillId !== null
+          ? t.onHitFirstSkillId
+          : readSkillIdAtSafe(rawSkillIds, si);
+      if (skillId === undefined || skillId.length === 0) {
         continue;
       }
 
       const shouldCache =
-        turnCache !== undefined || triggeredCount > 1 || si + 1 < rawSkillIds.length;
+        turnCache !== undefined || triggeredCount > 1 || si + 1 < onHitScanCount;
       const snap = readEnemyOnHitDefSnapshot(skillId, index, defCache, setCachedDef, shouldCache);
       if (snap === null || snap.costFailed) {
         continue;
@@ -6492,17 +6575,35 @@ function simulateUnitSwitchIncoming(
       }
       const foeHp = safeNonNegInt(foe.hp, 0);
       const foeIntent = intentByActorUid.get(foe.uid);
-      const hasSkillIds = Array.isArray(foe.skillIds);
-      const hasAnyLegalOwnedActive =
-        !isForcedSwitch &&
-        hasSkillIds &&
-        foe.skillIds.some((id) => {
-          const def = index.skillsById.get(id);
-          if (def === undefined) {
-            return true;
+      const rawFoeSkillIds = readPropSafe(foe, 'skillIds');
+      const hasSkillIds =
+        rawFoeSkillIds !== SAFE_PROP_READ_FAILED && isSafeArray(rawFoeSkillIds);
+      const foeSkillScanCount = hasSkillIds ? resolveBoundedSkillIdsScanCount(rawFoeSkillIds) : 0;
+      const foeSkillIds: string[] = [];
+      let hasAnyLegalOwnedActive = false;
+      let foeOwnsIntentSkill = false;
+      if (foeSkillScanCount > 0) {
+        const rawArr = rawFoeSkillIds as readonly unknown[];
+        for (let si = 0; si < foeSkillScanCount; si += 1) {
+          const id = readSkillIdAtSafe(rawArr, si);
+          if (id === undefined) {
+            continue;
           }
-          return isTurnStartSkillLegalForFoe(foe, def, activeMember, backPreviewTarget);
-        });
+          foeSkillIds.push(id);
+          if (foeIntent !== undefined && id === foeIntent.skillId) {
+            foeOwnsIntentSkill = true;
+          }
+          if (!isForcedSwitch && !hasAnyLegalOwnedActive) {
+            const def = index.skillsById.get(id);
+            if (
+              def === undefined ||
+              isTurnStartSkillLegalForFoe(foe, def, activeMember, backPreviewTarget)
+            ) {
+              hasAnyLegalOwnedActive = true;
+            }
+          }
+        }
+      }
       const isBossCharging =
         simBossUid !== null &&
         isRecord(battle.bossState) &&
@@ -6514,7 +6615,7 @@ function simulateUnitSwitchIncoming(
           ? hasSkillIds
           : foeIntent !== undefined &&
             hasSkillIds &&
-            (foe.skillIds.includes(foeIntent.skillId) ||
+            (foeOwnsIntentSkill ||
               (!hasAnyLegalOwnedActive && foeIntent.skillId === 'basic_strike'));
       const statuses = buildPreviewStatusMap(foe);
       statuses.delete('pending_echo');
@@ -6529,7 +6630,7 @@ function simulateUnitSwitchIncoming(
         row: foe.row,
         charge: safeNonNegInt(foe.charge, 0),
         hostility: clampIntView(foe.hostility, 0, MAX_SAFE_STAT_VIEW, 0),
-        skillIds: hasSkillIds ? foe.skillIds : [],
+        skillIds: hasSkillIds ? foeSkillIds : EMPTY_SKILL_IDS_VIEW,
         statuses,
         pendingEcho: readClampedStatusStacks(foe, 'pending_echo', MAX_PENDING_ECHO_STACKS_VIEW),
         isLiveOwnedIntent,
@@ -7634,7 +7735,12 @@ function simulateUnitSwitchIncoming(
         return;
       }
       const enemySkillIds = simEnemy.skillIds;
-      for (const passiveId of enemySkillIds) {
+      const enemySkillScanCount = resolveBoundedSkillIdsScanCount(enemySkillIds);
+      for (let si = 0; si < enemySkillScanCount; si += 1) {
+        const passiveId = readSkillIdAtSafe(enemySkillIds, si);
+        if (passiveId === undefined) {
+          continue;
+        }
         if (
           simEnemy.hp <= 0 ||
           (trigger === 'on_hit' && simEnemy.onHitTriggered) ||
@@ -8269,14 +8375,20 @@ function simulateUnitSwitchIncoming(
         return false;
       }
       let triggered = false;
-      const ownerSkillIds = Array.isArray(owner.skillIds) ? owner.skillIds : [];
-      for (const passiveId of ownerSkillIds) {
+      const rawOwnerSkillIds = readPropSafe(owner, 'skillIds');
+      const ownerSkillScanCount = resolveBoundedSkillIdsScanCount(rawOwnerSkillIds);
+      const ownerSkillArr = ownerSkillScanCount > 0 ? (rawOwnerSkillIds as readonly unknown[]) : EMPTY_SKILL_IDS_VIEW;
+      for (let si = 0; si < ownerSkillScanCount; si += 1) {
         if (
           (simMemberHp[ownerIdx] ?? 0) <= 0 ||
           (trigger === 'on_hit' && simMemberOnHitTriggered[ownerIdx] === true) ||
           !simEnemies.some((e) => e.hp > 0)
         ) {
           break;
+        }
+        const passiveId = readSkillIdAtSafe(ownerSkillArr, si);
+        if (passiveId === undefined) {
+          continue;
         }
         const pDef = index.skillsById.get(passiveId);
         if (pDef === undefined) {
@@ -8545,7 +8657,7 @@ function simulateUnitSwitchIncoming(
       if (fromDefender === undefined) {
         return { estFrom: 0, estFromPreRecoil: 0, actorOwnsSkill: false, isLiveExact: false };
       }
-      const actorOwnsSkill = Array.isArray(actor.skillIds) && actor.skillIds.includes(skillDef.id);
+      const actorOwnsSkill = boundedSkillIdsIncludes(readPropSafe(actor, 'skillIds'), skillDef.id);
       const estFrom = estimateEnemyStructuredDamageView(
         actor,
         skillDef,
@@ -9567,29 +9679,38 @@ function simulateUnitSwitchIncoming(
       simEnemy: SimEnemyState,
     ): { readonly skillId: string; readonly skillDef: SkillDef | undefined } | null => {
       const skillIds = simEnemy.skillIds;
-      if (skillIds.length === 0) {
+      const skillScanCount = resolveBoundedSkillIdsScanCount(skillIds);
+      if (skillScanCount === 0) {
         return null;
       }
       const livingPartyCount = partyMembers.reduce(
         (acc, m, idx) => (m !== undefined && m !== null && (simMemberHp[idx] ?? 0) > 0 ? acc + 1 : acc),
         0,
       );
-      const needsChargeForFinisher = skillIds.some((id) => {
+      let needsChargeForFinisher = false;
+      for (let si = 0; si < skillScanCount; si += 1) {
+        const id = readSkillIdAtSafe(skillIds, si);
+        if (id === undefined) continue;
         const def = index.skillsById.get(id);
         if (def === undefined || def.trigger !== 'active') {
-          return false;
+          continue;
         }
         const cSnap = parseSkillCostSnapshot(def.cost);
-        if (cSnap === undefined) return false;
-        return (
+        if (cSnap === undefined) continue;
+        if (
           (cSnap.type === 'charge' && cSnap.amount >= 2 && simEnemy.charge < cSnap.amount) ||
           (cSnap.type === 'stacks' && !cSnap.isRealStackCost && cSnap.amount >= 2 && simEnemy.charge < cSnap.amount)
-        );
-      });
+        ) {
+          needsChargeForFinisher = true;
+          break;
+        }
+      }
 
       let best: { readonly skillId: string; readonly skillDef: SkillDef | undefined } | null = null;
       let bestScore = Number.NEGATIVE_INFINITY;
-      for (const id of skillIds) {
+      for (let si = 0; si < skillScanCount; si += 1) {
+        const id = readSkillIdAtSafe(skillIds, si);
+        if (id === undefined) continue;
         const def = index.skillsById.get(id);
         const targetIdx = resolveSimEnemyPrimaryTargetIdx(def);
         if (!isSimEnemySkillLegal(simEnemy, id, def, targetIdx)) {
@@ -9934,8 +10055,10 @@ function simulateUnitSwitchIncoming(
       const hasStructuredEffects =
         skillDef !== undefined && Array.isArray(skillDef.effects) && skillDef.effects.length > 0;
       const fromDef = intent.targetRow === 'back' ? (backPreviewTarget ?? activeMember) : activeMember;
-      const actorOwnsIntentSkill =
-        Array.isArray(actor.skillIds) && actor.skillIds.includes(intent.skillId);
+      const actorOwnsIntentSkill = boundedSkillIdsIncludes(
+        readPropSafe(actor, 'skillIds'),
+        intent.skillId,
+      );
 
       // Path 1A: Live basic_strike fallback when foe had no legal owned skills at turn start.
       // Mirror combat.ts:2919-2949: re-run selectEnemySkill in case mid-turn charge/status unlocked
@@ -9992,9 +10115,10 @@ function simulateUnitSwitchIncoming(
         }
         if (isAuthenticLiveIntent) {
           const primaryTargetIdx = resolveSimEnemyPrimaryTargetIdx(skillDef);
+          const simEnemySkillScanCount = resolveBoundedSkillIdsScanCount(simEnemy.skillIds);
           const simEnemyStillOwnsIntent =
-            simEnemy.skillIds.length > 0
-              ? simEnemy.skillIds.includes(intent.skillId)
+            simEnemySkillScanCount > 0
+              ? boundedSkillIdsIncludes(simEnemy.skillIds, intent.skillId)
               : intent.skillId === 'basic_strike';
           if (
             simEnemyStillOwnsIntent &&
@@ -10435,10 +10559,11 @@ function simulateUnitSwitchIncoming(
                     BP_UNIT_VIEW,
                 ),
               );
+              const snappedSummonSkills = snapshotBoundedSkillIds(
+                readPropSafe(summonSpecies, 'skillIds'),
+              );
               const sSkills =
-                Array.isArray(summonSpecies.skillIds) && summonSpecies.skillIds.length > 0
-                  ? [...summonSpecies.skillIds]
-                  : ['basic_strike'];
+                snappedSummonSkills.length > 0 ? snappedSummonSkills : ['basic_strike'];
               let sUid = `sim_summon_${String(nextSummonOrdinal)}_${summonSpecies.id}`;
               let suffix = 2;
               while (simEnemyByUid.has(sUid)) {
@@ -15054,11 +15179,18 @@ function formatCodexSkillCostTag(def: SkillDef): string | null {
 }
 
 function projectCodexSpeciesSkills(
-  skillIds: readonly string[],
+  skillIds: unknown,
   index: ContentIndex,
 ): readonly CodexSkillSummaryView[] {
   const out: CodexSkillSummaryView[] = [];
-  for (const id of skillIds) {
+  const scanCount = resolveBoundedSkillIdsScanCount(skillIds);
+  if (scanCount === 0) {
+    return out;
+  }
+  const skillArr = skillIds as readonly unknown[];
+  for (let i = 0; i < scanCount; i += 1) {
+    const id = readSkillIdAtSafe(skillArr, i);
+    if (id === undefined) continue;
     const def = index.skillsById.get(id);
     if (!def) continue;
     const desc = def.description.trim();
@@ -15118,7 +15250,9 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       : undefined;
     const discovered = isRecord(rec) && (rec.seenCount > 0 || rec.pactedCount > 0);
     const habitat = formatHabitat(index.habitatBySpecies.get(sp.id));
-    const speciesSkills = discovered ? projectCodexSpeciesSkills(sp.skillIds, index) : [];
+    const speciesSkills = discovered
+      ? projectCodexSpeciesSkills(readPropSafe(sp, 'skillIds'), index)
+      : [];
     const notes = discovered ? extractCodexNotes(sp.description) : {};
     const discoveredAffixes =
       isRecord(rec) && Array.isArray(rec.discoveredAffixes) ? rec.discoveredAffixes : [];
@@ -15278,18 +15412,25 @@ const BOSS_MILESTONE_EVENT_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 function resolveBattleEventTurn(
-  events: readonly SimEvent[],
+  events: readonly (SimEvent | undefined)[],
   battleTurn: number | undefined,
   partyMembers: readonly CreatureInstance[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): number | undefined {
   if (typeof battleTurn !== 'number' || !Number.isFinite(battleTurn)) {
     return undefined;
   }
   const safeTurn = Math.max(1, Math.round(battleTurn));
+  const scanCount =
+    preReadScanCount !== undefined ? preReadScanCount : resolveBoundedEventScanCount(events);
   if (safeTurn <= 1) {
-    for (let i = 0; i < events.length; i += 1) {
-      const ev = events[i];
-      if (isRecord(ev) && ev.type === 'encounter_triggered' && ev.initiatedBy === 'enemy') {
+    for (let i = 0; i < scanCount; i += 1) {
+      if (readEventTypeAt(events, i, preReadEvTypes) !== 'encounter_triggered') {
+        continue;
+      }
+      const ev = readEventRefAtSafe(events, i);
+      if (isNonArrayObjectSafe(ev) && readPropSafe(ev, 'initiatedBy') === 'enemy') {
         return 0;
       }
     }
@@ -15297,28 +15438,29 @@ function resolveBattleEventTurn(
   }
   let hasBattleEntryEvent = false;
   let hasTurnActionEvent = false;
-  for (let i = 0; i < events.length; i += 1) {
-    const ev = events[i];
-    if (!isRecord(ev)) continue;
-    if (
-      ev.type === 'boss_appeared' ||
-      ev.type === 'encounter_triggered' ||
-      (ev.type === 'phase_changed' && ev.to === 'battle')
-    ) {
+  for (let i = 0; i < scanCount; i += 1) {
+    const evType = readEventTypeAt(events, i, preReadEvTypes);
+    if (evType === undefined) continue;
+    if (evType === 'boss_appeared' || evType === 'encounter_triggered') {
       hasBattleEntryEvent = true;
+    } else if (evType === 'phase_changed') {
+      const ev = readEventRefAtSafe(events, i);
+      if (isNonArrayObjectSafe(ev) && readPropSafe(ev, 'to') === 'battle') {
+        hasBattleEntryEvent = true;
+      }
     } else if (
-      ev.type === 'attack_resolved' ||
-      ev.type === 'heal_resolved' ||
-      ev.type === 'attack_missed' ||
-      ev.type === 'shield_broken' ||
-      ev.type === 'weakness_applied' ||
-      ev.type === 'status_applied' ||
-      ev.type === 'status_damage' ||
-      ev.type === 'active_switched' ||
-      ev.type === 'pact_attempted' ||
-      ev.type === 'pact_resolved' ||
-      ev.type === 'unit_fainted' ||
-      BOSS_MILESTONE_EVENT_TYPES.has(ev.type)
+      evType === 'attack_resolved' ||
+      evType === 'heal_resolved' ||
+      evType === 'attack_missed' ||
+      evType === 'shield_broken' ||
+      evType === 'weakness_applied' ||
+      evType === 'status_applied' ||
+      evType === 'status_damage' ||
+      evType === 'active_switched' ||
+      evType === 'pact_attempted' ||
+      evType === 'pact_resolved' ||
+      evType === 'unit_fainted' ||
+      BOSS_MILESTONE_EVENT_TYPES.has(evType)
     ) {
       hasTurnActionEvent = true;
     }
@@ -15328,26 +15470,37 @@ function resolveBattleEventTurn(
   }
   // Forced replacement switch (handleBattleSwitch when currentActive.hp <= 0) keeps battle.turn unchanged:
   // events[0] is active_switched from a creature that was already fainted prior to this tick.
-  const firstEv = events[0];
-  if (isRecord(firstEv) && firstEv.type === 'active_switched') {
+  if (scanCount > 0 && readEventTypeAt(events, 0, preReadEvTypes) === 'active_switched') {
+    const firstEv = readEventRefAtSafe(events, 0);
+    const rawFromIndex = isNonArrayObjectSafe(firstEv)
+      ? readPropSafe(firstEv, 'fromIndex')
+      : undefined;
     const fromMember =
-      typeof firstEv.fromIndex === 'number' && Number.isInteger(firstEv.fromIndex)
-        ? partyMembers[firstEv.fromIndex]
+      typeof rawFromIndex === 'number' && Number.isInteger(rawFromIndex)
+        ? partyMembers[rawFromIndex]
         : undefined;
     const fromIsDead =
       fromMember == null || !Number.isFinite(fromMember.hp) || fromMember.hp <= 0;
     if (fromIsDead) {
       const fromUid =
         isRecord(fromMember) && typeof fromMember.uid === 'string' ? fromMember.uid : null;
-      const faintedThisTick =
-        fromUid !== null &&
-        events.some(
-          (ev) =>
-            isRecord(ev) &&
-            ev.type === 'unit_fainted' &&
-            ev.side === 'player' &&
-            ev.uid === fromUid,
-        );
+      let faintedThisTick = false;
+      if (fromUid !== null) {
+        for (let i = 0; i < scanCount; i += 1) {
+          if (readEventTypeAt(events, i, preReadEvTypes) !== 'unit_fainted') {
+            continue;
+          }
+          const ev = readEventRefAtSafe(events, i);
+          if (
+            isNonArrayObjectSafe(ev) &&
+            readPropSafe(ev, 'side') === 'player' &&
+            readPropSafe(ev, 'uid') === fromUid
+          ) {
+            faintedThisTick = true;
+            break;
+          }
+        }
+      }
       if (!faintedThisTick) {
         return safeTurn;
       }
@@ -15406,14 +15559,23 @@ function formatPactFailEnrageDetail(enemyEnrageStacks: number | undefined): stri
 }
 
 function projectSingleSimBattleEvent(
-  ev: SimEvent,
+  rawEvent: SimEvent,
   id: string,
   safeParty: readonly CreatureInstance[],
   turnField: { readonly turn?: number },
   enemyEnrageStacks?: number,
+  preReadEvType?: string,
 ): BattleEventView | null {
-  switch (ev.type) {
+  if (!isNonArrayObjectSafe(rawEvent)) {
+    return null;
+  }
+  const evType = preReadEvType !== undefined ? preReadEvType : readPropSafe(rawEvent, 'type');
+  if (typeof evType !== 'string') {
+    return null;
+  }
+  switch (evType as SimEvent['type']) {
     case 'attack_resolved': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'attack_resolved' }>;
       const totalImpact = ev.damage + ev.blockedByShield;
       const isEchoDischarge = ev.skillId === 'echo_discharge';
       if (isEchoDischarge) {
@@ -15452,7 +15614,8 @@ function projectSingleSimBattleEvent(
         ...turnField,
       };
     }
-    case 'heal_resolved':
+    case 'heal_resolved': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'heal_resolved' }>;
       return {
         id,
         kind: 'heal',
@@ -15463,7 +15626,9 @@ function projectSingleSimBattleEvent(
         label: `+${ev.amount}`,
         ...turnField,
       };
-    case 'attack_missed':
+    }
+    case 'attack_missed': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'attack_missed' }>;
       return {
         id,
         kind: 'miss',
@@ -15474,7 +15639,9 @@ function projectSingleSimBattleEvent(
         label: '闪避',
         ...turnField,
       };
-    case 'shield_broken':
+    }
+    case 'shield_broken': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'shield_broken' }>;
       return {
         id,
         kind: 'shield_break',
@@ -15485,7 +15652,9 @@ function projectSingleSimBattleEvent(
         label: '破盾',
         ...turnField,
       };
-    case 'weakness_applied':
+    }
+    case 'weakness_applied': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'weakness_applied' }>;
       return {
         id,
         kind: 'weakness_add',
@@ -15496,7 +15665,9 @@ function projectSingleSimBattleEvent(
         label: `虚弱 +${ev.stacks}`,
         ...turnField,
       };
+    }
     case 'status_applied': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'status_applied' }>;
       if (ev.statusId === 'pending_echo') {
         return null;
       }
@@ -15513,6 +15684,7 @@ function projectSingleSimBattleEvent(
       };
     }
     case 'status_damage': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'status_damage' }>;
       const safeDamage = safeNonNegInt(ev.damage, 0);
       const safeBlocked = safeNonNegInt(ev.blockedByShield, 0);
       const totalTick = safeDamage + safeBlocked;
@@ -15555,6 +15727,7 @@ function projectSingleSimBattleEvent(
       return null;
     }
     case 'active_switched': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'active_switched' }>;
       const fromMember = safeParty[ev.fromIndex];
       const toMember = safeParty[ev.toIndex];
       const fromUid = isRecord(fromMember) && typeof fromMember.uid === 'string' ? fromMember.uid : null;
@@ -15570,7 +15743,8 @@ function projectSingleSimBattleEvent(
         ...turnField,
       };
     }
-    case 'pact_attempted':
+    case 'pact_attempted': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'pact_attempted' }>;
       return {
         id,
         kind: 'bind_attempt',
@@ -15581,7 +15755,9 @@ function projectSingleSimBattleEvent(
         label: '结契',
         ...turnField,
       };
+    }
     case 'pact_resolved': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'pact_resolved' }>;
       const succeeded = ev.succeeded === true;
       const enraged = ev.enraged === true;
       const pct = clampPactDisplayPct(ev.chanceBp);
@@ -15600,6 +15776,7 @@ function projectSingleSimBattleEvent(
       };
     }
     case 'unit_fainted': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'unit_fainted' }>;
       const targetUid = normalizeOptionalUnitId(ev.uid);
       return {
         id,
@@ -15612,7 +15789,8 @@ function projectSingleSimBattleEvent(
         ...turnField,
       };
     }
-    case 'boss_appeared':
+    case 'boss_appeared': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'boss_appeared' }>;
       return {
         id,
         kind: 'boss_intro',
@@ -15623,19 +15801,29 @@ function projectSingleSimBattleEvent(
         label: `第 ${ev.floor} 层 · 镇庭首领`,
         ...turnField,
       };
+    }
     default:
       return null;
   }
 }
 
 function projectSingleBossMilestoneLogEvent(
-  ev: SimEvent,
+  rawEvent: SimEvent,
   id: string,
   turnField: { readonly turn?: number },
   index: ContentIndex,
+  preReadEvType?: string,
 ): BattleEventView | null {
-  switch (ev.type) {
+  if (!isNonArrayObjectSafe(rawEvent)) {
+    return null;
+  }
+  const evType = preReadEvType !== undefined ? preReadEvType : readPropSafe(rawEvent, 'type');
+  if (typeof evType !== 'string') {
+    return null;
+  }
+  switch (evType as SimEvent['type']) {
     case 'boss_charge_interrupted': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }>;
       const reasonLabel = formatBossInterruptReasonLabel(ev.reason);
       const safeSelfDamage = safeNonNegInt(ev.selfDamage, 0);
       const details: string[] = [reasonLabel];
@@ -15654,6 +15842,7 @@ function projectSingleBossMilestoneLogEvent(
       };
     }
     case 'boss_phase_changed': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'boss_phase_changed' }>;
       const safeToPhase = Math.max(2, safeNonNegInt(ev.toPhase, 2));
       const phaseLabel =
         safeToPhase === 3 ? '三阶' : safeToPhase === 2 ? '二阶' : `第 ${safeToPhase} 阶`;
@@ -15694,6 +15883,7 @@ function projectSingleBossMilestoneLogEvent(
       };
     }
     case 'boss_charge_started': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'boss_charge_started' }>;
       const rem = Math.max(1, safeNonNegInt(ev.remainingTurns, 1));
       const safeShield = safeNonNegInt(ev.shieldGained, 0);
       const shieldPart = safeShield > 0 ? ` · 护盾 +${safeShield}` : '';
@@ -15709,6 +15899,7 @@ function projectSingleBossMilestoneLogEvent(
       };
     }
     case 'boss_summoned': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'boss_summoned' }>;
       const speciesName = resolveNameWithIndex(ev.speciesId, index);
       return {
         id,
@@ -15722,6 +15913,7 @@ function projectSingleBossMilestoneLogEvent(
       };
     }
     case 'boss_element_shifted': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'boss_element_shifted' }>;
       const elLabel = getElementLabelSafe(ev.toElement) ?? '未知';
       return {
         id,
@@ -15735,6 +15927,7 @@ function projectSingleBossMilestoneLogEvent(
       };
     }
     case 'boss_ultimate_unleashed': {
+      const ev = rawEvent as Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }>;
       const safePhase: 1 | 2 | 3 | undefined =
         ev.phase === 1 || ev.phase === 2 || ev.phase === 3 ? ev.phase : undefined;
       const ultName =
@@ -15765,82 +15958,125 @@ export function projectSimBattleEvents(
   battleTurn?: number,
   enemyEnrageStacks?: number,
 ): readonly BattleEventView[] {
-  if (!Array.isArray(events)) {
-    return [];
-  }
-  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
-  const eventTurn = resolveBattleEventTurn(events, battleTurn, safeParty);
-  const turnField: { readonly turn?: number } =
-    eventTurn !== undefined ? { turn: eventTurn } : {};
-  const out: BattleEventView[] = [];
-  for (let i = 0; i < events.length; i++) {
-    const ev = events[i];
-    if (!isRecord(ev)) continue;
-    const projected = projectSingleSimBattleEvent(
-      ev,
-      `sim_${tick}_${i}`,
-      safeParty,
-      turnField,
-      enemyEnrageStacks,
-    );
-    if (projected !== null) {
-      out.push(projected);
+  const snap = acquireBoundedLastEventsSnapshotFromRaw(events);
+  try {
+    if (snap.scanCount === 0) {
+      return [];
     }
+    const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
+    const eventTurn = resolveBattleEventTurn(
+      snap.events,
+      battleTurn,
+      safeParty,
+      snap.evTypes,
+      snap.scanCount,
+    );
+    const turnField: { readonly turn?: number } =
+      eventTurn !== undefined ? { turn: eventTurn } : {};
+    const out: BattleEventView[] = [];
+    for (let i = 0; i < snap.scanCount; i += 1) {
+      const evType = snap.evTypes[i];
+      const ev = snap.events[i];
+      if (evType === undefined || ev === undefined) continue;
+      let projected: BattleEventView | null;
+      try {
+        projected = projectSingleSimBattleEvent(
+          ev,
+          `sim_${tick}_${i}`,
+          safeParty,
+          turnField,
+          enemyEnrageStacks,
+          evType,
+        );
+      } catch {
+        continue;
+      }
+      if (projected !== null) {
+        out.push(projected);
+      }
+    }
+    return out;
+  } finally {
+    releaseBoundedLastEventsSnapshot(snap);
   }
-  return out;
 }
 
 function projectSimBattleAndCombatLogEvents(
-  events: readonly SimEvent[],
+  events: readonly (SimEvent | undefined)[],
   tick: number,
   partyMembers: readonly CreatureInstance[],
   battleTurn: number | undefined,
   index: ContentIndex,
   enemyEnrageStacks?: number,
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): {
   readonly recentEvents: readonly BattleEventView[];
   readonly combatLogEvents?: readonly BattleEventView[];
 } {
-  if (!Array.isArray(events)) {
-    return { recentEvents: [] };
-  }
-  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
-  const eventTurn = resolveBattleEventTurn(events, battleTurn, safeParty);
-  const turnField: { readonly turn?: number } =
-    eventTurn !== undefined ? { turn: eventTurn } : {};
-  const recentEvents: BattleEventView[] = [];
-  let combatLogEvents: BattleEventView[] | undefined;
-  for (let i = 0; i < events.length; i++) {
-    const ev = events[i];
-    if (!isRecord(ev)) continue;
-    const id = `sim_${tick}_${i}`;
-    const standardEv = projectSingleSimBattleEvent(
-      ev,
-      id,
-      safeParty,
-      turnField,
-      enemyEnrageStacks,
-    );
-    if (standardEv !== null) {
-      recentEvents.push(standardEv);
-      if (combatLogEvents !== undefined) {
-        combatLogEvents.push(standardEv);
-      }
-      continue;
+  const needsLocalSnap = preReadEvTypes === undefined || preReadScanCount === undefined;
+  const localSnap = needsLocalSnap ? acquireBoundedLastEventsSnapshotFromRaw(events) : null;
+  try {
+    const evList = localSnap !== null ? localSnap.events : events;
+    const evTypes = localSnap !== null ? localSnap.evTypes : preReadEvTypes!;
+    const scanCount = localSnap !== null ? localSnap.scanCount : preReadScanCount!;
+    if (scanCount === 0) {
+      return { recentEvents: [] };
     }
-    if (BOSS_MILESTONE_EVENT_TYPES.has(ev.type)) {
-      const bossMilestoneEv = projectSingleBossMilestoneLogEvent(ev, id, turnField, index);
-      if (bossMilestoneEv !== null) {
-        if (combatLogEvents === undefined) {
-          combatLogEvents = recentEvents.slice();
+    const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
+    const eventTurn = resolveBattleEventTurn(evList, battleTurn, safeParty, evTypes, scanCount);
+    const turnField: { readonly turn?: number } =
+      eventTurn !== undefined ? { turn: eventTurn } : {};
+    const recentEvents: BattleEventView[] = [];
+    let combatLogEvents: BattleEventView[] | undefined;
+    for (let i = 0; i < scanCount; i += 1) {
+      const evType = evTypes[i];
+      const ev = evList[i];
+      if (evType === undefined || ev === undefined) continue;
+      const id = `sim_${tick}_${i}`;
+      let standardEv: BattleEventView | null;
+      try {
+        standardEv = projectSingleSimBattleEvent(
+          ev,
+          id,
+          safeParty,
+          turnField,
+          enemyEnrageStacks,
+          evType,
+        );
+      } catch {
+        continue;
+      }
+      if (standardEv !== null) {
+        recentEvents.push(standardEv);
+        if (combatLogEvents !== undefined) {
+          combatLogEvents.push(standardEv);
         }
-        combatLogEvents.push(bossMilestoneEv);
+        continue;
+      }
+      if (BOSS_MILESTONE_EVENT_TYPES.has(evType)) {
+        let bossMilestoneEv: BattleEventView | null;
+        try {
+          bossMilestoneEv = projectSingleBossMilestoneLogEvent(ev, id, turnField, index, evType);
+        } catch {
+          continue;
+        }
+        if (bossMilestoneEv !== null) {
+          if (combatLogEvents === undefined) {
+            combatLogEvents = recentEvents.slice();
+          }
+          combatLogEvents.push(bossMilestoneEv);
+        }
       }
     }
+    return combatLogEvents !== undefined
+      ? { recentEvents, combatLogEvents }
+      : { recentEvents };
+  } finally {
+    if (localSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localSnap);
+    }
   }
-  return combatLogEvents !== undefined
-    ? { recentEvents, combatLogEvents }
-    : { recentEvents };
 }
 
 export function projectSimCombatLogEvents(
@@ -15851,35 +16087,58 @@ export function projectSimCombatLogEvents(
   index: ContentIndex,
   enemyEnrageStacks?: number,
 ): readonly BattleEventView[] {
-  if (!Array.isArray(events)) {
-    return [];
-  }
-  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
-  const eventTurn = resolveBattleEventTurn(events, battleTurn, safeParty);
-  const turnField: { readonly turn?: number } =
-    eventTurn !== undefined ? { turn: eventTurn } : {};
-  const out: BattleEventView[] = [];
-  for (let i = 0; i < events.length; i++) {
-    const ev = events[i];
-    if (!isRecord(ev)) continue;
-    const id = `sim_${tick}_${i}`;
-    const standardEv = projectSingleSimBattleEvent(
-      ev,
-      id,
+  const snap = acquireBoundedLastEventsSnapshotFromRaw(events);
+  try {
+    if (snap.scanCount === 0) {
+      return [];
+    }
+    const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
+    const eventTurn = resolveBattleEventTurn(
+      snap.events,
+      battleTurn,
       safeParty,
-      turnField,
-      enemyEnrageStacks,
+      snap.evTypes,
+      snap.scanCount,
     );
-    if (standardEv !== null) {
-      out.push(standardEv);
-      continue;
+    const turnField: { readonly turn?: number } =
+      eventTurn !== undefined ? { turn: eventTurn } : {};
+    const out: BattleEventView[] = [];
+    for (let i = 0; i < snap.scanCount; i += 1) {
+      const evType = snap.evTypes[i];
+      const ev = snap.events[i];
+      if (evType === undefined || ev === undefined) continue;
+      const id = `sim_${tick}_${i}`;
+      let standardEv: BattleEventView | null;
+      try {
+        standardEv = projectSingleSimBattleEvent(
+          ev,
+          id,
+          safeParty,
+          turnField,
+          enemyEnrageStacks,
+          evType,
+        );
+      } catch {
+        continue;
+      }
+      if (standardEv !== null) {
+        out.push(standardEv);
+        continue;
+      }
+      let bossMilestoneEv: BattleEventView | null;
+      try {
+        bossMilestoneEv = projectSingleBossMilestoneLogEvent(ev, id, turnField, index, evType);
+      } catch {
+        continue;
+      }
+      if (bossMilestoneEv !== null) {
+        out.push(bossMilestoneEv);
+      }
     }
-    const bossMilestoneEv = projectSingleBossMilestoneLogEvent(ev, id, turnField, index);
-    if (bossMilestoneEv !== null) {
-      out.push(bossMilestoneEv);
-    }
+    return out;
+  } finally {
+    releaseBoundedLastEventsSnapshot(snap);
   }
-  return out;
 }
 
 function isFinitePoint(p: unknown): p is { readonly x: number; readonly y: number } {
@@ -16199,90 +16458,136 @@ export function formatSecretRoomWhisperFromEvents(
   tick?: number,
   resolveRelicName: (relicId: string) => string = (id) => id,
 ): string | null {
-  if (!Array.isArray(events) || events.length === 0) {
-    return null;
-  }
-  const prefix =
-    typeof tick === 'number' && Number.isFinite(tick) && tick > 0 ? `#${Math.floor(tick)} ` : '';
-  let claimedEv: Extract<SimEvent, { readonly type: 'secret_room_claimed' }> | null = null;
-  let revealedEv: Extract<SimEvent, { readonly type: 'secret_room_revealed' }> | null = null;
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const ev = events[i];
-    if (!isRecord(ev)) continue;
-    if (ev.type === 'secret_room_claimed' && claimedEv === null) {
-      claimedEv = ev as Extract<SimEvent, { readonly type: 'secret_room_claimed' }>;
-      break;
+  const snap = acquireBoundedLastEventsSnapshotFromRaw(events);
+  try {
+    if (snap.scanCount === 0) {
+      return null;
     }
-    if (ev.type === 'secret_room_revealed' && revealedEv === null) {
-      revealedEv = ev as Extract<SimEvent, { readonly type: 'secret_room_revealed' }>;
+    const prefix =
+      typeof tick === 'number' && Number.isFinite(tick) && tick > 0 ? `#${Math.floor(tick)} ` : '';
+    let claimedEv: Extract<SimEvent, { readonly type: 'secret_room_claimed' }> | null = null;
+    let revealedEv: Extract<SimEvent, { readonly type: 'secret_room_revealed' }> | null = null;
+    for (let i = snap.scanCount - 1; i >= 0; i -= 1) {
+      const evType = snap.evTypes[i];
+      const ev = snap.events[i];
+      if (evType === undefined || ev === undefined) continue;
+      if (evType === 'secret_room_claimed' && claimedEv === null) {
+        claimedEv = ev as Extract<SimEvent, { readonly type: 'secret_room_claimed' }>;
+        break;
+      }
+      if (evType === 'secret_room_revealed' && revealedEv === null) {
+        revealedEv = ev as Extract<SimEvent, { readonly type: 'secret_room_revealed' }>;
+      }
     }
+    const target = claimedEv ?? revealedEv;
+    if (target === null) {
+      return null;
+    }
+    return formatSecretRoomEventWhisper(target, prefix, resolveRelicName);
+  } finally {
+    releaseBoundedLastEventsSnapshot(snap);
   }
-  const target = claimedEv ?? revealedEv;
-  if (target === null) {
-    return null;
-  }
-  return formatSecretRoomEventWhisper(target, prefix, resolveRelicName);
 }
 
 function summarizeFloorDescentRecovery(
   state: RunState,
   descendEvent: Extract<SimEvent, { readonly type: 'floor_descended' }>,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
+  eventIndex?: number,
 ): { readonly revivedCount: number; readonly healedCount: number } {
-  const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
   const safeMembers =
     isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-  if (lastEvents.length === 0 || safeMembers.length === 0) {
+  if (safeMembers.length === 0) {
     return { revivedCount: 0, healedCount: 0 };
   }
-  const partyUids = new Set<string>();
-  for (let i = 0; i < safeMembers.length; i += 1) {
-    const member = safeMembers[i];
-    if (isRecord(member) && typeof member.uid === 'string' && member.uid.length > 0) {
-      partyUids.add(member.uid);
+  const hasPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localSnap = hasPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  try {
+    const lastEvents = localSnap !== null ? localSnap.events : preReadLastEvents!;
+    const evTypes = localSnap !== null ? localSnap.evTypes : preReadEvTypes!;
+    const scanCount = localSnap !== null ? localSnap.scanCount : preReadScanCount!;
+    if (scanCount === 0) {
+      return { revivedCount: 0, healedCount: 0 };
     }
-  }
-  if (partyUids.size === 0) {
-    return { revivedCount: 0, healedCount: 0 };
-  }
-  const descendIndex = lastEvents.lastIndexOf(descendEvent);
-  const endIndex = descendIndex >= 0 ? descendIndex : lastEvents.length;
-  const revivedUids = new Set<string>();
-  const healedUids = new Set<string>();
-  for (let i = endIndex - 1; i >= 0; i -= 1) {
-    const item = lastEvents[i];
-    if (!isRecord(item)) {
-      continue;
+    const partyUids = new Set<string>();
+    for (let i = 0; i < safeMembers.length; i += 1) {
+      const member = safeMembers[i];
+      if (isRecord(member) && typeof member.uid === 'string' && member.uid.length > 0) {
+        partyUids.add(member.uid);
+      }
     }
-    if (item.type !== 'heal_resolved') {
-      break;
+    if (partyUids.size === 0) {
+      return { revivedCount: 0, healedCount: 0 };
     }
-    const targetUid = item.targetUid;
-    if (typeof targetUid !== 'string' || !partyUids.has(targetUid)) {
-      continue;
-    }
-    const amount = item.amount;
-    const resultingHp = item.resultingHp;
+    let descendIndex = -1;
     if (
-      typeof amount !== 'number' ||
-      !Number.isFinite(amount) ||
-      amount <= 0 ||
-      typeof resultingHp !== 'number' ||
-      !Number.isFinite(resultingHp) ||
-      resultingHp <= 0
+      typeof eventIndex === 'number' &&
+      Number.isInteger(eventIndex) &&
+      eventIndex >= 0 &&
+      eventIndex < scanCount &&
+      lastEvents[eventIndex] === descendEvent
     ) {
-      continue;
+      descendIndex = eventIndex;
+    } else {
+      for (let i = scanCount - 1; i >= 0; i -= 1) {
+        if (lastEvents[i] === descendEvent) {
+          descendIndex = i;
+          break;
+        }
+      }
     }
-    if (resultingHp === amount) {
-      revivedUids.add(targetUid);
-      healedUids.delete(targetUid);
-    } else if (resultingHp > amount && !revivedUids.has(targetUid)) {
-      healedUids.add(targetUid);
+    const endIndex = descendIndex >= 0 ? descendIndex : scanCount;
+    const revivedUids = new Set<string>();
+    const healedUids = new Set<string>();
+    for (let i = endIndex - 1; i >= 0; i -= 1) {
+      const item = lastEvents[i];
+      if (item === undefined || !isNonArrayObjectSafe(item)) {
+        continue;
+      }
+      if (evTypes[i] !== 'heal_resolved') {
+        break;
+      }
+      const targetUid = readPropSafe(item, 'targetUid');
+      if (typeof targetUid !== 'string' || !partyUids.has(targetUid)) {
+        continue;
+      }
+      const amount = readPropSafe(item, 'amount');
+      const resultingHp = readPropSafe(item, 'resultingHp');
+      if (
+        typeof amount !== 'number' ||
+        !Number.isFinite(amount) ||
+        amount <= 0 ||
+        typeof resultingHp !== 'number' ||
+        !Number.isFinite(resultingHp) ||
+        resultingHp <= 0
+      ) {
+        continue;
+      }
+      if (resultingHp === amount) {
+        revivedUids.add(targetUid);
+        healedUids.delete(targetUid);
+      } else if (resultingHp > amount && !revivedUids.has(targetUid)) {
+        healedUids.add(targetUid);
+      }
+    }
+    return {
+      revivedCount: revivedUids.size,
+      healedCount: healedUids.size,
+    };
+  } finally {
+    if (localSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localSnap);
     }
   }
-  return {
-    revivedCount: revivedUids.size,
-    healedCount: healedUids.size,
-  };
 }
 
 const UNSAFE_WHISPER_ID_KEYS: ReadonlySet<string> = new Set([
@@ -16577,9 +16882,34 @@ function pickPrimaryEncounterMoveCandidate(
 const MAX_LAST_EVENTS_SCAN = 256;
 const SCRATCH_LAST_EVENT_TYPES_CAPACITY = 64;
 const SCRATCH_LAST_EVENT_TYPES: (string | undefined)[] = [];
+const SCRATCH_LAST_EVENTS: (SimEvent | undefined)[] = [];
 let scratchLastEventTypesInUse = false;
 const EMPTY_SIM_EVENTS: readonly SimEvent[] = Object.freeze([]);
 const EMPTY_EVENT_TYPES: readonly (string | undefined)[] = Object.freeze([]);
+
+interface BoundedLastEventsSnapshot {
+  readonly events: readonly (SimEvent | undefined)[];
+  readonly evTypes: readonly (string | undefined)[];
+  readonly scanCount: number;
+  readonly isValidArray: boolean;
+  readonly usingScratch: boolean;
+}
+
+const EMPTY_VALID_EVENTS_SNAPSHOT: BoundedLastEventsSnapshot = Object.freeze({
+  events: EMPTY_SIM_EVENTS,
+  evTypes: EMPTY_EVENT_TYPES,
+  scanCount: 0,
+  isValidArray: true,
+  usingScratch: false,
+});
+
+const EMPTY_INVALID_EVENTS_SNAPSHOT: BoundedLastEventsSnapshot = Object.freeze({
+  events: EMPTY_SIM_EVENTS,
+  evTypes: EMPTY_EVENT_TYPES,
+  scanCount: 0,
+  isValidArray: false,
+  usingScratch: false,
+});
 
 function isSafeArray(value: unknown): value is readonly unknown[] {
   if (typeof value !== 'object' || value === null) {
@@ -16608,44 +16938,119 @@ function resolveBoundedEventScanCount(raw: unknown): number {
   return len < MAX_LAST_EVENTS_SCAN ? len : MAX_LAST_EVENTS_SCAN;
 }
 
-function snapshotEventTypes(
-  lastEvents: readonly SimEvent[],
-  out: (string | undefined)[],
+function readEventRefAtSafe(
+  lastEvents: readonly (SimEvent | undefined)[],
+  index: number,
+): SimEvent | undefined {
+  let ev: unknown;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(lastEvents, index)) {
+      return undefined;
+    }
+    ev = lastEvents[index];
+  } catch {
+    return undefined;
+  }
+  return isNonArrayObjectSafe(ev) ? (ev as unknown as SimEvent) : undefined;
+}
+
+function snapshotEventTypesAndRefs(
+  lastEvents: readonly unknown[],
+  outEvents: (SimEvent | undefined)[],
+  outTypes: (string | undefined)[],
   scanCount: number,
 ): void {
-  out.length = scanCount;
+  outEvents.length = scanCount;
+  outTypes.length = scanCount;
   for (let i = 0; i < scanCount; i += 1) {
     let ev: unknown;
     try {
+      if (!Object.prototype.hasOwnProperty.call(lastEvents, i)) {
+        outEvents[i] = undefined;
+        outTypes[i] = undefined;
+        continue;
+      }
       ev = lastEvents[i];
     } catch {
-      out[i] = undefined;
+      outEvents[i] = undefined;
+      outTypes[i] = undefined;
       continue;
     }
     if (!isNonArrayObjectSafe(ev)) {
-      out[i] = undefined;
+      outEvents[i] = undefined;
+      outTypes[i] = undefined;
       continue;
     }
     const rawType = readPropSafe(ev, 'type');
-    out[i] = typeof rawType === 'string' ? rawType : undefined;
+    outEvents[i] = ev as unknown as SimEvent;
+    outTypes[i] = typeof rawType === 'string' ? rawType : undefined;
+  }
+}
+
+function acquireBoundedLastEventsSnapshotFromRaw(raw: unknown): BoundedLastEventsSnapshot {
+  if (raw === SAFE_PROP_READ_FAILED || !isSafeArray(raw)) {
+    return EMPTY_INVALID_EVENTS_SNAPSHOT;
+  }
+  const scanCount = resolveBoundedEventScanCount(raw);
+  if (scanCount === 0) {
+    return EMPTY_VALID_EVENTS_SNAPSHOT;
+  }
+  const usingScratch =
+    !scratchLastEventTypesInUse && scanCount <= SCRATCH_LAST_EVENT_TYPES_CAPACITY;
+  let evBuf: (SimEvent | undefined)[];
+  let typeBuf: (string | undefined)[];
+  if (usingScratch) {
+    scratchLastEventTypesInUse = true;
+    evBuf = SCRATCH_LAST_EVENTS;
+    typeBuf = SCRATCH_LAST_EVENT_TYPES;
+  } else {
+    evBuf = new Array<SimEvent | undefined>(scanCount);
+    typeBuf = new Array<string | undefined>(scanCount);
+  }
+  try {
+    snapshotEventTypesAndRefs(raw, evBuf, typeBuf, scanCount);
+  } catch (err) {
+    if (usingScratch) {
+      SCRATCH_LAST_EVENTS.length = 0;
+      SCRATCH_LAST_EVENT_TYPES.length = 0;
+      scratchLastEventTypesInUse = false;
+    }
+    throw err;
+  }
+  return {
+    events: evBuf,
+    evTypes: typeBuf,
+    scanCount,
+    isValidArray: true,
+    usingScratch,
+  };
+}
+
+function acquireBoundedLastEventsSnapshotFromState(state: RunState): BoundedLastEventsSnapshot {
+  if (!isNonArrayObjectSafe(state)) {
+    return EMPTY_INVALID_EVENTS_SNAPSHOT;
+  }
+  return acquireBoundedLastEventsSnapshotFromRaw(readPropSafe(state, 'lastEvents'));
+}
+
+function releaseBoundedLastEventsSnapshot(snap: BoundedLastEventsSnapshot): void {
+  if (snap.usingScratch) {
+    SCRATCH_LAST_EVENTS.length = 0;
+    SCRATCH_LAST_EVENT_TYPES.length = 0;
+    scratchLastEventTypesInUse = false;
   }
 }
 
 function readEventTypeAt(
-  lastEvents: readonly SimEvent[],
+  lastEvents: readonly (SimEvent | undefined)[],
   index: number,
   preReadEvTypes?: readonly (string | undefined)[],
 ): string | undefined {
   if (preReadEvTypes !== undefined) {
     return index >= 0 && index < preReadEvTypes.length ? preReadEvTypes[index] : undefined;
   }
-  let ev: unknown;
-  try {
-    ev = lastEvents[index];
-  } catch {
-    return undefined;
-  }
-  if (!isNonArrayObjectSafe(ev)) {
+  const ev = readEventRefAtSafe(lastEvents, index);
+  if (ev === undefined) {
     return undefined;
   }
   const rawType = readPropSafe(ev, 'type');
@@ -16653,7 +17058,7 @@ function readEventTypeAt(
 }
 
 function formatCollapsedEncounterMovesWhisper(
-  lastEvents: readonly SimEvent[],
+  lastEvents: readonly (SimEvent | undefined)[],
   state: RunState,
   index: ContentIndex,
   prefix: string,
@@ -16787,7 +17192,7 @@ interface PlayerFaintedEntry {
 }
 
 function collectPlayerFaintedEntries(
-  lastEvents: readonly SimEvent[],
+  lastEvents: readonly (SimEvent | undefined)[],
   startIndexExclusive = -1,
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
@@ -16859,12 +17264,13 @@ function formatPartyFaintedSubject(
 }
 
 function resolveAllyFaintLethalCause(
-  lastEvents: readonly SimEvent[],
+  lastEvents: readonly (SimEvent | undefined)[],
   faintIdx: number,
   allyUid: string | null,
   state: RunState,
   index: ContentIndex,
   includeDamage: boolean,
+  preReadEvTypes?: readonly (string | undefined)[],
 ): string | null {
   if (allyUid === null || faintIdx <= 0) {
     return null;
@@ -16873,30 +17279,37 @@ function resolveAllyFaintLethalCause(
     isRecord(state.battle) && isRecord(state.battle.bossState) ? state.battle.bossState : undefined;
   const battleBossUid = resolveBossUid(battleBossState);
   for (let j = faintIdx - 1; j >= 0; j -= 1) {
-    const prev = lastEvents[j];
-    if (!isRecord(prev)) {
+    const prevType = readEventTypeAt(lastEvents, j, preReadEvTypes);
+    if (prevType !== 'attack_resolved' && prevType !== 'status_damage') {
       continue;
     }
-    if (
-      prev.type === 'attack_resolved' &&
-      isNonEmptyUid(prev.targetUid) &&
-      prev.targetUid === allyUid
-    ) {
-      if (typeof prev.damage !== 'number' || !Number.isFinite(prev.damage)) {
+    const prev = readEventRefAtSafe(lastEvents, j);
+    if (prev === undefined) {
+      continue;
+    }
+    const prevTargetUid = readPropSafe(prev, 'targetUid');
+    if (!isNonEmptyUid(prevTargetUid) || prevTargetUid !== allyUid) {
+      continue;
+    }
+    if (prevType === 'attack_resolved') {
+      const prevDamage = readPropSafe(prev, 'damage');
+      if (typeof prevDamage !== 'number' || !Number.isFinite(prevDamage)) {
         return null;
       }
-      const safeDmg = safeNonNegInt(prev.damage, 0);
+      const safeDmg = safeNonNegInt(prevDamage, 0);
       if (safeDmg <= 0) {
         continue;
       }
+      const prevActorUid = readPropSafe(prev, 'actorUid');
       const bossPhase: 1 | 2 | 3 | undefined =
         battleBossState !== undefined &&
         battleBossUid !== null &&
-        isNonEmptyUid(prev.actorUid) &&
-        prev.actorUid === battleBossUid
+        isNonEmptyUid(prevActorUid) &&
+        prevActorUid === battleBossUid
           ? sanitizeBossPhase(battleBossState.phase)
           : undefined;
-      const rawSkillId = typeof prev.skillId === 'string' ? prev.skillId.trim() : '';
+      const prevSkillId = readPropSafe(prev, 'skillId');
+      const rawSkillId = typeof prevSkillId === 'string' ? prevSkillId.trim() : '';
       if (rawSkillId.length === 0 || isUnsafeWhisperIdKey(rawSkillId)) {
         return null;
       }
@@ -16908,22 +17321,20 @@ function resolveAllyFaintLethalCause(
       }
       return includeDamage ? `遭「${skillName}」${safeDmg} 伤` : `遭「${skillName}」`;
     }
-    if (
-      prev.type === 'status_damage' &&
-      isNonEmptyUid(prev.targetUid) &&
-      prev.targetUid === allyUid
-    ) {
-      if (typeof prev.damage !== 'number' || !Number.isFinite(prev.damage)) {
+    if (prevType === 'status_damage') {
+      const prevDamage = readPropSafe(prev, 'damage');
+      if (typeof prevDamage !== 'number' || !Number.isFinite(prevDamage)) {
         return null;
       }
-      const safeDmg = safeNonNegInt(prev.damage, 0);
+      const safeDmg = safeNonNegInt(prevDamage, 0);
       if (safeDmg <= 0) {
         continue;
       }
-      if (prev.statusId === 'corrode') {
+      const prevStatusId = readPropSafe(prev, 'statusId');
+      if (prevStatusId === 'corrode') {
         return includeDamage ? `遭蚀渊侵蚀 ${safeDmg} 伤` : '遭蚀渊侵蚀';
       }
-      if (prev.statusId === 'ember_recoil') {
+      if (prevStatusId === 'ember_recoil') {
         return includeDamage ? `遭残薪燃血 ${safeDmg} 伤` : '遭残薪燃血';
       }
       return null;
@@ -16933,7 +17344,7 @@ function resolveAllyFaintLethalCause(
 }
 
 function formatPartyFaintedWhisper(
-  lastEvents: readonly SimEvent[],
+  lastEvents: readonly (SimEvent | undefined)[],
   state: RunState,
   index: ContentIndex,
   prefix: string,
@@ -16956,6 +17367,7 @@ function formatPartyFaintedWhisper(
     state,
     index,
     entries.length === 1,
+    preReadEvTypes,
   );
   const isWipe = state.phase === 'gameover';
   const tail = isWipe ? '全队力竭' : '力竭退场';
@@ -16970,21 +17382,38 @@ function formatSameTurnAllyKoClause(
   index: ContentIndex,
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
 ): string | null {
-  if (state.phase === 'victory' || !isSafeArray(state.lastEvents)) {
+  if (state.phase === 'victory') {
     return null;
   }
-  const entries = collectPlayerFaintedEntries(
-    state.lastEvents as readonly SimEvent[],
-    -1,
-    preReadEvTypes,
-    preReadScanCount,
-  );
-  if (entries.length === 0) {
-    return null;
+  const hasPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localSnap = hasPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  try {
+    const events = localSnap !== null ? localSnap.events : preReadLastEvents!;
+    const evTypes = localSnap !== null ? localSnap.evTypes : preReadEvTypes!;
+    const scanCount = localSnap !== null ? localSnap.scanCount : preReadScanCount!;
+    if (scanCount === 0) {
+      return null;
+    }
+    const entries = collectPlayerFaintedEntries(events, -1, evTypes, scanCount);
+    if (entries.length === 0) {
+      return null;
+    }
+    const subject = formatPartyFaintedSubject(entries, state, index);
+    return state.phase === 'gameover' ? `${subject} 全队力竭` : `${subject} 力竭退场`;
+  } finally {
+    if (localSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localSnap);
+    }
   }
-  const subject = formatPartyFaintedSubject(entries, state, index);
-  return state.phase === 'gameover' ? `${subject} 全队力竭` : `${subject} 力竭退场`;
 }
 
 function formatBossWhisperTitle(meta: {
@@ -17012,6 +17441,7 @@ function formatWhisperForEvent(
   preReadFloorThemeEnabled?: boolean,
   preReadLastEventTypes?: readonly (string | undefined)[],
   preReadLastEventCount?: number,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
 ): string | null {
   if (!isNonArrayObjectSafe(rawEvent)) {
     return null;
@@ -17028,7 +17458,33 @@ function formatWhisperForEvent(
       preReadFloorThemeEnabled,
     );
   }
+  let localEventsSnap: BoundedLastEventsSnapshot | null = null;
+  const getBoundedEvents = (): {
+    readonly events: readonly (SimEvent | undefined)[];
+    readonly evTypes: readonly (string | undefined)[];
+    readonly scanCount: number;
+  } => {
+    if (
+      preReadLastEvents !== undefined &&
+      preReadLastEventTypes !== undefined &&
+      preReadLastEventCount !== undefined
+    ) {
+      return {
+        events: preReadLastEvents,
+        evTypes: preReadLastEventTypes,
+        scanCount: preReadLastEventCount,
+      };
+    }
+    if (localEventsSnap === null) {
+      localEventsSnap =
+        preReadLastEvents !== undefined
+          ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+          : acquireBoundedLastEventsSnapshotFromState(state);
+    }
+    return localEventsSnap;
+  };
   const { dungeon } = state;
+  try {
   switch (evType as SimEvent['type']) {
     case 'encounter_triggered': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'encounter_triggered' }>;
@@ -17061,11 +17517,13 @@ function formatWhisperForEvent(
           ? sanitizedName
           : '未知异兽';
       const pct = clampPactDisplayPct(ev.chanceBp);
+      const bounded = getBoundedEvents();
       const sameTurnAllyKo = formatSameTurnAllyKoClause(
         state,
         index,
-        preReadLastEventTypes,
-        preReadLastEventCount,
+        bounded.evTypes,
+        bounded.scanCount,
+        bounded.events,
       );
       const koSuffix = sameTurnAllyKo !== null ? ` · ${sameTurnAllyKo}` : '';
       if (ev.succeeded === true) {
@@ -17189,35 +17647,58 @@ function formatWhisperForEvent(
         isRecord(state.battle) && isRecord(state.battle.bossState)
           ? state.battle.bossState
           : undefined;
-      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
-      const evIdx = safeLastEvents.indexOf(ev);
+      const { events: safeLastEvents, evTypes: safeEvTypes, scanCount: safeScanCount } =
+        getBoundedEvents();
+      let evIdx = -1;
+      if (
+        typeof eventIndex === 'number' &&
+        Number.isInteger(eventIndex) &&
+        eventIndex >= 0 &&
+        eventIndex < safeScanCount &&
+        safeLastEvents[eventIndex] === ev
+      ) {
+        evIdx = eventIndex;
+      } else {
+        for (let i = 0; i < safeScanCount; i += 1) {
+          if (safeLastEvents[i] === ev) {
+            evIdx = i;
+            break;
+          }
+        }
+      }
       let phaseBeforeInterrupt: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
       let phaseAfterInterrupt: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
+      let bossDefeatedEv: Extract<SimEvent, { readonly type: 'boss_defeated' }> | undefined;
       let prePhaseCount = 0;
       let chargeStartedSincePrePhase = false;
-      for (let i = 0; i < safeLastEvents.length; i += 1) {
-        const candidate = safeLastEvents[i];
-        if (!isRecord(candidate)) {
+      for (let i = 0; i < safeScanCount; i += 1) {
+        const candType = safeEvTypes[i];
+        if (candType === undefined) {
           continue;
         }
-        if (candidate.type === 'boss_phase_changed') {
+        const candidate = safeLastEvents[i];
+        if (candidate === undefined) {
+          continue;
+        }
+        if (candType === 'boss_phase_changed') {
           if (evIdx >= 0 && i < evIdx) {
-            phaseBeforeInterrupt = candidate;
+            phaseBeforeInterrupt = candidate as Extract<SimEvent, { readonly type: 'boss_phase_changed' }>;
             prePhaseCount += 1;
             chargeStartedSincePrePhase = false;
           } else if (phaseAfterInterrupt === undefined) {
-            phaseAfterInterrupt = candidate;
+            phaseAfterInterrupt = candidate as Extract<SimEvent, { readonly type: 'boss_phase_changed' }>;
           }
-        } else if (candidate.type === 'boss_charge_started' && evIdx >= 0 && i < evIdx && prePhaseCount > 0) {
+        } else if (candType === 'boss_charge_started' && evIdx >= 0 && i < evIdx && prePhaseCount > 0) {
           chargeStartedSincePrePhase = true;
+        } else if (candType === 'boss_defeated' && bossDefeatedEv === undefined) {
+          bossDefeatedEv = candidate as Extract<SimEvent, { readonly type: 'boss_defeated' }>;
         }
       }
       const phaseChangedEv = phaseBeforeInterrupt ?? phaseAfterInterrupt;
-      const bossDefeatedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_defeated');
       const archId =
         bossState?.archetypeId ??
         phaseChangedEv?.archetypeId ??
-        (bossDefeatedEv?.type === 'boss_defeated' ? bossDefeatedEv.archetypeId : undefined) ??
+        (bossDefeatedEv !== undefined ? bossDefeatedEv.archetypeId : undefined) ??
         (ev.ultimateId === 'abyss_fume_cataclysm'
           ? 'f5_abyss_fume'
           : ev.ultimateId === 'brazier_cataclysm'
@@ -17234,7 +17715,7 @@ function formatWhisperForEvent(
         ev.phase ??
         (interruptUsePreToPhase ? phaseBeforeInterrupt?.toPhase : phaseBeforeInterrupt?.fromPhase) ??
         phaseAfterInterrupt?.fromPhase ??
-        (bossDefeatedEv?.type === 'boss_defeated' ? bossDefeatedEv.finalPhase : undefined) ??
+        (bossDefeatedEv !== undefined ? bossDefeatedEv.finalPhase : undefined) ??
         bossState?.phase ??
         1;
       const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
@@ -17249,13 +17730,16 @@ function formatWhisperForEvent(
         isRecord(state.battle) && isRecord(state.battle.bossState)
           ? state.battle.bossState
           : undefined;
-      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      const { events: safeLastEvents, evTypes: safeEvTypes, scanCount: safeScanCount } =
+        getBoundedEvents();
       let phaseChangedEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
-      for (let i = safeLastEvents.length - 1; i >= 0; i -= 1) {
-        const candidate = safeLastEvents[i];
-        if (isRecord(candidate) && candidate.type === 'boss_phase_changed') {
-          phaseChangedEv = candidate;
-          break;
+      for (let i = safeScanCount - 1; i >= 0; i -= 1) {
+        if (safeEvTypes[i] === 'boss_phase_changed') {
+          const candidate = safeLastEvents[i];
+          if (candidate !== undefined) {
+            phaseChangedEv = candidate as Extract<SimEvent, { readonly type: 'boss_phase_changed' }>;
+            break;
+          }
         }
       }
       const archId =
@@ -17303,11 +17787,21 @@ function formatWhisperForEvent(
         isRecord(state.battle) && isRecord(state.battle.bossState)
           ? state.battle.bossState
           : undefined;
-      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
-      const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
+      const { events: safeLastEvents, evTypes: safeEvTypes, scanCount: safeScanCount } =
+        getBoundedEvents();
+      let phaseChangedEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
+      for (let i = 0; i < safeScanCount; i += 1) {
+        if (safeEvTypes[i] === 'boss_phase_changed') {
+          const candidate = safeLastEvents[i];
+          if (candidate !== undefined) {
+            phaseChangedEv = candidate as Extract<SimEvent, { readonly type: 'boss_phase_changed' }>;
+            break;
+          }
+        }
+      }
       const shiftArchId =
         bossState?.archetypeId ??
-        (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined);
+        (phaseChangedEv !== undefined ? phaseChangedEv.archetypeId : undefined);
       const bossTitle =
         shiftArchId !== undefined
           ? getBossPresentationMeta(shiftArchId, ev.phase).bossTitle
@@ -17349,15 +17843,23 @@ function formatWhisperForEvent(
         ev.floor >= state.maxFloors;
       if (isClimax) {
         const climaxBanner = ev.outcome === 'pacted' ? '终夜归契 · 破晓归亭' : meta.defeatTitle;
-        const dispersedEv = Array.isArray(state.lastEvents)
-          ? state.lastEvents.find((other) => isRecord(other) && other.type === 'encounters_dispersed')
-          : undefined;
+        const { events: safeLastEvents, evTypes: safeEvTypes, scanCount: safeScanCount } =
+          getBoundedEvents();
+        let dispersedEv: Extract<SimEvent, { readonly type: 'encounters_dispersed' }> | undefined;
+        for (let i = 0; i < safeScanCount; i += 1) {
+          if (safeEvTypes[i] === 'encounters_dispersed') {
+            const other = safeLastEvents[i];
+            if (other !== undefined) {
+              dispersedEv = other as Extract<SimEvent, { readonly type: 'encounters_dispersed' }>;
+              break;
+            }
+          }
+        }
+        const rawDispersedCount =
+          dispersedEv !== undefined ? readPropSafe(dispersedEv, 'count') : undefined;
         const dispersedCount =
-          dispersedEv !== undefined &&
-          isRecord(dispersedEv) &&
-          typeof dispersedEv.count === 'number' &&
-          Number.isFinite(dispersedEv.count)
-            ? Math.max(0, Math.floor(dispersedEv.count))
+          typeof rawDispersedCount === 'number' && Number.isFinite(rawDispersedCount)
+            ? Math.max(0, Math.floor(rawDispersedCount))
             : 0;
         if (dispersedCount > 0) {
           return `${prefix}${climaxBanner}！镇渊既平，余孽尽散 ${dispersedCount} 处，直赴终阶${rewardSuffix}`;
@@ -17368,9 +17870,11 @@ function formatWhisperForEvent(
     }
     case 'encounters_dispersed': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'encounters_dispersed' }>;
-      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
-      if (safeLastEvents.some((other) => isRecord(other) && other.type === 'boss_defeated')) {
-        return null;
+      const { evTypes: safeEvTypes, scanCount: safeScanCount } = getBoundedEvents();
+      for (let i = 0; i < safeScanCount; i += 1) {
+        if (safeEvTypes[i] === 'boss_defeated') {
+          return null;
+        }
       }
       const count =
         typeof ev.count === 'number' && Number.isFinite(ev.count)
@@ -17405,15 +17909,15 @@ function formatWhisperForEvent(
       );
       if (brokenFoe !== undefined) {
         const foeName = resolveNameWithIndex(brokenFoe.speciesId, index);
-        const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+        const bounded = getBoundedEvents();
         if (
           isEotDotThinShieldBreak(
             ev,
             state,
-            safeLastEvents,
+            bounded.events,
             eventIndex,
-            preReadLastEventTypes,
-            preReadLastEventCount,
+            bounded.evTypes,
+            bounded.scanCount,
           )
         ) {
           return `${prefix}敌兽「${foeName}」薄盾蚀碎`;
@@ -17456,41 +17960,61 @@ function formatWhisperForEvent(
     }
     case 'attack_resolved': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'attack_resolved' }>;
-      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
-      const matchingUltEv =
-        safeLastEvents.find(
-          (e): e is Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }> =>
-            isRecord(e) &&
-            e.type === 'boss_ultimate_unleashed' &&
-            e.ultimateId === ev.skillId &&
-            isNonEmptyUid(ev.actorUid) &&
-            isNonEmptyUid(e.bossUid) &&
-            e.bossUid === ev.actorUid,
-        ) ??
-        safeLastEvents.find(
-          (e): e is Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }> =>
-            isRecord(e) && e.type === 'boss_ultimate_unleashed' && e.ultimateId === ev.skillId,
-        );
-      const ultPhase: 1 | 2 | 3 | undefined =
-        matchingUltEv !== undefined
-          ? (matchingUltEv.phase ??
-            (matchingUltEv.ultimateId === 'abyss_fume_cataclysm'
-              ? matchingUltEv.element === 'wood'
-                ? 3
-                : matchingUltEv.element === 'water'
-                  ? 2
-                  : 1
-              : matchingUltEv.ultimateId === 'brazier_cataclysm'
-                ? matchingUltEv.element === 'earth'
-                  ? 3
-                  : matchingUltEv.element === 'fire'
-                    ? 2
-                    : 1
-                : matchingUltEv.ultimateId === 'fume_blight' &&
-                    (matchingUltEv.targetRow === 'all' || matchingUltEv.targetsHit > 1)
-                  ? 2
-                  : undefined))
-          : undefined;
+      const { events: safeLastEvents, evTypes: safeEvTypes, scanCount: safeScanCount } =
+        getBoundedEvents();
+      const evSkillId = readPropSafe(ev, 'skillId');
+      const evActorUid = readPropSafe(ev, 'actorUid');
+      const hasEvActorUid = isNonEmptyUid(evActorUid);
+      let exactUltEv: Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }> | undefined;
+      let fallbackUltEv: Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }> | undefined;
+      for (let i = 0; i < safeScanCount; i += 1) {
+        if (safeEvTypes[i] !== 'boss_ultimate_unleashed') {
+          continue;
+        }
+        const cand = safeLastEvents[i];
+        if (cand === undefined || !isNonArrayObjectSafe(cand)) {
+          continue;
+        }
+        if (readPropSafe(cand, 'ultimateId') !== evSkillId) {
+          continue;
+        }
+        if (fallbackUltEv === undefined) {
+          fallbackUltEv = cand as unknown as Extract<
+            SimEvent,
+            { readonly type: 'boss_ultimate_unleashed' }
+          >;
+        }
+        if (hasEvActorUid) {
+          const candBossUid = readPropSafe(cand, 'bossUid');
+          if (isNonEmptyUid(candBossUid) && candBossUid === evActorUid) {
+            exactUltEv = cand as unknown as Extract<
+              SimEvent,
+              { readonly type: 'boss_ultimate_unleashed' }
+            >;
+            break;
+          }
+        }
+      }
+      const matchingUltEv = exactUltEv ?? fallbackUltEv;
+      let ultPhase: 1 | 2 | 3 | undefined;
+      if (matchingUltEv !== undefined) {
+        const rawUltPhase = readPropSafe(matchingUltEv, 'phase');
+        if (rawUltPhase === 1 || rawUltPhase === 2 || rawUltPhase === 3) {
+          ultPhase = rawUltPhase;
+        } else if (evSkillId === 'abyss_fume_cataclysm') {
+          const ultElem = readPropSafe(matchingUltEv, 'element');
+          ultPhase = ultElem === 'wood' ? 3 : ultElem === 'water' ? 2 : 1;
+        } else if (evSkillId === 'brazier_cataclysm') {
+          const ultElem = readPropSafe(matchingUltEv, 'element');
+          ultPhase = ultElem === 'earth' ? 3 : ultElem === 'fire' ? 2 : 1;
+        } else if (evSkillId === 'fume_blight') {
+          const ultRow = readPropSafe(matchingUltEv, 'targetRow');
+          const ultHits = readPropSafe(matchingUltEv, 'targetsHit');
+          if (ultRow === 'all' || (typeof ultHits === 'number' && ultHits > 1)) {
+            ultPhase = 2;
+          }
+        }
+      }
       const attackBossState =
         isRecord(state.battle) && isRecord(state.battle.bossState)
           ? state.battle.bossState
@@ -17500,20 +18024,29 @@ function formatWhisperForEvent(
         ultPhase ??
         (attackBossState !== undefined &&
         attackBossUid !== null &&
-        isNonEmptyUid(ev.actorUid) &&
-        ev.actorUid === attackBossUid
+        hasEvActorUid &&
+        evActorUid === attackBossUid
           ? sanitizeBossPhase(attackBossState.phase)
           : undefined);
-      const skillName = resolveSkillDisplayName(ev.skillId, index, bossPhase);
+      const skillName = resolveSkillDisplayName(
+        typeof evSkillId === 'string' ? evSkillId : '',
+        index,
+        bossPhase,
+      );
+      const evRelation = readPropSafe(ev, 'relation');
       const relTag =
-        ev.relation === 'advantage' ? '（克制）' : ev.relation === 'disadvantage' ? '（受阻）' : '';
-      if (ev.damage === 0 && ev.blockedByShield > 0) {
-        return `${prefix}${skillName} 削减护盾 ${ev.blockedByShield}${relTag}`;
+        evRelation === 'advantage' ? '（克制）' : evRelation === 'disadvantage' ? '（受阻）' : '';
+      const evDamage = readPropSafe(ev, 'damage');
+      const evBlocked = readPropSafe(ev, 'blockedByShield');
+      const safeEvDamage = typeof evDamage === 'number' ? evDamage : 0;
+      const safeEvBlocked = typeof evBlocked === 'number' ? evBlocked : 0;
+      if (safeEvDamage === 0 && safeEvBlocked > 0) {
+        return `${prefix}${skillName} 削减护盾 ${safeEvBlocked}${relTag}`;
       }
-      if (ev.blockedByShield > 0) {
-        return `${prefix}${skillName} 造成 ${ev.damage} 伤（盾吸收 ${ev.blockedByShield}）${relTag}`;
+      if (safeEvBlocked > 0) {
+        return `${prefix}${skillName} 造成 ${safeEvDamage} 伤（盾吸收 ${safeEvBlocked}）${relTag}`;
       }
-      return `${prefix}${skillName} 造成 ${ev.damage} 伤${relTag}`;
+      return `${prefix}${skillName} 造成 ${safeEvDamage} 伤${relTag}`;
     }
     case 'active_switched': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'active_switched' }>;
@@ -17942,7 +18475,15 @@ function formatWhisperForEvent(
         typeof ev.floor === 'number' && Number.isFinite(ev.floor)
           ? Math.max(1, Math.floor(ev.floor))
           : Math.max(1, safeNonNegInt(state.floor, 1));
-      const { revivedCount, healedCount } = summarizeFloorDescentRecovery(state, ev);
+      const boundedDescent = getBoundedEvents();
+      const { revivedCount, healedCount } = summarizeFloorDescentRecovery(
+        state,
+        ev,
+        boundedDescent.events,
+        boundedDescent.evTypes,
+        boundedDescent.scanCount,
+        eventIndex,
+      );
       const isFinalFloor =
         typeof state.maxFloors === 'number' &&
         Number.isFinite(state.maxFloors) &&
@@ -18109,12 +18650,19 @@ function formatWhisperForEvent(
     default:
       return null;
   }
+  } catch {
+    return null;
+  } finally {
+    if (localEventsSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localEventsSnap);
+    }
+  }
 }
 
 function isShieldBrokenOnFaintedBattleUnit(
   ev: Extract<SimEvent, { readonly type: 'shield_broken' }>,
   state: RunState,
-  lastEvents: readonly SimEvent[],
+  lastEvents: readonly (SimEvent | undefined)[],
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
 ): boolean {
@@ -18163,7 +18711,7 @@ function isShieldBrokenOnFaintedBattleUnit(
 function isEotDotThinShieldBreak(
   ev: Extract<SimEvent, { readonly type: 'shield_broken' }>,
   state: RunState,
-  lastEvents: readonly SimEvent[],
+  lastEvents: readonly (SimEvent | undefined)[],
   eventIndex?: number,
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
@@ -18339,7 +18887,7 @@ function formatLatestWhisper(
   index: ContentIndex,
   partyUnchangedOnPact = false,
   preReadFloorThemeEnabled?: boolean,
-  preReadLastEvents?: readonly SimEvent[],
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
 ): string | null {
@@ -18401,20 +18949,63 @@ function formatLatestWhisper(
     trimmedPendingAltarId.length > 0 &&
     safeAltars.some((a) => isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true) === true
   ) {
-    const lastEvs = Array.isArray(state.lastEvents) ? state.lastEvents : [];
-    const altarRejectedEv = lastEvs.find(
-      (ev) =>
-        isRecord(ev) &&
-        ev.type === 'action_ignored' &&
-        ev.inputType === 'choose_altar' &&
-        (ev.reason === 'insufficient_hp' || ev.reason === 'sight_pact_no_effect'),
-    );
-    if (altarRejectedEv !== undefined) {
-      const rejTick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
-      const rejPrefix = rejTick > 0 ? `#${rejTick} ` : '';
-      const rejLine = formatWhisperForEvent(altarRejectedEv, state, index, rejPrefix);
-      if (rejLine !== null) {
-        return rejLine;
+    const hasAltarPreRead =
+      preReadLastEvents !== undefined &&
+      preReadEvTypes !== undefined &&
+      preReadScanCount !== undefined;
+    const altarLocalSnap = hasAltarPreRead
+      ? null
+      : preReadLastEvents !== undefined
+        ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+        : acquireBoundedLastEventsSnapshotFromState(state);
+    try {
+      const altarEvents = altarLocalSnap !== null ? altarLocalSnap.events : preReadLastEvents!;
+      const altarEvTypes = altarLocalSnap !== null ? altarLocalSnap.evTypes : preReadEvTypes!;
+      const altarScanCount = altarLocalSnap !== null ? altarLocalSnap.scanCount : preReadScanCount!;
+      let altarRejectedEv: SimEvent | undefined;
+      let altarRejectedIdx = -1;
+      for (let i = 0; i < altarScanCount; i += 1) {
+        if (altarEvTypes[i] !== 'action_ignored') {
+          continue;
+        }
+        const cand = altarEvents[i];
+        if (cand === undefined || !isNonArrayObjectSafe(cand)) {
+          continue;
+        }
+        const candInputType = readPropSafe(cand, 'inputType');
+        const candReason = readPropSafe(cand, 'reason');
+        if (
+          candInputType === 'choose_altar' &&
+          (candReason === 'insufficient_hp' || candReason === 'sight_pact_no_effect')
+        ) {
+          altarRejectedEv = cand;
+          altarRejectedIdx = i;
+          break;
+        }
+      }
+      if (altarRejectedEv !== undefined) {
+        const rejTick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
+        const rejPrefix = rejTick > 0 ? `#${rejTick} ` : '';
+        const rejLine = formatWhisperForEvent(
+          altarRejectedEv,
+          state,
+          index,
+          rejPrefix,
+          false,
+          altarRejectedIdx,
+          'action_ignored',
+          preReadFloorThemeEnabled,
+          altarEvTypes,
+          altarScanCount,
+          altarEvents,
+        );
+        if (rejLine !== null) {
+          return rejLine;
+        }
+      }
+    } finally {
+      if (altarLocalSnap !== null) {
+        releaseBoundedLastEventsSnapshot(altarLocalSnap);
       }
     }
     return '血契古坛 · [1]献血立契 / [2]暂离保留';
@@ -18435,40 +19026,26 @@ function formatLatestWhisper(
   ) {
     return '精锐试炼 · [1]迎战试炼 / [2]暂离保留';
   }
-  const lastEvents: readonly SimEvent[] =
-    preReadLastEvents !== undefined
-      ? preReadLastEvents
-      : (() => {
-          const raw = readPropSafe(state, 'lastEvents');
-          return raw !== SAFE_PROP_READ_FAILED && isSafeArray(raw)
-            ? (raw as readonly SimEvent[])
-            : EMPTY_SIM_EVENTS;
-        })();
-  const scanCount =
-    preReadScanCount !== undefined ? preReadScanCount : resolveBoundedEventScanCount(lastEvents);
-  if (scanCount === 0) {
-    return null;
-  }
-  const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
-  const prefix = tick > 0 ? `#${tick} ` : '';
-  const needsLocalSnapshot = preReadEvTypes === undefined;
-  const usingScratch =
-    needsLocalSnapshot &&
-    !scratchLastEventTypesInUse &&
-    scanCount <= SCRATCH_LAST_EVENT_TYPES_CAPACITY;
-  const localEvTypes: (string | undefined)[] | undefined = needsLocalSnapshot
-    ? usingScratch
-      ? SCRATCH_LAST_EVENT_TYPES
-      : new Array<string | undefined>(scanCount)
-    : undefined;
-  if (usingScratch) {
-    scratchLastEventTypesInUse = true;
-  }
+  const hasFullPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localEventsSnap = hasFullPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
   try {
+    const lastEvents: readonly (SimEvent | undefined)[] =
+      localEventsSnap !== null ? localEventsSnap.events : preReadLastEvents!;
     const evTypes: readonly (string | undefined)[] =
-      preReadEvTypes !== undefined
-        ? preReadEvTypes
-        : (snapshotEventTypes(lastEvents, localEvTypes!, scanCount), localEvTypes!);
+      localEventsSnap !== null ? localEventsSnap.evTypes : preReadEvTypes!;
+    const scanCount = localEventsSnap !== null ? localEventsSnap.scanCount : preReadScanCount!;
+    if (scanCount === 0) {
+      return null;
+    }
+    const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
+    const prefix = tick > 0 ? `#${tick} ` : '';
     let hasBossDefeatedEvent = false;
     let hasBossComboCandidate = false;
     for (let i = 0; i < scanCount; i += 1) {
@@ -19089,7 +19666,15 @@ function formatLatestWhisper(
         }
       }
 
-      const fallbackCause = resolveDeathCauseLabel(state, index);
+      const fallbackCause = resolveDeathCauseLabel(
+        state,
+        index,
+        undefined,
+        undefined,
+        lastEvents,
+        evTypes,
+        scanCount,
+      );
       if (fallbackCause !== null && fallbackCause !== '全队力竭') {
         return `${prefix}虽断「${interruptedUltName}」，终因${fallbackCause} · 全队力竭`;
       }
@@ -19128,6 +19713,7 @@ function formatLatestWhisper(
               preReadFloorThemeEnabled,
               evTypes,
               scanCount,
+              lastEvents,
             ) !== null
           ) {
             bestCandidatePriority = priority;
@@ -19236,6 +19822,7 @@ function formatLatestWhisper(
       preReadFloorThemeEnabled,
       evTypes,
       scanCount,
+      lastEvents,
     );
     if (line !== null) {
       bestHeadlinePriority = priority;
@@ -19294,6 +19881,7 @@ function formatLatestWhisper(
       preReadFloorThemeEnabled,
       evTypes,
       scanCount,
+      lastEvents,
     );
     if (line !== null) return line;
   }
@@ -19339,14 +19927,14 @@ function formatLatestWhisper(
       preReadFloorThemeEnabled,
       evTypes,
       scanCount,
+      lastEvents,
     );
     if (line !== null) return line;
   }
   return null;
   } finally {
-    if (usingScratch) {
-      SCRATCH_LAST_EVENT_TYPES.length = 0;
-      scratchLastEventTypesInUse = false;
+    if (localEventsSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localEventsSnap);
     }
   }
 }
@@ -21157,8 +21745,11 @@ function simulatePactHintBossPhaseTransitionIfNeeded(
             (safeNonNegInt(summonSpecies.startingShield ?? 0, 0) * scaleBp + 5000) / BP_UNIT_VIEW,
           ),
         );
+        const snappedSummonSkills = snapshotBoundedSkillIds(
+          readPropSafe(summonSpecies, 'skillIds'),
+        );
         const sSkills =
-          summonSpecies.skillIds.length > 0 ? [...summonSpecies.skillIds] : ['basic_strike'];
+          snappedSummonSkills.length > 0 ? snappedSummonSkills : ['basic_strike'];
         const summonUnit: CreatureInstance = {
           uid: `sim_pact_summon_${nextOrdinal}_${summonSpecies.id}`,
           speciesId: summonSpecies.id,
@@ -21695,8 +22286,9 @@ function simulateUnitPassivesForTrigger(
   bossState?: BossBattleState,
   explicitTargetUid?: string,
 ): PassiveTriggerSimResult {
-  const casterSkillIds = Array.isArray(caster.skillIds) ? caster.skillIds : undefined;
-  if (casterSkillIds === undefined || casterSkillIds.length === 0 || caster.hp <= 0 || livingEnemies.length === 0) {
+  const rawCasterSkillIds = readPropSafe(caster, 'skillIds');
+  const casterSkillScanCount = resolveBoundedSkillIdsScanCount(rawCasterSkillIds);
+  if (casterSkillScanCount === 0 || caster.hp <= 0 || livingEnemies.length === 0) {
     return {
       caster,
       livingEnemies,
@@ -21708,9 +22300,12 @@ function simulateUnitPassivesForTrigger(
       allyAllChargeGain: 0,
     };
   }
+  const casterSkillIds = rawCasterSkillIds as readonly unknown[];
   let hasMatchingPassive = false;
-  for (let i = 0; i < casterSkillIds.length; i += 1) {
-    const def = index.skillsById.get(casterSkillIds[i]!);
+  for (let i = 0; i < casterSkillScanCount; i += 1) {
+    const sid = readSkillIdAtSafe(casterSkillIds, i);
+    if (sid === undefined) continue;
+    const def = index.skillsById.get(sid);
     if (
       def !== undefined &&
       def.trigger === trigger &&
@@ -21743,11 +22338,14 @@ function simulateUnitPassivesForTrigger(
   let allyAllShieldGain = 0;
   let allyAllChargeGain = 0;
 
-  for (let i = 0; i < casterSkillIds.length; i += 1) {
+  for (let i = 0; i < casterSkillScanCount; i += 1) {
     if (curCaster.hp <= 0 || curEnemies.length === 0) {
       break;
     }
-    const skillId = casterSkillIds[i]!;
+    const skillId = readSkillIdAtSafe(casterSkillIds, i);
+    if (skillId === undefined) {
+      continue;
+    }
     const def = index.skillsById.get(skillId);
     if (
       def === undefined ||
@@ -21941,9 +22539,14 @@ function simulatePlayerPendingEchoDischarge(
   }
 
   if (shieldBroken && curEnemies.length > 0 && curCaster.hp > 0) {
-    const curCasterSkillIds = Array.isArray(curCaster.skillIds) ? curCaster.skillIds : [];
-    for (const skillId of curCasterSkillIds) {
+    const rawCurCasterSkillIds = readPropSafe(curCaster, 'skillIds');
+    const curCasterSkillScanCount = resolveBoundedSkillIdsScanCount(rawCurCasterSkillIds);
+    const curCasterSkillIds =
+      curCasterSkillScanCount > 0 ? (rawCurCasterSkillIds as readonly unknown[]) : EMPTY_SKILL_IDS_VIEW;
+    for (let si = 0; si < curCasterSkillScanCount; si += 1) {
       if (curEnemies.length === 0 || curCaster.hp <= 0) break;
+      const skillId = readSkillIdAtSafe(curCasterSkillIds, si);
+      if (skillId === undefined) continue;
       const pDef = index.skillsById.get(skillId);
       if (
         pDef === undefined ||
@@ -23220,11 +23823,19 @@ function computePactSetupHint(
   let partyHasOnHitPassive = false;
   for (let i = 0; i < safePartyMembers.length; i += 1) {
     const pm = safePartyMembers[i];
-    if (!isRecord(pm) || !Number.isFinite(pm.hp) || pm.hp <= 0 || !Array.isArray(pm.skillIds)) {
+    if (!isRecord(pm) || !Number.isFinite(pm.hp) || pm.hp <= 0) {
       continue;
     }
-    for (let si = 0; si < pm.skillIds.length; si += 1) {
-      const pDef = index.skillsById.get(pm.skillIds[si]!);
+    const rawPmSkillIds = readPropSafe(pm, 'skillIds');
+    const pmSkillScanCount = resolveBoundedSkillIdsScanCount(rawPmSkillIds);
+    if (pmSkillScanCount === 0) {
+      continue;
+    }
+    const pmSkillArr = rawPmSkillIds as readonly unknown[];
+    for (let si = 0; si < pmSkillScanCount; si += 1) {
+      const sid = readSkillIdAtSafe(pmSkillArr, si);
+      if (sid === undefined) continue;
+      const pDef = index.skillsById.get(sid);
       if (
         pDef !== undefined &&
         pDef.trigger === 'on_hit' &&
@@ -23829,22 +24440,34 @@ function computePactSetupHint(
         ? targetCurWeak
         : clampIntView(simPactTarget.weakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
 
-    const rawSkillIds =
-      Array.isArray(member.skillIds) && member.skillIds.length > 0
-        ? member.skillIds
+    const rawMemberSkillIds = readPropSafe(member, 'skillIds');
+    const memberSkillScanCount = resolveBoundedSkillIdsScanCount(rawMemberSkillIds);
+    const rawSkillIds: readonly unknown[] =
+      memberSkillScanCount > 0
+        ? (rawMemberSkillIds as readonly unknown[])
         : (['basic_strike', 'probe_weakness'] as const);
-    const casterHasTurnEndPassive =
-      Array.isArray(simCaster.skillIds) &&
-      simCaster.skillIds.some((id) => {
-        const passiveDef = index.skillsById.get(id);
-        return passiveDef !== undefined && passiveDef.trigger === 'on_turn_end';
-      });
+    const rawSkillScanCount = memberSkillScanCount > 0 ? memberSkillScanCount : 2;
+    const rawSimCasterSkillIds = readPropSafe(simCaster, 'skillIds');
+    const simCasterSkillScanCount = resolveBoundedSkillIdsScanCount(rawSimCasterSkillIds);
+    let casterHasTurnEndPassive = false;
+    if (simCasterSkillScanCount > 0) {
+      const simCasterSkillArr = rawSimCasterSkillIds as readonly unknown[];
+      for (let si = 0; si < simCasterSkillScanCount; si += 1) {
+        const sid = readSkillIdAtSafe(simCasterSkillArr, si);
+        if (sid === undefined) continue;
+        const passiveDef = index.skillsById.get(sid);
+        if (passiveDef !== undefined && passiveDef.trigger === 'on_turn_end') {
+          casterHasTurnEndPassive = true;
+          break;
+        }
+      }
+    }
     const memberName = resolveNameWithIndex(member.speciesId, index);
 
     let activeSlotIdx = 0;
-    for (let rawIdx = 0; rawIdx < rawSkillIds.length; rawIdx += 1) {
-      const skillId = rawSkillIds[rawIdx];
-      if (typeof skillId !== 'string') {
+    for (let rawIdx = 0; rawIdx < rawSkillScanCount; rawIdx += 1) {
+      const skillId = readSkillIdAtSafe(rawSkillIds, rawIdx);
+      if (skillId === undefined) {
         continue;
       }
       const def = index.skillsById.get(skillId);
@@ -24282,6 +24905,9 @@ function projectBattle(
   index: ContentIndex,
   selectedTargetIndex?: number,
   switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): BattleView | null {
   const { battle } = state;
   if (state.phase !== 'battle' || !isRecord(battle)) {
@@ -24842,16 +25468,37 @@ function projectBattle(
 
   const isEliteTrial = isEliteTrialBattleState(battle);
 
-  const { recentEvents, combatLogEvents } = projectSimBattleAndCombatLogEvents(
-    state.lastEvents,
-    state.tick,
-    safePartyMembersForBattle,
-    typeof rawBattleTurn === 'number' && Number.isFinite(rawBattleTurn)
-      ? safeBattleTurn
-      : undefined,
-    index,
-    safeEnemyEnrageStacks,
-  );
+  const hasBattleEvPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localBattleEvSnap = hasBattleEvPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  let recentEvents: readonly BattleEventView[];
+  let combatLogEvents: readonly BattleEventView[] | undefined;
+  try {
+    const projectedEvs = projectSimBattleAndCombatLogEvents(
+      localBattleEvSnap !== null ? localBattleEvSnap.events : preReadLastEvents!,
+      state.tick,
+      safePartyMembersForBattle,
+      typeof rawBattleTurn === 'number' && Number.isFinite(rawBattleTurn)
+        ? safeBattleTurn
+        : undefined,
+      index,
+      safeEnemyEnrageStacks,
+      localBattleEvSnap !== null ? localBattleEvSnap.evTypes : preReadEvTypes!,
+      localBattleEvSnap !== null ? localBattleEvSnap.scanCount : preReadScanCount!,
+    );
+    recentEvents = projectedEvs.recentEvents;
+    combatLogEvents = projectedEvs.combatLogEvents;
+  } finally {
+    if (localBattleEvSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localBattleEvSnap);
+    }
+  }
 
   return {
     turn: safeBattleTurn,
@@ -25270,17 +25917,28 @@ function resolveAdjacentEncounterEnemyName(state: RunState, index: ContentIndex)
   return null;
 }
 
-function hadBattleGameoverEvent(events: RunState['lastEvents']): boolean {
-  if (!Array.isArray(events) || events.length === 0) {
+function hadBattleGameoverEvent(
+  events: readonly (SimEvent | undefined)[] | undefined,
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
+): boolean {
+  if (events === undefined) {
     return false;
   }
-  for (const ev of events) {
+  const scanCount =
+    preReadScanCount !== undefined ? preReadScanCount : resolveBoundedEventScanCount(events);
+  if (scanCount === 0) {
+    return false;
+  }
+  for (let i = 0; i < scanCount; i += 1) {
+    if (readEventTypeAt(events, i, preReadEvTypes) !== 'phase_changed') {
+      continue;
+    }
+    const ev = readEventRefAtSafe(events, i);
     if (
-      ev !== null &&
-      typeof ev === 'object' &&
-      ev.type === 'phase_changed' &&
-      ev.from === 'battle' &&
-      ev.to === 'gameover'
+      ev !== undefined &&
+      readPropSafe(ev, 'from') === 'battle' &&
+      readPropSafe(ev, 'to') === 'gameover'
     ) {
       return true;
     }
@@ -25293,6 +25951,9 @@ function resolveDeathCauseLabel(
   index: ContentIndex,
   lastBattleEnemies?: readonly CreatureInstance[],
   slainBossUid?: string | null,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): string | null {
   const rawDeathCause =
     isRecord(state.stats) && typeof state.stats.deathCause === 'string'
@@ -25307,12 +25968,34 @@ function resolveDeathCauseLabel(
   if (Object.prototype.hasOwnProperty.call(STATUS_DEATH_CAUSE_LABELS, rawDeathCause)) {
     const baseLabel = STATUS_DEATH_CAUSE_LABELS[rawDeathCause]!;
     const excludeUid = rawDeathCause === 'boss_ultimate' ? null : (slainBossUid ?? null);
-    const enemyName =
+    let enemyName =
       resolveKnownBattleEnemyName(state.battle?.enemies, index, excludeUid) ??
-      resolveKnownBattleEnemyName(lastBattleEnemies, index, excludeUid) ??
-      (excludeUid === null && hadBattleGameoverEvent(state.lastEvents)
-        ? resolveAdjacentEncounterEnemyName(state, index)
-        : null);
+      resolveKnownBattleEnemyName(lastBattleEnemies, index, excludeUid);
+    if (enemyName === null && excludeUid === null) {
+      const hasPreRead =
+        preReadLastEvents !== undefined &&
+        preReadEvTypes !== undefined &&
+        preReadScanCount !== undefined;
+      const localSnap = hasPreRead
+        ? null
+        : preReadLastEvents !== undefined
+          ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+          : acquireBoundedLastEventsSnapshotFromState(state);
+      try {
+        const isBattleGameover = hadBattleGameoverEvent(
+          localSnap !== null ? localSnap.events : preReadLastEvents!,
+          localSnap !== null ? localSnap.evTypes : preReadEvTypes!,
+          localSnap !== null ? localSnap.scanCount : preReadScanCount!,
+        );
+        if (isBattleGameover) {
+          enemyName = resolveAdjacentEncounterEnemyName(state, index);
+        }
+      } finally {
+        if (localSnap !== null) {
+          releaseBoundedLastEventsSnapshot(localSnap);
+        }
+      }
+    }
     if (enemyName !== null && !baseLabel.includes(enemyName)) {
       return `${baseLabel} · ${enemyName}`;
     }
@@ -25448,6 +26131,9 @@ function resolveBossArchetypeForPostmortem(
 function resolveBossArchetypeFromState(
   state: RunState,
   lastBattleBossArchetypeId?: BossArchetypeId | null,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): BossArchetypeId | null {
   if (
     isRecord(state.battle) &&
@@ -25463,28 +26149,51 @@ function resolveBossArchetypeFromState(
   ) {
     return lastBattleBossArchetypeId as BossArchetypeId;
   }
-  if (Array.isArray(state.lastEvents)) {
-    for (let i = state.lastEvents.length - 1; i >= 0; i -= 1) {
-      const ev = state.lastEvents[i];
-      if (!isRecord(ev)) continue;
+  const hasPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localSnap = hasPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  try {
+    const evList = localSnap !== null ? localSnap.events : preReadLastEvents!;
+    const evTypes = localSnap !== null ? localSnap.evTypes : preReadEvTypes!;
+    const scanCount = localSnap !== null ? localSnap.scanCount : preReadScanCount!;
+    for (let i = scanCount - 1; i >= 0; i -= 1) {
+      const evType = evTypes[i];
+      if (evType === undefined) continue;
+      const ev = evList[i];
+      if (ev === undefined) continue;
       if (
-        (ev.type === 'boss_appeared' ||
-          ev.type === 'boss_phase_changed' ||
-          ev.type === 'boss_defeated') &&
-        typeof ev.archetypeId === 'string' &&
-        KNOWN_BOSS_ARCHETYPE_IDS.has(ev.archetypeId)
+        evType === 'boss_appeared' ||
+        evType === 'boss_phase_changed' ||
+        evType === 'boss_defeated'
       ) {
-        return ev.archetypeId as BossArchetypeId;
+        const archId = readPropSafe(ev, 'archetypeId');
+        if (typeof archId === 'string' && KNOWN_BOSS_ARCHETYPE_IDS.has(archId)) {
+          return archId as BossArchetypeId;
+        }
       }
       if (
-        (ev.type === 'boss_ultimate_unleashed' ||
-          ev.type === 'boss_charge_started' ||
-          ev.type === 'boss_charge_interrupted') &&
-        typeof ev.ultimateId === 'string' &&
-        Object.prototype.hasOwnProperty.call(BOSS_ARCHETYPE_BY_ULTIMATE_ID, ev.ultimateId)
+        evType === 'boss_ultimate_unleashed' ||
+        evType === 'boss_charge_started' ||
+        evType === 'boss_charge_interrupted'
       ) {
-        return BOSS_ARCHETYPE_BY_ULTIMATE_ID[ev.ultimateId]!;
+        const ultId = readPropSafe(ev, 'ultimateId');
+        if (
+          typeof ultId === 'string' &&
+          Object.prototype.hasOwnProperty.call(BOSS_ARCHETYPE_BY_ULTIMATE_ID, ultId)
+        ) {
+          return BOSS_ARCHETYPE_BY_ULTIMATE_ID[ultId]!;
+        }
       }
+    }
+  } finally {
+    if (localSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localSnap);
     }
   }
   if (isRecord(state.dungeon) && Array.isArray(state.dungeon.encounters)) {
@@ -25727,7 +26436,13 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
   return '复盘：遇强敌可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换阵并借憩息火盆续航。';
 }
 
-function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: string): boolean {
+function hasAdjacentUnresolvedBossEncounter(
+  state: RunState,
+  rawDeathCause: string,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
+): boolean {
   const dungeon = state.dungeon;
   if (!isRecord(dungeon) || !Array.isArray(dungeon.encounters) || dungeon.encounters.length === 0) {
     return false;
@@ -25737,7 +26452,27 @@ function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: stri
   if (typeof px !== 'number' || !Number.isFinite(px) || typeof py !== 'number' || !Number.isFinite(py)) {
     return false;
   }
-  const battleGameover = hadBattleGameoverEvent(state.lastEvents);
+  const hasPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localSnap = hasPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  let battleGameover: boolean;
+  try {
+    battleGameover = hadBattleGameoverEvent(
+      localSnap !== null ? localSnap.events : preReadLastEvents!,
+      localSnap !== null ? localSnap.evTypes : preReadEvTypes!,
+      localSnap !== null ? localSnap.scanCount : preReadScanCount!,
+    );
+  } finally {
+    if (localSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localSnap);
+    }
+  }
   const isStatusCause = Object.prototype.hasOwnProperty.call(STATUS_DEATH_CAUSE_LABELS, rawDeathCause);
   const isUnattributedCause = rawDeathCause.length === 0 || rawDeathCause === 'party_defeated';
   let hasAdjacentBoss = false;
@@ -25776,6 +26511,9 @@ function detectWasBossDefeat(
   state: RunState,
   index: ContentIndex,
   lastBattleWasBoss?: boolean,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): boolean {
   if (state.phase === 'victory') {
     return false;
@@ -25786,28 +26524,48 @@ function detectWasBossDefeat(
   if (lastBattleWasBoss === true) {
     return true;
   }
-  if (Array.isArray(state.lastEvents)) {
-    for (const ev of state.lastEvents) {
-      if (isRecord(ev) && typeof ev.type === 'string' && BOSS_DEFEAT_EVENT_TYPES.has(ev.type)) {
+  const hasPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localSnap = hasPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  try {
+    const evList = localSnap !== null ? localSnap.events : preReadLastEvents!;
+    const evTypes = localSnap !== null ? localSnap.evTypes : preReadEvTypes!;
+    const scanCount = localSnap !== null ? localSnap.scanCount : preReadScanCount!;
+    for (let i = 0; i < scanCount; i += 1) {
+      const evType = evTypes[i];
+      if (evType !== undefined && BOSS_DEFEAT_EVENT_TYPES.has(evType)) {
         return true;
       }
+    }
+    const rawStats = isRecord(state.stats) ? state.stats : null;
+    const rawDeathCause =
+      rawStats !== null && typeof rawStats.deathCause === 'string' ? rawStats.deathCause.trim() : '';
+    if (rawDeathCause === 'boss_ultimate') {
+      return true;
+    }
+    if (lastBattleWasBoss === false) {
+      return false;
+    }
+    if (rawDeathCause.length > 0 && index.speciesById.get(rawDeathCause)?.rarity === 'boss') {
+      return true;
+    }
+    if (hasAdjacentUnresolvedBossEncounter(state, rawDeathCause, evList, evTypes, scanCount)) {
+      return true;
+    }
+  } finally {
+    if (localSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localSnap);
     }
   }
   const rawStats = isRecord(state.stats) ? state.stats : null;
   const rawDeathCause =
     rawStats !== null && typeof rawStats.deathCause === 'string' ? rawStats.deathCause.trim() : '';
-  if (rawDeathCause === 'boss_ultimate') {
-    return true;
-  }
-  if (lastBattleWasBoss === false) {
-    return false;
-  }
-  if (rawDeathCause.length > 0 && index.speciesById.get(rawDeathCause)?.rarity === 'boss') {
-    return true;
-  }
-  if (hasAdjacentUnresolvedBossEncounter(state, rawDeathCause)) {
-    return true;
-  }
   if (isRecord(state.dungeon) && Array.isArray(state.dungeon.encounters)) {
     if (rawDeathCause.length === 0) {
       return false;
@@ -25866,6 +26624,9 @@ function isEliteTrialBattleState(battle: unknown): boolean {
 function detectWasEliteTrialDefeat(
   state: RunState,
   lastBattleWasEliteTrial?: boolean,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): boolean {
   if (state.phase === 'victory') {
     return false;
@@ -25921,22 +26682,45 @@ function detectWasEliteTrialDefeat(
   if (unresolvedTrialIds === null) {
     return false;
   }
-  if (Array.isArray(state.lastEvents)) {
-    for (let i = state.lastEvents.length - 1; i >= 0; i -= 1) {
-      const ev = state.lastEvents[i];
-      if (!isRecord(ev) || typeof ev.type !== 'string') continue;
-      if (ev.type === 'encounter_triggered' && typeof ev.encounterId === 'string') {
-        const encId = ev.encounterId.trim();
-        if (encId.length > 0) {
-          return unresolvedTrialIds.has(encId);
+  const hasPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localSnap = hasPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  let hasBattleGameover: boolean;
+  try {
+    const evList = localSnap !== null ? localSnap.events : preReadLastEvents!;
+    const evTypes = localSnap !== null ? localSnap.evTypes : preReadEvTypes!;
+    const scanCount = localSnap !== null ? localSnap.scanCount : preReadScanCount!;
+    for (let i = scanCount - 1; i >= 0; i -= 1) {
+      const evType = evTypes[i];
+      if (evType === undefined) continue;
+      const ev = evList[i];
+      if (ev === undefined) continue;
+      if (evType === 'encounter_triggered') {
+        const rawEncId = readPropSafe(ev, 'encounterId');
+        if (typeof rawEncId === 'string') {
+          const encId = rawEncId.trim();
+          if (encId.length > 0) {
+            return unresolvedTrialIds.has(encId);
+          }
         }
       }
-      if (ev.type === 'action_ignored' && ev.reason === 'cannot_flee_elite_trial') {
+      if (evType === 'action_ignored' && readPropSafe(ev, 'reason') === 'cannot_flee_elite_trial') {
         return true;
       }
     }
+    hasBattleGameover = hadBattleGameoverEvent(evList, evTypes, scanCount);
+  } finally {
+    if (localSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localSnap);
+    }
   }
-  if (!hasUnresolvedTrialAtPlayerPos || !hadBattleGameoverEvent(state.lastEvents)) {
+  if (!hasUnresolvedTrialAtPlayerPos || !hasBattleGameover) {
     return false;
   }
   if (px !== null && py !== null && Array.isArray(state.dungeon.encounters)) {
@@ -25959,6 +26743,9 @@ function detectFinalBattleAllowFlee(
   wasBossDefeat: boolean,
   wasEliteTrialDefeat: boolean,
   lastBattleAllowFlee?: boolean,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): boolean {
   if (state.phase === 'victory') {
     return true;
@@ -25978,17 +26765,37 @@ function detectFinalBattleAllowFlee(
   if (typeof lastBattleAllowFlee === 'boolean') {
     return lastBattleAllowFlee;
   }
-  const rawLastEvents = state.lastEvents;
-  if (Array.isArray(rawLastEvents)) {
-    for (let i = rawLastEvents.length - 1; i >= 0; i -= 1) {
-      const ev = rawLastEvents[i];
-      if (!isRecord(ev) || ev.type !== 'action_ignored') {
+  const hasPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localSnap = hasPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  let hasBattleGameover: boolean;
+  try {
+    const evList = localSnap !== null ? localSnap.events : preReadLastEvents!;
+    const evTypes = localSnap !== null ? localSnap.evTypes : preReadEvTypes!;
+    const scanCount = localSnap !== null ? localSnap.scanCount : preReadScanCount!;
+    for (let i = scanCount - 1; i >= 0; i -= 1) {
+      if (evTypes[i] !== 'action_ignored') {
         continue;
       }
-      const evReason = ev.reason;
+      const ev = evList[i];
+      if (ev === undefined) {
+        continue;
+      }
+      const evReason = readPropSafe(ev, 'reason');
       if (evReason === 'cannot_flee_encounter' || evReason === 'cannot_flee_elite_trial') {
         return false;
       }
+    }
+    hasBattleGameover = hadBattleGameoverEvent(evList, evTypes, scanCount);
+  } finally {
+    if (localSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localSnap);
     }
   }
   const rawContent = index.content;
@@ -26003,7 +26810,7 @@ function detectFinalBattleAllowFlee(
   const px = isRecord(rawPlayerPos) ? rawPlayerPos.x : NaN;
   const py = isRecord(rawPlayerPos) ? rawPlayerPos.y : NaN;
   if (
-    hadBattleGameoverEvent(rawLastEvents) &&
+    hasBattleGameover &&
     rawDungeonEncounters !== null &&
     typeof px === 'number' &&
     Number.isFinite(px) &&
@@ -26125,6 +26932,9 @@ function detectFinalBattleTier(
   wasEliteTrialDefeat: boolean,
   lastBattleEncounterId?: string | null,
   lastBattleTier?: 'normal' | 'elite' | 'boss' | null,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): 'normal' | 'elite' | 'boss' | null {
   if (state.phase === 'victory') {
     return null;
@@ -26226,32 +27036,46 @@ function detectFinalBattleTier(
     }
   }
 
-  // 2. Single-read scan of lastEvents for encounter_triggered & gameover phase transition
-  const rawLastEvents = state.lastEvents;
+  // 2. Single-read bounded scan of lastEvents for encounter_triggered & gameover phase transition
   let hasBattleGameover = false;
   let hasExploreGameover = false;
   let triggeredTier: 'normal' | 'elite' | 'boss' | null = null;
-  if (Array.isArray(rawLastEvents)) {
-    for (let i = rawLastEvents.length - 1; i >= 0; i -= 1) {
-      const ev = rawLastEvents[i];
-      if (!isRecord(ev)) {
+  const hasTierPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const tierLocalSnap = hasTierPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  try {
+    const evList = tierLocalSnap !== null ? tierLocalSnap.events : preReadLastEvents!;
+    const evTypes = tierLocalSnap !== null ? tierLocalSnap.evTypes : preReadEvTypes!;
+    const scanCount = tierLocalSnap !== null ? tierLocalSnap.scanCount : preReadScanCount!;
+    for (let i = scanCount - 1; i >= 0; i -= 1) {
+      const evType = evTypes[i];
+      if (evType === undefined) {
         continue;
       }
-      const evType = ev.type;
+      const ev = evList[i];
+      if (ev === undefined) {
+        continue;
+      }
       if (evType === 'phase_changed') {
-        const evFrom = ev.from;
-        const evTo = ev.to;
+        const evFrom = readPropSafe(ev, 'from');
+        const evTo = readPropSafe(ev, 'to');
         if (evFrom === 'battle' && evTo === 'gameover') {
           hasBattleGameover = true;
         } else if (evFrom === 'explore' && evTo === 'gameover') {
           hasExploreGameover = true;
         }
       } else if (evType === 'encounter_triggered' && triggeredTier === null) {
-        const evTier = mapEncounterTierToBattleTier(ev.tier);
+        const evTier = mapEncounterTierToBattleTier(readPropSafe(ev, 'tier'));
         if (evTier !== null) {
           triggeredTier = evTier;
         } else {
-          const rawEvEncId = ev.encounterId;
+          const rawEvEncId = readPropSafe(ev, 'encounterId');
           if (typeof rawEvEncId === 'string') {
             const evEncId = rawEvEncId.trim();
             if (evEncId.length > 0) {
@@ -26266,6 +27090,10 @@ function detectFinalBattleTier(
           }
         }
       }
+    }
+  } finally {
+    if (tierLocalSnap !== null) {
+      releaseBoundedLastEventsSnapshot(tierLocalSnap);
     }
   }
   if (triggeredTier !== null) {
@@ -26612,6 +27440,9 @@ function detectSlainBossInFinalBattle(
   lastBattleEnemies: readonly CreatureInstance[] | undefined,
   lastBattleWasBoss: boolean | undefined,
   lastBattleBossUid: string | null | undefined,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): { readonly bossAlreadySlain: boolean; readonly slainBossUid: string | null } {
   const isBossContext =
     (isRecord(state.battle) && (state.battle.isBoss === true || isRecord(state.battle.bossState))) ||
@@ -26630,62 +27461,79 @@ function detectSlainBossInFinalBattle(
 
   let bossDefeatedEvUid: string | null = null;
   let hasBossDefeatedEv = false;
-  if (Array.isArray(state.lastEvents)) {
-    for (let i = 0; i < state.lastEvents.length; i += 1) {
-      const ev = state.lastEvents[i];
-      if (!isRecord(ev) || typeof ev.type !== 'string') continue;
-      if (ev.type === 'boss_defeated') {
+  const hasPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localSnap = hasPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  try {
+    const evList = localSnap !== null ? localSnap.events : preReadLastEvents!;
+    const evTypes = localSnap !== null ? localSnap.evTypes : preReadEvTypes!;
+    const scanCount = localSnap !== null ? localSnap.scanCount : preReadScanCount!;
+    for (let i = 0; i < scanCount; i += 1) {
+      const evType = evTypes[i];
+      if (evType === undefined) continue;
+      const ev = evList[i];
+      if (ev === undefined) continue;
+      if (evType === 'boss_defeated') {
         hasBossDefeatedEv = true;
-        if (typeof ev.bossUid === 'string' && ev.bossUid.trim().length > 0) {
-          bossDefeatedEvUid = ev.bossUid.trim();
+        const rawBossUid = readPropSafe(ev, 'bossUid');
+        if (typeof rawBossUid === 'string' && rawBossUid.trim().length > 0) {
+          bossDefeatedEvUid = rawBossUid.trim();
         }
       }
-      if (
-        resolvedBossUid === null &&
-        (BOSS_DEFEAT_EVENT_TYPES.has(ev.type) || ev.type === 'boss_defeated') &&
-        typeof ev.bossUid === 'string' &&
-        ev.bossUid.trim().length > 0
-      ) {
-        resolvedBossUid = ev.bossUid.trim();
+      if (resolvedBossUid === null && (BOSS_DEFEAT_EVENT_TYPES.has(evType) || evType === 'boss_defeated')) {
+        const rawBossUid = readPropSafe(ev, 'bossUid');
+        if (typeof rawBossUid === 'string' && rawBossUid.trim().length > 0) {
+          resolvedBossUid = rawBossUid.trim();
+        }
       }
     }
-  }
 
-  const candidateEnemies =
-    isRecord(state.battle) && Array.isArray(state.battle.enemies)
-      ? state.battle.enemies
-      : lastBattleEnemies;
-  const bossLead =
-    isBossContext || resolvedBossUid !== null
-      ? findBossLeadEnemy(candidateEnemies, resolvedBossUid)
-      : null;
-  const effectiveBossUid =
-    bossDefeatedEvUid ??
-    resolvedBossUid ??
-    (bossLead !== null && typeof bossLead.uid === 'string' && bossLead.uid.trim().length > 0
-      ? bossLead.uid.trim()
-      : null);
+    const candidateEnemies =
+      isRecord(state.battle) && Array.isArray(state.battle.enemies)
+        ? state.battle.enemies
+        : lastBattleEnemies;
+    const bossLead =
+      isBossContext || resolvedBossUid !== null
+        ? findBossLeadEnemy(candidateEnemies, resolvedBossUid)
+        : null;
+    const effectiveBossUid =
+      bossDefeatedEvUid ??
+      resolvedBossUid ??
+      (bossLead !== null && typeof bossLead.uid === 'string' && bossLead.uid.trim().length > 0
+        ? bossLead.uid.trim()
+        : null);
 
-  if (hasBossDefeatedEv) {
-    return { bossAlreadySlain: true, slainBossUid: effectiveBossUid };
-  }
-  if (bossLead !== null && (!Number.isFinite(bossLead.hp) || bossLead.hp <= 0)) {
-    return { bossAlreadySlain: true, slainBossUid: effectiveBossUid };
-  }
-  if (effectiveBossUid !== null && Array.isArray(state.lastEvents)) {
-    for (let i = 0; i < state.lastEvents.length; i += 1) {
-      const ev = state.lastEvents[i];
-      if (
-        isRecord(ev) &&
-        ev.type === 'unit_fainted' &&
-        ev.side === 'enemy' &&
-        ev.uid === effectiveBossUid
-      ) {
-        return { bossAlreadySlain: true, slainBossUid: effectiveBossUid };
+    if (hasBossDefeatedEv) {
+      return { bossAlreadySlain: true, slainBossUid: effectiveBossUid };
+    }
+    if (bossLead !== null && (!Number.isFinite(bossLead.hp) || bossLead.hp <= 0)) {
+      return { bossAlreadySlain: true, slainBossUid: effectiveBossUid };
+    }
+    if (effectiveBossUid !== null) {
+      for (let i = 0; i < scanCount; i += 1) {
+        if (evTypes[i] !== 'unit_fainted') continue;
+        const ev = evList[i];
+        if (
+          ev !== undefined &&
+          readPropSafe(ev, 'side') === 'enemy' &&
+          readPropSafe(ev, 'uid') === effectiveBossUid
+        ) {
+          return { bossAlreadySlain: true, slainBossUid: effectiveBossUid };
+        }
       }
     }
+    return { bossAlreadySlain: false, slainBossUid: null };
+  } finally {
+    if (localSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localSnap);
+    }
   }
-  return { bossAlreadySlain: false, slainBossUid: null };
 }
 
 function projectSettlement(
@@ -26704,10 +27552,29 @@ function projectSettlement(
   lastBattleAllowFlee?: boolean,
   lastBattleEncounterId?: string | null,
   lastBattleTier?: 'normal' | 'elite' | 'boss' | null,
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
+  preReadEvTypes?: readonly (string | undefined)[],
+  preReadScanCount?: number,
 ): SettlementView | null {
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
   }
+  const hasSettlementPreRead =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const settlementLocalSnap = hasSettlementPreRead
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  try {
+  const settlementEvents =
+    settlementLocalSnap !== null ? settlementLocalSnap.events : preReadLastEvents!;
+  const settlementEvTypes =
+    settlementLocalSnap !== null ? settlementLocalSnap.evTypes : preReadEvTypes!;
+  const settlementScanCount =
+    settlementLocalSnap !== null ? settlementLocalSnap.scanCount : preReadScanCount!;
   const rawStats = isRecord(state.stats) ? state.stats : null;
   const rawCodex = isRecord(state.codex) ? state.codex : null;
   const seenNewlyBoundIds = new Set<string>();
@@ -26742,12 +27609,18 @@ function projectSettlement(
           lastBattleEnemies,
           lastBattleWasBoss,
           lastBattleBossUid,
+          settlementEvents,
+          settlementEvTypes,
+          settlementScanCount,
         );
   const deathCauseName = resolveDeathCauseLabel(
     state,
     index,
     lastBattleEnemies,
     slainBossInfo.slainBossUid,
+    settlementEvents,
+    settlementEvTypes,
+    settlementScanCount,
   );
 
   const boundCount = safeNonNegInt(codexView.boundSpeciesCount, 0);
@@ -26907,16 +27780,32 @@ function projectSettlement(
   const battlesWon = safeNonNegInt(rawStats !== null ? rawStats.battlesWon : 0, 0);
   const pactsSucceeded = safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0);
   const pactsAttempted = safeNonNegInt(rawStats !== null ? rawStats.pactsAttempted : 0, 0);
-  const wasBossDefeat = detectWasBossDefeat(state, index, lastBattleWasBoss);
+  const wasBossDefeat = detectWasBossDefeat(
+    state,
+    index,
+    lastBattleWasBoss,
+    settlementEvents,
+    settlementEvTypes,
+    settlementScanCount,
+  );
   const wasEliteTrialDefeat = wasBossDefeat
     ? false
-    : detectWasEliteTrialDefeat(state, lastBattleWasEliteTrial);
+    : detectWasEliteTrialDefeat(
+        state,
+        lastBattleWasEliteTrial,
+        settlementEvents,
+        settlementEvTypes,
+        settlementScanCount,
+      );
   const finalBattleAllowFlee = detectFinalBattleAllowFlee(
     state,
     index,
     wasBossDefeat,
     wasEliteTrialDefeat,
     lastBattleAllowFlee,
+    settlementEvents,
+    settlementEvTypes,
+    settlementScanCount,
   );
   const finalBattleTier = detectFinalBattleTier(
     state,
@@ -26925,9 +27814,18 @@ function projectSettlement(
     wasEliteTrialDefeat,
     lastBattleEncounterId,
     lastBattleTier,
+    settlementEvents,
+    settlementEvTypes,
+    settlementScanCount,
   );
   const bossArchetypeId = wasBossDefeat
-    ? resolveBossArchetypeFromState(state, lastBattleBossArchetypeId)
+    ? resolveBossArchetypeFromState(
+        state,
+        lastBattleBossArchetypeId,
+        settlementEvents,
+        settlementEvTypes,
+        settlementScanCount,
+      )
     : null;
   let availableSanctuaryCount = 0;
   const rawSettlementDungeon = isRecord(state.dungeon) ? state.dungeon : null;
@@ -26980,28 +27878,22 @@ function projectSettlement(
       ? safeNonNegInt(lastBattleEnrageStacks, 0)
       : 0;
   let eventEnrageCount = 0;
-  if (Array.isArray(state.lastEvents)) {
-    for (let i = 0; i < state.lastEvents.length; i += 1) {
-      const ev = state.lastEvents[i];
-      if (isRecord(ev) && ev.type === 'pact_resolved' && ev.enraged === true) {
+  let eventBossChargesInterrupted = 0;
+  let eventBossUltimatesUnleashed = 0;
+  for (let i = 0; i < settlementScanCount; i += 1) {
+    const evType = settlementEvTypes[i];
+    if (evType === 'pact_resolved') {
+      const ev = settlementEvents[i];
+      if (ev !== undefined && readPropSafe(ev, 'enraged') === true) {
         eventEnrageCount += 1;
       }
+    } else if (evType === 'boss_charge_interrupted') {
+      eventBossChargesInterrupted += 1;
+    } else if (evType === 'boss_ultimate_unleashed') {
+      eventBossUltimatesUnleashed += 1;
     }
   }
   const effectiveEnrageStacks = Math.max(battleEnrageStacks, trackedEnrageStacks, eventEnrageCount);
-  let eventBossChargesInterrupted = 0;
-  let eventBossUltimatesUnleashed = 0;
-  if (Array.isArray(state.lastEvents)) {
-    for (let i = 0; i < state.lastEvents.length; i += 1) {
-      const ev = state.lastEvents[i];
-      if (!isRecord(ev)) continue;
-      if (ev.type === 'boss_charge_interrupted') {
-        eventBossChargesInterrupted += 1;
-      } else if (ev.type === 'boss_ultimate_unleashed') {
-        eventBossUltimatesUnleashed += 1;
-      }
-    }
-  }
   const rawSettlementDeathCause =
     rawStats !== null && typeof rawStats.deathCause === 'string'
       ? rawStats.deathCause.trim()
@@ -27060,6 +27952,11 @@ function projectSettlement(
     nextTargetHint: codexView.nextTarget?.summary ?? null,
     defeatPostmortem,
   };
+  } finally {
+    if (settlementLocalSnap !== null) {
+      releaseBoundedLastEventsSnapshot(settlementLocalSnap);
+    }
+  }
 }
 
 function computeUncoveredPartyCodexKey(
@@ -27202,11 +28099,31 @@ function walkExplorePartySnap(members: readonly unknown[], prev: readonly unknow
   let k = 0;
   const emit = (v: unknown): boolean =>
     out !== null ? (out.push(v), true) : prev !== null && k < prev.length && Object.is(prev[k++], v);
-  const emitArr = (arr: unknown): boolean => {
+  const emitArr = (arr: unknown, maxLen?: number): boolean => {
     if (!emit(arr)) return false;
-    if (!Array.isArray(arr)) return true;
-    if (!emit(arr.length)) return false;
-    for (let j = 0; j < arr.length; j += 1) if (!emit(arr[j])) return false;
+    if (!isSafeArray(arr)) return true;
+    let rawLen: unknown;
+    try {
+      rawLen = arr.length;
+    } catch {
+      return false;
+    }
+    if (!emit(rawLen)) return false;
+    const scanLen =
+      typeof rawLen === 'number' && Number.isInteger(rawLen) && rawLen > 0
+        ? maxLen !== undefined && rawLen > maxLen
+          ? maxLen
+          : rawLen
+        : 0;
+    for (let j = 0; j < scanLen; j += 1) {
+      let item: unknown;
+      try {
+        item = Object.prototype.hasOwnProperty.call(arr, j) ? arr[j] : undefined;
+      } catch {
+        return false;
+      }
+      if (!emit(item)) return false;
+    }
     return true;
   };
   if (!emit(members.length)) return false;
@@ -27226,7 +28143,7 @@ function walkExplorePartySnap(members: readonly unknown[], prev: readonly unknow
         if (!emit(st) || (isRecord(st) && (!emit(st.id) || !emit(st.stacks) || !emit(st.duration)))) return false;
       }
     }
-    if (!emitArr(m.affixes) || !emitArr(m.skillIds)) return false;
+    if (!emitArr(readPropSafe(m, 'affixes')) || !emitArr(readPropSafe(m, 'skillIds'), MAX_SKILL_IDS_SCAN)) return false;
   }
   return out !== null || (prev !== null && k === prev.length);
 }
@@ -27317,7 +28234,7 @@ function projectWithIndex(
   lastBattleEncounterId?: string | null,
   lastBattleTier?: 'normal' | 'elite' | 'boss' | null,
   preReadFloorThemeEnabled?: boolean,
-  preReadLastEvents?: readonly SimEvent[],
+  preReadLastEvents?: readonly (SimEvent | undefined)[],
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
 ): UiViewModel {
@@ -27388,49 +28305,82 @@ function projectWithIndex(
       resolvedFloorThemeEnabled ? readPropSafe(state, 'floorTheme') : undefined,
     );
 
-  return {
-    phase: state.phase,
-    seedLabel: `种子 · ${String(state.seed)}`,
-    dungeon: resolvedDungeon,
-    party,
-    relics: precomputedSlices?.relics ?? projectRelics(state, index),
-    ...(relicSynergies !== undefined ? { relicSynergies } : {}),
-    codex,
-    battle: projectBattle(state, party, index, selectedTargetIndex, effectiveSwitchSimCache),
-    settlement: projectSettlement(
-      state,
+  const hasFullPreReadEvents =
+    preReadLastEvents !== undefined &&
+    preReadEvTypes !== undefined &&
+    preReadScanCount !== undefined;
+  const localEventsSnap = hasFullPreReadEvents
+    ? null
+    : preReadLastEvents !== undefined
+      ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+      : acquireBoundedLastEventsSnapshotFromState(state);
+  try {
+    const resolvedLastEvents =
+      localEventsSnap !== null ? localEventsSnap.events : preReadLastEvents!;
+    const resolvedEvTypes =
+      localEventsSnap !== null ? localEventsSnap.evTypes : preReadEvTypes!;
+    const resolvedScanCount =
+      localEventsSnap !== null ? localEventsSnap.scanCount : preReadScanCount!;
+    return {
+      phase: state.phase,
+      seedLabel: `种子 · ${String(state.seed)}`,
+      dungeon: resolvedDungeon,
+      party,
+      relics: precomputedSlices?.relics ?? projectRelics(state, index),
+      ...(relicSynergies !== undefined ? { relicSynergies } : {}),
       codex,
-      index,
-      meta,
-      lastBattleEnemies,
-      lastBattleWasBoss,
-      lastBattleBossArchetypeId,
-      lastBattleEnrageStacks,
-      lastBattleBossUid,
-      lastBattleBossChargesInterrupted,
-      lastBattleBossUltimatesUnleashed,
-      lastBattleWasEliteTrial,
-      lastBattleAllowFlee,
-      lastBattleEncounterId,
-      lastBattleTier,
-    ),
-    audioMuted,
-    ...(audioMixer !== undefined ? { audioMixer } : {}),
-    latestEventLine: formatLatestWhisper(
-      state,
-      index,
-      partyUnchangedOnPact,
-      resolvedFloorThemeEnabled,
-      preReadLastEvents,
-      preReadEvTypes,
-      preReadScanCount,
-    ),
-    ...(shrineOffer !== null ? { shrineOffer } : {}),
-    ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
-    ...(pendingVault !== null ? { pendingVault } : {}),
-    ...(altarOffer !== null ? { altarOffer } : {}),
-    ...(eliteTrialOffer !== null ? { eliteTrialOffer } : {}),
-  };
+      battle: projectBattle(
+        state,
+        party,
+        index,
+        selectedTargetIndex,
+        effectiveSwitchSimCache,
+        resolvedLastEvents,
+        resolvedEvTypes,
+        resolvedScanCount,
+      ),
+      settlement: projectSettlement(
+        state,
+        codex,
+        index,
+        meta,
+        lastBattleEnemies,
+        lastBattleWasBoss,
+        lastBattleBossArchetypeId,
+        lastBattleEnrageStacks,
+        lastBattleBossUid,
+        lastBattleBossChargesInterrupted,
+        lastBattleBossUltimatesUnleashed,
+        lastBattleWasEliteTrial,
+        lastBattleAllowFlee,
+        lastBattleEncounterId,
+        lastBattleTier,
+        resolvedLastEvents,
+        resolvedEvTypes,
+        resolvedScanCount,
+      ),
+      audioMuted,
+      ...(audioMixer !== undefined ? { audioMixer } : {}),
+      latestEventLine: formatLatestWhisper(
+        state,
+        index,
+        partyUnchangedOnPact,
+        resolvedFloorThemeEnabled,
+        resolvedLastEvents,
+        resolvedEvTypes,
+        resolvedScanCount,
+      ),
+      ...(shrineOffer !== null ? { shrineOffer } : {}),
+      ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
+      ...(pendingVault !== null ? { pendingVault } : {}),
+      ...(altarOffer !== null ? { altarOffer } : {}),
+      ...(eliteTrialOffer !== null ? { eliteTrialOffer } : {}),
+    };
+  } finally {
+    if (localEventsSnap !== null) {
+      releaseBoundedLastEventsSnapshot(localEventsSnap);
+    }
+  }
 }
 
 export function projectRunStateToViewModel(
@@ -27495,7 +28445,7 @@ export interface ExploreWhisperPriorityHoldTracker {
     rawWhisper: string | null,
     hasPendingOfferOverride?: boolean,
     preReadFloorThemeEnabled?: boolean,
-    preReadLastEvents?: readonly SimEvent[],
+    preReadLastEvents?: readonly (SimEvent | undefined)[],
     preReadEvTypes?: readonly (string | undefined)[],
     preReadScanCount?: number,
   ): string | null;
@@ -27667,7 +28617,7 @@ function isVisibleExploreGridTile(
 
 function hasUrgentVisibleChaseAlert(
   state: RunState,
-  lastEvents: readonly SimEvent[],
+  lastEvents: readonly (SimEvent | undefined)[],
   knownChasingIds: ReadonlySet<string>,
   knownChaserDistById: ReadonlyMap<string, number>,
   preReadEvTypes?: readonly (string | undefined)[],
@@ -27742,7 +28692,7 @@ function hasUrgentVisibleChaseAlert(
 
 function syncExploreChaserSnapshot(
   state: RunState,
-  lastEvents: readonly SimEvent[],
+  lastEvents: readonly (SimEvent | undefined)[],
   knownChasingIds: Set<string>,
   knownChaserDistById: Map<string, number>,
   preReadEvTypes?: readonly (string | undefined)[],
@@ -27863,7 +28813,7 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
       rawWhisper: string | null,
       hasPendingOfferOverride = false,
       preReadFloorThemeEnabled?: boolean,
-      preReadLastEvents?: readonly SimEvent[],
+      preReadLastEvents?: readonly (SimEvent | undefined)[],
       preReadEvTypes?: readonly (string | undefined)[],
       preReadScanCount?: number,
     ): string | null {
@@ -27905,41 +28855,23 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
       const currentStepsTaken = isRecord(state.stats)
         ? safeNonNegInt(state.stats.stepsTaken, 0)
         : 0;
-      const lastEvents: readonly SimEvent[] =
-        preReadLastEvents !== undefined
-          ? preReadLastEvents
-          : (() => {
-              const raw = readPropSafe(state, 'lastEvents');
-              return raw !== SAFE_PROP_READ_FAILED && isSafeArray(raw)
-                ? (raw as readonly SimEvent[])
-                : EMPTY_SIM_EVENTS;
-            })();
-      const scanCount =
-        preReadScanCount !== undefined
-          ? preReadScanCount
-          : resolveBoundedEventScanCount(lastEvents);
       const hasDisplayableRawWhisper =
         typeof rawWhisper === 'string' && rawWhisper.trim().length > 0;
-      const needsLocalSnapshot = preReadEvTypes === undefined && scanCount > 0;
-      const usingScratch =
-        needsLocalSnapshot &&
-        !scratchLastEventTypesInUse &&
-        scanCount <= SCRATCH_LAST_EVENT_TYPES_CAPACITY;
-      const localEvTypes: (string | undefined)[] | undefined = needsLocalSnapshot
-        ? usingScratch
-          ? SCRATCH_LAST_EVENT_TYPES
-          : new Array<string | undefined>(scanCount)
-        : undefined;
-      if (usingScratch) {
-        scratchLastEventTypesInUse = true;
-      }
+      const hasFullPreRead =
+        preReadLastEvents !== undefined &&
+        preReadEvTypes !== undefined &&
+        preReadScanCount !== undefined;
+      const localEventsSnap = hasFullPreRead
+        ? null
+        : preReadLastEvents !== undefined
+          ? acquireBoundedLastEventsSnapshotFromRaw(preReadLastEvents)
+          : acquireBoundedLastEventsSnapshotFromState(state);
       try {
+        const lastEvents: readonly (SimEvent | undefined)[] =
+          localEventsSnap !== null ? localEventsSnap.events : preReadLastEvents!;
         const evTypes: readonly (string | undefined)[] =
-          preReadEvTypes !== undefined
-            ? preReadEvTypes
-            : scanCount === 0
-              ? EMPTY_EVENT_TYPES
-              : (snapshotEventTypes(lastEvents, localEvTypes!, scanCount), localEvTypes!);
+          localEventsSnap !== null ? localEventsSnap.evTypes : preReadEvTypes!;
+        const scanCount = localEventsSnap !== null ? localEventsSnap.scanCount : preReadScanCount!;
 
         let hasRunBoundaryEvent = false;
         let hasHighPriority = false;
@@ -28091,9 +29023,8 @@ export function createExploreWhisperPriorityHold(): ExploreWhisperPriorityHoldTr
         held = null;
         return finalize(rawWhisper);
       } finally {
-        if (usingScratch) {
-          SCRATCH_LAST_EVENT_TYPES.length = 0;
-          scratchLastEventTypesInUse = false;
+        if (localEventsSnap !== null) {
+          releaseBoundedLastEventsSnapshot(localEventsSnap);
         }
       }
     },
@@ -28231,6 +29162,14 @@ export function createLiveViewModelSource(
       const hasBattleRecord = isRecord(rawBattle);
       const isTerminalPhase = statePhase === 'gameover' || statePhase === 'victory';
       const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
+      let tickEventsSnap: BoundedLastEventsSnapshot | null = null;
+      const ensureTickEventsSnapshot = (): BoundedLastEventsSnapshot => {
+        if (tickEventsSnap === null) {
+          tickEventsSnap = acquireBoundedLastEventsSnapshotFromState(state);
+        }
+        return tickEventsSnap;
+      };
+      try {
       if (statePhase === 'battle' && hasBattleRecord) {
         const rawEncounterId = rawBattle.encounterId;
         const nextEncounterId = typeof rawEncounterId === 'string' ? rawEncounterId : null;
@@ -28272,23 +29211,17 @@ export function createLiveViewModelSource(
             : null;
         lastBattleEnrageStacks = safeNonNegInt(rawBattle.enemyEnrageStacks, 0);
         const rawTick = state.tick;
-        const rawLastEventsRead = readPropSafe(state, 'lastEvents');
-        if (!Object.is(rawTick, lastBattleEventObservedTick) && isSafeArray(rawLastEventsRead)) {
-          lastBattleEventObservedTick = rawTick;
-          const battleEvScanCount = resolveBoundedEventScanCount(rawLastEventsRead);
-          for (let i = 0; i < battleEvScanCount; i += 1) {
-            let ev: unknown;
-            try {
-              ev = rawLastEventsRead[i];
-            } catch {
-              continue;
-            }
-            if (!isNonArrayObjectSafe(ev)) continue;
-            const evType = readPropSafe(ev, 'type');
-            if (evType === 'boss_charge_interrupted') {
-              lastBattleBossChargesInterrupted = (lastBattleBossChargesInterrupted ?? 0) + 1;
-            } else if (evType === 'boss_ultimate_unleashed') {
-              lastBattleBossUltimatesUnleashed = (lastBattleBossUltimatesUnleashed ?? 0) + 1;
+        if (!Object.is(rawTick, lastBattleEventObservedTick)) {
+          const snap = ensureTickEventsSnapshot();
+          if (snap.isValidArray) {
+            lastBattleEventObservedTick = rawTick;
+            for (let i = 0; i < snap.scanCount; i += 1) {
+              const evType = snap.evTypes[i];
+              if (evType === 'boss_charge_interrupted') {
+                lastBattleBossChargesInterrupted = (lastBattleBossChargesInterrupted ?? 0) + 1;
+              } else if (evType === 'boss_ultimate_unleashed') {
+                lastBattleBossUltimatesUnleashed = (lastBattleBossUltimatesUnleashed ?? 0) + 1;
+              }
             }
           }
         }
@@ -28563,77 +29496,45 @@ export function createLiveViewModelSource(
         canCacheParty && explorePartyCache.party !== null &&
         relicCache.version === explorePartyCache.relicsVersion && index === explorePartyCache.indexRef &&
         Object.is(activePartyIndex, explorePartyCache.activeIndex) && walkExplorePartySnap(partyMembers, explorePartyCache.snap, null);
-      const rawWhisperLastEvents = readPropSafe(state, 'lastEvents');
-      const whisperLastEvents: readonly SimEvent[] =
-        rawWhisperLastEvents !== SAFE_PROP_READ_FAILED && isSafeArray(rawWhisperLastEvents)
-          ? (rawWhisperLastEvents as readonly SimEvent[])
-          : EMPTY_SIM_EVENTS;
-      const whisperScanCount = resolveBoundedEventScanCount(whisperLastEvents);
-      const usingSnapshotScratch =
-        whisperScanCount > 0 &&
-        !scratchLastEventTypesInUse &&
-        whisperScanCount <= SCRATCH_LAST_EVENT_TYPES_CAPACITY;
-      const snapshotEvTypesBuf: (string | undefined)[] | undefined =
-        whisperScanCount === 0
-          ? undefined
-          : usingSnapshotScratch
-            ? SCRATCH_LAST_EVENT_TYPES
-            : new Array<string | undefined>(whisperScanCount);
-      if (usingSnapshotScratch) {
-        scratchLastEventTypesInUse = true;
-      }
-      let nextVmRaw: UiViewModel;
-      let resolvedLatestEventLine: string | null;
-      try {
-        const snapshotEvTypes: readonly (string | undefined)[] =
-          whisperScanCount === 0
-            ? EMPTY_EVENT_TYPES
-            : (snapshotEventTypes(whisperLastEvents, snapshotEvTypesBuf!, whisperScanCount),
-              snapshotEvTypesBuf!);
-        nextVmRaw = projectWithIndex(
-          state,
-          index,
-          audioMuted,
-          effectiveTargetIndex,
-          cachedDungeonView,
-          cachedCodexView,
-          activeBattle !== null ? cachedSwitchSimByBenchUnit : undefined,
-          currentMeta,
-          terminalBattleEnemies,
-          lastPactPartyUnchanged,
-          audioMixer,
-          terminalBattleWasBoss,
-          terminalBattleBossArchetypeId,
-          { ...(partyHit ? { party: explorePartyCache.party! } : {}), relics: relicCache.relics!, synergyEval: relicCache.synergyEval, relicSynergies: relicCache.synergies },
-          terminalBattleEnrageStacks,
-          terminalBattleBossUid,
-          terminalBattleBossChargesInterrupted,
-          terminalBattleBossUltimatesUnleashed,
-          terminalBattleWasEliteTrial,
-          terminalBattleAllowFlee,
-          terminalBattleEncounterId,
-          undefined,
-          floorThemeEnabled,
-          whisperLastEvents,
-          snapshotEvTypes,
-          whisperScanCount,
-        );
-        const rawLatestEventLine = nextVmRaw.latestEventLine ?? null;
-        resolvedLatestEventLine = exploreWhisperHold.resolve(
-          state,
-          rawLatestEventLine,
-          false,
-          floorThemeEnabled,
-          whisperLastEvents,
-          snapshotEvTypes,
-          whisperScanCount,
-        );
-      } finally {
-        if (usingSnapshotScratch) {
-          SCRATCH_LAST_EVENT_TYPES.length = 0;
-          scratchLastEventTypesInUse = false;
-        }
-      }
+      const snap = ensureTickEventsSnapshot();
+      const nextVmRaw = projectWithIndex(
+        state,
+        index,
+        audioMuted,
+        effectiveTargetIndex,
+        cachedDungeonView,
+        cachedCodexView,
+        activeBattle !== null ? cachedSwitchSimByBenchUnit : undefined,
+        currentMeta,
+        terminalBattleEnemies,
+        lastPactPartyUnchanged,
+        audioMixer,
+        terminalBattleWasBoss,
+        terminalBattleBossArchetypeId,
+        { ...(partyHit ? { party: explorePartyCache.party! } : {}), relics: relicCache.relics!, synergyEval: relicCache.synergyEval, relicSynergies: relicCache.synergies },
+        terminalBattleEnrageStacks,
+        terminalBattleBossUid,
+        terminalBattleBossChargesInterrupted,
+        terminalBattleBossUltimatesUnleashed,
+        terminalBattleWasEliteTrial,
+        terminalBattleAllowFlee,
+        terminalBattleEncounterId,
+        undefined,
+        floorThemeEnabled,
+        snap.events,
+        snap.evTypes,
+        snap.scanCount,
+      );
+      const rawLatestEventLine = nextVmRaw.latestEventLine ?? null;
+      const resolvedLatestEventLine = exploreWhisperHold.resolve(
+        state,
+        rawLatestEventLine,
+        false,
+        floorThemeEnabled,
+        snap.events,
+        snap.evTypes,
+        snap.scanCount,
+      );
       const nextVm =
         resolvedLatestEventLine === (nextVmRaw.latestEventLine ?? null)
           ? nextVmRaw
@@ -28662,6 +29563,11 @@ export function createLiveViewModelSource(
       lastVmBattleBossUltimatesUnleashed = terminalBattleBossUltimatesUnleashed;
       cachedViewModel = nextVm;
       return nextVm;
+      } finally {
+        if (tickEventsSnap !== null) {
+          releaseBoundedLastEventsSnapshot(tickEventsSnap);
+        }
+      }
     },
   });
 }
