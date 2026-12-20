@@ -1340,7 +1340,7 @@ describe('[R69-B8J #6] [R129-4][P1]: Closed codex invalidation reachability, dir
       activeEnv.flushAllRafs();
       vi.advanceTimersByTime(35_000);
       expect(modal.isOpen()).toBe(true);
-      expect(activeEnv.host.findAllByClass('nc-codex-card')).toHaveLength(84);
+      expect(activeEnv.host.findAllByClass('nc-codex-card')).toHaveLength(CONTENT_PACK.species.length);
       modal.close();
       modal.releaseClosedCache?.();
     } finally {

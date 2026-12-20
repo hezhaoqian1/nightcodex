@@ -2667,6 +2667,24 @@ export function validateRunPerfBudget(
       errors.push(
         `${run.runLabel}: invalid framePacing metrics (p95=${String(fp.p95Ms)}ms, p99=${String(fp.p99Ms)}ms, over20=${String(fp.over20ms)}, over33=${String(fp.over33ms)}, over50=${String(fp.over50ms)}, dropped=${String(fp.droppedFramesVsMedian)}, excess=${String(fp.maxExcessOverMedianMs)}ms, bootFrames=${String(fp.bootFrames)}, bootMax=${String(fp.bootMaxFrameMs)}ms)`,
       );
+    } else if (
+      Number.isFinite(fp.maxFrameMs) &&
+      fp.maxFrameMs >= 0 &&
+      (fp.medianMs > fp.p95Ms + 0.05 ||
+        fp.p95Ms > fp.p99Ms + 0.05 ||
+        fp.p99Ms > fp.maxFrameMs + 0.05 ||
+        fp.over50ms > fp.over33ms ||
+        fp.over33ms > fp.over20ms ||
+        fp.over20ms > fp.totalFrames ||
+        fp.droppedFramesVsMedian > fp.totalFrames ||
+        (fp.over50ms > 0 && fp.maxFrameMs < 49.99) ||
+        (fp.maxFrameMs > 50.01 && fp.over50ms === 0) ||
+        (fp.over33ms > 0 && fp.maxFrameMs < 33.29) ||
+        (fp.over20ms > 0 && fp.maxFrameMs < 19.99))
+    ) {
+      errors.push(
+        `${run.runLabel}: inconsistent framePacing quantiles/buckets (median=${fp.medianMs}ms, p95=${fp.p95Ms}ms, p99=${fp.p99Ms}ms, max=${fp.maxFrameMs}ms, over20=${fp.over20ms}, over33=${fp.over33ms}, over50=${fp.over50ms}, dropped=${fp.droppedFramesVsMedian}, total=${fp.totalFrames})`,
+      );
     }
     const measuredLowHz = isLowHzFramePacing(fp);
     if (requireCanonical60Hz && measuredLowHz) {
@@ -2742,6 +2760,20 @@ export function validateRunPerfBudget(
         ) {
           errors.push(
             `${segLabel}: invalid reload segment metrics (p95=${String(seg.p95Ms)}ms, p99=${String(seg.p99Ms)}ms, over50ms=${String(seg.over50ms)}, dropped=${String(seg.droppedFramesVsMedian)}, bootMax=${String(seg.bootMaxFrameMs)}ms, bootLT=${String(seg.bootLongTasks)})`,
+          );
+        } else if (
+          Number.isFinite(seg.maxFrameMs) &&
+          seg.maxFrameMs >= 0 &&
+          (seg.medianMs > seg.p95Ms + 0.05 ||
+            seg.p95Ms > seg.p99Ms + 0.05 ||
+            seg.p99Ms > seg.maxFrameMs + 0.05 ||
+            seg.over50ms > seg.frames ||
+            seg.droppedFramesVsMedian > seg.frames ||
+            (seg.over50ms > 0 && seg.maxFrameMs < 49.99) ||
+            (seg.maxFrameMs > 50.01 && seg.over50ms === 0))
+        ) {
+          errors.push(
+            `${segLabel}: inconsistent reload segment quantiles/buckets (median=${seg.medianMs}ms, p95=${seg.p95Ms}ms, p99=${seg.p99Ms}ms, max=${seg.maxFrameMs}ms, over50=${seg.over50ms}, dropped=${seg.droppedFramesVsMedian}, frames=${seg.frames})`,
           );
         }
         const segBelowCanonical = isLowHzFramePacing(seg);
@@ -2918,6 +2950,27 @@ export function validateBattleEntries(
       ) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid battle-entry metrics (hudVisibleMs=${String(entry.hudVisibleMs)}, p95=${String(entry.p95FrameMs)}, over20=${String(entry.framesOver20ms)}, over33=${String(entry.framesOver33ms)}, over50=${String(entry.framesOver50ms)}, dropped=${String(entry.droppedFramesVsMedian)}, excess=${String(entry.maxExcessOverMedianMs)}ms)`,
+        );
+      } else if (
+        isNonNegInt(entry.frameCount) &&
+        entry.frameCount > 0 &&
+        Number.isFinite(entry.medianMs) &&
+        entry.medianMs > 0 &&
+        Number.isFinite(entry.maxFrameMs) &&
+        entry.maxFrameMs >= 0 &&
+        (entry.medianMs > entry.p95FrameMs + 0.05 ||
+          entry.p95FrameMs > entry.maxFrameMs + 0.05 ||
+          entry.framesOver50ms > entry.framesOver33ms ||
+          entry.framesOver33ms > entry.framesOver20ms ||
+          entry.framesOver20ms > entry.frameCount ||
+          entry.droppedFramesVsMedian > entry.frameCount ||
+          (entry.framesOver50ms > 0 && entry.maxFrameMs < 49.99) ||
+          (entry.maxFrameMs > 50.01 && entry.framesOver50ms === 0) ||
+          (entry.framesOver33ms > 0 && entry.maxFrameMs < 33.29) ||
+          (entry.framesOver20ms > 0 && entry.maxFrameMs < 19.99))
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had inconsistent battle-entry quantiles/buckets (median=${entry.medianMs}ms, p95=${entry.p95FrameMs}ms, max=${entry.maxFrameMs}ms, over20=${entry.framesOver20ms}, over33=${entry.framesOver33ms}, over50=${entry.framesOver50ms}, dropped=${entry.droppedFramesVsMedian}, frames=${entry.frameCount})`,
         );
       }
       const hasSegmentMedian =

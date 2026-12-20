@@ -216,18 +216,126 @@ function setDatasetValue(el: HTMLElement, key: string, value: string): void {
   }
 }
 
-function safeInt(value: number, fallback = 0): number {
+const SAFE_PROP_THREW = Symbol('SAFE_PROP_THREW');
+
+function isSafeRecord(value: unknown): value is Record<string, unknown> {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readPropStrict(obj: unknown, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return SAFE_PROP_THREW;
+  }
+}
+
+function safeInt(value: unknown, fallback = 0): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
   return Math.round(value);
 }
 
-function safeNonNegInt(value: number, min = 0): number {
+function safeNonNegInt(value: unknown, min = 0): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return min;
   }
   return Math.max(min, Math.round(value));
+}
+
+interface NormalizedSanctuaryPrompt {
+  readonly sanctuaryId: string;
+  readonly safeFloor: number;
+  readonly safeFloorHostility: number;
+  readonly safeLivingCount: number;
+  readonly safeFaintedCount: number;
+  readonly safePartyCount: number;
+  readonly safeKindleLivingHealPct: number;
+  readonly safeKindleRevivePct: number;
+  readonly safeKindleHostilityDelta: number;
+  readonly kindleHealValid: boolean;
+  readonly safeKindleTotalHeal: number;
+  readonly safeMeditateHostilityRelief: number;
+  readonly safeMeditateActualDelta: number;
+  readonly safeMeditateLivingHealPct: number;
+  readonly meditateHealValid: boolean;
+  readonly safeMeditateTotalHeal: number;
+  readonly safeMeditateChargeGain: number;
+}
+
+function normalizeSanctuaryPrompt(raw: unknown): NormalizedSanctuaryPrompt | null {
+  if (raw == null || !isSafeRecord(raw)) {
+    return null;
+  }
+  const rawSanctuaryId = readPropStrict(raw, 'sanctuaryId');
+  const rawFloor = readPropStrict(raw, 'floor');
+  const rawFloorHostility = readPropStrict(raw, 'floorHostility');
+  const rawLivingCount = readPropStrict(raw, 'livingCount');
+  const rawFaintedCount = readPropStrict(raw, 'faintedCount');
+  const rawPartyCount = readPropStrict(raw, 'partyCount');
+  const rawKindleLivingHealPct = readPropStrict(raw, 'kindleLivingHealPct');
+  const rawKindleRevivePct = readPropStrict(raw, 'kindleRevivePct');
+  const rawKindleHostilityDelta = readPropStrict(raw, 'kindleHostilityDelta');
+  const rawKindleTotalHeal = readPropStrict(raw, 'kindleTotalHeal');
+  const rawMeditateHostilityRelief = readPropStrict(raw, 'meditateHostilityRelief');
+  const rawMeditateActualDelta = readPropStrict(raw, 'meditateActualHostilityDelta');
+  const rawMeditateLivingHealPct = readPropStrict(raw, 'meditateLivingHealPct');
+  const rawMeditateTotalHeal = readPropStrict(raw, 'meditateTotalHeal');
+  const rawMeditateChargeGain = readPropStrict(raw, 'meditateChargeGain');
+
+  if (
+    rawSanctuaryId === SAFE_PROP_THREW ||
+    rawFloor === SAFE_PROP_THREW ||
+    rawFloorHostility === SAFE_PROP_THREW ||
+    rawLivingCount === SAFE_PROP_THREW ||
+    rawFaintedCount === SAFE_PROP_THREW ||
+    rawPartyCount === SAFE_PROP_THREW ||
+    rawKindleLivingHealPct === SAFE_PROP_THREW ||
+    rawKindleRevivePct === SAFE_PROP_THREW ||
+    rawKindleHostilityDelta === SAFE_PROP_THREW ||
+    rawKindleTotalHeal === SAFE_PROP_THREW ||
+    rawMeditateHostilityRelief === SAFE_PROP_THREW ||
+    rawMeditateActualDelta === SAFE_PROP_THREW ||
+    rawMeditateLivingHealPct === SAFE_PROP_THREW ||
+    rawMeditateTotalHeal === SAFE_PROP_THREW ||
+    rawMeditateChargeGain === SAFE_PROP_THREW
+  ) {
+    return null;
+  }
+
+  const safeLivingCount = safeNonNegInt(rawLivingCount, 0);
+  const safeFaintedCount = safeNonNegInt(rawFaintedCount, 0);
+  return {
+    sanctuaryId: typeof rawSanctuaryId === 'string' ? rawSanctuaryId : '',
+    safeFloor: safeNonNegInt(rawFloor, 1),
+    safeFloorHostility: safeNonNegInt(rawFloorHostility, 0),
+    safeLivingCount,
+    safeFaintedCount,
+    safePartyCount: Math.max(
+      safeLivingCount + safeFaintedCount,
+      safeNonNegInt(rawPartyCount, 0),
+    ),
+    safeKindleLivingHealPct: safeNonNegInt(rawKindleLivingHealPct, 0),
+    safeKindleRevivePct: safeNonNegInt(rawKindleRevivePct, 0),
+    safeKindleHostilityDelta: safeNonNegInt(rawKindleHostilityDelta, 0),
+    kindleHealValid: typeof rawKindleTotalHeal === 'number' && Number.isFinite(rawKindleTotalHeal),
+    safeKindleTotalHeal: safeNonNegInt(rawKindleTotalHeal, 0),
+    safeMeditateHostilityRelief: safeNonNegInt(rawMeditateHostilityRelief, 0),
+    safeMeditateActualDelta: safeInt(rawMeditateActualDelta, 0),
+    safeMeditateLivingHealPct: safeNonNegInt(rawMeditateLivingHealPct, 0),
+    meditateHealValid:
+      typeof rawMeditateTotalHeal === 'number' && Number.isFinite(rawMeditateTotalHeal),
+    safeMeditateTotalHeal: safeNonNegInt(rawMeditateTotalHeal, 0),
+    safeMeditateChargeGain: safeNonNegInt(rawMeditateChargeGain, 0),
+  };
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -1270,7 +1378,8 @@ export function mountSanctuaryModal(
       return;
     }
     const wasOpen = openState;
-    if (prompt == null) {
+    const safePrompt = prompt == null ? null : normalizeSanctuaryPrompt(prompt);
+    if (safePrompt == null) {
       if (!wasOpen && lastRenderSignature === null && backdrop.hidden) {
         return;
       }
@@ -1305,30 +1414,28 @@ export function mountSanctuaryModal(
       return;
     }
 
-    const safeFloor = safeNonNegInt(prompt.floor, 1);
-    const safeFloorHostility = safeNonNegInt(prompt.floorHostility, 0);
-    const safeLivingCount = safeNonNegInt(prompt.livingCount, 0);
-    const safeFaintedCount = safeNonNegInt(prompt.faintedCount, 0);
-    const safePartyCount = Math.max(
-      safeLivingCount + safeFaintedCount,
-      safeNonNegInt(prompt.partyCount, 0),
-    );
-    const safeKindleLivingHealPct = safeNonNegInt(prompt.kindleLivingHealPct, 0);
-    const safeKindleRevivePct = safeNonNegInt(prompt.kindleRevivePct, 0);
-    const safeKindleHostilityDelta = safeNonNegInt(prompt.kindleHostilityDelta, 0);
-    const kindleHealValid =
-      typeof prompt.kindleTotalHeal === 'number' && Number.isFinite(prompt.kindleTotalHeal);
-    const safeKindleTotalHeal = safeNonNegInt(prompt.kindleTotalHeal, 0);
-    const safeMeditateHostilityRelief = safeNonNegInt(prompt.meditateHostilityRelief, 0);
-    const safeMeditateActualDelta = safeInt(prompt.meditateActualHostilityDelta, 0);
-    const safeMeditateLivingHealPct = safeNonNegInt(prompt.meditateLivingHealPct, 0);
-    const meditateHealValid =
-      typeof prompt.meditateTotalHeal === 'number' && Number.isFinite(prompt.meditateTotalHeal);
-    const safeMeditateTotalHeal = safeNonNegInt(prompt.meditateTotalHeal, 0);
-    const safeMeditateChargeGain = safeNonNegInt(prompt.meditateChargeGain, 0);
+    const {
+      sanctuaryId,
+      safeFloor,
+      safeFloorHostility,
+      safeLivingCount,
+      safeFaintedCount,
+      safePartyCount,
+      safeKindleLivingHealPct,
+      safeKindleRevivePct,
+      safeKindleHostilityDelta,
+      kindleHealValid,
+      safeKindleTotalHeal,
+      safeMeditateHostilityRelief,
+      safeMeditateActualDelta,
+      safeMeditateLivingHealPct,
+      meditateHealValid,
+      safeMeditateTotalHeal,
+      safeMeditateChargeGain,
+    } = safePrompt;
 
     const signature =
-      `${prompt.sanctuaryId}${SIG_FIELD}${safeFloor}${SIG_FIELD}${safeFloorHostility}` +
+      `${sanctuaryId}${SIG_FIELD}${safeFloor}${SIG_FIELD}${safeFloorHostility}` +
       `${SIG_FIELD}${safeLivingCount}${SIG_FIELD}${safeFaintedCount}${SIG_FIELD}${safePartyCount}` +
       `${SIG_FIELD}${safeKindleLivingHealPct}${SIG_FIELD}${safeKindleRevivePct}` +
       `${SIG_FIELD}${safeKindleHostilityDelta}${SIG_FIELD}${kindleHealValid ? safeKindleTotalHeal : 'invalid'}` +
@@ -1443,14 +1550,16 @@ export function mountSanctuaryModal(
         nextCleanups,
       );
 
-      titleEl.textContent = `第 ${safeFloor} 层 · 憩息火盆`;
+      const nextButtons = [kindleCard, meditateCard];
+      const nextTitle = `第 ${safeFloor} 层 · 憩息火盆`;
       const faintedSeg =
         safeFaintedCount > 0 ? ` · 倒地 ${safeFaintedCount} 兽` : ' · 全员清醒';
-      statusEl.textContent = `当前本层敌意 ${safeFloorHostility} · 队列存活 ${safeLivingCount}/${safePartyCount}${faintedSeg}`;
+      const nextStatus = `当前本层敌意 ${safeFloorHostility} · 队列存活 ${safeLivingCount}/${safePartyCount}${faintedSeg}`;
 
-      const nextButtons = [kindleCard, meditateCard];
       clearedPreviousListeners = true;
       clearCardListeners();
+      titleEl.textContent = nextTitle;
+      statusEl.textContent = nextStatus;
       replaceElementChildren(cardsRow, nextButtons);
       cardListenerCleanups = nextCleanups;
       currentCardButtons = nextButtons;
@@ -1470,6 +1579,11 @@ export function mountSanctuaryModal(
       }
       if (!wasOpen || clearedPreviousListeners) {
         clearCardListeners();
+        try {
+          replaceElementChildren(cardsRow, []);
+        } catch {
+          // Ignore restricted DOM teardown errors on rollback.
+        }
         openState = false;
         lastRenderSignature = null;
         previouslyFocused = null;

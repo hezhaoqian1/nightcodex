@@ -188,10 +188,119 @@ const DIFFICULTY_LABELS: Readonly<Record<DifficultyId, string>> = {
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
+const MAX_CHRONICLE_DIFFICULTIES = 16;
+const MAX_CHRONICLE_RECENT_RUNS = 64;
+const MAX_CHRONICLE_PARTY_SPECIES = 16;
+const SAFE_PROP_THREW = Symbol('SAFE_PROP_THREW');
 const BACKUP_PLACEHOLDER_LIVE = '粘贴 NC1-... 跨设备备份码...';
 const BACKUP_PLACEHOLDER_PREVIEW = '预览模式已锁定备份码导入与导出（切换正式存档后可用）';
 const BACKUP_STATUS_IDLE =
   '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。';
+
+function isSafeRecord(value: unknown): value is Record<string, unknown> {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeBoundedLength(arr: readonly unknown[], maxLen: number): number {
+  try {
+    const raw = arr.length;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return 0;
+    }
+    return raw > maxLen ? maxLen : Math.floor(raw);
+  } catch {
+    return 0;
+  }
+}
+
+function safeHasIndex(arr: readonly unknown[], index: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, index);
+  } catch {
+    return false;
+  }
+}
+
+function readPropStrict(obj: unknown, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return SAFE_PROP_THREW;
+  }
+}
+
+function safeMapGetString(
+  map: ReadonlyMap<string, string> | undefined,
+  key: string,
+): string | undefined {
+  if (map == null || typeof map !== 'object') {
+    return undefined;
+  }
+  try {
+    const getFn = (map as { readonly get?: unknown }).get;
+    if (typeof getFn !== 'function') {
+      return undefined;
+    }
+    const val = (getFn as (k: string) => unknown).call(map, key);
+    return typeof val === 'string' && val.length > 0 ? val : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readChronicleOptionsSafe(options: unknown): {
+  readonly hasIsPreview: boolean;
+  readonly isPreview: boolean;
+  readonly hasSpeciesMap: boolean;
+  readonly speciesNameById: ReadonlyMap<string, string> | undefined;
+} {
+  if (!isSafeRecord(options)) {
+    return {
+      hasIsPreview: false,
+      isPreview: false,
+      hasSpeciesMap: false,
+      speciesNameById: undefined,
+    };
+  }
+  const rawPreview = readPropStrict(options, 'isPreview');
+  const hasIsPreview = rawPreview !== SAFE_PROP_THREW && rawPreview !== undefined;
+  const isPreview = hasIsPreview ? Boolean(rawPreview) : false;
+
+  const rawMap = readPropStrict(options, 'speciesNameById');
+  let hasSpeciesMap = false;
+  let speciesNameById: ReadonlyMap<string, string> | undefined;
+  if (rawMap !== SAFE_PROP_THREW && rawMap !== undefined) {
+    hasSpeciesMap = true;
+    if (rawMap !== null && typeof rawMap === 'object') {
+      try {
+        if (typeof (rawMap as { readonly get?: unknown }).get === 'function') {
+          speciesNameById = rawMap as ReadonlyMap<string, string>;
+        }
+      } catch {
+        speciesNameById = undefined;
+      }
+    }
+  }
+  return { hasIsPreview, isPreview, hasSpeciesMap, speciesNameById };
+}
 
 let nextChronicleTitleId = 1;
 
@@ -267,35 +376,36 @@ function removeAttributeSafe(el: HTMLElement, name: string): void {
   }
 }
 
-function safeNonNegInt(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) {
+function safeNonNegInt(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return 0;
   }
   return Math.floor(value);
 }
 
-function winRateBpToPct(winRateBp: number): number {
-  if (!Number.isFinite(winRateBp) || winRateBp <= 0) {
+function winRateBpToPct(winRateBp: unknown): number {
+  if (typeof winRateBp !== 'number' || !Number.isFinite(winRateBp) || winRateBp <= 0) {
     return 0;
   }
   return Math.min(100, Math.floor(Math.floor(winRateBp) / 100));
 }
 
-function fastestTurnsSig(turns: number | null | undefined): string {
-  if (turns === null || turns === undefined || !Number.isFinite(turns) || turns < 0) {
+function fastestTurnsSig(turns: unknown): string {
+  if (typeof turns !== 'number' || !Number.isFinite(turns) || turns < 0) {
     return 'none';
   }
   return String(Math.floor(turns));
 }
 
-function formatTurnsLabel(turns: number | null | undefined): string {
-  if (turns === null || turns === undefined || !Number.isFinite(turns) || turns < 0) {
+function formatTurnsLabel(turns: unknown): string {
+  if (typeof turns !== 'number' || !Number.isFinite(turns) || turns < 0) {
     return '尚无通关';
   }
   return `${Math.floor(turns)} 回合`;
 }
 
 export function formatDifficultyLabel(difficultyId: string): string {
+  if (typeof difficultyId !== 'string') return '';
   if (difficultyId === 'standard') return DIFFICULTY_LABELS.standard;
   if (difficultyId === 'ashen') return DIFFICULTY_LABELS.ashen;
   if (difficultyId === 'abyssal' || difficultyId === 'abyss') return DIFFICULTY_LABELS.abyssal;
@@ -315,7 +425,8 @@ export function formatBackupExportError(reason: string): string {
 export function formatBackupImportError(
   reason: MetaBackupImportErrorReason | string,
 ): string {
-  switch (reason) {
+  const safeReason = typeof reason === 'string' ? reason : '';
+  switch (safeReason) {
     case 'empty':
     case '':
       return '请先粘贴 NC1-... 跨设备备份码后再导入。';
@@ -338,51 +449,54 @@ export function formatBackupImportError(
     case 'quota_or_write_error':
       return '导入失败：本地存储空间不足或写入受限，请稍后重试。';
     default:
-      return `导入失败：备份码校验未通过（${reason}）。`;
+      return `导入失败：备份码校验未通过（${safeReason}）。`;
   }
+}
+
+interface NormalizedChronicleRun {
+  readonly runNumber: number;
+  readonly outcome: 'victory' | 'defeat' | '';
+  readonly difficulty: string;
+  readonly maxFloor: number;
+  readonly maxFloors: number;
+  readonly turns: number;
+  readonly defeatedCount: number;
+  readonly bondedCount: number;
+  readonly partyNames: readonly string[];
+  readonly defeatCause: string | null;
+}
+
+interface NormalizedChronicleSummary {
+  readonly totalRuns: number;
+  readonly totalVictories: number;
+  readonly winRateBp: number;
+  readonly bestFloor: number;
+  readonly bestWinStreak: number;
+  readonly currentBestStreak: number;
+  readonly fastestVictoryTurns: number | null;
+  readonly clearedDifficultyCount: number;
+  readonly totalDifficultyCount: number;
+  readonly difficulties: readonly DifficultySummaryItem[];
+  readonly recentRuns: readonly NormalizedChronicleRun[];
 }
 
 function resolveSpeciesName(
   speciesId: string,
   speciesNameById?: ReadonlyMap<string, string>,
 ): string {
-  const mapped = speciesNameById?.get(speciesId);
-  return mapped !== undefined && mapped.length > 0 ? mapped : speciesId;
-}
-
-function resolveDefeatCauseLabel(
-  entry: RunChronicleEntry,
-  speciesNameById?: ReadonlyMap<string, string>,
-): string | null {
-  if (entry.outcome !== 'defeat') {
-    return null;
-  }
-  const extendedCause = (entry as { readonly deathCause?: unknown }).deathCause;
-  if (typeof extendedCause === 'string' && extendedCause.trim().length > 0) {
-    const trimmed = extendedCause.trim();
-    return speciesNameById?.get(trimmed) ?? trimmed;
-  }
-  if (typeof entry.finalFoeSpeciesId === 'string' && entry.finalFoeSpeciesId.trim().length > 0) {
-    const trimmed = entry.finalFoeSpeciesId.trim();
-    return resolveSpeciesName(trimmed, speciesNameById);
-  }
-  return null;
-}
-
-function resolveEntryMaxFloors(entry: RunChronicleEntry, safeMaxFloor: number): number {
-  const extendedMax = (entry as { readonly maxFloors?: unknown }).maxFloors;
-  if (typeof extendedMax === 'number' && Number.isFinite(extendedMax) && extendedMax >= 1) {
-    return Math.max(safeMaxFloor, Math.floor(extendedMax));
-  }
-  return Math.max(safeMaxFloor, MAX_CHRONICLE_FLOOR);
+  const mapped = safeMapGetString(speciesNameById, speciesId);
+  return mapped !== undefined ? mapped : speciesId;
 }
 
 function resolveDifficultyItem(
-  summary: MetaChronicleSummary,
+  difficulties: readonly DifficultySummaryItem[],
   difficulty: DifficultyId,
 ): DifficultySummaryItem {
-  const difficulties = Array.isArray(summary.difficulties) ? summary.difficulties : [];
-  for (let i = 0; i < difficulties.length; i += 1) {
+  const limit = safeBoundedLength(difficulties, MAX_CHRONICLE_DIFFICULTIES);
+  for (let i = 0; i < limit; i += 1) {
+    if (!safeHasIndex(difficulties, i)) {
+      continue;
+    }
     const item = difficulties[i];
     if (!item) {
       continue;
@@ -408,27 +522,219 @@ function resolveDifficultyItem(
   };
 }
 
-function buildChronicleSignature(
-  summary: MetaChronicleSummary,
-  isPreview: boolean,
+function normalizeChronicleSummary(
+  raw: unknown,
   speciesNameById?: ReadonlyMap<string, string>,
+): NormalizedChronicleSummary | null {
+  if (!isSafeRecord(raw)) {
+    return null;
+  }
+  const rawTotalRuns = readPropStrict(raw, 'totalRuns');
+  const rawTotalVictories = readPropStrict(raw, 'totalVictories');
+  const rawWinRateBp = readPropStrict(raw, 'winRateBp');
+  const rawBestFloor = readPropStrict(raw, 'bestFloor');
+  const rawBestWinStreak = readPropStrict(raw, 'bestWinStreak');
+  const rawCurrentBestStreak = readPropStrict(raw, 'currentBestStreak');
+  const rawFastestVictoryTurns = readPropStrict(raw, 'fastestVictoryTurns');
+  const rawClearedDifficultyCount = readPropStrict(raw, 'clearedDifficultyCount');
+  const rawTotalDifficultyCount = readPropStrict(raw, 'totalDifficultyCount');
+  const rawDifficulties = readPropStrict(raw, 'difficulties');
+  const rawRecentRuns = readPropStrict(raw, 'recentRuns');
+
+  if (
+    rawTotalRuns === SAFE_PROP_THREW ||
+    rawTotalVictories === SAFE_PROP_THREW ||
+    rawWinRateBp === SAFE_PROP_THREW ||
+    rawBestFloor === SAFE_PROP_THREW ||
+    rawBestWinStreak === SAFE_PROP_THREW ||
+    rawCurrentBestStreak === SAFE_PROP_THREW ||
+    rawFastestVictoryTurns === SAFE_PROP_THREW ||
+    rawClearedDifficultyCount === SAFE_PROP_THREW ||
+    rawTotalDifficultyCount === SAFE_PROP_THREW ||
+    rawDifficulties === SAFE_PROP_THREW ||
+    rawRecentRuns === SAFE_PROP_THREW
+  ) {
+    return null;
+  }
+
+  const difficulties: DifficultySummaryItem[] = [];
+  if (isSafeArray(rawDifficulties)) {
+    const diffLimit = safeBoundedLength(rawDifficulties, MAX_CHRONICLE_DIFFICULTIES);
+    for (let i = 0; i < diffLimit; i += 1) {
+      if (!safeHasIndex(rawDifficulties, i)) {
+        continue;
+      }
+      const rawItem = readPropStrict(rawDifficulties, String(i));
+      if (rawItem === SAFE_PROP_THREW || !isSafeRecord(rawItem)) {
+        continue;
+      }
+      const dId = readPropStrict(rawItem, 'difficulty');
+      const dUnlocked = readPropStrict(rawItem, 'unlocked');
+      const dCleared = readPropStrict(rawItem, 'cleared');
+      const dRuns = readPropStrict(rawItem, 'runs');
+      const dVictories = readPropStrict(rawItem, 'victories');
+      const dWinRateBp = readPropStrict(rawItem, 'winRateBp');
+      const dCurStreak = readPropStrict(rawItem, 'currentStreak');
+      const dBestStreak = readPropStrict(rawItem, 'bestStreak');
+      const dBestFloor = readPropStrict(rawItem, 'bestFloor');
+      const dFastest = readPropStrict(rawItem, 'fastestVictoryTurns');
+      if (
+        dId === SAFE_PROP_THREW ||
+        dUnlocked === SAFE_PROP_THREW ||
+        dCleared === SAFE_PROP_THREW ||
+        dRuns === SAFE_PROP_THREW ||
+        dVictories === SAFE_PROP_THREW ||
+        dWinRateBp === SAFE_PROP_THREW ||
+        dCurStreak === SAFE_PROP_THREW ||
+        dBestStreak === SAFE_PROP_THREW ||
+        dBestFloor === SAFE_PROP_THREW ||
+        dFastest === SAFE_PROP_THREW
+      ) {
+        continue;
+      }
+      if (typeof dId !== 'string' || dId.length === 0) {
+        continue;
+      }
+      difficulties.push({
+        difficulty: dId as DifficultyId,
+        unlocked: Boolean(dUnlocked),
+        cleared: Boolean(dCleared),
+        runs: safeNonNegInt(dRuns),
+        victories: safeNonNegInt(dVictories),
+        winRateBp: typeof dWinRateBp === 'number' && Number.isFinite(dWinRateBp) ? dWinRateBp : 0,
+        currentStreak: safeNonNegInt(dCurStreak),
+        bestStreak: safeNonNegInt(dBestStreak),
+        bestFloor: safeNonNegInt(dBestFloor),
+        fastestVictoryTurns:
+          typeof dFastest === 'number' && Number.isFinite(dFastest) && dFastest >= 0
+            ? Math.floor(dFastest)
+            : null,
+      });
+    }
+  }
+
+  const recentRuns: NormalizedChronicleRun[] = [];
+  if (isSafeArray(rawRecentRuns)) {
+    const runLimit = safeBoundedLength(rawRecentRuns, MAX_CHRONICLE_RECENT_RUNS);
+    for (let i = 0; i < runLimit; i += 1) {
+      if (!safeHasIndex(rawRecentRuns, i)) {
+        continue;
+      }
+      const rawRun = readPropStrict(rawRecentRuns, String(i));
+      if (rawRun === SAFE_PROP_THREW || !isSafeRecord(rawRun)) {
+        continue;
+      }
+      const rNum = readPropStrict(rawRun, 'runNumber');
+      const rOutcome = readPropStrict(rawRun, 'outcome');
+      const rDiff = readPropStrict(rawRun, 'difficulty');
+      const rMaxFloor = readPropStrict(rawRun, 'maxFloor');
+      const rMaxFloors = readPropStrict(rawRun, 'maxFloors');
+      const rTurns = readPropStrict(rawRun, 'turns');
+      const rDefeated = readPropStrict(rawRun, 'defeatedCount');
+      const rBonded = readPropStrict(rawRun, 'bondedCount');
+      const rParty = readPropStrict(rawRun, 'partySpeciesIds');
+      const rDeathCause = readPropStrict(rawRun, 'deathCause');
+      const rFinalFoe = readPropStrict(rawRun, 'finalFoeSpeciesId');
+
+      if (
+        rNum === SAFE_PROP_THREW &&
+        rOutcome === SAFE_PROP_THREW &&
+        rDiff === SAFE_PROP_THREW &&
+        rMaxFloor === SAFE_PROP_THREW
+      ) {
+        continue;
+      }
+
+      const outcome: 'victory' | 'defeat' | '' =
+        rOutcome === 'victory' ? 'victory' : rOutcome === 'defeat' ? 'defeat' : '';
+      const difficulty = typeof rDiff === 'string' ? rDiff : '';
+      const safeFloor = Math.max(1, safeNonNegInt(rMaxFloor));
+      const maxFloors =
+        typeof rMaxFloors === 'number' && Number.isFinite(rMaxFloors) && rMaxFloors >= 1
+          ? Math.max(safeFloor, Math.floor(rMaxFloors))
+          : Math.max(safeFloor, MAX_CHRONICLE_FLOOR);
+
+      const partyNames: string[] = [];
+      if (rParty !== SAFE_PROP_THREW && isSafeArray(rParty)) {
+        const partyLimit = safeBoundedLength(rParty, MAX_CHRONICLE_PARTY_SPECIES);
+        for (let j = 0; j < partyLimit; j += 1) {
+          if (!safeHasIndex(rParty, j)) {
+            continue;
+          }
+          const rawId = readPropStrict(rParty, String(j));
+          if (typeof rawId === 'string' && rawId.length > 0) {
+            partyNames.push(resolveSpeciesName(rawId, speciesNameById));
+          }
+        }
+      }
+
+      let defeatCause: string | null = null;
+      if (outcome === 'defeat') {
+        if (typeof rDeathCause === 'string' && rDeathCause.trim().length > 0) {
+          const trimmed = rDeathCause.trim();
+          defeatCause = safeMapGetString(speciesNameById, trimmed) ?? trimmed;
+        } else if (typeof rFinalFoe === 'string' && rFinalFoe.trim().length > 0) {
+          const trimmed = rFinalFoe.trim();
+          defeatCause = resolveSpeciesName(trimmed, speciesNameById);
+        }
+      }
+
+      recentRuns.push({
+        runNumber: safeNonNegInt(rNum),
+        outcome,
+        difficulty,
+        maxFloor: safeFloor,
+        maxFloors,
+        turns: safeNonNegInt(rTurns),
+        defeatedCount: safeNonNegInt(rDefeated),
+        bondedCount: safeNonNegInt(rBonded),
+        partyNames,
+        defeatCause,
+      });
+    }
+  }
+
+  return {
+    totalRuns: safeNonNegInt(rawTotalRuns),
+    totalVictories: safeNonNegInt(rawTotalVictories),
+    winRateBp:
+      typeof rawWinRateBp === 'number' && Number.isFinite(rawWinRateBp) ? rawWinRateBp : 0,
+    bestFloor: safeNonNegInt(rawBestFloor),
+    bestWinStreak: safeNonNegInt(rawBestWinStreak),
+    currentBestStreak: safeNonNegInt(rawCurrentBestStreak),
+    fastestVictoryTurns:
+      typeof rawFastestVictoryTurns === 'number' &&
+      Number.isFinite(rawFastestVictoryTurns) &&
+      rawFastestVictoryTurns >= 0
+        ? Math.floor(rawFastestVictoryTurns)
+        : null,
+    clearedDifficultyCount: safeNonNegInt(rawClearedDifficultyCount),
+    totalDifficultyCount: safeNonNegInt(rawTotalDifficultyCount),
+    difficulties,
+    recentRuns,
+  };
+}
+
+function buildChronicleSignature(
+  summary: NormalizedChronicleSummary,
+  isPreview: boolean,
 ): string {
   const parts: string[] = [
     isPreview ? '1' : '0',
-    String(safeNonNegInt(summary.totalRuns)),
-    String(safeNonNegInt(summary.totalVictories)),
+    String(summary.totalRuns),
+    String(summary.totalVictories),
     String(winRateBpToPct(summary.winRateBp)),
-    String(safeNonNegInt(summary.bestFloor)),
-    String(safeNonNegInt(summary.bestWinStreak)),
-    String(safeNonNegInt(summary.currentBestStreak)),
+    String(summary.bestFloor),
+    String(summary.bestWinStreak),
+    String(summary.currentBestStreak),
     fastestTurnsSig(summary.fastestVictoryTurns),
-    String(safeNonNegInt(summary.clearedDifficultyCount)),
-    String(safeNonNegInt(summary.totalDifficultyCount)),
+    String(summary.clearedDifficultyCount),
+    String(summary.totalDifficultyCount),
   ];
 
   for (let i = 0; i < DIFFICULTY_IDS.length; i += 1) {
     const diff = DIFFICULTY_IDS[i]!;
-    const item = resolveDifficultyItem(summary, diff);
+    const item = resolveDifficultyItem(summary.difficulties, diff);
     parts.push(
       `${SIG_GROUP}${diff}${SIG_RECORD}${item.unlocked ? '1' : '0'}${SIG_RECORD}${item.cleared ? '1' : '0'}` +
         `${SIG_RECORD}${safeNonNegInt(item.runs)}${SIG_RECORD}${safeNonNegInt(item.victories)}` +
@@ -437,27 +743,15 @@ function buildChronicleSignature(
     );
   }
 
-  const recentRuns = Array.isArray(summary.recentRuns) ? summary.recentRuns : [];
+  const recentRuns = summary.recentRuns;
   parts.push(`${SIG_GROUP}${recentRuns.length}`);
   for (let i = 0; i < recentRuns.length; i += 1) {
-    const run = recentRuns[i];
-    if (!run) {
-      continue;
-    }
-    const safeFloor = Math.max(1, safeNonNegInt(run.maxFloor));
-    const maxFloors = resolveEntryMaxFloors(run, safeFloor);
-    const partySpeciesIds: readonly string[] = Array.isArray(run.partySpeciesIds)
-      ? run.partySpeciesIds
-      : [];
-    const partyNames = partySpeciesIds
-      .map((id) => resolveSpeciesName(id, speciesNameById))
-      .join(',');
-    const defeatCause = resolveDefeatCauseLabel(run, speciesNameById) ?? '';
+    const run = recentRuns[i]!;
     parts.push(
-      `${SIG_RECORD}${safeNonNegInt(run.runNumber)}${SIG_FIELD}${run.outcome}${SIG_FIELD}${run.difficulty}` +
-        `${SIG_FIELD}${safeFloor}/${maxFloors}${SIG_FIELD}${safeNonNegInt(run.turns)}` +
-        `${SIG_FIELD}${safeNonNegInt(run.defeatedCount)}${SIG_FIELD}${safeNonNegInt(run.bondedCount)}` +
-        `${SIG_FIELD}${partyNames}${SIG_FIELD}${defeatCause}`,
+      `${SIG_RECORD}${run.runNumber}${SIG_FIELD}${run.outcome}${SIG_FIELD}${run.difficulty}` +
+        `${SIG_FIELD}${run.maxFloor}/${run.maxFloors}${SIG_FIELD}${run.turns}` +
+        `${SIG_FIELD}${run.defeatedCount}${SIG_FIELD}${run.bondedCount}` +
+        `${SIG_FIELD}${run.partyNames.join(',')}${SIG_FIELD}${run.defeatCause ?? ''}`,
     );
   }
 
@@ -470,7 +764,7 @@ export function mountChronicleModal(
 ): ChronicleModalController {
   let destroyed = false;
   let openState = false;
-  let currentSummary: MetaChronicleSummary | null = null;
+  let currentSummary: NormalizedChronicleSummary | null = null;
   let currentIsPreview = false;
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
   let lastRenderSignature: string | null = null;
@@ -1203,10 +1497,7 @@ export function mountChronicleModal(
     return card;
   };
 
-  const buildRunRow = (
-    entry: RunChronicleEntry,
-    speciesNameById?: ReadonlyMap<string, string>,
-  ): HTMLDivElement => {
+  const buildRunRow = (entry: NormalizedChronicleRun): HTMLDivElement => {
     const isVictory = entry.outcome === 'victory';
     const row = createEl(
       'div',
@@ -1225,33 +1516,25 @@ export function mountChronicleModal(
       createEl('span', 'nc-chronicle-diff-tag', formatDifficultyLabel(entry.difficulty)),
     );
 
-    const safeFloor = Math.max(1, safeNonNegInt(entry.maxFloor));
-    const maxFloors = resolveEntryMaxFloors(entry, safeFloor);
     const stats = createEl('div', 'nc-chronicle-run-stats nc-num');
-    stats.appendChild(createEl('span', 'nc-chronicle-run-chip', `第 ${safeFloor}/${maxFloors} 层`));
-    stats.appendChild(createEl('span', 'nc-chronicle-run-chip', `${safeNonNegInt(entry.turns)} 回合`));
+    stats.appendChild(createEl('span', 'nc-chronicle-run-chip', `第 ${entry.maxFloor}/${entry.maxFloors} 层`));
+    stats.appendChild(createEl('span', 'nc-chronicle-run-chip', `${entry.turns} 回合`));
     stats.appendChild(
-      createEl('span', 'nc-chronicle-run-chip', `胜 ${safeNonNegInt(entry.defeatedCount)} 战`),
+      createEl('span', 'nc-chronicle-run-chip', `胜 ${entry.defeatedCount} 战`),
     );
     stats.appendChild(
-      createEl('span', 'nc-chronicle-run-chip nc-chronicle-run-chip--jade', `新契 +${safeNonNegInt(entry.bondedCount)}`),
+      createEl('span', 'nc-chronicle-run-chip nc-chronicle-run-chip--jade', `新契 +${entry.bondedCount}`),
     );
     top.appendChild(stats);
     row.appendChild(top);
 
     const detail = createEl('div', 'nc-chronicle-run-detail');
-    const partySpeciesIds: readonly string[] = Array.isArray(entry.partySpeciesIds)
-      ? entry.partySpeciesIds
-      : [];
     const partyNames =
-      partySpeciesIds.length > 0
-        ? partySpeciesIds.map((id) => resolveSpeciesName(id, speciesNameById)).join(' · ')
-        : '未记录';
+      entry.partyNames.length > 0 ? entry.partyNames.join(' · ') : '未记录';
     detail.appendChild(createEl('span', 'nc-chronicle-run-party', `阵容：${partyNames}`));
 
-    const defeatCause = resolveDefeatCauseLabel(entry, speciesNameById);
-    if (defeatCause !== null) {
-      detail.appendChild(createEl('span', 'nc-chronicle-run-cause', `止步于：${defeatCause}`));
+    if (entry.defeatCause !== null) {
+      detail.appendChild(createEl('span', 'nc-chronicle-run-cause', `止步于：${entry.defeatCause}`));
     }
     row.appendChild(detail);
 
@@ -1259,22 +1542,20 @@ export function mountChronicleModal(
   };
 
   const renderSummary = (
-    summary: MetaChronicleSummary,
+    summary: NormalizedChronicleSummary,
     isPreview: boolean,
-    speciesNameById?: ReadonlyMap<string, string>,
   ): void => {
-    const signature = buildChronicleSignature(summary, isPreview, speciesNameById);
+    const signature = buildChronicleSignature(summary, isPreview);
     if (signature === lastRenderSignature) {
       return;
     }
-    lastRenderSignature = signature;
     syncBackupControls(isPreview);
 
-    const totalRuns = safeNonNegInt(summary.totalRuns);
-    const totalVictories = safeNonNegInt(summary.totalVictories);
+    const totalRuns = summary.totalRuns;
+    const totalVictories = summary.totalVictories;
     const winRatePct = winRateBpToPct(summary.winRateBp);
-    const bestFloor = safeNonNegInt(summary.bestFloor);
-    const bestWinStreak = safeNonNegInt(summary.bestWinStreak);
+    const bestFloor = summary.bestFloor;
+    const bestWinStreak = summary.bestWinStreak;
 
     runsTile.valueEl.textContent = `${totalVictories} / ${totalRuns} · ${winRatePct}%`;
     floorTile.valueEl.textContent = `第 ${bestFloor} 层`;
@@ -1290,25 +1571,18 @@ export function mountChronicleModal(
     streakTile.valueEl.textContent = `${bestWinStreak} 连胜`;
     fastestTile.valueEl.textContent = formatTurnsLabel(summary.fastestVictoryTurns);
 
-    const clearedCount = safeNonNegInt(summary.clearedDifficultyCount);
-    const totalDiffCount = Math.max(DIFFICULTY_IDS.length, safeNonNegInt(summary.totalDifficultyCount));
+    const clearedCount = summary.clearedDifficultyCount;
+    const totalDiffCount = Math.max(DIFFICULTY_IDS.length, summary.totalDifficultyCount);
     diffCountEl.textContent = `${clearedCount}/${totalDiffCount} 已通关`;
 
     clearElementChildren(diffGridEl);
     for (let i = 0; i < DIFFICULTY_IDS.length; i += 1) {
       const diff = DIFFICULTY_IDS[i]!;
-      const item = resolveDifficultyItem(summary, diff);
+      const item = resolveDifficultyItem(summary.difficulties, diff);
       diffGridEl.appendChild(buildDifficultyCard(item));
     }
 
-    const recentRuns = Array.isArray(summary.recentRuns) ? summary.recentRuns : [];
-    const validRecentRuns: RunChronicleEntry[] = [];
-    for (let i = 0; i < recentRuns.length; i += 1) {
-      const entry = recentRuns[i];
-      if (entry) {
-        validRecentRuns.push(entry);
-      }
-    }
+    const validRecentRuns = summary.recentRuns;
     ledgerCountEl.textContent = `近 ${validRecentRuns.length} / 10 局`;
     ledgerEl.tabIndex = validRecentRuns.length > 0 ? 0 : -1;
     clearElementChildren(ledgerEl);
@@ -1318,9 +1592,10 @@ export function mountChronicleModal(
       );
     } else {
       for (let i = 0; i < validRecentRuns.length; i += 1) {
-        ledgerEl.appendChild(buildRunRow(validRecentRuns[i]!, speciesNameById));
+        ledgerEl.appendChild(buildRunRow(validRecentRuns[i]!));
       }
     }
+    lastRenderSignature = signature;
   };
 
   // =========================================================================
@@ -1677,43 +1952,91 @@ export function mountChronicleModal(
     }
   };
 
+  const rollbackRenderFailure = (): void => {
+    backupAsyncSeq += 1;
+    openState = false;
+    currentIsPreview = false;
+    previouslyFocused = null;
+    currentSummary = null;
+    currentSpeciesNameById = undefined;
+    lastRenderSignature = null;
+    lastBackupControlsPreview = null;
+    try {
+      clearElementChildren(diffGridEl);
+    } catch {
+      // Ignore DOM teardown errors during rollback.
+    }
+    try {
+      clearElementChildren(ledgerEl);
+    } catch {
+      // Ignore DOM teardown errors during rollback.
+    }
+    try {
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
+    } catch {
+      // Ignore restricted DOM hidden setter errors during rollback.
+    }
+  };
+
   function open(summary: MetaChronicleSummary, options?: ChronicleModalOpenOptions): void {
     if (destroyed) {
       return;
     }
+    const parsedOpts = readChronicleOptionsSafe(options);
+    const nextIsPreview = parsedOpts.hasIsPreview ? parsedOpts.isPreview : false;
+    const nextSpeciesNameById = parsedOpts.hasSpeciesMap ? parsedOpts.speciesNameById : undefined;
+    const safeSummary = normalizeChronicleSummary(summary, nextSpeciesNameById);
+    if (safeSummary === null) {
+      currentSummary = null;
+      lastRenderSignature = null;
+      hideSilently();
+      return;
+    }
+
     const wasOpen = openState;
     const prevIsPreview = currentIsPreview;
-    currentSummary = summary;
-    currentIsPreview = Boolean(options?.isPreview);
-    currentSpeciesNameById = options?.speciesNameById;
-
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
-
+    let nextPreviouslyFocused: FocusableLike | null = previouslyFocused;
     if (!wasOpen) {
       if (typeof document !== 'undefined') {
         const active: unknown = getActiveElementSafe();
-        previouslyFocused =
+        nextPreviouslyFocused =
           !higherOpenOnEnter &&
           isFocusableLike(active) &&
           !isDocumentRootElement(active) &&
           !isNodeInside(backdrop, active)
             ? active
             : null;
+      } else {
+        nextPreviouslyFocused = null;
       }
-      backupAsyncSeq += 1;
-      backupInput.value = '';
-      setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
+    }
+
+    try {
+      currentIsPreview = nextIsPreview;
+      currentSpeciesNameById = nextSpeciesNameById;
+      if (!wasOpen) {
+        backupAsyncSeq += 1;
+        backupInput.value = '';
+        setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
+      } else if (!prevIsPreview && currentIsPreview) {
+        backupAsyncSeq += 1;
+        backupInput.value = '';
+        setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
+      }
+      renderSummary(safeSummary, currentIsPreview);
+      currentSummary = safeSummary;
+      previouslyFocused = nextPreviouslyFocused;
       openState = true;
       if (backdrop.hidden) {
         backdrop.hidden = false;
       }
-    } else if (!prevIsPreview && currentIsPreview) {
-      backupAsyncSeq += 1;
-      backupInput.value = '';
-      setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
+    } catch (err) {
+      rollbackRenderFailure();
+      throw err;
     }
-
-    renderSummary(summary, currentIsPreview, currentSpeciesNameById);
 
     if (!wasOpen && !higherOpenOnEnter) {
       focusElementSafely(closeBtn);
@@ -1730,27 +2053,40 @@ export function mountChronicleModal(
       hideSilently();
       return;
     }
-    currentSummary = summary;
+    const parsedOpts = readChronicleOptionsSafe(options);
     const prevIsPreview = currentIsPreview;
-    if (options?.isPreview !== undefined) {
-      currentIsPreview = Boolean(options.isPreview);
+    const nextIsPreview = parsedOpts.hasIsPreview ? parsedOpts.isPreview : currentIsPreview;
+    const nextSpeciesNameById = parsedOpts.hasSpeciesMap
+      ? parsedOpts.speciesNameById
+      : currentSpeciesNameById;
+    const safeSummary = normalizeChronicleSummary(summary, nextSpeciesNameById);
+    if (safeSummary === null) {
+      currentSummary = null;
+      lastRenderSignature = null;
+      hideSilently();
+      return;
     }
-    if (options?.speciesNameById !== undefined) {
-      currentSpeciesNameById = options.speciesNameById;
-    }
+    currentSummary = safeSummary;
+    currentIsPreview = nextIsPreview;
+    currentSpeciesNameById = nextSpeciesNameById;
     if (!openState) {
       return;
     }
-    if (prevIsPreview !== currentIsPreview) {
-      if (!prevIsPreview && currentIsPreview) {
-        backupAsyncSeq += 1;
-        backupInput.value = '';
-        setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
-      } else if (currentBackupStatusTone === 'idle') {
-        setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
+    try {
+      if (prevIsPreview !== currentIsPreview) {
+        if (!prevIsPreview && currentIsPreview) {
+          backupAsyncSeq += 1;
+          backupInput.value = '';
+          setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
+        } else if (currentBackupStatusTone === 'idle') {
+          setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
+        }
       }
+      renderSummary(safeSummary, currentIsPreview);
+    } catch (err) {
+      rollbackRenderFailure();
+      throw err;
     }
-    renderSummary(summary, currentIsPreview, currentSpeciesNameById);
   }
 
   function close(): void {

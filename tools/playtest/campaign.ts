@@ -22,6 +22,7 @@ import {
   SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
   effectiveHzFromMedianMs,
+  isLowHzFramePacing,
   resolveEffectiveMeasuredHz,
   sleep,
   type BrowserErrorEvent,
@@ -1162,13 +1163,23 @@ export function parseBaseCampSubModalPerfSample(
 export async function inspectBaseCampSubModals(
   page: CdpPage,
   label: string,
-  options?: { readonly timeoutMs?: number; readonly includeLayoutCheck?: boolean },
+  options?: {
+    readonly timeoutMs?: number;
+    readonly includeLayoutCheck?: boolean;
+    readonly maxFirstRafMs?: number;
+  },
 ): Promise<BaseCampSubModalInspectionResult> {
   const includeLayoutCheck = options?.includeLayoutCheck ?? true;
   const timeoutMs =
     typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
       ? options.timeoutMs
       : 1500;
+  const maxFirstRafMs =
+    typeof options?.maxFirstRafMs === 'number' &&
+    Number.isFinite(options.maxFirstRafMs) &&
+    options.maxFirstRafMs > 0
+      ? options.maxFirstRafMs
+      : 50;
   const openedSelectors: string[] = [];
   const samplesByCheckpoint: Array<{
     readonly checkpoint: string;
@@ -1460,6 +1471,13 @@ export async function inspectBaseCampSubModals(
           errors.push(
             `[${label}/${spec.checkpoint}] cold-open had ${parsedPerf.longTasksCount} LongTask(s) (max=${parsedPerf.longTasksMaxMs}ms, open=${parsedPerf.openWallMs}ms, firstRaf=${parsedPerf.firstRafMs}ms)`,
           );
+        } else if (
+          parsedPerf.openWallMs > maxFirstRafMs ||
+          parsedPerf.firstRafMs > maxFirstRafMs
+        ) {
+          errors.push(
+            `[${label}/${spec.checkpoint}] cold-open exceeded ${maxFirstRafMs}ms first-paint budget (open=${parsedPerf.openWallMs}ms, firstRaf=${parsedPerf.firstRafMs}ms, LT=0)`,
+          );
         }
       } else {
         errors.push(
@@ -1517,7 +1535,7 @@ export interface BaseCampCodexVisualShotResult {
  * `basecamp-initial` screenshot so cold-open `subModalPerf` stays 100% isolated.
  * Settles `R69-B9C` progressive `24-card -> full-roster` rAF hydration until the mounted
  * `.nc-codex-modal .nc-codex-card` count stabilizes across 2 consecutive rAFs (bounded by
- * `maxHydrateFrames`, defaulting to `16`, or `10` rAF fallback on minimal stubs without card DOM),
+ * `maxHydrateFrames`, defaulting to `24`, or `10` rAF fallback on minimal stubs without card DOM),
  * runs post-hydration layout overflow inspection (`codex_grid_overflow_cue_missing`), captures
  * `basecamp-codex`, and guarantees modal close + blur in `finally`.
  */
@@ -1551,9 +1569,9 @@ export async function captureBaseCampCodexVisualShot(
     typeof options?.maxHydrateFrames === 'number' &&
     Number.isInteger(options.maxHydrateFrames) &&
     options.maxHydrateFrames >= 2 &&
-    options.maxHydrateFrames <= 32
+    options.maxHydrateFrames <= 48
       ? options.maxHydrateFrames
-      : 16;
+      : 24;
   const maxHydrateFrames = Math.max(minHydrateFrames, rawMaxHydrate);
   const errors: string[] = [];
   let samples: readonly UiLayoutOverflowSample[] = [];
@@ -1615,18 +1633,43 @@ export async function captureBaseCampCodexVisualShot(
     let prevCardCount = await readCodexCardCount();
     if (prevCardCount >= 0) {
       let stableStreak = 0;
+      let stabilized = false;
+      let lostCodexDom = false;
       for (let i = 1; i <= maxHydrateFrames; i += 1) {
         await page.waitAnimationFrame();
         const curCardCount = await readCodexCardCount();
-        if (curCardCount >= 0 && curCardCount === prevCardCount) {
+        if (curCardCount < 0) {
+          lostCodexDom = true;
+          break;
+        }
+        if (curCardCount > 0 && curCardCount === prevCardCount) {
           stableStreak += 1;
         } else {
           stableStreak = 0;
           prevCardCount = curCardCount;
         }
-        if (i >= minHydrateFrames && stableStreak >= 2) {
+        if (i >= minHydrateFrames && curCardCount > 0 && stableStreak >= 2) {
+          stabilized = true;
           break;
         }
+      }
+      if (lostCodexDom) {
+        errors.push(
+          `[${label}/basecamp-codex-shot] .nc-codex-modal card DOM vanished during hydration`,
+        );
+        return { captured, samples, errors };
+      }
+      if (prevCardCount <= 0) {
+        errors.push(
+          `[${label}/basecamp-codex-shot] .nc-codex-modal hydrated 0 .nc-codex-card element(s)`,
+        );
+        return { captured, samples, errors };
+      }
+      if (!stabilized) {
+        errors.push(
+          `[${label}/basecamp-codex-shot] .nc-codex-card hydration did not stabilize within ${maxHydrateFrames} rAF(s) (lastCount=${prevCardCount})`,
+        );
+        return { captured, samples, errors };
       }
     } else {
       for (let i = 0; i < fallbackFixedHydrateFrames; i += 1) {
@@ -1994,8 +2037,13 @@ export async function runBaseCampCampaign(
     // after Run 1 telemetry collection and before Run 2 resetPerfBuffers so Run 1/Run 2 pacing stays 100% isolated.
     let subModalPerf: readonly BaseCampSubModalPerfMetric[] = [];
     {
+      const subModalMaxFirstRafMs =
+        !requireCanonical60Hz && isLowHzFramePacing(run1.framePacing)
+          ? Math.max(50, Math.round(run1.framePacing.medianMs * 2.5 * 100) / 100)
+          : 50;
       const subModalRes = await inspectBaseCampSubModals(page, label, {
         includeLayoutCheck: options.screenshotsDir !== null,
+        maxFirstRafMs: subModalMaxFirstRafMs,
       });
       if (subModalRes.perfMetrics !== undefined && subModalRes.perfMetrics.length > 0) {
         subModalPerf = subModalRes.perfMetrics;

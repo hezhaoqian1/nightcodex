@@ -6577,7 +6577,8 @@ export function prewarmCreatureRenderer(
       minimalSize = validSizes[i]!;
     }
   }
-  const dim = Math.max(32, Math.ceil(minimalSize * 1.15));
+  const safeMinimalSize = Math.min(MAX_RENDER_CANVAS_SIZE, minimalSize);
+  const dim = Math.min(MAX_RENDER_CANVAS_SIZE, Math.max(32, Math.ceil(safeMinimalSize * 1.15)));
   if (!Number.isFinite(dim) || dim <= 0) {
     return 0;
   }
@@ -6631,7 +6632,7 @@ export function prewarmCreatureRenderer(
       if (typeof clearRectFn === 'function') {
         clearRectFn.call(ctx, 0, 0, dim, dim);
       }
-      drawCreatureDirect(ctx, warmSpec, dim / 2, dim / 2, minimalSize, 0);
+      drawCreatureDirect(ctx, warmSpec, dim / 2, dim / 2, safeMinimalSize, 0);
       warmed += 1;
     }
   } catch {
