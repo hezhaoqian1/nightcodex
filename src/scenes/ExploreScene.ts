@@ -251,6 +251,7 @@ import {
   SKILL_DETONATE_HIGHLIGHT_META_BY_ID,
   SPECIES_NAME_BY_ID,
   UNSAFE_CODEX_KEYS,
+  advanceBattleOutroElapsedSec,
   buildPreRunSettlementBaseline,
   buildStageDungeonView,
   canBufferPostBattleExitMove,
@@ -258,9 +259,11 @@ import {
   classifyExploreHoverTileKind,
   collectFloorPrewarmCreatureSpecs,
   compareDeferredBeatAudio,
+  computeBaseBattleOutroDurationSec,
   computeBattleArriveBannerLayout,
   computeBossArriveBannerLayout,
   computeBossArriveOverlayAlphaScale,
+  computeCalmBattleOutroClampSec,
   computeCombatAudioHitRank,
   computeExploreAutoWalkPath,
   computeViewportMetrics,
@@ -312,14 +315,17 @@ import {
   normalizeMetaProgressCodexForPack,
   projectFallbackBattleRewardOffer,
   recordDeclinedEliteTrialKey,
+  resolveBattleOutroKeyPress,
   resolveBootSaveNotice,
   resolveDuplicateAwarePactReplaceSlot,
   resolveEliteTrialDeclineKeyAtPos,
   resolveExploreClickAction,
+  resolveExploreConfirmOutroAction,
   resolveExploreCorrodeTideCurrentTurn,
   resolveExploreEmptyInteractWhisper,
   resolveExploreLatestEventLine,
   resolveExploreMoveKey,
+  resolveExploreMoveOrInteractAction,
   resolveMovedFootstepFloorTheme,
   resolvePendingEliteTrialDeclineKey,
   resolveSwapBackRowPos,
@@ -327,8 +333,10 @@ import {
   safeInt,
   safeSetLineDash,
   setActiveHaloTextAtlasState,
+  shouldPreserveBossVictoryOnOutroDismiss,
   syncBrowserSeedQueryParam,
   toBattleTurnActionFromInput,
+  toQueuedPostBattleExitInput,
   traceDiamondPath,
   traceEllipseSafe,
   traceEllipticalArcSafe,
@@ -3123,7 +3131,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly haloTextAtlas = new HaloTextAtlas();
   private bufferedBattleEntranceAction: BufferedBattleEntranceAction | null = null;
   private battleEntranceSameFrameSkipMode: 'none' | 'normal' | 'boss' = 'none';
-  private pendingPostBattleExitMoveDir: Direction | null = null;
+  private pendingPostBattleExitMoveDir: Direction | 'interact' | null = null;
   private battleTurnCadenceRemainingSec = 0;
   private battleTurnCadenceArmedSec = 0;
   private battleTurnCadenceStateKey: string | null = null;
@@ -3426,6 +3434,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly foeTrailHoldRemainingSecByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
   private battleOutroRemainingSec = 0;
+  private battleOutroElapsedSec = 0;
   private boundOutroConvergeRemainingSec = 0;
   private battleOutroHideFoePlate = false;
   private battleOutroNonStagedPact = false;
@@ -5320,6 +5329,10 @@ export class ExploreScene extends Phaser.Scene {
       this.skipBattleEntrance();
       return;
     }
+    if (this.canDispatchQueuedPostBattleExitMove() && this.hasActiveBattleOutro()) {
+      this.dismissActiveBattleOutroInPlace();
+      return;
+    }
     if (this.canInteractWithExploreStage()) {
       this.clearExploreAutoWalkPath();
       this.clearExploreHoverPreview();
@@ -5645,7 +5658,11 @@ export class ExploreScene extends Phaser.Scene {
       if (Number.isFinite(this.battleOutroRemainingSec) && this.battleOutroRemainingSec > 0) {
         this.battleOutroRemainingSec = Math.min(
           this.battleOutroRemainingSec,
-          this.battleOutroHideFoePlate ? (this.battleOutroNonStagedPact ? 0.46 : 0.62) : 0.42,
+          computeCalmBattleOutroClampSec(
+            true,
+            this.battleOutroHideFoePlate,
+            this.battleOutroNonStagedPact,
+          ),
         );
       }
     } else if (
@@ -5655,7 +5672,11 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       this.battleOutroRemainingSec = Math.min(
         this.battleOutroRemainingSec,
-        this.battleOutroHideFoePlate ? (this.battleOutroNonStagedPact ? 0.64 : 0.96) : 0.56,
+        computeCalmBattleOutroClampSec(
+          false,
+          this.battleOutroHideFoePlate,
+          this.battleOutroNonStagedPact,
+        ),
       );
     }
     if (calm && Array.isArray(this.pendingBossCeremonies) && this.pendingBossCeremonies.length > 0) {
@@ -8798,6 +8819,10 @@ export class ExploreScene extends Phaser.Scene {
       );
     }
     if (this.battleOutroRemainingSec > 0) {
+      this.battleOutroElapsedSec = advanceBattleOutroElapsedSec(
+        this.battleOutroElapsedSec,
+        dtSec,
+      );
       this.battleOutroRemainingSec = Math.max(0, this.battleOutroRemainingSec - dtSec);
       if (this.battleOutroRemainingSec <= 0) {
         if (this.runState?.phase === 'explore') {
@@ -13256,7 +13281,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (
       isInteractiveTarget &&
-      (event.code === 'Enter' || event.code === 'NumpadEnter' || event.code === 'Space')
+      resolveExploreConfirmOutroAction(event.code, event.key) !== null
     ) {
       return;
     }
@@ -13285,10 +13310,7 @@ export class ExploreScene extends Phaser.Scene {
         this.runState?.phase === 'explore' &&
         !this.isAnyModalOrPendingChoiceOpen()
       ) {
-        this.clearPendingBossCeremonies({ flushVictoryCeremonies: true });
-        this.clearBattleOutroState();
-        this.vfx.clear();
-        this.refreshViewModel();
+        this.dismissActiveBattleOutroInPlace(true);
       }
       this.stageDirty = true;
       return;
@@ -13298,14 +13320,30 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    if (this.battleOutroRemainingSec > 0 && isBattleOutroBlockedKey(event.code)) {
-      event.preventDefault?.();
-      return;
+    if (this.battleOutroRemainingSec > 0) {
+      const outroDecision = resolveBattleOutroKeyPress(
+        this.runState?.phase,
+        event.repeat === true,
+        this.isBattleEntranceInputLocked(),
+        this.isAnyModalOrPendingChoiceOpen(),
+        this.battleOutroElapsedSec,
+        Boolean(this.reducedMotion),
+        event.code,
+        event.key,
+        isBattleOutroBlockedKey,
+      );
+      if (outroDecision !== null) {
+        event.preventDefault?.();
+        if (outroDecision !== 'block') {
+          this.dispatch({ type: outroDecision }, false, 0);
+        }
+        return;
+      }
     }
 
-    const moveKey = resolveExploreMoveKey(event.code, event.key);
+    const exploreAction = resolveExploreMoveOrInteractAction(event.code, event.key);
     if (
-      moveKey !== null &&
+      exploreAction !== null &&
       canFastFinishBattleOutroForExploreMove({
         isPreview: Boolean(this.isPreview),
         phase: this.runState?.phase,
@@ -13319,20 +13357,26 @@ export class ExploreScene extends Phaser.Scene {
       if (event.repeat) {
         return;
       }
+      if (exploreAction.kind === 'interact') {
+        this.dispatch({ type: 'interact' }, false, 0);
+        return;
+      }
       if (Array.isArray(this.heldMoveDirs)) {
-        const existingIdx = this.heldMoveDirs.findIndex((entry) => entry.code === moveKey.code);
+        const existingIdx = this.heldMoveDirs.findIndex(
+          (entry) => entry.code === exploreAction.code,
+        );
         if (existingIdx >= 0) {
           this.heldMoveDirs.splice(existingIdx, 1);
         }
-        this.heldMoveDirs.push({ code: moveKey.code, dir: moveKey.dir });
+        this.heldMoveDirs.push({ code: exploreAction.code, dir: exploreAction.dir });
       }
       this.heldMoveCooldownSec = HOLD_MOVE_INTERVAL_SEC;
-      this.dispatch({ type: 'move', dir: moveKey.dir }, false, 0);
+      this.dispatch({ type: 'move', dir: exploreAction.dir }, false, 0);
       return;
     }
 
     if (
-      moveKey !== null &&
+      exploreAction !== null &&
       canBufferPostBattleExitMove({
         isPreview: Boolean(this.isPreview),
         phase: this.runState?.phase,
@@ -13349,7 +13393,8 @@ export class ExploreScene extends Phaser.Scene {
       })
     ) {
       event.preventDefault?.();
-      this.pendingPostBattleExitMoveDir = moveKey.dir;
+      this.pendingPostBattleExitMoveDir =
+        exploreAction.kind === 'interact' ? 'interact' : exploreAction.dir;
       return;
     }
 
@@ -13835,14 +13880,33 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.battleOutroView = null;
     this.battleOutroRemainingSec = 0;
+    this.battleOutroElapsedSec = 0;
     this.boundOutroConvergeRemainingSec = 0;
     this.battleOutroHideFoePlate = false;
     this.battleOutroNonStagedPact = false;
-    this.boundOutroUnitIds.clear();
-    this.foeTrailHpByUid.clear();
-    this.foeTrailToneByUid.clear();
+    this.boundOutroUnitIds?.clear?.();
+    this.foeTrailHpByUid?.clear?.();
+    this.foeTrailToneByUid?.clear?.();
     this.foeTrailHoldRemainingSecByUid?.clear();
     this.hasActiveFoeTrail = false;
+  }
+
+  private dismissActiveBattleOutroInPlace(escapeOnly = false): void {
+    const preserve =
+      escapeOnly ||
+      shouldPreserveBossVictoryOnOutroDismiss(
+        this.pendingBossCeremonies,
+        this.runState?.lastEvents,
+        this.battleOutroView?.bossStage,
+      );
+    this.clearBattleOutroState(preserve ? 'flush' : 'clear');
+    if (!preserve) {
+      this.bossStageDirector?.reset?.();
+      this.audio?.stopAllSfx?.();
+    }
+    this.vfx?.clear?.();
+    this.refreshViewModel();
+    this.stageDirty = true;
   }
 
   private hasActiveBattleOutro(): boolean {
@@ -13862,12 +13926,12 @@ export class ExploreScene extends Phaser.Scene {
     });
   }
 
-  private dispatchQueuedPostBattleExitMove(dir: Direction | null | undefined): void {
-    if (
-      (dir === 'up' || dir === 'down' || dir === 'left' || dir === 'right') &&
-      this.canDispatchQueuedPostBattleExitMove()
-    ) {
-      this.dispatch({ type: 'move', dir }, false, 0);
+  private dispatchQueuedPostBattleExitMove(
+    dir: Direction | 'interact' | null | undefined,
+  ): void {
+    const inp = toQueuedPostBattleExitInput(dir);
+    if (inp !== null && this.canDispatchQueuedPostBattleExitMove()) {
+      this.dispatch(inp, false, 0);
     }
   }
 
@@ -13885,10 +13949,11 @@ export class ExploreScene extends Phaser.Scene {
       this.boundOutroUnitIds.clear();
       const preserveBossVictoryOutro =
         input.type !== 'restart' &&
-        (this.pendingBossCeremonies.some((entry) => entry.isVictoryCeremony) ||
-          (Array.isArray(prevState.lastEvents) &&
-            prevState.lastEvents.some((ev) => ev != null && ev.type === 'boss_defeated')) ||
-          normalizeBossStage(this.battleOutroView?.bossStage) !== null);
+        shouldPreserveBossVictoryOnOutroDismiss(
+          this.pendingBossCeremonies,
+          prevState.lastEvents,
+          this.battleOutroView?.bossStage,
+        );
       this.clearBattleOutroState(input.type === 'restart' ? 'clear' : 'preserve');
       if (!preserveBossVictoryOutro) {
         this.bossStageDirector?.reset();
@@ -15630,23 +15695,13 @@ export class ExploreScene extends Phaser.Scene {
           const bindDelayMs = this.reducedMotion || compactBossUltOutro ? 160 : 440;
           this.boundOutroConvergeRemainingSec =
             pactSucceeded && hasStagedBindConverge ? bindDelayMs / 1000 : 0;
-          this.battleOutroRemainingSec = pactSucceeded
-            ? hasStagedBindConverge
-              ? this.reducedMotion
-                ? 0.62
-                : this.reducedStimulus
-                  ? 0.96
-                  : 1.18
-              : this.reducedMotion
-                ? 0.46
-                : this.reducedStimulus
-                  ? 0.64
-                  : 0.82
-            : this.reducedMotion
-              ? 0.42
-              : this.reducedStimulus
-                ? 0.56
-                : 0.74;
+          this.battleOutroElapsedSec = 0;
+          this.battleOutroRemainingSec = computeBaseBattleOutroDurationSec(
+            pactSucceeded,
+            hasStagedBindConverge,
+            this.reducedMotion,
+            this.reducedStimulus,
+          );
           this.battleOutroHideFoePlate = pactSucceeded;
           this.battleOutroNonStagedPact = pactSucceeded && !hasStagedBindConverge;
           this.clearBattleStageHover(false);
@@ -21418,7 +21473,11 @@ export class ExploreScene extends Phaser.Scene {
           this.runState !== null
             ? this.runState.dungeon.stairsUnlocked
             : vm.dungeon.stairsUnlocked !== false;
-        this.drawStairsPromptPill(ctx, width, unlocked);
+        const isFinalFloor =
+          this.runState !== null
+            ? this.runState.floor >= this.runState.maxFloors
+            : vm.dungeon.floor >= vm.dungeon.maxFloor;
+        this.drawStairsPromptPill(ctx, width, unlocked, isFinalFloor);
         hasBottomPromptPill = true;
       } else if (this.isPlayerOnUnusedSanctuary(vm)) {
         this.drawSanctuaryPromptPill(ctx, width);
@@ -22414,10 +22473,15 @@ export class ExploreScene extends Phaser.Scene {
     ctx: CanvasRenderingContext2D,
     width: number,
     unlocked: boolean,
+    isFinalFloor = false,
   ): void {
     const label = unlocked
-      ? '◆ 已立于石阶之上 · 按 [E] 或 [Enter] 下探深层'
-      : '石阶被镇守封印 · 尚不可下探';
+      ? isFinalFloor
+        ? '◆ 已立于通关出口 · 按 [E] 或 [Enter] 凯旋归营'
+        : '◆ 已立于石阶之上 · 按 [E] 或 [Enter] 下探深层'
+      : isFinalFloor
+        ? '通关出口被终夜镇守封印 · 尚不可归营'
+        : '石阶被镇守封印 · 尚不可下探';
     const accent = unlocked ? PALETTE.jadeBright : PALETTE.dangerCoral;
 
     ctx.save();

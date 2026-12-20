@@ -998,11 +998,22 @@ export function mountAltarOfferModal(
 
   backdrop.appendChild(dialog);
 
+  const readAltarCb = <K extends keyof AltarOfferModalCallbacks>(
+    key: K,
+  ): AltarOfferModalCallbacks[K] | undefined => {
+    try {
+      const fn = callbacks?.[key];
+      return typeof fn === 'function' ? fn : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const invokeChoice = (choice: 'offer' | 'leave'): void => {
     if (destroyed || !openState) {
       return;
     }
-    callbacks.onChoose(choice);
+    readAltarCb('onChoose')?.(choice);
   };
 
   const onLeaveClick = (): void => {
@@ -1337,7 +1348,7 @@ export function mountAltarOfferModal(
         targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-        callbacks.onUiSound?.('focus');
+        readAltarCb('onUiSound')?.('focus');
       }
       return;
     }
@@ -1376,7 +1387,7 @@ export function mountAltarOfferModal(
       if (targetBtn) {
         focusElementSafely(targetBtn);
         if (focusables.length > 1 || targetBtn !== active) {
-          callbacks.onUiSound?.('focus');
+          readAltarCb('onUiSound')?.('focus');
         }
       }
       return;

@@ -1205,8 +1205,8 @@ describe('Round 5.9-3: 1F corridor weathered courtyard lantern-gutter patina tic
     const patDarkStyle = withAlpha(p1.crackInk, 0.48);
     const patAmberStyle = withAlpha(p1.lanternCoreMuted, 0.07);
     const mortarStyle = withAlpha(p1.crackInk, 0.76);
-    const railStrongStyle = withAlpha(p1.wallTrimStrong, 0.32);
-    const railSubtleStyle = withAlpha(p1.wallTrimSubtle, 0.52);
+    const railStrongStyle = withAlpha(p1.wallTrimStrong, 0.05);
+    const railSubtleStyle = withAlpha(p1.wallTrimSubtle, 0.14);
 
     const floorBaseRgb = hexToRgb(p1.floorBase);
     const floorWashRgb = hexToRgb(p1.floorWash);

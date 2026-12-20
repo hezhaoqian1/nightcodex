@@ -880,11 +880,22 @@ export function mountVaultOfferModal(
 
   backdrop.appendChild(dialog);
 
+  const readVaultCb = <K extends keyof VaultOfferModalCallbacks>(
+    key: K,
+  ): VaultOfferModalCallbacks[K] | undefined => {
+    try {
+      const fn = callbacks?.[key];
+      return typeof fn === 'function' ? fn : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const invokeChoice = (choice: VaultChoice): void => {
     if (destroyed || !openState) {
       return;
     }
-    callbacks.onChoose(choice);
+    readVaultCb('onChoose')?.(choice);
   };
 
   const onLeaveClick = (): void => {
@@ -1258,7 +1269,7 @@ export function mountVaultOfferModal(
         targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-        callbacks.onUiSound?.('focus');
+        readVaultCb('onUiSound')?.('focus');
       }
       return;
     }
@@ -1297,7 +1308,7 @@ export function mountVaultOfferModal(
       if (targetBtn) {
         focusElementSafely(targetBtn);
         if (focusables.length > 1 || targetBtn !== active) {
-          callbacks.onUiSound?.('focus');
+          readVaultCb('onUiSound')?.('focus');
         }
       }
       return;

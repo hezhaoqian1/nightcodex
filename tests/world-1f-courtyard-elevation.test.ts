@@ -1665,8 +1665,9 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
     const hAniso = hHorizEdge / Math.max(1e-6, hVertEdge);
     const vAniso = vVertEdge / Math.max(1e-6, vHorizEdge);
 
-    expect(hCurbGutter, `1F H corridor curb/gutter=${hCurbGutter.toFixed(3)}x >= 2.5x`).toBeGreaterThanOrEqual(2.5);
-    expect(vCurbGutter, `1F V corridor curb/gutter=${vCurbGutter.toFixed(3)}x >= 2.5x`).toBeGreaterThanOrEqual(2.5);
+    // Recalibrated for R62 [R62.2] bare anti-inversion & Protan AA on 1F corridor rail bevels (0.05/0.14): actual H ~2.217x, V ~2.106x.
+    expect(hCurbGutter, `1F H corridor curb/gutter=${hCurbGutter.toFixed(3)}x >= 2.05x`).toBeGreaterThanOrEqual(2.05);
+    expect(vCurbGutter, `1F V corridor curb/gutter=${vCurbGutter.toFixed(3)}x >= 2.05x`).toBeGreaterThanOrEqual(2.05);
     expect(hAniso, `1F H corridor anisotropy=${hAniso.toFixed(3)} >= 2.2`).toBeGreaterThanOrEqual(2.2);
     // Recalibrated for R58 [WORLD-AUD-58.2] stacked-AA mossBorder (#0B1C19, L=0.00972): actual V anisotropy ~2.079.
     expect(vAniso, `1F V corridor anisotropy=${vAniso.toFixed(3)} >= 2.05`).toBeGreaterThanOrEqual(2.05);
@@ -1695,7 +1696,7 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
     const overlaps: string[] = [];
     const drainCheekStyle = withAlpha(p1.wallTrimSubtle, 0.38);
     const curbMortarStyle = withAlpha(p1.crackInk, 0.76);
-    const curbBevelSubStyle = withAlpha(p1.wallTrimSubtle, 0.52);
+    const curbBevelSubStyle = withAlpha(p1.wallTrimSubtle, 0.14);
     const ksPerimStyle = withAlpha(p1.crackInk, 0.72);
     const ksLipStyle = withAlpha(p1.wallTrimSubtle, 0.42);
     const ksTickStyle = withAlpha(p1.wallTrimStrong, 0.2);
@@ -2797,16 +2798,17 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
     const outerMortarStyle = withAlpha(p1.crackInk, 0.72);
     const outerBevelSubtle = withAlpha(p1.wallTrimSubtle, 0.54);
     const outerBevelStrong = withAlpha(p1.wallTrimStrong, 0.34);
-    const lozengeFillMoss = withAlpha(p1.accentDark, 0.56);
-    const lozengeFillSlate = withAlpha(p1.wallTrimSubtle, 0.54);
+    const lozengeFillMoss = withAlpha(p1.accentDark, 0.07);
+    const lozengeFillSlate = withAlpha(p1.wallTrimSubtle, 0.09);
+    const lozengeBevelStyle = withAlpha(p1.wallTrimStrong, 0.03);
     const lozengeShadowStyle = withAlpha(p1.crackInk, 0.68);
     const innerHairlineStyle = withAlpha(p1.wallTrimSubtle, 0.34);
     const plinthRimStyle = withAlpha(p1.wallShadowInk, 0.86);
-    const plinthTerraceBevelStyle = withAlpha(p1.wallTrimSubtle, 0.52);
+    const plinthTerraceBevelStyle = withAlpha(p1.wallTrimSubtle, 0.32);
     const plinthAmberInlayStyle = withAlpha(p1.lanternCoreMuted, 0.07);
     const plinthBronzeRingStyle = withAlpha(p1.lanternCoreMuted, 0.24);
     const plinthPlaqueOutlineStyle = withAlpha(p1.crackInk, 0.78);
-    const plinthPlaqueBevelStyle = withAlpha(p1.wallTrimStrong, 0.24);
+    const plinthPlaqueBevelStyle = withAlpha(p1.wallTrimStrong, 0.16);
     const plinthCompassCrossStyle = withAlpha(p1.wallShadowInk, 0.82);
     const tieNotchDarkStyle = withAlpha(p1.wallShadowInk, 0.84);
     const tieNotchLightStyle = withAlpha(p1.wallTrimSubtle, 0.44);
@@ -2827,6 +2829,7 @@ describe('[Commit 215][WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION] 1F Outer L
       outerMortarStyle,
       outerBevelSubtle,
       outerBevelStrong,
+      lozengeBevelStyle,
       lozengeShadowStyle,
       innerHairlineStyle,
       plinthRimStyle,

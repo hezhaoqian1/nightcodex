@@ -1224,6 +1224,15 @@
   letter-spacing: 0;
 }
 
+/* R69-B9M R2 ([R167-R2-1] / 16781 R150 #5): Wrap :has() in :where() so base 7+-chip compaction stays (0,2,0)/(0,3,0) and NEVER overrides responsive @media telemetry rules */
+.nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
+  gap: 3px;
+}
+
+.nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+  padding: 1px 4px;
+}
+
 .nc-floor-chip--clear {
   border-color: var(--nc-ally-teal);
   background: rgba(35, 78, 82, 0.34);
@@ -1824,6 +1833,8 @@
   width: min(458px, calc(100vw - 822px));
   max-height: 164px;
   overflow-y: auto;
+  scroll-snap-type: y proximity;
+  scroll-padding-top: 7px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   padding: 7px 10px;
@@ -1844,6 +1855,18 @@
 .nc-target-popover:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: 2px;
+}
+
+/* R69-B9M + R69-B9N (16781 R151 #1 / [R168-6]): Include .nc-target-pop-switcher, .nc-target-pop-stats & .nc-target-pop-affixes so scrollTop=0 is an exact snap point on open and every section aligns cleanly */
+.nc-target-popover > .nc-target-pop-switcher,
+.nc-target-popover > .nc-target-pop-head,
+.nc-target-popover > .nc-target-pop-stats,
+.nc-target-popover > .nc-target-pop-intent,
+.nc-target-popover > .nc-target-pop-boss,
+.nc-target-popover > .nc-target-pop-statuses,
+.nc-target-popover > .nc-target-pop-clan,
+.nc-target-popover > .nc-target-pop-affixes {
+  scroll-snap-align: start;
 }
 
 /* R69-B8H R2 + R69-B8X R2 ([R149-P1-1]): Keep bottom 3px dashed amber border + inset cue 100% unmasked (11.89:1) & confine subtle 3px edge feather strictly to padding band (calc(100% - 6px) -> calc(100% - 3px) at >=0.86 alpha) so visible above-fold text & border stay >=4.5:1 / >=11.89:1 across all 13 vision models */
@@ -5659,6 +5682,7 @@
   font-size: var(--nc-fs-base);
   line-height: 1.55;
   color: var(--nc-text-primary);
+  text-wrap: balance;
 }
 
 .nc-affix-list {
@@ -6030,6 +6054,15 @@
   .nc-hud > .nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
     padding: 1px 3px;
   }
+
+  /* R69-B9N ([R168-4]): Extend 7+-chip compaction into 1440x900 (210px inner panel) using :where() */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
+    gap: 2px 3px;
+  }
+
+  .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+    padding: 1px 2px;
+  }
 }
 
 /* R69-B3: Height-guarded 1440p+ bottom-HUD responsive balance (strictly monotonic 1280->1440->1680+, zero 1440x680 compact clobber, zero 1920x920 coach protrusion) */
@@ -6208,6 +6241,7 @@
   .nc-binding-bar > .nc-target-popover {
     max-height: 132px;
     padding: 5px 10px;
+    scroll-padding-top: 5px;
     gap: 3px;
     line-height: 1.25;
   }
@@ -7074,6 +7108,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.5;
+  text-wrap: pretty;
 }
 
 .nc-codex-stats-grid {
@@ -7582,7 +7617,9 @@
 }
 
 /* R69-B9K (16781 R147 #2 / 07-shrine Ugliest #1): Mute parenthetical mechanical clamp numerals inside .nc-shrine-effect-note so primary numbers pop cleanly (WCAG AA >=5.0:1) */
-.nc-shrine-card .nc-shrine-effect-note .nc-shrine-num {
+.nc-shrine-card .nc-shrine-effect-note .nc-shrine-num,
+/* R69-B9M (16781 R149 #4): Also mute standalone cap-limit numerals (e.g. 逼近 5 层上限) */
+.nc-shrine-card .nc-shrine-num.nc-shrine-num--cap {
   background: transparent;
   padding: 0;
   font-weight: 600;
@@ -8648,6 +8685,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.35;
+  text-wrap: balance;
 }
 
 .nc-altar-cta {
@@ -9292,6 +9330,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-primary);
   line-height: 1.45;
+  text-wrap: pretty;
 }
 
 .nc-elite-trial-modifier-headline {
@@ -9307,6 +9346,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-primary);
   line-height: 1.45;
+  text-wrap: pretty;
 }
 
 .nc-elite-trial-enemy-strip {
@@ -9329,6 +9369,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.35;
+  text-wrap: balance;
 }
 
 /* R69-B8P (16781 R130 Ugliest #1): Unify Elite Trial with 11/12/13/14 3px left-rail tonal bands, cool nocturnal surfaces (WCAG AA + 3-CVD), bold amber numeric tokens & flat leave-note divider (preserves R54/R55 base selector locks above & downstream compact @media padding via :where) */
@@ -10214,6 +10255,7 @@
   font-size: var(--nc-fs-xs);
   line-height: 1.45;
   color: var(--nc-text-primary);
+  text-wrap: pretty;
 }
 
 .nc-settlement-bound-box {
@@ -10280,6 +10322,7 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.5;
+  text-wrap: balance;
 }
 
 .nc-settlement-next-hook {
@@ -10858,6 +10901,7 @@
   .nc-target-popover {
     max-height: 132px;
     padding: 3px 8px 4px;
+    scroll-padding-top: 3px;
     gap: 2px;
   }
 
@@ -10870,6 +10914,7 @@
   .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
     max-height: 129px;
     padding: 2px 8px 3px;
+    scroll-padding-top: 2px;
     gap: 1px;
   }
 
@@ -11693,6 +11738,15 @@
     letter-spacing: 0;
   }
 
+  /* R69-B9N ([R168-4]): Extend 7+-chip compaction across all <=780px viewports (including 1440x720) */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
+    gap: 2px 2px;
+  }
+
+  .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+    padding: 1px 2px;
+  }
+
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 196px;
   }
@@ -11901,6 +11955,17 @@
   .nc-hud--battle.nc-hud--synergies-active > .nc-coach-strip--battle {
     bottom: 144px;
   }
+
+  /* R69-B9N (16781 R151 #2): At 1280x720 (206px party slots), keep full 烬N+X% and 易伤N visible when no switch-forecast badge occupies the row (~82-88px spare room) while preserving r69-b8h/b9k/b9l rules above */
+  .nc-hud--battle .nc-slot-status-row--crowded:not(:has(> .nc-switch-badge:not([hidden]))) .nc-ember-pct-ext,
+  .nc-hud--battle .nc-slot-status-row--crowded:not(:has(> .nc-switch-badge:not([hidden]))) .nc-vuln-label-ext {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip: auto;
+  }
 }
 
 /* R69-B8M ([R134-4]): Extend 144px battle coach clearance across wide-short desktop viewports (1440x720, 1536x768, 1680x768) that fall between <=1439px and >=781px */
@@ -11918,6 +11983,11 @@
 
   .nc-hud > .nc-minimap-panel > .nc-floor-telemetry {
     gap: 2px 2px;
+  }
+
+  /* R69-B9M R2 ([R167-R2-1] / 16781 R150 #5): Strictly compact 7+-chip endgame stacks at 1280x720 (padding 3px -> 2px) so 8 chips fit in 2 rows */
+  .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+    padding: 1px 2px;
   }
 
   .nc-hud > .nc-coach-strip--explore {
@@ -12814,6 +12884,15 @@
     padding: 1px 3px;
     letter-spacing: 0;
   }
+
+  /* R69-B9N ([R168-4]): Extend 7+-chip compaction into compact 1024x640 (162px inner panel) */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
+    gap: 2px 2px;
+  }
+
+  .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+    padding: 1px 2px;
+  }
 }
 
 @media (max-height: 660px) {
@@ -13442,6 +13521,7 @@
   .nc-binding-bar > .nc-target-popover {
     max-height: 208px;
     padding: 5px 10px;
+    scroll-padding-top: 5px;
     gap: 3px;
     line-height: 1.25;
   }
@@ -13536,6 +13616,15 @@
   /* R69-B8L (16781 R127 Top-2): Tighten 1920x1080 chip horizontal padding 4px -> 3px (-8px) so live CJK 4-chip telemetry stays strictly 1 row (209px <= 214px) while preserving R69-B8J selector above */
   .nc-hud > .nc-minimap-panel > .nc-floor-telemetry > .nc-floor-chip {
     padding: 1px 3px;
+  }
+
+  /* R69-B9M R2 ([R167-R2-1] / 16781 R150 #5): Strictly compact 7+-chip endgame stacks at 1920x1080 (gap 3px 4px -> 2px 3px, padding 3px -> 2px) so 8 chips fit in 2 rows */
+  .nc-hud .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) {
+    gap: 2px 3px;
+  }
+
+  .nc-hud > .nc-minimap-panel > .nc-floor-telemetry:where(:has(> .nc-floor-chip:nth-child(7))) > .nc-floor-chip {
+    padding: 1px 2px;
   }
 }
 
@@ -14762,11 +14851,12 @@
   display: block;
   min-width: 0;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .nc-basecamp-loadout-detail-line--summary {
   color: var(--nc-text-primary);
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 
 /* R69-B9L (16781 R149 #2): Keep signed/range numerals (-2–+3, -100%–+100%) unbroken across wraps */

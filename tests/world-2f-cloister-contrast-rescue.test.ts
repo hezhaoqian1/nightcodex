@@ -805,7 +805,7 @@ describe('[Commit 211][WORLD-VIS-2F-STELE-MIST-CONTRAST-RESCUE] 2F Broken-Stele 
     const theme2 = FLOOR_THEMES[2];
     const p2 = theme2.palette;
     const mortarStyle = withAlpha(p2.crackInk, 0.76);
-    const nwChamferStyle = withAlpha(p2.wallTrimStrong, 0.24);
+    const nwChamferStyle = withAlpha(p2.wallTrimStrong, 0.03);
     const plaqueFill = withAlpha(p2.floorWash, 0.84);
 
     let plainTileCount = 0;
@@ -871,18 +871,19 @@ describe('[Commit 211][WORLD-VIS-2F-STELE-MIST-CONTRAST-RESCUE] 2F Broken-Stele 
     const p2 = theme2.palette;
 
     // Sample 16 room tiles, 16 horizontal corridor tiles, and 16 vertical corridor tiles at 48x48
-    const plaqueFill = withAlpha(p2.floorWash, 0.84);
-    let roomCenterLumSum = 0;
-    let plainRoomCenterLumSum = 0;
-    let plainRoomCount = 0;
+    let roomMeanYSum = 0;
+    let hCorrMeanYSum = 0;
+    let vCorrMeanYSum = 0;
     let roomHorizEdge = 0;
     let roomVertEdge = 0;
     let hGutterLumSum = 0;
     let hCurbLumSum = 0;
+    let hCorrCenterLumSum = 0;
     let hHorizEdge = 0;
     let hVertEdge = 0;
     let vGutterLumSum = 0;
     let vCurbLumSum = 0;
+    let vCorrCenterLumSum = 0;
     let vHorizEdge = 0;
     let vVertEdge = 0;
 
@@ -891,14 +892,15 @@ describe('[Commit 211][WORLD-VIS-2F-STELE-MIST-CONTRAST-RESCUE] 2F Broken-Stele 
     const roomRgba = new Set<string>();
     const corrRgba = new Set<string>();
 
+    const rgbRec709Y = (c: Rgb): number => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+
     for (let i = 0; i < 16; i += 1) {
       const gx = i % 4;
       const gy = Math.floor(i / 4);
 
       const roomSoft = createSoftRasterCtx(48, 48);
       drawThemedFloorSurface(roomSoft.ctx, theme2, gx, gy, 0, 0, 48, 'none');
-      const rCenterLum = rgbLuminance(roomSoft.regionMeanRgb(14, 14, 34, 34));
-      roomCenterLumSum += rCenterLum;
+      roomMeanYSum += rgbRec709Y(roomSoft.regionMeanRgb(0, 0, 48, 48));
       const re = roomSoft.directionalGradientEnergy();
       roomHorizEdge += re.horizEdge;
       roomVertEdge += re.vertEdge;
@@ -906,20 +908,18 @@ describe('[Commit 211][WORLD-VIS-2F-STELE-MIST-CONTRAST-RESCUE] 2F Broken-Stele 
       const roomVec = createVectorRecorder();
       drawThemedFloorSurface(roomVec.ctx, theme2, gx, gy, 0, 0, 48, 'none');
       for (const s of roomVec.styles) if (s.startsWith('rgba(')) roomRgba.add(s);
-      if (!roomVec.styles.includes(plaqueFill)) {
-        plainRoomCenterLumSum += rCenterLum;
-        plainRoomCount += 1;
-      }
 
       // Horizontal corridor tile
       const hSoft = createSoftRasterCtx(48, 48);
       drawThemedFloorSurface(hSoft.ctx, theme2, 4 + i, 3, 0, 0, 48, 'horizontal');
+      hCorrMeanYSum += rgbRec709Y(hSoft.regionMeanRgb(0, 0, 48, 48));
       const hGutterTop = rgbLuminance(hSoft.regionMeanRgb(0, 1, 48, 7));
       const hGutterBot = rgbLuminance(hSoft.regionMeanRgb(0, 41, 48, 47));
       const hCurbTop = rgbLuminance(hSoft.regionMeanRgb(0, 8, 48, 12));
       const hCurbBot = rgbLuminance(hSoft.regionMeanRgb(0, 36, 48, 40));
       hGutterLumSum += (hGutterTop + hGutterBot) * 0.5;
       hCurbLumSum += (hCurbTop + hCurbBot) * 0.5;
+      hCorrCenterLumSum += rgbLuminance(hSoft.regionMeanRgb(0, 14, 48, 34));
       const he = hSoft.directionalGradientEnergy();
       hHorizEdge += he.horizEdge;
       hVertEdge += he.vertEdge;
@@ -938,12 +938,14 @@ describe('[Commit 211][WORLD-VIS-2F-STELE-MIST-CONTRAST-RESCUE] 2F Broken-Stele 
       // Vertical corridor tile
       const vSoft = createSoftRasterCtx(48, 48);
       drawThemedFloorSurface(vSoft.ctx, theme2, 3, 4 + i, 0, 0, 48, 'vertical');
+      vCorrMeanYSum += rgbRec709Y(vSoft.regionMeanRgb(0, 0, 48, 48));
       const vGutterL = rgbLuminance(vSoft.regionMeanRgb(1, 0, 7, 48));
       const vGutterR = rgbLuminance(vSoft.regionMeanRgb(41, 0, 47, 48));
       const vCurbL = rgbLuminance(vSoft.regionMeanRgb(8, 0, 12, 48));
       const vCurbR = rgbLuminance(vSoft.regionMeanRgb(36, 0, 40, 48));
       vGutterLumSum += (vGutterL + vGutterR) * 0.5;
       vCurbLumSum += (vCurbL + vCurbR) * 0.5;
+      vCorrCenterLumSum += rgbLuminance(vSoft.regionMeanRgb(14, 0, 34, 48));
       const ve = vSoft.directionalGradientEnergy();
       vHorizEdge += ve.horizEdge;
       vVertEdge += ve.vertEdge;
@@ -957,22 +959,26 @@ describe('[Commit 211][WORLD-VIS-2F-STELE-MIST-CONTRAST-RESCUE] 2F Broken-Stele 
       }
     }
 
-    const meanRoomCenterLum = roomCenterLumSum / 16;
-    const meanPlainRoomCenterLum = plainRoomCenterLumSum / Math.max(1, plainRoomCount);
+    const meanRoomY = roomMeanYSum / 16;
+    const meanHCorrY = hCorrMeanYSum / 16;
+    const meanVCorrY = vCorrMeanYSum / 16;
     const meanHGutterLum = hGutterLumSum / 16;
     const meanHCurbLum = hCurbLumSum / 16;
+    const meanHCorrCenterLum = hCorrCenterLumSum / 16;
     const meanVGutterLum = vGutterLumSum / 16;
     const meanVCurbLum = vCurbLumSum / 16;
+    const meanVCorrCenterLum = vCorrCenterLumSum / 16;
 
     // 1. Sunken gutters are strictly darker than raised parallel moonlit runner curbs (>= 2.2x luminance lift!)
     expect(meanHCurbLum / meanHGutterLum, `2F H corridor curb/gutter ratio=${(meanHCurbLum / meanHGutterLum).toFixed(2)}x >= 2.2x`).toBeGreaterThanOrEqual(2.2);
     expect(meanVCurbLum / meanVGutterLum, `2F V corridor curb/gutter ratio=${(meanVCurbLum / meanVGutterLum).toFixed(2)}x >= 2.2x`).toBeGreaterThanOrEqual(2.2);
 
-    // 2. Raised corridor curbs pop brightly above calm dark room tablet centers (>= 2.0x over plain centers, >= 1.75x overall)
-    expect(meanHCurbLum / meanPlainRoomCenterLum, `2F H corridor curb vs plain room center=${(meanHCurbLum / meanPlainRoomCenterLum).toFixed(2)}x >= 2.0x`).toBeGreaterThanOrEqual(2.0);
-    expect(meanVCurbLum / meanPlainRoomCenterLum, `2F V corridor curb vs plain room center=${(meanVCurbLum / meanPlainRoomCenterLum).toFixed(2)}x >= 2.0x`).toBeGreaterThanOrEqual(2.0);
-    expect(meanHCurbLum / meanRoomCenterLum, `2F H corridor curb vs all-room center=${(meanHCurbLum / meanRoomCenterLum).toFixed(2)}x >= 1.75x`).toBeGreaterThanOrEqual(1.75);
-    expect(meanVCurbLum / meanRoomCenterLum, `2F V corridor curb vs all-room center=${(meanVCurbLum / meanRoomCenterLum).toFixed(2)}x >= 1.75x`).toBeGreaterThanOrEqual(1.75);
+    // 2. Commit 221 architectural room-vs-corridor separation (Floor/H-Corr >= 1.40x, Floor/V-Corr >= 1.40x)
+    //    and raised runner curbs framing sunken obsidian cloister centers (>= 2.0x curb/center) with zero [61.1] spikes!
+    expect(meanRoomY / meanHCorrY, `2F Floor/H-Corr separation=${(meanRoomY / meanHCorrY).toFixed(2)}x >= 1.40x`).toBeGreaterThanOrEqual(1.4);
+    expect(meanRoomY / meanVCorrY, `2F Floor/V-Corr separation=${(meanRoomY / meanVCorrY).toFixed(2)}x >= 1.40x`).toBeGreaterThanOrEqual(1.4);
+    expect(meanHCurbLum / meanHCorrCenterLum, `2F H corridor curb vs sunken channel=${(meanHCurbLum / meanHCorrCenterLum).toFixed(2)}x >= 2.0x`).toBeGreaterThanOrEqual(2.0);
+    expect(meanVCurbLum / meanVCorrCenterLum, `2F V corridor curb vs sunken channel=${(meanVCurbLum / meanVCorrCenterLum).toFixed(2)}x >= 2.0x`).toBeGreaterThanOrEqual(2.0);
 
     // 3. Strong orthogonal directional anisotropy: H corridors strongly favor horizEdge, V corridors strongly favor vertEdge, while rooms stay balanced!
     const hRatio = hHorizEdge / Math.max(1e-6, hVertEdge);

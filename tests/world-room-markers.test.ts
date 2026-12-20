@@ -4595,7 +4595,7 @@ describe('Dungeon tile & viewport static cache: all 12 RoomMarkers, 4-bit packin
     expect(tilesSrc).toContain('CELL_STATE_PRESENT = 0x100');
 
     const patchStart = tilesSrc.indexOf('function tryIncrementalStaticPatch(');
-    const patchEnd = tilesSrc.indexOf('\nfunction canUseStaticViewportCache(', patchStart);
+    const patchEnd = tilesSrc.indexOf('\nfunction resolveStaticViewportCreateElement(', patchStart);
     expect(patchStart).toBeGreaterThan(-1);
     expect(patchEnd).toBeGreaterThan(patchStart);
     const patchBody = tilesSrc.slice(patchStart, patchEnd);
