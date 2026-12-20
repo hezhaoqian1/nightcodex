@@ -547,15 +547,15 @@ afterEach(() => {
 });
 
 // =============================================================================
-// 1. [WORLD-AUD-57.1][P1] 4F Subtractive Abyssal-Corrode Fill (#002336)
+// 1. [WORLD-AUD-57.1][P1] 4F Subtractive Abyssal-Corrode Fill (#002048)
 // =============================================================================
 
 describe('[WORLD-AUD-57.1][P1] 4F subtractive abyssal-corrode fill photometry & Tier-1 zero-churn', () => {
-  it('1a. exports CORRODE_TIDE_ABYSS_FILL=#002336, renders warning (0.22..0.34) & surge (0.58 + 0.06..0.18), and preserves palette.accentMid validation', () => {
-    expect(CORRODE_TIDE_ABYSS_FILL).toBe('#002336');
+  it('1a. exports CORRODE_TIDE_ABYSS_FILL=#002048, renders warning (0.22..0.34) & surge (0.58 + 0.06..0.18), and preserves palette.accentMid validation', () => {
+    expect(CORRODE_TIDE_ABYSS_FILL).toBe('#002048');
     const abyssRgb = hexToRgb(CORRODE_TIDE_ABYSS_FILL);
-    expect(abyssRgb).toEqual({ r: 0, g: 35, b: 54 });
-    expect(rgbLuminance(abyssRgb)).toBeCloseTo(0.01468, 4);
+    expect(abyssRgb).toEqual({ r: 0, g: 32, b: 72 });
+    expect(rgbLuminance(abyssRgb)).toBeCloseTo(0.01501, 4);
 
     const W = 5;
     const H = 5;
@@ -603,7 +603,7 @@ describe('[WORLD-AUD-57.1][P1] 4F subtractive abyssal-corrode fill photometry & 
     expect(warnTroughFill?.alpha ?? 0).toBeCloseTo(0.22, 4);
     expect(warnPeakFill?.alpha ?? 0).toBeCloseTo(0.34, 4);
 
-    // Surge Layer 1 (withAlpha(#002336, 0.58)) + Layer 1b (#002336 @ 0.06..0.18)
+    // Surge Layer 1 (withAlpha(#002048, 0.58)) + Layer 1b (#002048 @ 0.06..0.18)
     const surgeTroughRec = createRecorder();
     drawCorrodeTideOverlay(
       surgeTroughRec.ctx,
@@ -845,11 +845,11 @@ describe('[WORLD-AUD-57.1][P1] 4F subtractive abyssal-corrode fill photometry & 
 
     // Warm Tier-1 slot once, then assert 0 Map.prototype.set calls on repeated withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58)
     const first = withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58);
-    expect(first).toBe('rgba(0, 35, 54, 0.580)');
+    expect(first).toBe('rgba(0, 32, 72, 0.580)');
     const mapSetSpy = vi.spyOn(Map.prototype, 'set');
     try {
       for (const a of [0.22, 0.34, 0.58, 0.06, 0.18] as const) {
-        expect(withAlpha(CORRODE_TIDE_ABYSS_FILL, a)).toContain('rgba(0, 35, 54,');
+        expect(withAlpha(CORRODE_TIDE_ABYSS_FILL, a)).toContain('rgba(0, 32, 72,');
       }
       expect(mapSetSpy, 'Tier-1 CORRODE_TIDE_ABYSS_FILL incurs 0 dynamic Map.set').toHaveBeenCalledTimes(
         0,
@@ -2208,7 +2208,7 @@ describe('[Commit 208I] Static redlines, zero-alloc hygiene & scratch cleanup', 
     expect(vpStart).toBeGreaterThan(patchStart);
 
     // CORRODE_TIDE_ABYSS_FILL & SCRATCH_STATIC_DEDUP_* declared strictly BEFORE tryIncrementalStaticPatch
-    const abyssDecl = tilesSrc.indexOf("export const CORRODE_TIDE_ABYSS_FILL = '#002336'");
+    const abyssDecl = tilesSrc.indexOf("export const CORRODE_TIDE_ABYSS_FILL = '#002048'");
     const abyssReg = tilesSrc.indexOf('registerAlphaTableHexes([CORRODE_TIDE_ABYSS_FILL])');
     const dedupIndexDecl = tilesSrc.indexOf('const SCRATCH_STATIC_DEDUP_INDEX = new Map');
     const dedupCellsDecl = tilesSrc.indexOf('const SCRATCH_STATIC_DEDUP_CELLS:');

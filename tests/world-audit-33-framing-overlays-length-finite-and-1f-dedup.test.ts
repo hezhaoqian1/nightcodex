@@ -1880,10 +1880,11 @@ describe('[WORLD-AUD-33.4][P2] Standalone 1F Hearth Glow and Lantern Motes apply
     drawCourtyardLanternMotesOverlay(plinthMotes.ctx, plinthCells, 0, 0, TILE_SIZE, theme1, 0.9, undefined, undefined, 800, 600);
     expect(plinthMotes.fills).toHaveLength(0);
 
-    // Fractional coord rounding override: [visible(3.2, 2.0, lantern), hidden(2.9, 2.0)] -> 0 fills / 0 strokes
+    // [R62.1] Exact-coord fractional override: [visible(3.2, 2.0, lantern), hidden(3.2, 2.0)] -> 0 fills / 0 strokes,
+    // while distinct fractional sibling [visible(3.2, 2.0, lantern), hidden(2.9, 2.0)] preserves (3.2, 2.0)!
     const fracCells = [
       makeCell(3.2, 2.0, { hasLantern: true }),
-      makeCell(2.9, 2.0, { fog: 'hidden' }),
+      makeCell(3.2, 2.0, { fog: 'hidden' }),
     ];
     const fracHearth = createRecordingCtx();
     drawCourtyardHearthGlowOverlay(fracHearth.ctx, fracCells, 0, 0, TILE_SIZE, theme1, 0.9, undefined, undefined, 480, 360);
@@ -1893,6 +1894,18 @@ describe('[WORLD-AUD-33.4][P2] Standalone 1F Hearth Glow and Lantern Motes apply
     const fracMotes = createRecordingCtx();
     drawCourtyardLanternMotesOverlay(fracMotes.ctx, fracCells, 0, 0, TILE_SIZE, theme1, 0.9, undefined, undefined, 480, 360);
     expect(fracMotes.fills).toHaveLength(0);
+
+    const fracSiblingCells = [
+      makeCell(3.2, 2.0, { hasLantern: true }),
+      makeCell(2.9, 2.0, { fog: 'hidden' }),
+    ];
+    const fracSiblingHearth = createRecordingCtx();
+    drawCourtyardHearthGlowOverlay(fracSiblingHearth.ctx, fracSiblingCells, 0, 0, TILE_SIZE, theme1, 0.9, undefined, undefined, 480, 360);
+    expect(fracSiblingHearth.fills.length).toBeGreaterThan(0);
+
+    const fracSiblingMotes = createRecordingCtx();
+    drawCourtyardLanternMotesOverlay(fracSiblingMotes.ctx, fracSiblingCells, 0, 0, TILE_SIZE, theme1, 0.9, undefined, undefined, 480, 360);
+    expect(fracSiblingMotes.fills.length).toBeGreaterThan(0);
   });
 
   it('4b. isolates hidden-overridden neighbor from clip rects and allows reverse order [hidden, visible] last-wins', () => {
@@ -2153,21 +2166,21 @@ describe('[WORLD-AUD-33.4][P2] Standalone 1F Hearth Glow and Lantern Motes apply
         ],
         checkMotes: true,
       },
-      // P1-2: fractional zombie resurrection & fractional same-tile last-wins
+      // [R62.1] exact-coord fractional zombie resurrection & exact-coord fractional last-wins
       {
-        label: 'fractional zombie resurrection [3.2,2 vault -> 2.9,2 hidden -> 3.1,2 boss]',
+        label: 'exact fractional zombie resurrection [3.2,2 vault -> 3.2,2 hidden -> 3.2,2 boss]',
         cells: [
           makeCell(3.2, 2.0, { marker: 'vault', hasLantern: true }),
-          makeCell(2.9, 2.0, { fog: 'hidden', marker: 'none' }),
-          makeCell(3.1, 2.0, { marker: 'boss', hasLantern: false }),
+          makeCell(3.2, 2.0, { fog: 'hidden', marker: 'none' }),
+          makeCell(3.2, 2.0, { marker: 'boss', hasLantern: false }),
         ],
         checkMotes: true,
       },
       {
-        label: 'fractional same-tile override [3.2,2 vault -> 2.9,2 boss]',
+        label: 'exact fractional same-tile override [3.2,2 vault -> 3.2,2 boss]',
         cells: [
           makeCell(3.2, 2.0, { marker: 'vault' }),
-          makeCell(2.9, 2.0, { marker: 'boss' }),
+          makeCell(3.2, 2.0, { marker: 'boss' }),
         ],
         checkMotes: true,
       },
@@ -2191,18 +2204,30 @@ describe('[WORLD-AUD-33.4][P2] Standalone 1F Hearth Glow and Lantern Motes apply
       }
     }
 
-    // P1-2: [3.2,2 vault -> 2.9,2 hidden -> 3.1,2 plain non-plinth] must NOT resurrect vault (emits 0 at non-plinth (2,3))
+    // [R62.1] exact-coord [2.2,3 vault -> 2.2,3 hidden -> 2.2,3 plain non-plinth] must NOT resurrect vault (emits 0 at non-plinth (2,3))
     const zombiePlainCells = [
       makeCell(2.2, 3.0, { marker: 'vault', hasLantern: true }),
-      makeCell(1.9, 3.0, { fog: 'hidden', marker: 'none' }),
-      makeCell(2.1, 3.0, { marker: 'none', hasLantern: false }),
+      makeCell(2.2, 3.0, { fog: 'hidden', marker: 'none' }),
+      makeCell(2.2, 3.0, { marker: 'none', hasLantern: false }),
     ];
     const hZombie = createRecordingCtx();
     drawCourtyardHearthGlowOverlay(hZombie.ctx, zombiePlainCells, 0, 0, TILE_SIZE, theme1, 0.9, undefined, undefined, 480, 360);
-    expect(hZombie.fills.length + hZombie.strokes.length, 'Hearth Glow must not resurrect vault after hidden->plain').toBe(0);
+    expect(hZombie.fills.length + hZombie.strokes.length, 'Hearth Glow must not resurrect vault after exact hidden->plain').toBe(0);
     const mZombie = createRecordingCtx();
     drawCourtyardLanternMotesOverlay(mZombie.ctx, zombiePlainCells, 0, 0, TILE_SIZE, theme1, 0.9, undefined, undefined, 480, 360);
-    expect(mZombie.fills.length, 'Lantern Motes must not resurrect vault after hidden->plain').toBe(0);
+    expect(mZombie.fills.length, 'Lantern Motes must not resurrect vault after exact hidden->plain').toBe(0);
+
+    // [R62.1] distinct fractional sibling hidden(1.9,3) must NOT erase visible vault(2.2,3)
+    const distinctSiblingCells = [
+      makeCell(2.2, 3.0, { marker: 'vault', hasLantern: true }),
+      makeCell(1.9, 3.0, { fog: 'hidden', marker: 'none' }),
+    ];
+    const hDistinct = createRecordingCtx();
+    drawCourtyardHearthGlowOverlay(hDistinct.ctx, distinctSiblingCells, 0, 0, TILE_SIZE, theme1, 0.9, undefined, undefined, 480, 360);
+    expect(hDistinct.fills.length, 'Hearth Glow distinct fractional sibling (2.2,3) survives hidden(1.9,3)').toBeGreaterThan(0);
+    const mDistinct = createRecordingCtx();
+    drawCourtyardLanternMotesOverlay(mDistinct.ctx, distinctSiblingCells, 0, 0, TILE_SIZE, theme1, 0.9, undefined, undefined, 480, 360);
+    expect(mDistinct.fills.length, 'Lantern Motes distinct fractional sibling (2.2,3) survives hidden(1.9,3)').toBeGreaterThan(0);
 
     // P2: malformed runtime null / '' marker must fall back to framingMarker ('boss' suppresses, 'vault' activates)
     for (const badMarker of [null, ''] as const) {
