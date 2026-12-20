@@ -1349,4 +1349,432 @@ describe('R149 [AUD-12A-1] Multi-Hit & Multi-Effect Enemy on_hit Immediate Casca
       expect(sparseEffects.didTouch(140)).toBe(false);
     });
   });
+
+  describe('Round-2 Audit [F1]/[F3]/[F4]/[F5] closure: turn-scoped on_hit cap, solo enemy_all bench harvest, hostile enemy getters, and party-wipe/dead-caster parity', () => {
+    it('[F1] shares turn-scoped enemy on_hit cap across active cast and on_turn_end in computePactSetupHint (never recommends lethal corrode_miasma vs echo_tide)', () => {
+      const attacker = makeUnit({
+        uid: 'ally_f1_abyss',
+        speciesId: 'corrode_abyss',
+        element: 'water',
+        hp: 200,
+        maxHp: 200,
+        atk: 19,
+        def: 14,
+        spd: 30,
+        charge: 6,
+        maxCharge: 6,
+        skillIds: ['corrode_miasma', 'corrode_seep'],
+      });
+      const foe = makeUnit({
+        uid: 'foe_f1_tide',
+        speciesId: 'echo_tide',
+        element: 'water',
+        hp: 30,
+        maxHp: 120,
+        atk: 12,
+        def: 10,
+        spd: 5,
+        shield: 0,
+        hostility: 30,
+        statuses: [],
+        skillIds: ['uni_tide_calm', 'basic_strike'],
+      });
+      const baseRun = makeBattleRun({
+        attacker,
+        enemies: [foe],
+        content: CONTENT_PACK,
+      });
+      // Satisfy echo_tide bondCondition (advantage_hits >= 1) so pactSetupHint is active
+      const run: RunState = {
+        ...baseRun,
+        battle: {
+          ...baseRun.battle!,
+          enemyAdvantageHits: 1,
+        },
+      };
+
+      // Verify real step() kills echo_tide because uni_tide_calm fires ONCE on corrode_miasma and NOT again on corrode_seep.
+      const after = step(run, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+      const foeAliveAfterStep =
+        after.phase === 'battle' &&
+        (after.battle?.enemies.some((e) => e.uid === foe.uid && e.hp > 0) ?? false);
+      expect(foeAliveAfterStep).toBe(false);
+
+      const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+      expect(vm.battle?.binding?.conditionMet).toBe(true);
+      expect(vm.battle?.binding?.pactSetupHint ?? '').not.toContain('渊潮漫蚀');
+    });
+
+    it('[F3] enemy_all on_hit apply_status updates benchStatusOverrides on solo-enemy fights and when op.target is target', () => {
+      for (const effTarget of ['enemy_all', 'target'] as const) {
+        const harvestPassive: SkillDef = {
+          id: `test_r149_f3_harvest_${effTarget}`,
+          name: '群印凝甲',
+          description: '受击时对敌全体施加印记并立即引爆全部敌阵印记凝盾',
+          element: 'earth',
+          trigger: 'on_hit',
+          target: 'enemy_all',
+          effect: 'shield',
+          power: 5,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            { kind: 'apply_status', target: effTarget, statusId: 'seal', stacks: 2 },
+            {
+              kind: 'detonate_status',
+              from: 'target',
+              statusId: 'seal',
+              consumeAll: true,
+              powerPerStack: 5,
+              bonusEffect: 'shield',
+            },
+          ],
+        };
+        const pack = withSkills([harvestPassive]);
+        const attacker = makeUnit({
+          uid: `ally_f3_lead_${effTarget}`,
+          speciesId: 'echo_bamboo',
+          element: 'wood',
+          hp: 200,
+          maxHp: 200,
+          atk: 20,
+          def: 12,
+          spd: 30,
+          skillIds: ['echo_flute'],
+        });
+        const bench1 = makeUnit({
+          uid: `ally_f3_b1_${effTarget}`,
+          speciesId: 'seal_stele',
+          element: 'earth',
+          row: 'back',
+          hp: 150,
+          maxHp: 150,
+        });
+        const bench2 = makeUnit({
+          uid: `ally_f3_b2_${effTarget}`,
+          speciesId: 'ember_candle',
+          element: 'fire',
+          row: 'back',
+          hp: 150,
+          maxHp: 150,
+        });
+        const foe = makeUnit({
+          uid: `foe_f3_${effTarget}`,
+          speciesId: 'seal_stele',
+          element: 'earth',
+          hp: 200,
+          maxHp: 200,
+          def: 10,
+          spd: 5,
+          shield: 0,
+          skillIds: [harvestPassive.id, 'basic_strike'],
+        });
+        // Solo-enemy for effTarget='enemy_all' AND 2-enemy for effTarget='target'
+        const enemies =
+          effTarget === 'enemy_all'
+            ? [foe]
+            : [
+                foe,
+                makeUnit({
+                  uid: `foe_f3_back_${effTarget}`,
+                  speciesId: 'corrode_moss',
+                  element: 'wood',
+                  row: 'back',
+                  hp: 120,
+                  maxHp: 120,
+                  spd: 4,
+                  skillIds: ['basic_strike'],
+                }),
+              ];
+
+        const run = makeBattleRun({
+          attacker,
+          bench: [bench1, bench2],
+          enemies,
+          content: pack,
+        });
+        const after = step(run, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+        const actualHpDamage = sumPlayerSkillHpDamage(after, attacker.uid, foe.uid, 'echo_flute');
+        const vm = projectRunStateToViewModel(run, { content: pack });
+        const preview = vm.battle!.activeSkills![0]!.impactPreview!;
+        expect(parseSinglePreviewDamage(preview.effectSummary)).toBe(actualHpDamage);
+      }
+    });
+
+    it('[F4] hostile/TOCTOU getters on enemy.charge (non-on_hit), enemy.maxHp, enemy.powerScaleBp, and enemy.element fail closed without throwing', () => {
+      const attacker = makeUnit({
+        uid: 'ally_f4_lead',
+        speciesId: 'echo_bamboo',
+        element: 'wood',
+        atk: 20,
+        spd: 30,
+        skillIds: ['echo_flute'],
+      });
+
+      // (a) Non-on_hit enemy with read-#2 TOCTOU / throwing charge getter
+      let chargeReads = 0;
+      const foeChargeHostile = makeUnit({
+        uid: 'foe_f4_charge',
+        speciesId: 'corrode_moss',
+        element: 'wood',
+        hp: 120,
+        maxHp: 120,
+        spd: 5,
+        skillIds: ['basic_strike'],
+      });
+      Object.defineProperty(foeChargeHostile, 'charge', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          chargeReads += 1;
+          if (chargeReads >= 2) {
+            throw new Error('TOCTOU-charge-read-2');
+          }
+          return 1;
+        },
+      });
+      const runCharge = makeBattleRun({
+        attacker,
+        enemies: [foeChargeHostile],
+        content: CONTENT_PACK,
+      });
+      expect(() => projectRunStateToViewModel(runCharge, { content: CONTENT_PACK })).not.toThrow();
+
+      // (b) Throwing charge getter (even on read #1)
+      const foeChargeThrow = makeUnit({
+        uid: 'foe_f4_charge_throw',
+        speciesId: 'corrode_moss',
+        element: 'wood',
+        hp: 120,
+        maxHp: 120,
+        spd: 5,
+        skillIds: ['basic_strike'],
+      });
+      Object.defineProperty(foeChargeThrow, 'charge', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('hostile-charge');
+        },
+      });
+      const runChargeThrow = makeBattleRun({
+        attacker,
+        enemies: [foeChargeThrow],
+        content: CONTENT_PACK,
+      });
+      expect(() =>
+        projectRunStateToViewModel(runChargeThrow, { content: CONTENT_PACK }),
+      ).not.toThrow();
+
+      // (c) on_hit enemy with throwing powerScaleBp getter (triggers scaleSupportAmountView during uni_rubble_ward / uni_tide_calm)
+      const foeScaleThrow = makeUnit({
+        uid: 'foe_f4_scale',
+        speciesId: 'echo_tide',
+        element: 'water',
+        hp: 80,
+        maxHp: 120,
+        spd: 5,
+        skillIds: ['uni_tide_calm', 'basic_strike'],
+      });
+      Object.defineProperty(foeScaleThrow, 'powerScaleBp', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('hostile-powerScaleBp');
+        },
+      });
+      const runScaleThrow = makeBattleRun({
+        attacker,
+        enemies: [foeScaleThrow],
+        content: CONTENT_PACK,
+      });
+      expect(() =>
+        projectRunStateToViewModel(runScaleThrow, { content: CONTENT_PACK }),
+      ).not.toThrow();
+
+      // (d) on_hit enemy with throwing maxHp getter inside executeEnemyOnHitPassive heal
+      let maxHpReads = 0;
+      const foeMaxHpThrow = makeUnit({
+        uid: 'foe_f4_maxhp',
+        speciesId: 'echo_tide',
+        element: 'water',
+        hp: 80,
+        maxHp: 120,
+        spd: 5,
+        skillIds: ['uni_tide_calm', 'basic_strike'],
+      });
+      Object.defineProperty(foeMaxHpThrow, 'maxHp', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          maxHpReads += 1;
+          if (maxHpReads >= 8) {
+            throw new Error('hostile-maxHp-late');
+          }
+          return 120;
+        },
+      });
+      const runMaxHpThrow = makeBattleRun({
+        attacker,
+        enemies: [foeMaxHpThrow],
+        content: CONTENT_PACK,
+      });
+      expect(() =>
+        projectRunStateToViewModel(runMaxHpThrow, { content: CONTENT_PACK }),
+      ).not.toThrow();
+    });
+
+    it('[F5] halts enemy on_hit cascade after full party wipe, skips dead caster in findFirstLivingPartyMember, and blocks on_break chargeGain when caster is dead', () => {
+      const breakSweep: SkillDef = {
+        id: 'test_r149_f5_break_sweep',
+        name: '破盾横扫',
+        description: '破盾后横扫敌阵并尝试回能',
+        element: 'wood',
+        trigger: 'on_break',
+        target: 'enemy_all',
+        effect: 'damage',
+        power: 12,
+        chargeGain: 2,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'damage', power: 12 }],
+      };
+      const lethalCounter: SkillDef = {
+        id: 'test_r149_f5_lethal_counter',
+        name: '绝命反刺',
+        description: '受击时反击高额穿透伤',
+        element: 'fire',
+        trigger: 'on_hit',
+        target: 'enemy_active',
+        effect: 'damage',
+        power: 80,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'damage', power: 80, pierceShield: true }],
+      };
+      const pack = withSkills([breakSweep, lethalCounter]);
+
+      // Solo player (hp=10) targets E1 (shield=5, uni_rubble_ward) alongside E0 (lethalCounter).
+      // Hit breaks E1 shield -> on_break hits E0 -> E0 lethalCounter wipes solo player -> E1 uni_rubble_ward MUST NOT fire!
+      const soloPlayer = makeUnit({
+        uid: 'ally_f5_solo',
+        speciesId: 'echo_bamboo',
+        element: 'wood',
+        hp: 10,
+        maxHp: 100,
+        atk: 24,
+        def: 8,
+        spd: 30,
+        charge: 1,
+        maxCharge: 5,
+        skillIds: ['basic_strike', breakSweep.id],
+      });
+      const e0Lethal = makeUnit({
+        uid: 'foe_f5_e0_lethal',
+        speciesId: 'ember_candle',
+        element: 'fire',
+        row: 'front',
+        hp: 200,
+        maxHp: 200,
+        atk: 30,
+        def: 10,
+        spd: 5,
+        shield: 0,
+        skillIds: [lethalCounter.id, 'basic_strike'],
+      });
+      const e1Ward = makeUnit({
+        uid: 'foe_f5_e1_ward',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        row: 'back',
+        hp: 200,
+        maxHp: 200,
+        def: 10,
+        spd: 4,
+        shield: 5,
+        skillIds: ['uni_rubble_ward', 'basic_strike'],
+      });
+
+      const run = makeBattleRun({
+        attacker: soloPlayer,
+        enemies: [e0Lethal, e1Ward],
+        content: pack,
+      });
+
+      // Verify real step() wipes party and stops before E1 triggers uni_rubble_ward (+8 shield)
+      const after = step(run, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, pack);
+      expect(after.phase).toBe('gameover');
+      const e1AfterWipe = after.battle?.enemies.find((e) => e.uid === e1Ward.uid);
+      expect(e1AfterWipe?.shield ?? 0).toBe(0);
+
+      const vm = projectRunStateToViewModel(run, { content: pack, selectedTargetIndex: 1 });
+      const summary = vm.battle!.activeSkills![0]!.impactPreview!.effectSummary;
+      expect(summary).toContain('绝命反刺');
+      expect(summary).not.toContain('碎石护体');
+      expect(summary).not.toContain('等2项');
+      // Caster died during on_break -> must not advertise on_break's +2 chargeGain
+      expect(summary).not.toContain('充能 +2');
+
+      // Sub-case (b): living bench ally survives when caster dies during on_break;
+      // E1 has enemy_all on_hit costing 2 target corrode stacks -> bench has 2 corrode, dead caster has 0 -> E1 MUST fire!
+      const benchCostCounter: SkillDef = {
+        id: 'test_r149_f5_bench_cost_ward',
+        name: '借蚀筑盾',
+        description: '消耗敌方首位存活单位 2 层腐蚀凝盾',
+        element: 'earth',
+        trigger: 'on_hit',
+        target: 'enemy_all',
+        effect: 'shield',
+        power: 14,
+        cost: { type: 'stacks', statusId: 'corrode', amount: 2, from: 'target' },
+        effects: [{ kind: 'shield', power: 14 }],
+      };
+      const packB = withSkills([breakSweep, lethalCounter, benchCostCounter]);
+      const leadDies = makeUnit({
+        uid: 'ally_f5b_lead',
+        speciesId: 'echo_bamboo',
+        element: 'wood',
+        hp: 10,
+        maxHp: 100,
+        atk: 24,
+        def: 8,
+        spd: 30,
+        statuses: [],
+        skillIds: ['basic_strike', breakSweep.id],
+      });
+      const benchWithCorrode = makeUnit({
+        uid: 'ally_f5b_bench',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        row: 'back',
+        hp: 150,
+        maxHp: 150,
+        statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+      });
+      const e1BenchCost = makeUnit({
+        uid: 'foe_f5b_e1',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        row: 'back',
+        hp: 200,
+        maxHp: 200,
+        def: 10,
+        spd: 4,
+        shield: 5,
+        skillIds: [benchCostCounter.id, 'basic_strike'],
+      });
+      const runB = makeBattleRun({
+        attacker: leadDies,
+        bench: [benchWithCorrode],
+        enemies: [e0Lethal, e1BenchCost],
+        content: packB,
+      });
+      const afterB = step(runB, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, packB);
+      // Real step() fired benchCostCounter: consumed benchWithCorrode's 2 corrode stacks & gave e1BenchCost +14 shield
+      const e1AfterB = afterB.battle?.enemies.find((e) => e.uid === e1BenchCost.uid);
+      const benchAfterB = afterB.party.members.find((m) => m.uid === benchWithCorrode.uid);
+      expect(e1AfterB?.shield ?? 0).toBeGreaterThan(0);
+      expect(getStatusStacks(benchAfterB, 'corrode')).toBe(0);
+      const vmB = projectRunStateToViewModel(runB, { content: packB, selectedTargetIndex: 1 });
+      const summaryB = vmB.battle!.activeSkills![0]!.impactPreview!.effectSummary;
+      expect(summaryB).toContain('等2项');
+    });
+  });
 });

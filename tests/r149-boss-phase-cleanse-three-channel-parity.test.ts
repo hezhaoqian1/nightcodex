@@ -1031,7 +1031,8 @@ describe('Wave R149 [R149-Play-2][P2]: Boss phase-transition 净异留虚弱 thr
           scene.triggerFeedbackForStep(run, vm, vm.battle, true);
         }).not.toThrow();
         const banner = phaseSpy.mock.calls[0]![0].detailTag;
-        const log = vm.battle!.combatLogEvents!.find((e) => e.label.includes('转阶'))?.label ?? '';
+        const log =
+          (vm.battle!.combatLogEvents ?? []).find((e) => e.label.includes('转阶'))?.label ?? '';
         const whisper = vm.latestEventLine ?? '';
         for (const txt of [banner, log, whisper]) {
           expect(txt).not.toContain('净异留虚弱');
@@ -1210,5 +1211,183 @@ describe('Wave R149 [R149-Play-2][P2]: Boss phase-transition 净异留虚弱 thr
     expect(exploreSrc.slice(dispatchIdx, dispatchIdx + 500)).toContain(
       'this.boundOutroUnitIds.clear();',
     );
+    // [F6] Dead helper readComboPhase must be removed
+    expect(liveAdapterSrc).not.toContain('const readComboPhase =');
+  });
+
+  it('6. Round-2 Audit [F2] & [F6]: corrupted boss_phase_changed fails closed in whisper/log, gameover TOCTOU single-read, and dense separator', () => {
+    // [F2] Corrupted boss_phase_changed with throwing core getters MUST NOT hijack boss_ultimate_unleashed / attack_resolved or emit bogus combat log
+    const makeCorruptPhaseEv = (): SimEvent =>
+      ({
+        type: 'boss_phase_changed',
+        bossUid: 'boss_corrupt_f2',
+        get archetypeId() {
+          throw new Error('corrupt-archetypeId');
+        },
+        get fromPhase() {
+          throw new Error('corrupt-fromPhase');
+        },
+        get toPhase() {
+          throw new Error('corrupt-toPhase');
+        },
+        get shieldGained() {
+          throw new Error('corrupt-shieldGained');
+        },
+        get spdDelta() {
+          throw new Error('corrupt-spdDelta');
+        },
+      }) as unknown as SimEvent;
+
+    const validUltEv: SimEvent = {
+      type: 'boss_ultimate_unleashed',
+      bossUid: 'boss_corrupt_f2',
+      ultimateId: 'f3_kiln_ult',
+      totalDamage: 42,
+      targetsHit: 1,
+      element: 'fire',
+      phase: 2,
+    };
+    const runUltAndCorrupt = makeBossRunState({
+      tick: 301,
+      bossState: makeBossState({
+        archetypeId: 'f3_kiln',
+        bossUid: 'boss_corrupt_f2',
+        phase: 2,
+      }),
+      lastEvents: [validUltEv, makeCorruptPhaseEv()],
+    });
+    const vmUltAndCorrupt = projectRunStateToViewModel(runUltAndCorrupt, {
+      content: CONTENT_PACK,
+    });
+    expect(vmUltAndCorrupt.latestEventLine ?? '').not.toContain('镇守转入第 2 阶');
+    expect(vmUltAndCorrupt.latestEventLine ?? '').toContain('42');
+    const bogusLog = vmUltAndCorrupt.battle?.combatLogEvents?.find((e) =>
+      e.label.includes('进入二阶（转阶）'),
+    );
+    expect(bogusLog).toBeUndefined();
+
+    // [F2b] Corrupted boss_phase_changed at index 0 alongside valid attack_resolved MUST NOT hijack attack_resolved
+    const validAttackEv: SimEvent = {
+      type: 'attack_resolved',
+      actorUid: 'ally_lead',
+      targetUid: 'boss_corrupt_f2',
+      skillId: 'basic_strike',
+      damage: 18,
+      relation: 'neutral',
+      isCrit: false,
+      blockedByShield: 0,
+    };
+    const runAtkAndCorrupt = makeBossRunState({
+      tick: 302,
+      bossState: makeBossState({
+        archetypeId: 'f3_kiln',
+        bossUid: 'boss_corrupt_f2',
+        phase: 2,
+      }),
+      lastEvents: [makeCorruptPhaseEv(), validAttackEv],
+    });
+    const vmAtkAndCorrupt = projectRunStateToViewModel(runAtkAndCorrupt, {
+      content: CONTENT_PACK,
+    });
+    expect(vmAtkAndCorrupt.latestEventLine ?? '').not.toContain('镇守转入第 2 阶');
+    expect(vmAtkAndCorrupt.latestEventLine ?? '').toContain('18');
+
+    // [F6a] gameover phase TOCTOU: boss_phase_changed MUST be read at most ONCE across hijack check and headline scan
+    let toctouArchReads = 0;
+    let toctouToReads = 0;
+    const gameoverPhaseEv = {
+      type: 'boss_phase_changed',
+      bossUid: 'boss_go_toctou',
+      fromPhase: 1,
+      shieldGained: 40,
+      spdDelta: 2,
+      get archetypeId() {
+        toctouArchReads += 1;
+        if (toctouArchReads >= 2) {
+          throw new Error('gameover-TOCTOU-arch-read-2');
+        }
+        return 'f5_abyss_fume';
+      },
+      get toPhase() {
+        toctouToReads += 1;
+        if (toctouToReads >= 2) {
+          throw new Error('gameover-TOCTOU-toPhase-read-2');
+        }
+        return 2;
+      },
+    } as unknown as SimEvent;
+    const baseGoRun = makeBossRunState({
+      tick: 303,
+      bossState: makeBossState({
+        archetypeId: 'f5_abyss_fume',
+        bossUid: 'boss_go_toctou',
+        phase: 2,
+      }),
+      lastEvents: [gameoverPhaseEv],
+    });
+    const gameoverRun: RunState = {
+      ...baseGoRun,
+      phase: 'gameover',
+      battle: null,
+    };
+    const vmGo = projectRunStateToViewModel(gameoverRun, { content: CONTENT_PACK });
+    expect(toctouArchReads).toBe(1);
+    expect(toctouToReads).toBe(1);
+    expect(vmGo.latestEventLine ?? '').toContain('净异留虚弱');
+
+    // [F6b] isMaxDense && interruptBetweenPhases: cleanse label MUST be separated by '·' from speed digit
+    const denseRun = makeBossRunState({
+      tick: 10,
+      floor: 5,
+      bossState: makeBossState({
+        archetypeId: 'f5_warden_brazier',
+        bossUid: 'boss_dense_f6',
+        phase: 3,
+        maxPhases: 3,
+      }),
+      lastEvents: [
+        {
+          type: 'boss_phase_changed',
+          bossUid: 'boss_dense_f6',
+          archetypeId: 'f5_warden_brazier',
+          fromPhase: 1,
+          toPhase: 2,
+          shieldGained: 36,
+          spdDelta: 4,
+        },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: 'boss_dense_f6',
+          ultimateId: 'f5_warden_p2_ult',
+          reason: 'min_weakness',
+          selfDamage: 24,
+          weaknessApplied: 1,
+          vulnerableApplied: 1,
+        },
+        {
+          type: 'boss_phase_changed',
+          bossUid: 'boss_dense_f6',
+          archetypeId: 'f5_warden_brazier',
+          fromPhase: 2,
+          toPhase: 3,
+          shieldGained: 40,
+          spdDelta: 5,
+        },
+        {
+          type: 'boss_charge_started',
+          bossUid: 'boss_dense_f6',
+          ultimateId: 'f5_warden_p3_ult',
+          element: 'fire',
+          remainingTurns: 2,
+          shieldGained: 0,
+          interruptKinds: ['min_weakness'],
+        },
+      ],
+    });
+    const vmDense = projectRunStateToViewModel(denseRun, { content: CONTENT_PACK });
+    const denseLine = vmDense.latestEventLine ?? '';
+    expect(denseLine).toContain('·净异留虚弱');
+    expect(denseLine).not.toMatch(/速\d+净异留虚弱/);
+    assertCleanCopy(denseLine, 'F6b dense interruptBetweenPhases');
   });
 });

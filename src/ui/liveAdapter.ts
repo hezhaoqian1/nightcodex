@@ -2231,11 +2231,10 @@ function computePreviewSkillDamage(
 
 function scaleSupportAmountView(caster: CreatureInstance, power: number): number {
   const safePower = clampIntView(power, 1, MAX_SAFE_STAT_VIEW, 1);
+  const rawScaleBp = readPropSafe(caster, 'powerScaleBp');
   const scaleBp =
-    caster.powerScaleBp !== undefined &&
-    Number.isFinite(caster.powerScaleBp) &&
-    caster.powerScaleBp > 0
-      ? clampIntView(caster.powerScaleBp, 1, MAX_SAFE_BP_VIEW, BP_UNIT_VIEW)
+    typeof rawScaleBp === 'number' && Number.isFinite(rawScaleBp) && rawScaleBp > 0
+      ? clampIntView(rawScaleBp, 1, MAX_SAFE_BP_VIEW, BP_UNIT_VIEW)
       : BP_UNIT_VIEW;
   if (scaleBp === BP_UNIT_VIEW) {
     return safePower;
@@ -2814,6 +2813,7 @@ interface SimulatedSkillImpact {
   readonly detonateMissingStatusId: string | null;
   readonly pureDetonateDamageStatusId: string | null;
   readonly localOnHitDefCache: Map<string, EnemyOnHitDefSnapshot | null> | null;
+  readonly enemyOnHitFiredUids: ReadonlySet<string> | null;
 }
 
 function skillStacksConsumedByDetonateView(
@@ -3030,6 +3030,7 @@ function simulateSkillImpact(
   relicSynergyMode?: boolean,
   bossState?: BossBattleState,
   partyMembers?: readonly CreatureInstance[],
+  preTriggeredEnemyOnHitUids?: ReadonlySet<string>,
 ): SimulatedSkillImpact | undefined {
   if (livingEnemies.length === 0 || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return undefined;
@@ -3346,19 +3347,25 @@ function simulateSkillImpact(
 
   const bossFloorUid = isRecord(bossState) ? bossState.bossUid : undefined;
   let bossMinHp = 0;
+  let enemyOnHitFiredUidsMut: Set<string> | null = null;
   for (let i = 0; i < livingEnemies.length; i += 1) {
     const enemy = livingEnemies[i]!;
     const enemyShield = safeNonNegInt(enemy.shield, 0);
     const enemyHp = safeNonNegInt(enemy.hp, 0);
-    const enemyChargeValid = typeof enemy.charge === 'number' && Number.isFinite(enemy.charge);
+    const rawEnemyCharge = readPropSafe(enemy, 'charge');
+    const enemyChargeValid = typeof rawEnemyCharge === 'number' && Number.isFinite(rawEnemyCharge);
     const stMut = buildPreviewStatusMapOrEmpty(enemy);
+    const alreadyTriggeredOnHit =
+      preTriggeredEnemyOnHitUids !== undefined &&
+      isNonEmptyUid(enemy.uid) &&
+      preTriggeredEnemyOnHitUids.has(enemy.uid);
     const simEntry: TargetPreviewSim = {
       unit: enemy,
       initialShield: enemyShield,
       hpFloor: resolveSimTargetHpFloorView(enemy, bossState),
       simShield: enemyShield,
       simHp: enemyHp,
-      simCharge: enemyChargeValid ? Math.max(0, Math.floor(enemy.charge)) : 0,
+      simCharge: enemyChargeValid ? Math.max(0, Math.floor(rawEnemyCharge)) : 0,
       simChargeValid: enemyChargeValid,
       chargeModified: false,
       onHitShieldPool: 0,
@@ -3374,7 +3381,7 @@ function simulateSkillImpact(
       onHitTriggerHp: 0,
       onHitChargeLocked: false,
       onHitAnyOtherEnemyUnlocked: false,
-      onHitFired: false,
+      onHitFired: alreadyTriggeredOnHit,
       onHitScanned: false,
       onHitFiredSkillId: null,
       onHitFiredSnap: null,
@@ -3621,6 +3628,7 @@ function simulateSkillImpact(
         }
       }
       if (
+        simCasterHp > 0 &&
         passiveDef.chargeGain !== undefined &&
         Number.isFinite(passiveDef.chargeGain) &&
         passiveDef.chargeGain > 0 &&
@@ -3890,7 +3898,10 @@ function simulateSkillImpact(
         return (t.statuses.get(costSnap.statusId) ?? 0) >= req;
       }
       if (snap.defTarget === 'enemy_all' && partyMembers !== undefined) {
-        const firstLiving = findFirstLivingPartyMember(partyMembers);
+        const firstLiving = findFirstLivingPartyMember(
+          partyMembers,
+          simCasterHp <= 0 ? unit : undefined,
+        );
         if (firstLiving === undefined) {
           return false;
         }
@@ -3914,6 +3925,15 @@ function simulateSkillImpact(
     t.onHitFiredSkillId = firedSkillId;
     t.onHitFiredSnap = snap;
     t.onHitUnaffordableCandidates = null;
+    if (isNonEmptyUid(t.unit.uid)) {
+      if (enemyOnHitFiredUidsMut === null) {
+        enemyOnHitFiredUidsMut =
+          preTriggeredEnemyOnHitUids !== undefined && preTriggeredEnemyOnHitUids.size > 0
+            ? new Set<string>(preTriggeredEnemyOnHitUids)
+            : new Set<string>();
+      }
+      enemyOnHitFiredUidsMut.add(t.unit.uid);
+    }
     t.onHitTriggerHp = t.simHp;
     t.onHitChargeLocked = (t.statuses.get('charge_lock') ?? 0) > 0;
     let anyOtherUnlocked = false;
@@ -3985,7 +4005,10 @@ function simulateSkillImpact(
       snap.defTarget === 'enemy_all' &&
       partyMembers !== undefined
     ) {
-      const firstLiving = findFirstLivingPartyMember(partyMembers);
+      const firstLiving = findFirstLivingPartyMember(
+        partyMembers,
+        simCasterHp <= 0 ? unit : undefined,
+      );
       if (firstLiving !== undefined && !isSamePartyMemberAsAttacker(firstLiving, unit)) {
         costTargetBenchMember = firstLiving;
       }
@@ -4041,7 +4064,16 @@ function simulateSkillImpact(
     const execOps = parsed.execOps;
     let detonatedCostStacks = 0;
     const casterWasInitiallyLiving = simCasterHp > 0;
-    const enemySkillElement: Element = snap.defElement ?? t.unit.element;
+    const rawEnemySkillElement =
+      snap.defElement !== undefined ? snap.defElement : readPropSafe(t.unit, 'element');
+    const enemySkillElement: Element =
+      rawEnemySkillElement === 'water' ||
+      rawEnemySkillElement === 'fire' ||
+      rawEnemySkillElement === 'wood' ||
+      rawEnemySkillElement === 'metal' ||
+      rawEnemySkillElement === 'earth'
+        ? rawEnemySkillElement
+        : 'water';
 
     const applyEnemyHitToCaster = (basePower: number, pierceShield: boolean): number => {
       if (t.simHp <= 0 || simCasterHp <= 0) {
@@ -4139,7 +4171,9 @@ function simulateSkillImpact(
             if (snap.defTarget === 'ally_all') {
               for (let ei = 0; ei < allEnemySims.length; ei += 1) {
                 const allyEnemy = allEnemySims[ei]!;
-                const allyMaxHp = safeNonNegInt(allyEnemy.unit.maxHp, 0);
+                const rawAllyMaxHp = readPropSafe(allyEnemy.unit, 'maxHp');
+                const allyMaxHp =
+                  typeof rawAllyMaxHp === 'number' ? safeNonNegInt(rawAllyMaxHp, 0) : 0;
                 if (allyEnemy.simHp > 0 && allyMaxHp > 0 && allyEnemy.simHp < allyMaxHp) {
                   const healed = Math.min(allyMaxHp - allyEnemy.simHp, healAmt);
                   if (healed > 0) {
@@ -4152,7 +4186,8 @@ function simulateSkillImpact(
                 }
               }
             } else {
-              const tMaxHp = safeNonNegInt(t.unit.maxHp, 0);
+              const rawTMaxHp = readPropSafe(t.unit, 'maxHp');
+              const tMaxHp = typeof rawTMaxHp === 'number' ? safeNonNegInt(rawTMaxHp, 0) : 0;
               if (t.simHp > 0 && tMaxHp > 0 && t.simHp < tMaxHp) {
                 const healed = Math.min(tMaxHp - t.simHp, healAmt);
                 if (healed > 0) {
@@ -4190,9 +4225,8 @@ function simulateSkillImpact(
                 );
               }
               if (
-                op.target === 'enemy_all' &&
-                partyMembers !== undefined &&
-                allEnemySims.length > 1
+                (op.target === 'enemy_all' || snap.defTarget === 'enemy_all') &&
+                partyMembers !== undefined
               ) {
                 let isArr = false;
                 let rawLen: unknown;
@@ -4507,7 +4541,12 @@ function simulateSkillImpact(
   };
 
   const triggerSimEnemyOnHit = (t: TargetPreviewSim, enemyDepth: number): void => {
-    if (t.onHitFired || t.simHp <= 0 || enemyDepth > 2) {
+    if (
+      t.onHitFired ||
+      t.simHp <= 0 ||
+      enemyDepth > 2 ||
+      (simCasterHp <= 0 && !hasOtherLivingPartyUnit(false))
+    ) {
       return;
     }
     if (t.onHitScanned) {
@@ -5294,6 +5333,11 @@ function simulateSkillImpact(
     detonateMissingStatusId,
     pureDetonateDamageStatusId,
     localOnHitDefCache,
+    enemyOnHitFiredUids:
+      enemyOnHitFiredUidsMut ??
+      (preTriggeredEnemyOnHitUids !== undefined && preTriggeredEnemyOnHitUids.size > 0
+        ? preTriggeredEnemyOnHitUids
+        : null),
   };
 }
 
@@ -6117,6 +6161,7 @@ function readSafeUnitStatusStacksBounded(
 
 function findFirstLivingPartyMember(
   partyMembers: readonly CreatureInstance[] | undefined,
+  deadAttackerUnit?: CreatureInstance,
 ): Record<string, unknown> | undefined {
   let isArr = false;
   let rawLen: unknown;
@@ -6153,6 +6198,9 @@ function findFirstLivingPartyMember(
       continue;
     }
     if (!isRecord(member)) {
+      continue;
+    }
+    if (deadAttackerUnit !== undefined && isSamePartyMemberAsAttacker(member, deadAttackerUnit)) {
       continue;
     }
     let memberHp: unknown;
@@ -17518,6 +17566,9 @@ function projectSingleBossMilestoneLogEvent(
     }
     case 'boss_phase_changed': {
       const snap = readBossPhaseChangedSnapshot(rawEvent, index.previewTurnCache);
+      if (snap.hasCorruptedCoreFields) {
+        return null;
+      }
       const safeToPhase = snap.logToPhase;
       const phaseLabel =
         safeToPhase === 3 ? '三阶' : safeToPhase === 2 ? '二阶' : `第 ${safeToPhase} 阶`;
@@ -19246,6 +19297,9 @@ function formatWhisperForEvent(
     }
     case 'boss_phase_changed': {
       const snap = readBossPhaseChangedSnapshot(rawEvent, index.previewTurnCache, phaseSnapCache);
+      if (snap.hasCorruptedCoreFields) {
+        return null;
+      }
       const meta = getBossPresentationMeta(snap.archetypeId, snap.toPhase);
       const parts: string[] = [];
       if (snap.shieldGained > 0) parts.push(`护盾 +${snap.shieldGained}`);
@@ -20800,6 +20854,7 @@ function formatLatestWhisper(
     const prefix = tick > 0 ? `#${tick} ` : '';
     let hasBossDefeatedEvent = false;
     let hasBossComboCandidate = false;
+    let hasBossPhaseEvent = false;
     for (let i = 0; i < scanCount; i += 1) {
       const rawType = evTypes[i];
       if (rawType === undefined) {
@@ -20807,8 +20862,10 @@ function formatLatestWhisper(
       }
       if (rawType === 'boss_defeated') {
         hasBossDefeatedEvent = true;
+      } else if (rawType === 'boss_phase_changed') {
+        hasBossPhaseEvent = true;
+        hasBossComboCandidate = true;
       } else if (
-        rawType === 'boss_phase_changed' ||
         rawType === 'boss_summoned' ||
         rawType === 'boss_element_shifted' ||
         rawType === 'boss_charge_interrupted' ||
@@ -20947,7 +21004,8 @@ function formatLatestWhisper(
         }
       }
     }
-    let localPhaseSnapCache: Map<object, BossPhaseChangedSnapshot> | null = null;
+    let localPhaseSnapCache: Map<object, BossPhaseChangedSnapshot> | null =
+      index.previewTurnCache === undefined && hasBossPhaseEvent ? new Map() : null;
     if (state.phase !== 'gameover' && !hasBossDefeatedEvent && hasBossComboCandidate) {
       try {
       const phaseSnaps: BossPhaseChangedSnapshot[] = [];
@@ -20966,11 +21024,6 @@ function formatLatestWhisper(
       let chargeStartEv: Extract<SimEvent, { readonly type: 'boss_charge_started' }> | undefined;
       let chargeStartEvIdx = -1;
       const summonEvs: Array<Extract<SimEvent, { readonly type: 'boss_summoned' }>> = [];
-      const readComboPhase = (src: object | undefined, key: string): 1 | 2 | 3 | undefined => {
-        if (src === undefined) return undefined;
-        const raw = readPropSafe(src, key);
-        return raw === 1 || raw === 2 || raw === 3 ? raw : undefined;
-      };
       for (let i = 0; i < scanCount; i += 1) {
         const evType = evTypes[i];
         if (evType === undefined) continue;
@@ -21100,9 +21153,16 @@ function formatLatestWhisper(
           return '';
         }
         if (isMaxDense) {
-          return ultBetweenPhases || interruptBetweenPhases
-            ? `(${parts.join('')})`
-            : `(${parts.join('·')})`;
+          if (ultBetweenPhases || interruptBetweenPhases) {
+            if (includeCleanse) {
+              const statJoined = parts.slice(0, -1).join('');
+              return statJoined.length > 0
+                ? `(${statJoined}·${BOSS_PHASE_CLEANSE_LABEL})`
+                : `(${BOSS_PHASE_CLEANSE_LABEL})`;
+            }
+            return `(${parts.join('')})`;
+          }
+          return `(${parts.join('·')})`;
         }
         return isUltraDense ? `（${parts.join('·')}）` : `（${parts.join(' · ')}）`;
       };
@@ -23025,8 +23085,27 @@ function snapshotEnemyWithScalars(
   hp: number = enemy.hp,
   index?: ContentIndex,
 ): CreatureInstance {
-  const powerScaleBp = enemy.powerScaleBp;
+  const rawPowerScaleBp = readPropSafe(enemy, 'powerScaleBp');
+  const powerScaleBp =
+    typeof rawPowerScaleBp === 'number' && Number.isFinite(rawPowerScaleBp)
+      ? rawPowerScaleBp
+      : undefined;
   const rawMaxCharge = readUnitMaxChargeRawSafe(enemy, index);
+  const rawCharge = readPropSafe(enemy, 'charge');
+  const safeCharge =
+    typeof rawCharge === 'number' && Number.isFinite(rawCharge) ? rawCharge : 0;
+  const rawMaxHp = readPropSafe(enemy, 'maxHp');
+  const safeMaxHp =
+    typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) ? rawMaxHp : 0;
+  const rawElement = readPropSafe(enemy, 'element');
+  const safeElement: Element =
+    rawElement === 'water' ||
+    rawElement === 'fire' ||
+    rawElement === 'wood' ||
+    rawElement === 'metal' ||
+    rawElement === 'earth'
+      ? rawElement
+      : 'water';
   const rawSkillIds = readPropSafe(enemy, 'skillIds');
   const safeSkillIds: readonly string[] =
     rawSkillIds !== SAFE_PROP_READ_FAILED && isSafeArray(rawSkillIds)
@@ -23035,17 +23114,17 @@ function snapshotEnemyWithScalars(
   return {
     uid: enemy.uid,
     speciesId: enemy.speciesId,
-    element: enemy.element,
+    element: safeElement,
     clan: enemy.clan,
     row: enemy.row,
     level: enemy.level,
     hp,
-    maxHp: enemy.maxHp,
+    maxHp: safeMaxHp,
     shield: enemy.shield,
     atk: enemy.atk,
     def: enemy.def,
     spd: enemy.spd,
-    charge: enemy.charge,
+    charge: safeCharge,
     maxCharge: rawMaxCharge !== null ? rawMaxCharge : Number.NaN,
     weakness,
     hostility,
@@ -24172,6 +24251,7 @@ interface PassiveTriggerSimResult {
   readonly allyAllHealAmount: number;
   readonly allyAllShieldGain: number;
   readonly allyAllChargeGain: number;
+  readonly enemyOnHitTriggeredUids?: ReadonlySet<string>;
 }
 
 /**
@@ -24190,6 +24270,7 @@ function simulateUnitPassivesForTrigger(
   bossUid?: string,
   bossState?: BossBattleState,
   explicitTargetUid?: string,
+  enemyOnHitTriggeredUids?: ReadonlySet<string>,
 ): PassiveTriggerSimResult {
   const rawCasterSkillIds = readPropSafe(caster, 'skillIds');
   const casterSkillScanCount = resolveBoundedSkillIdsScanCount(rawCasterSkillIds);
@@ -24203,6 +24284,7 @@ function simulateUnitPassivesForTrigger(
       allyAllHealAmount: 0,
       allyAllShieldGain: 0,
       allyAllChargeGain: 0,
+      enemyOnHitTriggeredUids,
     };
   }
   const casterSkillIds = rawCasterSkillIds as readonly unknown[];
@@ -24231,6 +24313,7 @@ function simulateUnitPassivesForTrigger(
       allyAllHealAmount: 0,
       allyAllShieldGain: 0,
       allyAllChargeGain: 0,
+      enemyOnHitTriggeredUids,
     };
   }
 
@@ -24238,6 +24321,7 @@ function simulateUnitPassivesForTrigger(
   let curEnemies: readonly CreatureInstance[] = livingEnemies;
   let curPendingEcho = pendingEcho;
   let curOnceKeys: ReadonlySet<string> = triggeredOnceKeys;
+  let curEnemyOnHitUids: ReadonlySet<string> | undefined = enemyOnHitTriggeredUids;
   let bossSignals: BossInterruptActionSignals = EMPTY_BOSS_INTERRUPT_SIGNALS;
   let allyAllHealAmount = 0;
   let allyAllShieldGain = 0;
@@ -24304,9 +24388,14 @@ function simulateUnitPassivesForTrigger(
       curOnceKeys,
       relicSynergyMode,
       bossState,
+      undefined,
+      curEnemyOnHitUids,
     );
     if (sim === undefined) {
       continue;
+    }
+    if (sim.enemyOnHitFiredUids !== null) {
+      curEnemyOnHitUids = sim.enemyOnHitFiredUids;
     }
     bossSignals = mergeBossInterruptSignals(
       bossSignals,
@@ -24337,6 +24426,7 @@ function simulateUnitPassivesForTrigger(
     allyAllHealAmount,
     allyAllShieldGain,
     allyAllChargeGain,
+    enemyOnHitTriggeredUids: curEnemyOnHitUids,
   };
 }
 
@@ -24354,15 +24444,18 @@ function simulatePlayerPendingEchoDischarge(
   relicSynergyMode?: boolean,
   bossUid?: string,
   bossState?: BossBattleState,
+  enemyOnHitTriggeredUids?: ReadonlySet<string>,
 ): {
   readonly caster: CreatureInstance;
   readonly livingEnemies: CreatureInstance[];
   readonly triggeredOnceKeys: Set<string>;
   readonly bossSignals: BossInterruptActionSignals;
+  readonly enemyOnHitTriggeredUids?: ReadonlySet<string>;
 } {
   let curCaster = caster;
   let curEnemies: CreatureInstance[] = [...livingEnemies];
   let curOnceKeys = new Set<string>(triggeredOnceKeys);
+  let curEnemyOnHitUids: ReadonlySet<string> | undefined = enemyOnHitTriggeredUids;
   let bossSignals: BossInterruptActionSignals = EMPTY_BOSS_INTERRUPT_SIGNALS;
 
   if (pendingEcho <= 0 || curEnemies.length === 0 || curCaster.hp <= 0) {
@@ -24371,6 +24464,7 @@ function simulatePlayerPendingEchoDischarge(
       livingEnemies: curEnemies,
       triggeredOnceKeys: curOnceKeys,
       bossSignals,
+      enemyOnHitTriggeredUids: curEnemyOnHitUids,
     };
   }
 
@@ -24497,8 +24591,13 @@ function simulatePlayerPendingEchoDischarge(
         curOnceKeys,
         relicSynergyMode,
         bossState,
+        undefined,
+        curEnemyOnHitUids,
       );
       if (breakSim === undefined) continue;
+      if (breakSim.enemyOnHitFiredUids !== null) {
+        curEnemyOnHitUids = breakSim.enemyOnHitFiredUids;
+      }
       bossSignals = mergeBossInterruptSignals(
         bossSignals,
         extractBossInterruptSignalsFromSim(breakSim, bossUid),
@@ -24514,6 +24613,7 @@ function simulatePlayerPendingEchoDischarge(
     livingEnemies: curEnemies,
     triggeredOnceKeys: curOnceKeys,
     bossSignals,
+    enemyOnHitTriggeredUids: curEnemyOnHitUids,
   };
 }
 
@@ -24533,6 +24633,7 @@ function simulateEndOfTurnOnEnemies(
   floor = 1,
   initialBattleEnemyCount?: number,
   initialBossSummonCount = 0,
+  enemyOnHitTriggeredUids?: ReadonlySet<string>,
 ): {
   readonly caster: CreatureInstance;
   readonly livingEnemies: readonly CreatureInstance[];
@@ -24550,6 +24651,7 @@ function simulateEndOfTurnOnEnemies(
   let curEnemies: readonly CreatureInstance[] = livingEnemies;
   let curPendingEcho = pendingEcho;
   let curOnceKeys: ReadonlySet<string> = triggeredOnceKeys;
+  let curEnemyOnHitUids: ReadonlySet<string> | undefined = enemyOnHitTriggeredUids;
   let curBossState: BossBattleState | undefined = bossState;
   let curCharge: BossChargeState | null = bossCharge ?? null;
   let curTurnsSinceCharge = clampIntView(
@@ -24604,11 +24706,14 @@ function simulateEndOfTurnOnEnemies(
       relicSynergyMode,
       bossUid,
       curBossState,
+      undefined,
+      curEnemyOnHitUids,
     );
     curCaster = eotPassives.caster;
     curEnemies = eotPassives.livingEnemies;
     curPendingEcho = eotPassives.pendingEcho;
     curOnceKeys = eotPassives.triggeredOnceKeys;
+    curEnemyOnHitUids = eotPassives.enemyOnHitTriggeredUids;
     eotAllyAllHealAmount += eotPassives.allyAllHealAmount;
     eotAllyAllShieldGain += eotPassives.allyAllShieldGain;
     eotAllyAllChargeGain += eotPassives.allyAllChargeGain;
@@ -24629,10 +24734,12 @@ function simulateEndOfTurnOnEnemies(
       relicSynergyMode,
       bossUid,
       curBossState,
+      curEnemyOnHitUids,
     );
     curCaster = echoRes.caster;
     curEnemies = echoRes.livingEnemies;
     curOnceKeys = echoRes.triggeredOnceKeys;
+    curEnemyOnHitUids = echoRes.enemyOnHitTriggeredUids;
     if (echoRes.bossSignals !== EMPTY_BOSS_INTERRUPT_SIGNALS) {
       playerEotSignals = mergeBossInterruptSignals(playerEotSignals, echoRes.bossSignals);
     }
@@ -25456,6 +25563,7 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
   readonly protectedBossVuln: number;
   readonly initialBattleEnemyCount: number;
   readonly initialBossSummonCount: number;
+  readonly enemyOnHitTriggeredUids?: ReadonlySet<string>;
 }): {
   readonly caster: CreatureInstance;
   readonly partyMembers: readonly (CreatureInstance | null | undefined)[];
@@ -25465,12 +25573,14 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
   readonly bossState: BossBattleState | undefined;
   readonly turnsSinceCharge: number;
   readonly protectedBossVuln: number;
+  readonly enemyOnHitTriggeredUids?: ReadonlySet<string>;
 } {
   let curCaster = params.caster;
   let curParty: (CreatureInstance | null | undefined)[] = params.partyMembers.slice();
   let curEnemies = params.livingEnemies;
   let curPendingEcho = params.pendingEcho;
   let curOnceKeys = params.triggeredOnceKeys;
+  let curEnemyOnHitUids: ReadonlySet<string> | undefined = params.enemyOnHitTriggeredUids;
   let curBossState = params.bossState;
   let curTurnsSinceCharge = params.turnsSinceCharge;
   let curProtectedBossVuln = params.protectedBossVuln;
@@ -25485,6 +25595,7 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
       bossState: curBossState,
       turnsSinceCharge: curTurnsSinceCharge,
       protectedBossVuln: curProtectedBossVuln,
+      enemyOnHitTriggeredUids: curEnemyOnHitUids,
     };
   }
 
@@ -25526,9 +25637,11 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
       params.bossUid,
       curBossState,
       params.bossUid,
+      curEnemyOnHitUids,
     );
     curEnemies = onHitRes.livingEnemies;
     curOnceKeys = onHitRes.triggeredOnceKeys;
+    curEnemyOnHitUids = onHitRes.enemyOnHitTriggeredUids;
     if (onHitRes.bossSignals !== EMPTY_BOSS_INTERRUPT_SIGNALS) {
       mergedBossSignals = mergeBossInterruptSignals(mergedBossSignals, onHitRes.bossSignals);
     }
@@ -25601,6 +25714,7 @@ function applyBossUltOnHitAndPostActionForPactHint(params: {
     bossState: curBossState,
     turnsSinceCharge: curTurnsSinceCharge,
     protectedBossVuln: curProtectedBossVuln,
+    enemyOnHitTriggeredUids: curEnemyOnHitUids,
   };
 }
 
@@ -25887,6 +26001,7 @@ function computePactSetupHint(
   // 预推演主战离场余响及离场后的镇守打断/换阶结算（先于入场被动执行），入场被动与回合末结算在备战循环内按只推演
   let afterOutgoingSwitchEchoEnemies: readonly CreatureInstance[] = livingEnemies;
   let afterOutgoingSwitchOnceKeys: ReadonlySet<string> = baseTriggeredOnceKeys;
+  let afterOutgoingSwitchEnemyOnHitUids: ReadonlySet<string> | undefined;
   let afterOutgoingSwitchBossState: BossBattleState | undefined = battleBossState;
   let afterOutgoingSwitchBossCharge: BossChargeState | null = initialBossCharge;
   let afterOutgoingSwitchTurnsSinceCharge = initialTurnsSinceCharge;
@@ -25912,6 +26027,7 @@ function computePactSetupHint(
       );
       afterOutgoingSwitchEchoEnemies = switchOutEchoRes.livingEnemies;
       afterOutgoingSwitchOnceKeys = switchOutEchoRes.triggeredOnceKeys;
+      afterOutgoingSwitchEnemyOnHitUids = switchOutEchoRes.enemyOnHitTriggeredUids;
       if (battleBossState !== undefined) {
         const outgoingBossPostRes = simulatePactHintBossChargeInterrupt(
           battleBossState,
@@ -26036,6 +26152,9 @@ function computePactSetupHint(
 
     if (isBench) {
       // 推演入场被动与换阵后镇守蓄力打断反噬及换阶转化
+      let switchTurnEnemyOnHitUids: ReadonlySet<string> | undefined = turnAdvance
+        ? afterOutgoingSwitchEnemyOnHitUids
+        : undefined;
       const enemiesBeforeEnter = simLivingEnemies;
       const enterRes = simulateUnitPassivesForTrigger(
         simCaster,
@@ -26048,7 +26167,10 @@ function computePactSetupHint(
         state.relicSynergyMode,
         bossUidForHint,
         simBossState,
+        undefined,
+        switchTurnEnemyOnHitUids,
       );
+      switchTurnEnemyOnHitUids = enterRes.enemyOnHitTriggeredUids;
       simCaster = enterRes.caster;
       if (
         enterRes.allyAllHealAmount > 0 ||
@@ -26240,12 +26362,14 @@ function computePactSetupHint(
             protectedBossVuln: switchProtectedBossVuln,
             initialBattleEnemyCount,
             initialBossSummonCount,
+            enemyOnHitTriggeredUids: switchTurnEnemyOnHitUids,
           });
           simCaster = switchUltOnHitRes.caster;
           simParty = switchUltOnHitRes.partyMembers;
           simLivingEnemies = switchUltOnHitRes.livingEnemies;
           pendingEchoBeforeCast = switchUltOnHitRes.pendingEcho;
           simTriggeredOnceKeys = switchUltOnHitRes.triggeredOnceKeys;
+          switchTurnEnemyOnHitUids = switchUltOnHitRes.enemyOnHitTriggeredUids;
           simBossState = switchUltOnHitRes.bossState;
           simTurnsSinceCharge = switchUltOnHitRes.turnsSinceCharge;
           switchProtectedBossVuln = switchUltOnHitRes.protectedBossVuln;
@@ -26280,6 +26404,7 @@ function computePactSetupHint(
           state.floor,
           initialBattleEnemyCount,
           initialBossSummonCount,
+          switchTurnEnemyOnHitUids,
         );
         simCaster = switchEotRes.caster;
         if (
@@ -26613,6 +26738,8 @@ function computePactSetupHint(
         pendingEchoBeforeCast + sim.generatedPendingEcho,
       );
       let postUltOnceKeys: ReadonlySet<string> = sim.consumedOnceKeys;
+      let postUltEnemyOnHitUids: ReadonlySet<string> | undefined =
+        sim.enemyOnHitFiredUids ?? undefined;
       let postUltProtectedBossVuln = postCastProtectedBossVuln;
       let ultOnHitImprovedTarget = false;
       const castEotCharge: BossChargeState | null = castBossUnleashes ? null : postCastCharge;
@@ -26699,12 +26826,14 @@ function computePactSetupHint(
             protectedBossVuln: postUltProtectedBossVuln,
             initialBattleEnemyCount,
             initialBossSummonCount,
+            enemyOnHitTriggeredUids: postUltEnemyOnHitUids,
           });
           postUltCaster = castUltOnHitRes.caster;
           postUltParty = castUltOnHitRes.partyMembers;
           postUltEnemies = castUltOnHitRes.livingEnemies;
           postUltPendingEcho = castUltOnHitRes.pendingEcho;
           postUltOnceKeys = castUltOnHitRes.triggeredOnceKeys;
+          postUltEnemyOnHitUids = castUltOnHitRes.enemyOnHitTriggeredUids;
           castEotBossState = castUltOnHitRes.bossState;
           castEotTurnsSinceCharge = castUltOnHitRes.turnsSinceCharge;
           postUltProtectedBossVuln = castUltOnHitRes.protectedBossVuln;
@@ -26740,6 +26869,7 @@ function computePactSetupHint(
         state.floor,
         initialBattleEnemyCount,
         initialBossSummonCount,
+        postUltEnemyOnHitUids,
       );
       if (
         castBossUnleashes &&
@@ -28072,6 +28202,7 @@ function resolveBossArchetypeFromState(
   preReadLastEvents?: readonly (SimEvent | undefined)[],
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
+  turnCache?: PreviewTurnCache,
 ): BossArchetypeId | null {
   if (
     isRecord(state.battle) &&
@@ -28105,11 +28236,16 @@ function resolveBossArchetypeFromState(
       if (evType === undefined) continue;
       const ev = evList[i];
       if (ev === undefined) continue;
-      if (
-        evType === 'boss_appeared' ||
-        evType === 'boss_phase_changed' ||
-        evType === 'boss_defeated'
-      ) {
+      if (evType === 'boss_phase_changed') {
+        const phaseSnap = readBossPhaseChangedSnapshot(ev, turnCache);
+        if (
+          !phaseSnap.hasCorruptedCoreFields &&
+          typeof phaseSnap.archetypeId === 'string' &&
+          KNOWN_BOSS_ARCHETYPE_IDS.has(phaseSnap.archetypeId)
+        ) {
+          return phaseSnap.archetypeId as BossArchetypeId;
+        }
+      } else if (evType === 'boss_appeared' || evType === 'boss_defeated') {
         const archId = readPropSafe(ev, 'archetypeId');
         if (typeof archId === 'string' && KNOWN_BOSS_ARCHETYPE_IDS.has(archId)) {
           return archId as BossArchetypeId;
@@ -29763,6 +29899,7 @@ function projectSettlement(
         settlementEvents,
         settlementEvTypes,
         settlementScanCount,
+        index.previewTurnCache,
       )
     : null;
   let availableSanctuaryCount = 0;
@@ -30187,23 +30324,25 @@ function projectWithIndex(
     isBattleProjection && Array.isArray(state.battle.triggeredOnceKeys)
       ? state.battle.triggeredOnceKeys
       : undefined;
-  const previewTurnCache: PreviewTurnCache | undefined = isBattleProjection
-    ? {
-        relicsRef: safeRelics,
-        relicSynergyMode: state.relicSynergyMode === true,
-        baseOnceKeysRef: rawBaseOnceKeys,
-        baseOnceKeysSet:
-          rawBaseOnceKeys !== undefined && rawBaseOnceKeys.length > 0
-            ? new Set<string>(rawBaseOnceKeys)
-            : EMPTY_STRING_SET_VIEW,
-        playerDefenseBp: undefined,
-        attackerModsByKey: null,
-        activeSkillSims: null,
-        enemyOnHitDefCache: null,
-        unitMaxChargeByRef: null,
-        bossPhaseSnapshots: null,
-      }
-    : undefined;
+  const isTerminalProjection = state.phase === 'gameover' || state.phase === 'victory';
+  const previewTurnCache: PreviewTurnCache | undefined =
+    isBattleProjection || isTerminalProjection
+      ? {
+          relicsRef: safeRelics,
+          relicSynergyMode: state.relicSynergyMode === true,
+          baseOnceKeysRef: rawBaseOnceKeys,
+          baseOnceKeysSet:
+            rawBaseOnceKeys !== undefined && rawBaseOnceKeys.length > 0
+              ? new Set<string>(rawBaseOnceKeys)
+              : EMPTY_STRING_SET_VIEW,
+          playerDefenseBp: undefined,
+          attackerModsByKey: null,
+          activeSkillSims: null,
+          enemyOnHitDefCache: null,
+          unitMaxChargeByRef: null,
+          bossPhaseSnapshots: null,
+        }
+      : undefined;
   if (hasActiveSynergy || previewTurnCache !== undefined) {
     index = {
       ...index,
