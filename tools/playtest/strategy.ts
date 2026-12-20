@@ -887,7 +887,12 @@ function previewSkillCast(
 
 function computeRelicAndAffixPactBonusBp(
   state: RunState,
-  preRead?: { readonly eliteTrialId?: unknown },
+  preRead?: {
+    readonly eliteTrialId?: unknown;
+    readonly partyMembers?: readonly (CreatureInstance | undefined)[];
+    readonly partyLivingMask?: readonly boolean[];
+    readonly activePartyIndex?: number;
+  },
 ): number {
   const MAX_PACT_BONUS_BP = 5000;
   const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP = 1500;
@@ -911,9 +916,27 @@ function computeRelicAndAffixPactBonusBp(
       }
     }
   }
-  const members = Array.isArray(state.party?.members) ? state.party.members : [];
-  const activeMember = members[state.party?.activeIndex ?? 0];
-  if (activeMember != null && activeMember.hp > 0 && Array.isArray(activeMember.affixes)) {
+  const hasPreReadParty = preRead !== undefined && preRead.partyMembers !== undefined;
+  const partySnap = hasPreReadParty ? undefined : state.party;
+  const members = hasPreReadParty ? preRead.partyMembers! : readPartyMembers(partySnap);
+  const rawActiveIdx =
+    preRead !== undefined && preRead.activePartyIndex !== undefined
+      ? preRead.activePartyIndex
+      : partySnap?.activeIndex;
+  const activeIdx =
+    typeof rawActiveIdx === 'number' &&
+    Number.isInteger(rawActiveIdx) &&
+    rawActiveIdx >= 0 &&
+    rawActiveIdx < members.length
+      ? rawActiveIdx
+      : -1;
+  const activeMember = activeIdx >= 0 ? members[activeIdx] : undefined;
+  const activeMemberAlive =
+    activeMember != null &&
+    (preRead?.partyLivingMask !== undefined
+      ? preRead.partyLivingMask[activeIdx] === true
+      : isLivingFiniteHp(activeMember.hp));
+  if (activeMemberAlive && activeMember != null && Array.isArray(activeMember.affixes)) {
     for (const affixId of activeMember.affixes) {
       const affixDef = AFFIX_BY_ID.get(affixId);
       const val = affixDef?.statMod?.pactBonusBp;
@@ -946,19 +969,48 @@ function computeRelicAndAffixPactBonusBp(
 }
 
 const MAX_BATTLE_ENEMIES_SNAPSHOT = 64;
+const MAX_PARTY_MEMBERS_SNAPSHOT = 64;
 const COURTYARD_HEARTH_MAX_COUNT = 3;
 const COURTYARD_HEARTH_VIEW_SCAN_LIMIT = 16;
+const COURTYARD_HEARTH_DEFAULT_EMBER_RADIUS = 2;
+const COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS = 5;
+const COURTYARD_HEARTH_MAX_SAFE_RADIUS = 1_000_000;
 
 function isLivingFiniteHp(raw: unknown): boolean {
   return typeof raw === 'number' && Number.isFinite(raw) && raw > 0;
 }
 
-function readPositiveSafeHearthRadius(raw: unknown): number {
+function readPositiveSafeHearthRadius(raw: unknown, fallback: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-    return 0;
+    return fallback;
   }
   const floored = Math.floor(raw);
-  return floored >= 1 && Number.isSafeInteger(floored) ? floored : 0;
+  return floored >= 1 && Number.isSafeInteger(floored)
+    ? Math.min(COURTYARD_HEARTH_MAX_SAFE_RADIUS, floored)
+    : fallback;
+}
+
+function readPartyMembers(
+  party: RunState['party'] | null | undefined,
+): readonly (CreatureInstance | undefined)[] {
+  const raw = party?.members;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const cap = Math.min(raw.length, MAX_PARTY_MEMBERS_SNAPSHOT);
+  const out: (CreatureInstance | undefined)[] = new Array(cap);
+  for (let i = 0; i < cap; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+      out[i] = undefined;
+      continue;
+    }
+    const candidate = raw[i];
+    out[i] =
+      typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)
+        ? candidate
+        : undefined;
+  }
+  return out;
 }
 
 function readBattleEnemies(
@@ -1345,6 +1397,9 @@ function computeEffectivePactFactorsForTarget(
     readonly enemySpeciesId?: unknown;
     readonly battleIsBoss?: unknown;
     readonly battleEliteTrialId?: unknown;
+    readonly partyMembers?: readonly (CreatureInstance | undefined)[];
+    readonly partyLivingMask?: readonly boolean[];
+    readonly activePartyIndex?: number;
     readonly getEnemyUid?: (unit: CreatureInstance) => unknown;
   },
 ): PactFactors {
@@ -1421,9 +1476,22 @@ function computeEffectivePactFactorsForTarget(
   const weakness = clampIntView(enemy.weakness, 0, MAX_WEAKNESS_STACKS_VIEW, 0);
   const enemyClan = enemy.clan;
   let sameClanCount = 0;
-  const partyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
-  for (const member of partyMembers) {
-    if (member != null && isLivingFiniteHp(member.hp) && member.clan === enemyClan) {
+  const hasPreReadParty = preRead?.partyMembers !== undefined;
+  const partySnap = hasPreReadParty ? undefined : state.party;
+  const partyMembers = hasPreReadParty ? preRead!.partyMembers! : readPartyMembers(partySnap);
+  const partyLivingMask: readonly boolean[] =
+    preRead?.partyLivingMask !== undefined
+      ? preRead.partyLivingMask
+      : partyMembers.map((m) => m != null && isLivingFiniteHp(m.hp));
+  const resolvedActivePartyIdx =
+    preRead?.activePartyIndex !== undefined
+      ? preRead.activePartyIndex
+      : typeof partySnap?.activeIndex === 'number' && Number.isInteger(partySnap.activeIndex)
+        ? partySnap.activeIndex
+        : -1;
+  for (let i = 0; i < partyMembers.length; i += 1) {
+    const member = partyMembers[i];
+    if (member != null && partyLivingMask[i] === true && member.clan === enemyClan) {
       sameClanCount += 1;
     }
   }
@@ -1443,12 +1511,14 @@ function computeEffectivePactFactorsForTarget(
   const weaknessBp = weakness * 800;
   const sameClanBp = sameClanCount * 800;
   const hostilityPenaltyBp = hostility * 50;
-  const pactBonusBp = computeRelicAndAffixPactBonusBp(
-    state,
-    preRead !== undefined && 'battleEliteTrialId' in preRead
+  const pactBonusBp = computeRelicAndAffixPactBonusBp(state, {
+    ...(preRead !== undefined && 'battleEliteTrialId' in preRead
       ? { eliteTrialId: preRead.battleEliteTrialId }
-      : undefined,
-  );
+      : {}),
+    partyMembers,
+    partyLivingMask,
+    activePartyIndex: resolvedActivePartyIdx,
+  });
   const chanceBp = clampIntView(
     baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp,
     500,
@@ -4678,8 +4748,14 @@ export function decideExploreAction(
       if (typeof h.id !== 'string' || h.id.length === 0) {
         continue;
       }
-      const effEmber = readPositiveSafeHearthRadius(h.emberRadius);
-      const effKindled = readPositiveSafeHearthRadius(h.kindledRadius);
+      const effEmber = readPositiveSafeHearthRadius(
+        h.emberRadius,
+        COURTYARD_HEARTH_DEFAULT_EMBER_RADIUS,
+      );
+      const effKindled = readPositiveSafeHearthRadius(
+        h.kindledRadius,
+        COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS,
+      );
       if (effEmber >= 1 && effKindled > effEmber) {
         onKindlableDimCourtyardHearth = true;
         break;
@@ -5327,19 +5403,36 @@ export function verifyDomMatchesShadow(
   // Align with `src/ui/liveAdapter.ts:projectRunStateToViewModel`: skip null/non-object entries,
   // compact valid members onto contiguous DOM slots `0..compactMembers.length-1`, and compare each
   // member's original `rawIndex` against `shadow.party.activeIndex` to verify `isActive`.
-  const shadowMembers = Array.isArray(shadow.party?.members) ? shadow.party.members : [];
+  const shadowParty = shadow.party;
+  const shadowMembers = readPartyMembers(shadowParty);
   const domPartySlots = Array.isArray(dom.partySlots) ? dom.partySlots : [];
   const activePartyIndex =
-    typeof shadow.party?.activeIndex === 'number' ? shadow.party.activeIndex : -1;
-  const compactMembers: Array<{ readonly member: CreatureInstance; readonly rawIndex: number }> = [];
+    typeof shadowParty?.activeIndex === 'number' && Number.isInteger(shadowParty.activeIndex)
+      ? shadowParty.activeIndex
+      : -1;
+  const shadowPartyLivingMask: boolean[] = new Array(shadowMembers.length);
+  const compactMembers: Array<{
+    readonly member: CreatureInstance;
+    readonly rawIndex: number;
+    readonly expectedHp: number;
+  }> = [];
   for (let rawIndex = 0; rawIndex < shadowMembers.length; rawIndex += 1) {
     const member = shadowMembers[rawIndex];
-    if (typeof member === 'object' && member !== null && !Array.isArray(member)) {
-      compactMembers.push({ member, rawIndex });
+    if (member == null) {
+      shadowPartyLivingMask[rawIndex] = false;
+      continue;
     }
+    const rawMemberHp = member.hp;
+    const living = isLivingFiniteHp(rawMemberHp);
+    shadowPartyLivingMask[rawIndex] = living;
+    compactMembers.push({
+      member,
+      rawIndex,
+      expectedHp: living ? (rawMemberHp as number) : 0,
+    });
   }
   for (let compactIdx = 0; compactIdx < compactMembers.length; compactIdx += 1) {
-    const { member, rawIndex } = compactMembers[compactIdx]!;
+    const { member, rawIndex, expectedHp: expectedMemberHp } = compactMembers[compactIdx]!;
     const domSlot = domPartySlots[compactIdx];
     if (domSlot == null || domSlot.empty) {
       errors.push(`${prefix}party slot ${compactIdx} missing/empty in DOM (shadow species=${member.speciesId})`);
@@ -5351,7 +5444,6 @@ export function verifyDomMatchesShadow(
         `${prefix}party slot ${compactIdx} name mismatch: DOM="${domSlot.name}" vs shadow="${expectedName}" (${member.speciesId})`,
       );
     }
-    const expectedMemberHp = isLivingFiniteHp(member.hp) ? member.hp : 0;
     if (domSlot.hp !== expectedMemberHp || domSlot.maxHp !== member.maxHp) {
       errors.push(
         `${prefix}party slot ${compactIdx} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${expectedMemberHp}/${member.maxHp}`,
@@ -5505,6 +5597,9 @@ export function verifyDomMatchesShadow(
           enemySpeciesId: rawTargetSpeciesId,
           battleIsBoss,
           battleEliteTrialId,
+          partyMembers: shadowMembers,
+          partyLivingMask: shadowPartyLivingMask,
+          activePartyIndex,
           getEnemyUid,
         });
         const cond = effectiveFactors.bondCondition;
