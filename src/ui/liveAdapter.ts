@@ -1642,8 +1642,9 @@ function resolveNameWithIndex(speciesId: string, index: ContentIndex): string {
     return '未知异兽';
   }
   const fromPack = index.speciesById.get(speciesId);
-  if (fromPack && typeof fromPack.name === 'string' && fromPack.name.trim().length > 0) {
-    return fromPack.name;
+  const rawPackName = isNonArrayObjectSafe(fromPack) ? readPropSafe(fromPack, 'name') : undefined;
+  if (typeof rawPackName === 'string' && rawPackName.trim().length > 0) {
+    return rawPackName;
   }
   return resolveSpeciesDisplayName(speciesId);
 }
@@ -2309,11 +2310,20 @@ export function computeEnemyBondProgress(
   if (!isRecord(enemy) || !Number.isFinite(enemy.hp) || enemy.hp <= 0) {
     return null;
   }
-  const condition = conditionOverride !== undefined ? conditionOverride : species?.bondCondition;
-  if (!condition || condition.kind === 'none') {
+  const rawCondition =
+    conditionOverride !== undefined
+      ? conditionOverride
+      : isNonArrayObjectSafe(species)
+        ? readPropSafe(species, 'bondCondition')
+        : undefined;
+  const condition = isNonArrayObjectSafe(rawCondition)
+    ? (rawCondition as unknown as PactConditionDef)
+    : undefined;
+  const condKind = condition !== undefined ? readPropSafe(condition, 'kind') : undefined;
+  if (condition === undefined || condKind === 'none' || typeof condKind !== 'string') {
     return null;
   }
-  switch (condition.kind) {
+  switch (condKind) {
     case 'shield_broken': {
       const met = Array.isArray(battle.brokenEnemyUids)
         ? battle.brokenEnemyUids.includes(enemy.uid)
@@ -2388,6 +2398,8 @@ export function computeEnemyBondProgress(
         progress: met ? null : `余 ${addsRemaining} 随从`,
       };
     }
+    default:
+      return null;
   }
 }
 
@@ -25938,15 +25950,24 @@ function resolveBattleUnitSpeciesLabelSafe(
   if (typeof rawPackName === 'string' && rawPackName.trim().length > 0) {
     candidateName = rawPackName;
   } else {
-    const resolved = resolveNameWithIndex(trimmedSpeciesId, index);
-    if (resolved === trimmedSpeciesId || resolved === '未知异兽') {
-      return null;
+    const fallbackDef = SPECIES_BY_ID.get(trimmedSpeciesId);
+    const fallbackName = isNonArrayObjectSafe(fallbackDef)
+      ? readPropSafe(fallbackDef, 'name')
+      : undefined;
+    if (typeof fallbackName === 'string' && fallbackName.trim().length > 0) {
+      candidateName = fallbackName;
+    } else {
+      const resolved = resolveSpeciesDisplayName(trimmedSpeciesId);
+      if (resolved === trimmedSpeciesId || resolved === '未知异兽') {
+        return null;
+      }
+      candidateName = resolved;
     }
-    candidateName = resolved;
   }
   const sanitized = sanitizeWhisperDisplayLabel(candidateName);
   if (
     sanitized === null ||
+    sanitized === '未知异兽' ||
     UNSAFE_WHISPER_LITERAL_LABELS.has(sanitized) ||
     findForbiddenTerm(sanitized) !== null
   ) {
@@ -25963,6 +25984,7 @@ function formatBattleUnitWhisperAttribution(
   preReadBattle: unknown,
   index: ContentIndex,
   mode: 'status_subject' | 'attack_prefix',
+  lastBattleEnemies?: readonly CreatureInstance[],
 ): string {
   if (actorUid === null && targetUid === null) {
     return '';
@@ -26028,49 +26050,53 @@ function formatBattleUnitWhisperAttribution(
     }
   }
 
+  const scanEnemyList = (rawList: unknown): void => {
+    const enemiesScanLen = readBoundedArrayScanLen(rawList, MAX_BATTLE_ENEMIES_SCAN_VIEW);
+    if (enemiesScanLen <= 0) {
+      return;
+    }
+    const enemiesArr = rawList as readonly unknown[];
+    for (let i = 0; i < enemiesScanLen; i += 1) {
+      const enemy = readOwnArrayElemSafe(enemiesArr, i);
+      if (!isNonArrayObjectSafe(enemy)) {
+        continue;
+      }
+      const enemyUid = readPropSafe(enemy, 'uid');
+      if (!isNonEmptyUid(enemyUid)) {
+        continue;
+      }
+      const matchesActor = !actorDone && enemyUid === actorUid;
+      const matchesTarget = !targetDone && enemyUid === targetUid;
+      if (!matchesActor && !matchesTarget) {
+        continue;
+      }
+      const foeName = resolveBattleUnitSpeciesLabelSafe(readPropSafe(enemy, 'speciesId'), index);
+      const label = foeName !== null ? `敌兽「${foeName}」` : null;
+      if (matchesActor) {
+        actorDone = true;
+        actorLabel = label;
+        if (sameUid) {
+          targetLabel = label;
+        }
+      }
+      if (matchesTarget) {
+        targetDone = true;
+        targetLabel = label;
+      }
+      if (actorDone && targetDone) {
+        break;
+      }
+    }
+  };
+
   if (!actorDone || !targetDone) {
     const rawBattle = hasPreReadBattle ? preReadBattle : readPropSafe(state, 'battle');
     if (isNonArrayObjectSafe(rawBattle)) {
-      const rawEnemies = readPropSafe(rawBattle, 'enemies');
-      const enemiesScanLen = readBoundedArrayScanLen(rawEnemies, MAX_BATTLE_ENEMIES_SCAN_VIEW);
-      if (enemiesScanLen > 0) {
-        const enemiesArr = rawEnemies as readonly unknown[];
-        for (let i = 0; i < enemiesScanLen; i += 1) {
-          const enemy = readOwnArrayElemSafe(enemiesArr, i);
-          if (!isNonArrayObjectSafe(enemy)) {
-            continue;
-          }
-          const enemyUid = readPropSafe(enemy, 'uid');
-          if (!isNonEmptyUid(enemyUid)) {
-            continue;
-          }
-          const matchesActor = !actorDone && enemyUid === actorUid;
-          const matchesTarget = !targetDone && enemyUid === targetUid;
-          if (!matchesActor && !matchesTarget) {
-            continue;
-          }
-          const foeName = resolveBattleUnitSpeciesLabelSafe(
-            readPropSafe(enemy, 'speciesId'),
-            index,
-          );
-          const label = foeName !== null ? `敌兽「${foeName}」` : null;
-          if (matchesActor) {
-            actorDone = true;
-            actorLabel = label;
-            if (sameUid) {
-              targetLabel = label;
-            }
-          }
-          if (matchesTarget) {
-            targetDone = true;
-            targetLabel = label;
-          }
-          if (actorDone && targetDone) {
-            break;
-          }
-        }
-      }
+      scanEnemyList(readPropSafe(rawBattle, 'enemies'));
     }
+  }
+  if ((!actorDone || !targetDone) && lastBattleEnemies !== undefined) {
+    scanEnemyList(lastBattleEnemies);
   }
 
   if (mode === 'status_subject') {
@@ -26101,6 +26127,7 @@ function formatWhisperForEvent(
   preReadLastEventCount?: number,
   preReadLastEvents?: readonly (SimEvent | undefined)[],
   phaseSnapCache?: Map<object, BossPhaseChangedSnapshot> | null,
+  lastBattleEnemies?: readonly CreatureInstance[],
 ): string | null {
   if (!isNonArrayObjectSafe(rawEvent)) {
     return null;
@@ -26684,6 +26711,7 @@ function formatWhisperForEvent(
               undefined,
               index,
               'status_subject',
+              lastBattleEnemies,
             )
           : '';
         if (safeDamage === 0 && safeBlocked > 0) {
@@ -26707,6 +26735,7 @@ function formatWhisperForEvent(
             undefined,
             index,
             'status_subject',
+            lastBattleEnemies,
           )
         : '';
       return `${prefix}${subjectPrefix}残薪燃血消耗 -${safeDamage} 气血`;
@@ -26801,6 +26830,7 @@ function formatWhisperForEvent(
               rawBattle,
               index,
               'attack_prefix',
+              lastBattleEnemies,
             )
           : '';
       const evRelation = readPropSafe(ev, 'relation');
@@ -28693,6 +28723,7 @@ function formatLatestWhisper(
               scanCount,
               lastEvents,
               localPhaseSnapCache,
+              lastBattleEnemies,
             ) !== null
           ) {
             bestCandidatePriority = priority;
@@ -28841,6 +28872,7 @@ function formatLatestWhisper(
       scanCount,
       lastEvents,
       localPhaseSnapCache,
+      lastBattleEnemies,
     );
     if (line !== null) {
       bestHeadlinePriority = priority;
@@ -28906,6 +28938,7 @@ function formatLatestWhisper(
       scanCount,
       lastEvents,
       localPhaseSnapCache,
+      lastBattleEnemies,
     );
     if (line !== null) return line;
   }
@@ -28953,6 +28986,7 @@ function formatLatestWhisper(
       scanCount,
       lastEvents,
       localPhaseSnapCache,
+      lastBattleEnemies,
     );
     if (line !== null) return line;
   }
@@ -34397,6 +34431,12 @@ function projectBattle(
   const foes: UnitView[] = rawEnemies.map((enemy, idx) => {
     const isBossUnit = isBossEnemy(enemy);
     const speciesDef = index.speciesById.get(enemy.speciesId);
+    const rawSpBondCond = isNonArrayObjectSafe(speciesDef)
+      ? readPropSafe(speciesDef, 'bondCondition')
+      : undefined;
+    const safeSpBondCond = isNonArrayObjectSafe(rawSpBondCond)
+      ? (rawSpBondCond as unknown as PactConditionDef)
+      : undefined;
     const isDefaultPactTarget = isSameEnemy(defaultRawPactTarget, enemy);
     const effectiveCondition: PactConditionDef | null | undefined =
       (isDefaultPactTarget &&
@@ -34404,7 +34444,7 @@ function projectBattle(
       pactFactors.bondCondition !== null
         ? pactFactors.bondCondition
         : undefined) ??
-      speciesDef?.bondCondition ??
+      safeSpBondCond ??
       (isBossUnit ? { kind: 'shield_broken' } : undefined);
     const rawEnemyWeakness = enemy.weakness;
     const rawEnemyHostility = enemy.hostility;
@@ -34493,8 +34533,15 @@ function projectBattle(
   if (!usingDefaultPactTarget && rawPactTarget !== null && isRecord(pactFactors)) {
     const speciesDef = index.speciesById.get(rawPactTarget.speciesId);
     const isTargetBoss = isBossEnemy(rawPactTarget);
-    const rawBasePactBp = speciesDef?.basePactBp;
-    const baseBp = clampIntView(rawBasePactBp, 0, MAX_SAFE_BP_VIEW, 2500);
+    const rawBasePactBp = isNonArrayObjectSafe(speciesDef)
+      ? readPropSafe(speciesDef, 'basePactBp')
+      : undefined;
+    const baseBp = clampIntView(
+      typeof rawBasePactBp === 'number' ? rawBasePactBp : undefined,
+      0,
+      MAX_SAFE_BP_VIEW,
+      2500,
+    );
     const weakness = safeTargetWeakness;
     let sameClanCount = 0;
     const safePartyMembers = readSafePartyMembersSlice(state);
@@ -34533,9 +34580,12 @@ function projectBattle(
       9500,
       500,
     );
+    const rawAltBondCond = isNonArrayObjectSafe(speciesDef)
+      ? readPropSafe(speciesDef, 'bondCondition')
+      : undefined;
     const bondCondition: PactConditionDef | null =
-      speciesDef?.bondCondition !== undefined
-        ? speciesDef.bondCondition
+      isNonArrayObjectSafe(rawAltBondCond)
+        ? (rawAltBondCond as unknown as PactConditionDef)
         : isTargetBoss
           ? { kind: 'shield_broken' }
           : null;

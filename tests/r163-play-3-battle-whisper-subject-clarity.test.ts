@@ -7,13 +7,14 @@ import { resolveExploreLatestEventLine } from '../src/scenes/exploreSceneHelpers
 import {
   createRun,
   step,
+  type ContentPack,
   type CreatureInstance,
   type Direction,
   type RunState,
   type SimEvent,
   type StarterCreatureSpec,
 } from '../src/sim/index';
-import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import { createLiveViewModelSource, projectRunStateToViewModel } from '../src/ui/liveAdapter';
 
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
 const HUGE_SPARSE_LEN = 10_000_000;
@@ -1179,6 +1180,402 @@ describe('[R163-Play-3] Battle whisper unit attribution for status_damage & atta
           line,
         );
       }
+    });
+  });
+
+  describe('6. [60b09b00 R1] Hostile content.species, 未知异兽 filter, lastBattleEnemies fallback & real step() E2E', () => {
+    it('[P1-1] throwing, mid-call revoked, and double-read content.species.name never wipe status_damage or attack_resolved whispers to null', () => {
+      const base = enterFirstBattle(20261636);
+      const allyActive = base.party.members[0]!;
+      const foeSalt: CreatureInstance = {
+        ...base.battle!.enemies[0]!,
+        uid: 'foe_p1_salt',
+        speciesId: 'corrode_salt',
+      };
+      const baseSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_salt')!;
+
+      // (a) Throwing `name` getter on content.species entry
+      const throwingSpecies = Object.defineProperty(
+        { ...baseSpecies },
+        'name',
+        {
+          enumerable: true,
+          configurable: true,
+          get(): string {
+            throw new Error('BOOM_SPECIES_NAME');
+          },
+        },
+      );
+      const throwingPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: [
+          throwingSpecies as unknown as ContentPack['species'][number],
+          ...CONTENT_PACK.species.filter((s) => s.id !== 'corrode_salt'),
+        ],
+      };
+
+      const statusVm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 210,
+          battle: { ...base.battle!, enemies: [foeSalt] },
+          lastEvents: [
+            {
+              type: 'status_damage',
+              targetUid: foeSalt.uid,
+              statusId: 'corrode',
+              stacks: 3,
+              damage: 7,
+              blockedByShield: 0,
+              remainingHp: 50,
+            },
+          ],
+        },
+        { content: throwingPack },
+      );
+      expect(statusVm.latestEventLine).toBe('#210 敌兽「盐蚀兽」蚀渊侵蚀发作（3 层）· 持续损血 7');
+
+      const atkVm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 211,
+          battle: { ...base.battle!, enemies: [foeSalt] },
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: allyActive.uid,
+              targetUid: foeSalt.uid,
+              skillId: 'echo_discharge',
+              damage: 0,
+              blockedByShield: 2,
+              relation: 'neutral',
+              isCrit: false,
+            },
+          ],
+        },
+        { content: throwingPack },
+      );
+      expect(atkVm.latestEventLine).toBe('#211 我方「檐鸣兽」→ 敌兽「盐蚀兽」：余响回击 削减护盾 2');
+
+      // (b) Double-read trap: returns '' on 1st read, throws on 2nd+ read (must fall back cleanly without wiping whisper)
+      let nameReads = 0;
+      const doubleReadSpecies = Object.defineProperty(
+        { ...baseSpecies },
+        'name',
+        {
+          enumerable: true,
+          configurable: true,
+          get(): string {
+            nameReads += 1;
+            if (nameReads > 1) {
+              throw new Error('BOOM_SECOND_READ');
+            }
+            return '';
+          },
+        },
+      );
+      const doubleReadPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: [
+          doubleReadSpecies as unknown as ContentPack['species'][number],
+          ...CONTENT_PACK.species.filter((s) => s.id !== 'corrode_salt'),
+        ],
+      };
+      const dblVm = projectRunStateToViewModel(
+        {
+          ...base,
+          tick: 212,
+          battle: { ...base.battle!, enemies: [foeSalt] },
+          lastEvents: [
+            {
+              type: 'status_damage',
+              targetUid: foeSalt.uid,
+              statusId: 'corrode',
+              stacks: 2,
+              damage: 5,
+              blockedByShield: 0,
+              remainingHp: 45,
+            },
+          ],
+        },
+        { content: doubleReadPack },
+      );
+      expect(dblVm.latestEventLine).toBe('#212 敌兽「盐蚀兽」蚀渊侵蚀发作（2 层）· 持续损血 5');
+
+      // (c) Mid-call revoked species Proxy (revoked right after index build before whisper formatting)
+      const revSp = Proxy.revocable({ ...baseSpecies }, {});
+      const revPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: [
+          revSp.proxy,
+          ...CONTENT_PACK.species.filter((s) => s.id !== 'corrode_salt'),
+        ],
+      };
+      const midRevokeState = new Proxy(
+        {
+          ...base,
+          tick: 213,
+          battle: { ...base.battle!, enemies: [foeSalt] },
+          lastEvents: [
+            {
+              type: 'status_damage',
+              targetUid: foeSalt.uid,
+              statusId: 'corrode',
+              stacks: 3,
+              damage: 7,
+              blockedByShield: 0,
+              remainingHp: 50,
+            },
+          ],
+        } as RunState,
+        {
+          get(target, prop, receiver) {
+            if (prop === 'lastEvents') {
+              revSp.revoke();
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      );
+      const revVm = projectRunStateToViewModel(midRevokeState, { content: revPack });
+      expect(revVm.latestEventLine).toBe('#213 敌兽「盐蚀兽」蚀渊侵蚀发作（3 层）· 持续损血 7');
+    });
+
+    it('[P2-1] filters 未知异兽 / 「未知异兽」 after sanitization on custom content.species', () => {
+      const base = enterFirstBattle(20261637);
+      const foeCustom: CreatureInstance = {
+        ...base.battle!.enemies[0]!,
+        uid: 'foe_p2_unknown',
+        speciesId: 'custom_unknown_label_sp',
+      };
+      for (const badLabel of ['未知异兽', '「未知异兽」']) {
+        const badPack: ContentPack = {
+          ...CONTENT_PACK,
+          species: [
+            {
+              ...CONTENT_PACK.species[0]!,
+              id: 'custom_unknown_label_sp',
+              name: badLabel,
+            },
+            ...CONTENT_PACK.species,
+          ],
+        };
+        const vm = projectRunStateToViewModel(
+          {
+            ...base,
+            tick: 220,
+            battle: { ...base.battle!, enemies: [foeCustom] },
+            lastEvents: [
+              {
+                type: 'status_damage',
+                targetUid: foeCustom.uid,
+                statusId: 'corrode',
+                stacks: 2,
+                damage: 5,
+                blockedByShield: 0,
+                remainingHp: 45,
+              },
+            ],
+          },
+          { content: badPack },
+        );
+        expect(vm.latestEventLine).toBe('#220 蚀渊侵蚀发作（2 层）· 持续损血 5');
+      }
+    });
+
+    it('[P2-2] forwards lastBattleEnemies to formatWhisperForEvent when state.battle is null on terminal gameover', () => {
+      const base = enterFirstBattle(20261638);
+      const allyActive = base.party.members[0]!;
+      const foeSalt: CreatureInstance = {
+        ...base.battle!.enemies[0]!,
+        uid: 'foe_p2_terminal',
+        speciesId: 'corrode_salt',
+      };
+
+      const atkGoVm = projectRunStateToViewModel(
+        {
+          ...base,
+          phase: 'gameover',
+          tick: 230,
+          battle: null,
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: foeSalt.uid,
+              targetUid: allyActive.uid,
+              skillId: 'basic_strike',
+              damage: 25,
+              blockedByShield: 0,
+              relation: 'neutral',
+              isCrit: false,
+            },
+          ],
+        },
+        { content: CONTENT_PACK, lastBattleEnemies: [foeSalt] },
+      );
+      expect(atkGoVm.latestEventLine).toBe(
+        '#230 敌兽「盐蚀兽」→ 我方「檐鸣兽」：基础击 造成 25 伤',
+      );
+
+      const dotGoVm = projectRunStateToViewModel(
+        {
+          ...base,
+          phase: 'gameover',
+          tick: 231,
+          battle: null,
+          lastEvents: [
+            {
+              type: 'status_damage',
+              targetUid: foeSalt.uid,
+              statusId: 'corrode',
+              stacks: 3,
+              damage: 9,
+              blockedByShield: 0,
+              remainingHp: 40,
+            },
+          ],
+        },
+        { content: CONTENT_PACK, lastBattleEnemies: [foeSalt] },
+      );
+      expect(dotGoVm.latestEventLine).toBe('#231 敌兽「盐蚀兽」蚀渊侵蚀发作（3 层）· 持续损血 9');
+    });
+
+    it('[P2-3] real step() combat-turn E2E via createLiveViewModelSource attributes bench corrode DoT, enemy corrode DoT, echo_discharge, and ember_recoil', () => {
+      const base = enterFirstBattle(20261639);
+      const foeSalt: CreatureInstance = {
+        ...base.battle!.enemies[0]!,
+        uid: 'foe_e2e_salt',
+        speciesId: 'corrode_salt',
+        hp: 180,
+        maxHp: 180,
+        shield: 20,
+        atk: 6,
+        def: 10,
+        spd: 5,
+        skillIds: ['seal_bulwark'],
+      };
+
+      // (a) Bench ally corrode DoT via real step()
+      const benchDotState: RunState = {
+        ...base,
+        party: {
+          ...base.party,
+          activeIndex: 0,
+          members: [
+            {
+              ...base.party.members[0]!,
+              hp: 90,
+              maxHp: 90,
+              shield: 10,
+              atk: 6,
+              spd: 20,
+              skillIds: ['basic_strike'],
+              statuses: [],
+            },
+            {
+              ...base.party.members[1]!,
+              speciesId: 'seal_inscribe',
+              hp: 60,
+              maxHp: 87,
+              shield: 0,
+              statuses: [{ id: 'corrode', stacks: 3, duration: 2 }],
+            },
+            { ...base.party.members[2]!, hp: 80, maxHp: 80, statuses: [] },
+          ],
+        },
+        battle: {
+          ...base.battle!,
+          enemies: [foeSalt],
+          enemyIntents: [
+            {
+              actorUid: foeSalt.uid,
+              skillId: 'seal_bulwark',
+              targetSide: 'enemy',
+              targetRow: 'front',
+              estimatedDamage: 0,
+            },
+          ],
+        },
+      };
+      let liveState = step(benchDotState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      const src = createLiveViewModelSource(() => liveState, { content: CONTENT_PACK });
+      const benchVm = src.getSnapshot();
+      expect(benchVm.latestEventLine).toContain('我方替补「铭印兽」蚀渊侵蚀发作（3 层）');
+      assertCleanPlayerCopy(benchVm.latestEventLine, 'E2E bench corrode');
+
+      // (b) Real step() echo_discharge attribution
+      const echoState: RunState = {
+        ...benchDotState,
+        party: {
+          ...benchDotState.party,
+          members: [
+            {
+              ...benchDotState.party.members[0]!,
+              statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+            },
+            { ...benchDotState.party.members[1]!, statuses: [] },
+            benchDotState.party.members[2]!,
+          ],
+        },
+      };
+      liveState = step(echoState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      const echoVm = src.getSnapshot();
+      expect(echoVm.latestEventLine).toContain('我方「檐鸣兽」→ 敌兽「盐蚀兽」：余响回击');
+      assertCleanPlayerCopy(echoVm.latestEventLine, 'E2E echo_discharge');
+
+      // (c) Real step() enemy corrode DoT attribution
+      const foeDotState: RunState = {
+        ...benchDotState,
+        party: {
+          ...benchDotState.party,
+          members: benchDotState.party.members.map((m) => ({ ...m, statuses: [] })),
+        },
+        battle: {
+          ...benchDotState.battle!,
+          enemies: [{ ...foeSalt, statuses: [{ id: 'corrode', stacks: 2, duration: 2 }] }],
+        },
+      };
+      liveState = step(foeDotState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      const foeDotVm = src.getSnapshot();
+      expect(foeDotVm.latestEventLine).toContain('敌兽「盐蚀兽」蚀渊侵蚀发作（2 层）');
+      assertCleanPlayerCopy(foeDotVm.latestEventLine, 'E2E enemy corrode');
+
+      // (d) Real step() ember_recoil (hp_pct self-cost active skill) attribution
+      const emberSkill = CONTENT_PACK.skills.find(
+        (sk) => sk.trigger === 'active' && sk.cost.type === 'hp_pct',
+      )!;
+      const emberState: RunState = {
+        ...foeDotState,
+        party: {
+          ...foeDotState.party,
+          activeIndex: 2,
+          members: [
+            foeDotState.party.members[0]!,
+            foeDotState.party.members[1]!,
+            {
+              ...foeDotState.party.members[2]!,
+              speciesId: 'ember_candle',
+              hp: 80,
+              maxHp: 80,
+              skillIds: ['basic_strike', emberSkill.id],
+              statuses: [],
+            },
+          ],
+        },
+        battle: {
+          ...foeDotState.battle!,
+          enemies: [{ ...foeSalt, shield: 0, statuses: [] }],
+        },
+      };
+      const afterEmber = step(emberState, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+      const emberRecoilEv = afterEmber.lastEvents.find(
+        (ev) => ev.type === 'status_damage' && ev.statusId === 'ember_recoil',
+      );
+      expect(emberRecoilEv).toBeDefined();
+      liveState = { ...afterEmber, lastEvents: [emberRecoilEv!] };
+      const emberVm = src.getSnapshot();
+      expect(emberVm.latestEventLine).toContain('我方「烛烬兽」残薪燃血消耗 -');
+      assertCleanPlayerCopy(emberVm.latestEventLine, 'E2E ember_recoil');
     });
   });
 
