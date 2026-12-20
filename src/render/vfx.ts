@@ -802,13 +802,25 @@ function clamp(value: number, min: number, max: number): number {
   return value;
 }
 
-function isFinitePoint(point: Point2D | null | undefined): point is Point2D {
-  return (
-    point != null &&
-    typeof point === 'object' &&
-    Number.isFinite(point.x) &&
-    Number.isFinite(point.y)
-  );
+function readFinitePointSafe(point: unknown): Point2D | undefined {
+  if (point == null || (typeof point !== 'object' && typeof point !== 'function')) {
+    return undefined;
+  }
+  try {
+    const x = (point as { readonly x?: unknown }).x;
+    const y = (point as { readonly y?: unknown }).y;
+    if (
+      typeof x === 'number' &&
+      typeof y === 'number' &&
+      Number.isFinite(x) &&
+      Number.isFinite(y)
+    ) {
+      return { x, y };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function easeOutCubic(t: number): number {
@@ -909,15 +921,49 @@ function extractPositiveInt(value: number | null): number | null {
   return rounded > 0 ? rounded : null;
 }
 
+const MAX_EVENT_LABEL_LENGTH = 96;
+const MAX_VISUAL_SEED_LENGTH = 128;
+const MAX_TEXT_WIDTH_CACHE_TEXT_LENGTH = 128;
+const MAX_TEXT_WIDTH_CACHE_FONT_LENGTH = 256;
+const MAX_TEXT_WIDTH_MEASURE_LENGTH = 256;
+const MAX_BOSS_VIGNETTE_DIMENSION = 4096;
+
+function normalizeUnitId(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length === 0) {
+    return null;
+  }
+  return raw.length > MAX_VISUAL_SEED_LENGTH ? raw.slice(0, MAX_VISUAL_SEED_LENGTH) : raw;
+}
+
+function hashVisualSeedBounded(input: string): number {
+  const safeInput =
+    input.length > MAX_VISUAL_SEED_LENGTH ? input.slice(0, MAX_VISUAL_SEED_LENGTH) : input;
+  return hashVisualSeed(safeInput);
+}
+
 function normalizeEventLabel(label: string | undefined): string {
-  return typeof label === 'string' ? label.trim() : '';
+  if (typeof label !== 'string' || label.length === 0) {
+    return '';
+  }
+  const bounded =
+    label.length > MAX_EVENT_LABEL_LENGTH * 2
+      ? label.slice(0, MAX_EVENT_LABEL_LENGTH * 2)
+      : label;
+  const trimmed = bounded.trim();
+  return trimmed.length > MAX_EVENT_LABEL_LENGTH
+    ? trimmed.slice(0, MAX_EVENT_LABEL_LENGTH)
+    : trimmed;
 }
 
 function extractLabelNumberSum(label: string | undefined): number | null {
   if (typeof label !== 'string' || label.length === 0) {
     return null;
   }
-  const matches = label.match(CALLOUT_POSITIVE_NUM_RE);
+  const bounded =
+    label.length > MAX_TEXT_WIDTH_MEASURE_LENGTH
+      ? label.slice(0, MAX_TEXT_WIDTH_MEASURE_LENGTH)
+      : label;
+  const matches = bounded.match(CALLOUT_POSITIVE_NUM_RE);
   if (!matches || matches.length === 0) {
     return null;
   }
@@ -1221,28 +1267,37 @@ function applyFontSafe(ctx: CanvasRenderingContext2D, targetFont: string): boole
 }
 
 function hasVfxPathOps(ctx: CanvasRenderingContext2D): boolean {
-  return (
-    typeof ctx.beginPath === 'function' &&
-    typeof ctx.moveTo === 'function' &&
-    typeof ctx.lineTo === 'function' &&
-    typeof ctx.closePath === 'function'
-  );
+  try {
+    return (
+      typeof ctx.beginPath === 'function' &&
+      typeof ctx.moveTo === 'function' &&
+      typeof ctx.lineTo === 'function' &&
+      typeof ctx.closePath === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasVfxBaseContext(
   ctx: CanvasRenderingContext2D | null | undefined,
 ): ctx is CanvasRenderingContext2D {
-  return (
-    ctx != null &&
-    typeof ctx === 'object' &&
-    typeof ctx.save === 'function' &&
-    typeof ctx.restore === 'function' &&
-    typeof ctx.translate === 'function' &&
-    typeof ctx.scale === 'function' &&
-    typeof ctx.rotate === 'function' &&
-    typeof ctx.stroke === 'function' &&
-    typeof ctx.fill === 'function'
-  );
+  if (ctx == null || (typeof ctx !== 'object' && typeof ctx !== 'function')) {
+    return false;
+  }
+  try {
+    return (
+      typeof ctx.save === 'function' &&
+      typeof ctx.restore === 'function' &&
+      typeof ctx.translate === 'function' &&
+      typeof ctx.scale === 'function' &&
+      typeof ctx.rotate === 'function' &&
+      typeof ctx.stroke === 'function' &&
+      typeof ctx.fill === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasVfxCanvasContext(
@@ -1252,15 +1307,19 @@ function hasVfxCanvasContext(
   if (!hasVfxBaseContext(ctx)) {
     return false;
   }
-  const hasWorldOps = hasVfxPathOps(ctx) && typeof ctx.arc === 'function';
-  const hasOverlayOps = typeof ctx.fillRect === 'function';
-  if (layer === 'world') {
-    return hasWorldOps;
+  try {
+    const hasWorldOps = hasVfxPathOps(ctx) && typeof ctx.arc === 'function';
+    const hasOverlayOps = typeof ctx.fillRect === 'function';
+    if (layer === 'world') {
+      return hasWorldOps;
+    }
+    if (layer === 'overlay') {
+      return hasOverlayOps;
+    }
+    return hasWorldOps && hasOverlayOps;
+  } catch {
+    return false;
   }
-  if (layer === 'overlay') {
-    return hasOverlayOps;
-  }
-  return hasWorldOps && hasOverlayOps;
 }
 
 function fillRectSafe(
@@ -1400,26 +1459,56 @@ function measureTextWidthExact(
   text: string,
   font?: string,
 ): number | null {
-  if (text.length === 0) {
+  if (typeof text !== 'string' || text.length === 0) {
     return 0;
   }
-  if (typeof ctx.measureText !== 'function') {
+  let fontKey = '';
+  try {
+    if (typeof ctx.measureText !== 'function') {
+      return null;
+    }
+    if (typeof font === 'string') {
+      fontKey = font;
+    } else {
+      const ctxFont = ctx.font;
+      fontKey = typeof ctxFont === 'string' ? ctxFont : '';
+    }
+  } catch {
     return null;
   }
-  const fontKey = font !== undefined ? font : typeof ctx.font === 'string' ? ctx.font : '';
-  const cacheKey = `${fontKey}\0${text}`;
-  let cache = TEXT_WIDTH_CACHE.get(ctx);
-  if (cache !== undefined) {
-    const cached = cache.get(cacheKey);
-    if (cached !== undefined) {
-      cache.delete(cacheKey);
-      cache.set(cacheKey, cached);
-      return cached;
+
+  const canCache =
+    text.length <= MAX_TEXT_WIDTH_CACHE_TEXT_LENGTH &&
+    fontKey.length <= MAX_TEXT_WIDTH_CACHE_FONT_LENGTH;
+  let cache: Map<string, number> | undefined;
+  let cacheKey = '';
+  if (canCache) {
+    cacheKey = `${fontKey}\0${text}`;
+    try {
+      cache = TEXT_WIDTH_CACHE.get(ctx);
+    } catch {
+      cache = undefined;
+    }
+    if (cache !== undefined) {
+      const cached = cache.get(cacheKey);
+      if (cached !== undefined) {
+        cache.delete(cacheKey);
+        cache.set(cacheKey, cached);
+        return cached;
+      }
     }
   }
+
+  const measureInput =
+    text.length > MAX_TEXT_WIDTH_MEASURE_LENGTH
+      ? text.slice(0, MAX_TEXT_WIDTH_MEASURE_LENGTH)
+      : text;
   let measured: number | null = null;
   try {
-    const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+    const metrics = ctx.measureText(measureInput) as
+      | { readonly width?: unknown }
+      | null
+      | undefined;
     if (
       metrics != null &&
       typeof metrics.width === 'number' &&
@@ -1434,22 +1523,32 @@ function measureTextWidthExact(
   if (measured === null) {
     return null;
   }
-  if (cache === undefined) {
-    cache = new Map<string, number>();
-    TEXT_WIDTH_CACHE.set(ctx, cache);
-  } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) {
-      cache.delete(oldest);
+  if (canCache) {
+    try {
+      if (cache === undefined) {
+        cache = new Map<string, number>();
+        TEXT_WIDTH_CACHE.set(ctx, cache);
+      } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) {
+          cache.delete(oldest);
+        }
+      }
+      cache.set(cacheKey, measured);
+    } catch {
+      // Degrade cleanly on hostile/revoked proxy keys.
     }
   }
-  cache.set(cacheKey, measured);
   return measured;
 }
 
 function estimateTextWidthFallback(text: string, fontSize: number): number {
+  if (typeof text !== 'string' || text.length === 0) {
+    return 0;
+  }
+  const limit = Math.min(text.length, MAX_TEXT_WIDTH_MEASURE_LENGTH);
   let units = 0;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = 0; i < limit; i++) {
     units += text.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
   }
   return units * fontSize;
@@ -1477,9 +1576,13 @@ function drawOutlinedText(
   strokeWidth: number,
   maxWidth?: number,
 ): void {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || typeof text !== 'string' || text.length === 0) {
     return;
   }
+  const safeText =
+    text.length > MAX_TEXT_WIDTH_MEASURE_LENGTH
+      ? text.slice(0, MAX_TEXT_WIDTH_MEASURE_LENGTH)
+      : text;
   const safeStrokeWidth = Number.isFinite(strokeWidth) && strokeWidth > 0 ? strokeWidth : 2;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -1488,17 +1591,17 @@ function drawOutlinedText(
   ctx.lineWidth = safeStrokeWidth;
   if (typeof ctx.strokeText === 'function') {
     if (maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0) {
-      ctx.strokeText(text, x, y, maxWidth);
+      ctx.strokeText(safeText, x, y, maxWidth);
     } else {
-      ctx.strokeText(text, x, y);
+      ctx.strokeText(safeText, x, y);
     }
   }
   ctx.fillStyle = fillColor;
   if (typeof ctx.fillText === 'function') {
     if (maxWidth !== undefined && Number.isFinite(maxWidth) && maxWidth > 0) {
-      ctx.fillText(text, x, y, maxWidth);
+      ctx.fillText(safeText, x, y, maxWidth);
     } else {
-      ctx.fillText(text, x, y);
+      ctx.fillText(safeText, x, y);
     }
   }
 }
@@ -1657,8 +1760,9 @@ function resolveCalloutScaleAtAge(ageMs: number, peakScale: number): number {
 }
 
 function estimateCalloutTextUnits(txt: string): number {
+  const limit = Math.min(txt.length, MAX_TEXT_WIDTH_MEASURE_LENGTH);
   let units = 0;
-  for (let idx = 0; idx < txt.length; idx += 1) {
+  for (let idx = 0; idx < limit; idx += 1) {
     units += txt.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
   }
   return units;
@@ -1673,6 +1777,7 @@ function estimateCalloutHalfW(
   isMinor = false,
 ): number {
   const safeScale = Number.isFinite(popScale) && popScale > 1 ? popScale : 1;
+  const boundedLen = Math.min(txt.length, MAX_TEXT_WIDTH_MEASURE_LENGTH);
   const textW = estimateCalloutTextUnits(txt) * fs;
   const emblemSize = hasElement ? Math.max(16, Math.round(fs * 0.78)) : 0;
   const gap = hasElement ? 6 : 0;
@@ -1685,7 +1790,7 @@ function estimateCalloutHalfW(
     : pillInnerW + Math.max(strokeW, pillPadX * 2 + pillRimW);
   const actualHalfW = Math.ceil(contentW * 0.5 * safeScale);
   const legacyHalfW =
-    Math.max(28, Math.ceil(txt.length * fs * 0.48) + 6) +
+    Math.max(28, Math.ceil(boundedLen * fs * 0.48) + 6) +
     (hasElement ? Math.ceil(fs * 0.95) + 6 : 0) +
     (isBanner ? 20 : 0);
   return Math.max(legacyHalfW, actualHalfW);
@@ -3997,17 +4102,60 @@ export class BattleVfxDirector {
     }
   }
 
+  private static readonly VALID_EVENT_KINDS: ReadonlySet<string> = new Set<BattleEventKind>([
+    'hit',
+    'crit',
+    'miss',
+    'shield_break',
+    'weakness_add',
+    'corrode_tick',
+    'echo_discharge',
+    'ember_recoil',
+    'heal',
+    'bind_attempt',
+    'bind_success',
+    'bind_fail_rage',
+    'swap',
+    'boss_intro',
+    'faint',
+  ]);
+
   constructor(options?: VfxDirectorOptions) {
-    this.reducedMotion = options?.reducedMotion === true;
-    this.reducedStimulusExplicit = options?.reducedStimulus === true;
-    this.calloutClarity = options?.calloutClarity === true;
-    this.preserveEchoCallout = options?.preserveEchoCallout === true;
+    let reducedMotion = false;
+    let reducedStimulusExplicit = false;
+    let calloutClarity = false;
+    let preserveEchoCallout = false;
+    let requestedMaxVisible: number | undefined;
+    let requestedMaxParticles: number | undefined;
+    if (options != null && (typeof options === 'object' || typeof options === 'function')) {
+      try {
+        reducedMotion = options.reducedMotion === true;
+        reducedStimulusExplicit = options.reducedStimulus === true;
+        calloutClarity = options.calloutClarity === true;
+        preserveEchoCallout = options.preserveEchoCallout === true;
+        requestedMaxVisible =
+          typeof options.maxVisibleCallouts === 'number' ? options.maxVisibleCallouts : undefined;
+        requestedMaxParticles =
+          typeof options.maxParticles === 'number' ? options.maxParticles : undefined;
+      } catch {
+        reducedMotion = false;
+        reducedStimulusExplicit = false;
+        calloutClarity = false;
+        preserveEchoCallout = false;
+        requestedMaxVisible = undefined;
+        requestedMaxParticles = undefined;
+      }
+    }
+    this.reducedMotion = reducedMotion;
+    this.reducedStimulusExplicit = reducedStimulusExplicit;
+    this.calloutClarity = calloutClarity;
+    this.preserveEchoCallout = preserveEchoCallout;
     this.maxVisibleCallouts = resolveMaxVisibleCallouts(
       this.calloutClarity,
-      options?.maxVisibleCallouts,
+      requestedMaxVisible,
       BattleVfxDirector.MAX_CALLOUTS,
     );
-    this.particleCapacity = resolveParticleCapacity(options?.maxParticles);
+    this.particleCapacity = resolveParticleCapacity(requestedMaxParticles);
     this.particles = new Array<ParticleSlot>(this.particleCapacity);
     for (let i = 0; i < this.particleCapacity; i++) {
       this.particles[i] = createEmptyParticleSlot();
@@ -4223,20 +4371,41 @@ export class BattleVfxDirector {
       | null
       | undefined,
   ): void {
-    if (
-      rect != null &&
-      typeof rect === 'object' &&
-      Number.isFinite(rect.x) &&
-      Number.isFinite(rect.y) &&
-      Number.isFinite(rect.width) &&
-      Number.isFinite(rect.height) &&
-      rect.width > 0 &&
-      rect.height > 0
-    ) {
-      const nextMinX = rect.x;
-      const nextMaxX = rect.x + rect.width;
-      const nextMinY = rect.y;
-      const nextMaxY = rect.y + rect.height;
+    let rx: unknown;
+    let ry: unknown;
+    let rw: unknown;
+    let rh: unknown;
+    let valid = false;
+    if (rect != null && (typeof rect === 'object' || typeof rect === 'function')) {
+      try {
+        rx = rect.x;
+        ry = rect.y;
+        rw = rect.width;
+        rh = rect.height;
+        valid =
+          typeof rx === 'number' &&
+          typeof ry === 'number' &&
+          typeof rw === 'number' &&
+          typeof rh === 'number' &&
+          Number.isFinite(rx) &&
+          Number.isFinite(ry) &&
+          Number.isFinite(rw) &&
+          Number.isFinite(rh) &&
+          rw > 0 &&
+          rh > 0;
+      } catch {
+        valid = false;
+      }
+    }
+    if (valid) {
+      const x = rx as number;
+      const y = ry as number;
+      const w = rw as number;
+      const h = rh as number;
+      const nextMinX = x;
+      const nextMaxX = x + w;
+      const nextMinY = y;
+      const nextMaxY = y + h;
       const boundsChanged =
         !this.hasRelicSynergyHudBounds ||
         this.relicSynergyHudMinX !== nextMinX ||
@@ -4570,69 +4739,156 @@ export class BattleVfxDirector {
   }
 
   public trigger(event: BattleEventView, ctx?: VfxTriggerContext): void {
-    if (event == null || typeof event !== 'object') {
+    if (event == null || (typeof event !== 'object' && typeof event !== 'function')) {
       return;
     }
-    const rng = createVisualRng(hashVisualSeed(typeof event.id === 'string' ? event.id : ''));
-    const kind: BattleEventKind = event.kind;
-    const sourcePos = isFinitePoint(ctx?.sourcePos)
-      ? ctx.sourcePos
-      : BATTLE_STAGE_SLOTS.allyFront;
+    let rawId: unknown;
+    let rawKind: unknown;
+    let rawSourceId: unknown;
+    let rawTargetId: unknown;
+    let rawValue: unknown;
+    let rawEffectiveness: unknown;
+    let rawLabel: unknown;
+    try {
+      rawId = event.id;
+      rawKind = event.kind;
+      rawSourceId = event.sourceId;
+      rawTargetId = event.targetId;
+      rawValue = event.value;
+      rawEffectiveness = event.effectiveness;
+      rawLabel = event.label;
+    } catch {
+      return;
+    }
+    if (typeof rawKind !== 'string' || !BattleVfxDirector.VALID_EVENT_KINDS.has(rawKind)) {
+      return;
+    }
+    const kind = rawKind as BattleEventKind;
+    const safeId =
+      typeof rawId === 'string'
+        ? rawId.length > MAX_VISUAL_SEED_LENGTH
+          ? rawId.slice(0, MAX_VISUAL_SEED_LENGTH)
+          : rawId
+        : '';
+    const safeEvent: BattleEventView = {
+      id: safeId,
+      kind,
+      sourceId: normalizeUnitId(rawSourceId),
+      targetId: normalizeUnitId(rawTargetId),
+      value: typeof rawValue === 'number' ? rawValue : null,
+      effectiveness:
+        rawEffectiveness === 'advantage' ||
+        rawEffectiveness === 'neutral' ||
+        rawEffectiveness === 'disadvantage'
+          ? rawEffectiveness
+          : null,
+      label: typeof rawLabel === 'string' ? normalizeEventLabel(rawLabel) : '',
+    };
+
+    let rawSourcePos: Point2D | undefined;
+    let rawTargetPos: Point2D | undefined;
+    let rawCodexPos: Point2D | undefined;
+    let rawElement: unknown;
+    let rawSkillTier: SkillVisualTier | undefined;
+    let rawIsAoe = false;
+    let rawIsDetonate = false;
+    let rawShieldAbsorbed: number | undefined;
+    let rawPiercesShield = false;
+    let rawDelayMs: number | undefined;
+    let rawMultiHitTotal: number | undefined;
+    let rawMultiHitIndex: number | undefined;
+    let rawTacticalHighlight: unknown;
+    let rawAoeTargetCount: number | undefined;
+    let rawAoeSpanPos: Point2D | undefined;
+    let rawBindChancePct: number | undefined;
+    if (ctx != null) {
+      if (typeof ctx !== 'object' && typeof ctx !== 'function') {
+        return;
+      }
+      try {
+        rawSourcePos = readFinitePointSafe(ctx.sourcePos);
+        rawTargetPos = readFinitePointSafe(ctx.targetPos);
+        rawCodexPos = readFinitePointSafe(ctx.codexButtonPos);
+        rawElement = ctx.element;
+        const candTier = ctx.skillTier;
+        rawSkillTier =
+          candTier === 'light' || candTier === 'heavy' || candTier === 'ultimate'
+            ? candTier
+            : undefined;
+        rawIsAoe = ctx.isAoe === true;
+        rawIsDetonate = ctx.isDetonate === true;
+        rawShieldAbsorbed =
+          typeof ctx.shieldAbsorbed === 'number' ? ctx.shieldAbsorbed : undefined;
+        rawPiercesShield = ctx.piercesShield === true;
+        rawDelayMs = typeof ctx.delayMs === 'number' ? ctx.delayMs : undefined;
+        rawMultiHitTotal =
+          typeof ctx.multiHitTotal === 'number' ? ctx.multiHitTotal : undefined;
+        rawMultiHitIndex =
+          typeof ctx.multiHitIndex === 'number' ? ctx.multiHitIndex : undefined;
+        rawTacticalHighlight = ctx.tacticalHighlight;
+        rawAoeTargetCount =
+          typeof ctx.aoeTargetCount === 'number' ? ctx.aoeTargetCount : undefined;
+        rawAoeSpanPos = readFinitePointSafe(ctx.aoeSpanPos);
+        rawBindChancePct =
+          typeof ctx.bindChancePct === 'number' ? ctx.bindChancePct : undefined;
+      } catch {
+        return;
+      }
+    }
+
+    const rng = createVisualRng(hashVisualSeedBounded(safeId));
+    const sourcePos = rawSourcePos ?? BATTLE_STAGE_SLOTS.allyFront;
     const defaultTargetPos =
       kind === 'swap'
         ? BATTLE_STAGE_SLOTS.allyBack
         : kind === 'heal'
           ? BATTLE_STAGE_SLOTS.allyFront
           : BATTLE_STAGE_SLOTS.foeFront;
-    const targetPos = isFinitePoint(ctx?.targetPos)
-      ? ctx.targetPos
-      : defaultTargetPos;
-    const codexPos = isFinitePoint(ctx?.codexButtonPos)
-      ? ctx.codexButtonPos
-      : DEFAULT_CODEX_BUTTON_POS;
-    const element: ElementId | null = isValidElementId(ctx?.element) ? ctx.element : null;
-    const skillTier = ctx?.skillTier;
-    const isAoe = ctx?.isAoe === true;
-    const isDetonate = ctx?.isDetonate === true;
+    const targetPos = rawTargetPos ?? defaultTargetPos;
+    const codexPos = rawCodexPos ?? DEFAULT_CODEX_BUTTON_POS;
+    const element: ElementId | null = isValidElementId(rawElement) ? rawElement : null;
+    const skillTier = rawSkillTier;
+    const isAoe = rawIsAoe;
+    const isDetonate = rawIsDetonate;
     const safeShieldAbsorbed =
-      ctx?.shieldAbsorbed !== undefined &&
-      Number.isFinite(ctx.shieldAbsorbed) &&
-      ctx.shieldAbsorbed > 0
-        ? ctx.shieldAbsorbed
+      rawShieldAbsorbed !== undefined &&
+      Number.isFinite(rawShieldAbsorbed) &&
+      rawShieldAbsorbed > 0
+        ? rawShieldAbsorbed
         : 0;
-    const piercesShield = ctx?.piercesShield === true;
+    const piercesShield = rawPiercesShield;
     const safeDelay =
-      ctx?.delayMs !== undefined && Number.isFinite(ctx.delayMs)
-        ? clamp(ctx.delayMs, 0, 800)
+      rawDelayMs !== undefined && Number.isFinite(rawDelayMs)
+        ? clamp(rawDelayMs, 0, 800)
         : 0;
     const safeMultiHitTotal =
-      ctx?.multiHitTotal !== undefined && Number.isFinite(ctx.multiHitTotal)
-        ? Math.max(0, Math.floor(ctx.multiHitTotal))
+      rawMultiHitTotal !== undefined && Number.isFinite(rawMultiHitTotal)
+        ? Math.max(0, Math.floor(rawMultiHitTotal))
         : 0;
     const safeMultiHitIndex =
       safeMultiHitTotal > 1 &&
-      ctx?.multiHitIndex !== undefined &&
-      Number.isFinite(ctx.multiHitIndex)
-        ? Math.max(0, Math.floor(ctx.multiHitIndex))
+      rawMultiHitIndex !== undefined &&
+      Number.isFinite(rawMultiHitIndex)
+        ? Math.max(0, Math.floor(rawMultiHitIndex))
         : 0;
     const calloutMultiHitIndex: number | undefined =
       safeMultiHitTotal > 1
         ? safeMultiHitIndex
-        : ctx?.multiHitTotal === undefined &&
-            ctx?.multiHitIndex !== undefined &&
-            Number.isFinite(ctx.multiHitIndex) &&
-            ctx.multiHitIndex >= 0
-          ? Math.floor(ctx.multiHitIndex)
+        : rawMultiHitTotal === undefined &&
+            rawMultiHitIndex !== undefined &&
+            Number.isFinite(rawMultiHitIndex) &&
+            rawMultiHitIndex >= 0
+          ? Math.floor(rawMultiHitIndex)
           : undefined;
     const tacticalHighlight: VfxTacticalHighlight | undefined =
-      ctx?.tacticalHighlight === 'detonate' || ctx?.tacticalHighlight === 'exploit'
-        ? ctx.tacticalHighlight
+      rawTacticalHighlight === 'detonate' || rawTacticalHighlight === 'exploit'
+        ? rawTacticalHighlight
         : undefined;
     const safeAoeTargetCount =
-      ctx?.aoeTargetCount !== undefined && Number.isFinite(ctx.aoeTargetCount)
-        ? Math.max(0, Math.floor(ctx.aoeTargetCount))
+      rawAoeTargetCount !== undefined && Number.isFinite(rawAoeTargetCount)
+        ? Math.max(0, Math.floor(rawAoeTargetCount))
         : 0;
-    const safeAoeSpanPos = isFinitePoint(ctx?.aoeSpanPos) ? ctx.aoeSpanPos : undefined;
+    const safeAoeSpanPos = rawAoeSpanPos;
     const isCalmMultiHitFollowUp =
       safeMultiHitIndex > 0 && (this.reducedMotion || this.isReducedStimulus());
     const dir = normalizeDirection(sourcePos.x, sourcePos.y, targetPos.x, targetPos.y);
@@ -4641,7 +4897,7 @@ export class BattleVfxDirector {
       case 'hit':
         if (tacticalHighlight !== undefined) {
           this.triggerCrit(
-            event,
+            safeEvent,
             sourcePos,
             targetPos,
             dir,
@@ -4660,7 +4916,7 @@ export class BattleVfxDirector {
           );
         } else {
           this.triggerHit(
-            event,
+            safeEvent,
             sourcePos,
             targetPos,
             dir,
@@ -4679,7 +4935,7 @@ export class BattleVfxDirector {
           );
         }
         this.triggerShieldImpactOverlay(
-          event,
+          safeEvent,
           sourcePos,
           targetPos,
           dir,
@@ -4693,7 +4949,7 @@ export class BattleVfxDirector {
         break;
       case 'crit':
         this.triggerCrit(
-          event,
+          safeEvent,
           sourcePos,
           targetPos,
           dir,
@@ -4711,7 +4967,7 @@ export class BattleVfxDirector {
           undefined,
         );
         this.triggerShieldImpactOverlay(
-          event,
+          safeEvent,
           sourcePos,
           targetPos,
           dir,
@@ -4724,18 +4980,18 @@ export class BattleVfxDirector {
         );
         break;
       case 'miss':
-        this.triggerMiss(event, targetPos, dir, rng, safeDelay);
+        this.triggerMiss(safeEvent, targetPos, dir, rng, safeDelay);
         break;
       case 'shield_break':
-        this.triggerShieldBreak(event, targetPos, dir, rng, safeDelay);
+        this.triggerShieldBreak(safeEvent, targetPos, dir, rng, safeDelay);
         break;
       case 'weakness_add':
-        this.triggerWeaknessAdd(event, targetPos, rng, safeDelay);
+        this.triggerWeaknessAdd(safeEvent, targetPos, rng, safeDelay);
         break;
       case 'corrode_tick':
-        this.triggerCorrodeTick(event, targetPos, rng, safeDelay);
+        this.triggerCorrodeTick(safeEvent, targetPos, rng, safeDelay);
         this.triggerShieldImpactOverlay(
-          event,
+          safeEvent,
           sourcePos,
           targetPos,
           dir,
@@ -4747,9 +5003,9 @@ export class BattleVfxDirector {
         );
         break;
       case 'echo_discharge':
-        this.triggerEchoDischarge(event, sourcePos, targetPos, dir, rng, safeDelay);
+        this.triggerEchoDischarge(safeEvent, sourcePos, targetPos, dir, rng, safeDelay);
         this.triggerShieldImpactOverlay(
-          event,
+          safeEvent,
           sourcePos,
           targetPos,
           dir,
@@ -4761,25 +5017,25 @@ export class BattleVfxDirector {
         );
         break;
       case 'ember_recoil':
-        this.triggerEmberRecoil(event, targetPos, rng, safeDelay);
+        this.triggerEmberRecoil(safeEvent, targetPos, rng, safeDelay);
         break;
       case 'heal':
-        this.triggerHeal(event, targetPos, rng, safeDelay);
+        this.triggerHeal(safeEvent, targetPos, rng, safeDelay);
         break;
       case 'swap':
-        this.triggerSwap(event, sourcePos, targetPos, rng, safeDelay, element);
+        this.triggerSwap(safeEvent, sourcePos, targetPos, rng, safeDelay, element);
         break;
       case 'bind_attempt':
-        this.triggerBindAttempt(event, targetPos, ctx?.bindChancePct, rng);
+        this.triggerBindAttempt(safeEvent, targetPos, rawBindChancePct, rng);
         break;
       case 'bind_success':
-        this.triggerBindSuccess(event, targetPos, codexPos, rng, safeDelay);
+        this.triggerBindSuccess(safeEvent, targetPos, codexPos, rng, safeDelay);
         break;
       case 'bind_fail_rage':
-        this.triggerBindFailRage(event, targetPos, rng, safeDelay);
+        this.triggerBindFailRage(safeEvent, targetPos, rng, safeDelay);
         break;
       case 'boss_intro':
-        this.triggerBossIntro(event, rng);
+        this.triggerBossIntro(safeEvent, rng);
         break;
       case 'faint':
         // Defeat fade VFX is driven directly by ExploreScene via triggerUnitDefeat.
@@ -5003,25 +5259,32 @@ export class BattleVfxDirector {
   }
 
   private ensureBossVignetteCache(width: number, height: number, latchOnFirstFailure = false): void {
-    if (
-      typeof document !== 'object' ||
-      document === null ||
-      typeof document.createElement !== 'function' ||
-      !Number.isFinite(width) ||
-      !Number.isFinite(height) ||
-      width <= 0 ||
-      height <= 0
-    ) {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
+    let doc: Document;
+    let factory: unknown;
+    try {
+      if (typeof document !== 'object' || document === null) {
+        return;
+      }
+      doc = document;
+      factory = doc.createElement;
+    } catch {
+      return;
+    }
+    if (typeof factory !== 'function') {
+      return;
+    }
+    const clampedWidth = Math.min(MAX_BOSS_VIGNETTE_DIMENSION, Math.max(1, Math.floor(width)));
+    const clampedHeight = Math.min(MAX_BOSS_VIGNETTE_DIMENSION, Math.max(1, Math.floor(height)));
     if (
       this.bossVignetteCache !== null &&
-      this.bossVignetteCache.w === width &&
-      this.bossVignetteCache.h === height
+      this.bossVignetteCache.w === clampedWidth &&
+      this.bossVignetteCache.h === clampedHeight
     ) {
       return;
     }
-    const factory: object = document.createElement;
     if (this.vignetteOffscreenFactory !== factory) {
       this.vignetteOffscreenFactory = factory;
       this.vignetteOffscreenFailures = 0;
@@ -5036,7 +5299,11 @@ export class BattleVfxDirector {
     let off: HTMLCanvasElement | null = prevCache?.canvas ?? null;
     if (off === null) {
       try {
-        off = document.createElement('canvas');
+        off = Reflect.apply(
+          factory as (tagName: string) => HTMLCanvasElement,
+          doc,
+          ['canvas'],
+        );
       } catch {
         this.bossVignetteCache = null;
         this.recordVignetteOffscreenFailure(latchOnFirstFailure);
@@ -5055,8 +5322,8 @@ export class BattleVfxDirector {
     // Detach cache immediately BEFORE mutating canvas dimensions so any throw/failure never leaves stale metadata.
     this.bossVignetteCache = null;
     try {
-      off.width = width;
-      off.height = height;
+      off.width = clampedWidth;
+      off.height = clampedHeight;
     } catch {
       this.recordVignetteOffscreenFailure(latchOnFirstFailure);
       zeroCanvasSafe(off);
@@ -5074,9 +5341,9 @@ export class BattleVfxDirector {
       typeof offCtx.fillRect === 'function'
     ) {
       try {
-        const cx = width * 0.5;
-        const cy = height * 0.5;
-        const innerR = Math.min(width, height) * 0.24;
+        const cx = clampedWidth * 0.5;
+        const cy = clampedHeight * 0.5;
+        const innerR = Math.min(clampedWidth, clampedHeight) * 0.24;
         const outerR = Math.hypot(cx, cy);
         const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
           | CanvasGradient
@@ -5086,11 +5353,11 @@ export class BattleVfxDirector {
           grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
           grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
           if (typeof offCtx.clearRect === 'function') {
-            offCtx.clearRect(0, 0, width, height);
+            offCtx.clearRect(0, 0, clampedWidth, clampedHeight);
           }
           offCtx.fillStyle = grad;
-          offCtx.fillRect(0, 0, width, height);
-          this.bossVignetteCache = { canvas: off, w: width, h: height };
+          offCtx.fillRect(0, 0, clampedWidth, clampedHeight);
+          this.bossVignetteCache = { canvas: off, w: clampedWidth, h: clampedHeight };
           return;
         }
       } catch {
@@ -5205,7 +5472,8 @@ export class BattleVfxDirector {
   }
 
   private computeUnitTransform(unitId: string, out: MutableUnitVfxTransform): boolean {
-    if (!unitId) {
+    const safeUnitId = normalizeUnitId(unitId);
+    if (safeUnitId === null) {
       out.offsetX = 0;
       out.offsetY = 0;
       out.scaleX = 1;
@@ -5233,7 +5501,7 @@ export class BattleVfxDirector {
         const flash = this.hitFlashes[i];
         if (
           flash !== undefined &&
-          flash.unitId === unitId &&
+          flash.unitId === safeUnitId &&
           flash.ageMs >= 0 &&
           flash.ageMs < flash.durationMs
         ) {
@@ -5249,7 +5517,7 @@ export class BattleVfxDirector {
 
     for (let i = 0; i < this.unitMotions.length; i++) {
       const m = this.unitMotions[i];
-      if (m === undefined || m.unitId !== unitId) {
+      if (m === undefined || m.unitId !== safeUnitId) {
         continue;
       }
       const holdMs = m.holdMs ?? 0;
@@ -5446,11 +5714,12 @@ export class BattleVfxDirector {
   }
 
   public getUnitTransform(unitId: string): UnitVfxTransform {
-    if (!unitId) {
+    const safeUnitId = normalizeUnitId(unitId);
+    if (safeUnitId === null) {
       return IDENTITY_TRANSFORM;
     }
     const scratch = this.transformScratch;
-    if (!this.computeUnitTransform(unitId, scratch)) {
+    if (!this.computeUnitTransform(safeUnitId, scratch)) {
       return IDENTITY_TRANSFORM;
     }
     return {
@@ -5473,16 +5742,30 @@ export class BattleVfxDirector {
     delayMs = 0,
     options?: { readonly element?: ElementId; readonly isBoss?: boolean },
   ): void {
-    if (!unitId) {
+    const safeUnitId = normalizeUnitId(unitId);
+    if (safeUnitId === null) {
       return;
     }
-    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
-    const isBoss = options?.isBoss === true;
-    const element: ElementId | null = isValidElementId(options?.element) ? options.element : null;
-    const posSeedX = isFinitePoint(pos) ? Math.round(pos.x) : 0;
-    const rng = createVisualRng(hashVisualSeed(`defeat:${unitId}:${posSeedX}`));
+    let isBoss = false;
+    let rawElement: unknown;
+    if (options != null) {
+      if (typeof options !== 'object' && typeof options !== 'function') {
+        return;
+      }
+      try {
+        isBoss = options.isBoss === true;
+        rawElement = options.element;
+      } catch {
+        return;
+      }
+    }
+    const safeDelay = typeof delayMs === 'number' && Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const element: ElementId | null = isValidElementId(rawElement) ? rawElement : null;
+    const safePos = readFinitePointSafe(pos);
+    const posSeedX = safePos !== undefined ? Math.round(safePos.x) : 0;
+    const rng = createVisualRng(hashVisualSeedBounded(`defeat:${safeUnitId}:${posSeedX}`));
     this.pushUnitMotion({
-      unitId,
+      unitId: safeUnitId,
       kind: 'defeat_fade',
       ageMs: 0,
       durationMs: DEFEAT_COLLAPSE_MS,
@@ -5495,20 +5778,20 @@ export class BattleVfxDirector {
       seedPhase: rng() * Math.PI * 2,
       freezeDuringHitstop: true,
     });
-    if (isFinitePoint(pos)) {
+    if (safePos !== undefined) {
       const startAge = safeDelay > 0 ? -safeDelay : 0;
       const primaryColor = element !== null ? ELEMENT_COLORS[element] : PALETTE.jadeBright;
       const secondaryColor = PALETTE.amberBright;
-      const rowScale = targetRowScale(pos);
+      const rowScale = targetRowScale(safePos);
       this.pushStageEffect({
         kind: 'defeat_ring',
         ageMs: startAge,
         durationMs: 440,
         freezeDuringHitstop: true,
-        x: pos.x,
-        y: pos.y,
-        sourceX: pos.x,
-        sourceY: pos.y,
+        x: safePos.x,
+        y: safePos.y,
+        sourceX: safePos.x,
+        sourceY: safePos.y,
         auxX: 0,
         auxY: 0,
         color: primaryColor,
@@ -5517,11 +5800,11 @@ export class BattleVfxDirector {
         scale: (isBoss ? 1.24 : 1) * rowScale,
         seedPhase: rng() * Math.PI * 2,
         bindChancePct: 0,
-        targetId: unitId,
+        targetId: safeUnitId,
         label: '',
         isHeavy: true,
         element,
-        isBackRow: isBackRowX(pos.x),
+        isBackRow: isBackRowX(safePos.x),
         isBoss,
       });
       const defeatCount = this.resolveParticleBurstCount(10);
@@ -5533,8 +5816,8 @@ export class BattleVfxDirector {
         slot.kind = i % 2 === 0 ? 'shard' : 'ink_drop';
         slot.ageMs = startAge;
         slot.durationMs = 440;
-        slot.x = pos.x + spreadX;
-        slot.y = pos.y + 8 * rowScale + (rng() - 0.5) * 26 * rowScale;
+        slot.x = safePos.x + spreadX;
+        slot.y = safePos.y + 8 * rowScale + (rng() - 0.5) * 26 * rowScale;
         slot.vx = (rng() - 0.5) * 32 * rowScale;
         slot.vy = -(44 + rng() * 68) * rowScale;
         slot.ay = -26 * rowScale;
@@ -5563,26 +5846,45 @@ export class BattleVfxDirector {
     delayMs = 0,
     options?: BossChargeInterruptOptions,
   ): void {
-    if (!bossUid) {
+    const safeBossUid = normalizeUnitId(bossUid);
+    if (safeBossUid === null) {
       return;
     }
-    const safePos: Point2D = isFinitePoint(pos) ? pos : BATTLE_STAGE_SLOTS.foeFront;
-    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    let rawElement: unknown;
+    let rawSelfDamage: unknown;
+    let rawSeed: unknown;
+    let rawLabel: unknown;
+    if (options != null) {
+      if (typeof options !== 'object' && typeof options !== 'function') {
+        return;
+      }
+      try {
+        rawElement = options.element;
+        rawSelfDamage = options.selfDamage;
+        rawSeed = options.seed;
+        rawLabel = options.label;
+      } catch {
+        return;
+      }
+    }
+    const safePos: Point2D = readFinitePointSafe(pos) ?? BATTLE_STAGE_SLOTS.foeFront;
+    const safeDelay = typeof delayMs === 'number' && Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
-    const safeElement: ElementId | null = isValidElementId(options?.element)
-      ? options.element
+    const safeElement: ElementId | null = isValidElementId(rawElement)
+      ? rawElement
       : null;
     const safeSelfDamage =
-      options?.selfDamage !== undefined && Number.isFinite(options.selfDamage) && options.selfDamage > 0
-        ? options.selfDamage
+      typeof rawSelfDamage === 'number' && Number.isFinite(rawSelfDamage) && rawSelfDamage > 0
+        ? rawSelfDamage
         : 0;
     const seedTag =
-      options?.seed !== undefined && Number.isFinite(options.seed)
-        ? String(Math.floor(options.seed))
+      typeof rawSeed === 'number' && Number.isFinite(rawSeed)
+        ? String(Math.floor(rawSeed))
         : '0';
+    const customLabel = typeof rawLabel === 'string' ? normalizeEventLabel(rawLabel) : '';
     const rng = createVisualRng(
-      hashVisualSeed(
-        `boss_interrupt:${bossUid}:${Math.round(safePos.x)}:${Math.round(safePos.y)}:${seedTag}`,
+      hashVisualSeedBounded(
+        `boss_interrupt:${safeBossUid}:${Math.round(safePos.x)}:${Math.round(safePos.y)}:${seedTag}`,
       ),
     );
     const dir = normalizeDirection(
@@ -5595,13 +5897,13 @@ export class BattleVfxDirector {
     const calm = rm || this.isReducedStimulus();
     const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
     const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
-    const deferReproject = !calm || !this.hasSyncedPendingImpactFlash(bossUid);
+    const deferReproject = !calm || !this.hasSyncedPendingImpactFlash(safeBossUid);
 
     if (!rm) {
       this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay, deferReproject);
       this.addCameraShake(7.2, 220, rng, safeDelay);
       this.setUnitHitFlash(
-        bossUid,
+        safeBossUid,
         VFX_TIMING_MS.hitFlash,
         effectiveFlashDelay,
         safeDelay,
@@ -5614,7 +5916,7 @@ export class BattleVfxDirector {
     }
 
     this.pushUnitMotion({
-      unitId: bossUid,
+      unitId: safeBossUid,
       kind: 'recoil',
       ageMs: 0,
       durationMs: rm ? RECOIL_TOTAL_MS : 220,
@@ -5633,7 +5935,7 @@ export class BattleVfxDirector {
       safeElement !== null ? ELEMENT_COLORS[safeElement] : PALETTE.amberPrimary;
     const flashAllowed =
       !calm &&
-      this.isImpactFlashAllowedAt(safePos.x, safePos.y, bossUid, effectiveFlashStartAge, startAge);
+      this.isImpactFlashAllowedAt(safePos.x, safePos.y, safeBossUid, effectiveFlashStartAge, startAge);
     const suppressCoreFlare = calm || !flashAllowed;
 
     this.pushStageEffect({
@@ -5653,7 +5955,7 @@ export class BattleVfxDirector {
       scale: 1.15 * rowScale,
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
-      targetId: bossUid,
+      targetId: safeBossUid,
       label: '',
       isHeavy: true,
       element: safeElement,
@@ -5682,7 +5984,7 @@ export class BattleVfxDirector {
         scale: 1.45 * rowScale,
         seedPhase: rng() * Math.PI * 2,
         bindChancePct: 0,
-        targetId: bossUid,
+        targetId: safeBossUid,
         label: '',
         isHeavy: true,
         element: safeElement,
@@ -5730,8 +6032,6 @@ export class BattleVfxDirector {
       this.reprojectSyncedPendingFlashes();
     }
 
-    const customLabel =
-      typeof options?.label === 'string' ? normalizeEventLabel(options.label) : '';
     if (customLabel.length > 0) {
       this.spawnCallout(
         safePos.x,
@@ -5742,7 +6042,7 @@ export class BattleVfxDirector {
         safeElement,
         false,
         rng,
-        bossUid,
+        safeBossUid,
         'major',
         undefined,
         safeDelay,
@@ -5767,12 +6067,12 @@ export class BattleVfxDirector {
     statsNote = '气血+3 · 攻+1 · 防+1',
     delayMs = 0,
   ): void {
-    const safeLevel = Number.isFinite(newLevel) ? Math.max(1, Math.round(newLevel)) : 1;
-    const safeAnchor = isFinitePoint(anchorPos) ? anchorPos : BATTLE_STAGE_SLOTS.allyFront;
-    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const safeLevel = typeof newLevel === 'number' && Number.isFinite(newLevel) ? Math.max(1, Math.round(newLevel)) : 1;
+    const safeAnchor: Point2D = readFinitePointSafe(anchorPos) ?? BATTLE_STAGE_SLOTS.allyFront;
+    const safeDelay = typeof delayMs === 'number' && Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const rng = createVisualRng(
-      hashVisualSeed(`level_up:${safeLevel}:${Math.round(safeAnchor.x)}:${Math.round(safeAnchor.y)}`),
+      hashVisualSeedBounded(`level_up:${safeLevel}:${Math.round(safeAnchor.x)}:${Math.round(safeAnchor.y)}`),
     );
 
     // Preserve <3Hz flash reservation for any replaced unshown delayed level_up
@@ -5902,7 +6202,7 @@ export class BattleVfxDirector {
       },
     );
 
-    const trimmedNote = typeof statsNote === 'string' ? statsNote.trim() : '';
+    const trimmedNote = typeof statsNote === 'string' ? normalizeEventLabel(statsNote) : '';
     if (trimmedNote.length > 0) {
       this.spawnCallout(
         safeAnchor.x,
@@ -5942,15 +6242,29 @@ export class BattleVfxDirector {
       readonly delayMs?: number;
     },
   ): void {
-    if (!unitId) {
+    const safeUnitId = normalizeUnitId(unitId);
+    if (safeUnitId === null) {
       return;
     }
+    let rawDelayMs: unknown;
+    let fromPos: Point2D | undefined;
+    let toPos: Point2D | undefined;
+    if (options != null) {
+      if (typeof options !== 'object' && typeof options !== 'function') {
+        return;
+      }
+      try {
+        rawDelayMs = options.delayMs;
+        fromPos = readFinitePointSafe(options.fromPos);
+        toPos = readFinitePointSafe(options.toPos);
+      } catch {
+        return;
+      }
+    }
     const safeDelay =
-      options?.delayMs !== undefined && Number.isFinite(options.delayMs)
-        ? clamp(options.delayMs, 0, 800)
+      typeof rawDelayMs === 'number' && Number.isFinite(rawDelayMs)
+        ? clamp(rawDelayMs, 0, 800)
         : 0;
-    const fromPos = isFinitePoint(options?.fromPos) ? options.fromPos : undefined;
-    const toPos = isFinitePoint(options?.toPos) ? options.toPos : undefined;
 
     let dirX: number;
     let dirY: number;
@@ -5975,7 +6289,7 @@ export class BattleVfxDirector {
     }
 
     this.pushUnitMotion({
-      unitId,
+      unitId: safeUnitId,
       kind: direction === 'in' ? 'swap_enter' : 'swap_retreat',
       ageMs: 0,
       durationMs: direction === 'in' ? SWAP_ENTER_MS : SWAP_RETREAT_MS,
@@ -6145,12 +6459,20 @@ export class BattleVfxDirector {
     if (!hasVfxBaseContext(ctx)) {
       return;
     }
-    const hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
-    const hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
-    const hasOverlay = typeof ctx.fillRect === 'function';
-    const hasArcFreeOverlay =
-      hasOverlay &&
-      (typeof ctx.fillText === 'function' || typeof ctx.strokeText === 'function');
+    let hasFullLayerContext = false;
+    let hasArcFreeWorld = false;
+    let hasOverlay = false;
+    let hasArcFreeOverlay = false;
+    try {
+      hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
+      hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
+      hasOverlay = typeof ctx.fillRect === 'function';
+      hasArcFreeOverlay =
+        hasOverlay &&
+        (typeof ctx.fillText === 'function' || typeof ctx.strokeText === 'function');
+    } catch {
+      return;
+    }
 
     // Decouple arc-free world capability (ellipse + path ops) from overlay capability
     // (fillRect + text ops) so layer='all' on omitArc contexts keeps rendering active
@@ -6253,9 +6575,19 @@ export class BattleVfxDirector {
           batch.activeGlobalAlpha = Number.NaN;
           batch.ctxToken = getVfxContextToken(ctx);
           if (useTransformReset) {
-            const lc = ctx.lineCap;
+            let lc: unknown;
+            try {
+              lc = ctx.lineCap;
+            } catch {
+              lc = undefined;
+            }
             batch.baseLineCap = lc === 'butt' || lc === 'round' || lc === 'square' ? lc : 'butt';
-            const ml = ctx.miterLimit;
+            let ml: unknown;
+            try {
+              ml = ctx.miterLimit;
+            } catch {
+              ml = undefined;
+            }
             batch.baseMiterLimit = typeof ml === 'number' && Number.isFinite(ml) && ml > 0 ? ml : 10;
           }
           const isolateBatchForBoss = useTransformReset && hasBossIntro;
@@ -10912,6 +11244,12 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
+    text =
+      typeof text === 'string'
+        ? text.length > MAX_TEXT_WIDTH_MEASURE_LENGTH
+          ? text.slice(0, MAX_TEXT_WIDTH_MEASURE_LENGTH)
+          : text
+        : '';
     const safeElement: ElementId | null = isValidElementId(element) ? element : null;
     const safeFs = safeFontSize(fontSize);
     const category: CalloutCategory =
@@ -16528,23 +16866,33 @@ export class BattleVfxDirector {
       ctx.save();
       try {
         let drewCached = false;
-        if (
-          typeof document === 'object' &&
-          document !== null &&
-          typeof document.createElement === 'function' &&
-          typeof ctx.drawImage === 'function'
-        ) {
-          this.ensureBossVignetteCache(width, height);
+        let canUseDocCanvas = false;
+        try {
+          canUseDocCanvas =
+            typeof document === 'object' &&
+            document !== null &&
+            typeof document.createElement === 'function' &&
+            typeof ctx.drawImage === 'function';
+        } catch {
+          canUseDocCanvas = false;
+        }
+        if (canUseDocCanvas) {
+          const vignetteW = Math.min(MAX_BOSS_VIGNETTE_DIMENSION, Math.max(1, Math.floor(width)));
+          const vignetteH = Math.min(MAX_BOSS_VIGNETTE_DIMENSION, Math.max(1, Math.floor(height)));
+          this.ensureBossVignetteCache(vignetteW, vignetteH);
           if (
             this.bossVignetteCache !== null &&
-            this.bossVignetteCache.w === width &&
-            this.bossVignetteCache.h === height &&
-            typeof ctx.drawImage === 'function'
+            this.bossVignetteCache.w === vignetteW &&
+            this.bossVignetteCache.h === vignetteH
           ) {
             const cachedVignette = this.bossVignetteCache;
             writeBaseAlphaSafe(ctx, vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1));
             try {
-              ctx.drawImage(cachedVignette.canvas, 0, 0);
+              if (vignetteW === width && vignetteH === height) {
+                ctx.drawImage(cachedVignette.canvas, 0, 0);
+              } else {
+                ctx.drawImage(cachedVignette.canvas, 0, 0, width, height);
+              }
               this.vignetteOffscreenFailures = 0;
               drewCached = true;
             } catch {

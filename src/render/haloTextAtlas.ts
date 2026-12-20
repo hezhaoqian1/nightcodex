@@ -14,7 +14,10 @@
 export const DEFAULT_HALO_ATLAS_WIDTH = 512;
 export const DEFAULT_HALO_ATLAS_HEIGHT = 512;
 export const DEFAULT_HALO_ATLAS_MAX_ENTRIES = 192;
+export const MAX_HALO_ATLAS_DIMENSION = 4096;
+export const MAX_HALO_ATLAS_ENTRIES = 4096;
 export const MAX_HALO_TEXT_LENGTH = 96;
+export const MAX_HALO_STYLE_LENGTH = 128;
 
 /** Inter-cell gutter in logical pixels to prevent bilinear sampling bleed. */
 const CELL_GAP = 2;
@@ -105,11 +108,30 @@ function isTargetContextCompatible(targetCtx: CanvasRenderingContext2D): boolean
   }
 }
 
-function sanitizePositiveInt(value: number | undefined, fallback: number): number {
-  if (value === undefined || !Number.isFinite(value) || value < 1) {
+function readOptionNumber(
+  options: HaloTextAtlasOptions | null | undefined,
+  key: keyof HaloTextAtlasOptions,
+): number | undefined {
+  if (
+    options === null ||
+    options === undefined ||
+    (typeof options !== 'object' && typeof options !== 'function')
+  ) {
+    return undefined;
+  }
+  try {
+    const value = options[key];
+    return typeof value === 'number' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizePositiveInt(value: number | undefined, fallback: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
     return fallback;
   }
-  return Math.floor(value);
+  return Math.min(max, Math.floor(value));
 }
 
 function parseFontSizePx(font: string): number {
@@ -163,9 +185,17 @@ function computeAlignedDx(
   }
 }
 
-function buildEntryKey(params: HaloTextDrawParams): string {
-  const maxWidthToken = params.maxWidth === undefined ? '' : String(params.maxWidth);
-  return `${params.font}\0${params.fillColor}\0${params.strokeColor}\0${params.strokeWidth}\0${maxWidthToken}\0${params.textBaseline}\0${params.text}`;
+function buildEntryKey(
+  font: string,
+  fillColor: string,
+  strokeColor: string,
+  strokeWidth: number,
+  maxWidth: number | undefined,
+  textBaseline: CanvasTextBaseline,
+  text: string,
+): string {
+  const maxWidthToken = maxWidth === undefined ? '' : String(maxWidth);
+  return `${font}\0${fillColor}\0${strokeColor}\0${strokeWidth}\0${maxWidthToken}\0${textBaseline}\0${text}`;
 }
 
 /**
@@ -176,13 +206,20 @@ function buildEntryKey(params: HaloTextDrawParams): string {
 export function canUseRealCanvasHaloAtlas(
   ctx: CanvasRenderingContext2D | null | undefined,
 ): boolean {
-  if (ctx === null || ctx === undefined || typeof ctx.drawImage !== 'function') {
-    return false;
-  }
-  if (typeof HTMLCanvasElement !== 'function') {
+  if (
+    ctx === null ||
+    ctx === undefined ||
+    (typeof ctx !== 'object' && typeof ctx !== 'function')
+  ) {
     return false;
   }
   try {
+    if (typeof HTMLCanvasElement !== 'function') {
+      return false;
+    }
+    if (typeof ctx.drawImage !== 'function') {
+      return false;
+    }
     return ctx.canvas instanceof HTMLCanvasElement;
   } catch {
     return false;
@@ -208,11 +245,20 @@ export class HaloTextAtlas {
   private resets = 0;
 
   constructor(options?: HaloTextAtlasOptions) {
-    this.atlasWidth = sanitizePositiveInt(options?.width, DEFAULT_HALO_ATLAS_WIDTH);
-    this.atlasHeight = sanitizePositiveInt(options?.height, DEFAULT_HALO_ATLAS_HEIGHT);
+    this.atlasWidth = sanitizePositiveInt(
+      readOptionNumber(options, 'width'),
+      DEFAULT_HALO_ATLAS_WIDTH,
+      MAX_HALO_ATLAS_DIMENSION,
+    );
+    this.atlasHeight = sanitizePositiveInt(
+      readOptionNumber(options, 'height'),
+      DEFAULT_HALO_ATLAS_HEIGHT,
+      MAX_HALO_ATLAS_DIMENSION,
+    );
     this.maxEntriesLimit = sanitizePositiveInt(
-      options?.maxEntries,
+      readOptionNumber(options, 'maxEntries'),
       DEFAULT_HALO_ATLAS_MAX_ENTRIES,
+      MAX_HALO_ATLAS_ENTRIES,
     );
   }
 
@@ -242,11 +288,19 @@ export class HaloTextAtlas {
     if (
       targetCtx === null ||
       targetCtx === undefined ||
-      typeof targetCtx.drawImage !== 'function' ||
+      (typeof targetCtx !== 'object' && typeof targetCtx !== 'function') ||
       params === null ||
       params === undefined ||
-      typeof params !== 'object'
+      (typeof params !== 'object' && typeof params !== 'function')
     ) {
+      return false;
+    }
+
+    try {
+      if (typeof targetCtx.drawImage !== 'function') {
+        return false;
+      }
+    } catch {
       return false;
     }
 
@@ -254,52 +308,94 @@ export class HaloTextAtlas {
       return false;
     }
 
-    const {
-      text,
-      x,
-      y,
+    let rawText: unknown;
+    let rawX: unknown;
+    let rawY: unknown;
+    let rawFont: unknown;
+    let rawFillColor: unknown;
+    let rawStrokeColor: unknown;
+    let rawStrokeWidth: unknown;
+    let rawTextAlign: unknown;
+    let rawTextBaseline: unknown;
+    let rawMaxWidth: unknown;
+    try {
+      rawText = params.text;
+      rawX = params.x;
+      rawY = params.y;
+      rawFont = params.font;
+      rawFillColor = params.fillColor;
+      rawStrokeColor = params.strokeColor;
+      rawStrokeWidth = params.strokeWidth;
+      rawTextAlign = params.textAlign;
+      rawTextBaseline = params.textBaseline;
+      rawMaxWidth = params.maxWidth;
+    } catch {
+      return false;
+    }
+
+    if (
+      typeof rawText !== 'string' ||
+      rawText.length === 0 ||
+      rawText.length > MAX_HALO_TEXT_LENGTH ||
+      isBlankString(rawText)
+    ) {
+      return false;
+    }
+    if (
+      typeof rawX !== 'number' ||
+      typeof rawY !== 'number' ||
+      typeof rawStrokeWidth !== 'number' ||
+      !Number.isFinite(rawX) ||
+      !Number.isFinite(rawY) ||
+      !Number.isFinite(rawStrokeWidth) ||
+      rawStrokeWidth < 0
+    ) {
+      return false;
+    }
+    if (
+      rawMaxWidth !== undefined &&
+      (typeof rawMaxWidth !== 'number' || !Number.isFinite(rawMaxWidth) || rawMaxWidth <= 0)
+    ) {
+      return false;
+    }
+    if (
+      typeof rawFont !== 'string' ||
+      rawFont.length > MAX_HALO_STYLE_LENGTH ||
+      isBlankString(rawFont) ||
+      typeof rawFillColor !== 'string' ||
+      rawFillColor.length > MAX_HALO_STYLE_LENGTH ||
+      isBlankString(rawFillColor) ||
+      typeof rawStrokeColor !== 'string' ||
+      rawStrokeColor.length > MAX_HALO_STYLE_LENGTH ||
+      (rawStrokeWidth > 0 && isBlankString(rawStrokeColor)) ||
+      typeof rawTextAlign !== 'string' ||
+      !isValidTextAlign(rawTextAlign as CanvasTextAlign) ||
+      typeof rawTextBaseline !== 'string' ||
+      !isValidTextBaseline(rawTextBaseline as CanvasTextBaseline)
+    ) {
+      return false;
+    }
+
+    const text = rawText;
+    const x = rawX;
+    const y = rawY;
+    const font = rawFont;
+    const fillColor = rawFillColor;
+    const strokeColor = rawStrokeColor;
+    const strokeWidth = rawStrokeWidth;
+    const textAlign = rawTextAlign as CanvasTextAlign;
+    const textBaseline = rawTextBaseline as CanvasTextBaseline;
+    const maxWidth = rawMaxWidth;
+
+    const key = buildEntryKey(
       font,
       fillColor,
       strokeColor,
       strokeWidth,
-      textAlign,
-      textBaseline,
       maxWidth,
-    } = params;
-
-    if (
-      typeof text !== 'string' ||
-      text.length === 0 ||
-      text.length > MAX_HALO_TEXT_LENGTH ||
-      isBlankString(text)
-    ) {
-      return false;
-    }
-    if (
-      !Number.isFinite(x) ||
-      !Number.isFinite(y) ||
-      !Number.isFinite(strokeWidth) ||
-      strokeWidth < 0
-    ) {
-      return false;
-    }
-    if (maxWidth !== undefined && (!Number.isFinite(maxWidth) || maxWidth <= 0)) {
-      return false;
-    }
-    if (
-      typeof font !== 'string' ||
-      isBlankString(font) ||
-      typeof fillColor !== 'string' ||
-      isBlankString(fillColor) ||
-      typeof strokeColor !== 'string' ||
-      (strokeWidth > 0 && isBlankString(strokeColor)) ||
-      !isValidTextAlign(textAlign) ||
-      !isValidTextBaseline(textBaseline)
-    ) {
-      return false;
-    }
-
-    const key = buildEntryKey(params);
+      textBaseline,
+      text,
+    );
     const cached = this.entries.get(key);
     if (cached !== undefined && this.canvas !== null) {
       if (!this.blitEntry(targetCtx, this.canvas, cached, x, y, textAlign)) {
@@ -455,17 +551,28 @@ export class HaloTextAtlas {
     if (this.unavailable) {
       return null;
     }
-    if (
-      typeof document === 'undefined' ||
-      document === null ||
-      typeof document.createElement !== 'function'
-    ) {
+    let doc: Document;
+    let createElementFn: unknown;
+    try {
+      if (typeof document === 'undefined' || document === null) {
+        return null;
+      }
+      doc = document;
+      createElementFn = doc.createElement;
+    } catch {
+      return null;
+    }
+    if (typeof createElementFn !== 'function') {
       return null;
     }
 
     let canvas: HTMLCanvasElement;
     try {
-      canvas = document.createElement('canvas');
+      canvas = Reflect.apply(
+        createElementFn as (tagName: string) => HTMLCanvasElement,
+        doc,
+        ['canvas'],
+      );
     } catch {
       this.unavailable = true;
       return null;
@@ -518,21 +625,29 @@ export class HaloTextAtlas {
     textBaseline: CanvasTextBaseline,
     maxWidth: number | undefined,
   ): GlyphLayout | null {
-    let metrics: TextMetrics;
+    let rawWidth: unknown;
+    let rawAscent: unknown;
+    let rawDescent: unknown;
+    let rawBBoxLeft: unknown;
+    let rawBBoxRight: unknown;
     try {
       atlasCtx.font = font;
       atlasCtx.textAlign = 'left';
       atlasCtx.textBaseline = textBaseline;
-      metrics = atlasCtx.measureText(text);
+      const metrics = atlasCtx.measureText(text);
+      if (metrics === null || metrics === undefined) {
+        return null;
+      }
+      rawWidth = metrics.width;
+      rawAscent = metrics.actualBoundingBoxAscent;
+      rawDescent = metrics.actualBoundingBoxDescent;
+      rawBBoxLeft = metrics.actualBoundingBoxLeft;
+      rawBBoxRight = metrics.actualBoundingBoxRight;
     } catch {
       return null;
     }
 
-    if (metrics === null || metrics === undefined) {
-      return null;
-    }
-    const rawWidth = metrics.width;
-    if (!Number.isFinite(rawWidth) || rawWidth <= 0) {
+    if (typeof rawWidth !== 'number' || !Number.isFinite(rawWidth) || rawWidth <= 0) {
       return null;
     }
 
@@ -542,18 +657,15 @@ export class HaloTextAtlas {
     const halfStroke = Math.ceil(strokeWidth * 0.5);
     const pad = halfStroke + EXTRA_CELL_PAD;
 
-    const rawAscent = metrics.actualBoundingBoxAscent;
-    const rawDescent = metrics.actualBoundingBoxDescent;
-    const hasActualVertical =
+    let above: number;
+    let below: number;
+    if (
       typeof rawAscent === 'number' &&
       typeof rawDescent === 'number' &&
       Number.isFinite(rawAscent) &&
       Number.isFinite(rawDescent) &&
-      (rawAscent > 0 || rawDescent > 0);
-
-    let above: number;
-    let below: number;
-    if (hasActualVertical) {
+      (rawAscent > 0 || rawDescent > 0)
+    ) {
       above = Math.max(0, Math.ceil(rawAscent));
       below = Math.max(0, Math.ceil(rawDescent));
     } else {
@@ -581,14 +693,12 @@ export class HaloTextAtlas {
       }
     }
 
-    const rawBBoxLeft = metrics.actualBoundingBoxLeft;
     const scaledBBoxLeft =
       typeof rawBBoxLeft === 'number' && Number.isFinite(rawBBoxLeft) && rawBBoxLeft > 0
         ? rawBBoxLeft * scaleX
         : 0;
     const anchorOffsetX = Math.max(pad, Math.ceil(scaledBBoxLeft) + halfStroke + EXTRA_CELL_PAD);
 
-    const rawBBoxRight = metrics.actualBoundingBoxRight;
     const scaledBBoxRight =
       typeof rawBBoxRight === 'number' && Number.isFinite(rawBBoxRight) && rawBBoxRight > 0
         ? rawBBoxRight * scaleX
