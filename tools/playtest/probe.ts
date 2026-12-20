@@ -226,6 +226,7 @@ export interface DomSnapshot {
   readonly relicIds: readonly string[];
   readonly codexPactedCount: number | null;
   readonly minimapHidden: boolean;
+  readonly minimapHearthLegendVisible?: boolean;
   readonly floorTelemetryVisible?: boolean;
   readonly floorTelemetryVaultCount?: number;
   readonly floorTelemetryTrapCount?: number;
@@ -2556,6 +2557,19 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
     const minimapPanel = document.querySelector('.nc-minimap-panel');
     const minimapHidden = minimapPanel ? Boolean(minimapPanel.hidden) : true;
+    const minimapHearthLegendEl =
+      minimapPanel && typeof minimapPanel.querySelector === 'function'
+        ? minimapPanel.querySelector('.nc-minimap-legend .nc-legend-item[data-legend-marker="hearth"]')
+        : document.querySelector('.nc-minimap-legend .nc-legend-item[data-legend-marker="hearth"]');
+    const minimapHearthLegendVisible = Boolean(
+      !minimapHidden &&
+        minimapHearthLegendEl &&
+        !minimapHearthLegendEl.hidden &&
+        !(
+          typeof minimapHearthLegendEl.closest === 'function' &&
+          minimapHearthLegendEl.closest('[hidden]')
+        ),
+    );
     const floorTelemetryEl = document.querySelector('.nc-floor-telemetry');
     const floorTelemetryVisible = Boolean(
       floorTelemetryEl &&
@@ -2828,6 +2842,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       relicIds,
       codexPactedCount,
       minimapHidden,
+      minimapHearthLegendVisible,
       floorTelemetryVisible,
       floorTelemetryVaultCount,
       floorTelemetryTrapCount,
