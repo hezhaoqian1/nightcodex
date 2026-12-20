@@ -1270,13 +1270,52 @@ export function mountShrineOfferModal(
   skipBtn.addEventListener('click', onSkipClick);
   container.appendChild(backdrop);
 
+  function isSafeShrineRecord(val: unknown): val is Record<string, unknown> {
+    if (val == null || typeof val !== 'object') {
+      return false;
+    }
+    try {
+      return !Array.isArray(val);
+    } catch {
+      return false;
+    }
+  }
+
+  function isSafeShrineArray(val: unknown): val is readonly unknown[] {
+    if (val == null || typeof val !== 'object') {
+      return false;
+    }
+    try {
+      return Array.isArray(val);
+    } catch {
+      return false;
+    }
+  }
+
+  function safeShrineHasIndex(arr: readonly unknown[], idx: number): boolean {
+    try {
+      return Object.prototype.hasOwnProperty.call(arr, idx);
+    } catch {
+      return false;
+    }
+  }
+
+  function safeShrineProp<T>(obj: unknown, key: string, fallback: T): T {
+    try {
+      return (obj as Record<string, unknown>)[key] as T;
+    } catch {
+      return fallback;
+    }
+  }
+
   function update(offer: ShrineOfferView | null): void {
     if (destroyed) {
       return;
     }
     const wasOpen = openState;
-    const maybeOptions = offer != null ? offer.options : null;
-    const rawOptions = Array.isArray(maybeOptions) ? maybeOptions : null;
+    const safeOffer = isSafeShrineRecord(offer) ? offer : null;
+    const maybeOptions = safeOffer !== null ? safeShrineProp<unknown>(safeOffer, 'options', null) : null;
+    const rawOptions = isSafeShrineArray(maybeOptions) ? maybeOptions : null;
     const rawLimit = rawOptions !== null ? safeBoundedLength(rawOptions, 3) : 0;
     const validOptions: Array<{
       readonly optionIndex: number;
@@ -1284,12 +1323,15 @@ export function mountShrineOfferModal(
     }> = [];
     if (rawOptions !== null) {
       for (let i = 0; i < rawLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(rawOptions, i)) {
+        if (!safeShrineHasIndex(rawOptions, i)) {
           continue;
         }
-        const opt = rawOptions[i];
-        if (opt !== undefined && opt !== null && typeof opt === 'object') {
-          validOptions.push({ optionIndex: i, relic: opt });
+        const opt = safeShrineProp<unknown>(rawOptions, String(i), null);
+        if (isSafeShrineRecord(opt)) {
+          validOptions.push({
+            optionIndex: i,
+            relic: opt as unknown as NonNullable<ShrineOfferView['options'][number]>,
+          });
         }
       }
     }
@@ -1338,13 +1380,12 @@ export function mountShrineOfferModal(
       return;
     }
 
-    const rawSource =
-      (offer as { readonly source?: 'shrine' | 'elite' | 'boss' }).source ?? 'shrine';
+    const rawSource = safeShrineProp<unknown>(safeOffer, 'source', 'shrine') ?? 'shrine';
     const source: ShrineOfferSource =
       rawSource === 'elite' || rawSource === 'boss' ? rawSource : 'shrine';
 
     const validCount = validOptions.length;
-    const rawShrineId = offer.shrineId;
+    const rawShrineId = safeShrineProp<unknown>(safeOffer, 'shrineId', '');
     const safeShrineId = typeof rawShrineId === 'string' ? rawShrineId : '';
     let signature = `${safeShrineId}${SIG_FIELD}${source}${SIG_RECORD}${validCount}`;
     try {
@@ -1391,20 +1432,23 @@ export function mountShrineOfferModal(
       }
 
       const rawPreviews = opt.synergyPreviews;
-      const previewsArr = Array.isArray(rawPreviews) ? rawPreviews : null;
+      const previewsArr = isSafeShrineArray(rawPreviews) ? rawPreviews : null;
       const previewLimit =
         previewsArr !== null ? safeBoundedLength(previewsArr, MAX_SHRINE_SYNERGY_PREVIEWS) : 0;
       signature += `${SIG_FIELD}${previewLimit}`;
       let pCount = 0;
       if (previewsArr !== null) {
         for (let j = 0; j < previewLimit; j += 1) {
-          if (!Object.prototype.hasOwnProperty.call(previewsArr, j)) {
+          if (!safeShrineHasIndex(previewsArr, j)) {
             continue;
           }
-          const preview = previewsArr[j];
-          if (preview === undefined || preview === null || typeof preview !== 'object') {
+          const rawPreview = safeShrineProp<unknown>(previewsArr, String(j), null);
+          if (!isSafeShrineRecord(rawPreview)) {
             continue;
           }
+          const preview = rawPreview as unknown as NonNullable<
+            NonNullable<ShrineOfferView['options'][number]['synergyPreviews']>[number]
+          >;
           const rawSigTag = preview.tag;
           const sigTag = typeof rawSigTag === 'string' ? rawSigTag : '';
           const rawSigTagLabel = preview.tagLabel;

@@ -265,9 +265,281 @@ function tryReadProp(target: unknown, key: string): SafeReadResult {
 }
 
 const MAX_THEME_GRID_CELLS = 1_000_000;
+const MAX_THEME_ROOM_TILE_SCANS = 2_000_000;
+const STELE_ALERT_MANHATTAN_STAMP_UNIQUE_LIMIT = 4_096;
+const MAX_PASS2_LOCAL_ALERT_BFS_CALLS = 2_048;
+const MAX_PATROL_ANCHOR_CANDIDATES = 32;
+const MAX_PATROL_PHASE1_TILE_WORK = 800_000;
+const MAX_PATROL_PHASE2_PRIMARY_TILE_WORK = 400_000;
+const MAX_PATROL_PHASE2_SECONDARY_TILE_WORK = 600_000;
 const MAX_SNAPSHOT_ARRAY_LEN = 65_536;
 const MAX_ACTIVE_THEME_LIGHT_SOURCES = 64;
 const MAX_THEME_LIGHT_RADIUS = 32;
+
+interface GridBox {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+interface RoomTileScanBudget {
+  remaining: number;
+}
+
+function createRoomTileScanBudget(totalTiles: number): RoomTileScanBudget {
+  return {
+    remaining: Math.min(
+      MAX_THEME_ROOM_TILE_SCANS,
+      Math.max(totalTiles * 2, 65_536),
+    ),
+  };
+}
+
+function buildEncounterAdjMask(
+  width: number,
+  height: number,
+  positions: readonly Point[],
+): Uint8Array | null {
+  if (positions.length === 0) {
+    return null;
+  }
+  const mask = new Uint8Array(width * height);
+  for (let i = 0; i < positions.length; i++) {
+    const ep = positions[i];
+    if (ep === undefined) {
+      continue;
+    }
+    const x = ep.x + 0;
+    const y = ep.y + 0;
+    if (x < 0 || x >= width || y < 0 || y >= height) {
+      continue;
+    }
+    const idx = y * width + x;
+    mask[idx] = 1;
+    if (x > 0) {
+      mask[idx - 1] = 1;
+    }
+    if (x + 1 < width) {
+      mask[idx + 1] = 1;
+    }
+    if (y > 0) {
+      mask[idx - width] = 1;
+    }
+    if (y + 1 < height) {
+      mask[idx + width] = 1;
+    }
+  }
+  return mask;
+}
+
+function createRoomSpecialPoiMatcher(
+  width: number,
+  height: number,
+  roomCount: number,
+  poiLists: readonly (readonly SafePoiSnapshotItem[])[],
+): (minX: number, maxX: number, minY: number, maxY: number) => boolean {
+  const points: Point[] = [];
+  for (let l = 0; l < poiLists.length; l++) {
+    const list = poiLists[l];
+    if (list === undefined) {
+      continue;
+    }
+    for (let i = 0; i < list.length; i++) {
+      const pt = list[i]?.pos;
+      if (
+        pt !== null &&
+        pt !== undefined &&
+        isPointInBounds(width, height, pt)
+      ) {
+        points.push(pt);
+      }
+    }
+  }
+  if (points.length === 0) {
+    return () => false;
+  }
+  const total = width * height;
+  if (points.length * roomCount <= total) {
+    return (minX: number, maxX: number, minY: number, maxY: number): boolean => {
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        if (
+          pt !== undefined &&
+          pt.x >= minX &&
+          pt.x <= maxX &&
+          pt.y >= minY &&
+          pt.y <= maxY
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+  }
+  const stride = width + 1;
+  const prefix = new Int32Array(stride * (height + 1));
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (pt !== undefined) {
+      prefix[(pt.y + 1) * stride + (pt.x + 1)] = 1;
+    }
+  }
+  for (let y = 1; y <= height; y++) {
+    const rowOff = y * stride;
+    const prevRowOff = (y - 1) * stride;
+    let rowSum = 0;
+    for (let x = 1; x <= width; x++) {
+      rowSum += prefix[rowOff + x] ?? 0;
+      prefix[rowOff + x] = rowSum + (prefix[prevRowOff + x] ?? 0);
+    }
+  }
+  return (minX: number, maxX: number, minY: number, maxY: number): boolean => {
+    const cMinX = minX < 0 ? 0 : minX;
+    const cMaxX = maxX >= width ? width - 1 : maxX;
+    const cMinY = minY < 0 ? 0 : minY;
+    const cMaxY = maxY >= height ? height - 1 : maxY;
+    if (cMinX > cMaxX || cMinY > cMaxY) {
+      return false;
+    }
+    const y0 = cMinY * stride;
+    const y1 = (cMaxY + 1) * stride;
+    const x0 = cMinX;
+    const x1 = cMaxX + 1;
+    const sum =
+      (prefix[y1 + x1] ?? 0) -
+      (prefix[y0 + x1] ?? 0) -
+      (prefix[y1 + x0] ?? 0) +
+      (prefix[y0 + x0] ?? 0);
+    return sum > 0;
+  };
+}
+
+function fillBoxesIntoMask(
+  width: number,
+  height: number,
+  boxes: readonly GridBox[],
+  mask: Uint8Array,
+): boolean {
+  if (boxes.length === 0) {
+    return false;
+  }
+  const total = width * height;
+  let totalArea = 0;
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (b !== undefined) {
+      totalArea += (b.maxX - b.minX + 1) * (b.maxY - b.minY + 1);
+    }
+  }
+  if (totalArea <= total) {
+    let anyMarked = false;
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      if (b === undefined) {
+        continue;
+      }
+      for (let y = b.minY; y <= b.maxY; y++) {
+        const rowOff = y * width;
+        for (let x = b.minX; x <= b.maxX; x++) {
+          mask[rowOff + x] = 1;
+          anyMarked = true;
+        }
+      }
+    }
+    return anyMarked;
+  }
+
+  const stride = width + 1;
+  const diff = new Int32Array(stride * (height + 1));
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (b === undefined) {
+      continue;
+    }
+    const y0 = b.minY * stride;
+    const y1 = (b.maxY + 1) * stride;
+    const x0 = b.minX;
+    const x1 = b.maxX + 1;
+    diff[y0 + x0] = (diff[y0 + x0] ?? 0) + 1;
+    diff[y0 + x1] = (diff[y0 + x1] ?? 0) - 1;
+    diff[y1 + x0] = (diff[y1 + x0] ?? 0) - 1;
+    diff[y1 + x1] = (diff[y1 + x1] ?? 0) + 1;
+  }
+  let anyMarked = false;
+  for (let y = 0; y < height; y++) {
+    const dRow = y * stride;
+    const dPrevRow = (y - 1) * stride;
+    const mRow = y * width;
+    let rowRunning = 0;
+    for (let x = 0; x < width; x++) {
+      rowRunning += diff[dRow + x] ?? 0;
+      const cellVal =
+        y > 0 ? rowRunning + (diff[dPrevRow + x] ?? 0) : rowRunning;
+      diff[dRow + x] = cellVal;
+      if (cellVal > 0) {
+        mask[mRow + x] = 1;
+        anyMarked = true;
+      }
+    }
+  }
+  return anyMarked;
+}
+
+function buildChebyshevDilationMask(
+  width: number,
+  height: number,
+  sourceMask: Uint8Array,
+  radius: number,
+): Uint8Array {
+  const total = width * height;
+  const horiz = new Uint8Array(total);
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * width;
+    let last = -radius - 1;
+    for (let x = 0; x < width; x++) {
+      if (sourceMask[rowOff + x] === 1) {
+        last = x;
+      }
+      if (x - last <= radius) {
+        horiz[rowOff + x] = 1;
+      }
+    }
+    last = width + radius;
+    for (let x = width - 1; x >= 0; x--) {
+      if (sourceMask[rowOff + x] === 1) {
+        last = x;
+      }
+      if (last - x <= radius) {
+        horiz[rowOff + x] = 1;
+      }
+    }
+  }
+  const dilated = new Uint8Array(total);
+  for (let x = 0; x < width; x++) {
+    let last = -radius - 1;
+    for (let y = 0; y < height; y++) {
+      const idx = y * width + x;
+      if (horiz[idx] === 1) {
+        last = y;
+      }
+      if (y - last <= radius) {
+        dilated[idx] = 1;
+      }
+    }
+    last = height + radius;
+    for (let y = height - 1; y >= 0; y--) {
+      const idx = y * width + x;
+      if (horiz[idx] === 1) {
+        last = y;
+      }
+      if (last - y <= radius) {
+        dilated[idx] = 1;
+      }
+    }
+  }
+  return dilated;
+}
 
 const STELE_BRAZIER_PRESNAP_KEYS: Readonly<Record<string, true>> = Object.freeze({
   id: true,
@@ -631,11 +903,29 @@ function snapshotGridTiles(
   const total = grid.width * grid.height;
   const rawTiles = grid.rawTiles;
   const snap = new Array<TileKind>(total);
-  for (let i = 0; i < total; i++) {
-    snap[i] =
-      i === presnapIdx && presnapTile !== undefined
-        ? presnapTile
-        : readSafeTileAtIndex(rawTiles, i);
+  const copyRange = (start: number, end: number): void => {
+    let i = start;
+    while (i < end) {
+      try {
+        for (; i < end; i++) {
+          const raw: unknown = rawTiles[i];
+          snap[i] =
+            raw === 'floor' || raw === 'corridor' || raw === 'stairs_down'
+              ? raw
+              : 'wall';
+        }
+      } catch {
+        snap[i] = 'wall';
+        i += 1;
+      }
+    }
+  };
+  if (presnapIdx >= 0 && presnapIdx < total && presnapTile !== undefined) {
+    copyRange(0, presnapIdx);
+    snap[presnapIdx] = presnapTile;
+    copyRange(presnapIdx + 1, total);
+  } else {
+    copyRange(0, total);
   }
   return {
     width: grid.width,
@@ -1369,10 +1659,172 @@ const SPAWN_AVOID_PATROL_TILE_COST = 17;
 const MIN_LANTERN2_UNIQUE_TILES = 4;
 const MIN_SINGLE_COMPONENT_PATROL_STEPS = 4;
 
+interface PatrolSearchBudget {
+  remainingTileWork: number;
+}
+
+function createPatrolSearchBudget(
+  totalTiles: number,
+  baseLimit: number,
+  minMultiplier = 1,
+): PatrolSearchBudget {
+  return {
+    remainingTileWork: Math.max(totalTiles * minMultiplier, baseLimit),
+  };
+}
+
+function tryConsumePatrolSearchBudget(
+  budget: PatrolSearchBudget | undefined,
+  workUnits: number,
+): boolean {
+  if (budget === undefined) {
+    return true;
+  }
+  if (budget.remainingTileWork < workUnits) {
+    return false;
+  }
+  budget.remainingTileWork -= workUnits;
+  return true;
+}
+
+function strideSortedIndices(
+  sorted: readonly number[],
+  maxCount: number,
+): readonly number[] {
+  const len = sorted.length;
+  if (maxCount <= 0) {
+    return [];
+  }
+  if (len <= maxCount) {
+    return sorted;
+  }
+  if (maxCount === 1) {
+    const first = sorted[0];
+    return first !== undefined ? [first] : [];
+  }
+  const out: number[] = [];
+  for (let k = 0; k < maxCount; k++) {
+    const idx = Math.floor((k * (len - 1)) / (maxCount - 1));
+    const val = sorted[idx];
+    if (val !== undefined) {
+      out.push(val);
+    }
+  }
+  return out;
+}
+
+function strideStartOrdinals(
+  totalCount: number,
+  maxCount: number,
+): readonly number[] {
+  if (totalCount <= 0 || maxCount <= 0) {
+    return [];
+  }
+  if (totalCount <= maxCount) {
+    const all: number[] = [];
+    for (let i = 0; i < totalCount; i++) {
+      all.push(i);
+    }
+    return all;
+  }
+  if (maxCount === 1) {
+    return [0];
+  }
+  const out: number[] = [];
+  for (let k = 0; k < maxCount; k++) {
+    out.push(Math.floor((k * (totalCount - 1)) / (maxCount - 1)));
+  }
+  return out;
+}
+
+function prepareBoundedAnchorCandidates(
+  anchorIndices: readonly number[],
+  excludedIndices: ReadonlySet<number>,
+  blockedMask: Uint8Array | undefined,
+  totalTiles: number,
+  maxCandidates: number = MAX_PATROL_ANCHOR_CANDIDATES,
+): readonly number[] {
+  const unique: number[] = [];
+  if (anchorIndices.length <= 64) {
+    for (let i = 0; i < anchorIndices.length; i++) {
+      const idx = anchorIndices[i];
+      if (
+        idx === undefined ||
+        idx < 0 ||
+        idx >= totalTiles ||
+        excludedIndices.has(idx) ||
+        (blockedMask !== undefined && blockedMask[idx] === 1)
+      ) {
+        continue;
+      }
+      let dup = false;
+      for (let j = 0; j < unique.length; j++) {
+        if (unique[j] === idx) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        unique.push(idx);
+      }
+    }
+  } else {
+    const seen = new Uint8Array(totalTiles);
+    for (let i = 0; i < anchorIndices.length; i++) {
+      const idx = anchorIndices[i];
+      if (
+        idx === undefined ||
+        idx < 0 ||
+        idx >= totalTiles ||
+        seen[idx] === 1 ||
+        excludedIndices.has(idx) ||
+        (blockedMask !== undefined && blockedMask[idx] === 1)
+      ) {
+        continue;
+      }
+      seen[idx] = 1;
+      unique.push(idx);
+    }
+  }
+  unique.sort((a, b) => a - b);
+  return strideSortedIndices(unique, maxCandidates);
+}
+
 interface WeightedSearchTree {
   readonly dist: Int32Array;
   readonly steps: Int32Array;
   readonly parent: Int32Array;
+  readonly penaltyTileCost: number;
+  readonly startPenalty: number;
+  readonly hasTarget: Uint8Array | null;
+}
+
+function computeWeightedPathMaskHits(
+  weighted: WeightedSearchTree,
+  goalIdx: number,
+): number {
+  const d = weighted.steps[goalIdx] ?? -1;
+  const wDist = weighted.dist[goalIdx] ?? -1;
+  const extraPerPenalty =
+    weighted.penaltyTileCost - UNOCCUPIED_PATROL_TILE_COST;
+  if (d < 0 || wDist < d || extraPerPenalty <= 0) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  return weighted.startPenalty + (wDist - d) / extraPerPenalty;
+}
+
+function computeWeightedPathUniqueCount(
+  weighted: WeightedSearchTree,
+  goalIdx: number,
+): number {
+  const d = weighted.steps[goalIdx] ?? -1;
+  const wDist = weighted.dist[goalIdx] ?? -1;
+  const extraPerPenalty =
+    weighted.penaltyTileCost - UNOCCUPIED_PATROL_TILE_COST;
+  if (d < 0 || wDist < d || extraPerPenalty <= 0) {
+    return 0;
+  }
+  return d + 1 - (weighted.startPenalty + (wDist - d) / extraPerPenalty);
 }
 
 function runWalkableWeightedSearch(
@@ -1381,29 +1833,54 @@ function runWalkableWeightedSearch(
   penaltyTiles: Uint8Array,
   blockedMask?: Uint8Array,
   penaltyTileCost: number = OCCUPIED_PATROL_TILE_COST,
+  trackTargetIdx = -1,
 ): WeightedSearchTree {
-  const { width, height, tiles } = grid;
+  const { width, height, tiles, tilesSnapshotted } = grid;
   const total = width * height;
   const dist = new Int32Array(total).fill(-1);
   const steps = new Int32Array(total).fill(-1);
   const parent = new Int32Array(total).fill(-1);
+  const trackValid =
+    trackTargetIdx >= 0 &&
+    trackTargetIdx < total &&
+    (blockedMask === undefined || blockedMask[trackTargetIdx] !== 1);
+  const hasTarget = trackValid ? new Uint8Array(total) : null;
 
   if (startIdx < 0 || startIdx >= total) {
-    return { dist, steps, parent };
+    return {
+      dist,
+      steps,
+      parent,
+      penaltyTileCost,
+      startPenalty: 0,
+      hasTarget,
+    };
   }
-  const startTile = readSafeTileAtIndex(tiles, startIdx);
-  if (isWallOrMissingTile(startTile)) {
-    return { dist, steps, parent };
-  }
-  if (blockedMask !== undefined && blockedMask[startIdx] === 1) {
-    return { dist, steps, parent };
+  const isStartBlocked =
+    (blockedMask !== undefined && blockedMask[startIdx] === 1) ||
+    (tilesSnapshotted
+      ? tiles[startIdx] === 'wall'
+      : isWallOrMissingTile(readSafeTileAtIndex(tiles, startIdx)));
+  if (isStartBlocked) {
+    return {
+      dist,
+      steps,
+      parent,
+      penaltyTileCost,
+      startPenalty: 0,
+      hasTarget,
+    };
   }
 
+  const startPenalty = penaltyTiles[startIdx] === 1 ? 1 : 0;
   dist[startIdx] = 0;
   steps[startIdx] = 0;
+  if (hasTarget !== null && startIdx === trackTargetIdx) {
+    hasTarget[startIdx] = 1;
+  }
 
   // Dial's algorithm with exact integer weights {1, penaltyTileCost} over cyclic buckets:
-  // deterministic cardinal expansion, O(V + E), zero floating-point math.
+  // deterministic cardinal expansion (N, E, S, W), O(V + E), zero floating-point math.
   const bucketCount = Math.max(2, penaltyTileCost + 1);
   const buckets: number[][] = [];
   const heads: number[] = [];
@@ -1417,6 +1894,157 @@ function runWalkableWeightedSearch(
   }
   let remaining = 1;
   let curDist = 0;
+
+  if (tilesSnapshotted) {
+    while (remaining > 0) {
+      const bucketIdx = curDist % bucketCount;
+      const bucket = buckets[bucketIdx];
+      const head = heads[bucketIdx] ?? 0;
+      if (bucket === undefined || head >= bucket.length) {
+        if (bucket !== undefined && bucket.length > 0) {
+          bucket.length = 0;
+          heads[bucketIdx] = 0;
+        }
+        curDist += 1;
+        continue;
+      }
+
+      const cur = bucket[head];
+      heads[bucketIdx] = head + 1;
+      remaining -= 1;
+      if (cur === undefined || (dist[cur] ?? -1) !== curDist) {
+        continue;
+      }
+
+      const cy = (cur / width) | 0;
+      const cx = cur - cy * width;
+      const nextSteps = (steps[cur] ?? 0) + 1;
+      const curHasTarget = hasTarget !== null && hasTarget[cur] === 1;
+
+      // Exact CARDINAL_DIRS order: North, East, South, West
+      if (cy > 0) {
+        const nextIdx = cur - width;
+        if (
+          (blockedMask === undefined || blockedMask[nextIdx] !== 1) &&
+          tiles[nextIdx] !== 'wall'
+        ) {
+          const nextDist =
+            curDist +
+            (penaltyTiles[nextIdx] === 1
+              ? penaltyTileCost
+              : UNOCCUPIED_PATROL_TILE_COST);
+          const prevDist = dist[nextIdx] ?? -1;
+          if (prevDist === -1 || nextDist < prevDist) {
+            dist[nextIdx] = nextDist;
+            steps[nextIdx] = nextSteps;
+            parent[nextIdx] = cur;
+            if (hasTarget !== null) {
+              hasTarget[nextIdx] =
+                curHasTarget || nextIdx === trackTargetIdx ? 1 : 0;
+            }
+            const targetBucket = buckets[nextDist % bucketCount];
+            if (targetBucket !== undefined) {
+              targetBucket.push(nextIdx);
+              remaining += 1;
+            }
+          }
+        }
+      }
+      if (cx + 1 < width) {
+        const nextIdx = cur + 1;
+        if (
+          (blockedMask === undefined || blockedMask[nextIdx] !== 1) &&
+          tiles[nextIdx] !== 'wall'
+        ) {
+          const nextDist =
+            curDist +
+            (penaltyTiles[nextIdx] === 1
+              ? penaltyTileCost
+              : UNOCCUPIED_PATROL_TILE_COST);
+          const prevDist = dist[nextIdx] ?? -1;
+          if (prevDist === -1 || nextDist < prevDist) {
+            dist[nextIdx] = nextDist;
+            steps[nextIdx] = nextSteps;
+            parent[nextIdx] = cur;
+            if (hasTarget !== null) {
+              hasTarget[nextIdx] =
+                curHasTarget || nextIdx === trackTargetIdx ? 1 : 0;
+            }
+            const targetBucket = buckets[nextDist % bucketCount];
+            if (targetBucket !== undefined) {
+              targetBucket.push(nextIdx);
+              remaining += 1;
+            }
+          }
+        }
+      }
+      if (cy + 1 < height) {
+        const nextIdx = cur + width;
+        if (
+          (blockedMask === undefined || blockedMask[nextIdx] !== 1) &&
+          tiles[nextIdx] !== 'wall'
+        ) {
+          const nextDist =
+            curDist +
+            (penaltyTiles[nextIdx] === 1
+              ? penaltyTileCost
+              : UNOCCUPIED_PATROL_TILE_COST);
+          const prevDist = dist[nextIdx] ?? -1;
+          if (prevDist === -1 || nextDist < prevDist) {
+            dist[nextIdx] = nextDist;
+            steps[nextIdx] = nextSteps;
+            parent[nextIdx] = cur;
+            if (hasTarget !== null) {
+              hasTarget[nextIdx] =
+                curHasTarget || nextIdx === trackTargetIdx ? 1 : 0;
+            }
+            const targetBucket = buckets[nextDist % bucketCount];
+            if (targetBucket !== undefined) {
+              targetBucket.push(nextIdx);
+              remaining += 1;
+            }
+          }
+        }
+      }
+      if (cx > 0) {
+        const nextIdx = cur - 1;
+        if (
+          (blockedMask === undefined || blockedMask[nextIdx] !== 1) &&
+          tiles[nextIdx] !== 'wall'
+        ) {
+          const nextDist =
+            curDist +
+            (penaltyTiles[nextIdx] === 1
+              ? penaltyTileCost
+              : UNOCCUPIED_PATROL_TILE_COST);
+          const prevDist = dist[nextIdx] ?? -1;
+          if (prevDist === -1 || nextDist < prevDist) {
+            dist[nextIdx] = nextDist;
+            steps[nextIdx] = nextSteps;
+            parent[nextIdx] = cur;
+            if (hasTarget !== null) {
+              hasTarget[nextIdx] =
+                curHasTarget || nextIdx === trackTargetIdx ? 1 : 0;
+            }
+            const targetBucket = buckets[nextDist % bucketCount];
+            if (targetBucket !== undefined) {
+              targetBucket.push(nextIdx);
+              remaining += 1;
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      dist,
+      steps,
+      parent,
+      penaltyTileCost,
+      startPenalty,
+      hasTarget,
+    };
+  }
 
   while (remaining > 0) {
     const bucketIdx = curDist % bucketCount;
@@ -1444,6 +2072,7 @@ function runWalkableWeightedSearch(
     const cx = cur % width;
     const cy = (cur - cx) / width;
     const curSteps = steps[cur] ?? 0;
+    const curHasTarget = hasTarget !== null && hasTarget[cur] === 1;
 
     for (const [dx, dy] of CARDINAL_DIRS) {
       const nx = cx + dx;
@@ -1469,6 +2098,10 @@ function runWalkableWeightedSearch(
         dist[nextIdx] = nextDist;
         steps[nextIdx] = curSteps + 1;
         parent[nextIdx] = cur;
+        if (hasTarget !== null) {
+          hasTarget[nextIdx] =
+            curHasTarget || nextIdx === trackTargetIdx ? 1 : 0;
+        }
         const targetBucket = buckets[nextDist % bucketCount];
         if (targetBucket !== undefined) {
           targetBucket.push(nextIdx);
@@ -1478,7 +2111,138 @@ function runWalkableWeightedSearch(
     }
   }
 
-  return { dist, steps, parent };
+  return {
+    dist,
+    steps,
+    parent,
+    penaltyTileCost,
+    startPenalty,
+    hasTarget,
+  };
+}
+
+function runWalkableDistBfs(
+  grid: ValidGridSnapshot,
+  startIdx: number,
+  blockedMask?: Uint8Array,
+): Int32Array {
+  const { width, height, tiles, tilesSnapshotted } = grid;
+  const total = width * height;
+  const dist = new Int32Array(total).fill(-1);
+
+  if (startIdx < 0 || startIdx >= total) {
+    return dist;
+  }
+  const isStartBlocked =
+    (blockedMask !== undefined && blockedMask[startIdx] === 1) ||
+    (tilesSnapshotted
+      ? tiles[startIdx] === 'wall'
+      : isWallOrMissingTile(readSafeTileAtIndex(tiles, startIdx)));
+  if (isStartBlocked) {
+    return dist;
+  }
+
+  dist[startIdx] = 0;
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  queue[tail++] = startIdx;
+
+  if (tilesSnapshotted) {
+    if (blockedMask === undefined) {
+      while (head < tail) {
+        const cur = queue[head++] ?? 0;
+        const cy = (cur / width) | 0;
+        const cx = cur - cy * width;
+        const nextDist = (dist[cur] ?? 0) + 1;
+
+        if (cy > 0) {
+          const nIdx = cur - width;
+          if (dist[nIdx] === -1 && tiles[nIdx] !== 'wall') {
+            dist[nIdx] = nextDist;
+            queue[tail++] = nIdx;
+          }
+        }
+        if (cx + 1 < width) {
+          const nIdx = cur + 1;
+          if (dist[nIdx] === -1 && tiles[nIdx] !== 'wall') {
+            dist[nIdx] = nextDist;
+            queue[tail++] = nIdx;
+          }
+        }
+        if (cy + 1 < height) {
+          const nIdx = cur + width;
+          if (dist[nIdx] === -1 && tiles[nIdx] !== 'wall') {
+            dist[nIdx] = nextDist;
+            queue[tail++] = nIdx;
+          }
+        }
+        if (cx > 0) {
+          const nIdx = cur - 1;
+          if (dist[nIdx] === -1 && tiles[nIdx] !== 'wall') {
+            dist[nIdx] = nextDist;
+            queue[tail++] = nIdx;
+          }
+        }
+      }
+      return dist;
+    }
+
+    while (head < tail) {
+      const cur = queue[head++] ?? 0;
+      const cy = (cur / width) | 0;
+      const cx = cur - cy * width;
+      const nextDist = (dist[cur] ?? 0) + 1;
+
+      if (cy > 0) {
+        const nIdx = cur - width;
+        if (
+          dist[nIdx] === -1 &&
+          blockedMask[nIdx] !== 1 &&
+          tiles[nIdx] !== 'wall'
+        ) {
+          dist[nIdx] = nextDist;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (cx + 1 < width) {
+        const nIdx = cur + 1;
+        if (
+          dist[nIdx] === -1 &&
+          blockedMask[nIdx] !== 1 &&
+          tiles[nIdx] !== 'wall'
+        ) {
+          dist[nIdx] = nextDist;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (cy + 1 < height) {
+        const nIdx = cur + width;
+        if (
+          dist[nIdx] === -1 &&
+          blockedMask[nIdx] !== 1 &&
+          tiles[nIdx] !== 'wall'
+        ) {
+          dist[nIdx] = nextDist;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (cx > 0) {
+        const nIdx = cur - 1;
+        if (
+          dist[nIdx] === -1 &&
+          blockedMask[nIdx] !== 1 &&
+          tiles[nIdx] !== 'wall'
+        ) {
+          dist[nIdx] = nextDist;
+          queue[tail++] = nIdx;
+        }
+      }
+    }
+    return dist;
+  }
+
+  return runWalkableBfs(grid, startIdx, blockedMask).dist;
 }
 
 function runWalkableBfs(
@@ -1486,7 +2250,7 @@ function runWalkableBfs(
   startIdx: number,
   blockedMask?: Uint8Array,
 ): BfsTree {
-  const { width, height, tiles } = grid;
+  const { width, height, tiles, tilesSnapshotted } = grid;
   const total = width * height;
   const dist = new Int32Array(total).fill(-1);
   const parent = new Int32Array(total).fill(-1);
@@ -1494,47 +2258,167 @@ function runWalkableBfs(
   if (startIdx < 0 || startIdx >= total) {
     return { dist, parent };
   }
-  const startTile = readSafeTileAtIndex(tiles, startIdx);
-  if (isWallOrMissingTile(startTile)) {
-    return { dist, parent };
-  }
-  if (blockedMask !== undefined && blockedMask[startIdx] === 1) {
+  const isBlockedWalk = (idx: number): boolean => {
+    if (blockedMask !== undefined && blockedMask[idx] === 1) {
+      return true;
+    }
+    const tile = tilesSnapshotted
+      ? tiles[idx]
+      : readSafeTileAtIndex(tiles, idx);
+    return tile === 'wall' || tile === undefined;
+  };
+  if (isBlockedWalk(startIdx)) {
     return { dist, parent };
   }
 
   dist[startIdx] = 0;
-  const queue: number[] = [startIdx];
+  const queue = new Int32Array(total);
   let head = 0;
+  let tail = 0;
+  queue[tail++] = startIdx;
 
-  while (head < queue.length) {
-    const cur = queue[head++];
-    if (cur === undefined) {
-      break;
+  if (tilesSnapshotted) {
+    if (blockedMask === undefined) {
+      while (head < tail) {
+        const cur = queue[head++] ?? 0;
+        const cy = (cur / width) | 0;
+        const cx = cur - cy * width;
+        const nextDist = (dist[cur] ?? 0) + 1;
+
+        // Exact CARDINAL_DIRS order: North [0,-1], East [1,0], South [0,1], West [-1,0]
+        if (cy > 0) {
+          const nIdx = cur - width;
+          if (dist[nIdx] === -1 && tiles[nIdx] !== 'wall') {
+            dist[nIdx] = nextDist;
+            parent[nIdx] = cur;
+            queue[tail++] = nIdx;
+          }
+        }
+        if (cx + 1 < width) {
+          const nIdx = cur + 1;
+          if (dist[nIdx] === -1 && tiles[nIdx] !== 'wall') {
+            dist[nIdx] = nextDist;
+            parent[nIdx] = cur;
+            queue[tail++] = nIdx;
+          }
+        }
+        if (cy + 1 < height) {
+          const nIdx = cur + width;
+          if (dist[nIdx] === -1 && tiles[nIdx] !== 'wall') {
+            dist[nIdx] = nextDist;
+            parent[nIdx] = cur;
+            queue[tail++] = nIdx;
+          }
+        }
+        if (cx > 0) {
+          const nIdx = cur - 1;
+          if (dist[nIdx] === -1 && tiles[nIdx] !== 'wall') {
+            dist[nIdx] = nextDist;
+            parent[nIdx] = cur;
+            queue[tail++] = nIdx;
+          }
+        }
+      }
+      return { dist, parent };
     }
-    const cx = cur % width;
-    const cy = (cur - cx) / width;
+
+    while (head < tail) {
+      const cur = queue[head++] ?? 0;
+      const cy = (cur / width) | 0;
+      const cx = cur - cy * width;
+      const nextDist = (dist[cur] ?? 0) + 1;
+
+      // Exact CARDINAL_DIRS order: North [0,-1], East [1,0], South [0,1], West [-1,0]
+      if (cy > 0) {
+        const nIdx = cur - width;
+        if (
+          dist[nIdx] === -1 &&
+          blockedMask[nIdx] !== 1 &&
+          tiles[nIdx] !== 'wall'
+        ) {
+          dist[nIdx] = nextDist;
+          parent[nIdx] = cur;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (cx + 1 < width) {
+        const nIdx = cur + 1;
+        if (
+          dist[nIdx] === -1 &&
+          blockedMask[nIdx] !== 1 &&
+          tiles[nIdx] !== 'wall'
+        ) {
+          dist[nIdx] = nextDist;
+          parent[nIdx] = cur;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (cy + 1 < height) {
+        const nIdx = cur + width;
+        if (
+          dist[nIdx] === -1 &&
+          blockedMask[nIdx] !== 1 &&
+          tiles[nIdx] !== 'wall'
+        ) {
+          dist[nIdx] = nextDist;
+          parent[nIdx] = cur;
+          queue[tail++] = nIdx;
+        }
+      }
+      if (cx > 0) {
+        const nIdx = cur - 1;
+        if (
+          dist[nIdx] === -1 &&
+          blockedMask[nIdx] !== 1 &&
+          tiles[nIdx] !== 'wall'
+        ) {
+          dist[nIdx] = nextDist;
+          parent[nIdx] = cur;
+          queue[tail++] = nIdx;
+        }
+      }
+    }
+    return { dist, parent };
+  }
+
+  while (head < tail) {
+    const cur = queue[head++] ?? 0;
+    const cy = (cur / width) | 0;
+    const cx = cur - cy * width;
     const nextDist = (dist[cur] ?? 0) + 1;
 
-    for (const [dx, dy] of CARDINAL_DIRS) {
-      const nx = cx + dx;
-      const ny = cy + dy;
-      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-        continue;
+    // Exact CARDINAL_DIRS order: North [0,-1], East [1,0], South [0,1], West [-1,0]
+    if (cy > 0) {
+      const nIdx = cur - width;
+      if (dist[nIdx] === -1 && !isBlockedWalk(nIdx)) {
+        dist[nIdx] = nextDist;
+        parent[nIdx] = cur;
+        queue[tail++] = nIdx;
       }
-      const nextIdx = ny * width + nx;
-      if (dist[nextIdx] !== -1) {
-        continue;
+    }
+    if (cx + 1 < width) {
+      const nIdx = cur + 1;
+      if (dist[nIdx] === -1 && !isBlockedWalk(nIdx)) {
+        dist[nIdx] = nextDist;
+        parent[nIdx] = cur;
+        queue[tail++] = nIdx;
       }
-      if (blockedMask !== undefined && blockedMask[nextIdx] === 1) {
-        continue;
+    }
+    if (cy + 1 < height) {
+      const nIdx = cur + width;
+      if (dist[nIdx] === -1 && !isBlockedWalk(nIdx)) {
+        dist[nIdx] = nextDist;
+        parent[nIdx] = cur;
+        queue[tail++] = nIdx;
       }
-      const tile = readSafeTileAtIndex(tiles, nextIdx);
-      if (isWallOrMissingTile(tile)) {
-        continue;
+    }
+    if (cx > 0) {
+      const nIdx = cur - 1;
+      if (dist[nIdx] === -1 && !isBlockedWalk(nIdx)) {
+        dist[nIdx] = nextDist;
+        parent[nIdx] = cur;
+        queue[tail++] = nIdx;
       }
-      dist[nextIdx] = nextDist;
-      parent[nextIdx] = cur;
-      queue.push(nextIdx);
     }
   }
 
@@ -1655,8 +2539,15 @@ function findRoomWalkableAnchor(
   reachableDist: Int32Array | null = null,
   illuminatesBossOrSpawn?: (idx: number) => boolean,
   blockedMask: Uint8Array | null = null,
+  scanBudget?: RoomTileScanBudget,
 ): Point | null {
-  const { width, height, tiles } = grid;
+  const { width, height, tiles, tilesSnapshotted } = grid;
+  if (scanBudget !== undefined) {
+    if (scanBudget.remaining <= 0) {
+      return null;
+    }
+    scanBudget.remaining -= 1;
+  }
   const isBlockedIdx = (idx: number): boolean =>
     blockedMask !== null && blockedMask[idx] === 1;
   const isReachableIdx = (idx: number): boolean =>
@@ -1733,22 +2624,42 @@ function findRoomWalkableAnchor(
     : 8;
   let bestDist = hasWalkableCenter ? 0 : Number.POSITIVE_INFINITY;
 
+  if (scanBudget !== undefined) {
+    const roomArea = (maxX - minX + 1) * (maxY - minY + 1);
+    if (scanBudget.remaining < roomArea) {
+      return bestPoint;
+    }
+    scanBudget.remaining -= roomArea;
+  }
+
   for (let y = minY; y <= maxY; y++) {
+    const rowOff = y * width;
+    const dy = Math.abs(y - targetY);
     for (let x = minX; x <= maxX; x++) {
-      if (!isWalkableAt(floor, x, y, grid)) {
+      const idx = rowOff + x;
+      if (
+        tilesSnapshotted
+          ? tiles[idx] === 'wall'
+          : !isWalkableAt(floor, x, y, grid)
+      ) {
         continue;
       }
-      const idx = y * width + x;
       if (isBlockedIdx(idx)) {
         continue;
       }
-      const d = Math.abs(x - targetX) + Math.abs(y - targetY);
+      const d = Math.abs(x - targetX) + dy;
       const isPoi =
         occupiedPoiIndices.has(idx) ||
-        readSafeTileAtIndex(tiles, idx) === 'stairs_down';
+        (tilesSnapshotted
+          ? tiles[idx] === 'stairs_down'
+          : readSafeTileAtIndex(tiles, idx) === 'stairs_down');
       const reachable = isReachableIdx(idx);
+      const baseTier = (reachable ? 0 : 4) + (isPoi ? 2 : 0);
+      if (baseTier > bestTier || (baseTier === bestTier && d >= bestDist)) {
+        continue;
+      }
       const isLit = isLitIdx(idx);
-      const tier = computeTier(reachable, isPoi, isLit);
+      const tier = baseTier + (isLit ? 1 : 0);
       if (tier < bestTier || (tier === bestTier && d < bestDist)) {
         bestTier = tier;
         bestDist = d;
@@ -1766,28 +2677,6 @@ interface AnchorPairSelection {
   readonly route: readonly Point[];
 }
 
-function countUniqueTilesAlongBfsPath(
-  parent: Int32Array,
-  startIdx: number,
-  goalIdx: number,
-  occupiedRouteTiles: Uint8Array,
-): number {
-  let uniqueCount = 0;
-  let cur = goalIdx;
-  let guard = parent.length;
-  while (cur !== -1 && guard > 0) {
-    guard -= 1;
-    if (occupiedRouteTiles[cur] === 0) {
-      uniqueCount += 1;
-    }
-    if (cur === startIdx) {
-      return uniqueCount;
-    }
-    cur = parent[cur] ?? -1;
-  }
-  return 0;
-}
-
 function selectLongestConnectedAnchorPair(
   grid: ValidGridSnapshot,
   anchorIndices: readonly number[],
@@ -1795,17 +2684,48 @@ function selectLongestConnectedAnchorPair(
   blockedMask?: Uint8Array,
   occupiedRouteTiles?: Uint8Array,
   referenceDistMask?: Uint8Array,
+  searchBudget?: PatrolSearchBudget,
 ): AnchorPairSelection | null {
-  const candidates = anchorIndices
-    .filter((idx) => !excludedIndices.has(idx))
-    .sort((a, b) => a - b);
+  const width = grid.width;
+  const totalTiles = width * grid.height;
+  const candidates = prepareBoundedAnchorCandidates(
+    anchorIndices,
+    excludedIndices,
+    blockedMask,
+    totalTiles,
+  );
   if (candidates.length < 2) {
     return null;
   }
 
-  const width = grid.width;
   const useReferenceDist =
-    occupiedRouteTiles === undefined && referenceDistMask !== undefined;
+    occupiedRouteTiles === undefined &&
+    referenceDistMask !== undefined &&
+    candidates.length > 2;
+  const searchWorkPerCall =
+    occupiedRouteTiles !== undefined ? totalTiles * 2 : totalTiles;
+  const startPairCount = candidates.length - 1;
+  const estCostPerStart =
+    occupiedRouteTiles !== undefined
+      ? searchWorkPerCall
+      : totalTiles * (useReferenceDist ? 2 : 1);
+  let maxStarts = startPairCount;
+  if (searchBudget !== undefined) {
+    const affordable = Math.floor(
+      searchBudget.remainingTileWork / Math.max(1, estCostPerStart),
+    );
+    maxStarts =
+      affordable > 0
+        ? affordable
+        : searchBudget.remainingTileWork >= searchWorkPerCall
+          ? 1
+          : 0;
+  }
+  const startOrdinals = strideStartOrdinals(startPairCount, maxStarts);
+  if (startOrdinals.length === 0) {
+    return null;
+  }
+
   let bestUnique = -1;
   let bestRankDist = 0;
   let bestDist =
@@ -1816,13 +2736,20 @@ function selectLongestConnectedAnchorPair(
   let bestGoal = -1;
   let bestParent: Int32Array | null = null;
 
-  for (let i = 0; i < candidates.length - 1; i++) {
+  for (let s = 0; s < startOrdinals.length; s++) {
+    const i = startOrdinals[s];
+    if (i === undefined) {
+      continue;
+    }
     const startIdx = candidates[i];
     if (startIdx === undefined) {
       continue;
     }
     if (blockedMask !== undefined && blockedMask[startIdx] === 1) {
       continue;
+    }
+    if (!tryConsumePatrolSearchBudget(searchBudget, searchWorkPerCall)) {
+      break;
     }
     const weighted =
       occupiedRouteTiles !== undefined
@@ -1843,6 +2770,7 @@ function selectLongestConnectedAnchorPair(
       continue;
     }
     let refDistLookup: Int32Array | null = null;
+    let refDistAttempted = false;
     for (let j = i + 1; j < candidates.length; j++) {
       const goalIdx = candidates[j];
       if (goalIdx === undefined) {
@@ -1853,13 +2781,8 @@ function selectLongestConnectedAnchorPair(
         continue;
       }
       const uniqueTiles =
-        occupiedRouteTiles !== undefined
-          ? countUniqueTilesAlongBfsPath(
-              parentLookup,
-              startIdx,
-              goalIdx,
-              occupiedRouteTiles,
-            )
+        weighted !== null
+          ? computeWeightedPathUniqueCount(weighted, goalIdx)
           : -1;
       if (occupiedRouteTiles !== undefined) {
         const pathTileCount = d + 1;
@@ -1872,14 +2795,17 @@ function selectLongestConnectedAnchorPair(
       }
       let rankDist = d;
       if (useReferenceDist && referenceDistMask !== undefined) {
-        if (refDistLookup === null) {
-          refDistLookup = runWalkableBfs(
-            grid,
-            startIdx,
-            referenceDistMask,
-          ).dist;
+        if (!refDistAttempted) {
+          refDistAttempted = true;
+          if (tryConsumePatrolSearchBudget(searchBudget, totalTiles)) {
+            refDistLookup = runWalkableDistBfs(
+              grid,
+              startIdx,
+              referenceDistMask,
+            );
+          }
         }
-        const refD = refDistLookup[goalIdx] ?? -1;
+        const refD = refDistLookup !== null ? (refDistLookup[goalIdx] ?? -1) : -1;
         if (refD > 0) {
           rankDist = refD;
         }
@@ -1931,52 +2857,6 @@ function selectLongestConnectedAnchorPair(
   };
 }
 
-function countMaskHitsAlongBfsPath(
-  parent: Int32Array,
-  startIdx: number,
-  goalIdx: number,
-  mask: Uint8Array,
-): number {
-  let hits = 0;
-  let cur = goalIdx;
-  let guard = parent.length;
-  while (cur !== -1 && guard > 0) {
-    guard -= 1;
-    if (mask[cur] === 1) {
-      hits += 1;
-    }
-    if (cur === startIdx) {
-      return hits;
-    }
-    cur = parent[cur] ?? -1;
-  }
-  return Number.MAX_SAFE_INTEGER;
-}
-
-function pathContainsTile(
-  parent: Int32Array,
-  startIdx: number,
-  goalIdx: number,
-  targetIdx: number,
-): boolean {
-  if (targetIdx < 0) {
-    return false;
-  }
-  let cur = goalIdx;
-  let guard = parent.length;
-  while (cur !== -1 && guard > 0) {
-    guard -= 1;
-    if (cur === targetIdx) {
-      return true;
-    }
-    if (cur === startIdx) {
-      return false;
-    }
-    cur = parent[cur] ?? -1;
-  }
-  return false;
-}
-
 function isOrthogonallyAdjacentToMask(
   width: number,
   height: number,
@@ -2006,6 +2886,7 @@ function buildNonSpawnBossRoomOwnerMap(
   const { width, height } = grid;
   const total = width * height;
   const roomOwnerByTile = new Int32Array(total).fill(-1);
+  const scanBudget = createRoomTileScanBudget(total);
   for (let roomOrd = 0; roomOrd < sortedRooms.length; roomOrd++) {
     const room = sortedRooms[roomOrd];
     if (room === undefined) {
@@ -2019,6 +2900,14 @@ function buildNonSpawnBossRoomOwnerMap(
     const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
     const minY = Math.max(0, Math.floor(room.y));
     const maxY = Math.min(height - 1, Math.floor(room.y + room.height) - 1);
+    if (minX > maxX || minY > maxY) {
+      continue;
+    }
+    const roomArea = (maxX - minX + 1) * (maxY - minY + 1);
+    if (scanBudget.remaining < roomArea) {
+      break;
+    }
+    scanBudget.remaining -= roomArea;
     for (let y = minY; y <= maxY; y++) {
       const rowOffset = y * width;
       for (let x = minX; x <= maxX; x++) {
@@ -2041,19 +2930,23 @@ function selectSingleComponentNonSpawnRoute(
   avoidBossSpawnAndLightMask: Uint8Array,
   reachableDist: Int32Array | null,
   illuminatesBossOrSpawn: (idx: number) => boolean,
+  searchBudget?: PatrolSearchBudget,
 ): AnchorPairSelection | null {
-  const eligibleStarts = anchorPool
-    .filter(
-      (idx) =>
-        !usedEndpoints.has(idx) && avoidBossAndSpawnBlockedMask[idx] === 0,
-    )
-    .sort((a, b) => a - b);
+  const { width, height, tiles, tilesSnapshotted } = grid;
+  const total = width * height;
+  const eligibleStarts = prepareBoundedAnchorCandidates(
+    anchorPool,
+    usedEndpoints,
+    avoidBossAndSpawnBlockedMask,
+    total,
+  );
   if (eligibleStarts.length < 2) {
     return null;
   }
+  if (searchBudget !== undefined && searchBudget.remainingTileWork < total) {
+    return null;
+  }
 
-  const { width, height, tiles } = grid;
-  const total = width * height;
   const roomOwnerByTile = buildNonSpawnBossRoomOwnerMap(
     isBossFloor,
     grid,
@@ -2065,6 +2958,24 @@ function selectSingleComponentNonSpawnRoute(
     requireOutsideStartRoom: boolean,
     excludeAdjacentAndLitGoals: boolean,
   ): AnchorPairSelection | null => {
+    if (searchBudget !== undefined && searchBudget.remainingTileWork < total) {
+      return null;
+    }
+    const rawStageStarts = eligibleStarts.filter(
+      (idx) => searchBlockedMask[idx] !== 1,
+    );
+    if (rawStageStarts.length === 0) {
+      return null;
+    }
+    const maxStageStarts =
+      searchBudget !== undefined
+        ? Math.floor(searchBudget.remainingTileWork / Math.max(1, total))
+        : rawStageStarts.length;
+    const stageStarts = strideSortedIndices(rawStageStarts, maxStageStarts);
+    if (stageStarts.length === 0) {
+      return null;
+    }
+
     const candidateGoals: number[] = [];
     for (let idx = 0; idx < total; idx++) {
       if (searchBlockedMask[idx] === 1) {
@@ -2073,8 +2984,13 @@ function selectSingleComponentNonSpawnRoute(
       if (reachableDist !== null && (reachableDist[idx] ?? -1) < 0) {
         continue;
       }
-      const tile = readSafeTileAtIndex(tiles, idx);
-      if (isWallOrMissingTile(tile) || tile === 'stairs_down') {
+      const tile = tilesSnapshotted
+        ? tiles[idx]
+        : readSafeTileAtIndex(tiles, idx);
+      if (
+        (tilesSnapshotted ? tile === 'wall' : isWallOrMissingTile(tile)) ||
+        tile === 'stairs_down'
+      ) {
         continue;
       }
       if (occupiedPoiIndices.has(idx)) {
@@ -2107,9 +3023,12 @@ function selectSingleComponentNonSpawnRoute(
     let bestGoal = -1;
     let bestParent: Int32Array | null = null;
 
-    for (const startIdx of eligibleStarts) {
+    for (const startIdx of stageStarts) {
       if (searchBlockedMask[startIdx] === 1) {
         continue;
+      }
+      if (!tryConsumePatrolSearchBudget(searchBudget, total)) {
+        break;
       }
       const bfs = runWalkableBfs(grid, startIdx, searchBlockedMask);
       const startRoomOrd = roomOwnerByTile[startIdx] ?? -1;
@@ -2176,18 +3095,58 @@ function selectSpawnPenalizedAnchorPair(
   spawnPenaltyMask: Uint8Array,
   playerPosIdx: number,
   hardBlockedMask?: Uint8Array,
+  searchBudget?: PatrolSearchBudget,
 ): AnchorPairSelection | null {
-  const candidates = anchorIndices
-    .filter((idx) => !excludedIndices.has(idx))
-    .sort((a, b) => a - b);
+  const { width, height } = grid;
+  const total = width * height;
+  const candidates = prepareBoundedAnchorCandidates(
+    anchorIndices,
+    excludedIndices,
+    hardBlockedMask,
+    total,
+  );
   if (candidates.length < 2) {
     return null;
   }
 
-  const { width, height } = grid;
+  const searchWorkPerCall = total * 2;
   const searchWithMask = (
     blockedMask: Uint8Array | undefined,
   ): AnchorPairSelection | null => {
+    if (
+      searchBudget !== undefined &&
+      searchBudget.remainingTileWork < searchWorkPerCall
+    ) {
+      return null;
+    }
+    const stageCandidates =
+      blockedMask === hardBlockedMask
+        ? candidates
+        : candidates.filter(
+            (idx) => blockedMask === undefined || blockedMask[idx] !== 1,
+          );
+    if (stageCandidates.length < 2) {
+      return null;
+    }
+    const startPairCount = stageCandidates.length - 1;
+    const maxStarts =
+      searchBudget !== undefined
+        ? Math.floor(
+            searchBudget.remainingTileWork / Math.max(1, searchWorkPerCall),
+          )
+        : startPairCount;
+    const startOrdinals = strideStartOrdinals(startPairCount, maxStarts);
+    if (startOrdinals.length === 0) {
+      return null;
+    }
+
+    const trackPlayerIdx =
+      playerPosIdx >= 0 &&
+      playerPosIdx < total &&
+      (blockedMask === undefined || blockedMask[playerPosIdx] !== 1)
+        ? playerPosIdx
+        : -1;
+
     let bestPlayerHits = 2;
     let bestSpawnHits = Number.MAX_SAFE_INTEGER;
     let bestDist = 0;
@@ -2195,13 +3154,20 @@ function selectSpawnPenalizedAnchorPair(
     let bestGoal = -1;
     let bestParent: Int32Array | null = null;
 
-    for (let i = 0; i < candidates.length - 1; i++) {
-      const startIdx = candidates[i];
+    for (let s = 0; s < startOrdinals.length; s++) {
+      const i = startOrdinals[s];
+      if (i === undefined) {
+        continue;
+      }
+      const startIdx = stageCandidates[i];
       if (startIdx === undefined) {
         continue;
       }
       if (blockedMask !== undefined && blockedMask[startIdx] === 1) {
         continue;
+      }
+      if (!tryConsumePatrolSearchBudget(searchBudget, searchWorkPerCall)) {
+        break;
       }
       const weighted = runWalkableWeightedSearch(
         grid,
@@ -2209,9 +3175,10 @@ function selectSpawnPenalizedAnchorPair(
         spawnPenaltyMask,
         blockedMask,
         SPAWN_AVOID_PATROL_TILE_COST,
+        trackPlayerIdx,
       );
-      for (let j = i + 1; j < candidates.length; j++) {
-        const goalIdx = candidates[j];
+      for (let j = i + 1; j < stageCandidates.length; j++) {
+        const goalIdx = stageCandidates[j];
         if (goalIdx === undefined) {
           continue;
         }
@@ -2219,20 +3186,11 @@ function selectSpawnPenalizedAnchorPair(
         if (d <= 0) {
           continue;
         }
-        const playerHits = pathContainsTile(
-          weighted.parent,
-          startIdx,
-          goalIdx,
-          playerPosIdx,
-        )
-          ? 1
-          : 0;
-        const spawnHits = countMaskHitsAlongBfsPath(
-          weighted.parent,
-          startIdx,
-          goalIdx,
-          spawnPenaltyMask,
-        );
+        const playerHits =
+          weighted.hasTarget !== null && weighted.hasTarget[goalIdx] === 1
+            ? 1
+            : 0;
+        const spawnHits = computeWeightedPathMaskHits(weighted, goalIdx);
         const isBetter =
           playerHits < bestPlayerHits ||
           (playerHits === bestPlayerHits &&
@@ -2270,11 +3228,11 @@ function selectSpawnPenalizedAnchorPair(
     };
   };
 
-  if (playerPosIdx >= 0 && playerPosIdx < width * height) {
+  if (playerPosIdx >= 0 && playerPosIdx < total) {
     const hardAndPlayerMask =
       hardBlockedMask !== undefined
         ? new Uint8Array(hardBlockedMask)
-        : new Uint8Array(width * height);
+        : new Uint8Array(total);
     hardAndPlayerMask[playerPosIdx] = 1;
     const withoutPlayer = searchWithMask(hardAndPlayerMask);
     if (withoutPlayer !== null) {
@@ -2299,15 +3257,16 @@ function selectSecondaryLanternRoute(
   avoidBossSpawnAndLightMask: Uint8Array | undefined,
   reachableDist: Int32Array | null,
   illuminatesBossOrSpawn: (idx: number) => boolean,
+  searchBudget?: PatrolSearchBudget,
 ): AnchorPairSelection | null {
-  const { width, height, tiles } = grid;
-  const rawUnusedStarts = anchorPool
-    .filter(
-      (idx) =>
-        !usedEndpoints.has(idx) &&
-        (baseBlockedMask === undefined || baseBlockedMask[idx] === 0),
-    )
-    .sort((a, b) => a - b);
+  const { width, height, tiles, tilesSnapshotted } = grid;
+  const total = width * height;
+  const rawUnusedStarts = prepareBoundedAnchorCandidates(
+    anchorPool,
+    usedEndpoints,
+    baseBlockedMask,
+    total,
+  );
 
   // Determine eligible secondary start anchors:
   // - >= 3 unused non-spawn/non-boss anchors (>= 5 non-spawn/non-boss rooms): all eligible.
@@ -2334,11 +3293,11 @@ function selectSecondaryLanternRoute(
   if (rawUnusedStarts.length >= 3) {
     eligibleStarts = rawUnusedStarts;
   } else if (rawUnusedStarts.length === 2 && validRoomCount >= 6) {
-    const l1CompDist = runWalkableBfs(
+    const l1CompDist = runWalkableDistBfs(
       grid,
       firstSelectionStartIdx,
       baseBlockedMask,
-    ).dist;
+    );
     const inL1Comp = rawUnusedStarts.filter(
       (idx) => (l1CompDist[idx] ?? -1) >= 0,
     );
@@ -2353,7 +3312,14 @@ function selectSecondaryLanternRoute(
     return null;
   }
 
-  const total = width * height;
+  const searchWorkPerCall = total * 2;
+  if (
+    searchBudget !== undefined &&
+    searchBudget.remainingTileWork < searchWorkPerCall
+  ) {
+    return null;
+  }
+
   const roomOwnerByTile = buildNonSpawnBossRoomOwnerMap(
     isBossFloor,
     grid,
@@ -2364,6 +3330,30 @@ function selectSecondaryLanternRoute(
   const searchWithMask = (
     searchBlockedMask: Uint8Array | undefined,
   ): AnchorPairSelection | null => {
+    if (
+      searchBudget !== undefined &&
+      searchBudget.remainingTileWork < searchWorkPerCall
+    ) {
+      return null;
+    }
+    const rawStageStarts =
+      searchBlockedMask === undefined
+        ? eligibleStarts
+        : eligibleStarts.filter((idx) => searchBlockedMask[idx] !== 1);
+    if (rawStageStarts.length === 0) {
+      return null;
+    }
+    const maxStageStarts =
+      searchBudget !== undefined
+        ? Math.floor(
+            searchBudget.remainingTileWork / Math.max(1, searchWorkPerCall),
+          )
+        : rawStageStarts.length;
+    const stageStarts = strideSortedIndices(rawStageStarts, maxStageStarts);
+    if (stageStarts.length === 0) {
+      return null;
+    }
+
     const secondaryGoals: number[] = [];
     for (let idx = 0; idx < total; idx++) {
       if (usedEndpoints.has(idx)) {
@@ -2375,8 +3365,13 @@ function selectSecondaryLanternRoute(
       if (reachableDist !== null && (reachableDist[idx] ?? -1) < 0) {
         continue;
       }
-      const tile = readSafeTileAtIndex(tiles, idx);
-      if (isWallOrMissingTile(tile) || tile === 'stairs_down') {
+      const tile = tilesSnapshotted
+        ? tiles[idx]
+        : readSafeTileAtIndex(tiles, idx);
+      if (
+        (tilesSnapshotted ? tile === 'wall' : isWallOrMissingTile(tile)) ||
+        tile === 'stairs_down'
+      ) {
         continue;
       }
       if (
@@ -2410,9 +3405,12 @@ function selectSecondaryLanternRoute(
     let bestGoal = -1;
     let bestParent: Int32Array | null = null;
 
-    for (const startIdx of eligibleStarts) {
+    for (const startIdx of stageStarts) {
       if (searchBlockedMask !== undefined && searchBlockedMask[startIdx] === 1) {
         continue;
+      }
+      if (!tryConsumePatrolSearchBudget(searchBudget, searchWorkPerCall)) {
+        break;
       }
       const startRoomOrd = roomOwnerByTile[startIdx] ?? -1;
       const weighted = runWalkableWeightedSearch(
@@ -2432,12 +3430,7 @@ function selectSecondaryLanternRoute(
         if (d <= 0) {
           continue;
         }
-        const uniqueTiles = countUniqueTilesAlongBfsPath(
-          weighted.parent,
-          startIdx,
-          goalIdx,
-          occupiedRouteTiles,
-        );
+        const uniqueTiles = computeWeightedPathUniqueCount(weighted, goalIdx);
         const pathTileCount = d + 1;
         if (
           uniqueTiles < MIN_LANTERN2_UNIQUE_TILES ||
@@ -2715,11 +3708,11 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     );
   const playerDist =
     sortedRooms.length > 0 && hasPlayablePlayerComponent && validPlayerPos !== null
-      ? runWalkableBfs(
+      ? runWalkableDistBfs(
           grid,
           validPlayerIdx,
           unrevealedSecretMask ?? undefined,
-        ).dist
+        )
       : null;
 
   // Build avoidance masks marking Boss Hall and Spawn Room interior tiles so room
@@ -2728,16 +3721,10 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
   const avoidBossAndSpawnMask = new Uint8Array(totalTiles);
   const avoidBossOnlyMask = new Uint8Array(totalTiles);
   const spawnOnlyMask = new Uint8Array(totalTiles);
-  interface RoomTileBox {
-    readonly minX: number;
-    readonly maxX: number;
-    readonly minY: number;
-    readonly maxY: number;
-  }
-  const bossAndSpawnBoxes: RoomTileBox[] = [];
-  let hasAvoidedBossAndSpawn = false;
-  let hasAvoidedBossOnly = false;
-  let hasAvoidedSpawn = false;
+  const bossAndSpawnBoxes: GridBox[] = [];
+  const bossOnlyBoxes: GridBox[] = [];
+  const spawnOnlyBoxes: GridBox[] = [];
+  const seenBossAndSpawnBoxKeys = new Set<string>();
   for (const room of sortedRooms) {
     const isBossRoom = isBossFloor && room.kind === 'stairs';
     const isSpawnRoom = room.kind === 'spawn';
@@ -2748,26 +3735,45 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
     const minY = Math.max(0, Math.floor(room.y));
     const maxY = Math.min(height - 1, Math.floor(room.y + room.height) - 1);
-    if (minX <= maxX && minY <= maxY) {
-      bossAndSpawnBoxes.push({ minX, maxX, minY, maxY });
+    if (minX > maxX || minY > maxY) {
+      continue;
     }
-    for (let y = minY; y <= maxY; y++) {
-      const rowOffset = y * width;
-      for (let x = minX; x <= maxX; x++) {
-        avoidBossAndSpawnMask[rowOffset + x] = 1;
-        hasAvoidedBossAndSpawn = true;
-        if (isBossRoom) {
-          avoidBossOnlyMask[rowOffset + x] = 1;
-          hasAvoidedBossOnly = true;
-        }
-        if (isSpawnRoom) {
-          spawnOnlyMask[rowOffset + x] = 1;
-          hasAvoidedSpawn = true;
-        }
-      }
+    const box: GridBox = { minX, maxX, minY, maxY };
+    const boxKey = `${minX},${maxX},${minY},${maxY}`;
+    if (!seenBossAndSpawnBoxKeys.has(boxKey)) {
+      seenBossAndSpawnBoxKeys.add(boxKey);
+      bossAndSpawnBoxes.push(box);
+    }
+    if (isBossRoom) {
+      bossOnlyBoxes.push(box);
+    }
+    if (isSpawnRoom) {
+      spawnOnlyBoxes.push(box);
     }
   }
+  const hasAvoidedBossAndSpawn = fillBoxesIntoMask(
+    width,
+    height,
+    bossAndSpawnBoxes,
+    avoidBossAndSpawnMask,
+  );
+  const hasAvoidedBossOnly = fillBoxesIntoMask(
+    width,
+    height,
+    bossOnlyBoxes,
+    avoidBossOnlyMask,
+  );
+  const hasAvoidedSpawn = fillBoxesIntoMask(
+    width,
+    height,
+    spawnOnlyBoxes,
+    spawnOnlyMask,
+  );
 
+  const clampedLightRadius = Math.min(
+    Math.max(0, Math.floor(lightRadius)),
+    width + height,
+  );
   const lightRadiusSq = lightRadius * lightRadius;
   const illuminatesBossOrSpawnCache = new Int8Array(totalTiles);
   illuminatesBossOrSpawnCache.fill(-1);
@@ -2783,39 +3789,142 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       illuminatesBossOrSpawnCache[idx] = 1;
       return true;
     }
-    if (isWallOrMissingTile(readSafeTileAtIndex(tiles, idx))) {
+    if (tiles[idx] === 'wall') {
       illuminatesBossOrSpawnCache[idx] = 0;
       return false;
     }
-    const x = idx % width;
-    const y = (idx - x) / width;
+    const y = (idx / width) | 0;
+    const x = idx - y * width;
+    // Exact O(r) straight cardinal-ray sightline fast path: along col=0 (slope 0),
+    // any tile reached through transparent tiles within clampedLightRadius is always visible.
+    if (clampedLightRadius >= 1) {
+      for (let d = 1; d <= clampedLightRadius && y - d >= 0; d++) {
+        const nIdx = idx - d * width;
+        if (avoidBossAndSpawnMask[nIdx] === 1) {
+          illuminatesBossOrSpawnCache[idx] = 1;
+          return true;
+        }
+        if (tiles[nIdx] === 'wall') {
+          break;
+        }
+      }
+      for (let d = 1; d <= clampedLightRadius && y + d < height; d++) {
+        const nIdx = idx + d * width;
+        if (avoidBossAndSpawnMask[nIdx] === 1) {
+          illuminatesBossOrSpawnCache[idx] = 1;
+          return true;
+        }
+        if (tiles[nIdx] === 'wall') {
+          break;
+        }
+      }
+      for (let d = 1; d <= clampedLightRadius && x - d >= 0; d++) {
+        const nIdx = idx - d;
+        if (avoidBossAndSpawnMask[nIdx] === 1) {
+          illuminatesBossOrSpawnCache[idx] = 1;
+          return true;
+        }
+        if (tiles[nIdx] === 'wall') {
+          break;
+        }
+      }
+      for (let d = 1; d <= clampedLightRadius && x + d < width; d++) {
+        const nIdx = idx + d;
+        if (avoidBossAndSpawnMask[nIdx] === 1) {
+          illuminatesBossOrSpawnCache[idx] = 1;
+          return true;
+        }
+        if (tiles[nIdx] === 'wall') {
+          break;
+        }
+      }
+    }
+    const minX = Math.max(0, x - clampedLightRadius);
+    const maxX = Math.min(width - 1, x + clampedLightRadius);
+    const minY = Math.max(0, y - clampedLightRadius);
+    const maxY = Math.min(height - 1, y + clampedLightRadius);
     let withinRadius = false;
-    for (const box of bossAndSpawnBoxes) {
-      const dx = x < box.minX ? box.minX - x : x > box.maxX ? x - box.maxX : 0;
-      const dy = y < box.minY ? box.minY - y : y > box.maxY ? y - box.maxY : 0;
-      if (dx * dx + dy * dy <= lightRadiusSq) {
-        withinRadius = true;
-        break;
+    if (bossAndSpawnBoxes.length <= 16) {
+      for (let i = 0; i < bossAndSpawnBoxes.length; i++) {
+        const box = bossAndSpawnBoxes[i];
+        if (box === undefined) {
+          continue;
+        }
+        const dx =
+          x < box.minX ? box.minX - x : x > box.maxX ? x - box.maxX : 0;
+        const dy =
+          y < box.minY ? box.minY - y : y > box.maxY ? y - box.maxY : 0;
+        if (dx * dx + dy * dy <= lightRadiusSq) {
+          withinRadius = true;
+          break;
+        }
+      }
+    } else {
+      for (let ry = minY; ry <= maxY && !withinRadius; ry++) {
+        const dy = ry - y;
+        const dySq = dy * dy;
+        const rowOff = ry * width;
+        for (let rx = minX; rx <= maxX; rx++) {
+          if (avoidBossAndSpawnMask[rowOff + rx] === 1) {
+            const dx = rx - x;
+            if (dx * dx + dySq <= lightRadiusSq) {
+              withinRadius = true;
+              break;
+            }
+          }
+        }
       }
     }
     if (!withinRadius) {
       illuminatesBossOrSpawnCache[idx] = 0;
       return false;
     }
-    const vis = computeVisible(width, height, tiles, { x, y }, lightRadius);
+
+    const subW = maxX - minX + 1;
+    const subH = maxY - minY + 1;
     let lit = false;
-    for (const box of bossAndSpawnBoxes) {
-      for (let ry = box.minY; ry <= box.maxY && !lit; ry++) {
-        const rowOff = ry * width;
-        for (let rx = box.minX; rx <= box.maxX; rx++) {
-          if (vis[rowOff + rx] === true) {
+    if (subW === width && subH === height) {
+      const vis = computeVisible(
+        width,
+        height,
+        tiles,
+        { x, y },
+        clampedLightRadius,
+      );
+      for (let i = 0; i < totalTiles; i++) {
+        if (vis[i] === true && avoidBossAndSpawnMask[i] === 1) {
+          lit = true;
+          break;
+        }
+      }
+    } else {
+      const subTiles = new Array<TileKind>(subW * subH);
+      for (let ly = 0; ly < subH; ly++) {
+        const srcRowOffset = (minY + ly) * width + minX;
+        const dstRowOffset = ly * subW;
+        for (let lx = 0; lx < subW; lx++) {
+          subTiles[dstRowOffset + lx] = tiles[srcRowOffset + lx] ?? 'wall';
+        }
+      }
+      const vis = computeVisible(
+        subW,
+        subH,
+        subTiles,
+        { x: x - minX, y: y - minY },
+        clampedLightRadius,
+      );
+      for (let ly = 0; ly < subH && !lit; ly++) {
+        const vRowOff = ly * subW;
+        const gRowOff = (minY + ly) * width + minX;
+        for (let lx = 0; lx < subW; lx++) {
+          if (
+            vis[vRowOff + lx] === true &&
+            avoidBossAndSpawnMask[gRowOff + lx] === 1
+          ) {
             lit = true;
             break;
           }
         }
-      }
-      if (lit) {
-        break;
       }
     }
     illuminatesBossOrSpawnCache[idx] = lit ? 1 : 0;
@@ -2833,6 +3942,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
   const nonSpawnAnchors: number[] = [];
   const spawnAnchors: number[] = [];
   const seenAnchors = new Set<number>();
+  const anchorScanBudget = createRoomTileScanBudget(totalTiles);
 
   for (const room of sortedRooms) {
     const isAvoidedRoom =
@@ -2847,6 +3957,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         ? illuminatesBossOrSpawn
         : undefined,
       unrevealedSecretMask,
+      anchorScanBudget,
     );
     if (anchor === null) {
       continue;
@@ -2924,28 +4035,87 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       return cachedAvoidBossSpawnAndLightMask;
     }
     const mask = new Uint8Array(getAvoidBossAndSpawnOrSecretMask());
-    for (const box of bossAndSpawnBoxes) {
-      const scanMinX = Math.max(0, box.minX - lightRadius);
-      const scanMaxX = Math.min(width - 1, box.maxX + lightRadius);
-      const scanMinY = Math.max(0, box.minY - lightRadius);
-      const scanMaxY = Math.min(height - 1, box.maxY + lightRadius);
-      for (let y = scanMinY; y <= scanMaxY; y++) {
-        const rowOffset = y * width;
-        for (let x = scanMinX; x <= scanMaxX; x++) {
-          const idx = rowOffset + x;
-          if (
-            mask[idx] === 1 ||
-            isWallOrMissingTile(readSafeTileAtIndex(tiles, idx))
-          ) {
-            continue;
+    if (!hasAvoidedBossAndSpawn || clampedLightRadius <= 0) {
+      cachedAvoidBossSpawnAndLightMask = mask;
+      return mask;
+    }
+
+    let totalApronTiles = 0;
+    for (let i = 0; i < bossAndSpawnBoxes.length; i++) {
+      const box = bossAndSpawnBoxes[i];
+      if (box === undefined) {
+        continue;
+      }
+      const scanMinX = Math.max(0, box.minX - clampedLightRadius);
+      const scanMaxX = Math.min(width - 1, box.maxX + clampedLightRadius);
+      const scanMinY = Math.max(0, box.minY - clampedLightRadius);
+      const scanMaxY = Math.min(height - 1, box.maxY + clampedLightRadius);
+      const outerArea = (scanMaxX - scanMinX + 1) * (scanMaxY - scanMinY + 1);
+      const innerArea = (box.maxX - box.minX + 1) * (box.maxY - box.minY + 1);
+      totalApronTiles += Math.max(0, outerArea - innerArea);
+    }
+
+    if (totalApronTiles <= totalTiles) {
+      const checkApronTile = (box: GridBox, x: number, y: number): void => {
+        const idx = y * width + x;
+        if (mask[idx] === 1 || tiles[idx] === 'wall') {
+          return;
+        }
+        const dx =
+          x < box.minX ? box.minX - x : x > box.maxX ? x - box.maxX : 0;
+        const dy =
+          y < box.minY ? box.minY - y : y > box.maxY ? y - box.maxY : 0;
+        if (dx * dx + dy * dy <= lightRadiusSq && illuminatesBossOrSpawn(idx)) {
+          mask[idx] = 1;
+        }
+      };
+
+      for (let i = 0; i < bossAndSpawnBoxes.length; i++) {
+        const box = bossAndSpawnBoxes[i];
+        if (box === undefined) {
+          continue;
+        }
+        const scanMinX = Math.max(0, box.minX - clampedLightRadius);
+        const scanMaxX = Math.min(width - 1, box.maxX + clampedLightRadius);
+        const scanMinY = Math.max(0, box.minY - clampedLightRadius);
+        const scanMaxY = Math.min(height - 1, box.maxY + clampedLightRadius);
+        // Top strip
+        for (let y = scanMinY; y < box.minY; y++) {
+          for (let x = scanMinX; x <= scanMaxX; x++) {
+            checkApronTile(box, x, y);
           }
-          const dx =
-            x < box.minX ? box.minX - x : x > box.maxX ? x - box.maxX : 0;
-          const dy =
-            y < box.minY ? box.minY - y : y > box.maxY ? y - box.maxY : 0;
-          if (dx * dx + dy * dy <= lightRadiusSq && illuminatesBossOrSpawn(idx)) {
-            mask[idx] = 1;
+        }
+        // Bottom strip
+        for (let y = box.maxY + 1; y <= scanMaxY; y++) {
+          for (let x = scanMinX; x <= scanMaxX; x++) {
+            checkApronTile(box, x, y);
           }
+        }
+        // Left & right strips alongside box interior
+        for (let y = box.minY; y <= box.maxY; y++) {
+          for (let x = scanMinX; x < box.minX; x++) {
+            checkApronTile(box, x, y);
+          }
+          for (let x = box.maxX + 1; x <= scanMaxX; x++) {
+            checkApronTile(box, x, y);
+          }
+        }
+      }
+    } else {
+      const apronMask = buildChebyshevDilationMask(
+        width,
+        height,
+        avoidBossAndSpawnMask,
+        clampedLightRadius,
+      );
+      for (let idx = 0; idx < totalTiles; idx++) {
+        if (
+          apronMask[idx] === 1 &&
+          mask[idx] === 0 &&
+          tiles[idx] !== 'wall' &&
+          illuminatesBossOrSpawn(idx)
+        ) {
+          mask[idx] = 1;
         }
       }
     }
@@ -3133,7 +4303,21 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     allowBossFallback = true,
     allowSpawnFallback = true,
     reachableFilter: Int32Array | null = null,
+    searchBudget?: PatrolSearchBudget,
   ): AnchorPairSelection | null => {
+    let unusedPoolCount = 0;
+    for (let i = 0; i < pool.length; i++) {
+      const idx = pool[i];
+      if (idx !== undefined && !usedEndpoints.has(idx)) {
+        unusedPoolCount += 1;
+        if (unusedPoolCount >= 2) {
+          break;
+        }
+      }
+    }
+    if (unusedPoolCount < 2) {
+      return null;
+    }
     if (hasAvoidedBossAndSpawn) {
       const avoidBossAndSpawnOrSecretMask = getAvoidBossAndSpawnOrSecretMask();
       const avoidedLightAndRooms = selectLongestConnectedAnchorPair(
@@ -3145,6 +4329,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         occupiedRouteTiles === undefined
           ? avoidBossAndSpawnOrSecretMask
           : undefined,
+        searchBudget,
       );
       if (avoidedLightAndRooms !== null) {
         return avoidedLightAndRooms;
@@ -3155,6 +4340,8 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         usedEndpoints,
         avoidBossAndSpawnOrSecretMask,
         occupiedRouteTiles,
+        undefined,
+        searchBudget,
       );
       if (avoidedBoth !== null) {
         return avoidedBoth;
@@ -3175,6 +4362,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
           getAvoidBossSpawnAndLightMask(),
           reachableFilter,
           illuminatesBossOrSpawn,
+          searchBudget,
         );
         if (singleComponentRoute !== null) {
           return singleComponentRoute;
@@ -3193,6 +4381,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         spawnOnlyMask,
         validPlayerIdx,
         getAvoidBossOnlyOrSecretMask(),
+        searchBudget,
       );
       if (spawnSkirted !== null) {
         return spawnSkirted;
@@ -3210,8 +4399,28 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       usedEndpoints,
       unrevealedSecretMask ?? undefined,
       occupiedRouteTiles,
+      undefined,
+      searchBudget,
     );
   };
+
+  // Deterministic phase search budgets: far above any procedural 3F 44x28 floor
+  // (0% drift on valid floors) while bounding huge adversarial grids to O(1) searches.
+  const phase1Budget = createPatrolSearchBudget(
+    totalTiles,
+    MAX_PATROL_PHASE1_TILE_WORK,
+    2,
+  );
+  const phase2PrimaryBudget = createPatrolSearchBudget(
+    totalTiles,
+    MAX_PATROL_PHASE2_PRIMARY_TILE_WORK,
+    2,
+  );
+  const phase2SecondaryBudget = createPatrolSearchBudget(
+    totalTiles,
+    MAX_PATROL_PHASE2_SECONDARY_TILE_WORK,
+    2,
+  );
 
   // Lantern 1: when `playerPos` sits in a playable component (>= 2 connected walkable
   // tiles), strictly stay within that component (falling through to `findFallbackWalkableRoute`
@@ -3223,22 +4432,36 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         true,
         true,
         playerDist,
+        phase1Budget,
       ) ??
       selectLongestConnectedAnchorPair(
         grid,
         reachableAllAnchors,
         usedEndpoints,
         unrevealedSecretMask ?? undefined,
+        undefined,
+        undefined,
+        phase1Budget,
       )
     : null;
   const firstSelection = hasPlayablePlayerComponent
     ? reachableFirst
-    : selectWithRoomAvoidance(nonSpawnAnchors) ??
+    : selectWithRoomAvoidance(
+        nonSpawnAnchors,
+        undefined,
+        true,
+        true,
+        null,
+        phase1Budget,
+      ) ??
       selectLongestConnectedAnchorPair(
         grid,
         allAnchors,
         usedEndpoints,
         unrevealedSecretMask ?? undefined,
+        undefined,
+        undefined,
+        phase1Budget,
       );
 
   if (firstSelection !== null) {
@@ -3271,6 +4494,8 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         occupiedRouteTiles,
         false,
         false,
+        null,
+        phase2PrimaryBudget,
       ) ??
       selectSecondaryLanternRoute(
         isBossFloor,
@@ -3288,6 +4513,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         hasAvoidedBossAndSpawn ? getAvoidBossSpawnAndLightMask() : undefined,
         reachableFirst !== null ? playerDist : null,
         illuminatesBossOrSpawn,
+        phase2SecondaryBudget,
       );
     if (secondSelection !== null) {
       const firstStart = firstSelection.route[firstRouteIndex];
@@ -6402,7 +7628,55 @@ function isRoomDoorwayOrSecretEntryTile(
   y: number,
   secretEntryMask: Uint8Array | null,
 ): boolean {
-  const { width, height, tiles } = grid;
+  const { width, height, tiles, tilesSnapshotted } = grid;
+  if (tilesSnapshotted) {
+    const idx = y * width + x;
+    if (y > 0) {
+      const nIdx = idx - width;
+      const nTile = tiles[nIdx];
+      if (
+        nTile === 'corridor' ||
+        (secretEntryMask !== null && secretEntryMask[nIdx] === 1) ||
+        (y - 1 < minY && nTile !== 'wall')
+      ) {
+        return true;
+      }
+    }
+    if (x + 1 < width) {
+      const nIdx = idx + 1;
+      const nTile = tiles[nIdx];
+      if (
+        nTile === 'corridor' ||
+        (secretEntryMask !== null && secretEntryMask[nIdx] === 1) ||
+        (x + 1 > maxX && nTile !== 'wall')
+      ) {
+        return true;
+      }
+    }
+    if (y + 1 < height) {
+      const nIdx = idx + width;
+      const nTile = tiles[nIdx];
+      if (
+        nTile === 'corridor' ||
+        (secretEntryMask !== null && secretEntryMask[nIdx] === 1) ||
+        (y + 1 > maxY && nTile !== 'wall')
+      ) {
+        return true;
+      }
+    }
+    if (x > 0) {
+      const nIdx = idx - 1;
+      const nTile = tiles[nIdx];
+      if (
+        nTile === 'corridor' ||
+        (secretEntryMask !== null && secretEntryMask[nIdx] === 1) ||
+        (x - 1 < minX && nTile !== 'wall')
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
   for (const [dx, dy] of CARDINAL_DIRS) {
     const nx = x + dx;
     const ny = y + dy;
@@ -6784,14 +8058,19 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
 
   const playerX = playerPosSnap.point.x;
   const playerY = playerPosSnap.point.y;
-  const playerDist = runWalkableBfs(grid, playerY * width + playerX).dist;
+  const playerDist = runWalkableDistBfs(grid, playerY * width + playerX);
 
   const sortedRooms = roomsSnap.rooms.slice().sort(compareRoomsDeterministic);
 
   let walkableCount = 0;
+  let hasAnyCorridorTile = false;
   for (let i = 0; i < total; i++) {
-    if (!isWallOrMissingTile(readSafeTileAtIndex(tiles, i))) {
+    const t = tiles[i];
+    if (t !== 'wall') {
       walkableCount += 1;
+      if (t === 'corridor') {
+        hasAnyCorridorTile = true;
+      }
     }
   }
 
@@ -6926,6 +8205,12 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     }
   }
 
+  const encounterAdjMask = buildEncounterAdjMask(
+    width,
+    height,
+    unresolvedEncounterPositions,
+  );
+
   let cachedObstacleMask: Uint8Array | null | undefined = undefined;
   const getObstacleMask = (): Uint8Array | null => {
     if (cachedObstacleMask === undefined) {
@@ -6947,37 +8232,433 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
 
   const maxAlertWalk =
     STELE_BRAZIER_ALERT_RADIUS + STELE_BRAZIER_ALERT_WALK_SLACK;
-  const countAlertableEncountersAt = (candidatePos: Point): number => {
-    let count = 0;
-    let walkDistMap: Int32Array | null = null;
+
+  let alertableCountAtTile: Int32Array | null = null;
+  let alertableManhattanMask: Uint8Array | null = null;
+  let reachableWithinAlertWalkMask: Uint8Array | null = null;
+  let riskBoundMinX = width;
+  let riskBoundMaxX = -1;
+  let riskBoundMinY = height;
+  let riskBoundMaxY = -1;
+
+  const getAlertableCountAtTile = (): Int32Array => {
+    if (alertableCountAtTile !== null) {
+      return alertableCountAtTile;
+    }
+    const countGrid = new Int32Array(total);
     for (let e = 0; e < alertableEncounterPositions.length; e++) {
       const ep = alertableEncounterPositions[e];
-      if (ep === undefined) {
-        continue;
+      if (ep !== undefined) {
+        const idx = ep.y * width + ep.x;
+        countGrid[idx] = (countGrid[idx] ?? 0) + 1;
       }
-      const md = manhattanPoints(ep, candidatePos);
-      if (md < 2 || md > STELE_BRAZIER_ALERT_RADIUS) {
-        continue;
+    }
+    alertableCountAtTile = countGrid;
+    return countGrid;
+  };
+
+  if (alertableEncounterPositions.length > 0) {
+    const blocked = getObstacleMask();
+    // Exact reachability pre-filter: every alertable encounter counted at md >= 2
+    // MUST be non-wall and have >= 1 in-bounds cardinal neighbor that is both
+    // non-wall and non-blocked (since its predecessor on any path of length >= 2
+    // is an intermediate enqueued node). Filtering unreachable encounters before
+    // stamping prevents walled-off encounters from generating Pass-2 false positives.
+    const hasReachableAlertCardinalNeighbor = (uIdx: number): boolean => {
+      if (tiles[uIdx] === 'wall') {
+        return false;
       }
-      if (walkDistMap === null) {
-        walkDistMap = computeObstacleSafeAlertDistancesWithMask(
-          floor,
-          candidatePos,
-          maxAlertWalk,
-          grid,
-          getObstacleMask(),
-        );
+      const ey = (uIdx / width) | 0;
+      const ex = uIdx - ey * width;
+      if (ey > 0) {
+        const nIdx = uIdx - width;
+        if (
+          tiles[nIdx] !== 'wall' &&
+          (blocked === null || blocked[nIdx] !== 1)
+        ) {
+          return true;
+        }
       }
-      if (walkDistMap.length === 0) {
+      if (ex + 1 < width) {
+        const nIdx = uIdx + 1;
+        if (
+          tiles[nIdx] !== 'wall' &&
+          (blocked === null || blocked[nIdx] !== 1)
+        ) {
+          return true;
+        }
+      }
+      if (ey + 1 < height) {
+        const nIdx = uIdx + width;
+        if (
+          tiles[nIdx] !== 'wall' &&
+          (blocked === null || blocked[nIdx] !== 1)
+        ) {
+          return true;
+        }
+      }
+      if (ex > 0) {
+        const nIdx = uIdx - 1;
+        if (
+          tiles[nIdx] !== 'wall' &&
+          (blocked === null || blocked[nIdx] !== 1)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const uniqueAlertableIndices: number[] = [];
+    if (alertableEncounterPositions.length <= 64) {
+      const seenUnique = new Set<number>();
+      for (let e = 0; e < alertableEncounterPositions.length; e++) {
+        const ep = alertableEncounterPositions[e];
+        if (ep === undefined) {
+          continue;
+        }
+        const idx = ep.y * width + ep.x;
+        if (!seenUnique.has(idx)) {
+          seenUnique.add(idx);
+          if (hasReachableAlertCardinalNeighbor(idx)) {
+            uniqueAlertableIndices.push(idx);
+          }
+        }
+      }
+    } else {
+      const countGrid = new Int32Array(total);
+      for (let e = 0; e < alertableEncounterPositions.length; e++) {
+        const ep = alertableEncounterPositions[e];
+        if (ep === undefined) {
+          continue;
+        }
+        const idx = ep.y * width + ep.x;
+        const prev = countGrid[idx] ?? 0;
+        countGrid[idx] = prev + 1;
+        if (prev === 0 && hasReachableAlertCardinalNeighbor(idx)) {
+          uniqueAlertableIndices.push(idx);
+        }
+      }
+      alertableCountAtTile = countGrid;
+    }
+
+    if (uniqueAlertableIndices.length > 0) {
+      const manhattanMask = new Uint8Array(total);
+      if (
+        uniqueAlertableIndices.length <= STELE_ALERT_MANHATTAN_STAMP_UNIQUE_LIMIT
+      ) {
+        for (let i = 0; i < uniqueAlertableIndices.length; i++) {
+          const uIdx = uniqueAlertableIndices[i];
+          if (uIdx === undefined) {
+            continue;
+          }
+          const ey = (uIdx / width) | 0;
+          const ex = uIdx - ey * width;
+          const yMin = Math.max(0, ey - STELE_BRAZIER_ALERT_RADIUS);
+          const yMax = Math.min(height - 1, ey + STELE_BRAZIER_ALERT_RADIUS);
+          for (let y = yMin; y <= yMax; y++) {
+            const rem = STELE_BRAZIER_ALERT_RADIUS - Math.abs(y - ey);
+            const xMin = Math.max(0, ex - rem);
+            const xMax = Math.min(width - 1, ex + rem);
+            const rowOff = y * width;
+            for (let x = xMin; x <= xMax; x++) {
+              manhattanMask[rowOff + x] = 1;
+            }
+          }
+        }
+      } else {
+        // Exact O(W*H) 2-pass L1 Manhattan distance transform for dense alertable encounters.
+        const inf = STELE_BRAZIER_ALERT_RADIUS + 1;
+        manhattanMask.fill(inf);
+        for (let i = 0; i < uniqueAlertableIndices.length; i++) {
+          const uIdx = uniqueAlertableIndices[i];
+          if (uIdx !== undefined) {
+            manhattanMask[uIdx] = 0;
+          }
+        }
+        for (let y = 0; y < height; y++) {
+          const rowOff = y * width;
+          for (let x = 0; x < width; x++) {
+            const idx = rowOff + x;
+            let best = manhattanMask[idx] ?? inf;
+            if (x > 0) {
+              const left = (manhattanMask[idx - 1] ?? inf) + 1;
+              if (left < best) {
+                best = left;
+              }
+            }
+            if (y > 0) {
+              const up = (manhattanMask[idx - width] ?? inf) + 1;
+              if (up < best) {
+                best = up;
+              }
+            }
+            manhattanMask[idx] = best;
+          }
+        }
+        for (let y = height - 1; y >= 0; y--) {
+          const rowOff = y * width;
+          for (let x = width - 1; x >= 0; x--) {
+            const idx = rowOff + x;
+            let best = manhattanMask[idx] ?? inf;
+            if (x + 1 < width) {
+              const right = (manhattanMask[idx + 1] ?? inf) + 1;
+              if (right < best) {
+                best = right;
+              }
+            }
+            if (y + 1 < height) {
+              const down = (manhattanMask[idx + width] ?? inf) + 1;
+              if (down < best) {
+                best = down;
+              }
+            }
+            manhattanMask[idx] = best;
+          }
+        }
+        for (let i = 0; i < total; i++) {
+          manhattanMask[i] =
+            (manhattanMask[i] ?? inf) <= STELE_BRAZIER_ALERT_RADIUS ? 1 : 0;
+        }
+      }
+      alertableManhattanMask = manhattanMask;
+
+      // Single O(W*H) multi-source reverse BFS from all reachable alertable encounters up to
+      // maxAlertWalk; every tile left at 0 is provably unreachable within maxAlertWalk (0 BFS needed).
+      const revDistPlus1 = new Uint8Array(total);
+      const revQueue = new Int32Array(total);
+      let revHead = 0;
+      let revTail = 0;
+      for (let i = 0; i < uniqueAlertableIndices.length; i++) {
+        const uIdx = uniqueAlertableIndices[i];
+        if (uIdx === undefined) {
+          continue;
+        }
+        if (revDistPlus1[uIdx] === 0) {
+          revDistPlus1[uIdx] = 1;
+          revQueue[revTail++] = uIdx;
+        }
+      }
+      const limitPlus1 = maxAlertWalk + 1;
+      const visitRevNeighbor = (
+        nIdx: number,
+        nx: number,
+        ny: number,
+        nextDistPlus1: number,
+      ): void => {
+        if (revDistPlus1[nIdx] !== 0 || tiles[nIdx] === 'wall') {
+          return;
+        }
+        revDistPlus1[nIdx] = nextDistPlus1;
+        if (
+          occupiedMask[nIdx] === 0 &&
+          manhattanMask[nIdx] === 1 &&
+          tiles[nIdx] === 'floor'
+        ) {
+          if (nx < riskBoundMinX) riskBoundMinX = nx;
+          if (nx > riskBoundMaxX) riskBoundMaxX = nx;
+          if (ny < riskBoundMinY) riskBoundMinY = ny;
+          if (ny > riskBoundMaxY) riskBoundMaxY = ny;
+        }
+        if (blocked === null || blocked[nIdx] !== 1) {
+          revQueue[revTail++] = nIdx;
+        }
+      };
+      while (revHead < revTail) {
+        const cur = revQueue[revHead++] ?? 0;
+        const curDistPlus1 = revDistPlus1[cur] ?? 0;
+        if (curDistPlus1 >= limitPlus1) {
+          continue;
+        }
+        const cy = (cur / width) | 0;
+        const cx = cur - cy * width;
+        const nextDistPlus1 = curDistPlus1 + 1;
+        if (cy > 0) {
+          visitRevNeighbor(cur - width, cx, cy - 1, nextDistPlus1);
+        }
+        if (cx + 1 < width) {
+          visitRevNeighbor(cur + 1, cx + 1, cy, nextDistPlus1);
+        }
+        if (cy + 1 < height) {
+          visitRevNeighbor(cur + width, cx, cy + 1, nextDistPlus1);
+        }
+        if (cx > 0) {
+          visitRevNeighbor(cur - 1, cx - 1, cy, nextDistPlus1);
+        }
+      }
+      reachableWithinAlertWalkMask = revDistPlus1;
+    }
+  }
+
+  const localAlertRadius = maxAlertWalk;
+  const localAlertSide = localAlertRadius * 2 + 1;
+  const localAlertCells = localAlertSide * localAlertSide;
+  let localAlertDist: Int8Array | null = null;
+  let localAlertQueue: Int16Array | null = null;
+  let alertableCountCache: Int32Array | null = null;
+  let localAlertBfsCalls = 0;
+
+  const countAlertableEncountersAt = (candidatePos: Point): number => {
+    if (
+      alertableManhattanMask === null ||
+      reachableWithinAlertWalkMask === null ||
+      !isPointInBounds(width, height, candidatePos)
+    ) {
+      return 0;
+    }
+    const cx = candidatePos.x + 0;
+    const cy = candidatePos.y + 0;
+    const startIdx = cy * width + cx;
+    if (tiles[startIdx] === 'wall') {
+      return 0;
+    }
+    if (
+      alertableManhattanMask[startIdx] === 0 ||
+      reachableWithinAlertWalkMask[startIdx] === 0
+    ) {
+      return 0;
+    }
+    if (alertableCountCache !== null) {
+      const cached = alertableCountCache[startIdx];
+      if (cached !== undefined && cached !== -1) {
+        return cached;
+      }
+    }
+    const countGrid = getAlertableCountAtTile();
+    if (localAlertDist === null || localAlertQueue === null) {
+      localAlertDist = new Int8Array(localAlertCells);
+      localAlertQueue = new Int16Array(localAlertCells);
+    }
+    const distBuf: Int8Array = localAlertDist;
+    const queueBuf: Int16Array = localAlertQueue;
+    localAlertBfsCalls += 1;
+    if (alertableCountCache === null && localAlertBfsCalls > 32) {
+      alertableCountCache = new Int32Array(total);
+      alertableCountCache.fill(-1);
+    }
+    distBuf.fill(-1);
+    const blocked = getObstacleMask();
+    const originLocal = localAlertRadius * localAlertSide + localAlertRadius;
+    let head = 0;
+    let tail = 0;
+    distBuf[originLocal] = 0;
+    queueBuf[tail++] = originLocal;
+
+    const baseX = cx - localAlertRadius;
+    const baseY = cy - localAlertRadius;
+    let count = 0;
+
+    while (head < tail) {
+      const curLocal = queueBuf[head++];
+      if (curLocal === undefined) {
         break;
       }
-      const walkDist = walkDistMap[ep.y * width + ep.x] ?? -1;
-      if (walkDist >= 0 && walkDist <= maxAlertWalk) {
-        count += 1;
+      const curDist = distBuf[curLocal] ?? -1;
+      if (curDist >= maxAlertWalk) {
+        continue;
       }
+      const ly = (curLocal / localAlertSide) | 0;
+      const lx = curLocal - ly * localAlertSide;
+      const gx = baseX + lx;
+      const gy = baseY + ly;
+      const nextDist = curDist + 1;
+
+      if (ly > 0 && gy > 0) {
+        const nLocal = curLocal - localAlertSide;
+        if (distBuf[nLocal] === -1) {
+          const gIdx = (gy - 1) * width + gx;
+          if (tiles[gIdx] !== 'wall') {
+            distBuf[nLocal] = nextDist;
+            const encHere = countGrid[gIdx] ?? 0;
+            if (encHere > 0) {
+              const md = Math.abs(gx - cx) + Math.abs(gy - 1 - cy);
+              if (md >= 2 && md <= STELE_BRAZIER_ALERT_RADIUS) {
+                count += encHere;
+              }
+            }
+            if (blocked === null || blocked[gIdx] !== 1) {
+              queueBuf[tail++] = nLocal;
+            }
+          }
+        }
+      }
+      if (lx + 1 < localAlertSide && gx + 1 < width) {
+        const nLocal = curLocal + 1;
+        if (distBuf[nLocal] === -1) {
+          const gIdx = gy * width + (gx + 1);
+          if (tiles[gIdx] !== 'wall') {
+            distBuf[nLocal] = nextDist;
+            const encHere = countGrid[gIdx] ?? 0;
+            if (encHere > 0) {
+              const md = Math.abs(gx + 1 - cx) + Math.abs(gy - cy);
+              if (md >= 2 && md <= STELE_BRAZIER_ALERT_RADIUS) {
+                count += encHere;
+              }
+            }
+            if (blocked === null || blocked[gIdx] !== 1) {
+              queueBuf[tail++] = nLocal;
+            }
+          }
+        }
+      }
+      if (ly + 1 < localAlertSide && gy + 1 < height) {
+        const nLocal = curLocal + localAlertSide;
+        if (distBuf[nLocal] === -1) {
+          const gIdx = (gy + 1) * width + gx;
+          if (tiles[gIdx] !== 'wall') {
+            distBuf[nLocal] = nextDist;
+            const encHere = countGrid[gIdx] ?? 0;
+            if (encHere > 0) {
+              const md = Math.abs(gx - cx) + Math.abs(gy + 1 - cy);
+              if (md >= 2 && md <= STELE_BRAZIER_ALERT_RADIUS) {
+                count += encHere;
+              }
+            }
+            if (blocked === null || blocked[gIdx] !== 1) {
+              queueBuf[tail++] = nLocal;
+            }
+          }
+        }
+      }
+      if (lx > 0 && gx > 0) {
+        const nLocal = curLocal - 1;
+        if (distBuf[nLocal] === -1) {
+          const gIdx = gy * width + (gx - 1);
+          if (tiles[gIdx] !== 'wall') {
+            distBuf[nLocal] = nextDist;
+            const encHere = countGrid[gIdx] ?? 0;
+            if (encHere > 0) {
+              const md = Math.abs(gx - 1 - cx) + Math.abs(gy - cy);
+              if (md >= 2 && md <= STELE_BRAZIER_ALERT_RADIUS) {
+                count += encHere;
+              }
+            }
+            if (blocked === null || blocked[gIdx] !== 1) {
+              queueBuf[tail++] = nLocal;
+            }
+          }
+        }
+      }
+    }
+
+    if (alertableCountCache !== null) {
+      alertableCountCache[startIdx] = count;
     }
     return count;
   };
+
+  const roomHasSpecialPoi = createRoomSpecialPoiMatcher(
+    width,
+    height,
+    sortedRooms.length,
+    [
+      sanctuariesSnap.items,
+      vaultsSnap.items,
+      altarsSnap.items,
+      eliteTrialsSnap.items,
+    ],
+  );
+  const roomScanBudget = createRoomTileScanBudget(total);
 
   const roomCandidates: SteleBrazierRoomCandidate[] = [];
   const allSeenRoomIds = new Set<number>();
@@ -6993,7 +8674,7 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     }
   }
   const seenRoomIds = new Set<number>();
-  const usedTileIndices = new Set<number>();
+  let usedTileMask: Uint8Array | null = null;
 
   for (const room of sortedRooms) {
     if (
@@ -7009,6 +8690,12 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     ) {
       continue;
     }
+
+    const roomArea = room.width * room.height;
+    if (roomScanBudget.remaining < roomArea) {
+      break;
+    }
+    roomScanBudget.remaining -= roomArea;
 
     const minX = room.x + 0;
     const maxX = minX + room.width - 1;
@@ -7027,22 +8714,71 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
         ? validCenter.y + 0
         : minY + Math.floor((maxY - minY) / 2);
 
-    let roomHasNearbyAlertable = false;
-    for (let e = 0; e < alertableEncounterPositions.length; e++) {
-      const ep = alertableEncounterPositions[e];
-      if (ep === undefined) {
-        continue;
-      }
-      const clampedX = ep.x < minX ? minX : ep.x > maxX ? maxX : ep.x;
-      const clampedY = ep.y < minY ? minY : ep.y > maxY ? maxY : ep.y;
-      if (
-        Math.abs(ep.x - clampedX) + Math.abs(ep.y - clampedY) <=
-        STELE_BRAZIER_ALERT_RADIUS
-      ) {
-        roomHasNearbyAlertable = true;
-        break;
+    const roomMayHaveRiskCandidates =
+      riskBoundMaxX >= minX &&
+      riskBoundMinX <= maxX &&
+      riskBoundMaxY >= minY &&
+      riskBoundMinY <= maxY;
+
+    // Probe a tiny radius-2 diamond around (targetX, targetY) for an eligible tier-0 tile
+    // to tighten the exact scanline diamond bounds for Pass 1 (bit-for-bit identical tie-breaking
+    // in ascending y, x order; Pass 2 collects risk candidates only if the center choice has 0 risk).
+    let tier0DistBound = Number.POSITIVE_INFINITY;
+    if (roomArea > 64) {
+      const pMinY = Math.max(minY + 1, targetY - 2);
+      const pMaxY = Math.min(maxY - 1, targetY + 2);
+      for (let py = pMinY; py <= pMaxY; py++) {
+        const pDy = Math.abs(py - targetY);
+        if (pDy >= tier0DistBound) {
+          continue;
+        }
+        const pRem = Math.min(2 - pDy, tier0DistBound - pDy - 1);
+        const pMinX = Math.max(minX + 1, targetX - pRem);
+        const pMaxX = Math.min(maxX - 1, targetX + pRem);
+        const pRow = py * width;
+        for (let px = pMinX; px <= pMaxX; px++) {
+          const pDist = Math.abs(px - targetX) + pDy;
+          if (pDist >= tier0DistBound) {
+            continue;
+          }
+          const pIdx = pRow + px;
+          if (
+            tiles[pIdx] !== 'floor' ||
+            occupiedMask[pIdx] === 1 ||
+            (usedTileMask !== null && usedTileMask[pIdx] === 1) ||
+            (playerDist[pIdx] ?? -1) < 0 ||
+            (encounterAdjMask !== null && encounterAdjMask[pIdx] === 1)
+          ) {
+            continue;
+          }
+          const pDoorway =
+            !hasAnyCorridorTile && secretEntryMask === null
+              ? false
+              : isRoomDoorwayOrSecretEntryTile(
+                  grid,
+                  minX,
+                  maxX,
+                  minY,
+                  maxY,
+                  px,
+                  py,
+                  secretEntryMask,
+                );
+          if (!pDoorway) {
+            tier0DistBound = pDist;
+          }
+        }
       }
     }
+
+    const scanMinY =
+      tier0DistBound < Number.POSITIVE_INFINITY
+        ? Math.max(minY, targetY - tier0DistBound)
+        : minY;
+    const scanMaxY =
+      tier0DistBound < Number.POSITIVE_INFINITY
+        ? Math.min(maxY, targetY + tier0DistBound)
+        : maxY;
 
     let bestTileIdx = -1;
     let bestTileX = -1;
@@ -7050,41 +8786,52 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     let bestTier = 99;
     let bestCenterDist = Number.POSITIVE_INFINITY;
     let bestTileHash = 0xffffffff;
-    let riskTileCandidates: SteleBrazierTileCandidate[] | null = null;
 
-    for (let y = minY; y <= maxY; y++) {
+    for (let y = scanMinY; y <= scanMaxY; y++) {
       const rowOffset = y * width;
-      for (let x = minX; x <= maxX; x++) {
+      const isInteriorY = y > minY && y < maxY;
+      const dyTarget = Math.abs(y - targetY);
+      const rowMinX =
+        tier0DistBound < Number.POSITIVE_INFINITY
+          ? Math.max(minX, targetX - (tier0DistBound - dyTarget))
+          : minX;
+      const rowMaxX =
+        tier0DistBound < Number.POSITIVE_INFINITY
+          ? Math.min(maxX, targetX + (tier0DistBound - dyTarget))
+          : maxX;
+      for (let x = rowMinX; x <= rowMaxX; x++) {
         const idx = rowOffset + x;
         if (
-          readSafeTileAtIndex(tiles, idx) !== 'floor' ||
+          tiles[idx] !== 'floor' ||
           occupiedMask[idx] === 1 ||
-          usedTileIndices.has(idx) ||
+          (usedTileMask !== null && usedTileMask[idx] === 1) ||
           (playerDist[idx] ?? -1) < 0
         ) {
           continue;
         }
 
-        const isInterior = x > minX && x < maxX && y > minY && y < maxY;
-        const isDoorway = isRoomDoorwayOrSecretEntryTile(
-          grid,
-          minX,
-          maxX,
-          minY,
-          maxY,
-          x,
-          y,
-          secretEntryMask,
-        );
-
-        let safeFromEncounters = true;
-        for (let e = 0; e < unresolvedEncounterPositions.length; e++) {
-          const ep = unresolvedEncounterPositions[e];
-          if (ep !== undefined && Math.abs(ep.x - x) + Math.abs(ep.y - y) < 2) {
-            safeFromEncounters = false;
-            break;
-          }
+        const centerDist = Math.abs(x - targetX) + dyTarget;
+        if (bestTier === 0 && centerDist > bestCenterDist) {
+          continue;
         }
+
+        const isInterior = isInteriorY && x > minX && x < maxX;
+        const isDoorway =
+          isInterior && !hasAnyCorridorTile && secretEntryMask === null
+            ? false
+            : isRoomDoorwayOrSecretEntryTile(
+                grid,
+                minX,
+                maxX,
+                minY,
+                maxY,
+                x,
+                y,
+                secretEntryMask,
+              );
+
+        const safeFromEncounters =
+          encounterAdjMask === null || encounterAdjMask[idx] !== 1;
 
         // Priority tiers (lower is better):
         // 0: strict interior, non-doorway, manhattan >= 2 from all unresolved encounters
@@ -7105,7 +8852,13 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
               ? 2
               : 3;
 
-        const centerDist = Math.abs(x - targetX) + Math.abs(y - targetY);
+        if (
+          tier > bestTier ||
+          (tier === bestTier && centerDist > bestCenterDist)
+        ) {
+          continue;
+        }
+
         const tileHash = mixSteleHash(
           floorGeoHash ^
             Math.imul(x + 1, 73856093) ^
@@ -7125,34 +8878,6 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
           bestTileX = x;
           bestTileY = y;
         }
-
-        if (roomHasNearbyAlertable && tier <= 1) {
-          let hasAlertableManhattan = false;
-          for (let e = 0; e < alertableEncounterPositions.length; e++) {
-            const ep = alertableEncounterPositions[e];
-            if (ep === undefined) {
-              continue;
-            }
-            const md = Math.abs(ep.x - x) + Math.abs(ep.y - y);
-            if (md >= 2 && md <= STELE_BRAZIER_ALERT_RADIUS) {
-              hasAlertableManhattan = true;
-              break;
-            }
-          }
-          if (hasAlertableManhattan) {
-            if (riskTileCandidates === null) {
-              riskTileCandidates = [];
-            }
-            riskTileCandidates.push({
-              idx,
-              x,
-              y,
-              tier,
-              centerDist,
-              tileHash,
-            });
-          }
-        }
       }
     }
 
@@ -7165,70 +8890,118 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
 
     // If the center-closest safe tile is a 0-risk freebie, deterministically prefer the
     // best safe non-doorway tile (tier <= 1) in the same room that alerts >= 1 encounter
-    // via an obstacle-safe path, avoiding extra BFS in the common risked-center case.
+    // via an obstacle-safe path, collecting candidates lazily only in this rare fallback.
     if (
       alertableCount === 0 &&
       bestTier <= 1 &&
-      riskTileCandidates !== null &&
-      riskTileCandidates.length > 0
+      roomMayHaveRiskCandidates &&
+      localAlertBfsCalls < MAX_PASS2_LOCAL_ALERT_BFS_CALLS &&
+      alertableManhattanMask !== null &&
+      reachableWithinAlertWalkMask !== null
     ) {
-      riskTileCandidates.sort(
-        (a, b) =>
-          a.tier - b.tier ||
-          a.centerDist - b.centerDist ||
-          (a.tileHash < b.tileHash ? -1 : a.tileHash > b.tileHash ? 1 : 0) ||
-          a.y - b.y ||
-          a.x - b.x,
-      );
-      for (let i = 0; i < riskTileCandidates.length; i++) {
-        const cand = riskTileCandidates[i];
-        if (cand === undefined || cand.idx === bestTileIdx) {
-          continue;
+      const riskTileCandidates: SteleBrazierTileCandidate[] = [];
+      const rMinY = Math.max(minY, riskBoundMinY);
+      const rMaxY = Math.min(maxY, riskBoundMaxY);
+      const rMinX = Math.max(minX, riskBoundMinX);
+      const rMaxX = Math.min(maxX, riskBoundMaxX);
+      for (let y = rMinY; y <= rMaxY; y++) {
+        const rowOffset = y * width;
+        const isInteriorY = y > minY && y < maxY;
+        const dyTarget = Math.abs(y - targetY);
+        for (let x = rMinX; x <= rMaxX; x++) {
+          const idx = rowOffset + x;
+          if (
+            idx === bestTileIdx ||
+            alertableManhattanMask[idx] !== 1 ||
+            reachableWithinAlertWalkMask[idx] === 0 ||
+            tiles[idx] !== 'floor' ||
+            occupiedMask[idx] === 1 ||
+            (usedTileMask !== null && usedTileMask[idx] === 1) ||
+            (playerDist[idx] ?? -1) < 0 ||
+            (encounterAdjMask !== null && encounterAdjMask[idx] === 1)
+          ) {
+            continue;
+          }
+          const isInterior = isInteriorY && x > minX && x < maxX;
+          const isDoorway =
+            isInterior && !hasAnyCorridorTile && secretEntryMask === null
+              ? false
+              : isRoomDoorwayOrSecretEntryTile(
+                  grid,
+                  minX,
+                  maxX,
+                  minY,
+                  maxY,
+                  x,
+                  y,
+                  secretEntryMask,
+                );
+          if (isDoorway) {
+            continue;
+          }
+          const tier = isInterior ? 0 : 1;
+          const centerDist = Math.abs(x - targetX) + dyTarget;
+          const tileHash = mixSteleHash(
+            floorGeoHash ^
+              Math.imul(x + 1, 73856093) ^
+              Math.imul(y + 1, 19349663),
+          );
+          riskTileCandidates.push({
+            idx,
+            x,
+            y,
+            tier,
+            centerDist,
+            tileHash,
+          });
         }
-        const candPos: Point = { x: cand.x + 0, y: cand.y + 0 };
-        const candAlertable = countAlertableEncountersAt(candPos);
-        if (candAlertable > 0) {
-          bestTileIdx = cand.idx;
-          bestTileX = cand.x;
-          bestTileY = cand.y;
-          bestTier = cand.tier;
-          bestTileHash = cand.tileHash;
-          pos = candPos;
-          alertableCount = candAlertable;
-          break;
+      }
+      if (riskTileCandidates.length > 0) {
+        riskTileCandidates.sort(
+          (a, b) =>
+            a.tier - b.tier ||
+            a.centerDist - b.centerDist ||
+            (a.tileHash < b.tileHash ? -1 : a.tileHash > b.tileHash ? 1 : 0) ||
+            a.y - b.y ||
+            a.x - b.x,
+        );
+        for (let i = 0; i < riskTileCandidates.length; i++) {
+          if (localAlertBfsCalls >= MAX_PASS2_LOCAL_ALERT_BFS_CALLS) {
+            break;
+          }
+          const cand = riskTileCandidates[i];
+          if (cand === undefined) {
+            continue;
+          }
+          const candPos: Point = { x: cand.x + 0, y: cand.y + 0 };
+          const candAlertable = countAlertableEncountersAt(candPos);
+          if (candAlertable > 0) {
+            bestTileIdx = cand.idx;
+            bestTileX = cand.x;
+            bestTileY = cand.y;
+            bestTier = cand.tier;
+            bestTileHash = cand.tileHash;
+            pos = candPos;
+            alertableCount = candAlertable;
+            break;
+          }
         }
       }
     }
 
     seenRoomIds.add(room.id);
-    usedTileIndices.add(bestTileIdx);
-
-    const roomContainsPoint = (pt: Point | null | undefined): boolean =>
-      pt !== null &&
-      pt !== undefined &&
-      isPointInBounds(width, height, pt) &&
-      pt.x >= minX &&
-      pt.x <= maxX &&
-      pt.y >= minY &&
-      pt.y <= maxY;
-
-    const hasSanctuary = sanctuariesSnap.items.some((s) =>
-      roomContainsPoint(s.pos),
-    );
-    const hasVault = vaultsSnap.items.some((v) => roomContainsPoint(v.pos));
-    const hasAltar = altarsSnap.items.some((a) => roomContainsPoint(a.pos));
-    const hasEliteTrial = eliteTrialsSnap.items.some((t) =>
-      roomContainsPoint(t.pos),
-    );
+    if (sortedRooms.length > 1) {
+      if (usedTileMask === null) {
+        usedTileMask = new Uint8Array(total);
+      }
+      usedTileMask[bestTileIdx] = 1;
+    }
 
     const isSpecialRoom =
       room.kind === 'vault' ||
       room.kind === 'altar' ||
       room.kind === 'elite' ||
-      hasSanctuary ||
-      hasVault ||
-      hasAltar ||
-      hasEliteTrial;
+      roomHasSpecialPoi(minX, maxX, minY, maxY);
 
     roomCandidates.push({
       roomId: room.id + 0,
@@ -8524,7 +10297,7 @@ function isLocalWalkableBottleneck(
   x: number,
   y: number,
 ): boolean {
-  const { width, height, tiles } = grid;
+  const { width, height, tiles, tilesSnapshotted } = grid;
   let ringMask = 0;
   for (let i = 0; i < 8; i++) {
     const nx = x + (RING_3X3_DX[i] ?? 0);
@@ -8532,7 +10305,11 @@ function isLocalWalkableBottleneck(
     if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
       continue;
     }
-    if (!isWallOrMissingTile(readSafeTileAtIndex(tiles, ny * width + nx))) {
+    const nIdx = ny * width + nx;
+    const walkable = tilesSnapshotted
+      ? tiles[nIdx] !== 'wall'
+      : !isWallOrMissingTile(readSafeTileAtIndex(tiles, nIdx));
+    if (walkable) {
       ringMask |= 1 << i;
     }
   }
@@ -8901,7 +10678,7 @@ export function createCourtyardHearths(
 
   const playerX = playerPosSnap.point.x;
   const playerY = playerPosSnap.point.y;
-  const playerDist = runWalkableBfs(grid, playerY * width + playerX).dist;
+  const playerDist = runWalkableDistBfs(grid, playerY * width + playerX);
   const initialVisionRadius =
     typeof visionRadiusRead.value === 'number' &&
     Number.isFinite(visionRadiusRead.value) &&
@@ -8919,9 +10696,14 @@ export function createCourtyardHearths(
   const sortedRooms = roomsSnap.rooms.slice().sort(compareRoomsDeterministic);
 
   let walkableCount = 0;
+  let hasAnyCorridorTile = false;
   for (let i = 0; i < total; i++) {
-    if (!isWallOrMissingTile(readSafeTileAtIndex(tiles, i))) {
+    const t = tiles[i];
+    if (t !== 'wall') {
       walkableCount += 1;
+      if (t === 'corridor') {
+        hasAnyCorridorTile = true;
+      }
     }
   }
 
@@ -9035,6 +10817,24 @@ export function createCourtyardHearths(
     }
   }
 
+  const encounterAdjMask = buildEncounterAdjMask(
+    width,
+    height,
+    unresolvedEncounterPositions,
+  );
+  const roomHasSpecialPoi = createRoomSpecialPoiMatcher(
+    width,
+    height,
+    sortedRooms.length,
+    [
+      sanctuariesSnap.items,
+      vaultsSnap.items,
+      altarsSnap.items,
+      eliteTrialsSnap.items,
+    ],
+  );
+  const roomScanBudget = createRoomTileScanBudget(total);
+
   const roomCandidates: CourtyardHearthRoomCandidate[] = [];
   const allSeenRoomIds = new Set<number>();
   const duplicateRoomIds = new Set<number>();
@@ -9049,7 +10849,7 @@ export function createCourtyardHearths(
     }
   }
   const seenRoomIds = new Set<number>();
-  const usedTileIndices = new Set<number>();
+  const usedTileMask = new Uint8Array(total);
 
   for (const room of sortedRooms) {
     if (
@@ -9065,6 +10865,12 @@ export function createCourtyardHearths(
     ) {
       continue;
     }
+
+    const roomArea = room.width * room.height;
+    if (roomScanBudget.remaining < roomArea) {
+      break;
+    }
+    roomScanBudget.remaining -= roomArea;
 
     const minX = room.x + 0;
     const maxX = minX + room.width - 1;
@@ -9094,11 +10900,16 @@ export function createCourtyardHearths(
 
     for (let y = minY; y <= maxY; y++) {
       const rowOffset = y * width;
+      const isInteriorY = y > minY && y < maxY;
+      const dyTarget = Math.abs(y - targetY);
       for (let x = minX; x <= maxX; x++) {
         const idx = rowOffset + x;
-        const tile = readSafeTileAtIndex(tiles, idx);
-        if (
-          !isWallOrMissingTile(tile) &&
+        const tile = tiles[idx];
+        const isInterior = isInteriorY && x > minX && x < maxX;
+        const isPlainDoorway =
+          tile !== 'wall' &&
+          tile !== undefined &&
+          !(isInterior && !hasAnyCorridorTile) &&
           isRoomDoorwayOrSecretEntryTile(
             grid,
             minX,
@@ -9108,52 +10919,47 @@ export function createCourtyardHearths(
             x,
             y,
             null,
-          )
-        ) {
+          );
+        if (isPlainDoorway) {
           doorwayCount += 1;
         }
 
         if (
           tile !== 'floor' ||
+          isPlainDoorway ||
           occupiedMask[idx] === 1 ||
-          usedTileIndices.has(idx) ||
+          usedTileMask[idx] === 1 ||
           (playerDist[idx] ?? -1) < 0
         ) {
           continue;
         }
 
+        const perimeterRank = isInterior ? 0 : 1;
+        const fovRank = initialVisible[idx] === true ? 1 : 0;
+        const centerDist = Math.abs(x - targetX) + dyTarget;
         if (
-          isRoomDoorwayOrSecretEntryTile(
-            grid,
-            minX,
-            maxX,
-            minY,
-            maxY,
-            x,
-            y,
-            secretEntryMask,
-          ) ||
+          perimeterRank > bestPerimeterRank ||
+          (perimeterRank === bestPerimeterRank &&
+            (fovRank > bestFovRank ||
+              (fovRank === bestFovRank && centerDist > bestCenterDist)))
+        ) {
+          continue;
+        }
+
+        if (
+          (encounterAdjMask !== null && encounterAdjMask[idx] === 1) ||
+          (secretEntryMask !== null &&
+            isOrthogonallyAdjacentToMask(
+              width,
+              height,
+              idx,
+              secretEntryMask,
+            )) ||
           isLocalWalkableBottleneck(grid, x, y)
         ) {
           continue;
         }
 
-        let safeFromEncounters = true;
-        for (let e = 0; e < unresolvedEncounterPositions.length; e++) {
-          const ep = unresolvedEncounterPositions[e];
-          if (ep !== undefined && Math.abs(ep.x - x) + Math.abs(ep.y - y) < 2) {
-            safeFromEncounters = false;
-            break;
-          }
-        }
-        if (!safeFromEncounters) {
-          continue;
-        }
-
-        const isInterior = x > minX && x < maxX && y > minY && y < maxY;
-        const perimeterRank = isInterior ? 0 : 1;
-        const fovRank = initialVisible[idx] === true ? 1 : 0;
-        const centerDist = Math.abs(x - targetX) + Math.abs(y - targetY);
         const tileHash = mixSteleHash(
           floorGeoHash ^
             Math.imul(x + 1, 73856093) ^
@@ -9184,34 +10990,13 @@ export function createCourtyardHearths(
     }
 
     seenRoomIds.add(room.id);
-    usedTileIndices.add(bestTileIdx);
-
-    const roomContainsPoint = (pt: Point | null | undefined): boolean =>
-      pt !== null &&
-      pt !== undefined &&
-      isPointInBounds(width, height, pt) &&
-      pt.x >= minX &&
-      pt.x <= maxX &&
-      pt.y >= minY &&
-      pt.y <= maxY;
-
-    const hasSanctuary = sanctuariesSnap.items.some((s) =>
-      roomContainsPoint(s.pos),
-    );
-    const hasVault = vaultsSnap.items.some((v) => roomContainsPoint(v.pos));
-    const hasAltar = altarsSnap.items.some((a) => roomContainsPoint(a.pos));
-    const hasEliteTrial = eliteTrialsSnap.items.some((t) =>
-      roomContainsPoint(t.pos),
-    );
+    usedTileMask[bestTileIdx] = 1;
 
     const isSpecialRoom =
       room.kind === 'vault' ||
       room.kind === 'altar' ||
       room.kind === 'elite' ||
-      hasSanctuary ||
-      hasVault ||
-      hasAltar ||
-      hasEliteTrial;
+      roomHasSpecialPoi(minX, maxX, minY, maxY);
 
     const pos: Point = { x: bestTileX + 0, y: bestTileY + 0 };
     roomCandidates.push({

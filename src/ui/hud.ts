@@ -515,6 +515,33 @@ function safeIsArray(value: unknown): value is readonly unknown[] {
   }
 }
 
+function isSafeHudRecord(value: unknown): value is Record<string, unknown> {
+  if (value == null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeHudHasIndex(arr: readonly unknown[], index: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, index);
+  } catch {
+    return false;
+  }
+}
+
+function safeHudProp<T>(obj: unknown, key: string, fallback: T): T {
+  try {
+    return (obj as Record<string, unknown>)[key] as T;
+  } catch {
+    return fallback;
+  }
+}
+
 function safeBoundedLength(arr: readonly unknown[], cap: number): number {
   try {
     const rawLen = arr.length;
@@ -633,22 +660,22 @@ function collectLivingFoeEntries(battle: BattleView | null): readonly LivingFoeE
   const seenKeys = new Set<string>();
   const out: LivingFoeEntry[] = [];
   for (let i = 0; i < foeLimit; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+    if (!safeHudHasIndex(foes, i)) {
       continue;
     }
-    const foe = foes[i];
-    if (foe == null || typeof foe !== 'object') {
+    const rawFoe = safeHudProp<unknown>(foes, String(i), null);
+    if (!isSafeHudRecord(rawFoe)) {
       continue;
     }
-    const rawHp = foe.hp;
+    const rawHp = safeHudProp<unknown>(rawFoe, 'hp', undefined);
     if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || Math.round(rawHp) <= 0) {
       continue;
     }
-    const rawInstanceId = foe.instanceId;
+    const rawInstanceId = safeHudProp<unknown>(rawFoe, 'instanceId', '');
     const rawId = typeof rawInstanceId === 'string' ? rawInstanceId.trim() : '';
     const key = rawId.length > 0 && !seenKeys.has(rawId) ? rawId : `__idx_${i}`;
     seenKeys.add(key);
-    out.push({ key, unit: foe });
+    out.push({ key, unit: rawFoe as unknown as UnitView });
   }
   return out;
 }
@@ -699,19 +726,19 @@ function findDefaultBackSnipeTarget(
     }
   } else {
     for (let i = 0; i < foeLimit; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+      if (!safeHudHasIndex(foes, i)) {
         continue;
       }
-      const u = foes[i];
-      if (u == null || typeof u !== 'object' || u === lockedFoe) {
+      const rawU = safeHudProp<unknown>(foes, String(i), null);
+      if (!isSafeHudRecord(rawU) || (rawU as unknown as UnitView) === lockedFoe) {
         continue;
       }
-      const rawHp = u.hp;
+      const rawHp = safeHudProp<unknown>(rawU, 'hp', undefined);
       if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || Math.round(rawHp) <= 0) {
         continue;
       }
-      if (u.row === 'back') {
-        firstBackFoe = u;
+      if (safeHudProp<unknown>(rawU, 'row', undefined) === 'back') {
+        firstBackFoe = rawU as unknown as UnitView;
         break;
       }
     }
@@ -719,30 +746,34 @@ function findDefaultBackSnipeTarget(
   const activeSkills =
     opts?.cachedSkills?.activeSkills !== undefined
       ? opts.cachedSkills.activeSkills
-      : battle.activeSkills;
-  if (firstBackFoe === null || !Array.isArray(activeSkills)) {
+      : safeHudProp<unknown>(battle, 'activeSkills', null);
+  if (firstBackFoe === null || !safeIsArray(activeSkills)) {
     return null;
   }
   const cachedSkills = opts?.cachedSkills;
   const slotLimit = safeBoundedLength(activeSkills, 3);
   for (let i = 0; i < slotLimit; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(activeSkills, i)) {
+    if (!safeHudHasIndex(activeSkills, i)) {
       continue;
     }
-    const sk = activeSkills[i];
-    if (sk == null || typeof sk !== 'object') {
+    const rawSk = safeHudProp<unknown>(activeSkills, String(i), null);
+    if (!isSafeHudRecord(rawSk)) {
       continue;
     }
     const useCached = cachedSkills !== undefined && i < cachedSkills.count;
-    const rowTarget = useCached ? cachedSkills.rowTargets[i] : sk.rowTarget;
+    const rowTarget = useCached
+      ? cachedSkills.rowTargets[i]
+      : safeHudProp<unknown>(rawSk, 'rowTarget', undefined);
     if (rowTarget !== 'back') {
       continue;
     }
-    const isCastable = useCached ? cachedSkills.castables[i] !== false : sk.castable !== false;
+    const isCastable = useCached
+      ? cachedSkills.castables[i] !== false
+      : safeHudProp<unknown>(rawSk, 'castable', true) !== false;
     if (!isCastable) {
       continue;
     }
-    const rawCooldown = sk.cooldownRemaining;
+    const rawCooldown = safeHudProp<unknown>(rawSk, 'cooldownRemaining', undefined);
     if (
       typeof rawCooldown === 'number' &&
       Number.isFinite(rawCooldown) &&
@@ -750,7 +781,9 @@ function findDefaultBackSnipeTarget(
     ) {
       continue;
     }
-    const rawBlocked = useCached ? cachedSkills.blockedReasons[i] : sk.blockedReason;
+    const rawBlocked = useCached
+      ? cachedSkills.blockedReasons[i]
+      : safeHudProp<unknown>(rawSk, 'blockedReason', undefined);
     if (typeof rawBlocked === 'string' && rawBlocked.trim().length > 0) {
       continue;
     }
@@ -806,25 +839,30 @@ function resolveCurrentTargetFoe(
   let nameOnlyMatch: UnitView | null = null;
 
   for (let i = 0; i < foeLimit; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+    if (!safeHudHasIndex(foes, i)) {
       continue;
     }
-    const foe = foes[i];
-    if (foe == null) {
+    const rawFoe = safeHudProp<unknown>(foes, String(i), null);
+    if (!isSafeHudRecord(rawFoe)) {
       continue;
     }
-    const rawHp = foe.hp;
+    const rawHp = safeHudProp<unknown>(rawFoe, 'hp', undefined);
     if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || Math.round(rawHp) <= 0) {
       continue;
     }
-    if (rawTargetId.length > 0 && foe.instanceId === rawTargetId) {
+    const foe = rawFoe as unknown as UnitView;
+    if (rawTargetId.length > 0 && safeHudProp<unknown>(rawFoe, 'instanceId', undefined) === rawTargetId) {
       return foe;
     }
     if (firstLiving === null) {
       firstLiving = foe;
     }
-    if (rawSelectedName.length > 0 && foe.name === rawSelectedName) {
-      if (selectedRow !== null && foe.row === selectedRow && nameRowMatch === null) {
+    if (rawSelectedName.length > 0 && safeHudProp<unknown>(rawFoe, 'name', undefined) === rawSelectedName) {
+      if (
+        selectedRow !== null &&
+        safeHudProp<unknown>(rawFoe, 'row', undefined) === selectedRow &&
+        nameRowMatch === null
+      ) {
         nameRowMatch = foe;
       } else if (nameOnlyMatch === null) {
         nameOnlyMatch = foe;
@@ -2377,7 +2415,9 @@ function renderMinimap(
     return;
   }
 
-  const resolvedFloor = resolveFloorNumber(dungeon.floor);
+  const resolvedFloor = resolveFloorNumber(
+    safeHudProp<number | undefined>(dungeon, 'floor', 1),
+  );
   const mm = getFloorMinimapPalette(resolvedFloor);
   const isFloorOne = resolvedFloor === 1;
   const bgFill = mm.bg;
@@ -2392,8 +2432,8 @@ function renderMinimap(
   ctx.fillStyle = bgFill;
   ctx.fillRect(0, 0, minimapW, minimapH);
 
-  const cols = safeInt(dungeon.width, 1);
-  const rows = safeInt(dungeon.height, 1);
+  const cols = safeInt(safeHudProp<number>(dungeon, 'width', 1), 1);
+  const rows = safeInt(safeHudProp<number>(dungeon, 'height', 1), 1);
   const totalCells = cols * rows;
   if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
     return;
@@ -2803,16 +2843,20 @@ function renderMinimap(
     }
 
     // Pass 3: Player lantern diamond indicator (always crisp ON TOP of all markers)
+    const rawPx = safeHudProp<unknown>(dungeon, 'playerX', Number.NaN);
+    const rawPy = safeHudProp<unknown>(dungeon, 'playerY', Number.NaN);
     if (
-      Number.isFinite(dungeon.playerX) &&
-      Number.isFinite(dungeon.playerY) &&
-      dungeon.playerX >= 0 &&
-      dungeon.playerX < cols &&
-      dungeon.playerY >= 0 &&
-      dungeon.playerY < rows
+      typeof rawPx === 'number' &&
+      typeof rawPy === 'number' &&
+      Number.isFinite(rawPx) &&
+      Number.isFinite(rawPy) &&
+      rawPx >= 0 &&
+      rawPx < cols &&
+      rawPy >= 0 &&
+      rawPy < rows
     ) {
-      const playerCx = offsetX + dungeon.playerX * cellSize + cellSize / 2;
-      const playerCy = offsetY + dungeon.playerY * cellSize + cellSize / 2;
+      const playerCx = offsetX + rawPx * cellSize + cellSize / 2;
+      const playerCy = offsetY + rawPy * cellSize + cellSize / 2;
       drawPlayerDiamond(ctx, playerCx, playerCy, Math.max(2.5, Math.min(4.8, cellSize * 0.34)), true);
     }
   } finally {
@@ -3180,30 +3224,31 @@ function resolveBattleMatchupContext(
     preRead.hasSelectedTargetRow = false;
     preRead.hasSelectedTargetName = false;
   }
-  if (phase !== 'battle' || battle == null || typeof battle !== 'object') {
+  if (phase !== 'battle' || !isSafeHudRecord(battle)) {
     return null;
   }
-  const foes = Array.isArray(battle.foes) ? battle.foes : [];
+  const rawFoes = safeHudProp<unknown>(battle, 'foes', null);
+  const foes = safeIsArray(rawFoes) ? (rawFoes as readonly UnitView[]) : [];
   const foeLimit = safeBoundedLength(foes, MAX_HUD_BATTLE_UNITS);
   let livingFoeElementsMask = 0;
   let frontFoeEl: ElementId | null = null;
   let firstLivingEl: ElementId | null = null;
   let firstLivingBackEl: ElementId | null = null;
   for (let i = 0; i < foeLimit; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+    if (!safeHudHasIndex(foes, i)) {
       continue;
     }
-    const f = foes[i];
-    if (f == null || typeof f !== 'object' || safeInt(f.hp, 0) <= 0) {
+    const f = safeHudProp<unknown>(foes, String(i), null);
+    if (!isSafeHudRecord(f) || safeInt(safeHudProp<number>(f, 'hp', 0), 0) <= 0) {
       continue;
     }
-    const foeEl = f.element;
+    const foeEl = safeHudProp<ElementId | undefined>(f, 'element', undefined);
     if (isValidElementId(foeEl)) {
       livingFoeElementsMask |= HUD_ELEMENT_BIT[foeEl];
       if (firstLivingEl === null) {
         firstLivingEl = foeEl;
       }
-      const foeRow = f.row;
+      const foeRow = safeHudProp<unknown>(f, 'row', undefined);
       if (foeRow === 'front' && frontFoeEl === null) {
         frontFoeEl = foeEl;
       }
@@ -3215,9 +3260,9 @@ function resolveBattleMatchupContext(
 
   let targetElement: ElementId | null = null;
   let targetIsNonDefaultBack = false;
-  const binding = battle.binding;
-  if (binding != null && typeof binding === 'object') {
-    const rawTargetInstId = binding.targetInstanceId;
+  const binding = safeHudProp<unknown>(battle, 'binding', null);
+  if (isSafeHudRecord(binding)) {
+    const rawTargetInstId = safeHudProp<unknown>(binding, 'targetInstanceId', undefined);
     if (preRead !== undefined) {
       preRead.hasPreRead = true;
       preRead.targetInstanceId = rawTargetInstId;
@@ -3227,25 +3272,26 @@ function resolveBattleMatchupContext(
     let matched: UnitView | undefined;
     if (targetId !== null) {
       for (let i = 0; i < foeLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+        if (!safeHudHasIndex(foes, i)) {
           continue;
         }
-        const f = foes[i];
-        if (f != null && typeof f === 'object' && f.instanceId === targetId) {
-          matched = f;
+        const f = safeHudProp<unknown>(foes, String(i), null);
+        if (isSafeHudRecord(f) && safeHudProp<unknown>(f, 'instanceId', undefined) === targetId) {
+          matched = f as unknown as UnitView;
           break;
         }
       }
     }
     if (matched !== undefined) {
-      const matchedEl = matched.element;
-      if (safeInt(matched.hp, 0) > 0 && isValidElementId(matchedEl)) {
+      const matchedEl = safeHudProp<ElementId | undefined>(matched, 'element', undefined);
+      if (safeInt(safeHudProp<number>(matched, 'hp', 0), 0) > 0 && isValidElementId(matchedEl)) {
         targetElement = matchedEl;
-        targetIsNonDefaultBack = matched.row === 'back' && frontFoeEl !== null;
+        targetIsNonDefaultBack =
+          safeHudProp<unknown>(matched, 'row', undefined) === 'back' && frontFoeEl !== null;
       }
     } else {
-      const rawTargetHp = binding.targetHp;
-      const rawTargetEl = binding.targetElement;
+      const rawTargetHp = safeHudProp<unknown>(binding, 'targetHp', undefined);
+      const rawTargetEl = safeHudProp<ElementId | undefined>(binding, 'targetElement', undefined);
       if (
         typeof rawTargetHp === 'number' &&
         safeInt(rawTargetHp, 0) > 0 &&
@@ -6545,14 +6591,18 @@ export function mountHud(
     telemetry: FloorTelemetryView | undefined,
     floorTheme: FloorThemeView | undefined,
   ): void {
+    const safeTelemetry = isSafeHudRecord(telemetry) ? telemetry : undefined;
+    const safeThemeRec = isSafeHudRecord(floorTheme) ? floorTheme : undefined;
+    const rawThemeChipLabel =
+      safeThemeRec !== undefined ? safeHudProp<unknown>(safeThemeRec, 'chipLabel', '') : '';
+    const trimmedThemeChipLabel =
+      typeof rawThemeChipLabel === 'string' ? rawThemeChipLabel.trim() : '';
     const validTheme =
-      floorTheme != null &&
-      typeof floorTheme.chipLabel === 'string' &&
-      floorTheme.chipLabel.trim().length > 0
-        ? floorTheme
+      safeThemeRec !== undefined && trimmedThemeChipLabel.length > 0
+        ? (safeThemeRec as unknown as FloorThemeView)
         : undefined;
 
-    if (!telemetry && !validTheme) {
+    if (!safeTelemetry && !validTheme) {
       if (
         lastFloorTelemetrySignature !== 'none' ||
         lastFloorTelemetryRef !== undefined ||
@@ -6569,54 +6619,85 @@ export function mountHud(
     }
 
     if (
-      telemetry === lastFloorTelemetryRef &&
+      (safeTelemetry as unknown as FloorTelemetryView | undefined) === lastFloorTelemetryRef &&
       validTheme === lastFloorThemeRef &&
       lastFloorTelemetrySignature !== ''
     ) {
       return;
     }
 
-    const themeChipLabel = safeTrim(validTheme?.chipLabel);
-    const themeTitle = safeTrim(validTheme?.title);
-    const themeDetail = safeTrim(validTheme?.detail);
+    const themeChipLabel = trimmedThemeChipLabel;
+    const themeTitle =
+      validTheme !== undefined ? safeTrim(safeHudProp<unknown>(validTheme, 'title', '')) : '';
+    const themeDetail =
+      validTheme !== undefined ? safeTrim(safeHudProp<unknown>(validTheme, 'detail', '')) : '';
+    const rawThemeTone =
+      validTheme !== undefined ? safeHudProp<unknown>(validTheme, 'tone', 'neutral') : 'neutral';
     const themeTone: FloorThemeTone =
-      validTheme !== undefined &&
-      Object.prototype.hasOwnProperty.call(FLOOR_THEME_TONE_CLASSES, validTheme.tone)
-        ? validTheme.tone
+      typeof rawThemeTone === 'string' &&
+      Object.prototype.hasOwnProperty.call(FLOOR_THEME_TONE_CLASSES, rawThemeTone)
+        ? (rawThemeTone as FloorThemeTone)
         : 'neutral';
-    const themeRuleId = typeof validTheme?.ruleId === 'string' ? validTheme.ruleId : '';
-    const themeTidePhase = typeof validTheme?.tidePhase === 'string' ? validTheme.tidePhase : '';
+    const rawThemeRuleId =
+      validTheme !== undefined ? safeHudProp<unknown>(validTheme, 'ruleId', '') : '';
+    const themeRuleId = typeof rawThemeRuleId === 'string' ? rawThemeRuleId : '';
+    const rawThemeTidePhase =
+      validTheme !== undefined ? safeHudProp<unknown>(validTheme, 'tidePhase', '') : '';
+    const themeTidePhase = typeof rawThemeTidePhase === 'string' ? rawThemeTidePhase : '';
     const themeSig =
       validTheme !== undefined
-        ? `${themeRuleId}|${safeInt(validTheme.turn, 0)}|${themeChipLabel}|${themeTone}|${themeTitle}|${themeDetail}|${themeTidePhase}`
+        ? `${themeRuleId}|${safeInt(safeHudProp<number>(validTheme, 'turn', 0), 0)}|${themeChipLabel}|${themeTone}|${themeTitle}|${themeDetail}|${themeTidePhase}`
         : 'none';
 
-    const safeExploredPct = telemetry ? clampPct(safeInt(telemetry.exploredPct, 0)) : 0;
-    const safeRoamers = telemetry ? safeInt(telemetry.remainingRoamers, 0) : 0;
-    const safeRelics = telemetry ? safeInt(telemetry.discoveredUnclaimedRelics, 0) : 0;
-    const safeSanctuaries = telemetry ? safeInt(telemetry.discoveredUnclaimedSanctuaries, 0) : 0;
-    const safeVaults =
-      telemetry?.discoveredUnopenedVaults !== undefined
-        ? safeInt(telemetry.discoveredUnopenedVaults, 0)
+    const safeExploredPct =
+      safeTelemetry !== undefined
+        ? clampPct(safeInt(safeHudProp<number>(safeTelemetry, 'exploredPct', 0), 0))
         : 0;
-    const safeTraps =
-      telemetry?.discoveredActiveTraps !== undefined
-        ? safeInt(telemetry.discoveredActiveTraps, 0)
+    const safeRoamers =
+      safeTelemetry !== undefined
+        ? safeInt(safeHudProp<number>(safeTelemetry, 'remainingRoamers', 0), 0)
         : 0;
-    const safeAltars =
-      telemetry?.altarUnspent !== undefined ? safeInt(telemetry.altarUnspent, 0) : 0;
-    const safeEliteTrials =
-      telemetry?.eliteTrialUnresolved !== undefined
-        ? safeInt(telemetry.eliteTrialUnresolved, 0)
+    const safeRelics =
+      safeTelemetry !== undefined
+        ? safeInt(safeHudProp<number>(safeTelemetry, 'discoveredUnclaimedRelics', 0), 0)
         : 0;
-    const rawSecretRooms = (
-      telemetry as (FloorTelemetryView & { readonly secretRoomUnclaimed?: number }) | undefined
-    )?.secretRoomUnclaimed;
+    const safeSanctuaries =
+      safeTelemetry !== undefined
+        ? safeInt(safeHudProp<number>(safeTelemetry, 'discoveredUnclaimedSanctuaries', 0), 0)
+        : 0;
+    const rawVaults =
+      safeTelemetry !== undefined
+        ? safeHudProp<number | undefined>(safeTelemetry, 'discoveredUnopenedVaults', undefined)
+        : undefined;
+    const safeVaults = rawVaults !== undefined ? safeInt(rawVaults, 0) : 0;
+    const rawTraps =
+      safeTelemetry !== undefined
+        ? safeHudProp<number | undefined>(safeTelemetry, 'discoveredActiveTraps', undefined)
+        : undefined;
+    const safeTraps = rawTraps !== undefined ? safeInt(rawTraps, 0) : 0;
+    const rawAltars =
+      safeTelemetry !== undefined
+        ? safeHudProp<number | undefined>(safeTelemetry, 'altarUnspent', undefined)
+        : undefined;
+    const safeAltars = rawAltars !== undefined ? safeInt(rawAltars, 0) : 0;
+    const rawEliteTrials =
+      safeTelemetry !== undefined
+        ? safeHudProp<number | undefined>(safeTelemetry, 'eliteTrialUnresolved', undefined)
+        : undefined;
+    const safeEliteTrials = rawEliteTrials !== undefined ? safeInt(rawEliteTrials, 0) : 0;
+    const rawSecretRooms =
+      safeTelemetry !== undefined
+        ? safeHudProp<number | undefined>(safeTelemetry, 'secretRoomUnclaimed', undefined)
+        : undefined;
     const safeSecretRooms =
       rawSecretRooms !== undefined ? safeInt(rawSecretRooms, 0) : 0;
+    const rawStairsStatus =
+      safeTelemetry !== undefined
+        ? safeHudProp<unknown>(safeTelemetry, 'stairsStatus', 'undiscovered')
+        : 'undiscovered';
     const stairsStatus: FloorStairsStatus =
-      telemetry?.stairsStatus === 'locked_boss' || telemetry?.stairsStatus === 'unlocked'
-        ? telemetry.stairsStatus
+      rawStairsStatus === 'locked_boss' || rawStairsStatus === 'unlocked'
+        ? rawStairsStatus
         : 'undiscovered';
     const fallbackStairsLabel =
       stairsStatus === 'unlocked'
@@ -6624,14 +6705,17 @@ export function mountHud(
         : stairsStatus === 'locked_boss'
           ? '石阶·镇守锁'
           : '石阶·未寻';
-    const rawLabel = safeTrim(telemetry?.stairsLabel);
+    const rawLabel =
+      safeTelemetry !== undefined
+        ? safeTrim(safeHudProp<unknown>(safeTelemetry, 'stairsLabel', ''))
+        : '';
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
-    const telemetrySig = telemetry
+    const telemetrySig = safeTelemetry
       ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${safeAltars}|${safeEliteTrials}|${safeSecretRooms}|${stairsStatus}|${safeStairsLabel}`
       : 'no_telemetry';
     const nextSig = `${telemetrySig}||${themeSig}`;
-    lastFloorTelemetryRef = telemetry;
+    lastFloorTelemetryRef = safeTelemetry as unknown as FloorTelemetryView | undefined;
     lastFloorThemeRef = validTheme;
     if (nextSig === lastFloorTelemetrySignature) {
       return;
@@ -6642,7 +6726,7 @@ export function mountHud(
     const summaryParts: string[] = [];
     const chips: HTMLSpanElement[] = [];
 
-    if (telemetry) {
+    if (safeTelemetry) {
       summaryParts.push(
         `已探明 ${safeExploredPct}%`,
         safeRoamers > 0 ? `余异兽 ${safeRoamers} 处` : '异兽已清',
@@ -8768,44 +8852,50 @@ export function mountHud(
   }
 
   function collectBattleLogEvents(battle: BattleView): void {
-    if (battle === lastLoggedBattleRef) {
+    if (battle === lastLoggedBattleRef || !isSafeHudRecord(battle)) {
       return;
     }
-    const safeTurn = safeInt(battle.turn, 1);
+    const safeTurn = safeInt(safeHudProp<number>(battle, 'turn', 1), 1);
     if (lastLoggedBattleTurn !== null && safeTurn < lastLoggedBattleTurn) {
       resetBattleLogCache();
     }
 
     const currentFoeIds: string[] = [];
-    const foes = battle.foes;
-    if (Array.isArray(foes)) {
+    const foes = safeHudProp<unknown>(battle, 'foes', null);
+    if (safeIsArray(foes)) {
       const foeLimit = safeBoundedLength(foes, MAX_HUD_BATTLE_UNITS);
       for (let i = 0; i < foeLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(foes, i)) {
+        if (!safeHudHasIndex(foes, i)) {
           continue;
         }
-        const foe = foes[i];
-        if (foe != null && typeof foe.instanceId === 'string') {
-          const id = foe.instanceId.trim();
-          if (id.length > 0) {
-            currentFoeIds.push(id);
+        const foe = safeHudProp<unknown>(foes, String(i), null);
+        if (isSafeHudRecord(foe)) {
+          const rawInst = safeHudProp<unknown>(foe, 'instanceId', '');
+          if (typeof rawInst === 'string') {
+            const id = rawInst.trim();
+            if (id.length > 0) {
+              currentFoeIds.push(id);
+            }
           }
         }
       }
     }
     const currentAllyIds: string[] = [];
-    const allies = battle.allies;
-    if (Array.isArray(allies)) {
+    const allies = safeHudProp<unknown>(battle, 'allies', null);
+    if (safeIsArray(allies)) {
       const allyLimit = safeBoundedLength(allies, MAX_HUD_BATTLE_UNITS);
       for (let i = 0; i < allyLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(allies, i)) {
+        if (!safeHudHasIndex(allies, i)) {
           continue;
         }
-        const ally = allies[i];
-        if (ally != null && typeof ally.instanceId === 'string') {
-          const id = ally.instanceId.trim();
-          if (id.length > 0) {
-            currentAllyIds.push(id);
+        const ally = safeHudProp<unknown>(allies, String(i), null);
+        if (isSafeHudRecord(ally)) {
+          const rawInst = safeHudProp<unknown>(ally, 'instanceId', '');
+          if (typeof rawInst === 'string') {
+            const id = rawInst.trim();
+            if (id.length > 0) {
+              currentAllyIds.push(id);
+            }
           }
         }
       }
@@ -8834,24 +8924,27 @@ export function mountHud(
       battleLogAllyIds.add(currentAllyIds[i]!);
     }
 
-    const logEvents = Array.isArray(battle.combatLogEvents)
-      ? battle.combatLogEvents
-      : battle.recentEvents;
-    if (!Array.isArray(logEvents)) {
+    const rawCombatLogEvents = safeHudProp<unknown>(battle, 'combatLogEvents', null);
+    const logEvents = safeIsArray(rawCombatLogEvents)
+      ? rawCombatLogEvents
+      : safeHudProp<unknown>(battle, 'recentEvents', null);
+    if (!safeIsArray(logEvents)) {
       return;
     }
 
     let added = false;
     const logLimit = safeBoundedLength(logEvents, MAX_HUD_BATTLE_LOG_EVENTS);
     for (let i = 0; i < logLimit; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(logEvents, i)) {
+      if (!safeHudHasIndex(logEvents, i)) {
         continue;
       }
-      const ev = logEvents[i];
-      if (ev == null || typeof ev !== 'object') {
+      const evRaw = safeHudProp<unknown>(logEvents, String(i), null);
+      if (!isSafeHudRecord(evRaw)) {
         continue;
       }
-      const rawId = typeof ev.id === 'string' ? ev.id.trim() : '';
+      const ev = evRaw as unknown as BattleEventView;
+      const rawIdVal = safeHudProp<unknown>(evRaw, 'id', '');
+      const rawId = typeof rawIdVal === 'string' ? rawIdVal.trim() : '';
       if (rawId.length === 0 || battleLogSeenIds.has(rawId)) {
         continue;
       }
@@ -11154,35 +11247,37 @@ export function mountHud(
     let pinnedFound = false;
     let hoveredFound = false;
     let nextSig = '';
-    if (Array.isArray(synergies)) {
+    if (safeIsArray(synergies)) {
       const synergyLimit = safeBoundedLength(synergies, MAX_HUD_RELIC_SYNERGIES);
       for (let i = 0; i < synergyLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(synergies, i)) continue;
-        const badge = synergies[i];
-        if (badge === undefined || badge === null) continue;
-        const rawTier = badge.tier;
+        if (!safeHudHasIndex(synergies, i)) continue;
+        const badge = safeHudProp<unknown>(synergies, String(i), null);
+        if (!isSafeHudRecord(badge)) continue;
+        const rawTier = safeHudProp<unknown>(badge, 'tier', 0);
         if (rawTier !== 1 && rawTier !== 2) continue;
-        const rawTag = badge.tag;
-        const rawLabel = badge.label;
+        const rawTag = safeHudProp<unknown>(badge, 'tag', '');
+        const safeTagStr = typeof rawTag === 'string' ? rawTag : '';
+        const safeTag = safeTagStr as RelicSynergyBadgeView['tag'];
+        const rawLabel = safeHudProp<unknown>(badge, 'label', '');
         const trimmedLabel = typeof rawLabel === 'string' ? rawLabel.trim() : '';
-        const safeLabel = trimmedLabel.length > 0 ? trimmedLabel : rawTag;
-        const safeCount = safeInt(badge.count, rawTier === 2 ? 3 : 2);
-        const rawPillLabel = badge.pillLabel;
+        const safeLabel = trimmedLabel.length > 0 ? trimmedLabel : safeTagStr;
+        const safeCount = safeInt(safeHudProp<number>(badge, 'count', 0), rawTier === 2 ? 3 : 2);
+        const rawPillLabel = safeHudProp<unknown>(badge, 'pillLabel', '');
         const safePillLabel = typeof rawPillLabel === 'string' ? rawPillLabel : '';
-        const rawTooltip = badge.tooltip;
+        const rawTooltip = safeHudProp<unknown>(badge, 'tooltip', '');
         const safeTooltip = typeof rawTooltip === 'string' ? rawTooltip : '';
-        const rawActiveBonus = badge.activeBonusSummary;
+        const rawActiveBonus = safeHudProp<unknown>(badge, 'activeBonusSummary', '');
         const safeActiveBonus = typeof rawActiveBonus === 'string' ? rawActiveBonus : '';
-        const rawNextBonus = badge.nextBonusSummary;
+        const rawNextBonus = safeHudProp<unknown>(badge, 'nextBonusSummary', null);
         const safeNextBonus = typeof rawNextBonus === 'string' ? rawNextBonus : null;
-        const rawNextThreshold = badge.nextThreshold;
+        const rawNextThreshold = safeHudProp<unknown>(badge, 'nextThreshold', null);
         const safeNextThreshold: 2 | 3 | null =
           rawNextThreshold === 2 || rawNextThreshold === 3 ? rawNextThreshold : null;
 
         let slot = scratchSynergySnaps[activeCount];
         if (slot === undefined) {
           slot = {
-            tag: rawTag,
+            tag: safeTag,
             safeLabel,
             count: safeCount,
             tier: rawTier,
@@ -11194,7 +11289,7 @@ export function mountHud(
           };
           scratchSynergySnaps[activeCount] = slot;
         } else {
-          slot.tag = rawTag;
+          slot.tag = safeTag;
           slot.safeLabel = safeLabel;
           slot.count = safeCount;
           slot.tier = rawTier;
@@ -11205,13 +11300,13 @@ export function mountHud(
           slot.tooltip = safeTooltip;
         }
         activeCount += 1;
-        if (pinnedSynergyTag !== null && rawTag === pinnedSynergyTag) {
+        if (pinnedSynergyTag !== null && safeTag === pinnedSynergyTag) {
           pinnedFound = true;
         }
-        if (hoveredSynergyTag !== null && rawTag === hoveredSynergyTag) {
+        if (hoveredSynergyTag !== null && safeTag === hoveredSynergyTag) {
           hoveredFound = true;
         }
-        nextSig += `\u001e${rawTag}\u001f${safeLabel}\u001f${rawTier}\u001f${safeCount}\u001f${safePillLabel}\u001f${safeTooltip}\u001f${safeActiveBonus}\u001f${safeNextBonus ?? ''}`;
+        nextSig += `\u001e${safeTagStr}\u001f${safeLabel}\u001f${rawTier}\u001f${safeCount}\u001f${safePillLabel}\u001f${safeTooltip}\u001f${safeActiveBonus}\u001f${safeNextBonus ?? ''}`;
       }
     }
     if (scratchSynergySnaps.length > activeCount) {
@@ -11384,25 +11479,25 @@ export function mountHud(
     let itemsSig = '';
     let pinnedFound = false;
     let hoveredFound = false;
-    if (Array.isArray(relics)) {
+    if (safeIsArray(relics)) {
       const relicLimit = safeBoundedLength(relics, MAX_HUD_RELICS);
       for (let i = 0; i < relicLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(relics, i)) continue;
-        const r = relics[i];
-        if (r == null) continue;
-        const rawId = r.id;
+        if (!safeHudHasIndex(relics, i)) continue;
+        const r = safeHudProp<unknown>(relics, String(i), null);
+        if (!isSafeHudRecord(r)) continue;
+        const rawId = safeHudProp<unknown>(r, 'id', '');
         const safeId = typeof rawId === 'string' ? rawId : '';
-        const rawName = r.name;
+        const rawName = safeHudProp<unknown>(r, 'name', '');
         const safeName = typeof rawName === 'string' ? rawName : '';
-        const rawCategory = r.category;
+        const rawCategory = safeHudProp<unknown>(r, 'category', 'combat');
         const validCategory = getSafeRelicCategory(rawCategory);
         const cssCategory: RelicView['category'] = validCategory ?? 'combat';
-        const rawCharges = r.charges;
-        const safeCharges = rawCharges === null ? null : safeInt(rawCharges, 0);
-        const isActive = Boolean(r.active);
-        const rawUpside = r.upside;
+        const rawCharges = safeHudProp<unknown>(r, 'charges', null);
+        const safeCharges = rawCharges === null ? null : safeInt(rawCharges as number, 0);
+        const isActive = Boolean(safeHudProp<unknown>(r, 'active', false));
+        const rawUpside = safeHudProp<unknown>(r, 'upside', '');
         const safeUpside = typeof rawUpside === 'string' ? rawUpside : '';
-        const rawDownside = r.downside;
+        const rawDownside = safeHudProp<unknown>(r, 'downside', '');
         const safeDownside = typeof rawDownside === 'string' ? rawDownside : '';
 
         let slot = scratchRelicSnaps[count];
@@ -11986,8 +12081,10 @@ export function mountHud(
     codex?: CodexView | null,
     preRead?: BattleTargetPreReadScratch,
   ): void {
-    const binding = battle?.binding ?? null;
-    if (!battle || !binding) {
+    const safeBattleRec = isSafeHudRecord(battle) ? battle : null;
+    const rawBindingObj = safeBattleRec !== null ? safeHudProp<unknown>(safeBattleRec, 'binding', null) : null;
+    const binding = isSafeHudRecord(rawBindingObj) ? (rawBindingObj as unknown as BattleView['binding']) : null;
+    if (!battle || safeBattleRec === null || binding === null) {
       if (
         lastBindingCleared &&
         bindingBar.hidden &&
@@ -12130,11 +12227,20 @@ export function mountHud(
     lastBattleTargetKey = nextBattleTargetKey;
 
     setBindingBarHidden(false);
-    const foesList = Array.isArray(battle.foes) ? battle.foes : [];
+    const rawFoesList = safeHudProp<unknown>(battle, 'foes', null);
+    const foesList: readonly UnitView[] = safeIsArray(rawFoesList)
+      ? (rawFoesList as readonly UnitView[])
+      : [];
     const foesLimit = safeBoundedLength(foesList, MAX_HUD_BATTLE_UNITS);
-    const alliesList = Array.isArray(battle.allies) ? battle.allies : [];
+    const rawAlliesList = safeHudProp<unknown>(battle, 'allies', null);
+    const alliesList: readonly UnitView[] = safeIsArray(rawAlliesList)
+      ? (rawAlliesList as readonly UnitView[])
+      : [];
     const alliesLimit = safeBoundedLength(alliesList, MAX_HUD_BATTLE_UNITS);
-    const activeSkillsList = Array.isArray(battle.activeSkills) ? battle.activeSkills : null;
+    const rawActiveSkills = safeHudProp<unknown>(battle, 'activeSkills', null);
+    const activeSkillsList: readonly SkillSlotView[] | null = safeIsArray(rawActiveSkills)
+      ? (rawActiveSkills as readonly SkillSlotView[])
+      : null;
     currentActiveSkills = activeSkillsList ?? EMPTY_SKILLS;
 
     // Compact in-battle target Codex status pill (✦ 新种 / ✓ 已入谱), memoized for 0 steady-frame writes
@@ -12146,41 +12252,50 @@ export function mountHud(
     let hasLivingFrontFoe = false;
     let firstLivingFoe: UnitView | undefined;
     for (let i = 0; i < foesLimit; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(foesList, i)) {
+      if (!safeHudHasIndex(foesList, i)) {
         continue;
       }
-      const foe = foesList[i];
-      if (foe == null || typeof foe !== 'object') {
+      const foeRaw = safeHudProp<unknown>(foesList, String(i), null);
+      if (!isSafeHudRecord(foeRaw)) {
         continue;
       }
-      if (!matchedSpeciesFoe && foe.instanceId === bindingTargetInstanceId) {
-        const rawFoeSpecies = foe.speciesId;
+      const foe = foeRaw as unknown as UnitView;
+      if (!matchedSpeciesFoe && safeHudProp<unknown>(foeRaw, 'instanceId', undefined) === bindingTargetInstanceId) {
+        const rawFoeSpecies = safeHudProp<unknown>(foeRaw, 'speciesId', '');
         resolvedTargetSpeciesId = typeof rawFoeSpecies === 'string' ? rawFoeSpecies.trim() : '';
         matchedSpeciesFoe = true;
       }
-      if (foe.hp > 0) {
+      const foeHp = safeInt(safeHudProp<number>(foeRaw, 'hp', 0), 0);
+      if (foeHp > 0) {
         scannedLivingFoeCount += 1;
         if (firstLivingFoe === undefined) {
           firstLivingFoe = foe;
         }
-        if (!hasLivingFrontFoe && foe.row === 'front') {
+        if (!hasLivingFrontFoe && safeHudProp<unknown>(foeRaw, 'row', undefined) === 'front') {
           hasLivingFrontFoe = true;
         }
       }
     }
-    const livingFoeCount = battle.livingFoeCount ?? scannedLivingFoeCount;
+    const rawLivingFoeCount = safeHudProp<unknown>(battle, 'livingFoeCount', undefined);
+    const livingFoeCount =
+      typeof rawLivingFoeCount === 'number' && Number.isFinite(rawLivingFoeCount)
+        ? Math.max(0, Math.floor(rawLivingFoeCount))
+        : scannedLivingFoeCount;
     currentBattleLivingFoeCount = livingFoeCount;
     let matchedCodexBoundCount = -1;
-    const codexEntries = codex?.entries;
-    if (resolvedTargetSpeciesId.length > 0 && Array.isArray(codexEntries)) {
+    const codexEntries = codex != null ? safeHudProp<unknown>(codex, 'entries', null) : null;
+    if (resolvedTargetSpeciesId.length > 0 && safeIsArray(codexEntries)) {
       const codexEntriesLimit = safeBoundedLength(codexEntries, MAX_HUD_CODEX_ENTRIES);
       for (let i = 0; i < codexEntriesLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(codexEntries, i)) {
+        if (!safeHudHasIndex(codexEntries, i)) {
           continue;
         }
-        const entry = codexEntries[i];
-        if (entry != null && entry.speciesId === resolvedTargetSpeciesId) {
-          matchedCodexBoundCount = safeInt(entry.boundCount, 0);
+        const entry = safeHudProp<unknown>(codexEntries, String(i), null);
+        if (
+          isSafeHudRecord(entry) &&
+          safeHudProp<unknown>(entry, 'speciesId', undefined) === resolvedTargetSpeciesId
+        ) {
+          matchedCodexBoundCount = safeInt(safeHudProp<number>(entry, 'boundCount', 0), 0);
           break;
         }
       }
@@ -12216,13 +12331,13 @@ export function mountHud(
       }
     }
 
-    const metaEl = binding.targetElement;
-    const metaRow = binding.targetRow;
-    const rawTargetShield = binding.targetShield;
+    const metaEl = safeHudProp<NonNullable<BattleView['binding']>['targetElement']>(binding, 'targetElement', undefined);
+    const metaRow = safeHudProp<NonNullable<BattleView['binding']>['targetRow']>(binding, 'targetRow', undefined);
+    const rawTargetShield = safeHudProp<number | undefined>(binding, 'targetShield', undefined);
     const metaShield = rawTargetShield !== undefined ? safeInt(rawTargetShield, 0) : undefined;
-    const rawTargetHp = binding.targetHp;
+    const rawTargetHp = safeHudProp<number | undefined>(binding, 'targetHp', undefined);
     const metaHp = rawTargetHp !== undefined ? safeInt(rawTargetHp, 0) : undefined;
-    const rawTargetMaxHp = binding.targetMaxHp;
+    const rawTargetMaxHp = safeHudProp<number | undefined>(binding, 'targetMaxHp', undefined);
     const metaMaxHp = rawTargetMaxHp !== undefined ? safeInt(rawTargetMaxHp, 1) : undefined;
     const hasLivingFoe = scannedLivingFoeCount > 0;
     const frontCleared = hasLivingFoe && !hasLivingFrontFoe;
@@ -12235,14 +12350,22 @@ export function mountHud(
     let backSnipeKeysLabel = '';
     if (activeSkillsList !== null) {
       for (let i = 0; i < activeSkillsCount; i += 1) {
-        const sk = Object.prototype.hasOwnProperty.call(activeSkillsList, i)
-          ? activeSkillsList[i]
+        const rawSk = safeHudHasIndex(activeSkillsList, i)
+          ? safeHudProp<unknown>(activeSkillsList, String(i), undefined)
           : undefined;
-        const skRowTarget = sk != null ? sk.rowTarget : undefined;
-        const skName = sk != null ? sk.name : undefined;
-        const skKeyHint = sk != null ? sk.keyHint : undefined;
-        const skCastable = sk != null ? sk.castable !== false : true;
-        const rawSkBlocked = sk != null ? sk.blockedReason : undefined;
+        const sk = isSafeHudRecord(rawSk) ? rawSk : null;
+        const skRowTarget =
+          sk !== null
+            ? safeHudProp<SkillSlotView['rowTarget']>(sk, 'rowTarget', undefined)
+            : undefined;
+        const skName =
+          sk !== null ? safeHudProp<string | undefined>(sk, 'name', undefined) : undefined;
+        const skKeyHint =
+          sk !== null ? safeHudProp<string | undefined>(sk, 'keyHint', undefined) : undefined;
+        const skCastable =
+          sk !== null ? safeHudProp<unknown>(sk, 'castable', true) !== false : true;
+        const rawSkBlocked =
+          sk !== null ? safeHudProp<unknown>(sk, 'blockedReason', undefined) : undefined;
         const skBlockedReason = typeof rawSkBlocked === 'string' ? rawSkBlocked.trim() : '';
         scratchSkillRowTargets[i] = skRowTarget;
         scratchSkillNames[i] = skName;
@@ -12410,24 +12533,28 @@ export function mountHud(
     let validAllyCount = 0;
     let activeAllyUnit: UnitView | undefined;
     for (let i = 0; i < alliesLimit; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(alliesList, i)) {
+      if (!safeHudHasIndex(alliesList, i)) {
         continue;
       }
-      const ally = alliesList[i];
-      if (ally != null) {
+      const rawAlly = safeHudProp<unknown>(alliesList, String(i), null);
+      if (isSafeHudRecord(rawAlly)) {
         validAllyCount += 1;
-        if (activeAllyUnit === undefined && ally.isActive) {
-          activeAllyUnit = ally;
+        if (activeAllyUnit === undefined && safeHudProp<unknown>(rawAlly, 'isActive', false)) {
+          activeAllyUnit = rawAlly as unknown as UnitView;
         }
       }
     }
-    const rawActiveAllyElement = activeAllyUnit !== undefined ? activeAllyUnit.element : undefined;
+    const rawActiveAllyElement =
+      activeAllyUnit !== undefined
+        ? safeHudProp<ElementId | undefined>(activeAllyUnit, 'element', undefined)
+        : undefined;
     const activeAllyElement: ElementId | null = isValidElementId(rawActiveAllyElement)
       ? rawActiveAllyElement
       : null;
     currentActiveAllyElement = activeAllyElement;
     // R69-B8V R2 ([AUD-11Q-4][P1]): Match combat.ts:3959-3966 — require an explicit living active ally with finite hp > 0
-    const rawActiveAllyHp = activeAllyUnit !== undefined ? activeAllyUnit.hp : undefined;
+    const rawActiveAllyHp =
+      activeAllyUnit !== undefined ? safeHudProp<unknown>(activeAllyUnit, 'hp', undefined) : undefined;
     const activeAllyAlive =
       activeAllyUnit !== undefined &&
       typeof rawActiveAllyHp === 'number' &&
@@ -12435,9 +12562,9 @@ export function mountHud(
       rawActiveAllyHp > 0;
     const attemptsExhausted = attemptsRem !== undefined && attemptsRem <= 0;
 
-    const rawBondConditionLabel = safeTrim(binding.bondConditionLabel);
+    const rawBondConditionLabel = safeTrim(safeHudProp<unknown>(binding, 'bondConditionLabel', ''));
     const hasBondCondition = rawBondConditionLabel.length > 0;
-    const progressText = safeTrim(binding.bondConditionProgress);
+    const progressText = safeTrim(safeHudProp<unknown>(binding, 'bondConditionProgress', ''));
     const hasBondProgress = progressText.length > 0;
     const progressSuffix =
       hasBondProgress && !hasEmbeddedBondProgress(rawBondConditionLabel, progressText)
@@ -12451,8 +12578,14 @@ export function mountHud(
         : `✕ 未满足：${rawBondConditionLabel}${progressSuffix}`
       : '';
 
-    const breakdown = binding.breakdown ?? null;
-    const rawBonusPct = breakdown !== null ? breakdown.relicAffixBonusPct : undefined;
+    const rawBreakdown = safeHudProp<unknown>(binding, 'breakdown', null);
+    const breakdown = isSafeHudRecord(rawBreakdown)
+      ? (rawBreakdown as unknown as NonNullable<NonNullable<BattleView['binding']>['breakdown']>)
+      : null;
+    const rawBonusPct =
+      breakdown !== null
+        ? safeHudProp<number | undefined>(breakdown, 'relicAffixBonusPct', undefined)
+        : undefined;
     const bonusPct = rawBonusPct !== undefined ? safeSignedInt(rawBonusPct, 0) : 0;
     const hasBonus = bonusPct !== 0;
     const useCompactContainer = hasBonus && hasBondCondition;
@@ -12745,12 +12878,15 @@ export function mountHud(
         const slot = skillSlotRefs[i];
         if (!slot) continue;
         const { wrap, btn } = slot;
-        const sk =
+        const rawSkSlot =
           activeSkillsList !== null &&
           i < activeSkillsCount &&
-          Object.prototype.hasOwnProperty.call(activeSkillsList, i)
-            ? activeSkillsList[i]
+          safeHudHasIndex(activeSkillsList, i)
+            ? safeHudProp<unknown>(activeSkillsList, String(i), undefined)
             : undefined;
+        const sk: SkillSlotView | undefined = isSafeHudRecord(rawSkSlot)
+          ? (rawSkSlot as unknown as SkillSlotView)
+          : undefined;
         const fallback = hasExplicitSkills ? undefined : DEFAULT_SKILL_FALLBACKS[i];
         if (!sk && !fallback) {
           if (lastSkillSlotKeys[i] !== 'hidden') {
@@ -12782,10 +12918,11 @@ export function mountHud(
         const hasCachedSlot = i < activeSkillsCount;
         const keyLabel = (hasCachedSlot ? scratchSkillKeyHints[i] : undefined) ?? fallback?.key ?? String(i + 1);
         const nameLabel = (hasCachedSlot ? scratchSkillNames[i] : undefined) ?? fallback?.name ?? '秘技';
-        const rawSkId = sk !== undefined ? sk.id : undefined;
-        const skillEl = rawSkId !== undefined ? SKILL_ELEMENT_BY_ID.get(rawSkId) : undefined;
+        const rawSkId = sk !== undefined ? safeHudProp<unknown>(sk, 'id', undefined) : undefined;
+        const safeSkId = typeof rawSkId === 'string' ? rawSkId : undefined;
+        const skillEl = safeSkId !== undefined ? SKILL_ELEMENT_BY_ID.get(safeSkId) : undefined;
         const isOffensiveSkill =
-          rawSkId !== undefined && SKILL_IS_OFFENSIVE_BY_ID.get(rawSkId) === true;
+          safeSkId !== undefined && SKILL_IS_OFFENSIVE_BY_ID.get(safeSkId) === true;
         const crossEl: ElementId | null =
           skillEl !== undefined &&
           isOffensiveSkill &&
@@ -12795,26 +12932,48 @@ export function mountHud(
             : null;
         const rowTarget = (hasCachedSlot ? scratchSkillRowTargets[i] : undefined) ?? '';
         const backSuffix = rowTarget === 'back' && livingFoeCount >= 2 ? '·后' : '';
-        const rawCostTag = sk?.costTag;
+        const rawCostTag = sk !== undefined ? safeHudProp<unknown>(sk, 'costTag', undefined) : undefined;
         const costSuffix =
           typeof rawCostTag === 'string' && rawCostTag.length > 0 ? `·${rawCostTag}` : '';
-        const blocked = hasCachedSlot ? scratchSkillCastables[i] === false : sk?.castable === false;
-        const interruptsBossCharge = sk?.interruptsBossCharge === true;
-        const rawInterruptReasonVal = sk?.interruptReason;
+        const blocked = hasCachedSlot
+          ? scratchSkillCastables[i] === false
+          : sk !== undefined && safeHudProp<unknown>(sk, 'castable', true) === false;
+        const interruptsBossCharge =
+          sk !== undefined && safeHudProp<unknown>(sk, 'interruptsBossCharge', false) === true;
+        const rawInterruptReasonVal =
+          sk !== undefined ? safeHudProp<unknown>(sk, 'interruptReason', undefined) : undefined;
         const interruptReason =
           typeof rawInterruptReasonVal === 'string' ? rawInterruptReasonVal.trim() : '';
-        const rawSkillDescVal = sk?.description;
+        const rawSkillDescVal =
+          sk !== undefined ? safeHudProp<unknown>(sk, 'description', undefined) : undefined;
         const skillDesc = typeof rawSkillDescVal === 'string' ? rawSkillDescVal.trim() : '';
         const blockedMsg = hasCachedSlot
           ? (scratchSkillBlockedReasons[i] ?? '')
-          : typeof sk?.blockedReason === 'string'
-            ? sk.blockedReason.trim()
-            : '';
-        const impact = sk?.impactPreview;
-        const impactTarget = impact?.targetSummary ?? '';
-        const impactMatchup = impact?.matchupTag ?? '';
-        const impactEffect = impact?.effectSummary ?? '';
-        const skillIndexStr = String(sk?.skillIndex ?? i);
+          : (() => {
+              const rawBlockedSlot =
+                sk !== undefined ? safeHudProp<unknown>(sk, 'blockedReason', undefined) : undefined;
+              return typeof rawBlockedSlot === 'string' ? rawBlockedSlot.trim() : '';
+            })();
+        const rawImpact =
+          sk !== undefined ? safeHudProp<unknown>(sk, 'impactPreview', undefined) : undefined;
+        const impact = isSafeHudRecord(rawImpact)
+          ? (rawImpact as unknown as SkillSlotView['impactPreview'])
+          : undefined;
+        const rawImpactTarget =
+          impact !== undefined ? safeHudProp<unknown>(impact, 'targetSummary', '') : '';
+        const impactTarget = typeof rawImpactTarget === 'string' ? rawImpactTarget : '';
+        const rawImpactMatchup =
+          impact !== undefined ? safeHudProp<unknown>(impact, 'matchupTag', '') : '';
+        const impactMatchup = typeof rawImpactMatchup === 'string' ? rawImpactMatchup : '';
+        const rawImpactEffect =
+          impact !== undefined ? safeHudProp<unknown>(impact, 'effectSummary', '') : '';
+        const impactEffect = typeof rawImpactEffect === 'string' ? rawImpactEffect : '';
+        const rawSkillIndex =
+          sk !== undefined ? safeHudProp<unknown>(sk, 'skillIndex', i) : i;
+        const skillIndexStr =
+          typeof rawSkillIndex === 'number' && Number.isFinite(rawSkillIndex)
+            ? String(rawSkillIndex)
+            : String(i);
         const nextSlotKey =
           `v\u0000${keyLabel}\u0000${nameLabel}\u0000${skillEl ?? ''}\u0000${crossEl ?? ''}\u0000${activeAllyElement ?? ''}\u0000${backSuffix}\u0000${costSuffix}\u0000${blocked ? 1 : 0}\u0000${interruptsBossCharge ? 1 : 0}\u0000${interruptReason}\u0000${skillIndexStr}\u0000${rowTarget}\u0000${blockedMsg}\u0000${impact !== undefined ? 1 : 0}\u0000${impactTarget}\u0000${impactMatchup}\u0000${impactEffect}\u0000${skillDesc}`;
         if (lastSkillSlotKeys[i] !== nextSlotKey) {
@@ -14852,22 +15011,26 @@ export function mountHud(
     if (!hasRenderedMinimap) {
       return false;
     }
-    const safeFloor = safeInt(dungeon.floor, 1);
-    const safePlayerX = safeInt(dungeon.playerX, 0);
-    const safePlayerY = safeInt(dungeon.playerY, 0);
+    const safeFloor = safeInt(safeHudProp<number>(dungeon, 'floor', 1), 1);
+    const safeWidth = safeHudProp<number>(dungeon, 'width', 1);
+    const safeHeight = safeHudProp<number>(dungeon, 'height', 1);
+    const safePlayerX = safeInt(safeHudProp<number>(dungeon, 'playerX', 0), 0);
+    const safePlayerY = safeInt(safeHudProp<number>(dungeon, 'playerY', 0), 0);
     const safeChasing =
       preChasing !== undefined
         ? preChasing
         : (() => {
-            const raw = dungeon.chasingCount;
+            const raw = safeHudProp<number | undefined>(dungeon, 'chasingCount', undefined);
             return raw !== undefined ? safeInt(raw, 0) : 0;
           })();
-    const exploredPct = hasPreExploredPct ? preExploredPct : dungeon.exploredPct;
-    const stairsFlag = dungeon.stairsUnlocked === false ? 0 : 1;
+    const exploredPct = hasPreExploredPct
+      ? preExploredPct
+      : safeHudProp<number | undefined>(dungeon, 'exploredPct', undefined);
+    const stairsFlag = safeHudProp<unknown>(dungeon, 'stairsUnlocked', true) === false ? 0 : 1;
     return (
       safeFloor === lastMinimapFloor &&
-      Object.is(dungeon.width, lastMinimapGridW) &&
-      Object.is(dungeon.height, lastMinimapGridH) &&
+      Object.is(safeWidth, lastMinimapGridW) &&
+      Object.is(safeHeight, lastMinimapGridH) &&
       safePlayerX === lastMinimapPlayerX &&
       safePlayerY === lastMinimapPlayerY &&
       Object.is(exploredPct, lastMinimapExploredPct) &&
@@ -14894,20 +15057,23 @@ export function mountHud(
     hasPreExploredPct = false,
   ): void => {
     hasRenderedMinimap = true;
-    lastMinimapFloor = safeInt(dungeon.floor, 1);
-    lastMinimapGridW = dungeon.width;
-    lastMinimapGridH = dungeon.height;
-    lastMinimapPlayerX = safeInt(dungeon.playerX, 0);
-    lastMinimapPlayerY = safeInt(dungeon.playerY, 0);
-    lastMinimapExploredPct = hasPreExploredPct ? preExploredPct : dungeon.exploredPct;
+    lastMinimapFloor = safeInt(safeHudProp<number>(dungeon, 'floor', 1), 1);
+    lastMinimapGridW = safeHudProp<number>(dungeon, 'width', 1);
+    lastMinimapGridH = safeHudProp<number>(dungeon, 'height', 1);
+    lastMinimapPlayerX = safeInt(safeHudProp<number>(dungeon, 'playerX', 0), 0);
+    lastMinimapPlayerY = safeInt(safeHudProp<number>(dungeon, 'playerY', 0), 0);
+    lastMinimapExploredPct = hasPreExploredPct
+      ? preExploredPct
+      : safeHudProp<number | undefined>(dungeon, 'exploredPct', undefined);
     lastMinimapChasing =
       preChasing !== undefined
         ? preChasing
         : (() => {
-            const raw = dungeon.chasingCount;
+            const raw = safeHudProp<number | undefined>(dungeon, 'chasingCount', undefined);
             return raw !== undefined ? safeInt(raw, 0) : 0;
           })();
-    lastMinimapStairsUnlocked = dungeon.stairsUnlocked === false ? 0 : 1;
+    lastMinimapStairsUnlocked =
+      safeHudProp<unknown>(dungeon, 'stairsUnlocked', true) === false ? 0 : 1;
     lastMinimapCellsHash = cellsHash;
     lastMinimapHearthsHash = hearthsHash;
     lastMinimapBraziersHash = braziersHash;
@@ -14924,13 +15090,18 @@ export function mountHud(
     suppressHitFeedback = lastSuppressHitFeedback,
     forceSyncTrail = false,
   ): void => {
-    const safeParty: readonly UnitView[] = Array.isArray(party) ? party : [];
+    const safeParty: readonly UnitView[] = safeIsArray(party) ? (party as readonly UnitView[]) : [];
+    const safePartyLen = safeBoundedLength(safeParty, PARTY_SLOT_COUNT);
     for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
       const slot = partySlots[i];
       if (!slot) {
         continue;
       }
-      const unit = safeParty[i] ?? undefined;
+      const rawUnit =
+        i < safePartyLen && safeHudHasIndex(safeParty, i)
+          ? safeHudProp<unknown>(safeParty, String(i), undefined)
+          : undefined;
+      const unit = isSafeHudRecord(rawUnit) ? (rawUnit as unknown as UnitView) : undefined;
       const nextSlotSig = computePartySlotSignature(unit, i, dpr, activeMatchupCtx);
       if (lastPartySlotSigs[i] === nextSlotSig) {
         if ((suppressHitFeedback || forceSyncTrail) && hasPendingPartySlotHitFeedback(slot)) {
@@ -15040,8 +15211,8 @@ export function mountHud(
       lastMinimapDungeonRef = null;
       return;
     }
-    const resizeCols = safeInt(lastDungeonView.width, 1);
-    const resizeRows = safeInt(lastDungeonView.height, 1);
+    const resizeCols = safeInt(safeHudProp<number>(lastDungeonView, 'width', 1), 1);
+    const resizeRows = safeInt(safeHudProp<number>(lastDungeonView, 'height', 1), 1);
     try {
       collectMinimapHearthSnapshots(
         lastDungeonView,
@@ -15565,16 +15736,25 @@ export function mountHud(
   }
 
   function update(vm: UiViewModel, options?: HudUpdateOptions): void {
-    if (destroyed || vm == null || typeof vm !== 'object') {
+    if (destroyed || !isSafeHudRecord(vm)) {
       return;
     }
 
     // Phase 1 (Pure Reads): pre-measure party affix anchor & external dialog visibility BEFORE any
     // update() DOM writes so neither check can trigger a Write→Read Forced Synchronous Layout (FSL).
-    const nextPartyUnits: readonly UnitView[] = Array.isArray(vm.party) ? vm.party : [];
+    const rawParty = safeHudProp<unknown>(vm, 'party', null);
+    const nextPartyUnits: readonly UnitView[] = safeIsArray(rawParty)
+      ? (rawParty as readonly UnitView[])
+      : [];
+    const vmPhase = safeHudProp<UiViewModel['phase']>(vm, 'phase', 'explore');
+    const rawBattle = safeHudProp<unknown>(vm, 'battle', null);
+    const safeBattle = isSafeHudRecord(rawBattle) ? (rawBattle as unknown as BattleView) : null;
+    const rawBattleBinding =
+      safeBattle !== null ? safeHudProp<unknown>(safeBattle, 'binding', null) : null;
+    const hasSafeBattleBinding = isSafeHudRecord(rawBattleBinding);
     const nextIsLiveBattlePhase =
-      vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
-    const nextBindingBaseVisible = vm.battle != null && vm.battle.binding != null;
+      vmPhase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
+    const nextBindingBaseVisible = safeBattle !== null && hasSafeBattleBinding;
     const nextHudAlpha =
       nextIsLiveBattlePhase &&
       options?.battleHudAlpha !== undefined &&
@@ -15583,24 +15763,32 @@ export function mountHud(
         : 1;
     const nextBindingHidden = nextHudAlpha <= 0.01 ? true : !nextBindingBaseVisible;
     const nextIsPartyBattlePhase =
-      vm.phase === 'battle' && vm.battle != null && options?.inBattleOutro !== true;
+      vmPhase === 'battle' && safeBattle !== null && options?.inBattleOutro !== true;
     const hasExploreBlockingModal =
-      vm.shrineOffer != null ||
-      vm.sanctuaryPrompt != null ||
-      vm.pendingVault != null ||
-      vm.altarOffer != null ||
-      vm.eliteTrialOffer != null;
+      safeHudProp<unknown>(vm, 'shrineOffer', null) != null ||
+      safeHudProp<unknown>(vm, 'sanctuaryPrompt', null) != null ||
+      safeHudProp<unknown>(vm, 'pendingVault', null) != null ||
+      safeHudProp<unknown>(vm, 'altarOffer', null) != null ||
+      safeHudProp<unknown>(vm, 'eliteTrialOffer', null) != null;
+    const vmSettlement = safeHudProp<unknown>(vm, 'settlement', null);
     const nextHasPartyBlockingModal =
       hasExploreBlockingModal ||
-      vm.settlement != null ||
-      vm.phase === 'victory' ||
-      vm.phase === 'gameover' ||
-      vm.phase === 'base_camp';
-    const inBattleNow = vm.phase === 'battle' || vm.battle != null;
+      vmSettlement != null ||
+      vmPhase === 'victory' ||
+      vmPhase === 'gameover' ||
+      vmPhase === 'base_camp';
+    const inBattleNow = vmPhase === 'battle' || safeBattle !== null;
     const inBattleChanged = lastInBattleForParty !== null && lastInBattleForParty !== inBattleNow;
     const nextInBattleOutro = options?.inBattleOutro === true;
-    const saveNoticeText = vm.saveNotice != null ? safeTrim(vm.saveNotice.text) : '';
-    const latestEventText = safeTrim(vm.latestEventLine);
+    const rawSaveNotice = safeHudProp<unknown>(vm, 'saveNotice', null);
+    const safeSaveNotice = isSafeHudRecord(rawSaveNotice)
+      ? (rawSaveNotice as unknown as NonNullable<UiViewModel['saveNotice']>)
+      : null;
+    const rawSaveNoticeText =
+      safeSaveNotice !== null ? safeHudProp<unknown>(safeSaveNotice, 'text', '') : '';
+    const saveNoticeText = safeTrim(rawSaveNoticeText);
+    const rawLatestEventLine = safeHudProp<unknown>(vm, 'latestEventLine', '');
+    const latestEventText = safeTrim(rawLatestEventLine);
     const needsOtherDialogCheckForMixer = mixerOpen && !nextHasPartyBlockingModal;
     const needsOtherDialogCheckForPartyAffix =
       (pinnedPartySlot !== null || partyAffixHoverCloseTimer !== null) &&
@@ -15630,34 +15818,36 @@ export function mountHud(
       premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
     }
 
-    const rawDungeon = vm.dungeon;
-    const dungeon =
-      rawDungeon != null && typeof rawDungeon === 'object' ? rawDungeon : null;
-    const rawCodex = vm.codex;
-    const codex =
-      rawCodex != null && typeof rawCodex === 'object' ? rawCodex : null;
-    const rawDungeonFloor = dungeon !== null ? dungeon.floor : 1;
-    const safeFloor = safeInt(rawDungeonFloor, 1);
-    const safeMaxFloor = dungeon !== null ? safeInt(dungeon.maxFloor, 1) : 1;
-    const safeTurn = dungeon !== null ? safeInt(dungeon.turn, 0) : 0;
-    const safePlayerX = dungeon !== null ? safeInt(dungeon.playerX, 0) : 0;
-    const safePlayerY = dungeon !== null ? safeInt(dungeon.playerY, 0) : 0;
-    const safeBoundCount = codex !== null ? safeInt(codex.boundSpeciesCount, 0) : 0;
-    const safeTotalSpecies = codex !== null ? safeInt(codex.totalSpecies, 0) : 0;
+    const rawDungeon = safeHudProp<unknown>(vm, 'dungeon', null);
+    const dungeon = isSafeHudRecord(rawDungeon) ? (rawDungeon as unknown as DungeonView) : null;
+    const rawCodex = safeHudProp<unknown>(vm, 'codex', null);
+    const codex = isSafeHudRecord(rawCodex) ? (rawCodex as unknown as CodexView) : null;
+    const rawDungeonFloor = dungeon !== null ? safeHudProp<unknown>(dungeon, 'floor', 1) : 1;
+    const safeFloor = safeInt(rawDungeonFloor as number, 1);
+    const safeMaxFloor = dungeon !== null ? safeInt(safeHudProp<number>(dungeon, 'maxFloor', 1), 1) : 1;
+    const safeTurn = dungeon !== null ? safeInt(safeHudProp<number>(dungeon, 'turn', 0), 0) : 0;
+    const safePlayerX = dungeon !== null ? safeInt(safeHudProp<number>(dungeon, 'playerX', 0), 0) : 0;
+    const safePlayerY = dungeon !== null ? safeInt(safeHudProp<number>(dungeon, 'playerY', 0), 0) : 0;
+    const safeBoundCount = codex !== null ? safeInt(safeHudProp<number>(codex, 'boundSpeciesCount', 0), 0) : 0;
+    const safeTotalSpecies = codex !== null ? safeInt(safeHudProp<number>(codex, 'totalSpecies', 0), 0) : 0;
     const safeCompletionPct = clampPct(
-      codex !== null ? safeInt(codex.completionPct, 0) : 0,
+      codex !== null ? safeInt(safeHudProp<number>(codex, 'completionPct', 0), 0) : 0,
     );
 
     // Top bar (memoized so identical steady frames incur 0 redundant DOM writes)
-    const rawHostility = dungeon !== null ? dungeon.floorHostility : undefined;
-    const safeHostility = rawHostility !== undefined ? safeInt(rawHostility, 0) : null;
-    const rawChasing = dungeon !== null ? dungeon.chasingCount : undefined;
-    const safeChasing = rawChasing !== undefined ? safeInt(rawChasing, 0) : 0;
-    const showChasing = vm.phase === 'explore' && safeChasing > 0;
+    const rawHostility = dungeon !== null ? safeHudProp<unknown>(dungeon, 'floorHostility', undefined) : undefined;
+    const safeHostility = rawHostility !== undefined ? safeInt(rawHostility as number, 0) : null;
+    const rawChasing = dungeon !== null ? safeHudProp<unknown>(dungeon, 'chasingCount', undefined) : undefined;
+    const safeChasing = rawChasing !== undefined ? safeInt(rawChasing as number, 0) : 0;
+    const showChasing = vmPhase === 'explore' && safeChasing > 0;
     const isPreviewMode = options?.isPreview === true;
-    const rawSaveLabel = typeof vm.saveStatusLabel === 'string' ? vm.saveStatusLabel : '';
-    const safeSeedLabel = typeof vm.seedLabel === 'string' ? vm.seedLabel : '';
-    const saveTone = vm.saveNotice?.tone ?? '';
+    const rawSaveStatusLabel = safeHudProp<unknown>(vm, 'saveStatusLabel', '');
+    const rawSaveLabel = typeof rawSaveStatusLabel === 'string' ? rawSaveStatusLabel : '';
+    const rawSeedLabelVal = safeHudProp<unknown>(vm, 'seedLabel', '');
+    const safeSeedLabel = typeof rawSeedLabelVal === 'string' ? rawSeedLabelVal : '';
+    const rawSaveTone =
+      safeSaveNotice !== null ? safeHudProp<unknown>(safeSaveNotice, 'tone', '') : '';
+    const saveTone = typeof rawSaveTone === 'string' ? rawSaveTone : '';
     const hasExplicitMotion =
       options?.motionMode !== undefined || options?.reducedStimulus !== undefined;
     const existingDatasetMotion =
@@ -15682,16 +15872,17 @@ export function mountHud(
       lastTopBarTurn = safeTurn;
       turnValue.textContent = String(safeTurn);
     }
-    const rawIsBossFloor = dungeon !== null ? dungeon.isBossFloor : undefined;
+    const vmAudioMuted = Boolean(safeHudProp<unknown>(vm, 'audioMuted', false));
+    const rawIsBossFloor = dungeon !== null ? safeHudProp<unknown>(dungeon, 'isBossFloor', undefined) : undefined;
     const isBossFloorFlag =
       typeof rawIsBossFloor === 'boolean' ? rawIsBossFloor : undefined;
-    const rawFloorTitle = dungeon !== null ? dungeon.floorTitle : undefined;
+    const rawFloorTitle = dungeon !== null ? safeHudProp<unknown>(dungeon, 'floorTitle', undefined) : undefined;
     const safeFloorTitle = typeof rawFloorTitle === 'string' ? rawFloorTitle : '';
     const nextTopBarKey =
       `${safeFloor}/${safeMaxFloor}/${isBossFloorFlag === true ? 1 : isBossFloorFlag === false ? 0 : 'u'}\u0000${safeFloorTitle}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
       `\u0000${safeSeedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
-      `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vm.audioMuted ? 1 : 0}`;
+      `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vmAudioMuted ? 1 : 0}`;
     if (nextTopBarKey !== lastTopBarKey) {
       lastTopBarKey = nextTopBarKey;
       const isFinalFloor = safeMaxFloor > 1 && safeFloor >= safeMaxFloor;
@@ -15762,9 +15953,9 @@ export function mountHud(
         wroteDatasetMotion = true;
       }
 
-      muteBtn.textContent = vm.audioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
-      muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
-      muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
+      muteBtn.textContent = vmAudioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
+      muteBtn.setAttribute('aria-pressed', String(vmAudioMuted));
+      muteBtn.className = vmAudioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
     }
 
     if (mixerOpen && (nextHasPartyBlockingModal || premeasuredHasOtherVisibleDialog)) {
@@ -15772,30 +15963,40 @@ export function mountHud(
     }
 
     // Audio Mixer Popover (memoized separately so steady frames incur 0 DOM writes)
-    const nextMasterPct = volumeToPct(vm.audioMixer?.masterVolume, DEFAULT_MIXER_MASTER_VOLUME);
-    const nextSfxPct = volumeToPct(vm.audioMixer?.sfxVolume, DEFAULT_MIXER_SFX_VOLUME);
+    const rawAudioMixer = safeHudProp<unknown>(vm, 'audioMixer', null);
+    const safeAudioMixer = isSafeHudRecord(rawAudioMixer) ? rawAudioMixer : null;
+    const nextMasterPct = volumeToPct(
+      safeAudioMixer !== null ? safeHudProp<number | undefined>(safeAudioMixer, 'masterVolume', undefined) : undefined,
+      DEFAULT_MIXER_MASTER_VOLUME,
+    );
+    const nextSfxPct = volumeToPct(
+      safeAudioMixer !== null ? safeHudProp<number | undefined>(safeAudioMixer, 'sfxVolume', undefined) : undefined,
+      DEFAULT_MIXER_SFX_VOLUME,
+    );
     const nextAmbiencePct = volumeToPct(
-      vm.audioMixer?.ambienceVolume,
+      safeAudioMixer !== null ? safeHudProp<number | undefined>(safeAudioMixer, 'ambienceVolume', undefined) : undefined,
       DEFAULT_MIXER_AMBIENCE_VOLUME,
     );
     const nextAudioMixerKey =
-      `${vm.audioMuted ? 1 : 0}|${nextMasterPct}|${nextSfxPct}|${nextAmbiencePct}|${mixerOpen ? 1 : 0}`;
+      `${vmAudioMuted ? 1 : 0}|${nextMasterPct}|${nextSfxPct}|${nextAmbiencePct}|${mixerOpen ? 1 : 0}`;
     if (nextAudioMixerKey !== lastAudioMixerKey) {
       lastAudioMixerKey = nextAudioMixerKey;
-      syncAudioMixerDom(vm.audioMuted, nextMasterPct, nextSfxPct, nextAmbiencePct);
+      syncAudioMixerDom(vmAudioMuted, nextMasterPct, nextSfxPct, nextAmbiencePct);
     }
     let unmaskedWhisperKey = 'hidden';
     let unmaskedWhisperText = '';
     let unmaskedWhisperClass = 'nc-whisper-bar';
-    if (vm.saveNotice != null && saveNoticeText.length > 0) {
-      unmaskedWhisperText = vm.saveNotice.text;
+    if (safeSaveNotice !== null && saveNoticeText.length > 0) {
+      unmaskedWhisperText =
+        typeof rawSaveNoticeText === 'string' ? rawSaveNoticeText : saveNoticeText;
       unmaskedWhisperClass =
-        vm.saveNotice.tone === 'warn'
+        saveTone === 'warn'
           ? 'nc-whisper-bar nc-whisper-bar--warn'
           : 'nc-whisper-bar nc-whisper-bar--saved';
-      unmaskedWhisperKey = `notice\u0000${vm.saveNotice.tone ?? ''}\u0000${unmaskedWhisperText}`;
+      unmaskedWhisperKey = `notice\u0000${saveTone}\u0000${unmaskedWhisperText}`;
     } else if (latestEventText.length > 0) {
-      unmaskedWhisperText = vm.latestEventLine as string;
+      unmaskedWhisperText =
+        typeof rawLatestEventLine === 'string' ? rawLatestEventLine : latestEventText;
       unmaskedWhisperKey = `event\u0000${unmaskedWhisperText}`;
     }
     lastHudBlockedWhisperByVm = hasExploreBlockingModal || nextHasPartyBlockingModal;
@@ -15812,13 +16013,13 @@ export function mountHud(
 
     // Auto-collapse top-right Minimap during combat, battle outro, and full-screen settlement so the
     // stage breathes cleanly and defeat/victory mount never redraws an invisible minimap behind the backdrop.
-    const isBattleLayout = vm.phase === 'battle' || options?.inBattleOutro === true;
+    const isBattleLayout = vmPhase === 'battle' || options?.inBattleOutro === true;
     const hideMinimapPanel =
       dungeon === null ||
       isBattleLayout ||
-      vm.phase === 'gameover' ||
-      vm.phase === 'victory' ||
-      vm.settlement != null;
+      vmPhase === 'gameover' ||
+      vmPhase === 'victory' ||
+      vmSettlement != null;
     if (lastBattleLayout !== isBattleLayout) {
       lastBattleLayout = isBattleLayout;
       setElementClass(root, 'nc-hud--battle', isBattleLayout);
@@ -15828,7 +16029,7 @@ export function mountHud(
       lastMinimapHidden = hideMinimapPanel;
       minimapPanel.hidden = hideMinimapPanel;
     }
-    const isVictoryRelicToast = vm.phase === 'victory';
+    const isVictoryRelicToast = vmPhase === 'victory';
     if (lastRelicToastVictory !== isVictoryRelicToast) {
       lastRelicToastVictory = isVictoryRelicToast;
       setElementClass(relicToastLayer, 'nc-relic-toast-layer--victory', isVictoryRelicToast);
@@ -15841,8 +16042,14 @@ export function mountHud(
       lastFloorTelemetryRef = undefined;
       lastFloorThemeRef = undefined;
     } else {
-      const rawFloorTelemetry = dungeon.floorTelemetry;
-      const rawExploredPct = rawFloorTelemetry === undefined ? dungeon.exploredPct : undefined;
+      const rawFloorTelemetryVal = safeHudProp<unknown>(dungeon, 'floorTelemetry', undefined);
+      const rawFloorTelemetry = isSafeHudRecord(rawFloorTelemetryVal)
+        ? (rawFloorTelemetryVal as unknown as DungeonView['floorTelemetry'])
+        : undefined;
+      const rawExploredPct =
+        rawFloorTelemetry === undefined
+          ? safeHudProp<number | undefined>(dungeon, 'exploredPct', undefined)
+          : undefined;
       const nextCoordText =
         rawFloorTelemetry !== undefined
           ? `(${safePlayerX}, ${safePlayerY})`
@@ -15853,7 +16060,11 @@ export function mountHud(
         lastMinimapCoordText = nextCoordText;
         minimapCoord.textContent = nextCoordText;
       }
-      renderFloorTelemetry(rawFloorTelemetry, dungeon.floorTheme);
+      const rawFloorThemeVal = safeHudProp<unknown>(dungeon, 'floorTheme', undefined);
+      const safeFloorTheme = isSafeHudRecord(rawFloorThemeVal)
+        ? (rawFloorThemeVal as unknown as DungeonView['floorTheme'])
+        : undefined;
+      renderFloorTelemetry(rawFloorTelemetry, safeFloorTheme);
       const mmSize = getMinimapCssSize();
       const sameRefAndViewport =
         dungeon === lastMinimapDungeonRef &&
@@ -15862,9 +16073,9 @@ export function mountHud(
         dpr === lastMinimapDpr &&
         hasRenderedMinimap;
       if (!sameRefAndViewport) {
-        const mmCols = safeInt(dungeon.width, 1);
-        const mmRows = safeInt(dungeon.height, 1);
-        const resolvedMinimapFloor = resolveFloorNumber(rawDungeonFloor);
+        const mmCols = safeInt(safeHudProp<number>(dungeon, 'width', 1), 1);
+        const mmRows = safeInt(safeHudProp<number>(dungeon, 'height', 1), 1);
+        const resolvedMinimapFloor = resolveFloorNumber(rawDungeonFloor as number | undefined);
         try {
           // Single pass computes 32-bit FNV-1a cells hash, revealed 1F hearth / 2F brazier hashes, AND all 7 conditional legend flags (0 extra dungeon.cells reads)
           collectMinimapHearthSnapshots(
@@ -16007,8 +16218,8 @@ export function mountHud(
     lastInBattleForParty = inBattleNow;
     lastSuppressHitFeedback = suppressHitFeedback;
     const activeMatchupCtx = resolveBattleMatchupContext(
-      vm.phase,
-      vm.battle,
+      vmPhase,
+      safeBattle,
       scratchBattleTargetPreRead,
     );
     hasRenderedParty = true;
@@ -16017,46 +16228,63 @@ export function mountHud(
     syncPartySlots(lastPartyUnits, dpr, activeMatchupCtx, suppressHitFeedback, inBattleChanged);
 
     // Relics & Active Relic Synergy Pills
-    renderRelics(vm.relics, dpr);
-    renderRelicSynergies(vm.relicSynergies);
+    renderRelics(safeHudProp<readonly RelicView[]>(vm, 'relics', []), dpr);
+    renderRelicSynergies(safeHudProp<readonly RelicSynergyBadgeView[] | undefined>(vm, 'relicSynergies', undefined));
 
     // First-minute onboarding coach strip & action button pulse highlight
+    const rawVmOnboarding = safeHudProp<unknown>(vm, 'onboarding', null);
+    const safeVmOnboarding = isSafeHudRecord(rawVmOnboarding)
+      ? (rawVmOnboarding as unknown as NonNullable<UiViewModel['onboarding']>)
+      : null;
+    const safeVmOnboardingMode =
+      safeVmOnboarding !== null ? safeHudProp<unknown>(safeVmOnboarding, 'mode', '') : '';
     const rawOnboarding =
-      options?.isPreview === true || (hasExploreBlockingModal && vm.onboarding?.mode === 'explore')
+      options?.isPreview === true ||
+      (hasExploreBlockingModal && safeVmOnboarding !== null && safeVmOnboardingMode === 'explore')
         ? null
-        : (vm.onboarding ?? null);
-    const onboardingText = rawOnboarding !== null ? safeTrim(rawOnboarding.text) : '';
+        : safeVmOnboarding;
+    const onboardingText =
+      rawOnboarding !== null ? safeTrim(safeHudProp<unknown>(rawOnboarding, 'text', '')) : '';
     const activeOnboarding =
       rawOnboarding !== null && onboardingText.length > 0 ? rawOnboarding : null;
-    const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
+    const isBattleCoach = activeOnboarding !== null && safeVmOnboardingMode !== 'explore';
 
     // Contextual Battle Binding Telemetry & Actions (suppress pact hint while Battle-1 coach is visible)
     lastIsBattlePhase =
-      vm.phase === 'battle' &&
-      vm.battle != null &&
-      vm.battle.binding != null &&
+      vmPhase === 'battle' &&
+      safeBattle !== null &&
+      hasSafeBattleBinding &&
       options?.inBattleOutro !== true;
     lastIsPartyBattlePhase = nextIsPartyBattlePhase;
     currentBattleHudAlpha = nextHudAlpha;
-    if (vm.phase !== 'battle' || vm.battle == null) {
+    if (vmPhase !== 'battle' || safeBattle === null) {
       resetBattleLogCache();
       closeBattleLogDrawer();
     }
-    renderBinding(vm.battle ?? null, isBattleCoach, codex, scratchBattleTargetPreRead);
+    renderBinding(safeBattle, isBattleCoach, codex, scratchBattleTargetPreRead);
 
     // Shrine relic acquisition toast (non-blocking top-center banner; suppressed while explore blocking modals are open; memoized)
-    const rawRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
-    const activeRelicToast =
-      rawRelicToast !== null && typeof rawRelicToast === 'object' ? rawRelicToast : null;
-    const relicToastNameText = activeRelicToast !== null ? safeTrim(activeRelicToast.name) : '';
+    const rawRelicToast = hasExploreBlockingModal ? null : safeHudProp<unknown>(vm, 'relicToast', null);
+    const activeRelicToast = isSafeHudRecord(rawRelicToast)
+      ? (rawRelicToast as unknown as NonNullable<UiViewModel['relicToast']>)
+      : null;
+    const relicToastNameText =
+      activeRelicToast !== null ? safeTrim(safeHudProp<unknown>(activeRelicToast, 'name', '')) : '';
     const hasRelicToast = activeRelicToast !== null && relicToastNameText.length > 0;
     const safeRelicToastCategory = hasRelicToast
-      ? getSafeRelicCategory(activeRelicToast.category)
+      ? getSafeRelicCategory(safeHudProp<unknown>(activeRelicToast, 'category', ''))
       : null;
-    const relicToastUpsideText = hasRelicToast ? safeTrim(activeRelicToast.upside) : '';
-    const relicToastDownsideText = hasRelicToast ? safeTrim(activeRelicToast.downside) : '';
+    const relicToastUpsideText = hasRelicToast
+      ? safeTrim(safeHudProp<unknown>(activeRelicToast, 'upside', ''))
+      : '';
+    const relicToastDownsideText = hasRelicToast
+      ? safeTrim(safeHudProp<unknown>(activeRelicToast, 'downside', ''))
+      : '';
+    const relicToastTotal = hasRelicToast
+      ? safeInt(safeHudProp<number>(activeRelicToast, 'totalRelics', 1), 1)
+      : 1;
     const nextRelicToastKey = hasRelicToast
-      ? `${safeRelicToastCategory ?? ''}\u0000${relicToastNameText}\u0000${safeInt(activeRelicToast.totalRelics, 1)}\u0000${relicToastUpsideText}\u0000${relicToastDownsideText}`
+      ? `${safeRelicToastCategory ?? ''}\u0000${relicToastNameText}\u0000${relicToastTotal}\u0000${relicToastUpsideText}\u0000${relicToastDownsideText}`
       : 'hidden';
     if (nextRelicToastKey !== lastRelicToastKey) {
       lastRelicToastKey = nextRelicToastKey;
@@ -16068,7 +16296,7 @@ export function mountHud(
             : 'nc-relic-toast nc-panel-frame';
         relicToastTag.textContent = `❖ 启封遗物 · ${getSafeRelicCategoryLabel(safeRelicToastCategory)}`;
         relicToastName.textContent = `「${relicToastNameText}」`;
-        relicToastCount.textContent = `第 ${safeInt(activeRelicToast.totalRelics, 1)} 件`;
+        relicToastCount.textContent = `第 ${relicToastTotal} 件`;
         if (relicToastUpsideText.length > 0) {
           relicToastUpside.hidden = false;
           relicToastUpside.textContent = `▲ 增益：${relicToastUpsideText}`;
@@ -16089,20 +16317,20 @@ export function mountHud(
       setElementClass(root, 'nc-hud--relic-toast-open', hasRelicToast);
     }
 
-    const onboardingStepTag =
-      activeOnboarding !== null && typeof activeOnboarding.stepTag === 'string'
-        ? activeOnboarding.stepTag
-        : '';
+    const rawOnboardingStepTag =
+      activeOnboarding !== null ? safeHudProp<unknown>(activeOnboarding, 'stepTag', '') : '';
+    const onboardingStepTag = typeof rawOnboardingStepTag === 'string' ? rawOnboardingStepTag : '';
+    const safeOnboardingModeStr = typeof safeVmOnboardingMode === 'string' ? safeVmOnboardingMode : '';
     const nextCoachKey =
       activeOnboarding !== null
-        ? `${activeOnboarding.mode}\u0000${onboardingStepTag}\u0000${onboardingText}`
+        ? `${safeOnboardingModeStr}\u0000${onboardingStepTag}\u0000${onboardingText}`
         : 'hidden';
     if (nextCoachKey !== lastCoachKey) {
       lastCoachKey = nextCoachKey;
       if (activeOnboarding !== null) {
         coachStrip.hidden = false;
         coachStrip.className =
-          activeOnboarding.mode === 'explore'
+          safeOnboardingModeStr === 'explore'
             ? 'nc-coach-strip nc-coach-strip--explore'
             : 'nc-coach-strip nc-coach-strip--battle';
         coachTag.textContent = onboardingStepTag;
@@ -16116,7 +16344,7 @@ export function mountHud(
       setElementClass(
         root,
         'nc-hud--explore-coach-open',
-        activeOnboarding !== null && activeOnboarding.mode === 'explore',
+        activeOnboarding !== null && safeOnboardingModeStr === 'explore',
       );
     }
 
@@ -16127,7 +16355,14 @@ export function mountHud(
     lastHasPartyBlockingModal = nextHasPartyBlockingModal;
     lastBindingBaseVisible = nextBindingBaseVisible;
     lastBattleCoachBaseVisible = isBattleCoach;
-    lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
+    lastOnboardingHighlightAction =
+      activeOnboarding !== null
+        ? (safeHudProp<NonNullable<UiViewModel['onboarding']>['highlightAction']>(
+            activeOnboarding,
+            'highlightAction',
+            null,
+          ) ?? null)
+        : null;
 
     applyBattleHudAlpha(options?.battleHudAlpha, true, lastResolvedHasLockedTarget);
     if (
@@ -16142,9 +16377,9 @@ export function mountHud(
     if (
       options?.isPreview === true ||
       options?.inBattleOutro === true ||
-      vm.phase === 'victory' ||
-      vm.phase === 'gameover' ||
-      (vm.phase === 'explore' &&
+      vmPhase === 'victory' ||
+      vmPhase === 'gameover' ||
+      (vmPhase === 'explore' &&
         (options?.battleHudAlpha === undefined ||
           !Number.isFinite(options.battleHudAlpha) ||
           options.battleHudAlpha >= 1))

@@ -900,6 +900,51 @@ function stripDeadClearAddsClause(label: string): string {
   return stripped;
 }
 
+function isSafeBossRecord(val: unknown): val is Record<string, unknown> {
+  if (val == null || typeof val !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(val);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeBossArray(val: unknown): val is readonly unknown[] {
+  if (val == null || typeof val !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(val);
+  } catch {
+    return false;
+  }
+}
+
+function safeBossHasIndex(arr: readonly unknown[], idx: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, idx);
+  } catch {
+    return false;
+  }
+}
+
+const BOSS_PROP_THREW = Symbol('BOSS_PROP_THREW');
+
+function readBossPropStrict(obj: unknown, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return BOSS_PROP_THREW;
+  }
+}
+
+function safeBossProp<T>(obj: unknown, key: string, fallback: T): T {
+  const val = readBossPropStrict(obj, key);
+  return val === BOSS_PROP_THREW ? fallback : (val as T);
+}
+
 // --- 4. Boss HUD Bar & Charge Strip (`drawBossHudBar`) ---
 
 export function drawBossHudBar(
@@ -908,33 +953,40 @@ export function drawBossHudBar(
 ): void {
   if (
     !hasBasicCanvasContext(ctx) ||
-    view == null ||
-    typeof view !== 'object'
+    !isSafeBossRecord(view)
   ) {
+    return;
+  }
+  const probedHp = readBossPropStrict(view, 'hp');
+  if (probedHp === BOSS_PROP_THREW) {
     return;
   }
   const safeTime = Number.isFinite(timeSec) ? timeSec : 0;
   const layout = computeBossHudLayoutInto(viewportWidth, HUD_LAYOUT_SCRATCH);
-  const rawMaxHp = nonNegInt(view.maxHp, 0);
-  const maxHp = Math.max(1, rawMaxHp || 1); const hp = clamp(nonNegInt(view.hp, 0), 0, maxHp);
-  const resolvedOutcome = view.resolvedOutcome;
+  const rawMaxHp = nonNegInt(safeBossProp<number>(view, 'maxHp', 0), 0);
+  const maxHp = Math.max(1, rawMaxHp || 1);
+  const hp = clamp(nonNegInt(probedHp as number, 0), 0, maxHp);
+  const resolvedOutcome = safeBossProp<BossStageHudView['resolvedOutcome']>(view, 'resolvedOutcome', undefined);
   const isResolved = hp <= 0 || resolvedOutcome !== undefined;
   const isPacted = resolvedOutcome === 'pacted';
   const resolvedBadgeText = isPacted ? '已结契' : '已伏诛';
   const displayHp = isResolved ? 0 : hp;
-  const shield = isResolved ? 0 : nonNegInt(view.shield, 0);
-  const weak = isResolved ? 0 : nonNegInt(view.weakness, 0);
-  const enrage = isResolved ? 0 : nonNegInt(view.enrageStacks, 0);
-  const host = nonNegInt(view.effectiveHostility, 0);
-  const maxPh: 2 | 3 = view.maxPhases === 3 ? 3 : 2;
-  const rawPhaseVal = view.phase;
+  const shield = isResolved ? 0 : nonNegInt(safeBossProp<number>(view, 'shield', 0), 0);
+  const weak = isResolved ? 0 : nonNegInt(safeBossProp<number>(view, 'weakness', 0), 0);
+  const enrage = isResolved ? 0 : nonNegInt(safeBossProp<number>(view, 'enrageStacks', 0), 0);
+  const host = nonNegInt(safeBossProp<number>(view, 'effectiveHostility', 0), 0);
+  const maxPh: 2 | 3 = safeBossProp<unknown>(view, 'maxPhases', 2) === 3 ? 3 : 2;
+  const rawPhaseVal = safeBossProp<unknown>(view, 'phase', 1);
   const rawPh = typeof rawPhaseVal === 'number' && Number.isFinite(rawPhaseVal) ? Math.floor(rawPhaseVal) : 1;
   const phase: 1 | 2 | 3 = rawPh <= 1 ? 1 : rawPh >= maxPh ? maxPh : 2;
   const isPhase3Climax = !isResolved && phase === 3;
-  const sel = !isResolved && view.isSelectedTarget === true;
-  const hasLivingAdds = view.hasLivingAdds !== false;
-  const rawCharge = view.charge;
-  const hasCharge = !isResolved && rawCharge != null;
+  const sel = !isResolved && safeBossProp<unknown>(view, 'isSelectedTarget', false) === true;
+  const hasLivingAdds = safeBossProp<unknown>(view, 'hasLivingAdds', true) !== false;
+  const rawChargeCandidate = safeBossProp<unknown>(view, 'charge', null);
+  const rawCharge = isSafeBossRecord(rawChargeCandidate)
+    ? (rawChargeCandidate as unknown as BossStageChargeView)
+    : null;
+  const hasCharge = !isResolved && rawCharge !== null;
   const alert = !isResolved && (hasCharge || enrage > 0 || isPhase3Climax);
   const { x, y, width: w, barHeight: h } = layout;
 
@@ -943,17 +995,17 @@ export function drawBossHudBar(
   if (strCache.weak !== weak) { strCache.weak = weak; strCache.wkT = weak > 0 ? `虚弱 ${weak}/5` : ''; }
   if (strCache.host !== host) { strCache.host = host; strCache.hsT = `敌意 ${host}`; }
   if (strCache.enrage !== enrage) { strCache.enrage = enrage; strCache.enT = enrage > 0 ? `激怒×${enrage}` : ''; }
-  const rawBossTitle = view.bossTitle;
-  const rawBossName = view.bossName;
+  const rawBossTitle = safeBossProp<string>(view, 'bossTitle', '');
+  const rawBossName = safeBossProp<string>(view, 'bossName', '');
   if (strCache.title !== rawBossTitle || strCache.name !== rawBossName || strCache.sel !== sel) {
     strCache.title = rawBossTitle; strCache.name = rawBossName; strCache.sel = sel;
     const t = trimStr(rawBossTitle); const n = trimStr(rawBossName);
     const baseName = t.length > 0 && n.length > 0 && t !== n && !t.includes(n) ? `${t} · ${n}` : t || n;
     strCache.nmL = sel && baseName.length > 0 ? `◎ ${baseName}` : baseName;
   }
-  const rawPhaseTitle = view.phaseTitle;
+  const rawPhaseTitle = safeBossProp<string>(view, 'phaseTitle', '');
   if (strCache.rawPh !== rawPhaseTitle) { strCache.rawPh = rawPhaseTitle; strCache.phT = trimStr(rawPhaseTitle); }
-  const rawIntentSummary = view.intentSummary;
+  const rawIntentSummary = safeBossProp<string | null>(view, 'intentSummary', null);
   if (strCache.rawIn !== rawIntentSummary) { strCache.rawIn = rawIntentSummary; strCache.inT = trimStr(rawIntentSummary); }
 
   ctx.save();
@@ -1015,11 +1067,11 @@ export function drawBossHudBar(
         drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, PALETTE.dangerCoral, null, strCache.enT, PALETTE.textOnAmber, FONT_SANS_12_B, false); rightX -= cw + 6;
       }
       let statusOverflowed = false;
-      const rawStatuses = view.statuses;
-      const statusLimit = Array.isArray(rawStatuses)
+      const rawStatuses = safeBossProp<unknown>(view, 'statuses', null);
+      const statusLimit = isSafeBossArray(rawStatuses)
         ? safeBoundedLength(rawStatuses, MAX_BOSS_STATUSES)
         : 0;
-      if (statusLimit > 0 && Array.isArray(rawStatuses)) {
+      if (statusLimit > 0 && isSafeBossArray(rawStatuses)) {
         const baseLeftReserve = Math.min(184, Math.max(132, Math.min(nmW, 148) + (phW > 0 ? Math.min(phW, 48) + 6 : 0)));
         const narrowCap = Math.floor(Math.max(0, contentRight - leftX - counterW) * 0.62);
         const minStatusLeft = hasRegularIntent
@@ -1030,15 +1082,16 @@ export function drawBossHudBar(
         try {
           let snapCount = 0;
           for (let i = 0; i < statusLimit; i += 1) {
-            if (!Object.prototype.hasOwnProperty.call(rawStatuses, i)) continue;
-            const st = rawStatuses[i];
-            if (!st || typeof st !== 'object') continue;
-            const rawStacks = st.stacks;
+            if (!safeBossHasIndex(rawStatuses, i)) continue;
+            const st = safeBossProp<unknown>(rawStatuses, String(i), null);
+            if (!isSafeBossRecord(st)) continue;
+            const stObj = st as unknown as NonNullable<BossStageHudView['statuses']>[number];
+            const rawStacks = stObj.stacks;
             if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
             const stacks = Math.floor(rawStacks);
             if (stacks <= 0) continue;
-            const id = trimStr(st.id);
-            const label = resolveStatusPillLabelFromRaw(st.label, id);
+            const id = trimStr(stObj.id);
+            const label = resolveStatusPillLabelFromRaw(stObj.label, id);
             if (label.length === 0) continue;
             STATUS_SNAP_IDS[snapCount] = id;
             STATUS_SNAP_LABELS[snapCount] = label;
@@ -1226,16 +1279,16 @@ export function drawBossHudBar(
     }
     ctx.strokeStyle = isResolved ? (isPacted ? PALETTE.jadeBright : CHARGE_PILL_BORDER) : isPhase3Climax ? PALETTE.amberBright : CHARGE_PILL_BORDER; ctx.lineWidth = 1.5; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
-    const rawPhaseThresholds = view.phaseThresholdsBp;
-    const thresholdLimit = Array.isArray(rawPhaseThresholds)
+    const rawPhaseThresholds = safeBossProp<unknown>(view, 'phaseThresholdsBp', null);
+    const thresholdLimit = isSafeBossArray(rawPhaseThresholds)
       ? safeBoundedLength(rawPhaseThresholds, MAX_BOSS_PHASE_THRESHOLDS)
       : 0;
-    if (thresholdLimit > 0 && Array.isArray(rawPhaseThresholds)) {
+    if (thresholdLimit > 0 && isSafeBossArray(rawPhaseThresholds)) {
       let spanCount = 0;
       for (let i = 0; i < thresholdLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(rawPhaseThresholds, i)) continue;
-        const bp = rawPhaseThresholds[i];
-        if (bp === undefined || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
+        if (!safeBossHasIndex(rawPhaseThresholds, i)) continue;
+        const bp = safeBossProp<unknown>(rawPhaseThresholds, String(i), undefined);
+        if (typeof bp !== 'number' || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
         const nx = clamp(Math.round(barX + barW * (bp / 10000)) - 1, barX + 2, barX + barW - 4);
         const crossed = isResolved || phase >= i + 2 || displayHp * 10000 <= maxHp * bp;
         if (!crossed) { ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(nx - 1, barY - 1, 4, barH + 2); }
@@ -1317,23 +1370,27 @@ function drawBossChargeStrip(
   hasLivingAdds: boolean,
 ): void {
   const { x: sx, chargeStripY: sy, width: sw, chargeHeight: sh } = layout; const cy = sy + sh * 0.5;
-  const rawRem = Number.isFinite(charge.remainingTurns) ? Math.floor(charge.remainingTurns) : 1;
+  const rawRemVal = safeBossProp<unknown>(charge, 'remainingTurns', 1);
+  const rawRem = typeof rawRemVal === 'number' && Number.isFinite(rawRemVal) ? Math.floor(rawRemVal) : 1;
   const remKey = rawRem <= 0 ? 0 : Math.max(1, rawRem);
-  const power = charge.estimatedPower !== undefined ? nonNegInt(charge.estimatedPower, 0) : 0;
-  const powTgtRow = charge.targetRow === 'back' ? 'back' : 'front';
+  const rawEstPower = safeBossProp<unknown>(charge, 'estimatedPower', undefined);
+  const power = rawEstPower !== undefined ? nonNegInt(rawEstPower as number, 0) : 0;
+  const powTgtRow = safeBossProp<unknown>(charge, 'targetRow', 'front') === 'back' ? 'back' : 'front';
   const fullSubject = powTgtRow === 'back' ? '后排' : '对主战';
   const compactSubject = powTgtRow === 'back' ? '后排' : '主战';
+  const rawUltName = safeBossProp<string>(charge, 'ultimateName', '');
+  const safeUltName = typeof rawUltName === 'string' ? rawUltName : '';
   if (
-    strCache.ultName !== charge.ultimateName ||
+    strCache.ultName !== safeUltName ||
     strCache.rem !== remKey ||
     strCache.pow !== power ||
     strCache.powTgtRow !== powTgtRow
   ) {
-    strCache.ultName = charge.ultimateName;
+    strCache.ultName = safeUltName;
     strCache.rem = remKey;
     strCache.pow = power;
     strCache.powTgtRow = powTgtRow;
-    const cleanUlt = trimStr(charge.ultimateName);
+    const cleanUlt = trimStr(safeUltName);
     const turnPart = remKey <= 1 ? '本回合释放' : `剩余 ${remKey} 回合`;
     const compactLead = remKey <= 1 ? '⚠ 本回合释放' : `⚠ 蓄力(余${remKey})`;
     strCache.chgL = `⚠ 蓄力中（${turnPart}）${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `· ${fullSubject}预计 ${power} 伤` : ''}`;
@@ -1342,10 +1399,14 @@ function drawBossChargeStrip(
       ? `⚠ 本回合释放${power > 0 ? `·${compactSubject}${power}伤` : '·蓄力'}`
       : `⚠ 余${remKey}回${power > 0 ? `·${compactSubject}${power}伤` : '·蓄力'}`;
   }
-  if (strCache.rawTgt !== charge.targetSummary) { strCache.rawTgt = charge.targetSummary; strCache.tgtT = trimStr(charge.targetSummary); }
-  if (strCache.rawInt !== charge.interruptLabel || strCache.intShield !== bossShield || strCache.intHasAdds !== hasLivingAdds) {
-    strCache.rawInt = charge.interruptLabel; strCache.intShield = bossShield; strCache.intHasAdds = hasLivingAdds;
-    const rawInt = trimStr(charge.interruptLabel) || '打断：按机制反制';
+  const rawTargetSummary = safeBossProp<string>(charge, 'targetSummary', '');
+  const safeTargetSummary = typeof rawTargetSummary === 'string' ? rawTargetSummary : '';
+  if (strCache.rawTgt !== safeTargetSummary) { strCache.rawTgt = safeTargetSummary; strCache.tgtT = trimStr(safeTargetSummary); }
+  const rawInterruptLabel = safeBossProp<string>(charge, 'interruptLabel', '');
+  const safeInterruptLabel = typeof rawInterruptLabel === 'string' ? rawInterruptLabel : '';
+  if (strCache.rawInt !== safeInterruptLabel || strCache.intShield !== bossShield || strCache.intHasAdds !== hasLivingAdds) {
+    strCache.rawInt = safeInterruptLabel; strCache.intShield = bossShield; strCache.intHasAdds = hasLivingAdds;
+    const rawInt = trimStr(safeInterruptLabel) || '打断：按机制反制';
     const baseInt = hasLivingAdds ? rawInt : stripDeadClearAddsClause(rawInt);
     strCache.intT = bossShield > 0 && baseInt.includes('击破护盾') && !SHIELD_REM_RE.test(baseInt)
       ? baseInt.replace('击破护盾', `击破护盾（余 ${bossShield}）`)

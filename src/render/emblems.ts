@@ -462,6 +462,8 @@ function readBooleanOptionSafe(
   }
 }
 
+const MAX_EMBLEM_COLOR_CACHE_LEN = 64;
+
 function resolveCustomColor(options?: EmblemOptions): string | undefined {
   if (options === null || options === undefined || typeof options !== 'object') {
     return undefined;
@@ -780,7 +782,8 @@ function drawCachedEmblem<T extends string>(
     logicalBoxH > MAX_EMBLEM_LOGICAL_BOX ||
     pxW > MAX_EMBLEM_PIXEL_SIZE ||
     pxH > MAX_EMBLEM_PIXEL_SIZE ||
-    entryBytes > MAX_EMBLEM_CACHE_BYTES
+    entryBytes > MAX_EMBLEM_CACHE_BYTES ||
+    primary.length > MAX_EMBLEM_COLOR_CACHE_LEN
   ) {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
