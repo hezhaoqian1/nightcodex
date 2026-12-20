@@ -10,6 +10,7 @@ import {
 import { parseBootQuery } from '../../src/save/storage';
 import { buildSeedSyncedUrl } from '../../src/scenes/exploreSceneHelpers';
 import {
+  formatCampaignUiLayoutWarningsLine,
   resolveCampaignMeasuredHz,
   runBaseCampCampaign,
   type BaseCampSubModalPerfMetric,
@@ -1829,7 +1830,7 @@ export function auditPlaytestDocSyntax(
         start: number;
         end: number;
         lastText: string;
-        lastClass: 'shots' | 'vis_exit' | 'capture' | 'flag';
+        seenClasses: Set<'shots' | 'vis_exit' | 'capture' | 'flag'>;
       }> = [];
       for (const m of triggerMatches) {
         const mStart = m.index ?? 0;
@@ -1839,18 +1840,18 @@ export function auditPlaytestDocSyntax(
         if (prev !== null) {
           const between = clause.slice(prev.end, mStart);
           const canMergeSameRun =
-            prev.lastClass !== curClass &&
+            !prev.seenClasses.has(curClass) &&
             !shotsPerfMetricRe.test(prev.lastText) &&
             !shotsPerfMetricRe.test(between) &&
             !between.includes(SHOTS_CALIBER_TAG);
           if (canMergeSameRun) {
             prev.end = mEnd;
             prev.lastText = m[0];
-            prev.lastClass = curClass;
+            prev.seenClasses.add(curClass);
             continue;
           }
         }
-        groups.push({ start: mStart, end: mEnd, lastText: m[0], lastClass: curClass });
+        groups.push({ start: mStart, end: mEnd, lastText: m[0], seenClasses: new Set([curClass]) });
       }
       let usedTagEnd = 0;
       for (let gIdx = 0; gIdx < groups.length; gIdx += 1) {
@@ -2040,6 +2041,10 @@ function printCampaignHumanReport(report: CampaignReport): void {
     if (subModalPerfLine !== null) {
       console.log(subModalPerfLine);
     }
+    const bcWarnLine = formatCampaignUiLayoutWarningsLine(bc.uiLayoutWarnings);
+    if (bcWarnLine !== null) {
+      console.log(bcWarnLine);
+    }
     for (const err of bc.errors) {
       console.log(`  ! ${err}`);
     }
@@ -2090,6 +2095,19 @@ function printCampaignHumanReport(report: CampaignReport): void {
     for (const err of report.extraErrors) {
       console.log(`  ! [${err.source}] ${err.message}${err.detail ? ` (${err.detail})` : ''}`);
     }
+  }
+
+  const nonBaseCampInterPhaseWarnings =
+    report.interPhaseUiLayoutWarnings?.filter((w) =>
+      report.baseCamp === null ? true : !w.firstCheckpoint.startsWith('basecamp-'),
+    ) ?? [];
+  const interPhaseWarnLine = formatCampaignUiLayoutWarningsLine(
+    nonBaseCampInterPhaseWarnings,
+    '  interPhaseUiLayoutWarnings: ',
+  );
+  if (interPhaseWarnLine !== null) {
+    console.log('\n--- Settlement / Inter-Phase UI Layout Warnings ---');
+    console.log(interPhaseWarnLine);
   }
 
   if (report.failureReasons.length > 0) {

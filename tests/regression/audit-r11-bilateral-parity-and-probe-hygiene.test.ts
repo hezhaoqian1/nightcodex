@@ -151,9 +151,11 @@ import {
   BASECAMP_SUBMODAL_SPECS,
   captureBaseCampCodexVisualShot,
   collectCampaignRunHzSamples,
+  formatCampaignUiLayoutWarningsLine,
   inspectBaseCampSubModals,
   parseBaseCampSubModalPerfSample,
   readPreReloadSaveForMidRunF5,
+  recordCampaignUiLayoutSamples,
   resolveCampaignMeasuredHz,
   runInterPhaseLayoutCheck,
   runPostReloadManualSaveCheck,
@@ -22532,5 +22534,356 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r60PlaytestMd, diskShotsR60, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #50 (R61): [R156-Play-1]/[R154-Play-1] condition_pill_overflow & codex_sections_overflow zero-reflow diagnostic probes, [R68-1] Base Camp/inter-phase warning retention & formatting, Rule 6 alternating-class seenClasses closure & Batch 12S/12T PLAYTEST.md sync', async () => {
+    // 1. Both new diagnostic kinds MUST be informational (false from isHardUiLayoutViolationKind)
+    //    until @mon-ui closes [R156-Play-1] / [R154-Play-1], preventing live false failures while
+    //    quantifying regressions in every shots=ON run.
+    expect(isHardUiLayoutViolationKind('condition_pill_overflow')).toBe(false);
+    expect(isHardUiLayoutViolationKind('codex_sections_overflow')).toBe(false);
+
+    // 2. Execute REAL PASSIVE_PROBE_SCRIPT to verify ([R68-2] strict coverage):
+    //    (a) readDom(false) matches live selectors (`.nc-binding-bar`, `.nc-condition-pill`) and
+    //        performs ZERO layout reads (scrollWidth/clientWidth/scrollHeight/clientHeight/getBoundingClientRect);
+    //    (b) readUiLayoutOverflows() catches .nc-condition-pill (469 > 391, [R156-Play-1]) and
+    //        .nc-codex-sections (812 > 808, [R154-Play-1]/[R156-Play-1]) EVEN under overflowX: 'auto'
+    //        (proving skipScrollable = false is genuinely enforced!);
+    //    (c) fitting elements (<= +2px tolerance), self-hidden elements, AND ancestor-[hidden] elements
+    //        (matching live codexModal.ts / hud.ts backdrop/bar hiding) emit 0 samples.
+    let layoutReads = 0;
+    const makeTrackableBox = (cfg: {
+      hidden: boolean;
+      ancestorHidden?: boolean;
+      classNames?: readonly string[];
+      scrollWidth: number;
+      clientWidth: number;
+      textContent: string;
+    }) => {
+      const clsSet = new Set(cfg.classNames ?? []);
+      const el: Record<string, unknown> = {
+        hidden: cfg.hidden,
+        textContent: cfg.textContent,
+        className: Array.from(clsSet).join(' '),
+        classList: { contains: (c: string) => clsSet.has(c) },
+        closest: (sel: string) => (sel === '[hidden]' && cfg.ancestorHidden ? { hidden: true } : null),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => {
+          layoutReads += 1;
+          return { left: 0, top: 0, right: cfg.clientWidth, bottom: 24, width: cfg.clientWidth, height: 24 };
+        },
+      };
+      Object.defineProperty(el, 'scrollWidth', {
+        get: () => {
+          layoutReads += 1;
+          return cfg.scrollWidth;
+        },
+      });
+      Object.defineProperty(el, 'clientWidth', {
+        get: () => {
+          layoutReads += 1;
+          return cfg.clientWidth;
+        },
+      });
+      Object.defineProperty(el, 'scrollHeight', {
+        get: () => {
+          layoutReads += 1;
+          return 24;
+        },
+      });
+      Object.defineProperty(el, 'clientHeight', {
+        get: () => {
+          layoutReads += 1;
+          return 24;
+        },
+      });
+      return el;
+    };
+
+    const runProbeLayoutTest = (
+      condEl: Record<string, unknown> | null,
+      codexSecEl: Record<string, unknown> | null,
+      overflowXStyle: 'auto' | 'hidden' = 'auto',
+    ) => {
+      layoutReads = 0;
+      const bindingBarEl = {
+        hidden: false,
+        closest: () => null,
+        querySelector: (sel: string) => (sel === '.nc-condition-pill' ? condEl : null),
+        querySelectorAll: () => [],
+      };
+      const mockDoc: Record<string, unknown> = {
+        documentElement: {},
+        body: {},
+        querySelector: (sel: string) => {
+          if (sel === '.nc-binding-bar') return bindingBarEl;
+          if (sel === '.nc-condition-pill' || sel === '.nc-binding-bar .nc-condition-pill') return condEl;
+          if (sel === '.nc-codex-modal .nc-codex-sections') return codexSecEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const mockWin: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        getComputedStyle: () => ({
+          display: 'block',
+          visibility: 'visible',
+          opacity: '1',
+          overflowX: overflowXStyle,
+          overflowY: 'auto',
+        }),
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        document: mockDoc,
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        mockWin,
+        mockDoc,
+        mockWin.performance,
+        mockWin.console,
+      );
+      const probe = mockWin.__ncPlaytestProbe as {
+        readDom: (includeLayout?: boolean) => {
+          conditionPillState?: string;
+          uiLayoutOverflows?: readonly UiLayoutOverflowSample[];
+        };
+        readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+      };
+      const domSnap = probe.readDom(false);
+      const readsDuringReadDom = layoutReads;
+      const overflows = probe.readUiLayoutOverflows();
+      return { domSnap, readsDuringReadDom, overflows };
+    };
+
+    // (2a) Visible overflowing .nc-condition-pill (469 > 391) + .nc-codex-sections (812 > 808)
+    //      under overflowX: 'auto' (proving skipScrollable=false is enforced while readDom(false) hits condEl with 0 layout reads!)
+    const overflowProbe = runProbeLayoutTest(
+      makeTrackableBox({
+        hidden: false,
+        classNames: ['nc-condition-pill', 'nc-condition-pill--unmet'],
+        scrollWidth: 469,
+        clientWidth: 391,
+        textContent: '✕ 未满足：需以五行克制命中 1 次（木惧金 · 全队无金行技，本战无法解锁）（0/1）',
+      }),
+      makeTrackableBox({
+        hidden: false,
+        scrollWidth: 812,
+        clientWidth: 808,
+        textContent: '1F 夜兽图鉴',
+      }),
+      'auto',
+    );
+    expect(overflowProbe.domSnap.conditionPillState).toBe('unmet');
+    expect(overflowProbe.readsDuringReadDom).toBe(0);
+    expect(
+      overflowProbe.overflows.some(
+        (s) =>
+          s.kind === 'condition_pill_overflow' &&
+          s.selector === '.nc-condition-pill' &&
+          s.axis === 'x' &&
+          s.scrollPx === 469 &&
+          s.clientPx === 391,
+      ),
+    ).toBe(true);
+    expect(
+      overflowProbe.overflows.some(
+        (s) =>
+          s.kind === 'codex_sections_overflow' &&
+          s.selector === '.nc-codex-sections' &&
+          s.axis === 'x' &&
+          s.scrollPx === 812 &&
+          s.clientPx === 808,
+      ),
+    ).toBe(true);
+
+    // (2b) Fitting (<= +2px tolerance) & ancestor-[hidden] (live codexModal.ts / hud.ts pattern) emit ZERO samples
+    const cleanProbe = runProbeLayoutTest(
+      makeTrackableBox({
+        hidden: false,
+        classNames: ['nc-condition-pill', 'nc-condition-pill--met'],
+        scrollWidth: 393,
+        clientWidth: 391,
+        textContent: '✓ 已满足',
+      }),
+      makeTrackableBox({
+        hidden: false,
+        ancestorHidden: true,
+        scrollWidth: 900,
+        clientWidth: 800,
+        textContent: '祖先隐藏兽谱',
+      }),
+      'auto',
+    );
+    expect(cleanProbe.readsDuringReadDom).toBe(0);
+    expect(cleanProbe.overflows).toEqual([]);
+
+    // 2c. [R68-1][P1] Base Camp / inter-phase layout warning retention & formatting:
+    //     Informational `codex_sections_overflow` MUST be preserved (never silently dropped!) and
+    //     formatted by `formatCampaignUiLayoutWarningsLine`, while NOT failing hard gates;
+    //     hard violations like `codex_grid_overflow_cue_missing` MUST both be recorded AND fail hard gates.
+    const bcWarnMap = new Map<
+      string,
+      {
+        kind: UiLayoutOverflowSample['kind'];
+        selector: string;
+        axis: 'x' | 'y';
+        maxScrollPx: number;
+        minClientPx: number;
+        count: number;
+        firstCheckpoint: string;
+        sampleText: string;
+      }
+    >();
+    const infoCodexSample: UiLayoutOverflowSample = {
+      kind: 'codex_sections_overflow',
+      selector: '.nc-codex-sections',
+      axis: 'x',
+      scrollPx: 812,
+      clientPx: 808,
+      sampleText: '1F 夜兽图鉴',
+    };
+    const infoPage = {
+      evaluate: async <T,>() => [infoCodexSample] as unknown as T,
+    } as unknown as CdpPage;
+    const infoFailures = await runInterPhaseLayoutCheck(
+      infoPage,
+      'r68-1',
+      'basecamp-codex-hydrated',
+      true,
+      (samples) => recordCampaignUiLayoutSamples(bcWarnMap, 'basecamp-codex-hydrated', samples),
+    );
+    expect(infoFailures).toEqual([]);
+    const hardCodexSample: UiLayoutOverflowSample = {
+      kind: 'codex_grid_overflow_cue_missing',
+      selector: '.nc-codex-grid-wrap .nc-codex-grid-scroll-cue',
+      axis: 'y',
+      scrollPx: 920,
+      clientPx: 420,
+      sampleText: 'class=false cue=false rect=false',
+    };
+    const hardPage = {
+      evaluate: async <T,>() => [infoCodexSample, hardCodexSample] as unknown as T,
+    } as unknown as CdpPage;
+    const hardFailures = await runInterPhaseLayoutCheck(
+      hardPage,
+      'r68-1',
+      'basecamp-codex',
+      true,
+      (samples) => recordCampaignUiLayoutSamples(bcWarnMap, 'basecamp-codex', samples),
+    );
+    expect(hardFailures.length).toBe(1);
+    expect(hardFailures[0]).toContain('codex_grid_overflow_cue_missing');
+    const recordedWarnings = Array.from(bcWarnMap.values());
+    expect(recordedWarnings).toHaveLength(2);
+    const codexSecWarn = recordedWarnings.find((w) => w.kind === 'codex_sections_overflow');
+    expect(codexSecWarn).toMatchObject({
+      selector: '.nc-codex-sections',
+      axis: 'x',
+      maxScrollPx: 812,
+      minClientPx: 808,
+      count: 2,
+      firstCheckpoint: 'basecamp-codex-hydrated',
+    });
+    const formattedBcLine = formatCampaignUiLayoutWarningsLine(recordedWarnings);
+    expect(formattedBcLine).toContain('uiLayoutWarnings:');
+    expect(formattedBcLine).toContain('codex_sections_overflow(x:812>808px x2 @basecamp-codex-hydrated)');
+    expect(formatCampaignUiLayoutWarningsLine(undefined)).toBeNull();
+    expect(formatCampaignUiLayoutWarningsLine([])).toBeNull();
+
+    // 3. Rule 6 alternating-class seenClasses closure:
+    //    `shots=ON` + `截屏采拍` + second `shots=ON` MUST NOT merge into group #1 to share a single tag!
+    expect(
+      auditPlaytestDocSyntax(
+        '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 截屏采拍 shots=ON max=49.9ms / 0 LT\n',
+        [],
+      ).some((e) => /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e)),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax(
+        '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON 截屏采拍，次轮 [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON max=49.9ms / 0 LT\n',
+        [],
+      ),
+    ).toEqual([]);
+
+    // 4. Live Batch 12S/12T (21121d1e) 1F courtyard hearth & 2F stele brazier capture predicates remain intact
+    const f1State = createShadowRun(42, 5);
+    const f1DimHearth = f1State.floorTheme?.courtyardHearths?.find((h) => h.state === 'dim');
+    expect(f1DimHearth).toBeDefined();
+    const f1Kindled = stepShadow(
+      {
+        ...f1State,
+        dungeon: { ...f1State.dungeon, playerPos: { x: f1DimHearth!.pos.x, y: f1DimHearth!.pos.y } },
+      },
+      { type: 'interact' },
+    );
+    expect(f1Kindled.lastEvents.some((e) => e.type === 'courtyard_hearth_kindled')).toBe(true);
+    const r61ExploreDom: DomSnapshot = {
+      ready: true,
+      floorBadgeText: `第 1/${f1Kindled.maxFloors} 层`,
+      floor: 1,
+      maxFloors: f1Kindled.maxFloors,
+      stepCount: f1Kindled.stats.stepsTaken,
+      relicCount: f1Kindled.relics.length,
+      relicIds: f1Kindled.relics.map((r) => r.id),
+      codexPactedCount: f1Kindled.codex.pactedSpeciesCount,
+      minimapHidden: false,
+      playerX: f1Kindled.dungeon.playerPos.x,
+      playerY: f1Kindled.dungeon.playerPos.y,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: false,
+      bindingTargetName: '',
+      bindingChancePct: null,
+      conditionPillState: 'hidden',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: f1Kindled.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === f1Kindled.party.activeIndex,
+        name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: m.hp,
+        maxHp: m.maxHp,
+      })),
+    };
+    expect(shouldCaptureCourtyardHearthKindledShot(f1Kindled, r61ExploreDom, false)).toBe(true);
+    expect(
+      shouldCaptureCourtyardHearthKindledShot(f1Kindled, { ...r61ExploreDom, vaultOpen: true }, false),
+    ).toBe(false);
+
+    // 5. docs/PLAYTEST.md synced through Batch 12S (c862027c) & Batch 12T (21121d1e, 843 test files, R116-R118 & Visual QA R117)
+    const r61PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r61PlaytestMd).toContain('c862027c');
+    expect(r61PlaytestMd).toContain('21121d1e');
+    expect(r61PlaytestMd).toContain('2d7a44cd');
+    const r61TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r61PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r61TestFileCount).toBeGreaterThanOrEqual(843);
+    expect(r61PlaytestMd).toContain('#50');
+    expect(r61PlaytestMd).toContain('Visual QA Inspector R117');
+    expect(r61PlaytestMd).toContain('03cce841b75b0482');
+    const diskShotsR61 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r61PlaytestMd, diskShotsR61, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });

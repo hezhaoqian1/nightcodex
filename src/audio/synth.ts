@@ -1100,6 +1100,11 @@ function readOwnOptionValue<T>(options: unknown, key: string): T | undefined {
     return undefined;
   }
 }
+
+function readOwnDelaySec(options: unknown): number | undefined {
+  const raw = readOwnOptionValue<unknown>(options, 'delaySec');
+  return typeof raw === 'number' ? raw : undefined;
+}
 /** WuXing-tinted jade-bell lowpass base cutoff and hard ceiling for `heal` (Hz). */
 const HEAL_BASE_LP_HZ = 1800;
 const HEAL_MAX_LP_HZ = 2200;
@@ -2420,37 +2425,78 @@ export class NightcodexAudio {
    * rate-limited, or on synthesis error.
    */
   public playElementalCombatSfx(params: ElementalCombatSfxParams): boolean {
-    if (
-      params === null ||
-      params === undefined ||
-      !isValidElementId(params.element) ||
-      !this.canScheduleSfxNow() ||
-      this.ctx === null ||
-      this.sfxGain === null
-    ) {
+    if (!this.canScheduleSfxNow() || this.ctx === null || this.sfxGain === null) {
       return false;
     }
 
     const ctx = this.ctx;
     const sfxGain = this.sfxGain;
+    const isOfflineContext = 'startRendering' in ctx;
+    const rawElement = readOwnOptionValue<unknown>(params, 'element');
+    if (!isValidElementId(rawElement)) {
+      return false;
+    }
+    const element: ElementId = rawElement;
+
+    const rawDelay = readOwnOptionValue<unknown>(params, 'delaySec');
+    const rawTier = readOwnOptionValue<unknown>(params, 'tier');
+    const rawRelation = readOwnOptionValue<unknown>(params, 'relation');
+    const rawIsCrit = readOwnOptionValue<unknown>(params, 'isCrit');
+    const rawShieldAbsorbed = readOwnOptionValue<unknown>(params, 'shieldAbsorbed');
+    const rawPiercesShield = readOwnOptionValue<unknown>(params, 'piercesShield');
+    const rawMultiHitIndex = readOwnOptionValue<unknown>(params, 'multiHitIndex');
+    const rawMultiHitTotal = readOwnOptionValue<unknown>(params, 'multiHitTotal');
+    const rawIsAoe = readOwnOptionValue<unknown>(params, 'isAoe');
+
+    // Re-verify mutable engine & AudioContext state in case any hostile own param getter
+    // muted, suspended, disposed, or swapped the audio graph.
+    if (
+      !this.isUnlocked() ||
+      this.muted ||
+      this.backgroundSuspended ||
+      this.ctx !== ctx ||
+      this.sfxGain !== sfxGain ||
+      ((ctx.state as string) !== 'running' && !isOfflineContext)
+    ) {
+      return false;
+    }
+
     let nowCtx: number;
     try {
       nowCtx = this.getSafeCurrentTime(ctx);
     } catch {
       return false;
     }
-    const rawDelay = params.delaySec;
     const delaySec =
       typeof rawDelay === 'number' && Number.isFinite(rawDelay)
         ? Math.max(0, Math.min(MAX_SFX_DELAY_SEC, rawDelay))
         : 0;
+    const tier: CombatAudioTier | undefined =
+      rawTier === 'light' || rawTier === 'heavy' || rawTier === 'ultimate' ? rawTier : undefined;
+    const relation: CombatAudioRelation | undefined =
+      rawRelation === 'advantage' || rawRelation === 'disadvantage' || rawRelation === 'neutral'
+        ? rawRelation
+        : undefined;
+    const isCrit = rawIsCrit === true;
+    const safeParams: ElementalCombatSfxParams = {
+      element,
+      ...(tier !== undefined ? { tier } : {}),
+      ...(relation !== undefined ? { relation } : {}),
+      ...(isCrit ? { isCrit: true } : {}),
+      ...(typeof rawDelay === 'number' ? { delaySec: rawDelay } : {}),
+      ...(rawShieldAbsorbed === true ? { shieldAbsorbed: true } : {}),
+      ...(rawPiercesShield === true ? { piercesShield: true } : {}),
+      ...(typeof rawMultiHitIndex === 'number' ? { multiHitIndex: rawMultiHitIndex } : {}),
+      ...(typeof rawMultiHitTotal === 'number' ? { multiHitTotal: rawMultiHitTotal } : {}),
+      ...(rawIsAoe === true ? { isAoe: true } : {}),
+    };
     const scheduledSec = nowCtx + delaySec;
 
     const stagger = this.resolveCombatOnsetMicroStagger(scheduledSec, nowCtx);
     const effectiveSec = stagger.effectiveSec;
-    const priority = resolveCombatPriority(params);
+    const priority = resolveCombatPriority(safeParams);
     const acquisition = this.combatLimiter.tryAcquire(
-      params.element,
+      element,
       effectiveSec,
       priority,
       nowCtx,
@@ -2475,7 +2521,7 @@ export class NightcodexAudio {
           calmGain.gain.value = CALM_COMBAT_GAIN_SCALE;
           setParamValue(calmGain.gain, CALM_COMBAT_GAIN_SCALE, effectiveSec);
           calmLp.type = 'lowpass';
-          const calmCutoffHz = clampFilterHz(ctx, CALM_ELEMENTAL_LOWPASS_HZ[params.element]);
+          const calmCutoffHz = clampFilterHz(ctx, CALM_ELEMENTAL_LOWPASS_HZ[element]);
           calmLp.frequency.value = calmCutoffHz;
           setParamValue(calmLp.frequency, calmCutoffHz, effectiveSec);
           calmLp.Q.value = 0.707;
@@ -2495,21 +2541,21 @@ export class NightcodexAudio {
           getStaticFilter: (type, frequencyHz, q, t) =>
             this.getOrCreateStaticSfxFilter(ctx, voiceDest, type, frequencyHz, q, t, nodes),
           acquireDynamicFilter: () => this.acquireDynamicSfxFilter(ctx),
-          params,
+          params: safeParams,
           gainScale: effectiveGainScale,
           pitchDetuneRatio: acquisition.pitchDetuneRatio,
           ...(isCalm ? { reducedStimulus: true } : {}),
         });
       }, false, effectiveSec);
     } catch {
-      this.combatLimiter.rollbackLast(params.element, effectiveSec);
+      this.combatLimiter.rollbackLast(element, effectiveSec);
       return false;
     }
 
     this.recordElementalOnset(effectiveSec, nowCtx);
 
     if (
-      (params.tier === 'ultimate' || params.isCrit === true) &&
+      (tier === 'ultimate' || isCrit) &&
       !this.shouldSuppressElementalDuck(scheduledSec, effectiveSec, nowCtx)
     ) {
       try {
@@ -2604,13 +2650,27 @@ export class NightcodexAudio {
 
     const ctx = this.ctx;
     const sfxGain = this.sfxGain;
+    const isOfflineContext = 'startRendering' in ctx;
     let nowCtx: number;
     try {
       nowCtx = this.getSafeCurrentTime(ctx);
     } catch {
       return false;
     }
-    const rawDelay = options?.delaySec;
+    const rawDelay = readOwnOptionValue<unknown>(options, 'delaySec');
+
+    // Re-verify mutable engine & AudioContext state in case a hostile delaySec getter mutated state.
+    if (
+      !this.isUnlocked() ||
+      this.muted ||
+      this.backgroundSuspended ||
+      this.ctx !== ctx ||
+      this.sfxGain !== sfxGain ||
+      ((ctx.state as string) !== 'running' && !isOfflineContext)
+    ) {
+      return false;
+    }
+
     const delaySec =
       typeof rawDelay === 'number' && Number.isFinite(rawDelay)
         ? Math.max(0, Math.min(MAX_SECRET_REVEAL_DELAY_SEC, rawDelay))
@@ -2861,13 +2921,17 @@ export class NightcodexAudio {
     readonly isFinalBoss?: boolean;
     readonly delaySec?: number;
   }): boolean {
-    const isFinalBoss = options?.isFinalBoss === true;
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const isFinalBoss = readOwnOptionValue<unknown>(options, 'isFinalBoss') === true;
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: VictoryFanfareVoiceOptions = {
       isFinalBoss,
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildVictoryFanfareVoice(resources, voiceOpts),
       {
         antiStackKey: 'victory-fanfare',
@@ -2878,11 +2942,15 @@ export class NightcodexAudio {
 
   /** Plays the solemn descending nocturnal defeat stinger and ducks ambience. */
   public playDefeatStinger(options?: { readonly delaySec?: number }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: DefeatStingerVoiceOptions = {
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildDefeatStingerVoice(resources, voiceOpts),
       { antiStackKey: 'defeat-stinger', duckRatio: EVENT_DUCK_NORMAL_RATIO },
     );
@@ -2893,12 +2961,17 @@ export class NightcodexAudio {
     readonly element?: ElementId;
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownElement = readOwnOptionValue<ElementId>(options, 'element');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: ShieldGainVoiceOptions = {
-      ...(options?.element !== undefined ? { element: options.element } : {}),
+      ...(ownElement !== undefined ? { element: ownElement } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildShieldGainVoice(resources, voiceOpts),
       { antiStackKey: 'shield-gain' },
     );
@@ -2910,13 +2983,19 @@ export class NightcodexAudio {
     readonly element?: ElementId;
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownStatusId = readOwnOptionValue<string>(options, 'statusId');
+    const ownElement = readOwnOptionValue<ElementId>(options, 'element');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: BuffGainVoiceOptions = {
-      ...(options?.statusId !== undefined ? { statusId: options.statusId } : {}),
-      ...(options?.element !== undefined ? { element: options.element } : {}),
+      ...(ownStatusId !== undefined ? { statusId: ownStatusId } : {}),
+      ...(ownElement !== undefined ? { element: ownElement } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildBuffGainVoice(resources, voiceOpts),
       { antiStackKey: 'buff-gain' },
     );
@@ -2927,12 +3006,17 @@ export class NightcodexAudio {
     readonly element?: ElementId;
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownElement = readOwnOptionValue<ElementId>(options, 'element');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: BossChargeVoiceOptions = {
-      ...(options?.element !== undefined ? { element: options.element } : {}),
+      ...(ownElement !== undefined ? { element: ownElement } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildBossChargeVoice(resources, voiceOpts),
       { antiStackKey: 'boss-charge', duckRatio: EVENT_DUCK_NORMAL_RATIO },
     );
@@ -2943,12 +3027,17 @@ export class NightcodexAudio {
     readonly toElement?: ElementId;
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownToElement = readOwnOptionValue<ElementId>(options, 'toElement');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: BossElementShiftVoiceOptions = {
-      ...(options?.toElement !== undefined ? { toElement: options.toElement } : {}),
+      ...(ownToElement !== undefined ? { toElement: ownToElement } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildBossElementShiftVoice(resources, voiceOpts),
       { antiStackKey: 'boss-element-shift', duckRatio: EVENT_DUCK_NORMAL_RATIO },
     );
@@ -2959,12 +3048,17 @@ export class NightcodexAudio {
     readonly element?: ElementId;
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownElement = readOwnOptionValue<ElementId>(options, 'element');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: BossInterruptPayoffVoiceOptions = {
-      ...(options?.element !== undefined ? { element: options.element } : {}),
+      ...(ownElement !== undefined ? { element: ownElement } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildBossInterruptPayoffVoice(resources, voiceOpts),
       { antiStackKey: 'boss-interrupt-payoff', duckRatio: EVENT_DUCK_DEEP_RATIO },
     );
@@ -2975,12 +3069,17 @@ export class NightcodexAudio {
     readonly kind?: 'wall' | 'rejected';
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownKind = readOwnOptionValue<'wall' | 'rejected'>(options, 'kind');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: BlockedThudVoiceOptions = {
-      ...(options?.kind !== undefined ? { kind: options.kind } : {}),
+      ...(ownKind !== undefined ? { kind: ownKind } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildBlockedThudVoice(resources, voiceOpts),
       { throttleKey: 'blocked-thud' },
     );
@@ -2992,7 +3091,14 @@ export class NightcodexAudio {
     readonly initiatedBy?: 'player' | 'enemy';
     readonly delaySec?: number;
   }): boolean {
-    const tier = options?.tier;
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const rawTier = readOwnOptionValue<unknown>(options, 'tier');
+    const tier: 'normal' | 'elite' | 'boss' | undefined =
+      rawTier === 'normal' || rawTier === 'elite' || rawTier === 'boss' ? rawTier : undefined;
+    const ownInitiatedBy = readOwnOptionValue<'player' | 'enemy'>(options, 'initiatedBy');
+    const delaySec = readOwnDelaySec(options);
     const duckRatio =
       tier === 'boss'
         ? EVENT_DUCK_NORMAL_RATIO
@@ -3001,11 +3107,11 @@ export class NightcodexAudio {
           : undefined;
     const voiceOpts: EncounterStartVoiceOptions = {
       ...(tier !== undefined ? { tier } : {}),
-      ...(options?.initiatedBy !== undefined ? { initiatedBy: options.initiatedBy } : {}),
+      ...(ownInitiatedBy !== undefined ? { initiatedBy: ownInitiatedBy } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildEncounterStartVoice(resources, voiceOpts),
       {
         antiStackKey: 'encounter-start',
@@ -3019,12 +3125,17 @@ export class NightcodexAudio {
     readonly kind?: 'plunder' | 'chase';
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownKind = readOwnOptionValue<'plunder' | 'chase'>(options, 'kind');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: VaultAlarmVoiceOptions = {
-      ...(options?.kind !== undefined ? { kind: options.kind } : {}),
+      ...(ownKind !== undefined ? { kind: ownKind } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildVaultAlarmVoice(resources, voiceOpts),
       { antiStackKey: 'vault-alarm', duckRatio: EVENT_DUCK_NORMAL_RATIO },
     );
@@ -3032,11 +3143,15 @@ export class NightcodexAudio {
 
   /** Plays the dark wet sweeping corrode tide surge cue (throttled 90ms + anti-stacked). */
   public playCorrodeTideSurgeSfx(options?: { readonly delaySec?: number }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: CorrodeTideSurgeVoiceOptions = {
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildCorrodeTideSurgeVoice(resources, voiceOpts),
       { throttleKey: 'corrode-tide-surge', antiStackKey: 'corrode-tide-surge' },
     );
@@ -3044,11 +3159,15 @@ export class NightcodexAudio {
 
   /** Plays the subtle calm stone/breath settle cue for waited turns (throttled 90ms). */
   public playWaitSettleSfx(options?: { readonly delaySec?: number }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: WaitSettleVoiceOptions = {
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildWaitSettleVoice(resources, voiceOpts),
       { throttleKey: 'wait-settle' },
     );
@@ -3059,12 +3178,17 @@ export class NightcodexAudio {
     readonly kind?: TrapTriggerKind;
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownKind = readOwnOptionValue<TrapTriggerKind>(options, 'kind');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: TrapTriggerVoiceOptions = {
-      ...(options?.kind !== undefined ? { kind: options.kind } : {}),
+      ...(ownKind !== undefined ? { kind: ownKind } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildTrapTriggerVoice(resources, voiceOpts),
       { throttleKey: 'trap-trigger', antiStackKey: 'trap-trigger' },
     );
@@ -3075,12 +3199,17 @@ export class NightcodexAudio {
     readonly element?: ElementId;
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownElement = readOwnOptionValue<ElementId>(options, 'element');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: EvadeWhooshVoiceOptions = {
-      ...(options?.element !== undefined ? { element: options.element } : {}),
+      ...(ownElement !== undefined ? { element: ownElement } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildEvadeWhooshVoice(resources, voiceOpts),
       { throttleKey: 'evade-whoosh', antiStackKey: 'evade-whoosh' },
     );
@@ -3091,12 +3220,17 @@ export class NightcodexAudio {
     readonly kind?: LandmarkRitualKind;
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownKind = readOwnOptionValue<LandmarkRitualKind>(options, 'kind');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: LandmarkRitualVoiceOptions = {
-      ...(options?.kind !== undefined ? { kind: options.kind } : {}),
+      ...(ownKind !== undefined ? { kind: ownKind } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildLandmarkRitualVoice(resources, voiceOpts),
       { throttleKey: 'landmark-ritual', antiStackKey: 'landmark-ritual' },
     );
@@ -3104,11 +3238,15 @@ export class NightcodexAudio {
 
   /** Plays the mystical jade-whisper + ancient scroll chime for hidden `lore_vault` claims (throttled 65ms + anti-stacked). */
   public playLoreVaultChimeSfx(options?: { readonly delaySec?: number }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: LoreVaultChimeVoiceOptions = {
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildLoreVaultChimeVoice(resources, voiceOpts),
       { throttleKey: 'lore-vault-chime', antiStackKey: 'lore-vault-chime' },
     );
@@ -3119,12 +3257,17 @@ export class NightcodexAudio {
     readonly element?: ElementId;
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const ownElement = readOwnOptionValue<ElementId>(options, 'element');
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: BossSummonVoiceOptions = {
-      ...(options?.element !== undefined ? { element: options.element } : {}),
+      ...(ownElement !== undefined ? { element: ownElement } : {}),
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildBossSummonVoice(resources, voiceOpts),
       { throttleKey: 'boss-summon', antiStackKey: 'boss-summon' },
     );
@@ -3135,12 +3278,17 @@ export class NightcodexAudio {
     readonly alertedEnemies?: boolean;
     readonly delaySec?: number;
   }): boolean {
+    if (!this.canScheduleSfxNow()) {
+      return false;
+    }
+    const alertedEnemies = readOwnOptionValue<unknown>(options, 'alertedEnemies') === true;
+    const delaySec = readOwnDelaySec(options);
     const voiceOpts: SteleBrazierIgniteVoiceOptions = {
-      alertedEnemies: options?.alertedEnemies === true,
+      alertedEnemies,
       reducedStimulus: this.reducedStimulus,
     };
     return this.playEventVoice(
-      options?.delaySec,
+      delaySec,
       (resources) => buildSteleBrazierIgniteVoice(resources, voiceOpts),
       { throttleKey: 'stele-brazier-ignite', antiStackKey: 'stele-brazier-ignite' },
     );
@@ -3548,7 +3696,7 @@ export class NightcodexAudio {
           return true;
         }
       }
-      if (this.ambienceTimer === null) {
+      if (this.ambienceTimer === null && !this.isOfflineContextActive()) {
         this.ambienceSessionId += 1;
         this.scheduleNextGuqinHarmonic(this.ambienceSessionId);
       }
@@ -3624,6 +3772,12 @@ export class NightcodexAudio {
       };
     } catch {
       this.stopAmbience();
+      return;
+    }
+
+    // Never arm a host wall-clock timer on OfflineAudioContext so offline rendering
+    // remains 100% deterministic while preserving the scheduled smooth bedGain fade ramp.
+    if (this.isOfflineContextActive()) {
       return;
     }
 
@@ -4975,7 +5129,9 @@ export class NightcodexAudio {
       };
       this.ambienceRunning = true;
       this.ambienceSessionId += 1;
-      this.scheduleNextGuqinHarmonic(this.ambienceSessionId);
+      if (!this.isOfflineContextActive()) {
+        this.scheduleNextGuqinHarmonic(this.ambienceSessionId);
+      }
       return true;
     } catch {
       if (noiseSource !== null) {
@@ -10080,6 +10236,10 @@ export class NightcodexAudio {
   // =========================================================================
 
   private scheduleNextGuqinHarmonic(sessionId: number): void {
+    if (this.isOfflineContextActive()) {
+      this.clearAmbienceGuqinTimer();
+      return;
+    }
     if (
       !this.ambienceRunning ||
       !this.ambienceDesired ||
