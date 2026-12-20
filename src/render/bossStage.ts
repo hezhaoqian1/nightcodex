@@ -1042,10 +1042,11 @@ export function drawBossHudBar(
     drawText(ctx, FONT_SERIF_12, phaseSealText, sealX + PHASE_SEAL_SIZE * 0.5, sealY + PHASE_SEAL_SIZE * 0.5 + 0.5, isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.textSecondary) : PALETTE.textOnAmber, 'center', 0, PHASE_SEAL_SIZE - 4);
 
     const row1Y = y + 16; const leftBase = x + 56; const contentRight = x + w - 12;
-    const rawElement = view.element;
+    const rawElement = safeBossProp<BossStageHudView['element']>(view, 'element', 'water');
     const safeHudEl = normalizeElement(rawElement, 'water');
     if (hasEmblemCtx(ctx)) {
-      drawClanEmblem(ctx, normalizeClan(view.clan, 'corrode'), leftBase + 8, row1Y, 16);
+      const rawClan = safeBossProp<BossStageHudView['clan']>(view, 'clan', 'corrode');
+      drawClanEmblem(ctx, normalizeClan(rawClan, 'corrode'), leftBase + 8, row1Y, 16);
       drawElementEmblem(ctx, safeHudEl, leftBase + 30, row1Y, 18);
     }
     drawText(ctx, FONT_SANS_12_B, safeElementLabel(rawElement, '水'), leftBase + 43, row1Y + 0.5, isResolved ? PALETTE.textSecondary : safeElementColor(rawElement, PALETTE.textPrimary), 'left', 2.0, 18);
@@ -1086,12 +1087,15 @@ export function drawBossHudBar(
             const st = safeBossProp<unknown>(rawStatuses, String(i), null);
             if (!isSafeBossRecord(st)) continue;
             const stObj = st as unknown as NonNullable<BossStageHudView['statuses']>[number];
-            const rawStacks = stObj.stacks;
+            const rawStacks = safeBossProp<unknown>(stObj, 'stacks', undefined);
             if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
             const stacks = Math.floor(rawStacks);
             if (stacks <= 0) continue;
-            const id = trimStr(stObj.id);
-            const label = resolveStatusPillLabelFromRaw(stObj.label, id);
+            const id = trimStr(safeBossProp<string | undefined>(stObj, 'id', ''));
+            const label = resolveStatusPillLabelFromRaw(
+              safeBossProp<string | undefined>(stObj, 'label', undefined),
+              id,
+            );
             if (label.length === 0) continue;
             STATUS_SNAP_IDS[snapCount] = id;
             STATUS_SNAP_LABELS[snapCount] = label;
@@ -1245,10 +1249,14 @@ export function drawBossHudBar(
     ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(barX, barY, barW, barH);
 
     const hpPx = displayHp > 0 ? Math.max(1, Math.round(barW * clamp(displayHp / maxHp, 0, 1))) : 0;
-    if (!reducedMotion && !isPacted && trail != null && Number.isFinite(trail.hp) && trail.hp > displayHp && rawMaxHp > 0) {
-      const trailPx = Math.min(barW, Math.max(displayHp < maxHp ? hpPx + 1 : hpPx, Math.round(barW * clamp(trail.hp / maxHp, 0, 1))));
+    const safeTrail = isSafeBossRecord(trail) ? trail : null;
+    const rawTrailHp = safeTrail !== null ? safeBossProp<unknown>(safeTrail, 'hp', undefined) : undefined;
+    const safeTrailHp = typeof rawTrailHp === 'number' && Number.isFinite(rawTrailHp) ? rawTrailHp : null;
+    if (!reducedMotion && !isPacted && safeTrailHp !== null && safeTrailHp > displayHp && rawMaxHp > 0) {
+      const trailPx = Math.min(barW, Math.max(displayHp < maxHp ? hpPx + 1 : hpPx, Math.round(barW * clamp(safeTrailHp / maxHp, 0, 1))));
       if (trailPx > hpPx) {
-        ctx.fillStyle = trail.tone === 'corrode' ? PALETTE.jadeBright : PALETTE.textPrimary;
+        const safeTrailTone = safeBossProp<unknown>(safeTrail, 'tone', 'hit');
+        ctx.fillStyle = safeTrailTone === 'corrode' ? PALETTE.jadeBright : PALETTE.textPrimary;
         ctx.fillRect(barX + hpPx, barY, trailPx - hpPx, barH);
       }
     }
@@ -1431,9 +1439,9 @@ function drawBossChargeStrip(
 
     const maxPillW = Math.max(88, Math.min(280, Math.floor(sw * 0.45)));
     const rawIntW = measurePx(ctx, FONT_SANS_12_B, strCache.intT, 12);
-    const pierceW = charge.pierceShield === true ? measurePx(ctx, FONT_SANS_12_B, '穿盾', 12) + 12 : 0;
-    const backSnipeW = charge.targetRow === 'back' ? measurePx(ctx, FONT_SANS_12_B, '后排狙击', 12) + 12 : 0;
-    const suppressTgtPreview = charge.targetRow === 'back' && strCache.tgtT === '后排';
+    const pierceW = safeBossProp<unknown>(charge, 'pierceShield', false) === true ? measurePx(ctx, FONT_SANS_12_B, '穿盾', 12) + 12 : 0;
+    const backSnipeW = powTgtRow === 'back' ? measurePx(ctx, FONT_SANS_12_B, '后排狙击', 12) + 12 : 0;
+    const suppressTgtPreview = powTgtRow === 'back' && strCache.tgtT === '后排';
     const preTgtW = !suppressTgtPreview && strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
     const preChgW = measurePx(ctx, FONT_SANS_13_B, strCache.chgL, 13);
     const preLeftNeeded =
@@ -1466,7 +1474,7 @@ function drawBossChargeStrip(
     drawPill(ctx, pillX, sy + Math.round((sh - 20) * 0.5), pillW, 20, PALETTE.amberBright, PALETTE.inkDeep, intText, PALETTE.textOnAmber, FONT_SANS_12_B, false);
 
     const leftLimit = pillX - 8; let cx = sx + 14;
-    if (cx + 18 <= leftLimit) { if (hasEmblemCtx(ctx)) drawElementEmblem(ctx, normalizeElement(charge.element, 'water'), cx + 8, cy, 16); cx += 22; }
+    if (cx + 18 <= leftLimit) { if (hasEmblemCtx(ctx)) drawElementEmblem(ctx, normalizeElement(safeBossProp<BossStageHudView['element']>(charge, 'element', 'water'), 'water'), cx + 8, cy, 16); cx += 22; }
     if (pierceW > 0 && cx + pierceW + 6 + CHARGE_MIN_HEADLINE_RESERVE <= leftLimit) {
       drawPill(ctx, cx, cy - 9, pierceW, 18, PALETTE.dangerCoral, PALETTE.inkDeep, '穿盾', PALETTE.textOnAmber, FONT_SANS_12_B, false);
       cx += pierceW + 6;

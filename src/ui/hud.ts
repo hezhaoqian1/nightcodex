@@ -140,6 +140,7 @@ const MINIMAP_BRAZIER_STATE_UNLIT = 1;
 const MINIMAP_BRAZIER_STATE_LIT = 2;
 const MINIMAP_BRAZIER_STATE_SPENT = 3;
 const MINIMAP_BRAZIER_UNLIT_STONE = '#C4D0E8';
+const MINIMAP_BRAZIER_LIT_STONE = '#D8E0F0';
 const MINIMAP_BRAZIER_LIT_HALO = withAlpha(PALETTE.amberBright, 0.36);
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
@@ -802,11 +803,12 @@ function resolveCurrentTargetFoe(
     readonly selectedTargetRow?: unknown;
   },
 ): UnitView | null {
-  if (!battle) {
+  if (!isSafeHudRecord(battle)) {
     return null;
   }
-  const foes = preRead?.foes !== undefined ? preRead.foes : battle.foes;
-  if (!Array.isArray(foes)) {
+  const foes =
+    preRead?.foes !== undefined ? preRead.foes : safeHudProp<unknown>(battle, 'foes', null);
+  if (!safeIsArray(foes)) {
     return null;
   }
   const foeLimit = safeBoundedLength(foes, MAX_HUD_BATTLE_UNITS);
@@ -814,23 +816,39 @@ function resolveCurrentTargetFoe(
     return null;
   }
 
-  const binding = (preRead !== undefined && 'binding' in preRead ? preRead.binding : battle.binding) as
-    | (NonNullable<BattleView['binding']> & { readonly targetId?: unknown })
-    | null
-    | undefined;
+  const rawBindingVal =
+    preRead !== undefined && 'binding' in preRead
+      ? preRead.binding
+      : safeHudProp<unknown>(battle, 'binding', null);
+  const binding = isSafeHudRecord(rawBindingVal)
+    ? (rawBindingVal as unknown as NonNullable<BattleView['binding']> & {
+        readonly targetId?: unknown;
+      })
+    : null;
   const rawBindingInstId =
-    preRead !== undefined ? preRead.targetInstanceId : binding?.targetInstanceId;
+    preRead !== undefined
+      ? preRead.targetInstanceId
+      : binding !== null
+        ? safeHudProp<unknown>(binding, 'targetInstanceId', undefined)
+        : undefined;
   const trimmedInstId = typeof rawBindingInstId === 'string' ? rawBindingInstId.trim() : '';
-  const rawBindingLegacyId = trimmedInstId.length > 0 ? undefined : binding?.targetId;
+  const rawBindingLegacyId =
+    trimmedInstId.length > 0 || binding === null
+      ? undefined
+      : safeHudProp<unknown>(binding, 'targetId', undefined);
   const trimmedLegacyId = typeof rawBindingLegacyId === 'string' ? rawBindingLegacyId.trim() : '';
   const rawTargetId = trimmedInstId.length > 0 ? trimmedInstId : trimmedLegacyId;
 
   const rawSelectedNameVal =
-    preRead !== undefined ? preRead.selectedTargetName : battle.selectedTargetName;
+    preRead !== undefined
+      ? preRead.selectedTargetName
+      : safeHudProp<unknown>(battle, 'selectedTargetName', undefined);
   const rawSelectedName =
     typeof rawSelectedNameVal === 'string' ? rawSelectedNameVal.trim() : '';
   const rawSelectedRowVal =
-    preRead !== undefined ? preRead.selectedTargetRow : battle.selectedTargetRow;
+    preRead !== undefined
+      ? preRead.selectedTargetRow
+      : safeHudProp<unknown>(battle, 'selectedTargetRow', undefined);
   const selectedRow =
     rawSelectedRowVal === 'front' || rawSelectedRowVal === 'back' ? rawSelectedRowVal : null;
 
@@ -2225,7 +2243,8 @@ function drawSteleBrazierMinimapMarker(
   ctx.save();
   try {
     if (stateCode === MINIMAP_BRAZIER_STATE_LIT) {
-      // Lit stele brazier: warm-amber radiant halo + #0B0F1A backing + bright amber diamond/flame + crisp parchment spire core
+      // R69-B9E (16781 R142 Top #4): Lit stele brazier frames the amber flame inside a crisp #D8E0F0 illuminated cool-stone square bezel (1.5px),
+      // unifying all 3 brazier states (unlit #C4D0E8 / lit #D8E0F0 / spent #A8B8D4) & 12x12 古炉 legend in the square stone family with zero 我方/出口 amber-diamond collision
       ctx.fillStyle = MINIMAP_BRAZIER_LIT_HALO;
       ctx.beginPath();
       ctx.arc(cx, cy, Math.max(4.4, size * 0.62), 0, Math.PI * 2);
@@ -2236,18 +2255,29 @@ function drawSteleBrazierMinimapMarker(
       ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
       ctx.fill();
 
+      const h = r * 0.94;
+      ctx.strokeStyle = MINIMAP_BRAZIER_LIT_STONE;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - h, cy - h);
+      ctx.lineTo(cx + h, cy - h);
+      ctx.lineTo(cx + h, cy + h);
+      ctx.lineTo(cx - h, cy + h);
+      ctx.closePath();
+      ctx.stroke();
+
       ctx.fillStyle = PALETTE.amberBright;
       ctx.beginPath();
-      ctx.moveTo(cx, cy - r * 1.16);
-      ctx.lineTo(cx + r * 0.84, cy + r * 0.12);
-      ctx.lineTo(cx, cy + r * 0.96);
-      ctx.lineTo(cx - r * 0.84, cy + r * 0.12);
+      ctx.moveTo(cx, cy - r * 0.68);
+      ctx.lineTo(cx + r * 0.54, cy + r * 0.06);
+      ctx.lineTo(cx, cy + r * 0.62);
+      ctx.lineTo(cx - r * 0.54, cy + r * 0.06);
       ctx.closePath();
       ctx.fill();
 
       ctx.fillStyle = PALETTE.textPrimary;
       ctx.beginPath();
-      ctx.arc(cx, cy + r * 0.06, Math.max(1.2, r * 0.36), 0, Math.PI * 2);
+      ctx.arc(cx, cy + r * 0.04, Math.max(1.1, r * 0.3), 0, Math.PI * 2);
       ctx.fill();
     } else if (stateCode === MINIMAP_BRAZIER_STATE_SPENT) {
       // R69-B9B (16781 R140 Top #3): Spent stele brazier stays in the square stone brazier family:
@@ -3309,7 +3339,7 @@ function resolveBattleMatchupContext(
     return null;
   }
 
-  const rawExplicitTarget = battle.hasExplicitTarget;
+  const rawExplicitTarget = safeHudProp<unknown>(battle, 'hasExplicitTarget', undefined);
   if (preRead !== undefined) {
     preRead.hasReadExplicitTarget = true;
     preRead.hasExplicitTarget =
@@ -3320,13 +3350,13 @@ function resolveBattleMatchupContext(
     if (targetIsNonDefaultBack) {
       isExplicitTarget = true;
     } else {
-      const rawSelRow = battle.selectedTargetRow;
+      const rawSelRow = safeHudProp<unknown>(battle, 'selectedTargetRow', undefined);
       if (preRead !== undefined) {
         preRead.selectedTargetRow = rawSelRow;
         preRead.hasSelectedTargetRow = true;
       }
       if (rawSelRow === 'back') {
-        const rawSelName = battle.selectedTargetName;
+        const rawSelName = safeHudProp<unknown>(battle, 'selectedTargetName', undefined);
         if (preRead !== undefined) {
           preRead.selectedTargetName = rawSelName;
           preRead.hasSelectedTargetName = true;
@@ -3335,13 +3365,18 @@ function resolveBattleMatchupContext(
       }
     }
   }
-  const activeSkills = battle.activeSkills;
-  const primarySkillIsBack =
+  const activeSkills = safeHudProp<unknown>(battle, 'activeSkills', null);
+  let primarySkillIsBack = false;
+  if (
     !isExplicitTarget &&
-    Array.isArray(activeSkills) &&
+    safeIsArray(activeSkills) &&
     safeBoundedLength(activeSkills, 1) > 0 &&
-    Object.prototype.hasOwnProperty.call(activeSkills, 0) &&
-    activeSkills[0]?.rowTarget === 'back';
+    safeHudHasIndex(activeSkills, 0)
+  ) {
+    const firstSkill = safeHudProp<unknown>(activeSkills, '0', null);
+    primarySkillIsBack =
+      isSafeHudRecord(firstSkill) && safeHudProp<unknown>(firstSkill, 'rowTarget', undefined) === 'back';
+  }
   const primaryBackSnipeElement = primarySkillIsBack ? firstLivingBackEl : null;
 
   return {
@@ -12200,26 +12235,34 @@ export function mountHud(
     }
     lastBindingCleared = false;
 
-    // R69-B8V R2 ([R146-1][R147-2][P1]): Single-read snapshots for binding & battle target headers (reusing matchup pre-read when present so getters never fire twice across update())
+    // R69-B8V R2 ([R146-1][R147-2][P1]) + R69-B9E ([R159-1][P0]): Single-read snapshots & Symbol-safe target header key
     const battleHasExplicitTarget =
       preRead?.hasReadExplicitTarget === true
         ? preRead.hasExplicitTarget === true
-        : battle.hasExplicitTarget === true;
-    const selectedTargetName =
+        : safeHudProp<unknown>(battle, 'hasExplicitTarget', undefined) === true;
+    const rawSelectedTargetName =
       preRead?.hasSelectedTargetName === true
-        ? (preRead.selectedTargetName as BattleView['selectedTargetName'])
-        : battle.selectedTargetName;
-    const selectedTargetRow =
+        ? preRead.selectedTargetName
+        : safeHudProp<unknown>(battle, 'selectedTargetName', undefined);
+    const selectedTargetName =
+      typeof rawSelectedTargetName === 'string' ? rawSelectedTargetName : undefined;
+    const rawSelectedTargetRow =
       preRead?.hasSelectedTargetRow === true
-        ? (preRead.selectedTargetRow as BattleView['selectedTargetRow'])
-        : battle.selectedTargetRow;
-    const bindingTargetInstanceId =
+        ? preRead.selectedTargetRow
+        : safeHudProp<unknown>(battle, 'selectedTargetRow', undefined);
+    const selectedTargetRow: BattleView['selectedTargetRow'] =
+      rawSelectedTargetRow === 'front' || rawSelectedTargetRow === 'back'
+        ? rawSelectedTargetRow
+        : undefined;
+    const rawBindingTargetInstanceId =
       preRead?.hasPreRead === true
-        ? (preRead.targetInstanceId as string)
-        : binding.targetInstanceId;
-    const rawBindingTargetName = binding.targetName;
+        ? preRead.targetInstanceId
+        : safeHudProp<unknown>(binding, 'targetInstanceId', '');
+    const bindingTargetInstanceId =
+      typeof rawBindingTargetInstanceId === 'string' ? rawBindingTargetInstanceId : '';
+    const rawBindingTargetName = safeHudProp<unknown>(binding, 'targetName', '');
     const safeBindingTargetName = typeof rawBindingTargetName === 'string' ? rawBindingTargetName : '';
-    const bindingConditionMet = Boolean(binding.conditionMet);
+    const bindingConditionMet = Boolean(safeHudProp<unknown>(binding, 'conditionMet', false));
 
     const nextBattleTargetKey = `${selectedTargetName ?? ''}|${selectedTargetRow ?? ''}|${bindingTargetInstanceId}|${safeBindingTargetName}`;
     const targetChanged =
@@ -12244,7 +12287,7 @@ export function mountHud(
     currentActiveSkills = activeSkillsList ?? EMPTY_SKILLS;
 
     // Compact in-battle target Codex status pill (✦ 新种 / ✓ 已入谱), memoized for 0 steady-frame writes
-    const rawTargetSpeciesId = binding.targetSpeciesId;
+    const rawTargetSpeciesId = safeHudProp<unknown>(binding, 'targetSpeciesId', '');
     let resolvedTargetSpeciesId =
       typeof rawTargetSpeciesId === 'string' ? rawTargetSpeciesId.trim() : '';
     let matchedSpeciesFoe = resolvedTargetSpeciesId.length > 0;
@@ -12489,11 +12532,18 @@ export function mountHud(
         bindingTargetMeta.className = 'nc-binding-target-meta nc-num';
       }
     }
-    const safeBattleTurn = safeInt(battle.turn, 1);
-    const enrageStacks = safeInt(battle.enemyEnrageStacks ?? binding.enrageStacks ?? 0, 0);
-    const chance = clampPct(safeInt(binding.chancePct, 0));
-    const attemptsRem = binding.attemptsRemaining;
-    const maxAttempts = binding.maxAttempts;
+    const safeBattleTurn = safeInt(safeHudProp<number>(battle, 'turn', 1), 1);
+    const rawBattleEnrage = safeHudProp<number | undefined>(battle, 'enemyEnrageStacks', undefined);
+    const rawBindingEnrage =
+      rawBattleEnrage !== undefined
+        ? rawBattleEnrage
+        : safeHudProp<number>(binding, 'enrageStacks', 0);
+    const enrageStacks = safeInt(rawBindingEnrage, 0);
+    const chance = clampPct(safeInt(safeHudProp<number>(binding, 'chancePct', 0), 0));
+    const rawAttemptsRem = safeHudProp<unknown>(binding, 'attemptsRemaining', undefined);
+    const attemptsRem = typeof rawAttemptsRem === 'number' ? rawAttemptsRem : undefined;
+    const rawMaxAttempts = safeHudProp<unknown>(binding, 'maxAttempts', undefined);
+    const maxAttempts = typeof rawMaxAttempts === 'number' ? rawMaxAttempts : undefined;
     const attemptsHeaderKey =
       attemptsRem !== undefined && maxAttempts !== undefined
         ? `${safeInt(attemptsRem, 0)}/${safeInt(maxAttempts, 1)}`
@@ -12597,7 +12647,8 @@ export function mountHud(
       setElementClass(bindingFactors, 'nc-binding-factors--compact', useCompactContainer);
     }
 
-    const rawBasePct = breakdown !== null ? breakdown.basePct : undefined;
+    const rawBasePct =
+      breakdown !== null ? safeHudProp<number | undefined>(breakdown, 'basePct', undefined) : undefined;
     const basePctVal = rawBasePct !== undefined ? safeInt(rawBasePct, 0) : null;
     const nextFactorBaseKey =
       basePctVal !== null ? `${basePctVal}|${useCompactLabels ? 1 : 0}` : 'hidden';
@@ -12642,10 +12693,21 @@ export function mountHud(
         factorHostChip.removeAttribute('aria-label');
       }
     } else {
-      const weakBonus = safeSignedInt(breakdown.weaknessBonusPct, 0);
-      const sameClanCount = safeInt(breakdown.sameClanCount, 0);
-      const sameClanBonus = safeSignedInt(breakdown.sameClanBonusPct, 0);
-      const hostilityPenalty = Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0));
+      const weakBonus = safeSignedInt(
+        safeHudProp<number>(breakdown, 'weaknessBonusPct', 0),
+        0,
+      );
+      const sameClanCount = safeInt(
+        safeHudProp<number>(breakdown, 'sameClanCount', 0),
+        0,
+      );
+      const sameClanBonus = safeSignedInt(
+        safeHudProp<number>(breakdown, 'sameClanBonusPct', 0),
+        0,
+      );
+      const hostilityPenalty = Math.abs(
+        safeSignedInt(safeHudProp<number>(breakdown, 'hostilityPenaltyPct', 0), 0),
+      );
 
       const weakSigned = weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus);
       const nextFactorWeakKey = `${weakBonus}|${useCompactLabels ? 1 : 0}`;
@@ -12673,22 +12735,22 @@ export function mountHud(
         factorClanChip.setAttribute('aria-label', clanTip);
       }
 
-      const rawFloorHostility = breakdown.floorHostility;
-      const rawTargetHostility = breakdown.targetHostility;
+      const rawFloorHostility = safeHudProp<unknown>(breakdown, 'floorHostility', undefined);
+      const rawTargetHostility = safeHudProp<unknown>(breakdown, 'targetHostility', undefined);
       const hasDetailedHostility =
-        (rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)) ||
-        (rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility));
+        (typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)) ||
+        (typeof rawTargetHostility === 'number' && Number.isFinite(rawTargetHostility));
       const safeFloorH =
-        rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)
+        typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
           ? safeInt(rawFloorHostility, 0)
           : null;
       const safeTargetH =
-        rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility)
+        typeof rawTargetHostility === 'number' && Number.isFinite(rawTargetHostility)
           ? safeInt(rawTargetHostility, 0)
           : null;
-      const rawEffectiveHostility = binding.effectiveHostility;
+      const rawEffectiveHostility = safeHudProp<unknown>(binding, 'effectiveHostility', undefined);
       const safeEffectiveH =
-        rawEffectiveHostility !== undefined && Number.isFinite(rawEffectiveHostility)
+        typeof rawEffectiveHostility === 'number' && Number.isFinite(rawEffectiveHostility)
           ? safeInt(rawEffectiveHostility, 0)
           : safeFloorH !== null || safeTargetH !== null
             ? Math.max(0, (safeFloorH ?? 0) + (safeTargetH ?? 0))
@@ -12809,7 +12871,9 @@ export function mountHud(
     lastPactIsPartyFull = isPartyFull;
     lastPactHasInteractiveActions = hasInteractiveActions;
 
-    const rawPactHint = suppressPactHint ? '' : safeTrim(binding.pactSetupHint);
+    const rawPactHint = suppressPactHint
+      ? ''
+      : safeTrim(safeHudProp<unknown>(binding, 'pactSetupHint', ''));
     const effectivePactHint =
       rawPactHint.length > 0
         ? rawPactHint
