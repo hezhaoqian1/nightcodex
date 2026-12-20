@@ -332,6 +332,19 @@ export function computeCombatAudioHitRank(battleEv: BattleEventView): number {
   );
 }
 
+const MAX_DRAW_SCOUT_AVOID_RECTS = 16;
+const SCRATCH_DRAW_SCOUT_AVOID_RECTS: Array<{
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}> = Array.from({ length: MAX_DRAW_SCOUT_AVOID_RECTS }, () => ({
+  x: 0,
+  y: 0,
+  width: 0,
+  height: 0,
+}));
+
 const SCRATCH_ROAMER_SCOUT_PILL_INPUT: {
   roamerPos: Point2D;
   playerPos: Point2D;
@@ -346,6 +359,8 @@ const SCRATCH_ROAMER_SCOUT_PILL_INPUT: {
   hasTopBanner: boolean;
   hasRelicToast: boolean;
   hasBottomPromptPill: boolean;
+  avoidRects: readonly StageBoxRect[] | undefined;
+  avoidRectCount: number;
 } = {
   roamerPos: ZERO_POINT,
   playerPos: ZERO_POINT,
@@ -360,6 +375,8 @@ const SCRATCH_ROAMER_SCOUT_PILL_INPUT: {
   hasTopBanner: false,
   hasRelicToast: false,
   hasBottomPromptPill: false,
+  avoidRects: undefined,
+  avoidRectCount: 0,
 };
 
 export function formatBackSnipeKeyPrefix(backSnipeKeys: readonly string[]): string {
@@ -3794,6 +3811,8 @@ export interface RoamerScoutPillRectCacheEntry {
   hasTopBanner: boolean;
   hasRelicToast: boolean;
   hasBottomPromptPill: boolean;
+  avoidCount: number;
+  avoidCoords: number[];
   rect: StageBoxRect;
 }
 
@@ -6238,6 +6257,8 @@ export function drawExploreRoamerScoutPill(
   hasRelicToast: boolean,
   hasDisengagedStatusPill: boolean,
   cachedRect: RoamerScoutPillRectCacheEntry | null | undefined,
+  avoidRects?: readonly StageBoxRect[],
+  avoidRectCount?: number,
 ): RoamerScoutPillRectCacheEntry | null {
   const existingCachedRect = cachedRect ?? null;
   let nextCachedRect = existingCachedRect;
@@ -6249,10 +6270,107 @@ export function drawExploreRoamerScoutPill(
   );
   const pillH = 24;
   const hasStatusPill = scout.isChasing || scout.isBoss || hasDisengagedStatusPill;
+
+  // Snapshot valid avoid rects once into scratch slots (zero per-frame heap alloc, hostile-safe).
+  let validAvoidCount = 0;
+  if (avoidRects !== undefined && avoidRects !== null) {
+    let rawArrLen: unknown = 0;
+    let isArr = false;
+    try {
+      if (Array.isArray(avoidRects)) {
+        isArr = true;
+        rawArrLen = avoidRects.length;
+      }
+    } catch {
+      isArr = false;
+    }
+    const safeArrLen =
+      isArr && typeof rawArrLen === 'number' && Number.isFinite(rawArrLen) && rawArrLen > 0
+        ? Math.floor(rawArrLen)
+        : 0;
+    const requestedLen =
+      typeof avoidRectCount === 'number' && Number.isFinite(avoidRectCount)
+        ? Math.max(0, Math.floor(avoidRectCount))
+        : safeArrLen;
+    const scanLimit = Math.min(safeArrLen, requestedLen, MAX_DRAW_SCOUT_AVOID_RECTS);
+    for (let i = 0; i < scanLimit; i += 1) {
+      let hasOwn = false;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(avoidRects, i);
+      } catch {
+        continue;
+      }
+      if (!hasOwn) {
+        continue;
+      }
+      let entry: unknown;
+      try {
+        entry = avoidRects[i];
+      } catch {
+        continue;
+      }
+      if (entry === null || typeof entry !== 'object') {
+        continue;
+      }
+      let ax: unknown;
+      let ay: unknown;
+      let aw: unknown;
+      let ah: unknown;
+      try {
+        const r = entry as StageBoxRect;
+        ax = r.x;
+        ay = r.y;
+        aw = r.width;
+        ah = r.height;
+      } catch {
+        continue;
+      }
+      if (
+        typeof ax === 'number' &&
+        typeof ay === 'number' &&
+        typeof aw === 'number' &&
+        typeof ah === 'number' &&
+        Number.isFinite(ax) &&
+        Number.isFinite(ay) &&
+        Number.isFinite(aw) &&
+        Number.isFinite(ah) &&
+        aw > 0 &&
+        ah > 0
+      ) {
+        const slot = SCRATCH_DRAW_SCOUT_AVOID_RECTS[validAvoidCount]!;
+        slot.x = ax;
+        slot.y = ay;
+        slot.width = aw;
+        slot.height = ah;
+        validAvoidCount += 1;
+      }
+    }
+  }
+
   const prevCachedRect = existingCachedRect;
+  let avoidMatchesCache = false;
+  if (prevCachedRect !== null && prevCachedRect.avoidCount === validAvoidCount) {
+    avoidMatchesCache = true;
+    const prevCoords = prevCachedRect.avoidCoords;
+    for (let i = 0; i < validAvoidCount; i += 1) {
+      const slot = SCRATCH_DRAW_SCOUT_AVOID_RECTS[i]!;
+      const b = i * 4;
+      if (
+        prevCoords[b] !== slot.x ||
+        prevCoords[b + 1] !== slot.y ||
+        prevCoords[b + 2] !== slot.width ||
+        prevCoords[b + 3] !== slot.height
+      ) {
+        avoidMatchesCache = false;
+        break;
+      }
+    }
+  }
+
   let rect: StageBoxRect;
   if (
     prevCachedRect !== null &&
+    avoidMatchesCache &&
     prevCachedRect.roamerX === scout.pos.x &&
     prevCachedRect.roamerY === scout.pos.y &&
     prevCachedRect.playerX === playerPos.x &&
@@ -6284,13 +6402,27 @@ export function drawExploreRoamerScoutPill(
     SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = hasTopBanner;
     SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = hasRelicToast;
     SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = hasBottomPromptPill;
+    SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRects =
+      validAvoidCount > 0 ? SCRATCH_DRAW_SCOUT_AVOID_RECTS : undefined;
+    SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRectCount = validAvoidCount;
     try {
       rect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
     } finally {
       SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = ZERO_POINT;
       SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = ZERO_POINT;
+      SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRects = undefined;
+      SCRATCH_ROAMER_SCOUT_PILL_INPUT.avoidRectCount = 0;
     }
     if (prevCachedRect === null) {
+      const avoidCoords = new Array<number>(validAvoidCount * 4);
+      for (let i = 0; i < validAvoidCount; i += 1) {
+        const slot = SCRATCH_DRAW_SCOUT_AVOID_RECTS[i]!;
+        const b = i * 4;
+        avoidCoords[b] = slot.x;
+        avoidCoords[b + 1] = slot.y;
+        avoidCoords[b + 2] = slot.width;
+        avoidCoords[b + 3] = slot.height;
+      }
       nextCachedRect = {
         roamerX: scout.pos.x,
         roamerY: scout.pos.y,
@@ -6307,6 +6439,8 @@ export function drawExploreRoamerScoutPill(
         hasTopBanner,
         hasRelicToast,
         hasBottomPromptPill,
+        avoidCount: validAvoidCount,
+        avoidCoords,
         rect,
       };
     } else {
@@ -6325,6 +6459,20 @@ export function drawExploreRoamerScoutPill(
       prevCachedRect.hasTopBanner = hasTopBanner;
       prevCachedRect.hasRelicToast = hasRelicToast;
       prevCachedRect.hasBottomPromptPill = hasBottomPromptPill;
+      prevCachedRect.avoidCount = validAvoidCount;
+      const prevCoords = prevCachedRect.avoidCoords;
+      const neededLen = validAvoidCount * 4;
+      if (prevCoords.length < neededLen) {
+        prevCoords.length = neededLen;
+      }
+      for (let i = 0; i < validAvoidCount; i += 1) {
+        const slot = SCRATCH_DRAW_SCOUT_AVOID_RECTS[i]!;
+        const b = i * 4;
+        prevCoords[b] = slot.x;
+        prevCoords[b + 1] = slot.y;
+        prevCoords[b + 2] = slot.width;
+        prevCoords[b + 3] = slot.height;
+      }
       prevCachedRect.rect = rect;
     }
   }

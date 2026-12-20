@@ -1,0 +1,541 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = {
+        exists: () => false,
+        remove: () => {},
+        createCanvas: () => null,
+      };
+      public readonly add = { image: () => null };
+      public readonly input = {
+        on: () => {},
+        off: () => {},
+        keyboard: { on: () => {}, off: () => {} },
+      };
+      public readonly events = {
+        off: () => {},
+        once: () => {},
+      };
+      public readonly game = { canvas: null };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { VIEWPORT } from '../src/render/coords';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import {
+  drawExploreRoamerScoutPill,
+  type RoamerScoutPillRectCacheEntry,
+} from '../src/scenes/exploreSceneHelpers';
+import {
+  computeRoamerScoutPillRect,
+  type NearbyRoamerScoutView,
+  type StageBoxRect,
+} from '../src/scenes/sceneHelpers';
+import { createRun, type RunState } from '../src/sim/index';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import type { UiViewModel } from '../src/ui/viewModel';
+
+function rectsIntersect(a: StageBoxRect, b: StageBoxRect, padX = 0, padY = 0): boolean {
+  return (
+    a.x < b.x + b.width + padX &&
+    a.x + a.width > b.x - padX &&
+    a.y < b.y + b.height + padY &&
+    a.y + a.height > b.y - padY
+  );
+}
+
+function createMockCanvasCtx(
+  onRoundedRect?: (x: number, y: number, w: number, h: number) => void,
+  onFillText?: (text: string, x: number, y: number) => void,
+): CanvasRenderingContext2D {
+  let pathMinX = Number.POSITIVE_INFINITY;
+  let pathMinY = Number.POSITIVE_INFINITY;
+  let pathMaxX = Number.NEGATIVE_INFINITY;
+  let pathMaxY = Number.NEGATIVE_INFINITY;
+  const recordPt = (x: number, y: number): void => {
+    if (Number.isFinite(x)) {
+      if (x < pathMinX) pathMinX = x;
+      if (x > pathMaxX) pathMaxX = x;
+    }
+    if (Number.isFinite(y)) {
+      if (y < pathMinY) pathMinY = y;
+      if (y > pathMaxY) pathMaxY = y;
+    }
+  };
+  const noop = (): void => {};
+  return {
+    font: '12px monospace',
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    globalAlpha: 1,
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    save: noop,
+    restore: noop,
+    translate: noop,
+    scale: noop,
+    rotate: noop,
+    setLineDash: noop,
+    clearRect: noop,
+    fillRect: noop,
+    strokeRect: noop,
+    beginPath: () => {
+      pathMinX = Number.POSITIVE_INFINITY;
+      pathMinY = Number.POSITIVE_INFINITY;
+      pathMaxX = Number.NEGATIVE_INFINITY;
+      pathMaxY = Number.NEGATIVE_INFINITY;
+    },
+    closePath: noop,
+    moveTo: (x: number, y: number) => recordPt(x, y),
+    lineTo: (x: number, y: number) => recordPt(x, y),
+    quadraticCurveTo: (_cx: number, _cy: number, x: number, y: number) => recordPt(x, y),
+    arc: noop,
+    ellipse: noop,
+    fill: () => {
+      if (
+        onRoundedRect !== undefined &&
+        Number.isFinite(pathMinX) &&
+        Number.isFinite(pathMinY) &&
+        pathMaxX > pathMinX &&
+        pathMaxY > pathMinY
+      ) {
+        onRoundedRect(pathMinX, pathMinY, pathMaxX - pathMinX, pathMaxY - pathMinY);
+      }
+    },
+    stroke: noop,
+    strokeText: noop,
+    fillText: (text: string, x: number, y: number) => {
+      onFillText?.(text, x, y);
+    },
+    measureText: (text: string) => ({ width: text.length * 7 }),
+    createLinearGradient: () => ({ addColorStop: noop }),
+    createRadialGradient: () => ({ addColorStop: noop }),
+  } as unknown as CanvasRenderingContext2D;
+}
+
+describe('[QA-Vis-ExploreRoamerPillOverlap] Multi-roamer scout pill vs chaser status pill anti-overlap', () => {
+  it('reproduces QA R100 1F screenshot collision (x=599..871, y=292..316 vs chaser x=554..629, y=281..303) and eliminates overlap with >= 4px vertical gap', () => {
+    const northChaserStatusPill: StageBoxRect = {
+      x: 554,
+      y: 281,
+      width: 75,
+      height: 22,
+    };
+    const baseInput = {
+      roamerPos: { x: 10, y: 7 },
+      playerPos: { x: 8, y: 7 },
+      roamerCenterX: 735,
+      roamerCenterY: 353,
+      tileSize: 52,
+      hasStatusPill: true,
+      pillWidth: 272,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      hasTopBanner: false,
+      hasRelicToast: false,
+      hasBottomPromptPill: false,
+    };
+
+    // Baseline without avoidRects lands directly on top of northChaserStatusPill
+    const baseline = computeRoamerScoutPillRect(baseInput);
+    expect(rectsIntersect(baseline, northChaserStatusPill)).toBe(true);
+
+    // With avoidRects, scout pill clears northChaserStatusPill with >= 4px vertical separation
+    const avoided = computeRoamerScoutPillRect({
+      ...baseInput,
+      avoidRects: [northChaserStatusPill],
+      avoidRectCount: 1,
+    });
+    expect(rectsIntersect(avoided, northChaserStatusPill, 0, 3)).toBe(false);
+    expect(avoided.y).toBeGreaterThanOrEqual(96);
+    expect(avoided.y + avoided.height).toBeLessThanOrEqual(VIEWPORT.height - 166);
+    if (avoided.y < 410) {
+      expect(avoided.x + avoided.width).toBeLessThanOrEqual(VIEWPORT.width - 254);
+    }
+  });
+
+  it('escapes a 3-roamer stacked chaser pill cluster with zero overlap and preserves HUD/minimap/toast/prompt exclusions', () => {
+    const stack: readonly StageBoxRect[] = [
+      { x: 540, y: 260, width: 80, height: 20 },
+      { x: 560, y: 283, width: 80, height: 20 },
+      { x: 550, y: 306, width: 80, height: 20 },
+    ];
+    const rect = computeRoamerScoutPillRect({
+      roamerPos: { x: 9, y: 7 },
+      playerPos: { x: 7, y: 7 },
+      roamerCenterX: 640,
+      roamerCenterY: 350,
+      tileSize: 52,
+      hasStatusPill: true,
+      pillWidth: 240,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      hasTopBanner: true,
+      hasRelicToast: true,
+      hasBottomPromptPill: true,
+      avoidRects: stack,
+      avoidRectCount: stack.length,
+    });
+    for (const pill of stack) {
+      expect(rectsIntersect(rect, pill, 0, 3)).toBe(false);
+    }
+    // Must stay clear of relic toast (x: 414..866, y: 56..206) and bottom prompt (x: 420..860, y: 471..501)
+    const toastRect: StageBoxRect = {
+      x: VIEWPORT.width * 0.5 - 226,
+      y: 56,
+      width: 452,
+      height: 150,
+    };
+    const promptRect: StageBoxRect = {
+      x: VIEWPORT.width * 0.5 - 220,
+      y: 471,
+      width: 440,
+      height: 30,
+    };
+    expect(rectsIntersect(rect, toastRect, 0, 3)).toBe(false);
+    expect(rectsIntersect(rect, promptRect, 0, 3)).toBe(false);
+    expect(rect.y).toBeGreaterThanOrEqual(124);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(VIEWPORT.height - 166);
+    if (rect.y < 410) {
+      expect(rect.x + rect.width).toBeLessThanOrEqual(VIEWPORT.width - 254);
+    }
+  });
+
+  it('keeps byte-for-byte identical placement when avoidRects are omitted, empty, or disjoint', () => {
+    const input = {
+      roamerPos: { x: 6, y: 6 },
+      playerPos: { x: 5, y: 6 },
+      roamerCenterX: 460,
+      roamerCenterY: 320,
+      tileSize: 52,
+      hasStatusPill: true,
+      pillWidth: 220,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+    };
+    const baseline = computeRoamerScoutPillRect(input);
+    const withEmpty = computeRoamerScoutPillRect({
+      ...input,
+      avoidRects: [],
+      avoidRectCount: 0,
+    });
+    const withDisjoint = computeRoamerScoutPillRect({
+      ...input,
+      avoidRects: [{ x: 40, y: 500, width: 80, height: 20 }],
+      avoidRectCount: 1,
+    });
+    expect(withEmpty).toEqual(baseline);
+    expect(withDisjoint).toEqual(baseline);
+  });
+
+  it('bounds sparse avoidRects to <= 16 own indices and never throws on hostile Proxy getters or NaN coordinates', () => {
+    const collidingPill: StageBoxRect = { x: 554, y: 281, width: 75, height: 22 };
+    const backing: StageBoxRect[] = [];
+    backing.length = 10_000;
+    backing[135] = collidingPill;
+
+    let numericGetCount = 0;
+    let totalNumericAccesses = 0;
+    let touched135 = false;
+    const sparseProxy = new Proxy(backing, {
+      get(target, prop, receiver): unknown {
+        if (typeof prop === 'string' && /^(0|[1-9]\d*)$/.test(prop)) {
+          numericGetCount += 1;
+          totalNumericAccesses += 1;
+          if (Number(prop) === 135) touched135 = true;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+      has(target, prop): boolean {
+        if (typeof prop === 'string' && /^(0|[1-9]\d*)$/.test(prop)) {
+          totalNumericAccesses += 1;
+          if (Number(prop) === 135) touched135 = true;
+        }
+        return Reflect.has(target, prop);
+      },
+      getOwnPropertyDescriptor(target, prop): PropertyDescriptor | undefined {
+        if (typeof prop === 'string' && /^(0|[1-9]\d*)$/.test(prop)) {
+          totalNumericAccesses += 1;
+          if (Number(prop) === 135) touched135 = true;
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
+
+    const baseInput = {
+      roamerPos: { x: 10, y: 7 },
+      playerPos: { x: 8, y: 7 },
+      roamerCenterX: 735,
+      roamerCenterY: 353,
+      tileSize: 52,
+      hasStatusPill: true,
+      pillWidth: 272,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+    };
+
+    expect(() => {
+      computeRoamerScoutPillRect({
+        ...baseInput,
+        avoidRects: sparseProxy as readonly StageBoxRect[],
+      });
+    }).not.toThrow();
+    expect(numericGetCount).toBe(0);
+    expect(totalNumericAccesses).toBeLessThanOrEqual(16);
+    expect(touched135).toBe(false);
+
+    const throwingLenProxy = new Proxy([collidingPill], {
+      get(target, prop, receiver): unknown {
+        if (prop === 'length') {
+          throw new Error('hostile-avoid-rects-len');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const hostileEntry = {} as StageBoxRect;
+    Object.defineProperty(hostileEntry, 'x', {
+      enumerable: true,
+      get: () => {
+        throw new Error('hostile-rect-x');
+      },
+    });
+    expect(() => {
+      const res = computeRoamerScoutPillRect({
+        ...baseInput,
+        avoidRects: throwingLenProxy as readonly StageBoxRect[],
+      });
+      expect(res.width).toBe(272);
+    }).not.toThrow();
+    expect(() => {
+      const res = computeRoamerScoutPillRect({
+        ...baseInput,
+        avoidRects: [
+          hostileEntry,
+          { x: Number.NaN, y: Number.POSITIVE_INFINITY, width: -10, height: 0 },
+          collidingPill,
+        ],
+        avoidRectCount: 3,
+      });
+      expect(rectsIntersect(res, collidingPill, 0, 3)).toBe(false);
+    }).not.toThrow();
+  });
+
+  it('invalidates drawExploreRoamerScoutPill cache when a neighboring chaser pill moves into its rect, and reuses cache on identical frames', () => {
+    const ctx = createMockCanvasCtx();
+    const scout: NearbyRoamerScoutView = {
+      encounterId: 'enc_b',
+      speciesId: 'ember_candle',
+      pos: { x: 10, y: 7 },
+      distance: 2,
+      tier: 'common',
+      isBoss: false,
+      isChasing: true,
+      discovered: false,
+      displayName: '未知异兽',
+      element: 'fire',
+      elementLabel: '火行',
+      matchup: 'disadvantage',
+      tone: 'danger',
+      counterSlotNumber: 1,
+      matchupTag: '遭克 · 按[1]换克制',
+      label: '未知异兽 · 火行 · 遭克 · 按[1]换克制',
+    };
+    const playerPos = { x: 8, y: 7 };
+    const farPill: StageBoxRect = { x: 120, y: 120, width: 75, height: 22 };
+    const collidingPill: StageBoxRect = { x: 554, y: 281, width: 75, height: 22 };
+
+    // Frame 1: neighboring pill is far away -> baseline placement
+    let cache: RoamerScoutPillRectCacheEntry | null = drawExploreRoamerScoutPill(
+      ctx,
+      scout,
+      236,
+      playerPos,
+      735,
+      353,
+      52,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      false,
+      false,
+      false,
+      false,
+      null,
+      [farPill],
+      1,
+    );
+    expect(cache).not.toBeNull();
+    const rectFrame1 = cache!.rect;
+    expect(rectsIntersect(rectFrame1, collidingPill)).toBe(true);
+
+    // Frame 2: exact same inputs -> cache hit returns identical rect object reference
+    cache = drawExploreRoamerScoutPill(
+      ctx,
+      scout,
+      236,
+      playerPos,
+      735,
+      353,
+      52,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      false,
+      false,
+      false,
+      false,
+      cache,
+      [farPill],
+      1,
+    );
+    expect(cache!.rect).toBe(rectFrame1);
+
+    // Frame 3: neighboring chaser pill moves into colliding position while scout & player stay put -> cache MUST recompute & clear collision!
+    cache = drawExploreRoamerScoutPill(
+      ctx,
+      scout,
+      236,
+      playerPos,
+      735,
+      353,
+      52,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      false,
+      false,
+      false,
+      false,
+      cache,
+      [collidingPill],
+      1,
+    );
+    expect(rectsIntersect(cache!.rect, collidingPill, 0, 3)).toBe(false);
+  });
+
+  it('end-to-end ExploreScene.renderExploreStage separates scout pill from neighboring chaser status pills on a multi-roamer surround', () => {
+    const baseRun = createRun(20261220, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+    });
+    const px = 8;
+    const py = 7;
+    const tiles = Array.from({ length: 17 * 13 }, (_, idx) => {
+      const x = idx % 17;
+      const y = Math.floor(idx / 17);
+      return x === 0 || y === 0 || x === 16 || y === 12 ? ('wall' as const) : ('floor' as const);
+    });
+    const visible = Array.from({ length: 17 * 13 }, () => true);
+    const encNorth = {
+      id: 'enc_north_chaser',
+      speciesId: 'ember_candle',
+      tier: 'common' as const,
+      pos: { x: px + 1, y: py - 2 },
+      resolved: false,
+      aiState: 'chasing' as const,
+      aggroRadius: 4,
+    };
+    const encEast = {
+      id: 'enc_east_scout',
+      speciesId: 'ember_candle',
+      tier: 'common' as const,
+      pos: { x: px + 2, y: py },
+      resolved: false,
+      aiState: 'chasing' as const,
+      aggroRadius: 4,
+    };
+    const encSouthEast = {
+      id: 'enc_se_chaser',
+      speciesId: 'seal_ward',
+      tier: 'common' as const,
+      pos: { x: px, y: py - 2 },
+      resolved: false,
+      aiState: 'chasing' as const,
+      aggroRadius: 4,
+    };
+    const run: RunState = {
+      ...baseRun,
+      phase: 'explore',
+      dungeon: {
+        ...baseRun.dungeon,
+        width: 17,
+        height: 13,
+        tiles,
+        explored: visible,
+        visible,
+        playerPos: { x: px, y: py },
+        encounters: [encNorth, encEast, encSouthEast],
+      },
+    };
+    const vm: UiViewModel = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+
+    const drawnStatusRects: StageBoxRect[] = [];
+    let lastDrawnRoundedRect: StageBoxRect | null = null;
+    const ctx = createMockCanvasCtx(
+      (x, y, width, height) => {
+        lastDrawnRoundedRect = { x, y, width, height };
+      },
+      (text) => {
+        if (text.startsWith('追击') && lastDrawnRoundedRect !== null) {
+          drawnStatusRects.push(lastDrawnRoundedRect);
+        }
+      },
+    );
+
+    const scene = new ExploreScene() as unknown as {
+      runState: RunState | null;
+      content: typeof CONTENT_PACK;
+      currentVm: UiViewModel | null;
+      stageDungeonView: {
+        width: number;
+        height: number;
+        tiles: readonly string[];
+        explored: readonly boolean[];
+        visible: readonly boolean[];
+      };
+      cachedRoamerScoutPillRect: RoamerScoutPillRectCacheEntry | null;
+      renderExploreStage: (
+        context: CanvasRenderingContext2D,
+        viewModel: UiViewModel,
+        width: number,
+        height: number,
+      ) => void;
+    };
+    scene.runState = run;
+    scene.content = CONTENT_PACK;
+    scene.currentVm = vm;
+    scene.stageDungeonView = {
+      width: 17,
+      height: 13,
+      tiles,
+      explored: visible,
+      visible,
+    };
+    scene.renderExploreStage(ctx, vm, VIEWPORT.width, VIEWPORT.height);
+
+    expect(drawnStatusRects.length).toBeGreaterThanOrEqual(2);
+    expect(scene.cachedRoamerScoutPillRect).not.toBeNull();
+    const scoutRect = scene.cachedRoamerScoutPillRect!.rect;
+    for (const statusRect of drawnStatusRects) {
+      expect(rectsIntersect(scoutRect, statusRect, 0, 3)).toBe(false);
+    }
+  });
+});

@@ -7208,14 +7208,23 @@ export interface RoamerScoutPillRectInput {
   readonly hasTopBanner?: boolean;
   readonly hasRelicToast?: boolean;
   readonly hasBottomPromptPill?: boolean;
+  readonly avoidRects?: readonly StageBoxRect[];
+  readonly avoidRectCount?: number;
 }
+
+const MAX_ROAMER_SCOUT_AVOID_RECTS = 16;
+const ROAMER_SCOUT_AVOID_PAD_X = 2;
+const ROAMER_SCOUT_AVOID_PAD_Y = 4;
+const SCRATCH_ROAMER_AVOID_COORDS = new Float64Array(MAX_ROAMER_SCOUT_AVOID_RECTS * 4);
+let scratchRoamerAvoidCoordsInUse = false;
 
 /**
  * Pure geometry helper placing the explore roamer threat scout pill cleanly above the
  * scouted roamer while strictly clamping clear of the top HUD bar, whisper bar,
  * onboarding coach strip, opaque `.nc-relic-toast` banner, top-right minimap (including
  * `1024×640` compact projection), bottom party strip, contextual stairs/sanctuary prompt
- * pill, and flipped-above encounter status pills.
+ * pill, flipped-above encounter status pills, and neighboring world-space encounter status
+ * pills (`avoidRects`).
  */
 export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): StageBoxRect {
   const pillH = Math.max(22, Math.ceil(input.pillHeight ?? 24));
@@ -7243,15 +7252,18 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
   let y = Math.max(minY, Math.min(maxY, desiredY));
 
   const minX = VIEWPORT.safePadding;
-  let rightSafeLimit = y < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
-  let maxX = Math.max(minX, rightSafeLimit - pillW);
-  let x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+  const resolveClampedX = (candidateY: number): number => {
+    const rightLimit = candidateY < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
+    const clampedMaxX = Math.max(minX, rightLimit - pillW);
+    return Math.max(minX, Math.min(clampedMaxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+  };
+  let x = resolveClampedX(y);
 
+  const toastLeft = vw * 0.5 - 226;
+  const toastRight = vw * 0.5 + 226;
+  const toastTop = 56;
+  const toastBottom = 206;
   if (input.hasRelicToast) {
-    const toastLeft = vw * 0.5 - 226;
-    const toastRight = vw * 0.5 + 226;
-    const toastTop = 56;
-    const toastBottom = 206;
     if (
       x < toastRight &&
       x + pillW > toastLeft &&
@@ -7264,17 +7276,15 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
           ? belowRoamerY
           : 210;
       y = Math.min(maxY, Math.max(210, candidateY));
-      rightSafeLimit = y < 410 ? vw - 254 : vw - VIEWPORT.safePadding;
-      maxX = Math.max(minX, rightSafeLimit - pillW);
-      x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+      x = resolveClampedX(y);
     }
   }
 
+  const promptTop = 471;
+  const promptBottom = 501;
+  const promptLeft = vw * 0.5 - 220;
+  const promptRight = vw * 0.5 + 220;
   if (input.hasBottomPromptPill) {
-    const promptTop = 471;
-    const promptBottom = 501;
-    const promptLeft = vw * 0.5 - 220;
-    const promptRight = vw * 0.5 + 220;
     if (
       x < promptRight &&
       x + pillW > promptLeft &&
@@ -7282,8 +7292,216 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
       y + pillH > promptTop - 4
     ) {
       const promptSafeMinY =
-        input.hasRelicToast && x < vw * 0.5 + 226 && x + pillW > vw * 0.5 - 226 ? 210 : minY;
+        input.hasRelicToast && x < toastRight && x + pillW > toastLeft ? 210 : minY;
       y = Math.max(promptSafeMinY, promptTop - pillH - 6);
+      x = resolveClampedX(y);
+    }
+  }
+
+  // [QA-Vis-ExploreRoamerPillOverlap]: Shift vertically clear of nearby world-space encounter
+  // status pills (`追击 · 距N` / `镇守`) without violating top/bottom/minimap/toast/prompt bounds.
+  const rawAvoidRects = input.avoidRects;
+  if (rawAvoidRects !== undefined && rawAvoidRects !== null) {
+    let rawLen: unknown = 0;
+    let isArr = false;
+    try {
+      if (Array.isArray(rawAvoidRects)) {
+        isArr = true;
+        rawLen = rawAvoidRects.length;
+      }
+    } catch {
+      isArr = false;
+    }
+    const safeArrLen =
+      isArr && typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+        ? Math.floor(rawLen)
+        : 0;
+    const rawLimit = input.avoidRectCount;
+    const requestedLen =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+        ? Math.max(0, Math.floor(rawLimit))
+        : safeArrLen;
+    const scanLimit = Math.min(safeArrLen, requestedLen, MAX_ROAMER_SCOUT_AVOID_RECTS);
+
+    if (scanLimit > 0) {
+      const useScratch = !scratchRoamerAvoidCoordsInUse;
+      const coords = useScratch
+        ? SCRATCH_ROAMER_AVOID_COORDS
+        : new Float64Array(scanLimit * 4);
+      if (useScratch) {
+        scratchRoamerAvoidCoordsInUse = true;
+      }
+      try {
+        let validCount = 0;
+        let clusterMinY = Number.POSITIVE_INFINITY;
+        let clusterMaxY = Number.NEGATIVE_INFINITY;
+        for (let i = 0; i < scanLimit; i += 1) {
+          let hasOwn = false;
+          try {
+            hasOwn = Object.prototype.hasOwnProperty.call(rawAvoidRects, i);
+          } catch {
+            continue;
+          }
+          if (!hasOwn) {
+            continue;
+          }
+          let entry: unknown;
+          try {
+            entry = rawAvoidRects[i];
+          } catch {
+            continue;
+          }
+          if (entry === null || typeof entry !== 'object') {
+            continue;
+          }
+          let ax: unknown;
+          let ay: unknown;
+          let aw: unknown;
+          let ah: unknown;
+          try {
+            const r = entry as StageBoxRect;
+            ax = r.x;
+            ay = r.y;
+            aw = r.width;
+            ah = r.height;
+          } catch {
+            continue;
+          }
+          if (
+            typeof ax !== 'number' ||
+            typeof ay !== 'number' ||
+            typeof aw !== 'number' ||
+            typeof ah !== 'number' ||
+            !Number.isFinite(ax) ||
+            !Number.isFinite(ay) ||
+            !Number.isFinite(aw) ||
+            !Number.isFinite(ah) ||
+            aw <= 0 ||
+            ah <= 0
+          ) {
+            continue;
+          }
+          const baseIdx = validCount * 4;
+          coords[baseIdx] = ax;
+          coords[baseIdx + 1] = ay;
+          coords[baseIdx + 2] = aw;
+          coords[baseIdx + 3] = ah;
+          validCount += 1;
+          if (ay < clusterMinY) clusterMinY = ay;
+          if (ay + ah > clusterMaxY) clusterMaxY = ay + ah;
+        }
+
+        if (validCount > 0) {
+          const overlapsHud = (cx: number, cy: number): boolean => {
+            if (
+              input.hasRelicToast &&
+              cx < toastRight &&
+              cx + pillW > toastLeft &&
+              cy < toastBottom + 4 &&
+              cy + pillH > toastTop - 4
+            ) {
+              return true;
+            }
+            if (
+              input.hasBottomPromptPill &&
+              cx < promptRight &&
+              cx + pillW > promptLeft &&
+              cy < promptBottom + 4 &&
+              cy + pillH > promptTop - 4
+            ) {
+              return true;
+            }
+            return false;
+          };
+
+          const computeOverlapMetrics = (
+            cx: number,
+            cy: number,
+          ): { readonly hard: number; readonly padded: number } => {
+            let hard = 0;
+            let padded = 0;
+            for (let i = 0; i < validCount; i += 1) {
+              const b = i * 4;
+              const ax = coords[b]!;
+              const ay = coords[b + 1]!;
+              const aw = coords[b + 2]!;
+              const ah = coords[b + 3]!;
+              const ox = Math.min(cx + pillW, ax + aw) - Math.max(cx, ax);
+              const oy = Math.min(cy + pillH, ay + ah) - Math.max(cy, ay);
+              if (ox > 0 && oy > 0) {
+                hard += ox * oy;
+              }
+              const pox =
+                Math.min(cx + pillW, ax + aw + ROAMER_SCOUT_AVOID_PAD_X) -
+                Math.max(cx, ax - ROAMER_SCOUT_AVOID_PAD_X);
+              const poy =
+                Math.min(cy + pillH, ay + ah + ROAMER_SCOUT_AVOID_PAD_Y) -
+                Math.max(cy, ay - ROAMER_SCOUT_AVOID_PAD_Y);
+              if (pox > 0 && poy > 0) {
+                padded += pox * poy;
+              }
+            }
+            return { hard, padded };
+          };
+
+          const baseMetrics = computeOverlapMetrics(x, y);
+          if (baseMetrics.padded > 0) {
+            const baseY = y;
+            let bestX = x;
+            let bestY = y;
+            let bestHudPenalty = overlapsHud(x, y) ? 1 : 0;
+            let bestHard = baseMetrics.hard;
+            let bestPadded = baseMetrics.padded;
+            let bestDist = 0;
+
+            const considerY = (rawCandY: number): void => {
+              const candY = Math.max(minY, Math.min(maxY, Math.round(rawCandY)));
+              const candX = resolveClampedX(candY);
+              const hudPenalty = overlapsHud(candX, candY) ? 1 : 0;
+              if (hudPenalty > bestHudPenalty) {
+                return;
+              }
+              const m = computeOverlapMetrics(candX, candY);
+              const dist = Math.abs(candY - baseY);
+              const isBetter =
+                hudPenalty < bestHudPenalty ||
+                m.hard < bestHard ||
+                (m.hard === bestHard && m.padded < bestPadded) ||
+                (m.hard === bestHard &&
+                  m.padded === bestPadded &&
+                  (dist < bestDist || (dist === bestDist && candY < bestY)));
+              if (isBetter) {
+                bestX = candX;
+                bestY = candY;
+                bestHudPenalty = hudPenalty;
+                bestHard = m.hard;
+                bestPadded = m.padded;
+                bestDist = dist;
+              }
+            };
+
+            for (let i = 0; i < validCount; i += 1) {
+              const b = i * 4;
+              const ay = coords[b + 1]!;
+              const ah = coords[b + 3]!;
+              considerY(Math.floor(ay) - pillH - ROAMER_SCOUT_AVOID_PAD_Y);
+              considerY(Math.ceil(ay + ah) + ROAMER_SCOUT_AVOID_PAD_Y);
+            }
+            considerY(Math.floor(clusterMinY) - pillH - ROAMER_SCOUT_AVOID_PAD_Y);
+            considerY(Math.ceil(clusterMaxY) + ROAMER_SCOUT_AVOID_PAD_Y);
+            considerY(Math.round(input.roamerCenterY + input.tileSize * 0.5 + 6));
+            considerY(minY);
+            considerY(maxY);
+
+            x = bestX;
+            y = bestY;
+          }
+        }
+      } finally {
+        if (useScratch) {
+          scratchRoamerAvoidCoordsInUse = false;
+        }
+      }
     }
   }
 
