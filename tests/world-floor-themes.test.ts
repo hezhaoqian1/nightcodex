@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import {
+  BELL_GALLERY_ARCHITECTURE_PIGMENTS,
   COURTYARD_ARCHITECTURE_PIGMENTS,
   FLOOR_THEMES,
   SEAL_COURT_ARCHITECTURE_PIGMENTS,
@@ -9203,13 +9204,19 @@ describe('5F 幽鸣钟廊 (bell_gallery): 3-tier vertex continuity, acoustic sto
         expect(baseFillCount, `5F room (${gx},${gy}) must emit exactly 1 full-tile floorBase fillRect`).toBe(1);
         expect(washFillCount, `5F room (${gx},${gy}) must emit at most 1 full-tile floorWash fillRect`).toBeLessThanOrEqual(1);
 
-        // Every path fill() must be either a verified patina ellipse OR a verified center lozenge polygon!
+        // Every path fill() must be either a verified patina ellipse, center lozenge polygon, or 2x2 bell-sanctum bay polygon!
         const patinaEllipses = ellipses.filter((e) => e.style === patinaDarkStyle || e.style === patinaSheenStyle);
         const studPolys = polys.filter((pl) => pl.style === studCollarStyle || pl.style === studCoreStyle);
+        const bayPolys = polys.filter(
+          (pl) =>
+            pl.style === BELL_GALLERY_ARCHITECTURE_PIGMENTS.sanctumSlate ||
+            pl.style === p5.abyssBg ||
+            pl.style === BELL_GALLERY_ARCHITECTURE_PIGMENTS.bellGoldInlay,
+        );
         expect(
           rec.counts.fill,
-          `5F room (${gx},${gy}) every path fill() must be accounted for as patina ellipse or center lozenge polygon`,
-        ).toBe(patinaEllipses.length + studPolys.length);
+          `5F room (${gx},${gy}) every path fill() must be accounted for as patina ellipse, center lozenge polygon, or 2x2 bay polygon`,
+        ).toBe(patinaEllipses.length + studPolys.length + bayPolys.length);
 
         // 3a. Outer-margin hairline stone fracture (wallTrimSubtle@0.20 lip BEFORE crackInk@0.54 crease,
         //     with catchlight lip strictly anchored inside [halfMortar..size-halfMortar] on all 4 edges).
@@ -10883,6 +10890,7 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
             const allowed5fV1Styles = new Set<string>([
               withAlpha(p.wallShadowInk, 0.42),
               withAlpha(p.accentDark, 0.36),
+              BELL_GALLERY_ARCHITECTURE_PIGMENTS.belfryGoldCrest,
               withAlpha(p.wallTrimStrong, 0.68),
               withAlpha(p.accentMid, 0.44),
               shadowStyle,
