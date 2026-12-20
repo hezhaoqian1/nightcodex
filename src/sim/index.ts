@@ -47,6 +47,7 @@ import {
 } from './boss';
 import {
   FLEE_DISENGAGE_GRACE_STEPS, COURTYARD_HEARTH_EMBER_RADIUS, COURTYARD_HEARTH_KINDLED_RADIUS, COURTYARD_HEARTH_KINDLED_TURNS,
+  STELE_BRAZIER_ALERT_RADIUS,
   STELE_BRAZIER_DURATION_TURNS,
   STELE_BRAZIER_LIGHT_RADIUS,
   advanceCorrodeTide, advanceCourtyardHearths,
@@ -74,7 +75,7 @@ import {
   movePlayer,
   revealSecretRoom,
   updateFloorVisibility,
-  type CourtyardHearthNode, type DungeonConfig, type PatrolLanternNode, type SteleBrazierNode,
+  type CorrodeTidePhase, type CorrodeTideTileState, type CourtyardHearthNode, type DungeonConfig, type PatrolLanternNode, type SteleBrazierNode,
   type DungeonFloor,
   type EncounterNode,
   type EncounterStepEvent,
@@ -1319,6 +1320,14 @@ function refreshSteleBrazierVisibilityOnExploreReturn(state: RunState): RunState
     return state;
   }
   const litDungeon = applyFloorThemeExploreVisibility(state.dungeon, safeTheme);
+  if (!isAlivePlainFloorThemeObject(safeTheme)) {
+    return cloneRunStateWithOverrides(
+      state,
+      litDungeon === state.dungeon ? {} : { dungeon: litDungeon },
+      undefined,
+      'floorTheme',
+    );
+  }
   return litDungeon === state.dungeon
     ? state
     : cloneRunStateWithOverrides(state, { dungeon: litDungeon }, { floorTheme: safeTheme });
@@ -1536,7 +1545,7 @@ function initializeFloorTheme(
     };
   }
   if (profile.ruleId === 'corrode_tide') {
-    const corrodeTide = evaluateCorrodeTide(dungeon, 0);
+    const corrodeTide = registerSimOwnedCorrodeTideMask(evaluateCorrodeTide(dungeon, 0));
     return {
       dungeon,
       floorTheme: {
@@ -1555,17 +1564,92 @@ function initializeFloorTheme(
   };
 }
 
-function isDenseBooleanMask(mask: unknown, expectedLength: number): mask is readonly boolean[] {
-  if (!Array.isArray(mask) || mask.length !== expectedLength) {
-    return false;
+const SIM_OWNED_CORRODE_TIDE_MASKS = new WeakSet<readonly boolean[]>();
+
+function registerSimOwnedCorrodeTideMask(tide: CorrodeTideTileState): CorrodeTideTileState {
+  SIM_OWNED_CORRODE_TIDE_MASKS.add(tide.floodedMask);
+  return tide;
+}
+
+function inspectSafeCorrodeTideMask(
+  mask: unknown,
+  expectedLength: number,
+  playerIdx: number,
+): { readonly mask: readonly boolean[]; readonly playerTileFlooded: boolean } | null {
+  if (
+    !Number.isSafeInteger(expectedLength) ||
+    expectedLength < 0 ||
+    expectedLength > 1_000_000
+  ) {
+    return null;
   }
-  for (let i = 0; i < expectedLength; i += 1) {
-    const cell = mask[i];
-    if (cell !== true && cell !== false) {
-      return false;
+  if (mask === null || mask === undefined || typeof mask !== 'object') {
+    return null;
+  }
+  try {
+    if (!Array.isArray(mask)) {
+      return null;
     }
+    if (Object.getPrototypeOf(mask) !== Array.prototype) {
+      return null;
+    }
+    const lenDesc = Object.getOwnPropertyDescriptor(mask, 'length');
+    if (
+      lenDesc === undefined ||
+      !('value' in lenDesc) ||
+      lenDesc.enumerable !== false ||
+      lenDesc.configurable !== false ||
+      lenDesc.value !== expectedLength
+    ) {
+      return null;
+    }
+    if (mask.length !== expectedLength) {
+      return null;
+    }
+    if (Object.keys(mask).length !== expectedLength) {
+      return null;
+    }
+    if (Object.getOwnPropertyNames(mask).length !== expectedLength + 1) {
+      return null;
+    }
+    if (Object.getOwnPropertySymbols(mask).length !== 0) {
+      return null;
+    }
+    const isSimOwned = SIM_OWNED_CORRODE_TIDE_MASKS.has(mask as readonly boolean[]);
+    const cloned = isSimOwned ? null : new Array<boolean>(expectedLength);
+    let playerTileFlooded = false;
+    for (let i = 0; i < expectedLength; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(mask, i);
+      if (
+        desc === undefined ||
+        !('value' in desc) ||
+        desc.enumerable !== true ||
+        (desc.value !== true && desc.value !== false)
+      ) {
+        return null;
+      }
+      const liveVal: unknown = mask[i];
+      if (liveVal !== desc.value) {
+        return null;
+      }
+      if (cloned !== null) {
+        cloned[i] = desc.value;
+      }
+      if (i === playerIdx) {
+        playerTileFlooded = desc.value;
+      }
+    }
+    if (cloned !== null) {
+      if (mask.length !== expectedLength) {
+        return null;
+      }
+      SIM_OWNED_CORRODE_TIDE_MASKS.add(cloned);
+      return { mask: cloned, playerTileFlooded };
+    }
+    return { mask: mask as readonly boolean[], playerTileFlooded };
+  } catch {
+    return null;
   }
-  return true;
 }
 
 function advanceFloorThemeStep(
@@ -1581,7 +1665,11 @@ function advanceFloorThemeStep(
   }
   const currentTheme = readSafeFloorTheme(state);
   if (currentTheme === null) {
-    return { state, dungeon: nextFloor, events: [] };
+    return {
+      state: cloneRunStateWithOverrides(state, {}, undefined, 'floorTheme'),
+      dungeon: nextFloor,
+      events: [],
+    };
   }
   const themeRuleId = readSafeThemeRuleId(currentTheme);
   const nextTurn = safeFiniteInt(readSafeThemeTurn(currentTheme), 0, MAX_SAFE_STAT) + 1;
@@ -1589,109 +1677,90 @@ function advanceFloorThemeStep(
     return advanceStandardLanternThemeStep(state, currentTheme, nextFloor, nextTurn);
   }
   if (themeRuleId === 'stele_mist') {
-    const rawBraziers = readSafeSteleBraziers(currentTheme);
-    if (
-      rawBraziers === undefined || rawBraziers.length === 0
-    ) {
-      return {
-        state: {
-          ...state,
-          floorTheme: {
-            ruleId: 'stele_mist',
-            turn: nextTurn,
-          },
-        },
-        dungeon: nextFloor,
-        events: [],
-      };
-    }
-
-    const tickedBraziers = advanceSteleBraziers(rawBraziers);
-    const ignited = igniteSteleBrazier(nextFloor, tickedBraziers, nextFloor.playerPos);
-    if (ignited.ignitedId !== undefined) {
-      const ignitedNode = ignited.braziers.find((b) => b != null && b.id === ignited.ignitedId);
-      const igniteEvent: SimEvent = {
-        type: 'stele_brazier_ignited',
-        brazierId: ignited.ignitedId,
-        pos: { x: nextFloor.playerPos.x, y: nextFloor.playerPos.y },
-        lightRadius: ignitedNode?.lightRadius ?? STELE_BRAZIER_LIGHT_RADIUS,
-        durationTurns: ignitedNode?.turnsRemaining ?? STELE_BRAZIER_DURATION_TURNS,
-        alertedEncounterIds: [...ignited.alertedIds],
-        floorTurn: nextTurn,
-      };
-      return {
-        state: {
-          ...state,
-          floorTheme: {
-            ruleId: 'stele_mist',
-            turn: nextTurn,
-            steleBraziers: ignited.braziers,
-          },
-        },
-        dungeon: ignited.floor,
-        events: [igniteEvent],
-      };
-    }
-
-    const litFloor = applySteleBrazierVisibility(nextFloor, tickedBraziers);
-    return {
-      state: {
-        ...state,
-        floorTheme: {
-          ruleId: 'stele_mist',
-          turn: nextTurn,
-          steleBraziers: tickedBraziers,
-        },
-      },
-      dungeon: litFloor,
-      events: [],
-    };
+    const safeBraziers = snapshotSafeSteleBraziers(currentTheme);
+    return advanceSteleMistThemeStepWithBraziers(state, safeBraziers, nextFloor, nextTurn);
   }
 
   if (themeRuleId === 'patrol_lantern') {
-    const nextLanterns = advancePatrolLanterns(
-      Array.isArray(currentTheme.patrolLanterns) ? currentTheme.patrolLanterns : [],
-      1,
-    );
+    const safeLanterns = snapshotSafePatrolLanterns(currentTheme);
+    const nextLanterns =
+      safeLanterns !== undefined && safeLanterns.length > 0
+        ? advancePatrolLanterns(safeLanterns, 1)
+        : [];
     const litFloor = applyPatrolLanternVisibility(nextFloor, nextLanterns);
     return {
-      state: {
-        ...state,
+      state: cloneRunStateWithOverrides(state, {
         floorTheme: {
           ruleId: 'patrol_lantern',
           turn: nextTurn,
           patrolLanterns: nextLanterns,
         },
-      },
+      }),
       dungeon: litFloor,
       events: [],
     };
   }
 
   if (themeRuleId === 'corrode_tide') {
-    const expectedTiles = nextFloor.width * nextFloor.height;
-    const prevTide = currentTheme.corrodeTide;
-    const nextTide =
-      prevTide != null &&
-      typeof prevTide === 'object' &&
-      !Array.isArray(prevTide) &&
-      typeof prevTide.period === 'number' &&
-      Number.isInteger(prevTide.period) &&
-      Number.isSafeInteger(prevTide.period) &&
-      prevTide.period > 1 &&
-      isDenseBooleanMask(prevTide.floodedMask, expectedTiles)
-        ? advanceCorrodeTide(prevTide, nextTurn)
-        : evaluateCorrodeTide(nextFloor, nextTurn);
+    const width = nextFloor.width;
+    const height = nextFloor.height;
+    const expectedTiles = width * height;
+    const px = nextFloor.playerPos.x;
+    const py = nextFloor.playerPos.y;
+    const playerIdx =
+      typeof width === 'number' &&
+      typeof height === 'number' &&
+      Number.isInteger(width) &&
+      Number.isInteger(height) &&
+      width > 0 &&
+      height > 0 &&
+      typeof px === 'number' &&
+      typeof py === 'number' &&
+      Number.isInteger(px) &&
+      Number.isInteger(py) &&
+      px >= 0 &&
+      px < width &&
+      py >= 0 &&
+      py < height
+        ? py * width + px
+        : -1;
+    const safePrevTide = readSafeValidCorrodeTide(currentTheme, expectedTiles, playerIdx);
+    let nextTide: CorrodeTideTileState;
+    let playerTileFlooded = false;
+    if (safePrevTide !== null) {
+      const advancedTide = advanceCorrodeTide(safePrevTide.tide, nextTurn);
+      let advancedIntact = false;
+      try {
+        advancedIntact =
+          advancedTide.floodedMask === safePrevTide.tide.floodedMask &&
+          advancedTide.period === safePrevTide.tide.period &&
+          advancedTide.turn === nextTurn &&
+          (advancedTide.phase === 'calm' ||
+            advancedTide.phase === 'warning' ||
+            advancedTide.phase === 'surge') &&
+          Array.isArray(advancedTide.floodedMask) &&
+          advancedTide.floodedMask.length === expectedTiles;
+      } catch {
+        advancedIntact = false;
+      }
+      if (advancedIntact) {
+        nextTide = advancedTide;
+        playerTileFlooded = safePrevTide.playerTileFlooded;
+      } else {
+        nextTide = registerSimOwnedCorrodeTideMask(evaluateCorrodeTide(nextFloor, nextTurn));
+        playerTileFlooded = isTileUnderCorrodeTide(nextTide, px, py, width);
+      }
+    } else {
+      nextTide = registerSimOwnedCorrodeTideMask(evaluateCorrodeTide(nextFloor, nextTurn));
+      playerTileFlooded = isTileUnderCorrodeTide(nextTide, px, py, width);
+    }
     const nextFloorTheme: FloorThemeRuntimeState = {
       ruleId: 'corrode_tide',
       turn: nextTurn,
       corrodeTide: nextTide,
     };
 
-    if (
-      nextTide.phase === 'surge' &&
-      isTileUnderCorrodeTide(nextTide, nextFloor.playerPos.x, nextFloor.playerPos.y, nextFloor.width)
-    ) {
+    if (nextTide.phase === 'surge' && playerTileFlooded) {
       const safeFloor = safeFiniteInt(state.floor, 1, 1000);
       const activeMember = state.party.members[state.party.activeIndex];
       const targetIdx =
@@ -1738,22 +1807,20 @@ function advanceFloorThemeStep(
         floorTurn: nextTurn,
       };
       return {
-        state: {
-          ...state,
+        state: cloneRunStateWithOverrides(state, {
           party: nextParty,
           stats: nextStats,
           floorTheme: nextFloorTheme,
-        },
+        }),
         dungeon: nextFloor,
         events: [surgeEvent],
       };
     }
 
     return {
-      state: {
-        ...state,
+      state: cloneRunStateWithOverrides(state, {
         floorTheme: nextFloorTheme,
-      },
+      }),
       dungeon: nextFloor,
       events: [],
     };
@@ -8043,99 +8110,121 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           }
         }
       }
+      let stripInteractFloorTheme = false;
       if (interactState.floorThemeMode === true) {
         const interactTheme = readSafeFloorTheme(interactState);
-        const interactRuleId =
-          interactTheme !== null ? readSafeThemeRuleId(interactTheme) : undefined;
-        if (interactTheme !== null && interactRuleId === 'stele_mist') {
-          const rawBraziers = readSafeSteleBraziers(interactTheme);
-          if (rawBraziers !== undefined && rawBraziers.length > 0) {
-            let hasUnlitBrazierHere = false;
-            const px = interactState.dungeon.playerPos.x;
-            const py = interactState.dungeon.playerPos.y;
-            for (let i = 0; i < rawBraziers.length; i += 1) {
-              if (!Object.prototype.hasOwnProperty.call(rawBraziers, i)) {
-                continue;
-              }
-              try {
-                const b = rawBraziers[i];
-                if (b != null && b.state === 'unlit') {
-                  const bPos = b.pos;
-                  if (bPos != null && bPos.x === px && bPos.y === py) {
-                    hasUnlitBrazierHere = true;
-                    break;
-                  }
+        if (interactTheme === null) {
+          stripInteractFloorTheme = true;
+        } else {
+          let interactRuleId: unknown;
+          let themeReadFailed = false;
+          try {
+            interactRuleId = interactTheme.ruleId;
+          } catch {
+            themeReadFailed = true;
+          }
+          if (!themeReadFailed && interactRuleId === 'stele_mist') {
+            const safeBraziers = snapshotSafeSteleBraziers(interactTheme);
+            if (safeBraziers !== undefined && safeBraziers.length > 0) {
+              let hasUnlitBrazierHere = false;
+              const px = interactState.dungeon.playerPos.x;
+              const py = interactState.dungeon.playerPos.y;
+              for (let i = 0; i < safeBraziers.length; i += 1) {
+                const b = safeBraziers[i];
+                if (b !== undefined && b.state === 'unlit' && b.pos.x === px && b.pos.y === py) {
+                  hasUnlitBrazierHere = true;
+                  break;
                 }
-              } catch {
-                continue;
+              }
+              if (hasUnlitBrazierHere) {
+                const nextTurn =
+                  safeFiniteInt(readSafeThemeTurn(interactTheme), 0, MAX_SAFE_STAT) + 1;
+                const themeStep = advanceSteleMistThemeStepWithBraziers(
+                  interactState,
+                  safeBraziers,
+                  interactState.dungeon,
+                  nextTurn,
+                );
+                const nextStepsTaken = Math.min(
+                  Number.MAX_SAFE_INTEGER,
+                  sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
+                );
+                return advanceEncountersAndMaybeEngage(
+                  themeStep.state,
+                  themeStep.dungeon,
+                  interactState.rngState,
+                  nextTick,
+                  nextStepsTaken,
+                  [...themeStep.events],
+                  content,
+                );
               }
             }
-            if (hasUnlitBrazierHere) {
-              const themeStep = advanceFloorThemeStep(interactState, interactState.dungeon);
-              const nextStepsTaken = Math.min(
-                Number.MAX_SAFE_INTEGER,
-                sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
-              );
-              return advanceEncountersAndMaybeEngage(
-                themeStep.state,
-                themeStep.dungeon,
-                interactState.rngState,
-                nextTick,
-                nextStepsTaken,
-                [...themeStep.events],
-                content,
-              );
+          } else if (!themeReadFailed && interactRuleId === 'standard_lantern') {
+            const safeHearths = snapshotSafeCourtyardHearths(interactTheme);
+            if (safeHearths !== undefined && safeHearths.length > 0) {
+              let hasDimHearthHere = false;
+              const px = interactState.dungeon.playerPos.x;
+              const py = interactState.dungeon.playerPos.y;
+              for (let i = 0; i < safeHearths.length; i += 1) {
+                const h = safeHearths[i];
+                if (h !== undefined && h.state === 'dim' && h.pos.x === px && h.pos.y === py) {
+                  hasDimHearthHere = true;
+                  break;
+                }
+              }
+              if (hasDimHearthHere) {
+                const nextTurn =
+                  safeFiniteInt(readSafeThemeTurn(interactTheme), 0, MAX_SAFE_STAT) + 1;
+                const themeStep = advanceStandardLanternThemeStepWithHearths(
+                  interactState,
+                  safeHearths,
+                  interactState.dungeon,
+                  nextTurn,
+                );
+                const nextStepsTaken = Math.min(
+                  Number.MAX_SAFE_INTEGER,
+                  sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
+                );
+                return advanceEncountersAndMaybeEngage(
+                  themeStep.state,
+                  themeStep.dungeon,
+                  interactState.rngState,
+                  nextTick,
+                  nextStepsTaken,
+                  [...themeStep.events],
+                  content,
+                );
+              }
             }
           }
-        } else if (interactTheme !== null && interactRuleId === 'standard_lantern') {
-          const safeHearths = snapshotSafeCourtyardHearths(interactTheme);
-          if (safeHearths !== undefined && safeHearths.length > 0) {
-            let hasDimHearthHere = false;
-            const px = interactState.dungeon.playerPos.x;
-            const py = interactState.dungeon.playerPos.y;
-            for (let i = 0; i < safeHearths.length; i += 1) {
-              const h = safeHearths[i];
-              if (h !== undefined && h.state === 'dim' && h.pos.x === px && h.pos.y === py) {
-                hasDimHearthHere = true;
-                break;
-              }
-            }
-            if (hasDimHearthHere) {
-              const nextTurn =
-                safeFiniteInt(readSafeThemeTurn(interactTheme), 0, MAX_SAFE_STAT) + 1;
-              const themeStep = advanceStandardLanternThemeStepWithHearths(
-                interactState,
-                safeHearths,
-                interactState.dungeon,
-                nextTurn,
-              );
-              const nextStepsTaken = Math.min(
-                Number.MAX_SAFE_INTEGER,
-                sanitizeSafeNonNegStatInt(interactState.stats.stepsTaken) + 1,
-              );
-              return advanceEncountersAndMaybeEngage(
-                themeStep.state,
-                themeStep.dungeon,
-                interactState.rngState,
-                nextTick,
-                nextStepsTaken,
-                [...themeStep.events],
-                content,
-              );
-            }
+          if (themeReadFailed || !isAlivePlainFloorThemeObject(interactTheme)) {
+            stripInteractFloorTheme = true;
           }
         }
+      }
+      const interactedEvents: readonly SimEvent[] = [
+        {
+          type: 'interacted',
+          floor: safeInteractFloor,
+          pos: interactState.dungeon.playerPos,
+        },
+      ];
+      if (stripInteractFloorTheme) {
+        return cloneRunStateWithOverrides(
+          interactState,
+          {
+            tick: nextTick,
+            lastEvents: interactedEvents,
+          },
+          undefined,
+          'floorTheme',
+        );
       }
       return {
         ...interactState,
         tick: nextTick,
-        lastEvents: [
-          {
-            type: 'interacted',
-            floor: safeInteractFloor,
-            pos: interactState.dungeon.playerPos,
-          },
-        ],
+        lastEvents: interactedEvents,
       };
     }
 
@@ -8674,6 +8763,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 }
 
 const MAX_SAFE_FLOOR_THEME_NODES = 64;
+const MAX_SAFE_PATROL_LANTERN_ROUTE_LENGTH = 4096;
 
 function defineClonedOwnDataProp(
   target: Record<string, unknown>,
@@ -8737,6 +8827,21 @@ function cloneRunStateWithOverrides(
   return cloned as unknown as RunState;
 }
 
+function isAlivePlainFloorThemeObject(value: unknown): value is FloorThemeRuntimeState {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
 function readSafeFloorTheme(state: RunState): FloorThemeRuntimeState | null {
   let raw: unknown;
   try {
@@ -8744,17 +8849,7 @@ function readSafeFloorTheme(state: RunState): FloorThemeRuntimeState | null {
   } catch {
     return null;
   }
-  if (raw === null || raw === undefined || typeof raw !== 'object') {
-    return null;
-  }
-  try {
-    if (Array.isArray(raw)) {
-      return null;
-    }
-  } catch {
-    return null;
-  }
-  return raw as FloorThemeRuntimeState;
+  return isAlivePlainFloorThemeObject(raw) ? raw : null;
 }
 
 function snapshotStateFloorThemeOnce(state: RunState): RunState {
@@ -8764,8 +8859,15 @@ function snapshotStateFloorThemeOnce(state: RunState): RunState {
   } catch {
     return state;
   }
-  if (desc === undefined || (!('get' in desc) && !('set' in desc))) {
+  if (desc === undefined) {
     return state;
+  }
+  if (!('get' in desc) && !('set' in desc)) {
+    const rawVal = desc.value;
+    if (rawVal === undefined || isAlivePlainFloorThemeObject(rawVal)) {
+      return state;
+    }
+    return cloneRunStateWithOverrides(state, {}, undefined, 'floorTheme');
   }
   const safeTheme = readSafeFloorTheme(state);
   if (safeTheme === null) {
@@ -8791,10 +8893,10 @@ function readSafeThemeTurn(theme: FloorThemeRuntimeState): number | undefined {
   }
 }
 
-function readSafeBoundedThemeArray<T>(
+function readSafeBoundedThemeArrayWithLength(
   theme: FloorThemeRuntimeState,
   key: 'courtyardHearths' | 'steleBraziers' | 'patrolLanterns',
-): readonly T[] | undefined {
+): { readonly array: readonly unknown[]; readonly length: number } | undefined {
   let raw: unknown;
   try {
     raw = (theme as unknown as Record<string, unknown>)[key];
@@ -8817,27 +8919,499 @@ function readSafeBoundedThemeArray<T>(
     ) {
       return undefined;
     }
-    return raw as readonly T[];
+    return { array: raw as readonly unknown[], length: len };
   } catch {
     return undefined;
   }
 }
 
-function readSafeSteleBraziers(
+function safeBoundedThemeArrayLength(arr: readonly unknown[] | undefined): number {
+  if (arr === undefined) {
+    return 0;
+  }
+  try {
+    const len: unknown = arr.length;
+    return typeof len === 'number' &&
+      Number.isInteger(len) &&
+      len > 0 &&
+      len <= MAX_SAFE_FLOOR_THEME_NODES
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function snapshotSafeSteleBraziers(
   theme: FloorThemeRuntimeState,
 ): readonly SteleBrazierNode[] | undefined {
-  return readSafeBoundedThemeArray<SteleBrazierNode>(theme, 'steleBraziers');
+  const bounded = readSafeBoundedThemeArrayWithLength(theme, 'steleBraziers');
+  if (bounded === undefined) {
+    return undefined;
+  }
+  const { array: rawArr, length: len } = bounded;
+  const out: SteleBrazierNode[] = [];
+  for (let i = 0; i < len; i += 1) {
+    let hasSlot = false;
+    try {
+      hasSlot = Object.prototype.hasOwnProperty.call(rawArr, i);
+    } catch {
+      continue;
+    }
+    if (!hasSlot) {
+      continue;
+    }
+    try {
+      const rawNode = rawArr[i];
+      if (rawNode === null || rawNode === undefined || typeof rawNode !== 'object') {
+        continue;
+      }
+      if (Array.isArray(rawNode)) {
+        continue;
+      }
+      const rec = rawNode as Record<string, unknown>;
+      const id = rec['id'];
+      const rawState = rec['state'];
+      const rawPos = rec['pos'];
+      if (
+        typeof id !== 'string' ||
+        id.length === 0 ||
+        (rawState !== 'unlit' && rawState !== 'lit' && rawState !== 'spent') ||
+        rawPos === null ||
+        rawPos === undefined ||
+        typeof rawPos !== 'object' ||
+        Array.isArray(rawPos)
+      ) {
+        continue;
+      }
+      const posRec = rawPos as Record<string, unknown>;
+      const x = posRec['x'];
+      const y = posRec['y'];
+      if (
+        typeof x !== 'number' ||
+        !Number.isInteger(x) ||
+        !Number.isSafeInteger(x) ||
+        typeof y !== 'number' ||
+        !Number.isInteger(y) ||
+        !Number.isSafeInteger(y)
+      ) {
+        continue;
+      }
+      const rawRoomId = rec['roomId'];
+      const rawTurns = rec['turnsRemaining'];
+      const rawLightRadius = rec['lightRadius'];
+      const rawAlertRadius = rec['alertRadius'];
+      const roomId = safeFiniteInt(
+        typeof rawRoomId === 'number' ? rawRoomId : undefined,
+        0,
+        MAX_SAFE_STAT,
+      );
+      const turnsRemaining =
+        rawState === 'lit'
+          ? safeFiniteInt(
+              typeof rawTurns === 'number' ? rawTurns : undefined,
+              0,
+              MAX_SAFE_STAT,
+            )
+          : 0;
+      const flooredLight =
+        typeof rawLightRadius === 'number' && Number.isFinite(rawLightRadius)
+          ? Math.floor(rawLightRadius)
+          : -1;
+      const lightRadius =
+        Number.isSafeInteger(flooredLight) && flooredLight >= 1
+          ? Math.min(MAX_SAFE_STAT, flooredLight)
+          : STELE_BRAZIER_LIGHT_RADIUS;
+      const flooredAlert =
+        typeof rawAlertRadius === 'number' && Number.isFinite(rawAlertRadius)
+          ? Math.floor(rawAlertRadius)
+          : -1;
+      const alertRadius =
+        Number.isSafeInteger(flooredAlert) && flooredAlert >= 0
+          ? flooredAlert === 0
+            ? 0
+            : Math.min(MAX_SAFE_STAT, flooredAlert)
+          : STELE_BRAZIER_ALERT_RADIUS;
+      out.push({
+        id,
+        pos: { x: x === 0 ? 0 : x, y: y === 0 ? 0 : y },
+        roomId,
+        state: rawState,
+        turnsRemaining,
+        lightRadius,
+        alertRadius,
+      });
+    } catch {
+      continue;
+    }
+  }
+  return out;
+}
+
+function snapshotSafePatrolLanterns(
+  theme: FloorThemeRuntimeState,
+): readonly PatrolLanternNode[] | undefined {
+  const bounded = readSafeBoundedThemeArrayWithLength(theme, 'patrolLanterns');
+  if (bounded === undefined) {
+    return undefined;
+  }
+  const { array: rawArr, length: len } = bounded;
+  const defaultLightRadius = getFloorStructuralProfile(3).patrolLanternLightRadius;
+  const out: PatrolLanternNode[] = [];
+  for (let i = 0; i < len; i += 1) {
+    let hasSlot = false;
+    try {
+      hasSlot = Object.prototype.hasOwnProperty.call(rawArr, i);
+    } catch {
+      continue;
+    }
+    if (!hasSlot) {
+      continue;
+    }
+    try {
+      const rawNode = rawArr[i];
+      if (rawNode === null || rawNode === undefined || typeof rawNode !== 'object') {
+        continue;
+      }
+      if (Array.isArray(rawNode)) {
+        continue;
+      }
+      const rec = rawNode as Record<string, unknown>;
+      const id = rec['id'];
+      const rawRoute = rec['route'];
+      const rawRouteIndex = rec['routeIndex'];
+      const rawLightRadius = rec['lightRadius'];
+      if (
+        typeof id !== 'string' ||
+        id.length === 0 ||
+        rawRoute === null ||
+        rawRoute === undefined ||
+        typeof rawRoute !== 'object' ||
+        !Array.isArray(rawRoute)
+      ) {
+        continue;
+      }
+      const routeLen: unknown = rawRoute.length;
+      if (
+        typeof routeLen !== 'number' ||
+        !Number.isInteger(routeLen) ||
+        routeLen < 1 ||
+        routeLen > MAX_SAFE_PATROL_LANTERN_ROUTE_LENGTH
+      ) {
+        continue;
+      }
+      const safeRoute: Point[] = [];
+      let routeValid = true;
+      for (let j = 0; j < routeLen; j += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawRoute, j)) {
+          routeValid = false;
+          break;
+        }
+        const rawPt = rawRoute[j];
+        if (
+          rawPt === null ||
+          rawPt === undefined ||
+          typeof rawPt !== 'object' ||
+          Array.isArray(rawPt)
+        ) {
+          routeValid = false;
+          break;
+        }
+        const ptRec = rawPt as Record<string, unknown>;
+        const x = ptRec['x'];
+        const y = ptRec['y'];
+        if (
+          typeof x !== 'number' ||
+          !Number.isInteger(x) ||
+          !Number.isSafeInteger(x) ||
+          typeof y !== 'number' ||
+          !Number.isInteger(y) ||
+          !Number.isSafeInteger(y)
+        ) {
+          routeValid = false;
+          break;
+        }
+        safeRoute.push({ x: x === 0 ? 0 : x, y: y === 0 ? 0 : y });
+      }
+      if (!routeValid) {
+        continue;
+      }
+      let safeRouteIndex = 0;
+      if (typeof rawRouteIndex === 'number' && Number.isFinite(rawRouteIndex)) {
+        const flooredIdx = Math.floor(rawRouteIndex);
+        if (Number.isSafeInteger(flooredIdx)) {
+          const mod = ((flooredIdx % routeLen) + routeLen) % routeLen;
+          safeRouteIndex = mod === 0 ? 0 : mod;
+        }
+      }
+      const flooredLight =
+        typeof rawLightRadius === 'number' && Number.isFinite(rawLightRadius)
+          ? Math.floor(rawLightRadius)
+          : -1;
+      const lightRadius =
+        Number.isSafeInteger(flooredLight) && flooredLight >= 1
+          ? Math.min(MAX_SAFE_STAT, flooredLight)
+          : defaultLightRadius;
+      out.push({
+        id,
+        route: safeRoute,
+        routeIndex: safeRouteIndex,
+        lightRadius,
+      });
+    } catch {
+      continue;
+    }
+  }
+  return out;
+}
+
+interface SafeCorrodeTideSnapshot {
+  readonly tide: CorrodeTideTileState;
+  readonly playerTileFlooded: boolean;
+}
+
+function readSafeValidCorrodeTide(
+  theme: FloorThemeRuntimeState,
+  expectedTiles: number,
+  playerIdx: number,
+): SafeCorrodeTideSnapshot | null {
+  let rawTide: unknown;
+  try {
+    rawTide = theme.corrodeTide;
+  } catch {
+    return null;
+  }
+  if (rawTide === null || rawTide === undefined || typeof rawTide !== 'object') {
+    return null;
+  }
+  try {
+    if (Array.isArray(rawTide)) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  const rec = rawTide as Record<string, unknown>;
+  let rawPeriod: unknown;
+  let rawTurn: unknown;
+  let rawPhase: unknown;
+  let rawMask: unknown;
+  try {
+    rawPeriod = rec['period'];
+    rawTurn = rec['turn'];
+    rawPhase = rec['phase'];
+    rawMask = rec['floodedMask'];
+  } catch {
+    return null;
+  }
+  if (
+    typeof rawPeriod !== 'number' ||
+    !Number.isInteger(rawPeriod) ||
+    !Number.isSafeInteger(rawPeriod) ||
+    rawPeriod <= 1
+  ) {
+    return null;
+  }
+  const maskCheck = inspectSafeCorrodeTideMask(rawMask, expectedTiles, playerIdx);
+  if (maskCheck === null) {
+    return null;
+  }
+  const safeTurn = safeFiniteInt(
+    typeof rawTurn === 'number' ? rawTurn : undefined,
+    0,
+    MAX_SAFE_STAT,
+  );
+  const safePhase: CorrodeTidePhase =
+    rawPhase === 'calm' || rawPhase === 'warning' || rawPhase === 'surge'
+      ? rawPhase
+      : 'calm';
+  return {
+    tide: {
+      period: rawPeriod,
+      turn: safeTurn,
+      phase: safePhase,
+      floodedMask: maskCheck.mask,
+    },
+    playerTileFlooded: maskCheck.playerTileFlooded,
+  };
+}
+
+function findSafeSteleBrazierById(
+  braziers: readonly SteleBrazierNode[],
+  targetId: string,
+  targetPos?: Point,
+  prevBraziers?: readonly SteleBrazierNode[],
+): SteleBrazierNode | undefined {
+  const len = safeBoundedThemeArrayLength(braziers);
+  let firstLitAtPos: SteleBrazierNode | undefined;
+  let firstLitMatch: SteleBrazierNode | undefined;
+  for (let i = 0; i < len; i += 1) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(braziers, i);
+      if (desc === undefined || !('value' in desc)) {
+        continue;
+      }
+      const b = desc.value;
+      if (b === null || b === undefined || typeof b !== 'object' || Array.isArray(b)) {
+        continue;
+      }
+      if (readOwnEnumerableDataProp(b, 'id') !== targetId) {
+        continue;
+      }
+      if (readOwnEnumerableDataProp(b, 'state') !== 'lit') {
+        continue;
+      }
+      if (targetPos !== undefined) {
+        const rawPos = readOwnEnumerableDataProp(b, 'pos');
+        if (
+          rawPos !== null &&
+          rawPos !== undefined &&
+          typeof rawPos === 'object' &&
+          !Array.isArray(rawPos) &&
+          readOwnEnumerableDataProp(rawPos, 'x') === targetPos.x &&
+          readOwnEnumerableDataProp(rawPos, 'y') === targetPos.y
+        ) {
+          if (prevBraziers !== undefined && i < prevBraziers.length) {
+            const prev = prevBraziers[i];
+            if (
+              prev !== null &&
+              prev !== undefined &&
+              typeof prev === 'object' &&
+              readOwnEnumerableDataProp(prev, 'state') === 'unlit'
+            ) {
+              return b as SteleBrazierNode;
+            }
+          }
+          if (firstLitAtPos === undefined) {
+            firstLitAtPos = b as SteleBrazierNode;
+          }
+        }
+      }
+      if (firstLitMatch === undefined) {
+        firstLitMatch = b as SteleBrazierNode;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return firstLitAtPos ?? firstLitMatch;
+}
+
+function readSafeSteleBrazierPositiveInt(
+  node: SteleBrazierNode | undefined,
+  key: 'lightRadius' | 'turnsRemaining',
+  fallback: number,
+  max: number,
+): number {
+  if (node === undefined) {
+    return fallback;
+  }
+  let raw: unknown;
+  try {
+    raw = readOwnEnumerableDataProp(node, key);
+  } catch {
+    return fallback;
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return fallback;
+  }
+  const floored = Math.floor(raw);
+  if (!Number.isSafeInteger(floored) || floored < 1) {
+    return fallback;
+  }
+  return floored > max ? max : floored;
+}
+
+function advanceSteleMistThemeStepWithBraziers(
+  state: RunState,
+  safeBraziers: readonly SteleBrazierNode[] | undefined,
+  nextFloor: DungeonFloor,
+  nextTurn: number,
+): {
+  readonly state: RunState;
+  readonly dungeon: DungeonFloor;
+  readonly events: readonly SimEvent[];
+} {
+  if (safeBraziers === undefined || safeBraziers.length === 0) {
+    return {
+      state: cloneRunStateWithOverrides(state, {
+        floorTheme: {
+          ruleId: 'stele_mist',
+          turn: nextTurn,
+        },
+      }),
+      dungeon: nextFloor,
+      events: [],
+    };
+  }
+
+  const tickedBraziers = advanceSteleBraziers(safeBraziers);
+  const ignited = igniteSteleBrazier(nextFloor, tickedBraziers, nextFloor.playerPos);
+  if (ignited.ignitedId !== undefined) {
+    const ignitedNode = findSafeSteleBrazierById(
+      ignited.braziers,
+      ignited.ignitedId,
+      nextFloor.playerPos,
+      tickedBraziers,
+    );
+    const lightRadius = readSafeSteleBrazierPositiveInt(
+      ignitedNode,
+      'lightRadius',
+      STELE_BRAZIER_LIGHT_RADIUS,
+      MAX_SAFE_STAT,
+    );
+    const durationTurns = readSafeSteleBrazierPositiveInt(
+      ignitedNode,
+      'turnsRemaining',
+      STELE_BRAZIER_DURATION_TURNS,
+      MAX_SAFE_STAT,
+    );
+    const igniteEvent: SimEvent = {
+      type: 'stele_brazier_ignited',
+      brazierId: ignited.ignitedId,
+      pos: { x: nextFloor.playerPos.x, y: nextFloor.playerPos.y },
+      lightRadius,
+      durationTurns,
+      alertedEncounterIds: [...ignited.alertedIds],
+      floorTurn: nextTurn,
+    };
+    return {
+      state: cloneRunStateWithOverrides(state, {
+        floorTheme: {
+          ruleId: 'stele_mist',
+          turn: nextTurn,
+          steleBraziers: ignited.braziers,
+        },
+      }),
+      dungeon: ignited.floor,
+      events: [igniteEvent],
+    };
+  }
+
+  const litFloor = applySteleBrazierVisibility(nextFloor, tickedBraziers);
+  return {
+    state: cloneRunStateWithOverrides(state, {
+      floorTheme: {
+        ruleId: 'stele_mist',
+        turn: nextTurn,
+        steleBraziers: tickedBraziers,
+      },
+    }),
+    dungeon: litFloor,
+    events: [],
+  };
 }
 
 function snapshotSafeCourtyardHearths(
   theme: FloorThemeRuntimeState,
 ): readonly CourtyardHearthNode[] | undefined {
-  const rawArr = readSafeBoundedThemeArray<unknown>(theme, 'courtyardHearths');
-  if (rawArr === undefined) {
+  const bounded = readSafeBoundedThemeArrayWithLength(theme, 'courtyardHearths');
+  if (bounded === undefined) {
     return undefined;
   }
+  const { array: rawArr, length: len } = bounded;
   const out: CourtyardHearthNode[] = [];
-  for (let i = 0; i < rawArr.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     let hasSlot = false;
     try {
       hasSlot = Object.prototype.hasOwnProperty.call(rawArr, i);
@@ -8875,9 +9449,11 @@ function snapshotSafeCourtyardHearths(
       const y = posRec['y'];
       if (
         typeof x !== 'number' ||
-        !Number.isFinite(x) ||
+        !Number.isInteger(x) ||
+        !Number.isSafeInteger(x) ||
         typeof y !== 'number' ||
-        !Number.isFinite(y)
+        !Number.isInteger(y) ||
+        !Number.isSafeInteger(y)
       ) {
         continue;
       }
@@ -8885,30 +9461,43 @@ function snapshotSafeCourtyardHearths(
       const rawTurns = rec['turnsRemaining'];
       const rawKindledRadius = rec['kindledRadius'];
       const rawEmberRadius = rec['emberRadius'];
+      const roomId = safeFiniteInt(
+        typeof rawRoomId === 'number' ? rawRoomId : undefined,
+        0,
+        MAX_SAFE_STAT,
+      );
+      const turnsRemaining =
+        rawState === 'kindled'
+          ? safeFiniteInt(
+              typeof rawTurns === 'number' ? rawTurns : undefined,
+              0,
+              MAX_SAFE_STAT,
+            )
+          : 0;
+      const flooredKindled =
+        typeof rawKindledRadius === 'number' && Number.isFinite(rawKindledRadius)
+          ? Math.floor(rawKindledRadius)
+          : -1;
+      const kindledRadius =
+        Number.isSafeInteger(flooredKindled) && flooredKindled >= 1
+          ? Math.min(MAX_SAFE_STAT, flooredKindled)
+          : COURTYARD_HEARTH_KINDLED_RADIUS;
+      const flooredEmber =
+        typeof rawEmberRadius === 'number' && Number.isFinite(rawEmberRadius)
+          ? Math.floor(rawEmberRadius)
+          : -1;
+      const emberRadius =
+        Number.isSafeInteger(flooredEmber) && flooredEmber >= 1
+          ? Math.min(MAX_SAFE_STAT, flooredEmber)
+          : COURTYARD_HEARTH_EMBER_RADIUS;
       out.push({
         id,
         pos: { x: x === 0 ? 0 : x, y: y === 0 ? 0 : y },
-        roomId:
-          typeof rawRoomId === 'number' && Number.isFinite(rawRoomId)
-            ? rawRoomId === 0
-              ? 0
-              : rawRoomId
-            : 0,
+        roomId,
         state: rawState,
-        turnsRemaining:
-          typeof rawTurns === 'number' && Number.isFinite(rawTurns)
-            ? rawTurns === 0
-              ? 0
-              : rawTurns
-            : 0,
-        kindledRadius:
-          typeof rawKindledRadius === 'number' && Number.isFinite(rawKindledRadius)
-            ? rawKindledRadius
-            : COURTYARD_HEARTH_KINDLED_RADIUS,
-        emberRadius:
-          typeof rawEmberRadius === 'number' && Number.isFinite(rawEmberRadius)
-            ? rawEmberRadius
-            : COURTYARD_HEARTH_EMBER_RADIUS,
+        turnsRemaining,
+        kindledRadius,
+        emberRadius,
       });
     } catch {
       continue;
@@ -8923,7 +9512,7 @@ function applyFloorThemeExploreVisibility(
 ): DungeonFloor {
   const ruleId = readSafeThemeRuleId(floorTheme);
   if (ruleId === 'stele_mist') {
-    const braziers = readSafeSteleBraziers(floorTheme);
+    const braziers = snapshotSafeSteleBraziers(floorTheme);
     if (braziers !== undefined && braziers.length > 0) {
       return applySteleBrazierVisibility(dungeon, braziers);
     }
@@ -8946,12 +9535,12 @@ function applyResizedFloorThemeVisibility(
   if (floorThemeMode && floorTheme !== null) {
     const ruleId = readSafeThemeRuleId(floorTheme);
     if (ruleId === 'patrol_lantern') {
-      const lanterns = readSafeBoundedThemeArray<PatrolLanternNode>(floorTheme, 'patrolLanterns');
+      const lanterns = snapshotSafePatrolLanterns(floorTheme);
       if (lanterns !== undefined) {
         return applyPatrolLanternVisibility(resizedFloor, lanterns);
       }
     } else if (ruleId === 'stele_mist') {
-      const braziers = readSafeSteleBraziers(floorTheme);
+      const braziers = snapshotSafeSteleBraziers(floorTheme);
       if (braziers !== undefined) {
         return applySteleBrazierVisibility(resizedFloor, braziers);
       }
