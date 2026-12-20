@@ -182,138 +182,6 @@ function isValidTrimmedId(value: unknown): value is string {
   );
 }
 
-const INDEX_READ_FAILED = Symbol('index_read_failed');
-
-const INVALID_SUMMARY_SENTINEL: HubLastRunSummary = {
-  outcome: 'gameover',
-  floorReached: 0,
-  maxFloors: 0,
-  newlyPactedSpeciesIds: [''],
-  battlesWon: -1,
-  difficultyId: '',
-  deathCause: null,
-};
-
-function isRecordObject(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object') {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) {
-      return false;
-    }
-    Object.getPrototypeOf(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isNonArrayObject<T>(value: T): value is NonNullable<T> & object {
-  if (value === null || value === undefined || typeof value !== 'object') {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) {
-      return false;
-    }
-    Object.getPrototypeOf(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function safeReadProp(obj: unknown, key: string): unknown {
-  if (obj === null || typeof obj !== 'object') {
-    return undefined;
-  }
-  try {
-    return (obj as Record<string, unknown>)[key];
-  } catch {
-    return undefined;
-  }
-}
-
-function safeReadPropChecked(obj: unknown, key: string): unknown {
-  if (obj === null || typeof obj !== 'object') {
-    return undefined;
-  }
-  try {
-    return (obj as Record<string, unknown>)[key];
-  } catch {
-    return INDEX_READ_FAILED;
-  }
-}
-
-function safeReadOwnProp(obj: Record<string, unknown>, key: string): unknown {
-  try {
-    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function safeObjectKeys(obj: Record<string, unknown>): readonly string[] {
-  try {
-    return Object.keys(obj);
-  } catch {
-    return [];
-  }
-}
-
-function safeReadOwnIndex(list: readonly unknown[], index: number): unknown {
-  try {
-    if (!Object.prototype.hasOwnProperty.call(list, index)) {
-      return INDEX_READ_FAILED;
-    }
-    return list[index];
-  } catch {
-    return INDEX_READ_FAILED;
-  }
-}
-
-function safeSetHas(set: ReadonlySet<string>, value: string): boolean {
-  try {
-    return set.has(value) === true;
-  } catch {
-    return false;
-  }
-}
-
-function resolveSafePack(content: ContentPack | undefined): ContentPack {
-  return isNonArrayObject(content) ? content : CONTENT_PACK;
-}
-
-function collectSafePackIds(items: unknown): Set<string> {
-  const ids = new Set<string>();
-  const len = readBoundedArrayLength(items, MAX_SAFE_META_ARRAY_SCAN);
-  if (len === null) {
-    return ids;
-  }
-  const arr = items as readonly unknown[];
-  for (let i = 0; i < len; i += 1) {
-    const item = safeReadOwnIndex(arr, i);
-    if (item === INDEX_READ_FAILED) {
-      continue;
-    }
-    if (isRecordObject(item)) {
-      const id = safeReadProp(item, 'id');
-      if (typeof id === 'string' && id.trim().length > 0) {
-        ids.add(id);
-      }
-    }
-  }
-  return ids;
-}
-
-function countSafePackSpecies(pack: ContentPack): number {
-  if (pack === CONTENT_PACK) {
-    return pack.species.length;
-  }
-  return collectSafePackIds(safeReadProp(pack, 'species')).size;
-}
-
 function canonicalizeSafeIdList(
   existing: readonly string[],
   added?: readonly string[],
@@ -553,6 +421,138 @@ export function mergeCodexMonotonic(
     totalSpeciesCount,
     globalBonusBp,
   };
+}
+
+const INDEX_READ_FAILED = Symbol('index_read_failed');
+
+const INVALID_SUMMARY_SENTINEL: HubLastRunSummary = {
+  outcome: 'gameover',
+  floorReached: 0,
+  maxFloors: 0,
+  newlyPactedSpeciesIds: [''],
+  battlesWon: -1,
+  difficultyId: '',
+  deathCause: null,
+};
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    Object.getPrototypeOf(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isNonArrayObject<T>(value: T): value is NonNullable<T> & object {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    Object.getPrototypeOf(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeReadProp(obj: unknown, key: string): unknown {
+  if (obj === null || typeof obj !== 'object') {
+    return undefined;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadPropChecked(obj: unknown, key: string): unknown {
+  if (obj === null || typeof obj !== 'object') {
+    return undefined;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return INDEX_READ_FAILED;
+  }
+}
+
+function safeReadOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeObjectKeys(obj: Record<string, unknown>): readonly string[] {
+  try {
+    return Object.keys(obj);
+  } catch {
+    return [];
+  }
+}
+
+function safeReadOwnIndex(list: readonly unknown[], index: number): unknown {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(list, index)) {
+      return INDEX_READ_FAILED;
+    }
+    return list[index];
+  } catch {
+    return INDEX_READ_FAILED;
+  }
+}
+
+function safeSetHas(set: ReadonlySet<string>, value: string): boolean {
+  try {
+    return set.has(value) === true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveSafePack(content: ContentPack | undefined): ContentPack {
+  return isNonArrayObject(content) ? content : CONTENT_PACK;
+}
+
+function collectSafePackIds(items: unknown): Set<string> {
+  const ids = new Set<string>();
+  const len = readBoundedArrayLength(items, MAX_SAFE_META_ARRAY_SCAN);
+  if (len === null) {
+    return ids;
+  }
+  const arr = items as readonly unknown[];
+  for (let i = 0; i < len; i += 1) {
+    const item = safeReadOwnIndex(arr, i);
+    if (item === INDEX_READ_FAILED) {
+      continue;
+    }
+    if (isRecordObject(item)) {
+      const id = safeReadProp(item, 'id');
+      if (typeof id === 'string' && id.trim().length > 0) {
+        ids.add(id);
+      }
+    }
+  }
+  return ids;
+}
+
+function countSafePackSpecies(pack: ContentPack): number {
+  if (pack === CONTENT_PACK) {
+    return pack.species.length;
+  }
+  return collectSafePackIds(safeReadProp(pack, 'species')).size;
 }
 
 export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly string[] {
