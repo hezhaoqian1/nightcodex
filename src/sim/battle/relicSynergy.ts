@@ -1,6 +1,6 @@
-import type { ContentPack, RelicDef, RelicInstance } from '../types';
+import type { ContentPack, RelicInstance } from '../types';
 
-export const RELIC_SYNERGY_TAGS = [
+export const RELIC_SYNERGY_TAGS = Object.freeze([
   'corrode',
   'ember',
   'echo',
@@ -9,7 +9,7 @@ export const RELIC_SYNERGY_TAGS = [
   'breaker',
   'sustain',
   'burst',
-] as const;
+] as const);
 
 export type RelicSynergyTag = (typeof RELIC_SYNERGY_TAGS)[number];
 
@@ -80,8 +80,16 @@ const MAX_FLOOR_HEAL_DELTA_BP = 5000;
 const MAX_FLAT_SHIELD = 10000;
 const MAX_FLAT_CHARGE = 10;
 const MAX_HOSTILITY_DELTA = 1000;
+const MAX_CONTENT_RELICS_SCAN = 2048;
+const MAX_RUN_RELICS_SCAN = 512;
+const MAX_SYNERGY_TAGS_SCAN = 32;
 
-const RELIC_SYNERGY_TAG_SET: ReadonlySet<string> = new Set<string>(RELIC_SYNERGY_TAGS);
+const SLOT_SKIP = Object.freeze({});
+const SLOT_ABORT = Object.freeze({});
+
+const RELIC_SYNERGY_TAG_BIT: ReadonlyMap<string, number> = new Map(
+  RELIC_SYNERGY_TAGS.map((tag, idx) => [tag, 1 << idx]),
+);
 
 export const RELIC_SYNERGY_TIER_RULES: readonly RelicSynergyTierRule[] = Object.freeze([
   Object.freeze({
@@ -229,8 +237,66 @@ function clampInt(value: number, min: number, max: number, fallback = 0): number
   return clamped === 0 ? 0 : clamped;
 }
 
-function isRelicSynergyTag(tag: string): tag is RelicSynergyTag {
-  return RELIC_SYNERGY_TAG_SET.has(tag);
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isNonArrayObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeGetProp(obj: unknown, key: string): unknown {
+  if (!isNonArrayObject(obj)) {
+    return undefined;
+  }
+  try {
+    return obj[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len: unknown = arr.length;
+    if (typeof len !== 'number' || !Number.isInteger(len) || len < 0) {
+      return -1;
+    }
+    return len;
+  } catch {
+    return -1;
+  }
+}
+
+function safeReadArraySlot(arr: readonly unknown[], index: number): unknown {
+  let hasOwn: boolean;
+  try {
+    hasOwn = Object.prototype.hasOwnProperty.call(arr, index);
+  } catch {
+    return safeIsArray(arr) ? SLOT_SKIP : SLOT_ABORT;
+  }
+  if (!hasOwn) {
+    return SLOT_SKIP;
+  }
+  try {
+    return arr[index];
+  } catch {
+    return safeIsArray(arr) ? SLOT_SKIP : SLOT_ABORT;
+  }
 }
 
 /**
@@ -241,26 +307,37 @@ export function evaluateRelicSynergies(
   relics: readonly RelicInstance[],
   content?: ContentPack,
 ): RelicSynergyEvaluation {
-  if (
-    !Array.isArray(relics) ||
-    relics.length === 0 ||
-    content === undefined ||
-    !Array.isArray(content.relics) ||
-    content.relics.length === 0
-  ) {
+  if (!safeIsArray(relics)) {
+    return EMPTY_RELIC_SYNERGY_EVALUATION;
+  }
+  const runRelicsLen = safeReadArrayLength(relics);
+  if (runRelicsLen <= 0) {
     return EMPTY_RELIC_SYNERGY_EVALUATION;
   }
 
-  const defsById = new Map<string, RelicDef>();
-  for (const def of content.relics) {
-    if (
-      def !== undefined &&
-      def !== null &&
-      typeof def.id === 'string' &&
-      def.id.length > 0 &&
-      !defsById.has(def.id)
-    ) {
-      defsById.set(def.id, def);
+  const contentRelics = safeGetProp(content, 'relics');
+  if (!safeIsArray(contentRelics)) {
+    return EMPTY_RELIC_SYNERGY_EVALUATION;
+  }
+  const contentRelicsLen = safeReadArrayLength(contentRelics);
+  if (contentRelicsLen <= 0) {
+    return EMPTY_RELIC_SYNERGY_EVALUATION;
+  }
+
+  const defsById = new Map<string, unknown>();
+  const contentScanLen =
+    contentRelicsLen > MAX_CONTENT_RELICS_SCAN ? MAX_CONTENT_RELICS_SCAN : contentRelicsLen;
+  for (let i = 0; i < contentScanLen; i += 1) {
+    const def = safeReadArraySlot(contentRelics, i);
+    if (def === SLOT_ABORT) {
+      return EMPTY_RELIC_SYNERGY_EVALUATION;
+    }
+    if (def === SLOT_SKIP) {
+      continue;
+    }
+    const defId = safeGetProp(def, 'id');
+    if (typeof defId === 'string' && defId.length > 0 && !defsById.has(defId)) {
+      defsById.set(defId, def);
     }
   }
   if (defsById.size === 0) {
@@ -279,34 +356,69 @@ export function evaluateRelicSynergies(
   };
 
   const seenRelicIds = new Set<string>();
-  for (const relic of relics) {
-    if (
-      relic === undefined ||
-      relic === null ||
-      relic.active !== true ||
-      typeof relic.id !== 'string' ||
-      relic.id.length === 0
-    ) {
+  let anyCounted = false;
+  const runScanLen = runRelicsLen > MAX_RUN_RELICS_SCAN ? MAX_RUN_RELICS_SCAN : runRelicsLen;
+  for (let i = 0; i < runScanLen; i += 1) {
+    const relic = safeReadArraySlot(relics, i);
+    if (relic === SLOT_ABORT) {
+      return EMPTY_RELIC_SYNERGY_EVALUATION;
+    }
+    if (relic === SLOT_SKIP || safeGetProp(relic, 'active') !== true) {
       continue;
     }
-    if (seenRelicIds.has(relic.id)) {
+    const relicId = safeGetProp(relic, 'id');
+    if (typeof relicId !== 'string' || relicId.length === 0) {
       continue;
     }
-    seenRelicIds.add(relic.id);
+    if (seenRelicIds.has(relicId)) {
+      continue;
+    }
+    seenRelicIds.add(relicId);
 
-    const def = defsById.get(relic.id);
-    if (def === undefined || !Array.isArray(def.synergyTags) || def.synergyTags.length === 0) {
+    const def = defsById.get(relicId);
+    if (def === undefined) {
+      continue;
+    }
+    const rawSynergyTags = safeGetProp(def, 'synergyTags');
+    if (!safeIsArray(rawSynergyTags)) {
+      continue;
+    }
+    const tagsLen = safeReadArrayLength(rawSynergyTags);
+    if (tagsLen <= 0) {
       continue;
     }
 
-    const seenTagsOnRelic = new Set<RelicSynergyTag>();
-    for (const rawTag of def.synergyTags) {
-      if (typeof rawTag !== 'string' || !isRelicSynergyTag(rawTag) || seenTagsOnRelic.has(rawTag)) {
+    const tagsScanLen = tagsLen > MAX_SYNERGY_TAGS_SCAN ? MAX_SYNERGY_TAGS_SCAN : tagsLen;
+    let seenTagMask = 0;
+    let tagsAborted = false;
+    for (let j = 0; j < tagsScanLen; j += 1) {
+      const rawTag = safeReadArraySlot(rawSynergyTags, j);
+      if (rawTag === SLOT_ABORT) {
+        tagsAborted = true;
+        break;
+      }
+      if (rawTag === SLOT_SKIP || typeof rawTag !== 'string') {
         continue;
       }
-      seenTagsOnRelic.add(rawTag);
-      counts[rawTag] += 1;
+      const bit = RELIC_SYNERGY_TAG_BIT.get(rawTag);
+      if (bit === undefined || (seenTagMask & bit) !== 0) {
+        continue;
+      }
+      seenTagMask |= bit;
     }
+    if (!tagsAborted && seenTagMask !== 0) {
+      anyCounted = true;
+      for (let k = 0; k < RELIC_SYNERGY_TAGS.length; k += 1) {
+        if ((seenTagMask & (1 << k)) !== 0) {
+          const tag = RELIC_SYNERGY_TAGS[k]!;
+          counts[tag] += 1;
+        }
+      }
+    }
+  }
+
+  if (!anyCounted) {
+    return EMPTY_RELIC_SYNERGY_EVALUATION;
   }
 
   const activeTiers: ActiveRelicSynergy[] = [];
@@ -324,7 +436,8 @@ export function evaluateRelicSynergies(
   let battleStartChargeParty = 0;
   let battleStartHostilityDelta = 0;
 
-  for (const tag of RELIC_SYNERGY_TAGS) {
+  for (let i = 0; i < RELIC_SYNERGY_TAGS.length; i += 1) {
+    const tag = RELIC_SYNERGY_TAGS[i]!;
     const count = counts[tag];
     if (count < 2) {
       continue;

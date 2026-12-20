@@ -1,0 +1,923 @@
+import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import * as simApi from '../src/sim';
+import {
+  EMPTY_RELIC_SYNERGY_BONUSES,
+  EMPTY_RELIC_SYNERGY_COUNTS,
+  EMPTY_RELIC_SYNERGY_EVALUATION,
+  RELIC_SYNERGY_TAGS,
+  RELIC_SYNERGY_TIER_RULES,
+  evaluateRelicSynergies,
+  type RelicSynergyTag,
+} from '../src/sim/battle/relicSynergy';
+import type { ContentPack, RelicDef, RelicInstance } from '../src/sim/types';
+
+function makeRelic(id: string, active = true): RelicInstance {
+  return {
+    id,
+    active,
+    charges: 0,
+    maxCharges: null,
+    triggeredCount: 0,
+  };
+}
+
+function makeRelicDef(id: string, synergyTags: readonly unknown[]): RelicDef {
+  const base = CONTENT_PACK.relics[0]!;
+  return {
+    ...base,
+    id,
+    synergyTags: synergyTags as readonly string[],
+  };
+}
+
+function makePack(relics: readonly unknown[]): ContentPack {
+  return {
+    ...CONTENT_PACK,
+    relics: relics as readonly RelicDef[],
+  };
+}
+
+function makeRevokedProxy<T extends object>(target: T): T {
+  const { proxy, revoke } = Proxy.revocable(target, {});
+  revoke();
+  return proxy;
+}
+
+function makeGuardedHugeSparseArray<T>(
+  declaredLength: number,
+  seedEntries: ReadonlyArray<readonly [number, T]>,
+  maxAllowedIndex: number,
+): { readonly arr: readonly T[]; readonly getReadCount: () => number } {
+  const backing: Record<number, T> = {};
+  for (const [idx, val] of seedEntries) {
+    backing[idx] = val;
+  }
+  let reads = 0;
+  const target: T[] = [];
+  const arr = new Proxy(target, {
+    get(_t, prop) {
+      if (prop === 'length') {
+        return declaredLength;
+      }
+      if (prop === Symbol.iterator) {
+        return function* () {
+          throw new Error('UNBOUNDED_FOR_OF_ITERATOR_CALLED');
+        };
+      }
+      if (typeof prop === 'string') {
+        const idx = Number(prop);
+        if (Number.isInteger(idx) && idx >= 0) {
+          reads += 1;
+          if (idx > maxAllowedIndex) {
+            throw new Error(`UNBOUNDED_SPARSE_READ_AT_${String(idx)}`);
+          }
+          return backing[idx];
+        }
+      }
+      return Reflect.get(_t, prop);
+    },
+    has(_t, prop) {
+      if (typeof prop === 'string') {
+        const idx = Number(prop);
+        if (Number.isInteger(idx) && idx >= 0) {
+          if (idx > maxAllowedIndex) {
+            throw new Error(`UNBOUNDED_SPARSE_HAS_AT_${String(idx)}`);
+          }
+          return Object.prototype.hasOwnProperty.call(backing, idx);
+        }
+      }
+      return Reflect.has(_t, prop);
+    },
+    getOwnPropertyDescriptor(_t, prop) {
+      if (typeof prop === 'string') {
+        const idx = Number(prop);
+        if (Number.isInteger(idx) && idx >= 0) {
+          if (idx > maxAllowedIndex) {
+            throw new Error(`UNBOUNDED_SPARSE_DESC_AT_${String(idx)}`);
+          }
+          if (Object.prototype.hasOwnProperty.call(backing, idx)) {
+            return {
+              configurable: true,
+              enumerable: true,
+              writable: true,
+              value: backing[idx],
+            };
+          }
+          return undefined;
+        }
+      }
+      return Reflect.getOwnPropertyDescriptor(_t, prop);
+    },
+  });
+  return { arr, getReadCount: () => reads };
+}
+
+function makeArrayWithThrowingLength(): readonly unknown[] {
+  return new Proxy([] as unknown[], {
+    get(_t, prop) {
+      if (prop === 'length') {
+        throw new Error('throwing length');
+      }
+      return Reflect.get(_t, prop);
+    },
+  });
+}
+
+function makeArrayWithInvalidLength(badLen: unknown): readonly unknown[] {
+  return new Proxy([] as unknown[], {
+    get(_t, prop) {
+      if (prop === 'length') {
+        return badLen;
+      }
+      if (prop === Symbol.iterator) {
+        return function* () {
+          throw new Error('should not iterate invalid length array');
+        };
+      }
+      return Reflect.get(_t, prop);
+    },
+  });
+}
+
+describe('[R154-6] src/sim/battle/relicSynergy.ts audit hardening', () => {
+  const validRelics: readonly RelicInstance[] = CONTENT_PACK.relics
+    .filter((r) => r.synergyTags?.includes('corrode'))
+    .slice(0, 2)
+    .map((r) => makeRelic(r.id));
+
+  describe('1. Null, undefined, primitive, Symbol, non-object & invalid length guards', () => {
+    it('returns EMPTY_RELIC_SYNERGY_EVALUATION without throwing when content is null, undefined, primitive, Symbol, array, or has invalid/throwing relics', () => {
+      const badContents: readonly unknown[] = [
+        null,
+        undefined,
+        0,
+        42,
+        '',
+        'content',
+        true,
+        false,
+        Symbol('content'),
+        123n,
+        [],
+        () => ({ relics: CONTENT_PACK.relics }),
+        {},
+        { relics: null },
+        { relics: undefined },
+        { relics: 42 },
+        { relics: 'not-an-array' },
+        { relics: Symbol('relics') },
+        { relics: { length: 2, 0: CONTENT_PACK.relics[0] } },
+        {
+          get relics() {
+            throw new Error('throwing content.relics getter');
+          },
+        },
+        { relics: makeArrayWithThrowingLength() },
+        { relics: makeArrayWithInvalidLength(-1) },
+        { relics: makeArrayWithInvalidLength(Number.NaN) },
+        { relics: makeArrayWithInvalidLength(Number.POSITIVE_INFINITY) },
+        { relics: makeArrayWithInvalidLength(2.5) },
+        { relics: makeArrayWithInvalidLength('2') },
+        { relics: makeArrayWithInvalidLength(Symbol('len')) },
+      ];
+
+      for (const badContent of badContents) {
+        expect(() =>
+          evaluateRelicSynergies(validRelics, badContent as unknown as ContentPack),
+        ).not.toThrow();
+        expect(
+          evaluateRelicSynergies(validRelics, badContent as unknown as ContentPack),
+        ).toBe(EMPTY_RELIC_SYNERGY_EVALUATION);
+      }
+    });
+
+    it('returns EMPTY_RELIC_SYNERGY_EVALUATION without throwing when relics is null, undefined, primitive, Symbol, non-array, or has invalid/throwing length', () => {
+      const badRelicsInputs: readonly unknown[] = [
+        null,
+        undefined,
+        0,
+        '',
+        true,
+        Symbol('relics'),
+        99n,
+        {},
+        { length: 1, 0: validRelics[0] },
+        () => validRelics,
+        makeArrayWithThrowingLength(),
+        makeArrayWithInvalidLength(-5),
+        makeArrayWithInvalidLength(Number.NaN),
+        makeArrayWithInvalidLength(Number.POSITIVE_INFINITY),
+        makeArrayWithInvalidLength(1.5),
+        makeArrayWithInvalidLength('1'),
+        makeArrayWithInvalidLength(Symbol('len')),
+      ];
+
+      for (const badRelics of badRelicsInputs) {
+        expect(() =>
+          evaluateRelicSynergies(badRelics as unknown as readonly RelicInstance[], CONTENT_PACK),
+        ).not.toThrow();
+        expect(
+          evaluateRelicSynergies(badRelics as unknown as readonly RelicInstance[], CONTENT_PACK),
+        ).toBe(EMPTY_RELIC_SYNERGY_EVALUATION);
+      }
+    });
+
+    it('ignores primitive, Symbol, BigInt, array, null, undefined, and prototype-key elements safely', () => {
+      const throwingCoercion = {
+        toString() {
+          throw new Error('throwing toString');
+        },
+        valueOf() {
+          throw new Error('throwing valueOf');
+        },
+      };
+      const arrayShapedDef = Object.assign([], { id: 'arr_def', synergyTags: ['corrode'] });
+      const arrayShapedRelic = Object.assign([], { id: 'r_ok_1', active: true });
+
+      const pack = makePack([
+        null,
+        undefined,
+        0,
+        'str',
+        true,
+        Symbol('def'),
+        1n,
+        arrayShapedDef,
+        { id: Symbol('id'), synergyTags: ['corrode'] },
+        { id: throwingCoercion, synergyTags: ['corrode'] },
+        { id: '', synergyTags: ['corrode'] },
+        makeRelicDef('r_ok_1', [
+          null,
+          undefined,
+          42,
+          true,
+          Symbol('tag'),
+          1n,
+          throwingCoercion,
+          '__proto__',
+          'constructor',
+          'toString',
+          'hasOwnProperty',
+          'corrode',
+        ]),
+        makeRelicDef('r_ok_2', ['corrode']),
+      ]);
+
+      const relics = [
+        null,
+        undefined,
+        0,
+        'str',
+        false,
+        Symbol('relic'),
+        1n,
+        arrayShapedRelic,
+        { id: Symbol('id'), active: true },
+        { id: throwingCoercion, active: true },
+        { id: '__proto__', active: true },
+        { id: 'constructor', active: true },
+        { id: 'arr_def', active: true },
+        makeRelic('r_ok_1', true),
+        makeRelic('r_ok_2', true),
+      ] as unknown as readonly RelicInstance[];
+
+      const res = evaluateRelicSynergies(relics, pack);
+      expect(res.counts.corrode).toBe(2);
+      expect(res.activeTiers).toEqual([
+        { tag: 'corrode', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+      expect(res.bonuses.detonateOffenseBp).toBe(800);
+    });
+  });
+
+  describe('2. Revoked Proxy fail-closed guards', () => {
+    it('fails closed immediately without looping on revoked Proxy relics, content, and content.relics', () => {
+      const revokedRelics = makeRevokedProxy([...validRelics]);
+      const revokedContent = makeRevokedProxy({ ...CONTENT_PACK });
+      const revokedContentRelics = makeRevokedProxy([...CONTENT_PACK.relics]);
+
+      expect(() => evaluateRelicSynergies(revokedRelics, CONTENT_PACK)).not.toThrow();
+      expect(evaluateRelicSynergies(revokedRelics, CONTENT_PACK)).toBe(
+        EMPTY_RELIC_SYNERGY_EVALUATION,
+      );
+
+      expect(() => evaluateRelicSynergies(validRelics, revokedContent)).not.toThrow();
+      expect(evaluateRelicSynergies(validRelics, revokedContent)).toBe(
+        EMPTY_RELIC_SYNERGY_EVALUATION,
+      );
+
+      const packWithRevokedRelics = makePack(revokedContentRelics);
+      expect(() => evaluateRelicSynergies(validRelics, packWithRevokedRelics)).not.toThrow();
+      expect(evaluateRelicSynergies(validRelics, packWithRevokedRelics)).toBe(
+        EMPTY_RELIC_SYNERGY_EVALUATION,
+      );
+    });
+
+    it('fails closed on revoked Proxy def, def.synergyTags, and relic while still evaluating valid siblings', () => {
+      const revokedDef = makeRevokedProxy(makeRelicDef('rev_def', ['ember']));
+      const revokedTags = makeRevokedProxy(['ember']);
+      const defWithRevokedTags = makeRelicDef('r_rev_tags', revokedTags);
+      const defValid1 = makeRelicDef('r_ember_1', ['ember']);
+      const defValid2 = makeRelicDef('r_ember_2', ['ember']);
+
+      const pack = makePack([revokedDef, defWithRevokedTags, defValid1, defValid2]);
+
+      // Alone: revoked entries return empty cleanly
+      const revokedRelic = makeRevokedProxy(makeRelic('r_ember_1'));
+      expect(() => evaluateRelicSynergies([revokedRelic], pack)).not.toThrow();
+      expect(evaluateRelicSynergies([revokedRelic], pack)).toEqual(EMPTY_RELIC_SYNERGY_EVALUATION);
+
+      expect(() => evaluateRelicSynergies([makeRelic('r_rev_tags')], pack)).not.toThrow();
+      expect(evaluateRelicSynergies([makeRelic('r_rev_tags')], pack)).toEqual(
+        EMPTY_RELIC_SYNERGY_EVALUATION,
+      );
+
+      // Alongside valid siblings: skips revoked slots and activates Ember Tier 1
+      const mixedRelics = [
+        revokedRelic,
+        makeRelic('r_rev_tags'),
+        makeRelic('r_ember_1'),
+        makeRelic('r_ember_2'),
+      ];
+      const res = evaluateRelicSynergies(mixedRelics, pack);
+      expect(res.counts.ember).toBe(2);
+      expect(res.activeTiers).toEqual([
+        { tag: 'ember', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+      expect(res.bonuses.offenseBp).toBe(600);
+      expect(res.bonuses.selfHpCostDeltaBp).toBe(-1500);
+    });
+
+    it('aborts cleanly on mid-loop Proxy revocation of relics, content.relics, def, or def.synergyTags', () => {
+      // 1. relics Proxy revoked mid-loop at index 0 -> aborts without looping remaining slots
+      let relicsSlot2Reads = 0;
+      const backingRelics: unknown[] = [null, makeRelic('r1'), makeRelic('r2')];
+      const { proxy: midRevokeRelics, revoke: revokeMidRelics } = Proxy.revocable(backingRelics, {
+        get(t, prop) {
+          if (prop === '0') {
+            revokeMidRelics();
+            throw new Error('revoked at slot 0');
+          }
+          if (prop === '2') {
+            relicsSlot2Reads += 1;
+          }
+          return Reflect.get(t, prop);
+        },
+      });
+      const packSimple = makePack([
+        makeRelicDef('r1', ['seal']),
+        makeRelicDef('r2', ['seal']),
+      ]);
+      expect(() =>
+        evaluateRelicSynergies(midRevokeRelics as unknown as readonly RelicInstance[], packSimple),
+      ).not.toThrow();
+      expect(
+        evaluateRelicSynergies(midRevokeRelics as unknown as readonly RelicInstance[], packSimple),
+      ).toBe(EMPTY_RELIC_SYNERGY_EVALUATION);
+      expect(relicsSlot2Reads).toBe(0);
+
+      // 2. content.relics Proxy revoked mid-loop at index 0 -> fails closed without reading index 1
+      let contentSlot1Reads = 0;
+      const backingDefs: unknown[] = [null, makeRelicDef('r1', ['seal'])];
+      const { proxy: midRevokeDefs, revoke: revokeMidDefs } = Proxy.revocable(backingDefs, {
+        get(t, prop) {
+          if (prop === '0') {
+            revokeMidDefs();
+            throw new Error('revoked content.relics at slot 0');
+          }
+          if (prop === '1') {
+            contentSlot1Reads += 1;
+          }
+          return Reflect.get(t, prop);
+        },
+      });
+      const resMidDefs = evaluateRelicSynergies([makeRelic('r1')], makePack(midRevokeDefs));
+      expect(resMidDefs).toBe(EMPTY_RELIC_SYNERGY_EVALUATION);
+      expect(contentSlot1Reads).toBe(0);
+
+      // 3. def.synergyTags Proxy revoked mid-loop at index 1 after returning 'seal' at index 0 ->
+      //    aborts and does not commit partial counts for that corrupted relic
+      const backingTags: unknown[] = ['seal', 'burst'];
+      const { proxy: midRevokeTags, revoke: revokeMidTags } = Proxy.revocable(backingTags, {
+        get(t, prop) {
+          if (prop === '1') {
+            revokeMidTags();
+            throw new Error('revoked synergyTags at slot 1');
+          }
+          return Reflect.get(t, prop);
+        },
+      });
+      const packMidTags = makePack([
+        makeRelicDef('r_bad_tags', midRevokeTags),
+        makeRelicDef('r_good_1', ['seal']),
+        makeRelicDef('r_good_2', ['seal']),
+      ]);
+      const resMidTags = evaluateRelicSynergies(
+        [makeRelic('r_bad_tags'), makeRelic('r_good_1'), makeRelic('r_good_2')],
+        packMidTags,
+      );
+      // Only r_good_1 and r_good_2 count (count 2 = Tier 1, NOT 3!)
+      expect(resMidTags.counts.seal).toBe(2);
+      expect(resMidTags.activeTiers).toEqual([
+        { tag: 'seal', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // 4. def Proxy valid during defsById build, then revoked before loop 2 reads def.synergyTags
+      const { proxy: delayedRevokeDef, revoke: revokeDefLater } = Proxy.revocable(
+        makeRelicDef('r_delayed', ['bond']),
+        {},
+      );
+      const triggerRelic = {
+        get active() {
+          revokeDefLater();
+          return true;
+        },
+        id: 'r_delayed',
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      };
+      const packDelayed = makePack([delayedRevokeDef, makeRelicDef('r_b1', ['bond']), makeRelicDef('r_b2', ['bond'])]);
+      const resDelayed = evaluateRelicSynergies(
+        [triggerRelic, makeRelic('r_b1'), makeRelic('r_b2')],
+        packDelayed,
+      );
+      expect(resDelayed.counts.bond).toBe(2);
+      expect(resDelayed.activeTiers).toEqual([
+        { tag: 'bond', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // 5. relic Proxy revoked inside its own `active` getter before `id` is read
+      let selfRevokeFn: () => void = () => {};
+      const selfRevokingTarget = {
+        get active() {
+          selfRevokeFn();
+          return true;
+        },
+        id: 'r_b1',
+      };
+      const { proxy: selfRevokingRelic, revoke: doSelfRevoke } = Proxy.revocable(
+        selfRevokingTarget,
+        {},
+      );
+      selfRevokeFn = doSelfRevoke;
+      const resSelfRevoke = evaluateRelicSynergies(
+        [
+          selfRevokingRelic as unknown as RelicInstance,
+          makeRelic('r_b1'),
+          makeRelic('r_b2'),
+        ],
+        packDelayed,
+      );
+      expect(resSelfRevoke.counts.bond).toBe(2);
+      expect(resSelfRevoke.activeTiers).toEqual([
+        { tag: 'bond', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+    });
+  });
+
+  describe('3. Throwing element & property getters (skip slot 0, evaluate subsequent valid entries)', () => {
+    it('skips throwing element getter at relics[0] and evaluates valid subsequent relics', () => {
+      const relics: RelicInstance[] = [
+        makeRelic('placeholder'),
+        makeRelic('r_echo_1'),
+        makeRelic('r_echo_2'),
+      ];
+      Object.defineProperty(relics, 0, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error('throwing relics[0]');
+        },
+      });
+
+      const pack = makePack([
+        makeRelicDef('r_echo_1', ['echo']),
+        makeRelicDef('r_echo_2', ['echo']),
+      ]);
+
+      expect(() => evaluateRelicSynergies(relics, pack)).not.toThrow();
+      const res = evaluateRelicSynergies(relics, pack);
+      expect(res.counts.echo).toBe(2);
+      expect(res.activeTiers).toEqual([
+        { tag: 'echo', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+      expect(res.bonuses.echoDamageBp).toBe(800);
+      expect(res.bonuses.battleStartChargeParty).toBe(1);
+    });
+
+    it('skips throwing element getter at content.relics[0] and evaluates valid subsequent defs', () => {
+      const defs: RelicDef[] = [
+        makeRelicDef('placeholder', ['breaker']),
+        makeRelicDef('r_brk_1', ['breaker']),
+        makeRelicDef('r_brk_2', ['breaker']),
+      ];
+      Object.defineProperty(defs, 0, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error('throwing content.relics[0]');
+        },
+      });
+
+      const pack = makePack(defs);
+      const relics = [makeRelic('r_brk_1'), makeRelic('r_brk_2')];
+
+      expect(() => evaluateRelicSynergies(relics, pack)).not.toThrow();
+      const res = evaluateRelicSynergies(relics, pack);
+      expect(res.counts.breaker).toBe(2);
+      expect(res.activeTiers).toEqual([
+        { tag: 'breaker', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+      expect(res.bonuses.breakWeaknessEnemyStacks).toBe(1);
+      expect(res.bonuses.offenseBp).toBe(400);
+    });
+
+    it('skips throwing element getter at def.synergyTags[0] and evaluates valid subsequent tags', () => {
+      const makePoisonedTags = (validTag: RelicSynergyTag): string[] => {
+        const tags = ['placeholder', validTag];
+        Object.defineProperty(tags, 0, {
+          configurable: true,
+          enumerable: true,
+          get() {
+            throw new Error('throwing synergyTags[0]');
+          },
+        });
+        return tags;
+      };
+
+      const pack = makePack([
+        makeRelicDef('r_sus_1', makePoisonedTags('sustain')),
+        makeRelicDef('r_sus_2', makePoisonedTags('sustain')),
+      ]);
+      const relics = [makeRelic('r_sus_1'), makeRelic('r_sus_2')];
+
+      expect(() => evaluateRelicSynergies(relics, pack)).not.toThrow();
+      const res = evaluateRelicSynergies(relics, pack);
+      expect(res.counts.sustain).toBe(2);
+      expect(res.activeTiers).toEqual([
+        { tag: 'sustain', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+      expect(res.bonuses.floorHealDeltaBp).toBe(800);
+      expect(res.bonuses.onHitHealBp).toBe(200);
+    });
+
+    it('skips entries with throwing def.id, def.synergyTags, relic.active, or relic.id property getters', () => {
+      const throwingDefId = {
+        get id() {
+          throw new Error('throwing def.id');
+        },
+        synergyTags: ['burst'],
+      };
+      const throwingDefTags = {
+        ...makeRelicDef('r_throw_tags', []),
+        get synergyTags() {
+          throw new Error('throwing def.synergyTags');
+        },
+      };
+      const pack = makePack([
+        throwingDefId,
+        throwingDefTags,
+        makeRelicDef('r_burst_1', ['burst']),
+        makeRelicDef('r_burst_2', ['burst']),
+      ]);
+
+      const throwingRelicActive = {
+        id: 'r_burst_1',
+        get active() {
+          throw new Error('throwing relic.active');
+        },
+      };
+      const throwingRelicId = {
+        active: true,
+        get id() {
+          throw new Error('throwing relic.id');
+        },
+      };
+
+      const relics = [
+        throwingRelicActive,
+        throwingRelicId,
+        makeRelic('r_throw_tags'),
+        makeRelic('r_burst_1'),
+        makeRelic('r_burst_2'),
+      ] as unknown as readonly RelicInstance[];
+
+      expect(() => evaluateRelicSynergies(relics, pack)).not.toThrow();
+      const res = evaluateRelicSynergies(relics, pack);
+      expect(res.counts.burst).toBe(2);
+      expect(res.activeTiers).toEqual([
+        { tag: 'burst', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+      expect(res.bonuses.offenseBp).toBe(700);
+      expect(res.bonuses.battleStartChargeParty).toBe(1);
+    });
+
+    it('reads content.relics, def.id, def.synergyTags, relic.active, and relic.id at most once (TOCTOU-safe)', () => {
+      let contentRelicsReads = 0;
+      let defIdReads = 0;
+      let defTagsReads = 0;
+      let relicActiveReads = 0;
+      let relicIdReads = 0;
+
+      const def1 = {
+        get id() {
+          defIdReads += 1;
+          return 'r_once_1';
+        },
+        get synergyTags() {
+          defTagsReads += 1;
+          return ['corrode'];
+        },
+      };
+      const def2 = makeRelicDef('r_once_2', ['corrode']);
+      const defsArr = [def1, def2];
+      const pack = {
+        ...CONTENT_PACK,
+        get relics() {
+          contentRelicsReads += 1;
+          return defsArr;
+        },
+      } as unknown as ContentPack;
+
+      const relic1 = {
+        get active() {
+          relicActiveReads += 1;
+          return true;
+        },
+        get id() {
+          relicIdReads += 1;
+          return 'r_once_1';
+        },
+      } as unknown as RelicInstance;
+
+      const res = evaluateRelicSynergies([relic1, makeRelic('r_once_2')], pack);
+      expect(res.counts.corrode).toBe(2);
+      expect(contentRelicsReads).toBe(1);
+      expect(defIdReads).toBe(1);
+      expect(defTagsReads).toBe(1);
+      expect(relicActiveReads).toBe(1);
+      expect(relicIdReads).toBe(1);
+    });
+  });
+
+  describe('4. 20M sparse array DoS / bounded scan protection', () => {
+    const HUGE_LEN = 20_000_000;
+
+    it('handles 20M sparse relics array in < 50ms while evaluating valid early entries and never reading past cap', () => {
+      const pack = makePack([
+        makeRelicDef('r_sp_1', ['corrode']),
+        makeRelicDef('r_sp_2', ['corrode']),
+      ]);
+
+      // 1. Real 20M sparse Array
+      const sparseRelics = new Array<RelicInstance>(HUGE_LEN);
+      sparseRelics[0] = makeRelic('r_sp_1');
+      sparseRelics[5] = makeRelic('r_sp_2');
+
+      const t0 = performance.now();
+      const res = evaluateRelicSynergies(sparseRelics, pack);
+      const elapsedMs = performance.now() - t0;
+
+      expect(elapsedMs).toBeLessThan(50);
+      expect(res.counts.corrode).toBe(2);
+      expect(res.activeTiers).toEqual([
+        { tag: 'corrode', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // 2. Guarded Proxy 20M sparse array that throws if iterator or index >= 512 is touched
+      const guarded = makeGuardedHugeSparseArray<RelicInstance>(
+        HUGE_LEN,
+        [
+          [0, makeRelic('r_sp_1')],
+          [12, makeRelic('r_sp_2')],
+        ],
+        511,
+      );
+      const resGuarded = evaluateRelicSynergies(guarded.arr, pack);
+      expect(resGuarded.counts.corrode).toBe(2);
+      expect(resGuarded.activeTiers).toEqual([
+        { tag: 'corrode', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+      // hasOwnProperty skips holes so element getter is only invoked on populated indices
+      expect(guarded.getReadCount()).toBe(2);
+    });
+
+    it('handles 20M sparse content.relics array in < 50ms while evaluating valid early defs and never reading past cap', () => {
+      const relics = [makeRelic('r_cd_1'), makeRelic('r_cd_2')];
+
+      // 1. Real 20M sparse Array
+      const sparseDefs = new Array<RelicDef>(HUGE_LEN);
+      sparseDefs[0] = makeRelicDef('r_cd_1', ['ember']);
+      sparseDefs[10] = makeRelicDef('r_cd_2', ['ember']);
+
+      const t0 = performance.now();
+      const res = evaluateRelicSynergies(relics, makePack(sparseDefs));
+      const elapsedMs = performance.now() - t0;
+
+      expect(elapsedMs).toBeLessThan(50);
+      expect(res.counts.ember).toBe(2);
+      expect(res.activeTiers).toEqual([
+        { tag: 'ember', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // 2. Guarded Proxy 20M sparse array that throws if iterator or index >= 2048 is touched
+      const guarded = makeGuardedHugeSparseArray<RelicDef>(
+        HUGE_LEN,
+        [
+          [0, makeRelicDef('r_cd_1', ['ember'])],
+          [100, makeRelicDef('r_cd_2', ['ember'])],
+        ],
+        2047,
+      );
+      const resGuarded = evaluateRelicSynergies(relics, makePack(guarded.arr));
+      expect(resGuarded.counts.ember).toBe(2);
+      expect(resGuarded.activeTiers).toEqual([
+        { tag: 'ember', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+      expect(guarded.getReadCount()).toBe(2);
+    });
+
+    it('handles 20M sparse def.synergyTags array in < 50ms while evaluating valid early tags and never reading past cap', () => {
+      // 1. Real 20M sparse Array
+      const sparseTags1 = new Array<string>(HUGE_LEN);
+      sparseTags1[0] = 'echo';
+      sparseTags1[3] = 'burst';
+      const sparseTags2 = new Array<string>(HUGE_LEN);
+      sparseTags2[2] = 'echo';
+      sparseTags2[7] = 'burst';
+
+      const pack = makePack([
+        makeRelicDef('r_st_1', sparseTags1),
+        makeRelicDef('r_st_2', sparseTags2),
+      ]);
+      const relics = [makeRelic('r_st_1'), makeRelic('r_st_2')];
+
+      const t0 = performance.now();
+      const res = evaluateRelicSynergies(relics, pack);
+      const elapsedMs = performance.now() - t0;
+
+      expect(elapsedMs).toBeLessThan(50);
+      expect(res.counts.echo).toBe(2);
+      expect(res.counts.burst).toBe(2);
+      expect(res.activeTiers).toEqual([
+        { tag: 'echo', count: 2, activeTier: 1, nextThreshold: 3 },
+        { tag: 'burst', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // 2. Guarded Proxy 20M sparse array that throws if iterator or index >= 32 is touched
+      const guardedTags1 = makeGuardedHugeSparseArray<string>(HUGE_LEN, [[1, 'seal']], 31);
+      const guardedTags2 = makeGuardedHugeSparseArray<string>(HUGE_LEN, [[5, 'seal']], 31);
+      const packGuarded = makePack([
+        makeRelicDef('r_gt_1', guardedTags1.arr),
+        makeRelicDef('r_gt_2', guardedTags2.arr),
+      ]);
+      const resGuarded = evaluateRelicSynergies(
+        [makeRelic('r_gt_1'), makeRelic('r_gt_2')],
+        packGuarded,
+      );
+      expect(resGuarded.counts.seal).toBe(2);
+      expect(resGuarded.activeTiers).toEqual([
+        { tag: 'seal', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+      expect(guardedTags1.getReadCount()).toBe(1);
+      expect(guardedTags2.getReadCount()).toBe(1);
+
+      // 3. Sparse holes must NOT read inherited prototype getters (hasOwnProperty check)
+      const protoWithTrap = Object.create(Array.prototype) as unknown[];
+      let protoIndex0Triggered = false;
+      Object.defineProperty(protoWithTrap, 0, {
+        configurable: true,
+        get() {
+          protoIndex0Triggered = true;
+          throw new Error('inherited prototype hole getter should never be invoked');
+        },
+      });
+      const sparseWithProtoTrap: RelicInstance[] = [];
+      sparseWithProtoTrap.length = 4;
+      sparseWithProtoTrap[1] = makeRelic('r_st_1');
+      sparseWithProtoTrap[2] = makeRelic('r_st_2');
+      Object.setPrototypeOf(sparseWithProtoTrap, protoWithTrap);
+
+      const resProtoSafe = evaluateRelicSynergies(sparseWithProtoTrap, pack);
+      expect(protoIndex0Triggered).toBe(false);
+      expect(resProtoSafe.counts.echo).toBe(2);
+      expect(resProtoSafe.counts.burst).toBe(2);
+    });
+  });
+
+  describe('5. Semantics preservation, real CONTENT_PACK parity (Tier 1 & Tier 2), and sim API lock', () => {
+    it('preserves FIRST-wins defsById, seenRelicIds deduplication, seenTagsOnRelic deduplication, and null-prototype objects', () => {
+      // FIRST-wins: first valid def for 'r_dup' has ['corrode'], second has ['ember'].
+      // An earlier throwing-id entry must not block 'r_dup'.
+      const throwingFirst = {
+        get id() {
+          throw new Error('bad id');
+        },
+        synergyTags: ['burst'],
+      };
+      const nullProtoDef = Object.assign(Object.create(null) as Record<string, unknown>, {
+        id: 'r_dup',
+        synergyTags: ['corrode', 'corrode', 'unknown_tag'],
+      });
+      const secondSameIdDef = makeRelicDef('r_dup', ['ember']);
+      const secondRelicDef = makeRelicDef('r_second', ['corrode']);
+
+      const pack = makePack([throwingFirst, nullProtoDef, secondSameIdDef, secondRelicDef]);
+
+      const nullProtoRelic = Object.assign(Object.create(null) as Record<string, unknown>, {
+        id: 'r_dup',
+        active: true,
+      }) as unknown as RelicInstance;
+
+      const res = evaluateRelicSynergies(
+        [
+          makeRelic('r_dup', false), // inactive ignored
+          nullProtoRelic, // counts once for 'r_dup' -> 'corrode' (FIRST-wins, NOT 'ember')
+          makeRelic('r_dup', true), // duplicate active ignored
+          makeRelic('r_second', true),
+        ],
+        pack,
+      );
+
+      expect(res.counts.corrode).toBe(2);
+      expect(res.counts.ember).toBe(0);
+      expect(res.counts.burst).toBe(0);
+      expect(res.activeTiers).toEqual([
+        { tag: 'corrode', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+      expect(res.bonuses).toEqual({
+        ...EMPTY_RELIC_SYNERGY_BONUSES,
+        detonateOffenseBp: 800,
+      });
+    });
+
+    it('matches exact deterministic Tier 1 & Tier 2 synergy evaluation across all 8 tags on real CONTENT_PACK relics', () => {
+      const ruleByKey = new Map(
+        RELIC_SYNERGY_TIER_RULES.map((rule) => [`${rule.tag}:${String(rule.tier)}`, rule]),
+      );
+
+      for (const tag of RELIC_SYNERGY_TAGS) {
+        // Pick real CONTENT_PACK relics whose ONLY canonical tag is `tag` if available, else verify exact tag count & rule contribution
+        const tagged = CONTENT_PACK.relics.filter((r) => r.synergyTags?.includes(tag));
+        expect(tagged.length).toBeGreaterThanOrEqual(3);
+
+        // 0 relics
+        expect(evaluateRelicSynergies([], CONTENT_PACK)).toBe(EMPTY_RELIC_SYNERGY_EVALUATION);
+
+        // 1 relic -> count >= 1 for tag, no tier for this tag
+        const res1 = evaluateRelicSynergies([makeRelic(tagged[0]!.id)], CONTENT_PACK);
+        expect(res1.counts[tag]).toBe(1);
+        expect(res1.activeTiers).toEqual([]);
+        expect(res1.bonuses).toBe(EMPTY_RELIC_SYNERGY_BONUSES);
+
+        // 2 relics -> Tier 1 active for `tag`
+        const res2 = evaluateRelicSynergies(
+          [makeRelic(tagged[0]!.id), makeRelic(tagged[1]!.id)],
+          CONTENT_PACK,
+        );
+        expect(res2.counts[tag]).toBe(2);
+        const tier1Entry = res2.activeTiers.find((t) => t.tag === tag);
+        expect(tier1Entry).toEqual({ tag, count: 2, activeTier: 1, nextThreshold: 3 });
+
+        // 3 relics -> Tier 2 active for `tag`
+        const res3 = evaluateRelicSynergies(
+          [makeRelic(tagged[0]!.id), makeRelic(tagged[1]!.id), makeRelic(tagged[2]!.id)],
+          CONTENT_PACK,
+        );
+        expect(res3.counts[tag]).toBe(3);
+        const tier2Entry = res3.activeTiers.find((t) => t.tag === tag);
+        expect(tier2Entry).toEqual({ tag, count: 3, activeTier: 2, nextThreshold: null });
+
+        // Verify deterministic canonical tag ordering of activeTiers and exact rule sum for res2 & res3
+        for (const res of [res2, res3]) {
+          const orderIndices = res.activeTiers.map((t) => RELIC_SYNERGY_TAGS.indexOf(t.tag));
+          for (let i = 1; i < orderIndices.length; i += 1) {
+            expect(orderIndices[i]!).toBeGreaterThan(orderIndices[i - 1]!);
+          }
+
+          const expectedBonus: Record<string, number> = { ...EMPTY_RELIC_SYNERGY_BONUSES };
+          for (const active of res.activeTiers) {
+            const rule = ruleByKey.get(`${active.tag}:${String(active.activeTier)}`)!;
+            for (const [k, v] of Object.entries(rule.bonus)) {
+              if (typeof v === 'number') {
+                expectedBonus[k] = (expectedBonus[k] ?? 0) + v;
+              }
+            }
+          }
+          expect(res.bonuses).toEqual(expectedBonus);
+        }
+      }
+    });
+
+    it('keeps frozen constants intact and simApi runtime exports strictly [createRun, stateHash, step]', () => {
+      expect(Object.isFrozen(RELIC_SYNERGY_TAGS)).toBe(true);
+      expect(Object.isFrozen(RELIC_SYNERGY_TIER_RULES)).toBe(true);
+      expect(Object.isFrozen(EMPTY_RELIC_SYNERGY_COUNTS)).toBe(true);
+      expect(Object.isFrozen(EMPTY_RELIC_SYNERGY_BONUSES)).toBe(true);
+      expect(Object.isFrozen(EMPTY_RELIC_SYNERGY_EVALUATION)).toBe(true);
+      expect(Object.keys(simApi).sort()).toEqual(['createRun', 'stateHash', 'step']);
+    });
+  });
+});
