@@ -5767,7 +5767,8 @@ export function resolveExploreOnboardingHint(
         }
         const memberEl = coachCache.getUnitElement(m);
         return (
-          memberEl === undefined || findCounteringLivingEnemyElement(state.battle, memberEl) === null
+          memberEl === undefined ||
+          findCounteringLivingEnemyElement(state.battle, memberEl, coachCache) === null
         );
       });
       const firstLivingBenchIdx = members.findIndex(

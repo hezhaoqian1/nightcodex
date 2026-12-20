@@ -1131,6 +1131,84 @@ describe('R147 [AUD-11R-3] Boss & onboarding coach hardening (single-read relic.
       counteringEl = findCounteringLivingEnemyElement(battleWithHostileFoe, 'fire');
     }).not.toThrow();
     expect(counteringEl).toBe('water');
+
+    // 4. [R2-F1] Non-boss resolveExploreOnboardingHint activeFainted path passes coachCache into
+    // findCounteringLivingEnemyElement so foe.element is read strictly once across bench loop + weakness lookup
+    const faintedLead = makeUnit(baseBattle.party.members[0]!, {
+      uid: 'r147_r2f1_fainted_lead',
+      element: 'fire',
+      row: 'front',
+      hp: 0,
+      maxHp: 120,
+      skillIds: [NEUTRAL_FRONT_STRIKE.id],
+    });
+    const benchNoWeak = makeUnit(baseBattle.party.members[1]!, {
+      uid: 'r147_r2f1_bench_no_weak',
+      element: 'fire',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      skillIds: [NEUTRAL_FRONT_STRIKE.id],
+    });
+    const benchWithWeak = makeUnit(baseBattle.party.members[2]!, {
+      uid: 'r147_r2f1_bench_weak',
+      element: 'fire',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      skillIds: ['basic_strike', 'probe_weakness'],
+    });
+    const r2f1Warm = buildNonBossTurn1State({
+      lead: faintedLead,
+      bench: [benchNoWeak, benchWithWeak],
+    });
+    const r2f1WaterFoeBase = makeUnit(r2f1Warm.battle!.enemies[0]!, {
+      uid: 'r147_r2f1_water_foe',
+      speciesId: 'corrode_moss',
+      element: 'water',
+      row: 'front',
+      hp: 140,
+      maxHp: 140,
+      weakness: 0,
+      statuses: [],
+    });
+    const r2f1CleanState: RunState = {
+      ...r2f1Warm,
+      battle: {
+        ...r2f1Warm.battle!,
+        enemies: [r2f1WaterFoeBase],
+        pactTargetUid: r2f1WaterFoeBase.uid,
+      },
+    };
+    const r2f1Vm = projectRunStateToViewModel(r2f1CleanState, { content: TEST_PACK });
+    let foeElementReads = 0;
+    const r2f1WaterFoeSpy: CreatureInstance = { ...r2f1WaterFoeBase };
+    Object.defineProperty(r2f1WaterFoeSpy, 'element', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        foeElementReads += 1;
+        if (foeElementReads === 1) {
+          return 'water';
+        }
+        throw new Error('nonboss-foe-element-read-twice');
+      },
+    });
+    const r2f1SpyState: RunState = {
+      ...r2f1CleanState,
+      battle: {
+        ...r2f1CleanState.battle!,
+        enemies: [r2f1WaterFoeSpy],
+      },
+    };
+    let r2f1Hint: ReturnType<typeof resolveExploreOnboardingHint> = null;
+    expect(() => {
+      r2f1Hint = resolveExploreOnboardingHint(r2f1SpyState, r2f1Vm, 0, false, TEST_PACK);
+    }).not.toThrow();
+    expect(foeElementReads).toBe(1);
+    expect((r2f1Hint as ReturnType<typeof resolveExploreOnboardingHint>)?.text).toContain(
+      '遭水行克制',
+    );
   });
 
   it('[F2] fails closed (never falls back to DEFAULT_FALLBACK_SKILL_IDS) when unit.skillIds getter throws', () => {
