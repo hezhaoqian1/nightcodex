@@ -8718,7 +8718,16 @@ export class ExploreScene extends Phaser.Scene {
               hasPendingReward ||
               (typeof this.shrineOfferModal?.isOpen === 'function' &&
                 this.shrineOfferModal.isOpen() === true);
-            if ((prevPhase === 'battle' && nextPhase !== 'battle') || openedRewardModal) {
+            const hasBossPhaseTransition =
+              prevPhase === 'battle' &&
+              nextPhase === 'battle' &&
+              this.isLiveRafLoopRunning() &&
+              this.hasDeferredBossPhaseTransitionEvent(postFlushState);
+            if (
+              (prevPhase === 'battle' && nextPhase !== 'battle') ||
+              openedRewardModal ||
+              hasBossPhaseTransition
+            ) {
               splitDeferredBattleExitRedraw = true;
             }
             this.dispatchQueuedPostBattleExitMove(queuedExitMoveDir);
@@ -13341,6 +13350,49 @@ export class ExploreScene extends Phaser.Scene {
     return loop?.running === true;
   }
 
+  private hasDeferredBossPhaseTransitionEvent(state: RunState | null | undefined): boolean {
+    if (state == null) {
+      return false;
+    }
+    let events: unknown;
+    let rawLen: number;
+    try {
+      events = state.lastEvents;
+      if (!Array.isArray(events)) {
+        return false;
+      }
+      rawLen = events.length;
+    } catch {
+      return false;
+    }
+    const scanLen =
+      typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+        ? Math.min(Math.floor(rawLen), 64)
+        : 0;
+    for (let i = 0; i < scanLen; i += 1) {
+      try {
+        if (!Object.prototype.hasOwnProperty.call(events, i)) {
+          continue;
+        }
+        const ev = (events as readonly unknown[])[i] as { readonly type?: unknown } | null | undefined;
+        if (ev == null || typeof ev !== 'object') {
+          continue;
+        }
+        const evType = ev.type;
+        if (
+          evType === 'boss_phase_changed' ||
+          evType === 'boss_summoned' ||
+          evType === 'boss_element_shifted'
+        ) {
+          return true;
+        }
+      } catch {
+        continue;
+      }
+    }
+    return false;
+  }
+
   private shouldSliceBootPrewarm(): boolean {
     if (this.isLiveRafLoopRunning()) {
       return true;
@@ -13406,6 +13458,12 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       } else {
+        const deferMidBattleBossPhaseSave =
+          this.sceneCreated === true &&
+          this.isLiveRafLoopRunning() &&
+          prevState.phase === 'battle' &&
+          nextState.phase === 'battle' &&
+          nextState.floor === prevState.floor;
         const isCriticalRunTransition =
           nextState.phase !== prevState.phase ||
           nextState.floor !== prevState.floor ||
@@ -13437,7 +13495,7 @@ export class ExploreScene extends Phaser.Scene {
                   ev.type === 'pact_resolved' ||
                   ev.type === 'boss_defeated' ||
                   ev.type === 'unit_fainted' ||
-                  ev.type === 'boss_phase_changed'),
+                  (!deferMidBattleBossPhaseSave && ev.type === 'boss_phase_changed')),
             ));
         if (isCriticalRunTransition) {
           this.cancelPendingRunSave();
