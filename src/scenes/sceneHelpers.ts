@@ -748,8 +748,20 @@ const STATUS_DISPLAY_LABELS: Readonly<Record<string, string>> = {
   ember: '薪火',
   weakness: '虚弱',
 };
-const SKILL_LOOKUP_CACHE = new WeakMap<readonly SkillDef[], ReadonlyMap<string, SkillDef>>();
-const RELIC_LOOKUP_CACHE = new WeakMap<readonly RelicDef[], ReadonlyMap<string, RelicDef>>();
+interface IdLookupCacheMeta<T> {
+  readonly arrRef: readonly T[];
+  readonly len: number;
+  readonly hasOwn: readonly boolean[];
+  readonly items: readonly unknown[];
+  readonly ids: readonly unknown[];
+}
+
+const SKILL_LOOKUP_CACHE = new WeakMap<ContentPack, ReadonlyMap<string, SkillDef>>();
+const SKILL_LOOKUP_META_CACHE = new WeakMap<ContentPack, IdLookupCacheMeta<SkillDef>>();
+const SKILL_FROZEN_ARR_CACHE = new WeakMap<readonly SkillDef[], ReadonlyMap<string, SkillDef>>();
+const RELIC_LOOKUP_CACHE = new WeakMap<ContentPack, ReadonlyMap<string, RelicDef>>();
+const RELIC_LOOKUP_META_CACHE = new WeakMap<ContentPack, IdLookupCacheMeta<RelicDef>>();
+const RELIC_FROZEN_ARR_CACHE = new WeakMap<readonly RelicDef[], ReadonlyMap<string, RelicDef>>();
 
 function skillDefAppliesWeakness(skill: SkillDef | undefined): boolean {
   if (!skill) {
@@ -827,9 +839,12 @@ function skillDefStripsShield(skill: SkillDef | undefined): boolean {
 const MAX_COACH_CONTENT_LOOKUP_SCAN = 512;
 let lastFrozenLookupHadCorruptEntry = false;
 
-function buildFrozenIdLookup<T extends { readonly id: string }>(
+function buildCachedIdLookup<T extends { readonly id: string }>(
+  content: ContentPack,
   rawArr: unknown,
-  cache: WeakMap<readonly T[], ReadonlyMap<string, T>>,
+  packCache: WeakMap<ContentPack, ReadonlyMap<string, T>>,
+  metaCache: WeakMap<ContentPack, IdLookupCacheMeta<T>>,
+  frozenArrCache: WeakMap<readonly T[], ReadonlyMap<string, T>>,
   keepFirst: boolean,
 ): ReadonlyMap<string, T> | null {
   lastFrozenLookupHadCorruptEntry = false;
@@ -842,8 +857,8 @@ function buildFrozenIdLookup<T extends { readonly id: string }>(
     return null;
   }
   const typedArr = rawArr as readonly T[];
-  const cached = cache.get(typedArr);
-  if (cached !== undefined) {
+  const cachedFrozen = frozenArrCache.get(typedArr);
+  if (cachedFrozen !== undefined) {
     let cacheValid = true;
     try {
       const len = typedArr.length;
@@ -857,9 +872,54 @@ function buildFrozenIdLookup<T extends { readonly id: string }>(
       cacheValid = false;
     }
     if (cacheValid) {
-      return cached;
+      return cachedFrozen;
     }
-    cache.delete(typedArr);
+    frozenArrCache.delete(typedArr);
+    packCache.delete(content);
+    metaCache.delete(content);
+  }
+  const cachedMeta = metaCache.get(content);
+  const cachedPackMap = cachedMeta !== undefined ? packCache.get(content) : undefined;
+  if (cachedMeta !== undefined && cachedPackMap !== undefined) {
+    if (cachedMeta.arrRef === typedArr) {
+      let sigValid = true;
+      try {
+        const len = typedArr.length;
+        if (len !== cachedMeta.len) {
+          sigValid = false;
+        } else {
+          for (let i = 0; i < len; i += 1) {
+            const hasOwn = Object.prototype.hasOwnProperty.call(typedArr, i);
+            if (hasOwn !== cachedMeta.hasOwn[i]) {
+              sigValid = false;
+              break;
+            }
+            if (!hasOwn) {
+              continue;
+            }
+            const entry: unknown = typedArr[i];
+            if (!Object.is(entry, cachedMeta.items[i])) {
+              sigValid = false;
+              break;
+            }
+            if (entry != null && typeof entry === 'object') {
+              const rawId: unknown = (entry as T).id;
+              if (!Object.is(rawId, cachedMeta.ids[i])) {
+                sigValid = false;
+                break;
+              }
+            }
+          }
+        }
+      } catch {
+        sigValid = false;
+      }
+      if (sigValid) {
+        return cachedPackMap;
+      }
+    }
+    packCache.delete(content);
+    metaCache.delete(content);
   }
   const rawLen = readSafeArrayLen(typedArr);
   if (rawLen === null) {
@@ -867,42 +927,46 @@ function buildFrozenIdLookup<T extends { readonly id: string }>(
     return null;
   }
   const scanLen = Math.min(rawLen, MAX_COACH_CONTENT_LOOKUP_SCAN);
-  let canCache = rawLen <= MAX_COACH_CONTENT_LOOKUP_SCAN;
+  const canCachePack = rawLen <= MAX_COACH_CONTENT_LOOKUP_SCAN;
+  let canCacheFrozen = canCachePack;
   let hadCorruptEntry = false;
-  if (canCache) {
+  if (canCacheFrozen) {
     try {
-      canCache = Object.isFrozen(typedArr);
+      canCacheFrozen = Object.isFrozen(typedArr);
     } catch {
-      canCache = false;
+      canCacheFrozen = false;
     }
   }
+  const metaHasOwn: boolean[] | null = canCachePack && !canCacheFrozen ? new Array(scanLen) : null;
+  const metaItems: unknown[] | null = canCachePack && !canCacheFrozen ? new Array(scanLen) : null;
+  const metaIds: unknown[] | null = canCachePack && !canCacheFrozen ? new Array(scanLen) : null;
   const map = new Map<string, T>();
   for (let i = 0; i < scanLen; i += 1) {
     let entry: unknown;
     let hasEntry = false;
-    if (canCache) {
+    if (canCacheFrozen) {
       let elemDesc: PropertyDescriptor | undefined;
       let gopdFailed = false;
       try {
         elemDesc = Object.getOwnPropertyDescriptor(typedArr, i);
       } catch {
-        canCache = false;
+        canCacheFrozen = false;
         gopdFailed = true;
         elemDesc = undefined;
       }
       if (!gopdFailed) {
         if (elemDesc === undefined) {
-          canCache = false;
+          canCacheFrozen = false;
           continue;
         }
         if ('value' in elemDesc) {
           entry = elemDesc.value;
           hasEntry = true;
           if (elemDesc.writable || elemDesc.configurable) {
-            canCache = false;
+            canCacheFrozen = false;
           }
         } else {
-          canCache = false;
+          canCacheFrozen = false;
         }
       }
     }
@@ -911,63 +975,87 @@ function buildFrozenIdLookup<T extends { readonly id: string }>(
       try {
         ownCheck = Object.prototype.hasOwnProperty.call(typedArr, i) ? 1 : 0;
       } catch {
-        canCache = false;
+        canCacheFrozen = false;
         hadCorruptEntry = true;
         ownCheck = -1;
       }
       if (ownCheck === 0) {
+        if (metaHasOwn !== null) {
+          metaHasOwn[i] = false;
+          metaItems![i] = undefined;
+          metaIds![i] = undefined;
+        }
         continue;
       }
       try {
         entry = typedArr[i];
       } catch {
-        canCache = false;
+        canCacheFrozen = false;
         hadCorruptEntry = true;
         continue;
       }
     }
+    if (metaHasOwn !== null) {
+      metaHasOwn[i] = true;
+      metaItems![i] = entry;
+      metaIds![i] = undefined;
+    }
     if (entry == null || typeof entry !== 'object') {
-      canCache = false;
+      canCacheFrozen = false;
       continue;
     }
     let rawId: unknown;
     let hasRawId = false;
-    if (canCache) {
+    if (canCacheFrozen) {
       try {
         if (!Object.isFrozen(entry)) {
-          canCache = false;
+          canCacheFrozen = false;
         } else {
           const idDesc = Object.getOwnPropertyDescriptor(entry, 'id');
           if (idDesc !== undefined && 'value' in idDesc) {
             rawId = idDesc.value;
             hasRawId = true;
             if (idDesc.writable || idDesc.configurable) {
-              canCache = false;
+              canCacheFrozen = false;
             }
           } else {
-            canCache = false;
+            canCacheFrozen = false;
           }
         }
       } catch {
-        canCache = false;
+        canCacheFrozen = false;
       }
     }
     if (!hasRawId) {
       try {
         rawId = (entry as T).id;
       } catch {
-        canCache = false;
+        canCacheFrozen = false;
         hadCorruptEntry = true;
         continue;
       }
+    }
+    if (metaIds !== null) {
+      metaIds[i] = rawId;
     }
     if (typeof rawId === 'string' && (!keepFirst || (rawId.length > 0 && !map.has(rawId)))) {
       map.set(rawId, entry as T);
     }
   }
   lastFrozenLookupHadCorruptEntry = hadCorruptEntry;
-  if (canCache && !hadCorruptEntry) {
-    cache.set(typedArr, map);
+  if (!hadCorruptEntry) {
+    if (canCacheFrozen) {
+      frozenArrCache.set(typedArr, map);
+    } else if (canCachePack && metaHasOwn !== null && metaItems !== null && metaIds !== null) {
+      packCache.set(content, map);
+      metaCache.set(content, {
+        arrRef: typedArr,
+        len: scanLen,
+        hasOwn: metaHasOwn,
+        items: metaItems,
+        ids: metaIds,
+      });
+    }
   }
   return map;
 }
@@ -982,7 +1070,14 @@ function buildSkillLookup(content?: ContentPack): ReadonlyMap<string, SkillDef> 
   } catch {
     return null;
   }
-  return buildFrozenIdLookup(rawSkills, SKILL_LOOKUP_CACHE, true);
+  return buildCachedIdLookup(
+    content,
+    rawSkills,
+    SKILL_LOOKUP_CACHE,
+    SKILL_LOOKUP_META_CACHE,
+    SKILL_FROZEN_ARR_CACHE,
+    true,
+  );
 }
 
 function readSafeUnitClan(unit: CreatureInstance): CreatureInstance['clan'] | undefined {
@@ -1243,7 +1338,14 @@ function buildRelicLookup(content?: ContentPack): ReadonlyMap<string, RelicDef> 
     lastRelicLookupCorrupt = true;
     return null;
   }
-  const map = buildFrozenIdLookup(rawRelics, RELIC_LOOKUP_CACHE, true);
+  const map = buildCachedIdLookup(
+    content,
+    rawRelics,
+    RELIC_LOOKUP_CACHE,
+    RELIC_LOOKUP_META_CACHE,
+    RELIC_FROZEN_ARR_CACHE,
+    true,
+  );
   if (map === null || lastFrozenLookupHadCorruptEntry) {
     lastRelicLookupCorrupt = true;
   }
@@ -4131,6 +4233,7 @@ export function resolveBossBattleTacticalHint(
     getPreSnapCharge?: () => number | null,
     getPreSnapClan?: () => CreatureInstance['clan'] | undefined,
     getPreSnapElement?: () => ElementId | undefined,
+    knownSkillId?: string,
   ): boolean => {
     if (def.trigger !== 'active') {
       return false;
@@ -4144,7 +4247,7 @@ export function resolveBossBattleTacticalHint(
       const rawActorUid: unknown =
         getPreSnapUid !== undefined ? getPreSnapUid() : actorUnit.uid;
       if (typeof rawActorUid === 'string' && rawActorUid.length > 0) {
-        const rawDefId: unknown = def.id;
+        const rawDefId: unknown = knownSkillId !== undefined ? knownSkillId : def.id;
         if (typeof rawDefId === 'string' && rawDefId.length > 0) {
           const cdKey = `${rawActorUid}:${rawDefId}`;
           if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
@@ -4344,6 +4447,7 @@ export function resolveBossBattleTacticalHint(
             getActorCharge,
             getActorClan,
             getActorElement,
+            sid,
           )
         ) {
           return true;
@@ -9830,7 +9934,7 @@ export function resolveExploreOnboardingHint(
                 }
                 return activeChargeSnap;
               };
-              const isBackSnipeDefCastableNow = (def: SkillDef): boolean => {
+              const isBackSnipeDefCastableNow = (def: SkillDef, skillId: string): boolean => {
                 if (
                   skillCooldowns != null &&
                   typeof skillCooldowns === 'object' &&
@@ -9838,9 +9942,8 @@ export function resolveExploreOnboardingHint(
                 ) {
                   const rawUid = getActiveMemberUid();
                   if (rawUid !== null) {
-                    const rawDefId: unknown = def.id;
-                    if (typeof rawDefId === 'string' && rawDefId.length > 0) {
-                      const cdKey = `${rawUid}:${rawDefId}`;
+                    if (typeof skillId === 'string' && skillId.length > 0) {
+                      const cdKey = `${rawUid}:${skillId}`;
                       if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
                         const rawCd = skillCooldowns[cdKey];
                         if (
@@ -9924,7 +10027,7 @@ export function resolveExploreOnboardingHint(
                   def.target !== 'ally_all' &&
                   def.target !== 'ally_active' &&
                   def.rowTarget === 'back' &&
-                  isBackSnipeDefCastableNow(def)
+                  isBackSnipeDefCastableNow(def, sid)
                 ) {
                   firstTabLocksFront = true;
                   if (slotIdx === 0) {
