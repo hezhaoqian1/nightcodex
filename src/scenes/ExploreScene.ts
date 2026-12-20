@@ -23913,8 +23913,8 @@ export class ExploreScene extends Phaser.Scene {
     ctx.arc(emblemCx, emblemCy, 5, 0, Math.PI * 2);
     ctx.fillStyle = PALETTE.bgAbyss;
     ctx.fill();
-    ctx.strokeStyle = withAlpha(elemColor, 0.72);
-    ctx.lineWidth = 0.9;
+    ctx.strokeStyle = elemColor;
+    ctx.lineWidth = 1.5;
     ctx.stroke();
     if (hasOwnElemColor) {
       drawElementEmblem(ctx, foe.element, emblemCx, emblemCy, 12);
@@ -24183,7 +24183,7 @@ export class ExploreScene extends Phaser.Scene {
         const isAllySlot = slot.side === 'ally';
 
         if (isAllySlot) {
-          traceRoundedRect(ctx, sx - half, sy - half, half * 2, half * 2, 3);
+          traceRoundedRect(ctx, sx - half + 0.5, sy - half + 0.5, half * 2 - 1, half * 2 - 1, 3);
         } else {
           ctx.beginPath();
           ctx.moveTo(sx, sy - half - 1);
@@ -24201,7 +24201,7 @@ export class ExploreScene extends Phaser.Scene {
             : isAllySlot
               ? PALETTE.allyTeal
               : PALETTE.dangerCoral;
-        ctx.lineWidth = slot.isCurrent || slot.isBossUltimateDeferred ? 2 : 1.25;
+        ctx.lineWidth = slot.isCurrent || slot.isBossUltimateDeferred ? 2 : 1.5;
         ctx.stroke();
 
         const railFacing = isAllySlot ? 'right' : 'left';
