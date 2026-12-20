@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CORRODE_TIDE_ABYSS_FILL,
   drawCorrodeTideOverlay,
   drawDungeonTile,
   drawDungeonViewport,
@@ -387,7 +388,7 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
       (o) => o.op === 'stroke' && o.style === withAlpha(PALETTE.jadeBright, 0.48) && o.alpha < 0.9,
     );
     expect(surgeExpSanctuaryStrokes, 'explored sanctuary seal must stay single-pass even during surge').toHaveLength(1);
-    const surgeWashIdx = surgeRec.ops.findIndex((o) => o.op === 'fill' && o.style === withAlpha(FLOOR_THEMES[4].palette.accentMid, 0.2));
+    const surgeWashIdx = surgeRec.ops.findIndex((o) => o.op === 'fill' && o.style === withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58));
     expect(surgeWashIdx).toBeGreaterThan(-1);
     expect(
       surgeRec.ops.slice(surgeWashIdx + 1).some((o) => o.op === 'stroke' && o.style === PALETTE.jadeBright),

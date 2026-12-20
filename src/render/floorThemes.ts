@@ -1653,16 +1653,32 @@ function traceRectPath(
   w: number,
   h: number,
 ): void {
-  if (typeof ctx.rect === 'function') {
+  let hasRect = false;
+  try {
+    hasRect = typeof ctx.rect === 'function';
+  } catch {
+    hasRect = false;
+  }
+  if (hasRect) {
     ctx.rect(x, y, w, h);
     return;
   }
-  if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+  let hasLines = false;
+  let hasClosePath = false;
+  try {
+    hasLines = typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function';
+    if (hasLines) {
+      hasClosePath = typeof ctx.closePath === 'function';
+    }
+  } catch {
+    hasLines = false;
+  }
+  if (hasLines) {
     ctx.moveTo(x, y);
     ctx.lineTo(x + w, y);
     ctx.lineTo(x + w, y + h);
     ctx.lineTo(x, y + h);
-    if (typeof ctx.closePath === 'function') {
+    if (hasClosePath) {
       ctx.closePath();
     } else {
       ctx.lineTo(x, y);
@@ -8218,43 +8234,47 @@ function isValidFloorThemePalette(palette: unknown): palette is FloorThemePalett
   if (palette === null || palette === undefined || typeof palette !== 'object') {
     return false;
   }
-  const p = palette as Partial<FloorThemePalette>;
-  return (
-    typeof p.abyssBg === 'string' &&
-    p.abyssBg.length > 0 &&
-    typeof p.abyssGlint === 'string' &&
-    p.abyssGlint.length > 0 &&
-    typeof p.floorBase === 'string' &&
-    p.floorBase.length > 0 &&
-    typeof p.floorWash === 'string' &&
-    p.floorWash.length > 0 &&
-    typeof p.wallFace === 'string' &&
-    p.wallFace.length > 0 &&
-    typeof p.wallCap === 'string' &&
-    p.wallCap.length > 0 &&
-    typeof p.wallShadowInk === 'string' &&
-    p.wallShadowInk.length > 0 &&
-    typeof p.wallTrimSubtle === 'string' &&
-    p.wallTrimSubtle.length > 0 &&
-    typeof p.wallTrimStrong === 'string' &&
-    p.wallTrimStrong.length > 0 &&
-    typeof p.wallRimColor === 'string' &&
-    p.wallRimColor.length > 0 &&
-    typeof p.accentDark === 'string' &&
-    p.accentDark.length > 0 &&
-    typeof p.accentMid === 'string' &&
-    p.accentMid.length > 0 &&
-    typeof p.accentBright === 'string' &&
-    p.accentBright.length > 0 &&
-    typeof p.crackInk === 'string' &&
-    p.crackInk.length > 0 &&
-    typeof p.lanternCorePrimary === 'string' &&
-    p.lanternCorePrimary.length > 0 &&
-    typeof p.lanternCoreBright === 'string' &&
-    p.lanternCoreBright.length > 0 &&
-    typeof p.lanternCoreMuted === 'string' &&
-    p.lanternCoreMuted.length > 0
-  );
+  try {
+    const p = palette as Partial<FloorThemePalette>;
+    return (
+      typeof p.abyssBg === 'string' &&
+      p.abyssBg.length > 0 &&
+      typeof p.abyssGlint === 'string' &&
+      p.abyssGlint.length > 0 &&
+      typeof p.floorBase === 'string' &&
+      p.floorBase.length > 0 &&
+      typeof p.floorWash === 'string' &&
+      p.floorWash.length > 0 &&
+      typeof p.wallFace === 'string' &&
+      p.wallFace.length > 0 &&
+      typeof p.wallCap === 'string' &&
+      p.wallCap.length > 0 &&
+      typeof p.wallShadowInk === 'string' &&
+      p.wallShadowInk.length > 0 &&
+      typeof p.wallTrimSubtle === 'string' &&
+      p.wallTrimSubtle.length > 0 &&
+      typeof p.wallTrimStrong === 'string' &&
+      p.wallTrimStrong.length > 0 &&
+      typeof p.wallRimColor === 'string' &&
+      p.wallRimColor.length > 0 &&
+      typeof p.accentDark === 'string' &&
+      p.accentDark.length > 0 &&
+      typeof p.accentMid === 'string' &&
+      p.accentMid.length > 0 &&
+      typeof p.accentBright === 'string' &&
+      p.accentBright.length > 0 &&
+      typeof p.crackInk === 'string' &&
+      p.crackInk.length > 0 &&
+      typeof p.lanternCorePrimary === 'string' &&
+      p.lanternCorePrimary.length > 0 &&
+      typeof p.lanternCoreBright === 'string' &&
+      p.lanternCoreBright.length > 0 &&
+      typeof p.lanternCoreMuted === 'string' &&
+      p.lanternCoreMuted.length > 0
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isValidFloorTheme(theme: unknown): theme is FloorThemeSpec {
@@ -8270,41 +8290,53 @@ function isValidFloorTheme(theme: unknown): theme is FloorThemeSpec {
   if (theme === null || theme === undefined || typeof theme !== 'object') {
     return false;
   }
-  const candidate = theme as Partial<FloorThemeSpec>;
-  return typeof candidate.motif === 'string' && isValidFloorThemePalette(candidate.palette);
+  try {
+    const candidate = theme as Partial<FloorThemeSpec>;
+    return typeof candidate.motif === 'string' && isValidFloorThemePalette(candidate.palette);
+  } catch {
+    return false;
+  }
 }
 
 function hasBasicFloorCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
     return false;
   }
-  const c = ctx as Partial<CanvasRenderingContext2D>;
-  return (
-    typeof c.save === 'function' &&
-    typeof c.restore === 'function' &&
-    typeof c.fillRect === 'function' &&
-    typeof c.beginPath === 'function' &&
-    typeof c.moveTo === 'function' &&
-    typeof c.lineTo === 'function' &&
-    typeof c.closePath === 'function' &&
-    typeof c.arc === 'function' &&
-    typeof c.fill === 'function' &&
-    typeof c.stroke === 'function'
-  );
+  try {
+    const c = ctx as Partial<CanvasRenderingContext2D>;
+    return (
+      typeof c.save === 'function' &&
+      typeof c.restore === 'function' &&
+      typeof c.fillRect === 'function' &&
+      typeof c.beginPath === 'function' &&
+      typeof c.moveTo === 'function' &&
+      typeof c.lineTo === 'function' &&
+      typeof c.closePath === 'function' &&
+      typeof c.arc === 'function' &&
+      typeof c.fill === 'function' &&
+      typeof c.stroke === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasBasicWallCapCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
     return false;
   }
-  const c = ctx as Partial<CanvasRenderingContext2D>;
-  return (
-    typeof c.beginPath === 'function' &&
-    typeof c.stroke === 'function' &&
-    typeof c.fill === 'function' &&
-    typeof c.moveTo === 'function' &&
-    typeof c.lineTo === 'function'
-  );
+  try {
+    const c = ctx as Partial<CanvasRenderingContext2D>;
+    return (
+      typeof c.beginPath === 'function' &&
+      typeof c.stroke === 'function' &&
+      typeof c.fill === 'function' &&
+      typeof c.moveTo === 'function' &&
+      typeof c.lineTo === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 const SCRATCH_CUSTOM_FLOOR_PALETTE: { -readonly [K in keyof FloorThemePalette]: string } = {
@@ -10306,16 +10338,20 @@ function hasSpecialRoomInlayCanvasCtx(ctx: unknown): ctx is CanvasRenderingConte
   if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
     return false;
   }
-  const c = ctx as Partial<CanvasRenderingContext2D>;
-  return (
-    typeof c.save === 'function' &&
-    typeof c.restore === 'function' &&
-    typeof c.beginPath === 'function' &&
-    typeof c.moveTo === 'function' &&
-    typeof c.lineTo === 'function' &&
-    typeof c.stroke === 'function' &&
-    typeof c.fillRect === 'function'
-  );
+  try {
+    const c = ctx as Partial<CanvasRenderingContext2D>;
+    return (
+      typeof c.save === 'function' &&
+      typeof c.restore === 'function' &&
+      typeof c.beginPath === 'function' &&
+      typeof c.moveTo === 'function' &&
+      typeof c.lineTo === 'function' &&
+      typeof c.stroke === 'function' &&
+      typeof c.fillRect === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function safeResetInlayLineDash(ctx: CanvasRenderingContext2D): void {

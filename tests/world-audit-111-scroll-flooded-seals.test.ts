@@ -4,6 +4,7 @@ import { TILE_METRICS, VIEWPORT, type FogState, type RoomMarker } from '../src/r
 import { FLOOR_THEMES } from '../src/render/floorThemes';
 import { withAlpha } from '../src/render/palette';
 import {
+  CORRODE_TIDE_ABYSS_FILL,
   disposeTileCaches,
   drawDungeonViewport,
   type CorrodeTideRenderState,
@@ -435,10 +436,10 @@ function findLastTideOverlayOpIndex(ops: readonly RecordedOp[]): number {
   const p4 = FLOOR_THEMES[4].palette;
   const tideStyles = new Set<string>([
     p4.accentBright,
-    p4.accentMid,
+    CORRODE_TIDE_ABYSS_FILL,
     withAlpha(p4.accentBright, 0.5),
     withAlpha(p4.accentBright, 0.82),
-    withAlpha(p4.accentMid, 0.2),
+    withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58),
   ]);
   let last = -1;
   for (const op of ops) {
