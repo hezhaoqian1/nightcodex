@@ -15286,6 +15286,7 @@ function safeTimestamp(now?: () => number): number {
 }
 
 const SET_PROTOTYPE_HAS = Set.prototype.has;
+const SET_PROTOTYPE_SIZE_GET = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
 
 function safeReadOptionProp<T>(
   options: unknown,
@@ -15312,8 +15313,15 @@ function isSafeStringSet(value: unknown): value is ReadonlySet<string> {
     return false;
   }
   try {
-    // Validate genuine [[SetData]] internal slot (cross-realm safe O(1); rejects Proxies, Maps, arrays, duck-typed objects).
+    // Validate genuine [[SetData]] internal slot and intrinsic size without invoking arbitrary prototype getters/methods.
     if (typeof SET_PROTOTYPE_HAS.call(value, '') !== 'boolean') {
+      return false;
+    }
+    if (SET_PROTOTYPE_SIZE_GET === undefined) {
+      return false;
+    }
+    const size = SET_PROTOTYPE_SIZE_GET.call(value);
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
       return false;
     }
     if (
@@ -15322,12 +15330,12 @@ function isSafeStringSet(value: unknown): value is ReadonlySet<string> {
     ) {
       return false;
     }
-    const size = (value as ReadonlySet<string>).size;
-    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
-      return false;
-    }
-    const hasFn = (value as ReadonlySet<string>).has;
-    if (typeof hasFn !== 'function' || typeof hasFn.call(value, '') !== 'boolean') {
+    if (
+      Object.getPrototypeOf(value) !== Set.prototype ||
+      Object.getOwnPropertyDescriptor(Set.prototype, 'has')?.value !== SET_PROTOTYPE_HAS ||
+      Set.prototype.has !== SET_PROTOTYPE_HAS ||
+      Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get !== SET_PROTOTYPE_SIZE_GET
+    ) {
       return false;
     }
     return true;

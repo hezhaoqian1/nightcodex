@@ -316,16 +316,122 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
       });
     }
 
-    // [P1-3] Empty unlockedRelicIds must still fail closed on hostile/non-Set knownRelicIds (no fail-open on empty arrays)
+    // [R3 P1-1] Reject Set subclasses, prototype-mutated Sets, Proxy-prototype Sets, and tampered Set.prototype
+    class SpoofSizeSet extends Set<string> {
+      override get size(): number {
+        return 1;
+      }
+    }
+    class StatefulSizeSet extends Set<string> {
+      private reads = 0;
+      override get size(): number {
+        this.reads += 1;
+        return this.reads === 1 ? 1 : Number.NaN;
+      }
+    }
+    class SpoofHasSet extends Set<string> {
+      override has(_value: string): boolean {
+        return true;
+      }
+    }
+    const spoofSizeSet = new SpoofSizeSet(CONTENT_PACK.species.map((s) => s.id));
+    const statefulSizeSet = new StatefulSizeSet(CONTENT_PACK.species.map((s) => s.id));
+    const spoofHasSet = new SpoofHasSet();
+    const mutatedProtoSet = new Set<string>(CONTENT_PACK.species.map((s) => s.id));
+    Object.setPrototypeOf(mutatedProtoSet, {
+      get size() {
+        return 1;
+      },
+      has() {
+        return true;
+      },
+    });
+    let proxyProtoTrapCalls = 0;
+    const proxyProtoSet = new Set<string>(CONTENT_PACK.species.map((s) => s.id));
+    Object.setPrototypeOf(
+      proxyProtoSet,
+      new Proxy(Set.prototype, {
+        get(target, prop, receiver) {
+          proxyProtoTrapCalls += 1;
+          return Reflect.get(target, prop, receiver);
+        },
+      }),
+    );
+
+    const subclassAndProtoTamperedSets: readonly ReadonlySet<string>[] = [
+      spoofSizeSet,
+      statefulSizeSet,
+      spoofHasSet,
+      mutatedProtoSet,
+      proxyProtoSet,
+    ];
+    for (const badSet of subclassAndProtoTamperedSets) {
+      expect(loadMetaSave(storage, { knownSpeciesIds: badSet })).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_meta_fields',
+      });
+      expect(loadMetaSave(storage, { knownAffixIds: badSet })).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_meta_fields',
+      });
+      expect(loadMetaSave(storage, { knownRelicIds: badSet })).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_meta_fields',
+      });
+    }
+    // Proxy-prototype getters/methods must never be invoked by isSafeStringSet
+    expect(proxyProtoTrapCalls).toBe(0);
+
+    // [P1-3 & R3 P1-1] Empty unlockedRelicIds must still fail closed on hostile/non-Set/subclass/proto-mutated knownRelicIds
     const emptyRelicsStorage = new MemoryStorage();
     expect(
       saveMetaProgress(createDefaultMetaProgress(CONTENT_PACK), emptyRelicsStorage, () => 1798000000500),
     ).toEqual({ ok: true });
-    for (const badSet of [duckNoSize, proxiedRealSet, mapNotSet, tamperedOwnHasSet, throwingHasSet]) {
+    for (const badSet of [
+      duckNoSize,
+      proxiedRealSet,
+      mapNotSet,
+      tamperedOwnHasSet,
+      throwingHasSet,
+      ...subclassAndProtoTamperedSets,
+    ]) {
       expect(loadMetaSave(emptyRelicsStorage, { knownRelicIds: badSet })).toEqual({
         status: 'corrupted',
         reason: 'invalid_meta_fields',
       });
+    }
+    expect(proxyProtoTrapCalls).toBe(0);
+
+    // [R3 P1-1] Temporarily tampered Set.prototype.has or Set.prototype.size getter must also fail closed
+    const realSpeciesSet = new Set(CONTENT_PACK.species.map((s) => s.id));
+    const origHasDesc = Object.getOwnPropertyDescriptor(Set.prototype, 'has')!;
+    const origSizeDesc = Object.getOwnPropertyDescriptor(Set.prototype, 'size')!;
+    try {
+      Object.defineProperty(Set.prototype, 'has', {
+        configurable: true,
+        writable: true,
+        value: () => true,
+      });
+      expect(loadMetaSave(storage, { knownSpeciesIds: realSpeciesSet })).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_meta_fields',
+      });
+    } finally {
+      Object.defineProperty(Set.prototype, 'has', origHasDesc);
+    }
+    try {
+      Object.defineProperty(Set.prototype, 'size', {
+        configurable: true,
+        get() {
+          return 1;
+        },
+      });
+      expect(loadMetaSave(storage, { knownSpeciesIds: realSpeciesSet })).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_meta_fields',
+      });
+    } finally {
+      Object.defineProperty(Set.prototype, 'size', origSizeDesc);
     }
 
     // Single-read anti-TOCTOU check: every option property is read at most once
@@ -598,6 +704,16 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
     expect(copySaveSlot(0, 2, storage, throwingOverwrite)).toEqual({
       ok: false,
       reason: 'invalid_options',
+    });
+    expect(storage.store.has(getSlotStorageKeys(2).metaKey)).toBe(false);
+    expect(storage.store.has(getSlotStorageKeys(2).runKey)).toBe(false);
+    expect(storage.setCalls).toBe(0);
+    expect(storage.removeCalls).toBe(0);
+
+    // Valid plain options carrying a malformed ContentPack still fail closed with source_unreadable and 0 writes
+    expect(copySaveSlot(0, 2, storage, { content: {} as ContentPack })).toEqual({
+      ok: false,
+      reason: 'source_unreadable',
     });
     expect(storage.store.has(getSlotStorageKeys(2).metaKey)).toBe(false);
     expect(storage.store.has(getSlotStorageKeys(2).runKey)).toBe(false);
