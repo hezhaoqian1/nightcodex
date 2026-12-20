@@ -15285,6 +15285,8 @@ function safeTimestamp(now?: () => number): number {
   }
 }
 
+const SET_PROTOTYPE_HAS = Set.prototype.has;
+
 function safeReadOptionProp<T>(
   options: unknown,
   key: string,
@@ -15292,7 +15294,13 @@ function safeReadOptionProp<T>(
   if (options === undefined || options === null) {
     return { ok: true, value: undefined };
   }
+  if (typeof options !== 'object') {
+    return { ok: false };
+  }
   try {
+    if (Array.isArray(options)) {
+      return { ok: false };
+    }
     return { ok: true, value: (options as Record<string, unknown>)[key] as T | undefined };
   } catch {
     return { ok: false };
@@ -15304,7 +15312,25 @@ function isSafeStringSet(value: unknown): value is ReadonlySet<string> {
     return false;
   }
   try {
-    return typeof (value as ReadonlySet<string>).has === 'function';
+    // Validate genuine [[SetData]] internal slot (cross-realm safe O(1); rejects Proxies, Maps, arrays, duck-typed objects).
+    if (typeof SET_PROTOTYPE_HAS.call(value, '') !== 'boolean') {
+      return false;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(value, 'has') ||
+      Object.prototype.hasOwnProperty.call(value, 'size')
+    ) {
+      return false;
+    }
+    const size = (value as ReadonlySet<string>).size;
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
+      return false;
+    }
+    const hasFn = (value as ReadonlySet<string>).has;
+    if (typeof hasFn !== 'function' || typeof hasFn.call(value, '') !== 'boolean') {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -15312,7 +15338,7 @@ function isSafeStringSet(value: unknown): value is ReadonlySet<string> {
 
 function safeStringSetHas(set: ReadonlySet<string>, value: string): boolean {
   try {
-    return set.has(value) === true;
+    return SET_PROTOTYPE_HAS.call(set, value) === true;
   } catch {
     return false;
   }
@@ -16622,6 +16648,16 @@ export function loadRunSave(
   if (rawRes.value === null) {
     return { status: 'empty', reason: 'not_found' };
   }
+
+  const contentRead = safeReadOptionProp<ContentPack>(options, 'content');
+  if (!contentRead.ok) {
+    return { status: 'corrupted', reason: 'invalid_run_fields' };
+  }
+  const lookups = resolveContentLookupContext(contentRead.value);
+  if (lookups === null) {
+    return { status: 'corrupted', reason: 'invalid_run_fields' };
+  }
+
   if (rawRes.value.length > MAX_RUN_SAVE_CHARS) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'corrupted', reason: 'oversized_payload' };
@@ -16654,15 +16690,6 @@ export function loadRunSave(
 
   if (containsUnsafeOwnKey(parsed)) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
-    return { status: 'corrupted', reason: 'invalid_run_fields' };
-  }
-
-  const contentRead = safeReadOptionProp<ContentPack>(options, 'content');
-  if (!contentRead.ok) {
-    return { status: 'corrupted', reason: 'invalid_run_fields' };
-  }
-  const lookups = resolveContentLookupContext(contentRead.value);
-  if (lookups === null) {
     return { status: 'corrupted', reason: 'invalid_run_fields' };
   }
 

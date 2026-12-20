@@ -266,8 +266,21 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
       });
     }
 
-    // Revoked Proxy / throwing `.has` passed as known*Ids set
+    // [P1-3] Reject non-Set / proxied / tampered sets even when arrays like unlockedRelicIds are empty
     const revokedSet = makeRevokedProxy<ReadonlySet<string>>(new Set());
+    const proxiedRealSet = new Proxy(new Set(CONTENT_PACK.species.map((s) => s.id)), {});
+    const duckNoSize = { has: () => true } as unknown as ReadonlySet<string>;
+    const duckWithSize = { size: 1, has: () => true } as unknown as ReadonlySet<string>;
+    const mapNotSet = new Map<string, boolean>() as unknown as ReadonlySet<string>;
+    const protoOnlySet = Object.create(Set.prototype) as ReadonlySet<string>;
+    const tamperedOwnHasSet = new Set<string>(CONTENT_PACK.relics.map((r) => r.id));
+    Object.defineProperty(tamperedOwnHasSet, 'has', {
+      value: () => {
+        throw new Error('hostile_own_set_has');
+      },
+    });
+    const tamperedOwnSizeSet = new Set<string>(CONTENT_PACK.species.map((s) => s.id));
+    Object.defineProperty(tamperedOwnSizeSet, 'size', { value: Number.NaN });
     const throwingHasSet = {
       get size() {
         return 1;
@@ -276,7 +289,19 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
         throw new Error('hostile_set_has');
       },
     } as unknown as ReadonlySet<string>;
-    for (const badSet of [revokedSet, throwingHasSet]) {
+    const badSets: readonly ReadonlySet<string>[] = [
+      revokedSet,
+      proxiedRealSet,
+      duckNoSize,
+      duckWithSize,
+      mapNotSet,
+      [] as unknown as ReadonlySet<string>,
+      protoOnlySet,
+      tamperedOwnHasSet,
+      tamperedOwnSizeSet,
+      throwingHasSet,
+    ];
+    for (const badSet of badSets) {
       expect(loadMetaSave(storage, { knownSpeciesIds: badSet })).toEqual({
         status: 'corrupted',
         reason: 'invalid_meta_fields',
@@ -286,6 +311,18 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
         reason: 'invalid_meta_fields',
       });
       expect(loadMetaSave(storage, { knownRelicIds: badSet })).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_meta_fields',
+      });
+    }
+
+    // [P1-3] Empty unlockedRelicIds must still fail closed on hostile/non-Set knownRelicIds (no fail-open on empty arrays)
+    const emptyRelicsStorage = new MemoryStorage();
+    expect(
+      saveMetaProgress(createDefaultMetaProgress(CONTENT_PACK), emptyRelicsStorage, () => 1798000000500),
+    ).toEqual({ ok: true });
+    for (const badSet of [duckNoSize, proxiedRealSet, mapNotSet, tamperedOwnHasSet, throwingHasSet]) {
+      expect(loadMetaSave(emptyRelicsStorage, { knownRelicIds: badSet })).toEqual({
         status: 'corrupted',
         reason: 'invalid_meta_fields',
       });
@@ -359,6 +396,30 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
       status: 'empty',
       reason: 'not_found',
     });
+
+    // [P2-2] Hostile options must NOT delete future-version, corrupt JSON, non-object, unsafe-key, or oversized run saves
+    const nonDeletableRawPayloads: readonly string[] = [
+      JSON.stringify({ schemaVersion: 99, savedAt: 1, stateHash: 'abc', state: {} }),
+      '{not-valid-json',
+      '123',
+      '{"schemaVersion":1,"__proto__":{}}',
+      'x'.repeat(2_000_000),
+    ];
+    for (const rawPayload of nonDeletableRawPayloads) {
+      const preservedStorage = new MemoryStorage();
+      preservedStorage.store.set(RUN_STORAGE_KEY, rawPayload);
+      preservedStorage.resetWriteCounters();
+      expect(loadRunSave(preservedStorage, revokedOpts)).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+      expect(loadRunSave(preservedStorage, throwingOpts)).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+      expect(preservedStorage.removeCalls).toBe(0);
+      expect(preservedStorage.store.get(RUN_STORAGE_KEY)).toBe(rawPayload);
+    }
   });
 
   it('importMetaBackupToStorage fails closed on revoked Proxy & throwing getters and reads each option once', () => {
@@ -490,7 +551,7 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
     expect(() => copySaveSlot(0, 1, storage, revokedOpts)).not.toThrow();
     expect(copySaveSlot(0, 1, storage, revokedOpts)).toEqual({
       ok: false,
-      reason: 'source_unreadable',
+      reason: 'invalid_options',
     });
 
     const throwingContent = makeThrowingGetterObject<CopySaveSlotOptions>(
@@ -500,10 +561,10 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
     expect(() => copySaveSlot(0, 1, storage, throwingContent)).not.toThrow();
     expect(copySaveSlot(0, 1, storage, throwingContent)).toEqual({
       ok: false,
-      reason: 'source_unreadable',
+      reason: 'invalid_options',
     });
 
-    // Throwing overwrite getter on occupied target must refuse overwrite (fail closed: target_occupied)
+    // [P1-2] Throwing overwrite getter must fail closed (invalid_options) with 0 writes on BOTH occupied slot 1 AND empty slot 2
     const throwingOverwrite = makeThrowingGetterObject<CopySaveSlotOptions>(
       { content: CONTENT_PACK },
       'overwrite',
@@ -511,10 +572,10 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
     expect(() => copySaveSlot(0, 1, storage, throwingOverwrite)).not.toThrow();
     expect(copySaveSlot(0, 1, storage, throwingOverwrite)).toEqual({
       ok: false,
-      reason: 'target_occupied',
+      reason: 'invalid_options',
     });
 
-    // Proxy that revokes itself during `content` read must still fail closed on occupied target
+    // Proxy that revokes itself during `content` read must still fail closed with invalid_options
     const revocableAfterContent = Proxy.revocable<CopySaveSlotOptions>(
       { overwrite: true },
       {
@@ -527,23 +588,21 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
         },
       },
     );
-    expect(() => copySaveSlot(0, 1, storage, revocableAfterContent.proxy)).not.toThrow();
+    expect(copySaveSlot(0, 1, storage, revocableAfterContent.proxy)).toEqual({
+      ok: false,
+      reason: 'invalid_options',
+    });
     expect(storage.store.get(getSlotStorageKeys(1).metaKey)).toBe(slot1MetaBefore);
+
+    // [P1-2] Throwing overwrite getter on EMPTY target slot 2 must fail closed with 0 writes (never fail open)
+    expect(copySaveSlot(0, 2, storage, throwingOverwrite)).toEqual({
+      ok: false,
+      reason: 'invalid_options',
+    });
+    expect(storage.store.has(getSlotStorageKeys(2).metaKey)).toBe(false);
+    expect(storage.store.has(getSlotStorageKeys(2).runKey)).toBe(false);
     expect(storage.setCalls).toBe(0);
     expect(storage.removeCalls).toBe(0);
-
-    // Throwing overwrite getter on EMPTY target slot 2 falls back safely to overwrite=false and succeeds
-    let copyEmptyRes: ReturnType<typeof copySaveSlot> | undefined;
-    expect(() => {
-      copyEmptyRes = copySaveSlot(0, 2, storage, throwingOverwrite);
-    }).not.toThrow();
-    expect(copyEmptyRes).toEqual({
-      ok: true,
-      sourceSlot: 0,
-      targetSlot: 2,
-      copiedMeta: true,
-      copiedRun: true,
-    });
 
     // Single-read anti-TOCTOU check when overwriting occupied slot 1
     const tracked = makeSingleReadTrackedObject<CopySaveSlotOptions>({
@@ -561,32 +620,43 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
     expect(tracked.counts['overwrite']).toBe(1);
   });
 
-  it('deleteSaveSlot degrades safely on revoked Proxy & throwing resetActiveToDefault getter without corrupting active slot', () => {
+  it('deleteSaveSlot fails closed with invalid_options and 0 mutations on revoked Proxy & throwing resetActiveToDefault getter', () => {
     const storage = new MemoryStorage();
     const slot1 = createSlotScopedStorage(storage, 1);
     const slot2 = createSlotScopedStorage(storage, 2);
     expect(saveMetaProgress(createSampleMeta(), slot1, () => 1000)).toEqual({ ok: true });
     expect(saveMetaProgress(createSampleMeta(), slot2, () => 1000)).toEqual({ ok: true });
     expect(setActiveSaveSlot(1, storage)).toEqual({ ok: true, slotId: 1 });
+    const slot1MetaBefore = storage.store.get(getSlotStorageKeys(1).metaKey);
+    const slot2MetaBefore = storage.store.get(getSlotStorageKeys(2).metaKey);
+    storage.resetWriteCounters();
 
-    // Revoked Proxy options: never throws, preserves ACTIVE_SAVE_SLOT_KEY (safe default false)
+    // [P1-1] Revoked Proxy options: fails closed with invalid_options, preserves slot keys & ACTIVE_SAVE_SLOT_KEY, 0 writes/removes
     const revokedOpts = makeRevokedProxy<DeleteSaveSlotOptions>();
     expect(() => deleteSaveSlot(1, storage, revokedOpts)).not.toThrow();
+    expect(deleteSaveSlot(1, storage, revokedOpts)).toEqual({
+      ok: false,
+      reason: 'invalid_options',
+    });
     expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('1');
-    expect(storage.store.has(getSlotStorageKeys(1).metaKey)).toBe(false);
+    expect(storage.store.get(getSlotStorageKeys(1).metaKey)).toBe(slot1MetaBefore);
+    expect(storage.setCalls).toBe(0);
+    expect(storage.removeCalls).toBe(0);
 
-    // Throwing getter options on active slot 2: never throws, preserves ACTIVE_SAVE_SLOT_KEY
+    // [P1-1] Throwing getter options on active slot 2: fails closed with invalid_options, preserves slot keys & active slot, 0 writes/removes
     expect(setActiveSaveSlot(2, storage)).toEqual({ ok: true, slotId: 2 });
+    storage.resetWriteCounters();
     const throwingOpts = makeThrowingGetterObject<DeleteSaveSlotOptions>({}, 'resetActiveToDefault');
-    const delRes = deleteSaveSlot(2, storage, throwingOpts);
-    expect(delRes.ok).toBe(true);
-    if (delRes.ok) {
-      expect(delRes.activeSlot).toBe(2);
-    }
+    expect(deleteSaveSlot(2, storage, throwingOpts)).toEqual({
+      ok: false,
+      reason: 'invalid_options',
+    });
     expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('2');
+    expect(storage.store.get(getSlotStorageKeys(2).metaKey)).toBe(slot2MetaBefore);
+    expect(storage.setCalls).toBe(0);
+    expect(storage.removeCalls).toBe(0);
 
     // Single-read anti-TOCTOU check when resetActiveToDefault is true
-    expect(saveMetaProgress(createSampleMeta(), slot2, () => 1000)).toEqual({ ok: true });
     const tracked = makeSingleReadTrackedObject<DeleteSaveSlotOptions>({
       resetActiveToDefault: true,
     });
@@ -597,6 +667,67 @@ describe('R157-5: Save & slot option readers fail closed on revoked Proxy / thro
     }
     expect(tracked.counts['resetActiveToDefault']).toBe(1);
     expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('0');
+  });
+
+  it('[P2-1] rejects non-object options (primitives, plain functions, revoked function Proxy, and arrays) across all 6 save/slot APIs', () => {
+    const storage = new MemoryStorage();
+    const slot0 = createSlotScopedStorage(storage, 0);
+    const meta = createSampleMeta();
+    const run = createSampleRun(7702);
+    expect(saveMetaProgress(meta, slot0, () => 1000)).toEqual({ ok: true });
+    expect(saveRunState(run, slot0, () => 1100)).toEqual({ ok: true });
+    const exported = exportMetaBackupCode(meta);
+    expect(exported.ok).toBe(true);
+    const code = exported.ok ? exported.code : '';
+    const rawMetaBefore = storage.store.get(META_STORAGE_KEY);
+    const rawRunBefore = storage.store.get(RUN_STORAGE_KEY);
+    storage.resetWriteCounters();
+
+    const revokedFn = Proxy.revocable(() => {}, {});
+    revokedFn.revoke();
+    const nonRecordOptions: readonly unknown[] = [
+      42,
+      'invalid',
+      true,
+      () => {},
+      revokedFn.proxy,
+      [],
+      [CONTENT_PACK],
+    ];
+
+    for (const badOpt of nonRecordOptions) {
+      expect(loadMetaSave(storage, badOpt as Parameters<typeof loadMetaSave>[1])).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_meta_fields',
+      });
+      expect(loadRunSave(storage, badOpt as Parameters<typeof loadRunSave>[1])).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+      expect(
+        importMetaBackupToStorage(code, storage, badOpt as MetaBackupStorageImportOptions),
+      ).toEqual({
+        ok: false,
+        reason: 'invalid_meta',
+      });
+      const summaries = listSaveSlots(storage, badOpt as ListSaveSlotsOptions);
+      expect(summaries).toHaveLength(3);
+      expect(summaries[0]?.status).toBe('corrupted');
+      expect(summaries[1]?.status).toBe('empty');
+      expect(copySaveSlot(0, 1, storage, badOpt as CopySaveSlotOptions)).toEqual({
+        ok: false,
+        reason: 'invalid_options',
+      });
+      expect(deleteSaveSlot(0, storage, badOpt as DeleteSaveSlotOptions)).toEqual({
+        ok: false,
+        reason: 'invalid_options',
+      });
+    }
+
+    expect(storage.setCalls).toBe(0);
+    expect(storage.removeCalls).toBe(0);
+    expect(storage.store.get(META_STORAGE_KEY)).toBe(rawMetaBefore);
+    expect(storage.store.get(RUN_STORAGE_KEY)).toBe(rawRunBefore);
   });
 });
 
