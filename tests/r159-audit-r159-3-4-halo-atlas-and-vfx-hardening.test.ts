@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
+import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../src/render/coords';
 import {
   DEFAULT_HALO_ATLAS_HEIGHT,
   DEFAULT_HALO_ATLAS_MAX_ENTRIES,
@@ -14,6 +14,7 @@ import {
 import {
   BattleVfxDirector,
   releaseVfxContextCaches,
+  type BossChargeInterruptOptions,
   type VfxDirectorOptions,
   type VfxTriggerContext,
 } from '../src/render/vfx';
@@ -681,5 +682,469 @@ describe('[R159-4][P1] BattleVfxDirector text cache cap, Proxy guards, hash cap,
       },
     } as unknown as CanvasRenderingContext2D;
     expect(() => vfx.draw(throwingCapCtx, VIEWPORT.width, VIEWPORT.height, 'all')).not.toThrow();
+  });
+});
+
+// =============================================================================
+// R159 R2 Red-Team Findings (P1-1..P1-3, P2-1..P2-3)
+// =============================================================================
+
+describe('[R159 R2] Red-Team Hardening: Secondary Public Entrypoints, UnitId Caps, TransformReset & Single-Read Guards', () => {
+  it('P1-1a: setRelicSynergyHudBounds fails closed on revoked Proxy / throwing getters and reads rect fields strictly once', () => {
+    const vfx = new BattleVfxDirector();
+    const internals = vfx as unknown as {
+      hasRelicSynergyHudBounds: boolean;
+      relicSynergyHudMinX: number;
+      relicSynergyHudMaxX: number;
+      relicSynergyHudMinY: number;
+      relicSynergyHudMaxY: number;
+    };
+
+    // Prime valid HUD bounds first
+    vfx.setRelicSynergyHudBounds({ x: 20, y: 500, width: 300, height: 80 });
+    expect(internals.hasRelicSynergyHudBounds).toBe(true);
+
+    // Revoked Proxy rect must clear bounds identically to null without throwing
+    const { proxy: revokedRect, revoke: revokeRect } = Proxy.revocable(
+      { x: 10, y: 10, width: 100, height: 40 },
+      {},
+    );
+    revokeRect();
+    expect(() => vfx.setRelicSynergyHudBounds(revokedRect)).not.toThrow();
+    expect(internals.hasRelicSynergyHudBounds).toBe(false);
+
+    // Re-prime, then throwing getter rect clears bounds cleanly
+    vfx.setRelicSynergyHudBounds({ x: 20, y: 500, width: 300, height: 80 });
+    expect(internals.hasRelicSynergyHudBounds).toBe(true);
+    const throwingRect = {
+      x: 20,
+      y: 500,
+      get width(): number {
+        throw new Error('throwing rect.width');
+      },
+      height: 80,
+    };
+    expect(() => vfx.setRelicSynergyHudBounds(throwingRect)).not.toThrow();
+    expect(internals.hasRelicSynergyHudBounds).toBe(false);
+
+    // TOCTOU single-read rect: flipping to NaN on 2nd read must NOT corrupt bounds or re-read
+    const reads = { x: 0, y: 0, width: 0, height: 0 };
+    const toctouRect = {
+      get x(): number {
+        reads.x += 1;
+        return reads.x === 1 ? 40 : Number.NaN;
+      },
+      get y(): number {
+        reads.y += 1;
+        return reads.y === 1 ? 480 : Number.NaN;
+      },
+      get width(): number {
+        reads.width += 1;
+        return reads.width === 1 ? 240 : Number.NaN;
+      },
+      get height(): number {
+        reads.height += 1;
+        return reads.height === 1 ? 60 : Number.NaN;
+      },
+    };
+    expect(() => vfx.setRelicSynergyHudBounds(toctouRect)).not.toThrow();
+    expect(reads).toEqual({ x: 1, y: 1, width: 1, height: 1 });
+    expect(internals.hasRelicSynergyHudBounds).toBe(true);
+    expect(internals.relicSynergyHudMinX).toBe(40);
+    expect(internals.relicSynergyHudMaxX).toBe(280);
+    expect(internals.relicSynergyHudMinY).toBe(480);
+    expect(internals.relicSynergyHudMaxY).toBe(540);
+  });
+
+  it('P1-1b: triggerUnitDefeat, triggerBossChargeInterrupt, triggerLevelUp, and triggerUnitSwap reject Symbol/non-string IDs, guard revoked/throwing options, and single-read Point2D args', () => {
+    const vfx = new BattleVfxDirector();
+    const internals = vfx as unknown as {
+      unitMotions: Array<{ unitId: string; kind: string }>;
+      stageEffects: Array<{ kind: string; x: number; y: number; targetId: string | null }>;
+      callouts: Array<{ text: string }>;
+      hitFlashes: Array<{ unitId: string }>;
+      shakes: unknown[];
+    };
+
+    const symId = Symbol('hostile_unit') as unknown as string;
+    const objId = { toString() { throw new Error('hostile toString'); } } as unknown as string;
+
+    // 1. Symbol / hostile object IDs must be rejected before any template literal
+    expect(() => vfx.triggerUnitDefeat(symId, BATTLE_STAGE_SLOTS.foeFront)).not.toThrow();
+    expect(() => vfx.triggerUnitDefeat(objId, BATTLE_STAGE_SLOTS.foeFront)).not.toThrow();
+    expect(() => vfx.triggerBossChargeInterrupt(symId, BATTLE_STAGE_SLOTS.foeFront)).not.toThrow();
+    expect(() => vfx.triggerBossChargeInterrupt(objId, BATTLE_STAGE_SLOTS.foeFront)).not.toThrow();
+    expect(() => vfx.triggerUnitSwap(symId, 'in')).not.toThrow();
+    expect(() => vfx.triggerUnitSwap(objId, 'out')).not.toThrow();
+    expect(internals.unitMotions).toHaveLength(0);
+    expect(internals.stageEffects).toHaveLength(0);
+
+    // 2. Revoked Proxy & throwing options must fail closed with ZERO partial side effects
+    const { proxy: revokedDefeatOpts, revoke: revokeDefeatOpts } = Proxy.revocable<{
+      readonly element?: 'fire';
+      readonly isBoss?: boolean;
+    }>({}, {});
+    revokeDefeatOpts();
+    expect(() =>
+      vfx.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0, revokedDefeatOpts),
+    ).not.toThrow();
+
+    const { proxy: revokedBossOpts, revoke: revokeBossOpts } =
+      Proxy.revocable<BossChargeInterruptOptions>({}, {});
+    revokeBossOpts();
+    expect(() =>
+      vfx.triggerBossChargeInterrupt('boss_1', BATTLE_STAGE_SLOTS.foeFront, 0, revokedBossOpts),
+    ).not.toThrow();
+
+    // Throwing options.label (formerly read at the end after mutating state) must leave 0 partial effects!
+    const throwingBossOpts = {
+      element: 'fire',
+      get label(): string {
+        throw new Error('throwing boss label');
+      },
+    } as unknown as BossChargeInterruptOptions;
+    expect(() =>
+      vfx.triggerBossChargeInterrupt('boss_1', BATTLE_STAGE_SLOTS.foeFront, 0, throwingBossOpts),
+    ).not.toThrow();
+
+    const { proxy: revokedSwapOpts, revoke: revokeSwapOpts } = Proxy.revocable<{
+      readonly fromPos?: Point2D;
+      readonly toPos?: Point2D;
+      readonly delayMs?: number;
+    }>({}, {});
+    revokeSwapOpts();
+    expect(() => vfx.triggerUnitSwap('foe_2', 'in', revokedSwapOpts)).not.toThrow();
+
+    expect(internals.unitMotions).toHaveLength(0);
+    expect(internals.stageEffects).toHaveLength(0);
+    expect(internals.hitFlashes).toHaveLength(0);
+    expect(internals.shakes).toHaveLength(0);
+    expect(internals.callouts).toHaveLength(0);
+
+    // 3. Revoked Proxy Point2D arguments never throw
+    const { proxy: revokedPoint, revoke: revokePoint } = Proxy.revocable<Point2D>(
+      { x: 500, y: 300 },
+      {},
+    );
+    revokePoint();
+    expect(() => vfx.triggerUnitDefeat('foe_revoked_pt', revokedPoint)).not.toThrow();
+    expect(() => vfx.triggerBossChargeInterrupt('boss_revoked_pt', revokedPoint)).not.toThrow();
+    expect(() => vfx.triggerLevelUp(3, revokedPoint, '攻+1')).not.toThrow();
+    expect(() =>
+      vfx.triggerUnitSwap('foe_revoked_swap', 'in', {
+        fromPos: revokedPoint,
+        toPos: revokedPoint,
+      }),
+    ).not.toThrow();
+
+    // 4. TOCTOU single-read Point2D: getter flips to throwing/NaN on 2nd read -> MUST read x/y strictly once!
+    const makeSingleReadPoint = (xVal: number, yVal: number) => {
+      const reads = { x: 0, y: 0 };
+      const point: Point2D = {
+        get x(): number {
+          reads.x += 1;
+          if (reads.x > 1) {
+            throw new Error('TOCTOU double read on Point2D.x');
+          }
+          return xVal;
+        },
+        get y(): number {
+          reads.y += 1;
+          if (reads.y > 1) {
+            throw new Error('TOCTOU double read on Point2D.y');
+          }
+          return yVal;
+        },
+      };
+      return { point, reads };
+    };
+
+    const pDefeat = makeSingleReadPoint(760, 310);
+    expect(() => vfx.triggerUnitDefeat('foe_once', pDefeat.point)).not.toThrow();
+    expect(pDefeat.reads).toEqual({ x: 1, y: 1 });
+
+    const pBoss = makeSingleReadPoint(790, 305);
+    expect(() => vfx.triggerBossChargeInterrupt('boss_once', pBoss.point)).not.toThrow();
+    expect(pBoss.reads).toEqual({ x: 1, y: 1 });
+
+    const pLevel = makeSingleReadPoint(420, 315);
+    expect(() => vfx.triggerLevelUp(4, pLevel.point, '气血+3')).not.toThrow();
+    expect(pLevel.reads).toEqual({ x: 1, y: 1 });
+
+    const pSwapFrom = makeSingleReadPoint(966, 334);
+    const pSwapTo = makeSingleReadPoint(780, 312);
+    expect(() =>
+      vfx.triggerUnitSwap('foe_swap_once', 'in', {
+        fromPos: pSwapFrom.point,
+        toPos: pSwapTo.point,
+      }),
+    ).not.toThrow();
+    expect(pSwapFrom.reads).toEqual({ x: 1, y: 1 });
+    expect(pSwapTo.reads).toEqual({ x: 1, y: 1 });
+  });
+
+  it('P1-2: caps 500k-char sourceId/targetId/unitId/bossUid to <= 128 chars before flash maps and template seeds', () => {
+    const vfx = new BattleVfxDirector();
+    const internals = vfx as unknown as {
+      lastShownUnitHitFlashMs: Map<string, number>;
+      lastShownImpactFlashByTargetMs: Map<string, number>;
+      unitMotions: Array<{ unitId: string }>;
+      stageEffects: Array<{ targetId: string | null }>;
+    };
+
+    const hugeSrc = `src_${'S'.repeat(500_000)}`;
+    const hugeTgt = `tgt_${'T'.repeat(500_000)}`;
+    const hugeDefeat = `def_${'D'.repeat(500_000)}`;
+    const hugeBoss = `bos_${'B'.repeat(500_000)}`;
+    const hugeSwap = `swp_${'W'.repeat(500_000)}`;
+
+    const t0 = performance.now();
+    vfx.trigger(
+      makeEvent({
+        id: 'ev_huge_unit_ids',
+        kind: 'crit',
+        sourceId: hugeSrc,
+        targetId: hugeTgt,
+        value: 42,
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+      },
+    );
+    vfx.update(0.02);
+
+    for (let i = 0; i < 10; i += 1) {
+      vfx.triggerUnitDefeat(hugeDefeat, BATTLE_STAGE_SLOTS.foeFront);
+      vfx.triggerBossChargeInterrupt(hugeBoss, BATTLE_STAGE_SLOTS.foeFront);
+      vfx.triggerUnitSwap(hugeSwap, 'in');
+    }
+    vfx.update(0.02);
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(100);
+    expect(internals.lastShownUnitHitFlashMs.size).toBeGreaterThan(0);
+    expect(internals.lastShownImpactFlashByTargetMs.size).toBeGreaterThan(0);
+
+    for (const key of internals.lastShownUnitHitFlashMs.keys()) {
+      expect(key.length).toBeLessThanOrEqual(128);
+    }
+    for (const key of internals.lastShownImpactFlashByTargetMs.keys()) {
+      expect(key.length).toBeLessThanOrEqual(128);
+    }
+    for (const m of internals.unitMotions) {
+      expect(m.unitId.length).toBeLessThanOrEqual(128);
+    }
+    for (const fx of internals.stageEffects) {
+      if (fx.targetId !== null) {
+        expect(fx.targetId.length).toBeLessThanOrEqual(128);
+      }
+    }
+  });
+
+  it('P1-3: draw() survives throwing ctx.lineCap and ctx.miterLimit getters on the useTransformReset path with butt/10 fallbacks', () => {
+    const vfx = new BattleVfxDirector({ calloutClarity: false });
+    vfx.trigger(makeEvent({ id: 'ev_linecap_1', kind: 'corrode_tick', targetId: 'foe_1', label: '蚀 -12' }), {
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+    });
+    vfx.trigger(makeEvent({ id: 'ev_linecap_2', kind: 'ember_recoil', targetId: 'ally_1', label: '燃血 -8' }), {
+      targetPos: BATTLE_STAGE_SLOTS.allyFront,
+    });
+    vfx.update(0.05);
+
+    const assignedLineCaps: string[] = [];
+    const assignedMiterLimits: number[] = [];
+    const baseRec = createVfxMockCtx();
+    const raw = baseRec.ctx as unknown as Record<string, unknown>;
+    raw.getTransform = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+    Object.defineProperty(raw, 'lineCap', {
+      configurable: true,
+      get() {
+        throw new Error('throwing ctx.lineCap getter');
+      },
+      set(val: string) {
+        assignedLineCaps.push(val);
+      },
+    });
+    Object.defineProperty(raw, 'miterLimit', {
+      configurable: true,
+      get() {
+        throw new Error('throwing ctx.miterLimit getter');
+      },
+      set(val: number) {
+        assignedMiterLimits.push(val);
+      },
+    });
+
+    expect(() => vfx.draw(baseRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).not.toThrow();
+    expect(baseRec.drawnTexts.length).toBeGreaterThanOrEqual(2);
+    expect(assignedLineCaps).toContain('butt');
+    expect(assignedMiterLimits).toContain(10);
+  });
+
+  it('P2-1: triggerLevelUp bounds oversized statsNote BEFORE trim() and caps callout text length <= 96', () => {
+    const vfx = new BattleVfxDirector();
+    const internals = vfx as unknown as {
+      callouts: Array<{ text: string; tier: string }>;
+    };
+
+    const hugeSpacesThenText = `${' '.repeat(200_000)}攻+1`;
+    const t0 = performance.now();
+    for (let i = 0; i < 20; i += 1) {
+      vfx.triggerLevelUp(5, BATTLE_STAGE_SLOTS.allyFront, hugeSpacesThenText);
+    }
+    const elapsedSpacesMs = performance.now() - t0;
+    expect(elapsedSpacesMs).toBeLessThan(80);
+    // Bounded prefix of 200k leading spaces trims to empty -> no minor note callout spawned
+    expect(internals.callouts.filter((c) => c.tier === 'minor')).toHaveLength(0);
+
+    const hugeNote = `攻+3 · 防+2 ${'Z'.repeat(200_000)}`;
+    vfx.triggerLevelUp(6, BATTLE_STAGE_SLOTS.allyFront, hugeNote);
+    const minorCallouts = internals.callouts.filter((c) => c.tier === 'minor');
+    expect(minorCallouts).toHaveLength(1);
+    expect(minorCallouts[0]!.text.length).toBeLessThanOrEqual(96);
+    expect(minorCallouts[0]!.text.startsWith('攻+3 · 防+2')).toBe(true);
+  });
+
+  it('P2-2: canUseRealCanvasHaloAtlas catches throwing HTMLCanvasElement getter and ensureAtlasContext invokes captured document.createElement strictly once', () => {
+    // 1. Throwing globalThis.HTMLCanvasElement getter -> returns false without throwing
+    const prevHtmlCanvasDesc = Object.getOwnPropertyDescriptor(globalThis, 'HTMLCanvasElement');
+    Object.defineProperty(globalThis, 'HTMLCanvasElement', {
+      configurable: true,
+      get() {
+        throw new Error('throwing HTMLCanvasElement getter');
+      },
+    });
+    try {
+      const target = createVfxMockCtx().ctx;
+      expect(() => canUseRealCanvasHaloAtlas(target)).not.toThrow();
+      expect(canUseRealCanvasHaloAtlas(target)).toBe(false);
+    } finally {
+      if (prevHtmlCanvasDesc) {
+        Object.defineProperty(globalThis, 'HTMLCanvasElement', prevHtmlCanvasDesc);
+      } else {
+        Reflect.deleteProperty(globalThis, 'HTMLCanvasElement');
+      }
+    }
+
+    // 2. TOCTOU document.createElement getter: returns valid factory on 1st read, throws on 2nd read
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    let createElementReads = 0;
+    let createElementCalls = 0;
+    const offCtx = createHealthyOffscreen2dCtx();
+    const fakeDoc = {
+      get createElement(): (tag: string) => unknown {
+        createElementReads += 1;
+        if (createElementReads > 1) {
+          throw new Error('TOCTOU double read on document.createElement');
+        }
+        return function (this: unknown, tag: string): unknown {
+          expect(this).toBe(fakeDoc);
+          createElementCalls += 1;
+          if (tag !== 'canvas') {
+            return {};
+          }
+          return {
+            width: 0,
+            height: 0,
+            getContext: (kind: string) => (kind === '2d' ? offCtx : null),
+          };
+        };
+      },
+    };
+    Object.defineProperty(globalThis, 'document', {
+      value: fakeDoc,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const target = createVfxMockCtx().ctx;
+      const atlas = createHaloTextAtlas();
+      let ok = false;
+      expect(() => {
+        ok = atlas.tryDrawHaloText(target, makeHaloParams({ text: '单次创建' }));
+      }).not.toThrow();
+      expect(ok).toBe(true);
+      expect(createElementReads).toBe(1);
+      expect(createElementCalls).toBe(1);
+    } finally {
+      if (prevDocDesc) {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      } else {
+        Reflect.deleteProperty(globalThis, 'document');
+      }
+    }
+  });
+
+  it('P2-3: enforces explicit 256-entry LRU eviction cap on TEXT_WIDTH_CACHE and shelf-reset maxEntries cap on HaloTextAtlas', () => {
+    // 1. Explicit TEXT_WIDTH_CACHE 256-entry LRU eviction cap verification
+    const vfx = new BattleVfxDirector({ calloutClarity: false });
+    vfx.trigger(makeEvent({ id: 'lru_seed', kind: 'corrode_tick', label: 'lbl_000' }), {
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+    });
+    vfx.update(0.05);
+
+    const internals = vfx as unknown as {
+      callouts: Array<{
+        text: string;
+        cachedText?: string;
+        cachedTextWidth?: number;
+        cachedFont?: string;
+        cachedCtxToken?: number;
+      }>;
+    };
+    const callout = internals.callouts[0]!;
+    const rec = createVfxMockCtx();
+
+    const drawLabel = (label: string): void => {
+      callout.text = label;
+      callout.cachedTextWidth = undefined;
+      callout.cachedText = undefined;
+      callout.cachedFont = undefined;
+      callout.cachedCtxToken = undefined;
+      vfx.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    };
+
+    // Populate exactly 256 distinct entries (lbl_000 .. lbl_255)
+    for (let i = 0; i < 256; i += 1) {
+      drawLabel(`lbl_${String(i).padStart(3, '0')}`);
+    }
+    expect(rec.measuredTexts).toHaveLength(256);
+
+    // Touch lbl_000 -> cache HIT (0 new measureText calls), promotes lbl_000 to MRU (making lbl_001 LRU)
+    drawLabel('lbl_000');
+    expect(rec.measuredTexts).toHaveLength(256);
+
+    // Insert 257th distinct entry (lbl_256) -> evicts LRU entry (lbl_001), keeping cache capped at 256
+    drawLabel('lbl_256');
+    expect(rec.measuredTexts).toHaveLength(257);
+
+    // lbl_000 was promoted to MRU -> still a cache HIT!
+    drawLabel('lbl_000');
+    expect(rec.measuredTexts).toHaveLength(257);
+
+    // lbl_001 was evicted -> cache MISS triggers measureText!
+    drawLabel('lbl_001');
+    expect(rec.measuredTexts).toHaveLength(258);
+    expect(rec.measuredTexts[257]).toBe('lbl_001');
+
+    // 2. Explicit HaloTextAtlas maxEntries shelf-reset cap verification
+    activeDom = installMockDom();
+    const target = createVfxMockCtx().ctx;
+    const boundedAtlas = createHaloTextAtlas({ width: 512, height: 512, maxEntries: 3 });
+    expect(boundedAtlas.maxEntries).toBe(3);
+
+    for (let i = 0; i < 3; i += 1) {
+      expect(boundedAtlas.tryDrawHaloText(target, makeHaloParams({ text: `项${i}` }))).toBe(true);
+    }
+    expect(boundedAtlas.getStats().entries).toBe(3);
+    expect(boundedAtlas.getStats().resets).toBe(0);
+
+    // 4th distinct label triggers shelf reset, capping entries <= maxEntries
+    expect(boundedAtlas.tryDrawHaloText(target, makeHaloParams({ text: '项3' }))).toBe(true);
+    expect(boundedAtlas.getStats().resets).toBe(1);
+    expect(boundedAtlas.getStats().entries).toBe(1);
+    expect(activeDom.createdCanvases).toHaveLength(1);
   });
 });

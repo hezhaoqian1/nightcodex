@@ -213,10 +213,10 @@ export function canUseRealCanvasHaloAtlas(
   ) {
     return false;
   }
-  if (typeof HTMLCanvasElement !== 'function') {
-    return false;
-  }
   try {
+    if (typeof HTMLCanvasElement !== 'function') {
+      return false;
+    }
     if (typeof ctx.drawImage !== 'function') {
       return false;
     }
@@ -551,12 +551,14 @@ export class HaloTextAtlas {
     if (this.unavailable) {
       return null;
     }
+    let doc: Document;
     let createElementFn: unknown;
     try {
       if (typeof document === 'undefined' || document === null) {
         return null;
       }
-      createElementFn = document.createElement;
+      doc = document;
+      createElementFn = doc.createElement;
     } catch {
       return null;
     }
@@ -566,7 +568,11 @@ export class HaloTextAtlas {
 
     let canvas: HTMLCanvasElement;
     try {
-      canvas = document.createElement('canvas');
+      canvas = Reflect.apply(
+        createElementFn as (tagName: string) => HTMLCanvasElement,
+        doc,
+        ['canvas'],
+      );
     } catch {
       this.unavailable = true;
       return null;

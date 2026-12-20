@@ -802,22 +802,6 @@ function clamp(value: number, min: number, max: number): number {
   return value;
 }
 
-function isFinitePoint(point: Point2D | null | undefined): point is Point2D {
-  if (point == null || (typeof point !== 'object' && typeof point !== 'function')) {
-    return false;
-  }
-  try {
-    return (
-      typeof point.x === 'number' &&
-      typeof point.y === 'number' &&
-      Number.isFinite(point.x) &&
-      Number.isFinite(point.y)
-    );
-  } catch {
-    return false;
-  }
-}
-
 function readFinitePointSafe(point: unknown): Point2D | undefined {
   if (point == null || (typeof point !== 'object' && typeof point !== 'function')) {
     return undefined;
@@ -943,6 +927,13 @@ const MAX_TEXT_WIDTH_CACHE_TEXT_LENGTH = 128;
 const MAX_TEXT_WIDTH_CACHE_FONT_LENGTH = 256;
 const MAX_TEXT_WIDTH_MEASURE_LENGTH = 256;
 const MAX_BOSS_VIGNETTE_DIMENSION = 4096;
+
+function normalizeUnitId(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length === 0) {
+    return null;
+  }
+  return raw.length > MAX_VISUAL_SEED_LENGTH ? raw.slice(0, MAX_VISUAL_SEED_LENGTH) : raw;
+}
 
 function hashVisualSeedBounded(input: string): number {
   const safeInput =
@@ -4380,20 +4371,41 @@ export class BattleVfxDirector {
       | null
       | undefined,
   ): void {
-    if (
-      rect != null &&
-      typeof rect === 'object' &&
-      Number.isFinite(rect.x) &&
-      Number.isFinite(rect.y) &&
-      Number.isFinite(rect.width) &&
-      Number.isFinite(rect.height) &&
-      rect.width > 0 &&
-      rect.height > 0
-    ) {
-      const nextMinX = rect.x;
-      const nextMaxX = rect.x + rect.width;
-      const nextMinY = rect.y;
-      const nextMaxY = rect.y + rect.height;
+    let rx: unknown;
+    let ry: unknown;
+    let rw: unknown;
+    let rh: unknown;
+    let valid = false;
+    if (rect != null && (typeof rect === 'object' || typeof rect === 'function')) {
+      try {
+        rx = rect.x;
+        ry = rect.y;
+        rw = rect.width;
+        rh = rect.height;
+        valid =
+          typeof rx === 'number' &&
+          typeof ry === 'number' &&
+          typeof rw === 'number' &&
+          typeof rh === 'number' &&
+          Number.isFinite(rx) &&
+          Number.isFinite(ry) &&
+          Number.isFinite(rw) &&
+          Number.isFinite(rh) &&
+          rw > 0 &&
+          rh > 0;
+      } catch {
+        valid = false;
+      }
+    }
+    if (valid) {
+      const x = rx as number;
+      const y = ry as number;
+      const w = rw as number;
+      const h = rh as number;
+      const nextMinX = x;
+      const nextMaxX = x + w;
+      const nextMinY = y;
+      const nextMaxY = y + h;
       const boundsChanged =
         !this.hasRelicSynergyHudBounds ||
         this.relicSynergyHudMinX !== nextMinX ||
@@ -4761,8 +4773,8 @@ export class BattleVfxDirector {
     const safeEvent: BattleEventView = {
       id: safeId,
       kind,
-      sourceId: typeof rawSourceId === 'string' ? rawSourceId : null,
-      targetId: typeof rawTargetId === 'string' ? rawTargetId : null,
+      sourceId: normalizeUnitId(rawSourceId),
+      targetId: normalizeUnitId(rawTargetId),
       value: typeof rawValue === 'number' ? rawValue : null,
       effectiveness:
         rawEffectiveness === 'advantage' ||
@@ -5250,17 +5262,18 @@ export class BattleVfxDirector {
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
-    let factory: object;
+    let doc: Document;
+    let factory: unknown;
     try {
-      if (
-        typeof document !== 'object' ||
-        document === null ||
-        typeof document.createElement !== 'function'
-      ) {
+      if (typeof document !== 'object' || document === null) {
         return;
       }
-      factory = document.createElement;
+      doc = document;
+      factory = doc.createElement;
     } catch {
+      return;
+    }
+    if (typeof factory !== 'function') {
       return;
     }
     const clampedWidth = Math.min(MAX_BOSS_VIGNETTE_DIMENSION, Math.max(1, Math.floor(width)));
@@ -5286,7 +5299,11 @@ export class BattleVfxDirector {
     let off: HTMLCanvasElement | null = prevCache?.canvas ?? null;
     if (off === null) {
       try {
-        off = document.createElement('canvas');
+        off = Reflect.apply(
+          factory as (tagName: string) => HTMLCanvasElement,
+          doc,
+          ['canvas'],
+        );
       } catch {
         this.bossVignetteCache = null;
         this.recordVignetteOffscreenFailure(latchOnFirstFailure);
@@ -5455,7 +5472,8 @@ export class BattleVfxDirector {
   }
 
   private computeUnitTransform(unitId: string, out: MutableUnitVfxTransform): boolean {
-    if (!unitId) {
+    const safeUnitId = normalizeUnitId(unitId);
+    if (safeUnitId === null) {
       out.offsetX = 0;
       out.offsetY = 0;
       out.scaleX = 1;
@@ -5483,7 +5501,7 @@ export class BattleVfxDirector {
         const flash = this.hitFlashes[i];
         if (
           flash !== undefined &&
-          flash.unitId === unitId &&
+          flash.unitId === safeUnitId &&
           flash.ageMs >= 0 &&
           flash.ageMs < flash.durationMs
         ) {
@@ -5499,7 +5517,7 @@ export class BattleVfxDirector {
 
     for (let i = 0; i < this.unitMotions.length; i++) {
       const m = this.unitMotions[i];
-      if (m === undefined || m.unitId !== unitId) {
+      if (m === undefined || m.unitId !== safeUnitId) {
         continue;
       }
       const holdMs = m.holdMs ?? 0;
@@ -5696,11 +5714,12 @@ export class BattleVfxDirector {
   }
 
   public getUnitTransform(unitId: string): UnitVfxTransform {
-    if (!unitId) {
+    const safeUnitId = normalizeUnitId(unitId);
+    if (safeUnitId === null) {
       return IDENTITY_TRANSFORM;
     }
     const scratch = this.transformScratch;
-    if (!this.computeUnitTransform(unitId, scratch)) {
+    if (!this.computeUnitTransform(safeUnitId, scratch)) {
       return IDENTITY_TRANSFORM;
     }
     return {
@@ -5723,16 +5742,30 @@ export class BattleVfxDirector {
     delayMs = 0,
     options?: { readonly element?: ElementId; readonly isBoss?: boolean },
   ): void {
-    if (!unitId) {
+    const safeUnitId = normalizeUnitId(unitId);
+    if (safeUnitId === null) {
       return;
     }
-    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
-    const isBoss = options?.isBoss === true;
-    const element: ElementId | null = isValidElementId(options?.element) ? options.element : null;
-    const posSeedX = isFinitePoint(pos) ? Math.round(pos.x) : 0;
-    const rng = createVisualRng(hashVisualSeedBounded(`defeat:${unitId}:${posSeedX}`));
+    let isBoss = false;
+    let rawElement: unknown;
+    if (options != null) {
+      if (typeof options !== 'object' && typeof options !== 'function') {
+        return;
+      }
+      try {
+        isBoss = options.isBoss === true;
+        rawElement = options.element;
+      } catch {
+        return;
+      }
+    }
+    const safeDelay = typeof delayMs === 'number' && Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const element: ElementId | null = isValidElementId(rawElement) ? rawElement : null;
+    const safePos = readFinitePointSafe(pos);
+    const posSeedX = safePos !== undefined ? Math.round(safePos.x) : 0;
+    const rng = createVisualRng(hashVisualSeedBounded(`defeat:${safeUnitId}:${posSeedX}`));
     this.pushUnitMotion({
-      unitId,
+      unitId: safeUnitId,
       kind: 'defeat_fade',
       ageMs: 0,
       durationMs: DEFEAT_COLLAPSE_MS,
@@ -5745,20 +5778,20 @@ export class BattleVfxDirector {
       seedPhase: rng() * Math.PI * 2,
       freezeDuringHitstop: true,
     });
-    if (isFinitePoint(pos)) {
+    if (safePos !== undefined) {
       const startAge = safeDelay > 0 ? -safeDelay : 0;
       const primaryColor = element !== null ? ELEMENT_COLORS[element] : PALETTE.jadeBright;
       const secondaryColor = PALETTE.amberBright;
-      const rowScale = targetRowScale(pos);
+      const rowScale = targetRowScale(safePos);
       this.pushStageEffect({
         kind: 'defeat_ring',
         ageMs: startAge,
         durationMs: 440,
         freezeDuringHitstop: true,
-        x: pos.x,
-        y: pos.y,
-        sourceX: pos.x,
-        sourceY: pos.y,
+        x: safePos.x,
+        y: safePos.y,
+        sourceX: safePos.x,
+        sourceY: safePos.y,
         auxX: 0,
         auxY: 0,
         color: primaryColor,
@@ -5767,11 +5800,11 @@ export class BattleVfxDirector {
         scale: (isBoss ? 1.24 : 1) * rowScale,
         seedPhase: rng() * Math.PI * 2,
         bindChancePct: 0,
-        targetId: unitId,
+        targetId: safeUnitId,
         label: '',
         isHeavy: true,
         element,
-        isBackRow: isBackRowX(pos.x),
+        isBackRow: isBackRowX(safePos.x),
         isBoss,
       });
       const defeatCount = this.resolveParticleBurstCount(10);
@@ -5783,8 +5816,8 @@ export class BattleVfxDirector {
         slot.kind = i % 2 === 0 ? 'shard' : 'ink_drop';
         slot.ageMs = startAge;
         slot.durationMs = 440;
-        slot.x = pos.x + spreadX;
-        slot.y = pos.y + 8 * rowScale + (rng() - 0.5) * 26 * rowScale;
+        slot.x = safePos.x + spreadX;
+        slot.y = safePos.y + 8 * rowScale + (rng() - 0.5) * 26 * rowScale;
         slot.vx = (rng() - 0.5) * 32 * rowScale;
         slot.vy = -(44 + rng() * 68) * rowScale;
         slot.ay = -26 * rowScale;
@@ -5813,26 +5846,45 @@ export class BattleVfxDirector {
     delayMs = 0,
     options?: BossChargeInterruptOptions,
   ): void {
-    if (!bossUid) {
+    const safeBossUid = normalizeUnitId(bossUid);
+    if (safeBossUid === null) {
       return;
     }
-    const safePos: Point2D = isFinitePoint(pos) ? pos : BATTLE_STAGE_SLOTS.foeFront;
-    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    let rawElement: unknown;
+    let rawSelfDamage: unknown;
+    let rawSeed: unknown;
+    let rawLabel: unknown;
+    if (options != null) {
+      if (typeof options !== 'object' && typeof options !== 'function') {
+        return;
+      }
+      try {
+        rawElement = options.element;
+        rawSelfDamage = options.selfDamage;
+        rawSeed = options.seed;
+        rawLabel = options.label;
+      } catch {
+        return;
+      }
+    }
+    const safePos: Point2D = readFinitePointSafe(pos) ?? BATTLE_STAGE_SLOTS.foeFront;
+    const safeDelay = typeof delayMs === 'number' && Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
-    const safeElement: ElementId | null = isValidElementId(options?.element)
-      ? options.element
+    const safeElement: ElementId | null = isValidElementId(rawElement)
+      ? rawElement
       : null;
     const safeSelfDamage =
-      options?.selfDamage !== undefined && Number.isFinite(options.selfDamage) && options.selfDamage > 0
-        ? options.selfDamage
+      typeof rawSelfDamage === 'number' && Number.isFinite(rawSelfDamage) && rawSelfDamage > 0
+        ? rawSelfDamage
         : 0;
     const seedTag =
-      options?.seed !== undefined && Number.isFinite(options.seed)
-        ? String(Math.floor(options.seed))
+      typeof rawSeed === 'number' && Number.isFinite(rawSeed)
+        ? String(Math.floor(rawSeed))
         : '0';
+    const customLabel = typeof rawLabel === 'string' ? normalizeEventLabel(rawLabel) : '';
     const rng = createVisualRng(
       hashVisualSeedBounded(
-        `boss_interrupt:${bossUid}:${Math.round(safePos.x)}:${Math.round(safePos.y)}:${seedTag}`,
+        `boss_interrupt:${safeBossUid}:${Math.round(safePos.x)}:${Math.round(safePos.y)}:${seedTag}`,
       ),
     );
     const dir = normalizeDirection(
@@ -5845,13 +5897,13 @@ export class BattleVfxDirector {
     const calm = rm || this.isReducedStimulus();
     const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
     const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
-    const deferReproject = !calm || !this.hasSyncedPendingImpactFlash(bossUid);
+    const deferReproject = !calm || !this.hasSyncedPendingImpactFlash(safeBossUid);
 
     if (!rm) {
       this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay, deferReproject);
       this.addCameraShake(7.2, 220, rng, safeDelay);
       this.setUnitHitFlash(
-        bossUid,
+        safeBossUid,
         VFX_TIMING_MS.hitFlash,
         effectiveFlashDelay,
         safeDelay,
@@ -5864,7 +5916,7 @@ export class BattleVfxDirector {
     }
 
     this.pushUnitMotion({
-      unitId: bossUid,
+      unitId: safeBossUid,
       kind: 'recoil',
       ageMs: 0,
       durationMs: rm ? RECOIL_TOTAL_MS : 220,
@@ -5883,7 +5935,7 @@ export class BattleVfxDirector {
       safeElement !== null ? ELEMENT_COLORS[safeElement] : PALETTE.amberPrimary;
     const flashAllowed =
       !calm &&
-      this.isImpactFlashAllowedAt(safePos.x, safePos.y, bossUid, effectiveFlashStartAge, startAge);
+      this.isImpactFlashAllowedAt(safePos.x, safePos.y, safeBossUid, effectiveFlashStartAge, startAge);
     const suppressCoreFlare = calm || !flashAllowed;
 
     this.pushStageEffect({
@@ -5903,7 +5955,7 @@ export class BattleVfxDirector {
       scale: 1.15 * rowScale,
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
-      targetId: bossUid,
+      targetId: safeBossUid,
       label: '',
       isHeavy: true,
       element: safeElement,
@@ -5932,7 +5984,7 @@ export class BattleVfxDirector {
         scale: 1.45 * rowScale,
         seedPhase: rng() * Math.PI * 2,
         bindChancePct: 0,
-        targetId: bossUid,
+        targetId: safeBossUid,
         label: '',
         isHeavy: true,
         element: safeElement,
@@ -5980,8 +6032,6 @@ export class BattleVfxDirector {
       this.reprojectSyncedPendingFlashes();
     }
 
-    const customLabel =
-      typeof options?.label === 'string' ? normalizeEventLabel(options.label) : '';
     if (customLabel.length > 0) {
       this.spawnCallout(
         safePos.x,
@@ -5992,7 +6042,7 @@ export class BattleVfxDirector {
         safeElement,
         false,
         rng,
-        bossUid,
+        safeBossUid,
         'major',
         undefined,
         safeDelay,
@@ -6017,9 +6067,9 @@ export class BattleVfxDirector {
     statsNote = '气血+3 · 攻+1 · 防+1',
     delayMs = 0,
   ): void {
-    const safeLevel = Number.isFinite(newLevel) ? Math.max(1, Math.round(newLevel)) : 1;
-    const safeAnchor = isFinitePoint(anchorPos) ? anchorPos : BATTLE_STAGE_SLOTS.allyFront;
-    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const safeLevel = typeof newLevel === 'number' && Number.isFinite(newLevel) ? Math.max(1, Math.round(newLevel)) : 1;
+    const safeAnchor: Point2D = readFinitePointSafe(anchorPos) ?? BATTLE_STAGE_SLOTS.allyFront;
+    const safeDelay = typeof delayMs === 'number' && Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const rng = createVisualRng(
       hashVisualSeedBounded(`level_up:${safeLevel}:${Math.round(safeAnchor.x)}:${Math.round(safeAnchor.y)}`),
@@ -6152,7 +6202,7 @@ export class BattleVfxDirector {
       },
     );
 
-    const trimmedNote = typeof statsNote === 'string' ? statsNote.trim() : '';
+    const trimmedNote = typeof statsNote === 'string' ? normalizeEventLabel(statsNote) : '';
     if (trimmedNote.length > 0) {
       this.spawnCallout(
         safeAnchor.x,
@@ -6192,15 +6242,29 @@ export class BattleVfxDirector {
       readonly delayMs?: number;
     },
   ): void {
-    if (!unitId) {
+    const safeUnitId = normalizeUnitId(unitId);
+    if (safeUnitId === null) {
       return;
     }
+    let rawDelayMs: unknown;
+    let fromPos: Point2D | undefined;
+    let toPos: Point2D | undefined;
+    if (options != null) {
+      if (typeof options !== 'object' && typeof options !== 'function') {
+        return;
+      }
+      try {
+        rawDelayMs = options.delayMs;
+        fromPos = readFinitePointSafe(options.fromPos);
+        toPos = readFinitePointSafe(options.toPos);
+      } catch {
+        return;
+      }
+    }
     const safeDelay =
-      options?.delayMs !== undefined && Number.isFinite(options.delayMs)
-        ? clamp(options.delayMs, 0, 800)
+      typeof rawDelayMs === 'number' && Number.isFinite(rawDelayMs)
+        ? clamp(rawDelayMs, 0, 800)
         : 0;
-    const fromPos = isFinitePoint(options?.fromPos) ? options.fromPos : undefined;
-    const toPos = isFinitePoint(options?.toPos) ? options.toPos : undefined;
 
     let dirX: number;
     let dirY: number;
@@ -6225,7 +6289,7 @@ export class BattleVfxDirector {
     }
 
     this.pushUnitMotion({
-      unitId,
+      unitId: safeUnitId,
       kind: direction === 'in' ? 'swap_enter' : 'swap_retreat',
       ageMs: 0,
       durationMs: direction === 'in' ? SWAP_ENTER_MS : SWAP_RETREAT_MS,
@@ -6511,9 +6575,19 @@ export class BattleVfxDirector {
           batch.activeGlobalAlpha = Number.NaN;
           batch.ctxToken = getVfxContextToken(ctx);
           if (useTransformReset) {
-            const lc = ctx.lineCap;
+            let lc: unknown;
+            try {
+              lc = ctx.lineCap;
+            } catch {
+              lc = undefined;
+            }
             batch.baseLineCap = lc === 'butt' || lc === 'round' || lc === 'square' ? lc : 'butt';
-            const ml = ctx.miterLimit;
+            let ml: unknown;
+            try {
+              ml = ctx.miterLimit;
+            } catch {
+              ml = undefined;
+            }
             batch.baseMiterLimit = typeof ml === 'number' && Number.isFinite(ml) && ml > 0 ? ml : 10;
           }
           const isolateBatchForBoss = useTransformReset && hasBossIntro;
