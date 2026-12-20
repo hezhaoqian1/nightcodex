@@ -1195,12 +1195,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_mute_pin',
     name: '锁簪',
     rarity: 'rare',
-    statMods: { hp: -10, atk: 4, def: 4, spd: 4 },
+    statMods: { hp: -6, atk: 4, def: 4, spd: 4 },
     statPctMods: { hp: -0.05, atk: 0.06, def: 0.08 },
     bonusStatus: 'charge_lock',
     bonusTag: 'controller',
     description:
-      '古簪镇脉固甲疾控，攻击 +4 且 +6%、防御 +4 且 +8%、速度 +4，最大气血 -10 且 -5%；每战首次施加「封能」额外 +1 层。',
+      '古簪镇脉固甲疾控，攻击 +4 且 +6%、防御 +4 且 +8%、速度 +4，最大气血 -6 且 -5%；每战首次施加「封能」额外 +1 层。',
   },
   {
     id: 'affix_pale_shroud',

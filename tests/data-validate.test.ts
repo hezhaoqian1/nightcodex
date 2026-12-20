@@ -5926,7 +5926,7 @@ describe('CodexDataset static validation', () => {
     expect(simCdTrace.steps[3]?.actionConsumedTurn, '[R67 F1] sim.ts accepts Turn-3 recast of cooldown:2 skill').toBe(true);
     expect(simCdTrace.steps[3]?.actionRejectedReason, '[R67 F1] sim.ts has no cooldown rejection on Turn 3').toBeNull();
     expect(parityDoc, '[R67 F1] docs/PARITY.md §5 must disclose active cooldown 1-turn cadence divergence').toMatch(
-      /advanceSkillCooldownsBatch[^\n]*sim\.ts:1372-1373/,
+      /advanceSkillCooldownsBatch[^\n]*sim\.ts:1376/,
     );
 
     // 2. [R67 F2/P1] Live src/sim vs sim.ts enemy enemy_all (0.60x) & enemy_back (1.00x) player-bench targeting + bench on_hit passive proof
@@ -8353,14 +8353,14 @@ describe('CodexDataset static validation', () => {
       return lines.slice(start, end).join('\n');
     };
 
-    expect(readWindow('src/scenes/ExploreScene.ts', 1341)).toContain('DEFAULT_MAX_FLOORS = 5');
-    const difficultyWindow = readWindow('src/sim/index.ts', 4740);
+    expect(readWindow('src/scenes/ExploreScene.ts', 1343)).toContain('DEFAULT_MAX_FLOORS = 5');
+    const difficultyWindow = readWindow('src/sim/index.ts', 4688);
     expect(difficultyWindow).toContain('function resolveDifficultyProfile');
     expect(difficultyWindow).toContain('DEFAULT_DIFFICULTY_ID');
     expect(difficultyWindow).toContain('return fallbackStandard');
-    expect(readWindow('src/sim/battle/relics.ts', 1240)).toContain('function adjustSkillHpCostByRelics');
-    expect(readWindow('src/sim/battle/effects.ts', 915)).toContain("case 'detonate_status'");
-    const descendWindow = readWindow('src/sim/index.ts', 3962);
+    expect(readWindow('src/sim/battle/relics.ts', 1228)).toContain('function adjustSkillHpCostByRelics');
+    expect(readWindow('src/sim/battle/effects.ts', 897)).toContain("case 'detonate_status'");
+    const descendWindow = readWindow('src/sim/index.ts', 3943);
     expect(descendWindow).toContain('DESCEND_HEAL_LIVING_BP');
     expect(descendWindow).toContain('DESCEND_REVIVE_BP');
     expect(readWindow('src/sim/index.ts', 509)).toContain('Math.min(1000');
@@ -8368,20 +8368,20 @@ describe('CodexDataset static validation', () => {
     expect(readWindow('src/save/progression.ts', 318)).toContain('Math.min(1000');
     expect(readWindow('src/save/progression.ts', 431)).toContain('Math.min(1000');
 
-    expect(unlocksDoc).toContain('ExploreScene.ts:1341');
-    expect(unlocksDoc).toContain('src/sim/index.ts:4744-4746');
+    expect(unlocksDoc).toContain('ExploreScene.ts:1343');
+    expect(unlocksDoc).toContain('src/sim/index.ts:4687-4689');
     expect(unlocksDoc).not.toContain('ExploreScene.ts:1258');
     expect(unlocksDoc).not.toContain('src/sim/index.ts:4364-4366');
     expect(unlocksDoc).not.toContain('src/sim/index.ts:4735-4737');
-    expect(codexDoc).toContain('src/sim/battle/effects.ts:915-1084');
+    expect(codexDoc).toContain('src/sim/battle/effects.ts:897-1129');
     expect(codexDoc).not.toContain('src/sim/battle/effects.ts:850-875,931-947');
-    expect(parityDoc).toContain('src/sim/battle/relics.ts:1240-1250');
-    expect(parityDoc).toContain('src/sim/index.ts:3962-3963');
+    expect(parityDoc).toContain('src/sim/battle/relics.ts:1228-1238');
+    expect(parityDoc).toContain('src/sim/index.ts:3943-3944');
     expect(parityDoc).toContain('src/sim/index.ts:529-536');
     expect(parityDoc).toContain('src/sim/index.ts:507-510');
     expect(parityDoc).toContain('src/save/progression.ts:318,431');
-    expect(parityDoc).toContain('ExploreScene.ts:1341');
-    expect(parityDoc).toContain('src/sim/index.ts:4744-4746');
+    expect(parityDoc).toContain('ExploreScene.ts:1343');
+    expect(parityDoc).toContain('src/sim/index.ts:4687-4689');
     expect(parityDoc).not.toContain('src/sim/battle/relics.ts:1165');
     expect(parityDoc).not.toContain('src/sim/index.ts:3604-3605');
     expect(parityDoc).not.toContain('ExploreScene.ts:1258');

@@ -2668,8 +2668,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'combat.ts:1988',
       'combat.ts:3849',
       'combat.ts:3949',
-      'relics.ts:1240-1250',
-      'API.md:246',
+      'relics.ts:1228-1238',
+      'API.md:263',
     ]) {
       expect(parityDoc, `PARITY.md must sync post-7362f8d reference ${ref}`).toContain(ref);
     }
@@ -3428,15 +3428,15 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
   it('prevents R19 + R20 docs & copy regressions (PARITY.md line citations, UNLOCKS.md half-codex & abyss starter shield, encounters.ts comment)', () => {
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
-    expect(parityDoc, 'PARITY.md must cite relics.ts:1240-1250 instead of stale 1081/1138/1165').toContain('src/sim/battle/relics.ts:1240-1250');
+    expect(parityDoc, 'PARITY.md must cite relics.ts:1228-1238 instead of stale 1081/1138/1165/1240').toContain('src/sim/battle/relics.ts:1228-1238');
     expect(parityDoc, 'PARITY.md must not cite stale relics.ts:1081').not.toContain('src/sim/battle/relics.ts:1081');
-    expect(parityDoc, 'PARITY.md must cite effects.ts:552-584 instead of stale 501-506/539-571').toContain('src/sim/battle/effects.ts:552-584');
+    expect(parityDoc, 'PARITY.md must cite effects.ts:556-595 instead of stale 501-506/539-571/552-584').toContain('src/sim/battle/effects.ts:556-595');
     expect(parityDoc, 'PARITY.md must not cite stale effects.ts:501-506').not.toContain('src/sim/battle/effects.ts:501-506');
-    expect(parityDoc, 'PARITY.md must cite effects.ts:324 instead of stale 305/311').toContain('effects.ts:324');
+    expect(parityDoc, 'PARITY.md must cite effects.ts:293 instead of stale 305/311/324').toContain('effects.ts:293');
     expect(parityDoc, 'PARITY.md must not cite stale effects.ts:305').not.toContain('effects.ts:305');
-    expect(parityDoc, 'PARITY.md must cite docs/API.md:246 instead of stale 210').toContain('docs/API.md:246');
+    expect(parityDoc, 'PARITY.md must cite docs/API.md:263 instead of stale 210/246').toContain('docs/API.md:263');
     expect(parityDoc, 'PARITY.md must not cite stale docs/API.md:210').not.toContain('docs/API.md:210');
-    expect(parityDoc, 'PARITY.md must cite docs/API.md:128-131 instead of stale 118-121').toContain('docs/API.md:128-131');
+    expect(parityDoc, 'PARITY.md must cite docs/API.md:132-135 instead of stale 118-121/128-131').toContain('docs/API.md:132-135');
     expect(parityDoc, 'PARITY.md must not cite stale docs/API.md:118-121').not.toContain('docs/API.md:118-121');
 
     const abyssUnlock = CONTENT_PACK.unlockRules?.find((r) => r.id === 'starter_corrode_abyss');
@@ -3767,7 +3767,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/144-affix/168-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['2dd67595d2af418f', '253a4a01b3122e4e', '2d40d1c0', 'c0181c12', '521ca1d66c0cdee0', '1f640c15bb4d8389', '23d9779a8ec9db54', '4af6c6e821ed5d5c', '7002475c10e4ccf2'] as const) {
+    for (const hash of ['2dd67595d2af418f', '253a4a01b3122e4e', '2d40d1c0', 'c0181c12', '9241fe729959b9ba', '1bd81b6a4ac11292', 'cde29fdad9d83d56', '352ea73034c51f9e', 'e51fa5816af00615'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }

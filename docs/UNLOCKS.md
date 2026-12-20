@@ -85,7 +85,7 @@
 | 22 | `difficulty_ashen` | `ashen` / **灰烬深夜** | `11200` (1.12×) | `+3` | `+5` | `5` | 兽谱累计入谱 **12** 种 |
 | 25 | `difficulty_abyssal` | `abyssal` / **渊夜试炼** | `12500` (1.25×) | `+6` | `+10` | `5` | 完成 **1** 次夜行通关 |
 
-> **层数边界说明（R69 / R84）**：浏览器实机由 `ExploreScene.ts:1341`（`DEFAULT_MAX_FLOORS = 5`，传参点见 `ExploreScene.ts:5111,10951`）固定传入 `maxFloors: 5`；无头调用 `createRun(..., { content: CONTENT_PACK })` 且省略 `loadout.maxFloors` 时，`ashen` 与 `abyssal` 直接读取上述 `maxFloors: 5`，而 `standard` 因 `src/sim/index.ts:4744-4746`（`resolveDifficultyProfile`）短路至内置默认档会回退 `DEFAULT_MAX_FLOORS = 6`（第 6 层遭遇由引擎钳制至第 5 层遭遇池），调用方需按 5 层开局时应显式传 `maxFloors: 5`。
+> **层数边界说明（R69 / R84）**：浏览器实机由 `ExploreScene.ts:1343`（`DEFAULT_MAX_FLOORS = 5`，传参点见 `ExploreScene.ts:5394,5696,11531`）固定传入 `maxFloors: 5`；无头调用 `createRun(..., { content: CONTENT_PACK })` 且省略 `loadout.maxFloors` 时，`ashen` 与 `abyssal` 直接读取上述 `maxFloors: 5`，而 `standard` 因 `src/sim/index.ts:4687-4689`（`resolveDifficultyProfile`）短路至内置默认档会回退 `DEFAULT_MAX_FLOORS = 6`（第 6 层遭遇由引擎钳制至第 5 层遭遇池），调用方需按 5 层开局时应显式传 `maxFloors: 5`。
 
 ---
 
