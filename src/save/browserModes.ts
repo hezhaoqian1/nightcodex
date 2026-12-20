@@ -191,6 +191,27 @@ export function resolveBrowserRunModeFlags(search: string): BrowserRunModeFlags 
   };
 }
 
+const PROP_READ_FAILED = Symbol('browser_modes_prop_read_failed');
+
+function isSafeRecordObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeReadProp(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return obj[key];
+  } catch {
+    return PROP_READ_FAILED;
+  }
+}
+
 /**
  * Projects resolved browser flags into a `RunLoadout` mode patch where ONLY enabled
  * (`true`) flags are emitted (omitting disabled flags to preserve save anti-tamper
@@ -217,15 +238,43 @@ export function buildBrowserRunModeLoadoutPatch(
     | 'secretRoomMode'
   > | null,
 ): BrowserRunModePatch {
-  const effectiveFlags = flags ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
+  let effectiveFlags: Record<string, unknown>;
+  if (flags === undefined || flags === null) {
+    effectiveFlags = DEFAULT_BROWSER_RUN_MODE_FLAGS as unknown as Record<string, unknown>;
+  } else if (isSafeRecordObject(flags)) {
+    effectiveFlags = flags;
+  } else {
+    return {};
+  }
+
+  const rawOverrides = safeReadProp(effectiveFlags, 'explicitOverrides');
+  if (rawOverrides === PROP_READ_FAILED) {
+    return {};
+  }
+  if (rawOverrides !== undefined && rawOverrides !== null && !isSafeRecordObject(rawOverrides)) {
+    return {};
+  }
+  const overridesObj = isSafeRecordObject(rawOverrides) ? rawOverrides : null;
+  const prevObj = isSafeRecordObject(prevState) ? prevState : null;
+
   const resolveFlag = (key: BrowserMatureModeKey): boolean => {
-    if (effectiveFlags[key]) {
-      return true;
-    }
-    if (effectiveFlags.explicitOverrides[key] === false) {
+    const flagVal = safeReadProp(effectiveFlags, key);
+    if (flagVal === PROP_READ_FAILED) {
       return false;
     }
-    return prevState?.[key] === true;
+    if (flagVal === true) {
+      return true;
+    }
+    if (overridesObj !== null) {
+      const overrideVal = safeReadProp(overridesObj, key);
+      if (overrideVal === PROP_READ_FAILED || overrideVal === false) {
+        return false;
+      }
+    }
+    if (prevObj !== null) {
+      return safeReadProp(prevObj, key) === true;
+    }
+    return false;
   };
 
   return {
