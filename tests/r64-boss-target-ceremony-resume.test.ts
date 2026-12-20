@@ -1430,7 +1430,8 @@ describe('R64 Core UX & Mid-Battle Resume Fixes', () => {
           arrayStrokes.some((s) => s.toUpperCase() === ELEMENT_COLORS.fire.toUpperCase()),
         ).toBe(false);
         expect(arrayStrokes).not.toContain(withAlpha(ELEMENT_COLORS.fire, 0.72));
-        expect(arrayStrokes).toContain(withAlpha(PALETTE.textPrimary, 0.72));
+        // R69-B8V ([R146-3][P1]): drawBackFoeMiniPlate strokes the element ring with opaque elemColor (PALETTE.textPrimary fallback) for 13-model >=3.0:1 bilinear contrast
+        expect(arrayStrokes).toContain(PALETTE.textPrimary);
       } finally {
         scene.dispose();
       }

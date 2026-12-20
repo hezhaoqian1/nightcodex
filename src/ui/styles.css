@@ -1938,7 +1938,7 @@
 }
 
 .nc-target-pop-tab--locked {
-  border-color: var(--nc-jade-mid);
+  border-color: var(--nc-ally-teal);
   color: var(--nc-jade-bright);
 }
 
@@ -3978,7 +3978,7 @@
     var(--nc-ink-deep) calc(100% - 2px),
     rgba(14, 20, 34, 0.82) 100%
   );
-  border-bottom: 1px dashed rgba(226, 164, 79, 0.78);
+  border-bottom: 1px dashed rgba(226, 164, 79, 0.95);
   scrollbar-color: var(--nc-amber-primary) var(--nc-ink-deep);
 }
 
@@ -6093,6 +6093,13 @@
   }
 }
 
+/* R69-B8V ([R146-4][P1]): Cap desktop (>=1121x781) .nc-relic-list to 68px (clientHeight=67px < Row-3 y=70px, 2+28+6+28+1+1=66px => 0px Row-3 sliver & 0px phantom scrollbar for 2 rows) while preserving base 76px & R69-B7Q contracts */
+@media (min-width: 1121px) and (min-height: 781px) {
+  .nc-relic-panel > .nc-relic-list {
+    max-height: 68px;
+  }
+}
+
 /* R69-B3: Lift battle party-affix popover & battle coach strip above 170px synergy relic panel at >=1440x781 (12+170=182px < 188px) */
 @media (min-width: 1440px) and (min-height: 781px) {
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
@@ -6637,13 +6644,13 @@
 
 .nc-codex-section--bound .nc-codex-section-head {
   background: rgba(24, 52, 58, 0.56);
-  border-color: rgba(104, 195, 183, 0.62);
+  border-color: var(--nc-ally-teal);
   border-left-color: var(--nc-ally-teal);
 }
 
 .nc-codex-section--seen .nc-codex-section-head {
   background: rgba(66, 48, 22, 0.48);
-  border-color: rgba(226, 164, 79, 0.65);
+  border-color: var(--nc-amber-primary);
   border-left-color: var(--nc-amber-primary);
 }
 
@@ -7409,8 +7416,9 @@
   line-height: 1.3;
 }
 
-/* R69-B8U (16781 R135 Top #5): Lift 11-shrine resonance teaser dashed border from 2.05:1 to #8CA4D4 (>=5.77:1 across all 13 vision models) */
-.nc-shrine-synergy-row > .nc-shrine-synergy-bonus--teaser {
+/* R69-B8U + R69-B8V (16781 R135 Top #5 / R138 live catch): Lift 11-shrine resonance teaser dashed border to #8CA4D4 (>=5.77:1 across all 13 vision models), matching both direct row children and .nc-shrine-synergy-teaser-item wrappers inside .nc-shrine-card */
+.nc-shrine-synergy-row > .nc-shrine-synergy-bonus--teaser,
+.nc-shrine-card .nc-shrine-synergy-bonus--teaser {
   border-color: #8CA4D4;
   border-left-color: #8CA4D4;
 }
