@@ -543,35 +543,67 @@ export interface BackSnipeUnitCastCheckLike {
   >;
 }
 
+const MAX_BACK_SNIPE_STATUS_SCAN = 64;
+
 function readStatusStacksForBackSnipeCastCheck(
   unit: BackSnipeUnitCastCheckLike | null | undefined,
   statusId: string,
 ): number {
-  if (unit == null) {
+  if (unit == null || typeof unit !== 'object') {
     return 0;
   }
-  if (statusId === 'weakness') {
-    return typeof unit.weakness === 'number' && Number.isFinite(unit.weakness) && unit.weakness > 0
-      ? Math.min(5, Math.floor(unit.weakness))
-      : 0;
-  }
-  if (!Array.isArray(unit.statuses)) {
-    return 0;
-  }
-  let total = 0;
-  for (let i = 0; i < unit.statuses.length; i += 1) {
-    const st = unit.statuses[i];
-    if (
-      st != null &&
-      st.id === statusId &&
-      typeof st.stacks === 'number' &&
-      Number.isFinite(st.stacks) &&
-      st.stacks > 0
-    ) {
-      total = Math.min(99, total + Math.floor(st.stacks));
+  try {
+    if (statusId === 'weakness') {
+      const rawWeakness: unknown = unit.weakness;
+      return typeof rawWeakness === 'number' && Number.isFinite(rawWeakness) && rawWeakness > 0
+        ? Math.min(5, Math.floor(rawWeakness))
+        : 0;
     }
+    const rawStatuses: unknown = unit.statuses;
+    if (!Array.isArray(rawStatuses)) {
+      return 0;
+    }
+    const rawLen: unknown = rawStatuses.length;
+    const scanLen =
+      typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+        ? Math.min(MAX_BACK_SNIPE_STATUS_SCAN, Math.floor(rawLen))
+        : 0;
+    let total = 0;
+    for (let i = 0; i < scanLen; i += 1) {
+      let st: { readonly id?: unknown; readonly stacks?: unknown } | null | undefined;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(rawStatuses, i)) {
+          continue;
+        }
+        st = rawStatuses[i] as
+          | { readonly id?: unknown; readonly stacks?: unknown }
+          | null
+          | undefined;
+      } catch {
+        continue;
+      }
+      if (st == null || typeof st !== 'object') {
+        continue;
+      }
+      try {
+        if (st.id !== statusId) {
+          continue;
+        }
+        const stStacks = st.stacks;
+        if (typeof stStacks === 'number' && Number.isFinite(stStacks) && stStacks > 0) {
+          total = Math.min(99, total + Math.floor(stStacks));
+          if (total >= 99) {
+            break;
+          }
+        }
+      } catch {
+        continue;
+      }
+    }
+    return total;
+  } catch {
+    return 0;
   }
-  return total;
 }
 
 export function isActiveBackSnipeSkillCastableNow(
@@ -580,85 +612,103 @@ export function isActiveBackSnipeSkillCastableNow(
   skillCooldowns: Readonly<Record<string, number>> | null | undefined,
   firstLivingBackEnemy: BackSnipeUnitCastCheckLike | null,
 ): boolean {
-  if (def.trigger !== 'active') {
-    return false;
-  }
-  if (
-    skillCooldowns != null &&
-    typeof skillCooldowns === 'object' &&
-    !Array.isArray(skillCooldowns) &&
-    typeof activeMember.uid === 'string' &&
-    activeMember.uid.length > 0
-  ) {
-    const cdKey = `${activeMember.uid}:${def.id}`;
-    if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
-      const rawCd = skillCooldowns[cdKey];
-      if (
-        rawCd !== undefined &&
-        rawCd !== null &&
-        (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
-      ) {
-        return false;
+  try {
+    if (
+      activeMember == null ||
+      typeof activeMember !== 'object' ||
+      def == null ||
+      typeof def !== 'object'
+    ) {
+      return false;
+    }
+    if (def.trigger !== 'active') {
+      return false;
+    }
+    const rawUid: unknown = activeMember.uid;
+    if (
+      skillCooldowns != null &&
+      typeof skillCooldowns === 'object' &&
+      !Array.isArray(skillCooldowns) &&
+      typeof rawUid === 'string' &&
+      rawUid.length > 0
+    ) {
+      const rawDefId: unknown = def.id;
+      if (typeof rawDefId === 'string' && rawDefId.length > 0) {
+        const cdKey = `${rawUid}:${rawDefId}`;
+        if (Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)) {
+          const rawCd: unknown = skillCooldowns[cdKey];
+          if (
+            rawCd !== undefined &&
+            rawCd !== null &&
+            (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0)
+          ) {
+            return false;
+          }
+        }
       }
     }
-  }
 
-  const rawCost: unknown = def.cost;
-  if (rawCost === null || typeof rawCost !== 'object' || Array.isArray(rawCost)) {
-    return true;
-  }
-  const costObj = rawCost as Record<string, unknown>;
-  const costType = costObj['type'];
-  if (costType === 'none' || costType === 'cooldown') {
-    return true;
-  }
-  const rawCostAmount = costObj['amount'];
-  const costAmount =
-    typeof rawCostAmount === 'number' && Number.isFinite(rawCostAmount) && rawCostAmount > 0
-      ? Math.floor(rawCostAmount)
-      : 0;
-  if (costAmount <= 0) {
-    return true;
-  }
-  const rawCostStatusId = costObj['statusId'];
-  const costStatusId = typeof rawCostStatusId === 'string' ? rawCostStatusId.trim() : '';
-  const rawCostFrom = costObj['from'];
-  const costFrom = rawCostFrom === 'self' || rawCostFrom === 'target' ? rawCostFrom : undefined;
-  switch (costType) {
-    case 'charge':
-      return (
-        typeof activeMember.charge === 'number' &&
-        Number.isFinite(activeMember.charge) &&
-        activeMember.charge >= costAmount
-      );
-    case 'stacks': {
-      if (costStatusId.length > 0 && costFrom !== undefined) {
-        const holder = costFrom === 'self' ? activeMember : firstLivingBackEnemy;
-        return readStatusStacksForBackSnipeCastCheck(holder, costStatusId) >= costAmount;
-      }
-      return (
-        typeof activeMember.charge === 'number' &&
-        Number.isFinite(activeMember.charge) &&
-        activeMember.charge >= costAmount
-      );
-    }
-    case 'hp_pct': {
-      if (
-        typeof activeMember.maxHp !== 'number' ||
-        !Number.isFinite(activeMember.maxHp) ||
-        activeMember.maxHp <= 0 ||
-        typeof activeMember.hp !== 'number' ||
-        !Number.isFinite(activeMember.hp) ||
-        activeMember.hp <= 0
-      ) {
-        return false;
-      }
-      const clampedBp = Math.min(10000, costAmount);
-      const hpCost = Math.max(1, Math.floor((activeMember.maxHp * clampedBp) / 10000));
-      return activeMember.hp > hpCost;
-    }
-    default:
+    const rawCost: unknown = def.cost;
+    if (rawCost === null || typeof rawCost !== 'object' || Array.isArray(rawCost)) {
       return true;
+    }
+    const costObj = rawCost as Record<string, unknown>;
+    const costType = costObj['type'];
+    if (costType === 'none' || costType === 'cooldown') {
+      return true;
+    }
+    const rawCostAmount = costObj['amount'];
+    const costAmount =
+      typeof rawCostAmount === 'number' && Number.isFinite(rawCostAmount) && rawCostAmount > 0
+        ? Math.floor(rawCostAmount)
+        : 0;
+    if (costAmount <= 0) {
+      return true;
+    }
+    const rawCostStatusId = costObj['statusId'];
+    const costStatusId = typeof rawCostStatusId === 'string' ? rawCostStatusId.trim() : '';
+    const rawCostFrom = costObj['from'];
+    const costFrom = rawCostFrom === 'self' || rawCostFrom === 'target' ? rawCostFrom : undefined;
+    switch (costType) {
+      case 'charge': {
+        const rawCharge: unknown = activeMember.charge;
+        return typeof rawCharge === 'number' && Number.isFinite(rawCharge) && rawCharge >= costAmount;
+      }
+      case 'stacks': {
+        if (costStatusId.length > 0 && costFrom !== undefined) {
+          const holder = costFrom === 'self' ? activeMember : firstLivingBackEnemy;
+          return readStatusStacksForBackSnipeCastCheck(holder, costStatusId) >= costAmount;
+        }
+        const rawCharge: unknown = activeMember.charge;
+        return typeof rawCharge === 'number' && Number.isFinite(rawCharge) && rawCharge >= costAmount;
+      }
+      case 'hp_pct': {
+        const rawMaxHp: unknown = activeMember.maxHp;
+        const rawHp: unknown = activeMember.hp;
+        if (
+          typeof rawMaxHp !== 'number' ||
+          !Number.isFinite(rawMaxHp) ||
+          rawMaxHp <= 0 ||
+          typeof rawHp !== 'number' ||
+          !Number.isFinite(rawHp) ||
+          rawHp <= 0
+        ) {
+          return false;
+        }
+        const safeHp = Math.floor(rawHp);
+        if (safeHp <= 0) {
+          return false;
+        }
+        const safeMaxHp = Math.max(1, Math.min(1_000_000, Math.floor(rawMaxHp)));
+        const clampedBp = Math.min(10000, costAmount);
+        const hpCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / 10000));
+        return safeHp > hpCost;
+      }
+      default:
+        return true;
+    }
+  } catch {
+    return false;
   }
 }
 

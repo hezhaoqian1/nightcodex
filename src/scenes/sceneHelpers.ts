@@ -3807,6 +3807,19 @@ export function resolveBossBattleTacticalHint(
   hasManualTargetSelection = false,
 ): OnboardingHintView | null {
   try {
+    return resolveBossBattleTacticalHintImpl(state, snapshot, content, hasManualTargetSelection);
+  } catch {
+    return null;
+  }
+}
+
+function resolveBossBattleTacticalHintImpl(
+  state: RunState,
+  snapshot: UiViewModel,
+  content?: ContentPack,
+  hasManualTargetSelection = false,
+): OnboardingHintView | null {
+  try {
     if (
       state == null ||
       state.phase !== 'battle' ||
@@ -4093,11 +4106,45 @@ export function resolveBossBattleTacticalHint(
     bossSpecies?.bondCondition ?? rawStateBondCondition ?? { kind: 'shield_broken' as const };
   const bossPactRequiresShieldBreak = bossBondCondition.kind === 'shield_broken';
 
-  const bindingView = snapshot?.battle?.binding ?? null;
-  const targetingOtherFoeGlobal =
-    bossResolvedUid !== undefined &&
-    bindingView !== null &&
-    bindingView.targetInstanceId !== bossResolvedUid;
+  let snapshotBattle: NonNullable<UiViewModel['battle']> | null = null;
+  try {
+    const rawSnapBattle: unknown = snapshot?.battle;
+    if (isSafePlainObject(rawSnapBattle)) {
+      snapshotBattle = rawSnapBattle as unknown as NonNullable<UiViewModel['battle']>;
+    }
+  } catch {
+    snapshotBattle = null;
+  }
+  const readSnapshotBattleActiveSkills = (): readonly SkillSlotView[] => {
+    if (snapshotBattle === null) {
+      return [];
+    }
+    try {
+      const rawSkills: unknown = snapshotBattle.activeSkills;
+      return isSafeArray(rawSkills) ? (rawSkills as readonly SkillSlotView[]) : [];
+    } catch {
+      return [];
+    }
+  };
+  let bindingView: NonNullable<UiViewModel['battle']>['binding'] | null = null;
+  let targetingOtherFoeGlobal = false;
+  if (snapshotBattle !== null) {
+    try {
+      const rawBinding: unknown = snapshotBattle.binding;
+      if (isSafePlainObject(rawBinding)) {
+        const candidate = rawBinding as unknown as NonNullable<
+          NonNullable<UiViewModel['battle']>['binding']
+        >;
+        const targetInstanceId = candidate.targetInstanceId;
+        bindingView = candidate;
+        targetingOtherFoeGlobal =
+          bossResolvedUid !== undefined && targetInstanceId !== bossResolvedUid;
+      }
+    } catch {
+      bindingView = null;
+      targetingOtherFoeGlobal = false;
+    }
+  }
   const skillByIdGlobal = buildSkillLookup(content);
   const activeViewGlobal = findPartyUnitView(
     snapshot,
@@ -4497,8 +4544,8 @@ export function resolveBossBattleTacticalHint(
     const fallbackSlots =
       isSafeArray(actorView?.skills) && actorView.skills.length > 0
         ? actorView.skills
-        : actorUnit === activeMember && isSafeArray(snapshot?.battle?.activeSkills)
-          ? snapshot.battle.activeSkills
+        : actorUnit === activeMember
+          ? readSnapshotBattleActiveSkills()
           : [];
     const fallbackCooldowns = state.battle?.skillCooldowns;
     const fallbackActorUid =
@@ -4709,7 +4756,17 @@ export function resolveBossBattleTacticalHint(
     };
   }
 
-  const snapshotFoes = isSafeArray(snapshot?.battle?.foes) ? snapshot.battle.foes : [];
+  let snapshotFoes: readonly UnitView[] = [];
+  if (snapshotBattle !== null) {
+    try {
+      const rawFoes: unknown = snapshotBattle.foes;
+      if (isSafeArray(rawFoes)) {
+        snapshotFoes = rawFoes as readonly UnitView[];
+      }
+    } catch {
+      snapshotFoes = [];
+    }
+  }
   let exactBossViewGlobal: UnitView | undefined;
   let bossView: UnitView | undefined;
   if (boss != null) {
@@ -4975,9 +5032,7 @@ export function resolveBossBattleTacticalHint(
     const rawActiveSkillSlots =
       isSafeArray(activeView?.skills) && activeView.skills.length > 0
         ? activeView.skills
-        : isSafeArray(snapshot?.battle?.activeSkills)
-          ? snapshot.battle.activeSkills
-          : [];
+        : readSnapshotBattleActiveSkills();
     const activeSkillSlots = rawActiveSkillSlots.slice(0, ACTIVE_SKILL_KEY_HINTS.length);
     const isStaleBackRowLiveInterrupt = (slot: SkillSlotView): boolean => {
       if (!hasLivingBackFoe || boss.row !== 'front') {
@@ -9534,6 +9589,26 @@ function resolveFloor1ExploreOnboardingHint(
  * remain active on Boss encounters unless dismissed.
  */
 export function resolveExploreOnboardingHint(
+  state: RunState,
+  snapshot: UiViewModel,
+  metaRunsAttempted: number,
+  dismissed: boolean,
+  content?: ContentPack,
+): OnboardingHintView | null {
+  try {
+    return resolveExploreOnboardingHintImpl(
+      state,
+      snapshot,
+      metaRunsAttempted,
+      dismissed,
+      content,
+    );
+  } catch {
+    return null;
+  }
+}
+
+function resolveExploreOnboardingHintImpl(
   state: RunState,
   snapshot: UiViewModel,
   metaRunsAttempted: number,
