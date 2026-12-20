@@ -4,9 +4,11 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_RELEASE_BUDGETS,
+  MAX_SAFE_RELEASE_ARRAY_LENGTH,
   REPO_ROOT as BUILD_REPO_ROOT,
   assertOptionalAbortSignal,
   compareAscii,
+  createMarkdownHostPathRedactor,
   evaluateBuildBudgets,
   extractChunkNameFromPathWithSortedKnown,
   findForbiddenSymlinkAncestor,
@@ -1268,6 +1270,7 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
   let verifiedOk = false;
   let manifest: BuildManifest | null = null;
   let provenance: InspectProvenanceSummary = emptyProvenance;
+  let receiptRepForPolicyGate: ReleaseReceiptVerifyReport | null = null;
 
   const acceptVerifiedManifest = (vm: VerifiedArchiveManifestInfo | null): void => {
     if (vm === null) {
@@ -1385,6 +1388,7 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
       maxArchiveUncompressedBytes: maxArchiveBytes,
     });
     const rep: ReleaseReceiptVerifyReport = res.report;
+    receiptRepForPolicyGate = rep;
     verifiedOk = rep.ok;
     if (!rep.ok) {
       for (const e of rep.errors) {
@@ -1423,6 +1427,7 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
       });
       const rep: ReleaseBundleVerifyReport = res.report;
       receiptRepForContainment = rep.receiptVerification;
+      receiptRepForPolicyGate = rep.receiptVerification;
       verifiedOk = rep.ok;
       if (!rep.ok) {
         for (const e of rep.errors) {
@@ -1455,6 +1460,7 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
       });
       const rep: ReleaseReceiptVerifyReport = res.report;
       receiptRepForContainment = rep;
+      receiptRepForPolicyGate = rep;
       verifiedOk = rep.ok;
       if (!rep.ok) {
         for (const e of rep.errors) {
@@ -1548,6 +1554,27 @@ export function inspectReleaseArtifact(options: InspectReleaseOptions = {}): Rel
   });
   if (!verifiedOk) {
     gatesFailures.push(`${artifactKind} verification failed.`);
+  }
+
+  if (
+    (artifactKind === 'receipt-file' || artifactKind === 'bundle-dir') &&
+    (requireFull || requireSmoke || requireScreenshots)
+  ) {
+    const policyCheck =
+      receiptRepForPolicyGate?.checks.find((c) => c.id === 'policy-gates') ?? null;
+    const policyOk = policyCheck !== null && policyCheck.status === 'passed';
+    const policyMsg =
+      policyCheck !== null
+        ? policyCheck.summary
+        : 'Receipt policy gates could not be verified because receipt verification failed.';
+    gatesChecks.push({
+      id: 'receipt-policies',
+      ok: policyOk,
+      message: policyMsg,
+    });
+    if (!policyOk) {
+      gatesFailures.push(`Receipt policy gate failed: ${policyMsg}`);
+    }
   }
 
   checkAborted();
@@ -1850,9 +1877,14 @@ function snapshotInspectReport(report: ReleaseInspectReport): InspectReportSnaps
         `Invalid release inspect report.${label}: failed reading length (${formatUnknownError(err)}).`,
       );
     }
-    if (typeof rawLen !== 'number' || !Number.isSafeInteger(rawLen) || rawLen < 0) {
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > MAX_SAFE_RELEASE_ARRAY_LENGTH
+    ) {
       throw new Error(
-        `Invalid release inspect report.${label}.length "${formatUntrustedValue(rawLen)}" (expected non-negative safe integer).`,
+        `Invalid release inspect report.${label}.length "${formatUntrustedValue(rawLen)}" (expected safe integer in [0, ${MAX_SAFE_RELEASE_ARRAY_LENGTH}]).`,
       );
     }
     const entries: unknown[] = [];
@@ -2280,66 +2312,12 @@ export function formatInspectMarkdownReport(
     }
   }
 
-  const redactMdText = (raw: string): string => {
-    if (includeInputPath) {
-      return raw;
-    }
-    let out = raw;
-    const inputPath = snap.inputPath;
-    if (inputPath.length > 0) {
-      const variants: string[] = [inputPath];
-      const posix = inputPath.replace(/\\/g, '/');
-      if (posix !== inputPath) {
-        variants.push(posix);
-      }
-      const win = inputPath.replace(/\//g, '\\');
-      if (win !== inputPath && win !== posix) {
-        variants.push(win);
-      }
-      variants.sort((a, b) => b.length - a.length);
-      const caseInsensitive = process.platform === 'win32' || /^[A-Za-z]:[\\/]/.test(inputPath);
-      for (const needle of variants) {
-        if (caseInsensitive) {
-          const lowerNeedle = needle.toLowerCase();
-          const lowerOut = out.toLowerCase();
-          let idx = lowerOut.indexOf(lowerNeedle);
-          if (idx === -1) {
-            continue;
-          }
-          let rebuilt = '';
-          let cursor = 0;
-          while (idx !== -1) {
-            rebuilt += out.slice(cursor, idx) + '<target>';
-            cursor = idx + needle.length;
-            idx = lowerOut.indexOf(lowerNeedle, cursor);
-          }
-          rebuilt += out.slice(cursor);
-          out = rebuilt;
-        } else {
-          out = out.split(needle).join('<target>');
-        }
-      }
-    }
-    // Scrub remaining absolute host paths (quoted/unquoted Windows drive, UNC, or known OS-root POSIX paths)
-    // without mangling relative paths (`assets/index.js`), web paths (`"/assets/index.js"`), or ratios (`0.05/10.00 kB`).
-    const posixHostPrefix =
-      '\\/(?:Users|home|tmp|var|private|etc|opt|srv|usr|mnt|media|Volumes|root|workspace|workspaces|runner|github|builds|app|data|proc|sys|dev|run)\\/';
-    out = out.replace(
-      new RegExp(`"(?:[A-Za-z]:[\\\\/]|\\\\\\\\|\\/\\/|${posixHostPrefix})[^"\\r\\n]+"`, 'g'),
-      '"<host-path>"',
-    );
-    out = out.replace(
-      new RegExp(`'(?:[A-Za-z]:[\\\\/]|\\\\\\\\|\\/\\/|${posixHostPrefix})[^'\\r\\n]+'`, 'g'),
-      "'<host-path>'",
-    );
-    out = out.replace(/(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s"'`),;:]+/g, '<host-path>');
-    out = out.replace(/(?<!:)(?:\\\\|\/\/)[^\s"'`),;:]+/g, '<host-path>');
-    out = out.replace(
-      new RegExp(`(?<![A-Za-z0-9_.:/\\\\])${posixHostPrefix}[A-Za-z0-9._@+\\/-]+`, 'g'),
-      '<host-path>',
-    );
-    return out;
-  };
+  const redactMdText: (raw: string) => string = includeInputPath
+    ? (raw: string): string => raw
+    : createMarkdownHostPathRedactor(
+        [{ path: snap.inputPath, token: '<target>' }],
+        process.platform === 'win32',
+      );
 
   if (snap.gateChecks.length > 0) {
     lines.push('');

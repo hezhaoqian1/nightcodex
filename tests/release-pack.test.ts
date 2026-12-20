@@ -3393,4 +3393,82 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       }
     }).toThrow(/Invalid release pack report/i);
   });
+
+  it('Commit 22b (Known #5 & #7 siblings): bounds Proxy arrays in formatPackHumanReport and clamps -0.00', () => {
+    const validPackRep = {
+      ok: true,
+      mode: 'verify' as const,
+      archivePath: '/a.tar.gz',
+      sha256FilePath: '/a.tar.gz.sha256',
+      archiveBytes: 100,
+      archiveSha256: 'a'.repeat(64),
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      fileCount: 2,
+      aggregateSha256: 'b'.repeat(64),
+      budgetsOk: true,
+      durationMs: -0.001,
+      errors: [],
+    };
+    const human = formatPackHumanReport(validPackRep);
+    expect(human).not.toContain('-0.00');
+    expect(human).toContain('0.00 ms');
+
+    const hasThrowingArr = new Proxy(['x'], {
+      has() {
+        throw new TypeError('pack-has-boom');
+      },
+    });
+    const hugeLenArr = new Proxy([], {
+      get(target, prop) {
+        if (prop === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+    for (const badArr of [hasThrowingArr, hugeLenArr]) {
+      expect(() => {
+        try {
+          formatPackHumanReport({
+            ...validPackRep,
+            errors: badArr as unknown as readonly string[],
+          });
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release pack report\.errors/i);
+    }
+
+    // R1-4 (P1): throwing TypeError getters on budgetsOk / distDir MUST throw domain Error (NOT TypeError)
+    const throwingBudgetsPack = Object.defineProperty({ ...validPackRep }, 'budgetsOk', {
+      enumerable: true,
+      get() {
+        throw new TypeError('pack-budgets-boom');
+      },
+    });
+    const throwingDistPack = Object.defineProperty(
+      { ...validPackRep, mode: 'pack' as const },
+      'distDir',
+      {
+        enumerable: true,
+        get() {
+          throw new TypeError('pack-distdir-boom');
+        },
+      },
+    );
+    for (const badPack of [throwingBudgetsPack, throwingDistPack]) {
+      expect(() => {
+        try {
+          formatPackHumanReport(badPack as unknown as Parameters<typeof formatPackHumanReport>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release pack report/i);
+    }
+  });
 });

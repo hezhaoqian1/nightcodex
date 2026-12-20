@@ -1323,4 +1323,264 @@ describe('live repository & CLI smoke', () => {
     expect(mdWithPaths).toContain(noRolldownRepo);
     expect(mdWithPaths).toContain(missingSecretChrome);
   });
+
+  it('Commit 22b (Known #3, #4, #5, #6, #7 & NEW-1, NEW-3, NEW-4): POSIX repo symlink guard, fallback & Unicode-safe redaction, smoke-readiness failure order, options/env Proxy traps, cwd chromePath, and zero -0.00', async () => {
+    const healthyRepo = createHealthyFixtureRepo();
+
+    // Known #3 (P1): POSIX (platform='linux') repo-internal leaf symlink AND repo-internal ancestor symlink MUST fail smoke-readiness
+    const externalChromeDir = makeTempDir('nc-doctor-c22b-ext-chrome-');
+    const externalChromeBin = path.join(externalChromeDir, 'real-chrome');
+    fs.writeFileSync(externalChromeBin, 'fake-chrome-binary', 'utf8');
+    const repoLinksDir = path.join(healthyRepo, 'tmp-links');
+    fs.mkdirSync(repoLinksDir, { recursive: true });
+    const repoInternalLeafLink = path.join(repoLinksDir, 'leaf-chrome');
+    let createdLeafSymlink = false;
+    try {
+      fs.symlinkSync(externalChromeBin, repoInternalLeafLink, 'file');
+      createdLeafSymlink = true;
+    } catch {
+      // On Windows without Developer Mode/SeCreateSymbolicLinkPrivilege, file symlinks may throw EPERM; test directory junction below unconditionally
+    }
+    if (createdLeafSymlink) {
+      const posixLeafRes = await runReleaseDoctor({
+        repoRoot: healthyRepo,
+        platform: 'linux',
+        checkSmoke: true,
+        chromePath: repoInternalLeafLink,
+        env: {},
+        nodeVersion: '26.13.1',
+        allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+        checkPortFree: async () => ({ free: true }),
+        runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+      });
+      expect(posixLeafRes.ok).toBe(false);
+      expect(posixLeafRes.checks.find((c) => c.id === 'smoke-readiness')?.status).toBe('failed');
+      expect(posixLeafRes.failureReasons[0]).toMatch(/symbolic link/i);
+    }
+
+    // Repo-internal ancestor symlink/junction under platform='linux' (works on Windows via junction too!)
+    const repoInternalDirLink = path.join(repoLinksDir, 'dir-link');
+    fs.symlinkSync(externalChromeDir, repoInternalDirLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const posixAncRes = await runReleaseDoctor({
+      repoRoot: healthyRepo,
+      platform: 'linux',
+      checkSmoke: true,
+      chromePath: path.join(repoInternalDirLink, 'real-chrome'),
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(posixAncRes.ok).toBe(false);
+    expect(posixAncRes.checks.find((c) => c.id === 'smoke-readiness')?.status).toBe('failed');
+
+    // Known #6 (P2): relative options.chromePath resolves against cwd (NOT repoRoot) and rejects trailing slash/dot
+    const otherCwd = makeTempDir('nc-doctor-c22b-cwd-');
+    fs.writeFileSync(path.join(healthyRepo, 'repo-only-chrome.exe'), 'fake-chrome', 'utf8');
+    fs.writeFileSync(path.join(otherCwd, 'cwd-only-chrome.exe'), 'fake-chrome', 'utf8');
+
+    const cwdOkRes = await runReleaseDoctor({
+      repoRoot: healthyRepo,
+      cwd: otherCwd,
+      checkSmoke: true,
+      chromePath: './cwd-only-chrome.exe',
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(cwdOkRes.ok).toBe(true);
+
+    const repoOnlyFailRes = await runReleaseDoctor({
+      repoRoot: healthyRepo,
+      cwd: otherCwd,
+      checkSmoke: true,
+      chromePath: './repo-only-chrome.exe',
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(repoOnlyFailRes.ok).toBe(false);
+
+    for (const badDirChrome of ['./chrome-dir/', './chrome-dir\\', './.', './..']) {
+      await expect(
+        runReleaseDoctor({
+          repoRoot: healthyRepo,
+          cwd: otherCwd,
+          checkSmoke: true,
+          chromePath: badDirChrome,
+          env: {},
+          nodeVersion: '26.13.1',
+          allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+          checkPortFree: async () => ({ free: true }),
+          runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+        }),
+      ).rejects.toThrow(/chromePath.*file, not a directory/i);
+    }
+
+    // NEW-1 (P1): smoke-readiness failure MUST put actual failure in details[0] & failureReasons[0], NOT the passing half!
+    const busyPortRes = await runReleaseDoctor({
+      repoRoot: healthyRepo,
+      cwd: otherCwd,
+      checkSmoke: true,
+      chromePath: './cwd-only-chrome.exe',
+      smokePort: 16892,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: false, error: 'Port 127.0.0.1:16892 is already in use (EADDRINUSE).' }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(busyPortRes.ok).toBe(false);
+    expect(busyPortRes.failureReasons[0]).toMatch(/already in use|EADDRINUSE/i);
+    expect(busyPortRes.failureReasons[0]).not.toMatch(/Chrome binary verified/i);
+
+    const missingChromeRes = await runReleaseDoctor({
+      repoRoot: healthyRepo,
+      cwd: otherCwd,
+      checkSmoke: true,
+      chromePath: path.join(otherCwd, 'missing-chrome.exe'),
+      smokePort: 16892,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(missingChromeRes.ok).toBe(false);
+    expect(missingChromeRes.failureReasons[0]).toMatch(/Chrome binary.*missing/i);
+    expect(missingChromeRes.failureReasons[0]).not.toMatch(/free and bindable/i);
+
+    // Known #4 (P1): rejected CHROME_PATH (snap.chromePath === null) & external symlink ancestor redacted in default Markdown
+    const rejectedEnvRes = await runReleaseDoctor({
+      repoRoot: healthyRepo,
+      platform: 'win32',
+      checkSmoke: true,
+      env: { CHROME_PATH: 'C:\\secret-host\\CON.exe' },
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      checkPortFree: async () => ({ free: true }),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(rejectedEnvRes.ok).toBe(false);
+    expect(rejectedEnvRes.chromePath).toBeNull();
+    const rejectedMd = formatDoctorMarkdownReport(rejectedEnvRes);
+    expect(rejectedMd).not.toContain('secret-host');
+    expect(rejectedMd).not.toContain('C:\\secret-host');
+
+    // NEW-3 (P1): Unicode case-expanding 'İ' (U+0130) in win32 repoRoot MUST NOT drift indices or leak host path chars
+    const unicodeRepoRoot = 'C:\\\u0130\u0130\u0130\u0130\\secret\\repo';
+    const unicodeMd = formatDoctorMarkdownReport({
+      ...missingChromeRes,
+      platform: 'win32',
+      repoRoot: unicodeRepoRoot,
+      wallDurationMs: -0.001,
+      checks: [
+        {
+          ...missingChromeRes.checks[0]!,
+          status: 'failed',
+          ok: false,
+          durationMs: -0.01,
+          details: [
+            `Error in "${unicodeRepoRoot}" (path "${unicodeRepoRoot}\\file.ts" and "//cdn.evil.test/app.js")`,
+          ],
+          remediation: [],
+        },
+      ],
+    });
+    expect(unicodeMd).not.toContain('C:');
+    expect(unicodeMd).not.toContain('secret');
+    expect(unicodeMd).toContain('\\file.ts');
+    expect(unicodeMd).toContain('//cdn.evil.test/app.js');
+    expect((unicodeMd.match(/&lt;repoRoot&gt;/g) ?? []).length).toBe(2);
+    // Known #7 (P2): zero -0.00 / -0.0 in human and markdown reports
+    expect(unicodeMd).not.toContain('-0.00');
+    expect(unicodeMd).not.toContain('-0.0 ms');
+    const negHuman = formatDoctorHumanReport({
+      ...missingChromeRes,
+      wallDurationMs: -0.001,
+      checks: [{ ...missingChromeRes.checks[0]!, durationMs: -0.01 }],
+    });
+    expect(negHuman).not.toContain('-0.00');
+    expect(negHuman).not.toContain('-0.0 ms');
+
+    // NEW-4 (P1): hostile options.* getter, win32 ownKeys Proxy env, and hostile env.CHROME_PATH getter reject with domain Error (NOT TypeError!)
+    const hostileOptGetter = Object.defineProperty({}, 'repoRoot', {
+      enumerable: true,
+      get() {
+        throw new TypeError('opt-boom');
+      },
+    });
+    const hostileOwnKeysEnv = new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new TypeError('ownkeys-boom');
+        },
+      },
+    );
+    const hostileChromeEnv = Object.defineProperty({}, 'CHROME_PATH', {
+      enumerable: true,
+      get() {
+        throw new TypeError('env-boom');
+      },
+    });
+    for (const call of [
+      () => runReleaseDoctor(hostileOptGetter as Parameters<typeof runReleaseDoctor>[0]),
+      () =>
+        runReleaseDoctor({
+          repoRoot: healthyRepo,
+          platform: 'win32',
+          env: hostileOwnKeysEnv as Record<string, string | undefined>,
+        }),
+      () =>
+        runReleaseDoctor({
+          repoRoot: healthyRepo,
+          platform: 'linux',
+          env: hostileChromeEnv as Record<string, string | undefined>,
+        }),
+    ]) {
+      let caught: unknown;
+      try {
+        await call();
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).not.toBeInstanceOf(TypeError);
+      expect((caught as Error).message).toMatch(/Invalid/i);
+    }
+
+    // Known #5 (P1): Proxy array traps (has/length throwing & MAX_SAFE_INTEGER) in formatDoctorHumanReport/Markdown throw domain Error
+    const hasThrowingArr = new Proxy(['x'], {
+      has() {
+        throw new TypeError('has-boom');
+      },
+    });
+    const hugeLenArr = new Proxy([], {
+      get(target, prop) {
+        if (prop === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+    for (const badArr of [hasThrowingArr, hugeLenArr]) {
+      for (const fn of [formatDoctorHumanReport, formatDoctorMarkdownReport]) {
+        expect(() => {
+          try {
+            fn({ ...missingChromeRes, failureReasons: badArr as unknown as readonly string[] });
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid report\.failureReasons/i);
+      }
+    }
+  });
 });

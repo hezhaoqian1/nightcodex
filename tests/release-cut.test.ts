@@ -8928,4 +8928,351 @@ describe('Commit 20: --summary-out & formatCutMarkdownReport', () => {
     const originality = auditOriginalityRedline(REPO_ROOT);
     expect(originality.ok, originality.violations.join('\n')).toBe(true);
   });
+
+  it('17. Commit 22b (Known #1, #2, #5, #7): transactional Stage 7/8 backup preservation & fresh cleanup, Markdown path redaction, Proxy/array bounds, and zero -0.00', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c22b-');
+    try {
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+      const parentOfBundle = path.join(tmpRepo, '.vite', 'bundles');
+      fs.mkdirSync(parentOfBundle, { recursive: true });
+
+      // 17a. Known #1 (P0): --bundle-out <existing> --bundle-force --summary-out where bundleArtifacts leaves
+      // a symlink/junction blocker at opts.outDir and throws -> rollback cannot overwrite the junction/symlink,
+      // so prior backup MUST NOT be deleted by Stage 8, and failureReasons MUST report the rollback failure!
+      const priorBundleDir = path.join(parentOfBundle, 'existing-handoff');
+      const blockerTargetDir = path.join(parentOfBundle, 'blocker-target');
+      fs.mkdirSync(priorBundleDir, { recursive: true });
+      fs.mkdirSync(blockerTargetDir, { recursive: true });
+      fs.writeFileSync(path.join(priorBundleDir, 'SENTINEL.txt'), 'PRIOR_BUNDLE_MUST_SURVIVE\n', 'utf8');
+      const summaryOutA = path.join(tmpRepo, 'summaries', 'cut-a.md');
+
+      const resBlockedRestore = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          bundleOut: priorBundleDir,
+          bundleForce: true,
+          summaryOut: summaryOutA,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            bundleArtifacts: (opts) => {
+              // Create a junction/symlink blocker at opts.outDir so rollback refuses rmSync and renameSync(backup, canonicalBundleOut) fails on Windows & POSIX!
+              fs.symlinkSync(
+                blockerTargetDir,
+                opts.outDir,
+                process.platform === 'win32' ? 'junction' : 'dir',
+              );
+              throw new Error('simulated-bundle-crash');
+            },
+          },
+        },
+        tmpRepo,
+      );
+      expect(resBlockedRestore.ok).toBe(false);
+      expect(resBlockedRestore.failureReasons.join('\n')).toMatch(/bundle rollback failed/i);
+      const survivingBackups = fs
+        .readdirSync(parentOfBundle)
+        .filter((name) => name.startsWith('.tmp-cut-bundle-prev-'));
+      expect(survivingBackups.length).toBe(1);
+      expect(
+        fs.readFileSync(path.join(parentOfBundle, survivingBackups[0]!, 'SENTINEL.txt'), 'utf8'),
+      ).toBe('PRIOR_BUNDLE_MUST_SURVIVE\n');
+
+      // 17b. Known #1 (P0): fresh --bundle-out where bundleArtifacts writes files and returns mutated archiveSha256
+      // -> provenance fails and freshDir MUST be removed on disk!
+      const freshProvDir = path.join(parentOfBundle, 'fresh-provenance-fail');
+      const resFreshProv = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          bundleOut: freshProvDir,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            bundleArtifacts: (opts) => {
+              const realRep = bundleReleaseArtifacts(opts);
+              return { ...realRep, archiveSha256: 'f'.repeat(64) };
+            },
+          },
+        },
+        tmpRepo,
+      );
+      expect(resFreshProv.ok).toBe(false);
+      expect(fs.existsSync(freshProvDir)).toBe(false);
+
+      // 17c. Known #1 Sibling (P0): fresh --bundle-out where AbortSignal fires during bundleArtifacts
+      // -> checkAborted() triggers catch -> rollback MUST remove the newly created freshDir!
+      const freshAbortDir = path.join(parentOfBundle, 'fresh-abort-fail');
+      const abortAc = new AbortController();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            bundleOut: freshAbortDir,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                const built = writeSyntheticValidDist(outDir!);
+                return makeStubPreflightReport(outDir!, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                });
+              },
+              bundleArtifacts: (opts) => {
+                const realRep = bundleReleaseArtifacts(opts);
+                abortAc.abort();
+                return realRep;
+              },
+            },
+          },
+          tmpRepo,
+          abortAc.signal,
+        ),
+      ).rejects.toThrow(/aborted by signal/i);
+      expect(fs.existsSync(freshAbortDir)).toBe(false);
+
+      // 17d. Known #2 (P1): formatCutMarkdownReport default (includePaths=false) MUST redact host paths in
+      // steps[].summary, steps[].errors, receiptVerification.errors, bundle.errors, and failureReasons
+      // while preserving web/relative/protocol-relative URLs; includePaths=true preserves them.
+      const secretHostRoot = 'C:\\Users\\secret-ci-host\\repo-cut';
+      const secretOutDir = `${secretHostRoot}\\dist`;
+      const secretArchive = `${secretHostRoot}\\.vite\\release\\nightcodex-0.1.0.tar.gz`;
+      const secretBundle = `${secretHostRoot}\\.vite\\handoff`;
+      const syntheticFailCut: ReleaseCutReport = {
+        ...resFreshProv,
+        ok: false,
+        wallDurationMs: -0.001,
+        repoRoot: secretHostRoot,
+        outDir: secretOutDir,
+        releaseDir: `${secretHostRoot}\\.vite\\release`,
+        archivePath: secretArchive,
+        sha256FilePath: `${secretArchive}.sha256`,
+        reportOutPath: `${secretHostRoot}\\.vite\\release\\receipt.json`,
+        summaryOutPath: `${secretHostRoot}\\.vite\\release\\summary.md`,
+        bundleOut: secretBundle,
+        steps: [
+          {
+            id: 'preflight',
+            label: 'Preflight',
+            status: 'failed',
+            ok: false,
+            durationMs: -0.01,
+            summary: `FAIL in "${secretOutDir}" (checked "/assets/index-aaaaaaaa.js" and "//cdn.evil.test/app.js")`,
+            errors: [
+              `Preflight failed at "${secretOutDir}\\index.html" with external "//cdn.evil.test/app.js"`,
+              'Unrelated host error at "/Users/other-host/tmp/leak.json"',
+            ],
+          },
+        ],
+        receiptVerification: {
+          ok: false,
+          receiptPath: `${secretHostRoot}\\.vite\\release\\receipt.json`,
+          bundleDir: null,
+          resolutionMode: 'in-place',
+          packageName: 'nightcodex',
+          packageVersion: '0.1.0',
+          receiptMode: 'fast',
+          archivePath: secretArchive,
+          sha256FilePath: `${secretArchive}.sha256`,
+          archiveSha256: 'a'.repeat(64),
+          aggregateSha256: 'b'.repeat(64),
+          smokeIncluded: false,
+          archiveVerify: null,
+          screenshots: {
+            required: false,
+            checked: false,
+            ok: true,
+            resolvedDir: null,
+            files: [],
+            errors: [],
+          },
+          checks: [],
+          durationMs: -0.001,
+          errors: [`Receipt archive missing at "${secretArchive}"`],
+        },
+        bundle: {
+          ok: false,
+          outDir: secretBundle,
+          receiptPath: `${secretBundle}\\receipt.json`,
+          releaseNotesPath: `${secretBundle}\\RELEASE_NOTES.md`,
+          sha256SumsPath: `${secretBundle}\\SHA256SUMS`,
+          sha256SumsSha256: 'a'.repeat(64),
+          archivePath: `${secretBundle}\\nightcodex-0.1.0.tar.gz`,
+          sha256FilePath: `${secretBundle}\\nightcodex-0.1.0.tar.gz.sha256`,
+          screensDir: null,
+          packageName: 'nightcodex',
+          packageVersion: '0.1.0',
+          receiptMode: 'fast',
+          archiveSha256: 'a'.repeat(64),
+          aggregateSha256: 'b'.repeat(64),
+          archiveBytes: 100,
+          archiveFileCount: 2,
+          artifactCount: 0,
+          screenshotCount: 0,
+          verifiedManifestFileCount: 0,
+          artifacts: [],
+          budgetsOk: false,
+          smokeIncluded: false,
+          durationMs: -0.001,
+          errors: [`Bundle staging failed at "${secretBundle}\\SHA256SUMS"`],
+        },
+        failureReasons: [
+          `[preflight] FAIL in "${secretOutDir}"`,
+          `[bundle] FAIL at "${secretBundle}"`,
+        ],
+      };
+
+      const redactedMd = formatCutMarkdownReport(syntheticFailCut);
+      expect(redactedMd).not.toContain('secret-ci-host');
+      expect(redactedMd).not.toContain('/Users/other-host');
+      expect(redactedMd).toContain('/assets/index-aaaaaaaa.js');
+      expect(redactedMd).toContain('//cdn.evil.test/app.js');
+      // Known #7 (P2): zero -0.00 or -0.0 in both Markdown and Human reports
+      expect(redactedMd).not.toContain('-0.00');
+      expect(redactedMd).not.toContain('-0.0 ms');
+
+      const withPathsMd = formatCutMarkdownReport(syntheticFailCut, { includePaths: true });
+      expect(withPathsMd).toContain('secret-ci-host');
+
+      const humanNeg = formatCutHumanReport(syntheticFailCut);
+      expect(humanNeg).not.toContain('-0.00');
+      expect(humanNeg).not.toContain('-0.0 ms');
+
+      // 17e. Known #5 (P1): Proxy array traps (has/length throwing + MAX_SAFE_INTEGER) in parseCutCliArgs,
+      // formatCutHumanReport, and formatCutMarkdownReport throw domain Error (NEVER TypeError or hang!)
+      const hasThrowingArr = new Proxy(['--fast'], {
+        has() {
+          throw new TypeError('proxy-has-boom');
+        },
+      });
+      const hugeLenArr = new Proxy([], {
+        get(target, prop) {
+          if (prop === 'length') {
+            return Number.MAX_SAFE_INTEGER;
+          }
+          return Reflect.get(target, prop);
+        },
+      });
+      for (const badArgv of [hasThrowingArr, hugeLenArr]) {
+        expect(() => {
+          try {
+            parseCutCliArgs(badArgv as unknown as readonly string[], tmpRepo);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid CLI argument/i);
+      }
+      for (const badArr of [hasThrowingArr, hugeLenArr]) {
+        for (const fn of [formatCutHumanReport, formatCutMarkdownReport]) {
+          expect(() => {
+            try {
+              fn({ ...syntheticFailCut, steps: badArr as unknown as ReleaseCutReport['steps'] });
+            } catch (err: unknown) {
+              expect(err).toBeInstanceOf(Error);
+              expect(err).not.toBeInstanceOf(TypeError);
+              throw err;
+            }
+          }).toThrow(/Invalid release cut report\.steps/i);
+        }
+      }
+
+      // 17f. R1-2 (P1): formatCutMarkdownReport MUST collect bundle.outDir, bundle.screensDir, and
+      // receiptVerification.* host paths BEFORE redacting receiptVerification.errors / steps / failureReasons!
+      const customMountCut: ReleaseCutReport = {
+        ...syntheticFailCut,
+        bundleOut: null,
+        receiptVerification: {
+          ...syntheticFailCut.receiptVerification!,
+          receiptPath: '/ci-builds/secret-tenant/release/receipt.json',
+          bundleDir: '/ci-builds/secret-tenant/bundle-dir',
+          archivePath: '/ci-builds/secret-tenant/release/nightcodex-0.1.0.tar.gz',
+          sha256FilePath: '/ci-builds/secret-tenant/release/nightcodex-0.1.0.tar.gz.sha256',
+          screenshots: {
+            ...syntheticFailCut.receiptVerification!.screenshots,
+            resolvedDir: '/artifacts/secret-tenant/screens',
+          },
+          errors: [
+            'Failed comparing "/ci-builds/secret-tenant/handoff" with "/artifacts/secret-tenant/screens/a.png" and "/ci-builds/secret-tenant/handoff/screens"',
+          ],
+        },
+        bundle: {
+          ...syntheticFailCut.bundle!,
+          outDir: '/ci-builds/secret-tenant/handoff',
+          screensDir: '/ci-builds/secret-tenant/handoff/screens',
+        },
+      };
+      const customMountMd = formatCutMarkdownReport(customMountCut);
+      expect(customMountMd).not.toContain('secret-tenant');
+      expect(customMountMd).not.toContain('/ci-builds/');
+      expect(customMountMd).not.toContain('/artifacts/');
+
+      // 17g. R1-3 (P2): formatCutHumanReport signed diff kB MUST NOT emit -0.00 or +0.00
+      const tinyDiffCut = {
+        ...syntheticFailCut,
+        diff: {
+          base: { packageName: 'nightcodex', packageVersion: '0.1.0', aggregateSha256: 'a'.repeat(64) },
+          head: { packageName: 'nightcodex', packageVersion: '0.1.0', aggregateSha256: 'b'.repeat(64) },
+          totalsDiff: {
+            jsRawBytes: { baseDecimalKb: 10, headDecimalKb: 10, deltaDecimalKb: -0.001 },
+            jsGzipBytes: { baseDecimalKb: 5, headDecimalKb: 5, deltaDecimalKb: 0.001 },
+          },
+        },
+      } as unknown as ReleaseCutReport;
+      const tinyDiffHuman = formatCutHumanReport(tinyDiffCut);
+      expect(tinyDiffHuman).not.toContain('-0.00');
+      expect(tinyDiffHuman).not.toContain('+0.00');
+
+      // 17h. R1-4 (P1): throwing TypeError getters on formatCutHumanReport properties MUST throw domain Error (NOT TypeError)
+      const throwingDiffCut = Object.defineProperty(
+        { ok: true, steps: [], failureReasons: [] },
+        'diff',
+        {
+          enumerable: true,
+          get() {
+            throw new TypeError('cut-diff-getter-boom');
+          },
+        },
+      );
+      const throwingFailuresCut = Object.defineProperty(
+        { ok: true, steps: [], diff: null, smoke: null, receiptVerification: null, bundle: null },
+        'failureReasons',
+        {
+          enumerable: true,
+          get() {
+            throw new TypeError('cut-failures-getter-boom');
+          },
+        },
+      );
+      for (const badCut of [throwingDiffCut, throwingFailuresCut]) {
+        expect(() => {
+          try {
+            formatCutHumanReport(badCut as unknown as ReleaseCutReport);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid release cut report/i);
+      }
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

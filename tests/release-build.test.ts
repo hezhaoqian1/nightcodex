@@ -4866,4 +4866,151 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       }
     }).toThrow(/Invalid release build report/i);
   });
+
+  it('Commit 22b (Known #5 & #7): bounds Proxy arrays in validateCliArgv, wantsJsonFlagFromRawArgs, and formatHumanReport, and clamps -0.00', () => {
+    const infLenProxy = new Proxy(['--json'], {
+      get(target, prop) {
+        if (prop === 'length') {
+          return Number.POSITIVE_INFINITY;
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+    const hugeLenProxy = new Proxy(['--json'], {
+      get(target, prop) {
+        if (prop === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+    const hasThrowingProxy = new Proxy(['--json'], {
+      has() {
+        throw new TypeError('proxy-has-boom');
+      },
+    });
+
+    expect(wantsJsonFlagFromRawArgs(infLenProxy as unknown as readonly string[], new Set())).toBe(false);
+    expect(wantsJsonFlagFromRawArgs(hugeLenProxy as unknown as readonly string[], new Set())).toBe(false);
+
+    for (const badArgv of [infLenProxy, hugeLenProxy, hasThrowingProxy]) {
+      expect(() => {
+        try {
+          validateCliArgv(badArgv);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid CLI argument/i);
+    }
+
+    const tinyNegBuildReport = {
+      ok: true,
+      outDir: '/tmp/dist',
+      reproducibleVerified: false,
+      reproducible: null,
+      diffSummary: [],
+      pass1: {
+        passNumber: 1,
+        durationMs: -0.001,
+        manifestPath: '/tmp/dist/build-manifest.json',
+        manifestSha256: 'a'.repeat(64),
+        manifest: {
+          schemaVersion: 1,
+          packageName: 'nightcodex',
+          packageVersion: '0.1.0',
+          viteVersion: '8.4.0',
+          base: './',
+          aggregateSha256: 'b'.repeat(64),
+          totals: {
+            fileCount: 1,
+            rawBytes: 100,
+            gzipBytes: 50,
+            jsRawBytes: 100,
+            jsGzipBytes: 50,
+            cssRawBytes: 0,
+            cssGzipBytes: 0,
+            htmlRawBytes: 0,
+            htmlGzipBytes: 0,
+          },
+          files: [
+            {
+              path: 'assets/index-AAAAAAAA.js',
+              kind: 'js',
+              rawBytes: 100,
+              decimalKb: -0.001,
+              gzipBytes: 50,
+              gzipDecimalKb: -0.001,
+              sha256: 'c'.repeat(64),
+            },
+          ],
+        },
+      },
+      pass2: null,
+    } as unknown as ReleaseBuildReport;
+
+    const human = formatHumanReport(tinyNegBuildReport);
+    expect(human).not.toContain('-0.00');
+
+    for (const badArr of [hasThrowingProxy, hugeLenProxy]) {
+      expect(() => {
+        try {
+          formatHumanReport({
+            ...tinyNegBuildReport,
+            diffSummary: badArr as unknown as readonly string[],
+          });
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release build report\.diffSummary/i);
+    }
+  });
+
+  it('Commit 22b R1-1 (P1 Perf): createMarkdownHostPathRedactor precompiles regexes once per report', async () => {
+    const buildMod = (await import('../tools/release/build')) as Record<string, unknown>;
+    expect(typeof buildMod['createMarkdownHostPathRedactor']).toBe('function');
+    const createRedactor = buildMod['createMarkdownHostPathRedactor'] as (
+      exactTargets: readonly { readonly path: string | null; readonly token: string }[],
+      caseInsensitivePlatform: boolean,
+    ) => (raw: string) => string;
+
+    const redact = createRedactor(
+      [
+        { path: 'C:\\\u0130\u0130\\secret\\repo', token: '<repoRoot>' },
+        { path: '/ci-builds/tenant-a/dist', token: '<outDir>' },
+      ],
+      true,
+    );
+    const sample =
+      'Error in "C:\\\u0130\u0130\\secret\\repo\\a.ts", "/ci-builds/tenant-a/dist/x.js", "//cdn.evil.test/app.js", "/assets/index-12345678.js"';
+    const out = redact(sample);
+    expect(out).not.toContain('secret');
+    expect(out).not.toContain('tenant-a');
+    expect(out).toContain('<repoRoot>');
+    expect(out).toContain('<outDir>');
+    expect(out).toContain('//cdn.evil.test/app.js');
+    expect(out).toContain('/assets/index-12345678.js');
+
+    // Verify zero per-call RegExp construction when calling the returned redactor
+    const origRegExp = globalThis.RegExp;
+    let regExpConstructions = 0;
+    const SpyRegExp = new Proxy(origRegExp, {
+      construct(target, args, newTarget) {
+        regExpConstructions += 1;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    globalThis.RegExp = SpyRegExp;
+    try {
+      for (let i = 0; i < 200; i += 1) {
+        redact(sample);
+      }
+    } finally {
+      globalThis.RegExp = origRegExp;
+    }
+    expect(regExpConstructions).toBe(0);
+  });
 });

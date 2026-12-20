@@ -6,10 +6,13 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  formatFiniteFixedNoNegZero,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
+  safeReadDenseArray,
+  safeReadProp,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
 } from './build';
@@ -2570,6 +2573,13 @@ function tryVerifyArchiveWithPreVerifiedHint(
     hvAggregateSha256 = hintVerifyRaw['aggregateSha256'];
     hvPackageName = hintVerifyRaw['packageName'];
     hvPackageVersion = hintVerifyRaw['packageVersion'];
+    if (!isSafeArray(hvErrors)) {
+      return null;
+    }
+    const hvErrorsLen: unknown = hvErrors.length;
+    if (typeof hvErrorsLen !== 'number' || !Number.isSafeInteger(hvErrorsLen) || hvErrorsLen !== 0) {
+      return null;
+    }
   } catch {
     return null;
   }
@@ -2577,8 +2587,6 @@ function tryVerifyArchiveWithPreVerifiedHint(
     hvOk !== true ||
     hvMode !== 'verify' ||
     hvBudgetsOk !== true ||
-    !isSafeArray(hvErrors) ||
-    hvErrors.length > 0 ||
     hvArchiveSha256 !== hintSha ||
     typeof hvArchiveBytes !== 'number' ||
     !Number.isSafeInteger(hvArchiveBytes) ||
@@ -3596,7 +3604,7 @@ const VALUE_TAKING_VERIFY_RECEIPT_FLAGS: ReadonlySet<string> = new Set([
 ]);
 
 function formatVerifyReceiptFiniteFixed2(value: unknown): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : 'n/a';
+  return formatFiniteFixedNoNegZero(value, 2);
 }
 
 export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyReport): string {
@@ -3606,38 +3614,52 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
       `Invalid release receipt verify report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
-  const rawOk = rawReport['ok'];
+  const rawOk = safeReadProp(rawReport, 'ok', 'release receipt verify report.ok');
   if (typeof rawOk !== 'boolean') {
     throw new Error(
       `Invalid release receipt verify report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
     );
   }
 
-  const rawScreenshots = rawReport['screenshots'];
+  const rawScreenshots = safeReadProp(
+    rawReport,
+    'screenshots',
+    'release receipt verify report.screenshots',
+  );
   if (!isPlainObject(rawScreenshots)) {
     throw new Error(
       `Invalid release receipt verify report.screenshots "${formatUntrustedValue(rawScreenshots)}" (expected plain object).`,
     );
   }
-  const shotsChecked = rawScreenshots['checked'];
+  const shotsChecked = safeReadProp(
+    rawScreenshots,
+    'checked',
+    'release receipt verify report.screenshots.checked',
+  );
   if (typeof shotsChecked !== 'boolean') {
     throw new Error(
       `Invalid release receipt verify report.screenshots.checked "${formatUntrustedValue(shotsChecked)}" (expected boolean).`,
     );
   }
-  const shotsOk = rawScreenshots['ok'];
+  const shotsOk = safeReadProp(
+    rawScreenshots,
+    'ok',
+    'release receipt verify report.screenshots.ok',
+  );
   if (typeof shotsOk !== 'boolean') {
     throw new Error(
       `Invalid release receipt verify report.screenshots.ok "${formatUntrustedValue(shotsOk)}" (expected boolean).`,
     );
   }
-  const shotsResolvedDir = rawScreenshots['resolvedDir'];
-  const rawShotFiles = rawScreenshots['files'];
-  if (!isSafeArray(rawShotFiles)) {
-    throw new Error(
-      `Invalid release receipt verify report.screenshots.files "${formatUntrustedValue(rawShotFiles)}" (expected array).`,
-    );
-  }
+  const shotsResolvedDir = safeReadProp(
+    rawScreenshots,
+    'resolvedDir',
+    'release receipt verify report.screenshots.resolvedDir',
+  );
+  const rawShotFiles = safeReadDenseArray(
+    safeReadProp(rawScreenshots, 'files', 'release receipt verify report.screenshots.files'),
+    'release receipt verify report.screenshots.files',
+  );
   const shotFilesSnap: Array<{
     readonly kind: string;
     readonly filename: string;
@@ -3647,48 +3669,64 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
     readonly ok: boolean;
   }> = [];
   for (let i = 0; i < rawShotFiles.length; i += 1) {
-    if (!(i in rawShotFiles)) {
-      throw new Error(
-        `Invalid release receipt verify report.screenshots.files[${i}] (sparse array hole).`,
-      );
-    }
     const rawFile: unknown = rawShotFiles[i];
     if (!isPlainObject(rawFile)) {
       throw new Error(
         `Invalid release receipt verify report.screenshots.files[${i}] "${formatUntrustedValue(rawFile)}" (expected plain object).`,
       );
     }
-    const rawFileOk = rawFile['ok'];
+    const rawFileOk = safeReadProp(
+      rawFile,
+      'ok',
+      `release receipt verify report.screenshots.files[${i}].ok`,
+    );
     if (typeof rawFileOk !== 'boolean') {
       throw new Error(
         `Invalid release receipt verify report.screenshots.files[${i}].ok "${formatUntrustedValue(rawFileOk)}" (expected boolean).`,
       );
     }
     shotFilesSnap.push({
-      kind: formatUntrustedValue(rawFile['kind']),
-      filename: formatUntrustedValue(rawFile['filename']),
-      actualBytes: formatUntrustedValue(rawFile['actualBytes']),
-      width: formatUntrustedValue(rawFile['width']),
-      height: formatUntrustedValue(rawFile['height']),
+      kind: formatUntrustedValue(
+        safeReadProp(rawFile, 'kind', `release receipt verify report.screenshots.files[${i}].kind`),
+      ),
+      filename: formatUntrustedValue(
+        safeReadProp(
+          rawFile,
+          'filename',
+          `release receipt verify report.screenshots.files[${i}].filename`,
+        ),
+      ),
+      actualBytes: formatUntrustedValue(
+        safeReadProp(
+          rawFile,
+          'actualBytes',
+          `release receipt verify report.screenshots.files[${i}].actualBytes`,
+        ),
+      ),
+      width: formatUntrustedValue(
+        safeReadProp(rawFile, 'width', `release receipt verify report.screenshots.files[${i}].width`),
+      ),
+      height: formatUntrustedValue(
+        safeReadProp(
+          rawFile,
+          'height',
+          `release receipt verify report.screenshots.files[${i}].height`,
+        ),
+      ),
       ok: rawFileOk,
     });
   }
 
-  const rawChecks = rawReport['checks'];
-  if (!isSafeArray(rawChecks)) {
-    throw new Error(
-      `Invalid release receipt verify report.checks "${formatUntrustedValue(rawChecks)}" (expected array).`,
-    );
-  }
+  const rawChecks = safeReadDenseArray(
+    safeReadProp(rawReport, 'checks', 'release receipt verify report.checks'),
+    'release receipt verify report.checks',
+  );
   const checksSnap: Array<{
     readonly id: string;
     readonly status: unknown;
     readonly summary: string;
   }> = [];
   for (let i = 0; i < rawChecks.length; i += 1) {
-    if (!(i in rawChecks)) {
-      throw new Error(`Invalid release receipt verify report.checks[${i}] (sparse array hole).`);
-    }
     const rawCheck: unknown = rawChecks[i];
     if (!isPlainObject(rawCheck)) {
       throw new Error(
@@ -3696,43 +3734,80 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
       );
     }
     checksSnap.push({
-      id: formatUntrustedValue(rawCheck['id']),
-      status: rawCheck['status'],
-      summary: formatUntrustedValue(rawCheck['summary']),
+      id: formatUntrustedValue(
+        safeReadProp(rawCheck, 'id', `release receipt verify report.checks[${i}].id`),
+      ),
+      status: safeReadProp(rawCheck, 'status', `release receipt verify report.checks[${i}].status`),
+      summary: formatUntrustedValue(
+        safeReadProp(rawCheck, 'summary', `release receipt verify report.checks[${i}].summary`),
+      ),
     });
   }
 
-  const rawErrors = rawReport['errors'];
-  if (!isSafeArray(rawErrors)) {
-    throw new Error(
-      `Invalid release receipt verify report.errors "${formatUntrustedValue(rawErrors)}" (expected array).`,
-    );
-  }
-  const errorsSnap: string[] = [];
-  for (let i = 0; i < rawErrors.length; i += 1) {
-    if (!(i in rawErrors)) {
-      throw new Error(`Invalid release receipt verify report.errors[${i}] (sparse array hole).`);
-    }
-    errorsSnap.push(formatUntrustedValue(rawErrors[i]));
-  }
+  const errorsSnap = safeReadDenseArray(
+    safeReadProp(rawReport, 'errors', 'release receipt verify report.errors'),
+    'release receipt verify report.errors',
+  ).map((item) => formatUntrustedValue(item));
 
-  const resModeStr = formatUntrustedValue(rawReport['resolutionMode']);
-  const durStr = formatVerifyReceiptFiniteFixed2(rawReport['durationMs']);
-  const receiptPathStr = formatUntrustedValue(rawReport['receiptPath']);
-  const rawBundleDir = rawReport['bundleDir'];
-  const rawPkgName = rawReport['packageName'];
-  const rawPkgVer = rawReport['packageVersion'];
-  const rawReceiptMode = rawReport['receiptMode'];
-  const rawSmokeIncluded = rawReport['smokeIncluded'];
+  const resModeStr = formatUntrustedValue(
+    safeReadProp(rawReport, 'resolutionMode', 'release receipt verify report.resolutionMode'),
+  );
+  const durStr = formatVerifyReceiptFiniteFixed2(
+    safeReadProp(rawReport, 'durationMs', 'release receipt verify report.durationMs'),
+  );
+  const receiptPathStr = formatUntrustedValue(
+    safeReadProp(rawReport, 'receiptPath', 'release receipt verify report.receiptPath'),
+  );
+  const rawBundleDir = safeReadProp(
+    rawReport,
+    'bundleDir',
+    'release receipt verify report.bundleDir',
+  );
+  const rawPkgName = safeReadProp(
+    rawReport,
+    'packageName',
+    'release receipt verify report.packageName',
+  );
+  const rawPkgVer = safeReadProp(
+    rawReport,
+    'packageVersion',
+    'release receipt verify report.packageVersion',
+  );
+  const rawReceiptMode = safeReadProp(
+    rawReport,
+    'receiptMode',
+    'release receipt verify report.receiptMode',
+  );
+  const rawSmokeIncluded = safeReadProp(
+    rawReport,
+    'smokeIncluded',
+    'release receipt verify report.smokeIncluded',
+  );
   if (typeof rawSmokeIncluded !== 'boolean') {
     throw new Error(
       `Invalid release receipt verify report.smokeIncluded "${formatUntrustedValue(rawSmokeIncluded)}" (expected boolean).`,
     );
   }
-  const rawArchivePath = rawReport['archivePath'];
-  const rawShaPath = rawReport['sha256FilePath'];
-  const rawArchiveSha = rawReport['archiveSha256'];
-  const rawAggSha = rawReport['aggregateSha256'];
+  const rawArchivePath = safeReadProp(
+    rawReport,
+    'archivePath',
+    'release receipt verify report.archivePath',
+  );
+  const rawShaPath = safeReadProp(
+    rawReport,
+    'sha256FilePath',
+    'release receipt verify report.sha256FilePath',
+  );
+  const rawArchiveSha = safeReadProp(
+    rawReport,
+    'archiveSha256',
+    'release receipt verify report.archiveSha256',
+  );
+  const rawAggSha = safeReadProp(
+    rawReport,
+    'aggregateSha256',
+    'release receipt verify report.aggregateSha256',
+  );
 
   const lines: string[] = [];
   lines.push(

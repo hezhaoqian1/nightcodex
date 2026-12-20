@@ -7,12 +7,16 @@ import { fileURLToPath } from 'node:url';
 import {
   assertOptionalAbortSignal,
   assertSafeOutDir,
+  createMarkdownHostPathRedactor,
   findForbiddenSymlinkAncestor,
+  formatFiniteFixedNoNegZero,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
   readRegularFileSafeBounded,
+  safeReadDenseArray,
+  safeReadProp,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
 } from './build';
@@ -1569,8 +1573,8 @@ export function parseCutCliArgs(
 }
 
 function formatSignedKb(kb: number): string {
-  const fixed = normalizeZero(kb).toFixed(2);
-  return kb > 0 ? `+${fixed} kB` : `${fixed} kB`;
+  const fixed = formatFiniteFixedNoNegZero(kb, 2);
+  return kb > 0 && !/^0(?:\.0+)?$/.test(fixed) ? `+${fixed} kB` : `${fixed} kB`;
 }
 
 function deriveExpectedArchivePathFromJsonMeta(
@@ -2570,6 +2574,7 @@ export async function runReleaseCut(
     let summaryOutPreStage7Failed = false;
     let stage7PublishedBundleDir: string | null = null;
     let stage7PriorBundleBackupDir: string | null = null;
+    let stage7CreatedFreshTarget = false;
 
     const preflightSummaryOutLive = (bundleDirCandidate: string | null): void => {
       if (
@@ -2674,7 +2679,8 @@ export async function runReleaseCut(
       const targetDir = stage7PublishedBundleDir ?? canonicalBundleOut;
       const hadPublished = stage7PublishedBundleDir !== null;
       const hadBackup = stage7PriorBundleBackupDir !== null;
-      if ((hadPublished || hadBackup) && targetDir !== null) {
+      const hadCreatedFresh = stage7CreatedFreshTarget;
+      if ((hadPublished || hadBackup || hadCreatedFresh) && targetDir !== null) {
         try {
           let stat: fs.Stats | null = null;
           try {
@@ -2692,6 +2698,7 @@ export async function runReleaseCut(
           rollbackErr = formatUnknownError(rmErr);
         }
         stage7PublishedBundleDir = null;
+        stage7CreatedFreshTarget = false;
       }
       if (stage7PriorBundleBackupDir !== null && canonicalBundleOut !== null) {
         const backupDir = stage7PriorBundleBackupDir;
@@ -3114,6 +3121,9 @@ export async function runReleaseCut(
         }
 
         checkAborted();
+        if (liveBundleStat === null) {
+          stage7CreatedFreshTarget = true;
+        }
         const bundleArtifactsFn = runners.bundleArtifacts ?? bundleReleaseArtifacts;
         const bundleReport = bundleArtifactsFn({
           receiptPath: sourceReceiptPath,
@@ -3572,7 +3582,9 @@ export async function runReleaseCut(
             };
           }
 
-          rollbackStage7BundleOnFailure();
+          const rollbackErr = rollbackStage7BundleOnFailure();
+          const rollbackSuffix =
+            rollbackErr !== null ? ` (bundle rollback failed: ${rollbackErr})` : '';
           const combinedErrors = [...bundleProvenanceErrors, ...bundleReport.errors];
           const normalizedSummary = toCutBundleSummary(bundleReport, false, combinedErrors);
           const firstMismatch = combinedErrors[0] ?? 'bundleArtifacts provenance mismatch.';
@@ -3585,14 +3597,16 @@ export async function runReleaseCut(
               bundle: normalizedSummary,
               failureReasons: [
                 ...currentReport.failureReasons,
-                `[bundle] FAIL (${combinedErrors.length} error(s)): ${firstMismatch}`,
+                `[bundle] FAIL (${combinedErrors.length} error(s)): ${firstMismatch}${rollbackSuffix}`,
               ],
             },
             'bundle',
           );
         }
 
-        rollbackStage7BundleOnFailure();
+        const rollbackErr = rollbackStage7BundleOnFailure();
+        const rollbackSuffix =
+          rollbackErr !== null ? ` (bundle rollback failed: ${rollbackErr})` : '';
         const failedSummary = toCutBundleSummary(bundleReport, false);
         const firstErr = bundleReport.errors[0] ?? 'Release bundling reported ok=false.';
         return persistFailedReportOnDisk(
@@ -3604,16 +3618,18 @@ export async function runReleaseCut(
             bundle: failedSummary,
             failureReasons: [
               ...currentReport.failureReasons,
-              `[bundle] FAIL (${bundleReport.errors.length} error(s)): ${firstErr}`,
+              `[bundle] FAIL (${bundleReport.errors.length} error(s)): ${firstErr}${rollbackSuffix}`,
             ],
           },
           'bundle',
         );
       } catch (err: unknown) {
-        rollbackStage7BundleOnFailure();
+        const rollbackErr = rollbackStage7BundleOnFailure();
         if (validatedSignal?.aborted) {
           throw err;
         }
+        const rollbackSuffix =
+          rollbackErr !== null ? ` (bundle rollback failed: ${rollbackErr})` : '';
         const msg = formatUnknownError(err);
         return persistFailedReportOnDisk(
           {
@@ -3622,7 +3638,10 @@ export async function runReleaseCut(
             wallDurationMs: roundMs(performance.now() - wallStart),
             bundleOut: effectiveBundleOut,
             bundle: null,
-            failureReasons: [...currentReport.failureReasons, `[bundle] FAIL: ${msg}`],
+            failureReasons: [
+              ...currentReport.failureReasons,
+              `[bundle] FAIL: ${msg}${rollbackSuffix}`,
+            ],
           },
           'bundle',
         );
@@ -3651,12 +3670,16 @@ export async function runReleaseCut(
       canonicalSummaryOut === null ||
       resolvedSummaryOut === null
     ) {
-      cleanupStage7PriorBundleBackup();
+      if (postStagesReport.ok && stage7PublishedBundleDir !== null) {
+        cleanupStage7PriorBundleBackup();
+      }
       return postStagesReport;
     }
 
     if (summaryOutConflictBlocked) {
-      cleanupStage7PriorBundleBackup();
+      if (postStagesReport.ok && stage7PublishedBundleDir !== null) {
+        cleanupStage7PriorBundleBackup();
+      }
       return {
         ...postStagesReport,
         summaryOutPath: null,
@@ -3675,7 +3698,9 @@ export async function runReleaseCut(
         markdownSummary,
         resolvedRepoRoot,
       );
-      cleanupStage7PriorBundleBackup();
+      if (postStagesReport.ok && stage7PublishedBundleDir !== null) {
+        cleanupStage7PriorBundleBackup();
+      }
 
       return {
         ...postStagesReport,
@@ -4547,23 +4572,11 @@ function assertCutReportPlainObject(
 }
 
 function assertCutReportDenseArray(value: unknown, label: string): readonly unknown[] {
-  if (!isSafeArray(value)) {
-    throw new Error(
-      `Invalid release cut report.${label} "${formatUntrustedValue(value)}" (expected array).`,
-    );
-  }
-  const snap: unknown[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (!(i in value)) {
-      throw new Error(`Invalid release cut report.${label}[${i}] (sparse array hole).`);
-    }
-    snap.push(value[i]);
-  }
-  return snap;
+  return safeReadDenseArray(value, `release cut report.${label}`);
 }
 
 function formatCutFiniteFixed(value: unknown, digits: number): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : 'n/a';
+  return formatFiniteFixedNoNegZero(value, digits);
 }
 
 function formatCutSignedKb(value: unknown): string {
@@ -4577,14 +4590,23 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
       `Invalid release cut report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
-  const rawOk = rawReport['ok'];
+  const rawOk = safeReadProp(rawReport, 'ok', 'release cut report.ok');
   if (typeof rawOk !== 'boolean') {
     throw new Error(
       `Invalid release cut report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
     );
   }
 
-  const rawSteps = assertCutReportDenseArray(rawReport['steps'], 'steps');
+  const cp = (
+    obj: Readonly<Record<string, unknown>>,
+    key: string,
+    label: string,
+  ): unknown => safeReadProp(obj, key, `release cut report.${label}`);
+
+  const rawSteps = assertCutReportDenseArray(
+    cp(rawReport, 'steps', 'steps'),
+    'steps',
+  );
   const stepsSnap: Array<{
     readonly id: string;
     readonly status: unknown;
@@ -4594,19 +4616,20 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   }> = [];
   for (let i = 0; i < rawSteps.length; i += 1) {
     const rawStep = assertCutReportPlainObject(rawSteps[i], `steps[${i}]`);
-    const stepErrors = assertCutReportDenseArray(rawStep['errors'], `steps[${i}].errors`).map((e) =>
-      formatUntrustedValue(e),
-    );
+    const stepErrors = assertCutReportDenseArray(
+      cp(rawStep, 'errors', `steps[${i}].errors`),
+      `steps[${i}].errors`,
+    ).map((e) => formatUntrustedValue(e));
     stepsSnap.push({
-      id: formatUntrustedValue(rawStep['id']),
-      status: rawStep['status'],
-      durStr: formatCutFiniteFixed(rawStep['durationMs'], 1),
-      summary: formatUntrustedValue(rawStep['summary']),
+      id: formatUntrustedValue(cp(rawStep, 'id', `steps[${i}].id`)),
+      status: cp(rawStep, 'status', `steps[${i}].status`),
+      durStr: formatCutFiniteFixed(cp(rawStep, 'durationMs', `steps[${i}].durationMs`), 1),
+      summary: formatUntrustedValue(cp(rawStep, 'summary', `steps[${i}].summary`)),
       errors: stepErrors,
     });
   }
 
-  const rawDiff = rawReport['diff'];
+  const rawDiff = cp(rawReport, 'diff', 'diff');
   let diffSnap: {
     readonly basePkgName: string;
     readonly basePkgVer: string;
@@ -4623,36 +4646,55 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   } | null = null;
   if (rawDiff !== null && rawDiff !== undefined) {
     const diffObj = assertCutReportPlainObject(rawDiff, 'diff');
-    const totalsDiff = assertCutReportPlainObject(diffObj['totalsDiff'], 'diff.totalsDiff');
+    const totalsDiff = assertCutReportPlainObject(
+      cp(diffObj, 'totalsDiff', 'diff.totalsDiff'),
+      'diff.totalsDiff',
+    );
     const jsRawBytes = assertCutReportPlainObject(
-      totalsDiff['jsRawBytes'],
+      cp(totalsDiff, 'jsRawBytes', 'diff.totalsDiff.jsRawBytes'),
       'diff.totalsDiff.jsRawBytes',
     );
     const jsGzipBytes = assertCutReportPlainObject(
-      totalsDiff['jsGzipBytes'],
+      cp(totalsDiff, 'jsGzipBytes', 'diff.totalsDiff.jsGzipBytes'),
       'diff.totalsDiff.jsGzipBytes',
     );
-    const baseObj = assertCutReportPlainObject(diffObj['base'], 'diff.base');
-    const headObj = assertCutReportPlainObject(diffObj['head'], 'diff.head');
-    const baseShaStr = formatUntrustedValue(baseObj['aggregateSha256']);
-    const headShaStr = formatUntrustedValue(headObj['aggregateSha256']);
+    const baseObj = assertCutReportPlainObject(cp(diffObj, 'base', 'diff.base'), 'diff.base');
+    const headObj = assertCutReportPlainObject(cp(diffObj, 'head', 'diff.head'), 'diff.head');
+    const baseShaStr = formatUntrustedValue(cp(baseObj, 'aggregateSha256', 'diff.base.aggregateSha256'));
+    const headShaStr = formatUntrustedValue(cp(headObj, 'aggregateSha256', 'diff.head.aggregateSha256'));
     diffSnap = {
-      basePkgName: formatUntrustedValue(baseObj['packageName']),
-      basePkgVer: formatUntrustedValue(baseObj['packageVersion']),
+      basePkgName: formatUntrustedValue(cp(baseObj, 'packageName', 'diff.base.packageName')),
+      basePkgVer: formatUntrustedValue(cp(baseObj, 'packageVersion', 'diff.base.packageVersion')),
       baseShaShort: baseShaStr.slice(0, 12),
-      headPkgName: formatUntrustedValue(headObj['packageName']),
-      headPkgVer: formatUntrustedValue(headObj['packageVersion']),
+      headPkgName: formatUntrustedValue(cp(headObj, 'packageName', 'diff.head.packageName')),
+      headPkgVer: formatUntrustedValue(cp(headObj, 'packageVersion', 'diff.head.packageVersion')),
       headShaShort: headShaStr.slice(0, 12),
-      jsRawBase: formatCutFiniteFixed(jsRawBytes['baseDecimalKb'], 2),
-      jsRawHead: formatCutFiniteFixed(jsRawBytes['headDecimalKb'], 2),
-      jsRawDelta: formatCutSignedKb(jsRawBytes['deltaDecimalKb']),
-      jsGzipBase: formatCutFiniteFixed(jsGzipBytes['baseDecimalKb'], 2),
-      jsGzipHead: formatCutFiniteFixed(jsGzipBytes['headDecimalKb'], 2),
-      jsGzipDelta: formatCutSignedKb(jsGzipBytes['deltaDecimalKb']),
+      jsRawBase: formatCutFiniteFixed(
+        cp(jsRawBytes, 'baseDecimalKb', 'diff.totalsDiff.jsRawBytes.baseDecimalKb'),
+        2,
+      ),
+      jsRawHead: formatCutFiniteFixed(
+        cp(jsRawBytes, 'headDecimalKb', 'diff.totalsDiff.jsRawBytes.headDecimalKb'),
+        2,
+      ),
+      jsRawDelta: formatCutSignedKb(
+        cp(jsRawBytes, 'deltaDecimalKb', 'diff.totalsDiff.jsRawBytes.deltaDecimalKb'),
+      ),
+      jsGzipBase: formatCutFiniteFixed(
+        cp(jsGzipBytes, 'baseDecimalKb', 'diff.totalsDiff.jsGzipBytes.baseDecimalKb'),
+        2,
+      ),
+      jsGzipHead: formatCutFiniteFixed(
+        cp(jsGzipBytes, 'headDecimalKb', 'diff.totalsDiff.jsGzipBytes.headDecimalKb'),
+        2,
+      ),
+      jsGzipDelta: formatCutSignedKb(
+        cp(jsGzipBytes, 'deltaDecimalKb', 'diff.totalsDiff.jsGzipBytes.deltaDecimalKb'),
+      ),
     };
   }
 
-  const rawSmoke = rawReport['smoke'];
+  const rawSmoke = cp(rawReport, 'smoke', 'smoke');
   let smokeSnap: {
     readonly ok: boolean;
     readonly port: string;
@@ -4667,18 +4709,21 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   } | null = null;
   if (rawSmoke !== null && rawSmoke !== undefined) {
     const smokeObj = assertCutReportPlainObject(rawSmoke, 'smoke');
-    const rawSmokeOk = smokeObj['ok'];
+    const rawSmokeOk = cp(smokeObj, 'ok', 'smoke.ok');
     if (typeof rawSmokeOk !== 'boolean') {
       throw new Error(
         `Invalid release cut report.smoke.ok "${formatUntrustedValue(rawSmokeOk)}" (expected boolean).`,
       );
     }
-    const smokeOpts = assertCutReportPlainObject(smokeObj['options'], 'smoke.options');
+    const smokeOpts = assertCutReportPlainObject(
+      cp(smokeObj, 'options', 'smoke.options'),
+      'smoke.options',
+    );
     const smokeRootPreview = assertCutReportPlainObject(
-      smokeObj['rootPreview'],
+      cp(smokeObj, 'rootPreview', 'smoke.rootPreview'),
       'smoke.rootPreview',
     );
-    const rawDevParitySkipped = smokeObj['devParitySkipped'];
+    const rawDevParitySkipped = cp(smokeObj, 'devParitySkipped', 'smoke.devParitySkipped');
     if (typeof rawDevParitySkipped !== 'boolean') {
       throw new Error(
         `Invalid release cut report.smoke.devParitySkipped "${formatUntrustedValue(rawDevParitySkipped)}" (expected boolean).`,
@@ -4687,10 +4732,10 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
     const devParitySkipped = rawDevParitySkipped;
     let devParityLabel = 'SKIPPED';
     if (!devParitySkipped) {
-      const rawDevParity = smokeObj['devParity'];
+      const rawDevParity = cp(smokeObj, 'devParity', 'smoke.devParity');
       if (rawDevParity !== null && rawDevParity !== undefined) {
         const devParityObj = assertCutReportPlainObject(rawDevParity, 'smoke.devParity');
-        const rawDevParityOk = devParityObj['ok'];
+        const rawDevParityOk = cp(devParityObj, 'ok', 'smoke.devParity.ok');
         if (typeof rawDevParityOk !== 'boolean') {
           throw new Error(
             `Invalid release cut report.smoke.devParity.ok "${formatUntrustedValue(rawDevParityOk)}" (expected boolean).`,
@@ -4701,7 +4746,7 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
         devParityLabel = 'FAIL';
       }
     }
-    const rawSmokeShots = smokeRootPreview['screenshots'];
+    const rawSmokeShots = cp(smokeRootPreview, 'screenshots', 'smoke.rootPreview.screenshots');
     let smokeShotsSnap: {
       readonly passed: boolean;
       readonly fileCount: number;
@@ -4712,18 +4757,18 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
         rawSmokeShots,
         'smoke.rootPreview.screenshots',
       );
-      const rawShotsPassed = shotsObj['passed'];
+      const rawShotsPassed = cp(shotsObj, 'passed', 'smoke.rootPreview.screenshots.passed');
       if (typeof rawShotsPassed !== 'boolean') {
         throw new Error(
           `Invalid release cut report.smoke.rootPreview.screenshots.passed "${formatUntrustedValue(rawShotsPassed)}" (expected boolean).`,
         );
       }
       const shotFiles = assertCutReportDenseArray(
-        shotsObj['files'],
+        cp(shotsObj, 'files', 'smoke.rootPreview.screenshots.files'),
         'smoke.rootPreview.screenshots.files',
       );
-      const rawOutputDir = shotsObj['outputDir'];
-      const rawOptShotsDir = smokeOpts['screenshotsDir'];
+      const rawOutputDir = cp(shotsObj, 'outputDir', 'smoke.rootPreview.screenshots.outputDir');
+      const rawOptShotsDir = cp(smokeOpts, 'screenshotsDir', 'smoke.options.screenshotsDir');
       const shotDir =
         (typeof rawOutputDir === 'string' && rawOutputDir.length > 0 ? rawOutputDir : null) ??
         (typeof rawOptShotsDir === 'string' && rawOptShotsDir.length > 0 ? rawOptShotsDir : null) ??
@@ -4736,15 +4781,15 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
     }
     smokeSnap = {
       ok: rawSmokeOk,
-      port: formatUntrustedValue(smokeOpts['port']),
-      floors: formatUntrustedValue(smokeOpts['floors']),
-      subpath: formatUntrustedValue(smokeOpts['subpath']),
+      port: formatUntrustedValue(cp(smokeOpts, 'port', 'smoke.options.port')),
+      floors: formatUntrustedValue(cp(smokeOpts, 'floors', 'smoke.options.floors')),
+      subpath: formatUntrustedValue(cp(smokeOpts, 'subpath', 'smoke.options.subpath')),
       devParityLabel,
       screenshots: smokeShotsSnap,
     };
   }
 
-  const rawRv = rawReport['receiptVerification'];
+  const rawRv = cp(rawReport, 'receiptVerification', 'receiptVerification');
   let rvSnap: {
     readonly ok: boolean;
     readonly durStr: string;
@@ -4753,30 +4798,30 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   } | null = null;
   if (rawRv !== undefined && rawRv !== null) {
     const rvObj = assertCutReportPlainObject(rawRv, 'receiptVerification');
-    const rawRvOk = rvObj['ok'];
+    const rawRvOk = cp(rvObj, 'ok', 'receiptVerification.ok');
     if (typeof rawRvOk !== 'boolean') {
       throw new Error(
         `Invalid release cut report.receiptVerification.ok "${formatUntrustedValue(rawRvOk)}" (expected boolean).`,
       );
     }
     const rvShots = assertCutReportPlainObject(
-      rvObj['screenshots'],
+      cp(rvObj, 'screenshots', 'receiptVerification.screenshots'),
       'receiptVerification.screenshots',
     );
-    const rawRvShotsChecked = rvShots['checked'];
+    const rawRvShotsChecked = cp(rvShots, 'checked', 'receiptVerification.screenshots.checked');
     if (typeof rawRvShotsChecked !== 'boolean') {
       throw new Error(
         `Invalid release cut report.receiptVerification.screenshots.checked "${formatUntrustedValue(rawRvShotsChecked)}" (expected boolean).`,
       );
     }
-    const rawRvShotsOk = rvShots['ok'];
+    const rawRvShotsOk = cp(rvShots, 'ok', 'receiptVerification.screenshots.ok');
     if (typeof rawRvShotsOk !== 'boolean') {
       throw new Error(
         `Invalid release cut report.receiptVerification.screenshots.ok "${formatUntrustedValue(rawRvShotsOk)}" (expected boolean).`,
       );
     }
     const rvShotFiles = assertCutReportDenseArray(
-      rvShots['files'],
+      cp(rvShots, 'files', 'receiptVerification.screenshots.files'),
       'receiptVerification.screenshots.files',
     );
     const shotInfo = rawRvShotsChecked
@@ -4784,13 +4829,15 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
       : '';
     rvSnap = {
       ok: rawRvOk,
-      durStr: formatCutFiniteFixed(rvObj['durationMs'], 2),
-      resolutionMode: formatUntrustedValue(rvObj['resolutionMode']),
+      durStr: formatCutFiniteFixed(cp(rvObj, 'durationMs', 'receiptVerification.durationMs'), 2),
+      resolutionMode: formatUntrustedValue(
+        cp(rvObj, 'resolutionMode', 'receiptVerification.resolutionMode'),
+      ),
       shotInfo,
     };
   }
 
-  const rawBundle = rawReport['bundle'];
+  const rawBundle = cp(rawReport, 'bundle', 'bundle');
   let bundleSnap: {
     readonly ok: boolean;
     readonly durStr: string;
@@ -4801,49 +4848,49 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   } | null = null;
   if (rawBundle !== undefined && rawBundle !== null) {
     const bObj = assertCutReportPlainObject(rawBundle, 'bundle');
-    const rawBundleOk = bObj['ok'];
+    const rawBundleOk = cp(bObj, 'ok', 'bundle.ok');
     if (typeof rawBundleOk !== 'boolean') {
       throw new Error(
         `Invalid release cut report.bundle.ok "${formatUntrustedValue(rawBundleOk)}" (expected boolean).`,
       );
     }
-    const rawShotCount = bObj['screenshotCount'];
+    const rawShotCount = cp(bObj, 'screenshotCount', 'bundle.screenshotCount');
     const shotInfo =
       typeof rawShotCount === 'number' && Number.isFinite(rawShotCount) && rawShotCount > 0
         ? `, screenshots=${rawShotCount}/3`
         : '';
-    const rawShaSums = bObj['sha256SumsSha256'];
+    const rawShaSums = cp(bObj, 'sha256SumsSha256', 'bundle.sha256SumsSha256');
     const shaSuffix =
       typeof rawShaSums === 'string' && rawShaSums.length >= 12
         ? `, sha256sums=${rawShaSums.slice(0, 12)}`
         : '';
     bundleSnap = {
       ok: rawBundleOk,
-      durStr: formatCutFiniteFixed(bObj['durationMs'], 2),
-      artifactCount: formatUntrustedValue(bObj['artifactCount']),
+      durStr: formatCutFiniteFixed(cp(bObj, 'durationMs', 'bundle.durationMs'), 2),
+      artifactCount: formatUntrustedValue(cp(bObj, 'artifactCount', 'bundle.artifactCount')),
       shotInfo,
       shaSuffix,
-      outDir: formatUntrustedValue(bObj['outDir']),
+      outDir: formatUntrustedValue(cp(bObj, 'outDir', 'bundle.outDir')),
     };
   }
 
   const failureReasonsSnap = assertCutReportDenseArray(
-    rawReport['failureReasons'],
+    cp(rawReport, 'failureReasons', 'failureReasons'),
     'failureReasons',
   ).map((r) => formatUntrustedValue(r));
 
-  const modeStr = formatUntrustedValue(rawReport['mode']);
-  const wallStr = formatCutFiniteFixed(rawReport['wallDurationMs'], 2);
-  const rawPkgName = rawReport['packageName'];
-  const rawPkgVer = rawReport['packageVersion'];
-  const outDirStr = formatUntrustedValue(rawReport['outDir']);
-  const rawArchivePath = rawReport['archivePath'];
-  const rawShaPath = rawReport['sha256FilePath'];
-  const rawArchiveSha = rawReport['archiveSha256'];
-  const rawAggSha = rawReport['aggregateSha256'];
-  const rawReportOutPath = rawReport['reportOutPath'];
+  const modeStr = formatUntrustedValue(cp(rawReport, 'mode', 'mode'));
+  const wallStr = formatCutFiniteFixed(cp(rawReport, 'wallDurationMs', 'wallDurationMs'), 2);
+  const rawPkgName = cp(rawReport, 'packageName', 'packageName');
+  const rawPkgVer = cp(rawReport, 'packageVersion', 'packageVersion');
+  const outDirStr = formatUntrustedValue(cp(rawReport, 'outDir', 'outDir'));
+  const rawArchivePath = cp(rawReport, 'archivePath', 'archivePath');
+  const rawShaPath = cp(rawReport, 'sha256FilePath', 'sha256FilePath');
+  const rawArchiveSha = cp(rawReport, 'archiveSha256', 'archiveSha256');
+  const rawAggSha = cp(rawReport, 'aggregateSha256', 'aggregateSha256');
+  const rawReportOutPath = cp(rawReport, 'reportOutPath', 'reportOutPath');
   const rawSummaryOutPath = readOwnSnapshot(rawReport, 'summaryOutPath');
-  const rawBundleOut = rawReport['bundleOut'];
+  const rawBundleOut = cp(rawReport, 'bundleOut', 'bundleOut');
 
   const lines: string[] = [];
   lines.push(
@@ -4967,7 +5014,11 @@ const CUT_MD_CONTROL_AND_BIDI_RE =
   /[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
 
 function readOwnSnapshot(obj: Readonly<Record<string, unknown>>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  } catch (err: unknown) {
+    throw new Error(`Invalid release cut report.${key}: failed reading property (${formatUnknownError(err)}).`);
+  }
 }
 
 function stripCutMdControls(raw: unknown): string {
@@ -5018,11 +5069,7 @@ function sanitizeCutMdTableCell(raw: unknown): string {
 }
 
 function formatCutMdFixed(value: unknown, digits: number): string {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return 'n/a';
-  }
-  const factor = digits === 1 ? 10 : 100;
-  return normalizeZero(Math.round(value * factor) / factor).toFixed(digits);
+  return formatFiniteFixedNoNegZero(value, digits);
 }
 
 function formatCutMdCount(value: unknown): string {
@@ -5087,21 +5134,17 @@ function snapshotCutErrorList(
   value: unknown,
   label: string,
   maxItems: number,
+  redactText?: (raw: string) => string,
 ): CappedErrorSnapshot {
-  if (!isSafeArray(value)) {
-    throw new Error(
-      `Invalid release cut report.${label} "${formatUntrustedValue(value)}" (expected array).`,
-    );
-  }
+  const entries = safeReadDenseArray(value, `release cut report.${label}`);
   const items: string[] = [];
-  const totalCount = value.length;
+  const totalCount = entries.length;
   for (let i = 0; i < totalCount; i += 1) {
-    if (!(i in value)) {
-      throw new Error(`Invalid release cut report.${label}[${i}] (sparse array hole).`);
-    }
-    const rawItem: unknown = value[i];
     if (items.length < maxItems) {
-      const sanitized = sanitizeCutMdPlainText(rawItem);
+      const rawItem: unknown = entries[i];
+      const rawText = typeof rawItem === 'string' ? rawItem : formatUntrustedValue(rawItem);
+      const maybeRedacted = redactText !== undefined ? redactText(rawText) : rawText;
+      const sanitized = sanitizeCutMdPlainText(maybeRedacted);
       items.push(sanitized.length > 0 ? sanitized : '-');
     }
   }
@@ -5109,18 +5152,7 @@ function snapshotCutErrorList(
 }
 
 function assertCutDenseArrayLength(value: unknown, label: string): number {
-  if (!isSafeArray(value)) {
-    throw new Error(
-      `Invalid release cut report.${label} "${formatUntrustedValue(value)}" (expected array).`,
-    );
-  }
-  const len = value.length;
-  for (let i = 0; i < len; i += 1) {
-    if (!(i in value)) {
-      throw new Error(`Invalid release cut report.${label}[${i}] (sparse array hole).`);
-    }
-  }
-  return len;
+  return safeReadDenseArray(value, `release cut report.${label}`).length;
 }
 
 export function formatCutMarkdownReport(
@@ -5219,23 +5251,52 @@ export function formatCutMarkdownReport(
   const rawBundle = readOwnSnapshot(rawReport, 'bundle');
   const rawFailures = readOwnSnapshot(rawReport, 'failureReasons');
 
-  // Iterative single-read snapshot of `steps` (handles 200k+ steps without recursion or stack spread)
-  if (!isSafeArray(rawStepsValue)) {
-    throw new Error(
-      `Invalid release cut report.steps "${formatUntrustedValue(rawStepsValue)}" (expected array).`,
-    );
-  }
-  const stepTableRows: string[] = [];
-  const failedStepErrorBlocks: Array<{
-    readonly idCode: string;
-    readonly errors: CappedErrorSnapshot;
-  }> = [];
-  const stepCount = rawStepsValue.length;
-  for (let i = 0; i < stepCount; i += 1) {
-    if (!(i in rawStepsValue)) {
-      throw new Error(`Invalid release cut report.steps[${i}] (sparse array hole).`);
+  // Collect all host path targets across top-level, smoke, receiptVerification, and bundle BEFORE compiling
+  // a single precompiled Markdown redactor (zero per-row RegExp recompilation and complete cross-section redaction).
+  const mdPathTargets: Array<{ readonly path: string | null; readonly token: string }> = [
+    { path: typeof rawBundleOut === 'string' ? rawBundleOut : null, token: '<bundleOut>' },
+    { path: typeof rawSummaryOutPath === 'string' ? rawSummaryOutPath : null, token: '<summaryOut>' },
+    { path: typeof rawReportOutPath === 'string' ? rawReportOutPath : null, token: '<reportOut>' },
+    { path: typeof rawShaPath === 'string' ? rawShaPath : null, token: '<sha256File>' },
+    { path: typeof rawArchivePath === 'string' ? rawArchivePath : null, token: '<archive>' },
+    { path: typeof rawOutFile === 'string' ? rawOutFile : null, token: '<outFile>' },
+    { path: typeof rawReleaseDir === 'string' ? rawReleaseDir : null, token: '<releaseDir>' },
+    { path: typeof rawOutDir === 'string' ? rawOutDir : null, token: '<outDir>' },
+    { path: typeof rawRepoRoot === 'string' ? rawRepoRoot : null, token: '<repoRoot>' },
+  ];
+  const pushHostPathTarget = (val: unknown, token: string): void => {
+    if (typeof val === 'string' && val.length > 0) {
+      mdPathTargets.push({ path: val, token });
     }
-    const rawStep = assertCutReportPlainObject(rawStepsValue[i], `steps[${i}]`);
+  };
+  const snapshotRawErrorList = (
+    value: unknown,
+    label: string,
+  ): { readonly rawTexts: readonly string[]; readonly totalCount: number } => {
+    const entries = safeReadDenseArray(value, `release cut report.${label}`);
+    const rawTexts: string[] = [];
+    for (let i = 0; i < entries.length && rawTexts.length < maxErrorItems; i += 1) {
+      const item: unknown = entries[i];
+      rawTexts.push(typeof item === 'string' ? item : formatUntrustedValue(item));
+    }
+    return { rawTexts, totalCount: entries.length };
+  };
+
+  // Iterative single-read snapshot of `steps` (handles 200k+ steps without recursion or stack spread).
+  // Deferred redaction runs after smoke/bundle path collection so screenshot/bundle dirs are redacted everywhere.
+  const rawStepsEntries = safeReadDenseArray(rawStepsValue, 'release cut report.steps');
+  const rawStepsSnap: Array<{
+    readonly idCode: string;
+    readonly idSpan: string;
+    readonly statusLabel: string;
+    readonly durCell: string;
+    readonly rawSummaryText: string;
+    readonly isFailed: boolean;
+    readonly rawErrorTexts: readonly string[];
+    readonly totalErrorCount: number;
+  }> = [];
+  for (let i = 0; i < rawStepsEntries.length; i += 1) {
+    const rawStep = assertCutReportPlainObject(rawStepsEntries[i], `steps[${i}]`);
     const rawStepOk = readOwnSnapshot(rawStep, 'ok');
     if (typeof rawStepOk !== 'boolean') {
       throw new Error(
@@ -5248,11 +5309,12 @@ export function formatCutMarkdownReport(
     const rawStepSummary = readOwnSnapshot(rawStep, 'summary');
     const rawStepErrors = readOwnSnapshot(rawStep, 'errors');
 
-    const stepErrorsSnap = snapshotCutErrorList(
-      rawStepErrors,
-      `steps[${i}].errors`,
-      maxErrorItems,
-    );
+    const stepErrEntries = safeReadDenseArray(rawStepErrors, `release cut report.steps[${i}].errors`);
+    const rawErrorTexts: string[] = [];
+    for (let j = 0; j < stepErrEntries.length && rawErrorTexts.length < maxErrorItems; j += 1) {
+      const item: unknown = stepErrEntries[j];
+      rawErrorTexts.push(typeof item === 'string' ? item : formatUntrustedValue(item));
+    }
     const idCode = sanitizeCutMdTableCodeCell(rawStepId);
     const statusLabel =
       rawStepStatus === 'passed'
@@ -5264,12 +5326,18 @@ export function formatCutMarkdownReport(
             : sanitizeCutMdTableCell(rawStepStatus);
     const durStr = formatCutMdFixed(rawStepDuration, 1);
     const durCell = durStr === 'n/a' ? 'n/a' : `${durStr} ms`;
-    const summaryCell = sanitizeCutMdTableCell(rawStepSummary);
-    stepTableRows.push(`| ${idCode} | ${statusLabel} | ${durCell} | ${summaryCell} |`);
-
-    if ((rawStepStatus === 'failed' || !rawStepOk) && stepErrorsSnap.totalCount > 0) {
-      failedStepErrorBlocks.push({ idCode: sanitizeCutMdCodeSpan(rawStepId), errors: stepErrorsSnap });
-    }
+    const rawSummaryText =
+      typeof rawStepSummary === 'string' ? rawStepSummary : formatUntrustedValue(rawStepSummary);
+    rawStepsSnap.push({
+      idCode,
+      idSpan: sanitizeCutMdCodeSpan(rawStepId),
+      statusLabel,
+      durCell,
+      rawSummaryText,
+      isFailed: rawStepStatus === 'failed' || !rawStepOk,
+      rawErrorTexts,
+      totalErrorCount: stepErrEntries.length,
+    });
   }
 
   // Embedded diff snapshot (delegates to Commit 19 hardened formatDiffMarkdownReport + heading demotion)
@@ -5369,6 +5437,12 @@ export function formatCutMarkdownReport(
         'smoke.rootPreview.screenshots.files',
       );
       const rawOutputDir = readOwnSnapshot(shotsObj, 'outputDir');
+      if (typeof rawOutputDir === 'string' && rawOutputDir.length > 0) {
+        mdPathTargets.push({ path: rawOutputDir, token: '<screenshotsDir>' });
+      }
+      if (typeof rawOptShotsDir === 'string' && rawOptShotsDir.length > 0) {
+        mdPathTargets.push({ path: rawOptShotsDir, token: '<screenshotsDir>' });
+      }
       let shotDirCode: string | null = null;
       if (includePaths) {
         const cleanOutDir =
@@ -5433,10 +5507,15 @@ export function formatCutMarkdownReport(
       readOwnSnapshot(rvShots, 'files'),
       'receiptVerification.screenshots.files',
     );
+    pushHostPathTarget(readOwnSnapshot(rvObj, 'receiptPath'), '<reportOut>');
+    pushHostPathTarget(readOwnSnapshot(rvObj, 'bundleDir'), '<bundleOut>');
+    pushHostPathTarget(readOwnSnapshot(rvObj, 'archivePath'), '<archive>');
+    pushHostPathTarget(readOwnSnapshot(rvObj, 'sha256FilePath'), '<sha256File>');
+    pushHostPathTarget(readOwnSnapshot(rvShots, 'resolvedDir'), '<screenshotsDir>');
     const rawRvErrors = readOwnSnapshot(rvObj, 'errors');
-    const rvErrorsSnap =
+    const rvRawErrorsSnap =
       rawRvErrors !== undefined
-        ? snapshotCutErrorList(rawRvErrors, 'receiptVerification.errors', maxErrorItems)
+        ? snapshotRawErrorList(rawRvErrors, 'receiptVerification.errors')
         : null;
     rvSnap = {
       ok: rawRvOk,
@@ -5445,7 +5524,10 @@ export function formatCutMarkdownReport(
       screenshotsChecked: rawRvShotsChecked,
       screenshotsOk: rawRvShotsOk,
       screenshotFileCount: rvShotCount,
-      errors: rvErrorsSnap,
+      errors:
+        rvRawErrorsSnap !== null
+          ? { items: rvRawErrorsSnap.rawTexts, totalCount: rvRawErrorsSnap.totalCount }
+          : null,
     };
   }
 
@@ -5491,14 +5573,21 @@ export function formatCutMarkdownReport(
     const shaSumsShortCode =
       cleanShaSums.length > 0 ? sanitizeCutMdCodeSpan(cleanShaSums.slice(0, 12)) : null;
     const rawBundleOutDir = readOwnSnapshot(bObj, 'outDir');
+    pushHostPathTarget(rawBundleOutDir, '<bundleOut>');
+    pushHostPathTarget(readOwnSnapshot(bObj, 'screensDir'), '<screenshotsDir>');
+    pushHostPathTarget(readOwnSnapshot(bObj, 'receiptPath'), '<reportOut>');
+    pushHostPathTarget(readOwnSnapshot(bObj, 'archivePath'), '<archive>');
+    pushHostPathTarget(readOwnSnapshot(bObj, 'sha256FilePath'), '<sha256File>');
+    pushHostPathTarget(readOwnSnapshot(bObj, 'releaseNotesPath'), '<bundleOut>/RELEASE_NOTES.md');
+    pushHostPathTarget(readOwnSnapshot(bObj, 'sha256SumsPath'), '<bundleOut>/SHA256SUMS');
     const cleanBundleOutDir =
       includePaths && typeof rawBundleOutDir === 'string'
         ? stripCutMdControls(rawBundleOutDir)
         : '';
     const rawBundleErrors = readOwnSnapshot(bObj, 'errors');
-    const bundleErrorsSnap =
+    const bundleRawErrorsSnap =
       rawBundleErrors !== undefined
-        ? snapshotCutErrorList(rawBundleErrors, 'bundle.errors', maxErrorItems)
+        ? snapshotRawErrorList(rawBundleErrors, 'bundle.errors')
         : null;
     bundleSnap = {
       ok: rawBundleOk,
@@ -5509,12 +5598,67 @@ export function formatCutMarkdownReport(
       budgetsOk: rawBudgetsOk ?? null,
       smokeIncluded: rawSmokeIncluded ?? null,
       outDirCode: cleanBundleOutDir.length > 0 ? sanitizeCutMdCodeSpan(cleanBundleOutDir) : null,
-      errors: bundleErrorsSnap,
+      errors:
+        bundleRawErrorsSnap !== null
+          ? { items: bundleRawErrorsSnap.rawTexts, totalCount: bundleRawErrorsSnap.totalCount }
+          : null,
     };
   }
 
+  // Compile the Markdown host-path redactor ONCE with all collected host paths across every section
+  const redactCutMdText: (raw: string) => string = includePaths
+    ? (raw: string): string => raw
+    : createMarkdownHostPathRedactor(mdPathTargets, process.platform === 'win32');
+
+  const finalizeErrorSnapshot = (rawSnap: CappedErrorSnapshot | null): CappedErrorSnapshot | null => {
+    if (rawSnap === null) {
+      return null;
+    }
+    const items: string[] = [];
+    for (let i = 0; i < rawSnap.items.length; i += 1) {
+      const sanitized = sanitizeCutMdPlainText(redactCutMdText(rawSnap.items[i]!));
+      items.push(sanitized.length > 0 ? sanitized : '-');
+    }
+    return { items, totalCount: rawSnap.totalCount };
+  };
+
+  if (rvSnap !== null) {
+    rvSnap = { ...rvSnap, errors: finalizeErrorSnapshot(rvSnap.errors) };
+  }
+  if (bundleSnap !== null) {
+    bundleSnap = { ...bundleSnap, errors: finalizeErrorSnapshot(bundleSnap.errors) };
+  }
+
   // Iterative single-read snapshot of `failureReasons`
-  const failuresSnap = snapshotCutErrorList(rawFailures, 'failureReasons', maxErrorItems);
+  const failuresSnap = snapshotCutErrorList(
+    rawFailures,
+    'failureReasons',
+    maxErrorItems,
+    redactCutMdText,
+  );
+
+  // Materialize redacted step table rows & failed-step error blocks with complete mdPathTargets
+  const stepTableRows: string[] = [];
+  const failedStepErrorBlocks: Array<{
+    readonly idCode: string;
+    readonly errors: CappedErrorSnapshot;
+  }> = [];
+  for (let i = 0; i < rawStepsSnap.length; i += 1) {
+    const step = rawStepsSnap[i]!;
+    const summaryCell = sanitizeCutMdTableCell(redactCutMdText(step.rawSummaryText));
+    stepTableRows.push(`| ${step.idCode} | ${step.statusLabel} | ${step.durCell} | ${summaryCell} |`);
+    if (step.isFailed && step.totalErrorCount > 0) {
+      const items: string[] = [];
+      for (let j = 0; j < step.rawErrorTexts.length; j += 1) {
+        const sanitized = sanitizeCutMdPlainText(redactCutMdText(step.rawErrorTexts[j]!));
+        items.push(sanitized.length > 0 ? sanitized : '-');
+      }
+      failedStepErrorBlocks.push({
+        idCode: step.idSpan,
+        errors: { items, totalCount: step.totalErrorCount },
+      });
+    }
+  }
 
   // Assemble deterministic LF-only GFM output (iterative pushes, zero stack spreads)
   const lines: string[] = [];

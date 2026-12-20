@@ -2523,4 +2523,99 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       }
     }).toThrow(/Invalid release receipt verify report/i);
   });
+
+  it('Commit 22b (Known #5 & #7 siblings): guards preVerifiedArchive.errors length trap, bounds formatter Proxy arrays, and clamps -0.00', () => {
+    const tmp = makeTempDir('nc-vr-c22b-');
+    try {
+      const archive = createSyntheticArchive(tmp);
+      const receiptPath = writeReceipt(
+        path.join(tmp, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false, screenshots: null }),
+      );
+      const archiveVerify = verifyReleaseArchive({
+        archivePath: archive.archivePath,
+        sha256FilePath: archive.sha256FilePath,
+      });
+      const lenThrowingErrors = new Proxy([] as string[], {
+        get(target, prop) {
+          if (prop === 'length') {
+            throw new TypeError('hv-errors-len-boom');
+          }
+          return Reflect.get(target, prop);
+        },
+      });
+      // Known #5 Sibling (verify-receipt.ts:2581): length-throwing errors Proxy on preVerifiedArchive MUST fall back cleanly (never throw!)
+      const fallbackRes = verifyReleaseReceipt({
+        receiptPath,
+        preVerifiedArchive: {
+          archiveSha256: archive.archiveSha256,
+          archiveVerify: {
+            ...archiveVerify,
+            errors: lenThrowingErrors as unknown as readonly string[],
+          },
+        },
+      });
+      expect(fallbackRes.ok, fallbackRes.errors.join('\n')).toBe(true);
+
+      // Known #7 Sibling: -0.001 durationMs must render 0.00 ms, never -0.00 ms
+      const tinyNegHuman = formatVerifyReceiptHumanReport({
+        ...fallbackRes,
+        durationMs: -0.001,
+      });
+      expect(tinyNegHuman).not.toContain('-0.00');
+      expect(tinyNegHuman).toContain('0.00 ms');
+
+      // Known #5 Sibling: has-throwing & MAX_SAFE_INTEGER array Proxy in formatVerifyReceiptHumanReport throws domain Error
+      const hasThrowingArr = new Proxy(['x'], {
+        has() {
+          throw new TypeError('vr-has-boom');
+        },
+      });
+      const hugeLenArr = new Proxy([], {
+        get(target, prop) {
+          if (prop === 'length') {
+            return Number.MAX_SAFE_INTEGER;
+          }
+          return Reflect.get(target, prop);
+        },
+      });
+      for (const badArr of [hasThrowingArr, hugeLenArr]) {
+        expect(() => {
+          try {
+            formatVerifyReceiptHumanReport({
+              ...fallbackRes,
+              errors: badArr as unknown as readonly string[],
+            });
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid release receipt verify report\.errors/i);
+      }
+
+      // R1-4 (P1): throwing TypeError getters on smokeIncluded / resolutionMode MUST throw domain Error (NOT TypeError)
+      for (const propName of ['smokeIncluded', 'resolutionMode'] as const) {
+        const throwingVr = Object.defineProperty({ ...fallbackRes }, propName, {
+          enumerable: true,
+          get() {
+            throw new TypeError(`vr-${propName}-boom`);
+          },
+        });
+        expect(() => {
+          try {
+            formatVerifyReceiptHumanReport(
+              throwingVr as unknown as Parameters<typeof formatVerifyReceiptHumanReport>[0],
+            );
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid release receipt verify report/i);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

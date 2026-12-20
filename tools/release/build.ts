@@ -54,20 +54,167 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   }
 }
 
-export function validateCliArgv(argv: unknown): readonly string[] {
-  if (!isSafeArray(argv)) {
+export const MAX_SAFE_CLI_ARGV_LENGTH = 100_000;
+export const MAX_SAFE_RELEASE_ARRAY_LENGTH = 1_000_000;
+
+export function safeReadProp(
+  obj: Readonly<Record<string, unknown>>,
+  key: string,
+  label: string,
+): unknown {
+  try {
+    return obj[key];
+  } catch (err: unknown) {
+    throw new Error(`Invalid ${label}: failed reading property (${formatUnknownError(err)}).`);
+  }
+}
+
+export function safeReadDenseArray(
+  raw: unknown,
+  label: string,
+  maxLength: number = MAX_SAFE_RELEASE_ARRAY_LENGTH,
+): readonly unknown[] {
+  if (!isSafeArray(raw)) {
+    throw new Error(`Invalid ${label} "${formatUntrustedValue(raw)}" (expected array).`);
+  }
+  let rawLen: unknown;
+  try {
+    rawLen = raw.length;
+  } catch (err: unknown) {
+    throw new Error(`Invalid ${label}: failed reading length (${formatUnknownError(err)}).`);
+  }
+  if (
+    typeof rawLen !== 'number' ||
+    !Number.isSafeInteger(rawLen) ||
+    rawLen < 0 ||
+    rawLen > maxLength
+  ) {
     throw new Error(
-      `Invalid CLI arguments "${formatUntrustedValue(argv)}" (expected array of strings).`,
+      `Invalid ${label}.length "${formatUntrustedValue(rawLen)}" (expected safe integer in [0, ${maxLength}]).`,
     );
   }
-  const validatedArgv: string[] = [];
-  for (let i = 0; i < argv.length; i += 1) {
-    if (!(i in argv)) {
+  const entries: unknown[] = [];
+  for (let i = 0; i < rawLen; i += 1) {
+    let hasIdx: boolean;
+    try {
+      hasIdx = i in raw;
+    } catch (err: unknown) {
       throw new Error(
-        `Invalid CLI argument at index ${i} (sparse array hole is forbidden; expected string).`,
+        `Invalid ${label}[${i}]: failed checking index (${formatUnknownError(err)}).`,
       );
     }
-    const item: unknown = argv[i];
+    if (!hasIdx) {
+      throw new Error(`Invalid ${label}[${i}] (sparse array hole is forbidden).`);
+    }
+    let item: unknown;
+    try {
+      item = raw[i];
+    } catch (err: unknown) {
+      throw new Error(
+        `Invalid ${label}[${i}]: failed reading element (${formatUnknownError(err)}).`,
+      );
+    }
+    entries.push(item);
+  }
+  return entries;
+}
+
+export function formatFiniteFixedNoNegZero(value: unknown, digits = 2): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 'n/a';
+  }
+  const fixed = value.toFixed(digits);
+  return /^-0(?:\.0+)?$/.test(fixed) ? fixed.slice(1) : fixed;
+}
+
+const MD_POSIX_HOST_PREFIX =
+  '\\/(?:Users|home|tmp|var|private|etc|opt|srv|usr|mnt|media|Volumes|root|workspace|workspaces|runner|github|builds|app|data|proc|sys|dev|run)\\/';
+const MD_DOUBLE_QUOTED_HOST_PATH_RE = new RegExp(
+  `"(?:[A-Za-z]:[\\\\/]|\\\\\\\\|\\/\\/[.?]\\/|${MD_POSIX_HOST_PREFIX})[^"\\r\\n]+"`,
+  'g',
+);
+const MD_SINGLE_QUOTED_HOST_PATH_RE = new RegExp(
+  `'(?:[A-Za-z]:[\\\\/]|\\\\\\\\|\\/\\/[.?]\\/|${MD_POSIX_HOST_PREFIX})[^'\\r\\n]+'`,
+  'g',
+);
+const MD_UNQUOTED_WIN_DRIVE_RE = /(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s"'`),;:]+/g;
+const MD_UNQUOTED_WIN_UNC_OR_DEV_RE = /(?<!:)(?:\\\\|\/\/[.?]\/)[^\s"'`),;:]+/g;
+const MD_UNQUOTED_POSIX_HOST_RE = new RegExp(
+  `(?<![A-Za-z0-9_.:/\\\\])${MD_POSIX_HOST_PREFIX}[A-Za-z0-9._@+\\/-]+`,
+  'g',
+);
+
+export function createMarkdownHostPathRedactor(
+  exactTargets: readonly { readonly path: string | null; readonly token: string }[],
+  caseInsensitivePlatform: boolean,
+): (raw: string) => string {
+  const candidates: Array<{ readonly needle: string; readonly token: string }> = [];
+  const seenNeedles = new Set<string>();
+  const addVariant = (needle: string, token: string): void => {
+    if (needle.length === 0 || seenNeedles.has(needle)) {
+      return;
+    }
+    seenNeedles.add(needle);
+    candidates.push({ needle, token });
+  };
+  for (const target of exactTargets) {
+    if (target.path === null || target.path.length === 0) {
+      continue;
+    }
+    addVariant(target.path, target.token);
+    const posix = target.path.replace(/\\/g, '/');
+    if (posix !== target.path) {
+      addVariant(posix, target.token);
+    }
+    const win = target.path.replace(/\//g, '\\');
+    if (win !== target.path && win !== posix) {
+      addVariant(win, target.token);
+    }
+  }
+  candidates.sort((a, b) => b.needle.length - a.needle.length);
+
+  const compiledMatchers: Array<{ readonly regex: RegExp; readonly token: string }> = [];
+  for (const { needle, token } of candidates) {
+    const caseInsensitive = caseInsensitivePlatform || /^[A-Za-z]:[\\/]/.test(needle);
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    compiledMatchers.push({
+      regex: new RegExp(escaped, caseInsensitive ? 'gi' : 'g'),
+      token,
+    });
+  }
+
+  return (raw: string): string => {
+    let out = raw;
+    for (let i = 0; i < compiledMatchers.length; i += 1) {
+      const matcher = compiledMatchers[i]!;
+      out = out.replace(matcher.regex, () => matcher.token);
+    }
+    // Scrub remaining absolute host paths (quoted/unquoted Windows drive, Windows UNC `\\...`,
+    // Windows forward-slash device `//?/...` & `//./...`, or known OS-root POSIX paths) without
+    // mangling protocol-relative URLs (`//cdn.example/...`), web paths (`"/assets/index.js"`),
+    // relative paths (`assets/index.js`), or numeric ratios (`0.05/10.00 kB`).
+    out = out.replace(MD_DOUBLE_QUOTED_HOST_PATH_RE, '"<host-path>"');
+    out = out.replace(MD_SINGLE_QUOTED_HOST_PATH_RE, "'<host-path>'");
+    out = out.replace(MD_UNQUOTED_WIN_DRIVE_RE, '<host-path>');
+    out = out.replace(MD_UNQUOTED_WIN_UNC_OR_DEV_RE, '<host-path>');
+    out = out.replace(MD_UNQUOTED_POSIX_HOST_RE, '<host-path>');
+    return out;
+  };
+}
+
+export function redactHostPathsForMarkdown(
+  raw: string,
+  exactTargets: readonly { readonly path: string | null; readonly token: string }[],
+  caseInsensitivePlatform: boolean,
+): string {
+  return createMarkdownHostPathRedactor(exactTargets, caseInsensitivePlatform)(raw);
+}
+
+export function validateCliArgv(argv: unknown): readonly string[] {
+  const entries = safeReadDenseArray(argv, 'CLI arguments', MAX_SAFE_CLI_ARGV_LENGTH);
+  const validatedArgv: string[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const item: unknown = entries[i];
     if (typeof item !== 'string') {
       throw new Error(
         `Invalid CLI argument at index ${i} "${formatUntrustedValue(item)}" (expected string).`,
@@ -97,6 +244,14 @@ export function wantsJsonFlagFromRawArgs(
     : (): boolean => false;
   try {
     const len = rawArgs.length;
+    if (
+      typeof len !== 'number' ||
+      !Number.isSafeInteger(len) ||
+      len < 0 ||
+      len > MAX_SAFE_CLI_ARGV_LENGTH
+    ) {
+      return false;
+    }
     for (let i = 0; i < len; i += 1) {
       if (!(i in rawArgs)) {
         continue;
@@ -5028,7 +5183,7 @@ export function formatUsage(): string {
 }
 
 function formatFiniteFixed(value: unknown, digits = 2): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : 'n/a';
+  return formatFiniteFixedNoNegZero(value, digits);
 }
 
 const VALUE_TAKING_BUILD_FLAGS: ReadonlySet<string> = new Set(['--out-dir']);
@@ -5040,64 +5195,66 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
       `Invalid release build report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
-  const rawOk = rawReport['ok'];
+  const rawOk = safeReadProp(rawReport, 'ok', 'release build report.ok');
   if (typeof rawOk !== 'boolean') {
     throw new Error(
       `Invalid release build report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
     );
   }
-  const rawReproducibleVerified = rawReport['reproducibleVerified'];
+  const rawReproducibleVerified = safeReadProp(
+    rawReport,
+    'reproducibleVerified',
+    'release build report.reproducibleVerified',
+  );
   if (typeof rawReproducibleVerified !== 'boolean') {
     throw new Error(
       `Invalid release build report.reproducibleVerified "${formatUntrustedValue(rawReproducibleVerified)}" (expected boolean).`,
     );
   }
-  const rawReproducible = rawReport['reproducible'];
+  const rawReproducible = safeReadProp(
+    rawReport,
+    'reproducible',
+    'release build report.reproducible',
+  );
   if (rawReproducible !== null && typeof rawReproducible !== 'boolean') {
     throw new Error(
       `Invalid release build report.reproducible "${formatUntrustedValue(rawReproducible)}" (expected boolean or null).`,
     );
   }
-  const rawDiffSummary = rawReport['diffSummary'];
-  if (!isSafeArray(rawDiffSummary)) {
-    throw new Error(
-      `Invalid release build report.diffSummary "${formatUntrustedValue(rawDiffSummary)}" (expected array).`,
-    );
-  }
-  const diffSummarySnap: string[] = [];
-  for (let i = 0; i < rawDiffSummary.length; i += 1) {
-    if (!(i in rawDiffSummary)) {
-      throw new Error(`Invalid release build report.diffSummary[${i}] (sparse array hole).`);
-    }
-    diffSummarySnap.push(formatUntrustedValue(rawDiffSummary[i]));
-  }
+  const rawDiffSummary = safeReadProp(
+    rawReport,
+    'diffSummary',
+    'release build report.diffSummary',
+  );
+  const diffSummarySnap = safeReadDenseArray(
+    rawDiffSummary,
+    'release build report.diffSummary',
+  ).map((item) => formatUntrustedValue(item));
 
-  const rawPass1 = rawReport['pass1'];
+  const rawPass1 = safeReadProp(rawReport, 'pass1', 'release build report.pass1');
   if (!isPlainObject(rawPass1)) {
     throw new Error(
       `Invalid release build report.pass1 "${formatUntrustedValue(rawPass1)}" (expected plain object).`,
     );
   }
-  const rawPass2 = rawReport['pass2'];
+  const rawPass2 = safeReadProp(rawReport, 'pass2', 'release build report.pass2');
   if (rawPass2 !== null && rawPass2 !== undefined && !isPlainObject(rawPass2)) {
     throw new Error(
       `Invalid release build report.pass2 "${formatUntrustedValue(rawPass2)}" (expected plain object or null).`,
     );
   }
   const activePass = rawPass2 !== null && rawPass2 !== undefined ? rawPass2 : rawPass1;
-  const rawManifest = activePass['manifest'];
+  const rawManifest = safeReadProp(activePass, 'manifest', 'release build report manifest');
   if (!isPlainObject(rawManifest)) {
     throw new Error(
       `Invalid release build report manifest "${formatUntrustedValue(rawManifest)}" (expected plain object).`,
     );
   }
-  const rawFiles = rawManifest['files'];
-  if (!isSafeArray(rawFiles)) {
-    throw new Error(
-      `Invalid release build report manifest.files "${formatUntrustedValue(rawFiles)}" (expected array).`,
-    );
-  }
-  const rawTotals = rawManifest['totals'];
+  const rawFiles = safeReadDenseArray(
+    safeReadProp(rawManifest, 'files', 'release build report manifest.files'),
+    'release build report manifest.files',
+  );
+  const rawTotals = safeReadProp(rawManifest, 'totals', 'release build report manifest.totals');
   if (!isPlainObject(rawTotals)) {
     throw new Error(
       `Invalid release build report manifest.totals "${formatUntrustedValue(rawTotals)}" (expected plain object).`,
@@ -5114,38 +5271,55 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
   }> = [];
   let pathWidth = 4;
   for (let i = 0; i < rawFiles.length; i += 1) {
-    if (!(i in rawFiles)) {
-      throw new Error(`Invalid release build report manifest.files[${i}] (sparse array hole).`);
-    }
     const entry: unknown = rawFiles[i];
     if (!isPlainObject(entry)) {
       throw new Error(
         `Invalid release build report manifest.files[${i}] "${formatUntrustedValue(entry)}" (expected plain object).`,
       );
     }
-    const p = formatUntrustedValue(entry['path']);
+    const p = formatUntrustedValue(
+      safeReadProp(entry, 'path', `release build report manifest.files[${i}].path`),
+    );
     if (p.length > pathWidth) {
       pathWidth = p.length;
     }
     snapFiles.push({
       path: p,
-      kind: formatUntrustedValue(entry['kind']),
-      rawBytes: formatUntrustedValue(entry['rawBytes']),
-      decimalKb: formatFiniteFixed(entry['decimalKb'], 2),
-      gzipDecimalKb: formatFiniteFixed(entry['gzipDecimalKb'], 2),
-      sha16: formatUntrustedValue(entry['sha256']).slice(0, 16),
+      kind: formatUntrustedValue(
+        safeReadProp(entry, 'kind', `release build report manifest.files[${i}].kind`),
+      ),
+      rawBytes: formatUntrustedValue(
+        safeReadProp(entry, 'rawBytes', `release build report manifest.files[${i}].rawBytes`),
+      ),
+      decimalKb: formatFiniteFixed(
+        safeReadProp(entry, 'decimalKb', `release build report manifest.files[${i}].decimalKb`),
+        2,
+      ),
+      gzipDecimalKb: formatFiniteFixed(
+        safeReadProp(
+          entry,
+          'gzipDecimalKb',
+          `release build report manifest.files[${i}].gzipDecimalKb`,
+        ),
+        2,
+      ),
+      sha16: formatUntrustedValue(
+        safeReadProp(entry, 'sha256', `release build report manifest.files[${i}].sha256`),
+      ).slice(0, 16),
     });
   }
 
   const lines: string[] = [];
   lines.push(
-    `Nightcodex Release Build — ${formatUntrustedValue(rawManifest['packageName'])}@${formatUntrustedValue(rawManifest['packageVersion'])} (Vite ${formatUntrustedValue(rawManifest['viteVersion'])}, Phaser ${formatUntrustedValue(rawManifest['phaserVersion'])}, base=${formatUntrustedValue(rawManifest['base'])})`,
+    `Nightcodex Release Build — ${formatUntrustedValue(safeReadProp(rawManifest, 'packageName', 'release build report manifest.packageName'))}@${formatUntrustedValue(safeReadProp(rawManifest, 'packageVersion', 'release build report manifest.packageVersion'))} (Vite ${formatUntrustedValue(safeReadProp(rawManifest, 'viteVersion', 'release build report manifest.viteVersion'))}, Phaser ${formatUntrustedValue(safeReadProp(rawManifest, 'phaserVersion', 'release build report manifest.phaserVersion'))}, base=${formatUntrustedValue(safeReadProp(rawManifest, 'base', 'release build report manifest.base'))})`,
   );
-  lines.push(`Output Dir : ${formatUntrustedValue(rawReport['outDir'])}`);
   lines.push(
-    `Build Time : pass1=${formatFiniteFixed(rawPass1['durationMs'], 2)} ms${
+    `Output Dir : ${formatUntrustedValue(safeReadProp(rawReport, 'outDir', 'release build report.outDir'))}`,
+  );
+  lines.push(
+    `Build Time : pass1=${formatFiniteFixed(safeReadProp(rawPass1, 'durationMs', 'release build report.pass1.durationMs'), 2)} ms${
       rawPass2 !== null && rawPass2 !== undefined
-        ? ` | pass2=${formatFiniteFixed(rawPass2['durationMs'], 2)} ms`
+        ? ` | pass2=${formatFiniteFixed(safeReadProp(rawPass2, 'durationMs', 'release build report.pass2.durationMs'), 2)} ms`
         : ''
     }`,
   );
@@ -5177,50 +5351,53 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
 
   lines.push('-'.repeat(header.length));
   lines.push(
-    `Totals (${formatUntrustedValue(rawTotals['fileCount'])} files): raw=${formatUntrustedValue(rawTotals['rawBytes'])} B (${formatFiniteFixed(rawTotals['decimalKb'], 2)} kB, decimal kB=B/1000) | gzip9=${formatUntrustedValue(rawTotals['gzipBytes'])} B (${formatFiniteFixed(rawTotals['gzipDecimalKb'], 2)} kB)`,
+    `Totals (${formatUntrustedValue(safeReadProp(rawTotals, 'fileCount', 'release build report manifest.totals.fileCount'))} files): raw=${formatUntrustedValue(safeReadProp(rawTotals, 'rawBytes', 'release build report manifest.totals.rawBytes'))} B (${formatFiniteFixed(safeReadProp(rawTotals, 'decimalKb', 'release build report manifest.totals.decimalKb'), 2)} kB, decimal kB=B/1000) | gzip9=${formatUntrustedValue(safeReadProp(rawTotals, 'gzipBytes', 'release build report manifest.totals.gzipBytes'))} B (${formatFiniteFixed(safeReadProp(rawTotals, 'gzipDecimalKb', 'release build report manifest.totals.gzipDecimalKb'), 2)} kB)`,
   );
   lines.push(
-    `Breakdown        : js=${formatUntrustedValue(rawTotals['jsRawBytes'])} B (gzip9 ${formatUntrustedValue(rawTotals['jsGzipBytes'])} B) | css=${formatUntrustedValue(rawTotals['cssRawBytes'])} B (gzip9 ${formatUntrustedValue(rawTotals['cssGzipBytes'])} B) | html=${formatUntrustedValue(rawTotals['htmlRawBytes'])} B (gzip9 ${formatUntrustedValue(rawTotals['htmlGzipBytes'])} B)`,
+    `Breakdown        : js=${formatUntrustedValue(safeReadProp(rawTotals, 'jsRawBytes', 'release build report manifest.totals.jsRawBytes'))} B (gzip9 ${formatUntrustedValue(safeReadProp(rawTotals, 'jsGzipBytes', 'release build report manifest.totals.jsGzipBytes'))} B) | css=${formatUntrustedValue(safeReadProp(rawTotals, 'cssRawBytes', 'release build report manifest.totals.cssRawBytes'))} B (gzip9 ${formatUntrustedValue(safeReadProp(rawTotals, 'cssGzipBytes', 'release build report manifest.totals.cssGzipBytes'))} B) | html=${formatUntrustedValue(safeReadProp(rawTotals, 'htmlRawBytes', 'release build report manifest.totals.htmlRawBytes'))} B (gzip9 ${formatUntrustedValue(safeReadProp(rawTotals, 'htmlGzipBytes', 'release build report manifest.totals.htmlGzipBytes'))} B)`,
   );
-  lines.push(`Aggregate SHA256 : ${formatUntrustedValue(rawManifest['aggregateSha256'])}`);
   lines.push(
-    `Manifest SHA256  : ${formatUntrustedValue(activePass['manifestSha256'])} (build-manifest.json)`,
+    `Aggregate SHA256 : ${formatUntrustedValue(safeReadProp(rawManifest, 'aggregateSha256', 'release build report manifest.aggregateSha256'))}`,
+  );
+  lines.push(
+    `Manifest SHA256  : ${formatUntrustedValue(safeReadProp(activePass, 'manifestSha256', 'release build report activePass.manifestSha256'))} (build-manifest.json)`,
   );
 
-  const rawReportBudgets = rawReport['budgets'];
+  const rawReportBudgets = safeReadProp(rawReport, 'budgets', 'release build report.budgets');
   const rawBudgets =
-    rawReportBudgets !== undefined ? rawReportBudgets : activePass['budgets'];
+    rawReportBudgets !== undefined
+      ? rawReportBudgets
+      : safeReadProp(activePass, 'budgets', 'release build report activePass.budgets');
   if (rawBudgets !== undefined) {
     if (!isPlainObject(rawBudgets)) {
       throw new Error(
         `Invalid release build report.budgets "${formatUntrustedValue(rawBudgets)}" (expected plain object).`,
       );
     }
-    const budgetsOk = rawBudgets['ok'];
+    const budgetsOk = safeReadProp(rawBudgets, 'ok', 'release build report.budgets.ok');
     if (typeof budgetsOk !== 'boolean') {
       throw new Error(
         `Invalid release build report.budgets.ok "${formatUntrustedValue(budgetsOk)}" (expected boolean).`,
       );
     }
-    const rawViolations = rawBudgets['violations'];
-    if (!isSafeArray(rawViolations)) {
-      throw new Error(
-        `Invalid release build report.budgets.violations "${formatUntrustedValue(rawViolations)}" (expected array).`,
-      );
-    }
+    const rawViolations = safeReadDenseArray(
+      safeReadProp(rawBudgets, 'violations', 'release build report.budgets.violations'),
+      'release build report.budgets.violations',
+    );
     const violsSnap: string[] = [];
     for (let i = 0; i < rawViolations.length; i += 1) {
-      if (!(i in rawViolations)) {
-        throw new Error(
-          `Invalid release build report.budgets.violations[${i}] (sparse array hole).`,
-        );
-      }
       const v: unknown = rawViolations[i];
-      violsSnap.push(isPlainObject(v) ? formatUntrustedValue(v['message']) : formatUntrustedValue(v));
+      violsSnap.push(
+        isPlainObject(v)
+          ? formatUntrustedValue(
+              safeReadProp(v, 'message', `release build report.budgets.violations[${i}].message`),
+            )
+          : formatUntrustedValue(v),
+      );
     }
     if (budgetsOk) {
       lines.push(
-        `Budgets          : PASS (${formatUntrustedValue(rawBudgets['evaluatedChunkCount'])} JS chunks + JS/CSS totals within ceilings)`,
+        `Budgets          : PASS (${formatUntrustedValue(safeReadProp(rawBudgets, 'evaluatedChunkCount', 'release build report.budgets.evaluatedChunkCount'))} JS chunks + JS/CSS totals within ceilings)`,
       );
     } else {
       lines.push(`Budgets          : FAILED (${violsSnap.length} violation(s))`);

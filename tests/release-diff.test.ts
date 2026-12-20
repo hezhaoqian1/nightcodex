@@ -3911,4 +3911,144 @@ describe('Commit 19 — diff:release --format markdown & wantsJsonOutputFromRawA
       }
     }).toThrow(/Invalid release diff report/i);
   });
+
+  it('Commit 22b (Known #5, #7 & NEW-5): bounds Proxy arrays, clamps -0.00 in human report, and enforces tight maxReceiptBytes cap on bundled RELEASE_NOTES.md', () => {
+    const infLenProxy = new Proxy(['--json'], {
+      get(target, prop) {
+        if (prop === 'length') {
+          return Number.POSITIVE_INFINITY;
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+    const hugeLenProxy = new Proxy([], {
+      get(target, prop) {
+        if (prop === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+    const hasThrowingProxy = new Proxy(['x'], {
+      has() {
+        throw new TypeError('proxy-has-boom');
+      },
+    });
+
+    expect(wantsJsonOutputFromRawArgs(infLenProxy as unknown as readonly string[])).toBe(false);
+    expect(wantsJsonOutputFromRawArgs(hugeLenProxy as unknown as readonly string[])).toBe(false);
+
+    const baseManifest = makeManifest({ packageVersion: '0.1.0' });
+    const headManifest = makeManifest({ packageVersion: '0.1.0' });
+    const validDiff = diffReleaseManifests(baseManifest, headManifest);
+
+    // Known #7 (P2) & R1-3 (P2): -0.001 / +0.001 across all human report metrics must not emit -0.00 or +0.00
+    const tinyNegHuman = formatDiffHumanReport({
+      ...validDiff,
+      totalsDiff: {
+        ...validDiff.totalsDiff,
+        rawBytes: {
+          ...validDiff.totalsDiff.rawBytes,
+          baseDecimalKb: -0.001,
+          headDecimalKb: -0.001,
+          deltaDecimalKb: -0.001,
+          deltaPct: -0.001,
+        },
+        gzipBytes: {
+          ...validDiff.totalsDiff.gzipBytes,
+          deltaDecimalKb: 0.001,
+          deltaPct: 0.001,
+        },
+        budgets: {
+          ...validDiff.totalsDiff.budgets,
+          jsRaw: {
+            ...validDiff.totalsDiff.budgets.jsRaw,
+            headroomDecimalKb: -0.001,
+            utilizationPct: -0.001,
+          },
+          jsGzip: {
+            ...validDiff.totalsDiff.budgets.jsGzip,
+            headroomDecimalKb: 0.001,
+          },
+        },
+      },
+    });
+    expect(tinyNegHuman).not.toContain('-0.00');
+    expect(tinyNegHuman).not.toContain('+0.00');
+
+    // R1-4 (P1): throwing TypeError getters on formatDiffMarkdownReport & formatDiffHumanReport throw domain Error (NOT TypeError)
+    const throwingBaseDiff = Object.defineProperty({ ok: true }, 'base', {
+      enumerable: true,
+      get() {
+        throw new TypeError('diff-base-getter-boom');
+      },
+    });
+    const throwingChunksDiff = Object.defineProperty({ ...validDiff }, 'chunkDiffs', {
+      enumerable: true,
+      get() {
+        throw new TypeError('diff-chunks-getter-boom');
+      },
+    });
+    for (const badReport of [throwingBaseDiff, throwingChunksDiff]) {
+      for (const fn of [formatDiffHumanReport, formatDiffMarkdownReport]) {
+        expect(() => {
+          try {
+            fn(badReport as unknown as typeof validDiff);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid release diff report/i);
+      }
+    }
+
+    // Known #5 (P1): Proxy array traps in formatDiffHumanReport & formatDiffMarkdownReport throw domain Error (no TypeError / no hang)
+    for (const badArr of [hasThrowingProxy, hugeLenProxy]) {
+      for (const fn of [formatDiffHumanReport, formatDiffMarkdownReport]) {
+        expect(() => {
+          try {
+            fn({
+              ...validDiff,
+              chunkDiffs: badArr as unknown as typeof validDiff.chunkDiffs,
+            });
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(/Invalid (?:release diff )?report\.chunkDiffs/i);
+      }
+    }
+
+    // NEW-5 (P2): tight maxArchiveBytes/maxReceiptBytes cap rejects 10 KiB RELEASE_NOTES.md during bundle-dir SHA256SUMS verification
+    const tmpRoot = makeTempDir('nightcodex-diff-c22b-tightcap-');
+    try {
+      const realBase = fs.realpathSync(tmpRoot);
+      const validHandoff = createSyntheticHandoffBundle(realBase, 'tightcap-handoff', {
+        packageVersion: '0.1.0',
+        variantTag: 'c22b-cap',
+        withScreenshots: false,
+      });
+      const notesPath = path.join(validHandoff.bundleDir, 'RELEASE_NOTES.md');
+      const bloatedNotes = Buffer.from(`# Release Notes\n${'B'.repeat(10 * 1024)}\n`, 'utf8');
+      fs.writeFileSync(notesPath, bloatedNotes);
+      const notesSha = crypto.createHash('sha256').update(bloatedNotes).digest('hex');
+      const sumsPath = path.join(validHandoff.bundleDir, 'SHA256SUMS');
+      const oldSums = fs.readFileSync(sumsPath, 'utf8');
+      fs.writeFileSync(
+        sumsPath,
+        oldSums.replace(/^[0-9a-f]{64}  RELEASE_NOTES\.md$/m, `${notesSha}  RELEASE_NOTES.md`),
+        'utf8',
+      );
+      expect(() =>
+        loadManifestFromReleaseInput(validHandoff.bundleDir, {
+          maxArchiveBytes: 2048,
+          maxReceiptBytes: 2048,
+        }),
+      ).toThrow(/RELEASE_NOTES\.md.*2048|size.*bounds|exceeds/i);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

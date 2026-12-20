@@ -4096,4 +4096,210 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
       lstatSpy.mockRestore();
     }
   });
+
+  it('Commit 22b (Known #5 & #7 siblings): bounds Proxy arrays in renderReleaseNotesMarkdown & bundle human formatters and clamps -0.00', () => {
+    const hasThrowingArr = new Proxy(['x'], {
+      has() {
+        throw new TypeError('bundle-has-boom');
+      },
+    });
+    const hugeLenArr = new Proxy([], {
+      get(target, prop) {
+        if (prop === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+
+    const validBundleRep: ReleaseBundleReport = {
+      ok: true,
+      outDir: '/tmp/out',
+      sourceReceiptPath: '/tmp/src/receipt.json',
+      receiptPath: '/tmp/out/receipt.json',
+      releaseNotesPath: '/tmp/out/RELEASE_NOTES.md',
+      sha256SumsPath: '/tmp/out/SHA256SUMS',
+      sha256SumsSha256: 'a'.repeat(64),
+      archivePath: '/tmp/out/nightcodex-0.1.0.tar.gz',
+      sha256FilePath: '/tmp/out/nightcodex-0.1.0.tar.gz.sha256',
+      screensDir: null,
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      receiptMode: 'full',
+      archiveSha256: 'b'.repeat(64),
+      archiveBytes: 100,
+      archiveFileCount: 2,
+      aggregateSha256: 'c'.repeat(64),
+      budgetsOk: true,
+      smokeIncluded: false,
+      screenshotCount: 0,
+      artifacts: [],
+      sourceVerification: {} as ReleaseBundleReport['sourceVerification'],
+      stagedVerification: {} as ReleaseBundleReport['stagedVerification'],
+      manifestVerification: {
+        ok: true,
+        bundleDir: '/tmp/out',
+        manifestPath: '/tmp/out/SHA256SUMS',
+        entries: [],
+        verifiedFileCount: 0,
+        errors: [],
+      },
+      durationMs: -0.001,
+      errors: [],
+    };
+    const validVerifyRep: ReleaseBundleVerifyReport = {
+      ok: true,
+      bundleDir: '/tmp/out',
+      receiptPath: '/tmp/out/receipt.json',
+      manifestPath: '/tmp/out/SHA256SUMS',
+      releaseNotesPath: '/tmp/out/RELEASE_NOTES.md',
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      receiptMode: 'full',
+      archiveSha256: 'b'.repeat(64),
+      aggregateSha256: 'c'.repeat(64),
+      sha256SumsSha256: 'a'.repeat(64),
+      verifiedFileCount: 0,
+      screenshotCount: 0,
+      manifestVerification: {
+        ok: true,
+        bundleDir: '/tmp/out',
+        manifestPath: '/tmp/out/SHA256SUMS',
+        entries: [],
+        verifiedFileCount: 0,
+        errors: [],
+      },
+      receiptVerification: null,
+      durationMs: -0.001,
+      errors: [],
+    };
+
+    expect(formatBundleHumanReport(validBundleRep)).not.toContain('-0.00');
+    expect(formatBundleVerifyHumanReport(validVerifyRep)).not.toContain('-0.00');
+
+    for (const badArr of [hasThrowingArr, hugeLenArr]) {
+      expect(() => {
+        try {
+          formatBundleHumanReport({
+            ...validBundleRep,
+            errors: badArr as unknown as readonly string[],
+          });
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release bundle report\.errors/i);
+
+      expect(() => {
+        try {
+          formatBundleVerifyHumanReport({
+            ...validVerifyRep,
+            errors: badArr as unknown as readonly string[],
+          });
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release bundle verify report\.errors/i);
+
+      expect(() => {
+        try {
+          renderReleaseNotesMarkdown({
+            packageName: 'nightcodex',
+            packageVersion: '0.1.0',
+            mode: 'full',
+            archiveFilename: 'nightcodex-0.1.0.tar.gz',
+            sha256Filename: 'nightcodex-0.1.0.tar.gz.sha256',
+            archiveBytes: 100,
+            archiveSha256: 'a'.repeat(64),
+            aggregateSha256: 'b'.repeat(64),
+            archiveFileCount: 2,
+            budgetsOk: true,
+            smoke: {
+              ok: true,
+              rootPreviewOk: true,
+              subpathOk: true,
+              devParityStatus: 'PASS',
+              screenshots: badArr as unknown as readonly never[],
+            },
+            diff: null,
+          });
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid smoke\.screenshots/i);
+    }
+
+    // R1-4 (P1): throwing TypeError getters on smokeIncluded / bundleDir MUST throw domain Error (NOT TypeError)
+    const throwingBundle = Object.defineProperty({ ...validBundleRep }, 'smokeIncluded', {
+      enumerable: true,
+      get() {
+        throw new TypeError('bundle-smoke-boom');
+      },
+    });
+    expect(() => {
+      try {
+        formatBundleHumanReport(throwingBundle as unknown as ReleaseBundleReport);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid release bundle report/i);
+
+    const throwingVerify = Object.defineProperty({ ...validVerifyRep }, 'bundleDir', {
+      enumerable: true,
+      get() {
+        throw new TypeError('bundle-verify-dir-boom');
+      },
+    });
+    expect(() => {
+      try {
+        formatBundleVerifyHumanReport(throwingVerify as unknown as ReleaseBundleVerifyReport);
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(TypeError);
+        throw err;
+      }
+    }).toThrow(/Invalid release bundle verify report/i);
+
+    // NEW-5 minor polish: nested screens/sub/evil.png MUST NOT bypass tight caps as a top-level screens/*.png screenshot
+    const tmpNested = makeTempDir('nc-bundle-c22b-nested-png-');
+    try {
+      const srcDir = path.join(tmpNested, 'src');
+      const archive = createSyntheticArchive(srcDir);
+      const receiptPath = writeReceipt(
+        path.join(srcDir, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false }),
+      );
+      const outDir = path.join(tmpNested, 'handoff');
+      const bun = bundleReleaseArtifacts({ receiptPath, outDir });
+      expect(bun.ok, bun.errors.join('\n')).toBe(true);
+      const nestedDir = path.join(outDir, 'screens', 'sub');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      const evilPng = Buffer.alloc(10 * 1024, 0x41);
+      fs.writeFileSync(path.join(nestedDir, 'evil.png'), evilPng);
+      const evilSha = crypto.createHash('sha256').update(evilPng).digest('hex');
+      const sumsLines = fs
+        .readFileSync(bun.sha256SumsPath, 'utf8')
+        .trimEnd()
+        .split('\n');
+      sumsLines.push(`${evilSha}  screens/sub/evil.png`);
+      sumsLines.sort((a, b) => (a.slice(66) < b.slice(66) ? -1 : a.slice(66) > b.slice(66) ? 1 : 0));
+      fs.writeFileSync(bun.sha256SumsPath, `${sumsLines.join('\n')}\n`, 'utf8');
+      const nestedRes = verifyReleaseBundle({
+        bundleDir: outDir,
+        maxReceiptBytes: 2048,
+        maxArchiveUncompressedBytes: 2048,
+      });
+      expect(nestedRes.ok).toBe(false);
+      expect(nestedRes.errors.join('\n')).toMatch(/screens\/sub\/evil\.png.*2048|size.*bounds|exceeds/i);
+    } finally {
+      fs.rmSync(tmpNested, { recursive: true, force: true });
+    }
+  });
 });

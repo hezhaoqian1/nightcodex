@@ -9,12 +9,16 @@ import { types as utilTypes } from 'node:util';
 import {
   REPO_ROOT as BUILD_REPO_ROOT,
   assertOptionalAbortSignal,
+  createMarkdownHostPathRedactor,
   findForbiddenSymlinkAncestor,
+  formatFiniteFixedNoNegZero,
   formatUnknownError,
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
   readRegularFileSafeBounded,
+  safeReadDenseArray,
+  safeReadProp,
   validateCliArgv,
   validateWindowsPathSegments,
   wantsJsonFlagFromRawArgs,
@@ -717,10 +721,16 @@ function checkChromeExecutableFile(
   platform: NodeJS.Platform,
   repoRoot: string,
 ): { readonly ok: true; readonly bytes: number } | { readonly ok: false; readonly error: string } {
-  // On Windows or paths inside repoRoot, strictly forbid symlink/junction ancestors and leaf symlinks.
+  // On Windows or paths inside repoRoot (lexically or canonically), strictly forbid symlink/junction ancestors and leaf symlinks.
   // On POSIX external OS/package-manager paths (e.g., /bin -> usr/bin, Homebrew, Nix, /opt/chrome-current),
   // follow standard OS/package-manager symlinks consistently with tools/playtest/cdp.ts.
-  const enforceStrictSymlinkGuard = platform === 'win32' || isSameOrSubpath(repoRoot, filePath);
+  const canonicalRepoRoot = safeRealpath(repoRoot);
+  const canonicalFilePath = safeRealpath(filePath);
+  const enforceStrictSymlinkGuard =
+    platform === 'win32' ||
+    isSameOrSubpath(repoRoot, filePath) ||
+    isSameOrSubpath(canonicalRepoRoot, filePath) ||
+    isSameOrSubpath(canonicalRepoRoot, canonicalFilePath);
   if (enforceStrictSymlinkGuard) {
     const ancestor = findForbiddenSymlinkAncestor(filePath);
     if (ancestor.kind === 'symlink') {
@@ -749,23 +759,12 @@ function checkChromeExecutableFile(
       };
     }
     if (lstat.isSymbolicLink()) {
-      if (platform === 'win32') {
-        return {
-          ok: false,
-          error: `${label} must be a regular file, not a symbolic link.`,
-        };
-      }
-      try {
-        effectiveStat = fs.statSync(filePath);
-      } catch (err: unknown) {
-        return {
-          ok: false,
-          error: `${label} symbolic link target is missing or unreadable (${formatUnknownError(err)}).`,
-        };
-      }
-    } else {
-      effectiveStat = lstat;
+      return {
+        ok: false,
+        error: `${label} must be a regular file, not a symbolic link.`,
+      };
     }
+    effectiveStat = lstat;
   } else {
     try {
       effectiveStat = fs.statSync(filePath);
@@ -1185,21 +1184,41 @@ export async function runReleaseDoctor(
     );
   }
 
-  // Snapshot ALL option properties ONCE upfront (prevents flipping-getter downgrade or TypeError).
-  const rawRepoRoot: unknown = options.repoRoot;
-  const rawCwd: unknown = options.cwd;
-  const rawRequireCleanGit: unknown = options.requireCleanGit;
-  const rawCheckSmoke: unknown = options.checkSmoke;
-  const rawSmokePort: unknown = options.smokePort;
-  const rawChromePath: unknown = options.chromePath;
-  const rawSignal: unknown = options.signal;
-  const rawEnv: unknown = options.env;
-  const rawNodeVersion: unknown = options.nodeVersion;
-  const rawAllowedNodeFlags: unknown = options.allowedNodeFlags;
-  const rawGitTimeoutMs: unknown = options.gitTimeoutMs;
-  const rawPlatform: unknown = options.platform;
-  const rawCheckPortFree: unknown = options.checkPortFree;
-  const rawRunGitStatus: unknown = options.runGitStatus;
+  // Snapshot ALL option properties ONCE upfront inside try/catch (prevents flipping-getter downgrade or raw TypeError).
+  let rawRepoRoot: unknown;
+  let rawCwd: unknown;
+  let rawRequireCleanGit: unknown;
+  let rawCheckSmoke: unknown;
+  let rawSmokePort: unknown;
+  let rawChromePath: unknown;
+  let rawSignal: unknown;
+  let rawEnv: unknown;
+  let rawNodeVersion: unknown;
+  let rawAllowedNodeFlags: unknown;
+  let rawGitTimeoutMs: unknown;
+  let rawPlatform: unknown;
+  let rawCheckPortFree: unknown;
+  let rawRunGitStatus: unknown;
+  try {
+    rawRepoRoot = options.repoRoot;
+    rawCwd = options.cwd;
+    rawRequireCleanGit = options.requireCleanGit;
+    rawCheckSmoke = options.checkSmoke;
+    rawSmokePort = options.smokePort;
+    rawChromePath = options.chromePath;
+    rawSignal = options.signal;
+    rawEnv = options.env;
+    rawNodeVersion = options.nodeVersion;
+    rawAllowedNodeFlags = options.allowedNodeFlags;
+    rawGitTimeoutMs = options.gitTimeoutMs;
+    rawPlatform = options.platform;
+    rawCheckPortFree = options.checkPortFree;
+    rawRunGitStatus = options.runGitStatus;
+  } catch (err: unknown) {
+    throw new Error(
+      `Invalid release doctor options: failed reading option property (${formatUnknownError(err)}).`,
+    );
+  }
 
   const validatedSignal = assertOptionalAbortSignal(rawSignal);
   const checkAborted = (): void => {
@@ -1268,8 +1287,17 @@ export async function runReleaseDoctor(
         `Invalid chromePath "${formatUntrustedValue(rawChromePath)}" (expected non-empty path without control characters).`,
       );
     }
+    if (
+      rawChromePath.endsWith('/') ||
+      rawChromePath.endsWith('\\') ||
+      /(?:^|[/\\])\.\.?$/.test(rawChromePath)
+    ) {
+      throw new Error(
+        `Invalid chromePath "${formatUntrustedValue(rawChromePath)}" (must point to a Chrome executable file, not a directory).`,
+      );
+    }
     assertSafeDoctorPath(rawChromePath, rawChromePath, 'chromePath');
-    const resolvedChrome = path.resolve(resolvedRepoRoot, rawChromePath);
+    const resolvedChrome = path.resolve(effectiveCwd, rawChromePath);
     assertSafeDoctorPath(resolvedChrome, rawChromePath, 'chromePath');
     explicitChromePath = resolvedChrome;
   }
@@ -1310,19 +1338,25 @@ export async function runReleaseDoctor(
       ]);
       const exactVals = new Map<string, string>();
       const lowerVals = new Map<string, string>();
-      for (const key of Object.keys(rawEnv)) {
-        const lowerKey = key.toLowerCase();
-        if (!targetEnvKeysLower.has(lowerKey)) {
-          continue;
+      try {
+        for (const key of Object.keys(rawEnv)) {
+          const lowerKey = key.toLowerCase();
+          if (!targetEnvKeysLower.has(lowerKey)) {
+            continue;
+          }
+          const val = rawEnv[key];
+          if (typeof val !== 'string') {
+            continue;
+          }
+          exactVals.set(key, val);
+          if (!lowerVals.has(lowerKey)) {
+            lowerVals.set(lowerKey, val);
+          }
         }
-        const val = rawEnv[key];
-        if (typeof val !== 'string') {
-          continue;
-        }
-        exactVals.set(key, val);
-        if (!lowerVals.has(lowerKey)) {
-          lowerVals.set(lowerKey, val);
-        }
+      } catch (err: unknown) {
+        throw new Error(
+          `Invalid env option: failed reading environment property (${formatUnknownError(err)}).`,
+        );
       }
       const snapWinEnv = (key: string): string | undefined =>
         exactVals.get(key) ?? lowerVals.get(key.toLowerCase());
@@ -1334,8 +1368,14 @@ export async function runReleaseDoctor(
       };
     } else {
       const snapEnv = (key: string): string | undefined => {
-        const val = hasOwn(rawEnv, key) ? rawEnv[key] : undefined;
-        return typeof val === 'string' ? val : undefined;
+        try {
+          const val = hasOwn(rawEnv, key) ? rawEnv[key] : undefined;
+          return typeof val === 'string' ? val : undefined;
+        } catch (err: unknown) {
+          throw new Error(
+            `Invalid env option: failed reading "${key}" (${formatUnknownError(err)}).`,
+          );
+        }
       };
       envSnapshot = {
         NIGHTCODEX_PREFLIGHT_INNER: snapEnv('NIGHTCODEX_PREFLIGHT_INNER'),
@@ -1977,12 +2017,18 @@ export async function runReleaseDoctor(
             remediation.push('Grant execute permissions to the Chrome binary or choose an executable Chrome path.');
           }
         }
+        const passNotes: string[] = [];
         if (errors.length === 0) {
-          details.push(`Chrome binary verified (${chromeSource}, ${chromeFileRes.bytes} B regular file).`);
+          passNotes.push(`Chrome binary verified (${chromeSource}, ${chromeFileRes.bytes} B regular file).`);
+        }
+        for (const note of passNotes) {
+          // Recorded after errors below so details[0] always reflects real failures first.
+          details.push(note);
         }
       }
     }
 
+    const passingSubCheckNotes = details.splice(0, details.length);
     checkAborted();
     const portRes = await checkPortFreeFn(smokePort, validatedSignal);
     checkAborted();
@@ -1992,11 +2038,14 @@ export async function runReleaseDoctor(
         `Stop the process bound to 127.0.0.1:${smokePort} or pass an isolated --smoke-port (e.g. 16796) to smoke:preview / release:cut.`,
       );
     } else {
-      details.push(`Loopback port 127.0.0.1:${smokePort} is free and bindable.`);
+      passingSubCheckNotes.push(`Loopback port 127.0.0.1:${smokePort} is free and bindable.`);
     }
 
     for (const e of errors) {
       details.push(e);
+    }
+    for (const note of passingSubCheckNotes) {
+      details.push(note);
     }
 
     const status: DoctorCheckStatus = errors.length === 0 ? 'passed' : 'failed';
@@ -2160,15 +2209,10 @@ interface SnapshottedDoctorReport {
 }
 
 function snapshotDenseStringArray(value: unknown, label: string): readonly string[] {
-  if (!isSafeArray(value)) {
-    throw new Error(`Invalid ${label} "${formatUntrustedValue(value)}" (expected array).`);
-  }
+  const entries = safeReadDenseArray(value, label);
   const out: string[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (!(i in value)) {
-      throw new Error(`Invalid ${label}[${i}] (sparse array hole is forbidden).`);
-    }
-    const item: unknown = value[i];
+  for (let i = 0; i < entries.length; i += 1) {
+    const item: unknown = entries[i];
     out.push(typeof item === 'string' ? item : formatUntrustedValue(item));
   }
   return out;
@@ -2180,84 +2224,115 @@ function snapshotDoctorReport(rawReport: unknown): SnapshottedDoctorReport {
       `Invalid release doctor report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
-  const rawOk = rawReport['ok'];
+  const rawOk = safeReadProp(rawReport, 'ok', 'release doctor report.ok');
   if (typeof rawOk !== 'boolean') {
     throw new Error(
       `Invalid release doctor report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
     );
   }
-  const rawRequireCleanGit = rawReport['requireCleanGit'];
+  const rawRequireCleanGit = safeReadProp(
+    rawReport,
+    'requireCleanGit',
+    'release doctor report.requireCleanGit',
+  );
   if (typeof rawRequireCleanGit !== 'boolean') {
     throw new Error(
       `Invalid release doctor report.requireCleanGit "${formatUntrustedValue(rawRequireCleanGit)}" (expected boolean).`,
     );
   }
-  const rawCheckSmoke = rawReport['checkSmoke'];
+  const rawCheckSmoke = safeReadProp(rawReport, 'checkSmoke', 'release doctor report.checkSmoke');
   if (typeof rawCheckSmoke !== 'boolean') {
     throw new Error(
       `Invalid release doctor report.checkSmoke "${formatUntrustedValue(rawCheckSmoke)}" (expected boolean).`,
     );
   }
 
-  const rawChecks = rawReport['checks'];
-  if (!isSafeArray(rawChecks)) {
-    throw new Error(
-      `Invalid release doctor report.checks "${formatUntrustedValue(rawChecks)}" (expected array).`,
-    );
-  }
+  const rawChecks = safeReadDenseArray(
+    safeReadProp(rawReport, 'checks', 'release doctor report.checks'),
+    'release doctor report.checks',
+  );
   const checks: SnapshottedDoctorCheck[] = [];
   for (let i = 0; i < rawChecks.length; i += 1) {
-    if (!(i in rawChecks)) {
-      throw new Error(`Invalid release doctor report.checks[${i}] (sparse array hole is forbidden).`);
-    }
     const rawItem: unknown = rawChecks[i];
     if (!isPlainObject(rawItem)) {
       throw new Error(
         `Invalid release doctor report.checks[${i}] "${formatUntrustedValue(rawItem)}" (expected plain object).`,
       );
     }
-    const itemOk = rawItem['ok'];
+    const itemOk = safeReadProp(rawItem, 'ok', `release doctor report.checks[${i}].ok`);
     if (typeof itemOk !== 'boolean') {
       throw new Error(
         `Invalid release doctor report.checks[${i}].ok "${formatUntrustedValue(itemOk)}" (expected boolean).`,
       );
     }
-    const rawDur = rawItem['durationMs'];
+    const rawDur = safeReadProp(
+      rawItem,
+      'durationMs',
+      `release doctor report.checks[${i}].durationMs`,
+    );
     checks.push({
-      id: formatUntrustedValue(rawItem['id']),
-      label: formatUntrustedValue(rawItem['label']),
-      status: formatUntrustedValue(rawItem['status']),
+      id: formatUntrustedValue(safeReadProp(rawItem, 'id', `release doctor report.checks[${i}].id`)),
+      label: formatUntrustedValue(
+        safeReadProp(rawItem, 'label', `release doctor report.checks[${i}].label`),
+      ),
+      status: formatUntrustedValue(
+        safeReadProp(rawItem, 'status', `release doctor report.checks[${i}].status`),
+      ),
       ok: itemOk,
       durationMs: typeof rawDur === 'number' && Number.isFinite(rawDur) ? normalizeZero(rawDur) : 0,
-      summary: formatUntrustedValue(rawItem['summary']),
-      details: snapshotDenseStringArray(rawItem['details'], `report.checks[${i}].details`),
-      remediation: snapshotDenseStringArray(rawItem['remediation'], `report.checks[${i}].remediation`),
+      summary: formatUntrustedValue(
+        safeReadProp(rawItem, 'summary', `release doctor report.checks[${i}].summary`),
+      ),
+      details: snapshotDenseStringArray(
+        safeReadProp(rawItem, 'details', `report.checks[${i}].details`),
+        `report.checks[${i}].details`,
+      ),
+      remediation: snapshotDenseStringArray(
+        safeReadProp(rawItem, 'remediation', `report.checks[${i}].remediation`),
+        `report.checks[${i}].remediation`,
+      ),
     });
   }
 
-  const rawWall = rawReport['wallDurationMs'];
-  const rawPort = rawReport['smokePort'];
-  const rawChrome = rawReport['chromePath'];
+  const rawWall = safeReadProp(rawReport, 'wallDurationMs', 'release doctor report.wallDurationMs');
+  const rawPort = safeReadProp(rawReport, 'smokePort', 'release doctor report.smokePort');
+  const rawChrome = safeReadProp(rawReport, 'chromePath', 'release doctor report.chromePath');
   const toSafeCount = (v: unknown): number =>
     typeof v === 'number' && Number.isFinite(v) ? normalizeZero(v) : 0;
 
   return {
     ok: rawOk,
-    repoRoot: formatUntrustedValue(rawReport['repoRoot']),
-    nodeVersion: formatUntrustedValue(rawReport['nodeVersion']),
-    platform: formatUntrustedValue(rawReport['platform']),
+    repoRoot: formatUntrustedValue(safeReadProp(rawReport, 'repoRoot', 'release doctor report.repoRoot')),
+    nodeVersion: formatUntrustedValue(
+      safeReadProp(rawReport, 'nodeVersion', 'release doctor report.nodeVersion'),
+    ),
+    platform: formatUntrustedValue(safeReadProp(rawReport, 'platform', 'release doctor report.platform')),
     requireCleanGit: rawRequireCleanGit,
     checkSmoke: rawCheckSmoke,
     smokePort: typeof rawPort === 'number' && Number.isFinite(rawPort) ? normalizeZero(rawPort) : null,
     chromePath: typeof rawChrome === 'string' && rawChrome.length > 0 ? rawChrome : null,
     wallDurationMs: typeof rawWall === 'number' && Number.isFinite(rawWall) ? normalizeZero(rawWall) : 0,
-    passedCount: toSafeCount(rawReport['passedCount']),
-    warnedCount: toSafeCount(rawReport['warnedCount']),
-    failedCount: toSafeCount(rawReport['failedCount']),
-    skippedCount: toSafeCount(rawReport['skippedCount']),
+    passedCount: toSafeCount(
+      safeReadProp(rawReport, 'passedCount', 'release doctor report.passedCount'),
+    ),
+    warnedCount: toSafeCount(
+      safeReadProp(rawReport, 'warnedCount', 'release doctor report.warnedCount'),
+    ),
+    failedCount: toSafeCount(
+      safeReadProp(rawReport, 'failedCount', 'release doctor report.failedCount'),
+    ),
+    skippedCount: toSafeCount(
+      safeReadProp(rawReport, 'skippedCount', 'release doctor report.skippedCount'),
+    ),
     checks,
-    failureReasons: snapshotDenseStringArray(rawReport['failureReasons'], 'report.failureReasons'),
-    warnings: snapshotDenseStringArray(rawReport['warnings'], 'report.warnings'),
+    failureReasons: snapshotDenseStringArray(
+      safeReadProp(rawReport, 'failureReasons', 'report.failureReasons'),
+      'report.failureReasons',
+    ),
+    warnings: snapshotDenseStringArray(
+      safeReadProp(rawReport, 'warnings', 'report.warnings'),
+      'report.warnings',
+    ),
   };
 }
 
@@ -2265,7 +2340,7 @@ export function formatDoctorHumanReport(report: ReleaseDoctorReport): string {
   const snap = snapshotDoctorReport(report);
   const lines: string[] = [];
   lines.push(
-    `Nightcodex Release Doctor — ${snap.ok ? 'PASS' : 'FAIL'} (${snap.wallDurationMs.toFixed(2)} ms)`,
+    `Nightcodex Release Doctor — ${snap.ok ? 'PASS' : 'FAIL'} (${formatFiniteFixedNoNegZero(snap.wallDurationMs, 2)} ms)`,
   );
   lines.push(`Repo Root  : ${snap.repoRoot}`);
   lines.push(`Runtime    : Node v${snap.nodeVersion} (${snap.platform})`);
@@ -2298,7 +2373,7 @@ export function formatDoctorHumanReport(report: ReleaseDoctorReport): string {
             ? 'FAIL'
             : 'SKIP';
     lines.push(
-      `  [${tag}] ${check.id.padEnd(idWidth)} ${`${check.durationMs.toFixed(1)} ms`.padStart(9)}  ${check.summary}`,
+      `  [${tag}] ${check.id.padEnd(idWidth)} ${`${formatFiniteFixedNoNegZero(check.durationMs, 1)} ms`.padStart(9)}  ${check.summary}`,
     );
     if (check.status === 'failed' || check.status === 'warned') {
       for (const detail of check.details.slice(0, 12)) {
@@ -2334,7 +2409,11 @@ export function formatDoctorMarkdownReport(
         `Invalid formatDoctorMarkdownReport options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
       );
     }
-    const rawIncludePaths = rawOptions['includePaths'];
+    const rawIncludePaths = safeReadProp(
+      rawOptions,
+      'includePaths',
+      'formatDoctorMarkdownReport options.includePaths',
+    );
     if (rawIncludePaths !== undefined) {
       if (typeof rawIncludePaths !== 'boolean') {
         throw new Error(
@@ -2349,7 +2428,7 @@ export function formatDoctorMarkdownReport(
   const overall = snap.ok ? 'PASS' : 'FAIL';
   lines.push(`# Nightcodex Release Doctor — ${overall}`);
   lines.push('');
-  lines.push(`- **Status**: \`${overall}\` (${snap.wallDurationMs.toFixed(2)} ms)`);
+  lines.push(`- **Status**: \`${overall}\` (${formatFiniteFixedNoNegZero(snap.wallDurationMs, 2)} ms)`);
   lines.push(
     `- **Runtime**: ${sanitizeMdCodeSpan(`Node v${snap.nodeVersion}`)} (${sanitizeMdCodeSpan(snap.platform)})`,
   );
@@ -2366,60 +2445,15 @@ export function formatDoctorMarkdownReport(
     lines.push(`- **Smoke Port**: ${sanitizeMdCodeSpan(`127.0.0.1:${snap.smokePort}`)}`);
   }
 
-  const redactMdText = (raw: string): string => {
-    if (includePaths) {
-      return raw;
-    }
-    const candidates: Array<{ readonly needle: string; readonly token: string }> = [];
-    const addPathVariants = (hostPath: string | null, token: string): void => {
-      if (hostPath === null || hostPath.length === 0) {
-        return;
-      }
-      candidates.push({ needle: hostPath, token });
-      const posix = hostPath.replace(/\\/g, '/');
-      if (posix !== hostPath) {
-        candidates.push({ needle: posix, token });
-      }
-      const win = hostPath.replace(/\//g, '\\');
-      if (win !== hostPath && win !== posix) {
-        candidates.push({ needle: win, token });
-      }
-    };
-    addPathVariants(snap.chromePath, '<chromePath>');
-    addPathVariants(snap.repoRoot, '<repoRoot>');
-    // Longest needles first so a chromePath inside repoRoot is replaced as <chromePath> first.
-    candidates.sort((a, b) => b.needle.length - a.needle.length);
-
-    let out = raw;
-    const caseInsensitive = snap.platform === 'win32';
-    for (const { needle, token } of candidates) {
-      if (needle.length === 0) {
-        continue;
-      }
-      if (caseInsensitive) {
-        const lowerNeedle = needle.toLowerCase();
-        let lowerOut = out.toLowerCase();
-        let idx = lowerOut.indexOf(lowerNeedle);
-        if (idx === -1) {
-          continue;
-        }
-        let rebuilt = '';
-        let cursor = 0;
-        while (idx !== -1) {
-          rebuilt += out.slice(cursor, idx) + token;
-          cursor = idx + needle.length;
-          idx = lowerOut.indexOf(lowerNeedle, cursor);
-        }
-        rebuilt += out.slice(cursor);
-        out = rebuilt;
-        lowerOut = out.toLowerCase();
-        void lowerOut;
-      } else {
-        out = out.split(needle).join(token);
-      }
-    }
-    return out;
-  };
+  const redactMdText: (raw: string) => string = includePaths
+    ? (raw: string): string => raw
+    : createMarkdownHostPathRedactor(
+        [
+          { path: snap.chromePath, token: '<chromePath>' },
+          { path: snap.repoRoot, token: '<repoRoot>' },
+        ],
+        snap.platform === 'win32',
+      );
 
   lines.push('');
   lines.push('## Checks');
@@ -2436,7 +2470,7 @@ export function formatDoctorMarkdownReport(
             ? 'FAIL'
             : 'SKIP';
     lines.push(
-      `| ${sanitizeMdTableCodeCell(check.id)} | \`${tag}\` | ${check.durationMs.toFixed(1)} ms | ${sanitizeMdTableCell(redactMdText(check.summary))} |`,
+      `| ${sanitizeMdTableCodeCell(check.id)} | \`${tag}\` | ${formatFiniteFixedNoNegZero(check.durationMs, 1)} ms | ${sanitizeMdTableCell(redactMdText(check.summary))} |`,
     );
   }
 

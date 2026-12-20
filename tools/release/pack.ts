@@ -11,11 +11,14 @@ import {
   compareAscii,
   evaluateBuildBudgets,
   findForbiddenSymlinkAncestor,
+  formatFiniteFixedNoNegZero,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
   readRegularFileSafeBounded as readRegularFileSafeBoundedShared,
+  safeReadDenseArray,
+  safeReadProp,
   scanArtifactExternalUrls,
   scanHtmlStartTags,
   validateCliArgv,
@@ -2838,7 +2841,7 @@ const VALUE_TAKING_PACK_FLAGS: ReadonlySet<string> = new Set([
 ]);
 
 function formatPackFiniteFixed2(value: unknown): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : 'n/a';
+  return formatFiniteFixedNoNegZero(value, 2);
 }
 
 export function formatPackHumanReport(report: ReleasePackReport | ReleaseVerifyReport): string {
@@ -2848,45 +2851,54 @@ export function formatPackHumanReport(report: ReleasePackReport | ReleaseVerifyR
       `Invalid release pack report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
-  const rawOk = rawReport['ok'];
+  const rawOk = safeReadProp(rawReport, 'ok', 'release pack report.ok');
   if (typeof rawOk !== 'boolean') {
     throw new Error(
       `Invalid release pack report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
     );
   }
-  const rawMode = rawReport['mode'];
+  const rawMode = safeReadProp(rawReport, 'mode', 'release pack report.mode');
   if (rawMode !== 'pack' && rawMode !== 'verify') {
     throw new Error(
       `Invalid release pack report.mode "${formatUntrustedValue(rawMode)}" (expected "pack" or "verify").`,
     );
   }
-  const rawErrors = rawReport['errors'];
-  if (!isSafeArray(rawErrors)) {
-    throw new Error(
-      `Invalid release pack report.errors "${formatUntrustedValue(rawErrors)}" (expected array).`,
-    );
-  }
-  const errorsSnap: string[] = [];
-  for (let i = 0; i < rawErrors.length; i += 1) {
-    if (!(i in rawErrors)) {
-      throw new Error(`Invalid release pack report.errors[${i}] (sparse array hole).`);
-    }
-    errorsSnap.push(formatUntrustedValue(rawErrors[i]));
-  }
+  const errorsSnap = safeReadDenseArray(
+    safeReadProp(rawReport, 'errors', 'release pack report.errors'),
+    'release pack report.errors',
+  ).map((item) => formatUntrustedValue(item));
 
-  const durStr = formatPackFiniteFixed2(rawReport['durationMs']);
-  const archivePathStr = formatUntrustedValue(rawReport['archivePath']);
-  const archiveBytesStr = formatUntrustedValue(rawReport['archiveBytes']);
-  const fileCountStr = formatUntrustedValue(rawReport['fileCount']);
-  const shaPathStr = formatUntrustedValue(rawReport['sha256FilePath']);
-  const rawArchiveSha = rawReport['archiveSha256'];
+  const durStr = formatPackFiniteFixed2(
+    safeReadProp(rawReport, 'durationMs', 'release pack report.durationMs'),
+  );
+  const archivePathStr = formatUntrustedValue(
+    safeReadProp(rawReport, 'archivePath', 'release pack report.archivePath'),
+  );
+  const archiveBytesStr = formatUntrustedValue(
+    safeReadProp(rawReport, 'archiveBytes', 'release pack report.archiveBytes'),
+  );
+  const fileCountStr = formatUntrustedValue(
+    safeReadProp(rawReport, 'fileCount', 'release pack report.fileCount'),
+  );
+  const shaPathStr = formatUntrustedValue(
+    safeReadProp(rawReport, 'sha256FilePath', 'release pack report.sha256FilePath'),
+  );
+  const rawArchiveSha = safeReadProp(
+    rawReport,
+    'archiveSha256',
+    'release pack report.archiveSha256',
+  );
   const archiveShaStr = typeof rawArchiveSha === 'string' ? rawArchiveSha : formatUntrustedValue(rawArchiveSha);
-  const rawAggSha = rawReport['aggregateSha256'];
-  const rawPkgName = rawReport['packageName'];
-  const rawPkgVer = rawReport['packageVersion'];
+  const rawAggSha = safeReadProp(rawReport, 'aggregateSha256', 'release pack report.aggregateSha256');
+  const rawPkgName = safeReadProp(rawReport, 'packageName', 'release pack report.packageName');
+  const rawPkgVer = safeReadProp(
+    rawReport,
+    'packageVersion',
+    'release pack report.packageVersion',
+  );
   let budgetsOk = false;
   if (rawMode === 'verify') {
-    const rawBudgetsOk = rawReport['budgetsOk'];
+    const rawBudgetsOk = safeReadProp(rawReport, 'budgetsOk', 'release pack report.budgetsOk');
     if (typeof rawBudgetsOk !== 'boolean') {
       throw new Error(
         `Invalid release pack report.budgetsOk "${formatUntrustedValue(rawBudgetsOk)}" (expected boolean).`,
@@ -2901,7 +2913,9 @@ export function formatPackHumanReport(report: ReleasePackReport | ReleaseVerifyR
     lines.push(
       `Package    : ${formatUntrustedValue(rawPkgName)}@${formatUntrustedValue(rawPkgVer)}`,
     );
-    lines.push(`Dist Dir   : ${formatUntrustedValue(rawReport['distDir'])}`);
+    lines.push(
+      `Dist Dir   : ${formatUntrustedValue(safeReadProp(rawReport, 'distDir', 'release pack report.distDir'))}`,
+    );
     lines.push(`Archive    : ${archivePathStr} (${archiveBytesStr} B, ${fileCountStr} files)`);
     lines.push(`Checksum   : ${shaPathStr}`);
     lines.push(`ArchiveSHA : ${archiveShaStr}`);

@@ -948,4 +948,161 @@ describe('formatInspectUsage, formatInspectHumanReport & formatInspectMarkdownRe
     });
     expect(wantsJsonOutputFromRawArgs(infLenProxy as unknown as readonly string[])).toBe(false);
   });
+
+  it('9. Commit 22b (NEW-2, NEW-3, NEW-5, NEW-6 & Known #5 sibling): preserves protocol-relative URLs, Unicode İ redaction, tight bundle caps, receipt-policies gate, and bounded array Proxy', async () => {
+    // NEW-2 (P1): protocol-relative external URL //cdn.evil.test/app.js MUST stay visible in Markdown Errors
+    // while Windows UNC (\\server\share\dist) & NT forward-slash device (//?/C:/secret/dist) remain redacted
+    const protoRepo = createSyntheticReleaseRepoAndDist();
+    fs.writeFileSync(
+      path.join(protoRepo.distDir, 'index.html'),
+      '<!doctype html><html><body><script type="module" src="//cdn.evil.test/app.js"></script></body></html>\n',
+      'utf8',
+    );
+    const protoRep = inspectReleaseArtifact({
+      targetPath: protoRepo.distDir,
+      repoRoot: protoRepo.fakeRepo,
+    });
+    expect(protoRep.ok).toBe(false);
+    const protoMd = formatInspectMarkdownReport({
+      ...protoRep,
+      errors: [
+        ...protoRep.errors,
+        'UNC leak at "\\\\server\\share\\dist" and NT path "//?/C:/secret-nt/dist"',
+      ],
+    });
+    expect(protoMd).toContain('//cdn.evil.test/app.js');
+    expect(protoMd).not.toContain('reference: "&lt;host-path&gt;"');
+    expect(protoMd).not.toContain('server\\share');
+    expect(protoMd).not.toContain('secret-nt');
+    expect(protoMd).not.toContain(protoRepo.fakeRepo);
+
+    // NEW-3 (P1): Unicode case-expanding 'İ' (U+0130) in inputPath MUST NOT drift indices or leak host path chars
+    const unicodeTarget = 'C:\\\u0130\u0130\u0130\u0130\\secret\\dist';
+    const unicodeMd = formatInspectMarkdownReport({
+      ...protoRep,
+      inputPath: unicodeTarget,
+      errors: [
+        `Failed reading "${unicodeTarget}" and "${unicodeTarget}\\index.html"`,
+      ],
+    });
+    expect(unicodeMd).not.toContain('C:');
+    expect(unicodeMd).not.toContain('secret');
+    expect(unicodeMd).toContain('\\index.html');
+    expect((unicodeMd.match(/&lt;target&gt;/g) ?? []).length).toBe(2);
+
+    // NEW-5 (P2) & NEW-6 (P2): build a real bundle-dir & receipts (full and fast) to test tight caps AND receipt-policies gate
+    const synth = createSyntheticReleaseRepoAndDist();
+    const relDir = path.join(synth.fakeRepo, '.vite', 'release');
+    const fullReceiptPath = path.join(relDir, 'receipt-full.json');
+    const fastReceiptPath = path.join(relDir, 'receipt-fast.json');
+    const fullBundleDir = path.join(synth.fakeRepo, '.vite', 'bundle-full');
+    const fastBundleDir = path.join(synth.fakeRepo, '.vite', 'bundle-fast');
+
+    const cutBase = async (mode: 'full' | 'fast', receiptOut: string, bundleOut: string) =>
+      runReleaseCut(
+        {
+          mode,
+          outDir: synth.distDir,
+          releaseDir: relDir,
+          reportOut: receiptOut,
+          bundleOut,
+          runners: {
+            runPreflight: async () => ({
+              ok: true,
+              mode,
+              repoRoot: synth.fakeRepo,
+              outDir: synth.distDir,
+              wallDurationMs: 10,
+              steps: [],
+              failureReasons: [],
+              buildSummary: {
+                ok: true,
+                reproducible: true,
+                budgetsOk: true,
+                aggregateSha256: synth.manifest.aggregateSha256,
+                manifestSha256: crypto
+                  .createHash('sha256')
+                  .update(fs.readFileSync(synth.manifestPath))
+                  .digest('hex'),
+              },
+            }),
+          },
+        },
+        synth.fakeRepo,
+      );
+
+    const fullCut = await cutBase('full', fullReceiptPath, fullBundleDir);
+    expect(fullCut.ok, fullCut.failureReasons.join('\n')).toBe(true);
+    const fastCut = await cutBase('fast', fastReceiptPath, fastBundleDir);
+    expect(fastCut.ok, fastCut.failureReasons.join('\n')).toBe(true);
+
+    // NEW-6 (P2): receipt-file & bundle-dir with requireFull=true MUST emit 'receipt-policies' in gates.checks
+    for (const target of [fullReceiptPath, fullBundleDir]) {
+      const passPol = inspectReleaseArtifact({
+        targetPath: target,
+        repoRoot: synth.fakeRepo,
+        requireFull: true,
+      });
+      expect(passPol.ok, passPol.errors.join('\n')).toBe(true);
+      const polGate = passPol.gates.checks.find((c) => c.id === 'receipt-policies');
+      expect(polGate).toBeDefined();
+      expect(polGate?.ok).toBe(true);
+    }
+    for (const target of [fastReceiptPath, fastBundleDir]) {
+      const failPol = inspectReleaseArtifact({
+        targetPath: target,
+        repoRoot: synth.fakeRepo,
+        requireFull: true,
+      });
+      expect(failPol.ok).toBe(false);
+      const polGate = failPol.gates.checks.find((c) => c.id === 'receipt-policies');
+      expect(polGate).toBeDefined();
+      expect(polGate?.ok).toBe(false);
+    }
+
+    // NEW-5 (P2): 10 KiB RELEASE_NOTES.md (with valid SHA256SUMS) MUST fail on 2048 B tight cap!
+    const bloatedBundle = makeTempDir('nc-inspect-c22b-bloated-');
+    fs.cpSync(fullBundleDir, bloatedBundle, { recursive: true });
+    const bloatedNotesPath = path.join(bloatedBundle, 'RELEASE_NOTES.md');
+    const bloatedNotesBuf = Buffer.from(`# Release Notes\n${'A'.repeat(10 * 1024)}\n`, 'utf8');
+    fs.writeFileSync(bloatedNotesPath, bloatedNotesBuf);
+    const bloatedNotesSha = crypto.createHash('sha256').update(bloatedNotesBuf).digest('hex');
+    const sumsPath = path.join(bloatedBundle, 'SHA256SUMS');
+    const oldSums = fs.readFileSync(sumsPath, 'utf8');
+    const updatedSums = oldSums.replace(
+      /^[0-9a-f]{64}  RELEASE_NOTES\.md$/m,
+      `${bloatedNotesSha}  RELEASE_NOTES.md`,
+    );
+    fs.writeFileSync(sumsPath, updatedSums, 'utf8');
+
+    const tightCapRes = inspectReleaseArtifact({
+      targetPath: bloatedBundle,
+      repoRoot: synth.fakeRepo,
+      maxArchiveBytes: 2048,
+      maxReceiptBytes: 2048,
+    });
+    expect(tightCapRes.ok).toBe(false);
+    expect(tightCapRes.errors.join('\n')).toMatch(/RELEASE_NOTES\.md.*2048|size.*bounds|exceeds/i);
+
+    // Known #5 Sibling (P1): huge MAX_SAFE_INTEGER array Proxy in formatInspectHumanReport/Markdown throws domain Error immediately
+    const hugeLenArr = new Proxy([], {
+      get(target, prop) {
+        if (prop === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+    for (const fn of [formatInspectHumanReport, formatInspectMarkdownReport]) {
+      expect(() => {
+        try {
+          fn({ ...protoRep, errors: hugeLenArr as unknown as readonly string[] });
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release inspect report\.errors/i);
+    }
+  });
 });

@@ -5,17 +5,21 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
   DEFAULT_RELEASE_BUDGETS,
+  MAX_SAFE_CLI_ARGV_LENGTH,
   classifyArtifactKind,
   compareAscii,
   evaluateBuildBudgets,
   extractChunkNameFromPath,
   extractChunkNameFromPathWithSortedKnown,
   findForbiddenSymlinkAncestor,
+  formatFiniteFixedNoNegZero,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
   readRegularFileSafeBounded,
+  safeReadDenseArray,
+  safeReadProp,
   snapshotAndValidateReleaseBudgetConfig,
   validateCliArgv,
   validateWindowsPathSegments,
@@ -2098,6 +2102,14 @@ export function wantsJsonOutputFromRawArgs(rawArgs: readonly string[]): boolean 
   }
   try {
     const len = rawArgs.length;
+    if (
+      typeof len !== 'number' ||
+      !Number.isSafeInteger(len) ||
+      len < 0 ||
+      len > MAX_SAFE_CLI_ARGV_LENGTH
+    ) {
+      return false;
+    }
     for (let i = 0; i < len; i += 1) {
       if (!(i in rawArgs)) {
         continue;
@@ -2409,8 +2421,8 @@ function formatSignedBytes(bytes: number): string {
 }
 
 function formatSignedDecimalKb(kb: number): string {
-  const fixed = kb.toFixed(2);
-  if (kb > 0) {
+  const fixed = formatFiniteFixedNoNegZero(kb, 2);
+  if (kb > 0 && !/^0(?:\.0+)?$/.test(fixed)) {
     return `+${fixed}`;
   }
   return fixed;
@@ -2425,8 +2437,8 @@ function formatSignedPct(pct: number | null): string {
   if (pct === null) {
     return 'n/a';
   }
-  const fixed = pct.toFixed(2);
-  if (pct > 0) {
+  const fixed = formatFiniteFixedNoNegZero(pct, 2);
+  if (pct > 0 && !/^0(?:\.0+)?$/.test(fixed)) {
     return `+${fixed}%`;
   }
   return `${fixed}%`;
@@ -2440,7 +2452,7 @@ function formatSignedCount(delta: number): string {
 }
 
 function formatUtilizationPct(pct: number | null): string {
-  return pct === null ? 'n/a' : `${pct.toFixed(2)}%`;
+  return pct === null ? 'n/a' : `${formatFiniteFixedNoNegZero(pct, 2)}%`;
 }
 
 export function formatDiffUsage(): string {
@@ -2468,7 +2480,7 @@ export function formatDiffUsage(): string {
 }
 
 function formatHumanFixed2(value: unknown): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : 'n/a';
+  return formatFiniteFixedNoNegZero(value, 2);
 }
 
 function formatHumanSignedDecimalKb(value: unknown): string {
@@ -2497,7 +2509,7 @@ function formatHumanSignedCount(value: unknown): string {
 
 function formatHumanBytesAsKb(value: unknown): string {
   return typeof value === 'number' && Number.isFinite(value)
-    ? toDecimalKb(value).toFixed(2)
+    ? formatFiniteFixedNoNegZero(toDecimalKb(value), 2)
     : 'n/a';
 }
 
@@ -2508,7 +2520,7 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
       `Invalid release diff report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
-  const rawOk = rawReport['ok'];
+  const rawOk = safeReadProp(rawReport, 'ok', 'release diff report.ok');
   if (typeof rawOk !== 'boolean') {
     throw new Error(
       `Invalid release diff report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
@@ -2519,7 +2531,7 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
     key: string,
     label: string,
   ): Readonly<Record<string, unknown>> => {
-    const val = container[key];
+    const val = safeReadProp(container, key, `release diff ${label}`);
     if (!isPlainObject(val)) {
       throw new Error(
         `Invalid release diff ${label} "${formatUntrustedValue(val)}" (expected plain object).`,
@@ -2550,24 +2562,40 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
   const bCssRaw = reqObj(tdBudgets, 'cssRaw', 'report.totalsDiff.budgets.cssRaw');
   const bCssGzip = reqObj(tdBudgets, 'cssGzip', 'report.totalsDiff.budgets.cssGzip');
 
-  const rawChunkDiffs = assertDensePlainArray(rawReport['chunkDiffs'], 'report.chunkDiffs');
-  const rawNonJsDiffs = assertDensePlainArray(rawReport['nonJsFileDiffs'], 'report.nonJsFileDiffs');
-  const headBudgetViolations = assertDensePlainArray(
-    headBudgetsRaw['violations'],
-    'report.headBudgets.violations',
+  const rawChunkDiffs = assertDensePlainArray(
+    safeReadProp(rawReport, 'chunkDiffs', 'release diff report.chunkDiffs'),
+    'release diff report.chunkDiffs',
   );
-  const rawGateChecks = assertDensePlainArray(gatesRaw['checks'], 'report.gates.checks');
+  const rawNonJsDiffs = assertDensePlainArray(
+    safeReadProp(rawReport, 'nonJsFileDiffs', 'release diff report.nonJsFileDiffs'),
+    'release diff report.nonJsFileDiffs',
+  );
+  const headBudgetViolations = assertDensePlainArray(
+    safeReadProp(headBudgetsRaw, 'violations', 'release diff report.headBudgets.violations'),
+    'release diff report.headBudgets.violations',
+  );
+  const rawGateChecks = assertDensePlainArray(
+    safeReadProp(gatesRaw, 'checks', 'release diff report.gates.checks'),
+    'release diff report.gates.checks',
+  );
+
+  const rp = (
+    container: Readonly<Record<string, unknown>>,
+    key: string,
+    label: string,
+  ): unknown => safeReadProp(container, key, `release diff ${label}`);
 
   const formatMeta = (label: string, meta: Readonly<Record<string, unknown>>): string => {
-    const pkgName = formatUntrustedValue(meta['packageName']);
-    const pkgVer = formatUntrustedValue(meta['packageVersion']);
-    const rawKind = meta['inputKind'];
+    const ml = `report.${label.toLowerCase()}`;
+    const pkgName = formatUntrustedValue(rp(meta, 'packageName', `${ml}.packageName`));
+    const pkgVer = formatUntrustedValue(rp(meta, 'packageVersion', `${ml}.packageVersion`));
+    const rawKind = rp(meta, 'inputKind', `${ml}.inputKind`);
     const kindStr =
       rawKind === null || rawKind === undefined ? 'manifest' : formatUntrustedValue(rawKind);
-    const rawPath = meta['inputPath'];
+    const rawPath = rp(meta, 'inputPath', `${ml}.inputPath`);
     const pathStr =
       rawPath === null || rawPath === undefined ? 'in-memory' : formatUntrustedValue(rawPath);
-    const aggSha = formatUntrustedValue(meta['aggregateSha256']).slice(0, 16);
+    const aggSha = formatUntrustedValue(rp(meta, 'aggregateSha256', `${ml}.aggregateSha256`)).slice(0, 16);
     return `${label} : ${pkgName}@${pkgVer} (${kindStr}: ${pathStr}) [${aggSha}]`;
   };
 
@@ -2579,19 +2607,19 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
 
   lines.push('Totals Diff (decimal kB = B/1000):');
   lines.push(
-    `  Files     : ${formatUntrustedValue(tdFileCount['base'])} -> ${formatUntrustedValue(tdFileCount['head'])} (${formatHumanSignedCount(tdFileCount['delta'])}, ${formatHumanSignedPct(tdFileCount['deltaPct'])})`,
+    `  Files     : ${formatUntrustedValue(rp(tdFileCount, 'base', 'report.totalsDiff.fileCount.base'))} -> ${formatUntrustedValue(rp(tdFileCount, 'head', 'report.totalsDiff.fileCount.head'))} (${formatHumanSignedCount(rp(tdFileCount, 'delta', 'report.totalsDiff.fileCount.delta'))}, ${formatHumanSignedPct(rp(tdFileCount, 'deltaPct', 'report.totalsDiff.fileCount.deltaPct'))})`,
   );
   const pushTotalLine = (
     prefix: string,
     metric: Readonly<Record<string, unknown>>,
     budget?: { readonly obj: Readonly<Record<string, unknown>>; readonly key: string },
   ): void => {
-    const core = `${prefix}${formatHumanFixed2(metric['baseDecimalKb'])} -> ${formatHumanFixed2(metric['headDecimalKb'])} kB (${formatHumanSignedDecimalKb(metric['deltaDecimalKb'])} kB, ${formatHumanSignedPct(metric['deltaPct'])})`;
+    const core = `${prefix}${formatHumanFixed2(rp(metric, 'baseDecimalKb', 'report.totalsDiff.baseDecimalKb'))} -> ${formatHumanFixed2(rp(metric, 'headDecimalKb', 'report.totalsDiff.headDecimalKb'))} kB (${formatHumanSignedDecimalKb(rp(metric, 'deltaDecimalKb', 'report.totalsDiff.deltaDecimalKb'))} kB, ${formatHumanSignedPct(rp(metric, 'deltaPct', 'report.totalsDiff.deltaPct'))})`;
     if (budget === undefined) {
       lines.push(core);
       return;
     }
-    const rawOverBudget = budget.obj['overBudget'];
+    const rawOverBudget = rp(budget.obj, 'overBudget', `report.totalsDiff.budgets.${budget.key}.overBudget`);
     if (typeof rawOverBudget !== 'boolean') {
       throw new Error(
         `Invalid release diff report.totalsDiff.budgets.${budget.key}.overBudget "${formatUntrustedValue(rawOverBudget)}" (expected boolean).`,
@@ -2599,7 +2627,7 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
     }
     const overStr = rawOverBudget ? ' OVER' : '';
     lines.push(
-      `${core} | Budget ${formatHumanFixed2(budget.obj['limitDecimalKb'])} kB | Headroom ${formatHumanSignedDecimalKb(budget.obj['headroomDecimalKb'])} kB (${formatHumanUtilPct(budget.obj['utilizationPct'])}${overStr})`,
+      `${core} | Budget ${formatHumanFixed2(rp(budget.obj, 'limitDecimalKb', `report.totalsDiff.budgets.${budget.key}.limitDecimalKb`))} kB | Headroom ${formatHumanSignedDecimalKb(rp(budget.obj, 'headroomDecimalKb', `report.totalsDiff.budgets.${budget.key}.headroomDecimalKb`))} kB (${formatHumanUtilPct(rp(budget.obj, 'utilizationPct', `report.totalsDiff.budgets.${budget.key}.utilizationPct`))}${overStr})`,
     );
   };
 
@@ -2615,11 +2643,12 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
   lines.push('');
   let chunkWidth = 5;
   const snapChunks = rawChunkDiffs.map((chunk, idx) => {
-    const chunkName = formatUntrustedValue(chunk['chunkName']);
+    const cl = `report.chunkDiffs[${idx}]`;
+    const chunkName = formatUntrustedValue(rp(chunk, 'chunkName', `${cl}.chunkName`));
     if (chunkName.length > chunkWidth) {
       chunkWidth = chunkName.length;
     }
-    const rawOverBudget = chunk['overBudget'];
+    const rawOverBudget = rp(chunk, 'overBudget', `${cl}.overBudget`);
     if (typeof rawOverBudget !== 'boolean') {
       throw new Error(
         `Invalid release diff report.chunkDiffs[${idx}].overBudget "${formatUntrustedValue(rawOverBudget)}" (expected boolean).`,
@@ -2627,13 +2656,13 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
     }
     return {
       chunkName,
-      status: formatUntrustedValue(chunk['status']),
-      baseRaw: formatHumanBytesAsKb(chunk['baseRawBytes']),
-      headRaw: formatHumanBytesAsKb(chunk['headRawBytes']),
-      deltaRawStr: `${formatHumanSignedDecimalKb(chunk['deltaRawDecimalKb'])} (${formatHumanSignedPct(chunk['deltaRawPct'])})`,
-      deltaGzipStr: `${formatHumanSignedDecimalKb(chunk['deltaGzipDecimalKb'])} (${formatHumanSignedPct(chunk['deltaGzipPct'])})`,
-      rawHeadroom: formatHumanSignedDecimalKb(chunk['rawHeadroomDecimalKb']),
-      gzipHeadroom: formatHumanSignedDecimalKb(chunk['gzipHeadroomDecimalKb']),
+      status: formatUntrustedValue(rp(chunk, 'status', `${cl}.status`)),
+      baseRaw: formatHumanBytesAsKb(rp(chunk, 'baseRawBytes', `${cl}.baseRawBytes`)),
+      headRaw: formatHumanBytesAsKb(rp(chunk, 'headRawBytes', `${cl}.headRawBytes`)),
+      deltaRawStr: `${formatHumanSignedDecimalKb(rp(chunk, 'deltaRawDecimalKb', `${cl}.deltaRawDecimalKb`))} (${formatHumanSignedPct(rp(chunk, 'deltaRawPct', `${cl}.deltaRawPct`))})`,
+      deltaGzipStr: `${formatHumanSignedDecimalKb(rp(chunk, 'deltaGzipDecimalKb', `${cl}.deltaGzipDecimalKb`))} (${formatHumanSignedPct(rp(chunk, 'deltaGzipPct', `${cl}.deltaGzipPct`))})`,
+      rawHeadroom: formatHumanSignedDecimalKb(rp(chunk, 'rawHeadroomDecimalKb', `${cl}.rawHeadroomDecimalKb`)),
+      gzipHeadroom: formatHumanSignedDecimalKb(rp(chunk, 'gzipHeadroomDecimalKb', `${cl}.gzipHeadroomDecimalKb`)),
       overBudget: rawOverBudget,
     };
   });
@@ -2668,25 +2697,26 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
   }
   lines.push('-'.repeat(chunkHeader.length));
   lines.push(
-    `Summary: ${formatUntrustedValue(summaryObj['addedChunks'])} added, ${formatUntrustedValue(summaryObj['removedChunks'])} removed, ${formatUntrustedValue(summaryObj['regressedChunks'])} regressed, ${formatUntrustedValue(summaryObj['improvedChunks'])} improved, ${formatUntrustedValue(summaryObj['unchangedChunks'])} unchanged (${formatUntrustedValue(summaryObj['overBudgetChunks'])} over budget)`,
+    `Summary: ${formatUntrustedValue(rp(summaryObj, 'addedChunks', 'report.summary.addedChunks'))} added, ${formatUntrustedValue(rp(summaryObj, 'removedChunks', 'report.summary.removedChunks'))} removed, ${formatUntrustedValue(rp(summaryObj, 'regressedChunks', 'report.summary.regressedChunks'))} regressed, ${formatUntrustedValue(rp(summaryObj, 'improvedChunks', 'report.summary.improvedChunks'))} improved, ${formatUntrustedValue(rp(summaryObj, 'unchangedChunks', 'report.summary.unchangedChunks'))} unchanged (${formatUntrustedValue(rp(summaryObj, 'overBudgetChunks', 'report.summary.overBudgetChunks'))} over budget)`,
   );
 
   if (rawNonJsDiffs.length > 0) {
     lines.push('');
     let pathWidth = 4;
-    const snapNonJs = rawNonJsDiffs.map((file) => {
-      const filePath = formatUntrustedValue(file['path']);
+    const snapNonJs = rawNonJsDiffs.map((file, idx) => {
+      const fl = `report.nonJsFileDiffs[${idx}]`;
+      const filePath = formatUntrustedValue(rp(file, 'path', `${fl}.path`));
       if (filePath.length > pathWidth) {
         pathWidth = filePath.length;
       }
       return {
         path: filePath,
-        kind: formatUntrustedValue(file['kind']),
-        status: formatUntrustedValue(file['status']),
-        baseRaw: formatHumanBytesAsKb(file['baseRawBytes']),
-        headRaw: formatHumanBytesAsKb(file['headRawBytes']),
-        deltaRawStr: `${formatHumanSignedDecimalKb(file['deltaRawDecimalKb'])} (${formatHumanSignedPct(file['deltaRawPct'])})`,
-        deltaGzipStr: `${formatHumanSignedDecimalKb(file['deltaGzipDecimalKb'])} (${formatHumanSignedPct(file['deltaGzipPct'])})`,
+        kind: formatUntrustedValue(rp(file, 'kind', `${fl}.kind`)),
+        status: formatUntrustedValue(rp(file, 'status', `${fl}.status`)),
+        baseRaw: formatHumanBytesAsKb(rp(file, 'baseRawBytes', `${fl}.baseRawBytes`)),
+        headRaw: formatHumanBytesAsKb(rp(file, 'headRawBytes', `${fl}.headRawBytes`)),
+        deltaRawStr: `${formatHumanSignedDecimalKb(rp(file, 'deltaRawDecimalKb', `${fl}.deltaRawDecimalKb`))} (${formatHumanSignedPct(rp(file, 'deltaRawPct', `${fl}.deltaRawPct`))})`,
+        deltaGzipStr: `${formatHumanSignedDecimalKb(rp(file, 'deltaGzipDecimalKb', `${fl}.deltaGzipDecimalKb`))} (${formatHumanSignedPct(rp(file, 'deltaGzipPct', `${fl}.deltaGzipPct`))})`,
       };
     });
     const nonJsHeader = [
@@ -2717,20 +2747,20 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
   }
 
   lines.push('');
-  const rawHeadBudgetsOk = headBudgetsRaw['ok'];
+  const rawHeadBudgetsOk = rp(headBudgetsRaw, 'ok', 'report.headBudgets.ok');
   if (typeof rawHeadBudgetsOk !== 'boolean') {
     throw new Error(
       `Invalid release diff report.headBudgets.ok "${formatUntrustedValue(rawHeadBudgetsOk)}" (expected boolean).`,
     );
   }
-  const rawGatesOk = gatesRaw['ok'];
+  const rawGatesOk = rp(gatesRaw, 'ok', 'report.gates.ok');
   if (typeof rawGatesOk !== 'boolean') {
     throw new Error(
       `Invalid release diff report.gates.ok "${formatUntrustedValue(rawGatesOk)}" (expected boolean).`,
     );
   }
   const snapGateChecks = rawGateChecks.map((check, idx) => {
-    const rawCheckOk = check['ok'];
+    const rawCheckOk = rp(check, 'ok', `report.gates.checks[${idx}].ok`);
     if (typeof rawCheckOk !== 'boolean') {
       throw new Error(
         `Invalid release diff report.gates.checks[${idx}].ok "${formatUntrustedValue(rawCheckOk)}" (expected boolean).`,
@@ -2738,17 +2768,19 @@ export function formatDiffHumanReport(report: ReleaseDiffReport): string {
     }
     return {
       ok: rawCheckOk,
-      message: formatUntrustedValue(check['message']),
+      message: formatUntrustedValue(rp(check, 'message', `report.gates.checks[${idx}].message`)),
     };
   });
   if (rawHeadBudgetsOk) {
     lines.push(
-      `Head Budgets : PASS (${formatUntrustedValue(headBudgetsRaw['evaluatedChunkCount'])} JS chunks + JS/CSS totals within ceilings)`,
+      `Head Budgets : PASS (${formatUntrustedValue(rp(headBudgetsRaw, 'evaluatedChunkCount', 'report.headBudgets.evaluatedChunkCount'))} JS chunks + JS/CSS totals within ceilings)`,
     );
   } else {
     lines.push(`Head Budgets : FAIL (${headBudgetViolations.length} violation(s))`);
-    for (const violation of headBudgetViolations) {
-      lines.push(`  - ${formatUntrustedValue(violation['message'])}`);
+    for (let i = 0; i < headBudgetViolations.length; i += 1) {
+      lines.push(
+        `  - ${formatUntrustedValue(rp(headBudgetViolations[i]!, 'message', `report.headBudgets.violations[${i}].message`))}`,
+      );
     }
   }
 
@@ -2877,15 +2909,10 @@ function formatMdInputKind(kind: unknown): string {
 }
 
 function assertDensePlainArray(value: unknown, label: string): readonly Record<string, unknown>[] {
-  if (!isSafeArray(value)) {
-    throw new Error(`Invalid ${label} "${formatUntrustedValue(value)}" (expected array).`);
-  }
+  const entries = safeReadDenseArray(value, label);
   const out: Record<string, unknown>[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (!(i in value)) {
-      throw new Error(`Invalid ${label}[${i}] (sparse array hole is forbidden).`);
-    }
-    const item: unknown = value[i];
+  for (let i = 0; i < entries.length; i += 1) {
+    const item: unknown = entries[i];
     if (!isPlainObject(item)) {
       throw new Error(
         `Invalid ${label}[${i}] "${formatUntrustedValue(item)}" (expected plain object).`,
@@ -2906,13 +2933,19 @@ export function formatDiffMarkdownReport(
       `Invalid release diff report "${formatUntrustedValue(rawReport)}" (expected plain object).`,
     );
   }
-  const rawOk = rawReport['ok'];
+  const rawOk = safeReadProp(rawReport, 'ok', 'release diff report.ok');
   if (typeof rawOk !== 'boolean') {
     throw new Error(
       `Invalid release diff report.ok "${formatUntrustedValue(rawOk)}" (expected boolean).`,
     );
   }
   const ok = rawOk;
+  const mrp = (
+    container: Readonly<Record<string, unknown>>,
+    key: string,
+    label: string,
+  ): unknown => safeReadProp(container, key, `release diff ${label}`);
+
   const requiredObjects: Record<
     'base' | 'head' | 'summary' | 'totalsDiff' | 'headBudgets' | 'gates',
     Readonly<Record<string, unknown>>
@@ -2921,7 +2954,7 @@ export function formatDiffMarkdownReport(
     Readonly<Record<string, unknown>>
   >;
   for (const requiredObjKey of ['base', 'head', 'summary', 'totalsDiff', 'headBudgets', 'gates'] as const) {
-    const val = rawReport[requiredObjKey];
+    const val = mrp(rawReport, requiredObjKey, `report.${requiredObjKey}`);
     if (!isPlainObject(val)) {
       throw new Error(
         `Invalid release diff report.${requiredObjKey} "${formatUntrustedValue(val)}" (expected plain object).`,
@@ -2929,9 +2962,9 @@ export function formatDiffMarkdownReport(
     }
     requiredObjects[requiredObjKey] = val;
   }
-  const baseMeta = requiredObjects.base as unknown as ManifestMetadataSummary;
-  const headMeta = requiredObjects.head as unknown as ManifestMetadataSummary;
-  const summaryObj = requiredObjects.summary as unknown as ReleaseDiffReport['summary'];
+  const baseMeta = requiredObjects.base;
+  const headMeta = requiredObjects.head;
+  const summaryObj = requiredObjects.summary;
   const totalsDiffRaw = requiredObjects.totalsDiff;
   const totalsFields: Record<string, Readonly<Record<string, unknown>>> = {};
   for (const tdKey of [
@@ -2946,7 +2979,7 @@ export function formatDiffMarkdownReport(
     'htmlGzipBytes',
     'budgets',
   ] as const) {
-    const val = totalsDiffRaw[tdKey];
+    const val = mrp(totalsDiffRaw, tdKey, `report.totalsDiff.${tdKey}`);
     if (!isPlainObject(val)) {
       throw new Error(
         `Invalid release diff report.totalsDiff.${tdKey} "${formatUntrustedValue(val)}" (expected plain object).`,
@@ -2960,69 +2993,88 @@ export function formatDiffMarkdownReport(
     TotalBudgetHeadroom
   >;
   for (const bKey of ['jsRaw', 'jsGzip', 'cssRaw', 'cssGzip'] as const) {
-    const val = budgetsRaw[bKey];
+    const val = mrp(budgetsRaw, bKey, `report.totalsDiff.budgets.${bKey}`);
     if (!isPlainObject(val)) {
       throw new Error(
         `Invalid release diff report.totalsDiff.budgets.${bKey} "${formatUntrustedValue(val)}" (expected plain object).`,
       );
     }
-    const rawOverBudget = val['overBudget'];
+    const rawOverBudget = mrp(val, 'overBudget', `report.totalsDiff.budgets.${bKey}.overBudget`);
     if (typeof rawOverBudget !== 'boolean') {
       throw new Error(
         `Invalid release diff report.totalsDiff.budgets.${bKey}.overBudget "${formatUntrustedValue(rawOverBudget)}" (expected boolean).`,
       );
     }
     budgetHeadrooms[bKey] = {
-      limitBytes: val['limitBytes'] as number,
-      limitDecimalKb: val['limitDecimalKb'] as number,
-      headBytes: val['headBytes'] as number,
-      headDecimalKb: val['headDecimalKb'] as number,
-      headroomBytes: val['headroomBytes'] as number,
-      headroomDecimalKb: val['headroomDecimalKb'] as number,
-      utilizationPct: val['utilizationPct'] as number | null,
+      limitBytes: mrp(val, 'limitBytes', `report.totalsDiff.budgets.${bKey}.limitBytes`) as number,
+      limitDecimalKb: mrp(val, 'limitDecimalKb', `report.totalsDiff.budgets.${bKey}.limitDecimalKb`) as number,
+      headBytes: mrp(val, 'headBytes', `report.totalsDiff.budgets.${bKey}.headBytes`) as number,
+      headDecimalKb: mrp(val, 'headDecimalKb', `report.totalsDiff.budgets.${bKey}.headDecimalKb`) as number,
+      headroomBytes: mrp(val, 'headroomBytes', `report.totalsDiff.budgets.${bKey}.headroomBytes`) as number,
+      headroomDecimalKb: mrp(val, 'headroomDecimalKb', `report.totalsDiff.budgets.${bKey}.headroomDecimalKb`) as number,
+      utilizationPct: mrp(val, 'utilizationPct', `report.totalsDiff.budgets.${bKey}.utilizationPct`) as number | null,
       overBudget: rawOverBudget,
     };
   }
+  const snapByteMetric = (m: Readonly<Record<string, unknown>>, label: string): ByteMetricDiff => ({
+    baseBytes: mrp(m, 'baseBytes', `${label}.baseBytes`) as number,
+    headBytes: mrp(m, 'headBytes', `${label}.headBytes`) as number,
+    deltaBytes: mrp(m, 'deltaBytes', `${label}.deltaBytes`) as number,
+    baseDecimalKb: mrp(m, 'baseDecimalKb', `${label}.baseDecimalKb`) as number,
+    headDecimalKb: mrp(m, 'headDecimalKb', `${label}.headDecimalKb`) as number,
+    deltaDecimalKb: mrp(m, 'deltaDecimalKb', `${label}.deltaDecimalKb`) as number,
+    deltaPct: mrp(m, 'deltaPct', `${label}.deltaPct`) as number | null,
+  });
+  const fcRaw = totalsFields['fileCount']!;
   const totalsDiffSnapshot = {
-    fileCount: totalsFields['fileCount'] as unknown as CountMetricDiff,
-    rawBytes: totalsFields['rawBytes'] as unknown as ByteMetricDiff,
-    gzipBytes: totalsFields['gzipBytes'] as unknown as ByteMetricDiff,
-    jsRawBytes: totalsFields['jsRawBytes'] as unknown as ByteMetricDiff,
-    jsGzipBytes: totalsFields['jsGzipBytes'] as unknown as ByteMetricDiff,
-    cssRawBytes: totalsFields['cssRawBytes'] as unknown as ByteMetricDiff,
-    cssGzipBytes: totalsFields['cssGzipBytes'] as unknown as ByteMetricDiff,
-    htmlRawBytes: totalsFields['htmlRawBytes'] as unknown as ByteMetricDiff,
-    htmlGzipBytes: totalsFields['htmlGzipBytes'] as unknown as ByteMetricDiff,
+    fileCount: {
+      base: mrp(fcRaw, 'base', 'report.totalsDiff.fileCount.base') as number,
+      head: mrp(fcRaw, 'head', 'report.totalsDiff.fileCount.head') as number,
+      delta: mrp(fcRaw, 'delta', 'report.totalsDiff.fileCount.delta') as number,
+      deltaPct: mrp(fcRaw, 'deltaPct', 'report.totalsDiff.fileCount.deltaPct') as number | null,
+    },
+    rawBytes: snapByteMetric(totalsFields['rawBytes']!, 'report.totalsDiff.rawBytes'),
+    gzipBytes: snapByteMetric(totalsFields['gzipBytes']!, 'report.totalsDiff.gzipBytes'),
+    jsRawBytes: snapByteMetric(totalsFields['jsRawBytes']!, 'report.totalsDiff.jsRawBytes'),
+    jsGzipBytes: snapByteMetric(totalsFields['jsGzipBytes']!, 'report.totalsDiff.jsGzipBytes'),
+    cssRawBytes: snapByteMetric(totalsFields['cssRawBytes']!, 'report.totalsDiff.cssRawBytes'),
+    cssGzipBytes: snapByteMetric(totalsFields['cssGzipBytes']!, 'report.totalsDiff.cssGzipBytes'),
+    htmlRawBytes: snapByteMetric(totalsFields['htmlRawBytes']!, 'report.totalsDiff.htmlRawBytes'),
+    htmlGzipBytes: snapByteMetric(totalsFields['htmlGzipBytes']!, 'report.totalsDiff.htmlGzipBytes'),
     budgets: budgetHeadrooms,
   };
 
-  const chunkDiffs = assertDensePlainArray(
-    rawReport['chunkDiffs'],
-    'report.chunkDiffs',
-  ) as unknown as ReleaseDiffReport['chunkDiffs'];
-  const nonJsFileDiffs = assertDensePlainArray(
-    rawReport['nonJsFileDiffs'],
-    'report.nonJsFileDiffs',
-  ) as unknown as ReleaseDiffReport['nonJsFileDiffs'];
+  const chunkDiffsRaw = assertDensePlainArray(
+    mrp(rawReport, 'chunkDiffs', 'report.chunkDiffs'),
+    'release diff report.chunkDiffs',
+  );
+  const nonJsFileDiffsRaw = assertDensePlainArray(
+    mrp(rawReport, 'nonJsFileDiffs', 'report.nonJsFileDiffs'),
+    'release diff report.nonJsFileDiffs',
+  );
   const headBudgetsRaw = requiredObjects.headBudgets;
-  const headBudgetViolations = assertDensePlainArray(
-    headBudgetsRaw['violations'],
-    'report.headBudgets.violations',
-  ) as unknown as ReleaseDiffReport['headBudgets']['violations'];
-  const headBudgetsOkRaw = headBudgetsRaw['ok'];
+  const headBudgetViolationsRaw = assertDensePlainArray(
+    mrp(headBudgetsRaw, 'violations', 'report.headBudgets.violations'),
+    'release diff report.headBudgets.violations',
+  );
+  const headBudgetsOkRaw = mrp(headBudgetsRaw, 'ok', 'report.headBudgets.ok');
   if (typeof headBudgetsOkRaw !== 'boolean') {
     throw new Error(
       `Invalid release diff report.headBudgets.ok "${formatUntrustedValue(headBudgetsOkRaw)}" (expected boolean).`,
     );
   }
   const headBudgetsOk = headBudgetsOkRaw;
-  const headBudgetsEvaluatedChunkCount = headBudgetsRaw['evaluatedChunkCount'] as number;
+  const headBudgetsEvaluatedChunkCount = mrp(
+    headBudgetsRaw,
+    'evaluatedChunkCount',
+    'report.headBudgets.evaluatedChunkCount',
+  );
   const gatesRaw = requiredObjects.gates;
-  const gateChecks = assertDensePlainArray(
-    gatesRaw['checks'],
-    'report.gates.checks',
-  ) as unknown as ReleaseDiffReport['gates']['checks'];
-  const gatesOkRaw = gatesRaw['ok'];
+  const gateChecksRaw = assertDensePlainArray(
+    mrp(gatesRaw, 'checks', 'report.gates.checks'),
+    'release diff report.gates.checks',
+  );
+  const gatesOkRaw = mrp(gatesRaw, 'ok', 'report.gates.ok');
   if (typeof gatesOkRaw !== 'boolean') {
     throw new Error(
       `Invalid release diff report.gates.ok "${formatUntrustedValue(gatesOkRaw)}" (expected boolean).`,
@@ -3040,7 +3092,11 @@ export function formatDiffMarkdownReport(
         `Invalid formatDiffMarkdownReport options "${formatUntrustedValue(rawOptions)}" (expected plain object).`,
       );
     }
-    const rawIncludeInputPaths = rawOptions['includeInputPaths'];
+    const rawIncludeInputPaths = safeReadProp(
+      rawOptions,
+      'includeInputPaths',
+      'formatDiffMarkdownReport options.includeInputPaths',
+    );
     if (rawIncludeInputPaths !== undefined) {
       if (typeof rawIncludeInputPaths !== 'boolean') {
         throw new Error(
@@ -3049,7 +3105,11 @@ export function formatDiffMarkdownReport(
       }
       includeInputPaths = rawIncludeInputPaths;
     }
-    const rawIncludeUnchangedChunks = rawOptions['includeUnchangedChunks'];
+    const rawIncludeUnchangedChunks = safeReadProp(
+      rawOptions,
+      'includeUnchangedChunks',
+      'formatDiffMarkdownReport options.includeUnchangedChunks',
+    );
     if (rawIncludeUnchangedChunks !== undefined) {
       if (typeof rawIncludeUnchangedChunks !== 'boolean') {
         throw new Error(
@@ -3058,7 +3118,11 @@ export function formatDiffMarkdownReport(
       }
       includeUnchangedChunks = rawIncludeUnchangedChunks;
     }
-    const rawIncludeNonJs = rawOptions['includeNonJs'];
+    const rawIncludeNonJs = safeReadProp(
+      rawOptions,
+      'includeNonJs',
+      'formatDiffMarkdownReport options.includeNonJs',
+    );
     if (rawIncludeNonJs !== undefined) {
       if (typeof rawIncludeNonJs !== 'boolean') {
         throw new Error(
@@ -3074,17 +3138,18 @@ export function formatDiffMarkdownReport(
   lines.push(`# Nightcodex Release Size & Budget Diff — ${overallStatus}`);
   lines.push('');
 
-  const formatMetaLine = (label: string, meta: ManifestMetadataSummary): string => {
-    const cleanPkgName = stripMdControls(meta.packageName);
-    const cleanPkgVer = stripMdControls(meta.packageVersion);
+  const formatMetaLine = (label: string, meta: Readonly<Record<string, unknown>>): string => {
+    const ml = `report.${label.toLowerCase()}`;
+    const cleanPkgName = stripMdControls(mrp(meta, 'packageName', `${ml}.packageName`));
+    const cleanPkgVer = stripMdControls(mrp(meta, 'packageVersion', `${ml}.packageVersion`));
     const pkgTag =
       cleanPkgName.length === 0 && cleanPkgVer.length === 0
         ? 'n/a'
         : sanitizeMdCodeSpan(`${cleanPkgName}@${cleanPkgVer}`);
-    const kindTag = sanitizeMdCodeSpan(formatMdInputKind(meta.inputKind));
-    const cleanSha = stripMdControls(meta.aggregateSha256).slice(0, 16);
+    const kindTag = sanitizeMdCodeSpan(formatMdInputKind(mrp(meta, 'inputKind', `${ml}.inputKind`)));
+    const cleanSha = stripMdControls(mrp(meta, 'aggregateSha256', `${ml}.aggregateSha256`)).slice(0, 16);
     const shaShort = cleanSha.length > 0 ? sanitizeMdCodeSpan(cleanSha) : 'n/a';
-    const rawInputPath = meta.inputPath;
+    const rawInputPath = mrp(meta, 'inputPath', `${ml}.inputPath`);
     const cleanInputPath =
       includeInputPaths && typeof rawInputPath === 'string' ? stripMdControls(rawInputPath) : '';
     const pathPart = cleanInputPath.length > 0 ? `, ${sanitizeMdCodeSpan(cleanInputPath)}` : '';
@@ -3139,8 +3204,8 @@ export function formatDiffMarkdownReport(
   lines.push('');
   lines.push('## JS Chunks');
   lines.push('');
-  const chunkSnapshots = chunkDiffs.map((chunk, i) => {
-    const rawOverBudget: unknown = (chunk as unknown as Readonly<Record<string, unknown>>)['overBudget'];
+  const chunkSnapshots = chunkDiffsRaw.map((chunk, i) => {
+    const rawOverBudget = mrp(chunk, 'overBudget', `report.chunkDiffs[${i}].overBudget`);
     if (typeof rawOverBudget !== 'boolean') {
       throw new Error(
         `Invalid release diff report.chunkDiffs[${i}].overBudget "${formatUntrustedValue(rawOverBudget)}" (expected boolean).`,
@@ -3148,7 +3213,8 @@ export function formatDiffMarkdownReport(
     }
     return {
       chunk,
-      status: chunk.status,
+      index: i,
+      status: mrp(chunk, 'status', `report.chunkDiffs[${i}].status`),
       overBudget: rawOverBudget,
     };
   });
@@ -3162,15 +3228,20 @@ export function formatDiffMarkdownReport(
       '| Chunk | Status | Base Raw (kB) | Head Raw (kB) | Delta Raw (kB) | Delta Gzip9 (kB) | Raw Headroom (kB) | Gzip9 Headroom (kB) | Budget |',
     );
     lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
-    for (const { chunk, status, overBudget } of visibleChunks) {
-      const baseRawStr = formatMdBytesAsKb(chunk.baseRawBytes);
-      const headRawStr = formatMdBytesAsKb(chunk.headRawBytes);
-      const deltaRawStr = `${formatMdSignedKb(chunk.deltaRawDecimalKb)} (${formatMdSignedPct(chunk.deltaRawPct)})`;
-      const deltaGzipStr = `${formatMdSignedKb(chunk.deltaGzipDecimalKb)} (${formatMdSignedPct(chunk.deltaGzipPct)})`;
-      const rawHeadroomStr = formatMdSignedKb(chunk.rawHeadroomDecimalKb);
-      const gzipHeadroomStr = formatMdSignedKb(chunk.gzipHeadroomDecimalKb);
+    for (const { chunk, index: i, status, overBudget } of visibleChunks) {
+      const prefix = `report.chunkDiffs[${i}]`;
+      const baseRawStr = formatMdBytesAsKb(mrp(chunk, 'baseRawBytes', `${prefix}.baseRawBytes`));
+      const headRawStr = formatMdBytesAsKb(mrp(chunk, 'headRawBytes', `${prefix}.headRawBytes`));
+      const deltaRawStr = `${formatMdSignedKb(mrp(chunk, 'deltaRawDecimalKb', `${prefix}.deltaRawDecimalKb`))} (${formatMdSignedPct(mrp(chunk, 'deltaRawPct', `${prefix}.deltaRawPct`))})`;
+      const deltaGzipStr = `${formatMdSignedKb(mrp(chunk, 'deltaGzipDecimalKb', `${prefix}.deltaGzipDecimalKb`))} (${formatMdSignedPct(mrp(chunk, 'deltaGzipPct', `${prefix}.deltaGzipPct`))})`;
+      const rawHeadroomStr = formatMdSignedKb(
+        mrp(chunk, 'rawHeadroomDecimalKb', `${prefix}.rawHeadroomDecimalKb`),
+      );
+      const gzipHeadroomStr = formatMdSignedKb(
+        mrp(chunk, 'gzipHeadroomDecimalKb', `${prefix}.gzipHeadroomDecimalKb`),
+      );
       lines.push(
-        `| ${sanitizeMdTableCodeCell(chunk.chunkName)} | ${sanitizeMdTableCell(status)} | ${baseRawStr} | ${headRawStr} | ${deltaRawStr} | ${deltaGzipStr} | ${rawHeadroomStr} | ${gzipHeadroomStr} | ${overBudget ? 'OVER' : 'OK'} |`,
+        `| ${sanitizeMdTableCodeCell(mrp(chunk, 'chunkName', `${prefix}.chunkName`))} | ${sanitizeMdTableCell(status)} | ${baseRawStr} | ${headRawStr} | ${deltaRawStr} | ${deltaGzipStr} | ${rawHeadroomStr} | ${gzipHeadroomStr} | ${overBudget ? 'OVER' : 'OK'} |`,
       );
     }
   } else {
@@ -3183,11 +3254,29 @@ export function formatDiffMarkdownReport(
   }
 
   lines.push('');
+  const sumAdded = formatMdCount(mrp(summaryObj, 'addedChunks', 'report.summary.addedChunks'));
+  const sumRemoved = formatMdCount(mrp(summaryObj, 'removedChunks', 'report.summary.removedChunks'));
+  const sumRegressed = formatMdCount(mrp(summaryObj, 'regressedChunks', 'report.summary.regressedChunks'));
+  const sumImproved = formatMdCount(mrp(summaryObj, 'improvedChunks', 'report.summary.improvedChunks'));
+  const sumUnchanged = formatMdCount(mrp(summaryObj, 'unchangedChunks', 'report.summary.unchangedChunks'));
+  const sumOver = formatMdCount(mrp(summaryObj, 'overBudgetChunks', 'report.summary.overBudgetChunks'));
   lines.push(
-    `- **Chunk Summary**: added=\`${formatMdCount(summaryObj.addedChunks)}\`, removed=\`${formatMdCount(summaryObj.removedChunks)}\`, regressed=\`${formatMdCount(summaryObj.regressedChunks)}\`, improved=\`${formatMdCount(summaryObj.improvedChunks)}\`, unchanged=\`${formatMdCount(summaryObj.unchangedChunks)}\`, overBudget=\`${formatMdCount(summaryObj.overBudgetChunks)}\``,
+    '- **Chunk Summary**: added=`' +
+      sumAdded +
+      '`, removed=`' +
+      sumRemoved +
+      '`, regressed=`' +
+      sumRegressed +
+      '`, improved=`' +
+      sumImproved +
+      '`, unchanged=`' +
+      sumUnchanged +
+      '`, overBudget=`' +
+      sumOver +
+      '`',
   );
 
-  if (includeNonJs && nonJsFileDiffs.length > 0) {
+  if (includeNonJs && nonJsFileDiffsRaw.length > 0) {
     lines.push('');
     lines.push('## Non-JS Artifacts');
     lines.push('');
@@ -3195,13 +3284,15 @@ export function formatDiffMarkdownReport(
       '| Path | Kind | Status | Base Raw (kB) | Head Raw (kB) | Delta Raw (kB) | Delta Gzip9 (kB) |',
     );
     lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
-    for (const file of nonJsFileDiffs) {
-      const baseRawStr = formatMdBytesAsKb(file.baseRawBytes);
-      const headRawStr = formatMdBytesAsKb(file.headRawBytes);
-      const deltaRawStr = `${formatMdSignedKb(file.deltaRawDecimalKb)} (${formatMdSignedPct(file.deltaRawPct)})`;
-      const deltaGzipStr = `${formatMdSignedKb(file.deltaGzipDecimalKb)} (${formatMdSignedPct(file.deltaGzipPct)})`;
+    for (let i = 0; i < nonJsFileDiffsRaw.length; i += 1) {
+      const file = nonJsFileDiffsRaw[i]!;
+      const prefix = `report.nonJsFileDiffs[${i}]`;
+      const baseRawStr = formatMdBytesAsKb(mrp(file, 'baseRawBytes', `${prefix}.baseRawBytes`));
+      const headRawStr = formatMdBytesAsKb(mrp(file, 'headRawBytes', `${prefix}.headRawBytes`));
+      const deltaRawStr = `${formatMdSignedKb(mrp(file, 'deltaRawDecimalKb', `${prefix}.deltaRawDecimalKb`))} (${formatMdSignedPct(mrp(file, 'deltaRawPct', `${prefix}.deltaRawPct`))})`;
+      const deltaGzipStr = `${formatMdSignedKb(mrp(file, 'deltaGzipDecimalKb', `${prefix}.deltaGzipDecimalKb`))} (${formatMdSignedPct(mrp(file, 'deltaGzipPct', `${prefix}.deltaGzipPct`))})`;
       lines.push(
-        `| ${sanitizeMdTableCodeCell(file.path)} | ${sanitizeMdTableCell(file.kind)} | ${sanitizeMdTableCell(file.status)} | ${baseRawStr} | ${headRawStr} | ${deltaRawStr} | ${deltaGzipStr} |`,
+        `| ${sanitizeMdTableCodeCell(mrp(file, 'path', `${prefix}.path`))} | ${sanitizeMdTableCell(mrp(file, 'kind', `${prefix}.kind`))} | ${sanitizeMdTableCell(mrp(file, 'status', `${prefix}.status`))} | ${baseRawStr} | ${headRawStr} | ${deltaRawStr} | ${deltaGzipStr} |`,
       );
     }
   }
@@ -3215,29 +3306,38 @@ export function formatDiffMarkdownReport(
     );
   } else {
     lines.push(
-      `- **Head Budgets**: \`FAIL\` (${headBudgetViolations.length} violation(s))`,
+      '- **Head Budgets**: `FAIL` (' + String(headBudgetViolationsRaw.length) + ' violation(s))',
     );
-    for (const violation of headBudgetViolations) {
-      lines.push(`  - ${sanitizeMdPlainText(violation.message)}`);
+    for (let i = 0; i < headBudgetViolationsRaw.length; i += 1) {
+      lines.push(
+        `  - ${sanitizeMdPlainText(mrp(headBudgetViolationsRaw[i]!, 'message', `report.headBudgets.violations[${i}].message`))}`,
+      );
     }
   }
 
-  const validatedGateChecks = gateChecks.map((check, i) => {
-    const rawCheckOk: unknown = (check as unknown as Readonly<Record<string, unknown>>)['ok'];
+  const validatedGateChecks = gateChecksRaw.map((check, i) => {
+    const rawCheckOk = mrp(check, 'ok', `report.gates.checks[${i}].ok`);
     if (typeof rawCheckOk !== 'boolean') {
       throw new Error(
         `Invalid release diff report.gates.checks[${i}].ok "${formatUntrustedValue(rawCheckOk)}" (expected boolean).`,
       );
     }
-    return { check, ok: rawCheckOk };
+    return {
+      ok: rawCheckOk,
+      id: mrp(check, 'id', `report.gates.checks[${i}].id`),
+      unit: mrp(check, 'unit', `report.gates.checks[${i}].unit`),
+      actual: mrp(check, 'actual', `report.gates.checks[${i}].actual`),
+      limit: mrp(check, 'limit', `report.gates.checks[${i}].limit`),
+      message: mrp(check, 'message', `report.gates.checks[${i}].message`),
+    };
   });
 
   if (validatedGateChecks.length > 0) {
-    lines.push(`- **Gates**: \`${gatesOk ? 'PASS' : 'FAIL'}\``);
+    lines.push('- **Gates**: `' + (gatesOk ? 'PASS' : 'FAIL') + '`');
     lines.push('');
     lines.push('| Gate | Status | Actual | Limit | Message |');
     lines.push('| --- | --- | ---: | ---: | --- |');
-    for (const { check, ok: checkOk } of validatedGateChecks) {
+    for (const check of validatedGateChecks) {
       const checkUnit = check.unit;
       const unitSuffix = checkUnit === 'kB' ? ' kB' : '';
       const actualStr =
@@ -3249,7 +3349,7 @@ export function formatDiffMarkdownReport(
           ? `${formatMdKb(check.limit)}${unitSuffix}`
           : formatMdCount(check.limit);
       lines.push(
-        `| ${sanitizeMdTableCodeCell(check.id)} | ${checkOk ? 'PASS' : 'FAIL'} | ${actualStr} | ${limitStr} | ${sanitizeMdTableCell(check.message)} |`,
+        `| ${sanitizeMdTableCodeCell(check.id)} | ${check.ok ? 'PASS' : 'FAIL'} | ${actualStr} | ${limitStr} | ${sanitizeMdTableCell(check.message)} |`,
       );
     }
   }
