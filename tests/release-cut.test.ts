@@ -19,12 +19,15 @@ import {
   DEFAULT_CUT_SMOKE_SEED,
   DEFAULT_CUT_SMOKE_SUBPATH,
   formatCutHumanReport,
+  formatCutMarkdownReport,
   formatCutUsage,
   parseCutCliArgs,
   runReleaseCut,
+  type FormatCutMarkdownOptions,
   type ReleaseCutReport,
   type ReleaseCutRunners,
 } from '../tools/release/cut';
+import { diffReleaseManifests, type ReleaseDiffReport } from '../tools/release/diff';
 import {
   auditOriginalityRedline,
   auditReleaseToolsCodeQuality,
@@ -461,6 +464,7 @@ describe('parseCutCliArgs', () => {
       releaseDir: path.join(REPO_ROOT, '.vite', 'release'),
       outFile: null,
       reportOut: null,
+      summaryOut: null,
       verifyReceipt: false,
       bundleOut: null,
       bundleForce: false,
@@ -487,6 +491,7 @@ describe('parseCutCliArgs', () => {
     const tmpBase = path.join(os.tmpdir(), 'nc-cut-base.tar.gz');
     const tmpArchive = path.join(os.tmpdir(), 'nc-cut-out.tar.gz');
     const tmpReport = path.join(os.tmpdir(), 'nc-cut-receipt.json');
+    const tmpSummary = path.join(os.tmpdir(), 'nc-cut-summary.md');
     const tmpBundle = path.join(os.tmpdir(), 'nc-cut-handoff');
     const tmpShots = path.join(os.tmpdir(), 'nc-cut-shots');
 
@@ -500,6 +505,8 @@ describe('parseCutCliArgs', () => {
           tmpRel,
           '--report-out',
           tmpReport,
+          '--summary-out',
+          tmpSummary,
           '--verify-receipt',
           '--bundle-out',
           tmpBundle,
@@ -535,6 +542,7 @@ describe('parseCutCliArgs', () => {
       releaseDir: path.resolve(tmpRel),
       outFile: null,
       reportOut: path.resolve(tmpReport),
+      summaryOut: path.resolve(tmpSummary),
       verifyReceipt: true,
       bundleOut: path.resolve(tmpBundle),
       bundleForce: true,
@@ -561,6 +569,7 @@ describe('parseCutCliArgs', () => {
           `--out-dir=${tmpOut}`,
           `--out=${tmpArchive}`,
           `--report-out=${tmpReport}`,
+          `--summary-out=${tmpSummary}`,
           `--bundle-out=${tmpBundle}`,
           '--test-workers=2',
           `--diff-base=${tmpBase}`,
@@ -582,6 +591,7 @@ describe('parseCutCliArgs', () => {
       releaseDir: null,
       outFile: path.resolve(tmpArchive),
       reportOut: path.resolve(tmpReport),
+      summaryOut: path.resolve(tmpSummary),
       verifyReceipt: false,
       bundleOut: path.resolve(tmpBundle),
       bundleForce: false,
@@ -758,6 +768,7 @@ describe('formatCutUsage & formatCutHumanReport', () => {
       '--release-dir',
       '--out',
       '--report-out',
+      '--summary-out',
       '--verify-receipt',
       '--bundle-out',
       '--bundle-force',
@@ -7155,5 +7166,1766 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
     await expect(
       runReleaseCut(rev.proxy as unknown as Parameters<typeof runReleaseCut>[0], REPO_ROOT),
     ).rejects.toThrow(/Invalid cut options.*expected plain object/i);
+  });
+});
+
+describe('Commit 20: --summary-out & formatCutMarkdownReport', () => {
+  const makeMinimalCutReport = (
+    overrides?: Partial<ReleaseCutReport>,
+  ): ReleaseCutReport => ({
+    ok: true,
+    mode: 'fast',
+    repoRoot: '/secret/host/repo',
+    outDir: '/secret/host/repo/dist',
+    releaseDir: '/secret/host/repo/.vite/release',
+    outFile: null,
+    reportOutPath: '/secret/host/repo/.vite/release/receipt.json',
+    summaryOutPath: '/secret/host/repo/.vite/release/cut-summary.md',
+    bundleOut: '/secret/host/repo/.vite/release/handoff',
+    archivePath: '/secret/host/repo/.vite/release/nightcodex-0.1.0.tar.gz',
+    sha256FilePath: '/secret/host/repo/.vite/release/nightcodex-0.1.0.tar.gz.sha256',
+    archiveSha256: 'a'.repeat(64),
+    aggregateSha256: 'b'.repeat(64),
+    packageName: 'nightcodex',
+    packageVersion: '0.1.0',
+    wallDurationMs: 420.5,
+    steps: [
+      {
+        id: 'preflight',
+        label: 'Release preflight',
+        status: 'passed',
+        ok: true,
+        durationMs: 300.1,
+        summary: 'PASS (9/9 checks)',
+        errors: [],
+      },
+      {
+        id: 'pack',
+        label: 'Pack',
+        status: 'passed',
+        ok: true,
+        durationMs: 80.2,
+        summary: 'PASS (nightcodex-0.1.0.tar.gz)',
+        errors: [],
+      },
+      {
+        id: 'verify-archive',
+        label: 'Verify',
+        status: 'passed',
+        ok: true,
+        durationMs: 40.2,
+        summary: 'PASS (16 files)',
+        errors: [],
+      },
+      {
+        id: 'diff',
+        label: 'Diff',
+        status: 'skipped',
+        ok: true,
+        durationMs: 0,
+        summary: 'SKIPPED (--diff-base not provided)',
+        errors: [],
+      },
+      {
+        id: 'smoke',
+        label: 'Smoke',
+        status: 'skipped',
+        ok: true,
+        durationMs: 0,
+        summary: 'SKIPPED (--smoke not enabled)',
+        errors: [],
+      },
+    ],
+    preflight: null,
+    pack: null,
+    verifyArchive: null,
+    diff: null,
+    smoke: null,
+    receiptVerification: null,
+    bundle: null,
+    failureReasons: [],
+    ...overrides,
+  });
+
+  // Test 1: CLI parsing for --summary-out / --summary-out= (positive + exhaustive negative matrix)
+  it('1. parseCutCliArgs parses standalone --summary-out / --summary-out= and rejects duplicates, dir paths, non-.md, reserved names, controls, and Windows prefixes', () => {
+    // Standalone relative path resolves against process.cwd()
+    const parsedSpace = parseCutCliArgs(['--summary-out', 'reports/cut-summary.md'], REPO_ROOT);
+    expect(parsedSpace.summaryOut).toBe(path.resolve(process.cwd(), 'reports/cut-summary.md'));
+    expect(parsedSpace.reportOut).toBeNull();
+
+    const parsedEq = parseCutCliArgs(['--summary-out=reports/CUT.MD'], REPO_ROOT);
+    expect(parsedEq.summaryOut).toBe(path.resolve(process.cwd(), 'reports/CUT.MD'));
+
+    // Duplicates (both orderings)
+    expect(() =>
+      parseCutCliArgs(['--summary-out', 'a.md', '--summary-out=b.md'], REPO_ROOT),
+    ).toThrow(/Duplicate --summary-out/i);
+    expect(() =>
+      parseCutCliArgs(['--summary-out=a.md', '--summary-out', 'b.md'], REPO_ROOT),
+    ).toThrow(/Duplicate --summary-out/i);
+
+    // Missing / empty / whitespace / leading dash / ASCII control chars
+    for (const badArgs of [
+      ['--summary-out'],
+      ['--summary-out', ''],
+      ['--summary-out', '   '],
+      ['--summary-out', '--json'],
+      ['--summary-out', ' --json'],
+      ['--summary-out='],
+      ['--summary-out=   '],
+      ['--summary-out=--json'],
+      ['--summary-out= --json'],
+      ['--summary-out', 'bad\0.md'],
+      ['--summary-out=bad\n.md'],
+      ['--summary-out=bad\x7f.md'],
+    ]) {
+      expect(() => parseCutCliArgs(badArgs, REPO_ROOT), badArgs.join(' ')).toThrow(
+        /Option --summary-out requires a non-empty valid path/i,
+      );
+    }
+
+    // Directory-like raw paths
+    for (const dirPath of ['out/', 'out\\', '.', '..', 'out/.', 'out/..', 'out/   ']) {
+      expect(() => parseCutCliArgs(['--summary-out', dirPath], REPO_ROOT), dirPath).toThrow(
+        /must target a "\.md" file, not a directory/i,
+      );
+      expect(() => parseCutCliArgs([`--summary-out=${dirPath}`], REPO_ROOT), `=${dirPath}`).toThrow(
+        /must target a "\.md" file, not a directory/i,
+      );
+    }
+
+    // Non-.md, empty stem, trailing dot, illegal chars, Windows reserved basenames (all platforms!)
+    for (const badName of [
+      'summary.txt',
+      'summary.json',
+      '.md',
+      '   .md',
+      'summary.md.',
+      'summary.md ',
+      'bad|name.md',
+      'bad:name.md',
+      'bad*name.md',
+      'CON.md',
+      'NUL.md',
+      'PRN.md',
+      'AUX.md',
+      'COM\u00b9.md',
+      'LPT\u00b2.md',
+      'CON .md',
+      'CONIN$.md',
+      'CONOUT$.md',
+    ]) {
+      expect(() => parseCutCliArgs(['--summary-out', badName], REPO_ROOT), badName).toThrow(
+        /Invalid release summary filename/i,
+      );
+    }
+
+    // Windows UNC/device/drive-relative prefix MUST fail BEFORE filename check
+    if (process.platform === 'win32') {
+      expect(() =>
+        parseCutCliArgs(['--summary-out', '\\\\attacker\\share\\not-markdown.txt'], REPO_ROOT),
+      ).toThrow(/Windows device, NT, extended-length, and UNC/i);
+      expect(() =>
+        parseCutCliArgs(['--summary-out=//attacker/share/not-markdown.txt'], REPO_ROOT),
+      ).toThrow(/Windows device, NT, extended-length, and UNC/i);
+      expect(() => parseCutCliArgs(['--summary-out=\\\\?\\C:\\summary.md'], REPO_ROOT)).toThrow(
+        /Windows device, NT, extended-length, and UNC/i,
+      );
+      expect(() => parseCutCliArgs(['--summary-out', 'C:not-markdown.txt'], REPO_ROOT)).toThrow(
+        /Windows drive-relative paths are forbidden/i,
+      );
+      expect(() => parseCutCliArgs(['--summary-out=CON\\summary.md'], REPO_ROOT)).toThrow(
+        /Windows reserved device name/i,
+      );
+    }
+  });
+
+  // Test 2: formatCutUsage & formatCutHumanReport with/without summaryOutPath
+  it('2. formatCutUsage documents --summary-out and formatCutHumanReport renders Summary line only when non-nullish', () => {
+    const usage = formatCutUsage();
+    expect(usage).toContain('--summary-out <file.md>');
+
+    const withoutSummary = makeMinimalCutReport();
+    const { summaryOutPath: _omitted, ...noSummaryKey } = withoutSummary;
+    void _omitted;
+    expect(formatCutHumanReport(noSummaryKey)).not.toContain('Summary    :');
+    expect(formatCutHumanReport({ ...noSummaryKey, summaryOutPath: null })).not.toContain(
+      'Summary    :',
+    );
+
+    const withSummary = formatCutHumanReport(withoutSummary);
+    expect(withSummary).toContain('Summary    : /secret/host/repo/.vite/release/cut-summary.md');
+
+    // Hostile non-string summaryOutPath never throws TypeError
+    const hostileSummary = formatCutHumanReport({
+      ...noSummaryKey,
+      summaryOutPath: Object.create(null) as unknown as string,
+    });
+    expect(hostileSummary).toContain('Summary    : [Object]');
+  });
+
+  // Test 3: formatCutMarkdownReport PASS minimal + full (diff + smoke + verifyReceipt + bundle), path redaction, heading demotion
+  it('3. formatCutMarkdownReport produces deterministic LF-only GFM, redacts host paths by default, and demotes embedded diff headings to ###..######', () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-c20-md-');
+    try {
+      const baseDist = path.join(tmpRoot, 'base-dist');
+      const headDist = path.join(tmpRoot, 'head-dist');
+      const baseBuild = writeSyntheticValidDist(baseDist, { packageVersion: '0.1.0' });
+      const headBuild = writeSyntheticValidDist(headDist, {
+        packageVersion: '0.2.0',
+        extraSimCoreBytes: 4096,
+      });
+      const diffReport: ReleaseDiffReport = diffReleaseManifests(
+        baseBuild.manifest,
+        headBuild.manifest,
+        {
+          thresholds: { failOnBudget: true, maxJsRawDeltaKb: 20, maxJsGzipDeltaKb: 10 },
+          baseMeta: { inputPath: '/secret/base/archive.tar.gz', inputKind: 'tar-gz' },
+          headMeta: { inputPath: '/secret/head/archive.tar.gz', inputKind: 'tar-gz' },
+        },
+      );
+
+      const smoke = makeStubSmokeReport(
+        {
+          port: 16796,
+          seed: 42,
+          floors: 5,
+          subpath: '/nightcodex/v0.2.0/',
+          screenshotsDir: '/secret/host/screens',
+          skipDevParity: false,
+          archivePath: '/secret/host/repo/.vite/release/nightcodex-0.2.0.tar.gz',
+          sha256FilePath: '/secret/host/repo/.vite/release/nightcodex-0.2.0.tar.gz.sha256',
+        },
+        true,
+      );
+      const smokeWithShots: PreviewSmokeReport = {
+        ...smoke,
+        devParity: {
+          ok: true,
+          url: 'http://127.0.0.1:16796/',
+          playthrough: smoke.rootPreview.playthrough,
+          parityVsRootPreview: { passed: true, diffs: [] },
+          parityVsSubpath: { passed: true, diffs: [] },
+          destroyLifecycle: {
+            passed: true,
+            url: 'http://127.0.0.1:16796/',
+            mounted: true,
+            canvasNonBlankBeforeDestroy: true,
+            stageShellPresentAfterDestroy: false,
+            canvasCountAfterDestroy: 0,
+            testRootChildCountAfterDestroy: 0,
+            errors: [],
+            failureReasons: [],
+          },
+          failureReasons: [],
+        },
+        rootPreview: {
+          ...smoke.rootPreview,
+          screenshots: {
+            passed: true,
+            timestamp: '20261220-000000',
+            outputDir: '/secret/host/screens',
+            files: [
+              {
+                kind: 'explore',
+                filename: 'prod-explore-20261220-000000.png',
+                filePath: '/secret/host/screens/prod-explore-20261220-000000.png',
+                sourceTag: 'explore',
+                bytes: 25_000,
+              },
+              {
+                kind: 'battle',
+                filename: 'prod-battle-20261220-000000.png',
+                filePath: '/secret/host/screens/prod-battle-20261220-000000.png',
+                sourceTag: 'battle',
+                bytes: 28_000,
+              },
+              {
+                kind: 'final',
+                filename: 'prod-final-20261220-000000.png',
+                filePath: '/secret/host/screens/prod-final-20261220-000000.png',
+                sourceTag: 'final',
+                bytes: 31_000,
+              },
+            ],
+            errorCount: 0,
+            desyncErrorCount: 0,
+            failureReasons: [],
+          },
+        },
+      };
+
+      const fullReport = makeMinimalCutReport({
+        packageVersion: '0.2.0',
+        diff: diffReport,
+        smoke: smokeWithShots,
+        receiptVerification: {
+          ok: true,
+          resolutionMode: 'in-place',
+          receiptPath: '/secret/host/repo/.vite/release/receipt.json',
+          bundleDir: null,
+          receiptMode: 'fast',
+          packageName: 'nightcodex',
+          packageVersion: '0.2.0',
+          archivePath: '/secret/host/repo/.vite/release/nightcodex-0.2.0.tar.gz',
+          sha256FilePath: '/secret/host/repo/.vite/release/nightcodex-0.2.0.tar.gz.sha256',
+          archiveSha256: 'a'.repeat(64),
+          aggregateSha256: 'b'.repeat(64),
+          archiveVerify: null,
+          smokeIncluded: true,
+          screenshots: {
+            checked: true,
+            required: true,
+            ok: true,
+            resolvedDir: '/secret/host/screens',
+            files: [],
+            errors: [],
+          },
+          checks: [],
+          durationMs: 11.25,
+          errors: [],
+        },
+        bundle: {
+          ok: true,
+          outDir: '/secret/host/repo/.vite/release/handoff',
+          receiptPath: '/secret/host/repo/.vite/release/handoff/receipt.json',
+          archivePath: '/secret/host/repo/.vite/release/handoff/nightcodex-0.2.0.tar.gz',
+          sha256FilePath: '/secret/host/repo/.vite/release/handoff/nightcodex-0.2.0.tar.gz.sha256',
+          releaseNotesPath: '/secret/host/repo/.vite/release/handoff/RELEASE_NOTES.md',
+          sha256SumsPath: '/secret/host/repo/.vite/release/handoff/SHA256SUMS',
+          screensDir: '/secret/host/repo/.vite/release/handoff/screens',
+          packageName: 'nightcodex',
+          packageVersion: '0.2.0',
+          receiptMode: 'fast',
+          archiveSha256: 'a'.repeat(64),
+          aggregateSha256: 'b'.repeat(64),
+          archiveBytes: 123_456,
+          archiveFileCount: 16,
+          budgetsOk: true,
+          smokeIncluded: true,
+          screenshotCount: 3,
+          sha256SumsSha256: 'c'.repeat(64),
+          artifactCount: 7,
+          verifiedManifestFileCount: 7,
+          artifacts: [],
+          durationMs: 34.5,
+          errors: [],
+        },
+      });
+
+      const md1 = formatCutMarkdownReport(fullReport);
+      const md2 = formatCutMarkdownReport(fullReport);
+      expect(md1).toBe(md2);
+      expect(md1).not.toContain('\r');
+
+      // Default includePaths=false MUST NOT leak ANY host path
+      expect(md1).not.toContain('/secret/host/');
+      expect(md1).not.toContain('/secret/base/');
+      expect(md1).not.toContain('/secret/head/');
+
+      // Top-level structure + sections
+      expect(md1).toContain('# Nightcodex Release Cut — PASS');
+      expect(md1).toContain('## Pipeline Stages');
+      expect(md1).toContain('## Size & Budget Diff');
+      expect(md1).toContain('## Live Preview Smoke');
+      expect(md1).toContain('## Receipt Verification');
+      expect(md1).toContain('## Release Handoff Bundle');
+      expect(md1).not.toContain('## Failures');
+
+      // Embedded diff headings MUST be demoted to ###..###### (ZERO # or ## inside diff section!)
+      const diffStart = md1.indexOf('## Size & Budget Diff');
+      const smokeStart = md1.indexOf('## Live Preview Smoke');
+      expect(diffStart).toBeGreaterThan(0);
+      expect(smokeStart).toBeGreaterThan(diffStart);
+      const diffSlice = md1.slice(diffStart + '## Size & Budget Diff'.length, smokeStart);
+      expect(diffSlice).toContain('### Nightcodex Release Size & Budget Diff — PASS');
+      expect(diffSlice).toContain('#### Totals & Budget Headroom');
+      expect(diffSlice).toContain('#### JS Chunks');
+      expect(diffSlice).toContain('#### Head Budgets & Gates');
+      const diffHeadings = diffSlice
+        .split('\n')
+        .filter((line) => /^#{1,6}[ \t]+/.test(line));
+      expect(diffHeadings.length).toBeGreaterThanOrEqual(4);
+      for (const h of diffHeadings) {
+        expect(h, `Embedded diff heading must be ###..######: ${h}`).toMatch(/^#{3,6}[ \t]+/);
+      }
+
+      // Default includeUnchangedDiffChunks=false omits unchanged chunks (e.g. vendor-phaser), keeps sim-core
+      expect(diffSlice).toContain('`sim-core`');
+      expect(diffSlice).not.toContain('`vendor-phaser`');
+      expect(diffSlice).toMatch(/unchanged chunk\(s\) omitted/i);
+
+      // includePaths=true reveals host paths cleanly
+      const mdWithPaths = formatCutMarkdownReport(fullReport, { includePaths: true });
+      expect(mdWithPaths).toContain('/secret/host/repo/dist');
+      expect(mdWithPaths).toContain('/secret/host/repo/.vite/release/receipt.json');
+      expect(mdWithPaths).toContain('/secret/host/repo/.vite/release/cut-summary.md');
+      expect(mdWithPaths).toContain('/secret/host/screens');
+      expect(mdWithPaths).toContain('/secret/host/repo/.vite/release/handoff');
+      expect(mdWithPaths).toContain('/secret/base/archive.tar.gz');
+      expect(mdWithPaths).toContain('/secret/head/archive.tar.gz');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  // Test 4: formatCutMarkdownReport option toggles + invalid options rejection
+  it('4. formatCutMarkdownReport enforces includeUnchangedDiffChunks, includeNonJsDiff, maxErrorItems bounds, and rejects invalid options cleanly', () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-c20-opts-');
+    try {
+      const baseDist = path.join(tmpRoot, 'b');
+      const headDist = path.join(tmpRoot, 'h');
+      const baseBuild = writeSyntheticValidDist(baseDist, { packageVersion: '0.1.0' });
+      const headBuild = writeSyntheticValidDist(headDist, {
+        packageVersion: '0.1.1',
+        extraSimCoreBytes: 2048,
+      });
+      const diffReport = diffReleaseManifests(baseBuild.manifest, headBuild.manifest);
+
+      const failReport = makeMinimalCutReport({
+        ok: false,
+        diff: diffReport,
+        steps: [
+          {
+            id: 'preflight',
+            label: 'Preflight',
+            status: 'failed',
+            ok: false,
+            durationMs: 12.3,
+            summary: 'FAIL (5 failure(s))',
+            errors: ['err-1', 'err-2', 'err-3', 'err-4', 'err-5'],
+          },
+        ],
+        failureReasons: ['f-1', 'f-2', 'f-3', 'f-4'],
+      });
+
+      const md = formatCutMarkdownReport(failReport, {
+        includeUnchangedDiffChunks: true,
+        includeNonJsDiff: false,
+        maxErrorItems: 2,
+      });
+      expect(md).toContain('`vendor-phaser`');
+      expect(md).not.toContain('#### Non-JS Artifacts');
+      expect(md).toContain('err-1');
+      expect(md).toContain('err-2');
+      expect(md).not.toContain('err-3');
+      expect(md).toContain('+3 more error(s) omitted');
+      expect(md).toContain('f-1');
+      expect(md).toContain('f-2');
+      expect(md).not.toContain('f-3');
+      expect(md).toContain('+2 more failure(s) omitted');
+
+      // Invalid options must throw clean Error (zero TypeError)
+      for (const [badOpts, pattern] of [
+        [null, /Invalid formatCutMarkdownReport options/i],
+        ['bad', /Invalid formatCutMarkdownReport options/i],
+        [[], /Invalid formatCutMarkdownReport options/i],
+        [{ includePaths: 'true' }, /Invalid includePaths.*expected boolean/i],
+        [{ includeUnchangedDiffChunks: 1 }, /Invalid includeUnchangedDiffChunks.*expected boolean/i],
+        [{ includeNonJsDiff: 'false' }, /Invalid includeNonJsDiff.*expected boolean/i],
+        [{ maxErrorItems: 0 }, /Invalid maxErrorItems.*\[1, 1000\]/i],
+        [{ maxErrorItems: -5 }, /Invalid maxErrorItems.*\[1, 1000\]/i],
+        [{ maxErrorItems: 1001 }, /Invalid maxErrorItems.*\[1, 1000\]/i],
+        [{ maxErrorItems: 2.5 }, /Invalid maxErrorItems.*\[1, 1000\]/i],
+        [{ maxErrorItems: Number.NaN }, /Invalid maxErrorItems.*\[1, 1000\]/i],
+        [{ maxErrorItems: '20' }, /Invalid maxErrorItems.*\[1, 1000\]/i],
+        [{ maxErrorItems: Object.create(null) }, /Invalid maxErrorItems.*\[1, 1000\]/i],
+        [{ maxErrorItems: { toString: null } }, /Invalid maxErrorItems.*\[1, 1000\]/i],
+      ] as const) {
+        expect(() => {
+          try {
+            formatCutMarkdownReport(failReport, badOpts as unknown as FormatCutMarkdownOptions);
+          } catch (err: unknown) {
+            expect(err).toBeInstanceOf(Error);
+            expect(err).not.toBeInstanceOf(TypeError);
+            throw err;
+          }
+        }).toThrow(pattern);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  // Test 5: GFM/HTML/BiDi/C1 escaping, zero empty `` spans, -0/NaN/Infinity, linear O(N) ReDoS safety
+  it('5. formatCutMarkdownReport escapes GFM/HTML/BiDi/C1 cleanly, prevents backslash-pipe bypasses, avoids -0.00 and empty ``, and scales linearly on 40k backslashes', () => {
+    const backslashRun = `${'\\'.repeat(40_000)}x`;
+    const hostileReport = makeMinimalCutReport({
+      ok: false,
+      packageName: 'evil|pkg`name<script>\u202e\u0085\r\n',
+      packageVersion: '1.0\u2066',
+      archiveSha256: '\u202e',
+      aggregateSha256: '\u009b',
+      wallDurationMs: -0.004,
+      steps: [
+        {
+          id: 'a\\|b\\\\|c|d' as unknown as ReleaseCutReport['steps'][number]['id'],
+          label: 'Evil',
+          status: 'failed',
+          ok: false,
+          durationMs: -0.04,
+          summary: 'click \\[here\\](https://evil.test) | `code` <img onerror=1>\u202e\r\nline2',
+          errors: ['err <script>alert(1)</script> \\| pipe \u061c\u200f\nnext'],
+        },
+        {
+          id: '\u202e' as unknown as ReleaseCutReport['steps'][number]['id'],
+          label: 'BiDiOnly',
+          status: 'passed',
+          ok: true,
+          durationMs: Number.NaN,
+          summary: '\u202e',
+          errors: [],
+        },
+        {
+          id: backslashRun as unknown as ReleaseCutReport['steps'][number]['id'],
+          label: 'ReDoS',
+          status: 'passed',
+          ok: true,
+          durationMs: Number.POSITIVE_INFINITY,
+          summary: 'ok',
+          errors: [],
+        },
+      ],
+      failureReasons: ['[x](https://evil.test) | `tick` <svg/onload=1> \u202e\r\ninjected'],
+    });
+
+    const start = performance.now();
+    const md = formatCutMarkdownReport(hostileReport);
+    const elapsedMs = performance.now() - start;
+
+    expect(
+      elapsedMs,
+      `formatCutMarkdownReport took ${elapsedMs.toFixed(1)}ms (expected <150ms)`,
+    ).toBeLessThan(150);
+    expect(md).not.toContain('\r');
+    expect(md).not.toContain('\u202e');
+    expect(md).not.toContain('\u2066');
+    expect(md).not.toContain('\u061c');
+    expect(md).not.toContain('\u200f');
+    expect(md).not.toContain('\u0085');
+    expect(md).not.toContain('\u009b');
+    expect(md).not.toContain('<script>');
+    expect(md).not.toContain('<img ');
+    expect(md).not.toContain('<svg');
+    expect(md).not.toContain('-0.00');
+    expect(md).not.toContain('-0.0 ms');
+    expect(md).not.toContain('``');
+    expect(md).toContain('`0.00 ms`');
+    expect(md).toContain('| `a\\\\\\|b\\\\\\\\\\|c\\|d` | FAIL | 0.0 ms |');
+    expect(md).toContain(`| \`${backslashRun}\` | PASS | n/a |`);
+    expect(md).toContain('| n/a | PASS | n/a | - |');
+    expect(md).toContain('click \\\\\\[here\\\\\\](https://evil.test)');
+  });
+
+  // Test 6: Single-read getter snapshots, strict booleans, dense arrays, hostile objects, and 200k-step iterative stress
+  it('6. formatCutMarkdownReport enforces single-read getter snapshots, strict booleans, dense arrays, hostile inputs, and 200k iterative steps without RangeError', () => {
+    const stubSmoke = makeStubSmokeReport(
+      {
+        port: 16796,
+        seed: 42,
+        floors: 1,
+        subpath: '/s/',
+        screenshotsDir: null,
+        skipDevParity: false,
+      },
+      true,
+    );
+    const base = makeMinimalCutReport({
+      smoke: {
+        ...stubSmoke,
+        devParity: {
+          ok: true,
+          url: 'http://127.0.0.1:16796/',
+          playthrough: stubSmoke.rootPreview.playthrough,
+          parityVsRootPreview: { passed: true, diffs: [] },
+          parityVsSubpath: { passed: true, diffs: [] },
+          destroyLifecycle: {
+            passed: true,
+            url: 'http://127.0.0.1:16796/',
+            mounted: true,
+            canvasNonBlankBeforeDestroy: true,
+            stageShellPresentAfterDestroy: false,
+            canvasCountAfterDestroy: 0,
+            testRootChildCountAfterDestroy: 0,
+            errors: [],
+            failureReasons: [],
+          },
+          failureReasons: [],
+        },
+        rootPreview: {
+          ...stubSmoke.rootPreview,
+          screenshots: {
+            passed: true,
+            timestamp: '20261220-000000',
+            outputDir: '/s',
+            files: [],
+            errorCount: 0,
+            desyncErrorCount: 0,
+            failureReasons: [],
+          },
+        },
+      },
+      receiptVerification: {
+        ok: true,
+        resolutionMode: 'in-place',
+        receiptPath: '/r.json',
+        bundleDir: null,
+        receiptMode: 'fast',
+        packageName: 'nightcodex',
+        packageVersion: '0.1.0',
+        archivePath: null,
+        sha256FilePath: null,
+        archiveSha256: null,
+        aggregateSha256: null,
+        archiveVerify: null,
+        smokeIncluded: true,
+        screenshots: {
+          checked: true,
+          required: false,
+          ok: true,
+          resolvedDir: null,
+          files: [],
+          errors: [],
+        },
+        checks: [],
+        durationMs: 2,
+        errors: [],
+      },
+      bundle: {
+        ok: true,
+        outDir: '/b',
+        receiptPath: '/b/receipt.json',
+        archivePath: '/b/a.tar.gz',
+        sha256FilePath: '/b/a.tar.gz.sha256',
+        releaseNotesPath: '/b/RELEASE_NOTES.md',
+        sha256SumsPath: '/b/SHA256SUMS',
+        screensDir: null,
+        packageName: 'nightcodex',
+        packageVersion: '0.1.0',
+        receiptMode: 'fast',
+        archiveSha256: 'a'.repeat(64),
+        aggregateSha256: 'b'.repeat(64),
+        archiveBytes: 100,
+        archiveFileCount: 16,
+        budgetsOk: true,
+        smokeIncluded: true,
+        screenshotCount: 0,
+        sha256SumsSha256: 'c'.repeat(64),
+        artifactCount: 4,
+        verifiedManifestFileCount: 4,
+        artifacts: [],
+        durationMs: 3,
+        errors: [],
+      },
+    });
+
+    // 6a. Flipping getters read strictly once
+    const once = <T>(val: T): PropertyDescriptor => {
+      let reads = 0;
+      return {
+        enumerable: true,
+        configurable: true,
+        get(): unknown {
+          reads += 1;
+          return reads === 1 ? val : null;
+        },
+      };
+    };
+    const flippingReport: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(base)) {
+      Object.defineProperty(flippingReport, k, once(v));
+    }
+    const flippingOpts: Record<string, unknown> = {};
+    Object.defineProperty(flippingOpts, 'includePaths', once(false));
+    Object.defineProperty(flippingOpts, 'includeUnchangedDiffChunks', once(false));
+    Object.defineProperty(flippingOpts, 'includeNonJsDiff', once(true));
+    Object.defineProperty(flippingOpts, 'maxErrorItems', once(20));
+
+    expect(
+      formatCutMarkdownReport(
+        flippingReport as unknown as ReleaseCutReport,
+        flippingOpts as unknown as FormatCutMarkdownOptions,
+      ),
+    ).toBe(formatCutMarkdownReport(base));
+
+    // 6b. Non-plain report / hostile objects / non-boolean fields / sparse holes -> clean Error (never TypeError)
+    const sparseSteps: unknown[] = new Array(2);
+    sparseSteps[1] = base.steps[0];
+    const sparseFailures: unknown[] = new Array(2);
+    sparseFailures[1] = 'boom';
+
+    for (const [bad, pattern] of [
+      [null, /Invalid release cut report/i],
+      [undefined, /Invalid release cut report/i],
+      ['bad', /Invalid release cut report/i],
+      [[], /Invalid release cut report/i],
+      [Object.create(null), /Invalid release cut report\.ok/i],
+      [{ toString: null }, /Invalid release cut report\.ok/i],
+      [{ ...base, ok: 'true' }, /report\.ok.*expected boolean/i],
+      [{ ...base, steps: sparseSteps }, /steps\[0\].*sparse array hole/i],
+      [{ ...base, steps: [{ ...base.steps[0]!, ok: 'true' }] }, /steps\[0\]\.ok.*expected boolean/i],
+      [{ ...base, failureReasons: sparseFailures }, /failureReasons\[0\].*sparse array hole/i],
+      [{ ...base, smoke: { ...base.smoke!, ok: 'true' } }, /smoke\.ok.*expected boolean/i],
+      [
+        { ...base, smoke: { ...base.smoke!, devParitySkipped: 'false' } },
+        /smoke\.devParitySkipped.*expected boolean/i,
+      ],
+      [
+        {
+          ...base,
+          smoke: { ...base.smoke!, devParity: { ...base.smoke!.devParity!, ok: 'true' } },
+        },
+        /smoke\.devParity\.ok.*expected boolean/i,
+      ],
+      [
+        {
+          ...base,
+          smoke: {
+            ...base.smoke!,
+            rootPreview: {
+              ...base.smoke!.rootPreview,
+              screenshots: { ...base.smoke!.rootPreview.screenshots!, passed: 'true' },
+            },
+          },
+        },
+        /smoke\.rootPreview\.screenshots\.passed.*expected boolean/i,
+      ],
+      [
+        { ...base, receiptVerification: { ...base.receiptVerification!, ok: 'true' } },
+        /receiptVerification\.ok.*expected boolean/i,
+      ],
+      [
+        {
+          ...base,
+          receiptVerification: {
+            ...base.receiptVerification!,
+            screenshots: { ...base.receiptVerification!.screenshots, checked: 'true' },
+          },
+        },
+        /receiptVerification\.screenshots\.checked.*expected boolean/i,
+      ],
+      [
+        {
+          ...base,
+          receiptVerification: {
+            ...base.receiptVerification!,
+            screenshots: { ...base.receiptVerification!.screenshots, ok: 'true' },
+          },
+        },
+        /receiptVerification\.screenshots\.ok.*expected boolean/i,
+      ],
+      [{ ...base, bundle: { ...base.bundle!, ok: 'true' } }, /bundle\.ok.*expected boolean/i],
+      [
+        { ...base, bundle: { ...base.bundle!, budgetsOk: 'true' } },
+        /bundle\.budgetsOk.*expected boolean/i,
+      ],
+      [
+        { ...base, bundle: { ...base.bundle!, smokeIncluded: 'false' } },
+        /bundle\.smokeIncluded.*expected boolean/i,
+      ],
+    ] as const) {
+      expect(() => {
+        try {
+          formatCutMarkdownReport(bad as unknown as ReleaseCutReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(pattern);
+    }
+
+    // 6c. 200,000 steps iterative stress test (zero RangeError!)
+    const stepTemplate = base.steps[0]!;
+    const hugeSteps = new Array<ReleaseCutReport['steps'][number]>(200_000);
+    for (let i = 0; i < 200_000; i += 1) {
+      hugeSteps[i] = stepTemplate;
+    }
+    const hugeMd = formatCutMarkdownReport({ ...base, steps: hugeSteps });
+    expect(hugeMd).toContain('# Nightcodex Release Cut — PASS');
+    expect(hugeMd.split('\n').length).toBeGreaterThan(200_000);
+  });
+
+  // Test 7: runReleaseCut backward-compatibility (omits summaryOutPath when unused) + PASS standalone + sibling inside releaseDir
+  it('7. runReleaseCut omits summaryOutPath when unused, resolves relative summaryOut against repoRoot, allows sibling in --release-dir, and leaves zero temp files', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c20-pass-');
+    try {
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+      const receiptPath = path.join(relDir, 'receipt.json');
+
+      const runners: ReleaseCutRunners = {
+        runPreflight: async ({ outDir }) => {
+          const built = writeSyntheticValidDist(outDir!);
+          return makeStubPreflightReport(outDir!, {
+            ok: true,
+            aggregateSha256: built.manifest.aggregateSha256,
+          });
+        },
+      };
+
+      // 7a. Without summaryOut: key MUST be omitted (byte-identical JSON receipt)
+      const noSummaryReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          reportOut: receiptPath,
+          runners,
+        },
+        tmpRepo,
+      );
+      expect(noSummaryReport.ok).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(noSummaryReport, 'summaryOutPath')).toBe(false);
+      const parsedNoSummary = JSON.parse(fs.readFileSync(receiptPath, 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      expect(Object.prototype.hasOwnProperty.call(parsedNoSummary, 'summaryOutPath')).toBe(false);
+
+      // 7b. With relative programmatic summaryOut inside --release-dir (sibling to archive): resolves against tmpRepo!
+      const withSummaryReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          summaryOut: '.vite/release/cut-summary.md',
+          runners,
+        },
+        tmpRepo,
+      );
+      expect(withSummaryReport.ok).toBe(true);
+      const expectedSummary = path.join(relDir, 'cut-summary.md');
+      expect(withSummaryReport.summaryOutPath?.toLowerCase()).toBe(expectedSummary.toLowerCase());
+      const stat = fs.lstatSync(expectedSummary);
+      expect(stat.isSymbolicLink()).toBe(false);
+      expect(stat.isFile()).toBe(true);
+      const mdOnDisk = fs.readFileSync(expectedSummary, 'utf8');
+      expect(mdOnDisk).toContain('# Nightcodex Release Cut — PASS');
+      expect(mdOnDisk).toContain('`nightcodex@0.1.0`');
+      expect(mdOnDisk.endsWith('\n')).toBe(true);
+      expect(mdOnDisk).not.toContain('\r');
+      expect(mdOnDisk).not.toContain(tmpRepo);
+
+      // Zero leaked temp files
+      const leftoverTemps = fs
+        .readdirSync(relDir)
+        .filter((name) => name.startsWith('.tmp-cut-summary-'));
+      expect(leftoverTemps).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  // Test 8: Stage 8 unconditional write on ALL FAIL paths (preflight FAIL, verify-receipt FAIL, bundle FAIL)
+  it('8. runReleaseCut writes --summary-out unconditionally on preflight FAIL, verify-receipt FAIL, and bundle FAIL', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c20-fail-');
+    try {
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+
+      // 8a. Stage 1 preflight FAIL
+      const summaryPreflightFail = path.join(tmpRepo, 'summaries', 'preflight-fail.md');
+      const resPreflight = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          summaryOut: summaryPreflightFail,
+          runners: {
+            runPreflight: async ({ outDir }) =>
+              makeStubPreflightReport(outDir!, {
+                ok: false,
+                failureReasons: ['[typecheck] FAIL: TS2322'],
+              }),
+          },
+        },
+        tmpRepo,
+      );
+      expect(resPreflight.ok).toBe(false);
+      expect(resPreflight.summaryOutPath?.toLowerCase()).toBe(summaryPreflightFail.toLowerCase());
+      const mdPreflight = fs.readFileSync(summaryPreflightFail, 'utf8');
+      expect(mdPreflight).toContain('# Nightcodex Release Cut — FAIL');
+      expect(mdPreflight).toContain('| `preflight` | FAIL |');
+      expect(mdPreflight).toContain('## Failures');
+      expect(mdPreflight).toContain('TS2322');
+
+      // 8b. Stage 6b verify-receipt FAIL
+      const summaryRvFail = path.join(tmpRepo, 'summaries', 'rv-fail.md');
+      const receiptPath = path.join(tmpRepo, 'reports', 'rv-receipt.json');
+      const resRv = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          reportOut: receiptPath,
+          verifyReceipt: true,
+          summaryOut: summaryRvFail,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            verifyReceipt: () => ({
+              ok: false,
+              resolutionMode: 'in-place',
+              receiptPath,
+              bundleDir: null,
+              receiptMode: 'fast',
+              packageName: 'nightcodex',
+              packageVersion: '0.1.0',
+              archivePath: null,
+              sha256FilePath: null,
+              archiveSha256: null,
+              aggregateSha256: null,
+              archiveVerify: null,
+              smokeIncluded: false,
+              screenshots: {
+                checked: false,
+                required: false,
+                ok: true,
+                resolvedDir: null,
+                files: [],
+                errors: [],
+              },
+              checks: [],
+              durationMs: 4.5,
+              errors: ['Simulated receipt tamper detected'],
+            }),
+          },
+        },
+        tmpRepo,
+      );
+      expect(resRv.ok).toBe(false);
+      expect(resRv.summaryOutPath?.toLowerCase()).toBe(summaryRvFail.toLowerCase());
+      const mdRv = fs.readFileSync(summaryRvFail, 'utf8');
+      expect(mdRv).toContain('# Nightcodex Release Cut — FAIL');
+      expect(mdRv).toContain('## Receipt Verification');
+      expect(mdRv).toContain('Simulated receipt tamper detected');
+
+      // 8c. Stage 7 bundle FAIL
+      const summaryBundleFail = path.join(tmpRepo, 'summaries', 'bundle-fail.md');
+      const bundleDir = path.join(tmpRepo, 'handoff-fail');
+      const resBundle = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          bundleOut: bundleDir,
+          summaryOut: summaryBundleFail,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            bundleArtifacts: () => {
+              throw new Error('Simulated bundle staging error');
+            },
+          },
+        },
+        tmpRepo,
+      );
+      expect(resBundle.ok).toBe(false);
+      expect(resBundle.summaryOutPath?.toLowerCase()).toBe(summaryBundleFail.toLowerCase());
+      const mdBundle = fs.readFileSync(summaryBundleFail, 'utf8');
+      expect(mdBundle).toContain('# Nightcodex Release Cut — FAIL');
+      expect(mdBundle).toContain('Simulated bundle staging error');
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  // Test 9: Stage 0 security guards (protected dirs, symlink/dir targets, top-down live & dangling symlink ancestors, single-read getter)
+  it('9. runReleaseCut rejects unsafe --summary-out targets and top-down live/dangling symlink ancestors upfront BEFORE Stage 1 preflight', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c20-sec-');
+    try {
+      const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+      const preflightSpy = vi.fn(async () => makeStubPreflightReport(distDir, { ok: true }));
+
+      // 9a. Invalid types, protected repo paths, non-.md, reserved names
+      for (const [label, badSummary, pattern] of [
+        ['non-string', 123 as unknown as string, /Option --summary-out requires/i],
+        ['empty', '   ', /Option --summary-out requires/i],
+        ['control char', 'reports/bad\n.md', /Option --summary-out requires/i],
+        ['dir path', 'reports/', /must target a "\.md" file/i],
+        ['non-.md', 'reports/cut.txt', /Invalid release summary filename/i],
+        ['reserved CON.md', 'reports/CON.md', /Invalid release summary filename/i],
+        ['protected src/', 'src/summary.md', /Refusing unsafe outDir/i],
+        ['protected tests/', 'tests/summary.md', /Refusing unsafe outDir/i],
+        ['protected docs/', 'docs/summary.md', /Refusing unsafe outDir/i],
+        ['protected .git/', '.git/summary.md', /Refusing unsafe outDir/i],
+      ] as const) {
+        preflightSpy.mockClear();
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: distDir,
+              releaseDir: relDir,
+              summaryOut: badSummary,
+              runners: { runPreflight: preflightSpy },
+            },
+            tmpRepo,
+          ),
+          label,
+        ).rejects.toThrow(pattern);
+        expect(preflightSpy, `${label} must reject before Stage 1`).not.toHaveBeenCalled();
+      }
+
+      // 9b. Existing directory named summary.md -> rejected upfront
+      const existingDirTarget = path.join(tmpRepo, 'reports', 'summary.md');
+      fs.mkdirSync(existingDirTarget, { recursive: true });
+      preflightSpy.mockClear();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            summaryOut: existingDirTarget,
+            runners: { runPreflight: preflightSpy },
+          },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/directory or non-regular file/i);
+      expect(preflightSpy).not.toHaveBeenCalled();
+
+      // 9c. Live & dangling symlink/junction ancestors -> rejected strictly top-down without lstatSync on descendants!
+      const realHost = path.join(tmpRepo, 'real-summary-host');
+      fs.mkdirSync(realHost, { recursive: true });
+      const liveLink = path.join(tmpRepo, 'linked-summary-host');
+      fs.symlinkSync(realHost, liveLink, dirLinkType);
+
+      preflightSpy.mockClear();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            summaryOut: path.join(liveLink, 'cut.md'),
+            runners: { runPreflight: preflightSpy },
+          },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/forbidden symbolic link\/junction ancestor/i);
+      expect(preflightSpy).not.toHaveBeenCalled();
+
+      const victim = path.join(tmpRepo, 'dangling-summary-victim');
+      fs.mkdirSync(victim, { recursive: true });
+      const danglingLink = path.join(tmpRepo, 'dangling-summary-host');
+      fs.symlinkSync(victim, danglingLink, dirLinkType);
+      fs.rmSync(victim, { recursive: true, force: true });
+
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      try {
+        preflightSpy.mockClear();
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: distDir,
+              releaseDir: relDir,
+              summaryOut: path.join(danglingLink, 'nested-hidden-dir', 'cut.md'),
+              runners: { runPreflight: preflightSpy },
+            },
+            tmpRepo,
+          ),
+        ).rejects.toThrow(/forbidden symbolic link\/junction ancestor/i);
+        expect(preflightSpy).not.toHaveBeenCalled();
+        expect(
+          lstatSpy.mock.calls.some((args) => String(args[0]).includes('nested-hidden-dir')),
+          'top-down check must never lstatSync descendants behind a symlink ancestor',
+        ).toBe(false);
+      } finally {
+        lstatSpy.mockRestore();
+      }
+
+      // 9d. Flipping options.summaryOut getter read strictly once
+      let summaryOutReads = 0;
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            get summaryOut(): string {
+              summaryOutReads += 1;
+              return summaryOutReads === 1 ? 'reports/invalid.txt' : 'reports/valid.md';
+            },
+            runners: { runPreflight: preflightSpy },
+          },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/Invalid release summary filename/i);
+      expect(summaryOutReads).toBe(1);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  // Test 10: Stage 0 full bidirectional overlap matrix across all 8 other paths
+  it('10. runReleaseCut rejects all bidirectional --summary-out path overlaps upfront BEFORE Stage 1 preflight', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c20-overlap-');
+    try {
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+      const diffBaseDir = path.join(tmpRepo, 'baseline');
+      const shotsDir = path.join(tmpRepo, 'screens');
+      const reportPath = path.join(tmpRepo, 'reports', 'receipt.json');
+      const bundleDir = path.join(tmpRepo, 'handoff');
+      const outArchive = path.join(tmpRepo, 'explicit', 'app.tar.gz');
+      // Parent directory (`summaries/`) is inside tmpRepo & non-protected, so assertSafeOutDir passes
+      // and the bidirectional overlap matrix is exercised directly!
+      const summarySub = path.join(tmpRepo, 'summaries', 's.md');
+
+      fs.writeFileSync(
+        path.join(tmpRepo, 'package.json'),
+        `${JSON.stringify({ name: 'nightcodex', version: '0.1.0' }, null, 2)}\n`,
+        'utf8',
+      );
+      fs.mkdirSync(diffBaseDir, { recursive: true });
+      const predictedArchive = path.join(relDir, 'nightcodex-0.1.0.tar.gz');
+
+      const preflightSpy = vi.fn(async () => makeStubPreflightReport(distDir, { ok: true }));
+      const stubRunDiff = (): ReleaseDiffReport => {
+        throw new Error('diff must not run on Stage 0 overlap');
+      };
+
+      const cases: readonly (readonly [string, Parameters<typeof runReleaseCut>[0], RegExp])[] = [
+        [
+          'summaryOut inside outDir',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, summaryOut: path.join(distDir, 's.md') },
+          /Refusing release summary --summary-out.*overlapping build --out-dir/i,
+        ],
+        [
+          'outDir inside summaryOut',
+          { mode: 'fast', outDir: path.join(summarySub, 'dist'), releaseDir: relDir, summaryOut: summarySub },
+          /Refusing release summary --summary-out.*overlapping build --out-dir/i,
+        ],
+        [
+          'summaryOut inside outFile',
+          { mode: 'fast', outDir: distDir, outFile: outArchive, summaryOut: path.join(outArchive, 's.md') },
+          /Refusing release summary --summary-out.*overlapping archive output --out/i,
+        ],
+        [
+          'summaryOut inside outFile.sha256',
+          { mode: 'fast', outDir: distDir, outFile: outArchive, summaryOut: path.join(`${outArchive}.sha256`, 's.md') },
+          /Refusing release summary --summary-out.*overlapping archive output --out/i,
+        ],
+        [
+          'outFile inside summaryOut',
+          { mode: 'fast', outDir: distDir, outFile: path.join(summarySub, 'app.tar.gz'), summaryOut: summarySub },
+          /Refusing release summary --summary-out.*overlapping archive output --out/i,
+        ],
+        [
+          'releaseDir inside summaryOut',
+          { mode: 'fast', outDir: distDir, releaseDir: path.join(summarySub, 'rel'), summaryOut: summarySub },
+          /Refusing release summary --summary-out.*overlapping archive output --release-dir/i,
+        ],
+        [
+          'summaryOut inside predictedDefaultArchive',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, summaryOut: path.join(predictedArchive, 's.md') },
+          /Refusing release summary --summary-out.*overlapping expected archive output/i,
+        ],
+        [
+          'summaryOut inside predictedDefaultArchive.sha256',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, summaryOut: path.join(`${predictedArchive}.sha256`, 's.md') },
+          /Refusing release summary --summary-out.*overlapping expected archive output/i,
+        ],
+        [
+          'summaryOut inside diffBase',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, diffBase: diffBaseDir, summaryOut: path.join(diffBaseDir, 's.md') },
+          /Refusing release summary --summary-out.*overlapping --diff-base/i,
+        ],
+        [
+          'diffBase inside summaryOut',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, diffBase: path.join(summarySub, 'base'), summaryOut: summarySub },
+          /Refusing release summary --summary-out.*overlapping --diff-base/i,
+        ],
+        [
+          'summaryOut inside smokeScreenshotsDir',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, smoke: true, smokeScreenshotsDir: shotsDir, summaryOut: path.join(shotsDir, 's.md') },
+          /Refusing release summary --summary-out.*overlapping --smoke-screenshots-dir/i,
+        ],
+        [
+          'smokeScreenshotsDir inside summaryOut',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, smoke: true, smokeScreenshotsDir: path.join(summarySub, 'screens'), summaryOut: summarySub },
+          /Refusing release summary --summary-out.*overlapping --smoke-screenshots-dir/i,
+        ],
+        [
+          'summaryOut inside reportOut',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, reportOut: reportPath, summaryOut: path.join(reportPath, 's.md') },
+          /Refusing release summary --summary-out.*overlapping release report --report-out/i,
+        ],
+        [
+          'reportOut inside summaryOut',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, reportOut: path.join(summarySub, 'receipt.json'), summaryOut: summarySub },
+          /Refusing release summary --summary-out.*overlapping release report --report-out/i,
+        ],
+        [
+          'summaryOut inside bundleOut',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, bundleOut: bundleDir, summaryOut: path.join(bundleDir, 's.md') },
+          /Refusing release summary --summary-out.*overlapping --bundle-out/i,
+        ],
+        [
+          'bundleOut inside summaryOut',
+          { mode: 'fast', outDir: distDir, releaseDir: relDir, bundleOut: path.join(summarySub, 'handoff'), summaryOut: summarySub },
+          /Refusing release summary --summary-out.*overlapping --bundle-out/i,
+        ],
+      ];
+
+      for (const [label, opts, pattern] of cases) {
+        preflightSpy.mockClear();
+        await expect(
+          runReleaseCut(
+            { ...opts, runners: { runPreflight: preflightSpy, runDiff: stubRunDiff } },
+            tmpRepo,
+          ),
+          label,
+        ).rejects.toThrow(pattern);
+        expect(preflightSpy, `${label} must fail before Stage 1 preflight`).not.toHaveBeenCalled();
+      }
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  // Test 11: Stage 2 dynamic archive conflict sets summaryOutConflictBlocked=true and writes nothing
+  it('11. runReleaseCut Stage 2 dynamic archive conflict blocks summary write (summaryOutPath=null, no archive or summary created)', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c20-stage2-');
+    try {
+      // No package.json in tmpRepo -> predictedDefaultArchive is null in Stage 0!
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+      fs.mkdirSync(relDir, { recursive: true });
+      const conflictingSummary = path.join(relDir, 'dynpkg-9.9.9.tar.gz', 'summary.md');
+
+      const res = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'dist',
+          releaseDir: relDir,
+          summaryOut: conflictingSummary,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!, {
+                packageName: 'dynpkg',
+                packageVersion: '9.9.9',
+              });
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(res.ok).toBe(false);
+      expect(res.summaryOutPath).toBeNull();
+      expect(res.steps.find((s) => s.id === 'pack')?.status).toBe('failed');
+      expect(res.failureReasons[0]).toMatch(/overlapping release summary --summary-out/i);
+      expect(fs.existsSync(path.join(relDir, 'dynpkg-9.9.9.tar.gz'))).toBe(false);
+      expect(fs.existsSync(conflictingSummary)).toBe(false);
+
+      // 11b. R1 P1 regression: pre-existing directory at expectedArchivePath (or .sha256)
+      // MUST still set summaryOutConflictBlocked & reportOutConflictBlocked BEFORE assertSafeArchiveTargetFile throws,
+      // so Stage 6a and Stage 8 NEVER write receipt.json or summary.md inside the conflicting directory!
+      const preExistingArchiveDir = path.join(relDir, 'dynpkg-9.9.9.tar.gz');
+      fs.mkdirSync(preExistingArchiveDir, { recursive: true });
+      const nestedReport = path.join(preExistingArchiveDir, 'receipt.json');
+      const nestedSummary = path.join(preExistingArchiveDir, 'summary.md');
+
+      const resPreDir = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'dist',
+          releaseDir: relDir,
+          reportOut: nestedReport,
+          summaryOut: nestedSummary,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!, {
+                packageName: 'dynpkg',
+                packageVersion: '9.9.9',
+              });
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(resPreDir.ok).toBe(false);
+      expect(resPreDir.reportOutPath).toBeNull();
+      expect(resPreDir.summaryOutPath).toBeNull();
+      expect(resPreDir.steps.find((s) => s.id === 'pack')?.status).toBe('failed');
+      expect(fs.existsSync(nestedReport)).toBe(false);
+      expect(fs.existsSync(nestedSummary)).toBe(false);
+
+      // Same check when the pre-existing directory is at `${expectedArchivePath}.sha256`
+      fs.rmSync(preExistingArchiveDir, { recursive: true, force: true });
+      const preExistingShaDir = path.join(relDir, 'dynpkg-9.9.9.tar.gz.sha256');
+      fs.mkdirSync(preExistingShaDir, { recursive: true });
+      const nestedShaReport = path.join(preExistingShaDir, 'receipt.json');
+      const nestedShaSummary = path.join(preExistingShaDir, 'summary.md');
+
+      const resPreShaDir = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'dist',
+          releaseDir: relDir,
+          reportOut: nestedShaReport,
+          summaryOut: nestedShaSummary,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!, {
+                packageName: 'dynpkg',
+                packageVersion: '9.9.9',
+              });
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(resPreShaDir.ok).toBe(false);
+      expect(resPreShaDir.reportOutPath).toBeNull();
+      expect(resPreShaDir.summaryOutPath).toBeNull();
+      expect(resPreShaDir.steps.find((s) => s.id === 'pack')?.status).toBe('failed');
+      expect(fs.existsSync(nestedShaReport)).toBe(false);
+      expect(fs.existsSync(nestedShaSummary)).toBe(false);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  // Test 12: Stage 8 live post-Stage-1..7 overlap detection + rollback syncing --report-out to ok: false
+  it('12. runReleaseCut Stage 8 detects live smoke/pack overlap with --summary-out, marks ok=false, and syncs --report-out on disk to ok: false', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c20-stage8-overlap-');
+    try {
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+      const reportPath = path.join(tmpRepo, 'reports', 'receipt.json');
+      const summaryPath = path.join(tmpRepo, 'summaries', 'cut-summary.md');
+      let builtAggSha = '';
+
+      const res = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          reportOut: reportPath,
+          summaryOut: summaryPath,
+          smoke: true,
+          skipDevParity: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              builtAggSha = built.manifest.aggregateSha256;
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: builtAggSha,
+              });
+            },
+            runSmoke: async (opts) => {
+              // Stub smoke unexpectedly reports screenshots.outputDir overlapping summaryPath's parent!
+              const shaFile = `${opts.archivePath!}.sha256`;
+              const archiveSha = fs.readFileSync(shaFile, 'utf8').trim().split(/\s+/)[0]!;
+              const baseSmoke = makeStubSmokeReport(opts, true, {
+                archiveSha256: archiveSha,
+                aggregateSha256: builtAggSha,
+              });
+              return {
+                ...baseSmoke,
+                rootPreview: {
+                  ...baseSmoke.rootPreview,
+                  screenshots: {
+                    passed: true,
+                    timestamp: '20261220-000000',
+                    outputDir: path.dirname(summaryPath),
+                    files: [],
+                    errorCount: 0,
+                    desyncErrorCount: 0,
+                    failureReasons: [],
+                  },
+                },
+              };
+            },
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(res.ok).toBe(false);
+      expect(res.summaryOutPath).toBeNull();
+      expect(
+        res.failureReasons.some((r) => /\[summary-out\] FAIL:.*overlapping smoke screenshots/i.test(r)),
+      ).toBe(true);
+      expect(fs.existsSync(summaryPath)).toBe(false);
+
+      // Rollback invariant: --report-out MUST NOT stay ok: true on disk!
+      const persisted = JSON.parse(fs.readFileSync(reportPath, 'utf8')) as ReleaseCutReport;
+      expect(persisted.ok).toBe(false);
+      expect(persisted.summaryOutPath).toBeNull();
+      expect(persisted.failureReasons.some((r) => /\[summary-out\] FAIL:/i.test(r))).toBe(true);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  // Test 13: Stage 8 mid-flight TOCTOU target/parent swap + rollback syncing --report-out + zero leaked temp files
+  it('13. runReleaseCut Stage 8 catches mid-flight target replacement with a directory, syncs --report-out to ok: false, and leaves zero temp files', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c20-toctou-');
+    try {
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+      const reportPath = path.join(tmpRepo, 'reports', 'receipt.json');
+      const summaryDir = path.join(tmpRepo, 'summaries');
+      const summaryPath = path.join(summaryDir, 'cut-summary.md');
+
+      const res = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          reportOut: reportPath,
+          summaryOut: summaryPath,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              // Mid-flight race: replace summaryPath with a directory AFTER Stage 0 validation!
+              fs.mkdirSync(summaryPath, { recursive: true });
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(res.ok).toBe(false);
+      expect(res.summaryOutPath).toBeNull();
+      expect(
+        res.failureReasons.some((r) => /\[summary-out\] FAIL:.*directory or non-regular/i.test(r)),
+      ).toBe(true);
+
+      const persisted = JSON.parse(fs.readFileSync(reportPath, 'utf8')) as ReleaseCutReport;
+      expect(persisted.ok).toBe(false);
+      expect(persisted.summaryOutPath).toBeNull();
+      expect(persisted.failureReasons.some((r) => /\[summary-out\] FAIL:/i.test(r))).toBe(true);
+
+      // Zero leaked .tmp-cut-summary-*.md files
+      const leaked = fs
+        .readdirSync(summaryDir)
+        .filter((name) => name.startsWith('.tmp-cut-summary-'));
+      expect(leaked).toEqual([]);
+
+      // 13b. Post-C20 Audit Finding 1 (pre-Stage-7 mid-flight swap + --bundle-out + --bundle-force):
+      // MUST NOT publish --bundle-out or destroy prior bundle when Stage 8 preflight fails!
+      const priorBundleDir = path.join(tmpRepo, 'prior-handoff');
+      fs.mkdirSync(priorBundleDir, { recursive: true });
+      const sentinelFile = path.join(priorBundleDir, 'SENTINEL.txt');
+      fs.writeFileSync(sentinelFile, 'prior-valid-bundle\n', 'utf8');
+      const reportPath13b = path.join(tmpRepo, 'reports', 'receipt-13b.json');
+      const summaryPath13b = path.join(tmpRepo, 'summaries', 'cut-summary-13b.md');
+
+      const res13b = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          reportOut: reportPath13b,
+          bundleOut: priorBundleDir,
+          bundleForce: true,
+          summaryOut: summaryPath13b,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              fs.mkdirSync(summaryPath13b, { recursive: true });
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(res13b.ok).toBe(false);
+      expect(res13b.summaryOutPath).toBeNull();
+      expect(res13b.bundle).toBeNull();
+      expect(
+        res13b.failureReasons.some((r) => /\[summary-out\] FAIL:.*directory or non-regular/i.test(r)),
+      ).toBe(true);
+      expect(fs.readFileSync(sentinelFile, 'utf8')).toBe('prior-valid-bundle\n');
+      expect(fs.existsSync(path.join(priorBundleDir, 'receipt.json'))).toBe(false);
+      expect(fs.existsSync(path.join(priorBundleDir, 'SHA256SUMS'))).toBe(false);
+      const persisted13b = JSON.parse(fs.readFileSync(reportPath13b, 'utf8')) as ReleaseCutReport;
+      expect(persisted13b.ok).toBe(false);
+      expect(persisted13b.summaryOutPath).toBeNull();
+      expect(persisted13b.bundle).toBeNull();
+
+      // 13c. Post-C20 Audit Finding 1 (in-Stage-7 TOCTOU swap: summaryPath replaced AFTER Stage 7 commits):
+      // Fresh --bundle-out MUST be rolled back (removed) and --bundle-force MUST restore prior bundle!
+      const freshBundleDir = path.join(tmpRepo, 'fresh-handoff-13c');
+      const reportPath13cFresh = path.join(tmpRepo, 'reports', 'receipt-13c-fresh.json');
+      const summaryPath13cFresh = path.join(tmpRepo, 'summaries', 'cut-summary-13c-fresh.md');
+
+      const res13cFresh = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          reportOut: reportPath13cFresh,
+          bundleOut: freshBundleDir,
+          summaryOut: summaryPath13cFresh,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            bundleArtifacts: (opts) => {
+              const bundled = bundleReleaseArtifacts(opts);
+              // Simulate a concurrent swap occurring during Stage 7 right before Stage 8 runs!
+              fs.mkdirSync(summaryPath13cFresh, { recursive: true });
+              return bundled;
+            },
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(res13cFresh.ok).toBe(false);
+      expect(res13cFresh.summaryOutPath).toBeNull();
+      expect(res13cFresh.bundle).toBeNull();
+      expect(fs.existsSync(freshBundleDir)).toBe(false);
+      const persisted13cFresh = JSON.parse(
+        fs.readFileSync(reportPath13cFresh, 'utf8'),
+      ) as ReleaseCutReport;
+      expect(persisted13cFresh.ok).toBe(false);
+      expect(persisted13cFresh.bundle).toBeNull();
+
+      const forceBundleDir = path.join(tmpRepo, 'force-handoff-13c');
+      fs.mkdirSync(forceBundleDir, { recursive: true });
+      const forceSentinel = path.join(forceBundleDir, 'PRIOR.txt');
+      fs.writeFileSync(forceSentinel, 'restore-me-on-stage8-fail\n', 'utf8');
+      const reportPath13cForce = path.join(tmpRepo, 'reports', 'receipt-13c-force.json');
+      const summaryPath13cForce = path.join(tmpRepo, 'summaries', 'cut-summary-13c-force.md');
+
+      const res13cForce = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          reportOut: reportPath13cForce,
+          bundleOut: forceBundleDir,
+          bundleForce: true,
+          summaryOut: summaryPath13cForce,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            bundleArtifacts: (opts) => {
+              const bundled = bundleReleaseArtifacts(opts);
+              fs.mkdirSync(summaryPath13cForce, { recursive: true });
+              return bundled;
+            },
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(res13cForce.ok).toBe(false);
+      expect(res13cForce.summaryOutPath).toBeNull();
+      expect(res13cForce.bundle).toBeNull();
+      expect(fs.readFileSync(forceSentinel, 'utf8')).toBe('restore-me-on-stage8-fail\n');
+      expect(fs.existsSync(path.join(forceBundleDir, 'receipt.json'))).toBe(false);
+      expect(
+        fs.readdirSync(tmpRepo).filter((n) => n.startsWith('.tmp-cut-bundle-prev-')),
+      ).toEqual([]);
+      const persisted13cForce = JSON.parse(
+        fs.readFileSync(reportPath13cForce, 'utf8'),
+      ) as ReleaseCutReport;
+      expect(persisted13cForce.ok).toBe(false);
+      expect(persisted13cForce.bundle).toBeNull();
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  // Test 14: AbortSignal writes nothing, creates no dirs, leaves existing summary intact
+  it('14. runReleaseCut AbortSignal creates no directories, writes nothing, and leaves existing --summary-out intact', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c20-abort-');
+    try {
+      const distDir = path.join(tmpRepo, 'dist');
+      const relDir = path.join(tmpRepo, '.vite', 'release');
+
+      // 14a. Pre-aborted signal -> creates neither parent dir nor file
+      const missingDir = path.join(tmpRepo, 'never-created');
+      const missingSummary = path.join(missingDir, 'summary.md');
+      const preAborted = new AbortController();
+      preAborted.abort();
+
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            summaryOut: missingSummary,
+            runners: {
+              runPreflight: async () => {
+                throw new Error('preflight must not run when aborted');
+              },
+            },
+          },
+          tmpRepo,
+          preAborted.signal,
+        ),
+      ).rejects.toThrow(/aborted by signal/i);
+      expect(fs.existsSync(missingDir)).toBe(false);
+      expect(fs.existsSync(missingSummary)).toBe(false);
+
+      // 14b. Mid-cut abort right before finalizeReport -> existing summary remains byte-identical
+      const existingDir = path.join(tmpRepo, 'existing-summary-dir');
+      fs.mkdirSync(existingDir, { recursive: true });
+      const existingSummary = path.join(existingDir, 'summary.md');
+      const sentinel = '# Previous Summary Sentinel\n';
+      fs.writeFileSync(existingSummary, sentinel, 'utf8');
+
+      const midAbort = new AbortController();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            summaryOut: existingSummary,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                const built = writeSyntheticValidDist(outDir!);
+                midAbort.abort();
+                return makeStubPreflightReport(outDir!, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                });
+              },
+            },
+          },
+          tmpRepo,
+          midAbort.signal,
+        ),
+      ).rejects.toThrow(/aborted by signal/i);
+      expect(fs.readFileSync(existingSummary, 'utf8')).toBe(sentinel);
+      expect(
+        fs.readdirSync(existingDir).filter((n) => n.startsWith('.tmp-cut-summary-')),
+      ).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  // Test 15: Node v26 Strip-Only CLI subprocess checks (VALUE_TAKING_CUT_FLAGS for --summary-out --json, --help, --json error)
+  it('15. CLI subprocess treats --summary-out as value-taking for wantsJson and emits structured JSON on --summary-out invalid filename with --json', () => {
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete cleanEnv['NIGHTCODEX_PREFLIGHT_INNER'];
+    const runCutCli = (args: readonly string[]) =>
+      spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, CUT_CLI_PATH, ...args],
+        { cwd: REPO_ROOT, env: cleanEnv, encoding: 'utf8', timeout: 10_000, windowsHide: true },
+      );
+
+    // `--summary-out --json` MUST NOT emit JSON error payload to stdout (treats `--json` as value to `--summary-out`)
+    const flagAsValue = runCutCli(['--summary-out', '--json']);
+    expect(flagAsValue.error).toBeUndefined();
+    expect(flagAsValue.status).toBe(1);
+    expect(flagAsValue.stdout.trim()).toBe('');
+    expect(stripNodeExperimentalWarnings(flagAsValue.stderr)).toMatch(
+      /^Error: Option --summary-out requires a non-empty valid path/i,
+    );
+
+    // `--summary-out bad.txt --json` emits structured JSON error to stdout with clean stderr
+    const badExtJson = runCutCli(['--summary-out', 'bad.txt', '--json']);
+    expect(badExtJson.error).toBeUndefined();
+    expect(badExtJson.status).toBe(1);
+    expect(stripNodeExperimentalWarnings(badExtJson.stderr)).toBe('');
+    const parsedErr = JSON.parse(badExtJson.stdout) as {
+      readonly ok: boolean;
+      readonly error: string;
+      readonly errors: readonly string[];
+    };
+    expect(parsedErr.ok).toBe(false);
+    expect(parsedErr.error).toMatch(/Invalid release summary filename/i);
+    expect(parsedErr.errors).toEqual([parsedErr.error]);
+
+    // `--help` mentions `--summary-out`
+    const helpRes = runCutCli(['--help']);
+    expect(helpRes.error).toBeUndefined();
+    expect(helpRes.status).toBe(0);
+    expect(helpRes.stdout).toContain('--summary-out <file.md>');
+    expect(stripNodeExperimentalWarnings(helpRes.stderr)).toBe('');
+  });
+
+  // Test 16: Acyclic DAG & static audit verification (imports formatDiffMarkdownReport from ./diff, preview-smoke stays type-only + lazy)
+  it('16. tools/release/cut.ts preserves acyclic DAG (lazy preview-smoke) and passes all OXC AST & originality audits', async () => {
+    const source = fs.readFileSync(CUT_CLI_PATH, 'utf8');
+    const { parseSync } = await import('rolldown/experimental');
+    const parsed = parseSync(CUT_CLI_PATH, source, { lang: 'ts', sourceType: 'module' });
+    expect(parsed.errors).toEqual([]);
+
+    let importedFormatDiffMd = false;
+    for (const stmt of parsed.program.body) {
+      if (stmt.type !== 'ImportDeclaration') {
+        continue;
+      }
+      if (stmt.source.value === './diff') {
+        for (const spec of stmt.specifiers) {
+          if (
+            spec.type === 'ImportSpecifier' &&
+            spec.imported.type === 'Identifier' &&
+            spec.imported.name === 'formatDiffMarkdownReport'
+          ) {
+            importedFormatDiffMd = true;
+          }
+        }
+      }
+    }
+    expect(importedFormatDiffMd).toBe(true);
+
+    const codeQuality = auditReleaseToolsCodeQuality(REPO_ROOT);
+    expect(codeQuality.ok, codeQuality.violations.join('\n')).toBe(true);
+    const simPurity = auditSimImportPurity(REPO_ROOT);
+    expect(simPurity.ok, simPurity.violations.join('\n')).toBe(true);
+    const originality = auditOriginalityRedline(REPO_ROOT);
+    expect(originality.ok, originality.violations.join('\n')).toBe(true);
   });
 });
