@@ -7251,7 +7251,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     };
     const crispW = evalGuard6k('affix_crisp_chime');
     const commonGuardIds = CODEX_DATASET.affixes.filter((a) => a.rarity === 'common' && a.bonusTag === 'guard').map((a) => a.id);
-    expect(commonGuardIds).toHaveLength(7);
+    expect(commonGuardIds).toHaveLength(11);
     for (const cGuardId of commonGuardIds) {
       const cw = evalGuard6k(cGuardId);
       expect(cw, `[R94-B3] Common ${cGuardId} (${String(cw)}) must stay < Uncommon affix_crisp_chime (${String(crispW)})`).toBeLessThan(crispW);
@@ -7268,5 +7268,64 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     const clPulse = sumRel('relic_pulse_bracelet', crossLockSqs, 1000);
     expect(clHush, `[R94-B4] Common relic_hush_pin (${String(clHush)}/9000) > base (${String(clBase)}/9000) on cross-clan charge_lock`).toBeGreaterThan(clBase);
     expect(clPulse, `[R94-B4] Uncommon relic_pulse_bracelet (${String(clPulse)}/9000) > Common relic_hush_pin (${String(clHush)}/9000)`).toBeGreaterThan(clHush);
+  }, 90_000);
+
+  it('[R102] closes P1-Q2-1 (Uncommon pulse_bracelet > Common hush_pin & > base across non-Seal 2-stack cross-clan charge_lock squads) and P2-Q2-1 (incense_censer <= +9.0pp on unseen 810001/910001 N=4000)', () => {
+    const sumRel = (
+      relicId: string | undefined,
+      squads: readonly (readonly [string, string, string])[],
+      seeds: readonly number[],
+      perWin: number,
+    ): number => {
+      let w = 0;
+      for (const sd of seeds) {
+        for (const sq of squads) {
+          w += getCachedCanonicalWins(sq, relicId, sd, perWin);
+        }
+      }
+      return w;
+    };
+
+    // 1. [R102 P1-Q2-1] Non-Seal 2-stack cross-clan charge_lock squads (810001/820001/830001, N=6,000 each):
+    //    pulse_bracelet (+3, hostility +6) must strictly beat both baseline and Common hush_pin (+2, evade +0.10)
+    //    on active 2-stack trios and stay strictly > hush_pin pooled across all 3 R102 squads (N=18,000).
+    const r102Windows = [810001, 820001, 830001] as const;
+    const sqMerc: readonly (readonly [string, string, string])[] = [['corrode_mercury', 'ember_beacon', 'echo_drum']];
+    const sqKettle: readonly (readonly [string, string, string])[] = [['corrode_silt', 'ember_kettle', 'echo_zither']];
+    const sqAll3: readonly (readonly [string, string, string])[] = [
+      ['corrode_silt', 'ember_beacon', 'echo_well'],
+      ['corrode_mercury', 'ember_beacon', 'echo_drum'],
+      ['corrode_silt', 'ember_kettle', 'echo_zither'],
+    ];
+
+    const mercBase = sumRel(undefined, sqMerc, r102Windows, 2000);
+    const mercHush = sumRel('relic_hush_pin', sqMerc, r102Windows, 2000);
+    const mercPulse = sumRel('relic_pulse_bracelet', sqMerc, r102Windows, 2000);
+    expect(mercPulse, `[R102 P1-Q2-1] pulse_bracelet (${String(mercPulse)}) > base (${String(mercBase)}) on corrode_mercury/ember_beacon/echo_drum`).toBeGreaterThan(mercBase);
+    expect(mercPulse, `[R102 P1-Q2-1] pulse_bracelet (${String(mercPulse)}) > hush_pin (${String(mercHush)}) on corrode_mercury/ember_beacon/echo_drum`).toBeGreaterThan(mercHush);
+
+    const ketBase = sumRel(undefined, sqKettle, r102Windows, 2000);
+    const ketHush = sumRel('relic_hush_pin', sqKettle, r102Windows, 2000);
+    const ketPulse = sumRel('relic_pulse_bracelet', sqKettle, r102Windows, 2000);
+    expect(ketPulse, `[R102 P1-Q2-1] pulse_bracelet (${String(ketPulse)}) > base (${String(ketBase)}) on corrode_silt/ember_kettle/echo_zither`).toBeGreaterThan(ketBase);
+    expect(ketPulse, `[R102 P1-Q2-1] pulse_bracelet (${String(ketPulse)}) > hush_pin (${String(ketHush)}) on corrode_silt/ember_kettle/echo_zither`).toBeGreaterThan(ketHush);
+
+    const pooledHush = sumRel('relic_hush_pin', sqAll3, r102Windows, 2000);
+    const pooledPulse = sumRel('relic_pulse_bracelet', sqAll3, r102Windows, 2000);
+    expect(pooledPulse, `[R102 P1-Q2-1] pulse_bracelet (${String(pooledPulse)}) > hush_pin (${String(pooledHush)}) pooled across all 3 R102 non-Seal charge_lock squads (N=18,000)`).toBeGreaterThan(pooledHush);
+
+    // 2. [R102 P2-Q2-1] relic_incense_censer must stay <= +9.0pp on R102's flagged unseen window 910001 (N=4000) AND pooled 810001+910001 (N=8000)
+    const b91 = getCachedCanonicalWins(undefined, undefined, 910001, 4000);
+    const c91 = getCachedCanonicalWins(undefined, 'relic_incense_censer', 910001, 4000);
+    expect(
+      c91 - b91,
+      `[R102 P2-Q2-1] relic_incense_censer OOS 910001 N=4000 lift (+${((c91 - b91) / 40).toFixed(2)}pp) must stay <= +9.0pp (+360)`,
+    ).toBeLessThanOrEqual(360);
+    const b81 = getCachedCanonicalWins(undefined, undefined, 810001, 4000);
+    const c81 = getCachedCanonicalWins(undefined, 'relic_incense_censer', 810001, 4000);
+    expect(
+      c81 - b81 + (c91 - b91),
+      `[R102 P2-Q2-1] relic_incense_censer pooled 810001+910001 N=8000 lift (+${((c81 - b81 + c91 - b91) / 80).toFixed(2)}pp) must stay <= +9.0pp (+720)`,
+    ).toBeLessThanOrEqual(720);
   }, 90_000);
 });
