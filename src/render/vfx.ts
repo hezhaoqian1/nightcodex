@@ -727,6 +727,7 @@ interface FloatingCallout {
 
 interface CalloutDrawBatch {
   useTransformReset: boolean;
+  setTransform: ((a: number, b: number, c: number, d: number, e: number, f: number) => void) | null;
   baseA: number; baseB: number; baseC: number;
   baseD: number; baseE: number; baseF: number;
   baseAlpha: number;
@@ -1260,6 +1261,17 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): voi
   }
 }
 
+function readQuadraticCurveToSafe(
+  ctx: CanvasRenderingContext2D,
+): CanvasRenderingContext2D['quadraticCurveTo'] | null {
+  try {
+    const fn = ctx.quadraticCurveTo;
+    return typeof fn === 'function' ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
 function setFontSafe(ctx: CanvasRenderingContext2D, font: string): boolean {
   try {
     ctx.font = font;
@@ -1483,10 +1495,13 @@ function measureTextWidthExact(
     return 0;
   }
   let fontKey = '';
+  let measureTextFn: CanvasRenderingContext2D['measureText'];
   try {
-    if (typeof ctx.measureText !== 'function') {
+    const fn = ctx.measureText;
+    if (typeof fn !== 'function') {
       return null;
     }
+    measureTextFn = fn;
     if (typeof font === 'string') {
       fontKey = font;
     } else {
@@ -1525,7 +1540,7 @@ function measureTextWidthExact(
       : text;
   let measured: number | null = null;
   try {
-    const metrics = ctx.measureText(measureInput) as
+    const metrics = measureTextFn.call(ctx, measureInput) as
       | { readonly width?: unknown }
       | null
       | undefined;
@@ -2299,7 +2314,8 @@ export class BattleVfxDirector {
   };
   private readonly calloutPosScratch: { x: number; y: number } = { x: 0, y: 0 };
   private readonly calloutDrawBatch: CalloutDrawBatch = {
-    useTransformReset: false, baseA: 1, baseB: 0, baseC: 0, baseD: 1, baseE: 0, baseF: 0,
+    useTransformReset: false, setTransform: null,
+    baseA: 1, baseB: 0, baseC: 0, baseD: 1, baseE: 0, baseF: 0,
     baseAlpha: 1, baseLineCap: 'butt', baseMiterLimit: 10, drawnCount: 0,
     activeFont: null, activeFontApplied: false, activeGlobalAlpha: Number.NaN,
     ctxToken: 0,
@@ -6616,9 +6632,13 @@ export class BattleVfxDirector {
           }
           const batch = this.calloutDrawBatch;
           let useTransformReset = false;
+          let setTransformFn:
+            | ((a: number, b: number, c: number, d: number, e: number, f: number) => void)
+            | null = null;
           try {
             const getTransform = ctx.getTransform;
-            if (typeof getTransform === 'function' && typeof ctx.setTransform === 'function') {
+            const setTransform = ctx.setTransform;
+            if (typeof getTransform === 'function' && typeof setTransform === 'function') {
               const m = getTransform.call(ctx);
               if (
                 m != null &&
@@ -6627,13 +6647,23 @@ export class BattleVfxDirector {
               ) {
                 batch.baseA = m.a; batch.baseB = m.b; batch.baseC = m.c;
                 batch.baseD = m.d; batch.baseE = m.e; batch.baseF = m.f;
+                setTransformFn = setTransform as (
+                  a: number,
+                  b: number,
+                  c: number,
+                  d: number,
+                  e: number,
+                  f: number,
+                ) => void;
                 useTransformReset = true;
               }
             }
           } catch {
             useTransformReset = false;
+            setTransformFn = null;
           }
           batch.useTransformReset = useTransformReset;
+          batch.setTransform = useTransformReset ? setTransformFn : null;
           batch.baseAlpha = readBaseAlpha(ctx);
           batch.drawnCount = 0;
           batch.activeFont = null;
@@ -6662,7 +6692,7 @@ export class BattleVfxDirector {
             for (let i = 0; i < calloutCount; i++) {
               const callout = this.callouts[i];
               if (callout === undefined || !(callout.ageMs >= 0)) continue;
-              if (!useTransformReset && (hasBossIntro || i < calloutCount - 1)) {
+              if (!batch.useTransformReset && (hasBossIntro || i < calloutCount - 1)) {
                 if (batch.drawnCount === 0) {
                   ctx.textAlign = 'center';
                   ctx.textBaseline = 'middle';
@@ -6685,6 +6715,7 @@ export class BattleVfxDirector {
           } finally {
             batch.activeFont = null;
             batch.activeFontApplied = false;
+            batch.setTransform = null;
             batch.ctxToken = 0;
             writeBaseAlphaSafe(ctx, batch.baseAlpha);
             if (isolateBatchForBoss) ctx.restore();
@@ -12960,10 +12991,19 @@ export class BattleVfxDirector {
           ctx.rotate(velAngle);
           ctx.beginPath();
           ctx.moveTo(-r * 1.45, 0);
-          if (typeof ctx.quadraticCurveTo === 'function') {
-            ctx.quadraticCurveTo(r * 0.15, -r * 0.9, r * 0.95, 0);
-            ctx.quadraticCurveTo(r * 0.15, r * 0.9, -r * 1.45, 0);
-          } else {
+          const waterQuad = readQuadraticCurveToSafe(ctx);
+          let drewWaterQuad = false;
+          if (waterQuad !== null) {
+            try {
+              waterQuad.call(ctx, r * 0.15, -r * 0.9, r * 0.95, 0);
+              waterQuad.call(ctx, r * 0.15, r * 0.9, -r * 1.45, 0);
+              drewWaterQuad = true;
+            } catch {
+              ctx.beginPath();
+              ctx.moveTo(-r * 1.45, 0);
+            }
+          }
+          if (!drewWaterQuad) {
             ctx.lineTo(r * 0.2, -r * 0.65);
             ctx.lineTo(r * 0.95, 0);
             ctx.lineTo(r * 0.2, r * 0.65);
@@ -12985,10 +13025,19 @@ export class BattleVfxDirector {
           ctx.rotate(p.angle);
           ctx.beginPath();
           ctx.moveTo(-r * 1.25, 0);
-          if (typeof ctx.quadraticCurveTo === 'function') {
-            ctx.quadraticCurveTo(0, -r * 0.92, r * 1.25, 0);
-            ctx.quadraticCurveTo(0, r * 0.92, -r * 1.25, 0);
-          } else {
+          const leafQuad = readQuadraticCurveToSafe(ctx);
+          let drewLeafQuad = false;
+          if (leafQuad !== null) {
+            try {
+              leafQuad.call(ctx, 0, -r * 0.92, r * 1.25, 0);
+              leafQuad.call(ctx, 0, r * 0.92, -r * 1.25, 0);
+              drewLeafQuad = true;
+            } catch {
+              ctx.beginPath();
+              ctx.moveTo(-r * 1.25, 0);
+            }
+          }
+          if (!drewLeafQuad) {
             ctx.lineTo(0, -r * 0.62);
             ctx.lineTo(r * 1.25, 0);
             ctx.lineTo(0, r * 0.62);
@@ -14516,7 +14565,7 @@ export class BattleVfxDirector {
       // 4 diagonal barbed seal chevrons curving inward slightly
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      const hasQuad = typeof ctx.quadraticCurveTo === 'function';
+      let quad = readQuadraticCurveToSafe(ctx);
       const wingR = outerR * 0.96;
       const ctrlR = outerR * 0.78;
       const barbOuterR = outerR * 0.98;
@@ -14530,20 +14579,24 @@ export class BattleVfxDirector {
         const leftCtrlA = ang - 0.13;
         const rightCtrlA = ang + 0.13;
         ctx.moveTo(Math.cos(leftA) * wingR, Math.sin(leftA) * wingR);
-        if (hasQuad) {
-          ctx.quadraticCurveTo(
-            Math.cos(leftCtrlA) * ctrlR,
-            Math.sin(leftCtrlA) * ctrlR,
-            tipX,
-            tipY,
-          );
-          ctx.quadraticCurveTo(
-            Math.cos(rightCtrlA) * ctrlR,
-            Math.sin(rightCtrlA) * ctrlR,
-            Math.cos(rightA) * wingR,
-            Math.sin(rightA) * wingR,
-          );
-        } else {
+        let drewQuad = false;
+        if (quad !== null) {
+          try {
+            quad.call(ctx, Math.cos(leftCtrlA) * ctrlR, Math.sin(leftCtrlA) * ctrlR, tipX, tipY);
+            quad.call(
+              ctx,
+              Math.cos(rightCtrlA) * ctrlR,
+              Math.sin(rightCtrlA) * ctrlR,
+              Math.cos(rightA) * wingR,
+              Math.sin(rightA) * wingR,
+            );
+            drewQuad = true;
+          } catch {
+            quad = null;
+            ctx.moveTo(Math.cos(leftA) * wingR, Math.sin(leftA) * wingR);
+          }
+        }
+        if (!drewQuad) {
           ctx.lineTo(tipX, tipY);
           ctx.lineTo(Math.cos(rightA) * wingR, Math.sin(rightA) * wingR);
         }
@@ -16250,23 +16303,32 @@ export class BattleVfxDirector {
     const rawCy = my - lift;
     const cy = rawCy < 72 ? Math.max(72, Math.min(sy, ey)) : rawCy;
     const cx = mx;
-    const hasQuad = !isMetal && typeof ctx.quadraticCurveTo === 'function';
+    let quad = !isMetal ? readQuadraticCurveToSafe(ctx) : null;
     const b1x = sx + (cx - sx) * 0.55;
     const b1y = sy + (cy - sy) * 0.72;
     const b2x = ex + (cx - ex) * 0.55;
     const b2y = ey + (cy - ey) * 0.72;
     const widthFade = 1 - t * 0.35;
+    const traceSwapStrand = (ctrlY: number, seg1Y: number, seg2Y: number): void => {
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      if (quad !== null) {
+        try {
+          quad.call(ctx, cx, ctrlY, ex, ey);
+          return;
+        } catch {
+          quad = null;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+        }
+      }
+      ctx.lineTo(b1x, seg1Y);
+      ctx.lineTo(b2x, seg2Y);
+      ctx.lineTo(ex, ey);
+    };
 
     // 1. Subtle dark-ink backing strand for contrast against indigo stage
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    if (hasQuad) {
-      ctx.quadraticCurveTo(cx, cy, ex, ey);
-    } else {
-      ctx.lineTo(b1x, b1y);
-      ctx.lineTo(b2x, b2y);
-      ctx.lineTo(ex, ey);
-    }
+    traceSwapStrand(cy, b1y, b2y);
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.58);
     ctx.lineWidth = Math.max(2.1, 4.8 * widthFade);
     ctx.stroke();
@@ -16275,15 +16337,7 @@ export class BattleVfxDirector {
     const outerCy = Math.max(68, cy - 4);
     const outerB1y = Math.max(68, b1y - 4);
     const outerB2y = Math.max(68, b2y - 4);
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    if (hasQuad) {
-      ctx.quadraticCurveTo(cx, outerCy, ex, ey);
-    } else {
-      ctx.lineTo(b1x, outerB1y);
-      ctx.lineTo(b2x, outerB2y);
-      ctx.lineTo(ex, ey);
-    }
+    traceSwapStrand(outerCy, outerB1y, outerB2y);
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.86);
     ctx.lineWidth = Math.max(1.5, 2.7 * widthFade);
     ctx.stroke();
@@ -16292,15 +16346,7 @@ export class BattleVfxDirector {
     const innerCy = Math.min(378, cy + 3);
     const innerB1y = Math.min(378, b1y + 3);
     const innerB2y = Math.min(378, b2y + 3);
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    if (hasQuad) {
-      ctx.quadraticCurveTo(cx, innerCy, ex, ey);
-    } else {
-      ctx.lineTo(b1x, innerB1y);
-      ctx.lineTo(b2x, innerB2y);
-      ctx.lineTo(ex, ey);
-    }
+    traceSwapStrand(innerCy, innerB1y, innerB2y);
     ctx.strokeStyle = withAlpha(innerAccent, alpha * 0.96);
     ctx.lineWidth = Math.max(1.3, 2.2 * widthFade);
     ctx.stroke();
@@ -16311,7 +16357,7 @@ export class BattleVfxDirector {
     let py: number;
     let tx: number;
     let ty: number;
-    if (hasQuad) {
+    if (quad !== null) {
       const inv = 1 - travelU;
       px = inv * inv * sx + 2 * inv * travelU * cx + travelU * travelU * ex;
       py = inv * inv * sy + 2 * inv * travelU * cy + travelU * travelU * ey;
@@ -17049,14 +17095,21 @@ export class BattleVfxDirector {
       ctx.fillRect(bandLeft, bandTop + bandHeight - 1, bandWidth, 1);
 
       // Clip watermark, seal badge, and boss title cleanly inside the unfolding ink band
-      if (
-        typeof ctx.beginPath === 'function' &&
-        typeof ctx.rect === 'function' &&
-        typeof ctx.clip === 'function'
-      ) {
-        ctx.beginPath();
-        ctx.rect(bandLeft, bandTop, bandWidth, bandHeight);
-        ctx.clip();
+      try {
+        const beginPath = ctx.beginPath;
+        const rect = ctx.rect;
+        const clip = ctx.clip;
+        if (
+          typeof beginPath === 'function' &&
+          typeof rect === 'function' &&
+          typeof clip === 'function'
+        ) {
+          beginPath.call(ctx);
+          rect.call(ctx, bandLeft, bandTop, bandWidth, bandHeight);
+          (clip as () => void).call(ctx);
+        }
+      } catch {
+        // Degrade cleanly on throwing/restricted Canvas2D rect/clip getters or calls.
       }
 
       // Faint bronze-amber astrolabe watermark behind title
@@ -17308,7 +17361,20 @@ export class BattleVfxDirector {
     }
     if (batch.useTransformReset) {
       if (batch.drawnCount > 0) {
-        ctx.setTransform(batch.baseA, batch.baseB, batch.baseC, batch.baseD, batch.baseE, batch.baseF);
+        try {
+          batch.setTransform?.call(
+            ctx,
+            batch.baseA,
+            batch.baseB,
+            batch.baseC,
+            batch.baseD,
+            batch.baseE,
+            batch.baseF,
+          );
+        } catch {
+          batch.useTransformReset = false;
+          batch.setTransform = null;
+        }
       }
       if (batch.activeGlobalAlpha !== composedAlpha) {
         writeBaseAlphaSafe(ctx, composedAlpha);

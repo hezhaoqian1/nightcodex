@@ -411,6 +411,347 @@ describe('[R163-6] src/render/vfx.ts — BattleVfxDirector.draw throwing optiona
     expect(healthy.fillTexts.length).toBeGreaterThan(0);
     expect(healthy.getSaveBalance().saves).toBe(healthy.getSaveBalance().restores);
   });
+
+  it('[R2 P1-1] single-reads ctx.setTransform on multi-callout frames (TOCTOU safe), survives throwing setTransform calls, and leaks zero method refs', () => {
+    const seedTwoCallouts = (): BattleVfxDirector => {
+      const dir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+      dir.trigger(
+        makeEvent({
+          id: 'ev_r163_st_1',
+          kind: 'heal',
+          sourceId: 'ally_1',
+          targetId: 'ally_1',
+          value: 22,
+          effectiveness: 'neutral',
+          label: '+22',
+        }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, element: 'water' },
+      );
+      dir.trigger(
+        makeEvent({
+          id: 'ev_r163_st_2',
+          kind: 'crit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 55,
+          effectiveness: 'advantage',
+          label: '55 暴击',
+        }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+      );
+      expect(dir.getVisibleCalloutCount()).toBeGreaterThanOrEqual(2);
+      return dir;
+    };
+
+    // 1. TOCTOU 2nd-read throwing getter on ctx.setTransform
+    const dirToctou = seedTwoCallouts();
+    let setTransformReads = 0;
+    let setTransformCalls = 0;
+    const toctouCtx = createInstrumentedVfxCtx({
+      setTransform: {
+        get() {
+          setTransformReads += 1;
+          if (setTransformReads > 1) {
+            throw new Error('TOCTOU double read on ctx.setTransform');
+          }
+          return () => {
+            setTransformCalls += 1;
+          };
+        },
+      },
+    });
+    expect(() => dirToctou.draw(toctouCtx.ctx, 1280, 720, 'overlay')).not.toThrow();
+    expect(setTransformReads).toBe(1);
+    expect(setTransformCalls).toBeGreaterThanOrEqual(1);
+    expect(toctouCtx.fillTexts.length).toBeGreaterThanOrEqual(2);
+    expect(toctouCtx.getSaveBalance().saves).toBe(toctouCtx.getSaveBalance().restores);
+
+    // 2. Subsequent draw on a context without setTransform never invokes stale cached method ref
+    const prevCalls = setTransformCalls;
+    const noSetTransformCtx = createInstrumentedVfxCtx({
+      setTransform: { value: undefined },
+    });
+    expect(() => dirToctou.draw(noSetTransformCtx.ctx, 1280, 720, 'overlay')).not.toThrow();
+    expect(setTransformCalls).toBe(prevCalls);
+    expect(noSetTransformCtx.getSaveBalance().saves).toBe(
+      noSetTransformCtx.getSaveBalance().restores,
+    );
+
+    // 3. Throwing setTransform call during multi-callout frame degrades cleanly without crash
+    const dirThrowCall = seedTwoCallouts();
+    dirThrowCall.trigger(
+      makeEvent({
+        id: 'ev_r163_st_3',
+        kind: 'shield_break',
+        sourceId: 'ally_1',
+        targetId: 'foe_2',
+        value: null,
+        effectiveness: 'neutral',
+        label: '破盾',
+      }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, element: 'metal' },
+    );
+    let throwCalls = 0;
+    const throwingCallCtx = createInstrumentedVfxCtx({
+      setTransform: {
+        value: () => {
+          throwCalls += 1;
+          throw new Error('ctx.setTransform call boom');
+        },
+      },
+    });
+    expect(() => dirThrowCall.draw(throwingCallCtx.ctx, 1280, 720, 'overlay')).not.toThrow();
+    expect(throwCalls).toBe(1);
+    expect(throwingCallCtx.fillTexts.length).toBeGreaterThanOrEqual(2);
+    expect(throwingCallCtx.getSaveBalance().saves).toBe(throwingCallCtx.getSaveBalance().restores);
+  });
+
+  it('[R2 P2-1] single-reads ctx.measureText inside measureTextWidthExact (reads === 1, calls === 1 under TOCTOU)', () => {
+    const dir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+    dir.trigger(
+      makeEvent({
+        id: 'ev_r163_mt_toctou',
+        kind: 'heal',
+        sourceId: 'ally_1',
+        targetId: 'ally_1',
+        value: 24,
+        effectiveness: 'neutral',
+        label: '+24',
+      }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, element: 'water' },
+    );
+
+    let measureReads = 0;
+    let measureCalls = 0;
+    const toctouMeasureCtx = createInstrumentedVfxCtx({
+      measureText: {
+        get() {
+          measureReads += 1;
+          if (measureReads > 1) {
+            throw new Error('TOCTOU double read on ctx.measureText');
+          }
+          return () => {
+            measureCalls += 1;
+            return { width: 42 };
+          };
+        },
+      },
+    });
+
+    expect(() => dir.draw(toctouMeasureCtx.ctx, 1280, 720, 'overlay')).not.toThrow();
+    expect(measureReads).toBe(1);
+    expect(measureCalls).toBe(1);
+    expect(toctouMeasureCtx.fillTexts).toEqual(['+24']);
+    expect(toctouMeasureCtx.getSaveBalance().saves).toBe(toctouMeasureCtx.getSaveBalance().restores);
+  });
+
+  it('[R2 P2-2] guards optional ctx.rect, ctx.clip, ctx.quadraticCurveTo, ctx.strokeRect, and grad.addColorStop against throwing getters, throwing calls, and TOCTOU', () => {
+    // 1. drawBossIntro: ctx.rect, ctx.clip, ctx.strokeRect (throwing getter, throwing call, TOCTOU)
+    const seedBossBand = (): BattleVfxDirector => {
+      const dir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+      dir.trigger(
+        makeEvent({ id: 'ev_r163_boss_opt', kind: 'boss_intro', value: null, label: '镇庭玄兽' }),
+        { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'earth' },
+      );
+      for (let i = 0; i < 9; i += 1) {
+        dir.update(0.05);
+      }
+      return dir;
+    };
+
+    for (const prop of ['rect', 'clip', 'strokeRect'] as const) {
+      // Throwing getter
+      const getterMock = createInstrumentedVfxCtx({
+        [prop]: {
+          get() {
+            throw new Error(`hostile getter on ctx.${prop}`);
+          },
+        },
+      });
+      expect(() => seedBossBand().draw(getterMock.ctx, 1280, 720, 'overlay')).not.toThrow();
+      expect(getterMock.fillTexts).toContain('镇庭玄兽');
+      expect(getterMock.getSaveBalance().saves).toBe(getterMock.getSaveBalance().restores);
+
+      // Throwing call
+      const callMock = createInstrumentedVfxCtx({
+        [prop]: {
+          value: () => {
+            throw new Error(`hostile call on ctx.${prop}`);
+          },
+        },
+      });
+      expect(() => seedBossBand().draw(callMock.ctx, 1280, 720, 'overlay')).not.toThrow();
+      expect(callMock.fillTexts).toContain('镇庭玄兽');
+      expect(callMock.getSaveBalance().saves).toBe(callMock.getSaveBalance().restores);
+
+      // TOCTOU 2nd-read
+      let propReads = 0;
+      let propCalls = 0;
+      const toctouMock = createInstrumentedVfxCtx({
+        [prop]: {
+          get() {
+            propReads += 1;
+            if (propReads > 1) {
+              throw new Error(`TOCTOU double read on ctx.${prop}`);
+            }
+            return () => {
+              propCalls += 1;
+            };
+          },
+        },
+      });
+      expect(() => seedBossBand().draw(toctouMock.ctx, 1280, 720, 'overlay')).not.toThrow();
+      expect(propReads, `single-read failed on ctx.${prop}`).toBe(1);
+      expect(propCalls, `call count failed on ctx.${prop}`).toBe(1);
+    }
+
+    // 2. All 4 quadraticCurveTo sites in src/render/vfx.ts
+    //    (water_drop, leaf_blade, wood defeat_ring accent, water swap_pedestal arc)
+    const seedAllQuadPaths = (): BattleVfxDirector => {
+      const dir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+      dir.trigger(
+        makeEvent({ id: 'ev_r163_q_water', kind: 'hit', value: 24, effectiveness: 'neutral', label: '24' }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water' },
+      );
+      dir.trigger(
+        makeEvent({ id: 'ev_r163_q_wood', kind: 'hit', value: 26, effectiveness: 'neutral', label: '26' }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, element: 'wood' },
+      );
+      dir.triggerUnitDefeat('foe_2', BATTLE_STAGE_SLOTS.foeBack, 0, { element: 'wood' });
+      dir.trigger(
+        makeEvent({ id: 'ev_r163_q_swap', kind: 'swap', value: null, label: '换位' }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyBack, targetPos: BATTLE_STAGE_SLOTS.allyFront, element: 'water' },
+      );
+      dir.update(0.06);
+      return dir;
+    };
+
+    // Throwing quadraticCurveTo getter -> clean lineTo polygon fallback across all 4 sites
+    let lineToOnGetterThrow = 0;
+    const quadGetterMock = createInstrumentedVfxCtx({
+      quadraticCurveTo: {
+        get() {
+          throw new Error('hostile getter on ctx.quadraticCurveTo');
+        },
+      },
+      lineTo: {
+        value: () => {
+          lineToOnGetterThrow += 1;
+        },
+      },
+    });
+    expect(() => seedAllQuadPaths().draw(quadGetterMock.ctx, 1280, 720, 'world')).not.toThrow();
+    expect(lineToOnGetterThrow).toBeGreaterThan(0);
+    expect(quadGetterMock.getSaveBalance().saves).toBe(quadGetterMock.getSaveBalance().restores);
+
+    // Throwing quadraticCurveTo call -> clean lineTo polygon fallback on all 4 vfx.ts sites:
+    // (a) water_drop + leaf_blade particles + wood defeat_ring on arc-free world pass
+    let particleQuadThrows = 0;
+    let particleLineTo = 0;
+    const particleQuadCallMock = createInstrumentedVfxCtx({
+      arc: { value: undefined },
+      quadraticCurveTo: {
+        value: () => {
+          particleQuadThrows += 1;
+          throw new Error('hostile call on ctx.quadraticCurveTo (particles/defeat)');
+        },
+      },
+      lineTo: {
+        value: () => {
+          particleLineTo += 1;
+        },
+      },
+    });
+    expect(() => seedAllQuadPaths().draw(particleQuadCallMock.ctx, 1280, 720, 'all')).not.toThrow();
+    expect(particleQuadThrows).toBeGreaterThan(0);
+    expect(particleLineTo).toBeGreaterThan(0);
+    expect(particleQuadCallMock.getSaveBalance().saves).toBe(
+      particleQuadCallMock.getSaveBalance().restores,
+    );
+
+    // (b) wood defeat_ring accent + water swap_pedestal arc on full world pass
+    const stageQuadDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+    stageQuadDir.triggerUnitDefeat('foe_2', BATTLE_STAGE_SLOTS.foeBack, 0, { element: 'wood' });
+    stageQuadDir.trigger(
+      makeEvent({ id: 'ev_r163_q_swap_only', kind: 'swap', value: null, label: '换位' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBack, targetPos: BATTLE_STAGE_SLOTS.allyFront, element: 'water' },
+    );
+    stageQuadDir.update(0.06);
+    let stageQuadThrows = 0;
+    let stageLineTo = 0;
+    const stageQuadCallMock = createInstrumentedVfxCtx({
+      quadraticCurveTo: {
+        value: () => {
+          stageQuadThrows += 1;
+          throw new Error('hostile call on ctx.quadraticCurveTo (stage effects)');
+        },
+      },
+      lineTo: {
+        value: () => {
+          stageLineTo += 1;
+        },
+      },
+    });
+    expect(() => stageQuadDir.draw(stageQuadCallMock.ctx, 1280, 720, 'world')).not.toThrow();
+    expect(stageQuadThrows).toBeGreaterThanOrEqual(2);
+    expect(stageLineTo).toBeGreaterThan(0);
+    expect(stageQuadCallMock.getSaveBalance().saves).toBe(
+      stageQuadCallMock.getSaveBalance().restores,
+    );
+
+    // 3. grad.addColorStop (impact_flash + boss vignette: throwing getter, throwing call, TOCTOU)
+    for (const mode of ['getter', 'call', 'toctou'] as const) {
+      let addStopReads = 0;
+      let addStopCalls = 0;
+      const gradMock = createInstrumentedVfxCtx({
+        createRadialGradient: {
+          value: () => {
+            if (mode === 'getter') {
+              return {
+                get addColorStop() {
+                  throw new Error('hostile getter on grad.addColorStop');
+                },
+              };
+            }
+            if (mode === 'call') {
+              return {
+                addColorStop() {
+                  throw new Error('hostile call on grad.addColorStop');
+                },
+              };
+            }
+            return {
+              get addColorStop() {
+                addStopReads += 1;
+                if (addStopReads > 1) {
+                  throw new Error('TOCTOU double read on grad.addColorStop');
+                }
+                return () => {
+                  addStopCalls += 1;
+                };
+              },
+            };
+          },
+        },
+      });
+      const dir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+      dir.trigger(
+        makeEvent({ id: `ev_r163_acs_${mode}`, kind: 'crit', value: 48, label: '48 暴击' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'fire',
+          skillTier: 'heavy',
+        },
+      );
+      expect(() => dir.draw(gradMock.ctx, 1280, 720, 'world')).not.toThrow();
+      expect(gradMock.getSaveBalance().saves).toBe(gradMock.getSaveBalance().restores);
+      if (mode === 'toctou') {
+        expect(addStopReads).toBe(1);
+        expect(addStopCalls).toBe(3);
+      }
+    }
+  });
 });
 
 describe('[R163-6] src/render/vfx.ts — getCameraOffsetInto & getUnitTransformInto fail-closed out guards', () => {
