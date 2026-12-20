@@ -940,9 +940,9 @@ describe('[R69-B9E #2] [R159-2][P1] bossStage.ts single-read & revoked/throwing 
         },
       };
 
-      // 2a. Throwing getters on view.element, view.clan, status fields, charge.pierceShield, charge.element, and revoked trail Proxy
-      const hostileStatus = {} as NonNullable<BossStageHudView['statuses']>[number];
-      for (const k of ['id', 'label', 'stacks']) {
+      // 2a. Throwing getters on view.element, view.clan, status id/label, mid-read revoked status Proxy, charge.pierceShield, charge.element, and revoked trail Proxy
+      const hostileStatus = { stacks: 2 } as NonNullable<BossStageHudView['statuses']>[number];
+      for (const k of ['id', 'label']) {
         Object.defineProperty(hostileStatus, k, {
           enumerable: true,
           get() {
@@ -950,6 +950,16 @@ describe('[R69-B9E #2] [R159-2][P1] bossStage.ts single-read & revoked/throwing 
           },
         });
       }
+      const midRevokeStatusTarget = { id: 'corrode', label: '蚀', stacks: 2 };
+      const midRevokeStatus = Proxy.revocable(midRevokeStatusTarget, {
+        get(target, prop, receiver) {
+          if (prop === 'stacks') {
+            midRevokeStatus.revoke();
+            throw new TypeError('revoked mid-status');
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
       const hostileCharge = { ...baseView.charge! };
       Object.defineProperty(hostileCharge, 'pierceShield', {
         enumerable: true,
@@ -965,7 +975,7 @@ describe('[R69-B9E #2] [R159-2][P1] bossStage.ts single-read & revoked/throwing 
       });
       const hostileView: BossStageHudView = {
         ...baseView,
-        statuses: [hostileStatus],
+        statuses: [hostileStatus, midRevokeStatus.proxy as NonNullable<BossStageHudView['statuses']>[number]],
         charge: hostileCharge,
       };
       Object.defineProperty(hostileView, 'element', {
@@ -1423,21 +1433,40 @@ describe('[R69-B9E #7] [R159-7][P1] shrineOfferModal guards inner opt.* and prev
           },
         });
       }
-      const hostileOpt = {
+      // Mid-read revoked option Proxy + throwing synergyPreviews[j].* getters must fail closed with 0 throws
+      const midRevokeOptTarget = {
+        id: 'relic_mid_rev',
+        name: '折光灯',
+        category: 'combat' as const,
+        upside: '攻+2',
+        downside: '无',
+        charges: null,
+        active: true,
         synergyPreviews: [hostilePreview],
-      } as unknown as ShrineOfferView['options'][number];
-      for (const k of ['id', 'name', 'category', 'upside', 'downside']) {
-        Object.defineProperty(hostileOpt, k, {
-          enumerable: true,
-          get() {
-            throw new Error(`hostile opt.${k}`);
-          },
-        });
-      }
+      };
+      const midRevokeOpt = Proxy.revocable(midRevokeOptTarget, {
+        get(target, prop, receiver) {
+          if (prop === 'upside') {
+            midRevokeOpt.revoke();
+            throw new TypeError('revoked mid-opt');
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const safeOptWithHostilePreview: ShrineOfferView['options'][number] = {
+        id: 'relic_preview_throw',
+        name: '残碑镜',
+        category: 'combat',
+        upside: '盾+4',
+        downside: '敌意+1',
+        charges: null,
+        active: true,
+        synergyPreviews: [hostilePreview],
+      };
       const offer: ShrineOfferView = {
         shrineId: 'shrine_hostile',
         source: 'shrine',
-        options: [hostileOpt],
+        options: [midRevokeOpt.proxy, safeOptWithHostilePreview],
       };
 
       expect(() => modal.update(offer)).not.toThrow();

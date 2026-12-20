@@ -1087,7 +1087,14 @@ export function drawBossHudBar(
             const st = safeBossProp<unknown>(rawStatuses, String(i), null);
             if (!isSafeBossRecord(st)) continue;
             const stObj = st as unknown as NonNullable<BossStageHudView['statuses']>[number];
-            const rawStacks = safeBossProp<unknown>(stObj, 'stacks', undefined);
+            let rawStacks: unknown;
+            try {
+              rawStacks = stObj.stacks;
+            } catch (err) {
+              // R69-B9E ([R159-2]): Fail closed if st was revoked mid-read; rethrow live throwing getters to preserve AUD-12A-4 finally cleanup contract
+              if (!isSafeBossRecord(st)) continue;
+              throw err;
+            }
             if (typeof rawStacks !== 'number' || !Number.isFinite(rawStacks)) continue;
             const stacks = Math.floor(rawStacks);
             if (stacks <= 0) continue;

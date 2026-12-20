@@ -1292,7 +1292,19 @@ export function mountShrineOfferModal(
     }
   }
 
-  function safeShrineHasIndex(arr: readonly unknown[], idx: number): boolean {
+  function readShrinePropRevokeSafe<T>(obj: unknown, key: string, fallback: T): T {
+  try {
+    return (obj as Record<string, unknown>)[key] as T;
+  } catch (err) {
+    // R69-B9E ([R159-7]): Fail closed when obj is a revoked Proxy; rethrow live throwing getters to preserve [R152-5] mid-snapshot rollback contract
+    if (!isSafeShrineRecord(obj)) {
+      return fallback;
+    }
+    throw err;
+  }
+}
+
+function safeShrineHasIndex(arr: readonly unknown[], idx: number): boolean {
     try {
       return Object.prototype.hasOwnProperty.call(arr, idx);
     } catch {
@@ -1391,11 +1403,11 @@ export function mountShrineOfferModal(
     try {
       for (let idx = 0; idx < validCount; idx += 1) {
       const { optionIndex, relic: opt } = validOptions[idx]!;
-      const rawSigId = safeShrineProp<unknown>(opt, 'id', '');
+      const rawSigId = readShrinePropRevokeSafe<unknown>(opt, 'id', '');
       const sigId = typeof rawSigId === 'string' ? rawSigId : '';
-      const rawSigName = safeShrineProp<unknown>(opt, 'name', '');
+      const rawSigName = readShrinePropRevokeSafe<unknown>(opt, 'name', '');
       const sigName = typeof rawSigName === 'string' ? rawSigName : '';
-      const rawSigCategory = safeShrineProp<unknown>(opt, 'category', '');
+      const rawSigCategory = readShrinePropRevokeSafe<unknown>(opt, 'category', '');
       const isKnownCategory =
         typeof rawSigCategory === 'string' &&
         Object.prototype.hasOwnProperty.call(RELIC_CATEGORY_LABELS, rawSigCategory);
@@ -1403,9 +1415,9 @@ export function mountShrineOfferModal(
         ? (rawSigCategory as RelicCategory)
         : 'combat';
       const sigCategory = typeof rawSigCategory === 'string' ? rawSigCategory : '';
-      const rawSigUpside = safeShrineProp<unknown>(opt, 'upside', '');
+      const rawSigUpside = readShrinePropRevokeSafe<unknown>(opt, 'upside', '');
       const sigUpside = typeof rawSigUpside === 'string' ? rawSigUpside : '';
-      const rawSigDownside = safeShrineProp<unknown>(opt, 'downside', '');
+      const rawSigDownside = readShrinePropRevokeSafe<unknown>(opt, 'downside', '');
       const sigDownside = typeof rawSigDownside === 'string' ? rawSigDownside : '';
       signature += `${SIG_RECORD}${optionIndex}${SIG_FIELD}${sigId}${SIG_FIELD}${sigName}${SIG_FIELD}${sigCategory}${SIG_FIELD}${sigUpside}${SIG_FIELD}${sigDownside}`;
 
