@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   COURTYARD_SPECIAL_ROOM_PIGMENTS,
   FLOOR_THEMES,
+  SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS,
   drawSpecialRoomSurroundingInlay,
   type FloorNumber,
   type FramedSpecialRoomMarker,
@@ -731,7 +732,7 @@ describe('[WORLD-VIS-1F-COURTYARD-ELEVATION Part A] 1F 6-Room 3x3 Special-Room I
       lanternCoreMuted: PALETTE.amberMuted,
     });
 
-    // 4b. Floors 2-5 retain their exact original inlay styles (grooves 0.38-0.46, recess 0.34, unchanged accent hexes & alphas)
+    // 4b. Floors 2-5 use the calibrated SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS contract (grooves 0.50-0.60, recess 0.42)
     const expectedF2to5Alphas: Readonly<
       Record<
         Exclude<FloorNumber, 1>,
@@ -739,58 +740,59 @@ describe('[WORLD-VIS-1F-COURTYARD-ELEVATION Part A] 1F 6-Room 3x3 Special-Room I
       >
     > = {
       2: {
-        vault: [0.08, 0.1],
-        altar: [0.09, 0.13],
-        sanctuary: [0.07, 0.14],
-        relic: [0.1, 0.07],
-        elite: [0.1, 0.1],
-        boss: [0.09, 0.07],
+        vault: [0.84, 0.78],
+        altar: [0.84, 0.78],
+        sanctuary: [0.84, 0.36],
+        relic: [0.8, 0.36],
+        elite: [0.86, 0.78],
+        boss: [0.86, 0.82],
       },
       3: {
-        vault: [0.08, 0.1],
-        altar: [0.09, 0.13],
-        sanctuary: [0.08, 0.13],
-        relic: [0.1, 0.08],
-        elite: [0.1, 0.1],
-        boss: [0.09, 0.07],
+        vault: [0.84, 0.78],
+        altar: [0.84, 0.78],
+        sanctuary: [0.84, 0.8],
+        relic: [0.82, 0.8],
+        elite: [0.86, 0.78],
+        boss: [0.86, 0.82],
       },
       4: {
-        vault: [0.07, 0.08],
-        altar: [0.07, 0.11],
-        sanctuary: [0.05, 0.1],
-        relic: [0.08, 0.05],
-        elite: [0.08, 0.08],
-        boss: [0.08, 0.05],
+        vault: [0.84, 0.78],
+        altar: [0.84, 0.78],
+        sanctuary: [0.84, 0.8],
+        relic: [0.8, 0.8],
+        elite: [0.86, 0.78],
+        boss: [0.86, 0.82],
       },
       5: {
-        vault: [0.09, 0.11],
-        altar: [0.09, 0.14],
-        sanctuary: [0.08, 0.16],
-        relic: [0.11, 0.09],
-        elite: [0.1, 0.11],
-        boss: [0.1, 0.07],
+        vault: [0.84, 0.78],
+        altar: [0.84, 0.78],
+        sanctuary: [0.84, 0.82],
+        relic: [0.82, 0.8],
+        elite: [0.86, 0.78],
+        boss: [0.86, 0.82],
       },
     };
 
     const grooveAlphaF2to5: Readonly<Record<FramedSpecialRoomMarker, number>> = {
-      vault: 0.44,
-      altar: 0.44,
-      sanctuary: 0.38,
-      relic: 0.42,
-      elite: 0.46,
-      boss: 0.46,
+      vault: 0.56,
+      altar: 0.56,
+      sanctuary: 0.5,
+      relic: 0.54,
+      elite: 0.6,
+      boss: 0.6,
     };
 
     for (const floor of [2, 3, 4, 5] as const) {
       const p = FLOOR_THEMES[floor].palette;
+      const sp = SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS[floor];
       const alphaMap = expectedF2to5Alphas[floor];
       const expectedHexes: Readonly<Record<FramedSpecialRoomMarker, readonly [string, string]>> = {
-        vault: [PALETTE.amberPrimary, p.wallTrimStrong],
-        altar: [PALETTE.weaknessViolet, PALETTE.amberMuted],
-        sanctuary: [PALETTE.jadeBright, p.accentMid],
-        relic: [p.wallTrimStrong, p.accentBright],
-        elite: [PALETTE.foeOchre, p.wallTrimStrong],
-        boss: [PALETTE.dangerCoral, PALETTE.amberBright],
+        vault: [sp.vaultPrimary, sp.vaultSecondary],
+        altar: [sp.altarPrimary, sp.altarSecondary],
+        sanctuary: [sp.sanctuaryPrimary, sp.sanctuarySecondary],
+        relic: [sp.relicPrimary, sp.relicSecondary],
+        elite: [sp.elitePrimary, sp.eliteSecondary],
+        boss: [sp.bossPrimary, sp.bossSecondary],
       };
 
       for (const marker of ALL_MARKERS) {
@@ -798,18 +800,18 @@ describe('[WORLD-VIS-1F-COURTYARD-ELEVATION Part A] 1F 6-Room 3x3 Special-Room I
         const [pHex, sHex] = expectedHexes[marker];
         const [pAlpha, sAlpha] = alphaMap[marker];
 
-        expect(captured.groove, `F${floor} ${marker} groove unchanged`).toBe(
+        expect(captured.groove, `F${floor} ${marker} subtractive groove`).toBe(
           withAlpha(p.abyssBg, grooveAlphaF2to5[marker]),
         );
-        expect(captured.primary, `F${floor} ${marker} primary unchanged`).toBe(
+        expect(captured.primary, `F${floor} ${marker} subtractive primary`).toBe(
           withAlpha(pHex, pAlpha),
         );
-        expect(captured.secondary, `F${floor} ${marker} secondary unchanged`).toBe(
+        expect(captured.secondary, `F${floor} ${marker} subtractive secondary`).toBe(
           withAlpha(sHex, sAlpha),
         );
         if (marker === 'boss') {
-          expect(captured.recess, `F${floor} boss recess unchanged`).toBe(
-            withAlpha(p.abyssBg, 0.34),
+          expect(captured.recess, `F${floor} boss subtractive recess`).toBe(
+            withAlpha(p.abyssBg, 0.42),
           );
         }
       }
