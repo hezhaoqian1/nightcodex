@@ -127,6 +127,7 @@ import {
   settlePreGameplayReady,
   shouldCaptureCourtyardHearthKindledShot,
   shouldCaptureFloor3SpecialRoomApproachShot,
+  shouldCaptureLanternLitShot,
   shouldCaptureRevealedSecretRoomInlayApproachShot,
   shouldCaptureSpecialRoomInlayApproachShot,
   shouldCaptureVaultApproachShot,
@@ -9459,9 +9460,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(api.getPerfPauseState().resumeTimeoutCount).toBe(0);
     }
 
-    // (2c) aggregateProbeTelemetry (`0448cb26`): totalFrames 0 / NaN (despite finite medianMs/effectiveHz)
-    //      emits segmentHzDriftWarning on both single-segment and multi-segment aggregation (and multi-segment
-    //      recomputes totalFrames=0, medianMs=0, effectiveHz=0), failing closed in validateRunPerfBudget!
+    // (2c) aggregateProbeTelemetry (`0448cb26` + `[R65-2]`): forged finite 60Hz on 0/NaN-frame segments
+    //      emits segmentHzDriftWarning AND strictly poisons medianMs/effectiveHz to NaN (while genuine
+    //      empty 0-frame/0ms/0Hz segments still report totalFrames=0, medianMs=0, effectiveHz=0),
+    //      failing closed in validateRunPerfBudget!
     for (const badFrames of [0, Number.NaN]) {
       const badSeg: ProbeTelemetrySegment = {
         errors: [],
@@ -9486,9 +9488,36 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(multiAgg.segmentHzDriftWarning).toContain('seg#1');
       expect(multiAgg.segmentHzDriftWarning).toContain('seg#2');
       expect(multiAgg.framePacing.totalFrames).toBe(0);
-      expect(multiAgg.framePacing.medianMs).toBe(0);
-      expect(multiAgg.framePacing.effectiveHz).toBe(0);
+      expect(Number.isNaN(multiAgg.framePacing.medianMs)).toBe(true);
+      expect(Number.isNaN(multiAgg.framePacing.effectiveHz)).toBe(true);
     }
+    const cleanEmptySeg: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: {
+        totalFrames: 0,
+        medianMs: 0,
+        effectiveHz: 0,
+        maxFrameMs: 0,
+        p95Ms: 0,
+        p99Ms: 0,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      },
+      longTasks: cleanLt,
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [], bootFrameDeltas: [] },
+    };
+    const multiEmptyAgg = aggregateProbeTelemetry([cleanEmptySeg, cleanEmptySeg]);
+    expect(multiEmptyAgg.segmentHzDriftWarning).toContain('seg#1');
+    expect(multiEmptyAgg.framePacing.totalFrames).toBe(0);
+    expect(multiEmptyAgg.framePacing.medianMs).toBe(0);
+    expect(multiEmptyAgg.framePacing.effectiveHz).toBe(0);
   });
 
   it('26. R36 4-Axis Quality Spot-Audit (#1–#4): KeyH + live popover inspection, fatal hard UI layout violations, contradictory 60Hz/LongTask budgets & cross-motion caliber guards', async () => {
@@ -19604,175 +19633,223 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       return { page: mockPage as unknown as CdpPage, getKeyPresses: () => keyPresses };
     };
 
-    // (2a) Query-free URL -> strict no-op (0 key presses)
-    const cleanMock = makeMockRestartPage('sync', 'http://127.0.0.1:16788/', 'http://127.0.0.1:16788/');
-    const cleanRes = await verifySeededQuickRestartUrlSync(cleanMock.page, 'http://127.0.0.1:16788/', 42, {
-      timeoutMs: 20,
-      pollIntervalMs: 1,
-    });
-    expect(cleanRes).toEqual({
-      checked: false,
-      passed: true,
-      expectedNextSeed: null,
-      observedUrl: null,
-      sameDocumentNoReload: true,
-      errors: [],
-    });
-    expect(cleanMock.getKeyPresses()).toBe(0);
-
-    // (2b) Seeded ?seed=42&floors=5#frag -> ?seed=43&floors=5#frag via same-document replaceState
-    const syncMock = makeMockRestartPage(
-      'sync',
-      'http://127.0.0.1:16788/?seed=42&floors=5#frag',
-      'http://127.0.0.1:16788/?seed=43&floors=5#frag',
-    );
-    const syncRes = await verifySeededQuickRestartUrlSync(
-      syncMock.page,
-      'http://127.0.0.1:16788/?seed=42&floors=5#frag',
-      42,
-      { timeoutMs: 20, pollIntervalMs: 1, label: 'r55-sync' },
-    );
-    expect(syncRes.checked).toBe(true);
-    expect(syncRes.passed).toBe(true);
-    expect(syncRes.expectedNextSeed).toBe(43);
-    expect(syncRes.sameDocumentNoReload).toBe(true);
-    expect(syncRes.errors).toEqual([]);
-
-    // (2c) Uint32 wraparound 0xffffffff -> 1 AND [R62-1][P1] prevSeed=0 -> 1 (matches normalizeSeed(0)===0)
-    const wrapMock = makeMockRestartPage(
-      'sync',
-      'http://127.0.0.1:16788/?seed=4294967295&floors=5',
-      'http://127.0.0.1:16788/?seed=1&floors=5',
-    );
-    const wrapRes = await verifySeededQuickRestartUrlSync(
-      wrapMock.page,
-      'http://127.0.0.1:16788/?seed=4294967295&floors=5',
-      0xffffffff,
-      { timeoutMs: 20, pollIntervalMs: 1 },
-    );
-    expect(wrapRes.passed).toBe(true);
-    expect(wrapRes.expectedNextSeed).toBe(1);
-
-    const zeroSeedMock = makeMockRestartPage(
-      'sync',
-      'http://127.0.0.1:16788/?seed=0&floors=5',
-      'http://127.0.0.1:16788/?seed=1&floors=5',
-    );
-    const zeroSeedRes = await verifySeededQuickRestartUrlSync(
-      zeroSeedMock.page,
-      'http://127.0.0.1:16788/?seed=0&floors=5',
-      0,
-      { timeoutMs: 20, pollIntervalMs: 1 },
-    );
-    expect(zeroSeedRes.checked).toBe(true);
-    expect(zeroSeedRes.passed).toBe(true);
-    expect(zeroSeedRes.expectedNextSeed).toBe(1);
-    expect(zeroSeedRes.observedUrl).toBe('http://127.0.0.1:16788/?seed=1&floors=5');
-    expect(zeroSeedRes.errors).toEqual([]);
-
-    // (2d) Full page reload regression caught (both clean sentinel loss & CDP Execution context destroyed throws!)
-    const reloadMock = makeMockRestartPage(
-      'reload',
-      'http://127.0.0.1:16788/?seed=42&floors=5',
-      'http://127.0.0.1:16788/?seed=43&floors=5',
-    );
-    const reloadRes = await verifySeededQuickRestartUrlSync(
-      reloadMock.page,
-      'http://127.0.0.1:16788/?seed=42&floors=5',
-      42,
-      { timeoutMs: 20, pollIntervalMs: 1 },
-    );
-    expect(reloadRes.passed).toBe(false);
-    expect(reloadRes.sameDocumentNoReload).toBe(false);
-    expect(reloadRes.errors.some((e) => /reloaded page instead of history\.replaceState/.test(e))).toBe(true);
-
-    // [R62-2][P1] Transient CDP execution-context destruction during real Chromium reload -> retries & reports reload cleanly (never throws!)
-    let transientPollCalls = 0;
-    const transientReloadPage = {
-      evaluate: async <T>(expr: string): Promise<T> => {
-        if (expr.includes('__ncR55SeedSyncSentinel =')) return true as T;
-        if (expr.includes('window.location.href')) {
-          transientPollCalls += 1;
-          if (transientPollCalls === 1) {
-            throw new Error('Execution context was destroyed');
-          }
-          return {
-            href: 'http://127.0.0.1:16788/?seed=43&floors=5',
-            search: '?seed=43&floors=5',
-            sentinel: null,
-          } as T;
+    // (2a)-(2e) Run under deterministic fake timers ([R65-3][P1]: zero Windows 15.6ms wall-clock flake!)
+    vi.useFakeTimers();
+    try {
+      const runWithFakeTimers = async <T>(p: Promise<T>, maxAdvanceMs = 200): Promise<T> => {
+        let settled = false;
+        let result!: T;
+        let thrown: unknown;
+        let hasThrown = false;
+        const tracked = p.then(
+          (val) => {
+            settled = true;
+            result = val;
+          },
+          (err) => {
+            settled = true;
+            hasThrown = true;
+            thrown = err;
+          },
+        );
+        for (let elapsed = 0; !settled && elapsed <= maxAdvanceMs; elapsed += 5) {
+          await vi.advanceTimersByTimeAsync(5);
         }
-        return makeBaseExploreDom(1, false, '夜灯') as unknown as T;
-      },
-      pressKey: async () => {},
-    } as unknown as CdpPage;
-    const transientReloadRes = await verifySeededQuickRestartUrlSync(
-      transientReloadPage,
-      'http://127.0.0.1:16788/?seed=42&floors=5',
-      42,
-      { timeoutMs: 30, pollIntervalMs: 1 },
-    );
-    expect(transientReloadRes.checked).toBe(true);
-    expect(transientReloadRes.passed).toBe(false);
-    expect(transientReloadRes.sameDocumentNoReload).toBe(false);
-    expect(transientReloadRes.observedUrl).toBe('http://127.0.0.1:16788/?seed=43&floors=5');
-    expect(
-      transientReloadRes.errors.some((e) => /reloaded page instead of history\.replaceState/.test(e)),
-    ).toBe(true);
+        await tracked;
+        if (hasThrown) throw thrown;
+        return result;
+      };
 
-    // [R62-2][P1] Persistent CDP evaluate throw until deadline -> fails closed without uncaught throw
-    const persistentThrowPage = {
-      evaluate: async <T>(expr: string): Promise<T> => {
-        if (expr.includes('__ncR55SeedSyncSentinel =')) return true as T;
-        throw new Error('Execution context was destroyed');
-      },
-      pressKey: async () => {},
-    } as unknown as CdpPage;
-    const persistentThrowRes = await verifySeededQuickRestartUrlSync(
-      persistentThrowPage,
-      'http://127.0.0.1:16788/?seed=42&floors=5',
-      42,
-      { timeoutMs: 15, pollIntervalMs: 1 },
-    );
-    expect(persistentThrowRes.checked).toBe(true);
-    expect(persistentThrowRes.passed).toBe(false);
-    expect(persistentThrowRes.sameDocumentNoReload).toBe(false);
-    expect(persistentThrowRes.errors.some((e) => /Execution context was destroyed/.test(e))).toBe(true);
+      // (2a) Query-free URL -> strict no-op (0 key presses)
+      const cleanMock = makeMockRestartPage('sync', 'http://127.0.0.1:16788/', 'http://127.0.0.1:16788/');
+      const cleanRes = await runWithFakeTimers(
+        verifySeededQuickRestartUrlSync(cleanMock.page, 'http://127.0.0.1:16788/', 42, {
+          timeoutMs: 20,
+          pollIntervalMs: 1,
+        }),
+      );
+      expect(cleanRes).toEqual({
+        checked: false,
+        passed: true,
+        expectedNextSeed: null,
+        observedUrl: null,
+        sameDocumentNoReload: true,
+        errors: [],
+      });
+      expect(cleanMock.getKeyPresses()).toBe(0);
 
-    // [R62-2][P1] Setup evaluate/pressKey throw -> fails closed without uncaught throw
-    const setupThrowPage = {
-      evaluate: async () => {
-        throw new Error('CDP session closed during sentinel setup');
-      },
-      pressKey: async () => {},
-    } as unknown as CdpPage;
-    const setupThrowRes = await verifySeededQuickRestartUrlSync(
-      setupThrowPage,
-      'http://127.0.0.1:16788/?seed=42&floors=5',
-      42,
-      { timeoutMs: 15, pollIntervalMs: 1 },
-    );
-    expect(setupThrowRes.checked).toBe(true);
-    expect(setupThrowRes.passed).toBe(false);
-    expect(setupThrowRes.sameDocumentNoReload).toBe(false);
-    expect(setupThrowRes.errors.some((e) => /CDP session closed during sentinel setup/.test(e))).toBe(true);
+      // (2b) Seeded ?seed=42&floors=5#frag -> ?seed=43&floors=5#frag via same-document replaceState
+      const syncMock = makeMockRestartPage(
+        'sync',
+        'http://127.0.0.1:16788/?seed=42&floors=5#frag',
+        'http://127.0.0.1:16788/?seed=43&floors=5#frag',
+      );
+      const syncRes = await runWithFakeTimers(
+        verifySeededQuickRestartUrlSync(
+          syncMock.page,
+          'http://127.0.0.1:16788/?seed=42&floors=5#frag',
+          42,
+          { timeoutMs: 20, pollIntervalMs: 1, label: 'r55-sync' },
+        ),
+      );
+      expect(syncRes.checked).toBe(true);
+      expect(syncRes.passed).toBe(true);
+      expect(syncRes.expectedNextSeed).toBe(43);
+      expect(syncRes.sameDocumentNoReload).toBe(true);
+      expect(syncRes.errors).toEqual([]);
 
-    // (2e) Stale ?seed=42 URL caught
-    const staleMock = makeMockRestartPage(
-      'stale',
-      'http://127.0.0.1:16788/?seed=42&floors=5',
-      'http://127.0.0.1:16788/?seed=43&floors=5',
-    );
-    const staleRes = await verifySeededQuickRestartUrlSync(
-      staleMock.page,
-      'http://127.0.0.1:16788/?seed=42&floors=5',
-      42,
-      { timeoutMs: 20, pollIntervalMs: 1 },
-    );
-    expect(staleRes.passed).toBe(false);
-    expect(staleRes.errors.some((e) => /expected URL ".*seed=43.*" after \[R\] restart/.test(e))).toBe(true);
+      // (2c) Uint32 wraparound 0xffffffff -> 1 AND [R62-1][P1] prevSeed=0 -> 1 (matches normalizeSeed(0)===0)
+      const wrapMock = makeMockRestartPage(
+        'sync',
+        'http://127.0.0.1:16788/?seed=4294967295&floors=5',
+        'http://127.0.0.1:16788/?seed=1&floors=5',
+      );
+      const wrapRes = await runWithFakeTimers(
+        verifySeededQuickRestartUrlSync(
+          wrapMock.page,
+          'http://127.0.0.1:16788/?seed=4294967295&floors=5',
+          0xffffffff,
+          { timeoutMs: 20, pollIntervalMs: 1 },
+        ),
+      );
+      expect(wrapRes.passed).toBe(true);
+      expect(wrapRes.expectedNextSeed).toBe(1);
 
-    // 3. Wave R143 (impactPreview enemy on_hit retaliation) & Wave R144 (Boss phase banner 净异留弱)
+      const zeroSeedMock = makeMockRestartPage(
+        'sync',
+        'http://127.0.0.1:16788/?seed=0&floors=5',
+        'http://127.0.0.1:16788/?seed=1&floors=5',
+      );
+      const zeroSeedRes = await runWithFakeTimers(
+        verifySeededQuickRestartUrlSync(
+          zeroSeedMock.page,
+          'http://127.0.0.1:16788/?seed=0&floors=5',
+          0,
+          { timeoutMs: 20, pollIntervalMs: 1 },
+        ),
+      );
+      expect(zeroSeedRes.checked).toBe(true);
+      expect(zeroSeedRes.passed).toBe(true);
+      expect(zeroSeedRes.expectedNextSeed).toBe(1);
+      expect(zeroSeedRes.observedUrl).toBe('http://127.0.0.1:16788/?seed=1&floors=5');
+      expect(zeroSeedRes.errors).toEqual([]);
+
+      // (2d) Full page reload regression caught (both clean sentinel loss & CDP Execution context destroyed throws!)
+      const reloadMock = makeMockRestartPage(
+        'reload',
+        'http://127.0.0.1:16788/?seed=42&floors=5',
+        'http://127.0.0.1:16788/?seed=43&floors=5',
+      );
+      const reloadRes = await runWithFakeTimers(
+        verifySeededQuickRestartUrlSync(
+          reloadMock.page,
+          'http://127.0.0.1:16788/?seed=42&floors=5',
+          42,
+          { timeoutMs: 20, pollIntervalMs: 1 },
+        ),
+      );
+      expect(reloadRes.passed).toBe(false);
+      expect(reloadRes.sameDocumentNoReload).toBe(false);
+      expect(reloadRes.errors.some((e) => /reloaded page instead of history\.replaceState/.test(e))).toBe(true);
+
+      // [R62-2][P1] Transient CDP execution-context destruction during real Chromium reload -> retries & reports reload cleanly (never throws!)
+      let transientPollCalls = 0;
+      const transientReloadPage = {
+        evaluate: async <T>(expr: string): Promise<T> => {
+          if (expr.includes('__ncR55SeedSyncSentinel =')) return true as T;
+          if (expr.includes('window.location.href')) {
+            transientPollCalls += 1;
+            if (transientPollCalls === 1) {
+              throw new Error('Execution context was destroyed');
+            }
+            return {
+              href: 'http://127.0.0.1:16788/?seed=43&floors=5',
+              search: '?seed=43&floors=5',
+              sentinel: null,
+            } as T;
+          }
+          return makeBaseExploreDom(1, false, '夜灯') as unknown as T;
+        },
+        pressKey: async () => {},
+      } as unknown as CdpPage;
+      const transientReloadRes = await runWithFakeTimers(
+        verifySeededQuickRestartUrlSync(
+          transientReloadPage,
+          'http://127.0.0.1:16788/?seed=42&floors=5',
+          42,
+          { timeoutMs: 30, pollIntervalMs: 1 },
+        ),
+      );
+      expect(transientReloadRes.checked).toBe(true);
+      expect(transientReloadRes.passed).toBe(false);
+      expect(transientReloadRes.sameDocumentNoReload).toBe(false);
+      expect(transientReloadRes.observedUrl).toBe('http://127.0.0.1:16788/?seed=43&floors=5');
+      expect(
+        transientReloadRes.errors.some((e) => /reloaded page instead of history\.replaceState/.test(e)),
+      ).toBe(true);
+
+      // [R62-2][P1] Persistent CDP evaluate throw until deadline -> fails closed without uncaught throw
+      const persistentThrowPage = {
+        evaluate: async <T>(expr: string): Promise<T> => {
+          if (expr.includes('__ncR55SeedSyncSentinel =')) return true as T;
+          throw new Error('Execution context was destroyed');
+        },
+        pressKey: async () => {},
+      } as unknown as CdpPage;
+      const persistentThrowRes = await runWithFakeTimers(
+        verifySeededQuickRestartUrlSync(
+          persistentThrowPage,
+          'http://127.0.0.1:16788/?seed=42&floors=5',
+          42,
+          { timeoutMs: 15, pollIntervalMs: 1 },
+        ),
+      );
+      expect(persistentThrowRes.checked).toBe(true);
+      expect(persistentThrowRes.passed).toBe(false);
+      expect(persistentThrowRes.sameDocumentNoReload).toBe(false);
+      expect(persistentThrowRes.errors.some((e) => /Execution context was destroyed/.test(e))).toBe(true);
+
+      // [R62-2][P1] Setup evaluate/pressKey throw -> fails closed without uncaught throw
+      const setupThrowPage = {
+        evaluate: async () => {
+          throw new Error('CDP session closed during sentinel setup');
+        },
+        pressKey: async () => {},
+      } as unknown as CdpPage;
+      const setupThrowRes = await runWithFakeTimers(
+        verifySeededQuickRestartUrlSync(
+          setupThrowPage,
+          'http://127.0.0.1:16788/?seed=42&floors=5',
+          42,
+          { timeoutMs: 15, pollIntervalMs: 1 },
+        ),
+      );
+      expect(setupThrowRes.checked).toBe(true);
+      expect(setupThrowRes.passed).toBe(false);
+      expect(setupThrowRes.sameDocumentNoReload).toBe(false);
+      expect(setupThrowRes.errors.some((e) => /CDP session closed during sentinel setup/.test(e))).toBe(true);
+
+      // (2e) Stale ?seed=42 URL caught
+      const staleMock = makeMockRestartPage(
+        'stale',
+        'http://127.0.0.1:16788/?seed=42&floors=5',
+        'http://127.0.0.1:16788/?seed=43&floors=5',
+      );
+      const staleRes = await runWithFakeTimers(
+        verifySeededQuickRestartUrlSync(
+          staleMock.page,
+          'http://127.0.0.1:16788/?seed=42&floors=5',
+          42,
+          { timeoutMs: 20, pollIntervalMs: 1 },
+        ),
+      );
+      expect(staleRes.passed).toBe(false);
+      expect(staleRes.errors.some((e) => /expected URL ".*seed=43.*" after \[R\] restart/.test(e))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 3. Wave R143 (impactPreview enemy on_hit retaliation) & Wave R144 / [R149-Play-2] (Boss phase banner 净异留虚弱)
     const mirrorSp = CONTENT_PACK.species.find((s) => s.id === 'seal_mirror')!;
     const saltSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_salt')!;
     expect(mirrorSp).toBeDefined();
@@ -19862,13 +19939,13 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       fromPhase: 1,
       toPhase: 2,
       phaseTitle: '焦瘴合围',
-      detailTag: '护盾 +30 · 速度 +1 · 净异留弱',
+      detailTag: '护盾 +30 · 速度 +1 · 净异留虚弱',
     });
     director.triggerPhaseChange({
       fromPhase: 2,
       toPhase: 3,
       phaseTitle: '瘴渊覆潮',
-      detailTag: '护盾 +40 · 速度 +1 · 净异留弱',
+      detailTag: '护盾 +40 · 速度 +1 · 净异留虚弱',
     });
     director.update(180);
     const drawnTexts: string[] = [];
@@ -19909,9 +19986,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       shadowBlur: 0,
     } as unknown as CanvasRenderingContext2D;
     director.drawOverlay(mockCtx, 1280, 720);
-    const cleanseLines = drawnTexts.filter((t) => t.includes('净异留弱'));
+    const cleanseLines = drawnTexts.filter((t) => t.includes('净异留虚弱'));
     expect(cleanseLines.length).toBeGreaterThanOrEqual(1);
-    expect(cleanseLines.every((t) => t.split('净异留弱').length - 1 === 1)).toBe(true);
+    expect(cleanseLines.every((t) => t.split('净异留虚弱').length - 1 === 1)).toBe(true);
+    expect(drawnTexts.every((t) => !t.includes('净异留弱'))).toBe(true);
 
     // 4. docs/PLAYTEST.md synced through Batch 12B-12D (b177e517 / d10b76a7 / fa8668d6, 811 test files, R102-R105)
     const r55PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
@@ -20469,8 +20547,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       return (win.__ncPlaytestProbe as { readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[] })
         .readUiLayoutOverflows();
     };
-    // Range-measured 2px sliver on 3rd line -> detected as informational (non-hard) diagnostic
-    expect(isHardUiLayoutViolationKind('whisper_bar_line_clamp_sliver')).toBe(false);
+    // Range-measured 2px sliver on 3rd line -> detected (promoted to hard violation in R58 after R69-B9B closed [QA-Vis-WhisperLineClampSliver])
+    expect(isHardUiLayoutViolationKind('whisper_bar_line_clamp_sliver')).toBe(true);
     const sliverSamples = runWhisperSliverProbe({
       scrollHeight: 49,
       clientHeight: 34,
@@ -21206,5 +21284,394 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r57PlaytestMd, diskShotsR57, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #47 (R58): Red-Team Retro-Audit R65 4-class closures ([R65-1..6]), whisper_bar_line_clamp_sliver hard-violation promotion & PLAYTEST.md Batch 12J-12L sync', () => {
+    // 1. [R65-1][P1] validateBattleEntries MUST derive effectiveEntryMedianMs from segHzOnly (no inverted upperBudgetMs < lowerBudgetMs or 50ms cap on 24Hz!)
+    const lowHzSegOnlyEntry = {
+      battleIndex: 1,
+      speciesId: 'echo_eave',
+      isBoss: false,
+      floor: 1,
+      motion: 'normal' as const,
+      expectedTotalMs: 900,
+      expectedInputUnlockMs: 900,
+      entranceDurationMs: 1200,
+      hudVisibleMs: 120,
+      frameCount: 3, // < MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ (5)
+      medianMs: 41.7,
+      effectiveHz: 24,
+      segmentEffectiveHz: 24,
+      p95FrameMs: 83.4,
+      maxFrameMs: 83.4,
+      framesOver20ms: 3,
+      framesOver33ms: 3,
+      framesOver50ms: 1,
+      droppedFramesVsMedian: 1,
+      maxExcessOverMedianMs: 41.7,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+    const r65LowHzErrs = validateBattleEntries(
+      [{ runLabel: 'r65-24hz-segonly', motion: 'normal', battleEntries: [lowHzSegOnlyEntry] }],
+      'normal',
+      { requireCanonical60Hz: false },
+    );
+    expect(r65LowHzErrs, '24Hz segHzOnly entry with 83.4ms single-vsync jitter & 1200ms wall must pass').toEqual([]);
+    // Genuine 3-vsync 24Hz stall (125ms > 104.17ms) MUST still fail with segmentMedian label!
+    const r65LowHzStallErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r65-24hz-stall',
+          motion: 'normal',
+          battleEntries: [{ ...lowHzSegOnlyEntry, maxFrameMs: 125.1 }],
+        },
+      ],
+      'normal',
+      { requireCanonical60Hz: false },
+    );
+    expect(
+      r65LowHzStallErrs.some((e) => /exceeded low-Hz stall threshold.*segmentMedian=41\.67ms/.test(e)),
+    ).toBe(true);
+    // Run has 60Hz framePacing but battle entry carries segHzOnly=24 (no segmentMedianMs) -> MUST scale stall/wall to 24Hz
+    const r65MixedRunSegErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r65-60run-24seg',
+          motion: 'normal',
+          framePacing: {
+            medianMs: 16.67,
+            effectiveHz: 60,
+          },
+          battleEntries: [{ ...lowHzSegOnlyEntry, entranceDurationMs: 1600 }],
+        },
+      ],
+      'normal',
+      { requireCanonical60Hz: false },
+    );
+    expect(r65MixedRunSegErrs).toEqual([]);
+
+    // 2. [R65-2][P1] aggregateProbeTelemetry MUST reject forged 60Hz on 0-frame & totalFrames-mismatched segments
+    const baseBattleEntry = {
+      battleIndex: 1,
+      speciesId: 'echo_eave',
+      isBoss: false,
+      floor: 1,
+      motion: 'normal' as const,
+      expectedTotalMs: 280,
+      expectedInputUnlockMs: 280,
+      entranceDurationMs: 285,
+      hudVisibleMs: 50,
+      frameCount: 16,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95FrameMs: 16.8,
+      maxFrameMs: 33.4,
+      framesOver20ms: 1,
+      framesOver33ms: 1,
+      framesOver50ms: 0,
+      droppedFramesVsMedian: 1,
+      maxExcessOverMedianMs: 16.7,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+    const forgedZeroFrameSeg: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: {
+        totalFrames: 0,
+        medianMs: 16.67,
+        effectiveHz: 60,
+        maxFrameMs: 16.67,
+        p95Ms: 16.67,
+        p99Ms: 16.67,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      },
+      longTasks: {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      },
+      battleEntries: [baseBattleEntry],
+      rawFrames: { gameplayFrameDeltas: [], bootFrameDeltas: [] },
+    };
+    const aggForgedZeroSingle = aggregateProbeTelemetry([forgedZeroFrameSeg]);
+    expect(Number.isNaN(aggForgedZeroSingle.framePacing.medianMs)).toBe(true);
+    expect(Number.isNaN(aggForgedZeroSingle.framePacing.effectiveHz)).toBe(true);
+    expect(resolveEffectiveMeasuredHz(aggForgedZeroSingle.framePacing)).toBe(0);
+    expect(aggForgedZeroSingle.battleEntries[0]?.segmentEffectiveHz).toBe(0);
+
+    const healthy60Seg: ProbeTelemetrySegment = {
+      ...forgedZeroFrameSeg,
+      framePacing: { ...forgedZeroFrameSeg.framePacing, totalFrames: 20 },
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: Array.from({ length: 20 }, () => 16.67), bootFrameDeltas: [] },
+    };
+    const aggForgedZeroMulti = aggregateProbeTelemetry([forgedZeroFrameSeg, healthy60Seg]);
+    expect(Number.isNaN(aggForgedZeroMulti.framePacing.medianMs)).toBe(true);
+    expect(Number.isNaN(aggForgedZeroMulti.framePacing.effectiveHz)).toBe(true);
+    expect(aggForgedZeroMulti.battleEntries[0]?.segmentEffectiveHz).toBe(0);
+    expect(Number.isNaN(aggForgedZeroMulti.battleEntries[0]?.segmentMedianMs ?? 0)).toBe(true);
+
+    // Repro B: forged totalFrames (999 vs 2 raw gameplay frames) MUST poison & stamp 0Hz
+    const forgedCountSeg: ProbeTelemetrySegment = {
+      ...forgedZeroFrameSeg,
+      framePacing: { ...forgedZeroFrameSeg.framePacing, totalFrames: 999 },
+      rawFrames: { gameplayFrameDeltas: [16.67, 16.67], bootFrameDeltas: [] },
+    };
+    const aggForgedCountMulti = aggregateProbeTelemetry([forgedCountSeg, healthy60Seg]);
+    expect(Number.isNaN(aggForgedCountMulti.framePacing.medianMs)).toBe(true);
+    expect(Number.isNaN(aggForgedCountMulti.framePacing.effectiveHz)).toBe(true);
+    expect(aggForgedCountMulti.battleEntries[0]?.segmentEffectiveHz).toBe(0);
+
+    // 3. [R65-4][P1] shouldCaptureCourtyardHearthKindledShot & shouldCaptureLanternLitShot exact liveAdapter/hud parity
+    const seedRun = createShadowRun(42, 5);
+    const validHearth = seedRun.floorTheme?.courtyardHearths?.[0]!;
+    const hearthPos = validHearth.pos;
+    // Fractional turnsRemaining=0.5, unsafe MAX_SAFE_INTEGER+2, OOB pos, blank id MUST NOT capture kindled frame
+    expect(
+      shouldCaptureCourtyardHearthKindledShot(
+        {
+          ...seedRun,
+          floor: 1,
+          floorThemeMode: true,
+          floorTheme: {
+            ruleId: 'standard_lantern',
+            turn: 1,
+            courtyardHearths: [{ ...validHearth, state: 'kindled', turnsRemaining: 0.5 }],
+          },
+        },
+        null,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCaptureCourtyardHearthKindledShot(
+        {
+          ...seedRun,
+          floor: 1,
+          floorThemeMode: true,
+          floorTheme: {
+            ruleId: 'standard_lantern',
+            turn: 1,
+            courtyardHearths: [{ ...validHearth, state: 'kindled', turnsRemaining: Number.MAX_SAFE_INTEGER + 2 }],
+          },
+        },
+        null,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCaptureCourtyardHearthKindledShot(
+        {
+          ...seedRun,
+          floor: 1,
+          floorThemeMode: true,
+          floorTheme: {
+            ruleId: 'standard_lantern',
+            turn: 1,
+            courtyardHearths: [{ ...validHearth, id: '   ', state: 'kindled', turnsRemaining: 5 }],
+          },
+        },
+        null,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCaptureCourtyardHearthKindledShot(
+        {
+          ...seedRun,
+          floor: 1,
+          floorThemeMode: true,
+          floorTheme: {
+            ruleId: 'standard_lantern',
+            turn: 1,
+            courtyardHearths: [{ ...validHearth, pos: { x: 999, y: 999 }, state: 'kindled', turnsRemaining: 5 }],
+          },
+        },
+        null,
+        false,
+      ),
+    ).toBe(false);
+
+    // shouldCaptureLanternLitShot: strict 2F gate, floor(turnsRemaining)>0 safe int, dom modal-free, sparse/throwing safe
+    const f2LitRun: RunState = {
+      ...seedRun,
+      floor: 2,
+      floorThemeMode: true,
+      floorTheme: {
+        ruleId: 'stele_mist',
+        turn: 1,
+        steleBraziers: [
+          { id: 'b1', roomId: 0, pos: hearthPos, state: 'lit', turnsRemaining: 4, lightRadius: 6, alertRadius: 4 },
+        ],
+      },
+    };
+    expect(shouldCaptureLanternLitShot(f2LitRun, false)).toBe(true);
+    expect(shouldCaptureLanternLitShot({ ...f2LitRun, floor: 1 }, false)).toBe(false);
+    expect(shouldCaptureLanternLitShot({ ...f2LitRun, floor: 3 }, true)).toBe(false);
+    expect(
+      shouldCaptureLanternLitShot(
+        {
+          ...f2LitRun,
+          floorTheme: {
+            ruleId: 'stele_mist',
+            turn: 1,
+            steleBraziers: [
+              { id: 'b0', roomId: 0, pos: hearthPos, state: 'lit', turnsRemaining: 0, lightRadius: 6, alertRadius: 4 },
+            ],
+          },
+        },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCaptureLanternLitShot(
+        {
+          ...f2LitRun,
+          floorTheme: {
+            ruleId: 'stele_mist',
+            turn: 1,
+            steleBraziers: [
+              { id: 'b05', roomId: 0, pos: hearthPos, state: 'lit', turnsRemaining: 0.5, lightRadius: 6, alertRadius: 4 },
+            ],
+          },
+        },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCaptureLanternLitShot(f2LitRun, true, { vaultOpen: true } as unknown as DomSnapshot),
+    ).toBe(false);
+
+    // 4. [R65-5][P2] Outer-clipped / inner-clamped wrapper sliver detection + full-width coords & 追近 leak detection
+    expect(isHardUiLayoutViolationKind('whisper_bar_line_clamp_sliver')).toBe(true);
+    expect(hasEncounterMoveCoordLeak('#8 未知夜兽 追近 (12, 8)')).toBe(true);
+    expect(hasEncounterMoveCoordLeak('#8 未知精锐 自西南逼近（12, 8）')).toBe(true);
+    expect(hasEncounterMoveCoordLeak('#8 未知精锐 于东侧游荡（12，8）')).toBe(true);
+    expect(hasEncounterMoveCoordLeak('#1 向东行至（11，20）')).toBe(false);
+
+    // Outer .nc-whisper-bar clips (overflow: hidden, padding-bottom: 2px), inner child clamps (overflow: visible)
+    const innerClampEl = {
+      hidden: false,
+      textContent: '#702 双瘴渊主 · 瘴蚀兽转入三阶段「终夜归瘴」（护盾 +24 · 速度 +2 · 净异留虚弱）',
+      clientWidth: 320,
+      scrollWidth: 320,
+      clientHeight: 30,
+      scrollHeight: 45,
+      getBoundingClientRect: () => ({ top: 52, bottom: 82, left: 20, right: 340, width: 320, height: 30 }),
+      _style: {
+        overflowX: 'visible',
+        overflowY: 'visible',
+        webkitLineClamp: '2',
+        lineClamp: '2',
+        paddingBottom: '0px',
+        borderBottomWidth: '0px',
+        lineHeight: '15px',
+      },
+    };
+    const outerClipEl = {
+      hidden: false,
+      textContent: innerClampEl.textContent,
+      clientWidth: 320,
+      scrollWidth: 320,
+      clientHeight: 34,
+      scrollHeight: 49,
+      firstElementChild: innerClampEl,
+      closest: () => null,
+      getBoundingClientRect: () => ({ top: 50, bottom: 84, left: 20, right: 340, width: 320, height: 34 }),
+      _style: {
+        overflowX: 'hidden',
+        overflowY: 'hidden',
+        webkitLineClamp: 'none',
+        lineClamp: 'none',
+        paddingBottom: '2px',
+        borderBottomWidth: '0px',
+        lineHeight: '15px',
+      },
+    };
+    const outerWrapDoc = {
+      documentElement: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+      body: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+      querySelector: (sel: string) => (sel === '.nc-whisper-bar' ? outerClipEl : null),
+      querySelectorAll: () => [],
+      createRange: () => ({
+        selectNodeContents: () => {},
+        getClientRects: () =>
+          [52, 67, 82].map((top) => ({ top, bottom: top + 15, left: 20, right: 320, width: 300, height: 15 })),
+      }),
+    };
+    const outerWrapWin: Record<string, unknown> = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      document: outerWrapDoc,
+      performance: { now: () => 1000 },
+      console: { error: () => {}, warn: () => {} },
+      addEventListener: () => {},
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+      getComputedStyle: (el: { _style?: Record<string, string> }) => el._style ?? {},
+    };
+    new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+      outerWrapWin,
+      outerWrapDoc,
+      outerWrapWin.performance,
+      outerWrapWin.console,
+    );
+    const outerWrapOverflows = (
+      outerWrapWin.__ncPlaytestProbe as { readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[] }
+    ).readUiLayoutOverflows();
+    expect(outerWrapOverflows.find((s) => s.kind === 'whisper_bar_line_clamp_sliver')?.sampleText).toContain(
+      'sliver=2px',
+    );
+
+    // 5. [R65-6][P2] auditPlaytestDocSyntax Rule 6 MUST catch VIS_CAPTURE_EXIT / 截屏采拍 / metrics-before-shots=ON
+    expect(
+      auditPlaytestDocSyntax('- ③ 25 张截屏通宵 `VIS_CAPTURE_EXIT=0`\n', []).some((e) =>
+        /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+      ),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax('- ③ 25 图截屏采拍 **`EXIT=0`**\n', []).some((e) =>
+        /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+      ),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax('- `max=33.4ms / 0 LT` under shots=ON\n', []).some((e) =>
+        /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+      ),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax(
+        '- ③ 25 图截屏采拍（`shots=ON`, `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`）**`EXIT=0`**\n',
+        [],
+      ),
+    ).toEqual([]);
+
+    // 6. docs/PLAYTEST.md synced through Batch 12J-12L (5d1071ba / 5ae1d429 / 99bbe795 / bba82b3e, 828 test files, R110 & Visual QA R110)
+    const r58PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r58PlaytestMd).toContain('5d1071ba');
+    expect(r58PlaytestMd).toContain('5ae1d429');
+    expect(r58PlaytestMd).toContain('99bbe795');
+    expect(r58PlaytestMd).toContain('bba82b3e');
+    const r58TestFileCount = Number.parseInt(/全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r58PlaytestMd)?.[1] ?? '0', 10);
+    expect(r58TestFileCount).toBeGreaterThanOrEqual(828);
+    expect(r58PlaytestMd).toContain('#47');
+    expect(r58PlaytestMd).toContain('Visual QA Inspector R110');
+    const diskShotsR58 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r58PlaytestMd, diskShotsR58, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });
