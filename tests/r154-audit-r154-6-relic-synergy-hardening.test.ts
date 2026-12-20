@@ -920,4 +920,188 @@ describe('[R154-6] src/sim/battle/relicSynergy.ts audit hardening', () => {
       expect(Object.keys(simApi).sort()).toEqual(['createRun', 'stateHash', 'step']);
     });
   });
+
+  describe('6. R2 WeakMap frozen-pack cache safety, non-frozen invalidation & 1:1 parity', () => {
+    it('never stale-caches non-frozen content.relics or partially frozen defs/synergyTags/getters/prototypes', () => {
+      const base = CONTENT_PACK.relics[0]!;
+
+      // Case A: non-frozen content.relics array mutated in place
+      const mutableDefs: RelicDef[] = [
+        { ...base, id: 'm_1', synergyTags: ['corrode'] },
+        { ...base, id: 'm_2', synergyTags: ['corrode'] },
+      ];
+      const mutablePack = makePack(mutableDefs);
+      const runRelics = [makeRelic('m_1'), makeRelic('m_2')];
+
+      const beforeA = evaluateRelicSynergies(runRelics, mutablePack);
+      expect(beforeA.activeTiers).toEqual([
+        { tag: 'corrode', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      mutableDefs[0] = { ...base, id: 'm_1', synergyTags: ['ember'] };
+      mutableDefs[1] = { ...base, id: 'm_2', synergyTags: ['ember'] };
+      const afterA = evaluateRelicSynergies(runRelics, mutablePack);
+      expect(afterA.counts.corrode).toBe(0);
+      expect(afterA.activeTiers).toEqual([
+        { tag: 'ember', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // Case B: frozen content.relics array, but unfrozen def object
+      const unfrozenDef1 = { ...base, id: 'pf_1', synergyTags: Object.freeze(['seal']) };
+      const unfrozenDef2 = { ...base, id: 'pf_2', synergyTags: Object.freeze(['seal']) };
+      const frozenArrayMutableDefs = Object.freeze([unfrozenDef1, unfrozenDef2]);
+      const packB = makePack(frozenArrayMutableDefs);
+      const relicsB = [makeRelic('pf_1'), makeRelic('pf_2')];
+
+      expect(evaluateRelicSynergies(relicsB, packB).counts.seal).toBe(2);
+      (unfrozenDef1 as { synergyTags: readonly string[] }).synergyTags = Object.freeze(['bond']);
+      (unfrozenDef2 as { synergyTags: readonly string[] }).synergyTags = Object.freeze(['bond']);
+      const afterB = evaluateRelicSynergies(relicsB, packB);
+      expect(afterB.counts.seal).toBe(0);
+      expect(afterB.activeTiers).toEqual([
+        { tag: 'bond', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // Case C: frozen content.relics and frozen def, but unfrozen synergyTags array
+      const mutableTags1 = ['echo'];
+      const mutableTags2 = ['echo'];
+      const frozenDefsMutableTags = Object.freeze([
+        Object.freeze({ ...base, id: 'mt_1', synergyTags: mutableTags1 }),
+        Object.freeze({ ...base, id: 'mt_2', synergyTags: mutableTags2 }),
+      ]);
+      const packC = makePack(frozenDefsMutableTags);
+      const relicsC = [makeRelic('mt_1'), makeRelic('mt_2')];
+
+      expect(evaluateRelicSynergies(relicsC, packC).counts.echo).toBe(2);
+      mutableTags1.push('burst');
+      mutableTags2.push('burst');
+      const afterC = evaluateRelicSynergies(relicsC, packC);
+      expect(afterC.counts.echo).toBe(2);
+      expect(afterC.counts.burst).toBe(2);
+      expect(afterC.activeTiers).toEqual([
+        { tag: 'echo', count: 2, activeTier: 1, nextThreshold: 3 },
+        { tag: 'burst', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+
+      // Case D: frozen content.relics & frozen def with non-configurable getter (must NOT cache & must read once per call)
+      let dynamicTag: RelicSynergyTag = 'breaker';
+      let getterCalls = 0;
+      const defWithFrozenGetter = Object.freeze({
+        id: 'fg_1',
+        get synergyTags() {
+          getterCalls += 1;
+          return [dynamicTag];
+        },
+      });
+      const defPartner = Object.freeze({
+        id: 'fg_2',
+        get synergyTags() {
+          return [dynamicTag];
+        },
+      });
+      const packD = makePack(Object.freeze([defWithFrozenGetter, defPartner]));
+      const relicsD = [makeRelic('fg_1'), makeRelic('fg_2')];
+
+      expect(evaluateRelicSynergies(relicsD, packD).counts.breaker).toBe(2);
+      expect(getterCalls).toBe(1);
+      dynamicTag = 'sustain';
+      const afterD = evaluateRelicSynergies(relicsD, packD);
+      expect(afterD.counts.breaker).toBe(0);
+      expect(afterD.counts.sustain).toBe(2);
+      expect(getterCalls).toBe(2);
+
+      // Case E: frozen def inheriting synergyTags from mutable prototype (no own synergyTags descriptor)
+      const mutableProto: { synergyTags: readonly string[] } = { synergyTags: ['corrode'] };
+      const protoDef1 = Object.freeze(Object.assign(Object.create(mutableProto), { id: 'pr_1' }));
+      const protoDef2 = Object.freeze(Object.assign(Object.create(mutableProto), { id: 'pr_2' }));
+      const packE = makePack(Object.freeze([protoDef1, protoDef2]));
+      const relicsE = [makeRelic('pr_1'), makeRelic('pr_2')];
+
+      expect(evaluateRelicSynergies(relicsE, packE).counts.corrode).toBe(2);
+      mutableProto.synergyTags = ['ember'];
+      const afterE = evaluateRelicSynergies(relicsE, packE);
+      expect(afterE.counts.corrode).toBe(0);
+      expect(afterE.counts.ember).toBe(2);
+    });
+
+    it('stays fail-closed on frozen Proxies that revoke after warming cache or throw in get traps', () => {
+      // 1. Revocable Proxy wrapping deeply frozen CONTENT_PACK.relics: warms cache on call 1, revoked on call 2
+      const { proxy: revocableFrozenRelics, revoke } = Proxy.revocable(CONTENT_PACK.relics, {});
+      const packRev = makePack(revocableFrozenRelics);
+      const res1 = evaluateRelicSynergies(validRelics, packRev);
+      expect(res1.counts.corrode).toBe(2);
+
+      revoke();
+      expect(() => evaluateRelicSynergies(validRelics, packRev)).not.toThrow();
+      expect(evaluateRelicSynergies(validRelics, packRev)).toBe(EMPTY_RELIC_SYNERGY_EVALUATION);
+
+      // 2. Proxy wrapping deeply frozen array whose get trap throws on index 0
+      const base = CONTENT_PACK.relics[0]!;
+      const frozenTarget = Object.freeze([
+        Object.freeze({ ...base, id: 'fp_throw', synergyTags: Object.freeze(['burst']) }),
+        Object.freeze({ ...base, id: 'fp_ok_1', synergyTags: Object.freeze(['burst']) }),
+        Object.freeze({ ...base, id: 'fp_ok_2', synergyTags: Object.freeze(['burst']) }),
+      ]);
+      const throwingFrozenProxy = new Proxy(frozenTarget, {
+        get(t, prop, receiver) {
+          if (prop === '0') {
+            throw new Error('proxy get trap boom at 0');
+          }
+          return Reflect.get(t, prop, receiver);
+        },
+      });
+      const packTrap = makePack(throwingFrozenProxy);
+      const resTrap = evaluateRelicSynergies(
+        [makeRelic('fp_throw'), makeRelic('fp_ok_1'), makeRelic('fp_ok_2')],
+        packTrap,
+      );
+      // Slot 0 throws -> must be skipped cleanly, slots 1 & 2 activate burst Tier 1 (count 2, NOT 3)
+      expect(resTrap.counts.burst).toBe(2);
+      expect(resTrap.activeTiers).toEqual([
+        { tag: 'burst', count: 2, activeTier: 1, nextThreshold: 3 },
+      ]);
+    });
+
+    it('produces exact 1:1 parity between deeply frozen cached CONTENT_PACK.relics and an uncached mutable copy across all tags, duplicates, and full relic set', () => {
+      expect(Object.isFrozen(CONTENT_PACK.relics)).toBe(true);
+      const uncachedMutablePack: ContentPack = {
+        ...CONTENT_PACK,
+        relics: CONTENT_PACK.relics.map((def) => ({
+          ...def,
+          synergyTags: [...(def.synergyTags ?? [])],
+        })),
+      };
+
+      // Warm cache on frozen CONTENT_PACK.relics
+      evaluateRelicSynergies(validRelics, CONTENT_PACK);
+
+      for (const tag of RELIC_SYNERGY_TAGS) {
+        const tagged = CONTENT_PACK.relics.filter((r) => r.synergyTags?.includes(tag));
+        for (const count of [0, 1, 2, 3, 4]) {
+          const slice = tagged.slice(0, count).map((r) => makeRelic(r.id));
+          expect(evaluateRelicSynergies(slice, CONTENT_PACK)).toEqual(
+            evaluateRelicSynergies(slice, uncachedMutablePack),
+          );
+        }
+        // Duplicate IDs + inactive entries + unknown IDs
+        const mixed = [
+          makeRelic(tagged[0]!.id, false),
+          makeRelic(tagged[0]!.id, true),
+          makeRelic(tagged[0]!.id, true),
+          makeRelic('nonexistent_relic_id', true),
+          makeRelic(tagged[1]!.id, true),
+          makeRelic(tagged[2]!.id, false),
+        ];
+        expect(evaluateRelicSynergies(mixed, CONTENT_PACK)).toEqual(
+          evaluateRelicSynergies(mixed, uncachedMutablePack),
+        );
+      }
+
+      // All 120 CONTENT_PACK relics active simultaneously
+      const allActive = CONTENT_PACK.relics.map((r) => makeRelic(r.id, true));
+      expect(evaluateRelicSynergies(allActive, CONTENT_PACK)).toEqual(
+        evaluateRelicSynergies(allActive, uncachedMutablePack),
+      );
+    });
+  });
 });
