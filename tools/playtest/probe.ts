@@ -2747,16 +2747,47 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         false,
       );
     }
-    const codexFlatGridEl = document.querySelector('.nc-codex-modal .nc-codex-grid');
-    if (codexFlatGridEl) {
-      checkOverflowEl(
-        'codex_sections_overflow',
-        '.nc-codex-grid',
-        codexFlatGridEl,
-        'x',
-        codexFlatGridEl.textContent,
-        false,
-      );
+    const codexSectionEls = document.querySelectorAll('.nc-codex-modal .nc-codex-section');
+    for (let i = 0; i < codexSectionEls.length; i += 1) {
+      const secEl = codexSectionEls[i];
+      if (secEl) {
+        checkOverflowEl(
+          'codex_sections_overflow',
+          '.nc-codex-section',
+          secEl,
+          'x',
+          secEl.textContent,
+          false,
+        );
+      }
+    }
+    const codexGridEls = document.querySelectorAll('.nc-codex-modal .nc-codex-grid');
+    if (codexGridEls.length > 0) {
+      for (let i = 0; i < codexGridEls.length; i += 1) {
+        const gridEl = codexGridEls[i];
+        if (gridEl) {
+          checkOverflowEl(
+            'codex_sections_overflow',
+            '.nc-codex-grid',
+            gridEl,
+            'x',
+            gridEl.textContent,
+            false,
+          );
+        }
+      }
+    } else {
+      const codexFlatGridEl = document.querySelector('.nc-codex-modal .nc-codex-grid');
+      if (codexFlatGridEl) {
+        checkOverflowEl(
+          'codex_sections_overflow',
+          '.nc-codex-grid',
+          codexFlatGridEl,
+          'x',
+          codexFlatGridEl.textContent,
+          false,
+        );
+      }
     }
     // [R65] Informational cross-battle stale-count guard tracking @mon-core [R161-Play-2]
     // (pure DOM visibility/text/children read; runs ONLY inside readUiLayoutOverflows).
@@ -4794,14 +4825,17 @@ export function aggregateProbeTelemetry(
     if (
       lt.gameplayCount === 0
         ? lt.gameplayMaxMs > 0 || lt.gameplayTotalMs > 0
-        : lt.gameplayMaxMs <= 0 || lt.gameplayTotalMs < lt.gameplayMaxMs
+        : lt.gameplayMaxMs <= 0 ||
+          lt.gameplayTotalMs < lt.gameplayMaxMs - 0.05 ||
+          lt.gameplayTotalMs > lt.gameplayMaxMs * lt.gameplayCount + 0.05 * lt.gameplayCount
     ) {
       return false;
     }
     if (
       lt.totalCount === 0
         ? lt.maxDurationMs > 0
-        : lt.maxDurationMs <= 0 || lt.maxDurationMs < Math.max(lt.bootMaxMs, lt.gameplayMaxMs)
+        : lt.maxDurationMs <= 0 ||
+          Math.abs(lt.maxDurationMs - Math.max(lt.bootMaxMs, lt.gameplayMaxMs)) > 0.05
     ) {
       return false;
     }

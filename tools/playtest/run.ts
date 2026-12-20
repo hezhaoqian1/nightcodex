@@ -1792,21 +1792,22 @@ export function auditPlaytestDocSyntax(
     }
   }
 
-  // (6) [R61-6][R65-6][R66-4][R67-4][R69-1][R70-1][R71-1][R160-8] Every `shots=ON` performance-reporting
-  //     clause MUST carry the canonical caliber isolation tag `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`
-  //     in its immediate clause so screenshot-enabled runs are never silently mixed with Clean 60Hz numbers.
+  // (6) [R61-6][R65-6][R66-4][R67-4][R69-1][R70-1][R71-1][R160-8][R73-3][R74-2] Every `shots=ON`
+  //     performance-reporting clause MUST carry the canonical caliber isolation tag
+  //     `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` in its immediate clause so screenshot-enabled
+  //     runs are never silently mixed with Clean 60Hz numbers.
   const SHOTS_CALIBER_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
   const shotsPerfMetricRe =
-    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|maxFrameMs|medianMs|p99|p99Ms|p95|p95Ms|bMax|bCold|preMax|postMax|openWallMs|firstRafMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*`?\s*(?:ms`?\s*)?(?:(?:局内|次|个|条)\s*)?(?:(?:LT|LongTask)\b|慢帧|长任务)|\b\d+\s*`?\s*帧\s*`?(?:>\s*(?:33(?:\.3)?|50)(?:ms)?|\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*ms)|>\s*(?:33(?:\.3)?|50)(?:ms)?=\d|\b\d+(?:\.\d+)?(?:ms)?\s*\/\s*\d+(?:\.\d+)?ms\b)/;
+    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|maxFrameMs|med|median|medianMs|p50|p50Ms|p99|p99Ms|p95|p95Ms|bMax|bCold|coldB1|preMax|postMax|openWallMs|firstRaf|firstRafMs|over50ms|over33ms|over20ms|layoutCheckPausedMs|r2PauseMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*`?\s*(?:ms`?\s*)?(?:(?:局内|次|个|条)\s*)?`?(?:(?:LT|LongTask)\b|慢帧|长任务)|\b\d+\s*`?\s*帧\s*`?(?:>\s*(?:33(?:\.3)?|50)(?:ms)?|\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*ms)|\b\d+\s*`?\s*>\s*(?:33(?:\.3)?|50)(?:ms)?\b|>\s*(?:33(?:\.3)?|50)(?:ms)?=\d|\b\d+(?:\.\d+)?(?:ms)?\s*\/\s*\d+(?:\.\d+)?ms\b)/;
   const shotsTriggerRe =
-    /`?shots=ON`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|,，]+)?|`?\b[rR]\d+[a-z]?-vis\b`?/g;
+    /`?shots=ON`?|`?screenshotsEnabled=true`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|,，]+)?|`?\b[rR]\d+[a-z]?(?:-[a-z0-9]+)*-vis\b`?/g;
   const newRunCommaBoundaryRe =
-    /[,，]\s*(?:`?Run\s*\d+|次轮|第\s*\d+\s*轮|复跑|另测|再跑|`?[rR]\d+[a-z]?-vis\b)/i;
+    /[,，]\s*(?:`?Run\s*\d+|次轮|第\s*\d+\s*轮|复跑|另测|再跑|以及|另(?:一次|外|一轮)?|又|与|和|`?[rR]\d+[a-z]?(?:-[a-z0-9]+)*-vis\b)/i;
   const getShotsTriggerClass = (tok: string): 'shots' | 'vis_exit' | 'capture' | 'flag' | 'vis_run' => {
-    if (/^`?shots=ON`?$/.test(tok)) return 'shots';
+    if (/^`?(?:shots=ON|screenshotsEnabled=true)`?$/.test(tok)) return 'shots';
     if (/^VIS_(?:CAPTURE_)?EXIT=[01]$/.test(tok)) return 'vis_exit';
     if (tok.startsWith('--screenshots')) return 'flag';
-    if (/^`?[rR]\d+[a-z]?-vis`?$/.test(tok)) return 'vis_run';
+    if (/^`?[rR]\d+[a-z]?(?:-[a-z0-9]+)*-vis`?$/.test(tok)) return 'vis_run';
     return 'capture';
   };
   const docLines = docText.split(/\r?\n/);
