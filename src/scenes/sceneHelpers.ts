@@ -497,9 +497,36 @@ export function findCounteringLivingEnemyElement(
   if (!battle || getWuXingAdvantageTarget(defenderElement) === undefined) {
     return null;
   }
-  const enemies: readonly CreatureInstance[] = Array.isArray(battle.enemies) ? battle.enemies : [];
-  for (const foe of enemies) {
-    if (!foe || !Number.isFinite(foe.hp) || foe.hp <= 0) {
+  const enemies: readonly (CreatureInstance | null | undefined)[] = Array.isArray(battle.enemies)
+    ? battle.enemies
+    : [];
+  const enemiesLen = readSafeArrayLen(enemies);
+  if (enemiesLen === null || enemiesLen === 0) {
+    return null;
+  }
+  const maxScan = Math.min(enemiesLen, MAX_COACH_ARRAY_SCAN);
+  for (let i = 0; i < maxScan; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(enemies, i);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let foe: CreatureInstance | null | undefined;
+    let rawHp: unknown;
+    try {
+      foe = enemies[i];
+      if (!foe) {
+        continue;
+      }
+      rawHp = foe.hp;
+    } catch {
+      continue;
+    }
+    if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || rawHp <= 0) {
       continue;
     }
     const rawFoeEl =
@@ -528,8 +555,162 @@ interface ResolvedWeaknessSkill {
 }
 
 const ACTIVE_SKILL_KEY_HINTS = ['J', 'K', 'L'] as const;
+const MAX_COACH_ARRAY_SCAN = 64;
 const MAX_COACH_RELICS_SCAN = 64;
 const MAX_COACH_SKILL_IDS_SCAN = 64;
+const MAX_COACH_SUPPORT_VALUE = 1_000_000;
+const MAX_COACH_WEAKNESS_STACKS = 5;
+const EMPTY_STATUS_ENTRIES: ReadonlyArray<readonly [string, number]> = [];
+
+function readSafeArrayLen(arr: readonly unknown[]): number | null {
+  let rawLen: unknown;
+  try {
+    rawLen = arr.length;
+  } catch {
+    return null;
+  }
+  return typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+    ? Math.floor(rawLen)
+    : 0;
+}
+
+function arrayIncludesStringBounded(arr: unknown, target: string): boolean {
+  if (!Array.isArray(arr)) {
+    return false;
+  }
+  const len = readSafeArrayLen(arr);
+  if (len === null || len === 0) {
+    return false;
+  }
+  const maxScan = Math.min(len, MAX_COACH_ARRAY_SCAN);
+  for (let i = 0; i < maxScan; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(arr, i);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    try {
+      if (arr[i] === target) {
+        return true;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+function clampCoachInt(value: number, min: number, max: number, fallback = min): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    const fb = fallback < min ? min : fallback > max ? max : fallback;
+    return fb === 0 ? 0 : fb;
+  }
+  const floored = Math.floor(value);
+  const clamped = floored < min ? min : floored > max ? max : floored;
+  return clamped === 0 ? 0 : clamped;
+}
+
+function scaleSupportAmountForCoach(powerScaleBp: number, power: number): number {
+  const safePower = clampCoachInt(power, 1, MAX_COACH_SUPPORT_VALUE);
+  const scaleBp =
+    Number.isFinite(powerScaleBp) && powerScaleBp > 0
+      ? clampCoachInt(powerScaleBp, 1, 100000)
+      : 10000;
+  if (scaleBp === 10000) {
+    return safePower;
+  }
+  return Math.max(
+    1,
+    clampCoachInt(Math.floor((safePower * scaleBp + 5000) / 10000), 1, MAX_COACH_SUPPORT_VALUE),
+  );
+}
+
+function snapshotUnitStatusEntries(
+  unit: CreatureInstance | null | undefined,
+): ReadonlyArray<readonly [string, number]> {
+  if (unit == null) {
+    return EMPTY_STATUS_ENTRIES;
+  }
+  let rawStatuses: unknown;
+  try {
+    rawStatuses = unit.statuses;
+  } catch {
+    return EMPTY_STATUS_ENTRIES;
+  }
+  if (!Array.isArray(rawStatuses)) {
+    return EMPTY_STATUS_ENTRIES;
+  }
+  const len = readSafeArrayLen(rawStatuses);
+  if (len === null || len === 0) {
+    return EMPTY_STATUS_ENTRIES;
+  }
+  const maxScan = Math.min(len, MAX_COACH_ARRAY_SCAN);
+  let out: Array<readonly [string, number]> | null = null;
+  for (let i = 0; i < maxScan; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(rawStatuses, i);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let st: unknown;
+    try {
+      st = rawStatuses[i];
+    } catch {
+      continue;
+    }
+    if (st === null || typeof st !== 'object' || Array.isArray(st)) {
+      continue;
+    }
+    const stRec = st as Record<string, unknown>;
+    let rawId: unknown;
+    let rawStacks: unknown;
+    try {
+      rawId = stRec['id'];
+      if (typeof rawId !== 'string' || rawId.length === 0) {
+        continue;
+      }
+      rawStacks = stRec['stacks'];
+    } catch {
+      continue;
+    }
+    if (typeof rawStacks === 'number' && Number.isFinite(rawStacks) && rawStacks > 0) {
+      const stacks = Math.floor(rawStacks);
+      if (stacks > 0) {
+        if (out === null) {
+          out = [];
+        }
+        out.push([rawId, stacks]);
+      }
+    }
+  }
+  return out ?? EMPTY_STATUS_ENTRIES;
+}
+
+function sumStatusEntries(
+  entries: ReadonlyArray<readonly [string, number]>,
+  statusId: string,
+): number {
+  if (entries.length === 0) {
+    return 0;
+  }
+  const cap = statusId === 'pending_echo' ? MAX_COACH_SUPPORT_VALUE : 99;
+  let total = 0;
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (entry[0] === statusId) {
+      total = Math.min(cap, total + entry[1]);
+    }
+  }
+  return total;
+}
 const DEFAULT_FALLBACK_SKILL_IDS = ['basic_strike', 'probe_weakness'] as const;
 const PROBE_WEAKNESS_DISPLAY_NAME = '压制破绽';
 const NON_WEAKNESS_DESC_SKILL_IDS: ReadonlySet<string> = new Set(['corrode_dissolve']);
@@ -851,18 +1032,16 @@ function readStatusStacks(unit: CreatureInstance | undefined, statusId: string):
     return 0;
   }
   if (statusId === 'weakness') {
-    return Number.isFinite(unit.weakness) && unit.weakness > 0 ? Math.floor(unit.weakness) : 0;
-  }
-  if (!Array.isArray(unit.statuses)) {
-    return 0;
-  }
-  let total = 0;
-  for (const st of unit.statuses) {
-    if (st && st.id === statusId && Number.isFinite(st.stacks) && st.stacks > 0) {
-      total += Math.floor(st.stacks);
+    try {
+      const rawWeak: unknown = unit.weakness;
+      return typeof rawWeak === 'number' && Number.isFinite(rawWeak) && rawWeak > 0
+        ? Math.min(MAX_COACH_WEAKNESS_STACKS, Math.floor(rawWeak))
+        : 0;
+    } catch {
+      return 0;
     }
   }
-  return total;
+  return sumStatusEntries(snapshotUnitStatusEntries(unit), statusId);
 }
 
 function inferGateFromBlockedReason(
@@ -928,7 +1107,7 @@ function evalSelfHpCostRelicTrigger(
   if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) return 0;
   if (
     trig.oncePerBattle === true &&
-    safeTriggeredOnceKeys?.includes(`relic:${relicId}:${trigIdx}`)
+    arrayIncludesStringBounded(safeTriggeredOnceKeys, `relic:${relicId}:${trigIdx}`)
   ) {
     return 0;
   }
@@ -1097,6 +1276,77 @@ function sanitizeLiveInterruptReason(raw: unknown): string {
   }
   const codePoints = Array.from(stripped);
   return codePoints.length > 16 ? `${codePoints.slice(0, 15).join('')}…` : stripped;
+}
+
+const COACH_FORBIDDEN_NAME_PATTERNS: readonly RegExp[] = (() => {
+  const enFull = ['po', 'ke', 'mon'].join('');
+  const enAccent = ['po', 'k\u00e9', 'mon'].join('');
+  const enShort = ['po', 'ke'].join('');
+  const enPocketSpace = ['pocket', ' ', 'monster'].join('');
+  const enPocketSnake = ['pocket', '_', 'monster'].join('');
+  return [
+    new RegExp(enFull, 'i'),
+    new RegExp(enAccent, 'i'),
+    new RegExp(`(?:^|[^a-z])${enShort}`, 'i'),
+    new RegExp(enPocketSpace, 'i'),
+    new RegExp(enPocketSnake, 'i'),
+    new RegExp(['\u7cbe', '\u7075', '\u7403'].join('')),
+    new RegExp(['\u5927', '\u5e08', '\u7403'].join('')),
+    new RegExp(['\u5b9d', '\u53ef', '\u68a6'].join('')),
+    new RegExp(['\u53e3', '\u888b', '\u5996', '\u602a'].join('')),
+    new RegExp(['\u795e', '\u5947', '\u5b9d', '\u8d1d'].join('')),
+    new RegExp(['\u5ba0', '\u7269', '\u5c0f', '\u7cbe', '\u7075'].join('')),
+    new RegExp(['\u91ce', '\u517d'].join('')),
+    new RegExp(['\u6536', '\u670d'].join('')),
+    new RegExp(['\u9a6f', '\u517d'].join('')),
+    new RegExp(['\u6355', '\u517d'].join('')),
+    new RegExp(['\u6355', '\u83b7'].join('')),
+    new RegExp(['\u6355', '\u6349'].join('')),
+    new RegExp(['\u6293', '\u6355'].join('')),
+    new RegExp(['\u56fe', '\u9274'].join('')),
+    new RegExp(['\u9053', '\u9986'].join('')),
+    new RegExp(['\u8bad', '\u7ec3', '\u5bb6'].join('')),
+    new RegExp(['\u8bad', '\u7ec3', '\u5e08'].join('')),
+    new RegExp(['\u7cbe', '\u7075'].join('')),
+  ];
+})();
+
+const COACH_NAME_SLANG_RE = new RegExp(
+  '(?:\u666e\u653b|\u6389\u8840|\u96c6\u706b|\u9762\u677f|\u6784\u7b51|\u7834\u9632|\u5927\u62db|\u771f\u4f24|\u5403\u6ee1|\u9057\u7269\u6c60|\u8840\u7ebf|\u6c14\u8840\u538b\u7ebf|\u7206\u53d1\u8f93\u51fa|\u901f\u653b\u6536\u5272)',
+);
+const COACH_NAME_ENG_STAT_RE = /\b(?:HP|ATK|DEF|SPD|RNG|DPS|EOT)\b/;
+const COACH_NAME_UNSAFE_TOKEN_RE =
+  /(?:__proto__|constructor|prototype|toString|valueOf|hasOwnProperty|isPrototypeOf|propertyIsEnumerable|toLocaleString|\bundefined\b|\bNaN\b|\bInfinity\b|\[object Object\])/i;
+
+function sanitizeCoachName(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  const normalized = raw
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200d\ufeff]/g, ' ')
+    .replace(/[「」『』<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    normalized.length === 0 ||
+    normalized.includes('\u2605') ||
+    normalized.includes('\u2606') ||
+    UNSAFE_LIVE_INTERRUPT_REASON_LITERALS.has(normalized) ||
+    UNSAFE_LIVE_INTERRUPT_REASON_LITERALS.has(normalized.toLowerCase()) ||
+    normalized in Object.prototype ||
+    COACH_NAME_UNSAFE_TOKEN_RE.test(normalized) ||
+    COACH_NAME_SLANG_RE.test(normalized) ||
+    COACH_NAME_ENG_STAT_RE.test(normalized)
+  ) {
+    return '';
+  }
+  for (let i = 0; i < COACH_FORBIDDEN_NAME_PATTERNS.length; i += 1) {
+    if (COACH_FORBIDDEN_NAME_PATTERNS[i]!.test(normalized)) {
+      return '';
+    }
+  }
+  const codePoints = Array.from(normalized);
+  return codePoints.length > 16 ? `${codePoints.slice(0, 15).join('')}…` : normalized;
 }
 
 interface SkillCostSnapshot {
@@ -1369,35 +1619,104 @@ function findPartyUnitView(
   slotIndex: number,
   getUnitUid?: () => string | null,
 ): UnitView | undefined {
-  const battleAllies = snapshot?.battle?.allies;
-  const party = snapshot?.party;
-  const hasBattleAllies = Array.isArray(battleAllies) && battleAllies.length > 0;
-  const hasParty = Array.isArray(party) && party.length > 0;
+  let battleAllies: readonly (UnitView | null | undefined)[] | undefined;
+  let party: readonly (UnitView | null | undefined)[] | undefined;
+  try {
+    battleAllies = snapshot?.battle?.allies;
+  } catch {
+    battleAllies = undefined;
+  }
+  try {
+    party = snapshot?.party;
+  } catch {
+    party = undefined;
+  }
+  const battleAlliesLen = Array.isArray(battleAllies) ? readSafeArrayLen(battleAllies) : 0;
+  const partyLen = Array.isArray(party) ? readSafeArrayLen(party) : 0;
+  const hasBattleAllies = battleAlliesLen !== null && battleAlliesLen > 0;
+  const hasParty = partyLen !== null && partyLen > 0;
+
+  const findByUidBounded = (
+    list: readonly (UnitView | null | undefined)[],
+    len: number,
+    targetUid: string,
+  ): UnitView | undefined => {
+    const maxScan = Math.min(len, MAX_COACH_ARRAY_SCAN);
+    for (let i = 0; i < maxScan; i += 1) {
+      let hasOwn = false;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(list, i);
+      } catch {
+        continue;
+      }
+      if (!hasOwn) {
+        continue;
+      }
+      let entry: UnitView | null | undefined;
+      try {
+        entry = list[i];
+        if (entry != null && entry.instanceId === targetUid) {
+          return entry;
+        }
+      } catch {
+        continue;
+      }
+    }
+    return undefined;
+  };
+
   if (hasBattleAllies || hasParty) {
     const unitUid =
       getUnitUid !== undefined
         ? getUnitUid()
         : (() => {
-            const rawUid: unknown = unit.uid;
-            return typeof rawUid === 'string' && rawUid.length > 0 ? rawUid : null;
+            try {
+              const rawUid: unknown = unit.uid;
+              return typeof rawUid === 'string' && rawUid.length > 0 ? rawUid : null;
+            } catch {
+              return null;
+            }
           })();
     if (unitUid !== null) {
-      if (hasBattleAllies) {
-        const byBattleId = battleAllies.find((u) => u != null && u.instanceId === unitUid);
+      if (hasBattleAllies && battleAllies !== undefined && battleAlliesLen !== null) {
+        const byBattleId = findByUidBounded(battleAllies, battleAlliesLen, unitUid);
         if (byBattleId !== undefined) {
           return byBattleId;
         }
       }
-      if (hasParty) {
-        const byPartyId = party.find((u) => u != null && u.instanceId === unitUid);
+      if (hasParty && party !== undefined && partyLen !== null) {
+        const byPartyId = findByUidBounded(party, partyLen, unitUid);
         if (byPartyId !== undefined) {
           return byPartyId;
         }
       }
     }
   }
-  const fallbackList = hasBattleAllies ? battleAllies : hasParty ? party : null;
-  return fallbackList !== null ? (fallbackList[slotIndex] ?? undefined) : undefined;
+  const fallbackList = hasBattleAllies
+    ? battleAllies!
+    : hasParty
+      ? party!
+      : null;
+  const fallbackLen = hasBattleAllies
+    ? (battleAlliesLen ?? 0)
+    : hasParty
+      ? (partyLen ?? 0)
+      : 0;
+  if (
+    fallbackList !== null &&
+    Number.isInteger(slotIndex) &&
+    slotIndex >= 0 &&
+    slotIndex < Math.min(fallbackLen, MAX_COACH_ARRAY_SCAN)
+  ) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(fallbackList, slotIndex)) {
+        return fallbackList[slotIndex] ?? undefined;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 function isPartyUnitSwitchLethal(
@@ -1405,17 +1724,40 @@ function isPartyUnitSwitchLethal(
   unit: CreatureInstance,
   resolvedView?: UnitView,
 ): boolean {
-  if (resolvedView?.switchForecast?.lethalRisk === true) {
-    return true;
-  }
-  const party = snapshot?.party;
-  if (Array.isArray(party) && party.length > 0 && party !== snapshot?.battle?.allies) {
-    const byPartyId = party.find((u) => u != null && u.instanceId === unit.uid);
-    if (byPartyId?.switchForecast?.lethalRisk === true) {
+  try {
+    if (resolvedView?.switchForecast?.lethalRisk === true) {
       return true;
     }
+    const party = snapshot?.party;
+    if (Array.isArray(party) && party !== snapshot?.battle?.allies) {
+      const partyLen = readSafeArrayLen(party);
+      if (partyLen === null) {
+        return true;
+      }
+      if (partyLen > 0) {
+        const unitUid = unit.uid;
+        const maxScan = Math.min(partyLen, MAX_COACH_ARRAY_SCAN);
+        for (let i = 0; i < maxScan; i += 1) {
+          let hasOwn = false;
+          try {
+            hasOwn = Object.prototype.hasOwnProperty.call(party, i);
+          } catch {
+            continue;
+          }
+          if (!hasOwn) {
+            continue;
+          }
+          const pv = party[i];
+          if (pv != null && pv.instanceId === unitUid) {
+            return pv.switchForecast?.lethalRisk === true;
+          }
+        }
+      }
+    }
+    return false;
+  } catch {
+    return true;
   }
-  return false;
 }
 
 function battleHasLivingBackFoeForFrontPrimary(
@@ -2121,6 +2463,9 @@ function evaluateBossBondConditionDirectly(
   battle: BattleState,
   bossShieldBroken: boolean,
   enemies: readonly (CreatureInstance | null | undefined)[],
+  knownBossHp?: number | null,
+  knownBossUid?: string,
+  knownLivingEnemyCount?: number,
 ): boolean {
   if (condition.kind === 'none') {
     return true;
@@ -2136,7 +2481,7 @@ function evaluateBossBondConditionDirectly(
         condition.value !== undefined && Number.isFinite(condition.value)
           ? Math.max(1, Math.floor(condition.value))
           : 1;
-      const current = Number.isFinite(boss.weakness) ? Math.max(0, Math.floor(boss.weakness)) : 0;
+      const current = readStatusStacks(boss, 'weakness');
       return current >= required;
     }
     case 'hp_below_pct': {
@@ -2144,8 +2489,26 @@ function evaluateBossBondConditionDirectly(
         condition.value !== undefined && Number.isFinite(condition.value)
           ? Math.max(1, Math.min(99, Math.floor(condition.value)))
           : 50;
-      const safeMaxHp = Number.isFinite(boss.maxHp) ? Math.max(0, Math.floor(boss.maxHp)) : 0;
-      const safeHp = Number.isFinite(boss.hp) ? Math.max(0, Math.floor(boss.hp)) : 0;
+      let rawMaxHp: unknown;
+      try {
+        rawMaxHp = boss.maxHp;
+      } catch {
+        return false;
+      }
+      const safeMaxHp =
+        typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp)
+          ? Math.max(0, Math.floor(rawMaxHp))
+          : 0;
+      let rawHp: unknown = knownBossHp;
+      if (rawHp === undefined) {
+        try {
+          rawHp = boss.hp;
+        } catch {
+          return false;
+        }
+      }
+      const safeHp =
+        typeof rawHp === 'number' && Number.isFinite(rawHp) ? Math.max(0, Math.floor(rawHp)) : 0;
       if (safeMaxHp <= 0) {
         return false;
       }
@@ -2154,9 +2517,34 @@ function evaluateBossBondConditionDirectly(
         : safeHp / safeMaxHp < requiredPct / 100;
     }
     case 'clear_adds': {
-      const livingCount = enemies.filter(
-        (e) => e != null && Number.isFinite(e.hp) && e.hp > 0,
-      ).length;
+      if (knownLivingEnemyCount !== undefined) {
+        return knownLivingEnemyCount <= 1;
+      }
+      const enemiesLen = readSafeArrayLen(enemies);
+      if (enemiesLen === null) {
+        return false;
+      }
+      const maxScan = Math.min(enemiesLen, MAX_COACH_ARRAY_SCAN);
+      let livingCount = 0;
+      for (let i = 0; i < maxScan; i += 1) {
+        let hasOwn = false;
+        try {
+          hasOwn = Object.prototype.hasOwnProperty.call(enemies, i);
+        } catch {
+          continue;
+        }
+        if (!hasOwn) {
+          continue;
+        }
+        try {
+          const e = enemies[i];
+          if (e != null && Number.isFinite(e.hp) && e.hp > 0) {
+            livingCount += 1;
+          }
+        } catch {
+          continue;
+        }
+      }
       return livingCount <= 1;
     }
     case 'advantage_hits': {
@@ -2165,13 +2553,23 @@ function evaluateBossBondConditionDirectly(
           ? Math.max(1, Math.floor(condition.value))
           : 1;
       const byUid = battle.enemyAdvantageHitsByUid;
+      let uid = knownBossUid;
+      if (uid === undefined) {
+        try {
+          const rawUid: unknown = boss.uid;
+          uid = typeof rawUid === 'string' && rawUid.length > 0 ? rawUid : undefined;
+        } catch {
+          uid = undefined;
+        }
+      }
       if (
+        uid !== undefined &&
         byUid !== undefined &&
         byUid !== null &&
         typeof byUid === 'object' &&
         !Array.isArray(byUid)
       ) {
-        const raw = Object.prototype.hasOwnProperty.call(byUid, boss.uid) ? byUid[boss.uid] : 0;
+        const raw = Object.prototype.hasOwnProperty.call(byUid, uid) ? byUid[uid] : 0;
         const safe =
           typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
         return safe >= required;
@@ -2251,6 +2649,10 @@ function formatNonShieldBossBondGuidance(
  * - Priority 5: Phase 2+ Boss shifted element and now counters the active front ally (no charge,
  *   no shield, and not overriding a >=40% ready-to-pact final-phase Boss) — recommends switching to
  *   a safe non-lethal bench ally that counters (or avoids being countered by) the shifted element.
+ * - Priority 6: Lethal End-of-Turn warning (`activeViewGlobal.eotWarning.lethalRisk === true`)
+ *   from 1-stack/low-HP `corrode`, heavy enemy `pending_echo`, or combined EoT — recommends an
+ *   immediately castable active heal/shield skill (highlighting `[J]/[K]/[L]`), else a safe
+ *   non-lethal bench swap (preferring uncountered), else a sole-survivor/no-safe-swap fallback.
  */
 export function resolveBossBattleTacticalHint(
   state: RunState,
@@ -2262,78 +2664,251 @@ export function resolveBossBattleTacticalHint(
     return null;
   }
 
-  const enemies: readonly (CreatureInstance | null | undefined)[] = Array.isArray(
-    state.battle.enemies,
-  )
-    ? state.battle.enemies
+  let rawEnemies: unknown;
+  try {
+    rawEnemies = state.battle.enemies;
+  } catch {
+    return null;
+  }
+  const enemies: readonly (CreatureInstance | null | undefined)[] = Array.isArray(rawEnemies)
+    ? rawEnemies
     : [];
-  const hasLivingEnemy = enemies.some(
-    (e) => e != null && Number.isFinite(e.hp) && e.hp > 0,
-  );
-  if (!hasLivingEnemy) {
+  const enemiesLen = readSafeArrayLen(enemies);
+  if (enemiesLen === null || enemiesLen === 0) {
     return null;
   }
 
-  const members: readonly (CreatureInstance | null | undefined)[] = Array.isArray(
-    state.party?.members,
-  )
-    ? state.party.members
+  let rawBossState: unknown;
+  try {
+    rawBossState = state.battle.bossState;
+  } catch {
+    rawBossState = undefined;
+  }
+  const bossState =
+    rawBossState !== null && typeof rawBossState === 'object' && !Array.isArray(rawBossState)
+      ? (rawBossState as NonNullable<BattleState['bossState']>)
+      : null;
+  let rawBossUid: unknown;
+  try {
+    rawBossUid = bossState?.bossUid;
+  } catch {
+    rawBossUid = undefined;
+  }
+  const bossUid = typeof rawBossUid === 'string' ? rawBossUid : undefined;
+
+  const maxEnemiesScan = Math.min(enemiesLen, MAX_COACH_ARRAY_SCAN);
+  const livingEnemies: CreatureInstance[] = [];
+  const livingEnemyUids: Array<string | null> = [];
+  let firstEnemySlot0: CreatureInstance | undefined;
+  let firstEnemySlot0Hp: number | null = null;
+  let firstEnemySlot0Uid: string | undefined;
+  let matchedBoss: CreatureInstance | undefined;
+  let matchedBossHp: number | null = null;
+  let matchedBossUid: string | undefined;
+  for (let i = 0; i < maxEnemiesScan; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(enemies, i);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let enemy: CreatureInstance | null | undefined;
+    try {
+      enemy = enemies[i];
+    } catch {
+      continue;
+    }
+    if (enemy == null || typeof enemy !== 'object') {
+      continue;
+    }
+    let enemyHp: number | null = null;
+    try {
+      const rawHp: unknown = enemy.hp;
+      if (typeof rawHp === 'number' && Number.isFinite(rawHp)) {
+        enemyHp = rawHp;
+      }
+    } catch {
+      enemyHp = null;
+    }
+    let enemyUidStr: string | undefined;
+    try {
+      const rawUid: unknown = enemy.uid;
+      if (typeof rawUid === 'string' && rawUid.length > 0) {
+        enemyUidStr = rawUid;
+      }
+    } catch {
+      enemyUidStr = undefined;
+    }
+    if (i === 0) {
+      firstEnemySlot0 = enemy;
+      firstEnemySlot0Hp = enemyHp;
+      firstEnemySlot0Uid = enemyUidStr;
+    }
+    if (bossUid !== undefined && matchedBoss === undefined && enemyUidStr === bossUid) {
+      matchedBoss = enemy;
+      matchedBossHp = enemyHp;
+      matchedBossUid = enemyUidStr;
+    }
+    if (enemyHp !== null && enemyHp > 0) {
+      livingEnemies.push(enemy);
+      livingEnemyUids.push(enemyUidStr ?? null);
+    }
+  }
+  if (livingEnemies.length === 0) {
+    return null;
+  }
+
+  let rawMembers: unknown;
+  try {
+    rawMembers = state.party?.members;
+  } catch {
+    return null;
+  }
+  const members: readonly (CreatureInstance | null | undefined)[] = Array.isArray(rawMembers)
+    ? rawMembers
     : [];
+  const membersLen = readSafeArrayLen(members);
+  if (membersLen === null || membersLen === 0) {
+    return null;
+  }
+  const maxMembersScan = Math.min(membersLen, MAX_COACH_ARRAY_SCAN);
   const activePartyIndex =
     typeof state.party?.activeIndex === 'number' &&
     Number.isInteger(state.party.activeIndex) &&
     state.party.activeIndex >= 0
       ? state.party.activeIndex
       : -1;
-  const activeMember = activePartyIndex >= 0 ? members[activePartyIndex] : undefined;
-  if (members.length === 0 || activeMember == null) {
+  let activeMember: CreatureInstance | null | undefined;
+  if (activePartyIndex >= 0 && activePartyIndex < maxMembersScan) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(members, activePartyIndex)) {
+        activeMember = members[activePartyIndex];
+      }
+    } catch {
+      activeMember = undefined;
+    }
+  }
+  if (activeMember == null) {
     return null;
   }
-  const rawActiveMemberHp: unknown = activeMember.hp;
-  const activeMemberHp =
-    typeof rawActiveMemberHp === 'number' && Number.isFinite(rawActiveMemberHp)
-      ? rawActiveMemberHp
-      : null;
+  let activeMemberHp: number | null = null;
+  try {
+    const rawActiveMemberHp: unknown = activeMember.hp;
+    if (typeof rawActiveMemberHp === 'number' && Number.isFinite(rawActiveMemberHp)) {
+      activeMemberHp = rawActiveMemberHp;
+    }
+  } catch {
+    activeMemberHp = null;
+  }
   const activeFainted = activeMemberHp === null || activeMemberHp <= 0;
   let activeMemberUidSnap: string | null | undefined;
   const getActiveMemberUid = (): string | null => {
     if (activeMemberUidSnap === undefined) {
-      const rawUid: unknown = activeMember.uid;
-      activeMemberUidSnap = typeof rawUid === 'string' && rawUid.length > 0 ? rawUid : null;
+      try {
+        const rawUid: unknown = activeMember.uid;
+        activeMemberUidSnap = typeof rawUid === 'string' && rawUid.length > 0 ? rawUid : null;
+      } catch {
+        activeMemberUidSnap = null;
+      }
     }
     return activeMemberUidSnap;
   };
-  const coachCache = createCoachReadCache(state.relics, activeMember);
+  let activeMemberMaxHpSnap: number | null | undefined;
+  const getActiveMemberMaxHp = (): number | null => {
+    if (activeMemberMaxHpSnap === undefined) {
+      try {
+        const rawMaxHp: unknown = activeMember.maxHp;
+        activeMemberMaxHpSnap =
+          typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) && rawMaxHp > 0
+            ? rawMaxHp
+            : null;
+      } catch {
+        activeMemberMaxHpSnap = null;
+      }
+    }
+    return activeMemberMaxHpSnap;
+  };
+  let activeMemberStatusEntriesSnap: ReadonlyArray<readonly [string, number]> | undefined;
+  const getActiveMemberStatusEntries = (): ReadonlyArray<readonly [string, number]> => {
+    if (activeMemberStatusEntriesSnap === undefined) {
+      activeMemberStatusEntriesSnap = snapshotUnitStatusEntries(activeMember);
+    }
+    return activeMemberStatusEntriesSnap;
+  };
+  let memberHpCache: Array<number | null | undefined> | null = null;
+  const getMemberHpSafe = (idx: number, member: CreatureInstance): number | null => {
+    if (idx === activePartyIndex && member === activeMember) {
+      return activeMemberHp;
+    }
+    if (memberHpCache !== null && memberHpCache[idx] !== undefined) {
+      return memberHpCache[idx] ?? null;
+    }
+    let hp: number | null = null;
+    try {
+      const rawHp: unknown = member.hp;
+      if (typeof rawHp === 'number' && Number.isFinite(rawHp)) {
+        hp = rawHp;
+      }
+    } catch {
+      hp = null;
+    }
+    if (memberHpCache === null) {
+      memberHpCache = [];
+    }
+    memberHpCache[idx] = hp;
+    return hp;
+  };
+  let safeRelicsForCache: RunState['relics'] | undefined;
+  try {
+    safeRelicsForCache = state.relics;
+  } catch {
+    safeRelicsForCache = undefined;
+  }
+  const coachCache = createCoachReadCache(safeRelicsForCache, activeMember);
   const getActiveMemberElement = (): ElementId | undefined =>
     coachCache.getUnitElement(activeMember);
   const getActiveMemberClan = (): CreatureInstance['clan'] | undefined =>
     coachCache.getUnitClan(activeMember);
 
-  const rawBossState: unknown = state.battle.bossState;
-  const bossState =
-    rawBossState !== null && typeof rawBossState === 'object' && !Array.isArray(rawBossState)
-      ? (rawBossState as NonNullable<BattleState['bossState']>)
-      : null;
-  const rawBossUid: unknown = bossState?.bossUid;
-  const bossUid = typeof rawBossUid === 'string' ? rawBossUid : undefined;
-  const boss: CreatureInstance | undefined =
-    (bossUid !== undefined
-      ? enemies.find((e): e is CreatureInstance => e != null && e.uid === bossUid)
-      : undefined) ??
-    (enemies[0] ?? undefined);
-  const bossAlive = boss != null && Number.isFinite(boss.hp) && boss.hp > 0;
+  const boss: CreatureInstance | undefined = matchedBoss ?? firstEnemySlot0;
+  const bossHp: number | null = matchedBoss !== undefined ? matchedBossHp : firstEnemySlot0Hp;
+  const bossResolvedUid: string | undefined =
+    matchedBoss !== undefined ? matchedBossUid : firstEnemySlot0Uid;
+  const bossAlive = boss != null && bossHp !== null && bossHp > 0;
   const bossShieldBroken = Array.isArray(state.battle.brokenEnemyUids)
-    ? boss != null && state.battle.brokenEnemyUids.includes(boss.uid)
+    ? bossResolvedUid !== undefined &&
+      arrayIncludesStringBounded(state.battle.brokenEnemyUids, bossResolvedUid)
     : state.battle.enemyShieldBroken === true;
-  const bossShield =
-    bossAlive && Number.isFinite(boss.shield) && boss.shield > 0
-      ? Math.max(1, Math.round(boss.shield))
-      : 0;
+  let bossShield = 0;
+  if (bossAlive && boss != null) {
+    try {
+      const rawBossShield: unknown = boss.shield;
+      if (typeof rawBossShield === 'number' && Number.isFinite(rawBossShield) && rawBossShield > 0) {
+        bossShield = Math.max(1, Math.round(rawBossShield));
+      }
+    } catch {
+      bossShield = 0;
+    }
+  }
 
+  let bossSpeciesId = '';
+  if (boss != null) {
+    try {
+      const rawSpId: unknown = boss.speciesId;
+      if (typeof rawSpId === 'string') {
+        bossSpeciesId = rawSpId;
+      }
+    } catch {
+      bossSpeciesId = '';
+    }
+  }
   const bossSpecies =
-    boss != null ? buildSpeciesLookup(content)?.get(boss.speciesId) : undefined;
+    bossSpeciesId.length > 0 ? buildSpeciesLookup(content)?.get(bossSpeciesId) : undefined;
   const rawStateBondCondition: PactConditionDef | null =
-    boss != null && state.battle.pactTargetUid === boss.uid
+    bossResolvedUid !== undefined && state.battle.pactTargetUid === bossResolvedUid
       ? (state.battle.pactFactors?.bondCondition ?? null)
       : null;
   const bossBondCondition: PactConditionDef =
@@ -2342,13 +2917,9 @@ export function resolveBossBattleTacticalHint(
 
   const bindingView = snapshot?.battle?.binding ?? null;
   const targetingOtherFoeGlobal =
-    boss != null && bindingView !== null && bindingView.targetInstanceId !== boss.uid;
-  const livingEnemies: CreatureInstance[] = [];
-  for (const enemy of enemies) {
-    if (enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0) {
-      livingEnemies.push(enemy);
-    }
-  }
+    bossResolvedUid !== undefined &&
+    bindingView !== null &&
+    bindingView.targetInstanceId !== bossResolvedUid;
   const skillByIdGlobal = buildSkillLookup(content);
   const activeViewGlobal = findPartyUnitView(
     snapshot,
@@ -2859,23 +3430,47 @@ export function resolveBossBattleTacticalHint(
   };
 
   if (activeFainted) {
-    const uncounteredLivingBenchIdx = members.findIndex((m, idx) => {
-      if (idx === activePartyIndex || m == null || !Number.isFinite(m.hp) || m.hp <= 0) {
-        return false;
+    let uncounteredLivingBenchIdx = -1;
+    let firstLivingBenchIdx = -1;
+    for (let idx = 0; idx < maxMembersScan; idx += 1) {
+      if (idx === activePartyIndex) {
+        continue;
       }
-      const memberEl = coachCache.getUnitElement(m);
-      return (
-        memberEl === undefined ||
-        findCounteringLivingEnemyElement(state.battle, memberEl, coachCache) === null
-      );
-    });
-    const firstLivingBenchIdx = members.findIndex(
-      (m, idx) =>
-        idx !== activePartyIndex &&
-        m != null &&
-        Number.isFinite(m.hp) &&
-        m.hp > 0,
-    );
+      let hasOwn = false;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(members, idx);
+      } catch {
+        continue;
+      }
+      if (!hasOwn) {
+        continue;
+      }
+      let m: CreatureInstance | null | undefined;
+      try {
+        m = members[idx];
+      } catch {
+        continue;
+      }
+      if (m == null || typeof m !== 'object') {
+        continue;
+      }
+      const mHp = getMemberHpSafe(idx, m);
+      if (mHp === null || mHp <= 0) {
+        continue;
+      }
+      if (firstLivingBenchIdx < 0) {
+        firstLivingBenchIdx = idx;
+      }
+      if (uncounteredLivingBenchIdx < 0) {
+        const memberEl = coachCache.getUnitElement(m);
+        if (
+          memberEl === undefined ||
+          findCounteringLivingEnemyElement(state.battle, memberEl, coachCache) === null
+        ) {
+          uncounteredLivingBenchIdx = idx;
+        }
+      }
+    }
     const livingBenchIdx =
       uncounteredLivingBenchIdx >= 0 ? uncounteredLivingBenchIdx : firstLivingBenchIdx;
     if (livingBenchIdx < 0) {
@@ -2916,16 +3511,68 @@ export function resolveBossBattleTacticalHint(
   }
 
   const snapshotFoes = Array.isArray(snapshot?.battle?.foes) ? snapshot.battle.foes : [];
-  const bossView =
-    boss != null
-      ? (snapshotFoes.find((f) => f != null && f.instanceId === boss.uid) ??
-        snapshotFoes.find((f) => f != null))
-      : undefined;
-  const bossName =
-    boss != null ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
+  let exactBossViewGlobal: UnitView | undefined;
+  let bossView: UnitView | undefined;
+  if (boss != null) {
+    const foesLen = readSafeArrayLen(snapshotFoes);
+    if (foesLen !== null && foesLen > 0) {
+      const maxFoesScan = Math.min(foesLen, MAX_COACH_ARRAY_SCAN);
+      let firstFoeView: UnitView | undefined;
+      for (let i = 0; i < maxFoesScan; i += 1) {
+        let hasOwn = false;
+        try {
+          hasOwn = Object.prototype.hasOwnProperty.call(snapshotFoes, i);
+        } catch {
+          continue;
+        }
+        if (!hasOwn) {
+          continue;
+        }
+        let fv: UnitView | null | undefined;
+        try {
+          fv = snapshotFoes[i];
+        } catch {
+          continue;
+        }
+        if (fv == null) {
+          continue;
+        }
+        if (firstFoeView === undefined) {
+          firstFoeView = fv;
+        }
+        try {
+          if (bossResolvedUid !== undefined && fv.instanceId === bossResolvedUid) {
+            exactBossViewGlobal = fv;
+            bossView = fv;
+            break;
+          }
+        } catch {
+          continue;
+        }
+      }
+      if (bossView === undefined) {
+        bossView = firstFoeView;
+      }
+    }
+  }
+  const bossName = (() => {
+    if (boss == null) {
+      return '镇庭首领';
+    }
+    try {
+      return resolveUnitDisplayName(boss, bossView, content, '镇庭首领');
+    } catch {
+      return '镇庭首领';
+    }
+  })();
 
   // Priority 0.5: Boss actively charging ultimate — interrupt takes highest tactical priority
-  const rawBossCharge: unknown = bossState?.charge;
+  let rawBossCharge: unknown;
+  try {
+    rawBossCharge = bossState?.charge;
+  } catch {
+    rawBossCharge = undefined;
+  }
   const bossCharge =
     rawBossCharge !== null && typeof rawBossCharge === 'object' && !Array.isArray(rawBossCharge)
       ? (rawBossCharge as NonNullable<NonNullable<BattleState['bossState']>['charge']>)
@@ -4349,10 +4996,7 @@ export function resolveBossBattleTacticalHint(
     !bossPactRequiresShieldBreak &&
     rawBindingBondLabel.length > 0 &&
     rawBindingBondLabel !== '需先击破其护盾';
-  const exactBossView =
-    boss != null
-      ? snapshotFoes.find((f) => f != null && f.instanceId === boss.uid)
-      : undefined;
+  const exactBossView = exactBossViewGlobal;
   const bossBadge = exactBossView?.bondStatusBadge ?? null;
   const bossDirectConditionMet = evaluateBossBondConditionDirectly(
     bossBondCondition,
@@ -4360,9 +5004,12 @@ export function resolveBossBattleTacticalHint(
     state.battle,
     bossShieldBroken,
     enemies,
+    bossHp,
+    bossResolvedUid,
+    livingEnemies.length,
   );
   const stateBossBondCondition =
-    boss != null && state.battle.pactTargetUid === boss.uid
+    bossResolvedUid !== undefined && state.battle.pactTargetUid === bossResolvedUid
       ? (state.battle.pactFactors?.bondCondition ?? null)
       : null;
   const offTargetNonShieldConditionUnmet =
@@ -4615,30 +5262,47 @@ export function resolveBossBattleTacticalHint(
   }
 
   // Priority 2: Heavy corrode alert on living active ally in Boss fight
-  const activeCorrode = readStatusStacks(activeMember, 'corrode');
+  const activeCorrode = sumStatusEntries(getActiveMemberStatusEntries(), 'corrode');
   let isLowHpForCorrode = false;
   if (activeCorrode === 2 && activeMemberHp !== null) {
-    const rawCorrodeMaxHp: unknown = activeMember.maxHp;
-    if (
-      typeof rawCorrodeMaxHp === 'number' &&
-      Number.isFinite(rawCorrodeMaxHp) &&
-      rawCorrodeMaxHp > 0
-    ) {
+    const corrodeMaxHp = getActiveMemberMaxHp();
+    if (corrodeMaxHp !== null) {
       isLowHpForCorrode =
         activeMemberHp <= Number.MAX_SAFE_INTEGER / 100 &&
-        rawCorrodeMaxHp <= Number.MAX_SAFE_INTEGER / 100
-          ? activeMemberHp * 100 <= rawCorrodeMaxHp * 35
-          : activeMemberHp / rawCorrodeMaxHp <= 0.35;
+        corrodeMaxHp <= Number.MAX_SAFE_INTEGER / 100
+          ? activeMemberHp * 100 <= corrodeMaxHp * 35
+          : activeMemberHp / corrodeMaxHp <= 0.35;
     }
   }
   if (activeCorrode >= 3 || (activeCorrode >= 2 && isLowHpForCorrode)) {
-    const hasLivingBenchAlly = members.some(
-      (m, idx) =>
-        idx !== activePartyIndex &&
-        m != null &&
-        Number.isFinite(m.hp) &&
-        m.hp > 0,
-    );
+    let hasLivingBenchAlly = false;
+    for (let idx = 0; idx < maxMembersScan; idx += 1) {
+      if (idx === activePartyIndex) {
+        continue;
+      }
+      let hasOwn = false;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(members, idx);
+      } catch {
+        continue;
+      }
+      if (!hasOwn) {
+        continue;
+      }
+      let m: CreatureInstance | null | undefined;
+      try {
+        m = members[idx];
+      } catch {
+        continue;
+      }
+      if (m != null && typeof m === 'object') {
+        const mHp = getMemberHpSafe(idx, m);
+        if (mHp !== null && mHp > 0) {
+          hasLivingBenchAlly = true;
+          break;
+        }
+      }
+    }
     return {
       mode: 'battle_attack',
       stepTag: '镇守腐毒',
@@ -4907,9 +5571,9 @@ export function resolveBossBattleTacticalHint(
     bossAlive &&
     bossCharge === null &&
     bossState != null &&
-    typeof boss.uid === 'string' &&
+    bossResolvedUid !== undefined &&
     bossUid !== undefined &&
-    bossUid === boss.uid &&
+    bossUid === bossResolvedUid &&
     bossPhase >= 2
   ) {
     const bossElement = coachCache.getUnitElement(boss);
@@ -5065,16 +5729,30 @@ export function resolveBossBattleTacticalHint(
         let counterBench: ShiftBenchCandidate | null = null;
         let resistantBench: ShiftBenchCandidate | null = null;
         let neutralBench: ShiftBenchCandidate | null = null;
-        for (let idx = 0; idx < members.length; idx += 1) {
+        for (let idx = 0; idx < maxMembersScan; idx += 1) {
           if (idx === activePartyIndex) {
             continue;
           }
-          const member = members[idx];
+          let hasOwn = false;
+          try {
+            hasOwn = Object.prototype.hasOwnProperty.call(members, idx);
+          } catch {
+            continue;
+          }
+          if (!hasOwn) {
+            continue;
+          }
+          let member: CreatureInstance | null | undefined;
+          try {
+            member = members[idx];
+          } catch {
+            continue;
+          }
           if (member == null) {
             continue;
           }
-          const rawMemberHp: unknown = member.hp;
-          if (typeof rawMemberHp !== 'number' || !Number.isFinite(rawMemberHp) || rawMemberHp <= 0) {
+          const memberHp = getMemberHpSafe(idx, member);
+          if (memberHp === null || memberHp <= 0) {
             continue;
           }
           const memberElement = coachCache.getUnitElement(member);
@@ -5123,6 +5801,1223 @@ export function resolveBossBattleTacticalHint(
             highlightAction: null,
           };
         }
+      }
+    }
+  }
+
+  // Priority 6: Lethal End-of-Turn warning on living active front ally (corrode / enemy pending_echo / combined)
+  if (
+    bossAlive &&
+    !activeFainted &&
+    activeMemberHp !== null &&
+    activeMemberHp > 0 &&
+    activeViewGlobal != null
+  ) {
+    let rawEotWarning: unknown = undefined;
+    try {
+      rawEotWarning = activeViewGlobal.eotWarning;
+    } catch {
+      rawEotWarning = undefined;
+    }
+    if (
+      rawEotWarning !== null &&
+      typeof rawEotWarning === 'object' &&
+      !Array.isArray(rawEotWarning)
+    ) {
+      const eotRecord = rawEotWarning as Record<string, unknown>;
+      const readObjFieldSafe = (obj: Record<string, unknown>, key: string): unknown => {
+        try {
+          return obj[key];
+        } catch {
+          return undefined;
+        }
+      };
+      if (readObjFieldSafe(eotRecord, 'lethalRisk') === true) {
+        const rawCorrodeDmg = readObjFieldSafe(eotRecord, 'corrodeDamage');
+        const rawEchoDmg = readObjFieldSafe(eotRecord, 'echoDamage');
+        const rawNetHpDmg = readObjFieldSafe(eotRecord, 'netHpDamage');
+        const rawTotalDmg = readObjFieldSafe(eotRecord, 'totalDamage');
+
+        const corrodeDmg =
+          typeof rawCorrodeDmg === 'number' && Number.isFinite(rawCorrodeDmg) && rawCorrodeDmg > 0
+            ? Math.min(MAX_COACH_SUPPORT_VALUE, Math.max(1, Math.round(rawCorrodeDmg)))
+            : 0;
+        const echoDmg =
+          typeof rawEchoDmg === 'number' && Number.isFinite(rawEchoDmg) && rawEchoDmg > 0
+            ? Math.min(MAX_COACH_SUPPORT_VALUE, Math.max(1, Math.round(rawEchoDmg)))
+            : 0;
+        const hasDirectNetHpDmg =
+          typeof rawNetHpDmg === 'number' && Number.isFinite(rawNetHpDmg) && rawNetHpDmg > 0;
+        const hasValidTotalDmg =
+          typeof rawTotalDmg === 'number' && Number.isFinite(rawTotalDmg) && rawTotalDmg > 0;
+        const netDmg: number | null = hasDirectNetHpDmg
+          ? Math.min(MAX_COACH_SUPPORT_VALUE, Math.max(1, Math.round(rawNetHpDmg)))
+          : hasValidTotalDmg
+            ? Math.min(MAX_COACH_SUPPORT_VALUE, Math.max(1, Math.round(rawTotalDmg)))
+            : null;
+        const survivalThresholdRaw: number | null = hasDirectNetHpDmg
+          ? rawNetHpDmg > MAX_COACH_SUPPORT_VALUE
+            ? rawNetHpDmg
+            : netDmg
+          : hasValidTotalDmg
+            ? rawTotalDmg > MAX_COACH_SUPPORT_VALUE
+              ? rawTotalDmg
+              : netDmg
+            : null;
+        const thresholdUsesTotal = !hasDirectNetHpDmg && hasValidTotalDmg;
+
+        const sourceLabel =
+          corrodeDmg > 0 && echoDmg > 0
+            ? '腐蚀与余响'
+            : corrodeDmg > 0
+              ? '腐蚀'
+              : echoDmg > 0
+                ? '余响'
+                : '回合末伤害';
+        const dmgClause = netDmg !== null ? `约 ${netDmg} 净伤致死` : '致死风险';
+
+        let activeWeaknessSnap: number | undefined;
+        let bossWeaknessSnap: number | undefined;
+        let bossStatusEntriesSnap: ReadonlyArray<readonly [string, number]> | undefined;
+        const readStatusStacksP6 = (
+          unit: CreatureInstance | null | undefined,
+          statusId: string,
+        ): number => {
+          if (unit == null) {
+            return 0;
+          }
+          if (statusId === 'weakness') {
+            if (unit === activeMember) {
+              if (activeWeaknessSnap === undefined) {
+                try {
+                  const rawWeak: unknown = unit.weakness;
+                  activeWeaknessSnap =
+                    typeof rawWeak === 'number' && Number.isFinite(rawWeak) && rawWeak > 0
+                      ? Math.min(MAX_COACH_WEAKNESS_STACKS, Math.floor(rawWeak))
+                      : 0;
+                } catch {
+                  activeWeaknessSnap = 0;
+                }
+              }
+              return activeWeaknessSnap;
+            }
+            if (boss != null && unit === boss) {
+              if (bossWeaknessSnap === undefined) {
+                try {
+                  const rawWeak: unknown = unit.weakness;
+                  bossWeaknessSnap =
+                    typeof rawWeak === 'number' && Number.isFinite(rawWeak) && rawWeak > 0
+                      ? Math.min(MAX_COACH_WEAKNESS_STACKS, Math.floor(rawWeak))
+                      : 0;
+                } catch {
+                  bossWeaknessSnap = 0;
+                }
+              }
+              return bossWeaknessSnap;
+            }
+            try {
+              const rawWeak: unknown = unit.weakness;
+              return typeof rawWeak === 'number' && Number.isFinite(rawWeak) && rawWeak > 0
+                ? Math.min(MAX_COACH_WEAKNESS_STACKS, Math.floor(rawWeak))
+                : 0;
+            } catch {
+              return 0;
+            }
+          }
+          if (unit === activeMember) {
+            return sumStatusEntries(getActiveMemberStatusEntries(), statusId);
+          }
+          if (boss != null && unit === boss) {
+            if (bossStatusEntriesSnap === undefined) {
+              bossStatusEntriesSnap = snapshotUnitStatusEntries(boss);
+            }
+            return sumStatusEntries(bossStatusEntriesSnap, statusId);
+          }
+          return readStatusStacks(unit, statusId);
+        };
+
+        const speciesByIdP6 = buildSpeciesLookup(content);
+        const safeResolveUnitName = (
+          unit: CreatureInstance,
+          unitView: UnitView | undefined,
+        ): string => {
+          try {
+            const fromView = sanitizeCoachName(unitView?.name);
+            if (fromView.length > 0) {
+              return fromView;
+            }
+          } catch {
+            // fall through to species lookup
+          }
+          let speciesId = '';
+          try {
+            const rawSpId: unknown = unit.speciesId;
+            if (typeof rawSpId === 'string') {
+              speciesId = rawSpId.trim();
+            }
+          } catch {
+            speciesId = '';
+          }
+          if (speciesId.length > 0) {
+            try {
+              const fromPack = sanitizeCoachName(speciesByIdP6?.get(speciesId)?.name);
+              if (fromPack.length > 0) {
+                return fromPack;
+              }
+            } catch {
+              // fall through to sanitized speciesId
+            }
+            const fromId = sanitizeCoachName(speciesId);
+            if (fromId.length > 0) {
+              return fromId;
+            }
+          }
+          return '夜兽';
+        };
+
+        const safeResolveSkillName = (
+          slotName: string | undefined,
+          def: SkillDef | undefined,
+          sid: string,
+        ): string => {
+          const fromSlot = sanitizeCoachName(slotName);
+          if (fromSlot.length > 0) {
+            return fromSlot;
+          }
+          if (def !== undefined) {
+            try {
+              const fromDef = sanitizeCoachName(def.name);
+              if (fromDef.length > 0) {
+                return fromDef;
+              }
+            } catch {
+              // fall through to sid
+            }
+          }
+          const fromSid = sanitizeCoachName(sid);
+          return fromSid.length > 0 ? fromSid : '回护技';
+        };
+
+        // 1. Inspect active ally's immediately castable heal/shield skill (max 3 active slots)
+        interface EotSlotSnap {
+          readonly id: string;
+          readonly name: string;
+          readonly keyHint: (typeof ACTIVE_SKILL_KEY_HINTS)[number];
+          readonly castableFalse: boolean;
+          readonly blockedReason: string;
+          readonly cooldownRemaining: number;
+          readonly costTag: string;
+          readonly description: string;
+          readonly effectSummary: string;
+        }
+        const slotSnaps: EotSlotSnap[] = [];
+        let rawSkillViews: unknown = undefined;
+        try {
+          rawSkillViews = activeViewGlobal.skills;
+        } catch {
+          rawSkillViews = undefined;
+        }
+        let skillViewsLen = Array.isArray(rawSkillViews) ? readSafeArrayLen(rawSkillViews) : 0;
+        if (skillViewsLen === null || skillViewsLen === 0) {
+          try {
+            rawSkillViews = snapshot?.battle?.activeSkills;
+          } catch {
+            rawSkillViews = undefined;
+          }
+          skillViewsLen = Array.isArray(rawSkillViews) ? readSafeArrayLen(rawSkillViews) : 0;
+        }
+        if (Array.isArray(rawSkillViews) && skillViewsLen !== null && skillViewsLen > 0) {
+          const maxSlots = Math.min(skillViewsLen, ACTIVE_SKILL_KEY_HINTS.length);
+          for (let i = 0; i < maxSlots; i += 1) {
+            let hasOwn = false;
+            try {
+              hasOwn = Object.prototype.hasOwnProperty.call(rawSkillViews, i);
+            } catch {
+              continue;
+            }
+            if (!hasOwn) {
+              continue;
+            }
+            let rawSlot: unknown = undefined;
+            try {
+              rawSlot = rawSkillViews[i];
+            } catch {
+              continue;
+            }
+            if (rawSlot === null || typeof rawSlot !== 'object' || Array.isArray(rawSlot)) {
+              continue;
+            }
+            const slotRec = rawSlot as Record<string, unknown>;
+            const rawId = readObjFieldSafe(slotRec, 'id');
+            const id = typeof rawId === 'string' ? rawId.trim() : '';
+            const rawName = readObjFieldSafe(slotRec, 'name');
+            const name = typeof rawName === 'string' ? rawName.trim() : '';
+            const keyHint = resolveNormalizedSkillKeyHint(readObjFieldSafe(slotRec, 'keyHint'), i);
+            const castableFalse = readObjFieldSafe(slotRec, 'castable') === false;
+            const rawBlockedReason = readObjFieldSafe(slotRec, 'blockedReason');
+            const blockedReason = typeof rawBlockedReason === 'string' ? rawBlockedReason : '';
+            const rawCdRem = readObjFieldSafe(slotRec, 'cooldownRemaining');
+            const cooldownRemaining =
+              typeof rawCdRem === 'number' && Number.isFinite(rawCdRem) && rawCdRem > 0
+                ? Math.floor(rawCdRem)
+                : 0;
+            const rawCostTag = readObjFieldSafe(slotRec, 'costTag');
+            const costTag = typeof rawCostTag === 'string' ? rawCostTag.trim() : '';
+            const rawDesc = readObjFieldSafe(slotRec, 'description');
+            const description = typeof rawDesc === 'string' ? rawDesc : '';
+            const rawImpact = readObjFieldSafe(slotRec, 'impactPreview');
+            let effectSummary = '';
+            if (
+              rawImpact !== null &&
+              typeof rawImpact === 'object' &&
+              !Array.isArray(rawImpact)
+            ) {
+              const rawSummary = readObjFieldSafe(
+                rawImpact as Record<string, unknown>,
+                'effectSummary',
+              );
+              if (typeof rawSummary === 'string') {
+                effectSummary = rawSummary;
+              }
+            }
+            slotSnaps.push({
+              id,
+              name,
+              keyHint,
+              castableFalse,
+              blockedReason,
+              cooldownRemaining,
+              costTag,
+              description,
+              effectSummary,
+            });
+          }
+        }
+
+        const findSlotSnap = (skillId: string): EotSlotSnap | undefined => {
+          for (let i = 0; i < slotSnaps.length; i += 1) {
+            const snap = slotSnaps[i]!;
+            if (snap.id === skillId) {
+              return snap;
+            }
+          }
+          return undefined;
+        };
+
+        let cooldownsReadFailed = false;
+        let rawCooldowns: unknown = undefined;
+        try {
+          rawCooldowns = state.battle.skillCooldowns;
+        } catch {
+          cooldownsReadFailed = true;
+          rawCooldowns = undefined;
+        }
+        const cooldownMap =
+          !cooldownsReadFailed &&
+          rawCooldowns !== null &&
+          typeof rawCooldowns === 'object' &&
+          !Array.isArray(rawCooldowns)
+            ? (rawCooldowns as Record<string, unknown>)
+            : null;
+        const activeUidForCd = getActiveMemberUid();
+        const isSkillOnBattleCooldown = (skillId: string): boolean => {
+          if (cooldownsReadFailed) {
+            return true;
+          }
+          if (cooldownMap === null || activeUidForCd === null || skillId.length === 0) {
+            return false;
+          }
+          const cdKey = `${activeUidForCd}:${skillId}`;
+          try {
+            if (!Object.prototype.hasOwnProperty.call(cooldownMap, cdKey)) {
+              return false;
+            }
+            const rawCd = cooldownMap[cdKey];
+            if (rawCd === undefined || rawCd === null) {
+              return false;
+            }
+            return typeof rawCd !== 'number' || !Number.isFinite(rawCd) || Math.floor(rawCd) > 0;
+          } catch {
+            return true;
+          }
+        };
+
+        let cachedActiveCharge: number | null | undefined;
+        const getActiveChargeSafe = (): number | null => {
+          if (cachedActiveCharge === undefined) {
+            try {
+              const rawCharge: unknown = activeMember.charge;
+              cachedActiveCharge =
+                typeof rawCharge === 'number' && Number.isFinite(rawCharge) ? rawCharge : null;
+            } catch {
+              cachedActiveCharge = null;
+            }
+          }
+          return cachedActiveCharge;
+        };
+        let cachedActiveShield: number | null | undefined;
+        const getActiveShieldSafe = (): number | null => {
+          if (cachedActiveShield === undefined) {
+            try {
+              const rawShield: unknown = activeMember.shield;
+              if (rawShield === Number.POSITIVE_INFINITY) {
+                cachedActiveShield = MAX_COACH_SUPPORT_VALUE;
+              } else if (typeof rawShield === 'number' && Number.isFinite(rawShield)) {
+                cachedActiveShield = clampCoachInt(rawShield, 0, MAX_COACH_SUPPORT_VALUE);
+              } else {
+                cachedActiveShield = null;
+              }
+            } catch {
+              cachedActiveShield = null;
+            }
+          }
+          return cachedActiveShield;
+        };
+        let cachedActivePowerScaleBp: number | null | undefined;
+        const getActivePowerScaleBpSafe = (): number | null => {
+          if (cachedActivePowerScaleBp === undefined) {
+            try {
+              const rawScale: unknown = activeMember.powerScaleBp;
+              if (rawScale === undefined) {
+                cachedActivePowerScaleBp = 10000;
+              } else if (typeof rawScale === 'number') {
+                cachedActivePowerScaleBp =
+                  Number.isFinite(rawScale) && rawScale > 0
+                    ? clampCoachInt(rawScale, 1, 100000)
+                    : 10000;
+              } else {
+                cachedActivePowerScaleBp = null;
+              }
+            } catch {
+              cachedActivePowerScaleBp = null;
+            }
+          }
+          return cachedActivePowerScaleBp;
+        };
+
+        const primaryLivingFoe: CreatureInstance | undefined = (() => {
+          let prefUid: string | null = null;
+          try {
+            const rawTargetUid: unknown = bindingView?.targetInstanceId;
+            if (typeof rawTargetUid === 'string' && rawTargetUid.length > 0) {
+              prefUid = rawTargetUid;
+            }
+          } catch {
+            prefUid = null;
+          }
+          if (prefUid !== null) {
+            for (let i = 0; i < livingEnemies.length; i += 1) {
+              if (livingEnemyUids[i] === prefUid) {
+                return livingEnemies[i];
+              }
+            }
+          }
+          let pactUid: string | null = null;
+          try {
+            const rawPactUid: unknown = state.battle.pactTargetUid;
+            if (typeof rawPactUid === 'string' && rawPactUid.length > 0) {
+              pactUid = rawPactUid;
+            }
+          } catch {
+            pactUid = null;
+          }
+          if (pactUid !== null) {
+            for (let i = 0; i < livingEnemies.length; i += 1) {
+              if (livingEnemyUids[i] === pactUid) {
+                return livingEnemies[i];
+              }
+            }
+          }
+          return livingEnemies[0] ?? boss;
+        })();
+
+        let cachedFirstLivingBackFoe: CreatureInstance | null | undefined;
+        let cachedFirstLivingFrontFoe: CreatureInstance | null | undefined;
+        const resolveSingleSkillTarget = (
+          rowTarget: unknown,
+        ): CreatureInstance | undefined => {
+          if (!hasManualTargetSelection) {
+            if (rowTarget === 'back') {
+              if (cachedFirstLivingBackFoe === undefined) {
+                let found: CreatureInstance | null = null;
+                for (let i = 0; i < livingEnemies.length; i += 1) {
+                  const enemy = livingEnemies[i]!;
+                  try {
+                    if (enemy.row === 'back') {
+                      found = enemy;
+                      break;
+                    }
+                  } catch {
+                    continue;
+                  }
+                }
+                cachedFirstLivingBackFoe = found;
+              }
+              if (cachedFirstLivingBackFoe !== null) {
+                return cachedFirstLivingBackFoe;
+              }
+            } else if (rowTarget === 'front') {
+              if (cachedFirstLivingFrontFoe === undefined) {
+                let found: CreatureInstance | null = null;
+                for (let i = 0; i < livingEnemies.length; i += 1) {
+                  const enemy = livingEnemies[i]!;
+                  try {
+                    if (enemy.row === 'front') {
+                      found = enemy;
+                      break;
+                    }
+                  } catch {
+                    continue;
+                  }
+                }
+                cachedFirstLivingFrontFoe = found;
+              }
+              if (cachedFirstLivingFrontFoe !== null) {
+                return cachedFirstLivingFrontFoe;
+              }
+            }
+          }
+          return primaryLivingFoe;
+        };
+
+        const safeStartHp = clampCoachInt(activeMemberHp, 0, MAX_COACH_SUPPORT_VALUE);
+        const survivesEotCheck = (
+          postHp: number,
+          gainedShield: number,
+          netEffectiveGain: number,
+        ): boolean => {
+          if (netEffectiveGain <= 0 || postHp <= 0) {
+            return false;
+          }
+          if (survivalThresholdRaw === null) {
+            return true;
+          }
+          if (!thresholdUsesTotal) {
+            return postHp + gainedShield > survivalThresholdRaw;
+          }
+          const baseShield = getActiveShieldSafe() ?? 0;
+          return (
+            postHp + Math.min(MAX_COACH_SUPPORT_VALUE, baseShield + gainedShield) >
+            survivalThresholdRaw
+          );
+        };
+
+        interface ReadySurvivalSkill {
+          readonly keyHint: (typeof ACTIVE_SKILL_KEY_HINTS)[number];
+          readonly skillName: string;
+          readonly hasHeal: boolean;
+          readonly hasShield: boolean;
+          readonly netDefenseScore: number;
+        }
+        let bestSurvivalSkill: ReadySurvivalSkill | null = null;
+
+        if (skillByIdGlobal !== null) {
+          const effectiveSkillIds = coachCache.getUnitEffectiveSkillIds(activeMember);
+          const maxSkillScan = Math.min(effectiveSkillIds.length, MAX_COACH_ARRAY_SCAN);
+          let activeSlotIdx = 0;
+          for (let sIdx = 0; sIdx < maxSkillScan; sIdx += 1) {
+            const rawSid = effectiveSkillIds[sIdx];
+            if (typeof rawSid !== 'string') {
+              continue;
+            }
+            const sid = rawSid.trim();
+            if (sid.length === 0) {
+              continue;
+            }
+            const def = skillByIdGlobal.get(sid);
+            if (def !== undefined) {
+              let defTrigger: unknown = undefined;
+              try {
+                defTrigger = def.trigger;
+              } catch {
+                continue;
+              }
+              if (defTrigger !== 'active') {
+                continue;
+              }
+            }
+            if (activeSlotIdx >= ACTIVE_SKILL_KEY_HINTS.length) {
+              break;
+            }
+            const slotIdxNow = activeSlotIdx;
+            activeSlotIdx += 1;
+            if (def === undefined) {
+              continue;
+            }
+            const slotSnap = findSlotSnap(sid);
+            if (slotSnap !== undefined && slotSnap.cooldownRemaining > 0) {
+              continue;
+            }
+            if (isSkillOnBattleCooldown(sid)) {
+              continue;
+            }
+
+            let costSnap: SkillCostSnapshot | undefined | null = null;
+            try {
+              costSnap = getBossCostSnapshot(def);
+            } catch {
+              costSnap = null;
+            }
+            if (costSnap === null) {
+              continue;
+            }
+            if (slotSnap !== undefined && slotSnap.castableFalse) {
+              const isReevaluatedTargetStackBlock =
+                costSnap !== undefined &&
+                costSnap.type === 'stacks' &&
+                costSnap.from === 'target' &&
+                costSnap.statusId.length > 0 &&
+                slotSnap.blockedReason.startsWith('需目标「');
+              if (!isReevaluatedTargetStackBlock) {
+                continue;
+              }
+            }
+
+            let defTarget: unknown = undefined;
+            let defRowTarget: unknown = undefined;
+            let defElement: unknown = undefined;
+            try {
+              defTarget = def.target;
+              defRowTarget = def.rowTarget;
+              defElement = def.element;
+            } catch {
+              continue;
+            }
+            const normalizedRowTarget =
+              defRowTarget === 'front' || defRowTarget === 'back' ? defRowTarget : undefined;
+
+            let hpCost = 0;
+            let costAffordable = true;
+            if (costSnap !== undefined && costSnap.amount > 0) {
+              switch (costSnap.type) {
+                case 'none':
+                case 'cooldown':
+                  break;
+                case 'charge': {
+                  const charge = getActiveChargeSafe();
+                  costAffordable = charge !== null && charge >= costSnap.amount;
+                  break;
+                }
+                case 'stacks': {
+                  if (costSnap.statusId.length > 0 && costSnap.from !== undefined) {
+                    const holder =
+                      costSnap.from === 'self'
+                        ? activeMember
+                        : resolveSingleSkillTarget(normalizedRowTarget);
+                    costAffordable =
+                      readStatusStacksP6(holder, costSnap.statusId) >= costSnap.amount;
+                  } else {
+                    const charge = getActiveChargeSafe();
+                    costAffordable = charge !== null && charge >= costSnap.amount;
+                  }
+                  break;
+                }
+                case 'hp_pct': {
+                  const maxHp = getActiveMemberMaxHp();
+                  if (maxHp === null || maxHp <= 0 || safeStartHp <= 0) {
+                    costAffordable = false;
+                    break;
+                  }
+                  const safeMaxHp = clampCoachInt(maxHp, 1, MAX_COACH_SUPPORT_VALUE);
+                  const clampedBp = clampCoachInt(costSnap.amount, 0, 10000);
+                  const rawCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / 10000));
+                  let deltaBp = 0;
+                  try {
+                    const triggeredOnceKeys = state.battle?.triggeredOnceKeys;
+                    const relicSynergyMode = state.relicSynergyMode;
+                    deltaBp = computeSelfHpCostDeltaBpForCoach(
+                      activeMember,
+                      isValidElementId(defElement) ? defElement : getActiveMemberElement(),
+                      triggeredOnceKeys,
+                      state.relics,
+                      content,
+                      relicSynergyMode,
+                      getActiveMemberClan(),
+                      true,
+                      coachCache.getActiveRelicIds(),
+                    );
+                  } catch {
+                    costAffordable = false;
+                    break;
+                  }
+                  hpCost =
+                    deltaBp === 0
+                      ? rawCost
+                      : Math.max(1, Math.floor((rawCost * (10000 + deltaBp) + 5000) / 10000));
+                  costAffordable = Number.isFinite(hpCost) && safeStartHp > hpCost;
+                  break;
+                }
+                default:
+                  break;
+              }
+            }
+            if (!costAffordable) {
+              continue;
+            }
+
+            let simHp = hpCost > 0 ? Math.max(1, safeStartHp - hpCost) : safeStartHp;
+            const actualHpCost = safeStartHp - simHp;
+            let totalHealGained = 0;
+            let totalShieldGained = 0;
+
+            let rawEffects: unknown = undefined;
+            try {
+              rawEffects = def.effects;
+            } catch {
+              continue;
+            }
+            const rawEffectsArr: readonly unknown[] | null = Array.isArray(rawEffects)
+              ? rawEffects
+              : null;
+            const effectsLen = rawEffectsArr !== null ? readSafeArrayLen(rawEffectsArr) : 0;
+            if (rawEffectsArr !== null && effectsLen === null) {
+              continue;
+            }
+            if (rawEffectsArr !== null && effectsLen !== null && effectsLen > 0) {
+              const maxEffects = Math.min(effectsLen, MAX_COACH_ARRAY_SCAN);
+              let effectsValid = true;
+              let simShield: number | null = null;
+              let detonatedOverrides:
+                | Array<{ readonly unit: CreatureInstance; readonly statusId: string; remaining: number }>
+                | null = null;
+              const readLiveDetonateStacks = (
+                holder: CreatureInstance | undefined,
+                statusId: string,
+              ): number => {
+                if (holder == null) {
+                  return 0;
+                }
+                if (detonatedOverrides !== null) {
+                  for (let dIdx = 0; dIdx < detonatedOverrides.length; dIdx += 1) {
+                    const ov = detonatedOverrides[dIdx]!;
+                    if (ov.unit === holder && ov.statusId === statusId) {
+                      return ov.remaining;
+                    }
+                  }
+                }
+                return readStatusStacksP6(holder, statusId);
+              };
+              const recordDetonateConsume = (
+                holder: CreatureInstance,
+                statusId: string,
+                remaining: number,
+              ): void => {
+                if (detonatedOverrides === null) {
+                  detonatedOverrides = [{ unit: holder, statusId, remaining }];
+                  return;
+                }
+                for (let dIdx = 0; dIdx < detonatedOverrides.length; dIdx += 1) {
+                  const ov = detonatedOverrides[dIdx]!;
+                  if (ov.unit === holder && ov.statusId === statusId) {
+                    ov.remaining = remaining;
+                    return;
+                  }
+                }
+                detonatedOverrides.push({ unit: holder, statusId, remaining });
+              };
+              for (let eIdx = 0; eIdx < maxEffects; eIdx += 1) {
+                let hasOwn = false;
+                try {
+                  hasOwn = Object.prototype.hasOwnProperty.call(rawEffectsArr, eIdx);
+                } catch {
+                  effectsValid = false;
+                  break;
+                }
+                if (!hasOwn) {
+                  continue;
+                }
+                let rawEf: unknown = undefined;
+                try {
+                  rawEf = rawEffectsArr[eIdx];
+                } catch {
+                  effectsValid = false;
+                  break;
+                }
+                if (rawEf === null || typeof rawEf !== 'object' || Array.isArray(rawEf)) {
+                  continue;
+                }
+                const efRec = rawEf as Record<string, unknown>;
+                let efKind: unknown = undefined;
+                try {
+                  efKind = efRec['kind'];
+                } catch {
+                  effectsValid = false;
+                  break;
+                }
+                if (efKind === 'heal') {
+                  let rawPower: unknown = undefined;
+                  try {
+                    rawPower = efRec['power'];
+                  } catch {
+                    effectsValid = false;
+                    break;
+                  }
+                  if (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0) {
+                    const scaleBp = getActivePowerScaleBpSafe();
+                    if (scaleBp === null) {
+                      effectsValid = false;
+                      break;
+                    }
+                    const maxHp = getActiveMemberMaxHp();
+                    if (maxHp !== null && maxHp > 0) {
+                      const safeMaxHp = clampCoachInt(maxHp, 1, MAX_COACH_SUPPORT_VALUE);
+                      const amount = scaleSupportAmountForCoach(scaleBp, rawPower);
+                      const healed = simHp < safeMaxHp ? Math.min(safeMaxHp - simHp, amount) : 0;
+                      simHp += healed;
+                      totalHealGained += healed;
+                    }
+                  }
+                } else if (efKind === 'shield') {
+                  let rawPower: unknown = undefined;
+                  try {
+                    rawPower = efRec['power'];
+                  } catch {
+                    effectsValid = false;
+                    break;
+                  }
+                  if (typeof rawPower === 'number' && Number.isFinite(rawPower) && rawPower > 0) {
+                    const scaleBp = getActivePowerScaleBpSafe();
+                    const curShield = simShield !== null ? simShield : getActiveShieldSafe();
+                    if (scaleBp === null || curShield === null) {
+                      effectsValid = false;
+                      break;
+                    }
+                    const amount = scaleSupportAmountForCoach(scaleBp, rawPower);
+                    const nextShield = Math.min(MAX_COACH_SUPPORT_VALUE, curShield + amount);
+                    totalShieldGained += nextShield - curShield;
+                    simShield = nextShield;
+                  }
+                } else if (efKind === 'detonate_status') {
+                  let rawBonus: unknown = undefined;
+                  let rawPps: unknown = undefined;
+                  let rawStId: unknown = undefined;
+                  let rawFrom: unknown = undefined;
+                  let rawConsumeAll: unknown = undefined;
+                  try {
+                    rawBonus = efRec['bonusEffect'];
+                    if (rawBonus === 'shield') {
+                      rawPps = efRec['powerPerStack'];
+                      rawStId = efRec['statusId'];
+                      rawFrom = efRec['from'];
+                      rawConsumeAll = efRec['consumeAll'];
+                    }
+                  } catch {
+                    effectsValid = false;
+                    break;
+                  }
+                  if (
+                    rawBonus === 'shield' &&
+                    typeof rawPps === 'number' &&
+                    Number.isFinite(rawPps) &&
+                    rawPps > 0 &&
+                    typeof rawStId === 'string' &&
+                    rawStId.length > 0 &&
+                    (rawFrom === 'self' || rawFrom === 'target')
+                  ) {
+                    const scaleBp = getActivePowerScaleBpSafe();
+                    let curShield = simShield !== null ? simShield : getActiveShieldSafe();
+                    if (scaleBp === null || curShield === null) {
+                      effectsValid = false;
+                      break;
+                    }
+                    const clampedPps = clampCoachInt(rawPps, 1, 10000);
+                    const consumeAll = rawConsumeAll === true;
+                    if (rawFrom === 'self') {
+                      const availStacks = readLiveDetonateStacks(activeMember, rawStId);
+                      if (availStacks > 0) {
+                        recordDetonateConsume(
+                          activeMember,
+                          rawStId,
+                          consumeAll ? 0 : Math.max(0, availStacks - 1),
+                        );
+                        const totalPower = clampCoachInt(
+                          availStacks * clampedPps,
+                          1,
+                          MAX_COACH_SUPPORT_VALUE,
+                        );
+                        const scaled = scaleSupportAmountForCoach(scaleBp, totalPower);
+                        const nextShield = Math.min(MAX_COACH_SUPPORT_VALUE, curShield + scaled);
+                        totalShieldGained += nextShield - curShield;
+                        curShield = nextShield;
+                        simShield = nextShield;
+                      }
+                    } else if (defTarget === 'enemy_all') {
+                      const maxFoes = Math.min(livingEnemies.length, MAX_COACH_ARRAY_SCAN);
+                      for (let fIdx = 0; fIdx < maxFoes; fIdx += 1) {
+                        const foe = livingEnemies[fIdx]!;
+                        const availStacks = readLiveDetonateStacks(foe, rawStId);
+                        if (availStacks > 0) {
+                          recordDetonateConsume(
+                            foe,
+                            rawStId,
+                            consumeAll ? 0 : Math.max(0, availStacks - 1),
+                          );
+                          const totalPower = clampCoachInt(
+                            availStacks * clampedPps,
+                            1,
+                            MAX_COACH_SUPPORT_VALUE,
+                          );
+                          const scaled = scaleSupportAmountForCoach(scaleBp, totalPower);
+                          const nextShield = Math.min(MAX_COACH_SUPPORT_VALUE, curShield + scaled);
+                          totalShieldGained += nextShield - curShield;
+                          curShield = nextShield;
+                          simShield = nextShield;
+                        }
+                      }
+                    } else {
+                      const targetFoe = resolveSingleSkillTarget(normalizedRowTarget);
+                      const availStacks = readLiveDetonateStacks(targetFoe, rawStId);
+                      if (targetFoe != null && availStacks > 0) {
+                        recordDetonateConsume(
+                          targetFoe,
+                          rawStId,
+                          consumeAll ? 0 : Math.max(0, availStacks - 1),
+                        );
+                        const totalPower = clampCoachInt(
+                          availStacks * clampedPps,
+                          1,
+                          MAX_COACH_SUPPORT_VALUE,
+                        );
+                        const scaled = scaleSupportAmountForCoach(scaleBp, totalPower);
+                        const nextShield = Math.min(MAX_COACH_SUPPORT_VALUE, curShield + scaled);
+                        totalShieldGained += nextShield - curShield;
+                        curShield = nextShield;
+                        simShield = nextShield;
+                      }
+                    }
+                  }
+                }
+              }
+              if (!effectsValid) {
+                continue;
+              }
+            } else {
+              let defEffect: unknown = undefined;
+              let defPower: unknown = undefined;
+              try {
+                defEffect = def.effect;
+                defPower = def.power;
+              } catch {
+                continue;
+              }
+              if (typeof defPower === 'number' && Number.isFinite(defPower) && defPower > 0) {
+                const legacyAmt = clampCoachInt(defPower, 1, MAX_COACH_SUPPORT_VALUE);
+                if (defEffect === 'heal') {
+                  const maxHp = getActiveMemberMaxHp();
+                  if (maxHp !== null && maxHp > 0) {
+                    const safeMaxHp = clampCoachInt(maxHp, 1, MAX_COACH_SUPPORT_VALUE);
+                    const healed = simHp < safeMaxHp ? Math.min(safeMaxHp - simHp, legacyAmt) : 0;
+                    simHp += healed;
+                    totalHealGained += healed;
+                  }
+                } else if (defEffect === 'shield') {
+                  const curShield = getActiveShieldSafe();
+                  if (curShield === null) {
+                    continue;
+                  }
+                  const nextShield = Math.min(MAX_COACH_SUPPORT_VALUE, curShield + legacyAmt);
+                  totalShieldGained += nextShield - curShield;
+                }
+              }
+            }
+
+            const hasHeal = totalHealGained > 0;
+            const hasShield = totalShieldGained > 0;
+            if (!hasHeal && !hasShield) {
+              continue;
+            }
+            const netEffectiveGain = totalHealGained + totalShieldGained - actualHpCost;
+            if (!survivesEotCheck(simHp, totalShieldGained, netEffectiveGain)) {
+              continue;
+            }
+
+            const keyHint =
+              slotSnap !== undefined
+                ? slotSnap.keyHint
+                : (ACTIVE_SKILL_KEY_HINTS[slotIdxNow] ?? 'J');
+            const skillName = safeResolveSkillName(slotSnap?.name, def, sid);
+            if (
+              bestSurvivalSkill === null ||
+              netEffectiveGain > bestSurvivalSkill.netDefenseScore
+            ) {
+              bestSurvivalSkill = {
+                keyHint,
+                skillName,
+                hasHeal,
+                hasShield,
+                netDefenseScore: netEffectiveGain,
+              };
+            }
+          }
+        } else if (slotSnaps.length > 0) {
+          for (let i = 0; i < slotSnaps.length; i += 1) {
+            const snap = slotSnaps[i]!;
+            if (snap.castableFalse || snap.cooldownRemaining > 0) {
+              continue;
+            }
+            if (snap.id.length > 0 && isSkillOnBattleCooldown(snap.id)) {
+              continue;
+            }
+            let hpCost = 0;
+            const hpPctTagMatch =
+              snap.costTag.match(/血-(\d+)%/) ?? snap.description.match(/自损\s*(\d+)%\s*最大气血/);
+            if (hpPctTagMatch !== null) {
+              const pct = Number(hpPctTagMatch[1]);
+              const maxHp = getActiveMemberMaxHp();
+              if (maxHp === null || maxHp <= 0 || !Number.isFinite(pct) || pct <= 0) {
+                continue;
+              }
+              const safeMaxHp = clampCoachInt(maxHp, 1, MAX_COACH_SUPPORT_VALUE);
+              hpCost = Math.max(1, Math.floor((safeMaxHp * Math.min(100, pct)) / 100));
+              if (safeStartHp <= hpCost) {
+                continue;
+              }
+            }
+            let simHp = hpCost > 0 ? Math.max(1, safeStartHp - hpCost) : safeStartHp;
+            const actualHpCost = safeStartHp - simHp;
+            const summary = snap.effectSummary;
+            const desc = snap.description;
+            const healMatch = summary.match(/回血 \+(\d+)/);
+            const shieldMatch = summary.match(/护盾 \+(\d+)/);
+            let totalHealGained = 0;
+            let totalShieldGained = 0;
+            if (healMatch !== null) {
+              const rawHeal = clampCoachInt(Number(healMatch[1]), 0, MAX_COACH_SUPPORT_VALUE);
+              const maxHp = getActiveMemberMaxHp();
+              if (maxHp !== null && maxHp > 0 && rawHeal > 0) {
+                const safeMaxHp = clampCoachInt(maxHp, 1, MAX_COACH_SUPPORT_VALUE);
+                const healed = simHp < safeMaxHp ? Math.min(safeMaxHp - simHp, rawHeal) : 0;
+                simHp += healed;
+                totalHealGained += healed;
+              }
+            }
+            if (shieldMatch !== null) {
+              const rawShield = clampCoachInt(Number(shieldMatch[1]), 0, MAX_COACH_SUPPORT_VALUE);
+              const curShield = getActiveShieldSafe();
+              if (curShield === null) {
+                continue;
+              }
+              if (rawShield > 0) {
+                const nextShield = Math.min(MAX_COACH_SUPPORT_VALUE, curShield + rawShield);
+                totalShieldGained += nextShield - curShield;
+              }
+            }
+            const hasKnownNumbers = healMatch !== null || shieldMatch !== null;
+            if (hasKnownNumbers) {
+              const hasHeal = totalHealGained > 0;
+              const hasShield = totalShieldGained > 0;
+              if (!hasHeal && !hasShield) {
+                continue;
+              }
+              const netEffectiveGain = totalHealGained + totalShieldGained - actualHpCost;
+              if (!survivesEotCheck(simHp, totalShieldGained, netEffectiveGain)) {
+                continue;
+              }
+              const skillName = safeResolveSkillName(snap.name, undefined, snap.id);
+              if (
+                bestSurvivalSkill === null ||
+                netEffectiveGain > bestSurvivalSkill.netDefenseScore
+              ) {
+                bestSurvivalSkill = {
+                  keyHint: snap.keyHint,
+                  skillName,
+                  hasHeal,
+                  hasShield,
+                  netDefenseScore: netEffectiveGain,
+                };
+              }
+            } else if (summary.length === 0 && survivalThresholdRaw === null) {
+              const descHasHeal = /(?:自愈|回血|恢复.*气血|回复.*气血|各回\s*\d+\s*血)/.test(desc);
+              const descHasShield =
+                /(?:提供\s*\d+\s*点?护盾|自凝\s*\d+\s*点?护盾|自凝\s*\d+\s*盾|凝\s*\d+\s*点?护盾|化为护盾|炼成护盾|获得\s*\d+\s*点?护盾)/.test(
+                  desc,
+                );
+              const maxHp = getActiveMemberMaxHp();
+              const canHealAny = descHasHeal && maxHp !== null && simHp < maxHp;
+              const canShieldAny = descHasShield && getActiveShieldSafe() !== null;
+              if (!canHealAny && !canShieldAny) {
+                continue;
+              }
+              const skillName = safeResolveSkillName(snap.name, undefined, snap.id);
+              if (bestSurvivalSkill === null) {
+                bestSurvivalSkill = {
+                  keyHint: snap.keyHint,
+                  skillName,
+                  hasHeal: canHealAny,
+                  hasShield: canShieldAny,
+                  netDefenseScore: 1,
+                };
+              }
+            }
+          }
+        }
+
+        // 2. Find safest non-lethal living bench ally (prefer uncountered, fail-closed on throwing forecast)
+        interface SafeEotBench {
+          readonly slot: number;
+          readonly member: CreatureInstance;
+          readonly view: UnitView | undefined;
+        }
+        let bestUncounteredBench: SafeEotBench | null = null;
+        let firstCounteredBench: SafeEotBench | null = null;
+
+        const isBenchSwitchLethalSafe = (
+          memberUid: string | null,
+          unitView: UnitView | undefined,
+        ): boolean => {
+          try {
+            if (unitView != null) {
+              const rawFc: unknown = unitView.switchForecast;
+              if (rawFc !== null && typeof rawFc === 'object' && !Array.isArray(rawFc)) {
+                if ((rawFc as Record<string, unknown>)['lethalRisk'] === true) {
+                  return true;
+                }
+              }
+            }
+            const partyViews = snapshot?.party;
+            if (
+              memberUid !== null &&
+              Array.isArray(partyViews) &&
+              partyViews !== snapshot?.battle?.allies
+            ) {
+              const partyLen = readSafeArrayLen(partyViews);
+              if (partyLen === null) {
+                return true;
+              }
+              const maxPartyScan = Math.min(partyLen, MAX_COACH_ARRAY_SCAN);
+              for (let pIdx = 0; pIdx < maxPartyScan; pIdx += 1) {
+                let hasOwn = false;
+                try {
+                  hasOwn = Object.prototype.hasOwnProperty.call(partyViews, pIdx);
+                } catch {
+                  continue;
+                }
+                if (!hasOwn) {
+                  continue;
+                }
+                const pv = partyViews[pIdx];
+                if (pv == null) continue;
+                if (pv.instanceId !== memberUid) continue;
+                if (pv === unitView) break;
+                const rawFc: unknown = pv.switchForecast;
+                if (rawFc !== null && typeof rawFc === 'object' && !Array.isArray(rawFc)) {
+                  if ((rawFc as Record<string, unknown>)['lethalRisk'] === true) {
+                    return true;
+                  }
+                }
+                break;
+              }
+            }
+            return false;
+          } catch {
+            return true;
+          }
+        };
+
+        const isElementCounteredByLivingFoes = (defenderElement: ElementId): boolean => {
+          const maxFoes = Math.min(livingEnemies.length, MAX_COACH_ARRAY_SCAN);
+          for (let fIdx = 0; fIdx < maxFoes; fIdx += 1) {
+            const foeEl = coachCache.getUnitElement(livingEnemies[fIdx]!);
+            if (foeEl !== undefined && getWuXingAdvantageTarget(foeEl) === defenderElement) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        for (let idx = 0; idx < maxMembersScan; idx += 1) {
+          if (idx === activePartyIndex) {
+            continue;
+          }
+          let hasOwn = false;
+          try {
+            hasOwn = Object.prototype.hasOwnProperty.call(members, idx);
+          } catch {
+            continue;
+          }
+          if (!hasOwn) {
+            continue;
+          }
+          let member: CreatureInstance | null | undefined = undefined;
+          try {
+            member = members[idx];
+          } catch {
+            continue;
+          }
+          if (member == null || typeof member !== 'object') {
+            continue;
+          }
+          const benchHp = getMemberHpSafe(idx, member);
+          if (benchHp === null || benchHp <= 0) {
+            continue;
+          }
+          let benchUid: string | null = null;
+          try {
+            const rawUid: unknown = member.uid;
+            benchUid = typeof rawUid === 'string' && rawUid.length > 0 ? rawUid : null;
+          } catch {
+            benchUid = null;
+          }
+          let benchView: UnitView | undefined = undefined;
+          try {
+            benchView = findPartyUnitView(snapshot, member, idx, () => benchUid);
+          } catch {
+            benchView = undefined;
+          }
+          if (isBenchSwitchLethalSafe(benchUid, benchView)) {
+            continue;
+          }
+          const benchEl = coachCache.getUnitElement(member);
+          const countered =
+            benchEl === undefined ? true : isElementCounteredByLivingFoes(benchEl);
+          const candidate: SafeEotBench = { slot: idx + 1, member, view: benchView };
+          if (!countered) {
+            bestUncounteredBench = candidate;
+            break;
+          }
+          if (firstCounteredBench === null) {
+            firstCounteredBench = candidate;
+          }
+        }
+
+        const safeBench = bestUncounteredBench ?? firstCounteredBench;
+        const activeName = safeResolveUnitName(activeMember, activeViewGlobal);
+
+        if (bestSurvivalSkill !== null) {
+          const actionVerb =
+            bestSurvivalSkill.hasHeal && bestSurvivalSkill.hasShield
+              ? '回复叠盾'
+              : bestSurvivalSkill.hasHeal
+                ? '回复'
+                : '叠盾';
+          const safeBenchTail =
+            safeBench !== null
+              ? `，或按 [${safeBench.slot}] 切出「${safeResolveUnitName(safeBench.member, safeBench.view)}」换阵`
+              : '';
+          return {
+            mode: 'battle_attack',
+            stepTag: '回末危急',
+            text: `「${activeName}」回合末将遭${sourceLabel}致死（${dmgClause}）：可先按 [${bestSurvivalSkill.keyHint}] 施放「${bestSurvivalSkill.skillName}」${actionVerb}稳线${safeBenchTail}！`,
+            highlightAction: keyHintToHighlightAction(bestSurvivalSkill.keyHint),
+          };
+        }
+
+        if (safeBench !== null) {
+          const benchName = safeResolveUnitName(safeBench.member, safeBench.view);
+          return {
+            mode: 'battle_attack',
+            stepTag: '回末危急',
+            text: `「${activeName}」回合末将遭${sourceLabel}致死（${dmgClause}）：建议按 [${safeBench.slot}] 切出「${benchName}」换阵止损！`,
+            highlightAction: null,
+          };
+        }
+
+        return {
+          mode: 'battle_attack',
+          stepTag: '回末危急',
+          text: `「${activeName}」回合末将遭${sourceLabel}致死（${dmgClause}），且暂无稳妥替补：尽力输出收尾或争取结契！`,
+          highlightAction: null,
+        };
       }
     }
   }
