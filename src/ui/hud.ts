@@ -8858,17 +8858,20 @@ export function mountHud(
     syncTargetInspectButtonState(true);
   }
 
-  function closeSkillPopover(): void {
+  function closeSkillPopover(purgeDom = false): void {
     inspectedSkillSlot = null;
     inspectedSkillPinned = false;
     syncInspectedSkillHighlight(null);
-    if (!skillPopover.hidden || lastSkillPopoverKey !== '') {
-      lastSkillPopoverKey = '';
+    if (!skillPopover.hidden) {
       skillPopover.hidden = true;
+      setElementClass(root, 'nc-hud--skill-open', false);
+    }
+    if (purgeDom && lastSkillPopoverKey !== '') {
+      lastSkillPopoverKey = '';
       setElementClass(skillPopover, 'nc-skill-popover--has-impact', false);
       setElementClass(skillPopover, 'nc-skill-popover--blocked', false);
       setElementClass(skillPopover, 'nc-skill-popover--impact-compact', false);
-      // R69-B9K ([R165-4]): Purge stale prior-battle DOM snapshot when hiding [I] skillPopover
+      // R69-B9K ([R165-4]): Purge stale prior-battle DOM snapshot on battle exit / outro / destroy
       skillPopTitle.textContent = '';
       skillPopBadges.replaceChildren();
       skillPopStatus.hidden = true;
@@ -8883,7 +8886,6 @@ export function mountHud(
       skillPopImpactEffect.title = '';
       skillPopDesc.textContent = '';
       skillPopDesc.title = '';
-      setElementClass(root, 'nc-hud--skill-open', false);
     }
     syncSkillInspectButtonState();
   }
@@ -9660,7 +9662,7 @@ export function mountHud(
     );
   }
 
-  function closePactPopover(): void {
+  function closePactPopover(purgeDom = false): void {
     clearPactPopoverHoverCloseTimer();
     cancelPactPopoverScrollCueRaf();
     invalidatePactPopoverGeomCache();
@@ -9672,16 +9674,18 @@ export function mountHud(
     lastPactPopTargetName = '';
     lastPactMemoBindingRef = null;
     factorBonusChip.setAttribute?.('aria-expanded', 'false');
-    if (!pactPopover.hidden || lastPactPopoverKey !== '') {
-      lastPactPopoverKey = '';
+    if (!pactPopover.hidden) {
       pactPopover.hidden = true;
-      // R69-B9K ([R165-4]): Purge stale prior-battle header & body DOM when hiding [P] pactPopover
+      setElementClass(root, 'nc-hud--pact-open', false);
+    }
+    if (purgeDom && lastPactPopoverKey !== '') {
+      lastPactPopoverKey = '';
+      // R69-B9K ([R165-4]): Purge stale prior-battle header & body DOM on battle exit / outro / destroy
       pactPopTitle.textContent = '';
       pactPopChance.textContent = '';
       pactPopAttempts.hidden = true;
       pactPopAttempts.textContent = '';
       pactPopBody.replaceChildren();
-      setElementClass(root, 'nc-hud--pact-open', false);
     }
   }
 
@@ -12602,11 +12606,11 @@ export function mountHud(
       currentInspectedBattle = null;
       lastResolvedHasLockedTarget = false;
       lastTrackedLockedTargetSig = '';
-      closeSkillPopover();
+      closeSkillPopover(true);
       closeTargetPopover();
       resetBattleLogCache();
       closeBattleLogDrawer();
-      closePactPopover();
+      closePactPopover(true);
       lastBindingCleared = true;
       return;
     }
@@ -13336,8 +13340,8 @@ export function mountHud(
       if (lastFleeBtnKey !== '') lastFleeBtnKey = '';
       if (lastTargetBtnKey !== 'hidden') lastTargetBtnKey = 'hidden';
       if (lastBattleOutroClass) {
-        closeSkillPopover();
-        closePactPopover();
+        closeSkillPopover(true);
+        closePactPopover(true);
         closeBattleLogDrawer();
       }
     }
@@ -17352,10 +17356,10 @@ export function mountHud(
       releaseCanvas(slot.weaknessCanvas);
       releaseCanvas(slot.chargeCanvas);
     }
-    runBestEffort(() => closeSkillPopover());
+    runBestEffort(() => closeSkillPopover(true));
     runBestEffort(() => closeTargetPopover());
     runBestEffort(() => closeBattleLogDrawer());
-    runBestEffort(() => closePactPopover());
+    runBestEffort(() => closePactPopover(true));
     runBestEffort(() => closePartyAffixPopover());
     removeElementSafe(relicToastLayer);
     removeElementSafe(root);
@@ -17457,9 +17461,9 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    closeSkillPopover();
+    closeSkillPopover(true);
     closeTargetPopover();
-    closePactPopover();
+    closePactPopover(true);
   }
 
   function closeMixer(): void {
