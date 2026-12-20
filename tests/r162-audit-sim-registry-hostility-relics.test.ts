@@ -734,4 +734,403 @@ describe('[R162-2a/4a/4b/8] Core Sim Registry, HostilityRelief & Relics Audit Ha
       ).not.toThrow();
     });
   });
+
+  describe('[R162 R2 Red-Team 54429c62] P1-1..P1-3 & P2-1..P2-3 hardening', () => {
+    it('[P1-1] bounds applyPlayerOnHitRelicAndAffixHooks sparse arrays, non-iterable ops, throwing enemy.uid, and avoids TOCTOU event/onceKey leak on throwing attacker spread', () => {
+      const attacker = makeTestCreature({ uid: 'p_att', hp: 40, maxHp: 100 });
+      const enemy0 = makeTestCreature({ uid: 'e_0', hp: 50, maxHp: 50 });
+
+      // 1. Sparse 1e7 partyMembers/enemies + sparse 5e6 hitTargetUids/onHitStatusOps
+      const sparseParty = makeGuardedSparseArray<CreatureInstance>(10_000_000, 64, { 0: attacker });
+      const sparseEnemies = makeGuardedSparseArray<CreatureInstance>(10_000_000, 64, { 0: enemy0 });
+      const sparseHits = makeGuardedSparseArray<string>(5_000_000, 64, { 0: 'e_0' });
+      const sparseOps = makeGuardedSparseArray<{
+        readonly statusId: string;
+        readonly stacks: number;
+        readonly duration: number;
+        readonly target: 'enemy' | 'self';
+        readonly onceKey?: string;
+      }>(5_000_000, 64, {
+        0: { statusId: 'corrode', stacks: 1, duration: 2, target: 'enemy', onceKey: 'k_e0' },
+      });
+
+      const eventsSparse: SimEvent[] = [];
+      const onceSparse = new Set<string>();
+      const t0 = performance.now();
+      const resSparse = applyPlayerOnHitRelicAndAffixHooks({
+        partyMembers: sparseParty.arr,
+        activeIndex: 0,
+        enemies: sparseEnemies.arr,
+        hitTargetUids: sparseHits.arr,
+        attackerMod: {
+          ...resolveAttackerRelicModifiers([], attacker, 'wood', CONTENT_PACK),
+          onHitStatusOps: sparseOps.arr,
+        },
+        events: eventsSparse,
+        triggeredOnceKeys: onceSparse,
+      });
+      expect(performance.now() - t0).toBeLessThan(15);
+      expect(sparseParty.getOverCapReads()).toBe(0);
+      expect(sparseEnemies.getOverCapReads()).toBe(0);
+      expect(sparseHits.getOverCapReads()).toBe(0);
+      expect(sparseOps.getOverCapReads()).toBe(0);
+      expect(resSparse.enemies.length).toBeLessThanOrEqual(64);
+      expect(onceSparse.has('k_e0')).toBe(true);
+      expect(eventsSparse.some((e) => e.type === 'status_applied' && e.statusId === 'corrode')).toBe(true);
+
+      // 2. Non-iterable onHitStatusOps & throwing enemy.uid
+      const throwingUidEnemy = makeTestCreature({ uid: 'ignored', hp: 50, maxHp: 50 });
+      Object.defineProperty(throwingUidEnemy, 'uid', {
+        enumerable: true,
+        get() {
+          throw new Error('boom enemy.uid');
+        },
+      });
+      expect(() =>
+        applyPlayerOnHitRelicAndAffixHooks({
+          partyMembers: [attacker],
+          activeIndex: 0,
+          enemies: [throwingUidEnemy, enemy0],
+          hitTargetUids: ['e_0'],
+          attackerMod: {
+            ...resolveAttackerRelicModifiers([], attacker, 'wood', CONTENT_PACK),
+            onHitStatusOps: { length: 1 } as unknown as readonly [],
+          },
+          events: [],
+        }),
+      ).not.toThrow();
+
+      const eventsUid: SimEvent[] = [];
+      expect(() =>
+        applyPlayerOnHitRelicAndAffixHooks({
+          partyMembers: [attacker],
+          activeIndex: 0,
+          enemies: [throwingUidEnemy, enemy0],
+          hitTargetUids: ['e_0'],
+          attackerMod: {
+            ...resolveAttackerRelicModifiers([], attacker, 'wood', CONTENT_PACK),
+            onHitStatusOps: [{ statusId: 'corrode', stacks: 1, duration: 2, target: 'enemy' }],
+          },
+          events: eventsUid,
+        }),
+      ).not.toThrow();
+      expect(eventsUid.some((e) => e.type === 'status_applied' && e.targetUid === 'e_0')).toBe(true);
+
+      // 3. Throwing attacker spread during heal & drain: zero phantom heal_resolved event, zero burned onceKey
+      const trapAttacker = makeTestCreature({ uid: 'p_trap', hp: 40, maxHp: 100 });
+      Object.defineProperty(trapAttacker, 'hostileTrap', {
+        enumerable: true,
+        get() {
+          throw new Error('boom attacker spread');
+        },
+      });
+      const eventsTrap: SimEvent[] = [];
+      const onceTrap = new Set<string>();
+      expect(() =>
+        applyPlayerOnHitRelicAndAffixHooks({
+          partyMembers: [trapAttacker],
+          activeIndex: 0,
+          enemies: [enemy0],
+          hitTargetUids: ['e_0'],
+          attackerMod: {
+            ...resolveAttackerRelicModifiers([], attacker, 'wood', CONTENT_PACK),
+            onHitHealBp: 1000,
+            onHitDrainBp: 500,
+            onHitHealOnceKeys: ['k_heal'],
+            onHitDrainOnceKeys: ['k_drain'],
+          },
+          events: eventsTrap,
+          triggeredOnceKeys: onceTrap,
+        }),
+      ).not.toThrow();
+      expect(eventsTrap).toEqual([]);
+      expect(onceTrap.has('k_heal')).toBe(false);
+      expect(onceTrap.has('k_drain')).toBe(false);
+    });
+
+    it('[P1-2] snapshots and isolates throwing getters inside RelicDef.effects & downside across all 6 collectRelicEffects callers', () => {
+      const baseRelic = CONTENT_PACK.relics[0]!;
+      const hostileTrig1 = {
+        get hook() {
+          throw new Error('boom trig.hook');
+        },
+        op: { op: 'add_damage_bp', value: 1000 },
+      };
+      const hostileTrig2 = {
+        hook: 'on_hit',
+        op: {
+          op: 'add_damage_bp',
+          get value() {
+            throw new Error('boom op.value');
+          },
+        },
+      };
+      const hostileTrig3 = {
+        hook: 'on_battle_start',
+        op: {
+          get op() {
+            throw new Error('boom op.op');
+          },
+        },
+      };
+      const hostileTrig4 = {
+        hook: 'on_hit',
+        triggerStatusId: 'corrode',
+        op: {
+          op: 'apply_status',
+          statusId: 'corrode',
+          stacks: 1,
+          duration: 2,
+          target: Symbol('sym_target'),
+        },
+      };
+      const hostileDownside = {
+        hook: 'on_floor_enter',
+        op: {
+          op: 'modify_max_hp_bp',
+          get value() {
+            throw new Error('boom downside value');
+          },
+        },
+      };
+      const validTrig = {
+        hook: 'on_hit' as const,
+        op: { op: 'add_damage_bp' as const, value: 1500 },
+      };
+      const hostileRelic = {
+        ...baseRelic,
+        id: 'relic_r162_hostile_effects',
+        effects: [hostileTrig1, hostileTrig2, hostileTrig3, hostileTrig4, validTrig],
+        downside: hostileDownside,
+      } as unknown as ContentPack['relics'][number];
+      const pack: ContentPack = { ...CONTENT_PACK, relics: [hostileRelic] };
+      const activeRelics: readonly RelicInstance[] = [
+        { id: hostileRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ];
+      const unit = makeTestCreature({ uid: 'p1', hp: 50, maxHp: 80 });
+      const party: PartyState = { activeIndex: 0, maxSize: 3, members: [unit] };
+
+      expect(() => computeRelicCombatProfile(activeRelics, party, pack)).not.toThrow();
+      expect(computeRelicCombatProfile(activeRelics, party, pack).offenseBp).toBe(11500);
+      expect(() => resolveAttackerRelicModifiers(activeRelics, unit, 'wood', pack)).not.toThrow();
+      expect(resolveAttackerRelicModifiers(activeRelics, unit, 'wood', pack).offenseBp).toBe(11500);
+      expect(() => applyRelicPickupMaxHpMod(party, hostileRelic.id, pack)).not.toThrow();
+      expect(() => applyActiveRelicMaxHpMods(100, activeRelics, pack)).not.toThrow();
+      expect(() =>
+        applyBattleStartRelicAndAffixHooks({
+          party,
+          enemies: [makeTestCreature({ uid: 'e1' })],
+          relics: activeRelics,
+          events: [],
+          content: pack,
+        }),
+      ).not.toThrow();
+      expect(() => computeFleeHostilityDelta(10, activeRelics, pack)).not.toThrow();
+    });
+
+    it('[P1-3] consumes onceKeys in consumeRelicStatusBonus only after loop completion and isolates per-entry throwing getters', () => {
+      const order: string[] = [];
+      const throwingEntry = {
+        get stacks() {
+          order.push('read_entry_1');
+          throw new Error('boom entry stacks');
+        },
+      };
+      const entry0 = {
+        get stacks() {
+          order.push('read_entry_0');
+          return 2;
+        },
+        onceKey: 'k_first',
+      };
+      const entry2 = {
+        get stacks() {
+          order.push('read_entry_2');
+          return 1;
+        },
+        onceKey: 'k_third',
+      };
+      const trackedSet = new Set<string>();
+      const origAdd = trackedSet.add.bind(trackedSet);
+      trackedSet.add = (k: string) => {
+        order.push(`add_${k}`);
+        return origAdd(k);
+      };
+
+      const bonus = consumeRelicStatusBonus(
+        undefined,
+        {
+          'enemy:corrode': [entry0, throwingEntry, entry2] as unknown as readonly {
+            stacks: number;
+            onceKey?: string;
+          }[],
+        },
+        'enemy',
+        'corrode',
+        trackedSet,
+      );
+      expect(bonus).toBe(3);
+      expect(trackedSet.has('k_first')).toBe(true);
+      expect(trackedSet.has('k_third')).toBe(true);
+      // All entries read BEFORE any onceKey is committed!
+      expect(order).toEqual([
+        'read_entry_0',
+        'read_entry_1',
+        'read_entry_2',
+        'add_k_first',
+        'add_k_third',
+      ]);
+    });
+
+    it('[P2-1] keeps applyEnemyHostilityDelta atomic: does not mutate reliefByUid when enemy spread throws', () => {
+      const trapEnemy = makeTestCreature({ uid: 'e_atomic', hostility: 4 });
+      Object.defineProperty(trapEnemy, 'hostileTrap', {
+        enumerable: true,
+        get() {
+          throw new Error('boom enemy spread');
+        },
+      });
+
+      // Negative delta: hostility 4 -> 0 spread throws -> reliefByUid MUST NOT gain excess credit
+      const relNeg = new Map<string, number>();
+      const afterNeg = applyEnemyHostilityDelta(trapEnemy, -10, relNeg);
+      expect(afterNeg).toBe(trapEnemy);
+      expect(relNeg.size).toBe(0);
+
+      // Positive delta with pre-banked relief: hostility 4 + netGain 6 -> 10 spread throws -> relief MUST NOT be deleted
+      const relPos = new Map<string, number>([['e_atomic', 4]]);
+      const afterPos = applyEnemyHostilityDelta(trapEnemy, 10, relPos);
+      expect(afterPos).toBe(trapEnemy);
+      expect(relPos.get('e_atomic')).toBe(4);
+    });
+
+    it('[P2-2] emits zero phantom status/weakness events and burns zero onceKeys when setStatusStacks catches a throwing spread', () => {
+      const makeTrapUnit = (uid: string): CreatureInstance => {
+        const u = makeTestCreature({ uid, hp: 60, maxHp: 60, weakness: 0, statuses: [] });
+        Object.defineProperty(u, 'hostileTrap', {
+          enumerable: true,
+          get() {
+            throw new Error('boom status spread');
+          },
+        });
+        return u;
+      };
+
+      const trapAttacker = makeTrapUnit('p_st_trap');
+      const trapEnemy = makeTrapUnit('e_st_trap');
+
+      // 1. applyPlayerOnHitRelicAndAffixHooks: both enemy and self ops fail spread -> 0 events, 0 onceKeys, 0 weaknessAttemptedUids
+      const eventsOnHit: SimEvent[] = [];
+      const onceOnHit = new Set<string>();
+      const weakAttempted = new Set<string>();
+      applyPlayerOnHitRelicAndAffixHooks({
+        partyMembers: [trapAttacker],
+        activeIndex: 0,
+        enemies: [trapEnemy],
+        hitTargetUids: ['e_st_trap'],
+        attackerMod: {
+          ...resolveAttackerRelicModifiers([], makeTestCreature(), 'wood', CONTENT_PACK),
+          onHitStatusOps: [
+            { statusId: 'corrode', stacks: 2, duration: 2, target: 'enemy', onceKey: 'k_e_corrode' },
+            { statusId: 'weakness', stacks: 1, duration: 0, target: 'enemy', onceKey: 'k_e_weak' },
+            { statusId: 'ember', stacks: 2, duration: 2, target: 'self', onceKey: 'k_s_ember' },
+          ],
+        },
+        events: eventsOnHit,
+        triggeredOnceKeys: onceOnHit,
+        weaknessAttemptedUids: weakAttempted,
+      });
+      expect(eventsOnHit).toEqual([]);
+      expect(onceOnHit.size).toBe(0);
+      expect(weakAttempted.size).toBe(0);
+
+      // 2. applyBattleStartRelicAndAffixHooks: self & enemy battle-start statuses fail spread -> 0 phantom events
+      const baseRelic = CONTENT_PACK.relics[0]!;
+      const statusStartRelic = {
+        ...baseRelic,
+        id: 'relic_r162_start_statuses',
+        effects: [
+          {
+            hook: 'on_battle_start' as const,
+            op: { op: 'apply_status' as const, statusId: 'corrode', stacks: 1, duration: 2, target: 'enemy' as const },
+          },
+          {
+            hook: 'on_battle_start' as const,
+            op: { op: 'apply_weakness' as const, stacks: 1, target: 'self' as const },
+          },
+        ],
+      };
+      const pack: ContentPack = { ...CONTENT_PACK, relics: [statusStartRelic] };
+      const eventsStart: SimEvent[] = [];
+      applyBattleStartRelicAndAffixHooks({
+        party: { activeIndex: 0, maxSize: 3, members: [trapAttacker] },
+        enemies: [trapEnemy],
+        relics: [{ id: statusStartRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+        events: eventsStart,
+        content: pack,
+      });
+      expect(eventsStart).toEqual([]);
+    });
+
+    it('[P2-3] single-reads RelicInstance fields in collectActiveRelics and guards throwing/Symbol nextUint32 in rollDeterministicAffixes', () => {
+      const targetId = CONTENT_PACK.relics[0]!.id;
+      let idReads = 0;
+      let chargeReads = 0;
+      let maxChargeReads = 0;
+      let trigReads = 0;
+      const singleReadRelic = { active: true } as unknown as RelicInstance;
+      Object.defineProperty(singleReadRelic, 'id', {
+        enumerable: true,
+        get() {
+          idReads += 1;
+          if (idReads > 1) throw new Error('TOCTOU double read id');
+          return targetId;
+        },
+      });
+      Object.defineProperty(singleReadRelic, 'charges', {
+        enumerable: true,
+        get() {
+          chargeReads += 1;
+          if (chargeReads > 1) throw new Error('TOCTOU double read charges');
+          return 2;
+        },
+      });
+      Object.defineProperty(singleReadRelic, 'maxCharges', {
+        enumerable: true,
+        get() {
+          maxChargeReads += 1;
+          if (maxChargeReads > 1) throw new Error('TOCTOU double read maxCharges');
+          return 4;
+        },
+      });
+      Object.defineProperty(singleReadRelic, 'triggeredCount', {
+        enumerable: true,
+        get() {
+          trigReads += 1;
+          if (trigReads > 1) throw new Error('TOCTOU double read triggeredCount');
+          return 1;
+        },
+      });
+
+      expect(() =>
+        computeRelicCombatProfile([singleReadRelic], undefined, CONTENT_PACK),
+      ).not.toThrow();
+      expect(idReads).toBe(1);
+      expect(chargeReads).toBe(1);
+      expect(maxChargeReads).toBe(1);
+      expect(trigReads).toBe(1);
+
+      expect(() =>
+        rollDeterministicAffixes(CONTENT_PACK, () => {
+          throw new Error('boom rng');
+        }),
+      ).not.toThrow();
+      expect(() =>
+        rollDeterministicAffixes(CONTENT_PACK, () => Symbol('rng') as unknown as number),
+      ).not.toThrow();
+      expect(() =>
+        rollDeterministicAffixes(CONTENT_PACK, () => Number.NaN),
+      ).not.toThrow();
+    });
+  });
 });
