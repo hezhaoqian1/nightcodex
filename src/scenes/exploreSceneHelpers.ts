@@ -6761,3 +6761,169 @@ export function syncBrowserSeedQueryParam(
     return false;
   }
 }
+
+export interface ExploreMoveKeyResolution {
+  readonly code: string;
+  readonly dir: Direction;
+}
+
+const EXPLORE_MOVE_KEY_UP_ARROW: ExploreMoveKeyResolution = Object.freeze({
+  code: 'ArrowUp',
+  dir: 'up',
+});
+const EXPLORE_MOVE_KEY_UP_W: ExploreMoveKeyResolution = Object.freeze({
+  code: 'KeyW',
+  dir: 'up',
+});
+const EXPLORE_MOVE_KEY_DOWN_ARROW: ExploreMoveKeyResolution = Object.freeze({
+  code: 'ArrowDown',
+  dir: 'down',
+});
+const EXPLORE_MOVE_KEY_DOWN_S: ExploreMoveKeyResolution = Object.freeze({
+  code: 'KeyS',
+  dir: 'down',
+});
+const EXPLORE_MOVE_KEY_LEFT_ARROW: ExploreMoveKeyResolution = Object.freeze({
+  code: 'ArrowLeft',
+  dir: 'left',
+});
+const EXPLORE_MOVE_KEY_LEFT_A: ExploreMoveKeyResolution = Object.freeze({
+  code: 'KeyA',
+  dir: 'left',
+});
+const EXPLORE_MOVE_KEY_RIGHT_ARROW: ExploreMoveKeyResolution = Object.freeze({
+  code: 'ArrowRight',
+  dir: 'right',
+});
+const EXPLORE_MOVE_KEY_RIGHT_D: ExploreMoveKeyResolution = Object.freeze({
+  code: 'KeyD',
+  dir: 'right',
+});
+
+const EXPLORE_MOVE_BY_CODE: Readonly<Record<string, ExploreMoveKeyResolution>> = Object.freeze({
+  ArrowUp: EXPLORE_MOVE_KEY_UP_ARROW,
+  KeyW: EXPLORE_MOVE_KEY_UP_W,
+  ArrowDown: EXPLORE_MOVE_KEY_DOWN_ARROW,
+  KeyS: EXPLORE_MOVE_KEY_DOWN_S,
+  ArrowLeft: EXPLORE_MOVE_KEY_LEFT_ARROW,
+  KeyA: EXPLORE_MOVE_KEY_LEFT_A,
+  ArrowRight: EXPLORE_MOVE_KEY_RIGHT_ARROW,
+  KeyD: EXPLORE_MOVE_KEY_RIGHT_D,
+});
+
+const EXPLORE_MOVE_BY_KEY: Readonly<Record<string, ExploreMoveKeyResolution>> = Object.freeze({
+  ArrowUp: EXPLORE_MOVE_KEY_UP_ARROW,
+  w: EXPLORE_MOVE_KEY_UP_W,
+  W: EXPLORE_MOVE_KEY_UP_W,
+  ArrowDown: EXPLORE_MOVE_KEY_DOWN_ARROW,
+  s: EXPLORE_MOVE_KEY_DOWN_S,
+  S: EXPLORE_MOVE_KEY_DOWN_S,
+  ArrowLeft: EXPLORE_MOVE_KEY_LEFT_ARROW,
+  a: EXPLORE_MOVE_KEY_LEFT_A,
+  A: EXPLORE_MOVE_KEY_LEFT_A,
+  ArrowRight: EXPLORE_MOVE_KEY_RIGHT_ARROW,
+  d: EXPLORE_MOVE_KEY_RIGHT_D,
+  D: EXPLORE_MOVE_KEY_RIGHT_D,
+});
+
+/**
+ * Resolves WASD / Arrow movement input to a canonical frozen `{ code, dir }` descriptor
+ * with zero per-keystroke allocations. Uses `event.code` first, falling back to `event.key`
+ * ONLY when `event.code` is missing or empty (matching KeyB/KeyT/KeyC conventions).
+ */
+export function resolveExploreMoveKey(
+  code: unknown,
+  key?: unknown,
+): ExploreMoveKeyResolution | null {
+  if (typeof code === 'string' && code.length > 0) {
+    return Object.prototype.hasOwnProperty.call(EXPLORE_MOVE_BY_CODE, code)
+      ? EXPLORE_MOVE_BY_CODE[code]!
+      : null;
+  }
+  if (typeof key === 'string' && key.length > 0) {
+    return Object.prototype.hasOwnProperty.call(EXPLORE_MOVE_BY_KEY, key)
+      ? EXPLORE_MOVE_BY_KEY[key]!
+      : null;
+  }
+  return null;
+}
+
+export interface ExploreOutroMoveGuardContext {
+  readonly isPreview: boolean;
+  readonly phase: RunState['phase'] | undefined;
+  readonly isRepeat: boolean;
+  readonly isBattleEntranceLocked: boolean;
+  readonly isAnyModalOrPendingChoiceOpen: boolean;
+}
+
+/**
+ * Fail-closed guard determining whether a fresh explore movement press (WASD / Arrow)
+ * is allowed to fast-finish an active battle outro and execute an explore move.
+ */
+export function canFastFinishBattleOutroForExploreMove(
+  ctx: ExploreOutroMoveGuardContext,
+): boolean {
+  if (ctx == null || typeof ctx !== 'object') {
+    return false;
+  }
+  try {
+    return (
+      ctx.isPreview !== true &&
+      ctx.phase === 'explore' &&
+      ctx.isRepeat !== true &&
+      ctx.isBattleEntranceLocked !== true &&
+      ctx.isAnyModalOrPendingChoiceOpen !== true
+    );
+  } catch {
+    return false;
+  }
+}
+
+export interface PostBattleExitMoveBufferContext {
+  readonly isPreview: boolean;
+  readonly phase: RunState['phase'] | undefined;
+  readonly hasActiveBattle: boolean;
+  readonly isRepeat: boolean;
+  readonly isBattleEntranceLocked: boolean;
+  readonly isAnyModalOrPendingChoiceOpen: boolean;
+  readonly hasQueuedBattleExitAction: boolean;
+}
+
+/**
+ * Fail-closed guard determining whether a fresh non-repeat WASD / Arrow press may be
+ * buffered (1-slot latest-wins) behind an already-queued battle action (`flee` or
+ * cadence-deferred turn action) so rapid post-flee / post-kill movement is never swallowed.
+ * Strictly returns `false` while `battleEntrance` is input-locked (preserving R102 inertia guard).
+ */
+export function canBufferPostBattleExitMove(ctx: PostBattleExitMoveBufferContext): boolean {
+  if (ctx == null || typeof ctx !== 'object') {
+    return false;
+  }
+  try {
+    return (
+      ctx.isPreview !== true &&
+      ctx.phase === 'battle' &&
+      ctx.hasActiveBattle === true &&
+      ctx.isRepeat !== true &&
+      ctx.isBattleEntranceLocked !== true &&
+      ctx.isAnyModalOrPendingChoiceOpen !== true &&
+      ctx.hasQueuedBattleExitAction === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns `true` when battle outro presentation state is active (finite positive timer
+ * or retained outro view snapshot) and requires clean teardown on fast-finish or dispatch.
+ */
+export function hasActiveBattleOutroState(
+  remainingSec: unknown,
+  hasOutroView: boolean,
+): boolean {
+  if (hasOutroView === true) {
+    return true;
+  }
+  return typeof remainingSec === 'number' && Number.isFinite(remainingSec) && remainingSec > 0;
+}
