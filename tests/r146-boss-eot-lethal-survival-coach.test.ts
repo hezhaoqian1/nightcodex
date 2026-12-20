@@ -587,7 +587,7 @@ describe('Wave R146 — Priority 6 回末危急 Boss EoT Lethal Survival Coach',
     const passiveThenL = makeUnit('echo_well', 'ally_slot_l', 'front', {
       hp: 15,
       maxHp: 110,
-      skillIds: ['seal_rebound', 'echo_bell', 'seal_shackle', 'echo_lullaby'], // passive + 3 actives -> [L]
+      skillIds: ['echo_wind', 'echo_bell', 'seal_shackle', 'echo_lullaby'], // non-defensive passive + 3 actives -> [L]
     });
     const slotLFix = buildBossEotFixture({
       bossStatuses: [{ id: 'pending_echo', stacks: 24, duration: 1 }],
@@ -1184,7 +1184,7 @@ describe('Wave R146 — Priority 6 回末危急 Boss EoT Lethal Survival Coach',
       path.join(WORKTREE_ROOT, 'tests/r146-boss-eot-lethal-survival-coach.test.ts'),
       'utf8',
     );
-    const deepSimRe = /from\s+['"]\.\.\/sim\/(?:battle|boss)\//;
+    const deepSimRe = /from\s+['"]\.\.\/sim\/(?:battle|boss|dungeon)\//;
     const tsIgnoreRe = new RegExp(['@', 'ts-(?:ignore|expect-error)'].join(''));
     const eslintDisableRe = new RegExp(['eslint', '-disable'].join(''));
     const anyTok = ['a', 'ny'].join('');
@@ -2100,10 +2100,12 @@ describe('Wave R146 — Priority 6 回末危急 Boss EoT Lethal Survival Coach',
 
     const trackedBench = { ...baseBench };
     trackOnce(trackedBench, 'element', 'bench.element', baseBench.element, 'water');
+    trackOnce(trackedBench, 'uid', 'bench.uid', baseBench.uid, 'corrupted_bench_uid');
 
     const trackedBoss = { ...fix.state.battle!.enemies[0]! };
     trackOnce(trackedBoss, 'element', 'boss.element', trackedBoss.element, 'earth');
     trackOnce(trackedBoss, 'hp', 'boss.hp', trackedBoss.hp, 0);
+    trackOnce(trackedBoss, 'uid', 'boss.uid', trackedBoss.uid, 'corrupted_boss_uid');
 
     const trackedRelic = { ...baseRelic };
     trackOnce(trackedRelic, 'id', 'relic.id', baseRelic.id, 'bogus');
@@ -2115,6 +2117,8 @@ describe('Wave R146 — Priority 6 回末危急 Boss EoT Lethal Survival Coach',
       battle: { ...fix.state.battle!, enemies: [trackedBoss] },
       relics: [trackedRelic],
     };
+    const trackedRelicsArray = [trackedRelic];
+    trackOnce(trackedState, 'relics', 'state.relics', trackedRelicsArray, []);
 
     const hint = resolveBossBattleTacticalHint(trackedState, fix.vm, f5Pack);
     expect(hint).not.toBeNull();
@@ -2125,6 +2129,63 @@ describe('Wave R146 — Priority 6 回末危急 Boss EoT Lethal Survival Coach',
     for (const [label, count] of Object.entries(reads)) {
       expect(count, `${label} must be read at most once (got ${count})`).toBeLessThanOrEqual(1);
     }
+
+    // [F6] Verify 0 Map allocations across Phase 1, unshifted Phase 2, and non-countered shifted Phase 2 hot paths
+    const hotPathFixtures = [
+      buildBossEotFixture({
+        archetypeId: 'f3_kiln',
+        bossSpeciesId: 'ember_kiln',
+        bossElement: 'earth',
+        phase: 1,
+        maxPhases: 2,
+        bossShield: 0,
+        bossShieldBroken: true,
+        bossStatuses: [],
+        party: [makeUnit('echo_eave', 'ally_hot_p1', 'front', { hp: 120, maxHp: 120 })],
+      }),
+      buildBossEotFixture({
+        archetypeId: 'f3_abyss',
+        bossSpeciesId: 'corrode_moss',
+        bossElement: 'water',
+        phase: 2,
+        maxPhases: 2,
+        bossShield: 0,
+        bossShieldBroken: true,
+        bossStatuses: [],
+        party: [makeUnit('echo_eave', 'ally_hot_p2u', 'front', { hp: 120, maxHp: 120 })],
+      }),
+      buildBossEotFixture({
+        archetypeId: 'f3_kiln',
+        bossSpeciesId: 'ember_kiln',
+        bossElement: 'fire',
+        phase: 2,
+        maxPhases: 2,
+        bossShield: 0,
+        bossShieldBroken: true,
+        bossStatuses: [],
+        party: [makeUnit('corrode_moss', 'ally_hot_p2nc', 'front', { element: 'water', hp: 120, maxHp: 120 })],
+      }),
+    ];
+    for (const hf of hotPathFixtures) {
+      resolveBossBattleTacticalHint(hf.state, hf.vm, CONTENT_PACK);
+    }
+    const OriginalMap = globalThis.Map;
+    let mapAllocations = 0;
+    const CountingMap = new Proxy(OriginalMap, {
+      construct(target, args, newTarget): Map<unknown, unknown> {
+        mapAllocations += 1;
+        return Reflect.construct(target, args, newTarget) as Map<unknown, unknown>;
+      },
+    });
+    globalThis.Map = CountingMap;
+    try {
+      for (const hf of hotPathFixtures) {
+        expect(resolveBossBattleTacticalHint(hf.state, hf.vm, CONTENT_PACK)).toBeNull();
+      }
+    } finally {
+      globalThis.Map = OriginalMap;
+    }
+    expect(mapAllocations).toBe(0);
   });
 
   it('(n) [F6] clamps weakness stacks to 5, clamps netDmg safely, and enforces rowTarget front/back targeting parity against real step()', () => {
@@ -2290,9 +2351,45 @@ describe('Wave R146 — Priority 6 回末危急 Boss EoT Lethal Survival Coach',
     }));
     const infHint = resolveBossBattleTacticalHint(clampBaseFix.state, infEotVm, f6Pack);
     expect(infHint).not.toBeNull();
+    expect(infHint!.highlightAction).toBeNull();
+    expect(infHint!.text).not.toContain('镇石覆印');
     expect(infHint!.text).not.toContain('Infinity');
     expect(infHint!.text).toContain('致死风险');
     assertCleanCoachCopy(infHint!.stepTag, infHint!.text, '(n2) Infinity netDmg');
+
+    // Throwing getters on eotWarning.netHpDamage & totalDamage must ALSO fail closed (no fabricated survival)
+    const throwingEotWarning = {
+      corrodeDamage: 0,
+      echoDamage: 0,
+      lethalRisk: true,
+      badgeLabel: '末·致死!',
+      tooltip: '异常伤害',
+    };
+    Object.defineProperty(throwingEotWarning, 'netHpDamage', {
+      enumerable: true,
+      get: () => {
+        throw new Error('hostile netHpDamage');
+      },
+    });
+    Object.defineProperty(throwingEotWarning, 'totalDamage', {
+      enumerable: true,
+      get: () => {
+        throw new Error('hostile totalDamage');
+      },
+    });
+    const throwingEotVm = patchActiveUnitView(clampBaseFix.vm, (u) => ({
+      ...u,
+      eotWarning: throwingEotWarning as unknown as NonNullable<typeof u.eotWarning>,
+    }));
+    const throwingEotHint = resolveBossBattleTacticalHint(
+      clampBaseFix.state,
+      throwingEotVm,
+      f6Pack,
+    );
+    expect(throwingEotHint).not.toBeNull();
+    expect(throwingEotHint!.highlightAction).toBeNull();
+    expect(throwingEotHint!.text).not.toContain('镇石覆印');
+    expect(throwingEotHint!.text).toContain('致死风险');
 
     // 3. rowTarget: 'back' guard (Boss front has 2 seal, escort back has 0 seal)
     const backEscortNoSeal = makeUnit(
@@ -2403,5 +2500,335 @@ describe('Wave R146 — Priority 6 回末危急 Boss EoT Lethal Survival Coach',
     );
     expect(frontManualHint!.highlightAction).toBe('skill1');
     expect(frontManualHint!.text).toContain('破阵前印盾');
+  });
+
+  it('(o) [R3-F2..F5] matches real step() for active on_turn_end defensive passives, throwing boss.uid & shared allies fail-closed, on_hit drain_hp_bp / self-corrode, and rowTarget:undefined auto-target', () => {
+    const safeBench = makeUnit('corrode_moss', 'ally_r3_bench', 'back', { hp: 140, maxHp: 140 });
+    const bossZeroDmgIntent: BattleState['enemyIntents'] = [
+      {
+        actorUid: 'boss_r146_0',
+        skillId: 'seal_bulwark',
+        targetSide: 'enemy',
+        targetRow: 'front',
+        estimatedDamage: 0,
+      },
+    ];
+
+    // 1. [F2] Active on_turn_end passive (`seal_rebound` +10 shield) suppresses false-positive 回末危急 alarm!
+    const reboundFalseAlarmUnit = makeUnit('seal_stele', 'ally_r3_rebound_ok', 'front', {
+      hp: 15,
+      maxHp: 104,
+      shield: 0,
+      spd: 30,
+      skillIds: ['seal_etch', 'seal_bulwark', 'seal_rebound'],
+    });
+    const reboundFalseAlarmFix = buildBossEotFixture({
+      bossHp: 200,
+      bossSkillIds: ['seal_bulwark'],
+      bossStatuses: [{ id: 'pending_echo', stacks: 20, duration: 1 }],
+      enemyIntents: bossZeroDmgIntent,
+      skillCooldowns: { 'ally_r3_rebound_ok:seal_bulwark': 2 },
+      party: [reboundFalseAlarmUnit, safeBench],
+    });
+    // Real step() casting 0-defense skill `seal_etch` ends alive at 5 HP thanks to `seal_rebound` (+10 shield)!
+    const afterReboundFalseAlarm = step(
+      reboundFalseAlarmFix.state,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(afterReboundFalseAlarm.party.members[0]!.hp).toBe(5);
+    expect(
+      resolveBossBattleTacticalHint(
+        reboundFalseAlarmFix.state,
+        reboundFalseAlarmFix.vm,
+        CONTENT_PACK,
+      ),
+    ).toBeNull();
+
+    // 2. [F2] Active skill (`echo_ripple` +6 shield) + `seal_rebound` (+10 shield) survives 25 echo at 12 HP!
+    const reboundComboUnit = makeUnit('seal_stele', 'ally_r3_rebound_combo', 'front', {
+      hp: 12,
+      maxHp: 104,
+      shield: 0,
+      spd: 30,
+      skillIds: ['echo_ripple', 'seal_rebound'],
+    });
+    const reboundComboFix = buildBossEotFixture({
+      bossHp: 200,
+      bossSkillIds: ['seal_bulwark'],
+      bossStatuses: [{ id: 'pending_echo', stacks: 25, duration: 1 }],
+      enemyIntents: bossZeroDmgIntent,
+      party: [reboundComboUnit, safeBench],
+    });
+    const afterReboundCombo = step(
+      reboundComboFix.state,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(afterReboundCombo.party.members[0]!.hp).toBe(3);
+    const reboundComboHint = resolveBossBattleTacticalHint(
+      reboundComboFix.state,
+      reboundComboFix.vm,
+      CONTENT_PACK,
+    );
+    expect(reboundComboHint).not.toBeNull();
+    expect(reboundComboHint!.highlightAction).toBe('skill0');
+    expect(reboundComboHint!.text).toContain('枯井余澜');
+
+    // 3. [F2] Corrode executes BEFORE on_turn_end passive: hp=2 + 1 corrode (2 dmg) dies BEFORE seal_rebound!
+    const corrodeBeforePassiveUnit = makeUnit('seal_stele', 'ally_r3_corrode_dead', 'front', {
+      hp: 2,
+      maxHp: 104,
+      shield: 0,
+      spd: 30,
+      statuses: [{ id: 'corrode', stacks: 1, duration: 2 }],
+      skillIds: ['seal_etch', 'seal_rebound'],
+    });
+    const corrodeBeforePassiveFix = buildBossEotFixture({
+      bossHp: 200,
+      bossSkillIds: ['seal_bulwark'],
+      bossStatuses: [],
+      enemyIntents: bossZeroDmgIntent,
+      party: [corrodeBeforePassiveUnit, safeBench],
+    });
+    const afterCorrodeBefore = step(
+      corrodeBeforePassiveFix.state,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(afterCorrodeBefore.party.members[0]!.hp).toBe(0);
+    const corrodeBeforeHint = resolveBossBattleTacticalHint(
+      corrodeBeforePassiveFix.state,
+      corrodeBeforePassiveFix.vm,
+      CONTENT_PACK,
+    );
+    expect(corrodeBeforeHint).not.toBeNull();
+    expect(corrodeBeforeHint!.stepTag).toBe('回末危急');
+
+    // 4. [F3] Throwing boss.uid getter never crashes resolveBossBattleTacticalHint
+    const throwingBossUidFix = buildBossEotFixture({
+      bossStatuses: [{ id: 'pending_echo', stacks: 25, duration: 1 }],
+      party: [
+        makeUnit('echo_eave', 'ally_r3_boss_uid', 'front', {
+          hp: 15,
+          maxHp: 100,
+          skillIds: ['echo_bell'],
+        }),
+        safeBench,
+      ],
+    });
+    const hostileBoss = { ...throwingBossUidFix.state.battle!.enemies[0]! };
+    Object.defineProperty(hostileBoss, 'uid', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        throw new Error('hostile boss.uid');
+      },
+    });
+    const throwingBossState: RunState = {
+      ...throwingBossUidFix.state,
+      battle: { ...throwingBossUidFix.state.battle!, enemies: [hostileBoss] },
+    };
+    expect(() => {
+      resolveBossBattleTacticalHint(throwingBossState, throwingBossUidFix.vm, CONTENT_PACK);
+    }).not.toThrow();
+
+    // 5. [F4] Shared party===allies with throwing bench view getter + throwing bench.uid positional mismatch both fail closed!
+    const doomedLead = makeUnit('echo_eave', 'ally_r3_doomed', 'front', {
+      hp: 12,
+      maxHp: 100,
+      skillIds: ['echo_bell'],
+    });
+    const lethalBench = makeUnit('ember_candle', 'ally_r3_lethal_bench', 'back', {
+      hp: 10,
+      maxHp: 100,
+    });
+    const sharedThrowFix = buildBossEotFixture({
+      bossStatuses: [{ id: 'pending_echo', stacks: 25, duration: 1 }],
+      party: [doomedLead, lethalBench],
+    });
+    const sharedArr: UiViewModel['party'][number][] = [sharedThrowFix.vm.party[0]!];
+    Object.defineProperty(sharedArr, 1, {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        throw new Error('hostile shared allies[1]');
+      },
+    });
+    sharedArr.length = 2;
+    const sharedThrowVm: UiViewModel = {
+      ...sharedThrowFix.vm,
+      party: sharedArr,
+      battle: { ...sharedThrowFix.vm.battle!, allies: sharedArr },
+    };
+    const sharedThrowHint = resolveBossBattleTacticalHint(
+      sharedThrowFix.state,
+      sharedThrowVm,
+      CONTENT_PACK,
+    );
+    expect(sharedThrowHint).not.toBeNull();
+    expect(sharedThrowHint!.text).not.toContain('[2]');
+    expect(sharedThrowHint!.text).toContain('暂无稳妥替补');
+
+    const throwingBenchUid = { ...lethalBench };
+    Object.defineProperty(throwingBenchUid, 'uid', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        throw new Error('hostile bench.uid');
+      },
+    });
+    const sparseMembers: CreatureInstance[] = [doomedLead];
+    sparseMembers[2] = throwingBenchUid;
+    const sparseUidState: RunState = {
+      ...sharedThrowFix.state,
+      party: { ...sharedThrowFix.state.party, members: sparseMembers },
+    };
+    const safeThirdView = {
+      ...sharedThrowFix.vm.party[0]!,
+      instanceId: 'unrelated_safe_ally',
+      switchForecast: {
+        ...sharedThrowFix.vm.party[1]!.switchForecast!,
+        lethalRisk: false,
+      },
+    };
+    const misalignedVm: UiViewModel = {
+      ...sharedThrowFix.vm,
+      party: [sharedThrowFix.vm.party[0]!, sharedThrowFix.vm.party[1]!, safeThirdView],
+      battle: {
+        ...sharedThrowFix.vm.battle!,
+        allies: [sharedThrowFix.vm.party[0]!, sharedThrowFix.vm.party[1]!, safeThirdView],
+      },
+    };
+    const sparseUidHint = resolveBossBattleTacticalHint(sparseUidState, misalignedVm, CONTENT_PACK);
+    expect(sparseUidHint).not.toBeNull();
+    expect(sparseUidHint!.text).not.toContain('[3]');
+    expect(sparseUidHint!.text).toContain('暂无稳妥替补');
+
+    // 6. [F5] on_hit drain_hp_bp relic turns `uni_stone_step` (+8 shield + damage) lethal in real step() -> coach excludes it!
+    const drainRelic: RelicDef = {
+      id: 'r146_r3_drain_500',
+      name: '裂血残印',
+      description: '命中敌兽时自损5%最大气血',
+      category: 'combat',
+      rarity: 'common',
+      synergyTags: [],
+      upsideSummary: '无',
+      downsideSummary: '命中自损5%气血',
+      effects: [
+        {
+          hook: 'on_hit',
+          op: { op: 'drain_hp_bp', target: 'self', value: 500 },
+        },
+      ],
+    };
+    const selfCorrodeShieldSkill: SkillDef = {
+      id: 'r146_r3_self_corrode_shield',
+      name: '腐甲逆壁',
+      description: '自叠腐蚀并获得护盾',
+      element: 'water',
+      trigger: 'active',
+      target: 'self',
+      effect: 'shield',
+      power: 8,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'apply_status', target: 'self', statusId: 'corrode', stacks: 3 },
+        { kind: 'shield', power: 8 },
+      ],
+    };
+    const r3Pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, selfCorrodeShieldSkill],
+      relics: [...CONTENT_PACK.relics, drainRelic],
+    };
+    const drainUnit = makeUnit(
+      'seal_stele',
+      'ally_r3_drain',
+      'front',
+      { hp: 13, maxHp: 100, shield: 0, spd: 30, skillIds: ['echo_bell', 'uni_stone_step'] },
+      r3Pack,
+    );
+    const drainFix = buildBossEotFixture({
+      bossHp: 200,
+      bossSkillIds: ['seal_bulwark'],
+      bossStatuses: [{ id: 'pending_echo', stacks: 20, duration: 1 }],
+      enemyIntents: bossZeroDmgIntent,
+      party: [drainUnit, safeBench],
+      relics: [{ id: drainRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+      content: r3Pack,
+    });
+    const afterDrain = step(drainFix.state, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, r3Pack);
+    expect(afterDrain.party.members[0]!.hp).toBe(0);
+    const drainHint = resolveBossBattleTacticalHint(drainFix.state, drainFix.vm, r3Pack);
+    expect(drainHint!.highlightAction).toBeNull();
+    expect(drainHint!.text).not.toContain('磐石步');
+
+    // 7. [F5] apply_status self-corrode adds real EoT DoT (+7 dmg for 3 stacks) turning +8 shield lethal (15 + 8 - 7 = 16 <= 20)
+    const selfCorrodeUnit = makeUnit(
+      'seal_stele',
+      'ally_r3_self_corrode',
+      'front',
+      { hp: 15, maxHp: 100, shield: 0, spd: 30, skillIds: ['echo_bell', selfCorrodeShieldSkill.id] },
+      r3Pack,
+    );
+    const selfCorrodeFix = buildBossEotFixture({
+      bossHp: 200,
+      bossSkillIds: ['seal_bulwark'],
+      bossStatuses: [{ id: 'pending_echo', stacks: 20, duration: 1 }],
+      enemyIntents: bossZeroDmgIntent,
+      party: [selfCorrodeUnit, safeBench],
+      content: r3Pack,
+    });
+    const afterSelfCorrode = step(
+      selfCorrodeFix.state,
+      { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+      r3Pack,
+    );
+    expect(afterSelfCorrode.party.members[0]!.hp).toBe(0);
+    const selfCorrodeHint = resolveBossBattleTacticalHint(
+      selfCorrodeFix.state,
+      selfCorrodeFix.vm,
+      r3Pack,
+    );
+    expect(selfCorrodeHint!.highlightAction).toBeNull();
+    expect(selfCorrodeHint!.text).not.toContain('腐甲逆壁');
+
+    // 8. [F5] rowTarget: undefined auto-targets livingEnemies[0] (Boss, 0 seal), NOT selectedTargetIndex=1 (escort, 2 seal) when !hasManualTargetSelection!
+    const escortWithSeal = makeUnit(
+      'corrode_rust',
+      'escort_r3_seal2',
+      'back',
+      { hp: 80, maxHp: 80, statuses: [{ id: 'seal', stacks: 2, duration: 2 }], skillIds: ['seal_bulwark'] },
+      r3Pack,
+    );
+    const aegisUnit = makeUnit(
+      'seal_stele',
+      'ally_r3_aegis',
+      'front',
+      { hp: 15, maxHp: 100, shield: 0, spd: 30, skillIds: ['echo_bell', 'seal_aegis'] },
+      r3Pack,
+    );
+    const aegisAutoFix = buildBossEotFixture({
+      bossHp: 200,
+      bossSkillIds: ['seal_bulwark'],
+      bossStatuses: [{ id: 'pending_echo', stacks: 22, duration: 1 }],
+      escort: escortWithSeal,
+      selectedTargetIndex: 1,
+      enemyIntents: bossZeroDmgIntent,
+      party: [aegisUnit, safeBench],
+      content: r3Pack,
+    });
+    // Real step() without targetIndex auto-targets Boss (index 0, 0 seal) -> action_ignored!
+    const afterAegisAuto = step(aegisAutoFix.state, { type: 'use_skill', skillIndex: 1 }, r3Pack);
+    expect(afterAegisAuto.lastEvents.some((e) => e.type === 'action_ignored')).toBe(true);
+    const aegisAutoHint = resolveBossBattleTacticalHint(
+      aegisAutoFix.state,
+      aegisAutoFix.vm,
+      r3Pack,
+      false,
+    );
+    expect(aegisAutoHint!.highlightAction).toBeNull();
+    expect(aegisAutoHint!.text).not.toContain('金箓引盾');
   });
 });
