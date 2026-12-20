@@ -8143,7 +8143,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           {
             ...altarReadDom,
             floorThemeRuleId: syncedAltarShadow.floorTheme?.ruleId ?? null,
-            floorThemeChipText: syncedAltarShadow.floorTheme ? '霜雾' : null,
+            floorThemeChipText: syncedAltarShadow.floorTheme ? '夜灯' : null,
             floorThemeTidePhase: null,
           },
           syncedAltarShadow,
@@ -8156,7 +8156,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           whisperBarVisible: true,
           floorTelemetryAltarCount: 0,
           floorThemeRuleId: syncedAltarShadow.floorTheme?.ruleId ?? null,
-          floorThemeChipText: syncedAltarShadow.floorTheme ? '霜雾' : null,
+          floorThemeChipText: syncedAltarShadow.floorTheme ? '夜灯' : null,
           floorThemeTidePhase: null,
         },
         syncedAltarShadow,
@@ -8530,7 +8530,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       const syncedEmptyTrialDom: DomSnapshot = {
         ...emptyTrialDom,
         floorThemeRuleId: pendingTrialF1NoRelic.floorTheme?.ruleId ?? null,
-        floorThemeChipText: pendingTrialF1NoRelic.floorTheme ? '霜雾' : null,
+        floorThemeChipText: pendingTrialF1NoRelic.floorTheme ? '夜灯' : null,
         floorThemeTidePhase: null,
       };
       expect(verifyDomMatchesShadow(syncedEmptyTrialDom, pendingTrialF1NoRelic)).toEqual([]);
@@ -8587,7 +8587,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       const syncedTwoSynDom: DomSnapshot = {
         ...headerSynDom,
         floorThemeRuleId: twoSynergyShadow.floorTheme?.ruleId ?? null,
-        floorThemeChipText: twoSynergyShadow.floorTheme ? '霜雾' : null,
+        floorThemeChipText: twoSynergyShadow.floorTheme ? '夜灯' : null,
         floorThemeTidePhase: null,
       };
       expect(verifyDomMatchesShadow(syncedTwoSynDom, twoSynergyShadow)).toEqual([]);

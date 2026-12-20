@@ -17780,9 +17780,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       })),
     };
     expect(
-      verifyDomMatchesShadow(infDom, infEnemyState, { checkCoords: false, checkBindingChance: true }).filter(
-        (e) => !e.includes('party slot'),
-      ),
+      verifyDomMatchesShadow(infDom, infEnemyState, { checkCoords: false, checkBindingChance: true }),
     ).toEqual([]);
 
     // 1b. [R59-1][P1] resolveBattleTargetPactUnlockState bilateral parity on untrimmed bossUid + sparse array cap
@@ -17811,18 +17809,40 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         bossState: exactLockedBossState,
       } as unknown as RunState['battle']),
     ).toEqual({ unlocked: false, targetUid: 'boss-locked' });
-    // Sparse huge array MUST be capped (zero OOM / zero million-slot hang)
+    // Sparse huge array MUST be capped deterministically via Proxy trap counter (zero wall-clock flake)
     const sparseHugeEnemies: Array<CreatureInstance | undefined> = [];
     sparseHugeEnemies.length = 1_000_000;
     sparseHugeEnemies[0] = paddedBossTarget;
-    const tSparse0 = Date.now();
+    let sparseProbeCount = 0;
+    const sparseProxy = new Proxy(sparseHugeEnemies, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          const idx = Number(prop);
+          sparseProbeCount += 1;
+          if (idx >= 64) {
+            throw new TypeError(`Unbounded sparse array read at index ${idx}`);
+          }
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          const idx = Number(prop);
+          sparseProbeCount += 1;
+          if (idx >= 64) {
+            throw new TypeError(`Unbounded sparse array hasOwnProperty at index ${idx}`);
+          }
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
     const sparseRes = resolveBattleTargetPactUnlockState({
-      enemies: sparseHugeEnemies,
+      enemies: sparseProxy,
       pactTargetUid: 'boss-locked',
       bossState: { bossUid: 'boss-locked', phase: 1, maxPhases: 3 },
     } as unknown as RunState['battle']);
     expect(sparseRes).toEqual({ unlocked: false, targetUid: 'boss-locked' });
-    expect(Date.now() - tSparse0).toBeLessThan(200);
+    expect(sparseProbeCount).toBeLessThanOrEqual(128);
 
     // 2. [R59-2][P1] validateBattleEntries & aggregateProbeTelemetry MUST fail closed on sub-0.5ms medians
     const makeSubMsEntry = (overrides: Record<string, unknown>) => ({
@@ -17966,5 +17986,629 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(livePlaytestMd).toContain(`\`${CODEX_DATASET.encounters.length}\` 遭遇`);
     expect(livePlaytestMd).toContain('526/526 PASS 20d8b34ef4c14b54');
     expect(livePlaytestMd).toContain('#41');
+  });
+
+  it('Case #42 (R53): Red-Team R60 4-axis closures ([R60-1] 1F hearth locked-stairs/unkindlable/turnsRemaining/TOCTOU, [R60-2/3] verifyDomMatchesShadow sparse-64/multi-read/party Infinity HP, [R60-4] Codex grid cue & 1F chip parity, [R60-5] fail-closed Hz/corrupt-seg/runMedian, [R60-6] PLAYTEST.md 11O-11V sync)', () => {
+    const seedRun = createShadowRun(42, 5);
+    const spA = CONTENT_PACK.species[0]!;
+    const spB = CONTENT_PACK.species[1]!;
+
+    // 1. [R60-1][P1] 1F Courtyard Hearths: locked stairs, unkindlable hearths, single-read floorTheme,
+    //    and turnsRemaining <= 0 in shouldCaptureCourtyardHearthKindledShot
+    const stairsTileIdx = seedRun.dungeon.tiles.indexOf('stairs_down');
+    expect(stairsTileIdx).toBeGreaterThanOrEqual(0);
+    const stairsPos = {
+      x: stairsTileIdx % seedRun.dungeon.width,
+      y: Math.floor(stairsTileIdx / seedRun.dungeon.width),
+    };
+    const validHearthTemplate = seedRun.floorTheme?.courtyardHearths?.[0]!;
+    expect(validHearthTemplate).toBeDefined();
+
+    // (1a) Standing on LOCKED stairs with a dim hearth MUST NOT loop interact
+    const lockedStairsHearthRun: RunState = {
+      ...seedRun,
+      dungeon: {
+        ...seedRun.dungeon,
+        stairsUnlocked: false,
+        playerPos: { ...stairsPos },
+      },
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 1,
+        courtyardHearths: [
+          { ...validHearthTemplate, pos: { ...stairsPos }, state: 'dim' },
+        ],
+      },
+    };
+    expect(
+      decideExploreAction(lockedStairsHearthRun, { stepsOnFloor: 1, battlesOnFloor: 0 }).reason,
+    ).not.toBe('kindle_1f_courtyard_hearth');
+
+    // (1b) Standing on unkindlable dim hearths (empty id, emberRadius<1, kindledRadius<=emberRadius, index>=3)
+    const walkPos = { ...validHearthTemplate.pos };
+    for (const badHearths of [
+      [{ ...validHearthTemplate, id: '', pos: walkPos, state: 'dim' as const }],
+      [{ ...validHearthTemplate, emberRadius: 0, pos: walkPos, state: 'dim' as const }],
+      [{ ...validHearthTemplate, emberRadius: 3, kindledRadius: 3, pos: walkPos, state: 'dim' as const }],
+      [
+        { ...validHearthTemplate, id: 'h0', pos: { x: 1, y: 1 }, state: 'embers' as const },
+        { ...validHearthTemplate, id: 'h1', pos: { x: 2, y: 1 }, state: 'embers' as const },
+        { ...validHearthTemplate, id: 'h2', pos: { x: 3, y: 1 }, state: 'embers' as const },
+        { ...validHearthTemplate, id: 'h3_over_cap', pos: walkPos, state: 'dim' as const },
+      ],
+    ]) {
+      const badRun: RunState = {
+        ...seedRun,
+        dungeon: { ...seedRun.dungeon, playerPos: { ...walkPos } },
+        floorTheme: { ruleId: 'standard_lantern', turn: 1, courtyardHearths: badHearths },
+      };
+      expect(
+        decideExploreAction(badRun, { stepsOnFloor: 1, battlesOnFloor: 0 }).reason,
+      ).not.toBe('kindle_1f_courtyard_hearth');
+    }
+
+    // (1c) Single-read floorTheme getter & zero-turns kindled rejection in shouldCaptureCourtyardHearthKindledShot
+    let ftReads = 0;
+    const zeroTurnKindledRun = {
+      ...seedRun,
+      phase: 'explore' as const,
+      floor: 1,
+      floorThemeMode: true,
+    } as Record<string, unknown>;
+    Object.defineProperty(zeroTurnKindledRun, 'floorTheme', {
+      enumerable: true,
+      get() {
+        ftReads += 1;
+        if (ftReads > 1) throw new TypeError(`TOCTOU floorTheme re-read #${ftReads}`);
+        return {
+          ruleId: 'standard_lantern',
+          turn: 5,
+          courtyardHearths: [
+            { ...validHearthTemplate, state: 'kindled', turnsRemaining: 0 },
+          ],
+        };
+      },
+    });
+    expect(
+      shouldCaptureCourtyardHearthKindledShot(zeroTurnKindledRun as unknown as RunState, null, false),
+    ).toBe(false);
+    expect(ftReads).toBe(1);
+
+    // (1d) [R60-R2-1][P2] decideExploreAction MUST single-read state.floorTheme and courtyardHearths
+    let exploreFtReads = 0;
+    let exploreHearthsReads = 0;
+    const exploreSingleReadTheme: Record<string, unknown> = {
+      ruleId: 'standard_lantern',
+      turn: 1,
+    };
+    Object.defineProperty(exploreSingleReadTheme, 'courtyardHearths', {
+      enumerable: true,
+      get() {
+        exploreHearthsReads += 1;
+        if (exploreHearthsReads > 1) {
+          throw new TypeError(`TOCTOU courtyardHearths re-read #${exploreHearthsReads}`);
+        }
+        return [{ ...validHearthTemplate, pos: { ...walkPos }, state: 'dim' }];
+      },
+    });
+    const exploreSingleReadRun = {
+      ...seedRun,
+      phase: 'explore' as const,
+      floor: 1,
+      floorThemeMode: true,
+      dungeon: { ...seedRun.dungeon, playerPos: { ...walkPos } },
+    } as Record<string, unknown>;
+    Object.defineProperty(exploreSingleReadRun, 'floorTheme', {
+      enumerable: true,
+      get() {
+        exploreFtReads += 1;
+        if (exploreFtReads > 1) {
+          throw new TypeError(`TOCTOU decideExploreAction floorTheme re-read #${exploreFtReads}`);
+        }
+        return exploreSingleReadTheme;
+      },
+    });
+    expect(
+      decideExploreAction(exploreSingleReadRun as unknown as RunState, {
+        stepsOnFloor: 1,
+        battlesOnFloor: 0,
+      }).reason,
+    ).toBe('kindle_1f_courtyard_hearth');
+    expect(exploreFtReads).toBe(1);
+    expect(exploreHearthsReads).toBe(1);
+
+    // 2. [R60-2][P1] verifyDomMatchesShadow single-read on enemy.maxHp/clan/speciesId/e0.uid,
+    //    battle.isBoss/eliteTrialId, AND 64-slot Proxy sparse cap on battle.enemies
+    const r60Counts = {
+      maxHp: 0,
+      clan: 0,
+      speciesId: 0,
+      isBoss: 0,
+      eliteTrialId: 0,
+      e0Uid: 0,
+      sparseAccess: 0,
+    };
+    const e0Obj: Record<string, unknown> = {
+      ...seedRun.party.members[0]!,
+      speciesId: spA.id,
+      clan: spA.clan,
+      element: spA.element,
+      row: 'front',
+      hp: 40,
+      maxHp: 80,
+      hostility: 2,
+      weakness: 1,
+    };
+    Object.defineProperty(e0Obj, 'uid', {
+      enumerable: true,
+      get() {
+        r60Counts.e0Uid += 1;
+        if (r60Counts.e0Uid > 1) throw new TypeError(`TOCTOU e0.uid re-read #${r60Counts.e0Uid}`);
+        return 'r60-e0';
+      },
+    });
+    const hpBelowSp = CONTENT_PACK.species.find((s) => s.bondCondition?.kind === 'hp_below_pct') ?? spB;
+    const e1Obj: Record<string, unknown> = {
+      ...seedRun.party.members[0]!,
+      uid: 'r60-e1',
+      element: hpBelowSp.element,
+      row: 'back',
+      hp: 20,
+      hostility: 4,
+      weakness: 1,
+    };
+    Object.defineProperties(e1Obj, {
+      maxHp: {
+        enumerable: true,
+        get() {
+          r60Counts.maxHp += 1;
+          if (r60Counts.maxHp > 1) throw new TypeError(`TOCTOU e1.maxHp re-read #${r60Counts.maxHp}`);
+          return 100;
+        },
+      },
+      clan: {
+        enumerable: true,
+        get() {
+          r60Counts.clan += 1;
+          if (r60Counts.clan > 1) throw new TypeError(`TOCTOU e1.clan re-read #${r60Counts.clan}`);
+          return hpBelowSp.clan;
+        },
+      },
+      speciesId: {
+        enumerable: true,
+        get() {
+          r60Counts.speciesId += 1;
+          if (r60Counts.speciesId > 1) throw new TypeError(`TOCTOU e1.speciesId re-read #${r60Counts.speciesId}`);
+          return hpBelowSp.id;
+        },
+      },
+    });
+    const sparseBattleEnemies: Array<unknown> = [];
+    sparseBattleEnemies.length = 1_000_000;
+    sparseBattleEnemies[0] = e0Obj;
+    sparseBattleEnemies[1] = e1Obj;
+    const sparseEnemiesProxy = new Proxy(sparseBattleEnemies, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          const idx = Number(prop);
+          r60Counts.sparseAccess += 1;
+          if (idx >= 64) throw new TypeError(`verifyDomMatchesShadow unbounded sparse get @ ${idx}`);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          const idx = Number(prop);
+          r60Counts.sparseAccess += 1;
+          if (idx >= 64) throw new TypeError(`verifyDomMatchesShadow unbounded sparse hasOwn @ ${idx}`);
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
+    const r60Battle: Record<string, unknown> = {
+      encounterId: 'r60-boss-sparse',
+      turn: 1,
+      enemies: sparseEnemiesProxy,
+      bossState: null,
+      pactTargetUid: '',
+      pactFactors: null,
+      enemyShieldBroken: false,
+      brokenEnemyUids: [],
+      enemyAdvantageHits: 0,
+      enemyAdvantageHitsByUid: {},
+      allowEvade: false,
+      log: [],
+    };
+    Object.defineProperties(r60Battle, {
+      isBoss: {
+        enumerable: true,
+        get() {
+          r60Counts.isBoss += 1;
+          if (r60Counts.isBoss > 1) throw new TypeError(`TOCTOU battle.isBoss re-read #${r60Counts.isBoss}`);
+          return true;
+        },
+      },
+      eliteTrialId: {
+        enumerable: true,
+        get() {
+          r60Counts.eliteTrialId += 1;
+          if (r60Counts.eliteTrialId > 1) throw new TypeError(`TOCTOU battle.eliteTrialId re-read #${r60Counts.eliteTrialId}`);
+          return 'trial-1';
+        },
+      },
+    });
+    const plainE0 = { ...seedRun.party.members[0]!, uid: 'r60-e0', speciesId: spA.id, clan: spA.clan, element: spA.element, row: 'front' as const, hp: 40, maxHp: 80, hostility: 2, weakness: 1 };
+    const plainE1 = { ...seedRun.party.members[0]!, uid: 'r60-e1', speciesId: hpBelowSp.id, clan: hpBelowSp.clan, element: hpBelowSp.element, row: 'back' as const, hp: 20, maxHp: 100, hostility: 4, weakness: 1 };
+    const refR60State = {
+      ...seedRun,
+      phase: 'battle' as const,
+      floor: 3,
+      battle: {
+        encounterId: 'r60-boss-sparse',
+        turn: 1,
+        isBoss: true,
+        bossState: null,
+        enemies: [plainE0, plainE1],
+        pactTargetUid: 'r60-e0',
+        pactFactors: {
+          weakness: 1,
+          sameClanCount: 0,
+          hostility: 2,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        allowEvade: false,
+        log: [],
+      },
+    } as unknown as RunState;
+    const refR60Vm = projectRunStateToViewModel(refR60State, { content: CONTENT_PACK, selectedTargetIndex: 1 });
+    const r60Dom: DomSnapshot = {
+      ready: true,
+      floorBadgeText: `第 3/${seedRun.maxFloors} 层`,
+      floor: 3,
+      maxFloors: seedRun.maxFloors,
+      stepCount: seedRun.stats.stepsTaken,
+      relicCount: seedRun.relics.length,
+      relicIds: seedRun.relics.map((r) => r.id),
+      codexPactedCount: seedRun.codex.pactedSpeciesCount,
+      minimapHidden: true,
+      playerX: seedRun.dungeon.playerPos.x,
+      playerY: seedRun.dungeon.playerPos.y,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: true,
+      bindingTargetName: refR60Vm.battle?.binding?.targetName ?? hpBelowSp.name,
+      bindingChancePct: refR60Vm.battle?.binding?.chancePct ?? null,
+      conditionPillState:
+        refR60Vm.battle?.binding?.bondConditionLabel == null
+          ? 'hidden'
+          : refR60Vm.battle?.binding?.conditionMet
+            ? 'met'
+            : 'unmet',
+      battleFleeDisabled: true,
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: seedRun.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === seedRun.party.activeIndex,
+        name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: m.hp,
+        maxHp: m.maxHp,
+      })),
+    };
+    const r60State = { ...seedRun, phase: 'battle', floor: 3, battle: r60Battle } as unknown as RunState;
+    expect(
+      verifyDomMatchesShadow(r60Dom, r60State, {
+        checkCoords: false,
+        checkBindingChance: true,
+        selectedTargetIndex: 1,
+      }),
+    ).toEqual([]);
+    expect(r60Counts.maxHp).toBeLessThanOrEqual(1);
+    expect(r60Counts.clan).toBe(1);
+    expect(r60Counts.speciesId).toBe(1);
+    expect(r60Counts.isBoss).toBe(1);
+    expect(r60Counts.eliteTrialId).toBe(1);
+    expect(r60Counts.e0Uid).toBeLessThanOrEqual(1);
+
+    // 3. [R60-4][P2] 1F standard_lantern exact floorThemeChipText parity (夜灯 / 夜灯·炉燃N步 / 夜灯·余温N)
+    //    AND Codex grid scroll cue probe (`codex_grid_overflow_cue_missing`)
+    const exploreDomBase: DomSnapshot = {
+      ...r60Dom,
+      floor: 1,
+      floorBadgeText: `第 1/${seedRun.maxFloors} 层`,
+      minimapHidden: false,
+      bindingBarVisible: false,
+      bindingTargetName: '',
+      bindingChancePct: null,
+      conditionPillState: 'hidden',
+      battleFleeDisabled: undefined,
+      floorTelemetryVisible: true,
+      floorThemeRuleId: 'standard_lantern',
+      floorThemeTidePhase: null,
+    };
+    const kindledChipRun: RunState = {
+      ...seedRun,
+      floor: 1,
+      floorThemeMode: true,
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 2,
+        courtyardHearths: [{ ...validHearthTemplate, state: 'kindled', turnsRemaining: 8 }],
+      },
+    };
+    const embersChipRun: RunState = {
+      ...seedRun,
+      floor: 1,
+      floorThemeMode: true,
+      floorTheme: {
+        ruleId: 'standard_lantern',
+        turn: 12,
+        courtyardHearths: [
+          { ...validHearthTemplate, id: 'h0', state: 'embers', turnsRemaining: 0 },
+          { ...validHearthTemplate, id: 'h1', state: 'embers', turnsRemaining: 0 },
+        ],
+      },
+    };
+    expect(
+      verifyDomMatchesShadow({ ...exploreDomBase, floorThemeChipText: '夜灯·炉燃8步' }, kindledChipRun, { checkCoords: false }),
+    ).toEqual([]);
+    expect(
+      verifyDomMatchesShadow({ ...exploreDomBase, floorThemeChipText: '夜灯' }, kindledChipRun, { checkCoords: false }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      verifyDomMatchesShadow({ ...exploreDomBase, floorThemeChipText: '夜灯·余温2' }, embersChipRun, { checkCoords: false }),
+    ).toEqual([]);
+    expect(
+      verifyDomMatchesShadow({ ...exploreDomBase, floorThemeChipText: '夜灯' }, embersChipRun, { checkCoords: false }).length,
+    ).toBeGreaterThan(0);
+
+    // (3a-R2) [R60-R2-2][P2] On floor !== 1 (e.g. floor 2), liveAdapter.ts:13384 gates hearth
+    //         projection on `safeFloor === 1` so `standard_lantern` chip stays `'夜灯'`, matching DOM!
+    const f2LanternWithKindledHearth: RunState = {
+      ...kindledChipRun,
+      floor: 2,
+    };
+    const f2LanternVm = projectRunStateToViewModel(f2LanternWithKindledHearth, { content: CONTENT_PACK });
+    expect(f2LanternVm.dungeon?.floorTheme?.chipLabel).toBe('夜灯');
+    const f2ExploreDomBase: DomSnapshot = {
+      ...exploreDomBase,
+      floor: 2,
+      floorBadgeText: `第 2/${seedRun.maxFloors} 层`,
+    };
+    expect(
+      verifyDomMatchesShadow(
+        { ...f2ExploreDomBase, floorThemeChipText: f2LanternVm.dungeon?.floorTheme?.chipLabel ?? null },
+        f2LanternWithKindledHearth,
+        { checkCoords: false },
+      ),
+    ).toEqual([]);
+    expect(
+      verifyDomMatchesShadow(
+        { ...f2ExploreDomBase, floorThemeChipText: '夜灯·炉燃8步' },
+        f2LanternWithKindledHearth,
+        { checkCoords: false },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // 3b. [R60-4][P2] Hard probe `codex_grid_overflow_cue_missing` (Batch 11P R69-B8U)
+    expect(isHardUiLayoutViolationKind('codex_grid_overflow_cue_missing')).toBe(true);
+    const runCodexGridCueProbe = (opts: {
+      readonly hasMoreClass?: boolean;
+      readonly cueHidden?: boolean;
+      readonly cueOpacity?: string;
+      readonly cueTop?: number;
+      readonly cueBottom?: number;
+      readonly scrollTop?: number;
+    }) => {
+      const cueEl = {
+        hidden: opts.cueHidden ?? false,
+        textContent: '↓ 下滑浏览更多夜兽',
+        closest: () => null,
+        getBoundingClientRect: () => ({
+          left: 120,
+          right: 460,
+          top: opts.cueTop ?? 540,
+          bottom: opts.cueBottom ?? 566,
+          width: 340,
+          height: 26,
+        }),
+      };
+      const paneEl = {
+        hidden: false,
+        clientHeight: 400,
+        scrollHeight: 920,
+        scrollTop: opts.scrollTop ?? 0,
+        closest: () => null,
+      };
+      const wrapEl = {
+        hidden: false,
+        classList: {
+          contains: (cls: string) =>
+            cls === 'nc-codex-grid-wrap--has-more-below' ? (opts.hasMoreClass ?? true) : false,
+        },
+        closest: () => null,
+        querySelector: (sel: string) => {
+          if (sel === '.nc-codex-grid-pane') return paneEl;
+          if (sel === '.nc-codex-grid-scroll-cue') return cueEl;
+          return null;
+        },
+        getBoundingClientRect: () => ({
+          left: 100,
+          right: 520,
+          top: 170,
+          bottom: 570,
+          width: 420,
+          height: 400,
+        }),
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        body: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-codex-grid-wrap') return wrapEl;
+          if (sel === '.nc-codex-grid-pane') return paneEl;
+          if (sel === '.nc-codex-grid-scroll-cue') return cueEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        getComputedStyle: (el: unknown) => {
+          if (el === cueEl && opts.cueOpacity !== undefined) {
+            return { display: 'block', visibility: 'visible', opacity: opts.cueOpacity, overflowX: 'visible' };
+          }
+          return { display: 'block', visibility: 'visible', opacity: '1', overflowX: 'visible' };
+        },
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (win.__ncPlaytestProbe as { readUiLayoutOverflows: () => readonly { kind: string }[] }).readUiLayoutOverflows();
+    };
+    expect(runCodexGridCueProbe({}).some((s) => s.kind === 'codex_grid_overflow_cue_missing')).toBe(false);
+    expect(runCodexGridCueProbe({ scrollTop: 518 }).some((s) => s.kind === 'codex_grid_overflow_cue_missing')).toBe(false);
+    expect(runCodexGridCueProbe({ hasMoreClass: false }).some((s) => s.kind === 'codex_grid_overflow_cue_missing')).toBe(true);
+    expect(runCodexGridCueProbe({ cueHidden: true }).some((s) => s.kind === 'codex_grid_overflow_cue_missing')).toBe(true);
+    expect(runCodexGridCueProbe({ cueOpacity: '0' }).some((s) => s.kind === 'codex_grid_overflow_cue_missing')).toBe(true);
+    expect(runCodexGridCueProbe({ cueTop: 610, cueBottom: 636 }).some((s) => s.kind === 'codex_grid_overflow_cue_missing')).toBe(true);
+
+    // 4. [R60-5][P1] Fail-closed resolveEffectiveMeasuredHz, aggregateProbeTelemetry corrupt 0/NaN segment,
+    //    and validateBattleEntries corrupt sub-0.5ms run.framePacing.medianMs
+    expect(resolveEffectiveMeasuredHz({ medianMs: 16.67, effectiveHz: 0 })).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 16.67, effectiveHz: Number.NaN })).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 16.67, effectiveHz: -30 })).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 16.67, effectiveHz: undefined })).toBe(60);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 41.7, effectiveHz: 0 })).toBe(24);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 41.7, effectiveHz: Number.NaN })).toBe(24);
+
+    const healthySeg: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      rawFrames: { gameplayFrameDeltas: Array.from({ length: 40 }, () => 16.67), bootFrameDeltas: [] },
+      framePacing: {
+        totalFrames: 40, medianMs: 16.67, effectiveHz: 60, maxFrameMs: 16.8, p95Ms: 16.8, p99Ms: 16.8,
+        over20ms: 0, over33ms: 0, over50ms: 0, droppedFramesVsMedian: 0, maxExcessOverMedianMs: 0.1,
+        bootFrames: 0, bootMaxFrameMs: 0,
+      },
+      longTasks: { supported: true, bootCount: 0, bootMaxMs: 0, gameplayCount: 0, gameplayMaxMs: 0, gameplayTotalMs: 0, totalCount: 0, maxDurationMs: 0 },
+      battleEntries: [],
+    };
+    const corruptZeroSegWithBattle: ProbeTelemetrySegment = {
+      ...healthySeg,
+      rawFrames: { gameplayFrameDeltas: [], bootFrameDeltas: [] },
+      framePacing: { ...healthySeg.framePacing, totalFrames: 0, medianMs: 0, effectiveHz: 0 },
+      battleEntries: [
+        {
+          battleIndex: 1, floor: 1, isBoss: false, speciesId: spA.id,
+          expectedTotalMs: 900, expectedInputUnlockMs: 650, hudVisibleMs: 655, entranceDurationMs: 660,
+          frameCount: 40, medianMs: 16.67, effectiveHz: 60, maxFrameMs: 16.8, p95FrameMs: 16.8,
+          droppedFramesVsMedian: 0, maxExcessOverMedianMs: 0, framesOver20ms: 0, framesOver33ms: 0, framesOver50ms: 0,
+          longTasksCount: 0, longTasksMaxMs: 0,
+        },
+      ],
+    };
+    const mergedZeroSeg = aggregateProbeTelemetry([healthySeg, corruptZeroSegWithBattle]);
+    expect(mergedZeroSeg.battleEntries[0]?.segmentEffectiveHz).toBe(0);
+    expect(
+      validateBattleEntries(
+        [{ runLabel: 'r60-zero-seg', motion: 'normal', framePacing: mergedZeroSeg.framePacing, battleEntries: mergedZeroSeg.battleEntries }],
+        'normal',
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r60-subms-run-fp',
+            motion: 'normal',
+            framePacing: { medianMs: 0.25, effectiveHz: 60 },
+            battleEntries: [
+              {
+                ...corruptZeroSegWithBattle.battleEntries[0]!,
+                segmentMedianMs: 16.67,
+                segmentEffectiveHz: 60,
+              },
+            ],
+          },
+        ],
+        'normal',
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+    // [R60-R2-3][P2] Explicit corrupt run.framePacing.effectiveHz <= 0 / NaN MUST fail closed
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r60-zero-run-hz',
+            motion: 'normal',
+            framePacing: { medianMs: 16.67, effectiveHz: 0 },
+            battleEntries: [
+              {
+                ...corruptZeroSegWithBattle.battleEntries[0]!,
+                segmentMedianMs: 16.67,
+                segmentEffectiveHz: 60,
+              },
+            ],
+          },
+        ],
+        'normal',
+        { requireCanonical60Hz: true },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r60-zero-run-hz-noncanon',
+            motion: 'normal',
+            framePacing: { medianMs: 41.7, effectiveHz: 0 },
+            battleEntries: [],
+          },
+        ],
+        'normal',
+        { requireCanonical60Hz: false },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // 5. [R60-6][P1] docs/PLAYTEST.md synced through Batch 11O-11V with live 1F hearth verification
+    const r53PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r53PlaytestMd).toContain('4dc14a87');
+    expect(r53PlaytestMd).toContain('18459372');
+    expect(r53PlaytestMd).toContain('b9c3b8b5');
+    expect(r53PlaytestMd).toContain('cc44ddf4');
+    expect(r53PlaytestMd).toContain('courtyard-hearth-kindled');
+    expect(r53PlaytestMd).toContain('#42');
   });
 });

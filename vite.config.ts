@@ -14,11 +14,12 @@ const UI_TS_MODULE_RE = /[\\/]src[\\/]ui[\\/].*\.ts$/;
  *   sim-dungeon (leaf)
  *     <- sim-core
  *   audio-synth (leaf)
- *   render-stage (leaf)
+ *   render-stage (leaf: coords, palette, emblems, creatures, floorThemes)
+ *     <- render-tiles (tiles.ts)
  *     <- render-fx (vfx / boss stage / battle entrance / status auras)
  *   game-data + sim-core
  *     <- save-layer
- *   game-data + render-stage + render-fx + save-layer + ui-adapter
+ *   game-data + render-stage + render-tiles + render-fx + save-layer + ui-adapter
  *     <- ui-core (hud, sceneHelpers, eliteTrialAndSynergyOverlay, exploreSceneHelpers)
  *       <- ui-modals (static modals/overlays/previewAdapter; dynamic-only imports stay lazy)
  *         <- index entry (src/main.ts, src/scenes/index.ts, ExploreScene.ts)
@@ -60,8 +61,13 @@ export const NIGHTCODEX_CODE_SPLITTING_GROUPS: CodeSplittingGroup[] = [
     priority: 35,
   },
   {
+    name: 'render-tiles',
+    test: /[\\/]src[\\/]render[\\/]tiles\.ts$/,
+    priority: 36,
+  },
+  {
     name: 'render-stage',
-    test: /[\\/]src[\\/]render[\\/](coords|palette|emblems|creatures|floorThemes|tiles)\.ts$/,
+    test: /[\\/]src[\\/]render[\\/](coords|palette|emblems|creatures|floorThemes)\.ts$/,
     priority: 35,
   },
   {
