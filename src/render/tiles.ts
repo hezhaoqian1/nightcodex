@@ -27907,21 +27907,17 @@ function drawSealCourtCadenceOverlayInternal(
 
       if (deduplicate) {
         const coordKey = packCellCoord(gx, gy);
-        // Seed exact-integer snapshots into NEIGHBOR_INDEX for validCellLookup so exact-integer tombstones & anchors survive later fractional cells at the same rounded bucket without redundant cellLookup.get calls ([WORLD-AUD-48.2]).
-        if (
-          !hasPreSnappedState &&
-          safeGridCells === null &&
-          validCellLookup !== null &&
-          cellX === gx &&
-          cellY === gy
-        ) {
+        // Seed exact-coord snapshots (both integer & fractional) into NEIGHBOR_INDEX for validCellLookup so tombstones & anchors survive later entries in the same rounded bucket without redundant cellLookup.get calls ([WORLD-AUD-48.2], [WORLD-AUD-50.2]).
+        if (!hasPreSnappedState && safeGridCells === null && validCellLookup !== null) {
+          const exactKey =
+            cellX === gx && cellY === gy ? coordKey : packCellCoord(cellX, cellY);
           const exactPacked = packSealCadenceSnapshotFlags(flags, framingCode);
-          const prevExactSlot = SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.get(coordKey);
+          const prevExactSlot = SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.get(exactKey);
           if (prevExactSlot !== undefined) {
             SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS[prevExactSlot] = exactPacked;
           } else {
             const exactSlotIdx = SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.length;
-            SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.set(coordKey, exactSlotIdx);
+            SCRATCH_SEAL_CADENCE_NEIGHBOR_INDEX.set(exactKey, exactSlotIdx);
             SCRATCH_SEAL_CADENCE_NEIGHBOR_CELLS.push(exactPacked);
           }
         }
@@ -28017,7 +28013,7 @@ function drawSealCourtCadenceOverlayInternal(
         if (isSealCadencePatrolCenter(lgx, lgy)) {
           continue;
         }
-        let st = lookupSealCadenceNeighborState(
+        const st = lookupSealCadenceNeighborState(
           lgx,
           lgy,
           lx,
@@ -28037,23 +28033,6 @@ function drawSealCourtCadenceOverlayInternal(
           preSnappedLookupIndex,
           preSnappedLookupMeta,
         );
-        if (st === 0 && deduplicate && safeGridCells === null) {
-          const fallbackSlot = SCRATCH_SEAL_CADENCE_DEDUP_INDEX.get(packCellCoord(lgx, lgy));
-          if (fallbackSlot !== undefined) {
-            const fbCellX = SCRATCH_SEAL_CADENCE_CELLS[fallbackSlot + 2];
-            const fbCellY = SCRATCH_SEAL_CADENCE_CELLS[fallbackSlot + 3];
-            const fbFlags = SCRATCH_SEAL_CADENCE_CELLS[fallbackSlot + 4];
-            if (
-              fbFlags !== undefined &&
-              (fbFlags & SEAL_CADENCE_FLAG_VISIBLE_WALKABLE) !== 0 &&
-              (validCellLookup === null ||
-                (fbCellX === lx && fbCellY === ly) ||
-                ((lx !== lgx || ly !== lgy) && fbCellX === lgx && fbCellY === lgy))
-            ) {
-              st = SEAL_CADENCE_NB_VISIBLE_WALKABLE;
-            }
-          }
-        }
         if ((st & SEAL_CADENCE_NB_VISIBLE_WALKABLE) !== 0) {
           SCRATCH_SEAL_CADENCE_PATROL_CENTERS.push(lgx, lgy);
         }
@@ -30810,21 +30789,17 @@ function drawSpecialRoomChamberFramingOverlayInternal(
           continue;
         }
         const coordKey = packCellCoord(rGx, rGy);
-        // Exact-integer visibleWalkableCells entries intentionally take last-wins precedence over distinct cellLookup entries (world-audit-42 2c/2d hidden-tombstone FoW safety & 0 redundant lookup.get calls).
-        if (
-          !hasPreSnappedState &&
-          safeGridCells === null &&
-          validCellLookup !== null &&
-          rCellX === rGx &&
-          rCellY === rGy
-        ) {
+        // Exact-coord visibleWalkableCells entries (both integer & fractional) intentionally take last-wins precedence over distinct cellLookup entries (world-audit-42 2c/2d, [WORLD-AUD-50.2] hidden-tombstone FoW safety & 0 redundant lookup.get calls).
+        if (!hasPreSnappedState && safeGridCells === null && validCellLookup !== null) {
+          const exactKey =
+            rCellX === rGx && rCellY === rGy ? coordKey : packCellCoord(rCellX, rCellY);
           const exactPacked = packChamberFramingSnapshotFlags(rFlags, rFramingCode);
-          const prevExactSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(coordKey);
+          const prevExactSlot = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.get(exactKey);
           if (prevExactSlot !== undefined) {
             SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS[prevExactSlot] = exactPacked;
           } else {
             const exactSlotIdx = SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.length;
-            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(coordKey, exactSlotIdx);
+            SCRATCH_CHAMBER_FRAMING_NEIGHBOR_INDEX.set(exactKey, exactSlotIdx);
             SCRATCH_CHAMBER_FRAMING_NEIGHBOR_CELLS.push(exactPacked);
           }
         }

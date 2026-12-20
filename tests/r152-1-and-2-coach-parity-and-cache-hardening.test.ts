@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { resolveBossBattleTacticalHint, unitHasWeaknessSkill } from '../src/scenes/sceneHelpers';
 import {
@@ -2541,5 +2541,63 @@ describe('Round-2 Audit [P1-1]..[P1-7] & [P2-1]..[P2-4] closure (813b2b90 R1 fin
       expect(step(fix.state, { type: 'use_skill', skillIndex: 0 }, pack).party.members[0]!.hp).toBe(5);
       expect(resolveBossBattleTacticalHint(fix.state, fix.vm, pack)).toBeNull();
     }
+  });
+
+  it('[Compat-R142/R61] signature-validated ContentPack lookup cache keeps 0 Map.set on unchanged mutable packs while invalidating sparse-delete, in-place id rename, and post-warmup revoked element Proxy', () => {
+    const dynWeakSkill: SkillDef = {
+      id: 'r152_compat_weak_a',
+      name: '热更破绽',
+      description: '施加虚弱',
+      element: 'metal',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'apply_weakness',
+      power: 0,
+      weaknessStacks: 1,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'apply_status', statusId: 'weakness', stacks: 1, target: 'target' }],
+    };
+    const revWeakElem = Proxy.revocable({ ...dynWeakSkill, id: 'r152_compat_rev_weak' }, {});
+    const mutableSkills: SkillDef[] = [dynWeakSkill, revWeakElem.proxy];
+    const pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: mutableSkills,
+    };
+    const unitA = makeUnit('echo_eave', 'ally_compat_a', 'front', {
+      skillIds: ['r152_compat_weak_a'],
+    });
+    const unitB = makeUnit('echo_eave', 'ally_compat_b', 'front', {
+      skillIds: ['r152_compat_weak_b'],
+    });
+    const unitRev = makeUnit('echo_eave', 'ally_compat_rev', 'front', {
+      skillIds: ['r152_compat_rev_weak'],
+    });
+
+    // Warm up mutable ContentPack signature cache
+    expect(unitHasWeaknessSkill(unitA, pack)).toBe(true);
+    expect(unitHasWeaknessSkill(unitRev, pack)).toBe(true);
+
+    // Unchanged mutable pack -> cache hit with 0 Map.set
+    const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+    try {
+      expect(unitHasWeaknessSkill(unitA, pack)).toBe(true);
+      expect(mapSetSpy).not.toHaveBeenCalled();
+    } finally {
+      mapSetSpy.mockRestore();
+    }
+
+    // In-place id rename -> MUST invalidate signature cache immediately
+    (dynWeakSkill as { id: string }).id = 'r152_compat_weak_b';
+    expect(unitHasWeaknessSkill(unitA, pack)).toBe(false);
+    expect(unitHasWeaknessSkill(unitB, pack)).toBe(true);
+
+    // Sparse delete on cached mutable array -> MUST invalidate immediately
+    delete mutableSkills[0];
+    expect(unitHasWeaknessSkill(unitB, pack)).toBe(false);
+
+    // Post-warmup revoked element Proxy inside mutable array -> MUST fail closed without throwing
+    revWeakElem.revoke();
+    expect(() => unitHasWeaknessSkill(unitRev, pack)).not.toThrow();
+    expect(unitHasWeaknessSkill(unitRev, pack)).toBe(false);
   });
 });

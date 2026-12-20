@@ -1505,6 +1505,173 @@ export async function inspectBaseCampSubModals(
   };
 }
 
+export interface BaseCampCodexVisualShotResult {
+  readonly captured: boolean;
+  readonly samples: readonly UiLayoutOverflowSample[];
+  readonly errors: readonly string[];
+}
+
+/**
+ * Pure-presentation `shots=ON`-only visual capture of Base Camp `[C]` Codex (`.nc-codex-modal`),
+ * executed strictly AFTER `inspectBaseCampSubModals` cold-open latency measurements and
+ * `basecamp-initial` screenshot so cold-open `subModalPerf` stays 100% isolated.
+ * Settles `R69-B9C` progressive `24-card -> full-roster` rAF hydration until the mounted
+ * `.nc-codex-modal .nc-codex-card` count stabilizes across 2 consecutive rAFs (bounded by
+ * `maxHydrateFrames`, defaulting to `16`, or `10` rAF fallback on minimal stubs without card DOM),
+ * runs post-hydration layout overflow inspection (`codex_grid_overflow_cue_missing`), captures
+ * `basecamp-codex`, and guarantees modal close + blur in `finally`.
+ */
+export async function captureBaseCampCodexVisualShot(
+  page: CdpPage,
+  label: string,
+  captureShot: (tag: string) => Promise<void>,
+  options?: {
+    readonly timeoutMs?: number;
+    readonly hydrateFrames?: number;
+    readonly maxHydrateFrames?: number;
+  },
+): Promise<BaseCampCodexVisualShotResult> {
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? options.timeoutMs
+      : 1500;
+  const hasExplicitHydrateFrames =
+    typeof options?.hydrateFrames === 'number' &&
+    Number.isInteger(options.hydrateFrames) &&
+    options.hydrateFrames >= 0 &&
+    options.hydrateFrames <= 32;
+  // Always wait >= 1 post-open veil rAF so `queueGridScrollVeil()` never races layout reads.
+  const minHydrateFrames = hasExplicitHydrateFrames ? Math.max(1, options!.hydrateFrames!) : 2;
+  const fallbackFixedHydrateFrames = hasExplicitHydrateFrames
+    ? Math.max(1, options!.hydrateFrames!)
+    : 10;
+  const rawMaxHydrate =
+    typeof options?.maxHydrateFrames === 'number' &&
+    Number.isInteger(options.maxHydrateFrames) &&
+    options.maxHydrateFrames >= 2 &&
+    options.maxHydrateFrames <= 32
+      ? options.maxHydrateFrames
+      : 16;
+  const maxHydrateFrames = Math.max(minHydrateFrames, rawMaxHydrate);
+  const errors: string[] = [];
+  let samples: readonly UiLayoutOverflowSample[] = [];
+  let captured = false;
+
+  const isCodexVisible = async (): Promise<boolean> =>
+    page.evaluate<boolean>(
+      `(() => {
+        const el = document.querySelector('.nc-codex-modal');
+        return Boolean(el && !el.hidden && !(typeof el.closest === 'function' && el.closest('[hidden]')));
+      })()`,
+    );
+
+  const readCodexCardCount = async (): Promise<number> => {
+    const raw = await page.evaluate<unknown>(
+      `(() => {
+        const modal = document.querySelector('.nc-codex-modal');
+        if (!modal || typeof modal.querySelectorAll !== 'function') return -1;
+        return modal.querySelectorAll('.nc-codex-card').length;
+      })()`,
+    );
+    return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : -1;
+  };
+
+  const waitForCodexVisibility = async (wantVisible: boolean): Promise<boolean> => {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      if ((await isCodexVisible()) === wantVisible) {
+        return true;
+      }
+      if (Date.now() >= deadline) {
+        return false;
+      }
+      await sleep(20);
+    }
+  };
+
+  const blurActive = async (): Promise<void> => {
+    await page.evaluate<void>(
+      `(() => {
+        const active = document.activeElement;
+        if (active && typeof active.blur === 'function') active.blur();
+      })()`,
+    );
+  };
+
+  try {
+    await blurActive();
+    await page.waitAnimationFrame();
+    await page.pressKey('KeyC');
+    await page.waitAnimationFrame();
+    const opened = await waitForCodexVisibility(true);
+    if (!opened) {
+      errors.push(
+        `[${label}/basecamp-codex-shot] KeyC failed to open .nc-codex-modal within ${timeoutMs}ms`,
+      );
+      return { captured, samples, errors };
+    }
+    let prevCardCount = await readCodexCardCount();
+    if (prevCardCount >= 0) {
+      let stableStreak = 0;
+      for (let i = 1; i <= maxHydrateFrames; i += 1) {
+        await page.waitAnimationFrame();
+        const curCardCount = await readCodexCardCount();
+        if (curCardCount >= 0 && curCardCount === prevCardCount) {
+          stableStreak += 1;
+        } else {
+          stableStreak = 0;
+          prevCardCount = curCardCount;
+        }
+        if (i >= minHydrateFrames && stableStreak >= 2) {
+          break;
+        }
+      }
+    } else {
+      for (let i = 0; i < fallbackFixedHydrateFrames; i += 1) {
+        await page.waitAnimationFrame();
+      }
+    }
+    try {
+      samples = await readUiLayoutOverflows(page);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`[${label}/basecamp-codex-shot] post-hydration layout read failed: ${msg}`);
+    }
+    try {
+      await captureShot('basecamp-codex');
+      captured = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`[${label}/basecamp-codex-shot] captureShot failed: ${msg}`);
+    }
+    await page.pressKey('Escape');
+    await page.waitAnimationFrame();
+    const closed = await waitForCodexVisibility(false);
+    if (!closed) {
+      errors.push(
+        `[${label}/basecamp-codex-shot] Escape failed to close .nc-codex-modal within ${timeoutMs}ms`,
+      );
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push(`[${label}/basecamp-codex-shot] unexpected error: ${msg}`);
+  } finally {
+    try {
+      if (await isCodexVisible()) {
+        await page.pressKey('Escape');
+        await page.waitAnimationFrame();
+      }
+      await blurActive();
+    } catch {
+      // Ignore cleanup errors on closed/navigating page
+    }
+  }
+
+  return { captured, samples, errors };
+}
+
 export async function runInterPhaseLayoutCheck(
   page: CdpPage,
   label: string,
@@ -1849,6 +2016,20 @@ export async function runBaseCampCampaign(
     }
     await checkInterPhaseLayout('basecamp-initial');
     await captureShot('basecamp-initial');
+    if (options.screenshotsDir !== null) {
+      const codexShotRes = await captureBaseCampCodexVisualShot(page, label, captureShot);
+      if (codexShotRes.errors.length > 0) {
+        bcErrors.push(...codexShotRes.errors);
+      }
+      for (const s of codexShotRes.samples) {
+        if (!isHardUiLayoutViolationKind(s.kind)) {
+          continue;
+        }
+        failureReasons.push(
+          `${label}/basecamp-codex-hydrated: hard UI layout violation [${s.kind}] ${s.selector} (${s.axis}: ${s.scrollPx}px > ${s.clientPx}px${s.sampleText ? `, "${s.sampleText}"` : ''})`,
+        );
+      }
+    }
 
     // Locked loadout chip click verification (find by .locked alone so removing aria-disabled fails loudly)
     let lockedChipTested = false;

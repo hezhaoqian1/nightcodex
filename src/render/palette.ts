@@ -110,7 +110,21 @@ interface PaletteAlphaTable {
   readonly slots: (string | undefined)[];
 }
 
+interface AlphaTableEntry {
+  readonly table: PaletteAlphaTable;
+  readonly upper: string;
+  readonly lower: string;
+  readonly exactAliases: string[];
+}
+
+const MAX_DYNAMIC_ALPHA_TABLES = 256;
+const MAX_EXACT_ALIASES_PER_ALPHA_TABLE = 4;
+const MAX_REGISTER_ALPHA_HEXES = 1024;
+const HAS_OWN = Object.prototype.hasOwnProperty;
+
 const PALETTE_ALPHA_TABLES = new Map<string, PaletteAlphaTable>();
+const PINNED_ALPHA_TABLES = new Map<string, AlphaTableEntry>();
+const DYNAMIC_ALPHA_TABLES = new Map<string, AlphaTableEntry>();
 
 const MAX_WITH_ALPHA_CACHE = 1024;
 const WITH_ALPHA_CACHE = new Map<string, string>();
@@ -165,55 +179,145 @@ export function hexToRgb(hex: string): RgbTuple {
 
 const VALID_HEX6_RE = /^#[0-9A-Fa-f]{6}$/;
 
-/**
- * Registers any valid `#RRGGBB` color into Tier-1 `PALETTE_ALPHA_TABLES` for
- * zero-churn `withAlpha()` lookups across uppercase, lowercase, and exact input casing.
- * Safe and idempotent; ignores invalid strings without throwing.
- */
-export function registerAlphaTableHex(hex: string): void {
-  if (typeof hex !== 'string' || !VALID_HEX6_RE.test(hex)) {
+function registerAlphaTableAlias(entry: AlphaTableEntry, hex: string): void {
+  if (hex === entry.upper || hex === entry.lower) {
+    return;
+  }
+  if (entry.exactAliases.length >= MAX_EXACT_ALIASES_PER_ALPHA_TABLE) {
+    const evictedAlias = entry.exactAliases.shift();
+    if (evictedAlias !== undefined) {
+      PALETTE_ALPHA_TABLES.delete(evictedAlias);
+    }
+  }
+  entry.exactAliases.push(hex);
+  PALETTE_ALPHA_TABLES.set(hex, entry.table);
+}
+
+function evictOldestDynamicAlphaTable(): void {
+  const oldest = DYNAMIC_ALPHA_TABLES.entries().next().value;
+  if (oldest === undefined) {
+    return;
+  }
+  const [canonical, entry] = oldest;
+  DYNAMIC_ALPHA_TABLES.delete(canonical);
+  PALETTE_ALPHA_TABLES.delete(entry.upper);
+  if (entry.lower !== entry.upper) {
+    PALETTE_ALPHA_TABLES.delete(entry.lower);
+  }
+  for (let i = 0; i < entry.exactAliases.length; i += 1) {
+    const alias = entry.exactAliases[i];
+    if (alias !== undefined) {
+      PALETTE_ALPHA_TABLES.delete(alias);
+    }
+  }
+}
+
+function registerAlphaTableHexInternal(hex: string, pinned: boolean): void {
+  if (typeof hex !== 'string' || hex.length !== 7 || !VALID_HEX6_RE.test(hex)) {
+    return;
+  }
+  // Fast idempotent path: whenever `hex` is present, its canonical upper & lower keys are too.
+  if (PALETTE_ALPHA_TABLES.has(hex)) {
     return;
   }
   const upper = hex.toUpperCase();
+  const existing = PINNED_ALPHA_TABLES.get(upper) ?? DYNAMIC_ALPHA_TABLES.get(upper);
+  if (existing !== undefined) {
+    registerAlphaTableAlias(existing, hex);
+    return;
+  }
+  if (!pinned && DYNAMIC_ALPHA_TABLES.size >= MAX_DYNAMIC_ALPHA_TABLES) {
+    evictOldestDynamicAlphaTable();
+  }
   const lower = hex.toLowerCase();
-  let table =
-    PALETTE_ALPHA_TABLES.get(hex) ??
-    PALETTE_ALPHA_TABLES.get(upper) ??
-    PALETTE_ALPHA_TABLES.get(lower);
-  if (table === undefined) {
-    const { r, g, b } = hexToRgb(upper);
-    table = {
-      rgbPrefix: `rgba(${r}, ${g}, ${b}, `,
-      slots: new Array<string | undefined>(ALPHA_QUANT_STEPS + 1),
-    };
+  const { r, g, b } = hexToRgb(upper);
+  const table: PaletteAlphaTable = {
+    rgbPrefix: `rgba(${r}, ${g}, ${b}, `,
+    slots: new Array<string | undefined>(ALPHA_QUANT_STEPS + 1),
+  };
+  const entry: AlphaTableEntry = {
+    table,
+    upper,
+    lower,
+    exactAliases: [],
+  };
+  if (pinned) {
+    PINNED_ALPHA_TABLES.set(upper, entry);
+  } else {
+    DYNAMIC_ALPHA_TABLES.set(upper, entry);
   }
-  if (!PALETTE_ALPHA_TABLES.has(upper)) {
-    PALETTE_ALPHA_TABLES.set(upper, table);
-  }
-  if (!PALETTE_ALPHA_TABLES.has(lower)) {
+  PALETTE_ALPHA_TABLES.set(upper, table);
+  if (lower !== upper) {
     PALETTE_ALPHA_TABLES.set(lower, table);
   }
-  if (!PALETTE_ALPHA_TABLES.has(hex)) {
+  if (hex !== upper && hex !== lower) {
+    entry.exactAliases.push(hex);
     PALETTE_ALPHA_TABLES.set(hex, table);
   }
 }
 
 /**
+ * Registers any valid `#RRGGBB` color into Tier-1 `PALETTE_ALPHA_TABLES` for
+ * zero-churn `withAlpha()` lookups across uppercase, lowercase, and bounded exact casing aliases.
+ * Built-in `PALETTE` tokens are permanently pinned; dynamic tables are bounded FIFO at
+ * `MAX_DYNAMIC_ALPHA_TABLES` (256) so memory stays strictly bounded while evicted colors
+ * fall through seamlessly to Tier-2 `WITH_ALPHA_CACHE`.
+ * Safe and idempotent; ignores invalid or non-string inputs without throwing.
+ */
+export function registerAlphaTableHex(hex: string): void {
+  registerAlphaTableHexInternal(hex, false);
+}
+
+/**
  * Batch-registers valid `#RRGGBB` colors into Tier-1 `PALETTE_ALPHA_TABLES`.
+ * Fails closed against revoked Proxies, throwing getters, and huge sparse arrays
+ * by bounding own-index scans to `MAX_REGISTER_ALPHA_HEXES` (1024).
  */
 export function registerAlphaTableHexes(hexes: readonly string[]): void {
-  if (!Array.isArray(hexes)) {
+  let isArr = false;
+  try {
+    isArr = Array.isArray(hexes);
+  } catch {
     return;
   }
-  for (let i = 0; i < hexes.length; i += 1) {
-    const hex = hexes[i];
-    if (hex !== undefined) {
-      registerAlphaTableHex(hex);
+  if (!isArr) {
+    return;
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = hexes.length;
+  } catch {
+    return;
+  }
+  if (typeof rawLength !== 'number' || !Number.isFinite(rawLength) || rawLength <= 0) {
+    return;
+  }
+  const limit = Math.min(Math.floor(rawLength), MAX_REGISTER_ALPHA_HEXES);
+  for (let i = 0; i < limit; i += 1) {
+    let hasOwn = false;
+    try {
+      hasOwn = HAS_OWN.call(hexes, i);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) {
+      continue;
+    }
+    let hex: unknown;
+    try {
+      hex = hexes[i];
+    } catch {
+      continue;
+    }
+    if (typeof hex === 'string') {
+      registerAlphaTableHexInternal(hex, false);
     }
   }
 }
 
-registerAlphaTableHexes(Object.values(PALETTE));
+for (const hex of Object.values(PALETTE)) {
+  registerAlphaTableHexInternal(hex, true);
+}
 
 function formatInkDeepWithQuantizedAlpha(q: number): string {
   const table = PALETTE_ALPHA_TABLES.get(PALETTE.inkDeep);
