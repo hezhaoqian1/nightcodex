@@ -1797,7 +1797,7 @@ export function auditPlaytestDocSyntax(
   //     in its immediate clause so screenshot-enabled runs are never silently mixed with Clean 60Hz numbers.
   const SHOTS_CALIBER_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
   const shotsPerfMetricRe =
-    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|maxFrameMs|medianMs|p99|p99Ms|p95|p95Ms|bMax|bCold|preMax|postMax|openWallMs|firstRafMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*(?:ms`?\s*)?(?:(?:LT|LongTask)\b|慢帧|长任务)|>\s*(?:33(?:\.3)?|50)(?:ms)?=\d|\b\d+(?:\.\d+)?(?:ms)?\s*\/\s*\d+(?:\.\d+)?ms\b)/;
+    /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|maxFrameMs|medianMs|p99|p99Ms|p95|p95Ms|bMax|bCold|preMax|postMax|openWallMs|firstRafMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*`?\s*(?:ms`?\s*)?(?:(?:局内|次|个|条)\s*)?(?:(?:LT|LongTask)\b|慢帧|长任务)|\b\d+\s*`?\s*帧\s*`?(?:>\s*(?:33(?:\.3)?|50)(?:ms)?|\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*ms)|>\s*(?:33(?:\.3)?|50)(?:ms)?=\d|\b\d+(?:\.\d+)?(?:ms)?\s*\/\s*\d+(?:\.\d+)?ms\b)/;
   const shotsTriggerRe =
     /`?shots=ON`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|,，]+)?|`?\b[rR]\d+[a-z]?-vis\b`?/g;
   const newRunCommaBoundaryRe =

@@ -115,6 +115,7 @@ import {
   LIVE_BATTLE_POPOVER_DEEP_CHECKPOINTS,
   LIVE_BATTLE_POPOVER_SELECTORS,
   REQUIRED_LIVE_BATTLE_POPOVER_SELECTORS,
+  collectBattleOutroDomViolations,
   collectHardUiLayoutFailures,
   collectUnopenedRequiredBattlePopoverErrors,
   computeBaseCampRevealTimeoutMs,
@@ -24004,5 +24005,595 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r64PlaytestMd, diskShotsR64, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #54 (R65): zero-reflow battle-outro/non-battle/single-foe [Tab] hard guards ([R155-Play-4]/[R158-Play-2]/[R163-6]/[R163-R2-2]), [R161-Play-2] hidden [H] battle-log-drawer stale-count INFO probe & 07-shrine 720p card/inline-pill HARD overflow guard', async () => {
+    // 1. Classification contract: shrine_card_overflow is HARD, battle_log_drawer_stale_count is INFO
+    expect(isHardUiLayoutViolationKind('shrine_card_overflow')).toBe(true);
+    expect(isHardUiLayoutViolationKind('battle_log_drawer_stale_count')).toBe(false);
+    const shrineHardFail = collectHardUiLayoutFailures('r65-hard', [
+      {
+        kind: 'shrine_card_overflow',
+        selector: '.nc-shrine-num',
+        axis: 'x',
+        maxScrollPx: 476,
+        minClientPx: 465,
+        count: 1,
+        firstCheckpoint: 'shrine#1',
+        sampleText: '+200%',
+      },
+      {
+        kind: 'battle_log_drawer_stale_count',
+        selector: '.nc-battle-log-drawer .nc-battle-log-count',
+        axis: 'y',
+        maxScrollPx: 20,
+        minClientPx: 0,
+        count: 1,
+        firstCheckpoint: 'battle-enter#2',
+        sampleText: '最近 20/36 条 · [Esc] 关闭',
+      },
+    ]);
+    expect(shrineHardFail).toHaveLength(1);
+    expect(shrineHardFail[0]).toContain('shrine_card_overflow');
+
+    // 2. Execute REAL PASSIVE_PROBE_SCRIPT for:
+    //    (a) readDom(false) zero-reflow geometry spy + battle outro/action DOM fields
+    //    (b) readUiLayoutOverflows() battle_log_drawer_stale_count (repro + zero-FP cases)
+    //    (c) readUiLayoutOverflows() shrine_card_overflow (inline display:inline clientWidth===0 rect overflow + card overflow + clean)
+    const runR65Probe = (opts: {
+      hudClasses?: string[];
+      hudBattleOutroAttr?: string | null;
+      battleActionsHidden?: boolean;
+      battleTargetBtnHidden?: boolean;
+      battleHintHidden?: boolean;
+      actionButtons?: Array<{ hidden: boolean; disabled: boolean }>;
+      bindingBarHidden?: boolean;
+      drawerHidden?: boolean;
+      drawerCountText?: string;
+      drawerBodyChildren?: number;
+      drawerBodyText?: string;
+      shrineVisible?: boolean;
+      shrineModalRect?: { left: number; right: number; top: number; bottom: number };
+      shrineCardsBox?: { sw: number; cw: number; sh: number; ch: number };
+      shrineCardRect?: { left: number; right: number; top: number; bottom: number };
+      shrineCardBox?: { sw: number; cw: number; sh: number; ch: number };
+      shrineEffectRect?: { left: number; right: number; top: number; bottom: number };
+      shrineEffectBox?: { sw: number; cw: number; sh: number; ch: number };
+      shrineInlinePills?: Array<{
+        cls: 'nc-shrine-num' | 'nc-shrine-effect-note';
+        text: string;
+        rects: Array<{ left: number; right: number; top: number; bottom: number }>;
+      }>;
+    }) => {
+      let geometryReads = 0;
+      const trackGeom = <T,>(v: T): T => {
+        geometryReads += 1;
+        return v;
+      };
+      const makeTrackedEl = (cfg: {
+        hidden?: boolean;
+        disabled?: boolean;
+        classes?: string[];
+        attrs?: Record<string, string | null>;
+        text?: string;
+        childrenCount?: number;
+        rect?: { left: number; right: number; top: number; bottom: number };
+        clientRects?: Array<{ left: number; right: number; top: number; bottom: number }>;
+        box?: { sw: number; cw: number; sh: number; ch: number };
+        querySelector?: (sel: string) => unknown;
+        querySelectorAll?: (sel: string) => unknown[];
+      }) => {
+        const rect = cfg.rect ?? { left: 100, right: 400, top: 100, bottom: 300 };
+        const box = cfg.box ?? {
+          sw: Math.max(0, rect.right - rect.left),
+          cw: Math.max(0, rect.right - rect.left),
+          sh: Math.max(0, rect.bottom - rect.top),
+          ch: Math.max(0, rect.bottom - rect.top),
+        };
+        const clsSet = new Set(cfg.classes ?? []);
+        const obj: Record<string, unknown> = {
+          hidden: cfg.hidden ?? false,
+          disabled: cfg.disabled ?? false,
+          textContent: cfg.text ?? '',
+          children: { length: cfg.childrenCount ?? 0 },
+          closest: () => null,
+          classList: { contains: (c: string) => clsSet.has(c) },
+          getAttribute: (k: string) => (cfg.attrs && k in cfg.attrs ? cfg.attrs[k] : null),
+          querySelector: cfg.querySelector ?? (() => null),
+          querySelectorAll: cfg.querySelectorAll ?? (() => []),
+          getBoundingClientRect: () =>
+            trackGeom({
+              left: rect.left,
+              right: rect.right,
+              top: rect.top,
+              bottom: rect.bottom,
+              width: Math.max(0, rect.right - rect.left),
+              height: Math.max(0, rect.bottom - rect.top),
+            }),
+          getClientRects: () =>
+            trackGeom(
+              (cfg.clientRects ?? [rect]).map((r) => ({
+                left: r.left,
+                right: r.right,
+                top: r.top,
+                bottom: r.bottom,
+                width: Math.max(0, r.right - r.left),
+                height: Math.max(0, r.bottom - r.top),
+              })),
+            ),
+        };
+        Object.defineProperties(obj, {
+          scrollWidth: { get: () => trackGeom(box.sw) },
+          clientWidth: { get: () => trackGeom(box.cw) },
+          scrollHeight: { get: () => trackGeom(box.sh) },
+          clientHeight: { get: () => trackGeom(box.ch) },
+        });
+        return obj;
+      };
+
+      const hudEl = makeTrackedEl({
+        classes: opts.hudClasses ?? [],
+        attrs: { 'data-battle-outro': opts.hudBattleOutroAttr ?? null },
+      });
+      const actionsEl = makeTrackedEl({ hidden: opts.battleActionsHidden ?? true });
+      const targetBtnEl = makeTrackedEl({ hidden: opts.battleTargetBtnHidden ?? true });
+      const hintBtnEl = makeTrackedEl({ hidden: opts.battleHintHidden ?? true });
+      const actionBtnEls = (opts.actionButtons ?? []).map((b) =>
+        makeTrackedEl({ hidden: b.hidden, disabled: b.disabled }),
+      );
+      const bindingBarEl = makeTrackedEl({ hidden: opts.bindingBarHidden ?? true });
+      const drawerCountEl = makeTrackedEl({ text: opts.drawerCountText ?? '0/36 条 · [Esc] 关闭' });
+      const drawerBodyEl = makeTrackedEl({
+        childrenCount: opts.drawerBodyChildren ?? 0,
+        text: opts.drawerBodyText ?? '',
+      });
+      const drawerEl = makeTrackedEl({
+        hidden: opts.drawerHidden ?? true,
+        querySelector: (sel: string) =>
+          sel === '.nc-battle-log-count'
+            ? drawerCountEl
+            : sel === '.nc-battle-log-body'
+              ? drawerBodyEl
+              : null,
+      });
+
+      const inlinePillEls = (opts.shrineInlinePills ?? []).map((p) =>
+        makeTrackedEl({
+          classes: [p.cls],
+          text: p.text,
+          box: { sw: 0, cw: 0, sh: 0, ch: 0 }, // Blink display:inline returns 0 for clientWidth/scrollWidth!
+          rect: p.rects[0] ?? { left: 150, right: 200, top: 350, bottom: 368 },
+          clientRects: p.rects,
+        }),
+      );
+      const shrineEffectTextEl = makeTrackedEl({
+        rect: opts.shrineEffectRect ?? { left: 150, right: 455, top: 345, bottom: 425 },
+        box: opts.shrineEffectBox ?? { sw: 305, cw: 305, sh: 80, ch: 80 },
+      });
+      const shrineEffectEl = makeTrackedEl({
+        rect: opts.shrineEffectRect ?? { left: 150, right: 455, top: 345, bottom: 425 },
+        box: opts.shrineEffectBox ?? { sw: 305, cw: 305, sh: 80, ch: 80 },
+        querySelectorAll: (sel: string) => {
+          if (sel.includes('.nc-shrine-effect-note') || sel.includes('.nc-shrine-num')) {
+            return inlinePillEls;
+          }
+          if (sel.includes('.nc-shrine-effect-text')) {
+            return [shrineEffectTextEl];
+          }
+          return [];
+        },
+      });
+      const shrineCardEl = makeTrackedEl({
+        rect: opts.shrineCardRect ?? { left: 139, right: 465, top: 218, bottom: 555 },
+        box: opts.shrineCardBox ?? { sw: 326, cw: 326, sh: 337, ch: 337 },
+        querySelectorAll: (sel: string) => {
+          if (sel.includes('.nc-shrine-effect-text')) return [shrineEffectTextEl];
+          if (sel.includes('.nc-shrine-effect')) return [shrineEffectEl];
+          return [];
+        },
+      });
+      const shrineCardsEl = makeTrackedEl({
+        rect: { left: 139, right: 1140, top: 218, bottom: 555 },
+        box: opts.shrineCardsBox ?? { sw: 1001, cw: 1001, sh: 337, ch: 337 },
+      });
+      const shrineModalEl = opts.shrineVisible
+        ? makeTrackedEl({
+            hidden: false,
+            rect: opts.shrineModalRect ?? { left: 120, right: 1159, top: 108, bottom: 611 },
+            box: { sw: 1039, cw: 1039, sh: 503, ch: 503 },
+            querySelector: (sel: string) => (sel.includes('.nc-shrine-cards') ? shrineCardsEl : null),
+            querySelectorAll: (sel: string) => (sel.includes('.nc-shrine-card') ? [shrineCardEl] : []),
+          })
+        : null;
+
+      const mockDoc = {
+        documentElement: { getAttribute: () => null },
+        querySelector: (sel: string) => {
+          if (sel === '.nc-hud') return hudEl;
+          if (sel === '.nc-battle-actions') return actionsEl;
+          if (sel === '.nc-battle-action-btn--target') return targetBtnEl;
+          if (sel === '.nc-battle-hint-pill') return hintBtnEl;
+          if (sel === '.nc-binding-bar') return bindingBarEl;
+          if (sel === '.nc-battle-log-drawer') return drawerEl;
+          if (sel === '.nc-battle-log-drawer .nc-battle-log-count') return drawerCountEl;
+          if (sel === '.nc-battle-log-drawer .nc-battle-log-body') return drawerBodyEl;
+          if (sel === '.nc-shrine-modal') return shrineModalEl;
+          if (sel === '.nc-shrine-modal .nc-shrine-cards') return shrineModalEl ? shrineCardsEl : null;
+          return null;
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === '.nc-battle-actions .nc-battle-action-btn') return actionBtnEls;
+          if (sel === '.nc-shrine-modal .nc-shrine-card') return shrineModalEl ? [shrineCardEl] : [];
+          return [];
+        },
+      };
+      const mockWin: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        getComputedStyle: () => ({
+          display: 'block',
+          visibility: 'visible',
+          opacity: '1',
+          overflowX: 'visible',
+          overflowY: 'visible',
+        }),
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        document: mockDoc,
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        mockWin,
+        mockDoc,
+        mockWin.performance,
+        mockWin.console,
+      );
+      const probe = mockWin.__ncPlaytestProbe as {
+        readDom: (includeLayoutCheck?: boolean) => DomSnapshot;
+        readUiLayoutOverflows: () => UiLayoutOverflowSample[];
+      };
+      const dom = probe.readDom(false);
+      const defaultGeomReads = geometryReads;
+      const overflows = probe.readUiLayoutOverflows();
+      return { dom, defaultGeomReads, overflows };
+    };
+
+    // 2a. Zero-reflow check on readDom(false) + battle-outro/actions field extraction
+    const outroProbe = runR65Probe({
+      hudClasses: ['nc-hud', 'nc-hud--battle-outro'],
+      hudBattleOutroAttr: 'true',
+      battleActionsHidden: false,
+      battleTargetBtnHidden: false,
+      battleHintHidden: false,
+      actionButtons: [
+        { hidden: false, disabled: false },
+        { hidden: false, disabled: true },
+        { hidden: true, disabled: false },
+      ],
+    });
+    expect(outroProbe.defaultGeomReads).toBe(0);
+    expect(outroProbe.dom.battleOutroActive).toBe(true);
+    expect(outroProbe.dom.battleActionsVisible).toBe(true);
+    expect(outroProbe.dom.battleTargetBtnVisible).toBe(true);
+    expect(outroProbe.dom.battleActionHintVisible).toBe(true);
+    expect(outroProbe.dom.battleVisibleEnabledActionBtnCount).toBe(1);
+
+    // 2b. collectBattleOutroDomViolations: zero FP before outroActive, catches all 4 leaks during outroActive
+    expect(
+      collectBattleOutroDomViolations(
+        { ...outroProbe.dom, battleOutroActive: false },
+        'r65/pre-outro: ',
+      ),
+    ).toEqual([]);
+    expect(
+      collectBattleOutroDomViolations(
+        {
+          ...outroProbe.dom,
+          battleOutroActive: true,
+          battleActionsVisible: false,
+          battleTargetBtnVisible: false,
+          battleActionHintVisible: false,
+          battleVisibleEnabledActionBtnCount: 0,
+        },
+        'r65/clean-outro: ',
+      ),
+    ).toEqual([]);
+    const outroErrs = collectBattleOutroDomViolations(outroProbe.dom, 'r65/dirty-outro: ');
+    expect(outroErrs.length).toBeGreaterThanOrEqual(4);
+    expect(outroErrs.some((e) => e.includes('.nc-battle-actions'))).toBe(true);
+    expect(outroErrs.some((e) => e.includes('.nc-battle-action-btn--target'))).toBe(true);
+    expect(outroErrs.some((e) => e.includes('.nc-battle-hint-pill'))).toBe(true);
+    expect(outroErrs.some((e) => e.includes('enabled'))).toBe(true);
+
+    // 2c. verifyDomMatchesShadow: non-battle empty-shell guard + single-foe [Tab] guard ([R163-R2-2])
+    const exploreShadow = createShadowRun(42, 5);
+    const baseCleanDom: DomSnapshot = {
+      ready: true,
+      floorBadgeText: '第 1 / 5 层',
+      floor: 1,
+      maxFloors: 5,
+      stepCount: exploreShadow.stats.stepsTaken,
+      relicCount: exploreShadow.relics.length,
+      relicIds: exploreShadow.relics.map((r) => r.id),
+      codexPactedCount: exploreShadow.codex.pactedSpeciesCount,
+      minimapHidden: false,
+      playerX: exploreShadow.dungeon?.playerPos.x ?? 0,
+      playerY: exploreShadow.dungeon?.playerPos.y ?? 0,
+      motionBtnText: '动效',
+      motionBtnTitle: '动效',
+      motionAttr: null,
+      osReducedMedia: false,
+      bindingBarVisible: false,
+      bindingTargetName: '',
+      bindingChancePct: null,
+      conditionPillState: 'hidden',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      battleOutroActive: false,
+      battleActionsVisible: false,
+      battleTargetBtnVisible: false,
+      battleActionHintVisible: false,
+      battleVisibleEnabledActionBtnCount: 0,
+      partySlots: exploreShadow.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === exploreShadow.party.activeIndex,
+        name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: m.hp,
+        maxHp: m.maxHp,
+      })),
+    };
+    expect(verifyDomMatchesShadow(baseCleanDom, exploreShadow)).toEqual([]);
+    const exploreLeakErrs = verifyDomMatchesShadow(
+      {
+        ...baseCleanDom,
+        battleActionsVisible: true,
+        battleTargetBtnVisible: true,
+        battleActionHintVisible: true,
+        battleVisibleEnabledActionBtnCount: 2,
+      },
+      exploreShadow,
+    );
+    expect(exploreLeakErrs.some((e) => e.includes('.nc-battle-actions'))).toBe(true);
+    expect(exploreLeakErrs.some((e) => e.includes('.nc-battle-action-btn--target'))).toBe(true);
+    expect(exploreLeakErrs.some((e) => e.includes('.nc-battle-hint-pill'))).toBe(true);
+
+    const victoryShadow: RunState = { ...exploreShadow, phase: 'victory' };
+    const victoryLeakErrs = verifyDomMatchesShadow(
+      {
+        ...baseCleanDom,
+        minimapHidden: true,
+        settlementOpen: true,
+        settlementOutcome: 'victory',
+        battleActionsVisible: true,
+      },
+      victoryShadow,
+    );
+    expect(victoryLeakErrs.some((e) => e.includes('.nc-battle-actions'))).toBe(true);
+
+    const singleFoeSpecies = CONTENT_PACK.species[0]!;
+    const singleFoeBattleShadow: RunState = {
+      ...exploreShadow,
+      phase: 'battle',
+      battle: {
+        turn: 1,
+        isBoss: false,
+        allowEvade: true,
+        enemies: [
+          {
+            uid: 'e1',
+            speciesId: singleFoeSpecies.id,
+            hp: 50,
+            maxHp: 50,
+            row: 'front',
+            statuses: [],
+            skills: [],
+          },
+        ],
+      } as unknown as RunState['battle'],
+    };
+    const singleFoeTabErrs = verifyDomMatchesShadow(
+      {
+        ...baseCleanDom,
+        minimapHidden: true,
+        bindingBarVisible: true,
+        bindingTargetName: singleFoeSpecies.name,
+        bindingChancePct: 40,
+        battleTargetBtnVisible: true,
+      },
+      singleFoeBattleShadow,
+    );
+    expect(singleFoeTabErrs.some((e) => e.includes('.nc-battle-action-btn--target'))).toBe(true);
+
+    // 3. [R161-Play-2] Hidden [H] battle log drawer stale cross-battle count INFO probe
+    const staleInBattleT1 = runR65Probe({
+      bindingBarHidden: false,
+      drawerHidden: true,
+      drawerCountText: '最近 20/36 条 · [Esc] 关闭',
+      drawerBodyChildren: 0,
+      drawerBodyText: '',
+    });
+    expect(staleInBattleT1.overflows.some((o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 20)).toBe(
+      true,
+    );
+    const staleOutOfBattle = runR65Probe({
+      bindingBarHidden: true,
+      drawerHidden: true,
+      drawerCountText: '最近 8/36 条 · [Esc] 关闭',
+      drawerBodyChildren: 2,
+      drawerBodyText: '回合 1',
+    });
+    expect(staleOutOfBattle.overflows.some((o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 8)).toBe(
+      true,
+    );
+    // Same-battle closed drawer with live body children MUST NOT false-positive!
+    const validMidBattleClosed = runR65Probe({
+      bindingBarHidden: false,
+      drawerHidden: true,
+      drawerCountText: '最近 6/36 条 · [Esc] 关闭',
+      drawerBodyChildren: 2,
+      drawerBodyText: '回合 1 攻击命中',
+    });
+    expect(validMidBattleClosed.overflows.filter((o) => o.kind === 'battle_log_drawer_stale_count')).toEqual([]);
+    // Open drawer OR reset 0/36 drawer MUST NOT false-positive!
+    const validResetDrawer = runR65Probe({
+      bindingBarHidden: true,
+      drawerHidden: true,
+      drawerCountText: '0/36 条 · [Esc] 关闭',
+      drawerBodyChildren: 0,
+    });
+    expect(validResetDrawer.overflows.filter((o) => o.kind === 'battle_log_drawer_stale_count')).toEqual([]);
+
+    // 4. 07-shrine 720p HARD overflow guard (inline display:inline clientWidth===0 rect overflow + card overflow + clean)
+    const shrineClean = runR65Probe({
+      shrineVisible: true,
+      shrineInlinePills: [
+        { cls: 'nc-shrine-num', text: '+200%', rects: [{ left: 210, right: 258, top: 360, bottom: 378 }] },
+        { cls: 'nc-shrine-effect-note', text: '（至多叠加 3 层）', rects: [{ left: 260, right: 440, top: 360, bottom: 378 }] },
+      ],
+    });
+    expect(shrineClean.overflows.filter((o) => o.kind === 'shrine_card_overflow')).toEqual([]);
+
+    const shrineInlineNumClip = runR65Probe({
+      shrineVisible: true,
+      shrineInlinePills: [
+        {
+          cls: 'nc-shrine-num',
+          text: '+200%',
+          rects: [{ left: 420, right: 472, top: 360, bottom: 378 }], // overflows effect right=455 by 17px!
+        },
+      ],
+    });
+    expect(
+      shrineInlineNumClip.overflows.some(
+        (o) => o.kind === 'shrine_card_overflow' && o.selector.includes('.nc-shrine-num'),
+      ),
+    ).toBe(true);
+
+    const shrineNoteClip = runR65Probe({
+      shrineVisible: true,
+      shrineInlinePills: [
+        {
+          cls: 'nc-shrine-effect-note',
+          text: '（长尾说明越界测试）',
+          rects: [{ left: 160, right: 450, top: 410, bottom: 438 }], // overflows effect bottom=425 by 13px!
+        },
+      ],
+    });
+    expect(
+      shrineNoteClip.overflows.some(
+        (o) => o.kind === 'shrine_card_overflow' && o.selector.includes('.nc-shrine-effect-note'),
+      ),
+    ).toBe(true);
+
+    const shrineCardsXOverflow = runR65Probe({
+      shrineVisible: true,
+      shrineCardsBox: { sw: 1050, cw: 1001, sh: 337, ch: 337 },
+    });
+    expect(
+      shrineCardsXOverflow.overflows.some(
+        (o) => o.kind === 'shrine_card_overflow' && o.selector === '.nc-shrine-cards',
+      ),
+    ).toBe(true);
+
+    // 4b. [R73-1][P1] Shrine card vertical clipping (even with scrollable modal + height:auto card)
+    //     AND horizontal modal-bound overrun with non-inverted scrollPx > clientPx metrics!
+    const shrineCardYClip = runR65Probe({
+      shrineVisible: true,
+      shrineModalRect: { left: 120, right: 1159, top: 10, bottom: 710 },
+      shrineCardRect: { left: 139, right: 465, top: 200, bottom: 740 },
+      shrineCardBox: { sw: 326, cw: 326, sh: 540, ch: 540 },
+    });
+    const cardYHit = shrineCardYClip.overflows.find(
+      (o) => o.kind === 'shrine_card_overflow' && o.selector === '.nc-shrine-card' && o.axis === 'y',
+    );
+    expect(cardYHit).toBeDefined();
+    expect(cardYHit!.scrollPx).toBeGreaterThan(cardYHit!.clientPx);
+
+    const shrineCardXClip = runR65Probe({
+      shrineVisible: true,
+      shrineModalRect: { left: 120, right: 1159, top: 108, bottom: 611 },
+      shrineCardRect: { left: 850, right: 1180, top: 218, bottom: 555 },
+      shrineCardBox: { sw: 330, cw: 330, sh: 337, ch: 337 },
+    });
+    const cardXHit = shrineCardXClip.overflows.find(
+      (o) => o.kind === 'shrine_card_overflow' && o.selector === '.nc-shrine-card' && o.axis === 'x',
+    );
+    expect(cardXHit).toBeDefined();
+    expect(cardXHit!.scrollPx).toBeGreaterThan(cardXHit!.clientPx);
+
+    // 4c. [R73-2][P2] battle_log_drawer_stale_count MUST catch '关键 0/14 条' (and stale '关键 0/0 条')!
+    const staleKeyFilterZero = runR65Probe({
+      bindingBarHidden: true,
+      drawerHidden: true,
+      drawerCountText: '关键 0/14 条 · [Esc] 关闭',
+      drawerBodyChildren: 0,
+      drawerBodyText: '',
+    });
+    expect(
+      staleKeyFilterZero.overflows.some(
+        (o) => o.kind === 'battle_log_drawer_stale_count' && o.scrollPx === 14,
+      ),
+    ).toBe(true);
+    const staleKeyFilterPrefixOnly = runR65Probe({
+      bindingBarHidden: true,
+      drawerHidden: true,
+      drawerCountText: '关键 0/0 条 · [Esc] 关闭',
+      drawerBodyChildren: 0,
+      drawerBodyText: '',
+    });
+    expect(
+      staleKeyFilterPrefixOnly.overflows.some((o) => o.kind === 'battle_log_drawer_stale_count'),
+    ).toBe(true);
+
+    // 4d. [R73-3][P2] Rule 6 shotsPerfMetricRe MUST catch backtick/Chinese-modified LongTask & N 帧 50.1ms / >50ms!
+    const r73Rule6Bypasses = [
+      '- `shots=ON` `r126-vis`（`51fa5cb5-dirty`, `7,419f`）亦录得 **`0` 局内 LongTask**，正式结单。\n',
+      '- `shots=ON` `r126-vis` Run 1 `3,801f` 仅 2 帧 `50.1ms`、Run 2 `3,618f` 仅 1 帧 `50.1ms`。\n',
+      '- `r126-vis`（`shots=ON`）：Run 1 录得 `2` 帧 `>50ms`。\n',
+    ];
+    for (const bypassLine of r73Rule6Bypasses) {
+      expect(
+        auditPlaytestDocSyntax(bypassLine, []).some((e) =>
+          /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+        ),
+        `R73 Rule 6 bypass MUST fail: ${bypassLine.trim()}`,
+      ).toBe(true);
+    }
+
+    // 5. docs/PLAYTEST.md synced through Batch 13C (51fa5cb5, 880 test files, R124/R125/R126, [R73-4] 160 count & [R73-5] hud.ts:8911-8938)
+    const r65PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r65PlaytestMd).toContain('51fa5cb5');
+    expect(r65PlaytestMd).toContain('84cf2bf8');
+    expect(r65PlaytestMd).toContain('3fa8271e');
+    expect(r65PlaytestMd).toContain('1a6d4a62');
+    expect(r65PlaytestMd).toContain('8b16ef4c');
+    expect(r65PlaytestMd).toContain('160');
+    expect(r65PlaytestMd).toContain('src/ui/hud.ts:8911-8938');
+    const r65TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r65PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r65TestFileCount).toBeGreaterThanOrEqual(880);
+    expect(r65PlaytestMd).toContain('#54');
+    expect(r65PlaytestMd).toContain('r124-clean');
+    expect(r65PlaytestMd).toContain('r125-clean');
+    expect(r65PlaytestMd).toContain('r126-clean');
+    expect(r65PlaytestMd).toContain('r126b-clean');
+    expect(r65PlaytestMd).toContain('battle_log_drawer_stale_count');
+    const diskShotsR65 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r65PlaytestMd, diskShotsR65, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });

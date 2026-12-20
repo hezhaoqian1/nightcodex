@@ -1320,6 +1320,34 @@ export function canTriggerMidRunReload(state: PendingExploreOfferState): boolean
  *   (catching 0-frame/0Hz segments, per-segment LongTasks, and canonical stalls hidden behind
  *   a low-Hz sibling segment).
  */
+/**
+ * [R65] Hard post-battle outro DOM hygiene guard (`[R155-Play-4]`/`[R158-Play-2]`/`[R163-6]`):
+ * ONLY fires when `dom.battleOutroActive === true` (zero first-frame race false positive) and
+ * rejects any lingering visible `.nc-battle-actions`, `[Tab]` target button, battle action hint,
+ * or visible enabled `.nc-battle-action-btn` during post-battle outro.
+ */
+export function collectBattleOutroDomViolations(dom: DomSnapshot, prefix: string): string[] {
+  if (dom.battleOutroActive !== true) {
+    return [];
+  }
+  const errs: string[] = [];
+  if (dom.battleActionsVisible === true) {
+    errs.push(`${prefix}unexpected visible .nc-battle-actions during battle outro ([R155-Play-4]/[R158-Play-2])`);
+  }
+  if (dom.battleTargetBtnVisible === true) {
+    errs.push(`${prefix}unexpected visible .nc-battle-action-btn--target ([Tab]) during battle outro ([R163-6])`);
+  }
+  if (dom.battleActionHintVisible === true) {
+    errs.push(`${prefix}unexpected visible .nc-battle-hint-pill during battle outro ([R163-6])`);
+  }
+  if ((dom.battleVisibleEnabledActionBtnCount ?? 0) > 0) {
+    errs.push(
+      `${prefix}unexpected ${String(dom.battleVisibleEnabledActionBtnCount)} visible enabled .nc-battle-action-btn during battle outro ([R155-Play-4])`,
+    );
+  }
+  return errs;
+}
+
 export function collectHardUiLayoutFailures(
   runLabel: string,
   warnings: readonly UiLayoutWarning[] | undefined,
@@ -4908,9 +4936,20 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       // Wait out post-battle victory/pact outro (~0.74s-0.90s) until minimap returns.
       const outroDeadline = Date.now() + 5000;
       let outroFinished = false;
+      let outroLeakRecorded = false;
       let lastOutroDom: DomSnapshot | null = null;
       while (Date.now() < outroDeadline) {
         lastOutroDom = await readDomSnapshot(page);
+        if (!outroLeakRecorded) {
+          const outroViolations = collectBattleOutroDomViolations(
+            lastOutroDom,
+            `[${options.runLabel}/act#${actionsTaken}/battleOutro] `,
+          );
+          if (outroViolations.length > 0) {
+            desyncErrors.push(...outroViolations);
+            outroLeakRecorded = true;
+          }
+        }
         if (!lastOutroDom.minimapHidden && !lastOutroDom.bindingBarVisible) {
           outroFinished = true;
           break;

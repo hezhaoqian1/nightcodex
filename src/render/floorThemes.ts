@@ -339,6 +339,90 @@ export const COURTYARD_SPECIAL_ROOM_PIGMENTS = Object.freeze({
   bossSecondary: '#422200',
 });
 
+export interface FloorSpecialRoomPigmentSpec {
+  readonly vaultPrimary: string;
+  readonly vaultSecondary: string;
+  readonly altarPrimary: string;
+  readonly altarSecondary: string;
+  readonly sanctuaryPrimary: string;
+  readonly sanctuarySecondary: string;
+  readonly relicPrimary: string;
+  readonly relicSecondary: string;
+  readonly elitePrimary: string;
+  readonly eliteSecondary: string;
+  readonly bossPrimary: string;
+  readonly bossSecondary: string;
+}
+
+/**
+ * Deep high-chroma subtractive pigments for Floors 2-5 6-room 3x3 special-room architectural inlays
+ * ([WORLD-VIS-SPECIAL-ROOM-LANDMARKS-AND-SUBTRACTIVE-2F5F-INLAYS], closing latent [WORLD-AUD-55.3]):
+ * replaces faint additive bright PALETTE.* overlays with calibrated high-alpha subtractive pigments
+ * so every room centerpiece clears L <= 0.022 < L(wallCap) and WCAG 2.1 AA >= 4.5:1 across all
+ * 19 foreground tokens (Normal + Machado P/D/T) over both base/wash and elevated architectural bay
+ * pigments while preserving 2F's frost-aqua accentDark lock (#194045) and 3F's verdigris separation.
+ */
+export const SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS: Readonly<
+  Record<Exclude<FloorNumber, 1>, FloorSpecialRoomPigmentSpec>
+> = Object.freeze({
+  2: Object.freeze({
+    vaultPrimary: '#431C00',
+    vaultSecondary: '#382206',
+    altarPrimary: '#44095B',
+    altarSecondary: '#461C03',
+    sanctuaryPrimary: '#071E42',
+    sanctuarySecondary: '#194045',
+    relicPrimary: '#3C2104',
+    relicSecondary: '#194045',
+    elitePrimary: '#4E1404',
+    eliteSecondary: '#3E1F05',
+    bossPrimary: '#540D06',
+    bossSecondary: '#3E1E00',
+  }),
+  3: Object.freeze({
+    vaultPrimary: '#431C00',
+    vaultSecondary: '#382206',
+    altarPrimary: '#44095B',
+    altarSecondary: '#461C03',
+    sanctuaryPrimary: '#072044',
+    sanctuarySecondary: '#091E4E',
+    relicPrimary: '#181A4A',
+    relicSecondary: '#072044',
+    elitePrimary: '#4E1404',
+    eliteSecondary: '#3E1F05',
+    bossPrimary: '#540D06',
+    bossSecondary: '#3E1E00',
+  }),
+  4: Object.freeze({
+    vaultPrimary: '#431C00',
+    vaultSecondary: '#382206',
+    altarPrimary: '#44095B',
+    altarSecondary: '#461C03',
+    sanctuaryPrimary: '#08214A',
+    sanctuarySecondary: '#141B4D',
+    relicPrimary: '#3C2104',
+    relicSecondary: '#17164C',
+    elitePrimary: '#4E1404',
+    eliteSecondary: '#3E1F05',
+    bossPrimary: '#540D06',
+    bossSecondary: '#3E1E00',
+  }),
+  5: Object.freeze({
+    vaultPrimary: '#431C00',
+    vaultSecondary: '#382206',
+    altarPrimary: '#4A094E',
+    altarSecondary: '#461C03',
+    sanctuaryPrimary: '#002B25',
+    sanctuarySecondary: '#04291E',
+    relicPrimary: '#072044',
+    relicSecondary: '#002B25',
+    elitePrimary: '#4E1404',
+    eliteSecondary: '#3E1F05',
+    bossPrimary: '#540D06',
+    bossSecondary: '#3E1E00',
+  }),
+});
+
 /**
  * Architectural pigments exclusively for 1F Outer Lantern Courtyard static terrain
  * ([WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION]): 2x2 bay border molding & corridor runner
@@ -432,6 +516,15 @@ export const BELL_GALLERY_ARCHITECTURE_PIGMENTS = Object.freeze({
     const hex = courtyardInlayHexes[i];
     if (hex !== undefined) {
       uniqueThemeHexes.add(hex);
+    }
+  }
+  for (const floor of [2, 3, 4, 5] as const) {
+    const subtractiveInlayHexes = Object.values(SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS[floor]);
+    for (let i = 0; i < subtractiveInlayHexes.length; i += 1) {
+      const hex = subtractiveInlayHexes[i];
+      if (hex !== undefined) {
+        uniqueThemeHexes.add(hex);
+      }
     }
   }
   const courtyardArchHexes = Object.values(COURTYARD_ARCHITECTURE_PIGMENTS);
@@ -1653,16 +1746,32 @@ function traceRectPath(
   w: number,
   h: number,
 ): void {
-  if (typeof ctx.rect === 'function') {
+  let hasRect = false;
+  try {
+    hasRect = typeof ctx.rect === 'function';
+  } catch {
+    hasRect = false;
+  }
+  if (hasRect) {
     ctx.rect(x, y, w, h);
     return;
   }
-  if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+  let hasLines = false;
+  let hasClosePath = false;
+  try {
+    hasLines = typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function';
+    if (hasLines) {
+      hasClosePath = typeof ctx.closePath === 'function';
+    }
+  } catch {
+    hasLines = false;
+  }
+  if (hasLines) {
     ctx.moveTo(x, y);
     ctx.lineTo(x + w, y);
     ctx.lineTo(x + w, y + h);
     ctx.lineTo(x, y + h);
-    if (typeof ctx.closePath === 'function') {
+    if (hasClosePath) {
       ctx.closePath();
     } else {
       ctx.lineTo(x, y);
@@ -8218,43 +8327,47 @@ function isValidFloorThemePalette(palette: unknown): palette is FloorThemePalett
   if (palette === null || palette === undefined || typeof palette !== 'object') {
     return false;
   }
-  const p = palette as Partial<FloorThemePalette>;
-  return (
-    typeof p.abyssBg === 'string' &&
-    p.abyssBg.length > 0 &&
-    typeof p.abyssGlint === 'string' &&
-    p.abyssGlint.length > 0 &&
-    typeof p.floorBase === 'string' &&
-    p.floorBase.length > 0 &&
-    typeof p.floorWash === 'string' &&
-    p.floorWash.length > 0 &&
-    typeof p.wallFace === 'string' &&
-    p.wallFace.length > 0 &&
-    typeof p.wallCap === 'string' &&
-    p.wallCap.length > 0 &&
-    typeof p.wallShadowInk === 'string' &&
-    p.wallShadowInk.length > 0 &&
-    typeof p.wallTrimSubtle === 'string' &&
-    p.wallTrimSubtle.length > 0 &&
-    typeof p.wallTrimStrong === 'string' &&
-    p.wallTrimStrong.length > 0 &&
-    typeof p.wallRimColor === 'string' &&
-    p.wallRimColor.length > 0 &&
-    typeof p.accentDark === 'string' &&
-    p.accentDark.length > 0 &&
-    typeof p.accentMid === 'string' &&
-    p.accentMid.length > 0 &&
-    typeof p.accentBright === 'string' &&
-    p.accentBright.length > 0 &&
-    typeof p.crackInk === 'string' &&
-    p.crackInk.length > 0 &&
-    typeof p.lanternCorePrimary === 'string' &&
-    p.lanternCorePrimary.length > 0 &&
-    typeof p.lanternCoreBright === 'string' &&
-    p.lanternCoreBright.length > 0 &&
-    typeof p.lanternCoreMuted === 'string' &&
-    p.lanternCoreMuted.length > 0
-  );
+  try {
+    const p = palette as Partial<FloorThemePalette>;
+    return (
+      typeof p.abyssBg === 'string' &&
+      p.abyssBg.length > 0 &&
+      typeof p.abyssGlint === 'string' &&
+      p.abyssGlint.length > 0 &&
+      typeof p.floorBase === 'string' &&
+      p.floorBase.length > 0 &&
+      typeof p.floorWash === 'string' &&
+      p.floorWash.length > 0 &&
+      typeof p.wallFace === 'string' &&
+      p.wallFace.length > 0 &&
+      typeof p.wallCap === 'string' &&
+      p.wallCap.length > 0 &&
+      typeof p.wallShadowInk === 'string' &&
+      p.wallShadowInk.length > 0 &&
+      typeof p.wallTrimSubtle === 'string' &&
+      p.wallTrimSubtle.length > 0 &&
+      typeof p.wallTrimStrong === 'string' &&
+      p.wallTrimStrong.length > 0 &&
+      typeof p.wallRimColor === 'string' &&
+      p.wallRimColor.length > 0 &&
+      typeof p.accentDark === 'string' &&
+      p.accentDark.length > 0 &&
+      typeof p.accentMid === 'string' &&
+      p.accentMid.length > 0 &&
+      typeof p.accentBright === 'string' &&
+      p.accentBright.length > 0 &&
+      typeof p.crackInk === 'string' &&
+      p.crackInk.length > 0 &&
+      typeof p.lanternCorePrimary === 'string' &&
+      p.lanternCorePrimary.length > 0 &&
+      typeof p.lanternCoreBright === 'string' &&
+      p.lanternCoreBright.length > 0 &&
+      typeof p.lanternCoreMuted === 'string' &&
+      p.lanternCoreMuted.length > 0
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isValidFloorTheme(theme: unknown): theme is FloorThemeSpec {
@@ -8270,41 +8383,53 @@ function isValidFloorTheme(theme: unknown): theme is FloorThemeSpec {
   if (theme === null || theme === undefined || typeof theme !== 'object') {
     return false;
   }
-  const candidate = theme as Partial<FloorThemeSpec>;
-  return typeof candidate.motif === 'string' && isValidFloorThemePalette(candidate.palette);
+  try {
+    const candidate = theme as Partial<FloorThemeSpec>;
+    return typeof candidate.motif === 'string' && isValidFloorThemePalette(candidate.palette);
+  } catch {
+    return false;
+  }
 }
 
 function hasBasicFloorCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
     return false;
   }
-  const c = ctx as Partial<CanvasRenderingContext2D>;
-  return (
-    typeof c.save === 'function' &&
-    typeof c.restore === 'function' &&
-    typeof c.fillRect === 'function' &&
-    typeof c.beginPath === 'function' &&
-    typeof c.moveTo === 'function' &&
-    typeof c.lineTo === 'function' &&
-    typeof c.closePath === 'function' &&
-    typeof c.arc === 'function' &&
-    typeof c.fill === 'function' &&
-    typeof c.stroke === 'function'
-  );
+  try {
+    const c = ctx as Partial<CanvasRenderingContext2D>;
+    return (
+      typeof c.save === 'function' &&
+      typeof c.restore === 'function' &&
+      typeof c.fillRect === 'function' &&
+      typeof c.beginPath === 'function' &&
+      typeof c.moveTo === 'function' &&
+      typeof c.lineTo === 'function' &&
+      typeof c.closePath === 'function' &&
+      typeof c.arc === 'function' &&
+      typeof c.fill === 'function' &&
+      typeof c.stroke === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasBasicWallCapCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
     return false;
   }
-  const c = ctx as Partial<CanvasRenderingContext2D>;
-  return (
-    typeof c.beginPath === 'function' &&
-    typeof c.stroke === 'function' &&
-    typeof c.fill === 'function' &&
-    typeof c.moveTo === 'function' &&
-    typeof c.lineTo === 'function'
-  );
+  try {
+    const c = ctx as Partial<CanvasRenderingContext2D>;
+    return (
+      typeof c.beginPath === 'function' &&
+      typeof c.stroke === 'function' &&
+      typeof c.fill === 'function' &&
+      typeof c.moveTo === 'function' &&
+      typeof c.lineTo === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 const SCRATCH_CUSTOM_FLOOR_PALETTE: { -readonly [K in keyof FloorThemePalette]: string } = {
@@ -10129,60 +10254,60 @@ const SPECIAL_ROOM_INLAY_ALPHAS: Readonly<Record<FloorNumber, FloorSpecialRoomAl
       bossSecondary: 0.84,
     }),
     2: Object.freeze({
-      vaultPrimary: 0.08,
-      vaultSecondary: 0.1,
-      altarPrimary: 0.09,
-      altarSecondary: 0.13,
-      sanctuaryPrimary: 0.07,
-      sanctuarySecondary: 0.14,
-      relicPrimary: 0.1,
-      relicSecondary: 0.07,
-      elitePrimary: 0.1,
-      eliteSecondary: 0.1,
-      bossPrimary: 0.09,
-      bossSecondary: 0.07,
+      vaultPrimary: 0.84,
+      vaultSecondary: 0.78,
+      altarPrimary: 0.84,
+      altarSecondary: 0.78,
+      sanctuaryPrimary: 0.84,
+      sanctuarySecondary: 0.36,
+      relicPrimary: 0.8,
+      relicSecondary: 0.36,
+      elitePrimary: 0.86,
+      eliteSecondary: 0.78,
+      bossPrimary: 0.86,
+      bossSecondary: 0.82,
     }),
     3: Object.freeze({
-      vaultPrimary: 0.08,
-      vaultSecondary: 0.1,
-      altarPrimary: 0.09,
-      altarSecondary: 0.13,
-      sanctuaryPrimary: 0.08,
-      sanctuarySecondary: 0.13,
-      relicPrimary: 0.1,
-      relicSecondary: 0.08,
-      elitePrimary: 0.1,
-      eliteSecondary: 0.1,
-      bossPrimary: 0.09,
-      bossSecondary: 0.07,
+      vaultPrimary: 0.84,
+      vaultSecondary: 0.78,
+      altarPrimary: 0.84,
+      altarSecondary: 0.78,
+      sanctuaryPrimary: 0.84,
+      sanctuarySecondary: 0.8,
+      relicPrimary: 0.82,
+      relicSecondary: 0.8,
+      elitePrimary: 0.86,
+      eliteSecondary: 0.78,
+      bossPrimary: 0.86,
+      bossSecondary: 0.82,
     }),
     4: Object.freeze({
-      vaultPrimary: 0.07,
-      vaultSecondary: 0.08,
-      altarPrimary: 0.07,
-      altarSecondary: 0.11,
-      sanctuaryPrimary: 0.05,
-      sanctuarySecondary: 0.1,
-      relicPrimary: 0.08,
-      relicSecondary: 0.05,
-      elitePrimary: 0.08,
-      eliteSecondary: 0.08,
-      bossPrimary: 0.08,
-      bossSecondary: 0.05,
+      vaultPrimary: 0.84,
+      vaultSecondary: 0.78,
+      altarPrimary: 0.84,
+      altarSecondary: 0.78,
+      sanctuaryPrimary: 0.84,
+      sanctuarySecondary: 0.8,
+      relicPrimary: 0.8,
+      relicSecondary: 0.8,
+      elitePrimary: 0.86,
+      eliteSecondary: 0.78,
+      bossPrimary: 0.86,
+      bossSecondary: 0.82,
     }),
     5: Object.freeze({
-      vaultPrimary: 0.09,
-      vaultSecondary: 0.11,
-      altarPrimary: 0.09,
-      altarSecondary: 0.14,
-      sanctuaryPrimary: 0.08,
-      sanctuarySecondary: 0.16,
-      relicPrimary: 0.11,
-      relicSecondary: 0.09,
-      elitePrimary: 0.1,
-      eliteSecondary: 0.11,
-      bossPrimary: 0.1,
-      bossSecondary: 0.07,
+      vaultPrimary: 0.84,
+      vaultSecondary: 0.78,
+      altarPrimary: 0.84,
+      altarSecondary: 0.78,
+      sanctuaryPrimary: 0.84,
+      sanctuarySecondary: 0.82,
+      relicPrimary: 0.82,
+      relicSecondary: 0.8,
+      elitePrimary: 0.86,
+      eliteSecondary: 0.78,
+      bossPrimary: 0.86,
+      bossSecondary: 0.82,
     }),
   });
 
@@ -10241,47 +10366,48 @@ function buildFloorSpecialRoomInlayStyles(
     });
   }
 
-  const grooveDeep = withAlpha(p.abyssBg, 0.46);
-  const grooveMid = withAlpha(p.abyssBg, 0.44);
-  const grooveStone = withAlpha(p.abyssBg, 0.42);
-  const grooveSoft = withAlpha(p.abyssBg, 0.38);
-  const recessChannel = withAlpha(p.abyssBg, 0.34);
+  const sp = SPECIAL_ROOM_SUBTRACTIVE_PIGMENTS[floor];
+  const grooveDeep = withAlpha(p.abyssBg, 0.6);
+  const grooveMid = withAlpha(p.abyssBg, 0.56);
+  const grooveStone = withAlpha(p.abyssBg, 0.54);
+  const grooveSoft = withAlpha(p.abyssBg, 0.5);
+  const recessChannel = withAlpha(p.abyssBg, 0.42);
 
   return Object.freeze({
     vault: Object.freeze({
       groove: grooveMid,
-      primary: withAlpha(PALETTE.amberPrimary, a.vaultPrimary),
-      secondary: withAlpha(p.wallTrimStrong, a.vaultSecondary),
+      primary: withAlpha(sp.vaultPrimary, a.vaultPrimary),
+      secondary: withAlpha(sp.vaultSecondary, a.vaultSecondary),
       recess: recessChannel,
     }),
     altar: Object.freeze({
       groove: grooveMid,
-      primary: withAlpha(PALETTE.weaknessViolet, a.altarPrimary),
-      secondary: withAlpha(PALETTE.amberMuted, a.altarSecondary),
+      primary: withAlpha(sp.altarPrimary, a.altarPrimary),
+      secondary: withAlpha(sp.altarSecondary, a.altarSecondary),
       recess: recessChannel,
     }),
     sanctuary: Object.freeze({
       groove: grooveSoft,
-      primary: withAlpha(PALETTE.jadeBright, a.sanctuaryPrimary),
-      secondary: withAlpha(p.accentMid, a.sanctuarySecondary),
+      primary: withAlpha(sp.sanctuaryPrimary, a.sanctuaryPrimary),
+      secondary: withAlpha(sp.sanctuarySecondary, a.sanctuarySecondary),
       recess: recessChannel,
     }),
     relic: Object.freeze({
       groove: grooveStone,
-      primary: withAlpha(p.wallTrimStrong, a.relicPrimary),
-      secondary: withAlpha(p.accentBright, a.relicSecondary),
+      primary: withAlpha(sp.relicPrimary, a.relicPrimary),
+      secondary: withAlpha(sp.relicSecondary, a.relicSecondary),
       recess: recessChannel,
     }),
     elite: Object.freeze({
       groove: grooveDeep,
-      primary: withAlpha(PALETTE.foeOchre, a.elitePrimary),
-      secondary: withAlpha(p.wallTrimStrong, a.eliteSecondary),
+      primary: withAlpha(sp.elitePrimary, a.elitePrimary),
+      secondary: withAlpha(sp.eliteSecondary, a.eliteSecondary),
       recess: recessChannel,
     }),
     boss: Object.freeze({
       groove: grooveDeep,
-      primary: withAlpha(PALETTE.dangerCoral, a.bossPrimary),
-      secondary: withAlpha(PALETTE.amberBright, a.bossSecondary),
+      primary: withAlpha(sp.bossPrimary, a.bossPrimary),
+      secondary: withAlpha(sp.bossSecondary, a.bossSecondary),
       recess: recessChannel,
     }),
   });
@@ -10306,16 +10432,20 @@ function hasSpecialRoomInlayCanvasCtx(ctx: unknown): ctx is CanvasRenderingConte
   if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
     return false;
   }
-  const c = ctx as Partial<CanvasRenderingContext2D>;
-  return (
-    typeof c.save === 'function' &&
-    typeof c.restore === 'function' &&
-    typeof c.beginPath === 'function' &&
-    typeof c.moveTo === 'function' &&
-    typeof c.lineTo === 'function' &&
-    typeof c.stroke === 'function' &&
-    typeof c.fillRect === 'function'
-  );
+  try {
+    const c = ctx as Partial<CanvasRenderingContext2D>;
+    return (
+      typeof c.save === 'function' &&
+      typeof c.restore === 'function' &&
+      typeof c.beginPath === 'function' &&
+      typeof c.moveTo === 'function' &&
+      typeof c.lineTo === 'function' &&
+      typeof c.stroke === 'function' &&
+      typeof c.fillRect === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function safeResetInlayLineDash(ctx: CanvasRenderingContext2D): void {
@@ -10456,6 +10586,63 @@ function fillBandCardinal(
   }
 }
 
+function fillRectCorner(
+  ctx: CanvasRenderingContext2D,
+  relDx: number,
+  relDy: number,
+  x: number,
+  y: number,
+  size: number,
+  u0: number,
+  u1: number,
+  v0: number,
+  v1: number,
+): void {
+  const rx = relDx < 0 ? x + (1 - u1) * size : x + u0 * size;
+  const ry = relDy < 0 ? y + (1 - v1) * size : y + v0 * size;
+  ctx.fillRect(rx, ry, (u1 - u0) * size, (v1 - v0) * size);
+}
+
+function fillDiamondCardinal(
+  ctx: CanvasRenderingContext2D,
+  relDx: number,
+  relDy: number,
+  x: number,
+  y: number,
+  size: number,
+  t: number,
+  d: number,
+  halfSpan: number,
+): void {
+  let cx: number;
+  let cy: number;
+  if (relDy === -1) {
+    cx = x + t * size;
+    cy = y + (1 - d) * size;
+  } else if (relDy === 1) {
+    cx = x + t * size;
+    cy = y + d * size;
+  } else if (relDx === -1) {
+    cx = x + (1 - d) * size;
+    cy = y + t * size;
+  } else {
+    cx = x + d * size;
+    cy = y + t * size;
+  }
+  if (typeof ctx.fill === 'function') {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - halfSpan);
+    ctx.lineTo(cx + halfSpan, cy);
+    ctx.lineTo(cx, cy + halfSpan);
+    ctx.lineTo(cx - halfSpan, cy);
+    closeSubpathOrLineTo(ctx, cx, cy - halfSpan);
+    ctx.fill();
+  } else {
+    const sq = halfSpan * 1.4;
+    ctx.fillRect(cx - sq * 0.5, cy - sq * 0.5, sq, sq);
+  }
+}
+
 function fillSquareCorner(
   ctx: CanvasRenderingContext2D,
   relDx: number,
@@ -10592,18 +10779,24 @@ function drawVaultSurroundingInlay(
 ): void {
   const isCardinal = relDx === 0 || relDy === 0;
   if (isCardinal) {
-    // Stepped treasury bronze-gold double threshold bars + recessed groove + twin lock studs.
+    // Stepped treasury coffer-lock apron + central lock tongue + bronze threshold clasps + twin bullion studs.
+    ctx.fillStyle = s.recess;
+    fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.1, 0.9, 0.22, 0.46);
+    fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.34, 0.66, 0.11, 0.22);
+
     ctx.strokeStyle = s.groove;
     ctx.lineWidth = grooveW;
     ctx.beginPath();
     moveToCardinal(ctx, relDx, relDy, x, y, size, 0.1, 0.44);
     lineToCardinal(ctx, relDx, relDy, x, y, size, 0.9, 0.44);
-    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.1, 0.24);
-    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.9, 0.24);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.1, 0.22);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.9, 0.22);
     moveToCardinal(ctx, relDx, relDy, x, y, size, 0.36, 0.44);
     lineToCardinal(ctx, relDx, relDy, x, y, size, 0.36, 0.34);
     lineToCardinal(ctx, relDx, relDy, x, y, size, 0.64, 0.34);
     lineToCardinal(ctx, relDx, relDy, x, y, size, 0.64, 0.44);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.38, 0.14);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.62, 0.14);
     ctx.stroke();
 
     ctx.strokeStyle = s.primary;
@@ -10617,30 +10810,37 @@ function drawVaultSurroundingInlay(
     lineToCardinal(ctx, relDx, relDy, x, y, size, 0.9, 0.42);
     ctx.stroke();
 
+    const studSide = Math.min(Math.max(1.14, size * 0.052), size * 0.068);
+    ctx.fillStyle = s.primary;
+    fillSquareCardinal(ctx, relDx, relDy, x, y, size, 0.24, 0.32, studSide);
+    fillSquareCardinal(ctx, relDx, relDy, x, y, size, 0.76, 0.32, studSide);
+
     ctx.strokeStyle = s.secondary;
     ctx.lineWidth = hairW;
     ctx.beginPath();
-    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.1, 0.24);
-    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.9, 0.24);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.1, 0.21);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.9, 0.21);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.38, 0.13);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.62, 0.13);
     ctx.stroke();
-
-    const studSide = Math.max(1.2, size * 0.055);
-    ctx.fillStyle = s.primary;
-    fillSquareCardinal(ctx, relDx, relDy, x, y, size, 0.24, 0.33, studSide);
-    fillSquareCardinal(ctx, relDx, relDy, x, y, size, 0.76, 0.33, studSide);
     return;
   }
 
-  // Mitered corner treasury L-clasps + small diamond rivet accent.
+  // Carved 3-part corner coffer recess + mitered double bronze L-clasps + beveled diamond rivet + inner bezel.
+  ctx.fillStyle = s.recess;
+  fillRectCorner(ctx, relDx, relDy, x, y, size, 0.1, 0.46, 0.1, 0.46);
+  fillRectCorner(ctx, relDx, relDy, x, y, size, 0.3, 0.54, 0.46, 0.54);
+  fillRectCorner(ctx, relDx, relDy, x, y, size, 0.46, 0.54, 0.3, 0.46);
+
   ctx.strokeStyle = s.groove;
   ctx.lineWidth = grooveW;
   ctx.beginPath();
   moveToCorner(ctx, relDx, relDy, x, y, size, 0.1, 0.44);
   lineToCorner(ctx, relDx, relDy, x, y, size, 0.44, 0.44);
   lineToCorner(ctx, relDx, relDy, x, y, size, 0.44, 0.1);
-  moveToCorner(ctx, relDx, relDy, x, y, size, 0.1, 0.24);
-  lineToCorner(ctx, relDx, relDy, x, y, size, 0.24, 0.24);
-  lineToCorner(ctx, relDx, relDy, x, y, size, 0.24, 0.1);
+  moveToCorner(ctx, relDx, relDy, x, y, size, 0.1, 0.22);
+  lineToCorner(ctx, relDx, relDy, x, y, size, 0.22, 0.22);
+  lineToCorner(ctx, relDx, relDy, x, y, size, 0.22, 0.1);
   ctx.stroke();
 
   ctx.strokeStyle = s.primary;
@@ -10654,17 +10854,17 @@ function drawVaultSurroundingInlay(
   lineToCorner(ctx, relDx, relDy, x, y, size, 0.52, 0.32);
   ctx.stroke();
 
+  const rivetHalf = Math.min(Math.max(0.85, size * 0.052), size * 0.056);
+  ctx.fillStyle = s.primary;
+  fillDiamondCorner(ctx, relDx, relDy, x, y, size, 0.32, 0.32, rivetHalf);
+
   ctx.strokeStyle = s.secondary;
   ctx.lineWidth = hairW;
   ctx.beginPath();
-  moveToCorner(ctx, relDx, relDy, x, y, size, 0.1, 0.24);
-  lineToCorner(ctx, relDx, relDy, x, y, size, 0.24, 0.24);
-  lineToCorner(ctx, relDx, relDy, x, y, size, 0.24, 0.1);
+  moveToCorner(ctx, relDx, relDy, x, y, size, 0.1, 0.21);
+  lineToCorner(ctx, relDx, relDy, x, y, size, 0.21, 0.21);
+  lineToCorner(ctx, relDx, relDy, x, y, size, 0.21, 0.1);
   ctx.stroke();
-
-  const rivetHalf = Math.min(Math.max(0.85, size * 0.052), size * 0.058);
-  ctx.fillStyle = s.primary;
-  fillDiamondCorner(ctx, relDx, relDy, x, y, size, 0.33, 0.33, rivetHalf);
 }
 
 function drawAltarSurroundingInlay(
@@ -10681,7 +10881,35 @@ function drawAltarSurroundingInlay(
 ): void {
   const isCardinal = relDx === 0 || relDy === 0;
   if (isCardinal) {
-    // Converging twin ceremonial conduit grooves pointing inward toward (0,0) + center ritual chevron.
+    // Sacrificial trapezoidal funnel basin + converging conduits + ritual chevron + offering diamond + rune ticks.
+    ctx.fillStyle = s.recess;
+    if (typeof ctx.fill === 'function') {
+      ctx.beginPath();
+      moveToCardinal(ctx, relDx, relDy, x, y, size, 0.14, 0.58);
+      lineToCardinal(ctx, relDx, relDy, x, y, size, 0.86, 0.58);
+      lineToCardinal(ctx, relDx, relDy, x, y, size, 0.68, 0.14);
+      lineToCardinal(ctx, relDx, relDy, x, y, size, 0.32, 0.14);
+      let startX: number;
+      let startY: number;
+      if (relDy === -1) {
+        startX = x + 0.14 * size;
+        startY = y + 0.42 * size;
+      } else if (relDy === 1) {
+        startX = x + 0.14 * size;
+        startY = y + 0.58 * size;
+      } else if (relDx === -1) {
+        startX = x + 0.42 * size;
+        startY = y + 0.14 * size;
+      } else {
+        startX = x + 0.58 * size;
+        startY = y + 0.14 * size;
+      }
+      closeSubpathOrLineTo(ctx, startX, startY);
+      ctx.fill();
+    } else {
+      fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.22, 0.78, 0.16, 0.58);
+    }
+
     ctx.strokeStyle = s.groove;
     ctx.lineWidth = grooveW;
     ctx.beginPath();
@@ -10705,18 +10933,44 @@ function drawAltarSurroundingInlay(
     lineToCardinal(ctx, relDx, relDy, x, y, size, 0.58, 0.36);
     ctx.stroke();
 
+    const offeringHalf = Math.min(Math.max(0.8, size * 0.048), size * 0.052);
+    ctx.fillStyle = s.primary;
+    fillDiamondCardinal(ctx, relDx, relDy, x, y, size, 0.5, 0.49, offeringHalf);
+
     ctx.strokeStyle = s.secondary;
     ctx.lineWidth = hairW;
     ctx.beginPath();
     moveToCardinal(ctx, relDx, relDy, x, y, size, 0.1, 0.38);
-    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.23, 0.38);
-    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.77, 0.38);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.22, 0.38);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.78, 0.38);
     lineToCardinal(ctx, relDx, relDy, x, y, size, 0.9, 0.38);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.14, 0.22);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.27, 0.22);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.73, 0.22);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.86, 0.22);
     ctx.stroke();
     return;
   }
 
-  // Diagonal angled ritual chevron brackets pointing inward toward (0,0).
+  // Recessed 45-degree chamfered octagonal corner basin + inward sacrificial chevron + spine + outer ritual bracket.
+  ctx.fillStyle = s.recess;
+  if (typeof ctx.fill === 'function') {
+    ctx.beginPath();
+    moveToCorner(ctx, relDx, relDy, x, y, size, 0.1, 0.1);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.56, 0.1);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.56, 0.18);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.18, 0.56);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.1, 0.56);
+    closeSubpathOrLineTo(
+      ctx,
+      relDx < 0 ? x + 0.9 * size : x + 0.1 * size,
+      relDy < 0 ? y + 0.9 * size : y + 0.1 * size,
+    );
+    ctx.fill();
+  } else {
+    fillRectCorner(ctx, relDx, relDy, x, y, size, 0.1, 0.42, 0.1, 0.42);
+  }
+
   ctx.strokeStyle = s.groove;
   ctx.lineWidth = grooveW;
   ctx.beginPath();
@@ -10761,37 +11015,66 @@ function drawSanctuarySurroundingInlay(
 ): void {
   const isCardinal = relDx === 0 || relDy === 0;
   if (isCardinal) {
-    // Twin parallel calm jade inset rails + soft stone recess + serene center dot.
+    // Cruciform hearth-pavilion apron (strictly clearing 1F mossBorder [0.084..0.108]) + twin rails + hearth-diamond.
+    ctx.fillStyle = s.recess;
+    fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.112, 0.888, 0.22, 0.45);
+    fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.36, 0.64, 0.1, 0.22);
+
     ctx.strokeStyle = s.groove;
     ctx.lineWidth = grooveW;
     ctx.beginPath();
-    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.09, 0.44);
-    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.91, 0.44);
-    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.09, 0.25);
-    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.91, 0.25);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.112, 0.44);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.888, 0.44);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.112, 0.25);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.888, 0.25);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.4, 0.15);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.6, 0.15);
     ctx.stroke();
 
     ctx.strokeStyle = s.primary;
     ctx.lineWidth = accentW;
     ctx.beginPath();
-    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.09, 0.42);
-    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.91, 0.42);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.112, 0.42);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.888, 0.42);
     ctx.stroke();
+
+    const hearthHalf = Math.min(Math.max(0.8, size * 0.048), size * 0.052);
+    ctx.fillStyle = s.primary;
+    fillDiamondCardinal(ctx, relDx, relDy, x, y, size, 0.5, 0.33, hearthHalf);
 
     ctx.strokeStyle = s.secondary;
     ctx.lineWidth = hairW;
     ctx.beginPath();
-    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.09, 0.24);
-    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.91, 0.24);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.112, 0.24);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.888, 0.24);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.4, 0.14);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.6, 0.14);
     ctx.stroke();
-
-    const dotSide = Math.max(1.1, size * 0.044);
-    ctx.fillStyle = s.primary;
-    fillSquareCardinal(ctx, relDx, relDy, x, y, size, 0.5, 0.33, dotSide);
     return;
   }
 
-  // Gentle curved sanctuary boundary arc segments forming a quiet protective ring.
+  // Curved pavilion stone sector underpinning full r=0.42 healing arc tips + dual concentric arcs + lotus diamond.
+  ctx.fillStyle = s.recess;
+  if (typeof ctx.fill === 'function') {
+    ctx.beginPath();
+    moveToCorner(ctx, relDx, relDy, x, y, size, 0.44, 0.082);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.4, 0.26);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.26, 0.4);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.082, 0.44);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.082, 0.22);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.22, 0.082);
+    closeSubpathOrLineTo(
+      ctx,
+      relDx < 0 ? x + 0.56 * size : x + 0.44 * size,
+      relDy < 0 ? y + 0.918 * size : y + 0.082 * size,
+    );
+    ctx.fill();
+  } else {
+    fillRectCorner(ctx, relDx, relDy, x, y, size, 0.082, 0.44, 0.082, 0.24);
+    fillRectCorner(ctx, relDx, relDy, x, y, size, 0.082, 0.24, 0.24, 0.44);
+    fillRectCorner(ctx, relDx, relDy, x, y, size, 0.24, 0.36, 0.24, 0.36);
+  }
+
   ctx.strokeStyle = s.groove;
   ctx.lineWidth = grooveW;
   ctx.beginPath();
@@ -10804,6 +11087,10 @@ function drawSanctuarySurroundingInlay(
   ctx.beginPath();
   traceSanctuaryCornerArc(ctx, relDx, relDy, x, y, size, size * 0.42, 0.24);
   ctx.stroke();
+
+  const lotusHalf = Math.min(Math.max(0.72, size * 0.044), size * 0.046);
+  ctx.fillStyle = s.primary;
+  fillDiamondCorner(ctx, relDx, relDy, x, y, size, 0.48, 0.48, lotusHalf);
 
   ctx.strokeStyle = s.secondary;
   ctx.lineWidth = hairW;
@@ -10826,7 +11113,12 @@ function drawRelicSurroundingInlay(
 ): void {
   const isCardinal = relDx === 0 || relDy === 0;
   if (isCardinal) {
-    // Relic-shrine incense-court triple stepped stone bars + subtle inner mineral hairline.
+    // 3-tier narrowing stepped offering dais + triple stepped primary bars + inner rule + inner offering diamond.
+    ctx.fillStyle = s.recess;
+    fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.1, 0.9, 0.37, 0.53);
+    fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.18, 0.82, 0.24, 0.37);
+    fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.28, 0.72, 0.076, 0.24);
+
     ctx.strokeStyle = s.groove;
     ctx.lineWidth = grooveW;
     ctx.beginPath();
@@ -10854,13 +11146,26 @@ function drawRelicSurroundingInlay(
     ctx.strokeStyle = s.secondary;
     ctx.lineWidth = hairW;
     ctx.beginPath();
-    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.22, 0.275);
-    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.78, 0.275);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.22, 0.276);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.78, 0.276);
     ctx.stroke();
+
+    const offeringHalf = Math.min(Math.max(0.64, size * 0.04), size * 0.042);
+    ctx.fillStyle = s.secondary;
+    fillDiamondCardinal(ctx, relDx, relDy, x, y, size, 0.5, 0.12, offeringHalf);
     return;
   }
 
-  // Notched corner stone tablets + twin court connector stubs + inner inscribed rule.
+  // Recessed notched corner shrine tablet fill + notched outline + seam stubs + inner rule + centered relic bead.
+  ctx.fillStyle = s.recess;
+  if (typeof ctx.fill === 'function') {
+    ctx.beginPath();
+    traceNotchedRelicTabletCorner(ctx, relDx, relDy, x, y, size, 0.14, 0.56, 0.07);
+    ctx.fill();
+  } else {
+    fillRectCorner(ctx, relDx, relDy, x, y, size, 0.16, 0.54, 0.16, 0.54);
+  }
+
   ctx.strokeStyle = s.groove;
   ctx.lineWidth = grooveW;
   ctx.beginPath();
@@ -10888,6 +11193,10 @@ function drawRelicSurroundingInlay(
   const closeY = relDy < 0 ? y + 0.73 * size : y + 0.27 * size;
   closeSubpathOrLineTo(ctx, closeX, closeY);
   ctx.stroke();
+
+  const beadSide = Math.min(Math.max(0.84, size * 0.052), size * 0.054);
+  ctx.fillStyle = s.secondary;
+  fillSquareCorner(ctx, relDx, relDy, x, y, size, 0.34, 0.34, beadSide);
 }
 
 function drawEliteSurroundingInlay(
@@ -10905,7 +11214,11 @@ function drawEliteSurroundingInlay(
 ): void {
   const isCardinal = relDx === 0 || relDy === 0;
   if (isCardinal) {
-    // Stark duel-arena heavy chamfered outer bevel rail + dual challenge tally notches.
+    // Heavy battle-prow boundary apron + chamfered outer bevel rail + dual tallies + flanking rails & spear-chevron.
+    ctx.fillStyle = s.recess;
+    fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.09, 0.91, 0.22, 0.46);
+    fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.24, 0.76, 0.46, 0.54);
+
     ctx.strokeStyle = s.groove;
     ctx.lineWidth = heavyW;
     ctx.beginPath();
@@ -10947,11 +11260,32 @@ function drawEliteSurroundingInlay(
     lineToCardinal(ctx, relDx, relDy, x, y, size, 0.33, 0.26);
     moveToCardinal(ctx, relDx, relDy, x, y, size, 0.67, 0.26);
     lineToCardinal(ctx, relDx, relDy, x, y, size, 0.88, 0.26);
+    moveToCardinal(ctx, relDx, relDy, x, y, size, 0.46, 0.36);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.5, 0.26);
+    lineToCardinal(ctx, relDx, relDy, x, y, size, 0.54, 0.36);
     ctx.stroke();
     return;
   }
 
-  // Sharp 45-degree chamfered octagonal corner guard rails.
+  // Recessed 45-degree chamfered bastion armor plate + heavy corner guard rail + double secondary battle fangs.
+  ctx.fillStyle = s.recess;
+  if (typeof ctx.fill === 'function') {
+    ctx.beginPath();
+    moveToCorner(ctx, relDx, relDy, x, y, size, 0.09, 0.09);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.47, 0.09);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.47, 0.22);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.22, 0.47);
+    lineToCorner(ctx, relDx, relDy, x, y, size, 0.09, 0.47);
+    closeSubpathOrLineTo(
+      ctx,
+      relDx < 0 ? x + 0.91 * size : x + 0.09 * size,
+      relDy < 0 ? y + 0.91 * size : y + 0.09 * size,
+    );
+    ctx.fill();
+  } else {
+    fillRectCorner(ctx, relDx, relDy, x, y, size, 0.09, 0.36, 0.09, 0.36);
+  }
+
   ctx.strokeStyle = s.groove;
   ctx.lineWidth = heavyW;
   ctx.beginPath();
@@ -10994,9 +11328,10 @@ function drawBossSurroundingInlay(
 ): void {
   const isCardinal = relDx === 0 || relDy === 0;
   if (isCardinal) {
-    // Grand sovereign sanctum recessed channel + dual parallel imperial runners + center crest ticks.
+    // Sovereign imperial throne-channel (preserved ops[0]) + inner royal step + runners + crest ticks + crown-guards.
     ctx.fillStyle = s.recess;
     fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.1, 0.9, 0.24, 0.46);
+    fillBandCardinal(ctx, relDx, relDy, x, y, size, 0.24, 0.76, 0.11, 0.19);
 
     ctx.strokeStyle = s.groove;
     ctx.lineWidth = heavyW;
@@ -11026,12 +11361,20 @@ function drawBossSurroundingInlay(
     ctx.stroke();
 
     const crestStud = Math.max(1.2, size * 0.052);
+    const guardHalf = Math.min(Math.max(0.76, size * 0.046), size * 0.048);
     ctx.fillStyle = s.secondary;
     fillSquareCardinal(ctx, relDx, relDy, x, y, size, 0.5, 0.35, crestStud);
+    fillDiamondCardinal(ctx, relDx, relDy, x, y, size, 0.25, 0.35, guardHalf);
+    fillDiamondCardinal(ctx, relDx, relDy, x, y, size, 0.75, 0.35, guardHalf);
     return;
   }
 
-  // Double-stepped outer/inner royal corner miters + corner crest stud.
+  // 3 disjoint stepped royal corner plinth rects + double-stepped outer/inner royal miters + corner crest stud.
+  ctx.fillStyle = s.recess;
+  fillRectCorner(ctx, relDx, relDy, x, y, size, 0.09, 0.49, 0.09, 0.49);
+  fillRectCorner(ctx, relDx, relDy, x, y, size, 0.36, 0.57, 0.49, 0.57);
+  fillRectCorner(ctx, relDx, relDy, x, y, size, 0.49, 0.57, 0.36, 0.49);
+
   ctx.strokeStyle = s.groove;
   ctx.lineWidth = heavyW;
   ctx.beginPath();
