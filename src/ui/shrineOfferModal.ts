@@ -1252,6 +1252,9 @@ export function mountShrineOfferModal(
     }
   };
 
+  skipBtn.addEventListener('click', onSkipClick);
+  container.appendChild(backdrop);
+
   let attachedWindow: Window | null = null;
   {
     const win = getWindowSafe();
@@ -1266,9 +1269,6 @@ export function mountShrineOfferModal(
       }
     }
   }
-
-  skipBtn.addEventListener('click', onSkipClick);
-  container.appendChild(backdrop);
 
   function isSafeShrineRecord(val: unknown): val is Record<string, unknown> {
     if (val == null || typeof val !== 'object') {

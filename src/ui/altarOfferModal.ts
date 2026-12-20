@@ -1414,14 +1414,19 @@ export function mountAltarOfferModal(
     }
   };
 
+  leaveBtn.addEventListener('click', onLeaveClick);
+  container.appendChild(backdrop);
+
   const hasWindowListeners =
     typeof window !== 'undefined' && typeof window.addEventListener === 'function';
   if (hasWindowListeners) {
-    window.addEventListener('keydown', onWindowKeyDown, true);
+    try {
+      window.addEventListener('keydown', onWindowKeyDown, true);
+    } catch (err) {
+      try { backdrop.remove(); } catch { /* ignore */ }
+      throw err;
+    }
   }
-
-  leaveBtn.addEventListener('click', onLeaveClick);
-  container.appendChild(backdrop);
 
   function bindOptionClick(
     btn: HTMLButtonElement,

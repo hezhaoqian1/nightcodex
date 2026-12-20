@@ -1507,6 +1507,7 @@ export function mountCodexModal(
   }
   let prewarmRafId: number | null = null;
   let prewarmJob: PrewarmJob | null = null;
+  let prewarmSourceCodex: CodexView | null = null;
   const skippedSpeciesIds = persistSkipState ? loadSkippedSpecies() : new Set<string>();
 
   function releaseCanvases(canvases: readonly HTMLCanvasElement[]): void {
@@ -4984,16 +4985,25 @@ export function mountCodexModal(
   guideLocateBtn.addEventListener('click', onGuideLocateClick);
   guideMissingBtn.addEventListener('click', onGuideMissingClick);
   detailPane.addEventListener('scroll', queueDetailScrollCue, { passive: true });
-  if (
-    typeof window !== 'undefined' &&
-    window !== null &&
-    typeof window.addEventListener === 'function'
-  ) {
-    window.addEventListener('resize', onWindowResize);
-    window.addEventListener('keydown', onWindowKeyDown, true);
-  }
-
   container.appendChild(backdrop);
+  let attachedWinResize = false;
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window !== null &&
+      typeof window.addEventListener === 'function'
+    ) {
+      window.addEventListener('resize', onWindowResize);
+      attachedWinResize = true;
+      window.addEventListener('keydown', onWindowKeyDown, true);
+    }
+  } catch (err) {
+    if (attachedWinResize) {
+      try { window.removeEventListener('resize', onWindowResize); } catch { /* ignore */ }
+    }
+    try { backdrop.remove(); } catch { /* ignore */ }
+    throw err;
+  }
 
   // =========================================================================
   // Controller API
@@ -5093,6 +5103,7 @@ export function mountCodexModal(
     const dirtyJob = prewarmJob !== null && prewarmJob.cursor > 0;
     prewarmRafId = null;
     prewarmJob = null;
+    prewarmSourceCodex = null;
     if (dirtyJob) {
       // Prewarm slices already detached cached buttons into an offscreen fragment
       // or zeroed changed species canvases; invalidate warm signature so next open()
@@ -5215,6 +5226,7 @@ export function mountCodexModal(
       renderDetailPanel(job.selectedEntry, true);
       lastCodexSignature = job.signature;
       prewarmJob = null;
+      prewarmSourceCodex = null;
     } catch {
       rollbackPrewarmOnError();
     }
@@ -5319,6 +5331,7 @@ export function mountCodexModal(
         stagedCards: [],
         cursor: 0,
       };
+      prewarmSourceCodex = codex;
       schedulePrewarmSlice();
     } catch {
       rollbackPrewarmOnError();
@@ -5545,6 +5558,11 @@ export function mountCodexModal(
       return;
     }
     if (!openState) {
+      // R69-B9G ([R161-10]): Same CodexView reference already queued for active prewarm
+      // short-circuits in O(1) without re-normalizing all entries every frame.
+      if (prewarmJob !== null && codex === prewarmSourceCodex) {
+        return;
+      }
       if (readPropStrict(codex, 'entries') === SAFE_PROP_THREW) {
         cancelPrewarm();
         cancelPortraitBatchRaf(true);
