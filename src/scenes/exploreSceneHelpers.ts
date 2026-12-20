@@ -5029,21 +5029,39 @@ export function collectFloorPrewarmCreatureSpecs(
     const raw = safeReadProp(obj, key);
     return typeof raw === 'string' ? raw : '';
   };
+  const safeBoundedArrayLength = (value: unknown, maxLen: number): number => {
+    try {
+      if (!Array.isArray(value)) {
+        return -1;
+      }
+      const rawLen = value.length;
+      if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+        return 0;
+      }
+      return rawLen > maxLen ? maxLen : Math.floor(rawLen);
+    } catch {
+      return -1;
+    }
+  };
 
   const addBossPhasePrewarm = (bossSpec: PrewarmBossPhaseSpec | undefined): void => {
     if (bossSpec === undefined) {
       return;
     }
-    if (Array.isArray(bossSpec.summonSpeciesIds)) {
-      for (const summonSpeciesId of bossSpec.summonSpeciesIds) {
-        if (typeof summonSpeciesId === 'string') {
-          addSpeciesSpec(summonSpeciesId, 'left', false);
-        }
+    const summonLen = safeBoundedArrayLength(bossSpec.summonSpeciesIds, 16);
+    for (let i = 0; i < summonLen; i += 1) {
+      const summonSpeciesId = bossSpec.summonSpeciesIds[i];
+      if (typeof summonSpeciesId === 'string') {
+        addSpeciesSpec(summonSpeciesId, 'left', false);
       }
     }
-    if (Array.isArray(bossSpec.shiftElements) && Array.isArray(bossSpec.leadSpeciesIds)) {
-      for (const shiftElement of bossSpec.shiftElements) {
-        for (const leadSpeciesId of bossSpec.leadSpeciesIds) {
+    const shiftLen = safeBoundedArrayLength(bossSpec.shiftElements, 16);
+    const leadLen = safeBoundedArrayLength(bossSpec.leadSpeciesIds, 16);
+    if (shiftLen > 0 && leadLen > 0) {
+      for (let i = 0; i < shiftLen; i += 1) {
+        const shiftElement = bossSpec.shiftElements[i];
+        for (let j = 0; j < leadLen; j += 1) {
+          const leadSpeciesId = bossSpec.leadSpeciesIds[j];
           if (typeof leadSpeciesId === 'string') {
             addSpeciesSpec(leadSpeciesId, 'left', true, shiftElement);
           }
@@ -5062,32 +5080,31 @@ export function collectFloorPrewarmCreatureSpecs(
     const effectiveFloor = resolvePrewarmEffectiveEncounterFloor(floor, content);
 
     // Priority 1: Live party members
-    if (Array.isArray(runState.party?.members)) {
-      for (const member of runState.party.members) {
-        const memberSpecies = safeReadString(member, 'speciesId');
-        if (memberSpecies.length === 0) {
+    const partyObj = safeReadProp(runState, 'party');
+    const partyMembers = safeReadProp(partyObj, 'members');
+    const partyMembersLen = safeBoundedArrayLength(partyMembers, 16);
+    for (let idx = 0; idx < partyMembersLen; idx += 1) {
+      let member: unknown;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(partyMembers, idx)) {
           continue;
         }
-        addSpeciesSpec(memberSpecies, 'right', false);
+        member = (partyMembers as readonly unknown[])[idx];
+      } catch {
+        continue;
       }
+      const memberSpecies = safeReadString(member, 'speciesId');
+      if (memberSpecies.length === 0) {
+        continue;
+      }
+      addSpeciesSpec(memberSpecies, 'right', false);
     }
 
     // Priority 2: Currently active battle enemies (mid-battle load/restore) + active boss summons
     const battle = safeReadProp(runState, 'battle');
     const battleEnemies = safeReadProp(battle, 'enemies');
-    let battleEnemiesLen = 0;
-    if (Array.isArray(battleEnemies)) {
-      try {
-        const rawLen = battleEnemies.length;
-        battleEnemiesLen =
-          typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
-            ? Math.min(16, Math.floor(rawLen))
-            : 0;
-      } catch {
-        battleEnemiesLen = 0;
-      }
-    }
-    if (battle != null && Array.isArray(battleEnemies)) {
+    const battleEnemiesLen = safeBoundedArrayLength(battleEnemies, 16);
+    if (battle != null && battleEnemiesLen >= 0) {
       const battleIsBoss = safeReadProp(battle, 'isBoss') === true;
       const bossState = safeReadProp(battle, 'bossState');
       const rawBossUid = safeReadProp(bossState, 'bossUid');
@@ -5100,7 +5117,7 @@ export function collectFloorPrewarmCreatureSpecs(
           if (!Object.prototype.hasOwnProperty.call(battleEnemies, idx)) {
             continue;
           }
-          enemy = battleEnemies[idx];
+          enemy = (battleEnemies as readonly unknown[])[idx];
         } catch {
           continue;
         }

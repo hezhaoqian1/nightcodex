@@ -701,10 +701,12 @@ function installTestEnv(search = '?new=1&seed=15501'): InstalledEnv {
 interface ExploreSceneR155Access {
   runState: RunState | null;
   stageDirty: boolean;
+  usingDirectGameCanvas: boolean;
   pendingGpuWarmupStage: number;
   deferredWarmupPauseFrames: number;
   pendingFloorPrewarmSpecs: CreatureRenderSpec[];
   pendingFloorPrewarmIndex: number;
+  pendingBossPhasePrewarmCount: number;
   pendingBattleBackdropPrebake: boolean;
   battleTurnCadenceRemainingSec: number;
   battleOutroRemainingSec: number;
@@ -730,8 +732,10 @@ interface ExploreSceneR155Access {
     prevBattleView: BattleView | null,
     glideCarryoverSec?: number,
   ): void;
+  buildBattleCombatantPrewarmSig(state: RunState): string;
   flushPendingPrewarmForBattle(state: RunState): void;
   enqueueUpcomingBossPhasePrewarmSpecs(state: RunState): void;
+  handleDirectCanvasContextRestored(): void;
   runGpuWarmupStage(stage: number): boolean;
   dispose(): void;
 }
@@ -1409,5 +1413,287 @@ describe('[QA-Perf-F5WardenBrazierP2-54ms] 4. Fail-closed safety on malformed/Pr
     } finally {
       scene.dispose();
     }
+  });
+});
+
+// =============================================================================
+// 5. [Audit 5c400ba1 R1 -> R2] P1-1, P1-2, P2-1 + Coalesced P2+P3 Metrics
+// =============================================================================
+
+describe('[Audit 5c400ba1 R2] P1-1 pause-frame honoring, P1-2 revoked/sparse arrays, P2-1 lifecycle resets & coalesced metrics', () => {
+  it('[P1-1] respects deferredWarmupPauseFrames=1 & 2 when battleEntrance is inactive and hasActiveVfx===false (post-skipBattleEntrance) with zero double-decrement or premature drain', () => {
+    for (const initialPause of [1, 2] as const) {
+      const { scene, access } = bootScene();
+      try {
+        const bossRun = buildSyntheticBossRun('f5_warden_brazier');
+        access.pendingGpuWarmupStage = 0;
+        access.pendingFloorPrewarmSpecs = [];
+        access.pendingFloorPrewarmIndex = 0;
+        access.prewarmedStageCreatureKeys.clear();
+        access.railSpriteCache.clear();
+        access.battleEntrance.reset();
+        access.vfx.clear(true);
+        access.pendingBattleBackdropPrebake = false;
+        access.battleTurnCadenceRemainingSec = 0;
+        access.battleOutroRemainingSec = 0;
+
+        access.runState = bossRun;
+        access.refreshViewModel();
+        access.flushPendingPrewarmForBattle(bossRun);
+        const queuedBefore = access.pendingFloorPrewarmSpecs.length;
+        expect(queuedBefore).toBeGreaterThan(0);
+        expect(access.pendingBossPhasePrewarmCount).toBeGreaterThan(0);
+
+        access.deferredWarmupPauseFrames = initialPause;
+        prewarmSpyState.calls.length = 0;
+
+        // Every armed pause frame must decrement strictly by 1 and drain 0 specs!
+        for (let stepIdx = 0; stepIdx < initialPause; stepIdx += 1) {
+          access.stageDirty = false;
+          access.update(3000 + stepIdx * 16.67, 16.67);
+          expect(
+            prewarmSpyState.calls.length,
+            `pause=${initialPause} tick ${stepIdx + 1}: must NOT drain boss phase specs on paused cooldown frame`,
+          ).toBe(0);
+          expect(
+            access.pendingFloorPrewarmIndex,
+            `pause=${initialPause} tick ${stepIdx + 1}: queue index must stay 0 while paused`,
+          ).toBe(0);
+          expect(
+            access.deferredWarmupPauseFrames,
+            `pause=${initialPause} tick ${stepIdx + 1}: must decrement strictly by 1 (no double-decrement)`,
+          ).toBe(initialPause - stepIdx - 1);
+        }
+
+        // Next non-redraw idle tick after pause frames reach 0 drains strictly 1 boss phase spec cleanly
+        // (advance up to 2 ticks in case the 24Hz idle animation accumulator fired redrawStage on tick 3)
+        for (let post = 0; post < 2 && access.pendingFloorPrewarmIndex === 0; post += 1) {
+          access.stageDirty = false;
+          access.update(3100 + post * 16.67, 16.67);
+        }
+        expect(
+          access.pendingFloorPrewarmIndex,
+          `pause=${initialPause}: post-pause tick should drain strictly 1 boss phase spec`,
+        ).toBe(1);
+      } finally {
+        scene.dispose();
+      }
+    }
+  });
+
+  it('[P1-2] survives revoked enemies & party.members Proxies and completes <20ms on 20_000_000-element sparse arrays across all 4 prewarm functions', () => {
+    const { scene, access } = bootScene();
+    try {
+      const validRun = buildSyntheticBossRun('f5_warden_brazier');
+
+      // (a) Revoked enemies Proxy + revoked party.members Proxy
+      const revEnemies = Proxy.revocable([], {});
+      revEnemies.revoke();
+      const revMembers = Proxy.revocable([], {});
+      revMembers.revoke();
+      const revokedArraysRun = {
+        ...validRun,
+        party: { ...validRun.party, members: revMembers.proxy },
+        battle: { ...validRun.battle!, enemies: revEnemies.proxy },
+      } as unknown as RunState;
+
+      expect(() =>
+        collectFloorPrewarmCreatureSpecs(revokedArraysRun, null, CONTENT_PACK),
+      ).not.toThrow();
+      expect(() => access.buildBattleCombatantPrewarmSig(revokedArraysRun)).not.toThrow();
+      expect(() => access.flushPendingPrewarmForBattle(revokedArraysRun)).not.toThrow();
+      expect(() => access.enqueueUpcomingBossPhasePrewarmSpecs(revokedArraysRun)).not.toThrow();
+
+      // (b) Hostile Proxy element inside party.members + 20_000_000-length sparse arrays (must stay < 20ms!)
+      const hugeSparseMembers = new Array(20_000_000);
+      hugeSparseMembers[0] = validRun.party.members[0];
+      hugeSparseMembers[1] = new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('hostile party member proxy');
+          },
+        },
+      );
+      const hugeSparseEnemies = new Array(20_000_000);
+      hugeSparseEnemies[0] = validRun.battle!.enemies[0];
+      const sparseRun = {
+        ...validRun,
+        party: { ...validRun.party, members: hugeSparseMembers },
+        battle: { ...validRun.battle!, enemies: hugeSparseEnemies },
+      } as unknown as RunState;
+
+      // Pre-warm surfaces/stage metrics once before timing the 20M sparse array scan itself
+      // so cold first-time JIT/battle-surface setup doesn't confound O(1) bounded-loop timing.
+      access.flushPendingPrewarmForBattle(validRun);
+
+      const t0 = performance.now();
+      let specs: CreatureRenderSpec[] = [];
+      expect(() => {
+        specs = collectFloorPrewarmCreatureSpecs(sparseRun, null, CONTENT_PACK);
+      }).not.toThrow();
+      expect(() => access.buildBattleCombatantPrewarmSig(sparseRun)).not.toThrow();
+      expect(() => access.flushPendingPrewarmForBattle(sparseRun)).not.toThrow();
+      expect(() => access.enqueueUpcomingBossPhasePrewarmSpecs(sparseRun)).not.toThrow();
+      const elapsedMs = performance.now() - t0;
+
+      expect(
+        elapsedMs,
+        `20M sparse party.members/battle.enemies prewarm must complete in < 20ms (took ${elapsedMs.toFixed(2)}ms)`,
+      ).toBeLessThan(20);
+      expect(specs.some((s) => s.speciesId === 'ember_candle' && s.facing === 'left')).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-1] resets pendingBossPhasePrewarmCount cleanly on non-terminal battle->explore exit, empty-upcoming re-enqueue, and direct canvas contextrestored', () => {
+    const { scene, access } = bootScene();
+    try {
+      const bossRun = buildSyntheticBossRun('f5_warden_brazier');
+
+      // (a) Non-terminal battle -> explore exit clears pendingBossPhasePrewarmCount
+      access.prewarmedStageCreatureKeys.clear();
+      access.railSpriteCache.clear();
+      access.runState = bossRun;
+      access.refreshViewModel();
+      access.flushPendingPrewarmForBattle(bossRun);
+      expect(access.pendingBossPhasePrewarmCount).toBeGreaterThan(0);
+
+      const exploreExitRun: RunState = {
+        ...bossRun,
+        phase: 'explore',
+        battle: null,
+        lastEvents: [{ type: 'fled', succeeded: true, hostilityDelta: 0 }],
+      };
+      access.runState = exploreExitRun;
+      access.updatePresentationState({ type: 'flee' }, bossRun, exploreExitRun, null);
+      expect(
+        access.pendingBossPhasePrewarmCount,
+        'battle -> explore exit must reset pendingBossPhasePrewarmCount to 0',
+      ).toBe(0);
+
+      // (b) enqueueUpcomingBossPhasePrewarmSpecs early return (upcoming.length === 0) clears stale count
+      access.runState = bossRun;
+      access.refreshViewModel();
+      access.flushPendingPrewarmForBattle(bossRun);
+      // Mark all boss specs warm on stageCtx & railSpriteCache, then seed a stale positive count
+      const bossOnlyState: RunState = {
+        ...bossRun,
+        party: { ...bossRun.party, members: [] },
+        dungeon: { ...bossRun.dungeon, encounters: [], eliteTrials: [] },
+      };
+      for (const spec of collectFloorPrewarmCreatureSpecs(bossOnlyState, null, CONTENT_PACK)) {
+        access.prewarmedStageCreatureKeys.add(
+          `${spec.speciesId}|${spec.clan}|${spec.element}|${spec.isBoss ? 1 : 0}`,
+        );
+        const railFacing = spec.facing === 'right' ? 'right' : 'left';
+        access.railSpriteCache.set(
+          `${spec.speciesId}|${spec.clan}|${spec.element}|${railFacing}`,
+          new FakeElement('canvas') as unknown as HTMLCanvasElement,
+        );
+      }
+      access.pendingBossPhasePrewarmCount = 3;
+      access.enqueueUpcomingBossPhasePrewarmSpecs(bossRun);
+      expect(
+        access.pendingBossPhasePrewarmCount,
+        'enqueueUpcomingBossPhasePrewarmSpecs with 0 upcoming specs must reset pendingBossPhasePrewarmCount to 0',
+      ).toBe(0);
+
+      // (c) handleDirectCanvasContextRestored clears pendingFloorPrewarmSpecs, index, and pendingBossPhasePrewarmCount
+      access.usingDirectGameCanvas = true;
+      access.pendingFloorPrewarmSpecs = [
+        {
+          speciesId: 'ember_candle',
+          clan: 'ember',
+          element: 'fire',
+          facing: 'left',
+          isBoss: false,
+        },
+      ];
+      access.pendingFloorPrewarmIndex = 0;
+      access.pendingBossPhasePrewarmCount = 1;
+      access.handleDirectCanvasContextRestored();
+      expect(access.pendingFloorPrewarmSpecs).toHaveLength(0);
+      expect(access.pendingFloorPrewarmIndex).toBe(0);
+      expect(access.pendingBossPhasePrewarmCount).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Bonus] prewarmBossStageMetrics covers coalesced P2+P3 phase plaques & cleanse detail tags within <= 200 measureText calls', () => {
+    const skiaFill = new Set<string>();
+    const skiaStroke = new Set<string>();
+    for (let s = 0; s < BOSS_STAGE_PREWARM_SLICE_COUNT; s += 1) {
+      const warmRec = createInstrumentedCanvas(skiaFill, skiaStroke);
+      prewarmBossStageGraphics(warmRec.ctx, VIEWPORT.width, VIEWPORT.height, s);
+    }
+
+    const stageRec = createInstrumentedCanvas(skiaFill, skiaStroke);
+    prewarmBossStageMetrics(stageRec.ctx);
+    expect(stageRec.measureCalls).toBeLessThanOrEqual(200);
+
+    stageRec.resetFrameTelemetry();
+    stageRec.beginColdGlyphTracking();
+
+    const dir = new BossStageDirector({ reducedMotion: false });
+    // Coalesced P1->P2->P3 for f5_warden_brazier
+    dir.reset();
+    dir.beginStep();
+    dir.triggerPhaseChange({
+      fromPhase: 1,
+      toPhase: 2,
+      phaseTitle: '赤炉焚渊',
+      detailTag: '护盾 +40 · 速度 +7 · 净异留虚弱',
+      bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      seed: 1,
+    });
+    dir.triggerPhaseChange({
+      fromPhase: 2,
+      toPhase: 3,
+      phaseTitle: '终夜融炉',
+      detailTag: '护盾 +36 · 速度 +2 · 净异留虚弱',
+      bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      seed: 2,
+    });
+    dir.update(120);
+    dir.drawOverlay(stageRec.ctx, VIEWPORT.width, VIEWPORT.height);
+
+    // Coalesced P1->P2->P3 for f5_abyss_fume
+    dir.reset();
+    dir.beginStep();
+    dir.triggerPhaseChange({
+      fromPhase: 1,
+      toPhase: 2,
+      phaseTitle: '浊潮返噬',
+      detailTag: '护盾 +40 · 速度 +2 · 净异留虚弱',
+      bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      seed: 3,
+    });
+    dir.triggerPhaseChange({
+      fromPhase: 2,
+      toPhase: 3,
+      phaseTitle: '终夜归瘴',
+      detailTag: '护盾 +24 · 速度 +2 · 净异留虚弱',
+      bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      seed: 4,
+    });
+    dir.update(120);
+    dir.drawOverlay(stageRec.ctx, VIEWPORT.width, VIEWPORT.height);
+
+    expect(stageRec.coldGlyphMisses).toEqual([]);
+    expect(
+      stageRec.measureHistory,
+      `0 cold measureText misses on coalesced F5 P2+P3 banners (got ${stageRec.measureHistory.map((m) => m.text).join(' | ')})`,
+    ).toEqual([]);
   });
 });

@@ -4820,6 +4820,9 @@ export class ExploreScene extends Phaser.Scene {
       }
     });
     this.prewarmedStageCreatureCtx = null;
+    this.pendingFloorPrewarmSpecs = [];
+    this.pendingFloorPrewarmIndex = 0;
+    this.pendingBossPhasePrewarmCount = 0;
     if (this.railSpriteCache != null) {
       safeRun(() => {
         try {
@@ -6835,21 +6838,51 @@ export class ExploreScene extends Phaser.Scene {
     return processed;
   }
 
+  private safeBoundedPrewarmArrayLength(value: unknown, maxLen: number): number {
+    try {
+      if (!Array.isArray(value)) {
+        return -1;
+      }
+      const rawLen = value.length;
+      if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+        return 0;
+      }
+      return rawLen > maxLen ? maxLen : Math.floor(rawLen);
+    } catch {
+      return -1;
+    }
+  }
+
   private buildBattleCombatantPrewarmSig(state: RunState): string {
-    const battle = state?.battle;
-    if (battle == null || !Array.isArray(battle.enemies)) {
+    let battle: RunState['battle'] | undefined;
+    let rawEnemies: unknown;
+    try {
+      battle = state?.battle;
+      rawEnemies = battle?.enemies;
+    } catch {
+      return '';
+    }
+    const enemiesLen = this.safeBoundedPrewarmArrayLength(rawEnemies, 16);
+    if (battle == null || enemiesLen < 0) {
       return '';
     }
     let sig = '';
-    if (Array.isArray(state.party?.members)) {
-      const members = state.party.members;
-      for (let i = 0; i < members.length; i += 1) {
+    let rawMembers: unknown;
+    try {
+      rawMembers = state.party?.members;
+    } catch {
+      rawMembers = null;
+    }
+    const membersLen = this.safeBoundedPrewarmArrayLength(rawMembers, 16);
+    if (membersLen > 0) {
+      const members = rawMembers as readonly unknown[];
+      for (let i = 0; i < membersLen; i += 1) {
         try {
           if (!Object.prototype.hasOwnProperty.call(members, i)) {
             sig += ',';
             continue;
           }
-          const member = members[i];
+          const member = members[i] as { readonly speciesId?: unknown } | null | undefined;
           if (member != null && typeof member.speciesId === 'string') {
             sig += member.speciesId;
           }
@@ -6869,14 +6902,23 @@ export class ExploreScene extends Phaser.Scene {
     } catch {
       bossUid = null;
     }
-    const enemies = battle.enemies;
-    for (let i = 0; i < enemies.length; i += 1) {
+    let battleIsBoss = false;
+    try {
+      battleIsBoss = state.battle != null && state.battle.isBoss === true;
+    } catch {
+      battleIsBoss = false;
+    }
+    const enemies = rawEnemies as readonly unknown[];
+    for (let i = 0; i < enemiesLen; i += 1) {
       try {
         if (!Object.prototype.hasOwnProperty.call(enemies, i)) {
           sig += ',';
           continue;
         }
-        const enemy = enemies[i];
+        const enemy = enemies[i] as
+          | { readonly speciesId?: unknown; readonly element?: unknown; readonly uid?: unknown; readonly isBoss?: unknown }
+          | null
+          | undefined;
         if (enemy != null) {
           const sp = typeof enemy.speciesId === 'string' ? enemy.speciesId : '';
           const el =
@@ -6884,8 +6926,8 @@ export class ExploreScene extends Phaser.Scene {
               ? enemy.element
               : '';
           const isBoss =
-            Boolean((enemy as { isBoss?: unknown }).isBoss) ||
-            (battle.isBoss === true && (bossUid !== null ? enemy.uid === bossUid : i === 0));
+            Boolean(enemy.isBoss) ||
+            (battleIsBoss && (bossUid !== null ? enemy.uid === bossUid : i === 0));
           sig += `${sp}@${el}:${isBoss ? 1 : 0}`;
         }
       } catch {
@@ -6912,12 +6954,27 @@ export class ExploreScene extends Phaser.Scene {
       this.ensureBattleSurfacePrewarm();
     }
     this.battleSurfacePrewarmAttempted = true;
-    if (state?.battle == null || !Array.isArray(state.battle.enemies)) {
+    let battle: RunState['battle'] | undefined;
+    let rawEnemies: unknown;
+    try {
+      battle = state?.battle;
+      rawEnemies = battle?.enemies;
+    } catch {
       return;
+    }
+    const enemiesLen = this.safeBoundedPrewarmArrayLength(rawEnemies, 16);
+    if (battle == null || enemiesLen < 0) {
+      return;
+    }
+    let battleIsBoss = false;
+    try {
+      battleIsBoss = state.battle != null && state.battle.isBoss === true;
+    } catch {
+      battleIsBoss = false;
     }
     if (this.stageCtx != null) {
       this.lastFlushedBattleCombatantSig = this.buildBattleCombatantPrewarmSig(state);
-      if (state.battle.isBoss === true) {
+      if (battleIsBoss) {
         try {
           prewarmBossStageMetrics(this.stageCtx);
         } catch {
@@ -6957,14 +7014,32 @@ export class ExploreScene extends Phaser.Scene {
         isBoss,
       });
     };
-    if (Array.isArray(state.party?.members)) {
-      for (const member of state.party.members) {
-        if (member != null) {
-          addUrgent(member.speciesId, 'right', false);
+    let rawMembers: unknown;
+    try {
+      rawMembers = state.party?.members;
+    } catch {
+      rawMembers = null;
+    }
+    const membersLen = this.safeBoundedPrewarmArrayLength(rawMembers, 16);
+    if (membersLen > 0) {
+      const members = rawMembers as readonly unknown[];
+      for (let i = 0; i < membersLen; i += 1) {
+        let memberSp: unknown;
+        try {
+          if (!Object.prototype.hasOwnProperty.call(members, i)) {
+            continue;
+          }
+          const member = members[i] as { readonly speciesId?: unknown } | null | undefined;
+          if (member == null) {
+            continue;
+          }
+          memberSp = member.speciesId;
+        } catch {
+          continue;
         }
+        addUrgent(memberSp, 'right', false);
       }
     }
-    const battle = state.battle;
     let bossUid: string | null = null;
     try {
       const rawUid = battle.bossState?.bossUid;
@@ -6974,21 +7049,25 @@ export class ExploreScene extends Phaser.Scene {
     } catch {
       bossUid = null;
     }
-    for (let i = 0; i < battle.enemies.length; i += 1) {
+    const enemies = rawEnemies as readonly unknown[];
+    for (let i = 0; i < enemiesLen; i += 1) {
       let isBoss = false;
       let el: ElementId | undefined;
       let sp: unknown;
       try {
-        if (!Object.prototype.hasOwnProperty.call(battle.enemies, i)) {
+        if (!Object.prototype.hasOwnProperty.call(enemies, i)) {
           continue;
         }
-        const enemy = battle.enemies[i];
+        const enemy = enemies[i] as
+          | { readonly speciesId?: unknown; readonly element?: unknown; readonly uid?: unknown; readonly isBoss?: unknown }
+          | null
+          | undefined;
         if (enemy == null) {
           continue;
         }
         isBoss =
-          Boolean((enemy as { isBoss?: unknown }).isBoss) ||
-          (battle.isBoss === true && (bossUid !== null ? enemy.uid === bossUid : i === 0));
+          Boolean(enemy.isBoss) ||
+          (battleIsBoss && (bossUid !== null ? enemy.uid === bossUid : i === 0));
         el =
           typeof enemy.element === 'string' && isValidElementId(enemy.element)
             ? enemy.element
@@ -7020,14 +7099,23 @@ export class ExploreScene extends Phaser.Scene {
       prewarmCreatureRenderer(uncachedForCtx, [42, 64, 84, 128], this.stageCtx ?? undefined);
       this.recordPrewarmedStageCreatureKeys(uncachedForCtx);
     }
-    if (battle.isBoss === true) {
+    if (battleIsBoss) {
       this.enqueueUpcomingBossPhasePrewarmSpecs(state);
     }
   }
 
   private enqueueUpcomingBossPhasePrewarmSpecs(state: RunState): void {
-    const battle = state?.battle;
-    if (battle == null || battle.isBoss !== true || !Array.isArray(battle.enemies)) {
+    let battle: RunState['battle'] | undefined;
+    let battleIsBoss = false;
+    let rawEnemies: unknown;
+    try {
+      battle = state?.battle;
+      battleIsBoss = battle?.isBoss === true;
+      rawEnemies = battle?.enemies;
+    } catch {
+      return;
+    }
+    if (battle == null || !battleIsBoss || this.safeBoundedPrewarmArrayLength(rawEnemies, 16) < 0) {
       return;
     }
     const bossOnlyState: RunState = {
@@ -7040,6 +7128,7 @@ export class ExploreScene extends Phaser.Scene {
     };
     const bossSpecs = collectFloorPrewarmCreatureSpecs(bossOnlyState, null, CONTENT_PACK);
     if (bossSpecs.length === 0) {
+      this.pendingBossPhasePrewarmCount = 0;
       return;
     }
 
@@ -7074,6 +7163,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     if (upcoming.length === 0) {
+      this.pendingBossPhasePrewarmCount = 0;
       return;
     }
 
@@ -8852,6 +8942,12 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
+    const rawPrevPause = this.deferredWarmupPauseFrames;
+    const prevPauseFrames =
+      typeof rawPrevPause === 'number' && Number.isFinite(rawPrevPause) && rawPrevPause > 0
+        ? Math.floor(rawPrevPause)
+        : 0;
+
     if (this.shouldPauseDeferredWarmup(wasStageDirty, hasActiveVfx, entranceUpdated)) {
       this.deferredWarmupStarveTicks = 0;
       // Anti-starvation: active boss battles stay in entrance/cadence/VFX continuously across
@@ -8864,13 +8960,10 @@ export class ExploreScene extends Phaser.Scene {
         this.pendingBattleBackdropPrebake !== true &&
         this.battleOutroRemainingSec <= 0
       ) {
-        const rawPause = this.deferredWarmupPauseFrames;
-        const activePause =
-          typeof rawPause === 'number' && Number.isFinite(rawPause) && rawPause > 0
-            ? Math.floor(rawPause)
-            : 0;
-        if (activePause > 0) {
-          this.deferredWarmupPauseFrames = activePause - 1;
+        if (prevPauseFrames > 0) {
+          if (this.deferredWarmupPauseFrames === prevPauseFrames) {
+            this.deferredWarmupPauseFrames = prevPauseFrames - 1;
+          }
         } else if (!wasStageDirty) {
           this.drainPendingFloorPrewarm(1);
         }
@@ -14465,6 +14558,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (nextState.phase !== 'battle') {
       this.lastFlushedBattleCombatantSig = '';
+      this.pendingBossPhasePrewarmCount = 0;
       this.pendingBattleBackdropPrebake = false;
       this.bossCoachDismissed = false;
       this.battleEntrance.reset();
@@ -25660,6 +25754,9 @@ export class ExploreScene extends Phaser.Scene {
       }
     });
     this.prewarmedStageCreatureCtx = null;
+    this.pendingFloorPrewarmSpecs = [];
+    this.pendingFloorPrewarmIndex = 0;
+    this.pendingBossPhasePrewarmCount = 0;
     this.pendingFloorPrewarmSpecs = [];
     this.pendingFloorPrewarmIndex = 0;
     this.pendingBossPhasePrewarmCount = 0;
