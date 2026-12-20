@@ -1838,68 +1838,149 @@ class Fnv1a64Hasher {
   }
 }
 
+const HASH_READ_FAILED = Symbol('meta_hash_read_failed');
+const MAX_META_HASH_DEPTH = 64;
+const MAX_META_HASH_ARRAY_LEN = 65536;
+const MAX_META_HASH_OBJECT_KEYS = 8192;
+const MAX_META_HASH_NODES = 200_000;
+
+function safeReadHashProp(obj: unknown, key: string): unknown {
+  if (obj == null || typeof obj !== 'object') {
+    return HASH_READ_FAILED;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return HASH_READ_FAILED;
+  }
+}
+
 function feedCanonicalMetaValue(
   value: unknown,
   hasher: Fnv1a64Hasher,
   ancestors: Set<object>,
-): void {
+  depth: number,
+  budget: { nodes: number },
+): boolean {
+  if (depth > MAX_META_HASH_DEPTH) {
+    return false;
+  }
+  budget.nodes += 1;
+  if (budget.nodes > MAX_META_HASH_NODES) {
+    return false;
+  }
   if (value === null) {
     hasher.updateAscii('N;');
-    return;
+    return true;
   }
   switch (typeof value) {
     case 'undefined':
       hasher.updateAscii('U;');
-      return;
+      return true;
     case 'boolean':
       hasher.updateAscii(value ? 'B1;' : 'B0;');
-      return;
+      return true;
     case 'number': {
       const normalized = !Number.isFinite(value) || Object.is(value, -0) ? 0 : value;
       hasher.updateAscii(`D${String(normalized)};`);
-      return;
+      return true;
     }
     case 'string':
       hasher.updateAscii(`S${String(value.length)}:`);
       hasher.updateUtf16(value);
       hasher.updateAscii(';');
-      return;
+      return true;
     case 'object': {
       if (ancestors.has(value)) {
-        throw new TypeError('computeMetaHash encountered a circular reference');
+        return false;
       }
       ancestors.add(value);
       try {
-        if (Array.isArray(value)) {
-          hasher.updateAscii(`A${String(value.length)}[`);
-          for (let i = 0; i < value.length; i += 1) {
-            feedCanonicalMetaValue(value[i], hasher, ancestors);
+        let isArr: boolean;
+        try {
+          isArr = Array.isArray(value);
+        } catch {
+          return false;
+        }
+        if (isArr) {
+          const arr = value as readonly unknown[];
+          let len: unknown;
+          try {
+            len = arr.length;
+          } catch {
+            return false;
+          }
+          if (
+            typeof len !== 'number' ||
+            !Number.isSafeInteger(len) ||
+            len < 0 ||
+            len > MAX_META_HASH_ARRAY_LEN
+          ) {
+            return false;
+          }
+          hasher.updateAscii(`A${String(len)}[`);
+          for (let i = 0; i < len; i += 1) {
+            let elem: unknown;
+            try {
+              elem = Object.prototype.hasOwnProperty.call(arr, i) ? arr[i] : undefined;
+            } catch {
+              return false;
+            }
+            if (!feedCanonicalMetaValue(elem, hasher, ancestors, depth + 1, budget)) {
+              return false;
+            }
             hasher.updateAscii(',');
           }
           hasher.updateAscii(']');
-          return;
+          return true;
         }
         const record = value as Record<string, unknown>;
-        const keys = Object.keys(record)
-          .filter((k) => Object.prototype.hasOwnProperty.call(record, k) && record[k] !== undefined)
-          .sort(compareCodeUnits);
-        hasher.updateAscii(`O${String(keys.length)}{`);
-        for (const key of keys) {
+        let rawKeys: string[];
+        try {
+          rawKeys = Object.keys(record);
+        } catch {
+          return false;
+        }
+        if (rawKeys.length > MAX_META_HASH_OBJECT_KEYS) {
+          return false;
+        }
+        rawKeys.sort(compareCodeUnits);
+        const entries: Array<readonly [string, unknown]> = [];
+        for (let i = 0; i < rawKeys.length; i += 1) {
+          const key = rawKeys[i]!;
+          let propVal: unknown;
+          try {
+            if (!Object.prototype.hasOwnProperty.call(record, key)) {
+              continue;
+            }
+            propVal = record[key];
+          } catch {
+            return false;
+          }
+          if (propVal !== undefined) {
+            entries.push([key, propVal]);
+          }
+        }
+        hasher.updateAscii(`O${String(entries.length)}{`);
+        for (let i = 0; i < entries.length; i += 1) {
+          const [key, propVal] = entries[i]!;
           hasher.updateAscii(`K${String(key.length)}:`);
           hasher.updateUtf16(key);
           hasher.updateAscii('=');
-          feedCanonicalMetaValue(record[key], hasher, ancestors);
+          if (!feedCanonicalMetaValue(propVal, hasher, ancestors, depth + 1, budget)) {
+            return false;
+          }
           hasher.updateAscii(',');
         }
         hasher.updateAscii('}');
-        return;
+        return true;
       } finally {
         ancestors.delete(value);
       }
     }
     default:
       hasher.updateAscii('X;');
-      return;
+      return true;
   }
 }
 
@@ -1932,35 +2013,127 @@ function isSortedCodeUnits(list: readonly string[]): boolean {
   return true;
 }
 
+function canonicalizeUnlockedRelicsForHash(
+  raw: unknown,
+  canonicalize: boolean,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (!canonicalize) {
+    return { ok: true, value: raw };
+  }
+  let isArr: boolean;
+  try {
+    isArr = Array.isArray(raw);
+  } catch {
+    return { ok: false };
+  }
+  if (!isArr) {
+    return { ok: true, value: raw };
+  }
+  let len: unknown;
+  try {
+    len = (raw as readonly unknown[]).length;
+  } catch {
+    return { ok: false };
+  }
+  if (
+    typeof len !== 'number' ||
+    !Number.isSafeInteger(len) ||
+    len < 0 ||
+    len > MAX_META_HASH_ARRAY_LEN
+  ) {
+    return { ok: false };
+  }
+  const copy: unknown[] = [];
+  let allStrings = true;
+  for (let i = 0; i < len; i += 1) {
+    let elem: unknown;
+    try {
+      elem = Object.prototype.hasOwnProperty.call(raw, i)
+        ? (raw as readonly unknown[])[i]
+        : undefined;
+    } catch {
+      return { ok: false };
+    }
+    if (typeof elem !== 'string') {
+      allStrings = false;
+    }
+    copy.push(elem);
+  }
+  if (allStrings) {
+    (copy as string[]).sort(compareCodeUnits);
+  }
+  return { ok: true, value: copy };
+}
+
 function computeMetaHashInternal(meta: MetaHashInput, canonicalizeUnlockedRelics: boolean): string {
-  const unlockedRelicIds =
-    canonicalizeUnlockedRelics && Array.isArray(meta.unlockedRelicIds)
-      ? [...meta.unlockedRelicIds].sort(compareCodeUnits)
-      : meta.unlockedRelicIds;
+  if (meta == null || typeof meta !== 'object') {
+    return '';
+  }
+  const rawCodex = safeReadHashProp(meta, 'codex');
+  const rawUnlockedRelicIds = safeReadHashProp(meta, 'unlockedRelicIds');
+  const rawBestFloor = safeReadHashProp(meta, 'bestFloor');
+  const rawRunsCompleted = safeReadHashProp(meta, 'runsCompleted');
+  const rawRunsAttempted = safeReadHashProp(meta, 'runsAttempted');
+  const rawUnlockedStarterIds = safeReadHashProp(meta, 'unlockedStarterIds');
+  const rawUnlockedStartingRelicIds = safeReadHashProp(meta, 'unlockedStartingRelicIds');
+  const rawUnlockedDifficultyIds = safeReadHashProp(meta, 'unlockedDifficultyIds');
+  const rawUnlockedRuleIds = safeReadHashProp(meta, 'unlockedRuleIds');
+  const rawSelectedStarterIds = safeReadHashProp(meta, 'selectedStarterIds');
+  const rawSelectedStartingRelicId = safeReadHashProp(meta, 'selectedStartingRelicId');
+  const rawSelectedDifficultyId = safeReadHashProp(meta, 'selectedDifficultyId');
+  const rawLastRunSummary = safeReadHashProp(meta, 'lastRunSummary');
+  const rawLastRunUnlocks = safeReadHashProp(meta, 'lastRunUnlocks');
+  const rawChronicle = safeReadHashProp(meta, 'chronicle');
+  const rawDifficultyRecords = safeReadHashProp(meta, 'difficultyRecords');
+  if (
+    rawCodex === HASH_READ_FAILED ||
+    rawUnlockedRelicIds === HASH_READ_FAILED ||
+    rawBestFloor === HASH_READ_FAILED ||
+    rawRunsCompleted === HASH_READ_FAILED ||
+    rawRunsAttempted === HASH_READ_FAILED ||
+    rawUnlockedStarterIds === HASH_READ_FAILED ||
+    rawUnlockedStartingRelicIds === HASH_READ_FAILED ||
+    rawUnlockedDifficultyIds === HASH_READ_FAILED ||
+    rawUnlockedRuleIds === HASH_READ_FAILED ||
+    rawSelectedStarterIds === HASH_READ_FAILED ||
+    rawSelectedStartingRelicId === HASH_READ_FAILED ||
+    rawSelectedDifficultyId === HASH_READ_FAILED ||
+    rawLastRunSummary === HASH_READ_FAILED ||
+    rawLastRunUnlocks === HASH_READ_FAILED ||
+    rawChronicle === HASH_READ_FAILED ||
+    rawDifficultyRecords === HASH_READ_FAILED
+  ) {
+    return '';
+  }
+  const relicsCanonical = canonicalizeUnlockedRelicsForHash(
+    rawUnlockedRelicIds,
+    canonicalizeUnlockedRelics,
+  );
+  if (!relicsCanonical.ok) {
+    return '';
+  }
   const canonicalBody = {
     schemaVersion: META_SCHEMA_VERSION,
-    codex: meta.codex,
-    unlockedRelicIds,
-    bestFloor: meta.bestFloor,
-    runsCompleted: meta.runsCompleted,
-    runsAttempted: meta.runsAttempted,
-    unlockedStarterIds: meta.unlockedStarterIds,
-    unlockedStartingRelicIds: meta.unlockedStartingRelicIds,
-    unlockedDifficultyIds: meta.unlockedDifficultyIds,
-    unlockedRuleIds: meta.unlockedRuleIds,
-    selectedStarterIds: meta.selectedStarterIds,
-    selectedStartingRelicId: meta.selectedStartingRelicId,
-    selectedDifficultyId: meta.selectedDifficultyId,
-    lastRunSummary: meta.lastRunSummary,
-    lastRunUnlocks: meta.lastRunUnlocks,
-    ...(meta.chronicle !== undefined ? { chronicle: meta.chronicle } : {}),
-    ...(meta.difficultyRecords !== undefined
-      ? { difficultyRecords: meta.difficultyRecords }
-      : {}),
+    codex: rawCodex,
+    unlockedRelicIds: relicsCanonical.value,
+    bestFloor: rawBestFloor,
+    runsCompleted: rawRunsCompleted,
+    runsAttempted: rawRunsAttempted,
+    unlockedStarterIds: rawUnlockedStarterIds,
+    unlockedStartingRelicIds: rawUnlockedStartingRelicIds,
+    unlockedDifficultyIds: rawUnlockedDifficultyIds,
+    unlockedRuleIds: rawUnlockedRuleIds,
+    selectedStarterIds: rawSelectedStarterIds,
+    selectedStartingRelicId: rawSelectedStartingRelicId,
+    selectedDifficultyId: rawSelectedDifficultyId,
+    lastRunSummary: rawLastRunSummary,
+    lastRunUnlocks: rawLastRunUnlocks,
+    ...(rawChronicle !== undefined ? { chronicle: rawChronicle } : {}),
+    ...(rawDifficultyRecords !== undefined ? { difficultyRecords: rawDifficultyRecords } : {}),
   };
   const hasher = new Fnv1a64Hasher();
-  feedCanonicalMetaValue(canonicalBody, hasher, new Set<object>());
-  return hasher.digestHex();
+  const ok = feedCanonicalMetaValue(canonicalBody, hasher, new Set<object>(), 0, { nodes: 0 });
+  return ok ? hasher.digestHex() : '';
 }
 
 export function computeMetaHash(meta: MetaHashInput): string {
@@ -15285,6 +15458,73 @@ function safeTimestamp(now?: () => number): number {
   }
 }
 
+const SET_PROTOTYPE_HAS = Set.prototype.has;
+const SET_PROTOTYPE_SIZE_GET = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
+
+function safeReadOptionProp<T>(
+  options: unknown,
+  key: string,
+): { readonly ok: true; readonly value: T | undefined } | { readonly ok: false } {
+  if (options === undefined || options === null) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof options !== 'object') {
+    return { ok: false };
+  }
+  try {
+    if (Array.isArray(options)) {
+      return { ok: false };
+    }
+    return { ok: true, value: (options as Record<string, unknown>)[key] as T | undefined };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isSafeStringSet(value: unknown): value is ReadonlySet<string> {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    // Validate genuine [[SetData]] internal slot and intrinsic size without invoking arbitrary prototype getters/methods.
+    if (typeof SET_PROTOTYPE_HAS.call(value, '') !== 'boolean') {
+      return false;
+    }
+    if (SET_PROTOTYPE_SIZE_GET === undefined) {
+      return false;
+    }
+    const size = SET_PROTOTYPE_SIZE_GET.call(value);
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
+      return false;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(value, 'has') ||
+      Object.prototype.hasOwnProperty.call(value, 'size')
+    ) {
+      return false;
+    }
+    if (
+      Object.getPrototypeOf(value) !== Set.prototype ||
+      Object.getOwnPropertyDescriptor(Set.prototype, 'has')?.value !== SET_PROTOTYPE_HAS ||
+      Set.prototype.has !== SET_PROTOTYPE_HAS ||
+      Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get !== SET_PROTOTYPE_SIZE_GET
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeStringSetHas(set: ReadonlySet<string>, value: string): boolean {
+  try {
+    return SET_PROTOTYPE_HAS.call(set, value) === true;
+  } catch {
+    return false;
+  }
+}
+
 export function clearRunSave(storage?: StorageLike | null): void {
   const target = getStorage(storage);
   if (target === null) {
@@ -15738,17 +15978,32 @@ export function loadMetaSave(
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
 
-  const lookups = resolveContentLookupContext(options?.content);
+  const contentRead = safeReadOptionProp<ContentPack>(options, 'content');
+  const knownSpeciesRead = safeReadOptionProp<ReadonlySet<string>>(options, 'knownSpeciesIds');
+  const knownAffixRead = safeReadOptionProp<ReadonlySet<string>>(options, 'knownAffixIds');
+  const knownRelicRead = safeReadOptionProp<ReadonlySet<string>>(options, 'knownRelicIds');
+  if (!contentRead.ok || !knownSpeciesRead.ok || !knownAffixRead.ok || !knownRelicRead.ok) {
+    return { status: 'corrupted', reason: 'invalid_meta_fields' };
+  }
+  if (
+    (knownSpeciesRead.value !== undefined && !isSafeStringSet(knownSpeciesRead.value)) ||
+    (knownAffixRead.value !== undefined && !isSafeStringSet(knownAffixRead.value)) ||
+    (knownRelicRead.value !== undefined && !isSafeStringSet(knownRelicRead.value))
+  ) {
+    return { status: 'corrupted', reason: 'invalid_meta_fields' };
+  }
+
+  const lookups = resolveContentLookupContext(contentRead.value);
   if (lookups === null) {
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
   const pack = lookups.pack;
   const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined =
-    options?.knownSpeciesIds !== undefined ? options.knownSpeciesIds : lookups.knownSpeciesIds;
+    knownSpeciesRead.value !== undefined ? knownSpeciesRead.value : lookups.knownSpeciesIds;
   const effectiveKnownAffixIds: ReadonlySet<string> =
-    options?.knownAffixIds !== undefined ? options.knownAffixIds : lookups.knownAffixIds;
+    knownAffixRead.value !== undefined ? knownAffixRead.value : lookups.knownAffixIds;
   const effectiveKnownRelicIds: ReadonlySet<string> =
-    options?.knownRelicIds !== undefined ? options.knownRelicIds : lookups.knownRelicIds;
+    knownRelicRead.value !== undefined ? knownRelicRead.value : lookups.knownRelicIds;
 
   const savedAt = parsed['savedAt'];
   const codex = parsed['codex'];
@@ -15761,7 +16016,7 @@ export function loadMetaSave(
     !isNonNegSafeInt(savedAt) ||
     !isValidCodexSnapshot(codex, effectiveKnownSpeciesIds, effectiveKnownAffixIds) ||
     !isValidSafeIdArray(unlockedRelicIds, true) ||
-    !unlockedRelicIds.every((id) => effectiveKnownRelicIds.has(id)) ||
+    !unlockedRelicIds.every((id) => safeStringSetHas(effectiveKnownRelicIds, id)) ||
     !isBoundedNonNegInt(bestFloor) ||
     bestFloor > 1000 ||
     !isBoundedNonNegInt(runsCompleted) ||
@@ -16117,19 +16372,38 @@ export function computePreRunBaselineHash(
   runStateHash: string,
   preRunBaseline: RunPreRunBaseline,
 ): string {
+  if (
+    typeof runStateHash !== 'string' ||
+    preRunBaseline == null ||
+    typeof preRunBaseline !== 'object'
+  ) {
+    return '';
+  }
+  const bestFloor = safeReadHashProp(preRunBaseline, 'bestFloor');
+  const unlockedRelicIds = safeReadHashProp(preRunBaseline, 'unlockedRelicIds');
+  const unboundStarterIds = safeReadHashProp(preRunBaseline, 'unboundStarterIds');
+  if (
+    bestFloor === HASH_READ_FAILED ||
+    unlockedRelicIds === HASH_READ_FAILED ||
+    unboundStarterIds === HASH_READ_FAILED
+  ) {
+    return '';
+  }
   const hasher = new Fnv1a64Hasher();
-  feedCanonicalMetaValue(
+  const ok = feedCanonicalMetaValue(
     {
       schemaVersion: SAVE_SCHEMA_VERSION,
       stateHash: runStateHash,
-      bestFloor: preRunBaseline.bestFloor,
-      unlockedRelicIds: preRunBaseline.unlockedRelicIds,
-      unboundStarterIds: preRunBaseline.unboundStarterIds,
+      bestFloor,
+      unlockedRelicIds,
+      unboundStarterIds,
     },
     hasher,
     new Set<object>(),
+    0,
+    { nodes: 0 },
   );
-  return hasher.digestHex();
+  return ok ? hasher.digestHex() : '';
 }
 
 const VALID_PRE_RUN_BASELINE_KEYS = new Set([
@@ -16574,6 +16848,16 @@ export function loadRunSave(
   if (rawRes.value === null) {
     return { status: 'empty', reason: 'not_found' };
   }
+
+  const contentRead = safeReadOptionProp<ContentPack>(options, 'content');
+  if (!contentRead.ok) {
+    return { status: 'corrupted', reason: 'invalid_run_fields' };
+  }
+  const lookups = resolveContentLookupContext(contentRead.value);
+  if (lookups === null) {
+    return { status: 'corrupted', reason: 'invalid_run_fields' };
+  }
+
   if (rawRes.value.length > MAX_RUN_SAVE_CHARS) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'corrupted', reason: 'oversized_payload' };
@@ -16606,11 +16890,6 @@ export function loadRunSave(
 
   if (containsUnsafeOwnKey(parsed)) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
-    return { status: 'corrupted', reason: 'invalid_run_fields' };
-  }
-
-  const lookups = resolveContentLookupContext(options?.content);
-  if (lookups === null) {
     return { status: 'corrupted', reason: 'invalid_run_fields' };
   }
 
@@ -17398,13 +17677,21 @@ export function importMetaBackupToStorage(
   storage?: StorageLike | null,
   options?: MetaBackupStorageImportOptions,
 ): MetaBackupStorageImportResult {
-  if (options?.content !== undefined && resolveContentLookupContext(options.content) === null) {
+  const contentRead = safeReadOptionProp<ContentPack>(options, 'content');
+  const modeRead = safeReadOptionProp<unknown>(options, 'mode');
+  const nowRead = safeReadOptionProp<(() => number) | undefined>(options, 'now');
+  if (!contentRead.ok || !modeRead.ok || !nowRead.ok) {
+    return { ok: false, reason: 'invalid_meta' };
+  }
+  const contentOpt = contentRead.value;
+  const nowOpt = nowRead.value;
+  if (contentOpt !== undefined && resolveContentLookupContext(contentOpt) === null) {
     return { ok: false, reason: 'invalid_meta' };
   }
   // Pre-validate backup code before touching storage at all
   const precheck = importMetaBackupCode(code, undefined, {
     mode: 'replace',
-    content: options?.content,
+    content: contentOpt,
   });
   if (!precheck.ok) {
     return { ok: false, reason: precheck.reason };
@@ -17415,11 +17702,11 @@ export function importMetaBackupToStorage(
     return { ok: false, reason: 'storage_unavailable' };
   }
 
-  const mode: MetaBackupImportMode = options?.mode === 'replace' ? 'replace' : 'merge';
+  const mode: MetaBackupImportMode = modeRead.value === 'replace' ? 'replace' : 'merge';
   let existingMeta: MetaProgress | undefined;
 
   if (mode === 'merge') {
-    const loadedExisting = loadMetaSave(target, { content: options?.content });
+    const loadedExisting = loadMetaSave(target, { content: contentOpt });
     if (loadedExisting.status === 'ok') {
       existingMeta = loadedExisting.data;
     } else if (loadedExisting.status === 'empty') {
@@ -17433,7 +17720,7 @@ export function importMetaBackupToStorage(
 
   const imported = importMetaBackupCode(code, existingMeta, {
     mode,
-    content: options?.content,
+    content: contentOpt,
   });
   if (!imported.ok) {
     return { ok: false, reason: imported.reason };
@@ -17441,7 +17728,7 @@ export function importMetaBackupToStorage(
 
   let normalized: MetaProgress;
   try {
-    normalized = normalizeValidatedMetaProgress(imported.meta, options?.content);
+    normalized = normalizeValidatedMetaProgress(imported.meta, contentOpt);
   } catch {
     return { ok: false, reason: 'invalid_meta' };
   }
@@ -17450,7 +17737,7 @@ export function importMetaBackupToStorage(
   // guarantees a backup import can NEVER write an invalid `MetaProgress` into `localStorage`.
   if (
     !isValidMetaProgress(normalized, {
-      content: options?.content,
+      content: contentOpt,
       allowSavePayloadWrapper: false,
     })
   ) {
@@ -17483,7 +17770,7 @@ export function importMetaBackupToStorage(
     const metaHash = computeMetaHash(hashBody);
     const payload: MetaSavePayload = {
       schemaVersion: META_SCHEMA_VERSION,
-      savedAt: safeTimestamp(options?.now),
+      savedAt: safeTimestamp(nowOpt),
       metaHash,
       codex: hashBody.codex,
       unlockedRelicIds: hashBody.unlockedRelicIds,

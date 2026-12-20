@@ -10,6 +10,7 @@ import type {
   SkillTarget,
 } from '../types';
 import {
+  clampLivingUnitHp,
   countDetonatedStacksForCost,
   executeStructuredSkillEffects,
   forEachBoundedArrayItem,
@@ -210,7 +211,7 @@ function computePassiveHpCost(unit: CreatureInstance, cost: SkillCost): number {
   if (bp <= 0) {
     return 0;
   }
-  return Math.max(1, Math.floor((Math.floor(rawMaxHp) * bp) / 10000));
+  return Math.max(1, Math.floor((clampNonNegInt(rawMaxHp, 1000000) * bp) / 10000));
 }
 
 function isPassiveAffordable(
@@ -230,13 +231,13 @@ function isPassiveAffordable(
     return (
       typeof rawCharge === 'number' &&
       Number.isFinite(rawCharge) &&
-      rawCharge >= clampNonNegInt(safeProp(cost, 'amount'), 100)
+      Math.floor(rawCharge) >= clampNonNegInt(safeProp(cost, 'amount'), 100)
     );
   }
   if (costType === 'hp_pct') {
     const hpCost = computePassiveHpCost(owner, cost);
-    const rawHp = safeProp(owner, 'hp');
-    return hpCost === 0 || (typeof rawHp === 'number' && Number.isFinite(rawHp) && rawHp > hpCost);
+    const curOwnerHp = clampLivingUnitHp(safeProp(owner, 'hp'));
+    return hpCost === 0 || curOwnerHp > hpCost;
   }
   if (costType === 'stacks') {
     const statusId = safeProp(cost, 'statusId');
@@ -252,7 +253,7 @@ function isPassiveAffordable(
     return (
       typeof rawCharge === 'number' &&
       Number.isFinite(rawCharge) &&
-      rawCharge >= clampNonNegInt(safeProp(cost, 'amount'), 100)
+      Math.floor(rawCharge) >= clampNonNegInt(safeProp(cost, 'amount'), 100)
     );
   }
   return true;
@@ -491,11 +492,11 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
     if (costType === 'charge' || (costType === 'stacks' && !isRealStackCost)) {
       const amt = clampNonNegInt(costAmount, 100);
       const rawCharge = safeProp(updatedOwner, 'charge');
-      const baseCharge = typeof rawCharge === 'number' && Number.isFinite(rawCharge) ? Math.floor(rawCharge) : 0;
+      const baseCharge = clampNonNegInt(rawCharge, 1000000);
       updatedOwner = safePatchUnit(updatedOwner, { charge: Math.max(0, baseCharge - amt) });
     } else if (costType === 'hp_pct' && cost !== undefined) {
       const hpCost = computePassiveHpCost(updatedOwner, cost);
-      const curOwnerHp = safeFiniteNumber(safeProp(updatedOwner, 'hp'), 0);
+      const curOwnerHp = clampLivingUnitHp(safeProp(updatedOwner, 'hp'));
       if (hpCost > 0 && curOwnerHp > 0) {
         const safeFloorMin = bossHpFloor !== undefined ? clampNonNegInt(bossHpFloor.minHp, 1000000) : 1;
         const recoilFloor =

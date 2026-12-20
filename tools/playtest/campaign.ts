@@ -185,6 +185,7 @@ export interface CampaignReport {
   readonly totalBrowserWarnings: number;
   readonly totalDesyncErrors: number;
   readonly extraErrors: readonly BrowserErrorEvent[];
+  /** Non-BaseCamp (settlement/inter-phase) UI layout warnings, partitioned from `baseCamp.uiLayoutWarnings`. */
   readonly interPhaseUiLayoutWarnings?: readonly UiLayoutWarning[];
   readonly screenshots: readonly string[];
   readonly perfComparabilityNotes?: readonly string[];
@@ -1537,10 +1538,12 @@ export interface BaseCampCodexVisualShotResult {
  * executed strictly AFTER `inspectBaseCampSubModals` cold-open latency measurements and
  * `basecamp-initial` screenshot so cold-open `subModalPerf` stays 100% isolated.
  * Settles `R69-B9C` progressive `24-card -> full-roster` rAF hydration until the mounted
- * `.nc-codex-modal .nc-codex-card` count stabilizes across 2 consecutive rAFs (bounded by
- * `maxHydrateFrames`, defaulting to `24`, or `10` rAF fallback on minimal stubs without card DOM),
- * runs post-hydration layout overflow inspection (`codex_grid_overflow_cue_missing`), captures
- * `basecamp-codex`, and guarantees modal close + blur in `finally`.
+ * `.nc-codex-modal .nc-codex-card` count AND painted `.nc-emblem-tag .nc-canvas-icon` count
+ * (`>= cards * 2`, matching `codexModal.ts` `paintCachedCardCanvases()`) both stabilize across 2
+ * consecutive rAFs (bounded by `maxHydrateFrames`, defaulting to `32`, or `10` rAF fallback on
+ * minimal stubs without card DOM), runs post-hydration layout overflow inspection
+ * (`codex_grid_overflow_cue_missing` / `codex_sections_overflow`), captures `basecamp-codex`, and
+ * guarantees modal close + blur in `finally`.
  */
 export async function captureBaseCampCodexVisualShot(
   page: CdpPage,
@@ -1572,9 +1575,9 @@ export async function captureBaseCampCodexVisualShot(
     typeof options?.maxHydrateFrames === 'number' &&
     Number.isInteger(options.maxHydrateFrames) &&
     options.maxHydrateFrames >= 2 &&
-    options.maxHydrateFrames <= 48
+    options.maxHydrateFrames <= 64
       ? options.maxHydrateFrames
-      : 24;
+      : 32;
   const maxHydrateFrames = Math.max(minHydrateFrames, rawMaxHydrate);
   const errors: string[] = [];
   let samples: readonly UiLayoutOverflowSample[] = [];
@@ -1588,16 +1591,43 @@ export async function captureBaseCampCodexVisualShot(
       })()`,
     );
 
-  const readCodexCardCount = async (): Promise<number> => {
+  interface CodexHydrationState {
+    readonly cards: number;
+    readonly paintedEmblems: number | null;
+  }
+
+  const readCodexHydrationState = async (): Promise<CodexHydrationState> => {
     const raw = await page.evaluate<unknown>(
       `(() => {
         const modal = document.querySelector('.nc-codex-modal');
         if (!modal || typeof modal.querySelectorAll !== 'function') return -1;
-        return modal.querySelectorAll('.nc-codex-card').length;
+        const cards = modal.querySelectorAll('.nc-codex-card').length;
+        const paintedEmblems = modal.querySelectorAll('.nc-codex-card .nc-emblem-tag .nc-canvas-icon').length;
+        return { cards, paintedEmblems };
       })()`,
     );
-    return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : -1;
+    if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0) {
+      return { cards: raw, paintedEmblems: null };
+    }
+    if (raw !== null && typeof raw === 'object') {
+      const rec = raw as { cards?: unknown; paintedEmblems?: unknown };
+      const cards =
+        typeof rec.cards === 'number' && Number.isInteger(rec.cards) && rec.cards >= 0
+          ? rec.cards
+          : -1;
+      const paintedEmblems =
+        typeof rec.paintedEmblems === 'number' &&
+        Number.isInteger(rec.paintedEmblems) &&
+        rec.paintedEmblems >= 0
+          ? rec.paintedEmblems
+          : null;
+      return { cards, paintedEmblems };
+    }
+    return { cards: -1, paintedEmblems: null };
   };
+
+  const isFullyPainted = (st: CodexHydrationState): boolean =>
+    st.cards > 0 && (st.paintedEmblems === null || st.paintedEmblems >= st.cards * 2);
 
   const waitForCodexVisibility = async (wantVisible: boolean): Promise<boolean> => {
     const deadline = Date.now() + timeoutMs;
@@ -1633,25 +1663,30 @@ export async function captureBaseCampCodexVisualShot(
       );
       return { captured, samples, errors };
     }
-    let prevCardCount = await readCodexCardCount();
-    if (prevCardCount >= 0) {
+    let prevState = await readCodexHydrationState();
+    if (prevState.cards >= 0) {
       let stableStreak = 0;
       let stabilized = false;
       let lostCodexDom = false;
       for (let i = 1; i <= maxHydrateFrames; i += 1) {
         await page.waitAnimationFrame();
-        const curCardCount = await readCodexCardCount();
-        if (curCardCount < 0) {
+        const curState = await readCodexHydrationState();
+        if (curState.cards < 0) {
           lostCodexDom = true;
           break;
         }
-        if (curCardCount > 0 && curCardCount === prevCardCount) {
+        if (
+          curState.cards > 0 &&
+          curState.cards === prevState.cards &&
+          curState.paintedEmblems === prevState.paintedEmblems &&
+          isFullyPainted(curState)
+        ) {
           stableStreak += 1;
         } else {
           stableStreak = 0;
-          prevCardCount = curCardCount;
+          prevState = curState;
         }
-        if (i >= minHydrateFrames && curCardCount > 0 && stableStreak >= 2) {
+        if (i >= minHydrateFrames && isFullyPainted(curState) && stableStreak >= 2) {
           stabilized = true;
           break;
         }
@@ -1662,15 +1697,19 @@ export async function captureBaseCampCodexVisualShot(
         );
         return { captured, samples, errors };
       }
-      if (prevCardCount <= 0) {
+      if (prevState.cards <= 0) {
         errors.push(
           `[${label}/basecamp-codex-shot] .nc-codex-modal hydrated 0 .nc-codex-card element(s)`,
         );
         return { captured, samples, errors };
       }
       if (!stabilized) {
+        const emblemDetail =
+          prevState.paintedEmblems !== null
+            ? `, paintedEmblems=${prevState.paintedEmblems}/${prevState.cards * 2}`
+            : '';
         errors.push(
-          `[${label}/basecamp-codex-shot] .nc-codex-card hydration did not stabilize within ${maxHydrateFrames} rAF(s) (lastCount=${prevCardCount})`,
+          `[${label}/basecamp-codex-shot] .nc-codex-card hydration did not stabilize within ${maxHydrateFrames} rAF(s) (lastCount=${prevState.cards}${emblemDetail})`,
         );
         return { captured, samples, errors };
       }
@@ -1731,7 +1770,7 @@ export interface MutableUiLayoutWarning {
 
 /**
  * Aggregates all `UiLayoutOverflowSample` entries (both hard violations and informational
- * diagnostics such as `codex_sections_overflow`) into a deduplicated warning map so Base Camp
+ * diagnostics such as `synergy_pill_clipped`) into a deduplicated warning map so Base Camp
  * and inter-phase checkpoints never silently drop informational diagnostics.
  */
 export function recordCampaignUiLayoutSamples(
@@ -1762,6 +1801,56 @@ export function recordCampaignUiLayoutSamples(
       if (s.clientPx < existing.minClientPx) existing.minClientPx = s.clientPx;
     }
   }
+}
+
+export interface CampaignLayoutRoutingTarget {
+  readonly settlementWarningMap: Map<string, MutableUiLayoutWarning>;
+  readonly baseCampWarningMap: Map<string, MutableUiLayoutWarning>;
+  readonly baseCampErrors: string[];
+  readonly failureReasons: string[];
+}
+
+/**
+ * [R69-3] Strictly partitions Base Camp (`basecamp-*`) layout warnings and hard violations from
+ * settlement/inter-phase checkpoints (`run1-settlement` / `run2-settlement`):
+ * - `basecamp-*` samples record ONLY into `baseCampWarningMap`, and hard violations push into
+ *   `baseCampErrors` (so `report.baseCamp.passed` flips `false` truthfully and `failureReasons`
+ *   inherits `...bcErrors` once without duplication);
+ * - non-`basecamp-*` samples record ONLY into `settlementWarningMap`, and hard violations push
+ *   into `failureReasons`.
+ */
+export function routeCampaignPhaseLayoutSamples(
+  target: CampaignLayoutRoutingTarget,
+  label: string,
+  checkpoint: string,
+  samples: readonly UiLayoutOverflowSample[] | undefined,
+): readonly string[] {
+  const isBaseCamp = checkpoint.startsWith('basecamp-');
+  recordCampaignUiLayoutSamples(
+    isBaseCamp ? target.baseCampWarningMap : target.settlementWarningMap,
+    checkpoint,
+    samples,
+  );
+  if (!samples || samples.length === 0) {
+    return [];
+  }
+  const hardFailures: string[] = [];
+  for (const s of samples) {
+    if (!isHardUiLayoutViolationKind(s.kind)) {
+      continue;
+    }
+    hardFailures.push(
+      `${label}/${checkpoint}: hard UI layout violation [${s.kind}] ${s.selector} (${s.axis}: ${s.scrollPx}px > ${s.clientPx}px${s.sampleText ? `, "${s.sampleText}"` : ''})`,
+    );
+  }
+  if (hardFailures.length > 0) {
+    if (isBaseCamp) {
+      target.baseCampErrors.push(...hardFailures);
+    } else {
+      target.failureReasons.push(...hardFailures);
+    }
+  }
+  return hardFailures;
 }
 
 export function formatCampaignUiLayoutWarningsLine(
@@ -1896,7 +1985,7 @@ export async function runBaseCampCampaign(
   let run2MidRunReload: CampaignMidRunReloadCheck | null = null;
   let run2: PlaythroughSummary | null = null;
   let run2Settlement: CampaignSettlementStorageCheck | null = null;
-  const interPhaseUiLayoutWarningMap = new Map<string, MutableUiLayoutWarning>();
+  const settlementUiLayoutWarningMap = new Map<string, MutableUiLayoutWarning>();
   const bcUiLayoutWarningMap = new Map<string, MutableUiLayoutWarning>();
 
   const page = await options.browser.createIsolatedPage({ width: 1280, height: 720 });
@@ -2009,21 +2098,30 @@ export async function runBaseCampCampaign(
       return buildFinalReport();
     }
 
-    const checkInterPhaseLayout = async (checkpoint: string): Promise<void> => {
+    const checkInterPhaseLayout = async (
+      checkpoint: string,
+      bcErrorsTarget?: string[],
+    ): Promise<void> => {
+      const isBaseCamp = checkpoint.startsWith('basecamp-');
       const failures = await runInterPhaseLayoutCheck(
         page,
         label,
         checkpoint,
         options.screenshotsDir !== null,
         (samples) => {
-          recordCampaignUiLayoutSamples(interPhaseUiLayoutWarningMap, checkpoint, samples);
-          if (checkpoint.startsWith('basecamp-')) {
-            recordCampaignUiLayoutSamples(bcUiLayoutWarningMap, checkpoint, samples);
-          }
+          recordCampaignUiLayoutSamples(
+            isBaseCamp ? bcUiLayoutWarningMap : settlementUiLayoutWarningMap,
+            checkpoint,
+            samples,
+          );
         },
       );
       if (failures.length > 0) {
-        failureReasons.push(...failures);
+        if (isBaseCamp && bcErrorsTarget !== undefined) {
+          bcErrorsTarget.push(...failures);
+        } else {
+          failureReasons.push(...failures);
+        }
       }
     };
 
@@ -2128,44 +2226,34 @@ export async function runBaseCampCampaign(
       if (subModalRes.errors.length > 0) {
         bcErrors.push(...subModalRes.errors);
       }
+      const bcLayoutTarget: CampaignLayoutRoutingTarget = {
+        settlementWarningMap: settlementUiLayoutWarningMap,
+        baseCampWarningMap: bcUiLayoutWarningMap,
+        baseCampErrors: bcErrors,
+        failureReasons,
+      };
       for (const entry of subModalRes.samplesByCheckpoint) {
-        recordCampaignUiLayoutSamples(bcUiLayoutWarningMap, entry.checkpoint, entry.samples);
-        recordCampaignUiLayoutSamples(interPhaseUiLayoutWarningMap, entry.checkpoint, entry.samples);
-        for (const s of entry.samples) {
-          if (!isHardUiLayoutViolationKind(s.kind)) {
-            continue;
-          }
-          failureReasons.push(
-            `${label}/${entry.checkpoint}: hard UI layout violation [${s.kind}] ${s.selector} (${s.axis}: ${s.scrollPx}px > ${s.clientPx}px${s.sampleText ? `, "${s.sampleText}"` : ''})`,
-          );
-        }
+        routeCampaignPhaseLayoutSamples(bcLayoutTarget, label, entry.checkpoint, entry.samples);
       }
     }
-    await checkInterPhaseLayout('basecamp-initial');
+    await checkInterPhaseLayout('basecamp-initial', bcErrors);
     await captureShot('basecamp-initial');
     if (options.screenshotsDir !== null) {
       const codexShotRes = await captureBaseCampCodexVisualShot(page, label, captureShot);
       if (codexShotRes.errors.length > 0) {
         bcErrors.push(...codexShotRes.errors);
       }
-      recordCampaignUiLayoutSamples(
-        bcUiLayoutWarningMap,
+      routeCampaignPhaseLayoutSamples(
+        {
+          settlementWarningMap: settlementUiLayoutWarningMap,
+          baseCampWarningMap: bcUiLayoutWarningMap,
+          baseCampErrors: bcErrors,
+          failureReasons,
+        },
+        label,
         'basecamp-codex-hydrated',
         codexShotRes.samples,
       );
-      recordCampaignUiLayoutSamples(
-        interPhaseUiLayoutWarningMap,
-        'basecamp-codex-hydrated',
-        codexShotRes.samples,
-      );
-      for (const s of codexShotRes.samples) {
-        if (!isHardUiLayoutViolationKind(s.kind)) {
-          continue;
-        }
-        failureReasons.push(
-          `${label}/basecamp-codex-hydrated: hard UI layout violation [${s.kind}] ${s.selector} (${s.axis}: ${s.scrollPx}px > ${s.clientPx}px${s.sampleText ? `, "${s.sampleText}"` : ''})`,
-        );
-      }
     }
 
     // Locked loadout chip click verification (find by .locked alone so removing aria-disabled fails loudly)
@@ -2347,7 +2435,7 @@ export async function runBaseCampCampaign(
     }
 
     await sleep(100);
-    await checkInterPhaseLayout('basecamp-configured');
+    await checkInterPhaseLayout('basecamp-configured', bcErrors);
     await captureShot('basecamp-configured');
 
     // Verify customized meta persisted cleanly before F5
@@ -2403,7 +2491,7 @@ export async function runBaseCampCampaign(
       bcErrors.push(`[${label}/basecamp-f5] Base Camp failed to reopen after F5 reload: ${msg}`);
     }
 
-    await checkInterPhaseLayout('basecamp-after-f5');
+    await checkInterPhaseLayout('basecamp-after-f5', bcErrors);
     await captureShot('basecamp-after-f5');
 
     const postF5Slots = await readBrowserStorageSlots(page);
@@ -3009,8 +3097,8 @@ export async function runBaseCampCampaign(
       totalBrowserWarnings,
       totalDesyncErrors,
       extraErrors,
-      ...(interPhaseUiLayoutWarningMap.size > 0
-        ? { interPhaseUiLayoutWarnings: Array.from(interPhaseUiLayoutWarningMap.values()) }
+      ...(settlementUiLayoutWarningMap.size > 0
+        ? { interPhaseUiLayoutWarnings: Array.from(settlementUiLayoutWarningMap.values()) }
         : {}),
       screenshots,
       ...(perfComparabilityNotes.length > 0 ? { perfComparabilityNotes } : {}),
