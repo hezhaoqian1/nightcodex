@@ -61,8 +61,76 @@ const KIND_PRIORITY: Readonly<Record<SettlementUnlockGoalKind, number>> = {
   difficulty: 2,
 };
 
+const MAX_SAFE_PACK_SCAN = 2048;
+const PROP_READ_FAILED = Symbol('unlock_goals_prop_read_failed');
+
 function isRecordObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeReadProp(obj: unknown, key: string): unknown {
+  if (obj === null || typeof obj !== 'object') {
+    return undefined;
+  }
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return PROP_READ_FAILED;
+  }
+}
+
+function safeReadOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  } catch {
+    return PROP_READ_FAILED;
+  }
+}
+
+function safeBoundedArrayScan<T>(
+  raw: unknown,
+  accept: (item: unknown) => item is T,
+  maxLen: number = MAX_SAFE_PACK_SCAN,
+): T[] {
+  if (raw === null || typeof raw !== 'object') {
+    return [];
+  }
+  let len: unknown;
+  try {
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    len = (raw as readonly unknown[]).length;
+  } catch {
+    return [];
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len <= 0) {
+    return [];
+  }
+  const arr = raw as readonly unknown[];
+  const bound = Math.min(len, maxLen);
+  const out: T[] = [];
+  for (let i = 0; i < bound; i += 1) {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+        continue;
+      }
+      const item = arr[i];
+      if (accept(item)) {
+        out.push(item);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return out;
 }
 
 function isUnsafeKey(key: string): boolean {
@@ -89,59 +157,106 @@ function safeNonNegInt(value: unknown): number {
 }
 
 function sanitizePack(content: ContentPack | null | undefined): ContentPack {
-  const base: ContentPack = isRecordObject(content) ? content : CONTENT_PACK;
-  const rawSpecies = Array.isArray(base.species) ? base.species : [];
-  const rawRelics = Array.isArray(base.relics) ? base.relics : [];
+  if (content === CONTENT_PACK || !isRecordObject(content)) {
+    return CONTENT_PACK;
+  }
+  const rawVersion = safeReadProp(content, 'version');
+  const rawSpecies = safeReadProp(content, 'species');
+  const rawSkills = safeReadProp(content, 'skills');
+  const rawAffixes = safeReadProp(content, 'affixes');
+  const rawRelics = safeReadProp(content, 'relics');
+  const rawEncounters = safeReadProp(content, 'encounters');
+  const rawUnlockRules = safeReadProp(content, 'unlockRules');
+  const rawDifficulties = safeReadProp(content, 'difficulties');
+  const rawDefaultStarters = safeReadProp(content, 'defaultStarterSpeciesIds');
+
   return {
-    ...base,
-    species: rawSpecies.filter((item): item is SpeciesDef => isRecordObject(item)),
-    skills: Array.isArray(base.skills) ? base.skills : [],
-    affixes: Array.isArray(base.affixes) ? base.affixes : [],
-    relics: rawRelics.filter((item): item is RelicDef => isRecordObject(item)),
-    encounters: Array.isArray(base.encounters) ? base.encounters : [],
-    ...(base.unlockRules !== undefined
+    version:
+      typeof rawVersion === 'number' && Number.isFinite(rawVersion)
+        ? rawVersion
+        : CONTENT_PACK.version,
+    species: safeBoundedArrayScan(rawSpecies, isRecordObject) as unknown as SpeciesDef[],
+    skills: safeBoundedArrayScan(rawSkills, isRecordObject) as unknown as ContentPack['skills'],
+    affixes: safeBoundedArrayScan(rawAffixes, isRecordObject) as unknown as ContentPack['affixes'],
+    relics: safeBoundedArrayScan(rawRelics, isRecordObject) as unknown as RelicDef[],
+    encounters: safeBoundedArrayScan(
+      rawEncounters,
+      isRecordObject,
+    ) as unknown as ContentPack['encounters'],
+    ...(rawUnlockRules !== undefined
       ? {
-          unlockRules: Array.isArray(base.unlockRules)
-            ? base.unlockRules.filter((item): item is UnlockRuleDef => isRecordObject(item))
-            : [],
+          unlockRules: safeBoundedArrayScan(
+            rawUnlockRules,
+            isRecordObject,
+          ) as unknown as UnlockRuleDef[],
         }
       : {}),
-    ...(base.difficulties !== undefined
+    ...(rawDifficulties !== undefined
       ? {
-          difficulties: Array.isArray(base.difficulties)
-            ? base.difficulties.filter((item): item is DifficultyDef => isRecordObject(item))
-            : [],
+          difficulties: safeBoundedArrayScan(
+            rawDifficulties,
+            isRecordObject,
+          ) as unknown as DifficultyDef[],
         }
       : {}),
-    ...(base.defaultStarterSpeciesIds !== undefined
+    ...(rawDefaultStarters !== undefined
       ? {
-          defaultStarterSpeciesIds: Array.isArray(base.defaultStarterSpeciesIds)
-            ? base.defaultStarterSpeciesIds.filter((item): item is string => typeof item === 'string')
-            : [],
+          defaultStarterSpeciesIds: safeBoundedArrayScan(
+            rawDefaultStarters,
+            (item): item is string => typeof item === 'string',
+          ),
         }
       : {}),
   };
 }
 
+interface SafeSpeciesInfo {
+  readonly clan: Clan;
+  readonly name: string;
+}
+
+type EvaluatedConditionKind =
+  | 'default'
+  | 'bound_species'
+  | 'codex_bound_count'
+  | 'clan_bound_count'
+  | 'clan_complete'
+  | 'reach_floor'
+  | 'runs_completed';
+
+interface EvaluatedCandidate {
+  readonly ruleId: string;
+  readonly ruleTitle: string;
+  readonly ruleIndex: number;
+  readonly kind: SettlementUnlockGoalKind;
+  readonly rewardTargetId: string;
+  readonly conditionKind: EvaluatedConditionKind;
+  readonly conditionClan?: Clan;
+  readonly conditionSpeciesId?: string;
+  readonly unlockedByCondition: boolean;
+  readonly remaining: number;
+  readonly target: number;
+  readonly actionabilityTier: 0 | 1;
+}
+
 function resolveRewardTitle(
-  rule: UnlockRuleDef,
-  knownSpeciesById: ReadonlyMap<string, SpeciesDef>,
+  candidate: EvaluatedCandidate,
+  knownSpeciesById: ReadonlyMap<string, SafeSpeciesInfo>,
   knownRelicsById: ReadonlyMap<string, string>,
   knownDifficultiesById: ReadonlyMap<string, string>,
 ): string {
-  if (typeof rule.title === 'string' && rule.title.trim().length > 0) {
-    return rule.title.trim();
+  if (candidate.ruleTitle.length > 0) {
+    return candidate.ruleTitle;
   }
-  switch (rule.reward.kind) {
+  switch (candidate.kind) {
     case 'starter_species': {
-      const rawName = knownSpeciesById.get(rule.reward.speciesId)?.name;
-      const spName = typeof rawName === 'string' ? rawName.trim() : '';
-      return spName.length > 0 ? spName : rule.reward.speciesId;
+      const spName = knownSpeciesById.get(candidate.rewardTargetId)?.name ?? '';
+      return spName.length > 0 ? spName : candidate.rewardTargetId;
     }
     case 'starting_relic':
-      return knownRelicsById.get(rule.reward.relicId) ?? rule.reward.relicId;
+      return knownRelicsById.get(candidate.rewardTargetId) ?? candidate.rewardTargetId;
     case 'difficulty':
-      return knownDifficultiesById.get(rule.reward.difficultyId) ?? rule.reward.difficultyId;
+      return knownDifficultiesById.get(candidate.rewardTargetId) ?? candidate.rewardTargetId;
   }
 }
 
@@ -157,45 +272,33 @@ function formatTargetNoun(kind: SettlementUnlockGoalKind, title: string): string
 }
 
 function formatGoalLabel(
-  rule: UnlockRuleDef,
+  candidate: EvaluatedCandidate,
   title: string,
-  remaining: number,
-  target: number,
-  knownSpeciesById: ReadonlyMap<string, SpeciesDef>,
+  knownSpeciesById: ReadonlyMap<string, SafeSpeciesInfo>,
 ): string {
-  const targetNoun = formatTargetNoun(rule.reward.kind, title);
-  switch (rule.condition.kind) {
+  const targetNoun = formatTargetNoun(candidate.kind, title);
+  switch (candidate.conditionKind) {
     case 'codex_bound_count':
-      return `距解锁${targetNoun}还差 ${remaining} 种入谱`;
+      return `距解锁${targetNoun}还差 ${candidate.remaining} 种入谱`;
     case 'clan_bound_count':
     case 'clan_complete': {
-      const clanLabel = CLAN_NAME_ZH[rule.condition.clan];
-      return `距解锁${targetNoun}还差 ${remaining} 种${clanLabel}入谱`;
+      const clanLabel =
+        candidate.conditionClan !== undefined ? CLAN_NAME_ZH[candidate.conditionClan] : '';
+      return `距解锁${targetNoun}还差 ${candidate.remaining} 种${clanLabel}入谱`;
     }
     case 'bound_species': {
-      const rawName = knownSpeciesById.get(rule.condition.speciesId)?.name;
-      const rawSpeciesName = typeof rawName === 'string' ? rawName.trim() : '';
-      const speciesName = rawSpeciesName.length > 0 ? rawSpeciesName : rule.condition.speciesId;
+      const sid = candidate.conditionSpeciesId ?? '';
+      const rawSpeciesName = knownSpeciesById.get(sid)?.name ?? '';
+      const speciesName = rawSpeciesName.length > 0 ? rawSpeciesName : sid;
       return `距解锁${targetNoun}还需结契「${speciesName}」入谱`;
     }
     case 'reach_floor':
-      return `距解锁${targetNoun}还需到达第 ${target} 层`;
+      return `距解锁${targetNoun}还需到达第 ${candidate.target} 层`;
     case 'runs_completed':
-      return `距解锁${targetNoun}还需完成 ${remaining} 次夜行通关`;
+      return `距解锁${targetNoun}还需完成 ${candidate.remaining} 次夜行通关`;
     case 'default':
       return `已解锁${targetNoun}`;
   }
-}
-
-interface EvaluatedCandidate {
-  readonly rule: UnlockRuleDef;
-  readonly ruleIndex: number;
-  readonly kind: SettlementUnlockGoalKind;
-  readonly rewardTargetId: string;
-  readonly unlockedByCondition: boolean;
-  readonly remaining: number;
-  readonly target: number;
-  readonly actionabilityTier: 0 | 1;
 }
 
 /**
@@ -215,50 +318,70 @@ export function resolveNextSettlementUnlockGoal(
   const pack = sanitizePack(content);
   const safeMeta = isRecordObject(meta) ? meta : null;
 
-  const knownSpeciesById = new Map<string, SpeciesDef>();
+  const knownSpeciesById = new Map<string, SafeSpeciesInfo>();
   const clanTotalCount: Record<Clan, number> = {
     corrode: 0,
     seal: 0,
     echo: 0,
     ember: 0,
   };
-  for (const sp of pack.species) {
-    if (!isValidTrimmedId(sp.id) || knownSpeciesById.has(sp.id) || !isClan(sp.clan)) {
+  for (let i = 0; i < pack.species.length; i += 1) {
+    const sp = pack.species[i];
+    const spId = safeReadProp(sp, 'id');
+    const spClan = safeReadProp(sp, 'clan');
+    if (!isValidTrimmedId(spId) || knownSpeciesById.has(spId) || !isClan(spClan)) {
       continue;
     }
-    knownSpeciesById.set(sp.id, sp);
-    clanTotalCount[sp.clan] += 1;
+    const rawSpName = safeReadProp(sp, 'name');
+    const spName =
+      typeof rawSpName === 'string' && rawSpName.trim().length > 0 ? rawSpName.trim() : '';
+    knownSpeciesById.set(spId, { clan: spClan, name: spName });
+    clanTotalCount[spClan] += 1;
   }
 
   const knownRelicsById = new Map<string, string>();
-  for (const relic of pack.relics) {
-    if (!isValidTrimmedId(relic.id) || knownRelicsById.has(relic.id)) {
+  for (let i = 0; i < pack.relics.length; i += 1) {
+    const relic = pack.relics[i];
+    const relicId = safeReadProp(relic, 'id');
+    if (!isValidTrimmedId(relicId) || knownRelicsById.has(relicId)) {
       continue;
     }
-    const name = typeof relic.name === 'string' && relic.name.trim().length > 0
-      ? relic.name.trim()
-      : relic.id;
-    knownRelicsById.set(relic.id, name);
+    const rawRelicName = safeReadProp(relic, 'name');
+    const name =
+      typeof rawRelicName === 'string' && rawRelicName.trim().length > 0
+        ? rawRelicName.trim()
+        : relicId;
+    knownRelicsById.set(relicId, name);
   }
 
-  const difficulties = resolvePackDifficulties(pack);
+  let difficulties: readonly DifficultyDef[] = [];
+  try {
+    difficulties = resolvePackDifficulties(pack);
+  } catch {
+    difficulties = [];
+  }
   const knownDifficultiesById = new Map<string, string>();
-  for (const diff of difficulties) {
-    if (!isValidTrimmedId(diff.id) || knownDifficultiesById.has(diff.id)) {
+  for (let i = 0; i < difficulties.length; i += 1) {
+    const diff = difficulties[i];
+    const diffId = safeReadProp(diff, 'id');
+    if (!isValidTrimmedId(diffId) || knownDifficultiesById.has(diffId)) {
       continue;
     }
-    const name = typeof diff.name === 'string' && diff.name.trim().length > 0
-      ? diff.name.trim()
-      : diff.id;
-    knownDifficultiesById.set(diff.id, name);
+    const rawDiffName = safeReadProp(diff, 'name');
+    const name =
+      typeof rawDiffName === 'string' && rawDiffName.trim().length > 0
+        ? rawDiffName.trim()
+        : diffId;
+    knownDifficultiesById.set(diffId, name);
   }
 
-  const effectiveCodex: unknown =
-    codex !== null && codex !== undefined
-      ? codex
-      : safeMeta !== null
-        ? safeMeta['codex']
-        : null;
+  let effectiveCodex: unknown = null;
+  if (codex !== null && codex !== undefined) {
+    effectiveCodex = codex;
+  } else if (safeMeta !== null) {
+    const rawMetaCodex = safeReadProp(safeMeta, 'codex');
+    effectiveCodex = rawMetaCodex === PROP_READ_FAILED ? null : rawMetaCodex;
+  }
 
   const boundSpeciesIds = new Set<string>();
   const clanBoundCount: Record<Clan, number> = {
@@ -267,74 +390,91 @@ export function resolveNextSettlementUnlockGoal(
     echo: 0,
     ember: 0,
   };
-  const rawEntries =
-    isRecordObject(effectiveCodex) && isRecordObject(effectiveCodex['entries'])
-      ? (effectiveCodex['entries'] as Record<string, unknown>)
-      : null;
+  const entriesCandidate = isRecordObject(effectiveCodex)
+    ? safeReadProp(effectiveCodex, 'entries')
+    : null;
+  const rawEntries = isRecordObject(entriesCandidate) ? entriesCandidate : null;
 
   if (rawEntries !== null) {
-    for (const key of Object.keys(rawEntries)) {
+    for (const [key, speciesInfo] of knownSpeciesById) {
       if (isUnsafeKey(key)) {
         continue;
       }
-      const speciesDef = knownSpeciesById.get(key);
-      if (speciesDef === undefined) {
-        continue;
-      }
-      const entry = Object.prototype.hasOwnProperty.call(rawEntries, key)
-        ? rawEntries[key]
-        : undefined;
-      if (isRecordObject(entry) && safeNonNegInt(entry['pactedCount']) > 0) {
+      const entry = safeReadOwnProp(rawEntries, key);
+      if (isRecordObject(entry) && safeNonNegInt(safeReadProp(entry, 'pactedCount')) > 0) {
         boundSpeciesIds.add(key);
-        clanBoundCount[speciesDef.clan] += 1;
+        clanBoundCount[speciesInfo.clan] += 1;
       }
     }
   }
 
   const totalBoundKnown = boundSpeciesIds.size;
-  const bestFloor = safeNonNegInt(safeMeta?.['bestFloor']);
-  const runsCompleted = safeNonNegInt(safeMeta?.['runsCompleted']);
+  const bestFloor = safeMeta !== null ? safeNonNegInt(safeReadProp(safeMeta, 'bestFloor')) : 0;
+  const runsCompleted =
+    safeMeta !== null ? safeNonNegInt(safeReadProp(safeMeta, 'runsCompleted')) : 0;
 
   // Derive unlocked sets strictly from authoritative progress (codex + bestFloor +
   // runsCompleted + pack defaults), matching evaluateMetaProgress() without trusting
   // cached meta.unlocked*Ids or in-run shrine loot unlockedRelicIds.
-  const unlockedStarterSet = new Set<string>(resolveDefaultStarterSpeciesIds(pack));
+  let defaultStarters: readonly string[] = [];
+  try {
+    defaultStarters = resolveDefaultStarterSpeciesIds(pack);
+  } catch {
+    defaultStarters = [];
+  }
+  const unlockedStarterSet = new Set<string>(defaultStarters);
   const unlockedStartingRelicSet = new Set<string>();
   const unlockedDifficultySet = new Set<string>(['standard']);
   const unlockedRuleSet = new Set<string>();
 
-  const rules = resolvePackUnlockRules(pack);
+  let rules: readonly UnlockRuleDef[] = [];
+  try {
+    rules = resolvePackUnlockRules(pack);
+  } catch {
+    rules = [];
+  }
   const evaluated: EvaluatedCandidate[] = [];
 
   for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex += 1) {
     const rule = rules[ruleIndex];
+    if (!isRecordObject(rule)) {
+      continue;
+    }
+    const ruleId = safeReadProp(rule, 'id');
+    const reward = safeReadProp(rule, 'reward');
+    const condition = safeReadProp(rule, 'condition');
+    const rawRuleTitle = safeReadProp(rule, 'title');
     if (
-      !isRecordObject(rule) ||
-      !isValidTrimmedId(rule.id) ||
-      !isRecordObject(rule.reward) ||
-      !isRecordObject(rule.condition)
+      !isValidTrimmedId(ruleId) ||
+      !isRecordObject(reward) ||
+      !isRecordObject(condition)
     ) {
       continue;
     }
+    const ruleTitle =
+      typeof rawRuleTitle === 'string' && rawRuleTitle.trim().length > 0
+        ? rawRuleTitle.trim()
+        : '';
 
+    const rewardKind = safeReadProp(reward, 'kind');
     let kind: SettlementUnlockGoalKind;
     let rewardTargetId: string;
-    if (rule.reward.kind === 'starter_species') {
-      const id = rule.reward.speciesId;
+    if (rewardKind === 'starter_species') {
+      const id = safeReadProp(reward, 'speciesId');
       if (!isValidTrimmedId(id) || (knownSpeciesById.size > 0 && !knownSpeciesById.has(id))) {
         continue;
       }
       kind = 'starter_species';
       rewardTargetId = id;
-    } else if (rule.reward.kind === 'starting_relic') {
-      const id = rule.reward.relicId;
+    } else if (rewardKind === 'starting_relic') {
+      const id = safeReadProp(reward, 'relicId');
       if (!isValidTrimmedId(id) || (knownRelicsById.size > 0 && !knownRelicsById.has(id))) {
         continue;
       }
       kind = 'starting_relic';
       rewardTargetId = id;
-    } else if (rule.reward.kind === 'difficulty') {
-      const id = rule.reward.difficultyId;
+    } else if (rewardKind === 'difficulty') {
+      const id = safeReadProp(reward, 'difficultyId');
       if (!isValidTrimmedId(id) || !knownDifficultiesById.has(id)) {
         continue;
       }
@@ -344,12 +484,15 @@ export function resolveNextSettlementUnlockGoal(
       continue;
     }
 
+    const conditionKind = safeReadProp(condition, 'kind');
     let unlockedByCondition = false;
     let target = 1;
     let remaining = 0;
     let actionabilityTier: 0 | 1 = 0;
+    let conditionClan: Clan | undefined;
+    let conditionSpeciesId: string | undefined;
 
-    switch (rule.condition.kind) {
+    switch (conditionKind) {
       case 'default': {
         unlockedByCondition = true;
         target = 1;
@@ -357,10 +500,11 @@ export function resolveNextSettlementUnlockGoal(
         break;
       }
       case 'bound_species': {
-        const sid = rule.condition.speciesId;
+        const sid = safeReadProp(condition, 'speciesId');
         if (!isValidTrimmedId(sid) || (knownSpeciesById.size > 0 && !knownSpeciesById.has(sid))) {
           continue;
         }
+        conditionSpeciesId = sid;
         unlockedByCondition = boundSpeciesIds.has(sid);
         target = 1;
         remaining = unlockedByCondition ? 0 : 1;
@@ -368,46 +512,50 @@ export function resolveNextSettlementUnlockGoal(
         break;
       }
       case 'codex_bound_count': {
-        target = Math.max(1, safeNonNegInt(rule.condition.count));
+        target = Math.max(1, safeNonNegInt(safeReadProp(condition, 'count')));
         remaining = Math.max(0, target - totalBoundKnown);
         unlockedByCondition = remaining === 0;
         actionabilityTier = 0;
         break;
       }
       case 'clan_bound_count': {
-        if (!isClan(rule.condition.clan)) {
+        const clan = safeReadProp(condition, 'clan');
+        if (!isClan(clan)) {
           continue;
         }
-        target = Math.max(1, safeNonNegInt(rule.condition.count));
-        const current = clanBoundCount[rule.condition.clan];
+        conditionClan = clan;
+        target = Math.max(1, safeNonNegInt(safeReadProp(condition, 'count')));
+        const current = clanBoundCount[clan];
         remaining = Math.max(0, target - current);
         unlockedByCondition = remaining === 0;
         actionabilityTier = 0;
         break;
       }
       case 'clan_complete': {
-        if (!isClan(rule.condition.clan)) {
+        const clan = safeReadProp(condition, 'clan');
+        if (!isClan(clan)) {
           continue;
         }
-        target = clanTotalCount[rule.condition.clan];
+        conditionClan = clan;
+        target = clanTotalCount[clan];
         if (target <= 0) {
           continue;
         }
-        const current = clanBoundCount[rule.condition.clan];
+        const current = clanBoundCount[clan];
         remaining = Math.max(0, target - current);
         unlockedByCondition = remaining === 0;
         actionabilityTier = 0;
         break;
       }
       case 'reach_floor': {
-        target = Math.max(1, safeNonNegInt(rule.condition.floor));
+        target = Math.max(1, safeNonNegInt(safeReadProp(condition, 'floor')));
         remaining = Math.max(0, target - bestFloor);
         unlockedByCondition = remaining === 0;
         actionabilityTier = 1;
         break;
       }
       case 'runs_completed': {
-        target = Math.max(1, safeNonNegInt(rule.condition.count));
+        target = Math.max(1, safeNonNegInt(safeReadProp(condition, 'count')));
         remaining = Math.max(0, target - runsCompleted);
         unlockedByCondition = remaining === 0;
         actionabilityTier = 1;
@@ -418,7 +566,7 @@ export function resolveNextSettlementUnlockGoal(
     }
 
     if (unlockedByCondition) {
-      unlockedRuleSet.add(rule.id);
+      unlockedRuleSet.add(ruleId);
       if (kind === 'starter_species') {
         unlockedStarterSet.add(rewardTargetId);
       } else if (kind === 'starting_relic') {
@@ -429,10 +577,14 @@ export function resolveNextSettlementUnlockGoal(
     }
 
     evaluated.push({
-      rule,
+      ruleId,
+      ruleTitle,
       ruleIndex,
       kind,
       rewardTargetId,
+      conditionKind,
+      ...(conditionClan !== undefined ? { conditionClan } : {}),
+      ...(conditionSpeciesId !== undefined ? { conditionSpeciesId } : {}),
       unlockedByCondition,
       remaining,
       target,
@@ -442,7 +594,7 @@ export function resolveNextSettlementUnlockGoal(
 
   let best: EvaluatedCandidate | null = null;
   for (const item of evaluated) {
-    if (item.unlockedByCondition || item.remaining < 1 || unlockedRuleSet.has(item.rule.id)) {
+    if (item.unlockedByCondition || item.remaining < 1 || unlockedRuleSet.has(item.ruleId)) {
       continue;
     }
     if (item.kind === 'starter_species' && unlockedStarterSet.has(item.rewardTargetId)) {
@@ -489,16 +641,16 @@ export function resolveNextSettlementUnlockGoal(
   }
 
   const title = resolveRewardTitle(
-    best.rule,
+    best,
     knownSpeciesById,
     knownRelicsById,
     knownDifficultiesById,
   );
-  const label = formatGoalLabel(best.rule, title, best.remaining, best.target, knownSpeciesById);
+  const label = formatGoalLabel(best, title, knownSpeciesById);
 
   return {
     kind: best.kind,
-    id: best.rule.id,
+    id: best.ruleId,
     title,
     remaining: best.remaining,
     label,
