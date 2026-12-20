@@ -1006,6 +1006,88 @@ describe('Spot-Check Audit 1f9e4bd8 liveAdapter Closures (P1-1..4)', () => {
     });
   });
 
+  describe('[R2-P2-1] Revoked-Proxy dungeon/boss sub-arrays MUST NOT wipe valid party/battle ViewModel', () => {
+    it('5a. revoked dungeon.encounters, dungeon.shrines, and bossState.phaseThresholdsBp preserve valid party & active boss battle', () => {
+      const explore = createRun(202691, {
+        starterParty: [
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+          { speciesId: 'echo_bell' },
+        ],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const revEnc = Proxy.revocable([], {});
+      revEnc.revoke();
+      const vmEnc = projectRunStateToViewModel(
+        {
+          ...explore,
+          dungeon: {
+            ...explore.dungeon,
+            encounters: revEnc.proxy as unknown as RunState['dungeon']['encounters'],
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmEnc.party.length).toBe(3);
+      expect(vmEnc.seedLabel).toContain('202691');
+
+      const revShrines = Proxy.revocable([], {});
+      revShrines.revoke();
+      const vmShrines = projectRunStateToViewModel(
+        {
+          ...explore,
+          dungeon: {
+            ...explore.dungeon,
+            shrines: revShrines.proxy as unknown as RunState['dungeon']['shrines'],
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmShrines.party.length).toBe(3);
+
+      const bossBattle = makeBattleState({
+        enemies: [makeEnemy({ uid: 'foe_0', hp: 140, maxHp: 140 })],
+        bossState: {
+          archetypeId: 'f3_seal_warden',
+          bossUid: 'foe_0',
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: (() => {
+            const r = Proxy.revocable([5000], {});
+            r.revoke();
+            return r.proxy as unknown as readonly number[];
+          })(),
+          summonCount: 0,
+          maxSummons: 2,
+          charge: null,
+        } as unknown as NonNullable<NonNullable<RunState['battle']>['bossState']>,
+        isBoss: true,
+      });
+      const vmBoss = projectRunStateToViewModel(bossBattle, { content: CONTENT_PACK });
+      expect(vmBoss.phase).toBe('battle');
+      expect(vmBoss.party.length).toBeGreaterThanOrEqual(2);
+      expect(vmBoss.battle?.bossStage).toBeDefined();
+
+      const revGameoverEnc = Proxy.revocable([], {});
+      revGameoverEnc.revoke();
+      const vmGameover = projectRunStateToViewModel(
+        {
+          ...explore,
+          phase: 'gameover',
+          battle: null,
+          dungeon: {
+            ...explore.dungeon,
+            encounters: revGameoverEnc.proxy as unknown as RunState['dungeon']['encounters'],
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmGameover.phase).toBe('gameover');
+      expect(vmGameover.party.length).toBe(3);
+    });
+  });
+
   describe('Static redlines on src/ui/liveAdapter.ts', () => {
     it('maintains zero forbidden terms, zero unsafe patterns, and sim imports only from ../sim/index', () => {
       const adapterSrc = readFileSync(resolve('src/ui/liveAdapter.ts'), 'utf8');

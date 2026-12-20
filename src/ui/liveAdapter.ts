@@ -3703,7 +3703,7 @@ function resolveSimBossPhaseFloorFromSnapshot(
     !Number.isFinite(rawMaxPhases) ||
     rawPhase >= Math.floor(rawMaxPhases) ||
     typeof rawArchetypeId !== 'string' ||
-    !Array.isArray(rawThresholds)
+    !isSafeArray(rawThresholds)
   ) {
     return 0;
   }
@@ -3715,7 +3715,7 @@ function resolveSimBossPhaseFloorFromSnapshot(
   if (safeMaxHp <= 1) {
     return 0;
   }
-  const thresholdBp: unknown = rawThresholds[rawPhase - 1];
+  const thresholdBp: unknown = readOwnArrayElemSafe(rawThresholds, rawPhase - 1);
   if (typeof thresholdBp !== 'number' || !Number.isFinite(thresholdBp)) {
     return 0;
   }
@@ -10289,10 +10289,10 @@ function simulateUnitSwitchIncoming(
       thresholdsBp: readonly number[] | undefined,
       phase: 1 | 2 | 3,
     ): number | null => {
-      if (!Array.isArray(thresholdsBp) || maxHp <= 1) {
+      if (!isSafeArray(thresholdsBp) || maxHp <= 1) {
         return null;
       }
-      const rawBp = thresholdsBp[phase - 1];
+      const rawBp = readOwnArrayElemSafe(thresholdsBp, phase - 1);
       if (typeof rawBp !== 'number' || !Number.isFinite(rawBp)) {
         return null;
       }
@@ -20733,18 +20733,22 @@ function projectDungeon(
     ? (rawDungeon as RunState['dungeon'])
     : null;
   if (telemetryDungeon !== null) {
-    const needsEncSlice =
-      Array.isArray(rawEncounters) && rawEncounters.length > MAX_DUNGEON_NODE_SCAN_VIEW;
-    const needsShrineSlice =
-      Array.isArray(rawShrines) && rawShrines.length > MAX_DUNGEON_NODE_SCAN_VIEW;
-    const needsSancSlice =
-      Array.isArray(rawSanctuaries) && rawSanctuaries.length > MAX_DUNGEON_NODE_SCAN_VIEW;
-    const needsVaultSlice =
-      Array.isArray(rawVaults) && rawVaults.length > MAX_DUNGEON_NODE_SCAN_VIEW;
-    const needsTrapSlice =
-      Array.isArray(rawTraps) && rawTraps.length > MAX_DUNGEON_NODE_SCAN_VIEW;
-    const needsAltarSlice =
-      Array.isArray(rawAltars) && rawAltars.length > MAX_DUNGEON_NODE_SCAN_VIEW;
+    const needsSafeSlice = (raw: unknown): boolean => {
+      if (raw === undefined || raw === null) return false;
+      if (!isSafeArray(raw)) return true;
+      const rawLen = readPropSafe(raw, 'length');
+      return (
+        typeof rawLen === 'number' &&
+        Number.isFinite(rawLen) &&
+        rawLen > MAX_DUNGEON_NODE_SCAN_VIEW
+      );
+    };
+    const needsEncSlice = needsSafeSlice(rawEncounters);
+    const needsShrineSlice = needsSafeSlice(rawShrines);
+    const needsSancSlice = needsSafeSlice(rawSanctuaries);
+    const needsVaultSlice = needsSafeSlice(rawVaults);
+    const needsTrapSlice = needsSafeSlice(rawTraps);
+    const needsAltarSlice = needsSafeSlice(rawAltars);
     if (
       needsEncSlice ||
       needsShrineSlice ||
@@ -20754,6 +20758,9 @@ function projectDungeon(
       needsAltarSlice
     ) {
       const boundCopy = <T>(raw: unknown, len: number): T[] => {
+        if (!isSafeArray(raw) || len <= 0) {
+          return [];
+        }
         const arr = raw as readonly unknown[];
         const out: T[] = [];
         for (let bi = 0; bi < len; bi += 1) {
@@ -21680,7 +21687,7 @@ function projectSanctuaryPrompt(state: RunState): SanctuaryPromptView | null {
     return null;
   }
   const sanctuaries =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.sanctuaries)
+    isRecord(state.dungeon) && isSafeArray(state.dungeon.sanctuaries)
       ? state.dungeon.sanctuaries
       : [];
   const sanctuary = sanctuaries.find(
@@ -21788,8 +21795,8 @@ function countAlertableEncountersNearVault(
     width > MAX_VAULT_BFS_GRID_CELLS ||
     height > MAX_VAULT_BFS_GRID_CELLS ||
     width * height > MAX_VAULT_BFS_GRID_CELLS ||
-    !Array.isArray(tiles) ||
-    !Array.isArray(encounters) ||
+    !isSafeArray(tiles) ||
+    !isSafeArray(encounters) ||
     tiles.length !== width * height ||
     !Number.isInteger(origin.x) ||
     !Number.isInteger(origin.y) ||
@@ -21890,7 +21897,7 @@ function countAlertableEncountersNearVault(
         }
         blocked[bIdx] = 1;
       };
-      if (Array.isArray(dungeon.traps)) {
+      if (isSafeArray(dungeon.traps)) {
         for (let t = 0; t < dungeon.traps.length; t += 1) {
           const trap = dungeon.traps[t];
           if (
@@ -21944,7 +21951,7 @@ function countAlertableEncountersNearVault(
           }
         }
       }
-      if (Array.isArray(dungeon.eliteTrials)) {
+      if (isSafeArray(dungeon.eliteTrials)) {
         for (let et = 0; et < dungeon.eliteTrials.length; et += 1) {
           const trial = dungeon.eliteTrials[et];
           if (isRecord(trial) && typeof trial.id === 'string' && trial.resolved === false) {
@@ -21952,7 +21959,7 @@ function countAlertableEncountersNearVault(
           }
         }
       }
-      if (Array.isArray(dungeon.secretRooms)) {
+      if (isSafeArray(dungeon.secretRooms)) {
         for (let sr = 0; sr < dungeon.secretRooms.length; sr += 1) {
           const secretRoom = dungeon.secretRooms[sr];
           if (
@@ -25973,7 +25980,7 @@ function formatWhisperForEvent(
           isFinitePoint(dungeon.playerPos) &&
           Number.isInteger(dungeon.playerPos.x) &&
           Number.isInteger(dungeon.playerPos.y) &&
-          Array.isArray(dungeon.encounters)
+          isSafeArray(dungeon.encounters)
         ) {
           const alertedSet =
             alertCount > 0
@@ -25983,8 +25990,9 @@ function formatWhisperForEvent(
                   ),
                 )
               : null;
-          for (let j = 0; j < dungeon.encounters.length; j += 1) {
-            const enc = dungeon.encounters[j];
+          const encScanLen = readBoundedArrayScanLen(dungeon.encounters, MAX_DUNGEON_NODE_SCAN_VIEW);
+          for (let j = 0; j < encScanLen; j += 1) {
+            const enc = readOwnArrayElemSafe(dungeon.encounters as readonly unknown[], j);
             if (
               !isRecord(enc) ||
               enc.resolved === true ||
@@ -26764,7 +26772,7 @@ function formatLatestWhisper(
       : '精锐战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
   }
   const safeSanctuaries =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.sanctuaries)
+    isRecord(state.dungeon) && isSafeArray(state.dungeon.sanctuaries)
       ? state.dungeon.sanctuaries
       : [];
   if (
@@ -26779,7 +26787,7 @@ function formatLatestWhisper(
     return '◎ 憩息火盆 · [1]燃灯 / [2]敛息 / [0]暂留';
   }
   const safeVaults =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.vaults) ? state.dungeon.vaults : [];
+    isRecord(state.dungeon) && isSafeArray(state.dungeon.vaults) ? state.dungeon.vaults : [];
   if (
     state.phase === 'explore' &&
     state.vaultMode === true &&
@@ -26790,7 +26798,7 @@ function formatLatestWhisper(
     return '◆ 藏器宝库 · [1]夺珍/[2]慎启偏匣/[0]暂离';
   }
   const safeAltars =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.altars) ? state.dungeon.altars : [];
+    isRecord(state.dungeon) && isSafeArray(state.dungeon.altars) ? state.dungeon.altars : [];
   const trimmedPendingAltarId =
     typeof state.pendingAltarId === 'string' ? state.pendingAltarId.trim() : '';
   if (
@@ -26861,7 +26869,7 @@ function formatLatestWhisper(
     return '血契古坛 · [1]献血立契 / [2]暂离保留';
   }
   const safeEliteTrials =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.eliteTrials)
+    isRecord(state.dungeon) && isSafeArray(state.dungeon.eliteTrials)
       ? state.dungeon.eliteTrials
       : [];
   const trimmedPendingEliteTrialId =
@@ -29462,7 +29470,7 @@ function resolveBossNextPhaseThresholdHpView(
     !Number.isFinite(rawMaxPhases) ||
     rawPhase >= Math.floor(rawMaxPhases) ||
     typeof rawArchetypeId !== 'string' ||
-    !Array.isArray(rawThresholds)
+    !isSafeArray(rawThresholds)
   ) {
     return null;
   }
@@ -29474,7 +29482,7 @@ function resolveBossNextPhaseThresholdHpView(
   if (safeMaxHp <= 1) {
     return null;
   }
-  const thresholdBp: unknown = rawThresholds[rawPhase - 1];
+  const thresholdBp: unknown = readOwnArrayElemSafe(rawThresholds, rawPhase - 1);
   if (typeof thresholdBp !== 'number' || !Number.isFinite(thresholdBp)) {
     return null;
   }
@@ -34002,7 +34010,7 @@ function projectBossStageView(
     }
     safePhaseThresholdsBp = parsedThresholds;
   } else {
-    safePhaseThresholdsBp = Array.isArray(rawPhaseThresholds) ? [] : meta.phaseThresholdsBp;
+    safePhaseThresholdsBp = isSafeArray(rawPhaseThresholds) ? [] : meta.phaseThresholdsBp;
   }
   const matchingUltimateIntent =
     rawCharge !== null
@@ -34992,7 +35000,7 @@ function detectWasBossDefeat(
   const rawStats = isRecord(state.stats) ? state.stats : null;
   const rawDeathCause =
     rawStats !== null && typeof rawStats.deathCause === 'string' ? rawStats.deathCause.trim() : '';
-  if (isRecord(state.dungeon) && Array.isArray(state.dungeon.encounters)) {
+  if (isRecord(state.dungeon) && isSafeArray(state.dungeon.encounters)) {
     if (rawDeathCause.length === 0) {
       return false;
     }
@@ -35071,7 +35079,7 @@ function detectWasEliteTrialDefeat(
   if (state.eliteTrialMode !== true || !isRecord(state.dungeon)) {
     return false;
   }
-  const rawTrials = Array.isArray(state.dungeon.eliteTrials) ? state.dungeon.eliteTrials : [];
+  const rawTrials = isSafeArray(state.dungeon.eliteTrials) ? state.dungeon.eliteTrials : [];
   if (rawTrials.length === 0) {
     return false;
   }
@@ -35151,7 +35159,7 @@ function detectWasEliteTrialDefeat(
   if (!hasUnresolvedTrialAtPlayerPos || !hasBattleGameover) {
     return false;
   }
-  if (px !== null && py !== null && Array.isArray(state.dungeon.encounters)) {
+  if (px !== null && py !== null && isSafeArray(state.dungeon.encounters)) {
     const encScanLen = readBoundedArrayScanLen(state.dungeon.encounters, MAX_DUNGEON_NODE_SCAN_VIEW);
     const encArr = state.dungeon.encounters as readonly unknown[];
     for (let i = 0; i < encScanLen; i += 1) {
@@ -35229,11 +35237,11 @@ function detectFinalBattleAllowFlee(
     }
   }
   const rawContent = index.content;
-  const rawContentEncounters = isRecord(rawContent) ? rawContent.encounters : null;
-  const contentEncounters = Array.isArray(rawContentEncounters) ? rawContentEncounters : null;
+  const rawContentEncounters = isRecord(rawContent) ? readPropSafe(rawContent, 'encounters') : null;
+  const contentEncounters = isSafeArray(rawContentEncounters) ? rawContentEncounters : null;
   const rawDungeon = state.dungeon;
-  const rawDungeonEncountersCandidate = isRecord(rawDungeon) ? rawDungeon.encounters : null;
-  const rawDungeonEncounters = Array.isArray(rawDungeonEncountersCandidate)
+  const rawDungeonEncountersCandidate = isRecord(rawDungeon) ? readPropSafe(rawDungeon, 'encounters') : null;
+  const rawDungeonEncounters = isSafeArray(rawDungeonEncountersCandidate)
     ? rawDungeonEncountersCandidate
     : null;
   const rawPlayerPos = isRecord(rawDungeon) ? rawDungeon.playerPos : null;
@@ -35630,8 +35638,8 @@ function detectFinalBattleTier(
       readonly leadSpeciesId: string;
     }> = [];
     const rawContent = index.content;
-    const rawContentEncounters = isRecord(rawContent) ? rawContent.encounters : null;
-    if (Array.isArray(rawContentEncounters)) {
+    const rawContentEncounters = isRecord(rawContent) ? readPropSafe(rawContent, 'encounters') : null;
+    if (isSafeArray(rawContentEncounters)) {
       const contentLen = rawContentEncounters.length;
       if (Number.isSafeInteger(contentLen) && contentLen > 0) {
         for (let i = 0; i < contentLen; i += 1) {
@@ -36271,7 +36279,7 @@ function projectSettlement(
   if (
     state.sanctuaryMode === true &&
     rawSettlementDungeon !== null &&
-    Array.isArray(rawSettlementDungeon.sanctuaries) &&
+    isSafeArray(rawSettlementDungeon.sanctuaries) &&
     Number.isInteger(rawSettlementDungeon.width) &&
     Number.isInteger(rawSettlementDungeon.height) &&
     rawSettlementDungeon.width > 0 &&
@@ -36280,7 +36288,7 @@ function projectSettlement(
     const dWidth: number = rawSettlementDungeon.width;
     const dHeight: number = rawSettlementDungeon.height;
     const dTiles = rawSettlementDungeon.tiles;
-    const hasValidTiles = Array.isArray(dTiles) && dTiles.length >= dWidth * dHeight;
+    const hasValidTiles = isSafeArray(dTiles) && dTiles.length >= dWidth * dHeight;
     const seenSanctuaryCells = new Set<number>();
     const rawSanctuaries: readonly unknown[] = rawSettlementDungeon.sanctuaries;
     for (let i = 0; i < rawSanctuaries.length; i += 1) {
@@ -38128,11 +38136,14 @@ export function createLiveViewModelSource(
               DEFAULT_AUDIO_MIXER_AMBIENCE,
             )
           : 0;
+      const isExplicitNonObjectState =
+        !getStateFailed &&
+        (rawState === null || rawState === undefined || typeof rawState !== 'object');
       const rawPhaseRead =
         !getStateFailed && isNonArrayObjectSafe(rawState)
           ? readPropSafe(rawState, 'phase')
           : SAFE_PROP_READ_FAILED;
-      if (rawPhaseRead === SAFE_PROP_READ_FAILED) {
+      if (!isExplicitNonObjectState && (getStateFailed || rawPhaseRead === SAFE_PROP_READ_FAILED)) {
         const fallbackIndex =
           Object.is(currentContent, lastContentRef) && lastContentImmutable
             ? index
@@ -38149,7 +38160,9 @@ export function createLiveViewModelSource(
             : undefined,
         );
       }
-      const state: RunState = rawState as unknown as RunState;
+      const state: RunState = isExplicitNonObjectState
+        ? EMPTY_FALLBACK_RUN_STATE
+        : (rawState as unknown as RunState);
       const sameAudioMixer = hasAudioMixer
         ? lastVmAudioMixer !== undefined &&
           Object.is(nextMasterVolume, lastVmAudioMixer.masterVolume) &&
@@ -38161,7 +38174,9 @@ export function createLiveViewModelSource(
         : undefined;
       const rawSelectedTargetIndex =
         typeof rawSelectedTargetCandidate === 'number' ? rawSelectedTargetCandidate : undefined;
-      const statePhase: RunState['phase'] = rawPhaseRead as RunState['phase'];
+      const statePhase: RunState['phase'] = isExplicitNonObjectState
+        ? EMPTY_FALLBACK_RUN_STATE.phase
+        : (rawPhaseRead as RunState['phase']);
       const rawSeedRead = readPropSafe(state, 'seed');
       const rawSeed = rawSeedRead === SAFE_PROP_READ_FAILED ? 0 : (rawSeedRead as number);
       const rawFloorRead = readPropSafe(state, 'floor');
