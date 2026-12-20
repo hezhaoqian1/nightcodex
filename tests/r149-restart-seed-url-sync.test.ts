@@ -39,9 +39,11 @@ vi.mock('phaser', () => ({
 import { parseBootQuery } from '../src/save/storage';
 import { ExploreScene } from '../src/scenes/ExploreScene';
 import {
+  MAX_SEED_SYNC_URL_LENGTH,
   buildSeedSyncedUrl,
   syncBrowserSeedQueryParam,
   type BrowserSeedSyncWindowLike,
+  type SyncBrowserSeedQueryParamOptions,
 } from '../src/scenes/exploreSceneHelpers';
 
 interface InstalledBrowserWindow {
@@ -172,9 +174,19 @@ interface ExploreSceneTestAccess {
 const activeCleanups: Array<() => void> = [];
 
 afterEach(() => {
+  let firstError: unknown = undefined;
   while (activeCleanups.length > 0) {
     const cleanup = activeCleanups.pop();
-    cleanup?.();
+    try {
+      cleanup?.();
+    } catch (err) {
+      if (firstError === undefined) {
+        firstError = err;
+      }
+    }
+  }
+  if (firstError !== undefined) {
+    throw firstError;
   }
 });
 
@@ -249,6 +261,57 @@ describe('R149 Track C: buildSeedSyncedUrl pure URL helper', () => {
 
     expect(buildSeedSyncedUrl('', 20270188)).toBeNull();
     expect(buildSeedSyncedUrl(null as unknown as string, 20270188)).toBeNull();
+  });
+
+  it('[P1-1] refuses to rewrite empty or invalid ?seed= URLs where parseBootQuery returns explicitSeed: null, while accepting valid parseBootQuery seeds', () => {
+    const invalidExistingSeedUrls = [
+      'http://127.0.0.1:16780/?seed=',
+      'http://127.0.0.1:16780/?seed',
+      'http://127.0.0.1:16780/?seed=abc',
+      'http://127.0.0.1:16780/?seed=1.5',
+      'http://127.0.0.1:16780/?seed=%2B123',
+      'http://127.0.0.1:16780/?seed=999999999999999999999',
+      'http://127.0.0.1:16780/?seed=abc&seed=20270187',
+      'http://127.0.0.1:16780/?foo=1&seed=&bar=2#hash',
+    ];
+    for (const url of invalidExistingSeedUrls) {
+      expect(parseBootQuery(new URL(url).search).explicitSeed).toBeNull();
+      expect(buildSeedSyncedUrl(url, 20270188), `must not rewrite ${url}`).toBeNull();
+    }
+
+    // Valid parseBootQuery seeds (0, negative safe int, padded whitespace, valid first seed with trailing duplicate)
+    const validExistingSeedCases: ReadonlyArray<readonly [string, string]> = [
+      ['http://127.0.0.1:16780/?seed=0', 'http://127.0.0.1:16780/?seed=20270188'],
+      ['http://127.0.0.1:16780/?seed=-5', 'http://127.0.0.1:16780/?seed=20270188'],
+      ['http://127.0.0.1:16780/?seed=%2020270187%20', 'http://127.0.0.1:16780/?seed=20270188'],
+      ['http://127.0.0.1:16780/?seed=20270187&seed=999', 'http://127.0.0.1:16780/?seed=20270188'],
+      ['http://127.0.0.1:16780/?seed=20270187&seed=abc', 'http://127.0.0.1:16780/?seed=20270188'],
+    ];
+    for (const [inputUrl, expectedUrl] of validExistingSeedCases) {
+      expect(parseBootQuery(new URL(inputUrl).search).explicitSeed).not.toBeNull();
+      expect(buildSeedSyncedUrl(inputUrl, 20270188)).toBe(expectedUrl);
+    }
+  });
+
+  it('[P2-2] rejects oversized URLs above MAX_SEED_SYNC_URL_LENGTH in O(1) without stalling', () => {
+    expect(MAX_SEED_SYNC_URL_LENGTH).toBe(65_536);
+
+    const basePrefix = 'http://127.0.0.1:16780/?seed=20270187&pad=';
+    const exactLimitUrl = basePrefix + 'a'.repeat(MAX_SEED_SYNC_URL_LENGTH - basePrefix.length);
+    expect(exactLimitUrl.length).toBe(MAX_SEED_SYNC_URL_LENGTH);
+    expect(buildSeedSyncedUrl(exactLimitUrl, 20270188)).toBe(
+      'http://127.0.0.1:16780/?seed=20270188&pad=' +
+        'a'.repeat(MAX_SEED_SYNC_URL_LENGTH - basePrefix.length),
+    );
+
+    const overByOneUrl = exactLimitUrl + 'a';
+    expect(overByOneUrl.length).toBe(MAX_SEED_SYNC_URL_LENGTH + 1);
+    expect(buildSeedSyncedUrl(overByOneUrl, 20270188)).toBeNull();
+
+    const tenMbUrl = basePrefix + 'a'.repeat(10_000_000);
+    const startMs = performance.now();
+    expect(buildSeedSyncedUrl(tenMbUrl, 20270188)).toBeNull();
+    expect(performance.now() - startMs).toBeLessThan(50);
   });
 });
 
@@ -491,6 +554,95 @@ describe('R149 Track C: syncBrowserSeedQueryParam browser guard & fail-safety', 
     expect(replaceFnReads).toBe(1);
     expect(singleReadReplace).toHaveBeenCalledTimes(1);
   });
+
+  it('[P2-1] single-reads globalThis.window on production path and safely ignores null/primitive options', () => {
+    const prevWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    activeCleanups.push(() => {
+      if (prevWindowDesc === undefined) {
+        Reflect.deleteProperty(globalThis, 'window');
+      } else {
+        Object.defineProperty(globalThis, 'window', prevWindowDesc);
+      }
+    });
+
+    let windowReads = 0;
+    const replaceState = vi.fn();
+    const fakeWin: BrowserSeedSyncWindowLike = {
+      location: { href: 'http://127.0.0.1:16780/?seed=20270187' },
+      history: { state: { k: 1 }, replaceState },
+    };
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      get() {
+        windowReads += 1;
+        if (windowReads > 1) {
+          throw new Error('globalThis.window read more than once');
+        }
+        return fakeWin;
+      },
+    });
+
+    expect(syncBrowserSeedQueryParam(20270188, { isPreview: false })).toBe(true);
+    expect(windowReads).toBe(1);
+    expect(replaceState).toHaveBeenCalledTimes(1);
+
+    // Null and primitive options must NOT throw TypeError (`'win' in options`) and still sync via globalThis.window
+    for (const oddOptions of [null, 'bad', 42, true] as unknown[]) {
+      windowReads = 0;
+      expect(() =>
+        syncBrowserSeedQueryParam(20270188, oddOptions as SyncBrowserSeedQueryParamOptions),
+      ).not.toThrow();
+      windowReads = 0;
+      expect(
+        syncBrowserSeedQueryParam(20270188, oddOptions as SyncBrowserSeedQueryParamOptions),
+      ).toBe(true);
+      expect(windowReads).toBe(1);
+    }
+  });
+
+  it('[P2-2] rejects oversized 10MB href and pathname+search+hash fallback URLs in O(1) before concatenating', () => {
+    const replaceState = vi.fn();
+    const bigPad = 'x'.repeat(10_000_000);
+
+    const startHrefMs = performance.now();
+    expect(
+      syncBrowserSeedQueryParam(20270188, {
+        win: {
+          location: { href: `http://127.0.0.1:16780/?seed=20270187&pad=${bigPad}` },
+          history: { state: null, replaceState },
+        },
+      }),
+    ).toBe(false);
+    expect(performance.now() - startHrefMs).toBeLessThan(50);
+
+    const startFallbackSearchMs = performance.now();
+    expect(
+      syncBrowserSeedQueryParam(20270188, {
+        win: {
+          location: { pathname: '/', search: `?seed=20270187&pad=${bigPad}`, hash: '' },
+          history: { state: null, replaceState },
+        },
+      }),
+    ).toBe(false);
+    expect(performance.now() - startFallbackSearchMs).toBeLessThan(50);
+
+    const startFallbackPartsMs = performance.now();
+    expect(
+      syncBrowserSeedQueryParam(20270188, {
+        win: {
+          location: {
+            pathname: `/${'p'.repeat(40_000)}`,
+            search: '?seed=20270187',
+            hash: `#${'h'.repeat(40_000)}`,
+          },
+          history: { state: null, replaceState },
+        },
+      }),
+    ).toBe(false);
+    expect(performance.now() - startFallbackPartsMs).toBeLessThan(50);
+
+    expect(replaceState).not.toHaveBeenCalled();
+  });
 });
 
 describe('R149 Track C: ExploreScene end-to-end [R] quick-restart & new-seed URL sync', () => {
@@ -575,6 +727,33 @@ describe('R149 Track C: ExploreScene end-to-end [R] quick-restart & new-seed URL
     expect(env.history.replaceState).not.toHaveBeenCalled();
     expect(env.history.pushState).not.toHaveBeenCalled();
     expect(env.location.href).toBe('http://127.0.0.1:16780/?floors=3#top');
+  });
+
+  it('[P1-1] ExploreScene [R] restart never rewrites invalid/empty ?seed= URLs into isolated seed mode', () => {
+    for (const invalidUrl of [
+      'http://127.0.0.1:16780/?seed=',
+      'http://127.0.0.1:16780/?seed=abc',
+      'http://127.0.0.1:16780/?seed=abc&seed=20270187',
+    ]) {
+      const env = installFakeBrowserWindow(invalidUrl);
+      activeCleanups.push(env.restore);
+
+      const scene = new ExploreScene();
+      activeCleanups.push(() => scene.dispose());
+      const access = scene as unknown as ExploreSceneTestAccess;
+
+      expect(parseBootQuery(env.location.search).explicitSeed).toBeNull();
+      access.handleKeyDown({
+        code: 'KeyR',
+        key: 'r',
+        repeat: false,
+        preventDefault: vi.fn(),
+      });
+
+      expect(env.history.replaceState).not.toHaveBeenCalled();
+      expect(env.location.href).toBe(invalidUrl);
+      expect(parseBootQuery(env.location.search).explicitSeed).toBeNull();
+    }
   });
 
   it('never modifies URL in preview mode (?preview=battle&seed=20270187)', () => {

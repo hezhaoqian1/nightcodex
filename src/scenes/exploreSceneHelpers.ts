@@ -6397,16 +6397,25 @@ export interface SyncBrowserSeedQueryParamOptions {
   readonly win?: BrowserSeedSyncWindowLike | null;
 }
 
+export const MAX_SEED_SYNC_URL_LENGTH = 65_536;
+
 /**
- * Pure URL helper that updates an existing `?seed=` query parameter to `nextSeed`.
+ * Pure URL helper that updates an existing valid `?seed=` query parameter to `nextSeed`.
  *
- * - Returns `null` when `?seed=` is absent (never pollutes clean URLs).
+ * - Returns `null` when `?seed=` is absent or invalid per `parseBootQuery` rules
+ *   (never pollutes clean URLs and never converts normal persistent-save URLs like
+ *   `?seed=` or `?seed=abc` into isolated seed mode).
+ * - Returns `null` when `rawUrl` exceeds `MAX_SEED_SYNC_URL_LENGTH` (O(1) stall guard).
  * - Returns `null` when `nextSeed` is not a non-negative safe integer.
  * - Returns `null` when the existing single `?seed=` already equals `String(nextSeed)`.
  * - Preserves origin/pathname prefix, all other query params + order, and `#hash`.
  */
 export function buildSeedSyncedUrl(rawUrl: string, nextSeed: number): string | null {
-  if (typeof rawUrl !== 'string' || rawUrl.length === 0) {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_SEED_SYNC_URL_LENGTH
+  ) {
     return null;
   }
   if (typeof nextSeed !== 'number' || !Number.isSafeInteger(nextSeed) || nextSeed < 0) {
@@ -6428,7 +6437,12 @@ export function buildSeedSyncedUrl(rawUrl: string, nextSeed: number): string | n
   }
 
   const params = new URLSearchParams(rawQuery);
-  if (!params.has('seed')) {
+  const rawExistingSeed = params.get('seed')?.trim();
+  if (rawExistingSeed === undefined || !/^-?\d+$/.test(rawExistingSeed)) {
+    return null;
+  }
+  const parsedExistingSeed = Number(rawExistingSeed);
+  if (!Number.isSafeInteger(parsedExistingSeed)) {
     return null;
   }
 
@@ -6449,14 +6463,15 @@ export function buildSeedSyncedUrl(rawUrl: string, nextSeed: number): string | n
 }
 
 /**
- * Syncs an existing browser `?seed=` query parameter via `history.replaceState` after
+ * Syncs an existing valid browser `?seed=` query parameter via `history.replaceState` after
  * a restart or new-seed run transition.
  *
- * - Strictly no-op when `isPreview` is true, `nextSeed` is invalid, `?seed=` is absent,
- *   or `?seed=` already equals `String(nextSeed)`.
+ * - Strictly no-op when `isPreview` is true, `nextSeed` is invalid, `?seed=` is absent or
+ *   invalid per `parseBootQuery`, URL exceeds `MAX_SEED_SYNC_URL_LENGTH`, or `?seed=`
+ *   already equals `String(nextSeed)`.
  * - Uses `history.replaceState(history.state ?? null, '', updatedUrl)` (never `pushState` or reload).
- * - Single-read guarded in `try/catch` so headless Node, restricted iframes, and throwing
- *   getters (`SecurityError`, etc.) never throw or block restart.
+ * - Single-read guarded in `try/catch` (including `globalThis.window`) so headless Node,
+ *   restricted iframes, and throwing getters (`SecurityError`, etc.) never throw or block restart.
  */
 export function syncBrowserSeedQueryParam(
   nextSeed: number,
@@ -6467,16 +6482,18 @@ export function syncBrowserSeedQueryParam(
   }
 
   try {
-    if (options?.isPreview === true) {
+    const hasOptionsObj = options != null && typeof options === 'object';
+    if (hasOptionsObj && options.isPreview === true) {
       return false;
     }
 
     const win: BrowserSeedSyncWindowLike | null | undefined =
-      options !== undefined && 'win' in options
+      hasOptionsObj && 'win' in options
         ? options.win
-        : typeof window !== 'undefined'
-          ? (window as unknown as BrowserSeedSyncWindowLike)
-          : undefined;
+        : ((globalThis as { readonly window?: unknown }).window as
+            | BrowserSeedSyncWindowLike
+            | null
+            | undefined);
     if (win == null || typeof win !== 'object') {
       return false;
     }
@@ -6489,22 +6506,37 @@ export function syncBrowserSeedQueryParam(
     const rawHref = loc.href;
     let currentUrl: string;
     if (typeof rawHref === 'string' && rawHref.length > 0) {
+      if (rawHref.length > MAX_SEED_SYNC_URL_LENGTH) {
+        return false;
+      }
       currentUrl = rawHref;
     } else {
       const rawSearch = loc.search;
-      if (typeof rawSearch !== 'string' || rawSearch.length === 0) {
+      if (
+        typeof rawSearch !== 'string' ||
+        rawSearch.length === 0 ||
+        rawSearch.length > MAX_SEED_SYNC_URL_LENGTH
+      ) {
         return false;
       }
       const rawPathname = loc.pathname;
       const rawHash = loc.hash;
       const pathname = typeof rawPathname === 'string' ? rawPathname : '';
-      const search = rawSearch.startsWith('?') ? rawSearch : `?${rawSearch}`;
+      const rawHashStr = typeof rawHash === 'string' ? rawHash : '';
+      const needsSearchPrefix = rawSearch.charCodeAt(0) !== 63; // '?'
+      const needsHashPrefix = rawHashStr.length > 0 && rawHashStr.charCodeAt(0) !== 35; // '#'
+      const totalLen =
+        pathname.length +
+        rawSearch.length +
+        (needsSearchPrefix ? 1 : 0) +
+        rawHashStr.length +
+        (needsHashPrefix ? 1 : 0);
+      if (totalLen > MAX_SEED_SYNC_URL_LENGTH) {
+        return false;
+      }
+      const search = needsSearchPrefix ? `?${rawSearch}` : rawSearch;
       const hash =
-        typeof rawHash === 'string' && rawHash.length > 0
-          ? rawHash.startsWith('#')
-            ? rawHash
-            : `#${rawHash}`
-          : '';
+        rawHashStr.length > 0 ? (needsHashPrefix ? `#${rawHashStr}` : rawHashStr) : '';
       currentUrl = `${pathname}${search}${hash}`;
     }
 
