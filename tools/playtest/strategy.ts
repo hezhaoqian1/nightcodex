@@ -7,6 +7,15 @@ import {
   type BrowserRunModeOverrides,
 } from '../../src/save/browserModes';
 import { buildHubRunLoadout, type MetaProgress } from '../../src/save/progression';
+import {
+  filterSuppressedEliteTrialMoveEvents,
+  findResolvedEliteTrialChoiceEvent,
+  hasBlockingHigherPriorityExploreOffer,
+  hasEnteredEliteTrialEvent,
+  recordDeclinedEliteTrialKey,
+  resolveEliteTrialDeclineKeyAtPos,
+  resolvePendingEliteTrialDeclineKey,
+} from '../../src/scenes/exploreSceneHelpers';
 import { evaluateRelicSynergiesReadOnly } from '../../src/ui/liveAdapter';
 import {
   createRun,
@@ -30,6 +39,7 @@ import {
   type RelicInstance,
   type RelicSynergyTag,
   type RunState,
+  type SimEvent,
   type SkillDef,
   type SpeciesDef,
   type StarterCreatureSpec,
@@ -348,6 +358,87 @@ export function createShadowRunFromMeta(
 
 export function stepShadow(state: RunState, input: SimInput): RunState {
   return step(state, input, CONTENT_PACK);
+}
+
+/**
+ * [R68 / R76-1] Mirrors `ExploreScene.dispatch` (`src/scenes/ExploreScene.ts:13887-13943`) for
+ * Core `[R161-Play-2]` declined Elite Trial anti-repop:
+ * - Leaving an Elite Trial (`choose_elite_trial(leave)`) records its canonical decline key;
+ * - Accepting (`choose_elite_trial(accept)`) clears that key;
+ * - Walking (`move`) back onto a previously declined Elite Trial tile automatically issues the
+ *   same follow-up `choose_elite_trial(leave)` step (advancing `tick` by +2 and clearing
+ *   `pendingEliteTrialId`), while intentional `interact` (`[E]`/`Enter`) still re-opens it;
+ * - Preserves filtered move events alongside `autoLeft.lastEvents` in `stepEvents` so telemetry
+ *   counters (`corrodeTideSurges`, `trapsTriggered`, etc.) stay intact on pass-through steps.
+ */
+export function stepShadowWithSceneMirrors(
+  prevState: RunState,
+  input: SimInput,
+  declinedEliteTrialKeys?: Set<string>,
+): {
+  readonly nextState: RunState;
+  readonly stepEvents: readonly SimEvent[];
+  readonly autoSuppressedEliteTrial: boolean;
+} {
+  const prevPendingEliteTrialKey =
+    declinedEliteTrialKeys instanceof Set &&
+    (input.type === 'choose_elite_trial' || input.type === 'move')
+      ? resolvePendingEliteTrialDeclineKey(prevState)
+      : null;
+  const steppedState = step(prevState, input, CONTENT_PACK);
+  if (input.type === 'choose_elite_trial' && declinedEliteTrialKeys instanceof Set) {
+    const resolvedTrial = findResolvedEliteTrialChoiceEvent(steppedState);
+    if (resolvedTrial !== null && resolvedTrial.choice === 'leave') {
+      const declineKey =
+        resolveEliteTrialDeclineKeyAtPos(steppedState, resolvedTrial.eliteTrialId) ??
+        prevPendingEliteTrialKey;
+      recordDeclinedEliteTrialKey(declinedEliteTrialKeys, declineKey);
+    } else if (
+      input.choice === 'accept' &&
+      prevPendingEliteTrialKey !== null &&
+      resolvePendingEliteTrialDeclineKey(steppedState) === null
+    ) {
+      declinedEliteTrialKeys.delete(prevPendingEliteTrialKey);
+    }
+  } else if (
+    input.type === 'move' &&
+    prevPendingEliteTrialKey === null &&
+    declinedEliteTrialKeys instanceof Set &&
+    declinedEliteTrialKeys.size > 0
+  ) {
+    const pendingKey = resolvePendingEliteTrialDeclineKey(steppedState);
+    if (
+      pendingKey !== null &&
+      declinedEliteTrialKeys.has(pendingKey) &&
+      !hasBlockingHigherPriorityExploreOffer(steppedState) &&
+      hasEnteredEliteTrialEvent(steppedState.lastEvents, steppedState.pendingEliteTrialId)
+    ) {
+      const autoLeft = step(
+        steppedState,
+        { type: 'choose_elite_trial', choice: 'leave' },
+        CONTENT_PACK,
+      );
+      const autoLeftResolved = findResolvedEliteTrialChoiceEvent(autoLeft);
+      if (
+        autoLeft.phase === 'explore' &&
+        autoLeftResolved !== null &&
+        autoLeftResolved.choice === 'leave' &&
+        resolvePendingEliteTrialDeclineKey(autoLeft) === null
+      ) {
+        const suppressedMoveEvents = filterSuppressedEliteTrialMoveEvents(steppedState.lastEvents);
+        return {
+          nextState: autoLeft,
+          stepEvents: [...suppressedMoveEvents, ...autoLeft.lastEvents],
+          autoSuppressedEliteTrial: true,
+        };
+      }
+    }
+  }
+  return {
+    nextState: steppedState,
+    stepEvents: steppedState.lastEvents,
+    autoSuppressedEliteTrial: false,
+  };
 }
 
 export function hashShadow(state: RunState): string {

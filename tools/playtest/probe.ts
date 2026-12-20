@@ -2789,7 +2789,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         );
       }
     }
-    // [R65][R67] Informational cross-battle stale-count guard tracking @mon-core [R161-Play-2]
+    // [R65][R67][R68] Informational cross-battle stale-count guard tracking @mon-core [R161-Play-2]
     // (pure DOM visibility/text/children read; runs ONLY inside readUiLayoutOverflows).
     const isElHiddenForLog = (el) => {
       if (!el) return true;
@@ -2799,15 +2799,24 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       ) {
         return true;
       }
-      if (typeof window.getComputedStyle === 'function') {
-        try {
-          const st = window.getComputedStyle(el);
-          if (st && (st.display === 'none' || st.visibility === 'hidden')) {
-            return true;
-          }
-        } catch {
-          // fall through
+      let cur = el;
+      let depth = 0;
+      while (cur && depth < 32) {
+        if (cur.hidden) {
+          return true;
         }
+        if (typeof window.getComputedStyle === 'function') {
+          try {
+            const st = window.getComputedStyle(cur);
+            if (st && (st.display === 'none' || st.visibility === 'hidden')) {
+              return true;
+            }
+          } catch {
+            // fall through
+          }
+        }
+        cur = cur.parentElement || null;
+        depth += 1;
       }
       return false;
     };
@@ -2856,8 +2865,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             drawerBodyEl && typeof drawerBodyEl.querySelectorAll === 'function'
               ? Array.from(drawerBodyEl.querySelectorAll('.nc-battle-log-empty'))
               : [];
-          let hasEmptyPlaceholder = emptyNodes.length > 0;
-          if (!hasEmptyPlaceholder && drawerBodyEl && drawerBodyEl.children && bodyChildrenLen > 0) {
+          const collectEmptyNodes = [];
+          for (let ei = 0; ei < emptyNodes.length; ei += 1) {
+            if (emptyNodes[ei]) collectEmptyNodes.push(emptyNodes[ei]);
+          }
+          if (collectEmptyNodes.length === 0 && drawerBodyEl && drawerBodyEl.children && bodyChildrenLen > 0) {
             for (let ci = 0; ci < bodyChildrenLen; ci += 1) {
               const ch = drawerBodyEl.children[ci];
               if (
@@ -2866,9 +2878,24 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                 typeof ch.classList.contains === 'function' &&
                 ch.classList.contains('nc-battle-log-empty')
               ) {
-                hasEmptyPlaceholder = true;
-                break;
+                collectEmptyNodes.push(ch);
               }
+            }
+          }
+          let hasUnfilteredEmptyPlaceholder = false;
+          let hasFilteredEmptyPlaceholder = false;
+          for (let ei = 0; ei < collectEmptyNodes.length; ei += 1) {
+            const en = collectEmptyNodes[ei];
+            const isFiltered = Boolean(
+              en &&
+                en.classList &&
+                typeof en.classList.contains === 'function' &&
+                en.classList.contains('nc-battle-log-empty--filtered'),
+            );
+            if (isFiltered) {
+              hasFilteredEmptyPlaceholder = true;
+            } else {
+              hasUnfilteredEmptyPlaceholder = true;
             }
           }
           const bodyEmpty = Boolean(
@@ -2876,7 +2903,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
               ((bodyChildrenLen === 0 &&
                 String(drawerBodyEl.textContent || '').trim().length === 0) ||
                 (visibleEntryCount === 0 &&
-                  hasEmptyPlaceholder &&
+                  hasUnfilteredEmptyPlaceholder &&
+                  staleCount > 0) ||
+                (visibleEntryCount === 0 &&
+                  hasFilteredEmptyPlaceholder &&
                   Number.isFinite(parsedFirst) &&
                   parsedFirst > 0)),
           );
@@ -5001,6 +5031,26 @@ export function aggregateProbeTelemetry(
       Math.abs(rawCheck.bootMaxFrameMs - fp.bootMaxFrameMs) > 0.1
     ) {
       return false;
+    }
+    if (fp.slowFramesOver50ms !== undefined) {
+      if (
+        !Array.isArray(fp.slowFramesOver50ms) ||
+        fp.slowFramesOver50ms.length > fp.over50ms ||
+        fp.slowFramesOver50ms.some((ev) => {
+          if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
+            return true;
+          }
+          const deltaMs = (ev as { readonly deltaMs?: unknown }).deltaMs;
+          return (
+            typeof deltaMs !== 'number' ||
+            !Number.isFinite(deltaMs) ||
+            deltaMs <= 49.95 ||
+            deltaMs > fp.maxFrameMs + 0.05
+          );
+        })
+      ) {
+        return false;
+      }
     }
     return true;
   };
