@@ -1072,7 +1072,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       ],
     };
     const comboShiftVm = projectRunStateToViewModel(comboShiftState, { content: CONTENT_PACK });
-    expect(comboShiftVm.latestEventLine).toContain('古窑残主转入二阶段「开窑焚火」（护盾 +14 · 速度 +1），五行转为火行（改惧水）！');
+    expect(comboShiftVm.latestEventLine).toContain('古窑残主转入二阶段「开窑焚火」（护盾 +14 · 速度 +1 · 净异留虚弱），五行转为火行（改惧水）！');
     expect(findForbiddenTerm(comboShiftVm.latestEventLine!)).toBeNull();
 
     // ExploreScene.triggerFeedbackForStep wiring for boss_element_shifted (standalone + combined + deferred entrance)
