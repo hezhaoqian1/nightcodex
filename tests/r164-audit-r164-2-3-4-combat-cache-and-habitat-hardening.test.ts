@@ -1273,6 +1273,25 @@ describe('[8b2879f9 R1] Adversarial audit closures (P1-1..5 & P2-1..2)', () => {
     );
     expect(wsClean).toBe(false);
     expect(wsMalformed).toBe(false);
+
+    // [771094e3 R2-P2-2] Per-element try/catch on unlockedRelicIds so throwing index 0 does not abort index 1
+    const throwingUnlocked: string[] = [];
+    Object.defineProperty(throwingUnlocked, 0, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-unlocked-0');
+      },
+    });
+    throwingUnlocked[1] = 'relic_a';
+    const throwUnlockMalformed = hasNewRelicsSafe(
+      { unlockedRelicIds: throwingUnlocked } as unknown as Parameters<typeof hasNewRelicsSafe>[0],
+      {
+        ...base,
+        relics: [mkRelic(''), mkRelic('relic_a')],
+      },
+    );
+    expect(throwUnlockMalformed).toBe(false);
   });
 });
 

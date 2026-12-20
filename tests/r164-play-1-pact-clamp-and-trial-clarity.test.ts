@@ -1116,19 +1116,103 @@ describe('[R164-Play-1] Clamped pact boost math honesty & Elite Trial +15% clari
       );
       expect(vmHighChance.battle?.binding?.pactSetupHint).toBeNull();
 
-      // [P2-2] Whitespace-only eliteTrialId ("   ") must NOT emit trial +15% bonus or （含试炼 +15%）
-      const vmWsTrial = projectRunStateToViewModel(
+      // [R2-P1-2] Bilateral parity with sim combat.ts:6581 (getEliteTrialPactBonusBp) & audit-r11 Case 15(I):
+      // empty/non-string/throwing eliteTrialId must NOT award trial +15%, while non-empty string matches sim.
+      const vmEmptyTrial = projectRunStateToViewModel(
         {
           ...trialGateBase,
-          battle: { ...trialGateBase.battle!, eliteTrialId: '   ' },
+          battle: { ...trialGateBase.battle!, eliteTrialId: '' },
         },
         { content: CONTENT_PACK },
       );
-      expect(vmWsTrial.battle?.isEliteTrial).toBeUndefined();
-      expect(vmWsTrial.battle?.binding?.breakdown.relicAffixBonusDetails ?? []).not.toContain(
+      expect(vmEmptyTrial.battle?.isEliteTrial).toBeUndefined();
+      expect(vmEmptyTrial.battle?.binding?.breakdown.relicAffixBonusDetails ?? []).not.toContain(
         '试炼法则·高契符印 +15%',
       );
-      expect(vmWsTrial.battle?.binding?.pactSetupHint ?? '').not.toContain('含试炼');
+      expect(vmEmptyTrial.battle?.binding?.pactSetupHint ?? '').not.toContain('含试炼');
+
+      // [R2-P1-1] Non-string / throwing activeMember.speciesId preserves canonical (出战兽) bearer tag
+      const pactAffix = CONTENT_PACK.affixes.find(
+        (a) => typeof a.statMod?.pactBonusBp === 'number' && a.statMod.pactBonusBp > 0,
+      );
+      expect(pactAffix).toBeDefined();
+      const throwingSpeciesLead: Record<string, unknown> = {
+        ...saltLead,
+        affixes: [pactAffix!.id],
+      };
+      Object.defineProperty(throwingSpeciesLead, 'speciesId', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile speciesId');
+        },
+      });
+      const vmThrowingSpecies = projectRunStateToViewModel(
+        {
+          ...revAffixState,
+          party: {
+            ...revAffixState.party,
+            members: [throwingSpeciesLead as unknown as typeof saltLead],
+          },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmThrowingSpecies.phase).toBe('battle');
+      expect(
+        vmThrowingSpecies.battle?.binding?.breakdown.relicAffixBonusDetails?.some((d) =>
+          d.includes('(出战兽)'),
+        ),
+      ).toBe(true);
+
+      // [R2-P2-1] breakdown=undefined + missing basePactBp (defaults to 2500) + hostility=2000 -> null;
+      // throwing SpeciesDef.basePactBp must NOT wipe battle ViewModel to explore!
+      const noBaseSpeciesPack: typeof CONTENT_PACK = {
+        ...CONTENT_PACK,
+        species: CONTENT_PACK.species.map((sp) =>
+          sp.id === foe.speciesId ? ({ ...sp, basePactBp: undefined } as unknown as typeof sp) : sp,
+        ),
+      };
+      const noBreakdownState: RunState = {
+        ...revAffixState,
+        party: { ...baseBattle.party, activeIndex: 0, members: [saltLead] },
+        battle: {
+          ...revAffixState.battle!,
+          enemies: [{ ...foe, hostility: 2000 }],
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 2000,
+            chanceBp: 500,
+            breakdown: undefined as unknown as NonNullable<RunState['battle']>['pactFactors']['breakdown'],
+            bondCondition: null,
+            conditionMet: true,
+          },
+        },
+      };
+      const vmNoBase = projectRunStateToViewModel(noBreakdownState, { content: noBaseSpeciesPack });
+      expect(vmNoBase.phase).toBe('battle');
+      expect(vmNoBase.battle?.binding?.pactSetupHint).toBeNull();
+
+      const throwingBaseSp: Record<string, unknown> = {
+        ...CONTENT_PACK.species.find((sp) => sp.id === foe.speciesId)!,
+      };
+      Object.defineProperty(throwingBaseSp, 'basePactBp', {
+        enumerable: true,
+        get() {
+          throw new Error('boom-basePactBp');
+        },
+      });
+      const throwingBasePack: typeof CONTENT_PACK = {
+        ...CONTENT_PACK,
+        species: CONTENT_PACK.species.map((sp) =>
+          sp.id === foe.speciesId ? (throwingBaseSp as unknown as typeof sp) : sp,
+        ),
+      };
+      const vmThrowBase = projectRunStateToViewModel(noBreakdownState, {
+        content: throwingBasePack,
+      });
+      expect(vmThrowBase.phase).toBe('battle');
+      expect(vmThrowBase.battle).not.toBeNull();
+      expect(vmThrowBase.battle?.binding?.pactSetupHint).toBeNull();
     });
 
     it('7. Enforces hard static redlines and ../sim/index boundary on src/ui/liveAdapter.ts', () => {

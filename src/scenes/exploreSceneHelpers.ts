@@ -2157,10 +2157,15 @@ export function hasNewRelicsSafe(meta: MetaProgress | null, state: RunState): bo
           : 0;
       unlockedSet = new Set<string>();
       for (let i = 0; i < uLen; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(rawUnlocked, i)) {
+        let entry: unknown;
+        try {
+          if (!Object.prototype.hasOwnProperty.call(rawUnlocked, i)) {
+            continue;
+          }
+          entry = rawUnlocked[i];
+        } catch {
           continue;
         }
-        const entry = rawUnlocked[i];
         if (typeof entry === 'string') {
           const trimmed = entry.trim();
           if (trimmed.length > 0 && !isUnsafeRelicKey(trimmed)) {

@@ -30203,8 +30203,11 @@ function computeEliteTrialPactBonusBpView(
   }
   const rawTrialId = readPropSafe(battle, 'eliteTrialId');
   const rawRewardKind = readPropSafe(battle, 'eliteTrialRewardKind');
+  // Bilateral parity with src/sim/battle/combat.ts:6581 (getEliteTrialPactBonusBp)
+  // and tests/regression/audit-r11-bilateral-parity-and-probe-hygiene.test.ts Case 15(I):
+  // checks non-empty length (no .trim()) so whitespace eliteTrialId matches live step() 1:1.
   return typeof rawTrialId === 'string' &&
-    rawTrialId.trim().length > 0 &&
+    rawTrialId.length > 0 &&
     rawRewardKind === 'high_bond_sigil'
     ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_VIEW
     : 0;
@@ -30408,11 +30411,10 @@ function collectRelicAndAffixPactBonusDetailsView(
           );
           if (clamped !== 0 && affixDef !== undefined) {
             if (bearerTag === null) {
-              const rawSpeciesId = readPropSafe(activeMember, 'speciesId');
-              bearerTag =
-                typeof rawSpeciesId === 'string'
-                  ? resolvePactAffixBearerTagView(rawSpeciesId, index)
-                  : '';
+              bearerTag = resolvePactAffixBearerTagView(
+                readPropSafe(activeMember, 'speciesId'),
+                index,
+              );
             }
             const rawAffixName = affixDef.name;
             const trimmedAffixName = typeof rawAffixName === 'string' ? rawAffixName.trim() : '';
@@ -33629,20 +33631,29 @@ function computePactSetupHint(
   }
   if (!breakdownResolved && currentChanceBp <= MIN_PACT_BP_VIEW) {
     const targetSpDef = index.speciesById.get(rawPactTarget.speciesId);
-    const rawSpeciesBaseBp = targetSpDef?.basePactBp;
-    if (typeof rawSpeciesBaseBp === 'number' && Number.isFinite(rawSpeciesBaseBp)) {
-      const reconstructed =
-        clampIntView(rawSpeciesBaseBp, 0, MAX_SAFE_BP_VIEW, 0) +
-        targetCurWeak * 800 +
-        initialSameClanCount * 800 -
-        curEffectiveHostility * 50 +
-        currentPactBonusBp;
-      if (
-        clampIntView(reconstructed, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
-        currentChanceBp
-      ) {
-        unclampedBaseBp = reconstructed;
-      }
+    const rawSpeciesBaseBp = isNonArrayObjectSafe(targetSpDef)
+      ? readPropSafe(targetSpDef, 'basePactBp')
+      : undefined;
+    if (rawSpeciesBaseBp === SAFE_PROP_READ_FAILED) {
+      return null;
+    }
+    const safeSpeciesBaseBp = clampIntView(
+      typeof rawSpeciesBaseBp === 'number' ? rawSpeciesBaseBp : undefined,
+      0,
+      MAX_SAFE_BP_VIEW,
+      2500,
+    );
+    const reconstructed =
+      safeSpeciesBaseBp +
+      targetCurWeak * 800 +
+      initialSameClanCount * 800 -
+      curEffectiveHostility * 50 +
+      currentPactBonusBp;
+    if (
+      clampIntView(reconstructed, MIN_PACT_BP_VIEW, MAX_PACT_BP_VIEW, currentChanceBp) ===
+      currentChanceBp
+    ) {
+      unclampedBaseBp = reconstructed;
     }
   }
 
