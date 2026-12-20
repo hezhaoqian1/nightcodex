@@ -919,19 +919,46 @@ export function decayTransientStatuses(unit: CreatureInstance): CreatureInstance
  * Clears all transient in-battle statuses (including `weakness`) and shields when returning to exploration.
  */
 export function clearBattleStatuses(unit: CreatureInstance): CreatureInstance {
-  if (unit == null) {
+  if (unit == null || typeof unit !== 'object') {
     return unit;
   }
-  if (
-    Array.isArray(unit.statuses) &&
-    unit.statuses.length === 0 &&
-    unit.weakness === 0 &&
-    unit.shield === 0 &&
-    !Object.is(unit.shield, -0)
-  ) {
-    return unit;
+  try {
+    if (
+      Array.isArray(unit.statuses) &&
+      unit.statuses.length === 0 &&
+      unit.weakness === 0 &&
+      unit.shield === 0 &&
+      !Object.is(unit.shield, -0)
+    ) {
+      return unit;
+    }
+    return { ...unit, statuses: [], weakness: 0, shield: 0 };
+  } catch {
+    let keys: string[];
+    try {
+      keys = Object.keys(unit as unknown as object);
+    } catch {
+      return null as unknown as CreatureInstance;
+    }
+    const safeCopy: Record<string, unknown> = {};
+    const rec = unit as unknown as Record<string, unknown>;
+    const cap = Math.min(keys.length, 64);
+    for (let i = 0; i < cap; i += 1) {
+      const k = keys[i]!;
+      if (k === 'statuses' || k === 'weakness' || k === 'shield' || isUnsafePlainKey(k)) {
+        continue;
+      }
+      try {
+        safeCopy[k] = rec[k];
+      } catch {
+        continue;
+      }
+    }
+    safeCopy['statuses'] = [];
+    safeCopy['weakness'] = 0;
+    safeCopy['shield'] = 0;
+    return safeCopy as unknown as CreatureInstance;
   }
-  return { ...unit, statuses: [], weakness: 0, shield: 0 };
 }
 
 function snapshotValidStringArray(
@@ -1358,6 +1385,7 @@ export function hasMalformedNonNullCreature(
 export function sanitizeNonNullCreaturesInPlace(
   members: readonly CreatureInstance[],
   materializeUntrusted = false,
+  dropCorrupted = false,
 ): readonly CreatureInstance[] {
   const meta = readSafeArrayMeta(members, MAX_SAFE_PARTY_SCAN);
   if (meta.kind === 'non_array') {
@@ -1376,7 +1404,9 @@ export function sanitizeNonNullCreaturesInPlace(
     const slot = readSafeOwnElement(members, i, checkDesc);
     if (!slot.ok) {
       needsRebuild = true;
-      out.push(null as unknown as CreatureInstance);
+      if (!dropCorrupted) {
+        out.push(null as unknown as CreatureInstance);
+      }
       continue;
     }
     if (!slot.present) {
@@ -1400,7 +1430,9 @@ export function sanitizeNonNullCreaturesInPlace(
     const snap = snapshotOrInspectCreature(m, materializeUntrusted);
     if (snap === null) {
       needsRebuild = true;
-      out.push(null as unknown as CreatureInstance);
+      if (!dropCorrupted) {
+        out.push(null as unknown as CreatureInstance);
+      }
       continue;
     }
     if (!snap.wasClean || !snap.reusable) {

@@ -17,17 +17,25 @@ const MAX_HASH_DEPTH = 512;
 const MAX_HASH_NODES = 250_000;
 const MAX_SPARSE_SCAN_BUDGET = 4_000_000;
 const SPARSE_ARRAY_MIN_LENGTH = 4096;
-const MAX_INLINE_REPLAY_WORK = 16;
-const MAX_INLINE_REPLAYS = 4;
-const MEMOIZED_REF_WORK = MAX_INLINE_REPLAY_WORK + 1;
+const MAX_INLINE_REPLAY_BYTES = 4 * 1024 * 1024;
+const MAX_BYTE_CACHE_TOTAL = 4 * 1024 * 1024;
+const OVERFLOW_REF_WORK = MAX_HASH_NODES + 1;
 
 const HAS_OWN = Object.prototype.hasOwnProperty;
+
+interface HashSink {
+  updateAscii(text: string): void;
+  updateUtf16(text: string): void;
+  updateBytes(buf: Uint8Array): void;
+  markOverflow?(): void;
+}
 
 interface SeenHashNode {
   height: number;
   work: number;
-  inlineReplays: number;
+  bytes: Uint8Array | null;
   subHash: string | null;
+  isLargeArray: boolean;
 }
 
 interface HashContext {
@@ -37,6 +45,8 @@ interface HashContext {
   memoWork: number;
   subHashDepth: number;
   sparseScanWork: number;
+  replayedBytes: number;
+  cachedBytesTotal: number;
   lastHeight: number;
   lastWork: number;
   lastSubHash: string | null;
@@ -52,32 +62,70 @@ function fmix32(value: number): number {
   return h >>> 0;
 }
 
-class QuadFnv1a32 {
+class QuadFnv1a32 implements HashSink {
   private h0 = OFFSET_0;
   private h1 = OFFSET_1;
   private h2 = OFFSET_2;
   private h3 = OFFSET_3;
 
-  private updateByte(byte: number): void {
-    const b = byte & 0xff;
-    this.h0 = Math.imul(this.h0 ^ b, PRIME_0) >>> 0;
-    this.h1 = Math.imul(this.h1 ^ (b ^ SALT_1), PRIME_1) >>> 0;
-    this.h2 = Math.imul(this.h2 ^ (b ^ SALT_2), PRIME_2) >>> 0;
-    this.h3 = Math.imul(this.h3 ^ (b ^ SALT_3), PRIME_3) >>> 0;
-  }
-
   public updateAscii(text: string): void {
+    let h0 = this.h0;
+    let h1 = this.h1;
+    let h2 = this.h2;
+    let h3 = this.h3;
     for (let i = 0; i < text.length; i += 1) {
-      this.updateByte(text.charCodeAt(i) & 0xff);
+      const b = text.charCodeAt(i) & 0xff;
+      h0 = Math.imul(h0 ^ b, PRIME_0) >>> 0;
+      h1 = Math.imul(h1 ^ (b ^ SALT_1), PRIME_1) >>> 0;
+      h2 = Math.imul(h2 ^ (b ^ SALT_2), PRIME_2) >>> 0;
+      h3 = Math.imul(h3 ^ (b ^ SALT_3), PRIME_3) >>> 0;
     }
+    this.h0 = h0;
+    this.h1 = h1;
+    this.h2 = h2;
+    this.h3 = h3;
   }
 
   public updateUtf16(text: string): void {
+    let h0 = this.h0;
+    let h1 = this.h1;
+    let h2 = this.h2;
+    let h3 = this.h3;
     for (let i = 0; i < text.length; i += 1) {
       const code = text.charCodeAt(i);
-      this.updateByte(code & 0xff);
-      this.updateByte((code >>> 8) & 0xff);
+      const lo = code & 0xff;
+      h0 = Math.imul(h0 ^ lo, PRIME_0) >>> 0;
+      h1 = Math.imul(h1 ^ (lo ^ SALT_1), PRIME_1) >>> 0;
+      h2 = Math.imul(h2 ^ (lo ^ SALT_2), PRIME_2) >>> 0;
+      h3 = Math.imul(h3 ^ (lo ^ SALT_3), PRIME_3) >>> 0;
+      const hi = (code >>> 8) & 0xff;
+      h0 = Math.imul(h0 ^ hi, PRIME_0) >>> 0;
+      h1 = Math.imul(h1 ^ (hi ^ SALT_1), PRIME_1) >>> 0;
+      h2 = Math.imul(h2 ^ (hi ^ SALT_2), PRIME_2) >>> 0;
+      h3 = Math.imul(h3 ^ (hi ^ SALT_3), PRIME_3) >>> 0;
     }
+    this.h0 = h0;
+    this.h1 = h1;
+    this.h2 = h2;
+    this.h3 = h3;
+  }
+
+  public updateBytes(buf: Uint8Array): void {
+    let h0 = this.h0;
+    let h1 = this.h1;
+    let h2 = this.h2;
+    let h3 = this.h3;
+    for (let i = 0; i < buf.length; i += 1) {
+      const b = buf[i]!;
+      h0 = Math.imul(h0 ^ b, PRIME_0) >>> 0;
+      h1 = Math.imul(h1 ^ (b ^ SALT_1), PRIME_1) >>> 0;
+      h2 = Math.imul(h2 ^ (b ^ SALT_2), PRIME_2) >>> 0;
+      h3 = Math.imul(h3 ^ (b ^ SALT_3), PRIME_3) >>> 0;
+    }
+    this.h0 = h0;
+    this.h1 = h1;
+    this.h2 = h2;
+    this.h3 = h3;
   }
 
   public digestHex(): string {
@@ -87,6 +135,88 @@ class QuadFnv1a32 {
       fmix32(this.h2).toString(16).padStart(8, '0') +
       fmix32(this.h3).toString(16).padStart(8, '0')
     );
+  }
+}
+
+class ByteBufferSink implements HashSink {
+  private buf = new Uint8Array(64);
+  private len = 0;
+  public overflowed = false;
+  private readonly maxBytes: number;
+
+  public constructor(maxBytes: number) {
+    this.maxBytes = maxBytes;
+  }
+
+  public markOverflow(): void {
+    this.overflowed = true;
+  }
+
+  private ensure(extra: number): boolean {
+    if (this.overflowed) {
+      return false;
+    }
+    const needed = this.len + extra;
+    if (needed > this.maxBytes) {
+      this.overflowed = true;
+      return false;
+    }
+    if (needed <= this.buf.length) {
+      return true;
+    }
+    let cap = this.buf.length;
+    while (cap < needed) {
+      cap *= 2;
+    }
+    if (cap > this.maxBytes) {
+      cap = this.maxBytes;
+    }
+    const next = new Uint8Array(cap);
+    next.set(this.buf.subarray(0, this.len));
+    this.buf = next;
+    return true;
+  }
+
+  public updateAscii(text: string): void {
+    const n = text.length;
+    if (!this.ensure(n)) {
+      return;
+    }
+    const buf = this.buf;
+    let pos = this.len;
+    for (let i = 0; i < n; i += 1) {
+      buf[pos] = text.charCodeAt(i) & 0xff;
+      pos += 1;
+    }
+    this.len = pos;
+  }
+
+  public updateUtf16(text: string): void {
+    const n = text.length;
+    if (!this.ensure(n * 2)) {
+      return;
+    }
+    const buf = this.buf;
+    let pos = this.len;
+    for (let i = 0; i < n; i += 1) {
+      const code = text.charCodeAt(i);
+      buf[pos] = code & 0xff;
+      buf[pos + 1] = (code >>> 8) & 0xff;
+      pos += 2;
+    }
+    this.len = pos;
+  }
+
+  public updateBytes(src: Uint8Array): void {
+    if (!this.ensure(src.length)) {
+      return;
+    }
+    this.buf.set(src, this.len);
+    this.len += src.length;
+  }
+
+  public toBytes(): Uint8Array {
+    return this.buf.slice(0, this.len);
   }
 }
 
@@ -157,7 +287,7 @@ function parseCanonicalArrayIndex(key: string, len: number): number {
 function feedLargeArrayCanonical(
   value: readonly unknown[],
   len: number,
-  hasher: QuadFnv1a32,
+  hasher: HashSink,
   ctx: HashContext,
   depth: number,
 ): void {
@@ -235,13 +365,13 @@ function feedLargeArrayCanonical(
   const sparseDigest = sparseHasher.digestHex();
   hasher.updateAscii(`R${sparseDigest};`);
   ctx.lastHeight = maxChildHeight + 1;
-  ctx.lastWork = MEMOIZED_REF_WORK;
+  ctx.lastWork = 1;
   ctx.lastSubHash = sparseDigest;
 }
 
 function feedObjectCanonical(
   value: object,
-  hasher: QuadFnv1a32,
+  hasher: HashSink,
   ctx: HashContext,
   depth: number,
 ): void {
@@ -277,7 +407,7 @@ function feedObjectCanonical(
         }
         work += ctx.lastWork;
         if (work > MAX_HASH_NODES) {
-          work = MAX_HASH_NODES + 1;
+          work = OVERFLOW_REF_WORK;
         }
       }
       hasher.updateAscii(']');
@@ -319,7 +449,7 @@ function feedObjectCanonical(
       }
       work += ctx.lastWork;
       if (work > MAX_HASH_NODES) {
-        work = MAX_HASH_NODES + 1;
+        work = OVERFLOW_REF_WORK;
       }
     }
     hasher.updateAscii('}');
@@ -333,7 +463,7 @@ function feedObjectCanonical(
 
 function feedCanonical(
   value: unknown,
-  hasher: QuadFnv1a32,
+  hasher: HashSink,
   ctx: HashContext,
   depth: number,
 ): void {
@@ -416,33 +546,73 @@ function feedCanonical(
             `stateHash nesting depth exceeds limit (${String(MAX_HASH_DEPTH)})`,
           );
         }
-        if (
-          cached.subHash === null &&
-          cached.work <= MAX_INLINE_REPLAY_WORK &&
-          cached.inlineReplays < MAX_INLINE_REPLAYS
-        ) {
-          cached.inlineReplays += 1;
-          feedObjectCanonical(value, hasher, ctx, depth);
-          if (ctx.lastWork > cached.work) {
-            cached.work = ctx.lastWork;
+        if (ctx.subHashDepth === 0 && cached.subHash === null) {
+          if (cached.bytes !== null) {
+            if (
+              cached.work <= MAX_HASH_NODES &&
+              ctx.totalWork + cached.work <= MAX_HASH_NODES &&
+              ctx.replayedBytes + cached.bytes.length <= MAX_INLINE_REPLAY_BYTES
+            ) {
+              consumeWork(ctx, cached.work);
+              ctx.replayedBytes += cached.bytes.length;
+              hasher.updateBytes(cached.bytes);
+              ctx.lastHeight = cached.height;
+              ctx.lastWork = cached.work;
+              return;
+            }
+          } else if (
+            cached.work <= MAX_HASH_NODES &&
+            ctx.totalWork + cached.work <= MAX_HASH_NODES &&
+            ctx.replayedBytes < MAX_INLINE_REPLAY_BYTES
+          ) {
+            const savedTotalWork = ctx.totalWork;
+            const savedReplayedBytes = ctx.replayedBytes;
+            const savedSparseScanWork = ctx.sparseScanWork;
+            const recorder = new ByteBufferSink(MAX_INLINE_REPLAY_BYTES - ctx.replayedBytes);
+            feedObjectCanonical(value, recorder, ctx, depth);
+            if (!recorder.overflowed) {
+              const bytes = recorder.toBytes();
+              if (ctx.cachedBytesTotal + bytes.length <= MAX_BYTE_CACHE_TOTAL) {
+                cached.bytes = bytes;
+                ctx.cachedBytesTotal += bytes.length;
+              }
+              ctx.replayedBytes = savedReplayedBytes + bytes.length;
+              hasher.updateBytes(bytes);
+              cached.height = ctx.lastHeight;
+              if (ctx.lastWork > cached.work) {
+                cached.work = ctx.lastWork;
+              }
+              return;
+            }
+            ctx.totalWork = savedTotalWork;
+            ctx.replayedBytes = savedReplayedBytes;
+            ctx.sparseScanWork = savedSparseScanWork;
           }
-          return;
         }
         if (cached.subHash === null) {
-          const subHasher = new QuadFnv1a32();
-          ctx.subHashDepth += 1;
-          try {
-            feedObjectCanonical(value, subHasher, ctx, depth);
-            cached.height = ctx.lastHeight;
+          if (cached.bytes !== null) {
+            const subHasher = new QuadFnv1a32();
+            subHasher.updateBytes(cached.bytes);
             cached.subHash = subHasher.digestHex();
-          } finally {
-            ctx.subHashDepth -= 1;
+          } else {
+            const subHasher = new QuadFnv1a32();
+            ctx.subHashDepth += 1;
+            try {
+              feedObjectCanonical(value, subHasher, ctx, depth);
+              cached.height = ctx.lastHeight;
+              cached.subHash = subHasher.digestHex();
+            } finally {
+              ctx.subHashDepth -= 1;
+            }
           }
         }
         consumeWork(ctx, 1);
         hasher.updateAscii(`R${cached.subHash};`);
+        if (!cached.isLargeArray && hasher.markOverflow !== undefined) {
+          hasher.markOverflow();
+        }
         ctx.lastHeight = cached.height;
-        ctx.lastWork = MEMOIZED_REF_WORK;
+        ctx.lastWork = cached.isLargeArray ? 1 : OVERFLOW_REF_WORK;
         return;
       }
 
@@ -450,8 +620,9 @@ function feedCanonical(
       ctx.seen.set(value, {
         height: ctx.lastHeight,
         work: ctx.lastWork,
-        inlineReplays: 0,
+        bytes: null,
         subHash: ctx.lastSubHash,
+        isLargeArray: ctx.lastSubHash !== null,
       });
       return;
     }
@@ -469,6 +640,8 @@ export function stateHash(state: unknown): string {
     memoWork: 0,
     subHashDepth: 0,
     sparseScanWork: 0,
+    replayedBytes: 0,
+    cachedBytesTotal: 0,
     lastHeight: -1,
     lastWork: 0,
     lastSubHash: null,
