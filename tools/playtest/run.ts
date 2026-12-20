@@ -1767,8 +1767,10 @@ export function auditPlaytestDocSyntax(
       );
     }
 
-    // (5) [R59-6] Cross-check `内容包` count tuple against live `CODEX_DATASET` lengths so
-    //     content expansions (e.g. Ship #7 150 -> 168 encounters) never leave PLAYTEST.md stale.
+    // (5) [R59-6][R60] Cross-check `内容包` count tuple against live `CODEX_DATASET` lengths:
+    //     strictly fail-closed on overclaimed/fabricated (`docCount > liveCount`) or non-positive
+    //     counts, while tolerating legitimate forward expansions (`liveCount >= docCount`) so
+    //     `@mon-content` expansion PRs (Ship #8/#9/Batch 9A) are never blocked by historical docs.
     const packTupleRe =
       /内容包[^`\n]*`(\d+)`\s*兽\s*\/\s*`(\d+)`\s*技\s*\/\s*`(\d+)`\s*遗物\s*\/\s*`(\d+)`\s*词条\s*\/\s*`(\d+)`\s*遭遇/g;
     for (const m of docText.matchAll(packTupleRe)) {
@@ -1780,7 +1782,7 @@ export function auditPlaytestDocSyntax(
         ['encounters', '遭遇', Number.parseInt(m[5]!, 10), CODEX_DATASET.encounters.length],
       ];
       for (const [key, label, docCount, liveCount] of checks) {
-        if (docCount !== liveCount) {
+        if (!Number.isInteger(docCount) || docCount <= 0 || docCount > liveCount) {
           errors.push(
             `content pack count mismatch (${key}/${label}): doc=${docCount} vs live CODEX_DATASET=${liveCount}`,
           );
@@ -1789,14 +1791,20 @@ export function auditPlaytestDocSyntax(
     }
   }
 
-  // (6) [R61-6] Every `shots=ON` performance-reporting clause MUST carry the canonical caliber
-  //     isolation tag `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` in its immediate clause so
-  //     screenshot-enabled runs are never silently mixed with Clean 60Hz numbers.
+  // (6) [R61-6][R65-6][R66-4][R67-4] Every `shots=ON` performance-reporting clause MUST carry
+  //     the canonical caliber isolation tag `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]` in its
+  //     immediate clause so screenshot-enabled runs are never silently mixed with Clean 60Hz numbers.
   const SHOTS_CALIBER_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
   const shotsPerfMetricRe =
     /(?:(?:VIS_(?:CAPTURE_)?)?EXIT=[01]|\b(?:max|p99|p95|bMax|openWallMs|firstRafMs|wall|LT)=\d|\b\d+(?:\.\d+)?(?:\s*[-–—~]\s*\d+(?:\.\d+)?)?\s*(?:ms`?\s*)?LT\b|>\s*50(?:ms)?=\d|\d+\.\d+ms\s*\/\s*\d+\.\d+ms)/;
-  const shotsTriggerRe = /`?shots=ON`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)/g;
-  const explicitShotsRe = /^`?shots=ON`?$/;
+  const shotsTriggerRe =
+    /`?shots=ON`?|VIS_(?:CAPTURE_)?EXIT=[01]|截屏(?:采拍|通宵)|--screenshots(?:=[^\s`）)|]+)?/g;
+  const getShotsTriggerClass = (tok: string): 'shots' | 'vis_exit' | 'capture' | 'flag' => {
+    if (/^`?shots=ON`?$/.test(tok)) return 'shots';
+    if (/^VIS_(?:CAPTURE_)?EXIT=[01]$/.test(tok)) return 'vis_exit';
+    if (tok.startsWith('--screenshots')) return 'flag';
+    return 'capture';
+  };
   const docLines = docText.split(/\r?\n/);
   let inCodeFence = false;
   for (let lineIdx = 0; lineIdx < docLines.length; lineIdx += 1) {
@@ -1808,43 +1816,51 @@ export function auditPlaytestDocSyntax(
     if (inCodeFence || /^\s*#/.test(line)) {
       continue;
     }
-    // [R65-6][R66-4] Audit prose clauses (`；`/`。`/`;`) across ALL shots=ON triggers
-    // (`shots=ON`, `VIS_(CAPTURE_)EXIT`, `截屏采拍`/`截屏通宵`) with per-group tag consumption
-    // so mixed-trigger runs & `ms LT`/`LT=0` metrics cannot share a single tag or slip past Rule 6.
-    const clauses = line.split(/[；。;]/);
+    // Split prose clauses (`；`/`。`/`;`/markdown table `|`) so CLI command table cells never
+    // bleed across columns, while full-clause windows (`beforeStart`/`afterEnd`) never truncate.
+    const clauses = line.split(/[；。;|]/);
     for (let cIdx = 0; cIdx < clauses.length; cIdx += 1) {
       const clause = clauses[cIdx]!;
       const triggerMatches = Array.from(clause.matchAll(shotsTriggerRe));
       if (triggerMatches.length === 0) {
         continue;
       }
-      const groups: Array<{ start: number; end: number; lastText: string }> = [];
+      const groups: Array<{
+        start: number;
+        end: number;
+        lastText: string;
+        lastClass: 'shots' | 'vis_exit' | 'capture' | 'flag';
+      }> = [];
       for (const m of triggerMatches) {
         const mStart = m.index ?? 0;
         const mEnd = mStart + m[0].length;
+        const curClass = getShotsTriggerClass(m[0]);
         const prev = groups.length > 0 ? groups[groups.length - 1]! : null;
         if (prev !== null) {
           const between = clause.slice(prev.end, mStart);
-          const bothExplicitShots =
-            explicitShotsRe.test(prev.lastText) && explicitShotsRe.test(m[0]);
-          if (!bothExplicitShots && !shotsPerfMetricRe.test(between)) {
+          const canMergeSameRun =
+            prev.lastClass !== curClass &&
+            !shotsPerfMetricRe.test(prev.lastText) &&
+            !shotsPerfMetricRe.test(between) &&
+            !between.includes(SHOTS_CALIBER_TAG);
+          if (canMergeSameRun) {
             prev.end = mEnd;
             prev.lastText = m[0];
+            prev.lastClass = curClass;
             continue;
           }
         }
-        groups.push({ start: mStart, end: mEnd, lastText: m[0] });
+        groups.push({ start: mStart, end: mEnd, lastText: m[0], lastClass: curClass });
       }
       let usedTagEnd = 0;
       for (let gIdx = 0; gIdx < groups.length; gIdx += 1) {
         const g = groups[gIdx]!;
         const prevEnd = gIdx > 0 ? groups[gIdx - 1]!.end : 0;
         const nextStart = gIdx + 1 < groups.length ? groups[gIdx + 1]!.start : clause.length;
-        const beforeStart = Math.max(prevEnd, usedTagEnd, g.start - 96);
+        const beforeStart = Math.max(prevEnd, usedTagEnd);
         const beforeSub = beforeStart < g.start ? clause.slice(beforeStart, g.start) : '';
         const groupText = clause.slice(g.start, g.end);
-        const afterEnd = Math.min(nextStart, g.end + 260);
-        const afterSub = clause.slice(g.end, afterEnd);
+        const afterSub = clause.slice(g.end, nextStart);
         if (
           shotsPerfMetricRe.test(beforeSub) ||
           shotsPerfMetricRe.test(groupText) ||
