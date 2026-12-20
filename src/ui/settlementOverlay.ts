@@ -502,6 +502,21 @@ interface RevealItemHandle {
 
 let nextSettlementTitleId = 1;
 
+function safeSettlementHandler<K extends keyof SettlementOverlayHandlers>(
+  handlers: SettlementOverlayHandlers | undefined,
+  key: K,
+): SettlementOverlayHandlers[K] | undefined {
+  if (handlers == null || typeof handlers !== 'object') {
+    return undefined;
+  }
+  try {
+    const fn = handlers[key];
+    return typeof fn === 'function' ? fn : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function mountSettlementOverlay(
   container: HTMLElement,
   handlers?: SettlementOverlayHandlers,
@@ -516,7 +531,7 @@ export function mountSettlementOverlay(
   let pendingUnlockCount = 0;
   const revealTimers: ReturnType<typeof globalThis.setTimeout>[] = [];
   const revealItems: RevealItemHandle[] = [];
-  const hasBaseCamp = handlers?.onReturnToBaseCamp !== undefined;
+  const hasBaseCamp = safeSettlementHandler(handlers, 'onReturnToBaseCamp') !== undefined;
 
   const backdrop = createEl('div', 'nc-settlement-backdrop');
   backdrop.hidden = true;
@@ -653,17 +668,17 @@ export function mountSettlementOverlay(
 
   const onBaseCampClick = (): void => {
     baseCampBtn.blur?.();
-    handlers?.onReturnToBaseCamp?.();
+    safeSettlementHandler(handlers, 'onReturnToBaseCamp')?.();
   };
 
   const onRestartClick = (): void => {
     restartBtn.blur?.();
-    handlers?.onRestartRun?.();
+    safeSettlementHandler(handlers, 'onRestartRun')?.();
   };
 
   const onCodexClick = (): void => {
     codexBtn.blur?.();
-    handlers?.onOpenCodex?.();
+    safeSettlementHandler(handlers, 'onOpenCodex')?.();
   };
 
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
@@ -1190,7 +1205,7 @@ export function mountSettlementOverlay(
       targetBtn = active === card ? first : (focusables[activeIndex + 1] ?? null);
     }
     if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-      handlers?.onUiSound?.('focus');
+      safeSettlementHandler(handlers, 'onUiSound')?.('focus');
     }
   };
 
@@ -1235,7 +1250,7 @@ export function mountSettlementOverlay(
     removeClass(item.el, item.sealedClass);
     addClass(item.el, item.revealedClass);
     safeSetAttr(item.el, 'data-revealed', 'true');
-    handlers?.onCardReveal?.(item.index, item.speciesId);
+    safeSettlementHandler(handlers, 'onCardReveal')?.(item.index, item.speciesId);
   }
 
   function promoteUnlockBanner(): void {
@@ -1250,7 +1265,7 @@ export function mountSettlementOverlay(
     safeSetAttr(unlockBanner, 'data-ding', 'true');
     if (!unlockHighlightFiredForOpen) {
       unlockHighlightFiredForOpen = true;
-      handlers?.onUnlockHighlight?.(count);
+      safeSettlementHandler(handlers, 'onUnlockHighlight')?.(count);
     }
   }
 
@@ -1580,8 +1595,8 @@ export function mountSettlementOverlay(
       deferInitialFocus = safeOptions?.deferInitialFocus === true;
       const immediateReveal = isPreview || reducedMotion || typeof window === 'undefined';
       const baseCampDisabled = isPreview || !hasBaseCamp;
-      const restartDisabled = isPreview || handlers?.onRestartRun === undefined;
-      const codexHidden = handlers?.onOpenCodex === undefined;
+      const restartDisabled = isPreview || safeSettlementHandler(handlers, 'onRestartRun') === undefined;
+      const codexHidden = safeSettlementHandler(handlers, 'onOpenCodex') === undefined;
       const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
       const prevBoundCount = safeInt(
         settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
@@ -2020,7 +2035,7 @@ export function mountSettlementOverlay(
             : newlyBoundCount > 0
               ? newlyBoundCount
               : 1;
-        const canReturnToBaseCamp = handlers?.onReturnToBaseCamp !== undefined;
+        const canReturnToBaseCamp = safeSettlementHandler(handlers, 'onReturnToBaseCamp') !== undefined;
         unlockBanner.textContent =
           unlockTitles.length > 0
             ? `✦ 解锁据点新内容：${unlockTitles.slice(0, 3).join('、')}${unlockTitles.length > 3 ? ` 等 ${unlockTitles.length} 项` : ''}${canReturnToBaseCamp ? ' · 返回据点即可整备出征' : ''}`

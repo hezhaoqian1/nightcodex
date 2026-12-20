@@ -26,6 +26,9 @@ import type {
 } from './baseCampView';
 import type { NewlyBoundBeastView } from './viewModel';
 
+// R69-B9L ([R166-R2-1]): Module-scoped non-backtracking O(N) range matcher (prevents O(N^2) ReDoS on long digit runs)
+const NO_WRAP_RANGE_RE = /(?<![0-9+-])[+-]?\d+%?[–—-][+-]?\d+%?/g;
+
 export interface BaseCampOverlayHandlers {
   readonly onToggleStarter?: (speciesId: string) => void;
   readonly onSwapStarter?: (removeSpeciesId: string, addSpeciesId: string) => void;
@@ -158,7 +161,11 @@ export function resolveVisibleSelectedStarterIds(
   if (liveIds.size === 0) {
     return [];
   }
-  const maxParty = safeInt(view.maxPartySize, 1, 3);
+  const maxParty = safeInt(
+    safeProp(view as unknown as Record<string, unknown>, 'maxPartySize') as number,
+    1,
+    3,
+  );
   const rawSelectedIds = safeSelectedStarterIds(view);
   const out: string[] = [];
   const seen = new Set<string>();
@@ -180,7 +187,10 @@ function resolveBaseCampOnboardingGuideWithData(
   starters: readonly BaseCampStarterOptionView[],
   visibleSelectedIds: readonly string[],
 ): string | null {
-  const runsAttempted = safeInt(view.runsAttempted, 0);
+  const runsAttempted = safeInt(
+    safeProp(view as unknown as Record<string, unknown>, 'runsAttempted') as number,
+    0,
+  );
   if (runsAttempted > 2) {
     return null;
   }
@@ -200,7 +210,10 @@ function resolveBaseCampOnboardingGuideWithData(
         : mossIdx > 0
           ? `下局切 [${mossIdx + 1}] 苔蚀兽叠虚弱再按 [P] 结契`
           : '下局先叠虚弱再按 [P] 结契';
-    const codexBoundCount = safeInt(view.codexBoundCount, 0);
+    const codexBoundCount = safeInt(
+      safeProp(view as unknown as Record<string, unknown>, 'codexBoundCount') as number,
+      0,
+    );
     const safeLastRun = normalizeLastRun(safeProp(view as unknown as Record<string, unknown>, 'lastRun'));
     const rawLastRunBeasts =
       safeLastRun !== null
@@ -1112,7 +1125,12 @@ function computeSquadSignature(
     const s = starters[i]!;
     starterMap.set(s.speciesId, s);
   }
-  let out = `${dpr}${SIG_FIELD}${safeInt(view.maxPartySize, 1, 3)}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${visibleSelectedIds.length}`;
+  const safeMaxPartySig = safeInt(
+    safeProp(view as unknown as Record<string, unknown>, 'maxPartySize') as number,
+    1,
+    3,
+  );
+  let out = `${dpr}${SIG_FIELD}${safeMaxPartySig}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${visibleSelectedIds.length}`;
   for (let i = 0; i < visibleSelectedIds.length; i += 1) {
     const id = visibleSelectedIds[i]!;
     const s = starterMap.get(id);
@@ -1146,8 +1164,13 @@ function computeRosterSignature(
     preLockedCount !== undefined
       ? preLockedCount
       : safeInt(safeProp(view as unknown as Record<string, unknown>, 'lockedCount') as number, 0);
+  const safeRosterMaxParty = safeInt(
+    safeProp(view as unknown as Record<string, unknown>, 'maxPartySize') as number,
+    1,
+    3,
+  );
   let out =
-    `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${safeInt(view.maxPartySize, 1, 3)}` +
+    `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${safeRosterMaxParty}` +
     `${SIG_FIELD}${unlockedVal}${SIG_FIELD}${lockedVal}` +
     `${SIG_GROUP}${visibleSelectedIds.length}`;
   for (let i = 0; i < visibleSelectedIds.length; i += 1) {
@@ -2550,7 +2573,11 @@ export function mountBaseCampOverlay(
     runCleanup(squadCleanupFns);
     clearElementChildren(squadSlotsEl);
 
-    const maxParty = safeInt(view.maxPartySize, 1, 3);
+    const maxParty = safeInt(
+    safeProp(view as unknown as Record<string, unknown>, 'maxPartySize') as number,
+    1,
+    3,
+  );
     const starterById = new Map<string, BaseCampStarterOptionView>();
     const livePortraitKeys = new Set<string>();
     for (const s of starters) {
@@ -2937,13 +2964,32 @@ export function mountBaseCampOverlay(
 
     // R69-B9K (16781 R147 #5): Pure linear O(N) scanner softening verbose clamp-range parentheticals
     // (>=16 chars or containing '钳制') into `.nc-basecamp-detail-note` while keeping 100% verbatim textContent.
+    // R69-B9L (16781 R149 #2 + [R166-R2-1]): Keep signed/range numerals (e.g. -2–+3, -100%–+100%) intact in strict O(N)
+    const appendWithNoWrapRanges = (parent: HTMLElement, seg: string): void => {
+      NO_WRAP_RANGE_RE.lastIndex = 0;
+      let pos = 0;
+      let m: RegExpExecArray | null;
+      while ((m = NO_WRAP_RANGE_RE.exec(seg)) !== null) {
+        if (m.index > pos) {
+          parent.appendChild(createEl('span', undefined, seg.slice(pos, m.index)));
+        }
+        parent.appendChild(createEl('span', 'nc-num-range', m[0]));
+        pos = m.index + m[0].length;
+      }
+      if (pos === 0) {
+        parent.textContent = seg;
+      } else if (pos < seg.length) {
+        parent.appendChild(createEl('span', undefined, seg.slice(pos)));
+      }
+    };
+
     const appendLoadoutDetailLineText = (
       targetEl: HTMLElement,
       text: string,
       softenClampNotes: boolean,
     ): void => {
       if (!softenClampNotes || text.indexOf('（') < 0) {
-        targetEl.textContent = text;
+        appendWithNoWrapRanges(targetEl, text);
         return;
       }
       const openStack: number[] = [];
@@ -2964,22 +3010,26 @@ export function mountBaseCampOverlay(
         }
       }
       if (intervals.length === 0) {
-        targetEl.textContent = text;
+        appendWithNoWrapRanges(targetEl, text);
         return;
       }
       let cursor = 0;
       for (let i = 0; i < intervals.length; i += 1) {
         const iv = intervals[i]!;
         if (iv.start > cursor) {
-          targetEl.appendChild(createEl('span', undefined, text.slice(cursor, iv.start)));
+          const plainSpan = createEl('span');
+          appendWithNoWrapRanges(plainSpan, text.slice(cursor, iv.start));
+          targetEl.appendChild(plainSpan);
         }
-        targetEl.appendChild(
-          createEl('span', 'nc-basecamp-detail-note', text.slice(iv.start, iv.end + 1)),
-        );
+        const noteSpan = createEl('span', 'nc-basecamp-detail-note');
+        appendWithNoWrapRanges(noteSpan, text.slice(iv.start, iv.end + 1));
+        targetEl.appendChild(noteSpan);
         cursor = iv.end + 1;
       }
       if (cursor < text.length) {
-        targetEl.appendChild(createEl('span', undefined, text.slice(cursor)));
+        const tailSpan = createEl('span');
+        appendWithNoWrapRanges(tailSpan, text.slice(cursor));
+        targetEl.appendChild(tailSpan);
       }
     };
 
@@ -3506,7 +3556,11 @@ export function mountBaseCampOverlay(
       }
     }
 
-    const maxParty = safeInt(view.maxPartySize, 1, 3);
+    const maxParty = safeInt(
+    safeProp(view as unknown as Record<string, unknown>, 'maxPartySize') as number,
+    1,
+    3,
+  );
     const isSquadFull = visibleSelectedIds.length >= maxParty;
     const lastSelectedId =
       isSquadFull && visibleSelectedIds.length > 0
@@ -4720,14 +4774,15 @@ export function mountBaseCampOverlay(
       const visibleSelectedIds = resolveVisibleSelectedStarterIds(view, starters);
 
       // Header stats & resonance meter (signature & equality-guarded for 0-write idempotent updates)
-      const runsAttempted = safeInt(view.runsAttempted, 0);
-      const runsCompleted = safeInt(view.runsCompleted, 0);
-      const bestFloor = safeInt(view.bestFloor, 0);
-      const boundCount = safeInt(view.codexBoundCount, 0);
-      const totalSpecies = Math.max(1, safeInt(view.codexTotalSpecies, 1));
+      const viewRec = view as unknown as Record<string, unknown>;
+      const runsAttempted = safeInt(safeProp(viewRec, 'runsAttempted') as number, 0);
+      const runsCompleted = safeInt(safeProp(viewRec, 'runsCompleted') as number, 0);
+      const bestFloor = safeInt(safeProp(viewRec, 'bestFloor') as number, 0);
+      const boundCount = safeInt(safeProp(viewRec, 'codexBoundCount') as number, 0);
+      const totalSpecies = Math.max(1, safeInt(safeProp(viewRec, 'codexTotalSpecies') as number, 1));
       const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
-      const bonusStr = formatBonusPct(view.globalBonusPct);
-      const nextBonusSummary = safeString(view.globalBonusSummary);
+      const bonusStr = formatBonusPct(safeProp(viewRec, 'globalBonusPct') as number);
+      const nextBonusSummary = safeString(safeProp(viewRec, 'globalBonusSummary'));
       const hasChronicle = handlers?.onOpenChronicle !== undefined;
       const hideCodex = handlers?.onOpenCodex === undefined;
       const hasSquad = visibleSelectedIds.length > 0;
@@ -4811,7 +4866,10 @@ export function mountBaseCampOverlay(
         startBtnVisible: startBtnVisibleBeforeWrite,
       };
       try {
-        renderHarvest(view.lastRun, instantReveal);
+        renderHarvest(
+          safeProp(viewRec, 'lastRun') as BaseCampView['lastRun'],
+          instantReveal,
+        );
         firstGuideChanged = syncFirstGuide(view, isPreview, starters, visibleSelectedIds);
         renderSquad(view, isPreview, starters, visibleSelectedIds);
         loadoutRendered = renderLoadout(view, isPreview);

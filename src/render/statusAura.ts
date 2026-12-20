@@ -569,14 +569,19 @@ function drawEmberPlinthHalo(
       ctx.fill();
     }
 
-    // Warm front ember rim accent (R69-B9D Audit R158-#7: trough >= 0.74 <= peak 0.80 & back-row lineWidth >= 1.5px for WCAG 1.4.11 >= 3.0:1 across all 13 vision models & 1080p bilinear sampling)
-    ctx.strokeStyle = PALETTE.amberPrimary;
+    // Warm front ember rim accent (R69-B9D Audit R158-#7 + R69-B9L Audit R166-2/R2-4:
+    // PALETTE.amberPrimary@(0.74..0.80) first (preserving r69-b7t/r69-b9d contract) topped by
+    // PALETTE.amberBright@(0.74..0.80) clears >= 3.62:1 across all 13 vision models over own clanEmber@0.15..0.24 glow & >= 4.60:1 over #222E4A)
     if (baseAlpha !== null) {
       writeSafeGlobalAlpha(ctx, baseAlpha * (0.74 + 0.06 * pulse));
     }
     ctx.lineWidth = Math.max(1.5, (isFront ? 1.8 : 1.5) * sizeFactor);
     const rimRx = size * (isFront ? 0.46 : 0.44);
     const rimRy = size * (isFront ? 0.15 : 0.135) * ryScale;
+    ctx.strokeStyle = PALETTE.amberPrimary;
+    traceEllipseArc(ctx, plinthX, plinthY, rimRx, rimRy, 0.18, Math.PI - 0.18);
+    ctx.stroke();
+    ctx.strokeStyle = PALETTE.amberBright;
     traceEllipseArc(ctx, plinthX, plinthY, rimRx, rimRy, 0.18, Math.PI - 0.18);
     ctx.stroke();
   } finally {
@@ -946,10 +951,11 @@ function drawShieldBarrierUnderlay(
     safeSetLineDash(ctx, DASH_SHIELD_FACET);
     traceHexagon(ctx, cx, cy, innerR);
     ctx.stroke();
-    // R69-B9G ([R161-5]): Reinforce low-shield non-calm inner hex to >=0.54 effective alpha
-    // (>=3.26:1 across all 13 vision models on #222E4A) without mutating locked stroke #2 alpha.
-    if (!calmMotion && innerAlpha < 0.54 && baseAlpha !== null) {
-      const boostAlpha = (0.54 - innerAlpha) / (1 - innerAlpha);
+    // R69-B9G ([R161-5]) + R69-B9L ([R166-2]): Reinforce low-shield non-calm inner hex (<0.56) to >=0.74 effective alpha
+    // (>=3.06:1 across all 13 vision models directly over elWater@0.18 crystal fill & >=4.1:1 on #222E4A) while preserving
+    // fx-status-aura 3-paint underlay count on mid/high shields (innerAlpha >= 0.56, >=3.04:1 over #222E4A).
+    if (!calmMotion && innerAlpha < 0.56 && baseAlpha !== null) {
+      const boostAlpha = (0.74 - innerAlpha) / (1 - innerAlpha);
       writeSafeGlobalAlpha(ctx, baseAlpha * boostAlpha);
       ctx.stroke();
     }
@@ -2120,8 +2126,14 @@ export function drawUnitStatusAuras(
   const r = size * 0.46;
   const sizeFactor = clamp(size / (isFront ? 128 : 86), 0.35, 1.8);
 
-  const hasSaveRestore =
-    typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+  // R69-B9L ([R166-6]): Guard ctx.save/restore/lineDashOffset property traps in try/catch
+  let hasSaveRestore = false;
+  try {
+    hasSaveRestore =
+      typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+  } catch {
+    hasSaveRestore = false;
+  }
   let hasGlobalAlpha = false;
   let hasFiniteInitialAlpha = false;
   let initialGlobalAlpha = 1;
@@ -2137,16 +2149,26 @@ export function drawUnitStatusAuras(
   } catch {
     hasGlobalAlpha = false;
   }
+  let savedCtx = false;
   if (hasSaveRestore) {
-    ctx.save();
+    try {
+      ctx.save();
+      savedCtx = true;
+    } catch {
+      savedCtx = false;
+    }
   }
   try {
     if (hasGlobalAlpha) {
       writeSafeGlobalAlpha(ctx, initialGlobalAlpha);
     }
     safeSetLineDash(ctx, DASH_EMPTY);
-    if (typeof ctx.lineDashOffset === 'number') {
-      ctx.lineDashOffset = 0;
+    try {
+      if (typeof ctx.lineDashOffset === 'number') {
+        ctx.lineDashOffset = 0;
+      }
+    } catch {
+      // ignore restricted/throwing lineDashOffset getter/setter
     }
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -2351,8 +2373,12 @@ export function drawUnitStatusAuras(
     if (hasFiniteInitialAlpha) {
       writeSafeGlobalAlpha(ctx, initialGlobalAlpha);
     }
-    if (hasSaveRestore) {
-      ctx.restore();
+    if (savedCtx) {
+      try {
+        ctx.restore();
+      } catch {
+        // ignore restricted/throwing restore getter
+      }
     }
   }
 }

@@ -152,7 +152,7 @@ const MINIMAP_WALL_VISIBLE_STROKE = PALETTE.textMuted;
 const MINIMAP_WALL_EXPLORED_STROKE = withAlpha(PALETTE.borderStrong, 1);
 const MINIMAP_LANTERN_TINT_FILL = withAlpha(PALETTE.amberPrimary, 0.06);
 const MINIMAP_CHASING_HALO_FILL = withAlpha(PALETTE.foeOchre, 0.28);
-const MINIMAP_STAIRS_UNLOCKED_HALO_FILL = withAlpha(PALETTE.jadeBright, 0.24);
+const MINIMAP_STAIRS_UNLOCKED_HALO_FILL = withAlpha(PALETTE.jadeBright, 0.34);
 const MINIMAP_STAIRS_UNLOCKED_RING_STROKE = PALETTE.jadeBright;
 const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
   'encounter',
@@ -675,7 +675,7 @@ interface LivingFoeEntry {
 }
 
 function resolveSafeTargetName(unit: UnitView): string {
-  const rawName = unit.name;
+  const rawName = safeHudProp<unknown>(unit, 'name', '');
   const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
   return trimmed.length > 0 ? trimmed : '未知目标';
 }
@@ -738,7 +738,8 @@ function findDefaultBackSnipeTarget(
     readonly cachedSkills?: BackSnipeSkillSnapInput;
   },
 ): UnitView | null {
-  const lockedRow = opts?.lockedFoeRow !== undefined ? opts.lockedFoeRow : lockedFoe.row;
+  const lockedRow =
+    opts?.lockedFoeRow !== undefined ? opts.lockedFoeRow : safeHudProp<unknown>(lockedFoe, 'row', undefined);
   const preReadFoes = opts?.preReadFoes;
   const foeLimit =
     preReadFoes !== undefined
@@ -2831,12 +2832,12 @@ function renderMinimap(
         if (stairsUnlocked && (marker === 'exit' || (marker as string) === 'stairs')) {
           ctx.fillStyle = MINIMAP_STAIRS_UNLOCKED_HALO_FILL;
           ctx.beginPath();
-          ctx.arc(cx, cy, Math.max(4.6, markerSize * 0.68), 0, Math.PI * 2);
+          ctx.arc(cx, cy, Math.max(5.2, markerSize * 0.72), 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = MINIMAP_STAIRS_UNLOCKED_RING_STROKE;
-          ctx.lineWidth = 1.35;
+          ctx.lineWidth = 1.6;
           ctx.beginPath();
-          ctx.arc(cx, cy, Math.max(4.4, markerSize * 0.62), 0, Math.PI * 2);
+          ctx.arc(cx, cy, Math.max(4.8, markerSize * 0.66), 0, Math.PI * 2);
           ctx.stroke();
         }
         if (MINIMAP_BACKING_DISC_MARKERS.has(marker)) {
@@ -2864,6 +2865,8 @@ function renderMinimap(
           drawRoomMarker(ctx, 'elite', cx, cy, markerSize);
         } else if ((marker as string) === 'secret' || (marker as string) === 'secret_room') {
           drawRoomMarker(ctx, 'secret', cx, cy, markerSize);
+        } else if ((marker as string) === 'stairs') {
+          drawRoomMarker(ctx, 'exit', cx, cy, markerSize);
         } else {
           drawRoomMarker(ctx, marker, cx, cy, markerSize);
         }
@@ -4754,7 +4757,7 @@ function updatePartySlot(
     slot.statusKey = nextStatusKey;
     const formatChipDisplay = (
       st: (typeof validStatuses)[number],
-    ): { readonly text: string; readonly decayArrow: boolean; readonly emberPctExt?: string } => {
+    ): { readonly text: string; readonly decayArrow: boolean; readonly emberPctExt?: string; readonly vulnExt?: string; readonly vulnSuffix?: string } => {
       const label = st.shortLabel;
       const stacks = st.stacks;
       if (st.id === 'seal' && telSealSlow > 0) {
@@ -4762,6 +4765,9 @@ function updatePartySlot(
       }
       if (st.id === 'ember' && emberBonusPct > 0) {
         return { text: `${label}${stacks}`, decayArrow: false, emberPctExt: `+${emberBonusPct}%` };
+      }
+      if (st.id === 'vulnerable' && label.length >= 2) {
+        return { text: label.slice(0, 1), decayArrow: false, vulnExt: label.slice(1), vulnSuffix: String(stacks) };
       }
       return { text: `${label}${stacks}`, decayArrow: false };
     };
@@ -4807,6 +4813,8 @@ function updatePartySlot(
       readonly text: string;
       readonly decayArrow: boolean;
       readonly emberPctExt?: string;
+      readonly vulnExt?: string;
+      readonly vulnSuffix?: string;
       readonly title: string;
     }> = validStatuses.map((st) => {
       const formatted = formatChipDisplay(st);
@@ -4816,6 +4824,8 @@ function updatePartySlot(
         text: formatted.text,
         decayArrow: formatted.decayArrow,
         emberPctExt: formatted.emberPctExt,
+        vulnExt: formatted.vulnExt,
+        vulnSuffix: formatted.vulnSuffix,
         title: describeStatus(st),
       };
     });
@@ -4854,6 +4864,11 @@ function updatePartySlot(
           // R69-B9K (16781 R147 Top #3): Isolate `+N%` into `.nc-ember-pct-ext` so crowded 720p battle cards can visually collapse it to sr-only while preserving full textContent & tooltip
           chip.appendChild(createEl('span', undefined, item.text));
           chip.appendChild(createEl('span', 'nc-ember-pct-ext', item.emberPctExt));
+        } else if (item.vulnExt !== undefined && item.vulnSuffix !== undefined) {
+          // R69-B9L (16781 R149 #1): Isolate 2nd char of `易伤N` into `.nc-vuln-label-ext` for crowded 720p battle slots (visual `易N`, verbatim `textContent="易伤N"`)
+          chip.appendChild(createEl('span', undefined, item.text));
+          chip.appendChild(createEl('span', 'nc-vuln-label-ext', item.vulnExt));
+          chip.appendChild(createEl('span', undefined, item.vulnSuffix));
         } else {
           chip.textContent = item.text;
         }
@@ -5276,7 +5291,7 @@ function buildMinimapLegend(): {
   readonly altarItem: HTMLSpanElement | null;
   readonly eliteItem: HTMLSpanElement | null;
   readonly secretItem: HTMLSpanElement | null;
-  readonly redrawIcons: () => void;
+  readonly redrawIcons: (stairsUnlocked?: boolean) => void;
 } {
   const legend = createEl('div', 'nc-minimap-legend');
   const canvases: HTMLCanvasElement[] = [];
@@ -5326,24 +5341,33 @@ function buildMinimapLegend(): {
     legend.appendChild(item);
   }
 
-  const redrawIcons = (): void => {
+  let lastExitUnlocked = false;
+  const drawExitLegend = (ctx: CanvasRenderingContext2D): void => {
+    if (lastExitUnlocked) {
+      ctx.fillStyle = MINIMAP_STAIRS_UNLOCKED_HALO_FILL; ctx.beginPath(); ctx.arc(6, 6, 5.6, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = MINIMAP_STAIRS_UNLOCKED_RING_STROKE; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(6, 6, 5.1, 0, Math.PI * 2); ctx.stroke();
+    }
+    drawRoomMarker(ctx, 'exit', 6, 6, lastExitUnlocked ? 9.5 : 11);
+  };
+  const redrawIcons = (stairsUnlocked?: boolean): void => {
+    if (stairsUnlocked !== undefined) {
+      if (stairsUnlocked === lastExitUnlocked) return;
+      lastExitUnlocked = stairsUnlocked;
+      const exitPair = entriesWithCanvas.find((p) => p.marker === 'exit');
+      const ctx = exitPair ? prepareCanvas(exitPair.canvas, 12, 12) : null;
+      if (ctx) drawExitLegend(ctx);
+      return;
+    }
     for (let i = 0; i < entriesWithCanvas.length; i += 1) {
       const pair = entriesWithCanvas[i]!;
       const ctx = prepareCanvas(pair.canvas, 12, 12);
-      if (!ctx) {
-        continue;
-      }
-      if (pair.marker === 'player') {
-        drawPlayerDiamond(ctx, 6, 6, 4.5, false);
-      } else if (pair.marker === 'hearth') {
-        drawCourtyardHearthMinimapMarker(ctx, 6, 6, 9.5, MINIMAP_HEARTH_STATE_KINDLED);
-      } else if (pair.marker === 'brazier') {
-        drawSteleBrazierMinimapMarker(ctx, 6, 6, 9.5, MINIMAP_BRAZIER_STATE_LIT);
-      } else if (pair.marker === 'vault') {
-        drawVaultMarker(ctx, 6, 6, 11);
-      } else {
-        drawRoomMarker(ctx, pair.marker, 6, 6, 11);
-      }
+      if (!ctx) continue;
+      if (pair.marker === 'player') drawPlayerDiamond(ctx, 6, 6, 4.5, false);
+      else if (pair.marker === 'hearth') drawCourtyardHearthMinimapMarker(ctx, 6, 6, 9.5, MINIMAP_HEARTH_STATE_KINDLED);
+      else if (pair.marker === 'brazier') drawSteleBrazierMinimapMarker(ctx, 6, 6, 9.5, MINIMAP_BRAZIER_STATE_LIT);
+      else if (pair.marker === 'vault') drawVaultMarker(ctx, 6, 6, 11);
+      else if (pair.marker === 'exit') drawExitLegend(ctx);
+      else drawRoomMarker(ctx, pair.marker, 6, 6, 11);
     }
   };
   redrawIcons();
@@ -7509,7 +7533,7 @@ export function mountHud(
   let lastHighlightedSkillSlot: number | null = null;
   let lastSkillInspectBtnVisible = false;
   let lastSkillInspectBtnActive = false;
-  let lastSkillPopoverKey = '';
+  let lastSkillPopoverKey = ''; let skillPopoverHasDom = false;
   let lastBindingTargetMetaKey = '';
   let lastBattleTargetKey = '';
   let lastPactSetupHintKey = '';
@@ -7538,34 +7562,20 @@ export function mountHud(
   let lastCoachPulseMask = 0;
 
   function countInspectableActiveSkills(): number {
-    const limit = Math.min(
-      safeBoundedLength(currentActiveSkills, MAX_HUD_ACTIVE_SKILLS),
-      skillSlotRefs.length,
-    );
+    if (!safeIsArray(currentActiveSkills)) return 0;
+    const limit = Math.min(safeBoundedLength(currentActiveSkills, MAX_HUD_ACTIVE_SKILLS), skillSlotRefs.length);
     let count = 0;
     for (let i = 0; i < limit; i += 1) {
-      if (
-        Object.prototype.hasOwnProperty.call(currentActiveSkills, i) &&
-        currentActiveSkills[i] != null
-      ) {
-        count += 1;
-      }
+      if (safeHudHasIndex(currentActiveSkills, i) && safeHudProp<unknown>(currentActiveSkills, String(i), null) != null) count += 1;
     }
     return count;
   }
 
   function findNextInspectableSkillSlot(afterSlot: number): number | null {
-    const limit = Math.min(
-      safeBoundedLength(currentActiveSkills, MAX_HUD_ACTIVE_SKILLS),
-      skillSlotRefs.length,
-    );
+    if (!safeIsArray(currentActiveSkills)) return null;
+    const limit = Math.min(safeBoundedLength(currentActiveSkills, MAX_HUD_ACTIVE_SKILLS), skillSlotRefs.length);
     for (let i = Math.max(0, afterSlot); i < limit; i += 1) {
-      if (
-        Object.prototype.hasOwnProperty.call(currentActiveSkills, i) &&
-        currentActiveSkills[i] != null
-      ) {
-        return i;
-      }
+      if (safeHudHasIndex(currentActiveSkills, i) && safeHudProp<unknown>(currentActiveSkills, String(i), null) != null) return i;
     }
     return null;
   }
@@ -8863,14 +8873,16 @@ export function mountHud(
     inspectedSkillPinned = false;
     syncInspectedSkillHighlight(null);
     if (!skillPopover.hidden) {
-      skillPopover.hidden = true;
-      setElementClass(root, 'nc-hud--skill-open', false);
-    }
-    if (purgeDom && lastSkillPopoverKey !== '') {
       lastSkillPopoverKey = '';
+      skillPopover.hidden = true;
       setElementClass(skillPopover, 'nc-skill-popover--has-impact', false);
       setElementClass(skillPopover, 'nc-skill-popover--blocked', false);
       setElementClass(skillPopover, 'nc-skill-popover--impact-compact', false);
+      setElementClass(root, 'nc-hud--skill-open', false);
+    }
+    if (purgeDom && (skillPopoverHasDom || lastSkillPopoverKey !== '')) {
+      lastSkillPopoverKey = '';
+      skillPopoverHasDom = false;
       // R69-B9K ([R165-4]): Purge stale prior-battle DOM snapshot on battle exit / outro / destroy
       skillPopTitle.textContent = '';
       skillPopBadges.replaceChildren();
@@ -9015,6 +9027,7 @@ export function mountHud(
       `${impactRecord !== null ? '1' : '0'}|${impTargetSummary}|${impMatchupTag}|${impMatchupTone}|${impEffectSummary}`;
     if (lastSkillPopoverKey !== nextPopKey) {
       lastSkillPopoverKey = nextPopKey;
+      skillPopoverHasDom = true;
       skillPopTitle.textContent = `[${safeKeyHint}] ${safeSkillName}`;
       skillPopBadges.replaceChildren();
       if (interruptsBossCharge) {
@@ -9277,6 +9290,13 @@ export function mountHud(
       lastTargetPopoverKey = '';
       lastTargetMemoBattleRef = null;
       lastTargetMemoOverrideKey = null;
+      // R69-B9L ([R166-4]): Purge stale hidden prior-battle [I]/[P] DOM on direct Battle A -> Battle B
+      if (skillPopover.hidden && (skillPopoverHasDom || lastSkillPopoverKey !== '')) {
+        closeSkillPopover(true);
+      }
+      if (pactPopover.hidden && lastPactPopoverKey !== '') {
+        closePactPopover(true);
+      }
     }
 
     lastLoggedBattleTurn = safeTurn;
@@ -9657,8 +9677,8 @@ export function mountHud(
       currentBattleHudAlpha >= 1 &&
       !bindingBar.hidden &&
       bindingBar.style.pointerEvents !== 'none' &&
-      currentInspectedBattle !== null &&
-      currentInspectedBattle.binding !== null
+      isSafeHudRecord(currentInspectedBattle) &&
+      isSafeHudRecord(safeHudProp<unknown>(currentInspectedBattle, 'binding', null))
     );
   }
 
@@ -13593,8 +13613,11 @@ export function mountHud(
       const showTargetCycle = handlers?.onCycleTarget !== undefined && livingFoeCount >= 2;
       if (showTargetCycle) {
         const fallbackFoe = firstLivingFoe;
-        const targetLabel = selectedTargetName ?? fallbackFoe?.name ?? '目标';
-        const rowTag = (selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
+        const rawFallbackName = isSafeHudRecord(fallbackFoe) ? safeHudProp<unknown>(fallbackFoe, 'name', undefined) : undefined;
+        const safeFallbackName = typeof rawFallbackName === 'string' && rawFallbackName.trim().length > 0 ? rawFallbackName : undefined;
+        const rawFallbackRow = isSafeHudRecord(fallbackFoe) ? safeHudProp<unknown>(fallbackFoe, 'row', undefined) : undefined;
+        const targetLabel = selectedTargetName ?? safeFallbackName ?? '目标';
+        const rowTag = (selectedTargetRow ?? rawFallbackRow) === 'back' ? '·后' : '·前';
         scratchBackSnipeCachedSkills.count = activeSkillsCount;
         scratchBackSnipeCachedSkills.activeSkills = activeSkillsList;
         const backSnipeForBtn =
@@ -13798,8 +13821,9 @@ export function mountHud(
         syncPactPopover();
       }
     } else {
+      closeSkillPopover(true);
       closeBattleLogDrawer();
-      closePactPopover();
+      closePactPopover(true);
     }
   }
 
@@ -16704,6 +16728,8 @@ export function mountHud(
             lastLegendDense = isDenseLegend;
             setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
           }
+          // R69-B9L (16781 R149 #3 + [R166-R2-3]): Sync minimap legend 出口 icon with unlocked jade beacon state (default unlocked matching renderMinimap)
+          redrawMinimapLegendIcons(safeHudProp<unknown>(dungeon, 'stairsUnlocked', true) !== false);
           const minimapChanged = !matchesMinimapCache(
             dungeon,
             cellsHash,
@@ -17423,7 +17449,8 @@ export function mountHud(
       return false;
     }
     return kind === 'pact'
-      ? currentInspectedBattle.binding !== null
+      ? isSafeHudRecord(currentInspectedBattle) &&
+          isSafeHudRecord(safeHudProp<unknown>(currentInspectedBattle, 'binding', null))
       : lastResolvedHasLockedTarget;
   }
 

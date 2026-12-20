@@ -10798,6 +10798,19 @@
     border: 0;
   }
 
+  /* R69-B9L (16781 R149 #1): Collapse 2nd char of 易伤N to sr-only on crowded >=4-badge 720p battle slots (visual 易N, verbatim textContent=易伤N) */
+  .nc-hud--battle .nc-slot-status-row--crowded .nc-vuln-label-ext {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
   .nc-coach-strip--explore {
     top: calc(var(--nc-topbar-h) + 4px);
     padding: 4px 10px;
@@ -14753,6 +14766,12 @@
 
 .nc-basecamp-loadout-detail-line--summary {
   color: var(--nc-text-primary);
+  text-wrap: pretty;
+}
+
+/* R69-B9L (16781 R149 #2): Keep signed/range numerals (-2–+3, -100%–+100%) unbroken across wraps */
+.nc-num-range {
+  white-space: nowrap;
 }
 
 .nc-basecamp-loadout-detail-line--upside {
