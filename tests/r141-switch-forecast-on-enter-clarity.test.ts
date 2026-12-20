@@ -755,6 +755,13 @@ describe('Wave R141 — Switch Forecast on_enter Passive Clarity', () => {
             base.party.members[2]!,
           ],
         },
+        battle: {
+          ...base.battle!,
+          enemies: base.battle!.enemies.map((e) => ({
+            ...e,
+            statuses: [{ id: 'seal', stacks: 1, duration: -1 }],
+          })),
+        },
       };
 
       const vm = projectRunStateToViewModel(passiveOnlyState, { content: customPack });
