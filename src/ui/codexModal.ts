@@ -5052,7 +5052,9 @@ export function mountCodexModal(
     }
     let pruned = false;
     for (const e of getSafeCodexEntries(codex)) {
-      if (safeInt(e.boundCount, 0) > 0 && skippedSpeciesIds.delete(e.speciesId)) {
+      const boundCount = safeInt(safeFiniteNumberProp(e, 'boundCount', 0), 0);
+      const spId = safeStringProp(e, 'speciesId', '');
+      if (boundCount > 0 && spId.length > 0 && skippedSpeciesIds.delete(spId)) {
         pruned = true;
       }
     }
@@ -5512,7 +5514,40 @@ export function mountCodexModal(
     if (destroyed) {
       return;
     }
-    const safeCodex = codex != null && typeof codex === 'object' ? normalizeCodexSnapshot(codex) : null;
+    if (!isSafeRecord(codex)) {
+      cancelPrewarm();
+      cancelPortraitBatchRaf(true);
+      currentCodex = null;
+      lastCodexSignature = '';
+      hideSilently();
+      return;
+    }
+    if (!openState) {
+      if (readPropStrict(codex, 'entries') === SAFE_PROP_THREW) {
+        cancelPrewarm();
+        cancelPortraitBatchRaf(true);
+        currentCodex = null;
+        lastCodexSignature = '';
+        return;
+      }
+      // Preserve R26-04 closed-modal O(1) fast path: never walk entry skills/affixes while closed
+      // unless an active prewarm job must be validated against an updated snapshot.
+      const pruned = pruneBoundFromSkipped(codex);
+      if (pruned) {
+        cancelPrewarm();
+        lastCodexSignature = '';
+      } else if (prewarmJob !== null) {
+        const safePrewarmCheck = normalizeCodexSnapshot(codex);
+        if (
+          safePrewarmCheck === null ||
+          computeCodexSignature(safePrewarmCheck) !== prewarmJob.signature
+        ) {
+          cancelPrewarm();
+        }
+      }
+      return;
+    }
+    const safeCodex = normalizeCodexSnapshot(codex);
     if (safeCodex === null) {
       cancelPrewarm();
       cancelPortraitBatchRaf(true);
@@ -5522,15 +5557,6 @@ export function mountCodexModal(
       return;
     }
     const pruned = pruneBoundFromSkipped(safeCodex);
-    if (!openState) {
-      if (pruned) {
-        cancelPrewarm();
-        lastCodexSignature = '';
-      } else if (prewarmJob !== null && computeCodexSignature(safeCodex) !== prewarmJob.signature) {
-        cancelPrewarm();
-      }
-      return;
-    }
     currentCodex = safeCodex;
     const nextSig = computeCodexSignature(safeCodex);
     if (pruned || nextSig !== lastCodexSignature) {

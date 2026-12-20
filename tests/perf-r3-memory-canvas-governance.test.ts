@@ -744,9 +744,10 @@ describe('[R3-1] Codex modal releases all 255 canvases & card/detail DOM nodes a
       expect(activeEnv.host.countSubtreeNodes()).toBe(skeletonNodeCount);
       expect(activeEnv.createdCanvases.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
 
-      // Idempotent second call + clean reopen after explicit release
+      // Idempotent second call + clean reopen after explicit release (R69-B9C: Frame-0 mounts <=24 sync, rAF hydrates all 84)
       modal.releaseClosedCache?.();
       modal.open(codexView);
+      activeEnv.flushAllRafFrames();
       expect(activeEnv.host.findAllByClass('nc-codex-card')).toHaveLength(codexView.entries.length);
     } finally {
       modal.destroy();
@@ -904,6 +905,7 @@ describe('[R3-1] Codex modal releases all 255 canvases & card/detail DOM nodes a
         }
       }
       modal.open(mutated2);
+      activeEnv.flushAllRafFrames();
       expect(activeEnv.host.findAllByClass('nc-codex-card')).toHaveLength(mutated2.entries.length);
     } finally {
       modal.destroy();
