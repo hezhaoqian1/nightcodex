@@ -1075,11 +1075,22 @@ export function mountEliteTrialModal(
 
   backdrop.appendChild(dialog);
 
+  const readEliteCb = <K extends keyof EliteTrialModalCallbacks>(
+    key: K,
+  ): EliteTrialModalCallbacks[K] | undefined => {
+    try {
+      const fn = callbacks?.[key];
+      return typeof fn === 'function' ? fn : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const invokeChoice = (choice: EliteTrialChoice): void => {
     if (destroyed || !openState) {
       return;
     }
-    callbacks.onChoose(choice);
+    readEliteCb('onChoose')?.(choice);
   };
 
   const onLeaveClick = (): void => {
@@ -1453,7 +1464,7 @@ export function mountEliteTrialModal(
         targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
       }
       if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
-        callbacks.onUiSound?.('focus');
+        readEliteCb('onUiSound')?.('focus');
       }
       return;
     }
@@ -1492,7 +1503,7 @@ export function mountEliteTrialModal(
       if (targetBtn) {
         focusElementSafely(targetBtn);
         if (focusables.length > 1 || targetBtn !== active) {
-          callbacks.onUiSound?.('focus');
+          readEliteCb('onUiSound')?.('focus');
         }
       }
       return;

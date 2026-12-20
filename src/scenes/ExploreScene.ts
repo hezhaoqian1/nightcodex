@@ -22424,7 +22424,9 @@ export class ExploreScene extends Phaser.Scene {
       ? isFinalFloor
         ? '◆ 已立于通关出口 · 按 [E] 或 [Enter] 凯旋归营'
         : '◆ 已立于石阶之上 · 按 [E] 或 [Enter] 下探深层'
-      : '石阶被镇守封印 · 尚不可下探';
+      : isFinalFloor
+        ? '通关出口被终夜镇守封印 · 尚不可归营'
+        : '石阶被镇守封印 · 尚不可下探';
     const accent = unlocked ? PALETTE.jadeBright : PALETTE.dangerCoral;
 
     ctx.save();

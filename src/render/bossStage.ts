@@ -438,7 +438,8 @@ const CHARGE_PILL_BORDER = '#8CA4D4';
 // R69-B8W (16781 R138 09-boss-battle@1080p): Bright cool moonlight-slate target pill border stroked at 2.0px over crimson charge strip (#26273B) so 1.5x bilinear edges stay >=4.6:1 across all 13 vision models
 const CHARGE_TARGET_PILL_BORDER = '#BACFF2';
 const BANNER_BG = withAlpha(PALETTE.bgAbyss, 0.90); const SHADOW_BG = withAlpha(PALETTE.bgAbyss, 0.72);
-const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.42);
+// R69-B9N ([R168-3]): Lift Boss shield bar hatch alpha 0.42 -> 0.56 so diagonal CVD stripes clear >= 3.31:1 across all 13 models over PALETTE.jadeBright (#7AD4C8)
+const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.56);
 const THRESHOLD_PILL_BG = withAlpha(PALETTE.inkDeep, 0.88);
 /** Matches DOM `.nc-status-badge--weakness` (`#D8C2FA`) for >= 9.7:1 WCAG AAA + CVD contrast on Boss HUD panel/inkDeep. */
 const BOSS_WEAKNESS_TEXT = '#D8C2FA';
