@@ -26,7 +26,7 @@ export const MAX_SAFE_JSON_SCAN_DEPTH = 32 as const;
 export const MAX_SAFE_META_ARRAY_SCAN = 4096 as const;
 export const MAX_SAFE_ID_LIST_SCAN = 1024 as const;
 const MAX_SAFE_UNSAFE_KEY_ARRAY_LEN = 65536 as const;
-const MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS = 8192 as const;
+export const MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS = 8192 as const;
 const MAX_SAFE_UNSAFE_KEY_NODES = 200_000 as const;
 const MAX_SAFE_META_SNAPSHOT_NODES = 200_000 as const;
 const MAX_SAFE_META_SNAPSHOT_STRING_LEN = 524_288 as const;
@@ -375,25 +375,35 @@ export function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
 
 const ARRAY_INDEX_KEY_RE = /^(0|[1-9]\d*)$/;
 
+interface MetaSnapshotMemoEntry {
+  readonly value: unknown;
+  readonly height: number;
+}
+
+type MetaSnapshotNodeResult =
+  | { readonly ok: true; readonly value: unknown; readonly height: number }
+  | { readonly ok: false };
+
 function snapshotPlainMetaNode(
   value: unknown,
   depth: number,
   ancestors: Set<object>,
+  memo: Map<object, MetaSnapshotMemoEntry>,
   budget: { nodes: number },
-): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+): MetaSnapshotNodeResult {
   if (value === null || value === undefined) {
-    return { ok: true, value };
+    return { ok: true, value, height: -1 };
   }
   const t = typeof value;
   if (t === 'boolean') {
-    return { ok: true, value };
+    return { ok: true, value, height: -1 };
   }
   if (t === 'number') {
-    return Number.isFinite(value) ? { ok: true, value } : { ok: false };
+    return Number.isFinite(value) ? { ok: true, value, height: -1 } : { ok: false };
   }
   if (t === 'string') {
     return (value as string).length <= MAX_SAFE_META_SNAPSHOT_STRING_LEN
-      ? { ok: true, value }
+      ? { ok: true, value, height: -1 }
       : { ok: false };
   }
   if (t !== 'object') {
@@ -406,6 +416,13 @@ function snapshotPlainMetaNode(
   if (ancestors.has(obj)) {
     return { ok: false };
   }
+  const cached = memo.get(obj);
+  if (cached !== undefined) {
+    if (depth + cached.height > MAX_SAFE_JSON_SCAN_DEPTH) {
+      return { ok: false };
+    }
+    return { ok: true, value: cached.value, height: cached.height };
+  }
   let isArr: boolean;
   try {
     if (
@@ -416,7 +433,12 @@ function snapshotPlainMetaNode(
       return { ok: false };
     }
     isArr = Array.isArray(obj);
-    if (isArr && Object.getPrototypeOf(obj) !== Array.prototype) {
+    const proto: unknown = Object.getPrototypeOf(obj);
+    if (isArr) {
+      if (proto !== Array.prototype) {
+        return { ok: false };
+      }
+    } else if (proto !== Object.prototype && proto !== null) {
       return { ok: false };
     }
   } catch {
@@ -456,6 +478,7 @@ function snapshotPlainMetaNode(
       }
     }
     ancestors.add(obj);
+    let maxChildHeight = 0;
     try {
       const out = new Array<unknown>(len);
       for (let i = 0; i < len; i += 1) {
@@ -482,25 +505,30 @@ function snapshotPlainMetaNode(
         if (!Object.is(liveVal, desc.value)) {
           return { ok: false };
         }
-        const child = snapshotPlainMetaNode(liveVal, depth + 1, ancestors, budget);
+        const child = snapshotPlainMetaNode(liveVal, depth + 1, ancestors, memo, budget);
         if (!child.ok) {
           return { ok: false };
         }
+        if (child.height + 1 > maxChildHeight) {
+          maxChildHeight = child.height + 1;
+        }
         out[i] = child.value;
       }
-      return { ok: true, value: out };
+      Object.freeze(out);
+      memo.set(obj, { value: out, height: maxChildHeight });
+      return { ok: true, value: out, height: maxChildHeight };
     } finally {
       ancestors.delete(obj);
     }
   }
 
-  if (!isPlainRecord(obj)) {
-    return { ok: false };
-  }
   let names: string[];
   try {
     names = Object.getOwnPropertyNames(obj);
   } catch {
+    return { ok: false };
+  }
+  if (names.length > MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS) {
     return { ok: false };
   }
   budget.nodes += names.length + 1;
@@ -508,6 +536,7 @@ function snapshotPlainMetaNode(
     return { ok: false };
   }
   ancestors.add(obj);
+  let maxChildHeight = 0;
   try {
     const out: Record<string, unknown> = {};
     for (let i = 0; i < names.length; i += 1) {
@@ -538,13 +567,18 @@ function snapshotPlainMetaNode(
       if (!Object.is(liveVal, desc.value)) {
         return { ok: false };
       }
-      const child = snapshotPlainMetaNode(liveVal, depth + 1, ancestors, budget);
+      const child = snapshotPlainMetaNode(liveVal, depth + 1, ancestors, memo, budget);
       if (!child.ok) {
         return { ok: false };
       }
+      if (child.height + 1 > maxChildHeight) {
+        maxChildHeight = child.height + 1;
+      }
       out[key] = child.value;
     }
-    return { ok: true, value: out };
+    Object.freeze(out);
+    memo.set(obj, { value: out, height: maxChildHeight });
+    return { ok: true, value: out, height: maxChildHeight };
   } finally {
     ancestors.delete(obj);
   }
@@ -553,7 +587,14 @@ function snapshotPlainMetaNode(
 export function snapshotPlainMetaValue(
   value: unknown,
 ): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
-  return snapshotPlainMetaNode(value, 0, new Set<object>(), { nodes: 0 });
+  const res = snapshotPlainMetaNode(
+    value,
+    0,
+    new Set<object>(),
+    new Map<object, MetaSnapshotMemoEntry>(),
+    { nodes: 0 },
+  );
+  return res.ok ? { ok: true, value: res.value } : { ok: false };
 }
 
 export function isSafeInt(value: unknown): value is number {

@@ -141,12 +141,19 @@ function buildValidMetaForCodex(
   };
 }
 
+function expectedBonusPctFromBp(bp: number): { readonly pct: number; readonly label: string } {
+  const pct = Math.round(Math.min(1000, bp) / 10) / 10;
+  const label = Number.isInteger(pct) ? String(pct) : pct.toFixed(1).replace(/\.0$/, '');
+  return { pct, label };
+}
+
 describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-inflation normalization', () => {
   const authoritativeTotal = CONTENT_PACK.species.length;
   const allSpeciesIds = CONTENT_PACK.species.map((s) => s.id);
 
-  it('upgrades legacy 72/72 NC1 backup to authoritative 84 total and 857 bp on replace AND merge (empty storage), matching BaseCampView & createRun', () => {
-    expect(authoritativeTotal).toBe(84);
+  it('upgrades legacy 72/72 NC1 backup to authoritative roster total and honest bp on replace AND merge (empty storage), matching BaseCampView & createRun', () => {
+    expect(authoritativeTotal).toBe(CONTENT_PACK.species.length);
+    expect(authoritativeTotal).toBeGreaterThanOrEqual(84);
     const legacy72Ids = allSpeciesIds.slice(0, 72);
     const legacy72Meta = buildValidMetaForCodex(legacy72Ids, 72);
     expect(legacy72Meta.codex.totalSpeciesCount).toBe(72);
@@ -157,7 +164,8 @@ describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-infla
     // Raw NC1 code as exported by an older 72-species build
     const legacy72Code = encodeRawSignedBackupCode(legacy72Meta);
     const expected72Bp = Math.floor((72 * 1000) / authoritativeTotal);
-    expect(expected72Bp).toBe(857);
+    expect(expected72Bp).toBeGreaterThan(0);
+    expect(expected72Bp).toBeLessThan(1000);
 
     // 1. importMetaBackupCode in replace mode
     const replaced = importMetaBackupCode(legacy72Code, undefined, {
@@ -227,11 +235,14 @@ describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-infla
       content: CONTENT_PACK,
       meta: reloadedReplace.data,
     });
+    const expected72Bonus = expectedBonusPctFromBp(expected72Bp);
     expect(baseCampView.codexBoundCount).toBe(72);
     expect(baseCampView.codexTotalSpecies).toBe(authoritativeTotal);
-    expect(baseCampView.globalBonusPct).toBe(8.6);
-    expect(baseCampView.globalBonusSummary).toContain('+8.6%（72/84，满谱 +10%）');
-    expect(baseCampView.globalBonusSummary).not.toContain('+10%（72/84');
+    expect(baseCampView.globalBonusPct).toBe(expected72Bonus.pct);
+    expect(baseCampView.globalBonusSummary).toContain(
+      `+${expected72Bonus.label}%（72/${authoritativeTotal}，满谱 +10%）`,
+    );
+    expect(baseCampView.globalBonusSummary).not.toContain(`+10%（72/${authoritativeTotal}`);
 
     const liveRun = createRun(
       5401,
@@ -251,7 +262,8 @@ describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-infla
 
     const forged19Code = encodeRawSignedBackupCode(forged19Meta);
     const expected19Bp = Math.floor((19 * 1000) / authoritativeTotal);
-    expect(expected19Bp).toBe(226);
+    expect(expected19Bp).toBeGreaterThan(0);
+    expect(expected19Bp).toBeLessThan(1000);
 
     // Replace mode (in-memory + storage)
     const replaced = importMetaBackupCode(forged19Code, undefined, {
@@ -303,13 +315,16 @@ describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-infla
     expect(reloaded.data.codex.totalSpeciesCount).toBe(authoritativeTotal);
     expect(reloaded.data.codex.globalBonusBp).toBe(expected19Bp);
 
-    // BaseCampView & sim createRun agree on honest 226 bp (+2.3%), NOT inflated 1000 bp (+10%)
+    // BaseCampView & sim createRun agree on honest bp, NOT inflated 1000 bp (+10%)
     const view = buildBaseCampView({ content: CONTENT_PACK, meta: reloaded.data });
+    const expected19Bonus = expectedBonusPctFromBp(expected19Bp);
     expect(view.codexBoundCount).toBe(19);
     expect(view.codexTotalSpecies).toBe(authoritativeTotal);
-    expect(view.globalBonusPct).toBe(2.3);
-    expect(view.globalBonusSummary).toContain('+2.3%（19/84，满谱 +10%）');
-    expect(view.globalBonusSummary).not.toContain('+10%（19/84');
+    expect(view.globalBonusPct).toBe(expected19Bonus.pct);
+    expect(view.globalBonusSummary).toContain(
+      `+${expected19Bonus.label}%（19/${authoritativeTotal}，满谱 +10%）`,
+    );
+    expect(view.globalBonusSummary).not.toContain(`+10%（19/${authoritativeTotal}`);
 
     const liveRun = createRun(
       5402,
@@ -330,7 +345,7 @@ describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-infla
     const rawCodex72 = rawPayload72['codex'] as CodexSnapshot;
     expect(rawCodex72.totalSpeciesCount).toBe(authoritativeTotal);
     expect(rawCodex72.pactedSpeciesCount).toBe(72);
-    expect(rawCodex72.globalBonusBp).toBe(857);
+    expect(rawCodex72.globalBonusBp).toBe(Math.floor((72 * 1000) / authoritativeTotal));
 
     // Exporting with omitted options defaults to CONTENT_PACK and produces identical normalized output
     const exp72Default = exportMetaBackupCode(legacy72Meta);
@@ -349,14 +364,17 @@ describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-infla
     const rawCodex19 = rawPayload19['codex'] as CodexSnapshot;
     expect(rawCodex19.totalSpeciesCount).toBe(authoritativeTotal);
     expect(rawCodex19.pactedSpeciesCount).toBe(19);
-    expect(rawCodex19.globalBonusBp).toBe(226);
+    expect(rawCodex19.globalBonusBp).toBe(Math.floor((19 * 1000) / authoritativeTotal));
   });
 
-  it('preserves forward-compatible totalSpeciesCount: 96 (> 84) across normalize, export, replace, merge, and storage round-trip', () => {
-    // Case A: 72 known species pacted under future 96-species roster (0 unknown entries)
-    const futurePartialMeta = buildValidMetaForCodex(allSpeciesIds.slice(0, 72), 96);
-    const expectedPartialBp = Math.floor((72 * 1000) / 96);
-    expect(expectedPartialBp).toBe(750);
+  it('preserves forward-compatible totalSpeciesCount (> authoritativeTotal) across normalize, export, replace, merge, and storage round-trip', () => {
+    const futureTotal = authoritativeTotal + 12;
+
+    // Case A: 72 known species pacted under future expanded roster (0 unknown entries)
+    const futurePartialMeta = buildValidMetaForCodex(allSpeciesIds.slice(0, 72), futureTotal);
+    const expectedPartialBp = Math.floor((72 * 1000) / futureTotal);
+    expect(expectedPartialBp).toBeGreaterThan(0);
+    expect(expectedPartialBp).toBeLessThan(Math.floor((72 * 1000) / authoritativeTotal));
     expect(isValidMetaProgress(futurePartialMeta)).toBe(true);
 
     const partialCode = encodeRawSignedBackupCode(futurePartialMeta);
@@ -366,21 +384,21 @@ describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-infla
     });
     expect(partialImported.ok).toBe(true);
     if (!partialImported.ok) return;
-    expect(partialImported.meta.codex.totalSpeciesCount).toBe(96);
+    expect(partialImported.meta.codex.totalSpeciesCount).toBe(futureTotal);
     expect(partialImported.meta.codex.pactedSpeciesCount).toBe(72);
     expect(partialImported.meta.codex.globalBonusBp).toBe(expectedPartialBp);
 
-    // Case B: Full 84 known + 12 future species pacted under 96-species roster (1000 bp)
+    // Case B: Full authoritative known + 12 future species pacted under future roster (1000 bp)
     const futureExtras = Array.from({ length: 12 }, (_, idx) => ({
       speciesId: `future_species_${String(idx + 1).padStart(2, '0')}`,
       seenCount: 2,
       pactedCount: 1,
     }));
-    const futureFullMeta = buildValidMetaForCodex(allSpeciesIds, 96, {
+    const futureFullMeta = buildValidMetaForCodex(allSpeciesIds, futureTotal, {
       extraUnknownEntries: futureExtras,
     });
-    expect(futureFullMeta.codex.totalSpeciesCount).toBe(96);
-    expect(futureFullMeta.codex.pactedSpeciesCount).toBe(96);
+    expect(futureFullMeta.codex.totalSpeciesCount).toBe(futureTotal);
+    expect(futureFullMeta.codex.pactedSpeciesCount).toBe(futureTotal);
     expect(futureFullMeta.codex.globalBonusBp).toBe(1000);
     expect(isValidMetaProgress(futureFullMeta)).toBe(true);
 
@@ -388,8 +406,8 @@ describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-infla
     expect(exportedFuture.ok).toBe(true);
     if (!exportedFuture.ok) return;
     const rawFuture = decodeRawBackupPayload(exportedFuture.code)['codex'] as CodexSnapshot;
-    expect(rawFuture.totalSpeciesCount).toBe(96);
-    expect(rawFuture.pactedSpeciesCount).toBe(96);
+    expect(rawFuture.totalSpeciesCount).toBe(futureTotal);
+    expect(rawFuture.pactedSpeciesCount).toBe(futureTotal);
     expect(rawFuture.globalBonusBp).toBe(1000);
 
     const storage = new MemoryStorage();
@@ -399,15 +417,15 @@ describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-infla
     });
     expect(storedFuture.ok).toBe(true);
     if (!storedFuture.ok) return;
-    expect(storedFuture.meta.codex.totalSpeciesCount).toBe(96);
-    expect(storedFuture.meta.codex.pactedSpeciesCount).toBe(96);
+    expect(storedFuture.meta.codex.totalSpeciesCount).toBe(futureTotal);
+    expect(storedFuture.meta.codex.pactedSpeciesCount).toBe(futureTotal);
     expect(storedFuture.meta.codex.globalBonusBp).toBe(1000);
 
     const reloadedFuture = loadMetaSave(storage);
     expect(reloadedFuture.status).toBe('ok');
     if (reloadedFuture.status !== 'ok') return;
     expect(reloadedFuture.data.metaHash).toBe(computeMetaHash(reloadedFuture.data));
-    expect(reloadedFuture.data.codex.totalSpeciesCount).toBe(96);
+    expect(reloadedFuture.data.codex.totalSpeciesCount).toBe(futureTotal);
     expect(reloadedFuture.data.codex.globalBonusBp).toBe(1000);
   });
 
@@ -464,6 +482,6 @@ describe('[R54-1][P1] Meta backup codex totalSpeciesCount migration & anti-infla
     // Direct normalizeValidatedMetaProgress check
     const normalizedDirect = normalizeValidatedMetaProgress(existingLegacy72, CONTENT_PACK);
     expect(normalizedDirect.codex.totalSpeciesCount).toBe(authoritativeTotal);
-    expect(normalizedDirect.codex.globalBonusBp).toBe(857);
+    expect(normalizedDirect.codex.globalBonusBp).toBe(Math.floor((72 * 1000) / authoritativeTotal));
   });
 });

@@ -231,9 +231,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_eave_ward',
     name: '檐卫',
     rarity: 'common',
-    statMods: { def: 1, spd: 1, atk: -3 },
+    statMods: { hp: -2, def: 2, atk: -3 },
     bonusTag: 'guard',
-    description: '如旧檐石兽疾出护阵，开场附带 6 点护盾（含备战席），防御 +1、速度 +1，攻击 -3。',
+    description: '如旧檐石兽沉稳护阵，开场附带 6 点护盾（含备战席），防御 +2，最大气血 -2、攻击 -3。',
   },
   {
     id: 'affix_tame_shadow',
@@ -476,9 +476,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_ash_shell',
     name: '灰壳',
     rarity: 'common',
-    statMods: { hp: 8, def: -3 },
+    statMods: { hp: 5, def: -3 },
     bonusTag: 'guard',
-    description: '残灰凝壳护持血脉，开场附带 6 点护盾（含备战席），最大气血 +8，防御 -3。',
+    description: '残灰凝壳护持血脉，开场附带 6 点护盾（含备战席），最大气血 +5，防御 -3。',
   },
   {
     id: 'affix_hearth_pulse',
@@ -710,9 +710,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_stone_wall',
     name: '石垣',
     rarity: 'common',
-    statMods: { hp: 6, def: 2, atk: -1, spd: -2 },
+    statMods: { hp: 3, def: 1, atk: -4 },
     bonusTag: 'guard',
-    description: '身如残垣沉厚护阵，开场附带 6 点护盾（含备战席），最大气血 +6、防御 +2，攻击 -1、速度 -2。',
+    description: '身如残垣敛锋护阵，开场附带 6 点护盾（含备战席），最大气血 +3、防御 +1，攻击 -4。',
   },
   {
     id: 'affix_calm_tide',
@@ -836,10 +836,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_ruin_wall',
     name: '残壁',
     rarity: 'common',
-    statMods: { hp: 14, atk: -2, def: -1, spd: -1 },
+    statMods: { hp: 7, atk: -3, def: -2 },
     bonusTag: 'guard',
     description:
-      '身如残壁厚血承压，开场附带 6 点护盾（含备战席），最大气血 +14，攻击 -2、防御 -1、速度 -1。',
+      '身如残壁厚血承压，开场附带 6 点护盾（含备战席），最大气血 +7，攻击 -3、防御 -2。',
   },
   {
     id: 'affix_clear_dew',

@@ -2552,7 +2552,7 @@ describe('CodexDataset static validation', () => {
       if (enc.floorMax === 1) {
         if (enc.id === 'enc_f1_elite_knell') {
           expect(enc.enemies[0]?.levelScale).toBe(0.56);
-          expect(enc.enemies[1]?.levelScale).toBe(0.7);
+          expect(enc.enemies[1]?.levelScale).toBe(0.6);
           continue;
         }
         const backScale = enc.enemies[1]?.levelScale ?? 0;
@@ -6506,14 +6506,14 @@ describe('CodexDataset static validation', () => {
       };
       return step(readyToDescend, { type: 'descend' }, CONTENT_PACK);
     };
-    const afterCasket = runWithRelic('relic_cinnabar_casket'); // -15% -> revive 10%
+    const afterCasket = runWithRelic('relic_cinnabar_casket'); // -13% -> revive 12%
     const afterGourd = runWithRelic('relic_moss_gourd'); // +9% -> revive 34%
     expect(afterCasket.floor, '[R69 F2] casket run descended to floor 2').toBe(2);
     expect(afterGourd.floor, '[R69 F2] gourd run descended to floor 2').toBe(2);
     const casketRevived = afterCasket.party.members[1]!;
     const gourdRevived = afterGourd.party.members[1]!;
-    expect(casketRevived.hp, '[R69 F2] relic_cinnabar_casket (-15%) revives fainted ally at 10% maxHp').toBe(
-      Math.max(1, Math.floor((casketRevived.maxHp * 1000) / 10000)),
+    expect(casketRevived.hp, '[R69 F2] relic_cinnabar_casket (-13%) revives fainted ally at 12% maxHp').toBe(
+      Math.max(1, Math.floor((casketRevived.maxHp * 1200) / 10000)),
     );
     expect(gourdRevived.hp, '[R69 F2] relic_moss_gourd (+9%) revives fainted ally at 34% maxHp').toBe(
       Math.max(1, Math.floor((gourdRevived.maxHp * 3400) / 10000)),
@@ -7075,17 +7075,17 @@ describe('CodexDataset static validation', () => {
       '[R72 F3/P1] copper_gong + cinder_flint must not activate burst synergy tier',
     ).toBe(false);
 
-    // 3. [R72 F4/P2 + R91 F3] relic_start_incense_censer Sanctuary unlock copy + docs/UNLOCKS.md disclose -13% uncalmed hostility offset (+9% net)
+    // 3. [R72 F4/P2 + R91 F3 + Q2] relic_start_incense_censer Sanctuary unlock copy + docs/UNLOCKS.md disclose -12% uncalmed hostility offset (+10% net)
     const censerUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_incense_censer')!;
-    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3] unlocks.ts relic_start_incense_censer must disclose 13% hostility offset').toMatch(
-      /(?:抵消|折抵)[^\n]*13%/,
+    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3 + Q2] unlocks.ts relic_start_incense_censer must disclose 12% hostility offset').toMatch(
+      /(?:抵消|折抵)[^\n]*12%/,
     );
-    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3] unlocks.ts relic_start_incense_censer must disclose +9% net').toMatch(/净\s*\+9%/);
+    expect(censerUnlock.detail, '[R72 F4/P2 + R91 F3 + Q2] unlocks.ts relic_start_incense_censer must disclose +10% net').toMatch(/净\s*\+10%/);
     const censerUnlockRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes('`relic_start_incense_censer`')) ?? '';
-    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3] docs/UNLOCKS.md relic_start_incense_censer row must disclose 13% hostility offset').toMatch(
-      /(?:抵消|折抵)[^\n]*13%/,
+    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3 + Q2] docs/UNLOCKS.md relic_start_incense_censer row must disclose 12% hostility offset').toMatch(
+      /(?:抵消|折抵)[^\n]*12%/,
     );
-    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3] docs/UNLOCKS.md relic_start_incense_censer row must disclose +9% net').toMatch(/净\s*\+9%/);
+    expect(censerUnlockRow, '[R72 F4/P2 + R91 F3 + Q2] docs/UNLOCKS.md relic_start_incense_censer row must disclose +10% net').toMatch(/净\s*\+10%/);
   });
 
   it('[R73] closes 619f63ae 3xP1+1xP2 (zero heal_between_floors<0 sustain relics via watch_buckler/gauze_cloak->seal + live synergy/profile proof, corrode_seep live player-before-enemy EOT 0-corrode proof & copy, echo_snap/20x enemy_back live manual front-row step() proof & CODEX §2.2, and 96/96 CODEX affix scope/cap parity)', () => {
@@ -7935,8 +7935,8 @@ describe('CodexDataset static validation', () => {
     expect(byId.get('relic_bone_harpoon')!.drawbackText).toContain('7%');
     expect(byId.get('relic_shatter_net')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.13 });
     expect(byId.get('relic_shatter_net')!.drawbackText).toContain('13%');
-    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.27 });
-    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('27%');
+    expect(byId.get('relic_breach_lock')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.28 });
+    expect(byId.get('relic_breach_lock')!.drawbackText).toContain('28%');
     expect(byId.get('relic_bastion_mail')!.benefit).toEqual({ type: 'max_hp_mult', value: 1.18 });
     expect(byId.get('relic_bastion_mail')!.benefitText).toContain('18%');
     expect(byId.get('relic_bastion_mail')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.24 });
@@ -7959,7 +7959,7 @@ describe('CodexDataset static validation', () => {
     expect(codexLines.find((l) => l.startsWith('| `relic_bronze_tally` |')) ?? '').toContain('-6%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bone_harpoon` |')) ?? '').toContain('7%');
     expect(codexLines.find((l) => l.startsWith('| `relic_shatter_net` |')) ?? '').toContain('13%');
-    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('27%');
+    expect(codexLines.find((l) => l.startsWith('| `relic_breach_lock` |')) ?? '').toContain('28%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('+18%');
     expect(codexLines.find((l) => l.startsWith('| `relic_bastion_mail` |')) ?? '').toContain('-24%');
     expect(codexLines.find((l) => l.startsWith('| `relic_basalt_cuirass` |')) ?? '').toContain('+13%');
@@ -8197,12 +8197,172 @@ describe('CodexDataset static validation', () => {
     expect(relById.get('relic_wutong_se')!.benefit).toEqual({ type: 'damage_mult', clan: 'echo', value: 1.44 });
     expect(relById.get('relic_wutong_se')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.91 });
     expect(relById.get('relic_incense_censer')!.benefit).toEqual({ type: 'bond_rate_bonus', value: 0.22 });
-    expect(relById.get('relic_incense_censer')!.drawback).toEqual({ type: 'hostility_delta', value: 26 });
+    expect(relById.get('relic_incense_censer')!.drawback).toEqual({ type: 'hostility_delta', value: 24 });
     expect(relById.get('relic_threshold_buckler')!.benefit).toEqual({ type: 'echo_ratio_bonus', value: 0.35 });
     expect(relById.get('relic_threshold_buckler')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.97 });
     expect(relById.get('relic_bronze_ruler')!.benefit).toEqual({ type: 'start_shield', value: 14 });
     expect(relById.get('relic_bronze_ruler')!.drawback).toEqual({ type: 'damage_mult', value: 0.85 });
     expect(relById.get('relic_garrison_plate')!.benefit).toEqual({ type: 'start_shield', value: 15 });
     expect(relById.get('relic_garrison_plate')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.1 });
+  });
+
+  it('[Batch Q2] closes R94 Part B (B6 pairwise Common guard L1>=6; B5 locked tags preserved) & R95 (R95-1 F1 elite cap, R95-2 F3 normal effHp < min F3 elite, R95-3 ally_all strict dominance, R95-5 echo_spark_in + echo_torch copy, R95-7 hyperbolic DEF copy proof, R95-8a/b/c honest copy)', () => {
+    const skById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const spById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+
+    // 1. [R95-3] Zero strict active ally_all skill dominance (specifically breaks seal_charm_array > corrode_fen via calm_hostility -12 vs -8)
+    const activeAllyAll = CODEX_DATASET.skills.filter((s) => s.trigger === 'active' && s.target === 'ally_all');
+    const allyAllDom: string[] = [];
+    for (const a of activeAllyAll) {
+      for (const b of activeAllyAll) {
+        if (a.id === b.id) continue;
+        const aCostCharge = a.cost.type === 'charge' ? a.cost.value : 0;
+        const bCostCharge = b.cost.type === 'charge' ? b.cost.value : 0;
+        const aCd = a.cost.type === 'cooldown' ? a.cost.value : 0;
+        const bCd = b.cost.type === 'cooldown' ? b.cost.value : 0;
+        if (aCostCharge > bCostCharge || (aCd > bCd && bCostCharge === 0)) continue;
+        const aGain = a.chargeGain ?? 0;
+        const bGain = b.chargeGain ?? 0;
+        if (aGain < bGain) continue;
+        const sumKind = (sk: typeof a, kind: string): number =>
+          sk.effects
+            .filter((e) => e.kind === kind)
+            .reduce(
+              (acc, e) =>
+                acc +
+                (kind === 'gain_charge'
+                  ? (e.chargeGain ?? 0)
+                  : kind === 'calm_hostility'
+                    ? -(e.hostilityDelta ?? 0)
+                    : (e.power ?? 0)),
+              0,
+            );
+        const statusesOf = (sk: typeof a): Map<string, number> => {
+          const m = new Map<string, number>();
+          for (const e of sk.effects) {
+            if (e.kind === 'apply_status' && e.status) {
+              const key = `${e.status.statusId}:${e.status.target}`;
+              m.set(key, (m.get(key) ?? 0) + e.status.stacks);
+            }
+          }
+          return m;
+        };
+        const aSt = statusesOf(a);
+        const bSt = statusesOf(b);
+        const coversAllBStatuses = [...bSt.entries()].every(([k, v]) => (aSt.get(k) ?? 0) >= v);
+        const strictlyBetterStatus = [...aSt.entries()].some(([k, v]) => v > (bSt.get(k) ?? 0));
+        const strictlyCheaper = aCostCharge < bCostCharge || (aCostCharge === bCostCharge && aCd < bCd);
+        if (
+          coversAllBStatuses &&
+          sumKind(a, 'shield') >= sumKind(b, 'shield') &&
+          sumKind(a, 'heal') >= sumKind(b, 'heal') &&
+          sumKind(a, 'calm_hostility') >= sumKind(b, 'calm_hostility') &&
+          sumKind(a, 'gain_charge') >= sumKind(b, 'gain_charge') &&
+          (sumKind(a, 'shield') > sumKind(b, 'shield') ||
+            sumKind(a, 'heal') > sumKind(b, 'heal') ||
+            sumKind(a, 'calm_hostility') > sumKind(b, 'calm_hostility') ||
+            sumKind(a, 'gain_charge') > sumKind(b, 'gain_charge') ||
+            aGain > bGain ||
+            strictlyCheaper ||
+            strictlyBetterStatus)
+        ) {
+          allyAllDom.push(`${a.id} > ${b.id}`);
+        }
+      }
+    }
+    expect(allyAllDom, '[R95-3] Zero active ally_all skill may strictly dominate another').toEqual([]);
+
+    // 2. [R95-1 + R97 P1-2] Floor 1 elites stay <= 0.60 scale & <= 30 combined extraShield; ALL F3 normals stay strictly < min F3 elite live effHp
+    const f1Elites = CODEX_DATASET.encounters.filter((e) => e.floorMin === 1 && e.kind === 'elite');
+    for (const enc of f1Elites) {
+      const maxScale = Math.max(...enc.enemies.map((en) => en.levelScale));
+      const totalExtraShield = enc.enemies.reduce((acc, en) => acc + (en.extraShield ?? 0), 0);
+      expect(maxScale, `[R95-1] F1 elite ${enc.id} max levelScale (${String(maxScale)}) must stay <= 0.60`).toBeLessThanOrEqual(0.6);
+      expect(totalExtraShield, `[R95-1] F1 elite ${enc.id} combined extraShield (${String(totalExtraShield)}) must stay <= 30`).toBeLessThanOrEqual(30);
+    }
+    const encEffHp = (enc: (typeof CODEX_DATASET.encounters)[number]): number =>
+      enc.enemies.reduce((sum, en) => {
+        const sp = spById.get(en.speciesId)!;
+        return sum + Math.max(1, Math.round(sp.stats.hp * en.levelScale)) + Math.round((sp.startingShield ?? 0) * en.levelScale) + (en.extraShield ?? 0);
+      }, 0);
+    const f3EliteMinEffHp = Math.min(
+      ...CODEX_DATASET.encounters.filter((e) => e.floorMin <= 3 && e.floorMax >= 3 && e.kind === 'elite').map(encEffHp),
+    );
+    for (const enc of CODEX_DATASET.encounters.filter((e) => e.floorMin <= 3 && e.floorMax >= 3 && e.kind === 'normal')) {
+      expect(
+        encEffHp(enc),
+        `[R97 P1-2] F3 normal ${enc.id} live effHp (${String(encEffHp(enc))}) must stay strictly < min F3 elite effHp (${String(f3EliteMinEffHp)})`,
+      ).toBeLessThan(f3EliteMinEffHp);
+    }
+
+    // 3. [R95-7 + R97 P2-1] Live engine hyperbolic DEF proof (3x5 >= 1x15 across def 8/17/25/40) + zero false multi-hit armor-dilution copy
+    for (const def of [8, 17, 25, 40] as const) {
+      const single = computeIntegerSkillDamage({
+        attackerAtk: 16,
+        skillPower: 100,
+        basePower: 15,
+        defenderDef: def,
+        attackElement: 'wood',
+        defenderElement: 'water',
+        defenderRow: 'front',
+      }).totalDamage;
+      const perHit = computeIntegerSkillDamage({
+        attackerAtk: 16,
+        skillPower: 100,
+        basePower: 5,
+        defenderDef: def,
+        attackElement: 'wood',
+        defenderElement: 'water',
+        defenderRow: 'front',
+      }).totalDamage;
+      expect(perHit * 3, `[R95-7] 3x5 multi-hit (${String(perHit * 3)}) must be >= 1x15 single-hit (${String(single)}) at def=${String(def)}`).toBeGreaterThanOrEqual(single);
+    }
+    expect(skById.get('echo_flute')!.description, '[R95-7] echo_flute must drop false 遇厚甲单段易受减伤 copy').not.toContain('遇厚甲单段易受减伤');
+    expect(codexDoc, '[R95-7] docs/CODEX.md §3.3 must drop false 多段低单伤易被护盾与护甲层层稀释 claim').not.toContain('层层稀释');
+    expect(codexDoc, '[R97 P2-1] docs/CODEX.md must drop stale 单段倍率低、极度畏惧厚盾重甲 claim').not.toContain('单段倍率低');
+    expect(spById.get('echo_eave')!.weaknessNote, '[R97 P2-1] echo_eave weaknessNote must drop stale 单段伤害偏低 claim').not.toContain('单段伤害偏低');
+
+    // 4. [R95-8a/b/c] Slow 1-stack charge_lock speed-gate disclosure, F4 normal 0-relic note on enc_f34_*, and honest ember_pine note
+    for (const spId of ['seal_tile', 'seal_gouge', 'seal_inscribe'] as const) {
+      expect(
+        spById.get(spId)!.playstyleTip ?? '',
+        `[R95-8a] Slow 1-stack charge_lock species ${spId} playstyleTip must disclose speed gate (先手/慢敌)`,
+      ).toMatch(/先手|慢敌|比敌更快|后手/);
+    }
+    expect(codexDoc, '[R95-8b] docs/CODEX.md must disclose F4 normal 0-relic override for enc_f34_* bridging encounters').toMatch(/enc_f34_.*第\s*4\s*层普通战.*0\s*遗物|F3\/F4.*F4\s*普通战.*不掉遗物/);
+    expect(codexDoc, '[R95-8c] docs/CODEX.md must drop stale ember_pine 现已稳定处于普通档中游 claim').not.toContain('现已稳定处于普通档中游');
+
+    // 5. [R95-5 + R97 P1-1] Rare echo_torch on_enter passive echo_spark_in (>=6 pierce, >=35% echo, +1 echo locked by r141) & exact playstyleTip sync
+    const sparkIn = skById.get('echo_spark_in')!;
+    const sparkDmg = sparkIn.effects.find((e) => e.kind === 'damage');
+    expect(sparkDmg?.power, '[R95-5] echo_spark_in damage power >= 6').toBeGreaterThanOrEqual(6);
+    expect(sparkDmg?.echoRatio, '[R95-5] echo_spark_in echoRatio >= 0.35').toBeGreaterThanOrEqual(0.35);
+    expect(
+      sparkIn.effects.find((e) => e.kind === 'apply_status' && e.status?.statusId === 'echo')?.status?.stacks,
+      '[R95-5] echo_spark_in preserves +1 echo locked by r141',
+    ).toBe(1);
+    const torchTip = spById.get('echo_torch')!.playstyleTip ?? '';
+    expect(torchTip, '[R97 P1-1] echo_torch playstyleTip must sync 35% 余响 & 1 鸣').toContain('35% 余响');
+    expect(torchTip, '[R97 P1-1] echo_torch playstyleTip must sync 1 鸣 2 易伤').toContain('1 鸣 2 易伤');
+
+    // 6. [R94-B6 + R97 P1-3] ALL pairwise Common guard affixes (all 7) must have L1 stat distance >= 6 (zero near-clone whack-a-mole)
+    const commonGuards = CODEX_DATASET.affixes.filter((a) => a.rarity === 'common' && a.bonusTag === 'guard');
+    expect(commonGuards.length, '[R97 P2-2] all 7 Common guard affixes checked').toBe(7);
+    for (let i = 0; i < commonGuards.length; i += 1) {
+      for (let j = i + 1; j < commonGuards.length; j += 1) {
+        const a = commonGuards[i]!.statMods;
+        const b = commonGuards[j]!.statMods;
+        const l1 =
+          Math.abs((a.hp ?? 0) - (b.hp ?? 0)) +
+          Math.abs((a.atk ?? 0) - (b.atk ?? 0)) +
+          Math.abs((a.def ?? 0) - (b.def ?? 0)) +
+          Math.abs((a.spd ?? 0) - (b.spd ?? 0));
+        expect(
+          l1,
+          `[R94-B6 + R97 P1-3] Common guard pair ${commonGuards[i]!.id} <-> ${commonGuards[j]!.id} L1 (${String(l1)}) must be >= 6`,
+        ).toBeGreaterThanOrEqual(6);
+      }
+    }
   });
 });

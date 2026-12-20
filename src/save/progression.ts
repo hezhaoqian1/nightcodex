@@ -37,6 +37,7 @@ import {
   MAX_RELICS,
   MAX_SAFE_ID_LIST_SCAN,
   MAX_SAFE_META_ARRAY_SCAN,
+  MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS,
   buildChronicleEntryFromRunState,
   compareCodeUnits,
   isBoundedNonNegInt,
@@ -247,7 +248,7 @@ export function mergeCodexMonotonic(
 
   if (prev === undefined || !isRecordObject(prev)) {
     const cloned: Record<string, CodexEntry> = {};
-    let pactedSpeciesCount = 0;
+    let clonedCount = 0;
     if (incomingEntries !== null) {
       for (const key of safeObjectKeys(incomingEntries)) {
         if (
@@ -267,8 +268,8 @@ export function mergeCodexMonotonic(
             ? Math.min(MAX_BOUNDED_RUN_INT, rawSeen)
             : 0;
           const seenCount = Math.max(pactedCount, rawSeenCount);
-          if (pactedCount > 0) {
-            pactedSpeciesCount += 1;
+          if (!Object.prototype.hasOwnProperty.call(cloned, key)) {
+            clonedCount += 1;
           }
           cloned[key] = {
             speciesId: key,
@@ -283,6 +284,11 @@ export function mergeCodexMonotonic(
         }
       }
     }
+    const { entries: boundedEntries, pactedSpeciesCount } = finalizeBoundedCodexEntries(
+      cloned,
+      clonedCount,
+      knownSpeciesIds,
+    );
     const rawIncomingTotal =
       incomingObj !== null ? safeReadProp(incomingObj, 'totalSpeciesCount') : undefined;
     const rawTotal =
@@ -297,7 +303,7 @@ export function mergeCodexMonotonic(
         ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount))
         : 0;
     return {
-      entries: cloned,
+      entries: boundedEntries,
       pactedSpeciesCount,
       totalSpeciesCount,
       globalBonusBp,
@@ -307,6 +313,7 @@ export function mergeCodexMonotonic(
   const rawPrevEntries = safeReadProp(prev, 'entries');
   const prevEntries = isRecordObject(rawPrevEntries) ? rawPrevEntries : null;
   const mergedEntries: Record<string, CodexEntry> = {};
+  let mergedCount = 0;
   if (prevEntries !== null) {
     for (const key of safeObjectKeys(prevEntries)) {
       if (
@@ -325,6 +332,9 @@ export function mergeCodexMonotonic(
         const rawSeenCount = isNonNegSafeInt(rawSeen)
           ? Math.min(MAX_BOUNDED_RUN_INT, rawSeen)
           : 0;
+        if (!Object.prototype.hasOwnProperty.call(mergedEntries, key)) {
+          mergedCount += 1;
+        }
         mergedEntries[key] = {
           speciesId: key,
           seenCount: Math.max(pactedCount, rawSeenCount),
@@ -364,6 +374,7 @@ export function mergeCodexMonotonic(
         ? mergedEntries[key]
         : undefined;
       if (existing === undefined) {
+        mergedCount += 1;
         mergedEntries[key] = {
           speciesId: key,
           seenCount: incomingSeen,
@@ -391,13 +402,11 @@ export function mergeCodexMonotonic(
     }
   }
 
-  let pactedSpeciesCount = 0;
-  for (const key of Object.keys(mergedEntries)) {
-    const entry = mergedEntries[key];
-    if (entry !== undefined && entry.pactedCount > 0) {
-      pactedSpeciesCount += 1;
-    }
-  }
+  const { entries: boundedEntries, pactedSpeciesCount } = finalizeBoundedCodexEntries(
+    mergedEntries,
+    mergedCount,
+    knownSpeciesIds,
+  );
   const rawIncomingTotal =
     incomingObj !== null ? safeReadProp(incomingObj, 'totalSpeciesCount') : undefined;
   const incomingTotal = isPositiveSafeInt(rawIncomingTotal) ? rawIncomingTotal : 0;
@@ -416,7 +425,7 @@ export function mergeCodexMonotonic(
       : 0;
 
   return {
-    entries: mergedEntries,
+    entries: boundedEntries,
     pactedSpeciesCount,
     totalSpeciesCount,
     globalBonusBp,
@@ -495,12 +504,103 @@ function safeReadOwnProp(obj: Record<string, unknown>, key: string): unknown {
   }
 }
 
-function safeObjectKeys(obj: Record<string, unknown>): readonly string[] {
+function safeObjectKeys(
+  obj: Record<string, unknown>,
+  maxKeys: number = MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS,
+): readonly string[] {
   try {
-    return Object.keys(obj);
+    const keys = Object.keys(obj);
+    if (keys.length > maxKeys) {
+      return [];
+    }
+    return keys;
   } catch {
     return [];
   }
+}
+
+const DEFAULT_KNOWN_SPECIES_IDS: ReadonlySet<string> = new Set(
+  CONTENT_PACK.species.map((sp) => sp.id),
+);
+
+function compareCodexEntryPriority(
+  a: CodexEntry,
+  b: CodexEntry,
+  prioritySpeciesIds: ReadonlySet<string>,
+): number {
+  const aKnown = safeSetHas(prioritySpeciesIds, a.speciesId) ? 1 : 0;
+  const bKnown = safeSetHas(prioritySpeciesIds, b.speciesId) ? 1 : 0;
+  if (aKnown !== bKnown) {
+    return aKnown > bKnown ? -1 : 1;
+  }
+  const aPacted = a.pactedCount > 0 ? 1 : 0;
+  const bPacted = b.pactedCount > 0 ? 1 : 0;
+  if (aPacted !== bPacted) {
+    return aPacted > bPacted ? -1 : 1;
+  }
+  if (a.pactedCount !== b.pactedCount) {
+    return a.pactedCount > b.pactedCount ? -1 : 1;
+  }
+  if (a.seenCount !== b.seenCount) {
+    return a.seenCount > b.seenCount ? -1 : 1;
+  }
+  if (a.discoveredAffixes.length !== b.discoveredAffixes.length) {
+    return a.discoveredAffixes.length > b.discoveredAffixes.length ? -1 : 1;
+  }
+  return compareCodeUnits(a.speciesId, b.speciesId);
+}
+
+function finalizeBoundedCodexEntries(
+  rawEntries: Record<string, CodexEntry>,
+  entryCount: number,
+  knownSpeciesIds?: ReadonlySet<string>,
+): { readonly entries: Record<string, CodexEntry>; readonly pactedSpeciesCount: number } {
+  const rawKeys = Object.keys(rawEntries);
+  let selected: CodexEntry[];
+  if (entryCount > MAX_CODEX_ENTRIES || rawKeys.length > MAX_CODEX_ENTRIES) {
+    const allEntries: CodexEntry[] = [];
+    for (let i = 0; i < rawKeys.length; i += 1) {
+      const key = rawKeys[i]!;
+      if (isUnsafeKey(key)) {
+        continue;
+      }
+      const entry = rawEntries[key];
+      if (entry !== undefined) {
+        allEntries.push(entry);
+      }
+    }
+    const prioritySet = knownSpeciesIds ?? DEFAULT_KNOWN_SPECIES_IDS;
+    allEntries.sort((a, b) => compareCodexEntryPriority(a, b, prioritySet));
+    selected = allEntries.slice(0, MAX_CODEX_ENTRIES);
+    selected.sort((a, b) => compareCodeUnits(a.speciesId, b.speciesId));
+  } else {
+    rawKeys.sort(compareCodeUnits);
+    selected = [];
+    for (let i = 0; i < rawKeys.length; i += 1) {
+      const key = rawKeys[i]!;
+      if (isUnsafeKey(key)) {
+        continue;
+      }
+      const entry = rawEntries[key];
+      if (entry !== undefined) {
+        selected.push(entry);
+      }
+    }
+  }
+
+  const entries: Record<string, CodexEntry> = {};
+  let pactedSpeciesCount = 0;
+  for (let i = 0; i < selected.length; i += 1) {
+    const entry = selected[i]!;
+    if (isUnsafeKey(entry.speciesId)) {
+      continue;
+    }
+    entries[entry.speciesId] = entry;
+    if (entry.pactedCount > 0) {
+      pactedSpeciesCount += 1;
+    }
+  }
+  return { entries, pactedSpeciesCount };
 }
 
 function safeReadOwnIndex(list: readonly unknown[], index: number): unknown {
@@ -1708,7 +1808,29 @@ export function settleRunToMeta(
     return normalizePrevMetaForNonTerminal(safePrevMeta, pack);
   }
 
-  const before = evaluateMetaProgress(safePrevMeta, pack);
+  const packSpeciesCount = countSafePackSpecies(pack);
+  const authoritativeTotal = packSpeciesCount > 0 ? packSpeciesCount : null;
+  const prevCodex = safePrevMeta !== null ? safeReadProp(safePrevMeta, 'codex') : undefined;
+  const sanitizedPrevCodex = isRecordObject(prevCodex)
+    ? mergeCodexMonotonic(undefined, prevCodex as unknown as CodexSnapshot, authoritativeTotal)
+    : undefined;
+  const before = evaluateMetaProgress(
+    safePrevMeta !== null
+      ? {
+          codex: sanitizedPrevCodex ?? {
+            entries: {},
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: Math.max(1, packSpeciesCount),
+            globalBonusBp: 0,
+          },
+          unlockedRelicIds: [],
+          bestFloor: safeNonNegInt(safeReadProp(safePrevMeta, 'bestFloor')),
+          runsCompleted: safeNonNegInt(safeReadProp(safePrevMeta, 'runsCompleted')),
+          runsAttempted: safeNonNegInt(safeReadProp(safePrevMeta, 'runsAttempted')),
+        }
+      : null,
+    pack,
+  );
   const beforeRuleSet = new Set(before.unlockedRuleIds);
 
   const unlockedRelicIds: string[] = [];
@@ -1755,11 +1877,8 @@ export function settleRunToMeta(
   }
   unlockedRelicIds.sort(compareCodeUnits);
 
-  const packSpeciesCount = countSafePackSpecies(pack);
-  const authoritativeTotal = packSpeciesCount > 0 ? packSpeciesCount : null;
-  const prevCodex = safePrevMeta !== null ? safeReadProp(safePrevMeta, 'codex') : undefined;
   const mergedCodex = mergeCodexMonotonic(
-    prevCodex as CodexSnapshot | undefined,
+    sanitizedPrevCodex,
     safeReadProp(terminalState, 'codex') as CodexSnapshot,
     authoritativeTotal,
   );
