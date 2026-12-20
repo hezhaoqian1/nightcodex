@@ -1078,12 +1078,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_wither_mist',
     name: '枯岚',
     rarity: 'rare',
-    statMods: { hp: 5, atk: -2, def: 5, spd: -2 },
+    statMods: { hp: 7, atk: -2, def: 5, spd: -2 },
     statPctMods: { hp: 0.08, def: 0.07, atk: -0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'warden',
     description:
-      '枯岚沉阵厚甲挫锋，最大气血 +5 且 +8%、防御 +5 且 +7%，攻击 -2 且 -6%、速度 -2；每战首次施加「虚弱」额外 +1 层。',
+      '枯岚沉阵厚甲挫锋，最大气血 +7 且 +8%、防御 +5 且 +7%，攻击 -2 且 -6%、速度 -2；每战首次施加「虚弱」额外 +1 层。',
   },
 
   // ==================== Batch 8A-Part2 新增普通词条 (common +4 -> 43) ====================

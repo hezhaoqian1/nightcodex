@@ -2469,12 +2469,13 @@ export const SKILLS: readonly SkillDef[] = [
     effects: [
       { kind: 'damage', power: 5, hits: 2 },
       { kind: 'shield', power: 5 },
+      { kind: 'heal', power: 9 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
-    tags: ['generator', 'multi_hit', 'shield', 'vulnerable', 'ember', 'earth'],
+    tags: ['generator', 'multi_hit', 'shield', 'heal', 'vulnerable', 'ember', 'earth'],
     description:
-      '无耗（不蓄能）：连撞敌前排（空顺延后排）2 段各 5 点土伤，自凝 5 盾蓄 2 层「薪火」并挂 2 层「易伤」（次轮留 1 层）。',
+      '无耗（不蓄能）：连撞敌前排（空顺延后排）2 段各 5 点土伤，自凝 5 盾回 9 血，蓄 2 层「薪火」并挂 2 层「易伤」（次轮留 1 层）。',
   },
   {
     id: 'ember_crack',
