@@ -382,11 +382,44 @@ const SCRATCH_ROAMER_SCOUT_PILL_INPUT: {
   avoidRectCount: 0,
 };
 
+const MAX_BACK_SNIPE_KEYS_SCAN = 64;
+
 export function formatBackSnipeKeyPrefix(backSnipeKeys: readonly string[]): string {
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(backSnipeKeys)) return '';
+    rawLen = backSnipeKeys.length;
+  } catch {
+    return '';
+  }
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+    return '';
+  }
+  const scanLen =
+    rawLen > MAX_BACK_SNIPE_KEYS_SCAN ? MAX_BACK_SNIPE_KEYS_SCAN : Math.floor(rawLen);
   let prefix = '';
-  for (let i = 0; i < backSnipeKeys.length; i += 1) {
-    if (i > 0) prefix += '/';
-    prefix += `[${backSnipeKeys[i]}]`;
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn: boolean;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(backSnipeKeys, i);
+    } catch {
+      return '';
+    }
+    if (!hasOwn) continue;
+    let rawKey: unknown;
+    try {
+      rawKey = backSnipeKeys[i];
+    } catch {
+      continue;
+    }
+    if (typeof rawKey !== 'string') continue;
+    if (prefix.length > 0) prefix += '/';
+    prefix += `[${rawKey}]`;
+  }
+  try {
+    if (!Array.isArray(backSnipeKeys)) return '';
+  } catch {
+    return '';
   }
   return prefix;
 }
@@ -1836,38 +1869,101 @@ export function resolveExploreCorrodeTideCurrentTurn(
   return null;
 }
 
+const MAX_RELICS_SCAN = 128;
+
 export function countValidRelics(relics: unknown): number {
-  if (!Array.isArray(relics)) {
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(relics)) {
+      return 0;
+    }
+    rawLen = relics.length;
+  } catch {
     return 0;
   }
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+    return 0;
+  }
+  const scanLen = rawLen > MAX_RELICS_SCAN ? MAX_RELICS_SCAN : Math.floor(rawLen);
   let count = 0;
-  for (let i = 0; i < relics.length; i += 1) {
-    const relic = relics[i];
-    if (
-      relic != null &&
-      typeof relic === 'object' &&
-      typeof (relic as { id?: unknown }).id === 'string' &&
-      (relic as { id: string }).id.trim().length > 0
-    ) {
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn: boolean;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
+    } catch {
+      return 0;
+    }
+    if (!hasOwn) continue;
+    let relic: unknown;
+    try {
+      relic = relics[i];
+    } catch {
+      continue;
+    }
+    if (relic == null || typeof relic !== 'object') continue;
+    let rawId: unknown;
+    try {
+      rawId = (relic as { id?: unknown }).id;
+    } catch {
+      continue;
+    }
+    if (typeof rawId === 'string' && rawId.trim().length > 0) {
       count += 1;
     }
+  }
+  try {
+    if (!Array.isArray(relics)) return 0;
+  } catch {
+    return 0;
   }
   return count;
 }
 
 export function findLastValidRelicId(relics: unknown): string | undefined {
-  if (!Array.isArray(relics)) {
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(relics)) {
+      return undefined;
+    }
+    rawLen = relics.length;
+  } catch {
     return undefined;
   }
-  for (let i = relics.length - 1; i >= 0; i -= 1) {
-    const relic = relics[i];
-    if (
-      relic != null &&
-      typeof relic === 'object' &&
-      typeof (relic as { id?: unknown }).id === 'string' &&
-      (relic as { id: string }).id.trim().length > 0
-    ) {
-      return (relic as { id: string }).id.trim();
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+    return undefined;
+  }
+  const scanLen = rawLen > MAX_RELICS_SCAN ? MAX_RELICS_SCAN : Math.floor(rawLen);
+  for (let i = scanLen - 1; i >= 0; i -= 1) {
+    let hasOwn: boolean;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(relics, i);
+    } catch {
+      return undefined;
+    }
+    if (!hasOwn) continue;
+    let relic: unknown;
+    try {
+      relic = relics[i];
+    } catch {
+      continue;
+    }
+    if (relic == null || typeof relic !== 'object') continue;
+    let rawId: unknown;
+    try {
+      rawId = (relic as { id?: unknown }).id;
+    } catch {
+      continue;
+    }
+    if (typeof rawId === 'string') {
+      const trimmed = rawId.trim();
+      if (trimmed.length > 0) {
+        try {
+          if (!Array.isArray(relics)) return undefined;
+        } catch {
+          return undefined;
+        }
+        return trimmed;
+      }
     }
   }
   return undefined;
@@ -2810,45 +2906,94 @@ export function classifyExploreHoverTileKind(
   return 'safe';
 }
 
+const MAX_STAGE_DUNGEON_CELLS = 16384;
+const MAX_STAGE_SECRET_ROOMS = 64;
+const MAX_STAGE_THEME_ITEMS = 64;
+
+function safeBoundedSceneArrayLen(arr: unknown, cap: number): number {
+  try {
+    if (!Array.isArray(arr)) return 0;
+    const rawLen = arr.length;
+    if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+      return 0;
+    }
+    return rawLen > cap ? cap : Math.floor(rawLen);
+  } catch {
+    return 0;
+  }
+}
+
 function resolvePatrolLanternRenderItems(
   rawLanterns: readonly PatrolLanternNode[] | undefined,
 ): readonly PatrolLanternRenderItem[] | undefined {
-  if (!Array.isArray(rawLanterns) || rawLanterns.length === 0) {
+  const scanLen = safeBoundedSceneArrayLen(rawLanterns, MAX_STAGE_THEME_ITEMS);
+  if (scanLen === 0) {
     return undefined;
   }
+  const src = rawLanterns as readonly PatrolLanternNode[];
   const items: PatrolLanternRenderItem[] = [];
-  for (let i = 0; i < rawLanterns.length; i += 1) {
-    const lantern = rawLanterns[i];
-    if (!lantern || typeof lantern !== 'object') {
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn: boolean;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(src, i);
+    } catch {
+      return undefined;
+    }
+    if (!hasOwn) continue;
+    let lantern: unknown;
+    try {
+      lantern = src[i];
+    } catch {
+      continue;
+    }
+    if (!isSafeNonArrayObject(lantern)) {
+      continue;
+    }
+    const route = readSafeSceneProp(lantern, 'route');
+    const routeIndex = readSafeSceneProp(lantern, 'routeIndex');
+    let len = 0;
+    try {
+      if (!Array.isArray(route)) continue;
+      len = route.length;
+    } catch {
       continue;
     }
     if (
-      !Array.isArray(lantern.route) ||
-      lantern.route.length === 0 ||
-      typeof lantern.routeIndex !== 'number' ||
-      !Number.isFinite(lantern.routeIndex)
+      len <= 0 ||
+      !Number.isFinite(len) ||
+      typeof routeIndex !== 'number' ||
+      !Number.isFinite(routeIndex)
     ) {
       continue;
     }
-    const len = lantern.route.length;
-    const floored = Math.floor(lantern.routeIndex);
+    const floored = Math.floor(routeIndex);
     const idx = ((floored % len) + len) % len;
-    const pt = lantern.route[idx];
+    let pt: unknown;
+    try {
+      pt = route[idx];
+    } catch {
+      continue;
+    }
+    if (!isSafeNonArrayObject(pt)) {
+      continue;
+    }
+    const ptX = readSafeSceneProp(pt, 'x');
+    const ptY = readSafeSceneProp(pt, 'y');
     if (
-      !pt ||
-      typeof pt.x !== 'number' ||
-      typeof pt.y !== 'number' ||
-      !Number.isFinite(pt.x) ||
-      !Number.isFinite(pt.y)
+      typeof ptX !== 'number' ||
+      typeof ptY !== 'number' ||
+      !Number.isFinite(ptX) ||
+      !Number.isFinite(ptY)
     ) {
       continue;
     }
+    const lightRadius = readSafeSceneProp(lantern, 'lightRadius');
     const hasValidRadius =
-      typeof lantern.lightRadius === 'number' &&
-      Number.isFinite(lantern.lightRadius) &&
-      lantern.lightRadius > 0;
+      typeof lightRadius === 'number' &&
+      Number.isFinite(lightRadius) &&
+      lightRadius > 0;
     items.push(
-      hasValidRadius ? { x: pt.x, y: pt.y, lightRadius: lantern.lightRadius } : { x: pt.x, y: pt.y },
+      hasValidRadius ? { x: ptX, y: ptY, lightRadius } : { x: ptX, y: ptY },
     );
   }
   return items.length > 0 ? items : undefined;
@@ -2860,77 +3005,119 @@ function resolveSteleBrazierRenderItems(
   hasFloorTheme: boolean,
 ): readonly SteleBrazierRenderItem[] | undefined {
   if (hasFloorTheme) {
-    if (!Array.isArray(rawBraziers) || rawBraziers.length === 0) {
+    const scanLen = safeBoundedSceneArrayLen(rawBraziers, MAX_STAGE_THEME_ITEMS);
+    if (scanLen === 0) {
       return undefined;
     }
+    const src = rawBraziers as readonly unknown[];
     const items: SteleBrazierRenderItem[] = [];
-    for (let i = 0; i < rawBraziers.length; i += 1) {
-      const brazier = rawBraziers[i];
-      if (!brazier || typeof brazier !== 'object') {
+    for (let i = 0; i < scanLen; i += 1) {
+      let hasOwn: boolean;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(src, i);
+      } catch {
+        return undefined;
+      }
+      if (!hasOwn) continue;
+      let brazier: unknown;
+      try {
+        brazier = src[i];
+      } catch {
         continue;
       }
-      const pos = brazier.pos;
-      const bState = brazier.state;
+      if (!isSafeNonArrayObject(brazier)) {
+        continue;
+      }
+      const pos = readSafeSceneProp(brazier, 'pos');
+      const bState = readSafeSceneProp(brazier, 'state');
       if (
-        !pos ||
-        typeof pos.x !== 'number' ||
-        typeof pos.y !== 'number' ||
-        !Number.isInteger(pos.x) ||
-        !Number.isInteger(pos.y) ||
+        !isSafeNonArrayObject(pos) ||
         (bState !== 'unlit' && bState !== 'lit' && bState !== 'spent')
       ) {
         continue;
       }
+      const posX = readSafeSceneProp(pos, 'x');
+      const posY = readSafeSceneProp(pos, 'y');
+      if (
+        typeof posX !== 'number' ||
+        typeof posY !== 'number' ||
+        !Number.isInteger(posX) ||
+        !Number.isInteger(posY)
+      ) {
+        continue;
+      }
+      const rawTurns = readSafeSceneProp(brazier, 'turnsRemaining');
       const turnsRemaining =
-        typeof brazier.turnsRemaining === 'number' && Number.isFinite(brazier.turnsRemaining)
-          ? Math.max(0, Math.floor(brazier.turnsRemaining))
+        typeof rawTurns === 'number' && Number.isFinite(rawTurns)
+          ? Math.max(0, Math.floor(rawTurns))
           : 0;
+      const rawRadius = readSafeSceneProp(brazier, 'lightRadius');
       const hasValidRadius =
-        typeof brazier.lightRadius === 'number' &&
-        Number.isFinite(brazier.lightRadius) &&
-        brazier.lightRadius > 0;
+        typeof rawRadius === 'number' &&
+        Number.isFinite(rawRadius) &&
+        rawRadius > 0;
       items.push({
-        x: pos.x,
-        y: pos.y,
+        x: posX,
+        y: posY,
         state: bState,
         turnsRemaining: bState === 'lit' ? turnsRemaining : 0,
-        ...(hasValidRadius ? { lightRadius: brazier.lightRadius } : {}),
+        ...(hasValidRadius ? { lightRadius: rawRadius } : {}),
       });
     }
     return items.length > 0 ? items : undefined;
   }
 
-  if (!Array.isArray(fallbackViewBraziers) || fallbackViewBraziers.length === 0) {
+  const scanLen = safeBoundedSceneArrayLen(fallbackViewBraziers, MAX_STAGE_THEME_ITEMS);
+  if (scanLen === 0) {
     return undefined;
   }
+  const src = fallbackViewBraziers as readonly unknown[];
   const items: SteleBrazierRenderItem[] = [];
-  for (let i = 0; i < fallbackViewBraziers.length; i += 1) {
-    const item = fallbackViewBraziers[i];
+  for (let i = 0; i < scanLen; i += 1) {
+    let hasOwn: boolean;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(src, i);
+    } catch {
+      return undefined;
+    }
+    if (!hasOwn) continue;
+    let item: unknown;
+    try {
+      item = src[i];
+    } catch {
+      continue;
+    }
+    if (!isSafeNonArrayObject(item)) {
+      continue;
+    }
+    const itemX = readSafeSceneProp(item, 'x');
+    const itemY = readSafeSceneProp(item, 'y');
+    const itemState = readSafeSceneProp(item, 'state');
     if (
-      !item ||
-      typeof item !== 'object' ||
-      typeof item.x !== 'number' ||
-      typeof item.y !== 'number' ||
-      !Number.isInteger(item.x) ||
-      !Number.isInteger(item.y) ||
-      (item.state !== 'unlit' && item.state !== 'lit' && item.state !== 'spent')
+      typeof itemX !== 'number' ||
+      typeof itemY !== 'number' ||
+      !Number.isInteger(itemX) ||
+      !Number.isInteger(itemY) ||
+      (itemState !== 'unlit' && itemState !== 'lit' && itemState !== 'spent')
     ) {
       continue;
     }
+    const rawTurns = readSafeSceneProp(item, 'turnsRemaining');
     const turnsRemaining =
-      typeof item.turnsRemaining === 'number' && Number.isFinite(item.turnsRemaining)
-        ? Math.max(0, Math.floor(item.turnsRemaining))
+      typeof rawTurns === 'number' && Number.isFinite(rawTurns)
+        ? Math.max(0, Math.floor(rawTurns))
         : 0;
+    const rawRadius = readSafeSceneProp(item, 'lightRadius');
     const hasValidRadius =
-      typeof item.lightRadius === 'number' &&
-      Number.isFinite(item.lightRadius) &&
-      item.lightRadius > 0;
+      typeof rawRadius === 'number' &&
+      Number.isFinite(rawRadius) &&
+      rawRadius > 0;
     items.push({
-      x: item.x,
-      y: item.y,
-      state: item.state,
-      turnsRemaining: item.state === 'lit' ? turnsRemaining : 0,
-      ...(hasValidRadius ? { lightRadius: item.lightRadius } : {}),
+      x: itemX,
+      y: itemY,
+      state: itemState,
+      turnsRemaining: itemState === 'lit' ? turnsRemaining : 0,
+      ...(hasValidRadius ? { lightRadius: rawRadius } : {}),
     });
   }
   return items.length > 0 ? items : undefined;
@@ -3097,19 +3284,23 @@ function resolveCorrodeTideRenderState(
   width: number,
   height: number,
 ): CorrodeTideRenderState | undefined {
-  if (!rawTide || typeof rawTide !== 'object') {
+  if (!isSafeNonArrayObject(rawTide)) {
     return undefined;
   }
-  const phase = rawTide.phase;
+  const phase = readSafeSceneProp(rawTide, 'phase');
   if (phase !== 'calm' && phase !== 'warning' && phase !== 'surge') {
     return undefined;
   }
-  const mask = rawTide.floodedMask;
+  const mask = readSafeSceneProp(rawTide, 'floodedMask');
   const expectedCells =
     Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0
       ? width * height
       : 0;
-  if (!Array.isArray(mask) || (expectedCells > 0 && mask.length < expectedCells)) {
+  try {
+    if (!Array.isArray(mask) || (expectedCells > 0 && mask.length < expectedCells)) {
+      return undefined;
+    }
+  } catch {
     return undefined;
   }
   return {
@@ -3119,19 +3310,20 @@ function resolveCorrodeTideRenderState(
 }
 
 export function isInBoundsGridPoint(pos: unknown, width: number, height: number): pos is Point {
-  if (pos === null || typeof pos !== 'object') {
+  if (!isSafeNonArrayObject(pos)) {
     return false;
   }
-  const pt = pos as { readonly x?: unknown; readonly y?: unknown };
+  const x = readSafeSceneProp(pos, 'x');
+  const y = readSafeSceneProp(pos, 'y');
   return (
-    typeof pt.x === 'number' &&
-    typeof pt.y === 'number' &&
-    Number.isInteger(pt.x) &&
-    Number.isInteger(pt.y) &&
-    pt.x >= 0 &&
-    pt.x < width &&
-    pt.y >= 0 &&
-    pt.y < height
+    typeof x === 'number' &&
+    typeof y === 'number' &&
+    Number.isInteger(x) &&
+    Number.isInteger(y) &&
+    x >= 0 &&
+    x < width &&
+    y >= 0 &&
+    y < height
   );
 }
 
@@ -3140,106 +3332,218 @@ export function buildStageDungeonView(
   floorTheme?: FloorThemeRuntimeState,
   secretRooms?: readonly SecretRoomNode[],
 ): DungeonRenderView {
+  if (!isSafeNonArrayObject(dungeon)) {
+    return {
+      width: 0,
+      height: 0,
+      playerX: 0,
+      playerY: 0,
+      cells: [],
+    };
+  }
+  const rawWidth = readSafeSceneProp(dungeon, 'width');
+  const rawHeight = readSafeSceneProp(dungeon, 'height');
+  const rawPlayerX = readSafeSceneProp(dungeon, 'playerX');
+  const rawPlayerY = readSafeSceneProp(dungeon, 'playerY');
+  const gridWidth = rawWidth === SCENE_PROP_READ_FAILED ? 0 : (rawWidth as number);
+  const gridHeight = rawHeight === SCENE_PROP_READ_FAILED ? 0 : (rawHeight as number);
+  const playerX = rawPlayerX === SCENE_PROP_READ_FAILED ? 0 : (rawPlayerX as number);
+  const playerY = rawPlayerY === SCENE_PROP_READ_FAILED ? 0 : (rawPlayerY as number);
+
   let secretOverrides: Map<number, 'wall' | 'floor'> | null = null;
   let claimedSecretClear: Set<number> | null = null;
-  const gridWidth = dungeon.width;
-  const gridHeight = dungeon.height;
+  const secretScanLen = safeBoundedSceneArrayLen(secretRooms, MAX_STAGE_SECRET_ROOMS);
   if (
-    Array.isArray(secretRooms) &&
-    secretRooms.length > 0 &&
+    secretScanLen > 0 &&
     Number.isInteger(gridWidth) &&
     Number.isInteger(gridHeight) &&
     gridWidth > 0 &&
     gridHeight > 0
   ) {
-    for (let i = 0; i < secretRooms.length; i += 1) {
-      const sr = secretRooms[i];
-      if (sr === null || sr === undefined || typeof sr !== 'object') {
+    const srcSecrets = secretRooms as readonly SecretRoomNode[];
+    for (let i = 0; i < secretScanLen; i += 1) {
+      let hasOwn: boolean;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(srcSecrets, i);
+      } catch {
+        secretOverrides = null;
+        claimedSecretClear = null;
+        break;
+      }
+      if (!hasOwn) continue;
+      let sr: unknown;
+      try {
+        sr = srcSecrets[i];
+      } catch {
         continue;
       }
-      if (typeof sr.revealed !== 'boolean' || typeof sr.claimed !== 'boolean') {
+      if (!isSafeNonArrayObject(sr)) {
         continue;
       }
-      if (!sr.revealed && !sr.claimed) {
-        if (isInBoundsGridPoint(sr.crackedWallPos, gridWidth, gridHeight)) {
-          if (secretOverrides === null) {
-            secretOverrides = new Map();
+      const revealed = readSafeSceneProp(sr, 'revealed');
+      const claimed = readSafeSceneProp(sr, 'claimed');
+      if (typeof revealed !== 'boolean' || typeof claimed !== 'boolean') {
+        continue;
+      }
+      if (!revealed && !claimed) {
+        const crackedPos = readSafeSceneProp(sr, 'crackedWallPos');
+        if (isSafeNonArrayObject(crackedPos)) {
+          const px = readSafeSceneProp(crackedPos, 'x');
+          const py = readSafeSceneProp(crackedPos, 'y');
+          if (
+            typeof px === 'number' &&
+            typeof py === 'number' &&
+            Number.isInteger(px) &&
+            Number.isInteger(py) &&
+            px >= 0 &&
+            px < gridWidth &&
+            py >= 0 &&
+            py < gridHeight
+          ) {
+            if (secretOverrides === null) {
+              secretOverrides = new Map();
+            }
+            secretOverrides.set(py * gridWidth + px, 'wall');
           }
-          secretOverrides.set(sr.crackedWallPos.y * gridWidth + sr.crackedWallPos.x, 'wall');
         }
-      } else if (sr.revealed && !sr.claimed) {
-        if (isInBoundsGridPoint(sr.pos, gridWidth, gridHeight)) {
-          if (secretOverrides === null) {
-            secretOverrides = new Map();
+      } else if (revealed && !claimed) {
+        const roomPos = readSafeSceneProp(sr, 'pos');
+        if (isSafeNonArrayObject(roomPos)) {
+          const px = readSafeSceneProp(roomPos, 'x');
+          const py = readSafeSceneProp(roomPos, 'y');
+          if (
+            typeof px === 'number' &&
+            typeof py === 'number' &&
+            Number.isInteger(px) &&
+            Number.isInteger(py) &&
+            px >= 0 &&
+            px < gridWidth &&
+            py >= 0 &&
+            py < gridHeight
+          ) {
+            if (secretOverrides === null) {
+              secretOverrides = new Map();
+            }
+            secretOverrides.set(py * gridWidth + px, 'floor');
           }
-          secretOverrides.set(sr.pos.y * gridWidth + sr.pos.x, 'floor');
         }
-      } else if (sr.claimed) {
-        if (isInBoundsGridPoint(sr.pos, gridWidth, gridHeight)) {
-          if (claimedSecretClear === null) {
-            claimedSecretClear = new Set();
+      } else if (claimed) {
+        const roomPos = readSafeSceneProp(sr, 'pos');
+        if (isSafeNonArrayObject(roomPos)) {
+          const px = readSafeSceneProp(roomPos, 'x');
+          const py = readSafeSceneProp(roomPos, 'y');
+          if (
+            typeof px === 'number' &&
+            typeof py === 'number' &&
+            Number.isInteger(px) &&
+            Number.isInteger(py) &&
+            px >= 0 &&
+            px < gridWidth &&
+            py >= 0 &&
+            py < gridHeight
+          ) {
+            if (claimedSecretClear === null) {
+              claimedSecretClear = new Set();
+            }
+            claimedSecretClear.add(py * gridWidth + px);
           }
-          claimedSecretClear.add(sr.pos.y * gridWidth + sr.pos.x);
         }
       }
     }
   }
 
-  const rawCells = Array.isArray(dungeon.cells) ? dungeon.cells : [];
+  const rawCellsProp = readSafeSceneProp(dungeon, 'cells');
+  const cellScanLen = safeBoundedSceneArrayLen(rawCellsProp, MAX_STAGE_DUNGEON_CELLS);
   const cells: DungeonRenderCell[] = [];
-  for (let i = 0; i < rawCells.length; i += 1) {
-    const cell = rawCells[i];
-    if (cell === null || cell === undefined || typeof cell !== 'object') {
-      continue;
-    }
-    const baseMarker =
-      cell.marker === 'encounter' ||
-      cell.marker === 'boss' ||
-      cell.marker === 'vault' ||
-      cell.marker === 'trap'
-        ? 'none'
-        : cell.marker;
-    let marker = baseMarker;
-    if (cell.fog === 'hidden') {
-      if (marker === 'secret') {
-        marker = 'none';
+  if (cellScanLen > 0) {
+    type StageSourceCell = DungeonView['cells'][number];
+    const rawCells = rawCellsProp as readonly StageSourceCell[];
+    for (let i = 0; i < cellScanLen; i += 1) {
+      let hasOwn: boolean;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(rawCells, i);
+      } catch {
+        cells.length = 0;
+        break;
       }
-    } else if (
-      (secretOverrides !== null || claimedSecretClear !== null) &&
-      Number.isInteger(cell.x) &&
-      Number.isInteger(cell.y) &&
-      cell.x >= 0 &&
-      cell.x < gridWidth &&
-      cell.y >= 0 &&
-      cell.y < gridHeight
-    ) {
-      const idx = cell.y * gridWidth + cell.x;
-      const expectedTerrain = secretOverrides?.get(idx);
-      if (expectedTerrain === 'wall') {
-        if (!cell.walkable && marker === 'none') {
-          marker = 'secret';
-        }
-      } else if (expectedTerrain === 'floor') {
-        if (cell.walkable && marker === 'none') {
-          marker = 'secret';
-        }
-      } else if (claimedSecretClear?.has(idx) === true && marker === 'secret') {
-        marker = 'none';
+      if (!hasOwn) continue;
+      let cell: unknown;
+      try {
+        cell = rawCells[i];
+      } catch {
+        continue;
       }
+      if (!isSafeNonArrayObject(cell)) {
+        continue;
+      }
+      let cellX: number;
+      let cellY: number;
+      let cellWalkable: boolean;
+      let cellFog: StageSourceCell['fog'];
+      let cellMarker: StageSourceCell['marker'];
+      let cellHasLantern: boolean;
+      let cellIsCorridor: unknown;
+      try {
+        const rec = cell as unknown as StageSourceCell;
+        cellX = rec.x;
+        cellY = rec.y;
+        cellWalkable = rec.walkable;
+        cellFog = rec.fog;
+        cellMarker = rec.marker;
+        cellHasLantern = rec.hasLantern;
+        cellIsCorridor = rec.isCorridor;
+      } catch {
+        continue;
+      }
+      const baseMarker =
+        cellMarker === 'encounter' ||
+        cellMarker === 'boss' ||
+        cellMarker === 'vault' ||
+        cellMarker === 'trap'
+          ? 'none'
+          : cellMarker;
+      let marker = baseMarker;
+      if (cellFog === 'hidden') {
+        if (marker === 'secret') {
+          marker = 'none';
+        }
+      } else if (
+        (secretOverrides !== null || claimedSecretClear !== null) &&
+        Number.isInteger(cellX) &&
+        Number.isInteger(cellY) &&
+        cellX >= 0 &&
+        cellX < gridWidth &&
+        cellY >= 0 &&
+        cellY < gridHeight
+      ) {
+        const idx = cellY * gridWidth + cellX;
+        const expectedTerrain = secretOverrides?.get(idx);
+        if (expectedTerrain === 'wall') {
+          if (!cellWalkable && marker === 'none') {
+            marker = 'secret';
+          }
+        } else if (expectedTerrain === 'floor') {
+          if (cellWalkable && marker === 'none') {
+            marker = 'secret';
+          }
+        } else if (claimedSecretClear?.has(idx) === true && marker === 'secret') {
+          marker = 'none';
+        }
+      }
+      cells.push({
+        x: cellX,
+        y: cellY,
+        walkable: cellWalkable,
+        fog: cellFog,
+        marker,
+        hasLantern: cellHasLantern,
+        ...(typeof cellIsCorridor === 'boolean' ? { isCorridor: cellIsCorridor } : {}),
+        ...((cellFog === 'visible' || cellFog === 'explored') &&
+        (cellMarker === 'vault' || cellMarker === 'boss')
+          ? { framingMarker: cellMarker }
+          : {}),
+      });
     }
-    cells.push({
-      x: cell.x,
-      y: cell.y,
-      walkable: cell.walkable,
-      fog: cell.fog,
-      marker,
-      hasLantern: cell.hasLantern,
-      ...(typeof cell.isCorridor === 'boolean' ? { isCorridor: cell.isCorridor } : {}),
-      ...((cell.fog === 'visible' || cell.fog === 'explored') &&
-      (cell.marker === 'vault' || cell.marker === 'boss')
-        ? { framingMarker: cell.marker }
-        : {}),
-    });
   }
 
   const hasFloorTheme = floorTheme !== undefined;
@@ -3257,11 +3561,14 @@ export function buildStageDungeonView(
     floorThemeObj !== null && floorThemeRuleId === 'stele_mist'
       ? readSafeSceneProp(floorThemeObj, 'steleBraziers')
       : undefined;
+  const rawDungeonSteleBraziers = readSafeSceneProp(dungeon, 'steleBraziers');
   const steleBraziers = resolveSteleBrazierRenderItems(
     rawSteleBraziers === SCENE_PROP_READ_FAILED
       ? undefined
       : (rawSteleBraziers as FloorThemeRuntimeState['steleBraziers']),
-    dungeon.steleBraziers,
+    rawDungeonSteleBraziers === SCENE_PROP_READ_FAILED
+      ? undefined
+      : (rawDungeonSteleBraziers as DungeonView['steleBraziers']),
     hasFloorTheme,
   );
   const rawDungeonFloor = readSafeSceneProp(dungeon, 'floor');
@@ -3296,16 +3603,16 @@ export function buildStageDungeonView(
     rawCorrodeTide === SCENE_PROP_READ_FAILED
       ? undefined
       : (rawCorrodeTide as FloorThemeRuntimeState['corrodeTide']),
-    dungeon.width,
-    dungeon.height,
+    gridWidth,
+    gridHeight,
   );
 
   return {
     ...(safeDungeonFloor !== undefined ? { floor: safeDungeonFloor } : {}),
-    width: dungeon.width,
-    height: dungeon.height,
-    playerX: dungeon.playerX,
-    playerY: dungeon.playerY,
+    width: gridWidth,
+    height: gridHeight,
+    playerX,
+    playerY,
     cells,
     ...(patrolLanterns !== undefined ? { patrolLanterns } : {}),
     ...(steleBraziers !== undefined ? { steleBraziers } : {}),
