@@ -155,12 +155,21 @@ describe('[QA-Vis-ExploreRoamerPillOverlap] Multi-roamer scout pill vs chaser st
     expect(rectsIntersect(baseline, northChaserStatusPill)).toBe(true);
 
     // With avoidRects, scout pill clears northChaserStatusPill with >= 4px vertical separation
+    // AND must NOT slam onto the scouted roamer's own sprite rect [709..761, 327..379]
+    const roamerSpriteRect: StageBoxRect = {
+      x: baseInput.roamerCenterX - baseInput.tileSize * 0.5,
+      y: baseInput.roamerCenterY - baseInput.tileSize * 0.5,
+      width: baseInput.tileSize,
+      height: baseInput.tileSize,
+    };
     const avoided = computeRoamerScoutPillRect({
       ...baseInput,
       avoidRects: [northChaserStatusPill],
       avoidRectCount: 1,
     });
     expect(rectsIntersect(avoided, northChaserStatusPill, 0, 3)).toBe(false);
+    expect(rectsIntersect(avoided, roamerSpriteRect)).toBe(false);
+    expect(avoided.y).toBe(253);
     expect(avoided.y).toBeGreaterThanOrEqual(96);
     expect(avoided.y + avoided.height).toBeLessThanOrEqual(VIEWPORT.height - 166);
     if (avoided.y < 410) {
@@ -194,6 +203,14 @@ describe('[QA-Vis-ExploreRoamerPillOverlap] Multi-roamer scout pill vs chaser st
     for (const pill of stack) {
       expect(rectsIntersect(rect, pill, 0, 3)).toBe(false);
     }
+    const stackRoamerSprite: StageBoxRect = {
+      x: 640 - 26,
+      y: 350 - 26,
+      width: 52,
+      height: 52,
+    };
+    expect(rectsIntersect(rect, stackRoamerSprite)).toBe(false);
+    expect(rect.y).toBe(232);
     // Must stay clear of relic toast (x: 414..866, y: 56..206) and bottom prompt (x: 420..860, y: 471..501)
     const toastRect: StageBoxRect = {
       x: VIEWPORT.width * 0.5 - 226,
@@ -537,5 +554,339 @@ describe('[QA-Vis-ExploreRoamerPillOverlap] Multi-roamer scout pill vs chaser st
     for (const statusRect of drawnStatusRects) {
       expect(rectsIntersect(scoutRect, statusRect, 0, 3)).toBe(false);
     }
+    // Also verify scout pill does not cover the scouted roamer's own sprite rect
+    const scoutEntry = scene.cachedRoamerScoutPillRect!;
+    const e2eRoamerSprite: StageBoxRect = {
+      x: scoutEntry.roamerCenterX - scoutEntry.tileSize * 0.5,
+      y: scoutEntry.roamerCenterY - scoutEntry.tileSize * 0.5,
+      width: scoutEntry.tileSize,
+      height: scoutEntry.tileSize,
+    };
+    expect(rectsIntersect(scoutRect, e2eRoamerSprite)).toBe(false);
+  });
+
+  it('[F1] preserves single-roamer playerDirectlySouth top-HUD placement without covering sprite, and handles compact 1024x640 + NaN coords', () => {
+    // 1. Single chasing roamer directly north of player near top HUD (cy=170 -> sprite [144..196], own status pill [120..140])
+    const ownStatusPill: StageBoxRect = { x: 600, y: 120, width: 80, height: 20 };
+    const spriteRect: StageBoxRect = { x: 640 - 26, y: 170 - 26, width: 52, height: 52 };
+    const singleNearTop = computeRoamerScoutPillRect({
+      roamerPos: { x: 8, y: 3 },
+      playerPos: { x: 8, y: 4 },
+      roamerCenterX: 640,
+      roamerCenterY: 170,
+      tileSize: 52,
+      hasStatusPill: true,
+      pillWidth: 240,
+      pillHeight: 24,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      hasTopBanner: false,
+      avoidRects: [ownStatusPill],
+      avoidRectCount: 1,
+    });
+    expect(singleNearTop.y).toBe(96);
+    expect(rectsIntersect(singleNearTop, ownStatusPill)).toBe(false);
+    expect(rectsIntersect(singleNearTop, spriteRect)).toBe(false);
+
+    // 2. Compact 1024x640 with toast + prompt + avoidRect clears HUD/minimap/sprite/avoidRect
+    const compactPill: StageBoxRect = { x: 460, y: 270, width: 80, height: 20 };
+    const compactSprite: StageBoxRect = { x: 512 - 26, y: 330 - 26, width: 52, height: 52 };
+    const compactRect = computeRoamerScoutPillRect({
+      roamerPos: { x: 8, y: 6 },
+      playerPos: { x: 6, y: 6 },
+      roamerCenterX: 512,
+      roamerCenterY: 330,
+      tileSize: 52,
+      hasStatusPill: true,
+      pillWidth: 220,
+      pillHeight: 24,
+      viewportWidth: 1024,
+      viewportHeight: 640,
+      hasTopBanner: true,
+      hasRelicToast: true,
+      hasBottomPromptPill: true,
+      avoidRects: [compactPill],
+      avoidRectCount: 1,
+    });
+    expect(rectsIntersect(compactRect, compactPill, 0, 3)).toBe(false);
+    expect(rectsIntersect(compactRect, compactSprite)).toBe(false);
+    if (compactRect.y < 410) {
+      expect(compactRect.x + compactRect.width).toBeLessThanOrEqual(1024 - 254);
+    }
+
+    // 3. NaN roamerCenterX / roamerCenterY degrades cleanly to finite clamped rect (never NaN)
+    const nanRect = computeRoamerScoutPillRect({
+      roamerPos: { x: 5, y: 5 },
+      playerPos: { x: 5, y: 6 },
+      roamerCenterX: Number.NaN,
+      roamerCenterY: Number.POSITIVE_INFINITY,
+      tileSize: Number.NaN,
+      hasStatusPill: true,
+      pillWidth: 200,
+      pillHeight: 24,
+    });
+    expect(Number.isFinite(nanRect.x)).toBe(true);
+    expect(Number.isFinite(nanRect.y)).toBe(true);
+    expect(Number.isFinite(nanRect.width)).toBe(true);
+    expect(Number.isFinite(nanRect.height)).toBe(true);
+  });
+
+  it('[F2] keeps computeRoamerScoutPillRect free of per-call inner closures and { hard, padded } heap objects', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const src = fs.readFileSync(
+      path.resolve(__dirname, '../src/scenes/sceneHelpers.ts'),
+      'utf8',
+    );
+    const fnStart = src.indexOf('export function computeRoamerScoutPillRect(');
+    expect(fnStart).toBeGreaterThan(0);
+    const fnBody = src.slice(fnStart);
+    expect(fnBody).not.toContain('=>');
+    expect(fnBody).not.toContain('return { hard, padded }');
+    expect(fnBody).not.toContain('.map(');
+    expect(fnBody).not.toContain('.filter(');
+    expect(fnBody).not.toContain('.sort(');
+  });
+
+  it('[F5] guards drawExploreRoamerScoutPill against re-entrant getters, exercises statusBadgeCount===1, and survives throwing ctx.font on >=2 chasers', () => {
+    // 1. Re-entrant scout.pos.y getter invoking an inner drawExploreRoamerScoutPill must not corrupt outer rect or avoidCoords
+    const ctx = createMockCanvasCtx();
+    const outerAvoid: StageBoxRect = { x: 554, y: 281, width: 75, height: 22 };
+    const innerAvoid: StageBoxRect = { x: 100, y: 100, width: 50, height: 20 };
+    const innerScout: NearbyRoamerScoutView = {
+      encounterId: 'enc_inner',
+      speciesId: 'seal_ward',
+      pos: { x: 3, y: 3 },
+      distance: 2,
+      tier: 'common',
+      isBoss: false,
+      isChasing: true,
+      discovered: false,
+      displayName: '未知异兽',
+      element: 'earth',
+      elementLabel: '土行',
+      matchup: 'neutral',
+      tone: 'neutral',
+      counterSlotNumber: null,
+      matchupTag: '五行平势',
+      label: '未知异兽 · 土行 · 五行平势',
+    };
+    let didReenter = false;
+    const outerPos = { x: 10 } as { x: number; y: number };
+    Object.defineProperty(outerPos, 'y', {
+      enumerable: true,
+      get: () => {
+        if (!didReenter) {
+          didReenter = true;
+          drawExploreRoamerScoutPill(
+            ctx,
+            innerScout,
+            180,
+            { x: 2, y: 3 },
+            200,
+            200,
+            52,
+            VIEWPORT.width,
+            VIEWPORT.height,
+            false,
+            false,
+            false,
+            false,
+            null,
+            [innerAvoid],
+            1,
+          );
+        }
+        return 7;
+      },
+    });
+    const outerScout: NearbyRoamerScoutView = {
+      encounterId: 'enc_outer',
+      speciesId: 'ember_candle',
+      pos: outerPos,
+      distance: 2,
+      tier: 'common',
+      isBoss: false,
+      isChasing: true,
+      discovered: false,
+      displayName: '未知异兽',
+      element: 'fire',
+      elementLabel: '火行',
+      matchup: 'disadvantage',
+      tone: 'danger',
+      counterSlotNumber: 1,
+      matchupTag: '遭克 · 按[1]换克制',
+      label: '未知异兽 · 火行 · 遭克 · 按[1]换克制',
+    };
+    const outerCache = drawExploreRoamerScoutPill(
+      ctx,
+      outerScout,
+      236,
+      { x: 8, y: 7 },
+      735,
+      353,
+      52,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      false,
+      false,
+      false,
+      false,
+      null,
+      [outerAvoid],
+      1,
+    );
+    expect(didReenter).toBe(true);
+    expect(outerCache).not.toBeNull();
+    expect(outerCache!.rect.y).toBe(253);
+    expect(rectsIntersect(outerCache!.rect, outerAvoid, 0, 3)).toBe(false);
+    expect(outerCache!.avoidCoords.slice(0, 4)).toEqual([554, 281, 75, 22]);
+
+    // 2. ExploreScene.renderExploreStage: statusBadgeCount === 1 branch AND throwing ctx.font on >= 2 chasers
+    const baseRun = createRun(20261220, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+    });
+    const px = 8;
+    const py = 7;
+    const tiles = Array.from({ length: 17 * 13 }, (_, idx) => {
+      const x = idx % 17;
+      const y = Math.floor(idx / 17);
+      return x === 0 || y === 0 || x === 16 || y === 12 ? ('wall' as const) : ('floor' as const);
+    });
+    const visible = Array.from({ length: 17 * 13 }, () => true);
+
+    const makeScene = (run: RunState, vm: UiViewModel) => {
+      const scene = new ExploreScene() as unknown as {
+        runState: RunState | null;
+        content: typeof CONTENT_PACK;
+        currentVm: UiViewModel | null;
+        stageDungeonView: {
+          width: number;
+          height: number;
+          tiles: readonly string[];
+          explored: readonly boolean[];
+          visible: readonly boolean[];
+        };
+        cachedRoamerScoutPillRect: RoamerScoutPillRectCacheEntry | null;
+        renderExploreStage: (
+          context: CanvasRenderingContext2D,
+          viewModel: UiViewModel,
+          width: number,
+          height: number,
+        ) => void;
+      };
+      scene.runState = run;
+      scene.content = CONTENT_PACK;
+      scene.currentVm = vm;
+      scene.stageDungeonView = { width: 17, height: 13, tiles, explored: visible, visible };
+      return scene;
+    };
+
+    // 2a. statusBadgeCount === 1 (1 chasing roamer + 1 nearby non-chasing scout)
+    const runSingleChaser: RunState = {
+      ...baseRun,
+      phase: 'explore',
+      dungeon: {
+        ...baseRun.dungeon,
+        width: 17,
+        height: 13,
+        tiles,
+        explored: visible,
+        visible,
+        playerPos: { x: px, y: py },
+        encounters: [
+          {
+            id: 'enc_single_chaser',
+            speciesId: 'ember_candle',
+            tier: 'common',
+            pos: { x: px + 1, y: py - 2 },
+            resolved: false,
+            aiState: 'chasing',
+            aggroRadius: 4,
+          },
+          {
+            id: 'enc_idle_scout',
+            speciesId: 'ember_candle',
+            tier: 'common',
+            pos: { x: px + 2, y: py },
+            resolved: false,
+            aiState: 'idle',
+            aggroRadius: 4,
+          },
+        ],
+      },
+    };
+    const vmSingle = projectRunStateToViewModel(runSingleChaser, { content: CONTENT_PACK });
+    const drawnSingleStatus: StageBoxRect[] = [];
+    let lastRectSingle: StageBoxRect | null = null;
+    const singleCtx = createMockCanvasCtx(
+      (x, y, width, height) => {
+        lastRectSingle = { x, y, width, height };
+      },
+      (text) => {
+        if (text.startsWith('追击') && lastRectSingle !== null) {
+          drawnSingleStatus.push(lastRectSingle);
+        }
+      },
+    );
+    const sceneSingle = makeScene(runSingleChaser, vmSingle);
+    sceneSingle.renderExploreStage(singleCtx, vmSingle, VIEWPORT.width, VIEWPORT.height);
+    expect(drawnSingleStatus.length).toBe(1);
+    expect(sceneSingle.cachedRoamerScoutPillRect).not.toBeNull();
+    expect(rectsIntersect(sceneSingle.cachedRoamerScoutPillRect!.rect, drawnSingleStatus[0]!, 0, 3)).toBe(false);
+
+    // 2b. Throwing ctx.font setter on >= 2 chasers must NOT throw
+    const runTwoChasers: RunState = {
+      ...baseRun,
+      phase: 'explore',
+      dungeon: {
+        ...baseRun.dungeon,
+        width: 17,
+        height: 13,
+        tiles,
+        explored: visible,
+        visible,
+        playerPos: { x: px, y: py },
+        encounters: [
+          {
+            id: 'enc_font_c1',
+            speciesId: 'ember_candle',
+            tier: 'common',
+            pos: { x: px + 1, y: py - 2 },
+            resolved: false,
+            aiState: 'chasing',
+            aggroRadius: 4,
+          },
+          {
+            id: 'enc_font_c2',
+            speciesId: 'seal_ward',
+            tier: 'common',
+            pos: { x: px + 2, y: py },
+            resolved: false,
+            aiState: 'chasing',
+            aggroRadius: 4,
+          },
+        ],
+      },
+    };
+    const vmTwo = projectRunStateToViewModel(runTwoChasers, { content: CONTENT_PACK });
+    const throwingFontCtx = createMockCanvasCtx();
+    Object.defineProperty(throwingFontCtx, 'font', {
+      enumerable: true,
+      configurable: true,
+      get: () => '12px monospace',
+      set: () => {
+        throw new Error('readonly-ctx-font');
+      },
+    });
+    const sceneTwo = makeScene(runTwoChasers, vmTwo);
+    expect(() => {
+      sceneTwo.renderExploreStage(throwingFontCtx, vmTwo, VIEWPORT.width, VIEWPORT.height);
+    }).not.toThrow();
   });
 });

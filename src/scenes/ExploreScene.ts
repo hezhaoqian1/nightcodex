@@ -19733,7 +19733,7 @@ export class ExploreScene extends Phaser.Scene {
         didSave = true;
       }
       try {
-        ctx.font = FONT_MONO_12;
+        this.setCtxFont(ctx, FONT_MONO_12);
         for (let i = 0; i < statusBadgeCount; i += 1) {
           const slot = this.encounterStatusBadgeScratch[i]!;
           const pillW = this.measureMono12CeilWidth(ctx, slot.label) + 16;
