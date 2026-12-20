@@ -1321,7 +1321,7 @@ export function deoverlapChaserStatusBadges(
   return validCount;
 }
 
-export interface PositionedBattleUnit {
+interface PositionedBattleUnit {
   readonly unit: UnitView;
   readonly slotIndex: number;
   readonly pos: Point2D;
@@ -2064,7 +2064,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 
-export interface ResolvedBattleUnits {
+interface ResolvedBattleUnits {
   readonly allies: readonly PositionedBattleUnit[];
   readonly foes: readonly PositionedBattleUnit[];
   readonly primaryFoe: UnitView | null;
@@ -2364,6 +2364,8 @@ export function resolveBattleUnits(battle: BattleView, cacheResult = true): Reso
   }
   return resolved;
 }
+
+export type { PositionedBattleUnit, ResolvedBattleUnits };
 
 function traceOctagon(
   ctx: CanvasRenderingContext2D,
