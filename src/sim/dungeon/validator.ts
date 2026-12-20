@@ -112,6 +112,8 @@ const MAX_RECORDED_FAILURES = 10;
 const VAULT_ALERT_WALK_SLACK = 4;
 const MAX_VALIDATOR_GRID_CELLS = 1_000_000;
 const MAX_VALIDATOR_COLLECTION_LEN = 65_536;
+const MAX_RECORDED_ROOM_OVERLAPS = 64;
+const ROOM_OVERLAP_DIRECT_THRESHOLD = 128;
 
 const CARDINAL_DX: readonly number[] = [0, 1, 0, -1];
 const CARDINAL_DY: readonly number[] = [-1, 0, 1, 0];
@@ -379,6 +381,342 @@ function roomsOverlap(a: RoomSnapshot, b: RoomSnapshot): boolean {
     a.y + a.height <= b.y ||
     b.y + b.height <= a.y
   );
+}
+
+/**
+ * Checks pairwise axis-aligned room overlaps with strict O(N log N) worst-case
+ * complexity and bounded error output (`<= MAX_RECORDED_ROOM_OVERLAPS + 1`).
+ *
+ * - For `N <= ROOM_OVERLAP_DIRECT_THRESHOLD` (128), runs the exact direct pair
+ *   loop to preserve 100% deterministic `(i, j)` pair ordering on normal floors.
+ * - For `N > 128`, runs an x-axis sweep-line backed by a flat typed-array AVL
+ *   interval tree over y-intervals `[y, y + height)` (augmented with subtree
+ *   `maxY1`), defeating horizontal, vertical-column, and concentric quadratic
+ *   DoS layouts in strict O((N + K) log N) time and O(N) memory.
+ */
+function checkRoomOverlaps(
+  rooms: readonly RoomSnapshot[],
+  errors: string[],
+): void {
+  const validRooms: RoomSnapshot[] = [];
+  const validOrigIndices: number[] = [];
+  for (let i = 0; i < rooms.length; i++) {
+    const room = rooms[i];
+    if (room !== undefined && isRoomGeometryValid(room)) {
+      validRooms.push(room);
+      validOrigIndices.push(i);
+    }
+  }
+
+  const count = validRooms.length;
+  if (count <= 1) {
+    return;
+  }
+
+  let overlapCount = 0;
+  let truncated = false;
+  const recordOverlap = (
+    a: RoomSnapshot,
+    aOrigIdx: number,
+    b: RoomSnapshot,
+    bOrigIdx: number,
+  ): boolean => {
+    if (overlapCount >= MAX_RECORDED_ROOM_OVERLAPS) {
+      if (!truncated) {
+        truncated = true;
+        errors.push(
+          `Room overlap checks truncated after ${MAX_RECORDED_ROOM_OVERLAPS} overlaps`,
+        );
+      }
+      return true;
+    }
+    overlapCount++;
+    const first = aOrigIdx <= bOrigIdx ? a : b;
+    const second = aOrigIdx <= bOrigIdx ? b : a;
+    errors.push(
+      `Room #${formatValue(first.id)} overlaps room #${formatValue(second.id)}`,
+    );
+    return false;
+  };
+
+  if (count <= ROOM_OVERLAP_DIRECT_THRESHOLD) {
+    for (let i = 0; i < count; i++) {
+      const a = validRooms[i];
+      if (a === undefined) continue;
+      const aOrig = validOrigIndices[i] ?? i;
+      for (let j = i + 1; j < count; j++) {
+        const b = validRooms[j];
+        if (b === undefined) continue;
+        if (roomsOverlap(a, b)) {
+          if (recordOverlap(a, aOrig, b, validOrigIndices[j] ?? j)) {
+            return;
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  const y0Arr = new Float64Array(count);
+  const y1Arr = new Float64Array(count);
+  const left = new Int32Array(count);
+  const right = new Int32Array(count);
+  const nodeHeight = new Int8Array(count);
+  const maxY1 = new Float64Array(count);
+  left.fill(-1);
+  right.fill(-1);
+
+  const eventX = new Float64Array(count * 2);
+  const eventMeta = new Int32Array(count * 2);
+  let eventCount = 0;
+
+  for (let i = 0; i < count; i++) {
+    const room = validRooms[i];
+    if (room === undefined) continue;
+    const x0 = room.x;
+    const x1 = room.x + room.width;
+    y0Arr[i] = room.y;
+    y1Arr[i] = room.y + room.height;
+    if (x0 < x1) {
+      // kind 0 = remove at x1, kind 2 = insert at x0 (removals run before inserts at equal x)
+      eventX[eventCount] = x0;
+      eventMeta[eventCount] = (i << 2) | 2;
+      eventCount++;
+      eventX[eventCount] = x1;
+      eventMeta[eventCount] = (i << 2) | 0;
+      eventCount++;
+    } else {
+      // Degenerate float64 precision-loss room (|x| > 2^53 where x + width === x):
+      // overlaps active rooms strictly spanning x0 (after removals, before inserts).
+      eventX[eventCount] = x0;
+      eventMeta[eventCount] = (i << 2) | 1;
+      eventCount++;
+    }
+  }
+
+  const eventOrder = new Int32Array(eventCount);
+  for (let e = 0; e < eventCount; e++) {
+    eventOrder[e] = e;
+  }
+  eventOrder.sort((ia, ib) => {
+    const xa = eventX[ia] ?? 0;
+    const xb = eventX[ib] ?? 0;
+    if (xa < xb) return -1;
+    if (xa > xb) return 1;
+    const ma = eventMeta[ia] ?? 0;
+    const mb = eventMeta[ib] ?? 0;
+    const ka = ma & 3;
+    const kb = mb & 3;
+    if (ka !== kb) return ka - kb;
+    return (ma >>> 2) - (mb >>> 2);
+  });
+
+  const getHeight = (u: number): number =>
+    u === -1 ? 0 : (nodeHeight[u] ?? 0);
+
+  const updateNode = (u: number): void => {
+    const l = left[u] ?? -1;
+    const r = right[u] ?? -1;
+    const lh = l === -1 ? 0 : (nodeHeight[l] ?? 0);
+    const rh = r === -1 ? 0 : (nodeHeight[r] ?? 0);
+    nodeHeight[u] = (lh > rh ? lh : rh) + 1;
+    let m = y1Arr[u] ?? Number.NEGATIVE_INFINITY;
+    if (l !== -1) {
+      const lm = maxY1[l] ?? m;
+      if (lm > m) m = lm;
+    }
+    if (r !== -1) {
+      const rm = maxY1[r] ?? m;
+      if (rm > m) m = rm;
+    }
+    maxY1[u] = m;
+  };
+
+  const rotateRight = (y: number): number => {
+    const x = left[y] ?? -1;
+    if (x === -1) return y;
+    const t2 = right[x] ?? -1;
+    right[x] = y;
+    left[y] = t2;
+    updateNode(y);
+    updateNode(x);
+    return x;
+  };
+
+  const rotateLeft = (x: number): number => {
+    const y = right[x] ?? -1;
+    if (y === -1) return x;
+    const t2 = left[y] ?? -1;
+    left[y] = x;
+    right[x] = t2;
+    updateNode(x);
+    updateNode(y);
+    return y;
+  };
+
+  const rebalance = (u: number): number => {
+    updateNode(u);
+    const l = left[u] ?? -1;
+    const r = right[u] ?? -1;
+    const balance = getHeight(l) - getHeight(r);
+    if (balance > 1) {
+      const ll = left[l] ?? -1;
+      const lr = right[l] ?? -1;
+      if (getHeight(ll) < getHeight(lr)) {
+        left[u] = rotateLeft(l);
+      }
+      return rotateRight(u);
+    }
+    if (balance < -1) {
+      const rl = left[r] ?? -1;
+      const rr = right[r] ?? -1;
+      if (getHeight(rr) < getHeight(rl)) {
+        right[u] = rotateRight(r);
+      }
+      return rotateLeft(u);
+    }
+    return u;
+  };
+
+  const isLess = (a: number, b: number): boolean => {
+    const ay = y0Arr[a] ?? 0;
+    const by = y0Arr[b] ?? 0;
+    return ay < by || (ay === by && a < b);
+  };
+
+  const insertNode = (root: number, u: number): number => {
+    if (root === -1) {
+      left[u] = -1;
+      right[u] = -1;
+      nodeHeight[u] = 1;
+      maxY1[u] = y1Arr[u] ?? Number.NEGATIVE_INFINITY;
+      return u;
+    }
+    if (isLess(u, root)) {
+      left[root] = insertNode(left[root] ?? -1, u);
+    } else {
+      right[root] = insertNode(right[root] ?? -1, u);
+    }
+    return rebalance(root);
+  };
+
+  let detachedMin = -1;
+  const detachMin = (u: number): number => {
+    const l = left[u] ?? -1;
+    if (l === -1) {
+      detachedMin = u;
+      return right[u] ?? -1;
+    }
+    left[u] = detachMin(l);
+    return rebalance(u);
+  };
+
+  const deleteNode = (root: number, target: number): number => {
+    if (root === -1) {
+      return -1;
+    }
+    if (target === root) {
+      const l = left[root] ?? -1;
+      const r = right[root] ?? -1;
+      left[root] = -1;
+      right[root] = -1;
+      nodeHeight[root] = 0;
+      if (l === -1) {
+        return r;
+      }
+      if (r === -1) {
+        return l;
+      }
+      const newRight = detachMin(r);
+      const succ = detachedMin;
+      left[succ] = l;
+      right[succ] = newRight;
+      return rebalance(succ);
+    }
+    if (isLess(target, root)) {
+      left[root] = deleteNode(left[root] ?? -1, target);
+    } else {
+      right[root] = deleteNode(right[root] ?? -1, target);
+    }
+    return rebalance(root);
+  };
+
+  const queryStack: number[] = [];
+  const queryOverlaps = (root: number, curIdx: number): boolean => {
+    if (root === -1) {
+      return false;
+    }
+    const curRoom = validRooms[curIdx];
+    if (curRoom === undefined) {
+      return false;
+    }
+    const curOrig = validOrigIndices[curIdx] ?? curIdx;
+    const qy0 = y0Arr[curIdx] ?? 0;
+    const qy1 = y1Arr[curIdx] ?? 0;
+
+    queryStack.length = 0;
+    if ((maxY1[root] ?? Number.NEGATIVE_INFINITY) > qy0) {
+      queryStack.push(root);
+    }
+
+    while (queryStack.length > 0) {
+      const u = queryStack.pop();
+      if (u === undefined) {
+        break;
+      }
+      const uY0 = y0Arr[u] ?? 0;
+      const uY1 = y1Arr[u] ?? 0;
+
+      if (uY0 < qy1) {
+        const r = right[u] ?? -1;
+        if (r !== -1 && (maxY1[r] ?? Number.NEGATIVE_INFINITY) > qy0) {
+          queryStack.push(r);
+        }
+      }
+      const l = left[u] ?? -1;
+      if (l !== -1 && (maxY1[l] ?? Number.NEGATIVE_INFINITY) > qy0) {
+        queryStack.push(l);
+      }
+
+      if (uY0 < qy1 && uY1 > qy0) {
+        const otherRoom = validRooms[u];
+        if (otherRoom !== undefined && roomsOverlap(otherRoom, curRoom)) {
+          if (
+            recordOverlap(
+              otherRoom,
+              validOrigIndices[u] ?? u,
+              curRoom,
+              curOrig,
+            )
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  let root = -1;
+  for (let e = 0; e < eventCount; e++) {
+    const ev = eventOrder[e];
+    if (ev === undefined) continue;
+    const meta = eventMeta[ev] ?? 0;
+    const kind = meta & 3;
+    const idx = meta >>> 2;
+    if (kind === 0) {
+      root = deleteNode(root, idx);
+    } else if (kind === 1) {
+      if (queryOverlaps(root, idx)) {
+        return;
+      }
+    } else {
+      if (queryOverlaps(root, idx)) {
+        return;
+      }
+      root = insertNode(root, idx);
+    }
+  }
 }
 
 function computeObstacleAwareWalkDistances(
@@ -1177,17 +1515,7 @@ function validateDungeonFloorCore(
     }
   }
 
-  for (let i = 0; i < rooms.length; i++) {
-    const a = rooms[i];
-    if (a === undefined || !isRoomGeometryValid(a)) continue;
-    for (let j = i + 1; j < rooms.length; j++) {
-      const b = rooms[j];
-      if (b === undefined || !isRoomGeometryValid(b)) continue;
-      if (roomsOverlap(a, b)) {
-        errors.push(`Room #${formatValue(a.id)} overlaps room #${formatValue(b.id)}`);
-      }
-    }
-  }
+  checkRoomOverlaps(rooms, errors);
 
   if (rooms.length > 0) {
     if (spawnRooms.length !== 1) {
