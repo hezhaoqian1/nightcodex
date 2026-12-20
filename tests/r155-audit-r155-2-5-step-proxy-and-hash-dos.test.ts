@@ -1417,3 +1417,163 @@ describe('[R155 R4 Red-Team Findings] R3 regression closure (2 P0 + 1 P1)', () =
     }
   });
 });
+
+describe('[R155 R5 Red-Team Findings] R4 fast-path ordering & bell_echo MAX_SAFE_STAT parity (1 P1 + 1 P2)', () => {
+  it('[R4-P1-1] validates party & relics AFTER floorTheme snapshot in sim-owned fast path (B-1/B-2/B-3/B-5)', () => {
+    // B-1: hostile floorTheme.ruleId mutates s2.party.members[0] = revokedProxy on sim-owned s2
+    for (const inp of [
+      { type: 'wait' as const },
+      { type: 'move' as const, dir: 'right' as const },
+      { type: 'interact' as const },
+    ]) {
+      const s2 = step(createFullRun(155401), { type: 'wait' }, CONTENT_PACK);
+      const revMember0 = makeRevokedProxy({ ...s2.party.members[0]! });
+      const evilTheme: Record<string, unknown> = { turn: 0 };
+      Object.defineProperty(evilTheme, 'ruleId', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          (s2.party.members as unknown as unknown[])[0] = revMember0;
+          return 'standard_lantern';
+        },
+      });
+      (s2 as unknown as { floorTheme: unknown }).floorTheme = evilTheme;
+      let out!: RunState;
+      expect(() => {
+        out = step(s2, inp, CONTENT_PACK);
+      }, `B-1 on ${inp.type}`).not.toThrow();
+      expect(() => stateHash(out), `B-1 hash on ${inp.type}`).not.toThrow();
+    }
+
+    // B-2: hostile floorTheme.ruleId mutates s2.party.members[1] = revokedProxy on switch_active & wait
+    for (const inp of [
+      { type: 'wait' as const },
+      { type: 'switch_active' as const, memberIndex: 1 },
+    ]) {
+      const s2 = step(createFullRun(155402), { type: 'wait' }, CONTENT_PACK);
+      const revMember1 = makeRevokedProxy({ ...s2.party.members[1]! });
+      const evilTheme: Record<string, unknown> = { turn: 0 };
+      Object.defineProperty(evilTheme, 'ruleId', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          (s2.party.members as unknown as unknown[])[1] = revMember1;
+          return 'stele_mist';
+        },
+      });
+      (s2 as unknown as { floorTheme: unknown }).floorTheme = evilTheme;
+      let out!: RunState;
+      expect(() => {
+        out = step(s2, inp, CONTENT_PACK);
+      }, `B-2 on ${inp.type}`).not.toThrow();
+      expect(() => stateHash(out), `B-2 hash on ${inp.type}`).not.toThrow();
+    }
+
+    // B-3: hostile floorTheme.ruleId defines throwing getter on s2.party.activeIndex
+    for (const inp of [
+      { type: 'wait' as const },
+      { type: 'switch_active' as const, memberIndex: 1 },
+      { type: 'move' as const, dir: 'right' as const },
+    ]) {
+      const s2 = step(createFullRun(155403), { type: 'wait' }, CONTENT_PACK);
+      const evilTheme: Record<string, unknown> = { turn: 0 };
+      Object.defineProperty(evilTheme, 'ruleId', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          Object.defineProperty(s2.party, 'activeIndex', {
+            enumerable: true,
+            configurable: true,
+            get() {
+              throw new Error('boom party.activeIndex');
+            },
+          });
+          return 'standard_lantern';
+        },
+      });
+      (s2 as unknown as { floorTheme: unknown }).floorTheme = evilTheme;
+      let out!: RunState;
+      expect(() => {
+        out = step(s2, inp, CONTENT_PACK);
+      }, `B-3 on ${inp.type}`).not.toThrow();
+      expect(() => stateHash(out), `B-3 hash on ${inp.type}`).not.toThrow();
+    }
+
+    // B-5: hostile floorTheme.ruleId replaces s2.party.members & s2.relics[0] with revoked Proxies
+    {
+      const s2 = step(
+        {
+          ...createFullRun(155404),
+          relics: [
+            {
+              id: CONTENT_PACK.relics[0]!.id,
+              active: true,
+              charges: 0,
+              maxCharges: null,
+              triggeredCount: 0,
+            },
+          ],
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      const revMembers = makeRevokedProxy([...s2.party.members]);
+      const revRelic = makeRevokedProxy({ ...s2.relics[0]! });
+      const evilTheme: Record<string, unknown> = { turn: 0 };
+      Object.defineProperty(evilTheme, 'ruleId', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          (s2.party as unknown as { members: unknown }).members = revMembers;
+          (s2.relics as unknown as unknown[])[0] = revRelic;
+          return 'patrol_lantern';
+        },
+      });
+      (s2 as unknown as { floorTheme: unknown }).floorTheme = evilTheme;
+      let out!: RunState;
+      expect(() => {
+        out = step(s2, { type: 'wait' }, CONTENT_PACK);
+      }).not.toThrow();
+      expect(() => stateHash(out)).not.toThrow();
+    }
+  });
+
+  it('[R4-P2-1] clamps bell_echo floorTheme.turn > MAX_SAFE_STAT identically across sim-owned fast path and slow path', () => {
+    const f5Base = descendToFloor(createFullRun(155405), 5);
+    expect(f5Base.floorTheme?.ruleId).toBe('bell_echo');
+
+    for (const hugeTurn of [1_000_001, 9_000_000_000_000_000] as const) {
+      // Non-advancing step (switch_active): entry clamps turn directly to MAX_SAFE_STAT (1_000_000)
+      {
+        const f5SimOwned = step(f5Base, { type: 'wait' }, CONTENT_PACK);
+        (f5SimOwned.floorTheme as unknown as { turn: number }).turn = hugeTurn;
+        const f5SlowCopy: RunState = {
+          ...f5SimOwned,
+          floorTheme: { ruleId: 'bell_echo', turn: hugeTurn },
+        };
+        const fastOut = step(f5SimOwned, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+        const slowOut = step(f5SlowCopy, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+        expect(fastOut.floorTheme?.ruleId).toBe('bell_echo');
+        expect(fastOut.floorTheme?.turn).toBe(1_000_000);
+        expect(slowOut.floorTheme?.turn).toBe(1_000_000);
+        expect(stateHash(fastOut)).toBe(stateHash(slowOut));
+      }
+
+      // Advancing step (wait): entry clamps to 1_000_000 and advanceFloorThemeStep advances to 1_000_001 identically
+      {
+        const f5SimOwned = step(f5Base, { type: 'wait' }, CONTENT_PACK);
+        (f5SimOwned.floorTheme as unknown as { turn: number }).turn = hugeTurn;
+        const f5SlowCopy: RunState = {
+          ...f5SimOwned,
+          floorTheme: { ruleId: 'bell_echo', turn: hugeTurn },
+        };
+        const fastOut = step(f5SimOwned, { type: 'wait' }, CONTENT_PACK);
+        const slowOut = step(f5SlowCopy, { type: 'wait' }, CONTENT_PACK);
+        expect(fastOut.floorTheme?.ruleId).toBe('bell_echo');
+        expect(fastOut.floorTheme?.turn).toBe(1_000_001);
+        expect(slowOut.floorTheme?.turn).toBe(1_000_001);
+        expect(stateHash(fastOut)).toBe(stateHash(slowOut));
+      }
+    }
+  });
+});

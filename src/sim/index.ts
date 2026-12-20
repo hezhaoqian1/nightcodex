@@ -7241,6 +7241,10 @@ const SAFE_INPUT_WAIT: Input = { type: 'wait' };
 const SAFE_INPUT_INTERACT: Input = { type: 'interact' };
 const SAFE_INPUT_FLEE: Input = { type: 'flee' };
 const SAFE_INPUT_DESCEND: Input = { type: 'descend' };
+const SAFE_INPUT_MOVE_UP: Input = { type: 'move', dir: 'up' };
+const SAFE_INPUT_MOVE_DOWN: Input = { type: 'move', dir: 'down' };
+const SAFE_INPUT_MOVE_LEFT: Input = { type: 'move', dir: 'left' };
+const SAFE_INPUT_MOVE_RIGHT: Input = { type: 'move', dir: 'right' };
 
 function readSafeStepInput(rawInput: unknown): Input | null {
   if (rawInput == null || typeof rawInput !== 'object') {
@@ -7268,6 +7272,10 @@ function readSafeStepInput(rawInput: unknown): Input | null {
         return SAFE_INPUT_DESCEND;
       case 'move': {
         const dir = rec['dir'];
+        if (dir === 'up') return SAFE_INPUT_MOVE_UP;
+        if (dir === 'down') return SAFE_INPUT_MOVE_DOWN;
+        if (dir === 'left') return SAFE_INPUT_MOVE_LEFT;
+        if (dir === 'right') return SAFE_INPUT_MOVE_RIGHT;
         return { type: 'move', dir: (typeof dir === 'string' ? dir : undefined) as Direction };
       }
       case 'use_skill': {
@@ -9498,66 +9506,234 @@ function isAliveNonArrayPlainObject(value: unknown): boolean {
   }
 }
 
+function sanitizePartySnapshotAfterSideEffects(rawParty: unknown): PartyState {
+  if (rawParty == null || typeof rawParty !== 'object') {
+    return markSimOwnedPlainRef<PartyState>({
+      members: markSimOwnedPlainRef([]),
+      activeIndex: 0,
+      maxSize: 3,
+    });
+  }
+  const partyShellIntact = isIntactSimOwnedPlainObjectShell(rawParty, PARTY_STATE_KEYS);
+  if (!partyShellIntact) {
+    let partyIsPlain = false;
+    try {
+      if (!Array.isArray(rawParty)) {
+        const proto: unknown = Object.getPrototypeOf(rawParty);
+        partyIsPlain = proto === Object.prototype || proto === null;
+      }
+    } catch {
+      partyIsPlain = false;
+    }
+    if (!partyIsPlain) {
+      return markSimOwnedPlainRef<PartyState>({
+        members: markSimOwnedPlainRef([]),
+        activeIndex: 0,
+        maxSize: 3,
+      });
+    }
+  }
+  let rawMembers: unknown;
+  let rawActiveIndex: unknown;
+  let rawMaxSize: unknown;
+  try {
+    rawMembers = (rawParty as PartyState).members;
+    rawActiveIndex = (rawParty as PartyState).activeIndex;
+    rawMaxSize = (rawParty as PartyState).maxSize;
+  } catch {
+    return markSimOwnedPlainRef<PartyState>({
+      members: markSimOwnedPlainRef([]),
+      activeIndex: 0,
+      maxSize: 3,
+    });
+  }
+  const safeMembers = sanitizeNonNullCreaturesInPlace(
+    rawMembers as readonly CreatureInstance[],
+    true,
+  );
+  const safeActive =
+    typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
+      ? rawActiveIndex
+      : 0;
+  if (
+    partyShellIntact &&
+    safeMembers === rawMembers &&
+    rawActiveIndex === safeActive &&
+    !Object.is(rawActiveIndex, -0) &&
+    rawMaxSize === 3
+  ) {
+    return rawParty as PartyState;
+  }
+  return markSimOwnedPlainRef<PartyState>({
+    members: safeMembers,
+    activeIndex: safeActive,
+    maxSize: 3,
+  });
+}
+
+function reverifyClonedVolatileRefs(cloned: RunState): void {
+  const clonedRec = cloned as unknown as Record<string, unknown>;
+  if (
+    clonedRec['battle'] != null &&
+    typeof clonedRec['battle'] === 'object' &&
+    !isAliveNonThrowingObject(clonedRec['battle'])
+  ) {
+    defineClonedOwnDataProp(clonedRec, 'battle', null);
+  }
+  if (
+    clonedRec['pendingBattleReward'] != null &&
+    typeof clonedRec['pendingBattleReward'] === 'object' &&
+    !isAliveNonArrayPlainObject(clonedRec['pendingBattleReward'])
+  ) {
+    delete clonedRec['pendingBattleReward'];
+  }
+  if (
+    clonedRec['pendingShrineOffer'] != null &&
+    typeof clonedRec['pendingShrineOffer'] === 'object' &&
+    !isAliveNonArrayPlainObject(clonedRec['pendingShrineOffer'])
+  ) {
+    delete clonedRec['pendingShrineOffer'];
+  }
+  if (
+    clonedRec['floorTheme'] != null &&
+    typeof clonedRec['floorTheme'] === 'object' &&
+    !isAlivePlainFloorThemeObject(clonedRec['floorTheme'])
+  ) {
+    delete clonedRec['floorTheme'];
+  }
+}
+
 function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
-  // Fast path for clean explore sim-owned shells:
+  // Fast path for verified intact sim-owned shells:
   // isIntactSimOwnedDataShell proves SIM_OWNED_PLAIN_REFS membership (never a Proxy),
   // Object.prototype, 0 symbols, no unsafe keys, and 100% own enumerable data descriptors.
-  // Any non-null battle / pendingBattleReward / pendingShrineOffer or non-sim-owned party/relics
-  // falls straight through to the hardened R2 slow path (with full gOPD + Step 4 re-verification).
+  // Any non-sim-owned battle or non-null pendingBattleReward / pendingShrineOffer falls straight
+  // through to the hardened slow path (with full gOPD + Step 4 post-clone re-verification).
   if (
     isIntactSimOwnedDataShell(state) &&
     (state.battle == null || isSimOwnedPlainRef(state.battle)) &&
     state.pendingBattleReward == null &&
-    state.pendingShrineOffer == null &&
-    isIntactSimOwnedPlainObjectShell(state.party, PARTY_STATE_KEYS)
+    state.pendingShrineOffer == null
   ) {
-    const rawParty = state.party;
-    const rawMembers = rawParty.members;
-    const rawActiveIndex = rawParty.activeIndex;
-    const rawMaxSize = rawParty.maxSize;
-    const rawRelics = state.relics;
     const rawTheme = state.floorTheme;
-    const rawDungeon = state.dungeon;
-
-    const safeMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true);
-    const safeActive =
-      typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
-        ? rawActiveIndex
-        : 0;
-    const partyClean =
-      safeMembers === rawMembers &&
-      rawActiveIndex === safeActive &&
-      !Object.is(rawActiveIndex, -0) &&
-      rawMaxSize === 3;
-    const safeRelics = compactRelicList(rawRelics);
-    const relicsClean = safeRelics === rawRelics;
-
-    if (partyClean && relicsClean) {
-      if (rawTheme === undefined) {
-        return state;
-      }
-      if (
-        isIntactSimOwnedPlainObjectShell(rawTheme, BELL_ECHO_THEME_KEYS) &&
+    const isNoTrapTheme =
+      rawTheme === undefined ||
+      (isIntactSimOwnedPlainObjectShell(rawTheme, BELL_ECHO_THEME_KEYS) &&
         rawTheme.ruleId === 'bell_echo' &&
         typeof rawTheme.turn === 'number' &&
         Number.isSafeInteger(rawTheme.turn) &&
         rawTheme.turn >= 0 &&
-        !Object.is(rawTheme.turn, -0)
-      ) {
-        return state;
+        rawTheme.turn <= MAX_SAFE_STAT &&
+        !Object.is(rawTheme.turn, -0));
+
+    if (isNoTrapTheme) {
+      const rawParty = state.party;
+      if (isIntactSimOwnedPlainObjectShell(rawParty, PARTY_STATE_KEYS)) {
+        const rawMembers = rawParty.members;
+        const rawActiveIndex = rawParty.activeIndex;
+        const rawMaxSize = rawParty.maxSize;
+        const rawRelics = state.relics;
+        if (isSimOwnedPlainRef(rawMembers) && isSimOwnedPlainRef(rawRelics)) {
+          const rawBattle = state.battle;
+          const rawPbr = state.pendingBattleReward;
+          const rawPso = state.pendingShrineOffer;
+          const rawThemeTurn = rawTheme !== undefined ? rawTheme.turn : 0;
+          const safeMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true);
+          const safeActive =
+            typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
+              ? rawActiveIndex
+              : 0;
+          const partyClean =
+            safeMembers === rawMembers &&
+            rawActiveIndex === safeActive &&
+            !Object.is(rawActiveIndex, -0) &&
+            rawMaxSize === 3;
+          const safeRelics = compactRelicList(rawRelics);
+          const relicsClean = safeRelics === rawRelics;
+          if (partyClean && relicsClean) {
+            return state;
+          }
+          const safeParty =
+            partyClean
+              ? sanitizePartySnapshotAfterSideEffects(rawParty)
+              : markSimOwnedPlainRef<PartyState>({
+                  members: safeMembers,
+                  activeIndex: safeActive,
+                  maxSize: 3,
+                });
+          const dirtyOverrides: Record<string, unknown> = {
+            party: safeParty,
+            relics: safeRelics,
+          };
+          const dirtyOmit = new Set<string>();
+          if (rawBattle !== undefined) {
+            dirtyOverrides['battle'] = rawBattle;
+          } else {
+            dirtyOmit.add('battle');
+          }
+          if (rawTheme !== undefined) {
+            dirtyOverrides['floorTheme'] = markSimOwnedPlainRef<FloorThemeRuntimeState>({
+              ruleId: 'bell_echo',
+              turn: rawThemeTurn,
+            });
+          } else {
+            dirtyOmit.add('floorTheme');
+          }
+          if (rawPbr === null) {
+            dirtyOverrides['pendingBattleReward'] = null;
+          } else {
+            dirtyOmit.add('pendingBattleReward');
+          }
+          if (rawPso === null) {
+            dirtyOverrides['pendingShrineOffer'] = null;
+          } else {
+            dirtyOmit.add('pendingShrineOffer');
+          }
+          const cloned = cloneRunStateWithOverridesOrNull(
+            state,
+            dirtyOverrides,
+            undefined,
+            dirtyOmit,
+          );
+          if (cloned === null) {
+            return null;
+          }
+          reverifyClonedVolatileRefs(cloned);
+          return cloned;
+        }
       }
-      // Snapshot the verified intact shell BEFORE reading rawTheme so even a mutated
-      // nested trap inside rawTheme cannot retroactively poison shallow's fields/descriptors.
-      const shallow = { ...state };
+    } else {
+      // Themed F1-F4 (or mutated floorTheme) on an intact sim-owned shell:
+      // 1. Pre-snapshot top-level own data props BEFORE running rawTheme so rawTheme traps cannot
+      //    replace shallow's fields/descriptors.
+      // 2. Step 0 (floorTheme) runs FIRST; Step 1 (party) and Step 2 (relics) validate AFTER.
+      const rawDungeon = state.dungeon;
+      const shallow: Record<string, unknown> = { ...state };
       const safeTheme = isAlivePlainFloorThemeObject(rawTheme)
         ? snapshotFloorThemeValueOnce(rawTheme, () => rawDungeon)
         : null;
       if (safeTheme === null) {
-        delete (shallow as unknown as Record<string, unknown>)['floorTheme'];
+        delete shallow['floorTheme'];
       } else {
-        (shallow as unknown as Record<string, unknown>)['floorTheme'] = safeTheme;
+        shallow['floorTheme'] = safeTheme;
       }
-      return shallow;
+      const shallowParty = shallow['party'];
+      const sanitizedParty = sanitizePartySnapshotAfterSideEffects(shallowParty);
+      if (sanitizedParty !== shallowParty) {
+        shallow['party'] = sanitizedParty;
+      }
+      const shallowRelics = shallow['relics'];
+      const safeRelics = compactRelicList(
+        shallowRelics as readonly RelicInstance[] | null | undefined,
+      );
+      if (safeRelics !== shallowRelics) {
+        shallow['relics'] = safeRelics;
+        const recheckedParty = sanitizePartySnapshotAfterSideEffects(shallow['party']);
+        if (recheckedParty !== shallow['party']) {
+          shallow['party'] = recheckedParty;
+        }
+      }
+      return shallow as unknown as RunState;
     }
   }
 
@@ -10000,35 +10176,7 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
   }
 
   // 4. Post-clone liveness re-verification (guards against sibling getters revoking Proxies mid-clone)
-  const clonedRec = cloned as unknown as Record<string, unknown>;
-  if (
-    clonedRec['battle'] != null &&
-    typeof clonedRec['battle'] === 'object' &&
-    !isAliveNonThrowingObject(clonedRec['battle'])
-  ) {
-    defineClonedOwnDataProp(clonedRec, 'battle', null);
-  }
-  if (
-    clonedRec['pendingBattleReward'] != null &&
-    typeof clonedRec['pendingBattleReward'] === 'object' &&
-    !isAliveNonArrayPlainObject(clonedRec['pendingBattleReward'])
-  ) {
-    delete clonedRec['pendingBattleReward'];
-  }
-  if (
-    clonedRec['pendingShrineOffer'] != null &&
-    typeof clonedRec['pendingShrineOffer'] === 'object' &&
-    !isAliveNonArrayPlainObject(clonedRec['pendingShrineOffer'])
-  ) {
-    delete clonedRec['pendingShrineOffer'];
-  }
-  if (
-    clonedRec['floorTheme'] != null &&
-    typeof clonedRec['floorTheme'] === 'object' &&
-    !isAlivePlainFloorThemeObject(clonedRec['floorTheme'])
-  ) {
-    delete clonedRec['floorTheme'];
-  }
+  reverifyClonedVolatileRefs(cloned);
 
   return cloned;
 }
