@@ -108,7 +108,10 @@ import { PALETTE } from '../src/render/palette';
 import { disposeTileCaches } from '../src/render/tiles';
 import { BattleVfxDirector, releaseVfxContextCaches } from '../src/render/vfx';
 import { ExploreScene } from '../src/scenes/ExploreScene';
-import type { BattleEventView } from '../src/ui/viewModel';
+import type { BattleEventView, UiViewModel } from '../src/ui/viewModel';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { createRun, type RunState } from '../src/sim/index';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 
 // =============================================================================
 // Recording Canvas2D Mock (dynamic measureText width + rect capture)
@@ -532,6 +535,22 @@ interface ExploreSceneStateAccess {
   handleSceneShutdown(): void;
   handleSceneDestroy(): void;
   teardownResources(disposeAudio: boolean): void;
+  readSnapshot(): UiViewModel;
+  refreshViewModel(): void;
+  refreshAudioViewModel(): void;
+  syncEliteTrialOverlay(): void;
+  suppressSyncEliteTrialForceDirty?: boolean;
+  battleEntrance?: { getSnapshot(): { active: boolean; renderScene: string; hudAlpha: number } };
+  renderExploreStage(ctx: CanvasRenderingContext2D, vm: UiViewModel, w: number, h: number): void;
+  bakeBattleBackdropCanvas(w: number, h: number): boolean;
+  renderSettlementStage(ctx: CanvasRenderingContext2D, vm: UiViewModel, w: number, h: number): void;
+  triggerFeedbackForStep(state: RunState, vm: UiViewModel, prevBattle: UiViewModel['battle']): void;
+  vfx?: BattleVfxDirector;
+  battleOutroView?: UiViewModel['battle'];
+  clearFeedbackScratch?: () => void;
+  syncAndDetectRelicSynergyUpgrade?: () => number | null;
+  settlementBackdropCanvas?: unknown;
+  battleBackdropCanvas?: unknown;
 }
 
 interface VfxInternalAccess {
@@ -909,5 +928,152 @@ describe('[R151-5] ExploreScene.teardownResources releases run/meta/VM state gra
     const vfxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/render/vfx.ts'), 'utf8');
     const shadowBlurToken = `shadow${'Blur'}`;
     expect(vfxSrc).not.toContain(shadowBlurToken);
+  });
+
+  it('2e. [R153 R2 P2-1] protects bare Object.create(ExploreScene.prototype) stubs with undefined fields across all 8 newly guarded methods', () => {
+    installEnv('');
+    const baseRun = createRun(15321, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+    });
+    const baseVm = projectRunStateToViewModel(baseRun, { content: CONTENT_PACK });
+    const ctx = createDynamicWidthCanvasMock(48).ctx;
+
+    // 1. readSnapshot throws controlled Error('UiViewModelSource is unavailable'), NOT raw TypeError
+    const readStub = Object.create(ExploreScene.prototype) as unknown as ExploreSceneStateAccess;
+    expect(() => readStub.readSnapshot()).toThrow('UiViewModelSource is unavailable');
+
+    // 2. refreshViewModel & refreshAudioViewModel return cleanly with undefined vmSource/runState
+    const refreshStub = Object.create(ExploreScene.prototype) as unknown as ExploreSceneStateAccess;
+    expect(() => refreshStub.refreshViewModel()).not.toThrow();
+    expect(refreshStub.currentVm).toBeNull();
+    const audioRefreshStub = Object.create(
+      ExploreScene.prototype,
+    ) as unknown as ExploreSceneStateAccess;
+    expect(() => audioRefreshStub.refreshAudioViewModel()).not.toThrow();
+
+    // 3. renderExploreStage returns cleanly when stageDungeonView is undefined
+    const exploreStub = Object.create(ExploreScene.prototype) as unknown as ExploreSceneStateAccess;
+    expect(() =>
+      exploreStub.renderExploreStage(ctx, baseVm, VIEWPORT.width, VIEWPORT.height),
+    ).not.toThrow();
+
+    // 4. syncEliteTrialOverlay (suppressSyncEliteTrialForceDirty = true) returns cleanly on bare stub
+    const eliteStub = Object.create(ExploreScene.prototype) as unknown as ExploreSceneStateAccess;
+    eliteStub.suppressSyncEliteTrialForceDirty = true;
+    expect(() => eliteStub.syncEliteTrialOverlay()).not.toThrow();
+
+    // Also test with battleEntrance present while currentVm & battleEntranceExploreVm are undefined
+    const eliteWithEntranceStub = Object.create(
+      ExploreScene.prototype,
+    ) as unknown as ExploreSceneStateAccess;
+    eliteWithEntranceStub.suppressSyncEliteTrialForceDirty = true;
+    eliteWithEntranceStub.battleEntrance = {
+      getSnapshot: () => ({ active: false, renderScene: 'battle', hudAlpha: 1 }),
+    };
+    expect(() => eliteWithEntranceStub.syncEliteTrialOverlay()).not.toThrow();
+
+    // 5. bakeBattleBackdropCanvas returns false cleanly (and latches no blank canvas) when stageDungeonView is undefined
+    const backdropStub = Object.create(ExploreScene.prototype) as unknown as ExploreSceneStateAccess;
+    backdropStub.currentVm = baseVm;
+    expect(backdropStub.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(false);
+    expect(backdropStub.battleBackdropCanvas ?? null).toBeNull();
+
+    // 6. renderSettlementStage does not throw and latches no blank backdrop canvas when stageDungeonView is undefined
+    const settlementVm: UiViewModel = {
+      ...baseVm,
+      phase: 'victory',
+      settlement: {
+        outcome: 'victory',
+        floorReached: 5,
+        maxFloors: 5,
+        stepsTaken: 42,
+        battlesWon: 6,
+        pactsAttempted: 2,
+        pactsSucceeded: 1,
+        damageDealt: 320,
+        damageTaken: 90,
+        creaturesLost: 0,
+        encountersAvoided: 1,
+        deathCauseName: null,
+        deathFloor: null,
+        newlyPactedSpecies: [],
+        relicCount: 1,
+        codexPactedCount: 3,
+        codexTotalCount: 24,
+        codexBonusPct: 12,
+        headline: '通关',
+        subheadline: '测试',
+      } as unknown as UiViewModel['settlement'],
+    };
+    const settlementStub = Object.create(
+      ExploreScene.prototype,
+    ) as unknown as ExploreSceneStateAccess;
+    expect(() =>
+      settlementStub.renderSettlementStage(ctx, settlementVm, VIEWPORT.width, VIEWPORT.height),
+    ).not.toThrow();
+    expect(settlementStub.settlementBackdropCanvas ?? null).toBeNull();
+
+    // 7. triggerFeedbackForStep('floor_descended') survives undefined stageDungeonView cleanly
+    const feedbackStub = Object.create(
+      ExploreScene.prototype,
+    ) as unknown as ExploreSceneStateAccess;
+    const vfx = new BattleVfxDirector();
+    const levelUpSpy = vi.spyOn(vfx, 'triggerLevelUp');
+    feedbackStub.vfx = vfx;
+    feedbackStub.battleOutroView = null;
+    feedbackStub.clearFeedbackScratch = () => {};
+    feedbackStub.syncAndDetectRelicSynergyUpgrade = () => null;
+    const descendedState: RunState = {
+      ...baseRun,
+      floor: 2,
+      lastEvents: [{ type: 'floor_descended', floor: 2, isBossFloor: false }],
+    };
+    expect(() => feedbackStub.triggerFeedbackForStep(descendedState, baseVm, null)).not.toThrow();
+    expect(levelUpSpy).toHaveBeenCalledTimes(1);
+    expect(levelUpSpy).toHaveBeenCalledWith(
+      expect.any(Number),
+      { x: VIEWPORT.width * 0.5, y: VIEWPORT.height * 0.5 },
+      undefined,
+      0,
+    );
+  });
+
+  it('2f. [R153 R2 P2-1] live-mode dispose() -> create() cleanly rehydrates non-null runState, metaProgress, vmSource, currentVm, and stageDungeonView', () => {
+    const env = installEnv('');
+    mockControl.nextStageCtx = createDynamicWidthCanvasMock(48).ctx;
+
+    const scene = new ExploreScene({ uiContainer: env.host as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneStateAccess;
+    scene.create();
+
+    expect(access.runState).not.toBeNull();
+    expect(access.metaProgress).not.toBeNull();
+    expect(access.vmSource).not.toBeNull();
+    expect(access.currentVm).not.toBeNull();
+    expect(access.stageDungeonView).not.toBeNull();
+
+    // Permanent teardown releases all 5 refs
+    scene.dispose();
+    expect(access.runState).toBeNull();
+    expect(access.metaProgress).toBeNull();
+    expect(access.vmSource).toBeNull();
+    expect(access.currentVm).toBeNull();
+    expect(access.stageDungeonView).toBeNull();
+
+    // Re-creating a disposed live scene rehydrates full live state & snapshot cleanly
+    expect(() => scene.create()).not.toThrow();
+    expect(access.runState).not.toBeNull();
+    expect(access.metaProgress).not.toBeNull();
+    expect(access.vmSource).not.toBeNull();
+    expect(access.currentVm).not.toBeNull();
+    expect(access.stageDungeonView).not.toBeNull();
+    expect(() => access.readSnapshot()).not.toThrow();
+
+    scene.dispose();
+    expect(access.runState).toBeNull();
+    expect(access.vmSource).toBeNull();
+    expect(access.currentVm).toBeNull();
+    expect(access.stageDungeonView).toBeNull();
   });
 });

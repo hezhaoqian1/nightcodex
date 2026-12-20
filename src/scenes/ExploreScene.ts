@@ -5414,7 +5414,7 @@ export class ExploreScene extends Phaser.Scene {
   private createLiveVmSource(): UiViewModelSource {
     return createLiveViewModelSource(
       () => {
-        if (this.runState === null) {
+        if (this.runState == null) {
           throw new Error('Live RunState is unavailable');
         }
         return this.runState;
@@ -5439,26 +5439,26 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private rehydrateStateForRecreate(): void {
-    if (this.isPreview && this.previewScenario !== null) {
+    if (this.isPreview && this.previewScenario != null) {
       this.runState = null;
       this.metaProgress = null;
       this.vmSource = createPreviewViewModelSource(this.previewScenario);
       return;
     }
-    if (this.metaProgress === null && this.persistMeta) {
+    if (this.metaProgress == null && this.persistMeta) {
       const metaRes = loadMetaSave(resolveDefaultStorage());
       if (metaRes.status === 'ok') {
         this.metaProgress = metaRes.data;
       }
     }
-    if (this.runState === null) {
+    if (this.runState == null) {
       if (this.persistRun) {
         const runRes = loadRunSave(resolveDefaultStorage());
         if (runRes.status === 'ok') {
           this.runState = runRes.data.state;
         }
       }
-      if (this.runState === null) {
+      if (this.runState == null) {
         this.runState = createRun(this.bootSeedBase, {
           starterParty: DEFAULT_STARTER_PARTY,
           maxFloors: DEFAULT_MAX_FLOORS,
@@ -5507,7 +5507,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.cleanedUp = false;
     this.sceneCreated = true;
-    if (this.vmSource === null) {
+    if (this.vmSource == null) {
       this.rehydrateStateForRecreate();
     }
     this.seedKnownChasingEncountersFromState(this.runState);
@@ -9114,7 +9114,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private readSnapshot(): UiViewModel {
-    if (this.vmSource === null) {
+    if (this.vmSource == null) {
       throw new Error('UiViewModelSource is unavailable');
     }
     const snapshot = this.vmSource.getSnapshot();
@@ -9937,7 +9937,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private refreshViewModel(): void {
-    if (this.vmSource === null || (!this.isPreview && this.runState === null)) {
+    if (this.vmSource == null || (!this.isPreview && this.runState == null)) {
       this.currentVm = null;
       return;
     }
@@ -10148,7 +10148,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private refreshAudioViewModel(): void {
-    if (this.vmSource === null || (!this.isPreview && this.runState === null)) {
+    if (this.vmSource == null || (!this.isPreview && this.runState == null)) {
       return;
     }
     this.currentVm = this.readSnapshot();
@@ -10523,7 +10523,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       this.eliteTrialModal?.update(effectiveEliteOffer);
     }
-    if (this.synergyHudCompatEl !== null) {
+    if (this.synergyHudCompatEl != null) {
       const synergies = this.currentVm?.relicSynergies;
       const hasActiveSynergy =
         !this.isPreview &&
@@ -10550,13 +10550,16 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (!forceDirty) {
-      const entSnap = this.battleEntrance.getSnapshot();
+      const entSnap = this.battleEntrance?.getSnapshot?.() ?? null;
       const hudVm =
-        entSnap.active && entSnap.renderScene === 'explore' && this.battleEntranceExploreVm !== null
+        entSnap != null &&
+        entSnap.active &&
+        entSnap.renderScene === 'explore' &&
+        this.battleEntranceExploreVm != null
           ? this.battleEntranceExploreVm
           : this.currentVm;
-      const battleHudAlpha = entSnap.active ? entSnap.hudAlpha : 1;
-      if (hudVm !== null) {
+      const battleHudAlpha = entSnap != null && entSnap.active ? entSnap.hudAlpha : 1;
+      if (hudVm != null) {
         this.markSynergyHudBoundsDirtyIfLayoutChanged(hudVm, battleHudAlpha);
       }
     }
@@ -12996,7 +12999,7 @@ export class ExploreScene extends Phaser.Scene {
       input,
       nextState.phase === 'gameover' ? (this.currentVm?.settlement?.deathCauseName ?? null) : null,
     );
-    if (this.currentVm !== null) {
+    if (this.currentVm != null) {
       this.triggerFeedbackForStep(nextState, this.currentVm, prevBattleView);
     }
     this.syncAmbience();
@@ -18275,7 +18278,7 @@ export class ExploreScene extends Phaser.Scene {
               ev.floor;
             let anchorPos: Point2D = { x: VIEWPORT.width * 0.5, y: VIEWPORT.height * 0.5 };
             if (
-              this.stageDungeonView !== null &&
+              this.stageDungeonView != null &&
               this.stageDungeonView.width > 0 &&
               this.stageDungeonView.height > 0
             ) {
@@ -19050,7 +19053,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     const animTime = this.getAnimTimeSec();
     const activeDungeonView = entranceOpts?.dungeonView ?? this.stageDungeonView;
-    if (activeDungeonView === null) {
+    if (activeDungeonView == null) {
       return;
     }
     const visibleSprites =
@@ -21461,7 +21464,7 @@ export class ExploreScene extends Phaser.Scene {
         cache.height = height;
       }
       const cacheCtx = cache.getContext('2d');
-      if (!hasStaticTileOffscreenPrimitives(cacheCtx) || this.stageDungeonView === null) {
+      if (!hasStaticTileOffscreenPrimitives(cacheCtx) || this.stageDungeonView == null) {
         return false;
       }
       drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
@@ -21547,7 +21550,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Fallback for non-DOM, drawImage-less, stale-cache, or throwing-drawImage contexts
-    if (this.stageDungeonView !== null) {
+    if (this.stageDungeonView != null) {
       drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
     }
     ctx.fillStyle = BATTLE_VEIL_FALLBACK;
@@ -21595,7 +21598,7 @@ export class ExploreScene extends Phaser.Scene {
     // Warmup renders directly onto detached warmup ctx (warming tiles.ts caches without touching battleBackdropCanvas/Key).
     if (drawArenaLayer) {
       if (isWarmup) {
-        if (this.stageDungeonView !== null) {
+        if (this.stageDungeonView != null) {
           drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
         }
         let blittedSpotlight = false;
@@ -25013,7 +25016,7 @@ export class ExploreScene extends Phaser.Scene {
           ctx.fillStyle = SETTLEMENT_VEIL_FILL;
           ctx.fillRect(0, 0, width, height);
         } else {
-          if (this.stageDungeonView !== null) {
+          if (this.stageDungeonView != null) {
             drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
           }
           ctx.fillStyle = SETTLEMENT_VEIL_FILL;
@@ -25058,7 +25061,7 @@ export class ExploreScene extends Phaser.Scene {
               cache.width = width;
               cache.height = height;
               const cacheCtx = cache.getContext('2d');
-              if (hasStaticTileOffscreenPrimitives(cacheCtx) && this.stageDungeonView !== null) {
+              if (hasStaticTileOffscreenPrimitives(cacheCtx) && this.stageDungeonView != null) {
                 drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
                 cacheCtx.fillStyle = SETTLEMENT_VEIL_FILL;
                 cacheCtx.fillRect(0, 0, width, height);
@@ -25098,7 +25101,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     if (!blittedBackdrop) {
-      if (this.stageDungeonView !== null) {
+      if (this.stageDungeonView != null) {
         drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
       }
       ctx.fillStyle = SETTLEMENT_VEIL_FILL;
