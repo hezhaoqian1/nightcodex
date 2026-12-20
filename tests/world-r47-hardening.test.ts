@@ -13,6 +13,7 @@ import {
 } from '../src/render/floorThemes';
 import { PALETTE, withAlpha } from '../src/render/palette';
 import {
+  CORRODE_TIDE_ABYSS_FILL,
   disposeTileCaches,
   drawCorridorDepthPass,
   drawCorrodeTideOverlay,
@@ -695,7 +696,7 @@ describe('[R47-4b] Standalone drawCorrodeTideOverlay clears all scratch buffers 
       const floodedPlainRec = createRecordingCtx();
       drawDungeonViewport(floodedPlainRec.ctx, floodedNoShrine, VIEWPORT.width, VIEWPORT.height, 0.5);
 
-      const surgeFillStyle = withAlpha(FLOOR_THEMES[4].palette.accentMid, 0.2);
+      const surgeFillStyle = withAlpha(CORRODE_TIDE_ABYSS_FILL, 0.58);
       const surgeRimStyle = withAlpha(FLOOR_THEMES[4].palette.accentBright, 0.82);
       const surgeRippleStyle = FLOOR_THEMES[4].palette.accentBright;
       const sanctuaryRingStyle = withAlpha(PALETTE.jadeBright, 0.48);
