@@ -49,6 +49,7 @@ import type {
   PatrolLanternNode,
   Point,
   Rarity,
+  RelicDef,
   RunState,
   SanctuaryNode,
   SecretRoomNode,
@@ -470,8 +471,96 @@ export function getEncounterStatusPillLabel(
   return chasing ? `追击 · 距${dist}` : `镇守 · 距${dist}`;
 }
 
-export const SKILL_DEF_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
-  CONTENT_PACK.skills.map((sk) => [sk.id, sk]),
+function deepFreeze<T>(value: T, seen?: WeakSet<object>): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  const obj = value as unknown as object;
+  if (ArrayBuffer.isView(obj) || obj instanceof Map || obj instanceof Set) {
+    return value;
+  }
+  const visited = seen ?? new WeakSet<object>();
+  if (visited.has(obj)) {
+    return value;
+  }
+  visited.add(obj);
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i += 1) {
+      deepFreeze(obj[i], visited);
+    }
+  } else {
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length; i += 1) {
+      deepFreeze((obj as Record<string, unknown>)[keys[i]!], visited);
+    }
+  }
+  if (!Object.isFrozen(obj)) {
+    Object.freeze(obj);
+  }
+  return value;
+}
+
+const rejectReadonlySetMutation = (): never => {
+  throw new TypeError('Cannot mutate readonly Set');
+};
+
+const rejectReadonlyMapMutation = (): never => {
+  throw new TypeError('Cannot mutate readonly Map');
+};
+
+function createImmutableReadonlySet<T>(values: Iterable<T>): ReadonlySet<T> {
+  const backing = new Set<T>();
+  for (const v of values) {
+    backing.add(deepFreeze(v));
+  }
+  const exposed = new Set<T>(backing);
+  Object.defineProperties(exposed, {
+    size: { get: () => backing.size },
+    has: { value: (v: T) => backing.has(v) },
+    values: { value: () => backing.values() },
+    keys: { value: () => backing.keys() },
+    entries: { value: () => backing.entries() },
+    forEach: {
+      value: (cb: (v: T, v2: T, set: Set<T>) => void, thisArg?: unknown) => {
+        backing.forEach((v) => cb.call(thisArg, v, v, exposed));
+      },
+    },
+    [Symbol.iterator]: { value: () => backing.values() },
+    add: { value: rejectReadonlySetMutation },
+    delete: { value: rejectReadonlySetMutation },
+    clear: { value: rejectReadonlySetMutation },
+  });
+  return Object.freeze(exposed);
+}
+
+function createImmutableReadonlyMap<K, V>(entries: Iterable<readonly [K, V]>): ReadonlyMap<K, V> {
+  const backing = new Map<K, V>();
+  for (const [k, v] of entries) {
+    backing.set(deepFreeze(k), deepFreeze(v));
+  }
+  const exposed = new Map<K, V>(backing);
+  Object.defineProperties(exposed, {
+    size: { get: () => backing.size },
+    get: { value: (k: K) => backing.get(k) },
+    has: { value: (k: K) => backing.has(k) },
+    values: { value: () => backing.values() },
+    keys: { value: () => backing.keys() },
+    entries: { value: () => backing.entries() },
+    forEach: {
+      value: (cb: (v: V, k: K, map: Map<K, V>) => void, thisArg?: unknown) => {
+        backing.forEach((v, k) => cb.call(thisArg, v, k, exposed));
+      },
+    },
+    [Symbol.iterator]: { value: () => backing.entries() },
+    set: { value: rejectReadonlyMapMutation },
+    delete: { value: rejectReadonlyMapMutation },
+    clear: { value: rejectReadonlyMapMutation },
+  });
+  return Object.freeze(exposed);
+}
+
+export const SKILL_DEF_BY_ID: ReadonlyMap<string, SkillDef> = createImmutableReadonlyMap(
+  CONTENT_PACK.skills.map((sk) => [sk.id, sk] as const),
 );
 export interface SkillDetonateHighlightMeta {
   readonly isAoe: boolean;
@@ -491,7 +580,7 @@ export interface SkillDetonateHighlightMeta {
     readonly isOffensive: boolean;
   } | null;
 }
-export const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHighlightMeta> = new Map(
+export const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHighlightMeta> = createImmutableReadonlyMap(
   CONTENT_PACK.skills.map((sk) => {
     const effects = Array.isArray(sk.effects) ? sk.effects : [];
     let baseDamageHitsBeforeDetonate = 0;
@@ -555,7 +644,7 @@ export const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDeton
     ] as const;
   }),
 );
-export const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = new Set(
+export const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = createImmutableReadonlySet(
   CONTENT_PACK.skills
     .filter(
       (sk) =>
@@ -696,7 +785,7 @@ export function isActiveBackSnipeSkillCastableNow(
   }
 }
 
-export const ON_TURN_END_SKILL_IDS: ReadonlySet<string> = new Set(
+export const ON_TURN_END_SKILL_IDS: ReadonlySet<string> = createImmutableReadonlySet(
   CONTENT_PACK.skills.filter((sk) => sk.trigger === 'on_turn_end').map((sk) => sk.id),
 );
 export const ON_TURN_END_PRE_DMG_VULN_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => {
@@ -728,9 +817,9 @@ export const ON_TURN_END_PRE_DMG_VULN_COUNT_BY_SKILL_ID: ReadonlyMap<string, num
       map.set(sk.id, preDmgVulnCount);
     }
   }
-  return map;
+  return createImmutableReadonlyMap(map);
 })();
-export const NON_ACTIVE_SKILL_IDS: ReadonlySet<string> = new Set([
+export const NON_ACTIVE_SKILL_IDS: ReadonlySet<string> = createImmutableReadonlySet([
   ...CONTENT_PACK.skills.filter((sk) => sk.trigger !== 'active').map((sk) => sk.id),
   'echo_discharge',
 ]);
@@ -751,9 +840,11 @@ export const PIERCE_HIT_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => 
       map.set(sk.id, pierceHits);
     }
   }
-  return map;
+  return createImmutableReadonlyMap(map);
 })();
-export const RELIC_DEF_BY_ID = new Map(CONTENT_PACK.relics.map((relic) => [relic.id, relic] as const));
+export const RELIC_DEF_BY_ID: ReadonlyMap<string, RelicDef> = createImmutableReadonlyMap(
+  CONTENT_PACK.relics.map((relic) => [relic.id, relic] as const),
+);
 
 export const BATTLE_BACK_SPRITE_SIZE = 84;
 export const ENCOUNTER_FLOOR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
@@ -805,22 +896,23 @@ export const ALTAR_SPENT_PIP_INK = withAlpha(PALETTE.inkDeep, 0.88);
 export const ALTAR_SPENT_PIP_VIS = withAlpha(PALETTE.textMuted, 0.88);
 export const ALTAR_SPENT_PIP_EXP = withAlpha(PALETTE.textMuted, 0.8);
 export const ALTAR_PROMPT_PILL_BG = withAlpha(PALETTE.bgAbyss, 0.94);
-export const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy: number }>> = {
-  up: { dx: 0, dy: -1 },
-  down: { dx: 0, dy: 1 },
-  left: { dx: -1, dy: 0 },
-  right: { dx: 1, dy: 0 },
-};
-export const DASH_CORRODE_RING: number[] = [7, 5];
-export const DASH_SEAL_SLOW: number[] = [4, 4];
-export const DASH_RETICLE_WIDE: number[] = [6, 4];
-export const DASH_STAIRS_LOCKED: number[] = [5, 3];
-export const DASH_SANCTUARY_SPENT: number[] = [4, 3];
-export const DASH_VAULT_OPENED: number[] = [3, 3];
-export const DASH_ALTAR_SPENT: number[] = [4, 3];
-export const DASH_ENCOUNTER_DISENGAGED: number[] = [4, 3];
-export const DASH_WARMUP: number[] = [5, 4];
-export const DASH_EMPTY: number[] = [];
+export const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy: number }>> =
+  deepFreeze({
+    up: { dx: 0, dy: -1 },
+    down: { dx: 0, dy: 1 },
+    left: { dx: -1, dy: 0 },
+    right: { dx: 1, dy: 0 },
+  });
+export const DASH_CORRODE_RING: readonly number[] = deepFreeze([7, 5]);
+export const DASH_SEAL_SLOW: readonly number[] = deepFreeze([4, 4]);
+export const DASH_RETICLE_WIDE: readonly number[] = deepFreeze([6, 4]);
+export const DASH_STAIRS_LOCKED: readonly number[] = deepFreeze([5, 3]);
+export const DASH_SANCTUARY_SPENT: readonly number[] = deepFreeze([4, 3]);
+export const DASH_VAULT_OPENED: readonly number[] = deepFreeze([3, 3]);
+export const DASH_ALTAR_SPENT: readonly number[] = deepFreeze([4, 3]);
+export const DASH_ENCOUNTER_DISENGAGED: readonly number[] = deepFreeze([4, 3]);
+export const DASH_WARMUP: readonly number[] = deepFreeze([5, 4]);
+export const DASH_EMPTY: readonly number[] = deepFreeze([]);
 
 export interface BootSaveNoticeOptions {
   readonly metaMigratedFromVersion?: 1;
@@ -1262,7 +1354,7 @@ const COMBAT_ONLY_WHISPER_EVENTS: ReadonlySet<SimEvent['type']> = new Set([
   'boss_element_shifted',
 ]);
 
-export const PLAYER_REJECTED_ACTION_REASONS: ReadonlySet<string> = new Set([
+export const PLAYER_REJECTED_ACTION_REASONS: ReadonlySet<string> = createImmutableReadonlySet([
   'insufficient_charge',
   'insufficient_stacks',
   'insufficient_hp',
@@ -4410,14 +4502,14 @@ export const DISENGAGED_ENCOUNTER_SPRITE_ALPHA = 0.48;
 
 export function safeSetLineDash(
   ctx: CanvasRenderingContext2D | null | undefined,
-  segments: number[],
+  segments: readonly number[],
 ): void {
   if (ctx == null) {
     return;
   }
   try {
     if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash(segments);
+      ctx.setLineDash(segments as number[]);
     }
   } catch {
     // Degrade cleanly on minimal or throwing canvas mocks so finally blocks always restore ctx.
@@ -4872,10 +4964,14 @@ export function drawBattleDuelingDais(
   }
 }
 
-export const UNSAFE_CODEX_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export const UNSAFE_CODEX_KEYS: ReadonlySet<string> = createImmutableReadonlySet([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
-export const SPECIES_NAME_BY_ID: ReadonlyMap<string, string> = new Map(
-  CONTENT_PACK.species.map((sp) => [sp.id, sp.name]),
+export const SPECIES_NAME_BY_ID: ReadonlyMap<string, string> = createImmutableReadonlyMap(
+  CONTENT_PACK.species.map((sp) => [sp.id, sp.name] as const),
 );
 
 export function buildPreRunSettlementBaseline(
