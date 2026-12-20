@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import {
+  BELL_GALLERY_ARCHITECTURE_PIGMENTS,
   COURTYARD_ARCHITECTURE_PIGMENTS,
   FLOOR_THEMES,
   SEAL_COURT_ARCHITECTURE_PIGMENTS,
@@ -1346,14 +1347,18 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
     const rim3Rgb = hexToRgb(p3.wallRimColor);
     expect(rim3Rgb.r, '3F wallRimColor must be warm parchment-pewter (R > G)').toBeGreaterThan(rim3Rgb.g);
     expect(rim3Rgb.g, '3F wallRimColor must be warm parchment-pewter (G > B)').toBeGreaterThan(rim3Rgb.b);
-    const f3Even = createRecordingCtx();
+    const f3EvenRaised = createRecordingCtx();
+    const f3EvenRecessed = createRecordingCtx();
     const f3Odd = createRecordingCtx();
-    drawThemedFloorSurface(f3Even.ctx, FLOOR_THEMES[3], 2, 2, 0, 0, 48);
+    drawThemedFloorSurface(f3EvenRaised.ctx, FLOOR_THEMES[3], 2, 2, 0, 0, 48);
+    drawThemedFloorSurface(f3EvenRecessed.ctx, FLOOR_THEMES[3], 0, 2, 0, 0, 48);
     drawThemedFloorSurface(f3Odd.ctx, FLOOR_THEMES[3], 2, 3, 0, 0, 48);
-    expect(f3Even.styles.includes(withAlpha(p3.wallTrimStrong, 0.26))).toBe(true);
+    expect(f3EvenRaised.styles.includes(withAlpha(p3.wallTrimStrong, 0.12))).toBe(true);
+    expect(f3EvenRecessed.styles.includes(withAlpha(p3.wallTrimStrong, 0.26))).toBe(true);
+    expect(f3Odd.styles.includes(withAlpha(p3.wallTrimStrong, 0.12))).toBe(false);
     expect(f3Odd.styles.includes(withAlpha(p3.wallTrimStrong, 0.26))).toBe(false);
     // No diagonal X miter segments from tile corners (0,0) -> (inset,inset)
-    expect(f3Even.ops.some((o) => o.geometry === 'moveTo(0.0,0.0)')).toBe(false);
+    expect(f3EvenRaised.ops.some((o) => o.geometry === 'moveTo(0.0,0.0)')).toBe(false);
 
     // 6. 4F aqueduct sparsifies recessed 3-bar iron grates to ~34% with zero orthogonal clumping,
     // balances non-grate broad slate horizontal vs vertical slab joints (~50/50), and tucks dampness on seams
@@ -7429,6 +7434,7 @@ describe('3F 镇碑古庭 (seal_court): room stonework richness, corridor ABAB b
     const inset = size * 0.16;
     const innerS = size - inset * 2;
 
+    const bracketRaisedStyle = withAlpha(p3.wallTrimStrong, 0.12);
     const bracketStyle = withAlpha(p3.wallTrimStrong, 0.26);
     const cartoucheBevelStyle = withAlpha(p3.wallTrimSubtle, 0.32);
     const cartoucheInkStyle = withAlpha(p3.crackInk, 0.54);
@@ -7541,13 +7547,20 @@ describe('3F 镇碑古庭 (seal_court): room stonework richness, corridor ABAB b
         expect(collarFillCount).toBeLessThanOrEqual(1);
         expect(pinFillCount).toBeLessThanOrEqual(1);
 
-        // Even-only antique-bronze corner brackets (wallTrimStrong@0.26).
+        // Even-only antique-bronze corner brackets (wallTrimStrong@0.12 on blockBias===0 raised sandstone, @0.26 on blockBias===1 recessed).
         const parity = (gx + gy) & 1;
-        const bracketSegs = segs.filter((s) => s.style === bracketStyle);
+        const blockBias = (((Math.floor(gx / 2) + Math.floor(gy / 2)) % 2) + 2) % 2;
+        const expectedBracketStyle = blockBias === 0 ? bracketRaisedStyle : bracketStyle;
+        const bracketSegs = segs.filter((s) => s.style === bracketRaisedStyle || s.style === bracketStyle);
         if (parity === 0) {
+          expect(
+            segs.filter((s) => s.style === expectedBracketStyle).length,
+            `3F even room (${gx},${gy}) must draw 4 corner L-brackets (${expectedBracketStyle})`,
+          ).toBe(8);
           expect(bracketSegs.length, `3F even room (${gx},${gy}) must draw 4 corner L-brackets`).toBe(8);
         } else {
-          expect(bracketSegs.length, `3F odd room (${gx},${gy}) must omit wallTrimStrong@0.26 brackets`).toBe(0);
+          expect(bracketSegs.length, `3F odd room (${gx},${gy}) must omit ritual brackets`).toBe(0);
+          expect(rec.styles.includes(bracketRaisedStyle)).toBe(false);
           expect(rec.styles.includes(bracketStyle)).toBe(false);
         }
 
@@ -9191,13 +9204,19 @@ describe('5F 幽鸣钟廊 (bell_gallery): 3-tier vertex continuity, acoustic sto
         expect(baseFillCount, `5F room (${gx},${gy}) must emit exactly 1 full-tile floorBase fillRect`).toBe(1);
         expect(washFillCount, `5F room (${gx},${gy}) must emit at most 1 full-tile floorWash fillRect`).toBeLessThanOrEqual(1);
 
-        // Every path fill() must be either a verified patina ellipse OR a verified center lozenge polygon!
+        // Every path fill() must be either a verified patina ellipse, center lozenge polygon, or 2x2 bell-sanctum bay polygon!
         const patinaEllipses = ellipses.filter((e) => e.style === patinaDarkStyle || e.style === patinaSheenStyle);
         const studPolys = polys.filter((pl) => pl.style === studCollarStyle || pl.style === studCoreStyle);
+        const bayPolys = polys.filter(
+          (pl) =>
+            pl.style === BELL_GALLERY_ARCHITECTURE_PIGMENTS.sanctumSlate ||
+            pl.style === p5.abyssBg ||
+            pl.style === BELL_GALLERY_ARCHITECTURE_PIGMENTS.bellGoldInlay,
+        );
         expect(
           rec.counts.fill,
-          `5F room (${gx},${gy}) every path fill() must be accounted for as patina ellipse or center lozenge polygon`,
-        ).toBe(patinaEllipses.length + studPolys.length);
+          `5F room (${gx},${gy}) every path fill() must be accounted for as patina ellipse, center lozenge polygon, or 2x2 bay polygon`,
+        ).toBe(patinaEllipses.length + studPolys.length + bayPolys.length);
 
         // 3a. Outer-margin hairline stone fracture (wallTrimSubtle@0.20 lip BEFORE crackInk@0.54 crease,
         //     with catchlight lip strictly anchored inside [halfMortar..size-halfMortar] on all 4 edges).
@@ -10871,6 +10890,7 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
             const allowed5fV1Styles = new Set<string>([
               withAlpha(p.wallShadowInk, 0.42),
               withAlpha(p.accentDark, 0.36),
+              BELL_GALLERY_ARCHITECTURE_PIGMENTS.belfryGoldCrest,
               withAlpha(p.wallTrimStrong, 0.68),
               withAlpha(p.accentMid, 0.44),
               shadowStyle,
