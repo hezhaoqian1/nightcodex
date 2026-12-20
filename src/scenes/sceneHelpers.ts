@@ -624,7 +624,7 @@ interface ResolvedWeaknessSkill {
 }
 
 const ACTIVE_SKILL_KEY_HINTS = ['J', 'K', 'L'] as const;
-const MAX_COACH_RELICS_SCAN = 64;
+const MAX_COACH_RELICS_SCAN = 512;
 const MAX_COACH_SKILL_IDS_SCAN = 64;
 const MAX_COACH_SUPPORT_VALUE = 1_000_000;
 const MAX_COACH_WEAKNESS_STACKS = 5;

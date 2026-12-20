@@ -1126,6 +1126,7 @@ const EXECUTABLE_STRUCTURED_TRIGGERS: ReadonlySet<string> = new Set([
 ]);
 
 const MAX_SWITCH_PASSIVE_SCAN_LEN = 64;
+const MAX_RUN_RELICS_SCAN_VIEW = 512;
 
 function readBoundedArrayScanLen(
   raw: unknown,
@@ -1979,7 +1980,7 @@ function computeSelfHpCostDeltaBp(
   index: ContentIndex,
   relicSynergyMode?: boolean,
 ): number {
-  const relicsLen = readBoundedArrayScanLen(relics, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const relicsLen = readBoundedArrayScanLen(relics, MAX_RUN_RELICS_SCAN_VIEW);
   if (relicsLen === 0) {
     return 0;
   }
@@ -2021,7 +2022,7 @@ function computeFleeHostilityDeltaView(
   index: ContentIndex,
 ): number {
   const baseDelta = 10;
-  const relicsLen = readBoundedArrayScanLen(relics, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const relicsLen = readBoundedArrayScanLen(relics, MAX_RUN_RELICS_SCAN_VIEW);
   if (relicsLen === 0) {
     return baseDelta;
   }
@@ -2918,7 +2919,7 @@ function resolvePreviewAttackerMods(
     return false;
   };
 
-  const relicsScanLen = readBoundedArrayScanLen(relics, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const relicsScanLen = readBoundedArrayScanLen(relics, MAX_RUN_RELICS_SCAN_VIEW);
   if (relicsScanLen > 0) {
     const relicsArr = relics as readonly unknown[];
     for (let rIdx = 0; rIdx < relicsScanLen; rIdx += 1) {
@@ -8340,7 +8341,7 @@ function computePlayerDefenseBpView(
   if (canUseCache && turnCache.playerDefenseBp !== undefined) {
     return turnCache.playerDefenseBp;
   }
-  const relicsLen = readBoundedArrayScanLen(relics, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const relicsLen = readBoundedArrayScanLen(relics, MAX_RUN_RELICS_SCAN_VIEW);
   if (relicsLen === 0) {
     if (canUseCache) turnCache.playerDefenseBp = BP_UNIT_VIEW;
     return BP_UNIT_VIEW;
@@ -17384,7 +17385,7 @@ function formatBenchOnTurnEndPassiveSummary(
                 if (!modInputsSnapped) {
                   modInputsSnapped = true;
                   const rawRelics = readPropSafe(state, 'relics');
-                  const relicsLen = readBoundedArrayScanLen(rawRelics, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+                  const relicsLen = readBoundedArrayScanLen(rawRelics, MAX_RUN_RELICS_SCAN_VIEW);
                   if (relicsLen > 0) {
                     const relicsArr = rawRelics as readonly unknown[];
                     const boundedRelics: RelicInstance[] = [];
@@ -20097,7 +20098,7 @@ function projectDungeon(
 
 function projectRelics(state: RunState, index: ContentIndex): readonly RelicView[] {
   const rawRelics = readPropSafe(state, 'relics');
-  const relicsLen = readBoundedArrayScanLen(rawRelics, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const relicsLen = readBoundedArrayScanLen(rawRelics, MAX_RUN_RELICS_SCAN_VIEW);
   if (relicsLen === 0) {
     return [];
   }
@@ -20302,7 +20303,7 @@ function evaluateRelicSynergiesWithDefs(relics: readonly RelicInstance[], defsBy
   };
 
   const seenRelicIds = new Set<string>();
-  const relicsLen = readBoundedArrayScanLen(relics, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const relicsLen = readBoundedArrayScanLen(relics, MAX_RUN_RELICS_SCAN_VIEW);
   const relicsArr = relics as readonly unknown[];
   for (let i = 0; i < relicsLen; i += 1) {
     const relic = readOwnArrayElemSafe(relicsArr, i);
@@ -27738,7 +27739,7 @@ function computeRelicOnlyPactBonusBpSumView(
   relicSynergyMode?: boolean,
 ): number {
   let bonusBp = 0;
-  const relicsLen = readBoundedArrayScanLen(relics, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const relicsLen = readBoundedArrayScanLen(relics, MAX_RUN_RELICS_SCAN_VIEW);
   const safeRelicsArr = (relicsLen > 0 ? relics : EMPTY_RELIC_INSTANCE_ARRAY_VIEW) as readonly unknown[];
   for (let rIdx = 0; rIdx < relicsLen; rIdx += 1) {
     const relic = readOwnArrayElemSafe(safeRelicsArr, rIdx);
@@ -27904,7 +27905,7 @@ function collectRelicAndAffixPactBonusDetailsView(
 ): readonly string[] {
   const details: string[] = [];
   const rawRelics = readPropSafe(state, 'relics');
-  const safeRelicsLen = readBoundedArrayScanLen(rawRelics, MAX_ENEMY_ON_HIT_PARTY_SCAN);
+  const safeRelicsLen = readBoundedArrayScanLen(rawRelics, MAX_RUN_RELICS_SCAN_VIEW);
   const safeRelicsArr = (safeRelicsLen > 0 ? rawRelics : EMPTY_RELIC_INSTANCE_ARRAY_VIEW) as readonly unknown[];
   for (let i = 0; i < safeRelicsLen; i += 1) {
     const relic = readOwnArrayElemSafe(safeRelicsArr, i);
@@ -35068,11 +35069,17 @@ function projectSettlement(
 
   const floorReached = safeNonNegInt(rawStats !== null ? rawStats.maxFloorReached : 1, 1);
   let relicsCollected = 0;
-  if (isSafeArray(state.relics)) {
-    for (let i = 0; i < state.relics.length; i += 1) {
-      const relic = state.relics[i];
-      if (isRecord(relic) && typeof relic.id === 'string' && relic.id.trim().length > 0) {
-        relicsCollected += 1;
+  const rawSettlementRelics = readPropSafe(state, 'relics');
+  const settlementRelicsLen = readBoundedArrayScanLen(rawSettlementRelics, MAX_RUN_RELICS_SCAN_VIEW);
+  if (settlementRelicsLen > 0) {
+    const settlementRelicsArr = rawSettlementRelics as readonly unknown[];
+    for (let i = 0; i < settlementRelicsLen; i += 1) {
+      const relic = readOwnArrayElemSafe(settlementRelicsArr, i);
+      if (isNonArrayObjectSafe(relic)) {
+        const rid = readPropSafe(relic, 'id');
+        if (typeof rid === 'string' && rid.trim().length > 0) {
+          relicsCollected += 1;
+        }
       }
     }
   }

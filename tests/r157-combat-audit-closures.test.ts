@@ -627,4 +627,42 @@ describe('R157 Combat Audit Closures ([R157-2], [R157-6c], liveAdapter Obs1/Obs2
     expect(vmGameover.phase).toBe('gameover');
     expect(vmGameover.settlement).not.toBeNull();
   });
+
+  it('[Batch12W-Relics512] projectRelics & relic preview scans support all 120+ relics up to 512 while bounding 5M sparse arrays', () => {
+    const base = createRun(202609, {
+      starterParty: [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'seal_stele' },
+        { speciesId: 'ember_candle' },
+      ],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const allRelics = CONTENT_PACK.relics.map((def) => ({
+      id: def.id,
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    }));
+    const fullRelicState: RunState = {
+      ...base,
+      relics: allRelics,
+    };
+    const vmAll = projectRunStateToViewModel(fullRelicState, { content: CONTENT_PACK });
+    expect(vmAll.relics).toHaveLength(CONTENT_PACK.relics.length);
+    expect(vmAll.relics.length).toBeGreaterThanOrEqual(120);
+
+    // 5_000_000 sparse relics array stays bounded at 512 (< 20ms) and still reads index 130
+    const sparseRelics = new Array(5_000_000);
+    sparseRelics[130] = allRelics[0]!;
+    const t0 = performance.now();
+    const vmSparse = projectRunStateToViewModel(
+      { ...base, relics: sparseRelics as RunState['relics'] },
+      { content: CONTENT_PACK },
+    );
+    expect(performance.now() - t0).toBeLessThan(20);
+    expect(vmSparse.relics).toHaveLength(1);
+    expect(vmSparse.relics[0]!.id).toBe(allRelics[0]!.id);
+  });
 });
