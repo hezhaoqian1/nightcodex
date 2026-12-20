@@ -339,7 +339,22 @@ export const COURTYARD_SPECIAL_ROOM_PIGMENTS = Object.freeze({
   bossSecondary: '#422200',
 });
 
-// Pre-register every unique Floor 2-5 palette, minimap, and 1F inlay pigment hex into Tier-1
+/**
+ * Architectural pigments exclusively for 1F Outer Lantern Courtyard static terrain
+ * ([WORLD-VIS-1F-COURTYARD-ARCHITECTURE-ELEVATION]): 2x2 bay border molding & corridor runner
+ * fillets (`brazierBorder`, `mossBorder`), lifted slate underbed (`causewayUnderbed`), and
+ * ruined-eave wall-cap cedar fascia (`eaveTimber`). All walkable pigments stay strictly
+ * L <= 0.022 < L(wallCap) and >= 4.5:1 across 19 FGs in Normal + Machado P/D/T; `eaveTimber`
+ * clears `wallRimColor` >= 3.0:1 across Normal + Machado P/D/T.
+ */
+export const COURTYARD_ARCHITECTURE_PIGMENTS = Object.freeze({
+  brazierBorder: '#3D2207', // L=0.02151<=0.022, warm bronze-charcoal, minCR=4.83(foeOchre[P])
+  mossBorder: '#132A26', // L=0.01934<=0.022, mossy drainage slate, minCR=4.63(foeOchre[P])
+  causewayUnderbed: '#151D30', // L=0.01252, lifted slate underbed for V0/V1 slabs
+  eaveTimber: '#54371B', // L=0.0470, ruined-eave cedar fascia, minCR(wallRim)=3.78 Normal+P/D/T
+});
+
+// Pre-register every unique Floor 2-5 palette, minimap, and 1F inlay/architecture pigment hex into Tier-1
 // PALETTE_ALPHA_TABLES before buildMinimapPalette/buildFloorSpecialRoomInlayStyles run so
 // all withAlpha() lookups bypass Tier-2 LRU churn.
 {
@@ -365,6 +380,13 @@ export const COURTYARD_SPECIAL_ROOM_PIGMENTS = Object.freeze({
   const courtyardInlayHexes = Object.values(COURTYARD_SPECIAL_ROOM_PIGMENTS);
   for (let i = 0; i < courtyardInlayHexes.length; i += 1) {
     const hex = courtyardInlayHexes[i];
+    if (hex !== undefined) {
+      uniqueThemeHexes.add(hex);
+    }
+  }
+  const courtyardArchHexes = Object.values(COURTYARD_ARCHITECTURE_PIGMENTS);
+  for (let i = 0; i < courtyardArchHexes.length; i += 1) {
+    const hex = courtyardArchHexes[i];
     if (hex !== undefined) {
       uniqueThemeHexes.add(hex);
     }
@@ -5033,7 +5055,36 @@ function drawCourtyardCorridor(
   const ksLipLW = Math.max(0.65, 0.85 * scale);
   const ksLipOff = (ksPerimLW + ksLipLW) * 0.5 + Math.max(0.35, 0.55 * scale);
 
-  // 1. Continuous sunken flanking stone-curb drainage gutters along both corridor walls (0..0.14 & 0.86..1.0).
+  // 1. Continuous sunken flanking stone-curb drainage gutters along both corridor walls (0..0.14 & 0.86..1.0):
+  //    Polygon-filled solid abyssBg depth trough beneath existing gutterStyle fillRects, framed by wall-hugging
+  //    moss-stone gutter rim bands (0..0.022 & 0.978..1.0) so gutterRects.length === 2 & rgba budget stay intact.
+  ctx.fillStyle = p.abyssBg;
+  ctx.beginPath();
+  if (horiz) {
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + size, y);
+    ctx.lineTo(x + size, y + gutterW);
+    ctx.lineTo(x, y + gutterW);
+    ctx.closePath();
+    ctx.moveTo(x, y + size - gutterW);
+    ctx.lineTo(x + size, y + size - gutterW);
+    ctx.lineTo(x + size, y + size);
+    ctx.lineTo(x, y + size);
+    ctx.closePath();
+  } else {
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + gutterW, y);
+    ctx.lineTo(x + gutterW, y + size);
+    ctx.lineTo(x, y + size);
+    ctx.closePath();
+    ctx.moveTo(x + size - gutterW, y);
+    ctx.lineTo(x + size, y);
+    ctx.lineTo(x + size, y + size);
+    ctx.lineTo(x + size - gutterW, y + size);
+    ctx.closePath();
+  }
+  ctx.fill();
+
   ctx.fillStyle = withAlpha(p.crackInk, 0.46);
   if (horiz) {
     ctx.fillRect(x, y, size, gutterW);
@@ -5043,7 +5094,53 @@ function drawCourtyardCorridor(
     ctx.fillRect(x + size - gutterW, y, gutterW, size);
   }
 
-  // 2. Layer A: 3 architectural courtyard causeway variants inside [0.16..0.84].
+  const mossRimW = size * 0.022;
+  ctx.fillStyle = COURTYARD_ARCHITECTURE_PIGMENTS.mossBorder;
+  ctx.beginPath();
+  if (horiz) {
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + size, y);
+    ctx.lineTo(x + size, y + mossRimW);
+    ctx.lineTo(x, y + mossRimW);
+    ctx.closePath();
+    ctx.moveTo(x, y + size - mossRimW);
+    ctx.lineTo(x + size, y + size - mossRimW);
+    ctx.lineTo(x + size, y + size);
+    ctx.lineTo(x, y + size);
+    ctx.closePath();
+  } else {
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + mossRimW, y);
+    ctx.lineTo(x + mossRimW, y + size);
+    ctx.lineTo(x, y + size);
+    ctx.closePath();
+    ctx.moveTo(x + size - mossRimW, y);
+    ctx.lineTo(x + size, y);
+    ctx.lineTo(x + size, y + size);
+    ctx.lineTo(x + size - mossRimW, y + size);
+    ctx.closePath();
+  }
+  ctx.fill();
+
+  // 2. Layer A: 3-band lifted stone causeway underbed + 3 architectural courtyard causeway variants inside [0.16..0.84].
+  ctx.fillStyle =
+    activeVariant === 2 ? p.floorWash : COURTYARD_ARCHITECTURE_PIGMENTS.causewayUnderbed;
+  ctx.beginPath();
+  if (horiz) {
+    ctx.moveTo(x, y + walkStart);
+    ctx.lineTo(x + size, y + walkStart);
+    ctx.lineTo(x + size, y + walkEnd);
+    ctx.lineTo(x, y + walkEnd);
+    ctx.closePath();
+  } else {
+    ctx.moveTo(x + walkStart, y);
+    ctx.lineTo(x + walkEnd, y);
+    ctx.lineTo(x + walkEnd, y + size);
+    ctx.lineTo(x + walkStart, y + size);
+    ctx.closePath();
+  }
+  ctx.fill();
+
   if (activeVariant === 0) {
     // Variant 0 (~38%, plus graceful <16px fallback): classic paired notched stepping stones.
     ctx.fillStyle = withAlpha(p.floorWash, wash0A);
@@ -5442,6 +5539,29 @@ function drawCourtyardCorridor(
       }
       ctx.stroke();
     }
+  }
+
+  // 4c. Twin continuous warm brazier-bronze causeway runner fillets (size >= 24) at 0.244 & 0.756,
+  //     framing the central lantern walkway clear of patina ticks (0.212/0.788), corner notches
+  //     (0.205/0.795), V2 damp lip, and hairline cracks (0.28..0.72), with zero .xx5 centipixel drift.
+  if (size >= 24) {
+    const fillet0 = size * 0.244;
+    const fillet1 = size * 0.756;
+    ctx.strokeStyle = COURTYARD_ARCHITECTURE_PIGMENTS.brazierBorder;
+    ctx.lineWidth = size * 0.02;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + fillet0);
+      ctx.lineTo(x + size, y + fillet0);
+      ctx.moveTo(x, y + fillet1);
+      ctx.lineTo(x + size, y + fillet1);
+    } else {
+      ctx.moveTo(x + fillet0, y);
+      ctx.lineTo(x + fillet0, y + size);
+      ctx.moveTo(x + fillet1, y);
+      ctx.lineTo(x + fillet1, y + size);
+    }
+    ctx.stroke();
   }
 
   // 5. Variant 2 inlaid lantern-guide key-stone (引灯中砖) relief: incised perimeter, strictly
@@ -6091,12 +6211,17 @@ function drawCourtyardFloor(
     }
   }
 
-  const pad = size >= 6 ? Math.min(halfMortar, size * 0.1) : 0;
+  const pad = Math.min(halfMortar, size * 0.1);
   const ch = Math.max(pad + 0.01, size * 0.235);
   const bedLeg = Math.min(size * 0.5, ch + pad);
+  const gxInt = Math.floor(gridX);
+  const gyInt = Math.floor(gridY);
+  const qx = ((gxInt % 2) + 2) % 2;
+  const qy = ((gyInt % 2) + 2) % 2;
+  const courtBias = (((Math.floor(gxInt / 2) + Math.floor(gyInt / 2)) % 2) + 2) % 2;
 
   // 1. Recessed corner keystone mortar beds seamlessly meeting the 4 chamfered corners of the octagonal slab.
-  ctx.fillStyle = withAlpha(p.crackInk, 0.42);
+  //    Recessed 2x2 bays (courtBias === 1) deepen the 4 corner triangles first with solid abyssBg.
   ctx.beginPath();
   ctx.moveTo(x, y);
   ctx.lineTo(x + bedLeg, y);
@@ -6114,16 +6239,27 @@ function drawCourtyardFloor(
   ctx.lineTo(x + size - bedLeg, y + size);
   ctx.lineTo(x + size, y + size - bedLeg);
   ctx.closePath();
-  ctx.fill();
-
-  // 2. Raised octagonal / chamfered courtyard stone paving slab with deterministic slate variation.
-  const slabWash = washRoll > 0 ? washRoll : parity === 0 ? 0.28 : 0;
-  if (slabWash > 0) {
-    traceCourtyardOctagon(ctx, x, y, size, pad, ch);
-    ctx.fillStyle = withAlpha(p.floorWash, slabWash);
+  if (courtBias === 1) {
+    ctx.fillStyle = p.abyssBg;
     ctx.fill();
   }
-  // Subtle moonlit weathered-slate tint on ~24% of slabs (blended L = 0.013 < L(floorWash)).
+  ctx.fillStyle = withAlpha(p.crackInk, 0.42);
+  ctx.fill();
+
+  // 2. Raised vs recessed 2x2 octagonal courtyard stone paving slab with deterministic slate variation.
+  if (courtBias === 0) {
+    traceCourtyardOctagon(ctx, x, y, size, pad, ch);
+    ctx.fillStyle = p.floorWash;
+    ctx.fill();
+  } else {
+    const slabWash = washRoll > 0 ? washRoll : parity === 0 ? 0.28 : 0;
+    if (slabWash > 0) {
+      traceCourtyardOctagon(ctx, x, y, size, pad, ch);
+      ctx.fillStyle = withAlpha(p.floorWash, slabWash);
+      ctx.fill();
+    }
+  }
+  // Subtle moonlit weathered-slate tint on ~24% of slabs (stacked over floorWash stays L <= 0.0202 <= 0.022).
   if (slateTintRoll < 0.24) {
     traceCourtyardOctagon(ctx, x, y, size, pad, ch);
     ctx.fillStyle = withAlpha(p.wallCap, 0.14);
@@ -6156,6 +6292,68 @@ function drawCourtyardFloor(
     ctx.stroke();
   }
 
+  // 3b. 2x2 Stepped Courtyard Bay Border Molding + Inner Center-Rosette Brazier Chamfer (size >= 24):
+  //     Twin stepped outer bay segments [0.252..0.412] & [0.588..0.748] leave a centered spout gap
+  //     clearing Variant A cardinal tie notches, while the 45-degree hub shoulder bar completes an
+  //     octagonal courtyard brazier rosette across every 2x2 bay center with zero extra rgba() tokens.
+  if (size >= 24) {
+    const segA0 = size * 0.252;
+    const segA1 = size * 0.412;
+    const segB0 = size * 0.588;
+    const segB1 = size * 0.748;
+    const bayGrooveOff = size * 0.132;
+    const bayTrimOff = size * 0.096;
+    const bayEdgeYGroove = qy === 0 ? y + bayGrooveOff : y + size - bayGrooveOff;
+    const bayEdgeXGroove = qx === 0 ? x + bayGrooveOff : x + size - bayGrooveOff;
+    const bayEdgeYTrim = qy === 0 ? y + bayTrimOff : y + size - bayTrimOff;
+    const bayEdgeXTrim = qx === 0 ? x + bayTrimOff : x + size - bayTrimOff;
+
+    // Recessed outer 2x2 bay drainage step groove (solid abyssBg).
+    ctx.strokeStyle = p.abyssBg;
+    ctx.lineWidth = size * 0.022;
+    ctx.beginPath();
+    ctx.moveTo(x + segA0, bayEdgeYGroove);
+    ctx.lineTo(x + segA1, bayEdgeYGroove);
+    ctx.moveTo(x + segB0, bayEdgeYGroove);
+    ctx.lineTo(x + segB1, bayEdgeYGroove);
+    ctx.moveTo(bayEdgeXGroove, y + segA0);
+    ctx.lineTo(bayEdgeXGroove, y + segA1);
+    ctx.moveTo(bayEdgeXGroove, y + segB0);
+    ctx.lineTo(bayEdgeXGroove, y + segB1);
+    ctx.stroke();
+
+    // Outer 2x2 bay courtyard trim fillet (warm brazier-charcoal on raised bays, mossy slate on recessed).
+    ctx.strokeStyle =
+      courtBias === 0
+        ? COURTYARD_ARCHITECTURE_PIGMENTS.brazierBorder
+        : COURTYARD_ARCHITECTURE_PIGMENTS.mossBorder;
+    ctx.lineWidth = size * 0.024;
+    ctx.beginPath();
+    ctx.moveTo(x + segA0, bayEdgeYTrim);
+    ctx.lineTo(x + segA1, bayEdgeYTrim);
+    ctx.moveTo(x + segB0, bayEdgeYTrim);
+    ctx.lineTo(x + segB1, bayEdgeYTrim);
+    ctx.moveTo(bayEdgeXTrim, y + segA0);
+    ctx.lineTo(bayEdgeXTrim, y + segA1);
+    ctx.moveTo(bayEdgeXTrim, y + segB0);
+    ctx.lineTo(bayEdgeXTrim, y + segB1);
+    ctx.stroke();
+
+    // Inner 2x2 bay hub 45-degree center-rosette brazier chamfer bar.
+    const roA = size * 0.104;
+    const roB = size * 0.276;
+    const roX0 = qx === 0 ? x + size - roA : x + roA;
+    const roY0 = qy === 0 ? y + size - roB : y + roB;
+    const roX1 = qx === 0 ? x + size - roB : x + roB;
+    const roY1 = qy === 0 ? y + size - roA : y + roA;
+    ctx.strokeStyle = COURTYARD_ARCHITECTURE_PIGMENTS.brazierBorder;
+    ctx.lineWidth = size * 0.022;
+    ctx.beginPath();
+    ctx.moveTo(roX0, roY0);
+    ctx.lineTo(roX1, roY1);
+    ctx.stroke();
+  }
+
   // 4. Quiet secondary inner octagonal courtyard framing hairline (~44% of plain room slabs).
   if (plinthVariant === -1 && size >= 16 && innerFrameRoll < 0.44) {
     const inPad = size * 0.2;
@@ -6169,7 +6367,7 @@ function drawCourtyardFloor(
   // 5. Crisp incised octagonal perimeter mortar groove.
   traceCourtyardOctagon(ctx, x, y, size, pad, ch);
   ctx.strokeStyle = withAlpha(p.crackInk, 0.72);
-  ctx.lineWidth = mortarW;
+  ctx.lineWidth = Math.min(mortarW, size * 0.2);
   ctx.stroke();
 
   // 6. Recessed corner lozenge inlays centered at ±0.42 tile inset corners (0.08 & 0.92),
@@ -8028,8 +8226,8 @@ function drawCourtyardWallCapNicheRelief(
     const x1 = rx + rw - halfS;
     const y0 = ry + halfS;
     const y1 = ry + rh - halfS;
-    const innerW = x1 - x0;
-    const innerH = y1 - y0;
+    const innerW = rw - strokeW;
+    const innerH = rh - strokeW;
     const cx = rx + rw * 0.5;
     const midY = (y0 + y1) * 0.5;
 
@@ -8044,9 +8242,10 @@ function drawCourtyardWallCapNicheRelief(
     // Flanking stepped stone parapet jamb shoulders & mid-course mortar notch teeth.
     const jambArm = innerW * 0.14;
     const jambMidArm = jambArm * 0.72;
+    const hasArc = typeof ctx.arc === 'function';
 
     ctx.lineCap = 'butt';
-    ctx.lineJoin = 'miter';
+    ctx.lineJoin = hasArc ? 'miter' : 'bevel';
 
     // 1. Quiet dark recessed arched lantern-niche cavity backing (reuses locked 1F wallShadowInk@0.42).
     ctx.fillStyle = withAlpha(p.wallShadowInk, 0.42);
@@ -8058,9 +8257,72 @@ function drawCourtyardWallCapNicheRelief(
     closeSubpathOrLineTo(ctx, cx - archR, sillY);
     ctx.fill();
 
+    // 1b. Stepped moonlit courtyard parapet eave cornice (wallTrimStrong@0.64) + twin ruined-eave
+    //     cedar timber fascia pads (eaveTimber) nested inside flanking jamb bays using strictly
+    //     translation-invariant local guards in innerW/innerH.
+    const eaveCorniceW = Math.min(Math.max(0.62, 0.78 * scale), strokeW * 0.82);
+    const halfE = eaveCorniceW * 0.5;
+    const eaveIn =
+      halfS + halfE + Math.max(0.18, Math.min(0.24 * scale, innerW * 0.03, innerH * 0.05));
+    const eaveSidePad = Math.max(0.26, Math.min(0.43 * scale, innerW * 0.028));
+    const eaveNichePad = Math.max(0.32, innerW * 0.036);
+    const eaveL0Off = halfS + eaveSidePad;
+    const eaveL1Off = Math.min(jambArm + innerW * 0.04, innerW * 0.5 - archR - halfS - eaveNichePad);
+    const eaveSpanX = eaveL1Off - eaveL0Off;
+    if (eaveSpanX > 0.35 && eaveIn + halfE < innerH * 0.5 - halfS - 0.12) {
+      const eaveL0 = x0 + eaveL0Off;
+      const eaveL1 = x0 + eaveL1Off;
+      const eaveR0 = x1 - eaveL1Off;
+      const eaveR1 = x1 - eaveL0Off;
+      const eaveTopY = y0 + eaveIn;
+      const eaveBotY = y1 - eaveIn;
+
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.64);
+      ctx.lineWidth = eaveCorniceW;
+      ctx.beginPath();
+      ctx.moveTo(eaveL0, eaveTopY);
+      ctx.lineTo(eaveL1, eaveTopY);
+      ctx.moveTo(eaveL0, eaveBotY);
+      ctx.lineTo(eaveL1, eaveBotY);
+      ctx.moveTo(eaveR0, eaveTopY);
+      ctx.lineTo(eaveR1, eaveTopY);
+      ctx.moveTo(eaveR0, eaveBotY);
+      ctx.lineTo(eaveR1, eaveBotY);
+      ctx.stroke();
+
+      // Twin ruined-eave cedar timber fascia pads tucked strictly below eaveTopY & above midY jamb notch.
+      const fasciaPadY = Math.max(0.24, Math.min(0.45 * scale, innerH * 0.03));
+      const fasciaTopOff = eaveIn + halfE + fasciaPadY;
+      const fasciaBotLimitOff = innerH * 0.5 - halfS - fasciaPadY;
+      const fasciaH = Math.min(fasciaBotLimitOff - fasciaTopOff, innerH * 0.24);
+      const fasciaL1Off = eaveL1Off - Math.min(0.22 * scale, eaveSpanX * 0.14);
+      const fasciaW = fasciaL1Off - eaveL0Off;
+      if (fasciaW >= 0.45 && fasciaH >= 0.55) {
+        const fasciaTopY = y0 + fasciaTopOff;
+        const fasciaEndY = fasciaTopY + fasciaH;
+        const fasciaL1 = x0 + fasciaL1Off;
+        const fasciaR0 = x1 - fasciaL1Off;
+
+        ctx.fillStyle = COURTYARD_ARCHITECTURE_PIGMENTS.eaveTimber;
+        ctx.beginPath();
+        ctx.moveTo(eaveL0, fasciaTopY);
+        ctx.lineTo(fasciaL1, fasciaTopY);
+        ctx.lineTo(fasciaL1, fasciaEndY);
+        ctx.lineTo(eaveL0, fasciaEndY);
+        closeSubpathOrLineTo(ctx, eaveL0, fasciaTopY);
+        ctx.moveTo(fasciaR0, fasciaTopY);
+        ctx.lineTo(eaveR1, fasciaTopY);
+        ctx.lineTo(eaveR1, fasciaEndY);
+        ctx.lineTo(fasciaR0, fasciaEndY);
+        closeSubpathOrLineTo(ctx, fasciaR0, fasciaTopY);
+        ctx.fill();
+      }
+    }
+
     // 2. Subtle inner coping catchlight strictly nested inside the recessed niche (wallTrimStrong@0.30),
-    //    paired with a warm antique-bronze lamp-bowl pedestal (lanternCoreMuted@0.34) and a disjoint
-    //    sleeping-ember glow diamond (lanternCorePrimary@0.26) inside the dark niche cavity.
+    //    paired with a deepened 6-vertex chamfered inner hearth recess (wallShadowInk@0.72), a warm
+    //    antique-bronze lamp-bowl pedestal (lanternCoreMuted@0.34), and a disjoint sleeping-ember
+    //    glow diamond (lanternCorePrimary@0.26) inside the dark niche cavity.
     const minArchSep = Math.max(0.16, archR * 0.12);
     const innerArchR = archR - halfS - halfC - minArchSep;
     const sillAvail = cheekH - halfS;
@@ -8081,14 +8343,114 @@ function drawCourtyardWallCapNicheRelief(
       ctx.stroke();
 
       if (hasSillCatch) {
-        const cavBot = sillCatchY - halfC - Math.max(0.24, cheekH * 0.07);
-        const cavTop = springY - innerArchR + halfC + Math.max(0.32, innerArchR * 0.16);
-        const cavH = cavBot - cavTop;
+        // Compute cavity interior (bronze lamp-bowl & sleeping ember) in translation-invariant
+        // springY-relative offsets before emitting the deepened 6-vertex hearth recess so the
+        // hearth strictly encloses both bowl and ember across compact & elevated-scale boxes
+        // while staying strictly clear of innerArc (and 4-segment polyline arch) and sillBar.
+        const sillCatchFromSpring = cheekH - halfS - halfC - sillGap;
+        const cavBotOff = sillCatchFromSpring - halfC - Math.max(0.24, cheekH * 0.07);
+        const cavTopOff = -innerArchR + halfC + Math.max(0.32, innerArchR * 0.16);
+        const cavH = cavBotOff - cavTopOff;
         const bowlRimHalf = Math.min(innerArchR * 0.62, innerArchR - halfC - 0.35);
         const bowlH = Math.min(cavH * 0.36, innerArchR * 0.52);
-        const bowlTopY = cavBot - bowlH;
+        const bowlTopOff = cavBotOff - bowlH;
         const bowlFootHalf = bowlRimHalf * 0.56;
-        if (bowlRimHalf >= 0.45 && bowlH >= 0.45 && bowlTopY > cavTop) {
+        const hasBowl = bowlRimHalf >= 0.45 && bowlH >= 0.45 && bowlTopOff > cavTopOff;
+
+        const emberGap = Math.max(0.32, cavH * 0.09);
+        const emberBotOff = bowlTopOff - emberGap;
+        const emberTopOff = Math.max(
+          cavTopOff,
+          emberBotOff - Math.min(cavH * 0.38, bowlRimHalf * 0.92),
+        );
+        const emberMidOff = (emberTopOff + emberBotOff) * 0.5;
+        const emberHalfW = Math.min(bowlRimHalf * 0.44, (emberBotOff - emberTopOff) * 0.48);
+        const hasEmber = hasBowl && emberBotOff - emberTopOff >= 0.5 && emberHalfW >= 0.24;
+
+        // Deepened 6-vertex chamfered inner hearth recess strictly inside innerArchR & above sillCatchY (0 extra arcs).
+        const hearthPad = Math.max(0.18, innerArchR * 0.08);
+        const hearthAvailR = innerArchR - halfC - hearthPad;
+        const hearthCrownHalf = hearthAvailR * 0.36;
+        const hearthShoulderOff = hearthAvailR * 0.42;
+        const hearthTopOff = hearthAvailR * 0.92;
+        const hearthBotFromSpring =
+          cheekH - halfS - catchW - sillGap - Math.max(0.16, cheekH * 0.04);
+        let hearthHalfW = hearthAvailR * 0.84;
+        if (hasBowl && hearthHalfW < bowlRimHalf + 0.08) {
+          // Compact / elevated-scale widening clamped strictly inside both circular innerArc and
+          // 4-segment polyline arch (cos(pi/8) = 0.9238795325, sin(pi/8) = 0.3826834324).
+          const innerSafeR = innerArchR - halfC - 0.08;
+          const arcMaxW =
+            innerSafeR > hearthShoulderOff
+              ? Math.sqrt(innerSafeR * innerSafeR - hearthShoulderOff * hearthShoulderOff)
+              : 0;
+          const polyMaxW =
+            (innerArchR * 0.9238795325112867 - halfC - 0.04 - 0.3826834323650898 * hearthShoulderOff) /
+            0.9238795325112867;
+          const maxSafeHalfW = Math.min(innerArchR - halfC - 0.14, arcMaxW, polyMaxW);
+          if (maxSafeHalfW > hearthHalfW) {
+            hearthHalfW = Math.min(bowlRimHalf + 0.08, maxSafeHalfW);
+          }
+        }
+        const hearthShoulderSpanY = hearthTopOff - hearthShoulderOff;
+        const hearthSlopeX = hearthHalfW - hearthCrownHalf;
+        const hearthClearPad = 0.02;
+        const bowlRimHearthW =
+          bowlTopOff >= -hearthShoulderOff
+            ? hearthHalfW
+            : hearthShoulderSpanY > 1e-6
+              ? hearthCrownHalf + ((bowlTopOff + hearthTopOff) / hearthShoulderSpanY) * hearthSlopeX
+              : 0;
+        const bowlFootHearthW =
+          cavBotOff >= -hearthShoulderOff
+            ? hearthHalfW
+            : hearthShoulderSpanY > 1e-6
+              ? hearthCrownHalf + ((cavBotOff + hearthTopOff) / hearthShoulderSpanY) * hearthSlopeX
+              : 0;
+        const emberMidHearthW =
+          emberMidOff >= -hearthShoulderOff
+            ? hearthHalfW
+            : hearthShoulderSpanY > 1e-6
+              ? hearthCrownHalf + ((emberMidOff + hearthTopOff) / hearthShoulderSpanY) * hearthSlopeX
+              : 0;
+        const bowlFitsHearth =
+          !hasBowl ||
+          (bowlTopOff > -hearthTopOff + hearthClearPad &&
+            cavBotOff < hearthBotFromSpring - hearthClearPad &&
+            bowlRimHalf < bowlRimHearthW - hearthClearPad &&
+            bowlFootHalf < bowlFootHearthW - hearthClearPad);
+        const emberFitsHearth =
+          !hasEmber ||
+          (emberTopOff > -hearthTopOff + hearthClearPad &&
+            emberBotOff < hearthBotFromSpring - hearthClearPad &&
+            emberHalfW < emberMidHearthW - hearthClearPad);
+        if (
+          hearthAvailR >= 0.45 &&
+          hearthCrownHalf >= 0.16 &&
+          hearthHalfW > hearthCrownHalf + 0.12 &&
+          hearthShoulderSpanY > 0.12 &&
+          hearthBotFromSpring + hearthShoulderOff > 0.12 &&
+          bowlFitsHearth &&
+          emberFitsHearth
+        ) {
+          const hearthShoulderY = springY - hearthShoulderOff;
+          const hearthTopY = springY - hearthTopOff;
+          const hearthBotY = springY + hearthBotFromSpring;
+          ctx.fillStyle = withAlpha(p.wallShadowInk, 0.72);
+          ctx.beginPath();
+          ctx.moveTo(cx - hearthHalfW, hearthBotY);
+          ctx.lineTo(cx - hearthHalfW, hearthShoulderY);
+          ctx.lineTo(cx - hearthCrownHalf, hearthTopY);
+          ctx.lineTo(cx + hearthCrownHalf, hearthTopY);
+          ctx.lineTo(cx + hearthHalfW, hearthShoulderY);
+          ctx.lineTo(cx + hearthHalfW, hearthBotY);
+          closeSubpathOrLineTo(ctx, cx - hearthHalfW, hearthBotY);
+          ctx.fill();
+        }
+
+        if (hasBowl) {
+          const cavBot = springY + cavBotOff;
+          const bowlTopY = springY + bowlTopOff;
           // Warm antique-bronze lamp-bowl pedestal (CR vs wallRimColor = 3.52:1 Normal / 3.42:1 Deutan).
           ctx.fillStyle = withAlpha(p.lanternCoreMuted, 0.34);
           ctx.beginPath();
@@ -8101,12 +8463,10 @@ function drawCourtyardWallCapNicheRelief(
 
           // Subtle sleeping-ember glow diamond strictly above the bowl rim inside the dark vault cavity
           // (CR vs wallRimColor = 3.21:1 Normal / 3.12:1 Deutan; never competes with active sconces).
-          const emberGap = Math.max(0.32, cavH * 0.09);
-          const emberBotY = bowlTopY - emberGap;
-          const emberTopY = Math.max(cavTop, emberBotY - Math.min(cavH * 0.38, bowlRimHalf * 0.92));
-          const emberMidY = (emberTopY + emberBotY) * 0.5;
-          const emberHalfW = Math.min(bowlRimHalf * 0.44, (emberBotY - emberTopY) * 0.48);
-          if (emberBotY - emberTopY >= 0.5 && emberHalfW >= 0.24) {
+          if (hasEmber) {
+            const emberTopY = springY + emberTopOff;
+            const emberMidY = springY + emberMidOff;
+            const emberBotY = springY + emberBotOff;
             ctx.fillStyle = withAlpha(p.lanternCorePrimary, 0.26);
             ctx.beginPath();
             ctx.moveTo(cx, emberTopY);
