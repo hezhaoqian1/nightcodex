@@ -34,6 +34,7 @@ import {
   MAX_RELICS,
   MAX_SAFE_ID_LIST_SCAN,
   MAX_SAFE_META_ARRAY_SCAN,
+  MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS,
   MIN_VALID_CODEX_TOTAL_SPECIES,
   cloneChronicleEntries,
   cloneChronicleEntry,
@@ -1362,14 +1363,24 @@ function cloneCodexSnapshotCanonical(
   let keys: string[] = [];
   if (isPlainRecord(rawEntries)) {
     try {
-      keys = Object.keys(rawEntries).sort(compareCodeUnits);
+      const rawKeys = Object.keys(rawEntries);
+      if (rawKeys.length <= MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS) {
+        keys = rawKeys.sort(compareCodeUnits);
+      }
     } catch {
       keys = [];
     }
   }
   let pactedSpeciesCount = 0;
+  let entryCount = 0;
   for (let i = 0; i < keys.length; i += 1) {
+    if (entryCount >= MAX_CODEX_ENTRIES) {
+      break;
+    }
     const key = keys[i]!;
+    if (isUnsafeKey(key)) {
+      continue;
+    }
     let entry: unknown;
     try {
       entry = (rawEntries as Record<string, unknown>)[key];
@@ -1410,6 +1421,7 @@ function cloneCodexSnapshotCanonical(
         discoveredAffixes: copiedAffixes,
       };
       entries[key] = cleanEntry;
+      entryCount += 1;
       if (cleanEntry.pactedCount > 0) {
         pactedSpeciesCount += 1;
       }
@@ -1463,7 +1475,9 @@ function finalizeMergedCodexSnapshot(
   effectiveKnownSpecies: ReadonlySet<string>,
   allowForwardCompatUnknown: boolean,
 ): CodexSnapshot {
-  const sortedKeys = Object.keys(merged.entries).sort(compareCodeUnits);
+  const rawKeys = Object.keys(merged.entries);
+  const sortedKeys =
+    rawKeys.length <= MAX_SAFE_UNSAFE_KEY_OBJECT_KEYS ? rawKeys.sort(compareCodeUnits) : [];
   const knownEntries: CodexEntry[] = [];
   const unknownEntries: CodexEntry[] = [];
 
