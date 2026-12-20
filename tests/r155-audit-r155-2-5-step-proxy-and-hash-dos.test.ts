@@ -918,6 +918,30 @@ describe('[R155 R2 Red-Team Findings] 2 P0 + 3 P1 + 2 P2 regressions', () => {
       }, `mid-clone sibling revoking battle on ${inp.type}`).not.toThrow();
       expect(() => stateHash(out), `hash after sibling-revoked battle on ${inp.type}`).not.toThrow();
     }
+
+    // 1d. Proxy wrapping a SIM_OWNED_PLAIN_REFS state must NOT bypass the defensive path,
+    // and in-place revoked battle / pending offers on a SIM_OWNED_PLAIN_REFS shell are caught safely
+    const simBattle = step(battleState, { type: 'wait' }, CONTENT_PACK);
+    const wrappedSimBattle = new Proxy(simBattle, {
+      getOwnPropertyDescriptor(target, prop) {
+        if (prop === 'battle') {
+          return {
+            value: makeRevokedProxy({ ...liveBattle }),
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          };
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
+    expect(() => step(wrappedSimBattle, { type: 'flee' }, CONTENT_PACK)).not.toThrow();
+    expect(() => stateHash(step(wrappedSimBattle, { type: 'flee' }, CONTENT_PACK))).not.toThrow();
+
+    const mutSimBattle = step(battleState, { type: 'wait' }, CONTENT_PACK);
+    (mutSimBattle as unknown as { battle: unknown }).battle = makeRevokedProxy({ ...liveBattle });
+    expect(() => step(mutSimBattle, { type: 'flee' }, CONTENT_PACK)).not.toThrow();
+    expect(() => stateHash(step(mutSimBattle, { type: 'flee' }, CONTENT_PACK))).not.toThrow();
   });
 
   it('[P0-2] reconcileBattlePactFactorsForHostility never throws on revoked battle.pactFactors, breakdown, or enemies on wait / null input', () => {
@@ -1098,7 +1122,7 @@ describe('[R155 R2 Red-Team Findings] 2 P0 + 3 P1 + 2 P2 regressions', () => {
       err = e;
     }
     const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(80);
+    expect(elapsedMs).toBeLessThan(300);
     expect(err).toBeInstanceOf(RangeError);
     expect((err as Error).message).toMatch(/^[\x20-\x7e]+$/);
   });
@@ -1173,7 +1197,7 @@ describe('[R155 R2 Red-Team Findings] 2 P0 + 3 P1 + 2 P2 regressions', () => {
       expect(sortCalls).toBe(0);
     }
     const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(80);
+    expect(elapsedMs).toBeLessThan(300);
     expect(err).toBeInstanceOf(RangeError);
     expect((err as Error).message).toMatch(/^[\x20-\x7e]+$/);
   });

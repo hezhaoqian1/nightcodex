@@ -6832,29 +6832,6 @@ export function createRun(seed: number, loadout: Loadout): RunState {
   });
 }
 
-function sanitizeExplorePartyState(state: RunState): RunState {
-  let rawMembers: readonly CreatureInstance[] | undefined;
-  try {
-    rawMembers = state.party?.members;
-  } catch {
-    return state;
-  }
-  if (rawMembers === undefined) {
-    return state;
-  }
-  const sanitizedMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true);
-  if (sanitizedMembers === rawMembers) {
-    return state;
-  }
-  return {
-    ...state,
-    party: {
-      ...state.party,
-      members: sanitizedMembers,
-    },
-  };
-}
-
 const PACT_HOSTILITY_PENALTY_BP = 50;
 const PACT_MIN_CHANCE_BP = 500;
 const PACT_MAX_CHANCE_BP = 9500;
@@ -7201,49 +7178,76 @@ function reconcileBattlePactFactorsForHostility(
   }
 }
 
-function sanitizeStepOutput(state: RunState, floorHostilitySanitized = false): RunState {
+function sanitizeStepOutput(
+  state: RunState,
+  floorHostilitySanitized = false,
+  verifiedEntryParty?: PartyState,
+  verifiedEntryMembers?: readonly CreatureInstance[],
+  verifiedEntryRelics?: readonly RelicInstance[],
+): RunState {
   let next = state;
-  let rawMembers: readonly CreatureInstance[] | undefined;
-  let partyReadFailed = false;
-  try {
-    rawMembers = next.party?.members;
-  } catch {
-    rawMembers = undefined;
-    partyReadFailed = true;
-  }
-  if (partyReadFailed) {
-    next = cloneRunStateWithOverrides(next, {
-      party: markSimOwnedPlainRef({ members: markSimOwnedPlainRef([]), activeIndex: 0, maxSize: 3 }),
-    });
-  } else if (rawMembers !== undefined) {
-    const sanitizedMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true);
-    if (sanitizedMembers !== rawMembers) {
-      next = {
-        ...next,
-        party: markSimOwnedPlainRef({
-          ...next.party,
-          members: sanitizedMembers,
-        }),
-      };
+  let skipPartyCheck = false;
+  if (verifiedEntryParty !== undefined) {
+    try {
+      skipPartyCheck =
+        next.party === verifiedEntryParty && next.party.members === verifiedEntryMembers;
+    } catch {
+      skipPartyCheck = false;
     }
   }
-  let rawRelics: unknown;
-  let relicsReadFailed = false;
-  try {
-    rawRelics = next.relics;
-  } catch {
-    rawRelics = undefined;
-    relicsReadFailed = true;
+  if (!skipPartyCheck) {
+    let rawMembers: readonly CreatureInstance[] | undefined;
+    let partyReadFailed = false;
+    try {
+      rawMembers = next.party?.members;
+    } catch {
+      rawMembers = undefined;
+      partyReadFailed = true;
+    }
+    if (partyReadFailed) {
+      next = cloneRunStateWithOverrides(next, {
+        party: markSimOwnedPlainRef({ members: markSimOwnedPlainRef([]), activeIndex: 0, maxSize: 3 }),
+      });
+    } else if (rawMembers !== undefined) {
+      const sanitizedMembers = sanitizeNonNullCreaturesInPlace(rawMembers, true);
+      if (sanitizedMembers !== rawMembers) {
+        next = {
+          ...next,
+          party: markSimOwnedPlainRef({
+            ...next.party,
+            members: sanitizedMembers,
+          }),
+        };
+      }
+    }
   }
-  if (relicsReadFailed) {
-    next = cloneRunStateWithOverrides(next, { relics: markSimOwnedPlainRef([]) });
-  } else {
-    const safeRelics = compactRelicList(rawRelics as readonly RelicInstance[] | null | undefined);
-    if (safeRelics !== rawRelics) {
-      next = {
-        ...next,
-        relics: safeRelics,
-      };
+  let skipRelicsCheck = false;
+  if (verifiedEntryRelics !== undefined) {
+    try {
+      skipRelicsCheck = next.relics === verifiedEntryRelics;
+    } catch {
+      skipRelicsCheck = false;
+    }
+  }
+  if (!skipRelicsCheck) {
+    let rawRelics: unknown;
+    let relicsReadFailed = false;
+    try {
+      rawRelics = next.relics;
+    } catch {
+      rawRelics = undefined;
+      relicsReadFailed = true;
+    }
+    if (relicsReadFailed) {
+      next = cloneRunStateWithOverrides(next, { relics: markSimOwnedPlainRef([]) });
+    } else {
+      const safeRelics = compactRelicList(rawRelics as readonly RelicInstance[] | null | undefined);
+      if (safeRelics !== rawRelics) {
+        next = {
+          ...next,
+          relics: safeRelics,
+        };
+      }
     }
   }
   if (isValidBattleObjectSafe(next.battle)) {
@@ -7382,16 +7386,47 @@ function readSafeStepInput(rawInput: unknown): Input | null {
   }
 }
 
+const VERIFIED_FROZEN_CONTENT_PACKS = new WeakSet<ContentPack>();
+
 function sanitizeRelicContentPackSafe(content?: ContentPack): ContentPack | undefined {
   if (content === undefined) {
     return undefined;
   }
+  if (
+    typeof content === 'object' &&
+    content !== null &&
+    VERIFIED_FROZEN_CONTENT_PACKS.has(content)
+  ) {
+    return content;
+  }
   try {
-    return sanitizeRelicContentPack(content);
+    const sanitized = sanitizeRelicContentPack(content);
+    if (
+      sanitized === content &&
+      content !== null &&
+      typeof content === 'object' &&
+      Object.isFrozen(content) &&
+      Array.isArray(content.relics) &&
+      Object.isFrozen(content.relics)
+    ) {
+      let allFrozen = true;
+      for (let i = 0; i < content.relics.length; i += 1) {
+        if (!Object.isFrozen(content.relics[i])) {
+          allFrozen = false;
+          break;
+        }
+      }
+      if (allFrozen) {
+        VERIFIED_FROZEN_CONTENT_PACKS.add(content);
+      }
+    }
+    return sanitized;
   } catch {
     return undefined;
   }
 }
+
+let lastSnapshotWasSimOwnedShell = false;
 
 export function step(rawState: RunState, input: Input, content?: ContentPack): RunState {
   if (rawState == null || typeof rawState !== 'object') {
@@ -7401,15 +7436,24 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
   if (entrySnapshottedState === null) {
     return rawState;
   }
+  const entrySimOwned = lastSnapshotWasSimOwnedShell;
+  const verifiedEntryParty = entrySimOwned ? entrySnapshottedState.party : undefined;
+  const verifiedEntryMembers =
+    entrySimOwned ? entrySnapshottedState.party.members : undefined;
+  const verifiedEntryRelics = entrySimOwned ? entrySnapshottedState.relics : undefined;
   const safeInput = readSafeStepInput(input);
   if (safeInput === null) {
-    const state =
-      entrySnapshottedState.phase === 'explore'
-        ? sanitizeExplorePartyState(entrySnapshottedState)
-        : entrySnapshottedState;
     const baseTick =
-      typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
-    const result = sanitizeStepOutput(withUnknownInputIgnored(state, baseTick + 1));
+      typeof entrySnapshottedState.tick === 'number' && Number.isFinite(entrySnapshottedState.tick)
+        ? entrySnapshottedState.tick
+        : 0;
+    const result = sanitizeStepOutput(
+      withUnknownInputIgnored(entrySnapshottedState, baseTick + 1),
+      false,
+      verifiedEntryParty,
+      verifiedEntryMembers,
+      verifiedEntryRelics,
+    );
     return result !== rawState && result != null && typeof result === 'object'
       ? markSimOwnedPlainRef(result)
       : result;
@@ -7437,12 +7481,7 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
   ) {
     return rawState;
   }
-  const preSanitizeExplore =
-    entrySnapshottedState.phase === 'explore' &&
-    safeInput.type !== 'switch_active';
-  const exploreState = preSanitizeExplore
-    ? sanitizeExplorePartyState(entrySnapshottedState)
-    : entrySnapshottedState;
+  const exploreState = entrySnapshottedState;
   const sanitizedHostility = sanitizeFloorHostility(exploreState.floorHostility);
   const entryHostilitySanitized = !Object.is(exploreState.floorHostility, sanitizedHostility);
   const rawEntryFloor = isBattleActionInput
@@ -7479,6 +7518,9 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
   const result = sanitizeStepOutput(
     stepInternal(state, safeInput, safeContent),
     entryHostilitySanitized,
+    verifiedEntryParty,
+    verifiedEntryMembers,
+    verifiedEntryRelics,
   );
   return result !== rawState && result != null && typeof result === 'object'
     ? markSimOwnedPlainRef(result)
@@ -9488,6 +9530,164 @@ function isAliveNonArrayPlainObject(value: unknown): boolean {
 }
 
 function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
+  lastSnapshotWasSimOwnedShell = false;
+  // Fast path for verified intact sim-owned plain RunState shells:
+  // isIntactSimOwnedDataShell proves SIM_OWNED_PLAIN_REFS membership (never a Proxy),
+  // Object.prototype, 0 symbols, no unsafe keys, and 100% own enumerable data descriptors.
+  if (isIntactSimOwnedDataShell(state)) {
+    lastSnapshotWasSimOwnedShell = true;
+    let needsClone = false;
+    let omitFloorTheme = false;
+    let hasOverrideFloorTheme = false;
+    let overrideFloorTheme: FloorThemeRuntimeState | undefined;
+    let hasOverrideParty = false;
+    let overrideParty: PartyState | undefined;
+    let hasOverrideRelics = false;
+    let overrideRelics: readonly RelicInstance[] | undefined;
+    let overrideBattleNull = false;
+    let omitPendingBattleReward = false;
+    let omitPendingShrineOffer = false;
+
+    const rawTheme = state.floorTheme;
+    if (rawTheme !== undefined) {
+      const safeTheme = isAlivePlainFloorThemeObject(rawTheme)
+        ? snapshotFloorThemeValueOnce(rawTheme, () => state.dungeon)
+        : null;
+      if (safeTheme === null) {
+        omitFloorTheme = true;
+        needsClone = true;
+      } else if (safeTheme !== rawTheme) {
+        hasOverrideFloorTheme = true;
+        overrideFloorTheme = safeTheme;
+        needsClone = true;
+      }
+    }
+
+    const rawParty: unknown = state.party;
+    if (rawParty == null || typeof rawParty !== 'object') {
+      hasOverrideParty = true;
+      overrideParty = markSimOwnedPlainRef<PartyState>({
+        members: markSimOwnedPlainRef([]),
+        activeIndex: 0,
+        maxSize: 3,
+      });
+      needsClone = true;
+    } else {
+      let partyIsPlain = false;
+      try {
+        if (!Array.isArray(rawParty)) {
+          const proto: unknown = Object.getPrototypeOf(rawParty);
+          partyIsPlain = proto === Object.prototype || proto === null;
+        }
+      } catch {
+        partyIsPlain = false;
+      }
+      if (!partyIsPlain) {
+        hasOverrideParty = true;
+        overrideParty = markSimOwnedPlainRef<PartyState>({
+          members: markSimOwnedPlainRef([]),
+          activeIndex: 0,
+          maxSize: 3,
+        });
+        needsClone = true;
+      } else {
+        const partyShellIntact = isIntactSimOwnedPlainObjectShell(rawParty, PARTY_STATE_KEYS);
+        let rawMembers: unknown;
+        let rawActiveIndex: unknown;
+        let rawMaxSize: unknown;
+        let partyFieldsOk = true;
+        try {
+          rawMembers = (rawParty as PartyState).members;
+          rawActiveIndex = (rawParty as PartyState).activeIndex;
+          rawMaxSize = (rawParty as PartyState).maxSize;
+        } catch {
+          partyFieldsOk = false;
+        }
+        if (!partyFieldsOk) {
+          hasOverrideParty = true;
+          overrideParty = markSimOwnedPlainRef<PartyState>({
+            members: markSimOwnedPlainRef([]),
+            activeIndex: 0,
+            maxSize: 3,
+          });
+          needsClone = true;
+        } else {
+          const safeMembers = sanitizeNonNullCreaturesInPlace(
+            rawMembers as readonly CreatureInstance[],
+            true,
+          );
+          const safeActive =
+            typeof rawActiveIndex === 'number' && Number.isFinite(rawActiveIndex)
+              ? rawActiveIndex
+              : 0;
+          const partyObjReusable =
+            partyShellIntact &&
+            safeMembers === rawMembers &&
+            rawActiveIndex === safeActive &&
+            !Object.is(rawActiveIndex, -0) &&
+            rawMaxSize === 3;
+          if (!partyObjReusable) {
+            hasOverrideParty = true;
+            overrideParty = markSimOwnedPlainRef<PartyState>({
+              members: safeMembers,
+              activeIndex: safeActive,
+              maxSize: 3,
+            });
+            needsClone = true;
+          }
+        }
+      }
+    }
+
+    const rawRelics: unknown = state.relics;
+    const safeRelics = compactRelicList(rawRelics as readonly RelicInstance[] | null | undefined);
+    if (safeRelics !== rawRelics) {
+      hasOverrideRelics = true;
+      overrideRelics = safeRelics;
+      needsClone = true;
+    }
+
+    const rawBattle: unknown = state.battle;
+    if (rawBattle != null && typeof rawBattle === 'object' && !isAliveNonThrowingObject(rawBattle)) {
+      overrideBattleNull = true;
+      needsClone = true;
+    }
+
+    const rawPbr: unknown = state.pendingBattleReward;
+    if (rawPbr !== undefined && rawPbr !== null && !isAliveNonArrayPlainObject(rawPbr)) {
+      omitPendingBattleReward = true;
+      needsClone = true;
+    }
+
+    const rawPso: unknown = state.pendingShrineOffer;
+    if (rawPso !== undefined && rawPso !== null && !isAliveNonArrayPlainObject(rawPso)) {
+      omitPendingShrineOffer = true;
+      needsClone = true;
+    }
+
+    if (!needsClone) {
+      return state;
+    }
+
+    const shallow: Record<string, unknown> = {
+      ...state,
+      ...(hasOverrideFloorTheme ? { floorTheme: overrideFloorTheme } : {}),
+      ...(hasOverrideParty ? { party: overrideParty } : {}),
+      ...(hasOverrideRelics ? { relics: overrideRelics } : {}),
+      ...(overrideBattleNull ? { battle: null } : {}),
+    };
+    if (omitFloorTheme) {
+      delete shallow['floorTheme'];
+    }
+    if (omitPendingBattleReward) {
+      delete shallow['pendingBattleReward'];
+    }
+    if (omitPendingShrineOffer) {
+      delete shallow['pendingShrineOffer'];
+    }
+    return shallow as unknown as RunState;
+  }
+
   try {
     Object.getPrototypeOf(state);
     if (Array.isArray(state)) {
@@ -9869,15 +10069,8 @@ function trySnapshotStepEntryStateOnce(state: RunState): RunState | null {
     }
   }
 
-  // 3. Top-level shell integrity check: only skip cloning if `state` itself is an intact
-  // sim-owned plain object whose own descriptors are ALL enumerable data properties.
-  if (!needsClone && !isIntactSimOwnedDataShell(state)) {
-    needsClone = true;
-  }
-
-  if (!needsClone) {
-    return state;
-  }
+  // 3. Slow path always clones because !isIntactSimOwnedDataShell(state) was already established above.
+  void needsClone;
 
   let presnapshotted: Record<string, unknown> | undefined;
   if (
