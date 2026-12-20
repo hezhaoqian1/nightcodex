@@ -974,6 +974,8 @@ const MAX_DUNGEON_DIM = 128;
 const MAX_DUNGEON_CELLS = 16_384;
 const COURTYARD_HEARTH_MAX_COUNT = 3;
 const COURTYARD_HEARTH_VIEW_SCAN_LIMIT = 16;
+const MAX_MINIMAP_STELE_BRAZIERS = 64;
+const STELE_BRAZIER_RAW_SCAN_LIMIT = 256;
 const MINIMAP_MAX_SCAN_CELLS = 65_536;
 const COURTYARD_HEARTH_DEFAULT_EMBER_RADIUS = 2;
 const COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS = 5;
@@ -984,6 +986,11 @@ export interface CourtyardHearthViewParitySummary {
   readonly embersCount: number;
   readonly maxKindledTurns: number;
   readonly hasRevealedMinimapHearth: boolean;
+}
+
+export interface SteleBrazierViewParitySummary {
+  readonly hasRevealedMinimapBrazier: boolean;
+  readonly projectedCount: number;
 }
 
 /**
@@ -1023,9 +1030,9 @@ export function inspectCourtyardHearthsForView(
   let ruleId: unknown;
   let width: unknown;
   let height: unknown;
-  let tiles: unknown;
-  let explored: unknown;
-  let visible: unknown;
+  let tilesArr: readonly unknown[] | null = null;
+  let exploredArr: readonly unknown[] | null = null;
+  let visibleArr: readonly unknown[] | null = null;
   let rawHearths: unknown;
   let rawLen: unknown;
   try {
@@ -1054,9 +1061,12 @@ export function inspectCourtyardHearthsForView(
     if (!Number.isSafeInteger(totalCells) || totalCells > MAX_DUNGEON_CELLS) {
       return empty;
     }
-    tiles = dungeon.tiles;
-    explored = dungeon.explored;
-    visible = dungeon.visible;
+    const rawTiles = dungeon.tiles;
+    const rawExplored = dungeon.explored;
+    const rawVisible = dungeon.visible;
+    tilesArr = Array.isArray(rawTiles) ? rawTiles : null;
+    exploredArr = Array.isArray(rawExplored) ? rawExplored : null;
+    visibleArr = Array.isArray(rawVisible) ? rawVisible : null;
     rawHearths = floorTheme.courtyardHearths;
     if (!Array.isArray(rawHearths)) {
       return empty;
@@ -1069,9 +1079,6 @@ export function inspectCourtyardHearthsForView(
     return empty;
   }
 
-  const tilesArr = Array.isArray(tiles) ? tiles : null;
-  const exploredArr = Array.isArray(explored) ? explored : null;
-  const visibleArr = Array.isArray(visible) ? visible : null;
   const hudCellLimitOk = width * height > 0 && width * height <= MINIMAP_MAX_SCAN_CELLS;
   const scanLimit = Math.min(rawLen, COURTYARD_HEARTH_VIEW_SCAN_LIMIT);
   let kindledCount = 0;
@@ -1166,6 +1173,158 @@ export function inspectCourtyardHearthsForView(
     embersCount,
     maxKindledTurns,
     hasRevealedMinimapHearth,
+  };
+}
+
+/**
+ * Mirrors `src/ui/liveAdapter.ts:14131-14174` (`steleBraziers` projection with
+ * `MAX_DUNGEON_DIM = 128`, `MAX_DUNGEON_CELLS = 16384`) AND
+ * `src/ui/hud.ts:collectMinimapBrazierSnapshots` + `scanMinimapCellsInto` (`R69-B8Y R2`):
+ * strictly 2F-only (`safeFloor === 2`, 0 reads of `steleBraziers` on non-2F floors), capped at
+ * `MAX_MINIMAP_STELE_BRAZIERS = 64` valid projected entries (`STELE_BRAZIER_RAW_SCAN_LIMIT = 256`
+ * sparse-safe raw scan), single-read & `try/catch`-hardened against revoked proxies & throwing getters.
+ */
+export function inspectSteleBraziersForView(
+  shadowFloor: unknown,
+  floorThemeMode: unknown,
+  floorTheme: RunState['floorTheme'] | null | undefined,
+  dungeon: RunState['dungeon'] | null | undefined,
+  preReadRuleId?: { readonly provided: true; readonly value: unknown },
+): SteleBrazierViewParitySummary {
+  const empty: SteleBrazierViewParitySummary = {
+    hasRevealedMinimapBrazier: false,
+    projectedCount: 0,
+  };
+  const safeFloor =
+    typeof shadowFloor === 'number' && Number.isFinite(shadowFloor)
+      ? Math.max(1, Math.floor(shadowFloor))
+      : 1;
+  if (
+    safeFloor !== 2 ||
+    floorThemeMode !== true ||
+    floorTheme == null ||
+    typeof floorTheme !== 'object' ||
+    dungeon == null ||
+    typeof dungeon !== 'object'
+  ) {
+    return empty;
+  }
+  let ruleId: unknown;
+  let width: unknown;
+  let height: unknown;
+  let tilesArr: readonly unknown[] | null = null;
+  let exploredArr: readonly unknown[] | null = null;
+  let visibleArr: readonly unknown[] | null = null;
+  let rawBraziers: unknown;
+  let rawLen: unknown;
+  try {
+    if (Array.isArray(floorTheme) || Array.isArray(dungeon)) {
+      return empty;
+    }
+    ruleId = preReadRuleId?.provided ? preReadRuleId.value : floorTheme.ruleId;
+    if (ruleId !== 'stele_mist') {
+      return empty;
+    }
+    width = dungeon.width;
+    height = dungeon.height;
+    if (
+      typeof width !== 'number' ||
+      typeof height !== 'number' ||
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      width <= 0 ||
+      height <= 0 ||
+      width > MAX_DUNGEON_DIM ||
+      height > MAX_DUNGEON_DIM
+    ) {
+      return empty;
+    }
+    const totalCells = width * height;
+    if (!Number.isSafeInteger(totalCells) || totalCells > MAX_DUNGEON_CELLS) {
+      return empty;
+    }
+    const rawTiles = dungeon.tiles;
+    const rawExplored = dungeon.explored;
+    const rawVisible = dungeon.visible;
+    tilesArr = Array.isArray(rawTiles) ? rawTiles : null;
+    exploredArr = Array.isArray(rawExplored) ? rawExplored : null;
+    visibleArr = Array.isArray(rawVisible) ? rawVisible : null;
+    rawBraziers = floorTheme.steleBraziers;
+    if (!Array.isArray(rawBraziers)) {
+      return empty;
+    }
+    rawLen = rawBraziers.length;
+    if (typeof rawLen !== 'number' || !Number.isInteger(rawLen) || rawLen <= 0) {
+      return empty;
+    }
+  } catch {
+    return empty;
+  }
+
+  const hudCellLimitOk = width * height > 0 && width * height <= MINIMAP_MAX_SCAN_CELLS;
+  const scanLimit = Math.min(rawLen, STELE_BRAZIER_RAW_SCAN_LIMIT);
+  let projectedCount = 0;
+  let hasRevealedMinimapBrazier = false;
+
+  for (let i = 0; i < scanLimit && projectedCount < MAX_MINIMAP_STELE_BRAZIERS; i += 1) {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(rawBraziers, i)) {
+        continue;
+      }
+      const b = (rawBraziers as readonly unknown[])[i];
+      if (b == null || typeof b !== 'object' || Array.isArray(b)) {
+        continue;
+      }
+      const rec = b as Record<string, unknown>;
+      const rawPos = rec.pos;
+      if (rawPos == null || typeof rawPos !== 'object' || Array.isArray(rawPos)) {
+        continue;
+      }
+      const posRec = rawPos as Record<string, unknown>;
+      const rawX = posRec.x;
+      const rawY = posRec.y;
+      if (
+        typeof rawX !== 'number' ||
+        typeof rawY !== 'number' ||
+        !Number.isInteger(rawX) ||
+        !Number.isInteger(rawY) ||
+        rawX < 0 ||
+        rawX >= width ||
+        rawY < 0 ||
+        rawY >= height
+      ) {
+        continue;
+      }
+      const rawState = rec.state;
+      if (rawState !== 'unlit' && rawState !== 'lit' && rawState !== 'spent') {
+        continue;
+      }
+      // Mirror `liveAdapter.ts:14161-14163` & `hud.ts:2043-2048`: read `turnsRemaining` ONLY when `state === 'lit'`.
+      if (rawState === 'lit') {
+        void rec.turnsRemaining;
+      }
+      void rec.lightRadius;
+      projectedCount += 1;
+
+      if (!hasRevealedMinimapBrazier && hudCellLimitOk) {
+        const idx = rawY * width + rawX;
+        const tile = tilesArr !== null ? tilesArr[idx] : undefined;
+        const walkable = (tile ?? 'wall') !== 'wall';
+        const revealed =
+          (visibleArr !== null && visibleArr[idx] === true) ||
+          (exploredArr !== null && exploredArr[idx] === true);
+        if (walkable && revealed) {
+          hasRevealedMinimapBrazier = true;
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return {
+    hasRevealedMinimapBrazier,
+    projectedCount,
   };
 }
 
@@ -5662,6 +5821,11 @@ export function verifyDomMatchesShadow(
         `${prefix}unexpected .nc-legend-item[data-legend-marker="hearth"] visible during ${shadow.phase}`,
       );
     }
+    if (dom.minimapBrazierLegendVisible === true) {
+      errors.push(
+        `${prefix}unexpected .nc-legend-item[data-legend-marker="brazier"] visible during ${shadow.phase}`,
+      );
+    }
     if (!dom.settlementOpen) {
       errors.push(`${prefix}expected settlement overlay open for phase=${shadow.phase}, but DOM closed`);
     } else if (dom.settlementOutcome !== shadow.phase) {
@@ -5703,6 +5867,11 @@ export function verifyDomMatchesShadow(
     if (dom.minimapHearthLegendVisible === true) {
       errors.push(
         `${prefix}unexpected .nc-legend-item[data-legend-marker="hearth"] visible during battle`,
+      );
+    }
+    if (dom.minimapBrazierLegendVisible === true) {
+      errors.push(
+        `${prefix}unexpected .nc-legend-item[data-legend-marker="brazier"] visible during battle`,
       );
     }
     if (dom.floorTelemetryVisible === true) {
@@ -5958,10 +6127,16 @@ export function verifyDomMatchesShadow(
           `${prefix}unexpected .nc-legend-item[data-legend-marker="hearth"] visible while minimap hidden`,
         );
       }
+      if (dom.minimapBrazierLegendVisible === true) {
+        errors.push(
+          `${prefix}unexpected .nc-legend-item[data-legend-marker="brazier"] visible while minimap hidden`,
+        );
+      }
     } else {
       const shadowDungeon = shadow.dungeon;
       const needsFloorThemeSnap =
         dom.minimapHearthLegendVisible !== undefined ||
+        dom.minimapBrazierLegendVisible !== undefined ||
         (dom.floorTelemetryVisible === true && dom.floorThemeRuleId !== undefined);
       let shadowFloorThemeMode = false;
       let shadowFloorTheme: RunState['floorTheme'] | undefined;
@@ -5995,11 +6170,32 @@ export function verifyDomMatchesShadow(
         }
         return cachedHearthView;
       };
+      let cachedBrazierView: SteleBrazierViewParitySummary | null = null;
+      const getBrazierView = (): SteleBrazierViewParitySummary => {
+        if (cachedBrazierView === null) {
+          cachedBrazierView = inspectSteleBraziersForView(
+            shadow.floor,
+            shadowFloorThemeMode,
+            shadowFloorTheme,
+            shadowDungeon,
+            { provided: true, value: shadowFloorThemeRuleId },
+          );
+        }
+        return cachedBrazierView;
+      };
       if (dom.minimapHearthLegendVisible !== undefined) {
         const expectedHearthLegend = getHearthView().hasRevealedMinimapHearth;
         if (dom.minimapHearthLegendVisible !== expectedHearthLegend) {
           errors.push(
             `${prefix}minimap 1F hearth legend (残炉) mismatch: DOM=${String(dom.minimapHearthLegendVisible)} vs shadow=${String(expectedHearthLegend)}`,
+          );
+        }
+      }
+      if (dom.minimapBrazierLegendVisible !== undefined) {
+        const expectedBrazierLegend = getBrazierView().hasRevealedMinimapBrazier;
+        if (dom.minimapBrazierLegendVisible !== expectedBrazierLegend) {
+          errors.push(
+            `${prefix}minimap 2F brazier legend (古炉) mismatch: DOM=${String(dom.minimapBrazierLegendVisible)} vs shadow=${String(expectedBrazierLegend)}`,
           );
         }
       }
