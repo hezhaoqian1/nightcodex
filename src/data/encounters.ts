@@ -177,8 +177,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 26,
     enemies: [
-      { speciesId: 'seal_jade', row: 'front', levelScale: 0.52, extraShield: 22 },
-      { speciesId: 'echo_tide', row: 'back', levelScale: 0.5, extraShield: 12 },
+      { speciesId: 'seal_jade', row: 'front', levelScale: 0.52, extraShield: 14 },
+      { speciesId: 'echo_tide', row: 'back', levelScale: 0.5, extraShield: 6 },
     ],
     allowEvade: true,
     rewardRelicChoices: 1,

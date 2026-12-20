@@ -231,9 +231,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_eave_ward',
     name: '檐卫',
     rarity: 'common',
-    statMods: { def: 1, atk: -3 },
+    statMods: { hp: -2, def: 2, atk: -3 },
     bonusTag: 'guard',
-    description: '如旧檐石兽沉稳护阵，开场附带 6 点护盾（含备战席），防御 +1，攻击 -3。',
+    description: '如旧檐石兽沉稳护阵，开场附带 6 点护盾（含备战席），防御 +2，最大气血 -2、攻击 -3。',
   },
   {
     id: 'affix_tame_shadow',
@@ -836,10 +836,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_ruin_wall',
     name: '残壁',
     rarity: 'common',
-    statMods: { hp: 6, atk: -3, def: -2 },
+    statMods: { hp: 7, atk: -3, def: -2 },
     bonusTag: 'guard',
     description:
-      '身如残壁厚血承压，开场附带 6 点护盾（含备战席），最大气血 +6，攻击 -3、防御 -2。',
+      '身如残壁厚血承压，开场附带 6 点护盾（含备战席），最大气血 +7，攻击 -3、防御 -2。',
   },
   {
     id: 'affix_clear_dew',

@@ -8206,14 +8206,12 @@ describe('CodexDataset static validation', () => {
     expect(relById.get('relic_garrison_plate')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.1 });
   });
 
-  it('[Batch Q2] closes R94 Part B (B5 brine_jar tag, B6 stone_shell/wall clone) & R95 (R95-1 F1 elite knell cap, R95-3 ally_all skill dominance, R95-5 echo_spark_in > echo_rustle, R95-7 hyperbolic multi-hit copy proof, R95-8a/b/c honest copy)', () => {
+  it('[Batch Q2] closes R94 Part B (B6 pairwise Common guard L1>=6; B5 locked tags preserved) & R95 (R95-1 F1 elite cap, R95-2 F3 normal effHp < min F3 elite, R95-3 ally_all strict dominance, R95-5 echo_spark_in + echo_torch copy, R95-7 hyperbolic DEF copy proof, R95-8a/b/c honest copy)', () => {
     const skById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
     const spById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
-    const relById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
-    const afById = new Map(CODEX_DATASET.affixes.map((a) => [a.id, a]));
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
 
-    // 1. [R95-3] Zero strict active ally_all skill dominance (specifically breaks seal_charm_array > corrode_fen via orthogonal corrode status)
+    // 1. [R95-3] Zero strict active ally_all skill dominance (specifically breaks seal_charm_array > corrode_fen via calm_hostility -12 vs -8)
     const activeAllyAll = CODEX_DATASET.skills.filter((s) => s.trigger === 'active' && s.target === 'ally_all');
     const allyAllDom: string[] = [];
     for (const a of activeAllyAll) {
@@ -8242,6 +8240,8 @@ describe('CodexDataset static validation', () => {
         const aSt = statusesOf(a);
         const bSt = statusesOf(b);
         const coversAllBStatuses = [...bSt.entries()].every(([k, v]) => (aSt.get(k) ?? 0) >= v);
+        const strictlyBetterStatus = [...aSt.entries()].some(([k, v]) => v > (bSt.get(k) ?? 0));
+        const strictlyCheaper = aCostCharge < bCostCharge || (aCostCharge === bCostCharge && aCd < bCd);
         if (
           coversAllBStatuses &&
           sumKind(a, 'shield') >= sumKind(b, 'shield') &&
@@ -8250,8 +8250,11 @@ describe('CodexDataset static validation', () => {
           sumKind(a, 'gain_charge') >= sumKind(b, 'gain_charge') &&
           (sumKind(a, 'shield') > sumKind(b, 'shield') ||
             sumKind(a, 'heal') > sumKind(b, 'heal') ||
+            sumKind(a, 'calm_hostility') > sumKind(b, 'calm_hostility') ||
+            sumKind(a, 'gain_charge') > sumKind(b, 'gain_charge') ||
             aGain > bGain ||
-            aSt.size > bSt.size)
+            strictlyCheaper ||
+            strictlyBetterStatus)
         ) {
           allyAllDom.push(`${a.id} > ${b.id}`);
         }
@@ -8259,7 +8262,7 @@ describe('CodexDataset static validation', () => {
     }
     expect(allyAllDom, '[R95-3] Zero active ally_all skill may strictly dominate another').toEqual([]);
 
-    // 2. [R95-1] Floor 1 elites must not exceed levelScale <= 0.60 or combined extraShield <= 30
+    // 2. [R95-1 + R97 P1-2] Floor 1 elites stay <= 0.60 scale & <= 30 combined extraShield; ALL F3 normals stay strictly < min F3 elite live effHp
     const f1Elites = CODEX_DATASET.encounters.filter((e) => e.floorMin === 1 && e.kind === 'elite');
     for (const enc of f1Elites) {
       const maxScale = Math.max(...enc.enemies.map((en) => en.levelScale));
@@ -8267,8 +8270,22 @@ describe('CodexDataset static validation', () => {
       expect(maxScale, `[R95-1] F1 elite ${enc.id} max levelScale (${String(maxScale)}) must stay <= 0.60`).toBeLessThanOrEqual(0.6);
       expect(totalExtraShield, `[R95-1] F1 elite ${enc.id} combined extraShield (${String(totalExtraShield)}) must stay <= 30`).toBeLessThanOrEqual(30);
     }
+    const encEffHp = (enc: (typeof CODEX_DATASET.encounters)[number]): number =>
+      enc.enemies.reduce((sum, en) => {
+        const sp = spById.get(en.speciesId)!;
+        return sum + Math.max(1, Math.round(sp.stats.hp * en.levelScale)) + Math.round((sp.startingShield ?? 0) * en.levelScale) + (en.extraShield ?? 0);
+      }, 0);
+    const f3EliteMinEffHp = Math.min(
+      ...CODEX_DATASET.encounters.filter((e) => e.floorMin <= 3 && e.floorMax >= 3 && e.kind === 'elite').map(encEffHp),
+    );
+    for (const enc of CODEX_DATASET.encounters.filter((e) => e.floorMin <= 3 && e.floorMax >= 3 && e.kind === 'normal')) {
+      expect(
+        encEffHp(enc),
+        `[R97 P1-2] F3 normal ${enc.id} live effHp (${String(encEffHp(enc))}) must stay strictly < min F3 elite effHp (${String(f3EliteMinEffHp)})`,
+      ).toBeLessThan(f3EliteMinEffHp);
+    }
 
-    // 3. [R95-7] Live engine hyperbolic DEF proof (3x5 >= 1x15 across def 8/17/25/40) + zero false multi-hit armor-dilution copy
+    // 3. [R95-7 + R97 P2-1] Live engine hyperbolic DEF proof (3x5 >= 1x15 across def 8/17/25/40) + zero false multi-hit armor-dilution copy
     for (const def of [8, 17, 25, 40] as const) {
       const single = computeIntegerSkillDamage({
         attackerAtk: 16,
@@ -8292,6 +8309,8 @@ describe('CodexDataset static validation', () => {
     }
     expect(skById.get('echo_flute')!.description, '[R95-7] echo_flute must drop false 遇厚甲单段易受减伤 copy').not.toContain('遇厚甲单段易受减伤');
     expect(codexDoc, '[R95-7] docs/CODEX.md §3.3 must drop false 多段低单伤易被护盾与护甲层层稀释 claim').not.toContain('层层稀释');
+    expect(codexDoc, '[R97 P2-1] docs/CODEX.md must drop stale 单段倍率低、极度畏惧厚盾重甲 claim').not.toContain('单段倍率低');
+    expect(spById.get('echo_eave')!.weaknessNote, '[R97 P2-1] echo_eave weaknessNote must drop stale 单段伤害偏低 claim').not.toContain('单段伤害偏低');
 
     // 4. [R95-8a/b/c] Slow 1-stack charge_lock speed-gate disclosure, F4 normal 0-relic note on enc_f34_*, and honest ember_pine note
     for (const spId of ['seal_tile', 'seal_gouge', 'seal_inscribe'] as const) {
@@ -8303,7 +8322,7 @@ describe('CodexDataset static validation', () => {
     expect(codexDoc, '[R95-8b] docs/CODEX.md must disclose F4 normal 0-relic override for enc_f34_* bridging encounters').toMatch(/enc_f34_.*第\s*4\s*层普通战.*0\s*遗物|F3\/F4.*F4\s*普通战.*不掉遗物/);
     expect(codexDoc, '[R95-8c] docs/CODEX.md must drop stale ember_pine 现已稳定处于普通档中游 claim').not.toContain('现已稳定处于普通档中游');
 
-    // 5. [R95-5] Rare echo_torch on_enter passive echo_spark_in must deliver >= 6 pierce power & >= 35% echo ratio (preserving +1鸣/+2易伤 locked by r141-switch-forecast-on-enter-clarity.test.ts)
+    // 5. [R95-5 + R97 P1-1] Rare echo_torch on_enter passive echo_spark_in (>=6 pierce, >=35% echo, +1 echo locked by r141) & exact playstyleTip sync
     const sparkIn = skById.get('echo_spark_in')!;
     const sparkDmg = sparkIn.effects.find((e) => e.kind === 'damage');
     expect(sparkDmg?.power, '[R95-5] echo_spark_in damage power >= 6').toBeGreaterThanOrEqual(6);
@@ -8312,15 +8331,27 @@ describe('CodexDataset static validation', () => {
       sparkIn.effects.find((e) => e.kind === 'apply_status' && e.status?.statusId === 'echo')?.status?.stacks,
       '[R95-5] echo_spark_in preserves +1 echo locked by r141',
     ).toBe(1);
+    const torchTip = spById.get('echo_torch')!.playstyleTip ?? '';
+    expect(torchTip, '[R97 P1-1] echo_torch playstyleTip must sync 35% 余响 & 1 鸣').toContain('35% 余响');
+    expect(torchTip, '[R97 P1-1] echo_torch playstyleTip must sync 1 鸣 2 易伤').toContain('1 鸣 2 易伤');
 
-    // 6. [R94-B6] Separate Common guard near-clone pair affix_stone_shell vs affix_stone_wall (L1 >= 6; note R94-B5 corrode_censer/seal_tablet/brine_jar tags remain locked by R60/R66/relic-synergy-mode.test.ts)
-    const shell = afById.get('affix_stone_shell')!.statMods;
-    const wall = afById.get('affix_stone_wall')!.statMods;
-    const l1 =
-      Math.abs((shell.hp ?? 0) - (wall.hp ?? 0)) +
-      Math.abs((shell.atk ?? 0) - (wall.atk ?? 0)) +
-      Math.abs((shell.def ?? 0) - (wall.def ?? 0)) +
-      Math.abs((shell.spd ?? 0) - (wall.spd ?? 0));
-    expect(l1, `[R94-B6] affix_stone_shell vs affix_stone_wall L1 (${String(l1)}) must be >= 6`).toBeGreaterThanOrEqual(6);
+    // 6. [R94-B6 + R97 P1-3] ALL pairwise Common guard affixes (all 7) must have L1 stat distance >= 6 (zero near-clone whack-a-mole)
+    const commonGuards = CODEX_DATASET.affixes.filter((a) => a.rarity === 'common' && a.bonusTag === 'guard');
+    expect(commonGuards.length, '[R97 P2-2] all 7 Common guard affixes checked').toBe(7);
+    for (let i = 0; i < commonGuards.length; i += 1) {
+      for (let j = i + 1; j < commonGuards.length; j += 1) {
+        const a = commonGuards[i]!.statMods;
+        const b = commonGuards[j]!.statMods;
+        const l1 =
+          Math.abs((a.hp ?? 0) - (b.hp ?? 0)) +
+          Math.abs((a.atk ?? 0) - (b.atk ?? 0)) +
+          Math.abs((a.def ?? 0) - (b.def ?? 0)) +
+          Math.abs((a.spd ?? 0) - (b.spd ?? 0));
+        expect(
+          l1,
+          `[R94-B6 + R97 P1-3] Common guard pair ${commonGuards[i]!.id} <-> ${commonGuards[j]!.id} L1 (${String(l1)}) must be >= 6`,
+        ).toBeGreaterThanOrEqual(6);
+      }
+    }
   });
 });

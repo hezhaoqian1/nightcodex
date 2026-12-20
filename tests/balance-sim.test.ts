@@ -7084,7 +7084,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(b2BondS, `[R94-B2] Bond OOS N=9k spirit_ring (${String(b2BondS)}) > vermilion_cord (${String(b2BondV)})`).toBeGreaterThan(b2BondV);
     expect(b2BondC, `[R94-B2] Bond OOS N=9k cinnabar_casket (${String(b2BondC)}) > spirit_ring (${String(b2BondS)})`).toBeGreaterThan(b2BondS);
 
-    // 3. [R94-B3] All 6 Common guard affixes stay strictly < Uncommon affix_crisp_chime across Guard squads (N=6,000)
+    // 3. [R94-B3 + R97 P2-2] All 7 Common guard affixes stay strictly < Uncommon affix_crisp_chime across Guard squads (N=6,000)
     const guardSqs: readonly (readonly [string, string, string])[] = [
       ['echo_eave', 'corrode_soot', 'ember_candle'],
       ['seal_stele', 'corrode_salt', 'seal_rime'],
@@ -7103,7 +7103,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       return w;
     };
     const crispW = evalGuard6k('affix_crisp_chime');
-    for (const cGuardId of ['affix_iron_scale', 'affix_stone_shell', 'affix_stone_wall', 'affix_ash_shell', 'affix_eave_ward', 'affix_ruin_wall'] as const) {
+    const commonGuardIds = CODEX_DATASET.affixes.filter((a) => a.rarity === 'common' && a.bonusTag === 'guard').map((a) => a.id);
+    expect(commonGuardIds).toHaveLength(7);
+    for (const cGuardId of commonGuardIds) {
       const cw = evalGuard6k(cGuardId);
       expect(cw, `[R94-B3] Common ${cGuardId} (${String(cw)}) must stay < Uncommon affix_crisp_chime (${String(crispW)})`).toBeLessThan(crispW);
     }
