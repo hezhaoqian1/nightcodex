@@ -9190,4 +9190,223 @@ describe('[R166-2-data][P1] exported data singletons & lookup Maps deep immutabi
     expect(toctouRes.errors.some((e) => e.code === 'INVALID_FLOOR_RANGE'), '[R116-3] out-of-range floorMax must emit INVALID_FLOOR_RANGE').toBe(true);
     expect(elapsedMs, '[R116-3] TOCTOU encounter must validate fast (< 250ms)').toBeLessThan(250);
   });
+
+  it('[R117-1/2/3] blocks plain-getter & Proxy length TOCTOU DoS / empty-array bypasses / negative-length bypasses / sp.stats NaN budget bypass', () => {
+    const cloneBase = () => ({
+      species: CODEX_DATASET.species.map((s) => ({ ...s })),
+      skills: CODEX_DATASET.skills.map((s) => ({ ...s })),
+      relics: CODEX_DATASET.relics.map((r) => ({ ...r })),
+      affixes: CODEX_DATASET.affixes.map((a) => ({ ...a })),
+      encounters: CODEX_DATASET.encounters.map((e) => ({ ...e })),
+    });
+
+    // 1. [R117-1] Plain-getter TOCTOU on skill.effects (sparse array DoS & empty bypass)
+    {
+      const ds = cloneBase();
+      let reads = 0;
+      const orig = ds.skills[0]!.effects;
+      Object.defineProperty(ds.skills[0]!, 'effects', {
+        enumerable: true,
+        get() {
+          reads += 1;
+          return reads <= 1 ? orig : new Array(500_000);
+        },
+      });
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(reads, '[R117-1] skill.effects must be read <= 2 times total (scanStrings + single snapshot)').toBeLessThanOrEqual(2);
+      expect(res.errors.length, '[R117-1] skill.effects getter TOCTOU must never emit 500k errors').toBeLessThan(100);
+    }
+
+    // 2. [R117-1] Plain-getter TOCTOU on enc.enemies (sparse DoS & filter re-read bypass)
+    {
+      const ds = cloneBase();
+      let reads = 0;
+      const orig = ds.encounters[0]!.enemies;
+      Object.defineProperty(ds.encounters[0]!, 'enemies', {
+        enumerable: true,
+        get() {
+          reads += 1;
+          return reads <= 1 ? orig : new Array(500_000);
+        },
+      });
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(reads, '[R117-1] enc.enemies must be read <= 2 times total (scanStrings + single snapshot)').toBeLessThanOrEqual(2);
+      expect(res.errors.length, '[R117-1] enc.enemies getter TOCTOU must never emit 500k errors').toBeLessThan(100);
+    }
+
+    // 3. [R117-1] Plain-getter TOCTOU on sp.skillIds (custom iterable hijack)
+    {
+      const ds = cloneBase();
+      let reads = 0;
+      let customEntriesCalled = false;
+      const orig = ds.species[0]!.skillIds;
+      Object.defineProperty(ds.species[0]!, 'skillIds', {
+        enumerable: true,
+        get() {
+          reads += 1;
+          if (reads <= 2) return orig;
+          return {
+            0: orig[0],
+            1: orig[1],
+            2: orig[2],
+            length: 3,
+            entries() {
+              customEntriesCalled = true;
+              return [
+                [0, orig[0]],
+                [1, orig[1]],
+                [2, orig[2]],
+              ].values();
+            },
+          };
+        },
+      });
+      validateDataset(ds as unknown as CodexDataset);
+      expect(customEntriesCalled, '[R117-1] sp.skillIds must never re-read into an attacker custom .entries()').toBe(false);
+      expect(reads, '[R117-1] sp.skillIds must be read <= 2 times total').toBeLessThanOrEqual(2);
+    }
+
+    // 4. [R117-2] Proxy length TOCTOU on readCollection (skills)
+    {
+      let lenReads = 0;
+      const evilSkills = new Proxy([] as unknown[], {
+        get(t, p, rec) {
+          if (p === 'length') {
+            lenReads += 1;
+            return lenReads <= 1 ? 0 : 500_000;
+          }
+          return Reflect.get(t, p, rec);
+        },
+      });
+      const res = validateDataset({
+        species: [],
+        skills: evilSkills,
+        relics: [],
+        affixes: [],
+        encounters: [],
+      } as unknown as CodexDataset);
+      expect(res.summary.skillCount, '[R117-2] readCollection must read length once').toBe(0);
+      expect(res.errors.length, '[R117-2] readCollection must not emit 500k errors').toBeLessThan(100);
+    }
+
+    // 5. [R117-2] Proxy length TOCTOU on hasOnlyNonEmptyStrings & negative/NaN length bypass on all 5 mandatory arrays
+    {
+      const ds = cloneBase();
+      const evilNeg = new Proxy([] as unknown[], {
+        get(t, p, rec) {
+          return p === 'length' ? -1 : Reflect.get(t, p, rec);
+        },
+      });
+      const evilNaN = new Proxy([] as unknown[], {
+        get(t, p, rec) {
+          return p === 'length' ? Number.NaN : Reflect.get(t, p, rec);
+        },
+      });
+      (ds.skills[0] as Record<string, unknown>).tags = evilNeg;
+      (ds.skills[0] as Record<string, unknown>).effects = evilNeg;
+      (ds.species[0] as Record<string, unknown>).weaknessTags = evilNaN;
+      (ds.relics[0] as Record<string, unknown>).synergyTags = evilNeg;
+      (ds.encounters[0] as Record<string, unknown>).enemies = evilNaN;
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(res.ok, '[R117-2] negative/NaN length Proxies must fail validation').toBe(false);
+      expect(res.errors.some((e) => e.path === 'skills[0].tags')).toBe(true);
+      expect(res.errors.some((e) => e.path === 'skills[0].effects')).toBe(true);
+      expect(res.errors.some((e) => e.path === 'species[0].weaknessTags')).toBe(true);
+      expect(res.errors.some((e) => e.path === 'relics[0].synergyTags')).toBe(true);
+      expect(res.errors.some((e) => e.path === 'encounters[0].enemies')).toBe(true);
+    }
+
+    // 6. [R117-3] sp.stats re-read TOCTOU + NaN budget bypass
+    {
+      const ds = cloneBase();
+      let hpReads = 0;
+      ds.species[0] = {
+        ...ds.species[0]!,
+        stats: {
+          get hp() {
+            hpReads += 1;
+            return hpReads <= 2 ? 1000 : Number.NaN;
+          },
+          atk: ds.species[0]!.stats.atk,
+          def: 10,
+          spd: 10,
+        },
+      };
+      const res = validateDataset(ds as unknown as CodexDataset);
+      expect(res.ok, '[R117-3] sp.stats TOCTOU hp=1000->NaN must fail STAT_BUDGET_OUT_OF_RANGE').toBe(false);
+      expect(res.errors.some((e) => e.code === 'STAT_BUDGET_OUT_OF_RANGE')).toBe(true);
+    }
+
+    // 7. [R117-1/2/3] Extra edge cases: empty-array getter bypass, Proxy length TOCTOU on hasOnlyNonEmptyStrings,
+    //    mid-snapshot element revocation, and affix.statMods single-read snapshot
+    {
+      const ds = cloneBase();
+      let effReads = 0;
+      const origEff = ds.skills[0]!.effects;
+      Object.defineProperty(ds.skills[0]!, 'effects', {
+        enumerable: true,
+        get() {
+          effReads += 1;
+          return effReads <= 1 ? origEff : [];
+        },
+      });
+      const resEff = validateDataset(ds as unknown as CodexDataset);
+      expect(effReads, '[R117-1] skill.effects empty bypass must be read <= 2 times').toBeLessThanOrEqual(2);
+      expect(resEff.ok, '[R117-1] empty skill.effects on snapshot read must fail EMPTY_SKILL_EFFECTS').toBe(false);
+      expect(resEff.errors.some((e) => e.code === 'EMPTY_SKILL_EFFECTS')).toBe(true);
+    }
+    {
+      const ds = cloneBase();
+      let tagLenReads = 0;
+      const evilTags = new Proxy(['ok'] as unknown[], {
+        get(t, p, rec) {
+          if (p === 'length') {
+            tagLenReads += 1;
+            return tagLenReads <= 1 ? 1 : 500_000;
+          }
+          if (typeof p === 'string' && /^\d+$/.test(p)) return 'ok';
+          return Reflect.get(t, p, rec);
+        },
+      });
+      (ds.skills[0] as Record<string, unknown>).tags = evilTags;
+      const resTags = validateDataset(ds as unknown as CodexDataset);
+      expect(tagLenReads, '[R117-2] hasOnlyNonEmptyStrings must read length once').toBe(1);
+      expect(resTags.ok).toBe(true);
+    }
+    {
+      const midElem = Proxy.revocable([CODEX_DATASET.skills[0]!], {
+        get(t, p, rec) {
+          if (p === '0') {
+            midElem.revoke();
+            throw new TypeError("Cannot perform 'get' on a proxy that has been revoked");
+          }
+          return Reflect.get(t, p, rec);
+        },
+      });
+      const resMid = validateDataset({
+        species: [],
+        skills: midElem.proxy,
+        relics: [],
+        affixes: [],
+        encounters: [],
+      } as unknown as CodexDataset);
+      expect(resMid.ok).toBe(false);
+      expect(resMid.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path === 'skills')).toBe(true);
+    }
+    {
+      const ds = cloneBase();
+      let modReads = 0;
+      const origMods = ds.affixes[0]!.statMods;
+      Object.defineProperty(ds.affixes[0]!, 'statMods', {
+        enumerable: true,
+        get() {
+          modReads += 1;
+          return modReads <= 2 ? origMods : {};
+        },
+      });
+      const resAff = validateDataset(ds as unknown as CodexDataset);
+      expect(modReads, '[R117-3] affix.statMods must be read <= 2 times total (scanStrings + single snapshot)').toBeLessThanOrEqual(2);
+      expect(resAff.ok).toBe(true);
+    }
+  });
 });
