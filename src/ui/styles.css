@@ -10831,6 +10831,11 @@
     gap: 1px;
   }
 
+  /* R69-B9I (16781 R146 05b 720p): Push .nc-target-pop-statuses +5px below .nc-target-pop-boss so "当前状态" clears 127px fold cleanly (0.0px peek sliver) while keeping Boss section +4.7px above fold */
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) > .nc-target-pop-boss:not([hidden]) + .nc-target-pop-statuses {
+    margin-top: 5px;
+  }
+
   /* R69-B9G ([R161-2] & 16781 R144 Top #1): Multi-foe non-Boss [T] popover (04b, scrollH=128px) steps to 130px (clientH=128 === scrollH=128, 0px clip, still <=132px FOE_BACK_SLOTS[0] clearance) */
   .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss[hidden]) {
     max-height: 130px;
@@ -10933,8 +10938,9 @@
     text-overflow: ellipsis;
   }
 
-  /* R69-B9H (16781 R145 Top #3): When an ultra-long >=32-char condition wraps .nc-binding-bottom to 2 rows (108px [T] cap), collapse --snipe hint to sr-only (+16px reclaimed) so enemy intent damage stays fully readable above the fold */
-  .nc-binding-bar:has(> .nc-binding-bottom > .nc-condition-pill.nc-condition-pill--long:not([hidden])) > .nc-target-popover .nc-target-pop-switch-hint--snipe {
+  /* R69-B9H (16781 R145 Top #3) + R69-B9I ([R163-7]): When an ultra-long >=32-char condition wraps .nc-binding-bottom to 2 rows (108px [T] cap), collapse both --snipe & --preview hints to sr-only (+16px reclaimed; 仅检视 badge remains visible in targetPopBadges) so enemy intent damage stays fully readable above the fold */
+  .nc-binding-bar:has(> .nc-binding-bottom > .nc-condition-pill.nc-condition-pill--long:not([hidden])) > .nc-target-popover .nc-target-pop-switch-hint--snipe,
+  .nc-binding-bar:has(> .nc-binding-bottom > .nc-condition-pill.nc-condition-pill--long:not([hidden])) > .nc-target-popover .nc-target-pop-switch-hint--preview {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -11754,6 +11760,11 @@
   .nc-hud--battle .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock.nc-bottom-dock--relic-empty .nc-party-strip > .nc-party-affix-popover {
     bottom: 42px;
     max-height: 222px;
+  }
+
+  /* R69-B9I (16781 R145 Top #4): Push 720p Codex 兽谱纪要 section cleanly below 711px clipBottom (h4: 686->716px, p.nc-detail-lore: 704->734px, 0px visible sliver on both heading & body, 0px above-fold shift, strictly excluded from <=680px compact & >=781px viewports while preserving R69-B8E/B8G/B8L/B8M rules verbatim) */
+  .nc-codex-detail-wrap > .nc-codex-detail-pane > .nc-detail-section--skills + .nc-detail-section--lore {
+    margin-top: 66px;
   }
 }
 
@@ -13560,6 +13571,11 @@
   /* R69-B7Z (V8-R114 #2): Nudge 1080p Codex left-grid row gap (+3px) so Row 3 title sits cleanly below modal fold instead of clipping mid-glyph */
   .nc-codex-modal .nc-codex-grid {
     gap: 15px 12px;
+  }
+
+  /* R69-B9I (16781 R145 Top #4): Raise 1080p Codex left-grid row-gap +4px (15px -> 19px, preserving 12px column-gap & R69-B9G 0px horizontal overflow) so Row-3 .nc-codex-card-name (未知之兽) shifts 998.6px -> 1006.6px cleanly below 1001px clipBottom (0px half-line clip) */
+  .nc-codex-modal .nc-codex-grid-pane .nc-codex-grid {
+    row-gap: 19px;
   }
 }
 
@@ -17013,6 +17029,10 @@
   /* R69-B9E: Match (0,4,0) specificity of <=780px multi-foe Boss [T] popover rule so <=680px compact viewports strictly enforce 118px */
   .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) {
     max-height: 118px;
+  }
+
+  .nc-binding-bar > .nc-target-popover:has(> .nc-target-pop-switcher:not([hidden])):has(> .nc-target-pop-boss:not([hidden])) > .nc-target-pop-boss:not([hidden]) + .nc-target-pop-statuses {
+    margin-top: 0;
   }
 
   /* R69-B9G ([R161-2] & [R161-1]): Match (0,4,0) multi-foe non-Boss & --long [T] popover guards at <=680px */

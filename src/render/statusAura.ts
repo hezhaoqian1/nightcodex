@@ -104,7 +104,8 @@ const CORRODE_BUBBLE_CALM_STROKE_STYLE = withAlpha(PALETTE.clanCorrode, 0.55);
 const CORRODE_BUBBLE_CALM_GLINT_STYLE = withAlpha(PALETTE.jadeBright, 0.56);
 
 const FLAME_OUTER_FILL_STYLE = withAlpha(PALETTE.elFire, 0.92);
-const FLAME_OUTER_FILL_CALM_STYLE = withAlpha(PALETTE.elFire, 0.58);
+// R69-B9I ([R163-5]): Use amberBright at locked <=0.58/<=0.55 calm alphas so all calm ember fills clear >=3.36:1 across all 13 vision models over #222E4A
+const FLAME_OUTER_FILL_CALM_STYLE = withAlpha(PALETTE.amberBright, 0.58);
 const FLAME_OUTER_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.92);
 const FLAME_OUTER_STROKE_CALM_STYLE = withAlpha(PALETTE.inkDeep, 0.95);
 const FLAME_INNER_FILL_STYLE = withAlpha(PALETTE.amberBright, 0.95);
@@ -112,7 +113,7 @@ const FLAME_INNER_FILL_CALM_STYLE = withAlpha(PALETTE.amberBright, 0.58);
 
 const EMBER_CINDER_STROKE_78_STYLE = withAlpha(PALETTE.inkDeep, 0.78);
 const EMBER_CINDER_CALM_AMBER_STYLE = withAlpha(PALETTE.amberBright, 0.55);
-const EMBER_CINDER_CALM_CLAN_STYLE = withAlpha(PALETTE.amberPrimary, 0.55);
+const EMBER_CINDER_CALM_CLAN_STYLE = withAlpha(PALETTE.amberBright, 0.55);
 const EMBER_CINDER_CALM_STROKE_STYLE = withAlpha(PALETTE.inkDeep, 0.95);
 
 const SEAL_TABLET_AMBER_CALM_DENSE_STYLE = withAlpha(PALETTE.amberBright, 0.8);
@@ -664,8 +665,10 @@ function drawLowHpCrisisUnderlay(
 
   const prevGlobalAlpha = readSafeGlobalAlpha(ctx);
   if (!calmMotion && prevGlobalAlpha !== null) {
-    // Gentle low-frequency breath (~0.35 Hz, zero flashing, zero animated withAlpha floats)
-    const breathAlpha = 0.86 + 0.14 * (0.5 + 0.5 * Math.sin(animTime * 2.2));
+    // Gentle low-frequency breath (~0.35 Hz, zero flashing, zero animated withAlpha floats);
+    // R69-B9I ([R163-5]): Raise dense trough floor to 0.97 so 0.80 * 0.97 = 0.776 stays <=0.80 & >=3.06:1 across 13-model CVD
+    const breathFloor = dense ? 0.97 : 0.86;
+    const breathAlpha = breathFloor + (1 - breathFloor) * (0.5 + 0.5 * Math.sin(animTime * 2.2));
     writeSafeGlobalAlpha(ctx, prevGlobalAlpha * breathAlpha);
   }
   try {
@@ -1857,17 +1860,22 @@ function drawWeaknessCrown(
 function hasStatusAuraCanvasContext(
   ctx: CanvasRenderingContext2D | null | undefined,
 ): ctx is CanvasRenderingContext2D {
-  return (
-    ctx != null &&
-    typeof ctx === 'object' &&
-    typeof ctx.beginPath === 'function' &&
-    typeof ctx.moveTo === 'function' &&
-    typeof ctx.lineTo === 'function' &&
-    typeof ctx.closePath === 'function' &&
-    typeof ctx.stroke === 'function' &&
-    typeof ctx.fill === 'function' &&
-    typeof ctx.arc === 'function'
-  );
+  if (ctx == null || typeof ctx !== 'object') {
+    return false;
+  }
+  try {
+    return (
+      typeof ctx.beginPath === 'function' &&
+      typeof ctx.moveTo === 'function' &&
+      typeof ctx.lineTo === 'function' &&
+      typeof ctx.closePath === 'function' &&
+      typeof ctx.stroke === 'function' &&
+      typeof ctx.fill === 'function' &&
+      typeof ctx.arc === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

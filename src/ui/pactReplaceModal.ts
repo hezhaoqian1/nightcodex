@@ -146,13 +146,16 @@ function canCreateElementOnDoc(doc: Document | null | undefined): doc is Documen
 }
 
 function isElementLike(value: unknown): value is HTMLElement {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  if (typeof document !== 'undefined' && value === document) {
+  if (typeof value !== 'object' || value === null) {
     return false;
   }
   try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    if (typeof document !== 'undefined' && value === document) {
+      return false;
+    }
     const candidate = value as {
       readonly nodeType?: unknown;
       readonly tagName?: unknown;
