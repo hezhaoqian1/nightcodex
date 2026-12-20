@@ -6700,36 +6700,35 @@ export function drawExploreRoamerScoutPill(
           ? PALETTE.amberBright
           : PALETTE.textPrimary;
 
-  try {
-    traceRoundedRect(ctx, rectX, rectY, rectW, rectH, 4);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = borderColor;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
+  // All input validation, Proxy guards, and scratch-buffer geometry are complete above;
+  // draw operations run unswallowed so caller `ctx.save(); try { ... } finally { ctx.restore(); }`
+  // unwinds cleanly to `saveDepth === 0` on mid-draw canvas errors (`[83b670dd P2-1b]`).
+  traceRoundedRect(ctx, rectX, rectY, rectW, rectH, 4);
+  ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
 
-    // Left semantic accent stripe
-    ctx.fillStyle = borderColor;
-    ctx.fillRect(rectX + 1, rectY + 1, 3, rectH - 2);
+  // Left semantic accent stripe
+  ctx.fillStyle = borderColor;
+  ctx.fillRect(rectX + 1, rectY + 1, 3, rectH - 2);
 
-    // Colorblind-safe WuXing geometric emblem
-    const midY = rectY + rectH * 0.5;
-    drawElementEmblem(ctx, scoutElement, rectX + 14, midY, 14);
+  // Colorblind-safe WuXing geometric emblem
+  const midY = rectY + rectH * 0.5;
+  drawElementEmblem(ctx, scoutElement, rectX + 14, midY, 14);
 
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    drawHaloTextInPlace(
-      ctx,
-      scoutLabel,
-      rectX + emblemPadLeft,
-      midY + 0.5,
-      textColor,
-      2.4,
-      rectW - emblemPadLeft - padRight + 2,
-    );
-  } catch {
-    return null;
-  }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  drawHaloTextInPlace(
+    ctx,
+    scoutLabel,
+    rectX + emblemPadLeft,
+    midY + 0.5,
+    textColor,
+    2.4,
+    rectW - emblemPadLeft - padRight + 2,
+  );
   return nextCachedRect;
 }
 

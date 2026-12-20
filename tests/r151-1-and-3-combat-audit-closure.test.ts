@@ -1510,8 +1510,38 @@ describe('[R151-3][P1] — drawExploreRoamerScoutPill null / malformed / throwin
       ),
     ).toBeNull();
 
-    const throwingFillCtx = createSpyCanvasCtx({ throwOnFill: true });
+    // Throwing getter on ctx.fill property access during input validation fails closed cleanly
+    const throwingFillGetterCtx = Object.create(ctx) as CanvasRenderingContext2D;
+    Object.defineProperty(throwingFillGetterCtx, 'fill', {
+      enumerable: true,
+      get: () => {
+        throw new Error('boom-ctx-fill-getter');
+      },
+    });
     expect(
+      drawExploreRoamerScoutPill(
+        throwingFillGetterCtx,
+        validScout,
+        200,
+        validPlayerPos,
+        735,
+        353,
+        52,
+        VIEWPORT.width,
+        VIEWPORT.height,
+        false,
+        false,
+        false,
+        false,
+        null,
+      ),
+    ).toBeNull();
+    expect(drawCalls).toBe(0);
+
+    // Mid-draw ctx.fill() failure propagates cleanly (preserving [83b670dd P2-1b] save/restore unwinding)
+    // without leaving scratchDrawScoutInUse or scratch buffers corrupted for subsequent recovery draws
+    const throwingFillCtx = createSpyCanvasCtx({ throwOnFill: true });
+    expect(() =>
       drawExploreRoamerScoutPill(
         throwingFillCtx,
         validScout,
@@ -1528,7 +1558,7 @@ describe('[R151-3][P1] — drawExploreRoamerScoutPill null / malformed / throwin
         false,
         null,
       ),
-    ).toBeNull();
+    ).toThrow('hostile-ctx-fill');
     expect(drawCalls).toBe(0);
 
     // 3. Revoked cachedRect / revoked avoidRects / frozen cachedRect with valid scout still render cleanly
