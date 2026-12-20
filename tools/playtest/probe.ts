@@ -1,5 +1,6 @@
 import {
   CANONICAL_MIN_60HZ,
+  effectiveHzFromMedianMs,
   resolveEffectiveMeasuredHz,
   sleep,
   type BrowserErrorEvent,
@@ -4147,12 +4148,16 @@ export function aggregateProbeTelemetry(
               over50ms: Number.NaN,
             }
           : sole.framePacing;
-    const segMedianMs =
-      Number.isFinite(baseSoleFramePacing.medianMs) && baseSoleFramePacing.medianMs > 0
-        ? baseSoleFramePacing.medianMs
-        : undefined;
+    const segMedianMsValid = effectiveHzFromMedianMs(baseSoleFramePacing.medianMs) > 0;
+    const segSubMsCorrupt =
+      !segMedianMsValid &&
+      Number.isFinite(baseSoleFramePacing.medianMs) &&
+      baseSoleFramePacing.medianMs > 0;
+    const segMedianMs = segMedianMsValid ? baseSoleFramePacing.medianMs : undefined;
     const segEffectiveHz =
-      Number.isFinite(baseSoleFramePacing.effectiveHz) && baseSoleFramePacing.effectiveHz > 0
+      segMedianMsValid &&
+      Number.isFinite(baseSoleFramePacing.effectiveHz) &&
+      baseSoleFramePacing.effectiveHz > 0
         ? baseSoleFramePacing.effectiveHz
         : undefined;
     const soleResolvedHz = resolveEffectiveMeasuredHz(baseSoleFramePacing);
@@ -4218,12 +4223,16 @@ export function aggregateProbeTelemetry(
           ? {}
           : segMedianMs !== undefined
             ? { segmentMedianMs: segMedianMs }
-            : {}),
+            : segSubMsCorrupt
+              ? { segmentMedianMs: baseSoleFramePacing.medianMs }
+              : {}),
         ...(entry.segmentEffectiveHz !== undefined
           ? {}
           : segEffectiveHz !== undefined
             ? { segmentEffectiveHz: segEffectiveHz }
-            : {}),
+            : segSubMsCorrupt
+              ? { segmentEffectiveHz: 0 }
+              : {}),
       })),
       resumeTimeoutCount: accumulateResumeTimeoutCount(0, sole.resumeTimeoutCount),
       ...(soleWarning !== undefined ? { segmentHzDriftWarning: soleWarning } : {}),
@@ -4275,10 +4284,15 @@ export function aggregateProbeTelemetry(
         ? seg.framePacing.slowFramesOver50ms.map((ev) => ({ ...ev, segmentIndex }))
         : [],
     );
-    const segMedianValid =
-      Number.isFinite(seg.framePacing.medianMs) && seg.framePacing.medianMs > 0;
+    const segMedianValid = effectiveHzFromMedianMs(seg.framePacing.medianMs) > 0;
+    const segSubMsCorrupt =
+      !segMedianValid &&
+      Number.isFinite(seg.framePacing.medianMs) &&
+      seg.framePacing.medianMs > 0;
     const segEffectiveValid =
-      Number.isFinite(seg.framePacing.effectiveHz) && seg.framePacing.effectiveHz > 0;
+      segMedianValid &&
+      Number.isFinite(seg.framePacing.effectiveHz) &&
+      seg.framePacing.effectiveHz > 0;
     const segResolvedHz = resolveEffectiveMeasuredHz(seg.framePacing);
     if (
       Number.isFinite(seg.framePacing.totalFrames) &&
@@ -4326,14 +4340,8 @@ export function aggregateProbeTelemetry(
     );
     resumeTimeoutCount = accumulateResumeTimeoutCount(resumeTimeoutCount, seg.resumeTimeoutCount);
 
-    const segMedianMs =
-      Number.isFinite(seg.framePacing.medianMs) && seg.framePacing.medianMs > 0
-        ? seg.framePacing.medianMs
-        : undefined;
-    const segEffectiveHz =
-      Number.isFinite(seg.framePacing.effectiveHz) && seg.framePacing.effectiveHz > 0
-        ? seg.framePacing.effectiveHz
-        : undefined;
+    const segMedianMs = segMedianValid ? seg.framePacing.medianMs : undefined;
+    const segEffectiveHz = segEffectiveValid ? seg.framePacing.effectiveHz : undefined;
     for (const entry of seg.battleEntries) {
       battleEntries.push({
         ...entry,
@@ -4342,12 +4350,16 @@ export function aggregateProbeTelemetry(
           ? {}
           : segMedianMs !== undefined
             ? { segmentMedianMs: segMedianMs }
-            : {}),
+            : segSubMsCorrupt
+              ? { segmentMedianMs: seg.framePacing.medianMs }
+              : {}),
         ...(entry.segmentEffectiveHz !== undefined
           ? {}
           : segEffectiveHz !== undefined
             ? { segmentEffectiveHz: segEffectiveHz }
-            : {}),
+            : segSubMsCorrupt
+              ? { segmentEffectiveHz: 0 }
+              : {}),
         battleIndex: battleEntries.length + 1,
       });
     }

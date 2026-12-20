@@ -110,6 +110,8 @@ export interface DungeonBatchReport {
 
 const MAX_RECORDED_FAILURES = 10;
 const VAULT_ALERT_WALK_SLACK = 4;
+const MAX_VALIDATOR_GRID_CELLS = 1_000_000;
+const MAX_VALIDATOR_COLLECTION_LEN = 65_536;
 
 const CARDINAL_DX: readonly number[] = [0, 1, 0, -1];
 const CARDINAL_DY: readonly number[] = [-1, 0, 1, 0];
@@ -676,6 +678,7 @@ interface SecretRoomSnapshot {
   readonly crackedWallPos: Point | null;
   readonly pos: Point | null;
   readonly chamberTiles: readonly (Point | null)[] | null;
+  readonly chamberTilesOverCap?: boolean;
 }
 
 function createEmptyFloorMetrics(): DungeonFloorMetrics {
@@ -789,15 +792,27 @@ function validateDungeonFloorCore(
   const rawPlayerPos = floor.playerPos;
   readState.context = 'floor.stairsPos';
   const rawStairsPos = floor.stairsPos;
+  const widthValid = Number.isInteger(width) && width >= 1;
+  const heightValid = Number.isInteger(height) && height >= 1;
+  const dimsValid = widthValid && heightValid;
+  const expectedTiles = dimsValid ? width * height : 0;
+  const expectedTilesSafe =
+    dimsValid &&
+    Number.isSafeInteger(expectedTiles) &&
+    expectedTiles >= 1 &&
+    expectedTiles <= MAX_VALIDATOR_GRID_CELLS;
+
   readState.context = 'floor.tiles';
   const tilesArrayValid = Array.isArray(rawTiles);
   const rawTilesLength = tilesArrayValid
     ? readSafeArrayLengthOrThrow(rawTiles)
     : 0;
-  const tiles: TileKind[] = tilesArrayValid
+  const canSnapshotTiles =
+    tilesArrayValid && expectedTilesSafe && rawTilesLength === expectedTiles;
+  const tiles: TileKind[] = canSnapshotTiles
     ? new Array<TileKind>(rawTilesLength)
     : [];
-  if (tilesArrayValid) {
+  if (canSnapshotTiles) {
     for (let i = 0; i < rawTilesLength; i++) {
       readState.index = i;
       tiles[i] = rawTiles[i] as TileKind;
@@ -809,10 +824,16 @@ function validateDungeonFloorCore(
   const rawVisibleLength = visibleArrayValid
     ? readSafeArrayLengthOrThrow(rawVisible)
     : 0;
-  const visible: unknown[] = visibleArrayValid
+  const canSnapshotVisible =
+    visibleArrayValid &&
+    expectedTilesSafe &&
+    tilesArrayValid &&
+    rawTilesLength === expectedTiles &&
+    rawVisibleLength === expectedTiles;
+  const visible: unknown[] = canSnapshotVisible
     ? new Array<unknown>(rawVisibleLength)
     : [];
-  if (visibleArrayValid) {
+  if (canSnapshotVisible) {
     for (let i = 0; i < rawVisibleLength; i++) {
       readState.index = i;
       visible[i] = rawVisible[i];
@@ -824,10 +845,16 @@ function validateDungeonFloorCore(
   const rawExploredLength = exploredArrayValid
     ? readSafeArrayLengthOrThrow(rawExplored)
     : 0;
-  const explored: unknown[] = exploredArrayValid
+  const canSnapshotExplored =
+    exploredArrayValid &&
+    expectedTilesSafe &&
+    tilesArrayValid &&
+    rawTilesLength === expectedTiles &&
+    rawExploredLength === expectedTiles;
+  const explored: unknown[] = canSnapshotExplored
     ? new Array<unknown>(rawExploredLength)
     : [];
-  if (exploredArrayValid) {
+  if (canSnapshotExplored) {
     for (let i = 0; i < rawExploredLength; i++) {
       readState.index = i;
       explored[i] = rawExplored[i];
@@ -849,7 +876,7 @@ function validateDungeonFloorCore(
     : 0;
   const rooms: RoomSnapshot[] = [];
   const rawRoomSlots: Array<RoomSnapshot | string> = [];
-  if (roomsArrayValid) {
+  if (roomsArrayValid && rawRoomsLength <= MAX_VALIDATOR_COLLECTION_LEN) {
     for (let i = 0; i < rawRoomsLength; i++) {
       readState.index = i;
       const rawRoom: Room | undefined = rawRooms[i];
@@ -902,13 +929,16 @@ function validateDungeonFloorCore(
   readState.context = 'floor';
 
   // 1. Dimensions, floor metadata, and flat array length checks.
-  const widthValid = Number.isInteger(width) && width >= 1;
-  const heightValid = Number.isInteger(height) && height >= 1;
   if (!widthValid) {
     errors.push(`Invalid floor width: ${String(width)} (expected integer >= 1)`);
   }
   if (!heightValid) {
     errors.push(`Invalid floor height: ${String(height)} (expected integer >= 1)`);
+  }
+  if (dimsValid && !expectedTilesSafe) {
+    errors.push(
+      `Floor dimensions ${width}x${height} (${expectedTiles} tiles) exceed maximum supported grid size ${MAX_VALIDATOR_GRID_CELLS}`,
+    );
   }
   const floorIndexValid = Number.isInteger(floorIndex) && floorIndex >= 1;
   if (!floorIndexValid) {
@@ -924,50 +954,69 @@ function validateDungeonFloorCore(
     );
   }
 
-  const dimsValid = widthValid && heightValid;
-  const expectedTiles = dimsValid ? width * height : 0;
-
   if (!tilesArrayValid) {
     errors.push(
       `Invalid tiles: expected array (${formatValue(rawTiles)})`,
     );
-  } else if (dimsValid && tiles.length !== expectedTiles) {
-    errors.push(
-      `tiles.length (${tiles.length}) does not match width * height (${expectedTiles})`,
-    );
+  } else {
+    if (rawTilesLength > MAX_VALIDATOR_GRID_CELLS) {
+      errors.push(
+        `Invalid tiles: array length (${rawTilesLength}) exceeds maximum ${MAX_VALIDATOR_GRID_CELLS}`,
+      );
+    }
+    if (dimsValid && rawTilesLength !== expectedTiles) {
+      errors.push(
+        `tiles.length (${rawTilesLength}) does not match width * height (${expectedTiles})`,
+      );
+    }
   }
   if (!visibleArrayValid) {
     errors.push(
       `Invalid visible: expected array (${formatValue(rawVisible)})`,
     );
-  } else if (tilesArrayValid) {
-    if (visible.length !== tiles.length) {
+  } else {
+    if (rawVisibleLength > MAX_VALIDATOR_GRID_CELLS) {
       errors.push(
-        `visible.length (${visible.length}) does not match tiles.length (${tiles.length})`,
+        `Invalid visible: array length (${rawVisibleLength}) exceeds maximum ${MAX_VALIDATOR_GRID_CELLS}`,
       );
     }
-  } else if (dimsValid && visible.length !== expectedTiles) {
-    errors.push(
-      `visible.length (${visible.length}) does not match width * height (${expectedTiles})`,
-    );
+    if (tilesArrayValid) {
+      if (rawVisibleLength !== rawTilesLength) {
+        errors.push(
+          `visible.length (${rawVisibleLength}) does not match tiles.length (${rawTilesLength})`,
+        );
+      }
+    } else if (dimsValid && rawVisibleLength !== expectedTiles) {
+      errors.push(
+        `visible.length (${rawVisibleLength}) does not match width * height (${expectedTiles})`,
+      );
+    }
   }
   if (!exploredArrayValid) {
     errors.push(
       `Invalid explored: expected array (${formatValue(rawExplored)})`,
     );
-  } else if (tilesArrayValid) {
-    if (explored.length !== tiles.length) {
+  } else {
+    if (rawExploredLength > MAX_VALIDATOR_GRID_CELLS) {
       errors.push(
-        `explored.length (${explored.length}) does not match tiles.length (${tiles.length})`,
+        `Invalid explored: array length (${rawExploredLength}) exceeds maximum ${MAX_VALIDATOR_GRID_CELLS}`,
       );
     }
-  } else if (dimsValid && explored.length !== expectedTiles) {
-    errors.push(
-      `explored.length (${explored.length}) does not match width * height (${expectedTiles})`,
-    );
+    if (tilesArrayValid) {
+      if (rawExploredLength !== rawTilesLength) {
+        errors.push(
+          `explored.length (${rawExploredLength}) does not match tiles.length (${rawTilesLength})`,
+        );
+      }
+    } else if (dimsValid && rawExploredLength !== expectedTiles) {
+      errors.push(
+        `explored.length (${rawExploredLength}) does not match width * height (${expectedTiles})`,
+      );
+    }
   }
 
-  const gridUsable = dimsValid && tilesArrayValid && tiles.length === expectedTiles;
+  const gridUsable =
+    expectedTilesSafe && tilesArrayValid && rawTilesLength === expectedTiles;
 
   let walkableTiles = 0;
   let invalidTileCount = 0;
@@ -1042,6 +1091,10 @@ function validateDungeonFloorCore(
   if (!roomsArrayValid) {
     errors.push(
       `Invalid rooms: expected array (${formatValue(rawRooms)})`,
+    );
+  } else if (rawRoomsLength > MAX_VALIDATOR_COLLECTION_LEN) {
+    errors.push(
+      `Invalid floor.rooms: array length (${rawRoomsLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
     );
   } else if (rawRoomsLength === 0) {
     errors.push('Floor has zero rooms');
@@ -1266,56 +1319,82 @@ function validateDungeonFloorCore(
   let secretRoomSnapshots: Array<SecretRoomSnapshot | null> | null = null;
   if (Array.isArray(rawSecretRooms)) {
     const rawSecretRoomLength = readSafeArrayLengthOrThrow(rawSecretRooms);
-    secretRoomSnapshots = new Array<SecretRoomSnapshot | null>(
-      rawSecretRoomLength,
-    );
-    for (let si = 0; si < rawSecretRoomLength; si++) {
-      readState.index = si;
-      const rawSr: SecretRoomNode | undefined = rawSecretRooms[si];
-      if (rawSr === undefined || !isPlainObjectStrict(rawSr)) {
-        secretRoomSnapshots[si] = null;
-        continue;
-      }
-      const id: string = rawSr.id;
-      const kind: SecretRoomKind = rawSr.kind;
-      const revealed: boolean = rawSr.revealed;
-      const claimed: boolean = rawSr.claimed;
-
-      const rawCwPos: Point = rawSr.crackedWallPos;
-      const crackedWallPos: Point | null = isPlainObjectStrict(rawCwPos)
-        ? { x: rawCwPos.x, y: rawCwPos.y }
-        : null;
-
-      const rawPos: Point = rawSr.pos;
-      const pos: Point | null = isPlainObjectStrict(rawPos)
-        ? { x: rawPos.x, y: rawPos.y }
-        : null;
-
-      const rawChamberTiles: readonly Point[] = rawSr.chamberTiles;
-      let chamberTiles: Array<Point | null> | null = null;
-      if (Array.isArray(rawChamberTiles)) {
-        const rawChamberLength = readSafeArrayLengthOrThrow(rawChamberTiles);
-        chamberTiles = new Array<Point | null>(rawChamberLength);
-        for (let ci = 0; ci < rawChamberLength; ci++) {
-          const rawCt: Point | undefined = rawChamberTiles[ci];
-          chamberTiles[ci] =
-            rawCt !== undefined && isPlainObjectStrict(rawCt)
-              ? { x: rawCt.x, y: rawCt.y }
-              : null;
+    if (rawSecretRoomLength > MAX_VALIDATOR_COLLECTION_LEN) {
+      errors.push(
+        `Invalid floor.secretRooms: array length (${rawSecretRoomLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
+      );
+      secretRoomSnapshots = [];
+    } else {
+      secretRoomSnapshots = new Array<SecretRoomSnapshot | null>(
+        rawSecretRoomLength,
+      );
+      let totalChamberTiles = 0;
+      for (let si = 0; si < rawSecretRoomLength; si++) {
+        readState.index = si;
+        const rawSr: SecretRoomNode | undefined = rawSecretRooms[si];
+        if (rawSr === undefined || !isPlainObjectStrict(rawSr)) {
+          secretRoomSnapshots[si] = null;
+          continue;
         }
-      }
+        const id: string = rawSr.id;
+        const kind: SecretRoomKind = rawSr.kind;
+        const revealed: boolean = rawSr.revealed;
+        const claimed: boolean = rawSr.claimed;
 
-      secretRoomSnapshots[si] = {
-        id,
-        kind,
-        revealed,
-        claimed,
-        crackedWallPos,
-        pos,
-        chamberTiles,
-      };
+        const rawCwPos: Point = rawSr.crackedWallPos;
+        const crackedWallPos: Point | null = isPlainObjectStrict(rawCwPos)
+          ? { x: rawCwPos.x, y: rawCwPos.y }
+          : null;
+
+        const rawPos: Point = rawSr.pos;
+        const pos: Point | null = isPlainObjectStrict(rawPos)
+          ? { x: rawPos.x, y: rawPos.y }
+          : null;
+
+        const rawChamberTiles: readonly Point[] = rawSr.chamberTiles;
+        let chamberTiles: Array<Point | null> | null = null;
+        let chamberTilesOverCap = false;
+        if (Array.isArray(rawChamberTiles)) {
+          const rawChamberLength = readSafeArrayLengthOrThrow(rawChamberTiles);
+          if (rawChamberLength > MAX_VALIDATOR_COLLECTION_LEN) {
+            chamberTilesOverCap = true;
+            errors.push(
+              `Invalid floor.secretRooms[${si}].chamberTiles: array length (${rawChamberLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
+            );
+          } else if (
+            totalChamberTiles + rawChamberLength >
+            MAX_VALIDATOR_COLLECTION_LEN
+          ) {
+            chamberTilesOverCap = true;
+            errors.push(
+              `Invalid floor.secretRooms[${si}].chamberTiles: cumulative chamberTiles total (${totalChamberTiles + rawChamberLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
+            );
+          } else {
+            totalChamberTiles += rawChamberLength;
+            chamberTiles = new Array<Point | null>(rawChamberLength);
+            for (let ci = 0; ci < rawChamberLength; ci++) {
+              const rawCt: Point | undefined = rawChamberTiles[ci];
+              chamberTiles[ci] =
+                rawCt !== undefined && isPlainObjectStrict(rawCt)
+                  ? { x: rawCt.x, y: rawCt.y }
+                  : null;
+            }
+          }
+        }
+
+        secretRoomSnapshots[si] = {
+          id,
+          kind,
+          revealed,
+          claimed,
+          crackedWallPos,
+          pos,
+          chamberTiles,
+          ...(chamberTilesOverCap ? { chamberTilesOverCap: true } : {}),
+        };
+      }
+      readState.index = -1;
     }
-    readState.index = -1;
   }
   readState.context = 'floor';
 
@@ -1572,7 +1651,12 @@ function validateDungeonFloorCore(
   } else {
     const seenShrineIds = new Set<string>();
     const rawShrineLength = readSafeArrayLengthOrThrow(rawShrines);
-    for (let si = 0; si < rawShrineLength; si++) {
+    if (rawShrineLength > MAX_VALIDATOR_COLLECTION_LEN) {
+      errors.push(
+        `Invalid floor.shrines: array length (${rawShrineLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
+      );
+    } else {
+      for (let si = 0; si < rawShrineLength; si++) {
       readState.index = si;
       const shrine: ShrineNode | undefined = rawShrines[si];
       if (shrine === undefined || !isPlainObjectStrict(shrine)) {
@@ -1625,8 +1709,9 @@ function validateDungeonFloorCore(
         'static',
         claimed !== true,
       );
+      }
+      readState.index = -1;
     }
-    readState.index = -1;
   }
   readState.context = 'floor';
 
@@ -1648,7 +1733,12 @@ function validateDungeonFloorCore(
     } else {
       const seenSanctuaryIds = new Set<string>();
       const rawSanctuaryLength = readSafeArrayLengthOrThrow(rawSanctuaries);
-      for (let sani = 0; sani < rawSanctuaryLength; sani++) {
+      if (rawSanctuaryLength > MAX_VALIDATOR_COLLECTION_LEN) {
+        errors.push(
+          `Invalid floor.sanctuaries: array length (${rawSanctuaryLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
+        );
+      } else {
+        for (let sani = 0; sani < rawSanctuaryLength; sani++) {
         readState.index = sani;
         const sanctuary: SanctuaryNode | undefined = rawSanctuaries[sani];
         if (sanctuary === undefined || !isPlainObjectStrict(sanctuary)) {
@@ -1723,8 +1813,9 @@ function validateDungeonFloorCore(
           'static',
           used !== true,
         );
+        }
+        readState.index = -1;
       }
-      readState.index = -1;
     }
   }
   readState.context = 'floor';
@@ -1748,7 +1839,12 @@ function validateDungeonFloorCore(
     } else {
       const seenVaultIds = new Set<string>();
       const rawVaultLength = readSafeArrayLengthOrThrow(rawVaults);
-      for (let vi = 0; vi < rawVaultLength; vi++) {
+      if (rawVaultLength > MAX_VALIDATOR_COLLECTION_LEN) {
+        errors.push(
+          `Invalid floor.vaults: array length (${rawVaultLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
+        );
+      } else {
+        for (let vi = 0; vi < rawVaultLength; vi++) {
         readState.index = vi;
         const vault: VaultNode | undefined = rawVaults[vi];
         if (vault === undefined || !isPlainObjectStrict(vault)) {
@@ -1812,8 +1908,9 @@ function validateDungeonFloorCore(
           'static',
           opened !== true,
         );
+        }
+        readState.index = -1;
       }
-      readState.index = -1;
     }
   }
   readState.context = 'floor';
@@ -1835,7 +1932,12 @@ function validateDungeonFloorCore(
       const seenAltarIds = new Set<string>();
       const rawAltarLength = readSafeArrayLengthOrThrow(rawAltars);
 
-      for (let ai = 0; ai < rawAltarLength; ai++) {
+      if (rawAltarLength > MAX_VALIDATOR_COLLECTION_LEN) {
+        errors.push(
+          `Invalid floor.altars: array length (${rawAltarLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
+        );
+      } else {
+        for (let ai = 0; ai < rawAltarLength; ai++) {
         readState.index = ai;
         const altar: AltarNode | undefined = rawAltars[ai];
         if (altar === undefined || !isPlainObjectStrict(altar)) {
@@ -1949,8 +2051,9 @@ function validateDungeonFloorCore(
             used !== true,
           );
         }
+        }
+        readState.index = -1;
       }
-      readState.index = -1;
     }
   }
   readState.context = 'floor';
@@ -1972,7 +2075,12 @@ function validateDungeonFloorCore(
       const seenEliteTrialIds = new Set<string>();
       const rawEliteTrialLength = readSafeArrayLengthOrThrow(rawEliteTrials);
 
-      for (let ei = 0; ei < rawEliteTrialLength; ei++) {
+      if (rawEliteTrialLength > MAX_VALIDATOR_COLLECTION_LEN) {
+        errors.push(
+          `Invalid floor.eliteTrials: array length (${rawEliteTrialLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
+        );
+      } else {
+        for (let ei = 0; ei < rawEliteTrialLength; ei++) {
         readState.index = ei;
         const trial: EliteTrialNode | undefined = rawEliteTrials[ei];
         if (trial === undefined || !isPlainObjectStrict(trial)) {
@@ -2082,8 +2190,9 @@ function validateDungeonFloorCore(
             resolved !== true,
           );
         }
+        }
+        readState.index = -1;
       }
-      readState.index = -1;
     }
   }
   readState.context = 'floor';
@@ -2265,7 +2374,9 @@ function validateDungeonFloorCore(
 
         const chamberIdxSet = new Set<number>();
         const chamberTiles = sr.chamberTiles;
-        if (chamberTiles === null || chamberTiles.length === 0) {
+        if (sr.chamberTilesOverCap === true) {
+          // Over-cap chamberTiles error already recorded during single-pass snapshot.
+        } else if (chamberTiles === null || chamberTiles.length === 0) {
           errors.push(
             `Secret room ${srIdLabel} chamberTiles must be a non-empty array`,
           );
@@ -2630,7 +2741,12 @@ function validateDungeonFloorCore(
   } else {
     const seenEncounterIds = new Set<string>();
     const rawEncounterLength = readSafeArrayLengthOrThrow(rawEncounters);
-    for (let ei = 0; ei < rawEncounterLength; ei++) {
+    if (rawEncounterLength > MAX_VALIDATOR_COLLECTION_LEN) {
+      errors.push(
+        `Invalid floor.encounters: array length (${rawEncounterLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
+      );
+    } else {
+      for (let ei = 0; ei < rawEncounterLength; ei++) {
       readState.index = ei;
       const enc: EncounterNode | undefined = rawEncounters[ei];
       if (enc === undefined || !isPlainObjectStrict(enc)) {
@@ -2827,8 +2943,9 @@ function validateDungeonFloorCore(
         true,
         allowPlayerOutsideSpawn && hasValidActiveDisengageGrace,
       );
+      }
+      readState.index = -1;
     }
-    readState.index = -1;
   }
   readState.context = 'floor';
 
@@ -2844,9 +2961,14 @@ function validateDungeonFloorCore(
     } else {
       const seenTrapIds = new Set<string>();
       const rawTrapLength = readSafeArrayLengthOrThrow(rawTraps);
-      trapCount = rawTrapLength;
+      if (rawTrapLength > MAX_VALIDATOR_COLLECTION_LEN) {
+        errors.push(
+          `Invalid floor.traps: array length (${rawTrapLength}) exceeds maximum ${MAX_VALIDATOR_COLLECTION_LEN}`,
+        );
+      } else {
+        trapCount = rawTrapLength;
 
-      for (let ti = 0; ti < rawTrapLength; ti++) {
+        for (let ti = 0; ti < rawTrapLength; ti++) {
         readState.index = ti;
         const trap: TrapNode | undefined = rawTraps[ti];
         if (trap === undefined || !isPlainObjectStrict(trap)) {
@@ -2991,8 +3113,9 @@ function validateDungeonFloorCore(
             }
           }
         }
+        }
+        readState.index = -1;
       }
-      readState.index = -1;
     }
   }
   readState.context = 'floor';
@@ -3349,10 +3472,8 @@ function validateDungeonFloorCore(
   // 8. FOV mask consistency.
   if (
     gridUsable &&
-    visibleArrayValid &&
-    exploredArrayValid &&
-    visible.length === expectedTiles &&
-    explored.length === expectedTiles
+    canSnapshotVisible &&
+    canSnapshotExplored
   ) {
     if (
       playerInBounds &&
@@ -4465,7 +4586,10 @@ export function validateDungeonBatch(
   if (typeof generateForSeed === 'function') {
     try {
       if (Array.isArray(seeds)) {
-        rawSeedCount = readSafeArrayLengthOrThrow(seeds);
+        const len = readSafeArrayLengthOrThrow(seeds);
+        if (len <= MAX_VALIDATOR_COLLECTION_LEN) {
+          rawSeedCount = len;
+        }
       }
     } catch {
       rawSeedCount = 0;
@@ -4777,8 +4901,8 @@ export function validateCourtyardHearths(
   }
 }
 
-const MAX_COURTYARD_HEARTH_VALIDATOR_GRID_CELLS = 1_000_000;
-const MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN = 65_536;
+const MAX_COURTYARD_HEARTH_VALIDATOR_GRID_CELLS = MAX_VALIDATOR_GRID_CELLS;
+const MAX_COURTYARD_HEARTH_VALIDATOR_COLLECTION_LEN = MAX_VALIDATOR_COLLECTION_LEN;
 
 function snapshotOptionalPosListForHearths(
   rawList: unknown,
