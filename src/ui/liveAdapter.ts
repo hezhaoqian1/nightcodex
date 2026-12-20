@@ -25425,6 +25425,230 @@ function formatPartyFaintedSubject(
   return `我方 ${entries.length} 兽`;
 }
 
+const MAX_ENCOUNTER_COMPANION_SCAN = 8;
+const MAX_WHISPER_ENEMY_LOOKUP = 64;
+
+interface ResolvedWhisperEnemyKiller {
+  readonly name: string;
+  readonly enemyIndex: number;
+  readonly listValidCount: number;
+}
+
+interface EnemyKillerListScanResult {
+  readonly matched: boolean;
+  readonly killer: ResolvedWhisperEnemyKiller | null;
+}
+
+function resolveSafeWhisperEnemyName(
+  rawSpeciesId: unknown,
+  index: ContentIndex,
+  maxChars = 8,
+): string | null {
+  const trimmed = typeof rawSpeciesId === 'string' ? rawSpeciesId.trim() : '';
+  if (
+    trimmed.length === 0 ||
+    isUnsafeWhisperIdKey(trimmed) ||
+    UNSAFE_WHISPER_LITERAL_LABELS.has(trimmed)
+  ) {
+    return null;
+  }
+  const fromPack = index.speciesById.get(trimmed);
+  const fromPackName = isNonArrayObjectSafe(fromPack) ? readPropSafe(fromPack, 'name') : undefined;
+  const fallbackDef = SPECIES_BY_ID.get(trimmed);
+  const fallbackName = isNonArrayObjectSafe(fallbackDef)
+    ? readPropSafe(fallbackDef, 'name')
+    : undefined;
+  const rawName =
+    typeof fromPackName === 'string' && fromPackName.trim().length > 0
+      ? fromPackName
+      : fallbackName;
+  if (typeof rawName !== 'string') {
+    return null;
+  }
+  const sanitized = sanitizeWhisperDisplayLabel(rawName);
+  if (
+    sanitized === null ||
+    sanitized === '未知异兽' ||
+    UNSAFE_WHISPER_LITERAL_LABELS.has(sanitized) ||
+    findForbiddenTerm(sanitized) !== null
+  ) {
+    return null;
+  }
+  if (sanitized.length <= maxChars) {
+    return sanitized;
+  }
+  return `${sanitized.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+function findEnemyKillerInList(
+  rawList: unknown,
+  actorUid: string,
+  index: ContentIndex,
+): EnemyKillerListScanResult {
+  if (!isSafeArray(rawList)) {
+    return { matched: false, killer: null };
+  }
+  const rawLen = readPropSafe(rawList, 'length');
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+    return { matched: false, killer: null };
+  }
+  const scanLimit = Math.min(Math.floor(rawLen), MAX_WHISPER_ENEMY_LOOKUP);
+  let validCount = 0;
+  let matched = false;
+  let matchedName: string | null = null;
+  let matchedValidIdx = -1;
+  for (let i = 0; i < scanLimit; i += 1) {
+    const rawEnemy = readOwnArrayElemSafe(rawList, i);
+    if (!isNonArrayObjectSafe(rawEnemy)) {
+      continue;
+    }
+    const uid = readPropSafe(rawEnemy, 'uid');
+    if (!isNonEmptyUid(uid)) {
+      continue;
+    }
+    const currentValidIdx = validCount;
+    validCount += 1;
+    if (!matched && uid === actorUid) {
+      matched = true;
+      matchedValidIdx = currentValidIdx;
+      matchedName = resolveSafeWhisperEnemyName(readPropSafe(rawEnemy, 'speciesId'), index, 8);
+    }
+  }
+  if (!matched || matchedName === null) {
+    return { matched, killer: null };
+  }
+  return {
+    matched: true,
+    killer: {
+      name: matchedName,
+      enemyIndex: matchedValidIdx,
+      listValidCount: validCount,
+    },
+  };
+}
+
+function resolveBattleEnemyKillerInfo(
+  actorUid: unknown,
+  state: RunState,
+  index: ContentIndex,
+  lastBattleEnemies?: readonly CreatureInstance[],
+  partyUidSet?: ReadonlySet<string>,
+): ResolvedWhisperEnemyKiller | null {
+  if (!isNonEmptyUid(actorUid)) {
+    return null;
+  }
+  if (partyUidSet !== undefined) {
+    if (partyUidSet.has(actorUid)) {
+      return null;
+    }
+  } else {
+    const rawParty = readPropSafe(state, 'party');
+    const rawMembers = isNonArrayObjectSafe(rawParty)
+      ? readPropSafe(rawParty, 'members')
+      : undefined;
+    if (isSafeArray(rawMembers)) {
+      const rawMemberLen = readPropSafe(rawMembers, 'length');
+      const memberLimit =
+        typeof rawMemberLen === 'number' && Number.isFinite(rawMemberLen) && rawMemberLen > 0
+          ? Math.min(Math.floor(rawMemberLen), MAX_WHISPER_ENEMY_LOOKUP)
+          : 0;
+      for (let i = 0; i < memberLimit; i += 1) {
+        const rawMember = readOwnArrayElemSafe(rawMembers, i);
+        if (isNonArrayObjectSafe(rawMember) && readPropSafe(rawMember, 'uid') === actorUid) {
+          return null;
+        }
+      }
+    }
+  }
+  const rawBattle = readPropSafe(state, 'battle');
+  const liveEnemies = isNonArrayObjectSafe(rawBattle)
+    ? readPropSafe(rawBattle, 'enemies')
+    : undefined;
+  const fromLive = findEnemyKillerInList(liveEnemies, actorUid, index);
+  if (fromLive.matched) {
+    return fromLive.killer;
+  }
+  const fromLast = findEnemyKillerInList(lastBattleEnemies, actorUid, index);
+  return fromLast.killer;
+}
+
+function formatEncounterCompanionSuffix(
+  evSpeciesId: unknown,
+  state: RunState,
+  index: ContentIndex,
+): string {
+  if (state.phase !== 'battle') {
+    return '';
+  }
+  const rawBattle = readPropSafe(state, 'battle');
+  if (!isNonArrayObjectSafe(rawBattle)) {
+    return '';
+  }
+  const rawEnemies = readPropSafe(rawBattle, 'enemies');
+  if (!isSafeArray(rawEnemies)) {
+    return '';
+  }
+  const rawLen = readPropSafe(rawEnemies, 'length');
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen < 2) {
+    return '';
+  }
+  const scanLimit = Math.min(Math.floor(rawLen), MAX_ENCOUNTER_COMPANION_SCAN);
+  const validSpeciesIds: string[] = [];
+  for (let i = 0; i < scanLimit; i += 1) {
+    const rawEnemy = readOwnArrayElemSafe(rawEnemies, i);
+    if (!isNonArrayObjectSafe(rawEnemy)) {
+      continue;
+    }
+    const rawHp = readPropSafe(rawEnemy, 'hp');
+    if (typeof rawHp !== 'number' || !Number.isFinite(rawHp) || rawHp <= 0) {
+      continue;
+    }
+    const rawSp = readPropSafe(rawEnemy, 'speciesId');
+    const trimmedSp = typeof rawSp === 'string' ? rawSp.trim() : '';
+    if (
+      trimmedSp.length === 0 ||
+      isUnsafeWhisperIdKey(trimmedSp) ||
+      UNSAFE_WHISPER_LITERAL_LABELS.has(trimmedSp)
+    ) {
+      continue;
+    }
+    validSpeciesIds.push(trimmedSp);
+  }
+  if (validSpeciesIds.length < 2) {
+    return '';
+  }
+  const trimmedLeadSp = typeof evSpeciesId === 'string' ? evSpeciesId.trim() : '';
+  let leadSlotIdx = 0;
+  if (trimmedLeadSp.length > 0) {
+    const matchedIdx = validSpeciesIds.indexOf(trimmedLeadSp);
+    if (matchedIdx >= 0) {
+      leadSlotIdx = matchedIdx;
+    }
+  }
+  let firstCompanionName: string | null = null;
+  let companionCount = 0;
+  for (let i = 0; i < validSpeciesIds.length; i += 1) {
+    if (i === leadSlotIdx) {
+      continue;
+    }
+    const resolvedCompanion = resolveSafeWhisperEnemyName(validSpeciesIds[i], index, 6);
+    if (resolvedCompanion === null) {
+      continue;
+    }
+    if (firstCompanionName === null) {
+      firstCompanionName = resolvedCompanion;
+    }
+    companionCount += 1;
+  }
+  if (firstCompanionName === null || companionCount === 0) {
+    return '';
+  }
+  if (companionCount === 1) {
+    return `（同场 ${firstCompanionName}）`;
+  }
+  return `（同场 ${firstCompanionName} 等 ${companionCount} 兽）`;
+}
+
 function resolveAllyFaintLethalCause(
   lastEvents: readonly (SimEvent | undefined)[],
   faintIdx: number,
@@ -25433,6 +25657,7 @@ function resolveAllyFaintLethalCause(
   index: ContentIndex,
   includeDamage: boolean,
   preReadEvTypes?: readonly (string | undefined)[],
+  lastBattleEnemies?: readonly CreatureInstance[],
 ): string | null {
   if (allyUid === null || faintIdx <= 0) {
     return null;
@@ -25481,7 +25706,18 @@ function resolveAllyFaintLethalCause(
       if (skillName === null) {
         return null;
       }
-      return includeDamage ? `遭「${skillName}」${safeDmg} 伤` : `遭「${skillName}」`;
+      const killerInfo =
+        prevActorUid !== allyUid
+          ? resolveBattleEnemyKillerInfo(prevActorUid, state, index, lastBattleEnemies)
+          : null;
+      const includeKillerName =
+        killerInfo !== null &&
+        (state.phase === 'gameover' ||
+          (killerInfo.listValidCount >= 2 && killerInfo.enemyIndex > 0));
+      const killerSegment = includeKillerName ? ` ${killerInfo.name}` : '';
+      return includeDamage
+        ? `遭${killerSegment}「${skillName}」${safeDmg} 伤`
+        : `遭${killerSegment}「${skillName}」`;
     }
     if (prevType === 'status_damage') {
       const prevDamage = readPropSafe(prev, 'damage');
@@ -25512,6 +25748,7 @@ function formatPartyFaintedWhisper(
   prefix: string,
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
+  lastBattleEnemies?: readonly CreatureInstance[],
 ): string | null {
   if (state.phase === 'victory') {
     return null;
@@ -25530,6 +25767,7 @@ function formatPartyFaintedWhisper(
     index,
     entries.length === 1,
     preReadEvTypes,
+    lastBattleEnemies,
   );
   const isWipe = state.phase === 'gameover';
   const tail = isWipe ? '全队力竭' : '力竭退场';
@@ -25654,9 +25892,10 @@ function formatWhisperForEvent(
       const tier: 'boss' | 'elite' | 'common' =
         ev.tier === 'boss' ? 'boss' : ev.tier === 'elite' ? 'elite' : 'common';
       const name = formatSafeEncounterDisplayName(ev.speciesId, tier, index);
+      const companionSuffix = formatEncounterCompanionSuffix(ev.speciesId, state, index);
       return ev.initiatedBy === 'enemy'
-        ? `${prefix}遭 ${name} 追袭进入遭遇战`
-        : `${prefix}迎面遭遇 ${name}`;
+        ? `${prefix}遭 ${name} 追袭进入遭遇战${companionSuffix}`
+        : `${prefix}迎面遭遇 ${name}${companionSuffix}`;
     }
     case 'encounter_moved': {
       const ev = rawEvent as Extract<SimEvent, { readonly type: 'encounter_moved' }>;
@@ -27130,6 +27369,7 @@ function formatLatestWhisper(
   preReadLastEvents?: readonly (SimEvent | undefined)[],
   preReadEvTypes?: readonly (string | undefined)[],
   preReadScanCount?: number,
+  lastBattleEnemies?: readonly CreatureInstance[],
 ): string | null {
   if (
     state.phase === 'explore' &&
@@ -28009,7 +28249,16 @@ function formatLatestWhisper(
             const skillName =
               resolveBossUltimateDisplayName(atkSkillId, attackBossPhase) ??
               resolveSkillDisplayName(atkSkillId, index);
-            return `${prefix}虽断「${interruptedUltName}」，仍遭「${skillName}」${safeDmg}伤 · 全队力竭`;
+            const atkActorUid = readPropSafe(rawTrailing, 'actorUid');
+            const killerInfo = resolveBattleEnemyKillerInfo(
+              atkActorUid,
+              state,
+              index,
+              lastBattleEnemies,
+              partyUidSet,
+            );
+            const killerSegment = killerInfo !== null ? ` ${killerInfo.name}` : '';
+            return `${prefix}虽断「${interruptedUltName}」，仍遭${killerSegment}「${skillName}」${safeDmg}伤 · 全队力竭`;
           }
         }
         if (evType === 'status_damage') {
@@ -28032,7 +28281,7 @@ function formatLatestWhisper(
       const fallbackCause = resolveDeathCauseLabel(
         state,
         index,
-        undefined,
+        lastBattleEnemies,
         undefined,
         lastEvents,
         evTypes,
@@ -28095,6 +28344,7 @@ function formatLatestWhisper(
             bestCandidateType === 'boss_element_shifted' ||
             bestCandidateType === 'boss_appeared' ||
             bestCandidateType === 'boss_charge_started' ||
+            bestCandidateType === 'encounter_triggered' ||
             (bestCandidateType === 'pact_resolved' &&
               readPropSafe(bestCandidate, 'succeeded') !== true));
         if (wouldHijackWithNonLethalHeadline) {
@@ -28158,7 +28408,16 @@ function formatLatestWhisper(
                 const skillName =
                   resolveBossUltimateDisplayName(atkSkillId, attackBossPhase) ??
                   resolveSkillDisplayName(atkSkillId, index, attackBossPhase);
-                return `${prefix}遭「${skillName}」${safeDmg}伤 · 全队力竭`;
+                const atkActorUid = readPropSafe(rawEv, 'actorUid');
+                const killerInfo = resolveBattleEnemyKillerInfo(
+                  atkActorUid,
+                  state,
+                  index,
+                  lastBattleEnemies,
+                  partyUidSet,
+                );
+                const killerSegment = killerInfo !== null ? ` ${killerInfo.name}` : '';
+                return `${prefix}遭${killerSegment}「${skillName}」${safeDmg}伤 · 全队力竭`;
               }
             }
             if (evType === 'status_damage') {
@@ -28225,6 +28484,7 @@ function formatLatestWhisper(
     prefix,
     evTypes,
     scanCount,
+    lastBattleEnemies,
   );
   if (partyFaintedLine !== null) {
     return partyFaintedLine;
@@ -29453,7 +29713,7 @@ function collectRelicAndAffixPactBonusDetailsView(
 
   const eliteTrialBonusBp = computeEliteTrialPactBonusBpView(battle ?? state.battle);
   if (eliteTrialBonusBp !== 0) {
-    details.push(`高契符印 ${formatSignedPactBonusPctView(eliteTrialBonusBp)}`);
+    details.push(`试炼法则·高契符印 ${formatSignedPactBonusPctView(eliteTrialBonusBp)}`);
   }
 
   return details;
@@ -37471,6 +37731,7 @@ function projectWithIndex(
       localEventsSnap !== null ? localEventsSnap.evTypes : preReadEvTypes!;
     const resolvedScanCount =
       localEventsSnap !== null ? localEventsSnap.scanCount : preReadScanCount!;
+    const safeLastBattleEnemies = isSafeArray(lastBattleEnemies) ? lastBattleEnemies : undefined;
     return {
       phase: statePhase,
       seedLabel: safeSeedLabel(readPropSafe(state, 'seed')),
@@ -37494,7 +37755,7 @@ function projectWithIndex(
         codex,
         index,
         meta,
-        lastBattleEnemies,
+        safeLastBattleEnemies,
         lastBattleWasBoss,
         lastBattleBossArchetypeId,
         lastBattleEnrageStacks,
@@ -37519,6 +37780,7 @@ function projectWithIndex(
         resolvedLastEvents,
         resolvedEvTypes,
         resolvedScanCount,
+        safeLastBattleEnemies,
       ),
       ...(shrineOffer !== null ? { shrineOffer } : {}),
       ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
