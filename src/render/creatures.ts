@@ -5604,7 +5604,7 @@ function renderCreatureLayers(
     !m.undiscovered &&
     m.size >= 64 &&
     isSafeCreatureArray(spec.affixes) &&
-    safeCreatureBoundedLength(spec.affixes, MAX_CREATURE_AFFIXES) > 0
+    spec.affixes.length > 0
   ) {
     drawAffixPips(ctx, spec.affixes, m);
   }
