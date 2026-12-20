@@ -2195,7 +2195,36 @@ export function drawFloorBattleDaisAtmosphere(
     return false;
   }
 
-  const { width, height, daisCx, daisCy, outerRx, outerRy, innerRx, innerRy } = params;
+  let width: unknown;
+  let height: unknown;
+  let daisCx: unknown;
+  let daisCy: unknown;
+  let outerRx: unknown;
+  let outerRy: unknown;
+  let innerRx: unknown;
+  let innerRy: unknown;
+  let rawFloor: unknown;
+  let rawElapsedSec: unknown;
+  let rawReducedMotion: unknown;
+  let rawReducedStimulus: unknown;
+  let rawIsBoss: unknown;
+  try {
+    width = params.width;
+    height = params.height;
+    daisCx = params.daisCx;
+    daisCy = params.daisCy;
+    outerRx = params.outerRx;
+    outerRy = params.outerRy;
+    innerRx = params.innerRx;
+    innerRy = params.innerRy;
+    rawFloor = params.floor;
+    rawElapsedSec = params.elapsedSec;
+    rawReducedMotion = params.reducedMotion;
+    rawReducedStimulus = params.reducedStimulus;
+    rawIsBoss = params.isBoss;
+  } catch {
+    return false;
+  }
   if (
     typeof width !== 'number' ||
     typeof height !== 'number' ||
@@ -2237,14 +2266,12 @@ export function drawFloorBattleDaisAtmosphere(
     return false;
   }
 
-  const floor = resolveFloorNumber(params.floor);
+  const floor = resolveFloorNumber(rawFloor as number);
   const palette = FLOOR_BATTLE_ATMOSPHERE_PALETTES[floor];
   const safeElapsed =
-    typeof params.elapsedSec === 'number' && Number.isFinite(params.elapsedSec)
-      ? params.elapsedSec
-      : 0;
-  const isCalm = params.reducedMotion === true || params.reducedStimulus === true;
-  const isBoss = params.isBoss === true;
+    typeof rawElapsedSec === 'number' && Number.isFinite(rawElapsedSec) ? rawElapsedSec : 0;
+  const isCalm = rawReducedMotion === true || rawReducedStimulus === true;
+  const isBoss = rawIsBoss === true;
 
   // Clamp effective inner radii below outer radii so inter-ring stonework never inverts.
   const effInnerRx = innerRx < outerRx * 0.92 ? innerRx : outerRx * 0.92;

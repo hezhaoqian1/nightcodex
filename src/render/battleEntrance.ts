@@ -547,8 +547,8 @@ function normalizeZero(value: number): number {
   return value === 0 ? 0 : value;
 }
 
-function finiteOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) ? value : fallback;
+function finiteOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
 function easeOutQuad(t: number): number {
@@ -2139,7 +2139,8 @@ function createEmptyAshMote(): AshMote {
 }
 
 function resolveSeed(
-  options: BattleEntranceStartOptions,
+  rawSeed: unknown,
+  isBoss: boolean,
   enemyName: string,
   floor: BattleEntranceFloor | null,
   px: number,
@@ -2147,11 +2148,11 @@ function resolveSeed(
   ex: number,
   ey: number,
 ): number {
-  if (options.seed !== undefined && Number.isFinite(options.seed)) {
-    return options.seed >>> 0;
+  if (typeof rawSeed === 'number' && Number.isFinite(rawSeed)) {
+    return rawSeed >>> 0;
   }
   const floorSuffix = floor !== null ? `:F${floor}` : '';
-  const tag = `${options.isBoss ? 'B' : 'N'}:${px.toFixed(2)},${py.toFixed(2)}>${ex.toFixed(2)},${ey.toFixed(2)}:${enemyName}${floorSuffix}`;
+  const tag = `${isBoss ? 'B' : 'N'}:${px.toFixed(2)},${py.toFixed(2)}>${ex.toFixed(2)},${ey.toFixed(2)}:${enemyName}${floorSuffix}`;
   return hashVisualSeed(tag);
 }
 
@@ -2232,15 +2233,57 @@ export class BattleEntranceDirector {
   }
 
   public start(options: BattleEntranceStartOptions): void {
-    const px = finiteOr(options.playerWorldPos?.x, 0);
-    const py = finiteOr(options.playerWorldPos?.y, 0);
-    const ex = finiteOr(options.enemyWorldPos?.x, px);
-    const ey = finiteOr(options.enemyWorldPos?.y, py);
+    if (options === null || options === undefined || typeof options !== 'object') {
+      return;
+    }
 
-    this.isBoss = options.isBoss === true;
-    this.floor = resolveEntranceFloor(options.floor);
-    this.mode = options.reducedMotion ? 'reduced' : this.isBoss ? 'boss' : 'normal';
-    this.fastNonBoss = options.fastNonBoss === true && !this.isBoss;
+    let rawPlayerX: unknown;
+    let rawPlayerY: unknown;
+    let rawEnemyX: unknown;
+    let rawEnemyY: unknown;
+    let rawIsBoss: unknown;
+    let rawFloor: unknown;
+    let rawReducedMotion: unknown;
+    let rawFastNonBoss: unknown;
+    let rawEnemyName: unknown;
+    let rawRoundLabel: unknown;
+    let rawSeed: unknown;
+    try {
+      const rawPlayerPos: unknown = options.playerWorldPos;
+      if (rawPlayerPos !== null && rawPlayerPos !== undefined && typeof rawPlayerPos === 'object') {
+        rawPlayerX = (rawPlayerPos as Point2D).x;
+        rawPlayerY = (rawPlayerPos as Point2D).y;
+      }
+      const rawEnemyPos: unknown = options.enemyWorldPos;
+      if (rawEnemyPos !== null && rawEnemyPos !== undefined && typeof rawEnemyPos === 'object') {
+        rawEnemyX = (rawEnemyPos as Point2D).x;
+        rawEnemyY = (rawEnemyPos as Point2D).y;
+      }
+      rawIsBoss = options.isBoss;
+      rawFloor = options.floor;
+      rawReducedMotion = options.reducedMotion;
+      rawFastNonBoss = options.fastNonBoss;
+      rawEnemyName = options.enemyName;
+      rawRoundLabel = options.roundLabel;
+      rawSeed = options.seed;
+    } catch {
+      return;
+    }
+
+    const px = finiteOr(rawPlayerX, 0);
+    const py = finiteOr(rawPlayerY, 0);
+    const ex = finiteOr(rawEnemyX, px);
+    const ey = finiteOr(rawEnemyY, py);
+
+    const isBoss = rawIsBoss === true;
+    const floor = resolveEntranceFloor(rawFloor as number | undefined);
+    const mode: BattleEntranceMode = rawReducedMotion ? 'reduced' : isBoss ? 'boss' : 'normal';
+    const fastNonBoss = rawFastNonBoss === true && !isBoss;
+
+    this.isBoss = isBoss;
+    this.floor = floor;
+    this.mode = mode;
+    this.fastNonBoss = fastNonBoss;
     const timings = this.getActiveTimings();
 
     this.totalMs = timings.totalMs;
@@ -2253,23 +2296,23 @@ export class BattleEntranceDirector {
     this.enemyPosRef.x = ex;
     this.enemyPosRef.y = ey;
 
-    const rawName = typeof options.enemyName === 'string' ? options.enemyName.trim() : '';
+    const rawName = typeof rawEnemyName === 'string' ? rawEnemyName.trim() : '';
     this.enemyName = rawName;
 
-    const rawLabel = typeof options.roundLabel === 'string' ? options.roundLabel.trim() : '';
+    const rawLabel = typeof rawRoundLabel === 'string' ? rawRoundLabel.trim() : '';
     this.roundLabel =
       rawLabel.length > 0
         ? rawLabel
-        : this.isBoss
+        : isBoss
           ? DEFAULT_BOSS_ROUND_LABEL
           : DEFAULT_ROUND_LABEL;
 
-    this.seed = resolveSeed(options, rawName, this.floor, px, py, ex, ey);
+    this.seed = resolveSeed(rawSeed, isBoss, rawName, floor, px, py, ex, ey);
     this.activeMoteCount =
-      this.mode === 'reduced' ? 0 : this.mode === 'boss' ? MAX_ASH_MOTES : NORMAL_ASH_MOTES;
+      mode === 'reduced' ? 0 : mode === 'boss' ? MAX_ASH_MOTES : NORMAL_ASH_MOTES;
 
     this.resetBannerMeasureCache();
-    this.populateVisualPools(this.seed, this.isBoss);
+    this.populateVisualPools(this.seed, isBoss);
     this.recomputeSnapshot();
   }
 
