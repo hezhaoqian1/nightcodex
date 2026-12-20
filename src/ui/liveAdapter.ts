@@ -470,6 +470,8 @@ function formatTenthsPct(tenths: number): string {
   return `${(clean / 10).toFixed(1)}%`;
 }
 
+const MAX_HABITAT_FLOOR_VIEW = 99;
+
 function buildContentIndex(content?: ContentPack): ContentIndex {
   if (!isRecord(content)) return EMPTY_CONTENT_INDEX;
   const speciesById = new Map<string, SpeciesDef>();
@@ -488,8 +490,8 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     if (id.length === 0 || !Number.isFinite(floorMin) || !Number.isFinite(floorMax)) {
       return;
     }
-    const minF = Math.max(1, Math.floor(floorMin));
-    const maxF = Math.max(minF, Math.floor(floorMax));
+    const minF = Math.min(MAX_HABITAT_FLOOR_VIEW, Math.max(1, Math.floor(floorMin)));
+    const maxF = Math.min(MAX_HABITAT_FLOOR_VIEW, Math.max(minF, Math.floor(floorMax)));
     let existing = mutableHabitat.get(id);
     if (existing === undefined) {
       existing = {
@@ -647,13 +649,16 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
 
   const habitatBySpecies = new Map<string, SpeciesHabitatInfo>();
   for (const [id, info] of mutableHabitat) {
-    const floors = Array.from(info.floorSet).sort((a, b) => a - b);
-    habitatBySpecies.set(id, {
-      minFloor: floors[0] ?? info.minFloor,
-      maxFloor: floors[floors.length - 1] ?? info.maxFloor,
-      floors,
-      hasBossEncounter: info.hasBossEncounter,
-    });
+    const floors = Object.freeze(Array.from(info.floorSet).sort((a, b) => a - b));
+    habitatBySpecies.set(
+      id,
+      Object.freeze({
+        minFloor: floors[0] ?? info.minFloor,
+        maxFloor: floors[floors.length - 1] ?? info.maxFloor,
+        floors,
+        hasBossEncounter: info.hasBossEncounter,
+      }),
+    );
   }
 
   return {
@@ -1335,12 +1340,12 @@ const VISUAL_CLAN_CACHE = new WeakMap<ContentPack, CachedVisualClanEntry>();
 
 const FALLBACK_VISUAL_CLANS: Readonly<
   Record<Clan, { readonly clan: Clan; readonly element: Element }>
-> = {
-  corrode: { clan: 'corrode', element: 'water' },
-  seal: { clan: 'seal', element: 'earth' },
-  ember: { clan: 'ember', element: 'fire' },
-  echo: { clan: 'echo', element: 'metal' },
-};
+> = Object.freeze({
+  corrode: Object.freeze({ clan: 'corrode', element: 'water' }),
+  seal: Object.freeze({ clan: 'seal', element: 'earth' }),
+  ember: Object.freeze({ clan: 'ember', element: 'fire' }),
+  echo: Object.freeze({ clan: 'echo', element: 'metal' }),
+});
 
 function isValidClan(value: unknown): value is Clan {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, value);
@@ -1555,7 +1560,7 @@ export function resolveVisualClanForSpecies(
               break;
             }
             if (typeof spId === 'string' && isValidClan(spClan) && isValidElement(spElement)) {
-              map.set(spId, { clan: spClan, element: spElement });
+              map.set(spId, Object.freeze({ clan: spClan, element: spElement }));
             }
           }
           if (cacheSafe && (isTrustedPack || areProbeNodesAlive(probeNodes))) {
@@ -1582,7 +1587,7 @@ export function resolveVisualClanForSpecies(
               const spClan = readPropSafe(sp, 'clan');
               const spElement = readPropSafe(sp, 'element');
               if (isValidClan(spClan) && isValidElement(spElement)) {
-                return { clan: spClan, element: spElement };
+                return Object.freeze({ clan: spClan, element: spElement });
               }
             }
           }
@@ -1599,7 +1604,7 @@ export function resolveVisualClanForSpecies(
             const spClan = readPropSafe(sp, 'clan');
             const spElement = readPropSafe(sp, 'element');
             if (isValidClan(spClan) && isValidElement(spElement)) {
-              return { clan: spClan, element: spElement };
+              return Object.freeze({ clan: spClan, element: spElement });
             }
           }
         }
@@ -1620,7 +1625,7 @@ export function resolveVisualClanForSpecies(
             const spClan = readPropSafe(sp, 'clan');
             const spElement = readPropSafe(sp, 'element');
             if (isValidClan(spClan) && isValidElement(spElement)) {
-              return { clan: spClan, element: spElement };
+              return Object.freeze({ clan: spClan, element: spElement });
             }
           }
         }
@@ -1628,7 +1633,7 @@ export function resolveVisualClanForSpecies(
     }
   }
   const fromDataset = SPECIES_BY_ID.get(speciesId);
-  if (fromDataset) return { clan: fromDataset.clan, element: fromDataset.element };
+  if (fromDataset) return Object.freeze({ clan: fromDataset.clan, element: fromDataset.element });
 
   const lower = speciesId.toLowerCase();
   if (lower.includes('corrode')) return FALLBACK_VISUAL_CLANS.corrode;
