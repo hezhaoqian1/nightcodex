@@ -19,14 +19,15 @@
  */
 
 import type { DifficultyDef, UnlockRuleDef } from '../sim/index';
+import { deepFreezeData } from './immutable';
 
-export const SANCTUARY_DEFAULT_STARTER_SPECIES_IDS = [
+export const SANCTUARY_DEFAULT_STARTER_SPECIES_IDS = deepFreezeData([
   'echo_eave',
   'corrode_moss',
   'ember_candle',
-] as const;
+] as const);
 
-export const SANCTUARY_DIFFICULTIES: readonly DifficultyDef[] = [
+export const SANCTUARY_DIFFICULTIES: readonly DifficultyDef[] = deepFreezeData([
   {
     id: 'standard',
     order: 1,
@@ -59,9 +60,9 @@ export const SANCTUARY_DIFFICULTIES: readonly DifficultyDef[] = [
     maxFloors: 5,
     badgeLabel: '敌强 +25%',
   },
-];
+]);
 
-export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
+export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = deepFreezeData([
   // =========================================================================
   // Run-1 Defaults (4 rules: 3 starter species + standard difficulty)
   // =========================================================================
@@ -409,4 +410,4 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     conditionLabel: '兽谱累计入谱 48 种夜兽（终局入谱里程碑）',
     detail: '开局遗物（稀有·行夜铁壁）：全队最大气血上限提高 18% 且保留完整直伤与过层休整，结契成功率降低 24%（多件结契减成叠加至多 -50%，最终结契率保底 5%）。',
   },
-];
+]);

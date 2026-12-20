@@ -1,6 +1,7 @@
+import { deepFreezeData } from './immutable';
 import type { SkillDef } from './types';
 
-export const SKILLS: readonly SkillDef[] = [
+export const SKILLS: readonly SkillDef[] = deepFreezeData([
   // ==================== 蚀渊族 (corrode) — 6 技 ====================
   {
     id: 'corrode_spore',
@@ -3593,4 +3594,4 @@ export const SKILLS: readonly SkillDef[] = [
     tags: ['passive', 'on_enter', 'aoe', 'shield', 'ember', 'water'],
     description: '登场触发：入战或换入时沸涛横扫敌全阵 4 水伤，自凝 2 盾并蓄 1 层「薪火」。',
   },
-];
+]);

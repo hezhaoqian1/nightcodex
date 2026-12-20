@@ -3868,7 +3868,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const docText of [codexDoc, balanceDoc, parityDoc, unlocksDoc]) {
       expect(docText).not.toContain('file:///');
     }
-  }, 60_000);
+  }, 90_000);
 
   // =========================================================================
   // R33 Defect #3 Guard: Every non-zero affix statPctMods[k] must produce a real

@@ -1,17 +1,19 @@
-export const ELEMENTS = ['metal', 'wood', 'water', 'fire', 'earth'] as const;
+import { deepFreezeData } from './immutable';
+
+export const ELEMENTS = deepFreezeData(['metal', 'wood', 'water', 'fire', 'earth'] as const);
 export type Element = (typeof ELEMENTS)[number];
 
-export const CLANS = ['corrode', 'seal', 'echo', 'ember'] as const;
+export const CLANS = deepFreezeData(['corrode', 'seal', 'echo', 'ember'] as const);
 export type ClanId = (typeof CLANS)[number];
 export type Clan = ClanId;
 
-export const RARITIES = ['common', 'uncommon', 'rare', 'boss'] as const;
+export const RARITIES = deepFreezeData(['common', 'uncommon', 'rare', 'boss'] as const);
 export type Rarity = (typeof RARITIES)[number];
 
-export const ROWS = ['front', 'back'] as const;
+export const ROWS = deepFreezeData(['front', 'back'] as const);
 export type BattleRow = (typeof ROWS)[number];
 
-export const ROLES = [
+export const ROLES = deepFreezeData([
   'tank',
   'striker',
   'breaker',
@@ -20,10 +22,10 @@ export const ROLES = [
   'support',
   'skirmisher',
   'bruiser',
-] as const;
+] as const);
 export type SpeciesRole = (typeof ROLES)[number];
 
-export const STATUS_IDS = [
+export const STATUS_IDS = deepFreezeData([
   'corrode',
   'seal',
   'echo',
@@ -31,20 +33,26 @@ export const STATUS_IDS = [
   'weakness',
   'vulnerable',
   'charge_lock',
-] as const;
+] as const);
 export type StatusId = (typeof STATUS_IDS)[number];
 
-export const SKILL_TRIGGERS = ['active', 'on_enter', 'on_hit', 'on_turn_end', 'on_break'] as const;
+export const SKILL_TRIGGERS = deepFreezeData([
+  'active',
+  'on_enter',
+  'on_hit',
+  'on_turn_end',
+  'on_break',
+] as const);
 export type SkillTrigger = (typeof SKILL_TRIGGERS)[number];
 
-export const SKILL_TARGETS = [
+export const SKILL_TARGETS = deepFreezeData([
   'enemy_single',
   'enemy_front',
   'enemy_back',
   'enemy_all',
   'self',
   'ally_all',
-] as const;
+] as const);
 export type SkillTarget = (typeof SKILL_TARGETS)[number];
 
 export type SkillCost =

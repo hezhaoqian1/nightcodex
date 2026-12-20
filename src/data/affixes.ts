@@ -1,6 +1,7 @@
+import { deepFreezeData } from './immutable';
 import type { AffixDef } from './types';
 
-export const AFFIXES: readonly AffixDef[] = [
+export const AFFIXES: readonly AffixDef[] = deepFreezeData([
   {
     id: 'affix_night_stride',
     name: '夜行',
@@ -1468,4 +1469,4 @@ export const AFFIXES: readonly AffixDef[] = [
     description:
       '沉铅系绶盈血利锋，最大气血 +14 且 +8%、攻击 +1 且 +6%、速度 +1，防御 -5；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限）。',
   },
-];
+]);

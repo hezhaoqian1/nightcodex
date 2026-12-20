@@ -1,5 +1,6 @@
 import { AFFIXES } from './affixes';
 import { ENCOUNTERS } from './encounters';
+import { createImmutableReadonlyMap, deepFreezeData } from './immutable';
 import { RELICS } from './relics';
 import { SKILLS } from './skills';
 import { SPECIES } from './species';
@@ -33,26 +34,26 @@ export {
   SANCTUARY_UNLOCK_RULES,
 } from './unlocks';
 
-function buildLookupMap<T extends { readonly id: string }>(
-  items: readonly T[],
-): ReadonlyMap<string, T> {
-  const map = new Map<string, T>();
-  for (const item of items) {
-    map.set(item.id, item);
-  }
-  return map;
-}
+export const SPECIES_BY_ID: ReadonlyMap<string, SpeciesDef> = createImmutableReadonlyMap(
+  SPECIES.map((item) => [item.id, item] as const),
+);
+export const SKILLS_BY_ID: ReadonlyMap<string, SkillDef> = createImmutableReadonlyMap(
+  SKILLS.map((item) => [item.id, item] as const),
+);
+export const RELICS_BY_ID: ReadonlyMap<string, RelicDef> = createImmutableReadonlyMap(
+  RELICS.map((item) => [item.id, item] as const),
+);
+export const AFFIXES_BY_ID: ReadonlyMap<string, AffixDef> = createImmutableReadonlyMap(
+  AFFIXES.map((item) => [item.id, item] as const),
+);
+export const ENCOUNTERS_BY_ID: ReadonlyMap<string, EncounterDef> = createImmutableReadonlyMap(
+  ENCOUNTERS.map((item) => [item.id, item] as const),
+);
 
-export const SPECIES_BY_ID: ReadonlyMap<string, SpeciesDef> = buildLookupMap(SPECIES);
-export const SKILLS_BY_ID: ReadonlyMap<string, SkillDef> = buildLookupMap(SKILLS);
-export const RELICS_BY_ID: ReadonlyMap<string, RelicDef> = buildLookupMap(RELICS);
-export const AFFIXES_BY_ID: ReadonlyMap<string, AffixDef> = buildLookupMap(AFFIXES);
-export const ENCOUNTERS_BY_ID: ReadonlyMap<string, EncounterDef> = buildLookupMap(ENCOUNTERS);
-
-export const CODEX_DATASET: CodexDataset = {
+export const CODEX_DATASET: CodexDataset = deepFreezeData({
   species: SPECIES,
   skills: SKILLS,
   relics: RELICS,
   affixes: AFFIXES,
   encounters: ENCOUNTERS,
-};
+});

@@ -1,6 +1,7 @@
+import { deepFreezeData } from './immutable';
 import type { SpeciesDef } from './types';
 
-export const SPECIES: readonly SpeciesDef[] = [
+export const SPECIES: readonly SpeciesDef[] = deepFreezeData([
   {
     id: 'corrode_moss',
     name: '苔蚀兽',
@@ -1762,4 +1763,4 @@ export const SPECIES: readonly SpeciesDef[] = [
     playstyleTip:
       '前排登场蓄薪燃血水锋：开场 10 盾，入战触发被动「沧澜炙涛」全阵 4 水伤凝 2 盾蓄 1 薪，平缓期按 [J]「沸澜蒸薪」前排 8 穿盾凝 2 盾蓄 2 薪挂 1 弱；蓄薪后按 [K]「裂坯迸焰」自损 8% 血打 13 土伤燃薪追斩凝 8 盾挂 1 弱。惧土。',
   },
-];
+]);

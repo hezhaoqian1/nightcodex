@@ -1,3 +1,4 @@
+import { deepFreezeData } from './immutable';
 import {
   CLANS,
   ELEMENTS,
@@ -15,21 +16,21 @@ import {
   type RelicModifier,
 } from './types';
 
-export const ELEMENT_COUNTER: Readonly<Record<Element, Element>> = {
+export const ELEMENT_COUNTER: Readonly<Record<Element, Element>> = deepFreezeData({
   metal: 'wood',
   wood: 'earth',
   earth: 'water',
   water: 'fire',
   fire: 'metal',
-};
+});
 
-export const ELEMENT_WEAKNESS: Readonly<Record<Element, Element>> = {
+export const ELEMENT_WEAKNESS: Readonly<Record<Element, Element>> = deepFreezeData({
   wood: 'metal',
   earth: 'wood',
   water: 'earth',
   fire: 'water',
   metal: 'fire',
-};
+});
 
 export function getElementMultiplier(attacker: Element, defender: Element): number {
   if (
@@ -49,19 +50,19 @@ export function getElementMultiplier(attacker: Element, defender: Element): numb
   return 1.0;
 }
 
-export const CLAN_SUFFIX: Readonly<Record<ClanId, string>> = {
+export const CLAN_SUFFIX: Readonly<Record<ClanId, string>> = deepFreezeData({
   corrode: '蚀兽',
   seal: '印兽',
   echo: '鸣兽',
   ember: '烬兽',
-};
+});
 
-export const STAT_BUDGET_BOUNDS: Readonly<Record<Rarity, readonly [number, number]>> = {
+export const STAT_BUDGET_BOUNDS: Readonly<Record<Rarity, readonly [number, number]>> = deepFreezeData({
   common: [80, 96],
   uncommon: [88, 106],
   rare: [96, 114],
   boss: [108, 130],
-};
+});
 
 export function computeStatBudget(stats: BaseStats): number {
   if (
