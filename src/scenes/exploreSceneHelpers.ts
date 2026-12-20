@@ -38,6 +38,7 @@ import type {
   ContentPack,
   Direction,
   DungeonFloor,
+  EliteTrialChoice,
   EliteTrialKind,
   EliteTrialNode,
   EncounterNode,
@@ -7433,4 +7434,458 @@ export function hasActiveBattleOutroState(
     return true;
   }
   return typeof remainingSec === 'number' && Number.isFinite(remainingSec) && remainingSec > 0;
+}
+
+export const MAX_DECLINED_ELITE_TRIALS_TRACKED = 32;
+const MAX_ELITE_TRIAL_NODES_SCAN = 64;
+const MAX_ELITE_TRIAL_EVENTS_SCAN = 64;
+const MAX_ELITE_TRIAL_PARTY_SCAN = 16;
+
+const URGENT_SUPPRESSED_ELITE_TRIAL_MOVE_EVENTS: ReadonlySet<string> = new Set([
+  'corrode_tide_surge',
+  'stele_brazier_ignited',
+  'courtyard_hearth_kindled',
+  'unit_fainted',
+  'status_damage',
+  'trap_triggered',
+  'secret_room_revealed',
+  'secret_room_claimed',
+  'encounters_dispersed',
+  'floor_descended',
+  'phase_changed',
+]);
+
+function readSafeTrimmedNonEmptyString(obj: object, key: string): string | null {
+  const raw = readSafeSceneProp(obj, key);
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function readSafeFiniteInt(obj: object, key: string, fallback: number): number {
+  const raw = readSafeSceneProp(obj, key);
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.trunc(raw) : fallback;
+}
+
+function readSafePointCoords(rawPos: unknown): { readonly x: number; readonly y: number } | null {
+  if (!isSafeNonArrayObject(rawPos)) {
+    return null;
+  }
+  const x = readSafeSceneProp(rawPos, 'x');
+  const y = readSafeSceneProp(rawPos, 'y');
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y)
+  ) {
+    return null;
+  }
+  return { x, y };
+}
+
+function readSafeBoundedArray(raw: unknown): readonly unknown[] | null {
+  if (typeof raw !== 'object' || raw === null) {
+    return null;
+  }
+  try {
+    if (!Array.isArray(raw)) {
+      return null;
+    }
+    const len = raw.length;
+    if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) {
+      return null;
+    }
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function getSafeBoundedScanCount(arr: readonly unknown[], cap: number): number {
+  try {
+    const len = arr.length;
+    if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) {
+      return 0;
+    }
+    return Math.min(Math.floor(len), cap);
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayElementSafe(arr: readonly unknown[], index: number): unknown {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(arr, index)) {
+      return undefined;
+    }
+    return arr[index];
+  } catch {
+    return undefined;
+  }
+}
+
+function buildDeclinedEliteTrialKey(
+  stateObj: object,
+  dungeonObj: object,
+  trialId: string,
+  posX: number,
+  posY: number,
+): string {
+  const seedPart = readSafeFiniteInt(stateObj, 'seed', 0);
+  const floorPart = readSafeFiniteInt(stateObj, 'floor', 1);
+  const floorIdxPart = readSafeFiniteInt(dungeonObj, 'floorIndex', 0);
+  return `${seedPart}|${floorPart}|${floorIdxPart}|${trialId}|${posX},${posY}`;
+}
+
+function hasPendingModeStringOrFailed(
+  state: object,
+  modeKey: string,
+  pendingKey: string,
+): boolean {
+  const mode = readSafeSceneProp(state, modeKey);
+  if (mode === SCENE_PROP_READ_FAILED) {
+    return true;
+  }
+  if (mode !== true) {
+    return false;
+  }
+  const rawPending = readSafeSceneProp(state, pendingKey);
+  if (rawPending === SCENE_PROP_READ_FAILED) {
+    return true;
+  }
+  return typeof rawPending === 'string' && rawPending.trim().length > 0;
+}
+
+/**
+ * Resolves a canonical session key for an active pending Elite Trial standing on the player's
+ * current tile (`phase === 'explore'`, `eliteTrialMode === true`, unresolved node at `playerPos`).
+ * Fails closed (`null`) on null, non-explore, disabled mode, missing/resolved trial, or hostile Proxies.
+ */
+export function resolvePendingEliteTrialDeclineKey(
+  state: RunState | null | undefined,
+): string | null {
+  if (!isSafeNonArrayObject(state)) {
+    return null;
+  }
+  if (
+    readSafeSceneProp(state, 'phase') !== 'explore' ||
+    readSafeSceneProp(state, 'eliteTrialMode') !== true
+  ) {
+    return null;
+  }
+  const pendingId = readSafeTrimmedNonEmptyString(state, 'pendingEliteTrialId');
+  if (pendingId === null) {
+    return null;
+  }
+  const dungeon = readSafeSceneProp(state, 'dungeon');
+  if (!isSafeNonArrayObject(dungeon)) {
+    return null;
+  }
+  const playerPos = readSafePointCoords(readSafeSceneProp(dungeon, 'playerPos'));
+  if (playerPos === null) {
+    return null;
+  }
+  const trials = readSafeBoundedArray(readSafeSceneProp(dungeon, 'eliteTrials'));
+  if (trials === null) {
+    return null;
+  }
+  const scanCount = getSafeBoundedScanCount(trials, MAX_ELITE_TRIAL_NODES_SCAN);
+  for (let i = 0; i < scanCount; i += 1) {
+    const node = readOwnArrayElementSafe(trials, i);
+    if (!isSafeNonArrayObject(node)) {
+      continue;
+    }
+    if (
+      readSafeSceneProp(node, 'id') === pendingId &&
+      readSafeSceneProp(node, 'resolved') !== true
+    ) {
+      const nodePos = readSafePointCoords(readSafeSceneProp(node, 'pos'));
+      if (nodePos !== null && nodePos.x === playerPos.x && nodePos.y === playerPos.y) {
+        return buildDeclinedEliteTrialKey(state, dungeon, pendingId, nodePos.x, nodePos.y);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves the canonical decline key for a specific `trialId` from the dungeon's `eliteTrials`
+ * array (falling back to `playerPos` if the node entry omits coordinates).
+ */
+export function resolveEliteTrialDeclineKeyAtPos(
+  state: RunState | null | undefined,
+  trialId: unknown,
+): string | null {
+  if (!isSafeNonArrayObject(state) || typeof trialId !== 'string') {
+    return null;
+  }
+  const trimmedId = trialId.trim();
+  if (trimmedId.length === 0) {
+    return null;
+  }
+  if (readSafeSceneProp(state, 'eliteTrialMode') !== true) {
+    return null;
+  }
+  const dungeon = readSafeSceneProp(state, 'dungeon');
+  if (!isSafeNonArrayObject(dungeon)) {
+    return null;
+  }
+  const trials = readSafeBoundedArray(readSafeSceneProp(dungeon, 'eliteTrials'));
+  if (trials !== null) {
+    const scanCount = getSafeBoundedScanCount(trials, MAX_ELITE_TRIAL_NODES_SCAN);
+    for (let i = 0; i < scanCount; i += 1) {
+      const node = readOwnArrayElementSafe(trials, i);
+      if (!isSafeNonArrayObject(node)) {
+        continue;
+      }
+      if (readSafeSceneProp(node, 'id') === trimmedId) {
+        const nodePos = readSafePointCoords(readSafeSceneProp(node, 'pos'));
+        if (nodePos !== null) {
+          return buildDeclinedEliteTrialKey(state, dungeon, trimmedId, nodePos.x, nodePos.y);
+        }
+      }
+    }
+  }
+  const playerPos = readSafePointCoords(readSafeSceneProp(dungeon, 'playerPos'));
+  if (playerPos === null) {
+    return null;
+  }
+  return buildDeclinedEliteTrialKey(state, dungeon, trimmedId, playerPos.x, playerPos.y);
+}
+
+/**
+ * Finds the last `elite_trial_resolved` event in `state.lastEvents` (bounded scan).
+ */
+export function findResolvedEliteTrialChoiceEvent(
+  state: RunState | null | undefined,
+): { readonly eliteTrialId: string; readonly choice: EliteTrialChoice } | null {
+  if (!isSafeNonArrayObject(state) || readSafeSceneProp(state, 'eliteTrialMode') !== true) {
+    return null;
+  }
+  const events = readSafeBoundedArray(readSafeSceneProp(state, 'lastEvents'));
+  if (events === null) {
+    return null;
+  }
+  const scanCount = getSafeBoundedScanCount(events, MAX_ELITE_TRIAL_EVENTS_SCAN);
+  for (let i = scanCount - 1; i >= 0; i -= 1) {
+    const ev = readOwnArrayElementSafe(events, i);
+    if (!isSafeNonArrayObject(ev)) {
+      continue;
+    }
+    if (readSafeSceneProp(ev, 'type') !== 'elite_trial_resolved') {
+      continue;
+    }
+    const eliteTrialId = readSafeTrimmedNonEmptyString(ev, 'eliteTrialId');
+    const choice = readSafeSceneProp(ev, 'choice');
+    if (eliteTrialId !== null && (choice === 'accept' || choice === 'leave')) {
+      return { eliteTrialId, choice };
+    }
+  }
+  return null;
+}
+
+/**
+ * Records a declined Elite Trial key into a bounded Set (`<= MAX_DECLINED_ELITE_TRIALS_TRACKED`).
+ * Fails closed silently on revoked-Proxy Sets, non-Set values, or throwing Set operations, and
+ * evicts oldest entries (including malformed non-string heads) so size never exceeds the cap.
+ */
+export function recordDeclinedEliteTrialKey(
+  declinedKeys: Set<string> | null | undefined,
+  key: string | null | undefined,
+): void {
+  if (typeof key !== 'string' || key.length === 0) {
+    return;
+  }
+  try {
+    if (!(declinedKeys instanceof Set)) {
+      return;
+    }
+    if (declinedKeys.has(key)) {
+      declinedKeys.delete(key);
+    }
+    let guard = 0;
+    while (declinedKeys.size >= MAX_DECLINED_ELITE_TRIALS_TRACKED && guard < 1024) {
+      guard += 1;
+      const oldest = declinedKeys.values().next();
+      if (oldest.done) {
+        break;
+      }
+      const prevSize = declinedKeys.size;
+      declinedKeys.delete(oldest.value);
+      if (declinedKeys.size >= prevSize) {
+        break;
+      }
+    }
+    if (declinedKeys.size >= MAX_DECLINED_ELITE_TRIALS_TRACKED) {
+      return;
+    }
+    declinedKeys.add(key);
+  } catch {
+    return;
+  }
+}
+
+/**
+ * Returns `true` when any higher-priority pending explore offer or defeated party blocks
+ * `choose_elite_trial` in `src/sim/index.ts`, failing closed (`true`) on malformed/throwing states.
+ */
+export function hasBlockingHigherPriorityExploreOffer(
+  state: RunState | null | undefined,
+): boolean {
+  if (!isSafeNonArrayObject(state)) {
+    return true;
+  }
+  if (readSafeSceneProp(state, 'phase') !== 'explore') {
+    return true;
+  }
+  const rawParty = readSafeSceneProp(state, 'party');
+  if (!isSafeNonArrayObject(rawParty)) {
+    return true;
+  }
+  const members = readSafeBoundedArray(readSafeSceneProp(rawParty, 'members'));
+  if (members === null) {
+    return true;
+  }
+  let hasLiving = false;
+  const memberCount = getSafeBoundedScanCount(members, MAX_ELITE_TRIAL_PARTY_SCAN);
+  for (let i = 0; i < memberCount; i += 1) {
+    const m = readOwnArrayElementSafe(members, i);
+    if (!isSafeNonArrayObject(m)) {
+      continue;
+    }
+    const hp = readSafeSceneProp(m, 'hp');
+    if (typeof hp === 'number' && Number.isFinite(hp) && hp > 0) {
+      hasLiving = true;
+      break;
+    }
+  }
+  if (!hasLiving) {
+    return true;
+  }
+  const pendingShrine = readSafeSceneProp(state, 'pendingShrineOffer');
+  if (pendingShrine === SCENE_PROP_READ_FAILED || pendingShrine != null) {
+    return true;
+  }
+  const rewardMode = readSafeSceneProp(state, 'battleRewardMode');
+  if (rewardMode === SCENE_PROP_READ_FAILED) {
+    return true;
+  }
+  if (rewardMode === true) {
+    const pendingReward = readSafeSceneProp(state, 'pendingBattleReward');
+    if (pendingReward === SCENE_PROP_READ_FAILED || pendingReward != null) {
+      return true;
+    }
+  }
+  if (
+    hasPendingModeStringOrFailed(state, 'sanctuaryMode', 'pendingSanctuaryId') ||
+    hasPendingModeStringOrFailed(state, 'vaultMode', 'pendingVaultId') ||
+    hasPendingModeStringOrFailed(state, 'altarMode', 'pendingAltarId')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when `rawEvents` contains a genuine `elite_trial_entered` event
+ * (optionally matching `expectedTrialId`), failing closed on null/malformed/revoked inputs.
+ */
+export function hasEnteredEliteTrialEvent(
+  rawEvents: readonly SimEvent[] | null | undefined,
+  expectedTrialId?: unknown,
+): boolean {
+  const events = readSafeBoundedArray(rawEvents);
+  if (events === null) {
+    return false;
+  }
+  const targetId =
+    typeof expectedTrialId === 'string' && expectedTrialId.trim().length > 0
+      ? expectedTrialId.trim()
+      : null;
+  const scanCount = getSafeBoundedScanCount(events, MAX_ELITE_TRIAL_EVENTS_SCAN);
+  for (let i = 0; i < scanCount; i += 1) {
+    const ev = readOwnArrayElementSafe(events, i);
+    if (!isSafeNonArrayObject(ev)) {
+      continue;
+    }
+    if (readSafeSceneProp(ev, 'type') !== 'elite_trial_entered') {
+      continue;
+    }
+    if (targetId === null) {
+      return true;
+    }
+    if (readSafeTrimmedNonEmptyString(ev, 'eliteTrialId') === targetId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Filters `elite_trial_entered` (and malformed entries with throwing/non-string `type`) out of
+ * a suppressed move step's events while preserving `moved`, `encounter_moved`, floor-theme bursts,
+ * and damage/faint signals.
+ */
+export function filterSuppressedEliteTrialMoveEvents(
+  rawEvents: readonly SimEvent[] | null | undefined,
+): readonly SimEvent[] {
+  const events = readSafeBoundedArray(rawEvents);
+  if (events === null) {
+    return [];
+  }
+  const scanCount = getSafeBoundedScanCount(events, MAX_ELITE_TRIAL_EVENTS_SCAN);
+  const filtered: SimEvent[] = [];
+  for (let i = 0; i < scanCount; i += 1) {
+    const ev = readOwnArrayElementSafe(events, i);
+    if (!isSafeNonArrayObject(ev)) {
+      continue;
+    }
+    const evType = readSafeSceneProp(ev, 'type');
+    if (typeof evType !== 'string' || evType.length === 0 || evType === 'elite_trial_entered') {
+      continue;
+    }
+    filtered.push(ev as unknown as SimEvent);
+  }
+  return filtered;
+}
+
+/**
+ * Returns `true` when the filtered move step contains an urgent/headline event (e.g. floor
+ * theme surge, brazier/hearth ignition, trap, or HP/faint damage) whose whisper must not be
+ * shadowed by the suppressed Elite Trial pass-through cue.
+ */
+export function hasUrgentExploreMoveEvent(
+  rawEvents: readonly SimEvent[] | null | undefined,
+): boolean {
+  const events = readSafeBoundedArray(rawEvents);
+  if (events === null) {
+    return false;
+  }
+  const scanCount = getSafeBoundedScanCount(events, MAX_ELITE_TRIAL_EVENTS_SCAN);
+  for (let i = 0; i < scanCount; i += 1) {
+    const ev = readOwnArrayElementSafe(events, i);
+    if (!isSafeNonArrayObject(ev)) {
+      continue;
+    }
+    const evType = readSafeSceneProp(ev, 'type');
+    if (typeof evType === 'string' && URGENT_SUPPRESSED_ELITE_TRIAL_MOVE_EVENTS.has(evType)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Formats a concise non-blocking whisper when walking back over an already-declined
+ * Elite Trial altar so the player knows intentional re-entry is 1 key/click away.
+ */
+export function formatSuppressedEliteTrialWalkWhisper(tick: unknown): string {
+  const prefix =
+    typeof tick === 'number' && Number.isFinite(tick) && Math.trunc(tick) > 0
+      ? `#${Math.trunc(tick)} `
+      : '';
+  return `${prefix}已暂离精锐试炼坛 · 按 [E] 或点击脚下古坛可重开`;
 }
