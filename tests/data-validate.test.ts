@@ -8373,7 +8373,7 @@ describe('CodexDataset static validation', () => {
     expect(unlocksDoc).not.toContain('ExploreScene.ts:1258');
     expect(unlocksDoc).not.toContain('src/sim/index.ts:4364-4366');
     expect(unlocksDoc).not.toContain('src/sim/index.ts:4735-4737');
-    expect(codexDoc).toContain('src/sim/battle/effects.ts:897-1129');
+    expect(codexDoc).toContain('src/sim/battle/effects.ts:897-1096');
     expect(codexDoc).not.toContain('src/sim/battle/effects.ts:850-875,931-947');
     expect(parityDoc).toContain('src/sim/battle/relics.ts:1228-1238');
     expect(parityDoc).toContain('src/sim/index.ts:3943-3944');

@@ -194,7 +194,7 @@ finalChance = clamp(rawChance, 5%, 95%)
    - 护盾/回复/剥盾：`2 ~ 26` 点。
    - 引爆单层威力（`powerPerStack`）：`3 ~ 15` 点/层，同时兼容伤害引爆、虚弱转化与护盾转化，并区分全清（`consumeAll: true`）与留层引爆（`consumeAll: false`）。
 2. **比例与差值字段**：`cost.type === 'hp_pct'` 使用 `(0, 0.4]` 小数（`0.08` / `0.10` / `0.11`）；`echoRatio` 使用 `0.30 ~ 0.50` 小数；`calm_hostility.hostilityDelta` 使用负数（`-4 ~ -14`）表示降低敌意。
-3. **层数门槛与引爆结算**：当技能同时声明 `cost: { type: 'stacks', statusId, value, from }` 与 `detonate_status`（`consumeAll: true` 且 `statusId` 相同）时，`cost` 作为**最低施放门槛校验**，实际消耗与按层结算交由 `detonate_status` 一次性完成，避免重复扣层。实机（`src/sim/battle/effects.ts:897-1129`）结算 `detonate_status` 时**先扣减/清空目标或自身层数，再按扣除前的原层数计算基础威力并结算引爆伤害**：因此 `consumeAll: true` 的腐蚀/薪火引爆段以 `0` 余层结算（引爆段本身不享腐蚀减甲或薪火层增伤，仅残血背水与前置独立 `damage` 段仍生效），`consumeAll: false` 的引爆段以 `N - 1` 余层结算（1 层引爆时余 0 层）；且 `detonate_status` 造成的伤害不受全局直伤减成类遗物（`damage_mult < 1`，如 `镇坛石笏`）削弱。
+3. **层数门槛与引爆结算**：当技能同时声明 `cost: { type: 'stacks', statusId, value, from }` 与 `detonate_status`（`consumeAll: true` 且 `statusId` 相同）时，`cost` 作为**最低施放门槛校验**，实际消耗与按层结算交由 `detonate_status` 一次性完成，避免重复扣层。实机（`src/sim/battle/effects.ts:897-1096`）结算 `detonate_status` 时**先扣减/清空目标或自身层数，再按扣除前的原层数计算基础威力并结算引爆伤害**：因此 `consumeAll: true` 的腐蚀/薪火引爆段以 `0` 余层结算（引爆段本身不享腐蚀减甲或薪火层增伤，仅残血背水与前置独立 `damage` 段仍生效），`consumeAll: false` 的引爆段以 `N - 1` 余层结算（1 层引爆时余 0 层）；且 `detonate_status` 造成的伤害不受全局直伤减成类遗物（`damage_mult < 1`，如 `镇坛石笏`）削弱。
 4. **关键触发与判定红线**：
    - **`on_hit`（受击触发，如 `灰龛返照`）**：必须造成**直接技能/引爆/首领绝技的实际气血受损**（完全被护盾吸收时不触发；**回声余响结算、回合末腐蚀侵蚀伤害与自损血耗均不触发**），且**每回合至多触发 1 次**，杜绝多段连击无限刷层；实机中敌方群攻（`enemy_all`）或越排技（`enemy_back`）伤及我方待命位气血时，待命位的 `on_hit` 同样可触发（区别于仅主战生效的 `on_turn_end`）。
    - **`element_counter_hit`（克制命中结契条件）**：严格按**命中技能自身的 `element`** 判定（不以施放兽本体五行为准）。

@@ -3430,7 +3430,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     expect(parityDoc, 'PARITY.md must cite relics.ts:1228-1238 instead of stale 1081/1138/1165/1240').toContain('src/sim/battle/relics.ts:1228-1238');
     expect(parityDoc, 'PARITY.md must not cite stale relics.ts:1081').not.toContain('src/sim/battle/relics.ts:1081');
-    expect(parityDoc, 'PARITY.md must cite effects.ts:556-595 instead of stale 501-506/539-571/552-584').toContain('src/sim/battle/effects.ts:556-595');
+    expect(parityDoc, 'PARITY.md must cite effects.ts:570-616 instead of stale 501-506/539-571/552-584/556-595').toContain('src/sim/battle/effects.ts:570-616');
     expect(parityDoc, 'PARITY.md must not cite stale effects.ts:501-506').not.toContain('src/sim/battle/effects.ts:501-506');
     expect(parityDoc, 'PARITY.md must cite effects.ts:293 instead of stale 305/311/324').toContain('effects.ts:293');
     expect(parityDoc, 'PARITY.md must not cite stale effects.ts:305').not.toContain('effects.ts:305');
