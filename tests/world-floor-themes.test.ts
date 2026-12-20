@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import {
+  AQUEDUCT_ARCHITECTURE_PIGMENTS,
   BELL_GALLERY_ARCHITECTURE_PIGMENTS,
   COURTYARD_ARCHITECTURE_PIGMENTS,
   FLOOR_THEMES,
@@ -15064,7 +15065,7 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
         expect(rec1.ctx.lineJoin).toBe('bevel');
         expect(rec1.ops).toEqual(rec1Repeat.ops);
         expect(rec0.styles).toEqual([highlightStyle, shadowStyle]);
-        expect(rec1.styles).toEqual([highlightStyle, shadowStyle]);
+        expect(rec1.styles).toEqual([withAlpha(p4.wallShadowInk, 0.42), AQUEDUCT_ARCHITECTURE_PIGMENTS.wallBrass, highlightStyle, shadowStyle]);
 
         const v0Segs = parseSegments(rec0.ops).filter((s) => s.style === shadowStyle);
         const v0Arcs = parseArcs(rec0.ops).filter((a) => a.mode === 'stroke' && a.style === shadowStyle);
