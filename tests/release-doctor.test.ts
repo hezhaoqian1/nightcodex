@@ -42,6 +42,7 @@ interface FixtureRepoOptions {
   readonly lockfileVersion?: number;
   readonly includeBomOnPackageJson?: boolean;
   readonly omitPhaserCore?: boolean;
+  readonly omitPhaserSlim?: boolean;
   readonly omitViteConfig?: boolean;
   readonly omitRolldown?: boolean;
   readonly brokenRolldown?: boolean;
@@ -129,6 +130,9 @@ function createHealthyFixtureRepo(opts: FixtureRepoOptions = {}): string {
 
   if (!opts.omitPhaserCore) {
     writeFile('node_modules/phaser/src/phaser-core.js', 'export default {};\n');
+  }
+  if (!opts.omitPhaserSlim) {
+    writeFile('tools/release/phaser-slim.cjs', 'module.exports = {};\n');
   }
   writeFile('node_modules/typescript/bin/tsc', '#!/usr/bin/env node\n');
   writeFile('node_modules/vitest/vitest.mjs', 'export {};\n');
@@ -441,6 +445,19 @@ describe('runReleaseDoctor core checks', () => {
     expect(
       missingEntryReport.checks.find((c) => c.id === 'installed-toolchain')?.details.join('\n'),
     ).toMatch(/phaser-core\.js/i);
+
+    const missingSlimRepo = createHealthyFixtureRepo({ omitPhaserSlim: true });
+    const missingSlimReport = await runReleaseDoctor({
+      repoRoot: missingSlimRepo,
+      env: {},
+      nodeVersion: '26.13.1',
+      allowedNodeFlags: new Set(['--no-experimental-webstorage']),
+      runGitStatus: async () => ({ ok: true, branch: 'dev-rel', dirtyLines: [] }),
+    });
+    expect(missingSlimReport.ok).toBe(false);
+    expect(
+      missingSlimReport.checks.find((c) => c.id === 'installed-toolchain')?.details.join('\n'),
+    ).toMatch(/phaser-slim\.cjs/i);
   });
 
   it('evaluates host-env failures and warnings accurately', async () => {

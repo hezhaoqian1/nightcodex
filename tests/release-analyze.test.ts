@@ -616,7 +616,7 @@ describe('analyzeReleaseBundle security, formatters, and real Vite write:false i
 
     const live = await analyzeReleaseBundle({
       repoRoot: REPO_ROOT,
-      why: 'phaser-core',
+      why: 'phaser-slim',
       failOnBudget: true,
       failOnUnassigned: true,
     });
@@ -626,10 +626,20 @@ describe('analyzeReleaseBundle security, formatters, and real Vite write:false i
     expect(live.chunkGraph.unassignedModules).toEqual([]);
     expect(live.budgets.ok).toBe(true);
     expect(live.chunks.length).toBeGreaterThanOrEqual(11);
-    expect(live.chunks.some((c) => c.chunkName === 'vendor-phaser')).toBe(true);
+    const livePhaserChunk = live.chunks.find((c) => c.chunkName === 'vendor-phaser');
+    expect(livePhaserChunk).toBeDefined();
+    expect(livePhaserChunk!.rawBytes).toBeLessThanOrEqual(420_000);
+    expect(livePhaserChunk!.gzipBytes).toBeLessThanOrEqual(120_000);
     expect(live.chunks.some((c) => c.chunkName === 'sim-core')).toBe(true);
     expect(live.chunks.some((c) => c.chunkName === 'data-codex')).toBe(true);
-    expect(live.whyMatches.some((w) => w.id.includes('phaser-core'))).toBe(true);
+    expect(live.whyMatches.some((w) => w.id.includes('phaser-slim'))).toBe(true);
+    expect(
+      live.modules.some((m) =>
+        /TweenManager|LoaderPlugin|GamepadPlugin|KeyboardPlugin|DataManagerPlugin|time\/Clock\.js|loader\/filetypes\/|requestVideoFrame|GraphicsFactory|TextFactory|SpriteFactory|LayerFactory/.test(
+          m.id,
+        ),
+      ),
+    ).toBe(false);
     for (const m of live.modules) {
       expect(m.id).not.toContain(REPO_ROOT);
     }

@@ -1741,6 +1741,7 @@ export async function runReleaseDoctor(
 
     const requiredEntrypoints = [
       'node_modules/phaser/src/phaser-core.js',
+      'tools/release/phaser-slim.cjs',
       'node_modules/typescript/bin/tsc',
       'node_modules/vitest/vitest.mjs',
       'node_modules/vite/bin/vite.js',

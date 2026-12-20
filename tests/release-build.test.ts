@@ -1907,11 +1907,18 @@ describe('Node v26 strip-only release build CLI (end-to-end)', () => {
         (f) => f.kind === 'js' && f.path.startsWith('assets/vendor-phaser-'),
       );
       expect(vendorPhaserEntry).toBeDefined();
+      expect(vendorPhaserEntry!.rawBytes).toBeLessThanOrEqual(420_000);
+      expect(vendorPhaserEntry!.gzipBytes).toBeLessThanOrEqual(120_000);
       const vendorCode = fs.readFileSync(
         path.join(tmpOutDir, ...(vendorPhaserEntry?.path.split('/') ?? [])),
         'utf8',
       );
-      expect(vendorCode).not.toMatch(/WebGLRenderer|WebAudioSoundManager|FacebookInstantGamesPlugin/);
+      expect(vendorCode).not.toMatch(
+        /WebGLRenderer|WebAudioSoundManager|FacebookInstantGamesPlugin|GamepadPlugin|KeyboardPlugin|LoaderPlugin|getTweensOf|delayedCall|requestVideoFrameCallback/,
+      );
+      expect(vendorCode).not.toMatch(
+        /\.register\(['"`](?:TweenManager|DataManagerPlugin|Loader|Clock|LightsPlugin|KeyboardPlugin|GamepadPlugin)['"`]/,
+      );
 
       for (const entry of diskManifest.files) {
         expect(entry.path.includes('\\')).toBe(false);
@@ -2005,7 +2012,7 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     const files = [
       { path: 'assets/index-CGoYj3c_.js', kind: 'js' as const, rawBytes: 1_500, gzipBytes: 820 },
       { path: 'assets/rolldown-runtime-Dl_DZoUm.js', kind: 'js' as const, rawBytes: 600, gzipBytes: 360 },
-      { path: 'assets/vendor-phaser-Cum6xjuD.js', kind: 'js' as const, rawBytes: 501_400, gzipBytes: 134_100 },
+      { path: 'assets/vendor-phaser-Cum6xjuD.js', kind: 'js' as const, rawBytes: 358_200, gzipBytes: 96_200 },
       { path: 'assets/data-codex-Dp7J5yro.js', kind: 'js' as const, rawBytes: 359_400, gzipBytes: 83_700 },
       { path: 'assets/sim-core-DT7whDen.js', kind: 'js' as const, rawBytes: 360_700, gzipBytes: 97_600 },
       { path: 'assets/save-meta-TEpcts7O.js', kind: 'js' as const, rawBytes: 169_000, gzipBytes: 46_000 },
@@ -2216,19 +2223,19 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
         {
           path: 'assets/extra1-12345678.js',
           kind: 'js',
-          rawBytes: 200_000,
-          decimalKb: 200,
-          gzipBytes: 50_000,
-          gzipDecimalKb: 50,
+          rawBytes: 250_000,
+          decimalKb: 250,
+          gzipBytes: 70_000,
+          gzipDecimalKb: 70,
           sha256: 'f'.repeat(64),
         },
         {
           path: 'assets/extra2-12345678.js',
           kind: 'js',
-          rawBytes: 200_000,
-          decimalKb: 200,
-          gzipBytes: 50_000,
-          gzipDecimalKb: 50,
+          rawBytes: 250_000,
+          decimalKb: 250,
+          gzipBytes: 70_000,
+          gzipDecimalKb: 70,
           sha256: '1'.repeat(64),
         },
       ],
@@ -5416,5 +5423,11 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
         }
       }).toThrow(/Invalid verification/i);
     }
+
+    // Commit 25: vendor-phaser budget ceiling tightened to 420 kB raw / 120 kB gzip9 to lock in phaser-slim.cjs savings
+    expect(DEFAULT_RELEASE_BUDGETS.chunkBudgets['vendor-phaser']).toEqual({
+      maxRawBytes: 420_000,
+      maxGzipBytes: 120_000,
+    });
   });
 });

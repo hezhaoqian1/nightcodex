@@ -172,7 +172,7 @@ describe('Vitest config stability invariants', () => {
 });
 
 describe('Vite config reproducibility invariants', () => {
-  it('sets relative base path, preserves loopback server/preview ports and outDir guard, enables reproducible artifacts, and scopes phaser-core slimming to build mode only', () => {
+  it('sets relative base path, preserves loopback server/preview ports and outDir guard, enables reproducible artifacts, and scopes phaser-slim slimming to build mode only', async () => {
     const serveCfg = resolveViteConfigForTest('serve', 'development');
     const buildCfg = resolveViteConfigForTest('build', 'production');
 
@@ -197,20 +197,88 @@ describe('Vite config reproducibility invariants', () => {
     expect(serveCfg.resolve?.alias).toBeUndefined();
     expect(serveCfg.define).toBeUndefined();
 
-    // Build mode must alias exact 'phaser' (and NOT subpaths or prefix siblings) to phaser-core.js
+    // Build mode must alias exact 'phaser' (and NOT subpaths or prefix siblings) to tools/release/phaser-slim.cjs
     const aliasList = Array.isArray(buildCfg.resolve?.alias) ? buildCfg.resolve.alias : [];
     const phaserAlias = aliasList.find(
       (entry) =>
         entry.find instanceof RegExp &&
         entry.find.test('phaser') &&
         !entry.find.test('phaser-extra') &&
-        !entry.find.test('phaser/src/phaser-core.js'),
+        !entry.find.test('phaser/src/phaser-core.js') &&
+        !entry.find.test('phaser/src/core/Game'),
     );
     expect(phaserAlias).toBeDefined();
     expect(phaserAlias?.replacement.replace(/\\/g, '/')).toMatch(
-      /\/node_modules\/phaser\/src\/phaser-core\.js$/,
+      /\/tools\/release\/phaser-slim\.cjs$/,
     );
     expect(fs.existsSync(phaserAlias?.replacement ?? '')).toBe(true);
+
+    // Runtime export parity check: execute phaser-slim.cjs in an isolated vm sandbox (mocking only
+    // browser-DOM Phaser classes while loading REAL Phaser const/Extend/scale/events modules)
+    // to prove Phaser.CANVAS, Phaser.Scale.FIT, Phaser.Scale.CENTER_BOTH, and Phaser.Scenes.Events.* match Phaser 3.90.0.
+    const { createRequire } = await import('node:module');
+    const vm = await import('node:vm');
+    const localRequire = createRequire(import.meta.url);
+    const fullConst = localRequire('phaser/src/const') as Record<string, unknown>;
+    const fullScaleModeConst = localRequire('phaser/src/scale/const/SCALE_MODE_CONST') as Record<string, unknown>;
+    const fullCenterConst = localRequire('phaser/src/scale/const/CENTER_CONST') as Record<string, unknown>;
+    const fullSceneEvents = localRequire('phaser/src/scene/events') as Record<string, unknown>;
+    const slimSrc = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'release', 'phaser-slim.cjs'), 'utf8');
+    const scaleIndexSrc = fs.readFileSync(localRequire.resolve('phaser/src/scale/index.js'), 'utf8');
+    const scaleIndexDir = path.dirname(localRequire.resolve('phaser/src/scale/index.js'));
+    const requiredSpecs: string[] = [];
+    class StubClass {}
+    const evalScaleIndex = (): Record<string, unknown> => {
+      const mod: { exports: unknown } = { exports: {} };
+      const scaleReq = (spec: string): unknown => {
+        if (spec === './ScaleManager') return StubClass;
+        return localRequire(path.resolve(scaleIndexDir, spec));
+      };
+      vm.runInNewContext(scaleIndexSrc, { module: mod, exports: mod.exports, require: scaleReq });
+      return mod.exports as Record<string, unknown>;
+    };
+    const slimMod: { exports: unknown } = { exports: {} };
+    const sandboxGlobal: Record<string, unknown> = {};
+    const slimReq = (spec: string): unknown => {
+      requiredSpecs.push(spec);
+      expect(localRequire.resolve(spec)).toBeTruthy();
+      if (spec === 'phaser/src/scale') return evalScaleIndex();
+      if (spec === 'phaser/src/const' || spec === 'phaser/src/utils/object/Extend' || spec === 'phaser/src/scene/events') {
+        return localRequire(spec);
+      }
+      return StubClass;
+    };
+    vm.runInNewContext(slimSrc, {
+      module: slimMod,
+      exports: slimMod.exports,
+      require: slimReq,
+      globalThis: sandboxGlobal,
+    });
+    const slimPhaser = slimMod.exports as Record<string, unknown>;
+    expect(sandboxGlobal['Phaser']).toBe(slimPhaser);
+    expect(slimPhaser['CANVAS']).toBe(fullConst['CANVAS']);
+    expect(typeof slimPhaser['CANVAS']).toBe('number');
+    expect(slimPhaser['VERSION']).toBe('3.90.0');
+    expect(typeof slimPhaser['Game']).toBe('function');
+    expect(typeof slimPhaser['Scene']).toBe('function');
+    const slimScale = slimPhaser['Scale'] as Record<string, unknown>;
+    expect(slimScale['FIT']).toBe(fullScaleModeConst['FIT']);
+    expect(typeof slimScale['FIT']).toBe('number');
+    expect(slimScale['CENTER_BOTH']).toBe(fullCenterConst['CENTER_BOTH']);
+    expect(typeof slimScale['CENTER_BOTH']).toBe('number');
+    const slimScenesEvents = (slimPhaser['Scenes'] as Record<string, unknown>)['Events'] as Record<string, unknown>;
+    expect(slimScenesEvents['SHUTDOWN']).toBe(fullSceneEvents['SHUTDOWN']);
+    expect(slimScenesEvents['DESTROY']).toBe(fullSceneEvents['DESTROY']);
+    expect(typeof ((slimPhaser['Events'] as Record<string, unknown>)['EventEmitter'])).toBe('function');
+    expect(requiredSpecs).toContain('phaser/src/events/EventEmitter');
+    expect(requiredSpecs).toContain('phaser/src/cameras/2d/CameraManager');
+    expect(requiredSpecs).toContain('phaser/src/gameobjects/DisplayList');
+    expect(requiredSpecs).toContain('phaser/src/gameobjects/GameObjectCreator');
+    expect(requiredSpecs).toContain('phaser/src/gameobjects/GameObjectFactory');
+    expect(requiredSpecs).toContain('phaser/src/gameobjects/UpdateList');
+    expect(requiredSpecs).toContain('phaser/src/scene/ScenePlugin');
+    expect(requiredSpecs).toContain('phaser/src/input/InputPlugin');
+    expect(requiredSpecs).toContain('phaser/src/gameobjects/image/ImageFactory');
 
     // Build mode defines must set all 9 CANVAS-only / globalThis constants with 'typeof ' keys
     expect(buildCfg.define?.['global']).toBe('globalThis');
@@ -223,9 +291,9 @@ describe('Vite config reproducibility invariants', () => {
     expect(buildCfg.define?.['typeof PLUGIN_FBINSTANT']).toBe('false');
     expect(buildCfg.define?.['typeof FEATURE_SOUND']).toBe('false');
 
-    // vite.config.ts must resolve phaser-core.js via Node module resolution (createRequire), not hardcoded ./node_modules
+    // vite.config.ts must resolve tools/release/phaser-slim.cjs via import.meta.url (not hardcoded ./node_modules)
     const viteConfigSrc = fs.readFileSync(path.join(REPO_ROOT, 'vite.config.ts'), 'utf8');
-    expect(viteConfigSrc).toMatch(/createRequire\s*\(\s*import\.meta\.url\s*\)\.resolve\(\s*['"]phaser\/src\/phaser-core\.js['"]\s*\)/);
+    expect(viteConfigSrc).toMatch(/fileURLToPath\s*\(\s*new URL\s*\(\s*['"]\.\/tools\/release\/phaser-slim\.cjs['"]\s*,\s*import\.meta\.url\s*\)\s*,?\s*\)/);
     expect(viteConfigSrc).not.toContain('./node_modules/phaser/src/phaser-core.js');
 
     // Rolldown 10-chunk acyclic codeSplitting groups must declare strict bottom-up priorities
@@ -249,8 +317,14 @@ describe('Vite config reproducibility invariants', () => {
       {
         name: 'vendor-phaser',
         priority: 100,
-        posixSample: '/repo/node_modules/phaser/src/phaser-core.js',
+        posixSample: '/repo/node_modules/phaser/src/core/Game.js',
         winSample: 'D:\\repo\\node_modules\\eventemitter3\\index.js',
+        extraMatchedSamples: [
+          '/repo/tools/release/phaser-slim.cjs',
+          'D:\\repo\\tools\\release\\phaser-slim.cjs',
+          '/repo/tools/release/phaser-slim.cjs?commonjs-es-import',
+        ],
+        rejectedSamples: ['/repo/tools/release/build.ts'],
       },
       {
         name: 'data-codex',
@@ -518,8 +592,9 @@ describe('Programmatic clean Vite production build', () => {
         ).toBe(true);
       }
 
-      // Every emitted JS chunk must stay within chunkSizeWarningLimit (550 kB decimal = 550,000 B)
-      // and none may contain folded Phaser WebGL / Sound / FBInstant subsystems
+      // Every emitted JS chunk must stay within chunkSizeWarningLimit (550 kB decimal = 550,000 B),
+      // vendor-phaser must stay within tightened phaser-slim ceiling (<= 420,000 B raw),
+      // and none may contain stripped Phaser WebGL / Sound / FBInstant / Loader / Tweens / Gamepad / Keyboard / DataManager subsystems
       for (const jsFile of emittedJsFiles) {
         const fullJsPath = path.join(tmpOutDir, 'assets', jsFile);
         const jsSize = fs.lstatSync(fullJsPath).size;
@@ -527,11 +602,25 @@ describe('Programmatic clean Vite production build', () => {
           jsSize,
           `Chunk "${jsFile}" exceeded 550 kB warning limit (${jsSize} bytes)`,
         ).toBeLessThanOrEqual(550_000);
+        if (jsFile.startsWith('vendor-phaser-')) {
+          expect(
+            jsSize,
+            `Slim vendor-phaser chunk "${jsFile}" exceeded 420 kB ceiling (${jsSize} bytes)`,
+          ).toBeLessThanOrEqual(420_000);
+        }
         const jsCode = fs.readFileSync(fullJsPath, 'utf8');
         expect(
           jsCode,
-          `Chunk "${jsFile}" unexpectedly retained folded Phaser WebGL/Sound/FBInstant subsystem`,
-        ).not.toMatch(/WebGLRenderer|WebAudioSoundManager|FacebookInstantGamesPlugin/);
+          `Chunk "${jsFile}" unexpectedly retained stripped Phaser subsystem`,
+        ).not.toMatch(
+          /WebGLRenderer|WebAudioSoundManager|FacebookInstantGamesPlugin|GamepadPlugin|KeyboardPlugin|LoaderPlugin|getTweensOf|delayedCall|requestVideoFrameCallback/,
+        );
+        expect(
+          jsCode,
+          `Chunk "${jsFile}" unexpectedly retained stripped Phaser PluginCache.register call`,
+        ).not.toMatch(
+          /\.register\(['"`](?:TweenManager|DataManagerPlugin|Loader|Clock|LightsPlugin|KeyboardPlugin|GamepadPlugin)['"`]/,
+        );
       }
 
       for (const assetRef of [...verification.scripts, ...verification.stylesheets]) {

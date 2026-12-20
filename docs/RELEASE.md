@@ -211,7 +211,7 @@ npm run analyze:release -- --fail-on-budget --fail-on-unassigned
 
 # 聚焦单个分块或追踪某模块的最短入口导入链并输出 GFM Markdown
 npm run analyze:release -- --chunk sim-core --top 15
-npm run analyze:release -- --why phaser-core --format markdown
+npm run analyze:release -- --why phaser-slim --format markdown
 ```
 
 ### 第 5 步：静态托管部署与缓存策略
@@ -235,7 +235,7 @@ npm run inspect:release -- /srv/www/nightcodex/v0.1.0 --expected-aggregate-sha25
 
 ### 3.1 版本升级规范
 1. 修改 `package.json#version` 时，必须同步更新 `package-lock.json` 根包版本（通过 `npm install --package-lock-only` 或等价精确同步，禁止顺带漂移其他依赖版本），并确保 `tests/release-config-stability.test.ts` 全绿；
-2. 升级 `phaser` 版本前，必须先重新核查 `phaser/src/phaser-core.js` 导出兼容性，并在真机 `npm run smoke:preview` 下验证 5 层三路哈希零分叉后再更新精确锁版本与 `DEFAULT_RELEASE_BUDGETS`。
+2. 升级 `phaser` 版本前，必须先重新核查 `tools/release/phaser-slim.cjs`（及 `phaser/src/phaser-core.js`）导出与核心插件兼容性，并在真机 `npm run smoke:preview` 下验证 5 层三路哈希零分叉后再更新精确锁版本与 `DEFAULT_RELEASE_BUDGETS`。
 
 ### 3.2 零停机子路径回滚
 1. **推荐方案（不可变版本目录切换）**：每个版本部署到独立前缀目录（如 `/nightcodex/v0.1.0/`、`/nightcodex/v0.1.1/`），网关/入口重定向指向当前稳定目录；发现线上异常时仅将入口切回上一版本目录即可秒级回滚。

@@ -59,45 +59,46 @@ npm run build:release -- --out-dir .tmp-release-dist --verify-reproducible
 
 `vite.config.ts` 在 `command === 'build'` 时启用两项零玩法改动优化（`vite dev` 与 `vitest` 保持原默认预构建入口不变）：
 
-1. **Build-only `phaser/src/phaser-core.js` CANVAS-only 裁剪**：通过 `resolve.alias` 精确匹配 `/^phaser$/` 并以 `'typeof ...'` 常量折叠关闭未使用的 WebGL / 3D / Phaser Sound 等子系统（游戏运行于 `Phaser.CANVAS` + 自研 WebAudio 合成器），同时定义 `global: 'globalThis'`。
-2. **Rolldown 10 块无环分包（`build.rolldownOptions.output.codeSplitting.groups`）**：按依赖 DAG 自底向上分块（`vendor-phaser`、`data-codex`、`sim-core`、`save-meta`、`audio-synth`、`render-world`、`render-fx`、`ui-adapters`、`ui-hud`、`scenes-explore`），`chunkSizeWarningLimit: 550`，彻底消除 500 kB 构建告警与单行代码改动导致的 3.5 MB 缓存雪崩。
+1. **Build-only `tools/release/phaser-slim.cjs` CANVAS-only 最小运行期入口**：通过 `resolve.alias` 精确匹配 `/^phaser$/` 至 `tools/release/phaser-slim.cjs`（保留 Nightcodex 实际使用的 `Phaser.CANVAS`、`Scale`、`Scene`/`Scenes.Events`、`ImageFactory`、`InputPlugin` 与全部 7 个 CoreScene 插件，移除未使用的 157 个 CJS 模块——涵盖 `LoaderPlugin` + 13 个 `FileTypes`、`TweenManager`、`Time/Clock`、`GamepadPlugin`、`KeyboardPlugin`、`Graphics`/`Text`/`Sprite`/`Layer` 类与工厂/创建器、`DataManagerPlugin`、`polyfills/requestVideoFrame` 及未用顶层 `Phaser.*` 命名空间聚合），并以 `'typeof ...'` 常量折叠关闭 WebGL / 3D / Phaser Sound，同时定义 `global: 'globalThis'`。
+2. **Rolldown 10 块无环分包（`build.rolldownOptions.output.codeSplitting.groups`）**：按依赖 DAG 自底向上分块（`vendor-phaser`、`data-codex`、`sim-core`、`save-meta`、`audio-synth`、`render-world`、`render-fx`、`ui-adapters`、`ui-hud`、`scenes-explore`），`chunkSizeWarningLimit: 550`（`vendor-phaser` 预算收紧至 `<= 420 kB` raw / `<= 120 kB` gzip9），彻底消除 500 kB 构建告警并解锁全分块 `--max-budget-pct 90`。
 
-| 指标 | 优化前基线（单体全量 Phaser，`5f05b31`） | 当前实测（`phaser-core.js` + 10 块分包） | 变化 |
-|---|---:|---:|---:|
-| **总 JS 原始体积** | `3,502,788 B`（`3,502.79 kB`） | **`2,808,377 B`（`2,808.38 kB`）** | **`-694.41 kB`（`-19.82%`）** |
-| **总 JS Gzip9 体积** | `930,466 B`（`930.47 kB`） | **`751,476 B`（`751.48 kB`）** | **`-178.99 kB`（`-19.24%`）** |
-| **产物总原始体积** | `3,706,363 B`（`3,706.36 kB`，`5` 文件） | **`3,016,218 B`（`3,016.22 kB`，`16` 文件）** | **`-690.15 kB`（`-18.62%`）** |
-| **产物总 Gzip9 体积** | `958,255 B`（`958.26 kB`） | **`779,968 B`（`779.97 kB`）** | **`-178.29 kB`（`-18.61%`）** |
-| **最大业务 JS 分块** | `3,502.79 kB`（单体） | **`360.67 kB`**（`sim-core`） | **`-89.70%`（零构建告警）** |
-| **干净构建耗时** | `440–568 ms` / `379–440 ms` | **`217–339 ms` / `153–268 ms`** | **提速 ~2x** |
+| 指标 | 优化前基线（单体全量 Phaser，`5f05b31`） | 阶段 1（`phaser-core.js` + 10 块分包） | 当前实测（`phaser-slim.cjs` + 10 块分包） | 较基线变化 |
+|---|---:|---:|---:|---:|
+| **总 JS 原始体积** | `3,502,788 B`（`3,502.79 kB`） | `2,808,377 B`（`2,808.38 kB`） | **`2,665,410 B`（`2,665.41 kB`）** | **`-837.38 kB`（`-23.91%`）** |
+| **总 JS Gzip9 体积** | `930,466 B`（`930.47 kB`） | `751,476 B`（`751.48 kB`） | **`713,721 B`（`713.72 kB`）** | **`-216.75 kB`（`-23.29%`）** |
+| **`vendor-phaser` 分块** | （未分包） | `501.41 kB` / `134.10 kB` gz9 | **`358.44 kB` / `96.35 kB` gz9** | **较 `phaser-core` 再减 `-142.97 kB (-28.51%)`** |
+| **产物总原始体积** | `3,706,363 B`（`3,706.36 kB`，`5` 文件） | `3,016,218 B`（`3,016.22 kB`，`16` 文件） | **`2,873,251 B`（`2,873.25 kB`，`16` 文件）** | **`-833.11 kB`（`-22.48%`）** |
+| **产物总 Gzip9 体积** | `958,255 B`（`958.26 kB`） | `779,968 B`（`779.97 kB`） | **`742,216 B`（`742.22 kB`）** | **`-216.04 kB`（`-22.55%`）** |
+| **最大业务 JS 分块** | `3,502.79 kB`（单体） | `360.67 kB`（`sim-core`） | **`360.67 kB`**（`sim-core`） | **`-89.70%`（零构建告警）** |
+| **干净构建耗时** | `440–568 ms` / `379–440 ms` | `217–339 ms` / `153–268 ms` | **`211–408 ms` / `175–342 ms`** | **提速 ~2x** |
 
 ### 3.2 当前生产构建产物明细（`npm run build:release -- --verify-reproducible`）
 
-- **构建耗时**：`pass1 = 339.48 ms` ｜ `pass2 = 267.96 ms`（热构建 `vite build` `195 ms`，`0` 告警）
+- **构建耗时**：`pass1 = 407.94 ms` ｜ `pass2 = 342.05 ms`（`0` 告警，全分块与总量峰值利用率 `87.04% <= 90%`）
 - **双次重建校验**：**`VERIFIED (pass1 === pass2, 100% byte-identical)`**
 
 | 产物路径（POSIX） | 类型 (`kind`) | 原始字节 (`rawBytes`) | 十进制体积 (`decimalKb`) | Gzip9 字节 (`gzipBytes`) | Gzip9 (`gzipDecimalKb`) | SHA-256（全 64 位） |
 |---|---:|---:|---:|---:|---:|---|
 | `.vite/license.md` | `license` | `2,340 B` | `2.34 kB` | `871 B` | `0.87 kB` | `e668f1dcfd4188ff13619b13b621c4838739599603bc86be196db4147a20eb94` |
-| `.vite/manifest.json` | `manifest` | `2,425 B` | `2.42 kB` | `518 B` | `0.52 kB` | `ac04a461b58dbbae520b549b569195721d518d21ac6f865ee8bfc885c65aaff7` |
+| `.vite/manifest.json` | `manifest` | `2,425 B` | `2.42 kB` | `519 B` | `0.52 kB` | `54fbb74948685e795dbf1ec056e498254494f7c665b3a42cffe2b65409730b91` |
 | `assets/audio-synth-BxA1JYfE.js` | `js` | `82,819 B` | `82.82 kB` | `21,121 B` | `21.12 kB` | `c41c5370a06ab721e0f60b49616c599ecaa692a51a35ce08f74864346ecd920d` |
 | `assets/data-codex-Dp7J5yro.js` | `js` | `359,372 B` | `359.37 kB` | `83,662 B` | `83.66 kB` | `cda48433c3d65a500f99320a45f84d3478c8d34fcaf29ee7cc19106fc7320892` |
+| `assets/index-BAvCdvia.js` | `js` | `1,494 B` | `1.49 kB` | `817 B` | `0.82 kB` | `3a795a429cb83f4d8bf94ff04916542e383627e3148a2d23659f8968ba835e74` |
 | `assets/index-C4b0p_wy.css` | `css` | `200,992 B` | `200.99 kB` | `26,185 B` | `26.19 kB` | `b0b1284d707ae01f8f47c65164606a1da97c17658c5e9461b4a63464a6d1130d` |
-| `assets/index-CGoYj3c_.js` | `js` | `1,494 B` | `1.49 kB` | `817 B` | `0.82 kB` | `92923920db105cf72b4dbcbac40d5bcb06be3581084adb4423c134d569c60344` |
 | `assets/render-fx-DOaxAbbs.js` | `js` | `284,795 B` | `284.80 kB` | `77,640 B` | `77.64 kB` | `d6edcad9c49ef732ce019a4304f24476255d9c7441c4433df34889acaf8cceca` |
 | `assets/render-world-DFlKkEaw.js` | `js` | `220,505 B` | `220.51 kB` | `58,389 B` | `58.39 kB` | `13857e2e44e5290212583dd495ddcb701409831ea924168ef180ff935cfa258b` |
 | `assets/rolldown-runtime-Dl_DZoUm.js` | `js` | `590 B` | `0.59 kB` | `356 B` | `0.36 kB` | `7a1c0346b11423c38dcbc809c9d58e8fe4ec9729b5485a68ba43b83bcbff0a89` |
 | `assets/save-meta-TEpcts7O.js` | `js` | `168,997 B` | `169.00 kB` | `46,021 B` | `46.02 kB` | `3a41e9d22dc65cb8a86802a7991e7a0e04e51906fdfbace731b21a8730c85eff` |
-| `assets/scenes-explore-B8gVr5i3.js` | `js` | `304,671 B` | `304.67 kB` | `76,154 B` | `76.15 kB` | `5f6f6821e78ff171f3ab3d59d35f57a00ac08fa02228200d275c80ff29c8a947` |
+| `assets/scenes-explore-CMMQJg1j.js` | `js` | `304,671 B` | `304.67 kB` | `76,157 B` | `76.16 kB` | `0ff16c3f30290695830eea0ff49aeba0efa10efa4f9c25d636fea5d03f0e0d84` |
 | `assets/sim-core-DT7whDen.js` | `js` | `360,674 B` | `360.67 kB` | `97,619 B` | `97.62 kB` | `964f6618c837457642a634e871defe0f19cea1f04253c3897ee7fc29f19a1d84` |
 | `assets/ui-adapters-CL7MxBNJ.js` | `js` | `261,762 B` | `261.76 kB` | `78,791 B` | `78.79 kB` | `466dcff3e94c6608a67eb036992d374de7a5fc0caf74cf0e4e18938ee159a48f` |
 | `assets/ui-hud-D_unqI29.js` | `js` | `261,290 B` | `261.29 kB` | `76,801 B` | `76.80 kB` | `5780cac6d5890c09508c2dab027163321d1b1f12288530f659b75d9f66454adb` |
-| `assets/vendor-phaser-Cum6xjuD.js` | `js` | `501,408 B` | `501.41 kB` | `134,105 B` | `134.10 kB` | `257de79619538b9576de89a5903e8ab5c2b8d6117a8e4f3fed37c3f0fb38677f` |
-| `index.html` | `html` | `2,084 B` | `2.08 kB` | `918 B` | `0.92 kB` | `cb087fcb664a9cccbe66c2914bcac51a85232797a5b5e30d6d1669539abcadc1` |
-| **总计（`16` 文件）** | — | **`3,016,218 B`** | **`3,016.22 kB`** | **`779,968 B`** | **`779.97 kB`** | **`aggregateSha256`**: `8d82833d898c2c6f72d827eae1ef6b6099cd1676ab2800896ab665b4e17e75fa` |
+| `assets/vendor-phaser-DK7-mZGb.js` | `js` | `358,441 B` | `358.44 kB` | `96,347 B` | `96.35 kB` | `2922f56af97e81c1b1d1cb6cd5f9fd552c386ab2cff0296b9b70e179fede058e` |
+| `index.html` | `html` | `2,084 B` | `2.08 kB` | `920 B` | `0.92 kB` | `07b7e6d5c7cc73bab1b34eb1cd4597d959bd5f707193e624ccbb0c2315c272b1` |
+| **总计（`16` 文件）** | — | **`2,873,251 B`** | **`2,873.25 kB`** | **`742,216 B`** | **`742.22 kB`** | **`aggregateSha256`**: `77521392a9938b88bafda19d1d4b3ca86532f147037ad98e9989d2672b98718e` |
 
-- **分类汇总**：JS `2,808,377 B`（gzip9 `751,476 B`）｜ CSS `200,992 B`（gzip9 `26,185 B`）｜ HTML `2,084 B`（gzip9 `918 B`）
-- **`dist/build-manifest.json` 自身 SHA-256**：`49e7bb0fbb1dc36128d269d4ec081f37de123eff421fda8405c4697d8b9b880b`
+- **分类汇总**：JS `2,665,410 B`（gzip9 `713,721 B`）｜ CSS `200,992 B`（gzip9 `26,185 B`）｜ HTML `2,084 B`（gzip9 `920 B`）
+- **`dist/build-manifest.json` 自身 SHA-256**：`a4df13bd71f77c93215d45d318039b9f08c0448e6c4dd1bdacac8c73a058224e`
 
 ---
 
@@ -120,7 +121,7 @@ npm run build:release -- --out-dir .tmp-release-dist --verify-reproducible
 3. **Vite 构建清单双向一致性校验（`.vite/manifest.json`）**：校验文件存在、非空且为合法 JSON 普通对象；校验 `index.html` 入口项具备 `isEntry === true`、有效 `file` 与至少 1 项 `css`，并执行**双向交叉校验**——既要求 `index.html` 覆盖入口及全部传递静态导入分块声明的样式表与入口脚本，也要求 `index.html` 中不存在清单未声明的多余/残留脚本、样式表或 `modulepreload`；同时遍历清单中全部 chunk 项，核验其 `file`、`css[]`、`assets[]` 均落在 `outDir` 内、大小写精确匹配且非空，且所有 `imports[]` / `dynamicImports[]` 键均在清单中真实存在。
 4. **第三方许可归属（`.vite/license.md`）**：校验文件存在、非空且包含 `Phaser` 开源许可归属声明。
 5. **安全 `outDir` 删除守卫（`assertSafeOutDir`）**：在执行任何预检失败前绝不清空旧产物；在清理前对目标路径、`repoRoot` 与 `os.tmpdir()` 对称执行既有祖先规范化解析（Windows 拦截 `\\?\`/`\\.\` 设备前缀、纯空白/尾部点空格段、NTFS `:` 与保留设备名，拒绝目标本身为符号链接/非常规目录，且对悬空符号链接祖先与普通文件祖先严格 fail-closed 报错），禁止清空文件系统根目录、用户主目录、仓库根目录、系统临时根目录或其任意祖先；要求目标必须严格位于仓库内或 `os.tmpdir()` 内；若位于仓库内，强制拦截受保护顶层目录/文件（`src`、`tests`、`tools`、`docs`、`node_modules`、`.git*`、`package.json`、`package-lock.json`、`index.html`、`vite.config.ts`、`vitest.config.ts`、`tsconfig.json`）。
-6. **逐块与总包体积预算门禁（`evaluateBuildBudgets` / `DEFAULT_RELEASE_BUDGETS`）**：每次 `build:release` 校验总 JS（`<= 3,100 kB` raw / `<= 820 kB` gzip9）、总 CSS（`<= 240 kB` raw / `<= 35 kB` gzip9）、11 个必选分块存在性（`index`、`vendor-phaser`、`data-codex`、`sim-core`、`save-meta`、`audio-synth`、`render-world`、`render-fx`、`ui-adapters`、`ui-hud`、`scenes-explore`）以及逐块原始与 gzip9 上限（其中 `vendor-phaser <= 550 kB / 160 kB`，未知新分块 `<= 300 kB / 90 kB`），任一超限即失败中止。
+6. **逐块与总包体积预算门禁（`evaluateBuildBudgets` / `DEFAULT_RELEASE_BUDGETS`）**：每次 `build:release` 校验总 JS（`<= 3,100 kB` raw / `<= 820 kB` gzip9）、总 CSS（`<= 240 kB` raw / `<= 35 kB` gzip9）、11 个必选分块存在性（`index`、`vendor-phaser`、`data-codex`、`sim-core`、`save-meta`、`audio-synth`、`render-world`、`render-fx`、`ui-adapters`、`ui-hud`、`scenes-explore`）以及逐块原始与 gzip9 上限（其中 `vendor-phaser <= 420 kB / 120 kB`，未知新分块 `<= 300 kB / 90 kB`），任一超限即失败中止。
 
 ---
 
@@ -260,7 +261,7 @@ npm run analyze:release
 
 # 2. 聚焦单个分块（如 sim-core 或 vendor-phaser）并排查具体模块为何进入该包
 npm run analyze:release -- --chunk sim-core --top 15
-npm run analyze:release -- --why phaser-core --format markdown
+npm run analyze:release -- --why phaser-slim --format markdown
 
 # 3. CI 体积与分块归属硬门禁（校验 DEFAULT_RELEASE_BUDGETS、禁止非入口 src/** 漏出 10 个领域分块、单模块上限）
 npm run analyze:release -- --fail-on-budget --fail-on-unassigned --max-module-kb 120 --json

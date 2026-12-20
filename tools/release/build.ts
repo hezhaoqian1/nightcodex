@@ -699,7 +699,7 @@ export const DEFAULT_RELEASE_BUDGETS: ReleaseBudgetConfig = {
   chunkBudgets: {
     index: { maxRawBytes: 25_000, maxGzipBytes: 10_000 },
     'rolldown-runtime': { maxRawBytes: 15_000, maxGzipBytes: 6_000 },
-    'vendor-phaser': { maxRawBytes: 550_000, maxGzipBytes: 160_000 },
+    'vendor-phaser': { maxRawBytes: 420_000, maxGzipBytes: 120_000 },
     'data-codex': { maxRawBytes: 460_000, maxGzipBytes: 115_000 },
     'sim-core': { maxRawBytes: 460_000, maxGzipBytes: 130_000 },
     'save-meta': { maxRawBytes: 230_000, maxGzipBytes: 65_000 },

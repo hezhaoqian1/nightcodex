@@ -1,7 +1,9 @@
-import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
-const PHASER_CORE_ENTRY = createRequire(import.meta.url).resolve('phaser/src/phaser-core.js');
+const PHASER_SLIM_ENTRY = fileURLToPath(
+  new URL('./tools/release/phaser-slim.cjs', import.meta.url),
+);
 
 export default defineConfig(({ command }) => {
   const isBuild = command === 'build';
@@ -24,7 +26,7 @@ export default defineConfig(({ command }) => {
             alias: [
               {
                 find: /^phaser$/,
-                replacement: PHASER_CORE_ENTRY,
+                replacement: PHASER_SLIM_ENTRY,
               },
             ],
           },
@@ -52,7 +54,7 @@ export default defineConfig(({ command }) => {
               {
                 name: 'vendor-phaser',
                 priority: 100,
-                test: /[\\/]node_modules[\\/](?:phaser|eventemitter3)[\\/]/,
+                test: /(?:[\\/]node_modules[\\/](?:phaser|eventemitter3)[\\/]|[\\/]tools[\\/]release[\\/]phaser-slim\.cjs(?:$|\?))/,
               },
               {
                 name: 'data-codex',
