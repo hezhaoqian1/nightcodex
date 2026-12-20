@@ -980,6 +980,25 @@ const MINIMAP_MAX_SCAN_CELLS = 65_536;
 const COURTYARD_HEARTH_DEFAULT_EMBER_RADIUS = 2;
 const COURTYARD_HEARTH_DEFAULT_KINDLED_RADIUS = 5;
 const COURTYARD_HEARTH_MAX_SAFE_RADIUS = 1_000_000;
+const RAW_GRID_COORD_RE = /\(\s*-?\d+\s*,\s*-?\d+\s*\)/;
+const LEGACY_ENCOUNTER_MOVE_COORD_VERB_RE = /(?:追击至|游荡至)/;
+const ENCOUNTER_MOVE_WHISPER_RE = /(?:逼近|游荡|股追兵)/;
+
+/**
+ * Core `[R149-Play-1]` explore whisper anti-coordinate-leak guard:
+ * `encounter_moved` whispers MUST use 8-direction relative bearings + distance and NEVER leak raw
+ * `(x, y)` grid coordinates (or legacy `追击至`/`游荡至`), while preserving legitimate player-tile
+ * movement (`向东行至 (11, 20)`) and POI-entry whispers (`步入宝库(12,8)`).
+ */
+export function hasEncounterMoveCoordLeak(whisperText: unknown): boolean {
+  if (typeof whisperText !== 'string' || whisperText.length === 0) {
+    return false;
+  }
+  if (LEGACY_ENCOUNTER_MOVE_COORD_VERB_RE.test(whisperText)) {
+    return true;
+  }
+  return ENCOUNTER_MOVE_WHISPER_RE.test(whisperText) && RAW_GRID_COORD_RE.test(whisperText);
+}
 
 export interface CourtyardHearthViewParitySummary {
   readonly kindledCount: number;
@@ -6112,6 +6131,10 @@ export function verifyDomMatchesShadow(
     ) {
       errors.push(
         `${prefix}expected .nc-whisper-bar hidden while explore blocking modal is open (R49-B/R54)`,
+      );
+    } else if (dom.whisperBarVisible === true && hasEncounterMoveCoordLeak(dom.whisperText)) {
+      errors.push(
+        `${prefix}explore encounter movement whisper leaked raw coordinates ([R149-Play-1]): "${String(dom.whisperText)}"`,
       );
     }
     if (dom.pactReplaceOpen) {

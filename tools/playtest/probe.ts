@@ -258,6 +258,7 @@ export interface DomSnapshot {
   readonly pactHintText?: string;
   readonly whisperBarVisible?: boolean;
   readonly whisperTick?: number | null;
+  readonly whisperText?: string;
   readonly battleChasePillVisible: boolean;
   readonly baseCampOpen: boolean;
   readonly shrineOpen: boolean;
@@ -1649,9 +1650,40 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             wScrollH > wClientH + 2 &&
             (wOvY === 'hidden' || wOvY === 'clip')
           ) {
-            const paddingBottom = Number.parseFloat(String(wStyle.paddingBottom || '0')) || 0;
-            const borderBottom = Number.parseFloat(String(wStyle.borderBottomWidth || '0')) || 0;
+            const paddingBottom = Math.max(0, Number.parseFloat(String(wStyle.paddingBottom || '0')) || 0);
+            const borderBottom = Math.max(0, Number.parseFloat(String(wStyle.borderBottomWidth || '0')) || 0);
             const lineH = Number.parseFloat(String(wStyle.lineHeight || '15')) || 15;
+            // CSS Overflow L3: overflow-clip-margin ONLY takes effect when overflow-y: clip
+            // (completely inert under overflow-y: hidden). Supports @mon-ui R69-B9B
+            // overflow: clip; overflow-clip-margin: content-box; without false positives.
+            let clipBox = 'padding-box';
+            let clipOffsetPx = 0;
+            if (wOvY === 'clip') {
+              const rawClipProp =
+                String(wStyle.overflowClipMargin || '').trim() ||
+                (typeof wStyle.getPropertyValue === 'function'
+                  ? String(wStyle.getPropertyValue('overflow-clip-margin') || '').trim()
+                  : '');
+              if (rawClipProp.length > 0) {
+                const tokens = rawClipProp.toLowerCase().split(/\\s+/);
+                for (let ti = 0; ti < tokens.length; ti += 1) {
+                  const tok = tokens[ti];
+                  if (tok === 'content-box' || tok === 'padding-box' || tok === 'border-box') {
+                    clipBox = tok;
+                  } else if (tok === '0') {
+                    clipOffsetPx = 0;
+                  } else {
+                    const pxm = /^(\\d+(?:\\.\\d+)?)px$/.exec(tok);
+                    if (pxm) {
+                      const parsedPx = Number.parseFloat(pxm[1]);
+                      if (Number.isFinite(parsedPx) && parsedPx >= 0) {
+                        clipOffsetPx = parsedPx;
+                      }
+                    }
+                  }
+                }
+              }
+            }
             let sliverPx = 0;
             let measuredByRange = false;
             if (
@@ -1698,7 +1730,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                   if (lines.length > 0) {
                     measuredByRange = true;
                     lines.sort((a, b) => a.top - b.top);
-                    const clipBottom = elRect.bottom - borderBottom;
+                    const clipBottom =
+                      wOvY !== 'clip'
+                        ? elRect.bottom - borderBottom
+                        : clipBox === 'content-box'
+                          ? elRect.bottom - borderBottom - paddingBottom + clipOffsetPx
+                          : clipBox === 'border-box'
+                            ? elRect.bottom + clipOffsetPx
+                            : elRect.bottom - borderBottom + clipOffsetPx;
                     if (lines.length > clampN) {
                       const bleed = clipBottom - lines[clampN].top;
                       if (Number.isFinite(bleed) && bleed > sliverPx) {
@@ -1709,8 +1748,18 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
                 }
               }
             }
-            if (!measuredByRange && paddingBottom >= 1) {
-              sliverPx = paddingBottom;
+            if (!measuredByRange) {
+              const fallbackBleed =
+                wOvY !== 'clip'
+                  ? paddingBottom
+                  : clipBox === 'content-box'
+                    ? clipOffsetPx
+                    : clipBox === 'border-box'
+                      ? paddingBottom + borderBottom + clipOffsetPx
+                      : paddingBottom + clipOffsetPx;
+              if (fallbackBleed >= 1) {
+                sliverPx = fallbackBleed;
+              }
             }
             if (sliverPx >= 1) {
               uiLayoutOverflows.push({
@@ -2849,6 +2898,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         !whisperBarEl.hidden &&
         !(typeof whisperBarEl.closest === 'function' && whisperBarEl.closest('[hidden]')),
     );
+    const whisperText =
+      whisperBarVisible && whisperBarEl
+        ? String(whisperBarEl.textContent || '').trim().slice(0, 160)
+        : '';
     let whisperTick = null;
     const whisperHasClass = (cls) =>
       Boolean(
@@ -2862,7 +2915,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       !whisperHasClass('nc-whisper-bar--saved') &&
       !whisperHasClass('nc-whisper-bar--warn')
     ) {
-      const wm = /^#(\\d+)\\s+/.exec(String(whisperBarEl.textContent || '').trim());
+      const wm = /^#(\\d+)\\s+/.exec(whisperText);
       if (wm) {
         const parsedTick = Number.parseInt(wm[1], 10);
         if (Number.isFinite(parsedTick)) {
@@ -3005,6 +3058,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       pactHintText,
       whisperBarVisible,
       whisperTick,
+      whisperText,
       battleChasePillVisible,
       baseCampOpen,
       shrineOpen,

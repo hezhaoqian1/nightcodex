@@ -60,6 +60,7 @@ import { resolveBossBattleTacticalHint } from '../../src/scenes/sceneHelpers';
 import { isBossPhaseLockedForPact } from '../../src/sim/boss';
 import { getBossArchetypeSpec } from '../../src/sim/boss/registry';
 import {
+  step,
   type BossChargeState,
   type CreatureInstance,
   type Rarity,
@@ -177,6 +178,7 @@ import {
   decideExploreAction,
   findFloor1WalkCorridor,
   getActiveSkillSlots,
+  hasEncounterMoveCoordLeak,
   inspectCourtyardHearthsForView,
   inspectSteleBraziersForView,
   hasAutoBackRowSnipeDivergence,
@@ -20701,17 +20703,508 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(r146InfHint?.text).toContain('致死风险');
     expect(r146InfHint?.highlightAction).toBeNull();
 
-    // 4. docs/PLAYTEST.md synced through Batch 12E-12F (00a13094 / 279bfb8e / 0a023656, 814 test files, R106-R107 & M2)
+    // 4. docs/PLAYTEST.md synced through Batch 12E-12F (00a13094 / 279bfb8e / 0a023656, >=814 test files, R106-R107 & M2)
     const r56PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
     expect(r56PlaytestMd).toContain('00a13094');
     expect(r56PlaytestMd).toContain('279bfb8e');
     expect(r56PlaytestMd).toContain('0a023656');
-    expect(r56PlaytestMd).toContain('814');
+    const r56TestFileCount = Number.parseInt(/全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r56PlaytestMd)?.[1] ?? '0', 10);
+    expect(r56TestFileCount).toBeGreaterThanOrEqual(814);
     expect(r56PlaytestMd).toContain('#45');
     expect(r56PlaytestMd).toContain('Visual QA Inspector R107');
     const diskShots = fs
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r56PlaytestMd, diskShots, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #46 (R57): CSS overflow-clip-margin: content-box sliver parity (R69-B9B ready), Core [R149-Play-1] live 8-direction explore whisper zero-coord-leak guard, @mon-combat [AUD-12A-1]/[R149-Play-2] parity & PLAYTEST.md Batch 12G-12I sync', () => {
+    // 1. probe.ts whisper_bar_line_clamp_sliver MUST honor CSS Overflow L3 `overflow: clip; overflow-clip-margin: content-box`
+    const runClipMarginSliverProbe = (opts: {
+      readonly overflowY: 'hidden' | 'clip';
+      readonly overflowClipMargin?: string;
+      readonly useGetPropertyValue?: boolean;
+      readonly paddingBottom?: string;
+      readonly borderBottomWidth?: string;
+      readonly rangeLineTops: readonly number[];
+      readonly elBottom?: number;
+    }): readonly UiLayoutOverflowSample[] => {
+      const styleObj: Record<string, unknown> = {
+        overflowX: 'hidden',
+        overflowY: opts.overflowY,
+        webkitLineClamp: '2',
+        lineClamp: '2',
+        paddingBottom: opts.paddingBottom ?? '2px',
+        borderBottomWidth: opts.borderBottomWidth ?? '0px',
+        lineHeight: '15px',
+      };
+      if (opts.useGetPropertyValue) {
+        styleObj.overflowClipMargin = '';
+        styleObj.getPropertyValue = (prop: string) =>
+          prop === 'overflow-clip-margin' ? (opts.overflowClipMargin ?? '') : '';
+      } else if (opts.overflowClipMargin !== undefined) {
+        styleObj.overflowClipMargin = opts.overflowClipMargin;
+      }
+      const whisperEl = {
+        hidden: false,
+        textContent: '#702 双瘴渊主 · 瘴蚀兽转入三阶段「终夜归瘴」（护盾 +20 · 速度 +1 · 净异留虚弱）',
+        clientWidth: 320,
+        scrollWidth: 320,
+        clientHeight: 34,
+        scrollHeight: 49,
+        firstElementChild: null,
+        closest: () => null,
+        getBoundingClientRect: () => ({
+          top: 50,
+          bottom: opts.elBottom ?? 84,
+          left: 20,
+          right: 340,
+          width: 320,
+          height: (opts.elBottom ?? 84) - 50,
+        }),
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        body: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        querySelector: (sel: string) => (sel === '.nc-whisper-bar' ? whisperEl : null),
+        querySelectorAll: () => [],
+        createRange: () => ({
+          selectNodeContents: () => {},
+          getClientRects: () =>
+            opts.rangeLineTops.map((top) => ({
+              top,
+              bottom: top + 15,
+              left: 20,
+              right: 320,
+              width: 300,
+              height: 15,
+            })),
+        }),
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        getComputedStyle: () => styleObj,
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (win.__ncPlaytestProbe as { readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[] })
+        .readUiLayoutOverflows();
+    };
+
+    // Range path: overflow: clip + content-box (all CSSOM serializations) -> 0 false positive!
+    for (const serialized of ['content-box', 'content-box 0px', '0px content-box', '0 content-box'] as const) {
+      expect(
+        runClipMarginSliverProbe({
+          overflowY: 'clip',
+          overflowClipMargin: serialized,
+          rangeLineTops: [52, 67, 82],
+        }).some((s) => s.kind === 'whisper_bar_line_clamp_sliver'),
+        `Range clip + ${serialized}`,
+      ).toBe(false);
+    }
+    expect(
+      runClipMarginSliverProbe({
+        overflowY: 'clip',
+        overflowClipMargin: 'content-box',
+        useGetPropertyValue: true,
+        rangeLineTops: [52, 67, 82],
+      }).some((s) => s.kind === 'whisper_bar_line_clamp_sliver'),
+      'Range clip + getPropertyValue(overflow-clip-margin)',
+    ).toBe(false);
+
+    // Range path: content-box + 2px margin, padding-box, border-box, OR overflow:hidden + content-box -> MUST still catch!
+    const contentBoxPlus2 = runClipMarginSliverProbe({
+      overflowY: 'clip',
+      overflowClipMargin: 'content-box 2px',
+      rangeLineTops: [52, 67, 82],
+    });
+    expect(contentBoxPlus2.find((s) => s.kind === 'whisper_bar_line_clamp_sliver')?.sampleText).toContain('sliver=2px');
+
+    const paddingBoxClip = runClipMarginSliverProbe({
+      overflowY: 'clip',
+      overflowClipMargin: 'padding-box',
+      rangeLineTops: [52, 67, 82],
+    });
+    expect(paddingBoxClip.find((s) => s.kind === 'whisper_bar_line_clamp_sliver')?.sampleText).toContain('sliver=2px');
+
+    const borderBoxClip = runClipMarginSliverProbe({
+      overflowY: 'clip',
+      overflowClipMargin: 'border-box',
+      borderBottomWidth: '1px',
+      elBottom: 85,
+      rangeLineTops: [52, 67, 82],
+    });
+    expect(borderBoxClip.find((s) => s.kind === 'whisper_bar_line_clamp_sliver')?.sampleText).toContain('sliver=3px');
+
+    const hiddenIgnoresClipMargin = runClipMarginSliverProbe({
+      overflowY: 'hidden',
+      overflowClipMargin: 'content-box',
+      rangeLineTops: [52, 67, 82],
+    });
+    expect(
+      hiddenIgnoresClipMargin.find((s) => s.kind === 'whisper_bar_line_clamp_sliver')?.sampleText,
+      'overflow:hidden MUST ignore overflow-clip-margin per CSS Overflow L3',
+    ).toContain('sliver=2px');
+
+    // Non-Range fallback path (rangeLineTops: []): exact parity with CSS Overflow L3
+    expect(
+      runClipMarginSliverProbe({
+        overflowY: 'clip',
+        overflowClipMargin: 'content-box',
+        rangeLineTops: [],
+      }).some((s) => s.kind === 'whisper_bar_line_clamp_sliver'),
+      'Fallback clip + content-box -> 0 FP',
+    ).toBe(false);
+    expect(
+      runClipMarginSliverProbe({
+        overflowY: 'clip',
+        overflowClipMargin: 'content-box 2px',
+        rangeLineTops: [],
+      }).find((s) => s.kind === 'whisper_bar_line_clamp_sliver')?.sampleText,
+    ).toContain('sliver=2px');
+    expect(
+      runClipMarginSliverProbe({
+        overflowY: 'clip',
+        overflowClipMargin: 'padding-box',
+        rangeLineTops: [],
+      }).find((s) => s.kind === 'whisper_bar_line_clamp_sliver')?.sampleText,
+    ).toContain('sliver=2px');
+    expect(
+      runClipMarginSliverProbe({
+        overflowY: 'hidden',
+        overflowClipMargin: 'content-box',
+        rangeLineTops: [],
+      }).find((s) => s.kind === 'whisper_bar_line_clamp_sliver')?.sampleText,
+    ).toContain('sliver=2px');
+
+    // 2. Core [R149-Play-1] zero-reflow readDom().whisperText + live explore encounter-move coord-leak guard
+    let whisperLayoutReads = 0;
+    const makeWhisperReadDom = (opts: { readonly hidden: boolean; readonly text: string; readonly ancestorHidden?: boolean }) => {
+      const whisperBarEl = {
+        hidden: opts.hidden,
+        textContent: opts.text,
+        classList: { contains: () => false },
+        closest: (sel: string) => (sel === '[hidden]' && opts.ancestorHidden ? {} : null),
+        get clientHeight() {
+          whisperLayoutReads += 1;
+          return 22;
+        },
+        get scrollHeight() {
+          whisperLayoutReads += 1;
+          return 22;
+        },
+      };
+      const doc = {
+        documentElement: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        body: { clientWidth: 1280, clientHeight: 720, scrollWidth: 1280, scrollHeight: 720 },
+        querySelector: (sel: string) => (sel === '.nc-whisper-bar' ? whisperBarEl : null),
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        document: doc,
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        addEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        win,
+        doc,
+        win.performance,
+        win.console,
+      );
+      return (win.__ncPlaytestProbe as { readDom: () => Record<string, unknown> }).readDom();
+    };
+    const visWhisperDom = makeWhisperReadDom({ hidden: false, text: '  #8 未知精锐 自西南逼近 · 距 5 格  ' });
+    expect(visWhisperDom.whisperText).toBe('#8 未知精锐 自西南逼近 · 距 5 格');
+    expect(visWhisperDom.whisperTick).toBe(8);
+    expect(makeWhisperReadDom({ hidden: true, text: '#8 未知夜兽 追击至 (27, 23)' }).whisperText).toBe('');
+    expect(makeWhisperReadDom({ hidden: false, ancestorHidden: true, text: '#8 未知夜兽 追击至 (27, 23)' }).whisperText).toBe('');
+    expect(whisperLayoutReads).toBe(0);
+
+    // Real projectRunStateToViewModel on encounter_moved -> 8-direction relative bearing, zero coord leak!
+    const seedRun = createShadowRun(42, 5);
+    const enc = seedRun.dungeon.encounters[0]!;
+    expect(enc).toBeDefined();
+    const pPos = seedRun.dungeon.playerPos;
+    const width = seedRun.dungeon.width;
+    const height = seedRun.dungeon.height;
+    const swIdx = seedRun.dungeon.tiles.findIndex(
+      (t, idx) => t !== 'wall' && idx % width < pPos.x && Math.floor(idx / width) > pPos.y,
+    );
+    const targetPos =
+      swIdx >= 0
+        ? { x: swIdx % width, y: Math.floor(swIdx / width) }
+        : { x: Math.max(0, pPos.x - 1), y: Math.min(height - 1, pPos.y + 1) };
+    const visGrid = seedRun.dungeon.visible.slice();
+    visGrid[targetPos.y * width + targetPos.x] = true;
+    const encMoveState: RunState = {
+      ...seedRun,
+      tick: 12,
+      dungeon: {
+        ...seedRun.dungeon,
+        visible: visGrid,
+        encounters: seedRun.dungeon.encounters.map((e, idx) =>
+          idx === 0 ? { ...e, pos: targetPos, aiState: 'chasing' } : e,
+        ),
+      },
+      lastEvents: [
+        {
+          type: 'encounter_moved',
+          encounterId: enc.id,
+          from: pPos,
+          to: targetPos,
+          aiState: 'chasing',
+        },
+      ],
+    };
+    const encMoveVm = projectRunStateToViewModel(encMoveState, { content: CONTENT_PACK });
+    expect(encMoveVm.latestEventLine).toMatch(/自(?:北侧|南侧|东侧|西侧|东北|西北|东南|西南)逼近|近身逼近/);
+    expect(encMoveVm.latestEventLine).not.toMatch(/\(\s*-?\d+\s*,\s*-?\d+\s*\)/);
+    expect(hasEncounterMoveCoordLeak(encMoveVm.latestEventLine)).toBe(false);
+    expect(hasEncounterMoveCoordLeak('#1 向东行至 (11, 20)')).toBe(false);
+    expect(hasEncounterMoveCoordLeak('#5 步入宝库(12,8) · 夺珍或慎启偏匣')).toBe(false);
+    expect(hasEncounterMoveCoordLeak('#9 破印夺珍·「破阵皮鼓」·惊1兽·敌意+8·追兵贴身')).toBe(false);
+    expect(hasEncounterMoveCoordLeak('#255 未知夜兽 追击至 (27, 23) · 距 5 格')).toBe(true);
+    expect(hasEncounterMoveCoordLeak('#14 未知夜兽 游荡至 (12, 8)')).toBe(true);
+    expect(hasEncounterMoveCoordLeak('#8 未知精锐 自西南逼近 (12, 8) · 距 5 格')).toBe(true);
+    expect(hasEncounterMoveCoordLeak('#10 未知夜兽 等 2 股追兵 (12, 8)')).toBe(true);
+    expect(hasEncounterMoveCoordLeak(null)).toBe(false);
+    expect(hasEncounterMoveCoordLeak('')).toBe(false);
+
+    // verifyDomMatchesShadow in explore MUST catch coord-leaking enemy movement whispers & allow player/POI coords
+    const exploreDomBase: DomSnapshot = {
+      ready: true,
+      floorBadgeText: `第 1/${seedRun.maxFloors} 层`,
+      floor: 1,
+      maxFloors: seedRun.maxFloors,
+      stepCount: seedRun.stats.stepsTaken,
+      relicCount: seedRun.relics.length,
+      relicIds: seedRun.relics.map((r) => r.id),
+      codexPactedCount: seedRun.codex.pactedSpeciesCount,
+      minimapHidden: false,
+      whisperBarVisible: true,
+      whisperText: encMoveVm.latestEventLine,
+      playerX: pPos.x,
+      playerY: pPos.y,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: false,
+      bindingTargetName: '',
+      bindingChancePct: null,
+      conditionPillState: 'hidden',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: seedRun.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === seedRun.party.activeIndex,
+        name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: m.hp,
+        maxHp: m.maxHp,
+      })),
+    } as DomSnapshot;
+    expect(verifyDomMatchesShadow(exploreDomBase, seedRun, { checkCoords: false })).toEqual([]);
+    expect(
+      verifyDomMatchesShadow(
+        { ...exploreDomBase, whisperText: '#1 向东行至 (11, 20)' } as DomSnapshot,
+        seedRun,
+        { checkCoords: false },
+      ),
+    ).toEqual([]);
+    expect(
+      verifyDomMatchesShadow(
+        { ...exploreDomBase, whisperText: '#5 步入宝库(12,8) · 夺珍或慎启偏匣' } as DomSnapshot,
+        seedRun,
+        { checkCoords: false },
+      ),
+    ).toEqual([]);
+    expect(
+      verifyDomMatchesShadow(
+        { ...exploreDomBase, whisperText: '#255 未知夜兽 追击至 (27, 23) · 距 5 格' } as DomSnapshot,
+        seedRun,
+        { checkCoords: false },
+      ).some((e) => /\[R149-Play-1\]/.test(e)),
+    ).toBe(true);
+    expect(
+      verifyDomMatchesShadow(
+        { ...exploreDomBase, whisperText: '#8 未知精锐 自西南逼近 (12, 8) · 距 5 格' } as DomSnapshot,
+        seedRun,
+        { checkCoords: false },
+      ).some((e) => /\[R149-Play-1\]/.test(e)),
+    ).toBe(true);
+
+    // 3. @mon-combat [AUD-12A-1] multi-hit on_hit immediate cascade parity & [R149-Play-2] 3-channel 净异留虚弱
+    const briarAttacker: CreatureInstance = {
+      uid: 'qa_r57_briar',
+      speciesId: 'corrode_thorn',
+      element: 'wood',
+      clan: 'corrode',
+      row: 'front',
+      level: 5,
+      hp: 150,
+      maxHp: 150,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 30,
+      charge: 4,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 40,
+      skillIds: ['corrode_briar'],
+      affixes: [],
+      statuses: [],
+      powerScaleBp: 10000,
+    };
+    const saltFoe: CreatureInstance = {
+      uid: 'qa_r57_salt',
+      speciesId: 'corrode_salt',
+      element: 'earth',
+      clan: 'corrode',
+      row: 'front',
+      level: 5,
+      hp: 19,
+      maxHp: 100,
+      shield: 0,
+      atk: 13,
+      def: 10,
+      spd: 5,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 45,
+      skillIds: ['basic_strike', 'uni_rubble_ward'],
+      affixes: [],
+      statuses: [],
+      powerScaleBp: 10000,
+    };
+    const r149BattleRun: RunState = {
+      ...seedRun,
+      floor: 2,
+      phase: 'battle',
+      party: { ...seedRun.party, activeIndex: 0, members: [briarAttacker] },
+      battle: {
+        encounterId: 'qa_r57_12a1',
+        isBoss: false,
+        turn: 1,
+        awaitingAction: 'player',
+        enemies: [saltFoe],
+        enemyIntents: [
+          { actorUid: saltFoe.uid, skillId: 'basic_strike', targetSide: 'player', targetRow: 'front', estimatedDamage: 10 },
+        ],
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        skillCooldowns: {},
+        pactAttempts: 2,
+        maxPactAttempts: 2,
+        pactTargetUid: saltFoe.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 1,
+          hostility: 45,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+      },
+    };
+    const r149Vm = projectRunStateToViewModel(r149BattleRun, { content: CONTENT_PACK });
+    const briarSummary = r149Vm.battle?.activeSkills?.[0]?.impactPreview?.effectSummary ?? '';
+    const afterBriar = step(r149BattleRun, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const liveHpDmg = afterBriar.lastEvents
+      .filter(
+        (ev) =>
+          ev.type === 'attack_resolved' &&
+          ev.actorUid === briarAttacker.uid &&
+          ev.targetUid === saltFoe.uid &&
+          ev.skillId === 'corrode_briar',
+      )
+      .reduce((acc, ev) => acc + (ev.type === 'attack_resolved' ? ev.damage : 0), 0);
+    expect(liveHpDmg).toBe(12);
+    expect(briarSummary).toContain('12');
+    expect(briarSummary).toContain('×2段');
+    expect(briarSummary).toContain('+2 蚀');
+    expect(briarSummary).toContain('敌反「颓垣返盾」');
+
+    // [R149-Play-2] Boss phase cleanse 3-channel 净异留虚弱 parity (liveAdapter whisper + combatLogEvents + ExploreScene source)
+    const phaseRun: RunState = {
+      ...r149BattleRun,
+      floor: 5,
+      tick: 702,
+      battle: {
+        ...r149BattleRun.battle!,
+        isBoss: true,
+        bossState: {
+          archetypeId: 'f5_abyss_fume',
+          bossUid: saltFoe.uid,
+          phase: 2,
+          maxPhases: 3,
+          phaseThresholdsBp: [6500, 3000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: null,
+        },
+      },
+      lastEvents: [
+        {
+          type: 'boss_phase_changed',
+          bossUid: saltFoe.uid,
+          archetypeId: 'f5_abyss_fume',
+          fromPhase: 1,
+          toPhase: 2,
+          shieldGained: 30,
+          spdDelta: 1,
+        },
+      ],
+    };
+    const phaseVm = projectRunStateToViewModel(phaseRun, { content: CONTENT_PACK });
+    expect(phaseVm.latestEventLine).toContain('净异留虚弱');
+    expect(phaseVm.latestEventLine).not.toContain('净异留弱');
+    expect(phaseVm.battle?.combatLogEvents?.some((ev) => ev.label.includes('净异留虚弱'))).toBe(true);
+    const exploreSceneSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/scenes/ExploreScene.ts'), 'utf8');
+    expect(exploreSceneSrc).toContain("details.push('净异留虚弱')");
+    expect(exploreSceneSrc).not.toContain('净异留弱');
+
+    // 4. docs/PLAYTEST.md synced through Batch 12G-12I (6b8ac62b / 69edf31a / 89dde23f / 626eed24, 823 test files, scene-helpers, R108-R109)
+    const r57PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r57PlaytestMd).toContain('6b8ac62b');
+    expect(r57PlaytestMd).toContain('69edf31a');
+    expect(r57PlaytestMd).toContain('89dde23f');
+    expect(r57PlaytestMd).toContain('626eed24');
+    expect(r57PlaytestMd).toContain('scene-helpers');
+    const r57TestFileCount = Number.parseInt(/全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r57PlaytestMd)?.[1] ?? '0', 10);
+    expect(r57TestFileCount).toBeGreaterThanOrEqual(823);
+    expect(r57PlaytestMd).toContain('#46');
+    expect(r57PlaytestMd).toContain('Visual QA Inspector R109');
+    const diskShotsR57 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r57PlaytestMd, diskShotsR57, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });
