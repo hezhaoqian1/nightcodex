@@ -2437,27 +2437,61 @@ function drawSealCourtCorridor(
     ctx.fillRect(x + size - sideW, y, sideW, size);
   }
 
-  // 2. Elevated central ceremonial basalt runner (0.16..0.84) with single-layer stone washes
-  //    per activeVariant (all worst-case composited substrates strictly L <= 0.022).
+  // 1b. Deep sunken basalt drainage troughs strictly inside the outer flanking channels
+  //     [0.02..0.10] & [0.90..0.98] (solid abyssBg: 0 extra rgba tokens, 0 room-anchor bleed,
+  //     unbroken 0..size, strictly clearing border0/border1 mortar across 8..64px, zero .xx5 drift).
+  if (size >= 8) {
+    const trough0 = size * 0.06;
+    const trough1 = size * 0.94;
+    const maxTroughW = Math.min(trough0 * 2, (border0 - halfMortar - trough0 - 0.06) * 2);
+    const troughW = Math.min(size * 0.08, maxTroughW);
+    if (troughW > 0.2) {
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.strokeStyle = p.abyssBg;
+      ctx.lineWidth = troughW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x, y + trough0);
+        ctx.lineTo(x + size, y + trough0);
+        ctx.moveTo(x, y + trough1);
+        ctx.lineTo(x + size, y + trough1);
+      } else {
+        ctx.moveTo(x + trough0, y);
+        ctx.lineTo(x + trough0, y + size);
+        ctx.moveTo(x + trough1, y);
+        ctx.lineTo(x + trough1, y + size);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // 2. Elevated central ceremonial basalt runner (0.16..0.84) with lifted bronze-stone slabs
+  //    per activeVariant (preserving f3RunnerWashStyles span sum === size while lifting raised
+  //    processional blocks to full floorWash L = 0.01129 <= 0.022).
   if (activeVariant === 0) {
-    const washA = v0WashFlip ? 0.54 : 0.32;
-    const washB = v0WashFlip ? 0.32 : 0.54;
-    ctx.fillStyle = withAlpha(p.floorWash, washA);
+    ctx.fillStyle = withAlpha(p.floorWash, 0.54);
     if (horiz) {
       ctx.fillRect(x, y + runnerStart, splitPos, runnerSpan);
+      ctx.fillRect(x + splitPos, y + runnerStart, size - splitPos, runnerSpan);
     } else {
       ctx.fillRect(x + runnerStart, y, runnerSpan, splitPos);
+      ctx.fillRect(x + runnerStart, y + splitPos, runnerSpan, size - splitPos);
     }
-    ctx.fillStyle = withAlpha(p.floorWash, washB);
-    if (horiz) {
+    ctx.fillStyle = withAlpha(p.floorWash, 1);
+    if (v0WashFlip) {
+      if (horiz) {
+        ctx.fillRect(x, y + runnerStart, splitPos, runnerSpan);
+      } else {
+        ctx.fillRect(x + runnerStart, y, runnerSpan, splitPos);
+      }
+    } else if (horiz) {
       ctx.fillRect(x + splitPos, y + runnerStart, size - splitPos, runnerSpan);
     } else {
       ctx.fillRect(x + runnerStart, y + splitPos, runnerSpan, size - splitPos);
     }
   } else if (activeVariant === 1) {
-    const washOuterA = v1WashFlip ? 0.54 : 0.32;
-    const washOuterB = v1WashFlip ? 0.32 : 0.54;
-    ctx.fillStyle = withAlpha(p.floorWash, washOuterA);
+    ctx.fillStyle = withAlpha(p.floorWash, 0.54);
     if (horiz) {
       ctx.fillRect(x, y + runnerStart, course1, runnerSpan);
     } else {
@@ -2469,16 +2503,34 @@ function drawSealCourtCorridor(
     } else {
       ctx.fillRect(x + runnerStart, y + course1, runnerSpan, course2 - course1);
     }
-    ctx.fillStyle = withAlpha(p.floorWash, washOuterB);
+    ctx.fillStyle = withAlpha(p.floorWash, 0.54);
     if (horiz) {
       ctx.fillRect(x + course2, y + runnerStart, size - course2, runnerSpan);
     } else {
       ctx.fillRect(x + runnerStart, y + course2, runnerSpan, size - course2);
     }
+    ctx.fillStyle = withAlpha(p.floorWash, 1);
+    if (v1WashFlip) {
+      if (horiz) {
+        ctx.fillRect(x, y + runnerStart, course1, runnerSpan);
+      } else {
+        ctx.fillRect(x + runnerStart, y, runnerSpan, course1);
+      }
+    } else if (horiz) {
+      ctx.fillRect(x + course2, y + runnerStart, size - course2, runnerSpan);
+    } else {
+      ctx.fillRect(x + runnerStart, y + course2, runnerSpan, size - course2);
+    }
   } else {
-    // Variant 2: Calm continuous dark basalt runner + 3 strictly disjoint fillRects forming the
-    // recessed indented-corner seal-cartouche bed (zero extra ctx.fill() calls, L <= 0.010).
+    // Variant 2: Raised bronze-basalt runner (0.28 base + full floorWash lift -> L = 0.01129) framing
+    // 3 strictly disjoint fillRects forming the recessed indented-corner seal-cartouche bed (0 ctx.fill()).
     ctx.fillStyle = withAlpha(p.floorWash, 0.28);
+    if (horiz) {
+      ctx.fillRect(x, y + runnerStart, size, runnerSpan);
+    } else {
+      ctx.fillRect(x + runnerStart, y, runnerSpan, size);
+    }
+    ctx.fillStyle = withAlpha(p.floorWash, 1);
     if (horiz) {
       ctx.fillRect(x, y + runnerStart, size, runnerSpan);
     } else {
@@ -2857,6 +2909,53 @@ function drawSealCourtCorridor(
       ctx.fillStyle = withAlpha(p.accentMid, 0.32);
       ctx.fillRect(x + mid - pinR, y + mid - pinR, pinR * 2, pinR * 2);
     }
+
+    // 6b. Crisp stepped inner bronze causeway cleats inside the central ritual track [0.42..0.58]
+    //     at axial [0.18..0.24] & [0.76..0.82] (strictly axis-aligned, strictly clear of doorway
+    //     sills (0.14, 0.86), track mortar grooves, V0 split/brackets, V1 courses/bevels, V2
+    //     cartouche/ticks/center stud, and hairline cracks across 16..64px; zero .xx5 drift).
+    const cleatA0 = size * 0.18;
+    const cleatA1 = size * 0.24;
+    const cleatB0 = size * 0.76;
+    const cleatB1 = size * 0.82;
+    const cleatLW = size * 0.018;
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.36);
+    ctx.lineWidth = cleatLW;
+    ctx.beginPath();
+    if (size >= 24) {
+      const cleatC0 = size * 0.47;
+      const cleatC1 = size * 0.53;
+      if (horiz) {
+        ctx.moveTo(x + cleatA0, y + cleatC0);
+        ctx.lineTo(x + cleatA1, y + cleatC0);
+        ctx.moveTo(x + cleatA0, y + cleatC1);
+        ctx.lineTo(x + cleatA1, y + cleatC1);
+        ctx.moveTo(x + cleatB0, y + cleatC0);
+        ctx.lineTo(x + cleatB1, y + cleatC0);
+        ctx.moveTo(x + cleatB0, y + cleatC1);
+        ctx.lineTo(x + cleatB1, y + cleatC1);
+      } else {
+        ctx.moveTo(x + cleatC0, y + cleatA0);
+        ctx.lineTo(x + cleatC0, y + cleatA1);
+        ctx.moveTo(x + cleatC1, y + cleatA0);
+        ctx.lineTo(x + cleatC1, y + cleatA1);
+        ctx.moveTo(x + cleatC0, y + cleatB0);
+        ctx.lineTo(x + cleatC0, y + cleatB1);
+        ctx.moveTo(x + cleatC1, y + cleatB0);
+        ctx.lineTo(x + cleatC1, y + cleatB1);
+      }
+    } else if (horiz) {
+      ctx.moveTo(x + cleatA0, y + mid);
+      ctx.lineTo(x + cleatA1, y + mid);
+      ctx.moveTo(x + cleatB0, y + mid);
+      ctx.lineTo(x + cleatB1, y + mid);
+    } else {
+      ctx.moveTo(x + mid, y + cleatA0);
+      ctx.lineTo(x + mid, y + cleatA1);
+      ctx.moveTo(x + mid, y + cleatB0);
+      ctx.lineTo(x + mid, y + cleatB1);
+    }
+    ctx.stroke();
   }
 
   // 7. Restrained orthogonal hairline basalt micro-crack (size >= 16, ~34%) strictly inside
@@ -3316,7 +3415,14 @@ function drawSealCourtFloor(
     return;
   }
 
-  const checker = (gridX + gridY) & 1;
+  const gxInt = Math.floor(gridX);
+  const gyInt = Math.floor(gridY);
+  const checker = (gxInt + gyInt) & 1;
+  const qx = ((gxInt % 2) + 2) % 2;
+  const qy = ((gyInt % 2) + 2) % 2;
+  const bx = Math.floor(gxInt / 2);
+  const by = Math.floor(gyInt / 2);
+  const blockBias = (((bx + by) % 2) + 2) % 2;
 
   // Sparse parity-gated recessed antique-bronze room anchor (~26%, zero cardinal adjacency),
   // derived from an independent zero-allocation hash so plain-stone nextTileRng() streams stay untouched.
@@ -3332,7 +3438,8 @@ function drawSealCourtFloor(
     }
   }
 
-  const wash = checker === 0 ? 0.34 : pickWashAlpha() * 0.5;
+  // Keep pickWashAlpha() in its exact RNG slot so plain-tile nextTileRng() streams remain invariant.
+  const rawOddWash = checker === 0 ? 0.34 : pickWashAlpha();
   const cartoucheRoll = nextTileRng();
   const cartoucheVariant = nextTileRng();
   const centerMotifRoll = nextTileRng();
@@ -3343,8 +3450,14 @@ function drawSealCourtFloor(
   const crackDir = nextTileRng() < 0.5 ? -1 : 1;
   const patinaRoll = nextTileRng();
 
-  if (wash > 0) {
-    ctx.fillStyle = withAlpha(p.floorWash, wash);
+  // Monumental 2x2 Imperial Seal-Court raised vs recessed slab wash (solid floorWash L = 0.01129 <= 0.015,
+  // 0 extra rgba tokens while eliminating obsolete 0.34/0.14 room-only wash keys).
+  if (blockBias === 0) {
+    ctx.fillStyle = p.floorWash;
+    ctx.fillRect(x, y, size, size);
+  } else {
+    const recessedWash = checker === 0 || rawOddWash > 0 ? 0.54 : 0.38;
+    ctx.fillStyle = withAlpha(p.floorWash, recessedWash);
     ctx.fillRect(x, y, size, size);
   }
 
@@ -3353,24 +3466,26 @@ function drawSealCourtFloor(
   const innerX = x + inset;
   const innerY = y + inset;
   const innerS = size - inset * 2;
-  const innerWash = checker === 1 ? 0.38 : 0.18;
-  ctx.fillStyle = withAlpha(p.floorWash, innerWash);
+  ctx.fillStyle = checker === 1 ? p.floorWash : withAlpha(p.floorWash, 0.54);
   ctx.fillRect(innerX, innerY, innerS, innerS);
 
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
 
+  const roomMortarW = Math.min(mortarW, inset * 2);
+  const halfMortar = roomMortarW * 0.5;
+  const bracketLW = Math.min(Math.max(0.85, 1.0 * scale), inset * 2);
+
   // Subtle charred basalt-umber inner bevel inside plain concentric seal frames (replaced by recessed well on active anchors).
   if (plinthVariant === -1 || size < 12) {
     ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
-    ctx.lineWidth = Math.max(0.75, 0.85 * scale);
-    drawSlabBevel(ctx, innerX, innerY, innerS, innerS, mortarW * 0.8);
+    ctx.lineWidth = Math.min(Math.max(0.75, 0.85 * scale), inset * 2);
+    drawSlabBevel(ctx, innerX, innerY, innerS, innerS, roomMortarW * 0.8);
   }
 
   // Clean outer border mortar + concentric square groove (no cluttered diagonal X seams).
-  const halfMortar = mortarW * 0.5;
   ctx.strokeStyle = withAlpha(p.crackInk, 0.62);
-  ctx.lineWidth = mortarW;
+  ctx.lineWidth = roomMortarW;
   ctx.beginPath();
   ctx.moveTo(x, y + halfMortar);
   ctx.lineTo(x + size, y + halfMortar);
@@ -3379,11 +3494,64 @@ function drawSealCourtFloor(
   traceRectPath(ctx, innerX, innerY, innerS, innerS);
   ctx.stroke();
 
+  // Monumental 2x2 Imperial Seal-Court outer slab recessed step groove + NW parchment-bronze chamfer bevel
+  // (size >= 24, strictly orthogonal inside outer margin [0.042..0.11] & [0.89..0.958], strictly clear of
+  // perimeter mortar, inner square inset=0.16, and plinth anchors; zero .xx5 centipixel drift across 48..64px).
+  if (size >= 24) {
+    const slabLW = size * 0.022;
+    const nwOff = size * 0.062;
+    const nwGrooveOff = size * 0.098;
+    const seGrooveOff = size * 0.938;
+    const nwBevelEnd = size * 0.946;
+
+    ctx.strokeStyle = withAlpha(p.crackInk, 0.62);
+    ctx.lineWidth = slabLW;
+    ctx.beginPath();
+    if (qy === 0) {
+      if (qx === 0) {
+        ctx.moveTo(x + size, y + nwGrooveOff);
+        ctx.lineTo(x + nwGrooveOff, y + nwGrooveOff);
+        ctx.lineTo(x + nwGrooveOff, y + size);
+      } else {
+        ctx.moveTo(x, y + nwGrooveOff);
+        ctx.lineTo(x + seGrooveOff, y + nwGrooveOff);
+        ctx.lineTo(x + seGrooveOff, y + size);
+      }
+    } else if (qx === 0) {
+      ctx.moveTo(x + nwGrooveOff, y);
+      ctx.lineTo(x + nwGrooveOff, y + seGrooveOff);
+      ctx.lineTo(x + size, y + seGrooveOff);
+    } else {
+      ctx.moveTo(x, y + seGrooveOff);
+      ctx.lineTo(x + seGrooveOff, y + seGrooveOff);
+      ctx.lineTo(x + seGrooveOff, y);
+    }
+    ctx.stroke();
+
+    if (qx === 0 || qy === 0) {
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.36);
+      ctx.lineWidth = slabLW;
+      ctx.beginPath();
+      if (qy === 0 && qx === 0) {
+        ctx.moveTo(x + size, y + nwOff);
+        ctx.lineTo(x + nwOff, y + nwOff);
+        ctx.lineTo(x + nwOff, y + size);
+      } else if (qy === 0) {
+        ctx.moveTo(x, y + nwOff);
+        ctx.lineTo(x + nwBevelEnd, y + nwOff);
+      } else {
+        ctx.moveTo(x + nwOff, y);
+        ctx.lineTo(x + nwOff, y + nwBevelEnd);
+      }
+      ctx.stroke();
+    }
+  }
+
   if (plinthVariant !== -1) {
     // Restrained antique bronze ritual corner brackets on alternating checkerboard ceremony stones.
     const tick = size * 0.1;
     ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
-    ctx.lineWidth = Math.max(0.85, 1.0 * scale);
+    ctx.lineWidth = bracketLW;
     ctx.beginPath();
     ctx.moveTo(innerX + tick, innerY);
     ctx.lineTo(innerX, innerY);
@@ -3400,7 +3568,7 @@ function drawSealCourtFloor(
     ctx.stroke();
 
     if (size >= 12) {
-      drawSealCourtPlinthAnchor(ctx, p, x, y, size, scale, mortarW, plinthVariant);
+      drawSealCourtPlinthAnchor(ctx, p, x, y, size, scale, roomMortarW, plinthVariant);
     }
     return;
   }
@@ -3498,7 +3666,7 @@ function drawSealCourtFloor(
   if (checker === 0) {
     const tick = size * 0.1;
     ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
-    ctx.lineWidth = Math.max(0.85, 1.0 * scale);
+    ctx.lineWidth = bracketLW;
     ctx.beginPath();
     ctx.moveTo(innerX + tick, innerY);
     ctx.lineTo(innerX, innerY);
@@ -7757,51 +7925,17 @@ function traceThemedWallCapReliefPath(
     }
 
     case 'seal_grid': {
-      if (variant === 0) {
-        // Concentric double-square bronze seal impression.
-        const innerPad = Math.min(rw, rh) * 0.24;
-        traceRectPath(ctx, rx + dx, ry + dy, rw, rh);
-        traceRectPath(
-          ctx,
-          rx + innerPad + dx,
-          ry + innerPad + dy,
-          rw - innerPad * 2,
-          rh - innerPad * 2,
-        );
-      } else {
-        // Temple-seal stepped corner-bracket cartouche + recessed orthogonal center cross-stamp.
-        const x0 = rx + dx;
-        const y0 = ry + dy;
-        const x1 = x0 + rw;
-        const y1 = y0 + rh;
-        const armX = rw * 0.25;
-        const armY = rh * 0.28;
-        const cx = x0 + rw * 0.5;
-        const cy = y0 + rh * 0.5;
-        const crossX = rw * 0.21;
-        const crossY = rh * 0.22;
-
-        ctx.moveTo(x0, y0 + armY);
-        ctx.lineTo(x0, y0);
-        ctx.lineTo(x0 + armX, y0);
-
-        ctx.moveTo(x1 - armX, y0);
-        ctx.lineTo(x1, y0);
-        ctx.lineTo(x1, y0 + armY);
-
-        ctx.moveTo(x1, y1 - armY);
-        ctx.lineTo(x1, y1);
-        ctx.lineTo(x1 - armX, y1);
-
-        ctx.moveTo(x0 + armX, y1);
-        ctx.lineTo(x0, y1);
-        ctx.lineTo(x0, y1 - armY);
-
-        ctx.moveTo(cx - crossX, cy);
-        ctx.lineTo(cx + crossX, cy);
-        ctx.moveTo(cx, cy - crossY);
-        ctx.lineTo(cx, cy + crossY);
-      }
+      // Concentric double-square bronze seal impression (variant !== 0 is dispatched to
+      // drawSealCourtWallCapCofferRelief below).
+      const innerPad = Math.min(rw, rh) * 0.24;
+      traceRectPath(ctx, rx + dx, ry + dy, rw, rh);
+      traceRectPath(
+        ctx,
+        rx + innerPad + dx,
+        ry + innerPad + dy,
+        rw - innerPad * 2,
+        rh - innerPad * 2,
+      );
       break;
     }
 
@@ -8266,6 +8400,232 @@ function drawSteleCloisterWallCapPedimentRelief(
 }
 
 /**
+ * 3F · 镇碑古庭 wall-cap `variant !== 0` carved architectural relief:
+ * "镇碑古庭青铜印藻井" (Imperial Sculpted Notched-Corner Bronze-Seal Coffer & Warden Cross-Seal) —
+ * a strictly orthogonal (0 arcs, 0 diagonals) recessed 12-vertex notched-corner basalt seal coffer
+ * (`wallShadowInk@0.42`), nested aged-bronze inner seal field (`accentDark@0.38`), crisp stepped
+ * parchment-bronze cornice highlight (`wallTrimStrong@0.68`, >= 2.8:1 grayscale CR vs coffer &
+ * >= 3.4:1 CR vs groove), centered carved imperial warden cross-seal + 4 corner tenon clasps
+ * (`accentMid@0.44`), and bold carved outer 12-vertex notched-corner seal frame (`wallShadowInk@0.72`).
+ * Strictly zero-allocation, hostile-alpha-proof, compatible with 5-method minimal canvas stubs,
+ * restores all mutated pen state in `try/finally` with `saveDepth === 0`, keeps every painted
+ * pixel strictly inside `[rx, rx+rw] x [ry, ry+rh]`, and avoids `.xx5` centipixel drift across `48..64px`.
+ */
+function drawSealCourtWallCapCofferRelief(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  scale: number,
+): void {
+  const prevLineCap = ctx.lineCap;
+  const prevLineJoin = ctx.lineJoin;
+  const prevLineWidth = ctx.lineWidth;
+  const prevStrokeStyle = ctx.strokeStyle;
+  const prevFillStyle = ctx.fillStyle;
+
+  try {
+    const grooveW = Math.max(0.9, 1.06 * scale);
+    const strokeW = Math.min(grooveW, rw * 0.11, rh * 0.16);
+    const catchW = Math.min(Math.max(0.62, 0.78 * scale), strokeW * 0.8);
+    const accentW = Math.min(Math.max(0.66, 0.84 * scale), strokeW * 0.86);
+    const halfS = strokeW * 0.5;
+    const catchHalf = catchW * 0.5;
+    const accentHalf = accentW * 0.5;
+
+    const x0 = rx + halfS;
+    const x1 = rx + rw - halfS;
+    const y0 = ry + halfS;
+    const y1 = ry + rh - halfS;
+    const innerW = x1 - x0;
+    const innerH = y1 - y0;
+    if (innerW <= 1 || innerH <= 1) {
+      return;
+    }
+
+    const cx = rx + rw * 0.5;
+    const cy = ry + rh * 0.5;
+    const notchX = Math.min(innerW * 0.16, innerH * 0.28);
+    const notchY = Math.min(innerH * 0.24, innerW * 0.18);
+
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+
+    // 1. Recessed 12-vertex notched-corner basalt seal-coffer backing (wallShadowInk@0.42).
+    ctx.fillStyle = withAlpha(p.wallShadowInk, 0.42);
+    ctx.beginPath();
+    ctx.moveTo(x0 + notchX, y0);
+    ctx.lineTo(x1 - notchX, y0);
+    ctx.lineTo(x1 - notchX, y0 + notchY);
+    ctx.lineTo(x1, y0 + notchY);
+    ctx.lineTo(x1, y1 - notchY);
+    ctx.lineTo(x1 - notchX, y1 - notchY);
+    ctx.lineTo(x1 - notchX, y1);
+    ctx.lineTo(x0 + notchX, y1);
+    ctx.lineTo(x0 + notchX, y1 - notchY);
+    ctx.lineTo(x0, y1 - notchY);
+    ctx.lineTo(x0, y0 + notchY);
+    ctx.lineTo(x0 + notchX, y0 + notchY);
+    closeSubpathOrLineTo(ctx, x0 + notchX, y0);
+    ctx.fill();
+
+    // 2. Nested aged-bronze inner seal field wash strictly inside the notched coffer (accentDark@0.38).
+    const washInset = halfS * 0.74;
+    const fieldL = x0 + notchX + washInset;
+    const fieldR = x1 - notchX - washInset;
+    const fieldT = y0 + washInset;
+    const fieldB = y1 - washInset;
+    if (fieldR > fieldL + 0.5 && fieldB > fieldT + 0.5) {
+      ctx.fillStyle = withAlpha(p.accentDark, 0.38);
+      ctx.beginPath();
+      ctx.moveTo(fieldL, fieldT);
+      ctx.lineTo(fieldR, fieldT);
+      ctx.lineTo(fieldR, fieldB);
+      ctx.lineTo(fieldL, fieldB);
+      closeSubpathOrLineTo(ctx, fieldL, fieldT);
+      ctx.fill();
+    }
+
+    // 3. Crisp stepped parchment-bronze cornice highlight (wallTrimStrong@0.68):
+    //    top lintel bar + symmetric left & right cheek bars strictly clear of outer frame & notches.
+    //    All guard inequalities are computed purely in translation-invariant local dimensions so
+    //    geometry never flips under arbitrary (rx, ry) canvas offsets.
+    const corniceGap = Math.max(0.18, Math.min(0.24 * scale, innerW * 0.04, innerH * 0.06));
+    const corniceInset = halfS + catchHalf + corniceGap;
+    const topSpanW = innerW - (notchX + corniceInset) * 2;
+    const sideSpanH = innerH - (notchY + corniceInset) * 2;
+    const hasTopCornice =
+      topSpanW > 0.4 &&
+      corniceInset + catchHalf <= innerH - halfS - corniceGap;
+    const hasSideCornice =
+      sideSpanH > 0.4 &&
+      corniceInset + catchHalf < notchX - halfS - 0.05 &&
+      innerW - (corniceInset + catchHalf) * 2 > 0.4;
+
+    const cTopY = y0 + corniceInset;
+    const cTopL = x0 + notchX + corniceInset;
+    const cTopR = x1 - notchX - corniceInset;
+    const cLeftX = x0 + corniceInset;
+    const cRightX = x1 - corniceInset;
+    const cSideT = y0 + notchY + corniceInset;
+    const cSideB = y1 - notchY - corniceInset;
+
+    if (hasTopCornice || hasSideCornice) {
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.68);
+      ctx.lineWidth = catchW;
+      ctx.beginPath();
+      if (hasTopCornice) {
+        ctx.moveTo(cTopL, cTopY);
+        ctx.lineTo(cTopR, cTopY);
+      }
+      if (hasSideCornice) {
+        ctx.moveTo(cLeftX, cSideT);
+        ctx.lineTo(cLeftX, cSideB);
+        ctx.moveTo(cRightX, cSideT);
+        ctx.lineTo(cRightX, cSideB);
+      }
+      ctx.stroke();
+    }
+
+    // 4. Centered carved imperial warden cross-seal + 4 corner tenon clasps (accentMid@0.44),
+    //    strictly clearing outer frame, corner notch steps, cornice bars, and each other.
+    const clearGap = Math.max(0.24, Math.min(0.36 * scale, innerW * 0.04, innerH * 0.06));
+    const safeInsetX = (hasSideCornice ? corniceInset + catchHalf : halfS) + clearGap;
+    const safeInsetT = (hasTopCornice ? corniceInset + catchHalf : halfS) + clearGap;
+    const safeInsetB = halfS + clearGap;
+    const halfInnerW = innerW * 0.5;
+    const halfInnerH = innerH * 0.5;
+
+    const crossMaxHalfX = halfInnerW - safeInsetX - accentHalf;
+    const crossMaxHalfY = Math.min(halfInnerH - safeInsetT, halfInnerH - safeInsetB) - accentHalf;
+    const crossHalfX = Math.min(innerW * 0.16, crossMaxHalfX * 0.72);
+    const crossHalfY = Math.min(innerH * 0.22, crossMaxHalfY * 0.76);
+    const horizNotchClear = halfInnerH - accentHalf >= notchY + halfS + clearGap;
+    const vertNotchClear = halfInnerW - accentHalf >= notchX + halfS + clearGap;
+    const hasCrossH =
+      crossHalfX >= 0.45 &&
+      horizNotchClear &&
+      halfInnerH - accentHalf >= safeInsetT &&
+      halfInnerH - accentHalf >= safeInsetB;
+    const hasCrossV = crossHalfY >= 0.45 && vertNotchClear && halfInnerW - accentHalf >= safeInsetX;
+
+    const claspInsetX = Math.max(safeInsetX, notchX + halfS + clearGap) + accentHalf;
+    const claspInsetT = Math.max(safeInsetT, notchY + halfS + clearGap) + accentHalf;
+    const claspInsetB = Math.max(safeInsetB, notchY + halfS + clearGap) + accentHalf;
+    const maxTenonX = halfInnerW - claspInsetX - accentW - clearGap;
+    const maxTenonY = Math.min(halfInnerH - claspInsetT, halfInnerH - claspInsetB) - accentW - clearGap;
+    const tenonX = Math.min(innerW * 0.08, maxTenonX * 0.75);
+    const tenonY = Math.min(innerH * 0.12, maxTenonY * 0.75);
+    const hasClasps =
+      tenonX >= 0.42 &&
+      tenonY >= 0.42 &&
+      innerW - (claspInsetX + tenonX) * 2 > accentW + clearGap &&
+      innerH - claspInsetT - claspInsetB - tenonY * 2 > accentW + clearGap;
+
+    const claspL = x0 + claspInsetX;
+    const claspR = x1 - claspInsetX;
+    const claspT = y0 + claspInsetT;
+    const claspB = y1 - claspInsetB;
+
+    if (hasCrossH || hasCrossV || hasClasps) {
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.44);
+      ctx.lineWidth = accentW;
+      ctx.beginPath();
+      if (hasCrossH) {
+        ctx.moveTo(cx - crossHalfX, cy);
+        ctx.lineTo(cx + crossHalfX, cy);
+      }
+      if (hasCrossV) {
+        ctx.moveTo(cx, cy - crossHalfY);
+        ctx.lineTo(cx, cy + crossHalfY);
+      }
+      if (hasClasps) {
+        ctx.moveTo(claspL, claspT + tenonY);
+        ctx.lineTo(claspL, claspT);
+        ctx.lineTo(claspL + tenonX, claspT);
+        ctx.moveTo(claspR - tenonX, claspT);
+        ctx.lineTo(claspR, claspT);
+        ctx.lineTo(claspR, claspT + tenonY);
+        ctx.moveTo(claspR, claspB - tenonY);
+        ctx.lineTo(claspR, claspB);
+        ctx.lineTo(claspR - tenonX, claspB);
+        ctx.moveTo(claspL + tenonX, claspB);
+        ctx.lineTo(claspL, claspB);
+        ctx.lineTo(claspL, claspB - tenonY);
+      }
+      ctx.stroke();
+    }
+
+    // 5. Bold carved outer 12-vertex notched-corner seal frame (wallShadowInk@0.72).
+    ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
+    ctx.lineWidth = strokeW;
+    ctx.beginPath();
+    ctx.moveTo(x0 + notchX, y0);
+    ctx.lineTo(x1 - notchX, y0);
+    ctx.lineTo(x1 - notchX, y0 + notchY);
+    ctx.lineTo(x1, y0 + notchY);
+    ctx.lineTo(x1, y1 - notchY);
+    ctx.lineTo(x1 - notchX, y1 - notchY);
+    ctx.lineTo(x1 - notchX, y1);
+    ctx.lineTo(x0 + notchX, y1);
+    ctx.lineTo(x0 + notchX, y1 - notchY);
+    ctx.lineTo(x0, y1 - notchY);
+    ctx.lineTo(x0, y0 + notchY);
+    ctx.lineTo(x0 + notchX, y0 + notchY);
+    closeSubpathOrLineTo(ctx, x0 + notchX, y0);
+    ctx.stroke();
+  } finally {
+    ctx.lineCap = prevLineCap;
+    ctx.lineJoin = prevLineJoin;
+    ctx.lineWidth = prevLineWidth;
+    ctx.strokeStyle = prevStrokeStyle;
+    ctx.fillStyle = prevFillStyle;
+  }
+}
+
+/**
  * 5F · 幽鸣钟廊 wall-cap `variant !== 0` carved architectural relief:
  * "幽鸣钟楼藻井" (Sculpted Tiered Bell-Belfry Architrave & Hanging-Bell Crest) — a recessed
  * dark-plum tiered belfry coffer panel (`wallShadowInk@0.42`) with tarnished amethyst-bronze
@@ -8588,6 +8948,10 @@ export function drawThemedWallCapRelief(
     }
     if (motif === 'stele_slab' && variant !== 0) {
       drawSteleCloisterWallCapPedimentRelief(ctx, p, rx, ry, rw, rh, scale);
+      return;
+    }
+    if (motif === 'seal_grid' && variant !== 0) {
+      drawSealCourtWallCapCofferRelief(ctx, p, rx, ry, rw, rh, scale);
       return;
     }
     if (motif === 'bell_arc' && variant !== 0) {

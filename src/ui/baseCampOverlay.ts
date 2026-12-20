@@ -127,24 +127,32 @@ export function resolveVisibleSelectedStarterIds(
   view: unknown,
   starters?: readonly BaseCampStarterOptionView[],
 ): string[] {
-  if (!isRecord(view)) {
+  if (!isSafeRecord(view)) {
     return [];
   }
   const liveStarters: readonly unknown[] =
-    starters === undefined ? safeStarters(view) : Array.isArray(starters) ? starters : [];
-  if (liveStarters.length === 0) {
+    starters === undefined ? safeStarters(view) : isSafeArray(starters) ? starters : [];
+  const liveLimit = safeBoundedLength(liveStarters, MAX_BASECAMP_STARTERS);
+  if (liveLimit === 0) {
     return [];
   }
   const liveIds = new Set<string>();
-  for (let i = 0; i < liveStarters.length; i += 1) {
-    const s = liveStarters[i];
-    if (
-      isRecord(s) &&
-      s.state !== 'locked' &&
-      typeof s.speciesId === 'string' &&
-      s.speciesId.length > 0
-    ) {
-      liveIds.add(s.speciesId);
+  for (let i = 0; i < liveLimit; i += 1) {
+    if (!safeHasOwnIndex(liveStarters, i)) {
+      continue;
+    }
+    let s: unknown;
+    try {
+      s = liveStarters[i];
+    } catch {
+      continue;
+    }
+    if (isSafeRecord(s)) {
+      const sState = safeProp(s, 'state');
+      const sId = safeProp(s, 'speciesId');
+      if (sState !== 'locked' && typeof sId === 'string' && sId.length > 0) {
+        liveIds.add(sId);
+      }
     }
   }
   if (liveIds.size === 0) {
@@ -193,11 +201,15 @@ function resolveBaseCampOnboardingGuideWithData(
           ? `下局切 [${mossIdx + 1}] 苔蚀兽叠虚弱再按 [P] 结契`
           : '下局先叠虚弱再按 [P] 结契';
     const codexBoundCount = safeInt(view.codexBoundCount, 0);
-    const safeLastRun = normalizeLastRun(view.lastRun);
+    const safeLastRun = normalizeLastRun(safeProp(view as unknown as Record<string, unknown>, 'lastRun'));
+    const rawLastRunBeasts =
+      safeLastRun !== null
+        ? safeProp(safeLastRun as unknown as Record<string, unknown>, 'newlyBoundBeasts')
+        : undefined;
     const hasZeroNewlyBound =
       safeLastRun !== null &&
-      Array.isArray(safeLastRun.newlyBoundBeasts) &&
-      safeHarvestBeasts(safeLastRun).length === 0;
+      isSafeArray(rawLastRunBeasts) &&
+      safeHarvestBeasts(safeLastRun, rawLastRunBeasts).length === 0;
     if (hasZeroNewlyBound) {
       if (codexBoundCount > 0) {
         return `${returnLead}：兽谱收录与共鸣已永久保留。右侧可查各夜兽解锁条件——${pactGuide}，即可持续壮大编队！`;
@@ -536,8 +548,66 @@ function reconcileChildren(parent: HTMLElement, desired: readonly HTMLElement[])
   }
 }
 
+const MAX_BASECAMP_STARTERS = 512;
+const MAX_BASECAMP_SELECTED_STARTERS = 64;
+const MAX_BASECAMP_HARVEST_BEASTS = 2048;
+const MAX_BASECAMP_UNLOCK_NOTICES = 2048;
+const MAX_BASECAMP_RELIC_OPTIONS = 256;
+const MAX_BASECAMP_DIFFICULTY_OPTIONS = 64;
+const MAX_BASECAMP_MASTERY_ITEMS = 64;
+
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    Object.getPrototypeOf(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  return isSafeRecord(value);
+}
+
+function safeBoundedLength(arr: readonly unknown[], cap: number): number {
+  try {
+    const rawLen = arr.length;
+    return typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+      ? Math.min(cap, Math.floor(rawLen))
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function safeHasOwnIndex(arr: readonly unknown[], index: number): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, index);
+  } catch {
+    return false;
+  }
+}
+
+function safeProp(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return obj[key];
+  } catch {
+    return undefined;
+  }
 }
 
 function safeString(value: unknown, fallback = ''): string {
@@ -573,26 +643,55 @@ function normalizeLastRun(lastRun: unknown): BaseCampLastRunView | null {
 }
 
 function safeStarters(view: unknown): BaseCampStarterOptionView[] {
-  if (!isRecord(view) || !Array.isArray(view.starters)) {
+  if (!isSafeRecord(view)) {
     return [];
   }
+  const raw = safeProp(view, 'starters');
+  if (!isSafeArray(raw)) {
+    return [];
+  }
+  const limit = safeBoundedLength(raw, MAX_BASECAMP_STARTERS);
   const out: BaseCampStarterOptionView[] = [];
-  for (let i = 0; i < view.starters.length; i += 1) {
-    const s = view.starters[i];
-    if (isRecord(s) && typeof s.speciesId === 'string' && s.speciesId.length > 0) {
-      out.push(s as unknown as BaseCampStarterOptionView);
+  for (let i = 0; i < limit; i += 1) {
+    if (!safeHasOwnIndex(raw, i)) {
+      continue;
+    }
+    let s: unknown;
+    try {
+      s = raw[i];
+    } catch {
+      continue;
+    }
+    if (isSafeRecord(s)) {
+      const sId = safeProp(s, 'speciesId');
+      if (typeof sId === 'string' && sId.length > 0) {
+        out.push(s as unknown as BaseCampStarterOptionView);
+      }
     }
   }
   return out;
 }
 
 function safeSelectedStarterIds(view: unknown): string[] {
-  if (!isRecord(view) || !Array.isArray(view.selectedStarterIds)) {
+  if (!isSafeRecord(view)) {
     return [];
   }
+  const raw = safeProp(view, 'selectedStarterIds');
+  if (!isSafeArray(raw)) {
+    return [];
+  }
+  const limit = safeBoundedLength(raw, MAX_BASECAMP_SELECTED_STARTERS);
   const out: string[] = [];
-  for (let i = 0; i < view.selectedStarterIds.length; i += 1) {
-    const id = view.selectedStarterIds[i];
+  for (let i = 0; i < limit; i += 1) {
+    if (!safeHasOwnIndex(raw, i)) {
+      continue;
+    }
+    let id: unknown;
+    try {
+      id = raw[i];
+    } catch {
+      continue;
+    }
     if (typeof id === 'string' && id.length > 0) {
       out.push(id);
     }
@@ -600,57 +699,94 @@ function safeSelectedStarterIds(view: unknown): string[] {
   return out;
 }
 
-function safeHarvestBeasts(lastRun: BaseCampLastRunView): NewlyBoundBeastView[] {
-  if (!Array.isArray(lastRun.newlyBoundBeasts)) {
+function safeHarvestBeasts(
+  lastRun: BaseCampLastRunView,
+  preReadRaw?: unknown,
+): NewlyBoundBeastView[] {
+  if (!isSafeRecord(lastRun)) {
     return [];
   }
+  const raw = preReadRaw !== undefined ? preReadRaw : safeProp(lastRun, 'newlyBoundBeasts');
+  if (!isSafeArray(raw)) {
+    return [];
+  }
+  const limit = safeBoundedLength(raw, MAX_BASECAMP_HARVEST_BEASTS);
   const out: NewlyBoundBeastView[] = [];
-  for (let i = 0; i < lastRun.newlyBoundBeasts.length; i += 1) {
-    const b = lastRun.newlyBoundBeasts[i];
-    if (isRecord(b) && typeof b.speciesId === 'string' && b.speciesId.length > 0) {
-      out.push(b as unknown as NewlyBoundBeastView);
+  for (let i = 0; i < limit; i += 1) {
+    if (!safeHasOwnIndex(raw, i)) {
+      continue;
+    }
+    let b: unknown;
+    try {
+      b = raw[i];
+    } catch {
+      continue;
+    }
+    if (isSafeRecord(b)) {
+      const bId = safeProp(b, 'speciesId');
+      if (typeof bId === 'string' && bId.length > 0) {
+        out.push(b as unknown as NewlyBoundBeastView);
+      }
     }
   }
   return out;
 }
 
 function safeUnlockNotices(lastRun: BaseCampLastRunView): BaseCampUnlockNoticeView[] {
-  if (!Array.isArray(lastRun.unlockNotices)) {
+  if (!isSafeRecord(lastRun)) {
     return [];
   }
+  const raw = safeProp(lastRun, 'unlockNotices');
+  if (!isSafeArray(raw)) {
+    return [];
+  }
+  const limit = safeBoundedLength(raw, MAX_BASECAMP_UNLOCK_NOTICES);
   const out: BaseCampUnlockNoticeView[] = [];
-  for (let i = 0; i < lastRun.unlockNotices.length; i += 1) {
-    const n = lastRun.unlockNotices[i];
-    if (isRecord(n) && typeof n.id === 'string' && typeof n.title === 'string') {
-      out.push(n as unknown as BaseCampUnlockNoticeView);
+  for (let i = 0; i < limit; i += 1) {
+    if (!safeHasOwnIndex(raw, i)) {
+      continue;
+    }
+    let n: unknown;
+    try {
+      n = raw[i];
+    } catch {
+      continue;
+    }
+    if (isSafeRecord(n)) {
+      const nId = safeProp(n, 'id');
+      const nTitle = safeProp(n, 'title');
+      if (typeof nId === 'string' && typeof nTitle === 'string') {
+        out.push(n as unknown as BaseCampUnlockNoticeView);
+      }
     }
   }
   return out;
 }
 
 function formatDifficultyMasteryHint(item: DifficultyMasteryItem | undefined): string | null {
-  if (!item) {
+  if (!isSafeRecord(item)) {
     return null;
   }
-  const runs = safeInt(item.runs, 0);
+  const runs = safeInt(safeProp(item, 'runs'), 0);
   if (runs <= 0) {
     return null;
   }
-  if (item.cleared || safeInt(item.victories, 0) > 0) {
+  if (safeProp(item, 'cleared') || safeInt(safeProp(item, 'victories'), 0) > 0) {
+    const rawWinRateBp = safeProp(item, 'winRateBp');
     const winRatePct = clampPct(
-      Math.floor((Number.isFinite(item.winRateBp) ? item.winRateBp : 0) / 100),
+      Math.floor(
+        (typeof rawWinRateBp === 'number' && Number.isFinite(rawWinRateBp) ? rawWinRateBp : 0) /
+          100,
+      ),
     );
-    const bestStreak = safeInt(item.bestStreak, 0);
-    if (
-      typeof item.fastestVictoryTurns === 'number' &&
-      Number.isFinite(item.fastestVictoryTurns) &&
-      item.fastestVictoryTurns >= 0
-    ) {
-      return `已通关 · 胜率 ${winRatePct}% · 最佳连胜 ${bestStreak} · 最快 ${safeInt(item.fastestVictoryTurns, 0)} 回合`;
+    const bestStreak = safeInt(safeProp(item, 'bestStreak'), 0);
+    const rawFastest = safeProp(item, 'fastestVictoryTurns');
+    if (typeof rawFastest === 'number' && Number.isFinite(rawFastest) && rawFastest >= 0) {
+      return `已通关 · 胜率 ${winRatePct}% · 最佳连胜 ${bestStreak} · 最快 ${safeInt(rawFastest, 0)} 回合`;
     }
     return `已通关 · 胜率 ${winRatePct}% · 最佳连胜 ${bestStreak}`;
   }
-  const bestFloor = safeInt(item.bestFloor, 1);
+  const bestFloor = safeInt(safeProp(item, 'bestFloor'), 1);
   return `已尝试 ${runs} 局 · 最高第 ${bestFloor} 层`;
 }
 
@@ -930,11 +1066,17 @@ function computeHarvestBaseSignature(lastRun: BaseCampLastRunView | null | undef
   const shownCount = Math.min(beasts.length, MAX_HARVEST_RENDER_CARDS);
   const notices = safeUnlockNotices(safeLastRun);
   const shownNoticesCount = Math.min(notices.length, MAX_HARVEST_UNLOCK_PILLS);
+  const rawBonusPctAfter = safeProp(
+    safeLastRun as unknown as Record<string, unknown>,
+    'bonusPctAfter',
+  );
   const bonusPctAfter =
-    typeof safeLastRun.bonusPctAfter === 'number' && Number.isFinite(safeLastRun.bonusPctAfter)
-      ? safeLastRun.bonusPctAfter
+    typeof rawBonusPctAfter === 'number' && Number.isFinite(rawBonusPctAfter)
+      ? rawBonusPctAfter
       : 0;
-  const deltaLabel = safeString(safeLastRun.bonusDeltaLabel);
+  const deltaLabel = safeString(
+    safeProp(safeLastRun as unknown as Record<string, unknown>, 'bonusDeltaLabel'),
+  );
   let out =
     `${safeString(safeLastRun.outcome, 'defeat')}${SIG_FIELD}${safeInt(safeLastRun.floorReached, 1)}${SIG_FIELD}${safeInt(safeLastRun.maxFloor, 1)}` +
     `${SIG_FIELD}${safeInt(safeLastRun.battlesWon, 0)}${SIG_FIELD}${safeInt(safeLastRun.relicsCollected, 0)}` +
@@ -2160,8 +2302,11 @@ export function mountBaseCampOverlay(
     const codexAfter = safeInt(safeLastRun.codexBoundAfter, codexBefore);
     const codexTotal = Math.max(1, safeInt(safeLastRun.codexTotal, 1));
     const outcomeTag = safeLastRun.outcome === 'victory' ? '凯旋归夜' : '夜行止步';
-    const safeDeltaLabel =
-      typeof safeLastRun.bonusDeltaLabel === 'string' ? safeLastRun.bonusDeltaLabel.trim() : '';
+    const rawDeltaLabel = safeProp(
+      safeLastRun as unknown as Record<string, unknown>,
+      'bonusDeltaLabel',
+    );
+    const safeDeltaLabel = typeof rawDeltaLabel === 'string' ? rawDeltaLabel.trim() : '';
     const deltaPart = safeDeltaLabel.length > 0 ? ` · 共鸣 ${safeDeltaLabel}` : '';
 
     harvestSummaryEl.textContent = `上局归来（${outcomeTag}）：第 ${floorReached}/${maxFloor} 层 · 胜 ${battlesWon} 战 · 遗物 ${relicsCollected} 件 · 兽谱 ${codexBefore} → ${codexAfter}/${codexTotal}${deltaPart}`;
@@ -2253,8 +2398,12 @@ export function mountBaseCampOverlay(
       );
       setDatasetValue(pill, 'unlockId', 'data-unlock-id', notice.id);
       setDatasetValue(pill, 'unlockKind', 'data-unlock-kind', safeKind);
-      if (typeof notice.speciesId === 'string' && notice.speciesId.length > 0) {
-        setDatasetValue(pill, 'speciesId', 'data-species-id', notice.speciesId);
+      const rawNoticeSpeciesId = safeProp(
+        notice as unknown as Record<string, unknown>,
+        'speciesId',
+      );
+      if (typeof rawNoticeSpeciesId === 'string' && rawNoticeSpeciesId.length > 0) {
+        setDatasetValue(pill, 'speciesId', 'data-species-id', rawNoticeSpeciesId);
       }
       const displayTitle = formatOverlayUnlockTitle(safeKind, notice.title);
       const fullDetail = safeString(notice.detail).trim();
@@ -2587,29 +2736,75 @@ export function mountBaseCampOverlay(
   }
 
   function renderLoadout(view: BaseCampView, isPreview: boolean): boolean {
-    const relics = Array.isArray(view.startingRelicOptions)
-      ? view.startingRelicOptions.filter(
-          (r): r is NonNullable<BaseCampView['startingRelicOptions']>[number] =>
-            isRecord(r) && typeof r.id === 'string' && r.id.length > 0,
-        )
-      : [];
-    const diffs = Array.isArray(view.difficultyOptions)
-      ? view.difficultyOptions.filter(
-          (d): d is NonNullable<BaseCampView['difficultyOptions']>[number] =>
-            isRecord(d) && typeof d.id === 'string' && d.id.length > 0,
-        )
-      : [];
+    const viewRec = view as unknown as Record<string, unknown>;
+    const relics: NonNullable<BaseCampView['startingRelicOptions']>[number][] = [];
+    const rawRelics = safeProp(viewRec, 'startingRelicOptions');
+    if (isSafeArray(rawRelics)) {
+      const relicLimit = safeBoundedLength(rawRelics, MAX_BASECAMP_RELIC_OPTIONS);
+      for (let i = 0; i < relicLimit; i += 1) {
+        if (!safeHasOwnIndex(rawRelics, i)) {
+          continue;
+        }
+        let r: unknown;
+        try {
+          r = rawRelics[i];
+        } catch {
+          continue;
+        }
+        if (isSafeRecord(r)) {
+          const rId = safeProp(r, 'id');
+          if (typeof rId === 'string' && rId.length > 0) {
+            relics.push(r as unknown as NonNullable<BaseCampView['startingRelicOptions']>[number]);
+          }
+        }
+      }
+    }
+    const diffs: NonNullable<BaseCampView['difficultyOptions']>[number][] = [];
+    const rawDiffs = safeProp(viewRec, 'difficultyOptions');
+    if (isSafeArray(rawDiffs)) {
+      const diffLimit = safeBoundedLength(rawDiffs, MAX_BASECAMP_DIFFICULTY_OPTIONS);
+      for (let i = 0; i < diffLimit; i += 1) {
+        if (!safeHasOwnIndex(rawDiffs, i)) {
+          continue;
+        }
+        let d: unknown;
+        try {
+          d = rawDiffs[i];
+        } catch {
+          continue;
+        }
+        if (isSafeRecord(d)) {
+          const dId = safeProp(d, 'id');
+          if (typeof dId === 'string' && dId.length > 0) {
+            diffs.push(d as unknown as NonNullable<BaseCampView['difficultyOptions']>[number]);
+          }
+        }
+      }
+    }
     const masteryByDiff = new Map<string, DifficultyMasteryItem>();
-    const diffSummaries =
-      isRecord(view.chronicle) && Array.isArray(view.chronicle.difficulties)
-        ? view.chronicle.difficulties.filter(
-            (item): item is DifficultyMasteryItem =>
-              isRecord(item) && typeof item.difficulty === 'string' && item.difficulty.length > 0,
-          )
-        : [];
-    for (let i = 0; i < diffSummaries.length; i += 1) {
-      const item = diffSummaries[i]!;
-      masteryByDiff.set(item.difficulty, item);
+    const rawChronicle = safeProp(viewRec, 'chronicle');
+    const rawDiffSummaries = isSafeRecord(rawChronicle)
+      ? safeProp(rawChronicle, 'difficulties')
+      : null;
+    if (isSafeArray(rawDiffSummaries)) {
+      const masteryLimit = safeBoundedLength(rawDiffSummaries, MAX_BASECAMP_MASTERY_ITEMS);
+      for (let i = 0; i < masteryLimit; i += 1) {
+        if (!safeHasOwnIndex(rawDiffSummaries, i)) {
+          continue;
+        }
+        let item: unknown;
+        try {
+          item = rawDiffSummaries[i];
+        } catch {
+          continue;
+        }
+        if (isSafeRecord(item)) {
+          const itemDiff = safeProp(item, 'difficulty');
+          if (typeof itemDiff === 'string' && itemDiff.length > 0) {
+            masteryByDiff.set(itemDiff, item as unknown as DifficultyMasteryItem);
+          }
+        }
+      }
     }
     let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${view.selectedStartingRelicId ?? ''}${SIG_FIELD}${view.selectedDifficultyId ?? 'standard'}${SIG_GROUP}${relics.length}`;
     for (let i = 0; i < relics.length; i += 1) {
@@ -3226,9 +3421,13 @@ export function mountBaseCampOverlay(
         const entry = getOrCreateLockedRosterCard(starter, dpr);
         activeRosterEntries.add(entry);
         const lockCond = safeString(starter.unlockConditionLabel);
+        const rawLockProgress = safeProp(
+          starter as unknown as Record<string, unknown>,
+          'unlockProgressLabel',
+        );
         const lockProgress =
-          typeof starter.unlockProgressLabel === 'string' && starter.unlockProgressLabel.length > 0
-            ? starter.unlockProgressLabel
+          typeof rawLockProgress === 'string' && rawLockProgress.length > 0
+            ? rawLockProgress
             : null;
         const habitatLabel = safeString(starter.habitatLabel);
         const starterRole = safeString(starter.roleLabel);
@@ -4340,135 +4539,180 @@ export function mountBaseCampOverlay(
     const startBtnVisibleBeforeWrite =
       activeIsTransientBtn && !higherDialogBeforeWrite ? isElementVisible(startBtn) : true;
 
-    const isPreview = Boolean(options?.isPreview);
-    const reducedMotion = Boolean(options?.reducedMotion);
+    const safeOptions = isSafeRecord(options) ? options : null;
+    const isPreview = Boolean(safeOptions !== null ? safeProp(safeOptions, 'isPreview') : false);
+    const reducedMotion = Boolean(
+      safeOptions !== null ? safeProp(safeOptions, 'reducedMotion') : false,
+    );
     const instantReveal = isPreview || reducedMotion;
 
-    openState = true;
-    currentView = view;
-    currentIsPreview = isPreview;
-    attachRosterScrollListener();
+    const prevOpenState = openState;
+    const prevView = currentView;
+    const prevIsPreview = currentIsPreview;
 
-    // Compute canonical live starters & visible selected squad IDs once per update()
-    const starters = safeStarters(view);
-    const visibleSelectedIds = resolveVisibleSelectedStarterIds(view, starters);
-
-    // Header stats & resonance meter (signature & equality-guarded for 0-write idempotent updates)
-    const runsAttempted = safeInt(view.runsAttempted, 0);
-    const runsCompleted = safeInt(view.runsCompleted, 0);
-    const bestFloor = safeInt(view.bestFloor, 0);
-    const boundCount = safeInt(view.codexBoundCount, 0);
-    const totalSpecies = Math.max(1, safeInt(view.codexTotalSpecies, 1));
-    const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
-    const bonusStr = formatBonusPct(view.globalBonusPct);
-    const nextBonusSummary = safeString(view.globalBonusSummary);
-    const hasChronicle = handlers?.onOpenChronicle !== undefined;
-    const hideCodex = handlers?.onOpenCodex === undefined;
-    const hasSquad = visibleSelectedIds.length > 0;
-    const nextStartDisabled = !hasSquad || isPreview || handlers?.onStartRun === undefined;
-    const nextResetDisabled = isPreview || handlers?.onResetDefaultSquad === undefined;
-    const safeUnlockedCount = safeInt(view.unlockedCount, 0);
-    const safeLockedCount = safeInt(view.lockedCount, 0);
-    const headerSignature =
-      `${runsAttempted}${SIG_FIELD}${runsCompleted}${SIG_FIELD}${bestFloor}` +
-      `${SIG_FIELD}${boundCount}${SIG_FIELD}${totalSpecies}${SIG_FIELD}${bonusStr}${SIG_FIELD}${nextBonusSummary}` +
-      `${SIG_FIELD}${hasChronicle ? '1' : '0'}${SIG_FIELD}${hideCodex ? '1' : '0'}` +
-      `${SIG_FIELD}${hasSquad ? '1' : '0'}${SIG_FIELD}${nextStartDisabled ? '1' : '0'}${SIG_FIELD}${nextResetDisabled ? '1' : '0'}` +
-      `${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${safeUnlockedCount}${SIG_FIELD}${safeLockedCount}${SIG_FIELD}${starters.length}`;
-
-    if (headerSignature !== lastHeaderSignature) {
-      lastHeaderSignature = headerSignature;
-      const nextCareerText = `已潜 ${runsAttempted} 局 · 通关 ${runsCompleted} 局 · 最高第 ${bestFloor} 层`;
-      if (careerPillEl.textContent !== nextCareerText) {
-        careerPillEl.textContent = nextCareerText;
-      }
-      const nextResonanceText = `兽谱 ${boundCount}/${totalSpecies} · 下局全员 +${bonusStr}%`;
-      if (resonanceTextEl.textContent !== nextResonanceText) {
-        resonanceTextEl.textContent = nextResonanceText;
-      }
-      if (resonanceTextEl.title !== nextBonusSummary) {
-        resonanceTextEl.title = nextBonusSummary;
-      }
-      const completionRatio = Math.max(0, Math.min(1, completionPct / 100));
-      const nextCompletionStr = String(completionPct);
-      if (resonanceTrack.getAttribute('aria-valuenow') !== nextCompletionStr) {
-        resonanceTrack.setAttribute('aria-valuenow', nextCompletionStr);
-      }
-      const nextFillTransform = `scaleX(${completionRatio})`;
-      if (resonanceFill.style && resonanceFill.style.transform !== nextFillTransform) {
-        resonanceFill.style.transform = nextFillTransform;
-      }
-
-      if (chronicleBtn.hidden !== !hasChronicle) {
-        chronicleBtn.hidden = !hasChronicle;
-      }
-      if (chronicleBtn.disabled !== !hasChronicle) {
-        chronicleBtn.disabled = !hasChronicle;
-      }
-      if (codexBtn.hidden !== hideCodex) {
-        codexBtn.hidden = hideCodex;
-      }
-
-      if (startBtn.disabled !== nextStartDisabled) {
-        startBtn.disabled = nextStartDisabled;
-      }
-      const nextStartText = isPreview
-        ? '预览模式 · 出征阵容展示'
-        : hasSquad
-          ? '[Enter] 提灯出征 · 第 1 层'
-          : '请先编入至少 1 只夜兽';
-      if (startBtn.textContent !== nextStartText) {
-        startBtn.textContent = nextStartText;
-      }
-      if (resetBtn.disabled !== nextResetDisabled) {
-        resetBtn.disabled = nextResetDisabled;
-      }
-    }
-
-    // Roster summary & availability tab counts / clan-scoped hints
-    syncRosterSummaryAndFilterHints(view, starters);
-    syncFilterChipStates();
-
-    // Render Harvest, First-Return Guide, Squad, Loadout (Difficulty & Starting Relic), and Roster
-    const prevHarvestSig = lastHarvestSignature;
-    let firstGuideChanged = false;
-    let loadoutRendered = false;
-    let rosterRendered = false;
-    activeUpdateFocusGuard = {
-      higherOpen: higherDialogBeforeWrite,
-      startBtnVisible: startBtnVisibleBeforeWrite,
-    };
     try {
-      renderHarvest(view.lastRun, instantReveal);
-      firstGuideChanged = syncFirstGuide(view, isPreview, starters, visibleSelectedIds);
-      renderSquad(view, isPreview, starters, visibleSelectedIds);
-      loadoutRendered = renderLoadout(view, isPreview);
-      if (
+      openState = true;
+      currentView = view;
+      currentIsPreview = isPreview;
+      attachRosterScrollListener();
+
+      // Compute canonical live starters & visible selected squad IDs once per update()
+      const starters = safeStarters(view);
+      const visibleSelectedIds = resolveVisibleSelectedStarterIds(view, starters);
+
+      // Header stats & resonance meter (signature & equality-guarded for 0-write idempotent updates)
+      const runsAttempted = safeInt(view.runsAttempted, 0);
+      const runsCompleted = safeInt(view.runsCompleted, 0);
+      const bestFloor = safeInt(view.bestFloor, 0);
+      const boundCount = safeInt(view.codexBoundCount, 0);
+      const totalSpecies = Math.max(1, safeInt(view.codexTotalSpecies, 1));
+      const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
+      const bonusStr = formatBonusPct(view.globalBonusPct);
+      const nextBonusSummary = safeString(view.globalBonusSummary);
+      const hasChronicle = handlers?.onOpenChronicle !== undefined;
+      const hideCodex = handlers?.onOpenCodex === undefined;
+      const hasSquad = visibleSelectedIds.length > 0;
+      const nextStartDisabled = !hasSquad || isPreview || handlers?.onStartRun === undefined;
+      const nextResetDisabled = isPreview || handlers?.onResetDefaultSquad === undefined;
+      const safeUnlockedCount = safeInt(view.unlockedCount, 0);
+      const safeLockedCount = safeInt(view.lockedCount, 0);
+      const headerSignature =
+        `${runsAttempted}${SIG_FIELD}${runsCompleted}${SIG_FIELD}${bestFloor}` +
+        `${SIG_FIELD}${boundCount}${SIG_FIELD}${totalSpecies}${SIG_FIELD}${bonusStr}${SIG_FIELD}${nextBonusSummary}` +
+        `${SIG_FIELD}${hasChronicle ? '1' : '0'}${SIG_FIELD}${hideCodex ? '1' : '0'}` +
+        `${SIG_FIELD}${hasSquad ? '1' : '0'}${SIG_FIELD}${nextStartDisabled ? '1' : '0'}${SIG_FIELD}${nextResetDisabled ? '1' : '0'}` +
+        `${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${safeUnlockedCount}${SIG_FIELD}${safeLockedCount}${SIG_FIELD}${starters.length}`;
+
+      if (headerSignature !== lastHeaderSignature) {
+        lastHeaderSignature = headerSignature;
+        const nextCareerText = `已潜 ${runsAttempted} 局 · 通关 ${runsCompleted} 局 · 最高第 ${bestFloor} 层`;
+        if (careerPillEl.textContent !== nextCareerText) {
+          careerPillEl.textContent = nextCareerText;
+        }
+        const nextResonanceText = `兽谱 ${boundCount}/${totalSpecies} · 下局全员 +${bonusStr}%`;
+        if (resonanceTextEl.textContent !== nextResonanceText) {
+          resonanceTextEl.textContent = nextResonanceText;
+        }
+        if (resonanceTextEl.title !== nextBonusSummary) {
+          resonanceTextEl.title = nextBonusSummary;
+        }
+        const completionRatio = Math.max(0, Math.min(1, completionPct / 100));
+        const nextCompletionStr = String(completionPct);
+        if (resonanceTrack.getAttribute('aria-valuenow') !== nextCompletionStr) {
+          resonanceTrack.setAttribute('aria-valuenow', nextCompletionStr);
+        }
+        const nextFillTransform = `scaleX(${completionRatio})`;
+        if (resonanceFill.style && resonanceFill.style.transform !== nextFillTransform) {
+          resonanceFill.style.transform = nextFillTransform;
+        }
+
+        if (chronicleBtn.hidden !== !hasChronicle) {
+          chronicleBtn.hidden = !hasChronicle;
+        }
+        if (chronicleBtn.disabled !== !hasChronicle) {
+          chronicleBtn.disabled = !hasChronicle;
+        }
+        if (codexBtn.hidden !== hideCodex) {
+          codexBtn.hidden = hideCodex;
+        }
+
+        if (startBtn.disabled !== nextStartDisabled) {
+          startBtn.disabled = nextStartDisabled;
+        }
+        const nextStartText = isPreview
+          ? '预览模式 · 出征阵容展示'
+          : hasSquad
+            ? '[Enter] 提灯出征 · 第 1 层'
+            : '请先编入至少 1 只夜兽';
+        if (startBtn.textContent !== nextStartText) {
+          startBtn.textContent = nextStartText;
+        }
+        if (resetBtn.disabled !== nextResetDisabled) {
+          resetBtn.disabled = nextResetDisabled;
+        }
+      }
+
+      // Roster summary & availability tab counts / clan-scoped hints
+      syncRosterSummaryAndFilterHints(view, starters);
+      syncFilterChipStates();
+
+      // Render Harvest, First-Return Guide, Squad, Loadout (Difficulty & Starting Relic), and Roster
+      const prevHarvestSig = lastHarvestSignature;
+      let firstGuideChanged = false;
+      let loadoutRendered = false;
+      let rosterRendered = false;
+      activeUpdateFocusGuard = {
+        higherOpen: higherDialogBeforeWrite,
+        startBtnVisible: startBtnVisibleBeforeWrite,
+      };
+      try {
+        renderHarvest(view.lastRun, instantReveal);
+        firstGuideChanged = syncFirstGuide(view, isPreview, starters, visibleSelectedIds);
+        renderSquad(view, isPreview, starters, visibleSelectedIds);
+        loadoutRendered = renderLoadout(view, isPreview);
+        if (
+          loadoutRendered ||
+          lastHarvestSignature !== prevHarvestSig ||
+          firstGuideChanged ||
+          !wasOpen
+        ) {
+          loadoutRelicScrollHintDirty = true;
+        }
+        rosterRendered = renderRoster(view, isPreview, starters, visibleSelectedIds, true);
+      } finally {
+        activeUpdateFocusGuard = null;
+      }
+
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
+
+      if (rosterRendered) {
+        queueRosterScrollCue(false);
+      } else if (
         loadoutRendered ||
         lastHarvestSignature !== prevHarvestSig ||
         firstGuideChanged ||
         !wasOpen
       ) {
-        loadoutRelicScrollHintDirty = true;
+        queueRosterScrollCue(true);
       }
-      rosterRendered = renderRoster(view, isPreview, starters, visibleSelectedIds, true);
-    } finally {
-      activeUpdateFocusGuard = null;
-    }
-
-    if (backdrop.hidden) {
-      backdrop.hidden = false;
-    }
-
-    if (rosterRendered) {
-      queueRosterScrollCue(false);
-    } else if (
-      loadoutRendered ||
-      lastHarvestSignature !== prevHarvestSig ||
-      firstGuideChanged ||
-      !wasOpen
-    ) {
-      queueRosterScrollCue(true);
+    } catch (err) {
+      openState = false;
+      currentView = null;
+      currentIsPreview = prevIsPreview;
+      lastHeaderSignature = null;
+      lastHarvestSignature = null;
+      lastHarvestBaseSignature = null;
+      lastSquadSignature = null;
+      lastLoadoutSignature = null;
+      lastRosterSignature = null;
+      try {
+        detachRosterScrollListener();
+      } catch {
+        // Ignore restricted stub removeEventListener errors on rollback.
+      }
+      try {
+        cancelRosterScrollRaf();
+      } catch {
+        // Ignore restricted stub cancelAnimationFrame errors on rollback.
+      }
+      try {
+        clearHarvestDom();
+      } catch {
+        // Ignore restricted stub harvest DOM cleanup errors on rollback.
+      }
+      try {
+        if (!backdrop.hidden) {
+          backdrop.hidden = true;
+        }
+      } catch {
+        // Ignore restricted stub backdrop.hidden setter on rollback.
+      }
+      if (!prevOpenState && prevView === null) {
+        previouslyFocused = null;
+      }
+      throw err;
     }
 
     if (!wasOpen && openState) {
