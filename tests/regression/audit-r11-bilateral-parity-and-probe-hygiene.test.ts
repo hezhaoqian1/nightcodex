@@ -149,6 +149,7 @@ import {
 } from '../../tools/playtest/playthrough';
 import {
   BASECAMP_SUBMODAL_SPECS,
+  applySettlementLayoutFailures,
   captureBaseCampCodexVisualShot,
   collectCampaignRunHzSamples,
   formatCampaignUiLayoutWarningsLine,
@@ -4448,6 +4449,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       maxFrameMs: 16.8,
       p95Ms: 16.8,
       p99Ms: 16.8,
+      bootMaxFrameMs: 16.8,
     };
     const segBudgetErrors = validateRunPerfBudget(
       {
@@ -23248,94 +23250,100 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
 
     // 3. [R69-4][P2] captureBaseCampCodexVisualShot MUST wait until BOTH .nc-codex-card AND
     //    painted .nc-emblem-tag .nc-canvas-icon (>= cards * 2) finish draining deferred portraits!
-    const makeCodexHydrationPage = (
-      timeline: ReadonlyArray<{ readonly cards: number; readonly paintedEmblems: number }>,
-    ) => {
-      let open = false;
-      let frameIdx = 0;
-      let capturedAt: { readonly cards: number; readonly paintedEmblems: number } | null = null;
-      const curState = () => timeline[Math.min(frameIdx, timeline.length - 1)]!;
-      const fakeDoc = {
-        activeElement: null,
-        querySelector: (sel: string) => {
-          if (sel !== '.nc-codex-modal') return null;
-          if (!open) return { hidden: true, closest: () => null };
-          const st = curState();
-          return {
-            hidden: false,
-            closest: () => null,
-            querySelectorAll: (q: string) => {
-              if (q === '.nc-codex-card') return { length: st.cards };
-              if (q.includes('.nc-emblem-tag') && q.includes('.nc-canvas-icon')) {
-                return { length: st.paintedEmblems };
-              }
-              return { length: 0 };
-            },
-          };
-        },
+    //    ([R71-5] Wrapped in vi.useFakeTimers() so 200ms timeout never depends on wall-clock jitter.)
+    vi.useFakeTimers();
+    try {
+      const makeCodexHydrationPage = (
+        timeline: ReadonlyArray<{ readonly cards: number; readonly paintedEmblems: number }>,
+      ) => {
+        let open = false;
+        let frameIdx = 0;
+        let capturedAt: { readonly cards: number; readonly paintedEmblems: number } | null = null;
+        const curState = () => timeline[Math.min(frameIdx, timeline.length - 1)]!;
+        const fakeDoc = {
+          activeElement: null,
+          querySelector: (sel: string) => {
+            if (sel !== '.nc-codex-modal') return null;
+            if (!open) return { hidden: true, closest: () => null };
+            const st = curState();
+            return {
+              hidden: false,
+              closest: () => null,
+              querySelectorAll: (q: string) => {
+                if (q === '.nc-codex-card') return { length: st.cards };
+                if (q.includes('.nc-emblem-tag') && q.includes('.nc-canvas-icon')) {
+                  return { length: st.paintedEmblems };
+                }
+                return { length: 0 };
+              },
+            };
+          },
+        };
+        const page = {
+          pressKey: async (key: string) => {
+            if (key === 'KeyC') open = true;
+            if (key === 'Escape') open = false;
+          },
+          waitAnimationFrame: async () => {
+            if (open && frameIdx < timeline.length - 1) {
+              frameIdx += 1;
+            }
+          },
+          evaluate: async <T>(expr: string): Promise<T> => {
+            if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+            const fn = new Function('document', `return (${expr});`) as (d: typeof fakeDoc) => T;
+            return fn(fakeDoc);
+          },
+        } as unknown as CdpPage;
+        const captureShot = async () => {
+          capturedAt = curState();
+        };
+        return { page, captureShot, getCapturedAt: () => capturedAt };
       };
-      const page = {
-        pressKey: async (key: string) => {
-          if (key === 'KeyC') open = true;
-          if (key === 'Escape') open = false;
-        },
-        waitAnimationFrame: async () => {
-          if (open && frameIdx < timeline.length - 1) {
-            frameIdx += 1;
-          }
-        },
-        evaluate: async <T>(expr: string): Promise<T> => {
-          if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
-          const fn = new Function('document', `return (${expr});`) as (d: typeof fakeDoc) => T;
-          return fn(fakeDoc);
-        },
-      } as unknown as CdpPage;
-      const captureShot = async () => {
-        capturedAt = curState();
-      };
-      return { page, captureShot, getCapturedAt: () => capturedAt };
-    };
-    // Simulate live codexModal.ts flushNextPortraitBatch(): cards flat at 51 across 4 rAFs while
-    // deferred portraits drain (10 -> 30 -> 50 -> 70 -> 102), then cards grow 60 -> 84 (168 emblems).
-    const deferredDrainMock = makeCodexHydrationPage([
-      { cards: 51, paintedEmblems: 10 },
-      { cards: 51, paintedEmblems: 30 },
-      { cards: 51, paintedEmblems: 50 },
-      { cards: 51, paintedEmblems: 70 },
-      { cards: 51, paintedEmblems: 102 },
-      { cards: 60, paintedEmblems: 120 },
-      { cards: 72, paintedEmblems: 144 },
-      { cards: 84, paintedEmblems: 168 },
-      { cards: 84, paintedEmblems: 168 },
-      { cards: 84, paintedEmblems: 168 },
-    ]);
-    const deferredDrainRes = await captureBaseCampCodexVisualShot(
-      deferredDrainMock.page,
-      'r69-deferred-drain',
-      deferredDrainMock.captureShot,
-      { timeoutMs: 200, maxHydrateFrames: 24 },
-    );
-    expect(deferredDrainRes.errors).toEqual([]);
-    expect(deferredDrainRes.captured).toBe(true);
-    expect(deferredDrainMock.getCapturedAt()).toEqual({ cards: 84, paintedEmblems: 168 });
+      // Simulate live codexModal.ts flushNextPortraitBatch(): cards flat at 51 across 4 rAFs while
+      // deferred portraits drain (10 -> 30 -> 50 -> 70 -> 102), then cards grow 60 -> 84 (168 emblems).
+      const deferredDrainMock = makeCodexHydrationPage([
+        { cards: 51, paintedEmblems: 10 },
+        { cards: 51, paintedEmblems: 30 },
+        { cards: 51, paintedEmblems: 50 },
+        { cards: 51, paintedEmblems: 70 },
+        { cards: 51, paintedEmblems: 102 },
+        { cards: 60, paintedEmblems: 120 },
+        { cards: 72, paintedEmblems: 144 },
+        { cards: 84, paintedEmblems: 168 },
+        { cards: 84, paintedEmblems: 168 },
+        { cards: 84, paintedEmblems: 168 },
+      ]);
+      const deferredDrainRes = await captureBaseCampCodexVisualShot(
+        deferredDrainMock.page,
+        'r69-deferred-drain',
+        deferredDrainMock.captureShot,
+        { timeoutMs: 200, maxHydrateFrames: 24 },
+      );
+      expect(deferredDrainRes.errors).toEqual([]);
+      expect(deferredDrainRes.captured).toBe(true);
+      expect(deferredDrainMock.getCapturedAt()).toEqual({ cards: 84, paintedEmblems: 168 });
 
-    // Stalled unpainted emblems (cards=51, paintedEmblems=60 < 102 forever) MUST fail closed!
-    const stuckUnpaintedMock = makeCodexHydrationPage([
-      { cards: 51, paintedEmblems: 60 },
-      { cards: 51, paintedEmblems: 60 },
-      { cards: 51, paintedEmblems: 60 },
-      { cards: 51, paintedEmblems: 60 },
-      { cards: 51, paintedEmblems: 60 },
-    ]);
-    const stuckUnpaintedRes = await captureBaseCampCodexVisualShot(
-      stuckUnpaintedMock.page,
-      'r69-unpainted-stall',
-      stuckUnpaintedMock.captureShot,
-      { timeoutMs: 200, maxHydrateFrames: 4 },
-    );
-    expect(stuckUnpaintedRes.captured).toBe(false);
-    expect(stuckUnpaintedMock.getCapturedAt()).toBeNull();
-    expect(stuckUnpaintedRes.errors.some((e) => /paintedEmblems|unpainted|stabilize/i.test(e))).toBe(true);
+      // Stalled unpainted emblems (cards=51, paintedEmblems=60 < 102 forever) MUST fail closed!
+      const stuckUnpaintedMock = makeCodexHydrationPage([
+        { cards: 51, paintedEmblems: 60 },
+        { cards: 51, paintedEmblems: 60 },
+        { cards: 51, paintedEmblems: 60 },
+        { cards: 51, paintedEmblems: 60 },
+        { cards: 51, paintedEmblems: 60 },
+      ]);
+      const stuckUnpaintedRes = await captureBaseCampCodexVisualShot(
+        stuckUnpaintedMock.page,
+        'r69-unpainted-stall',
+        stuckUnpaintedMock.captureShot,
+        { timeoutMs: 200, maxHydrateFrames: 4 },
+      );
+      expect(stuckUnpaintedRes.captured).toBe(false);
+      expect(stuckUnpaintedMock.getCapturedAt()).toBeNull();
+      expect(stuckUnpaintedRes.errors.some((e) => /paintedEmblems|unpainted|stabilize/i.test(e))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
 
     // 4. [R69-3][P1] Strict Base Camp vs Settlement warning partitioning & Base Camp passed=false propagation
     const settlementWarnMap = new Map<string, MutableUiLayoutWarning>();
@@ -23614,5 +23622,387 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
       .filter((f) => f.toLowerCase().endsWith('.png'));
     expect(auditPlaytestDocSyntax(r63PlaytestMd, diskShotsR63, { repoRoot: REPO_ROOT })).toEqual([]);
+  });
+
+  it('Case #53 (R64): Red-Team Retro-Audit R71 all 5 closures ([R71-1..5]) — Rule 6 comma vis_run/preceding-metric/full-metric-token guard, .nc-codex-grid-pane & flat .nc-codex-grid overflow probe, forged Hz/converse dropped/full reloadSegments rollup/expectedInputUnlockMs<=expectedTotalMs, initial modal-null fail-closed & settlement layout propagation + Batch 12X PLAYTEST.md sync', async () => {
+    // 1. [R71-1][P1] All 7 verified Rule 6 bypass repros MUST fail closed!
+    const r71Rule6Bypasses = [
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] shots=ON，r122-vis max=66.7ms / 2 LT\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] 截屏采拍，R122-vis 61ms LongTask\n',
+      '- [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] --screenshots=../.tmp/a, r122-vis EXIT=1\n',
+      '- max=33.4ms [SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF] 截屏采拍，复跑 shots=ON max=66.7ms / 2 LT\n',
+      '- `r122-vis` Run 1 `maxFrameMs=66.7ms`, `basecamp-codex 36.0/37.7ms`\n',
+      '- `shots=ON` `medianMs=41.7ms` `p95Ms=66.7ms` `p99Ms=83.4ms` `>33=12` `54ms` 慢帧\n',
+      '- `r122-vis` `bCold=16.8ms` `preMax=16.8ms` `postMax=50.1ms`\n',
+    ];
+    for (const bypassLine of r71Rule6Bypasses) {
+      expect(
+        auditPlaytestDocSyntax(bypassLine, []).some((e) =>
+          /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e),
+        ),
+        `Rule 6 bypass MUST fail: ${bypassLine.trim()}`,
+      ).toBe(true);
+    }
+    // [R160-8][P2] CommonMark §4.5: 4-space indented ``` MUST NOT open a fence outside fences (no false negative)
+    // and MUST NOT close an open fence inside fences (no false positive)!
+    expect(
+      auditPlaytestDocSyntax(
+        '    ```\n- `shots=ON` `max=66.7ms / 2 LT`\n',
+        [],
+      ).some((e) => /line 2:/.test(e) && /SHOTS=ON \/ NON-COMPARABLE WITH CLEAN PERF/.test(e)),
+      '4-space indented ``` outside fence MUST NOT suppress Rule 6 on line 2',
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax(
+        '```bash\n    ```\n- `shots=ON` `max=66.7ms / 2 LT`\n```\n',
+        [],
+      ),
+      '4-space indented ``` inside fence MUST NOT prematurely close fence',
+    ).toEqual([]);
+
+    // 2. [R71-2][P1] Real PASSIVE_PROBE_SCRIPT MUST detect horizontal overflow on BOTH
+    //    .nc-codex-grid-pane (trapped overflow when .nc-codex-sections expands) AND flat .nc-codex-grid!
+    const runCodexContainerProbe = (boxes: Readonly<Record<string, { sw: number; cw: number }>>) => {
+      const makeEl = (sw: number, cw: number, text: string) => ({
+        hidden: false,
+        closest: () => null,
+        getBoundingClientRect: () => ({ width: cw, height: 400, top: 0, bottom: 400, left: 0, right: cw }),
+        scrollWidth: sw,
+        clientWidth: cw,
+        scrollHeight: 400,
+        clientHeight: 400,
+        textContent: text,
+        classList: { contains: () => false },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      });
+      const mockDoc = {
+        documentElement: { getAttribute: () => null },
+        querySelector: (sel: string) => {
+          const hit = boxes[sel];
+          return hit ? makeEl(hit.sw, hit.cw, sel) : null;
+        },
+        querySelectorAll: () => [],
+      };
+      const mockWin: Record<string, unknown> = {
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        getComputedStyle: () => ({
+          display: 'block',
+          visibility: 'visible',
+          opacity: '1',
+          overflowX: 'auto',
+          overflowY: 'auto',
+        }),
+        performance: { now: () => 1000 },
+        console: { error: () => {}, warn: () => {} },
+        document: mockDoc,
+      };
+      new Function('window', 'document', 'performance', 'console', PASSIVE_PROBE_SCRIPT)(
+        mockWin,
+        mockDoc,
+        mockWin.performance,
+        mockWin.console,
+      );
+      const probe = mockWin.__ncPlaytestProbe as {
+        readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+      };
+      return probe.readUiLayoutOverflows();
+    };
+    // (2a) Sectioned mode where .nc-codex-sections expands to 860/860 inside 800px .nc-codex-grid-pane
+    const paneOverflow = runCodexContainerProbe({
+      '.nc-codex-modal .nc-codex-grid-pane': { sw: 860, cw: 800 },
+      '.nc-codex-modal .nc-codex-sections': { sw: 860, cw: 860 },
+    });
+    expect(
+      paneOverflow.some(
+        (s) => s.kind === 'codex_sections_overflow' && s.selector === '.nc-codex-grid-pane' && s.scrollPx === 860,
+      ),
+    ).toBe(true);
+    // (2b) Flat .nc-codex-grid mode (filtered/all-bound) where .nc-codex-sections is null
+    const flatGridOverflow = runCodexContainerProbe({
+      '.nc-codex-modal .nc-codex-grid-pane': { sw: 800, cw: 800 },
+      '.nc-codex-modal .nc-codex-grid': { sw: 860, cw: 800 },
+    });
+    expect(
+      flatGridOverflow.some(
+        (s) => s.kind === 'codex_sections_overflow' && s.selector === '.nc-codex-grid' && s.scrollPx === 860,
+      ),
+    ).toBe(true);
+    // (2c) Clean 0px overflow emits []
+    expect(
+      runCodexContainerProbe({
+        '.nc-codex-modal .nc-codex-grid-pane': { sw: 800, cw: 800 },
+        '.nc-codex-modal .nc-codex-sections': { sw: 800, cw: 800 },
+      }),
+    ).toEqual([]);
+
+    // 3. [R71-3][P1] All 4 perf validator loopholes MUST fail closed!
+    const baseFp: FramePacingSummary = {
+      totalFrames: 120,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 33.4,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over20ms: 1,
+      over33ms: 1,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      maxExcessOverMedianMs: 16.7,
+      bootFrames: 10,
+      bootMaxFrameMs: 83.4,
+    };
+    const baseLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 2,
+      bootMaxMs: 65,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 2,
+      maxDurationMs: 65,
+    };
+    const baseBe = {
+      battleIndex: 1,
+      speciesId: 'echo_eave',
+      isBoss: false,
+      floor: 1,
+      motion: 'normal' as const,
+      expectedTotalMs: 280,
+      expectedInputUnlockMs: 280,
+      entranceDurationMs: 285,
+      hudVisibleMs: 50,
+      frameCount: 16,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95FrameMs: 16.8,
+      maxFrameMs: 16.8,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.1,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+    // (3a) Forged effectiveHz contradicting medianMs (framePacing, reloadSegments, battleEntries)
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'r71-forged-hz-240',
+        framePacing: { ...baseFp, effectiveHz: 240 },
+        longTasks: baseLt,
+      }).some((e) => /effectiveHz.*medianMs|inconsistent/i.test(e)),
+    ).toBe(true);
+    expect(
+      validateRunPerfBudget(
+        {
+          runLabel: 'r71-forged-hz-gpu',
+          framePacing: {
+            ...baseFp,
+            medianMs: 41.7,
+            effectiveHz: 60,
+            p95Ms: 41.8,
+            p99Ms: 41.8,
+            maxFrameMs: 41.8,
+            over20ms: 120,
+            over33ms: 120,
+            over50ms: 0,
+            droppedFramesVsMedian: 0,
+            maxExcessOverMedianMs: 0.1,
+          },
+          longTasks: baseLt,
+        },
+        undefined,
+        { requireCanonical60Hz: false },
+      ).some((e) => /effectiveHz.*medianMs|inconsistent/i.test(e)),
+    ).toBe(true);
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r71-be-forged-seghz',
+            motion: 'normal',
+            battleEntries: [{ ...baseBe, segmentMedianMs: 16.7, segmentEffectiveHz: 999 }],
+          },
+        ],
+        'normal',
+      ).some((e) => /segmentEffectiveHz|effectiveHz|inconsistent/i.test(e)),
+    ).toBe(true);
+    // (3b) Converse droppedFramesVsMedian > 0 when maxFrameMs < medianMs * 1.5 - 0.05
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'r71-fp-dropped-converse',
+        framePacing: {
+          ...baseFp,
+          maxFrameMs: 16.8,
+          over20ms: 0,
+          over33ms: 0,
+          droppedFramesVsMedian: 50,
+          maxExcessOverMedianMs: 0.1,
+        },
+        longTasks: baseLt,
+      }).some((e) => /inconsistent framePacing/.test(e)),
+    ).toBe(true);
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r71-be-dropped-converse',
+            motion: 'normal',
+            battleEntries: [{ ...baseBe, droppedFramesVsMedian: 15 }],
+          },
+        ],
+        'normal',
+      ).some((e) => /inconsistent battle-entry/.test(e)),
+    ).toBe(true);
+    // (3c) reloadSegments bootLongTasks, bootMaxFrameMs & quantile envelope rollup mismatches
+    const r71Pre = {
+      frames: 40,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95Ms: 33.3,
+      p99Ms: 33.4,
+      maxFrameMs: 33.4,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      longTasksSupported: true,
+      gameplayLongTasks: 0,
+      bootMaxFrameMs: 120,
+      bootLongTasks: 4,
+    };
+    const r71Post = {
+      frames: 80,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95Ms: 33.3,
+      p99Ms: 33.4,
+      maxFrameMs: 33.4,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      longTasksSupported: true,
+      gameplayLongTasks: 0,
+      bootMaxFrameMs: 90,
+      bootLongTasks: 3,
+    };
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'r71-reload-rollup', framePacing: baseFp, longTasks: baseLt },
+        { preReload: r71Pre, postReload: r71Post },
+      ).some((e) => /inconsistent reloadSegments rollup/.test(e)),
+    ).toBe(true);
+    // (3d) expectedTotalMs=NaN even when expectedInputUnlockMs set, and expectedInputUnlockMs > expectedTotalMs
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r71-be-nan-total',
+            motion: 'normal',
+            battleEntries: [{ ...baseBe, expectedTotalMs: Number.NaN, expectedInputUnlockMs: 280 }],
+          },
+        ],
+        'normal',
+      ).some((e) => /expectedTotalMs|invalid entranceDurationMs/i.test(e)),
+    ).toBe(true);
+    expect(
+      validateBattleEntries(
+        [
+          {
+            runLabel: 'r71-be-inflated-unlock',
+            motion: 'normal',
+            battleEntries: [
+              { ...baseBe, expectedTotalMs: 280, expectedInputUnlockMs: 50000, entranceDurationMs: 50000 },
+            ],
+          },
+        ],
+        'normal',
+      ).some((e) => /expectedInputUnlockMs|expectedTotalMs/i.test(e)),
+    ).toBe(true);
+
+    // 4. [R71-4][P2] captureBaseCampCodexVisualShot MUST fail closed on initial modal===null vanish
+    //    (never fall into stub fallback!) & settlement layout failures MUST flip passed=false
+    vi.useFakeTimers();
+    try {
+      let queryCalls = 0;
+      let shotCalledOnNull = false;
+      const vanishingModalDoc = {
+        activeElement: null,
+        querySelector: (sel: string) => {
+          if (sel !== '.nc-codex-modal') return null;
+          queryCalls += 1;
+          // 1st query (waitForCodexVisibility) sees open modal; 2nd query (readCodexHydrationState) sees null!
+          if (queryCalls === 1) return { hidden: false, closest: () => null };
+          return null;
+        },
+      };
+      const vanishingPage = {
+        pressKey: async () => {},
+        waitAnimationFrame: async () => {},
+        evaluate: async <T>(expr: string): Promise<T> => {
+          if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+          const fn = new Function('document', `return (${expr});`) as (d: typeof vanishingModalDoc) => T;
+          return fn(vanishingModalDoc);
+        },
+      } as unknown as CdpPage;
+      const vanishRes = await captureBaseCampCodexVisualShot(
+        vanishingPage,
+        'r71-initial-vanish',
+        async () => {
+          shotCalledOnNull = true;
+        },
+        { timeoutMs: 200 },
+      );
+      expect(vanishRes.captured).toBe(false);
+      expect(shotCalledOnNull).toBe(false);
+      expect(vanishRes.errors.some((e) => /vanished|missing/i.test(e))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    // Settlement hard layout propagation via applySettlementLayoutFailures
+    const passingSettlement = {
+      passed: true,
+      settlementOpen: true,
+      settlementOutcome: 'victory' as const,
+      settlementTitle: '凯旋归夜',
+      unrevealedCardCount: 0,
+      revealedCardCount: 4,
+      unlockBannerVisible: true,
+      unlockBannerDing: true,
+      lastRunUnlockIds: ['u1'],
+      runSlotCleared: true,
+      metaStatus: 'ok',
+      runsAttempted: 1,
+      runsCompleted: 1,
+      codexPactedCount: 10,
+      lastRunSummaryPresent: true,
+      errors: [],
+    };
+    expect(applySettlementLayoutFailures(passingSettlement, [])).toBe(passingSettlement);
+    const failedSettlement = applySettlementLayoutFailures(passingSettlement, [
+      'r71/run1-settlement: hard UI layout violation [modal_card_overflow] .nc-settlement-card (x: 820px > 760px)',
+    ]);
+    expect(failedSettlement.passed).toBe(false);
+    expect(failedSettlement.errors).toHaveLength(1);
+    expect(failedSettlement.errors[0]).toContain('modal_card_overflow');
+
+    // 5. docs/PLAYTEST.md synced through Batch 12X (57ba7ca0, 854 test files, R123-clean & R123-M2)
+    const r64PlaytestMd = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    expect(r64PlaytestMd).toContain('57ba7ca0');
+    expect(r64PlaytestMd).toContain('6159d624');
+    const r64TestFileCount = Number.parseInt(
+      /全仓单测文件扩展至\s*\*\*`(\d+)`\*\*/.exec(r64PlaytestMd)?.[1] ?? '0',
+      10,
+    );
+    expect(r64TestFileCount).toBeGreaterThanOrEqual(854);
+    expect(r64PlaytestMd).toContain('#53');
+    expect(r64PlaytestMd).toContain('r123-clean');
+    expect(r64PlaytestMd).toContain('r123-m2');
+    const diskShotsR64 = fs
+      .readdirSync(path.resolve(REPO_ROOT, 'tools/playtest/screens'))
+      .filter((f) => f.toLowerCase().endsWith('.png'));
+    expect(auditPlaytestDocSyntax(r64PlaytestMd, diskShotsR64, { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });

@@ -85,15 +85,15 @@ export interface Point2D {
  * top-right minimap (including at 1024x640 compact breakpoint), and bottom
  * binding/party dock with zero overlap.
  */
-const ALLY_BACK_SLOTS: readonly [Point2D, Point2D] = [
-  { x: 196, y: 222 },
-  { x: 256, y: 318 },
-];
+const ALLY_BACK_SLOTS: readonly [Point2D, Point2D] = Object.freeze([
+  Object.freeze({ x: 196, y: 222 }),
+  Object.freeze({ x: 256, y: 318 }),
+] as const);
 
-const FOE_BACK_SLOTS: readonly [Point2D, Point2D] = [
-  { x: 966, y: 334 },
-  { x: 1156, y: 334 },
-];
+const FOE_BACK_SLOTS: readonly [Point2D, Point2D] = Object.freeze([
+  Object.freeze({ x: 966, y: 334 }),
+  Object.freeze({ x: 1156, y: 334 }),
+] as const);
 
 export const BATTLE_STAGE_SLOTS: Readonly<{
   allyFront: Point2D;
@@ -102,14 +102,14 @@ export const BATTLE_STAGE_SLOTS: Readonly<{
   foeFront: Point2D;
   foeBack: Point2D;
   foeBackSlots: readonly [Point2D, Point2D];
-}> = {
-  allyFront: { x: 430, y: 312 },
+}> = Object.freeze({
+  allyFront: Object.freeze({ x: 430, y: 312 }),
   allyBack: ALLY_BACK_SLOTS[0],
   allyBackSlots: ALLY_BACK_SLOTS,
-  foeFront: { x: 780, y: 312 },
+  foeFront: Object.freeze({ x: 780, y: 312 }),
   foeBack: FOE_BACK_SLOTS[0],
   foeBackSlots: FOE_BACK_SLOTS,
-};
+});
 
 /**
  * Invariant screen-space anchors for the four core combat readability pillars

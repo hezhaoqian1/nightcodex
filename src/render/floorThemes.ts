@@ -372,6 +372,23 @@ export const SEAL_COURT_ARCHITECTURE_PIGMENTS = Object.freeze({
 });
 
 /**
+ * Architectural pigments exclusively for 4F Corroding Abyss Aqueduct static terrain
+ * ([WORLD-VIS-4F-AQUEDUCT-DUAL-TONE-ELEVATION]): raised 2x2 dry sea-limestone causeway platform
+ * (`causewayStone`), tarnished sluice-brass coping curb, tie-rail & corridor shoulder fillets
+ * (`sluiceBrass`), deep sunken 2x2 abyssal storm-drain sump bed & corridor outer gutters
+ * (`sumpSlate`), and wall-cap v1 cast tarnished sluice-brass octagonal weir keystone plaque
+ * (`wallBrass`). All walkable pigments stay strictly L <= 0.0165 < L(wallCap) so stacked
+ * wet-bevel/seepage/glint layers preserve deltaL <= 0.022 & L < L(wallCap) while clearing >= 5.0:1
+ * bare across 19 FGs in Normal + Machado P/D/T; `wallBrass` clears `wallRimColor` >= 4.0:1.
+ */
+export const AQUEDUCT_ARCHITECTURE_PIGMENTS = Object.freeze({
+  causewayStone: '#1C201B', // L=0.01359<=0.0165, Y=30.79, raised 2x2 dry sea-limestone causeway, minCR=5.15
+  sluiceBrass: '#2A1D0C', // L=0.01398<=0.0165, Y=30.54, tarnished sluice-brass coping curb & fillet, minCR=5.24
+  sumpSlate: '#040D0E', // L=0.00345<=0.0165, Y=11.16, deep sunken storm-drain sump bed (> 4F abyssBg), minCR=6.11
+  wallBrass: '#58411D', // L=0.05944, Y=67.29, wall-cap v1 cast tarnished sluice-brass weir keystone, minCR=4.29 vs wallRim
+});
+
+/**
  * Architectural pigments exclusively for 5F Resonant Bell Gallery static terrain
  * ([WORLD-VIS-5F-BELL-GALLERY-FINALE-DUAL-TONE-ELEVATION]): tarnished antique bell-gold 2x2
  * sanctum framing band, hub resonator chevron & corridor harmonic runner rails (`bellGoldInlay`),
@@ -387,7 +404,7 @@ export const BELL_GALLERY_ARCHITECTURE_PIGMENTS = Object.freeze({
   belfryGoldCrest: '#5A4918', // L=0.07005, wall-cap v1 cast bell-gold medallion & cheek plaques, minCR=4.27 vs wallRim
 });
 
-// Pre-register every unique Floor 2-5 palette, minimap, and 1F/3F/5F inlay/architecture pigment hex into Tier-1
+// Pre-register every unique Floor 2-5 palette, minimap, and 1F/3F/4F/5F inlay/architecture pigment hex into Tier-1
 // PALETTE_ALPHA_TABLES before buildMinimapPalette/buildFloorSpecialRoomInlayStyles run so
 // all withAlpha() lookups bypass Tier-2 LRU churn.
 {
@@ -427,6 +444,13 @@ export const BELL_GALLERY_ARCHITECTURE_PIGMENTS = Object.freeze({
   const sealCourtArchHexes = Object.values(SEAL_COURT_ARCHITECTURE_PIGMENTS);
   for (let i = 0; i < sealCourtArchHexes.length; i += 1) {
     const hex = sealCourtArchHexes[i];
+    if (hex !== undefined) {
+      uniqueThemeHexes.add(hex);
+    }
+  }
+  const aqueductArchHexes = Object.values(AQUEDUCT_ARCHITECTURE_PIGMENTS);
+  for (let i = 0; i < aqueductArchHexes.length; i += 1) {
+    const hex = aqueductArchHexes[i];
     if (hex !== undefined) {
       uniqueThemeHexes.add(hex);
     }
@@ -4216,6 +4240,50 @@ function drawAqueductCorridor(
     }
   }
 
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  // 1b. Deep sunken storm-drain flanking gutters [0..0.276] & [0.724..1.0] + hairline tarnished
+  //     sluice-brass shoulder guide fillets [0.204..0.220] & [0.780..0.796] (full 0..size,
+  //     size >= 24, strictly butt-capped, clearing central trough, curb lips, weep-slots & cracks).
+  if (size >= 24) {
+    const gutter0 = size * 0.138;
+    const gutter1 = size * 0.862;
+    ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.sumpSlate;
+    ctx.lineWidth = size * 0.276;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + gutter0);
+      ctx.lineTo(x + size, y + gutter0);
+      ctx.moveTo(x, y + gutter1);
+      ctx.lineTo(x + size, y + gutter1);
+    } else {
+      ctx.moveTo(x + gutter0, y);
+      ctx.lineTo(x + gutter0, y + size);
+      ctx.moveTo(x + gutter1, y);
+      ctx.lineTo(x + gutter1, y + size);
+    }
+    ctx.stroke();
+
+    const fillet0 = size * 0.212;
+    const fillet1 = size * 0.788;
+    ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.sluiceBrass;
+    ctx.lineWidth = size * 0.016;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + fillet0);
+      ctx.lineTo(x + size, y + fillet0);
+      ctx.moveTo(x, y + fillet1);
+      ctx.lineTo(x + size, y + fillet1);
+    } else {
+      ctx.moveTo(x + fillet0, y);
+      ctx.lineTo(x + fillet0, y + size);
+      ctx.moveTo(x + fillet1, y);
+      ctx.lineTo(x + fillet1, y + size);
+    }
+    ctx.stroke();
+  }
+
   // 2. Continuous deeply recessed central drainage culvert trough (0.28..0.72, full 0..size).
   ctx.fillStyle = withAlpha(p.crackInk, 0.62);
   if (horiz) {
@@ -4223,9 +4291,6 @@ function drawAqueductCorridor(
   } else {
     ctx.fillRect(x + curb0, y, troughSpan, size);
   }
-
-  ctx.lineCap = 'butt';
-  ctx.lineJoin = 'miter';
 
   // 3. Raised damp-stone curb lips along both trough edges (0.28 & 0.72), clamped inside the
   //    [0.22..0.28] / [0.72..0.78] shoulder band so 4F calm tide ticks (0.08..0.22 / 0.78..0.92) stay clear.
@@ -4799,6 +4864,105 @@ function drawAqueductValveCatchBasin(
 }
 
 /**
+ * 4F · 蚀渊暗渠 2x2 dual-tone bay architectural base (gated `size >= 24`, pure butt-capped strokes):
+ * - `blockBias === 0`: Raised dry sea-limestone causeway platform (`causewayStone`) framed by
+ *   tarnished sluice-brass outer coping curbs & interior horizontal tie-rail (`sluiceBrass`).
+ * - `blockBias === 1`: Deep sunken abyssal storm-drain sump basin (`sumpSlate`) with stepped
+ *   `floorWash` divider ribs and a horizontal `floorBase` culvert baffle shelf.
+ */
+function drawAqueductRoomBayBase(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  x: number,
+  y: number,
+  size: number,
+  qx: number,
+  qy: number,
+  blockBias: number,
+): void {
+  if (size < 24) {
+    return;
+  }
+  const prevLineCap = ctx.lineCap;
+  const prevLineJoin = ctx.lineJoin;
+  const prevLineWidth = ctx.lineWidth;
+  const prevStrokeStyle = ctx.strokeStyle;
+  try {
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+
+    if (blockBias === 0) {
+      const slabX0 = qx === 0 ? x + size * 0.036 : x;
+      const slabX1 = qx === 0 ? x + size : x + size * 0.964;
+      const slabMidY = y + size * (qy === 0 ? 0.518 : 0.482);
+      ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.causewayStone;
+      ctx.lineWidth = size * 0.964;
+      ctx.beginPath();
+      ctx.moveTo(slabX0, slabMidY);
+      ctx.lineTo(slabX1, slabMidY);
+      ctx.stroke();
+
+      const curbH = qy === 0 ? y + size * 0.072 : y + size * 0.928;
+      const curbV = qx === 0 ? x + size * 0.072 : x + size * 0.928;
+      const curbVY0 = qy === 0 ? y + size * 0.108 : y;
+      const curbVY1 = qy === 0 ? y + size : y + size * 0.892;
+      ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.sluiceBrass;
+      ctx.lineWidth = size * 0.072;
+      ctx.beginPath();
+      ctx.moveTo(slabX0, curbH);
+      ctx.lineTo(slabX1, curbH);
+      ctx.moveTo(curbV, curbVY0);
+      ctx.lineTo(curbV, curbVY1);
+      ctx.stroke();
+
+      const tieY = qy === 0 ? y + size * 0.946 : y + size * 0.054;
+      ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.sluiceBrass;
+      ctx.lineWidth = size * 0.036;
+      ctx.beginPath();
+      ctx.moveTo(slabX0, tieY);
+      ctx.lineTo(slabX1, tieY);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.sumpSlate;
+      ctx.lineWidth = size;
+      ctx.beginPath();
+      ctx.moveTo(x, y + size * 0.5);
+      ctx.lineTo(x + size, y + size * 0.5);
+      ctx.stroke();
+
+      const rimY = qy === 0 ? y + size * 0.916 : y + size * 0.084;
+      const rimX = qx === 0 ? x + size * 0.944 : x + size * 0.056;
+      ctx.strokeStyle = p.floorWash;
+      ctx.lineWidth = size * 0.112;
+      ctx.beginPath();
+      ctx.moveTo(x, rimY);
+      ctx.lineTo(x + size, rimY);
+      ctx.stroke();
+
+      ctx.strokeStyle = p.floorWash;
+      ctx.lineWidth = size * 0.064;
+      ctx.beginPath();
+      ctx.moveTo(rimX, y);
+      ctx.lineTo(rimX, y + size);
+      ctx.stroke();
+
+      const shelfY = qy === 0 ? y + size * 0.448 : y + size * 0.552;
+      ctx.strokeStyle = p.floorBase;
+      ctx.lineWidth = size * 0.092;
+      ctx.beginPath();
+      ctx.moveTo(x + size * 0.064, shelfY);
+      ctx.lineTo(x + size * 0.936, shelfY);
+      ctx.stroke();
+    }
+  } finally {
+    ctx.lineCap = prevLineCap;
+    ctx.lineJoin = prevLineJoin;
+    ctx.lineWidth = prevLineWidth;
+    ctx.strokeStyle = prevStrokeStyle;
+  }
+}
+
+/**
  * 4F · 蚀渊暗渠 (Corroding Abyss Aqueduct):
  * - Rooms (`corridorAxis === 'none'`): Broad damp deep-teal slate flagstones with crisp mortar seams
  *   and subtle top-left wet glint, punctuated on even parity (zero cardinal adjacency) by recessed
@@ -4847,7 +5011,17 @@ function drawAqueductFloor(
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
 
+  const gxInt = Math.floor(gridX);
+  const gyInt = Math.floor(gridY);
+  const qx = ((gxInt % 2) + 2) % 2;
+  const qy = ((gyInt % 2) + 2) % 2;
+  const bx = Math.floor(gxInt / 2);
+  const by = Math.floor(gyInt / 2);
+  const blockBias = (((bx + by) % 2) + 2) % 2;
+
   if (hasGrate) {
+    drawAqueductRoomBayBase(ctx, p, x, y, size, qx, qy, blockBias);
+
     // Broad wet slate collar around a centered recessed 3-bar iron drainage basin.
     const bevelInset = mortarW * 0.9;
     ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
@@ -5017,6 +5191,7 @@ function drawAqueductFloor(
       ctx.fillStyle = withAlpha(p.floorWash, subWash * 0.7);
       ctx.fillRect(x, splitY, size, y + size - splitY);
     }
+    drawAqueductRoomBayBase(ctx, p, x, y, size, qx, qy, blockBias);
     const bevelInset = mortarW * 0.9;
     ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
     ctx.lineWidth = Math.max(0.75, 0.85 * scale);
@@ -5039,6 +5214,7 @@ function drawAqueductFloor(
       ctx.fillStyle = withAlpha(p.floorWash, subWash * 0.7);
       ctx.fillRect(splitX, y, x + size - splitX, size);
     }
+    drawAqueductRoomBayBase(ctx, p, x, y, size, qx, qy, blockBias);
     const bevelInset = mortarW * 0.9;
     ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
     ctx.lineWidth = Math.max(0.75, 0.85 * scale);
@@ -9654,6 +9830,103 @@ function drawBellGalleryWallCapArchitraveRelief(
 }
 
 /**
+ * 4F · 蚀渊暗渠 wall-cap `variant !== 0` carved architectural relief:
+ * Recessed culvert niche backing (`wallShadowInk@0.42`) + convex 8-vertex chamfered octagonal
+ * cast tarnished sluice-brass weir keystone plaque (`wallBrass`) beneath the preserved arched
+ * sluice-culvert gate, horizontal weir crossbar & twin outer guide flutes.
+ * Strictly zero-allocation, origin-free translation-invariant, 5-method stub safe (0 rect(),
+ * 0 direct closePath()), restores all mutated pen state in `try/finally` with `saveDepth === 0`,
+ * and avoids `.xx5` centipixel drift across `48..64px`.
+ */
+function drawAqueductWallCapWeirRelief(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  scale: number,
+  padX: number,
+  padY: number,
+): void {
+  const prevLineCap = ctx.lineCap;
+  const prevLineJoin = ctx.lineJoin;
+  const prevLineWidth = ctx.lineWidth;
+  const prevStrokeStyle = ctx.strokeStyle;
+  const prevFillStyle = ctx.fillStyle;
+
+  try {
+    // 1. Recessed culvert niche backing polygon inset strictly inside [rx, rx+rw] x [ry, ry+rh].
+    const bInX = rw * 0.06;
+    const bInY = rh * 0.06;
+    const backSpanW = rw - bInX * 2;
+    const backSpanH = rh - bInY * 2;
+    if (backSpanW > 0.5 && backSpanH > 0.5) {
+      const bx0 = rx + bInX;
+      const by0 = ry + bInY;
+      const bx1 = rx + rw - bInX;
+      const by1 = ry + rh - bInY;
+      ctx.fillStyle = withAlpha(p.wallShadowInk, 0.42);
+      ctx.beginPath();
+      ctx.moveTo(bx0, by0);
+      ctx.lineTo(bx1, by0);
+      ctx.lineTo(bx1, by1);
+      ctx.lineTo(bx0, by1);
+      closeSubpathOrLineTo(ctx, bx0, by0);
+      ctx.fill();
+
+      // 2. Convex 8-vertex chamfered octagonal cast tarnished sluice-brass weir keystone plaque.
+      const cx = rx + rw * 0.5;
+      const cy = ry + rh * 0.5;
+      const tHW = Math.min(rw * 0.32, backSpanW * 0.44);
+      const tHH = Math.min(rh * 0.36, backSpanH * 0.44);
+      if (tHW >= 0.4 && tHH >= 0.4) {
+        const ch = Math.min(tHW * 0.26, tHH * 0.32);
+        const oL = cx - tHW;
+        const oR = cx + tHW;
+        const oT = cy - tHH;
+        const oB = cy + tHH;
+        ctx.fillStyle = AQUEDUCT_ARCHITECTURE_PIGMENTS.wallBrass;
+        ctx.beginPath();
+        ctx.moveTo(oL + ch, oT);
+        ctx.lineTo(oR - ch, oT);
+        ctx.lineTo(oR, oT + ch);
+        ctx.lineTo(oR, oB - ch);
+        ctx.lineTo(oR - ch, oB);
+        ctx.lineTo(oL + ch, oB);
+        ctx.lineTo(oL, oB - ch);
+        ctx.lineTo(oL, oT + ch);
+        closeSubpathOrLineTo(ctx, oL + ch, oT);
+        ctx.fill();
+      }
+    }
+
+    // 3 & 4. Preserved arched sluice-culvert gate, weir crossbar & twin outer vertical guide flutes.
+    const padMin = Math.min(padX, padY);
+    const maxGrooveW = Math.min(padMin * 1.15, rw * 0.24, rh * 0.32);
+    const grooveW = Math.min(Math.max(0.9, 1.05 * scale), maxGrooveW);
+    const halfGrooveW = grooveW * 0.5;
+    const maxOffset = Math.max(0, Math.min(padX * 0.9999 - halfGrooveW, padY * 0.9999 - halfGrooveW * 1.31));
+    const offset = Math.min(0.8 * scale, maxOffset);
+
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+    ctx.lineWidth = grooveW;
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
+    traceThemedWallCapReliefPath(ctx, 'aqueduct_grate', rx, ry, rw, rh, 1, offset, offset);
+
+    ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
+    traceThemedWallCapReliefPath(ctx, 'aqueduct_grate', rx, ry, rw, rh, 1, 0, 0);
+  } finally {
+    ctx.lineCap = prevLineCap;
+    ctx.lineJoin = prevLineJoin;
+    ctx.lineWidth = prevLineWidth;
+    ctx.strokeStyle = prevStrokeStyle;
+    ctx.fillStyle = prevFillStyle;
+  }
+}
+
+/**
  * Draws floor-specific carved architectural relief onto the top wall coping cap across all 5 floors.
  * All 10 variants (Floors 1–5 x variant 0 | 1) are mutually distinct even in pure 1-bit grayscale.
  */
@@ -9729,6 +10002,10 @@ export function drawThemedWallCapRelief(
     }
     if (motif === 'seal_grid' && variant !== 0) {
       drawSealCourtWallCapCofferRelief(ctx, p, rx, ry, rw, rh, scale);
+      return;
+    }
+    if (motif === 'aqueduct_grate' && variant !== 0) {
+      drawAqueductWallCapWeirRelief(ctx, p, rx, ry, rw, rh, scale, padX, padY);
       return;
     }
     if (motif === 'bell_arc' && variant !== 0) {

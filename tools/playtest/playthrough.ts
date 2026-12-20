@@ -2652,6 +2652,15 @@ export function validateRunPerfBudget(
       `${run.runLabel}: unmeasured frame pacing (frames=${fp.totalFrames}, medianMs=${fp.medianMs}ms, effectiveHz=${fp.effectiveHz}Hz)`,
     );
   } else {
+    const fpMedianDerivedHz = effectiveHzFromMedianMs(fp.medianMs);
+    if (
+      fpMedianDerivedHz > 0 &&
+      Math.abs(fpMedianDerivedHz - Math.round(fp.effectiveHz)) > 1
+    ) {
+      errors.push(
+        `${run.runLabel}: inconsistent framePacing effectiveHz=${fp.effectiveHz}Hz vs medianMs=${fp.medianMs}ms (expected ~${fpMedianDerivedHz}Hz)`,
+      );
+    }
     if (
       !isFiniteNonNeg(fp.p95Ms) ||
       !isFiniteNonNeg(fp.p99Ms) ||
@@ -2685,6 +2694,7 @@ export function validateRunPerfBudget(
         (fp.over20ms > 0 && fp.maxFrameMs < 19.99) ||
         (fp.maxFrameMs > 20.01 && fp.over20ms === 0) ||
         (fp.maxFrameMs > fp.medianMs * 1.5 + 0.05 && fp.droppedFramesVsMedian === 0) ||
+        (fp.droppedFramesVsMedian > 0 && fp.maxFrameMs < fp.medianMs * 1.5 - 0.05) ||
         Math.abs(fp.maxExcessOverMedianMs - Math.max(0, fp.maxFrameMs - fp.medianMs)) > 0.1 ||
         (Array.isArray(fp.slowFramesOver50ms) && fp.slowFramesOver50ms.length > fp.over50ms))
     ) {
@@ -2758,6 +2768,15 @@ export function validateRunPerfBudget(
         errors.push(`${segLabel}: had ${seg.gameplayLongTasks} gameplay LongTask(s)`);
       }
       if (!unmeasured) {
+        const segMedianDerivedHz = effectiveHzFromMedianMs(seg.medianMs);
+        if (
+          segMedianDerivedHz > 0 &&
+          Math.abs(segMedianDerivedHz - Math.round(seg.effectiveHz)) > 1
+        ) {
+          errors.push(
+            `${segLabel}: inconsistent reload segment effectiveHz=${seg.effectiveHz}Hz vs medianMs=${seg.medianMs}ms (expected ~${segMedianDerivedHz}Hz)`,
+          );
+        }
         if (
           !isFiniteNonNeg(seg.p95Ms) ||
           !isFiniteNonNeg(seg.p99Ms) ||
@@ -2779,7 +2798,8 @@ export function validateRunPerfBudget(
             seg.droppedFramesVsMedian > seg.frames ||
             (seg.over50ms > 0 && seg.maxFrameMs < 49.99) ||
             (seg.maxFrameMs > 50.01 && seg.over50ms === 0) ||
-            (seg.maxFrameMs > seg.medianMs * 1.5 + 0.05 && seg.droppedFramesVsMedian === 0))
+            (seg.maxFrameMs > seg.medianMs * 1.5 + 0.05 && seg.droppedFramesVsMedian === 0) ||
+            (seg.droppedFramesVsMedian > 0 && seg.maxFrameMs < seg.medianMs * 1.5 - 0.05))
         ) {
           errors.push(
             `${segLabel}: inconsistent reload segment quantiles/buckets (median=${seg.medianMs}ms, p95=${seg.p95Ms}ms, p99=${seg.p99Ms}ms, max=${seg.maxFrameMs}ms, over50=${seg.over50ms}, dropped=${seg.droppedFramesVsMedian}, frames=${seg.frames})`,
@@ -2839,9 +2859,47 @@ export function validateRunPerfBudget(
         isNonNegInt(pre.gameplayLongTasks) &&
         isNonNegInt(post.gameplayLongTasks) &&
         pre.gameplayLongTasks + post.gameplayLongTasks !== lt.gameplayCount;
-      if (framesMismatch || maxMismatch || over50Mismatch || ltMismatch) {
+      const bootLtMismatch =
+        isNonNegInt(lt.bootCount) &&
+        isNonNegInt(pre.bootLongTasks) &&
+        isNonNegInt(post.bootLongTasks) &&
+        pre.bootLongTasks + post.bootLongTasks !== lt.bootCount;
+      const segBootMax =
+        isFiniteNonNeg(pre.bootMaxFrameMs) && isFiniteNonNeg(post.bootMaxFrameMs)
+          ? Math.max(pre.bootMaxFrameMs, post.bootMaxFrameMs)
+          : Number.NaN;
+      const bootMaxMismatch =
+        isFiniteNonNeg(fp.bootMaxFrameMs) &&
+        Number.isFinite(segBootMax) &&
+        Math.abs(segBootMax - fp.bootMaxFrameMs) > 0.05;
+      const medianEnvMismatch =
+        fp.medianMs < Math.min(pre.medianMs, post.medianMs) - 0.05 ||
+        fp.medianMs > Math.max(pre.medianMs, post.medianMs) + 0.05;
+      const p95EnvMismatch =
+        isFiniteNonNeg(fp.p95Ms) &&
+        isFiniteNonNeg(pre.p95Ms) &&
+        isFiniteNonNeg(post.p95Ms) &&
+        (fp.p95Ms < Math.min(pre.p95Ms, post.p95Ms) - 0.05 ||
+          fp.p95Ms > Math.max(pre.p95Ms, post.p95Ms) + 0.05);
+      const p99EnvMismatch =
+        isFiniteNonNeg(fp.p99Ms) &&
+        isFiniteNonNeg(pre.p99Ms) &&
+        isFiniteNonNeg(post.p99Ms) &&
+        (fp.p99Ms < Math.min(pre.p99Ms, post.p99Ms) - 0.05 ||
+          fp.p99Ms > Math.max(pre.p99Ms, post.p99Ms) + 0.05);
+      if (
+        framesMismatch ||
+        maxMismatch ||
+        over50Mismatch ||
+        ltMismatch ||
+        bootLtMismatch ||
+        bootMaxMismatch ||
+        medianEnvMismatch ||
+        p95EnvMismatch ||
+        p99EnvMismatch
+      ) {
         errors.push(
-          `${run.runLabel}: inconsistent reloadSegments rollup vs framePacing/longTasks (pre+post frames=${segFramesSum} vs totalFrames=${fp.totalFrames}, segMax=${String(segMax)}ms vs fpMax=${String(fp.maxFrameMs)}ms, segOver50=${String(pre.over50ms + post.over50ms)} vs fpOver50=${String(fp.over50ms)}, segLT=${String(pre.gameplayLongTasks + post.gameplayLongTasks)} vs ltCount=${String(lt.gameplayCount)})`,
+          `${run.runLabel}: inconsistent reloadSegments rollup vs framePacing/longTasks (pre+post frames=${segFramesSum} vs totalFrames=${fp.totalFrames}, segMax=${String(segMax)}ms vs fpMax=${String(fp.maxFrameMs)}ms, segOver50=${String(pre.over50ms + post.over50ms)} vs fpOver50=${String(fp.over50ms)}, segLT=${String(pre.gameplayLongTasks + post.gameplayLongTasks)} vs ltCount=${String(lt.gameplayCount)}, segBootLT=${String(pre.bootLongTasks + post.bootLongTasks)} vs bootCount=${String(lt.bootCount)}, segBootMax=${String(segBootMax)}ms vs fpBootMax=${String(fp.bootMaxFrameMs)}ms, fpMed/p95/p99=${fp.medianMs}/${fp.p95Ms}/${fp.p99Ms}ms vs seg=[${Math.min(pre.medianMs, post.medianMs)}..${Math.max(pre.medianMs, post.medianMs)}]/[${Math.min(pre.p95Ms, post.p95Ms)}..${Math.max(pre.p95Ms, post.p95Ms)}]/[${Math.min(pre.p99Ms, post.p99Ms)}..${Math.max(pre.p99Ms, post.p99Ms)}])`,
         );
       }
     }
@@ -2978,6 +3036,33 @@ export function validateBattleEntries(
         );
       }
       if (
+        entry.effectiveHz !== undefined &&
+        Number.isFinite(entry.effectiveHz) &&
+        entry.effectiveHz > 0 &&
+        isNonNegInt(entry.frameCount) &&
+        entry.frameCount > 0 &&
+        effectiveHzFromMedianMs(entry.medianMs) > 0 &&
+        Math.abs(effectiveHzFromMedianMs(entry.medianMs) - Math.round(entry.effectiveHz)) > 1
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had inconsistent effectiveHz=${entry.effectiveHz}Hz vs medianMs=${entry.medianMs}ms (expected ~${effectiveHzFromMedianMs(entry.medianMs)}Hz)`,
+        );
+      }
+      if (
+        entry.segmentMedianMs !== undefined &&
+        effectiveHzFromMedianMs(entry.segmentMedianMs) > 0 &&
+        entry.segmentEffectiveHz !== undefined &&
+        Number.isFinite(entry.segmentEffectiveHz) &&
+        entry.segmentEffectiveHz > 0 &&
+        Math.abs(
+          effectiveHzFromMedianMs(entry.segmentMedianMs) - Math.round(entry.segmentEffectiveHz),
+        ) > 1
+      ) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had inconsistent segmentEffectiveHz=${entry.segmentEffectiveHz}Hz vs segmentMedianMs=${entry.segmentMedianMs}ms (expected ~${effectiveHzFromMedianMs(entry.segmentMedianMs)}Hz)`,
+        );
+      }
+      if (
         !isFiniteNonNeg(entry.hudVisibleMs) ||
         !isFiniteNonNeg(entry.p95FrameMs) ||
         !isNonNegInt(entry.framesOver20ms) ||
@@ -3009,6 +3094,7 @@ export function validateBattleEntries(
           (entry.framesOver20ms > 0 && entry.maxFrameMs < 19.99) ||
           (entry.maxFrameMs > 20.01 && entry.framesOver20ms === 0) ||
           (entry.maxFrameMs > entry.medianMs * 1.5 + 0.05 && entry.droppedFramesVsMedian === 0) ||
+          (entry.droppedFramesVsMedian > 0 && entry.maxFrameMs < entry.medianMs * 1.5 - 0.05) ||
           Math.abs(entry.maxExcessOverMedianMs - Math.max(0, entry.maxFrameMs - entry.medianMs)) > 0.1)
       ) {
         errors.push(
@@ -3223,6 +3309,18 @@ export function validateBattleEntries(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had ${entry.longTasksCount} LongTask(s) during battle entrance (max=${entry.longTasksMaxMs}ms)`,
         );
       }
+      const expectedTotalValid =
+        Number.isFinite(entry.expectedTotalMs) && entry.expectedTotalMs > 0;
+      const expectedUnlockValid =
+        entry.expectedInputUnlockMs === undefined ||
+        (Number.isFinite(entry.expectedInputUnlockMs) &&
+          entry.expectedInputUnlockMs > 0 &&
+          (!expectedTotalValid || entry.expectedInputUnlockMs <= entry.expectedTotalMs + 0.05));
+      if (!expectedTotalValid || !expectedUnlockValid) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid expectedTotalMs=${String(entry.expectedTotalMs)}ms / expectedInputUnlockMs=${String(entry.expectedInputUnlockMs)}ms`,
+        );
+      }
       const targetUnlockMs = entry.expectedInputUnlockMs ?? entry.expectedTotalMs;
       const upperBudgetMs = targetUnlockMs * maxWallScale + 600;
       const lowerBudgetMs = targetUnlockMs * minWallScale * 0.7;
@@ -3237,7 +3335,7 @@ export function validateBattleEntries(
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had invalid entranceDurationMs=${entry.entranceDurationMs}ms or budget (expected=${targetUnlockMs}ms)`,
         );
-      } else {
+      } else if (expectedTotalValid && expectedUnlockValid) {
         if (entry.entranceDurationMs > upperBudgetMs) {
           errors.push(
             `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms exceeded budget ${round2(upperBudgetMs)}ms (expected=${targetUnlockMs}ms, maxWallScale=${round2(maxWallScale)})`,
