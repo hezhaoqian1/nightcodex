@@ -10,12 +10,14 @@ import {
   compareAscii,
   createMarkdownHostPathRedactor,
   evaluateBuildBudgets,
+  exceedsBudgetPct,
   extractChunkNameFromPathWithSortedKnown,
   findForbiddenSymlinkAncestor,
   formatUnknownError,
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
+  parseMaxBudgetPct,
   readRegularFileSafeBounded,
   snapshotAndValidateReleaseBudgetConfig,
   validateCliArgv,
@@ -331,23 +333,7 @@ function parseMaxBudgetPctOption(
   flag = '--max-budget-pct',
   allowString = true,
 ): number {
-  let num: number;
-  if (typeof raw === 'number') {
-    num = raw;
-  } else if (allowString && typeof raw === 'string') {
-    if (CONTROL_CHARS_RE.test(raw) || raw.trim() !== raw || !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw)) {
-      throw new Error(`Invalid ${flag} "${raw}" (expected finite number in (0, 100]).`);
-    }
-    num = Number(raw);
-  } else {
-    throw new Error(
-      `Invalid ${flag} "${formatUntrustedValue(raw)}" (expected finite number in (0, 100]).`,
-    );
-  }
-  if (!Number.isFinite(num) || num <= 0 || num > 100) {
-    throw new Error(`Invalid ${flag} "${formatUntrustedValue(raw)}" (expected finite number in (0, 100]).`);
-  }
-  return normalizeZero(num);
+  return parseMaxBudgetPct(raw, flag, allowString);
 }
 
 function parseSortOption(raw: unknown): InspectSortBy {
@@ -368,35 +354,6 @@ function computeUtilizationPct(actual: number, limit: number): number | null {
     return null;
   }
   return normalizeZero(scaled);
-}
-
-function parseExactDecimalNumber(value: number): { readonly digits: bigint; readonly scale: number } {
-  const s = String(value).toLowerCase();
-  const [mantissaPart, expPart] = s.split('e');
-  const exp = expPart !== undefined ? Number.parseInt(expPart, 10) : 0;
-  const dotIdx = mantissaPart!.indexOf('.');
-  const fracLen = dotIdx >= 0 ? mantissaPart!.length - dotIdx - 1 : 0;
-  const digitsStr = (dotIdx >= 0 ? mantissaPart!.replace('.', '') : mantissaPart!).replace(/^0+/, '') || '0';
-  const totalShift = exp - fracLen;
-  if (totalShift >= 0) {
-    return { digits: BigInt(digitsStr) * (10n ** BigInt(totalShift)), scale: 0 };
-  }
-  return { digits: BigInt(digitsStr), scale: -totalShift };
-}
-
-function exceedsBudgetPct(actual: number, limit: number, maxBudgetPct: number): boolean {
-  if (actual < 0) {
-    return false;
-  }
-  if (limit <= 0) {
-    return actual > 0;
-  }
-  const a = parseExactDecimalNumber(actual);
-  const l = parseExactDecimalNumber(limit);
-  const p = parseExactDecimalNumber(maxBudgetPct);
-  const lhs = a.digits * 100n * (10n ** BigInt(l.scale + p.scale));
-  const rhs = l.digits * p.digits * (10n ** BigInt(a.scale));
-  return lhs > rhs;
 }
 
 function exactUtilizationRatio(actual: number, limit: number): number {

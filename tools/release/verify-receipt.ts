@@ -6,11 +6,13 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  evaluateBudgetUtilizationCeiling,
   formatFiniteFixedNoNegZero,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
+  parseMaxBudgetPct,
   safeReadDenseArray,
   safeReadProp,
   validateCliArgv,
@@ -57,7 +59,7 @@ const VALID_PNG_BIT_DEPTHS_BY_COLOR_TYPE: Readonly<Record<number, readonly numbe
 };
 
 export type ReceiptVerificationMode = 'in-place' | 'relocated';
-export type ReceiptStageId = 'preflight' | 'pack' | 'verify-archive' | 'diff' | 'smoke';
+export type ReceiptStageId = 'doctor' | 'preflight' | 'pack' | 'verify-archive' | 'diff' | 'smoke';
 export type ReceiptStepStatus = 'passed' | 'failed' | 'skipped';
 export type ScreenshotKind = 'explore' | 'battle' | 'final';
 
@@ -68,6 +70,7 @@ export const REQUIRED_RECEIPT_STAGES: readonly ReceiptStageId[] = [
 ];
 
 const VALID_RECEIPT_STAGES: ReadonlySet<string> = new Set<ReceiptStageId>([
+  'doctor',
   'preflight',
   'pack',
   'verify-archive',
@@ -251,6 +254,18 @@ interface ParsedReceiptSmoke {
   readonly screenshots: ParsedReceiptScreenshots | null;
 }
 
+interface ParsedReceiptDoctorSummary {
+  readonly ok: boolean;
+  readonly failedCount: number;
+}
+
+interface ParsedReceiptBudgetCeilingSummary {
+  readonly ok: boolean;
+  readonly maxBudgetPct: number | null;
+  readonly evaluatedEntryCount: number | null;
+  readonly peakUtilizationPct: number | null | undefined;
+}
+
 interface ParsedReceiptPayload {
   readonly ok: boolean | null;
   readonly mode: 'fast' | 'full' | null;
@@ -261,6 +276,9 @@ interface ParsedReceiptPayload {
   readonly packageName: string | null;
   readonly packageVersion: string | null;
   readonly stepsById: ReadonlyMap<ReceiptStageId, ParsedReceiptStep>;
+  readonly doctor: ParsedReceiptDoctorSummary | null;
+  readonly maxBudgetPct: number | null;
+  readonly budgetCeiling: ParsedReceiptBudgetCeilingSummary | null;
   readonly preflight: ParsedReceiptPreflightSummary | null;
   readonly pack: ParsedReceiptPackSummary | null;
   readonly verifyArchive: ParsedReceiptVerifyArchiveSummary | null;
@@ -1996,6 +2014,152 @@ function parseAndValidateReceiptSchema(
     }
   }
 
+  let doctorSummary: ParsedReceiptDoctorSummary | null = null;
+  if (hasOwn(raw, 'doctor') && raw['doctor'] !== null && raw['doctor'] !== undefined) {
+    const doc = raw['doctor'];
+    if (!isPlainObject(doc)) {
+      errors.push('Receipt field "doctor" must be a plain object or null.');
+    } else {
+      const docOk = typeof doc['ok'] === 'boolean' ? doc['ok'] : false;
+      if (typeof doc['ok'] !== 'boolean') {
+        errors.push('Receipt doctor.ok must be a boolean.');
+      } else if (!docOk) {
+        errors.push('Receipt doctor.ok is false.');
+      }
+      let docFailedCount = 0;
+      if (
+        !hasOwn(doc, 'failedCount') ||
+        typeof doc['failedCount'] !== 'number' ||
+        !Number.isSafeInteger(doc['failedCount']) ||
+        doc['failedCount'] < 0
+      ) {
+        errors.push('Receipt doctor.failedCount must be a non-negative safe integer.');
+      } else {
+        docFailedCount = doc['failedCount'];
+        if (docFailedCount > 0) {
+          errors.push(`Receipt doctor.failedCount is ${docFailedCount}; expected 0.`);
+        }
+      }
+      if (hasOwn(doc, 'failureReasons') && doc['failureReasons'] !== undefined) {
+        if (!isSafeArray(doc['failureReasons'])) {
+          errors.push('Receipt doctor.failureReasons must be an array.');
+        } else if (doc['failureReasons'].length > 0) {
+          errors.push(
+            `Receipt doctor.failureReasons must be empty (found ${doc['failureReasons'].length} reason(s)).`,
+          );
+        }
+      }
+      doctorSummary = { ok: docOk, failedCount: docFailedCount };
+    }
+  }
+
+  let parsedMaxBudgetPct: number | null = null;
+  if (hasOwn(raw, 'maxBudgetPct') && raw['maxBudgetPct'] !== null && raw['maxBudgetPct'] !== undefined) {
+    try {
+      parsedMaxBudgetPct = parseMaxBudgetPct(raw['maxBudgetPct'], 'receipt.maxBudgetPct', false);
+    } catch (err: unknown) {
+      errors.push(formatSafeUnknownError(err));
+    }
+  }
+
+  let budgetCeilingSummary: ParsedReceiptBudgetCeilingSummary | null = null;
+  if (
+    hasOwn(raw, 'budgetCeiling') &&
+    raw['budgetCeiling'] !== null &&
+    raw['budgetCeiling'] !== undefined
+  ) {
+    const bc = raw['budgetCeiling'];
+    if (!isPlainObject(bc)) {
+      errors.push('Receipt field "budgetCeiling" must be a plain object or null.');
+    } else {
+      const bcOk = typeof bc['ok'] === 'boolean' ? bc['ok'] : false;
+      if (typeof bc['ok'] !== 'boolean') {
+        errors.push('Receipt budgetCeiling.ok must be a boolean.');
+      } else if (!bcOk) {
+        errors.push('Receipt budgetCeiling.ok is false.');
+      }
+      let bcPct: number | null = null;
+      if (!hasOwn(bc, 'maxBudgetPct')) {
+        errors.push('Receipt budgetCeiling.maxBudgetPct is required.');
+      } else {
+        try {
+          bcPct = parseMaxBudgetPct(bc['maxBudgetPct'], 'receipt.budgetCeiling.maxBudgetPct', false);
+        } catch (err: unknown) {
+          errors.push(formatSafeUnknownError(err));
+        }
+      }
+      let bcEvaluatedCount: number | null = null;
+      if (
+        !hasOwn(bc, 'evaluatedEntryCount') ||
+        typeof bc['evaluatedEntryCount'] !== 'number' ||
+        !Number.isSafeInteger(bc['evaluatedEntryCount']) ||
+        bc['evaluatedEntryCount'] <= 0
+      ) {
+        errors.push('Receipt budgetCeiling.evaluatedEntryCount must be a positive safe integer.');
+      } else {
+        bcEvaluatedCount = bc['evaluatedEntryCount'];
+      }
+      let bcPeakUtilPct: number | null | undefined = undefined;
+      if (!hasOwn(bc, 'peakUtilizationPct')) {
+        errors.push('Receipt budgetCeiling.peakUtilizationPct is required (number >= 0 or null).');
+      } else if (bc['peakUtilizationPct'] === null) {
+        bcPeakUtilPct = null;
+      } else if (
+        typeof bc['peakUtilizationPct'] === 'number' &&
+        Number.isFinite(bc['peakUtilizationPct']) &&
+        bc['peakUtilizationPct'] >= 0
+      ) {
+        bcPeakUtilPct = normalizeZero(bc['peakUtilizationPct']);
+      } else {
+        errors.push(
+          'Receipt budgetCeiling.peakUtilizationPct must be a finite non-negative number or null.',
+        );
+      }
+      if (!hasOwn(bc, 'violations') || !isSafeArray(bc['violations'])) {
+        errors.push('Receipt budgetCeiling.violations must be an array.');
+      } else if (bc['violations'].length > 0) {
+        errors.push(
+          `Receipt budgetCeiling.violations must be empty (found ${bc['violations'].length} violation(s)).`,
+        );
+      }
+      budgetCeilingSummary = {
+        ok: bcOk,
+        maxBudgetPct: bcPct,
+        evaluatedEntryCount: bcEvaluatedCount,
+        peakUtilizationPct: bcPeakUtilPct,
+      };
+    }
+  }
+
+  // Cross-check bidirectional consistency for optional doctor and maxBudgetPct / budgetCeiling.
+  const doctorStep = stepsById.get('doctor');
+  if (doctorStep === undefined) {
+    if (doctorSummary !== null) {
+      errors.push('Receipt has non-null top-level "doctor" payload but steps[] omits stage "doctor".');
+    }
+  } else if (doctorStep.status === 'passed' && doctorSummary === null) {
+    errors.push('Receipt stage "doctor" has status="passed" but top-level "doctor" is null or omitted.');
+  } else if (doctorStep.status !== 'passed' && doctorSummary !== null) {
+    errors.push(
+      `Receipt has non-null top-level "doctor" payload but stage "doctor" has status="${doctorStep.status}".`,
+    );
+  }
+
+  if (parsedMaxBudgetPct !== null && budgetCeilingSummary === null) {
+    errors.push('Receipt declares "maxBudgetPct" but top-level "budgetCeiling" is null or omitted.');
+  } else if (parsedMaxBudgetPct === null && budgetCeilingSummary !== null) {
+    errors.push('Receipt has non-null top-level "budgetCeiling" but omits valid "maxBudgetPct".');
+  } else if (
+    parsedMaxBudgetPct !== null &&
+    budgetCeilingSummary !== null &&
+    budgetCeilingSummary.maxBudgetPct !== null &&
+    budgetCeilingSummary.maxBudgetPct !== parsedMaxBudgetPct
+  ) {
+    errors.push(
+      `Receipt maxBudgetPct (${parsedMaxBudgetPct}) does not match budgetCeiling.maxBudgetPct (${budgetCeilingSummary.maxBudgetPct}).`,
+    );
+  }
+
   // Cross-check bidirectional consistency between steps['smoke'] / steps['diff'] and top-level payloads.
   const smokeStep = stepsById.get('smoke');
   if (smokeStep === undefined) {
@@ -2033,6 +2197,9 @@ function parseAndValidateReceiptSchema(
       packageName,
       packageVersion,
       stepsById,
+      doctor: doctorSummary,
+      maxBudgetPct: parsedMaxBudgetPct,
+      budgetCeiling: budgetCeilingSummary,
       preflight: preflightSummary,
       pack: packSummary,
       verifyArchive: verifyArchiveSummary,
@@ -3258,8 +3425,9 @@ function verifyReleaseReceiptInternal(
   }
 
   if (archiveErrors.length === 0 && resolvedArchivePath !== null && resolvedSha256Path !== null) {
+    const mustReadArchiveManifest = needManifest || parsedReceipt.maxBudgetPct !== null;
     archiveVerifyReport =
-      !needManifest && rawPreVerifiedArchive !== undefined
+      !mustReadArchiveManifest && rawPreVerifiedArchive !== undefined
         ? tryVerifyArchiveWithPreVerifiedHint(
             resolvedArchivePath,
             resolvedSha256Path,
@@ -3323,6 +3491,47 @@ function verifyReleaseReceiptInternal(
       provenanceErrors.push(
         `Aggregate SHA-256 mismatch vs receipt: receipt=${parsedReceipt.aggregateSha256}, verified=${formatUntrustedValue(archiveVerifyReport.aggregateSha256)}.`,
       );
+    }
+    if (parsedReceipt.maxBudgetPct !== null) {
+      if (verifiedArchiveManifest === null) {
+        provenanceErrors.push(
+          `Cannot re-evaluate receipt maxBudgetPct (${parsedReceipt.maxBudgetPct}%): verified archive manifest is unavailable.`,
+        );
+      } else {
+        try {
+          const recheckCeiling = evaluateBudgetUtilizationCeiling(
+            verifiedArchiveManifest.manifest,
+            parsedReceipt.maxBudgetPct,
+          );
+          if (!recheckCeiling.ok) {
+            provenanceErrors.push(
+              `Archive fails receipt maxBudgetPct (${parsedReceipt.maxBudgetPct}%): ${recheckCeiling.violations[0]?.message ?? 'budget utilization ceiling exceeded'}`,
+            );
+          }
+          if (
+            parsedReceipt.budgetCeiling !== null &&
+            parsedReceipt.budgetCeiling.evaluatedEntryCount !== null &&
+            parsedReceipt.budgetCeiling.evaluatedEntryCount !== recheckCeiling.evaluatedEntryCount
+          ) {
+            provenanceErrors.push(
+              `Receipt budgetCeiling.evaluatedEntryCount mismatch vs archive: receipt=${parsedReceipt.budgetCeiling.evaluatedEntryCount}, verified=${recheckCeiling.evaluatedEntryCount}.`,
+            );
+          }
+          if (
+            parsedReceipt.budgetCeiling !== null &&
+            parsedReceipt.budgetCeiling.peakUtilizationPct !== undefined &&
+            parsedReceipt.budgetCeiling.peakUtilizationPct !== recheckCeiling.peakUtilizationPct
+          ) {
+            provenanceErrors.push(
+              `Receipt budgetCeiling.peakUtilizationPct mismatch vs archive: receipt=${String(parsedReceipt.budgetCeiling.peakUtilizationPct)}, verified=${String(recheckCeiling.peakUtilizationPct)}.`,
+            );
+          }
+        } catch (err: unknown) {
+          provenanceErrors.push(
+            `Failed to re-evaluate archive budget ceiling (${parsedReceipt.maxBudgetPct}%): ${formatSafeUnknownError(err)}`,
+          );
+        }
+      }
     }
     if (
       parsedReceipt.packageName !== null &&

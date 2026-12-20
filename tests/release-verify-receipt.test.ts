@@ -6,11 +6,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
-import { type BuildManifest } from '../tools/release/build';
+import { evaluateBudgetUtilizationCeiling, type BuildManifest } from '../tools/release/build';
 import { runReleaseCut } from '../tools/release/cut';
 import {
   buildDeterministicTarGz,
   formatSha256FileLine,
+  verifyAndReadReleaseArchive,
   verifyReleaseArchive,
   type TarInputEntry,
 } from '../tools/release/pack';
@@ -2613,6 +2614,171 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
             throw err;
           }
         }).toThrow(/Invalid release receipt verify report/i);
+      }
+
+      // Commit 24: optional doctor stage + maxBudgetPct / budgetCeiling schema & bidirectional cross-checks
+      const c24Base = makeTempDir('nc-vr-c24-');
+      try {
+        const archive = createSyntheticArchive(c24Base);
+        const validLegacyReceipt = buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false });
+        const legacyPath = writeReceipt(path.join(c24Base, 'legacy.json'), validLegacyReceipt);
+        expect(verifyReleaseReceipt({ receiptPath: legacyPath }).ok).toBe(true);
+
+        const doctorStep = {
+          id: 'doctor',
+          label: 'Pre-cut environment doctor',
+          status: 'passed',
+          ok: true,
+          durationMs: 42.5,
+          summary: 'PASS (6/6 checks)',
+          errors: [],
+        };
+        const validDoctorPayload = {
+          ok: true,
+          repoRoot: c24Base,
+          nodeVersion: process.versions.node,
+          platform: process.platform,
+          requireCleanGit: true,
+          checkSmoke: false,
+          smokePort: null,
+          chromePath: null,
+          wallDurationMs: 42.5,
+          passedCount: 5,
+          warnedCount: 0,
+          failedCount: 0,
+          skippedCount: 1,
+          checks: [],
+          failureReasons: [],
+          warnings: [],
+        };
+        // Compute exact expected ceiling values from the actual synthetic archive manifest
+        const synthArchiveRead = verifyAndReadReleaseArchive({
+          archivePath: archive.archivePath,
+          sha256FilePath: archive.sha256FilePath,
+        });
+        expect(synthArchiveRead.verifiedManifest).not.toBeNull();
+        const actualCeiling95 = evaluateBudgetUtilizationCeiling(
+          synthArchiveRead.verifiedManifest!.manifest,
+          95,
+        );
+        const validCeilingPayload = {
+          ok: true,
+          maxBudgetPct: 95,
+          evaluatedEntryCount: actualCeiling95.evaluatedEntryCount,
+          peakUtilizationPct: actualCeiling95.peakUtilizationPct,
+          violations: [],
+        };
+        const withDoctorAndCeiling = writeReceipt(path.join(c24Base, 'with-c24.json'), {
+          ...validLegacyReceipt,
+          steps: [doctorStep, ...(validLegacyReceipt['steps'] as readonly unknown[])],
+          doctor: validDoctorPayload,
+          maxBudgetPct: 95,
+          budgetCeiling: validCeilingPayload,
+        });
+        const c24Pass = verifyReleaseReceipt({ receiptPath: withDoctorAndCeiling });
+        expect(c24Pass.ok, c24Pass.errors.join('\n')).toBe(true);
+
+        // Commit 24 R1 P1-1 & P1-2: forged low maxBudgetPct MUST fail Stage 5 BOTH without AND with preVerifiedArchive!
+        const forgedTightCeilingPath = writeReceipt(path.join(c24Base, 'forged-tight.json'), {
+          ...validLegacyReceipt,
+          maxBudgetPct: 0.0001,
+          budgetCeiling: {
+            ok: true,
+            maxBudgetPct: 0.0001,
+            evaluatedEntryCount: actualCeiling95.evaluatedEntryCount,
+            peakUtilizationPct: 0.00001,
+            violations: [],
+          },
+        });
+        const forgedNoHint = verifyReleaseReceipt({ receiptPath: forgedTightCeilingPath });
+        expect(forgedNoHint.ok).toBe(false);
+        expect(forgedNoHint.errors.join('\n')).toMatch(/maxBudgetPct|ceiling/i);
+
+        const forgedWithHint = verifyReleaseReceipt({
+          receiptPath: forgedTightCeilingPath,
+          preVerifiedArchive: {
+            archiveSha256: archive.archiveSha256,
+            archiveVerify: synthArchiveRead.report,
+          },
+        });
+        expect(forgedWithHint.ok).toBe(false);
+        expect(forgedWithHint.errors.join('\n')).toMatch(/maxBudgetPct|ceiling/i);
+
+        // P1-2: forged peakUtilizationPct / evaluatedEntryCount / invalid peakUtilizationPct MUST fail!
+        const forgedPeakPath = writeReceipt(path.join(c24Base, 'forged-peak.json'), {
+          ...validLegacyReceipt,
+          maxBudgetPct: 95,
+          budgetCeiling: {
+            ...validCeilingPayload,
+            peakUtilizationPct: 94.99, // tampered vs actual ~0.01%
+          },
+        });
+        const forgedPeakRes = verifyReleaseReceipt({ receiptPath: forgedPeakPath });
+        expect(forgedPeakRes.ok).toBe(false);
+        expect(forgedPeakRes.errors.join('\n')).toMatch(/peakUtilizationPct/i);
+
+        const forgedCountPath = writeReceipt(path.join(c24Base, 'forged-count.json'), {
+          ...validLegacyReceipt,
+          maxBudgetPct: 95,
+          budgetCeiling: {
+            ...validCeilingPayload,
+            evaluatedEntryCount: 1, // tampered!
+          },
+        });
+        const forgedCountRes = verifyReleaseReceipt({ receiptPath: forgedCountPath });
+        expect(forgedCountRes.ok).toBe(false);
+        expect(forgedCountRes.errors.join('\n')).toMatch(/evaluatedEntryCount/i);
+
+        const badPeakSchemaPath = writeReceipt(path.join(c24Base, 'bad-peak-schema.json'), {
+          ...validLegacyReceipt,
+          maxBudgetPct: 95,
+          budgetCeiling: {
+            ...validCeilingPayload,
+            peakUtilizationPct: 'bogus',
+          },
+        });
+        const badPeakSchemaRes = verifyReleaseReceipt({ receiptPath: badPeakSchemaPath });
+        expect(badPeakSchemaRes.ok).toBe(false);
+        expect(badPeakSchemaRes.errors.join('\n')).toMatch(/peakUtilizationPct/i);
+
+        // Missing doctor payload when steps['doctor'] passed -> FAIL
+        const missingDoctorObj = writeReceipt(path.join(c24Base, 'missing-doctor.json'), {
+          ...validLegacyReceipt,
+          steps: [doctorStep, ...(validLegacyReceipt['steps'] as readonly unknown[])],
+        });
+        const missingDoctorRes = verifyReleaseReceipt({ receiptPath: missingDoctorObj });
+        expect(missingDoctorRes.ok).toBe(false);
+        expect(missingDoctorRes.errors.join('\n')).toMatch(/doctor/i);
+
+        // Doctor payload present without steps['doctor'] -> FAIL
+        const orphanDoctor = writeReceipt(path.join(c24Base, 'orphan-doctor.json'), {
+          ...validLegacyReceipt,
+          doctor: validDoctorPayload,
+        });
+        expect(verifyReleaseReceipt({ receiptPath: orphanDoctor }).ok).toBe(false);
+
+        // maxBudgetPct without budgetCeiling or mismatched maxBudgetPct -> FAIL
+        const missingCeiling = writeReceipt(path.join(c24Base, 'missing-ceiling.json'), {
+          ...validLegacyReceipt,
+          maxBudgetPct: 95,
+        });
+        expect(verifyReleaseReceipt({ receiptPath: missingCeiling }).ok).toBe(false);
+
+        const mismatchCeiling = writeReceipt(path.join(c24Base, 'mismatch-ceiling.json'), {
+          ...validLegacyReceipt,
+          maxBudgetPct: 95,
+          budgetCeiling: { ...validCeilingPayload, maxBudgetPct: 90 },
+        });
+        expect(verifyReleaseReceipt({ receiptPath: mismatchCeiling }).ok).toBe(false);
+
+        const failedCeiling = writeReceipt(path.join(c24Base, 'failed-ceiling.json'), {
+          ...validLegacyReceipt,
+          maxBudgetPct: 95,
+          budgetCeiling: { ...validCeilingPayload, ok: false, violations: [{ message: 'too big' }] },
+        });
+        expect(verifyReleaseReceipt({ receiptPath: failedCeiling }).ok).toBe(false);
+      } finally {
+        fs.rmSync(c24Base, { recursive: true, force: true });
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

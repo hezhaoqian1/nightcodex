@@ -26,8 +26,10 @@ import {
   type FormatCutMarkdownOptions,
   type ReleaseCutReport,
   type ReleaseCutRunners,
+  type RunReleaseCutOptions,
 } from '../tools/release/cut';
 import { diffReleaseManifests, type ReleaseDiffReport } from '../tools/release/diff';
+import { runReleaseDoctor } from '../tools/release/doctor';
 import {
   auditOriginalityRedline,
   auditReleaseToolsCodeQuality,
@@ -460,6 +462,9 @@ describe('parseCutCliArgs', () => {
   it('returns documented defaults when no flags are provided', () => {
     expect(parseCutCliArgs([], REPO_ROOT)).toEqual({
       mode: 'full',
+      doctor: false,
+      requireCleanGit: false,
+      maxBudgetPct: null,
       outDir: path.join(REPO_ROOT, 'dist'),
       releaseDir: path.join(REPO_ROOT, '.vite', 'release'),
       outFile: null,
@@ -538,6 +543,9 @@ describe('parseCutCliArgs', () => {
       ),
     ).toEqual({
       mode: 'fast',
+      doctor: false,
+      requireCleanGit: false,
+      maxBudgetPct: null,
       outDir: path.resolve(tmpOut),
       releaseDir: path.resolve(tmpRel),
       outFile: null,
@@ -587,6 +595,9 @@ describe('parseCutCliArgs', () => {
       ),
     ).toEqual({
       mode: 'full',
+      doctor: false,
+      requireCleanGit: false,
+      maxBudgetPct: null,
       outDir: path.resolve(tmpOut),
       releaseDir: null,
       outFile: path.resolve(tmpArchive),
@@ -9273,6 +9284,468 @@ describe('Commit 20: --summary-out & formatCutMarkdownReport', () => {
       }
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 24: --doctor, --require-clean-git, and --max-budget-pct CLI/API parsing, fail-fast Stage 0b & Stage 3, receipt/summary/verify-receipt, and legacy compatibility', async () => {
+    // 1. CLI parsing & validation
+    const parsedDefault = parseCutCliArgs([], REPO_ROOT) as unknown as Record<string, unknown>;
+    expect(parsedDefault['doctor']).toBe(false);
+    expect(parsedDefault['requireCleanGit']).toBe(false);
+    expect(parsedDefault['maxBudgetPct']).toBeNull();
+
+    const parsedEnabled = parseCutCliArgs(
+      ['--fast', '--doctor', '--require-clean-git', '--max-budget-pct', '95'],
+      REPO_ROOT,
+    ) as unknown as Record<string, unknown>;
+    expect(parsedEnabled['doctor']).toBe(true);
+    expect(parsedEnabled['requireCleanGit']).toBe(true);
+    expect(parsedEnabled['maxBudgetPct']).toBe(95);
+
+    const parsedEq = parseCutCliArgs(['--max-budget-pct=87.5'], REPO_ROOT) as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(parsedEq['maxBudgetPct']).toBe(87.5);
+
+    for (const [args, pattern] of [
+      [['--require-clean-git'], /--require-clean-git requires --doctor/i],
+      [['--doctor', '--doctor'], /Duplicate --doctor/i],
+      [['--doctor', '--require-clean-git', '--require-clean-git'], /Duplicate --require-clean-git/i],
+      [['--max-budget-pct', '90', '--max-budget-pct=95'], /Duplicate --max-budget-pct/i],
+      [['--max-budget-pct', '0'], /Invalid --max-budget-pct/i],
+      [['--max-budget-pct', '101'], /Invalid --max-budget-pct/i],
+      [['--max-budget-pct', 'NaN'], /Invalid --max-budget-pct/i],
+      [['--max-budget-pct'], /Option --max-budget-pct requires/i],
+    ] as const) {
+      expect(() => parseCutCliArgs(args, REPO_ROOT), args.join(' ')).toThrow(pattern);
+    }
+
+    // API rejects --require-clean-git without --doctor and non-boolean/invalid maxBudgetPct
+    await expect(
+      runReleaseCut({ requireCleanGit: true } as unknown as RunReleaseCutOptions, REPO_ROOT),
+    ).rejects.toThrow(/--require-clean-git requires --doctor/i);
+    await expect(
+      runReleaseCut({ doctor: 'yes' } as unknown as RunReleaseCutOptions, REPO_ROOT),
+    ).rejects.toThrow(/Invalid doctor/i);
+    await expect(
+      runReleaseCut({ maxBudgetPct: 0 } as unknown as RunReleaseCutOptions, REPO_ROOT),
+    ).rejects.toThrow(/Invalid --max-budget-pct/i);
+
+    // 2. Stage 0b doctor FAIL halts BEFORE preflight (<100ms), skips Stages 1–5, and persists report + summary (ok: false)
+    const tmp = makeTempDir('nc-cut-c24-');
+    try {
+      const distDir = path.join(tmp, 'dist');
+      const releaseDir = path.join(tmp, 'release');
+      const reportOut = path.join(releaseDir, 'doctor-fail-receipt.json');
+      const summaryOut = path.join(releaseDir, 'doctor-fail-summary.md');
+      let preflightCalled = false;
+      const docFailReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir,
+          reportOut,
+          summaryOut,
+          doctor: true,
+          requireCleanGit: true,
+          runners: {
+            runDoctor: async () => ({
+              ok: false,
+              repoRoot: tmp,
+              nodeVersion: process.versions.node,
+              platform: process.platform,
+              requireCleanGit: true,
+              checkSmoke: false,
+              smokePort: null,
+              chromePath: null,
+              wallDurationMs: 12.3,
+              passedCount: 4,
+              warnedCount: 0,
+              failedCount: 1,
+              skippedCount: 1,
+              checks: [
+                {
+                  id: 'git-worktree',
+                  label: 'Git worktree cleanliness',
+                  status: 'failed',
+                  ok: false,
+                  durationMs: 5,
+                  summary: 'FAIL (2 dirty entries)',
+                  details: [`Dirty file in ${tmp}`],
+                  remediation: ['Commit or stash changes.'],
+                },
+              ],
+              failureReasons: ['[git-worktree] FAIL (2 dirty entries)'],
+              warnings: [],
+            }),
+            runPreflight: async () => {
+              preflightCalled = true;
+              throw new Error('preflight should not run when doctor fails');
+            },
+          },
+        } as unknown as RunReleaseCutOptions,
+        tmp,
+      );
+      expect(preflightCalled).toBe(false);
+      expect(docFailReport.ok).toBe(false);
+      expect(docFailReport.steps[0]?.id).toBe('doctor');
+      expect(docFailReport.steps[0]?.status).toBe('failed');
+      expect(docFailReport.steps.find((s) => s.id === 'preflight')?.status).toBe('skipped');
+      expect(fs.existsSync(reportOut)).toBe(true);
+      expect(fs.existsSync(summaryOut)).toBe(true);
+      const summaryText = fs.readFileSync(summaryOut, 'utf8');
+      expect(summaryText).toContain('## Environment Doctor');
+      expect(summaryText).not.toContain(tmp); // zero host-path leakage!
+
+      // 3. Stage 0b provenance mismatch (doctor claims ok:true with wrong requireCleanGit) -> FAIL
+      const docMismatchReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir,
+          doctor: true,
+          requireCleanGit: true,
+          runners: {
+            runDoctor: async () => ({
+              ok: true,
+              repoRoot: tmp,
+              nodeVersion: process.versions.node,
+              platform: process.platform,
+              requireCleanGit: false, // tampered!
+              checkSmoke: false,
+              smokePort: null,
+              chromePath: null,
+              wallDurationMs: 10,
+              passedCount: 5,
+              warnedCount: 0,
+              failedCount: 0,
+              skippedCount: 1,
+              checks: [],
+              failureReasons: [],
+              warnings: [],
+            }),
+            runPreflight: async () => {
+              throw new Error('preflight must not run on doctor provenance mismatch');
+            },
+          },
+        } as unknown as RunReleaseCutOptions,
+        tmp,
+      );
+      expect(docMismatchReport.ok).toBe(false);
+      expect(docMismatchReport.failureReasons.join('\n')).toMatch(/requireCleanGit/i);
+
+      // 4. Real Stage 3 single-pass --max-budget-pct FAIL (without --diff-base!) halts before smoke, and PASS with --doctor + --verify-receipt + --summary-out!
+      const { runReleaseBuild } = await import('../tools/release/build');
+      const liveReleaseDir = path.join(tmp, 'live-release');
+      const liveDist = path.join(tmp, 'live-dist');
+      const buildRes = await runReleaseBuild(
+        {
+          outDir: liveDist,
+          verifyReproducible: false,
+          json: false,
+          help: false,
+        },
+        REPO_ROOT,
+      );
+      expect(buildRes.ok).toBe(true);
+      const builtAggSha = buildRes.pass1.manifest.aggregateSha256;
+      const makeStubPreflight = (): ReleasePreflightReport => ({
+        ok: true,
+        mode: 'fast',
+        repoRoot: REPO_ROOT,
+        outDir: liveDist,
+        wallDurationMs: 10,
+        steps: [
+          { id: 'build:release', label: 'build', ok: true, durationMs: 10, summary: 'PASS', errors: [] },
+        ],
+        buildSummary: {
+          ok: true,
+          reproducible: true,
+          budgetsOk: true,
+          aggregateSha256: builtAggSha,
+          manifestSha256: buildRes.pass1.manifestSha256,
+        },
+        failureReasons: [],
+      });
+
+      // Legacy run without --doctor / --max-budget-pct omits those keys cleanly
+      const legacyRep = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'legacy.tar.gz'),
+          runners: { runPreflight: async () => makeStubPreflight() },
+        },
+        REPO_ROOT,
+      );
+      expect(legacyRep.ok, legacyRep.failureReasons.join('\n')).toBe(true);
+      expect('doctor' in legacyRep).toBe(false);
+      expect('maxBudgetPct' in legacyRep).toBe(false);
+      expect('budgetCeiling' in legacyRep).toBe(false);
+      expect(legacyRep.steps.some((s) => s.id === 'doctor')).toBe(false);
+
+      // Tight --max-budget-pct (50%) fails at Stage 3 BEFORE smoke (current JS gzip9 is ~91.6%)
+      let smokeCalled = false;
+      const ceilingFailRep = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'tight.tar.gz'),
+          summaryOut: path.join(liveReleaseDir, 'tight-summary.md'),
+          maxBudgetPct: 50,
+          smoke: true,
+          runners: {
+            runPreflight: async () => makeStubPreflight(),
+            runSmoke: async () => {
+              smokeCalled = true;
+              throw new Error('smoke must not run after Stage 3 budget ceiling failure');
+            },
+          },
+        } as unknown as RunReleaseCutOptions,
+        REPO_ROOT,
+      );
+      expect(smokeCalled).toBe(false);
+      expect(ceilingFailRep.ok).toBe(false);
+      expect(ceilingFailRep.steps.find((s) => s.id === 'verify-archive')?.status).toBe('failed');
+      expect(ceilingFailRep.steps.find((s) => s.id === 'smoke')?.status).toBe('skipped');
+      expect(fs.readFileSync(path.join(liveReleaseDir, 'tight-summary.md'), 'utf8')).toContain(
+        '## Budget Utilization Ceiling',
+      );
+
+      // Passing --doctor + --max-budget-pct 99 + --report-out + --verify-receipt + --summary-out end-to-end
+      const passReceiptPath = path.join(liveReleaseDir, 'pass-c24-receipt.json');
+      const passSummaryPath = path.join(liveReleaseDir, 'pass-c24-summary.md');
+      const passRep = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'pass-c24.tar.gz'),
+          reportOut: passReceiptPath,
+          summaryOut: passSummaryPath,
+          verifyReceipt: true,
+          doctor: true,
+          maxBudgetPct: 99,
+          runners: {
+            runDoctor: (docOpts: Parameters<typeof runReleaseDoctor>[0]) =>
+              runReleaseDoctor({
+                ...docOpts,
+                env: { ...process.env, NIGHTCODEX_PREFLIGHT_INNER: undefined },
+              }),
+            runPreflight: async () => makeStubPreflight(),
+          },
+        } as unknown as RunReleaseCutOptions,
+        REPO_ROOT,
+      );
+      expect(passRep.ok, passRep.failureReasons.join('\n')).toBe(true);
+      expect(passRep.steps[0]?.id).toBe('doctor');
+      expect(passRep.steps[0]?.status).toBe('passed');
+      expect((passRep as unknown as Record<string, unknown>)['maxBudgetPct']).toBe(99);
+      expect(passRep.receiptVerification?.ok).toBe(true);
+      const passHuman = formatCutHumanReport(passRep);
+      expect(passHuman).toContain('Doctor');
+      expect(passHuman).toContain('Ceiling');
+      const passMd = fs.readFileSync(passSummaryPath, 'utf8');
+      expect(passMd).toContain('## Environment Doctor');
+      expect(passMd).toContain('## Budget Utilization Ceiling');
+      expect(passMd).not.toContain(REPO_ROOT);
+
+      // Value-taking CLI check: --max-budget-pct --json must NOT trigger JSON output
+      const cliBadPct = spawnSync(
+        process.execPath,
+        ['--import', './tools/balance/ts-loader.mjs', 'tools/release/cut.ts', '--max-budget-pct', '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true },
+      );
+      expect(cliBadPct.status).toBe(1);
+      expect(cliBadPct.stdout.trim()).toBe('');
+      expect(cliBadPct.stderr).toMatch(/Invalid --max-budget-pct/i);
+
+      // Commit 24 R1 P1-4, P2-1 & P2-2:
+      // (a) --doctor --smoke wires checkSmoke:true & smokePort AND redacts custom doctor.chromePath in Markdown!
+      const chromeFailSummary = path.join(liveReleaseDir, 'chrome-fail-summary.md');
+      let seenDoctorCheckSmoke = false;
+      let seenDoctorSmokePort: number | undefined;
+      const chromeFailRep = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'chrome-fail.tar.gz'),
+          summaryOut: chromeFailSummary,
+          doctor: true,
+          smoke: true,
+          smokePort: 16899,
+          runners: {
+            runDoctor: async (opts) => {
+              seenDoctorCheckSmoke = opts?.checkSmoke === true;
+              seenDoctorSmokePort = opts?.smokePort;
+              return {
+                ok: false,
+                repoRoot: REPO_ROOT,
+                nodeVersion: process.versions.node,
+                platform: process.platform,
+                requireCleanGit: false,
+                checkSmoke: true,
+                smokePort: 16899,
+                chromePath: '/ci-tools/secret-chrome/bin/chrome',
+                wallDurationMs: 11.2,
+                passedCount: 4,
+                warnedCount: 0,
+                failedCount: 1,
+                skippedCount: 0,
+                checks: [
+                  {
+                    id: 'smoke-readiness',
+                    label: 'Preview smoke readiness',
+                    status: 'failed',
+                    ok: false,
+                    durationMs: 4,
+                    summary: 'FAIL (Chrome missing)',
+                    details: ['Missing Chrome at "/ci-tools/secret-chrome/bin/chrome"'],
+                    remediation: ['Fix /ci-tools/secret-chrome/bin/chrome'],
+                  },
+                ],
+                failureReasons: ['[smoke-readiness] FAIL: Missing /ci-tools/secret-chrome/bin/chrome'],
+                warnings: [],
+              };
+            },
+            runPreflight: async () => {
+              throw new Error('preflight must not run on doctor chrome failure');
+            },
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(chromeFailRep.ok).toBe(false);
+      expect(seenDoctorCheckSmoke).toBe(true);
+      expect(seenDoctorSmokePort).toBe(16899);
+      const chromeFailMd = fs.readFileSync(chromeFailSummary, 'utf8');
+      expect(chromeFailMd).not.toContain('secret-chrome');
+      expect(chromeFailMd).not.toContain('/ci-tools/');
+
+      // (b) Single-read snapshot on doctor.repoRoot (flipping getter) + hostile budgetCeiling.maxBudgetPct string must NOT leak!
+      let docRootReads = 0;
+      const flippingDoctor = { ...passRep.doctor! };
+      Object.defineProperty(flippingDoctor, 'repoRoot', {
+        enumerable: true,
+        get() {
+          docRootReads += 1;
+          if (docRootReads > 1) {
+            throw new TypeError('double-read-doctor-repoRoot-boom');
+          }
+          return REPO_ROOT;
+        },
+      });
+      const hostileCeilingCut = {
+        ...passRep,
+        doctor: flippingDoctor,
+        budgetCeiling: {
+          ok: false,
+          maxBudgetPct: 'C:\\secret\\host\\pct-leak' as unknown as number,
+          evaluatedEntryCount: 10,
+          peakUtilizationPct: Number.NaN,
+          violations: [],
+        },
+      };
+      const hostileMd = formatCutMarkdownReport(hostileCeilingCut as unknown as ReleaseCutReport);
+      expect(docRootReads).toBe(1);
+      expect(hostileMd).not.toContain('pct-leak');
+      expect(hostileMd).toContain('ceiling=n/a');
+      const hostileHuman = formatCutHumanReport(hostileCeilingCut as unknown as ReleaseCutReport);
+      expect(hostileHuman).not.toContain('pct-leak');
+      expect(hostileHuman).toContain('<= n/a');
+
+      // (c) P2-1: Invalid doctorReport returned by runner STILL persists --summary-out cleanly!
+      const badDocSummary = path.join(liveReleaseDir, 'bad-doc-summary.md');
+      const badDocRep = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'bad-doc.tar.gz'),
+          summaryOut: badDocSummary,
+          doctor: true,
+          runners: {
+            runDoctor: async () =>
+              ({ ok: true, broken: true }) as unknown as Awaited<ReturnType<typeof runReleaseDoctor>>,
+            runPreflight: async () => {
+              throw new Error('preflight must not run');
+            },
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(badDocRep.ok).toBe(false);
+      expect(badDocRep.summaryOutPath).toBe(badDocSummary);
+      expect(fs.existsSync(badDocSummary)).toBe(true);
+
+      // (d) P2-2: --doctor + --max-budget-pct + --bundle-out + verifyReleaseBundle passes end-to-end,
+      // and Stage 3 ceiling failure halts BEFORE Stage 4 diff, and AbortSignal aborts Stage 0b cleanly!
+      const c24BundleDir = path.join(liveReleaseDir, 'c24-handoff');
+      const bundleCutRep = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'c24-bundle.tar.gz'),
+          bundleOut: c24BundleDir,
+          doctor: true,
+          maxBudgetPct: 99,
+          runners: {
+            runDoctor: (docOpts: Parameters<typeof runReleaseDoctor>[0]) =>
+              runReleaseDoctor({
+                ...docOpts,
+                env: { ...process.env, NIGHTCODEX_PREFLIGHT_INNER: undefined },
+              }),
+            runPreflight: async () => makeStubPreflight(),
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(bundleCutRep.ok, bundleCutRep.failureReasons.join('\n')).toBe(true);
+      const bundleVerifyRes = verifyReleaseBundle({ bundleDir: c24BundleDir });
+      expect(bundleVerifyRes.ok, bundleVerifyRes.errors.join('\n')).toBe(true);
+
+      let diffCalledAfterCeilingFail = false;
+      const ceilingBeforeDiffRep = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: liveDist,
+          outFile: path.join(liveReleaseDir, 'ceiling-before-diff.tar.gz'),
+          diffBase: c24BundleDir,
+          maxBudgetPct: 50,
+          runners: {
+            runPreflight: async () => makeStubPreflight(),
+            runDiff: () => {
+              diffCalledAfterCeilingFail = true;
+              throw new Error('diff must not run after Stage 3 ceiling failure');
+            },
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(diffCalledAfterCeilingFail).toBe(false);
+      expect(ceilingBeforeDiffRep.steps.find((s) => s.id === 'diff')?.status).toBe('skipped');
+
+      const acStage0b = new AbortController();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: liveDist,
+            outFile: path.join(liveReleaseDir, 'abort-doc.tar.gz'),
+            doctor: true,
+            runners: {
+              runDoctor: async () => {
+                acStage0b.abort();
+                throw new Error('doctor aborted');
+              },
+              runPreflight: async () => makeStubPreflight(),
+            },
+          },
+          REPO_ROOT,
+          acStage0b.signal,
+        ),
+      ).rejects.toThrow(/aborted/i);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

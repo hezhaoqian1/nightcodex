@@ -8,17 +8,21 @@ import {
   assertOptionalAbortSignal,
   assertSafeOutDir,
   createMarkdownHostPathRedactor,
+  evaluateBudgetUtilizationCeiling,
   findForbiddenSymlinkAncestor,
   formatFiniteFixedNoNegZero,
   formatUnknownError as formatSafeUnknownError,
   formatUntrustedValue,
   isPlainObject,
   isSafeArray,
+  parseMaxBudgetPct,
   readRegularFileSafeBounded,
   safeReadDenseArray,
   safeReadProp,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
+  type BuildManifest,
+  type BudgetUtilizationCeilingEvaluation,
 } from './build';
 import {
   bundleReleaseArtifacts,
@@ -31,7 +35,13 @@ import {
   type ReleaseDiffReport,
 } from './diff';
 import {
+  formatDoctorMarkdownReport,
+  runReleaseDoctor,
+  type ReleaseDoctorReport,
+} from './doctor';
+import {
   packReleaseArchive,
+  verifyAndReadReleaseArchive,
   verifyReleaseArchive,
   type ReleasePackReport,
   type ReleaseVerifyReport,
@@ -74,11 +84,14 @@ const PROTECTED_SCREENSHOT_REPO_ENTRIES: ReadonlySet<string> = new Set([
   'tsconfig.json',
 ]);
 
-export type CutStageId = 'preflight' | 'pack' | 'verify-archive' | 'diff' | 'smoke';
+export type CutStageId = 'doctor' | 'preflight' | 'pack' | 'verify-archive' | 'diff' | 'smoke';
 export type CutStepStatus = 'passed' | 'failed' | 'skipped';
 
 export interface CutCliOptions {
   readonly mode: PreflightMode;
+  readonly doctor: boolean;
+  readonly requireCleanGit: boolean;
+  readonly maxBudgetPct: number | null;
   readonly outDir: string;
   readonly releaseDir: string | null;
   readonly outFile: string | null;
@@ -104,6 +117,7 @@ export interface CutCliOptions {
 }
 
 export interface ReleaseCutRunners {
+  readonly runDoctor?: typeof runReleaseDoctor;
   readonly runPreflight?: typeof runReleasePreflight;
   readonly packArchive?: typeof packReleaseArchive;
   readonly verifyArchive?: typeof verifyReleaseArchive;
@@ -115,6 +129,9 @@ export interface ReleaseCutRunners {
 
 export interface RunReleaseCutOptions {
   readonly mode?: PreflightMode;
+  readonly doctor?: boolean;
+  readonly requireCleanGit?: boolean;
+  readonly maxBudgetPct?: number | null;
   readonly outDir?: string;
   readonly releaseDir?: string | null;
   readonly outFile?: string | null;
@@ -193,6 +210,9 @@ export interface ReleaseCutReport {
   readonly packageVersion: string | null;
   readonly wallDurationMs: number;
   readonly steps: readonly CutStepRecord[];
+  readonly doctor?: ReleaseDoctorReport | null;
+  readonly maxBudgetPct?: number | null;
+  readonly budgetCeiling?: BudgetUtilizationCeilingEvaluation | null;
   readonly preflight: ReleasePreflightReport | null;
   readonly pack: ReleasePackReport | null;
   readonly verifyArchive: ReleaseVerifyReport | null;
@@ -1037,6 +1057,12 @@ export function parseCutCliArgs(
   let mode: PreflightMode = 'full';
   let sawFast = false;
   let sawFull = false;
+  let doctor = false;
+  let sawDoctor = false;
+  let requireCleanGit = false;
+  let sawRequireCleanGit = false;
+  let maxBudgetPct: number | null = null;
+  let sawMaxBudgetPct = false;
 
   let outDir = path.join(resolvedRepoRoot, 'dist');
   let sawOutDir = false;
@@ -1132,6 +1158,40 @@ export function parseCutCliArgs(
     } else if (arg === '--full') {
       sawFull = true;
       mode = 'full';
+    } else if (arg === '--doctor') {
+      if (sawDoctor) {
+        throw new Error('Duplicate --doctor option.');
+      }
+      doctor = true;
+      sawDoctor = true;
+    } else if (arg === '--require-clean-git') {
+      if (sawRequireCleanGit) {
+        throw new Error('Duplicate --require-clean-git option.');
+      }
+      requireCleanGit = true;
+      sawRequireCleanGit = true;
+    } else if (arg === '--max-budget-pct') {
+      if (sawMaxBudgetPct) {
+        throw new Error('Duplicate --max-budget-pct option.');
+      }
+      const { value, nextIdx } = consumeRawArg(
+        '--max-budget-pct',
+        i,
+        'a finite number in (0, 100]',
+      );
+      maxBudgetPct = parseMaxBudgetPct(value, '--max-budget-pct', true);
+      sawMaxBudgetPct = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--max-budget-pct=')) {
+      if (sawMaxBudgetPct) {
+        throw new Error('Duplicate --max-budget-pct option.');
+      }
+      maxBudgetPct = parseMaxBudgetPct(
+        arg.slice('--max-budget-pct='.length),
+        '--max-budget-pct',
+        true,
+      );
+      sawMaxBudgetPct = true;
     } else if (arg === '--fail-on-budget') {
       failOnBudget = true;
     } else if (arg === '--smoke') {
@@ -1502,6 +1562,9 @@ export function parseCutCliArgs(
   if (sawFast && sawFull) {
     throw new Error('Options --fast and --full are mutually exclusive.');
   }
+  if (requireCleanGit && !doctor) {
+    throw new Error('Option --require-clean-git requires --doctor.');
+  }
   if (releaseDir !== null && outFile !== null) {
     throw new Error('Options --release-dir and --out are mutually exclusive.');
   }
@@ -1547,6 +1610,9 @@ export function parseCutCliArgs(
 
   return {
     mode,
+    doctor,
+    requireCleanGit,
+    maxBudgetPct,
     outDir,
     releaseDir: outFile === null ? (releaseDir ?? path.join(resolvedRepoRoot, '.vite', 'release')) : null,
     outFile,
@@ -1659,6 +1725,7 @@ export async function runReleaseCut(
       );
     }
     const r = rawRunnersOpt as ReleaseCutRunners;
+    const runDoctor = r.runDoctor;
     const runPreflight = r.runPreflight;
     const packArchive = r.packArchive;
     const verifyArchive = r.verifyArchive;
@@ -1667,6 +1734,7 @@ export async function runReleaseCut(
     const verifyReceiptRunner = r.verifyReceipt;
     const bundleArtifacts = r.bundleArtifacts;
     runners = {
+      ...(runDoctor !== undefined ? { runDoctor } : {}),
       ...(runPreflight !== undefined ? { runPreflight } : {}),
       ...(packArchive !== undefined ? { packArchive } : {}),
       ...(verifyArchive !== undefined ? { verifyArchive } : {}),
@@ -1682,6 +1750,34 @@ export async function runReleaseCut(
   if (mode !== 'fast' && mode !== 'full') {
     throw new Error(`Invalid cut mode "${formatUntrustedValue(mode)}" (expected "fast" or "full").`);
   }
+
+  const rawDoctorInput: unknown = options.doctor;
+  const rawDoctor: unknown = rawDoctorInput !== undefined ? rawDoctorInput : false;
+  if (typeof rawDoctor !== 'boolean') {
+    throw new Error(
+      `Invalid doctor "${formatUntrustedValue(rawDoctor)}" (expected boolean).`,
+    );
+  }
+  const doctor = rawDoctor;
+
+  const rawRequireCleanGitInput: unknown = options.requireCleanGit;
+  const rawRequireCleanGit: unknown =
+    rawRequireCleanGitInput !== undefined ? rawRequireCleanGitInput : false;
+  if (typeof rawRequireCleanGit !== 'boolean') {
+    throw new Error(
+      `Invalid requireCleanGit "${formatUntrustedValue(rawRequireCleanGit)}" (expected boolean).`,
+    );
+  }
+  const requireCleanGit = rawRequireCleanGit;
+  if (requireCleanGit && !doctor) {
+    throw new Error('Option --require-clean-git requires --doctor.');
+  }
+
+  const rawMaxBudgetPctInput: unknown = options.maxBudgetPct;
+  const maxBudgetPct =
+    rawMaxBudgetPctInput !== undefined && rawMaxBudgetPctInput !== null
+      ? parseMaxBudgetPct(rawMaxBudgetPctInput, '--max-budget-pct', false)
+      : null;
 
   const rawTestWorkersInput: unknown = options.testWorkers;
   const testWorkers = rawTestWorkersInput !== undefined ? rawTestWorkersInput : 2;
@@ -2413,6 +2509,8 @@ export async function runReleaseCut(
   }
 
   const steps: CutStepRecord[] = [];
+  let doctorReport: ReleaseDoctorReport | null = null;
+  let budgetCeilingEval: BudgetUtilizationCeilingEvaluation | null = null;
   let preflightReport: ReleasePreflightReport | null = null;
   let packReport: ReleasePackReport | null = null;
   let verifyReport: ReleaseVerifyReport | null = null;
@@ -2475,6 +2573,10 @@ export async function runReleaseCut(
         (verifiedVerify !== null ? nonEmptyString(verifiedVerify.packageVersion) : null),
       wallDurationMs: roundMs(performance.now() - wallStart),
       steps,
+      ...(doctor ? { doctor: doctorReport } : {}),
+      ...(maxBudgetPct !== null
+        ? { maxBudgetPct, budgetCeiling: budgetCeilingEval }
+        : {}),
       preflight: preflightReport,
       pack: packReport,
       verifyArchive: verifyReport,
@@ -3730,8 +3832,205 @@ export async function runReleaseCut(
     }
   };
 
+  // Stage 0b: Optional pre-cut read-only environment & smoke readiness doctor (<100ms fail-fast)
+  if (doctor) {
+    const doctorLabel = `Pre-cut environment doctor (cleanGit=${String(requireCleanGit)}, checkSmoke=${String(smoke)})`;
+    const doctorStart = performance.now();
+    try {
+      const runDoctorFn = runners.runDoctor ?? runReleaseDoctor;
+      const rawDocReport: unknown = await runDoctorFn({
+        repoRoot: resolvedRepoRoot,
+        requireCleanGit,
+        checkSmoke: smoke,
+        smokePort,
+        signal: validatedSignal,
+      });
+      const doctorDurationMs = roundMs(performance.now() - doctorStart);
+      const doctorConsistencyErrors: string[] = [];
+      let structurallyValidDoc = false;
+      let docOkFlag = false;
+      let docPassedStr = '0';
+      let docWarnedStr = '0';
+      let docSkippedStr = '0';
+      let docReasons: string[] = [];
+
+      if (!isPlainObject(rawDocReport)) {
+        doctorConsistencyErrors.push('Release doctor returned a non-object report.');
+      } else {
+        try {
+          const dOk = safeReadProp(rawDocReport, 'ok', 'doctor.ok');
+          const dRepoRoot = safeReadProp(rawDocReport, 'repoRoot', 'doctor.repoRoot');
+          const dNodeVersion = safeReadProp(rawDocReport, 'nodeVersion', 'doctor.nodeVersion');
+          const dPlatform = safeReadProp(rawDocReport, 'platform', 'doctor.platform');
+          const dReqClean = safeReadProp(rawDocReport, 'requireCleanGit', 'doctor.requireCleanGit');
+          const dCheckSmoke = safeReadProp(rawDocReport, 'checkSmoke', 'doctor.checkSmoke');
+          const dSmokePort = safeReadProp(rawDocReport, 'smokePort', 'doctor.smokePort');
+          const dChromePath = safeReadProp(rawDocReport, 'chromePath', 'doctor.chromePath');
+          const dWallMs = safeReadProp(rawDocReport, 'wallDurationMs', 'doctor.wallDurationMs');
+          const dPassed = safeReadProp(rawDocReport, 'passedCount', 'doctor.passedCount');
+          const dWarned = safeReadProp(rawDocReport, 'warnedCount', 'doctor.warnedCount');
+          const dFailed = safeReadProp(rawDocReport, 'failedCount', 'doctor.failedCount');
+          const dSkipped = safeReadProp(rawDocReport, 'skippedCount', 'doctor.skippedCount');
+          const dChecks = safeReadProp(rawDocReport, 'checks', 'doctor.checks');
+          const dFailures = safeReadProp(rawDocReport, 'failureReasons', 'doctor.failureReasons');
+          const dWarnings = safeReadProp(rawDocReport, 'warnings', 'doctor.warnings');
+
+          const validBasic =
+            typeof dOk === 'boolean' &&
+            typeof dRepoRoot === 'string' &&
+            typeof dNodeVersion === 'string' &&
+            typeof dPlatform === 'string' &&
+            typeof dReqClean === 'boolean' &&
+            typeof dCheckSmoke === 'boolean' &&
+            (dSmokePort === null || typeof dSmokePort === 'number') &&
+            (dChromePath === null || typeof dChromePath === 'string') &&
+            typeof dWallMs === 'number' &&
+            Number.isFinite(dWallMs) &&
+            typeof dPassed === 'number' &&
+            Number.isSafeInteger(dPassed) &&
+            typeof dWarned === 'number' &&
+            Number.isSafeInteger(dWarned) &&
+            typeof dFailed === 'number' &&
+            Number.isSafeInteger(dFailed) &&
+            typeof dSkipped === 'number' &&
+            Number.isSafeInteger(dSkipped);
+
+          if (!validBasic) {
+            doctorConsistencyErrors.push('Release doctor returned an invalid report object.');
+          } else {
+            const checkEntries = safeReadDenseArray(dChecks, 'doctor.checks');
+            const failureEntries = safeReadDenseArray(dFailures, 'doctor.failureReasons');
+            safeReadDenseArray(dWarnings, 'doctor.warnings');
+            let checksValid = true;
+            for (let ci = 0; ci < checkEntries.length; ci += 1) {
+              const cItem = checkEntries[ci];
+              if (
+                !isPlainObject(cItem) ||
+                typeof safeReadProp(cItem, 'ok', `doctor.checks[${ci}].ok`) !== 'boolean'
+              ) {
+                checksValid = false;
+                break;
+              }
+              safeReadDenseArray(
+                safeReadProp(cItem, 'details', `doctor.checks[${ci}].details`),
+                `doctor.checks[${ci}].details`,
+              );
+              safeReadDenseArray(
+                safeReadProp(cItem, 'remediation', `doctor.checks[${ci}].remediation`),
+                `doctor.checks[${ci}].remediation`,
+              );
+            }
+            if (!checksValid) {
+              doctorConsistencyErrors.push('Release doctor returned malformed checks[] entries.');
+            } else {
+              structurallyValidDoc = true;
+              docOkFlag = dOk;
+              docPassedStr = formatUntrustedValue(dPassed);
+              docWarnedStr = formatUntrustedValue(dWarned);
+              docSkippedStr = formatUntrustedValue(dSkipped);
+              docReasons = failureEntries.map((r) =>
+                typeof r === 'string' ? r : formatUntrustedValue(r),
+              );
+
+              if (dOk) {
+                if (dFailed !== 0) {
+                  doctorConsistencyErrors.push(
+                    `Release doctor reported ok=true with failedCount=${formatUntrustedValue(dFailed)}.`,
+                  );
+                }
+                if (docReasons.length > 0) {
+                  doctorConsistencyErrors.push(
+                    'Release doctor reported ok=true with non-empty failureReasons.',
+                  );
+                }
+                if (dReqClean !== requireCleanGit) {
+                  doctorConsistencyErrors.push(
+                    `Release doctor requireCleanGit mismatch: expected ${String(requireCleanGit)}, got ${formatUntrustedValue(dReqClean)}.`,
+                  );
+                }
+                if (dCheckSmoke !== smoke) {
+                  doctorConsistencyErrors.push(
+                    `Release doctor checkSmoke mismatch: expected ${String(smoke)}, got ${formatUntrustedValue(dCheckSmoke)}.`,
+                  );
+                }
+                const expectedDoctorSmokePort = smoke ? smokePort : null;
+                if (dSmokePort !== expectedDoctorSmokePort) {
+                  doctorConsistencyErrors.push(
+                    `Release doctor smokePort mismatch: expected ${String(expectedDoctorSmokePort)}, got ${formatUntrustedValue(dSmokePort)}.`,
+                  );
+                }
+                if (!pathsEqual(dRepoRoot, resolvedRepoRoot)) {
+                  doctorConsistencyErrors.push(
+                    `Release doctor repoRoot mismatch: expected "${resolvedRepoRoot}", got "${formatUntrustedValue(dRepoRoot)}".`,
+                  );
+                }
+              }
+            }
+          }
+        } catch (inspectErr: unknown) {
+          doctorConsistencyErrors.push(
+            `Release doctor returned a hostile/unreadable report: ${formatUnknownError(inspectErr)}`,
+          );
+        }
+      }
+
+      // Only persist doctorReport if structurally valid so Stage 8 --summary-out never crashes on malformed stub output.
+      doctorReport = structurallyValidDoc ? (rawDocReport as unknown as ReleaseDoctorReport) : null;
+
+      if (structurallyValidDoc && docOkFlag && doctorConsistencyErrors.length === 0) {
+        steps.push({
+          id: 'doctor',
+          label: doctorLabel,
+          status: 'passed',
+          ok: true,
+          durationMs: doctorDurationMs,
+          summary: `PASS (passed=${docPassedStr}, warned=${docWarnedStr}, skipped=${docSkippedStr})`,
+          errors: [],
+        });
+      } else {
+        const errs = [
+          ...doctorConsistencyErrors,
+          ...(docReasons.length > 0
+            ? docReasons
+            : doctorConsistencyErrors.length === 0
+              ? ['Release doctor reported ok=false.']
+              : []),
+        ];
+        steps.push({
+          id: 'doctor',
+          label: doctorLabel,
+          status: 'failed',
+          ok: false,
+          durationMs: doctorDurationMs,
+          summary: `FAIL (${errs.length} failure(s))`,
+          errors: errs,
+        });
+        haltedByStage = 'doctor';
+      }
+    } catch (err: unknown) {
+      if (validatedSignal?.aborted) {
+        throw err;
+      }
+      const msg = formatUnknownError(err);
+      steps.push({
+        id: 'doctor',
+        label: doctorLabel,
+        status: 'failed',
+        ok: false,
+        durationMs: roundMs(performance.now() - doctorStart),
+        summary: 'FAIL',
+        errors: [msg],
+      });
+      haltedByStage = 'doctor';
+    }
+    checkAborted();
+  }
+
   // Stage 1: Release preflight (typecheck, data validation, strict parity, reproducible build, 4 audits, tests)
   const preflightLabel = `Release preflight (mode=${mode}, workers=${testWorkers})`;
+  if (haltedByStage !== null) {
+    pushSkipped('preflight', preflightLabel, `fail-fast after ${haltedByStage} failure`);
+  } else {
   const preflightStart = performance.now();
   try {
     const runPreflightFn = runners.runPreflight ?? runReleasePreflight;
@@ -3833,6 +4132,7 @@ export async function runReleaseCut(
       errors: [msg],
     });
     haltedByStage = 'preflight';
+  }
   }
   checkAborted();
 
@@ -4047,18 +4347,27 @@ export async function runReleaseCut(
   }
   checkAborted();
 
-  // Stage 3: Independent on-disk archive + checksum verification
+  // Stage 3: Independent on-disk archive + checksum verification (+ optional single-pass --max-budget-pct ceiling)
   const verifyLabel = 'Offline archive & SHA-256 verification';
   if (haltedByStage !== null || packReport === null) {
     pushSkipped('verify-archive', verifyLabel, `fail-fast after ${haltedByStage ?? 'pack'} failure`);
   } else {
     const verifyStart = performance.now();
     try {
-      const verifyArchiveFn = runners.verifyArchive ?? verifyReleaseArchive;
-      verifyReport = verifyArchiveFn({
-        archivePath: packReport.archivePath,
-        sha256FilePath: packReport.sha256FilePath,
-      });
+      let verifiedManifestObj: BuildManifest | null = null;
+      if (runners.verifyArchive !== undefined) {
+        verifyReport = runners.verifyArchive({
+          archivePath: packReport.archivePath,
+          sha256FilePath: packReport.sha256FilePath,
+        });
+      } else {
+        const archiveRes = verifyAndReadReleaseArchive({
+          archivePath: packReport.archivePath,
+          sha256FilePath: packReport.sha256FilePath,
+        });
+        verifyReport = archiveRes.report;
+        verifiedManifestObj = archiveRes.verifiedManifest?.manifest ?? null;
+      }
       const verifyDurationMs = roundMs(performance.now() - verifyStart);
       const consistencyErrors: string[] = [...verifyReport.errors];
       if (verifyReport.ok) {
@@ -4086,15 +4395,71 @@ export async function runReleaseCut(
           consistencyErrors.push('Verified archive reported budgetsOk=false.');
         }
       }
+
+      if (maxBudgetPct !== null && verifyReport.ok && consistencyErrors.length === 0) {
+        if (verifiedManifestObj === null && runners.verifyArchive !== undefined) {
+          const manifestRead = readRegularFileSafeBounded({
+            filePath: path.join(safeOutDir, BUILD_MANIFEST_FILENAME),
+            maxBytes: 10 * 1024 * 1024,
+            minBytes: 1,
+            label: 'build-manifest.json',
+          });
+          if (manifestRead.ok) {
+            const expectedManifestSha = nonEmptyString(
+              preflightReport?.buildSummary?.manifestSha256,
+            );
+            const manifestBytesSha = crypto
+              .createHash('sha256')
+              .update(manifestRead.buffer)
+              .digest('hex');
+            const manifestShaOk =
+              expectedManifestSha === null ||
+              !SHA256_HEX_RE.test(expectedManifestSha) ||
+              manifestBytesSha === expectedManifestSha;
+            if (manifestShaOk) {
+              try {
+                const parsedManifest: unknown = JSON.parse(
+                  STRICT_UTF8_DECODER.decode(manifestRead.buffer),
+                );
+                if (
+                  isPlainObject(parsedManifest) &&
+                  parsedManifest['aggregateSha256'] === packReport.aggregateSha256
+                ) {
+                  verifiedManifestObj = parsedManifest as unknown as BuildManifest;
+                }
+              } catch {
+                verifiedManifestObj = null;
+              }
+            }
+          }
+        }
+        if (verifiedManifestObj === null) {
+          consistencyErrors.push(
+            `Cannot evaluate --max-budget-pct (${maxBudgetPct}%): verified archive manifest is unavailable.`,
+          );
+        } else {
+          budgetCeilingEval = evaluateBudgetUtilizationCeiling(verifiedManifestObj, maxBudgetPct);
+          if (!budgetCeilingEval.ok) {
+            for (const v of budgetCeilingEval.violations) {
+              consistencyErrors.push(v.message);
+            }
+          }
+        }
+      }
+
       const verifyOk = verifyReport.ok && consistencyErrors.length === 0;
       if (verifyOk) {
+        const ceilingSuffix =
+          budgetCeilingEval !== null
+            ? `, ceiling<=${budgetCeilingEval.maxBudgetPct}% (peak=${budgetCeilingEval.peakUtilizationPct !== null ? `${budgetCeilingEval.peakUtilizationPct.toFixed(2)}%` : 'n/a'})`
+            : '';
         steps.push({
           id: 'verify-archive',
           label: verifyLabel,
           status: 'passed',
           ok: true,
           durationMs: verifyDurationMs,
-          summary: `PASS (${verifyReport.fileCount} files, budgets=PASS, sha=${verifyReport.archiveSha256.slice(0, 12)})`,
+          summary: `PASS (${verifyReport.fileCount} files, budgets=PASS${ceilingSuffix}, sha=${verifyReport.archiveSha256.slice(0, 12)})`,
           errors: [],
         });
       } else {
@@ -4501,13 +4866,17 @@ export function formatCutUsage(): string {
     'Usage: node --import ./tools/balance/ts-loader.mjs tools/release/cut.ts [options]',
     '',
     'End-to-end release pipeline (fail-fast):',
+    '  0. doctor          (Optional, --doctor) Fast <100ms read-only environment & smoke readiness check',
     '  1. preflight       Run release preflight gates (typecheck, data, parity, reproducible build, audits, tests)',
     '  2. pack            Pack deterministic offline .tar.gz archive + .sha256 checksum',
-    '  3. verify-archive  Verify on-disk archive checksum, USTAR/gzip headers, manifest & budgets',
+    '  3. verify-archive  Verify on-disk archive checksum, USTAR/gzip headers, manifest, budgets & --max-budget-pct',
     '  4. diff            (Optional) Compare baseline vs packed release archive & check delta gates',
     '  5. smoke           (Optional) Run headless Chrome preview/subpath/dev smoke on verified build',
     '',
     'Preflight & Output Options:',
+    '  --doctor                         Run read-only doctor:release before preflight (fail-fast <100ms)',
+    '  --require-clean-git              Fail doctor stage when git worktree is dirty (requires --doctor)',
+    '  --max-budget-pct <0..100>        Fail Stage 3 if any JS/CSS total or chunk exceeds <pct>% of its budget',
     '  --fast                           Use fast release & guardrail test tier in preflight',
     '  --full                           Use full Vitest suite in preflight (default)',
     '  --test-workers <1|2>             Vitest worker cap for preflight (default: 2; max 2)',
@@ -4542,6 +4911,7 @@ export function formatCutUsage(): string {
 }
 
 const VALUE_TAKING_CUT_FLAGS: ReadonlySet<string> = new Set([
+  '--max-budget-pct',
   '--out-dir',
   '--release-dir',
   '--out',
@@ -4627,6 +4997,72 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
       summary: formatUntrustedValue(cp(rawStep, 'summary', `steps[${i}].summary`)),
       errors: stepErrors,
     });
+  }
+
+  const rawDoctor = readOwnSnapshot(rawReport, 'doctor');
+  let doctorSnap: {
+    readonly ok: boolean;
+    readonly passedCount: string;
+    readonly warnedCount: string;
+    readonly failedCount: string;
+    readonly skippedCount: string;
+  } | null = null;
+  if (rawDoctor !== undefined && rawDoctor !== null) {
+    const docObj = assertCutReportPlainObject(rawDoctor, 'doctor');
+    const rawDocOk = cp(docObj, 'ok', 'doctor.ok');
+    if (typeof rawDocOk !== 'boolean') {
+      throw new Error(
+        `Invalid release cut report.doctor.ok "${formatUntrustedValue(rawDocOk)}" (expected boolean).`,
+      );
+    }
+    doctorSnap = {
+      ok: rawDocOk,
+      passedCount: formatUntrustedValue(cp(docObj, 'passedCount', 'doctor.passedCount')),
+      warnedCount: formatUntrustedValue(cp(docObj, 'warnedCount', 'doctor.warnedCount')),
+      failedCount: formatUntrustedValue(cp(docObj, 'failedCount', 'doctor.failedCount')),
+      skippedCount: formatUntrustedValue(cp(docObj, 'skippedCount', 'doctor.skippedCount')),
+    };
+  }
+
+  const rawCeiling = readOwnSnapshot(rawReport, 'budgetCeiling');
+  let ceilingSnap: {
+    readonly ok: boolean;
+    readonly maxBudgetPct: string;
+    readonly peakPct: string;
+    readonly evaluatedEntryCount: string;
+    readonly violationCount: number;
+  } | null = null;
+  if (rawCeiling !== undefined && rawCeiling !== null) {
+    const cObj = assertCutReportPlainObject(rawCeiling, 'budgetCeiling');
+    const rawCOk = cp(cObj, 'ok', 'budgetCeiling.ok');
+    if (typeof rawCOk !== 'boolean') {
+      throw new Error(
+        `Invalid release cut report.budgetCeiling.ok "${formatUntrustedValue(rawCOk)}" (expected boolean).`,
+      );
+    }
+    const rawPeak = cp(cObj, 'peakUtilizationPct', 'budgetCeiling.peakUtilizationPct');
+    const peakStr =
+      typeof rawPeak === 'number' && Number.isFinite(rawPeak)
+        ? `${formatCutFiniteFixed(rawPeak, 2)}%`
+        : 'n/a';
+    const violEntries = assertCutReportDenseArray(
+      cp(cObj, 'violations', 'budgetCeiling.violations'),
+      'budgetCeiling.violations',
+    );
+    const rawMaxPct = cp(cObj, 'maxBudgetPct', 'budgetCeiling.maxBudgetPct');
+    const maxPctStr =
+      typeof rawMaxPct === 'number' && Number.isFinite(rawMaxPct)
+        ? `${normalizeZero(rawMaxPct)}%`
+        : 'n/a';
+    ceilingSnap = {
+      ok: rawCOk,
+      maxBudgetPct: maxPctStr,
+      peakPct: peakStr,
+      evaluatedEntryCount: formatUntrustedValue(
+        cp(cObj, 'evaluatedEntryCount', 'budgetCeiling.evaluatedEntryCount'),
+      ),
+      violationCount: violEntries.length,
+    };
   }
 
   const rawDiff = cp(rawReport, 'diff', 'diff');
@@ -4952,6 +5388,20 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
     }
   }
 
+  if (doctorSnap !== null) {
+    lines.push('');
+    lines.push(
+      `Doctor       : ${doctorSnap.ok ? 'PASS' : 'FAIL'} (passed=${doctorSnap.passedCount}, warned=${doctorSnap.warnedCount}, failed=${doctorSnap.failedCount}, skipped=${doctorSnap.skippedCount})`,
+    );
+  }
+
+  if (ceilingSnap !== null) {
+    lines.push('');
+    lines.push(
+      `Ceiling      : ${ceilingSnap.ok ? 'PASS' : 'FAIL'} (<= ${ceilingSnap.maxBudgetPct}, peak=${ceilingSnap.peakPct}, entries=${ceilingSnap.evaluatedEntryCount}, violations=${ceilingSnap.violationCount})`,
+    );
+  }
+
   if (diffSnap !== null) {
     lines.push('');
     lines.push(
@@ -5245,6 +5695,8 @@ export function formatCutMarkdownReport(
   const rawSummaryOutPath = readOwnSnapshot(rawReport, 'summaryOutPath');
   const rawBundleOut = readOwnSnapshot(rawReport, 'bundleOut');
   const rawStepsValue = readOwnSnapshot(rawReport, 'steps');
+  const rawDoctor = readOwnSnapshot(rawReport, 'doctor');
+  const rawBudgetCeiling = readOwnSnapshot(rawReport, 'budgetCeiling');
   const rawDiff = readOwnSnapshot(rawReport, 'diff');
   const rawSmoke = readOwnSnapshot(rawReport, 'smoke');
   const rawRv = readOwnSnapshot(rawReport, 'receiptVerification');
@@ -5338,6 +5790,116 @@ export function formatCutMarkdownReport(
       rawErrorTexts,
       totalErrorCount: stepErrEntries.length,
     });
+  }
+
+  // Embedded doctor snapshot (single-read plain copy so docObj getters are NEVER double-read,
+  // and BOTH doctor.repoRoot & doctor.chromePath are collected into mdPathTargets!)
+  let demotedDoctorMd: string | null = null;
+  if (rawDoctor !== null && rawDoctor !== undefined) {
+    const docObj = assertCutReportPlainObject(rawDoctor, 'doctor');
+    const docRepoRootVal = readOwnSnapshot(docObj, 'repoRoot');
+    const docChromePathVal = readOwnSnapshot(docObj, 'chromePath');
+    pushHostPathTarget(docRepoRootVal, '<repoRoot>');
+    pushHostPathTarget(docChromePathVal, '<chromePath>');
+    const rawDocChecksVal = readOwnSnapshot(docObj, 'checks');
+    const docCheckEntries = safeReadDenseArray(rawDocChecksVal, 'release cut report.doctor.checks');
+    const clonedDocChecks: unknown[] = [];
+    for (let i = 0; i < docCheckEntries.length; i += 1) {
+      const cObj = assertCutReportPlainObject(docCheckEntries[i], `doctor.checks[${i}]`);
+      clonedDocChecks.push({
+        id: readOwnSnapshot(cObj, 'id'),
+        label: readOwnSnapshot(cObj, 'label'),
+        status: readOwnSnapshot(cObj, 'status'),
+        ok: readOwnSnapshot(cObj, 'ok'),
+        durationMs: readOwnSnapshot(cObj, 'durationMs'),
+        summary: readOwnSnapshot(cObj, 'summary'),
+        details: safeReadDenseArray(
+          readOwnSnapshot(cObj, 'details'),
+          `release cut report.doctor.checks[${i}].details`,
+        ),
+        remediation: safeReadDenseArray(
+          readOwnSnapshot(cObj, 'remediation'),
+          `release cut report.doctor.checks[${i}].remediation`,
+        ),
+      });
+    }
+    const singleReadDocSnapshot = {
+      ok: readOwnSnapshot(docObj, 'ok'),
+      repoRoot: docRepoRootVal,
+      nodeVersion: readOwnSnapshot(docObj, 'nodeVersion'),
+      platform: readOwnSnapshot(docObj, 'platform'),
+      requireCleanGit: readOwnSnapshot(docObj, 'requireCleanGit'),
+      checkSmoke: readOwnSnapshot(docObj, 'checkSmoke'),
+      smokePort: readOwnSnapshot(docObj, 'smokePort'),
+      chromePath: docChromePathVal,
+      wallDurationMs: readOwnSnapshot(docObj, 'wallDurationMs'),
+      passedCount: readOwnSnapshot(docObj, 'passedCount'),
+      warnedCount: readOwnSnapshot(docObj, 'warnedCount'),
+      failedCount: readOwnSnapshot(docObj, 'failedCount'),
+      skippedCount: readOwnSnapshot(docObj, 'skippedCount'),
+      checks: clonedDocChecks,
+      failureReasons: safeReadDenseArray(
+        readOwnSnapshot(docObj, 'failureReasons'),
+        'release cut report.doctor.failureReasons',
+      ),
+      warnings: safeReadDenseArray(
+        readOwnSnapshot(docObj, 'warnings'),
+        'release cut report.doctor.warnings',
+      ),
+    };
+    const docMd = formatDoctorMarkdownReport(
+      singleReadDocSnapshot as unknown as ReleaseDoctorReport,
+      { includePaths },
+    ).trimEnd();
+    demotedDoctorMd = demoteMarkdownHeadings(docMd, 2);
+  }
+
+  // Budget utilization ceiling snapshot (strict boolean + finite maxBudgetPct + dense violations)
+  let ceilingMdSnap: {
+    readonly ok: boolean;
+    readonly maxBudgetPctCode: string;
+    readonly peakPctStr: string;
+    readonly evaluatedCountStr: string;
+    readonly rawViolationTexts: readonly string[];
+    readonly totalViolationCount: number;
+  } | null = null;
+  if (rawBudgetCeiling !== null && rawBudgetCeiling !== undefined) {
+    const cObj = assertCutReportPlainObject(rawBudgetCeiling, 'budgetCeiling');
+    const rawCOk = readOwnSnapshot(cObj, 'ok');
+    if (typeof rawCOk !== 'boolean') {
+      throw new Error(
+        `Invalid release cut report.budgetCeiling.ok "${formatUntrustedValue(rawCOk)}" (expected boolean).`,
+      );
+    }
+    const rawMaxPct = readOwnSnapshot(cObj, 'maxBudgetPct');
+    const maxBudgetPctCode =
+      typeof rawMaxPct === 'number' && Number.isFinite(rawMaxPct)
+        ? sanitizeCutMdCodeSpan(`${normalizeZero(rawMaxPct)}%`)
+        : 'n/a';
+    const rawPeak = readOwnSnapshot(cObj, 'peakUtilizationPct');
+    const peakFixed = formatCutMdFixed(rawPeak, 2);
+    const violEntries = safeReadDenseArray(
+      readOwnSnapshot(cObj, 'violations'),
+      'release cut report.budgetCeiling.violations',
+    );
+    const rawViolationTexts: string[] = [];
+    for (let i = 0; i < violEntries.length && rawViolationTexts.length < maxErrorItems; i += 1) {
+      const entry = violEntries[i];
+      if (isPlainObject(entry)) {
+        const msg = readOwnSnapshot(entry, 'message');
+        rawViolationTexts.push(typeof msg === 'string' ? msg : formatUntrustedValue(msg));
+      } else {
+        rawViolationTexts.push(formatUntrustedValue(entry));
+      }
+    }
+    ceilingMdSnap = {
+      ok: rawCOk,
+      maxBudgetPctCode,
+      peakPctStr: peakFixed === 'n/a' ? 'n/a' : `\`${peakFixed}%\``,
+      evaluatedCountStr: formatCutMdCount(readOwnSnapshot(cObj, 'evaluatedEntryCount')),
+      rawViolationTexts,
+      totalViolationCount: violEntries.length,
+    };
   }
 
   // Embedded diff snapshot (delegates to Commit 19 hardened formatDiffMarkdownReport + heading demotion)
@@ -5734,6 +6296,33 @@ export function formatCutMarkdownReport(
       if (block.errors.totalCount > block.errors.items.length) {
         lines.push(
           `  - _... (+${block.errors.totalCount - block.errors.items.length} more error(s) omitted)_`,
+        );
+      }
+    }
+  }
+
+  if (demotedDoctorMd !== null) {
+    lines.push('');
+    lines.push('## Environment Doctor');
+    lines.push('');
+    lines.push(demotedDoctorMd);
+  }
+
+  if (ceilingMdSnap !== null) {
+    lines.push('');
+    lines.push('## Budget Utilization Ceiling');
+    lines.push('');
+    lines.push(
+      `- **Status**: \`${ceilingMdSnap.ok ? 'PASS' : 'FAIL'}\` (ceiling=${ceilingMdSnap.maxBudgetPctCode}, peak=${ceilingMdSnap.peakPctStr}, entries=\`${ceilingMdSnap.evaluatedCountStr}\`, violations=\`${ceilingMdSnap.totalViolationCount}\`)`,
+    );
+    if (ceilingMdSnap.totalViolationCount > 0) {
+      for (let i = 0; i < ceilingMdSnap.rawViolationTexts.length; i += 1) {
+        const cleaned = sanitizeCutMdPlainText(redactCutMdText(ceilingMdSnap.rawViolationTexts[i]!));
+        lines.push(`- ${cleaned.length > 0 ? cleaned : '-'}`);
+      }
+      if (ceilingMdSnap.totalViolationCount > ceilingMdSnap.rawViolationTexts.length) {
+        lines.push(
+          `- _... (+${ceilingMdSnap.totalViolationCount - ceilingMdSnap.rawViolationTexts.length} more violation(s) omitted)_`,
         );
       }
     }

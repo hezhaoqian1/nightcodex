@@ -32,6 +32,7 @@ import {
   verifyBuildOutput,
   wantsJsonFlagFromRawArgs,
   type BuildManifest,
+  type ReleaseBudgetConfig,
   type ReleaseBuildPassResult,
   type ReleaseBuildReport,
 } from '../tools/release/build';
@@ -5066,6 +5067,191 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
           throw err;
         }
       }).toThrow(/Invalid .*budget/i);
+    }
+  });
+
+  it('Commit 24: parseMaxBudgetPct, exceedsBudgetPct (exact BigInt), and evaluateBudgetUtilizationCeiling', async () => {
+    const buildMod = (await import('../tools/release/build')) as Record<string, unknown>;
+    expect(typeof buildMod['parseMaxBudgetPct']).toBe('function');
+    expect(typeof buildMod['exceedsBudgetPct']).toBe('function');
+    expect(typeof buildMod['evaluateBudgetUtilizationCeiling']).toBe('function');
+
+    const parseMaxBudgetPct = buildMod['parseMaxBudgetPct'] as (
+      raw: unknown,
+      flag?: string,
+      allowString?: boolean,
+    ) => number;
+    const exceedsBudgetPct = buildMod['exceedsBudgetPct'] as (
+      actual: number,
+      limit: number,
+      maxBudgetPct: number,
+    ) => boolean;
+    const evaluateBudgetUtilizationCeiling = buildMod['evaluateBudgetUtilizationCeiling'] as (
+      manifest: BuildManifest,
+      maxBudgetPct: number,
+      budgets?: ReleaseBudgetConfig,
+    ) => {
+      readonly ok: boolean;
+      readonly maxBudgetPct: number;
+      readonly evaluatedEntryCount: number;
+      readonly peakUtilizationPct: number | null;
+      readonly violations: readonly {
+        readonly scope: 'total' | 'chunk';
+        readonly target: string;
+        readonly metric: 'raw' | 'gzip';
+        readonly actualBytes: number;
+        readonly limitBytes: number;
+        readonly utilizationPct: number | null;
+        readonly message: string;
+      }[];
+    };
+
+    expect(parseMaxBudgetPct('95', '--max-budget-pct', true)).toBe(95);
+    expect(parseMaxBudgetPct('99.95', '--max-budget-pct', true)).toBe(99.95);
+    expect(parseMaxBudgetPct(100, 'maxBudgetPct', false)).toBe(100);
+    for (const bad of [0, -1, 100.01, Number.NaN, Number.POSITIVE_INFINITY, '0', '101', ' 90 ', '90e1', null]) {
+      expect(() => parseMaxBudgetPct(bad, '--max-budget-pct', true)).toThrow(/Invalid --max-budget-pct/i);
+    }
+    expect(() => parseMaxBudgetPct('90', 'maxBudgetPct', false)).toThrow(/Invalid maxBudgetPct/i);
+
+    // Exact BigInt boundary precision (0.8 * 1000 = 800 exact; 801 exceeds 80%)
+    expect(exceedsBudgetPct(800, 1000, 80)).toBe(false);
+    expect(exceedsBudgetPct(801, 1000, 80)).toBe(true);
+    expect(exceedsBudgetPct(1, 0, 100)).toBe(true);
+    expect(exceedsBudgetPct(0, 0, 100)).toBe(false);
+    expect(exceedsBudgetPct(29, 100, 29)).toBe(false);
+    expect(exceedsBudgetPct(29, 100, 28.999999)).toBe(true);
+
+    const syntheticManifest: BuildManifest = {
+      schemaVersion: 1,
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      base: './',
+      phaserVersion: '3.90.0',
+      viteVersion: '8.4.0',
+      entry: { html: 'index.html', scripts: ['assets/index-11111111.js'], stylesheets: ['assets/index-22222222.css'] },
+      totals: {
+        fileCount: 3,
+        rawBytes: 1000,
+        decimalKb: 1,
+        gzipBytes: 400,
+        gzipDecimalKb: 0.4,
+        jsRawBytes: 800,
+        jsGzipBytes: 300,
+        cssRawBytes: 200,
+        cssGzipBytes: 100,
+        htmlRawBytes: 0,
+        htmlGzipBytes: 0,
+      },
+      files: [
+        { path: 'assets/index-11111111.js', kind: 'js', rawBytes: 300, decimalKb: 0.3, gzipBytes: 100, gzipDecimalKb: 0.1, sha256: 'a'.repeat(64) },
+        { path: 'assets/sim-core-33333333.js', kind: 'js', rawBytes: 500, decimalKb: 0.5, gzipBytes: 200, gzipDecimalKb: 0.2, sha256: 'b'.repeat(64) },
+        { path: 'assets/index-22222222.css', kind: 'css', rawBytes: 200, decimalKb: 0.2, gzipBytes: 100, gzipDecimalKb: 0.1, sha256: 'c'.repeat(64) },
+      ],
+      aggregateSha256: 'd'.repeat(64),
+    };
+    const customBudgets: ReleaseBudgetConfig = {
+      maxTotalJsRawBytes: 1000,
+      maxTotalJsGzipBytes: 500,
+      maxTotalCssRawBytes: 400,
+      maxTotalCssGzipBytes: 200,
+      maxUnknownJsChunkRawBytes: 1000,
+      maxUnknownJsChunkGzipBytes: 500,
+      requiredChunks: ['index', 'sim-core'],
+      chunkBudgets: {
+        index: { maxRawBytes: 500, maxGzipBytes: 200 },
+        'sim-core': { maxRawBytes: 600, maxGzipBytes: 250 },
+      },
+    };
+    // sim-core raw = 500/600 = 83.33% (highest), total JS raw = 800/1000 = 80%
+    const passEval = evaluateBudgetUtilizationCeiling(syntheticManifest, 85, customBudgets);
+    expect(passEval.ok).toBe(true);
+    expect(passEval.violations).toEqual([]);
+    expect(passEval.peakUtilizationPct).toBeCloseTo(83.33, 2);
+
+    const failEval = evaluateBudgetUtilizationCeiling(syntheticManifest, 80, customBudgets);
+    expect(failEval.ok).toBe(false);
+    expect(failEval.violations.some((v) => v.scope === 'chunk' && v.target === 'sim-core' && v.metric === 'raw')).toBe(true);
+    expect(failEval.violations.some((v) => v.scope === 'total')).toBe(false); // 800/1000 is exactly 80%, not > 80%
+
+    // Commit 24 R1 P1-3 & P2-2: scientific notation, negative/non-finite exceedsBudgetPct,
+    // strict kind classification, non-assets fallback target (no "file:" prefix), Math.max(filesSum, manifestTotal),
+    // duplicate normalized paths, 1e308 overflow rejection, and hostile manifest Proxies/getters.
+    expect(exceedsBudgetPct(1, 1e9, 1e-7)).toBe(false);
+    expect(exceedsBudgetPct(2, 1e9, 1e-7)).toBe(true);
+    expect(exceedsBudgetPct(-5, 100, 1)).toBe(false);
+    expect(exceedsBudgetPct(Number.NaN, 100, 50)).toBe(true);
+
+    const strictKindManifest: BuildManifest = {
+      ...syntheticManifest,
+      totals: {
+        ...syntheticManifest.totals,
+        jsRawBytes: 900, // higher than filesSum (850) -> Math.max picks 900 (90% > 85%)
+      },
+      files: [
+        ...syntheticManifest.files,
+        { path: 'docs/demo.js', kind: 'other', rawBytes: 999_999, decimalKb: 1000, gzipBytes: 999_999, gzipDecimalKb: 1000, sha256: 'e'.repeat(64) },
+        { path: 'sw.js', kind: 'js', rawBytes: 900, decimalKb: 0.9, gzipBytes: 100, gzipDecimalKb: 0.1, sha256: 'f'.repeat(64) },
+      ],
+    };
+    const strictEval = evaluateBudgetUtilizationCeiling(strictKindManifest, 85, customBudgets);
+    expect(strictEval.ok).toBe(false);
+    // docs/demo.js (kind='other') must NOT be counted as JS
+    expect(strictEval.violations.some((v) => v.target.includes('demo.js'))).toBe(false);
+    // sw.js (kind='js' outside assets/) must report target === 'sw.js' (NOT 'file:sw.js')
+    expect(strictEval.violations.some((v) => v.scope === 'chunk' && v.target === 'sw.js' && v.metric === 'raw')).toBe(true);
+    expect(strictEval.violations.some((v) => v.target.startsWith('file:'))).toBe(false);
+
+    // Duplicate normalized path rejected
+    expect(() =>
+      evaluateBudgetUtilizationCeiling(
+        {
+          ...syntheticManifest,
+          files: [
+            syntheticManifest.files[0]!,
+            { ...syntheticManifest.files[0]!, path: `./${syntheticManifest.files[0]!.path}` },
+          ],
+        },
+        90,
+        customBudgets,
+      ),
+    ).toThrow(/duplicate artifact path/i);
+
+    // 1e308 byte sum overflow rejected cleanly (no Infinity)
+    expect(() =>
+      evaluateBudgetUtilizationCeiling(
+        {
+          ...syntheticManifest,
+          files: [
+            { ...syntheticManifest.files[0]!, rawBytes: 1e308 },
+            { ...syntheticManifest.files[1]!, rawBytes: 1e308 },
+          ],
+        },
+        90,
+        customBudgets,
+      ),
+    ).toThrow(/overflow|byte count/i);
+
+    // Hostile manifest (revoked Proxy, throwing getter, sparse array) throws domain Error, never TypeError
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+    const throwingManifest = Object.defineProperty({ ...syntheticManifest }, 'totals', {
+      enumerable: true,
+      get() {
+        throw new TypeError('manifest-totals-boom');
+      },
+    });
+    const sparseFiles: BuildManifest['files'] = new Array(2) as unknown as BuildManifest['files'];
+    for (const badManifest of [rev.proxy, throwingManifest, { ...syntheticManifest, files: sparseFiles }]) {
+      expect(() => {
+        try {
+          evaluateBudgetUtilizationCeiling(badManifest as unknown as BuildManifest, 90, customBudgets);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid build manifest/i);
     }
   });
 });

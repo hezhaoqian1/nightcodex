@@ -4733,6 +4733,326 @@ export function evaluateBuildBudgets(
   };
 }
 
+export interface BudgetUtilizationCeilingViolation {
+  readonly scope: 'total' | 'chunk';
+  readonly target: string;
+  readonly metric: 'raw' | 'gzip';
+  readonly actualBytes: number;
+  readonly limitBytes: number;
+  readonly utilizationPct: number | null;
+  readonly message: string;
+}
+
+export interface BudgetUtilizationCeilingEvaluation {
+  readonly ok: boolean;
+  readonly maxBudgetPct: number;
+  readonly evaluatedEntryCount: number;
+  readonly peakUtilizationPct: number | null;
+  readonly violations: readonly BudgetUtilizationCeilingViolation[];
+}
+
+export function parseMaxBudgetPct(
+  raw: unknown,
+  flag = '--max-budget-pct',
+  allowString = true,
+): number {
+  let num: number;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else if (allowString && typeof raw === 'string') {
+    if (
+      /[\x00-\x1f\x7f]/.test(raw) ||
+      raw.trim() !== raw ||
+      !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw)
+    ) {
+      throw new Error(`Invalid ${flag} "${raw}" (expected finite number in (0, 100]).`);
+    }
+    num = Number(raw);
+  } else {
+    throw new Error(
+      `Invalid ${flag} "${formatUntrustedValue(raw)}" (expected finite number in (0, 100]).`,
+    );
+  }
+  if (!Number.isFinite(num) || num <= 0 || num > 100) {
+    throw new Error(
+      `Invalid ${flag} "${formatUntrustedValue(raw)}" (expected finite number in (0, 100]).`,
+    );
+  }
+  return Object.is(num, -0) ? 0 : num;
+}
+
+function parseExactDecimalForBudgetPct(
+  value: number,
+): { readonly digits: bigint; readonly scale: number } {
+  const s = String(value).toLowerCase();
+  const [mantissaPart, expPart] = s.split('e');
+  const exp = expPart !== undefined ? Number.parseInt(expPart, 10) : 0;
+  const dotIdx = mantissaPart!.indexOf('.');
+  const fracLen = dotIdx >= 0 ? mantissaPart!.length - dotIdx - 1 : 0;
+  const digitsStr =
+    (dotIdx >= 0 ? mantissaPart!.replace('.', '') : mantissaPart!).replace(/^0+/, '') || '0';
+  const totalShift = exp - fracLen;
+  if (totalShift >= 0) {
+    return { digits: BigInt(digitsStr) * 10n ** BigInt(totalShift), scale: 0 };
+  }
+  return { digits: BigInt(digitsStr), scale: -totalShift };
+}
+
+export function exceedsBudgetPct(actual: number, limit: number, maxBudgetPct: number): boolean {
+  if (!Number.isFinite(actual) || !Number.isFinite(limit) || !Number.isFinite(maxBudgetPct)) {
+    return true;
+  }
+  if (actual < 0) {
+    return false;
+  }
+  if (limit <= 0) {
+    return actual > 0;
+  }
+  const a = parseExactDecimalForBudgetPct(actual);
+  const l = parseExactDecimalForBudgetPct(limit);
+  const p = parseExactDecimalForBudgetPct(maxBudgetPct);
+  const lhs = a.digits * 100n * 10n ** BigInt(l.scale + p.scale);
+  const rhs = l.digits * p.digits * 10n ** BigInt(a.scale);
+  return lhs > rhs;
+}
+
+function computeBudgetUtilPct(actual: number, limit: number): number | null {
+  if (limit <= 0) {
+    return actual === 0 ? 0 : null;
+  }
+  const scaled = Math.round((actual / limit) * 10_000) / 100;
+  if (!Number.isFinite(scaled)) {
+    return null;
+  }
+  return Object.is(scaled, -0) ? 0 : scaled;
+}
+
+export function evaluateBudgetUtilizationCeiling(
+  manifest: BuildManifest,
+  maxBudgetPct: number,
+  budgets: ReleaseBudgetConfig = DEFAULT_RELEASE_BUDGETS,
+): BudgetUtilizationCeilingEvaluation {
+  const validatedPct = parseMaxBudgetPct(maxBudgetPct, 'maxBudgetPct', false);
+  const safeBudgets = snapshotAndValidateReleaseBudgetConfig(budgets);
+  const rawManifest: unknown = manifest;
+  if (!isPlainObject(rawManifest)) {
+    throw new Error('Invalid build manifest: expected a plain object.');
+  }
+  const rawFiles = safeReadDenseArray(
+    safeReadProp(rawManifest, 'files', 'build manifest.files'),
+    'build manifest.files',
+  );
+  const rawTotals = safeReadProp(rawManifest, 'totals', 'build manifest.totals');
+  if (!isPlainObject(rawTotals)) {
+    throw new Error('Invalid build manifest: manifest.totals must be a plain object.');
+  }
+
+  const totalJsRawManifest = safeReadProp(rawTotals, 'jsRawBytes', 'build manifest.totals.jsRawBytes');
+  const totalJsGzipManifest = safeReadProp(rawTotals, 'jsGzipBytes', 'build manifest.totals.jsGzipBytes');
+  const totalCssRawManifest = safeReadProp(rawTotals, 'cssRawBytes', 'build manifest.totals.cssRawBytes');
+  const totalCssGzipManifest = safeReadProp(rawTotals, 'cssGzipBytes', 'build manifest.totals.cssGzipBytes');
+
+  const knownChunkNames =
+    safeBudgets === DEFAULT_RELEASE_BUDGETS
+      ? DEFAULT_KNOWN_CHUNK_NAMES
+      : Array.from(
+          new Set<string>([
+            ...safeBudgets.requiredChunks,
+            ...Object.keys(safeBudgets.chunkBudgets),
+          ]),
+        )
+          .filter((name) => name.length > 0)
+          .sort((a, b) => b.length - a.length || compareAscii(a, b));
+
+  const unknownJsBudget: ChunkSizeBudget = {
+    maxRawBytes: safeBudgets.maxUnknownJsChunkRawBytes,
+    maxGzipBytes: safeBudgets.maxUnknownJsChunkGzipBytes,
+  };
+
+  const seenPaths = new Set<string>();
+  const chunkTotals = new Map<
+    string,
+    {
+      readonly groupKey: string;
+      readonly target: string;
+      rawBytes: number;
+      gzipBytes: number;
+      readonly budget: ChunkSizeBudget;
+    }
+  >();
+  let filesJsRawBytes = 0;
+  let filesJsGzipBytes = 0;
+  let filesCssRawBytes = 0;
+  let filesCssGzipBytes = 0;
+
+  const addFiniteBytes = (acc: number, delta: number, label: string): number => {
+    const next = acc + delta;
+    if (!Number.isFinite(next)) {
+      throw new Error(
+        `Invalid build manifest: byte count sum overflow while accumulating ${label}.`,
+      );
+    }
+    return Object.is(next, -0) ? 0 : next;
+  };
+
+  for (let i = 0; i < rawFiles.length; i += 1) {
+    const rawFile = rawFiles[i];
+    if (!isPlainObject(rawFile)) {
+      throw new Error(
+        `Invalid build manifest: manifest.files[${i}] must be a plain object with a non-empty string path.`,
+      );
+    }
+    const filePath = safeReadProp(rawFile, 'path', `build manifest.files[${i}].path`);
+    if (typeof filePath !== 'string' || filePath.trim().length === 0) {
+      throw new Error(
+        `Invalid build manifest: manifest.files[${i}] must be a plain object with a non-empty string path.`,
+      );
+    }
+    const normalizedPath = normalizeLeadingDotSlash(filePath);
+    if (seenPaths.has(normalizedPath)) {
+      throw new Error(
+        `Invalid build manifest: duplicate artifact path "${normalizedPath}" in manifest.files.`,
+      );
+    }
+    seenPaths.add(normalizedPath);
+
+    const kind = safeReadProp(rawFile, 'kind', `build manifest.files[${i}].kind`);
+    const rawBytes = safeReadProp(rawFile, 'rawBytes', `build manifest.files[${i}].rawBytes`);
+    const gzipBytes = safeReadProp(rawFile, 'gzipBytes', `build manifest.files[${i}].gzipBytes`);
+    const isJsFile = kind === 'js';
+    const isCssFile = kind === 'css';
+    if (!isJsFile && !isCssFile) {
+      continue;
+    }
+    if (!isValidNonNegativeByteCount(rawBytes)) {
+      throw new Error(
+        `Invalid build manifest: manifest.files[${i}].rawBytes (${formatUntrustedValue(rawBytes)}) must be a finite non-negative byte count.`,
+      );
+    }
+    if (!isValidNonNegativeByteCount(gzipBytes)) {
+      throw new Error(
+        `Invalid build manifest: manifest.files[${i}].gzipBytes (${formatUntrustedValue(gzipBytes)}) must be a finite non-negative byte count.`,
+      );
+    }
+    if (isCssFile) {
+      filesCssRawBytes = addFiniteBytes(filesCssRawBytes, rawBytes, 'filesCssRawBytes');
+      filesCssGzipBytes = addFiniteBytes(filesCssGzipBytes, gzipBytes, 'filesCssGzipBytes');
+      continue;
+    }
+
+    filesJsRawBytes = addFiniteBytes(filesJsRawBytes, rawBytes, 'filesJsRawBytes');
+    filesJsGzipBytes = addFiniteBytes(filesJsGzipBytes, gzipBytes, 'filesJsGzipBytes');
+
+    const extracted = extractChunkNameFromPathWithSortedKnown(normalizedPath, knownChunkNames);
+    const groupKey = extracted !== null ? `chunk:${extracted}` : `file:${normalizedPath}`;
+    const target = extracted !== null ? extracted : normalizedPath;
+    const budget: ChunkSizeBudget =
+      extracted !== null && hasOwn(safeBudgets.chunkBudgets, extracted)
+        ? (safeBudgets.chunkBudgets[extracted] as ChunkSizeBudget)
+        : unknownJsBudget;
+    const existing = chunkTotals.get(groupKey);
+    if (existing === undefined) {
+      chunkTotals.set(groupKey, { groupKey, target, rawBytes, gzipBytes, budget });
+    } else {
+      existing.rawBytes = addFiniteBytes(existing.rawBytes, rawBytes, `chunk "${target}" rawBytes`);
+      existing.gzipBytes = addFiniteBytes(existing.gzipBytes, gzipBytes, `chunk "${target}" gzipBytes`);
+    }
+  }
+
+  const violations: BudgetUtilizationCeilingViolation[] = [];
+  let evaluatedEntryCount = 0;
+  let peakRatio = 0;
+  let peakUtilizationPct: number | null = 0;
+  let sawUnboundedRatio = false;
+
+  const inspectMetric = (
+    scope: 'total' | 'chunk',
+    target: string,
+    metric: 'raw' | 'gzip',
+    actualBytes: number,
+    limitBytes: number,
+  ): void => {
+    evaluatedEntryCount += 1;
+    const utilPct = computeBudgetUtilPct(actualBytes, limitBytes);
+    if (utilPct === null) {
+      sawUnboundedRatio = true;
+      peakUtilizationPct = null;
+    } else if (!sawUnboundedRatio) {
+      const ratio = limitBytes > 0 ? actualBytes / limitBytes : 0;
+      if (ratio > peakRatio || (ratio === peakRatio && peakUtilizationPct !== null && utilPct > peakUtilizationPct)) {
+        peakRatio = ratio;
+        peakUtilizationPct = utilPct;
+      }
+    }
+    if (exceedsBudgetPct(actualBytes, limitBytes, validatedPct)) {
+      const utilLabel = utilPct !== null ? `${utilPct.toFixed(2)}%` : '∞%';
+      violations.push({
+        scope,
+        target,
+        metric,
+        actualBytes,
+        limitBytes,
+        utilizationPct: utilPct,
+        message: `${scope === 'total' ? `Total ${target}` : `Chunk "${target}"`} ${metric} utilization ${utilLabel} (${bytesToDecimalKb(actualBytes).toFixed(2)} / ${bytesToDecimalKb(limitBytes).toFixed(2)} kB) exceeds --max-budget-pct ${validatedPct}%.`,
+      });
+    }
+  };
+
+  const resolveEffectiveTotal = (manifestVal: unknown, filesSum: number, label: string): number => {
+    if (!isValidNonNegativeByteCount(manifestVal)) {
+      throw new Error(
+        `Invalid build manifest: totals.${label} (${formatUntrustedValue(manifestVal)}) must be a finite non-negative byte count.`,
+      );
+    }
+    return Math.max(filesSum, manifestVal);
+  };
+
+  inspectMetric(
+    'total',
+    'JS',
+    'raw',
+    resolveEffectiveTotal(totalJsRawManifest, filesJsRawBytes, 'jsRawBytes'),
+    safeBudgets.maxTotalJsRawBytes,
+  );
+  inspectMetric(
+    'total',
+    'JS',
+    'gzip',
+    resolveEffectiveTotal(totalJsGzipManifest, filesJsGzipBytes, 'jsGzipBytes'),
+    safeBudgets.maxTotalJsGzipBytes,
+  );
+  inspectMetric(
+    'total',
+    'CSS',
+    'raw',
+    resolveEffectiveTotal(totalCssRawManifest, filesCssRawBytes, 'cssRawBytes'),
+    safeBudgets.maxTotalCssRawBytes,
+  );
+  inspectMetric(
+    'total',
+    'CSS',
+    'gzip',
+    resolveEffectiveTotal(totalCssGzipManifest, filesCssGzipBytes, 'cssGzipBytes'),
+    safeBudgets.maxTotalCssGzipBytes,
+  );
+
+  const sortedChunks = Array.from(chunkTotals.values()).sort(
+    (a, b) => compareAscii(a.target, b.target) || compareAscii(a.groupKey, b.groupKey),
+  );
+  for (const entry of sortedChunks) {
+    inspectMetric('chunk', entry.target, 'raw', entry.rawBytes, entry.budget.maxRawBytes);
+    inspectMetric('chunk', entry.target, 'gzip', entry.gzipBytes, entry.budget.maxGzipBytes);
+  }
+
+  return {
+    ok: violations.length === 0,
+    maxBudgetPct: validatedPct,
+    evaluatedEntryCount,
+    peakUtilizationPct,
+    violations,
+  };
+}
+
 function assertBuildNotAborted(signal: AbortSignal | undefined, stage: string): void {
   if (signal?.aborted) {
     throw new Error(`Release build aborted by signal (${stage}).`);
