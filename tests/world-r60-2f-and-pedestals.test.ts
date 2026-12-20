@@ -831,8 +831,8 @@ describe('R6.0 Part 1: 2F「残碑回廊」ground carved stele & celadon-lichen 
     const p2 = theme2.palette;
     const upgradedMidWash = withAlpha(p2.floorWash, 0.56);
     const upgradedHighWash = withAlpha(p2.floorWash, 0.98);
-    const sharpenedBevel = withAlpha(p2.wallTrimSubtle, 0.56);
-    const steleBezelCatchlight = withAlpha(p2.wallTrimSubtle, 0.22);
+    const sharpenedBevel = withAlpha(p2.wallTrimSubtle, 0.05);
+    const steleBezelCatchlight = withAlpha(p2.wallTrimSubtle, 0.1);
     const seamMossDark = withAlpha('#1C2C21', 0.16);
     const seamMossMid = withAlpha('#314939', 0.08);
     const plaqueFill = withAlpha(p2.floorWash, 0.84);
@@ -874,7 +874,7 @@ describe('R6.0 Part 1: 2F「残碑回廊」ground carved stele & celadon-lichen 
 
     expect(seenMidWash, '2F rooms must emit lifted mid limestone wash@0.56').toBeGreaterThanOrEqual(24);
     expect(seenHighWash, '2F rooms must emit lifted high limestone wash@0.98').toBeGreaterThanOrEqual(24);
-    expect(seenSharpenedBevel, '2F rooms must emit sharpened slab bevel wallTrimSubtle@0.56').toBe(64);
+    expect(seenSharpenedBevel, '2F rooms must emit calibrated slab bevel wallTrimSubtle@0.05').toBe(64);
     expect(plainWithBezelAndMoss, '2F plain room tiles must emit recessed stele bezel & celadon seam patina').toBeGreaterThanOrEqual(36);
     expect(allRoomRgba.size, `2F room finite rgba budget <= 24 (got ${allRoomRgba.size})`).toBeLessThanOrEqual(24);
     expect(plainTileCoord).not.toBeNull();
@@ -915,7 +915,7 @@ describe('R6.0 Part 1: 2F「残碑回廊」ground carved stele & celadon-lichen 
     // Proof that lifted high limestone slab rises visibly above old wash@0.68 (~0.00975) while staying strictly <= 0.022
     expect(rgbLuminance(wash98Rgb)).toBeGreaterThan(0.0115);
     expect(rgbLuminance(wash98Rgb)).toBeLessThanOrEqual(0.022);
-    expect(rgbLuminance(blendOverRgb(p2.wallTrimSubtle, fullWashRgb, 0.56))).toBeLessThan(wallCapLum);
+    expect(rgbLuminance(blendOverRgb(p2.wallTrimSubtle, fullWashRgb, 0.05))).toBeLessThan(wallCapLum);
 
     const substrates = [
       ['floorBase', baseRgb],

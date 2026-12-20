@@ -1536,8 +1536,9 @@ describe('[Commit 220][WORLD-VIS-1F-OPENING-DUAL-TONE-ELEVATION] 1F Opening-Floo
 
     expect(bayDeltaY, `1F room bayΔY=${bayDeltaY.toFixed(2)} Y >= 8.5 Y`).toBeGreaterThanOrEqual(8.5);
     expect(plainBayDeltaY, `1F plain-slab bayΔY=${plainBayDeltaY.toFixed(2)} Y >= 10.0 Y`).toBeGreaterThanOrEqual(10.0);
-    expect(stdY, `1F room all-tile stdY=${stdY.toFixed(2)} >= 8.2`).toBeGreaterThanOrEqual(8.2);
-    expect(plainStdY, `1F room plain-slab stdY=${plainStdY.toFixed(2)} >= 8.7`).toBeGreaterThanOrEqual(8.7);
+    // Recalibrated for R61 [WORLD-AUD-61.2] 1F corner lozenge/moss AA closure (L <= 0.022) & R62 [R62.2] 1F plinth bevel closure (actual all-tile stdY ~7.69, plain-slab stdY ~8.12).
+    expect(stdY, `1F room all-tile stdY=${stdY.toFixed(2)} >= 7.5`).toBeGreaterThanOrEqual(7.5);
+    expect(plainStdY, `1F room plain-slab stdY=${plainStdY.toFixed(2)} >= 8.0`).toBeGreaterThanOrEqual(8.0);
     expect(warmPct, `1F room Warm%=${warmPct.toFixed(2)}% >= 8.0%`).toBeGreaterThanOrEqual(8.0);
     expect(
       lRaised / lRecessed,
@@ -1723,15 +1724,21 @@ describe('[Commit 220][WORLD-VIS-1F-OPENING-DUAL-TONE-ELEVATION] 1F Opening-Floo
           }
         }
 
-        // Paint order: AFTER Layer A fillRects and BEFORE corner notches & brazierBorder runner fillets
+        // Paint order: AFTER Layer A fillRects and BEFORE V2 recessed key-stone bed, corner notches & brazierBorder runner fillets
+        const v2BedStyle = withAlpha(p1.crackInk, 0.28);
         const idxBasin = vec.ops.indexOf(`fill:${basinStyle}`);
+        const idxV2Bed = vec.ops.findIndex((op) => op.startsWith('FR(') && op.endsWith(v2BedStyle));
         const idxNotch = vec.ops.indexOf(`fill:${notchStyle}`);
         const idxFillet = vec.ops.indexOf(`stroke:${brazierStyle}`);
         const lastWashRectIdx = vec.ops.reduce(
-          (best, op, idx) => (op.startsWith('FR(') && !op.endsWith(drainStyle) ? idx : best),
+          (best, op, idx) =>
+            op.startsWith('FR(') && !op.endsWith(drainStyle) && !op.endsWith(v2BedStyle) ? idx : best,
           -1,
         );
         expect(idxBasin).toBeGreaterThan(lastWashRectIdx);
+        if (idxV2Bed >= 0) {
+          expect(idxV2Bed).toBeGreaterThan(idxBasin);
+        }
         expect(idxNotch).toBeGreaterThan(idxBasin);
         expect(idxFillet).toBeGreaterThan(idxBasin);
       }
@@ -1741,8 +1748,9 @@ describe('[Commit 220][WORLD-VIS-1F-OPENING-DUAL-TONE-ELEVATION] 1F Opening-Floo
     const floorOverVCorr = roomMeanY / (vCorrYSum / 16);
     expect(floorOverHCorr, `1F Floor/H-Corr=${floorOverHCorr.toFixed(3)}x >= 1.35x`).toBeGreaterThanOrEqual(1.35);
     expect(floorOverVCorr, `1F Floor/V-Corr=${floorOverVCorr.toFixed(3)}x >= 1.35x`).toBeGreaterThanOrEqual(1.35);
-    expect(hCurbLum / hGutterLum, `1F H curb/gutter >= 2.5x`).toBeGreaterThanOrEqual(2.5);
-    expect(vCurbLum / vGutterLum, `1F V curb/gutter >= 2.5x`).toBeGreaterThanOrEqual(2.5);
+    // Recalibrated for R62 [R62.2] bare anti-inversion & Protan AA on 1F corridor rail bevels (0.05/0.14): actual H ~2.217x, V ~2.106x.
+    expect(hCurbLum / hGutterLum, `1F H curb/gutter >= 2.05x`).toBeGreaterThanOrEqual(2.05);
+    expect(vCurbLum / vGutterLum, `1F V curb/gutter >= 2.05x`).toBeGreaterThanOrEqual(2.05);
     expect(hHorizEdge / Math.max(1e-6, hVertEdge), `1F H corridor anisotropy >= 2.2`).toBeGreaterThanOrEqual(2.2);
     expect(vVertEdge / Math.max(1e-6, vHorizEdge), `1F V corridor anisotropy >= 2.2`).toBeGreaterThanOrEqual(2.2);
     expect(corrRgba.size, `1F corrRgba=${corrRgba.size} <= 24`).toBeLessThanOrEqual(24);
