@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
   formatUnknownError as formatSafeUnknownError,
+  formatUntrustedValue,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
 } from './build';
@@ -286,22 +287,6 @@ const MAX_ELEMENT_DIAGNOSTIC_ERRORS = 64;
 
 function isCleanNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && !CONTROL_CHARS_RE.test(value);
-}
-
-function formatUntrustedValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    typeof value === 'bigint'
-  ) {
-    return String(value);
-  }
-  return Array.isArray(value) ? '[Array]' : '[Object]';
 }
 
 function appendErrors(target: string[], source: readonly string[]): void {
@@ -3643,6 +3628,11 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
     );
   }
   const shotsOk = rawScreenshots['ok'];
+  if (typeof shotsOk !== 'boolean') {
+    throw new Error(
+      `Invalid release receipt verify report.screenshots.ok "${formatUntrustedValue(shotsOk)}" (expected boolean).`,
+    );
+  }
   const shotsResolvedDir = rawScreenshots['resolvedDir'];
   const rawShotFiles = rawScreenshots['files'];
   if (!Array.isArray(rawShotFiles)) {
@@ -3670,13 +3660,19 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
         `Invalid release receipt verify report.screenshots.files[${i}] "${formatUntrustedValue(rawFile)}" (expected plain object).`,
       );
     }
+    const rawFileOk = rawFile['ok'];
+    if (typeof rawFileOk !== 'boolean') {
+      throw new Error(
+        `Invalid release receipt verify report.screenshots.files[${i}].ok "${formatUntrustedValue(rawFileOk)}" (expected boolean).`,
+      );
+    }
     shotFilesSnap.push({
       kind: formatUntrustedValue(rawFile['kind']),
       filename: formatUntrustedValue(rawFile['filename']),
       actualBytes: formatUntrustedValue(rawFile['actualBytes']),
       width: formatUntrustedValue(rawFile['width']),
       height: formatUntrustedValue(rawFile['height']),
-      ok: rawFile['ok'] === true,
+      ok: rawFileOk,
     });
   }
 
@@ -3730,6 +3726,11 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
   const rawPkgVer = rawReport['packageVersion'];
   const rawReceiptMode = rawReport['receiptMode'];
   const rawSmokeIncluded = rawReport['smokeIncluded'];
+  if (typeof rawSmokeIncluded !== 'boolean') {
+    throw new Error(
+      `Invalid release receipt verify report.smokeIncluded "${formatUntrustedValue(rawSmokeIncluded)}" (expected boolean).`,
+    );
+  }
   const rawArchivePath = rawReport['archivePath'];
   const rawShaPath = rawReport['sha256FilePath'];
   const rawArchiveSha = rawReport['archiveSha256'];
@@ -3754,7 +3755,7 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
         ? formatUntrustedValue(rawReceiptMode)
         : 'unknown';
     lines.push(
-      `Package    : ${formatUntrustedValue(rawPkgName)}@${formatUntrustedValue(rawPkgVer)} (mode=${modeLabel}, smoke=${rawSmokeIncluded === true ? 'PASS' : 'NONE'})`,
+      `Package    : ${formatUntrustedValue(rawPkgName)}@${formatUntrustedValue(rawPkgVer)} (mode=${modeLabel}, smoke=${rawSmokeIncluded ? 'PASS' : 'NONE'})`,
     );
   }
   if (rawArchivePath !== null && rawArchivePath !== undefined) {
@@ -3775,7 +3776,7 @@ export function formatVerifyReceiptHumanReport(report: ReleaseReceiptVerifyRepor
         ? formatUntrustedValue(shotsResolvedDir)
         : 'unresolved';
     lines.push(
-      `Screenshots: ${shotsOk === true ? 'PASS' : 'FAIL'} (${shotFilesSnap.length}/3, dir=${dirLabel})`,
+      `Screenshots: ${shotsOk ? 'PASS' : 'FAIL'} (${shotFilesSnap.length}/3, dir=${dirLabel})`,
     );
     for (const file of shotFilesSnap) {
       lines.push(

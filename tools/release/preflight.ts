@@ -11,6 +11,7 @@ import {
   compareAscii,
   findForbiddenSymlinkAncestor,
   formatUnknownError as formatSafeUnknownError,
+  formatUntrustedValue,
   readRegularFileSafeBounded,
   validateCliArgv,
   runReleaseBuild,
@@ -1054,22 +1055,6 @@ export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
 
 const MAX_HUMAN_STEP_ERROR_LINES = 16;
 
-function formatUntrustedValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    typeof value === 'bigint'
-  ) {
-    return String(value);
-  }
-  return Array.isArray(value) ? '[Array]' : '[Object]';
-}
-
 function formatUnknownError(err: unknown): string {
   return formatSafeUnknownError(err);
 }
@@ -2058,10 +2043,22 @@ export function formatPreflightHumanReport(report: ReleasePreflightReport): stri
         `Invalid release preflight report.buildSummary "${formatUntrustedValue(rawBuildSummary)}" (expected plain object or null).`,
       );
     }
+    const rawRepro = rawBuildSummary['reproducible'];
+    if (rawRepro !== null && typeof rawRepro !== 'boolean') {
+      throw new Error(
+        `Invalid release preflight report.buildSummary.reproducible "${formatUntrustedValue(rawRepro)}" (expected boolean or null).`,
+      );
+    }
+    const rawBudgetsOk = rawBuildSummary['budgetsOk'];
+    if (rawBudgetsOk !== null && typeof rawBudgetsOk !== 'boolean') {
+      throw new Error(
+        `Invalid release preflight report.buildSummary.budgetsOk "${formatUntrustedValue(rawBudgetsOk)}" (expected boolean or null).`,
+      );
+    }
     buildSummarySnap = {
       aggregateSha256: rawBuildSummary['aggregateSha256'],
-      reproducible: rawBuildSummary['reproducible'],
-      budgetsOk: rawBuildSummary['budgetsOk'],
+      reproducible: rawRepro,
+      budgetsOk: rawBudgetsOk,
     };
   }
 

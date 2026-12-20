@@ -2433,4 +2433,71 @@ describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
       lstatSpy.mockRestore();
     }
   });
+
+  it('Commit 21b (F2): formatVerifyReceiptHumanReport rejects non-boolean smokeIncluded, screenshots.ok, and screenshots.files[i].ok', () => {
+    const validBase = {
+      ok: true,
+      resolutionMode: 'in-place',
+      receiptPath: '/r.json',
+      bundleDir: null,
+      receiptMode: 'full',
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      archivePath: '/a.tar.gz',
+      sha256FilePath: '/a.tar.gz.sha256',
+      archiveSha256: 'a'.repeat(64),
+      aggregateSha256: 'b'.repeat(64),
+      smokeIncluded: true,
+      archiveVerify: null,
+      screenshots: {
+        checked: true,
+        ok: true,
+        resolvedDir: '/s',
+        files: [
+          {
+            kind: 'explore',
+            filename: 'e.png',
+            actualBytes: 100,
+            width: 1024,
+            height: 640,
+            ok: true,
+          },
+        ],
+        errors: [],
+      },
+      checks: [],
+      durationMs: 2.5,
+      errors: [],
+    };
+    const badCases = [
+      { report: { ...validBase, smokeIncluded: 'true' }, pattern: /smokeIncluded.*boolean/i },
+      {
+        report: { ...validBase, screenshots: { ...validBase.screenshots, ok: 'true' } },
+        pattern: /screenshots\.ok.*boolean/i,
+      },
+      {
+        report: {
+          ...validBase,
+          screenshots: {
+            ...validBase.screenshots,
+            files: [{ ...validBase.screenshots.files[0], ok: 'true' }],
+          },
+        },
+        pattern: /screenshots\.files\[0\]\.ok.*boolean/i,
+      },
+    ];
+    for (const c of badCases) {
+      expect(() => {
+        try {
+          formatVerifyReceiptHumanReport(
+            c.report as unknown as Parameters<typeof formatVerifyReceiptHumanReport>[0],
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(c.pattern);
+    }
+  });
 });

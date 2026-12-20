@@ -4944,4 +4944,103 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
     expect(rendered).toContain('renderer=canvas');
     expect(rendered).not.toContain('nullHz');
   });
+
+  it('Commit 21b (F2): formatPreviewSmokeHumanReport strictly validates all nested boolean status flags upfront', () => {
+    const makeValid = () => ({
+      ok: true,
+      wallDurationMs: 1200,
+      environment: { chromeVersion: 'Chrome/158', gitSha: 'abc', rendererMode: 'canvas', measuredHz: 60 },
+      options: { port: 16796, seed: 42, floors: 1, subpath: '/nightcodex/', skipDevParity: false },
+      rootPreview: {
+        url: 'http://127.0.0.1:16796/',
+        ok: true,
+        smoke: {
+          canvasWidth: 1024,
+          canvasHeight: 640,
+          canvasNonBlank: true,
+          emittedChunkCount: 11,
+          jsChunkCount: 10,
+          cssChunkCount: 1,
+          httpErrors: [],
+          loadingFailures: [],
+          resizeChecks: [{ passed: true }],
+          pagehideSave: { passed: true },
+          unloadErrorCount: 0,
+        },
+        playthrough: {
+          outcome: 'victory',
+          floorReached: 1,
+          floors: 1,
+          finalFloor: 1,
+          stepsTaken: 10,
+          battlesWon: 1,
+          pactsSucceeded: 0,
+          relicsCollected: 0,
+          emittedChunkCount: 11,
+          finalStateHash: 'h1',
+          browserDomDigest: 'd1',
+          framePacing: { effectiveHz: 60, maxFrameMs: 16.7 },
+          longTasks: { gameplayCount: 0 },
+          perfBudgetNotes: [],
+        },
+        screenshots: { passed: true, files: [{ filename: 'a.png', bytes: 100 }] },
+      },
+      subpath: {
+        url: 'http://127.0.0.1:16796/nightcodex/',
+        ok: true,
+        rootIndex404Verified: true,
+        rootAsset404Verified: true,
+        canvasNonBlank: true,
+        playthrough: { outcome: 'victory', emittedChunkCount: 11, finalStateHash: 'h1', browserDomDigest: 'd1' },
+        parityVsRootPreview: { passed: true, diffs: [] },
+      },
+      devParitySkipped: false,
+      devParity: {
+        url: 'http://127.0.0.1:16797/',
+        ok: true,
+        playthrough: { outcome: 'victory', finalStateHash: 'h1', browserDomDigest: 'd1' },
+        parityVsRootPreview: { passed: true },
+        parityVsSubpath: { passed: true },
+        destroyLifecycle: {
+          passed: true,
+          mounted: true,
+          canvasNonBlankBeforeDestroy: true,
+          stageShellPresentAfterDestroy: false,
+          canvasCountAfterDestroy: 0,
+          testRootChildCountAfterDestroy: 0,
+          errors: [],
+        },
+      },
+      archive: null,
+      failureReasons: [],
+    });
+
+    const mutations: Array<{ readonly mutate: (r: Record<string, unknown>) => void; readonly pattern: RegExp }> = [
+      { mutate: (r) => { (r['rootPreview'] as Record<string, unknown>)['ok'] = 'true'; }, pattern: /rootPreview\.ok.*boolean/i },
+      { mutate: (r) => { ((r['rootPreview'] as Record<string, unknown>)['smoke'] as Record<string, unknown>)['resizeChecks'] = [{ passed: 'true' }]; }, pattern: /resizeChecks\[0\]\.passed.*boolean/i },
+      { mutate: (r) => { (((r['rootPreview'] as Record<string, unknown>)['smoke'] as Record<string, unknown>)['pagehideSave'] as Record<string, unknown>)['passed'] = 'true'; }, pattern: /pagehideSave\.passed.*boolean/i },
+      { mutate: (r) => { ((r['rootPreview'] as Record<string, unknown>)['screenshots'] as Record<string, unknown>)['passed'] = 'true'; }, pattern: /screenshots\.passed.*boolean/i },
+      { mutate: (r) => { (r['subpath'] as Record<string, unknown>)['ok'] = 'true'; }, pattern: /subpath\.ok.*boolean/i },
+      { mutate: (r) => { ((r['subpath'] as Record<string, unknown>)['parityVsRootPreview'] as Record<string, unknown>)['passed'] = 'true'; }, pattern: /subpath\.parityVsRootPreview\.passed.*boolean/i },
+      { mutate: (r) => { r['devParitySkipped'] = 'false'; }, pattern: /devParitySkipped.*boolean/i },
+      { mutate: (r) => { (r['devParity'] as Record<string, unknown>)['ok'] = 'true'; }, pattern: /devParity\.ok.*boolean/i },
+      { mutate: (r) => { ((r['devParity'] as Record<string, unknown>)['parityVsRootPreview'] as Record<string, unknown>)['passed'] = 'true'; }, pattern: /devParity\.parityVsRootPreview\.passed.*boolean/i },
+      { mutate: (r) => { ((r['devParity'] as Record<string, unknown>)['parityVsSubpath'] as Record<string, unknown>)['passed'] = 'true'; }, pattern: /devParity\.parityVsSubpath\.passed.*boolean/i },
+      { mutate: (r) => { ((r['devParity'] as Record<string, unknown>)['destroyLifecycle'] as Record<string, unknown>)['passed'] = 'true'; }, pattern: /devParity\.destroyLifecycle\.passed.*boolean/i },
+    ];
+
+    for (const m of mutations) {
+      const copy = makeValid() as unknown as Record<string, unknown>;
+      m.mutate(copy);
+      expect(() => {
+        try {
+          formatPreviewSmokeHumanReport(copy as unknown as PreviewSmokeReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(m.pattern);
+    }
+  });
 });

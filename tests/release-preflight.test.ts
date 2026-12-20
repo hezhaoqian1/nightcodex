@@ -2134,4 +2134,51 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       }).toThrow(/Invalid release preflight report/i);
     }
   });
+
+  it('Commit 21b (F2): formatPreflightHumanReport validates buildSummary.reproducible and buildSummary.budgetsOk as boolean|null', () => {
+    const validBase = {
+      ok: true,
+      mode: 'fast',
+      repoRoot: '/repo',
+      outDir: '/repo/dist',
+      wallDurationMs: 12,
+      steps: [],
+      buildSummary: {
+        ok: true,
+        reproducible: null,
+        budgetsOk: null,
+        aggregateSha256: 'a'.repeat(64),
+        manifestSha256: 'b'.repeat(64),
+      },
+      failureReasons: [],
+    };
+    expect(
+      formatPreflightHumanReport(
+        validBase as unknown as Parameters<typeof formatPreflightHumanReport>[0],
+      ),
+    ).toContain('reproducible=null, budgets=null');
+
+    for (const bad of [
+      {
+        report: { ...validBase, buildSummary: { ...validBase.buildSummary, reproducible: 'true' } },
+        pattern: /buildSummary\.reproducible.*boolean or null/i,
+      },
+      {
+        report: { ...validBase, buildSummary: { ...validBase.buildSummary, budgetsOk: 'true' } },
+        pattern: /buildSummary\.budgetsOk.*boolean or null/i,
+      },
+    ]) {
+      expect(() => {
+        try {
+          formatPreflightHumanReport(
+            bad.report as unknown as Parameters<typeof formatPreflightHumanReport>[0],
+          );
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(bad.pattern);
+    }
+  });
 });

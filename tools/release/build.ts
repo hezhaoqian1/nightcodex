@@ -2564,7 +2564,7 @@ function resolveOptionalHomeDir(): string | null {
   }
 }
 
-function formatUntrustedValue(value: unknown): string {
+export function formatUntrustedValue(value: unknown): string {
   if (typeof value === 'string') {
     return value;
   }
@@ -2577,17 +2577,25 @@ function formatUntrustedValue(value: unknown): string {
   ) {
     return String(value);
   }
-  return Array.isArray(value) ? '[Array]' : '[Object]';
+  try {
+    return Array.isArray(value) ? '[Array]' : '[Object]';
+  } catch {
+    return '[Object]';
+  }
 }
 
 export function formatUnknownError(err: unknown): string {
-  if (err instanceof Error) {
-    try {
-      const msg: unknown = err.message;
-      return typeof msg === 'string' ? msg : formatUntrustedValue(msg);
-    } catch {
-      return '[Error]';
+  try {
+    if (err instanceof Error) {
+      try {
+        const msg: unknown = err.message;
+        return typeof msg === 'string' ? msg : formatUntrustedValue(msg);
+      } catch {
+        return '[Error]';
+      }
     }
+  } catch {
+    return '[Object]';
   }
   return formatUntrustedValue(err);
 }

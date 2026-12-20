@@ -12,6 +12,7 @@ import {
   evaluateBuildBudgets,
   findForbiddenSymlinkAncestor,
   formatUnknownError as formatSafeUnknownError,
+  formatUntrustedValue,
   readRegularFileSafeBounded as readRegularFileSafeBoundedShared,
   scanArtifactExternalUrls,
   scanHtmlStartTags,
@@ -726,22 +727,6 @@ function assertAllZeroSlice(buf: Buffer, offset: number, length: number, label: 
       throw new Error(`Non-zero byte found in deterministic USTAR field "${label}".`);
     }
   }
-}
-
-function formatUntrustedValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    typeof value === 'bigint'
-  ) {
-    return String(value);
-  }
-  return Array.isArray(value) ? '[Array]' : '[Object]';
 }
 
 export function parseAndValidateDeterministicTarGz(
@@ -2901,6 +2886,16 @@ export function formatPackHumanReport(report: ReleasePackReport | ReleaseVerifyR
   const rawAggSha = rawReport['aggregateSha256'];
   const rawPkgName = rawReport['packageName'];
   const rawPkgVer = rawReport['packageVersion'];
+  let budgetsOk = false;
+  if (rawMode === 'verify') {
+    const rawBudgetsOk = rawReport['budgetsOk'];
+    if (typeof rawBudgetsOk !== 'boolean') {
+      throw new Error(
+        `Invalid release pack report.budgetsOk "${formatUntrustedValue(rawBudgetsOk)}" (expected boolean).`,
+      );
+    }
+    budgetsOk = rawBudgetsOk;
+  }
 
   const lines: string[] = [];
   if (rawMode === 'pack') {
@@ -2932,7 +2927,7 @@ export function formatPackHumanReport(report: ReleasePackReport | ReleaseVerifyR
     }
     if (rawAggSha !== null && rawAggSha !== undefined) {
       lines.push(
-        `BuildSHA   : ${formatUntrustedValue(rawAggSha)} (budgets=${rawReport['budgetsOk'] === true ? 'PASS' : 'FAIL'})`,
+        `BuildSHA   : ${formatUntrustedValue(rawAggSha)} (budgets=${budgetsOk ? 'PASS' : 'FAIL'})`,
       );
     }
   }

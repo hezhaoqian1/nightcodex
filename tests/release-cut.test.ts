@@ -7025,4 +7025,108 @@ describe('Commit 17: --bundle-out & --bundle-force portable handoff integration'
       }).toThrow(/Invalid release cut report/i);
     }
   });
+
+  it('Commit 21b (F2): formatCutHumanReport strictly validates nested smoke, receiptVerification, and bundle boolean fields', () => {
+    const validBase = {
+      ok: true,
+      mode: 'full',
+      wallDurationMs: 10,
+      outDir: '/dist',
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      archivePath: null,
+      sha256FilePath: null,
+      archiveSha256: null,
+      aggregateSha256: null,
+      reportOutPath: null,
+      bundleOut: null,
+      steps: [],
+      diff: null,
+      smoke: {
+        ok: true,
+        devParitySkipped: false,
+        devParity: { ok: true },
+        options: { port: 16796, floors: 1, subpath: '/s/', screenshotsDir: null },
+        rootPreview: { screenshots: { passed: true, files: [], outputDir: '/s' } },
+      },
+      receiptVerification: {
+        ok: true,
+        durationMs: 2,
+        resolutionMode: 'in-place',
+        screenshots: { checked: true, ok: true, files: [] },
+      },
+      bundle: {
+        ok: true,
+        durationMs: 3,
+        artifactCount: 4,
+        screenshotCount: 0,
+        sha256SumsSha256: 'a'.repeat(64),
+        outDir: '/b',
+      },
+      failureReasons: [],
+    };
+    const badCases = [
+      { report: { ...validBase, smoke: { ...validBase.smoke, ok: 'true' } }, pattern: /smoke\.ok.*boolean/i },
+      {
+        report: { ...validBase, smoke: { ...validBase.smoke, devParitySkipped: 'false' } },
+        pattern: /smoke\.devParitySkipped.*boolean/i,
+      },
+      {
+        report: { ...validBase, smoke: { ...validBase.smoke, devParity: { ok: 'true' } } },
+        pattern: /smoke\.devParity\.ok.*boolean/i,
+      },
+      {
+        report: {
+          ...validBase,
+          smoke: {
+            ...validBase.smoke,
+            rootPreview: { screenshots: { passed: 'true', files: [], outputDir: '/s' } },
+          },
+        },
+        pattern: /smoke\.rootPreview\.screenshots\.passed.*boolean/i,
+      },
+      {
+        report: {
+          ...validBase,
+          receiptVerification: { ...validBase.receiptVerification, ok: 'true' },
+        },
+        pattern: /receiptVerification\.ok.*boolean/i,
+      },
+      {
+        report: {
+          ...validBase,
+          receiptVerification: {
+            ...validBase.receiptVerification,
+            screenshots: { checked: 'true', ok: true, files: [] },
+          },
+        },
+        pattern: /receiptVerification\.screenshots\.checked.*boolean/i,
+      },
+      {
+        report: {
+          ...validBase,
+          receiptVerification: {
+            ...validBase.receiptVerification,
+            screenshots: { checked: true, ok: 'true', files: [] },
+          },
+        },
+        pattern: /receiptVerification\.screenshots\.ok.*boolean/i,
+      },
+      {
+        report: { ...validBase, bundle: { ...validBase.bundle, ok: 'true' } },
+        pattern: /bundle\.ok.*boolean/i,
+      },
+    ];
+    for (const c of badCases) {
+      expect(() => {
+        try {
+          formatCutHumanReport(c.report as unknown as ReleaseCutReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(c.pattern);
+    }
+  });
 });

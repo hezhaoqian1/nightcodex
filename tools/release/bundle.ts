@@ -9,6 +9,7 @@ import {
   bytesToDecimalKb,
   compareAscii,
   formatUnknownError as formatSafeUnknownError,
+  formatUntrustedValue,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
 } from './build';
@@ -329,22 +330,6 @@ function normalizeZero(value: number): number {
 
 function roundMs(ms: number): number {
   return normalizeZero(Math.round(ms * 100) / 100);
-}
-
-function formatUntrustedValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    typeof value === 'bigint'
-  ) {
-    return String(value);
-  }
-  return Array.isArray(value) ? '[Array]' : '[Object]';
 }
 
 function formatUnknownError(err: unknown): string {
@@ -4372,7 +4357,13 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
   let manifestEntriesLen = 0;
   const manifestErrors: string[] = [];
   if (manifestVer !== null) {
-    manifestOk = manifestVer['ok'] === true;
+    const rawManifestOk = manifestVer['ok'];
+    if (typeof rawManifestOk !== 'boolean') {
+      throw new Error(
+        `Invalid release bundle verify report.manifestVerification.ok "${formatUntrustedValue(rawManifestOk)}" (expected boolean).`,
+      );
+    }
+    manifestOk = rawManifestOk;
     const rawManifestEntries = manifestVer['entries'];
     if (!Array.isArray(rawManifestEntries)) {
       throw new Error(
@@ -4415,7 +4406,13 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
   }> = [];
   let receiptScreenshotsSnap: ScreenshotsInventorySnapshot | null = null;
   if (receiptVer !== null) {
-    receiptSmokeIncluded = receiptVer['smokeIncluded'] === true;
+    const rawReceiptSmokeIncluded = receiptVer['smokeIncluded'];
+    if (typeof rawReceiptSmokeIncluded !== 'boolean') {
+      throw new Error(
+        `Invalid release bundle verify report.receiptVerification.smokeIncluded "${formatUntrustedValue(rawReceiptSmokeIncluded)}" (expected boolean).`,
+      );
+    }
+    receiptSmokeIncluded = rawReceiptSmokeIncluded;
     receiptArchivePath = receiptVer['archivePath'];
     receiptSha256FilePath = receiptVer['sha256FilePath'];
 
@@ -4461,60 +4458,58 @@ export function formatBundleVerifyHumanReport(report: ReleaseBundleVerifyReport)
     }
 
     const rawReceiptShots = receiptVer['screenshots'];
-    if (rawReceiptShots !== undefined && rawReceiptShots !== null) {
-      if (!isPlainObject(rawReceiptShots)) {
-        throw new Error(
-          `Invalid release bundle verify report.receiptVerification.screenshots "${formatUntrustedValue(rawReceiptShots)}" (expected plain object).`,
-        );
-      }
-      const scChecked = rawReceiptShots['checked'];
-      if (typeof scChecked !== 'boolean') {
-        throw new Error(
-          `Invalid release bundle verify report.receiptVerification.screenshots.checked "${formatUntrustedValue(scChecked)}" (expected boolean).`,
-        );
-      }
-      const scOk = rawReceiptShots['ok'];
-      if (typeof scOk !== 'boolean') {
-        throw new Error(
-          `Invalid release bundle verify report.receiptVerification.screenshots.ok "${formatUntrustedValue(scOk)}" (expected boolean).`,
-        );
-      }
-      const rawScFiles = rawReceiptShots['files'];
-      if (!Array.isArray(rawScFiles)) {
-        throw new Error(
-          `Invalid release bundle verify report.receiptVerification.screenshots.files "${formatUntrustedValue(rawScFiles)}" (expected array).`,
-        );
-      }
-      for (let i = 0; i < rawScFiles.length; i += 1) {
-        if (!(i in rawScFiles)) {
-          throw new Error(
-            `Invalid release bundle verify report.receiptVerification.screenshots.files[${i}] (sparse array hole).`,
-          );
-        }
-      }
-      const rawScErrors = rawReceiptShots['errors'];
-      if (!Array.isArray(rawScErrors)) {
-        throw new Error(
-          `Invalid release bundle verify report.receiptVerification.screenshots.errors "${formatUntrustedValue(rawScErrors)}" (expected array).`,
-        );
-      }
-      const scErrorsSnap: string[] = [];
-      for (let i = 0; i < rawScErrors.length; i += 1) {
-        if (!(i in rawScErrors)) {
-          throw new Error(
-            `Invalid release bundle verify report.receiptVerification.screenshots.errors[${i}] (sparse array hole).`,
-          );
-        }
-        scErrorsSnap.push(formatUntrustedValue(rawScErrors[i]));
-      }
-      receiptScreenshotsSnap = {
-        checked: scChecked,
-        ok: scOk,
-        resolvedDir: rawReceiptShots['resolvedDir'],
-        filesLen: rawScFiles.length,
-        errors: scErrorsSnap,
-      };
+    if (!isPlainObject(rawReceiptShots)) {
+      throw new Error(
+        `Invalid release bundle verify report.receiptVerification.screenshots "${formatUntrustedValue(rawReceiptShots)}" (expected plain object).`,
+      );
     }
+    const scChecked = rawReceiptShots['checked'];
+    if (typeof scChecked !== 'boolean') {
+      throw new Error(
+        `Invalid release bundle verify report.receiptVerification.screenshots.checked "${formatUntrustedValue(scChecked)}" (expected boolean).`,
+      );
+    }
+    const scOk = rawReceiptShots['ok'];
+    if (typeof scOk !== 'boolean') {
+      throw new Error(
+        `Invalid release bundle verify report.receiptVerification.screenshots.ok "${formatUntrustedValue(scOk)}" (expected boolean).`,
+      );
+    }
+    const rawScFiles = rawReceiptShots['files'];
+    if (!Array.isArray(rawScFiles)) {
+      throw new Error(
+        `Invalid release bundle verify report.receiptVerification.screenshots.files "${formatUntrustedValue(rawScFiles)}" (expected array).`,
+      );
+    }
+    for (let i = 0; i < rawScFiles.length; i += 1) {
+      if (!(i in rawScFiles)) {
+        throw new Error(
+          `Invalid release bundle verify report.receiptVerification.screenshots.files[${i}] (sparse array hole).`,
+        );
+      }
+    }
+    const rawScErrors = rawReceiptShots['errors'];
+    if (!Array.isArray(rawScErrors)) {
+      throw new Error(
+        `Invalid release bundle verify report.receiptVerification.screenshots.errors "${formatUntrustedValue(rawScErrors)}" (expected array).`,
+      );
+    }
+    const scErrorsSnap: string[] = [];
+    for (let i = 0; i < rawScErrors.length; i += 1) {
+      if (!(i in rawScErrors)) {
+        throw new Error(
+          `Invalid release bundle verify report.receiptVerification.screenshots.errors[${i}] (sparse array hole).`,
+        );
+      }
+      scErrorsSnap.push(formatUntrustedValue(rawScErrors[i]));
+    }
+    receiptScreenshotsSnap = {
+      checked: scChecked,
+      ok: scOk,
+      resolvedDir: rawReceiptShots['resolvedDir'],
+      filesLen: rawScFiles.length,
+      errors: scErrorsSnap,
+    };
   }
 
   const verifiedFileCountStr = formatUntrustedValue(rawReport['verifiedFileCount']);
@@ -4722,6 +4717,19 @@ export function formatBundleHumanReport(report: ReleaseBundleReport): string {
     errorsSnap.push(formatUntrustedValue(rawErrors[i]));
   }
 
+  const rawSmokeIncluded = rawReport['smokeIncluded'];
+  if (typeof rawSmokeIncluded !== 'boolean') {
+    throw new Error(
+      `Invalid release bundle report.smokeIncluded "${formatUntrustedValue(rawSmokeIncluded)}" (expected boolean).`,
+    );
+  }
+  const rawBudgetsOk = rawReport['budgetsOk'];
+  if (typeof rawBudgetsOk !== 'boolean') {
+    throw new Error(
+      `Invalid release bundle report.budgetsOk "${formatUntrustedValue(rawBudgetsOk)}" (expected boolean).`,
+    );
+  }
+
   const rawArchivePath = rawReport['archivePath'];
   const archiveBase =
     typeof rawArchivePath === 'string'
@@ -4734,11 +4742,11 @@ export function formatBundleHumanReport(report: ReleaseBundleReport): string {
     `Nightcodex Release Bundle — ${rawOk ? 'PASS' : 'FAIL'} (${formatBundleFiniteFixed2(rawReport['durationMs'])} ms)`,
   );
   lines.push(
-    `Package    : ${formatUntrustedValue(rawReport['packageName'])}@${formatUntrustedValue(rawReport['packageVersion'])} (mode=${formatUntrustedValue(rawReport['receiptMode'])}, smoke=${rawReport['smokeIncluded'] === true ? 'PASS' : 'NONE'})`,
+    `Package    : ${formatUntrustedValue(rawReport['packageName'])}@${formatUntrustedValue(rawReport['packageVersion'])} (mode=${formatUntrustedValue(rawReport['receiptMode'])}, smoke=${rawSmokeIncluded ? 'PASS' : 'NONE'})`,
   );
   lines.push(`Output Dir : ${formatUntrustedValue(rawReport['outDir'])}`);
   lines.push(
-    `Archive    : ${archiveBase} (${formatUntrustedValue(rawReport['archiveBytes'])} B, ${formatUntrustedValue(rawReport['archiveFileCount'])} files, budgets=${rawReport['budgetsOk'] === true ? 'PASS' : 'FAIL'})`,
+    `Archive    : ${archiveBase} (${formatUntrustedValue(rawReport['archiveBytes'])} B, ${formatUntrustedValue(rawReport['archiveFileCount'])} files, budgets=${rawBudgetsOk ? 'PASS' : 'FAIL'})`,
   );
   lines.push(`ArchiveSHA : ${formatUntrustedValue(rawReport['archiveSha256'])}`);
   lines.push(`BuildSHA   : ${formatUntrustedValue(rawReport['aggregateSha256'])}`);

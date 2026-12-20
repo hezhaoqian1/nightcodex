@@ -21,6 +21,8 @@ import {
   extractChunkNameFromPath,
   findForbiddenSymlinkAncestor,
   formatHumanReport,
+  formatUnknownError,
+  formatUntrustedValue,
   parseBuildCliArgs,
   readRegularFileSafeBounded,
   runReleaseBuild,
@@ -4739,6 +4741,56 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       expect(lstatSpy).not.toHaveBeenCalled();
     } finally {
       lstatSpy.mockRestore();
+    }
+  });
+
+  it('Commit 21b (F1): formatUnknownError and readRegularFileSafeBounded never throw on getPrototypeOf-throwing or revoked Proxy errors', () => {
+    const protoThrowProxy = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error('proto-boom');
+        },
+      },
+    );
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    const revokedProxy = revocable.proxy;
+
+    expect(formatUnknownError(protoThrowProxy)).toBe('[Object]');
+    expect(formatUnknownError(revokedProxy)).toBe('[Object]');
+    expect(formatUntrustedValue(revokedProxy)).toBe('[Object]');
+    expect(formatUntrustedValue(Symbol('s'))).toBe('[Object]');
+
+    const errWithRevokedMessage = Object.defineProperty(new Error('x'), 'message', {
+      get() {
+        return revokedProxy;
+      },
+    });
+    expect(formatUnknownError(errWithRevokedMessage)).toBe('[Object]');
+
+    const readProtoRes = readRegularFileSafeBounded({
+      get filePath(): string {
+        throw protoThrowProxy;
+      },
+      maxBytes: 128,
+      label: 'hostile',
+    });
+    expect(readProtoRes.ok).toBe(false);
+    if (!readProtoRes.ok) {
+      expect(readProtoRes.error).toContain('[Object]');
+    }
+
+    const readRevokedRes = readRegularFileSafeBounded({
+      get filePath(): string {
+        throw revokedProxy;
+      },
+      maxBytes: 128,
+      label: 'hostile',
+    });
+    expect(readRevokedRes.ok).toBe(false);
+    if (!readRevokedRes.ok) {
+      expect(readRevokedRes.error).toContain('[Object]');
     }
   });
 });

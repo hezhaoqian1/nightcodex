@@ -10,6 +10,7 @@ import {
   assertOptionalAbortSignal,
   findForbiddenSymlinkAncestor,
   formatUnknownError,
+  formatUntrustedValue,
   readRegularFileSafeBounded,
   validateCliArgv,
   validateWindowsPathSegments,
@@ -148,22 +149,6 @@ function roundMs(ms: number): number {
 
 function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function formatUntrustedValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    typeof value === 'bigint'
-  ) {
-    return String(value);
-  }
-  return Array.isArray(value) ? '[Array]' : '[Object]';
 }
 
 function normalizePathForCompare(inputPath: string): string {

@@ -3318,4 +3318,59 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       lstatSpy.mockRestore();
     }
   });
+
+  it('Commit 21b (F1/F2): verifyReleaseArchive survives hostile Proxy throws and formatPackHumanReport enforces boolean budgetsOk', () => {
+    const protoThrowProxy = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error('proto-boom');
+        },
+      },
+    );
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+
+    const resProto = verifyReleaseArchive({
+      get archivePath(): string {
+        throw protoThrowProxy;
+      },
+    });
+    expect(resProto.ok).toBe(false);
+    expect(resProto.errors[0]).toContain('[Object]');
+
+    const resRevoked = verifyReleaseArchive({
+      get archivePath(): string {
+        throw revocable.proxy;
+      },
+    });
+    expect(resRevoked.ok).toBe(false);
+    expect(resRevoked.errors[0]).toContain('[Object]');
+
+    for (const badBudgetsOk of ['true', 1, null, undefined] as unknown[]) {
+      expect(() => {
+        try {
+          formatPackHumanReport({
+            ok: true,
+            mode: 'verify',
+            archivePath: '/a.tar.gz',
+            sha256FilePath: '/a.tar.gz.sha256',
+            archiveBytes: 100,
+            archiveSha256: 'a'.repeat(64),
+            packageName: 'nightcodex',
+            packageVersion: '0.1.0',
+            fileCount: 2,
+            aggregateSha256: 'b'.repeat(64),
+            budgetsOk: badBudgetsOk,
+            durationMs: 1.5,
+            errors: [],
+          } as unknown as Parameters<typeof formatPackHumanReport>[0]);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(/Invalid release pack report\.budgetsOk/i);
+    }
+  });
 });

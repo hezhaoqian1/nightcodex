@@ -62,6 +62,7 @@ import {
   assertOptionalAbortSignal,
   findForbiddenSymlinkAncestor,
   formatUnknownError as formatSafeUnknownError,
+  formatUntrustedValue,
   readRegularFileSafeBounded,
   validateCliArgv,
   validateWindowsPathSegments,
@@ -585,22 +586,6 @@ function isPlainObject(value: unknown): value is Readonly<Record<string, unknown
 
 function roundMs(ms: number): number {
   return Math.round(ms * 100) / 100;
-}
-
-function formatUntrustedValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    typeof value === 'bigint'
-  ) {
-    return String(value);
-  }
-  return Array.isArray(value) ? '[Array]' : '[Object]';
 }
 
 function formatUnknownError(err: unknown): string {
@@ -4615,6 +4600,12 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
   const env = assertPreviewSmokePlainObject(rawReport['environment'], 'environment');
   const optionsObj = assertPreviewSmokePlainObject(rawReport['options'], 'options');
   const rootPreview = assertPreviewSmokePlainObject(rawReport['rootPreview'], 'rootPreview');
+  const rawRootPreviewOk = rootPreview['ok'];
+  if (typeof rawRootPreviewOk !== 'boolean') {
+    throw new Error(
+      `Invalid preview smoke report.rootPreview.ok "${formatUntrustedValue(rawRootPreviewOk)}" (expected boolean).`,
+    );
+  }
   const smoke = assertPreviewSmokePlainObject(rootPreview['smoke'], 'rootPreview.smoke');
   const rootRun = assertPreviewSmokePlainObject(
     rootPreview['playthrough'],
@@ -4646,7 +4637,13 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
       smokeResizeRaw[i],
       `rootPreview.smoke.resizeChecks[${i}]`,
     );
-    if (r['passed'] === true) {
+    const rawResizePassed = r['passed'];
+    if (typeof rawResizePassed !== 'boolean') {
+      throw new Error(
+        `Invalid preview smoke report.rootPreview.smoke.resizeChecks[${i}].passed "${formatUntrustedValue(rawResizePassed)}" (expected boolean).`,
+      );
+    }
+    if (rawResizePassed) {
       smokeResizePassed += 1;
     }
   }
@@ -4654,6 +4651,12 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
     smoke['pagehideSave'],
     'rootPreview.smoke.pagehideSave',
   );
+  const rawPagehidePassed = smokePagehideSave['passed'];
+  if (typeof rawPagehidePassed !== 'boolean') {
+    throw new Error(
+      `Invalid preview smoke report.rootPreview.smoke.pagehideSave.passed "${formatUntrustedValue(rawPagehidePassed)}" (expected boolean).`,
+    );
+  }
   const rootPerfNotes = assertPreviewSmokeDenseArray(
     rootRun['perfBudgetNotes'],
     'rootPreview.playthrough.perfBudgetNotes',
@@ -4663,6 +4666,12 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
   let shotsSnap: { readonly passed: boolean; readonly fileLabels: readonly string[] } | null = null;
   if (rawShots !== null && rawShots !== undefined) {
     const shotsObj = assertPreviewSmokePlainObject(rawShots, 'rootPreview.screenshots');
+    const rawShotsPassed = shotsObj['passed'];
+    if (typeof rawShotsPassed !== 'boolean') {
+      throw new Error(
+        `Invalid preview smoke report.rootPreview.screenshots.passed "${formatUntrustedValue(rawShotsPassed)}" (expected boolean).`,
+      );
+    }
     const rawFiles = assertPreviewSmokeDenseArray(
       shotsObj['files'],
       'rootPreview.screenshots.files',
@@ -4678,17 +4687,29 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
       );
     }
     shotsSnap = {
-      passed: shotsObj['passed'] === true,
+      passed: rawShotsPassed,
       fileLabels,
     };
   }
 
   const sub = assertPreviewSmokePlainObject(rawReport['subpath'], 'subpath');
+  const rawSubOk = sub['ok'];
+  if (typeof rawSubOk !== 'boolean') {
+    throw new Error(
+      `Invalid preview smoke report.subpath.ok "${formatUntrustedValue(rawSubOk)}" (expected boolean).`,
+    );
+  }
   const subRun = assertPreviewSmokePlainObject(sub['playthrough'], 'subpath.playthrough');
   const subParity = assertPreviewSmokePlainObject(
     sub['parityVsRootPreview'],
     'subpath.parityVsRootPreview',
   );
+  const rawSubParityPassed = subParity['passed'];
+  if (typeof rawSubParityPassed !== 'boolean') {
+    throw new Error(
+      `Invalid preview smoke report.subpath.parityVsRootPreview.passed "${formatUntrustedValue(rawSubParityPassed)}" (expected boolean).`,
+    );
+  }
   const subParityDiffs = assertPreviewSmokeDenseArray(
     subParity['diffs'],
     'subpath.parityVsRootPreview.diffs',
@@ -4700,7 +4721,13 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
       ? assertPreviewSmokePlainObject(rawArchive, 'archive')
       : null;
 
-  const devParitySkipped = rawReport['devParitySkipped'] === true;
+  const rawDevParitySkipped = rawReport['devParitySkipped'];
+  if (typeof rawDevParitySkipped !== 'boolean') {
+    throw new Error(
+      `Invalid preview smoke report.devParitySkipped "${formatUntrustedValue(rawDevParitySkipped)}" (expected boolean).`,
+    );
+  }
+  const devParitySkipped = rawDevParitySkipped;
   const rawDevParity = rawReport['devParity'];
   let devSnap: {
     readonly url: string;
@@ -4720,32 +4747,56 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
   } | null = null;
   if (!devParitySkipped && rawDevParity !== null && rawDevParity !== undefined) {
     const dev = assertPreviewSmokePlainObject(rawDevParity, 'devParity');
+    const rawDevOk = dev['ok'];
+    if (typeof rawDevOk !== 'boolean') {
+      throw new Error(
+        `Invalid preview smoke report.devParity.ok "${formatUntrustedValue(rawDevOk)}" (expected boolean).`,
+      );
+    }
     const devRun = assertPreviewSmokePlainObject(dev['playthrough'], 'devParity.playthrough');
     const devVsRoot = assertPreviewSmokePlainObject(
       dev['parityVsRootPreview'],
       'devParity.parityVsRootPreview',
     );
+    const rawDevVsRootPassed = devVsRoot['passed'];
+    if (typeof rawDevVsRootPassed !== 'boolean') {
+      throw new Error(
+        `Invalid preview smoke report.devParity.parityVsRootPreview.passed "${formatUntrustedValue(rawDevVsRootPassed)}" (expected boolean).`,
+      );
+    }
     const devVsSub = assertPreviewSmokePlainObject(
       dev['parityVsSubpath'],
       'devParity.parityVsSubpath',
     );
+    const rawDevVsSubPassed = devVsSub['passed'];
+    if (typeof rawDevVsSubPassed !== 'boolean') {
+      throw new Error(
+        `Invalid preview smoke report.devParity.parityVsSubpath.passed "${formatUntrustedValue(rawDevVsSubPassed)}" (expected boolean).`,
+      );
+    }
     const devDestroy = assertPreviewSmokePlainObject(
       dev['destroyLifecycle'],
       'devParity.destroyLifecycle',
     );
+    const rawDevDestroyPassed = devDestroy['passed'];
+    if (typeof rawDevDestroyPassed !== 'boolean') {
+      throw new Error(
+        `Invalid preview smoke report.devParity.destroyLifecycle.passed "${formatUntrustedValue(rawDevDestroyPassed)}" (expected boolean).`,
+      );
+    }
     const devDestroyErrors = assertPreviewSmokeDenseArray(
       devDestroy['errors'],
       'devParity.destroyLifecycle.errors',
     );
     devSnap = {
       url: formatUntrustedValue(dev['url']),
-      ok: dev['ok'] === true,
+      ok: rawDevOk,
       outcome: formatUntrustedValue(devRun['outcome']),
       hash: formatUntrustedValue(devRun['finalStateHash']),
       domDigest: formatUntrustedValue(devRun['browserDomDigest']),
-      vsRootPassed: devVsRoot['passed'] === true,
-      vsSubpathPassed: devVsSub['passed'] === true,
-      destroyPassed: devDestroy['passed'] === true,
+      vsRootPassed: rawDevVsRootPassed,
+      vsSubpathPassed: rawDevVsSubPassed,
+      destroyPassed: rawDevDestroyPassed,
       mounted: formatUntrustedValue(devDestroy['mounted']),
       preNonBlank: formatUntrustedValue(devDestroy['canvasNonBlankBeforeDestroy']),
       postShell: formatUntrustedValue(devDestroy['stageShellPresentAfterDestroy']),
@@ -4778,10 +4829,10 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
   lines.push('');
 
   lines.push(
-    `[Step 1] Root vite preview (${formatUntrustedValue(rootPreview['url'])}): ${rootPreview['ok'] === true ? 'PASS' : 'FAIL'}`,
+    `[Step 1] Root vite preview (${formatUntrustedValue(rootPreview['url'])}): ${rawRootPreviewOk ? 'PASS' : 'FAIL'}`,
   );
   lines.push(
-    `  smoke: canvas=${formatUntrustedValue(smoke['canvasWidth'])}x${formatUntrustedValue(smoke['canvasHeight'])} nonBlank=${formatUntrustedValue(smoke['canvasNonBlank'])} chunks=${formatUntrustedValue(smoke['emittedChunkCount'])} (js=${formatUntrustedValue(smoke['jsChunkCount'])}, css=${formatUntrustedValue(smoke['cssChunkCount'])}) httpErrors=${smokeHttpErrors.length} loadFail=${smokeLoadFailures.length} resize=${smokeResizePassed}/${smokeResizeRaw.length} pagehideSave=${smokePagehideSave['passed'] === true ? 'OK' : 'FAIL'} unloadErrors=${formatUntrustedValue(smoke['unloadErrorCount'])}`,
+    `  smoke: canvas=${formatUntrustedValue(smoke['canvasWidth'])}x${formatUntrustedValue(smoke['canvasHeight'])} nonBlank=${formatUntrustedValue(smoke['canvasNonBlank'])} chunks=${formatUntrustedValue(smoke['emittedChunkCount'])} (js=${formatUntrustedValue(smoke['jsChunkCount'])}, css=${formatUntrustedValue(smoke['cssChunkCount'])}) httpErrors=${smokeHttpErrors.length} loadFail=${smokeLoadFailures.length} resize=${smokeResizePassed}/${smokeResizeRaw.length} pagehideSave=${rawPagehidePassed ? 'OK' : 'FAIL'} unloadErrors=${formatUntrustedValue(smoke['unloadErrorCount'])}`,
   );
   lines.push(
     `  playthrough: outcome=${formatUntrustedValue(rootRun['outcome'])} floor=${formatUntrustedValue(rootRun['floorReached'])}/${formatUntrustedValue(rootRun['floors'])} (final=${formatUntrustedValue(rootRun['finalFloor'])}) steps=${formatUntrustedValue(rootRun['stepsTaken'])} battlesWon=${formatUntrustedValue(rootRun['battlesWon'])} pacts=${formatUntrustedValue(rootRun['pactsSucceeded'])} relics=${formatUntrustedValue(rootRun['relicsCollected'])} chunks=${formatUntrustedValue(rootRun['emittedChunkCount'])} hash=${formatUntrustedValue(rootRun['finalStateHash'])} domDigest=${formatUntrustedValue(rootRun['browserDomDigest'])} rAF=${formatUntrustedValue(rootFramePacing['effectiveHz'])}Hz(max=${formatUntrustedValue(rootFramePacing['maxFrameMs'])}ms,lt=${formatUntrustedValue(rootLongTasks['gameplayCount'])})`,
@@ -4796,13 +4847,13 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
   }
 
   lines.push(
-    `[Step 2] Subpath (${formatUntrustedValue(sub['url'])}): ${sub['ok'] === true ? 'PASS' : 'FAIL'}`,
+    `[Step 2] Subpath (${formatUntrustedValue(sub['url'])}): ${rawSubOk ? 'PASS' : 'FAIL'}`,
   );
   lines.push(
     `  isolation: rootIndex404=${formatUntrustedValue(sub['rootIndex404Verified'])} rootAsset404=${formatUntrustedValue(sub['rootAsset404Verified'])} canvasNonBlank=${formatUntrustedValue(sub['canvasNonBlank'])} chunks=${formatUntrustedValue(subRun['emittedChunkCount'])}`,
   );
   lines.push(
-    `  playthrough: outcome=${formatUntrustedValue(subRun['outcome'])} hash=${formatUntrustedValue(subRun['finalStateHash'])} domDigest=${formatUntrustedValue(subRun['browserDomDigest'])} parityVsRoot=${subParity['passed'] === true ? 'EXACT' : `DIFF(${subParityDiffs.join(', ')})`}`,
+    `  playthrough: outcome=${formatUntrustedValue(subRun['outcome'])} hash=${formatUntrustedValue(subRun['finalStateHash'])} domDigest=${formatUntrustedValue(subRun['browserDomDigest'])} parityVsRoot=${rawSubParityPassed ? 'EXACT' : `DIFF(${subParityDiffs.join(', ')})`}`,
   );
 
   if (devSnap === null) {

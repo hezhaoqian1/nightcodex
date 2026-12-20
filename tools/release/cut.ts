@@ -9,6 +9,7 @@ import {
   assertSafeOutDir,
   findForbiddenSymlinkAncestor,
   formatUnknownError as formatSafeUnknownError,
+  formatUntrustedValue,
   readRegularFileSafeBounded,
   validateCliArgv,
   wantsJsonFlagFromRawArgs,
@@ -213,22 +214,6 @@ function pathsEqual(a: string, b: string): boolean {
 
 function nonEmptyString(value: string | null | undefined): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
-}
-
-function formatUntrustedValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    typeof value === 'bigint'
-  ) {
-    return String(value);
-  }
-  return Array.isArray(value) ? '[Array]' : '[Object]';
 }
 
 function formatUnknownError(err: unknown): string {
@@ -4030,18 +4015,36 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   } | null = null;
   if (rawSmoke !== null && rawSmoke !== undefined) {
     const smokeObj = assertCutReportPlainObject(rawSmoke, 'smoke');
+    const rawSmokeOk = smokeObj['ok'];
+    if (typeof rawSmokeOk !== 'boolean') {
+      throw new Error(
+        `Invalid release cut report.smoke.ok "${formatUntrustedValue(rawSmokeOk)}" (expected boolean).`,
+      );
+    }
     const smokeOpts = assertCutReportPlainObject(smokeObj['options'], 'smoke.options');
     const smokeRootPreview = assertCutReportPlainObject(
       smokeObj['rootPreview'],
       'smoke.rootPreview',
     );
-    const devParitySkipped = smokeObj['devParitySkipped'] === true;
+    const rawDevParitySkipped = smokeObj['devParitySkipped'];
+    if (typeof rawDevParitySkipped !== 'boolean') {
+      throw new Error(
+        `Invalid release cut report.smoke.devParitySkipped "${formatUntrustedValue(rawDevParitySkipped)}" (expected boolean).`,
+      );
+    }
+    const devParitySkipped = rawDevParitySkipped;
     let devParityLabel = 'SKIPPED';
     if (!devParitySkipped) {
       const rawDevParity = smokeObj['devParity'];
       if (rawDevParity !== null && rawDevParity !== undefined) {
         const devParityObj = assertCutReportPlainObject(rawDevParity, 'smoke.devParity');
-        devParityLabel = devParityObj['ok'] === true ? 'PASS' : 'FAIL';
+        const rawDevParityOk = devParityObj['ok'];
+        if (typeof rawDevParityOk !== 'boolean') {
+          throw new Error(
+            `Invalid release cut report.smoke.devParity.ok "${formatUntrustedValue(rawDevParityOk)}" (expected boolean).`,
+          );
+        }
+        devParityLabel = rawDevParityOk ? 'PASS' : 'FAIL';
       } else {
         devParityLabel = 'FAIL';
       }
@@ -4057,6 +4060,12 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
         rawSmokeShots,
         'smoke.rootPreview.screenshots',
       );
+      const rawShotsPassed = shotsObj['passed'];
+      if (typeof rawShotsPassed !== 'boolean') {
+        throw new Error(
+          `Invalid release cut report.smoke.rootPreview.screenshots.passed "${formatUntrustedValue(rawShotsPassed)}" (expected boolean).`,
+        );
+      }
       const shotFiles = assertCutReportDenseArray(
         shotsObj['files'],
         'smoke.rootPreview.screenshots.files',
@@ -4068,13 +4077,13 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
         (typeof rawOptShotsDir === 'string' && rawOptShotsDir.length > 0 ? rawOptShotsDir : null) ??
         '(unknown)';
       smokeShotsSnap = {
-        passed: shotsObj['passed'] === true,
+        passed: rawShotsPassed,
         fileCount: shotFiles.length,
         shotDir,
       };
     }
     smokeSnap = {
-      ok: smokeObj['ok'] === true,
+      ok: rawSmokeOk,
       port: formatUntrustedValue(smokeOpts['port']),
       floors: formatUntrustedValue(smokeOpts['floors']),
       subpath: formatUntrustedValue(smokeOpts['subpath']),
@@ -4092,20 +4101,37 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   } | null = null;
   if (rawRv !== undefined && rawRv !== null) {
     const rvObj = assertCutReportPlainObject(rawRv, 'receiptVerification');
+    const rawRvOk = rvObj['ok'];
+    if (typeof rawRvOk !== 'boolean') {
+      throw new Error(
+        `Invalid release cut report.receiptVerification.ok "${formatUntrustedValue(rawRvOk)}" (expected boolean).`,
+      );
+    }
     const rvShots = assertCutReportPlainObject(
       rvObj['screenshots'],
       'receiptVerification.screenshots',
     );
+    const rawRvShotsChecked = rvShots['checked'];
+    if (typeof rawRvShotsChecked !== 'boolean') {
+      throw new Error(
+        `Invalid release cut report.receiptVerification.screenshots.checked "${formatUntrustedValue(rawRvShotsChecked)}" (expected boolean).`,
+      );
+    }
+    const rawRvShotsOk = rvShots['ok'];
+    if (typeof rawRvShotsOk !== 'boolean') {
+      throw new Error(
+        `Invalid release cut report.receiptVerification.screenshots.ok "${formatUntrustedValue(rawRvShotsOk)}" (expected boolean).`,
+      );
+    }
     const rvShotFiles = assertCutReportDenseArray(
       rvShots['files'],
       'receiptVerification.screenshots.files',
     );
-    const shotInfo =
-      rvShots['checked'] === true
-        ? `, screenshots=${rvShots['ok'] === true ? 'PASS' : 'FAIL'}(${rvShotFiles.length}/3)`
-        : '';
+    const shotInfo = rawRvShotsChecked
+      ? `, screenshots=${rawRvShotsOk ? 'PASS' : 'FAIL'}(${rvShotFiles.length}/3)`
+      : '';
     rvSnap = {
-      ok: rvObj['ok'] === true,
+      ok: rawRvOk,
       durStr: formatCutFiniteFixed(rvObj['durationMs'], 2),
       resolutionMode: formatUntrustedValue(rvObj['resolutionMode']),
       shotInfo,
@@ -4123,6 +4149,12 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   } | null = null;
   if (rawBundle !== undefined && rawBundle !== null) {
     const bObj = assertCutReportPlainObject(rawBundle, 'bundle');
+    const rawBundleOk = bObj['ok'];
+    if (typeof rawBundleOk !== 'boolean') {
+      throw new Error(
+        `Invalid release cut report.bundle.ok "${formatUntrustedValue(rawBundleOk)}" (expected boolean).`,
+      );
+    }
     const rawShotCount = bObj['screenshotCount'];
     const shotInfo =
       typeof rawShotCount === 'number' && Number.isFinite(rawShotCount) && rawShotCount > 0
@@ -4134,7 +4166,7 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
         ? `, sha256sums=${rawShaSums.slice(0, 12)}`
         : '';
     bundleSnap = {
-      ok: bObj['ok'] === true,
+      ok: rawBundleOk,
       durStr: formatCutFiniteFixed(bObj['durationMs'], 2),
       artifactCount: formatUntrustedValue(bObj['artifactCount']),
       shotInfo,

@@ -12,6 +12,7 @@ import {
   extractChunkNameFromPathWithSortedKnown,
   findForbiddenSymlinkAncestor,
   formatUnknownError as formatSafeUnknownError,
+  formatUntrustedValue,
   readRegularFileSafeBounded,
   snapshotAndValidateReleaseBudgetConfig,
   validateCliArgv,
@@ -392,22 +393,6 @@ function assertSafeDiffWindowsPath(
 }
 
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-function formatUntrustedValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    typeof value === 'bigint'
-  ) {
-    return String(value);
-  }
-  return Array.isArray(value) ? '[Array]' : '[Object]';
-}
 
 function formatUnknownError(err: unknown): string {
   return formatSafeUnknownError(err);

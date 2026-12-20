@@ -3755,30 +3755,38 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
     }
 
     // R1 F1a: formatBundleVerifyHumanReport rejects malformed screenshots (missing files/errors) with Error, NOT TypeError
-    expect(() => {
-      try {
-        formatBundleVerifyHumanReport({
-          ok: true,
-          errors: [],
-          manifestVerification: { ok: true, entries: [{}], errors: [] },
-          receiptVerification: {
-            archivePath: '/a',
-            sha256FilePath: '/s',
-            checks: [],
+    for (const badShotsCase of [
+      { screenshots: { checked: true, ok: false }, pattern: /receiptVerification\.screenshots\.files/i },
+      { screenshots: { checked: true, ok: false, files: [] }, pattern: /receiptVerification\.screenshots\.errors/i },
+    ]) {
+      expect(() => {
+        try {
+          formatBundleVerifyHumanReport({
+            ok: true,
             errors: [],
-            screenshots: { checked: true, ok: false },
-          },
-        } as unknown as ReleaseBundleVerifyReport);
-      } catch (err: unknown) {
-        expect(err).toBeInstanceOf(Error);
-        expect(err).not.toBeInstanceOf(TypeError);
-        throw err;
-      }
-    }).toThrow(/Invalid release bundle verify report/i);
+            manifestVerification: { ok: true, entries: [{}], errors: [] },
+            receiptVerification: {
+              smokeIncluded: false,
+              archivePath: '/a',
+              sha256FilePath: '/s',
+              checks: [],
+              errors: [],
+              screenshots: badShotsCase.screenshots,
+            },
+          } as unknown as ReleaseBundleVerifyReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(badShotsCase.pattern);
+    }
 
     // R1 F1b: formatBundleVerifyHumanReport snapshots manifestVerification/receiptVerification sub-properties once
+    let mOkReads = 0;
     let mEntriesReads = 0;
     let mErrorsReads = 0;
+    let rSmokeReads = 0;
     let rErrorsReads = 0;
     let rChecksReads = 0;
     let rShotsReads = 0;
@@ -3794,7 +3802,10 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
       verifiedFileCount: 1,
       errors: [],
       manifestVerification: {
-        ok: true,
+        get ok() {
+          mOkReads += 1;
+          return mOkReads === 1 ? true : ('bad' as unknown as boolean);
+        },
         get entries() {
           mEntriesReads += 1;
           return mEntriesReads === 1 ? [{ relativePath: 'receipt.json' }] : null;
@@ -3805,6 +3816,10 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
         },
       },
       receiptVerification: {
+        get smokeIncluded() {
+          rSmokeReads += 1;
+          return rSmokeReads === 1 ? false : ('bad' as unknown as boolean);
+        },
         get archivePath() {
           rArchReads += 1;
           return rArchReads === 1 ? '/b/a.tar.gz' : null;
@@ -3829,8 +3844,10 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
         },
       },
     } as unknown as ReleaseBundleVerifyReport);
+    expect(mOkReads).toBe(1);
     expect(mEntriesReads).toBe(1);
     expect(mErrorsReads).toBe(1);
+    expect(rSmokeReads).toBe(1);
     expect(rErrorsReads).toBe(1);
     expect(rChecksReads).toBe(1);
     expect(rShotsReads).toBe(1);
@@ -3940,6 +3957,111 @@ describe('Commit 19 — richer RELEASE_NOTES.md GFM breakdown tables', () => {
       expect(lstatSpy).not.toHaveBeenCalled();
     } finally {
       lstatSpy.mockRestore();
+    }
+  });
+
+  it('Commit 21b (F2): formatBundleHumanReport & formatBundleVerifyHumanReport reject non-boolean flags and null receiptVerification.screenshots', () => {
+    const validBundleReport = {
+      ok: true,
+      outDir: '/b',
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      receiptMode: 'full',
+      smokeIncluded: false,
+      budgetsOk: true,
+      archivePath: '/b/nightcodex-0.1.0.tar.gz',
+      archiveBytes: 100,
+      archiveFileCount: 2,
+      archiveSha256: 'a'.repeat(64),
+      aggregateSha256: 'b'.repeat(64),
+      sha256SumsSha256: 'c'.repeat(64),
+      screensDir: null,
+      screenshotCount: 0,
+      durationMs: 5,
+      artifacts: [],
+      errors: [],
+    };
+    for (const bad of [
+      { report: { ...validBundleReport, smokeIncluded: 'true' }, pattern: /smokeIncluded.*boolean/i },
+      { report: { ...validBundleReport, budgetsOk: 'true' }, pattern: /budgetsOk.*boolean/i },
+    ]) {
+      expect(() => {
+        try {
+          formatBundleHumanReport(bad.report as unknown as ReleaseBundleReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(bad.pattern);
+    }
+
+    const validVerifyReport = {
+      ok: true,
+      durationMs: 5,
+      bundleDir: '/b',
+      receiptPath: '/b/receipt.json',
+      manifestPath: '/b/SHA256SUMS',
+      releaseNotesPath: '/b/RELEASE_NOTES.md',
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      receiptMode: 'full',
+      archiveSha256: 'a'.repeat(64),
+      aggregateSha256: 'b'.repeat(64),
+      sha256SumsSha256: 'c'.repeat(64),
+      verifiedFileCount: 1,
+      screenshotCount: 0,
+      manifestVerification: { ok: true, entries: [{}], errors: [] },
+      receiptVerification: {
+        smokeIncluded: false,
+        archivePath: '/b/a.tar.gz',
+        sha256FilePath: '/b/a.tar.gz.sha256',
+        checks: [],
+        errors: [],
+        screenshots: { checked: false, ok: true, resolvedDir: null, files: [], errors: [] },
+      },
+      errors: [],
+    };
+    const badVerifyCases = [
+      {
+        report: {
+          ...validVerifyReport,
+          manifestVerification: { ...validVerifyReport.manifestVerification, ok: 'true' },
+        },
+        pattern: /manifestVerification\.ok.*boolean/i,
+      },
+      {
+        report: {
+          ...validVerifyReport,
+          receiptVerification: { ...validVerifyReport.receiptVerification, smokeIncluded: 'true' },
+        },
+        pattern: /receiptVerification\.smokeIncluded.*boolean/i,
+      },
+      {
+        report: {
+          ...validVerifyReport,
+          receiptVerification: { ...validVerifyReport.receiptVerification, screenshots: null },
+        },
+        pattern: /receiptVerification\.screenshots.*plain object/i,
+      },
+      {
+        report: {
+          ...validVerifyReport,
+          receiptVerification: { ...validVerifyReport.receiptVerification, screenshots: undefined },
+        },
+        pattern: /receiptVerification\.screenshots.*plain object/i,
+      },
+    ];
+    for (const c of badVerifyCases) {
+      expect(() => {
+        try {
+          formatBundleVerifyHumanReport(c.report as unknown as ReleaseBundleVerifyReport);
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error);
+          expect(err).not.toBeInstanceOf(TypeError);
+          throw err;
+        }
+      }).toThrow(c.pattern);
     }
   });
 });
